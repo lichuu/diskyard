@@ -32,7 +32,11 @@
   {#if !data.shares.length}
     <div class="empty">
       <h2>No shares yet</h2>
-      <p>Pick a folder inside {list(data.shareRoots)} and choose who can open it over SMB, NFS or both.</p>
+      {#if canChange()}
+        <p>Pick a folder inside {list(data.shareRoots)} and choose who can open it over SMB, NFS or both.</p>
+      {:else}
+        <p>Nothing on this server is shared over SMB or NFS.</p>
+      {/if}
       {#if canChange()}<button class="btn primary" type="button" onclick={() => (editing = { share: null })}>New share</button>{/if}
     </div>
   {:else}

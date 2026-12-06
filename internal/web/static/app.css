@@ -431,6 +431,8 @@ a.btn { display: inline-block; text-decoration: none; }
 .section.first { margin-top: 0; }
 .note.inline { display: inline; }
 .empty { padding: 2rem 1.5rem; background: var(--surface); border: 1px dashed var(--line); border-radius: 8px; display: grid; gap: 0.5rem; max-width: 44rem; }
+/* Inside the shares card the card is the box already. */
+.deck .empty { display: block; max-width: none; padding: 3rem 1.5rem; background: none; border: 0; border-radius: 0; }
 .cover { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--line); }
 .cover:last-child { border-bottom: 0; }
 .cover .name { font-weight: 700; margin-right: 0.5rem; }
