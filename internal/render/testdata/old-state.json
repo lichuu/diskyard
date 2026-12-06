@@ -1,0 +1,26 @@
+{
+  "revision": 7,
+  "shares": [
+    {
+      "name": "media",
+      "path": "/mnt/media",
+      "comment": "Films and music",
+      "smb": {"enabled": true, "browseable": true, "access": "public", "users": {}, "forceUser": "", "forceGroup": "", "createMask": "", "directoryMask": ""},
+      "nfs": {"enabled": true, "clients": [{"host": "192.0.2.0/24", "readOnly": true, "squash": "root", "anonUid": null, "anonGid": null, "async": false}], "fsid": 0}
+    },
+    {
+      "name": "documents",
+      "path": "/mnt/documents",
+      "comment": "",
+      "smb": {"enabled": true, "browseable": false, "access": "private", "users": {"alice": "rw", "bob": "ro"}, "forceUser": "", "forceGroup": "users", "createMask": "0664", "directoryMask": "0775"},
+      "nfs": {"enabled": false, "clients": [], "fsid": 0}
+    },
+    {
+      "name": "scans",
+      "path": "/srv/scans",
+      "comment": "From the scanner",
+      "smb": {"enabled": true, "browseable": true, "access": "secure", "users": {"scanner": "rw"}, "forceUser": "", "forceGroup": "", "createMask": "", "directoryMask": ""},
+      "nfs": {"enabled": false, "clients": [], "fsid": 0}
+    }
+  ]
+}

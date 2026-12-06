@@ -1,0 +1,7 @@
+{
+   "blockdevices": [
+      {"name": "sda", "path": "/dev/sda", "size": "4000787030016", "model": "WDC WD40EFRX-68N32N0", "serial": "WD-TEST0000001", "rota": "1", "type": "disk", "tran": "sata"},
+      {"name": "sr0", "path": "/dev/sr0", "size": "1073741312", "model": "DVD-RW DRIVE    ", "serial": "TESTDVD0001", "rota": "1", "type": "rom", "tran": "sata"},
+      {"name": "nvme0n1", "path": "/dev/nvme0n1", "size": "1000204886016", "model": "Samsung SSD 980 PRO 1TB                 ", "serial": "S5TESTNX000004", "rota": "0", "type": "disk", "tran": "nvme"}
+   ]
+}

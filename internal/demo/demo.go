@@ -1,0 +1,172 @@
+// Package demo fills a fake host with sample data for "diskyard demo", a
+// pretend server anyone may open. It runs on the dev host (system.DevHost),
+// so no system command ever runs, and it never sees a real account.
+package demo
+
+import (
+	"context"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"time"
+
+	"diskyard/internal/app"
+	"diskyard/internal/model"
+	"diskyard/internal/store"
+	"diskyard/internal/system"
+)
+
+// The caps on what visitors can create, so one visitor cannot fill the
+// demo for everyone else.
+const (
+	MaxShares = 12
+	MaxUsers  = 12
+	// MaxFolders caps the folders visitors create; every reset removes
+	// them.
+	MaxFolders = 24
+)
+
+// Folders are the directories under the share root; photos is left unshared
+// so a visitor has somewhere to add a share.
+var Folders = []string{"media", "photos", "documents", "scans", "backups"}
+
+// Users are the sample share users, in uid order.
+var Users = []string{"alice", "bob", "scanner"}
+
+// Shares returns the sample shares for a share root.
+func Shares(root string) []model.Share {
+	noUsers := func() map[string]string { return map[string]string{} }
+	noClients := func() []model.NFSClient { return []model.NFSClient{} }
+	return []model.Share{
+		{
+			Name: "media", Path: filepath.Join(root, "media"), Comment: "Films and music",
+			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPublic, Users: noUsers()},
+			NFS: model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.0/24", ReadOnly: true, Squash: model.SquashRoot}}},
+		},
+		{
+			Name: "documents", Path: filepath.Join(root, "documents"), Comment: "Household paperwork",
+			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPrivate,
+				Users: map[string]string{"alice": model.PermRW, "bob": model.PermRO}},
+			NFS: model.NFS{Clients: noClients()},
+		},
+		{
+			Name: "scans", Path: filepath.Join(root, "scans"), Comment: "From the scanner",
+			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPrivate,
+				Users: map[string]string{"scanner": model.PermRW, "alice": model.PermRO}, ForceGroup: "users"},
+			NFS: model.NFS{Clients: noClients()},
+		},
+		{
+			Name: "backups", Path: filepath.Join(root, "backups"), Comment: "Nightly backups",
+			SMB: model.SMB{Browseable: true, Access: model.AccessPrivate, Users: noUsers()},
+			NFS: model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.10", Squash: model.SquashRoot}}},
+		},
+	}
+}
+
+// Seed puts the whole fake host back to the sample data, saved at revision:
+// folders, share users, the stand-in smb.conf (which includes the generated
+// file), services all running, the disks, pool and backups (writeHealth),
+// the connected clients (writeClients),
+// the shares and the generated files. Start and
+// every reset use it, so the demo always opens the same way, with nothing to
+// warn about.
+func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int) error {
+	runner, ok := sys.Runner.(*system.DevRunner)
+	if !ok {
+		return errors.New("the demo runs only on the fake host")
+	}
+	root := sys.Cfg.ShareRoots[0]
+	// The folders visitors made go, and the sample folders get back the
+	// mode a visitor may have changed; the recorded groups are forgotten.
+	if err := sys.RemoveCreatedFolders(); err != nil {
+		return err
+	}
+	for _, d := range Folders {
+		p := sys.HostPath(filepath.Join(root, d))
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return err
+		}
+		if err := os.Chmod(p, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := runner.ResetAccounts(Users...); err != nil {
+		return err
+	}
+	conf := system.DevSambaStub + "include = " + sys.Cfg.SambaInclude + "\n"
+	if err := system.WriteAtomic(sys.HostPath(sys.Cfg.SambaMain), []byte(conf), 0o644); err != nil {
+		return err
+	}
+	// The disks, pool and backups, with times relative to now.
+	if err := writeHealth(sys.Root, time.Now()); err != nil {
+		return err
+	}
+	// Who is connected, relative to the start or reset.
+	if err := writeClients(sys.Root, time.Now()); err != nil {
+		return err
+	}
+	if runner.ServicesFile != "" {
+		if err := os.Remove(runner.ServicesFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	state := model.State{Revision: revision, Shares: Shares(root)}
+	if err := state.Validate(); err != nil {
+		return err
+	}
+	if _, err := sys.Apply(ctx, &state); err != nil {
+		return err
+	}
+	return st.Save(state)
+}
+
+// Open makes a demo host in dir, which must be private to this process, and
+// fills it with the sample data.
+func Open(ctx context.Context, dir string) (*app.App, error) {
+	// backups.json is read when the host is made, so it goes first.
+	if err := writeHealth(dir, time.Now()); err != nil {
+		return nil, err
+	}
+	sys, err := system.DevHost(dir)
+	if err != nil {
+		return nil, err
+	}
+	a := app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)})
+	a.Limits = app.Limits{Shares: MaxShares, Users: MaxUsers, Folders: MaxFolders}
+	if _, err := Reset(ctx, a); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// Reset puts the sample data back under the same locks as any change and
+// returns the new revision, always higher than before, so a page open across
+// a reset is refused as stale rather than writing over the sample data.
+func Reset(ctx context.Context, a *app.App) (int, error) {
+	return a.Restore(ctx, func(ctx context.Context, revision int) error {
+		return Seed(ctx, a.Sys, a.Store, revision)
+	})
+}
+
+// RunResets resets the demo every interval until ctx is done. A reset that
+// fails is logged and tried again at the next interval.
+func RunResets(ctx context.Context, a *app.App, every time.Duration, logger *log.Logger) {
+	if every <= 0 {
+		return
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if rev, err := Reset(ctx, a); err != nil {
+			logger.Printf("demo reset failed: %v", err)
+		} else {
+			logger.Printf("demo reset to the sample data (revision %d)", rev)
+		}
+	}
+}

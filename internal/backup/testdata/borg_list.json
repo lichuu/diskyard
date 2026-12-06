@@ -1,0 +1,28 @@
+{
+    "archives": [
+        {
+            "archive": "nas-2026-01-07T03:00:01",
+            "barchive": "nas-2026-01-07T03:00:01",
+            "id": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "name": "nas-2026-01-07T03:00:01",
+            "start": "2026-01-07T03:00:01.000000",
+            "time": "2026-01-07T03:00:01.000000"
+        },
+        {
+            "archive": "nas-2026-01-09T03:00:02",
+            "barchive": "nas-2026-01-09T03:00:02",
+            "id": "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+            "name": "nas-2026-01-09T03:00:02",
+            "start": "2026-01-09T03:00:02.000000",
+            "time": "2026-01-09T03:00:02.000000"
+        }
+    ],
+    "encryption": {
+        "mode": "repokey-blake2"
+    },
+    "repository": {
+        "id": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "last_modified": "2026-01-09T03:04:12.000000",
+        "location": "/mnt/backup/borg"
+    }
+}

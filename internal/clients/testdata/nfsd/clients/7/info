@@ -1,0 +1,12 @@
+clientid: 0x9f3c6a2e675c7e2f
+address: "[2001:db8:20::7]:742"
+status: courtesy
+seconds from last renew: 151
+name: "Linux NFSv4.1 caf\xc3\xa9-\x22lab\x22\x5cpc"
+minor version: 1
+Implementation domain: "kernel.org"
+Implementation name: "Linux 6.8.0-49-generic #49-Ubuntu SMP PREEMPT_DYNAMIC x86_64"
+Implementation time: [0, 0]
+callback state: DOWN
+callback address: "[2001:db8:20::7]:0"
+admin-revoked states: 0

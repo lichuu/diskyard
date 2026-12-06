@@ -1,0 +1,12 @@
+clientid: 0x9f3c6a2e675c7e2b
+address: "192.0.2.31:875"
+status: confirmed
+seconds from last renew: 14
+name: "Linux NFSv4.2 media-box"
+minor version: 2
+Implementation domain: "kernel.org"
+Implementation name: "Linux 6.1.0-28-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.119-1 (2024-11-22) x86_64"
+Implementation time: [0, 0]
+callback state: UP
+callback address: "192.0.2.31:0"
+admin-revoked states: 0

@@ -1,0 +1,388 @@
+package app
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"diskyard/internal/backup"
+	"diskyard/internal/clients"
+	"diskyard/internal/storage"
+	"diskyard/internal/system"
+)
+
+// Storage and backup status: both read-only, both owned here so the web
+// server, the command line and the MCP server report the same thing.
+
+const (
+	// storageMaxAge is how long a storage report is reused: a probe runs
+	// smartctl once per disk and can take seconds.
+	storageMaxAge = 60 * time.Second
+	// storageMinAge is how soon a forced refresh may probe again.
+	storageMinAge = 10 * time.Second
+	// storageDeadline bounds one probe; what was read by then is kept.
+	storageDeadline = 45 * time.Second
+)
+
+// StorageView is the last storage report and when it was read.
+type StorageView struct {
+	storage.Report
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
+// healthState is App's share of storage and backup status.
+type healthState struct {
+	// clock and probe are replaced by tests.
+	clock func() time.Time
+	probe func(ctx context.Context) storage.Report
+
+	storage shared[storage.Report]
+	clients shared[clients.Report]
+	// clientsProbe is replaced by tests.
+	clientsProbe func(ctx context.Context) clients.Report
+
+	backupsMu sync.Mutex
+	checker   *backup.Checker
+	running   bool // Run was started (serve, demo)
+}
+
+func (a *App) now() time.Time {
+	if a.health.clock != nil {
+		return a.health.clock()
+	}
+	return time.Now()
+}
+
+// hostFS reads storage's files through the host root, so the fake host's
+// DIR/proc/mdstat stands in for /proc/mdstat.
+type hostFS struct{ sys *system.System }
+
+func (h hostFS) ReadFile(name string) ([]byte, error) { return h.sys.ReadLimited(name, 1<<20) }
+
+func (a *App) runProbe(ctx context.Context) storage.Report {
+	if a.health.probe != nil {
+		return a.health.probe(ctx)
+	}
+	return storage.Probe(ctx, a.Sys.Runner, hostFS{a.Sys})
+}
+
+// Storage returns the last storage report, probing when it is older than 60
+// seconds, or with refresh when it is older than 10. Concurrent callers share
+// one probe, which runs on its own 45-second deadline so a caller that gives
+// up does not cut it short for the others. The error is only ever ctx's.
+func (a *App) Storage(ctx context.Context, refresh bool) (StorageView, error) {
+	fresh := func(age time.Duration) bool { return age < storageMinAge || (!refresh && age < storageMaxAge) }
+	rep, at, err := a.health.storage.get(ctx, a.now, fresh, storageDeadline, func(ctx context.Context) storage.Report {
+		return a.scrubStorage(a.runProbe(ctx))
+	})
+	if err != nil {
+		return StorageView{}, err
+	}
+	return StorageView{Report: rep, CheckedAt: at}, nil
+}
+
+// shared holds the last result of a slow read that callers share: one read
+// runs at a time, on its own deadline, and every caller waiting gets its
+// result.
+type shared[T any] struct {
+	mu      sync.Mutex
+	val     *T
+	at      time.Time
+	running chan struct{} // closed when the running read is done
+}
+
+// get returns the last value when fresh says its age is fine, and otherwise
+// waits for a read (starting one if none runs). Only ctx's error is
+// returned; the read itself goes on for the other callers.
+func (s *shared[T]) get(ctx context.Context, now func() time.Time, fresh func(time.Duration) bool, deadline time.Duration, read func(context.Context) T) (T, time.Time, error) {
+	s.mu.Lock()
+	if s.val != nil && fresh(now().Sub(s.at)) {
+		v, at := *s.val, s.at
+		s.mu.Unlock()
+		return v, at, nil
+	}
+	done := s.running
+	if done == nil {
+		done = make(chan struct{})
+		s.running = done
+		go func() {
+			rctx, cancel := context.WithTimeout(context.Background(), deadline)
+			v := read(rctx)
+			cancel()
+			s.mu.Lock()
+			s.val, s.at, s.running = &v, now().UTC(), nil
+			s.mu.Unlock()
+			close(done)
+		}()
+	}
+	s.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		var zero T
+		return zero, time.Time{}, ctx.Err()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return *s.val, s.at, nil
+}
+
+// scrubStorage removes the fake host's directory from every message.
+func (a *App) scrubStorage(r storage.Report) storage.Report {
+	for i := range r.Problems {
+		r.Problems[i] = a.Sys.Scrub(r.Problems[i])
+	}
+	for i := range r.Sources {
+		r.Sources[i].Error = a.Sys.Scrub(r.Sources[i].Error)
+	}
+	for i := range r.Disks {
+		if h := r.Disks[i].Health; h != nil {
+			h.Error = a.Sys.Scrub(h.Error)
+		}
+	}
+	for i := range r.Pools {
+		r.Pools[i].Summary = a.Sys.Scrub(r.Pools[i].Summary)
+	}
+	return r
+}
+
+// BackupsView is the state of every configured backup, the problems among
+// them, and which backups cover each share.
+type BackupsView struct {
+	backup.Report
+	Problems []backup.Problem `json:"problems"`
+	Shares   []ShareBackups   `json:"shares"`
+}
+
+// ShareBackups says which backups cover one share's path.
+type ShareBackups struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	// Backups are the backups whose newest snapshot holds the path.
+	Backups []string `json:"backups"`
+	// CoverageKnown is false when the share is not named by any backup but
+	// some backup cannot say what it holds (borg, Proxmox Backup Server, or
+	// one not read yet), so it may still be covered.
+	CoverageKnown bool `json:"coverageKnown"`
+}
+
+// backupChecker returns the Checker for the configured backups, making it
+// (and restic's cache directory, <dir of state_file>/cache/restic, mode
+// 0700) the first time.
+func (a *App) backupChecker() (*backup.Checker, error) {
+	h := &a.health
+	if h.checker != nil {
+		return h.checker, nil
+	}
+	list := append([]system.BackupConfig(nil), a.Sys.Cfg.Backups...)
+	cacheDir := filepath.Join(filepath.Dir(a.Sys.HostPath(a.Sys.Cfg.StateFile)), "cache", "restic")
+	for i, b := range list {
+		// On the fake host an env file lives under its directory too.
+		if b.EnvFile != "" {
+			list[i].EnvFile = a.Sys.HostPath(b.EnvFile)
+		}
+		if b.Kind == backup.KindRestic {
+			if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+				return nil, &Error{Code: CodeInternal, Msg: "Could not make restic's cache directory: " + a.Sys.Scrub(err.Error())}
+			}
+		}
+	}
+	runner, _ := a.Sys.Runner.(backup.Runner)
+	if runner == nil {
+		runner = noEnvRunner{}
+	}
+	c, err := backup.NewChecker(list, &backup.Prober{Runner: runner, CacheDir: cacheDir, Now: func() time.Time { return a.now().UTC() }})
+	if err != nil {
+		return nil, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
+	}
+	h.checker = c
+	return c, nil
+}
+
+// noEnvRunner stands in for a runner that cannot pass an environment: every
+// backup tool counts as not installed.
+type noEnvRunner struct{}
+
+func (noEnvRunner) Has(string) bool { return false }
+func (noEnvRunner) RunEnv(context.Context, string, []string, []string, time.Duration) (system.Result, error) {
+	return system.Result{}, os.ErrInvalid
+}
+
+// RunBackups checks the backups in the background, now and every 30
+// minutes, until ctx is done. Only the long-running server and the demo call
+// it; a one-shot command checks once in Backups instead.
+func (a *App) RunBackups(ctx context.Context) error {
+	h := &a.health
+	h.backupsMu.Lock()
+	defer h.backupsMu.Unlock()
+	if h.running {
+		return nil
+	}
+	c, err := a.backupChecker()
+	if err != nil {
+		return err
+	}
+	h.running = true
+	go c.Run(ctx)
+	return nil
+}
+
+// RecheckBackups asks the background check to run again now. It does
+// nothing without one, or within a minute of the last check starting.
+func (a *App) RecheckBackups() {
+	h := &a.health
+	h.backupsMu.Lock()
+	c, running := h.checker, h.running
+	h.backupsMu.Unlock()
+	if running {
+		c.Recheck()
+	}
+}
+
+// Backups returns the state of every configured backup. With the
+// background check running (RunBackups) it is the latest result at once;
+// otherwise this process checks every backup now, which can take minutes,
+// unless it did so less than a minute ago.
+func (a *App) Backups(ctx context.Context) (BackupsView, error) {
+	h := &a.health
+	h.backupsMu.Lock()
+	c, err := a.backupChecker()
+	running := h.running
+	h.backupsMu.Unlock()
+	if err != nil {
+		return BackupsView{}, err
+	}
+	if !running {
+		c.CheckOnce(ctx)
+	}
+	return a.backupsView(c.Current())
+}
+
+// backupsView adds the problems and each share's coverage to a report.
+func (a *App) backupsView(r backup.Report) (BackupsView, error) {
+	clean := backupCleaner(a.Sys, r)
+	problems := r.Problems()
+	for i := range r.Backups {
+		r.Backups[i].Repository = redactURLPassword(r.Backups[i].Repository)
+		r.Backups[i].Summary = clean(r.Backups[i].Summary)
+		r.Backups[i].Error = clean(r.Backups[i].Error)
+	}
+	v := BackupsView{Report: r, Problems: problems, Shares: []ShareBackups{}}
+	if v.Problems == nil {
+		v.Problems = []backup.Problem{}
+	}
+	for i := range v.Problems {
+		v.Problems[i].Message = clean(v.Problems[i].Message)
+	}
+	allKnown := true
+	for _, b := range r.Backups {
+		if !b.CoverageKnown {
+			allKnown = false
+		}
+	}
+	st, err := a.load()
+	if err != nil {
+		return BackupsView{}, err
+	}
+	for _, sh := range st.Shares {
+		names := r.Covering(sh.Path)
+		if names == nil {
+			names = []string{}
+		}
+		v.Shares = append(v.Shares, ShareBackups{Name: sh.Name, Path: sh.Path, Backups: names,
+			CoverageKnown: len(names) > 0 || allKnown})
+	}
+	return v, nil
+}
+
+const (
+	// clientsMaxAge is how long a list of connected clients is reused.
+	clientsMaxAge = 10 * time.Second
+	// clientsDeadline bounds one read of smbstatus and /proc/fs/nfsd.
+	clientsDeadline = 15 * time.Second
+)
+
+// ClientsView is who is connected now and when that was read.
+type ClientsView struct {
+	clients.Report
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
+// clientsFS reads /proc/fs/nfsd through the host root.
+type clientsFS struct{ sys *system.System }
+
+func (c clientsFS) ReadDir(name string) ([]string, error) { return c.sys.ReadDirNames(name) }
+
+func (c clientsFS) ReadFile(name string, limit int64) ([]byte, error) {
+	data, err := c.sys.ReadLimited(name, limit)
+	if int64(len(data)) > limit {
+		data = data[:limit]
+	}
+	return data, err
+}
+
+// Clients returns who is connected to the shares, read at most once every 10
+// seconds; concurrent callers share one read, which has a 15-second
+// deadline. The error is only ever ctx's.
+func (a *App) Clients(ctx context.Context) (ClientsView, error) {
+	fresh := func(age time.Duration) bool { return age < clientsMaxAge }
+	rep, at, err := a.health.clients.get(ctx, a.now, fresh, clientsDeadline, func(ctx context.Context) clients.Report {
+		var r clients.Report
+		if a.health.clientsProbe != nil {
+			r = a.health.clientsProbe(ctx)
+		} else {
+			r = clients.Probe(ctx, a.Sys.Runner, clientsFS{a.Sys})
+		}
+		for i := range r.Sources {
+			r.Sources[i].Error = a.Sys.Scrub(r.Sources[i].Error)
+		}
+		for i := range r.Notes {
+			r.Notes[i] = a.Sys.Scrub(r.Notes[i])
+		}
+		return r
+	})
+	if err != nil {
+		return ClientsView{}, err
+	}
+	return ClientsView{Report: rep, CheckedAt: at}, nil
+}
+
+// redactURLPassword hides the password of a URL-style repository, such as
+// restic's rest:https://user:secret@host/, so a page, a tool result or an
+// alert never shows it: "rest:https://user:***@host/".
+func redactURLPassword(repo string) string {
+	i := strings.Index(repo, "://")
+	if i < 0 {
+		return repo
+	}
+	rest := repo[i+3:]
+	end := len(rest)
+	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+		end = j
+	}
+	at := strings.LastIndex(rest[:end], "@")
+	if at < 0 {
+		return repo
+	}
+	user, pass, ok := strings.Cut(rest[:at], ":")
+	if !ok || pass == "" {
+		return repo
+	}
+	return repo[:i+3] + user + ":***" + rest[at:]
+}
+
+// backupCleaner returns a function that scrubs the host root from a message
+// about the backups in r and hides any repository password in it.
+func backupCleaner(sys *system.System, r backup.Report) func(string) string {
+	var pairs []string
+	for _, b := range r.Backups {
+		if red := redactURLPassword(b.Repository); red != b.Repository {
+			pairs = append(pairs, b.Repository, red)
+		}
+	}
+	rep := strings.NewReplacer(pairs...)
+	return func(msg string) string { return rep.Replace(sys.Scrub(msg)) }
+}

@@ -1,0 +1,272 @@
+package system
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"diskyard/internal/alert"
+	"diskyard/internal/fileutil"
+)
+
+// Config is the site-specific part of an install. Nothing about a particular
+// host is compiled in; it all comes from this file.
+type Config struct {
+	// Listen is the address the web UI is served on. Keep it on loopback and
+	// put a TLS-terminating reverse proxy in front.
+	Listen string `json:"listen"`
+	// ShareRoots are the only directories shares may live in.
+	ShareRoots []string `json:"share_roots"`
+	// StateFile is where the share definitions are stored.
+	StateFile string `json:"state_file"`
+	// SambaInclude is the generated file; SambaMain must include it.
+	SambaInclude string `json:"samba_include"`
+	SambaMain    string `json:"samba_main"`
+	// NFSExports is the generated exports file, read by exportfs from
+	// /etc/exports.d.
+	NFSExports string `json:"nfs_exports"`
+	// AdminPasswordHash is written by "diskyard passwd".
+	AdminPasswordHash string `json:"admin_password_hash"`
+	// SecureCookies marks the session cookie HTTPS-only. Turn it off only for
+	// plain-HTTP testing on loopback.
+	SecureCookies bool `json:"secure_cookies"`
+	// OIDC, when set, offers single sign-on through an OpenID provider.
+	OIDC *OIDCConfig `json:"oidc,omitempty"`
+	// Backups are the backups whose state diskyard reports (internal/backup);
+	// it never runs them.
+	Backups []BackupConfig `json:"backups,omitempty"`
+	// Alerts, when set, sends problems to webhooks or email
+	// (internal/alert). Only "diskyard serve" sends them.
+	Alerts *alert.Config `json:"alerts,omitempty"`
+}
+
+// OIDCConfig describes the OpenID Connect provider used for single sign-on.
+type OIDCConfig struct {
+	// Name labels the sign-in button.
+	Name     string `json:"name,omitempty"`
+	Issuer   string `json:"issuer"`
+	ClientID string `json:"client_id"`
+	// ClientSecretFile holds the client secret, kept out of this file so the
+	// config can be shown or copied without leaking it. Empty means a public
+	// client, protected by PKCE alone.
+	ClientSecretFile string `json:"client_secret_file,omitempty"`
+	RedirectURL      string `json:"redirect_url"`
+	// A provider account becomes admin only if it matches one of these.
+	AllowedSubjects []string `json:"allowed_subjects"`
+	AllowedEmails   []string `json:"allowed_emails"`
+	AllowedGroups   []string `json:"allowed_groups"`
+	// A provider account on none of the lists above that matches one of
+	// these becomes a viewer: it may look at everything and change nothing.
+	ViewerSubjects []string `json:"viewer_subjects,omitempty"`
+	ViewerEmails   []string `json:"viewer_emails,omitempty"`
+	ViewerGroups   []string `json:"viewer_groups,omitempty"`
+	// DisablePassword turns password sign-in off, leaving only the provider.
+	DisablePassword bool `json:"disable_password"`
+}
+
+const oidcCallbackPath = "/api/oidc/callback"
+
+// HasAdminList reports whether any provider account can become admin.
+func (o *OIDCConfig) HasAdminList() bool {
+	return len(o.AllowedSubjects)+len(o.AllowedEmails)+len(o.AllowedGroups) > 0
+}
+
+// DisplayName is the provider's label, with a default.
+func (o *OIDCConfig) DisplayName() string {
+	if o.Name == "" {
+		return "single sign-on"
+	}
+	return o.Name
+}
+
+// checkProviderURL accepts https, or plain http only to this machine, where
+// nothing on the network can read or alter the exchange.
+func checkProviderURL(label, raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return nil, fmt.Errorf("config: oidc %s %q must be an absolute URL without query, fragment or credentials", label, raw)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !IsLoopbackHost(u.Hostname()) {
+			return nil, fmt.Errorf("config: oidc %s %q must use https (plain http is allowed only for localhost)", label, raw)
+		}
+	default:
+		return nil, fmt.Errorf("config: oidc %s %q must be an https URL", label, raw)
+	}
+	return u, nil
+}
+
+// IsLoopbackHost reports whether host names this machine.
+func IsLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (o *OIDCConfig) validate() error {
+	if _, err := checkProviderURL("issuer", o.Issuer); err != nil {
+		return err
+	}
+	ru, err := checkProviderURL("redirect_url", o.RedirectURL)
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(ru.Path, oidcCallbackPath) {
+		return fmt.Errorf("config: oidc redirect_url must end in %s, the path diskyard answers on", oidcCallbackPath)
+	}
+	if o.ClientID == "" {
+		return errors.New("config: oidc client_id is required")
+	}
+	if o.ClientSecretFile != "" && (!filepath.IsAbs(o.ClientSecretFile) || filepath.Clean(o.ClientSecretFile) != o.ClientSecretFile) {
+		return fmt.Errorf("config: oidc client_secret_file must be a clean absolute path, got %q", o.ClientSecretFile)
+	}
+	if !o.HasAdminList() && len(o.ViewerSubjects)+len(o.ViewerEmails)+len(o.ViewerGroups) == 0 {
+		return errors.New("config: oidc needs at least one of allowed_subjects, allowed_emails, allowed_groups or the viewer_ lists; without one, anyone with an account at the provider could sign in")
+	}
+	if !o.HasAdminList() && o.DisablePassword {
+		return errors.New("config: oidc has only viewer lists and disable_password is on, so nobody could be admin; add allowed_subjects, allowed_emails or allowed_groups, or turn disable_password off")
+	}
+	for _, list := range [][]string{o.AllowedSubjects, o.AllowedEmails, o.AllowedGroups, o.ViewerSubjects, o.ViewerEmails, o.ViewerGroups} {
+		for _, v := range list {
+			if strings.TrimSpace(v) == "" {
+				return errors.New("config: oidc allow lists may not contain empty entries")
+			}
+		}
+	}
+	return nil
+}
+
+// ReadOIDCSecret reads the client secret file. It must not be readable by
+// group or others, since the secret lets anyone act as diskyard at the
+// provider.
+func ReadOIDCSecret(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("oidc client secret: %w", err)
+	}
+	defer func() { _ = f.Close() }() // read-only; nothing to lose on close
+	fi, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("oidc client secret: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("oidc client secret %s is not a regular file", path)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("oidc client secret %s is readable by group or others (mode %04o); run chmod 600 on it", path, fi.Mode().Perm())
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return "", fmt.Errorf("oidc client secret: %w", err)
+	}
+	secret := strings.TrimSpace(string(data))
+	if secret == "" {
+		return "", fmt.Errorf("oidc client secret %s is empty", path)
+	}
+	return secret, nil
+}
+
+func DefaultConfig() Config {
+	return Config{
+		Listen:        "127.0.0.1:8480",
+		ShareRoots:    []string{"/mnt", "/srv"},
+		StateFile:     "/var/lib/diskyard/state.json",
+		SambaInclude:  "/etc/samba/diskyard.conf",
+		SambaMain:     "/etc/samba/smb.conf",
+		NFSExports:    "/etc/exports.d/diskyard.exports",
+		SecureCookies: true,
+	}
+}
+
+// DevConfig keeps every file under dir, for running without touching the host.
+func DevConfig(dir string) Config {
+	return Config{
+		Listen:        "127.0.0.1:8480",
+		ShareRoots:    []string{filepath.Join(dir, "mnt")},
+		StateFile:     filepath.Join(dir, "state.json"),
+		SambaInclude:  filepath.Join(dir, "etc/samba/diskyard.conf"),
+		SambaMain:     filepath.Join(dir, "etc/samba/smb.conf"),
+		NFSExports:    filepath.Join(dir, "etc/exports.d/diskyard.exports"),
+		SecureCookies: false,
+	}
+}
+
+// Validate checks the config; LoadConfig calls it, and so must anything that
+// builds a Config in code.
+func (c *Config) Validate() error {
+	if c.OIDC != nil {
+		if err := c.OIDC.validate(); err != nil {
+			return err
+		}
+	}
+	for label, p := range map[string]string{
+		"state_file": c.StateFile, "samba_include": c.SambaInclude,
+		"samba_main": c.SambaMain, "nfs_exports": c.NFSExports,
+	} {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return fmt.Errorf("config: %s must be a clean absolute path, got %q", label, p)
+		}
+	}
+	if filepath.Ext(c.NFSExports) != ".exports" {
+		return errors.New("config: nfs_exports must end in .exports or exportfs will ignore it")
+	}
+	if len(c.ShareRoots) == 0 {
+		return errors.New("config: share_roots must list at least one directory")
+	}
+	for _, r := range c.ShareRoots {
+		if !filepath.IsAbs(r) || filepath.Clean(r) != r || r == "/" {
+			return fmt.Errorf("config: share root %q must be a clean absolute path other than /", r)
+		}
+	}
+	if c.Listen == "" {
+		return errors.New("config: listen is required")
+	}
+	if c.Alerts != nil {
+		if err := c.Alerts.Validate(); err != nil {
+			return err
+		}
+	}
+	return ValidateBackups(c.Backups)
+}
+
+// LoadConfig reads a JSON config file on top of the defaults. Unknown keys are
+// an error, so a typo is noticed instead of silently ignored.
+func LoadConfig(path string) (Config, error) {
+	c := DefaultConfig()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return c, fmt.Errorf("config %s: %w", path, err)
+	}
+	return c, c.Validate()
+}
+
+// SaveConfig writes the config back, used by "diskyard passwd".
+func SaveConfig(path string, c Config) error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(path, append(data, '\n'), 0o600)
+}
+
+// WriteAtomic replaces path with data so a reader sees either the old file or
+// the new one, never a partial write. See fileutil.WriteAtomic.
+func WriteAtomic(path string, data []byte, perm os.FileMode) error {
+	return fileutil.WriteAtomic(path, data, perm)
+}

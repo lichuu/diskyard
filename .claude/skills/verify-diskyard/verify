@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Verification helper for diskyard. Usage: verify <launch [demo]|doctor|browser|state [run]|cleanup> [...]
+# Everything it creates lives in .dev/verify/ (git-ignored). It drives only the
+# instance it started itself, on its own port and its own fake host.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+work=$repo/.dev/verify
+port=${DISKYARD_VERIFY_PORT:-8482}
+url=http://127.0.0.1:$port
+export DISKYARD_DEV_PASSWORD=verify-password
+# Dev mode's built-in fake sign-in provider, so single sign-on can be driven too.
+export DISKYARD_DEV_OIDC=1
+
+alive() { [ -f "$work/pid" ] && kill -0 "$(cat "$work/pid")" 2>/dev/null; }
+
+chromium_path() {
+	if [ -n "${DISKYARD_CHROMIUM:-}" ]; then echo "$DISKYARD_CHROMIUM"; return; fi
+	for c in chromium chromium-browser google-chrome; do
+		if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return; fi
+	done
+}
+
+case "${1:-}" in
+launch)
+	if alive; then echo "already running (pid $(cat "$work/pid")); run: verify cleanup" >&2; exit 1; fi
+	mkdir -p "$work" "$repo/.dev/gocache"
+	version=verify-$(date +%s)
+	echo "building $version"
+	if command -v go >/dev/null 2>&1; then
+		(cd "$repo" && CGO_ENABLED=0 GOFLAGS=-buildvcs=false go build -ldflags "-X main.version=$version" -o "$work/diskyard" ./cmd/diskyard)
+	else
+		docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/src/.dev/gocache \
+			-e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -v "$repo":/src -w /src golang:1-bookworm \
+			go build -ldflags "-X main.version=$version" -o .dev/verify/diskyard ./cmd/diskyard
+	fi
+	if [ ! -d "$work/pw/node_modules/playwright-core" ]; then
+		echo "installing playwright-core into .dev/verify/pw"
+		npm install --prefix "$work/pw" --no-audit --no-fund --silent playwright-core
+	fi
+	rm -rf "$work/host"
+	echo "$version" >"$work/version"
+	# "launch demo" starts the public demo (sample data, no password) instead
+	# of the empty fake host. Its files live in a temp directory of its own.
+	if [ "${2:-}" = demo ]; then
+		nohup "$work/diskyard" demo --listen "127.0.0.1:$port" --reset 0 >"$work/server.log" 2>&1 &
+	else
+		nohup "$work/diskyard" serve --dev "$work/host" --listen "127.0.0.1:$port" >"$work/server.log" 2>&1 &
+	fi
+	echo $! >"$work/pid"
+	for _ in $(seq 50); do
+		if curl -fsS "$url/api/session" >/dev/null 2>&1; then echo "ready: $url (pid $(cat "$work/pid"), password $DISKYARD_DEV_PASSWORD)"; exit 0; fi
+		sleep 0.1
+	done
+	echo "did not become ready; see $work/server.log" >&2; exit 1
+	;;
+doctor)
+	ok=0
+	say() { printf '%-4s %s\n' "$1" "$2"; [ "$1" = ok ] || ok=1; }
+	if alive; then
+		pid=$(cat "$work/pid")
+		if [ "$(readlink "/proc/$pid/exe")" = "$work/diskyard" ]; then say ok "process $pid is the binary built by launch"; else say FAIL "pid $pid is not our binary"; fi
+	else
+		say FAIL "no instance started by 'verify launch'"
+	fi
+	want=$(cat "$work/version" 2>/dev/null || true)
+	got=$(curl -fsS "$url/api/session" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+	if [ -n "$want" ] && [ "$got" = "$want" ]; then say ok "$url answers as build $got"; else say FAIL "$url answers as build '${got:-nothing}', expected '${want:-none}'"; fi
+	if grep -q 'no system command will run' "$work/server.log" 2>/dev/null; then say ok "fake host, no system command runs"; else say FAIL "server log does not show dev mode"; fi
+	if [ -d "$work/pw/node_modules/playwright-core" ]; then say ok "playwright-core installed"; else say FAIL "playwright-core missing (run launch)"; fi
+	c=$(chromium_path); if [ -n "$c" ]; then say ok "browser: $c"; else say FAIL "no chromium found; set DISKYARD_CHROMIUM"; fi
+	exit $ok
+	;;
+browser)
+	shift
+	alive || { echo "no instance; run: verify launch" >&2; exit 1; }
+	NODE_PATH="$work/pw/node_modules" DISKYARD_CHROMIUM="$(chromium_path)" \
+		DISKYARD_URL="$url/" DISKYARD_EVIDENCE="$work/evidence" node "$here/drive.js" "$@"
+	;;
+state)
+	# A second, read-only view of what the server stored and wrote.
+	# With a run name the same text is also saved next to that run's evidence.
+	show() {
+		for f in state.json etc/samba/diskyard.conf etc/exports.d/diskyard.exports etc/samba/smb.conf accounts.json; do
+			echo "### $f"
+			if [ -f "$work/host/$f" ]; then cat "$work/host/$f"; else echo "(absent)"; fi
+			echo
+		done
+	}
+	if [ -n "${2:-}" ]; then mkdir -p "$work/evidence/$2"; show | tee "$work/evidence/$2/state.txt"; else show; fi
+	;;
+cleanup)
+	if [ -f "$work/pid" ]; then
+		pid=$(cat "$work/pid")
+		if kill -0 "$pid" 2>/dev/null && [ "$(readlink "/proc/$pid/exe")" = "$work/diskyard" ]; then kill "$pid"; echo "stopped pid $pid"; fi
+		rm -f "$work/pid"
+	fi
+	rm -rf "$work/host" "$work/version"
+	echo "evidence kept in $work/evidence"
+	;;
+*)
+	sed -n '2,4p' "$0" >&2; exit 2
+	;;
+esac

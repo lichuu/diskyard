@@ -1,0 +1,12 @@
+sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+udev /dev devtmpfs rw,nosuid,relatime,size=8123456k,nr_inodes=2030864,mode=755,inode64 0 0
+/dev/nvme0n1p2 / ext4 rw,relatime,errors=remount-ro 0 0
+/dev/nvme0n1p1 /boot/efi vfat rw,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro 0 0
+tank /tank zfs rw,relatime,xattr,noacl,casesensitive 0 0
+tank/media /tank/media zfs rw,relatime,xattr,noacl,casesensitive 0 0
+/dev/md0 /srv/mirror ext4 rw,relatime 0 0
+/dev/sdc1 /mnt/disk1 xfs rw,relatime,attr2,inode64,logbufs=8,logbsize=32k,noquota 0 0
+/dev/sdd1 /mnt/disk2 xfs rw,relatime,attr2,inode64,logbufs=8,logbsize=32k,noquota 0 0
+disk1:disk2 /mnt/storage fuse.mergerfs rw,relatime,user_id=0,group_id=0,default_permissions,allow_other 0 0
+/mnt/ssd*:/mnt/old\040disk /mnt/fast\040pool fuse.mergerfs rw,relatime,user_id=0,group_id=0,default_permissions,allow_other 0 0

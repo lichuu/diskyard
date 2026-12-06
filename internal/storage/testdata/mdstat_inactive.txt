@@ -1,0 +1,5 @@
+Personalities : 
+md127 : inactive sdh1[1](S) sdg1[0](S)
+      7813771264 blocks super 1.2
+       
+unused devices: <none>

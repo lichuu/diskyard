@@ -1,0 +1,183 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+
+	"diskyard/internal/system"
+)
+
+// adminOnly are the routes a viewer may not call. With viewerPOSTs and the
+// GET routes they must cover every registered route, so a route added later
+// fails this test until someone decides who may call it.
+var adminOnly = map[string]bool{
+	"POST /api/shares":               true,
+	"PUT /api/shares/{name}":         true,
+	"DELETE /api/shares/{name}":      true,
+	"POST /api/apply":                true,
+	"POST /api/users":                true,
+	"PUT /api/users/{name}/password": true,
+	"DELETE /api/users/{name}":       true,
+	"POST /api/alerts/test":          true,
+	"POST /api/folders":              true,
+	"PUT /api/folders":               true,
+}
+
+func TestEveryRouteHasARole(t *testing.T) {
+	f := newFixture(t, true)
+	var patterns []string
+	for p := range f.srv.routes() {
+		patterns = append(patterns, p)
+	}
+	sort.Strings(patterns)
+	for _, p := range patterns {
+		method, _, ok := strings.Cut(p, " ")
+		switch {
+		case !ok:
+			// The /api/ catch-all answers 404 to anyone signed in; a
+			// viewer's non-GET request to it is refused first.
+			if p != "/api/" {
+				t.Errorf("route %q has no method", p)
+			}
+		case method == http.MethodGet:
+			if adminOnly[p] || viewerPOSTs[p] {
+				t.Errorf("%s is a GET route listed as a change", p)
+			}
+		case viewerPOSTs[p] && adminOnly[p]:
+			t.Errorf("%s is both allowed to viewers and admin only", p)
+		case !viewerPOSTs[p] && !adminOnly[p]:
+			t.Errorf("%s is a new non-GET route: add it to viewerPOSTs (it changes nothing) or to adminOnly in this test", p)
+		}
+	}
+	for p := range adminOnly {
+		if _, ok := f.srv.routes()[p]; !ok {
+			t.Errorf("adminOnly lists %s, which is not a route", p)
+		}
+	}
+	for p := range viewerPOSTs {
+		if _, ok := f.srv.routes()[p]; !ok {
+			t.Errorf("viewerPOSTs lists %s, which is not a route", p)
+		}
+	}
+}
+
+// concrete turns a route pattern into a request path.
+func concrete(pattern string) (method, path string) {
+	method, path, _ = strings.Cut(pattern, " ")
+	path = strings.ReplaceAll(path, "{name}", "media")
+	if method == http.MethodDelete && strings.HasPrefix(path, "/api/shares/") {
+		path += "?revision=0"
+	}
+	return method, path
+}
+
+func TestViewerCanLookButNotChange(t *testing.T) {
+	f := newFixture(t, true)
+	token, err := f.srv.newSession("sub:viewer-1 <v@example.com>", RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"revision":0,"share":{},"name":"x","password":"a good password","path":"/mnt/x","group":"users","mode":"2775"}`
+	for p := range adminOnly {
+		method, path := concrete(p)
+		w := f.do(method, path, body, token)
+		wantError(t, w, http.StatusForbidden, "forbidden")
+		if !strings.Contains(w.Body.String(), "This account can look but not change anything.") {
+			t.Errorf("%s: %s", p, w.Body)
+		}
+	}
+	// A method no route has is refused too, before it learns that.
+	wantError(t, f.do("PATCH", "/api/state", "{}", token), http.StatusForbidden, "forbidden")
+	if len(f.runner.Calls) != 0 {
+		t.Errorf("a viewer's request reached the host: %q", f.runner.Calls)
+	}
+	data, _ := os.ReadFile(f.srv.App.AuditPath())
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != len(adminOnly)+1 {
+		t.Fatalf("%d audit lines, want %d:\n%s", len(lines), len(adminOnly)+1, data)
+	}
+	for _, l := range lines {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(l), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e["outcome"] != "forbidden" || e["actor"] != "sub:viewer-1 <v@example.com>" || e["action"] != "request" {
+			t.Errorf("audit line %s", l)
+		}
+	}
+
+	// Every GET route, and the three harmless POSTs, work.
+	for p := range f.srv.routes() {
+		method, path := concrete(p)
+		if method != http.MethodGet {
+			continue
+		}
+		if w := f.do(method, path, "", token); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {
+			t.Errorf("viewer GET %s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if w := f.do("POST", "/api/preview", `{"share":{"name":"x","path":"/nowhere","smb":{"enabled":false},"nfs":{"enabled":false}},"original":""}`, token); w.Code == http.StatusForbidden {
+		t.Errorf("preview: %d", w.Code)
+	}
+	if w := f.do("POST", "/api/backups/check", "", token); w.Code != http.StatusNoContent {
+		t.Errorf("backups check: %d", w.Code)
+	}
+	var sess map[string]any
+	decodeBody(t, f.do("GET", "/api/session", "", token), &sess)
+	if sess["role"] != RoleViewer || sess["authenticated"] != true {
+		t.Errorf("session %v", sess)
+	}
+	if w := f.do("POST", "/api/logout", "", token); w.Code != http.StatusNoContent {
+		t.Errorf("logout: %d", w.Code)
+	}
+	admin := f.login(t)
+	decodeBody(t, f.do("GET", "/api/session", "", admin), &sess)
+	if sess["role"] != RoleAdmin {
+		t.Errorf("admin session %v", sess)
+	}
+}
+
+// Single sign-on: the admin lists give admin, the viewer lists viewer, and
+// someone on both is admin. A viewer-only account cannot change anything.
+func TestOIDCViewerRole(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*system.OIDCConfig)
+		want string
+	}{
+		{"viewer subject", func(c *system.OIDCConfig) { c.AllowedSubjects = nil; c.ViewerSubjects = []string{"user-123"} }, RoleViewer},
+		{"viewer group", func(c *system.OIDCConfig) {
+			c.AllowedSubjects = []string{"someone-else"}
+			c.ViewerGroups = []string{"staff"}
+		}, RoleViewer},
+		{"viewer email", func(c *system.OIDCConfig) {
+			c.AllowedSubjects = []string{"someone-else"}
+			c.ViewerEmails = []string{"ADMIN@example.com"}
+		}, RoleViewer},
+		{"on both lists", func(c *system.OIDCConfig) { c.ViewerSubjects = []string{"user-123"} }, RoleAdmin},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newOIDCFixture(t, tt.edit)
+			w := f.signIn(t)
+			c := cookieNamed(w, cookieName)
+			if w.Code != http.StatusOK || c == nil {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			var sess map[string]any
+			decodeBody(t, f.do("GET", "/api/session", "", c.Value), &sess)
+			if sess["role"] != tt.want {
+				t.Fatalf("role %v, want %s", sess["role"], tt.want)
+			}
+			status := f.do("POST", "/api/apply", `{"revision":0}`, c.Value).Code
+			if (tt.want == RoleViewer) != (status == http.StatusForbidden) {
+				t.Errorf("apply as %s: %d", tt.want, status)
+			}
+		})
+	}
+	f := newOIDCFixture(t, func(c *system.OIDCConfig) { c.AllowedSubjects = []string{"x"}; c.ViewerSubjects = []string{"y"} })
+	wantRefused(t, f.signIn(t), http.StatusForbidden, "not allowed")
+}

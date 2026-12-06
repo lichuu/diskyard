@@ -1,0 +1,38 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 3],
+    "svn_revision": "5338",
+    "platform_info": "x86_64-linux-6.1.0-27-amd64",
+    "build_info": "(local build)",
+    "argv": ["smartctl", "--json=c", "--nocheck=standby", "--info", "--health", "--attributes", "/dev/sdb"],
+    "exit_status": 24
+  },
+  "local_time": {"time_t": 1762740000, "asctime": "Mon Nov 10 02:00:00 2025 UTC"},
+  "device": {"name": "/dev/sdb", "info_name": "/dev/sdb [SAT]", "type": "sat", "protocol": "ATA"},
+  "model_family": "Seagate IronWolf",
+  "model_name": "ST4000VN008-2DR166",
+  "serial_number": "ZTEST0002",
+  "firmware_version": "SC60",
+  "user_capacity": {"blocks": 7814037168, "bytes": 4000787030016},
+  "logical_block_size": 512,
+  "physical_block_size": 4096,
+  "rotation_rate": 5980,
+  "in_smartctl_database": true,
+  "smart_support": {"available": true, "enabled": true},
+  "smart_status": {"passed": false},
+  "ata_smart_attributes": {
+    "revision": 10,
+    "table": [
+      {"id": 1, "name": "Raw_Read_Error_Rate", "value": 64, "worst": 55, "thresh": 44, "when_failed": "", "flags": {"value": 15, "string": "POSR-- ", "prefailure": true, "updated_online": true, "performance": true, "error_rate": true, "event_count": false, "auto_keep": false}, "raw": {"value": 3184917, "string": "3184917"}},
+      {"id": 5, "name": "Reallocated_Sector_Ct", "value": 5, "worst": 5, "thresh": 10, "when_failed": "now", "flags": {"value": 51, "string": "PO--CK ", "prefailure": true, "updated_online": true, "performance": false, "error_rate": false, "event_count": true, "auto_keep": true}, "raw": {"value": 1832, "string": "1832"}},
+      {"id": 9, "name": "Power_On_Hours", "value": 48, "worst": 48, "thresh": 0, "when_failed": "", "flags": {"value": 50, "string": "-O--CK ", "prefailure": false, "updated_online": true, "performance": false, "error_rate": false, "event_count": true, "auto_keep": true}, "raw": {"value": 45810, "string": "45810"}},
+      {"id": 194, "name": "Temperature_Celsius", "value": 39, "worst": 52, "thresh": 0, "when_failed": "", "flags": {"value": 34, "string": "-O---K ", "prefailure": false, "updated_online": true, "performance": false, "error_rate": false, "event_count": false, "auto_keep": true}, "raw": {"value": 39, "string": "39 (0 16 0 0 0)"}},
+      {"id": 197, "name": "Current_Pending_Sector", "value": 100, "worst": 100, "thresh": 0, "when_failed": "", "flags": {"value": 18, "string": "-O--C- ", "prefailure": false, "updated_online": true, "performance": false, "error_rate": false, "event_count": true, "auto_keep": false}, "raw": {"value": 24, "string": "24"}},
+      {"id": 198, "name": "Offline_Uncorrectable", "value": 100, "worst": 100, "thresh": 0, "when_failed": "", "flags": {"value": 16, "string": "----C- ", "prefailure": false, "updated_online": false, "performance": false, "error_rate": false, "event_count": true, "auto_keep": false}, "raw": {"value": 24, "string": "24"}}
+    ]
+  },
+  "power_on_time": {"hours": 45810},
+  "power_cycle_count": 91,
+  "temperature": {"current": 39}
+}

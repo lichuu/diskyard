@@ -1,0 +1,35 @@
+{
+  "listen": "127.0.0.1:8480",
+  "share_roots": ["/mnt", "/srv"],
+  "state_file": "/var/lib/diskyard/state.json",
+  "samba_include": "/etc/samba/diskyard.conf",
+  "samba_main": "/etc/samba/smb.conf",
+  "nfs_exports": "/etc/exports.d/diskyard.exports",
+  "admin_password_hash": "",
+  "secure_cookies": true,
+  "backups": [
+    {
+      "name": "offsite",
+      "kind": "restic",
+      "repository": "s3:https://s3.example.com/backups/nas",
+      "env_file": "/etc/diskyard/backup-offsite.env",
+      "max_age_hours": 36,
+      "host": "nas.example.com"
+    },
+    {
+      "name": "local",
+      "kind": "borg",
+      "repository": "/mnt/backup/borg",
+      "env_file": "/etc/diskyard/backup-local.env",
+      "max_age_hours": 48
+    },
+    {
+      "name": "pbs",
+      "kind": "pbs",
+      "repository": "backup@pbs!diskyard@pbs.example.com:store",
+      "env_file": "/etc/diskyard/backup-pbs.env",
+      "namespace": "site/nas",
+      "backup_id": "host/nas"
+    }
+  ]
+}

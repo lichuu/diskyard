@@ -1,0 +1,863 @@
+// Package web serves the JSON API described in DESIGN.md and the embedded UI.
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"diskyard/internal/app"
+	"diskyard/internal/model"
+)
+
+//go:embed static
+var staticFiles embed.FS
+
+const (
+	cookieName      = "diskyard_session"
+	sessionLifetime = 12 * time.Hour
+	maxBody         = 64 << 10
+	maxFailures     = 5
+	failureWindow   = time.Minute
+	lockout         = time.Minute
+	// maxDemoSessions caps live sessions in demo mode, where anyone may
+	// sign in; the oldest is dropped to make room.
+	maxDemoSessions = 500
+)
+
+const csp = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+type Server struct {
+	App           *app.App
+	PasswordHash  string
+	SecureCookies bool
+	Version       string
+	Log           *log.Logger
+	// Now is replaceable so tests can move the clock.
+	Now func() time.Time
+	// OIDC, when set, offers single sign-on.
+	OIDC *OIDC
+	// DevIDP, when set, is served under /dev-idp/. Only "serve --dev" sets it.
+	DevIDP http.Handler
+	// Demo makes this a public demonstration: anyone may sign in without a
+	// password, there is no single sign-on, and the session reports demo
+	// mode. Only "diskyard demo" sets it.
+	Demo bool
+	// DemoResetMinutes is how often the demo goes back to its sample data,
+	// 0 for never; shown to visitors.
+	DemoResetMinutes int
+
+	mu sync.Mutex
+	// Keyed by the SHA-256 of the token, so the map lookup does not compare
+	// secret bytes and a heap dump does not hold usable tokens.
+	sessions map[[32]byte]session
+
+	// loginMu also serialises password checks: each costs a 600,000-round
+	// PBKDF2, and parallel guesses must not outrun the failure count.
+	loginMu     sync.Mutex
+	failures    []time.Time
+	lockedUntil time.Time
+	// Refused attempts while throttled are logged as the first one, then at
+	// most one summary per minute: throttled counts those not yet logged,
+	// throttleLogged is when the last line was written.
+	throttled      int
+	throttleLogged time.Time
+}
+
+// throttleSummaryEvery is how often refused sign-ins are summed up in the
+// audit log while the throttle holds.
+const throttleSummaryEvery = time.Minute
+
+func New(a *app.App, passwordHash string, secureCookies bool, version string, logger *log.Logger) *Server {
+	return &Server{
+		App: a, PasswordHash: passwordHash, SecureCookies: secureCookies,
+		Version: version, Log: logger, Now: time.Now,
+		sessions: map[[32]byte]session{},
+	}
+}
+
+// HTTPServer wraps the handler with timeouts. The write timeout is long
+// because a change can run testparm, exportfs and smbcontrol in turn, each
+// allowed 30 seconds by the runner.
+func (s *Server) HTTPServer(addr string) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          s.Log,
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/session", s.handleSession)
+	mux.HandleFunc("POST /api/login", s.handleLogin)
+	// Signing in through the provider happens before there is a session.
+	// A demo has no single sign-on, so the routes do not exist there.
+	if !s.Demo {
+		mux.HandleFunc("GET /api/oidc/login", s.handleOIDCLogin)
+		mux.HandleFunc("GET /api/oidc/callback", s.handleOIDCCallback)
+	}
+	if s.DevIDP != nil {
+		mux.Handle("/dev-idp/", s.DevIDP)
+	}
+	for pattern, h := range s.routes() {
+		mux.Handle(pattern, s.requireSession(pattern, h))
+	}
+	static, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		panic(err)
+	}
+	// Registered for every method because "GET /" would conflict with the
+	// "/api/" catch-all above; the method is checked here instead.
+	files := http.FileServerFS(static)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path == "/sw.js" {
+			// The browser must revalidate the service worker every time, so
+			// the worker from a new binary takes over at once.
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		files.ServeHTTP(w, r)
+	})
+
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.Log.Printf("refused cross-origin %s %q", r.Method, r.URL.Path)
+		writeError(w, http.StatusForbidden, "forbidden", "Cross-origin requests are refused.")
+	}))
+	return securityHeaders(cop.Handler(mux))
+}
+
+// routes are the API routes that need a session, by ServeMux pattern.
+// requireSession decides from the pattern what a viewer may call.
+func (s *Server) routes() map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
+		"POST /api/logout":               s.handleLogout,
+		"GET /api/state":                 s.handleState,
+		"POST /api/shares":               s.handleCreateShare,
+		"PUT /api/shares/{name}":         s.handleUpdateShare,
+		"DELETE /api/shares/{name}":      s.handleDeleteShare,
+		"POST /api/apply":                s.handleApply,
+		"POST /api/preview":              s.handlePreview,
+		"POST /api/users":                s.handleAddUser,
+		"PUT /api/users/{name}/password": s.handleSetPassword,
+		"DELETE /api/users/{name}":       s.handleDeleteUser,
+		"GET /api/audit":                 s.handleAudit,
+		"GET /api/storage":               s.handleStorage,
+		"GET /api/backups":               s.handleBackups,
+		"POST /api/backups/check":        s.handleBackupsCheck,
+		"GET /api/clients":               s.handleClients,
+		"GET /api/alerts":                s.handleAlerts,
+		"POST /api/alerts/test":          s.handleAlertsTest,
+		"GET /api/folders":               s.handleFolders,
+		"POST /api/folders":              s.handleCreateFolder,
+		"PUT /api/folders":               s.handleSetFolder,
+		// Anything else under /api, including a known path with the wrong
+		// method, still needs a session before it learns it does not exist.
+		"/api/": func(w http.ResponseWriter, r *http.Request) {
+			writeError(w, http.StatusNotFound, app.CodeNotFound, "No such API endpoint.")
+		},
+	}
+}
+
+// Roles. The admin password always gives admin; single sign-on gives admin
+// or viewer by its allow lists; demo visitors are admin of the pretend
+// server.
+const (
+	RoleAdmin  = "admin"
+	RoleViewer = "viewer"
+)
+
+// viewerPOSTs are the only routes other than GET a viewer may call: they
+// change nothing. Every other method and route is refused to viewers, so a
+// route added later is admin-only unless it is listed here.
+var viewerPOSTs = map[string]bool{
+	"POST /api/preview":       true,
+	"POST /api/logout":        true,
+	"POST /api/backups/check": true,
+}
+
+// viewerMay reports whether a viewer may call the route registered as
+// pattern with method (the method of the request: the "/api/" catch-all has
+// none in its pattern).
+func viewerMay(pattern, method string) bool {
+	if method == http.MethodGet || method == http.MethodHead {
+		return true
+	}
+	return viewerPOSTs[pattern]
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", csp)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// --- responses ---
+
+type errorBody struct {
+	Error string `json:"error"`
+	Code  string `json:"code"`
+	// Detail is an optional machine-readable hint, such as
+	// {"missingFolder": "/mnt/new"}.
+	Detail any `json:"detail,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	// The status is already sent; a failed write means the client went away
+	// and there is nobody left to tell.
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, errorBody{Error: msg, Code: code})
+}
+
+var statusOf = map[string]int{
+	app.CodeInvalid:  http.StatusUnprocessableEntity,
+	app.CodeStale:    http.StatusConflict,
+	app.CodeInUse:    http.StatusConflict,
+	app.CodeNotFound: http.StatusNotFound,
+	app.CodeInternal: http.StatusInternalServerError,
+	app.CodeBusy:     http.StatusConflict,
+}
+
+// fail writes err as an API error. Only app.Error messages are shown; anything
+// else is unexpected, so the client gets a fixed sentence and the log the rest.
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	var ae *app.Error
+	if errors.As(err, &ae) {
+		if st, ok := statusOf[ae.Code]; ok {
+			writeJSON(w, st, errorBody{Error: ae.Msg, Code: ae.Code, Detail: ae.Detail})
+			return
+		}
+	}
+	s.Log.Printf("unexpected error: %q", err.Error())
+	writeError(w, http.StatusInternalServerError, app.CodeInternal, "Something went wrong on the host; the details are in the server log.")
+}
+
+// logResult writes the one line per mutation. Names come from the client, so
+// they are quoted to keep the log one line per event. Only host failures carry
+// their message: a JSON decode error can quote part of the body, which may be
+// a password.
+func (s *Server) logResult(action, target string, err error) {
+	if err == nil {
+		s.Log.Printf("%s %q: ok", action, target)
+		return
+	}
+	var ae *app.Error
+	if errors.As(err, &ae) && ae.Code != app.CodeInternal {
+		s.Log.Printf("%s %q: %s", action, target, ae.Code)
+		return
+	}
+	s.Log.Printf("%s %q: internal: %q", action, target, err.Error())
+}
+
+// decode reads a JSON body: at most maxBody bytes, no unknown fields, and
+// nothing after the value.
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if err == nil {
+		if _, terr := dec.Token(); terr != io.EOF {
+			err = errors.New("unexpected data after the JSON value")
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		return &app.Error{Code: app.CodeInvalid, Msg: "The request body is larger than 64 KiB."}
+	}
+	// Shown to the client that sent the body, never logged (see logResult).
+	return &app.Error{Code: app.CodeInvalid, Msg: "The request body is not valid: " + err.Error()}
+}
+
+func needRevision(rev *int) error {
+	if rev == nil {
+		return &app.Error{Code: app.CodeInvalid, Msg: "revision is required."}
+	}
+	return nil
+}
+
+// --- sessions ---
+
+// session is one signed-in browser: when it expires and who it belongs to,
+// for the audit log.
+type session struct {
+	exp   time.Time
+	actor string
+	// role is RoleAdmin or RoleViewer, fixed at sign-in, so a change of the
+	// allow lists takes effect at the next sign-in.
+	role string
+}
+
+func tokenKey(token string) [32]byte { return sha256.Sum256([]byte(token)) }
+
+// newSession starts a session for actor: "admin" for the password, the
+// subject and email for single sign-on, "visitor" in demo mode.
+func (s *Server) newSession(actor, role string) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(b)
+	now := s.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, sess := range s.sessions {
+		if !now.Before(sess.exp) {
+			delete(s.sessions, k)
+		}
+	}
+	if s.Demo {
+		// Every session has the same lifetime, so the one that expires
+		// first is the oldest.
+		for len(s.sessions) >= maxDemoSessions {
+			var oldest [32]byte
+			var first time.Time
+			for k, sess := range s.sessions {
+				if first.IsZero() || sess.exp.Before(first) {
+					oldest, first = k, sess.exp
+				}
+			}
+			delete(s.sessions, oldest)
+		}
+	}
+	s.sessions[tokenKey(token)] = session{exp: now.Add(sessionLifetime), actor: actor, role: role}
+	return token, nil
+}
+
+func (s *Server) validSession(r *http.Request) bool {
+	_, ok := s.sessionOf(r)
+	return ok
+}
+
+// sessionOf returns the request's session.
+func (s *Server) sessionOf(r *http.Request) (session, bool) {
+	c, err := r.Cookie(cookieName)
+	if err != nil || c.Value == "" {
+		return session{}, false
+	}
+	k := tokenKey(c.Value)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[k]
+	if ok && !s.Now().Before(sess.exp) {
+		delete(s.sessions, k)
+		return session{}, false
+	}
+	return sess, ok
+}
+
+// actorContext carries who is acting into the app layer, which writes the
+// audit log.
+func actorContext(r *http.Request, actor string) context.Context {
+	return app.WithActor(r.Context(), app.Actor{Name: actor, Via: "web"})
+}
+
+// requireSession is the one place sessions and roles are enforced: no
+// session is 401; a viewer calling anything but what viewerMay allows is
+// 403 and the attempt is in the audit log. Anything that is not a known
+// role is refused as a viewer would be.
+func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := s.sessionOf(r)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in first.")
+			return
+		}
+		ctx := actorContext(r, sess.actor)
+		if sess.role != RoleAdmin && !viewerMay(pattern, r.Method) {
+			s.Log.Printf("%s %q by a viewer: forbidden", r.Method, r.URL.Path)
+			s.App.RecordSession(ctx, "request", r.Method+" "+r.URL.Path, "forbidden")
+			writeError(w, http.StatusForbidden, "forbidden", "This account can look but not change anything.")
+			return
+		}
+		next(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   s.SecureCookies,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+// --- handlers ---
+
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	if s.Demo {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated":    s.validSession(r),
+			"role":             s.roleOf(r),
+			"setupNeeded":      false,
+			"version":          s.Version,
+			"methods":          map[string]any{"password": false, "oidc": false, "oidcName": ""},
+			"demo":             true,
+			"demoResetMinutes": s.DemoResetMinutes,
+			"features":         s.features(),
+		})
+		return
+	}
+	methods := map[string]any{"password": s.passwordEnabled(), "oidc": s.oidcEnabled(), "oidcName": ""}
+	if s.oidcEnabled() {
+		methods["oidcName"] = s.OIDC.Name
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": s.validSession(r),
+		"role":          s.roleOf(r),
+		"setupNeeded":   !s.passwordEnabled() && !s.oidcEnabled(),
+		"version":       s.Version,
+		"methods":       methods,
+		"features":      s.features(),
+	})
+}
+
+// roleOf is the session's role, "" when not signed in.
+func (s *Server) roleOf(r *http.Request) string {
+	sess, _ := s.sessionOf(r)
+	return sess.role
+}
+
+// features tells the UI which pages to show.
+func (s *Server) features() map[string]bool {
+	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "audit": true, "clients": true, "folders": true}
+}
+
+// handleClients returns who is connected now, read at most every 10 seconds.
+func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
+	v, err := s.App.Clients(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// handleAlerts returns the alert destinations and the problems open now.
+func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
+	v, err := s.App.Alerts(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// handleAlertsTest sends a test message to every destination; the app logs
+// it as alerts.test.
+func (s *Server) handleAlertsTest(w http.ResponseWriter, r *http.Request) {
+	results, err := s.App.TestAlerts(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// handleStorage returns the disks and pools; ?refresh=1 asks for a fresh
+// probe, which still runs at most once every 10 seconds.
+func (s *Server) handleStorage(w http.ResponseWriter, r *http.Request) {
+	refresh := false
+	switch r.URL.Query().Get("refresh") {
+	case "", "0":
+	case "1":
+		refresh = true
+	default:
+		s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "refresh must be 1 or 0."})
+		return
+	}
+	v, err := s.App.Storage(r.Context(), refresh)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// handleBackups returns the latest result of the background check.
+func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
+	v, err := s.App.Backups(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// handleBackupsCheck asks for a recheck. It changes nothing, so the audit
+// log does not record it.
+func (s *Server) handleBackupsCheck(w http.ResponseWriter, r *http.Request) {
+	s.App.RecheckBackups()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.Demo {
+		s.demoLogin(w, r)
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if s.OIDC != nil && s.OIDC.DisablePassword {
+		writeError(w, http.StatusNotFound, "not_found", "Password sign-in is turned off; sign in with "+s.OIDC.Name+".")
+		return
+	}
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	now := s.Now()
+	if now.Before(s.lockedUntil) {
+		wait := int(s.lockedUntil.Sub(now).Seconds()) + 1
+		w.Header().Set("Retry-After", strconv.Itoa(wait))
+		s.throttledAttempt(r, now)
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many failed sign-ins; wait a minute and try again.")
+		return
+	}
+	s.flushThrottled(r, now)
+	if s.PasswordHash == "" {
+		s.Log.Printf("login from %s: no admin password configured", r.RemoteAddr)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "No admin password is set; run \"diskyard passwd\" on the host.")
+		return
+	}
+	ok, err := CheckPassword(s.PasswordHash, body.Password)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !ok {
+		recent := s.failures[:0]
+		for _, t := range s.failures {
+			if now.Sub(t) < failureWindow {
+				recent = append(recent, t)
+			}
+		}
+		s.failures = append(recent, now)
+		if len(s.failures) >= maxFailures {
+			s.lockedUntil = now.Add(lockout)
+			s.failures = nil
+			s.throttleLogged = time.Time{} // the next refusal is logged at once
+		}
+		s.Log.Printf("login from %s: wrong password", r.RemoteAddr)
+		s.App.RecordSession(actorContext(r, "admin"), "login.failed", "", "unauthorized")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Wrong password.")
+		return
+	}
+	s.failures = nil
+	token, err := s.newSession("admin", RoleAdmin)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.setCookie(w, token, int(sessionLifetime/time.Second))
+	s.Log.Printf("login from %s: ok", r.RemoteAddr)
+	s.App.RecordSession(actorContext(r, "admin"), "login", "", "ok")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// throttledAttempt logs a sign-in refused by the throttle without letting
+// anyone flood the logs: the first refusal after the throttle engages is one
+// line, and later ones are summed up at most once a minute. Called with
+// loginMu held.
+func (s *Server) throttledAttempt(r *http.Request, now time.Time) {
+	if s.throttleLogged.IsZero() {
+		s.throttleLogged = now
+		s.Log.Printf("login from %s: throttled", r.RemoteAddr)
+		s.App.RecordSession(actorContext(r, "admin"), "login.failed", "", "rate_limited")
+		return
+	}
+	s.throttled++
+	if now.Sub(s.throttleLogged) >= throttleSummaryEvery {
+		s.flushThrottled(r, now)
+	}
+}
+
+// flushThrottled writes the summary of refused attempts not yet logged.
+// Called with loginMu held.
+func (s *Server) flushThrottled(r *http.Request, now time.Time) {
+	if s.throttled == 0 {
+		return
+	}
+	n := s.throttled
+	s.throttled, s.throttleLogged = 0, now
+	s.Log.Printf("login: %d more attempts refused while throttled", n)
+	s.App.RecordSession(actorContext(r, "admin"), "login.failed", fmt.Sprintf("%d attempts", n), "rate_limited")
+}
+
+// demoLogin signs anyone in. The body is never read: a visitor may type a
+// real password into a form, and nothing typed there may be kept. The
+// cross-origin check has already run, and newSession caps live sessions.
+func (s *Server) demoLogin(w http.ResponseWriter, r *http.Request) {
+	token, err := s.newSession("visitor", RoleAdmin)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.setCookie(w, token, int(sessionLifetime/time.Second))
+	// Not in the audit log: anyone may sign in to the demo, so the lines
+	// would be noise anyone could generate.
+	s.Log.Printf("demo login: ok")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	// The session middleware put the actor in the context. A demo sign-out
+	// is not logged, as a demo sign-in is not.
+	if !s.Demo {
+		s.App.RecordSession(r.Context(), "logout", "", "ok")
+	}
+	if c, err := r.Cookie(cookieName); err == nil {
+		s.mu.Lock()
+		delete(s.sessions, tokenKey(c.Value))
+		s.mu.Unlock()
+	}
+	s.setCookie(w, "", -1)
+	s.Log.Printf("logout from %s: ok", r.RemoteAddr)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	v, err := s.App.Read(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+type shareBody struct {
+	Revision *int        `json:"revision"`
+	Share    model.Share `json:"share"`
+}
+
+func (s *Server) writeResult(w http.ResponseWriter, res app.Result, err error) {
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
+	var body shareBody
+	err := decode(w, r, &body)
+	if err == nil {
+		err = needRevision(body.Revision)
+	}
+	var res app.Result
+	if err == nil {
+		res, err = s.App.CreateShare(r.Context(), *body.Revision, body.Share)
+	}
+	s.logResult("share create", body.Share.Name, err)
+	s.writeResult(w, res, err)
+}
+
+func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body shareBody
+	err := decode(w, r, &body)
+	if err == nil {
+		err = needRevision(body.Revision)
+	}
+	var res app.Result
+	if err == nil {
+		res, err = s.App.UpdateShare(r.Context(), *body.Revision, name, body.Share)
+	}
+	target := name
+	if body.Share.Name != "" && body.Share.Name != name {
+		target = name + " -> " + body.Share.Name
+	}
+	s.logResult("share update", target, err)
+	s.writeResult(w, res, err)
+}
+
+func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var res app.Result
+	rev, err := strconv.Atoi(r.URL.Query().Get("revision"))
+	if err != nil {
+		err = &app.Error{Code: app.CodeInvalid, Msg: "revision is required as a number in the query string."}
+	} else {
+		res, err = s.App.DeleteShare(r.Context(), rev, name)
+	}
+	s.logResult("share delete", name, err)
+	s.writeResult(w, res, err)
+}
+
+func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Revision *int `json:"revision"`
+	}
+	err := decode(w, r, &body)
+	if err == nil {
+		err = needRevision(body.Revision)
+	}
+	var res app.Result
+	if err == nil {
+		res, err = s.App.Reapply(r.Context(), *body.Revision)
+	}
+	s.logResult("apply", "all shares", err)
+	s.writeResult(w, res, err)
+}
+
+func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Share    model.Share `json:"share"`
+		Original string      `json:"original"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		s.fail(w, err)
+		return
+	}
+	out, err := s.App.Preview(r.Context(), body.Share, body.Original)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"samba": out.Samba.Content, "nfs": out.NFS.Content})
+}
+
+func (s *Server) handleAddUser(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name     string `json:"name"`
+		Password string `json:"password"`
+	}
+	err := decode(w, r, &body)
+	if err == nil {
+		err = s.App.AddUser(r.Context(), body.Name, body.Password)
+	}
+	s.logResult("user add", body.Name, err)
+	s.writeNoContent(w, err)
+}
+
+func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		Password string `json:"password"`
+	}
+	err := decode(w, r, &body)
+	if err == nil {
+		err = s.App.SetPassword(r.Context(), name, body.Password)
+	}
+	s.logResult("user password", name, err)
+	s.writeNoContent(w, err)
+}
+
+func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	err := s.App.DeleteUser(r.Context(), name)
+	s.logResult("user delete", name, err)
+	s.writeNoContent(w, err)
+}
+
+func (s *Server) writeNoContent(w http.ResponseWriter, err error) {
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleAudit returns the newest audit entries first: ?limit=N, 200 by
+// default, at most 500.
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	limit := 200
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "limit must be a number."})
+			return
+		}
+		limit = n
+	}
+	entries, err := s.App.AuditEntries(limit)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// --- folders ---
+
+// handleFolders lists the sub-directories of ?path=, or the share roots.
+func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
+	v, err := s.App.Folders(r.Context(), r.URL.Query().Get("path"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+type folderBody struct {
+	Path  string `json:"path"`
+	Group string `json:"group"`
+	Mode  string `json:"mode"`
+}
+
+func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
+	var body folderBody
+	err := decode(w, r, &body)
+	if err == nil {
+		err = s.App.CreateFolder(r.Context(), body.Path, body.Group, body.Mode)
+	}
+	s.logResult("folder create", body.Path, err)
+	s.writeNoContent(w, err)
+}
+
+func (s *Server) handleSetFolder(w http.ResponseWriter, r *http.Request) {
+	var body folderBody
+	err := decode(w, r, &body)
+	if err == nil {
+		err = s.App.SetFolderPermissions(r.Context(), body.Path, body.Group, body.Mode)
+	}
+	s.logResult("folder permissions", body.Path, err)
+	s.writeNoContent(w, err)
+}

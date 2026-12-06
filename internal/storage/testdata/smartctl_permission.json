@@ -1,0 +1,15 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 3],
+    "svn_revision": "5338",
+    "platform_info": "x86_64-linux-6.1.0-27-amd64",
+    "build_info": "(local build)",
+    "argv": ["smartctl", "--json=c", "--nocheck=standby", "--info", "--health", "--attributes", "/dev/sda"],
+    "messages": [
+      {"string": "Smartctl open device: /dev/sda failed: Permission denied", "severity": "error"}
+    ],
+    "exit_status": 2
+  },
+  "local_time": {"time_t": 1762740000, "asctime": "Mon Nov 10 02:00:00 2025 UTC"}
+}

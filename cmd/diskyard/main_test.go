@@ -1,0 +1,212 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	"diskyard/internal/system"
+	"diskyard/internal/web"
+)
+
+func TestReadLine(t *testing.T) {
+	tests := []struct {
+		in, want, wantErr string
+	}{
+		{"secret password\n", "secret password", ""},
+		{"secret password\r\n", "secret password", ""},
+		{"no newline at end", "no newline at end", ""},
+		{"first\nsecond\n", "first", ""},
+		{"  spaces kept  \n", "  spaces kept  ", ""},
+		{"\n", "", ""},
+		{"", "", "no password given"},
+	}
+	for _, tt := range tests {
+		got, err := readLine(strings.NewReader(tt.in))
+		if tt.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("%q: got %q, %v", tt.in, got, err)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("%q: got %q, %v; want %q", tt.in, got, err, tt.want)
+		}
+	}
+	if _, err := readLine(iotest.ErrReader(errors.New("disk on fire"))); err == nil || !strings.Contains(err.Error(), "disk on fire") {
+		t.Errorf("read error: %v", err)
+	}
+}
+
+// testConfig writes a config whose files all live in a temp dir.
+func testConfig(t *testing.T) (path string, cfg system.Config) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "mnt", "media"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg = system.DevConfig(dir)
+	cfg.SecureCookies = true
+	path = filepath.Join(dir, "config.json")
+	if err := system.SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	return path, cfg
+}
+
+func runCLI(stdin string, args ...string) (code int, stdout, stderr string) {
+	var out, errb bytes.Buffer
+	code = run(args, strings.NewReader(stdin), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestPasswd(t *testing.T) {
+	path, cfg := testConfig(t)
+	code, _, stderr := runCLI("a long admin password\n", "passwd", "--config", path)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	got, err := system.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := web.CheckPassword(got.AdminPasswordHash, "a long admin password"); !ok || err != nil {
+		t.Fatalf("hash does not match: %v %v", ok, err)
+	}
+	// Everything else in the config is kept.
+	got.AdminPasswordHash = ""
+	if got.StateFile != cfg.StateFile || got.SambaMain != cfg.SambaMain || len(got.ShareRoots) != 1 {
+		t.Fatalf("config changed: %+v", got)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config mode: %v %v", fi.Mode(), err)
+	}
+	if strings.Contains(stderr, "a long admin password") {
+		t.Fatal("password echoed")
+	}
+
+	for _, in := range []string{"short\n", "", "bad\x01password\n"} {
+		before, _ := os.ReadFile(path)
+		if code, _, _ := runCLI(in, "passwd", "--config", path); code != 1 {
+			t.Errorf("%q: exit %d", in, code)
+		}
+		if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+			t.Errorf("%q: config changed by a refused password", in)
+		}
+	}
+}
+
+func TestPasswdCreatesMissingConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "etc", "config.json")
+	if code, _, stderr := runCLI("a long admin password\n", "passwd", "--config", path); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	got, err := system.LoadConfig(path)
+	if err != nil || got.AdminPasswordHash == "" || got.StateFile != system.DefaultConfig().StateFile {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestSetup(t *testing.T) {
+	path, cfg := testConfig(t)
+	code, stdout, stderr := runCLI("", "setup", "--config", path)
+	if code != 0 || !strings.Contains(stdout, "added") {
+		t.Fatalf("exit %d: %s %s", code, stdout, stderr)
+	}
+	conf, err := os.ReadFile(cfg.SambaMain)
+	if err != nil || !strings.Contains(string(conf), "include = "+cfg.SambaInclude) {
+		t.Fatalf("smb.conf: %s %v", conf, err)
+	}
+	code, stdout, _ = runCLI("", "setup", "--config", path)
+	if code != 0 || !strings.Contains(stdout, "already includes") {
+		t.Fatalf("second run: %d %s", code, stdout)
+	}
+}
+
+func TestRender(t *testing.T) {
+	path, cfg := testConfig(t)
+	state := `{"revision":1,"shares":[{"name":"media","path":"` + filepath.Join(filepath.Dir(cfg.StateFile), "mnt", "media") +
+		`","smb":{"enabled":true,"access":"public"},"nfs":{"enabled":true,"clients":[{"host":"*","squash":"root"}]}}]}`
+	if err := os.WriteFile(cfg.StateFile, []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runCLI("", "render", "--config", path)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	for _, want := range []string{"### " + cfg.SambaInclude, "[media]", "### " + cfg.NFSExports, "*(rw,sync"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("output lacks %q:\n%s", want, stdout)
+		}
+	}
+	// render only prints.
+	if _, err := os.Stat(cfg.SambaInclude); !os.IsNotExist(err) {
+		t.Fatal("render wrote a file")
+	}
+
+	bad := strings.Replace(state, `"name":"media"`, `"name":"bad name"`, 1)
+	if err := os.WriteFile(cfg.StateFile, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI("", "render", "--config", path); code != 1 || !strings.Contains(stderr, "not valid") {
+		t.Fatalf("invalid state: %d %s", code, stderr)
+	}
+}
+
+func TestApplyNothingToDo(t *testing.T) {
+	// An empty state with no generated files touches nothing and runs no
+	// command, so it is safe to run with the real runner.
+	path, cfg := testConfig(t)
+	if code, stdout, stderr := runCLI("", "apply", "--config", path); code != 0 || !strings.Contains(stdout, "applied") {
+		t.Fatalf("exit %d: %s %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(cfg.SambaInclude); !os.IsNotExist(err) {
+		t.Fatal("apply wrote a file with nothing to share")
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	path, _ := testConfig(t)
+	tests := []struct {
+		args []string
+		code int
+		want string
+	}{
+		{nil, 2, "usage"},
+		{[]string{"bogus"}, 2, "unknown command"},
+		{[]string{"setup", "--nope"}, 2, "flag provided but not defined"},
+		{[]string{"setup", "--config", path, "extra"}, 1, "unexpected argument"},
+		{[]string{"render", "--config", filepath.Join(t.TempDir(), "missing.json")}, 1, "no such file"},
+	}
+	for _, tt := range tests {
+		code, _, stderr := runCLI("", tt.args...)
+		if code != tt.code || !strings.Contains(stderr, tt.want) {
+			t.Errorf("%v: exit %d, stderr %q", tt.args, code, stderr)
+		}
+	}
+	if code, stdout, _ := runCLI("", "version"); code != 0 || strings.TrimSpace(stdout) != version {
+		t.Errorf("version: %d %q", code, stdout)
+	}
+}
+
+// With single sign-on giving only viewers, serve refuses to start unless an
+// admin password is set.
+func TestServeNeedsAWayToBeAdmin(t *testing.T) {
+	path, cfg := testConfig(t)
+	cfg.OIDC = &system.OIDCConfig{Issuer: "https://id.example.com", ClientID: "diskyard",
+		RedirectURL: "https://shares.example.com/api/oidc/callback", ViewerGroups: []string{"family"}}
+	if err := system.SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runCLI("", "serve", "--config", path, "--listen", "127.0.0.1:0")
+	if code != 1 || !strings.Contains(errOut, "nobody could be admin") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+}

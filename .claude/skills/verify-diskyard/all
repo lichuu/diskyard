@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Runs every recipe in features/ against a fresh instance, in an order where
+# each finds the state it needs. Usage: all   (from anywhere; launches and cleans up itself)
+set -uo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+v=$here/verify
+"$v" cleanup >/dev/null
+"$v" launch >/dev/null || exit 1
+"$v" doctor >/dev/null || { "$v" doctor; "$v" cleanup; exit 1; }
+HOST=$(cd "$here/../../../.dev/verify/host" && pwd)
+failed=0
+run() {
+	local name=$2
+	if "$v" browser "$@" >/dev/null; then echo "pass  $name"; else echo "FAIL  $name (see .dev/verify/evidence/$name/)"; failed=1; fi
+}
+run --run signin 'fill=Admin password|not-the-password' 'click=button|Sign in' 'see=That password is not right.' shot=wrong
+run --run signin-ok signin 'see=Shares' shot=in 'click=button|Sign out' 'see=Admin password' shot=out
+run --run signin-sso 'click=link|Sign in with Dev sign-in' 'see=Shares' shot=in
+run --run shares-empty signin 'see=No shares yet' shot=empty
+run --run users signin 'click=button|Users' 'fill=Name|scanner' 'fill=Password|scan-pass-1' 'click=button|Add user' 'see=Added user scanner' 'see=Not on any share yet' shot=added aria=added
+run --run users-invalid signin 'click=button|Users' 'fill=Name|Bad Name' 'fill=Password|long-enough-1' 'click=button|Add user' 'see=user name must be' shot=invalid
+run --run users-password signin 'click=button|Users' 'click=button|Change password' 'fill=New password|another-pass-2' 'click=button|Change password' 'see=Changed the password for scanner'
+run --run shares signin 'click=button|New share' 'fill=Name|scans' 'fill=Folder|/mnt/scans' 'select=Access for scanner|Read and write' 'toggle=Share over NFS' 'fill=Client|192.168.1.0/24' 'see=write list = scanner' 'see=192.168.1.0/24(rw' shot=editor aria=editor 'click=button|Save share' 'see=Saved share scans' 'see=Only scanner' shot=saved aria=saved
+"$v" state shares >/dev/null
+run --run shares-invalid signin 'click=button|New share' 'fill=Name|scans2' 'fill=Folder|/etc' 'see=Not ready to save' shot=invalid
+run --run users-in-use signin 'click=button|Users' 'see=Listed on scans' 'click=button|Delete' 'click=button|Delete user' 'see=still listed on these shares' shot=refused
+run --run files signin 'click=button|Files' 'see=Both files on the server match the saved shares' 'see=[scans]' shot=files aria=files
+run --run files-include signin 'see=Samba is not reading these shares yet.' 'see=include = ' shot=include
+printf 'include = /etc/samba/diskyard.conf\n' >>"$HOST/etc/samba/smb.conf"
+run --run files-included signin 'gone=Samba is not reading these shares yet.' shot=included
+echo '{"smbd":"inactive","nfs-server":"failed"}' >"$HOST/services.json"
+run --run services-stopped signin 'see=Samba is not running.' 'see=systemctl enable --now smbd' 'see=The NFS server is failing to start.' shot=stopped
+rm "$HOST/services.json"
+run --run services-running signin 'gone=Samba is not running.' 'gone=The NFS server is failing to start.'
+echo '# edited by hand' >>"$HOST/etc/samba/diskyard.conf"
+run --run files-drift signin 'see=The files on the server differ from the saved shares.' 'see=diskyard.conf' 'see=out of sync' shot=drift
+run --run files-rewrite signin 'click=button|Write the files again' 'see=Wrote the files again' 'gone=The files on the server differ' shot=rewritten
+run --run share-extras signin 'row=scans' 'toggle=Keep deleted files in a recycle bin' 'see=recycle:repository = .recycle/%U' 'toggle=Let Macs back up here with Time Machine' 'see=fruit:time machine = yes' 'see=vfs objects = catia fruit streams_xattr recycle' shot=extras 'click=button|Save share' 'see=Saved share scans'
+run --run share-extras-kept signin 'row=scans' 'see=fruit:time machine = yes' 'toggle=Let Macs back up here with Time Machine' 'toggle=Keep deleted files in a recycle bin' 'gone=vfs objects' 'click=button|Save share' 'see=Saved share scans'
+run --run folder-create signin 'click=button|New share' 'fill=Name|projects' 'fill=Folder|/mnt/projects' 'see=does not exist yet' shot=offer 'click=button|Create this folder' 'see=Created /mnt/projects' 'toggle=Everyone reads and writes' 'see=[projects]' shot=created
+run --run folder-browse signin 'click=button|New share' 'click=button|Browse' 'see=Choose a folder' 'click=button|projects' 'see=No folders inside this one.' shot=picker 'click=button|Use this folder' 'fill=Name|projects' 'toggle=Everyone reads and writes' 'see=path = /mnt/projects'
+run --run shares-edit signin 'row=scans' 'toggle=Everyone reads and writes' 'see=guest ok = yes' 'click=button|Save share' 'see=Saved share scans' 'see=Everyone' shot=edited
+run --run shares-phone --phone signin shot=list 'row=scans' shot=editor
+run --run shares-delete signin 'row=scans' 'click=button|Delete share' 'click=button|Delete share' 'see=Deleted share scans' 'see=No shares yet' shot=deleted
+"$v" state shares-delete >/dev/null
+run --run users-delete signin 'click=button|Users' 'click=button|Delete' 'click=button|Delete user' 'see=Deleted user scanner' 'see=No users yet' shot=deleted
+run --run app manifest
+run --run app-offline --phone signin 'see=Shares' offline 'see=diskyard could not be reached' 'gone=New share' shot=offline
+"$v" cleanup >/dev/null
+# The demo: its own instance, sample data, no password.
+"$v" launch demo >/dev/null || exit 1
+run --run demo 'see=Try the demo' shot=signin 'click=button|Open the demo' 'see=This is a pretend server' 'see=documents' 'see=backups' shot=in aria=in
+run --run demo-change 'click=button|Open the demo' 'row=media' 'fill=Comment|Changed in the demo' 'click=button|Save share' 'see=Saved share media' 'click=button|Files' 'see=Changed in the demo' shot=files
+run --run demo-signout 'click=button|Open the demo' 'click=button|Sign out' 'see=Try the demo' 'gone=Admin password'
+# The status pages, against the demo's sample disks, backups and clients.
+run --run storage 'click=button|Open the demo' 'click=button|Storage' 'see=tank' 'see=has reallocated 8 sectors' 'see=Asleep' shot=storage aria=storage
+run --run backups 'click=button|Open the demo' 'click=button|Backups' 'see=Backup local is stale' 'see=Backed up by offsite' 'see=Not known' shot=backups
+run --run clients 'click=button|Open the demo' 'click=button|Connected' 'see=alice' 'see=SMB 3.1.1' 'see=SMB 1 (old, insecure)' 'see=NFS 4.2' shot=clients
+run --run alerts 'click=button|Open the demo' 'click=button|Alerts' 'see=Backup local is stale' 'see=Alerts are not being sent anywhere' shot=alerts
+run --run activity 'click=button|Open the demo' 'row=documents' 'fill=Comment|Paperwork' 'click=button|Save share' 'see=Saved share documents' 'click=button|Activity' 'see=changed share documents' shot=activity
+run --run more-sheet --fold-closed 'click=button|Open the demo' 'click=button|More' 'click=button|Backups' 'see=offsite' shot=backups 'click=button|More' 'click=button|Sign out' 'see=Try the demo'
+# A folding phone: outer display (bottom bar) and inner display held landscape (sidebar).
+run --run fold-closed --fold-closed 'click=button|Open the demo' 'click=button|Users' 'see=alice' shot=users 'click=button|Shares' 'row=media' 'see=guest ok = yes' shot=editor
+run --run fold-open --fold-open 'click=button|Open the demo' 'click=button|Files' 'see=[media]' shot=files
+run --run demo-phone --phone --dark 'click=button|Open the demo' 'see=This is a pretend server' shot=phone
+"$v" cleanup >/dev/null
+exit $failed

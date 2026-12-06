@@ -1,0 +1,471 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"diskyard/internal/app"
+	"diskyard/internal/model"
+	"diskyard/internal/system"
+)
+
+type annotations struct {
+	Title           string `json:"title"`
+	ReadOnlyHint    bool   `json:"readOnlyHint"`
+	DestructiveHint bool   `json:"destructiveHint"`
+	IdempotentHint  bool   `json:"idempotentHint"`
+	OpenWorldHint   bool   `json:"openWorldHint"`
+}
+
+// tool is one MCP tool. call returns the value to report, the share the call
+// was about (for the log line) and an error: an *RPCError for bad arguments,
+// anything else for a failed operation.
+type tool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+	Annotations annotations    `json:"annotations"`
+
+	changes bool
+	call    func(ctx context.Context, a *app.App, args json.RawMessage) (value any, target string, err error)
+}
+
+// --- schemas ---
+
+type props = map[string]any
+
+func object(properties props, required ...string) map[string]any {
+	o := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+	if len(required) > 0 {
+		o["required"] = required
+	}
+	return o
+}
+
+func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+
+func boolean(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
+func revisionSchema() map[string]any {
+	return map[string]any{
+		"type": "integer", "minimum": 0,
+		"description": "The revision from your latest read (get_status, list_shares or get_share). A change is refused as stale if the shares changed since; read again and retry.",
+	}
+}
+
+func nameSchema(desc string) map[string]any {
+	return map[string]any{"type": "string", "minLength": 1, "description": desc}
+}
+
+// shareSchema is a share as get_share returns it and as the changing tools
+// take it. It is spelled out here once and used by every tool that takes a
+// share. The server checks the same rules again, and more (the directory
+// exists, the users exist), whatever a client does with this schema.
+func shareSchema() map[string]any {
+	idOrNull := func(desc string) map[string]any {
+		return map[string]any{"type": []string{"integer", "null"}, "minimum": 0, "maximum": 4294967294, "description": desc}
+	}
+	client := object(props{
+		"host":     str(`Who may mount: "*" for anyone, an IP address such as 192.0.2.10, a network such as 192.0.2.0/24, or a host name such as nas.example.com (a leading "*." is allowed).`),
+		"readOnly": boolean("true to export read-only to this client."),
+		"squash": map[string]any{"type": "string", "enum": []string{model.SquashRoot, model.SquashNone, model.SquashAll},
+			"description": `"root" (usual): root on the client becomes anonymous. "none": root on the client stays root. "all": every client user becomes anonymous.`},
+		"anonUid": idOrNull("The uid anonymous access maps to, or null for the system default."),
+		"anonGid": idOrNull("The gid anonymous access maps to, or null for the system default."),
+		"async":   boolean("true lets the server answer writes before they reach the disk: faster, but data can be lost if the host crashes. Usually false."),
+	}, "host", "readOnly", "squash")
+	smb := object(props{
+		"enabled":    boolean("true to offer the share over SMB (Windows, macOS and Linux file sharing)."),
+		"browseable": boolean("true to list the share when clients browse the host; false hides it but it can still be opened by name."),
+		"access": map[string]any{"type": "string", "enum": []string{model.AccessPublic, model.AccessSecure, model.AccessPrivate},
+			"description": `"public": anyone may read and write without signing in; users must be empty. "secure": anyone may read; the listed users, all "rw", may write. "private": only the listed users may connect, each "rw" or "ro"; at least one user.`},
+		"users": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string", "enum": []string{model.PermRW, model.PermRO}},
+			"description": `Share users and their access, e.g. {"alice": "rw", "bob": "ro"}. Each must already be a share user (see list_users); this server cannot add users.`},
+		"forceUser":     str("An account every file operation on the share runs as, or empty for none."),
+		"forceGroup":    str("A group every file operation on the share runs as, or empty for none."),
+		"createMask":    map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new files, such as 0664, or empty for the Samba default."},
+		"directoryMask": map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new directories, such as 0775, or empty for the Samba default."},
+		"timeMachine":   boolean("true to offer the share to Macs as a Time Machine backup destination. Needs access \"private\". Usually false."),
+		"timeMachineMaxGB": map[string]any{"type": "integer", "minimum": 0, "maximum": model.MaxTimeMachineGB,
+			"description": "The most Time Machine may use on this share, in GB; 0 for no limit, and 0 when timeMachine is false."},
+		"recycleBin": boolean("true to move files deleted over SMB into .recycle/<user> inside the share instead of deleting them. Nothing ever empties it, so it grows until someone deletes from it on the host. Usually false."),
+	}, "enabled")
+	nfs := object(props{
+		"enabled": boolean("true to export the share over NFS (mostly Linux and other Unix clients)."),
+		"clients": map[string]any{"type": "array", "items": client, "description": "Who may mount the export; at least one when enabled. Each host once."},
+		"fsid":    map[string]any{"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "0 for none. Needed only for filesystems without a stable device id, such as a mergerfs pool; unique among shares."},
+	}, "enabled")
+	return object(props{
+		"name": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+			"description": "The share name clients see: 1-63 letters, digits, dot, dash or underscore. Unique, ignoring case."},
+		"path":    str("The absolute path of an existing directory under one of the host's share roots (get_status lists them)."),
+		"comment": str("A short description clients see, or empty."),
+		"smb":     smb,
+		"nfs":     nfs,
+	}, "name", "path", "smb", "nfs")
+}
+
+// --- arguments ---
+
+type shareArgs struct {
+	Revision *int            `json:"revision"`
+	Name     *string         `json:"name"`
+	Share    json.RawMessage `json:"share"`
+	Original string          `json:"original"`
+}
+
+// decodeShare decodes a share strictly. The four top-level fields the schema
+// requires are checked here too: a model that sends only the fields it wants
+// to change would otherwise turn SMB or NFS off without meaning to.
+func decodeShare(tool string, raw json.RawMessage) (model.Share, error) {
+	var sh model.Share
+	if len(raw) == 0 {
+		return sh, invalidParams("%s needs share.", tool)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return sh, invalidParams("Arguments for %s are not valid: share must be an object.", tool)
+	}
+	for _, k := range []string{"name", "path", "smb", "nfs"} {
+		if _, ok := keys[k]; !ok {
+			return sh, invalidParams("share.%s is required: send the whole share, as get_share returns it, with your changes made.", k)
+		}
+	}
+	if err := decodeArgs(tool, raw, &sh); err != nil {
+		return sh, err
+	}
+	return sh, nil
+}
+
+func needRevision(tool string, rev *int) error {
+	if rev == nil {
+		return invalidParams("%s needs revision: read it with get_status, list_shares or get_share.", tool)
+	}
+	return nil
+}
+
+func needName(tool string, name *string) error {
+	if name == nil || *name == "" {
+		return invalidParams("%s needs name.", tool)
+	}
+	return nil
+}
+
+// --- the tools ---
+
+var readOnly = annotations{ReadOnlyHint: true, IdempotentHint: true}
+
+func noArgs(tool string, raw json.RawMessage) error {
+	var none struct{}
+	return decodeArgs(tool, raw, &none)
+}
+
+var allTools = []*tool{
+	{
+		Name:        "get_status",
+		Description: "Report the state of the host's file sharing: whether Samba (SMB) and the NFS server are installed and running, whether Samba's main smb.conf includes the file diskyard generates (without it Samba ignores every diskyard share), whether the generated files on disk match the stored shares (drift means they were changed by hand or a save failed; reapply fixes it), the number of shares and share users, the directories shares must be inside (shareRoots), and the current revision. It is quick and does not look at disks, pools or backups: call get_storage for disks and pools, get_backups for backups, get_clients for who is connected and get_alerts for open alerts. Changes nothing.",
+		InputSchema: object(props{}),
+		Annotations: withTitle(readOnly, "Get file sharing status"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			if err := noArgs("get_status", raw); err != nil {
+				return nil, "", err
+			}
+			v, err := a.Summary(ctx)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "get_storage",
+		Description: "Report the host's disks and storage pools and anything wrong with them. disks: each whole disk (name, /dev path, size in bytes, model, serial, transport such as sata, nvme or usb) with health from SMART: status ok, failing, asleep (in standby; deliberately not woken, nothing else known) or unknown (error says why, e.g. a USB enclosure smartctl cannot see through, which is normal), temperature, power-on hours, reallocated and pending sectors, NVMe wear (percentageUsed) and media errors. disks is null when the disks could not be listed. pools: ZFS pools, mdadm arrays, a SnapRAID array and mergerfs mounts, each with state healthy, degraded, failed or unknown, a one-sentence summary, sizes, members and the last scrub, sync or rebuild. problems: plain sentences naming the disk or pool a person should look at; empty when all is well. sources: per backend (lsblk, smartctl, zfs, mdadm, snapraid, mergerfs) whether it is present and any error reading it, so a failed read is never mistaken for nothing there. checkedAt: when it was read. The report is reused for up to 60 seconds; refresh asks for a fresh one (at most every 10 seconds). Reading runs smartctl once per disk and can take several seconds. Changes nothing and never wakes a sleeping disk.",
+		InputSchema: object(props{"refresh": boolean("Read the disks again instead of using a report up to 60 seconds old. Optional; default false.")}),
+		Annotations: withTitle(readOnly, "Get disks and pools"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Refresh bool `json:"refresh"`
+			}
+			if err := decodeArgs("get_storage", raw, &args); err != nil {
+				return nil, "", err
+			}
+			v, err := a.Storage(ctx, args.Refresh)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "get_backups",
+		Description: "Report on the backups configured for this host. diskyard does not make backups; it reads the snapshot list of each repository another tool (restic, borg or Proxmox Backup Server) writes to. backups: per backup its name, kind, repository, state (ok: newest snapshot within maxAgeHours; stale: older; failed: the repository or tool could not be read, error says why; never: the repository holds no snapshots; unknown: not checked yet, or the tool is not installed), a one-sentence summary, the newest snapshot (id, time, host, paths, size) and snapshot count, and checkedAt. problems: one entry per backup a person should act on, each with a stable key such as backup:offsite:stale and a message. shares: for each share, the backups whose newest snapshot holds its directory; coverageKnown is false when none names it but some backup cannot say what it holds (borg and Proxmox Backup Server do not list paths), so it may still be covered. In the web server the backups are checked in the background every 30 minutes and this returns at once; in a separate diskyard mcp process the first call checks every repository, which can take minutes, and later calls reuse that check for a minute. An empty backups list means none are configured. Changes nothing and never writes to or locks a repository.",
+		InputSchema: object(props{}),
+		Annotations: withTitle(readOnly, "Get backup status"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			if err := noArgs("get_backups", raw); err != nil {
+				return nil, "", err
+			}
+			v, err := a.Backups(ctx)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "get_clients",
+		Description: "Report who is connected to the shares right now. smb: one entry per SMB session with user (\"\" while still signing in; the guest account such as nobody for guests), client address, clientName (only when the client gave one), protocol dialect (SMB3_11, NT1 for the old SMB1, ...), whether the session is encrypted and signed, the shares it has open with the time each was connected (since, RFC 3339), and how many files it has open. nfs: NFS version 4 clients with address, the name the client gave, minor version and state; NFS version 3 clients cannot be listed. sources: per protocol whether it could be read and why not (for example Samba not running); an unavailable source means nothing is known, not that nobody is connected. notes: fixed caveats. checkedAt: when it was read; the list is reused for up to 10 seconds. Changes nothing and never disconnects anyone.",
+		InputSchema: object(props{}),
+		Annotations: withTitle(readOnly, "Get connected clients"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			if err := noArgs("get_clients", raw); err != nil {
+				return nil, "", err
+			}
+			v, err := a.Clients(ctx)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "get_alerts",
+		Description: "Report diskyard's alerts: whether alerts are configured (configured), where they go (destinations: name and kind, which is ntfy, discord, slack, json or email; email lists its recipients), the problems tracked now (current: key, a stable identity such as disk:WD-ABC123:failing or backup:offsite:stale; text, one sentence; since, when first seen; announced, whether it has been sent yet: a problem must be seen on two checks in a row before it is sent), how many alerts are waiting to be delivered (pending) and why the last check or delivery failed (lastError). The web server checks every 5 minutes. Without an alerts block, current is what the disks, backups and file services report at this moment, and since is null. Changes nothing and sends nothing; there is no tool to send or silence alerts.",
+		InputSchema: object(props{}),
+		Annotations: withTitle(readOnly, "Get alerts"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			if err := noArgs("get_alerts", raw); err != nil {
+				return nil, "", err
+			}
+			v, err := a.Alerts(ctx)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "list_shares",
+		Description: "List every share with its full settings (directory, SMB access and users, NFS clients), ordered by name, and the current revision. Changes nothing.",
+		InputSchema: object(props{}),
+		Annotations: withTitle(readOnly, "List shares"),
+		call: func(_ context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			if err := noArgs("list_shares", raw); err != nil {
+				return nil, "", err
+			}
+			st, err := a.State()
+			if err != nil {
+				return nil, "", err
+			}
+			return map[string]any{"revision": st.Revision, "shares": st.Shares}, "", nil
+		},
+	},
+	{
+		Name:        "get_share",
+		Description: "Get one share by name (case-insensitive) with all its settings, and the current revision. To change a share, edit this object and pass the whole of it to update_share. Changes nothing.",
+		InputSchema: object(props{"name": nameSchema("The share name.")}, "name"),
+		Annotations: withTitle(readOnly, "Get a share"),
+		call: func(_ context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Name *string `json:"name"`
+			}
+			if err := decodeArgs("get_share", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needName("get_share", args.Name); err != nil {
+				return nil, "", err
+			}
+			// One read, so the revision belongs to the share returned.
+			st, err := a.State()
+			if err != nil {
+				return nil, "", err
+			}
+			i := st.Find(*args.Name)
+			if i < 0 {
+				return nil, "", &app.Error{Code: app.CodeNotFound, Msg: fmt.Sprintf("There is no share named %q.", *args.Name)}
+			}
+			return map[string]any{"revision": st.Revision, "share": st.Shares[i]}, *args.Name, nil
+		},
+	},
+	{
+		Name:        "list_users",
+		Description: "List the share users: the accounts that can sign in to SMB shares, with their uid, whether diskyard created the account (managed), and whether the name is one diskyard leaves alone (unsupported). No passwords are ever returned. Adding, changing or removing users is done by a person with the diskyard command line or web UI, not by this server. Changes nothing.",
+		InputSchema: object(props{}),
+		Annotations: withTitle(readOnly, "List share users"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			if err := noArgs("list_users", raw); err != nil {
+				return nil, "", err
+			}
+			users, err := a.Users(ctx)
+			if err != nil {
+				return nil, "", err
+			}
+			return map[string]any{"users": users}, "", nil
+		},
+	},
+	{
+		Name:        "list_folders",
+		Description: "List the folders a share could use. Without path, returns the share roots (roots). With path (a share root, or a folder inside one, as an absolute path with no symbolic link in it), returns its sub-directories in entries, names only, sorted, at most 500 (truncated is true when there were more); a symbolic link is listed with link true and is never followed, and cannot be shared. For a path that is not a share root, owner gives its owner, group and mode (four octal digits). Changes nothing.",
+		InputSchema: object(props{"path": str("A share root or a folder inside one; omit for the share roots.")}),
+		Annotations: withTitle(readOnly, "List folders"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Path string `json:"path"`
+			}
+			if err := decodeArgs("list_folders", raw, &args); err != nil {
+				return nil, "", err
+			}
+			v, err := a.Folders(ctx, args.Path)
+			return v, args.Path, err
+		},
+	},
+	{
+		Name:        "create_folder",
+		Description: "Create one new folder for a share: path is the full absolute path, its parent must already exist and be a share root or a folder inside one, with no symbolic link anywhere, and path must not exist. The folder is owned by root, with group (default users; must be a group on the host) and mode (default 2775: the group may write and new files keep the folder's group). It never creates parent folders and never changes an existing folder. Returns nothing on success.",
+		InputSchema: object(props{
+			"path":  map[string]any{"type": "string", "minLength": 2, "description": "The absolute path of the new folder, such as /mnt/projects."},
+			"group": str("The folder's group; empty for users."),
+			"mode":  map[string]any{"type": "string", "enum": append([]string{""}, system.FolderModes...), "description": "The folder's mode; empty for 2775. 0755 and 2775 and so on: owner root writes, the group may (x7x) or may not (x5x) write, others may read (xx5) or not (xx0); 1777 lets everyone write but not delete others' files."},
+		}, "path"),
+		Annotations: withTitle(annotations{}, "Create a folder"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Path  string `json:"path"`
+				Group string `json:"group"`
+				Mode  string `json:"mode"`
+			}
+			if err := decodeArgs("create_folder", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if args.Path == "" {
+				return nil, "", invalidParams("create_folder needs path.")
+			}
+			if err := a.CreateFolder(ctx, args.Path, args.Group, args.Mode); err != nil {
+				return nil, args.Path, err
+			}
+			return map[string]any{"created": args.Path}, args.Path, nil
+		},
+	},
+	{
+		Name:        "preview_share",
+		Description: "Show the Samba and NFS configuration files exactly as they would be if this share were saved, without changing anything. It refuses what a save would refuse (an invalid value, a missing directory, an unknown user), so it is the way to check a share before create_share or update_share. Give original to preview a change to an existing share (the name it has now); leave it out to preview a new share.",
+		InputSchema: object(props{
+			"share":    shareSchema(),
+			"original": str("The current name of the share being changed; omit for a new share."),
+		}, "share"),
+		Annotations: withTitle(readOnly, "Preview a share"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Share    json.RawMessage `json:"share"`
+				Original string          `json:"original"`
+			}
+			if err := decodeArgs("preview_share", raw, &args); err != nil {
+				return nil, "", err
+			}
+			sh, err := decodeShare("preview_share", args.Share)
+			if err != nil {
+				return nil, "", err
+			}
+			r, err := a.Preview(ctx, sh, args.Original)
+			return r, sh.Name, err
+		},
+	},
+	{
+		Name:        "create_share",
+		Description: "Create a share: write the Samba and NFS configuration and reload the services. The directory must already exist under a share root, and every user named must already be a share user. The whole change is checked first and rolled back on failure, so an error means nothing changed. Returns the new revision and any warnings.",
+		InputSchema: object(props{"revision": revisionSchema(), "share": shareSchema()}, "revision", "share"),
+		Annotations: withTitle(annotations{}, "Create a share"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args shareArgs
+			if err := decodeArgs("create_share", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if args.Name != nil || args.Original != "" {
+				return nil, "", invalidParams("create_share takes only revision and share.")
+			}
+			if err := needRevision("create_share", args.Revision); err != nil {
+				return nil, "", err
+			}
+			sh, err := decodeShare("create_share", args.Share)
+			if err != nil {
+				return nil, "", err
+			}
+			res, err := a.CreateShare(ctx, *args.Revision, sh)
+			return res, sh.Name, err
+		},
+	},
+	{
+		Name:        "update_share",
+		Description: "Replace the settings of the share called name with share, then write the configuration and reload the services. share is the whole share, not just the fields to change: start from get_share and edit it. share.name may differ from name, which renames the share. Removing a user or a client takes their access away. Checked first and rolled back on failure, so an error means nothing changed. Returns the new revision and any warnings.",
+		InputSchema: object(props{
+			"revision": revisionSchema(),
+			"name":     nameSchema("The current name of the share to change."),
+			"share":    shareSchema(),
+		}, "revision", "name", "share"),
+		Annotations: withTitle(annotations{DestructiveHint: true}, "Update a share"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args shareArgs
+			if err := decodeArgs("update_share", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if args.Original != "" {
+				return nil, "", invalidParams("update_share takes revision, name and share.")
+			}
+			if err := needRevision("update_share", args.Revision); err != nil {
+				return nil, "", err
+			}
+			if err := needName("update_share", args.Name); err != nil {
+				return nil, "", err
+			}
+			sh, err := decodeShare("update_share", args.Share)
+			if err != nil {
+				return nil, "", err
+			}
+			res, err := a.UpdateShare(ctx, *args.Revision, *args.Name, sh)
+			return res, *args.Name, err
+		},
+	},
+	{
+		Name:        "delete_share",
+		Description: "Delete the share called name: clients lose access to it at once. The directory and its files are not touched. Returns the new revision and any warnings.",
+		InputSchema: object(props{
+			"revision": revisionSchema(),
+			"name":     nameSchema("The name of the share to delete."),
+		}, "revision", "name"),
+		Annotations: withTitle(annotations{DestructiveHint: true}, "Delete a share"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Revision *int    `json:"revision"`
+				Name     *string `json:"name"`
+			}
+			if err := decodeArgs("delete_share", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needRevision("delete_share", args.Revision); err != nil {
+				return nil, "", err
+			}
+			if err := needName("delete_share", args.Name); err != nil {
+				return nil, "", err
+			}
+			res, err := a.DeleteShare(ctx, *args.Revision, *args.Name)
+			return res, *args.Name, err
+		},
+	},
+	{
+		Name:        "reapply",
+		Description: "Write the generated Samba and NFS files again from the stored shares and reload the services. Use it when get_status reports drift. It overwrites any hand edits to the generated files; the shares themselves and the revision do not change.",
+		InputSchema: object(props{"revision": revisionSchema()}, "revision"),
+		Annotations: withTitle(annotations{DestructiveHint: true, IdempotentHint: true}, "Re-apply the shares"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Revision *int `json:"revision"`
+			}
+			if err := decodeArgs("reapply", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needRevision("reapply", args.Revision); err != nil {
+				return nil, "", err
+			}
+			res, err := a.Reapply(ctx, *args.Revision)
+			return res, "all shares", err
+		},
+	},
+}
+
+func withTitle(a annotations, title string) annotations {
+	a.Title = title
+	return a
+}

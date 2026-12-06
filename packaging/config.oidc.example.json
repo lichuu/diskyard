@@ -1,0 +1,21 @@
+{
+  "listen": "127.0.0.1:8480",
+  "share_roots": ["/mnt", "/srv"],
+  "state_file": "/var/lib/diskyard/state.json",
+  "samba_include": "/etc/samba/diskyard.conf",
+  "samba_main": "/etc/samba/smb.conf",
+  "nfs_exports": "/etc/exports.d/diskyard.exports",
+  "admin_password_hash": "",
+  "secure_cookies": true,
+  "oidc": {
+    "name": "Pocket ID",
+    "issuer": "https://id.example.com",
+    "client_id": "00000000-0000-0000-0000-000000000000",
+    "client_secret_file": "/etc/diskyard/oidc-client-secret",
+    "redirect_url": "https://shares.example.com/api/oidc/callback",
+    "allowed_subjects": [],
+    "allowed_emails": [],
+    "allowed_groups": ["diskyard-admins"],
+    "disable_password": false
+  }
+}

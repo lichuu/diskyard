@@ -1,0 +1,231 @@
+// The shapes the API sends and accepts; see DESIGN.md.
+
+export type Perm = 'rw' | 'ro';
+export type Access = 'public' | 'secure' | 'private';
+export type Squash = 'root' | 'none' | 'all';
+
+export interface SMB {
+  enabled: boolean;
+  browseable: boolean;
+  access: Access;
+  users: Record<string, Perm> | null;
+  forceUser: string;
+  forceGroup: string;
+  createMask: string;
+  directoryMask: string;
+  // Absent on a server from before these existed.
+  timeMachine?: boolean;
+  timeMachineMaxGB?: number;
+  recycleBin?: boolean;
+}
+
+export interface NFSClient {
+  host: string;
+  readOnly: boolean;
+  squash: Squash;
+  anonUid: number | null;
+  anonGid: number | null;
+  async: boolean;
+}
+
+export interface NFS {
+  enabled: boolean;
+  clients: NFSClient[] | null;
+  fsid: number;
+}
+
+export interface Share {
+  name: string;
+  path: string;
+  comment: string;
+  smb: SMB;
+  nfs: NFS;
+}
+
+export interface User {
+  name: string;
+  uid: number;
+  managed: boolean;
+  unsupported?: boolean;
+}
+
+export interface ServiceStatus {
+  installed: boolean;
+  active: 'active' | 'inactive' | 'failed' | 'unknown';
+  unit: string;
+}
+
+export interface Status {
+  samba: ServiceStatus;
+  nfs: ServiceStatus;
+  includePresent: boolean;
+  includeError?: string;
+  includeLine: string;
+  inSync: boolean;
+  drift: string[];
+}
+
+export interface GeneratedFile {
+  path: string;
+  content: string;
+}
+
+export interface View {
+  revision: number;
+  shares: Share[];
+  users: User[] | null;
+  usersError: string;
+  status: Status;
+  shareRoots: string[];
+  rendered: { samba: GeneratedFile; nfs: GeneratedFile };
+}
+
+export interface Session {
+  authenticated: boolean;
+  setupNeeded?: boolean;
+  // Which ways of signing in the server offers. Absent on an older server: password only.
+  methods?: { password: boolean; oidc: boolean; oidcName: string };
+  version?: string;
+  // Set by `diskyard demo`: a fake server with sample data that anyone may open.
+  demo?: boolean;
+  // How often the demo puts its sample data back, in minutes. 0 or absent: never.
+  demoResetMinutes?: number;
+  // "viewer" may look but not change anything. Absent on an older server: admin.
+  role?: 'admin' | 'viewer';
+  features?: Record<string, boolean>;
+}
+
+export interface ChangeResult {
+  revision: number;
+  warnings: string[] | null;
+}
+
+// ---- storage status (GET /api/storage) ----
+
+export interface DiskHealth {
+  status: 'ok' | 'failing' | 'unknown' | 'asleep';
+  temperatureC: number | null;
+  powerOnHours: number | null;
+  reallocatedSectors: number | null;
+  pendingSectors: number | null;
+  percentageUsed: number | null;
+  mediaErrors: number | null;
+  error: string;
+}
+
+export interface Disk {
+  name: string;
+  path: string;
+  sizeBytes: number | null;
+  model: string;
+  serial: string;
+  rotational: boolean | null;
+  transport: string;
+  health: DiskHealth | null;
+}
+
+export interface PoolMember {
+  name: string;
+  path: string;
+  role: string;
+  state: string;
+  readErrors: number | null;
+  writeErrors: number | null;
+  checksumErrors: number | null;
+}
+
+export interface PoolCheck {
+  kind: string;
+  finishedAt: string | null;
+  errors: number | null;
+  inProgress: boolean;
+  percentDone: number | null;
+}
+
+export interface Pool {
+  name: string;
+  kind: 'zfs' | 'mdadm' | 'snapraid' | 'mergerfs';
+  state: 'healthy' | 'degraded' | 'failed' | 'unknown';
+  summary: string;
+  sizeBytes: number | null;
+  usedBytes: number | null;
+  freeBytes: number | null;
+  members: PoolMember[];
+  lastCheck: PoolCheck | null;
+  mountpoint: string;
+}
+
+export interface StorageReport {
+  // null when the disks could not be listed at all; [] when there are none.
+  disks: Disk[] | null;
+  pools: Pool[];
+  problems: string[];
+  sources: { name: string; available: boolean; error: string }[];
+  checkedAt?: string;
+}
+
+// ---- audit log (GET /api/audit) ----
+
+export interface AuditEntry {
+  time: string;
+  actor: string;
+  via: string;
+  action: string;
+  target: string;
+  outcome: string;
+  revision?: number;
+}
+
+// ---- backup status (GET /api/backups) ----
+
+export interface BackupStatus {
+  name: string;
+  kind: 'restic' | 'borg' | 'pbs';
+  repository: string;
+  state: 'ok' | 'stale' | 'failed' | 'never' | 'unknown';
+  summary: string;
+  lastSnapshot: { id: string; time: string; host: string; paths: string[] | null; sizeBytes: number | null } | null;
+  snapshotCount: number;
+  maxAgeHours: number;
+  coverageKnown: boolean;
+  checkedAt: string | null;
+  error: string;
+}
+
+export interface BackupsView {
+  backups: BackupStatus[] | null;
+  checking: boolean;
+  problems: { key: string; message: string }[] | null;
+  shares: { name: string; path: string; backups: string[] | null; coverageKnown: boolean }[] | null;
+}
+
+// ---- connected clients (GET /api/clients) ----
+
+export interface ClientsReport {
+  smb: { user: string; address: string; clientName: string; protocol: string; encrypted: boolean; signed: boolean; shares: { name: string; since: string }[]; openFiles: number }[];
+  nfs: { address: string; name: string; minorVersion: number | null; state: string }[];
+  sources: { name: string; available: boolean; error: string }[];
+  notes: string[];
+}
+
+// ---- alerts (GET /api/alerts) ----
+
+export interface AlertsView {
+  configured: boolean;
+  destinations: { name: string; kind: string; to?: string[] }[];
+  current: { key: string; text: string; since: string | null; announced: boolean }[];
+  pending: number;
+  lastError: string;
+  lastCheck: string | null;
+}
+
+// ---- folders (GET /api/folders?path=) ----
+
+export interface FolderList {
+  path: string;
+  roots: string[];
+  isRoot: boolean;
+  entries: { name: string; link: boolean }[] | null;
+  truncated: boolean;
+  owner: { owner: string; group: string; mode: string } | null;
+}

@@ -1,0 +1,481 @@
+// Command diskyard manages SMB and NFS shares from a small web UI.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"diskyard/internal/app"
+	"diskyard/internal/devidp"
+	"diskyard/internal/oidc"
+	"diskyard/internal/render"
+	"diskyard/internal/store"
+	"diskyard/internal/system"
+	"diskyard/internal/web"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+const defaultConfig = "/etc/diskyard/config.json"
+
+const usage = `usage: diskyard <command> [flags]
+
+commands:
+  serve                   run the web UI (--dev DIR runs against a fake host inside DIR)
+  status [--json]         show the services, the include line, drift, counts and revision
+  share list [--json]     list the shares
+  share show NAME         show one share (--json for JSON)
+  share add NAME --path P add a share (flags below)
+  share set NAME          change only the given fields of a share (flags below)
+  share rm NAME           remove a share
+  folder list [PATH]      list the folders in PATH, a share root or a folder inside one
+                          (the share roots without PATH; --json for JSON)
+  folder add PATH         create one folder whose parent exists, owned by root
+                          (--group G, default users; --mode M, default 2775)
+  folder set PATH         set the group and mode of one folder, not what is inside it
+                          (--group G, default users; --mode M, default 2775)
+                          modes: 0755 0775 2775 0750 0770 2770 1777
+  user list [--json]      list the share users
+  user add NAME           add a share user; the password is read as one line from stdin
+  user passwd NAME        change a share user's password, read as one line from stdin
+  user rm NAME            remove a share user
+  mcp                     serve the Model Context Protocol on stdin and stdout, read-only
+                          unless --allow-changes is given
+  storage [--json]        show the disks, their health and the pools, then any problems
+  backups [--json]        check every configured backup now and show its state, which
+                          shares it covers, then any problems
+  clients [--json]        show who is connected over SMB and NFS right now
+  alerts [--json]         show the alert destinations and the problems they track
+  alerts test             send a test alert to every destination now
+  log [-n 50] [--json]    show the newest entries of the audit log: who changed what, when
+  demo                    serve a pretend server with sample data that anyone may open
+                          (--listen ADDR, --reset 30m, --secure-cookies behind HTTPS)
+  passwd                  set the admin password, read as one line from stdin
+  setup                   add the include line for the generated file to smb.conf
+  render                  print the generated Samba and NFS files
+  apply                   write the generated files and reload the services
+  version                 print the version
+  help                    print this text
+
+share add and share set:
+  --path P                the directory to share
+  --comment C             a description clients see
+  --rw USER, --ro USER    a share user with read-write or read-only access; repeat
+                          for more; on set, any of them replaces the whole list
+  --public                anyone may read and write without signing in
+  --private               (set only) only the listed users may connect; undoes --public
+  --hidden                keep the share out of network browsing (--hidden=false shows it)
+  --force-user U          the account every file operation runs as
+  --force-group G         the group every file operation runs as
+  --create-mask M         permissions for new files, e.g. 0664
+  --directory-mask M      permissions for new directories, e.g. 0775
+  --time-machine          offer the share to Macs as a Time Machine destination; needs
+                          private access (--time-machine=false turns it off)
+  --time-machine-max-gb N cap what Time Machine may use, in GB; 0 is no limit
+  --recycle-bin           move files deleted over SMB to .recycle/<user> inside the
+                          share; nothing ever empties it (--recycle-bin=false)
+  --no-smb                do not share over SMB
+  --nfs CLIENT[,ro][,squash=all|root|none][,async]
+                          export over NFS to this client; repeat for more; on set,
+                          replaces the whole list
+  --no-nfs                (set only) stop exporting over NFS
+  --from-json FILE        the whole share as the JSON the HTTP API takes (- reads
+                          stdin); not combined with the flags above; the only way
+                          to give "secure" access, anonuid, anongid or an fsid
+  --dry-run               print the files that would be generated; change nothing
+
+every command except version, help and demo takes --config (default ` + defaultConfig + `);
+status, share, folder, user, storage, backups, clients, alerts, log and mcp also take --dev DIR, the fake host serve --dev uses
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+// cli carries the streams so the commands can be driven from tests.
+type cli struct {
+	stdin          io.Reader
+	stdout, stderr io.Writer
+}
+
+// errUsage marks an error that has already been explained by the flag
+// package, so it is not printed a second time.
+var errUsage = errors.New("usage error")
+
+// run executes one command and returns the process exit code.
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	c := &cli{stdin: stdin, stdout: stdout, stderr: stderr}
+	if len(args) < 1 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	cmd, rest := args[0], args[1:]
+	var err error
+	switch cmd {
+	case "serve":
+		err = c.serve(rest)
+	case "passwd":
+		err = c.passwd(rest)
+	case "setup":
+		err = c.setup(rest)
+	case "render":
+		err = c.render(rest)
+	case "apply":
+		err = c.apply(rest)
+	case "status":
+		err = c.status(rest)
+	case "share":
+		err = c.share(rest)
+	case "user":
+		err = c.user(rest)
+	case "mcp":
+		err = c.mcp(rest)
+	case "demo":
+		err = c.demo(rest)
+	case "log":
+		err = c.log(rest)
+	case "storage":
+		err = c.storage(rest)
+	case "backups":
+		err = c.backups(rest)
+	case "folder":
+		err = c.folder(rest)
+	case "clients":
+		err = c.clients(rest)
+	case "alerts":
+		err = c.alerts(rest)
+	case "version":
+		fmt.Fprintln(stdout, version)
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usage)
+	default:
+		fmt.Fprintf(stderr, "diskyard: unknown command %q\n\n%s", cmd, usage)
+		return 2
+	}
+	var ue usageError
+	switch {
+	case errors.Is(err, errUsage):
+		return 2
+	case errors.As(err, &ue):
+		fmt.Fprintf(stderr, "diskyard: %s\nrun \"diskyard help\" for the commands and their flags\n", ue)
+		return 2
+	case err != nil:
+		fmt.Fprintln(stderr, "diskyard:", err)
+		return 1
+	}
+	return 0
+}
+
+// flags parses a command's flags. Every command has --config.
+func (c *cli) flags(name string, args []string, define func(*flag.FlagSet)) (string, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+	configPath := fs.String("config", defaultConfig, "path to the config file")
+	if define != nil {
+		define(fs)
+	}
+	if err := fs.Parse(args); err != nil {
+		return "", errUsage
+	}
+	if fs.NArg() > 0 {
+		return "", fmt.Errorf("%s: unexpected argument %q", name, fs.Arg(0))
+	}
+	return *configPath, nil
+}
+
+func load(path string) (*system.System, *store.Store, error) {
+	cfg, err := system.LoadConfig(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &system.System{Cfg: cfg, Runner: system.ExecRunner{}}, &store.Store{Path: cfg.StateFile}, nil
+}
+
+func (c *cli) serve(args []string) error {
+	var devDir, listen string
+	configPath, err := c.flags("serve", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&devDir, "dev", "", "run against a fake host kept in this directory; runs no system command")
+		fs.StringVar(&listen, "listen", "", "address to listen on, overriding the config")
+	})
+	if err != nil {
+		return err
+	}
+	logger := log.New(c.stderr, "", log.LstdFlags)
+
+	var sys *system.System
+	var hash string
+	var devIDP *devidp.Provider
+	if devDir != "" {
+		sys, hash, err = c.devSystem(devDir)
+		if err != nil {
+			return err
+		}
+	} else {
+		if os.Getenv("DISKYARD_DEV_OIDC") != "" {
+			logger.Printf("DISKYARD_DEV_OIDC is ignored: the fake sign-in provider exists only with --dev")
+		}
+		cfg, err := system.LoadConfig(configPath)
+		if err != nil {
+			return err
+		}
+		sys = &system.System{Cfg: cfg, Runner: system.ExecRunner{}}
+		hash = cfg.AdminPasswordHash
+		if o := cfg.OIDC; o != nil && !o.HasAdminList() && hash == "" {
+			return fmt.Errorf("nobody could be admin: single sign-on has only viewer lists and no admin password is set; run \"diskyard passwd --config %s\" or add allowed_subjects, allowed_emails or allowed_groups", configPath)
+		}
+		if hash == "" {
+			logger.Printf("no admin password is set; run \"diskyard passwd --config %s\"", configPath)
+		}
+	}
+	addr := sys.Cfg.Listen
+	if listen != "" {
+		addr = listen
+	}
+	// Only reachable inside the --dev branch above having run: devDir is
+	// required, so a production serve can never get the fake provider.
+	if devDir != "" && os.Getenv("DISKYARD_DEV_OIDC") == "1" {
+		if devIDP, err = c.devOIDC(addr, sys); err != nil {
+			return err
+		}
+	}
+
+	a := app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)})
+	a.Log = logger
+	ws := web.New(a, hash, sys.Cfg.SecureCookies, version, logger)
+	if o := sys.Cfg.OIDC; o != nil {
+		secret := ""
+		if o.ClientSecretFile != "" {
+			if secret, err = system.ReadOIDCSecret(o.ClientSecretFile); err != nil {
+				return err
+			}
+		}
+		ws.OIDC = web.NewOIDC(o, secret)
+		logger.Printf("single sign-on through %s (%s) enabled", o.DisplayName(), o.Issuer)
+	}
+	if devIDP != nil {
+		ws.DevIDP = devIDP
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// The backups are checked in the background while serving, so a page
+	// never waits on a repository.
+	if err := a.RunBackups(ctx); err != nil {
+		return err
+	}
+	// Alerts are sent by the long-running server alone.
+	if sys.Cfg.Alerts != nil {
+		go a.RunAlerts(ctx)
+		logger.Printf("alerts enabled: the first check is in a minute, then every 5 minutes")
+	}
+	return listenAndServe(ctx, ws.HTTPServer(addr), logger)
+}
+
+// listenAndServe runs srv until it fails or ctx is done, then lets a change
+// in progress finish.
+func listenAndServe(ctx context.Context, srv *http.Server, logger *log.Logger) error {
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	logger.Printf("diskyard %s listening on http://%s", version, srv.Addr)
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	// Let a change in progress finish rather than cut it off mid-apply.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// devSystem prepares the fake host for serve --dev and the admin password
+// that goes with it.
+func (c *cli) devSystem(dir string) (*system.System, string, error) {
+	sys, err := system.DevHost(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	password := os.Getenv("DISKYARD_DEV_PASSWORD")
+	if password == "" {
+		password = "dev-password"
+	}
+	hash, err := web.HashPassword(password)
+	if err != nil {
+		return nil, "", err
+	}
+	fmt.Fprintf(c.stderr, "dev mode in %s: admin password %q; no system command will run\n", sys.Root, password)
+	return sys, hash, nil
+}
+
+// devOIDC points cfg at a fake provider served by this same process under
+// /dev-idp/, signing in "dev-admin" at once. The URLs must be the ones the
+// browser uses, so a wildcard listen address becomes 127.0.0.1.
+func (c *cli) devOIDC(addr string, sys *system.System) (*devidp.Provider, error) {
+	cfg := &sys.Cfg
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("dev oidc: listen address %q: %w", addr, err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	base := "http://" + net.JoinHostPort(host, port)
+	// Next to the dev state file, so everything stays inside the dev dir.
+	secretFile := filepath.Join(filepath.Dir(sys.HostPath(cfg.StateFile)), "oidc-secret")
+	if _, err := os.Stat(secretFile); errors.Is(err, os.ErrNotExist) {
+		secret, err := oidc.Random()
+		if err != nil {
+			return nil, err
+		}
+		if err := system.WriteAtomic(secretFile, []byte(secret+"\n"), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	cfg.OIDC = &system.OIDCConfig{
+		Name:             "Dev sign-in",
+		Issuer:           base + "/dev-idp",
+		ClientID:         "diskyard-dev",
+		ClientSecretFile: secretFile,
+		RedirectURL:      base + "/api/oidc/callback",
+		AllowedSubjects:  []string{"dev-admin"},
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("dev oidc needs a loopback or wildcard listen address: %w", err)
+	}
+	secret, err := system.ReadOIDCSecret(secretFile)
+	if err != nil {
+		return nil, err
+	}
+	idp, err := devidp.New(cfg.OIDC.Issuer, cfg.OIDC.ClientID, cfg.OIDC.RedirectURL)
+	if err != nil {
+		return nil, err
+	}
+	idp.ClientSecret = secret
+	idp.Subject, idp.Email, idp.EmailVerified = "dev-admin", "dev-admin@example.invalid", true
+	fmt.Fprintf(c.stderr, "dev oidc: fake provider at %s/dev-idp signs in \"dev-admin\"; open %s/ (not another host name, or the sign-in cookie is lost)\n", base, base)
+	return idp, nil
+}
+
+func (c *cli) passwd(args []string) error {
+	configPath, err := c.flags("passwd", args, nil)
+	if err != nil {
+		return err
+	}
+	cfg, err := system.LoadConfig(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		// First run: start from the defaults so passwd is all setup needs.
+		cfg, err = system.DefaultConfig(), nil
+	}
+	if err != nil {
+		return err
+	}
+	pw, err := c.readPassword("New admin password (it will be visible as you type): ")
+	if err != nil {
+		return err
+	}
+	if err := system.ValidatePassword(pw); err != nil {
+		return err
+	}
+	cfg.AdminPasswordHash, err = web.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	if err := system.SaveConfig(configPath, cfg); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stderr, "admin password saved to %s; restart diskyard for it to take effect\n", configPath)
+	return nil
+}
+
+// readLine reads one line, without its line ending.
+func readLine(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+		if errors.Is(err, io.EOF) {
+			return "", errors.New("no password given on stdin")
+		}
+		return "", fmt.Errorf("cannot read the password from stdin: %w", err)
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
+}
+
+func (c *cli) setup(args []string) error {
+	configPath, err := c.flags("setup", args, nil)
+	if err != nil {
+		return err
+	}
+	sys, _, err := load(configPath)
+	if err != nil {
+		return err
+	}
+	changed, err := sys.Setup()
+	if err != nil {
+		return err
+	}
+	if changed {
+		fmt.Fprintf(c.stdout, "added \"include = %s\" to %s\n", sys.Cfg.SambaInclude, sys.Cfg.SambaMain)
+	} else {
+		fmt.Fprintf(c.stdout, "%s already includes %s\n", sys.Cfg.SambaMain, sys.Cfg.SambaInclude)
+	}
+	return nil
+}
+
+func (c *cli) render(args []string) error {
+	configPath, err := c.flags("render", args, nil)
+	if err != nil {
+		return err
+	}
+	sys, st, err := load(configPath)
+	if err != nil {
+		return err
+	}
+	state, err := st.Load()
+	if err != nil {
+		return err
+	}
+	if err := state.Validate(); err != nil {
+		return fmt.Errorf("the stored shares are not valid: %w", err)
+	}
+	fmt.Fprintf(c.stdout, "### %s\n%s\n### %s\n%s", sys.Cfg.SambaInclude, render.Samba(&state), sys.Cfg.NFSExports, render.NFS(&state))
+	return nil
+}
+
+func (c *cli) apply(args []string) error {
+	configPath, err := c.flags("apply", args, nil)
+	if err != nil {
+		return err
+	}
+	sys, st, err := load(configPath)
+	if err != nil {
+		return err
+	}
+	ctx, stop := changeContext()
+	defer stop()
+	// The revision is read under the lock, so a change made in between by
+	// the web server cannot make this fail as stale.
+	res, err := app.New(sys, st).ReapplyLatest(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintln(c.stderr, "warning:", w)
+	}
+	fmt.Fprintln(c.stdout, "applied")
+	return nil
+}

@@ -1,0 +1,169 @@
+package system
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The read-only status tools DevRunner answers from files in FakeDir, so dev
+// mode and the demo go through the real parsers of internal/storage and
+// internal/backup. A tool whose files are absent is not installed.
+//
+//	lsblk.json              lsblk
+//	smartctl-<disk>.json    smartctl for /dev/<disk>, e.g. smartctl-sda.json
+//	zpool-list.txt          zpool list (zpool counts as installed with it)
+//	zpool-status.txt        zpool status -p
+//	restic-<backup>.json    restic snapshots for the backup of that name
+//	borg-<backup>.json      borg list
+//	pbs-<backup>.json       proxmox-backup-client snapshot list
+//	smbstatus.json          smbstatus --json
+//
+// A file may start with a line "# exit N": the tool then exits with status
+// N, and the rest of the file is its output. <file>.stderr, when present, is
+// what the tool prints on stderr.
+var fakeTools = map[string]string{
+	"lsblk": "lsblk.json", "smartctl": "smartctl-*.json", "zpool": "zpool-list.txt",
+	"restic": "restic-*.json", "borg": "borg-*.json", "proxmox-backup-client": "pbs-*.json",
+	"smbstatus": "smbstatus.json",
+}
+
+// The backup tools, the file name prefix of each, and the flag the
+// repository follows on its command line.
+var fakeBackupTools = map[string]struct{ prefix, repoFlag string }{
+	"restic":                {"restic", "--repo"},
+	"borg":                  {"borg", "--"},
+	"proxmox-backup-client": {"pbs", "--repository"},
+}
+
+var (
+	fakeExitRe = regexp.MustCompile(`^# exit (\d{1,3})\r?\n`)
+	fakeNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+)
+
+// hasFake reports whether the files for a fake tool are present.
+func (r *DevRunner) hasFake(tool string) bool {
+	if r.FakeDir == "" {
+		return false
+	}
+	matches, err := filepath.Glob(filepath.Join(r.FakeDir, fakeTools[tool]))
+	return err == nil && len(matches) > 0
+}
+
+// fakeFile answers with FakeDir/name; ok is false when there is no such file.
+func (r *DevRunner) fakeFile(name string) (res Result, ok bool, err error) {
+	if !fakeNameRe.MatchString(name) {
+		return Result{}, false, nil
+	}
+	data, err := os.ReadFile(filepath.Join(r.FakeDir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return Result{}, false, nil
+	}
+	if err != nil {
+		return Result{}, false, fmt.Errorf("cannot read dev file fake/%s", name)
+	}
+	out := string(data)
+	if m := fakeExitRe.FindStringSubmatch(out); m != nil {
+		res.Code, _ = strconv.Atoi(m[1])
+		out = out[len(m[0]):]
+	}
+	res.Stdout = out
+	if e, err := os.ReadFile(filepath.Join(r.FakeDir, name+".stderr")); err == nil {
+		res.Stderr = string(e)
+	}
+	return res, true, nil
+}
+
+// runFake answers lsblk, smartctl, zpool and smbstatus. Called with r.mu held.
+func (r *DevRunner) runFake(tool string, args []string) (Result, error) {
+	last := ""
+	if len(args) > 0 {
+		last = args[len(args)-1]
+	}
+	switch tool {
+	case "lsblk", "smbstatus":
+		res, _, err := r.fakeFile(fakeTools[tool])
+		return res, err
+	case "smartctl":
+		disk := strings.TrimPrefix(last, "/dev/")
+		res, ok, err := r.fakeFile("smartctl-" + disk + ".json")
+		if err != nil || ok {
+			return res, err
+		}
+		msg, _ := json.Marshal("Smartctl open device: " + last + " failed: No such device")
+		return Result{Code: 2, Stdout: `{"smartctl":{"messages":[{"string":` + string(msg) + `,"severity":"error"}],"exit_status":2}}`}, nil
+	case "zpool":
+		name := "zpool-list.txt"
+		if len(args) > 0 && args[0] == "status" {
+			name = "zpool-status.txt"
+		}
+		res, ok, err := r.fakeFile(name)
+		if err != nil || ok {
+			return res, err
+		}
+		return Result{Code: 1, Stderr: "no pools available\n"}, nil
+	}
+	return Result{}, fmt.Errorf("%s is not installed", tool)
+}
+
+// RunEnv answers the backup tools from FakeDir. The repository on the
+// command line is looked up in RepoNames to find the backup's file. Like
+// ExecRunner.RunEnv it refuses entries that would override the base
+// environment; the environment is never recorded, only the arguments.
+func (r *DevRunner) RunEnv(_ context.Context, tool string, args []string, env []string, _ time.Duration) (Result, error) {
+	for _, kv := range env {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			return Result{}, fmt.Errorf("refusing to run %s: an environment entry has no name", tool)
+		}
+		if name == "LC_ALL" || name == "PATH" || strings.HasPrefix(name, "LD_") || strings.ContainsRune(kv, 0) {
+			return Result{}, fmt.Errorf("refusing to run %s with environment variable %q", tool, name)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	bt, ok := fakeBackupTools[tool]
+	if !ok || !r.Has(tool) {
+		return Result{}, fmt.Errorf("%s is not installed", tool)
+	}
+	r.record(tool, args)
+	if msg, ok := r.Fail[tool]; ok {
+		return Result{Stderr: msg, Code: 1}, nil
+	}
+	repo := ""
+	for i, a := range args {
+		if a == bt.repoFlag && i+1 < len(args) {
+			repo = args[i+1]
+			break
+		}
+	}
+	if name, ok := r.RepoNames[tool+" "+repo]; ok {
+		res, found, err := r.fakeFile(bt.prefix + "-" + name + ".json")
+		if err != nil || found {
+			return res, err
+		}
+	}
+	switch tool {
+	case "restic":
+		return Result{Code: 10, Stderr: "Fatal: repository does not exist: unable to open config file\n"}, nil
+	case "borg":
+		return Result{Code: 2, Stderr: "Repository " + repo + " does not exist.\n"}, nil
+	}
+	return Result{Code: 255, Stderr: "Error: unable to connect to the repository\n"}, nil
+}
+
+// record keeps the command's arguments, never its stdin or environment.
+// Called with r.mu held.
+func (r *DevRunner) record(tool string, args []string) {
+	r.Calls = append(r.Calls, tool+" "+strings.Join(args, " "))
+	if len(r.Calls) > maxCalls {
+		r.Calls = append([]string(nil), r.Calls[len(r.Calls)-maxCalls:]...)
+	}
+}

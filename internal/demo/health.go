@@ -1,0 +1,210 @@
+package demo
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"diskyard/internal/app"
+	"diskyard/internal/system"
+)
+
+// The demo's disks, pool and backups are files the fake host's runner
+// answers from (see system.DevRunner), read by the real parsers, so the
+// pages show exactly what diskyard would make of such a host:
+//   - four SATA disks and one NVMe disk; sdc has 8 reallocated sectors (the
+//     one storage problem) and sdd is asleep;
+//   - a healthy raidz1 pool "tank" over sda, sdb and sdc, mounted on /mnt,
+//     scrubbed a week ago;
+//   - backups "offsite" (restic, a few hours old, holding /mnt/documents and
+//     /mnt/media) and "local" (borg, several days old: the one backup
+//     problem).
+//
+// Every time is relative to when the files are written, at start, at every
+// reset and every hour (RunRefresh), so the demo never ages into a stale
+// backup or an overdue scrub by itself.
+
+// RefreshEvery is how often RunRefresh writes the files again.
+const RefreshEvery = time.Hour
+
+type demoDisk struct {
+	name, model, serial, tran string
+	size                      int64
+	rota                      bool
+	temp, hours, realloc      int64
+	asleep                    bool
+}
+
+var demoDisks = []demoDisk{
+	{name: "sda", model: "WDC WD80EFZZ-68BTXN0", serial: "WD-DEMO0001", tran: "sata", size: 8001563222016, rota: true, temp: 33, hours: 21034},
+	{name: "sdb", model: "WDC WD80EFZZ-68BTXN0", serial: "WD-DEMO0002", tran: "sata", size: 8001563222016, rota: true, temp: 34, hours: 21029},
+	{name: "sdc", model: "WDC WD80EFZZ-68BTXN0", serial: "WD-DEMO0003", tran: "sata", size: 8001563222016, rota: true, temp: 35, hours: 20988, realloc: 8},
+	{name: "sdd", model: "ST4000VN006-3CW104", serial: "ZDEMO0004", tran: "sata", size: 4000787030016, rota: true, asleep: true},
+	{name: "nvme0n1", model: "Samsung SSD 980 1TB", serial: "S6DEMO0005", tran: "nvme", size: 1000204886016, temp: 38, hours: 9120},
+}
+
+// backupsConfig is the demo's backups.json.
+var backupsConfig = []system.BackupConfig{
+	{Name: "offsite", Kind: system.BackupRestic, Repository: "s3:https://s3.example.com/demo-backups", MaxAgeHours: 36},
+	{Name: "local", Kind: system.BackupBorg, Repository: "/mnt/backups/borg", MaxAgeHours: 48},
+}
+
+// writeHealth writes the fake host's status files in dir (the System's
+// Root), with times relative to now.
+func writeHealth(dir string, now time.Time) error {
+	files := map[string][]byte{}
+	put := func(name string, v any) error {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		files[name] = append(b, '\n')
+		return nil
+	}
+
+	var devs []map[string]any
+	for _, d := range demoDisks {
+		devs = append(devs, map[string]any{"name": d.name, "path": "/dev/" + d.name, "size": d.size,
+			"model": d.model, "serial": d.serial, "rota": d.rota, "type": "disk", "tran": d.tran})
+		if err := put("fake/smartctl-"+d.name+".json", smartJSON(d)); err != nil {
+			return err
+		}
+		if d.asleep {
+			files["fake/smartctl-"+d.name+".json"] = append([]byte("# exit 2\n"), files["fake/smartctl-"+d.name+".json"]...)
+		}
+	}
+	if err := put("fake/lsblk.json", map[string]any{"blockdevices": devs}); err != nil {
+		return err
+	}
+
+	// zpool list -p counts raw space, parity included.
+	const size, alloc = 23991808753664, 9216850591744
+	files["fake/zpool-list.txt"] = fmt.Appendf(nil, "tank\t%d\t%d\t%d\tONLINE\n", size, alloc, size-alloc)
+	scrub := now.Add(-7 * 24 * time.Hour).Local()
+	var status strings.Builder
+	fmt.Fprintf(&status, "  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 07:41:12 with 0 errors on %s\nconfig:\n\n", scrub.Format("Mon Jan _2 15:04:05 2006"))
+	fmt.Fprintf(&status, "\t%-40s  %-8s %5s %5s %5s\n", "NAME", "STATE", "READ", "WRITE", "CKSUM")
+	fmt.Fprintf(&status, "\t%-40s  %-8s %5d %5d %5d\n", "tank", "ONLINE", 0, 0, 0)
+	fmt.Fprintf(&status, "\t  %-38s  %-8s %5d %5d %5d\n", "raidz1-0", "ONLINE", 0, 0, 0)
+	for _, d := range demoDisks[:3] {
+		id := "ata-" + strings.ReplaceAll(d.model, " ", "_") + "_" + d.serial
+		fmt.Fprintf(&status, "\t    %-36s  %-8s %5d %5d %5d\n", id, "ONLINE", 0, 0, 0)
+	}
+	status.WriteString("\nerrors: No known data errors\n")
+	files["fake/zpool-status.txt"] = []byte(status.String())
+	files["sys/module/zfs/version"] = []byte("2.2.7-1\n")
+	files["proc/mounts"] = []byte("sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\n" +
+		"proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n" +
+		"/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n" +
+		"/dev/nvme0n1p1 /boot/efi vfat rw,relatime 0 0\n" +
+		"tank /mnt zfs rw,xattr,posixacl 0 0\n")
+
+	// restic: one snapshot a day for a week, the newest a few hours ago.
+	var snaps []map[string]any
+	newest := now.Add(-3*time.Hour - 12*time.Minute)
+	for i := 6; i >= 0; i-- {
+		t := newest.Add(-time.Duration(i) * 24 * time.Hour).UTC()
+		id := fakeID("offsite", i)
+		snaps = append(snaps, map[string]any{
+			"time": t.Format(time.RFC3339Nano), "tree": fakeID("tree", i),
+			"paths": []string{"/mnt/documents", "/mnt/media"}, "hostname": "nas", "username": "root",
+			"id": id, "short_id": id[:8],
+			"summary": map[string]any{"total_bytes_processed": int64(1843200000000) + int64(6-i)*2100000000},
+		})
+	}
+	if err := put("fake/restic-offsite.json", snaps); err != nil {
+		return err
+	}
+
+	// borg: fourteen nightly archives, the newest four days old. borg 1.x
+	// prints local time without an offset.
+	var archives []map[string]any
+	last := now.Add(-4*24*time.Hour - 2*time.Hour).Local()
+	for i := 13; i >= 0; i-- {
+		t := last.Add(-time.Duration(i) * 24 * time.Hour)
+		name := "nas-" + t.Format("2006-01-02T15:04:05")
+		archives = append(archives, map[string]any{"archive": name, "name": name, "barchive": name,
+			"id": fakeID("local", i), "start": t.Format("2006-01-02T15:04:05.000000"), "time": t.Format("2006-01-02T15:04:05.000000")})
+	}
+	if err := put("fake/borg-local.json", map[string]any{
+		"archives":   archives,
+		"encryption": map[string]any{"mode": "repokey-blake2"},
+		"repository": map[string]any{"id": fakeID("repo", 0), "last_modified": last.Format("2006-01-02T15:04:05.000000"), "location": "/mnt/backups/borg"},
+	}); err != nil {
+		return err
+	}
+	if err := put("backups.json", backupsConfig); err != nil {
+		return err
+	}
+
+	for name, data := range files {
+		if err := system.WriteAtomic(filepath.Join(dir, name), data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// smartJSON is what smartctl --json=c prints for a demo disk.
+func smartJSON(d demoDisk) map[string]any {
+	path := "/dev/" + d.name
+	head := map[string]any{"version": []int{7, 4}, "exit_status": 0,
+		"argv": []string{"smartctl", "--json=c", "--nocheck=standby", "--info", "--health", "--attributes", path}}
+	doc := map[string]any{"json_format_version": []int{1, 0}, "smartctl": head}
+	if d.asleep {
+		head["exit_status"] = 2
+		head["messages"] = []map[string]string{{"string": "Device is in STANDBY mode, exit(2)", "severity": "information"}}
+		doc["device"] = map[string]any{"name": path, "type": "sat", "protocol": "ATA"}
+		return doc
+	}
+	doc["model_name"], doc["serial_number"] = d.model, d.serial
+	doc["user_capacity"] = map[string]any{"bytes": d.size}
+	doc["smart_status"] = map[string]any{"passed": true}
+	doc["temperature"] = map[string]any{"current": d.temp}
+	doc["power_on_time"] = map[string]any{"hours": d.hours}
+	if d.tran == "nvme" {
+		doc["device"] = map[string]any{"name": path, "type": "nvme", "protocol": "NVMe"}
+		doc["nvme_smart_health_information_log"] = map[string]any{"critical_warning": 0, "temperature": d.temp,
+			"percentage_used": 4, "media_errors": 0, "power_on_hours": d.hours}
+		return doc
+	}
+	doc["device"] = map[string]any{"name": path, "type": "sat", "protocol": "ATA"}
+	attr := func(id int, name string, raw int64) map[string]any {
+		return map[string]any{"id": id, "name": name, "raw": map[string]any{"value": raw, "string": fmt.Sprint(raw)}}
+	}
+	doc["ata_smart_attributes"] = map[string]any{"revision": 16, "table": []map[string]any{
+		attr(5, "Reallocated_Sector_Ct", d.realloc), attr(9, "Power_On_Hours", d.hours),
+		attr(194, "Temperature_Celsius", d.temp), attr(197, "Current_Pending_Sector", 0),
+	}}
+	return doc
+}
+
+// fakeID is a stable 64-digit hex id, so the demo's ids look real and do
+// not change between resets.
+func fakeID(kind string, i int) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "diskyard demo %s %d", kind, i))
+	return hex.EncodeToString(sum[:])
+}
+
+// RunRefresh writes the status files again every hour until ctx is done, so
+// a demo that is never reset does not age either.
+func RunRefresh(ctx context.Context, a *app.App, logger *log.Logger) {
+	t := time.NewTicker(RefreshEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if err := writeHealth(a.Sys.Root, time.Now()); err != nil {
+			logger.Printf("demo: could not refresh the storage and backup samples: %v", a.Sys.Scrub(err.Error()))
+		}
+	}
+}

@@ -1,0 +1,11 @@
+{
+    "archives": [],
+    "encryption": {
+        "mode": "repokey-blake2"
+    },
+    "repository": {
+        "id": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "last_modified": "2026-01-01T00:00:00.000000",
+        "location": "/mnt/backup/borg"
+    }
+}

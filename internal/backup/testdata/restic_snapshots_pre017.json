@@ -1,0 +1,13 @@
+[
+  {
+    "time": "2026-01-09T01:00:00.123456789Z",
+    "tree": "aa11bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900",
+    "paths": [
+      "/srv/documents"
+    ],
+    "hostname": "nas.example.com",
+    "username": "root",
+    "id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "short_id": "01234567"
+  }
+]

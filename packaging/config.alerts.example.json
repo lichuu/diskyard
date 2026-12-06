@@ -1,0 +1,25 @@
+{
+  "listen": "127.0.0.1:8480",
+  "share_roots": ["/mnt", "/srv"],
+  "state_file": "/var/lib/diskyard/state.json",
+  "samba_include": "/etc/samba/diskyard.conf",
+  "samba_main": "/etc/samba/smb.conf",
+  "nfs_exports": "/etc/exports.d/diskyard.exports",
+  "admin_password_hash": "",
+  "secure_cookies": true,
+  "alerts": {
+    "webhooks": [
+      {"name": "phone", "url_file": "/etc/diskyard/alert-webhook.url", "format": "ntfy"}
+    ],
+    "email": {
+      "host": "smtp.example.com",
+      "port": 587,
+      "from": "nas@example.com",
+      "to": ["me@example.com"],
+      "username": "nas@example.com",
+      "password_file": "/etc/diskyard/smtp.pass",
+      "tls": "starttls"
+    },
+    "remind_hours": 24
+  }
+}

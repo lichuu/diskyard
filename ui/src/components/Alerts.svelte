@@ -1,0 +1,94 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api, asApiError } from '../lib/api';
+  import { fail } from '../lib/store.svelte';
+  import { ago } from '../lib/format';
+  import type { AlertsView } from '../lib/types';
+
+  let view = $state<AlertsView | null>(null);
+  let sending = $state(false);
+  let results = $state<{ destination: string; ok: boolean; error?: string }[] | null>(null);
+  let testError = $state('');
+
+  async function load() {
+    try {
+      view = await api<AlertsView>('GET', 'alerts');
+    } catch (err) {
+      fail(err);
+    }
+  }
+  onMount(load);
+
+  async function test() {
+    sending = true;
+    results = null;
+    testError = '';
+    try {
+      results = (await api<{ results: typeof results }>('POST', 'alerts/test')).results;
+    } catch (err) {
+      const a = asApiError(err);
+      if (a.status === 401) fail(a);
+      else testError = a.message;
+    }
+    sending = false;
+  }
+
+  const kinds: Record<string, string> = { ntfy: 'ntfy', discord: 'Discord', slack: 'Slack', json: 'Webhook', email: 'Email' };
+</script>
+
+<div class="heading">
+  <div>
+    <h1>Alerts</h1>
+    <p>What needs your attention right now, and where diskyard sends word when that changes.</p>
+  </div>
+</div>
+
+{#if !view}
+  <p class="muted">Reading the alerts…</p>
+{:else}
+  {#if view.current.length === 0}
+    <p class="allwell">Nothing needs attention{view.lastCheck ? `, checked ${ago(view.lastCheck)}` : ''}.</p>
+  {:else}
+    {#each view.current as a (a.key)}
+      <div class="notice">
+        <strong>{a.text}</strong>
+        {#if a.since}<span class="small">Since {ago(a.since)}{view.configured ? (a.announced ? '; you were told' : '; not sent yet, it must be seen twice first') : ''}.</span>{/if}
+      </div>
+    {/each}
+  {/if}
+
+  <h2 class="section">Where alerts go</h2>
+  {#if !view.configured}
+    <div class="empty">
+      <h3>Alerts are not being sent anywhere</h3>
+      <p class="muted">diskyard can send a message through ntfy, Discord, Slack, any webhook, or email when a disk starts failing, a pool degrades, a backup goes stale or a file service stops. Add an <span class="path">alerts</span> block to <span class="path">/etc/diskyard/config.json</span> and restart diskyard. The README has an example.</p>
+    </div>
+  {:else}
+    <div class="deck">
+      {#each view.destinations as d (d.kind + d.name)}
+        <div class="cover">
+          <div><span class="name">{d.name || kinds[d.kind] || d.kind}</span> <span class="tag">{kinds[d.kind] ?? d.kind}</span></div>
+          {#if d.to?.length}<span class="muted small">{d.to.join(', ')}</span>{/if}
+        </div>
+      {/each}
+    </div>
+    {#if view.lastError}
+      <div class="notice section"><strong>The last alert could not be delivered.</strong><span>{view.lastError}{view.pending ? ` ${view.pending} waiting to be sent again.` : ''}</span></div>
+    {/if}
+    <div class="row section">
+      <button class="btn" type="button" disabled={sending} onclick={test}>{sending ? 'Sending…' : 'Send a test alert'}</button>
+    </div>
+  {/if}
+  {#if testError}<p class="error" role="alert">{testError}</p>{/if}
+  {#if results}
+    <ul class="members results" aria-label="Test results">
+      {#each results as r (r.destination)}
+        <li>
+          <span class="path">{r.destination}</span>
+          <span class="state {r.ok ? 'healthy' : 'failed'}">{r.ok ? 'Sent' : 'Failed'}</span>
+          {#if r.error}<span class="small bad">{r.error}</span>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+{/if}

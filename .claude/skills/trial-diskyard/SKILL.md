@@ -1,0 +1,59 @@
+---
+name: trial-diskyard
+description: Run diskyard's real-machine trial - install it under its sandboxed systemd unit on throwaway Debian, Ubuntu and Arch VMs, then create users and shares through the API and connect over real SMB and NFS. Use after changing the systemd unit, command execution, NFS or account handling, before a release, or when asked to test on real machines or on Proxmox.
+---
+
+# Real-machine trial
+
+`test/trial.sh` is 50 checks run as root on a fresh machine: it installs Samba
+and the NFS server, installs diskyard the way the README says, then signs in
+with real SMB clients and mounts real NFS exports. It changes the machine it
+runs on. It only ever runs on a machine made for it and destroyed afterwards.
+
+## On a Proxmox VE host
+
+    make build
+    DISKYARD_TRIAL_PVE=root@<host> ./test/proxmox-trial.sh            # all three
+    DISKYARD_TRIAL_PVE=root@<host> ./test/proxmox-trial.sh arch       # one
+
+Ask the user for the host if it is not known; it is never written into the
+repository. Starting VMs on someone's hypervisor needs their say-so each time
+unless they already asked for this run.
+
+What it does: creates one VM at a time (ids 9101 to 9103, 1 GB of memory, a
+cloud image, cloud-init), runs the trial inside over ssh from the host, and
+destroys the VM whether the trial passed or not. Images are cached in
+`/root/diskyard-trial` on the host. Nothing is installed on the host itself.
+Requirements are listed at the top of `test/proxmox-trial.sh`.
+
+A run takes about three minutes per system, longer the first time while
+images download. It prints the FAIL lines and a final `every system passed`
+or `FAILED`; exit status follows.
+
+## Reading a failure
+
+- `FAIL` lines are followed by the last lines of the failing command's output.
+- The end of each run prints diskyard's journal. `permission denied`,
+  `operation not permitted` or `read-only file system` there means the systemd
+  sandbox in `packaging/diskyard.service` is blocking something the code needs:
+  fix the unit or the code, never loosen the unit without saying why in it.
+- `no guest agent`: the VM never came up on the network. Check the bridge has
+  DHCP and the snippet storage is enabled.
+- Arch upgrades its kernel on first boot; the VM script reboots it before the
+  trial so the NFS modules match. `mount.nfs: No such device` means that
+  reboot did not happen.
+
+## Afterwards
+
+Confirm nothing was left behind:
+
+    ssh root@<host> 'qm list | grep diskyard-trial; lvs | grep -E "vm-910[123]"'
+
+Both should print nothing.
+
+## Elsewhere
+
+Without Proxmox, copy `diskyard`, `packaging/diskyard.service` and
+`test/trial.sh` into one directory on any fresh throwaway VM and run
+`sh trial.sh` as root. Containers will not do: the kernel NFS server cannot
+export an overlay file system.

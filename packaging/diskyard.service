@@ -1,0 +1,69 @@
+[Unit]
+Description=diskyard: SMB and NFS share manager
+After=network.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/diskyard serve --config /etc/diskyard/config.json
+Restart=on-failure
+
+# Runs as root: creating accounts, setting Samba passwords and reloading
+# exports all need it. Everything below narrows what root can reach.
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Relaxation: useradd/userdel replace /etc/passwd, /etc/shadow, /etc/group and
+# /etc/gshadow by writing a temporary file next to each and renaming it, and
+# take /etc/.pwd.lock; that needs /etc itself writable, not just the files.
+# /etc/samba and /etc/exports.d (the generated files, and smb.conf for
+# "setup") are under it.
+ReadWritePaths=/etc
+# Relaxation: smbpasswd writes the Samba password database, and smbcontrol
+# needs its messaging sockets and lock files.
+ReadWritePaths=-/var/lib/samba -/var/cache/samba -/run/samba -/var/log/samba
+# Relaxation: exportfs records the export table here.
+ReadWritePaths=-/var/lib/nfs
+# useradd updates these when present; the leading - ignores them if absent.
+ReadWritePaths=-/var/log/lastlog -/var/log/faillog
+# Share folders: diskyard creates a folder for a new share and sets its group
+# and permissions, on that one directory only. These are the default
+# share_roots; if you change share_roots in the config, list the same
+# directories here in a drop-in. Remove the line if diskyard should never
+# write inside your share folders: listing still works, and creating a folder
+# then fails with a message that says why.
+ReadWritePaths=-/mnt -/srv
+# Our own state.
+StateDirectory=diskyard
+StateDirectoryMode=0700
+
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Not set: ProtectKernelTunables. It makes /proc/fs read-only, and exportfs
+# writes the kernel export cache through /proc/fs/nfsd and /proc/net/rpc.
+# Not set: RestrictSUIDSGID. A shared folder is normally mode 2775, where the
+# set-group-ID bit makes new files take the folder's group, and this setting
+# refuses that chmod. NoNewPrivileges above still stops any set-user-ID
+# program from granting privileges.
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# AF_UNIX for systemctl (D-Bus) and Samba messaging, AF_INET/6 for the web
+# listener, AF_NETLINK for the audit records useradd writes.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# What the account and file tools need as root; notably no CAP_SYS_ADMIN,
+# CAP_NET_ADMIN or CAP_SYS_MODULE.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_KILL CAP_AUDIT_WRITE
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

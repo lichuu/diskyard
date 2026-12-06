@@ -1,0 +1,183 @@
+# diskyard
+
+A small web console for SMB and NFS shares on a Linux server you already run.
+It is one static binary with the UI inside it. It does not want to be your
+operating system: it manages shares and share users, and leaves everything
+else on the host alone.
+
+**Status: early, before 1.0.** It runs as root and writes Samba and NFS
+configuration. Read [DESIGN.md](DESIGN.md) before trusting it with a server,
+and keep it on loopback behind a reverse proxy.
+
+This project is written with heavy AI assistance (design and review by one
+model, implementation by another, directed and checked by a person). The
+design is deliberately small so that a person can read all of it.
+
+## What it does
+
+- Shares: a folder, plus who may reach it over SMB (everyone, everyone
+  read-only with chosen writers, or chosen people only) and over NFS (which
+  machines or networks, read-only or not, how root is treated).
+- Share users: names and passwords for SMB. They cannot log in to the server.
+- Shows the exact lines it will write before you save, and tells you when the
+  files on disk no longer match what it stored.
+- Folders: browse the share roots, create a folder, set its group and mode.
+- Per share: a recycle bin for files deleted over SMB, and Time Machine for Macs.
+- Storage: disks and their health, ZFS, Btrfs and md pools, and what is wrong.
+- Backups: whether your restic, Borg or Proxmox Backup Server backups are
+  recent, and which shares they cover. It reports; it does not run them.
+- Who is connected over SMB and NFS right now.
+- Alerts by ntfy, Discord, Slack, any webhook or email.
+- An audit log of who changed what, when, and how (browser, command line, MCP).
+
+## What it will not do
+
+- Edit your `smb.conf` or `/etc/exports`. It owns two generated files
+  (`/etc/samba/diskyard.conf` and `/etc/exports.d/diskyard.exports`) and
+  nothing else. `diskyard setup` adds one `include =` line to `smb.conf`, once.
+- Run anything through a shell, or run any program outside a fixed list.
+- Save a change Samba rejects: the file is checked with `testparm` first, and a
+  failed NFS reload is rolled back.
+
+## Supported systems
+
+Debian (including Proxmox VE), Ubuntu and Arch, with Samba and, for NFS, the
+kernel NFS server installed. The integration tests run against real Samba on
+Debian trixie, Ubuntu 24.04 and Arch.
+
+The recycle bin and Time Machine use Samba modules that Ubuntu 24.04 and
+Debian 12 keep in a separate package: `apt install samba-vfs-modules`.
+
+## Install
+
+    make build                         # needs only Docker; or: go build ./cmd/diskyard
+    install -m 0755 diskyard /usr/local/bin/
+    diskyard passwd                   # sets the admin password, writes /etc/diskyard/config.json
+    diskyard setup                    # adds the include line to smb.conf
+    install -m 0644 packaging/diskyard.service /etc/systemd/system/
+    systemctl enable --now diskyard
+
+It listens on `127.0.0.1:8480`. Put a TLS reverse proxy in front and pass the
+`Host` header through. Shares may only live under the `share_roots` in the
+config (`/mnt` and `/srv` by default); see `packaging/config.example.json`.
+
+Over HTTPS the page can be installed as an app from the browser.
+
+### Sign in with Pocket ID (or another OpenID Connect provider)
+
+Create an OIDC client at your provider with the callback URL
+`https://<where diskyard is served>/api/oidc/callback`, put the client secret
+in a file only root can read, and add an `oidc` block to the config as in
+`packaging/config.oidc.example.json`. You must say who may sign in, by group,
+by email or by subject; diskyard will not start otherwise, because without
+that anyone with an account at your provider would be an admin here. Once it
+works, `"disable_password": true` leaves single sign-on as the only way in.
+
+The systemd unit is sandboxed. It may write under `/mnt` and `/srv` so that
+diskyard can create folders for shares; if your `share_roots` differ, change
+`ReadWritePaths` in the unit to match. It has not yet had much use on real hosts;
+if a tool fails under it with a permission error, that is a bug worth reporting.
+
+## Command line
+
+Everything the page does, the command line does, against the same lock and the
+same audit log. `diskyard help` lists the commands; the common ones:
+
+    diskyard status
+    diskyard share add scans --path /srv/scans --rw scanner --ro reader
+    diskyard share set scans --recycle-bin
+    diskyard share add media --path /srv/media --public --dry-run   # show, change nothing
+    echo 'a long password' | diskyard user add scanner
+    diskyard folder add /srv/scans --group users --mode 2775
+    diskyard storage; diskyard backups; diskyard clients; diskyard log
+
+Most commands take `--json`.
+
+## For AI assistants (MCP)
+
+`diskyard mcp` serves the Model Context Protocol on stdin and stdout. It is
+read-only unless started with `--allow-changes`, which adds creating, changing
+and deleting shares and creating folders. No tool reads or sets a password, in
+either mode. Over SSH, for a client that takes a command:
+
+    ssh root@server diskyard mcp
+
+## Backup status
+
+Add a `backups` list to `/etc/diskyard/config.json` and restart diskyard.
+Passwords and keys go in a file only root can read (`chmod 600`), as
+`NAME=VALUE` lines, never in the config itself.
+
+    "backups": [
+      { "name": "offsite", "kind": "restic", "repository": "s3:s3.example.com/bucket",
+        "env_file": "/etc/diskyard/offsite.env", "max_age_hours": 48 },
+      { "name": "local", "kind": "borg", "repository": "/srv/borg" },
+      { "name": "pbs", "kind": "pbs", "repository": "backup@pbs@pbs.example.com:store",
+        "env_file": "/etc/diskyard/pbs.env", "backup_id": "host/nas" }
+    ]
+
+The env file holds what the tool itself reads: `RESTIC_PASSWORD` and the
+storage keys for restic, `BORG_PASSPHRASE` for Borg, `PBS_PASSWORD` and
+`PBS_FINGERPRINT` for Proxmox Backup Server. A backup is stale when its newest
+snapshot is older than `max_age_hours` (36 by default).
+
+## Alerts
+
+Add an `alerts` block and restart. A webhook address usually carries a token,
+so it lives in a root-only file too.
+
+    "alerts": {
+      "webhooks": [
+        { "name": "phone", "format": "ntfy", "url_file": "/etc/diskyard/ntfy.url" }
+      ],
+      "email": { "host": "smtp.example.com", "from": "nas@example.com",
+                 "to": ["you@example.com"], "username": "nas@example.com",
+                 "password_file": "/etc/diskyard/smtp.pass" },
+      "remind_hours": 24
+    }
+
+`format` is `ntfy`, `discord`, `slack` or `json`. diskyard tells you once when
+a problem starts, again every `remind_hours` while it lasts, and once when it
+clears. `diskyard alerts test` sends a test message to every destination.
+
+## People who may only look
+
+With single sign-on, `viewer_groups`, `viewer_emails` or `viewer_subjects` in
+the `oidc` block let people see everything and change nothing.
+
+## Demo
+
+    diskyard demo --listen 127.0.0.1:8481
+
+A pretend server with sample shares, disks and backups, no password, reset
+every 30 minutes. It runs no system command and refuses to run as root.
+
+## Develop
+
+    make dev      # http://127.0.0.1:8480 against a fake host in .dev/run; password "dev-password"
+    make ui       # rebuild the web UI (Svelte, in ui/) into internal/web/static
+    make test     # unit tests
+    make vet lint
+    make integration   # real Samba on three distributions, in containers
+
+Dev mode runs no system command and touches nothing outside `.dev/`. For UI
+work, `npm run dev` in `ui/` serves it with hot reload against `make dev`.
+
+## Roadmap
+
+In this order:
+
+1. A command line and an MCP server alongside the web console, and a demo
+   mode with sample data.
+2. Read-only storage status: ZFS, mdadm, SnapRAID, mergerfs, SMART.
+3. Read-only backup status, per share: when a folder was last backed up, how
+   large the backup is, and whether it was verified. restic first, then Borg
+   (through borgmatic), Proxmox Backup Server, and Kopia.
+4. Routine operations such as scrubs.
+
+diskyard reports on backups; it does not schedule or run them. Details in
+[DESIGN.md](DESIGN.md).
+
+## Licence
+
+Apache-2.0. See `LICENSE`.

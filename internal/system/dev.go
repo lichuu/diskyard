@@ -1,0 +1,398 @@
+package system
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// DevRunner stands in for the real tools so diskyard can run, and be tested,
+// without Samba, NFS or root. It keeps a small fake account database and
+// records the commands it was asked to run.
+type DevRunner struct {
+	mu sync.Mutex
+	// File, when set, is where the fake accounts live. It is read on every
+	// command and written atomically after every change, so separate
+	// processes on one dev directory (serve --dev and the command line)
+	// agree, as they would through /etc/passwd.
+	File string
+	// ServicesFile, when set and present, maps a systemd unit to what
+	// "systemctl is-active" prints for it, overriding Units; it is read on
+	// every use. A unit mapped to "" or "missing" does not exist, and a
+	// service none of whose units exist counts as not installed.
+	ServicesFile string
+	// Accounts maps a system account name to its entry. With File set it
+	// is only a copy of the file as of the last command.
+	Accounts map[string]DevAccount
+	// Fail makes the named tool exit non-zero with this text on stderr.
+	Fail map[string]string
+	// Missing lists tools to report as not installed.
+	Missing map[string]bool
+	// Groups maps a system group name to its gid.
+	Groups map[string]int
+	// Units maps a systemd unit that exists to what is-active prints for it.
+	// Units not listed do not exist.
+	Units map[string]string
+	// FakeDir, when set, holds the files the read-only status tools are
+	// answered from (see fakeTools). Without it they are not installed.
+	FakeDir string
+	// RepoNames maps "<tool> <repository>" to the backup name whose file
+	// in FakeDir answers for it.
+	RepoNames map[string]string
+	// Calls holds the most recent commands, at most maxCalls, so a long
+	// running demo does not grow without bound. Arguments only: a password
+	// goes on stdin and is never recorded.
+	Calls []string
+}
+
+const maxCalls = 1000
+
+type DevAccount struct {
+	UID     int    `json:"uid"`
+	Comment string `json:"comment"`
+	Samba   bool   `json:"samba"`
+}
+
+// NewDevRunner returns a fake host with only the built-in accounts. Use
+// LoadDevRunner to persist the accounts in a file.
+func NewDevRunner() *DevRunner {
+	r := &DevRunner{Accounts: builtinAccounts(),
+		// users is the group useradd puts share users in; root and nogroup
+		// are the groups of the two built-in accounts.
+		Groups: map[string]int{"root": 0, "users": 100, "nogroup": 65534},
+		Units:  map[string]string{"smbd": "active", "nfs-server": "active"}}
+	return r
+}
+
+func builtinAccounts() map[string]DevAccount {
+	return map[string]DevAccount{
+		"root":   {UID: 0, Comment: "root"},
+		"nobody": {UID: 65534, Comment: "nobody"},
+	}
+}
+
+// LoadDevRunner returns a fake host whose accounts live in file. A missing
+// file starts fresh; a damaged one is an error rather than a silent reset.
+// The file is checked here so a damaged one stops startup, and read again on
+// every command.
+func LoadDevRunner(file string) (*DevRunner, error) {
+	r := NewDevRunner()
+	r.File = file
+	accounts, err := loadAccounts(file)
+	if err != nil {
+		return nil, err
+	}
+	r.Accounts = accounts
+	return r, nil
+}
+
+// loadAccounts reads the accounts file over the built-in accounts.
+func loadAccounts(file string) (map[string]DevAccount, error) {
+	accounts := builtinAccounts()
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return accounts, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &accounts); err != nil {
+		return nil, fmt.Errorf("dev accounts file %s is damaged: %w", file, err)
+	}
+	return accounts, nil
+}
+
+// ResetAccounts replaces the fake accounts with the built-in ones plus users,
+// each a share user created by diskyard, with uids from 1001 in the order
+// given. Demo mode uses it to put its sample users back.
+func (r *DevRunner) ResetAccounts(users ...string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	accounts := builtinAccounts()
+	for i, u := range users {
+		accounts[u] = DevAccount{UID: 1001 + i, Comment: managedComment, Samba: true}
+	}
+	r.Accounts = accounts
+	return r.save()
+}
+
+// units returns the systemd units that exist and what is-active prints for
+// each, and whether they came from ServicesFile.
+func (r *DevRunner) units() (map[string]string, bool, error) {
+	if r.ServicesFile == "" {
+		return r.Units, false, nil
+	}
+	data, err := os.ReadFile(r.ServicesFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return r.Units, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	var file map[string]string
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, true, fmt.Errorf("dev services file %s is damaged: %w", r.ServicesFile, err)
+	}
+	units := map[string]string{}
+	for u, v := range r.Units {
+		units[u] = v
+	}
+	for u, v := range file {
+		if v == "" || v == "missing" {
+			delete(units, u)
+		} else {
+			units[u] = v
+		}
+	}
+	return units, true, nil
+}
+
+// serviceTools are the tools that come with each service, so a service the
+// services file removes is not installed either.
+var serviceTools = map[string][]string{
+	"testparm": sambaUnits, "smbcontrol": sambaUnits, "pdbedit": sambaUnits, "smbpasswd": sambaUnits,
+	"exportfs": nfsUnits,
+}
+
+func (r *DevRunner) save() error {
+	if r.File == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(r.Accounts, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(r.File, data, 0o600)
+}
+
+// saved turns a failure to persist the fake accounts into a failed command,
+// as a real tool that could not write /etc/passwd would fail.
+func (r *DevRunner) saved() (Result, error) {
+	if err := r.save(); err != nil {
+		return Result{Stderr: "cannot save dev accounts: " + err.Error(), Code: 1}, nil
+	}
+	return Result{}, nil
+}
+
+func (r *DevRunner) Has(tool string) bool {
+	if !allowedTools[tool] || r.Missing[tool] {
+		return false
+	}
+	if _, ok := fakeTools[tool]; ok {
+		return r.hasFake(tool)
+	}
+	svc, ok := serviceTools[tool]
+	if !ok {
+		return true
+	}
+	// A damaged services file is reported by systemctl; the tools stay.
+	units, fromFile, err := r.units()
+	if err != nil || !fromFile {
+		return true
+	}
+	for _, u := range svc {
+		if _, ok := units[u]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *DevRunner) nextUID() int {
+	uid := 1000
+	for _, a := range r.Accounts {
+		if a.UID >= uid && a.UID < 60000 {
+			uid = a.UID + 1
+		}
+	}
+	return uid
+}
+
+func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin string) (Result, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.Has(tool) {
+		return Result{}, fmt.Errorf("%s is not installed", tool)
+	}
+	r.record(tool, args)
+	if msg, ok := r.Fail[tool]; ok {
+		return Result{Stderr: msg, Code: 1}, nil
+	}
+	if _, ok := fakeTools[tool]; ok {
+		return r.runFake(tool, args)
+	}
+	if r.File != "" {
+		accounts, err := loadAccounts(r.File)
+		if err != nil {
+			return Result{Stderr: "cannot read dev accounts: " + err.Error(), Code: 1}, nil
+		}
+		r.Accounts = accounts
+	}
+	last := ""
+	if len(args) > 0 {
+		last = args[len(args)-1]
+	}
+	switch tool {
+	case "getent":
+		if len(args) > 0 && args[0] == "group" {
+			gid, ok := r.Groups[last]
+			if !ok {
+				return Result{Code: 2}, nil
+			}
+			return Result{Stdout: fmt.Sprintf("%s:x:%d:\n", last, gid)}, nil
+		}
+		a, ok := r.Accounts[last]
+		if !ok {
+			return Result{Code: 2}, nil
+		}
+		return Result{Stdout: fmt.Sprintf("%s:x:%d:100:%s:/nonexistent:/usr/sbin/nologin\n", last, a.UID, a.Comment)}, nil
+	case "pdbedit":
+		var names []string
+		for n, a := range r.Accounts {
+			if a.Samba {
+				names = append(names, n)
+			}
+		}
+		sort.Strings(names)
+		var b strings.Builder
+		for _, n := range names {
+			fmt.Fprintf(&b, "%s:%d:%s\n", n, r.Accounts[n].UID, r.Accounts[n].Comment)
+		}
+		return Result{Stdout: b.String()}, nil
+	case "useradd":
+		if _, ok := r.Accounts[last]; ok {
+			return Result{Stderr: "useradd: user '" + last + "' already exists", Code: 9}, nil
+		}
+		comment := ""
+		for i, a := range args {
+			if a == "--comment" && i+1 < len(args) {
+				comment = args[i+1]
+			}
+		}
+		r.Accounts[last] = DevAccount{UID: r.nextUID(), Comment: comment}
+		return r.saved()
+	case "userdel":
+		delete(r.Accounts, last)
+		return r.saved()
+	case "smbpasswd":
+		a, ok := r.Accounts[last]
+		if !ok {
+			return Result{Stderr: "Failed to find entry for user " + last, Code: 1}, nil
+		}
+		a.Samba = !(len(args) > 0 && args[0] == "-x")
+		r.Accounts[last] = a
+		return r.saved()
+	case "systemctl":
+		units, _, err := r.units()
+		if err != nil {
+			return Result{Stderr: err.Error(), Code: 1}, nil
+		}
+		state, ok := units[last]
+		switch {
+		case len(args) > 0 && args[0] == "show":
+			if !ok {
+				return Result{Stdout: "not-found\n"}, nil
+			}
+			return Result{Stdout: "loaded\n"}, nil
+		case !ok:
+			return Result{Stdout: "inactive\n", Code: 4}, nil
+		case state != "active":
+			return Result{Stdout: state + "\n", Code: 3}, nil
+		}
+		return Result{Stdout: "active\n"}, nil
+	}
+	return Result{}, nil
+}
+
+// backupTool is the program each kind of backup is read with.
+var backupTool = map[string]string{BackupRestic: "restic", BackupBorg: "borg", BackupPBS: "proxmox-backup-client"}
+
+// loadDevBackups reads the fake host's backups.json, the "backups" block of
+// a config on its own, checked as strictly. A missing file means none.
+func loadDevBackups(file string) ([]BackupConfig, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []BackupConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&list); err != nil {
+		return nil, fmt.Errorf("dev backups file backups.json is damaged: %w", err)
+	}
+	if err := ValidateBackups(list); err != nil {
+		return nil, fmt.Errorf("dev backups file backups.json: %w", err)
+	}
+	return list, nil
+}
+
+// DevSambaStub is the stand-in for /etc/samba/smb.conf that DevHost writes.
+const DevSambaStub = "# Stand-in for /etc/samba/smb.conf in diskyard dev mode.\n[global]\n\tworkgroup = WORKGROUP\n"
+
+// DevHostConfig is the config of the fake host: the paths of a real host,
+// which System.Root places under the fake host's directory.
+func DevHostConfig() Config {
+	c := DefaultConfig()
+	c.StateFile = "/state.json"
+	c.SecureCookies = false
+	return c
+}
+
+// DevHost prepares a self-contained fake host in dir, shared by serve --dev,
+// every other command's --dev and demo mode. Everything, the fake account
+// database and services file included, lives under dir, and the runner is
+// DevRunner, so nothing on the real host is read as config or changed and no
+// system command runs. dir is the System's Root: paths are shown and stored
+// as on a real host (/mnt/media), and on disk they are dir/mnt/media.
+func DevHost(dir string) (*System, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	// Share paths must be real paths, so the roots must be too.
+	abs, err := filepath.Abs(dir)
+	if err == nil {
+		abs, err = filepath.EvalSymlinks(abs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range []string{"mnt/media", "mnt/photos", "mnt/documents", "mnt/scans", "srv"} {
+		if err := os.MkdirAll(filepath.Join(abs, d), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	runner, err := LoadDevRunner(filepath.Join(abs, "accounts.json"))
+	if err != nil {
+		return nil, err
+	}
+	runner.ServicesFile = filepath.Join(abs, "services.json")
+	runner.FakeDir = filepath.Join(abs, "fake")
+	cfg := DevHostConfig()
+	if cfg.Backups, err = loadDevBackups(filepath.Join(abs, "backups.json")); err != nil {
+		return nil, err
+	}
+	runner.RepoNames = map[string]string{}
+	for _, b := range cfg.Backups {
+		key := backupTool[b.Kind] + " " + b.Repository
+		if _, dup := runner.RepoNames[key]; !dup {
+			runner.RepoNames[key] = b.Name
+		}
+	}
+	sys := &System{Cfg: cfg, Runner: runner, Root: abs, Owners: &FakeOwners{File: filepath.Join(abs, "owners.json")}}
+	if !sys.exists(sys.Cfg.SambaMain) {
+		if err := sys.writeAtomic(sys.Cfg.SambaMain, []byte(DevSambaStub), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return sys, nil
+}

@@ -1,0 +1,463 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"diskyard/internal/app"
+	"diskyard/internal/store"
+	"diskyard/internal/system"
+)
+
+// session runs a server over in-memory pipes, as a client would see it.
+type session struct {
+	t    *testing.T
+	in   *io.PipeWriter
+	out  *bufio.Reader
+	done chan error
+	dir  string
+}
+
+func newSession(t *testing.T, allowChanges bool) *session {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "mnt", "media"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := system.DevConfig(dir)
+	if err := system.WriteAtomic(cfg.SambaMain, []byte("[global]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := app.New(&system.System{Cfg: cfg, Runner: system.NewDevRunner()}, &store.Store{Path: cfg.StateFile})
+	return serveApp(t, a, allowChanges, dir)
+}
+
+// serveApp runs a server for a over in-memory pipes.
+func serveApp(t *testing.T, a *app.App, allowChanges bool, dir string) *session {
+	t.Helper()
+	srv := &Server{App: a, AllowChanges: allowChanges, Version: "test", Log: log.New(io.Discard, "", 0)}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	s := &session{t: t, in: inW, out: bufio.NewReaderSize(outR, 1<<16), done: make(chan error, 1), dir: dir}
+	go func() {
+		err := Serve(context.Background(), inR, outW, srv, log.New(io.Discard, "", 0))
+		_ = outW.Close()
+		s.done <- err
+	}()
+	t.Cleanup(func() { _ = inW.Close() })
+	return s
+}
+
+func (s *session) send(line string) {
+	s.t.Helper()
+	if _, err := io.WriteString(s.in, line+"\n"); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// recv reads one reply, failing the test if none comes within a few seconds.
+func (s *session) recv() map[string]any {
+	s.t.Helper()
+	type got struct {
+		line string
+		err  error
+	}
+	ch := make(chan got, 1)
+	go func() {
+		l, err := s.out.ReadString('\n')
+		ch <- got{l, err}
+	}()
+	select {
+	case g := <-ch:
+		if g.err != nil {
+			s.t.Fatalf("reading a reply: %v", g.err)
+		}
+		if strings.Count(g.line, "\n") != 1 || !strings.HasSuffix(g.line, "\n") {
+			s.t.Fatalf("reply is not one line: %q", g.line)
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(g.line), &m); err != nil {
+			s.t.Fatalf("reply is not JSON: %q", g.line)
+		}
+		return m
+	case <-time.After(5 * time.Second):
+		s.t.Fatal("no reply")
+	}
+	return nil
+}
+
+// call sends a request and returns its reply, checking the id comes back.
+func (s *session) call(id int, method string, params any) map[string]any {
+	s.t.Helper()
+	p, _ := json.Marshal(params)
+	s.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":%q,"params":%s}`, id, method, p))
+	r := s.recv()
+	if r["id"] != float64(id) || r["jsonrpc"] != "2.0" {
+		s.t.Fatalf("reply to %d: %v", id, r)
+	}
+	return r
+}
+
+func errCode(r map[string]any) int {
+	e, ok := r["error"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	return int(e["code"].(float64))
+}
+
+func result(t *testing.T, r map[string]any) map[string]any {
+	t.Helper()
+	res, ok := r["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("no result: %v", r)
+	}
+	return res
+}
+
+// toolCall calls a tool and returns its result, with isError.
+func (s *session) toolCall(id int, name string, args any) (map[string]any, bool) {
+	s.t.Helper()
+	r := s.call(id, "tools/call", map[string]any{"name": name, "arguments": args})
+	res := result(s.t, r)
+	content := res["content"].([]any)[0].(map[string]any)
+	if content["type"] != "text" {
+		s.t.Fatalf("content: %v", content)
+	}
+	isErr, _ := res["isError"].(bool)
+	if isErr {
+		return map[string]any{"text": content["text"]}, true
+	}
+	// The text and structuredContent carry the same value.
+	var fromText any
+	if err := json.Unmarshal([]byte(content["text"].(string)), &fromText); err != nil {
+		s.t.Fatalf("text is not JSON: %v", content["text"])
+	}
+	a, _ := json.Marshal(fromText)
+	b, _ := json.Marshal(res["structuredContent"])
+	if string(a) != string(b) {
+		s.t.Fatalf("text %s differs from structuredContent %s", a, b)
+	}
+	return res["structuredContent"].(map[string]any), false
+}
+
+func TestInitializeVersions(t *testing.T) {
+	tests := []struct {
+		asked, want string
+	}{
+		{"2024-11-05", "2024-11-05"},
+		{"2025-03-26", "2025-03-26"},
+		{"2025-06-18", "2025-06-18"},
+		{"2099-01-01", "2025-06-18"},
+		{"", "2025-06-18"},
+	}
+	s := newSession(t, false)
+	for i, tt := range tests {
+		r := s.call(i+1, "initialize", map[string]any{"protocolVersion": tt.asked, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "test", "version": "1"}})
+		res := result(t, r)
+		if res["protocolVersion"] != tt.want {
+			t.Errorf("%q: got %v", tt.asked, res["protocolVersion"])
+		}
+		info := res["serverInfo"].(map[string]any)
+		if info["name"] != "diskyard" || info["version"] != "test" {
+			t.Errorf("serverInfo: %v", info)
+		}
+		if caps := res["capabilities"].(map[string]any); caps["tools"] == nil {
+			t.Errorf("capabilities: %v", caps)
+		}
+		if instr, _ := res["instructions"].(string); !strings.Contains(instr, "password") || !strings.Contains(instr, "read-only") {
+			t.Errorf("instructions: %q", instr)
+		}
+	}
+	if r := s.call(9, "initialize", nil); errCode(r) != CodeInvalidParams {
+		t.Errorf("no params: %v", r)
+	}
+	s.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if r := s.call(10, "ping", nil); result(t, r) == nil {
+		t.Errorf("ping: %v", r)
+	}
+}
+
+func toolNames(t *testing.T, s *session) map[string]map[string]any {
+	t.Helper()
+	res := result(t, s.call(1, "tools/list", map[string]any{}))
+	out := map[string]map[string]any{}
+	for _, x := range res["tools"].([]any) {
+		tool := x.(map[string]any)
+		out[tool["name"].(string)] = tool
+	}
+	return out
+}
+
+func TestToolsList(t *testing.T) {
+	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "list_shares", "get_share", "list_users", "list_folders", "preview_share"}
+	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder"}
+	for _, allow := range []bool{false, true} {
+		tools := toolNames(t, newSession(t, allow))
+		want := append([]string{}, reads...)
+		if allow {
+			want = append(want, changes...)
+		}
+		if len(tools) != len(want) {
+			t.Errorf("allow=%v: got %d tools, want %d", allow, len(tools), len(want))
+		}
+		for _, name := range want {
+			tool, ok := tools[name]
+			if !ok {
+				t.Errorf("allow=%v: %s missing", allow, name)
+				continue
+			}
+			schema := tool["inputSchema"].(map[string]any)
+			if schema["type"] != "object" || schema["additionalProperties"] != false {
+				t.Errorf("%s: schema %v", name, schema)
+			}
+			ann := tool["annotations"].(map[string]any)
+			for _, k := range []string{"readOnlyHint", "destructiveHint", "idempotentHint"} {
+				if _, ok := ann[k]; !ok {
+					t.Errorf("%s: annotation %s missing", name, k)
+				}
+			}
+			if desc, _ := tool["description"].(string); len(desc) < 40 {
+				t.Errorf("%s: description %q", name, desc)
+			}
+		}
+		for _, name := range reads {
+			if tools[name]["annotations"].(map[string]any)["readOnlyHint"] != true {
+				t.Errorf("%s is not marked read-only", name)
+			}
+		}
+	}
+	// No tool mentions a password field or handles users.
+	for name, tool := range toolNames(t, newSession(t, true)) {
+		b, _ := json.Marshal(tool["inputSchema"])
+		if strings.Contains(strings.ToLower(string(b)), "password") {
+			t.Errorf("%s takes a password", name)
+		}
+		if strings.Contains(name, "user") && name != "list_users" {
+			t.Errorf("%s changes users", name)
+		}
+	}
+}
+
+func (s *session) share(name string) map[string]any {
+	return map[string]any{
+		"name": name, "path": filepath.Join(s.dir, "mnt", "media"), "comment": "",
+		"smb": map[string]any{"enabled": true, "browseable": true, "access": "public"},
+		"nfs": map[string]any{"enabled": true, "clients": []any{map[string]any{"host": "192.0.2.0/24", "readOnly": true, "squash": "root"}}},
+	}
+}
+
+func TestReadOnlyRefusesChanges(t *testing.T) {
+	s := newSession(t, false)
+	r := s.call(1, "tools/call", map[string]any{"name": "create_share", "arguments": map[string]any{"revision": 0, "share": s.share("media")}})
+	if errCode(r) != CodeInvalidParams || !strings.Contains(r["error"].(map[string]any)["message"].(string), "read-only") {
+		t.Fatalf("got %v", r)
+	}
+	if sum, isErr := s.toolCall(2, "get_status", nil); isErr || sum["revision"] != float64(0) {
+		t.Fatalf("a refused call changed something: %v", sum)
+	}
+}
+
+func TestCreateStaleDelete(t *testing.T) {
+	s := newSession(t, true)
+
+	prev, isErr := s.toolCall(1, "preview_share", map[string]any{"share": s.share("media")})
+	if isErr || !strings.Contains(prev["samba"].(map[string]any)["content"].(string), "[media]") ||
+		!strings.Contains(prev["nfs"].(map[string]any)["content"].(string), "192.0.2.0/24(ro") {
+		t.Fatalf("preview: %v", prev)
+	}
+
+	res, isErr := s.toolCall(2, "create_share", map[string]any{"revision": 0, "share": s.share("media")})
+	if isErr || res["revision"] != float64(1) {
+		t.Fatalf("create: %v", res)
+	}
+	got, isErr := s.toolCall(3, "get_share", map[string]any{"name": "MEDIA"})
+	if isErr || got["revision"] != float64(1) || got["share"].(map[string]any)["name"] != "media" {
+		t.Fatalf("get_share: %v", got)
+	}
+
+	// A model acting on its first read is refused, as the web UI is.
+	stale, isErr := s.toolCall(4, "delete_share", map[string]any{"revision": 0, "name": "media"})
+	if !isErr || !strings.HasPrefix(stale["text"].(string), "stale: ") {
+		t.Fatalf("stale delete: %v", stale)
+	}
+	dup, isErr := s.toolCall(5, "create_share", map[string]any{"revision": 1, "share": s.share("Media")})
+	if !isErr || !strings.HasPrefix(dup["text"].(string), "invalid: ") {
+		t.Fatalf("duplicate: %v", dup)
+	}
+
+	res, isErr = s.toolCall(6, "delete_share", map[string]any{"revision": 1, "name": "media"})
+	if isErr || res["revision"] != float64(2) {
+		t.Fatalf("delete: %v", res)
+	}
+	list, _ := s.toolCall(7, "list_shares", nil)
+	if list["revision"] != float64(2) || len(list["shares"].([]any)) != 0 {
+		t.Fatalf("list: %v", list)
+	}
+}
+
+func TestBadArguments(t *testing.T) {
+	s := newSession(t, true)
+	sh := s.share("media")
+	partial := map[string]any{"name": "media", "path": sh["path"]}
+	tests := []struct {
+		name string
+		args any
+	}{
+		{"get_share", map[string]any{}},
+		{"get_share", map[string]any{"name": "media", "extra": 1}},
+		{"get_status", map[string]any{"verbose": true}},
+		{"create_share", map[string]any{"share": sh}},
+		{"create_share", map[string]any{"revision": 0, "share": partial}},
+		{"create_share", map[string]any{"revision": "0", "share": sh}},
+		{"update_share", map[string]any{"revision": 0, "share": sh}},
+		{"delete_share", map[string]any{"name": "media"}},
+		{"reapply", map[string]any{}},
+		{"no_such_tool", map[string]any{}},
+	}
+	for i, tt := range tests {
+		r := s.call(i+1, "tools/call", map[string]any{"name": tt.name, "arguments": tt.args})
+		if errCode(r) != CodeInvalidParams {
+			t.Errorf("%s %v: got %v", tt.name, tt.args, r)
+		}
+	}
+	withUnknown := s.share("media")
+	withUnknown["smb"].(map[string]any)["guestOk"] = true
+	if r := s.call(50, "tools/call", map[string]any{"name": "create_share", "arguments": map[string]any{"revision": 0, "share": withUnknown}}); errCode(r) != CodeInvalidParams {
+		t.Errorf("unknown nested field: %v", r)
+	}
+}
+
+func TestProtocolErrors(t *testing.T) {
+	s := newSession(t, false)
+
+	s.send(`{"jsonrpc":"2.0","id":1,"method":`)
+	if r := s.recv(); errCode(r) != CodeParse || r["id"] != nil {
+		t.Fatalf("malformed: %v", r)
+	}
+	s.send(strings.Repeat("x", MaxLine+10))
+	if r := s.recv(); errCode(r) != CodeParse {
+		t.Fatalf("oversize: %v", r)
+	}
+	// A valid but oversize request is refused too, and the next line is read
+	// as the start of a new message.
+	s.send(`{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"` + strings.Repeat("a", MaxLine) + `"}}`)
+	if r := s.recv(); errCode(r) != CodeParse {
+		t.Fatalf("oversize request: %v", r)
+	}
+	s.send(`[{"jsonrpc":"2.0","id":3,"method":"ping"}]`)
+	if r := s.recv(); errCode(r) != CodeInvalidRequest {
+		t.Fatalf("batch: %v", r)
+	}
+	s.send(`{"jsonrpc":"1.0","id":4,"method":"ping"}`)
+	if r := s.recv(); errCode(r) != CodeInvalidRequest || r["id"] != float64(4) {
+		t.Fatalf("wrong version: %v", r)
+	}
+	if r := s.call(5, "resources/list", nil); errCode(r) != CodeMethodNotFound {
+		t.Fatalf("unknown method: %v", r)
+	}
+
+	// Notifications, known or not, and blank lines get no reply: the next
+	// reply is the ping's.
+	s.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	s.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`)
+	s.send(`{"jsonrpc":"2.0","method":"tools/list"}`)
+	s.send(``)
+	s.send(`{"jsonrpc":"2.0","id":"last","method":"ping"}`)
+	if r := s.recv(); r["id"] != "last" || r["result"] == nil {
+		t.Fatalf("after notifications: %v", r)
+	}
+
+	_ = s.in.Close()
+	select {
+	case err := <-s.done:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not end with its input")
+	}
+}
+
+// A host failure is not handed to the model verbatim: it can name files and
+// commands. Other codes keep their message.
+func TestInternalErrorHidden(t *testing.T) {
+	s := newSession(t, true)
+	if err := os.WriteFile(filepath.Join(s.dir, "state.json"), []byte("{damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, isErr := s.toolCall(1, "list_shares", nil)
+	if !isErr || res["text"] != "internal: Something went wrong on the host; details are in diskyard's log." {
+		t.Fatalf("%v", res)
+	}
+	if err := os.Remove(filepath.Join(s.dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	res, isErr = s.toolCall(2, "get_share", map[string]any{"name": "nope"})
+	if !isErr || res["text"] != `not_found: There is no share named "nope".` {
+		t.Fatalf("%v", res)
+	}
+}
+
+// No secret, env-file content or env value reaches a get_storage,
+// get_backups or get_status result, even when a tool prints one.
+func TestHealthToolsShowNoSecrets(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := []string{"s3cret-restic-value", "b2-key-secret-value", "borg-pass-secret"}
+	names := []string{"RESTIC_PASSWORD", "B2_ACCOUNT_KEY", "BORG_PASSPHRASE"}
+	recent := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano)
+	files := map[string]string{
+		"etc/diskyard/offsite.env": "RESTIC_PASSWORD=s3cret-restic-value\nB2_ACCOUNT_KEY=b2-key-secret-value\n",
+		"etc/diskyard/local.env":   "# borg\nBORG_PASSPHRASE=borg-pass-secret\n",
+		"backups.json": `[{"name":"offsite","kind":"restic","repository":"s3:https://s3.example.com/b","env_file":"/etc/diskyard/offsite.env"},
+			{"name":"local","kind":"borg","repository":"/mnt/backup/borg","env_file":"/etc/diskyard/local.env"}]`,
+		// A tool that echoes a secret in what it lists, and one in its error.
+		"fake/restic-offsite.json":    `[{"time":"` + recent + `","hostname":"nas-s3cret-restic-value","paths":["/mnt/media","/mnt/b2-key-secret-value"],"id":"0123456789abcdef","short_id":"01234567"}]`,
+		"fake/borg-local.json":        "# exit 2\n",
+		"fake/borg-local.json.stderr": "passphrase borg-pass-secret is wrong\n",
+	}
+	for name, content := range files {
+		if err := system.WriteAtomic(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sys, err := system.DevHost(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serveApp(t, app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)}), false, dir)
+	var all strings.Builder
+	for i, name := range []string{"get_backups", "get_storage", "get_status", "get_clients", "get_alerts"} {
+		r := s.call(i+1, "tools/call", map[string]any{"name": name, "arguments": map[string]any{}})
+		b, _ := json.Marshal(r)
+		all.Write(b)
+	}
+	out := all.String()
+	for _, v := range append(append(secrets, names...), dir) {
+		if strings.Contains(out, v) {
+			t.Errorf("result contains %q", v)
+		}
+	}
+	// The checks did run and did see the secrets, which were replaced.
+	for _, want := range []string{`"state":"ok"`, `"state":"failed"`, "nas-[redacted]", "/mnt/[redacted]", "passphrase [redacted] is wrong"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result lacks %q:\n%s", want, out)
+		}
+	}
+}

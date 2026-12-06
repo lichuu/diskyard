@@ -1,0 +1,187 @@
+#!/bin/sh
+# A full trial of diskyard on a real, disposable machine: installs Samba and the
+# NFS server, installs diskyard the way the README says (sandboxed systemd unit
+# included), then creates users and shares through the API and connects to them
+# for real over SMB and NFS.
+#
+# Run as root on a FRESH throwaway VM, with the diskyard binary and
+# diskyard.service next to this script. It installs packages, creates accounts
+# and writes Samba and NFS configuration; never run it on a machine you keep.
+#
+#   sh trial.sh        prints one line per check and exits non-zero on any FAIL
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+fails=0
+ok() { echo "PASS  $1"; }
+bad() { echo "FAIL  $1"; fails=$((fails + 1)); }
+check() { # check "name" command...
+	name=$1; shift
+	if "$@" >/tmp/trial.out 2>&1; then ok "$name"; else bad "$name"; sed 's/^/      /' /tmp/trial.out | tail -8; fi
+}
+refuse() { # refuse "name" command...   passes when the command fails
+	name=$1; shift
+	if "$@" >/tmp/trial.out 2>&1; then bad "$name (it succeeded)"; else ok "$name"; fi
+}
+
+. /etc/os-release
+echo "=== $PRETTY_NAME, kernel $(uname -r)"
+case "$ID" in
+debian | ubuntu)
+	export DEBIAN_FRONTEND=noninteractive
+	apt-get update -qq >/dev/null
+	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl >/dev/null
+	# The recycle bin and Time Machine modules: a separate package before Samba 4.20.
+	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
+	smb=smbd
+	;;
+arch)
+	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl >/dev/null
+	smb=smb
+	;;
+*) echo "unsupported distribution $ID"; exit 2 ;;
+esac
+echo "=== $(smbd --version)"
+
+install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
+install -m 0644 "$here/diskyard.service" /etc/systemd/system/diskyard.service
+mkdir -p /srv/scans /srv/media
+chgrp users /srv/scans /srv/media && chmod 2775 /srv/scans /srv/media
+
+check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
+# Plain HTTP on loopback for curl; a real install keeps secure cookies on.
+sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
+check "setup adds the include line" diskyard setup
+check "setup is idempotent" sh -c 'diskyard setup | grep -q "already includes"'
+check "testparm accepts smb.conf with the include" testparm -s
+systemctl daemon-reload
+check "samba starts" systemctl enable --now "$smb"
+check "nfs server starts" systemctl enable --now nfs-server
+check "diskyard starts under the sandboxed unit" systemctl enable --now diskyard
+sleep 1
+
+A=http://127.0.0.1:8480/api
+J=/tmp/trial.jar
+rm -f $J
+# api METHOD PATH [JSON]  -> prints "<status> <body>"
+api() {
+	if [ $# -ge 3 ]; then
+		curl -s -b $J -c $J -X "$1" -H 'Content-Type: application/json' -d "$3" -w '\n%{http_code}' "$A/$2"
+	else
+		curl -s -b $J -c $J -X "$1" -w '\n%{http_code}' "$A/$2"
+	fi | awk '{a[NR]=$0} END {printf "%s ", a[NR]; for (i=1;i<NR;i++) printf "%s", a[i]; print ""}'
+}
+expect() { # expect "name" STATUS METHOD PATH [JSON]
+	name=$1; want=$2; shift 2
+	got=$(api "$@")
+	case "$got" in "$want "*) ok "$name" ;; *) bad "$name: wanted $want, got $got" ;; esac
+}
+revision() { api GET state | sed 's/^[0-9]* //; s/.*"revision":\([0-9]*\).*/\1/'; }
+
+expect "state needs a session" 401 GET state
+expect "wrong password is refused" 401 POST login '{"password":"nope-nope"}'
+expect "login" 204 POST login '{"password":"trial-admin-pass"}'
+check "status sees the services" sh -c "curl -s -b $J $A/state | grep -q '\"samba\":{\"installed\":true,\"active\":\"active\",\"unit\":\"$smb\"}' && curl -s -b $J $A/state | grep -q '\"nfs\":{\"installed\":true,\"active\":\"active\"' && curl -s -b $J $A/state | grep -q '\"includePresent\":true'"
+
+expect "add user scanner" 204 POST users '{"name":"scanner","password":"scan-pass-1"}'
+expect "add user reader" 204 POST users '{"name":"reader","password":"read-pass-1"}'
+check "system account cannot log in" sh -c 'getent passwd scanner | grep -q "diskyard share user" && getent passwd scanner | grep -q nologin'
+check "samba knows the user" sh -c 'pdbedit -L | grep -q "^scanner:"'
+expect "root cannot be made a share user" 422 POST users '{"name":"root","password":"long-enough-1"}'
+
+share='{"name":"scans","path":"/srv/scans","comment":"Trial share","smb":{"enabled":true,"browseable":true,"access":"private","users":{"scanner":"rw","reader":"ro"},"forceUser":"","forceGroup":"users","createMask":"0664","directoryMask":"0775"},"nfs":{"enabled":true,"clients":[{"host":"127.0.0.1","readOnly":false,"squash":"none","anonUid":null,"anonGid":null,"async":false}],"fsid":0}}'
+expect "path outside the share roots is refused" 422 POST shares '{"revision":0,"share":{"name":"etc","path":"/etc","comment":"","smb":{"enabled":true,"browseable":true,"access":"public","users":{},"forceUser":"","forceGroup":"","createMask":"","directoryMask":""},"nfs":{"enabled":false,"clients":[],"fsid":0}}}'
+expect "create share over SMB and NFS" 200 POST shares "{\"revision\":0,\"share\":$share}"
+expect "stale revision is refused" 409 POST shares "{\"revision\":0,\"share\":$share}"
+check "generated samba file has the section" grep -q '^\[scans\]' /etc/samba/diskyard.conf
+check "generated exports file has the path" grep -q '^/srv/scans 127.0.0.1(rw' /etc/exports.d/diskyard.exports
+check "kernel exports the path" sh -c 'exportfs -v | grep -q /srv/scans'
+
+echo hello-from-smb >/tmp/up.txt
+check "SMB: writer signs in and writes" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-1' -c 'put /tmp/up.txt up.txt'
+check "SMB: file landed with the forced group" sh -c 'test "$(stat -c %G /srv/scans/up.txt)" = users && grep -q hello-from-smb /srv/scans/up.txt'
+check "SMB: reader signs in and reads" smbclient //127.0.0.1/scans -U 'reader%read-pass-1' -c 'get up.txt /tmp/down.txt'
+refuse "SMB: reader cannot write" smbclient //127.0.0.1/scans -U 'reader%read-pass-1' -c 'put /tmp/up.txt nope.txt'
+refuse "SMB: wrong password is refused" smbclient //127.0.0.1/scans -U 'scanner%wrong-pass' -c ls
+refuse "SMB: guest is refused on a private share" smbclient //127.0.0.1/scans -N -c ls
+
+mkdir -p /mnt/trial
+check "NFS: mounts" mount -t nfs -o vers=4,timeo=50,retrans=2 127.0.0.1:/srv/scans /mnt/trial
+check "NFS: reads the file written over SMB" grep -q hello-from-smb /mnt/trial/up.txt
+check "NFS: writes" sh -c 'echo hello-from-nfs > /mnt/trial/nfs.txt && grep -q hello-from-nfs /srv/scans/nfs.txt'
+umount /mnt/trial 2>/dev/null
+
+expect "change the password" 204 PUT users/scanner/password '{"password":"scan-pass-2"}'
+refuse "SMB: old password stops working" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-1' -c ls
+check "SMB: new password works" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' -c ls
+
+public='{"name":"media","path":"/srv/media","comment":"","smb":{"enabled":true,"browseable":true,"access":"public","users":{},"forceUser":"","forceGroup":"","createMask":"","directoryMask":""},"nfs":{"enabled":false,"clients":[],"fsid":0}}'
+expect "create a public share" 200 POST shares "{\"revision\":$(revision),\"share\":$public}"
+check "SMB: guest lists a public share" smbclient //127.0.0.1/media -N -c ls
+
+expect "user on a share cannot be deleted" 409 DELETE users/scanner
+echo '# edited by hand' >>/etc/samba/diskyard.conf
+check "drift is reported" sh -c "curl -s -b $J $A/state | grep -q '\"inSync\":false'"
+expect "re-apply rewrites the files" 200 POST apply "{\"revision\":$(revision)}"
+refuse "hand edit is gone" grep -q 'edited by hand' /etc/samba/diskyard.conf
+
+# --- folders, created by the service inside its sandbox
+expect "API: create a folder under a share root" 204 POST folders '{"path":"/srv/projects","group":"users","mode":"2775"}'
+check "folder exists with the group and mode asked for" sh -c 'test "$(stat -c "%G %a" /srv/projects)" = "users 2775"'
+got=$(api POST folders '{"path":"/etc/diskyard-nope","group":"users","mode":"2775"}')
+case "$got" in 4*) ok "API: a folder outside the share roots is refused" ;; *) bad "API: folder outside the share roots: got $got" ;; esac
+refuse "nothing was created outside the share roots" test -e /etc/diskyard-nope
+
+# --- the command line, while the service is running (both take the same lock)
+check "CLI: status" sh -c 'diskyard status | grep -qi samba'
+check "CLI: share list shows the share made in the browser" sh -c 'diskyard share list | grep -q scans'
+check "CLI: folder add" diskyard folder add /srv/bin-test --group users --mode 2770
+check "CLI: folder has the mode asked for" sh -c 'test "$(stat -c "%G %a" /srv/bin-test)" = "users 2770"'
+check "CLI: share add with a recycle bin" diskyard share add bin --path /srv/bin-test --rw scanner --force-group users --recycle-bin
+check "the service sees the share the CLI made" sh -c "curl -s -b $J $A/state | grep -q '\"name\":\"bin\"'"
+check "testparm accepts the recycle bin share" sh -c 'testparm -s 2>/dev/null | grep -q "recycle:repository"'
+check "SMB: write then delete on the recycle bin share" smbclient //127.0.0.1/bin -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt gone.txt; del gone.txt'
+check "SMB: the deleted file is in the recycle bin" sh -c 'find /srv/bin-test/.recycle -name "gone.txt*" | grep -q .'
+check "CLI: folder add for Time Machine" diskyard folder add /srv/tm --group users --mode 2770
+check "CLI: share add for Time Machine" diskyard share add tm --path /srv/tm --rw scanner --time-machine --time-machine-max-gb 5
+check "testparm accepts the Time Machine share" sh -c 'testparm -s 2>/dev/null | grep -q "fruit:time machine = yes"'
+check "SMB: the Time Machine share takes a file" smbclient //127.0.0.1/tm -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt tm.txt'
+refuse "CLI: Time Machine on a public share is refused" diskyard share add tm2 --path /srv/media --public --time-machine
+check "CLI: dry run changes nothing" sh -c 'diskyard share add dry --path /srv/media --public --dry-run >/dev/null && ! diskyard share list | grep -q "^dry"'
+
+# --- who is connected, read by the sandboxed service
+# smbclient stays connected for as long as its input stays open.
+(echo ls; sleep 8) | smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' >/dev/null 2>&1 &
+sleep 3
+check "API: connected clients shows the open SMB session" sh -c "curl -s -b $J $A/clients | tee /dev/stderr | grep -q scanner"
+check "CLI: clients shows the open SMB session" sh -c '{ diskyard clients; smbstatus --json | head -c 1500; } | tee /dev/stderr | grep -q scanner'
+wait
+
+# --- storage, alerts, the audit log, MCP
+expect "API: storage" 200 GET 'storage?refresh=1'
+check "CLI: storage" diskyard storage
+check "CLI: alerts" diskyard alerts
+expect "API: audit log" 200 GET 'audit?limit=20'
+check "audit log is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/audit.log)" = "root 600"'
+check "audit log has the browser and the CLI changes" sh -c 'diskyard log -n 100 --json | grep -q scans && diskyard log -n 100 --json | grep -q "\"cli\""'
+refuse "audit log holds no password" grep -q 'scan-pass\|trial-admin-pass' /var/lib/diskyard/audit.log
+check "MCP: lists its tools and reads the status" sh -c 'printf "%s\n%s\n%s\n" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"trial\",\"version\":\"0\"}}}" "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" | diskyard mcp | grep -q get_status'
+refuse "MCP: no changing tools without --allow-changes" sh -c 'printf "%s\n%s\n" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"trial\",\"version\":\"0\"}}}" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" | diskyard mcp | grep -q "\"name\":\"create_share\""'
+check "CLI: share rm" diskyard share rm tm
+check "CLI: share rm the recycle bin share" diskyard share rm bin
+check "CLI: share rm leaves the files" test -f /srv/tm/tm.txt
+
+expect "delete share scans" 200 DELETE "shares/scans?revision=$(revision)"
+refuse "SMB: deleted share is gone" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' -c ls
+refuse "kernel no longer exports the path" sh -c 'exportfs -v | grep -q /srv/scans'
+check "files in the folder were left alone" test -f /srv/scans/up.txt
+expect "delete user scanner" 204 DELETE users/scanner
+refuse "system account is removed" getent passwd scanner
+expect "logout" 204 POST logout
+expect "session is gone" 401 GET state
+
+check "service still running" systemctl is-active diskyard
+refuse "no sandbox denials or errors in the journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system|internal:"'
+echo "--- diskyard journal"
+journalctl -u diskyard --no-pager | cut -d' ' -f6- | cut -c1-170 | tail -25
+echo "=== $PRETTY_NAME: $fails failed"
+[ "$fails" -eq 0 ]

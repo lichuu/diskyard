@@ -1,0 +1,6 @@
+// Only fmt.Fprint* is excluded: the CLI writes its messages to the stdout and
+// stderr it is given, and there is nothing useful to do if those fail.
+// strings.Builder and bytes.Buffer writes are excluded by errcheck itself.
+fmt.Fprint
+fmt.Fprintf
+fmt.Fprintln

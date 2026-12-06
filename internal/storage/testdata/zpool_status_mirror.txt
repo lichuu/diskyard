@@ -1,0 +1,12 @@
+  pool: tank
+ state: ONLINE
+  scan: scrub repaired 0B in 03:12:45 with 0 errors on Sun Nov  9 03:36:46 2025
+config:
+
+	NAME                                         STATE     READ WRITE CKSUM
+	tank                                         ONLINE       0     0     0
+	  mirror-0                                   ONLINE       0     0     0
+	    ata-WDC_WD40EFRX-68N32N0_WD-TEST0000001  ONLINE       0     0     0
+	    ata-WDC_WD40EFRX-68N32N0_WD-TEST0000002  ONLINE       0     0     0
+
+errors: No known data errors

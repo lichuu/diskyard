@@ -1,0 +1,483 @@
+{
+  "timestamp": "2026-12-06T10:15:02.418237+0100",
+  "version": "4.19.5-Debian",
+  "smb_conf": "/etc/samba/smb.conf",
+  "sessions": {
+    "2843091712": {
+      "session_id": "2843091712",
+      "server_id": {
+        "pid": "4120",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "11520718873652041217"
+      },
+      "uid": 1001,
+      "gid": 100,
+      "username": "alice",
+      "groupname": "users",
+      "creation_time": "2026-12-06T09:02:11.104223+01:00",
+      "expiration_time": "30828-09-14T03:30:07.000000+01:00",
+      "auth_time": "2026-12-06T09:02:11.130004+01:00",
+      "remote_machine": "192.0.2.21",
+      "hostname": "ipv4:192.0.2.21:50412",
+      "session_dialect": "SMB3_11",
+      "client_guid": "6c3f1b0e-8a5d-4e57-9b42-0d6a7e2f9c11",
+      "encryption": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "signing": {
+        "cipher": "AES-128-GMAC",
+        "degree": "full"
+      },
+      "channels": {
+        "1": {
+          "channel_id": "1",
+          "creation_time": "2026-12-06T09:02:11.104223+01:00",
+          "local_address": "ipv4:192.0.2.2:445",
+          "remote_address": "ipv4:192.0.2.21:50412",
+          "transport": "tcp"
+        }
+      }
+    },
+    "1077952576": {
+      "session_id": "1077952576",
+      "server_id": {
+        "pid": "4388",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "2295051296415416833"
+      },
+      "uid": 1002,
+      "gid": 100,
+      "username": "bob",
+      "groupname": "users",
+      "creation_time": "2026-12-06T09:40:57.512806+01:00",
+      "expiration_time": "30828-09-14T03:30:07.000000+01:00",
+      "auth_time": "2026-12-06T09:40:57.540117+01:00",
+      "remote_machine": "2001:db8:10::45",
+      "hostname": "ipv6:2001:db8:10::45:49822",
+      "session_dialect": "SMB3_11",
+      "client_guid": "0e9d4a71-3b62-4f08-a5c4-7d1e2b8f6a90",
+      "encryption": {
+        "cipher": "AES-128-GCM",
+        "degree": "full"
+      },
+      "signing": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "channels": {
+        "1": {
+          "channel_id": "1",
+          "creation_time": "2026-12-06T09:40:57.512806+01:00",
+          "local_address": "ipv6:2001:db8:10::2:445",
+          "remote_address": "ipv6:2001:db8:10::45:49822",
+          "transport": "tcp"
+        }
+      }
+    },
+    "3355443264": {
+      "session_id": "3355443264",
+      "server_id": {
+        "pid": "4512",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "8070450532247928833"
+      },
+      "uid": 65534,
+      "gid": 65534,
+      "username": "nobody",
+      "groupname": "nogroup",
+      "creation_time": "2026-12-06T10:01:33.250961+01:00",
+      "expiration_time": "30828-09-14T03:30:07.000000+01:00",
+      "auth_time": "2026-12-06T10:01:33.262518+01:00",
+      "remote_machine": "SCANNER-2F",
+      "hostname": "ipv4:192.0.2.40:1029",
+      "session_dialect": "NT1",
+      "client_guid": "00000000-0000-0000-0000-000000000000",
+      "encryption": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "signing": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "channels": {}
+    },
+    "1342177344": {
+      "session_id": "1342177344",
+      "server_id": {
+        "pid": "4120",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "11520718873652041217"
+      },
+      "uid": 1002,
+      "gid": 100,
+      "username": "bob",
+      "groupname": "users",
+      "creation_time": "2026-12-06T09:58:02.000101+01:00",
+      "expiration_time": "30828-09-14T03:30:07.000000+01:00",
+      "auth_time": "2026-12-06T09:58:02.021876+01:00",
+      "remote_machine": "192.0.2.21",
+      "hostname": "ipv4:192.0.2.21:50412",
+      "session_dialect": "SMB3_11",
+      "client_guid": "6c3f1b0e-8a5d-4e57-9b42-0d6a7e2f9c11",
+      "encryption": {
+        "cipher": "",
+        "degree": "partial"
+      },
+      "signing": {
+        "cipher": "AES-128-GMAC",
+        "degree": "partial"
+      },
+      "channels": {}
+    }
+  },
+  "tcons": {
+    "602341511": {
+      "service": "IPC$",
+      "server_id": {
+        "pid": "4120",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "11520718873652041217"
+      },
+      "tcon_id": "602341511",
+      "session_id": "2843091712",
+      "machine": "192.0.2.21",
+      "connected_at": "2026-12-06T09:02:11.140019+01:00",
+      "encryption": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "signing": {
+        "cipher": "AES-128-GMAC",
+        "degree": "full"
+      }
+    },
+    "2371812940": {
+      "service": "media",
+      "server_id": {
+        "pid": "4120",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "11520718873652041217"
+      },
+      "tcon_id": "2371812940",
+      "session_id": "2843091712",
+      "machine": "192.0.2.21",
+      "connected_at": "2026-12-06T09:02:11.158642+01:00",
+      "encryption": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "signing": {
+        "cipher": "AES-128-GMAC",
+        "degree": "full"
+      }
+    },
+    "1879048261": {
+      "service": "documents",
+      "server_id": {
+        "pid": "4120",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "11520718873652041217"
+      },
+      "tcon_id": "1879048261",
+      "session_id": "2843091712",
+      "machine": "192.0.2.21",
+      "connected_at": "2026-12-06T09:05:43.720316+01:00",
+      "encryption": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "signing": {
+        "cipher": "AES-128-GMAC",
+        "degree": "full"
+      }
+    },
+    "3758096435": {
+      "service": "documents",
+      "server_id": {
+        "pid": "4388",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "2295051296415416833"
+      },
+      "tcon_id": "3758096435",
+      "session_id": "1077952576",
+      "machine": "2001:db8:10::45",
+      "connected_at": "2026-12-06T09:40:57.601447+01:00",
+      "encryption": {
+        "cipher": "AES-128-GCM",
+        "degree": "full"
+      },
+      "signing": {
+        "cipher": "",
+        "degree": "none"
+      }
+    },
+    "268435499": {
+      "service": "scans",
+      "server_id": {
+        "pid": "4388",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "2295051296415416833"
+      },
+      "tcon_id": "268435499",
+      "session_id": "1077952576",
+      "machine": "2001:db8:10::45",
+      "connected_at": "2026-12-06T09:41:12.009871+01:00",
+      "encryption": {
+        "cipher": "AES-128-GCM",
+        "degree": "full"
+      },
+      "signing": {
+        "cipher": "",
+        "degree": "none"
+      }
+    },
+    "4026531911": {
+      "service": "scans",
+      "server_id": {
+        "pid": "4512",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "8070450532247928833"
+      },
+      "tcon_id": "4026531911",
+      "session_id": "3355443264",
+      "machine": "SCANNER-2F",
+      "connected_at": "2026-12-06T10:01:33.290455+01:00",
+      "encryption": {
+        "cipher": "",
+        "degree": "none"
+      },
+      "signing": {
+        "cipher": "",
+        "degree": "none"
+      }
+    },
+    "805306441": {
+      "service": "backups",
+      "server_id": {
+        "pid": "4120",
+        "task_id": "0",
+        "vnn": "4294967295",
+        "unique_id": "11520718873652041217"
+      },
+      "tcon_id": "805306441",
+      "session_id": "1342177344",
+      "machine": "192.0.2.21",
+      "connected_at": "2026-12-06T09:58:02.050233+01:00",
+      "encryption": {
+        "cipher": "AES-128-GCM",
+        "degree": "full"
+      },
+      "signing": {
+        "cipher": "AES-128-GMAC",
+        "degree": "full"
+      }
+    }
+  },
+  "open_files": {
+    "/srv/media/films/holiday.mkv": {
+      "service_path": "/srv/media",
+      "filename": "films/holiday.mkv",
+      "fileid": {
+        "devid": 2049,
+        "inode": 1310722,
+        "extid": 0
+      },
+      "num_pending_deletes": 0,
+      "opens": {
+        "4120/7": {
+          "server_id": {
+            "pid": "4120",
+            "task_id": "0",
+            "vnn": "4294967295",
+            "unique_id": "11520718873652041217"
+          },
+          "uid": 1001,
+          "share_file_id": 7,
+          "sharemode": {
+            "hex": "0x00000001",
+            "NONE": false,
+            "READ": true,
+            "WRITE": false,
+            "DELETE": false,
+            "text": "R"
+          },
+          "access_mask": {
+            "hex": "0x00120089",
+            "READ_DATA": true,
+            "WRITE_DATA": false,
+            "APPEND_DATA": false,
+            "READ_EA": true,
+            "WRITE_EA": false,
+            "EXECUTE": false,
+            "READ_ATTRIBUTES": true,
+            "WRITE_ATTRIBUTES": false,
+            "DELETE_CHILD": false,
+            "DELETE": false,
+            "READ_CONTROL": true,
+            "WRITE_DAC": false,
+            "SYNCHRONIZE": true,
+            "WRITE_OWNER": false,
+            "text": "R"
+          },
+          "caching": {
+            "READ": true,
+            "WRITE": false,
+            "HANDLE": false,
+            "hex": "0x00000001",
+            "text": "R"
+          },
+          "oplock": {},
+          "lease": {
+            "lease_key": "3f2a9c1d-6e4b-4b0a-8d21-5c7e9f1a2b3c",
+            "hex": "0x00000001",
+            "READ": true,
+            "WRITE": false,
+            "HANDLE": false,
+            "text": "R"
+          },
+          "opened_at": "2026-12-06T09:10:22.871653+01:00"
+        },
+        "4120/9": {
+          "server_id": {
+            "pid": "4120",
+            "task_id": "0",
+            "vnn": "4294967295",
+            "unique_id": "11520718873652041217"
+          },
+          "uid": 1001,
+          "share_file_id": 9,
+          "sharemode": {
+            "hex": "0x00000001",
+            "NONE": false,
+            "READ": true,
+            "WRITE": false,
+            "DELETE": false,
+            "text": "R"
+          },
+          "access_mask": {
+            "hex": "0x00000080",
+            "text": "R"
+          },
+          "caching": {},
+          "oplock": {},
+          "lease": {},
+          "opened_at": "2026-12-06T09:10:23.004120+01:00"
+        }
+      }
+    },
+    "/srv/documents/budget.ods": {
+      "service_path": "/srv/documents",
+      "filename": "budget.ods",
+      "fileid": {
+        "devid": 2049,
+        "inode": 2097190,
+        "extid": 0
+      },
+      "num_pending_deletes": 0,
+      "opens": {
+        "4120/11": {
+          "server_id": {
+            "pid": "4120",
+            "task_id": "0",
+            "vnn": "4294967295",
+            "unique_id": "11520718873652041217"
+          },
+          "uid": 1001,
+          "share_file_id": 11,
+          "sharemode": {
+            "hex": "0x00000007",
+            "NONE": false,
+            "READ": true,
+            "WRITE": true,
+            "DELETE": true,
+            "text": "RWD"
+          },
+          "access_mask": {
+            "hex": "0x0012019f",
+            "text": "RW"
+          },
+          "caching": {},
+          "oplock": {},
+          "lease": {},
+          "opened_at": "2026-12-06T09:06:01.337260+01:00"
+        },
+        "4388/3": {
+          "server_id": {
+            "pid": "4388",
+            "task_id": "0",
+            "vnn": "4294967295",
+            "unique_id": "2295051296415416833"
+          },
+          "uid": 1002,
+          "share_file_id": 3,
+          "sharemode": {
+            "hex": "0x00000007",
+            "NONE": false,
+            "READ": true,
+            "WRITE": true,
+            "DELETE": true,
+            "text": "RWD"
+          },
+          "access_mask": {
+            "hex": "0x00120089",
+            "text": "R"
+          },
+          "caching": {},
+          "oplock": {},
+          "lease": {},
+          "opened_at": "2026-12-06T09:42:30.118802+01:00"
+        }
+      }
+    },
+    "/srv/documents": {
+      "service_path": "/srv/documents",
+      "filename": ".",
+      "fileid": {
+        "devid": 2049,
+        "inode": 2097153,
+        "extid": 0
+      },
+      "num_pending_deletes": 0,
+      "opens": {
+        "4120/5": {
+          "server_id": {
+            "pid": "4120",
+            "task_id": "0",
+            "vnn": "4294967295",
+            "unique_id": "11520718873652041217"
+          },
+          "uid": 1001,
+          "share_file_id": 5,
+          "sharemode": {
+            "hex": "0x00000007",
+            "NONE": false,
+            "READ": true,
+            "WRITE": true,
+            "DELETE": true,
+            "text": "RWD"
+          },
+          "access_mask": {
+            "hex": "0x00100081",
+            "text": "R"
+          },
+          "caching": {},
+          "oplock": {},
+          "lease": {},
+          "opened_at": "2026-12-06T09:05:43.801175+01:00"
+        }
+      }
+    }
+  }
+}

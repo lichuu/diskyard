@@ -1,0 +1,14 @@
+Personalities : [raid1] [raid6] [raid5] [raid4] [raid0] 
+md0 : active raid1 sdb1[1] sda1[0]
+      976630464 blocks super 1.2 [2/2] [UU]
+      [=========>...........]  check = 47.5% (463899712/976630464) finish=42.1min speed=202848K/sec
+      bitmap: 0/8 pages [0KB], 65536KB chunk
+
+md2 : active raid0 sdk1[1] sdj1[0]
+      1953260544 blocks super 1.2 512k chunks
+      
+md3 : active (auto-read-only) raid1 sdm1[1] sdl1[0]
+      488253440 blocks super 1.2 [2/2] [UU]
+      	resync=PENDING
+      
+unused devices: <none>

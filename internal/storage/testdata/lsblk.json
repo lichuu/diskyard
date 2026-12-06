@@ -1,0 +1,77 @@
+{
+   "blockdevices": [
+      {
+         "name": "loop0",
+         "path": "/dev/loop0",
+         "size": 67108864,
+         "model": null,
+         "serial": null,
+         "rota": false,
+         "type": "loop",
+         "tran": null
+      },{
+         "name": "sda",
+         "path": "/dev/sda",
+         "size": 4000787030016,
+         "model": "WDC WD40EFRX-68N32N0",
+         "serial": "WD-TEST0000001",
+         "rota": true,
+         "type": "disk",
+         "tran": "sata"
+      },{
+         "name": "sdb",
+         "path": "/dev/sdb",
+         "size": 4000787030016,
+         "model": "ST4000VN008-2DR166",
+         "serial": "ZTEST0002",
+         "rota": true,
+         "type": "disk",
+         "tran": "sata"
+      },{
+         "name": "sdc",
+         "path": "/dev/sdc",
+         "size": 8001563222016,
+         "model": "ST8000VN004-2M2101",
+         "serial": "WTEST0003",
+         "rota": true,
+         "type": "disk",
+         "tran": "sata"
+      },{
+         "name": "sr0",
+         "path": "/dev/sr0",
+         "size": 1073741312,
+         "model": "DVD-RW DRIVE",
+         "serial": "TESTDVD0001",
+         "rota": true,
+         "type": "rom",
+         "tran": "sata"
+      },{
+         "name": "zd0",
+         "path": "/dev/zd0",
+         "size": 34359738368,
+         "model": null,
+         "serial": null,
+         "rota": false,
+         "type": "disk",
+         "tran": null
+      },{
+         "name": "zram0",
+         "path": "/dev/zram0",
+         "size": 4294967296,
+         "model": null,
+         "serial": null,
+         "rota": false,
+         "type": "disk",
+         "tran": null
+      },{
+         "name": "nvme0n1",
+         "path": "/dev/nvme0n1",
+         "size": 1000204886016,
+         "model": "Samsung SSD 980 PRO 1TB",
+         "serial": "S5TESTNX000004",
+         "rota": false,
+         "type": "disk",
+         "tran": "nvme"
+      }
+   ]
+}

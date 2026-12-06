@@ -1,0 +1,423 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// --- storage and backups: read-only status ---
+
+// storage prints the disks, the pools, then the problems. It exits 0 when
+// the report was read, whatever it says.
+func (c *cli) storage(args []string) error {
+	var h hostFlags
+	var asJSON bool
+	fs := c.newFlags("storage", &h)
+	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/storage returns it")
+	if _, err := parse(fs, args, false); err != nil {
+		return err
+	}
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	v, err := a.Storage(ctx, false)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return c.writeJSON(v)
+	}
+	var notes []string
+	if v.Disks == nil {
+		fmt.Fprintln(c.stdout, "Disks: could not be listed.")
+	} else if len(v.Disks) == 0 {
+		fmt.Fprintln(c.stdout, "Disks: none found.")
+	} else {
+		rows := [][]string{{"DISK", "SIZE", "MODEL", "SERIAL", "TRANSPORT", "HEALTH", "TEMP", "POWER-ON"}}
+		for _, d := range v.Disks {
+			health, temp, hours := "not read", "-", "-"
+			if hl := d.Health; hl != nil {
+				health = hl.Status
+				if hl.TemperatureC != nil {
+					temp = fmt.Sprintf("%d C", *hl.TemperatureC)
+				}
+				if hl.PowerOnHours != nil {
+					hours = fmt.Sprintf("%d h", *hl.PowerOnHours)
+				}
+				if hl.Error != "" {
+					notes = append(notes, fmt.Sprintf("%s: %s", d.Name, hl.Error))
+				}
+			}
+			rows = append(rows, []string{d.Path, sizeText(d.SizeBytes), dash(d.Model), dash(d.Serial), dash(d.Transport), health, temp, hours})
+		}
+		if err := c.table(rows); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(c.stdout)
+	if len(v.Pools) == 0 {
+		fmt.Fprintln(c.stdout, "Pools: none found.")
+	} else {
+		rows := [][]string{{"POOL", "KIND", "STATE", "SIZE", "USED", "MOUNTPOINT", "SUMMARY"}}
+		for _, p := range v.Pools {
+			rows = append(rows, []string{p.Name, p.Kind, p.State, sizeText(p.SizeBytes), sizeText(p.UsedBytes), dash(p.Mountpoint), p.Summary})
+		}
+		if err := c.table(rows); err != nil {
+			return err
+		}
+	}
+	for _, s := range v.Sources {
+		if s.Error != "" {
+			notes = append(notes, fmt.Sprintf("%s: %s", s.Name, s.Error))
+		}
+	}
+	if len(notes) > 0 {
+		fmt.Fprintln(c.stdout, "\nNotes:")
+		for _, n := range notes {
+			fmt.Fprintln(c.stdout, "  "+n)
+		}
+	}
+	c.problems(v.Problems)
+	fmt.Fprintf(c.stdout, "\nRead at %s.\n", v.CheckedAt.Local().Format("2006-01-02 15:04:05 MST"))
+	return nil
+}
+
+// backups checks every configured backup once, now, and prints the result.
+// Only serve and demo check in the background.
+func (c *cli) backups(args []string) error {
+	var h hostFlags
+	var asJSON bool
+	fs := c.newFlags("backups", &h)
+	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/backups returns it")
+	if _, err := parse(fs, args, false); err != nil {
+		return err
+	}
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	v, err := a.Backups(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return c.writeJSON(v)
+	}
+	if len(v.Backups) == 0 {
+		fmt.Fprintln(c.stdout, `No backups are configured. Add a "backups" list to the config to see when each was last taken.`)
+		return nil
+	}
+	rows := [][]string{{"BACKUP", "KIND", "STATE", "LAST SNAPSHOT", "SNAPSHOTS", "SUMMARY"}}
+	for _, b := range v.Backups {
+		last, count := "-", "-"
+		if b.LastSnapshot != nil {
+			last = b.LastSnapshot.Time.Local().Format("2006-01-02 15:04 MST")
+		}
+		if b.State == "ok" || b.State == "stale" || b.State == "never" {
+			count = fmt.Sprint(b.SnapshotCount)
+		}
+		rows = append(rows, []string{b.Name, b.Kind, b.State, last, count, b.Summary})
+	}
+	if err := c.table(rows); err != nil {
+		return err
+	}
+	var unsure []string
+	for _, b := range v.Backups {
+		if !b.CoverageKnown {
+			unsure = append(unsure, b.Name)
+		}
+	}
+	if len(v.Shares) > 0 {
+		fmt.Fprintln(c.stdout)
+		rows := [][]string{{"SHARE", "PATH", "BACKED UP BY"}}
+		for _, s := range v.Shares {
+			by := strings.Join(s.Backups, ", ")
+			switch {
+			case by == "" && s.CoverageKnown:
+				by = "none"
+			case by == "":
+				by = "not known; no folder list from " + strings.Join(unsure, ", ")
+			}
+			rows = append(rows, []string{s.Name, s.Path, by})
+		}
+		if err := c.table(rows); err != nil {
+			return err
+		}
+	}
+	msgs := make([]string, len(v.Problems))
+	for i, p := range v.Problems {
+		msgs[i] = p.Message
+	}
+	c.problems(msgs)
+	return nil
+}
+
+// problems ends a report with its problems, or says there are none.
+func (c *cli) problems(list []string) {
+	if len(list) == 0 {
+		fmt.Fprintln(c.stdout, "\nNo problems found.")
+		return
+	}
+	fmt.Fprintf(c.stdout, "\nProblems (%d):\n", len(list))
+	for _, p := range list {
+		fmt.Fprintln(c.stdout, "  - "+p)
+	}
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// sizeText shows a byte count in decimal units, as disks are sold.
+func sizeText(n *int64) string {
+	if n == nil {
+		return "-"
+	}
+	v := float64(*n)
+	for _, u := range []string{"B", "kB", "MB", "GB", "TB"} {
+		if v < 1000 || u == "TB" {
+			if u == "B" {
+				return fmt.Sprintf("%d B", *n)
+			}
+			return fmt.Sprintf("%.1f %s", v, u)
+		}
+		v /= 1000
+	}
+	return ""
+}
+
+// --- clients and alerts ---
+
+// clients prints who is connected now, one table per protocol.
+func (c *cli) clients(args []string) error {
+	var h hostFlags
+	var asJSON bool
+	fs := c.newFlags("clients", &h)
+	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/clients returns it")
+	if _, err := parse(fs, args, false); err != nil {
+		return err
+	}
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	v, err := a.Clients(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return c.writeJSON(v)
+	}
+	unavailable := map[string]string{}
+	for _, s := range v.Sources {
+		if !s.Available {
+			unavailable[s.Name] = s.Error
+		}
+	}
+	switch {
+	case unavailable["smb"] != "":
+		fmt.Fprintln(c.stdout, "SMB: "+unavailable["smb"])
+	case len(v.SMB) == 0:
+		fmt.Fprintln(c.stdout, "SMB: nobody is connected.")
+	default:
+		rows := [][]string{{"USER", "ADDRESS", "PROTOCOL", "SECURITY", "SHARES", "OPEN FILES", "SINCE"}}
+		for _, s := range v.SMB {
+			user := s.User
+			if user == "" {
+				user = "(signing in)"
+			}
+			if s.ClientName != "" {
+				user += " on " + s.ClientName
+			}
+			sec := "none"
+			switch {
+			case s.Encrypted:
+				sec = "encrypted"
+			case s.Signed:
+				sec = "signed"
+			}
+			names := make([]string, len(s.Shares))
+			since := ""
+			for i, sh := range s.Shares {
+				names[i] = sh.Name
+				if sh.Since != "" && (since == "" || sh.Since < since) {
+					since = sh.Since
+				}
+			}
+			rows = append(rows, []string{user, s.Address, s.Protocol, sec, dash(strings.Join(names, ", ")), fmt.Sprint(s.OpenFiles), dash(localTime(since))})
+		}
+		if err := c.table(rows); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(c.stdout)
+	switch {
+	case unavailable["nfs"] != "":
+		fmt.Fprintln(c.stdout, "NFS: "+unavailable["nfs"])
+	case len(v.NFS) == 0:
+		fmt.Fprintln(c.stdout, "NFS: no NFS version 4 clients are connected.")
+	default:
+		rows := [][]string{{"ADDRESS", "VERSION", "STATE", "NAME"}}
+		for _, n := range v.NFS {
+			ver := "4"
+			if n.MinorVersion != nil {
+				ver = fmt.Sprintf("4.%d", *n.MinorVersion)
+			}
+			rows = append(rows, []string{n.Address, ver, dash(n.State), dash(n.Name)})
+		}
+		if err := c.table(rows); err != nil {
+			return err
+		}
+	}
+	var notes []string
+	for _, s := range v.Sources {
+		if s.Available && s.Error != "" {
+			notes = append(notes, s.Name+": "+s.Error)
+		}
+	}
+	notes = append(notes, v.Notes...)
+	if len(notes) > 0 {
+		fmt.Fprintln(c.stdout, "\nNotes:")
+		for _, n := range notes {
+			fmt.Fprintln(c.stdout, "  "+n)
+		}
+	}
+	fmt.Fprintf(c.stdout, "\nRead at %s.\n", v.CheckedAt.Local().Format("2006-01-02 15:04:05 MST"))
+	return nil
+}
+
+// localTime shows an RFC 3339 time in local time; text it cannot read is
+// shown as it is.
+func localTime(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return s
+	}
+	return t.Local().Format("2006-01-02 15:04 MST")
+}
+
+// alerts shows the alert setup and what it tracks; "alerts test" sends a
+// test message to every destination now, from this process.
+func (c *cli) alerts(args []string) error {
+	if len(args) > 0 && args[0] == "test" {
+		return c.alertsTest(args[1:])
+	}
+	var h hostFlags
+	var asJSON bool
+	fs := c.newFlags("alerts", &h)
+	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/alerts returns it")
+	if _, err := parse(fs, args, false); err != nil {
+		return err
+	}
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	v, err := a.Alerts(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return c.writeJSON(v)
+	}
+	if !v.Configured {
+		fmt.Fprintln(c.stdout, `Alerts are not configured. Add an "alerts" block to the config to be told about problems.`)
+		fmt.Fprintln(c.stdout, "\nWhat they would report now:")
+	} else {
+		rows := [][]string{{"DESTINATION", "KIND", "TO"}}
+		for _, d := range v.Destinations {
+			rows = append(rows, []string{d.Name, d.Kind, dash(strings.Join(d.To, ", "))})
+		}
+		if err := c.table(rows); err != nil {
+			return err
+		}
+		if v.Pending > 0 {
+			fmt.Fprintf(c.stdout, "\n%d %s waiting to be delivered.\n", v.Pending, plural(v.Pending, "alert is", "alerts are"))
+		}
+		fmt.Fprintln(c.stdout)
+	}
+	if len(v.Current) == 0 {
+		fmt.Fprintln(c.stdout, "No problems found.")
+		return nil
+	}
+	rows := [][]string{{"KEY", "SINCE", "SENT", "PROBLEM"}}
+	for _, p := range v.Current {
+		since, sent := "-", "-"
+		if p.Since != nil {
+			since = p.Since.Local().Format("2006-01-02 15:04 MST")
+			sent = "no"
+			if p.Announced {
+				sent = "yes"
+			}
+		}
+		rows = append(rows, []string{p.Key, since, sent, p.Text})
+	}
+	return c.table(rows)
+}
+
+func (c *cli) alertsTest(args []string) error {
+	var h hostFlags
+	var asJSON bool
+	fs := c.newFlags("alerts test", &h)
+	fs.BoolVar(&asJSON, "json", false, "print JSON, as POST /api/alerts/test returns it")
+	if _, err := parse(fs, args, false); err != nil {
+		return err
+	}
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	results, err := a.TestAlerts(ctx)
+	if err != nil {
+		return err
+	}
+	failed := 0
+	for _, r := range results {
+		if !r.OK {
+			failed++
+		}
+	}
+	if asJSON {
+		if err := c.writeJSON(map[string]any{"results": results}); err != nil {
+			return err
+		}
+	} else {
+		for _, r := range results {
+			if r.OK {
+				fmt.Fprintf(c.stdout, "%s: sent.\n", r.Destination)
+			} else {
+				fmt.Fprintf(c.stdout, "%s: failed: %s\n", r.Destination, r.Error)
+			}
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d destinations did not receive the test alert", failed, len(results))
+	}
+	return nil
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

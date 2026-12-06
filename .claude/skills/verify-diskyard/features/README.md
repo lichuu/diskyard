@@ -1,0 +1,47 @@
+# diskyard verification map
+
+The maintained recipes for proving diskyard's user-facing behaviour. Read this
+first, then the matching feature file.
+
+## Baseline preconditions
+
+- `verify launch` has run in this session and `verify doctor` exits 0.
+- The instance is at `http://127.0.0.1:8482`, password `verify-password`.
+- The fake host is fresh: no shares, no users. `HOST` below means the absolute
+  path of `.dev/verify/host` (`HOST=$PWD/.dev/verify/host` from the repo root).
+- Never drive an instance this skill did not start, and never a real install.
+
+## Driving conventions
+
+- `verify` is short for `.claude/skills/verify-diskyard/verify`.
+- Every `verify browser` run is a new browser session and starts with `signin`.
+- Handles are ARIA roles and exact accessible names.
+- Server state carries over between runs. A recipe that needs a user or a
+  share says so; create it through the UI as the users and shares recipes do.
+- To return to the baseline, run `verify cleanup` and `verify launch`.
+
+## Proof and skip reporting
+
+- Capture the action and the result: a `shot=` and `aria=` after the
+  confirming text, not only a final screenshot.
+- For anything that changes shares or users, add `verify state <run>` and check
+  both `state.json` and the generated file.
+- `steps.log` lists the API calls; a mutation proof shows its call with a 2xx.
+- This is dev mode: system commands are faked. Do not report real Samba or NFS
+  behaviour as verified from here.
+- If a step cannot be reached, report the step and what was on screen
+  (`failure.png`); do not substitute an API call.
+
+## Feature entry contract
+
+Each feature file has an H1, one paragraph, then exactly these H2s in order:
+`Sub-features`, `How to get to it (user POV)`, `Driving it with verify`,
+`Gotchas`.
+
+## Features
+
+- [Sign in](./sign-in.md) - wrong password, right password, sign out.
+- [Shares](./shares.md) - create, the live "What gets written" preview, edit access, delete.
+- [Share users](./users.md) - add, change password, delete, refusal while a share lists the user.
+- [Files and drift](./files.md) - the Files page, the missing include line notice, hand-edited files and "Write the files again".
+- [Installed app](./installed-app.md) - the web app manifest, and opening while the server cannot be reached.

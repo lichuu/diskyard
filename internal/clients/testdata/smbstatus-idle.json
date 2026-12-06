@@ -1,0 +1,8 @@
+{
+  "timestamp": "2026-12-06T10:20:44.902117+0100",
+  "version": "4.19.5-Debian",
+  "smb_conf": "/etc/samba/smb.conf",
+  "sessions": {},
+  "tcons": {},
+  "open_files": {}
+}

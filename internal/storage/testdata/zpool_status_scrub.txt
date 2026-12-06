@@ -1,0 +1,14 @@
+  pool: tank
+ state: ONLINE
+  scan: scrub in progress since Sun Nov  9 00:24:01 2025
+	1.84T scanned at 1.02G/s, 1.12T issued at 634M/s, 3.47T total
+	0B repaired, 32.28% done, 01:04:51 to go
+config:
+
+	NAME                                         STATE     READ WRITE CKSUM
+	tank                                         ONLINE       0     0     0
+	  mirror-0                                   ONLINE       0     0     0
+	    ata-WDC_WD40EFRX-68N32N0_WD-TEST0000001  ONLINE       0     0     0
+	    ata-WDC_WD40EFRX-68N32N0_WD-TEST0000002  ONLINE       0     0     0
+
+errors: No known data errors

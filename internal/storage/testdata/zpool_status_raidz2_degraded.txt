@@ -1,0 +1,30 @@
+  pool: tank
+ state: DEGRADED
+status: One or more devices are faulted in response to persistent errors.
+	Sufficient replicas exist for the pool to continue functioning in a
+	degraded state.
+action: Replace the faulted device, or use 'zpool clear' to mark the device
+	repaired.
+  scan: resilvered 1.21T in 05:43:10 with 0 errors on Mon Nov 10 09:15:02 2025
+config:
+
+	NAME                                                 STATE     READ WRITE CKSUM
+	tank                                                 DEGRADED     0     0     0
+	  raidz2-0                                           DEGRADED     0     0     0
+	    ata-ST8000VN004-2M2101_WTEST0001                 ONLINE       0     0     0
+	    ata-ST8000VN004-2M2101_WTEST0002                 ONLINE       0     0     0
+	    spare-2                                          DEGRADED     0     0     0
+	      ata-ST8000VN004-2M2101_WTEST0003               FAULTED     23   112     0  too many errors
+	      ata-ST8000VN004-2M2101_WTEST0007               ONLINE       0     0     0
+	    ata-ST8000VN004-2M2101_WTEST0004                 ONLINE       0     0     0
+	    ata-ST8000VN004-2M2101_WTEST0005                 ONLINE       0     0     0
+	    ata-ST8000VN004-2M2101_WTEST0006                 ONLINE       0     0     4
+	logs
+	  nvme-Samsung_SSD_980_PRO_1TB_S5TESTNX000004-part1  ONLINE       0     0     0
+	cache
+	  nvme-Samsung_SSD_980_PRO_1TB_S5TESTNX000004-part2  ONLINE       0     0     0
+	spares
+	  ata-ST8000VN004-2M2101_WTEST0007                   INUSE     currently in use
+	  ata-ST8000VN004-2M2101_WTEST0008                   AVAIL
+
+errors: No known data errors
