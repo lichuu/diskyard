@@ -91,9 +91,9 @@ Errors are `{"error": "<sentence>", "code": "<code>", "detail"?: {...}}`;
 | `stale` | 409 | the revision is old; reload |
 | `in_use` | 409 | the user is still listed on shares |
 | `not_found` | 404 | |
-| `unauthorized` | 401 | no valid session |
+| `unauthorized` | 401 | no valid session, or a bearer key that matches no key |
 | `forbidden` | 403 | a cross-origin request to a changing route, or a viewer calling one (round 6) |
-| `rate_limited` | 429 | too many failed logins |
+| `rate_limited` | 429 | too many failed logins, or too many keys that match nothing |
 | `internal` | 500 | a host failure; the sentence is safe to show |
 
 | Method and path | Body | Result |
@@ -173,7 +173,7 @@ A request body over 64 KiB, with an unknown field, or with trailing data is
 - The cross-origin check compares `Origin` with `Host`, so a reverse proxy
   must pass the original `Host` header through.
 - Changing the admin password takes effect when diskyard restarts.
-- Every `/api` route except session and login needs a session.
+- Every `/api` route except session and login needs a session, or an API key (see "API keys and MCP over HTTP").
 - Headers: a strict `Content-Security-Policy` (`default-src 'self'`,
   `frame-ancestors 'none'`), `nosniff`, `no-referrer`, `no-store` on `/api`.
 - Every mutation logs one line to stderr: action, target, result. Never a password.
@@ -1366,3 +1366,159 @@ before (tested against the output of the round-5 binary).
   accepts shares with each extra and with both beside ordinary ones, and
   that `testparm -s` shows the Time Machine share with its fruit options and
   one `vfs objects` line.
+
+## API keys and MCP over HTTP
+
+The HTTP API needed a browser session and `diskyard mcp` needed stdio, so an
+assistant needed root SSH. Named API keys open the HTTP API to scripts, and
+`POST /mcp` serves the MCP tools over HTTP, without either.
+
+### Keys (`internal/app/keys.go`)
+
+- **Form.** `dy_` and 32 bytes from `crypto/rand` in lower-case base32
+  without padding (`a-z`, `2-7`: no `0`/`O` or `1`/`l` to mistake, nothing a
+  URL or a shell treats specially), 55 characters. The prefix makes a key
+  pasted where it should not be easy to recognise and search for.
+- **Shown once.** The key is printed at creation and never again. Only its
+  SHA-256 is stored. A fast hash is right here: the key has 256 random bits,
+  so there is nothing for a slow hash to protect, and every request hashes
+  it.
+- **Stored** in `keys.json` beside the state file (`/var/lib/diskyard`, in
+  the unit's private state directory), mode 0600, replaced atomically, and
+  changed only under the change lock, through `App.change`, so creating and
+  revoking keys are audited like every other change. `{"keys": [{"id",
+  "name", "role", "prefix", "hash", "createdAt", "lastUsedAt"}]}`. A missing
+  file is no keys; a damaged one (bad JSON, unknown field, trailing data,
+  `null`, an entry that does not check out) is an `internal` error, never an
+  empty list, and nothing is saved over it.
+- **Fields.** `id`: 8 random base32 characters, used in the URL to revoke.
+  `name`: the share name rule (`model.ValidName`), unique without regard to
+  case. `role`: `viewer` (the default) or `admin`. `prefix`: the first 10
+  characters (`dy_` and 7 more, 35 of the 256 bits), so a person can tell
+  keys apart in a list. `createdAt`, `lastUsedAt` (null until used): RFC 3339
+  UTC, to the second. At most 32 keys (`app.MaxKeys`); the 33rd is `invalid`.
+- **Lookup** reads `keys.json` on every request, so a key revoked with the
+  command line is refused by the running server at once. The presented text
+  is hashed first and compared with every stored hash in constant time, so
+  timing says nothing about a near guess.
+- **Last use** is written at most once a minute per key, so reads do not
+  write per request: skipped when the stored time is under a minute old, and
+  each process tries at most once a minute per key, so a write that keeps
+  failing is not retried on every request. It takes the change lock without
+  waiting (`Store.TryLock`); when a change holds it, the update waits for a
+  later request. A failure is a warning in the log and never fails the
+  request.
+
+### HTTP API
+
+| Method and path | Body | Result | Who |
+|---|---|---|---|
+| `GET /api/keys` | | `{"keys": [{"id", "name", "role", "prefix", "createdAt", "lastUsedAt"}]}` by name; `lastUsedAt` null when never used | admin session |
+| `POST /api/keys` | `{"name", "role"}` (`role` empty means viewer) | 201 `{"key": "dy_...", "entry": {...as listed}}` | admin session |
+| `DELETE /api/keys/{id}` | | 204; 404 `not_found` for no such key | admin session |
+| `GET /api/session` | | adds `features.keys` (false in demo mode); a request with a key is `authenticated` with the key's role | anyone |
+
+- **Bearer keys.** Every `/api` route that needs a session also takes
+  `Authorization: Bearer <key>`, and the key's role applies exactly as a
+  session's does (`requireSession`, the one place). A viewer key is refused
+  with "This key can look but not change anything." Only the `Bearer` scheme
+  (any case) counts; another scheme, such as a reverse proxy's `Basic`
+  sign-in, is not a key and leaves the cookie in charge.
+- **No fallback.** A request with a bearer header that matches no key
+  (`Bearer` with nothing after it included) is 401 with `WWW-Authenticate:
+  Bearer`, and the cookie is never looked at. So a stale key in a script
+  fails loudly instead of acting as whoever's browser it runs in.
+- **No cross-origin check for keys.** `http.CrossOriginProtection` exists
+  for the cookie, which the browser attaches by itself. A bearer header is
+  sent only by a client holding the key, and a page on another site cannot
+  add one without a CORS preflight, which diskyard never answers. So
+  requests to `/api` and `/mcp` with a bearer header skip the check; because
+  of the rule above, a bad key cannot let a cookie through the gap. Requests
+  without one are checked exactly as before.
+- **Key routes need an admin session.** `GET`, `POST /api/keys` and `DELETE
+  /api/keys/{id}` (`keyRoutes`) are 403 to any key, whatever its role and
+  whatever cookie is beside it ("API keys cannot be managed with an API key;
+  sign in to the web UI as an admin."), and to a viewer session ("Only an
+  admin can see and manage API keys."). So a leaked admin key cannot mint a
+  key that outlives its revocation. The refusals are audited as `request`
+  `forbidden`, like a viewer's. `GET /api/keys` is the one GET a viewer may
+  not call: the list says which automation exists.
+- **`POST /api/logout`** with a key answers 204 and does nothing: there is no
+  session to end.
+- **Keys that match nothing** are limited like wrong passwords, with their
+  own count (`keyThrottle`, beside `loginThrottle`; the throttle is one type
+  now, `throttle`, used by both): 5 in a minute and, for a minute, keys that
+  match nothing are 429 with `Retry-After`. The audit log follows the round 5
+  rule: one `key.failed` line (actor `unknown key`, outcome `unauthorized`)
+  per refusal below the throttle, one `rate_limited` line when it engages,
+  then a summary (`<n> attempts`) at most once a minute and when it lets go.
+  Unlike the password lockout, a key that is valid still works during it:
+  guessing a 256-bit key is hopeless, so the limit is there to bound the log,
+  and a stranger sending junk must not stop the keys that work. Separate
+  counts mean a script with a revoked key cannot lock the admin out of the
+  password, or the reverse.
+- **Demo.** `features.keys` is false, the three key routes are 403 ("API
+  keys are not available in this demo."), every bearer header is 401 without
+  a lookup, and `/mcp` is 404.
+
+### MCP over HTTP (`POST /mcp`)
+
+- The plain request-and-response form of the Streamable HTTP transport: one
+  JSON-RPC message in the body (1 MiB at most, as a stdio line), one
+  `application/json` reply. No event stream, no session id: every request
+  stands alone, as each line does on stdio. `GET` (and any other method) is
+  405 with `Allow: POST`.
+- **Status codes.** A notification or a response is 202 with no body. A reply
+  to a request is 200, a JSON-RPC error included. A body that is not JSON or
+  not one request object (an error with a null id) is 400 with the JSON-RPC
+  error; a body over 1 MiB is 413 with it. An `MCP-Protocol-Version` header,
+  when sent, must be one of the versions `initialize` offers (2024-11-05,
+  2025-03-26, 2025-06-18), else 400; the tools behave the same in all three.
+- **Transport factored, not copied.** `mcp.HandleMessage` answers one whole
+  message with the same code that answers a stdio line (`handleLine`), so the
+  rules for ids, notifications and errors are one set. `internal/web` builds
+  an `mcp.Server` per request with the same tools.
+- **Auth.** A bearer key only; a session cookie is not accepted, since `/mcp`
+  is for programs. No key is 401 with `WWW-Authenticate: Bearer` and says how
+  to make one. A key that matches nothing goes through the same throttle and
+  audit lines as on `/api`, with via `mcp`.
+- **Origin.** If an `Origin` header is present its host must equal the
+  request's `Host`, else 403, before the key is looked at: a page on another
+  site whose name has been pointed at the server (DNS rebinding) sends its
+  own origin. Clients that are not browsers send none.
+- **What a key may do.** Read-only tools for any valid key. The changing
+  tools are listed and callable only when the key is admin AND the config
+  has `"mcp_allow_changes": true` (`system.Config.MCPAllowChanges`, default
+  false, in `packaging/config.example.json`; a boolean, so loading checks
+  only its type). Otherwise they are absent from `tools/list` and a call is
+  -32602 saying why: the key is a viewer key, or the flag is off and how to
+  turn it on (`mcp.Server.ReadOnlyNote`, which replaces the stdio wording
+  about `--allow-changes` in the refusal and the instructions). Two keys to
+  turn are deliberate: an admin key made for the API does not by that alone
+  let a model change shares.
+- **Never keys or passwords.** As on stdio, no tool reads, creates, changes
+  or revokes a key, a password or a user; internal errors are hidden from the
+  model the same way.
+- Off in demo mode.
+
+### Audit
+
+- Changes made with a key have actor `key:<name>` and via `api` (HTTP API)
+  or `mcp` (`POST /mcp`); `via` now has `web`, `api`, `cli`, `mcp`,
+  `demo-reset`.
+- `key.create` and `key.revoke`, target `<name> (<role>)` (neither can hold
+  a space or a parenthesis), for every outcome; a revoke of an id that does
+  not exist has the id as target. Never the key, its hash or its prefix.
+- `key.failed` for keys that match nothing, as above.
+
+### Command line
+
+| Command | Does |
+|---|---|
+| `key list [--json]` | the keys: name, role, prefix, created, last used; `--json` prints the `keys` array of `GET /api/keys` |
+| `key add NAME [--role viewer\|admin]` | creates a key; stdout is the key alone, and one line on stderr says it will not be shown again |
+| `key rm NAME` | revokes the key called NAME (case-insensitive) |
+
+All take `--config` and `--dev DIR`, are audited with the invoking user as
+actor via `cli`, and need no running server. They are the way to make the
+first key; after that an admin can also use the web routes.

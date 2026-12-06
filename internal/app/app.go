@@ -66,8 +66,9 @@ type App struct {
 	// written; nil means stderr.
 	Log *log.Logger
 
-	health healthState
-	alerts alertState
+	health  healthState
+	alerts  alertState
+	touches keyTouches
 }
 
 // Limits are caps on what can be created. Zero means no limit.

@@ -44,6 +44,7 @@ run --run shares-phone --phone signin shot=list 'row=scans' shot=editor
 run --run shares-delete signin 'row=scans' 'click=button|Delete share' 'click=button|Delete share' 'see=Deleted share scans' 'see=No shares yet' shot=deleted
 "$v" state shares-delete >/dev/null
 run --run users-delete signin 'click=button|Users' 'click=button|Delete' 'click=button|Delete user' 'see=Deleted user scanner' 'see=No users yet' shot=deleted
+run --run keys signin 'click=button|API keys' 'see=No keys yet' 'fill=Name|assistant' 'click=button|Create key' 'see=Copy the key assistant now' shot=made 'click=button|Done' 'see=Looks only' 'see=never used' shot=list 'click=button|Revoke' 'click=button|Revoke key' 'see=Revoked the key assistant' 'see=No keys yet'
 run --run app manifest
 run --run app-offline --phone signin 'see=Shares' offline 'see=diskyard could not be reached' 'gone=New share' shot=offline
 "$v" cleanup >/dev/null

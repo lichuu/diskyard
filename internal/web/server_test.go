@@ -147,6 +147,9 @@ var protected = []struct{ method, path, body string }{
 	{"GET", "/api/clients", ""},
 	{"GET", "/api/alerts", ""},
 	{"POST", "/api/alerts/test", ""},
+	{"GET", "/api/keys", ""},
+	{"POST", "/api/keys", `{"name":"x","role":"viewer"}`},
+	{"DELETE", "/api/keys/abcdefgh", ""},
 }
 
 func TestEveryRouteNeedsASession(t *testing.T) {
@@ -593,7 +596,7 @@ func TestDemoSession(t *testing.T) {
 	if err := json.Unmarshal(f.do("GET", "/api/session", "", "").Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"authenticated":false,"demo":true,"demoResetMinutes":30,"features":{"audit":true,"backups":false,"clients":true,"folders":true,"storage":true},"methods":{"oidc":false,"oidcName":"","password":false},"role":"","setupNeeded":false,"version":"test-version"}`
+	want := `{"authenticated":false,"demo":true,"demoResetMinutes":30,"features":{"audit":true,"backups":false,"clients":true,"folders":true,"keys":false,"storage":true},"methods":{"oidc":false,"oidcName":"","password":false},"role":"","setupNeeded":false,"version":"test-version"}`
 	if b, _ := json.Marshal(got); string(b) != want {
 		t.Fatalf("session:\n%s\nwant\n%s", b, want)
 	}

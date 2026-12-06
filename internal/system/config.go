@@ -45,6 +45,10 @@ type Config struct {
 	// Alerts, when set, sends problems to webhooks or email
 	// (internal/alert). Only "diskyard serve" sends them.
 	Alerts *alert.Config `json:"alerts,omitempty"`
+	// MCPAllowChanges offers the changing MCP tools over HTTP (POST /mcp) to
+	// admin API keys. Off, every key gets the read-only tools only. The
+	// stdio server ("diskyard mcp") has its own --allow-changes flag.
+	MCPAllowChanges bool `json:"mcp_allow_changes"`
 }
 
 // OIDCConfig describes the OpenID Connect provider used for single sign-on.

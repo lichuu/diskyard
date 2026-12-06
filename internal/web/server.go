@@ -65,16 +65,83 @@ type Server struct {
 	// secret bytes and a heap dump does not hold usable tokens.
 	sessions map[[32]byte]session
 
-	// loginMu also serialises password checks: each costs a 600,000-round
+	// loginMu serialises password checks: each costs a 600,000-round
 	// PBKDF2, and parallel guesses must not outrun the failure count.
-	loginMu     sync.Mutex
+	loginMu sync.Mutex
+	// loginThrottle counts wrong passwords; keyThrottle counts bearer keys
+	// that match no key. They are apart so a script with a revoked key
+	// cannot lock the admin out of the password, nor the reverse.
+	loginThrottle throttle
+	keyThrottle   throttle
+}
+
+// throttle is the failure count behind the sign-in lockout: maxFailures in
+// failureWindow locks for lockout. Refused attempts while locked are logged
+// as the first one, then at most one summary per throttleSummaryEvery.
+type throttle struct {
+	mu          sync.Mutex
 	failures    []time.Time
 	lockedUntil time.Time
-	// Refused attempts while throttled are logged as the first one, then at
-	// most one summary per minute: throttled counts those not yet logged,
-	// throttleLogged is when the last line was written.
-	throttled      int
-	throttleLogged time.Time
+	// pending counts refusals not yet logged; summarised is when the last
+	// line about refusals was written (zero: the next refusal is the first).
+	pending    int
+	summarised time.Time
+}
+
+// allow is asked before an attempt. While locked it returns ok false, the
+// seconds to wait, and what to log: first for the first refusal of a
+// lockout, summary for a number of refusals to sum up now (0 for none).
+// When it lets the attempt through, summary is any count still pending.
+func (t *throttle) allow(now time.Time) (ok bool, wait int, first bool, summary int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now.Before(t.lockedUntil) {
+		wait = int(t.lockedUntil.Sub(now).Seconds()) + 1
+		if t.summarised.IsZero() {
+			t.summarised = now
+			return false, wait, true, 0
+		}
+		t.pending++
+		if now.Sub(t.summarised) >= throttleSummaryEvery {
+			summary = t.take(now)
+		}
+		return false, wait, false, summary
+	}
+	return true, 0, false, t.take(now)
+}
+
+// take returns the pending count and starts a new one. Called with mu held.
+func (t *throttle) take(now time.Time) int {
+	n := t.pending
+	if n > 0 {
+		t.pending, t.summarised = 0, now
+	}
+	return n
+}
+
+// fail counts a failed attempt, locking once there are too many.
+func (t *throttle) fail(now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	recent := t.failures[:0]
+	for _, f := range t.failures {
+		if now.Sub(f) < failureWindow {
+			recent = append(recent, f)
+		}
+	}
+	t.failures = append(recent, now)
+	if len(t.failures) >= maxFailures {
+		t.lockedUntil = now.Add(lockout)
+		t.failures = nil
+		t.summarised = time.Time{} // the next refusal is logged at once
+	}
+}
+
+// succeed forgets the failures.
+func (t *throttle) succeed() {
+	t.mu.Lock()
+	t.failures = nil
+	t.mu.Unlock()
 }
 
 // throttleSummaryEvery is how often refused sign-ins are summed up in the
@@ -121,6 +188,8 @@ func (s *Server) Handler() http.Handler {
 	for pattern, h := range s.routes() {
 		mux.Handle(pattern, s.requireSession(pattern, h))
 	}
+	// MCP over HTTP authenticates on its own: a bearer key, never a cookie.
+	mux.HandleFunc("/mcp", s.handleMCP)
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		panic(err)
@@ -147,8 +216,23 @@ func (s *Server) Handler() http.Handler {
 		s.Log.Printf("refused cross-origin %s %q", r.Method, r.URL.Path)
 		writeError(w, http.StatusForbidden, "forbidden", "Cross-origin requests are refused.")
 	}))
-	return securityHeaders(cop.Handler(mux))
+	withCOP := cop.Handler(mux)
+	return securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The cross-origin check exists for the session cookie, which a
+		// browser attaches by itself. A bearer key is sent only by a client
+		// that holds it, and a page on another site cannot add the header
+		// without a CORS preflight, which diskyard never grants. A bearer
+		// header that matches no key is refused without looking at the
+		// cookie, so skipping the check cannot let a cookie through.
+		if _, ok := bearerToken(r); ok && (isAPIPath(r.URL.Path) || r.URL.Path == "/mcp") {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		withCOP.ServeHTTP(w, r)
+	}))
 }
+
+func isAPIPath(p string) bool { return p == "/api" || strings.HasPrefix(p, "/api/") }
 
 // routes are the API routes that need a session, by ServeMux pattern.
 // requireSession decides from the pattern what a viewer may call.
@@ -174,6 +258,9 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"GET /api/folders":               s.handleFolders,
 		"POST /api/folders":              s.handleCreateFolder,
 		"PUT /api/folders":               s.handleSetFolder,
+		"GET /api/keys":                  s.handleKeys,
+		"POST /api/keys":                 s.handleCreateKey,
+		"DELETE /api/keys/{id}":          s.handleRevokeKey,
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -209,6 +296,14 @@ func viewerMay(pattern, method string) bool {
 	return viewerPOSTs[pattern]
 }
 
+// keyRoutes manage API keys. They need an interactive admin session: never a
+// viewer, and never a key, so a key cannot mint or revoke keys.
+var keyRoutes = map[string]bool{
+	"GET /api/keys":         true,
+	"POST /api/keys":        true,
+	"DELETE /api/keys/{id}": true,
+}
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -216,7 +311,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
-		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		if isAPIPath(r.URL.Path) || r.URL.Path == "/mcp" {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
@@ -391,22 +486,37 @@ func actorContext(r *http.Request, actor string) context.Context {
 	return app.WithActor(r.Context(), app.Actor{Name: actor, Via: "web"})
 }
 
-// requireSession is the one place sessions and roles are enforced: no
-// session is 401; a viewer calling anything but what viewerMay allows is
-// 403 and the attempt is in the audit log. Anything that is not a known
-// role is refused as a viewer would be.
+// requireSession is the one place sessions, keys and roles are enforced on
+// /api: no session or key is 401 (a bearer header that matches no key is 401
+// too, and the cookie is then not looked at); a viewer calling anything but
+// what viewerMay allows is 403; the key routes are 403 to anything but an
+// admin session. Refusals of a signed-in caller are in the audit log.
+// Anything that is not a known role is refused as a viewer would be.
 func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess, ok := s.sessionOf(r)
+		p, ok := s.principalOf(w, r, "api")
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in first.")
 			return
 		}
-		ctx := actorContext(r, sess.actor)
-		if sess.role != RoleAdmin && !viewerMay(pattern, r.Method) {
-			s.Log.Printf("%s %q by a viewer: forbidden", r.Method, r.URL.Path)
+		ctx := context.WithValue(app.WithActor(r.Context(), app.Actor{Name: p.actor, Via: p.via}), principalKey{}, p)
+		refuse := func(who, msg string) {
+			s.Log.Printf("%s %q by %s: forbidden", r.Method, r.URL.Path, who)
 			s.App.RecordSession(ctx, "request", r.Method+" "+r.URL.Path, "forbidden")
-			writeError(w, http.StatusForbidden, "forbidden", "This account can look but not change anything.")
+			writeError(w, http.StatusForbidden, "forbidden", msg)
+		}
+		switch {
+		case p.role != RoleAdmin && !viewerMay(pattern, r.Method):
+			if p.key {
+				refuse("a viewer key", "This key can look but not change anything.")
+			} else {
+				refuse("a viewer", "This account can look but not change anything.")
+			}
+			return
+		case keyRoutes[pattern] && p.key:
+			refuse("an API key", "API keys cannot be managed with an API key; sign in to the web UI as an admin.")
+			return
+		case keyRoutes[pattern] && p.role != RoleAdmin:
+			refuse("a viewer", "Only an admin can see and manage API keys.")
 			return
 		}
 		next(w, r.WithContext(ctx))
@@ -428,10 +538,20 @@ func (s *Server) setCookie(w http.ResponseWriter, value string, maxAge int) {
 // --- handlers ---
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	// A key-authenticated request is signed in with the key's role; a bearer
+	// header that matches no key is refused, as on every /api route.
+	authenticated, role := s.validSession(r), s.roleOf(r)
+	if _, ok := bearerToken(r); ok {
+		p, ok := s.keyPrincipal(w, r, "api")
+		if !ok {
+			return
+		}
+		authenticated, role = true, p.role
+	}
 	if s.Demo {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"authenticated":    s.validSession(r),
-			"role":             s.roleOf(r),
+			"authenticated":    authenticated,
+			"role":             role,
 			"setupNeeded":      false,
 			"version":          s.Version,
 			"methods":          map[string]any{"password": false, "oidc": false, "oidcName": ""},
@@ -446,8 +566,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		methods["oidcName"] = s.OIDC.Name
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"authenticated": s.validSession(r),
-		"role":          s.roleOf(r),
+		"authenticated": authenticated,
+		"role":          role,
 		"setupNeeded":   !s.passwordEnabled() && !s.oidcEnabled(),
 		"version":       s.Version,
 		"methods":       methods,
@@ -463,7 +583,7 @@ func (s *Server) roleOf(r *http.Request) string {
 
 // features tells the UI which pages to show.
 func (s *Server) features() map[string]bool {
-	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "audit": true, "clients": true, "folders": true}
+	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "audit": true, "clients": true, "folders": true, "keys": !s.Demo}
 }
 
 // handleClients returns who is connected now, read at most every 10 seconds.
@@ -553,14 +673,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	now := s.Now()
-	if now.Before(s.lockedUntil) {
-		wait := int(s.lockedUntil.Sub(now).Seconds()) + 1
+	ok, wait, first, summary := s.loginThrottle.allow(now)
+	if first {
+		s.Log.Printf("login from %s: throttled", r.RemoteAddr)
+		s.App.RecordSession(actorContext(r, "admin"), "login.failed", "", "rate_limited")
+	}
+	if summary > 0 {
+		s.Log.Printf("login: %d more attempts refused while throttled", summary)
+		s.App.RecordSession(actorContext(r, "admin"), "login.failed", fmt.Sprintf("%d attempts", summary), "rate_limited")
+	}
+	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
-		s.throttledAttempt(r, now)
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many failed sign-ins; wait a minute and try again.")
 		return
 	}
-	s.flushThrottled(r, now)
 	if s.PasswordHash == "" {
 		s.Log.Printf("login from %s: no admin password configured", r.RemoteAddr)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "No admin password is set; run \"diskyard passwd\" on the host.")
@@ -572,24 +698,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		recent := s.failures[:0]
-		for _, t := range s.failures {
-			if now.Sub(t) < failureWindow {
-				recent = append(recent, t)
-			}
-		}
-		s.failures = append(recent, now)
-		if len(s.failures) >= maxFailures {
-			s.lockedUntil = now.Add(lockout)
-			s.failures = nil
-			s.throttleLogged = time.Time{} // the next refusal is logged at once
-		}
+		s.loginThrottle.fail(now)
 		s.Log.Printf("login from %s: wrong password", r.RemoteAddr)
 		s.App.RecordSession(actorContext(r, "admin"), "login.failed", "", "unauthorized")
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Wrong password.")
 		return
 	}
-	s.failures = nil
+	s.loginThrottle.succeed()
 	token, err := s.newSession("admin", RoleAdmin)
 	if err != nil {
 		s.fail(w, err)
@@ -599,35 +714,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.Log.Printf("login from %s: ok", r.RemoteAddr)
 	s.App.RecordSession(actorContext(r, "admin"), "login", "", "ok")
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// throttledAttempt logs a sign-in refused by the throttle without letting
-// anyone flood the logs: the first refusal after the throttle engages is one
-// line, and later ones are summed up at most once a minute. Called with
-// loginMu held.
-func (s *Server) throttledAttempt(r *http.Request, now time.Time) {
-	if s.throttleLogged.IsZero() {
-		s.throttleLogged = now
-		s.Log.Printf("login from %s: throttled", r.RemoteAddr)
-		s.App.RecordSession(actorContext(r, "admin"), "login.failed", "", "rate_limited")
-		return
-	}
-	s.throttled++
-	if now.Sub(s.throttleLogged) >= throttleSummaryEvery {
-		s.flushThrottled(r, now)
-	}
-}
-
-// flushThrottled writes the summary of refused attempts not yet logged.
-// Called with loginMu held.
-func (s *Server) flushThrottled(r *http.Request, now time.Time) {
-	if s.throttled == 0 {
-		return
-	}
-	n := s.throttled
-	s.throttled, s.throttleLogged = 0, now
-	s.Log.Printf("login: %d more attempts refused while throttled", n)
-	s.App.RecordSession(actorContext(r, "admin"), "login.failed", fmt.Sprintf("%d attempts", n), "rate_limited")
 }
 
 // demoLogin signs anyone in. The body is never read: a visitor may type a
@@ -647,6 +733,11 @@ func (s *Server) demoLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	// A key has no session to end.
+	if p, _ := r.Context().Value(principalKey{}).(principal); p.key {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	// The session middleware put the actor in the context. A demo sign-out
 	// is not logged, as a demo sign-in is not.
 	if !s.Demo {

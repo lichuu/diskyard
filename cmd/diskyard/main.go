@@ -55,6 +55,10 @@ commands:
   user rm NAME            remove a share user
   mcp                     serve the Model Context Protocol on stdin and stdout, read-only
                           unless --allow-changes is given
+  key list [--json]       list the API keys for the HTTP API and MCP over HTTP
+  key add NAME            create an API key and print it once (--role viewer|admin,
+                          default viewer)
+  key rm NAME             revoke an API key at once
   storage [--json]        show the disks, their health and the pools, then any problems
   backups [--json]        check every configured backup now and show its state, which
                           shares it covers, then any problems
@@ -99,7 +103,7 @@ share add and share set:
   --dry-run               print the files that would be generated; change nothing
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
-status, share, folder, user, storage, backups, clients, alerts, log and mcp also take --dev DIR, the fake host serve --dev uses
+status, share, folder, user, key, storage, backups, clients, alerts, log and mcp also take --dev DIR, the fake host serve --dev uses
 `
 
 func main() {
@@ -144,6 +148,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.user(rest)
 	case "mcp":
 		err = c.mcp(rest)
+	case "key":
+		err = c.key(rest)
 	case "demo":
 		err = c.demo(rest)
 	case "log":

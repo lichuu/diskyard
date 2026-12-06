@@ -17,12 +17,28 @@ var protocolVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18"}
 
 const latestProtocol = "2025-06-18"
 
+// SupportedProtocol reports whether v is a protocol version this server
+// speaks; the HTTP transport checks the MCP-Protocol-Version header with it.
+func SupportedProtocol(v string) bool {
+	for _, p := range protocolVersions {
+		if v == p {
+			return true
+		}
+	}
+	return false
+}
+
 // Server answers the MCP methods with diskyard's operations.
 type Server struct {
 	App *app.App
 	// AllowChanges offers the tools that change the host. Without it they
 	// are not listed and calling one is refused.
 	AllowChanges bool
+	// ReadOnlyNote, when set, replaces the stdio wording that says why the
+	// changing tools are missing ("started read-only ... --allow-changes"):
+	// over HTTP the reason is the key's role or the config. One or two
+	// sentences, used in the instructions and in the refusal.
+	ReadOnlyNote string
 	Version      string
 	Log          *log.Logger
 }
@@ -37,6 +53,9 @@ const instructionsReadOnly = ` This server was started read-only: it can read an
 func (s *Server) instructions() string {
 	if s.AllowChanges {
 		return instructionsBase + instructionsChanges
+	}
+	if s.ReadOnlyNote != "" {
+		return instructionsBase + " This connection can read and preview, but it cannot change anything. " + s.ReadOnlyNote
 	}
 	return instructionsBase + instructionsReadOnly
 }
@@ -114,6 +133,9 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *RP
 	t := findTool(p.Name)
 	if t == nil {
 		return nil, invalidParams("Unknown tool %q.", p.Name)
+	}
+	if t.changes && !s.AllowChanges && s.ReadOnlyNote != "" {
+		return nil, invalidParams("%s changes the host, and this connection is read-only. %s", p.Name, s.ReadOnlyNote)
 	}
 	if t.changes && !s.AllowChanges {
 		return nil, invalidParams("%s changes the host, and this diskyard MCP server was started read-only. A person can restart it with --allow-changes to allow changes.", p.Name)

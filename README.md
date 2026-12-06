@@ -13,6 +13,18 @@ This project is written with heavy AI assistance (design and review by one
 model, implementation by another, directed and checked by a person). The
 design is deliberately small so that a person can read all of it.
 
+![The Shares page: four shares with who may reach each over SMB and NFS](docs/screenshots/shares.png)
+
+| Editing a share | Storage |
+| --- | --- |
+| ![The share editor, with the exact lines that will be written shown beside the form](docs/screenshots/share-editor.png) | ![The Storage page: disks, their health and a ZFS pool](docs/screenshots/storage.png) |
+
+| Backups | On a phone |
+| --- | --- |
+| ![The Backups page: one backup that is recent and one that is stale](docs/screenshots/backups.png) | <img src="docs/screenshots/phone.png" width="280" alt="The Shares page on a phone, with a bar of sections at the bottom"> |
+
+The screenshots are of the demo (`diskyard demo`), so everything in them is sample data.
+
 ## What it does
 
 - Shares: a folder, plus who may reach it over SMB (everyone, everyone
@@ -101,6 +113,27 @@ and deleting shares and creating folders. No tool reads or sets a password, in
 either mode. Over SSH, for a client that takes a command:
 
     ssh root@server diskyard mcp
+
+## API keys and MCP over HTTP
+
+An API key lets a script or an assistant use the HTTP API, and MCP over
+HTTP, without a browser sign-in or root SSH. Make one on the host; it is
+printed once and only its hash is kept:
+
+    diskyard key add backup-script                 # viewer: reads only
+    diskyard key add assistant --role admin
+    diskyard key list
+    diskyard key rm backup-script                  # refused from now on
+
+Send it as a bearer token:
+
+    curl -H "Authorization: Bearer dy_..." https://diskyard.example.com/api/state
+
+For an MCP client, point it at `https://diskyard.example.com/mcp` with the
+header `Authorization: Bearer dy_...`. Any key gets the read-only tools. The
+tools that change shares need an admin key and `"mcp_allow_changes": true`
+in `/etc/diskyard/config.json` (then restart diskyard). Keys cannot create or
+revoke keys; that takes the command line or an admin signed in to the web UI.
 
 ## Backup status
 

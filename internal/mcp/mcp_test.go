@@ -461,3 +461,52 @@ func TestHealthToolsShowNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+// HandleMessage is the transport for one message received whole (POST /mcp):
+// the same answers as a line on stdin.
+func TestHandleMessage(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := system.DevConfig(dir)
+	a := app.New(&system.System{Cfg: cfg, Runner: system.NewDevRunner()}, &store.Store{Path: cfg.StateFile})
+	srv := &Server{App: a, Version: "test", ReadOnlyNote: "The key in use is a viewer key."}
+	quiet := log.New(io.Discard, "", 0)
+	reply := func(msg string) map[string]any {
+		t.Helper()
+		out := HandleMessage(context.Background(), srv, []byte(msg), quiet)
+		if out == nil {
+			return nil
+		}
+		var m map[string]any
+		if err := json.Unmarshal(out, &m); err != nil || strings.Contains(string(out), "\n") {
+			t.Fatalf("reply %q", out)
+		}
+		return m
+	}
+	if r := reply(" {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"); r["id"] != float64(1) || r["result"] == nil {
+		t.Fatalf("ping: %v", r)
+	}
+	if r := reply(`{"jsonrpc":"2.0","method":"notifications/initialized"}`); r != nil {
+		t.Fatalf("a notification was answered: %v", r)
+	}
+	for msg, code := range map[string]int{"": CodeParse, "[1]": CodeInvalidRequest, strings.Repeat(" ", MaxLine+1): CodeParse} {
+		if r := reply(msg); errCode(r) != code {
+			t.Errorf("%.20q: %v", msg, r)
+		}
+	}
+	r := reply(`{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	if instr := r["result"].(map[string]any)["instructions"].(string); !strings.Contains(instr, "viewer key") || strings.Contains(instr, "--allow-changes") {
+		t.Fatalf("instructions: %s", instr)
+	}
+	r = reply(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reapply","arguments":{"revision":0}}}`)
+	if msg := r["error"].(map[string]any)["message"].(string); errCode(r) != CodeInvalidParams || !strings.Contains(msg, "viewer key") || strings.Contains(msg, "--allow-changes") {
+		t.Fatalf("refusal: %v", r)
+	}
+	for v, ok := range map[string]bool{"2024-11-05": true, "2025-03-26": true, "2025-06-18": true, "2099-01-01": false, "": false} {
+		if SupportedProtocol(v) != ok {
+			t.Errorf("SupportedProtocol(%q)", v)
+		}
+	}
+}

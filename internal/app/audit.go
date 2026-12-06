@@ -18,7 +18,7 @@ import (
 // internal/app writes it to the audit log.
 type Actor struct {
 	Name string
-	// Via is "web", "cli", "mcp" or "demo-reset".
+	// Via is "web", "api", "cli", "mcp" or "demo-reset".
 	Via string
 }
 

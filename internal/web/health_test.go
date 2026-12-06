@@ -163,7 +163,7 @@ func TestDemoBackups(t *testing.T) {
 	if err := json.Unmarshal(get(t, h, "/api/session", cookie), &sess); err != nil {
 		t.Fatal(err)
 	}
-	if f, _ := json.Marshal(sess["features"]); string(f) != `{"audit":true,"backups":true,"clients":true,"folders":true,"storage":true}` {
+	if f, _ := json.Marshal(sess["features"]); string(f) != `{"audit":true,"backups":true,"clients":true,"folders":true,"keys":false,"storage":true}` {
 		t.Errorf("features: %s", f)
 	}
 }

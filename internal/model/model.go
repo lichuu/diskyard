@@ -302,6 +302,11 @@ func (n *NFS) validate() error {
 	return nil
 }
 
+// ValidName reports whether name follows the share name rule: 1-63
+// characters, letters, digits, dot, dash or underscore, starting with a
+// letter or digit. API keys are named by the same rule.
+func ValidName(name string) bool { return shareNameRe.MatchString(name) }
+
 // Validate checks one share on its own.
 func (s *Share) Validate() error {
 	if !shareNameRe.MatchString(s.Name) {

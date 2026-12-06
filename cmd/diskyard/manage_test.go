@@ -193,7 +193,7 @@ func TestHelp(t *testing.T) {
 	if code != 0 {
 		t.Fatal(code)
 	}
-	for _, cmd := range []string{"status", "share list", "share show", "share add", "share set", "share rm", "user list", "user add", "user passwd", "user rm", "mcp", "serve", "passwd", "setup", "render", "apply", "version"} {
+	for _, cmd := range []string{"status", "share list", "share show", "share add", "share set", "share rm", "user list", "user add", "user passwd", "user rm", "mcp", "key list", "key add", "key rm", "serve", "passwd", "setup", "render", "apply", "version"} {
 		if !strings.Contains(out, "\n  "+cmd+" ") {
 			t.Errorf("help lacks %q", cmd)
 		}

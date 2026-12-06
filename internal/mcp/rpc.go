@@ -1,5 +1,7 @@
 // Package mcp serves diskyard's operations to a language model over the Model
-// Context Protocol: JSON-RPC 2.0, one message per line on stdin and stdout.
+// Context Protocol: JSON-RPC 2.0, one message per line on stdin and stdout
+// (Serve), or one message per HTTP request (HandleMessage, used by
+// internal/web for POST /mcp).
 //
 // This file is the transport and knows nothing about diskyard; server.go and
 // tools.go answer the methods. Keeping them apart lets the tests drive the
@@ -135,6 +137,16 @@ func readLine(r *bufio.Reader) (data []byte, tooLong bool, err error) {
 		}
 		return data, tooLong, err
 	}
+}
+
+// HandleMessage answers one whole message, as received over HTTP: the same
+// rules as a line on stdin, the same limit included. nil means no reply is
+// due (a notification or a response).
+func HandleMessage(ctx context.Context, h Handler, data []byte, logger *log.Logger) []byte {
+	if len(data) > MaxLine {
+		return handleLine(ctx, h, line{tooLong: true}, logger)
+	}
+	return handleLine(ctx, h, line{data: bytes.TrimSpace(data)}, logger)
 }
 
 func errorReply(id json.RawMessage, code int, msg string) []byte {

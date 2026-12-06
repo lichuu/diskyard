@@ -229,3 +229,25 @@ export interface FolderList {
   truncated: boolean;
   owner: { owner: string; group: string; mode: string } | null;
 }
+
+// ---- API keys (GET/POST /api/keys) ----
+
+export interface ApiKey {
+  id: string;
+  name: string;
+  role: 'admin' | 'viewer';
+  // The first few characters, enough to recognise a key in a list.
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface ApiKeyList {
+  keys: ApiKey[] | null;
+}
+
+// The only response that ever carries a key.
+export interface ApiKeyCreated {
+  key: string;
+  entry: ApiKey;
+}

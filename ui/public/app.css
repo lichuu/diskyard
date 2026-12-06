@@ -83,7 +83,7 @@ button, input, select { font: inherit; color: inherit; }
 .btn.quiet { border-color: transparent; background: none; padding-inline: 0.5rem; }
 .btn.quiet:hover { background: var(--sunken); }
 
-input[type="text"], input[type="password"], input[type="number"], select {
+input[type="text"], input[type="password"], input[type="number"], select, textarea {
   width: 100%;
   padding: 0.5rem 0.65rem;
   border: 1px solid var(--line); border-radius: 5px;
@@ -198,7 +198,7 @@ main { max-width: 70rem; padding: 1.5rem clamp(1rem, 4vw, 2.5rem) 7rem; }
   background: none; text-align: left; cursor: pointer;
 }
 .share:last-child { border-bottom: 0; }
-.share:hover { background: var(--paper); }
+@media (hover: hover) { .share:hover { background: var(--paper); } }
 .share:focus-visible { outline-offset: -2px; }
 .share .name { font-size: var(--s1); font-weight: 700; letter-spacing: -0.01em; }
 .share .path { display: block; color: var(--muted); overflow-wrap: anywhere; margin-top: 0.1rem; }
@@ -456,3 +456,10 @@ label.check.tall { align-items: start; }
 label.check.tall input { margin-top: 0.2rem; }
 label.check.tall small { display: block; color: var(--muted); font-size: var(--s-1); }
 .field.narrow { max-width: 16rem; }
+
+/* ---------- API keys ---------- */
+.howto { max-width: 44rem; margin-top: 2rem; }
+.howto h2 { font-size: var(--s1); margin: 0 0 0.4rem; }
+.howto p { margin: 0 0 0.6rem; }
+.howto pre { margin: 0 0 0.6rem; padding: 0.75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; font-size: var(--s-1); }
+textarea.secret { font-family: var(--mono); font-size: var(--s-1); resize: none; word-break: break-all; }

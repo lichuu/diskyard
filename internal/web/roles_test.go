@@ -25,6 +25,8 @@ var adminOnly = map[string]bool{
 	"POST /api/alerts/test":          true,
 	"POST /api/folders":              true,
 	"PUT /api/folders":               true,
+	"POST /api/keys":                 true,
+	"DELETE /api/keys/{id}":          true,
 }
 
 func TestEveryRouteHasARole(t *testing.T) {
@@ -69,6 +71,7 @@ func TestEveryRouteHasARole(t *testing.T) {
 func concrete(pattern string) (method, path string) {
 	method, path, _ = strings.Cut(pattern, " ")
 	path = strings.ReplaceAll(path, "{name}", "media")
+	path = strings.ReplaceAll(path, "{id}", "abcdefgh")
 	if method == http.MethodDelete && strings.HasPrefix(path, "/api/shares/") {
 		path += "?revision=0"
 	}
@@ -110,10 +113,11 @@ func TestViewerCanLookButNotChange(t *testing.T) {
 		}
 	}
 
-	// Every GET route, and the three harmless POSTs, work.
+	// Every GET route, and the three harmless POSTs, work; the API keys are
+	// for admins only (keys_test.go).
 	for p := range f.srv.routes() {
 		method, path := concrete(p)
-		if method != http.MethodGet {
+		if method != http.MethodGet || keyRoutes[p] {
 			continue
 		}
 		if w := f.do(method, path, "", token); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {

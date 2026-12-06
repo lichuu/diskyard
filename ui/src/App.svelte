@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from './lib/api';
-  import { asking, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
+  import { asking, canChange, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
   import Modal from './components/Modal.svelte';
   import Notices from './components/Notices.svelte';
   import SignIn from './components/SignIn.svelte';
@@ -13,11 +13,12 @@
   import Backups from './components/Backups.svelte';
   import Clients from './components/Clients.svelte';
   import Alerts from './components/Alerts.svelte';
+  import Keys from './components/Keys.svelte';
   import ThemeSwitch from './components/ThemeSwitch.svelte';
 
   // On a small screen the bar at the bottom has room for a few sections; the
   // rest sit behind More, with the theme and Sign out.
-  const tabs: { id: Tab; label: string; more?: boolean }[] = [
+  const allTabs: { id: Tab; label: string; more?: boolean }[] = [
     { id: 'shares', label: 'Shares' },
     { id: 'users', label: 'Users' },
     { id: 'storage', label: 'Storage' },
@@ -26,7 +27,10 @@
     { id: 'alerts', label: 'Alerts', more: true },
     { id: 'files', label: 'Files', more: true },
     { id: 'activity', label: 'Activity', more: true },
+    { id: 'keys', label: 'API keys', more: true },
   ];
+  // Keys are an admin matter, and the demo has none.
+  const tabs = $derived(allTabs.filter((t) => t.id !== 'keys' || (ui.session?.features?.keys && canChange())));
   let moreOpen = $state(false);
   const inMore = $derived(tabs.some((t) => t.more && t.id === ui.view));
 
@@ -108,6 +112,8 @@
           <Clients />
         {:else if ui.view === 'activity'}
           <Activity />
+        {:else if ui.view === 'keys'}
+          <Keys />
         {:else}
           <Files data={ui.data} />
         {/if}

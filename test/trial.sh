@@ -179,6 +179,25 @@ refuse "system account is removed" getent passwd scanner
 expect "logout" 204 POST logout
 expect "session is gone" 401 GET state
 
+# --- API keys and MCP over HTTP, against the running service
+# code METHOD PATH [CURL ARGS...]  -> prints the HTTP status only
+code() { m=$1; p=$2; shift 2; curl -s -o /tmp/trial.body -w '%{http_code}' -X "$m" "$@" "http://127.0.0.1:8480$p"; }
+K=$(diskyard key add trial-viewer 2>/dev/null)
+check "CLI: key add prints a key" sh -c "echo '$K' | grep -q '^dy_'"
+check "keys file is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/keys.json)" = "root 600"'
+refuse "keys file holds no key" grep -q "$K" /var/lib/diskyard/keys.json
+check "API: a viewer key reads the state" test "$(code GET /api/state -H "Authorization: Bearer $K")" = 200
+check "API: a viewer key cannot apply" test "$(code POST /api/apply -H "Authorization: Bearer $K" -H 'Content-Type: application/json' -d '{"revision":0}')" = 403
+mcplist='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+check "MCP over HTTP: tools/list with the key" test "$(code POST /mcp -H "Authorization: Bearer $K" -H 'Content-Type: application/json' -d "$mcplist")" = 200
+check "MCP over HTTP: get_status is offered" grep -q '"name":"get_status"' /tmp/trial.body
+refuse "MCP over HTTP: create_share is not offered to a viewer key" grep -q '"name":"create_share"' /tmp/trial.body
+check "MCP over HTTP: no key is 401" test "$(code POST /mcp -H 'Content-Type: application/json' -d "$mcplist")" = 401
+check "CLI: key rm" diskyard key rm trial-viewer
+check "API: a revoked key is refused" test "$(code GET /api/state -H "Authorization: Bearer $K")" = 401
+check "audit log has the key's lifecycle" sh -c 'diskyard log -n 100 --json | grep -q key.create && diskyard log -n 100 --json | grep -q key.revoke'
+refuse "audit log holds no key" grep -q "$K" /var/lib/diskyard/audit.log
+
 check "service still running" systemctl is-active diskyard
 refuse "no sandbox denials or errors in the journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system|internal:"'
 echo "--- diskyard journal"

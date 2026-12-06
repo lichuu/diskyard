@@ -3,7 +3,7 @@
 import { api, asApiError } from './api';
 import type { Session, View } from './types';
 
-export type Tab = 'shares' | 'users' | 'storage' | 'backups' | 'alerts' | 'clients' | 'files' | 'activity';
+export type Tab = 'shares' | 'users' | 'storage' | 'backups' | 'alerts' | 'clients' | 'files' | 'activity' | 'keys';
 
 export const ui = $state<{ view: Tab; session: Session | null; data: View | null; unreachable: string }>({
   view: 'shares',
