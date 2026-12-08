@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { fail, toast } from '../lib/store.svelte';
+  import { fail, toast, onLive } from '../lib/store.svelte';
   import { ago, bytes } from '../lib/format';
   import type { BackupsView } from '../lib/types';
   import BackupJob from './BackupJob.svelte';
@@ -16,7 +16,10 @@
       fail(err);
     }
   }
-  onMount(load);
+  onMount(() => {
+    load();
+    return onLive('backups', load);
+  });
 
   // A check runs in the background on the server; look again until it is done.
   // A running job is watched the same way.

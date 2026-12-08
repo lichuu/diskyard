@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { fail } from '../lib/store.svelte';
+  import { fail, onLive } from '../lib/store.svelte';
   import { ago, when } from '../lib/format';
   import type { ClientsReport } from '../lib/types';
 
@@ -17,7 +17,10 @@
     }
     busy = false;
   }
-  onMount(load);
+  onMount(() => {
+    load();
+    return onLive('clients', load);
+  });
 
   const source = (name: string) => report?.sources.find((s) => s.name === name);
   // Samba's names for the protocol versions, as people know them.

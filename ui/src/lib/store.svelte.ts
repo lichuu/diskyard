@@ -83,18 +83,111 @@ export function fail(err: unknown) {
   toast(e.message, true);
 }
 
+// ---- live updates: one stream from the server says what changed ----
+
+export type Topic = 'state' | 'backups' | 'alerts' | 'storage' | 'clients' | 'push';
+const topics: Topic[] = ['state', 'backups', 'alerts', 'storage', 'clients', 'push'];
+
+// onLive runs fn when the server says that part changed; a page calls it
+// while it is shown and calls what it returns when it goes away.
+export function onLive(topic: Topic, fn: () => void): () => void {
+  const name = 'diskyard:' + topic;
+  addEventListener(name, fn);
+  return () => removeEventListener(name, fn);
+}
+const tell = (topic: Topic) => dispatchEvent(new Event('diskyard:' + topic));
+
+let stream: EventSource | null = null;
+let again = 0;
+
+function listen() {
+  // Called once the state has been read, which only a signed-in session can do.
+  if (stream || !ui.session || ui.session.features?.events === false || !('EventSource' in window)) return;
+  const es = new EventSource('api/events');
+  stream = es;
+  const data = (e: Event): Record<string, unknown> => {
+    try {
+      return JSON.parse((e as MessageEvent).data || '{}');
+    } catch {
+      return {};
+    }
+  };
+  const stop = () => {
+    es.close();
+    if (stream === es) stream = null;
+  };
+  es.addEventListener('hello', (e) => {
+    const v = data(e).version;
+    if (v && ui.session?.version && v !== ui.session.version && !document.querySelector('dialog[open]')) location.reload();
+  });
+  es.addEventListener('state', () => {
+    // What this page changed itself it reads again straight away; only read
+    // here if no read has started since the server said so.
+    const heard = Date.now();
+    setTimeout(() => {
+      if (loadStarted < heard) refresh();
+    }, 250);
+    tell('state');
+  });
+  es.addEventListener('alerts', (e) => {
+    const n = data(e).count;
+    if (typeof n === 'number') showProblems(n);
+    tell('alerts');
+  });
+  for (const t of ['backups', 'storage', 'clients', 'push'] as Topic[]) es.addEventListener(t, () => tell(t));
+  es.addEventListener('resync', () => {
+    refresh();
+    topics.forEach(tell);
+  });
+  es.addEventListener('bye', (e) => {
+    stop();
+    if (data(e).reason === 'shutdown') retry(5000); // diskyard is restarting
+    else signedOut();
+  });
+  es.onerror = () => {
+    // The browser tries again by itself unless the server refused outright
+    // (signed out, or too many streams): then ask where things stand.
+    if (es.readyState !== EventSource.CLOSED) return;
+    stop();
+    retry(30_000);
+  };
+}
+
+function retry(after: number) {
+  clearTimeout(again);
+  again = setTimeout(async () => {
+    if (!ui.session?.authenticated) return;
+    try {
+      const now = await api<Session>('GET', 'session');
+      if (!now.authenticated) return signedOut();
+      if (now.version && ui.session.version && now.version !== ui.session.version && !document.querySelector('dialog[open]')) return location.reload();
+      listen();
+      refresh();
+      topics.forEach(tell);
+    } catch {
+      retry(after);
+    }
+  }, after);
+}
+
 export function signedOut() {
+  clearTimeout(again);
+  stream?.close();
+  stream = null;
   // Keep what the server said about itself (sign-in methods, demo) for the sign-in screen.
   ui.session = { ...ui.session, authenticated: false };
   ui.data = null;
 }
 
 let loadedAt = 0;
+let loadStarted = 0;
 
 export async function loadState() {
+  loadStarted = Date.now();
   ui.data = await api<View>('GET', 'state');
   loadedAt = Date.now();
   countProblems();
+  listen();
 }
 
 // How many things are wrong right now: shown on the Alerts entry and, for the
@@ -102,10 +195,14 @@ export async function loadState() {
 async function countProblems() {
   try {
     const a = await api<{ current: unknown[] | null }>('GET', 'alerts');
-    ui.problems = a.current?.length ?? 0;
+    showProblems(a.current?.length ?? 0);
   } catch {
-    return; // the count is a nicety; the Alerts page reports its own errors
+    // the count is a nicety; the Alerts page reports its own errors
   }
+}
+
+function showProblems(n: number) {
+  ui.problems = n;
   const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
   (ui.problems ? nav.setAppBadge?.(ui.problems) : nav.clearAppBadge?.())?.catch(() => {});
 }

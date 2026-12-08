@@ -590,3 +590,10 @@ dialog, dialog .body, .folders { overscroll-behavior: contain; }
     width: auto; max-width: calc(env(viewport-segment-width 1 0) - 2rem);
   }
 }
+
+/* ---------- notifications on devices ---------- */
+.push { display: grid; gap: 0.6rem; max-width: 44rem; margin-bottom: 1.5rem; padding: 1.25rem 1.5rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.push .row { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+.devices li { align-items: center; }
+.devices .who { display: inline-flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; min-width: 0; }
+.devices .btn { margin-left: auto; }

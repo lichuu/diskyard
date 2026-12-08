@@ -252,6 +252,27 @@ export interface AlertsView {
   pending: number;
   lastError: string;
   lastCheck: string | null;
+  // How many browsers get notifications; absent on an older server.
+  pushSubscriptions?: number;
+}
+
+// ---- notifications to browsers (GET /api/push) ----
+
+export interface PushSubscriptionInfo {
+  id: string;
+  label: string;
+  owner: string;
+  mine: boolean;
+  createdAt: string;
+  lastOk: string | null;
+  lastError: string;
+  lastErrorAt: string | null;
+}
+
+export interface PushView {
+  available: boolean;
+  publicKey: string;
+  subscriptions: PushSubscriptionInfo[];
 }
 
 // ---- folders (GET /api/folders?path=) ----

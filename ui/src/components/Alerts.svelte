@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, asApiError } from '../lib/api';
-  import { fail } from '../lib/store.svelte';
+  import { fail, onLive } from '../lib/store.svelte';
   import { ago } from '../lib/format';
   import type { AlertsView } from '../lib/types';
+  import PushSwitch from './PushSwitch.svelte';
 
   let view = $state<AlertsView | null>(null);
   let sending = $state(false);
-  let results = $state<{ destination: string; ok: boolean; error?: string }[] | null>(null);
+  let results = $state<{ destination: string; label?: string; ok: boolean; error?: string }[] | null>(null);
   let testError = $state('');
 
   async function load() {
@@ -17,7 +18,11 @@
       fail(err);
     }
   }
-  onMount(load);
+  onMount(() => {
+    load();
+    const off = [onLive('alerts', load), onLive('push', load)];
+    return () => off.forEach((f) => f());
+  });
 
   async function test() {
     sending = true;
@@ -33,7 +38,8 @@
     sending = false;
   }
 
-  const kinds: Record<string, string> = { ntfy: 'ntfy', discord: 'Discord', slack: 'Slack', json: 'Webhook', email: 'Email' };
+  const pushing = $derived((view?.pushSubscriptions ?? 0) > 0);
+  const kinds: Record<string, string> = { ntfy: 'ntfy', discord: 'Discord', slack: 'Slack', json: 'Webhook', email: 'Email', gotify: 'Gotify', pushover: 'Pushover', telegram: 'Telegram', apprise: 'Apprise' };
 </script>
 
 <div class="heading">
@@ -52,16 +58,17 @@
     {#each view.current as a (a.key)}
       <div class="notice">
         <strong>{a.text}</strong>
-        {#if a.since}<span class="small">Since {ago(a.since)}{view.configured ? (a.announced ? '; you were told' : '; not sent yet, it must be seen twice first') : ''}.</span>{/if}
+        {#if a.since}<span class="small">Since {ago(a.since)}{view.configured || pushing ? (a.announced ? '; you were told' : '; not sent yet, it must be seen twice first') : ''}.</span>{/if}
       </div>
     {/each}
   {/if}
 
   <h2 class="section">Where alerts go</h2>
+  <PushSwitch />
   {#if !view.configured}
     <div class="empty">
-      <h3>Alerts are not being sent anywhere</h3>
-      <p class="muted">diskyard can send a message through ntfy, Discord, Slack, any webhook, or email when a disk starts failing, a pool degrades, a backup goes stale or a file service stops. Add an <span class="path">alerts</span> block to <span class="path">/etc/diskyard/config.json</span> and restart diskyard. The README has an example.</p>
+      <h3>{pushing ? 'Alerts go to your devices only' : 'Alerts are not being sent anywhere'}</h3>
+      <p class="muted">diskyard can also send a message through ntfy, Discord, Slack, Gotify, Pushover, Telegram, any webhook, or email when a disk starts failing, a pool degrades, a backup goes stale or a file service stops. Add an <span class="path">alerts</span> block to <span class="path">/etc/diskyard/config.json</span> and restart diskyard. The README has an example.</p>
     </div>
   {:else}
     <div class="deck">
@@ -84,7 +91,7 @@
     <ul class="members results" aria-label="Test results">
       {#each results as r (r.destination)}
         <li>
-          <span class="path">{r.destination}</span>
+          {#if r.label}<span>{r.label}</span>{:else}<span class="path">{r.destination}</span>{/if}
           <span class="state {r.ok ? 'healthy' : 'failed'}">{r.ok ? 'Sent' : 'Failed'}</span>
           {#if r.error}<span class="small bad">{r.error}</span>{/if}
         </li>

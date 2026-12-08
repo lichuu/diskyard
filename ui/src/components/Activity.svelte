@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { fail } from '../lib/store.svelte';
+  import { fail, onLive } from '../lib/store.svelte';
   import { ago, when } from '../lib/format';
   import type { AuditEntry } from '../lib/types';
 
@@ -14,7 +14,10 @@
       fail(err);
     }
   }
-  onMount(load);
+  onMount(() => {
+    load();
+    return onLive('state', load);
+  });
 
   // What happened, as a sentence after the actor's name.
   function what(e: AuditEntry): string {

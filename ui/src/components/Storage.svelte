@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { fail } from '../lib/store.svelte';
+  import { fail, onLive } from '../lib/store.svelte';
   import { ago, bytes, runtime } from '../lib/format';
   import type { Disk, Pool, PoolCheck, StorageReport } from '../lib/types';
 
@@ -17,7 +17,10 @@
     }
     busy = false;
   }
-  onMount(() => load());
+  onMount(() => {
+    load();
+    return onLive('storage', () => load());
+  });
 
   const kinds: Record<string, string> = { zfs: 'ZFS', mdadm: 'Linux RAID', snapraid: 'SnapRAID', mergerfs: 'mergerfs' };
   const checks: Record<string, string> = { scrub: 'scrub', sync: 'sync', check: 'check', rebuild: 'rebuild' };
