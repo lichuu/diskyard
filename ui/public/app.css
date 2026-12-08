@@ -626,3 +626,8 @@ label.check.tall.cutoff { margin: 0; padding: 0.7rem 1.25rem; background: var(--
 .sshtest li { display: flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; align-items: baseline; overflow-wrap: anywhere; }
 .sshtest .detail { flex-basis: 100%; }
 @media (max-width: 600px) { label.check.tall.cutoff { padding: 0.55rem 1rem; } label.check.tall.cutoff small { display: none; } }
+
+/* The More sheet: a way out that does not depend on a back gesture, and it
+   scrolls instead of growing past the screen. */
+.more-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+dialog.confirm { max-height: calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }

@@ -169,7 +169,10 @@
 
 {#if moreOpen}
   <Modal kind="confirm" label="More" onclose={() => (moreOpen = false)}>
-    <h2>More</h2>
+    <div class="more-head">
+      <h2>More</h2>
+      <button class="btn quiet" type="button" onclick={() => (moreOpen = false)}>Close</button>
+    </div>
     <div class="more-list">
       {#each tabs.filter((t) => t.more) as t (t.id)}
         <button class="btn" type="button" aria-current={ui.view === t.id ? 'page' : undefined} title={t.id === 'alerts' && ui.problems ? `${ui.problems} now` : undefined} onclick={() => go(t.id)}>{t.label}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}</button>
