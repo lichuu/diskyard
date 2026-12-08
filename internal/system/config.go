@@ -48,6 +48,10 @@ type Config struct {
 	// SnapRAID syncs and scrubs (internal/maint). Every pool offers its
 	// operations by hand without an entry.
 	Maintenance []MaintenanceConfig `json:"maintenance,omitempty"`
+	// Snapshots schedules the snapshots of shares whose folder is a ZFS
+	// dataset or Btrfs subvolume of its own, with how many of each period
+	// to keep (see DESIGN.md, "Datasets, limits and snapshots").
+	Snapshots []SnapshotConfig `json:"snapshots,omitempty"`
 	// Alerts, when set, sends problems to webhooks or email
 	// (internal/alert). Only "diskyard serve" sends them.
 	Alerts *alert.Config `json:"alerts,omitempty"`
@@ -268,7 +272,10 @@ func (c *Config) Validate() error {
 	if err := ValidateBackups(c.Backups); err != nil {
 		return err
 	}
-	return ValidateMaintenance(c.Maintenance)
+	if err := ValidateMaintenance(c.Maintenance); err != nil {
+		return err
+	}
+	return ValidateSnapshots(c.Snapshots)
 }
 
 // LoadConfig reads a JSON config file on top of the defaults. Unknown keys are

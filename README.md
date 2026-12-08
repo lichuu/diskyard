@@ -64,6 +64,9 @@ system command, needs no password, and refuses to run as root:
   fetched from other machines, a test restore and a heartbeat. The SSH
   connection to those machines can be tested from the page.
 - Who is connected over SMB and NFS right now.
+- A share on a ZFS dataset or Btrfs subvolume of its own, with a size limit,
+  and snapshots on a schedule with retention, shown to Windows as Previous
+  Versions and to NFS clients under the mount.
 - Alerts by ntfy, Discord, Slack, Gotify, Pushover, Telegram, Apprise, any
   webhook or email.
 - Monitoring: a health check and Prometheus metrics, and a heartbeat to
@@ -95,15 +98,19 @@ a separate package: `apt install samba-vfs-modules`.
     diskyard passwd                   # sets the admin password, writes /etc/diskyard/config.json
     diskyard setup                    # adds the include line to smb.conf
     install -m 0644 packaging/diskyard.service packaging/diskyard-smart.service \
-        packaging/diskyard-maintenance@.service /etc/systemd/system/
+        packaging/diskyard-maintenance@.service packaging/diskyard-volume@.service \
+        packaging/diskyard-snapshot@.service /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable --now diskyard
 
-Only `diskyard.service` is enabled. diskyard starts the other two itself:
+Only `diskyard.service` is enabled. diskyard starts the others itself:
 `diskyard-smart.service` reads the disks' SMART health, which the sandboxed
 service cannot do (without it every disk's health shows as unknown and the
-Storage page says the unit is missing), and `diskyard-maintenance@.service`
-runs pool scrubs, checks and syncs. Backup jobs have two more units; see
+Storage page says the unit is missing), `diskyard-maintenance@.service`
+runs pool scrubs, checks and syncs, `diskyard-volume@.service` makes ZFS
+datasets and Btrfs subvolumes, sets their limits and takes or deletes a
+snapshot by hand, and `diskyard-snapshot@.service` takes the scheduled
+snapshots and prunes the old ones. Backup jobs have two more units; see
 "Backup jobs" below.
 
 It listens on `127.0.0.1:8480`. Put a TLS reverse proxy in front and pass the
@@ -298,6 +305,34 @@ Things to know:
   pull source set where they appear.
 - Only restic jobs for now, and LVM snapshots need thin volumes.
 
+## Datasets, limits and snapshots
+
+A new folder can be made as a ZFS dataset (inside a dataset's own folder) or
+a Btrfs subvolume, from the page, `diskyard folder add PATH --as dataset
+--limit 500G`, or MCP. A dataset's limit is its `refquota`: it caps the
+share's own files, and snapshots do not count against it. A subvolume can
+have a limit only when Btrfs quotas are already on; diskyard never turns
+them on. An existing folder is never converted, and deleting a share never
+deletes its dataset or subvolume.
+
+Snapshots are scheduled per share in the config and run by
+`diskyard-snapshot@.service`:
+
+    "snapshots": [
+      { "share": "media", "keep": { "hourly": 24, "daily": 7, "weekly": 4, "monthly": 6 },
+        "at": "00:00", "weekday": "sun", "day_of_month": 1 }
+    ]
+
+diskyard names its snapshots `diskyard-<period>_<UTC time>` and only ever
+deletes its own; snapshots taken by hand (`diskyard snapshot take SHARE`)
+are kept until deleted by hand, and other tools' snapshots are shown but
+never touched. On Btrfs the snapshots are read-only subvolumes in
+`.snapshots` inside the share's folder. Turn on Previous Versions
+(`--previous-versions`) to see them in Windows, and "let NFS clients browse
+snapshots" (`--nfs-snapshots`) to reach them under an NFS mount in
+`.zfs/snapshot` (the export gets `crossmnt`); on Btrfs, NFS clients see
+`.snapshots` either way. Snapshots are read-only to every client.
+
 ## Alerts
 
 Add an `alerts` block and restart. A webhook address usually carries a token,
@@ -391,6 +426,7 @@ Not built yet, roughly in this order:
 2. HTTPS without a reverse proxy, from a certificate file.
 3. Routine operations: start a scrub or a check from the page, with history.
 4. Btrfs and LVM in the storage view.
+5. Restore a share from a snapshot (roll back, or copy a folder back).
 
 diskyard reports on backups; it does not schedule or run them, and that will
 not change. The reasoning behind each decision is in [DESIGN.md](DESIGN.md).

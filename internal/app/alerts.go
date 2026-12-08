@@ -35,8 +35,10 @@ var alertSources = map[string][]string{
 	"jobs":    {"job:"},
 	// Pool maintenance (maintenance.go).
 	"maintenance": {"maintenance:"},
-	"services":    {"service:"},
-	"files":       {"files:", "samba:"},
+	// Snapshot schedules (volumes.go).
+	"snapshots": {"snapshot:"},
+	"services":  {"service:"},
+	"files":     {"files:", "samba:"},
 }
 
 // sourceOf names the source that owns key, "" for none.
@@ -178,6 +180,16 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 		g.failed["maintenance"] = a.Sys.Scrub(merr.Error())
 	}
 	for _, p := range mp {
+		add(p.Key, p.Message)
+	}
+
+	// Snapshot schedules: a share gone or not snapshottable, a failed run,
+	// pruning refused, a start that failed, a time missed.
+	sp, serr := a.snapshotProblems()
+	if serr != nil {
+		g.failed["snapshots"] = a.Sys.Scrub(serr.Error())
+	}
+	for _, p := range sp {
 		add(p.Key, p.Message)
 	}
 

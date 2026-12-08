@@ -58,6 +58,20 @@ commands:
   folder set PATH         set the group and mode of one folder, not what is inside it
                           (--group G, default users; --mode M, default 2775)
                           modes: 0755 0775 2775 0750 0770 2770 1777
+                          folder add --as dataset|subvolume makes the folder a ZFS
+                          dataset or Btrfs subvolume of its own (--limit SIZE: a new
+                          dataset's limit); volume options PATH says which it can be
+  volume list [--json]    every share's folder: plain, dataset or subvolume; used, limit,
+                          snapshots and schedule
+  volume limit SHARE SIZE set or remove (none) the limit of a share's dataset or subvolume
+  volume options PATH     what a new folder at PATH could be made as, and why not
+  volume do ID            what diskyard-volume@ID.service runs for the web service
+  snapshot list SHARE     the share's snapshots, newest first (--json)
+  snapshot take SHARE     take a snapshot of the share's dataset or subvolume now
+  snapshot rm SHARE NAME  delete one of diskyard's snapshots
+  snapshot history SHARE  the share's last 50 scheduled runs (--json)
+  snapshot log SHARE      the end of the latest scheduled run's log
+  snapshot run SHARE      what diskyard-snapshot@SHARE.service runs (as root)
   user list [--json]      list the share users
   user add NAME           add a share user; the password is read as one line from stdin
   user passwd NAME        change a share user's password, read as one line from stdin
@@ -121,6 +135,8 @@ share add and share set:
   --audit                 log who makes folders, renames and deletes what over SMB
                           (not files written) to the journal (journalctl -t
                           smbd_audit; diskyard share audit NAME)
+  --previous-versions     show the share's snapshots in Windows as Previous Versions;
+                          the folder must be a ZFS dataset or Btrfs subvolume of its own
   --option NAME=VALUE     an extra Samba option from "diskyard share options"; repeat
                           for more; on set, adds or replaces that option only
   --no-option NAME        (set only) remove an extra Samba option
@@ -131,6 +147,9 @@ share add and share set:
                           export over NFS to this client; repeat for more; on set,
                           replaces the whole list
   --no-nfs                (set only) stop exporting over NFS
+  --nfs-snapshots         let NFS clients browse the share's snapshots, read-only, in
+                          .zfs/snapshot or .snapshots under the mount; the folder must
+                          be a ZFS dataset or Btrfs subvolume of its own
   --from-json FILE        the whole share as the JSON the HTTP API takes (- reads
                           stdin); not combined with the flags above; the only way
                           to give "secure" access, anonuid, anongid or an fsid
@@ -138,7 +157,8 @@ share add and share set:
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
 status, share, folder, user, key, storage (but not storage health), backups, backup (but not backup run or verify), clients, alerts,
-log, import, service, schedule and mcp also take --dev DIR, the fake host serve --dev uses
+log, import, service, schedule, volume (but not volume do), snapshot (but not snapshot run) and mcp also take --dev DIR,
+the fake host serve --dev uses
 `
 
 func main() {
@@ -199,6 +219,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.pool(rest)
 	case "folder":
 		err = c.folder(rest)
+	case "snapshot":
+		err = c.snapshot(rest)
+	case "volume":
+		err = c.volume(rest)
 	case "clients":
 		err = c.clients(rest)
 	case "alerts":
@@ -306,6 +330,9 @@ func (c *cli) serve(args []string) error {
 
 	a := app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)})
 	a.Log = logger
+	// The web service is sandboxed and cannot mount, snapshot or set
+	// limits: diskyard-volume@.service makes those changes for it.
+	a.VolumeHelper = sys.Root == ""
 	ws := web.New(a, hash, sys.Cfg.SecureCookies, version, logger)
 	if o := sys.Cfg.OIDC; o != nil {
 		secret := ""
@@ -342,6 +369,12 @@ func (c *cli) serve(args []string) error {
 	go a.RunMaintenance(ctx)
 	if a.HasMaintenance() && sys.Root == "" {
 		logger.Printf("pool maintenance enabled: diskyard starts diskyard-maintenance@KIND-OPERATION-POOL.service when an operation is due")
+	}
+	// Snapshot schedules: each due run goes through
+	// diskyard-snapshot@SHARE.service (on the fake host, in this process).
+	go a.RunSnapshots(ctx)
+	if len(sys.Cfg.Snapshots) > 0 && sys.Root == "" {
+		logger.Printf("snapshot schedules enabled: diskyard starts diskyard-snapshot@SHARE.service when a snapshot is due")
 	}
 	// Alerts are sent by the long-running server alone: to the alerts
 	// block's destinations, and to every browser with notifications on,

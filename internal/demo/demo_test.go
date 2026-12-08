@@ -49,7 +49,7 @@ func TestSeed(t *testing.T) {
 	for _, sh := range v.Shares {
 		names = append(names, sh.Name)
 	}
-	if strings.Join(names, ",") != "backups,documents,media,scans" {
+	if strings.Join(names, ",") != "archive,backups,documents,media,scans" {
 		t.Fatalf("shares %v", names)
 	}
 	var users []string
@@ -88,7 +88,7 @@ func TestResetRestoresSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Revision != 3 || len(v.Shares) != 4 || len(v.Users) != 3 || !v.Status.InSync || v.Status.Samba.Active != "active" {
+	if v.Revision != 3 || len(v.Shares) != 5 || len(v.Users) != 3 || !v.Status.InSync || v.Status.Samba.Active != "active" {
 		t.Fatalf("after reset: %+v", v)
 	}
 	// A page loaded before the reset is refused, not allowed to overwrite.

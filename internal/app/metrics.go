@@ -14,6 +14,7 @@ import (
 	"diskyard/internal/job"
 	"diskyard/internal/maint"
 	"diskyard/internal/sched"
+	"diskyard/internal/snap"
 	"diskyard/internal/storage"
 	"diskyard/internal/system"
 )
@@ -37,6 +38,8 @@ type metricsInput struct {
 	backups []backup.Status
 	jobs    []jobMetrics
 	maint   []maintMetrics
+	// snaps are the shares whose folder is a dataset or subvolume.
+	snaps []snapshotMetrics
 	// shares counts shares by protocol; nil when the state could not be read.
 	shares map[string]int
 	// clients is nil when no report has been read yet.
@@ -167,6 +170,10 @@ func (a *App) Metrics(ctx context.Context, version string) ([]byte, error) {
 	if in.storage != nil {
 		in.maint = a.maintMetricsOf(in.storage.Report)
 	}
+	if !a.monitorRunning() {
+		_, _ = a.Volumes(ctx, false) // what it could not read is left out
+	}
+	in.snaps = a.snapshotMetricsOf()
 	if st, err := a.load(); err == nil {
 		in.shares = map[string]int{"smb": 0, "nfs": 0}
 		for _, sh := range st.Shares {
@@ -268,7 +275,7 @@ func writeMetrics(in metricsInput) []byte {
 		}
 		probs = append(probs, sample{labels: []string{"source", src}, value: float64(n)})
 	}
-	w.family("diskyard_problems", "gauge", "Problems open now, by source (storage, backups, jobs, maintenance, services, files).", probs)
+	w.family("diskyard_problems", "gauge", "Problems open now, by source (storage, backups, jobs, maintenance, snapshots, services, files).", probs)
 
 	// Backups, from the latest status check.
 	var snapTime, snapCount, states, checked []sample
@@ -352,6 +359,38 @@ func writeMetrics(in metricsInput) []byte {
 	w.family("diskyard_maintenance_last_run_duration_seconds", "gauge", "How long the last finished run took.", mDuration)
 	w.family("diskyard_maintenance_running", "gauge", "1 while diskyard runs this operation on the pool.", mRunning)
 	w.family("diskyard_maintenance_next_run_timestamp_seconds", "gauge", "When the next scheduled run of this operation is due, Unix time.", mNext)
+
+	// Share folders that are datasets or subvolumes, from the last look.
+	var sUsed, sLimit, sCount, sNewest, sLast, sSuccess, sRunning []sample
+	for _, m := range in.snaps {
+		l := []string{"share", m.share}
+		if m.used != nil {
+			sUsed = append(sUsed, sample{labels: l, value: float64(*m.used)})
+		}
+		if m.limit != nil {
+			sLimit = append(sLimit, sample{labels: l, value: float64(*m.limit)})
+		}
+		if m.snapshotOK {
+			sCount = append(sCount, sample{labels: l, value: float64(m.count)})
+		}
+		if m.newest != nil {
+			sNewest = append(sNewest, sample{labels: l, value: unix(*m.newest)})
+		}
+		if m.scheduled {
+			sRunning = append(sRunning, sample{labels: l, value: b2f(m.running)})
+		}
+		if r := m.lastRun; r != nil && r.Finished != nil {
+			sLast = append(sLast, sample{labels: l, value: unix(*r.Finished)})
+			sSuccess = append(sSuccess, sample{labels: l, value: b2f(r.Outcome == snap.OutcomeOK)})
+		}
+	}
+	w.family("diskyard_share_used_bytes", "gauge", "Space the share's own data takes (ZFS referenced, Btrfs quota group referenced).", sUsed)
+	w.family("diskyard_share_limit_bytes", "gauge", "The share's limit (ZFS refquota, Btrfs quota group limit); absent when it has none.", sLimit)
+	w.family("diskyard_snapshots", "gauge", "Snapshots of the share's dataset or subvolume, anyone's.", sCount)
+	w.family("diskyard_snapshot_newest_timestamp_seconds", "gauge", "When the share's newest snapshot was taken, Unix time.", sNewest)
+	w.family("diskyard_snapshot_last_run_timestamp_seconds", "gauge", "When the share's last scheduled snapshot run ended, Unix time.", sLast)
+	w.family("diskyard_snapshot_last_run_success", "gauge", "1 if the last scheduled snapshot run ended ok; 0 if it failed or pruning was refused.", sSuccess)
+	w.family("diskyard_snapshot_running", "gauge", "1 while a scheduled snapshot run for the share is going on.", sRunning)
 
 	// Storage, from the last report.
 	var poolHealthy, poolSize, poolUsed, poolScrub, diskHealthy, diskTemp, diskHours []sample

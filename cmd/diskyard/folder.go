@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 
+	"diskyard/internal/app"
 	"diskyard/internal/system"
 )
 
@@ -88,13 +89,30 @@ func (c *cli) folderList(args []string) error {
 // folderChange is folder add (create) and folder set.
 func (c *cli) folderChange(cmd string, args []string, create bool) error {
 	var h hostFlags
-	var group, mode string
+	var group, mode, kind, limit string
 	fs := c.newFlags(cmd, &h)
 	fs.StringVar(&group, "group", system.DefaultFolderGroup, "the folder's group, which must exist on the host")
 	fs.StringVar(&mode, "mode", system.DefaultFolderMode, "one of "+strings.Join(system.FolderModes, ", "))
+	if create {
+		fs.StringVar(&kind, "as", system.KindDirectory, "directory, dataset (a ZFS dataset of its own) or subvolume (a Btrfs subvolume of its own)")
+		fs.StringVar(&limit, "limit", "", "a new dataset's limit (refquota): bytes, or 500G, 2T, 1.5TiB")
+	}
 	path, err := parse(fs, args, true)
 	if err != nil {
 		return err
+	}
+	var limitBytes *int64
+	if limit != "" {
+		n, err := parseSize(limit)
+		if err != nil {
+			return usagef("--limit: %s", err)
+		}
+		limitBytes = &n
+	}
+	if create && kind != system.KindDirectory {
+		if err := needRootVolume(h, cmd+" --as "+kind); err != nil {
+			return err
+		}
 	}
 	a, err := c.open(h)
 	if err != nil {
@@ -103,10 +121,14 @@ func (c *cli) folderChange(cmd string, args []string, create bool) error {
 	ctx, stop := changeContext()
 	defer stop()
 	if create {
-		if err := a.CreateFolder(ctx, path, group, mode); err != nil {
+		if err := a.CreateFolderAs(ctx, app.NewFolder{Path: path, Group: group, Mode: mode, Kind: kind, LimitBytes: limitBytes}); err != nil {
 			return err
 		}
-		fmt.Fprintf(c.stdout, "Created %s (owner root, group %s, mode %s).\n", path, group, mode)
+		what := map[string]string{system.KindDataset: " as a ZFS dataset", system.KindSubvolume: " as a Btrfs subvolume"}[kind]
+		if limitBytes != nil {
+			what += ", limited to " + formatSize(*limitBytes)
+		}
+		fmt.Fprintf(c.stdout, "Created %s%s (owner root, group %s, mode %s).\n", path, what, group, mode)
 		return nil
 	}
 	if err := a.SetFolderPermissions(ctx, path, group, mode); err != nil {

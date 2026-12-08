@@ -300,3 +300,35 @@ func TestTestparmAcceptsRecycleBin(t *testing.T) {
 	sys := &system.System{Runner: runner}
 	t.Logf("vfs module check for recycle: %v", sys.CheckVFSModules([]string{"recycle"}))
 }
+
+// TestTestparmAcceptsPreviousVersions: real Samba accepts the shadow_copy2
+// settings for a ZFS and a Btrfs share, with the modules in diskyard's
+// order beside the other vfs modules.
+func TestTestparmAcceptsPreviousVersions(t *testing.T) {
+	requireTool(t, "testparm")
+	zfs := model.SMB{Enabled: true, Browseable: true, Access: model.AccessPrivate, Users: map[string]string{"alice": "rw"},
+		RecycleBin: true, Audit: true, WindowsACLs: true, PreviousVersions: true, PreviousVersionsFrom: model.VersionsZFS}
+	btr := model.SMB{Enabled: true, Browseable: true, Access: model.AccessPublic, PreviousVersions: true, PreviousVersionsFrom: model.VersionsBtrfs}
+	st := &model.State{Shares: []model.Share{{Name: "media", Path: "/tank/media", SMB: zfs}, {Name: "archive", Path: "/srv/archive", SMB: btr}}}
+	if err := st.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "diskyard.conf")
+	if err := os.WriteFile(file, []byte(render.Samba(st)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := testparm(t, "-s", file)
+	if res.Code != 0 {
+		t.Fatalf("testparm exited %d:\n%s", res.Code, res.Stderr)
+	}
+	lower := strings.ToLower(res.Stdout)
+	for _, w := range []string{"vfs objects = full_audit shadow_copy2 acl_xattr recycle\n", "shadow:snapdir = .zfs/snapshot\n",
+		"shadow:snapprefix = ^diskyard-[a-z][a-z]*$\n", "shadow:format = _%y-%m-%d_%h.%m.%sz\n", "shadow:localtime = no\n"} {
+		if !strings.Contains(sectionText(lower, "media"), w) {
+			t.Errorf("[media] lacks %q:\n%s", w, sectionText(lower, "media"))
+		}
+	}
+	if sec := sectionText(lower, "archive"); !strings.Contains(sec, "vfs objects = shadow_copy2\n") || !strings.Contains(sec, "shadow:snapdir = .snapshots\n") {
+		t.Errorf("[archive]:\n%s", sec)
+	}
+}

@@ -421,6 +421,28 @@ func loadDevMaintenance(file string) ([]MaintenanceConfig, error) {
 	return list, nil
 }
 
+// loadDevSnapshots reads the fake host's snapshots.json, the "snapshots"
+// block of a config on its own. A missing file means none.
+func loadDevSnapshots(file string) ([]SnapshotConfig, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []SnapshotConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&list); err != nil {
+		return nil, fmt.Errorf("dev snapshots file snapshots.json is damaged: %w", err)
+	}
+	if err := ValidateSnapshots(list); err != nil {
+		return nil, fmt.Errorf("dev snapshots file snapshots.json: %w", err)
+	}
+	return list, nil
+}
+
 // DevSambaStub is the stand-in for /etc/samba/smb.conf that DevHost writes.
 const DevSambaStub = "# Stand-in for /etc/samba/smb.conf in diskyard dev mode.\n[global]\n\tworkgroup = WORKGROUP\n"
 
@@ -469,6 +491,9 @@ func DevHost(dir string) (*System, error) {
 	if cfg.Maintenance, err = loadDevMaintenance(filepath.Join(abs, "maintenance.json")); err != nil {
 		return nil, err
 	}
+	if cfg.Snapshots, err = loadDevSnapshots(filepath.Join(abs, "snapshots.json")); err != nil {
+		return nil, err
+	}
 	runner.RepoNames = map[string]string{}
 	for _, b := range cfg.Backups {
 		key := backupTool[b.Kind] + " " + b.Repository
@@ -476,7 +501,8 @@ func DevHost(dir string) (*System, error) {
 			runner.RepoNames[key] = b.Name
 		}
 	}
-	sys := &System{Cfg: cfg, Runner: runner, Root: abs, Owners: &FakeOwners{File: filepath.Join(abs, "owners.json")}}
+	sys := &System{Cfg: cfg, Runner: runner, Root: abs, Owners: &FakeOwners{File: filepath.Join(abs, "owners.json")},
+		Volumes: &FakeVolumes{File: filepath.Join(abs, "volumes.json"), Root: abs}}
 	if !sys.exists(sys.Cfg.SambaMain) {
 		if err := sys.writeAtomic(sys.Cfg.SambaMain, []byte(DevSambaStub), 0o644); err != nil {
 			return nil, err

@@ -80,6 +80,13 @@ type App struct {
 	touches keyTouches
 	events  broker
 	push    pushState
+	vols    volumeState
+	// VolumeHelper makes dataset, subvolume and snapshot changes go
+	// through diskyard-volume@.service and waits for it. "diskyard serve"
+	// sets it on a real host: the web service has neither the privilege
+	// nor the host's mount namespace to make them. The command line runs
+	// as root and makes them itself.
+	VolumeHelper bool
 	// PushOff turns Web Push notifications off: no key is made, nothing is
 	// sent and subscribing is refused. Demo mode sets it.
 	PushOff bool
@@ -237,6 +244,15 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 	if err != nil {
 		return Result{}, err
 	}
+	if check != nil {
+		if err := a.fillVersions(ctx, check); err != nil {
+			return Result{}, err
+		}
+		if i := next.Find(check.Name); i >= 0 {
+			next.Shares[i].SMB.PreviousVersionsFrom = check.SMB.PreviousVersionsFrom
+			next.Shares[i].NFS.SnapshotsFrom = check.NFS.SnapshotsFrom
+		}
+	}
 	if err := next.Validate(); err != nil {
 		return Result{}, invalid("%s", err)
 	}
@@ -270,13 +286,7 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 // whose share is the hand-written section of the same name.
 func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) error {
 	if err := a.Sys.CheckPath(sh.Path); err != nil {
-		var missing *system.MissingPathError
-		if errors.As(err, &missing) {
-			return &Error{Code: CodeInvalid,
-				Msg:    fmt.Sprintf("Share %q: the folder %s does not exist; create it first.", sh.Name, missing.Path),
-				Detail: map[string]string{"missingFolder": missing.Path}}
-		}
-		return invalid("Share %q: %s", sh.Name, err)
+		return pathError(sh, err)
 	}
 	if !sh.SMB.Enabled {
 		return nil
@@ -329,6 +339,17 @@ func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) er
 		}
 	}
 	return nil
+}
+
+// pathError words a share folder that CheckPath refused.
+func pathError(sh *model.Share, err error) error {
+	var missing *system.MissingPathError
+	if errors.As(err, &missing) {
+		return &Error{Code: CodeInvalid,
+			Msg:    fmt.Sprintf("Share %q: the folder %s does not exist; create it first.", sh.Name, missing.Path),
+			Detail: map[string]string{"missingFolder": missing.Path}}
+	}
+	return invalid("Share %q: %s", sh.Name, err)
 }
 
 func (a *App) CreateShare(ctx context.Context, revision int, sh model.Share) (Result, error) {
@@ -507,6 +528,9 @@ func (a *App) Preview(ctx context.Context, sh model.Share, original string) (Ren
 	defer a.mu.Unlock()
 	st, err := a.load()
 	if err != nil {
+		return Rendered{}, err
+	}
+	if err := a.fillVersions(ctx, &sh); err != nil {
 		return Rendered{}, err
 	}
 	st.Shares = append([]model.Share(nil), st.Shares...)

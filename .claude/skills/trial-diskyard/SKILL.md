@@ -93,3 +93,21 @@ Run it after changing `internal/maint`, `internal/app/maintenance.go`, the
 md writer or command allowlist in `internal/system/maint.go`, or either unit.
 It takes about ten minutes per system (a schedule two minutes ahead, and a
 throttled sync that outlives a restart of diskyard).
+
+## Datasets, limits and snapshots
+
+`test/snapshot-trial.sh` makes two Btrfs loop filesystems (one with quotas)
+and an ext4 one on every system, and a ZFS pool on Ubuntu, then makes
+subvolumes and a dataset through the API (`diskyard-volume@.service`), sets
+and removes limits and checks the kernel enforces them, takes and deletes
+snapshots, reads an old file through Samba's Previous Versions (`allinfo`,
+`@GMT` paths) and over NFS v4 and v3 (with snapshot browsing off and on,
+and that a write into a snapshot is refused), and lets the daemon start a
+scheduled run (`diskyard-snapshot@.service`) that prunes by retention:
+
+    DISKYARD_TRIAL_SCRIPT=snapshot-trial.sh DISKYARD_TRIAL_MEMORY=2048 \
+    DISKYARD_TRIAL_PVE=root@your-pve-host ./test/proxmox-trial.sh debian ubuntu arch
+
+Run it after changing `internal/snap`, `internal/system/volume*.go`,
+`internal/app/volumes.go`, the shadow_copy2 or crossmnt rendering, or either
+unit. About six minutes per system; it ends with "N passed, M failed".

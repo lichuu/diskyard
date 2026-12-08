@@ -365,6 +365,7 @@ func shareRows(sh model.Share) [][]string {
 			[]string{"recycle bin", onOff(s.RecycleBin)},
 			[]string{"windows permissions", onOff(s.WindowsACLs)},
 			[]string{"audit log", onOff(s.Audit)},
+			[]string{"previous versions", onOff(s.PreviousVersions)},
 		)
 		for _, n := range s.ExtraNames() {
 			rows = append(rows, []string{"option", n + " = " + s.Extra[n]})
@@ -380,6 +381,7 @@ func shareRows(sh model.Share) [][]string {
 			fsid = fmt.Sprint(n.FSID)
 		}
 		rows = append(rows, []string{"fsid", fsid})
+		rows = append(rows, []string{"browse snapshots", onOff(n.BrowseSnapshots)})
 	}
 	return rows
 }
@@ -454,7 +456,8 @@ type shareFlags struct {
 	rw, ro                                                          listFlag
 	nfs                                                             nfsFlag
 	public, private, hidden, noSMB, noNFS, dryRun                   bool
-	recycleBin, windowsACLs, audit, disconnect                      bool
+	recycleBin, windowsACLs, audit, disconnect, previousVersions    bool
+	nfsSnapshots                                                    bool
 	options, noOptions                                              listFlag
 	fromJSON                                                        string
 	// given records which flags were on the command line, so set changes
@@ -464,10 +467,10 @@ type shareFlags struct {
 
 // smbFields are the flags that describe the SMB side of a share.
 var smbFields = []string{"rw", "ro", "public", "private", "hidden", "force-user", "force-group", "create-mask", "directory-mask",
-	"recycle-bin", "windows-acls", "audit", "option", "no-option"}
+	"recycle-bin", "windows-acls", "audit", "previous-versions", "option", "no-option"}
 
 // fieldFlags are the flags --from-json cannot be combined with.
-var fieldFlags = append([]string{"path", "comment", "no-smb", "nfs", "no-nfs"}, smbFields...)
+var fieldFlags = append([]string{"path", "comment", "no-smb", "nfs", "no-nfs", "nfs-snapshots"}, smbFields...)
 
 func (f *shareFlags) define(fs *flag.FlagSet, set bool) {
 	fs.StringVar(&f.path, "path", "", "the directory to share")
@@ -483,9 +486,11 @@ func (f *shareFlags) define(fs *flag.FlagSet, set bool) {
 	fs.BoolVar(&f.recycleBin, "recycle-bin", false, "move files deleted over SMB to .recycle/<user> in the share; nothing empties it")
 	fs.BoolVar(&f.windowsACLs, "windows-acls", false, "let Windows clients see and edit file permissions (needs xattrs and POSIX ACLs)")
 	fs.BoolVar(&f.audit, "audit", false, "log who makes folders, renames and deletes what over SMB (not files written) to the journal (journalctl -t smbd_audit)")
+	fs.BoolVar(&f.previousVersions, "previous-versions", false, "show the share's snapshots in Windows as Previous Versions (the folder must be a ZFS dataset or Btrfs subvolume of its own)")
 	fs.Var(&f.options, "option", "an extra Samba option as NAME=VALUE, from \"diskyard share options\" (repeat for more)")
 	fs.BoolVar(&f.noSMB, "no-smb", false, "do not share over SMB")
 	fs.Var(&f.nfs, "nfs", "export over NFS to CLIENT[,ro][,squash=all|root|none][,async] (repeat for more)")
+	fs.BoolVar(&f.nfsSnapshots, "nfs-snapshots", false, "let NFS clients browse the share's snapshots, read-only, under the mount (the folder must be a ZFS dataset or Btrfs subvolume of its own)")
 	fs.StringVar(&f.fromJSON, "from-json", "", "read the whole share as the JSON the HTTP API takes from this file; - reads stdin")
 	fs.BoolVar(&f.dryRun, "dry-run", false, "print the files that would be generated and change nothing")
 	if set {
@@ -627,6 +632,9 @@ func (f *shareFlags) apply(sh *model.Share) {
 	if g["audit"] {
 		s.Audit = f.audit
 	}
+	if g["previous-versions"] {
+		s.PreviousVersions = f.previousVersions
+	}
 	if len(f.options) > 0 || len(f.noOptions) > 0 {
 		extra := map[string]string{}
 		for k, v := range s.Extra {
@@ -649,6 +657,9 @@ func (f *shareFlags) apply(sh *model.Share) {
 	if g["nfs"] {
 		sh.NFS.Enabled = true
 		sh.NFS.Clients = append([]model.NFSClient{}, f.nfs...)
+	}
+	if g["nfs-snapshots"] {
+		sh.NFS.BrowseSnapshots = f.nfsSnapshots
 	}
 	if f.noNFS {
 		// The fsid is kept: it describes the filesystem, not the clients.
@@ -1046,6 +1057,7 @@ func (c *cli) demo(args []string) error {
 		return err
 	}
 	go a.RunMonitor(ctx)
+	go a.RunSnapshots(ctx)
 	go demo.RunResets(resetCtx, a, *every, logger)
 	go demo.RunRefresh(ctx, a, logger)
 	logger.Printf("demo mode in %s: sample data, anyone may sign in, no system command will run; %s", dir, resetText(*every))

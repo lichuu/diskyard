@@ -62,6 +62,15 @@ type SMB struct {
 	// Audit logs folders made, renames and deletions to the journal
 	// (Samba's vfs_full_audit, journalctl -t smbd_audit).
 	Audit bool `json:"audit"`
+	// PreviousVersions shows the share's snapshots to Windows as Previous
+	// Versions (Samba's vfs_shadow_copy2). Only a share whose folder is a
+	// ZFS dataset or Btrfs subvolume of its own can have it.
+	PreviousVersions bool `json:"previousVersions"`
+	// PreviousVersionsFrom is where the snapshots are, zfs or btrfs; ""
+	// while PreviousVersions is off. diskyard sets it from the share's
+	// folder on every save and preview, replacing what a client sent, so
+	// the files are written from the stored state alone.
+	PreviousVersionsFrom string `json:"previousVersionsFrom"`
 	// Extra holds smb.conf parameters beyond what diskyard models, by
 	// name; only those in SMBOptions, each value checked by its kind.
 	Extra map[string]string `json:"extra"`
@@ -79,6 +88,15 @@ type NFS struct {
 	// FSID is needed only for filesystems without a stable device id, such as
 	// a mergerfs pool. Zero means "not set".
 	FSID int `json:"fsid"`
+	// BrowseSnapshots lets NFS clients read the share's snapshots under
+	// their mount (.zfs/snapshot or .snapshots), read-only whatever the
+	// export allows. The folder must be a ZFS dataset or a Btrfs subvolume
+	// of its own.
+	BrowseSnapshots bool `json:"browseSnapshots"`
+	// SnapshotsFrom is where the snapshots are, zfs or btrfs; "" while
+	// BrowseSnapshots is off. diskyard sets it from the share's folder;
+	// what a client sends is replaced.
+	SnapshotsFrom string `json:"snapshotsFrom"`
 }
 
 type NFSClient struct {
@@ -201,6 +219,12 @@ func (s *SMB) validate() error {
 	if err := s.validateExtras(); err != nil {
 		return err
 	}
+	switch {
+	case s.PreviousVersions && s.PreviousVersionsFrom != VersionsZFS && s.PreviousVersionsFrom != VersionsBtrfs:
+		return errors.New("previous versions need the share's folder to be a ZFS dataset or a Btrfs subvolume of its own")
+	case !s.PreviousVersions && s.PreviousVersionsFrom != "":
+		return errors.New("previousVersionsFrom is set only while previous versions are on")
+	}
 	if !s.Enabled {
 		return nil
 	}
@@ -252,10 +276,17 @@ func (s *SMB) validate() error {
 // with the outcome the client got (a delete, not the recycle bin's rename);
 // recycle comes last, nearest the filesystem, so the access check of
 // acl_xattr above it has already passed when it moves a file away.
+// shadow_copy2 comes right after full_audit: it turns a path holding an
+// @GMT token into the path inside the snapshot, so acl_xattr reads the ACL
+// of the file as it was then and recycle never sees a snapshot path (a
+// snapshot is read-only anyway).
 func (s *SMB) VFSModules() []string {
 	var mods []string
 	if s.Audit {
 		mods = append(mods, "full_audit")
+	}
+	if s.PreviousVersions {
+		mods = append(mods, "shadow_copy2")
 	}
 	if s.WindowsACLs {
 		mods = append(mods, "acl_xattr")
@@ -267,6 +298,12 @@ func (s *SMB) VFSModules() []string {
 }
 
 func (n *NFS) validate() error {
+	switch {
+	case n.BrowseSnapshots && n.SnapshotsFrom != VersionsZFS && n.SnapshotsFrom != VersionsBtrfs:
+		return errors.New("NFS clients can browse snapshots only when the share's folder is a ZFS dataset or a Btrfs subvolume of its own")
+	case !n.BrowseSnapshots && n.SnapshotsFrom != "":
+		return errors.New("snapshotsFrom is set only while browseSnapshots is on")
+	}
 	if !n.Enabled {
 		return nil
 	}

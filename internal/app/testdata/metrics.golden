@@ -7,12 +7,13 @@ diskyard_build_info{version="1.4.0"} 1
 # HELP diskyard_health_status Overall health, as GET /api/health: 0 ok, 1 degraded, 2 failed.
 # TYPE diskyard_health_status gauge
 diskyard_health_status 2
-# HELP diskyard_problems Problems open now, by source (storage, backups, jobs, maintenance, services, files).
+# HELP diskyard_problems Problems open now, by source (storage, backups, jobs, maintenance, snapshots, services, files).
 # TYPE diskyard_problems gauge
 diskyard_problems{source="storage"} 1
 diskyard_problems{source="backups"} 1
 diskyard_problems{source="jobs"} 0
 diskyard_problems{source="maintenance"} 0
+diskyard_problems{source="snapshots"} 0
 diskyard_problems{source="services"} 0
 diskyard_problems{source="files"} 0
 # HELP diskyard_backup_last_snapshot_timestamp_seconds When the newest snapshot of the backup was taken, Unix time.
@@ -103,6 +104,31 @@ diskyard_maintenance_running{pool="md0",kind="mdadm",operation="check"} 1
 # HELP diskyard_maintenance_next_run_timestamp_seconds When the next scheduled run of this operation is due, Unix time.
 # TYPE diskyard_maintenance_next_run_timestamp_seconds gauge
 diskyard_maintenance_next_run_timestamp_seconds{pool="tank",kind="zfs",operation="scrub"} 1772420400
+# HELP diskyard_share_used_bytes Space the share's own data takes (ZFS referenced, Btrfs quota group referenced).
+# TYPE diskyard_share_used_bytes gauge
+diskyard_share_used_bytes{share="media"} 2000000000000
+# HELP diskyard_share_limit_bytes The share's limit (ZFS refquota, Btrfs quota group limit); absent when it has none.
+# TYPE diskyard_share_limit_bytes gauge
+diskyard_share_limit_bytes{share="media"} 4000000000000
+# HELP diskyard_snapshots Snapshots of the share's dataset or subvolume, anyone's.
+# TYPE diskyard_snapshots gauge
+diskyard_snapshots{share="media"} 31
+diskyard_snapshots{share="archive"} 3
+# HELP diskyard_snapshot_newest_timestamp_seconds When the share's newest snapshot was taken, Unix time.
+# TYPE diskyard_snapshot_newest_timestamp_seconds gauge
+diskyard_snapshot_newest_timestamp_seconds{share="media"} 1772334600
+# HELP diskyard_snapshot_last_run_timestamp_seconds When the share's last scheduled snapshot run ended, Unix time.
+# TYPE diskyard_snapshot_last_run_timestamp_seconds gauge
+diskyard_snapshot_last_run_timestamp_seconds{share="media"} 1772334600
+diskyard_snapshot_last_run_timestamp_seconds{share="archive"} 1772334600
+# HELP diskyard_snapshot_last_run_success 1 if the last scheduled snapshot run ended ok; 0 if it failed or pruning was refused.
+# TYPE diskyard_snapshot_last_run_success gauge
+diskyard_snapshot_last_run_success{share="media"} 1
+diskyard_snapshot_last_run_success{share="archive"} 0
+# HELP diskyard_snapshot_running 1 while a scheduled snapshot run for the share is going on.
+# TYPE diskyard_snapshot_running gauge
+diskyard_snapshot_running{share="media"} 0
+diskyard_snapshot_running{share="archive"} 1
 # HELP diskyard_pool_healthy 1 if the pool or array is healthy, 0 if degraded or failed; absent when unknown.
 # TYPE diskyard_pool_healthy gauge
 diskyard_pool_healthy{name="tank",kind="zfs"} 1

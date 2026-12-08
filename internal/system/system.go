@@ -26,6 +26,10 @@ type System struct {
 	// Owners sets folder groups; nil is the real host (fchown). The fake
 	// host records them instead (FakeOwners).
 	Owners Owners
+	// Volumes reads and changes ZFS datasets and Btrfs subvolumes; nil is
+	// the real host (HostVolumes). The fake host keeps them in a file
+	// instead (FakeVolumes).
+	Volumes Volumes
 }
 
 // CheckPath verifies that a share path is a real directory strictly inside one

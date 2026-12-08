@@ -1,0 +1,37 @@
+[Unit]
+Description=diskyard: scheduled snapshots of share %i
+After=zfs.target
+
+[Service]
+Type=oneshot
+# %i is the share's name in lower case. The diskyard daemon starts this
+# unit when one of the share's snapshot periods is due (systemctl start
+# --no-block diskyard-snapshot@SHARE.service), as the "snapshots" list in
+# /etc/diskyard/config.json says; "diskyard snapshot run SHARE" does the
+# same by hand. A run takes the one snapshot that is due, then deletes the
+# old snapshots diskyard took that the schedule no longer keeps; it never
+# deletes a snapshot taken by hand or by another tool.
+ExecStart=/usr/local/bin/diskyard snapshot run --config /etc/diskyard/config.json %i
+TimeoutStartSec=30min
+Nice=10
+
+# No mount namespace, as in diskyard-volume@.service: a ZFS snapshot is
+# mounted on demand by the host when a client opens it, and nothing here
+# should make a private copy of the host's mounts.
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/zfs rw
+# CAP_SYS_ADMIN: zfs snapshot and destroy, and the Btrfs snapshot and
+# subvolume delete ioctls. CAP_DAC_*: making .snapshots in a share folder
+# whatever its mode.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
+SystemCallFilter=@system-service @mount
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0022

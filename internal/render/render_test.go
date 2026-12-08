@@ -325,3 +325,75 @@ func TestSambaPresetsAndOptions(t *testing.T) {
 		t.Error("not deterministic")
 	}
 }
+
+// Previous Versions: shadow_copy2 second in vfs objects, after full_audit
+// and before acl_xattr and recycle, and its settings after the recycle
+// bin's; the snapshot directory follows the filesystem. A share without it
+// renders as before.
+func TestSambaPreviousVersions(t *testing.T) {
+	all := recycleShare("tank")
+	all.Path = "/mnt/tank"
+	all.SMB.WindowsACLs, all.SMB.Audit = true, true
+	all.SMB.PreviousVersions, all.SMB.PreviousVersionsFrom = true, model.VersionsZFS
+	sub := smbShare("archive", model.AccessPublic, nil)
+	sub.Path = "/srv/archive"
+	sub.SMB.PreviousVersions, sub.SMB.PreviousVersionsFrom = true, model.VersionsBtrfs
+	plain := smbShare("plain", model.AccessPublic, nil)
+	st := &model.State{Shares: []model.Share{all, sub, plain}}
+	if err := st.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out := Samba(st)
+	golden(t, "versions.samba.conf", out)
+	if !strings.Contains(out, "vfs objects = full_audit shadow_copy2 acl_xattr recycle\n") {
+		t.Error("module order")
+	}
+	for _, s := range []model.Share{plain} {
+		single := Samba(&model.State{Shares: []model.Share{s}})
+		if strings.Contains(single, "shadow") {
+			t.Error("a share without previous versions got shadow settings")
+		}
+	}
+	bad := sub
+	bad.SMB.PreviousVersionsFrom = ""
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or a Btrfs subvolume") {
+		t.Errorf("previous versions without a source: %v", err)
+	}
+	off := plain
+	off.SMB.PreviousVersionsFrom = model.VersionsZFS
+	if err := off.Validate(); err == nil {
+		t.Error("a source without previous versions was accepted")
+	}
+}
+
+// Browsing snapshots over NFS adds crossmnt on ZFS, where every snapshot
+// is a filesystem of its own, and nothing on Btrfs, where snapshots are
+// subvolumes knfsd crosses anyway.
+func TestNFSBrowseSnapshots(t *testing.T) {
+	zfs := nfsShare("/tank/media", 0,
+		model.NFSClient{Host: "192.0.2.0/24", Squash: model.SquashRoot},
+		model.NFSClient{Host: "192.0.2.10", ReadOnly: true, Squash: model.SquashAll})
+	zfs.Name = "media"
+	zfs.NFS.BrowseSnapshots, zfs.NFS.SnapshotsFrom = true, model.VersionsZFS
+	btr := nfsShare("/srv/archive", 0, model.NFSClient{Host: "192.0.2.0/24", Squash: model.SquashRoot})
+	btr.Name = "archive"
+	btr.NFS.BrowseSnapshots, btr.NFS.SnapshotsFrom = true, model.VersionsBtrfs
+	plain := nfsShare("/srv/plain", 7, model.NFSClient{Host: "192.0.2.0/24", Squash: model.SquashRoot})
+	plain.Name = "plain"
+	st := &model.State{Shares: []model.Share{zfs, btr, plain}}
+	if err := st.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "snapshots.exports", NFS(st))
+
+	bad := plain
+	bad.NFS.BrowseSnapshots = true
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or a Btrfs subvolume") {
+		t.Errorf("browsing without a source: %v", err)
+	}
+	bad = plain
+	bad.NFS.SnapshotsFrom = model.VersionsZFS
+	if err := bad.Validate(); err == nil {
+		t.Error("a source without browsing was accepted")
+	}
+}

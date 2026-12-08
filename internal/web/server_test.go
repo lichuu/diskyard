@@ -602,7 +602,7 @@ func TestDemoSession(t *testing.T) {
 	if err := json.Unmarshal(f.do("GET", "/api/session", "", "").Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"authenticated":false,"demo":true,"demoResetMinutes":30,"features":{"audit":true,"backupJobs":false,"backups":false,"clients":true,"disconnect":true,"events":true,"folders":true,"import":true,"keys":false,"maintenance":true,"push":false,"schedulePreview":true,"serviceStart":true,"shareAudit":true,"smbOptions":true,"smbPresets":true,"storage":true,"testSSH":false},"methods":{"oidc":false,"oidcName":"","password":false},"role":"","setupNeeded":false,"version":"test-version"}`
+	want := `{"authenticated":false,"demo":true,"demoResetMinutes":30,"features":{"audit":true,"backupJobs":false,"backups":false,"clients":true,"disconnect":true,"events":true,"folders":true,"import":true,"keys":false,"maintenance":true,"nfsSnapshots":true,"previousVersions":true,"push":false,"schedulePreview":true,"serviceStart":true,"shareAudit":true,"smbOptions":true,"smbPresets":true,"snapshots":true,"storage":true,"testSSH":false,"volumes":true},"methods":{"oidc":false,"oidcName":"","password":false},"role":"","setupNeeded":false,"version":"test-version"}`
 	if b, _ := json.Marshal(got); string(b) != want {
 		t.Fatalf("session:\n%s\nwant\n%s", b, want)
 	}

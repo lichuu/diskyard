@@ -151,6 +151,13 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, fresh func(ti
 	return *s.val, s.at, nil
 }
 
+// forget drops the last value, so the next get reads again.
+func (s *shared[T]) forget() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.val = nil
+}
+
 // peek returns the last value and when it was read, without reading; ok is
 // false when nothing has been read yet.
 func (s *shared[T]) peek() (v T, at time.Time, ok bool) {

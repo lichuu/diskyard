@@ -27,26 +27,11 @@ func folderDefaults(group, mode string) (string, string) {
 	return group, mode
 }
 
-// CreateFolder makes one new folder for a share, owned by root with group
-// and mode ("" for users and 2775). It is logged as folder.create.
+// CreateFolder makes one new plain folder for a share, owned by root with
+// group and mode ("" for users and 2775). It is logged as folder.create.
+// CreateFolderAs makes one as a dataset or subvolume.
 func (a *App) CreateFolder(ctx context.Context, path, group, mode string) error {
-	group, mode = folderDefaults(group, mode)
-	_, err := a.change(ctx, "folder.create", path, false, func(ctx context.Context) (Result, error) {
-		if a.Limits.Folders > 0 {
-			n, err := a.Sys.CreatedFolders()
-			if err != nil {
-				return Result{}, hostError(err)
-			}
-			if n >= a.Limits.Folders {
-				return Result{}, invalid("This demo allows at most %d new folders. They are removed at the next reset.", a.Limits.Folders)
-			}
-		}
-		if err := a.Sys.CreateFolder(ctx, path, group, mode); err != nil {
-			return Result{}, hostError(err)
-		}
-		return Result{}, nil
-	})
-	return err
+	return a.CreateFolderAs(ctx, NewFolder{Path: path, Group: group, Mode: mode})
 }
 
 // SetFolderPermissions sets the group and mode of one existing folder ("" for

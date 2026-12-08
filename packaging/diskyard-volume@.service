@@ -1,0 +1,42 @@
+[Unit]
+Description=diskyard: dataset, subvolume or snapshot change %i
+# Ordering only: on a host with ZFS, after the pools are imported.
+After=zfs.target
+
+[Service]
+Type=oneshot
+# %i is a request id the web service makes (16 letters and digits). The web
+# service writes the request to /var/lib/diskyard/volume/ID.json and runs
+# "systemctl start" on this unit, which blocks until the change is made:
+# a new folder as a ZFS dataset or Btrfs subvolume, a share's limit, or a
+# snapshot taken or deleted by hand. The command line ("diskyard folder add
+# --as", "diskyard volume limit", "diskyard snapshot take|rm") makes the
+# same changes itself. diskyard checks the id, reads the share's folder from
+# its own state, and checks every command against an allowlist (see
+# DESIGN.md, "Datasets, limits and snapshots").
+ExecStart=/usr/local/bin/diskyard volume do --config /etc/diskyard/config.json %i
+# Each command is bounded to two minutes by diskyard itself.
+TimeoutStartSec=10min
+
+# No mount namespace, on purpose: zfs create mounts the new dataset, and
+# that mount must be the host's, where Samba, the NFS server and the web
+# service see it. So no ProtectSystem, ProtectHome, PrivateTmp or
+# PrivateDevices here; everything below narrows root without one.
+NoNewPrivileges=yes
+# zfs talks to the driver through /dev/zfs; Btrfs needs no device, only
+# ioctls on the folders.
+DevicePolicy=closed
+DeviceAllow=/dev/zfs rw
+# CAP_SYS_ADMIN: mounting a dataset, and the Btrfs subvolume, snapshot and
+# quota group ioctls. The rest: giving the new folder its group and mode.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+SystemCallFilter=@system-service @mount
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0022

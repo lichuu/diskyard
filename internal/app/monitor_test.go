@@ -182,7 +182,7 @@ func TestHealthSinceFromAlerts(t *testing.T) {
 
 func TestUnreadableKey(t *testing.T) {
 	want := map[string]string{"storage": "storage:unreadable", "backups": "backup:unreadable", "jobs": "job:unreadable",
-		"maintenance": "maintenance:unreadable", "services": "service:unreadable", "files": "files:unreadable"}
+		"maintenance": "maintenance:unreadable", "snapshots": "snapshot:unreadable", "services": "service:unreadable", "files": "files:unreadable"}
 	for _, src := range healthSources {
 		if got := unreadableKey(src); got != want[src] || sourceOf(got) != src {
 			t.Errorf("%s: %s (source %q)", src, got, sourceOf(got))
@@ -349,6 +349,8 @@ func TestHeartbeatUnconfigured(t *testing.T) {
 
 func i64(v int64) *int64 { return &v }
 
+type snapRec = snapshotRecord
+
 func metricsFixture() metricsInput {
 	at := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 	snap := at.Add(-6 * time.Hour)
@@ -392,6 +394,13 @@ func metricsFixture() metricsInput {
 				Outcome: maint.OutcomeOK, DurationSeconds: 600}},
 			{pool: "md0", kind: "mdadm", op: "check", running: true, last: &maint.Record{Operation: "check", Started: snap, Finished: &fin,
 				Outcome: maint.OutcomeErrors, DurationSeconds: 3600}},
+		},
+		snaps: []snapshotMetrics{
+			{share: "media", used: i64(2e12), limit: i64(4e12), newest: &fin, count: 31, scheduled: true, snapshotOK: true,
+				lastRun: &snapRec{Started: fin, Finished: &fin, Outcome: "ok"}},
+			{share: "archive", used: nil, count: 3, snapshotOK: true, scheduled: true, running: true,
+				lastRun: &snapRec{Started: snap, Finished: &fin, Outcome: "warning"}},
+			{share: "broken"},
 		},
 		shares: map[string]int{"smb": 3, "nfs": 1},
 		clients: &clients.Report{

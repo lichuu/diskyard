@@ -34,6 +34,10 @@ const (
 	// EventPush: the notification subscriptions changed (one added or
 	// removed, or a send recorded on them). Data {}.
 	EventPush = "push"
+	// EventSnapshots: a share's folder, limit or snapshots changed (a
+	// snapshot taken or deleted, a limit set, a scheduled run started or
+	// ended). Data {"share": "media"}.
+	EventSnapshots = "snapshots"
 	// EventResync: events were dropped because this subscriber fell
 	// behind; fetch everything again. Data {}. Made by Subscription.Take,
 	// never published.

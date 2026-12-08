@@ -87,20 +87,24 @@ func shareSchema() map[string]any {
 			"description": `"public": anyone may read and write without signing in; users must be empty. "secure": anyone may read; the listed users, all "rw", may write. "private": only the listed users may connect, each "rw" or "ro"; at least one user.`},
 		"users": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string", "enum": []string{model.PermRW, model.PermRO}},
 			"description": `Share users and their access, e.g. {"alice": "rw", "bob": "ro"}. Each must already be a share user (see list_users); this server cannot add users.`},
-		"forceUser":     str("An account every file operation on the share runs as, or empty for none."),
-		"forceGroup":    str("A group every file operation on the share runs as, or empty for none."),
-		"createMask":    map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new files, such as 0664, or empty for the Samba default."},
-		"directoryMask": map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new directories, such as 0775, or empty for the Samba default."},
-		"recycleBin":    boolean("true to move files deleted over SMB into .recycle/<user> inside the share instead of deleting them. Nothing ever empties it, so it grows until someone deletes from it on the host. Usually false."),
-		"windowsAcls":   boolean("true for Windows permissions: Windows clients can see and edit file permissions (vfs acl_xattr, map acl inherit, store dos attributes). The filesystem needs extended attributes and POSIX ACLs; preview_share warns when it lacks them. Usually false."),
-		"audit":         boolean("true to log who makes folders, renames and deletes what over SMB (not files written) to the system journal (vfs full_audit; read with journalctl -t smbd_audit). Usually false."),
+		"forceUser":            str("An account every file operation on the share runs as, or empty for none."),
+		"forceGroup":           str("A group every file operation on the share runs as, or empty for none."),
+		"createMask":           map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new files, such as 0664, or empty for the Samba default."},
+		"directoryMask":        map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new directories, such as 0775, or empty for the Samba default."},
+		"recycleBin":           boolean("true to move files deleted over SMB into .recycle/<user> inside the share instead of deleting them. Nothing ever empties it, so it grows until someone deletes from it on the host. Usually false."),
+		"windowsAcls":          boolean("true for Windows permissions: Windows clients can see and edit file permissions (vfs acl_xattr, map acl inherit, store dos attributes). The filesystem needs extended attributes and POSIX ACLs; preview_share warns when it lacks them. Usually false."),
+		"audit":                boolean("true to log who makes folders, renames and deletes what over SMB (not files written) to the system journal (vfs full_audit; read with journalctl -t smbd_audit). Usually false."),
+		"previousVersions":     boolean("true to show the share's snapshots to Windows clients as Previous Versions (vfs shadow_copy2). Only for a share whose folder is a ZFS dataset or Btrfs subvolume of its own (get_volumes: previousVersions.canEnable); refused otherwise with the reason. Only diskyard's snapshots are listed. Usually false."),
+		"previousVersionsFrom": str("Set by diskyard from the share's folder (zfs or btrfs); whatever is sent is replaced. Leave it out."),
 		"extra": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
 			"description": `Extra Samba options by canonical lower-case name, e.g. {"veto files": "/.DS_Store/Thumbs.db/", "hosts allow": "192.0.2.0/24"}. Only the options get_smb_options lists are allowed, each with its kind of value; anything else is refused. Empty or omitted for none.`},
 	}, "enabled")
 	nfs := object(props{
-		"enabled": boolean("true to export the share over NFS (mostly Linux and other Unix clients)."),
-		"clients": map[string]any{"type": "array", "items": client, "description": "Who may mount the export; at least one when enabled. Each host once."},
-		"fsid":    map[string]any{"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "0 for none. Needed only for filesystems without a stable device id, such as a mergerfs pool; unique among shares."},
+		"enabled":         boolean("true to export the share over NFS (mostly Linux and other Unix clients)."),
+		"clients":         map[string]any{"type": "array", "items": client, "description": "Who may mount the export; at least one when enabled. Each host once."},
+		"fsid":            map[string]any{"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "0 for none. Needed only for filesystems without a stable device id, such as a mergerfs pool; unique among shares."},
+		"browseSnapshots": boolean("true to let NFS clients browse the share's snapshots, read-only, under their mount: .zfs/snapshot/<snapshot> on a ZFS dataset (the export gets crossmnt), .snapshots/<snapshot> on a Btrfs subvolume (there clients see them even when false). Only for a share whose folder is a ZFS dataset or Btrfs subvolume of its own (get_volumes: nfsSnapshots.canEnable); refused otherwise with the reason. Usually false."),
+		"snapshotsFrom":   str("Set by diskyard from the share's folder (zfs or btrfs); whatever is sent is replaced. Leave it out."),
 	}, "enabled")
 	return object(props{
 		"name": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
@@ -331,19 +335,23 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "create_folder",
-		Description: "Create one new folder for a share: path is the full absolute path, its parent must already exist and be a share root or a folder inside one, with no symbolic link anywhere, and path must not exist. The folder is owned by root, with group (default users; must be a group on the host) and mode (default 2775: the group may write and new files keep the folder's group). It never creates parent folders and never changes an existing folder. Returns nothing on success.",
+		Description: "Create one new folder for a share: path is the full absolute path, its parent must already exist and be a share root or a folder inside one, with no symbolic link anywhere, and path must not exist. The folder is owned by root, with group (default users; must be a group on the host) and mode (default 2775: the group may write and new files keep the folder's group). kind makes it a plain folder (directory, the default), a ZFS dataset of its own (dataset) or a Btrfs subvolume of its own (subvolume), which can then have snapshots and a limit; get_folder_options says which are available here and why not. limitBytes gives a new dataset its limit (refquota). It never creates parent folders and never changes an existing folder. Returns nothing on success.",
 		InputSchema: object(props{
-			"path":  map[string]any{"type": "string", "minLength": 2, "description": "The absolute path of the new folder, such as /mnt/projects."},
-			"group": str("The folder's group; empty for users."),
-			"mode":  map[string]any{"type": "string", "enum": append([]string{""}, system.FolderModes...), "description": "The folder's mode; empty for 2775. 0755 and 2775 and so on: owner root writes, the group may (x7x) or may not (x5x) write, others may read (xx5) or not (xx0); 1777 lets everyone write but not delete others' files."},
+			"kind":       map[string]any{"type": "string", "enum": []string{"", "directory", "dataset", "subvolume"}, "description": "directory (or empty), dataset or subvolume."},
+			"limitBytes": map[string]any{"type": []string{"integer", "null"}, "minimum": 1 << 20, "description": "A new dataset's limit in bytes, at least 1 MiB; null or omitted for none. Not for a directory or subvolume."},
+			"path":       map[string]any{"type": "string", "minLength": 2, "description": "The absolute path of the new folder, such as /mnt/projects."},
+			"group":      str("The folder's group; empty for users."),
+			"mode":       map[string]any{"type": "string", "enum": append([]string{""}, system.FolderModes...), "description": "The folder's mode; empty for 2775. 0755 and 2775 and so on: owner root writes, the group may (x7x) or may not (x5x) write, others may read (xx5) or not (xx0); 1777 lets everyone write but not delete others' files."},
 		}, "path"),
 		Annotations: withTitle(annotations{}, "Create a folder"),
 		changes:     true,
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
 			var args struct {
-				Path  string `json:"path"`
-				Group string `json:"group"`
-				Mode  string `json:"mode"`
+				Path       string `json:"path"`
+				Group      string `json:"group"`
+				Mode       string `json:"mode"`
+				Kind       string `json:"kind"`
+				LimitBytes *int64 `json:"limitBytes"`
 			}
 			if err := decodeArgs("create_folder", raw, &args); err != nil {
 				return nil, "", err
@@ -351,7 +359,7 @@ var allTools = []*tool{
 			if args.Path == "" {
 				return nil, "", invalidParams("create_folder needs path.")
 			}
-			if err := a.CreateFolder(ctx, args.Path, args.Group, args.Mode); err != nil {
+			if err := a.CreateFolderAs(ctx, app.NewFolder{Path: args.Path, Group: args.Group, Mode: args.Mode, Kind: args.Kind, LimitBytes: args.LimitBytes}); err != nil {
 				return nil, args.Path, err
 			}
 			return map[string]any{"created": args.Path}, args.Path, nil
@@ -553,7 +561,7 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "delete_share",
-		Description: "Delete the share called name: new connections are refused at once; an open SMB connection keeps working until it ends unless disconnect is true (get_share_clients says who is connected). The directory and its files are not touched. Returns the new revision, any warnings and, with disconnect, what happened to the connections.",
+		Description: "Delete the share called name: new connections are refused at once; an open SMB connection keeps working until it ends unless disconnect is true (get_share_clients says who is connected). The directory and its files are not touched, nor its ZFS dataset or Btrfs subvolume and their snapshots. Returns the new revision, any warnings and, with disconnect, what happened to the connections.",
 		InputSchema: object(props{
 			"revision":   revisionSchema(),
 			"name":       nameSchema("The name of the share to delete."),

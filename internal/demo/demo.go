@@ -43,8 +43,10 @@ func Shares(root string) []model.Share {
 		{
 			Name: "media", Path: filepath.Join(root, "media"), Comment: "Films and music",
 			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPublic, Users: noUsers(),
+				PreviousVersions: true, PreviousVersionsFrom: model.VersionsZFS,
 				Extra: map[string]string{"veto files": "/.DS_Store/Thumbs.db/", "delete veto files": "yes"}},
-			NFS: model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.0/24", ReadOnly: true, Squash: model.SquashRoot}}},
+			NFS: model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.0/24", ReadOnly: true, Squash: model.SquashRoot}},
+				BrowseSnapshots: true, SnapshotsFrom: model.VersionsZFS},
 		},
 		{
 			Name: "documents", Path: filepath.Join(root, "documents"), Comment: "Household paperwork",
@@ -57,6 +59,13 @@ func Shares(root string) []model.Share {
 			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPrivate,
 				Users: map[string]string{"scanner": model.PermRW, "alice": model.PermRO}, ForceGroup: "users"},
 			NFS: model.NFS{Clients: noClients()},
+		},
+		{
+			Name: "archive", Path: archivePath, Comment: "Finished projects",
+			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPrivate,
+				Users: map[string]string{"alice": model.PermRW, "bob": model.PermRO}, PreviousVersions: true, PreviousVersionsFrom: model.VersionsBtrfs},
+			NFS: model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.20", Squash: model.SquashRoot}},
+				BrowseSnapshots: true, SnapshotsFrom: model.VersionsBtrfs},
 		},
 		{
 			Name: "backups", Path: filepath.Join(root, "backups"), Comment: "Nightly backups",
@@ -106,6 +115,10 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := writeHealth(sys.Root, time.Now()); err != nil {
 		return err
 	}
+	// The datasets, subvolumes and snapshots, and the snapshot runs.
+	if err := writeVolumes(sys, time.Now()); err != nil {
+		return err
+	}
 	// Who is connected, relative to the start or reset.
 	if err := writeClients(sys.Root, time.Now()); err != nil {
 		return err
@@ -128,8 +141,12 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 // Open makes a demo host in dir, which must be private to this process, and
 // fills it with the sample data.
 func Open(ctx context.Context, dir string) (*app.App, error) {
-	// backups.json is read when the host is made, so it goes first.
+	// backups.json and snapshots.json are read when the host is made, so
+	// they go first.
 	if err := writeHealth(dir, time.Now()); err != nil {
+		return nil, err
+	}
+	if err := writeSnapshotsConfig(dir); err != nil {
 		return nil, err
 	}
 	sys, err := system.DevHost(dir)

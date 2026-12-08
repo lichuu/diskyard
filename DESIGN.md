@@ -38,6 +38,7 @@ what filesystem is underneath is not its concern.
 | `internal/app` | The operations: lock, check revision, validate, apply, save |
 | `internal/web` | HTTP API, sessions, embedded UI (`internal/web/static`) |
 | `internal/job` | Backup jobs: run and verify restic backups, schedule, state files, heartbeats |
+| `internal/snap` | Snapshot schedules: when each period is due, retention, the scheduled run and its state files (round 8) |
 | `internal/heartbeat` | Push a heartbeat to Gatus, Healthchecks.io or Uptime Kuma (backup jobs and diskyard itself) |
 | `internal/fileutil` | Atomic writes and reading root-only secret files |
 | `cmd/diskyard` | CLI: serve, passwd, setup, render, apply, version |
@@ -114,7 +115,8 @@ Errors are `{"error": "<sentence>", "code": "<code>", "detail"?: {...}}`;
 | `unauthorized` | 401 | no valid session, or a bearer key that matches no key |
 | `forbidden` | 403 | a cross-origin request to a changing route, a viewer calling one (round 6), or a monitor key calling anything but `/api/health` and `/metrics` |
 | `rate_limited` | 429 | too many failed logins, or too many keys that match nothing |
-| `start_failed` | 503 | systemd would not start a backup job's unit (not installed, or refused); the sentence names the unit and what to do |
+| `running` | 409 | a backup job, pool operation or snapshot run (round 8: or a change to the share's snapshots or limit) holds the lock |
+| `start_failed` | 503 | systemd would not start a backup job's unit, or `diskyard-volume@.service` (round 8) (not installed, or refused); the sentence names the unit and what to do |
 | `too_many_streams` | 503 | 32 live-update streams are open already (`GET /api/events`, see "Live updates"); `Retry-After: 30` |
 | `internal` | 500 | a host failure; the sentence is safe to show |
 
@@ -283,6 +285,9 @@ are in `.claude/skills/verify-diskyard/`.
    schedule, with history (done; see "Routine operations").
 4. **Disk surgery** (create, replace, add): the tool works out and shows the
    exact commands; a person runs them.
+5. **Restore from a snapshot**: roll a share back, or copy a folder back,
+   with what is lost said first (round 8 takes, keeps and shows snapshots
+   only; see "Round 8").
 
 Also later: reverse-proxy sign-in, per-path filesystem permissions,
 a connected-client view.
@@ -2824,16 +2829,17 @@ Any signed-in role, or any key (monitor included).
   A stale or failed backup, a failed job run or start, a scrub overdue, a
   hot or wearing disk, generated files that drifted, a source that could
   not be read, a pool maintenance run that failed, was refused or found
-  errors, and any key added later until it is placed here.
-- `source` is `storage`, `backups`, `jobs`, `maintenance`, `services` or
-  `files`.
+  errors, a snapshot schedule's problems (round 8), and any key added
+  later until it is placed here.
+- `source` is `storage`, `backups`, `jobs`, `maintenance`, `snapshots`
+  (round 8), `services` or `files`.
 - `since` is when diskyard first saw the problem: the alert state's first
   sight when alerts are configured (it survives restarts), else this
   process's; never null today, nullable in the schema.
 - A source that could not be read keeps the problems it had at the last
   look and adds `<source>:unreadable` (`storage:unreadable`,
   `backup:unreadable`, `job:unreadable`, `maintenance:unreadable`,
-  `service:unreadable`, `files:unreadable`), level degraded, "diskyard could not read the disks
+  `snapshot:unreadable`, `service:unreadable`, `files:unreadable`), level degraded, "diskyard could not read the disks
   and pools: <why>. Problems seen there before are kept until it can." So a
   failing disk does not turn ok because smartctl timed out.
 - `notes` say what the answer could not include yet (a source not read
@@ -3426,3 +3432,346 @@ Every new POST is admin only. Two GETs are admin only too (`adminGETs` in
 `internal/web`), refused to viewers with "Only an admin can see this.":
 `GET /api/import` and `GET /api/shares/{name}/audit`, since they show what
 viewers see nowhere else (hand-written settings, file paths).
+
+## Round 8: datasets, limits and snapshots
+
+A share can live on a ZFS dataset or a Btrfs subvolume of its own, with a
+size limit, and have snapshots taken by hand and on a schedule, kept by
+retention, shown to Windows as Previous Versions and to NFS clients under
+their mount. Everything here is in `internal/system/volume*.go` (the host),
+`internal/snap` (schedule, retention, the run), `internal/app/volumes.go`
+(the operations) and `internal/web/volumes.go`.
+
+### What a share's folder is
+
+`system.Volumes` looks at a folder without privilege (the web service's
+sandbox has no `CAP_SYS_ADMIN`):
+
+- `statfs` gives the filesystem. On ZFS the folder's device number finds its
+  line in `/proc/self/mountinfo`; the mount's source is the dataset. The
+  folder is a dataset of its own when it is that mount's mount point, and
+  the dataset has a parent (a pool's root dataset is never changed). Its
+  sizes come from `zfs list -Hp -o
+  name,used,referenced,refquota,usedbysnapshots,mountpoint,snapdir DATASET`
+  (through `/dev/zfs`, already let into the sandbox).
+- On Btrfs a folder whose inode is 256 is a subvolume's top. The unprivileged
+  `BTRFS_IOC_GET_SUBVOL_INFO` gives its id, uuid, parent uuid, creation
+  time and flags (the read-only flag is the root item's bit 0,
+  `BTRFS_ROOT_SUBVOL_RDONLY`, not the snapshot ioctls' bit 1);
+  `BTRFS_IOC_FS_INFO` gives the filesystem's uuid, and
+  `/sys/fs/btrfs/<uuid>/qgroups/0_<id>/{referenced,exclusive,max_referenced,limit_flags}`
+  the sizes and limit. That directory exists only while quotas are on.
+- Anything else is a plain folder (`directory`), whatever filesystem.
+
+### Making a folder a dataset or subvolume
+
+`POST /api/folders` (round 6) takes `"kind"`: `directory` (the default),
+`dataset` or `subvolume`, and `"limitBytes"` (a new dataset's refquota).
+`GET /api/folders/options?path=` says beforehand what the folder could be.
+A dataset is offered only directly in a dataset's own folder whose
+`mountpoint` puts the child exactly at the path, with a name of letters,
+digits and `_ . : -`. A subvolume is offered anywhere on Btrfs.
+
+Never: converting an existing folder (a folder that exists is refused, as
+in round 6; the share then shows "not available, because ..."), `zfs create
+-p`, or any recursive or forced command. After making it diskyard looks at
+the path again: it must now be the kind asked for, reached without a link,
+and then gets its group and mode as round 6 does. Any failure after it was
+made takes it away again (`zfs destroy` / `btrfs subvolume delete` of the
+empty new volume only).
+
+A subvolume is never given a limit at creation ("A new subvolume is made
+without a limit; set its limit once it is shared."): the quota group exists
+only once the subvolume does, and a second step that can fail would leave a
+subvolume nobody asked for without a limit.
+
+Deleting a share never touches its dataset or subvolume, nor its
+snapshots.
+
+### Limits
+
+- **ZFS: `refquota`, not `quota`.** `quota` counts the dataset's snapshots
+  and children; `refquota` counts only the data the share can see. With
+  `quota`, retained snapshots would eat the share's space: a share at its
+  limit could not be freed by deleting files (the blocks stay in the
+  snapshots) and would fill up as retention kept older versions. With
+  `refquota` a person deletes files and gets the space back; what snapshots
+  hold is shown apart (`snapshotsBytes`, ZFS `usedbysnapshots`).
+- **Btrfs: the subvolume's quota group `max_referenced`** (`btrfs qgroup
+  limit BYTES|none PATH`), only when quotas are already on. diskyard never
+  runs `btrfs quota enable`: turning quotas on rescans the whole filesystem,
+  slows every write and snapshot deletion, and is a decision for whoever
+  runs the filesystem. Without them `canSetLimit` is false and
+  `limitReason` says so ("Btrfs quotas are off on this filesystem, so ...
+  diskyard never turns them on: ...").
+- A limit is 1 MiB to 1 EiB, or none (`null`).
+
+### Snapshots
+
+- **Names.** `diskyard-<kind>_<YYYY-MM-DD>_<HH.MM.SS>Z`, UTC, kind
+  `frequent`, `hourly`, `daily`, `weekly`, `monthly` (scheduled) or
+  `manual` (by hand). A name is diskyard's only if it parses back to
+  exactly itself (`model.ParseSnapshotName`). Every command that deletes a
+  snapshot is checked against that, in the allowlist itself: diskyard
+  never deletes a snapshot it did not take, whoever asks.
+- **ZFS**: `zfs snapshot DATASET@NAME`, `zfs destroy DATASET@NAME`; listed
+  with `zfs list -Hp -t snapshot -d 1 -o name,creation,used,referenced`.
+- **Btrfs**: a read-only snapshot `btrfs subvolume snapshot -r PATH
+  PATH/.snapshots/NAME`; `.snapshots` (mode 0755, root) is made by
+  diskyard on the first snapshot. Listed are the entries of `.snapshots`
+  that are read-only subvolumes whose parent uuid is the share's own
+  subvolume: snapper's numbered folders and anything else put there are
+  left out. Used and referenced sizes need quotas.
+- Other tools' snapshots (sanoid, snapper, a person's `before-upgrade`) are
+  listed as `origin: "other"`, `canDelete: false`, and never pruned.
+- No rollback or restore this round (Roadmap): a rollback throws away
+  everything written since, and on ZFS needs every newer snapshot destroyed
+  first; that wants its own design. A person copies a file back from
+  Previous Versions, from `.snapshots` or `.zfs/snapshot`, or rolls back by
+  hand.
+
+### Schedules: config, not state
+
+```json
+"snapshots": [
+  {"share": "media", "keep": {"frequent": 0, "hourly": 24, "daily": 7, "weekly": 4, "monthly": 6},
+   "at": "00:00", "weekday": "sun", "day_of_month": 1}
+]
+```
+
+In `/etc/diskyard/config.json`, like `backups` and `maintenance`: what runs
+as root on its own and deletes data on a timer is set by whoever may edit
+the config, not by anyone who can sign in to the page. The API shows a
+schedule (`snapshots.schedule`) and does not change it. Each share at most
+once (ignoring case), at most 256 entries; `keep` 0 to 1000 per period and
+at least one above 0; `at` HH:MM (default 00:00) is when daily, weekly
+(on `weekday`, default sun) and monthly (on `day_of_month` 1 to 28,
+default 1) snapshots are due, in the host's time; frequent is every quarter
+hour, hourly on the hour.
+
+- **One snapshot per run.** A run takes the largest period that is due
+  (whose latest due time is after the newest snapshot of that period or a
+  larger one) and labels the snapshot with it; it counts for every smaller
+  period, so midnight on the 1st makes one `monthly` snapshot, not five.
+- **Retention.** For each period with `keep: N`, the N newest diskyard
+  scheduled snapshots of that period or a larger one are kept; every other
+  scheduled snapshot is deleted, oldest first. Manual and other snapshots
+  are never counted or deleted. A snapshot dated more than 5 minutes after
+  the host's clock means the clock went back: pruning is refused (outcome
+  `warning`, nothing deleted) rather than keeping the wrong ones.
+- **A new schedule waits** for its first due time after diskyard first saw
+  it (`since`), as backup jobs do. A run that is late by more than 10
+  minutes is a `catch-up`; each due time starts one run.
+- **State** in `/var/lib/diskyard/snapshots/<share in lower case>/`:
+  `run.json` (the latest run), `history.json` (newest 50), `run.log`,
+  `scheduler.json` (`{"since", "lastStart", "startError"}`), the request
+  file and the lock. One lock per share, held by a run and by every change
+  made through diskyard (`409 running` while held).
+
+A run record: `{"trigger": "schedule|catch-up", "unit", "started",
+"finished", "outcome": "running|ok|warning|failed", "result": "<sentence>",
+"snapshot", "period", "removed": [], "durationSeconds"}`. `warning` means
+the snapshot was taken (or none was due) but pruning was refused or a
+deletion failed. A run whose record says running and whose lock nobody
+holds reads as failed ("The run ended without finishing ...").
+
+### Previous Versions (SMB) and snapshots over NFS
+
+Two per-share switches, each refused on a plain folder with the reason
+("Share "docs": Previous Versions show the share's snapshots, and
+/srv/docs is a plain folder on ext4, so it cannot be snapshotted; ..."),
+and on a ZFS dataset with `snapdir=disabled`:
+
+- `smb.previousVersions` writes `vfs_shadow_copy2` with
+  `shadow:mountpoint` (the share's folder), `shadow:snapdir`
+  (`.zfs/snapshot` or `.snapshots`), `shadow:snapprefix =
+  ^diskyard-[a-z][a-z]*$`, `shadow:delimiter = _`, `shadow:format =
+  _%Y-%m-%d_%H.%M.%SZ`, `shadow:localtime = no`, `shadow:sort = desc`.
+  Samba splits a name at the first delimiter, matches the part before it
+  against the prefix and reads the rest, delimiter included, with the
+  format; so only diskyard's snapshots are listed, at the right UTC times.
+  Module order: `full_audit shadow_copy2 acl_xattr recycle`: the audit log
+  sees every request as the client made it; shadow_copy2 must turn an
+  `@GMT` path into the snapshot path before acl_xattr reads that file's
+  ACL; recycle is last so a delete is moved within the live share.
+- `nfs.browseSnapshots` ("let NFS clients browse snapshots"): on ZFS each
+  snapshot under `.zfs/snapshot` is a filesystem of its own, mounted on
+  demand; knfsd follows (and triggers) that mount only with `crossmnt`, so
+  each client of the export gets `crossmnt`. Proven on Ubuntu 24.04
+  (OpenZFS 2.2): without it a client sees an empty directory; with it NFS
+  v4 and v3 clients list `.zfs/snapshot/<name>` and read from it, also
+  with an explicit `fsid` (mountd gives the snapshot its own id, not the
+  export's). `crossmnt` also lets clients into any other filesystem
+  mounted inside the share's folder, such as a child dataset, with the
+  export's rules. On Btrfs nothing is added: a snapshot is a subvolume on
+  the same mount, which knfsd crosses anyway; so NFS clients see
+  `.snapshots` whether or not this is on (`alwaysVisible: true`). Clients
+  see the snapshot with the share's device number (and inode 256 for each
+  subvolume's top), so tools that detect loops by device and inode may
+  warn.
+- **Read-only, whatever the export allows.** A ZFS snapshot is read-only,
+  and diskyard's Btrfs snapshots are made read-only; a write from a client
+  whose root is not squashed fails too (proven over NFS v3 and v4 on every
+  trial system).
+- **Hidden `.zfs`.** diskyard does not change `snapdir`: with the default
+  `hidden`, `.zfs` is not in listings but is reachable by typing it, over
+  SMB, NFS and locally.
+- `previousVersionsFrom` and `snapshotsFrom` (`zfs` or `btrfs`) are set by
+  diskyard from the folder at every save; what a client sends is replaced.
+  Each is "" while its switch is off.
+
+### Units and the sandbox
+
+- **`diskyard-volume@ID.service`** makes a change for the web service: a
+  folder as a dataset or subvolume, a limit, a snapshot taken or deleted by
+  hand. The web service writes `/var/lib/diskyard/volume/ID.json` (ID: 16
+  letters a-z, 2-7) and runs `systemctl start -- diskyard-volume@ID.service`,
+  which blocks until the oneshot ends; the unit runs `diskyard volume do
+  ID`, which takes the request (deleting it), checks it as a client's
+  input, makes the change in-process and leaves `ID.result.json`
+  (`{"ok", "code", "message", "share", "snapshot"}`). The command line and
+  stdio MCP make the change themselves; the fake host too.
+- **`diskyard-snapshot@SHARE.service`** is one scheduled run, started
+  `--no-block` by the daemon as backup jobs are.
+- Both run without a mount namespace (no `ProtectSystem`, `PrivateTmp`,
+  `PrivateDevices`): `zfs create` mounts the new dataset, and the mount must
+  be the host's. They keep `NoNewPrivileges`, a capability bounding set
+  (`CAP_SYS_ADMIN` and the file ones), `DevicePolicy=closed` with only
+  `/dev/zfs`, `SystemCallFilter=@system-service @mount`, `AF_UNIX` only,
+  `IPAddressDeny=any`, `RestrictNamespaces`, `MemoryDenyWriteExecute`.
+- `diskyard.service` needs nothing new: it reads through `statfs`,
+  `/proc/self/mountinfo`, `zfs list` over `/dev/zfs`, the unprivileged
+  Btrfs ioctls and sysfs, and sees a new dataset's mount because its
+  namespace receives the host's mount events (proven in the trial).
+- Every command is checked by `system.CheckVolumeCommand` before it runs:
+
+```
+zfs list -Hp -o name,used,referenced,refquota,usedbysnapshots,mountpoint,snapdir DATASET
+zfs list -Hp -t snapshot -d 1 -o name,creation,used,referenced DATASET
+zfs create [-o refquota=BYTES] POOL/CHILD
+zfs set refquota=BYTES|none POOL/CHILD
+zfs snapshot POOL/CHILD@DISKYARD-NAME
+zfs destroy POOL/CHILD@DISKYARD-NAME | POOL/CHILD (an empty one just made)
+btrfs subvolume create PATH
+btrfs subvolume snapshot -r PATH PATH/.snapshots/DISKYARD-NAME
+btrfs subvolume delete PATH/.snapshots/DISKYARD-NAME | PATH (an empty one just made)
+btrfs qgroup limit BYTES|none PATH
+```
+
+  Each with a two-minute timeout.
+
+### HTTP API
+
+| Method and path | Body | Result | Role |
+|---|---|---|---|
+| `GET /api/volumes[?refresh=1]` | | `{"volumes": [Volume], "checkedAt"}`, a look up to 60 s old unless `refresh=1` | any |
+| `GET /api/shares/{name}/volume` | | `Volume`, looked at now | any |
+| `GET /api/folders/options?path=` | | `{"path", "options": [{"kind", "available", "reason", "dataset", "canLimit", "limitReason"}]}`, directory, dataset, subvolume in that order | any |
+| `POST /api/folders` | adds `"kind"`, `"limitBytes"` | 204 | admin |
+| `PUT /api/shares/{name}/limit` | `{"limitBytes": N\|null}` (required) | 200 `Volume` | admin |
+| `GET /api/shares/{name}/snapshots` | | `{"share", "volume": Volume, "snapshots": [Snapshot], "checkedAt"}`, newest first | any |
+| `POST /api/shares/{name}/snapshots` | none | 201 `{"share", "snapshot"}` | admin |
+| `DELETE /api/shares/{name}/snapshots/{snapshot}` | | 204 | admin |
+| `GET /api/shares/{name}/snapshots/history` | | `{"runs": [Record]}`, newest first | any |
+| `GET /api/shares/{name}/snapshots/log` | | `{"share", "text", "truncated"}` | any |
+
+`Volume`:
+
+```json
+{"share": "media", "path": "/tank/media", "kind": "dataset", "filesystem": "zfs",
+ "dataset": "tank/media", "subvolumeId": 0,
+ "usedBytes": 1234, "limitBytes": 4398046511104, "snapshotsBytes": 5678,
+ "canSetLimit": true, "limitReason": "",
+ "snapshots": {"canSnapshot": true, "reason": "", "count": 42, "diskyard": 40,
+               "newest": "RFC3339|null",
+               "schedule": {"keep": {"frequent": 0, "hourly": 24, "daily": 7, "weekly": 4, "monthly": 6},
+                            "at": "00:00", "weekday": "sun", "dayOfMonth": 1,
+                            "text": "hourly (keep 24), daily at 00:00 (keep 7), ..."} | null,
+               "nextRun": "RFC3339|null", "lastRun": Record|null, "running": false,
+               "startError": "", "listError": ""},
+ "snapshotDir": ".zfs/snapshot",
+ "previousVersions": {"enabled": true, "canEnable": true, "reason": "",
+                      "where": "In Windows, a file's or folder's Properties, Previous Versions; ..."},
+ "nfsSnapshots": {"enabled": true, "canEnable": true, "reason": "", "path": ".zfs/snapshot",
+                  "listed": false, "alwaysVisible": false,
+                  "where": "Under the mount, in .zfs/snapshot/<snapshot>, read-only. ..."},
+ "error": ""}
+```
+
+`usedBytes`, `limitBytes` and `snapshotsBytes` are null when unknown or
+none. `reason`s say why not; `canEnable` is also false while the share's
+SMB (or NFS) is off. `listed` is false for a dataset with `snapdir=hidden`.
+`error` is set when the folder could not be read, and the rest is then
+empty.
+
+`Snapshot`: `{"name", "created": "RFC3339|null", "origin":
+"scheduled|manual|other", "period", "usedBytes", "referencedBytes",
+"canDelete", "keptAs"}`; `keptAs` is the period retention keeps a
+scheduled snapshot for, "" when the next run deletes it.
+
+Errors: `422 invalid` (a plain folder, no quotas, a limit out of range,
+deleting another tool's snapshot, a subvolume with a limit at creation,
+`limitBytes` missing or not a whole number), `404 not_found` (no share, no
+such snapshot), `409 running` (the share's lock is held, or a manual
+snapshot was taken this very second), `503 start_failed` (systemd would not
+start `diskyard-volume@.service`). A share's JSON gains
+`smb.previousVersions`, `smb.previousVersionsFrom`,
+`nfs.browseSnapshots`, `nfs.snapshotsFrom`. `GET /api/session` features
+gain `volumes`, `snapshots`, `previousVersions`, `nfsSnapshots` (all true).
+Event `snapshots` with `{"share"}` after a change or a run.
+
+### Audit, alerts, metrics
+
+- Audit actions: `folder.create` (target the path), `share.limit`,
+  `snapshot.create` and `snapshot.delete` (target `share@snapshot`), and
+  `snapshot.run` (actor `diskyard` via `schedule`; outcome `ok`, `warning`
+  or `failed`).
+- Alert source `snapshots` (between `maintenance` and `services`; unreadable
+  key `snapshot:unreadable`), all degraded:
+  `snapshot:SHARE:missing` (a schedule for a share that is gone),
+  `:unsupported` (a schedule on a folder that cannot have snapshots),
+  `:failed` (the last run failed), `:prune-refused` (the last run's outcome
+  was warning), `:start-failed`, and `:overdue` (the smallest period's due
+  time passed more than 30 minutes ago with no run since).
+- Metrics, label `share`: `diskyard_share_used_bytes`,
+  `diskyard_share_limit_bytes` (absent without a limit),
+  `diskyard_snapshots`, `diskyard_snapshot_newest_timestamp_seconds`,
+  `diskyard_snapshot_last_run_timestamp_seconds`,
+  `diskyard_snapshot_last_run_success`, `diskyard_snapshot_running`. The
+  volume figures come from the last look (refreshed every 5 minutes by the
+  monitor).
+
+### Command line and MCP
+
+| Command | Does |
+|---|---|
+| `folder add PATH [--as directory\|dataset\|subvolume] [--limit SIZE]` | a new folder of that kind |
+| `volume list [--json] [--refresh]` | every share's folder: kind, where, used, limit, snapshots, schedule |
+| `volume limit SHARE SIZE\|none` | set or remove the limit (SIZE: bytes, or 500G, 1.5T, 2TiB) |
+| `volume options PATH [--json]` | what a new folder could be |
+| `volume do ID` | what `diskyard-volume@ID.service` runs |
+| `snapshot list SHARE [--json]` | the snapshots, the schedule, and where SMB and NFS clients find them |
+| `snapshot take SHARE`, `snapshot rm SHARE NAME` | by hand |
+| `snapshot history SHARE [--json]`, `snapshot log SHARE` | the runs |
+| `snapshot run SHARE` | what `diskyard-snapshot@SHARE.service` runs |
+| `share add\|set ... --previous-versions --nfs-snapshots` | the two switches (`=false` turns off) |
+
+All need root except with `--dev`; `snapshot run` refuses `--dev`. MCP:
+`get_volumes`, `list_snapshots {share}`, `get_folder_options {path}`
+(read-only); `create_snapshot {share}`, `delete_snapshot {share,
+snapshot}` (destructive), `set_share_limit {share, limitBytes}`;
+`create_folder` gains `kind` and `limitBytes`; the share schema gains the
+four fields.
+
+### Dev and demo
+
+`DIR/volumes.json` describes the fake host's datasets, Btrfs filesystems
+(with or without quotas) and subvolumes and their snapshots;
+`DIR/snapshots.json` its `snapshots` list. On the fake host every change and
+every scheduled run happens in-process. The demo has `media` on ZFS dataset
+`tank/media` (4 TiB limit; hourly 24, daily 7, weekly 4, monthly 6, with
+seven months of retained snapshots, one manual and two of sanoid's;
+Previous Versions and NFS browsing on), `archive` on a Btrfs subvolume at
+`/srv/archive` (quotas off, so no limit and why; daily 14, weekly 8 at
+01:00; Previous Versions and NFS browsing on), and the plain-folder shares
+showing why they cannot.

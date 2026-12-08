@@ -74,6 +74,9 @@ func Samba(st *model.State) string {
 			kv("recycle:touch", "yes")
 			kv("recycle:directory_mode", "0770")
 		}
+		for _, p := range s.ShadowParams() {
+			kv(p[0], p[1])
+		}
 		// The two presets, then the extra options by name. Validation has
 		// checked every name against the allowlist and every value by its
 		// kind, and refused a name the share's fields or switches write.
@@ -105,7 +108,7 @@ func exportsPath(p string) string {
 	return b.String()
 }
 
-func clientOptions(c model.NFSClient, fsid int) string {
+func clientOptions(c model.NFSClient, fsid int, crossmnt bool) string {
 	opts := []string{"rw"}
 	if c.ReadOnly {
 		opts[0] = "ro"
@@ -133,6 +136,9 @@ func clientOptions(c model.NFSClient, fsid int) string {
 	if fsid != 0 {
 		opts = append(opts, fmt.Sprintf("fsid=%d", fsid))
 	}
+	if crossmnt {
+		opts = append(opts, "crossmnt")
+	}
 	return strings.Join(opts, ",")
 }
 
@@ -151,11 +157,20 @@ func NFS(st *model.State) string {
 	for _, s := range shares {
 		b.WriteString(exportsPath(s.Path))
 		for _, c := range s.NFS.Clients {
-			fmt.Fprintf(&b, " %s(%s)", c.Host, clientOptions(c, s.NFS.FSID))
+			fmt.Fprintf(&b, " %s(%s)", c.Host, clientOptions(c, s.NFS.FSID, snapshotCrossmnt(s)))
 		}
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// snapshotCrossmnt reports whether a share's export needs crossmnt so NFS
+// clients can browse its snapshots: each ZFS snapshot is a filesystem of
+// its own, mounted on demand under .zfs/snapshot, and knfsd follows such a
+// mount (and triggers it) only with crossmnt. Btrfs snapshots are
+// subvolumes on the same mount, which knfsd crosses without it.
+func snapshotCrossmnt(s model.Share) bool {
+	return s.NFS.BrowseSnapshots && s.NFS.SnapshotsFrom == model.VersionsZFS
 }
 
 // HasSMB and HasNFS report whether any share uses the protocol at all, so a
