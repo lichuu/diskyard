@@ -89,6 +89,9 @@ type OperationView struct {
 	// Schedule is the "maintenance" entry's, null when it has none.
 	Schedule *ScheduleView `json:"schedule"`
 	NextRun  *time.Time    `json:"nextRun"`
+	// NextRuns are the next three scheduled runs, NextRun first; empty
+	// without a schedule.
+	NextRuns []time.Time `json:"nextRuns"`
 	// LastRun is the latest run, finished or not.
 	LastRun *maint.Record `json:"lastRun"`
 	// StartError says why diskyard could not start the last run.
@@ -206,13 +209,14 @@ func (a *App) poolView(p storage.Pool) PoolView {
 	v.MaintenanceError = strings.Join(st.errs, "; ")
 	now := a.now()
 	for _, op := range system.PoolOperations(p.Kind) {
-		o := OperationView{Name: op, Label: maint.Label(op), LastRun: st.records[op]}
+		o := OperationView{Name: op, Label: maint.Label(op), LastRun: st.records[op], NextRuns: []time.Time{}}
 		if e, ok := a.maintEntry(p.Name, op); ok {
 			sv := scheduleView(e.Schedule)
 			o.Schedule = &sv
 			if t := sched.Next(e.Schedule, now.Local()); !t.IsZero() {
 				o.NextRun = &t
 			}
+			o.NextRuns = sched.NextN(e.Schedule, now.Local(), 3)
 		}
 		e, _ := a.maintEntry(p.Name, op)
 		switch {

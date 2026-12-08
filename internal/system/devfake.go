@@ -26,6 +26,11 @@ import (
 //	pbs-<backup>.json       proxmox-backup-client snapshot list
 //	kopia-<backup>.json     kopia snapshot list
 //	smbstatus.json          smbstatus --json
+//	journal-smbd_audit.json journalctl -o json -t smbd_audit (the audit log)
+//
+// testparm-smb.conf.txt, when present, is what testparm -s prints for a
+// copy of smb.conf (the import reads it; testparm stays installed without
+// it).
 //
 // A file may start with a line "# exit N": the tool then exits with status
 // N, and the rest of the file is its output. <file>.stderr, when present, is
@@ -33,7 +38,7 @@ import (
 var fakeTools = map[string]string{
 	"lsblk": "lsblk.json", "smartctl": "smartctl-*.json", "zpool": "zpool-list.txt",
 	"restic": "restic-*.json", "borg": "borg-*.json", "proxmox-backup-client": "pbs-*.json",
-	"kopia": "kopia-*.json", "smbstatus": "smbstatus.json",
+	"kopia": "kopia-*.json", "smbstatus": "smbstatus.json", "journalctl": "journal-smbd_audit.json",
 }
 
 // The backup tools, the file name prefix of each, and the flag the
@@ -90,7 +95,7 @@ func (r *DevRunner) runFake(tool string, args []string) (Result, error) {
 		last = args[len(args)-1]
 	}
 	switch tool {
-	case "lsblk", "smbstatus":
+	case "lsblk", "smbstatus", "journalctl":
 		res, _, err := r.fakeFile(fakeTools[tool])
 		return res, err
 	case "smartctl":

@@ -167,7 +167,7 @@ func TestDemoBackups(t *testing.T) {
 	if err := json.Unmarshal(get(t, h, "/api/session", cookie), &sess); err != nil {
 		t.Fatal(err)
 	}
-	if f, _ := json.Marshal(sess["features"]); string(f) != `{"audit":true,"backupJobs":true,"backups":true,"clients":true,"events":true,"folders":true,"keys":false,"maintenance":true,"push":false,"storage":true}` {
+	if f, _ := json.Marshal(sess["features"]); string(f) != `{"audit":true,"backupJobs":true,"backups":true,"clients":true,"disconnect":true,"events":true,"folders":true,"import":true,"keys":false,"maintenance":true,"push":false,"schedulePreview":true,"serviceStart":true,"shareAudit":true,"smbOptions":true,"smbPresets":true,"storage":true,"testSSH":true}` {
 		t.Errorf("features: %s", f)
 	}
 }

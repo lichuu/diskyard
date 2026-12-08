@@ -191,8 +191,8 @@ func (j *Job) pruneArgs() []string {
 
 func (j *Job) checkArgs() []string {
 	a := []string{"check"}
-	if s := j.cfg().Verify.ReadDataSubset; s != "" {
-		a = append(a, "--read-data-subset="+s)
+	if v := j.cfg().Verify; v != nil && v.ReadDataSubset != "" {
+		a = append(a, "--read-data-subset="+v.ReadDataSubset)
 	}
 	return j.restic(a...)
 }

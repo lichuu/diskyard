@@ -19,7 +19,8 @@ const backupUsage = `usage: diskyard backup list [--json]
        diskyard backup plan NAME      print every step of a run and a verify, changing nothing
        diskyard backup run NAME       make a backup now (what diskyard-backup@NAME.service runs)
        diskyard backup verify NAME    check the repository now (diskyard-backup-verify@NAME.service)
-       diskyard backup log NAME       print the end of the latest run's log (--verify: the verify's)`
+       diskyard backup log NAME       print the end of the latest run's log (--verify: the verify's)
+       diskyard backup test-ssh NAME  test each pull source's SSH connection as a run makes it (as root)`
 
 func (c *cli) backup(args []string) error {
 	if len(args) == 0 {
@@ -35,6 +36,8 @@ func (c *cli) backup(args []string) error {
 		return c.backupRun(sub, rest)
 	case "log":
 		return c.backupLog(rest)
+	case "test-ssh":
+		return c.backupTestSSH(rest)
 	}
 	return usagef("unknown backup command %q\n%s", sub, backupUsage)
 }

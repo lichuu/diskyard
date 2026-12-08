@@ -180,7 +180,9 @@ type HeartbeatView struct {
 type JobView struct {
 	Schedule ScheduleView `json:"schedule"`
 	NextRun  *time.Time   `json:"nextRun"`
-	Running  bool         `json:"running"`
+	// NextRuns are the next three scheduled runs, NextRun first.
+	NextRuns []time.Time `json:"nextRuns"`
+	Running  bool        `json:"running"`
 	// RunningKind is backup or verify while Running, else "".
 	RunningKind string `json:"runningKind"`
 	// Step is the step running now, "" when nothing runs.
@@ -234,6 +236,7 @@ func (a *App) jobView(e system.BackupConfig) *JobView {
 	if t := job.Next(j.Schedule, now.Local()); !t.IsZero() {
 		v.NextRun = &t
 	}
+	v.NextRuns = sched.NextN(j.Schedule, now.Local(), 3)
 	for _, s := range j.Sources {
 		v.Sources = append(v.Sources, JobSourceView{Kind: s.Kind(), Label: job.Label(s), RequireContent: s.RequireContent})
 	}

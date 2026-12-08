@@ -34,6 +34,9 @@ var adminOnly = map[string]bool{
 	"POST /api/keys":                             true,
 	"DELETE /api/keys/{id}":                      true,
 	"POST /api/push/test":                        true,
+	"POST /api/import":                           true,
+	"POST /api/services/{service}/start":         true,
+	"POST /api/backups/{name}/test-ssh":          true,
 }
 
 func TestEveryRouteHasARole(t *testing.T) {
@@ -139,7 +142,15 @@ func TestViewerCanLookButNotChange(t *testing.T) {
 		if method != http.MethodGet || keyRoutes[p] || p == "GET /api/events" {
 			continue
 		}
-		if w := f.do(method, path, "", token); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {
+		w := f.do(method, path, "", token)
+		if adminGETs[p] {
+			// Reads that show what a viewer never sees elsewhere.
+			if w.Code != http.StatusForbidden {
+				t.Errorf("viewer GET %s: %d %s, want 403", path, w.Code, w.Body)
+			}
+			continue
+		}
+		if w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {
 			t.Errorf("viewer GET %s: %d %s", path, w.Code, w.Body)
 		}
 	}

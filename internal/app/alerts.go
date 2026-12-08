@@ -203,19 +203,34 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 		s         system.ServiceStatus
 		shares    int
 		proto     string
+		cli       string
 	}{
-		{"service:samba:stopped", "Samba", status.Samba, smb, "SMB"},
-		{"service:nfs:stopped", "The NFS server", status.NFS, nfs, "NFS"},
+		{"service:samba:stopped", "Samba", status.Samba, smb, "SMB", "smb"},
+		{"service:nfs:stopped", "The NFS server", status.NFS, nfs, "NFS", "nfs"},
 	} {
-		if !svc.s.Installed || svc.shares == 0 || svc.s.Active == "active" {
+		if !svc.s.Installed || svc.shares == 0 {
+			continue
+		}
+		if svc.s.Active == "active" {
+			// Running now, but not at the next boot.
+			if svc.s.Enabled == "disabled" {
+				add(strings.TrimSuffix(svc.key, "stopped")+"disabled", fmt.Sprintf("%s is running but does not start at boot, so %d %s shared over %s will be unreachable after a restart; use Start on the status page (diskyard service start %s), or systemctl enable %s.",
+					svc.name, svc.shares, plural(svc.shares, "share", "shares"), svc.proto, svc.cli, svc.s.Unit))
+			}
 			continue
 		}
 		if svc.s.Active == "unknown" {
 			g.failed["services"] = "systemd could not say whether " + svc.name + " is running"
 			continue
 		}
-		add(svc.key, fmt.Sprintf("%s is %s, so %d %s shared over %s cannot be reached; start it with systemctl start %s.",
-			svc.name, svc.s.Active, svc.shares, plural(svc.shares, "share", "shares"), svc.proto, svc.s.Unit))
+		add(svc.key, fmt.Sprintf("%s is %s, so %d %s shared over %s cannot be reached; use Start on the status page (diskyard service start %s), or systemctl enable --now %s.",
+			svc.name, svc.s.Active, svc.shares, plural(svc.shares, "share", "shares"), svc.proto, svc.cli, svc.s.Unit))
+	}
+	// A share a file a person wrote still defines (an import whose lines
+	// were not removed yet).
+	for _, d := range status.Duplicates {
+		add("files:duplicate:"+d.Protocol+":"+d.Share, fmt.Sprintf("Share %s is still defined in %s (lines %s, %s) as well as by diskyard; remove those lines, then choose I have removed them in the web console, or run diskyard apply.",
+			d.Share, d.File, d.Lines, d.What))
 	}
 	if !status.InSync {
 		add("files:drift", "The generated Samba or NFS files differ from the stored shares ("+strings.Join(status.Drift, ", ")+"); run \"diskyard apply\" to write them again.")

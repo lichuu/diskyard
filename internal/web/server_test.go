@@ -398,8 +398,11 @@ func TestErrorMapping(t *testing.T) {
 
 	w = f.do("POST", "/api/preview", `{"share":{"name":"films","path":"`+filepath.Join(f.dir, "mnt/media")+
 		`","smb":{"enabled":true,"access":"public"}},"original":"media"}`, cookie)
-	var prev map[string]string
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &prev) != nil || !strings.Contains(prev["samba"], "[films]") || prev["nfs"] == "" {
+	var prev struct {
+		Samba, NFS string
+		Warnings   []string
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &prev) != nil || !strings.Contains(prev.Samba, "[films]") || prev.NFS == "" || prev.Warnings == nil {
 		t.Fatalf("preview: %d %s", w.Code, w.Body)
 	}
 }
@@ -599,7 +602,7 @@ func TestDemoSession(t *testing.T) {
 	if err := json.Unmarshal(f.do("GET", "/api/session", "", "").Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"authenticated":false,"demo":true,"demoResetMinutes":30,"features":{"audit":true,"backupJobs":false,"backups":false,"clients":true,"events":true,"folders":true,"keys":false,"maintenance":true,"push":false,"storage":true},"methods":{"oidc":false,"oidcName":"","password":false},"role":"","setupNeeded":false,"version":"test-version"}`
+	want := `{"authenticated":false,"demo":true,"demoResetMinutes":30,"features":{"audit":true,"backupJobs":false,"backups":false,"clients":true,"disconnect":true,"events":true,"folders":true,"import":true,"keys":false,"maintenance":true,"push":false,"schedulePreview":true,"serviceStart":true,"shareAudit":true,"smbOptions":true,"smbPresets":true,"storage":true,"testSSH":false},"methods":{"oidc":false,"oidcName":"","password":false},"role":"","setupNeeded":false,"version":"test-version"}`
 	if b, _ := json.Marshal(got); string(b) != want {
 		t.Fatalf("session:\n%s\nwant\n%s", b, want)
 	}

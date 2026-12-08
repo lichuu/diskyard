@@ -127,3 +127,18 @@ func Describe(s system.JobSchedule) string {
 	}
 	return s.At + " on " + strings.Join(s.Days, ", ")
 }
+
+// NextN is the next n scheduled times after now, in now's location; fewer
+// when the schedule has none within 70 days of the last one found.
+func NextN(s system.JobSchedule, now time.Time, n int) []time.Time {
+	out := []time.Time{}
+	t := now
+	for len(out) < n {
+		t = Next(s, t)
+		if t.IsZero() {
+			break
+		}
+		out = append(out, t)
+	}
+	return out
+}

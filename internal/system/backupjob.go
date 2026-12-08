@@ -233,6 +233,9 @@ func cleanAbs(p string) bool {
 	return p != "" && len(p) <= maxJobPathLen && filepath.IsAbs(p) && filepath.Clean(p) == p && !hasControlChar(p)
 }
 
+// ValidateSchedule checks a schedule as the config does.
+func ValidateSchedule(s JobSchedule) error { return validSchedule(s) }
+
 func validSchedule(s JobSchedule) error {
 	if !atRe.MatchString(s.At) {
 		return fmt.Errorf("at must be a time of day as HH:MM (00:00 to 23:59), got %q", s.At)

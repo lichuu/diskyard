@@ -55,6 +55,16 @@ type SMB struct {
 	// RecycleBin moves files deleted over SMB into .recycle/<user> inside
 	// the share (Samba's vfs_recycle). Nothing ever empties it.
 	RecycleBin bool `json:"recycleBin"`
+	// WindowsACLs keeps Windows access lists set from Windows clients in
+	// extended attributes (Samba's vfs_acl_xattr); see DESIGN.md, "Shares:
+	// extra options, presets, import".
+	WindowsACLs bool `json:"windowsAcls"`
+	// Audit logs folders made, renames and deletions to the journal
+	// (Samba's vfs_full_audit, journalctl -t smbd_audit).
+	Audit bool `json:"audit"`
+	// Extra holds smb.conf parameters beyond what diskyard models, by
+	// name; only those in SMBOptions, each value checked by its kind.
+	Extra map[string]string `json:"extra"`
 }
 
 const (
@@ -186,6 +196,11 @@ func ValidateHost(h string) error {
 }
 
 func (s *SMB) validate() error {
+	// Extra options are checked even while SMB is off: nothing else stops
+	// them reaching the file the moment it is turned on.
+	if err := s.validateExtras(); err != nil {
+		return err
+	}
 	if !s.Enabled {
 		return nil
 	}
@@ -232,12 +247,23 @@ func (s *SMB) validate() error {
 }
 
 // VFSModules lists the Samba vfs modules a share loads, in the order Samba
-// stacks them, or nil for none.
+// stacks them (the first is nearest the client), or nil for none.
+// full_audit comes first so it records each request as the client made it,
+// with the outcome the client got (a delete, not the recycle bin's rename);
+// recycle comes last, nearest the filesystem, so the access check of
+// acl_xattr above it has already passed when it moves a file away.
 func (s *SMB) VFSModules() []string {
-	if s.RecycleBin {
-		return []string{"recycle"}
+	var mods []string
+	if s.Audit {
+		mods = append(mods, "full_audit")
 	}
-	return nil
+	if s.WindowsACLs {
+		mods = append(mods, "acl_xattr")
+	}
+	if s.RecycleBin {
+		mods = append(mods, "recycle")
+	}
+	return mods
 }
 
 func (n *NFS) validate() error {

@@ -38,6 +38,8 @@ var allowedTools = map[string]bool{
 	"lsblk": true, "smartctl": true, "zpool": true,
 	// Read-only list of connected clients (internal/clients).
 	"smbstatus": true,
+	// Read-only: the audit log of a share (ShareAudit), fixed arguments.
+	"journalctl": true,
 	// Read-only backup status (internal/backup); the argument lists are fixed there.
 	"restic": true, "borg": true, "proxmox-backup-client": true, "kopia": true,
 }

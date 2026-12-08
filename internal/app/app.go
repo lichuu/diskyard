@@ -143,6 +143,9 @@ func sameJSON(a, b any) bool {
 type Result struct {
 	Revision int      `json:"revision"`
 	Warnings []string `json:"warnings"`
+	// Disconnect says what happened to the people connected to the share,
+	// when the change asked for them to be disconnected; absent otherwise.
+	Disconnect *DisconnectResult `json:"disconnect,omitempty"`
 }
 
 // hostError turns an error from the system layer into an app error. The system
@@ -238,7 +241,7 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 		return Result{}, invalid("%s", err)
 	}
 	if check != nil {
-		if err := a.checkShare(ctx, check); err != nil {
+		if err := a.checkShare(ctx, check, false); err != nil {
 			return Result{}, err
 		}
 	}
@@ -246,11 +249,14 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 	if err != nil {
 		return Result{}, hostError(err)
 	}
+	if check != nil {
+		warnings = append(warnings, a.shareWarnings(check)...)
+	}
 	next.Revision = cur.Revision + 1
 	if err := a.Store.Save(next); err != nil {
 		// The files are now ahead of the state; Status shows that as drift
 		// and Re-apply puts the files back in line with what is stored.
-		return Result{}, &Error{Code: CodeInternal, Msg: "The change was applied to the host but could not be saved (" + a.Sys.Scrub(err.Error()) + "); the files now differ from the stored shares, use Re-apply to put them back."}
+		return Result{}, &Error{Code: CodeInternal, Msg: "The change was applied to the host but could not be saved (" + a.Sys.Scrub(err.Error()) + "); the files now differ from the stored shares; write them again (Write the files again in the web console, or diskyard apply)."}
 	}
 	if warnings == nil {
 		warnings = []string{}
@@ -260,8 +266,9 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 
 // checkShare checks what validation cannot: the directory on disk, and for
 // SMB the accounts the share names and the sections already in smb.conf. It
-// only reads, so Preview can use it too.
-func (a *App) checkShare(ctx context.Context, sh *model.Share) error {
+// only reads, so Preview can use it too. adopting is set by the import,
+// whose share is the hand-written section of the same name.
+func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) error {
 	if err := a.Sys.CheckPath(sh.Path); err != nil {
 		var missing *system.MissingPathError
 		if errors.As(err, &missing) {
@@ -281,8 +288,11 @@ func (a *App) checkShare(ctx context.Context, sh *model.Share) error {
 	if err != nil {
 		return &Error{Code: CodeInternal, Msg: err.Error()}
 	}
-	if clash != "" {
+	if clash != "" && !adopting {
 		return invalid("%s already has a section [%s] that diskyard did not write; pick another name or remove that section.", a.Sys.Cfg.SambaMain, clash)
+	}
+	if err := a.checkExtraAccounts(ctx, sh); err != nil {
+		return err
 	}
 	if u := sh.SMB.ForceUser; u != "" {
 		ok, err := a.Sys.UserExists(ctx, u)
@@ -344,30 +354,47 @@ func (a *App) createShare(ctx context.Context, revision int, sh model.Share) (Re
 	})
 }
 
+// ChangeOptions are what a share change may also be asked to do.
+type ChangeOptions struct {
+	// Disconnect closes every SMB connection to the share once the files
+	// are written and reloaded (smbcontrol smbd close-share), so people
+	// lose access now rather than when they next connect.
+	Disconnect bool
+}
+
+func optionsOf(opts []ChangeOptions) ChangeOptions {
+	if len(opts) > 0 {
+		return opts[0]
+	}
+	return ChangeOptions{}
+}
+
 // UpdateShare replaces the share called name; sh.Name may differ, which renames it.
-func (a *App) UpdateShare(ctx context.Context, revision int, name string, sh model.Share) (Result, error) {
-	return a.updateShare(ctx, fromClient(revision), name, func(model.Share) (model.Share, error) { return sh, nil })
+func (a *App) UpdateShare(ctx context.Context, revision int, name string, sh model.Share, opts ...ChangeOptions) (Result, error) {
+	return a.updateShare(ctx, fromClient(revision), name, func(model.Share) (model.Share, error) { return sh, nil }, optionsOf(opts))
 }
 
 // UpdateShareLatest is UpdateShare for the command line (see CreateShareLatest).
-func (a *App) UpdateShareLatest(ctx context.Context, name string, sh model.Share) (Result, error) {
-	return a.updateShare(ctx, latest, name, func(model.Share) (model.Share, error) { return sh, nil })
+func (a *App) UpdateShareLatest(ctx context.Context, name string, sh model.Share, opts ...ChangeOptions) (Result, error) {
+	return a.updateShare(ctx, latest, name, func(model.Share) (model.Share, error) { return sh, nil }, optionsOf(opts))
 }
 
 // EditShare changes the share called name by calling edit on the stored copy,
 // all under the lock, so a change made by another process between reading the
 // share and saving it is never overwritten. The command line uses it to change
 // only the fields it was given.
-func (a *App) EditShare(ctx context.Context, name string, edit func(cur model.Share) (model.Share, error)) (Result, error) {
-	return a.updateShare(ctx, latest, name, edit)
+func (a *App) EditShare(ctx context.Context, name string, edit func(cur model.Share) (model.Share, error), opts ...ChangeOptions) (Result, error) {
+	return a.updateShare(ctx, latest, name, edit, optionsOf(opts))
 }
 
-func (a *App) updateShare(ctx context.Context, revision int, name string, edit func(cur model.Share) (model.Share, error)) (Result, error) {
-	return a.mutate(ctx, "share.update", name, revision, func(st model.State) (model.State, *model.Share, error) {
+func (a *App) updateShare(ctx context.Context, revision int, name string, edit func(cur model.Share) (model.Share, error), opt ChangeOptions) (Result, error) {
+	var before, after model.Share
+	res, err := a.mutate(ctx, "share.update", name, revision, func(st model.State) (model.State, *model.Share, error) {
 		i := st.Find(name)
 		if i < 0 {
 			return st, nil, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no share named %q.", name)}
 		}
+		before = st.Shares[i]
 		sh, err := edit(st.Shares[i])
 		if err != nil {
 			return st, nil, err
@@ -376,28 +403,39 @@ func (a *App) updateShare(ctx context.Context, revision int, name string, edit f
 			return st, nil, invalid("A share named %q already exists (names are case-insensitive).", sh.Name)
 		}
 		st.Shares[i] = sh
+		after = sh
 		return st, &sh, nil
 	})
+	if err == nil && opt.Disconnect {
+		res.Disconnect = a.disconnect(ctx, before, &after)
+	}
+	return res, err
 }
 
-func (a *App) DeleteShare(ctx context.Context, revision int, name string) (Result, error) {
-	return a.deleteShare(ctx, fromClient(revision), name)
+func (a *App) DeleteShare(ctx context.Context, revision int, name string, opts ...ChangeOptions) (Result, error) {
+	return a.deleteShare(ctx, fromClient(revision), name, optionsOf(opts))
 }
 
 // DeleteShareLatest is DeleteShare for the command line (see CreateShareLatest).
-func (a *App) DeleteShareLatest(ctx context.Context, name string) (Result, error) {
-	return a.deleteShare(ctx, latest, name)
+func (a *App) DeleteShareLatest(ctx context.Context, name string, opts ...ChangeOptions) (Result, error) {
+	return a.deleteShare(ctx, latest, name, optionsOf(opts))
 }
 
-func (a *App) deleteShare(ctx context.Context, revision int, name string) (Result, error) {
-	return a.mutate(ctx, "share.delete", name, revision, func(st model.State) (model.State, *model.Share, error) {
+func (a *App) deleteShare(ctx context.Context, revision int, name string, opt ChangeOptions) (Result, error) {
+	var before model.Share
+	res, err := a.mutate(ctx, "share.delete", name, revision, func(st model.State) (model.State, *model.Share, error) {
 		i := st.Find(name)
 		if i < 0 {
 			return st, nil, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no share named %q.", name)}
 		}
+		before = st.Shares[i]
 		st.Shares = append(st.Shares[:i], st.Shares[i+1:]...)
 		return st, nil, nil
 	})
+	if err == nil && opt.Disconnect {
+		res.Disconnect = a.disconnect(ctx, before, nil)
+	}
+	return res, err
 }
 
 // Reapply writes the files again from the stored state. The shares do not
@@ -442,6 +480,10 @@ func (a *App) reapplyLocked(ctx context.Context, revision int) (Result, error) {
 type Rendered struct {
 	Samba File `json:"samba"`
 	NFS   File `json:"nfs"`
+	// Warnings are what Preview found that would not stop a save, such
+	// as a filesystem without the extended attributes Windows permissions
+	// need; absent outside Preview.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type File struct {
@@ -482,10 +524,12 @@ func (a *App) Preview(ctx context.Context, sh model.Share, original string) (Ren
 	if err := st.Validate(); err != nil {
 		return Rendered{}, invalid("%s", err)
 	}
-	if err := a.checkShare(ctx, &sh); err != nil {
+	if err := a.checkShare(ctx, &sh, false); err != nil {
 		return Rendered{}, err
 	}
-	return a.rendered(&st), nil
+	r := a.rendered(&st)
+	r.Warnings = append([]string{}, a.shareWarnings(&sh)...)
+	return r, nil
 }
 
 // View is everything GET /api/state returns.

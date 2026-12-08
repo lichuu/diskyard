@@ -74,6 +74,15 @@ func Samba(st *model.State) string {
 			kv("recycle:touch", "yes")
 			kv("recycle:directory_mode", "0770")
 		}
+		// The two presets, then the extra options by name. Validation has
+		// checked every name against the allowlist and every value by its
+		// kind, and refused a name the share's fields or switches write.
+		for _, p := range s.SMB.PresetParams() {
+			kv(p[0], p[1])
+		}
+		for _, name := range s.SMB.ExtraNames() {
+			kv(name, s.SMB.Extra[name])
+		}
 	}
 	return b.String()
 }

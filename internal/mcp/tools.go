@@ -28,7 +28,10 @@ type tool struct {
 	Annotations annotations    `json:"annotations"`
 
 	changes bool
-	call    func(ctx context.Context, a *app.App, args json.RawMessage) (value any, target string, err error)
+	// privileged reads are offered only where changes are: they show what
+	// a viewer never sees (the hand-written shares an import would take).
+	privileged bool
+	call       func(ctx context.Context, a *app.App, args json.RawMessage) (value any, target string, err error)
 }
 
 // --- schemas ---
@@ -89,6 +92,10 @@ func shareSchema() map[string]any {
 		"createMask":    map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new files, such as 0664, or empty for the Samba default."},
 		"directoryMask": map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new directories, such as 0775, or empty for the Samba default."},
 		"recycleBin":    boolean("true to move files deleted over SMB into .recycle/<user> inside the share instead of deleting them. Nothing ever empties it, so it grows until someone deletes from it on the host. Usually false."),
+		"windowsAcls":   boolean("true for Windows permissions: Windows clients can see and edit file permissions (vfs acl_xattr, map acl inherit, store dos attributes). The filesystem needs extended attributes and POSIX ACLs; preview_share warns when it lacks them. Usually false."),
+		"audit":         boolean("true to log who makes folders, renames and deletes what over SMB (not files written) to the system journal (vfs full_audit; read with journalctl -t smbd_audit). Usually false."),
+		"extra": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"},
+			"description": `Extra Samba options by canonical lower-case name, e.g. {"veto files": "/.DS_Store/Thumbs.db/", "hosts allow": "192.0.2.0/24"}. Only the options get_smb_options lists are allowed, each with its kind of value; anything else is refused. Empty or omitted for none.`},
 	}, "enabled")
 	nfs := object(props{
 		"enabled": boolean("true to export the share over NFS (mostly Linux and other Unix clients)."),
@@ -108,10 +115,15 @@ func shareSchema() map[string]any {
 // --- arguments ---
 
 type shareArgs struct {
-	Revision *int            `json:"revision"`
-	Name     *string         `json:"name"`
-	Share    json.RawMessage `json:"share"`
-	Original string          `json:"original"`
+	Revision   *int            `json:"revision"`
+	Name       *string         `json:"name"`
+	Share      json.RawMessage `json:"share"`
+	Original   string          `json:"original"`
+	Disconnect bool            `json:"disconnect"`
+}
+
+func disconnectSchema() map[string]any {
+	return boolean("true to close every SMB connection to the share once the change is saved (smbcontrol smbd close-share), so people lose access now instead of when they next connect; clients still allowed reconnect on their own. NFS mounts cannot be closed. Optional; default false. The result's disconnect says how many sessions were closed.")
 }
 
 // decodeShare decodes a share strictly. The four top-level fields the schema
@@ -508,11 +520,12 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "update_share",
-		Description: "Replace the settings of the share called name with share, then write the configuration and reload the services. share is the whole share, not just the fields to change: start from get_share and edit it. share.name may differ from name, which renames the share. Removing a user or a client takes their access away. Checked first and rolled back on failure, so an error means nothing changed. Returns the new revision and any warnings.",
+		Description: "Replace the settings of the share called name with share, then write the configuration and reload the services. share is the whole share, not just the fields to change: start from get_share and edit it. share.name may differ from name, which renames the share. Removing a user or a client takes their access away for new connections; an open SMB connection keeps the old access until it ends unless disconnect is true (get_share_clients says who is connected). Checked first and rolled back on failure, so an error means nothing changed. Returns the new revision, any warnings and, with disconnect, what happened to the connections.",
 		InputSchema: object(props{
-			"revision": revisionSchema(),
-			"name":     nameSchema("The current name of the share to change."),
-			"share":    shareSchema(),
+			"revision":   revisionSchema(),
+			"name":       nameSchema("The current name of the share to change."),
+			"share":      shareSchema(),
+			"disconnect": disconnectSchema(),
 		}, "revision", "name", "share"),
 		Annotations: withTitle(annotations{DestructiveHint: true}, "Update a share"),
 		changes:     true,
@@ -534,23 +547,25 @@ var allTools = []*tool{
 			if err != nil {
 				return nil, "", err
 			}
-			res, err := a.UpdateShare(ctx, *args.Revision, *args.Name, sh)
+			res, err := a.UpdateShare(ctx, *args.Revision, *args.Name, sh, app.ChangeOptions{Disconnect: args.Disconnect})
 			return res, *args.Name, err
 		},
 	},
 	{
 		Name:        "delete_share",
-		Description: "Delete the share called name: clients lose access to it at once. The directory and its files are not touched. Returns the new revision and any warnings.",
+		Description: "Delete the share called name: new connections are refused at once; an open SMB connection keeps working until it ends unless disconnect is true (get_share_clients says who is connected). The directory and its files are not touched. Returns the new revision, any warnings and, with disconnect, what happened to the connections.",
 		InputSchema: object(props{
-			"revision": revisionSchema(),
-			"name":     nameSchema("The name of the share to delete."),
+			"revision":   revisionSchema(),
+			"name":       nameSchema("The name of the share to delete."),
+			"disconnect": disconnectSchema(),
 		}, "revision", "name"),
 		Annotations: withTitle(annotations{DestructiveHint: true}, "Delete a share"),
 		changes:     true,
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
 			var args struct {
-				Revision *int    `json:"revision"`
-				Name     *string `json:"name"`
+				Revision   *int    `json:"revision"`
+				Name       *string `json:"name"`
+				Disconnect bool    `json:"disconnect"`
 			}
 			if err := decodeArgs("delete_share", raw, &args); err != nil {
 				return nil, "", err
@@ -561,7 +576,7 @@ var allTools = []*tool{
 			if err := needName("delete_share", args.Name); err != nil {
 				return nil, "", err
 			}
-			res, err := a.DeleteShare(ctx, *args.Revision, *args.Name)
+			res, err := a.DeleteShare(ctx, *args.Revision, *args.Name, app.ChangeOptions{Disconnect: args.Disconnect})
 			return res, *args.Name, err
 		},
 	},

@@ -363,6 +363,14 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"POST /api/push/subscriptions":               s.handlePushSubscribe,
 		"DELETE /api/push/subscriptions/{id}":        s.handlePushUnsubscribe,
 		"POST /api/push/test":                        s.handlePushTest,
+		"GET /api/smb/options":                       s.handleSMBOptions,
+		"GET /api/import":                            s.handleImportPreview,
+		"POST /api/import":                           s.handleImport,
+		"GET /api/shares/{name}/clients":             s.handleShareClients,
+		"GET /api/shares/{name}/audit":               s.handleShareAudit,
+		"POST /api/services/{service}/start":         s.handleServiceStart,
+		"GET /api/schedule/preview":                  s.handleSchedulePreview,
+		"POST /api/backups/{name}/test-ssh":          s.handleTestSSH,
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -409,6 +417,14 @@ func viewerMay(pattern, method string) bool {
 		return true
 	}
 	return viewerPOSTs[pattern]
+}
+
+// adminGETs are reads that show what viewers never see elsewhere: the
+// hand-written shares an import would take (their settings and file
+// lines) and a share's audit log (file paths). Only an admin may call them.
+var adminGETs = map[string]bool{
+	"GET /api/import":              true,
+	"GET /api/shares/{name}/audit": true,
 }
 
 // keyRoutes manage API keys. They need an interactive admin session: never a
@@ -649,6 +665,9 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 			// A monitor key, or any role not known here: default deny.
 			refuse("a monitor key", "This key is a monitor key: it can read only /api/health and /metrics.")
 			return
+		case p.role != RoleAdmin && adminGETs[pattern]:
+			refuse("a viewer", "Only an admin can see this.")
+			return
 		case p.role != RoleAdmin && !viewerMay(pattern, r.Method):
 			if p.key {
 				refuse("a viewer key", "This key can look but not change anything.")
@@ -728,7 +747,9 @@ func (s *Server) roleOf(r *http.Request) string {
 // features tells the UI which pages to show.
 func (s *Server) features() map[string]bool {
 	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "backupJobs": s.App.HasJobs(),
-		"maintenance": true, "audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff}
+		"maintenance": true, "audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff,
+		"smbOptions": true, "smbPresets": true, "import": true, "disconnect": true, "serviceStart": true,
+		"schedulePreview": true, "testSSH": s.App.HasJobs(), "shareAudit": true}
 }
 
 // handleHealth is the overall answer: 200 with the status, or with
@@ -993,6 +1014,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 type shareBody struct {
 	Revision *int        `json:"revision"`
 	Share    model.Share `json:"share"`
+	// Disconnect (PUT only) closes the SMB connections to the share once
+	// the change is saved.
+	Disconnect bool `json:"disconnect"`
 }
 
 func (s *Server) writeResult(w http.ResponseWriter, res app.Result, err error) {
@@ -1026,7 +1050,7 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	var res app.Result
 	if err == nil {
-		res, err = s.App.UpdateShare(r.Context(), *body.Revision, name, body.Share)
+		res, err = s.App.UpdateShare(r.Context(), *body.Revision, name, body.Share, app.ChangeOptions{Disconnect: body.Disconnect})
 	}
 	target := name
 	if body.Share.Name != "" && body.Share.Name != name {
@@ -1042,8 +1066,13 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 	rev, err := strconv.Atoi(r.URL.Query().Get("revision"))
 	if err != nil {
 		err = &app.Error{Code: app.CodeInvalid, Msg: "revision is required as a number in the query string."}
-	} else {
-		res, err = s.App.DeleteShare(r.Context(), rev, name)
+	}
+	disconnect := false
+	if err == nil {
+		disconnect, err = flagParam(r, "disconnect")
+	}
+	if err == nil {
+		res, err = s.App.DeleteShare(r.Context(), rev, name, app.ChangeOptions{Disconnect: disconnect})
 	}
 	s.logResult("share delete", name, err)
 	s.writeResult(w, res, err)
@@ -1079,7 +1108,11 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"samba": out.Samba.Content, "nfs": out.NFS.Content})
+	warnings := out.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"samba": out.Samba.Content, "nfs": out.NFS.Content, "warnings": warnings})
 }
 
 func (s *Server) handleAddUser(w http.ResponseWriter, r *http.Request) {

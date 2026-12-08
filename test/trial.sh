@@ -29,7 +29,7 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 smartmontools >/dev/null
+	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 smartmontools attr >/dev/null
 	# The recycle bin module: a separate package before Samba 4.20.
 	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
 	smb=smbd
@@ -81,7 +81,7 @@ revision() { api GET state | sed 's/^[0-9]* //; s/.*"revision":\([0-9]*\).*/\1/'
 expect "state needs a session" 401 GET state
 expect "wrong password is refused" 401 POST login '{"password":"nope-nope"}'
 expect "login" 204 POST login '{"password":"trial-admin-pass"}'
-check "status sees the services" sh -c "curl -s -b $J $A/state | grep -q '\"samba\":{\"installed\":true,\"active\":\"active\",\"unit\":\"$smb\"}' && curl -s -b $J $A/state | grep -q '\"nfs\":{\"installed\":true,\"active\":\"active\"' && curl -s -b $J $A/state | grep -q '\"includePresent\":true'"
+check "status sees the services" sh -c "curl -s -b $J $A/state | grep -q '\"samba\":{\"installed\":true,\"active\":\"active\",\"unit\":\"$smb\",\"enabled\":\"enabled\",\"canStart\":false}' && curl -s -b $J $A/state | grep -q '\"nfs\":{\"installed\":true,\"active\":\"active\"' && curl -s -b $J $A/state | grep -q '\"includePresent\":true'"
 
 expect "add user scanner" 204 POST users '{"name":"scanner","password":"scan-pass-1"}'
 expect "add user reader" 204 POST users '{"name":"reader","password":"read-pass-1"}'
@@ -224,6 +224,95 @@ check "MCP: lists its tools and reads the status" sh -c 'printf "%s\n%s\n%s\n" "
 refuse "MCP: no changing tools without --allow-changes" sh -c 'printf "%s\n%s\n" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"trial\",\"version\":\"0\"}}}" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" | diskyard mcp | grep -q "\"name\":\"create_share\""'
 check "CLI: share rm" diskyard share rm bin
 check "CLI: share rm leaves the files" test -d /srv/bin-test/.recycle
+
+# --- extra Samba options and the two presets, with the audit log read
+# from the journal by the sandboxed service
+check "CLI: an extra option, Windows permissions and the audit log" diskyard share set scans --option "veto files=/*.tmp/" --windows-acls --audit
+check "testparm accepts them, in diskyard's module order" sh -c 'testparm -s 2>/dev/null | tee /dev/stderr | grep -q "vfs objects = full_audit acl_xattr" && testparm -s 2>/dev/null | grep -q "veto files = /\*.tmp/"'
+check "SMB: writes still work with Windows permissions" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt audited.txt'
+refuse "SMB: a vetoed name cannot be written" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt junk.tmp'
+check "the file kept a Windows access list" sh -c 'getfattr -n security.NTACL /srv/scans/audited.txt >/dev/null 2>&1 || python3 -c "import os; os.getxattr(\"/srv/scans/audited.txt\", \"security.NTACL\")"'
+# The audit log records folders made, renames and deletions (not a file
+# written: Samba has no operation for that apart from every open).
+check "SMB: make a folder, rename a file, delete both" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' -c 'mkdir audit-dir; rename audited.txt audit-renamed.txt; del audit-renamed.txt; rmdir audit-dir'
+check "the journal has the audit lines, as smbd_audit" sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do journalctl -q --no-pager -t smbd_audit | grep -q "scanner|[^|]*|scans|renameat|ok|" && { journalctl -q --no-pager -t smbd_audit | tail -4; exit 0; }; sleep 1; done; echo "nothing under smbd_audit; the journal of the last two minutes says:"; journalctl -q --no-pager --since -2min -o short | grep -i -e audit -e scans | tail -6; exit 1'
+# Paths relative to the share; a folder Samba makes under a temporary name
+# and renames (newer Samba does) is one mkdirat line of its real name.
+curl -s -b $J "$A/shares/scans/audit?lines=50" >/tmp/audit.json
+check "API: the share's audit log shows the folder made and the rename" sh -c 'cat /tmp/audit.json; grep -q "\"operation\":\"mkdirat\",\"result\":\"ok\",\"path\":\"audit-dir\"" /tmp/audit.json && grep -q "\"operation\":\"renameat\",\"result\":\"ok\",\"path\":\"audited.txt|audit-renamed.txt\"" /tmp/audit.json && ! grep -q TMPNAME /tmp/audit.json'
+check "API: the command it gives finds the same lines by hand" sh -c "curl -s -b $J '$A/shares/scans/audit?lines=50' | python3 -c 'import json, sys; print(json.load(sys.stdin)[\"command\"])' >/tmp/auditcmd; cat /tmp/auditcmd; sh /tmp/auditcmd | grep -q 'scans|unlinkat|ok|.*audit-dir'"
+check "CLI: share audit" sh -c 'diskyard share audit scans | tee /dev/stderr | grep -q "scanner .*mkdirat .*audit-dir"'
+expect "API: an option outside the list is refused" 422 POST preview '{"share":{"name":"scans","path":"/srv/scans","smb":{"enabled":true,"browseable":true,"access":"public","users":{},"extra":{"root preexec":"/bin/true"}},"nfs":{"enabled":false,"clients":[]}},"original":"scans"}'
+check "CLI: options and presets off again" diskyard share set scans --no-option "veto files" --windows-acls=false --audit=false
+
+# --- disconnect: the sandboxed service closes open sessions with smbcontrol
+(echo ls; sleep 30) | smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' >/dev/null 2>&1 &
+smbpid=$!
+sleep 3
+check "API: the share's clients name the open session" sh -c "curl -s -b $J $A/shares/scans/clients | tee /dev/stderr | grep -q '\"users\":\[\"scanner\"\]'"
+python3 - "$A" "$J" <<'PY' >/tmp/put.json
+import json, sys, http.cookiejar, urllib.request
+jar = http.cookiejar.MozillaCookieJar(sys.argv[2]); jar.load()
+o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+st = json.load(o.open(sys.argv[1] + "/state"))
+sh = [s for s in st["shares"] if s["name"] == "scans"][0]
+sh["comment"] = "closed for a while"
+print(json.dumps({"revision": st["revision"], "share": sh, "disconnect": True}))
+PY
+api PUT shares/scans "$(cat /tmp/put.json)" >/tmp/put.out
+check "API: change the share and close its sessions" sh -c 'cat /tmp/put.out; grep -q "\"closed\":true" /tmp/put.out'
+sleep 2
+refuse "the session no longer has the share open" sh -c 'smbstatus -S 2>/dev/null | grep -q "^scans "'
+check "the disconnect is in the audit log" sh -c 'diskyard log -n 20 --json | grep -q share.disconnect'
+kill $smbpid 2>/dev/null; wait $smbpid 2>/dev/null
+
+# --- start a stopped service from the API
+systemctl disable --now nfs-server >/dev/null 2>&1
+check "status says NFS is stopped, and that it can be started" sh -c "curl -s -b $J $A/state | grep -q '\"canStart\":true'"
+expect "API: start NFS" 200 POST services/nfs/start
+check "NFS runs and starts at boot" sh -c 'systemctl is-active nfs-server && systemctl is-enabled nfs-server'
+check "the kernel exports the share again" sh -c 'exportfs -v | grep -q /srv/scans'
+expect "API: an unknown service is refused" 404 POST services/ftp/start
+
+# --- import a share written by hand in smb.conf and /etc/exports
+mkdir -p /srv/handmade && chgrp users /srv/handmade && chmod 2775 /srv/handmade
+cp /etc/samba/smb.conf /tmp/smb.conf.before
+python3 - <<'PY'
+p = "/etc/samba/smb.conf"
+lines = open(p).read().split("\n")
+i = next(n for n, l in enumerate(lines) if l.strip().startswith("include") and "diskyard.conf" in l)
+lines[i:i] = ["[handmade]", "\tpath = /srv/handmade", "\tvalid users = scanner", "\tread only = no", "\thide dot files = no", ""]
+open(p, "w").write("\n".join(lines))
+PY
+echo '/srv/handmade 127.0.0.1(rw,sync,no_subtree_check)' >>/etc/exports
+exportfs -ra; systemctl reload "$smb" 2>/dev/null || systemctl restart "$smb"
+api GET import >/tmp/import.out
+check "API: import preview finds the hand-written share, ready" python3 -c "
+import json; d = json.loads(open('/tmp/import.out').read().split(' ', 1)[1]); print(d)
+it = [x for x in d['items'] if x['name'] == 'handmade'][0]
+assert it['status'] == 'ready' and it['nfs'] and it['share']['smb']['extra'].get('hide dot files') == 'no', it"
+check "CLI: import --dry-run" sh -c 'diskyard import --dry-run | grep -q "handmade: ready"'
+expect "API: import it" 200 POST import "{\"revision\":$(revision),\"names\":[\"handmade\"]}"
+check "the generated file has it" grep -q '^\[handmade\]' /etc/samba/diskyard.conf
+check "status names the lines to remove" sh -c 'diskyard status | grep -q "still defined by hand: handmade"'
+cp /tmp/smb.conf.before /etc/samba/smb.conf
+sed -i '\|^/srv/handmade |d' /etc/exports
+check "re-apply after removing the hand-written lines" diskyard apply
+check "status is clean again" sh -c 'diskyard status | grep -q "no share is also defined by hand"'
+check "SMB: the imported share works" smbclient //127.0.0.1/handmade -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt imported.txt'
+check "NFS: the kernel exports it once" sh -c 'test "$(exportfs -v | grep -c "^/srv/handmade")" = 1'
+check "CLI: share rm handmade" diskyard share rm handmade
+
+# --- a line added by hand for a folder diskyard exports: exportfs reports a
+# duplicate, saves go on, and status names the line
+mkdir -p /srv/twice
+echo '/srv/twice 127.0.0.1(rw,sync,no_subtree_check)' >>/etc/exports
+check "CLI: an NFS share of a folder /etc/exports exports too" diskyard share add twice --path /srv/twice --no-smb --nfs 127.0.0.1
+check "status names the hand-written line" sh -c 'diskyard status | tee /dev/stderr | grep -q "still defined by hand: twice"'
+check "a later save goes on while the line stays" diskyard share set twice --comment "exported twice"
+check "NFS: the kernel exports it" sh -c 'exportfs -v | grep -q "^/srv/twice"'
+sed -i '\|^/srv/twice |d' /etc/exports
+check "CLI: share rm twice" diskyard share rm twice
 
 # --- live updates: a stream from the sandboxed service sees the next change
 curl -s -N -b $J --max-time 30 $A/events >/tmp/events.out 2>/dev/null &

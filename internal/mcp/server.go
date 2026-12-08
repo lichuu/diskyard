@@ -105,7 +105,7 @@ func (s *Server) initialize(params json.RawMessage) (any, *RPCError) {
 func (s *Server) tools() []*tool {
 	var out []*tool
 	for _, t := range allTools {
-		if !t.changes || s.AllowChanges {
+		if (!t.changes && !t.privileged) || s.AllowChanges {
 			out = append(out, t)
 		}
 	}
@@ -133,6 +133,9 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *RP
 	t := findTool(p.Name)
 	if t == nil {
 		return nil, invalidParams("Unknown tool %q.", p.Name)
+	}
+	if t.privileged && !s.AllowChanges {
+		return nil, invalidParams("%s shows what only a connection that may change the host can see, and this connection cannot.", p.Name)
 	}
 	if t.changes && !s.AllowChanges && s.ReadOnlyNote != "" {
 		return nil, invalidParams("%s changes the host, and this connection is read-only. %s", p.Name, s.ReadOnlyNote)

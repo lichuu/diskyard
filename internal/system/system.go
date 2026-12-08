@@ -73,8 +73,9 @@ func (s *System) CheckPath(path string) error {
 // Apply writes the generated files for st and reloads the services.
 //
 // Order matters: the Samba file is checked by testparm before anything on the
-// host changes, the NFS file is rolled back if exportfs rejects it, and only
-// then is the Samba file moved into place. A returned error means the host was
+// host changes, the NFS file is rolled back if exportfs rejects it (a
+// duplicate of a hand-written line is not a rejection, see readExportfs), and
+// only then is the Samba file moved into place. A returned error means the host was
 // left as it was, unless the error says that putting it back failed too.
 // Warnings are problems that did not stop the change, such as a service that
 // is not running.
@@ -144,26 +145,25 @@ func (s *System) Apply(ctx context.Context, st *model.State) (warnings []string,
 			if !s.Runner.Has("exportfs") {
 				return nil
 			}
-			res, err := s.Runner.Run(ctx, "exportfs", []string{"-ra"}, "")
-			if err == nil && res.Code != 0 {
-				err = errors.New(firstLines(res.Stderr, 2))
-			}
-			if err != nil {
+			// The old file may hold a duplicate of a hand-written line too
+			// (an import not yet tidied up); like the change, that is no
+			// failure to reload.
+			if _, err := s.reloadExports(ctx); err != nil {
 				return fmt.Errorf("the previous exports file %s was put back but the NFS server could not reload it (%v), so the exports in effect may not match it", s.Cfg.NFSExports, err)
 			}
 			return nil
 		}
 		if s.Runner.Has("exportfs") {
-			res, runErr := s.Runner.Run(ctx, "exportfs", []string{"-ra"}, "")
-			if runErr != nil || res.Code != 0 {
-				var failure error
-				if runErr != nil {
-					failure = fmt.Errorf("could not reload NFS exports: %w", runErr)
-				} else {
-					failure = fmt.Errorf("the NFS server rejected the exports: %s", firstLines(res.Stderr, 4))
+			dups, reloadErr := s.reloadExports(ctx)
+			if reloadErr != nil {
+				var refusal *exportfsRefusal
+				failure := fmt.Errorf("could not reload NFS exports: %w", reloadErr)
+				if errors.As(reloadErr, &refusal) {
+					failure = fmt.Errorf("the NFS server rejected the exports: %s", refusal.msg)
 				}
 				return nil, withRollback(failure, restoreNFS())
 			}
+			warnings = append(warnings, duplicateWarnings(st, dups)...)
 		}
 	}
 
@@ -196,6 +196,14 @@ type ServiceStatus struct {
 	Active    string `json:"active"` // "active", "inactive", "failed" or "unknown"
 	// Unit is the systemd unit found for the service, "" when none was.
 	Unit string `json:"unit"`
+	// Enabled is what "systemctl is-enabled" prints for the unit
+	// (enabled, disabled, static, masked, ...), "unknown" when there is no
+	// unit or systemd could not say.
+	Enabled string `json:"enabled"`
+	// CanStart says whether POST /api/services/{smb|nfs}/start would do
+	// something: the unit exists, is not masked, and is stopped or not
+	// enabled.
+	CanStart bool `json:"canStart"`
 }
 
 // The unit names each service has across the supported systems, in the order
@@ -218,6 +226,10 @@ type Status struct {
 	// InSync is whether the files on disk match what the stored shares render to.
 	InSync bool     `json:"inSync"`
 	Drift  []string `json:"drift"`
+	// Duplicates are stored shares that a file a person wrote defines too
+	// (smb.conf and what it includes, /etc/exports, /etc/exports.d): until
+	// those lines are removed the service has two definitions.
+	Duplicates []Duplicate `json:"duplicates"`
 }
 
 // service reports the first of units that systemd knows and whether it runs.
@@ -308,8 +320,8 @@ func (s *System) onDisk(path, want string, used bool) bool {
 
 func (s *System) Status(ctx context.Context, st *model.State) Status {
 	out := Status{
-		Samba:       ServiceStatus{Installed: s.Runner.Has("testparm")},
-		NFS:         ServiceStatus{Installed: s.Runner.Has("exportfs")},
+		Samba:       s.serviceStatus(ctx, ServiceSMB, sambaUnits),
+		NFS:         s.serviceStatus(ctx, ServiceNFS, nfsUnits),
 		IncludeLine: s.includeLine(),
 		Drift:       []string{},
 	}
@@ -318,8 +330,7 @@ func (s *System) Status(ctx context.Context, st *model.State) Status {
 	if err != nil {
 		out.IncludeError = err.Error()
 	}
-	out.Samba.Unit, out.Samba.Active = s.service(ctx, sambaUnits)
-	out.NFS.Unit, out.NFS.Active = s.service(ctx, nfsUnits)
+	out.Duplicates = s.duplicates(st)
 	if !s.onDisk(s.Cfg.SambaInclude, render.Samba(st), render.HasSMB(st)) {
 		out.Drift = append(out.Drift, s.Cfg.SambaInclude)
 	}

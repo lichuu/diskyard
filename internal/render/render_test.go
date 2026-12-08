@@ -303,3 +303,25 @@ func TestRecycleBinAnyAccess(t *testing.T) {
 		}
 	}
 }
+
+// Every switch and extra options: vfs objects in the fixed order, each
+// module's settings after it, then the extra options sorted by name.
+func TestSambaPresetsAndOptions(t *testing.T) {
+	all := recycleShare("all")
+	all.SMB.WindowsACLs, all.SMB.Audit = true, true
+	all.SMB.Extra = map[string]string{"veto files": "/*.tmp/Thumbs.db/", "hosts allow": "192.0.2.0/24 EXCEPT 192.0.2.9",
+		"case sensitive": "yes", "max connections": "10"}
+	opts := smbShare("opts", model.AccessPublic, nil)
+	opts.SMB.Extra = map[string]string{"hide dot files": "no"}
+	audit := smbShare("audit", model.AccessSecure, map[string]string{"alice": "rw"})
+	audit.SMB.Audit = true
+	st := &model.State{Shares: []model.Share{all, opts, audit}}
+	if err := st.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out := Samba(st)
+	golden(t, "presets.samba.conf", out)
+	if Samba(st) != out {
+		t.Error("not deterministic")
+	}
+}

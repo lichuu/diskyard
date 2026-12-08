@@ -76,7 +76,7 @@ python3 /tmp/gatus.py & gatuspid=$!
 
 # --- diskyard and the job
 install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
-install -m 0644 "$here/diskyard.service" "$here/diskyard-backup@.service" "$here/diskyard-backup-verify@.service" /etc/systemd/system/
+install -m 0644 "$here/diskyard.service" "$here/diskyard-backup@.service" "$here/diskyard-backup-verify@.service" "$here/diskyard-backup-ssh@.service" /etc/systemd/system/
 check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
 sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
 # "export" lines, as a file written for a shell script has them
@@ -145,6 +145,38 @@ sed 's/^/      /' /tmp/plan.out | head -40
 refuse "plan shows no secret" grep -E "trial-restic-pass|trial-gatus-token" /tmp/plan.out
 check "plan changed nothing" sh -c '[ "$(snaps)" = 0 ] && ! lvs tvg/diskyard-nightly-vm-102-disk-0 >/dev/null 2>&1'
 check "backup list names the job" sh -c 'diskyard backup list | grep -q nightly'
+
+echo "--- the SSH test: the sandboxed service starts diskyard-backup-ssh@nightly, which uses root's key"
+# post is a function of this script, so it runs here and "sh -c" checks
+# the status it printed and the answer it left in /tmp/post.out.
+cat >/tmp/sshtest.py <<'PY'
+import json, sys
+d = json.load(open("/tmp/post.out"))
+print(d)
+r = d["results"]
+if sys.argv[1] == "ok":
+    sys.exit(0 if len(r) == 2 and all(x["ok"] for x in r) else 1)
+sys.exit(0 if not r[0]["ok"] and "host key" in r[0]["error"] and not r[1]["ok"] and "does not exist" in r[1]["error"] else 1)
+PY
+code=$(post backups/nightly/test-ssh "$KV")
+check "a viewer key may not test SSH" sh -c "cat /tmp/post.out; [ '$code' = 403 ]"
+code=$(post backups/nightly/test-ssh)
+check "API: both pull sources answer" sh -c "[ '$code' = 200 ] && python3 /tmp/sshtest.py ok || { echo 'status $code'; cat /tmp/post.out; false; }"
+# Result reads "success" for a unit that never ran too, so the journal
+# must show it ran.
+check "it ran in its own unit" sh -c 'systemctl show -p Result --value diskyard-backup-ssh@nightly.service | grep -qx success && journalctl -q --no-pager -u diskyard-backup-ssh@nightly.service | tee /dev/stderr | grep -q "Finished\|Deactivated successfully"'
+check "its result is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/backup/nightly/ssh-test.json)" = "root 600"'
+check "CLI: test-ssh" sh -c 'diskyard backup test-ssh nightly | tee /dev/stderr | grep -c "^ok" | grep -qx 2'
+check "the test is in the audit log" sh -c 'diskyard log -n 20 --json | grep -q backup.test-ssh'
+# A host whose key is not known, and a folder that is not there.
+setjob 'sources=[{"path": "/srv/etc-copy"}, {"pull": "root@127.0.0.2:/srv/nas/gamesaves/", "into": "/var/lib/restic-staging/x"}, {"pull": "root@localhost:/srv/nas/nothing-here/", "into": "/var/lib/restic-staging/y"}]'
+systemctl restart diskyard; sleep 2
+code=$(post backups/nightly/test-ssh)
+check "API: an unknown host key and a missing folder are each named" sh -c "[ '$code' = 200 ] && python3 /tmp/sshtest.py failed || { echo 'status $code'; cat /tmp/post.out; false; }"
+refuse "the test added no host key" grep -q 127.0.0.2 /root/.ssh/known_hosts
+check "CLI: test-ssh exits non-zero when a source fails" sh -c '! diskyard backup test-ssh nightly'
+setjob
+systemctl restart diskyard; sleep 2
 
 echo "--- a run started from the API"
 check "a viewer key may not start a run" sh -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KV"'" '$A'/backups/nightly/run)" = 403 ]'

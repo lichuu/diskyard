@@ -525,3 +525,61 @@ func TestDemoMaintenance(t *testing.T) {
 		t.Errorf("log %+v %v", lg, err)
 	}
 }
+
+// The demo has hand-written shares to import: projects maps cleanly (with
+// its NFS export), photos-old cannot be imported; importing projects
+// leaves the notice to remove the lines, and a reset brings the files back.
+func TestDemoImport(t *testing.T) {
+	a, _ := open(t)
+	v, err := a.ImportPreview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := map[string]app.ImportItem{}
+	for _, it := range v.Items {
+		status[it.Name] = it
+	}
+	p, old := status["projects"], status["photos-old"]
+	if len(v.Items) != 2 || p.Status != "ready" || p.NFS == nil || p.Share.SMB.Extra["veto files"] == "" || p.Share.SMB.Extra["hosts allow"] != "192.0.2.0/24" ||
+		old.Status != "blocked" || !strings.Contains(strings.Join(old.Problems, " "), "root preexec") || len(v.Errors) != 0 {
+		t.Fatalf("%+v", v)
+	}
+	res, err := a.Import(ctx, v.Revision, []string{"projects"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Imported) != 1 || len(res.Imported[0].RemoveFrom) != 2 {
+		t.Fatalf("%+v", res)
+	}
+	st, _ := a.Read(ctx)
+	if len(st.Status.Duplicates) != 2 {
+		t.Errorf("duplicates %+v", st.Status.Duplicates)
+	}
+	if _, err := Reset(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := a.ImportPreview(ctx); err != nil || len(v.Items) != 2 || v.Items[0].Status == "blocked" && v.Items[1].Status == "blocked" {
+		t.Errorf("after reset %+v %v", v, err)
+	}
+}
+
+// The demo's other host operations answer without touching anything.
+func TestDemoHostOperations(t *testing.T) {
+	a, _ := open(t)
+	got, err := a.TestSSH(ctx, "offsite")
+	if err != nil || len(got.Results) == 0 || !got.Results[0].OK {
+		t.Fatalf("test-ssh %+v %v", got, err)
+	}
+	au, err := a.ShareAudit(ctx, "documents", 100)
+	if err != nil || !au.Enabled || len(au.Lines) != 4 || au.Lines[0].Operation != "mkdirat" || au.Lines[0].Path != "Taxes/2026" ||
+		au.Lines[1].Path != "Scan 0412.pdf|Taxes/2026/Receipts.pdf" {
+		t.Fatalf("audit %+v %v", au, err)
+	}
+	if s, err := a.StartService(ctx, "smb"); err != nil || s.Active != "active" {
+		t.Errorf("start %+v %v", s, err)
+	}
+	opts := a.SMBOptions()
+	if len(opts.Options) == 0 {
+		t.Error("no options")
+	}
+}

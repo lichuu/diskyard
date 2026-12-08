@@ -570,14 +570,14 @@ func TestFolderAndShareExtrasCommands(t *testing.T) {
 		t.Fatal(errOut)
 	}
 	run(0, "share", "add", "bin", "--path", "/mnt/backup", "--rw", "alice", "--recycle-bin")
-	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "recycle bin     on") {
+	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "recycle bin          on") {
 		t.Errorf("share show lacks the recycle bin:\n%s", out)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "etc/samba/diskyard.conf")); err != nil || !strings.Contains(string(data), "vfs objects = recycle\n") {
 		t.Errorf("generated file with a recycle bin:\n%s %v", data, err)
 	}
 	run(0, "share", "set", "bin", "--recycle-bin=false")
-	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "recycle bin     off") {
+	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "recycle bin          off") {
 		t.Errorf("after turning the recycle bin off:\n%s", out)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "etc/samba/diskyard.conf")); err != nil || strings.Contains(string(data), "vfs objects") || strings.Contains(string(data), "recycle") {

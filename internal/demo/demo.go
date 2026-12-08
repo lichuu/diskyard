@@ -28,8 +28,9 @@ const (
 )
 
 // Folders are the directories under the share root; photos is left unshared
-// so a visitor has somewhere to add a share.
-var Folders = []string{"media", "photos", "documents", "scans", "backups"}
+// so a visitor has somewhere to add a share, and projects is shared by a
+// section written by hand in smb.conf, for the import.
+var Folders = []string{"media", "photos", "documents", "scans", "backups", "projects"}
 
 // Users are the sample share users, in uid order.
 var Users = []string{"alice", "bob", "scanner"}
@@ -41,13 +42,14 @@ func Shares(root string) []model.Share {
 	return []model.Share{
 		{
 			Name: "media", Path: filepath.Join(root, "media"), Comment: "Films and music",
-			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPublic, Users: noUsers()},
+			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPublic, Users: noUsers(),
+				Extra: map[string]string{"veto files": "/.DS_Store/Thumbs.db/", "delete veto files": "yes"}},
 			NFS: model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.0/24", ReadOnly: true, Squash: model.SquashRoot}}},
 		},
 		{
 			Name: "documents", Path: filepath.Join(root, "documents"), Comment: "Household paperwork",
 			SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPrivate,
-				Users: map[string]string{"alice": model.PermRW, "bob": model.PermRO}},
+				Users: map[string]string{"alice": model.PermRW, "bob": model.PermRO}, WindowsACLs: true, Audit: true},
 			NFS: model.NFS{Clients: noClients()},
 		},
 		{
@@ -66,7 +68,8 @@ func Shares(root string) []model.Share {
 
 // Seed puts the whole fake host back to the sample data, saved at revision:
 // folders, share users, the stand-in smb.conf (which includes the generated
-// file), services all running, the disks, pool and backups (writeHealth),
+// file and holds two shares written by hand, for the import) and
+// /etc/exports, services all running, the disks, pool and backups (writeHealth),
 // the connected clients (writeClients),
 // the shares and the generated files. Start and
 // every reset use it, so the demo always opens the same way, with nothing to
@@ -94,8 +97,9 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := runner.ResetAccounts(Users...); err != nil {
 		return err
 	}
-	conf := system.DevSambaStub + "include = " + sys.Cfg.SambaInclude + "\n"
-	if err := system.WriteAtomic(sys.HostPath(sys.Cfg.SambaMain), []byte(conf), 0o644); err != nil {
+	// smb.conf with two sections written by hand and the include line,
+	// /etc/exports with one line, and the documents share's audit log.
+	if err := writeHandWritten(sys, time.Now()); err != nil {
 		return err
 	}
 	// The disks, pool and backups, with times relative to now.

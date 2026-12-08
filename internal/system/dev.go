@@ -289,18 +289,49 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 		a.Samba = !(len(args) > 0 && args[0] == "-x")
 		r.Accounts[last] = a
 		return r.saved()
+	case "testparm":
+		// The import reads smb.conf through testparm -s on a private copy
+		// named smb.conf; the fake host answers from testparm-smb.conf.txt.
+		if len(args) == 2 && args[0] == "-s" && filepath.Base(args[1]) == "smb.conf" && r.FakeDir != "" {
+			res, _, err := r.fakeFile("testparm-smb.conf.txt")
+			return res, err
+		}
 	case "systemctl":
 		units, _, err := r.units()
 		if err != nil {
 			return Result{Stderr: err.Error(), Code: 1}, nil
 		}
-		state, ok := units[last]
+		value, ok := units[last]
+		state, enabled, _ := strings.Cut(value, ",")
+		if enabled == "" {
+			enabled = "enabled"
+		}
 		switch {
 		case len(args) > 0 && args[0] == "show":
 			if !ok {
 				return Result{Stdout: "not-found\n"}, nil
 			}
 			return Result{Stdout: "loaded\n"}, nil
+		case len(args) > 0 && args[0] == "is-enabled":
+			if !ok {
+				return Result{Stderr: "Failed to get unit file state for " + last + ".service: No such file or directory", Code: 1}, nil
+			}
+			code := 0
+			if enabled != "enabled" && enabled != "static" {
+				code = 1
+			}
+			return Result{Stdout: enabled + "\n", Code: code}, nil
+		case len(args) > 0 && args[0] == "enable":
+			switch {
+			case !ok:
+				return Result{Stderr: "Failed to enable unit: Unit file " + last + ".service does not exist.", Code: 1}, nil
+			case strings.HasPrefix(enabled, "masked"):
+				return Result{Stderr: "Failed to enable unit: Unit file /etc/systemd/system/" + last + ".service is masked.", Code: 1}, nil
+			}
+			if err := r.setUnit(last, "active"); err != nil {
+				return Result{Stderr: err.Error(), Code: 1}, nil
+			}
+			return Result{}, nil
 		case len(args) > 0 && (args[0] == "start" || args[0] == "stop"):
 			// A backup job's or pool operation's unit: started or
 			// stopped, as far as the fake host goes.
@@ -316,6 +347,31 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 		return Result{Stdout: "active\n"}, nil
 	}
 	return Result{}, nil
+}
+
+// setUnit records what a unit now is, in the services file when there is
+// one, so every process on the fake host sees it. Called with r.mu held.
+func (r *DevRunner) setUnit(unit, value string) error {
+	if r.ServicesFile == "" {
+		r.Units[unit] = value
+		return nil
+	}
+	file := map[string]string{}
+	data, err := os.ReadFile(r.ServicesFile)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &file); err != nil {
+			return fmt.Errorf("dev services file %s is damaged: %w", r.ServicesFile, err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	file[unit] = value
+	out, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(r.ServicesFile, out, 0o644)
 }
 
 // backupTool is the program each kind of backup is read with.

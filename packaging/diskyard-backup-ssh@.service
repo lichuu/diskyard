@@ -1,0 +1,18 @@
+[Unit]
+Description=diskyard: SSH test of backup job %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# "Test SSH" in the console starts this unit and waits for it (systemctl
+# start diskyard-backup-ssh@NAME.service), then reads the result it saved in
+# the job's state directory. It runs ssh exactly as a backup run does: as
+# root, with root's keys and known_hosts, which the web daemon cannot read
+# (ProtectHome). Each pull source gets 20 seconds; the remote command is
+# "test -e PATH" or the ls a newest-match pick uses, so nothing changes on
+# either host. "diskyard backup test-ssh NAME" does the same by hand.
+ExecStart=/usr/local/bin/diskyard backup test-ssh --save --config /etc/diskyard/config.json %i
+TimeoutStartSec=45
+# No filesystem sandboxing, like diskyard-backup@.service: the test must
+# reach root's ~/.ssh as a run does, or it would not test what a run does.

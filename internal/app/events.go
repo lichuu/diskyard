@@ -14,7 +14,8 @@ import (
 // Event names.
 const (
 	// EventState: the stored shares or share users changed, or the
-	// generated files were written again. Data {"revision": N}.
+	// generated files were written again, or a service was started. Data
+	// {"revision": N}.
 	EventState = "state"
 	// EventBackups: a backup's status or a job's run changed (a check
 	// finished, a run started, moved to another step or finished). Data
@@ -157,7 +158,7 @@ func (a *App) published(action string, res Result) {
 	switch action {
 	case "share.create", "share.update", "share.delete", "reset":
 		a.Publish(EventState, map[string]int{"revision": res.Revision})
-	case "apply", "user.add", "user.password", "user.delete":
+	case "apply", "user.add", "user.password", "user.delete", "service.start":
 		rev := res.Revision
 		if st, err := a.load(); err == nil {
 			rev = st.Revision

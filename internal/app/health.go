@@ -416,25 +416,29 @@ func (c clientsFS) ReadFile(name string, limit int64) ([]byte, error) {
 // deadline. The error is only ever ctx's.
 func (a *App) Clients(ctx context.Context) (ClientsView, error) {
 	fresh := func(age time.Duration) bool { return age < clientsMaxAge }
-	rep, at, err := a.health.clients.get(ctx, a.now, fresh, clientsDeadline, func(ctx context.Context) clients.Report {
-		var r clients.Report
-		if a.health.clientsProbe != nil {
-			r = a.health.clientsProbe(ctx)
-		} else {
-			r = clients.Probe(ctx, a.Sys.Runner, clientsFS{a.Sys})
-		}
-		for i := range r.Sources {
-			r.Sources[i].Error = a.Sys.Scrub(r.Sources[i].Error)
-		}
-		for i := range r.Notes {
-			r.Notes[i] = a.Sys.Scrub(r.Notes[i])
-		}
-		return r
-	})
+	rep, at, err := a.health.clients.get(ctx, a.now, fresh, clientsDeadline, a.probeClients)
 	if err != nil {
 		return ClientsView{}, err
 	}
 	return ClientsView{Report: rep, CheckedAt: at}, nil
+}
+
+// probeClients reads who is connected now, with the host root scrubbed
+// from the messages.
+func (a *App) probeClients(ctx context.Context) clients.Report {
+	var r clients.Report
+	if a.health.clientsProbe != nil {
+		r = a.health.clientsProbe(ctx)
+	} else {
+		r = clients.Probe(ctx, a.Sys.Runner, clientsFS{a.Sys})
+	}
+	for i := range r.Sources {
+		r.Sources[i].Error = a.Sys.Scrub(r.Sources[i].Error)
+	}
+	for i := range r.Notes {
+		r.Notes[i] = a.Sys.Scrub(r.Notes[i])
+	}
+	return r
 }
 
 // redactURLPassword hides the password of a URL-style repository, such as

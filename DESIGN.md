@@ -72,7 +72,24 @@ the state; `Status` reports that as drift and "Re-apply" resolves it.
 
 `Apply` returns an error only with the host left as it was, with one stated
 exception: if putting the host back fails too, the error says exactly what was
-left behind. Re-apply writes the files from the stored state and does not
+left behind.
+
+`exportfs -ra` exits 1 once it has logged anything as an error, yet loads
+every entry it could read (nfs-utils 2.6.4 on Ubuntu 24.04, 2.8.3 on
+Debian 13, 3.2 on Arch). One
+such message is not a refusal: `duplicated export entries` (or `incompatible
+duplicated export entries` when the options differ), the same client and
+folder in two lines, where the line read first applies and the later one is
+ignored. That is what an import leaves until the person removes the
+hand-written line, and what a line someone adds later for a folder diskyard
+exports looks like. So `System.Apply` (`readExportfs`) takes a non-zero exit
+as a refusal, and rolls back, unless every message is such a duplicate or one
+of exportfs's warnings (`No host name given`, `No options for`, `Failed to
+resolve`, Ubuntu's note on a line without `subtree_check` or
+`no_subtree_check`); the rollback's own reload reads exportfs the same way. A duplicate
+of a folder diskyard exports is shown by `status.duplicates` and health
+(`files:duplicate:nfs:<share>`), not on every save; one between hand-written
+lines only is a save warning, since nothing else reports it. Re-apply writes the files from the stored state and does not
 change the revision. Preview runs steps 2 and 3 and writes nothing, so the
 editor refuses beforehand exactly what a save would refuse.
 
@@ -110,10 +127,10 @@ Errors are `{"error": "<sentence>", "code": "<code>", "detail"?: {...}}`;
 | `POST /api/logout` | | 204 |
 | `GET /api/state` | | see below |
 | `POST /api/shares` | `{"revision", "share"}` | `{"revision", "warnings": []}` |
-| `PUT /api/shares/{name}` | `{"revision", "share"}` | same; `share.name` may differ (rename) |
-| `DELETE /api/shares/{name}?revision=N` | | same |
+| `PUT /api/shares/{name}` | `{"revision", "share", "disconnect"?}` | same; `share.name` may differ (rename); with `disconnect: true` also `"disconnect": {...}` (round 7) |
+| `DELETE /api/shares/{name}?revision=N[&disconnect=1]` | | same |
 | `POST /api/apply` | `{"revision"}` | `{"revision", "warnings": []}` (re-writes the files) |
-| `POST /api/preview` | `{"share", "original"}` | `{"samba": "...", "nfs": "..."}` the files as they would be |
+| `POST /api/preview` | `{"share", "original"}` | `{"samba": "...", "nfs": "...", "warnings": []}` the files as they would be, and what a save would warn about (round 7) |
 | `POST /api/users` | `{"name", "password"}` | 204 |
 | `PUT /api/users/{name}/password` | `{"password"}` | 204 |
 | `DELETE /api/users/{name}` | | 204 |
@@ -143,15 +160,19 @@ A Samba account whose name diskyard does not manage is listed with
 
 ```json
 {
-  "samba": {"installed": true, "active": "active", "unit": "smbd"},
-  "nfs": {"installed": true, "active": "inactive", "unit": "nfs-server"},
+  "samba": {"installed": true, "active": "active", "unit": "smbd", "enabled": "enabled", "canStart": false},
+  "nfs": {"installed": true, "active": "inactive", "unit": "nfs-server", "enabled": "disabled", "canStart": true},
   "includePresent": true,
   "includeError": "",
   "includeLine": "include = /etc/samba/diskyard.conf",
   "inSync": true,
-  "drift": []
+  "drift": [],
+  "duplicates": []
 }
 ```
+
+`enabled`, `canStart` and `duplicates` are round 7 ("Starting a stopped
+service", "Import").
 
 `active` is `active`, `inactive`, `failed` or `unknown`; `unit` is the systemd
 unit that was found (`smbd` or `smb`), empty when none was. `includeError` is
@@ -554,7 +575,9 @@ A root-level tool must be able to say who changed what, and when.
   "revision"?}`. `time` is RFC 3339 UTC. `via` is `web`, `cli`, `mcp` or
   `demo-reset`. `action` is `share.create`, `share.update`, `share.delete`,
   `apply`, `user.add`, `user.password`, `user.delete`, `login`,
-  `login.failed`, `logout`, and `reset` for a demo reset. `target` is the
+  `login.failed`, `logout`, and `reset` for a demo reset (later rounds add
+  more; round 7: `share.import`, `share.disconnect`, `service.start`,
+  `backup.test-ssh`). `target` is the
   share or user name as the client sent it (cut to 200 bytes), empty for
   sign-in events, `apply` and `reset`. `outcome` is `ok` or the app error
   code (`invalid`, `stale`, `busy`, ...). `revision` is present when the
@@ -2965,7 +2988,7 @@ with the ordinary checks. Code: `internal/app/events.go` (the broker),
   | Event | Data | Sent when |
   |---|---|---|
   | `hello` | `{"version"}` | first, on every connect |
-  | `state` | `{"revision"}` | a share is created, changed or deleted, the files are applied, a Samba user is added, changed or deleted, or the demo is reset: the revision now stored |
+  | `state` | `{"revision"}` | a share is created, changed, deleted or imported, the files are applied, a Samba user is added, changed or deleted, a service is started, or the demo is reset: the revision now stored |
   | `backups` | `{"name"}` | a backup's status was read again (`""`: the whole list, at the start and end of a check of all), a job was started, or a job's run changed (seen by the scheduler's 30 s look, at once for runs the fake host simulates) |
   | `alerts` | `{"count"}` | the problems `GET /api/health` lists changed (key, level or message; seen by the monitor's one-minute look), or the alert loop's tracked state changed; `count` is how many problems there are now |
   | `storage` | `{}`, or `{"pool"}` | the disks and pools read differently from the last read (`{}`), or a maintenance run on that pool started, moved or ended |
@@ -3129,3 +3152,277 @@ encryption (RFC 8291, `aes128gcm`, RFC 8188), in the standard library
 `lastOk`, `lastErrorAt` are RFC 3339 or null; `lastError` is `""` when the
 last send worked. `gone` is true when the push service said the
 subscription no longer exists, and diskyard has forgotten it.
+
+## Round 7: extra Samba options, presets, import, disconnect, services, schedules, SSH test
+
+Feature flags in `GET /api/session` `features`: `smbOptions`, `smbPresets`,
+`import`, `disconnect`, `serviceStart`, `schedulePreview`, `shareAudit` (all
+always true) and `testSSH` (true when any backup has a job, like
+`backupJobs`).
+
+### Extra Samba options (`internal/model/smboptions.go`)
+
+A share's `smb` gains `extra`: a map of smb.conf parameter to value, for
+what diskyard does not model (`veto files`, `hosts allow`, ...). smb.conf
+has parameters that run programs as root (`root preexec`, `magic script`,
+every `* command`), read other files (`include`, `copy`) or reach outside
+the share (`wide links`, `path`), so this is an **allowlist**: a name not in
+the catalogue is refused whatever its value. A name the catalogue does not
+hold but that is known to be dangerous (`model.Dangerous`) gets a sentence
+saying so.
+
+- **Catalogue.** 37 share-level parameters of Samba 4.19 to 4.25, each with
+  a kind whose check is the only way a value reaches the file. Kinds:
+  `boolean` (yes or no), `enum` (one of `values`), `integer` (`min` to
+  `max`), `mode` (four octal digits starting with 0), `hosts` (what NFS
+  clients take: address, CIDR network, host name with optional `*.`, `*`,
+  and `EXCEPT` between two entries), `patterns` (`/name/name/`; `*` and `?`
+  allowed, no `/` inside a name) and `users` (account names or `@group`).
+  No value may hold a control character, a backslash, a quote or `%` (Samba
+  expands `%U` and the like; no allowed parameter needs it). A value never
+  starts a line, so `;` and `#` cannot start a comment. At most 64 extras
+  per share, 1024 bytes and 64 entries per value.
+- **Users kind.** Each account named must exist on the host (`getent
+  passwd`), each `@group` must exist (`getent group`), checked in
+  `checkShare` with the rest of the host checks.
+- **Rendered** after the share's own lines and the presets, sorted by name,
+  as `name = value`. An extra may not set a parameter a switch writes
+  while that switch is on (`map acl inherit`, `store dos attributes` with
+  Windows permissions).
+- **Left out on purpose**: `map archive`, `map hidden`, `map system` (Samba
+  warns about them beside the default create mask), `allocation roundup
+  size` (deprecated in 4.22).
+- `GET /api/smb/options` (any role): `{"options": [{"name", "kind",
+  "values": [] | null, "min": n | null, "max": n | null, "default",
+  "description", "group"}], "auditOperations": ["mkdirat", "renameat",
+  "unlinkat"]}`, sorted by name; `group` is `files`, `access`,
+  `permissions` or `performance`.
+- `test/smboptions_test.go` (integration, every distribution) puts every
+  option with a sample value, and every enum value, through the real
+  `testparm` and checks it comes back unchanged and without a warning.
+- CLI: `diskyard share options [--json]`; `share add|set --option
+  NAME=VALUE` (repeatable), `share set --no-option NAME`. MCP: `smb.extra`
+  in the share schema, `get_smb_options`.
+
+### Presets: Windows permissions and an audit log
+
+Two switches on `smb`, off by default; a state saved before them loads
+with them off and renders byte for byte as before.
+
+- **`windowsAcls`**: `acl_xattr` (the access list kept in the
+  `security.NTACL` extended attribute), `map acl inherit = yes`, `store dos
+  attributes = yes`. A save or preview warns (never refuses) when the
+  folder's filesystem lacks extended attributes or POSIX ACLs, saying how to
+  turn them on (ext4 and XFS have them; ZFS `xattr=sa`,
+  `acltype=posixacl`). Nothing is checked on the fake host.
+- **`audit`**: `full_audit` to syslog, `full_audit:prefix = %u|%I|%S`,
+  `full_audit:success = mkdirat renameat unlinkat`, `full_audit:failure =
+  none`, `full_audit:facility = LOCAL5`, `full_audit:priority = NOTICE`.
+  journald keeps the lines under the identifier `smbd_audit` (full_audit's
+  `openlog`), as `user|address|share|operation|ok|path`. A file written is
+  not recorded: Samba has no operation for a new file apart from every open
+  (`openat`, `create_file`), reads included, which would bury the rest. These are diskyard's own
+  fixed strings; `%` never comes from a client.
+- **Module order** is fixed: `vfs objects = full_audit acl_xattr recycle`
+  (whichever are on), so the audit sees every operation first and the
+  recycle bin moves files last. Each module is looked for like `recycle`
+  before a save. No `fruit` or Time Machine.
+- **Reading the audit log.** `GET /api/shares/{name}/audit?lines=N`
+  (admin only: it shows file paths; N 1 to 500, default 100) reads the
+  newest 5000 `smbd_audit` lines (`journalctl --no-pager -q -o json
+  --output-fields=MESSAGE -t smbd_audit -n 5000`) and returns the share's,
+  oldest first: `{"share", "enabled", "lines": [{"time", "user",
+  "address", "operation", "result", "path"}], "command"}`. `command` is
+  the journalctl line to read more by hand: `journalctl -t smbd_audit
+  --grep '^[^|]*\|[^|]*\|NAME\|'` (a regular expression, so `|` and the
+  dots of the name are escaped, and the name must be the third field).
+  `path` is relative to the share's folder (full_audit writes it absolute;
+  a path outside the folder stays absolute), and a renameat's is `from|to`,
+  each relative. Newer Samba makes a folder under a temporary name
+  (`.::TMPNAME:D:...`, beside it) and renames it when it has attributes or
+  permissions to set; that mkdirat and the renameat from the temporary name
+  are shown as one mkdirat of the real name, at the mkdirat's time. No journalctl is `internal`.
+  CLI `diskyard share audit NAME [-n 50] [--json]`.
+- CLI: `--windows-acls`, `--audit` (each takes `=false`). MCP:
+  `windowsAcls`, `audit`.
+
+### Import of hand-written shares (`internal/adopt`, `internal/app/importer.go`)
+
+diskyard still never edits a file a person wrote. Import reads them, maps
+each share onto diskyard's model, and adds the chosen ones as diskyard's
+own; the person then removes the hand-written lines and writes the files
+again (`POST /api/apply`: "I have removed them" on the web console's notice,
+`diskyard apply`).
+
+- **What is read.** Samba: `testparm -s` on a private copy of the main
+  smb.conf with diskyard's include line left out (the hand-written view as
+  Samba reads it: canonical names, includes followed, duplicate sections merged with the
+  later value winning), plus a scan of the files themselves for where each
+  section's lines are (`HandSections`: the main file and files it
+  includes). NFS: `/etc/exports` and `/etc/exports.d/*.exports` except
+  diskyard's own, parsed as exports(5) does (continuation lines,
+  `-defaults`, quoted paths, `host(opts)` and the bare `(opts)` client).
+  A file that cannot be read is in `errors`, never an empty list.
+- **Skipped**, with a reason: `[global]`, `[homes]`, `[printers]`,
+  `[print$]`, and any section with `printable = yes`.
+- **Mapping (Samba).** `path`, `comment`, `browseable`, `force user`,
+  `force group`, `create mask`, `directory mask` map to fields. Access:
+  `guest ok` with `read only = no` is public; `guest ok` read-only is
+  secure, with `write list` as read-write users; `valid users` (with `read
+  only`, `write list`, `read list`) is private; no `valid users` and no
+  guests is blocked (diskyard's private share lists its users), as are
+  `@group` or `+group` entries, guests mixed with valid users, and `guest
+  only`. `vfs objects`: `recycle`, `acl_xattr`, `full_audit` turn the
+  switches on (their own module options are **replaced** by diskyard's);
+  modules that change only how files look or perform (`fruit`,
+  `streams_xattr`, `catia`, `shadow_copy2`, ...) are **dropped**; any other
+  module is a problem. Any other parameter: in the extra-option catalogue
+  and with a value its kind takes, it is kept as an extra (testparm
+  spellings normalised: `Yes` to `yes`, `0755` octal, `server smb encrypt`
+  synonyms); on a short list of performance and name-mangling parameters
+  it is dropped; a dangerous one, or anything else, is a problem.
+- **Mapping (NFS).** Each client becomes an NFS client: `rw`/`ro`, `sync`/
+  `async`, `root_squash`/`no_root_squash`/`all_squash`, `anonuid`,
+  `anongid`, one `fsid` number. Dotted masks become CIDR. Netgroups,
+  Kerberos (`sec=krb5*`, `gss/`), `fsid=0`/`root`/UUIDs and unknown options
+  are problems. Options that can only make an export stricter or slower
+  (`insecure`, `subtree_check`, `nohide`, `crossmnt`, ...) are dropped,
+  each with what dropping it means. An export of the same folder as a Samba
+  section joins that item; an export on its own becomes a share named after
+  its folder with SMB off. The same folder exported twice by hand is a
+  problem.
+- **Host checks** as for any share: the folder exists and is under a share
+  root (when not, and it is not directly under `/`, `addRoot` names the
+  root to add to `share_roots`); the name is not taken; diskyard does not
+  already export the folder over NFS; every user listed is a diskyard share
+  user with an SMB password (when not, `usersWithoutPassword` names them and
+  the problem says `diskyard user add NAME`).
+- **Status** per item: `ready`, `partial` (something would be dropped:
+  importing needs `acceptDropped`), `blocked` (problems).
+- `GET /api/import` (admin only: it shows the hand-written settings):
+  `{"revision", "items": [{"name", "status", "samba": [{"file", "lines",
+  "section"?}], "nfs": {"file", "lines"} | null, "share": <share>,
+  "replaced": [], "dropped": [], "problems": [], "notes": [], "addRoot",
+  "usersWithoutPassword": [], "removeFrom": [{"protocol", "file", "lines",
+  "what"}]}], "skipped": [{"name", "file", "lines", "reason"}], "errors":
+  [], "shareRoots": []}`. `notes` say which definition wins until the
+  lines are removed: Samba merges a section that appears twice, and a
+  setting both give takes the value read last (diskyard's include line is
+  normally last, so diskyard's), while settings only the hand-written
+  section gives stay in force; for NFS the line read first applies.
+- `POST /api/import` `{"revision", "names": [1 to 256], "acceptDropped"?}`:
+  all or none, under the lock: the plan is made again, every name must be a
+  ready item (or partial with `acceptDropped`); then one `Apply`, one save,
+  one new revision. 200 `{"revision", "warnings": [], "imported": [{"name",
+  "removeFrom": []}], "next"}`; `next` is the sentence to show ("... Remove
+  the lines listed from FILE, then reload the services: choose I have
+  removed them on the notice in the web console, or run diskyard apply.
+  Until then each share is defined twice."). The hand-written export and
+  diskyard's of the same folder make exportfs report a duplicate, which does
+  not fail the import (see Operations). Stale 409,
+  unknown name 404, blocked or partial 422. One audit line `share.import`
+  per name, for every outcome.
+- **Until the lines are removed**, `status.duplicates` lists
+  `{"share", "protocol", "file", "lines", "what"}` for each share a
+  hand-written file still defines, and health has the degraded problem
+  `files:duplicate:<smb|nfs>:<share>` ("Share X is still defined in FILE
+  (lines L, WHAT) as well as by diskyard; remove those lines, then choose I
+  have removed them in the web console, or run diskyard apply."). Editing such a share is refused like any
+  share whose name clashes with a hand-written section.
+- CLI: `diskyard import [--dry-run] [--accept-dropped] [--json] [NAME...]`:
+  no names or `--dry-run` previews; names import them. `diskyard status`
+  has a `hand-written` row. MCP: `preview_import` (listed only with
+  `--allow-changes`, since it shows the hand-written settings) and
+  `import_shares`. Demo: smb.conf has `[projects]` (ready, with an export of
+  the same folder) and `[photos-old]` (blocked: `root preexec`, the `fruit`
+  module); a reset puts them back.
+
+### Disconnect on change and delete
+
+Samba applies a changed share to new connections only; people already
+connected keep what they had.
+
+- `PUT /api/shares/{name}` takes `"disconnect": true`, `DELETE` takes
+  `?disconnect=1` (`0`, `1`, `true`, `false`; anything else 422). After the
+  change is saved, diskyard reads who has the share open (`smbstatus`,
+  fresh), runs `smbcontrol smbd close-share NAME` (the old name for a
+  rename) and adds to the result `"disconnect": {"share", "sessions": n |
+  null, "users": [], "closed", "error", "nfs", "message"}`. `message` is
+  the sentence to show; `nfs` says that NFS clients keep their mounts and
+  see the new rules at their next request (only when the share had NFS).
+  A failure to close (smbd not running) never undoes the change: `closed`
+  is false and `error` says why. Without the flag the result has no
+  `disconnect` key. Audit: `share.disconnect` (target the share), apart
+  from the change's own line.
+- `GET /api/shares/{name}/clients` (any role): `{"share", "smb":
+  [sessions], "sessions", "users": [], "smbAvailable", "smbError", "nfs",
+  "checkedAt"}`: who has the share open over SMB now, from the clients
+  cache.
+- CLI: `share set ... --disconnect`, `share rm --disconnect`, `share
+  clients NAME [--json]`. MCP: `disconnect` on `update_share` and
+  `delete_share`; `get_share_clients`.
+
+### Starting a stopped service
+
+- `status.samba` and `status.nfs` gain `enabled` (what `systemctl
+  is-enabled` prints: `enabled`, `disabled`, `static`, `masked`, ...;
+  `unknown` when there is no unit) and `canStart` (the unit exists, is not
+  masked, and is stopped or not enabled).
+- `POST /api/services/{smb|nfs}/start` (admin): `systemctl enable --now --
+  UNIT` under the change lock, audit `service.start`. 200 `{"service",
+  "installed", "active", "unit", "enabled", "canStart"}` read afterwards.
+  Not installed or masked is 422; systemd refusing is `start_failed` 503
+  with its words; another service name is 404.
+- Health: a stopped service with shares is `service:<samba|nfs>:stopped`
+  (failed, as before); running but disabled while it has shares is
+  `service:<samba|nfs>:disabled` (degraded). Both sentences name `diskyard
+  service start smb|nfs`. Events: `state`.
+- CLI `diskyard service start smb|nfs [--json]`. MCP `start_service`.
+
+### Schedule preview
+
+- `GET /api/schedule/preview?at=HH:MM[&days=mon,thu|&day_of_month=N][&count=5]`
+  (any role): the schedule checked exactly as the config is
+  (`system.ValidateSchedule`), and its next `count` (1 to 10) runs in the
+  host's time zone: `{"schedule": {"text", ...}, "runs": [RFC 3339],
+  "zone"}`. Anything invalid is 422 with the config's sentence.
+- Job views (`job`) and maintenance operations gain `nextRuns`: the next
+  three runs (`nextRun` is the first).
+- CLI `diskyard schedule preview --at HH:MM [--days mon,thu |
+  --day-of-month N] [--count N] [--json]`. MCP `preview_schedule`.
+
+### SSH test for pull sources
+
+A job's `pull` sources are fetched over SSH as root at night; a host key
+not yet accepted or a missing folder should show before then.
+
+- The web service cannot read root's SSH keys (`ProtectHome`), so
+  `POST /api/backups/{name}/test-ssh` (admin) starts
+  `diskyard-backup-ssh@NAME.service` (Type=oneshot, unsandboxed like the
+  backup unit, `TimeoutStartSec=45`), which runs `diskyard backup test-ssh
+  --save NAME` and writes `ssh-test.json` (0600) in the job's state
+  directory; the service waits for the unit and reads it. The CLI and MCP
+  in a root shell run the test directly.
+- **Each pull source** is tried at once, 20 s each, with what the run
+  would do: a `pick: latest` source lists the remote folder as the run
+  does; any other runs `ssh -o BatchMode=yes -o ConnectTimeout=10 -- DEST
+  test -e PATH`. BatchMode means no prompt and no new host key is ever
+  accepted. The answer is `{"name", "results": [{"source", "host", "ok",
+  "seconds", "error"}], "testedAt"}`; `error` is a plain sentence for a
+  changed or unknown host key (with the `ssh-keygen -R` or `ssh DEST true`
+  to run), a refused key, a name that does not resolve, a refused or timed
+  out connection, and a folder that does not exist.
+- A job with no pull sources is 422; an unknown backup 404; the unit not
+  installed or refused `start_failed` 503. Audit `backup.test-ssh`.
+- CLI `diskyard backup test-ssh [--json] [--save] NAME` (root; exits 1
+  when a source fails). MCP `test_backup_ssh`. Demo and the fake host: the
+  first source answers, the others say their host key is not accepted.
+- `packaging/diskyard-backup-ssh@.service`; the README's install line and
+  the trial scripts copy it.
+
+### Roles
+
+Every new POST is admin only. Two GETs are admin only too (`adminGETs` in
+`internal/web`), refused to viewers with "Only an admin can see this.":
+`GET /api/import` and `GET /api/shares/{name}/audit`, since they show what
+viewers see nowhere else (hand-written settings, file paths).

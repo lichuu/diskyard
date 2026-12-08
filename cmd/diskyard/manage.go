@@ -197,10 +197,11 @@ func (c *cli) status(args []string) error {
 		users = fmt.Sprint(*sum.UserCount)
 	}
 	if err := c.table([][]string{
-		{"samba", service(st.Samba)},
-		{"nfs", service(st.NFS)},
+		{"samba", service(st.Samba, "smb")},
+		{"nfs", service(st.NFS, "nfs")},
 		{"include line", include},
 		{"files", files},
+		{"hand-written", handWritten(st.Duplicates)},
 		{"shares", fmt.Sprint(sum.ShareCount)},
 		{"users", users},
 		{"share roots", strings.Join(sum.ShareRoots, ", ")},
@@ -212,14 +213,18 @@ func (c *cli) status(args []string) error {
 	return nil
 }
 
-func service(s system.ServiceStatus) string {
+func service(s system.ServiceStatus, name string) string {
 	if !s.Installed {
 		return "not installed"
 	}
 	if s.Unit == "" {
 		return "installed, " + s.Active + " (no systemd unit found)"
 	}
-	return fmt.Sprintf("installed, %s (%s)", s.Active, s.Unit)
+	out := fmt.Sprintf("installed, %s, %s at boot (%s)", s.Active, s.Enabled, s.Unit)
+	if s.CanStart {
+		out += "; \"diskyard service start " + name + "\" starts it and enables it at boot"
+	}
+	return out
 }
 
 // --- shares ---
@@ -241,6 +246,12 @@ func (c *cli) share(args []string) error {
 		return c.shareSet(rest)
 	case "rm":
 		return c.shareRm(rest)
+	case "options":
+		return c.shareOptions(rest)
+	case "clients":
+		return c.shareClients(rest)
+	case "audit":
+		return c.shareAudit(rest)
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usage)
 		return nil
@@ -352,7 +363,12 @@ func shareRows(sh model.Share) [][]string {
 			[]string{"create mask", or(s.CreateMask)},
 			[]string{"directory mask", or(s.DirectoryMask)},
 			[]string{"recycle bin", onOff(s.RecycleBin)},
+			[]string{"windows permissions", onOff(s.WindowsACLs)},
+			[]string{"audit log", onOff(s.Audit)},
 		)
+		for _, n := range s.ExtraNames() {
+			rows = append(rows, []string{"option", n + " = " + s.Extra[n]})
+		}
 	}
 	rows = append(rows, []string{"nfs", onOff(sh.NFS.Enabled)})
 	if n := sh.NFS; n.Enabled {
@@ -438,7 +454,8 @@ type shareFlags struct {
 	rw, ro                                                          listFlag
 	nfs                                                             nfsFlag
 	public, private, hidden, noSMB, noNFS, dryRun                   bool
-	recycleBin                                                      bool
+	recycleBin, windowsACLs, audit, disconnect                      bool
+	options, noOptions                                              listFlag
 	fromJSON                                                        string
 	// given records which flags were on the command line, so set changes
 	// only those.
@@ -447,7 +464,7 @@ type shareFlags struct {
 
 // smbFields are the flags that describe the SMB side of a share.
 var smbFields = []string{"rw", "ro", "public", "private", "hidden", "force-user", "force-group", "create-mask", "directory-mask",
-	"recycle-bin"}
+	"recycle-bin", "windows-acls", "audit", "option", "no-option"}
 
 // fieldFlags are the flags --from-json cannot be combined with.
 var fieldFlags = append([]string{"path", "comment", "no-smb", "nfs", "no-nfs"}, smbFields...)
@@ -464,6 +481,9 @@ func (f *shareFlags) define(fs *flag.FlagSet, set bool) {
 	fs.StringVar(&f.createMask, "create-mask", "", "permissions for new files, four octal digits such as 0664")
 	fs.StringVar(&f.directoryMask, "directory-mask", "", "permissions for new directories, four octal digits such as 0775")
 	fs.BoolVar(&f.recycleBin, "recycle-bin", false, "move files deleted over SMB to .recycle/<user> in the share; nothing empties it")
+	fs.BoolVar(&f.windowsACLs, "windows-acls", false, "let Windows clients see and edit file permissions (needs xattrs and POSIX ACLs)")
+	fs.BoolVar(&f.audit, "audit", false, "log who makes folders, renames and deletes what over SMB (not files written) to the journal (journalctl -t smbd_audit)")
+	fs.Var(&f.options, "option", "an extra Samba option as NAME=VALUE, from \"diskyard share options\" (repeat for more)")
 	fs.BoolVar(&f.noSMB, "no-smb", false, "do not share over SMB")
 	fs.Var(&f.nfs, "nfs", "export over NFS to CLIENT[,ro][,squash=all|root|none][,async] (repeat for more)")
 	fs.StringVar(&f.fromJSON, "from-json", "", "read the whole share as the JSON the HTTP API takes from this file; - reads stdin")
@@ -471,6 +491,8 @@ func (f *shareFlags) define(fs *flag.FlagSet, set bool) {
 	if set {
 		fs.BoolVar(&f.private, "private", false, "only the listed users may connect (undoes --public)")
 		fs.BoolVar(&f.noNFS, "no-nfs", false, "stop exporting over NFS")
+		fs.Var(&f.noOptions, "no-option", "remove an extra Samba option by NAME (repeat for more)")
+		fs.BoolVar(&f.disconnect, "disconnect", false, "close every SMB connection to the share once the change is saved")
 	}
 }
 
@@ -504,6 +526,20 @@ func (f *shareFlags) check() error {
 	}
 	if f.noNFS && f.given["nfs"] {
 		return usagef("give --nfs or --no-nfs, not both")
+	}
+	if f.disconnect && f.dryRun {
+		return usagef("--dry-run changes nothing, so there is nothing to --disconnect")
+	}
+	for _, o := range f.options {
+		name, _, ok := strings.Cut(o, "=")
+		if !ok || strings.TrimSpace(name) == "" {
+			return usagef("--option takes NAME=VALUE, such as --option \"hide dot files=no\"")
+		}
+		for _, n := range f.noOptions {
+			if strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(n)) {
+				return usagef("%q is given with both --option and --no-option", n)
+			}
+		}
 	}
 	for _, u := range f.rw {
 		for _, v := range f.ro {
@@ -585,6 +621,31 @@ func (f *shareFlags) apply(sh *model.Share) {
 	if g["recycle-bin"] {
 		s.RecycleBin = f.recycleBin
 	}
+	if g["windows-acls"] {
+		s.WindowsACLs = f.windowsACLs
+	}
+	if g["audit"] {
+		s.Audit = f.audit
+	}
+	if len(f.options) > 0 || len(f.noOptions) > 0 {
+		extra := map[string]string{}
+		for k, v := range s.Extra {
+			extra[k] = v
+		}
+		for _, n := range f.noOptions {
+			delete(extra, n)
+		}
+		// The name is taken as given: validation refuses anything but the
+		// canonical lower-case name, and says which that is.
+		for _, o := range f.options {
+			name, value, _ := strings.Cut(o, "=")
+			extra[name] = value
+		}
+		s.Extra = extra
+		if len(extra) == 0 {
+			s.Extra = nil
+		}
+	}
 	if g["nfs"] {
 		sh.NFS.Enabled = true
 		sh.NFS.Clients = append([]model.NFSClient{}, f.nfs...)
@@ -651,6 +712,9 @@ func (c *cli) readShareJSON(file string) (model.Share, error) {
 // printPreview prints the files a change would generate, as render does.
 func (c *cli) printPreview(r app.Rendered) {
 	fmt.Fprintf(c.stdout, "### %s\n%s\n### %s\n%s", r.Samba.Path, r.Samba.Content, r.NFS.Path, r.NFS.Content)
+	for _, w := range r.Warnings {
+		fmt.Fprintln(c.stderr, "warning:", w)
+	}
 	fmt.Fprintln(c.stderr, "dry run: nothing was changed")
 }
 
@@ -742,13 +806,13 @@ func (c *cli) shareSet(args []string) error {
 	newName := name
 	if replacement != nil {
 		newName = replacement.Name
-		res, err = a.UpdateShareLatest(ctx, name, *replacement)
+		res, err = a.UpdateShareLatest(ctx, name, *replacement, app.ChangeOptions{Disconnect: f.disconnect})
 	} else {
 		res, err = a.EditShare(ctx, name, func(cur model.Share) (model.Share, error) {
 			f.apply(&cur)
 			newName = cur.Name
 			return cur, nil
-		})
+		}, app.ChangeOptions{Disconnect: f.disconnect})
 	}
 	if err != nil {
 		return err
@@ -758,12 +822,23 @@ func (c *cli) shareSet(args []string) error {
 	} else {
 		c.reportChange(res, "Changed share %q", newName)
 	}
+	c.reportDisconnect(res)
 	return nil
+}
+
+// reportDisconnect says what happened to the connections closed with
+// --disconnect.
+func (c *cli) reportDisconnect(res app.Result) {
+	if d := res.Disconnect; d != nil {
+		fmt.Fprintln(c.stdout, d.Message)
+	}
 }
 
 func (c *cli) shareRm(args []string) error {
 	var h hostFlags
+	var disconnect bool
 	fs := c.newFlags("share rm", &h)
+	fs.BoolVar(&disconnect, "disconnect", false, "close every SMB connection to the share once it is removed")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -774,11 +849,12 @@ func (c *cli) shareRm(args []string) error {
 	}
 	ctx, stop := changeContext()
 	defer stop()
-	res, err := a.DeleteShareLatest(ctx, name)
+	res, err := a.DeleteShareLatest(ctx, name, app.ChangeOptions{Disconnect: disconnect})
 	if err != nil {
 		return err
 	}
 	c.reportChange(res, "Removed share %q", name)
+	c.reportDisconnect(res)
 	return nil
 }
 

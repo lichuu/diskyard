@@ -41,7 +41,16 @@ commands:
   share show NAME         show one share (--json for JSON)
   share add NAME --path P add a share (flags below)
   share set NAME          change only the given fields of a share (flags below)
-  share rm NAME           remove a share
+  share rm NAME           remove a share (--disconnect closes its SMB connections now)
+  share options [--json]  list the extra Samba options --option takes
+  share clients NAME      show who has the share open over SMB right now (--json)
+  share audit NAME        the newest lines of the share's audit log (-n 50, --json)
+  import [NAME...]        import shares written by hand in smb.conf and /etc/exports;
+                          without NAME (or with --dry-run) only shows what it would do;
+                          --accept-dropped imports shares whose dropped settings are lost
+  service start smb|nfs   start Samba or the NFS server and enable it at boot
+  schedule preview        list the next runs of a schedule: --at HH:MM [--days mon,thu |
+                          --day-of-month N] [--count 5]
   folder list [PATH]      list the folders in PATH, a share root or a folder inside one
                           (the share roots without PATH; --json for JSON)
   folder add PATH         create one folder whose parent exists, owned by root
@@ -69,6 +78,9 @@ commands:
   backup run NAME         make a backup now (what the diskyard-backup@NAME unit runs; as root)
   backup verify NAME      check the repository now, restoring a sample file if configured
   backup log NAME         print the end of the latest run's log (--verify for the verify's)
+  backup test-ssh NAME    test each pull source's SSH connection as a run makes it, as root
+                          (--save keeps the result for the web UI: what
+                          diskyard-backup-ssh@NAME.service runs)
   pool list [--json]      the pools diskyard maintains: operations, schedules, last runs
   pool scrub NAME         scrub a ZFS pool or SnapRAID now, in this terminal (as root)
   pool check NAME         check an md array now; counts mismatches, never repairs
@@ -104,6 +116,16 @@ share add and share set:
   --directory-mask M      permissions for new directories, e.g. 0775
   --recycle-bin           move files deleted over SMB to .recycle/<user> inside the
                           share; nothing ever empties it (--recycle-bin=false)
+  --windows-acls          Windows permissions: Windows clients see and edit file
+                          permissions; needs extended attributes and POSIX ACLs
+  --audit                 log who makes folders, renames and deletes what over SMB
+                          (not files written) to the journal (journalctl -t
+                          smbd_audit; diskyard share audit NAME)
+  --option NAME=VALUE     an extra Samba option from "diskyard share options"; repeat
+                          for more; on set, adds or replaces that option only
+  --no-option NAME        (set only) remove an extra Samba option
+  --disconnect            (set only) close every SMB connection to the share once the
+                          change is saved, so removed access ends now
   --no-smb                do not share over SMB
   --nfs CLIENT[,ro][,squash=all|root|none][,async]
                           export over NFS to this client; repeat for more; on set,
@@ -116,7 +138,7 @@ share add and share set:
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
 status, share, folder, user, key, storage (but not storage health), backups, backup (but not backup run or verify), clients, alerts,
-log and mcp also take --dev DIR, the fake host serve --dev uses
+log, import, service, schedule and mcp also take --dev DIR, the fake host serve --dev uses
 `
 
 func main() {
@@ -181,6 +203,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.clients(rest)
 	case "alerts":
 		err = c.alerts(rest)
+	case "import":
+		err = c.importShares(rest)
+	case "service":
+		err = c.serviceCmd(rest)
+	case "schedule":
+		err = c.schedule(rest)
 	case "version":
 		fmt.Fprintln(stdout, version)
 	case "help", "-h", "--help":
