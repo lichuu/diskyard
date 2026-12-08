@@ -631,7 +631,7 @@ label.check.tall.cutoff { margin: 0; padding: 0.7rem 1.25rem; background: var(--
    scrolls instead of growing past the screen. */
 .more-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 dialog.confirm { max-height: calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
-.theme .glyph { flex: none; }
+.theme .glyph { flex: none; display: inline-block; min-width: 0.85rem; box-sizing: border-box; }
 
 /* A tall status strip at the top of the screen (data-band, set by the app
    when the top safe area is 40px or more): the name sits in the strip, on
