@@ -22,6 +22,19 @@ func handWritten(d []system.Duplicate) string {
 	return "still defined by hand: " + strings.Join(parts, "; ") + "; remove those lines, then run \"diskyard apply\""
 }
 
+// exportsRow is the status row for what exportfs refuses in exports files
+// a person wrote.
+func exportsRow(ps []system.ExportsProblem) string {
+	if len(ps) == 0 {
+		return "no problem in hand-written exports files"
+	}
+	msgs := make([]string, 0, len(ps))
+	for _, p := range ps {
+		msgs = append(msgs, p.Message)
+	}
+	return strings.Join(msgs, " ")
+}
+
 // --- share options, clients, audit ---
 
 func (c *cli) shareOptions(args []string) error {

@@ -92,11 +92,11 @@ type HandExport struct {
 	adopt.Export
 }
 
-// HandExports reads /etc/exports and /etc/exports.d/*.exports, leaving out
-// the generated file. Files that do not exist hold nothing; a file that
-// cannot be read is in errs, as "<file>: <why>".
-func (s *System) HandExports() (out []HandExport, errs []string) {
-	files := []string{s.ExportsMain()}
+// handExportsFiles are the exports files a person wrote, in the order
+// exportfs reads them: /etc/exports, then /etc/exports.d/*.exports by name,
+// leaving out the generated file. They may not exist.
+func (s *System) handExportsFiles() (files, errs []string) {
+	files = []string{s.ExportsMain()}
 	names, err := s.ReadDirNames(s.ExportsDir())
 	switch {
 	case err == nil:
@@ -111,6 +111,14 @@ func (s *System) HandExports() (out []HandExport, errs []string) {
 	case !errors.Is(err, os.ErrNotExist):
 		errs = append(errs, fmt.Sprintf("%s: %s", s.ExportsDir(), s.Scrub(err.Error())))
 	}
+	return files, errs
+}
+
+// HandExports reads /etc/exports and /etc/exports.d/*.exports, leaving out
+// the generated file. Files that do not exist hold nothing; a file that
+// cannot be read is in errs, as "<file>: <why>".
+func (s *System) HandExports() (out []HandExport, errs []string) {
+	files, errs := s.handExportsFiles()
 	for _, f := range files {
 		data, err := s.ReadLimited(f, 1<<20)
 		if errors.Is(err, os.ErrNotExist) {

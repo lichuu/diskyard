@@ -307,6 +307,9 @@ func (c *cli) serve(args []string) error {
 	a := app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)})
 	a.Log = logger
 	ws := web.New(a, hash, sys.Cfg.SecureCookies, version, logger)
+	if ws.TrustedProxies, err = system.ParseTrustedProxies(sys.Cfg.TrustedProxies); err != nil {
+		return err
+	}
 	if o := sys.Cfg.OIDC; o != nil {
 		secret := ""
 		if o.ClientSecretFile != "" {

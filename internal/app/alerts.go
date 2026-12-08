@@ -232,6 +232,10 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 		add("files:duplicate:"+d.Protocol+":"+d.Share, fmt.Sprintf("Share %s is still defined in %s (lines %s, %s) as well as by diskyard; remove those lines, then choose I have removed them in the web console, or run diskyard apply.",
 			d.Share, d.File, d.Lines, d.What))
 	}
+	// What exportfs refuses in an exports file a person wrote.
+	for _, p := range status.ExportsProblems {
+		add(p.Key(), p.Message)
+	}
 	if !status.InSync {
 		add("files:drift", "The generated Samba or NFS files differ from the stored shares ("+strings.Join(status.Drift, ", ")+"); run \"diskyard apply\" to write them again.")
 	}

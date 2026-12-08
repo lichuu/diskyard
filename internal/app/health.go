@@ -176,6 +176,7 @@ func (a *App) scrubStorage(r storage.Report) storage.Report {
 	for i := range r.Disks {
 		if h := r.Disks[i].Health; h != nil {
 			h.Error = a.Sys.Scrub(h.Error)
+			h.Note = a.Sys.Scrub(h.Note)
 		}
 	}
 	for i := range r.Pools {

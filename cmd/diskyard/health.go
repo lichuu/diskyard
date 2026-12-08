@@ -63,6 +63,9 @@ func (c *cli) storage(args []string) error {
 				if hl.Error != "" {
 					notes = append(notes, fmt.Sprintf("%s: %s", d.Name, hl.Error))
 				}
+				if hl.Note != "" {
+					notes = append(notes, fmt.Sprintf("%s: %s", d.Name, hl.Note))
+				}
 			}
 			rows = append(rows, []string{d.Path, sizeText(d.SizeBytes), dash(d.Model), dash(d.Serial), dash(d.Transport), health, temp, hours})
 		}
@@ -134,6 +137,9 @@ func (c *cli) storageHealth(args []string) error {
 		counts[d.Health.Status]++
 		if d.Health.Error != "" {
 			fmt.Fprintf(c.stdout, "%s: %s: %s\n", d.Path, d.Health.Status, d.Health.Error)
+		}
+		if d.Health.Note != "" {
+			fmt.Fprintf(c.stdout, "%s: %s: %s\n", d.Path, d.Health.Status, d.Health.Note)
 		}
 	}
 	var parts []string

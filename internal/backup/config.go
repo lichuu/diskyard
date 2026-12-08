@@ -141,6 +141,10 @@ func parseEnv(path, text string) ([]envVar, error) {
 		if hasControl(value) {
 			return nil, fmt.Errorf("env file %s line %d: the value of %s contains a control character (a Windows line ending?)", path, n, name)
 		}
+		value, why := envValue(value)
+		if why != "" {
+			return nil, fmt.Errorf("env file %s line %d: the value of %s %s; write it in single quotes ('...'), which a shell and diskyard both take literally, or in double quotes with \\\" for a quote it holds, or without quotes, which diskyard takes literally", path, n, name, why)
+		}
 		if seen[name] {
 			return nil, fmt.Errorf("env file %s line %d: %s is set more than once", path, n, name)
 		}
@@ -151,4 +155,54 @@ func parseEnv(path, text string) ([]envVar, error) {
 		}
 	}
 	return vars, nil
+}
+
+// envValue reads a value as a shell would, in the simple cases a file
+// written to be sourced has: wholly in single quotes, taken literally; wholly
+// in double quotes, taken literally but for \" \\ \$ and \` (the
+// backslash goes, the character stays; before any other character a
+// backslash is kept, as in a shell); after the closing quote only blanks or
+// a blank and a # comment. A value that does not start with a quote is
+// taken literally to the end of the line, as it always was ($, backticks,
+// backslashes and quotes included), so a diskyard-only file keeps working.
+// Anything a quoted value needs a shell for is refused: why says why,
+// without the value.
+func envValue(raw string) (value, why string) {
+	if raw == "" || (raw[0] != '\'' && raw[0] != '"') {
+		return raw, ""
+	}
+	var b strings.Builder
+	end := -1
+	if raw[0] == '\'' {
+		if i := strings.IndexByte(raw[1:], '\''); i >= 0 {
+			b.WriteString(raw[1 : 1+i])
+			end = 1 + i
+		}
+	} else {
+	scan:
+		for i := 1; i < len(raw); i++ {
+			switch c := raw[i]; c {
+			case '"':
+				end = i
+				break scan
+			case '$', '`':
+				return "", "has a $ or a backtick inside double quotes, which a shell would expand"
+			case '\\':
+				if i+1 < len(raw) && strings.IndexByte("\"\\$`", raw[i+1]) >= 0 {
+					i++
+				}
+				b.WriteByte(raw[i])
+			default:
+				b.WriteByte(c)
+			}
+		}
+	}
+	if end < 0 {
+		return "", "has a quote that is not closed"
+	}
+	rest := raw[end+1:]
+	if t := strings.TrimLeft(rest, " \t"); t != "" && (t == rest || t[0] != '#') {
+		return "", "has more after its closing quote"
+	}
+	return b.String(), ""
 }

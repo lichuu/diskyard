@@ -81,7 +81,7 @@ func (s *Server) keyPrincipal(w http.ResponseWriter, r *http.Request, via string
 	ctx := app.WithActor(r.Context(), app.Actor{Name: "unknown key", Via: via})
 	ok, wait, first, summary := s.keyThrottle.allow(now)
 	if first {
-		s.Log.Printf("API key from %s: throttled", r.RemoteAddr)
+		s.Log.Printf("API key from %s: throttled", s.clientAddr(r))
 		s.App.RecordSession(ctx, "key.failed", "", "rate_limited")
 	}
 	if summary > 0 {
@@ -94,7 +94,7 @@ func (s *Server) keyPrincipal(w http.ResponseWriter, r *http.Request, via string
 		return principal{}, false
 	}
 	s.keyThrottle.fail(now)
-	s.Log.Printf("API key from %s: no such key", r.RemoteAddr)
+	s.Log.Printf("API key from %s: no such key", s.clientAddr(r))
 	s.App.RecordSession(ctx, "key.failed", "", "unauthorized")
 	unauthorized("The API key is not valid; it may have been revoked.")
 	return principal{}, false

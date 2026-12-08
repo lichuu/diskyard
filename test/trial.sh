@@ -314,6 +314,45 @@ check "NFS: the kernel exports it" sh -c 'exportfs -v | grep -q "^/srv/twice"'
 sed -i '\|^/srv/twice |d' /etc/exports
 check "CLI: share rm twice" diskyard share rm twice
 
+# --- hand-written exports lines exportfs refuses (a folder that is gone, an
+# unknown option): exportfs -ra exits 1 on every reload, yet diskyard's saves
+# go on with a warning, and status and health name the file and line
+echo '/srv/gone-by-hand 127.0.0.1(rw,sync,no_subtree_check)' >>/etc/exports
+echo '/srv/handmade 127.0.0.2(rw,bogus)' >>/etc/exports
+refuse "exportfs -ra fails on the hand-written lines" exportfs -ra
+check "CLI: a save goes on beside them, with a warning naming the line" sh -c 'diskyard share set scans --comment "beside broken lines" 2>&1 | tee /dev/stderr | grep -q "exportfs refuses line [0-9]* of /etc/exports, a file diskyard did not write"'
+check "NFS: the kernel still exports the share" sh -c 'exportfs -v | grep -q /srv/scans'
+check "status names the missing folder's line" sh -c 'diskyard status | tee /dev/stderr | grep -q "exports /srv/gone-by-hand, which does not exist"'
+check "status keeps exportfs's word on the bad option" sh -c 'diskyard status | grep -q "unknown keyword"'
+check "health has them as problems" sh -c "curl -s -b $J $A/health | tee /dev/stderr | grep -q 'files:exports:/etc/exports:'"
+sed -i '\|^/srv/gone-by-hand |d; \|^/srv/handmade 127.0.0.2|d' /etc/exports
+check "status drops both once the lines are gone" sh -c '! diskyard status | grep -q -e gone-by-hand -e "unknown keyword"'
+check "a save after the fix is clean" sh -c '! diskyard share set scans --comment "Trial share" 2>&1 | grep -q warning'
+
+# --- trusted_proxies: X-Forwarded-For names the client in the journal only
+# when the peer is a listed proxy
+curl -s -o /dev/null -H 'X-Forwarded-For: 192.0.2.50' -H 'Content-Type: application/json' -d '{"password":"nope-nope"}' $A/login
+refuse "without trusted_proxies the header is ignored" sh -c 'journalctl -u diskyard --no-pager | grep -q "login from 192.0.2.50"'
+python3 - <<'PY2'
+import json
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c["trusted_proxies"] = ["127.0.0.1", "::1"]
+json.dump(c, open(p, "w"), indent=2)
+PY2
+systemctl restart diskyard; sleep 1
+check "login through a trusted proxy" sh -c "curl -s -c $J -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 203.0.113.9, 192.0.2.51' -H 'Content-Type: application/json' -d '{\"password\":\"trial-admin-pass\"}' $A/login | grep -q 204"
+check "the journal names the client, not the proxy or the forged entry" sh -c 'journalctl -u diskyard --no-pager | grep -q "login from 192.0.2.51: ok" && ! journalctl -u diskyard --no-pager | grep -q "login from 203.0.113.9"'
+python3 - <<'PY2'
+import json
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c.pop("trusted_proxies", None)
+json.dump(c, open(p, "w"), indent=2)
+PY2
+systemctl restart diskyard; sleep 1
+expect "login again" 204 POST login '{"password":"trial-admin-pass"}'
+
 # --- live updates: a stream from the sandboxed service sees the next change
 curl -s -N -b $J --max-time 30 $A/events >/tmp/events.out 2>/dev/null &
 evpid=$!

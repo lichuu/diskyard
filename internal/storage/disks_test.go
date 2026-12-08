@@ -108,14 +108,30 @@ func TestParseSmartEdgeCases(t *testing.T) {
 	if h.Status != "unknown" || !strings.Contains(h.Error, "7.0 or later") {
 		t.Errorf("old smartctl: %+v", h)
 	}
-	// Bit 0 with a message is smartctl failing to reach one disk, typically
-	// through a USB bridge, not an old smartctl.
-	h = parseSmart(`{"smartctl":{"exit_status":1,"messages":[{"string":"/dev/sdi: Unknown USB bridge [0x3346:0x1009 (0x510)]","severity":"error"}]}}`, "", 1)
-	if want := (Health{Status: "unknown", Error: "smartctl could not read this disk: /dev/sdi: Unknown USB bridge [0x3346:0x1009 (0x510)]"}); !reflect.DeepEqual(h, want) {
+	// Bit 0 with a message is smartctl failing to reach one disk, not an
+	// old smartctl. A USB adapter it has no way through is no failed read:
+	// the JSON is what smartctl 7.4 prints for a device it cannot reach
+	// (its messages and exit status, as for /dev/null), with the message
+	// of a real host's adapter.
+	h = parseSmart(fixture(t, "smartctl_usb_unknown_bridge.json"), "", 1)
+	if h.Status != "unsupported" || h.Error != "" || !strings.Contains(h.Note, "does not pass SMART on to smartctl (Unknown USB bridge [0x3346:0x1009 (0x510)])") {
 		t.Errorf("USB bridge: %+v", h)
 	}
 	if p := diskProblems(Disk{Name: "sdi", Transport: "usb", Health: &h}); len(p) != 0 {
 		t.Errorf("USB bridge problems: %q", p)
+	}
+	h = parseSmart(`{"smartctl":{"exit_status":1,"messages":[{"string":"/dev/sdj: Unsupported USB bridge [0x152d:0x2329 (0x100)]","severity":"error"}]}}`, "", 1)
+	if h.Status != "unsupported" || !strings.Contains(h.Note, "Unsupported USB bridge [0x152d:0x2329 (0x100)]") {
+		t.Errorf("unsupported USB bridge: %+v", h)
+	}
+	// One smartctl could reach if told how, or a real failure, stays unknown.
+	h = parseSmart(`{"smartctl":{"exit_status":1,"messages":[{"string":"/dev/sdk: USB bridge [0x0bc2:0x2312 (0x100)] type is ambiguous: 'sat' or 'usbcypress'","severity":"error"}]}}`, "", 1)
+	if h.Status != "unknown" || h.Note != "" || !strings.Contains(h.Error, "type is ambiguous") {
+		t.Errorf("ambiguous USB bridge: %+v", h)
+	}
+	h = parseSmart(`{"smartctl":{"exit_status":2,"messages":[{"string":"Smartctl open device: /dev/sdi failed: No such device","severity":"error"}]}}`, "", 2)
+	if h.Status != "unknown" || h.Note != "" {
+		t.Errorf("USB disk that went away: %+v", h)
 	}
 	h = parseSmart(`{"smartctl":{"exit_status":1}}`, "", 1)
 	if h.Error != "smartctl could not read this disk" {
@@ -188,7 +204,7 @@ func TestProbeUSBBridgeIsNotAFault(t *testing.T) {
 	if rep.Sources[1].Name != "smartctl" || rep.Sources[1].Error != "" {
 		t.Errorf("smartctl source: %+v", rep.Sources[1])
 	}
-	if h := rep.Disks[0].Health; h == nil || !strings.Contains(h.Error, "Unknown USB bridge") {
+	if h := rep.Disks[0].Health; h == nil || h.Status != "unsupported" || !strings.Contains(h.Note, "Unknown USB bridge") {
 		t.Errorf("health: %+v", h)
 	}
 }
@@ -211,7 +227,8 @@ func TestDiskHealth(t *testing.T) {
 		{"virtio, open failed", "vda", "", virtio, 2, "unknown", "could not open"},
 		{"qemu scsi disk", "sda", "", noSmart, 0, "unsupported", ""},
 		{"usb, bridge shows no SMART", "sdi", "usb", noSmart, 0, "unknown", "no health verdict"},
-		{"usb, unknown bridge", "sdi", "usb", usbBridge, 1, "unknown", "Unknown USB bridge"},
+		{"usb, unknown bridge", "sdi", "usb", usbBridge, 1, "unsupported", ""},
+		{"usb, unknown bridge, open failed too", "sdi", "usb", usbBridge, 3, "unknown", "Unknown USB bridge"},
 	} {
 		h := diskHealth(&Disk{Name: tc.disk, Path: "/dev/" + tc.disk, Transport: tc.tran}, tc.out, "", tc.code)
 		if h.Status != tc.status || !strings.Contains(h.Error, tc.errHas) || (tc.errHas == "" && h.Error != "") {

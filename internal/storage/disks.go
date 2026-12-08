@@ -169,6 +169,14 @@ const (
 	smartSelfTestLog  = 1 << 7 // the self-test log has errors
 )
 
+// usbBridgeRe matches smartctl's word that it has no way to SMART through a
+// USB adapter: "Unknown USB bridge [0x3346:0x1009 (0x510)]" for one
+// missing from its drive database, "Unsupported USB bridge [...]" for one
+// listed there as without pass-through. Both come with exit status 1 and
+// no other output. "USB bridge [...] type is ambiguous" is not matched:
+// smartctl could reach that disk if told which way.
+var usbBridgeRe = regexp.MustCompile(`(?:Unknown|Unsupported) USB bridge \[[^\]\n]*\]`)
+
 // sleepRe matches smartctl's note that it skipped a disk in a low-power mode,
 // for example "Device is in STANDBY mode, exit(2)".
 var sleepRe = regexp.MustCompile(`Device is in [A-Z_]+(?: \([A-Za-z]+\))? mode`)
@@ -220,12 +228,13 @@ var noSmartPrefixes = []string{"vd", "xvd", "mmcblk"}
 
 // diskHealth is parseSmart for disk d, with the two judgements that need to
 // know the disk. A USB disk that smartctl says lacks SMART stays unknown:
-// the bridge, not the drive behind it, is what smartctl saw. And a virtual
+// the bridge, not the drive behind it, is what smartctl saw (one smartctl
+// cannot get through at all is unsupported, with a Note, by parseSmart). And a virtual
 // disk or card reader smartctl cannot classify is unsupported, not unknown.
 func diskHealth(d *Disk, stdout, stderr string, code int) Health {
 	h, msgs := parseSmartMsgs(stdout, stderr, code)
 	switch {
-	case h.Status == "unsupported" && d.Transport == "usb":
+	case h.Status == "unsupported" && d.Transport == "usb" && h.Note == "":
 		return Health{Status: "unknown", Error: noVerdict(msgs)}
 	case h.Status == "unknown" && code&smartBadArgs != 0 && hasPrefix(d.Name, noSmartPrefixes) &&
 		strings.Contains(strings.Join(msgs, "\n")+"\n"+stdout+"\n"+stderr, "Unable to detect device type"):
@@ -280,6 +289,10 @@ func parseSmartMsgs(stdout, stderr string, code int) (h Health, msgs []string) {
 		// to talk to a disk ("/dev/sdi: Unknown USB bridge [...]"), which is
 		// common for USB sticks and enclosures. Only output that is not JSON
 		// at all means a smartctl too old for --json.
+		if m := usbBridgeRe.FindString(strings.Join(msgs, "\n")); m != "" && jsonErr == nil && code == smartBadArgs {
+			return Health{Status: "unsupported", Note: "The USB adapter this disk is connected through does not pass SMART on to smartctl (" + m +
+				"), so its health cannot be read. Nothing is known to be wrong; to see its health, connect the disk directly or through an adapter that supports SAT."}, msgs
+		}
 		switch {
 		case len(msgs) > 0:
 			h.Error = "smartctl could not read this disk: " + firstLines(strings.Join(msgs, "\n"), 1)

@@ -202,6 +202,7 @@ func (c *cli) status(args []string) error {
 		{"include line", include},
 		{"files", files},
 		{"hand-written", handWritten(st.Duplicates)},
+		{"exports", exportsRow(st.ExportsProblems)},
 		{"shares", fmt.Sprint(sum.ShareCount)},
 		{"users", users},
 		{"share roots", strings.Join(sum.ShareRoots, ", ")},

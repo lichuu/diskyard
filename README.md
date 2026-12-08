@@ -107,7 +107,13 @@ runs pool scrubs, checks and syncs. Backup jobs have two more units; see
 "Backup jobs" below.
 
 It listens on `127.0.0.1:8480`. Put a TLS reverse proxy in front and pass the
-`Host` header through. Shares may only live under the `share_roots` in the
+`Host` header through. So that sign-in lines in the journal name the
+browser's address rather than the proxy's, list the proxy in the config,
+`"trusted_proxies": ["127.0.0.1", "::1"]` (addresses or networks such as
+`192.0.2.0/24`), and have it set `X-Forwarded-For` (Caddy, Traefik and
+HAProxy's `option forwardfor` do; nginx needs `proxy_set_header
+X-Forwarded-For $proxy_add_x_forwarded_for;`). The header is believed only
+from those addresses; without the list it is ignored. Shares may only live under the `share_roots` in the
 config (`/mnt` and `/srv` by default); see `packaging/config.example.json`.
 
 Over HTTPS the page can be installed as an app from the browser: "Install
@@ -288,7 +294,10 @@ Things to know:
 
 - A missed run is caught up once when diskyard starts again.
 - The heartbeat address and token are named by variable in the env file, never
-  written in the config. The env file may use `export NAME=value` lines.
+  written in the config. The env file may use `export NAME=value` lines, and
+  values in single or double quotes as a shell reads them; a double-quoted
+  value a shell would expand (`$VAR`, `$(...)`, backticks) is refused, so put
+  such a value in single quotes. A value without quotes is taken literally.
 - restic's exit code 3 (some files could not be read) is shown as a warning
   and reported as a failure; the snapshot is kept.
 - The verify step checks the repository and restores one random file as a
