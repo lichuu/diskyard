@@ -200,6 +200,11 @@ that follows the standard. Standard library only, like the rest.
   not carry. The page has no script.
 - The client secret is read from a file that must not be readable by group or
   others. `disable_password` turns the password off once single sign-on works.
+- At start, `serve` logs `no admin password is set; run "diskyard passwd
+  --config <path>"` only when single sign-on cannot make anyone admin. When
+  it can, with `disable_password` it says nothing about the password, and
+  without it logs once `password sign-in is off because no admin password is
+  set; sign in with single sign-on`.
 - Every attempt is logged with the subject and the result; never a token.
 - Dev mode can run a fake provider (`DISKYARD_DEV_OIDC=1` with `--dev`) so
   the flow can be driven in a browser. It cannot be enabled any other way.
@@ -743,7 +748,53 @@ writes to, locks, prunes, checks or mounts a repository.
 `--no-lock` matters: a plain `restic snapshots` writes a lock file into the
 repository, and fails on append-only or no-delete keys. restic also gets
 `RESTIC_CACHE_DIR` set to a directory under diskyard's state directory (the
-prober's `CacheDir`), after the env file so it wins. The tools run through
+prober's `CacheDir`), after the env file so it wins.
+
+**Tool homes.** The service runs with `ProtectHome=yes` and
+`ProtectSystem=strict`, so root's home is neither readable nor writable, and
+the tools get no `HOME` (the env file may not set one).
+
+- borg keeps its config, cache, security records and key files under the
+  home directory, and failed with `Read-only file system: '/root/.config'`.
+  It gets `BORG_BASE_DIR=<dir of state_file>/borg` (the prober's `BorgDir`,
+  made 0700 when the first borg backup is set up), after the env file so it
+  wins. So diskyard's borg has its own security records, apart from those of
+  the borg that makes the backups.
+- **borg's two questions.** With its own security records, borg meets every
+  repository for the first time, and before reading one it does not vouch
+  for it asks on stdin: an unencrypted repository it has not seen ("previously
+  unknown unencrypted repository"), and a repository seen before at another
+  address ("relocated"). The probe sets
+  `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=no` and
+  `BORG_RELOCATED_REPO_ACCESS_IS_OK=no` before the env file's variables, so
+  it never waits for an answer (stdin is empty and there is no terminal
+  anyway; these make the answer deliberate), and an env file that sets
+  either to `yes` is the person's answer for that one backup. diskyard does
+  not say yes for everyone: an unencrypted repository put in place of an
+  encrypted one under a new id would then report backups that were never
+  made, which the encrypted repository's key would otherwise refuse. A check
+  is read-only either way, but a status that lies is the thing it exists to
+  prevent. The failure says what to do: for an unencrypted repository, add
+  `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes` to the env file if it is
+  meant to be unencrypted, else check the repository; for a relocated one,
+  add `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes` until a check passes (borg then
+  records the new address), then remove it.
+- **Key files.** A repository with its key in a key file (not `repokey`)
+  cannot use the copy in root's `~/.config/borg/keys`. The failure ("No key
+  file for repository") says to export the key (`borg key export`), keep it
+  outside any home directory, readable only by root, and set `BORG_KEY_FILE`
+  in the env file.
+- proxmox-backup-client writes nothing under the home directory for a
+  listing that the service needs: its login-ticket cache goes to
+  `XDG_RUNTIME_DIR`, which is unset, and it skips storing the ticket when
+  that fails (to be confirmed on a real server). diskyard gives it no
+  directory, so no login ticket is kept on disk. What it loses is the
+  fingerprints accepted at an earlier root prompt
+  (`~/.config/proxmox-backup/fingerprints`): with no terminal it refuses an
+  untrusted certificate, and the failure says to set `PBS_FINGERPRINT` in the
+  env file (the server's dashboard shows it under Show Fingerprint).
+- These sentences follow the tool's own message: `<tool> exited with status
+  <n>: <first stderr lines>. <what to do>` (`adviceFor`). The tools run through
 `system.EnvRunner` (`ExecRunner.RunEnv`): same allowlist and fixed directories
 as `Run`, env appended to the fixed `LC_ALL=C` and `PATH` (which it may not
 override, nor set any `LD_*`), empty stdin, a session of its own so there is
@@ -815,8 +866,9 @@ another sharing a repository:
   that group's snapshots are counted and the newest is that group's. Every
   entry is still read, so a malformed listing still fails.
 
-restic's cache is `<dir of state_file>/cache/restic` (on the fake host under
-its directory), made with mode 0700 when the first restic backup is set up.
+restic's cache is `<dir of state_file>/cache/restic` and borg's home
+`<dir of state_file>/borg` (on the fake host under its directory), each made
+with mode 0700 when the first backup of that kind is set up.
 
 **`App.Storage(ctx, refresh)`** returns the last report and `checkedAt`
 (UTC). A report younger than 60 seconds is reused; `refresh` probes again
@@ -1112,8 +1164,13 @@ the file's size must be bounded.
   target `<n> attempts`, outcome `rate_limited`. A count still pending when
   attempts stop is written with the next attempt. Wrong passwords below the
   throttle stay one line each, and a new lockout starts a new first line.
-  Failed single sign-on callbacks are still one line each; rotation bounds
-  them.
+  Failed single sign-on callbacks are bounded the way refused requests are
+  (see "Refusals that are not sign-in failures" under Roles): a provider
+  account on no list, or a token that does not verify, is not a password
+  guess, so nothing is locked, but the lines are limited. The two outcomes
+  (`unauthorized`, `forbidden`) are counted apart, and their summary line
+  (`login.failed`, target `<n> attempts`) has an empty actor, since it may
+  cover many accounts.
 - **Demo.** Visitor sign-ins and sign-outs are not logged: anyone may make
   them. Changes and resets still are.
 
@@ -1306,9 +1363,25 @@ creates parents, never recurses, never deletes.
   `POST /api/preview`, `POST /api/logout`, `POST /api/backups/check`. Anything
   else, routes added later included, is 403 `forbidden`, "This account can
   look but not change anything.", logged in the audit log as action
-  `request`, target `<METHOD> <path>`, outcome `forbidden`. A test lists the
+  `request`, target `<METHOD> <path>`, outcome `forbidden`, within the bound
+  below. A test lists the
   registered routes and fails on a non-GET route that is neither allowed to
   viewers nor in its admin-only list.
+- **Refusals that are not sign-in failures** (a viewer session or key
+  asking for a change, a key route refused, a failed single sign-on
+  callback) are not throttled: the request is already refused. Their audit
+  lines are bounded so a misbehaving script or a hostile client cannot grow
+  the log without limit: in each minute (`refusalWindow`, starting at the
+  first refusal) the first 5 (`refusalsLogged`) are one line each, later
+  ones are only counted, and the first refusal of a later window writes the
+  count first as one summary line (`request`, target `<n> requests`,
+  outcome `forbidden`, the caller as actor), then its own line. So at most 6
+  lines a minute while they continue; a count still pending when they stop
+  is written with that caller's next refusal. Requests are counted per
+  caller (actor and via), so one noisy script does not hide another
+  caller's refusal. stderr keeps one line per refusal (journald limits its
+  own rate). Successful changes, and refused changes by an admin, are
+  always one line each.
 - **No secrets by GET.** No GET route returns a credential: the config's
   password hash, OIDC client secret, webhook URLs, SMTP password and backup
   env files are never in a response. Backup repositories are shown with any
@@ -1331,13 +1404,18 @@ before (tested against the output of the round-5 binary).
   `recycle:versions = yes`, `recycle:touch = yes`, `recycle:directory_mode =
   0770`. Nothing empties it: it grows until someone deletes from it on the
   host.
-- **Both**: one line, `vfs objects = catia fruit streams_xattr recycle`. catia
-  fruit streams_xattr is the order vfs_fruit documents (fruit must be above
-  streams_xattr); recycle goes below them, so a deletion has been through
-  fruit's stream handling before recycle moves the file.
-  Allowed but unwise: Time Machine deletes old band files of its sparse
-  bundle all the time, and with a recycle bin each is kept, so the share
-  fills up. The UI should warn.
+- **Not both.** A share with `timeMachine` and `recycleBin` both on is
+  refused by validation (so by the web API, the CLI and MCP alike): Time
+  Machine deletes old band files of its sparse bundle all the time, the
+  recycle bin would keep each one, and nothing empties it, so the disk fills.
+  The sentence is "Time Machine and the recycle bin cannot both be on: Time
+  Machine deletes old backups to make room, the recycle bin would keep every
+  deleted piece, and nothing empties it, so the disk fills up. Turn one of
+  them off." A state saved earlier with both on still loads, but every change
+  is then refused with that sentence, prefixed with the share's name, until
+  one of them is turned off on that share. (`VFSModules` still stacks
+  `catia fruit streams_xattr recycle` in that order if given both, which
+  nothing valid now does.)
 - **What must agree across shares (vfs_fruit).** `fruit:aapl`,
   `fruit:nfs_aces`, `fruit:copyfile`, `fruit:model`, `fruit:posix_rename` and
   `fruit:zero_file_id` are global-only options; diskyard writes none of them,
@@ -1355,17 +1433,23 @@ before (tested against the output of the round-5 binary).
   before a share with an extra is saved or previewed, `<module>.so` is looked
   for in `/usr/lib/*/samba/vfs` (Debian, Ubuntu multiarch), `/usr/lib/samba/vfs`
   (Arch) and `/usr/lib64/samba/vfs`; a missing one is refused, naming the
-  modules, the directories checked and, from `/etc/os-release`, the package
-  (Debian and Ubuntu: samba-vfs-modules, or the samba package on releases
-  where the modules moved into it; Arch: samba). On the fake host they count
-  as present.
+  modules, the directories checked (or that no Samba module directory was
+  found) and advice that fits the host, from the ID and ID_LIKE words of
+  `/etc/os-release` (read through the host-file layer, so tests and dev
+  mode use the fake root). Debian family (`debian` or `ubuntu`): install
+  samba-vfs-modules, or reinstall samba on releases where the modules moved
+  into it. Arch (`arch`): "These modules normally come with Samba itself;
+  reinstall the samba package (pacman -S samba)." Anything else, or no
+  os-release: "These modules normally come with Samba itself; reinstall
+  Samba, or check that its package includes them." Only the Debian advice
+  names apt. On the fake host they count as present.
 - CLI: `--time-machine`, `--time-machine-max-gb N`, `--recycle-bin` (each takes
   `=false`; turning Time Machine off drops its limit unless one is given).
   MCP schema: `timeMachine`, `timeMachineMaxGB`, `recycleBin`.
 - `test/integration_test.go` checks that real Samba on each distribution
-  accepts shares with each extra and with both beside ordinary ones, and
-  that `testparm -s` shows the Time Machine share with its fruit options and
-  one `vfs objects` line.
+  accepts shares with each extra (Time Machine with and without a size
+  limit) beside ordinary ones, and that `testparm -s` shows the Time Machine
+  shares with their fruit options and one `vfs objects` line.
 
 ## API keys and MCP over HTTP
 

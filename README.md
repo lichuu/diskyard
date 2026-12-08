@@ -154,6 +154,14 @@ storage keys for restic, `BORG_PASSPHRASE` for Borg, `PBS_PASSWORD` and
 `PBS_FINGERPRINT` for Proxmox Backup Server. A backup is stale when its newest
 snapshot is older than `max_age_hours` (36 by default).
 
+The service checks backups from inside its sandbox, where root's home directory
+is out of reach, so two things differ from running the tool by hand:
+
+- An unencrypted Borg repository is refused until its env file has
+  `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes`. Encrypted ones need nothing.
+- Proxmox Backup Server needs `PBS_FINGERPRINT` in the env file; a fingerprint
+  accepted earlier at a prompt is not seen.
+
 ## Alerts
 
 Add an `alerts` block and restart. A webhook address usually carries a token,

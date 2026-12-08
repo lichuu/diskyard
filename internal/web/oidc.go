@@ -3,6 +3,7 @@ package web
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"sync"
@@ -244,7 +245,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	claims, err := s.OIDC.Provider.Verify(r.Context(), raw, pending.nonce)
 	if err != nil {
 		s.Log.Printf("login via oidc from %s: %q", r.RemoteAddr, err.Error())
-		s.App.RecordSession(actorContext(r, ""), "login.failed", "", "unauthorized")
+		s.recordOIDCFailure(r, &s.oidcUnauthorized, "", "unauthorized")
 		s.oidcFail(w, http.StatusForbidden, providerMessage(err))
 		return
 	}
@@ -258,7 +259,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if role == "" {
 		s.Log.Printf("login via oidc sub=%q email=%q: refused, matches no allow list", claims.Subject, claims.Email)
-		s.App.RecordSession(actorContext(r, actor), "login.failed", "", "forbidden")
+		s.recordOIDCFailure(r, &s.oidcForbidden, actor, "forbidden")
 		s.oidcFail(w, http.StatusForbidden, "Your account at "+s.OIDC.Name+" is not allowed to manage this host.")
 		return
 	}
@@ -273,6 +274,18 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	s.writeOIDCPage(w, http.StatusOK, oidcPageData{
 		Title: "Signed in", Message: "You are signed in.", Link: backToTheUI, LinkText: "Continue", Refresh: true,
 	})
+}
+
+// recordOIDCFailure writes a failed callback to the audit log within the
+// bound l keeps. The summary has no actor: it may cover many accounts.
+func (s *Server) recordOIDCFailure(r *http.Request, l *refusalLog, actor, result string) {
+	one, summary := l.note(s.Now())
+	if summary > 0 {
+		s.App.RecordSession(actorContext(r, ""), "login.failed", fmt.Sprintf("%d attempts", summary), result)
+	}
+	if one {
+		s.App.RecordSession(actorContext(r, actor), "login.failed", "", result)
+	}
 }
 
 // oidcActor names a single sign-on account in the audit log: the subject,

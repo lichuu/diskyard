@@ -243,8 +243,8 @@ func (c *cli) serve(args []string) error {
 		if o := cfg.OIDC; o != nil && !o.HasAdminList() && hash == "" {
 			return fmt.Errorf("nobody could be admin: single sign-on has only viewer lists and no admin password is set; run \"diskyard passwd --config %s\" or add allowed_subjects, allowed_emails or allowed_groups", configPath)
 		}
-		if hash == "" {
-			logger.Printf("no admin password is set; run \"diskyard passwd --config %s\"", configPath)
+		if note := passwordNote(&cfg, hash, configPath); note != "" {
+			logger.Print(note)
 		}
 	}
 	addr := sys.Cfg.Listen
@@ -308,6 +308,23 @@ func listenAndServe(ctx context.Context, srv *http.Server, logger *log.Logger) e
 		return err
 	}
 	return nil
+}
+
+// passwordNote is the line serve logs at start about the admin password, or
+// "" for none. With single sign-on able to make someone admin, a missing
+// password is not a problem to fix: with disable_password there is nothing
+// to say, and otherwise only that password sign-in is off.
+func passwordNote(cfg *system.Config, hash, configPath string) string {
+	if hash != "" {
+		return ""
+	}
+	if o := cfg.OIDC; o != nil && o.HasAdminList() {
+		if o.DisablePassword {
+			return ""
+		}
+		return "password sign-in is off because no admin password is set; sign in with single sign-on"
+	}
+	return fmt.Sprintf("no admin password is set; run \"diskyard passwd --config %s\"", configPath)
 }
 
 // devSystem prepares the fake host for serve --dev and the admin password

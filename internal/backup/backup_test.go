@@ -88,7 +88,7 @@ func fixture(t *testing.T, name string) string {
 var fixedNow = time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)
 
 func newProber(f *fakeRunner, now time.Time) *Prober {
-	return &Prober{Runner: f, CacheDir: "/var/lib/diskyard/cache/restic", Now: func() time.Time { return now }}
+	return &Prober{Runner: f, CacheDir: "/var/lib/diskyard/cache/restic", BorgDir: "/var/lib/diskyard/borg", Now: func() time.Time { return now }}
 }
 
 func cfg(kind string) Config {
@@ -280,7 +280,8 @@ func TestCommands(t *testing.T) {
 	want := []call{
 		{"restic", []string{"--repo", "s3:https://s3.example.com/bucket/host", "--no-lock", "--json", "snapshots"},
 			[]string{"RESTIC_PASSWORD_FILE", "B2_ACCOUNT_ID", "B2_ACCOUNT_KEY", "RESTIC_CACHE_DIR"}},
-		{"borg", []string{"list", "--json", "--bypass-lock", "--lock-wait", "1", "--last", "50", "--", "/mnt/backup/borg"}, nil},
+		{"borg", []string{"list", "--json", "--bypass-lock", "--lock-wait", "1", "--last", "50", "--", "/mnt/backup/borg"},
+			[]string{"BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK", "BORG_RELOCATED_REPO_ACCESS_IS_OK", "BORG_BASE_DIR"}},
 		{"proxmox-backup-client", []string{"snapshot", "list", "--output-format", "json", "--repository", "backup@pbs!diskyard@pbs.example.com:store"}, nil},
 		{"proxmox-backup-client", []string{"snapshot", "list", "--output-format", "json", "--repository", "backup@pbs!diskyard@pbs.example.com:store", "--ns", "site/nas"}, nil},
 		{"restic", []string{"--repo", "s3:https://s3.example.com/bucket/host", "--no-lock", "--json", "snapshots", "--host", "nas.example.com"},
@@ -336,6 +337,104 @@ func TestResticNeedsCacheDir(t *testing.T) {
 	}
 }
 
+func TestBorgNeedsItsDir(t *testing.T) {
+	f := newFake()
+	p := newProber(f, fixedNow)
+	p.BorgDir = "relative"
+	s := p.Check(context.Background(), cfg(KindBorg))
+	if s.State != StateFailed || f.callCount() != 0 {
+		t.Errorf("%+v", s)
+	}
+}
+
+// envRunner records the environment values too, for tests that need the
+// order borg sees: the last of a repeated name wins.
+type envRunner struct {
+	*fakeRunner
+	env []string
+}
+
+func (r *envRunner) RunEnv(ctx context.Context, tool string, args []string, env []string, timeout time.Duration) (system.Result, error) {
+	r.env = append([]string(nil), env...)
+	return r.fakeRunner.RunEnv(ctx, tool, args, env, timeout)
+}
+
+// borg's home is diskyard's, whatever the env file says; its two questions
+// are answered no unless the env file answers them.
+func TestBorgEnvironment(t *testing.T) {
+	last := func(env []string, name string) string {
+		v := ""
+		for _, kv := range env {
+			if n, val, _ := strings.Cut(kv, "="); n == name {
+				v = val
+			}
+		}
+		return v
+	}
+	for _, tt := range []struct {
+		envFile            string
+		unknown, relocated string
+	}{
+		{"", "no", "no"},
+		{"BORG_BASE_DIR=/root\nBORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes\n", "yes", "no"},
+		{"BORG_RELOCATED_REPO_ACCESS_IS_OK=yes\n", "no", "yes"},
+	} {
+		r := &envRunner{fakeRunner: newFake()}
+		r.results["borg"] = system.Result{Stdout: `{"archives":[]}`}
+		c := cfg(KindBorg)
+		if tt.envFile != "" {
+			c.EnvFile = writeEnv(t, tt.envFile, 0o600)
+		}
+		p := newProber(r.fakeRunner, fixedNow)
+		p.Runner = r
+		if s := p.Check(context.Background(), c); s.State != StateNever {
+			t.Fatalf("%+v", s)
+		}
+		if got := last(r.env, "BORG_BASE_DIR"); got != "/var/lib/diskyard/borg" {
+			t.Errorf("%q: BORG_BASE_DIR %q", tt.envFile, got)
+		}
+		if got := last(r.env, "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK"); got != tt.unknown {
+			t.Errorf("%q: unknown unencrypted %q", tt.envFile, got)
+		}
+		if got := last(r.env, "BORG_RELOCATED_REPO_ACCESS_IS_OK"); got != tt.relocated {
+			t.Errorf("%q: relocated %q", tt.envFile, got)
+		}
+	}
+}
+
+// Refusals the tools explain badly get a sentence saying what to do, after
+// the tool's own message.
+func TestRefusalAdvice(t *testing.T) {
+	for _, tt := range []struct {
+		kind, stderr, want string
+	}{
+		{KindBorg, "Warning: Attempting to access a previously unknown unencrypted repository!\nDo you want to continue? [yN] no (from BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK)\nCache initialization aborted\n",
+			"add BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes to this backup's env file"},
+		{KindBorg, "Warning: The repository at location ssh://backup@backup.example.com/./borg was previously located at ssh://backup@old.example.com/./borg\nDo you want to continue? [yN] no (from BORG_RELOCATED_REPO_ACCESS_IS_OK)\nRepository access aborted\n",
+			"add BORG_RELOCATED_REPO_ACCESS_IS_OK=yes to this backup's env file until a check passes, then remove it"},
+		{KindBorg, "No key file for repository 0123abcd found in /var/lib/diskyard/borg/.config/borg/keys.\n",
+			"diskyard's borg directory (/var/lib/diskyard/borg) has none"},
+		{KindPBS, "Error: error trying to connect: certificate validation failed - Certificate fingerprint was not confirmed.\n",
+			"Set PBS_FINGERPRINT to the server's certificate fingerprint in this backup's env file"},
+	} {
+		f := newFake()
+		f.results[toolFor[tt.kind]] = system.Result{Code: 2, Stderr: tt.stderr}
+		s := newProber(f, fixedNow).Check(context.Background(), cfg(tt.kind))
+		if s.State != StateFailed || !strings.Contains(s.Error, tt.want) || !strings.HasPrefix(s.Error, toolFor[tt.kind]+" exited with status 2: ") {
+			t.Errorf("%s: %q", tt.kind, s.Error)
+		}
+		if !strings.HasSuffix(s.Summary, ".") || strings.HasSuffix(s.Summary, "..") {
+			t.Errorf("summary %q", s.Summary)
+		}
+	}
+	// Other failures get no advice.
+	f := newFake()
+	f.results["borg"] = system.Result{Code: 2, Stderr: "Repository /mnt/backup/borg does not exist.\n"}
+	if s := newProber(f, fixedNow).Check(context.Background(), cfg(KindBorg)); s.Error != "borg exited with status 2: Repository /mnt/backup/borg does not exist" {
+		t.Errorf("%q", s.Error)
+	}
+}
+
 func TestSecretRedacted(t *testing.T) {
 	env := writeEnv(t, "BORG_PASSPHRASE=hunter2-correct-horse\nBORG_RSH=ssh -i /root/.ssh/borg_key\n", 0o600)
 	f := newFake()
@@ -350,7 +449,7 @@ func TestSecretRedacted(t *testing.T) {
 	if !strings.Contains(s.Error, "unexpected passphrase [redacted] from [redacted]") {
 		t.Errorf("error %q", s.Error)
 	}
-	if !reflect.DeepEqual(f.calls[0].EnvNames, []string{"BORG_PASSPHRASE", "BORG_RSH"}) {
+	if !reflect.DeepEqual(f.calls[0].EnvNames, []string{"BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK", "BORG_RELOCATED_REPO_ACCESS_IS_OK", "BORG_PASSPHRASE", "BORG_RSH", "BORG_BASE_DIR"}) {
 		t.Errorf("env names %v", f.calls[0].EnvNames)
 	}
 }

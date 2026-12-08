@@ -269,15 +269,13 @@ func extrasShare(name string, tm bool, maxGB int, recycle bool) model.Share {
 	return s
 }
 
-// One Time Machine share, one with a recycle bin, one with both and one
-// ordinary share render to one valid file; each share has at most one vfs
-// objects line, with catia fruit streams_xattr before recycle.
+// Time Machine shares, one with a recycle bin and one ordinary share render
+// to one valid file; each share has at most one vfs objects line.
 func TestSambaExtras(t *testing.T) {
 	st := &model.State{Shares: []model.Share{
 		extrasShare("timemachine", true, 0, false),
 		extrasShare("tm-capped", true, 500, false),
 		extrasShare("bin", false, 0, true),
-		extrasShare("both", true, 2000, true),
 		smbShare("plain", model.AccessPublic, nil),
 	}}
 	if err := st.Validate(); err != nil {
@@ -293,9 +291,6 @@ func TestSambaExtras(t *testing.T) {
 			t.Error("the ordinary share got vfs settings")
 		}
 	}
-	if !strings.Contains(out, "[both]") || !strings.Contains(out, "\tvfs objects = catia fruit streams_xattr recycle\n") {
-		t.Errorf("both: %s", out)
-	}
 }
 
 func TestExtrasValidation(t *testing.T) {
@@ -309,6 +304,7 @@ func TestExtrasValidation(t *testing.T) {
 		{"negative size", func(s *model.Share) { s.SMB.TimeMachineMaxGB = -1 }, "between 1 and 1048576"},
 		{"too large", func(s *model.Share) { s.SMB.TimeMachineMaxGB = model.MaxTimeMachineGB + 1 }, "between 1 and 1048576"},
 		{"size without time machine", func(s *model.Share) { s.SMB.TimeMachine = false; s.SMB.TimeMachineMaxGB = 10 }, "Time Machine is off"},
+		{"time machine with a recycle bin", func(s *model.Share) { s.SMB.RecycleBin = true }, "cannot both be on"},
 	} {
 		s := extrasShare("x", true, 0, false)
 		tt.edit(&s)

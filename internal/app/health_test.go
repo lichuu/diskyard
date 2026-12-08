@@ -222,8 +222,8 @@ func checkCover(t *testing.T, v BackupsView, want map[string][2]any) {
 	}
 }
 
-// A one-shot process checks once and makes restic's cache directory 0700
-// next to the state file.
+// A one-shot process checks once and makes restic's cache directory and
+// borg's home 0700 next to the state file.
 func TestBackupsOneShot(t *testing.T) {
 	f := newFixture(t)
 	f.app.Sys.Cfg.Backups = []system.BackupConfig{
@@ -238,9 +238,11 @@ func TestBackupsOneShot(t *testing.T) {
 	if len(v.Problems) != 2 || v.Problems[0].Key != "backup:offsite:unchecked" || v.Problems[1].Key != "backup:local:unchecked" {
 		t.Errorf("problems: %+v", v.Problems)
 	}
-	fi, err := os.Stat(filepath.Join(filepath.Dir(f.app.Sys.Cfg.StateFile), "cache", "restic"))
-	if err != nil || fi.Mode().Perm() != 0o700 {
-		t.Errorf("cache dir: %v %v", fi, err)
+	for _, d := range []string{"cache/restic", "borg"} {
+		fi, err := os.Stat(filepath.Join(filepath.Dir(f.app.Sys.Cfg.StateFile), d))
+		if err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v", d, fi, err)
+		}
 	}
 	f.app.RecheckBackups() // no background check: nothing happens
 }

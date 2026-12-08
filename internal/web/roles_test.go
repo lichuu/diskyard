@@ -2,11 +2,13 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/system"
 )
@@ -98,18 +100,29 @@ func TestViewerCanLookButNotChange(t *testing.T) {
 	if len(f.runner.Calls) != 0 {
 		t.Errorf("a viewer's request reached the host: %q", f.runner.Calls)
 	}
+	// The audit log has the first few refusals of the minute; the rest are
+	// summed up with the next refusal after it.
+	f.now = f.now.Add(refusalWindow)
+	wantError(t, f.do("PATCH", "/api/state", "{}", token), http.StatusForbidden, "forbidden")
 	data, _ := os.ReadFile(f.srv.App.AuditPath())
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != len(adminOnly)+1 {
-		t.Fatalf("%d audit lines, want %d:\n%s", len(lines), len(adminOnly)+1, data)
+	if len(lines) != refusalsLogged+2 {
+		t.Fatalf("%d audit lines, want %d:\n%s", len(lines), refusalsLogged+2, data)
 	}
-	for _, l := range lines {
+	for i, l := range lines {
 		var e map[string]any
 		if err := json.Unmarshal([]byte(l), &e); err != nil {
 			t.Fatal(err)
 		}
 		if e["outcome"] != "forbidden" || e["actor"] != "sub:viewer-1 <v@example.com>" || e["action"] != "request" {
 			t.Errorf("audit line %s", l)
+		}
+		want := fmt.Sprintf("%d requests", len(adminOnly)+1-refusalsLogged)
+		if i == refusalsLogged && e["target"] != want {
+			t.Errorf("summary line %s, want target %q", l, want)
+		}
+		if i == refusalsLogged+1 && e["target"] != "PATCH /api/state" {
+			t.Errorf("line after the summary %s", l)
 		}
 	}
 
@@ -184,4 +197,43 @@ func TestOIDCViewerRole(t *testing.T) {
 	}
 	f := newOIDCFixture(t, func(c *system.OIDCConfig) { c.AllowedSubjects = []string{"x"}; c.ViewerSubjects = []string{"y"} })
 	wantRefused(t, f.signIn(t), http.StatusForbidden, "not allowed")
+}
+
+// Each caller's refusals are counted apart: a script refused over and over
+// does not hide another viewer's refusal.
+func TestRefusalsCountedPerCaller(t *testing.T) {
+	f := newFixture(t, true)
+	noisy, _ := f.srv.newSession("sub:noisy", RoleViewer)
+	quiet, _ := f.srv.newSession("sub:quiet", RoleViewer)
+	for i := 0; i < refusalsLogged*3; i++ {
+		f.do("POST", "/api/apply", `{"revision":0}`, noisy)
+	}
+	f.do("POST", "/api/apply", `{"revision":0}`, quiet)
+	entries, err := f.srv.App.AuditEntries(100)
+	if err != nil || len(entries) != refusalsLogged+1 || entries[0].Actor != "sub:quiet" {
+		t.Fatalf("%+v %v", entries, err)
+	}
+}
+
+func TestRefusalLog(t *testing.T) {
+	var l refusalLog
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < refusalsLogged; i++ {
+		if one, sum := l.note(t0); !one || sum != 0 {
+			t.Fatalf("refusal %d: %v %d", i, one, sum)
+		}
+	}
+	for i := 0; i < 100; i++ {
+		if one, sum := l.note(t0.Add(time.Duration(i) * time.Millisecond)); one || sum != 0 {
+			t.Fatalf("over the bound %d: %v %d", i, one, sum)
+		}
+	}
+	// A refusal in a later window, however much later, sums up the rest
+	// and is recorded itself.
+	if one, sum := l.note(t0.Add(time.Hour)); !one || sum != 100 {
+		t.Fatalf("next window: %v %d", one, sum)
+	}
+	if one, sum := l.note(t0.Add(2 * time.Hour)); !one || sum != 0 {
+		t.Fatalf("nothing pending: %v %d", one, sum)
+	}
 }

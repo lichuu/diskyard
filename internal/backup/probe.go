@@ -32,6 +32,11 @@ type Prober struct {
 	// diskyard's state directory, so restic does not use root's ~/.cache.
 	// Required for restic backups.
 	CacheDir string
+	// BorgDir is borg's home (BORG_BASE_DIR), a directory under diskyard's
+	// state directory. borg keeps its config, cache, security records and
+	// key files under the home directory, which the service cannot write
+	// (ProtectHome). Required for borg backups.
+	BorgDir string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -110,6 +115,15 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		return s
 	}
 	var env []string
+	if c.Kind == KindBorg {
+		if !filepath.IsAbs(p.BorgDir) {
+			fail(&s, "no directory is set for borg (an internal setup error)")
+			return s
+		}
+		// borg's own questions are answered no without a prompt; first, so
+		// an env file that says yes is the person's explicit choice.
+		env = append(env, borgAnswers...)
+	}
 	if c.EnvFile != "" {
 		vars, err := readEnvFile(c.EnvFile)
 		if err != nil {
@@ -129,6 +143,10 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		// Last, so it wins over a RESTIC_CACHE_DIR in the env file.
 		env = append(env, "RESTIC_CACHE_DIR="+p.CacheDir)
 	}
+	if c.Kind == KindBorg {
+		// Last, so it wins over a BORG_BASE_DIR in the env file.
+		env = append(env, "BORG_BASE_DIR="+p.BorgDir)
+	}
 	res, err := p.Runner.RunEnv(ctx, tool, args, env, checkTimeout)
 	if err != nil {
 		fail(&s, err.Error())
@@ -139,7 +157,11 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		if msg == "" {
 			msg = "no message"
 		}
-		fail(&s, fmt.Sprintf("%s exited with status %d: %s", tool, res.Code, msg))
+		msg = fmt.Sprintf("%s exited with status %d: %s", tool, res.Code, strings.TrimSuffix(msg, "."))
+		if advice := p.adviceFor(c.Kind, res.Stderr); advice != "" {
+			msg += ". " + advice
+		}
+		fail(&s, msg)
 		return s
 	}
 	var snap *Snapshot
@@ -164,6 +186,49 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 	}
 	judge(&s, p.now())
 	return s
+}
+
+// borgAnswers answer the two questions borg asks before reading a
+// repository its security records do not vouch for. Both default to no:
+//   - an unencrypted repository borg has not seen (from diskyard's own
+//     BORG_BASE_DIR, that is every unencrypted one at its first check). A
+//     yes for everyone would let an unencrypted repository put in place of
+//     an encrypted one, under a new id, report fresh backups that were
+//     never made, which the encrypted one's key would otherwise refuse.
+//   - a repository seen before at another address.
+//
+// The person says yes, for one backup, in its env file; the failure says
+// how (adviceFor). Without these borg would ask on stdin, which is empty,
+// and abort the same way, but only by accident of how it reads its answer.
+var borgAnswers = []string{"BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=no", "BORG_RELOCATED_REPO_ACCESS_IS_OK=no"}
+
+// adviceFor says what to do about a refusal a tool explains badly by itself,
+// or "" when stderr is not one of them.
+func (p *Prober) adviceFor(kind, stderr string) string {
+	switch kind {
+	case KindBorg:
+		switch {
+		case strings.Contains(stderr, "previously unknown unencrypted repository") || strings.Contains(stderr, "Cache initialization aborted"):
+			return "This repository is not encrypted, and borg reads an unencrypted repository it has not seen before only when told to. " +
+				"If it is meant to be unencrypted, add BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes to this backup's env file; " +
+				"if it should be encrypted, this is not the repository you expect, so check it"
+		case strings.Contains(stderr, "previously located at") || strings.Contains(stderr, "Repository access aborted"):
+			return "borg has read this repository at another address before. " +
+				"If it moved on purpose, add BORG_RELOCATED_REPO_ACCESS_IS_OK=yes to this backup's env file until a check passes, then remove it; " +
+				"otherwise check the repository address"
+		case strings.Contains(stderr, "No key file for repository"):
+			return "This repository's key is kept in a key file, and diskyard's borg directory (" + p.BorgDir + ") has none. " +
+				"Export the key where the backups are made (borg key export), keep the copy outside any home directory and readable only by root, " +
+				"and set BORG_KEY_FILE to its path in this backup's env file"
+		}
+	case KindPBS:
+		if strings.Contains(stderr, "certificate validation failed") || strings.Contains(stderr, "fingerprint") {
+			return "proxmox-backup-client does not trust the server's certificate. " +
+				"Set PBS_FINGERPRINT to the server's certificate fingerprint in this backup's env file (the server's dashboard shows it under Show Fingerprint); " +
+				"a fingerprint accepted earlier at a prompt is kept in root's home directory, which the diskyard service cannot read"
+		}
+	}
+	return ""
 }
 
 func fail(s *Status, msg string) {

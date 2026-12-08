@@ -313,3 +313,40 @@ func TestMissingVFSModules(t *testing.T) {
 		t.Errorf("the fake host has every module: %v", err)
 	}
 }
+
+// The advice for missing modules fits the host: only the Debian family
+// keeps them in a package of their own. With no module directory at all,
+// the sentence says so.
+func TestVFSModuleAdvice(t *testing.T) {
+	debian := "Install the samba-vfs-modules package (apt install samba-vfs-modules)"
+	arch := "These modules normally come with Samba itself; reinstall the samba package (pacman -S samba)."
+	other := "These modules normally come with Samba itself; reinstall Samba, or check that its package includes them."
+	for _, tt := range []struct {
+		osRelease string // "" for no file
+		want      string
+	}{
+		{"ID=debian\n", debian},
+		{"ID=ubuntu\nID_LIKE=debian\n", debian},
+		{"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n", debian},
+		{"ID=arch\n", arch},
+		{"ID=manjaro\nID_LIKE=arch\n", arch},
+		{"ID=fedora\n", other},
+		{"ID=archer-debianish\n", other},
+		{"", other},
+	} {
+		root := t.TempDir()
+		if tt.osRelease != "" {
+			if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "etc/os-release"), []byte(tt.osRelease), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := (&System{Root: root, Runner: ExecRunner{}}).CheckVFSModules([]string{"recycle"})
+		wantInput(t, err, "Samba's module recycle.so needed for this share (no Samba module directory was found). "+tt.want)
+		if (tt.want == debian) != strings.Contains(err.Error(), "apt") {
+			t.Errorf("%q: %v", tt.osRelease, err)
+		}
+	}
+}

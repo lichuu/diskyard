@@ -543,3 +543,31 @@ func TestOIDCAuditActor(t *testing.T) {
 		t.Errorf("refused sign-in: %+v", entries[0])
 	}
 }
+
+// Refused single sign-on callbacks are bounded in the audit log like
+// refused requests: the first few one line each, then a summary without an
+// actor, since it may cover many accounts.
+func TestOIDCFailuresBounded(t *testing.T) {
+	f := newOIDCFixture(t, nil)
+	f.idp.Subject = "someone-else"
+	for i := 0; i < refusalsLogged+3; i++ {
+		wantRefused(t, f.signIn(t), http.StatusForbidden, "is not allowed to manage this host")
+	}
+	entries, err := f.srv.App.AuditEntries(100)
+	if err != nil || len(entries) != refusalsLogged {
+		t.Fatalf("%d entries, want %d: %+v %v", len(entries), refusalsLogged, entries, err)
+	}
+	f.now = f.now.Add(refusalWindow)
+	wantRefused(t, f.signIn(t), http.StatusForbidden, "is not allowed to manage this host")
+	entries, _ = f.srv.App.AuditEntries(2)
+	if len(entries) != 2 {
+		t.Fatalf("%+v", entries)
+	}
+	sum, one := entries[1], entries[0]
+	if sum.Action != "login.failed" || sum.Target != "3 attempts" || sum.Outcome != "forbidden" || sum.Actor != "" {
+		t.Errorf("summary: %+v", sum)
+	}
+	if one.Target != "" || one.Outcome != "forbidden" || one.Actor != "sub:someone-else <admin@example.com>" {
+		t.Errorf("after the summary: %+v", one)
+	}
+}

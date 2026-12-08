@@ -105,6 +105,10 @@ const (
 	// MaxTimeMachineGB is 1 PiB in GB, far beyond any disk, so the number
 	// always fits Samba's size syntax.
 	MaxTimeMachineGB = 1048576
+	// TimeMachineRecycleBinMsg refuses a share with both extras on: Time
+	// Machine deletes old pieces of its backup all the time, and the recycle
+	// bin would keep every one of them.
+	TimeMachineRecycleBinMsg = "Time Machine and the recycle bin cannot both be on: Time Machine deletes old backups to make room, the recycle bin would keep every deleted piece, and nothing empties it, so the disk fills up. Turn one of them off."
 )
 
 // hasControl reports whether s holds a control character. A newline in any
@@ -245,6 +249,9 @@ func (s *SMB) validate() error {
 	}
 	if s.TimeMachine && s.Access != AccessPrivate {
 		return errors.New("Time Machine needs a signed-in user: set access to private and list the users who back up to it")
+	}
+	if s.TimeMachine && s.RecycleBin {
+		return errors.New(TimeMachineRecycleBinMsg)
 	}
 	return nil
 }

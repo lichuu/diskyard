@@ -73,6 +73,83 @@ type Server struct {
 	// cannot lock the admin out of the password, nor the reverse.
 	loginThrottle throttle
 	keyThrottle   throttle
+
+	// Refusals that are not sign-in failures (a viewer asking for a
+	// change, a failed single sign-on callback) are not throttled, but the
+	// audit lines they make are bounded: requestRefusals per actor,
+	// oidcUnauthorized and oidcForbidden for the callback's two outcomes.
+	requestRefusals  refusalLogs
+	oidcUnauthorized refusalLog
+	oidcForbidden    refusalLog
+}
+
+// refusalLog bounds the audit lines one kind of refusal makes, without
+// refusing anything itself: the first refusalsLogged in a refusalWindow are
+// one line each, later ones are only counted, and the count is written as
+// one summary line with the first refusal of a later window. So while they
+// continue there are at most refusalsLogged+1 lines a window, and a count
+// still pending when they stop is written with the next one.
+type refusalLog struct {
+	mu      sync.Mutex
+	start   time.Time
+	logged  int
+	pending int
+}
+
+const (
+	refusalsLogged = 5
+	refusalWindow  = time.Minute
+)
+
+// note is called for each refusal. one says to record this refusal on its
+// own line; summary is a count of earlier refusals to sum up first (0 for
+// none).
+func (l *refusalLog) note(now time.Time) (one bool, summary int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.start.IsZero() || now.Sub(l.start) >= refusalWindow || now.Before(l.start) {
+		summary = l.pending
+		l.start, l.logged, l.pending = now, 0, 0
+	}
+	if l.logged < refusalsLogged {
+		l.logged++
+		return true, summary
+	}
+	l.pending++
+	return false, summary
+}
+
+// refusalLogs keeps one refusalLog per key, so one misbehaving script does
+// not hide another caller's refusals. Only signed-in callers reach it, so
+// the keys are the accounts and API keys there are; idle entries are
+// dropped once there are many.
+type refusalLogs struct {
+	mu sync.Mutex
+	m  map[string]*refusalLog
+}
+
+func (r *refusalLogs) note(key string, now time.Time) (one bool, summary int) {
+	r.mu.Lock()
+	l := r.m[key]
+	if l == nil {
+		if r.m == nil {
+			r.m = map[string]*refusalLog{}
+		}
+		if len(r.m) >= 256 {
+			for k, old := range r.m {
+				old.mu.Lock()
+				idle := old.pending == 0 && now.Sub(old.start) >= refusalWindow
+				old.mu.Unlock()
+				if idle {
+					delete(r.m, k)
+				}
+			}
+		}
+		l = &refusalLog{}
+		r.m[key] = l
+	}
+	r.mu.Unlock()
+	return l.note(now)
 }
 
 // throttle is the failure count behind the sign-in lockout: maxFailures in
@@ -501,7 +578,13 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 		ctx := context.WithValue(app.WithActor(r.Context(), app.Actor{Name: p.actor, Via: p.via}), principalKey{}, p)
 		refuse := func(who, msg string) {
 			s.Log.Printf("%s %q by %s: forbidden", r.Method, r.URL.Path, who)
-			s.App.RecordSession(ctx, "request", r.Method+" "+r.URL.Path, "forbidden")
+			one, summary := s.requestRefusals.note(p.via+" "+p.actor, s.Now())
+			if summary > 0 {
+				s.App.RecordSession(ctx, "request", fmt.Sprintf("%d requests", summary), "forbidden")
+			}
+			if one {
+				s.App.RecordSession(ctx, "request", r.Method+" "+r.URL.Path, "forbidden")
+			}
 			writeError(w, http.StatusForbidden, "forbidden", msg)
 		}
 		switch {

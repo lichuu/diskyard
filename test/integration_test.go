@@ -252,21 +252,22 @@ func sectionText(out, name string) string {
 	return rest
 }
 
-// TestTestparmAcceptsShareExtras: real Samba accepts a Time Machine share, a
-// recycle bin, both on one share and ordinary shares beside them in one
-// file, and testparm -s shows the Time Machine share with its fruit options
-// and one vfs objects line.
+// TestTestparmAcceptsShareExtras: real Samba accepts a Time Machine share
+// (with and without a size limit), a recycle bin and ordinary shares beside
+// them in one file, and testparm -s shows the Time Machine shares with their
+// fruit options and one vfs objects line. Both extras on one share are
+// refused by validation, so they never reach Samba.
 func TestTestparmAcceptsShareExtras(t *testing.T) {
 	requireTool(t, "testparm")
 	private := model.SMB{Enabled: true, Browseable: true, Access: model.AccessPrivate, Users: map[string]string{"alice": "rw"}}
-	tm, bin, both := private, private, private
+	tm, bin, capped := private, private, private
 	tm.TimeMachine = true
 	bin.RecycleBin = true
-	both.TimeMachine, both.TimeMachineMaxGB, both.RecycleBin = true, 2000, true
+	capped.TimeMachine, capped.TimeMachineMaxGB = true, 2000
 	st := &model.State{Shares: []model.Share{
 		{Name: "timemachine", Path: "/srv/timemachine", SMB: tm},
 		{Name: "bin", Path: "/srv/bin", SMB: bin},
-		{Name: "both", Path: "/srv/both", SMB: both},
+		{Name: "capped", Path: "/srv/capped", SMB: capped},
 		{Name: "plain", Path: "/srv/plain", SMB: model.SMB{Enabled: true, Browseable: true, Access: model.AccessPublic}},
 		{Name: "plain2", Path: "/srv/plain2", SMB: private},
 	}}
@@ -281,14 +282,14 @@ func TestTestparmAcceptsShareExtras(t *testing.T) {
 	if res.Code != 0 {
 		t.Fatalf("testparm exited %d:\n%s", res.Code, res.Stderr)
 	}
-	if got := sections(res.Stdout); !slices.Equal(got, []string{"bin", "both", "plain", "plain2", "timemachine"}) {
+	if got := sections(res.Stdout); !slices.Equal(got, []string{"bin", "capped", "plain", "plain2", "timemachine"}) {
 		t.Fatalf("sections %q\n%s", got, res.Stdout)
 	}
 	lower := strings.ToLower(res.Stdout)
 	for name, want := range map[string][]string{
 		"timemachine": {"vfs objects = catia fruit streams_xattr\n", "fruit:time machine = yes\n"},
-		"both":        {"vfs objects = catia fruit streams_xattr recycle\n", "fruit:time machine = yes\n", "fruit:time machine max size = 2000g\n", "recycle:repository = .recycle/%u\n", "recycle:keeptree = yes\n"},
-		"bin":         {"vfs objects = recycle\n", "recycle:versions = yes\n", "recycle:touch = yes\n", "recycle:directory_mode = 0770\n"},
+		"capped":      {"vfs objects = catia fruit streams_xattr\n", "fruit:time machine = yes\n", "fruit:time machine max size = 2000g\n"},
+		"bin":         {"vfs objects = recycle\n", "recycle:repository = .recycle/%u\n", "recycle:keeptree = yes\n", "recycle:versions = yes\n", "recycle:touch = yes\n", "recycle:directory_mode = 0770\n"},
 	} {
 		sec := sectionText(lower, name)
 		if strings.Count(sec, "vfs objects") != 1 {

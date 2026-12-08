@@ -299,13 +299,17 @@
             </label>
 
             <label class="check tall">
-              <input type="checkbox" aria-label="Keep deleted files in a recycle bin" checked={!!draft.smb.recycleBin} onchange={(e) => (draft.smb.recycleBin = e.currentTarget.checked)} />
+              <input type="checkbox" aria-label="Keep deleted files in a recycle bin" disabled={!!draft.smb.timeMachine} checked={!!draft.smb.recycleBin && !draft.smb.timeMachine} onchange={(e) => (draft.smb.recycleBin = e.currentTarget.checked)} />
               <span>Keep deleted files in a recycle bin
-                <small>Files deleted over SMB move to a hidden .recycle folder inside the share. Nothing empties it; clear it out yourself.</small></span>
+                {#if draft.smb.timeMachine}
+                  <small>Not with Time Machine: it deletes old backups to make room, and a recycle bin would keep them all until the disk is full.</small>
+                {:else}
+                  <small>Files deleted over SMB move to a hidden .recycle folder inside the share. Nothing empties it; clear it out yourself.</small>
+                {/if}</span>
             </label>
             {#if draft.smb.access === 'private'}
               <label class="check tall">
-                <input type="checkbox" aria-label="Let Macs back up here with Time Machine" checked={!!draft.smb.timeMachine} onchange={(e) => (draft.smb.timeMachine = e.currentTarget.checked)} />
+                <input type="checkbox" aria-label="Let Macs back up here with Time Machine" checked={!!draft.smb.timeMachine} onchange={(e) => { draft.smb.timeMachine = e.currentTarget.checked; if (draft.smb.timeMachine) draft.smb.recycleBin = false; }} />
                 <span>Let Macs back up here with Time Machine
                   <small>The share shows up as a backup disk in macOS.</small></span>
               </label>

@@ -78,21 +78,25 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// vfsPackageHint names the package that has the modules, from os-release.
+// vfsPackageHint says where the modules come from on this host, from the
+// ID and ID_LIKE of /etc/os-release. Only the Debian family keeps them in a
+// package of their own; elsewhere they come with Samba.
 func (s *System) vfsPackageHint() string {
 	data, _ := s.ReadLimited("/etc/os-release", 16<<10) // a missing file just means no hint
-	ids := ""
+	ids := map[string]bool{}
 	for _, line := range strings.Split(string(data), "\n") {
-		k, v, ok := strings.Cut(line, "=")
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if ok && (k == "ID" || k == "ID_LIKE") {
-			ids += " " + strings.Trim(v, `"'`)
+			for _, id := range strings.Fields(strings.Trim(v, `"'`)) {
+				ids[strings.ToLower(id)] = true
+			}
 		}
 	}
 	switch {
-	case strings.Contains(ids, "debian") || strings.Contains(ids, "ubuntu"):
+	case ids["debian"] || ids["ubuntu"]:
 		return "Install the samba-vfs-modules package (apt install samba-vfs-modules); on releases where it no longer exists the modules are part of the samba package, so reinstall that."
-	case strings.Contains(ids, "arch"):
-		return "They are part of Arch's samba package; reinstall it (pacman -S samba)."
+	case ids["arch"]:
+		return "These modules normally come with Samba itself; reinstall the samba package (pacman -S samba)."
 	}
-	return "Install the package of your distribution that holds Samba's vfs modules."
+	return "These modules normally come with Samba itself; reinstall Samba, or check that its package includes them."
 }

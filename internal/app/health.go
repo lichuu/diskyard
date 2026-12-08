@@ -178,7 +178,9 @@ func (a *App) backupChecker() (*backup.Checker, error) {
 		return h.checker, nil
 	}
 	list := append([]system.BackupConfig(nil), a.Sys.Cfg.Backups...)
-	cacheDir := filepath.Join(filepath.Dir(a.Sys.HostPath(a.Sys.Cfg.StateFile)), "cache", "restic")
+	stateDir := filepath.Dir(a.Sys.HostPath(a.Sys.Cfg.StateFile))
+	cacheDir := filepath.Join(stateDir, "cache", "restic")
+	borgDir := filepath.Join(stateDir, "borg")
 	for i, b := range list {
 		// On the fake host an env file lives under its directory too.
 		if b.EnvFile != "" {
@@ -189,12 +191,17 @@ func (a *App) backupChecker() (*backup.Checker, error) {
 				return nil, &Error{Code: CodeInternal, Msg: "Could not make restic's cache directory: " + a.Sys.Scrub(err.Error())}
 			}
 		}
+		if b.Kind == backup.KindBorg {
+			if err := os.MkdirAll(borgDir, 0o700); err != nil {
+				return nil, &Error{Code: CodeInternal, Msg: "Could not make borg's directory: " + a.Sys.Scrub(err.Error())}
+			}
+		}
 	}
 	runner, _ := a.Sys.Runner.(backup.Runner)
 	if runner == nil {
 		runner = noEnvRunner{}
 	}
-	c, err := backup.NewChecker(list, &backup.Prober{Runner: runner, CacheDir: cacheDir, Now: func() time.Time { return a.now().UTC() }})
+	c, err := backup.NewChecker(list, &backup.Prober{Runner: runner, CacheDir: cacheDir, BorgDir: borgDir, Now: func() time.Time { return a.now().UTC() }})
 	if err != nil {
 		return nil, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}

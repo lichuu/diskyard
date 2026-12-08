@@ -210,3 +210,27 @@ func TestServeNeedsAWayToBeAdmin(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 }
+
+// The start-up line about the admin password fits how sign-in is set up.
+func TestPasswordNote(t *testing.T) {
+	sso := func(disable bool, admins ...string) *system.Config {
+		return &system.Config{OIDC: &system.OIDCConfig{AllowedSubjects: admins, ViewerGroups: []string{"family"}, DisablePassword: disable}}
+	}
+	for _, tt := range []struct {
+		name string
+		cfg  *system.Config
+		hash string
+		want string
+	}{
+		{"password set", &system.Config{}, "x", ""},
+		{"no password, no single sign-on", &system.Config{}, "", `no admin password is set; run "diskyard passwd --config /etc/diskyard/config.json"`},
+		{"single sign-on admins, password off", sso(true, "alice"), "", ""},
+		{"single sign-on admins, password allowed", sso(false, "alice"), "", "password sign-in is off because no admin password is set; sign in with single sign-on"},
+		{"single sign-on admins and a password", sso(false, "alice"), "x", ""},
+		{"single sign-on viewers only", sso(false), "", `no admin password is set; run "diskyard passwd --config /etc/diskyard/config.json"`},
+	} {
+		if got := passwordNote(tt.cfg, tt.hash, "/etc/diskyard/config.json"); got != tt.want {
+			t.Errorf("%s: %q", tt.name, got)
+		}
+	}
+}

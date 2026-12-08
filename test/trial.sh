@@ -29,13 +29,13 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl >/dev/null
+	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 >/dev/null
 	# The recycle bin and Time Machine modules: a separate package before Samba 4.20.
 	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
 	smb=smbd
 	;;
 arch)
-	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl >/dev/null
+	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl restic borg python >/dev/null
 	smb=smb
 	;;
 *) echo "unsupported distribution $ID"; exit 2 ;;
@@ -197,6 +197,67 @@ check "CLI: key rm" diskyard key rm trial-viewer
 check "API: a revoked key is refused" test "$(code GET /api/state -H "Authorization: Bearer $K")" = 401
 check "audit log has the key's lifecycle" sh -c 'diskyard log -n 100 --json | grep -q key.create && diskyard log -n 100 --json | grep -q key.revoke'
 refuse "audit log holds no key" grep -q "$K" /var/lib/diskyard/audit.log
+
+# --- real backups and a real alert, checked by the sandboxed service
+mkdir -p /srv/restic-repo /srv/restic-empty /srv/borg-repo /srv/borg-plain /srv/payload && echo data >/srv/payload/file.txt
+printf 'RESTIC_PASSWORD=trial-restic-pass\n' >/etc/diskyard/restic.env
+printf 'BORG_PASSPHRASE=trial-borg-pass\n' >/etc/diskyard/borg.env
+chmod 600 /etc/diskyard/restic.env /etc/diskyard/borg.env
+check "restic: make a repository and a snapshot" sh -c 'export RESTIC_PASSWORD=trial-restic-pass; restic -q -r /srv/restic-repo init && restic -q -r /srv/restic-repo backup /srv/payload && restic -q -r /srv/restic-empty init'
+check "borg: make a repository and an archive" sh -c 'export BORG_PASSPHRASE=trial-borg-pass; borg init -e repokey /srv/borg-repo && borg create /srv/borg-repo::first /srv/payload'
+check "borg: make an unencrypted repository" sh -c 'borg init -e none /srv/borg-plain && BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes borg create /srv/borg-plain::first /srv/payload'
+# A webhook receiver that appends every body it is sent to a file.
+cat >/tmp/hook.py <<'PY'
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        open("/tmp/hook.out", "ab").write(body + b"\n")
+        self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 9911), H).serve_forever()
+PY
+python3 /tmp/hook.py &
+hookpid=$!
+printf 'http://127.0.0.1:9911/trial-secret-token\n' >/etc/diskyard/hook.url && chmod 600 /etc/diskyard/hook.url
+check "config: add backups and alerts" python3 - <<'PY'
+import json
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c["backups"] = [
+    {"name": "good", "kind": "restic", "repository": "/srv/restic-repo", "env_file": "/etc/diskyard/restic.env"},
+    {"name": "empty", "kind": "restic", "repository": "/srv/restic-empty", "env_file": "/etc/diskyard/restic.env"},
+    {"name": "borg", "kind": "borg", "repository": "/srv/borg-repo", "env_file": "/etc/diskyard/borg.env"},
+    {"name": "plain", "kind": "borg", "repository": "/srv/borg-plain"},
+    {"name": "wrongpass", "kind": "borg", "repository": "/srv/borg-repo", "env_file": "/etc/diskyard/restic.env"},
+]
+c["alerts"] = {"webhooks": [{"name": "trial", "format": "json", "url_file": "/etc/diskyard/hook.url"}]}
+json.dump(c, open(p, "w"), indent=2)
+PY
+check "diskyard restarts with backups and alerts configured" systemctl restart diskyard
+sleep 2
+KA=$(diskyard key add trial-admin --role admin 2>/dev/null)
+bk() { curl -s -H "Authorization: Bearer $KA" "$A/$1"; }
+check "API: the service runs the backup checks" sh -c "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer $KA' $A/backups/check | grep -q '^2'"
+for i in $(seq 30); do bk backups | grep -q '"checking":true' || break; sleep 2; done
+bk backups >/tmp/backups.json
+check "restic repository with a fresh snapshot is ok" sh -c "$(command -v python3) -c 'import json,sys; d=json.load(open(\"/tmp/backups.json\")); b=[x for x in d[\"backups\"] if x[\"name\"]==\"good\"][0]; print(b); sys.exit(0 if b[\"state\"]==\"ok\" and b[\"snapshotCount\"]==1 else 1)'"
+check "empty restic repository is reported as never backed up" sh -c "$(command -v python3) -c 'import json,sys; d=json.load(open(\"/tmp/backups.json\")); b=[x for x in d[\"backups\"] if x[\"name\"]==\"empty\"][0]; print(b); sys.exit(0 if b[\"state\"]==\"never\" else 1)'"
+check "borg repository with a fresh archive is ok" sh -c "$(command -v python3) -c 'import json,sys; d=json.load(open(\"/tmp/backups.json\")); b=[x for x in d[\"backups\"] if x[\"name\"]==\"borg\"][0]; print(b); sys.exit(0 if b[\"state\"]==\"ok\" else 1)'"
+check "unencrypted borg repository is refused with advice, not a hang" sh -c "$(command -v python3) -c 'import json,sys; d=json.load(open(\"/tmp/backups.json\")); b=[x for x in d[\"backups\"] if x[\"name\"]==\"plain\"][0]; print(b); sys.exit(0 if b[\"state\"]==\"failed\" and \"BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes\" in b[\"error\"] else 1)'"
+check "borg with the wrong passphrase is reported as failed" sh -c "$(command -v python3) -c 'import json,sys; d=json.load(open(\"/tmp/backups.json\")); b=[x for x in d[\"backups\"] if x[\"name\"]==\"wrongpass\"][0]; print(b); sys.exit(0 if b[\"state\"]==\"failed\" else 1)'"
+refuse "no backup password in the API answer" grep -q 'trial-restic-pass\|trial-borg-pass' /tmp/backups.json
+check "CLI: backups" sh -c 'diskyard backups | grep -q good'
+check "API: send a test alert" sh -c "curl -s -X POST -H 'Authorization: Bearer $KA' $A/alerts/test | tee /dev/stderr | grep -q '\"ok\":true'"
+check "the webhook received the test alert" sh -c 'sleep 1; grep -qi test /tmp/hook.out'
+# A problem is announced once two checks in a row have seen it: one minute
+# after the service starts, then five minutes later.
+echo "waiting up to 8 minutes for the alert about the failing backup"
+for i in $(seq 96); do grep -q wrongpass /tmp/hook.out 2>/dev/null && break; sleep 5; done
+check "the webhook was told about the failing backups" sh -c 'cat /tmp/hook.out; grep -q wrongpass /tmp/hook.out'
+refuse "the webhook address is not in the journal or the audit log" sh -c 'journalctl -u diskyard --no-pager | grep -q trial-secret-token || grep -q trial-secret-token /var/lib/diskyard/audit.log'
+kill $hookpid 2>/dev/null
+check "CLI: key rm the admin key" diskyard key rm trial-admin
 
 check "service still running" systemctl is-active diskyard
 refuse "no sandbox denials or errors in the journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system|internal:"'
