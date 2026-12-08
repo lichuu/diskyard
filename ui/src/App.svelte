@@ -33,6 +33,23 @@
   ];
   // Keys are an admin matter, and the demo has none.
   const tabs = $derived(allTabs.filter((t) => t.id !== 'keys' || (ui.session?.features?.keys && canChange())));
+  // Some phones keep a tall strip at the top for their own clock and status
+  // (a folding phone held open, for one). When there is one, the name moves up
+  // into it and the sidebar keeps its whole height for the sections. CSS
+  // cannot ask how tall the strip is, so it is measured.
+  $effect(() => {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:env(safe-area-inset-top);visibility:hidden';
+    document.body.append(probe);
+    const measure = () => document.documentElement.toggleAttribute('data-band', probe.offsetHeight >= 40);
+    measure();
+    addEventListener('resize', measure);
+    return () => {
+      removeEventListener('resize', measure);
+      probe.remove();
+    };
+  });
+
   let moreOpen = $state(false);
   const inMore = $derived(tabs.some((t) => t.more && t.id === ui.view));
 

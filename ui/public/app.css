@@ -631,3 +631,27 @@ label.check.tall.cutoff { margin: 0; padding: 0.7rem 1.25rem; background: var(--
    scrolls instead of growing past the screen. */
 .more-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 dialog.confirm { max-height: calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
+.theme .glyph { flex: none; }
+
+/* A tall status strip at the top of the screen (data-band, set by the app
+   when the top safe area is 40px or more): the name sits in the strip, on
+   the left where the phone draws nothing, and the sidebar starts below it. */
+:root { --top: env(safe-area-inset-top, 0px); }
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) {
+  :root[data-band] .shell::before {
+    content: ""; position: fixed; z-index: 4; inset: 0 0 auto 0; height: var(--top);
+    background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  :root[data-band] .top .wordmark {
+    position: fixed; z-index: 6; top: 0; left: calc(1.55rem + env(safe-area-inset-left)); height: var(--top); padding: 0;
+  }
+  :root[data-band] .top { z-index: 5; padding-top: calc(var(--top) + 1rem); }
+  :root[data-band] .page { padding-top: var(--top); }
+}
+/* A short window with the sidebar: tighter rows, so the sections and Sign out
+   fit without the sidebar scrolling. */
+@media (min-width: 640px) and (min-height: 480px) and (max-height: 700px) {
+  .top { gap: 1rem; }
+  .tab { padding-block: 0.4rem; }
+  .status .btn { min-height: 2.25rem; }
+}
