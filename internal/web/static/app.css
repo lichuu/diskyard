@@ -674,8 +674,17 @@ button, .btn, .tab, summary, label.check, .wordmark { -webkit-user-select: none;
    the sheet stays in the lower half of a tall screen. */
 dialog:has(> .more-head) { margin-top: auto; margin-bottom: max(0.75rem, env(safe-area-inset-bottom)); width: min(30rem, calc(100vw - 1.5rem)); padding: 1.1rem 1.1rem 1.25rem; }
 dialog:has(> .more-head) .more-list { grid-template-columns: 1fr 1fr; margin-top: 0.75rem; }
-/* A dialog never reaches under the phone's own clock or status area, so its
-   Close is always in the same place: top right. */
+/* On a phone the top right corner can sit under the system's clock or status
+   pill, which the phone does not report as a reserved area. So on a phone
+   every dialog has its Close on the left, before the title, as phone sheets
+   do; on wider screens it is top right. */
+@media (max-width: 639px) {
+  dialog .bar > .btn:last-child { order: -1; margin-left: -0.5rem; }
+  dialog .bar > .spacer { display: none; }
+  dialog .bar { gap: 0.5rem; }
+  .more-head { flex-direction: row-reverse; justify-content: flex-end; gap: 0.5rem; }
+  .more-head .btn { margin-left: -0.5rem; }
+}
 dialog { --edge: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px)); }
 dialog.editor, dialog.joblog { max-height: calc(100dvh - 2rem - 2 * var(--edge)); }
 .joblog .body { max-height: calc(100dvh - 8rem - 2 * var(--edge)); }
