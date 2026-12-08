@@ -602,3 +602,27 @@ dialog, dialog .body, .folders { overscroll-behavior: contain; }
 /* ---------- pool care: scrub, check, sync ---------- */
 .care .progress { display: grid; gap: 0.45rem; }
 .care .facts .detail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; }
+
+/* ---- shares found outside diskyard, extra Samba settings, service start ---- */
+.notice.calm { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--smb); }
+.notice .todo, .import .todo { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.3rem; overflow-wrap: anywhere; }
+.notice .bad { font-weight: 600; }
+.verdict.caution { margin-bottom: 0.6rem; }
+.verdict.caution + .pane, .verdict.caution:last-of-type { margin-bottom: 1.25rem; }
+.extras { display: grid; gap: 0.9rem; }
+.extra { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem 0.75rem; align-items: start; }
+.extra .btn { margin-top: 1.45rem; }
+.extra .field > span:first-child { font-family: var(--mono, ui-monospace, monospace); font-size: var(--s-1); }
+label.check.tall.cutoff { margin: 0; padding: 0.7rem 1.25rem; background: var(--warn-bg); border-top: 1px solid var(--line); }
+.import { display: grid; gap: 0.9rem; }
+.import .found { display: grid; gap: 0.3rem; padding: 0.8rem 0.9rem; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.import .found.blocked { background: color-mix(in srgb, var(--line) 25%, transparent); }
+.import .found p { margin: 0; }
+.import .found label.check { flex-wrap: wrap; column-gap: 0.6rem; }
+.import .warned { color: var(--warn); }
+.import .foot { display: flex; justify-content: flex-end; gap: 0.6rem; flex-wrap: wrap; }
+.footnote { margin-top: 0.9rem; overflow-wrap: anywhere; }
+.sshtest { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.35rem; font-size: var(--s-1); }
+.sshtest li { display: flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; align-items: baseline; overflow-wrap: anywhere; }
+.sshtest .detail { flex-basis: 100%; }
+@media (max-width: 600px) { label.check.tall.cutoff { padding: 0.55rem 1rem; } label.check.tall.cutoff small { display: none; } }

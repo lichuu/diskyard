@@ -29,7 +29,7 @@ run --run files-include signin 'see=Samba is not reading these shares yet.' 'see
 printf 'include = /etc/samba/diskyard.conf\n' >>"$HOST/etc/samba/smb.conf"
 run --run files-included signin 'gone=Samba is not reading these shares yet.' shot=included
 echo '{"smbd":"inactive","nfs-server":"failed"}' >"$HOST/services.json"
-run --run services-stopped signin 'see=Samba is not running.' 'see=systemctl enable --now smbd' 'see=The NFS server is failing to start.' shot=stopped
+run --run services-stopped signin 'see=Samba is not running.' 'see=The NFS server is failing to start.' look=stopped shot=stopped 'click=button|Start Samba' 'see=Started Samba' 'gone=Samba is not running.' shot=started
 rm "$HOST/services.json"
 run --run services-running signin 'gone=Samba is not running.' 'gone=The NFS server is failing to start.'
 echo '# edited by hand' >>"$HOST/etc/samba/diskyard.conf"
@@ -75,6 +75,13 @@ run --run address --phone 'click=button|Open the demo' 'click=button|Users' 'see
 # Pool care: a scrub started and stopped from the page, with its history.
 run --run care 'click=button|Open the demo' goto=storage 'see=03:00 on day 1 of every month' 'see=04:00 on Sundays' shot=idle 'click=button|Scrub now' 'see=Scrubbing now' look=running shot=running 'click=button|Stop the scrub' 'click=button|Stop the scrub' 'see=Stopped' 'click=button|History and log' 'see=by admin' look=history shot=history
 run --run care-phone --phone 'click=button|Open the demo' goto=storage 'click=button|Check now' 'see=Checking now' look=running shot=running 'click=button|History and log' look=history shot=history
+# Shares the server already had: found, imported, and the reminder to remove the hand-written lines.
+run --run import 'click=button|Open the demo' 'see=already has 2 shares set up outside diskyard' shot=banner 'click=button|Review and import' 'see=Found in /etc/samba/smb.conf, lines 6-13 and /etc/exports, line 3.' 'see=Kept as extra settings: hosts allow, veto files.' 'see=This one cannot be imported as it is.' look=import shot=dialog 'click=button|Import share' 'see=One thing is left for you to do.' look=done shot=done 'click=button|Done' 'see=Share projects is defined twice.' look=after shot=after 'click=button|I have removed them' 'see=The old definitions are still there'
+run --run import-phone --phone --dark 'click=button|Open the demo' 'see=already has a share, photos-old' 'click=button|See why' 'see=cannot be imported as it is' look=import shot=dialog
+# Windows permissions, the change log, single Samba settings, and people connected while a share is edited.
+run --run share-samba 'click=button|Open the demo' 'row=documents' 'see=alice and bob are connected to this share.' look=editor shot=editor "js=document.querySelectorAll('dialog details').forEach(d=>d.open=true)" 'select=Add a setting|veto files' 'fill=veto files|/*.tmp/' 'see=veto files = /*.tmp/' 'select=Add a setting|hosts allow' 'fill=hosts allow|not a host %h' 'see=Not ready to save' look=added shot=added 'click=button|Remove hosts allow' 'click=button|See recent changes' 'see=Renamed' 'see=Scan 0412.pdf → Taxes/2026/Receipts.pdf' look=audit shot=audit 'click=button|Close' 'toggle=Disconnect people when saving' 'click=button|Save share' 'see=Saved share documents' shot=saved
+run --run share-samba-phone --phone 'click=button|Open the demo' 'row=media' "js=document.querySelectorAll('dialog details').forEach(d=>d.open=true)" 'see=More Samba settings (2)' look=editor shot=editor
+run --run test-ssh --narrow 'click=button|Open the demo' goto=backups 'click=button|Test SSH' 'see=in under a second' look=ssh shot=ssh
 # The Go to box: opens with Ctrl K and from its button, opens a share, goes
 # to a section, changes the theme, and says when nothing matches.
 run --run palette 'click=button|Open the demo' 'see=Each share is a folder' press=Control+k look=palette shot=open 'fill=Go to a section or a share, or do something|med' press=Enter 'see=Share media' look=share-from-palette back press=Control+k 'fill=Go to a section or a share, or do something|backu' press=Enter 'see=offsite' 'click=button|Go to' 'fill=Go to a section or a share, or do something|dark' press=Enter 'true=document.documentElement.dataset.theme === "dark"' shot=dark press=Control+k 'fill=Go to a section or a share, or do something|zzz' 'see=Nothing matches' look=nothing

@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { api, asApiError } from '../lib/api';
-  import { canChange, confirm, fail, refresh, toast, warn } from '../lib/store.svelte';
+  import { canChange, confirm, fail, refresh, toast, ui, warn } from '../lib/store.svelte';
   import { blankClient, blankShare, list } from '../lib/summary';
   import type { Access, ChangeResult, FolderList, NFSClient, Perm, Share, View } from '../lib/types';
   import Field from './Field.svelte';
   import FilePane from './FilePane.svelte';
   import FolderPicker from './FolderPicker.svelte';
   import Modal from './Modal.svelte';
+  import ShareAudit from './ShareAudit.svelte';
+  import SmbExtras from './SmbExtras.svelte';
 
   let { data, existing, onclose }: { data: View; existing: Share | null; onclose: () => void } = $props();
 
@@ -49,7 +51,7 @@
 
   // The preview asks the server what the files would look like with this draft.
   // The server's validation is the only validation, so its sentence is shown as is.
-  let preview = $state<{ samba: string; nfs: string } | null>(null);
+  let preview = $state<{ samba: string; nfs: string; warnings?: string[] | null } | null>(null);
   let verdict = $state<{ text: string; hint: boolean } | null>(null);
   let saving = $state(false);
   // Set when the only thing wrong is that the folder is not there yet.
@@ -66,7 +68,7 @@
     const mine = ++seq;
     const timer = setTimeout(async () => {
       try {
-        const res = await api<{ samba: string; nfs: string }>('POST', 'preview', JSON.parse(body));
+        const res = await api<{ samba: string; nfs: string; warnings?: string[] | null }>('POST', 'preview', JSON.parse(body));
         if (mine !== seq || !open) return;
         preview = res;
         verdict = null;
@@ -88,17 +90,38 @@
     return () => clearTimeout(timer);
   });
 
+  // Who is connected to this share over SMB right now. Samba only applies
+  // most settings to new connections, so saving can offer to cut them off.
+  const admin = $derived(canChange());
+  const features = $derived(ui.session?.features);
+  let connected = $state<{ sessions: number; users: string[] | null } | null>(null);
+  let disconnect = $state(false);
+  let auditing = $state(false);
+  if (original && untrack(() => features?.disconnect)) {
+    api<{ sessions: number; users: string[] | null }>('GET', `shares/${encodeURIComponent(original)}/clients`)
+      .then((r) => open && (connected = r))
+      .catch(() => {});
+  }
+  const who = $derived.by(() => {
+    const n = connected?.sessions ?? 0;
+    if (!n) return '';
+    const names = connected?.users ?? [];
+    return names.length ? list(names) : n === 1 ? 'One person' : `${n} people`;
+  });
+  const several = $derived((connected?.sessions ?? 0) > 1 || (connected?.users?.length ?? 0) > 1);
+
   async function save(e: SubmitEvent) {
     e.preventDefault();
     saving = true;
     try {
-      const body = { revision: data.revision, share: $state.snapshot(draft) };
+      const body = { revision: data.revision, share: $state.snapshot(draft), ...(existing && disconnect && who ? { disconnect: true } : {}) };
       const res = existing
         ? await api<ChangeResult>('PUT', `shares/${encodeURIComponent(original)}`, body)
         : await api<ChangeResult>('POST', 'shares', body);
       onclose();
       toast(`Saved share ${draft.name}`);
       warn(res.warnings);
+      if (res.disconnect?.message) toast(res.disconnect.message, !!res.disconnect.error);
       refresh();
     } catch (err) {
       saving = false;
@@ -158,12 +181,14 @@
   async function remove() {
     const ok = await confirm(
       `Delete share ${original}?`,
-      `People connected to it are cut off. The files in ${existing!.path} are not touched.`,
+      who
+        ? `${who} ${several ? 'are' : 'is'} connected to it right now and will be cut off; a file being saved at that moment can be lost. The files in ${existing!.path} are not touched.`
+        : `Nobody is connected to it right now. The files in ${existing!.path} are not touched.`,
       'Delete share',
     );
     if (!ok) return;
     try {
-      const res = await api<ChangeResult>('DELETE', `shares/${encodeURIComponent(original)}?revision=${data.revision}`);
+      const res = await api<ChangeResult>('DELETE', `shares/${encodeURIComponent(original)}?revision=${data.revision}${who ? '&disconnect=1' : ''}`);
       onclose();
       toast(`Deleted share ${original}`);
       warn(res.warnings);
@@ -316,6 +341,11 @@
                 </div>
               </div>
             </details>
+
+            <SmbExtras smb={draft.smb} />
+            {#if existing?.smb.audit && admin && features?.shareAudit}
+              <div><button class="btn" type="button" onclick={() => (auditing = true)}>See recent changes</button></div>
+            {/if}
           {/if}
         </fieldset>
 
@@ -354,6 +384,9 @@
         {#if verdict}
           <p class={verdict.hint ? 'verdict hint' : 'verdict'} role="status">{verdict.text}</p>
         {/if}
+        {#each (!verdict && preview?.warnings) || [] as w (w)}
+          <p class="verdict caution" role="status">{w}</p>
+        {/each}
         {#if preview}
           <FilePane kind="smb" label="Samba" path={data.rendered.samba.path} content={preview.samba} current={data.rendered.samba.content} />
           <FilePane kind="nfs" label="NFS" path={data.rendered.nfs.path} content={preview.nfs} current={data.rendered.nfs.content} />
@@ -361,6 +394,13 @@
       </div>
     </div>
 
+    {#if existing && who && canChange()}
+      <label class="check tall cutoff">
+        <input type="checkbox" aria-label="Disconnect people when saving" bind:checked={disconnect} />
+        <span>{who} {several ? 'are' : 'is'} connected to this share. Disconnect {several ? 'them' : 'that person'} when saving
+          <small>Samba applies most changes only to new connections. Disconnecting makes them take effect now; a file being saved at that moment can be lost.</small></span>
+      </label>
+    {/if}
     <div class="foot">
       {#if existing && canChange()}<button class="btn danger" type="button" onclick={remove}>Delete share</button>{/if}
       <div class="spacer"></div>
@@ -374,3 +414,5 @@
   <FolderPicker start={draft.path} roots={data.shareRoots} onclose={() => (picking = false)}
     onpick={(p) => { draft.path = p; picking = false; again++; }} />
 {/if}
+
+{#if auditing}<ShareAudit share={original} onclose={() => (auditing = false)} />{/if}

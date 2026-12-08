@@ -2,6 +2,7 @@
   import { canChange, ui } from '../lib/store.svelte';
   import { list, nfsSummary, smbSummary, type Summary } from '../lib/summary';
   import type { Share, View } from '../lib/types';
+  import ImportShares from './ImportShares.svelte';
   import ShareEditor from './ShareEditor.svelte';
 
   let { data }: { data: View } = $props();
@@ -21,6 +22,8 @@
     }
   });
 </script>
+
+<ImportShares />
 
 {#snippet lane(kind: string, label: string, sum: Summary)}
   <span class="lane {kind} {sum.on ? 'on' : 'off'}">

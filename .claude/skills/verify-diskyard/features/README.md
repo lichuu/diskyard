@@ -45,3 +45,4 @@ Each feature file has an H1, one paragraph, then exactly these H2s in order:
 - [Share users](./users.md) - add, change password, delete, refusal while a share lists the user.
 - [Files and drift](./files.md) - the Files page, the missing include line notice, hand-edited files and "Write the files again".
 - [Installed app](./installed-app.md) - the web app manifest, and opening while the server cannot be reached.
+- [Import, Samba settings, connected people, Test SSH](./import-and-samba.md) - taking over hand-written shares, extra Samba settings, the change log, cutting people off on save.

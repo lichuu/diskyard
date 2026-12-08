@@ -15,6 +15,21 @@ export interface SMB {
   directoryMask: string;
   // Absent on a server from before these existed.
   recycleBin?: boolean;
+  windowsAcls?: boolean;
+  audit?: boolean;
+  // Other Samba settings, from the list the server allows (GET smb/options).
+  extra?: Record<string, string> | null;
+}
+
+export interface SmbOption {
+  name: string;
+  kind: 'boolean' | 'enum' | 'integer' | 'mode' | 'hosts' | 'patterns' | 'users';
+  values: string[] | null;
+  min: number | null;
+  max: number | null;
+  default: string;
+  description: string;
+  group: 'files' | 'access' | 'permissions' | 'performance' | string;
 }
 
 export interface NFSClient {
@@ -51,6 +66,9 @@ export interface ServiceStatus {
   installed: boolean;
   active: 'active' | 'inactive' | 'failed' | 'unknown';
   unit: string;
+  // What systemd says about starting at boot, and whether diskyard can start it.
+  enabled?: string;
+  canStart?: boolean;
 }
 
 export interface Status {
@@ -61,6 +79,40 @@ export interface Status {
   includeLine: string;
   inSync: boolean;
   drift: string[];
+  // Shares that a hand-written file still defines as well.
+  duplicates?: { share: string; protocol: 'smb' | 'nfs'; file: string; lines: string; what: string }[] | null;
+}
+
+// ---- shares found in hand-written files (GET /api/import) ----
+
+export interface Removal { protocol: 'smb' | 'nfs'; file: string; lines: string; what: string }
+
+export interface ImportItem {
+  name: string;
+  status: 'ready' | 'partial' | 'blocked';
+  samba: { file: string; lines: string; section?: string }[] | null;
+  nfs: { file: string; lines: string } | null;
+  share: Share;
+  dropped: string[] | null;
+  problems: string[] | null;
+  notes: string[] | null;
+  addRoot: string;
+  usersWithoutPassword: string[] | null;
+  removeFrom: Removal[] | null;
+}
+
+export interface ImportView {
+  revision: number;
+  items: ImportItem[] | null;
+  skipped: { name: string; file: string; lines: string; reason: string }[] | null;
+  errors: string[] | null;
+}
+
+export interface ImportResult {
+  revision: number;
+  warnings: string[] | null;
+  imported: { name: string; removeFrom: Removal[] | null }[];
+  next: string;
 }
 
 export interface GeneratedFile {
@@ -96,6 +148,8 @@ export interface Session {
 export interface ChangeResult {
   revision: number;
   warnings: string[] | null;
+  // Present when the change asked for connected people to be cut off.
+  disconnect?: { share: string; sessions: number; users: string[] | null; closed: number; error: string; nfs: string; message: string };
 }
 
 // ---- storage status (GET /api/storage) ----
@@ -253,6 +307,7 @@ export interface JobSchedule { at: string; days: string[] | null; dayOfMonth: nu
 export interface BackupJob {
   schedule: JobSchedule;
   nextRun: string | null;
+  nextRuns?: string[] | null;
   running: boolean;
   runningKind: string;
   step: string;

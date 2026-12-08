@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, asApiError } from '../lib/api';
-  import { canChange, fail, toast } from '../lib/store.svelte';
+  import { canChange, fail, toast, ui } from '../lib/store.svelte';
   import { ago, bytes, scheduleText, took, until, whenShort } from '../lib/format';
   import type { BackupJob, JobRecord } from '../lib/types';
   import Modal from './Modal.svelte';
@@ -12,6 +12,28 @@
   let which = $state<'run' | 'verify'>('run');
   let log = $state<{ text: string; truncated: boolean } | null>(null);
   let runs = $state<JobRecord[]>([]);
+
+  // Fetching folders from another machine depends on an SSH key that machine
+  // accepts. Testing it takes seconds; finding out at 3 a.m. takes a night.
+  type SshResult = { source: string; host: string; ok: boolean; seconds: number; error: string };
+  const canTest = $derived(canChange() && ui.session?.features?.testSSH && (job.sources ?? []).some((s) => s.kind === 'pull'));
+  let testing = $state(false);
+  let ssh = $state<SshResult[] | null>(null);
+  let sshError = $state('');
+  async function testSSH() {
+    testing = true;
+    sshError = '';
+    try {
+      ssh = (await api<{ results: SshResult[] | null }>('POST', `backups/${encodeURIComponent(name)}/test-ssh`)).results ?? [];
+    } catch (err) {
+      const e = asApiError(err);
+      if (e.status === 401) fail(e);
+      else sshError = e.message;
+      ssh = null;
+    }
+    testing = false;
+  }
+  const later = $derived((job.nextRuns ?? []).slice(1));
 
   const steps: Record<string, string> = {
     prepare: 'getting ready',
@@ -105,7 +127,7 @@
 
   <dl class="facts">
     <dt>Runs</dt>
-    <dd><span>{scheduleText(job.schedule)}</span>{#if job.nextRun && !job.running}<span class="muted">next {until(job.nextRun)}</span>{/if}</dd>
+    <dd><span>{scheduleText(job.schedule)}</span>{#if job.nextRun && !job.running}<span class="muted" title={later.length ? `Then ${later.map(whenShort).join(' and ')}` : undefined}>next {until(job.nextRun)}</span>{/if}</dd>
 
     <dt>Last run</dt>
     <dd>
@@ -154,7 +176,22 @@
       <button class="btn" type="button" disabled={busy || job.running} onclick={() => start('run')}>Run now</button>
       {#if job.verifySchedule}<button class="btn" type="button" disabled={busy || job.running} onclick={() => start('verify')}>Test now</button>{/if}
     {/if}
+    {#if canTest}<button class="btn" type="button" disabled={testing || job.running} onclick={testSSH}>{testing ? 'Testing…' : 'Test SSH'}</button>{/if}
     <button class="btn quiet" type="button" onclick={open}>History and log</button>
+  </div>
+  {#if sshError}<p class="small bad" role="status">The connection could not be tested: {sshError}</p>{/if}
+  <div role="status">
+  {#if ssh}
+    <ul class="sshtest">
+      {#each ssh as r (r.source + r.host)}
+        <li>
+          <span class="state {r.ok ? 'healthy' : 'failed'}">{r.ok ? 'Connected' : 'Could not connect'}</span>
+          <span class="path">{r.host}</span>
+          {#if r.ok}<span class="muted">in {r.seconds < 1 ? 'under a second' : took(r.seconds)}</span>{:else}<span class="detail bad">{r.error}</span>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
   </div>
 </div>
 

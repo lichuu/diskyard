@@ -46,13 +46,23 @@ system command, needs no password, and refuses to run as root:
 - Shows the exact lines it will write before you save, and tells you when the
   files on disk no longer match what it stored.
 - Folders: browse the share roots, create a folder, set its group and mode.
-- Per share: a recycle bin for files deleted over SMB.
+- Per share: a recycle bin for files deleted over SMB, Windows permissions
+  (the Security tab), a log of who made, renamed or deleted what, and single
+  Samba settings from a checked list for the rare case the switches do not
+  cover.
+- Takes over shares the server already had: it reads your `smb.conf` and
+  `/etc/exports`, shows what it found and what it cannot carry over, and tells
+  you which lines to remove afterwards.
+- Says who is connected to a share before you change or delete it, and can
+  disconnect them so the change takes effect now.
+- Starts Samba or the NFS server when a share needs one that is stopped.
 - Storage: disks and their health (SMART), and ZFS, mdadm, SnapRAID and
   mergerfs pools, with what is wrong said in a sentence.
 - Backups: whether your restic, Borg, Kopia or Proxmox Backup Server backups
   are recent, and which shares they cover.
 - Backup jobs: runs restic backups on a schedule, with snapshots, folders
-  fetched from other machines, a test restore and a heartbeat.
+  fetched from other machines, a test restore and a heartbeat. The SSH
+  connection to those machines can be tested from the page.
 - Who is connected over SMB and NFS right now.
 - Alerts by ntfy, Discord, Slack, Gotify, Pushover, Telegram, Apprise, any
   webhook or email.
@@ -268,9 +278,10 @@ run one by hand; the Backups page has the same two buttons, the history and
 the log.
 
 A job runs in its own systemd unit, not inside the web service, so a long
-upload carries on when diskyard restarts. Install the two units once:
+upload carries on when diskyard restarts. Install the units once (the
+third runs the Backups page's SSH test, as root, so it uses root's keys):
 
-    sudo cp packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service /etc/systemd/system/
+    sudo cp packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service packaging/diskyard-backup-ssh@.service /etc/systemd/system/
     sudo systemctl daemon-reload
 
 Things to know:
