@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, asApiError } from '../lib/api';
   import { canChange, fail, toast } from '../lib/store.svelte';
-  import { ago, bytes, took, until, whenShort } from '../lib/format';
+  import { ago, bytes, scheduleText, took, until, whenShort } from '../lib/format';
   import type { BackupJob, JobRecord } from '../lib/types';
   import Modal from './Modal.svelte';
 
@@ -105,7 +105,7 @@
 
   <dl class="facts">
     <dt>Runs</dt>
-    <dd><span>{job.schedule.text}</span>{#if job.nextRun && !job.running}<span class="muted">next {until(job.nextRun)}</span>{/if}</dd>
+    <dd><span>{scheduleText(job.schedule)}</span>{#if job.nextRun && !job.running}<span class="muted">next {until(job.nextRun)}</span>{/if}</dd>
 
     <dt>Last run</dt>
     <dd>
@@ -131,7 +131,7 @@
         {:else}
           <span class="muted">Not tested yet</span>
         {/if}
-        <span class="detail muted">{job.verifySchedule.text}{job.nextVerify ? `, next ${until(job.nextVerify)}` : ''}</span>
+        <span class="detail muted">{scheduleText(job.verifySchedule)}{job.nextVerify ? `, next ${until(job.nextVerify)}` : ''}</span>
       </dd>
     {/if}
   </dl>

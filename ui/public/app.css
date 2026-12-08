@@ -552,6 +552,7 @@ dialog.joblog { width: min(64rem, calc(100vw - 2rem)); max-height: calc(100vh - 
   .joblog .history tr { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.75rem; padding: 0.6rem 0; border-top: 1px solid var(--line); }
   .joblog .history td { border: 0; padding: 0; }
   .joblog .history td:last-child { grid-column: 1 / -1; }
+  .joblog .history td:nth-child(2), .joblog .history td:nth-child(4) { text-align: right; }
 }
 
 /* ---------- the installed app, and touch ---------- */
@@ -597,3 +598,7 @@ dialog, dialog .body, .folders { overscroll-behavior: contain; }
 .devices li { align-items: center; }
 .devices .who { display: inline-flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; min-width: 0; }
 .devices .btn { margin-left: auto; }
+
+/* ---------- pool care: scrub, check, sync ---------- */
+.care .progress { display: grid; gap: 0.45rem; }
+.care .facts .detail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; }

@@ -1,7 +1,7 @@
 // The small formatters, run with `npm test` (node --test, no dependencies).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, bytes, runtime, took, until } from '../src/lib/format.ts';
+import { ago, bytes, runtime, scheduleText, took, until } from '../src/lib/format.ts';
 
 const now = Date.parse('2026-01-10T12:00:00Z');
 const at = (seconds) => new Date(now + seconds * 1000).toISOString();
@@ -52,4 +52,16 @@ test('runtime', () => {
   assert.equal(runtime(40), '40 hours');
   assert.equal(runtime(480), '20 days');
   assert.equal(runtime(27861), '3.2 years');
+});
+
+test('scheduleText', () => {
+  assert.equal(scheduleText({ at: '02:00', days: [], dayOfMonth: 0 }), '02:00 every day');
+  assert.equal(scheduleText({ at: '02:00', days: null }), '02:00 every day');
+  assert.equal(scheduleText({ at: '03:00', days: [], dayOfMonth: 1 }), '03:00 on day 1 of every month');
+  assert.equal(scheduleText({ at: '04:00', days: ['sun'] }), '04:00 on Sundays');
+  assert.equal(scheduleText({ at: '04:00', days: ['thu', 'mon'] }), '04:00 on Mondays and Thursdays');
+  assert.equal(scheduleText({ at: '04:00', days: ['mon', 'wed', 'fri'] }), '04:00 on Mondays, Wednesdays and Fridays');
+  assert.equal(scheduleText({ at: '04:00', days: ['mon', 'tue', 'wed', 'thu', 'fri'] }), '04:00 on weekdays');
+  assert.equal(scheduleText({ at: '04:00', days: ['sun', 'sat'] }), '04:00 at weekends');
+  assert.equal(scheduleText({ at: '04:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }), '04:00 every day');
 });

@@ -4,22 +4,32 @@
   import { fail, onLive } from '../lib/store.svelte';
   import { ago, bytes, runtime } from '../lib/format';
   import type { Disk, Pool, PoolCheck, StorageReport } from '../lib/types';
+  import PoolCare from './PoolCare.svelte';
 
   let report = $state<StorageReport | null>(null);
   let busy = $state(false);
 
-  async function load(refresh = false) {
-    busy = true;
+  // quiet: a look for progress, which should not grey the button out.
+  async function load(refresh = false, quiet = false) {
+    if (!quiet) busy = true;
     try {
       report = await api<StorageReport>('GET', refresh ? 'storage?refresh=1' : 'storage');
     } catch (err) {
       fail(err);
     }
-    busy = false;
+    if (!quiet) busy = false;
   }
   onMount(() => {
     load();
-    return onLive('storage', () => load());
+    return onLive('storage', () => load(false, true));
+  });
+
+  // While something runs, look again every few seconds for its progress; the
+  // server also says when it starts and ends.
+  $effect(() => {
+    if (!report?.pools.some((p) => p.running)) return;
+    const t = setTimeout(() => load(false, true), 4000);
+    return () => clearTimeout(t);
   });
 
   const kinds: Record<string, string> = { zfs: 'ZFS', mdadm: 'Linux RAID', snapraid: 'SnapRAID', mergerfs: 'mergerfs' };
@@ -33,7 +43,7 @@
     return '';
   }
 
-  const healthWord: Record<string, string> = { ok: 'Healthy', failing: 'Failing', asleep: 'Asleep', unknown: 'Not known' };
+  const healthWord: Record<string, string> = { ok: 'Healthy', failing: 'Failing', asleep: 'Asleep', unknown: 'Not known', unsupported: 'No health report' };
 
   function lastCheck(c: PoolCheck | null): string {
     if (!c) return '';
@@ -63,7 +73,7 @@
 <div class="heading">
   <div>
     <h1>Storage</h1>
-    <p>The disks in this server and the pools built on them. diskyard only reads this; it changes nothing here.</p>
+    <p>The disks in this server and the pools built on them. diskyard can scrub, check and sync a pool; it changes nothing else here.</p>
   </div>
   <div class="spacer"></div>
   <button class="btn" type="button" disabled={busy} onclick={() => load(true)}>{busy && report ? 'Checking…' : 'Check again'}</button>
@@ -108,6 +118,7 @@
               {/each}
             </ul>
           {/if}
+          <PoolCare pool={p} changed={() => load(false, true)} />
         </section>
       {/each}
     </div>
@@ -145,6 +156,7 @@
                 ].filter(Boolean).join(', ')}
                 {d.health.status === 'asleep' ? 'Spun down; not woken to check.' : ''}
                 {d.health.status === 'unknown' ? d.health.error : ''}
+                {d.health.status === 'unsupported' ? 'This disk has no SMART, so it cannot say how it is.' : ''}
               </span>
             {:else}
               <span class="state unknown">Not checked</span>

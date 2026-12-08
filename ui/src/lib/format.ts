@@ -69,3 +69,16 @@ export function whenShort(iso: string): string {
   const t = new Date(iso);
   return Number.isNaN(t.getTime()) ? iso : t.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
+
+// When something scheduled runs, in words: "04:00 on Sundays".
+const dayNames: Record<string, string> = { mon: 'Mondays', tue: 'Tuesdays', wed: 'Wednesdays', thu: 'Thursdays', fri: 'Fridays', sat: 'Saturdays', sun: 'Sundays' };
+const dayOrder = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+export function scheduleText(s: { at: string; days?: string[] | null; dayOfMonth?: number; text?: string }): string {
+  if (s.dayOfMonth) return `${s.at} on day ${s.dayOfMonth} of every month`;
+  const days = [...new Set(s.days ?? [])].filter((d) => d in dayNames).sort((a, b) => dayOrder.indexOf(a) - dayOrder.indexOf(b));
+  if (!days.length || days.length === 7) return `${s.at} every day`;
+  if (days.join() === 'mon,tue,wed,thu,fri') return `${s.at} on weekdays`;
+  if (days.join() === 'sat,sun') return `${s.at} at weekends`;
+  const names = days.map((d) => dayNames[d]);
+  return `${s.at} on ${names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]}`;
+}

@@ -101,7 +101,7 @@ export interface ChangeResult {
 // ---- storage status (GET /api/storage) ----
 
 export interface DiskHealth {
-  status: 'ok' | 'failing' | 'unknown' | 'asleep';
+  status: 'ok' | 'failing' | 'unknown' | 'asleep' | 'unsupported';
   temperatureC: number | null;
   powerOnHours: number | null;
   reallocatedSectors: number | null;
@@ -151,6 +151,46 @@ export interface Pool {
   members: PoolMember[];
   lastCheck: PoolCheck | null;
   mountpoint: string;
+  // Routine operations (scrub, check, sync); absent on an older server.
+  operations?: PoolOperation[];
+  running?: PoolRunning | null;
+  maintenanceError?: string;
+}
+
+export interface PoolRecord {
+  operation: string;
+  trigger: 'schedule' | 'catch-up' | 'manual' | string;
+  by: string;
+  force: boolean;
+  started: string;
+  finished: string | null;
+  outcome: 'running' | 'ok' | 'errors' | 'failed' | 'refused' | 'stopped' | string;
+  step: string;
+  percent: number | null;
+  result: string;
+  durationSeconds: number;
+}
+
+export interface PoolOperation {
+  name: 'scrub' | 'check' | 'sync' | string;
+  label: string;
+  canStart: boolean;
+  reason: string;
+  schedule: JobSchedule | null;
+  nextRun: string | null;
+  lastRun: PoolRecord | null;
+  startError: string;
+}
+
+export interface PoolRunning {
+  operation: string;
+  started: string;
+  percent: number | null;
+  step: string;
+  trigger: string;
+  by: string;
+  canStop: boolean;
+  stopReason: string;
 }
 
 export interface StorageReport {
