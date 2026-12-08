@@ -159,12 +159,12 @@ wait
 # disk reads "unsupported" with no error: a definite answer, never a missing
 # device or a refusal, and not a fault in /api/health.
 # A finished oneshot forgets its exit time, so count its runs in the journal.
-smartruns() { journalctl -u diskyard-smart.service --no-pager | grep -c "Finished diskyard-smart.service"; }
+smartruns() { journalctl -u diskyard-smart.service --no-pager | grep -c "diskyard-smart.service: Deactivated successfully"; }
 before=$(smartruns)
 sleep 11 # a refresh within 10 s of the last read reuses it
 expect "API: storage" 200 GET 'storage?refresh=1'
 sleep 1
-check "the refresh ran diskyard-smart.service, and it succeeded" sh -c "test \"\$(journalctl -u diskyard-smart.service --no-pager | grep -c 'Finished diskyard-smart.service')\" -gt '$before' && systemctl show -p Result --value diskyard-smart.service | grep -qx success"
+check "the refresh ran diskyard-smart.service, and it succeeded" sh -c "test \"\$(journalctl -u diskyard-smart.service --no-pager | grep -c 'diskyard-smart.service: Deactivated successfully')\" -gt '$before' && systemctl show -p Result --value diskyard-smart.service | grep -qx success"
 check "its report is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/smart.json)" = "root 600"'
 curl -s -b $J "$A/storage" >/tmp/storage.json
 cat >/tmp/smart.py <<'PY'
