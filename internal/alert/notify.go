@@ -36,6 +36,9 @@ type Notifier struct {
 	rootCAs *x509.CertPool  // nil: the system roots
 	backoff []time.Duration // waits between attempts; len+1 attempts
 	timeout time.Duration
+	// The fixed endpoints of Pushover and Telegram.
+	pushoverURL  string
+	telegramBase string
 }
 
 // New returns a Notifier for a config that has passed Validate. host names
@@ -47,6 +50,9 @@ func New(cfg Config, host string) *Notifier {
 		now:     time.Now,
 		backoff: []time.Duration{2 * time.Second, 5 * time.Second},
 		timeout: SendTimeout,
+
+		pushoverURL:  PushoverURL,
+		telegramBase: TelegramURL,
 	}
 }
 

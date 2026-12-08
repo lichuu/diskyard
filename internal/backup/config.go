@@ -1,7 +1,8 @@
 // Package backup reports on backups that other tools make: when each was last
 // taken, whether it is stale, and which directories it covers. It never
 // schedules, runs, writes to, locks, prunes, checks or mounts a backup; the
-// only commands it runs are the fixed listings in commandFor.
+// only commands it runs are the fixed listings in commandFor. Running a
+// backup is internal/job's, for entries with a job.
 package backup
 
 import (
@@ -20,6 +21,7 @@ const (
 	KindRestic = system.BackupRestic
 	KindBorg   = system.BackupBorg
 	KindPBS    = system.BackupPBS
+	KindKopia  = system.BackupKopia
 )
 
 const (
@@ -102,6 +104,17 @@ func readEnvFile(path string) ([]envVar, error) {
 	return parseEnv(path, string(data))
 }
 
+// EnvVar is one variable from an env file. Value is a secret.
+type EnvVar = envVar
+
+// ReadEnvFile reads and checks an env file under the same rules as a check
+// does. Errors never contain a value.
+func ReadEnvFile(path string) ([]EnvVar, error) { return readEnvFile(path) }
+
+// Redact replaces every secret value that appears in s with [redacted],
+// longer values first.
+func Redact(s string, secrets []string) string { return redact(s, secrets) }
+
 func parseEnv(path, text string) ([]envVar, error) {
 	var vars []envVar
 	seen := map[string]bool{}
@@ -110,6 +123,10 @@ func parseEnv(path, text string) ([]envVar, error) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
+		}
+		// "export NAME=VALUE", as a shell file sourced by a script has it.
+		if rest, ok := strings.CutPrefix(line, "export"); ok && rest != "" && (rest[0] == ' ' || rest[0] == '\t') {
+			line = strings.TrimLeft(rest, " \t")
 		}
 		name, value, ok := strings.Cut(line, "=")
 		if !ok {

@@ -1,0 +1,56 @@
+Backup job nightly: restic, repository rest:https://user:***@backup.example.com/nas
+Runs: 02:30 every day (local time); next 2026-03-02 02:30 UTC
+Verify: 12:00 on day 1 of every month; next 2026-03-01 12:00 UTC
+Host: nas.example.com; tags: auto
+restic's environment: /etc/diskyard/nightly.env: RESTIC_PASSWORD; RESTIC_CACHE_DIR=/var/lib/diskyard/cache/restic
+Kept from restic (the heartbeat's): GATUS_URL, GATUS_TOKEN
+State and logs: /var/lib/diskyard/backup/nightly
+
+diskyard backup run nightly:
+ 1. cleanup-leftovers: undo what a crashed run left
+      if /var/lib/diskyard/backup/nightly/snap/vm-100-disk-0 is mounted: /usr/bin/umount /var/lib/diskyard/backup/nightly/snap/vm-100-disk-0
+      if /usr/bin/lvs --noheadings -o lv_name vg0/diskyard-nightly-vm-100-disk-0 answers: /usr/bin/lvremove -fy vg0/diskyard-nightly-vm-100-disk-0
+      remove /var/lib/diskyard/backup/nightly/restore
+ 2. unlock: remove stale locks from the repository
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' unlock
+ 3. before
+      /usr/local/bin/before-hook --stop
+ 4. snapshot vg0/vm-100-disk-0, mounted read-only on /var/lib/diskyard/backup/nightly/snap/vm-100-disk-0
+      /usr/bin/lvcreate -qq -s -n diskyard-nightly-vm-100-disk-0 vg0/vm-100-disk-0
+      /usr/bin/lvchange -qq -ay -K vg0/diskyard-nightly-vm-100-disk-0
+      /usr/bin/mount -o ro,noload /dev/vg0/diskyard-nightly-vm-100-disk-0 /var/lib/diskyard/backup/nightly/snap/vm-100-disk-0
+ 5. pull backup@router.example.com:/etc/config into /var/lib/diskyard/backup/nightly/pull/1
+      /usr/bin/rsync -a --delete -e '/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10' backup@router.example.com:/etc/config /var/lib/diskyard/backup/nightly/pull/1/
+ 6. pull backup@192.0.2.20:/var/backups/db-* (newest match) into /var/lib/diskyard/backup/nightly/pull/2
+      /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 -- backup@192.0.2.20 ls -1dp -- '/var/backups/db-*'
+      (the last line by name that matches is the newest)
+      a directory: /usr/bin/rsync -a --delete -e '/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10' 'backup@192.0.2.20:/var/backups/<newest match>/' /var/lib/diskyard/backup/nightly/pull/2/
+      a file:      /usr/bin/rsync -a --delete --delete-excluded '--include=/<newest match>' '--exclude=*' -e '/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10' backup@192.0.2.20:/var/backups/ /var/lib/diskyard/backup/nightly/pull/2/
+ 7. guard: /srv/documents must answer within 30 seconds and not be empty
+ 8. backup
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' backup --json --host nas.example.com --tag auto '--exclude=*.tmp' -- /srv/documents /var/lib/diskyard/backup/nightly/snap/vm-100-disk-0 /var/lib/diskyard/backup/nightly/pull/1 /var/lib/diskyard/backup/nightly/pull/2
+      (exit 3, some files unreadable: the snapshot is kept, the run is a warning and counts as failed)
+ 9. forget
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' forget --host nas.example.com --tag auto --keep-daily 7
+10. prune, on every run
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' prune --max-unused 10%
+11. after (also after a failure, once the before step was reached)
+      /usr/local/bin/after-hook --start
+12. cleanup (always, also after a failure or a stop)
+      if /var/lib/diskyard/backup/nightly/snap/vm-100-disk-0 is mounted: /usr/bin/umount /var/lib/diskyard/backup/nightly/snap/vm-100-disk-0
+      if /usr/bin/lvs --noheadings -o lv_name vg0/diskyard-nightly-vm-100-disk-0 answers: /usr/bin/lvremove -fy vg0/diskyard-nightly-vm-100-disk-0
+13. heartbeat: gatus: POST $GATUS_URL/api/v1/endpoints/backups_nightly/external?success=true|false&duration=<seconds>s&error=<why, at most 300 characters>, Authorization: Bearer $GATUS_TOKEN
+
+diskyard backup verify nightly:
+ 1. unlock
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' unlock
+ 2. check
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' check --read-data-subset=5%
+ 3. sample: one random file of 1 kB to 50 MB from the newest snapshot
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' ls --json --host nas.example.com --tag auto latest
+      /usr/bin/restic --repo 'rest:https://user:***@backup.example.com/nas' restore '<snapshot id>' --target /var/lib/diskyard/backup/nightly/restore '--include=<file>'
+      then the restored file must be a regular file of the listed size; /var/lib/diskyard/backup/nightly/restore is removed after
+ 4. heartbeat: none (no verify_endpoint)
+
+Notes:
+  - the env file does not set GATUS_TOKEN, the Gatus token the heartbeat needs

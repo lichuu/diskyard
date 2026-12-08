@@ -969,6 +969,7 @@ func (c *cli) demo(args []string) error {
 	if err := a.RunBackups(ctx); err != nil {
 		return err
 	}
+	go a.RunMonitor(ctx)
 	go demo.RunResets(resetCtx, a, *every, logger)
 	go demo.RunRefresh(ctx, a, logger)
 	logger.Printf("demo mode in %s: sample data, anyone may sign in, no system command will run; %s", dir, resetText(*every))

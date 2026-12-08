@@ -30,6 +30,10 @@ type Checker struct {
 	mu        sync.Mutex
 	current   Report
 	lastStart time.Time // zero until the first check starts
+	// full asks Run for a check of every backup; one names the backups
+	// asked for alone (RecheckOne). Both are taken when Run wakes.
+	full bool
+	one  map[string]bool
 }
 
 // NewChecker validates backups (filling in defaults) and returns a Checker
@@ -55,35 +59,128 @@ func NewChecker(backups []Config, p *Prober) (*Checker, error) {
 }
 
 // Run checks every backup now and then every 30 minutes, or sooner when
-// Recheck asks, until ctx is done. Call it once, usually in its own goroutine.
+// Recheck asks, until ctx is done. A Recheck within a minute of the last full
+// check starting is not dropped: that check runs once the minute is up. A
+// RecheckOne checks only the backups it names, at once, and leaves the
+// timer as it was. Call it once, usually in its own goroutine.
 func (c *Checker) Run(ctx context.Context) {
 	for {
 		c.checkAll(ctx)
 		t := time.NewTimer(c.interval)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case <-t.C:
-		case <-c.recheck:
-			t.Stop()
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+				break wait
+			case <-c.recheck:
+				full, names := c.takeAsked()
+				if full {
+					t.Stop()
+					wait := c.untilRecheck()
+					if wait <= 0 {
+						break wait
+					}
+					// Too soon after the last full check: run it when the
+					// minute is up, rather than forget it was asked for.
+					t = time.NewTimer(wait)
+				}
+				c.checkNames(ctx, names)
+			}
 		}
 	}
 }
 
-// Recheck asks Run to check again now. It is refused (false) within a minute
-// of the last check starting, and is a no-op while one is already queued.
+// untilRecheck is how long until a full check may start again: zero or less
+// when it may start now.
+func (c *Checker) untilRecheck() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastStart.IsZero() {
+		return 0
+	}
+	return c.minRecheck - c.prober.now().Sub(c.lastStart)
+}
+
+// Recheck asks Run to check every backup again. It reports true when the
+// check starts now, and false when the last full check started under a
+// minute ago: the check then starts once the minute is up (a backup job's
+// new snapshot is never left unseen until the 30-minute check).
 func (c *Checker) Recheck() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.lastStart.IsZero() && c.prober.now().Sub(c.lastStart) < c.minRecheck {
+	soon := !c.lastStart.IsZero() && c.prober.now().Sub(c.lastStart) < c.minRecheck
+	c.full = true
+	c.wake()
+	return !soon
+}
+
+// RecheckOne asks Run to check the backup called name again now, and only
+// that one: a backup job's run or verify has just finished, so its
+// repository has changed. It is not limited like Recheck, since a run
+// finishing is rare and checks a single repository. It reports false for a
+// name that is not configured.
+func (c *Checker) RecheckOne(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	found := false
+	for _, b := range c.backups {
+		if b.Name == name {
+			found = true
+		}
+	}
+	if !found {
 		return false
 	}
+	if c.one == nil {
+		c.one = map[string]bool{}
+	}
+	c.one[name] = true
+	c.wake()
+	return true
+}
+
+// wake makes sure Run wakes up once. Called with mu held.
+func (c *Checker) wake() {
 	select {
 	case c.recheck <- struct{}{}:
 	default:
 	}
-	return true
+}
+
+// takeAsked returns and clears what was asked for since Run last woke.
+func (c *Checker) takeAsked() (full bool, names map[string]bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	full, names = c.full, c.one
+	c.full, c.one = false, nil
+	return full, names
+}
+
+// checkNames checks the backups named, in config order, marking the report
+// as checking meanwhile.
+func (c *Checker) checkNames(ctx context.Context, names map[string]bool) {
+	if len(names) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.current.Checking = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.current.Checking = false
+		c.mu.Unlock()
+	}()
+	for i, b := range c.backups {
+		if !names[b.Name] {
+			continue
+		}
+		if !c.checkOne(ctx, i, b) {
+			return
+		}
+	}
 }
 
 // CheckOnce checks every backup now and returns when done, for a process
@@ -139,19 +236,27 @@ func (c *Checker) checkAll(ctx context.Context) {
 		c.mu.Unlock()
 	}()
 	for i, b := range c.backups {
-		if ctx.Err() != nil {
+		if !c.checkOne(ctx, i, b) {
 			return
 		}
-		cctx, cancel := context.WithTimeout(ctx, c.timeout)
-		s := c.prober.Check(cctx, b)
-		cancel()
-		if ctx.Err() != nil {
-			// Stopped mid-check: keep the last real result rather than
-			// reporting a failure diskyard caused itself.
-			return
-		}
-		c.mu.Lock()
-		c.current.Backups[i] = s
-		c.mu.Unlock()
 	}
+}
+
+// checkOne checks backup i and stores the result; false when ctx ended.
+func (c *Checker) checkOne(ctx context.Context, i int, b Config) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, c.timeout)
+	s := c.prober.Check(cctx, b)
+	cancel()
+	if ctx.Err() != nil {
+		// Stopped mid-check: keep the last real result rather than
+		// reporting a failure diskyard caused itself.
+		return false
+	}
+	c.mu.Lock()
+	c.current.Backups[i] = s
+	c.mu.Unlock()
+	return true
 }

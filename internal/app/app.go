@@ -68,6 +68,8 @@ type App struct {
 
 	health  healthState
 	alerts  alertState
+	monitor monitorState
+	jobs    jobState
 	touches keyTouches
 }
 

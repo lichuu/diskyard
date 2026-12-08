@@ -9,7 +9,15 @@
   "secure_cookies": true,
   "alerts": {
     "webhooks": [
-      {"name": "phone", "url_file": "/etc/diskyard/alert-webhook.url", "format": "ntfy"}
+      {"name": "phone", "url_file": "/etc/diskyard/alert-webhook.url", "format": "ntfy"},
+      {"name": "gotify", "format": "gotify", "url_file": "/etc/diskyard/gotify.url",
+       "token_file": "/etc/diskyard/gotify.token"},
+      {"name": "pushover", "format": "pushover", "token_file": "/etc/diskyard/pushover.token",
+       "user_file": "/etc/diskyard/pushover.user"},
+      {"name": "telegram", "format": "telegram", "token_file": "/etc/diskyard/telegram.token",
+       "chat_id": "-1001234567890"},
+      {"name": "apprise", "format": "apprise", "url_file": "/etc/diskyard/apprise.url",
+       "key": "nas-alerts", "tag": "admin"}
     ],
     "email": {
       "host": "smtp.example.com",
@@ -21,5 +29,11 @@
       "tls": "starttls"
     },
     "remind_hours": 24
+  },
+  "heartbeat": {
+    "kind": "uptime-kuma",
+    "url_file": "/etc/diskyard/heartbeat.url",
+    "interval_minutes": 5,
+    "fail_on_degraded": false
   }
 }

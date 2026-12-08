@@ -11,8 +11,11 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -22,6 +25,18 @@ const (
 	discordLimit = 2000
 	// Slack truncates longer text; stay well under it.
 	slackLimit = 35000
+	// Telegram refuses a message over 4096 characters.
+	telegramLimit = 4096
+	// Pushover refuses a message over 1024 characters or a title over 250.
+	pushoverLimit      = 1024
+	pushoverTitleLimit = 250
+	// Gotify and Apprise state no limit; these keep a message readable.
+	gotifyLimit  = 16000
+	appriseLimit = 16000
+
+	// PushoverURL and TelegramURL are the fixed endpoints of those services.
+	PushoverURL = "https://api.pushover.net/1/messages.json"
+	TelegramURL = "https://api.telegram.org"
 )
 
 // request is one HTTP POST to a webhook.
@@ -65,12 +80,18 @@ func slackEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
-// buildRequests turns a batch into the requests for one format: one for
-// ntfy and slack, one per 2000 characters for discord, one per event for
-// json.
-func buildRequests(format, host string, events []Event) []request {
+// creds is what a destination needs besides its URL: the tokens read from
+// their files.
+type creds struct {
+	token, user string
+}
+
+// buildRequests turns a batch into the requests for one destination: one
+// for ntfy, slack, gotify, pushover and apprise, one per 2000 characters
+// for discord, one per 4096 for telegram, one per event for json.
+func buildRequests(w Webhook, c creds, host string, events []Event) []request {
 	msg := compose(host, events)
-	switch format {
+	switch w.Format {
 	case FormatNtfy:
 		h := http.Header{
 			"Content-Type": {"text/plain; charset=utf-8"},
@@ -116,8 +137,83 @@ func buildRequests(format, host string, events []Event) []request {
 			}), header: jsonHeader()})
 		}
 		return out
+	case FormatGotify:
+		h := jsonHeader()
+		if c.token != "" {
+			h.Set("X-Gotify-Key", c.token)
+		}
+		return []request{{body: marshal(struct {
+			Title    string `json:"title"`
+			Message  string `json:"message"`
+			Priority int    `json:"priority"`
+		}{msg.Subject, strings.TrimRight(capText(msg.Body, gotifyLimit, byteLen), "\n"), level(events, 8, 5, 2)}), header: h}}
+	case FormatPushover:
+		form := url.Values{
+			"token":    {c.token},
+			"user":     {c.user},
+			"title":    {shorten(msg.Subject, pushoverTitleLimit)},
+			"message":  {strings.TrimRight(capText(msg.Body, pushoverLimit, runeLen), "\n")},
+			"priority": {strconv.Itoa(level(events, 1, 0, -1))},
+		}
+		return []request{{body: []byte(form.Encode()), header: http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}}}
+	case FormatTelegram:
+		chat := json.RawMessage(strconv.Quote(w.ChatID))
+		if !strings.HasPrefix(w.ChatID, "@") {
+			chat = json.RawMessage(w.ChatID) // digits, checked by Validate
+		}
+		var out []request
+		for _, part := range split(msg.Subject+"\n\n"+msg.Body, telegramLimit, utf16Len) {
+			out = append(out, request{body: marshal(struct {
+				ChatID      json.RawMessage `json:"chat_id"`
+				Text        string          `json:"text"`
+				LinkPreview struct {
+					IsDisabled bool `json:"is_disabled"`
+				} `json:"link_preview_options"`
+			}{ChatID: chat, Text: part, LinkPreview: struct {
+				IsDisabled bool `json:"is_disabled"`
+			}{true}}), header: jsonHeader()})
+		}
+		return out
+	case FormatApprise:
+		typ := "info"
+		switch {
+		case hasKind(events, Raised) || hasKind(events, Reminder):
+			typ = "warning"
+		case hasKind(events, Resolved):
+			typ = "success"
+		}
+		return []request{{body: marshal(struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+			Type  string `json:"type"`
+			Tag   string `json:"tag,omitempty"`
+		}{msg.Subject, strings.TrimRight(capText(msg.Body, appriseLimit, byteLen), "\n"), typ, w.Tag}), header: jsonHeader()}}
 	}
 	return nil
+}
+
+// level picks a priority for a batch: high when it raises a problem, low
+// when it only resolves problems or carries a note, normal otherwise
+// (reminders and the test message).
+func level(events []Event, high, normal, low int) int {
+	switch {
+	case hasKind(events, Raised):
+		return high
+	case hasKind(events, Reminder) || hasKind(events, TestKind):
+		return normal
+	}
+	return low
+}
+
+func runeLen(s string) int { return utf8.RuneCountInString(s) }
+
+// shorten cuts a one-line s to at most limit characters, ending in "…".
+func shorten(s string, limit int) string {
+	if runeLen(s) <= limit {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:limit-1]) + "…"
 }
 
 func hasKind(events []Event, k Kind) bool {
@@ -141,23 +237,128 @@ func (n *Notifier) httpClient() *http.Client {
 	}
 }
 
-// sendWebhook reads the URL file and posts the batch. Every error is
-// scrubbed of the URL before it is returned.
-func (n *Notifier) sendWebhook(ctx context.Context, w Webhook, events []Event) error {
+// target is where one destination's requests go.
+type target struct {
+	u *url.URL
+	// shown is how the target may appear in an error: scheme and host.
+	shown string
+	// secrets are scrubbed from every error: the URL file's content, the
+	// tokens and the URL built from them.
+	secrets []string
+	raw     string
+}
+
+func (t *target) scrub(s string) string {
+	s = scrub(s, t.raw, t.u)
+	for _, x := range t.secrets {
+		if len(x) > 1 {
+			s = strings.ReplaceAll(s, x, "[redacted]")
+		}
+	}
+	return s
+}
+
+// telegramTokenRe is the shape of a bot token, "123456:ABC-def_...". It is
+// checked because the token becomes part of the URL path.
+var telegramTokenRe = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{1,200}$`)
+
+// tokenRe is what any other token may hold: printable ASCII, no spaces.
+var tokenRe = regexp.MustCompile(`^[\x21-\x7e]+$`)
+
+func readToken(label, path string) (string, error) {
+	tok, err := readSecret(label, path)
+	if err != nil {
+		return "", err
+	}
+	if !tokenRe.MatchString(tok) {
+		return "", fmt.Errorf("%s %s must hold the token alone: printable characters, no spaces or line breaks", label, path)
+	}
+	return tok, nil
+}
+
+// destination reads w's secret files and works out where its requests go.
+// Errors name the files, never their content.
+func (n *Notifier) destination(w Webhook) (*target, creds, error) {
+	var c creds
+	var err error
+	if w.TokenFile != "" {
+		if c.token, err = readToken("token_file", w.TokenFile); err != nil {
+			return nil, c, err
+		}
+	}
+	if w.UserFile != "" {
+		if c.user, err = readToken("user_file", w.UserFile); err != nil {
+			return nil, c, err
+		}
+	}
+	secrets := []string{c.token, c.user}
+	switch w.Format {
+	case FormatPushover:
+		u, err := url.Parse(n.pushoverURL)
+		if err != nil {
+			return nil, c, errors.New("the Pushover URL is not valid")
+		}
+		return &target{u: u, shown: redact(u), secrets: secrets}, c, nil
+	case FormatTelegram:
+		if !telegramTokenRe.MatchString(c.token) {
+			return nil, c, fmt.Errorf("token_file %s does not hold a Telegram bot token (digits, a colon, then letters, digits, dash or underscore); copy it from @BotFather", w.TokenFile)
+		}
+		u, err := url.Parse(strings.TrimRight(n.telegramBase, "/") + "/bot" + c.token + "/sendMessage")
+		if err != nil {
+			return nil, c, errors.New("the Telegram URL is not valid")
+		}
+		return &target{u: u, shown: redact(u), secrets: append(secrets, "bot"+c.token, u.String())}, c, nil
+	}
 	raw, err := readSecret("url_file", w.URLFile)
 	if err != nil {
-		return err
+		return nil, c, err
 	}
 	u, err := parseWebhookURL(raw)
 	if err != nil {
-		return fmt.Errorf("url_file %s: %s", w.URLFile, scrub(err.Error(), raw, nil))
+		return nil, c, fmt.Errorf("url_file %s: %s", w.URLFile, scrub(err.Error(), raw, nil))
+	}
+	t := &target{u: u, shown: redact(u), secrets: secrets, raw: raw}
+	switch w.Format {
+	case FormatGotify:
+		if c.token == "" && u.Query().Get("token") == "" {
+			return nil, c, fmt.Errorf("webhook %s needs the Gotify application token: put it in a file named by token_file, or end the URL in url_file with ?token=...", w.Name)
+		}
+		t.u = withPath(u, "message")
+	case FormatApprise:
+		if w.Key != "" {
+			t.u = withPath(u, "notify", w.Key)
+		} else {
+			t.u = withPath(u, "notify")
+		}
+	}
+	if t.u != u {
+		t.secrets = append(t.secrets, t.u.String(), t.u.RequestURI(), t.u.Path)
+	}
+	return t, c, nil
+}
+
+// withPath returns a copy of u with elems added to its path, keeping its
+// query.
+func withPath(u *url.URL, elems ...string) *url.URL {
+	v := *u
+	v.Path = strings.TrimRight(u.Path, "/") + "/" + strings.Join(elems, "/")
+	v.RawPath = ""
+	return &v
+}
+
+// sendWebhook reads the destination's secret files and posts the batch.
+// Every error is scrubbed of the URL and the tokens before it is returned.
+func (n *Notifier) sendWebhook(ctx context.Context, w Webhook, events []Event) error {
+	t, c, err := n.destination(w)
+	if err != nil {
+		return err
 	}
 	client := n.httpClient()
 	defer client.CloseIdleConnections()
-	for _, r := range buildRequests(w.Format, n.host, events) {
-		err := n.retry(ctx, func(ctx context.Context) error { return post(ctx, client, u, r) })
+	for _, r := range buildRequests(w, c, n.host, events) {
+		err := n.retry(ctx, func(ctx context.Context) error { return post(ctx, client, t.u, r) })
 		if err != nil {
-			return errors.New(scrub(redact(u)+": "+err.Error(), raw, u))
+			return errors.New(t.scrub(t.shown + ": " + err.Error()))
 		}
 	}
 	return nil

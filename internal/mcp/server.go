@@ -141,6 +141,10 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *RP
 		return nil, invalidParams("%s changes the host, and this diskyard MCP server was started read-only. A person can restart it with --allow-changes to allow changes.", p.Name)
 	}
 	value, target, err := t.call(ctx, s.App, p.Arguments)
+	if hv, ok := value.(app.HealthView); ok {
+		hv.Version = s.Version // the same answer as GET /api/health
+		value = hv
+	}
 	var rerr *RPCError
 	if errors.As(err, &rerr) {
 		return nil, rerr

@@ -1,0 +1,30 @@
+[Unit]
+Description=diskyard: backup job %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The diskyard daemon starts this unit on the job's schedule (systemctl start
+# --no-block diskyard-backup@NAME.service); "Run now" in the console does the
+# same. "diskyard backup run NAME" does the same work by hand.
+ExecStart=/usr/local/bin/diskyard backup run --config /etc/diskyard/config.json %i
+# A backup may take hours; never time it out. A stop sends SIGTERM to diskyard
+# only (KillMode=mixed): it stops restic, runs the after hooks, unmounts and
+# removes its snapshots, then exits. SIGKILL follows after TimeoutStopSec.
+TimeoutStartSec=infinity
+KillMode=mixed
+TimeoutStopSec=5min
+# Stay out of the way of the shares; diskyard also lowers its own priority.
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+
+# No filesystem sandboxing, on purpose. A run reads whatever paths the job
+# backs up, takes LVM snapshots (device-mapper, CAP_SYS_ADMIN), mounts them,
+# rsyncs over ssh, writes the restic cache and runs the job's own before and
+# after hooks, which may stop and start other services. Any ProtectSystem,
+# ProtectHome, PrivateDevices or capability limit here would break a
+# legitimate job; what it may do is decided by the job in the config, which
+# only root can write. The web daemon, which can only start this unit, keeps
+# its own sandbox.

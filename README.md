@@ -1,4 +1,4 @@
-# diskyard
+# <img src="docs/logo.svg" width="34" height="34" alt="" align="top"> diskyard
 
 A console for the file server you already run. diskyard manages SMB and NFS
 shares and the people who use them, and tells you whether the disks, pools
@@ -49,10 +49,15 @@ system command, needs no password, and refuses to run as root:
 - Per share: a recycle bin for files deleted over SMB.
 - Storage: disks and their health (SMART), and ZFS, mdadm, SnapRAID and
   mergerfs pools, with what is wrong said in a sentence.
-- Backups: whether your restic, Borg or Proxmox Backup Server backups are
-  recent, and which shares they cover. It reports; it does not run them.
+- Backups: whether your restic, Borg, Kopia or Proxmox Backup Server backups
+  are recent, and which shares they cover.
+- Backup jobs: runs restic backups on a schedule, with snapshots, folders
+  fetched from other machines, a test restore and a heartbeat.
 - Who is connected over SMB and NFS right now.
-- Alerts by ntfy, Discord, Slack, any webhook or email.
+- Alerts by ntfy, Discord, Slack, Gotify, Pushover, Telegram, Apprise, any
+  webhook or email.
+- Monitoring: a health check and Prometheus metrics, and a heartbeat to
+  Gatus, Uptime Kuma or Healthchecks.
 - An audit log of who changed what, when, and how (browser, command line, MCP).
 
 ## What it will not do
@@ -86,7 +91,15 @@ It listens on `127.0.0.1:8480`. Put a TLS reverse proxy in front and pass the
 `Host` header through. Shares may only live under the `share_roots` in the
 config (`/mnt` and `/srv` by default); see `packaging/config.example.json`.
 
-Over HTTPS the page can be installed as an app from the browser.
+Over HTTPS the page can be installed as an app from the browser: "Install
+app" in the page's own menu, or Share then "Add to Home Screen" on an iPhone.
+Installed, its icon shows how many alerts there are, a back swipe closes
+dialogs, and holding the icon offers Shares, Storage, Backups and Alerts
+directly. The layout follows the room it has, so a folding phone gets the
+bottom bar when closed and the sidebar when open.
+
+With a keyboard, Ctrl K (Cmd K on a Mac) opens "Go to": type a few letters
+of a section or a share and press Enter.
 
 ### Sign in with Pocket ID (or another OpenID Connect provider)
 
@@ -159,12 +172,14 @@ Passwords and keys go in a file only root can read (`chmod 600`), as
         "env_file": "/etc/diskyard/offsite.env", "max_age_hours": 48 },
       { "name": "local", "kind": "borg", "repository": "/srv/borg" },
       { "name": "pbs", "kind": "pbs", "repository": "backup@pbs@pbs.example.com:store",
-        "env_file": "/etc/diskyard/pbs.env", "backup_id": "host/nas" }
+        "env_file": "/etc/diskyard/pbs.env", "backup_id": "host/nas" },
+      { "name": "kopia", "kind": "kopia", "repository": "/etc/diskyard/kopia.config",
+        "env_file": "/etc/diskyard/kopia.env" }
     ]
 
 The env file holds what the tool itself reads: `RESTIC_PASSWORD` and the
-storage keys for restic, `BORG_PASSPHRASE` for Borg, `PBS_PASSWORD` and
-`PBS_FINGERPRINT` for Proxmox Backup Server. A backup is stale when its newest
+storage keys for restic, `BORG_PASSPHRASE` for Borg, `KOPIA_PASSWORD` for Kopia,
+`PBS_PASSWORD` and `PBS_FINGERPRINT` for Proxmox Backup Server. A backup is stale when its newest
 snapshot is older than `max_age_hours` (36 by default).
 
 The service checks backups from inside its sandbox, where root's home directory
@@ -182,8 +197,69 @@ is out of reach, so two things differ from running the tool by hand:
   exported copy of the key (`borg key export`).
 - A Borg repository that has moved is refused until the env file has
   `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes` for one check; then remove the line.
+- Kopia is read through a connection file of diskyard's own, so `repository`
+  is that file's path, not the repository's address. Make it once:
+  `kopia repository connect ... --config-file /etc/diskyard/kopia.config --readonly --no-persist-credentials`
 - Proxmox Backup Server needs `PBS_FINGERPRINT` in the env file; a fingerprint
   accepted earlier at a prompt is not seen.
+
+## Backup jobs
+
+diskyard can run a restic backup itself. Add a `job` to a restic entry in the
+`backups` list and restart diskyard:
+
+    { "name": "offsite", "kind": "restic", "repository": "s3:s3.example.com/bucket",
+      "env_file": "/etc/diskyard/offsite.env",
+      "job": {
+        "schedule": { "at": "02:30" },
+        "tags": ["nightly"],
+        "sources": [
+          { "path": "/srv/documents", "require_content": true },
+          { "lvm_snapshot": "vg0/vm-101-disk-0" },
+          { "pull": "backup@192.0.2.20:/var/backups/db-*.sql.gz", "pick": "latest" }
+        ],
+        "excludes": ["*.tmp"],
+        "retention": { "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 6, "prune_on": "sun" },
+        "verify": { "schedule": { "at": "12:00", "day_of_month": 1 },
+                    "read_data_subset": "5%", "restore_sample": true },
+        "heartbeat": { "kind": "gatus", "url_env": "GATUS_URL", "token_env": "GATUS_TOKEN",
+                       "endpoint": "backups_offsite" }
+      } }
+
+What a source can be:
+
+- `path`: a folder on this machine. With `require_content`, the run stops
+  before backing anything up if the folder is empty or does not answer, so an
+  unmounted disk is never recorded as "everything was deleted".
+- `lvm_snapshot`: a thin volume. diskyard snapshots it, mounts the snapshot
+  read-only, backs that up and removes it, also after a failed or stopped run.
+- `pull`: a folder on another machine, copied here over SSH with rsync first.
+  `"pick": "latest"` takes the newest match of a pattern.
+
+`diskyard backup plan NAME` prints every step and the exact commands without
+running anything. `diskyard backup run NAME` and `diskyard backup verify NAME`
+run one by hand; the Backups page has the same two buttons, the history and
+the log.
+
+A job runs in its own systemd unit, not inside the web service, so a long
+upload carries on when diskyard restarts. Install the two units once:
+
+    sudo cp packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+
+Things to know:
+
+- A missed run is caught up once when diskyard starts again.
+- The heartbeat address and token are named by variable in the env file, never
+  written in the config. The env file may use `export NAME=value` lines.
+- restic's exit code 3 (some files could not be read) is shown as a warning
+  and reported as a failure; the snapshot is kept.
+- The verify step checks the repository and restores one random file as a
+  test, then removes it.
+- To take over an existing repository without breaking its history, keep the
+  same `host`, `tags` and paths: `mount` on a snapshot source and `into` on a
+  pull source set where they appear.
+- Only restic jobs for now, and LVM snapshots need thin volumes.
 
 ## Alerts
 
@@ -200,9 +276,57 @@ so it lives in a root-only file too.
       "remind_hours": 24
     }
 
-`format` is `ntfy`, `discord`, `slack` or `json`. diskyard tells you once when
+`format` is `ntfy`, `discord`, `slack`, `gotify`, `pushover`, `telegram`,
+`apprise` or `json`; `packaging/config.alerts.example.json` shows the fields
+each one takes. diskyard tells you once when
 a problem starts, again every `remind_hours` while it lasts, and once when it
 clears. `diskyard alerts test` sends a test message to every destination.
+
+## Monitoring
+
+diskyard answers two questions for the monitoring you already run. Both need
+a key; make one that can read nothing else:
+
+    diskyard key add monitoring --role monitor
+
+- `GET /api/health` says `ok`, `degraded` or `failed`, with the problems in
+  words. Add `?strict=1` and it answers 503 unless everything is ok, which is
+  all a plain HTTP check needs.
+- `GET /metrics` is for Prometheus: health, backups, jobs, pools, disks,
+  shares and connected clients, all named `diskyard_...`.
+
+Prometheus:
+
+    scrape_configs:
+      - job_name: diskyard
+        scheme: https
+        authorization: { credentials: dy_your_monitor_key }
+        static_configs: [{ targets: ["nas.example.com"] }]
+
+Gatus, asking diskyard:
+
+    endpoints:
+      - name: diskyard
+        url: https://nas.example.com/api/health?strict=1
+        headers: { Authorization: Bearer dy_your_monitor_key }
+        conditions: ["[STATUS] == 200"]
+
+Uptime Kuma: an "HTTP(s)" monitor on the same address, with the header
+`Authorization: Bearer dy_your_monitor_key`.
+
+diskyard can also report in by itself, so that a diskyard that has stopped
+shows up as a missed check. Add a `heartbeat` block and restart:
+
+    "heartbeat": { "kind": "gatus", "url_file": "/etc/diskyard/heartbeat.url",
+                   "token_file": "/etc/diskyard/heartbeat.token",
+                   "endpoint": "core_diskyard", "interval_minutes": 5 }
+
+`kind` is `gatus` (an external endpoint), `uptime-kuma` (a Push monitor) or
+`healthchecks` (Healthchecks.io or your own). The address goes in a file only
+root can read. It reports a failure when something is failed; set
+`"fail_on_degraded": true` to count warnings too. Plain `http` is accepted
+only to a private IP address written as the address itself; use `https` for a
+host name.
 
 ## People who may only look
 

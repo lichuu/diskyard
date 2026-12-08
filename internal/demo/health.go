@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"diskyard/internal/app"
+	"diskyard/internal/job"
 	"diskyard/internal/system"
 )
 
@@ -24,7 +25,8 @@ import (
 //     scrubbed a week ago;
 //   - backups "offsite" (restic, a few hours old, holding /mnt/documents and
 //     /mnt/media) and "local" (borg, several days old: the one backup
-//     problem).
+//     problem); offsite is a job diskyard runs, with a week of history (one
+//     run a warning) and a verify six days ago.
 //
 // Every time is relative to when the files are written, at start, at every
 // reset and every hour (RunRefresh), so the demo never ages into a stale
@@ -51,9 +53,29 @@ var demoDisks = []demoDisk{
 
 // backupsConfig is the demo's backups.json.
 var backupsConfig = []system.BackupConfig{
-	{Name: "offsite", Kind: system.BackupRestic, Repository: "s3:https://s3.example.com/demo-backups", MaxAgeHours: 36},
+	{Name: "offsite", Kind: system.BackupRestic, Repository: "s3:https://s3.example.com/demo-backups", MaxAgeHours: 36,
+		EnvFile: demoEnvFile, Job: &system.BackupJob{
+			Schedule: system.JobSchedule{At: "02:00"},
+			Host:     "nas", Tags: []string{"nightly"},
+			Sources: []system.JobSource{
+				{Path: "/mnt/documents", RequireContent: true},
+				{Path: "/mnt/media", RequireContent: true},
+				{LVMSnapshot: "vg0/vm-101-disk-0"},
+				{Pull: "backup@router.example.com:/etc/config/", Into: "/var/lib/diskyard-staging/router"},
+			},
+			Excludes:  []string{"*.tmp", ".Trash-*"},
+			Retention: &system.JobRetention{KeepDaily: 7, KeepWeekly: 4, KeepMonthly: 6, PruneOn: "sun", MaxUnused: "10%"},
+			Verify: &system.JobVerify{Schedule: system.JobSchedule{At: "12:00", DayOfMonth: 1}, ReadDataSubset: "3%",
+				RestoreSample: true, SampleUnder: []string{"/mnt/documents"}},
+			Heartbeat: &system.JobHeartbeat{Kind: system.HeartbeatGatus, URLEnv: "GATUS_URL", TokenEnv: "GATUS_TOKEN",
+				Endpoint: "backups_offsite", VerifyEndpoint: "backups_offsite-verify"},
+		}},
 	{Name: "local", Kind: system.BackupBorg, Repository: "/mnt/backups/borg", MaxAgeHours: 48},
 }
+
+// demoEnvFile is the offsite backup's env file on the fake host; its values
+// are made up, for the heartbeat the job names.
+const demoEnvFile = "/etc/diskyard/backup-offsite.env"
 
 // writeHealth writes the fake host's status files in dir (the System's
 // Root), with times relative to now.
@@ -148,7 +170,12 @@ func writeHealth(dir string, now time.Time) error {
 			return err
 		}
 	}
-	return nil
+	// The offsite job: its env file and a week of history whose newest run
+	// made the newest restic snapshot above.
+	if err := system.WriteAtomic(filepath.Join(dir, demoEnvFile), []byte("GATUS_URL=https://status.example.com\nGATUS_TOKEN=demo-not-a-secret\n"), 0o600); err != nil {
+		return err
+	}
+	return job.SeedDemo(job.Dir(dir, "offsite"), backupsConfig[0], now, newest, fakeID("offsite", 0)[:8])
 }
 
 // smartJSON is what smartctl --json=c prints for a demo disk.

@@ -203,8 +203,8 @@ func toolNames(t *testing.T, s *session) map[string]map[string]any {
 }
 
 func TestToolsList(t *testing.T) {
-	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "list_shares", "get_share", "list_users", "list_folders", "preview_share"}
-	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder"}
+	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "get_health", "list_shares", "get_share", "list_users", "list_folders", "preview_share"}
+	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder", "run_backup"}
 	for _, allow := range []bool{false, true} {
 		tools := toolNames(t, newSession(t, allow))
 		want := append([]string{}, reads...)
@@ -454,7 +454,7 @@ func TestHealthToolsShowNoSecrets(t *testing.T) {
 	}
 	s := serveApp(t, app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)}), false, dir)
 	var all strings.Builder
-	for i, name := range []string{"get_backups", "get_storage", "get_status", "get_clients", "get_alerts"} {
+	for i, name := range []string{"get_backups", "get_storage", "get_status", "get_clients", "get_alerts", "get_health"} {
 		r := s.call(i+1, "tools/call", map[string]any{"name": name, "arguments": map[string]any{}})
 		b, _ := json.Marshal(r)
 		all.Write(b)

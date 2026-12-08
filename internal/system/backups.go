@@ -12,6 +12,7 @@ const (
 	BackupRestic = "restic"
 	BackupBorg   = "borg"
 	BackupPBS    = "pbs"
+	BackupKopia  = "kopia"
 )
 
 const (
@@ -27,10 +28,12 @@ const (
 type BackupConfig struct {
 	// Name labels the backup; same rule as a share name.
 	Name string `json:"name"`
-	// Kind is restic, borg or pbs.
+	// Kind is restic, borg, pbs or kopia.
 	Kind string `json:"kind"`
 	// Repository is passed to the tool as an argument, always after a flag
 	// that takes a value or after "--", so it is never read as an option.
+	// For kopia it is the clean absolute path of the config file that
+	// "kopia repository connect --config-file" wrote.
 	Repository string `json:"repository"`
 	// EnvFile is an optional root-owned, mode 0600 file of NAME=VALUE lines
 	// with the passwords and keys the tool needs.
@@ -40,13 +43,17 @@ type BackupConfig struct {
 	MaxAgeHours int `json:"max_age_hours,omitempty"`
 	// Namespace is a Proxmox Backup Server namespace; pbs only.
 	Namespace string `json:"namespace,omitempty"`
-	// Host, restic only, limits the check to snapshots taken on that host
-	// (restic's --host), so a stale machine is not hidden by another that
-	// backs up to the same repository.
+	// Host, restic and kopia only, limits the check to snapshots taken on
+	// that host (restic's --host; for kopia the parsed list is filtered), so
+	// a stale machine is not hidden by another that backs up to the same
+	// repository.
 	Host string `json:"host,omitempty"`
 	// BackupID, pbs only, is "type/id" (type vm, ct or host), such as
 	// "host/nas": only that backup group's snapshots are counted.
 	BackupID string `json:"backup_id,omitempty"`
+	// Job, restic only, makes diskyard run this backup on a schedule
+	// (internal/job); without it diskyard only reports on it.
+	Job *BackupJob `json:"job,omitempty"`
 }
 
 var (
@@ -87,9 +94,9 @@ func (c *BackupConfig) validate() error {
 		return fmt.Errorf("config: backup name %q must be 1-63 letters, digits, dot, dash or underscore, starting with a letter or digit", c.Name)
 	}
 	switch c.Kind {
-	case BackupRestic, BackupBorg, BackupPBS:
+	case BackupRestic, BackupBorg, BackupPBS, BackupKopia:
 	default:
-		return fmt.Errorf("config: backup %q: kind must be restic, borg or pbs, got %q", c.Name, c.Kind)
+		return fmt.Errorf("config: backup %q: kind must be restic, borg, pbs or kopia, got %q", c.Name, c.Kind)
 	}
 	r := c.Repository
 	switch {
@@ -103,6 +110,9 @@ func (c *BackupConfig) validate() error {
 		return fmt.Errorf("config: backup %q: repository may not start with \"-\"", c.Name)
 	case strings.TrimSpace(r) != r:
 		return fmt.Errorf("config: backup %q: repository may not start or end with a space", c.Name)
+	}
+	if c.Kind == BackupKopia && (!filepath.IsAbs(r) || filepath.Clean(r) != r) {
+		return fmt.Errorf("config: backup %q: for kind kopia, repository must be the clean absolute path of a Kopia config file (made with kopia repository connect --config-file), got %q", c.Name, r)
 	}
 	if c.EnvFile != "" && (!filepath.IsAbs(c.EnvFile) || filepath.Clean(c.EnvFile) != c.EnvFile) {
 		return fmt.Errorf("config: backup %q: env_file must be a clean absolute path, got %q", c.Name, c.EnvFile)
@@ -122,8 +132,8 @@ func (c *BackupConfig) validate() error {
 		}
 	}
 	if c.Host != "" {
-		if c.Kind != BackupRestic {
-			return fmt.Errorf("config: backup %q: host applies only to kind restic", c.Name)
+		if c.Kind != BackupRestic && c.Kind != BackupKopia {
+			return fmt.Errorf("config: backup %q: host applies only to kinds restic and kopia", c.Name)
 		}
 		if len(c.Host) > 253 || !hostRe.MatchString(c.Host) {
 			return fmt.Errorf("config: backup %q: host %q must be a host name: letters, digits, dashes and dots, starting with a letter or digit", c.Name, c.Host)
@@ -137,7 +147,7 @@ func (c *BackupConfig) validate() error {
 			return fmt.Errorf("config: backup %q: backup_id %q must be type/id, with type vm, ct or host, such as host/nas", c.Name, c.BackupID)
 		}
 	}
-	return nil
+	return c.validateJob()
 }
 
 func hasControlChar(s string) bool {

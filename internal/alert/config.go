@@ -3,15 +3,16 @@ package alert
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/mail"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"diskyard/internal/fileutil"
 )
 
 // Config is the "alerts" block of the diskyard config.
@@ -23,14 +24,42 @@ type Config struct {
 	RemindHours *int `json:"remind_hours,omitempty"`
 }
 
-// Webhook is one HTTP destination. The URL is a secret (it usually carries a
-// token), so it lives in a file and never appears in a log or an error.
+// Webhook is one HTTP destination. The URL and every token are secrets, so
+// they live in root-only files (mode 0600) and never appear in a log or an
+// error. Which fields a format takes:
+//
+//	ntfy, discord, slack, json: url_file (the whole webhook URL)
+//	gotify:   url_file (the server, e.g. https://gotify.example.com) and
+//	          token_file (the application token; may be left out when the
+//	          URL ends in ?token=...)
+//	pushover: token_file (the application's API token) and user_file (the
+//	          user or group key); the URL is Pushover's own
+//	telegram: token_file (the bot token) and chat_id; the URL is Telegram's
+//	apprise:  url_file (the Apprise API server), optional key (a saved
+//	          configuration) and tag
 type Webhook struct {
 	// Name labels the destination in results and errors.
 	Name    string `json:"name"`
-	URLFile string `json:"url_file"`
-	// Format is one of "ntfy", "discord", "slack" or "json".
+	URLFile string `json:"url_file,omitempty"`
+	// Format is ntfy, discord, slack, json, gotify, pushover, telegram or
+	// apprise.
 	Format string `json:"format"`
+	// TokenFile holds gotify's application token, pushover's API token or
+	// telegram's bot token.
+	TokenFile string `json:"token_file,omitempty"`
+	// UserFile holds pushover's user or group key.
+	UserFile string `json:"user_file,omitempty"`
+	// ChatID is the telegram chat: its number (negative for a group) or
+	// @channelname. Not a secret: it is useless without the bot token.
+	ChatID string `json:"chat_id,omitempty"`
+	// Key names a saved Apprise configuration: diskyard posts to
+	// <url>/notify/<key>, or without one to <url>/notify, which uses the
+	// server's APPRISE_STATELESS_URLS.
+	Key string `json:"key,omitempty"`
+	// Tag picks which of the saved configuration's URLs Apprise notifies.
+	// Without one Apprise notifies only the URLs that have no tag; "all"
+	// notifies every one.
+	Tag string `json:"tag,omitempty"`
 }
 
 // Email is one SMTP destination; every message goes to all of To.
@@ -50,11 +79,70 @@ type Email struct {
 
 // Webhook formats.
 const (
-	FormatNtfy    = "ntfy"
-	FormatDiscord = "discord"
-	FormatSlack   = "slack"
-	FormatJSON    = "json"
+	FormatNtfy     = "ntfy"
+	FormatDiscord  = "discord"
+	FormatSlack    = "slack"
+	FormatJSON     = "json"
+	FormatGotify   = "gotify"
+	FormatPushover = "pushover"
+	FormatTelegram = "telegram"
+	FormatApprise  = "apprise"
 )
+
+var (
+	chatIDRe     = regexp.MustCompile(`^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$`)
+	appriseKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	appriseTagRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+([ ,]+[A-Za-z0-9_.-]+)*$`)
+)
+
+// checkWebhookFields checks which fields w's format takes: the required
+// ones are set and the others are not, so a field that would be ignored is
+// noticed instead.
+func checkWebhookFields(w Webhook) error {
+	type field struct {
+		name, value string
+	}
+	all := []field{{"url_file", w.URLFile}, {"token_file", w.TokenFile}, {"user_file", w.UserFile}, {"chat_id", w.ChatID}, {"key", w.Key}, {"tag", w.Tag}}
+	var need, may []string
+	switch w.Format {
+	case FormatNtfy, FormatDiscord, FormatSlack, FormatJSON:
+		need = []string{"url_file"}
+	case FormatGotify:
+		need, may = []string{"url_file"}, []string{"token_file"}
+	case FormatPushover:
+		need = []string{"token_file", "user_file"}
+	case FormatTelegram:
+		need = []string{"token_file", "chat_id"}
+	case FormatApprise:
+		need, may = []string{"url_file"}, []string{"key", "tag"}
+	}
+	for _, f := range all {
+		needed, allowed := slices.Contains(need, f.name), slices.Contains(need, f.name) || slices.Contains(may, f.name)
+		switch {
+		case needed && f.value == "":
+			return fmt.Errorf("config: alerts webhook %s (%s) needs %s", w.Name, w.Format, f.name)
+		case !allowed && f.value != "":
+			return fmt.Errorf("config: alerts webhook %s (%s) does not take %s", w.Name, w.Format, f.name)
+		}
+	}
+	for _, f := range []field{{"url_file", w.URLFile}, {"token_file", w.TokenFile}, {"user_file", w.UserFile}} {
+		if f.value != "" {
+			if err := checkSecretPath("webhook "+w.Name+" "+f.name, f.value); err != nil {
+				return err
+			}
+		}
+	}
+	if w.ChatID != "" && !chatIDRe.MatchString(w.ChatID) {
+		return fmt.Errorf("config: alerts webhook %s chat_id must be the chat's number or @channelname, got %q", w.Name, w.ChatID)
+	}
+	if w.Key != "" && !appriseKeyRe.MatchString(w.Key) {
+		return fmt.Errorf("config: alerts webhook %s key must be 1-128 letters, digits, dash or underscore, got %q", w.Name, w.Key)
+	}
+	if w.Tag != "" && (len(w.Tag) > 128 || !appriseTagRe.MatchString(w.Tag)) {
+		return fmt.Errorf("config: alerts webhook %s tag must be Apprise tags (letters, digits, dot, dash, underscore, separated by commas or spaces), got %q", w.Name, w.Tag)
+	}
+	return nil
+}
 
 // Email TLS modes.
 const (
@@ -119,13 +207,13 @@ func (c Config) Validate() error {
 			return fmt.Errorf("config: alerts webhook name %q is used twice", w.Name)
 		}
 		seen[w.Name] = true
-		if err := checkSecretPath("webhook "+w.Name+" url_file", w.URLFile); err != nil {
-			return err
-		}
 		switch w.Format {
-		case FormatNtfy, FormatDiscord, FormatSlack, FormatJSON:
+		case FormatNtfy, FormatDiscord, FormatSlack, FormatJSON, FormatGotify, FormatPushover, FormatTelegram, FormatApprise:
 		default:
-			return fmt.Errorf("config: alerts webhook %s format must be ntfy, discord, slack or json, got %q", w.Name, w.Format)
+			return fmt.Errorf("config: alerts webhook %s format must be ntfy, discord, slack, json, gotify, pushover, telegram or apprise, got %q", w.Name, w.Format)
+		}
+		if err := checkWebhookFields(w); err != nil {
+			return err
 		}
 	}
 	if e := c.Email; e != nil {
@@ -189,35 +277,7 @@ func checkAddress(a string) error {
 // readSecret reads a secret file: a regular file of at most 4 KiB that group
 // and others cannot read, as for the OIDC client secret. Errors name the path,
 // never the content.
-func readSecret(label, path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", label, err)
-	}
-	defer func() { _ = f.Close() }() // read-only; nothing to lose on close
-	fi, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", label, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s %s is not a regular file", label, path)
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("%s %s is readable by group or others (mode %04o); run chmod 600 on it", label, path, fi.Mode().Perm())
-	}
-	data, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", label, err)
-	}
-	if len(data) > 4096 {
-		return "", fmt.Errorf("%s %s is larger than 4 KiB", label, path)
-	}
-	s := strings.TrimSpace(string(data))
-	if s == "" {
-		return "", fmt.Errorf("%s %s is empty", label, path)
-	}
-	return s, nil
-}
+func readSecret(label, path string) (string, error) { return fileutil.ReadSecret(label, path) }
 
 // redact is how a webhook URL may be shown: scheme and host only.
 func redact(u *url.URL) string {

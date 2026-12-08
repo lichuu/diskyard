@@ -28,7 +28,7 @@ if ! ssh $S root@$ip "test -d /lib/modules/\$(uname -r)"; then
   for i in $(seq 40); do ssh $S root@$ip true 2>/dev/null && break; sleep 3; done
   ssh $S root@$ip "mkdir -p /root/t; uname -r"
 fi
-scp $S -q $dir/diskyard $dir/diskyard.service $dir/$script root@$ip:/root/t/ || exit 1
+scp $S -q $dir/diskyard $dir/diskyard.service "$dir/diskyard-backup@.service" "$dir/diskyard-backup-verify@.service" $dir/$script root@$ip:/root/t/ || exit 1
 ssh $S root@$ip "sh /root/t/$script"
 rc=$?
 echo "trial exit $rc"

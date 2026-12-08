@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ type fakeRunner struct {
 
 func newFake() *fakeRunner {
 	return &fakeRunner{
-		installed: map[string]bool{"restic": true, "borg": true, "proxmox-backup-client": true},
+		installed: map[string]bool{"restic": true, "borg": true, "proxmox-backup-client": true, "kopia": true},
 		results:   map[string]system.Result{}, errs: map[string]error{},
 	}
 }
@@ -85,11 +86,25 @@ func fixture(t *testing.T, name string) string {
 	return string(b)
 }
 
+// fixtureText is fixture for a table built outside a test function.
+func fixtureText(name string) string {
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
 var fixedNow = time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)
 
 func newProber(f *fakeRunner, now time.Time) *Prober {
-	return &Prober{Runner: f, CacheDir: "/var/lib/diskyard/cache/restic", BorgDir: "/var/lib/diskyard/borg", Now: func() time.Time { return now }}
+	return &Prober{Runner: f, CacheDir: "/var/lib/diskyard/cache/restic", BorgDir: "/var/lib/diskyard/borg",
+		KopiaDir: "/var/lib/diskyard/kopia", Now: func() time.Time { return now }}
 }
+
+// kopiaConfig is a stand-in for the config file "kopia repository connect"
+// writes; the prober checks that it is there before running kopia.
+var kopiaConfig string
 
 func cfg(kind string) Config {
 	c := Config{Name: "b-" + kind, Kind: kind, MaxAgeHours: 36}
@@ -100,6 +115,8 @@ func cfg(kind string) Config {
 		c.Repository = "/mnt/backup/borg"
 	case KindPBS:
 		c.Repository = "backup@pbs!diskyard@pbs.example.com:store"
+	case KindKopia:
+		c.Repository = kopiaConfig
 	}
 	return c
 }
@@ -120,7 +137,17 @@ func TestMain(m *testing.M) {
 	// borg prints local time; pin it so the borg fixtures read the same
 	// everywhere.
 	time.Local = time.UTC
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "diskyard-kopia")
+	if err != nil {
+		panic(err)
+	}
+	kopiaConfig = filepath.Join(dir, "nas.kopia.config")
+	if err := os.WriteFile(kopiaConfig, []byte(`{"storage":{"type":"filesystem"}}`), 0o600); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func TestCheckOK(t *testing.T) {
@@ -143,6 +170,12 @@ func TestCheckOK(t *testing.T) {
 		{KindPBS, "pbs_snapshots.json", Snapshot{ID: "host/nas/2026-01-09T02:00:00Z", Time: time.Date(2026, 1, 9, 2, 0, 0, 0, time.UTC),
 			Host: "nas", Paths: []string{}, SizeBytes: size(73015574620)}, 3, false,
 			"Last backup 10 hours ago; expected within 36 hours."},
+		// Every host counts without a host filter; the incomplete snapshot
+		// of /mnt/photos does not, and /srv/old, last backed up months
+		// before the newest snapshot, is not among the paths.
+		{KindKopia, "kopia_snapshots.json", Snapshot{ID: "5a9a1d2a", Time: time.Date(2026, 1, 9, 9, 0, 0, 0, time.UTC),
+			Host: "laptop.example.com", Paths: []string{"/home/alice", "/mnt/media", "/srv/documents"}, SizeBytes: size(21474836480)}, 5, true,
+			"Last backup 3 hours ago; expected within 36 hours."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -152,8 +185,10 @@ func TestCheckOK(t *testing.T) {
 			if s.State != StateOK || s.Error != "" {
 				t.Fatalf("state %q error %q", s.State, s.Error)
 			}
-			if !reflect.DeepEqual(*s.LastSnapshot, tc.want) {
-				t.Errorf("snapshot\n got %+v\nwant %+v", *s.LastSnapshot, tc.want)
+			got := *s.LastSnapshot
+			got.full = ""
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("snapshot\n got %+v\nwant %+v", got, tc.want)
 			}
 			if s.SnapshotCount != tc.count || s.CoverageKnown != tc.coverage || s.Summary != tc.summary {
 				t.Errorf("count %d coverage %v summary %q", s.SnapshotCount, s.CoverageKnown, s.Summary)
@@ -167,7 +202,7 @@ func TestCheckOK(t *testing.T) {
 
 func TestCheckStale(t *testing.T) {
 	later := fixedNow.Add(72 * time.Hour)
-	for kind, fx := range map[string]string{KindRestic: "restic_snapshots.json", KindBorg: "borg_list.json", KindPBS: "pbs_snapshots.json"} {
+	for kind, fx := range map[string]string{KindRestic: "restic_snapshots.json", KindBorg: "borg_list.json", KindPBS: "pbs_snapshots.json", KindKopia: "kopia_snapshots.json"} {
 		f := newFake()
 		f.results[toolFor[kind]] = system.Result{Stdout: fixture(t, fx)}
 		s := newProber(f, later).Check(context.Background(), cfg(kind))
@@ -181,7 +216,7 @@ func TestCheckStale(t *testing.T) {
 }
 
 func TestCheckNever(t *testing.T) {
-	for kind, fx := range map[string]string{KindRestic: "restic_empty.json", KindBorg: "borg_empty.json", KindPBS: "pbs_empty.json"} {
+	for kind, fx := range map[string]string{KindRestic: "restic_empty.json", KindBorg: "borg_empty.json", KindPBS: "pbs_empty.json", KindKopia: "kopia_empty.json"} {
 		f := newFake()
 		f.results[toolFor[kind]] = system.Result{Stdout: fixture(t, fx)}
 		s := newProber(f, fixedNow).Check(context.Background(), cfg(kind))
@@ -197,6 +232,7 @@ func TestCheckFailedBadPassword(t *testing.T) {
 		KindBorg:         {"borg_wrong_passphrase.stderr", "borg exited with status 12: passphrase supplied in BORG_PASSPHRASE"},
 		KindPBS:          {"pbs_auth_failed.stderr", "proxmox-backup-client exited with status 12: Error: authentication failed - invalid credentials"},
 		"restic-json-17": {"restic_wrong_password_json.stderr", "restic exited with status 12: Fatal: wrong password or no key found"},
+		KindKopia:        {"kopia_wrong_password.stderr", "kopia exited with status 12: open repository: unable to open repository: unable to create format manager: invalid repository password. The password does not open this repository"},
 	}
 	for name, tc := range cases {
 		kind := strings.TrimSuffix(name, "-json-17")
@@ -226,7 +262,7 @@ func TestCheckRunnerError(t *testing.T) {
 }
 
 func TestCheckToolMissing(t *testing.T) {
-	for _, kind := range []string{KindRestic, KindBorg, KindPBS} {
+	for _, kind := range []string{KindRestic, KindBorg, KindPBS, KindKopia} {
 		f := newFake()
 		f.installed = map[string]bool{}
 		s := newProber(f, fixedNow).Check(context.Background(), cfg(kind))
@@ -277,6 +313,10 @@ func TestCommands(t *testing.T) {
 	group := cfg(KindPBS)
 	group.BackupID = "host/nas"
 	p.Check(context.Background(), group)
+	k := cfg(KindKopia)
+	k.EnvFile = writeEnv(t, "KOPIA_PASSWORD=secret\n", 0o600)
+	k.Host = "nas.example.com"
+	p.Check(context.Background(), k)
 	want := []call{
 		{"restic", []string{"--repo", "s3:https://s3.example.com/bucket/host", "--no-lock", "--json", "snapshots"},
 			[]string{"RESTIC_PASSWORD_FILE", "B2_ACCOUNT_ID", "B2_ACCOUNT_KEY", "RESTIC_CACHE_DIR"}},
@@ -288,6 +328,11 @@ func TestCommands(t *testing.T) {
 			[]string{"RESTIC_CACHE_DIR"}},
 		// backup_id filters the parsed list; it is not passed to the tool.
 		{"proxmox-backup-client", []string{"snapshot", "list", "--output-format", "json", "--repository", "backup@pbs!diskyard@pbs.example.com:store"}, nil},
+		// host filters the parsed list; it is not passed to the tool.
+		{"kopia", []string{"--config-file", kopiaConfig, "snapshot", "list", "--all", "--json"},
+			[]string{"KOPIA_PASSWORD", "KOPIA_CHECK_FOR_UPDATES", "KOPIA_USE_KEYRING", "KOPIA_PERSIST_CREDENTIALS_ON_CONNECT",
+				"KOPIA_SEND_ERROR_NOTIFICATIONS", "KOPIA_DISABLE_REPOSITORY_LOG", "KOPIA_DISABLE_COLOR", "KOPIA_CACHE_DIRECTORY",
+				"KOPIA_LOG_DIR", "KOPIA_LOG_DIR_MAX_FILES", "KOPIA_CONTENT_LOG_DIR_MAX_FILES"}},
 	}
 	if !reflect.DeepEqual(f.calls, want) {
 		t.Errorf("calls\n got %#v\nwant %#v", f.calls, want)
@@ -416,6 +461,17 @@ func TestRefusalAdvice(t *testing.T) {
 			"diskyard's borg directory (/var/lib/diskyard/borg) has none"},
 		{KindPBS, "Error: error trying to connect: certificate validation failed - Certificate fingerprint was not confirmed.\n",
 			"Set PBS_FINGERPRINT to the server's certificate fingerprint in this backup's env file"},
+		{KindKopia, fixtureText("kopia_wrong_password.stderr"),
+			"The password does not open this repository. Set KOPIA_PASSWORD in this backup's env file to the repository's password"},
+		{KindKopia, fixtureText("kopia_no_password.stderr"),
+			"kopia was given no password and cannot ask for one. Set KOPIA_PASSWORD in this backup's env file"},
+		{KindKopia, fixtureText("kopia_not_connected.stderr"),
+			"There is no Kopia connection at " + kopiaConfig + ". Connect the repository once with kopia repository connect, adding --config-file " + kopiaConfig + ", then check again"},
+		{KindKopia, "open repository: not connected to a repository, use 'kopia connect'\n", "There is no Kopia connection at "},
+		{KindKopia, "open repository: unable to open repository: error loading config file: open " + kopiaConfig + ": permission denied\n",
+			"kopia could not read " + kopiaConfig + " as its config file"},
+		{KindKopia, "open repository: unable to open repository: error decoding config json: invalid character 'x'\n",
+			"kopia could not read " + kopiaConfig + " as its config file"},
 	} {
 		f := newFake()
 		f.results[toolFor[tt.kind]] = system.Result{Code: 2, Stderr: tt.stderr}
@@ -428,6 +484,11 @@ func TestRefusalAdvice(t *testing.T) {
 		}
 	}
 	// Other failures get no advice.
+	fk := newFake()
+	fk.results["kopia"] = system.Result{Code: 1, Stderr: "open repository: unable to open repository: cannot open storage: directory not found\n"}
+	if s := newProber(fk, fixedNow).Check(context.Background(), cfg(KindKopia)); s.Error != "kopia exited with status 1: open repository: unable to open repository: cannot open storage: directory not found" {
+		t.Errorf("%q", s.Error)
+	}
 	f := newFake()
 	f.results["borg"] = system.Result{Code: 2, Stderr: "Repository /mnt/backup/borg does not exist.\n"}
 	if s := newProber(f, fixedNow).Check(context.Background(), cfg(KindBorg)); s.Error != "borg exited with status 2: Repository /mnt/backup/borg does not exist" {
@@ -473,6 +534,17 @@ func TestEnvFile(t *testing.T) {
 			t.Errorf("%q", vars)
 		}
 	})
+	t.Run("export lines", func(t *testing.T) {
+		p := writeEnv(t, "export A=1\nexport\tB=x y\nexport   C=\nD=export E=2\n", 0o600)
+		vars, err := readEnvFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []envVar{{"A", "1"}, {"B", "x y"}, {"C", ""}, {"D", "export E=2"}}
+		if !reflect.DeepEqual(vars, want) {
+			t.Errorf("%q", vars)
+		}
+	})
 	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o660} {
 		p := writeEnv(t, "A=b\n", mode)
 		if _, err := readEnvFile(p); err == nil || !strings.Contains(err.Error(), "chmod 600") {
@@ -506,7 +578,8 @@ func TestEnvFile(t *testing.T) {
 	bad := map[string]string{
 		"lower":       "restic_password=" + secret,
 		"space":       "A = " + secret,
-		"export":      "export A=" + secret,
+		"export only": "export " + secret,
+		"export bad":  "export a=" + secret,
 		"no equals":   secret,
 		"digit first": "1A=" + secret,
 		"crlf":        "A=" + secret + "\r",
@@ -547,6 +620,7 @@ func TestValidate(t *testing.T) {
 		{Name: "pbs", Kind: "pbs", Repository: "backup@pbs!diskyard@pbs.example.com:store", Namespace: "a/b/c/d/e/f/g", BackupID: "vm/101"},
 		{Name: "one-host", Kind: "restic", Repository: "/r", Host: "nas.example.com"},
 		{Name: "pbs-host", Kind: "pbs", Repository: "/r", BackupID: "host/nas_1.example"},
+		{Name: "kopia", Kind: "kopia", Repository: "/etc/diskyard/nas.kopia.config", EnvFile: "/etc/diskyard/backup-kopia.env", Host: "nas.example.com"},
 	}
 	if err := Validate(good); err != nil {
 		t.Fatal(err)
@@ -589,6 +663,13 @@ func TestValidate(t *testing.T) {
 		"id bad type":     func(c *Config) { c.Kind = "pbs"; c.BackupID = "lxc/101" },
 		"id dash":         func(c *Config) { c.Kind = "pbs"; c.BackupID = "vm/-101" },
 		"id slash":        func(c *Config) { c.Kind = "pbs"; c.BackupID = "vm/101/x" },
+		"kopia relative":  func(c *Config) { c.Kind = "kopia"; c.Repository = "etc/nas.kopia.config" },
+		"kopia unclean":   func(c *Config) { c.Kind = "kopia"; c.Repository = "/etc/diskyard/../nas.kopia.config" },
+		"kopia trailing":  func(c *Config) { c.Kind = "kopia"; c.Repository = "/etc/diskyard/" },
+		"kopia url":       func(c *Config) { c.Kind = "kopia"; c.Repository = "s3:bucket" },
+		"kopia ns":        func(c *Config) { c.Kind = "kopia"; c.Namespace = "a" },
+		"kopia id":        func(c *Config) { c.Kind = "kopia"; c.BackupID = "host/nas" },
+		"kopia host bad":  func(c *Config) { c.Kind = "kopia"; c.Host = "-nas" },
 	}
 	for name, mut := range bad {
 		c := base
@@ -740,7 +821,9 @@ func TestHostileOutput(t *testing.T) {
 		`{"archives":` + strings.Repeat("[", 20000),
 		"\xff\xfe", `[{"time":"2026-01-01T00:00:00Z","hostname":"\ud800"}`,
 	}
-	parsers := map[string]func(string) (*Snapshot, int, error){"restic": parseRestic, "borg": parseBorg, "pbs": func(s string) (*Snapshot, int, error) { return parsePBS(s, "") }}
+	parsers := map[string]func(string) (*Snapshot, int, error){"restic": parseRestic, "borg": parseBorg,
+		"pbs":   func(s string) (*Snapshot, int, error) { return parsePBS(s, "") },
+		"kopia": func(s string) (*Snapshot, int, error) { return parseKopia(s, "", time.Hour) }}
 	for name, parse := range parsers {
 		for _, in := range inputs {
 			func() {
@@ -756,7 +839,7 @@ func TestHostileOutput(t *testing.T) {
 		}
 	}
 	// Truncating a real listing anywhere must fail cleanly too.
-	for name, fx := range map[string]string{"restic": "restic_snapshots.json", "borg": "borg_list.json", "pbs": "pbs_snapshots.json"} {
+	for name, fx := range map[string]string{"restic": "restic_snapshots.json", "borg": "borg_list.json", "pbs": "pbs_snapshots.json", "kopia": "kopia_snapshots.json"} {
 		full := strings.TrimSpace(fixture(t, fx))
 		for i := 0; i < len(full); i++ {
 			if _, _, err := parsers[name](full[:i]); err == nil {
@@ -866,6 +949,70 @@ func TestCheckerRunsAndRechecks(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not stop")
 	}
+}
+
+// TestCheckerRecheckOne: a recheck of one backup is taken at once, even
+// within a minute of the last check, probes only that backup, and does not
+// count as a full check for Recheck's limit.
+func TestCheckerRecheckOne(t *testing.T) {
+	f := newFake()
+	f.results["restic"] = system.Result{Stdout: fixture(t, "restic_empty.json")}
+	f.results["borg"] = system.Result{Stdout: fixture(t, "borg_list.json")}
+	c, err := NewChecker([]Config{cfg(KindRestic), cfg(KindBorg)}, newProber(f, fixedNow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.interval = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitFor(t, "first run", func() bool { r := c.Current(); return r.Backups[1].State == StateOK && !r.Checking })
+	if c.Current().Backups[0].State != StateNever {
+		t.Fatalf("%+v", c.Current().Backups[0])
+	}
+	if c.RecheckOne("no-such-backup") {
+		t.Error("an unknown name was accepted")
+	}
+	f.mu.Lock()
+	f.results["restic"] = system.Result{Stdout: fixture(t, "restic_snapshots.json")}
+	f.mu.Unlock()
+	if !c.RecheckOne("b-restic") {
+		t.Fatal("RecheckOne refused within a minute of the last check")
+	}
+	waitFor(t, "the one backup checked again", func() bool {
+		r := c.Current()
+		return r.Backups[0].State == StateOK && !r.Checking
+	})
+	if f.callCount() != 3 || f.calls[2].Tool != "restic" {
+		t.Errorf("calls %v", f.calls)
+	}
+}
+
+// TestCheckerRecheckTooSoonIsDeferred: a recheck asked for within the
+// minute is not dropped; it runs once the minute is up.
+func TestCheckerRecheckTooSoonIsDeferred(t *testing.T) {
+	f := newFake()
+	f.results["borg"] = system.Result{Stdout: fixture(t, "borg_list.json")}
+	p := newProber(f, fixedNow)
+	p.Now = time.Now
+	c, err := NewChecker([]Config{cfg(KindBorg)}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.interval = time.Hour
+	c.minRecheck = 150 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitFor(t, "first run", func() bool { return f.callCount() == 1 && !c.Current().Checking })
+	if c.Recheck() {
+		t.Fatal("a recheck right after a check started at once")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if f.callCount() != 1 {
+		t.Fatal("the deferred recheck ran before the minute was up")
+	}
+	waitFor(t, "the deferred recheck", func() bool { return f.callCount() == 2 })
 }
 
 func TestCheckerInterval(t *testing.T) {
@@ -992,5 +1139,230 @@ func TestReportJSON(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `"time":"2026-01-09T12:00:00Z"`) || !strings.Contains(string(b), `"sizeBytes":5`) {
 		t.Errorf("%s", b)
+	}
+}
+
+// kopia's directories, update check, keyring, notifications and repository
+// log are diskyard's choice whatever the env file says; the password comes
+// from the env file.
+func TestKopiaEnvironment(t *testing.T) {
+	last := func(env []string, name string) (string, bool) {
+		v, found := "", false
+		for _, kv := range env {
+			if n, val, _ := strings.Cut(kv, "="); n == name {
+				v, found = val, true
+			}
+		}
+		return v, found
+	}
+	r := &envRunner{fakeRunner: newFake()}
+	r.results["kopia"] = system.Result{Stdout: "[\n]"}
+	c := cfg(KindKopia)
+	c.Name = "Offsite"
+	c.EnvFile = writeEnv(t, "KOPIA_PASSWORD=hunter2\nKOPIA_CACHE_DIRECTORY=/root/.cache/kopia\nKOPIA_LOG_DIR=/root/.cache/kopia/logs\n"+
+		"KOPIA_CHECK_FOR_UPDATES=true\nKOPIA_USE_KEYRING=true\nKOPIA_SEND_ERROR_NOTIFICATIONS=always\nKOPIA_DISABLE_REPOSITORY_LOG=false\n", 0o600)
+	p := newProber(r.fakeRunner, fixedNow)
+	p.Runner = r
+	if s := p.Check(context.Background(), c); s.State != StateNever {
+		t.Fatalf("%+v", s)
+	}
+	for name, want := range map[string]string{
+		"KOPIA_PASSWORD":                       "hunter2",
+		"KOPIA_CACHE_DIRECTORY":                "/var/lib/diskyard/kopia/cache/offsite",
+		"KOPIA_LOG_DIR":                        "/var/lib/diskyard/kopia/logs",
+		"KOPIA_CHECK_FOR_UPDATES":              "false",
+		"KOPIA_USE_KEYRING":                    "false",
+		"KOPIA_PERSIST_CREDENTIALS_ON_CONNECT": "false",
+		"KOPIA_SEND_ERROR_NOTIFICATIONS":       "never",
+		"KOPIA_DISABLE_REPOSITORY_LOG":         "true",
+	} {
+		if got, _ := last(r.env, name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	// The config file is named on the command line, which kopia prefers to
+	// KOPIA_CONFIG_PATH; diskyard does not set the variable.
+	if _, found := last(r.env, "KOPIA_CONFIG_PATH"); found {
+		t.Error("KOPIA_CONFIG_PATH set")
+	}
+}
+
+func TestKopiaNeedsItsDir(t *testing.T) {
+	f := newFake()
+	p := newProber(f, fixedNow)
+	p.KopiaDir = ""
+	s := p.Check(context.Background(), cfg(KindKopia))
+	if s.State != StateFailed || f.callCount() != 0 {
+		t.Errorf("%+v", s)
+	}
+}
+
+// A config file that is missing or not a regular file fails before kopia
+// runs, with what to do.
+func TestKopiaConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "fifo.kopia.config")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.kopia.config")
+	for _, tt := range []struct{ repo, want string }{
+		{missing, "the Kopia config file " + missing + " does not exist; connect the repository once with kopia repository connect, adding --config-file " + missing},
+		{dir, "the Kopia config file " + dir + " is not a regular file"},
+		{fifo, "the Kopia config file " + fifo + " is not a regular file"},
+		{"/root/no-such-diskyard-test.kopia.config", "the diskyard service cannot see files under /root, /home or /run/user, so keep it in /etc/diskyard"},
+	} {
+		f := newFake()
+		c := cfg(KindKopia)
+		c.Repository = tt.repo
+		s := newProber(f, fixedNow).Check(context.Background(), c)
+		if s.State != StateFailed || !strings.Contains(s.Error, tt.want) || f.callCount() != 0 {
+			t.Errorf("%s: %+v", tt.repo, s)
+		}
+	}
+	// HostPath decides where the file is looked for; kopia gets the path as
+	// configured.
+	f := newFake()
+	f.results["kopia"] = system.Result{Stdout: "[\n]"}
+	p := newProber(f, fixedNow)
+	p.HostPath = func(string) string { return kopiaConfig }
+	c := cfg(KindKopia)
+	c.Repository = "/etc/diskyard/nas.kopia.config"
+	if s := p.Check(context.Background(), c); s.State != StateNever || f.calls[0].Args[1] != "/etc/diskyard/nas.kopia.config" {
+		t.Errorf("%+v %v", s, f.calls)
+	}
+}
+
+// host counts only that host's snapshots, so a stale machine is not hidden
+// by a fresh one sharing the repository.
+func TestKopiaHostFilter(t *testing.T) {
+	size := func(n int64) *int64 { return &n }
+	out := fixture(t, "kopia_snapshots.json")
+	for _, host := range []string{"nas.example.com", "NAS.Example.com"} {
+		snap, n, err := parseKopia(out, host, 36*time.Hour)
+		if snap != nil {
+			snap.full = ""
+		}
+		want := &Snapshot{ID: "2d6d8a9d", Time: time.Date(2026, 1, 9, 2, 30, 0, 0, time.UTC), Host: "nas.example.com",
+			Paths: []string{"/mnt/media", "/srv/documents"}, SizeBytes: size(5368709120)}
+		if err != nil || n != 4 || !reflect.DeepEqual(snap, want) {
+			t.Errorf("%s: %+v %d %v", host, snap, n, err)
+		}
+	}
+	snap, n, err := parseKopia(out, "other.example.com", 36*time.Hour)
+	if err != nil || n != 0 || snap != nil {
+		t.Errorf("no match: %+v %d %v", snap, n, err)
+	}
+	// The window for paths is max_age_hours: with a year, the retired
+	// directory counts again.
+	snap, _, _ = parseKopia(out, "nas.example.com", 8760*time.Hour)
+	if !reflect.DeepEqual(snap.Paths, []string{"/mnt/media", "/srv/documents", "/srv/old"}) {
+		t.Errorf("paths %v", snap.Paths)
+	}
+	f := newFake()
+	f.results["kopia"] = system.Result{Stdout: out}
+	c := cfg(KindKopia)
+	c.Host = "laptop.example.com"
+	s := newProber(f, fixedNow.Add(72*time.Hour)).Check(context.Background(), c)
+	if s.State != StateStale || s.SnapshotCount != 1 || !s.CoverageKnown || s.LastSnapshot.Host != "laptop.example.com" {
+		t.Errorf("check: %+v", s)
+	}
+	if got := (Report{Backups: []Status{s}}).Covering("/mnt/media"); got != nil {
+		t.Errorf("another host's paths cover: %v", got)
+	}
+}
+
+// Kopia's listing is read tolerantly: unknown fields are ignored, missing
+// sizes and sources are allowed, and an incomplete snapshot is never the
+// newest or counted, however it is marked.
+func TestKopiaParsing(t *testing.T) {
+	cases := []struct {
+		name, in string
+		count    int
+		id       string
+		size     *int64
+		paths    []string
+	}{
+		{"minimal", `[{"startTime":"2026-01-09T01:00:00Z"}]`, 1, "", nil, []string{}},
+		{"end time only", `[{"id":"abc","endTime":"2026-01-09T01:00:00Z","source":{"path":"/a"}}]`, 1, "abc", nil, []string{"/a"}},
+		{"unknown fields", `[{"id":"0123456789","startTime":"2026-01-09T01:00:00Z","future":{"x":[1,2]},"stats":{"totalSize":7,"new":1},"source":{"host":"h","path":"/a","extra":true}}]`,
+			1, "01234567", func() *int64 { n := int64(7); return &n }(), []string{"/a"}},
+		{"negative size", `[{"startTime":"2026-01-09T01:00:00Z","stats":{"totalSize":-1},"rootEntry":{"summ":{"size":-2}}}]`, 1, "", nil, []string{}},
+		{"incomplete reasons", `[{"startTime":"2026-01-09T01:00:00Z","id":"good"},
+ {"startTime":"2026-01-09T05:00:00Z","id":"cut","incomplete":"checkpoint"},
+ {"startTime":"2026-01-09T06:00:00Z","id":"true","incomplete":true},
+ {"startTime":"2026-01-09T07:00:00Z","id":"odd","incomplete":{"why":"?"}},
+ {"id":"notime","incomplete":"canceled"},
+ {"startTime":"2026-01-09T08:00:00Z","id":"empty","incomplete":""},
+ {"startTime":"2026-01-09T09:00:00Z","id":"false","incomplete":false},
+ {"startTime":"2026-01-09T10:00:00Z","id":"null","incomplete":null}]`, 4, "null", nil, []string{}},
+	}
+	for _, tc := range cases {
+		snap, n, err := parseKopia(tc.in, "", 36*time.Hour)
+		if err != nil || snap == nil || n != tc.count || snap.ID != tc.id || !reflect.DeepEqual(snap.SizeBytes, tc.size) || !reflect.DeepEqual(snap.Paths, tc.paths) {
+			t.Errorf("%s: %+v %d %v", tc.name, snap, n, err)
+		}
+	}
+	// Only incomplete snapshots: the repository holds no good backup.
+	snap, n, err := parseKopia(`[{"startTime":"2026-01-09T05:00:00Z","incomplete":"checkpoint"}]`, "", time.Hour)
+	if err != nil || snap != nil || n != 0 {
+		t.Errorf("incomplete only: %+v %d %v", snap, n, err)
+	}
+	// A complete snapshot without a readable time, from any host, fails.
+	for _, in := range []string{`[{"startTime":"yesterday"}]`, `[{"source":{"host":"other"}}]`, `[{"startTime":1767837600}]`} {
+		if _, _, err := parseKopia(in, "nas", time.Hour); err == nil {
+			t.Errorf("accepted %s", in)
+		}
+	}
+}
+
+// What kopia echoes of the env file never reaches the report.
+func TestKopiaSecretRedacted(t *testing.T) {
+	f := newFake()
+	f.results["kopia"] = system.Result{Code: 1, Stderr: "open repository: unable to open repository: password hunter2-kopia rejected\n"}
+	c := cfg(KindKopia)
+	c.EnvFile = writeEnv(t, "KOPIA_PASSWORD=hunter2-kopia\n", 0o600)
+	s := newProber(f, fixedNow).Check(context.Background(), c)
+	b, _ := json.Marshal(Report{Backups: []Status{s}})
+	if strings.Contains(string(b), "hunter2") || !strings.Contains(s.Error, "password [redacted] rejected") {
+		t.Errorf("report %s", b)
+	}
+	f = newFake()
+	f.results["kopia"] = system.Result{Stdout: `[{"id":"0123abcd","startTime":"2026-01-09T01:00:00Z","source":{"host":"hunter2-kopia","path":"/srv/hunter2-kopia"}}]`}
+	s = newProber(f, fixedNow).Check(context.Background(), c)
+	b, _ = json.Marshal(Report{Backups: []Status{s}})
+	if strings.Contains(string(b), "hunter2") {
+		t.Errorf("report %s", b)
+	}
+}
+
+// A secret echoed as a snapshot id is redacted whole, before the id is cut
+// to 8 characters, so not even its first characters reach the report.
+func TestSecretIDRedactedBeforeTruncation(t *testing.T) {
+	const secret = "deadbeefcafe0123456789"
+	outputs := map[string]string{
+		KindRestic: `[{"time":"2026-01-09T01:00:00Z","hostname":"h","paths":["/srv"],"id":"` + secret + `","short_id":"zz"}]`,
+		KindBorg:   `{"archives":[{"id":"` + secret + `","time":"2026-01-09T01:00:00"}]}`,
+		KindKopia:  `[{"id":"` + secret + `","startTime":"2026-01-09T01:00:00Z","source":{"host":"h","path":"/srv"}}]`,
+		KindPBS:    `[{"backup-type":"host","backup-id":"` + secret + `","backup-time":1767920400}]`,
+	}
+	for kind, out := range outputs {
+		t.Run(kind, func(t *testing.T) {
+			f := newFake()
+			f.results[toolFor[kind]] = system.Result{Stdout: out}
+			c := cfg(kind)
+			c.EnvFile = writeEnv(t, "SECRET_VALUE="+secret+"\n", 0o600)
+			s := newProber(f, fixedNow).Check(context.Background(), c)
+			if s.LastSnapshot == nil {
+				t.Fatalf("%+v", s)
+			}
+			b, _ := json.Marshal(s)
+			if strings.Contains(string(b), secret[:6]) {
+				t.Errorf("part of the secret in the report: %s", b)
+			}
+			if !strings.Contains(s.LastSnapshot.ID, "[redacted]") {
+				t.Errorf("id %q", s.LastSnapshot.ID)
+			}
+		})
 	}
 }

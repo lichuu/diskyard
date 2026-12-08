@@ -1,0 +1,22 @@
+[Unit]
+Description=diskyard: verify backup repository %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Started by the diskyard daemon on the job's verify schedule, or by "Verify
+# now". Runs restic check (with --read-data-subset when set) and the sample
+# restore. Shares the job's lock with diskyard-backup@%i.service, so the two
+# never run at once.
+ExecStart=/usr/local/bin/diskyard backup verify --config /etc/diskyard/config.json %i
+TimeoutStartSec=infinity
+KillMode=mixed
+TimeoutStopSec=5min
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+
+# No filesystem sandboxing, for the reasons in diskyard-backup@.service: the
+# sample restore writes under the job's state directory and the check reads
+# the repository with the job's credentials.

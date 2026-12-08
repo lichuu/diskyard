@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -37,6 +38,16 @@ type Prober struct {
 	// key files under the home directory, which the service cannot write
 	// (ProtectHome). Required for borg backups.
 	BorgDir string
+	// KopiaDir is kopia's directory under diskyard's state directory: each
+	// kopia backup's cache is KopiaDir/cache/<name> and kopia's logs go to
+	// KopiaDir/logs, as its defaults are under the home directory, which
+	// the service cannot write. Required for kopia backups.
+	KopiaDir string
+	// HostPath maps a path on the host to the file diskyard opens for it
+	// (the fake host's directory in dev mode); nil means unchanged. Only
+	// the kopia config file check uses it: the tool is given the path as
+	// configured.
+	HostPath func(string) string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -48,7 +59,7 @@ func (p *Prober) now() time.Time {
 	return time.Now()
 }
 
-var toolFor = map[string]string{KindRestic: "restic", KindBorg: "borg", KindPBS: "proxmox-backup-client"}
+var toolFor = map[string]string{KindRestic: "restic", KindBorg: "borg", KindPBS: "proxmox-backup-client", KindKopia: "kopia"}
 
 // commandFor is the complete set of commands this package runs. Each only
 // lists snapshots and none writes to or locks the repository:
@@ -57,6 +68,10 @@ var toolFor = map[string]string{KindRestic: "restic", KindBorg: "borg", KindPBS:
 //   - borg: --bypass-lock, so no lock is created; --lock-wait 1 only matters
 //     if a borg version ignores it. The repository follows "--".
 //   - proxmox-backup-client: "snapshot list" is a read over the API.
+//   - kopia: "snapshot list" opens the repository without a write session,
+//     so kopia neither writes to it nor runs maintenance. --all lists every
+//     user's and host's snapshots; the host filter is applied in parsing.
+//     The repository is the config file "kopia repository connect" wrote.
 //
 // The repository always follows a flag that takes a value, or "--".
 func commandFor(c Config) (tool string, args []string) {
@@ -75,8 +90,67 @@ func commandFor(c Config) (tool string, args []string) {
 			args = append(args, "--ns", c.Namespace)
 		}
 		return "proxmox-backup-client", args
+	case KindKopia:
+		return "kopia", []string{"--config-file", c.Repository, "snapshot", "list", "--all", "--json"}
 	}
 	return "", nil
+}
+
+// kopiaEnv is set after the env file's variables, so the env file cannot
+// change any of it: kopia's cache and logs stay in diskyard's directory, it
+// never asks GitHub for updates (which would also write an update-info file
+// beside the config file), never uses a keyring or stores a password, never
+// sends the repository's error notifications about a failed check, and never
+// writes its session log into the repository. Colour is off so no escape
+// codes reach an error message.
+func kopiaEnv(dir, name string) []string {
+	return []string{
+		"KOPIA_CHECK_FOR_UPDATES=false",
+		"KOPIA_USE_KEYRING=false",
+		"KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false",
+		"KOPIA_SEND_ERROR_NOTIFICATIONS=never",
+		"KOPIA_DISABLE_REPOSITORY_LOG=true",
+		"KOPIA_DISABLE_COLOR=true",
+		"KOPIA_CACHE_DIRECTORY=" + filepath.Join(dir, "cache", strings.ToLower(name)),
+		"KOPIA_LOG_DIR=" + filepath.Join(dir, "logs"),
+		"KOPIA_LOG_DIR_MAX_FILES=100",
+		"KOPIA_CONTENT_LOG_DIR_MAX_FILES=100",
+	}
+}
+
+// checkKopiaConfig fails unless the kopia config file is there and is a
+// regular file, before kopia runs: kopia says "repository is not connected"
+// for a missing file, and would wait on a FIFO put in its place.
+func (p *Prober) checkKopiaConfig(path string) error {
+	real := path
+	if p.HostPath != nil {
+		real = p.HostPath(path)
+	}
+	fi, err := os.Stat(real)
+	hint := ""
+	if under(path, "/root") || under(path, "/home") || under(path, "/run/user") {
+		hint = "; the diskyard service cannot see files under /root, /home or /run/user, so keep it in /etc/diskyard"
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("the Kopia config file %s does not exist; connect the repository once with kopia repository connect, adding --config-file %s%s", path, path, hint)
+	case err != nil:
+		return fmt.Errorf("could not read the Kopia config file %s: %s%s", path, errText(err), hint)
+	case !fi.Mode().IsRegular():
+		return fmt.Errorf("the Kopia config file %s is not a regular file", path)
+	}
+	return nil
+}
+
+func under(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
+
+// errText is an error's own reason without the path os puts before it.
+func errText(err error) string {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
 }
 
 // Check reads one backup and reports its state. It never returns an error:
@@ -96,6 +170,11 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		s.Summary = redact(s.Summary, secrets)
 		// What the tool listed is output too.
 		if snap := s.LastSnapshot; snap != nil && len(secrets) > 0 {
+			// The ids are matched whole, before shortening: a secret echoed
+			// as an id must not leak its first characters through ID.
+			if redact(snap.full, secrets) != snap.full {
+				snap.ID = "[redacted]"
+			}
 			snap.ID = redact(snap.ID, secrets)
 			snap.Host = redact(snap.Host, secrets)
 			for i := range snap.Paths {
@@ -124,6 +203,16 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		// an env file that says yes is the person's explicit choice.
 		env = append(env, borgAnswers...)
 	}
+	if c.Kind == KindKopia {
+		if !filepath.IsAbs(p.KopiaDir) {
+			fail(&s, "no directory is set for kopia (an internal setup error)")
+			return s
+		}
+		if err := p.checkKopiaConfig(c.Repository); err != nil {
+			fail(&s, err.Error())
+			return s
+		}
+	}
 	if c.EnvFile != "" {
 		vars, err := readEnvFile(c.EnvFile)
 		if err != nil {
@@ -147,6 +236,9 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		// Last, so it wins over a BORG_BASE_DIR in the env file.
 		env = append(env, "BORG_BASE_DIR="+p.BorgDir)
 	}
+	if c.Kind == KindKopia {
+		env = append(env, kopiaEnv(p.KopiaDir, c.Name)...)
+	}
 	res, err := p.Runner.RunEnv(ctx, tool, args, env, checkTimeout)
 	if err != nil {
 		fail(&s, err.Error())
@@ -158,7 +250,7 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 			msg = "no message"
 		}
 		msg = fmt.Sprintf("%s exited with status %d: %s", tool, res.Code, strings.TrimSuffix(msg, "."))
-		if advice := p.adviceFor(c.Kind, res.Stderr); advice != "" {
+		if advice := p.adviceFor(c, res.Stderr); advice != "" {
 			msg += ". " + advice
 		}
 		fail(&s, msg)
@@ -174,6 +266,9 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		snap, count, err = parseBorg(res.Stdout)
 	case KindPBS:
 		snap, count, err = parsePBS(res.Stdout, c.BackupID)
+	case KindKopia:
+		snap, count, err = parseKopia(res.Stdout, c.Host, time.Duration(s.MaxAgeHours)*time.Hour)
+		s.CoverageKnown = true
 	}
 	if err != nil {
 		s.CoverageKnown = false
@@ -204,8 +299,8 @@ var borgAnswers = []string{"BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=no", "BOR
 
 // adviceFor says what to do about a refusal a tool explains badly by itself,
 // or "" when stderr is not one of them.
-func (p *Prober) adviceFor(kind, stderr string) string {
-	switch kind {
+func (p *Prober) adviceFor(c Config, stderr string) string {
+	switch c.Kind {
 	case KindBorg:
 		switch {
 		case strings.Contains(stderr, "previously unknown unencrypted repository") || strings.Contains(stderr, "Cache initialization aborted"):
@@ -226,6 +321,20 @@ func (p *Prober) adviceFor(kind, stderr string) string {
 			return "proxmox-backup-client does not trust the server's certificate. " +
 				"Set PBS_FINGERPRINT to the server's certificate fingerprint in this backup's env file (the server's dashboard shows it under Show Fingerprint); " +
 				"a fingerprint accepted earlier at a prompt is kept in root's home directory, which the diskyard service cannot read"
+		}
+	case KindKopia:
+		// Matched on kopia's own wording, which it prints after
+		// "open repository: ". The order matters: a wrong password is also
+		// a failure to get the password right.
+		switch {
+		case strings.Contains(stderr, "invalid repository password"):
+			return "The password does not open this repository. Set KOPIA_PASSWORD in this backup's env file to the repository's password"
+		case strings.Contains(stderr, "get password"):
+			return "kopia was given no password and cannot ask for one. Set KOPIA_PASSWORD in this backup's env file to the repository's password"
+		case strings.Contains(stderr, "repository is not connected") || strings.Contains(stderr, "not connected to a repository"):
+			return "There is no Kopia connection at " + c.Repository + ". Connect the repository once with kopia repository connect, adding --config-file " + c.Repository + ", then check again"
+		case strings.Contains(stderr, "error loading config file") || strings.Contains(stderr, "error decoding config json"):
+			return "kopia could not read " + c.Repository + " as its config file. Point repository at the file kopia repository connect --config-file wrote, readable by root and outside /root and /home"
 		}
 	}
 	return ""
@@ -390,7 +499,7 @@ func parseRestic(out string) (*Snapshot, int, error) {
 				id = id[:8]
 			}
 		}
-		s := &Snapshot{ID: clip(id), Time: t.UTC(), Host: clip(r.Hostname), Paths: []string{}}
+		s := &Snapshot{ID: clip(id), Time: t.UTC(), Host: clip(r.Hostname), Paths: []string{}, full: r.ID + "\n" + r.ShortID}
 		for _, p := range r.Paths {
 			s.Paths = append(s.Paths, strings.ToValidUTF8(p, "?"))
 		}
@@ -459,7 +568,7 @@ func parseBorg(out string) (*Snapshot, int, error) {
 			if len(id) > 8 {
 				id = id[:8]
 			}
-			latest = &Snapshot{ID: clip(id), Time: at.UTC(), Paths: []string{}}
+			latest = &Snapshot{ID: clip(id), Time: at.UTC(), Paths: []string{}, full: a.ID}
 			return nil
 		})
 		if err != nil {
@@ -485,6 +594,125 @@ func parseBorgTime(s string) (time.Time, error) {
 		return t, nil
 	}
 	return time.ParseInLocation("2006-01-02T15:04:05.999999999", s, time.Local)
+}
+
+// kopia snapshot list --all --json: a list of snapshot manifests,
+//
+//	{"id", "source": {"host", "userName", "path"}, "startTime", "endTime",
+//	 "stats": {"totalSize", ...}, "rootEntry": {"summ": {"size", ...}},
+//	 "incomplete": "<reason>", ...}
+//
+// one per snapshot of each source (one directory of one user on one host).
+// Unknown fields are ignored and missing ones tolerated, but a complete
+// snapshot without a readable time fails the listing. A snapshot kopia marks
+// incomplete (a checkpoint of an interrupted run) is neither counted nor
+// the newest. A non-empty host counts only that host's snapshots (compared
+// ignoring case); the others are still read, so a malformed listing fails.
+//
+// Kopia snapshots one directory at a time, so the newest snapshot holds one
+// path. Paths are those of every source whose own newest snapshot is within
+// maxAge before the newest snapshot of all: what the latest run backed up,
+// without a directory backed up long ago and since retired.
+func parseKopia(out, host string, maxAge time.Duration) (*Snapshot, int, error) {
+	dec := json.NewDecoder(strings.NewReader(out))
+	var latest *Snapshot
+	count := 0
+	sources := map[string]time.Time{} // path -> newest complete snapshot
+	n := 0
+	err := eachInArray(dec, func() error {
+		n++
+		var r struct {
+			ID     string `json:"id"`
+			Source struct {
+				Host string `json:"host"`
+				Path string `json:"path"`
+			} `json:"source"`
+			StartTime  string          `json:"startTime"`
+			EndTime    string          `json:"endTime"`
+			Incomplete json.RawMessage `json:"incomplete"`
+			Stats      *struct {
+				TotalSize *int64 `json:"totalSize"`
+			} `json:"stats"`
+			RootEntry *struct {
+				Summ *struct {
+					Size *int64 `json:"size"`
+				} `json:"summ"`
+			} `json:"rootEntry"`
+		}
+		if err := dec.Decode(&r); err != nil {
+			return err
+		}
+		if kopiaIncomplete(r.Incomplete) {
+			return nil
+		}
+		t, err := time.Parse(time.RFC3339Nano, r.StartTime)
+		if err != nil {
+			if t, err = time.Parse(time.RFC3339Nano, r.EndTime); err != nil {
+				return fmt.Errorf("snapshot %d has no readable time", n)
+			}
+		}
+		if host != "" && !strings.EqualFold(r.Source.Host, host) {
+			return nil
+		}
+		count++
+		t = t.UTC()
+		if path := strings.ToValidUTF8(r.Source.Path, "?"); path != "" {
+			if cur, ok := sources[path]; !ok || t.After(cur) {
+				sources[path] = t
+			}
+		}
+		if !newer(latest, t) {
+			return nil
+		}
+		id := r.ID
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		s := &Snapshot{ID: clip(id), Time: t, Host: clip(r.Source.Host), Paths: []string{}, full: r.ID}
+		switch {
+		case r.Stats != nil && r.Stats.TotalSize != nil && *r.Stats.TotalSize >= 0:
+			v := *r.Stats.TotalSize
+			s.SizeBytes = &v
+		case r.RootEntry != nil && r.RootEntry.Summ != nil && r.RootEntry.Summ.Size != nil && *r.RootEntry.Summ.Size >= 0:
+			v := *r.RootEntry.Summ.Size
+			s.SizeBytes = &v
+		}
+		latest = s
+		return nil
+	})
+	if err == nil {
+		err = endOfInput(dec)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if latest != nil {
+		for path, t := range sources {
+			if !t.Before(latest.Time.Add(-maxAge)) {
+				latest.Paths = append(latest.Paths, path)
+			}
+		}
+		sort.Strings(latest.Paths)
+	}
+	return latest, count, nil
+}
+
+// kopiaIncomplete reads kopia's "incomplete": the reason a snapshot was
+// cut short, absent or empty for a complete one. true is taken as
+// incomplete too; anything else unexpected is not trusted as complete.
+func kopiaIncomplete(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	var reason string
+	if json.Unmarshal(raw, &reason) == nil {
+		return reason != ""
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	return true
 }
 
 // proxmox-backup-client snapshot list --output-format json: a list of
@@ -522,6 +750,7 @@ func parsePBS(out, group string) (*Snapshot, int, error) {
 			Time:  t,
 			Host:  clip(r.ID),
 			Paths: []string{},
+			full:  r.Type + "/" + r.ID,
 		}
 		if r.Size != nil && *r.Size >= 0 {
 			n := *r.Size

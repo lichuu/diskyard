@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func validOIDC() *OIDCConfig {
@@ -173,9 +174,25 @@ func TestPackagingExamplesLoad(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
-		if strings.HasSuffix(f, "config.backups.example.json") && (len(c.Backups) != 3 || c.Backups[2].MaxAgeHours != DefaultBackupMaxAgeHours) {
+		if strings.HasSuffix(f, "config.backups.example.json") && (len(c.Backups) != 4 || c.Backups[2].MaxAgeHours != DefaultBackupMaxAgeHours || c.Backups[3].Kind != BackupKopia) {
 			t.Errorf("%s: backups %+v", f, c.Backups)
 		}
+	}
+}
+
+// A heartbeat block loads with its defaults.
+func TestConfigHeartbeat(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	body := `{"heartbeat":{"kind":"gatus","url_file":"/etc/diskyard/heartbeat.url","token_file":"/etc/diskyard/heartbeat.token","endpoint":"core_diskyard"}}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := c.Heartbeat; h == nil || h.Kind != "gatus" || h.Interval() != 5*time.Minute || h.FailOnDegraded {
+		t.Fatalf("%+v", c.Heartbeat)
 	}
 }
 
@@ -192,6 +209,12 @@ func TestConfigBackupsValidated(t *testing.T) {
 		"alerts bad format":  `{"alerts":{"webhooks":[{"name":"p","url_file":"/etc/u","format":"teams"}]}}`,
 		"alerts unknown key": `{"alerts":{"webhooks":[{"name":"p","url_file":"/etc/u","format":"ntfy","url":"https://x"}]}}`,
 		"alerts plain smtp":  `{"alerts":{"email":{"host":"smtp.example.com","from":"a@example.com","to":["b@example.com"],"tls":"none"}}}`,
+		"heartbeat kind":     `{"heartbeat":{"kind":"nagios","url_file":"/etc/h"}}`,
+		"heartbeat no url":   `{"heartbeat":{"kind":"healthchecks"}}`,
+		"heartbeat interval": `{"heartbeat":{"kind":"healthchecks","url_file":"/etc/h","interval_minutes":1441}}`,
+		"heartbeat gatus":    `{"heartbeat":{"kind":"gatus","url_file":"/etc/h"}}`,
+		"heartbeat unknown":  `{"heartbeat":{"kind":"healthchecks","url_file":"/etc/h","url":"https://x"}}`,
+		"heartbeat token":    `{"heartbeat":{"kind":"uptime-kuma","url_file":"/etc/h","token_file":"/etc/t"}}`,
 	}
 	for name, body := range cases {
 		p := filepath.Join(dir, "c.json")

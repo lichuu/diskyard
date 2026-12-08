@@ -1,5 +1,6 @@
-// Package fileutil holds the one file-writing helper shared by packages that
-// must not import internal/system (which imports them).
+// Package fileutil holds the file helpers (the atomic write, the secret-file
+// read) shared by packages that must not import internal/system (which
+// imports them).
 package fileutil
 
 import (

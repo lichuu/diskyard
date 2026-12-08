@@ -24,6 +24,7 @@ import (
 //	restic-<backup>.json    restic snapshots for the backup of that name
 //	borg-<backup>.json      borg list
 //	pbs-<backup>.json       proxmox-backup-client snapshot list
+//	kopia-<backup>.json     kopia snapshot list
 //	smbstatus.json          smbstatus --json
 //
 // A file may start with a line "# exit N": the tool then exits with status
@@ -32,7 +33,7 @@ import (
 var fakeTools = map[string]string{
 	"lsblk": "lsblk.json", "smartctl": "smartctl-*.json", "zpool": "zpool-list.txt",
 	"restic": "restic-*.json", "borg": "borg-*.json", "proxmox-backup-client": "pbs-*.json",
-	"smbstatus": "smbstatus.json",
+	"kopia": "kopia-*.json", "smbstatus": "smbstatus.json",
 }
 
 // The backup tools, the file name prefix of each, and the flag the
@@ -41,6 +42,7 @@ var fakeBackupTools = map[string]struct{ prefix, repoFlag string }{
 	"restic":                {"restic", "--repo"},
 	"borg":                  {"borg", "--"},
 	"proxmox-backup-client": {"pbs", "--repository"},
+	"kopia":                 {"kopia", "--config-file"},
 }
 
 var (
@@ -155,8 +157,17 @@ func (r *DevRunner) RunEnv(_ context.Context, tool string, args []string, env []
 		return Result{Code: 10, Stderr: "Fatal: repository does not exist: unable to open config file\n"}, nil
 	case "borg":
 		return Result{Code: 2, Stderr: "Repository " + repo + " does not exist.\n"}, nil
+	case "kopia":
+		return Result{Code: 1, Stderr: "open repository: repository is not connected. See https://kopia.io/docs/repositories/\n"}, nil
 	}
 	return Result{Code: 255, Stderr: "Error: unable to connect to the repository\n"}, nil
+}
+
+// CallList returns a copy of Calls, safe to read while commands run.
+func (r *DevRunner) CallList() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.Calls...)
 }
 
 // record keeps the command's arguments, never its stdin or environment.

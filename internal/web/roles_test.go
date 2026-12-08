@@ -17,18 +17,20 @@ import (
 // GET routes they must cover every registered route, so a route added later
 // fails this test until someone decides who may call it.
 var adminOnly = map[string]bool{
-	"POST /api/shares":               true,
-	"PUT /api/shares/{name}":         true,
-	"DELETE /api/shares/{name}":      true,
-	"POST /api/apply":                true,
-	"POST /api/users":                true,
-	"PUT /api/users/{name}/password": true,
-	"DELETE /api/users/{name}":       true,
-	"POST /api/alerts/test":          true,
-	"POST /api/folders":              true,
-	"PUT /api/folders":               true,
-	"POST /api/keys":                 true,
-	"DELETE /api/keys/{id}":          true,
+	"POST /api/shares":                true,
+	"PUT /api/shares/{name}":          true,
+	"DELETE /api/shares/{name}":       true,
+	"POST /api/apply":                 true,
+	"POST /api/users":                 true,
+	"PUT /api/users/{name}/password":  true,
+	"DELETE /api/users/{name}":        true,
+	"POST /api/alerts/test":           true,
+	"POST /api/backups/{name}/run":    true,
+	"POST /api/backups/{name}/verify": true,
+	"POST /api/folders":               true,
+	"PUT /api/folders":                true,
+	"POST /api/keys":                  true,
+	"DELETE /api/keys/{id}":           true,
 }
 
 func TestEveryRouteHasARole(t *testing.T) {

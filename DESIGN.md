@@ -37,6 +37,9 @@ what filesystem is underneath is not its concern.
 | `internal/store` | Load and atomically save the state file |
 | `internal/app` | The operations: lock, check revision, validate, apply, save |
 | `internal/web` | HTTP API, sessions, embedded UI (`internal/web/static`) |
+| `internal/job` | Backup jobs: run and verify restic backups, schedule, state files, heartbeats |
+| `internal/heartbeat` | Push a heartbeat to Gatus, Healthchecks.io or Uptime Kuma (backup jobs and diskyard itself) |
+| `internal/fileutil` | Atomic writes and reading root-only secret files |
 | `cmd/diskyard` | CLI: serve, passwd, setup, render, apply, version |
 
 ## Supported systems
@@ -92,8 +95,9 @@ Errors are `{"error": "<sentence>", "code": "<code>", "detail"?: {...}}`;
 | `in_use` | 409 | the user is still listed on shares |
 | `not_found` | 404 | |
 | `unauthorized` | 401 | no valid session, or a bearer key that matches no key |
-| `forbidden` | 403 | a cross-origin request to a changing route, or a viewer calling one (round 6) |
+| `forbidden` | 403 | a cross-origin request to a changing route, a viewer calling one (round 6), or a monitor key calling anything but `/api/health` and `/metrics` |
 | `rate_limited` | 429 | too many failed logins, or too many keys that match nothing |
+| `start_failed` | 503 | systemd would not start a backup job's unit (not installed, or refused); the sentence names the unit and what to do |
 | `internal` | 500 | a host failure; the sentence is safe to show |
 
 | Method and path | Body | Result |
@@ -173,9 +177,9 @@ A request body over 64 KiB, with an unknown field, or with trailing data is
 - The cross-origin check compares `Origin` with `Host`, so a reverse proxy
   must pass the original `Host` header through.
 - Changing the admin password takes effect when diskyard restarts.
-- Every `/api` route except session and login needs a session, or an API key (see "API keys and MCP over HTTP").
+- Every `/api` route except session and login, and `/metrics`, needs a session, or an API key (see "API keys and MCP over HTTP"). Nothing is anonymous.
 - Headers: a strict `Content-Security-Policy` (`default-src 'self'`,
-  `frame-ancestors 'none'`), `nosniff`, `no-referrer`, `no-store` on `/api`.
+  `frame-ancestors 'none'`), `nosniff`, `no-referrer`, `no-store` on `/api` and `/metrics`.
 - Every mutation logs one line to stderr: action, target, result. Never a password.
 - The UI builds the page with DOM text nodes only; no value is ever set as HTML.
 
@@ -223,6 +227,14 @@ The styles are one hand-written file (`ui/public/app.css`). Colours are pairs
 or dark, which `theme.js` applies before the first paint. That file is a plain
 blocking script because the content policy allows no inline script.
 
+Motion is small and answers something the person did: a dialog rises as it
+opens and one section fades into the next (View Transitions, where the
+browser has them). `prefers-reduced-motion` turns both off.
+
+The formatters and summaries in `ui/src/lib` have unit tests (`ui/test`, run
+by `make ui` with `node --test`; no test framework). How every screen looks
+at every size is checked by the `look` sweeps of the browser recipes.
+
 It can be installed as an app (`manifest.json`, `sw.js`). The service worker
 stores only the page shell, asks the server first and uses its copy only when
 the server does not answer, and never answers for `/api`: an installed app
@@ -237,7 +249,7 @@ are in `.claude/skills/verify-diskyard/`.
 1. **Shares and share users** (this version).
 2. **Storage status, read-only**: ZFS, mdadm, SnapRAID and mergerfs behind one
    pool model (health, capacity, members, last scrub or sync) plus SMART; each
-   share shows the pool its folder is on. Backup status for restic, Borg and Proxmox Backup Server (done; Kopia later).
+   share shows the pool its folder is on. Backup status for restic, Borg, Proxmox Backup Server and Kopia (done).
 3. **Routine operations**: start a scrub, check or sync, with history.
 4. **Disk surgery** (create, replace, add): the tool works out and shows the
    exact commands; a person runs them.
@@ -703,8 +715,10 @@ Go fuzz targets.
 
 `internal/backup` answers, for the UI and later for alerts, "when was each
 backup last taken, is it stale, and which shares does it cover?" diskyard
-reports on backups other tools make. It never schedules or runs one, and never
-writes to, locks, prunes, checks or mounts a repository.
+reports on backups other tools make. The status check never schedules or runs
+one, and never writes to, locks, prunes, checks or mounts a repository. A
+restic entry may also have a `job`, which diskyard then runs itself, in a
+separate process and package; see "Backup jobs".
 
 **Config.** A `backups` list in the main config, at most 16 entries:
 
@@ -715,18 +729,22 @@ writes to, locks, prunes, checks or mounts a repository.
   {"name": "local", "kind": "borg", "repository": "/mnt/backup/borg",
    "env_file": "/etc/diskyard/backup-local.env"},
   {"name": "pbs", "kind": "pbs", "repository": "backup@pbs!diskyard@pbs.example.com:store",
-   "env_file": "/etc/diskyard/backup-pbs.env", "namespace": "site/nas"}
+   "env_file": "/etc/diskyard/backup-pbs.env", "namespace": "site/nas"},
+  {"name": "kopia", "kind": "kopia", "repository": "/etc/diskyard/kopia.kopia.config",
+   "env_file": "/etc/diskyard/backup-kopia.env", "host": "nas.example.com"}
 ]
 ```
 
-- `name`: the share name rule, unique ignoring case. `kind`: `restic`, `borg`
-  or `pbs`. `repository`: non-empty, at most 1024 bytes, no control
-  characters, no leading or trailing space, and never starting with `-`.
+- `name`: the share name rule, unique ignoring case. `kind`: `restic`, `borg`,
+  `pbs` or `kopia`. `repository`: non-empty, at most 1024 bytes, no control
+  characters, no leading or trailing space, and never starting with `-`; for
+  `kopia`, also a clean absolute path (the Kopia config file, see "Kopia").
   `max_age_hours`: 1-8760, default 36. `namespace`: pbs only, up to seven
   `/`-separated levels of letters, digits, `.`, `_`, `-`.
 - `env_file` (optional, clean absolute path): `NAME=VALUE` lines holding what
   the tool needs (`RESTIC_PASSWORD_FILE`, `B2_ACCOUNT_ID`, `AWS_*`,
-  `BORG_PASSPHRASE`, `PBS_PASSWORD`, `PBS_FINGERPRINT`, ...). Blank lines and
+  `BORG_PASSPHRASE`, `PBS_PASSWORD`, `PBS_FINGERPRINT`, `KOPIA_PASSWORD`,
+  ...). Blank lines and
   `#` comments are skipped; values are taken literally, with no quoting or
   expansion. It is read at each check and must be a regular file owned by
   root, not readable by group or others, at most 64 KiB and 64 variables.
@@ -744,6 +762,7 @@ writes to, locks, prunes, checks or mounts a repository.
 | restic | `restic --repo <repository> --no-lock --json snapshots` |
 | borg | `borg list --json --bypass-lock --lock-wait 1 --last 50 -- <repository>` |
 | pbs | `proxmox-backup-client snapshot list --output-format json --repository <repository> [--ns <namespace>]` |
+| kopia | `kopia --config-file <repository> snapshot list --all --json` |
 
 `--no-lock` matters: a plain `restic snapshots` writes a lock file into the
 repository, and fails on append-only or no-delete keys. restic also gets
@@ -793,6 +812,7 @@ the tools get no `HOME` (the env file may not set one).
   (`~/.config/proxmox-backup/fingerprints`): with no terminal it refuses an
   untrusted certificate, and the failure says to set `PBS_FINGERPRINT` in the
   env file (the server's dashboard shows it under Show Fingerprint).
+- kopia: see "Kopia" below.
 - These sentences follow the tool's own message: `<tool> exited with status
   <n>: <first stderr lines>. <what to do>` (`adviceFor`). The tools run through
 `system.EnvRunner` (`ExecRunner.RunEnv`): same allowlist and fixed directories
@@ -825,17 +845,147 @@ What each tool tells: restic gives hostname, paths and (0.17 and later) the
 bytes processed. borg's listing gives only archive id and time (borg 1.x
 prints local time without an offset, read in the host's zone), and the count
 is among the newest 50. Proxmox Backup Server gives type, id, time and size;
-`id` is `type/backup-id/time` and `host` the backup id. "Newest" is across
-the whole repository or namespace, whatever host or group made it.
+`id` is `type/backup-id/time` and `host` the backup id. Kopia gives a
+manifest id (`id` is its first 8 characters), the source host, user and
+directory, start and end time and sizes; see "Kopia". "Newest" is across
+the whole repository or namespace, whatever host or group made it, unless
+`host` or `backup_id` narrows it.
 
 `Covering(path)` names the backups whose newest snapshot holds `path` or a
 directory above it, compared by whole path components after cleaning both.
-Only restic lists paths; borg and Proxmox Backup Server archive names are not
+Only restic and Kopia list paths; borg and Proxmox Backup Server archive names are not
 host paths, so their `coverageKnown` is false and they are never named rather
 than guessed. `Problems()` gives one sentence per stale, failed or never
 backup with a stable key `backup:<name>:<state>`. A backup not checked yet is
 not a problem; one whose tool is missing is (`backup:<name>:unchecked`, see
 "Corrections to the two packages").
+
+### Kopia
+
+Kopia (`kind: "kopia"`) is read the same way, with the same states, age rule
+and report, but it names a repository differently and keeps more state of
+its own, so these are decided here. What is said about kopia's behaviour
+comes from reading kopia's source (cli/app.go, cli/config.go,
+cli/password.go, cli/update_check.go, cli/json_output.go,
+cli/command_snapshot_list.go, repo/local_config.go, repo/open.go,
+internal/logfile, snapshot/manifest.go, December 2026); it is still to be
+confirmed against the real binary under the sandboxed unit.
+
+**The repository is a config file.** Kopia does not take a repository
+address per command: `kopia repository connect` writes a config file once
+(storage location, its credentials, cache settings) and later commands read
+it. So `repository` is the absolute path of a config file the person made for
+diskyard, normally `/etc/diskyard/<name>.kopia.config`, validated as a clean
+absolute path, and passed as `--config-file <repository>`, which kopia
+prefers to `KOPIA_CONFIG_PATH` (diskyard does not set that). The file holds
+the storage credentials, so it stays root's (kopia writes it 0600); it must
+be outside `/root`, `/home` and `/run/user`, which the service cannot see.
+Before running kopia, the check fails with what to do if the file does not
+exist ("connect the repository once with kopia repository connect, adding
+--config-file <path>", plus a sentence about `/root` and `/home` when the
+path is under one) or is not a regular file (a FIFO would make kopia wait).
+diskyard does not read the file's content. Setting it up, as root, for a
+filesystem repository (other storage: `kopia repository connect s3 ...` and
+so on, same flags):
+
+```
+kopia repository connect filesystem --path /mnt/backup/kopia \
+  --config-file /etc/diskyard/kopia.kopia.config \
+  --readonly --no-persist-credentials --no-check-for-updates
+printf 'KOPIA_PASSWORD=%s\n' 'the repository password' > /etc/diskyard/backup-kopia.env
+chmod 600 /etc/diskyard/backup-kopia.env
+```
+
+`--readonly` makes kopia refuse any write through this connection, a second
+guard behind the listing being read-only. `--no-persist-credentials` keeps the
+password out of a `.kopia-password` file beside the config;
+`--no-check-for-updates` leaves no update-info file beside it. The connection
+is diskyard's own: the backups are made with the person's usual kopia
+config, which diskyard never uses.
+
+**Read-only.** `snapshot list` is a reader action: kopia opens the
+repository without a write session and runs no maintenance (maintenance
+follows only snapshot-writing commands). Nothing is created, deleted,
+repaired or maintained.
+
+**The sandbox.** Kopia keeps its config in `~/.config/kopia`, its cache in
+`~/.cache/kopia` and its logs in `~/.cache/kopia/logs`; the service has no
+home (`ProtectHome=yes`, no `HOME`). diskyard gives it
+`<dir of state_file>/kopia` (the prober's `KopiaDir`, made 0700 when the
+first kopia backup is set up) and sets, after the env file's variables so the
+env file cannot change them, in this order:
+
+| Variable | Why |
+|---|---|
+| `KOPIA_CHECK_FOR_UPDATES=false` | No request to GitHub, and no `<config>.update-info.json` written beside the config file |
+| `KOPIA_USE_KEYRING=false` | Never a keyring (already the default on Linux) |
+| `KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false` | Never store a password (only a connect would) |
+| `KOPIA_SEND_ERROR_NOTIFICATIONS=never` | Kopia otherwise sends the repository's configured error notifications (email, webhook) when a command fails without a terminal, which a failed check would trigger |
+| `KOPIA_DISABLE_REPOSITORY_LOG=true` | Kopia's session log goes into the repository as `_log_` blobs during write sessions; off, so nothing could ever be written there |
+| `KOPIA_DISABLE_COLOR=true` | No escape codes in an error message |
+| `KOPIA_CACHE_DIRECTORY=<KopiaDir>/cache/<name in lower case>` | The cache; one per backup, as kopia's cache is per repository |
+| `KOPIA_LOG_DIR=<KopiaDir>/logs` | Kopia's own log files |
+| `KOPIA_LOG_DIR_MAX_FILES=100`, `KOPIA_CONTENT_LOG_DIR_MAX_FILES=100` | A check every 30 minutes writes a log file each time; kopia deletes the oldest beyond these (its defaults, 1000 files, 720 hours and 1000 MB, still apply too) |
+
+- **Which cache wins.** The connected config file records a cache directory
+  of its own (by default under the connecting user's `~/.cache`).
+  `KOPIA_CACHE_DIRECTORY` overrides it when kopia loads the file, so the
+  config's directory is never used. The listing may write to the cache: it
+  is diskyard's, under the state directory, and without it a remote
+  repository's index and manifest blobs would be fetched in full every 30
+  minutes. Its size limits are the config file's (`--content-cache-size-mb`
+  and `--metadata-cache-size-mb` at connect). A renamed backup leaves its old
+  cache directory behind; it may be deleted.
+- **The password.** From `KOPIA_PASSWORD` in the env file, a secret like
+  every env value. Kopia uses it as given and looks nowhere else. Without
+  it, kopia reads `<config>.kopia-password` if a connect left one (only a
+  read), and otherwise asks on stdin, which is empty and not a terminal, so
+  it fails at once ("get password: password prompt error"); it never waits.
+- **Logs.** Kopia writes a debug log of each run under `KopiaDir/logs`
+  (mode 0700 directory). It holds no password; it may hold the storage
+  location.
+
+**Which snapshots count.** `--all` lists every user's and host's snapshots
+(with `--json` kopia lists them all anyway). Without `host` every snapshot
+counts; with `host` (the same host-name rule as restic's) only snapshots
+whose source host matches, ignoring case, so a stale machine is not hidden by
+another. Not passed to kopia: the parsed list is filtered, and every entry is
+still read, so a malformed listing still fails.
+
+**Parsing.** `--json` prints one array of snapshot manifests:
+`{"id", "source": {"host", "userName", "path"}, "startTime", "endTime",
+"stats": {"totalSize", ...}, "rootEntry": {"summ": {"size", ...}},
+"incomplete": "<reason>", "retentionReason": [...], ...}`. Unknown fields
+are ignored; missing ones are tolerated, except that a complete snapshot
+needs a readable time (`startTime`, else `endTime`, RFC 3339). Time is the
+start, as for restic. `incomplete` is a reason string (a checkpoint of an
+interrupted run); such a snapshot is neither counted nor the newest, so it
+never passes for a good backup. `true` counts as incomplete too, as does
+any other unexpected value; empty, `false` and null are complete. Size is
+`stats.totalSize`, else `rootEntry.summ.size`, else unknown. A snapshot that
+skipped files with errors still counts.
+
+**Coverage.** Kopia snapshots one directory (a source) at a time, so the
+newest snapshot holds one directory. `paths` are the directories of every
+counted source whose own newest complete snapshot is within `max_age_hours`
+before the newest snapshot: what the latest run backed up. A directory
+backed up long ago and since retired (kopia keeps old snapshots for years by
+its retention) is not counted as covered, and when the whole backup goes
+stale the paths stay those of its last run, as with restic. `coverageKnown`
+is true. Without `host`, paths from other machines are listed too; set
+`host` so they are this host's.
+
+**Failures.** After kopia's own message (`kopia exited with status <n>:
+<first stderr lines>.`), matched on kopia's wording:
+
+| stderr contains | Sentence |
+|---|---|
+| `invalid repository password` | The password does not open this repository. Set KOPIA_PASSWORD in this backup's env file to the repository's password. |
+| `get password` | kopia was given no password and cannot ask for one. Set KOPIA_PASSWORD in this backup's env file to the repository's password. |
+| `repository is not connected` or `not connected to a repository` | There is no Kopia connection at `<repository>`. Connect the repository once with kopia repository connect, adding --config-file `<repository>`, then check again. |
+| `error loading config file` or `error decoding config json` | kopia could not read `<repository>` as its config file. Point repository at the file kopia repository connect --config-file wrote, readable by root and outside /root and /home. |
+
+Anything else keeps kopia's message alone.
 
 **Checker.** Owns the validated list. `Run(ctx)` checks every backup one at a
 time on start and then every 30 minutes, replacing each entry as it finishes;
@@ -851,24 +1001,26 @@ MCP server say the same thing.
 
 **Config.** `backups` is a list in the main config, validated at load like the
 rest (unknown keys refused). `packaging/config.example.json` stays minimal;
-`packaging/config.backups.example.json` shows all three kinds. The type is
+`packaging/config.backups.example.json` shows all four kinds. The type is
 `system.BackupConfig` (and `backup.Config` is an alias of it): `backup`
 imports `system` for its runner, so the config type and `ValidateBackups`
 live in `internal/system/backups.go`; the env file handling stays in
 `backup`. Two optional filters, so one stale machine is not hidden by
 another sharing a repository:
 
-- `host` (restic only): a host name (letters, digits, dashes, dots; each
-  label starts with a letter or digit, so never `-`; at most 253 bytes),
-  passed as `--host <host>` after `snapshots`.
+- `host` (restic and kopia): a host name (letters, digits, dashes, dots;
+  each label starts with a letter or digit, so never `-`; at most 253
+  bytes); for restic passed as `--host <host>` after `snapshots`, for kopia
+  a filter on the parsed list (see "Kopia").
 - `backup_id` (pbs only): `type/id`, type `vm`, `ct` or `host`, id as PBS
   writes it. Not passed to the tool: the parsed list is filtered, so only
   that group's snapshots are counted and the newest is that group's. Every
   entry is still read, so a malformed listing still fails.
 
-restic's cache is `<dir of state_file>/cache/restic` and borg's home
-`<dir of state_file>/borg` (on the fake host under its directory), each made
-with mode 0700 when the first backup of that kind is set up.
+restic's cache is `<dir of state_file>/cache/restic`, borg's home
+`<dir of state_file>/borg` and kopia's directory `<dir of state_file>/kopia`
+(on the fake host under its directory), each made with mode 0700 when the
+first backup of that kind is set up.
 
 **`App.Storage(ctx, refresh)`** returns the last report and `checkedAt`
 (UTC). A report younger than 60 seconds is reused; `refresh` probes again
@@ -903,7 +1055,7 @@ All need a session.
 |---|---|---|
 | GET | `/api/storage[?refresh=1]` | `StorageView`: the storage report plus `checkedAt`. `refresh` other than `1`/`0` is `invalid`. |
 | GET | `/api/backups` | `BackupsView` as above; never waits on a repository while serving. |
-| POST | `/api/backups/check` | Asks for a recheck; 204. Not in the audit log: it changes nothing. |
+| POST | `/api/backups/check` | Asks for a recheck; 204. Not in the audit log: it changes nothing. Within a minute of the last check starting, the recheck runs when the minute is up (it used to be dropped). |
 
 `GET /api/session` gains `"features": {"storage": true, "backups": <any
 backup configured>, "audit": true}`, in demo mode too.
@@ -946,7 +1098,7 @@ absent is not installed.
 | `lsblk.json` | `lsblk` |
 | `smartctl-<disk>.json` | `smartctl` for `/dev/<disk>`; `smartctl` counts as installed with any such file. A disk without one fails as a missing device (exit 2). |
 | `zpool-list.txt`, `zpool-status.txt` | `zpool list`, `zpool status`; installed with the first. ZFS also needs `DIR/sys/module/zfs/version`. |
-| `restic-<name>.json`, `borg-<name>.json`, `pbs-<name>.json` | the backup `<name>`, found from the repository on the command line (two backups on one repository share the first one's file). Installed with any file of that tool. |
+| `restic-<name>.json`, `borg-<name>.json`, `pbs-<name>.json`, `kopia-<name>.json` | the backup `<name>`, found from the repository on the command line (two backups on one repository share the first one's file). Installed with any file of that tool. A kopia backup's config file is checked under `DIR` (`DIR/etc/diskyard/...`); the fake tool is given the path as configured. |
 
 Any of them may start with a line `# exit N` (the exit status; the rest is
 stdout), and `<file>.stderr` is the tool's stderr. Storage also reads
@@ -1116,6 +1268,53 @@ delivers it. "Alerts in the app (round 5)" describes who calls it.
     `{"event", "key", "text", "host", "time"}`; `event` is `raised`,
     `reminder`, `resolved`, `note` or `test`; `time` is RFC 3339 UTC. The
     events of a batch go in order and stop at the first failure.
+  - `gotify`: `url_file` holds the server (e.g.
+    `https://gotify.example.com`); one POST to `<url>/message` (the URL's
+    query kept) of `{"title", "message", "priority"}`, the application token
+    from `token_file` in `X-Gotify-Key`. `token_file` may be left out when
+    the URL ends in `?token=...`; with neither, nothing is sent. Priority 8
+    when anything is new, 5 for reminders and the test, 2 when only
+    resolved or a note. Body cut at 16,000 bytes (Gotify states no limit).
+  - `pushover`: no URL file; one form POST to
+    `https://api.pushover.net/1/messages.json` of `token` (from
+    `token_file`), `user` (the user or group key, from `user_file`),
+    `title` (at most 250 characters), `message` (at most 1024 characters,
+    cut at a line with "…more in diskyard.") and `priority` 1 when anything
+    is new (bypasses quiet hours), 0 for reminders and the test, -1 when only
+    resolved or a note.
+  - `telegram`: no URL file; `token_file` holds the bot token (checked as
+    digits, a colon, then letters, digits, `-` or `_`, because it is part of
+    the URL path) and `chat_id` the chat (its number, negative for a group,
+    or `@channelname`; not a secret). POST
+    `https://api.telegram.org/bot<token>/sendMessage` of `{"chat_id",
+    "text", "link_preview_options": {"is_disabled": true}}`, plain text (no
+    `parse_mode`, so nothing in a sentence is markup), split at line
+    boundaries into messages of at most 4096 characters (UTF-16 length).
+  - `apprise`: `url_file` holds an Apprise API server; one POST to
+    `<url>/notify/<key>` (a saved configuration) or, without `key`, to
+    `<url>/notify` (the server's `APPRISE_STATELESS_URLS`), of `{"title",
+    "body", "type", "tag"}`. `type` is `warning` when anything is new or
+    still there, `success` when only resolved, `info` for the test and
+    notes. `tag` is sent only when set: without it Apprise notifies only the
+    saved URLs that have no tag, `all` notifies every one.
+  - Which fields a format takes is checked by `Validate`: a field the format
+    does not use is refused rather than ignored. Every token is read at each
+    send under the same rule as `url_file`, must be printable ASCII with no
+    spaces, and is scrubbed from every error, as are the URL and any URL
+    built from it.
+
+  ```json
+  "webhooks": [
+    {"name": "gotify",   "format": "gotify",   "url_file": "/etc/diskyard/gotify.url",
+     "token_file": "/etc/diskyard/gotify.token"},
+    {"name": "pushover", "format": "pushover", "token_file": "/etc/diskyard/pushover.token",
+     "user_file": "/etc/diskyard/pushover.user"},
+    {"name": "telegram", "format": "telegram", "token_file": "/etc/diskyard/telegram.token",
+     "chat_id": "-1001234567890"},
+    {"name": "apprise",  "format": "apprise",  "url_file": "/etc/diskyard/apprise.url",
+     "key": "nas-alerts", "tag": "admin"}
+  ]
+  ```
 - **Email.** `net/smtp`, one message per batch. `tls`: `starttls` (default;
   if the server does not offer STARTTLS nothing is sent, credentials
   included), `tls` (implicit, port 465) or `none` (only to `localhost`,
@@ -1348,7 +1547,8 @@ creates parents, never recurses, never deletes.
 
 ### Roles
 
-- `admin` and `viewer`. The admin password always gives admin. Single
+- `admin` and `viewer`, and for API keys only `monitor` (see
+  "Monitoring"). The admin password always gives admin. Single
   sign-on: `allowed_subjects`, `allowed_emails`, `allowed_groups` give admin;
   `viewer_subjects`, `viewer_emails`, `viewer_groups` give viewer; someone on
   both is admin. Demo visitors are admin of the pretend server.
@@ -1454,7 +1654,9 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
   empty list, and nothing is saved over it.
 - **Fields.** `id`: 8 random base32 characters, used in the URL to revoke.
   `name`: the share name rule (`model.ValidName`), unique without regard to
-  case. `role`: `viewer` (the default) or `admin`. `prefix`: the first 10
+  case. `role`: `viewer` (the default), `admin`, or `monitor` (reads only
+  `/api/health` and `/metrics`; see "Monitoring"). A `keys.json` holding a
+  monitor key is refused as damaged by a diskyard older than this change. `prefix`: the first 10
   characters (`dy_` and 7 more, 35 of the 256 bits), so a person can tell
   keys apart in a list. `createdAt`, `lastUsedAt` (null until used): RFC 3339
   UTC, to the second. At most 32 keys (`app.MaxKeys`); the 33rd is `invalid`.
@@ -1475,7 +1677,7 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
 | Method and path | Body | Result | Who |
 |---|---|---|---|
 | `GET /api/keys` | | `{"keys": [{"id", "name", "role", "prefix", "createdAt", "lastUsedAt"}]}` by name; `lastUsedAt` null when never used | admin session |
-| `POST /api/keys` | `{"name", "role"}` (`role` empty means viewer) | 201 `{"key": "dy_...", "entry": {...as listed}}` | admin session |
+| `POST /api/keys` | `{"name", "role"}` (`role` is `viewer`, `admin` or `monitor`; empty means viewer) | 201 `{"key": "dy_...", "entry": {...as listed}}` | admin session |
 | `DELETE /api/keys/{id}` | | 204; 404 `not_found` for no such key | admin session |
 | `GET /api/session` | | adds `features.keys` (false in demo mode); a request with a key is `authenticated` with the key's role | anyone |
 
@@ -1504,8 +1706,9 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
   key that outlives its revocation. The refusals are audited as `request`
   `forbidden`, like a viewer's. `GET /api/keys` is the one GET a viewer may
   not call: the list says which automation exists.
-- **`POST /api/logout`** with a key answers 204 and does nothing: there is no
-  session to end.
+- **`POST /api/logout`** with a viewer or admin key answers 204 and does
+  nothing: there is no session to end. A monitor key gets 403 there, as on
+  every route but its two.
 - **Keys that match nothing** are limited like wrong passwords, with their
   own count (`keyThrottle`, beside `loginThrottle`; the throttle is one type
   now, `throttle`, used by both): 5 in a minute and, for a minute, keys that
@@ -1583,3 +1786,615 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
 All take `--config` and `--dev DIR`, are audited with the invoking user as
 actor via `cli`, and need no running server. They are the way to make the
 first key; after that an admin can also use the web routes.
+
+## Backup jobs (`internal/job`)
+
+A restic entry of `backups` may carry a `job`: diskyard then makes that
+backup itself, on a schedule, instead of only reporting on it. The status
+check (`internal/backup`) is unchanged and still only reads; the job runs in
+`diskyard backup run|verify`, started by systemd units outside the web
+service's sandbox. The web service reads the job's state files and starts
+units, nothing more.
+
+### Config
+
+```json
+{"name": "offsite", "kind": "restic", "repository": "s3:https://s3.example.com/nas",
+ "env_file": "/etc/diskyard/backup-offsite.env",
+ "job": {
+   "schedule": {"at": "02:30", "days": ["mon", "thu"]},
+   "host": "nas.example.com", "tags": ["nightly"],
+   "sources": [
+     {"path": "/srv/documents", "require_content": true},
+     {"lvm_snapshot": "vg0/vm-101-disk-0", "mount": "/mnt/snap101", "mount_options": "ro,noload"},
+     {"pull": "backup@router.example.com:/etc/config/", "into": "/var/lib/staging/router"},
+     {"pull": "backup@192.0.2.20:/var/backups/db-*", "pick": "latest"}
+   ],
+   "exclude_file": "/etc/diskyard/offsite.exclude", "excludes": ["*.tmp"],
+   "limit_upload_kib": 20000,
+   "retention": {"keep_last": 0, "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 12,
+                 "keep_yearly": 0, "prune_on": "sun", "max_unused": "10%"},
+   "verify": {"schedule": {"at": "12:00", "day_of_month": 1}, "read_data_subset": "5%",
+              "restore_sample": true, "sample_under": ["/srv/documents"]},
+   "heartbeat": {"kind": "gatus", "url_env": "GATUS_URL", "token_env": "GATUS_TOKEN",
+                 "endpoint": "backups_offsite", "verify_endpoint": "backups_offsite-verify"},
+   "before": [["/usr/bin/systemctl", "stop", "example-app.service"]],
+   "after": [["/usr/bin/systemctl", "start", "example-app.service"]]
+ }}
+```
+
+Validation (`internal/system/backupjob.go`) is strict and every message says
+`config: backup "NAME": job: ...`. Unknown keys are refused, as in the rest
+of the config.
+
+- Only `kind: restic`: "jobs can only run restic backups for now".
+- `schedule` (required): `at` is `HH:MM`. `days` lists any of
+  `mon`..`sun`, with no repeats; leave it out for every day. `day_of_month`
+  is 1-28, so every month has it. Give `days` or `day_of_month`, not both.
+  Times are local.
+- `host` (optional) is restic's `--host`. Without it the entry's `host` is
+  used, else this machine's host name, which must be a valid DNS name. `tags`
+  holds at most 16 tags, each 1-64 of `[A-Za-z0-9._-]`. They go to backup as
+  `--tag a,b`, and select snapshots for forget and ls the same way.
+- `sources`: 1-64, each with exactly one of `path`, `lvm_snapshot` and
+  `pull`.
+  - `path` is a clean absolute path.
+  - `lvm_snapshot` is `vg/lv`, each a valid LVM name (no `snapshot` or
+    `pvmove` prefix, no reserved suffix). The snapshot is named
+    `diskyard-<backup>-<lv>`; that name and its device-mapper name must fit
+    LVM's 127 bytes.
+    - `mount` (optional) is a clean absolute path other than `/`. The
+      default is `<state>/backup/<name>/snap/<lv>`, so two volumes with the
+      same lv name need a `mount` on one of them.
+    - `mount_options` defaults to `ro,noload`. That default suits ext4; XFS
+      wants `ro,nouuid,norecovery`.
+    - Thin volumes only: `lvcreate -s` is given no size.
+  - `pull` is `[user@]host:/path`.
+    - The user is `[A-Za-z0-9._-]`. The host is a DNS name or an IPv4
+      address, never starting with `-`.
+    - The path is clean and absolute, of `[A-Za-z0-9._/+@%=,:~-]` only, so
+      it is safe for the remote shell that ssh and rsync go through. A
+      trailing `/` copies a folder's contents, as in rsync.
+    - `pick: "latest"` makes the last element a glob pattern (`*?[]!`
+      allowed); the newest match by name is copied.
+    - `into` (optional) is a clean absolute path other than `/`. The default
+      is `<state>/backup/<name>/pull/<n>`, where n counts pull sources from
+      1, so reordering pulls moves their staging directories.
+  - `require_content` (any kind): before the backup, the directory must
+    answer within 30 seconds and hold something; a file must be non-empty.
+    This catches an unmounted disk or share before restic records an empty
+    tree.
+  - Mount and staging directories must be unique and not nested in each
+    other. They must not equal, contain or sit inside a `path` source: a
+    mount would hide those files, and a pull would delete them.
+- `exclude_file` is a clean absolute path. `excludes` holds at most 256
+  non-empty patterns without control characters. `limit_upload_kib` is
+  0-2^30 (restic `--limit-upload`).
+- `retention` (optional; without it, nothing is forgotten):
+  - The `keep_*` counts are 0-100000, and at least one must be set.
+  - `prune_on` is a weekday, `daily`, or left out for never.
+  - `max_unused` (`10%`, `5G` or `unlimited`; default `10%`) is allowed only
+    with `prune_on`.
+- `verify` (optional):
+  - `schedule` has the same rules as the job's.
+  - `read_data_subset` is `N%`, `n/t` or a size.
+  - `restore_sample` restores one file per verify.
+  - `sample_under` limits the sample to paths under the clean absolute
+    paths listed, and is allowed only with `restore_sample`.
+- `heartbeat` (optional) needs `env_file`, because the URL is a secret read
+  from it. Variable names are `[A-Z_][A-Z0-9_]*`.
+  - `gatus` needs `url_env`, `token_env` and `endpoint`. `verify_endpoint`
+    is optional, and Gatus endpoint keys are `[A-Za-z0-9._-]`.
+  - `healthchecks` and `uptime-kuma` take `url_env` and, optionally,
+    `verify_url_env`; the whole check URL is the secret.
+- `before` and `after` hold at most 16 commands each. Each command is an
+  argv of at most 64 arguments. The program is a clean absolute path, and
+  arguments are at most 4096 bytes without control characters (they may
+  start with `-`). They run without a shell, as root, with
+  `DISKYARD_BACKUP=<name>` set.
+
+**Env files** (also for the status check) now accept `export NAME=VALUE`. A
+heartbeat's variables (`url_env`, `token_env`, `verify_url_env`) are not
+passed to restic. Every value in the env file is a secret: redacted from
+logs, records and errors.
+
+### Steps and the exact commands
+
+Programs are found by name in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`,
+from a separate allowlist (`system.JobExec`): restic, rsync, ssh, lvcreate,
+lvchange, lvremove, lvs, mount, umount. Hooks run by their own absolute
+path.
+
+Each program runs in its own session (setsid) with
+`LC_ALL=C`, `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, and `HOME` set to the
+user's home from the account database: a systemd service has none, and ssh,
+rclone and hooks look there. Then come the job's variables, which may not set
+`LC_ALL`, `PATH` or `LD_*`. A stop sends SIGTERM to the process group, and
+SIGKILL 30 s later. restic gets the env file, less the heartbeat's
+variables, plus `RESTIC_CACHE_DIR=<state>/cache/restic` (the status check's
+cache) unless the env file sets one.
+
+`diskyard backup plan NAME` prints all of this for one job, as found on the
+host, without secrets and without running anything. `R` below is
+`restic --repo <repository>`; `H` is the host; `T` is `--tag a,b` when tags
+are set.
+
+| Step | Commands (timeout) |
+|---|---|
+| prepare | read the env file, work out the host |
+| cleanup-leftovers | per LVM source: `umount <mount>` if mounted (per `/proc/self/mountinfo`); `lvs --noheadings -o lv_name vg/<snap>` and, if it exits 0, `lvremove -fy vg/<snap>` (2 min each); remove `<state>/backup/<name>/restore` |
+| unlock | `R unlock` (10 min) |
+| before | each hook (1 h each) |
+| snapshot | per LVM source: `lvcreate -qq -s -n <snap> vg/lv`, `lvchange -qq -ay -K vg/<snap>`, mkdir, `mount -o <options> /dev/vg/<snap> <mount>` (2 min each) |
+| pull | per pull source, with pick: `ssh -o BatchMode=yes -o ConnectTimeout=10 -- <dest> ls -1dp -- <path>` (2 min); keep lines in that directory whose base name matches and whose path passes the character rule; the last by name wins. Then, for a directory or no pick: `rsync -a --delete -e '<ssh> -o BatchMode=yes -o ConnectTimeout=10' <dest>:<path> <into>/` (no timeout). For a picked file: `rsync -a --delete --delete-excluded --include=/<file> --exclude=* -e ... <dest>:<dir>/ <into>/`, so only the newest file is kept |
+| guard | `require_content` sources (30 s each) |
+| backup | `R backup --json --host H T [--limit-upload N] [--exclude-file=F] [--exclude=P]... -- <dirs in source order>` (no timeout) |
+| forget | with retention: `R forget --host H T --keep-daily N ...` (1 h) |
+| prune | on `prune_on` (local weekday of the start, or daily): `R prune --max-unused M` (no timeout) |
+| after | each hook (1 h each) |
+| cleanup | as cleanup-leftovers, LVM sources only |
+| heartbeat | see below |
+
+- A failed step stops the run. The steps after it are skipped, except:
+  - after runs whenever unlock succeeded (so a service a before hook stopped
+    is started again);
+  - cleanup always runs;
+  - the heartbeat is always sent.
+- A failure in after or cleanup after an earlier failure is appended to the
+  first error.
+- On SIGTERM or SIGINT (unit stop, Ctrl-C), the running command gets SIGTERM
+  and the run is marked "stopped during <step>". after and cleanup then run
+  on a fresh 3-minute context, and the heartbeat is sent.
+- restic backup's JSON lines:
+  - `status` and `verbose_status` stay out of the log;
+  - `error` lines are counted, and the first three are kept;
+  - `summary` gives the record's summary and snapshot id.
+- Exit 3 (some files unreadable) makes the run a **warning**: the snapshot
+  is kept, retention still runs, and the run counts as failed for the
+  heartbeat and alerts. Any other non-zero exit fails the run, with restic's
+  last stderr lines (JSON `exit_error` unwrapped).
+
+Verify (`diskyard backup verify NAME`) shares the job's lock.
+
+| Step | Commands |
+|---|---|
+| prepare | env file, host, remove `<state>/backup/<name>/restore` |
+| unlock | `R unlock` (10 min) |
+| check | `R check [--read-data-subset=S]` (no timeout) |
+| sample | with `restore_sample`: `R ls --json --host H T latest` (1 h), then `R restore <snapshot id> --target <state>/backup/<name>/restore --include=<path, glob-escaped>` (1 h); restore dir removed after |
+| heartbeat | to `verify_endpoint` / `verify_url_env`, if set |
+
+How the sample is chosen:
+
+- It is one regular file of 1,000 to 50,000,000 bytes from the listing,
+  under `sample_under` if set, picked uniformly by reservoir sampling, so the
+  listing is never held in memory.
+- Paths that are not clean, or that hold control characters, are skipped.
+- The restored file must exist, be a regular file and have the listed size.
+
+### Heartbeats
+
+| Kind | Success | Failure |
+|---|---|---|
+| gatus | `POST $URL/api/v1/endpoints/<endpoint>/external?success=true&duration=<s>s`, `Authorization: Bearer $TOKEN` | same with `success=false&error=<why>` |
+| healthchecks | `POST $URL`, body `ok` | `POST $URL/fail`, body the error |
+| uptime-kuma | `GET $URL?status=up&msg=OK&ping=<ms>` | `status=down&msg=<why>` |
+
+- The error text is collapsed to one line of at most 300 characters.
+- The URL must be https. Plain http is allowed only to a loopback, private
+  or link-local IP literal, the same rule as alert webhooks.
+- Redirects are not followed.
+- Delivery makes up to 3 attempts, 2 s and 5 s apart, on a network error,
+  a 5xx or a 429. Each attempt has a 15 s timeout.
+- A failed heartbeat does not fail the run. It is stored as the record's
+  `heartbeatError`, which names only the scheme and host, never the path,
+  query or token.
+- A second run refused by the lock sends nothing.
+
+### State files
+
+All of a job's files are in `<state dir>/backup/<name>/` (mode 0700), where
+the state dir is the state file's directory. Each file is written atomically
+(temp file and rename) with mode 0600.
+
+- `run.json`, `verify.json`: the latest record of each kind, rewritten at
+  each step.
+- `history.json`: the last 30 finished records of both kinds, newest first.
+- `run.log`, `verify.log`: the latest run's log, with the previous run's in
+  `.1`.
+  - Lines are timestamped and redacted.
+  - A log is capped at 16 MiB.
+  - `diskyard backup run` also prints each line to stdout, so the journal
+    has it.
+- `lock`: flock, shared by backup and verify, and released when the process
+  ends, so it is never stale. A run that cannot take it within 2 s fails at
+  once with "backup NAME is already running". The web service tests it with
+  a non-blocking shared lock.
+- `request-backup.json`, `request-verify.json`: `{trigger, at}`, left by the
+  daemon for the run it starts. The run takes and deletes it. One that is
+  missing, older than an hour or in the future means `manual`.
+- `scheduler.json`: `{since, lastBackup, lastVerify, startError}`, written
+  by the daemon.
+- `snap/`, `pull/`, `restore/`: the default mount, staging and restore
+  directories.
+
+A record (`job.Record`, the same in files, API and MCP):
+
+```json
+{"kind": "backup|verify", "trigger": "schedule|catch-up|manual",
+ "started": "RFC3339", "finished": "RFC3339|null",
+ "state": "running|ok|warning|failed", "step": "", "error": "",
+ "durationSeconds": 0, "snapshotId": "8 hex|[redacted]",
+ "summary": {"filesNew": 0, "filesChanged": 0, "filesUnmodified": 0,
+             "dirsNew": 0, "dirsChanged": 0, "dataAdded": 0,
+             "dataAddedPacked": 0, "totalFilesProcessed": 0,
+             "totalBytesProcessed": 0} | null,
+ "pruned": false, "sampledFile": "", "heartbeatError": ""}
+```
+
+- `step` is the running step, or the step that failed. Errors are at most
+  1000 characters.
+- A record that says `running` while nobody holds the lock is shown as
+  `failed`, with error "interrupted: the run ended without finishing (the
+  host restarted, or the process was killed)".
+
+### Units
+
+`packaging/diskyard-backup@.service` runs `/usr/local/bin/diskyard backup
+run --config /etc/diskyard/config.json %i`, and
+`packaging/diskyard-backup-verify@.service` runs `backup verify` the same
+way. Both are installed into `/etc/systemd/system/` next to
+`diskyard.service`; nothing needs enabling, because the daemon starts them.
+
+- `Type=oneshot`, `TimeoutStartSec=infinity`.
+- `KillMode=mixed` with `TimeoutStopSec=5min`, so diskyard gets SIGTERM
+  first and can clean up.
+- `Nice=19`, `IOSchedulingClass=idle`, `CPUSchedulingPolicy=batch`. The run
+  also lowers itself (`setpriority` and `ioprio_set` on every thread), so
+  `diskyard backup run` by hand is gentle too.
+- `After=` and `Wants=network-online.target`.
+- No filesystem sandboxing, on purpose, as the unit's comment says: a run
+  needs device-mapper, mounts, arbitrary source paths and hooks that manage
+  other services.
+
+The web service keeps its sandbox; starting a unit only needs D-Bus
+(`AF_UNIX`), which it already has. A config other than the default path
+needs a drop-in that overrides `ExecStart` in both units.
+
+### Scheduler
+
+`diskyard serve` with any job runs `App.RunJobs`, which looks at every job
+every 30 s:
+
+- A job first seen is given `since = now` in `scheduler.json`, so a new job
+  waits for its first scheduled time.
+- The last start is the later of `scheduler.json`'s `lastBackup` and
+  `run.json`'s `started`.
+- A run is due when the latest scheduled time at or before now is after
+  both the last start and `since`.
+  - Its trigger is `schedule`, or `catch-up` if it is more than 10 minutes
+    late.
+  - Any number of missed times give one catch-up run, like
+    `Persistent=true`.
+- Starting a run writes the request file, then runs
+  `systemctl start --no-block diskyard-backup@NAME.service` (or
+  `diskyard-backup-verify@`).
+  - The start time, and the start error if any, go in `scheduler.json`, so
+    a failed start is not retried until the next scheduled time.
+  - A failed start is an alert, `job:NAME:start-failed`. Its message is
+    the same sentence the API gives (below): for a unit that is not
+    installed (systemctl exit 5, or "Unit ... not found"), "The unit
+    diskyard-backup@.service is not installed, so diskyard cannot start
+    diskyard-backup@NAME.service. Copy packaging/diskyard-backup@.service to
+    /etc/systemd/system/ and run "systemctl daemon-reload"."; for any other
+    refusal, "systemd would not start UNIT: " and systemctl's own message
+    (white space collapsed, at most 300 characters).
+- While the lock is held nothing starts. A backup that is due goes before a
+  verify that is due.
+- When a run's or a verify's `finished` changes, the status check reads
+  that one backup again at once (`Checker.RecheckOne`: only that entry, not
+  rate-limited), so the new snapshot shows within seconds. The first run a
+  job ever has counts: a record first seen already finished, or a job that
+  had no record at the previous look, is a change. (Before this, the first
+  run never triggered a recheck, and the recheck it would have asked for
+  went through the rate limit below and was dropped.)
+- `POST /api/backups/check` (and the full recheck after a reset) is limited
+  to one full check a minute, counted from when the last one started. A
+  request inside that minute is no longer dropped: it is deferred until the
+  minute is up and then runs. The "Run now" pretence on the fake host also
+  rechecks its one entry when it ends.
+
+Schedule times are local wall-clock times, worked out with `time.Date` in
+the local zone:
+
+- On the day clocks go forward, a time in the skipped hour runs that much
+  later (02:30 becomes 03:30).
+- On the day they go back, the time is one of the two instants, whichever
+  Go picks. Due-ness compares instants with the last start, so the job runs
+  once that day, never twice.
+- A host time-zone change takes effect at the next look.
+
+### API, MCP, features
+
+- `GET /api/backups`: each entry of `backups` is the old status plus `job`.
+  That is `null` without a job, else:
+
+  ```json
+  {"schedule": {"at": "02:30", "days": ["mon"], "dayOfMonth": 0, "text": "02:30 on mon"},
+   "nextRun": "RFC3339|null", "running": false, "runningKind": "backup|verify|",
+   "step": "", "lastRun": Record|null, "lastVerify": Record|null,
+   "verifySchedule": Schedule|null, "nextVerify": "RFC3339|null",
+   "sources": [{"kind": "path|lvm|pull", "label": "/srv/documents", "requireContent": true}],
+   "retention": {"keepLast": 0, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 12,
+                 "keepYearly": 0, "pruneOn": "sun", "maxUnused": "10%"} | null,
+   "heartbeat": {"kind": "gatus", "verify": true} | null,
+   "startError": "", "error": ""}
+  ```
+
+  `error` says why the job's state files could not be read. The rest of
+  the response (`checking`, `problems`, `shares`) is unchanged.
+- `POST /api/backups/{name}/run` and `POST /api/backups/{name}/verify`:
+  - They need an admin (session or admin key) and are audited as
+    `backup.run` / `backup.verify`, target the name.
+  - Success is `202 {"name": "offsite", "kind": "backup|verify", "unit": "diskyard-backup@offsite.service"}`,
+    with `unit` set to `""` on the fake host.
+  - `409 running` while a run of the job holds its lock.
+  - `404 not_found` for an unknown backup, or one without a job.
+  - `422 invalid` for verify on a job without `verify`.
+  - `503 start_failed` when systemd would not start the unit, with the
+    sentence above (unit not installed, or systemctl's own message). The
+    server log line is `backup run "NAME": start_failed: <sentence>`, never
+    `internal:`. `500 internal` is left for systemctl itself not running.
+- `GET /api/backups/{name}/log?which=run|verify` (any signed-in role):
+  `{"name", "which", "text", "truncated"}`, the last 64 KiB starting at a
+  line. `text` is `""` when there is no log yet; any other `which` is a 422.
+- `GET /api/backups/{name}/history` (any role): `{"runs": [Record...]}`,
+  newest first.
+- `GET /api/session` `features.backupJobs`: true when any backup has a job.
+- MCP:
+  - `get_backups` includes `job` and describes it.
+  - `run_backup {name, verify?}` is a changing tool, listed only when
+    changes are allowed, and returns the 202 body.
+- Alerts: the source is `jobs` (key prefix `job:`), with these keys:
+  - `job:NAME:run-failed`: the last backup failed or was a warning;
+  - `job:NAME:verify-failed`;
+  - `job:NAME:start-failed`.
+
+  A job whose state cannot be read marks the source failed, carrying its
+  earlier problems forward, rather than clearing them.
+
+### Command line
+
+| Command | Does |
+|---|---|
+| `backup list [--json]` | each job: schedule, next run, last run and state, last verify; `--json` is `[{name, job}]` with `job` as above |
+| `backup plan NAME` | every step and command of a run and a verify, changing nothing |
+| `backup run NAME` | a backup run now, in the foreground (what the unit runs) |
+| `backup verify NAME` | a verify run now |
+| `backup log NAME [--verify]` | the end of the latest log |
+
+- All of these take `--config`, and must run as root.
+- `list`, `plan` and `log` also take `--dev`. `run` and `verify` refuse it.
+- The exit status is non-zero when the run did not end ok: failed, warning,
+  already running.
+
+### Dev and demo
+
+On the fake host (dev and demo) nothing runs:
+
+- The scheduler does nothing.
+- A job with no history is seeded on first view with a week of nightly
+  runs. One of them is a warning, and there is a verify six days back.
+- "Run now" pretends a run: running through three steps, 2 s each, then ok
+  with a new snapshot id and summary, and rechecks that backup's status.
+- Every seeded or pretended run writes the log a real run would
+  (`job.DemoLog`): the steps, the exact commands (repository redacted with
+  `RedactURLPassword`, env file named, no value from it), restic's summary
+  and the heartbeat to `https://status.example.com`. Seeding writes
+  `run.log` (the newest run), `run.log.1` (the warning run) and
+  `verify.log`; a pretended run moves the old log to `.1` first.
+
+The demo's `offsite` entry has a job (LVM, pull, guard, retention, verify,
+gatus heartbeat). Its env file is written with made-up values, and its
+history is reseeded at every reset.
+
+### Also fixed
+
+The status check now redacts an env-file secret found in a snapshot id
+before cutting the id to 8 characters, for every kind. It used to cut first,
+so part of a secret could slip through. The full ids are kept (unexported)
+for this, and covered by `TestSecretIDRedactedBeforeTruncation`.
+
+## Monitoring
+
+One overall answer for monitors and people (`GET /api/health`, MCP
+`get_health`), numbers for Prometheus (`GET /metrics`), and a heartbeat that
+diskyard itself pushes. All three come from the problems the alerts gather
+(`gatherProblems`), so there is no second evaluation to disagree with the
+alerts. Code: `internal/app/monitor.go`, `internal/app/metrics.go`,
+`internal/heartbeat`.
+
+### Reading without probing
+
+`diskyard serve` (and the demo) runs `App.RunMonitor`: it reads the
+connected clients every minute and the disks and pools every 5 minutes, or
+sooner after a page read them. With it running, a health look or a scrape
+reads only what is in memory (`shared.peek`): it never runs smartctl, zpool
+or restic, and a scrape every 15 s costs nothing. Backups come from the
+background status check's latest results; jobs from their state files. A
+one-shot process (the stdio MCP server) has no monitor, so there a look reads
+the storage and checks the backups first, as `get_storage` and
+`get_backups` do. One look is shared for 15 s.
+
+### `GET /api/health[?strict=1]`
+
+Any signed-in role, or any key (monitor included).
+
+```json
+{
+  "status": "failed",
+  "problems": [
+    {"key": "disk:WD-ABC123:failing", "source": "storage", "level": "failed",
+     "message": "Disk sda (WD-ABC123) reports that it is failing; replace it.",
+     "since": "2026-03-01T09:00:00Z"},
+    {"key": "backup:offsite:stale", "source": "backups", "level": "degraded",
+     "message": "Backup offsite has no snapshot newer than 26 hours.",
+     "since": "2026-03-01T08:30:00Z"}
+  ],
+  "notes": ["Not every backup has been checked yet since diskyard started."],
+  "checkedAt": "2026-03-01T09:00:05Z",
+  "version": "1.4.0"
+}
+```
+
+- `status` is the worst `level` among `problems`: `ok` with none.
+- **failed** is "act now": something is down or one failure from data
+  loss. Exactly: `disk:*:failing` (SMART says the disk is failing);
+  `pool:*:failed`, `pool:*:inactive`, `pool:*:degraded`,
+  `pool:*:failed-member`, `pool:*:data-errors` (a pool or array lost its
+  redundancy, failed, is not running, or has errors in data);
+  `service:*:stopped` (Samba or the NFS server is not running while it has
+  shares); `samba:include-missing` (smb.conf does not include diskyard's
+  file, so no share is offered).
+- **degraded** is everything else: it needs attention but nothing is down.
+  A stale or failed backup, a failed job run or start, a scrub overdue, a
+  hot or wearing disk, generated files that drifted, a source that could
+  not be read, and any key added later until it is placed here.
+- `source` is `storage`, `backups`, `jobs`, `services` or `files`.
+- `since` is when diskyard first saw the problem: the alert state's first
+  sight when alerts are configured (it survives restarts), else this
+  process's; never null today, nullable in the schema.
+- A source that could not be read keeps the problems it had at the last
+  look and adds `<source>:unreadable` (`storage:unreadable`,
+  `backup:unreadable`, `job:unreadable`, `service:unreadable`,
+  `files:unreadable`), level degraded, "diskyard could not read the disks
+  and pools: <why>. Problems seen there before are kept until it can." So a
+  failing disk does not turn ok because smartctl timed out.
+- `notes` say what the answer could not include yet (a source not read
+  since start: the backups before every one was checked, the storage before
+  the first probe) and "The heartbeat could not be sent: <why>" while the
+  heartbeat fails. Notes never change `status`; `[]` when none.
+- `strict=1` answers 503 with the same body when `status` is not `ok`, for
+  monitors that look only at the HTTP status. `strict` absent or `0` is
+  always 200; any other value is 422 `invalid`.
+- `version` is the running build.
+
+### `GET /metrics`
+
+The Prometheus text format 0.0.4, written by hand (no client library), with
+`Content-Type: text/plain; version=0.0.4; charset=utf-8` and `no-store`.
+Every family has `# HELP` and `# TYPE` (all gauges). Label values escape
+`\`, `"` and newline, and invalid UTF-8 becomes `?`. Labels are only names
+from the config, disk device names and serials, and fixed words, never a
+path or an error, so the series are bounded by what is configured. A family
+with nothing to report is left out rather than written as 0.
+
+| Metric | Labels | Value |
+|---|---|---|
+| `diskyard_up` | | 1 |
+| `diskyard_build_info` | `version` | 1 |
+| `diskyard_health_status` | | 0 ok, 1 degraded, 2 failed |
+| `diskyard_problems` | `source` (all five, always) | open problems |
+| `diskyard_backup_last_snapshot_timestamp_seconds` | `name`, `kind` | newest snapshot, Unix time |
+| `diskyard_backup_snapshots` | `name` | snapshot count when last read (states ok, stale, never) |
+| `diskyard_backup_state` | `name`, `state` (ok, stale, failed, never, unknown) | 1 for the current state, 0 for the others |
+| `diskyard_backup_check_timestamp_seconds` | `name` | when the repository was last read |
+| `diskyard_job_last_run_timestamp_seconds` | `name`, `kind` (backup, verify) | when the last finished run ended |
+| `diskyard_job_last_run_success` | `name`, `kind` | 1 ok, 0 failed or warning |
+| `diskyard_job_last_run_warning` | `name`, `kind` | 1 if it ended with a warning |
+| `diskyard_job_last_run_duration_seconds` | `name`, `kind` | seconds |
+| `diskyard_job_last_run_added_bytes` | `name` | data added by the last backup run |
+| `diskyard_job_running` | `name`, `kind` | 1 while running |
+| `diskyard_job_next_run_timestamp_seconds` | `name`, `kind` | next scheduled run |
+| `diskyard_pool_healthy` | `name`, `kind` | 1 healthy, 0 degraded or failed; absent when unknown |
+| `diskyard_pool_size_bytes` | `name`, `kind` | |
+| `diskyard_pool_used_bytes` | `name`, `kind` | |
+| `diskyard_pool_last_scrub_timestamp_seconds` | `name`, `kind` | last finished scrub, check or sync |
+| `diskyard_disk_healthy` | `device`, `serial` | 1 ok, 0 failing; absent when unknown or asleep |
+| `diskyard_disk_temperature_celsius` | `device`, `serial` | |
+| `diskyard_disk_power_on_hours` | `device`, `serial` | |
+| `diskyard_shares` | `protocol` (smb, nfs) | shares offered |
+| `diskyard_clients` | `protocol` | connected clients, for each protocol that could be read |
+
+A golden file (`internal/app/testdata/metrics.golden`) fixes the output, and
+a small parser in the test checks every line: a TYPE before every sample,
+names matching `diskyard_[a-z0-9_]+`, valid escapes, numeric values, no
+series twice.
+
+### Who may read them
+
+`requireSession` stays the one place. A session or a key is needed; nothing
+is anonymous. Admin and viewer (sessions and keys) may read both. A key with
+role `monitor` (`diskyard key add NAME --role monitor`, or `POST /api/keys`
+`{"name": "prom", "role": "monitor"}`) may read only `GET`/`HEAD
+/api/health` and `/metrics`: every other route, the `/api/` catch-all, and
+`POST /mcp` are 403 `forbidden`, "This key is a monitor key: it can read
+only /api/health and /metrics." (on `/mcp`: "... not MCP. Use a viewer or
+admin key."), audited like a viewer's refusals. Any role diskyard does not
+know is refused the same way. A request to either route with no key and no
+session gets `WWW-Authenticate: Bearer realm="diskyard"` with the 401.
+`/metrics` gets the same bearer bypass of the cross-origin check as `/api`.
+`GET /api/session` with a monitor key answers `authenticated` with role
+`monitor`.
+
+Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: diskyard
+    scheme: https
+    authorization: {type: Bearer, credentials_file: /etc/prometheus/diskyard.key}
+    static_configs: [{targets: ["nas.example.com"]}]
+```
+
+### Heartbeat for diskyard itself
+
+A top-level `heartbeat` block makes `diskyard serve` push its overall health
+to a monitor, so a dead diskyard, or a dead host, shows there as a missed
+heartbeat. The same senders as the backup jobs' heartbeats
+(`internal/heartbeat`).
+
+```json
+"heartbeat": {
+  "kind": "gatus",
+  "url_file": "/etc/diskyard/heartbeat.url",
+  "token_file": "/etc/diskyard/heartbeat.token",
+  "endpoint": "core_diskyard",
+  "interval_minutes": 5,
+  "fail_on_degraded": false
+}
+```
+
+- `kind`: `gatus`, `healthchecks` or `uptime-kuma`.
+- `url_file` (required): a root-only file (regular, at most 4 KiB, not
+  readable by group or others) holding the Gatus base URL, the
+  Healthchecks.io ping URL or the Uptime Kuma push URL. Read at every push.
+- `token_file` and `endpoint`: Gatus only, both required there (the external
+  endpoint's bearer token, and its key, `[A-Za-z0-9._-]{1,128}`); refused
+  for the other kinds.
+- `interval_minutes`: 1 to 1440, absent or 0 means 5. The first push goes a
+  minute after start, so the first storage probe and backup check have run.
+- `fail_on_degraded`: off by default, a degraded status is pushed as a
+  success whose message names the problems (Uptime Kuma `msg`, the
+  Healthchecks.io body; Gatus has no message on success); on, it is a
+  failure. Failed is always a failure, with `healthText` (the status and the
+  first two problems, "and N more") as its error.
+- The URL must be https; plain http only to an IP address on this machine or
+  a private network (127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12,
+  192.168.0.0/16, fc00::/7 or link-local) written as the IP itself. The
+  refusal says exactly that and why: a host name can resolve anywhere, so
+  the URL and any token would cross the network unencrypted.
+- Each push: three attempts, 2 then 5 s apart, on network errors, 5xx and
+  429; 15 s each; redirects never followed. A Healthchecks.io 200 whose body
+  starts with "OK (" ("OK (not found)", "OK (rate limited)") is a failure.
+- Logging: the first success once ("heartbeat: pushed to <scheme://host>;
+  later pushes are logged only if they fail"), then a line only when pushing
+  starts failing ("could not push to ...: <why>; this is logged again only
+  once pushing works") and when it works again. While it fails,
+  `/api/health` carries the note. Errors show the URL as scheme and host
+  only.
+
+### MCP
+
+`get_health`, read-only, no arguments, always listed: the same object as
+`GET /api/health`, its description says what failed and degraded mean.

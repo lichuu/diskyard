@@ -56,12 +56,17 @@ commands:
   mcp                     serve the Model Context Protocol on stdin and stdout, read-only
                           unless --allow-changes is given
   key list [--json]       list the API keys for the HTTP API and MCP over HTTP
-  key add NAME            create an API key and print it once (--role viewer|admin,
-                          default viewer)
+  key add NAME            create an API key and print it once (--role viewer|admin|monitor,
+                          default viewer; monitor reads only /api/health and /metrics)
   key rm NAME             revoke an API key at once
   storage [--json]        show the disks, their health and the pools, then any problems
   backups [--json]        check every configured backup now and show its state, which
                           shares it covers, then any problems
+  backup list [--json]    the backup jobs diskyard runs: schedule, next run, last run and verify
+  backup plan NAME        print every step and command of a run and a verify; changes nothing
+  backup run NAME         make a backup now (what the diskyard-backup@NAME unit runs; as root)
+  backup verify NAME      check the repository now, restoring a sample file if configured
+  backup log NAME         print the end of the latest run's log (--verify for the verify's)
   clients [--json]        show who is connected over SMB and NFS right now
   alerts [--json]         show the alert destinations and the problems they track
   alerts test             send a test alert to every destination now
@@ -100,7 +105,8 @@ share add and share set:
   --dry-run               print the files that would be generated; change nothing
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
-status, share, folder, user, key, storage, backups, clients, alerts, log and mcp also take --dev DIR, the fake host serve --dev uses
+status, share, folder, user, key, storage, backups, backup (but not backup run or verify), clients, alerts,
+log and mcp also take --dev DIR, the fake host serve --dev uses
 `
 
 func main() {
@@ -155,6 +161,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.storage(rest)
 	case "backups":
 		err = c.backups(rest)
+	case "backup":
+		err = c.backup(rest)
 	case "folder":
 		err = c.folder(rest)
 	case "clients":
@@ -279,10 +287,25 @@ func (c *cli) serve(args []string) error {
 	if err := a.RunBackups(ctx); err != nil {
 		return err
 	}
+	// Backup jobs are started by the long-running server alone, through
+	// their units; the runs happen outside this process.
+	if a.HasJobs() {
+		go a.RunJobs(ctx)
+		if sys.Root == "" {
+			logger.Printf("backup jobs enabled: diskyard starts diskyard-backup@NAME.service when a run is due")
+		}
+	}
 	// Alerts are sent by the long-running server alone.
 	if sys.Cfg.Alerts != nil {
 		go a.RunAlerts(ctx)
 		logger.Printf("alerts enabled: the first check is in a minute, then every 5 minutes")
+	}
+	// GET /api/health and /metrics answer from reports kept fresh in the
+	// background, so a scrape never runs smartctl, zpool or restic.
+	go a.RunMonitor(ctx)
+	if hb := sys.Cfg.Heartbeat; hb != nil {
+		go a.RunHeartbeat(ctx)
+		logger.Printf("heartbeat enabled: diskyard pushes its health to %s in a minute, then every %s", hb.Kind, hb.Interval())
 	}
 	return listenAndServe(ctx, ws.HTTPServer(addr), logger)
 }

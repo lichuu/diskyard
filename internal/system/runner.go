@@ -39,7 +39,7 @@ var allowedTools = map[string]bool{
 	// Read-only list of connected clients (internal/clients).
 	"smbstatus": true,
 	// Read-only backup status (internal/backup); the argument lists are fixed there.
-	"restic": true, "borg": true, "proxmox-backup-client": true,
+	"restic": true, "borg": true, "proxmox-backup-client": true, "kopia": true,
 }
 
 var toolDirs = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}

@@ -198,6 +198,19 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, http.StatusBadRequest, mcp.CodeParse, "The request body could not be read.")
 		return
 	}
+	if p.role != RoleAdmin && p.role != RoleViewer {
+		s.Log.Printf("POST /mcp by a monitor key: forbidden")
+		ctx := app.WithActor(r.Context(), app.Actor{Name: p.actor, Via: "mcp"})
+		one, summary := s.requestRefusals.note(p.via+" "+p.actor, s.Now())
+		if summary > 0 {
+			s.App.RecordSession(ctx, "request", fmt.Sprintf("%d requests", summary), "forbidden")
+		}
+		if one {
+			s.App.RecordSession(ctx, "request", "POST /mcp", "forbidden")
+		}
+		writeError(w, http.StatusForbidden, "forbidden", "This key is a monitor key: it can read only /api/health and /metrics, not MCP. Use a viewer or admin key.")
+		return
+	}
 	srv := &mcp.Server{App: s.App, Version: s.Version, Log: s.Log}
 	switch {
 	case p.role != RoleAdmin:

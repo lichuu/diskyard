@@ -14,7 +14,44 @@
       "repository": "s3:https://s3.example.com/backups/nas",
       "env_file": "/etc/diskyard/backup-offsite.env",
       "max_age_hours": 36,
-      "host": "nas.example.com"
+      "host": "nas.example.com",
+      "job": {
+        "schedule": {"at": "02:30"},
+        "host": "nas.example.com",
+        "tags": ["nightly"],
+        "sources": [
+          {"path": "/srv/documents", "require_content": true},
+          {"path": "/mnt/media"},
+          {"lvm_snapshot": "vg0/vm-101-disk-0"},
+          {"pull": "backup@router.example.com:/etc/config/", "into": "/var/lib/diskyard-staging/router"},
+          {"pull": "backup@192.0.2.20:/var/backups/db-*.sql.gz", "pick": "latest"}
+        ],
+        "exclude_file": "/etc/diskyard/backup-offsite.exclude",
+        "excludes": ["*.tmp", ".Trash-*"],
+        "limit_upload_kib": 20000,
+        "retention": {
+          "keep_daily": 7,
+          "keep_weekly": 4,
+          "keep_monthly": 12,
+          "prune_on": "sun",
+          "max_unused": "10%"
+        },
+        "verify": {
+          "schedule": {"at": "12:00", "day_of_month": 1},
+          "read_data_subset": "5%",
+          "restore_sample": true,
+          "sample_under": ["/srv/documents"]
+        },
+        "heartbeat": {
+          "kind": "gatus",
+          "url_env": "GATUS_URL",
+          "token_env": "GATUS_TOKEN",
+          "endpoint": "backups_offsite",
+          "verify_endpoint": "backups_offsite-verify"
+        },
+        "before": [["/usr/bin/systemctl", "stop", "example-app.service"]],
+        "after": [["/usr/bin/systemctl", "start", "example-app.service"]]
+      }
     },
     {
       "name": "local",
@@ -30,6 +67,14 @@
       "env_file": "/etc/diskyard/backup-pbs.env",
       "namespace": "site/nas",
       "backup_id": "host/nas"
+    },
+    {
+      "name": "kopia",
+      "kind": "kopia",
+      "repository": "/etc/diskyard/kopia.kopia.config",
+      "env_file": "/etc/diskyard/backup-kopia.env",
+      "max_age_hours": 36,
+      "host": "nas.example.com"
     }
   ]
 }

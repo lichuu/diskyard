@@ -27,11 +27,18 @@ import (
 	"diskyard/internal/model"
 )
 
-// Key roles, the same two the web sessions have.
+// Key roles: the two the web sessions have, and monitor, which may read
+// only GET /api/health and /metrics (for Prometheus, Gatus, Uptime Kuma).
 const (
-	KeyRoleAdmin  = "admin"
-	KeyRoleViewer = "viewer"
+	KeyRoleAdmin   = "admin"
+	KeyRoleViewer  = "viewer"
+	KeyRoleMonitor = "monitor"
 )
+
+// validKeyRole reports whether role is one a key may have.
+func validKeyRole(role string) bool {
+	return role == KeyRoleAdmin || role == KeyRoleViewer || role == KeyRoleMonitor
+}
 
 const (
 	// MaxKeys caps how many keys there may be.
@@ -134,7 +141,7 @@ func (a *App) loadKeys() ([]storedKey, error) {
 	ids := map[string]bool{}
 	for i, k := range doc.Keys {
 		if !keyIDRe.MatchString(k.ID) || ids[k.ID] || !model.ValidName(k.Name) ||
-			(k.Role != KeyRoleAdmin && k.Role != KeyRoleViewer) ||
+			!validKeyRole(k.Role) ||
 			!strings.HasPrefix(k.Prefix, KeyPrefix) || !keyHashRe.MatchString(k.Hash) || k.CreatedAt.IsZero() {
 			return nil, a.keysError("is damaged", fmt.Errorf("%s: entry %d is not a valid key", path, i+1))
 		}
@@ -197,8 +204,8 @@ func (a *App) CreateKey(ctx context.Context, name, role string) (string, KeyInfo
 		if !model.ValidName(name) {
 			return Result{}, invalid("A key name must be 1-63 characters: letters, digits, dot, dash or underscore, starting with a letter or digit.")
 		}
-		if role != KeyRoleViewer && role != KeyRoleAdmin {
-			return Result{}, invalid("A key's role must be viewer or admin.")
+		if !validKeyRole(role) {
+			return Result{}, invalid("A key's role must be viewer, admin or monitor (reads only /api/health and /metrics).")
 		}
 		keys, err := a.loadKeys()
 		if err != nil {

@@ -1,0 +1,105 @@
+# HELP diskyard_up Always 1: diskyard answered this scrape.
+# TYPE diskyard_up gauge
+diskyard_up 1
+# HELP diskyard_build_info Always 1; the version label is the running diskyard.
+# TYPE diskyard_build_info gauge
+diskyard_build_info{version="1.4.0"} 1
+# HELP diskyard_health_status Overall health, as GET /api/health: 0 ok, 1 degraded, 2 failed.
+# TYPE diskyard_health_status gauge
+diskyard_health_status 2
+# HELP diskyard_problems Problems open now, by source (storage, backups, jobs, services, files).
+# TYPE diskyard_problems gauge
+diskyard_problems{source="storage"} 1
+diskyard_problems{source="backups"} 1
+diskyard_problems{source="jobs"} 0
+diskyard_problems{source="services"} 0
+diskyard_problems{source="files"} 0
+# HELP diskyard_backup_last_snapshot_timestamp_seconds When the newest snapshot of the backup was taken, Unix time.
+# TYPE diskyard_backup_last_snapshot_timestamp_seconds gauge
+diskyard_backup_last_snapshot_timestamp_seconds{name="offsite",kind="restic"} 1772334000
+diskyard_backup_last_snapshot_timestamp_seconds{name="cloud",kind="borg"} 1772074800
+# HELP diskyard_backup_snapshots Snapshots in the repository when it was last read (borg: among the newest 50).
+# TYPE diskyard_backup_snapshots gauge
+diskyard_backup_snapshots{name="offsite"} 42
+diskyard_backup_snapshots{name="cloud"} 9
+# HELP diskyard_backup_state 1 for the backup's current state (ok, stale, failed, never, unknown), 0 for the others.
+# TYPE diskyard_backup_state gauge
+diskyard_backup_state{name="offsite",state="ok"} 1
+diskyard_backup_state{name="offsite",state="stale"} 0
+diskyard_backup_state{name="offsite",state="failed"} 0
+diskyard_backup_state{name="offsite",state="never"} 0
+diskyard_backup_state{name="offsite",state="unknown"} 0
+diskyard_backup_state{name="cloud",state="ok"} 0
+diskyard_backup_state{name="cloud",state="stale"} 1
+diskyard_backup_state{name="cloud",state="failed"} 0
+diskyard_backup_state{name="cloud",state="never"} 0
+diskyard_backup_state{name="cloud",state="unknown"} 0
+diskyard_backup_state{name="usb",state="ok"} 0
+diskyard_backup_state{name="usb",state="stale"} 0
+diskyard_backup_state{name="usb",state="failed"} 1
+diskyard_backup_state{name="usb",state="never"} 0
+diskyard_backup_state{name="usb",state="unknown"} 0
+diskyard_backup_state{name="new",state="ok"} 0
+diskyard_backup_state{name="new",state="stale"} 0
+diskyard_backup_state{name="new",state="failed"} 0
+diskyard_backup_state{name="new",state="never"} 0
+diskyard_backup_state{name="new",state="unknown"} 1
+# HELP diskyard_backup_check_timestamp_seconds When diskyard last read the backup's repository, Unix time.
+# TYPE diskyard_backup_check_timestamp_seconds gauge
+diskyard_backup_check_timestamp_seconds{name="offsite"} 1772355600
+diskyard_backup_check_timestamp_seconds{name="cloud"} 1772355600
+diskyard_backup_check_timestamp_seconds{name="usb"} 1772355600
+# HELP diskyard_job_last_run_timestamp_seconds When the last finished run of the job ended (its start, if it was interrupted), Unix time.
+# TYPE diskyard_job_last_run_timestamp_seconds gauge
+diskyard_job_last_run_timestamp_seconds{name="offsite",kind="backup"} 1772334600
+# HELP diskyard_job_last_run_success 1 if the last finished run ended ok; 0 if it failed or ended with a warning.
+# TYPE diskyard_job_last_run_success gauge
+diskyard_job_last_run_success{name="offsite",kind="backup"} 0
+# HELP diskyard_job_last_run_warning 1 if the last finished run saved a snapshot but missed some files.
+# TYPE diskyard_job_last_run_warning gauge
+diskyard_job_last_run_warning{name="offsite",kind="backup"} 1
+# HELP diskyard_job_last_run_duration_seconds How long the last finished run took.
+# TYPE diskyard_job_last_run_duration_seconds gauge
+diskyard_job_last_run_duration_seconds{name="offsite",kind="backup"} 600
+# HELP diskyard_job_last_run_added_bytes Bytes of new data the last finished backup run added, before compression.
+# TYPE diskyard_job_last_run_added_bytes gauge
+diskyard_job_last_run_added_bytes{name="offsite"} 123456789
+# HELP diskyard_job_running 1 while a run of this kind is under way.
+# TYPE diskyard_job_running gauge
+diskyard_job_running{name="offsite",kind="backup"} 0
+diskyard_job_running{name="offsite",kind="verify"} 1
+# HELP diskyard_job_next_run_timestamp_seconds When the next scheduled run of this kind is due, Unix time.
+# TYPE diskyard_job_next_run_timestamp_seconds gauge
+diskyard_job_next_run_timestamp_seconds{name="offsite",kind="backup"} 1772420400
+# HELP diskyard_pool_healthy 1 if the pool or array is healthy, 0 if degraded or failed; absent when unknown.
+# TYPE diskyard_pool_healthy gauge
+diskyard_pool_healthy{name="tank",kind="zfs"} 1
+diskyard_pool_healthy{name="md0",kind="mdadm"} 0
+# HELP diskyard_pool_size_bytes Size of the pool or array.
+# TYPE diskyard_pool_size_bytes gauge
+diskyard_pool_size_bytes{name="tank",kind="zfs"} 8000000000000
+diskyard_pool_size_bytes{name="md0",kind="mdadm"} 4000000000000
+# HELP diskyard_pool_used_bytes Space used in the pool or array.
+# TYPE diskyard_pool_used_bytes gauge
+diskyard_pool_used_bytes{name="tank",kind="zfs"} 3000000000000
+# HELP diskyard_pool_last_scrub_timestamp_seconds When the last scrub, check or sync of the pool finished, Unix time.
+# TYPE diskyard_pool_last_scrub_timestamp_seconds gauge
+diskyard_pool_last_scrub_timestamp_seconds{name="tank",kind="zfs"} 1771729800
+# HELP diskyard_disk_healthy 1 if SMART says the disk is ok, 0 if failing; absent when unknown or asleep.
+# TYPE diskyard_disk_healthy gauge
+diskyard_disk_healthy{device="sda",serial="WD-TEST01"} 0
+diskyard_disk_healthy{device="sdb",serial="odd \"serial\" \\ x"} 1
+# HELP diskyard_disk_temperature_celsius Disk temperature from SMART.
+# TYPE diskyard_disk_temperature_celsius gauge
+diskyard_disk_temperature_celsius{device="sda",serial="WD-TEST01"} 41
+diskyard_disk_temperature_celsius{device="sdb",serial="odd \"serial\" \\ x"} 35
+# HELP diskyard_disk_power_on_hours Disk power-on hours from SMART.
+# TYPE diskyard_disk_power_on_hours gauge
+diskyard_disk_power_on_hours{device="sda",serial="WD-TEST01"} 30123
+# HELP diskyard_shares Shares offered over each protocol.
+# TYPE diskyard_shares gauge
+diskyard_shares{protocol="smb"} 3
+diskyard_shares{protocol="nfs"} 1
+# HELP diskyard_clients Clients connected now over each protocol (SMB sessions, NFS clients).
+# TYPE diskyard_clients gauge
+diskyard_clients{protocol="smb"} 2

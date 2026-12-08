@@ -27,7 +27,7 @@ func TestKeyCommands(t *testing.T) {
 	if code, _, errOut := runCLI("", "key", "add", "--role", "admin", "robot", "--dev", dir); code != 0 || !strings.Contains(errOut, `admin key "robot"`) {
 		t.Fatalf("add admin: %d %s", code, errOut)
 	}
-	if code, _, errOut := runCLI("", "key", "add", "x", "--role", "root", "--dev", dir); code != 2 || !strings.Contains(errOut, "--role must be viewer or admin") {
+	if code, _, errOut := runCLI("", "key", "add", "x", "--role", "root", "--dev", dir); code != 2 || !strings.Contains(errOut, "--role must be viewer, admin or monitor") {
 		t.Fatalf("bad role: %d %s", code, errOut)
 	}
 	if code, _, errOut := runCLI("", "key", "add", "READER", "--dev", dir); code != 1 || !strings.Contains(errOut, "already exists") {

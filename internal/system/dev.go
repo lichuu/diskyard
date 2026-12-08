@@ -301,6 +301,12 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 				return Result{Stdout: "not-found\n"}, nil
 			}
 			return Result{Stdout: "loaded\n"}, nil
+		case len(args) > 0 && args[0] == "start":
+			// A backup job's unit: started, as far as the fake host goes.
+			if !ok {
+				return Result{Stderr: "Failed to start " + last + ": Unit " + last + " not found.", Code: 5}, nil
+			}
+			return Result{}, nil
 		case !ok:
 			return Result{Stdout: "inactive\n", Code: 4}, nil
 		case state != "active":
@@ -312,7 +318,7 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 }
 
 // backupTool is the program each kind of backup is read with.
-var backupTool = map[string]string{BackupRestic: "restic", BackupBorg: "borg", BackupPBS: "proxmox-backup-client"}
+var backupTool = map[string]string{BackupRestic: "restic", BackupBorg: "borg", BackupPBS: "proxmox-backup-client", BackupKopia: "kopia"}
 
 // loadDevBackups reads the fake host's backups.json, the "backups" block of
 // a config on its own, checked as strictly. A missing file means none.

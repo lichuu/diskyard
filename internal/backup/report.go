@@ -19,18 +19,26 @@ const (
 // Snapshot is the newest snapshot in a repository.
 type Snapshot struct {
 	// ID is short: restic's short id, the first 8 characters of a borg
-	// archive id, or type/id/time for Proxmox Backup Server.
+	// archive id or a kopia snapshot (manifest) id, or type/id/time for
+	// Proxmox Backup Server.
 	ID   string    `json:"id"`
 	Time time.Time `json:"time"`
-	// Host is the machine the snapshot was taken on: restic's hostname, the
-	// backup id for Proxmox Backup Server, empty for borg (its listing does
-	// not include it).
+	// Host is the machine the snapshot was taken on: restic's hostname,
+	// kopia's source host, the backup id for Proxmox Backup Server, empty
+	// for borg (its listing does not include it).
 	Host string `json:"host"`
-	// Paths are the directories the snapshot holds. Only restic lists them;
-	// it is empty for borg and Proxmox Backup Server.
+	// Paths are the directories the snapshot holds (restic), or for kopia,
+	// which snapshots one directory at a time, the directories backed up in
+	// the same window as the newest snapshot (see parseKopia). It is empty
+	// for borg and Proxmox Backup Server.
 	Paths []string `json:"paths"`
 	// SizeBytes is the size of the data backed up, when the tool says.
 	SizeBytes *int64 `json:"sizeBytes"`
+
+	// full is every id the tool gave for the snapshot, untruncated and one
+	// per line, so redaction sees a secret whole before ID is shortened
+	// (Prober.Check). Never shown.
+	full string
 }
 
 // Status is the state of one configured backup.
@@ -47,7 +55,8 @@ type Status struct {
 	SnapshotCount int `json:"snapshotCount"`
 	MaxAgeHours   int `json:"maxAgeHours"`
 	// CoverageKnown is true when LastSnapshot.Paths says what the backup
-	// covers (restic). Covering never names a backup where it is false.
+	// covers (restic, kopia). Covering never names a backup where it is
+	// false.
 	CoverageKnown bool       `json:"coverageKnown"`
 	CheckedAt     *time.Time `json:"checkedAt"`
 	Error         string     `json:"error"`
@@ -106,7 +115,7 @@ func (r Report) Problems() []Problem {
 // compared whole component by component, so /mnt/media does not cover
 // /mnt/mediaX.
 //
-// Only restic lists the paths a snapshot holds. A borg listing does not, and
+// Only restic and kopia list the paths a snapshot holds. A borg listing does not, and
 // the archive names of a Proxmox Backup Server snapshot (root.pxar and the
 // like) are not paths on this host, so for those coverage is unknown
 // (CoverageKnown false) and they are never named here rather than guessed.

@@ -202,7 +202,7 @@ func TestDevFakeStatusTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := sys.Runner.(*DevRunner)
-	for _, tool := range []string{"lsblk", "smartctl", "zpool", "restic", "borg", "proxmox-backup-client", "smbstatus"} {
+	for _, tool := range []string{"lsblk", "smartctl", "zpool", "restic", "borg", "proxmox-backup-client", "kopia", "smbstatus"} {
 		if r.Has(tool) {
 			t.Errorf("%s installed without its files", tool)
 		}
@@ -215,7 +215,9 @@ func TestDevFakeStatusTools(t *testing.T) {
 		"fake/zpool-list.txt":             "tank\t1\t1\t0\tONLINE\n",
 		"fake/restic-offsite.json":        "[]",
 		"fake/restic-offsite.json.stderr": "a warning\n",
-		"backups.json":                    `[{"name":"offsite","kind":"restic","repository":"/srv/restic"}]`,
+		"fake/kopia-nas.json":             "[\n]",
+		"backups.json": `[{"name":"offsite","kind":"restic","repository":"/srv/restic"},` +
+			`{"name":"nas","kind":"kopia","repository":"/etc/diskyard/nas.kopia.config"}]`,
 	}
 	for name, content := range files {
 		if err := WriteAtomic(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
@@ -253,6 +255,13 @@ func TestDevFakeStatusTools(t *testing.T) {
 	}
 	if _, err := r.RunEnv(ctx, "restic", nil, []string{"LD_PRELOAD=/x"}, 0); err == nil {
 		t.Error("LD_PRELOAD accepted")
+	}
+	res, err = r.RunEnv(ctx, "kopia", []string{"--config-file", "/etc/diskyard/nas.kopia.config", "snapshot", "list", "--all", "--json"}, []string{"KOPIA_PASSWORD=hunter2"}, 0)
+	if err != nil || res.Code != 0 || res.Stdout != "[\n]" {
+		t.Errorf("kopia: %+v %v", res, err)
+	}
+	if res, _ := r.RunEnv(ctx, "kopia", []string{"--config-file", "/etc/diskyard/other.kopia.config"}, nil, 0); res.Code == 0 || !strings.Contains(res.Stderr, "repository is not connected") {
+		t.Errorf("kopia for an unknown config file: %+v", res)
 	}
 	if _, err := r.RunEnv(ctx, "borg", nil, nil, 0); err == nil {
 		t.Error("borg without its files ran")

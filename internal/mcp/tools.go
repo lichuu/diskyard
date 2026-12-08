@@ -192,7 +192,7 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "get_backups",
-		Description: "Report on the backups configured for this host. diskyard does not make backups; it reads the snapshot list of each repository another tool (restic, borg or Proxmox Backup Server) writes to. backups: per backup its name, kind, repository, state (ok: newest snapshot within maxAgeHours; stale: older; failed: the repository or tool could not be read, error says why; never: the repository holds no snapshots; unknown: not checked yet, or the tool is not installed), a one-sentence summary, the newest snapshot (id, time, host, paths, size) and snapshot count, and checkedAt. problems: one entry per backup a person should act on, each with a stable key such as backup:offsite:stale and a message. shares: for each share, the backups whose newest snapshot holds its directory; coverageKnown is false when none names it but some backup cannot say what it holds (borg and Proxmox Backup Server do not list paths), so it may still be covered. In the web server the backups are checked in the background every 30 minutes and this returns at once; in a separate diskyard mcp process the first call checks every repository, which can take minutes, and later calls reuse that check for a minute. An empty backups list means none are configured. Changes nothing and never writes to or locks a repository.",
+		Description: "Report on the backups configured for this host. diskyard reads the snapshot list of each repository (restic, borg, Proxmox Backup Server or Kopia), whoever writes to it; for a restic backup with a job it also makes the backups itself (see job). backups: per backup its name, kind, repository, state (ok: newest snapshot within maxAgeHours; stale: older; failed: the repository or tool could not be read, error says why; never: the repository holds no snapshots; unknown: not checked yet, or the tool is not installed), a one-sentence summary, the newest snapshot (id, time, host, paths, size) and snapshot count, and checkedAt. problems: one entry per backup a person should act on, each with a stable key such as backup:offsite:stale, job:offsite:run-failed or job:offsite:verify-failed, and a message. job: null when diskyard only reports on the backup; otherwise the job diskyard runs for it: schedule and nextRun, running and step, lastRun and lastVerify (state running, ok, warning (a snapshot was saved but some files could not be read), or failed with step and error; snapshotId, summary, durationSeconds, trigger schedule, catch-up or manual), verifySchedule and nextVerify, sources (kind path, lvm or pull, and a label), retention, heartbeat kind, and startError when diskyard could not start a run. run_backup starts one. shares: for each share, the backups whose newest snapshot holds its directory; coverageKnown is false when none names it but some backup cannot say what it holds (borg and Proxmox Backup Server do not list paths), so it may still be covered. In the web server the backups are checked in the background every 30 minutes and this returns at once; in a separate diskyard mcp process the first call checks every repository, which can take minutes, and later calls reuse that check for a minute. An empty backups list means none are configured. Changes nothing and never writes to or locks a repository.",
 		InputSchema: object(props{}),
 		Annotations: withTitle(readOnly, "Get backup status"),
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
@@ -218,7 +218,7 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "get_alerts",
-		Description: "Report diskyard's alerts: whether alerts are configured (configured), where they go (destinations: name and kind, which is ntfy, discord, slack, json or email; email lists its recipients), the problems tracked now (current: key, a stable identity such as disk:WD-ABC123:failing or backup:offsite:stale; text, one sentence; since, when first seen; announced, whether it has been sent yet: a problem must be seen on two checks in a row before it is sent), how many alerts are waiting to be delivered (pending) and why the last check or delivery failed (lastError). The web server checks every 5 minutes. Without an alerts block, current is what the disks, backups and file services report at this moment, and since is null. Changes nothing and sends nothing; there is no tool to send or silence alerts.",
+		Description: "Report diskyard's alerts: whether alerts are configured (configured), where they go (destinations: name and kind, which is ntfy, discord, slack, json, gotify, pushover, telegram, apprise or email; email lists its recipients), the problems tracked now (current: key, a stable identity such as disk:WD-ABC123:failing or backup:offsite:stale; text, one sentence; since, when first seen; announced, whether it has been sent yet: a problem must be seen on two checks in a row before it is sent), how many alerts are waiting to be delivered (pending) and why the last check or delivery failed (lastError). The web server checks every 5 minutes. Without an alerts block, current is what the disks, backups and file services report at this moment, and since is null. Changes nothing and sends nothing; there is no tool to send or silence alerts.",
 		InputSchema: object(props{}),
 		Annotations: withTitle(readOnly, "Get alerts"),
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
@@ -226,6 +226,19 @@ var allTools = []*tool{
 				return nil, "", err
 			}
 			v, err := a.Alerts(ctx)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "get_health",
+		Description: "Report diskyard's overall health in one answer, the same as GET /api/health: status is ok, degraded or failed; problems lists every problem diskyard sees now (key, a stable identity such as pool:zfs:tank:degraded; source: storage, backups, jobs, services or files; level: what it makes the status; message: one sentence saying what to do; since: when first seen). failed means act now: a disk SMART calls failing, a pool or array that lost its redundancy, failed or is not running, or shares nobody can reach (Samba or the NFS server stopped, the Samba include missing). degraded is everything else: stale, failed or never-run backups, failed backup job runs, disk warnings (pending or reallocated sectors, wear), overdue scrubs, generated files out of sync, or a source diskyard could not read. notes say what is not known yet (right after start) and whether diskyard's own heartbeat could be sent; they never change status. checkedAt is when it was worked out (reused for 15 seconds); version is diskyard's. For the details call get_storage, get_backups or get_alerts. Changes nothing.",
+		InputSchema: object(props{}),
+		Annotations: withTitle(readOnly, "Get overall health"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			if err := noArgs("get_health", raw); err != nil {
+				return nil, "", err
+			}
+			v, err := a.Health(ctx)
 			return v, "", err
 		},
 	},
@@ -330,6 +343,30 @@ var allTools = []*tool{
 				return nil, args.Path, err
 			}
 			return map[string]any{"created": args.Path}, args.Path, nil
+		},
+	},
+	{
+		Name:        "run_backup",
+		Description: "Start a run of a backup job now, as its schedule would: diskyard runs restic backups for the entries of get_backups whose job is not null. With verify false (the default) it starts a backup run (snapshots, copies, restic backup, retention, heartbeat); with verify true a verify run (restic check and, when configured, restoring one random file). It returns at once with the job's name, the kind of run and the systemd unit started; the run can take hours, and its progress and outcome show in get_backups (job.running, job.step, job.lastRun, job.lastVerify). A job that is already running is refused. Only one run of a job happens at a time.",
+		InputSchema: object(props{
+			"name":   nameSchema("The backup's name, as get_backups lists it."),
+			"verify": boolean("true to start a verify run instead of a backup run. Optional; default false."),
+		}, "name"),
+		Annotations: withTitle(annotations{}, "Run a backup job"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Name   *string `json:"name"`
+				Verify bool    `json:"verify"`
+			}
+			if err := decodeArgs("run_backup", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needName("run_backup", args.Name); err != nil {
+				return nil, "", err
+			}
+			res, err := a.RunJob(ctx, *args.Name, args.Verify)
+			return res, *args.Name, err
 		},
 	},
 	{

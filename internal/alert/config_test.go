@@ -39,8 +39,41 @@ func TestConfigValidate(t *testing.T) {
 		{"relative url file", func(c *Config) { c.Webhooks[0].URLFile = "hook.url" }, "clean absolute path"},
 		{"bad format", func(c *Config) { c.Webhooks[0].Format = "teams" }, "format must be"},
 		{"each format", func(c *Config) {
-			c.Webhooks = []Webhook{{"a", "/a", "ntfy"}, {"b", "/b", "discord"}, {"c", "/c", "slack"}, {"d", "/d", "json"}}
+			c.Webhooks = []Webhook{
+				{Name: "a", URLFile: "/a", Format: "ntfy"}, {Name: "b", URLFile: "/b", Format: "discord"},
+				{Name: "c", URLFile: "/c", Format: "slack"}, {Name: "d", URLFile: "/d", Format: "json"},
+				{Name: "e", URLFile: "/e", Format: "gotify", TokenFile: "/e.token"}, {Name: "f", URLFile: "/f", Format: "gotify"},
+				{Name: "g", Format: "pushover", TokenFile: "/g.token", UserFile: "/g.user"},
+				{Name: "h", Format: "telegram", TokenFile: "/h.token", ChatID: "-1001234567890"},
+				{Name: "i", Format: "telegram", TokenFile: "/i.token", ChatID: "@diskyard_alerts"},
+				{Name: "j", URLFile: "/j", Format: "apprise"}, {Name: "k", URLFile: "/k", Format: "apprise", Key: "nas-alerts", Tag: "admin, phone"},
+			}
 		}, ""},
+		{"ntfy with token", func(c *Config) { c.Webhooks[0].TokenFile = "/t" }, "(ntfy) does not take token_file"},
+		{"pushover without user", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "p", Format: "pushover", TokenFile: "/t"}}
+		}, "(pushover) needs user_file"},
+		{"pushover with url", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "p", Format: "pushover", URLFile: "/u", TokenFile: "/t", UserFile: "/u2"}}
+		}, "(pushover) does not take url_file"},
+		{"telegram without chat", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "t", Format: "telegram", TokenFile: "/t"}}
+		}, "(telegram) needs chat_id"},
+		{"telegram bad chat", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "t", Format: "telegram", TokenFile: "/t", ChatID: "12; rm"}}
+		}, "chat_id must be"},
+		{"telegram relative token", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "t", Format: "telegram", TokenFile: "bot.token", ChatID: "1"}}
+		}, "token_file must be a clean absolute path"},
+		{"apprise bad key", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "a", Format: "apprise", URLFile: "/u", Key: "../x"}}
+		}, "key must be"},
+		{"apprise bad tag", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "a", Format: "apprise", URLFile: "/u", Tag: "a/b"}}
+		}, "tag must be"},
+		{"gotify with chat", func(c *Config) {
+			c.Webhooks = []Webhook{{Name: "g", Format: "gotify", URLFile: "/u", ChatID: "1"}}
+		}, "(gotify) does not take chat_id"},
 		{"no host", func(c *Config) { c.Email.Host = "" }, "host"},
 		{"host with port", func(c *Config) { c.Email.Host = "smtp.example.com:587" }, "host"},
 		{"ipv6 host", func(c *Config) { c.Email.Host = "2001:db8::1" }, ""},

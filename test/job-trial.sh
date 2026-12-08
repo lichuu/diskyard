@@ -1,0 +1,260 @@
+#!/bin/sh
+# A trial of diskyard's backup jobs on a real machine: a restic job with an
+# LVM thin snapshot, folders fetched over SSH, a must-not-be-empty guard,
+# retention, a test restore and a heartbeat, started by the sandboxed service
+# and run by its own unit.
+#
+# Run as root on a FRESH throwaway VM, with the diskyard binary and the three
+# unit files next to this script; never on a machine you keep.
+#
+#   DISKYARD_TRIAL_SCRIPT=job-trial.sh DISKYARD_TRIAL_PVE=root@host \
+#   ./test/proxmox-trial.sh debian ubuntu arch
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+fails=0
+ok() { echo "PASS  $1"; }
+bad() { echo "FAIL  $1"; fails=$((fails + 1)); }
+check() {
+	name=$1; shift
+	if "$@" >/tmp/trial.out 2>&1; then ok "$name"; else bad "$name"; sed 's/^/      /' /tmp/trial.out | tail -12; fi
+}
+refuse() {
+	name=$1; shift
+	if "$@" >/tmp/trial.out 2>&1; then bad "$name (it succeeded)"; sed 's/^/      /' /tmp/trial.out | tail -6; else ok "$name"; fi
+}
+
+. /etc/os-release
+echo "=== $PRETTY_NAME, kernel $(uname -r)"
+case "$ID" in
+debian | ubuntu)
+	export DEBIAN_FRONTEND=noninteractive
+	apt-get update -qq >/dev/null
+	apt-get install -y -qq --no-install-recommends curl python3 ca-certificates restic rsync lvm2 thin-provisioning-tools openssh-client >/dev/null
+	;;
+arch)
+	pacman -Sy --noconfirm --needed curl python restic rsync lvm2 thin-provisioning-tools openssh >/dev/null
+	;;
+*) echo "unknown system $ID"; exit 2 ;;
+esac
+echo "=== $(restic version)"
+
+# --- what the job backs up
+# 1. a thin volume with a mounted filesystem, as a container's disk would be
+truncate -s 3G /srv/pv.img
+LOOP=$(losetup --find --show /srv/pv.img)
+check "lvm: a volume group with a thin pool and a thin volume" sh -c "pvcreate -q $LOOP && vgcreate -q tvg $LOOP && lvcreate -q -L 2G -T tvg/pool && lvcreate -q -V 1G -T tvg/pool -n vm-102-disk-0 && mkfs.ext4 -q /dev/tvg/vm-102-disk-0"
+mkdir -p /srv/ct102 && mount /dev/tvg/vm-102-disk-0 /srv/ct102
+echo "inside the container" >/srv/ct102/app.conf
+# 2. a "NAS" reached over SSH: this machine, by key
+mkdir -p /root/.ssh /srv/nas/gamesaves /srv/nas/backups/ab_20260101 /srv/nas/backups/ab_20260201
+echo save >/srv/nas/gamesaves/slot1.sav
+echo old >/srv/nas/backups/ab_20260101/appdata.tar
+echo new >/srv/nas/backups/ab_20260201/appdata.tar
+[ -f /root/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519
+cat /root/.ssh/id_ed25519.pub >>/root/.ssh/authorized_keys
+ssh-keyscan -t ed25519 localhost 2>/dev/null >>/root/.ssh/known_hosts
+check "ssh to the pretend NAS works by key" ssh -o BatchMode=yes root@localhost true
+# 3. plain folders; photos must never be empty
+mkdir -p /srv/photos /srv/etc-copy
+head -c 5000 /dev/urandom >/srv/photos/one.jpg
+head -c 9000 /dev/urandom >/srv/photos/two.jpg
+echo conf >/srv/etc-copy/fstab
+echo junk >/srv/etc-copy/scratch.tmp
+
+# --- a stand-in for Gatus's external-endpoint API: it records what it is sent
+cat >/tmp/gatus.py <<'PY'
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        open("/tmp/gatus.out", "a").write(self.path + " auth=" + self.headers.get("Authorization", "") + "\n")
+        self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 9912), H).serve_forever()
+PY
+python3 /tmp/gatus.py & gatuspid=$!
+: >/tmp/gatus.out
+
+# --- diskyard and the job
+install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
+install -m 0644 "$here/diskyard.service" "$here/diskyard-backup@.service" "$here/diskyard-backup-verify@.service" /etc/systemd/system/
+check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
+sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
+# "export" lines, as a file written for a shell script has them
+printf 'export RESTIC_PASSWORD=trial-restic-pass\nGATUS_URL=http://127.0.0.1:9912\nexport GATUS_TOKEN=trial-gatus-token\n' >/etc/diskyard/nightly.env
+chmod 600 /etc/diskyard/nightly.env
+mkdir -p /srv/restic-job
+check "restic: make the repository" env RESTIC_PASSWORD=trial-restic-pass restic -q -r /srv/restic-job init
+setjob() { # setjob KEY=JSON ... : write the job, with these fields changed
+	python3 - "$@" <<'PY'
+import json, sys
+job = {
+    "schedule": {"at": "03:00"}, "host": "trialhost", "tags": ["nightly"],
+    "sources": [
+        {"path": "/srv/etc-copy"},
+        {"path": "/srv/photos", "require_content": True},
+        {"lvm_snapshot": "tvg/vm-102-disk-0", "mount": "/mnt/restic-snap/ct102"},
+        {"pull": "root@localhost:/srv/nas/gamesaves/", "into": "/var/lib/restic-staging/nas/gamesaves"},
+        {"pull": "root@localhost:/srv/nas/backups/ab_*", "pick": "latest", "into": "/var/lib/restic-staging/nas/appdata"},
+    ],
+    "excludes": ["*.tmp"],
+    "retention": {"keep_last": 2, "prune_on": "daily", "max_unused": "10%"},
+    "verify": {"schedule": {"at": "12:00", "day_of_month": 1}, "read_data_subset": "50%", "restore_sample": True, "sample_under": ["/srv/photos"]},
+    "heartbeat": {"kind": "gatus", "url_env": "GATUS_URL", "token_env": "GATUS_TOKEN", "endpoint": "backups_nightly", "verify_endpoint": "backups_nightly-verify"},
+}
+for a in sys.argv[1:]:
+    k, v = a.split("=", 1)
+    job[k] = json.loads(v)
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c["backups"] = [{"name": "nightly", "kind": "restic", "repository": "/srv/restic-job", "env_file": "/etc/diskyard/nightly.env", "max_age_hours": 36, "host": "trialhost", "job": job}]
+json.dump(c, open(p, "w"), indent=2)
+PY
+}
+setjob
+systemctl daemon-reload
+check "diskyard starts under the sandboxed unit" systemctl enable --now diskyard
+sleep 2
+A=http://127.0.0.1:8480/api
+KA=$(diskyard key add trial-admin --role admin 2>/dev/null)
+KV=$(diskyard key add trial-viewer --role viewer 2>/dev/null)
+bk() { curl -s -H "Authorization: Bearer $KA" "$A/$1"; }
+post() { curl -s -o /tmp/post.out -w '%{http_code}' -X POST -H "Authorization: Bearer ${2:-$KA}" "$A/$1"; }
+# j EXPR: python expression over the job view "j" (and the whole entry "b")
+j() {
+	bk backups >/tmp/backups.json
+	python3 - "$1" <<'PY'
+import json, sys
+d = json.load(open("/tmp/backups.json"))
+b = [x for x in d["backups"] if x["name"] == "nightly"][0]
+j = b["job"]
+r = j.get("lastRun") or {}
+v = j.get("lastVerify") or {}
+print("run:", r.get("state"), r.get("trigger"), r.get("step"), "|", r.get("error"), "| verify:", v.get("state"), v.get("sampledFile"), v.get("error"), "| job error:", j.get("error"), j.get("startError"))
+sys.exit(0 if eval(sys.argv[1]) else 1)
+PY
+}
+wait_idle() { for i in $(seq ${1:-90}); do bk backups | grep -q '"running":true' || return 0; sleep 2; done; return 1; }
+# snaps: how many snapshots the repository holds (a script, so "sh -c" finds it)
+printf '%s\n' '#!/bin/sh' "RESTIC_PASSWORD=trial-restic-pass restic -r /srv/restic-job snapshots --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'" >/usr/local/bin/snaps
+chmod +x /usr/local/bin/snaps
+R="env RESTIC_PASSWORD=trial-restic-pass restic -r /srv/restic-job"
+
+echo "--- plan"
+check "plan prints the steps" sh -c 'diskyard backup plan nightly | tee /tmp/plan.out | grep -q lvcreate && grep -q "restic" /tmp/plan.out && grep -q rsync /tmp/plan.out'
+sed 's/^/      /' /tmp/plan.out | head -40
+refuse "plan shows no secret" grep -E "trial-restic-pass|trial-gatus-token" /tmp/plan.out
+check "plan changed nothing" sh -c '[ "$(snaps)" = 0 ] && ! lvs tvg/diskyard-nightly-vm-102-disk-0 >/dev/null 2>&1'
+check "backup list names the job" sh -c 'diskyard backup list | grep -q nightly'
+
+echo "--- a run started from the API"
+check "a viewer key may not start a run" sh -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KV"'" '$A'/backups/nightly/run)" = 403 ]'
+check "run now is accepted" sh -c '[ "$(curl -s -o /tmp/post.out -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/run)" = 202 ] || { cat /tmp/post.out; false; }'
+sleep 1
+wait_idle
+check "the run worked" j 'r.get("state") == "ok" and r.get("trigger") == "manual" and r.get("summary", {}).get("filesNew", 0) > 0'
+journalctl -u 'diskyard-backup@nightly' --no-pager | cut -d' ' -f6- | cut -c1-200 | tail -30 | sed 's/^/      /'
+check "one snapshot, from the job's host and tag" sh -c "$R snapshots --json | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s); sys.exit(0 if len(s)==1 and s[0][\"hostname\"]==\"trialhost\" and s[0][\"tags\"]==[\"nightly\"] else 1)'"
+$R ls latest >/tmp/ls.out 2>/dev/null
+check "it holds the file from inside the snapshotted volume" grep -qx /mnt/restic-snap/ct102/app.conf /tmp/ls.out
+check "it holds the folder fetched over SSH" grep -qx /var/lib/restic-staging/nas/gamesaves/slot1.sav /tmp/ls.out
+check "it holds the newest of the dated folders, not the older one" sh -c 'grep -q /var/lib/restic-staging/nas/appdata/appdata.tar /tmp/ls.out && [ "$(cat /var/lib/restic-staging/nas/appdata/appdata.tar)" = new ]'
+check "it holds the plain folders" sh -c 'grep -qx /srv/photos/one.jpg /tmp/ls.out && grep -qx /srv/etc-copy/fstab /tmp/ls.out'
+refuse "an excluded file is not in it" grep -q scratch.tmp /tmp/ls.out
+refuse "the snapshot volume is gone afterwards" lvs tvg/diskyard-nightly-vm-102-disk-0
+refuse "nothing is left mounted" mountpoint -q /mnt/restic-snap/ct102
+check "the live volume is still mounted and writable" sh -c 'echo more >>/srv/ct102/app.conf'
+check "Gatus was told it worked, with the token" sh -c 'cat /tmp/gatus.out; grep -q "/api/v1/endpoints/backups_nightly/external?.*success=true" /tmp/gatus.out && grep -q "auth=Bearer trial-gatus-token" /tmp/gatus.out'
+for i in $(seq 20); do j 'b["state"] == "ok"' >/dev/null 2>&1 && break; sleep 2; done
+check "the status check sees the new snapshot without being asked" sh -c 'curl -s -H "Authorization: Bearer '"$KA"'" '$A'/backups | python3 -c "import json,sys; b=json.load(sys.stdin)[\"backups\"][0]; print(b[\"state\"], b[\"summary\"], b[\"error\"]); sys.exit(0 if b[\"state\"]==\"ok\" else 1)"'
+check "the log can be read, by a viewer too" sh -c 'curl -s -H "Authorization: Bearer '"$KV"'" "'$A'/backups/nightly/log?which=run" | tee /tmp/log.out | grep -q lvcreate'
+refuse "no secret in the log, the history or the status" sh -c 'curl -s -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/history >>/tmp/log.out; cat /tmp/backups.json >>/tmp/log.out; grep -E "trial-restic-pass|trial-gatus-token" /tmp/log.out'
+
+echo "--- an empty folder that must not be empty"
+mv /srv/photos /srv/photos.away && mkdir /srv/photos
+: >/tmp/gatus.out
+post backups/nightly/run >/dev/null; sleep 1; wait_idle
+check "the run fails at the guard and says why" j 'r.get("state") == "failed" and "empty" in r.get("error", "")'
+check "nothing was backed up" sh -c '[ "$(snaps)" = 1 ]'
+refuse "its snapshot volume was removed all the same" lvs tvg/diskyard-nightly-vm-102-disk-0
+check "Gatus was told it failed, with the reason" sh -c 'cat /tmp/gatus.out; grep -q "success=false" /tmp/gatus.out && grep -q "error=.*empty" /tmp/gatus.out'
+check "the failure is a problem on the backups page" sh -c 'python3 -c "import json,sys; p=json.load(open(\"/tmp/backups.json\")).get(\"problems\") or []; print(p); sys.exit(0 if any(\"nightly\" in x[\"message\"] for x in p) else 1)"'
+rmdir /srv/photos && mv /srv/photos.away /srv/photos
+
+echo "--- leftovers of a crashed run"
+lvcreate -qq -s -n diskyard-nightly-vm-102-disk-0 tvg/vm-102-disk-0 && lvchange -qq -ay -K tvg/diskyard-nightly-vm-102-disk-0 && mkdir -p /mnt/restic-snap/ct102 && mount -o ro,noload /dev/tvg/diskyard-nightly-vm-102-disk-0 /mnt/restic-snap/ct102
+check "a stale snapshot is mounted, as a crash would leave it" mountpoint -q /mnt/restic-snap/ct102
+check "run by hand from the command line" diskyard backup run nightly
+check "the run worked over the leftovers" j 'r.get("state") == "ok"'
+check "the problem cleared" sh -c 'python3 -c "import json,sys; p=json.load(open(\"/tmp/backups.json\")).get(\"problems\") or []; print(p); sys.exit(1 if any(\"failed\" in x[\"message\"] for x in p) else 0)"'
+refuse "the snapshot volume is gone" lvs tvg/diskyard-nightly-vm-102-disk-0
+
+echo "--- retention"
+echo three >>/srv/etc-copy/fstab
+check "a third run" diskyard backup run nightly
+check "only the last two snapshots are kept" sh -c '[ "$(snaps)" = 2 ]'
+check "the run says it freed space" j 'r.get("pruned") is True'
+
+echo "--- test restore"
+: >/tmp/gatus.out
+check "test now is accepted" sh -c '[ "$(curl -s -o /tmp/post.out -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/verify)" = 202 ] || { cat /tmp/post.out; false; }'
+sleep 1; wait_idle
+check "the test worked and restored a file from photos" j 'v.get("state") == "ok" and v.get("sampledFile", "").startswith("/srv/photos/")'
+check "Gatus was told on the test's own endpoint" sh -c 'cat /tmp/gatus.out; grep -q "/api/v1/endpoints/backups_nightly-verify/external?.*success=true" /tmp/gatus.out'
+refuse "the restored copy was removed" sh -c 'ls /var/lib/diskyard/backup/nightly/restore/* 2>/dev/null | grep -q .'
+echo damaged >/tmp/pack; P=$(find /srv/restic-job/data -type f | head -1); cp "$P" /tmp/pack.keep; head -c 2000 /dev/urandom >"$P"
+setjob 'verify={"schedule":{"at":"12:00","day_of_month":1},"restore_sample":true}'
+systemctl restart diskyard; sleep 2
+refuse "a damaged repository fails the test" diskyard backup verify nightly
+check "and the page says so" j 'v.get("state") == "failed"'
+cp /tmp/pack.keep "$P"
+setjob; systemctl restart diskyard; sleep 2
+check "the test passes again once the repository is whole" diskyard backup verify nightly
+
+echo "--- a long run: a second start, a restart of diskyard, and a stop"
+head -c 150000000 /dev/urandom >/srv/photos/big.bin
+setjob 'limit_upload_kib=1500'
+systemctl restart diskyard; sleep 2
+: >/tmp/gatus.out
+post backups/nightly/run >/dev/null
+for i in $(seq 30); do mountpoint -q /mnt/restic-snap/ct102 && j 'j.get("step") == "backup"' >/dev/null 2>&1 && break; sleep 1; done
+check "the page shows it running, at the backup step" j 'j.get("running") is True and j.get("step") == "backup"'
+check "a second start is refused as already running" sh -c '[ "$(curl -s -o /tmp/post.out -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/run)" = 409 ] || { cat /tmp/post.out; false; }'
+refuse "a second run by hand is refused too" diskyard backup run nightly
+systemctl restart diskyard; sleep 3
+check "the run outlives a restart of diskyard" sh -c 'systemctl is-active "diskyard-backup@nightly" | grep -qx activating'
+check "and diskyard still shows it running" j 'j.get("running") is True'
+systemctl stop 'diskyard-backup@nightly'
+sleep 2
+check "a stopped run is recorded as failed" j 'r.get("state") == "failed" and not j.get("running")'
+refuse "the stop still removed the snapshot volume" lvs tvg/diskyard-nightly-vm-102-disk-0
+refuse "and unmounted it" mountpoint -q /mnt/restic-snap/ct102
+check "Gatus was told the stopped run failed" sh -c 'cat /tmp/gatus.out; grep -q "success=false" /tmp/gatus.out'
+refuse "the refused second run did not report a failure of its own" sh -c '[ "$(grep -c success=false /tmp/gatus.out)" -gt 1 ]'
+rm /srv/photos/big.bin
+
+echo "--- the schedule"
+AT=$(date -d '+2 minutes' +%H:%M 2>/dev/null || date -v+2M +%H:%M)
+setjob "schedule={\"at\":\"$AT\"}"
+systemctl restart diskyard
+echo "      scheduled for $AT, now $(date +%H:%M:%S)"
+for i in $(seq 100); do j 'r.get("trigger") == "schedule" and r.get("state") == "ok"' >/dev/null 2>&1 && break; sleep 3; done
+check "diskyard started the job on its schedule and it worked" j 'r.get("trigger") == "schedule" and r.get("state") == "ok"'
+check "the next run is tomorrow" j 'j.get("nextRun") is not None'
+sleep 70
+check "it ran once, not again a minute later" sh -c 'curl -s -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/history | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)[\"runs\"] if x[\"trigger\"]==\"schedule\"]; print(len(r)); sys.exit(0 if len(r)==1 else 1)"'
+
+echo "--- a job diskyard cannot start says so"
+systemctl stop diskyard
+mv /etc/systemd/system/diskyard-backup@.service /root/unit.away; systemctl daemon-reload
+systemctl start diskyard; sleep 2
+check "run now says the unit is not installed" sh -c 'c=$(curl -s -o /tmp/post.out -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/run); cat /tmp/post.out; [ "$c" != 202 ] && grep -q "diskyard-backup@" /tmp/post.out && ! grep -qi "internal" /tmp/post.out'
+mv /root/unit.away /etc/systemd/system/diskyard-backup@.service; systemctl daemon-reload
+
+kill $gatuspid 2>/dev/null
+refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" -u "diskyard-backup-verify@nightly" | grep -E "trial-restic-pass|trial-gatus-token"'
+check "service still running" systemctl is-active diskyard
+refuse "no sandbox denials or errors in the diskyard journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system|internal:"'
+echo "--- diskyard journal"
+journalctl -u diskyard --no-pager | cut -d' ' -f6- | cut -c1-170 | tail -20
+echo "=== $PRETTY_NAME: $fails failed"
+[ "$fails" -eq 0 ]

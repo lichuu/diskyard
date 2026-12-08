@@ -10,6 +10,7 @@ import (
 
 	"diskyard/internal/backup"
 	"diskyard/internal/clients"
+	"diskyard/internal/job"
 	"diskyard/internal/storage"
 	"diskyard/internal/system"
 )
@@ -130,6 +131,17 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, fresh func(ti
 	return *s.val, s.at, nil
 }
 
+// peek returns the last value and when it was read, without reading; ok is
+// false when nothing has been read yet.
+func (s *shared[T]) peek() (v T, at time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.val == nil {
+		return v, at, false
+	}
+	return *s.val, s.at, true
+}
+
 // scrubStorage removes the fake host's directory from every message.
 func (a *App) scrubStorage(r storage.Report) storage.Report {
 	for i := range r.Problems {
@@ -152,7 +164,10 @@ func (a *App) scrubStorage(r storage.Report) storage.Report {
 // BackupsView is the state of every configured backup, the problems among
 // them, and which backups cover each share.
 type BackupsView struct {
-	backup.Report
+	// Backups are in config order; each has its job, or null.
+	Backups []BackupView `json:"backups"`
+	// Checking is true while a check is running.
+	Checking bool             `json:"checking"`
 	Problems []backup.Problem `json:"problems"`
 	Shares   []ShareBackups   `json:"shares"`
 }
@@ -170,8 +185,10 @@ type ShareBackups struct {
 }
 
 // backupChecker returns the Checker for the configured backups, making it
-// (and restic's cache directory, <dir of state_file>/cache/restic, mode
-// 0700) the first time.
+// the first time, with the tools' directories under the state directory
+// (mode 0700, made when a backup of that kind is configured): restic's cache
+// <dir of state_file>/cache/restic, borg's home <dir of state_file>/borg,
+// and kopia's <dir of state_file>/kopia (its caches and logs).
 func (a *App) backupChecker() (*backup.Checker, error) {
 	h := &a.health
 	if h.checker != nil {
@@ -181,6 +198,7 @@ func (a *App) backupChecker() (*backup.Checker, error) {
 	stateDir := filepath.Dir(a.Sys.HostPath(a.Sys.Cfg.StateFile))
 	cacheDir := filepath.Join(stateDir, "cache", "restic")
 	borgDir := filepath.Join(stateDir, "borg")
+	kopiaDir := filepath.Join(stateDir, "kopia")
 	for i, b := range list {
 		// On the fake host an env file lives under its directory too.
 		if b.EnvFile != "" {
@@ -196,12 +214,23 @@ func (a *App) backupChecker() (*backup.Checker, error) {
 				return nil, &Error{Code: CodeInternal, Msg: "Could not make borg's directory: " + a.Sys.Scrub(err.Error())}
 			}
 		}
+		if b.Kind == backup.KindKopia {
+			if err := os.MkdirAll(kopiaDir, 0o700); err != nil {
+				return nil, &Error{Code: CodeInternal, Msg: "Could not make kopia's directory: " + a.Sys.Scrub(err.Error())}
+			}
+		}
 	}
 	runner, _ := a.Sys.Runner.(backup.Runner)
 	if runner == nil {
 		runner = noEnvRunner{}
 	}
-	c, err := backup.NewChecker(list, &backup.Prober{Runner: runner, CacheDir: cacheDir, BorgDir: borgDir, Now: func() time.Time { return a.now().UTC() }})
+	c, err := backup.NewChecker(list, &backup.Prober{
+		Runner: runner, CacheDir: cacheDir, BorgDir: borgDir, KopiaDir: kopiaDir,
+		// The kopia config file is checked on the host (the fake host in dev
+		// mode); the tool is given the path as configured.
+		HostPath: a.Sys.HostPath,
+		Now:      func() time.Time { return a.now().UTC() },
+	})
 	if err != nil {
 		return nil, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}
@@ -237,8 +266,9 @@ func (a *App) RunBackups(ctx context.Context) error {
 	return nil
 }
 
-// RecheckBackups asks the background check to run again now. It does
-// nothing without one, or within a minute of the last check starting.
+// RecheckBackups asks the background check to run again: now, or, within a
+// minute of the last check starting, once that minute is up. It does
+// nothing without a background check.
 func (a *App) RecheckBackups() {
 	h := &a.health
 	h.backupsMu.Lock()
@@ -246,6 +276,19 @@ func (a *App) RecheckBackups() {
 	h.backupsMu.Unlock()
 	if running {
 		c.Recheck()
+	}
+}
+
+// RecheckBackup asks the background check to look at the backup called name
+// again now, and only at it (a job's run or verify has just finished). It
+// does nothing without a background check.
+func (a *App) RecheckBackup(name string) {
+	h := &a.health
+	h.backupsMu.Lock()
+	c, running := h.checker, h.running
+	h.backupsMu.Unlock()
+	if running {
+		c.RecheckOne(name)
 	}
 }
 
@@ -277,7 +320,20 @@ func (a *App) backupsView(r backup.Report) (BackupsView, error) {
 		r.Backups[i].Summary = clean(r.Backups[i].Summary)
 		r.Backups[i].Error = clean(r.Backups[i].Error)
 	}
-	v := BackupsView{Report: r, Problems: problems, Shares: []ShareBackups{}}
+	v := BackupsView{Backups: []BackupView{}, Checking: r.Checking, Problems: problems, Shares: []ShareBackups{}}
+	for _, b := range r.Backups {
+		bv := BackupView{Status: b}
+		for _, e := range a.Sys.Cfg.Backups {
+			if e.Name == b.Name && e.Job != nil {
+				bv.Job = a.jobView(e)
+			}
+		}
+		v.Backups = append(v.Backups, bv)
+	}
+	// Failed job runs are problems of the backup too; a job whose state
+	// cannot be read says so in its own error.
+	jp, _ := a.jobProblems()
+	v.Problems = append(v.Problems, jp...)
 	if v.Problems == nil {
 		v.Problems = []backup.Problem{}
 	}
@@ -360,26 +416,7 @@ func (a *App) Clients(ctx context.Context) (ClientsView, error) {
 // redactURLPassword hides the password of a URL-style repository, such as
 // restic's rest:https://user:secret@host/, so a page, a tool result or an
 // alert never shows it: "rest:https://user:***@host/".
-func redactURLPassword(repo string) string {
-	i := strings.Index(repo, "://")
-	if i < 0 {
-		return repo
-	}
-	rest := repo[i+3:]
-	end := len(rest)
-	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
-		end = j
-	}
-	at := strings.LastIndex(rest[:end], "@")
-	if at < 0 {
-		return repo
-	}
-	user, pass, ok := strings.Cut(rest[:at], ":")
-	if !ok || pass == "" {
-		return repo
-	}
-	return repo[:i+3] + user + ":***" + rest[at:]
-}
+func redactURLPassword(repo string) string { return job.RedactURLPassword(repo) }
 
 // backupCleaner returns a function that scrubs the host root from a message
 // about the backups in r and hides any repository password in it.

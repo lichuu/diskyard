@@ -31,8 +31,21 @@ const (
 var alertSources = map[string][]string{
 	"storage":  {"disk:", "pool:", "storage:"},
 	"backups":  {"backup:"},
+	"jobs":     {"job:"},
 	"services": {"service:"},
 	"files":    {"files:", "samba:"},
+}
+
+// sourceOf names the source that owns key, "" for none.
+func sourceOf(key string) string {
+	for src, prefixes := range alertSources {
+		for _, p := range prefixes {
+			if strings.HasPrefix(key, p) {
+				return src
+			}
+		}
+	}
+	return ""
 }
 
 // notifiersMade counts every Notifier this process built, so a test can show
@@ -71,20 +84,38 @@ type gathered struct {
 	problems []alert.Problem
 	// failed names the sources that could not be read, with why.
 	failed map[string]string
+	// pending names the sources not read yet (the first storage probe or
+	// backup check after start), with a note; like failed they give no
+	// problems, but nothing is wrong.
+	pending map[string]string
 }
 
 // gatherProblems collects the problems of every source now. A source that
-// could not be read is named in failed and gives no problems; the caller
-// carries its earlier ones forward.
-func (a *App) gatherProblems(ctx context.Context) gathered {
-	g := gathered{failed: map[string]string{}}
+// could not be read is named in failed, and one not read yet in pending;
+// neither gives problems, and the caller carries their earlier ones
+// forward. With cached, storage comes only from the report the daemon
+// already holds (GET /api/health, /metrics, the heartbeat): nothing is
+// probed.
+func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
+	g := gathered{failed: map[string]string{}, pending: map[string]string{}}
 	add := func(key, text string) { g.problems = append(g.problems, alert.Problem{Key: key, Text: text}) }
 
 	// Storage: a backend that is present but could not be read means the
 	// report may be missing problems that are still there.
-	if v, err := a.Storage(ctx, false); err != nil {
-		g.failed["storage"] = err.Error()
+	var v StorageView
+	var err error
+	if cached {
+		rep, at, ok := a.health.storage.peek()
+		if !ok {
+			g.pending["storage"] = "Disks and pools have not been read yet since diskyard started; they are read in the background."
+		}
+		v = StorageView{Report: rep, CheckedAt: at}
 	} else {
+		v, err = a.Storage(ctx, false)
+	}
+	if err != nil {
+		g.failed["storage"] = err.Error()
+	} else if g.pending["storage"] == "" {
 		for _, s := range v.Sources {
 			if s.Available && s.Error != "" {
 				g.failed["storage"] = s.Name + ": " + s.Error
@@ -117,7 +148,19 @@ func (a *App) gatherProblems(ctx context.Context) gathered {
 			}
 		}
 		if !checked {
-			g.failed["backups"] = "not every backup has been checked yet"
+			g.pending["backups"] = "Not every backup has been checked yet since diskyard started."
+		}
+	}
+
+	// Backup jobs: a failed last run or verify, or a run that could not
+	// be started.
+	if a.HasJobs() {
+		jp, err := a.jobProblems()
+		if err != nil {
+			g.failed["jobs"] = a.Sys.Scrub(err.Error())
+		}
+		for _, p := range jp {
+			add(p.Key, p.Message)
 		}
 	}
 
@@ -176,8 +219,9 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// carryForward adds, for every source that could not be read, the problems
-// prev remembers from it, so a failed read never resolves an alert.
+// carryForward adds, for every source that could not be read or has not
+// been read yet, the problems prev remembers from it, so a failed read never
+// resolves an alert.
 func carryForward(g gathered, prev alert.State) []alert.Problem {
 	out := append([]alert.Problem(nil), g.problems...)
 	have := map[string]bool{}
@@ -193,13 +237,9 @@ func carryForward(g gathered, prev alert.State) []alert.Problem {
 		if have[k] {
 			continue
 		}
-		for src := range g.failed {
-			for _, prefix := range alertSources[src] {
-				if strings.HasPrefix(k, prefix) {
-					out = append(out, alert.Problem{Key: k, Text: prev.Problems[k].Text})
-					have[k] = true
-				}
-			}
+		if src := sourceOf(k); g.failed[src] != "" || g.pending[src] != "" {
+			out = append(out, alert.Problem{Key: k, Text: prev.Problems[k].Text})
+			have[k] = true
 		}
 	}
 	return out
@@ -259,14 +299,21 @@ func (a *App) alertCycle(ctx context.Context, n *alert.Notifier) {
 		fail(a.Sys.Scrub(err.Error()))
 		return
 	}
-	g := a.gatherProblems(ctx)
+	g := a.gatherProblems(ctx, false)
 	srcs := make([]string, 0, len(g.failed))
 	for s := range g.failed {
 		srcs = append(srcs, s)
 	}
+	for s := range g.pending {
+		srcs = append(srcs, s)
+	}
 	sort.Strings(srcs)
 	for _, s := range srcs {
-		log.Printf("alerts: %s could not be read (%s); its earlier problems are kept as they were", s, g.failed[s])
+		why := g.failed[s]
+		if why == "" {
+			why = "not checked yet"
+		}
+		log.Printf("alerts: %s could not be read (%s); its earlier problems are kept as they were", s, why)
 	}
 	next, events := alert.Evaluate(prev, carryForward(g, prev), a.now().UTC(), a.Sys.Cfg.Alerts.Options())
 	counts := map[alert.Kind]int{}
@@ -312,7 +359,8 @@ type AlertsView struct {
 // AlertDestination is one place alerts go.
 type AlertDestination struct {
 	Name string `json:"name"`
-	// Kind is the webhook format (ntfy, discord, slack, json) or "email".
+	// Kind is the webhook format (ntfy, discord, slack, json, gotify, pushover,
+	// telegram or apprise) or "email".
 	Kind string `json:"kind"`
 	// To lists the addresses, for email.
 	To []string `json:"to,omitempty"`
@@ -333,7 +381,7 @@ func (a *App) Alerts(ctx context.Context) (AlertsView, error) {
 	v := AlertsView{Destinations: []AlertDestination{}, Current: []CurrentAlert{}}
 	cfg := a.Sys.Cfg.Alerts
 	if cfg == nil {
-		for _, p := range a.gatherProblems(ctx).problems {
+		for _, p := range a.gatherProblems(ctx, false).problems {
 			v.Current = append(v.Current, CurrentAlert{Key: p.Key, Text: alert.CleanText(p.Text, p.Key)})
 		}
 		return v, nil

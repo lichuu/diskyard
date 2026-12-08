@@ -14,6 +14,7 @@ import (
 
 	"diskyard/internal/alert"
 	"diskyard/internal/fileutil"
+	"diskyard/internal/heartbeat"
 )
 
 // Config is the site-specific part of an install. Nothing about a particular
@@ -39,12 +40,17 @@ type Config struct {
 	SecureCookies bool `json:"secure_cookies"`
 	// OIDC, when set, offers single sign-on through an OpenID provider.
 	OIDC *OIDCConfig `json:"oidc,omitempty"`
-	// Backups are the backups whose state diskyard reports (internal/backup);
-	// it never runs them.
+	// Backups are the backups whose state diskyard reports (internal/backup).
+	// A restic entry with a job is also run by diskyard (internal/job).
 	Backups []BackupConfig `json:"backups,omitempty"`
 	// Alerts, when set, sends problems to webhooks or email
 	// (internal/alert). Only "diskyard serve" sends them.
 	Alerts *alert.Config `json:"alerts,omitempty"`
+	// Heartbeat, when set, pushes diskyard's overall health to a monitor
+	// (Gatus, Healthchecks.io or Uptime Kuma) every few minutes, so a dead
+	// diskyard shows there as a missed heartbeat (internal/heartbeat). Only
+	// "diskyard serve" sends it.
+	Heartbeat *heartbeat.Config `json:"heartbeat,omitempty"`
 	// MCPAllowChanges offers the changing MCP tools over HTTP (POST /mcp) to
 	// admin API keys. Off, every key gets the read-only tools only. The
 	// stdio server ("diskyard mcp") has its own --allow-changes flag.
@@ -238,6 +244,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Alerts != nil {
 		if err := c.Alerts.Validate(); err != nil {
+			return err
+		}
+	}
+	if c.Heartbeat != nil {
+		if err := c.Heartbeat.Validate(); err != nil {
 			return err
 		}
 	}

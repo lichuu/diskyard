@@ -68,13 +68,13 @@ func (c *cli) keyAdd(args []string) error {
 	var h hostFlags
 	var role string
 	fs := c.newFlags("key add", &h)
-	fs.StringVar(&role, "role", app.KeyRoleViewer, "viewer (reads only) or admin")
+	fs.StringVar(&role, "role", app.KeyRoleViewer, "viewer (reads only), admin, or monitor (reads only /api/health and /metrics)")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
 	}
-	if role != app.KeyRoleViewer && role != app.KeyRoleAdmin {
-		return usagef("--role must be viewer or admin")
+	if role != app.KeyRoleViewer && role != app.KeyRoleAdmin && role != app.KeyRoleMonitor {
+		return usagef("--role must be viewer, admin or monitor")
 	}
 	a, err := c.open(h)
 	if err != nil {

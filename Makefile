@@ -51,7 +51,7 @@ dev: .dev/gocache
 NODE_IMAGE ?= node:24-bookworm
 ui:
 	docker run --rm --user "$(UID):$(GID)" -e HOME=/tmp -e npm_config_cache=/src/.dev/npm \
-		-v "$(CURDIR)":/src -w /src/ui $(NODE_IMAGE) sh -c 'npm ci --no-audit --no-fund && npm run check && npm run build'
+		-v "$(CURDIR)":/src -w /src/ui $(NODE_IMAGE) sh -c 'npm ci --no-audit --no-fund && npm run check && npm test && npm run build'
 
 # Everything that must pass before a change is called done, short of the
 # real-machine trial (test/proxmox-trial.sh): Go checks, the UI build, every

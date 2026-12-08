@@ -301,7 +301,7 @@ func (s *Server) Handler() http.Handler {
 		// without a CORS preflight, which diskyard never grants. A bearer
 		// header that matches no key is refused without looking at the
 		// cookie, so skipping the check cannot let a cookie through.
-		if _, ok := bearerToken(r); ok && (isAPIPath(r.URL.Path) || r.URL.Path == "/mcp") {
+		if _, ok := bearerToken(r); ok && (isAPIPath(r.URL.Path) || r.URL.Path == "/mcp" || r.URL.Path == "/metrics") {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -311,33 +311,41 @@ func (s *Server) Handler() http.Handler {
 
 func isAPIPath(p string) bool { return p == "/api" || strings.HasPrefix(p, "/api/") }
 
-// routes are the API routes that need a session, by ServeMux pattern.
-// requireSession decides from the pattern what a viewer may call.
+// routes are the routes that need a session or a key, by ServeMux pattern:
+// every /api route but session and login, and /metrics (top-level, where
+// Prometheus looks). requireSession decides from the pattern what a viewer
+// or a monitor key may call.
 func (s *Server) routes() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
-		"POST /api/logout":               s.handleLogout,
-		"GET /api/state":                 s.handleState,
-		"POST /api/shares":               s.handleCreateShare,
-		"PUT /api/shares/{name}":         s.handleUpdateShare,
-		"DELETE /api/shares/{name}":      s.handleDeleteShare,
-		"POST /api/apply":                s.handleApply,
-		"POST /api/preview":              s.handlePreview,
-		"POST /api/users":                s.handleAddUser,
-		"PUT /api/users/{name}/password": s.handleSetPassword,
-		"DELETE /api/users/{name}":       s.handleDeleteUser,
-		"GET /api/audit":                 s.handleAudit,
-		"GET /api/storage":               s.handleStorage,
-		"GET /api/backups":               s.handleBackups,
-		"POST /api/backups/check":        s.handleBackupsCheck,
-		"GET /api/clients":               s.handleClients,
-		"GET /api/alerts":                s.handleAlerts,
-		"POST /api/alerts/test":          s.handleAlertsTest,
-		"GET /api/folders":               s.handleFolders,
-		"POST /api/folders":              s.handleCreateFolder,
-		"PUT /api/folders":               s.handleSetFolder,
-		"GET /api/keys":                  s.handleKeys,
-		"POST /api/keys":                 s.handleCreateKey,
-		"DELETE /api/keys/{id}":          s.handleRevokeKey,
+		"POST /api/logout":                s.handleLogout,
+		"GET /api/state":                  s.handleState,
+		"POST /api/shares":                s.handleCreateShare,
+		"PUT /api/shares/{name}":          s.handleUpdateShare,
+		"DELETE /api/shares/{name}":       s.handleDeleteShare,
+		"POST /api/apply":                 s.handleApply,
+		"POST /api/preview":               s.handlePreview,
+		"POST /api/users":                 s.handleAddUser,
+		"PUT /api/users/{name}/password":  s.handleSetPassword,
+		"DELETE /api/users/{name}":        s.handleDeleteUser,
+		"GET /api/audit":                  s.handleAudit,
+		"GET /api/storage":                s.handleStorage,
+		"GET /api/backups":                s.handleBackups,
+		"POST /api/backups/check":         s.handleBackupsCheck,
+		"POST /api/backups/{name}/run":    s.handleJobRun,
+		"POST /api/backups/{name}/verify": s.handleJobVerify,
+		"GET /api/backups/{name}/log":     s.handleJobLog,
+		"GET /api/backups/{name}/history": s.handleJobHistory,
+		"GET /api/clients":                s.handleClients,
+		"GET /api/alerts":                 s.handleAlerts,
+		"POST /api/alerts/test":           s.handleAlertsTest,
+		"GET /api/folders":                s.handleFolders,
+		"POST /api/folders":               s.handleCreateFolder,
+		"PUT /api/folders":                s.handleSetFolder,
+		"GET /api/health":                 s.handleHealth,
+		"GET /metrics":                    s.handleMetrics,
+		"GET /api/keys":                   s.handleKeys,
+		"POST /api/keys":                  s.handleCreateKey,
+		"DELETE /api/keys/{id}":           s.handleRevokeKey,
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -348,11 +356,20 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 
 // Roles. The admin password always gives admin; single sign-on gives admin
 // or viewer by its allow lists; demo visitors are admin of the pretend
-// server.
+// server. Monitor is for API keys only: it may read monitorRoutes and
+// nothing else.
 const (
-	RoleAdmin  = "admin"
-	RoleViewer = "viewer"
+	RoleAdmin   = "admin"
+	RoleViewer  = "viewer"
+	RoleMonitor = "monitor"
 )
+
+// monitorRoutes are the only routes a monitor key may call (with GET or
+// HEAD): the overall health and the Prometheus metrics. Every role may.
+var monitorRoutes = map[string]bool{
+	"GET /api/health": true,
+	"GET /metrics":    true,
+}
 
 // viewerPOSTs are the only routes other than GET a viewer may call: they
 // change nothing. Every other method and route is refused to viewers, so a
@@ -388,7 +405,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
-		if isAPIPath(r.URL.Path) || r.URL.Path == "/mcp" {
+		if isAPIPath(r.URL.Path) || r.URL.Path == "/mcp" || r.URL.Path == "/metrics" {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
@@ -424,6 +441,10 @@ var statusOf = map[string]int{
 	app.CodeNotFound: http.StatusNotFound,
 	app.CodeInternal: http.StatusInternalServerError,
 	app.CodeBusy:     http.StatusConflict,
+	app.CodeRunning:  http.StatusConflict,
+	// systemd would not start a backup job's unit: the operator fixes it
+	// on the host (installs the unit), so it is not a 500.
+	app.CodeStartFailed: http.StatusServiceUnavailable,
 }
 
 // fail writes err as an API error. Only app.Error messages are shown; anything
@@ -450,6 +471,12 @@ func (s *Server) logResult(action, target string, err error) {
 		return
 	}
 	var ae *app.Error
+	if errors.As(err, &ae) && ae.Code == app.CodeStartFailed {
+		// The sentence is built by diskyard from systemctl's answer, never
+		// from the request, and says what to fix.
+		s.Log.Printf("%s %q: %s: %s", action, target, ae.Code, ae.Msg)
+		return
+	}
 	if errors.As(err, &ae) && ae.Code != app.CodeInternal {
 		s.Log.Printf("%s %q: %s", action, target, ae.Code)
 		return
@@ -571,6 +598,13 @@ func actorContext(r *http.Request, actor string) context.Context {
 // Anything that is not a known role is refused as a viewer would be.
 func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if monitorRoutes[pattern] {
+			// Monitors (Prometheus, Gatus) read the challenge to know to
+			// send a bearer key.
+			if _, hasKey := bearerToken(r); !hasKey && !s.validSession(r) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="diskyard"`)
+			}
+		}
 		p, ok := s.principalOf(w, r, "api")
 		if !ok {
 			return
@@ -587,7 +621,12 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 			}
 			writeError(w, http.StatusForbidden, "forbidden", msg)
 		}
+		reading := r.Method == http.MethodGet || r.Method == http.MethodHead
 		switch {
+		case p.role != RoleAdmin && p.role != RoleViewer && !(monitorRoutes[pattern] && reading):
+			// A monitor key, or any role not known here: default deny.
+			refuse("a monitor key", "This key is a monitor key: it can read only /api/health and /metrics.")
+			return
 		case p.role != RoleAdmin && !viewerMay(pattern, r.Method):
 			if p.key {
 				refuse("a viewer key", "This key can look but not change anything.")
@@ -666,7 +705,47 @@ func (s *Server) roleOf(r *http.Request) string {
 
 // features tells the UI which pages to show.
 func (s *Server) features() map[string]bool {
-	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "audit": true, "clients": true, "folders": true, "keys": !s.Demo}
+	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "backupJobs": s.App.HasJobs(),
+		"audit": true, "clients": true, "folders": true, "keys": !s.Demo}
+}
+
+// handleHealth is the overall answer: 200 with the status, or with
+// ?strict=1, 503 when the status is not ok, so a plain HTTP monitor (an
+// Uptime Kuma HTTP monitor, Gatus [STATUS] == 200) can watch it.
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	strict := false
+	switch r.URL.Query().Get("strict") {
+	case "", "0":
+	case "1":
+		strict = true
+	default:
+		s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "strict must be 1 or 0."})
+		return
+	}
+	v, err := s.App.Health(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	v.Version = s.Version
+	status := http.StatusOK
+	if strict && v.Status != app.HealthOK {
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, v)
+}
+
+// handleMetrics is the Prometheus exposition, read from what the daemon
+// holds.
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	data, err := s.App.Metrics(r.Context(), s.Version)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", app.MetricsContentType)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data) // the status is sent; a failed write means the scraper left
 }
 
 // handleClients returns who is connected now, read at most every 10 seconds.
@@ -735,6 +814,49 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBackupsCheck(w http.ResponseWriter, r *http.Request) {
 	s.App.RecheckBackups()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleJobRun starts a backup run of the job now; 202 with what was
+// started, 409 while it runs. The app audits it as backup.run.
+func (s *Server) handleJobRun(w http.ResponseWriter, r *http.Request) { s.startJob(w, r, false) }
+
+// handleJobVerify starts a verify run now, audited as backup.verify.
+func (s *Server) handleJobVerify(w http.ResponseWriter, r *http.Request) { s.startJob(w, r, true) }
+
+func (s *Server) startJob(w http.ResponseWriter, r *http.Request, verify bool) {
+	name := r.PathValue("name")
+	res, err := s.App.RunJob(r.Context(), name, verify)
+	action := "backup run"
+	if verify {
+		action = "backup verify"
+	}
+	s.logResult(action, name, err)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, res)
+}
+
+// handleJobLog returns the end of the latest run's log (?which=run, the
+// default) or verify's (?which=verify).
+func (s *Server) handleJobLog(w http.ResponseWriter, r *http.Request) {
+	v, err := s.App.JobLog(r.PathValue("name"), r.URL.Query().Get("which"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// handleJobHistory returns the job's last 30 finished runs, newest first.
+func (s *Server) handleJobHistory(w http.ResponseWriter, r *http.Request) {
+	runs, err := s.App.JobHistory(r.PathValue("name"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

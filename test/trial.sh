@@ -145,8 +145,9 @@ check "CLI: dry run changes nothing" sh -c 'diskyard share add dry --path /srv/m
 
 # --- who is connected, read by the sandboxed service
 # smbclient stays connected for as long as its input stays open.
-(echo ls; sleep 8) | smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' >/dev/null 2>&1 &
-sleep 3
+# The list is read at most once every 10 seconds, so wait past that.
+(echo ls; sleep 25) | smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' >/dev/null 2>&1 &
+sleep 12
 check "API: connected clients shows the open SMB session" sh -c "curl -s -b $J $A/clients | tee /dev/stderr | grep -q scanner"
 check "CLI: clients shows the open SMB session" sh -c '{ diskyard clients; smbstatus --json | head -c 1500; } | tee /dev/stderr | grep -q scanner'
 wait
@@ -360,6 +361,40 @@ setbackups '[{"name":"moved","kind":"borg","repository":"/srv/borg-loc2","env_fi
 recheck
 check "borg remembers the new address after one yes" python3 /tmp/b.py moved ok
 refuse "no borg passphrase in the journal" sh -c 'journalctl -u diskyard --no-pager | grep -q trial-borg-pass'
+# --- Kopia: a real repository, read through diskyard's own read-only
+# connection file. The binary comes from Kopia's release page because no
+# distribution packages it.
+KV=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/kopia/kopia/releases/latest | sed 's|.*/v||')
+check "kopia: install $KV" sh -c "curl -fsSL https://github.com/kopia/kopia/releases/download/v$KV/kopia-$KV-linux-x64.tar.gz | tar -xz -C /tmp && install -m 755 /tmp/kopia-$KV-linux-x64/kopia /usr/bin/kopia && kopia --version"
+mkdir -p /srv/kopia-repo
+export KOPIA_CHECK_FOR_UPDATES=false
+check "kopia: make a repository and a snapshot" env KOPIA_PASSWORD=trial-kopia-pass sh -c 'kopia repository create filesystem --path /srv/kopia-repo --config-file /etc/kopia-maker.config >/dev/null 2>&1 && kopia snapshot create /srv/payload --config-file /etc/kopia-maker.config >/dev/null 2>&1'
+check "kopia: diskyard's read-only connection" env KOPIA_PASSWORD=trial-kopia-pass sh -c 'kopia repository connect filesystem --path /srv/kopia-repo --config-file /etc/diskyard/kopia.config --readonly --no-persist-credentials >/dev/null 2>&1'
+ls -la /etc/diskyard/ | grep -i kopia
+name=kopia; envfile 'KOPIA_PASSWORD=trial-kopia-pass'
+name=kopiawrong; envfile 'KOPIA_PASSWORD=not-the-password'
+name=kopianone; envfile 'KOPIA_CHECK_FOR_UPDATES=false'
+KH=$(hostname)
+setbackups '[
+ {"name":"kgood","kind":"kopia","repository":"'$E'/kopia.config","env_file":"'$E'/kopia.env"},
+ {"name":"khost","kind":"kopia","repository":"'$E'/kopia.config","env_file":"'$E'/kopia.env","host":"'$KH'"},
+ {"name":"kother","kind":"kopia","repository":"'$E'/kopia.config","env_file":"'$E'/kopia.env","host":"some-other-host"},
+ {"name":"kwrong","kind":"kopia","repository":"'$E'/kopia.config","env_file":"'$E'/kopiawrong.env"},
+ {"name":"knone","kind":"kopia","repository":"'$E'/kopia.config","env_file":"'$E'/kopianone.env"},
+ {"name":"kmissing","kind":"kopia","repository":"'$E'/kopia-absent.config","env_file":"'$E'/kopia.env"}
+]'
+recheck
+check "kopia repository with a fresh snapshot: ok" python3 /tmp/b.py kgood ok
+check "kopia, this host only: ok" python3 /tmp/b.py khost ok
+check "kopia, a host with no snapshots: never backed up" python3 /tmp/b.py kother never
+check "kopia with the wrong password: failed with advice" python3 /tmp/b.py kwrong failed KOPIA_PASSWORD
+check "kopia with no password: failed with advice, not a prompt" python3 /tmp/b.py knone failed KOPIA_PASSWORD
+check "kopia connection file that does not exist: failed with advice" python3 /tmp/b.py kmissing failed "kopia repository connect"
+check "kopia: the folder it holds is listed" sh -c 'grep -o "\"paths\":\[[^]]*\]" /tmp/backups.json | grep -q /srv/payload'
+recheck
+check "kopia: still ok on a second look" python3 /tmp/b.py kgood ok
+refuse "no kopia password in the journal" sh -c 'journalctl -u diskyard --no-pager | grep -q trial-kopia-pass'
+check "kopia: the maker can still snapshot after diskyard looked" env KOPIA_PASSWORD=trial-kopia-pass sh -c 'kopia snapshot create /srv/payload --config-file /etc/kopia-maker.config >/dev/null 2>&1'
 setbackups '[]'
 systemctl restart diskyard; sleep 1
 check "CLI: key rm the admin key" diskyard key rm trial-admin
