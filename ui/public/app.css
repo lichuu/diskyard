@@ -668,3 +668,17 @@ button, .btn, .tab, summary, label.check, .wordmark { -webkit-user-select: none;
   body { padding-bottom: 0; }
   main { padding-bottom: calc(3rem + env(safe-area-inset-bottom)); }
 }
+
+/* The More sheet rises from the bottom, where the thumb is and where no
+   phone draws a clock or a status pill over it. Sections sit two to a row so
+   the sheet stays in the lower half of a tall screen. */
+dialog:has(> .more-head) { margin-top: auto; margin-bottom: max(0.75rem, env(safe-area-inset-bottom)); width: min(30rem, calc(100vw - 1.5rem)); padding: 1.1rem 1.1rem 1.25rem; }
+dialog:has(> .more-head) .more-list { grid-template-columns: 1fr 1fr; margin-top: 0.75rem; }
+/* On a phone the top right corner can sit under the system's clock or status
+   pill, so a dialog's Close goes on the left, before its title, as phone
+   sheets have it. */
+@media (max-width: 639px) {
+  dialog .bar > .btn:last-child { order: -1; margin-left: -0.5rem; }
+  dialog .bar > .spacer { display: none; }
+  dialog .bar { gap: 0.5rem; }
+}
