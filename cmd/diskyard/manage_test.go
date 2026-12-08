@@ -441,7 +441,7 @@ func TestStorageAndBackupsCommands(t *testing.T) {
 	}
 	out := run("storage")
 	for _, want := range []string{"/dev/sda", "4.0 TB", "/dev/sdi", "Pools: none found.",
-		"sdi: smartctl could not read this disk: /dev/sdi: Unknown USB bridge",
+		"no SMART", "sdi: The USB adapter this disk is connected through does not pass SMART on to smartctl (Unknown USB bridge",
 		"Problems (1):\n  - Disk sda (Disk A, serial S1) has reallocated 3 sectors"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("storage lacks %q:\n%s", want, out)

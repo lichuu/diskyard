@@ -334,6 +334,9 @@ func (c *cli) serve(args []string) error {
 	// limits: diskyard-volume@.service makes those changes for it.
 	a.VolumeHelper = sys.Root == ""
 	ws := web.New(a, hash, sys.Cfg.SecureCookies, version, logger)
+	if ws.TrustedProxies, err = system.ParseTrustedProxies(sys.Cfg.TrustedProxies); err != nil {
+		return err
+	}
 	if o := sys.Cfg.OIDC; o != nil {
 		secret := ""
 		if o.ClientSecretFile != "" {

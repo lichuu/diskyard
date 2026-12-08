@@ -129,8 +129,20 @@ func (a *App) testSSH(ctx context.Context, name string) (job.SSHTest, error) {
 
 // TestSSHHere runs the test in this process, with this process's keys: the
 // command line (as root, which is who runs the backups) and the unit.
-// save keeps the result for the web service.
+// save keeps the result for the web service. Audited as backup.test-ssh
+// like TestSSH, except with save: that is the unit TestSSH starts, whose
+// line TestSSH writes.
 func (a *App) TestSSHHere(ctx context.Context, name string, save bool) (job.SSHTest, error) {
+	t, err := a.testSSHHere(ctx, name, save)
+	if !save {
+		if lerr := a.record(ctx, "backup.test-ssh", name, outcome(err), nil, false); lerr != nil {
+			a.auditWarning(lerr)
+		}
+	}
+	return t, err
+}
+
+func (a *App) testSSHHere(ctx context.Context, name string, save bool) (job.SSHTest, error) {
 	j, err := a.Job(name)
 	if err != nil {
 		return job.SSHTest{}, err

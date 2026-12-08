@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
   import { fail, onLive } from '../lib/store.svelte';
-  import { ago, when } from '../lib/format';
+  import { ago, when, actorName } from '../lib/format';
   import type { AuditEntry } from '../lib/types';
 
   let entries = $state<AuditEntry[] | null>(null);
@@ -66,8 +66,9 @@
 {:else}
   <ol class="deck activity">
     {#each entries as e, i (i)}
+      {@const by = actorName(e.actor)}
       <li class={e.outcome === 'ok' ? '' : 'refused'}>
-        <span class="what"><strong>{e.actor || 'Someone'}</strong> {what(e)}{#if e.outcome !== 'ok'}<span class="why">{why[e.outcome] ?? e.outcome}</span>{/if}</span>
+        <span class="what"><strong title={by.full || undefined}>{by.name}</strong> {what(e)}{#if e.outcome !== 'ok'}<span class="why">{why[e.outcome] ?? e.outcome}</span>{/if}</span>
         <span class="note">{vias[e.via] ?? e.via}</span>
         <time class="note" datetime={e.time} title={when(e.time)}>{ago(e.time)}</time>
       </li>

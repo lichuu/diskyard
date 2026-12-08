@@ -142,7 +142,7 @@ func (f *HealthFile) check(now time.Time) error {
 			default:
 				return fmt.Errorf("the health of %s has an unknown status", d.Path)
 			}
-			if !cleanText(h.Error, maxHealthText) {
+			if !cleanText(h.Error, maxHealthText) || !cleanText(h.Note, maxHealthText) {
 				return fmt.Errorf("the health error of %s is too long or holds control characters", d.Path)
 			}
 		}

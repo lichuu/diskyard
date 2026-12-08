@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +60,9 @@ type Server struct {
 	// DemoResetMinutes is how often the demo goes back to its sample data,
 	// 0 for never; shown to visitors.
 	DemoResetMinutes int
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For header
+	// is believed (config trusted_proxies; see clientAddr).
+	TrustedProxies []netip.Prefix
 
 	mu sync.Mutex
 	// Keyed by the SHA-256 of the token, so the map lookup does not compare
@@ -933,7 +937,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	now := s.Now()
 	ok, wait, first, summary := s.loginThrottle.allow(now)
 	if first {
-		s.Log.Printf("login from %s: throttled", r.RemoteAddr)
+		s.Log.Printf("login from %s: throttled", s.clientAddr(r))
 		s.App.RecordSession(actorContext(r, "admin"), "login.failed", "", "rate_limited")
 	}
 	if summary > 0 {
@@ -946,7 +950,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.PasswordHash == "" {
-		s.Log.Printf("login from %s: no admin password configured", r.RemoteAddr)
+		s.Log.Printf("login from %s: no admin password configured", s.clientAddr(r))
 		writeError(w, http.StatusUnauthorized, "unauthorized", "No admin password is set; run \"diskyard passwd\" on the host.")
 		return
 	}
@@ -957,7 +961,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		s.loginThrottle.fail(now)
-		s.Log.Printf("login from %s: wrong password", r.RemoteAddr)
+		s.Log.Printf("login from %s: wrong password", s.clientAddr(r))
 		s.App.RecordSession(actorContext(r, "admin"), "login.failed", "", "unauthorized")
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Wrong password.")
 		return
@@ -969,7 +973,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setCookie(w, token, int(sessionLifetime/time.Second))
-	s.Log.Printf("login from %s: ok", r.RemoteAddr)
+	s.Log.Printf("login from %s: ok", s.clientAddr(r))
 	s.App.RecordSession(actorContext(r, "admin"), "login", "", "ok")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1008,7 +1012,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.streams.endSession(tokenKey(c.Value), byeSignedOut)
 	}
 	s.setCookie(w, "", -1)
-	s.Log.Printf("logout from %s: ok", r.RemoteAddr)
+	s.Log.Printf("logout from %s: ok", s.clientAddr(r))
 	w.WriteHeader(http.StatusNoContent)
 }
 

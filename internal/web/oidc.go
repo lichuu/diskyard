@@ -161,14 +161,14 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	var err error
 	for _, p := range []*string{&state, &nonce, &verifier} {
 		if *p, err = oidc.Random(); err != nil {
-			s.Log.Printf("login via oidc from %s: %q", r.RemoteAddr, err.Error())
+			s.Log.Printf("login via oidc from %s: %q", s.clientAddr(r), err.Error())
 			s.oidcFail(w, http.StatusInternalServerError, "Could not start the sign-in; see the server log.")
 			return
 		}
 	}
 	target, err := s.OIDC.Provider.AuthURL(r.Context(), state, nonce, verifier)
 	if err != nil {
-		s.Log.Printf("login via oidc from %s: %q", r.RemoteAddr, err.Error())
+		s.Log.Printf("login via oidc from %s: %q", s.clientAddr(r), err.Error())
 		s.oidcFail(w, http.StatusBadGateway, providerMessage(err))
 		return
 	}
@@ -205,24 +205,24 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	state := q.Get("state")
 	c, err := r.Cookie(oidcCookie)
 	if err != nil || c.Value == "" {
-		s.Log.Printf("login via oidc from %s: no sign-in cookie", r.RemoteAddr)
+		s.Log.Printf("login via oidc from %s: no sign-in cookie", s.clientAddr(r))
 		s.oidcFail(w, http.StatusBadRequest, "This sign-in was not started in this browser, or it took longer than 10 minutes. Start again.")
 		return
 	}
 	if state == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
-		s.Log.Printf("login via oidc from %s: state does not match the sign-in cookie", r.RemoteAddr)
+		s.Log.Printf("login via oidc from %s: state does not match the sign-in cookie", s.clientAddr(r))
 		s.oidcFail(w, http.StatusBadRequest, "This sign-in does not match the one started in this browser. Start again.")
 		return
 	}
 	pending, ok := s.OIDC.take(state, s.Now())
 	if !ok {
-		s.Log.Printf("login via oidc from %s: unknown, used or expired state", r.RemoteAddr)
+		s.Log.Printf("login via oidc from %s: unknown, used or expired state", s.clientAddr(r))
 		s.oidcFail(w, http.StatusBadRequest, "This sign-in has expired or was already used. Start again.")
 		return
 	}
 	if e := q.Get("error"); e != "" {
 		desc := truncate(q.Get("error_description"))
-		s.Log.Printf("login via oidc from %s: provider error %q %q", r.RemoteAddr, truncate(e), desc)
+		s.Log.Printf("login via oidc from %s: provider error %q %q", s.clientAddr(r), truncate(e), desc)
 		msg := "The sign-in provider refused: " + truncate(e)
 		if desc != "" {
 			msg += " (" + desc + ")"
@@ -232,19 +232,19 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	code := q.Get("code")
 	if code == "" {
-		s.Log.Printf("login via oidc from %s: no code", r.RemoteAddr)
+		s.Log.Printf("login via oidc from %s: no code", s.clientAddr(r))
 		s.oidcFail(w, http.StatusBadRequest, "The sign-in provider sent no authorization code.")
 		return
 	}
 	raw, err := s.OIDC.Provider.Exchange(r.Context(), code, pending.verifier)
 	if err != nil {
-		s.Log.Printf("login via oidc from %s: %q", r.RemoteAddr, err.Error())
+		s.Log.Printf("login via oidc from %s: %q", s.clientAddr(r), err.Error())
 		s.oidcFail(w, http.StatusBadGateway, providerMessage(err))
 		return
 	}
 	claims, err := s.OIDC.Provider.Verify(r.Context(), raw, pending.nonce)
 	if err != nil {
-		s.Log.Printf("login via oidc from %s: %q", r.RemoteAddr, err.Error())
+		s.Log.Printf("login via oidc from %s: %q", s.clientAddr(r), err.Error())
 		s.recordOIDCFailure(r, &s.oidcUnauthorized, "", "unauthorized")
 		s.oidcFail(w, http.StatusForbidden, providerMessage(err))
 		return

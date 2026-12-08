@@ -66,11 +66,13 @@ run --run backup-job 'click=button|Open the demo' 'click=button|Backups' 'see=02
 run --run clients 'click=button|Open the demo' 'click=button|Connected' 'see=alice' 'see=SMB 3.1.1' 'see=SMB 1 (old, insecure)' 'see=NFS 4.2' shot=clients
 run --run alerts 'click=button|Open the demo' 'click=button|Alerts' 'see=Backup local is stale' 'see=Alerts are not being sent anywhere' shot=alerts
 run --run activity 'click=button|Open the demo' 'row=documents' 'fill=Comment|Paperwork' 'click=button|Save share' 'see=Saved share documents' 'click=button|Activity' 'see=changed share documents' shot=activity
-run --run more-sheet --fold-closed 'click=button|Open the demo' 'click=button|More' 'click=button|Backups' 'see=offsite' shot=backups 'click=button|More' 'click=button|Sign out' 'see=Try the demo'
+run --run more-sheet --fold-closed 'click=button|Open the demo' 'click=button|More' look=more shot=more 'click=button|Close' 'gone=Sign out' 'click=button|More' "js=document.elementFromPoint(5,5).click()" 'gone=Sign out' 'click=button|More' 'click=button|Backups' 'see=offsite' shot=backups 'click=button|More' 'click=button|Sign out' 'see=Try the demo'
 # A folding phone: closed (bottom bar), open and upright, and open on its side (sidebar both ways).
 run --run fold-closed --fold-closed 'click=button|Open the demo' 'click=button|Users' 'see=alice' shot=users 'click=button|Shares' 'row=media' 'see=guest ok = yes' shot=editor
 run --run fold-open --fold-open 'click=button|Open the demo' 'click=button|Files' 'see=[media]' shot=files
 run --run fold-wide --fold-wide 'click=button|Open the demo' 'click=button|Backups' 'see=offsite' 'gone=More' shot=backups
+# A tall status strip at the top (simulated: a browser has none): the name moves into it and the sidebar does not scroll.
+run --run top-strip --fold-wide --dark 'click=button|Open the demo' 'see=Each share is a folder' "js=(()=>{document.documentElement.style.setProperty('--top','85px');document.documentElement.setAttribute('data-band','');return 1})()" "true=(()=>{const t=document.querySelector('.top');return t.scrollHeight<=t.clientHeight&&document.querySelector('.top .wordmark').getBoundingClientRect().bottom<=85})()" look=strip shot=strip
 run --run address --phone 'click=button|Open the demo' 'click=button|Users' 'see=alice' 'click=button|More' 'click=button|Backups' 'see=offsite' back 'see=alice' shot=back
 # Pool care: a scrub started and stopped from the page, with its history.
 run --run care 'click=button|Open the demo' goto=storage 'see=03:00 on day 1 of every month' 'see=04:00 on Sundays' shot=idle 'click=button|Scrub now' 'see=Scrubbing now' look=running shot=running 'click=button|Stop the scrub' 'click=button|Stop the scrub' 'see=Stopped' 'click=button|History and log' 'see=by admin' look=history shot=history

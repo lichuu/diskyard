@@ -78,8 +78,9 @@ func (s *System) CheckPath(path string) error {
 //
 // Order matters: the Samba file is checked by testparm before anything on the
 // host changes, the NFS file is rolled back if exportfs rejects it (a
-// duplicate of a hand-written line is not a rejection, see readExportfs), and
-// only then is the Samba file moved into place. A returned error means the host was
+// duplicate of a hand-written line, or a problem in a file a person wrote,
+// is not a rejection, see applyExports), and only then is the Samba file
+// moved into place. A returned error means the host was
 // left as it was, unless the error says that putting it back failed too.
 // Warnings are problems that did not stop the change, such as a service that
 // is not running.
@@ -89,7 +90,7 @@ func (s *System) Apply(ctx context.Context, st *model.State) (warnings []string,
 	if err := st.Validate(); err != nil {
 		return nil, &InputError{err.Error()}
 	}
-	smbText, nfsText := render.Samba(st), render.NFS(st)
+	smbText := render.Samba(st)
 	doSMB := render.HasSMB(st) || s.exists(s.Cfg.SambaInclude)
 	doNFS := render.HasNFS(st) || s.exists(s.Cfg.NFSExports)
 
@@ -127,48 +128,12 @@ func (s *System) Apply(ctx context.Context, st *model.State) (warnings []string,
 		if render.HasNFS(st) && !s.Runner.Has("exportfs") {
 			return nil, errors.New("the NFS server is not installed (exportfs not found), so NFS exports cannot be created")
 		}
-		old, readErr := s.readFile(s.Cfg.NFSExports)
-		hadOld := readErr == nil
-		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			// Without the old content there is nothing to roll back to.
-			return nil, fmt.Errorf("cannot read %s: %w", s.Cfg.NFSExports, readErr)
-		}
-		if err := s.writeAtomic(s.Cfg.NFSExports, []byte(nfsText), 0o644); err != nil {
+		w, restore, err := s.applyExports(ctx, st)
+		if err != nil {
 			return nil, err
 		}
-		restoreNFS = func() error {
-			var err error
-			if hadOld {
-				err = s.writeAtomic(s.Cfg.NFSExports, old, 0o644)
-			} else if err = s.remove(s.Cfg.NFSExports); errors.Is(err, os.ErrNotExist) {
-				err = nil
-			}
-			if err != nil {
-				return fmt.Errorf("the exports file %s could not be put back and was left in its new state (%v)", s.Cfg.NFSExports, err)
-			}
-			if !s.Runner.Has("exportfs") {
-				return nil
-			}
-			// The old file may hold a duplicate of a hand-written line too
-			// (an import not yet tidied up); like the change, that is no
-			// failure to reload.
-			if _, err := s.reloadExports(ctx); err != nil {
-				return fmt.Errorf("the previous exports file %s was put back but the NFS server could not reload it (%v), so the exports in effect may not match it", s.Cfg.NFSExports, err)
-			}
-			return nil
-		}
-		if s.Runner.Has("exportfs") {
-			dups, reloadErr := s.reloadExports(ctx)
-			if reloadErr != nil {
-				var refusal *exportfsRefusal
-				failure := fmt.Errorf("could not reload NFS exports: %w", reloadErr)
-				if errors.As(reloadErr, &refusal) {
-					failure = fmt.Errorf("the NFS server rejected the exports: %s", refusal.msg)
-				}
-				return nil, withRollback(failure, restoreNFS())
-			}
-			warnings = append(warnings, duplicateWarnings(st, dups)...)
-		}
+		restoreNFS = restore
+		warnings = append(warnings, w...)
 	}
 
 	if doSMB {
@@ -234,6 +199,9 @@ type Status struct {
 	// (smb.conf and what it includes, /etc/exports, /etc/exports.d): until
 	// those lines are removed the service has two definitions.
 	Duplicates []Duplicate `json:"duplicates"`
+	// ExportsProblems are what exportfs refuses in exports files a person
+	// wrote (see ExportsProblem).
+	ExportsProblems []ExportsProblem `json:"exportsProblems"`
 }
 
 // service reports the first of units that systemd knows and whether it runs.
@@ -335,6 +303,7 @@ func (s *System) Status(ctx context.Context, st *model.State) Status {
 		out.IncludeError = err.Error()
 	}
 	out.Duplicates = s.duplicates(st)
+	out.ExportsProblems = s.exportsProblems()
 	if !s.onDisk(s.Cfg.SambaInclude, render.Samba(st), render.HasSMB(st)) {
 		out.Drift = append(out.Drift, s.Cfg.SambaInclude)
 	}

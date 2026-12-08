@@ -83,14 +83,67 @@ duplicated export entries` when the options differ), the same client and
 folder in two lines, where the line read first applies and the later one is
 ignored. That is what an import leaves until the person removes the
 hand-written line, and what a line someone adds later for a folder diskyard
-exports looks like. So `System.Apply` (`readExportfs`) takes a non-zero exit
-as a refusal, and rolls back, unless every message is such a duplicate or one
-of exportfs's warnings (`No host name given`, `No options for`, `Failed to
-resolve`, Ubuntu's note on a line without `subtree_check` or
-`no_subtree_check`); the rollback's own reload reads exportfs the same way. A duplicate
-of a folder diskyard exports is shown by `status.duplicates` and health
-(`files:duplicate:nfs:<share>`), not on every save; one between hand-written
-lines only is a save warning, since nothing else reports it. Re-apply writes the files from the stored state and does not
+exports looks like. A duplicate of a folder diskyard exports is shown by
+`status.duplicates` and health (`files:duplicate:nfs:<share>`), not on every
+save; one between hand-written lines only is a save warning, since nothing
+else reports it. exportfs's warnings (`No host name given`, `No options
+for`, `Failed to resolve`, Ubuntu's note on a line without `subtree_check`
+or `no_subtree_check`) are ignored.
+
+Every other message is sorted by whose it is (`readExportfs`,
+`applyExports`), from what the messages of nfs-utils 2.6.4, 2.8.3 and 3.2.1
+name (all three word them alike):
+
+- **diskyard's**: one naming diskyard's own file (`/etc/exports.d/
+  diskyard.exports:2: unknown keyword "bogus"`, `FILE: N: bad anonuid`,
+  `FILE:N: syntax error`), or a folder diskyard's new file exports (`Failed
+  to stat /srv/x: ...`, `/srv/x is not a directory. Remote access will
+  fail`). The change is refused and rolled back, even when the problem was
+  there before (a share whose folder vanished blocks saves until it is back
+  or the share is removed): that is diskyard's own file failing.
+- **a person's**: one naming another file (`/etc/exports:3: ...`), or a
+  folder that only a hand-written line exports. diskyard changed nothing
+  there, so it cannot be the change's doing; exportfs has loaded every
+  other entry, the change stands, and it is a save warning.
+- **neither** (`Invalid prefix `33' for 192.0.2.0/33`, `unknown flavor
+  bogus`, a silent non-zero exit, anything not recognised): exportfs's
+  verdict on the old file decides. The old file is put back and loaded; if
+  exportfs says each such message there too, it was there before the
+  change: the new file is written and loaded again, and the change stands
+  if that reload says nothing new (nothing of diskyard's, nothing of
+  neither that the old file did not give), with a warning. Otherwise the
+  change brought it and stays rolled back. This costs two more reloads, so
+  only in that case; on the way the exports go old, new, old, new.
+
+The rollback's own reload is a failure ("could not reload it") only when it
+says something of diskyard's or of neither that the change's reload did not
+say, since that is in the refusal already.
+
+What is and is not guaranteed: a broken line in a file a person wrote never
+blocks a save, and a problem in diskyard's own file or with a folder it
+exports always does, as far as exportfs names the file or folder, which the
+recognised messages do. A message that names neither is told apart only by
+comparing the two verdicts, so a problem with diskyard's file that exportfs
+words without naming it and that was there before the change too (none is
+known: diskyard validates what it writes) is a warning, not a refusal; and
+two reloads that differ by chance (a person editing `/etc/exports` at that
+moment) can refuse a change. diskyard never edits the files a person wrote.
+
+Those problems stay visible after the save, as `status.exportsProblems`
+`[{"file", "line", "problem", "message"}]` (file "" and line 0 for one that
+names no file; `message` is the sentence with what to do), a
+`diskyard status` row `exports`, and the degraded health problem
+`files:exports:<file>:<line>` (`files:exports:<message>` without a file).
+Two sources: every hand-written export whose folder does not exist, is not a
+folder or is not an absolute path, found at each read as exportfs would
+(nothing to go stale); and what the last reload diskyard ran said of other
+kinds, kept in `exportfs.json` beside the state file (0600) with a digest of
+the hand-written exports files, and dropped from status as soon as those
+files change (status does not run exportfs: it changes what is exported).
+A record of a message that names no file stays until the next save or
+`diskyard apply` re-reads it. Nothing is reported without an NFS server.
+
+Re-apply writes the files from the stored state and does not
 change the revision. Preview runs steps 2 and 3 and writes nothing, so the
 editor refuses beforehand exactly what a save would refuse.
 
@@ -200,6 +253,26 @@ A request body over 64 KiB, with an unknown field, or with trailing data is
   login can lock it; keep the listener on loopback behind the proxy.
 - The cross-origin check compares `Origin` with `Host`, so a reverse proxy
   must pass the original `Host` header through.
+- **Client address.** The address in sign-in, sign-out and API-key log
+  lines ("login from ADDRESS: ok") is the connection's peer, unless the
+  peer is in the config's `trusted_proxies` (addresses such as `127.0.0.1`
+  or networks such as `192.0.2.0/24`; IPv4-mapped IPv6 counts as IPv4;
+  default empty, which changes nothing). Then `X-Forwarded-For` is read
+  from its right-most entry leftwards and the first address that is not a
+  trusted proxy is the client; when all are trusted, the left-most; an
+  entry that is not an address stops the walk at the last good one; a
+  trusted peer that sent no header is the client itself. Headers from any
+  other peer are ignored, since anyone can send them.
+  `X-Forwarded-For` rather than `Forwarded` (RFC 7239): it is what Caddy,
+  Traefik and HAProxy (`option forwardfor`) set unasked and nginx with the
+  usual `proxy_add_x_forwarded_for`, while hardly any proxy sets
+  `Forwarded` by default; reading both would let a client add one the proxy
+  does not overwrite. Right-most-untrusted, because each proxy appends the
+  address it was reached from, so only the entries right of the client's
+  were written by proxies the config trusts; anything left of it is
+  whatever the client sent. The address appears nowhere else: audit lines,
+  sessions and push subscriptions hold no address, and the sign-in and key
+  throttles are global (below), so nothing else changes with it.
 - Changing the admin password takes effect when diskyard restarts.
 - Every `/api` route except session and login, and `/metrics`, needs a session, or an API key (see "API keys and MCP over HTTP"). Nothing is anonymous.
 - Headers: a strict `Content-Security-Policy` (`default-src 'self'`,
@@ -702,7 +775,8 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
 - `health` is null when smartctl is not installed (the `smartctl` source says
   so, once) or was not reached before the deadline. `status` is `ok`,
   `failing`, `unknown`, `asleep` or `unsupported`; `error` says why it is
-  `unknown` and is empty otherwise.
+  `unknown` and is empty otherwise; `note` (omitted when empty) says why it
+  is `unsupported` when that is a USB adapter (below).
   smartctl's exit status is decoded as the bit mask it is: bits 3 and 4, or
   `smart_status.passed: false`, mean failing; bits 2, 5, 6 and 7 alone do
   not. `reallocatedSectors` is ATA attribute 5 or the SCSI grown defect list,
@@ -730,10 +804,26 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
     ATA, SCSI or NVMe pass-through for smartctl to use). The same message
     for any other disk stays `unknown`, as does every other bit-0 message.
 
-  A USB disk is never `unsupported`: the bridge may hide a SMART disk, so
-  "no SMART" behind it is `unknown` with the reason, as an unknown USB
-  bridge is, and neither is counted in the source's error. Open failed,
-  permission denied, bad arguments and unreadable output stay `unknown`.
+  - exit status exactly 1 (bit 0 alone) with JSON whose messages say
+    `Unknown USB bridge [0x3346:0x1009 (0x510)]` (an adapter missing from
+    smartctl's drive database) or `Unsupported USB bridge [...]` (one listed
+    there as without SMART pass-through), on any disk: smartctl has no way
+    to the drive behind it, which is a fact about the adapter, not a failed
+    read. `note` says so: "The USB adapter this disk is connected through
+    does not pass SMART on to smartctl (Unknown USB bridge [...]), so its
+    health cannot be read. Nothing is known to be wrong; to see its health,
+    connect the disk directly or through an adapter that supports SAT."
+    smartctl 7.4 prints that message alone in `messages`, with
+    `exit_status` 1, as it does for "Unable to detect device type".
+    `USB bridge [...] type is ambiguous` stays `unknown`: smartctl could
+    reach the disk if told which way.
+
+  Otherwise a USB disk is never `unsupported`: the bridge may hide a SMART
+  disk, so "no SMART" behind it is `unknown` with the reason, and is not
+  counted in the source's error. Open failed, permission denied, bad
+  arguments, unreadable output, and a USB adapter message with any other
+  bit set stay `unknown`. The UI's fixed sentence for `unsupported` ("This
+  disk has no SMART") does not show `note` yet.
 - `pools`: ZFS pools, then md arrays, then SnapRAID, then mergerfs mounts.
   `state` is `healthy`, `degraded`, `failed` or `unknown`; `summary` is one
   sentence a person can act on. Sizes are null where the tool gives none (md
@@ -934,8 +1024,23 @@ separate process and package; see "Backup jobs".
   the tool needs (`RESTIC_PASSWORD_FILE`, `B2_ACCOUNT_ID`, `AWS_*`,
   `BORG_PASSPHRASE`, `PBS_PASSWORD`, `PBS_FINGERPRINT`, `KOPIA_PASSWORD`,
   ...). Blank lines and
-  `#` comments are skipped; values are taken literally, with no quoting or
-  expansion. It is read at each check and must be a regular file owned by
+  `#` comments are skipped, and `export NAME=VALUE` is NAME=VALUE. A value
+  is read as a shell would read it in the simple cases a file written to be
+  sourced has: wholly in single quotes, literally; wholly in double quotes,
+  literally but for `\"`, `\\`, `\$` and `` \` `` (the character without
+  its backslash; any other backslash stays, as in a shell); after the
+  closing quote only blanks, or blanks and a `#` comment. A value that does
+  not start with a quote is taken literally to the end of the line, exactly
+  as before (spaces, `#`, `$`, backticks, backslashes and quotes included),
+  so a file written only for diskyard, such as `RESTIC_PASSWORD=pa$$w0rd`,
+  keeps working even where a shell would read it otherwise. A quoted value
+  that needs a shell to evaluate is refused: a quote not closed, `$VAR`,
+  `${...}`, `$(...)` or a backtick inside double quotes, text after the
+  closing quote. The error names the file, line and variable and says to
+  write the value in single quotes, in double quotes with `\"` for a quote
+  it holds, or without quotes, never the value. Every reader of an env file (the status check, backup jobs, the
+  plan, the heartbeat's variables) goes through this one parser
+  (`backup.ReadEnvFile`). It is read at each check and must be a regular file owned by
   root, not readable by group or others, at most 64 KiB and 64 variables.
   Names match `^[A-Z][A-Z0-9_]*$`; `PATH`, `HOME`, `IFS`, `ENV`, `BASH_ENV`,
   `LC_ALL` and every `LD_*` are refused. A value with a control character
@@ -1010,6 +1115,26 @@ override, nor set any `LD_*`), empty stdin, a session of its own so there is
 no terminal to prompt on and a timeout kills helpers such as ssh too, a
 3-minute timeout per backup (RunEnv caps any timeout at 5 minutes), and stdout
 capped at 32 MiB, beyond which the check fails.
+
+**A check stopped at the timeout** says what the tool last printed: `<tool>
+did not finish within 3m0s. The last it printed: <the last two stderr
+lines>` (restic's JSON lines unwrapped, terminal control sequences removed,
+at most 400 bytes, env file values redacted, then scrubbed like every tool
+message). restic does not fail fast on wrong credentials: against S3 it
+retries the refused request with growing delays (seen with restic 0.18.1
+and a wrong secret key: `Stat(<config/>) returned error, retrying after
+1m20.252245767s: Stat: The request signature we calculated does not match
+the signature you provided. Check your key and signing method.`, still
+retrying after 100 seconds), so when restic's stderr has `returned error,
+retrying after` the message adds that restic retries for a long time when
+the storage refuses it and to check the credentials and address in the env
+file. restic cannot be told to give up sooner: 0.16 to 0.18 have no flag or
+feature for it (`--retry-lock` is for repository locks, and
+`--stuck-request-timeout`, 0.17 and later, only retries a request that hangs;
+`backend-error-redesign` is already on by default in 0.17 and 0.18), so the
+timeout stays and the message carries the reason. borg already waits at
+most a second for a lock (`--lock-wait 1`); nothing is changed for borg,
+proxmox-backup-client or kopia beyond the same message.
 
 **Parsing.** Each listing is decoded as a stream, one snapshot at a time,
 keeping only the newest and a count. Anything not of the expected shape,
@@ -1637,7 +1762,8 @@ dates, so they stay the same while the condition does:
   storage `alerts`; backup `Problems()` once every configured backup has been
   checked; file services (`service:samba:stopped`, `service:nfs:stopped`:
   installed, used by at least one share, not active); generated files out of
-  sync (`files:drift`); the Samba include line missing while SMB shares exist
+  sync (`files:drift`); what exportfs refuses in exports files a person wrote
+  (`files:exports:...`, see Operations); the Samba include line missing while SMB shares exist
   (`samba:include-missing`). Then `alert.Evaluate`, `Notifier.Flush`, and the
   state saved to `alerts.json` beside the state file (0600) every cycle.
 - **A failed read resolves nothing.** Each source owns key prefixes (storage:
@@ -3421,7 +3547,9 @@ not yet accepted or a missing folder should show before then.
 - A job with no pull sources is 422; an unknown backup 404; the unit not
   installed or refused `start_failed` 503. Audit `backup.test-ssh`.
 - CLI `diskyard backup test-ssh [--json] [--save] NAME` (root; exits 1
-  when a source fails). MCP `test_backup_ssh`. Demo and the fake host: the
+  when a source fails), audited as `backup.test-ssh` via `cli` like the
+  route, for every outcome. With `--save` it is not: that is the unit the
+  route starts, and the route writes the line. MCP `test_backup_ssh`. Demo and the fake host: the
   first source answers, the others say their host key is not accepted.
 - `packaging/diskyard-backup-ssh@.service`; the README's install line and
   the trial scripts copy it.

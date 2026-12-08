@@ -67,6 +67,10 @@ type Config struct {
 	// admin API keys. Off, every key gets the read-only tools only. The
 	// stdio server ("diskyard mcp") has its own --allow-changes flag.
 	MCPAllowChanges bool `json:"mcp_allow_changes"`
+	// TrustedProxies are the reverse proxies (addresses or networks) whose
+	// X-Forwarded-For header names the client in sign-in log lines. Empty,
+	// the header is ignored and the client is the connection's peer.
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
 }
 
 // OIDCConfig describes the OpenID Connect provider used for single sign-on.
@@ -253,6 +257,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Listen == "" {
 		return errors.New("config: listen is required")
+	}
+	if _, err := ParseTrustedProxies(c.TrustedProxies); err != nil {
+		return err
 	}
 	if c.Alerts != nil {
 		if err := c.Alerts.Validate(); err != nil {

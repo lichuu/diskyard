@@ -82,3 +82,16 @@ export function scheduleText(s: { at: string; days?: string[] | null; dayOfMonth
   const names = days.map((d) => dayNames[d]);
   return `${s.at} on ${names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]}`;
 }
+
+// Who did something, as a person would name them. The server records a
+// single sign-on account as "sub:<id> <email>" and an API key as "key:<name>";
+// the id matters to the log, not to the reader, so it goes in the tooltip.
+export function actorName(actor: string | null | undefined): { name: string; full: string } {
+  const full = actor ?? '';
+  if (!full) return { name: 'Someone', full: '' };
+  const sso = /^sub:\S+\s+<([^>]+)>$/.exec(full);
+  if (sso) return { name: sso[1], full };
+  if (full.startsWith('sub:')) return { name: 'Single sign-on account', full };
+  if (full.startsWith('key:')) return { name: `API key ${full.slice(4)}`, full };
+  return { name: full, full: '' };
+}

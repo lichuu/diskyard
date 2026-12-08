@@ -159,7 +159,14 @@ func TestApplyExportfsFailureRestoresPrevious(t *testing.T) {
 	const oldNFS = "# old exports\n/mnt/old *(ro)\n"
 	writeFile(t, s.Cfg.SambaInclude, oldSamba)
 	writeFile(t, s.Cfg.NFSExports, oldNFS)
-	r.Fail = map[string]string{"exportfs": "exportfs: bad option"}
+	// The change's reload fails and the old file's does not, so the
+	// change brought the problem.
+	s.Runner = &hookRunner{DevRunner: r, hook: func(n int, tool string) (Result, bool) {
+		if tool == "exportfs" && n == 1 {
+			return Result{Code: 1, Stderr: "exportfs: bad option"}, true
+		}
+		return Result{}, false
+	}}
 
 	_, err := s.Apply(ctx, bothState(dir))
 	if err == nil || !strings.Contains(err.Error(), "NFS server rejected") {
@@ -172,14 +179,19 @@ func TestApplyExportfsFailureRestoresPrevious(t *testing.T) {
 		t.Fatalf("include changed although the change failed:\n%s", got)
 	}
 	assertMissing(t, s.Cfg.SambaInclude+".new")
-	if n := calledTool(r, "exportfs"); n != 2 {
+	if n := s.Runner.(*hookRunner).counts["exportfs"]; n != 2 {
 		t.Fatalf("want exportfs run for the change and the rollback, got %d: %q", n, r.Calls)
 	}
 }
 
 func TestApplyExportfsFailureRemovesNewFile(t *testing.T) {
 	s, r, dir := newSys(t)
-	r.Fail = map[string]string{"exportfs": "exportfs: bad option"}
+	s.Runner = &hookRunner{DevRunner: r, hook: func(n int, tool string) (Result, bool) {
+		if tool == "exportfs" && n == 1 {
+			return Result{Code: 1, Stderr: "exportfs: bad option"}, true
+		}
+		return Result{}, false
+	}}
 	if _, err := s.Apply(ctx, bothState(dir)); err == nil {
 		t.Fatal("want error")
 	}

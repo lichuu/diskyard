@@ -241,7 +241,17 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 	}
 	res, err := p.Runner.RunEnv(ctx, tool, args, env, checkTimeout)
 	if err != nil {
-		fail(&s, err.Error())
+		// A tool stopped at the timeout may have said why it was still
+		// going: restic retries a storage that refuses it for many minutes,
+		// printing the reason each time.
+		msg := strings.TrimSuffix(err.Error(), ".")
+		if tail := stderrTail(res.Stderr); tail != "" {
+			msg += ". The last it printed: " + strings.TrimSuffix(tail, ".")
+			if c.Kind == KindRestic && strings.Contains(res.Stderr, "returned error, retrying after") {
+				msg += ". restic retries for a long time when the repository's storage refuses it, so check the credentials and address in this backup's env file"
+			}
+		}
+		fail(&s, msg)
 		return s
 	}
 	if res.Code != 0 {
@@ -373,6 +383,26 @@ func stderrMessage(stderr string) string {
 		msg = msg[:400] + "..."
 	}
 	return strings.ToValidUTF8(msg, "?")
+}
+
+// ansiRe matches a terminal control sequence, which restic writes to
+// clear its progress line.
+var ansiRe = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]")
+
+// stderrTail is stderrMessage for the end of a tool's error output, for
+// one stopped before it finished: its last two lines, unwrapped from JSON,
+// without terminal control sequences, at most 400 bytes.
+func stderrTail(stderr string) string {
+	var lines []string
+	for _, line := range strings.Split(ansiRe.ReplaceAllString(stderr, ""), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 2 {
+		lines = lines[len(lines)-2:]
+	}
+	return stderrMessage(strings.Join(lines, "\n"))
 }
 
 // redact replaces every secret value that appears in s. Longer values go

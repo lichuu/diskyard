@@ -1,7 +1,7 @@
 // The small formatters, run with `npm test` (node --test, no dependencies).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ago, bytes, runtime, scheduleText, took, until } from '../src/lib/format.ts';
+import { actorName, ago, bytes, runtime, scheduleText, took, until } from '../src/lib/format.ts';
 
 const now = Date.parse('2026-01-10T12:00:00Z');
 const at = (seconds) => new Date(now + seconds * 1000).toISOString();
@@ -64,4 +64,12 @@ test('scheduleText', () => {
   assert.equal(scheduleText({ at: '04:00', days: ['mon', 'tue', 'wed', 'thu', 'fri'] }), '04:00 on weekdays');
   assert.equal(scheduleText({ at: '04:00', days: ['sun', 'sat'] }), '04:00 at weekends');
   assert.equal(scheduleText({ at: '04:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }), '04:00 every day');
+});
+
+test('actorName shows a person, not an id', () => {
+  assert.deepEqual(actorName('sub:1b2c-3d <ann@example.com>'), { name: 'ann@example.com', full: 'sub:1b2c-3d <ann@example.com>' });
+  assert.equal(actorName('sub:1b2c-3d').name, 'Single sign-on account');
+  assert.equal(actorName('key:assistant').name, 'API key assistant');
+  assert.deepEqual(actorName('admin'), { name: 'admin', full: '' });
+  assert.equal(actorName('').name, 'Someone');
 });

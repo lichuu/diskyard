@@ -97,8 +97,9 @@ type Health struct {
 	// Status is "ok", "failing", "unknown", "asleep" or "unsupported".
 	// "asleep" means the disk was in standby and was left alone; nothing
 	// else is known. "unsupported" means smartctl read the device and it
-	// has no SMART (a virtual disk, a card reader): nothing is wrong, and
-	// nothing else is known; it is not a failed read.
+	// has no SMART (a virtual disk, a card reader), or the USB adapter in
+	// front of it does not pass SMART on (Note): nothing is known to be
+	// wrong, and nothing else is known; it is not a failed read.
 	Status             string `json:"status"`
 	TemperatureC       *int64 `json:"temperatureC"`
 	PowerOnHours       *int64 `json:"powerOnHours"`
@@ -108,6 +109,9 @@ type Health struct {
 	MediaErrors        *int64 `json:"mediaErrors"`        // NVMe only
 	// Error says why the status is "unknown", when smartctl said why.
 	Error string `json:"error"`
+	// Note says why the status is "unsupported" when it is not simply a
+	// device without SMART: a USB adapter that does not pass SMART on.
+	Note string `json:"note,omitempty"`
 }
 
 // Pool is one ZFS pool, mdadm array, SnapRAID array or mergerfs mount.

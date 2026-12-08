@@ -27,8 +27,17 @@
       if (history.state?.dialog === depth) history.back();
     };
   });
+
+  function outside(e: MouseEvent) {
+    if (kind === 'editor' || e.target !== el) return;
+    const r = el.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) el.close();
+  }
 </script>
 
-<dialog bind:this={el} class={kind} aria-label={label} {onclose}>
+<!-- A tap outside the box closes it, as people expect of a sheet. Not the
+     editor: a stray tap there would throw away what was typed. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<dialog bind:this={el} class={kind} aria-label={label} {onclose} onclick={outside}>
   {@render children()}
 </dialog>

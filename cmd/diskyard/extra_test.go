@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,5 +120,23 @@ func TestImportServiceScheduleCommands(t *testing.T) {
 	}
 	if out, _ := run(0, "", "backup", "test-ssh", "--json", "offsite"); json.Unmarshal([]byte(out), &j) != nil || len(j.Results) != 1 || !j.Results[0].OK {
 		t.Errorf("test-ssh --json:\n%s", out)
+	}
+	// Audited like the web route, but not the unit's --save run, whose
+	// line the web service writes; an unknown backup is audited too.
+	run(0, "", "backup", "test-ssh", "--save", "offsite")
+	run(1, "", "backup", "test-ssh", "nosuch")
+	out, _ = run(0, "", "log", "--json")
+	var body struct{ Entries []app.AuditEntry }
+	if json.Unmarshal([]byte(out), &body) != nil {
+		t.Fatalf("log: %s", out)
+	}
+	var got []string
+	for _, e := range body.Entries {
+		if e.Action == "backup.test-ssh" {
+			got = append(got, e.Target+" "+e.Outcome+" "+e.Via)
+		}
+	}
+	if want := []string{"nosuch not_found cli", "offsite ok cli", "offsite ok cli"}; !slices.Equal(got, want) {
+		t.Errorf("audit %q, want %q", got, want)
 	}
 }

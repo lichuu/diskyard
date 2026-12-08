@@ -261,6 +261,38 @@ func TestCheckRunnerError(t *testing.T) {
 	}
 }
 
+// resticRetries is what restic 0.18.1 wrote on stderr in 100 seconds of
+// "snapshots" against an S3 server (versitygw) given the wrong secret key;
+// it was still retrying when it was stopped.
+const resticRetries = "Stat(<config/>) returned error, retrying after 1.328789827s: Stat: The request signature we calculated does not match the signature you provided. Check your key and signing method.\n" +
+	"Stat(<config/>) returned error, retrying after 2.737433737s: Stat: The request signature we calculated does not match the signature you provided. Check your key and signing method.\n" +
+	"Stat(<config/>) returned error, retrying after 1m20.252245767s: Stat: The request signature we calculated does not match the signature you provided. Check your key and signing method.\n"
+
+// A check stopped at the timeout says what the tool last printed, with the
+// env file's values redacted.
+func TestCheckTimeoutSaysWhy(t *testing.T) {
+	f := newFake()
+	f.errs["restic"] = errors.New("restic did not finish within 3m0s")
+	f.results["restic"] = system.Result{Stderr: "\x1b[2K" + resticRetries + "using key s3cr3t-value\n"}
+	c := cfg(KindRestic)
+	c.EnvFile = writeEnv(t, "AWS_SECRET_ACCESS_KEY=s3cr3t-value\n", 0o600)
+	s := newProber(f, fixedNow).Check(context.Background(), c)
+	for _, want := range []string{"restic did not finish within 3m0s. The last it printed: Stat(<config/>) returned error, retrying after 1m20.252245767s: Stat: The request signature we calculated does not match",
+		"using key [redacted]", "check the credentials and address in this backup's env file"} {
+		if !strings.Contains(s.Error, want) {
+			t.Errorf("error lacks %q: %q", want, s.Error)
+		}
+	}
+	if strings.Contains(s.Error, "s3cr3t") || strings.Contains(s.Error, "\x1b") || strings.Contains(s.Error, "1.328789827s") {
+		t.Errorf("error %q", s.Error)
+	}
+	// Nothing printed: the timeout alone, as before.
+	f.results["restic"] = system.Result{}
+	if s := newProber(f, fixedNow).Check(context.Background(), cfg(KindRestic)); s.Error != "restic did not finish within 3m0s" {
+		t.Errorf("%q", s.Error)
+	}
+}
+
 func TestCheckToolMissing(t *testing.T) {
 	for _, kind := range []string{KindRestic, KindBorg, KindPBS, KindKopia} {
 		f := newFake()
@@ -545,6 +577,23 @@ func TestEnvFile(t *testing.T) {
 			t.Errorf("%q", vars)
 		}
 	})
+	t.Run("shell quoting", func(t *testing.T) {
+		p := writeEnv(t, "export AWS_SECRET_ACCESS_KEY='a$b\\c\"d e'\n"+
+			"RESTIC_PASSWORD=\"x\\\"y\\\\z\\$w\\`v\\n'u\"\n"+
+			"export B=''\nC=\"\"\nD='spaced'   \nE=\"x\" # a comment\nF=plain/base64+==\n"+
+			"G=pa$$w0rd\nH=a`b`\\c'd\"e $(x) # not a comment\nI=x'\n", 0o600)
+		vars, err := readEnvFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []envVar{{"AWS_SECRET_ACCESS_KEY", `a$b\c"d e`}, {"RESTIC_PASSWORD", `x"y\z$w` + "`" + `v\n'u`},
+			{"B", ""}, {"C", ""}, {"D", "spaced"}, {"E", "x"}, {"F", "plain/base64+=="},
+			// Unquoted: literal to the end of the line, as always.
+			{"G", "pa$$w0rd"}, {"H", "a`b`\\c'd\"e $(x) # not a comment"}, {"I", "x'"}}
+		if !reflect.DeepEqual(vars, want) {
+			t.Errorf("%q", vars)
+		}
+	})
 	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o660} {
 		p := writeEnv(t, "A=b\n", mode)
 		if _, err := readEnvFile(p); err == nil || !strings.Contains(err.Error(), "chmod 600") {
@@ -584,6 +633,16 @@ func TestEnvFile(t *testing.T) {
 		"digit first": "1A=" + secret,
 		"crlf":        "A=" + secret + "\r",
 		"duplicate":   "A=" + secret + "\nA=" + secret,
+		// What needs a shell to read.
+		"unclosed single":       "A='" + secret,
+		"unclosed double":       "A=\"" + secret,
+		"escaped closing quote": "A=\"" + secret + "\\\"",
+		"variable in double":    "A=\"" + secret + "$HOME\"",
+		"braces in double":      "A=\"${" + secret + "}\"",
+		"command in double":     "A=\"$(" + secret + ")\"",
+		"backtick in double":    "A=\"`" + secret + "`\"",
+		"text after quote":      "A='" + secret + "'tail",
+		"two quoted parts":      "A='" + secret + "'\"more\"",
 	}
 	for _, name := range []string{"PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "HOME", "IFS", "ENV", "BASH_ENV", "LC_ALL"} {
 		bad["refused "+name] = name + "=" + secret

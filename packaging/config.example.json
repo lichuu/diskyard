@@ -7,5 +7,6 @@
   "nfs_exports": "/etc/exports.d/diskyard.exports",
   "admin_password_hash": "",
   "secure_cookies": true,
+  "trusted_proxies": [],
   "mcp_allow_changes": false
 }
