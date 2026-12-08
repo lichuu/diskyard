@@ -84,8 +84,17 @@ a separate package: `apt install samba-vfs-modules`.
     install -m 0755 diskyard /usr/local/bin/
     diskyard passwd                   # sets the admin password, writes /etc/diskyard/config.json
     diskyard setup                    # adds the include line to smb.conf
-    install -m 0644 packaging/diskyard.service /etc/systemd/system/
+    install -m 0644 packaging/diskyard.service packaging/diskyard-smart.service \
+        packaging/diskyard-maintenance@.service /etc/systemd/system/
+    systemctl daemon-reload
     systemctl enable --now diskyard
+
+Only `diskyard.service` is enabled. diskyard starts the other two itself:
+`diskyard-smart.service` reads the disks' SMART health, which the sandboxed
+service cannot do (without it every disk's health shows as unknown and the
+Storage page says the unit is missing), and `diskyard-maintenance@.service`
+runs pool scrubs, checks and syncs. Backup jobs have two more units; see
+"Backup jobs" below.
 
 It listens on `127.0.0.1:8480`. Put a TLS reverse proxy in front and pass the
 `Host` header through. Shares may only live under the `share_roots` in the
@@ -125,8 +134,13 @@ works, `"disable_password": true` leaves single sign-on as the only way in.
 
 The systemd unit is sandboxed. It may write under `/mnt` and `/srv` so that
 diskyard can create folders for shares; if your `share_roots` differ, change
-`ReadWritePaths` in the unit to match. It has not yet had much use on real hosts;
-if a tool fails under it with a permission error, that is a bug worth reporting.
+`ReadWritePaths` in the unit to match. It cannot open the disks: SMART health
+comes from `diskyard-smart.service`, a small unit with read-only access to
+the disks, the two capabilities SMART needs and no network, which writes
+`/var/lib/diskyard/smart.json` for the service. Both keep their state in
+`/var/lib/diskyard`; if you move `state_file` elsewhere, give both units the
+new directory. The units have not yet had much use on real hosts; if a tool
+fails under one with a permission error, that is a bug worth reporting.
 
 ## Command line
 

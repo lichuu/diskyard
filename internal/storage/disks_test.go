@@ -73,6 +73,22 @@ func TestParseSmart(t *testing.T) {
 		{"command failed bit", "smartctl_nvme.json", 4, Health{Status: "ok", TemperatureC: i64(41), PowerOnHours: i64(8123), PercentageUsed: i64(3), MediaErrors: i64(0)}},
 		// The exit status says failing even if the JSON were to disagree.
 		{"failing by exit status", "smartctl_sata_ok.json", 8, Health{Status: "failing", TemperatureC: i64(34), PowerOnHours: i64(31234), ReallocatedSectors: i64(0), PendingSectors: i64(0)}},
+		// A device without SMART (QEMU's SCSI disk): a definite answer, and
+		// its temperature of 0 is dropped. Bit 2 (a command failed) does not
+		// change it.
+		{"scsi without SMART", "smartctl_scsi_no_smart.json", 0, Health{Status: "unsupported"}},
+		{"scsi without SMART, bit 2", "smartctl_scsi_no_smart.json", 4, Health{Status: "unsupported"}},
+		{"ata without SMART", "smartctl_ata_no_smart.json", 4, Health{Status: "unsupported"}},
+		// SMART present but switched off is not "no SMART".
+		{"sata SMART disabled", "smartctl_sata_disabled.json", 4, Health{Status: "unknown", Error: "smartctl gave no health verdict for this disk: SMART Disabled. Use option -s with argument 'on' to enable it.; A mandatory SMART command failed: exiting. To continue, add one or more '-T permissive' options."}},
+		// The same "lacks SMART" answer behind a failed open, bad arguments
+		// or a failing verdict does not count.
+		{"no SMART but open failed", "smartctl_scsi_no_smart.json", 2, Health{Status: "unknown", Error: "smartctl could not open the disk"}},
+		{"no SMART but bad arguments", "smartctl_scsi_no_smart.json", 1, Health{Status: "unknown", Error: "smartctl could not read this disk"}},
+		{"no SMART but failing bits", "smartctl_scsi_no_smart.json", 8, Health{Status: "failing", TemperatureC: i64(0)}},
+		// A virtio disk smartctl cannot classify: parseSmart alone does not
+		// know the disk, so it stays unknown here (see TestDiskHealth).
+		{"virtio, no disk known", "smartctl_virtio.json", 1, Health{Status: "unknown", Error: "smartctl could not read this disk: /dev/vda: Unable to detect device type"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -165,7 +181,7 @@ func TestProbeUSBBridgeIsNotAFault(t *testing.T) {
 		cmdLsblk:             {Stdout: `{"blockdevices":[{"name":"sdi","path":"/dev/sdi","type":"disk","tran":"usb","rota":false}]}`},
 		cmdSmart("/dev/sdi"): {Code: 1, Stdout: `{"smartctl":{"exit_status":1,"messages":[{"string":"/dev/sdi: Unknown USB bridge [0x3346:0x1009 (0x510)]","severity":"error"}]}}`},
 	}}
-	rep := probe(context.Background(), r, MapFS{}, testNow, time.UTC)
+	rep := probe(context.Background(), r, MapFS{}, Options{}, testNow, time.UTC)
 	if len(rep.Problems) != 0 {
 		t.Errorf("problems: %q", rep.Problems)
 	}
@@ -174,5 +190,51 @@ func TestProbeUSBBridgeIsNotAFault(t *testing.T) {
 	}
 	if h := rep.Disks[0].Health; h == nil || !strings.Contains(h.Error, "Unknown USB bridge") {
 		t.Errorf("health: %+v", h)
+	}
+}
+
+// TestDiskHealth: the judgements that need the disk. A virtual disk or card
+// reader smartctl cannot classify has no SMART; anything else it cannot
+// classify, and a USB disk whose bridge shows no SMART, stays unknown.
+func TestDiskHealth(t *testing.T) {
+	virtio, noSmart := fixture(t, "smartctl_virtio.json"), fixture(t, "smartctl_scsi_no_smart.json")
+	usbBridge := `{"smartctl":{"exit_status":1,"messages":[{"string":"/dev/sdi: Unknown USB bridge [0x3346:0x1009 (0x510)]","severity":"error"}]}}`
+	for _, tc := range []struct {
+		name, disk, tran, out string
+		code                  int
+		status, errHas        string
+	}{
+		{"virtio", "vda", "", virtio, 1, "unsupported", ""},
+		{"xen", "xvda", "", strings.ReplaceAll(virtio, "/dev/vda", "/dev/xvda"), 1, "unsupported", ""},
+		{"sd card", "mmcblk0", "", strings.ReplaceAll(virtio, "/dev/vda", "/dev/mmcblk0"), 1, "unsupported", ""},
+		{"unclassified sd disk", "sdq", "sas", strings.ReplaceAll(virtio, "/dev/vda", "/dev/sdq"), 1, "unknown", "Unable to detect device type"},
+		{"virtio, open failed", "vda", "", virtio, 2, "unknown", "could not open"},
+		{"qemu scsi disk", "sda", "", noSmart, 0, "unsupported", ""},
+		{"usb, bridge shows no SMART", "sdi", "usb", noSmart, 0, "unknown", "no health verdict"},
+		{"usb, unknown bridge", "sdi", "usb", usbBridge, 1, "unknown", "Unknown USB bridge"},
+	} {
+		h := diskHealth(&Disk{Name: tc.disk, Path: "/dev/" + tc.disk, Transport: tc.tran}, tc.out, "", tc.code)
+		if h.Status != tc.status || !strings.Contains(h.Error, tc.errHas) || (tc.errHas == "" && h.Error != "") {
+			t.Errorf("%s: %+v", tc.name, h)
+		}
+	}
+}
+
+// TestProbeUnsupportedIsNotAFault: a disk without SMART is no failed read:
+// the smartctl source has no error and there is no problem.
+func TestProbeUnsupportedIsNotAFault(t *testing.T) {
+	r := &fakeRunner{missing: map[string]bool{"zpool": true}, results: map[string]system.Result{
+		cmdLsblk:             {Stdout: `{"blockdevices":[{"name":"sda","path":"/dev/sda","type":"disk","tran":null},{"name":"vda","path":"/dev/vda","type":"disk","tran":null}]}`},
+		cmdSmart("/dev/sda"): {Code: 4, Stdout: fixture(t, "smartctl_scsi_no_smart.json")},
+		cmdSmart("/dev/vda"): {Code: 1, Stdout: fixture(t, "smartctl_virtio.json")},
+	}}
+	rep := probe(context.Background(), r, MapFS{}, Options{}, testNow, time.UTC)
+	if len(rep.Problems) != 0 || len(rep.Alerts) != 0 || rep.Sources[1].Error != "" {
+		t.Errorf("problems %q, smartctl source %+v", rep.Problems, rep.Sources[1])
+	}
+	for _, d := range rep.Disks {
+		if d.Health == nil || d.Health.Status != "unsupported" || d.Health.Error != "" || d.Health.TemperatureC != nil {
+			t.Errorf("%s: %+v", d.Name, d.Health)
+		}
 	}
 }

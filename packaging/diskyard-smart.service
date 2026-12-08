@@ -1,0 +1,68 @@
+[Unit]
+Description=diskyard: read the disks' SMART health
+
+[Service]
+Type=oneshot
+# The diskyard web service cannot open the disks: its sandbox has a private
+# /dev and neither capability that SMART needs. When it reads the storage
+# status (every 5 minutes, and on "Check again") and finds a disk's device
+# node missing, it starts this unit (systemctl start --no-block
+# diskyard-smart.service) and reads what it writes. This unit runs lsblk and
+# "smartctl --nocheck=standby" (a sleeping disk is left asleep) with the same
+# fixed arguments as the web service, and writes each disk's health to
+# /var/lib/diskyard/smart.json (mode 0600). Nothing needs enabling.
+ExecStart=/usr/local/bin/diskyard storage health --config /etc/diskyard/config.json
+# One smartctl per disk, each with a 30 s limit, inside a 45 s deadline.
+TimeoutStartSec=2min
+
+# The sandbox: the disks, read-only, and the two capabilities SMART needs;
+# nothing else.
+#
+# ATA and SCSI commands (SATA, SAS, and USB bridges, all /dev/sdX) go through
+# the SG_IO ioctl, which needs CAP_SYS_RAWIO for anything but a short list of
+# harmless SCSI commands. NVMe SMART is an admin command (NVME_IOCTL_ADMIN_CMD
+# on /dev/nvmeXnY), which needs CAP_SYS_ADMIN. With either capability the
+# kernel accepts the command on a descriptor opened read-only, and smartctl
+# opens every device read-only (O_RDONLY|O_NONBLOCK), so "r" is enough below.
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN
+NoNewPrivileges=yes
+# Not PrivateDevices=yes: it would hide the disks and drop CAP_SYS_RAWIO. The
+# device cgroup lets in only whole disks, read-only: sd (SATA, SAS, USB),
+# blkext (NVMe namespaces, nvme0n1), virtblk (virtio disks, so a VM gets
+# smartctl's own answer rather than a refusal). The usual pseudo devices
+# (/dev/null and the like) stay open, as DevicePolicy=closed allows.
+DevicePolicy=closed
+DeviceAllow=block-sd r
+DeviceAllow=block-blkext r
+DeviceAllow=block-virtblk r
+# Read-only everywhere but our state directory, which the web service shares.
+ProtectSystem=strict
+StateDirectory=diskyard
+StateDirectoryMode=0700
+ProtectHome=yes
+PrivateTmp=yes
+PrivateIPC=yes
+# No network at all; AF_UNIX only for the journal.
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# ioctl is in @system-service; @privileged (setuid, chroot, mount-like
+# calls...) and @mount are refused, so CAP_SYS_ADMIN cannot undo the
+# read-only mounts above.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount
+SystemCallErrorNumber=EPERM
+UMask=0077

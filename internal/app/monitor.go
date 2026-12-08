@@ -45,20 +45,21 @@ const (
 
 // sourceLabels name the sources for a person.
 var sourceLabels = map[string]string{
-	"storage":  "the disks and pools",
-	"backups":  "the backups",
-	"jobs":     "the backup jobs' state",
-	"services": "whether the file services run",
-	"files":    "the generated files",
+	"storage":     "the disks and pools",
+	"backups":     "the backups",
+	"jobs":        "the backup jobs' state",
+	"maintenance": "the pool maintenance state",
+	"services":    "whether the file services run",
+	"files":       "the generated files",
 }
 
 // healthSources is every source, in the order /metrics lists them.
-var healthSources = []string{"storage", "backups", "jobs", "services", "files"}
+var healthSources = []string{"storage", "backups", "jobs", "maintenance", "services", "files"}
 
 // HealthProblem is one problem in GET /api/health.
 type HealthProblem struct {
 	Key string `json:"key"`
-	// Source is storage, backups, jobs, services or files.
+	// Source is storage, backups, jobs, maintenance, services or files.
 	Source string `json:"source"`
 	// Level is degraded or failed: what this problem makes the status.
 	Level   string `json:"level"`

@@ -29,7 +29,7 @@ get() { [ -s "$1" ] || wget -q -O "$1" "$2"; }
 get debian.qcow2 https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
 get ubuntu.img https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
 get arch.qcow2 https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2'
-scp -q diskyard packaging/diskyard.service packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service test/trial.sh test/pbs-trial.sh test/job-trial.sh test/monitor-trial.sh test/proxmox-vm.sh "$DISKYARD_TRIAL_PVE":/root/diskyard-trial/
+scp -q diskyard packaging/diskyard.service packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service packaging/diskyard-maintenance@.service packaging/diskyard-smart.service test/trial.sh test/pbs-trial.sh test/job-trial.sh test/monitor-trial.sh test/maintenance-trial.sh test/proxmox-vm.sh "$DISKYARD_TRIAL_PVE":/root/diskyard-trial/
 
 failed=0
 for os in "$@"; do
@@ -41,7 +41,7 @@ for os in "$@"; do
 	esac
 	echo "##### $os"
 	ssh -o BatchMode=yes "$DISKYARD_TRIAL_PVE" "DISKYARD_TRIAL_MEMORY=${DISKYARD_TRIAL_MEMORY:-1024} bash /root/diskyard-trial/proxmox-vm.sh $id diskyard-trial-$os /root/diskyard-trial/$img ${DISKYARD_TRIAL_SCRIPT:-trial.sh}" 2>&1 |
-		grep -E '^===|^FAIL|^      |^trial exit|^vm [0-9]|no guest agent|import failed' || true
+		grep -E '^===|^FAIL|^SKIP|^      |^trial exit|^vm [0-9]|no guest agent|import failed' || true
 	# The VM script prints "trial exit 0" only when every check passed.
 	ssh -o BatchMode=yes "$DISKYARD_TRIAL_PVE" "cat /root/diskyard-trial/last-exit" | grep -qx 0 || failed=1
 done

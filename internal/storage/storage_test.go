@@ -95,7 +95,7 @@ func fullHost(t *testing.T) (*fakeRunner, MapFS) {
 // arguments, and none is given input.
 func TestProbeCommands(t *testing.T) {
 	r, fsys := fullHost(t)
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	want := []string{
 		cmdLsblk,
 		cmdZpoolList,
@@ -136,7 +136,7 @@ func TestToolsAllowed(t *testing.T) {
 
 func TestProbeFullHost(t *testing.T) {
 	r, fsys := fullHost(t)
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 
 	var names []string
 	for _, d := range rep.Disks {
@@ -196,7 +196,7 @@ func TestProbeFullHost(t *testing.T) {
 // The JSON field names are the API.
 func TestReportJSON(t *testing.T) {
 	r, fsys := fullHost(t)
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	b, err := json.Marshal(rep)
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestProbeHealthyHostHasNoProblems(t *testing.T) {
 		cmdSmart("/dev/nvme0n1"): {Stdout: fixture(t, "smartctl_nvme.json")},
 	}}
 	fsys := MapFS{Files: map[string]string{zfsModulePath: "2.1.11-1\n", mdstatPath: fixture(t, "mdstat_raid1.txt"), mountsPath: ""}}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	b, err := json.Marshal(rep)
 	if err != nil {
 		t.Fatal(err)
@@ -269,7 +269,7 @@ func TestProbeHealthyHostHasNoProblems(t *testing.T) {
 func TestProbeSmartctlMissing(t *testing.T) {
 	r, fsys := fullHost(t)
 	r.missing = map[string]bool{"smartctl": true}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	for _, c := range r.calls {
 		if strings.HasPrefix(c, "smartctl") {
 			t.Errorf("ran %q although smartctl is missing", c)
@@ -302,7 +302,7 @@ func TestProbeSmartctlMissing(t *testing.T) {
 func TestProbeSmartctlPermission(t *testing.T) {
 	r, fsys := fullHost(t)
 	r.results[cmdSmart("/dev/sda")] = system.Result{Stdout: fixture(t, "smartctl_permission.json"), Code: 2}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	h := rep.Disks[0].Health
 	if h.Status != "unknown" || !strings.Contains(h.Error, "Permission denied") {
 		t.Errorf("health = %+v", h)
@@ -315,7 +315,7 @@ func TestProbeSmartctlPermission(t *testing.T) {
 func TestProbeLsblkFails(t *testing.T) {
 	r, fsys := fullHost(t)
 	r.results[cmdLsblk] = system.Result{Code: 1, Stderr: "lsblk: unknown column: PATH\n"}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	if rep.Disks != nil {
 		t.Errorf("disks = %+v, want null", rep.Disks)
 	}
@@ -339,7 +339,7 @@ func TestProbeLsblkFails(t *testing.T) {
 	}
 
 	r.results[cmdLsblk] = system.Result{Stdout: `{"blockdevices": [`}
-	rep = probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep = probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	if rep.Disks != nil || rep.Sources[0].Error == "" {
 		t.Errorf("truncated lsblk output: disks %v, source %+v", rep.Disks, rep.Sources[0])
 	}
@@ -348,7 +348,7 @@ func TestProbeLsblkFails(t *testing.T) {
 func TestProbeLsblkMissing(t *testing.T) {
 	r, fsys := fullHost(t)
 	r.missing = map[string]bool{"lsblk": true}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	if rep.Disks != nil || rep.Sources[0].Available || rep.Sources[0].Error == "" {
 		t.Errorf("disks %v, source %+v", rep.Disks, rep.Sources[0])
 	}
@@ -365,7 +365,7 @@ func TestProbeDeadline(t *testing.T) {
 			cancel()
 		}
 	}
-	rep := probe(ctx, r, fsys, testNow, time.UTC)
+	rep := probe(ctx, r, fsys, Options{}, testNow, time.UTC)
 	if rep.Disks[0].Health == nil || rep.Disks[1].Health == nil {
 		t.Fatal("disks read before the deadline lost their health")
 	}
@@ -388,7 +388,7 @@ func TestProbeDeadlineBeforeZFS(t *testing.T) {
 			cancel()
 		}
 	}
-	rep := probe(ctx, r, fsys, testNow, time.UTC)
+	rep := probe(ctx, r, fsys, Options{}, testNow, time.UTC)
 	if !slices.Equal(r.calls, []string{cmdLsblk}) {
 		t.Errorf("calls after the deadline: %v", r.calls)
 	}
@@ -404,7 +404,7 @@ func TestProbeDeadlineBeforeZFS(t *testing.T) {
 func TestProbeZFSModuleNotLoaded(t *testing.T) {
 	r, fsys := fullHost(t)
 	delete(fsys.Files, zfsModulePath)
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	for _, c := range r.calls {
 		if strings.HasPrefix(c, "zpool") {
 			t.Errorf("ran %q without the ZFS module loaded", c)
@@ -418,7 +418,7 @@ func TestProbeZFSModuleNotLoaded(t *testing.T) {
 func TestProbeZpoolMissing(t *testing.T) {
 	r, fsys := fullHost(t)
 	r.missing = map[string]bool{"zpool": true}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	if s := rep.Sources[2]; s.Available || s.Error != "" {
 		t.Errorf("zfs source = %+v", s)
 	}
@@ -430,7 +430,7 @@ func TestProbeZpoolMissing(t *testing.T) {
 func TestProbeZpoolStatusFails(t *testing.T) {
 	r, fsys := fullHost(t)
 	r.results[cmdZpoolStatus] = system.Result{Code: 1, Stderr: "internal error: something\n"}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	if s := rep.Sources[2]; !strings.Contains(s.Error, "zpool status failed") {
 		t.Errorf("zfs source = %+v", s)
 	}
@@ -444,7 +444,7 @@ func TestProbeFileErrors(t *testing.T) {
 	r, fsys := fullHost(t)
 	denied := errors.New("permission denied")
 	fsys.Errs = map[string]error{mdstatPath: denied, mountsPath: denied, snapraidConf: denied}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	for _, s := range rep.Sources[3:] {
 		if !strings.Contains(s.Error, "permission denied") {
 			t.Errorf("source %+v should report the read error", s)
@@ -457,7 +457,7 @@ func TestUnusualDevicePathNotRun(t *testing.T) {
 	r := &fakeRunner{results: map[string]system.Result{
 		cmdLsblk: {Stdout: `{"blockdevices":[{"name":"sdx","path":"/dev/sdx;reboot","type":"disk"},{"name":"sdy","path":"-d","type":"disk"},{"name":"sdz","path":"/dev/sd z","type":"disk"}]}`},
 	}, missing: map[string]bool{"zpool": true}}
-	rep := probe(context.Background(), r, MapFS{}, testNow, time.UTC)
+	rep := probe(context.Background(), r, MapFS{}, Options{}, testNow, time.UTC)
 	if !slices.Equal(r.calls, []string{cmdLsblk}) {
 		t.Errorf("calls = %v", r.calls)
 	}
@@ -484,7 +484,7 @@ func TestCaps(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		md.WriteString("md" + strings.Repeat("1", 1) + string(rune('a'+i%26)) + " : active raid1 sda1[0] sdb1[1]\n      100 blocks super 1.2 [2/2] [UU]\n\n")
 	}
-	rep := probe(context.Background(), r, MapFS{Files: map[string]string{mdstatPath: md.String()}}, testNow, time.UTC)
+	rep := probe(context.Background(), r, MapFS{Files: map[string]string{mdstatPath: md.String()}}, Options{}, testNow, time.UTC)
 	if len(rep.Disks) != maxItems || !strings.Contains(rep.Sources[0].Error, "more than 256 disks") {
 		t.Errorf("%d disks, source %+v", len(rep.Disks), rep.Sources[0])
 	}
@@ -505,7 +505,7 @@ func TestClip(t *testing.T) {
 		t.Errorf("clip kept %d bytes, cut=%v", len(s), cut)
 	}
 	r := &fakeRunner{results: map[string]system.Result{cmdLsblk: {Stdout: `{"blockdevices":[]}` + big}}, missing: map[string]bool{"zpool": true}}
-	rep := probe(context.Background(), r, MapFS{}, testNow, time.UTC)
+	rep := probe(context.Background(), r, MapFS{}, Options{}, testNow, time.UTC)
 	if !strings.Contains(rep.Sources[0].Error, "1 MiB") {
 		t.Errorf("lsblk source = %+v", rep.Sources[0])
 	}

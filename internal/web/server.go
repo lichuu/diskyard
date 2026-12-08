@@ -325,40 +325,44 @@ func isAPIPath(p string) bool { return p == "/api" || strings.HasPrefix(p, "/api
 // or a monitor key may call.
 func (s *Server) routes() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
-		"POST /api/logout":                    s.handleLogout,
-		"GET /api/state":                      s.handleState,
-		"POST /api/shares":                    s.handleCreateShare,
-		"PUT /api/shares/{name}":              s.handleUpdateShare,
-		"DELETE /api/shares/{name}":           s.handleDeleteShare,
-		"POST /api/apply":                     s.handleApply,
-		"POST /api/preview":                   s.handlePreview,
-		"POST /api/users":                     s.handleAddUser,
-		"PUT /api/users/{name}/password":      s.handleSetPassword,
-		"DELETE /api/users/{name}":            s.handleDeleteUser,
-		"GET /api/audit":                      s.handleAudit,
-		"GET /api/storage":                    s.handleStorage,
-		"GET /api/backups":                    s.handleBackups,
-		"POST /api/backups/check":             s.handleBackupsCheck,
-		"POST /api/backups/{name}/run":        s.handleJobRun,
-		"POST /api/backups/{name}/verify":     s.handleJobVerify,
-		"GET /api/backups/{name}/log":         s.handleJobLog,
-		"GET /api/backups/{name}/history":     s.handleJobHistory,
-		"GET /api/clients":                    s.handleClients,
-		"GET /api/alerts":                     s.handleAlerts,
-		"POST /api/alerts/test":               s.handleAlertsTest,
-		"GET /api/folders":                    s.handleFolders,
-		"POST /api/folders":                   s.handleCreateFolder,
-		"PUT /api/folders":                    s.handleSetFolder,
-		"GET /api/health":                     s.handleHealth,
-		"GET /metrics":                        s.handleMetrics,
-		"GET /api/keys":                       s.handleKeys,
-		"POST /api/keys":                      s.handleCreateKey,
-		"DELETE /api/keys/{id}":               s.handleRevokeKey,
-		"GET /api/events":                     s.handleEvents,
-		"GET /api/push":                       s.handlePush,
-		"POST /api/push/subscriptions":        s.handlePushSubscribe,
-		"DELETE /api/push/subscriptions/{id}": s.handlePushUnsubscribe,
-		"POST /api/push/test":                 s.handlePushTest,
+		"POST /api/logout":                           s.handleLogout,
+		"GET /api/state":                             s.handleState,
+		"POST /api/shares":                           s.handleCreateShare,
+		"PUT /api/shares/{name}":                     s.handleUpdateShare,
+		"DELETE /api/shares/{name}":                  s.handleDeleteShare,
+		"POST /api/apply":                            s.handleApply,
+		"POST /api/preview":                          s.handlePreview,
+		"POST /api/users":                            s.handleAddUser,
+		"PUT /api/users/{name}/password":             s.handleSetPassword,
+		"DELETE /api/users/{name}":                   s.handleDeleteUser,
+		"GET /api/audit":                             s.handleAudit,
+		"GET /api/storage":                           s.handleStorage,
+		"POST /api/storage/pools/{name}/{operation}": s.handlePoolStart,
+		"POST /api/storage/pools/{name}/stop":        s.handlePoolStop,
+		"GET /api/storage/pools/{name}/history":      s.handlePoolHistory,
+		"GET /api/storage/pools/{name}/log":          s.handlePoolLog,
+		"GET /api/backups":                           s.handleBackups,
+		"POST /api/backups/check":                    s.handleBackupsCheck,
+		"POST /api/backups/{name}/run":               s.handleJobRun,
+		"POST /api/backups/{name}/verify":            s.handleJobVerify,
+		"GET /api/backups/{name}/log":                s.handleJobLog,
+		"GET /api/backups/{name}/history":            s.handleJobHistory,
+		"GET /api/clients":                           s.handleClients,
+		"GET /api/alerts":                            s.handleAlerts,
+		"POST /api/alerts/test":                      s.handleAlertsTest,
+		"GET /api/folders":                           s.handleFolders,
+		"POST /api/folders":                          s.handleCreateFolder,
+		"PUT /api/folders":                           s.handleSetFolder,
+		"GET /api/health":                            s.handleHealth,
+		"GET /metrics":                               s.handleMetrics,
+		"GET /api/keys":                              s.handleKeys,
+		"POST /api/keys":                             s.handleCreateKey,
+		"DELETE /api/keys/{id}":                      s.handleRevokeKey,
+		"GET /api/events":                            s.handleEvents,
+		"GET /api/push":                              s.handlePush,
+		"POST /api/push/subscriptions":               s.handlePushSubscribe,
+		"DELETE /api/push/subscriptions/{id}":        s.handlePushUnsubscribe,
+		"POST /api/push/test":                        s.handlePushTest,
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -459,8 +463,9 @@ var statusOf = map[string]int{
 	app.CodeInternal: http.StatusInternalServerError,
 	app.CodeBusy:     http.StatusConflict,
 	app.CodeRunning:  http.StatusConflict,
-	// systemd would not start a backup job's unit: the operator fixes it
-	// on the host (installs the unit), so it is not a 500.
+	// systemd would not start (or stop) a backup job's or a pool
+	// operation's unit: the operator fixes it on the host (installs the
+	// unit), so it is not a 500.
 	app.CodeStartFailed: http.StatusServiceUnavailable,
 }
 
@@ -723,7 +728,7 @@ func (s *Server) roleOf(r *http.Request) string {
 // features tells the UI which pages to show.
 func (s *Server) features() map[string]bool {
 	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "backupJobs": s.App.HasJobs(),
-		"audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff}
+		"maintenance": true, "audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff}
 }
 
 // handleHealth is the overall answer: 200 with the status, or with

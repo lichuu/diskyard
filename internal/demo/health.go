@@ -19,10 +19,14 @@ import (
 // The demo's disks, pool and backups are files the fake host's runner
 // answers from (see system.DevRunner), read by the real parsers, so the
 // pages show exactly what diskyard would make of such a host:
-//   - four SATA disks and one NVMe disk; sdc has 8 reallocated sectors (the
+//   - seven SATA disks and two NVMe disks; sdc has 8 reallocated sectors (the
 //     one storage problem) and sdd is asleep;
 //   - a healthy raidz1 pool "tank" over sda, sdb and sdc, mounted on /mnt,
-//     scrubbed a week ago;
+//     scrubbed a week ago (by hand; its monthly scrub runs on the 1st);
+//   - md0, a raid1 mirror over the two NVMe disks, checked by hand;
+//   - SnapRAID over sde and sdf with parity on sdg, synced nightly and
+//     scrubbed weekly, one sync refused three nights ago and then synced
+//     anyway (see maintenance.go);
 //   - backups "offsite" (restic, a few hours old, holding /mnt/documents and
 //     /mnt/media) and "local" (borg, several days old: the one backup
 //     problem); offsite is a job diskyard runs, with a week of history (one
@@ -49,6 +53,10 @@ var demoDisks = []demoDisk{
 	{name: "sdc", model: "WDC WD80EFZZ-68BTXN0", serial: "WD-DEMO0003", tran: "sata", size: 8001563222016, rota: true, temp: 35, hours: 20988, realloc: 8},
 	{name: "sdd", model: "ST4000VN006-3CW104", serial: "ZDEMO0004", tran: "sata", size: 4000787030016, rota: true, asleep: true},
 	{name: "nvme0n1", model: "Samsung SSD 980 1TB", serial: "S6DEMO0005", tran: "nvme", size: 1000204886016, temp: 38, hours: 9120},
+	{name: "nvme1n1", model: "Samsung SSD 980 1TB", serial: "S6DEMO0006", tran: "nvme", size: 1000204886016, temp: 37, hours: 9118},
+	{name: "sde", model: "ST8000VN004-3CP101", serial: "WDEMO0007", tran: "sata", size: 8001563222016, rota: true, temp: 32, hours: 15210},
+	{name: "sdf", model: "ST8000VN004-3CP101", serial: "WDEMO0008", tran: "sata", size: 8001563222016, rota: true, temp: 33, hours: 15207},
+	{name: "sdg", model: "ST8000VN004-3CP101", serial: "WDEMO0009", tran: "sata", size: 8001563222016, rota: true, temp: 31, hours: 15199},
 }
 
 // backupsConfig is the demo's backups.json.
@@ -125,7 +133,25 @@ func writeHealth(dir string, now time.Time) error {
 		"proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n" +
 		"/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n" +
 		"/dev/nvme0n1p1 /boot/efi vfat rw,relatime 0 0\n" +
-		"tank /mnt zfs rw,xattr,posixacl 0 0\n")
+		"tank /mnt zfs rw,xattr,posixacl 0 0\n" +
+		"/dev/md0 /srv/vm ext4 rw,relatime 0 0\n" +
+		"/dev/sde1 /srv/disk1 ext4 rw,relatime 0 0\n" +
+		"/dev/sdf1 /srv/disk2 ext4 rw,relatime 0 0\n" +
+		"/dev/sdg1 /srv/parity ext4 rw,relatime 0 0\n")
+	// md0: a raid1 mirror over the two NVMe disks, idle.
+	files["proc/mdstat"] = []byte("Personalities : [raid1] [linear] [raid0] [raid6] [raid5] [raid4] [raid10] \n" +
+		"md0 : active raid1 nvme1n1p3[1] nvme0n1p3[0]\n" +
+		"      937571328 blocks super 1.2 [2/2] [UU]\n" +
+		"      bitmap: 1/7 pages [4KB], 65536KB chunk\n\n" +
+		"unused devices: <none>\n")
+	for attr, v := range map[string]string{"level": "raid1", "sync_action": "idle", "sync_completed": "none", "degraded": "0", "array_state": "clean", "mismatch_cnt": "0"} {
+		files["sys/block/md0/md/"+attr] = []byte(v + "\n")
+	}
+	// SnapRAID: two data disks and a parity disk.
+	files["etc/snapraid.conf"] = []byte(demoSnapraidConf)
+	if err := put("maintenance.json", maintenanceConfig); err != nil {
+		return err
+	}
 
 	// restic: one snapshot a day for a week, the newest a few hours ago.
 	var snaps []map[string]any
@@ -175,7 +201,10 @@ func writeHealth(dir string, now time.Time) error {
 	if err := system.WriteAtomic(filepath.Join(dir, demoEnvFile), []byte("GATUS_URL=https://status.example.com\nGATUS_TOKEN=demo-not-a-secret\n"), 0o600); err != nil {
 		return err
 	}
-	return job.SeedDemo(job.Dir(dir, "offsite"), backupsConfig[0], now, newest, fakeID("offsite", 0)[:8])
+	if err := job.SeedDemo(job.Dir(dir, "offsite"), backupsConfig[0], now, newest, fakeID("offsite", 0)[:8]); err != nil {
+		return err
+	}
+	return seedMaintenance(dir, now, scrub)
 }
 
 // smartJSON is what smartctl --json=c prints for a demo disk.

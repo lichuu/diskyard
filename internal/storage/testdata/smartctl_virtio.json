@@ -1,0 +1,16 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 3],
+    "svn_revision": "5338",
+    "platform_info": "x86_64-linux-6.1.0-27-amd64",
+    "build_info": "(local build)",
+    "argv": ["smartctl", "--json=c", "--nocheck=standby", "--info", "--health", "--attributes", "/dev/vda"],
+    "messages": [
+      {"string": "/dev/vda: Unable to detect device type", "severity": "error"},
+      {"string": "Please specify device type with the -d option.", "severity": "error"}
+    ],
+    "exit_status": 1
+  },
+  "local_time": {"time_t": 1762740000, "asctime": "Mon Nov 10 02:00:00 2025 UTC"}
+}

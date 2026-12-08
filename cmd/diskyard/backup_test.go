@@ -52,3 +52,21 @@ func TestBackupNeedsRoot(t *testing.T) {
 		}
 	}
 }
+
+// TestStorageHealthRefuses: the disk health reader runs as root on the real
+// host only.
+func TestStorageHealthRefuses(t *testing.T) {
+	old := geteuid
+	geteuid = func() int { return 1000 }
+	defer func() { geteuid = old }()
+	path, _ := testConfig(t)
+	if code, _, errOut := runCLI("", "storage", "health", "--config", path); code != 1 || !strings.Contains(errOut, "must run as root") {
+		t.Errorf("not root: exit %d: %s", code, errOut)
+	}
+	if code, _, errOut := runCLI("", "storage", "health", "--dev", t.TempDir()); code != 2 || !strings.Contains(errOut, "fake host") {
+		t.Errorf("--dev: exit %d: %s", code, errOut)
+	}
+	if code, _, _ := runCLI("", "storage", "health", "extra"); code != 2 {
+		t.Errorf("extra argument: exit %d", code)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"diskyard/internal/alert"
+	"diskyard/internal/storage"
 	"diskyard/internal/system"
 )
 
@@ -29,11 +30,13 @@ const (
 // alertSources maps each source of problems to the key prefixes it owns, so
 // a source that could not be read keeps its earlier problems.
 var alertSources = map[string][]string{
-	"storage":  {"disk:", "pool:", "storage:"},
-	"backups":  {"backup:"},
-	"jobs":     {"job:"},
-	"services": {"service:"},
-	"files":    {"files:", "samba:"},
+	"storage": {"disk:", "pool:", "storage:"},
+	"backups": {"backup:"},
+	"jobs":    {"job:"},
+	// Pool maintenance (maintenance.go).
+	"maintenance": {"maintenance:"},
+	"services":    {"service:"},
+	"files":       {"files:", "samba:"},
 }
 
 // sourceOf names the source that owns key, "" for none.
@@ -162,6 +165,20 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 		for _, p := range jp {
 			add(p.Key, p.Message)
 		}
+	}
+
+	// Pool maintenance: a failed, refused or erroring last run, a start
+	// that failed, a scheduled operation whose pool is missing.
+	var rep *storage.Report
+	if g.pending["storage"] == "" && g.failed["storage"] == "" {
+		rep = &v.Report
+	}
+	mp, merr := a.maintProblems(rep)
+	if merr != nil {
+		g.failed["maintenance"] = a.Sys.Scrub(merr.Error())
+	}
+	for _, p := range mp {
+		add(p.Key, p.Message)
 	}
 
 	// File services and generated files.

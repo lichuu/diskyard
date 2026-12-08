@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"diskyard/internal/backup"
+	"diskyard/internal/sched"
 	"diskyard/internal/system"
 )
 
@@ -435,9 +436,9 @@ func TestLockContention(t *testing.T) {
 	j := testJob(t, fx)
 	j.cfg().Heartbeat = &system.JobHeartbeat{Kind: system.HeartbeatHealthchecks, URLEnv: "HC_URL"}
 	j.ReadEnv = func(string) ([]backup.EnvVar, error) { return []backup.EnvVar{{Name: "HC_URL", Value: srv.URL}}, nil }
-	old := lockWait
-	lockWait = 50 * time.Millisecond
-	defer func() { lockWait = old }()
+	old := sched.LockWait
+	sched.LockWait = 50 * time.Millisecond
+	defer func() { sched.LockWait = old }()
 	unlock, err := Lock(context.Background(), j.Dir())
 	if err != nil {
 		t.Fatal(err)
@@ -608,45 +609,6 @@ func TestRequest(t *testing.T) {
 	_ = WriteRequest(dir, KindBackup, Request{Trigger: TriggerSchedule, At: fixedTime.Add(-2 * time.Hour)})
 	if got := takeRequest(dir, KindBackup, fixedTime); got != TriggerManual {
 		t.Errorf("stale: %s", got)
-	}
-}
-
-func TestLogRotationAndRedaction(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "run.log")
-	now := func() time.Time { return fixedTime }
-	l, err := openLog(p, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.secrets = []string{"s3cret"}
-	l.line("first run, password s3cret")
-	l.close()
-	l, _ = openLog(p, now)
-	old := maxLogSize
-	maxLogSize = 200
-	defer func() { maxLogSize = old }()
-	for i := 0; i < 20; i++ {
-		l.line("second run line %d", i)
-	}
-	l.close()
-	prev, _ := os.ReadFile(p + ".1")
-	if !strings.Contains(string(prev), "password [redacted]") || strings.Contains(string(prev), "s3cret") {
-		t.Errorf("rotated log: %q", prev)
-	}
-	cur, _ := os.ReadFile(p)
-	if int64(len(cur)) > maxLogSize+100 || !strings.Contains(string(cur), "the log is full") {
-		t.Errorf("log not capped: %d bytes", len(cur))
-	}
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode %v", fi.Mode())
-	}
-	text, trunc, err := ReadLogTail(p, 60)
-	if err != nil || !trunc || strings.HasPrefix(text, "line") || len(text) > 60 {
-		t.Errorf("tail %q %v %v", text, trunc, err)
-	}
-	if text, trunc, err := ReadLogTail(filepath.Join(dir, "none"), 10); text != "" || trunc || err != nil {
-		t.Error("missing log")
 	}
 }
 

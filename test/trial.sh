@@ -29,13 +29,13 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 >/dev/null
+	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 smartmontools >/dev/null
 	# The recycle bin module: a separate package before Samba 4.20.
 	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
 	smb=smbd
 	;;
 arch)
-	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl restic borg python >/dev/null
+	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl restic borg python smartmontools >/dev/null
 	smb=smb
 	;;
 *) echo "unsupported distribution $ID"; exit 2 ;;
@@ -44,6 +44,7 @@ echo "=== $(smbd --version)"
 
 install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
 install -m 0644 "$here/diskyard.service" /etc/systemd/system/diskyard.service
+install -m 0644 "$here/diskyard-smart.service" /etc/systemd/system/diskyard-smart.service
 mkdir -p /srv/scans /srv/media
 chgrp users /srv/scans /srv/media && chmod 2775 /srv/scans /srv/media
 
@@ -152,9 +153,68 @@ check "API: connected clients shows the open SMB session" sh -c "curl -s -b $J $
 check "CLI: clients shows the open SMB session" sh -c '{ diskyard clients; smbstatus --json | head -c 1500; } | tee /dev/stderr | grep -q scanner'
 wait
 
-# --- storage, alerts, the audit log, MCP
+# --- disk health: the sandboxed service cannot open a disk, so a refresh
+# starts diskyard-smart.service, which reads them in its own sandbox and
+# writes /var/lib/diskyard/smart.json. QEMU disks have no SMART, so each
+# disk reads "unsupported" with no error: a definite answer, never a missing
+# device or a refusal, and not a fault in /api/health.
+# A finished oneshot forgets its exit time, so count its runs in the journal.
+smartruns() { journalctl -u diskyard-smart.service --no-pager | grep -c "Finished diskyard-smart.service"; }
+before=$(smartruns)
+sleep 11 # a refresh within 10 s of the last read reuses it
 expect "API: storage" 200 GET 'storage?refresh=1'
+sleep 1
+check "the refresh ran diskyard-smart.service, and it succeeded" sh -c "test \"\$(journalctl -u diskyard-smart.service --no-pager | grep -c 'Finished diskyard-smart.service')\" -gt '$before' && systemctl show -p Result --value diskyard-smart.service | grep -qx success"
+check "its report is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/smart.json)" = "root 600"'
+curl -s -b $J "$A/storage" >/tmp/storage.json
+cat >/tmp/smart.py <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+bad = ("No such device", "No such file", "ermission denied", "not permitted", "could not open",
+       "has not reported", "not installed", "could not be started", "does not list", "could not be read")
+ok = bool(d["disks"])
+for x in d["disks"] or []:
+    h = x["health"]
+    print(x["path"], x["transport"] or "-", "|", h and h["status"], "|", h and h["error"])
+    ok = ok and h is not None and not any(b in h["error"] for b in bad)
+    # A QEMU disk has no SMART: unsupported, no reason, no numbers.
+    ok = ok and h is not None and h["status"] == "unsupported" and h["error"] == "" and h["temperatureC"] is None
+for s in d["sources"]:
+    if s["name"] == "smartctl":
+        print("smartctl source:", s)
+        ok = ok and s["error"] == ""
+for a in d["alerts"] or []:
+    print("alert:", a["key"], a["text"])
+    ok = ok and not a["key"].startswith("storage:smart-reader:")
+sys.exit(0 if ok else 1)
+PY
+check "API: every QEMU disk reads unsupported (no SMART), read through the helper" python3 /tmp/smart.py /tmp/storage.json
+python3 /tmp/smart.py /tmp/storage.json | sed 's/^/      /'
+# smartctl's own output for the first disk, for the parser's fixtures.
+first=$(lsblk -dno PATH,TYPE | awk '$2 == "disk" {print $1; exit}')
+smartctl --json=c --nocheck=standby --info --health --attributes "$first" | cut -c1-1500 | sed 's/^/      /'
+echo "      exit status: $(smartctl --json=c --nocheck=standby --info --health --attributes "$first" >/dev/null; echo $?)"
+curl -s -b $J "$A/health" >/tmp/health.json
+check "API: health does not call storage unreadable because of disks without SMART" python3 -c "
+import json
+d = json.load(open('/tmp/health.json'))
+for p in d['problems']:
+    print(p['key'], '|', p['message'])
+assert not any(p['key'] == 'storage:unreadable' or p['key'].startswith('disk:') for p in d['problems'])"
 check "CLI: storage" diskyard storage
+check "the terminal's own read and the helper's agree" sh -c 'diskyard storage --json >/tmp/storage-cli.json && python3 -c "
+import json
+a, b = (json.load(open(f)) for f in (\"/tmp/storage.json\", \"/tmp/storage-cli.json\"))
+h = lambda d: [(x[\"path\"], x[\"health\"] and x[\"health\"][\"status\"], x[\"health\"] and x[\"health\"][\"error\"]) for x in d[\"disks\"]]
+print(h(a)); print(h(b)); assert h(a) == h(b)"'
+refuse "no permission errors in the helper's journal" sh -c 'journalctl -u diskyard-smart.service --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system"'
+journalctl -u diskyard-smart.service --no-pager | cut -d' ' -f6- | cut -c1-170 | tail -6 | sed 's/^/      /'
+mv /etc/systemd/system/diskyard-smart.service /root/smart.away && systemctl daemon-reload
+sleep 11
+check "API: without the helper unit, storage says it is not installed" sh -c "curl -s -b $J '$A/storage?refresh=1' | grep -q 'The unit diskyard-smart.service is not installed'"
+mv /root/smart.away /etc/systemd/system/diskyard-smart.service && systemctl daemon-reload
+
+# --- storage, alerts, the audit log, MCP
 check "CLI: alerts" diskyard alerts
 expect "API: audit log" 200 GET 'audit?limit=20'
 check "audit log is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/audit.log)" = "root 600"'

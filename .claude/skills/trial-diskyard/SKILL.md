@@ -37,6 +37,15 @@ or `FAILED`; exit status follows.
   `operation not permitted` or `read-only file system` there means the systemd
   sandbox in `packaging/diskyard.service` is blocking something the code needs:
   fix the unit or the code, never loosen the unit without saying why in it.
+- The disk health checks print each disk's answer from smartctl, read
+  through `diskyard-smart.service`. QEMU disks have no SMART, so every disk
+  must read `unsupported` with an empty error, and `/api/health` must not
+  list `storage:unreadable`. "No such device" or "Operation not permitted"
+  means the helper's sandbox (`packaging/diskyard-smart.service`) blocks
+  smartctl. Any other `unknown` means smartctl answered in a way the parser
+  does not recognise as "no SMART": the run prints smartctl's raw JSON and
+  exit status for the first disk; make that a fixture in
+  `internal/storage/testdata/` and fix `parseSmart` or `diskHealth`.
 - `no guest agent`: the VM never came up on the network. Check the bridge has
   DHCP and the snippet storage is enabled.
 - Arch upgrades its kernel on first boot; the VM script reboots it before the
@@ -53,8 +62,8 @@ Both should print nothing.
 
 ## Elsewhere
 
-Without Proxmox, copy `diskyard`, `packaging/diskyard.service` and
-`test/trial.sh` into one directory on any fresh throwaway VM and run
+Without Proxmox, copy `diskyard`, `packaging/diskyard.service`,
+`packaging/diskyard-smart.service` and `test/trial.sh` into one directory on any fresh throwaway VM and run
 `sh trial.sh` as root. Containers will not do: the kernel NFS server cannot
 export an overlay file system.
 
@@ -68,3 +77,19 @@ VM and has the sandboxed service read it. It needs more memory than the default:
 
 Run it after changing anything in `internal/backup` that touches `pbs`.
 
+## Pool maintenance
+
+`test/maintenance-trial.sh` builds an md raid1 on loop devices (all three
+systems), SnapRAID on three ext4 loop filesystems (Debian and Ubuntu; Arch is
+skipped, SnapRAID is AUR-only there) and a mirrored ZFS pool (Ubuntu only),
+then starts, stops and schedules checks, syncs and scrubs through the API and
+`diskyard-maintenance@.service`. It corrupts one md member and one ZFS vdev on
+purpose, so only ever on a throwaway VM:
+
+    DISKYARD_TRIAL_SCRIPT=maintenance-trial.sh DISKYARD_TRIAL_MEMORY=2048 \
+    DISKYARD_TRIAL_PVE=root@your-pve-host ./test/proxmox-trial.sh debian ubuntu arch
+
+Run it after changing `internal/maint`, `internal/app/maintenance.go`, the
+md writer or command allowlist in `internal/system/maint.go`, or either unit.
+It takes about ten minutes per system (a schedule two minutes ahead, and a
+throttled sync that outlives a restart of diskyard).

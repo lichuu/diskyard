@@ -60,6 +60,8 @@ commands:
                           default viewer; monitor reads only /api/health and /metrics)
   key rm NAME             revoke an API key at once
   storage [--json]        show the disks, their health and the pools, then any problems
+  storage health          read every disk's SMART health and write it for the web service
+                          (what diskyard-smart.service runs; as root)
   backups [--json]        check every configured backup now and show its state, which
                           shares it covers, then any problems
   backup list [--json]    the backup jobs diskyard runs: schedule, next run, last run and verify
@@ -67,6 +69,14 @@ commands:
   backup run NAME         make a backup now (what the diskyard-backup@NAME unit runs; as root)
   backup verify NAME      check the repository now, restoring a sample file if configured
   backup log NAME         print the end of the latest run's log (--verify for the verify's)
+  pool list [--json]      the pools diskyard maintains: operations, schedules, last runs
+  pool scrub NAME         scrub a ZFS pool or SnapRAID now, in this terminal (as root)
+  pool check NAME         check an md array now; counts mismatches, never repairs
+  pool sync NAME          sync SnapRAID now (--force: sync anyway past the diff limits)
+  pool stop NAME          stop the operation diskyard's unit runs on the pool
+  pool history NAME       the pool's last 50 runs (--json)
+  pool log NAME           the end of the latest run's log (--operation scrub|check|sync)
+  pool run INSTANCE       what diskyard-maintenance@INSTANCE.service runs (zfs-scrub-tank)
   clients [--json]        show who is connected over SMB and NFS right now
   alerts [--json]         show the alert destinations and the problems they track
   alerts test             send a test alert to every destination now
@@ -105,7 +115,7 @@ share add and share set:
   --dry-run               print the files that would be generated; change nothing
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
-status, share, folder, user, key, storage, backups, backup (but not backup run or verify), clients, alerts,
+status, share, folder, user, key, storage (but not storage health), backups, backup (but not backup run or verify), clients, alerts,
 log and mcp also take --dev DIR, the fake host serve --dev uses
 `
 
@@ -163,6 +173,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.backups(rest)
 	case "backup":
 		err = c.backup(rest)
+	case "pool":
+		err = c.pool(rest)
 	case "folder":
 		err = c.folder(rest)
 	case "clients":
@@ -294,6 +306,14 @@ func (c *cli) serve(args []string) error {
 		if sys.Root == "" {
 			logger.Printf("backup jobs enabled: diskyard starts diskyard-backup@NAME.service when a run is due")
 		}
+	}
+	// Pool maintenance: the scheduler starts each due operation through
+	// diskyard-maintenance@KIND-OPERATION-POOL.service and notices runs
+	// started by hand (an event when they move, a storage probe when they
+	// end), so it runs with no "maintenance" entries too.
+	go a.RunMaintenance(ctx)
+	if a.HasMaintenance() && sys.Root == "" {
+		logger.Printf("pool maintenance enabled: diskyard starts diskyard-maintenance@KIND-OPERATION-POOL.service when an operation is due")
 	}
 	// Alerts are sent by the long-running server alone: to the alerts
 	// block's destinations, and to every browser with notifications on,

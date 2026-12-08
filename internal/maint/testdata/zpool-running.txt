@@ -1,0 +1,14 @@
+  pool: tank
+ state: ONLINE
+  scan: scrub in progress since Tue Dec  8 10:00:00 2026
+	1.20T / 2.40T scanned at 512M/s, 600G / 2.40T issued at 256M/s
+	0B repaired, 25.00% done, 02:00:00 to go
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	tank        ONLINE       0     0     0
+	  mirror-0  ONLINE       0     0     0
+	    sdb     ONLINE       0     0     0
+	    sdc     ONLINE       0     0     0
+
+errors: No known data errors

@@ -204,15 +204,66 @@ type smartJSON struct {
 		PowerOnHours   *int64 `json:"power_on_hours"`
 	} `json:"nvme_smart_health_information_log"`
 	SCSIGrownDefects *int64 `json:"scsi_grown_defect_list"`
+	// SmartSupport is smartctl's own finding for ATA and SCSI devices:
+	// available false is "SMART support is: Unavailable - device lacks SMART
+	// capability." in its text output.
+	SmartSupport *struct {
+		Available *bool `json:"available"`
+		Enabled   *bool `json:"enabled"`
+	} `json:"smart_support"`
+}
+
+// noSmartPrefixes are the kernel names of disks that have no SMART at all
+// and that smartctl cannot even classify ("Unable to detect device type"):
+// virtio and Xen virtual disks, and SD and eMMC cards on a native reader.
+var noSmartPrefixes = []string{"vd", "xvd", "mmcblk"}
+
+// diskHealth is parseSmart for disk d, with the two judgements that need to
+// know the disk. A USB disk that smartctl says lacks SMART stays unknown:
+// the bridge, not the drive behind it, is what smartctl saw. And a virtual
+// disk or card reader smartctl cannot classify is unsupported, not unknown.
+func diskHealth(d *Disk, stdout, stderr string, code int) Health {
+	h, msgs := parseSmartMsgs(stdout, stderr, code)
+	switch {
+	case h.Status == "unsupported" && d.Transport == "usb":
+		return Health{Status: "unknown", Error: noVerdict(msgs)}
+	case h.Status == "unknown" && code&smartBadArgs != 0 && hasPrefix(d.Name, noSmartPrefixes) &&
+		strings.Contains(strings.Join(msgs, "\n")+"\n"+stdout+"\n"+stderr, "Unable to detect device type"):
+		return Health{Status: "unsupported"}
+	}
+	return h
+}
+
+func hasPrefix(name string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// noVerdict is the error of a disk smartctl read without a health verdict.
+func noVerdict(msgs []string) string {
+	e := "smartctl gave no health verdict for this disk"
+	if len(msgs) > 0 {
+		e += ": " + firstLines(strings.Join(msgs, "\n"), 2)
+	}
+	return e
 }
 
 // parseSmart turns one smartctl run into a Health. code is the real exit
 // status; the JSON's own copy of it is not trusted over it.
 func parseSmart(stdout, stderr string, code int) Health {
-	h := Health{Status: "unknown"}
+	h, _ := parseSmartMsgs(stdout, stderr, code)
+	return h
+}
+
+// parseSmartMsgs is parseSmart, also returning smartctl's messages.
+func parseSmartMsgs(stdout, stderr string, code int) (h Health, msgs []string) {
+	h = Health{Status: "unknown"}
 	var doc smartJSON
 	jsonErr := json.Unmarshal([]byte(stdout), &doc)
-	var msgs []string
 	for _, m := range doc.Smartctl.Messages {
 		msgs = append(msgs, m.String)
 	}
@@ -222,7 +273,7 @@ func parseSmart(stdout, stderr string, code int) Health {
 	if code&smartOpenFailed != 0 && (sleepRe.MatchString(strings.Join(msgs, "\n")) ||
 		sleepRe.MatchString(stdout) || sleepRe.MatchString(stderr)) {
 		h.Status = "asleep"
-		return h
+		return h, msgs
 	}
 	if code&smartBadArgs != 0 {
 		// Bit 0 is also what smartctl exits with when it cannot work out how
@@ -240,21 +291,21 @@ func parseSmart(stdout, stderr string, code int) Health {
 				h.Error += " (" + t + ")"
 			}
 		}
-		return h
+		return h, msgs
 	}
 	if jsonErr != nil {
 		h.Error = "could not read smartctl's output"
 		if t := firstLines(stderr+"\n"+stdout, 1); t != "" {
 			h.Error += ": " + t
 		}
-		return h
+		return h, msgs
 	}
 	if code&smartOpenFailed != 0 {
 		h.Error = "smartctl could not open the disk"
 		if len(msgs) > 0 {
 			h.Error += ": " + firstLines(strings.Join(msgs, "\n"), 2)
 		}
-		return h
+		return h, msgs
 	}
 
 	if doc.Temperature != nil {
@@ -296,64 +347,121 @@ func parseSmart(stdout, stderr string, code int) Health {
 		h.Status = "failing"
 	case passed != nil:
 		h.Status = "ok"
+	case doc.SmartSupport != nil && doc.SmartSupport.Available != nil && !*doc.SmartSupport.Available:
+		// smartctl opened the device, took its options, answered in JSON
+		// and says the device lacks SMART (a virtual disk, a card reader):
+		// a definite answer, with nothing more to know. Its other numbers
+		// (QEMU reports a temperature of 0) mean nothing then.
+		h = Health{Status: "unsupported"}
 	default:
-		// Typically a disk without SMART, or a USB bridge smartctl cannot
+		// SMART present but switched off, or a USB bridge smartctl cannot
 		// see through.
-		h.Error = "smartctl gave no health verdict for this disk"
-		if len(msgs) > 0 {
-			h.Error += ": " + firstLines(strings.Join(msgs, "\n"), 2)
-		}
+		h.Error = noVerdict(msgs)
 	}
-	return h
+	return h, msgs
 }
 
-// probeSMART fills in Health for each disk, one smartctl at a time, until
-// the context is done.
-func probeSMART(ctx context.Context, r system.Runner, disks []Disk) Source {
+const smartMissing = "smartctl is not installed, so disk health is unknown; install smartmontools to see it"
+
+// Options change how Probe reads the disks' SMART health. The zero value
+// reads every disk here, as Probe does.
+type Options struct {
+	// Hidden reports that the device node at path is not in this process's
+	// /dev (the sandboxed web service has a private /dev), so smartctl
+	// cannot open it here.
+	Hidden func(path string) bool
+	// Elsewhere fills in Health for the hidden disks from somewhere else:
+	// the report diskyard-smart.service writes. Both must be set for either
+	// to be used.
+	Elsewhere func(ctx context.Context, hidden []*Disk) Elsewhere
+}
+
+// Elsewhere is what Options.Elsewhere adds to the report: notes for the
+// smartctl source's error, and problems of its own (a health reader that is
+// not installed or has stopped reporting).
+type Elsewhere struct {
+	Notes  []string
+	Alerts []Alert
+}
+
+// probeSMART fills in Health for each disk: the ones this process can open
+// one smartctl at a time, until the context is done, then the hidden ones
+// through opt.Elsewhere.
+func probeSMART(ctx context.Context, r system.Runner, disks []Disk, opt Options) (Source, []Alert) {
 	src := Source{Name: "smartctl"}
 	if !r.Has("smartctl") {
-		src.Error = "smartctl is not installed, so disk health is unknown; install smartmontools to see it"
-		return src
+		src.Error = smartMissing
+		return src, nil
 	}
 	src.Available = true
-	unread := 0
+	var here, hidden []*Disk
 	for i := range disks {
-		if err := ctx.Err(); err != nil {
-			src.Error = joinErr(src.Error, fmt.Sprintf("stopped before reading %d of %d disks because the time ran out", len(disks)-i, len(disks)))
-			return src
-		}
 		d := &disks[i]
+		if opt.Hidden != nil && opt.Elsewhere != nil && devPathRe.MatchString(d.Path) && opt.Hidden(d.Path) {
+			hidden = append(hidden, d)
+		} else {
+			here = append(here, d)
+		}
+	}
+	if note := readSMART(ctx, r, here); note != "" {
+		// As before: when the time ran out, the disks not reached say
+		// nothing more.
+		src.Error = note
+		return src, nil
+	}
+	var alerts []Alert
+	if len(hidden) > 0 {
+		e := opt.Elsewhere(ctx, hidden)
+		for _, n := range e.Notes {
+			src.Error = joinErr(src.Error, n)
+		}
+		alerts = e.Alerts
+	}
+	unread := 0
+	for _, d := range disks {
+		// A USB disk whose bridge smartctl cannot see through is normal, not
+		// a fault of the smartctl source; the disk itself says why.
+		if h := d.Health; h != nil && h.Status == "unknown" && h.Error != "" && d.Transport != "usb" {
+			unread++
+		}
+	}
+	if unread > 0 {
+		src.Error = joinErr(src.Error, fmt.Sprintf("could not read the health of %d of %d disks; each disk says why", unread, len(disks)))
+	}
+	return src, alerts
+}
+
+// readSMART runs smartctl on each disk, one at a time, and sets its Health.
+// It returns a note when the context ran out before every disk was read;
+// those disks keep a null Health.
+func readSMART(ctx context.Context, r system.Runner, disks []*Disk) string {
+	ranOut := func(i int) string {
+		return fmt.Sprintf("stopped before reading %d of %d disks because the time ran out", len(disks)-i, len(disks))
+	}
+	for i, d := range disks {
+		if ctx.Err() != nil {
+			return ranOut(i)
+		}
 		if !devPathRe.MatchString(d.Path) {
 			d.Health = &Health{Status: "unknown", Error: "not checked: the device path has an unexpected form"}
-			unread++
 			continue
 		}
 		res, err := r.Run(ctx, "smartctl", smartctlArgs(d.Path), "")
 		if err != nil {
 			if ctx.Err() != nil {
-				src.Error = joinErr(src.Error, fmt.Sprintf("stopped before reading %d of %d disks because the time ran out", len(disks)-i, len(disks)))
-				return src
+				return ranOut(i)
 			}
 			d.Health = &Health{Status: "unknown", Error: err.Error()}
-			unread++
 			continue
 		}
 		out, cut := clip(res.Stdout)
-		h := parseSmart(out, res.Stderr, res.Code)
+		h := diskHealth(d, out, res.Stderr, res.Code)
 		if cut && h.Status == "unknown" {
 			h.Error = joinErr(h.Error, clipNote)
 		}
-		// A USB disk whose bridge smartctl cannot see through is normal, not
-		// a fault of the smartctl source; the disk itself says why.
-		if h.Status == "unknown" && h.Error != "" && d.Transport != "usb" {
-			unread++
-		}
 		d.Health = &h
 	}
-	if unread > 0 {
-		src.Error = joinErr(src.Error, fmt.Sprintf("could not read the health of %d of %d disks; each disk says why", unread, len(disks)))
-	}
-	return src
+	return ""
 }
 
 // describeDisk names a disk the way a person finds it in the case.

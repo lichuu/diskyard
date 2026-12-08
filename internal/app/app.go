@@ -75,6 +75,8 @@ type App struct {
 	alerts  alertState
 	monitor monitorState
 	jobs    jobState
+	maint   maintState
+	smart   smartState
 	touches keyTouches
 	events  broker
 	push    pushState

@@ -203,8 +203,8 @@ func toolNames(t *testing.T, s *session) map[string]map[string]any {
 }
 
 func TestToolsList(t *testing.T) {
-	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "get_health", "list_shares", "get_share", "list_users", "list_folders", "preview_share"}
-	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder", "run_backup"}
+	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "get_health", "list_shares", "get_share", "list_users", "list_folders", "get_pool_history", "get_pool_log", "preview_share"}
+	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder", "run_backup", "start_pool_operation", "stop_pool_operation"}
 	for _, allow := range []bool{false, true} {
 		tools := toolNames(t, newSession(t, allow))
 		want := append([]string{}, reads...)

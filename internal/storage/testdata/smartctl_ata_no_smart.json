@@ -1,0 +1,21 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 3],
+    "svn_revision": "5338",
+    "platform_info": "x86_64-linux-6.1.0-27-amd64",
+    "build_info": "(local build)",
+    "argv": ["smartctl", "--json=c", "--nocheck=standby", "--info", "--health", "--attributes", "/dev/sdb"],
+    "messages": [
+      {"string": "SMART Disabled. Use option -s with argument 'on' to enable it.", "severity": "information"},
+      {"string": "A mandatory SMART command failed: exiting. To continue, add one or more '-T permissive' options.", "severity": "error"}
+    ],
+    "exit_status": 4
+  },
+  "local_time": {"time_t": 1762740000, "asctime": "Mon Nov 10 02:00:00 2025 UTC"},
+  "device": {"name": "/dev/sdb", "info_name": "/dev/sdb [SAT]", "type": "sat", "protocol": "ATA"},
+  "model_name": "CF CARD 4GB",
+  "serial_number": "CF-TEST0001",
+  "user_capacity": {"blocks": 7831152, "bytes": 4009549824},
+  "smart_support": {"available": false, "enabled": false}
+}

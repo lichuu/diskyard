@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"diskyard/internal/app"
 )
 
 // --- storage and backups: read-only status ---
@@ -15,6 +17,9 @@ import (
 // storage prints the disks, the pools, then the problems. It exits 0 when
 // the report was read, whatever it says.
 func (c *cli) storage(args []string) error {
+	if len(args) > 0 && args[0] == "health" {
+		return c.storageHealth(args[1:])
+	}
 	var h hostFlags
 	var asJSON bool
 	fs := c.newFlags("storage", &h)
@@ -46,6 +51,9 @@ func (c *cli) storage(args []string) error {
 			health, temp, hours := "not read", "-", "-"
 			if hl := d.Health; hl != nil {
 				health = hl.Status
+				if hl.Status == "unsupported" {
+					health = "no SMART"
+				}
 				if hl.TemperatureC != nil {
 					temp = fmt.Sprintf("%d C", *hl.TemperatureC)
 				}
@@ -87,6 +95,64 @@ func (c *cli) storage(args []string) error {
 	}
 	c.problems(v.Problems)
 	fmt.Fprintf(c.stdout, "\nRead at %s.\n", v.CheckedAt.Local().Format("2006-01-02 15:04:05 MST"))
+	return nil
+}
+
+// storageHealth is what diskyard-smart.service runs: it reads every disk's
+// SMART health, as "diskyard storage" does, and writes it for the web
+// service, which cannot open the disks inside its sandbox. Each disk that
+// could not be read is printed, for the journal. It fails only when the
+// report could not be written or the disks could not be listed.
+func (c *cli) storageHealth(args []string) error {
+	var h hostFlags
+	fs := c.newFlags("storage health", &h)
+	if _, err := parse(fs, args, false); err != nil {
+		return err
+	}
+	if h.dev != "" {
+		return usagef("storage health does not run on the fake host; serve --dev reads its fake disks itself")
+	}
+	if geteuid() != 0 {
+		return fmt.Errorf("diskyard storage health must run as root (it opens the disks and writes diskyard's state directory); it is what %s runs", app.SmartUnit)
+	}
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	f, path, err := a.WriteDiskHealth(ctx)
+	if err != nil {
+		return err
+	}
+	counts := map[string]int{}
+	for _, d := range f.Disks {
+		if d.Health == nil {
+			counts["not read"]++
+			continue
+		}
+		counts[d.Health.Status]++
+		if d.Health.Error != "" {
+			fmt.Fprintf(c.stdout, "%s: %s: %s\n", d.Path, d.Health.Status, d.Health.Error)
+		}
+	}
+	var parts []string
+	for _, s := range []string{"ok", "failing", "asleep", "unsupported", "unknown", "not read"} {
+		if counts[s] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
+		}
+	}
+	if f.SmartctlError != "" {
+		fmt.Fprintln(c.stdout, "smartctl: "+f.SmartctlError)
+	}
+	if f.Disks == nil {
+		return fmt.Errorf("wrote %s, but the disks could not be listed: %s", path, f.LsblkError)
+	}
+	summary := "no disks"
+	if len(parts) > 0 {
+		summary = strings.Join(parts, ", ")
+	}
+	fmt.Fprintf(c.stdout, "Read %d %s (%s); wrote %s.\n", len(f.Disks), plural(len(f.Disks), "disk", "disks"), summary, path)
 	return nil
 }
 

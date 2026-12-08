@@ -95,7 +95,7 @@ func TestProbeGarbage(t *testing.T) {
 		cmdSmart("/dev/sda"): garbage,
 	}}
 	fsys := MapFS{Files: map[string]string{zfsModulePath: "x", mdstatPath: "\x00", mountsPath: "\x00", snapraidConf: "\x00"}}
-	rep := probe(context.Background(), r, fsys, testNow, time.UTC)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	if len(rep.Sources) != 6 || rep.Problems == nil || rep.Pools == nil {
 		t.Errorf("report = %+v", rep)
 	}
@@ -133,7 +133,7 @@ func FuzzMdstat(f *testing.F) {
 }
 
 func FuzzSmart(f *testing.F) {
-	for _, name := range []string{"smartctl_sata_ok.json", "smartctl_sata_failing.json", "smartctl_nvme.json", "smartctl_standby.json", "smartctl_permission.json"} {
+	for _, name := range []string{"smartctl_sata_ok.json", "smartctl_sata_failing.json", "smartctl_nvme.json", "smartctl_standby.json", "smartctl_permission.json", "smartctl_scsi_no_smart.json", "smartctl_ata_no_smart.json", "smartctl_sata_disabled.json", "smartctl_virtio.json"} {
 		b, err := os.ReadFile("testdata/" + name)
 		if err != nil {
 			f.Fatal(err)
@@ -144,8 +144,17 @@ func FuzzSmart(f *testing.F) {
 		h := parseSmart(s, "", code)
 		switch h.Status {
 		case "ok", "failing", "unknown", "asleep":
+		case "unsupported":
+			// A definite "no SMART" carries no reason and no numbers.
+			if h.Error != "" || h.TemperatureC != nil || h.PowerOnHours != nil {
+				t.Errorf("unsupported with %+v", h)
+			}
 		default:
 			t.Errorf("status %q", h.Status)
+		}
+		// A failed read always says why; a definite answer never does.
+		if (h.Status == "unknown") != (h.Error != "") {
+			t.Errorf("%q with error %q", h.Status, h.Error)
 		}
 	})
 }

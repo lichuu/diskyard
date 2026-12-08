@@ -31,7 +31,10 @@ const (
 // StorageView is the last storage report and when it was read.
 type StorageView struct {
 	storage.Report
-	CheckedAt time.Time `json:"checkedAt"`
+	// Pools are the report's pools with their maintenance; in JSON they
+	// replace the report's own "pools".
+	Pools     []PoolView `json:"pools"`
+	CheckedAt time.Time  `json:"checkedAt"`
 }
 
 // healthState is App's share of storage and backup status.
@@ -63,11 +66,20 @@ type hostFS struct{ sys *system.System }
 
 func (h hostFS) ReadFile(name string) ([]byte, error) { return h.sys.ReadLimited(name, 1<<20) }
 
-func (a *App) runProbe(ctx context.Context) storage.Report {
+// runProbe reads the disks and pools. Disks whose device node this process
+// cannot see are read through the disk health reader (smart.go), which this
+// read starts when start is set.
+func (a *App) runProbe(ctx context.Context, start bool) storage.Report {
 	if a.health.probe != nil {
 		return a.health.probe(ctx)
 	}
-	return storage.Probe(ctx, a.Sys.Runner, hostFS{a.Sys})
+	return storage.ProbeWith(ctx, a.Sys.Runner, hostFS{a.Sys}, a.storageOptions(start))
+}
+
+// readStorage is one full storage read: the probe, the fake host's root
+// removed from messages, and what maintenance records add.
+func (a *App) readStorage(ctx context.Context, start bool) storage.Report {
+	return a.patchStorage(a.scrubStorage(a.runProbe(ctx, start)))
 }
 
 // Storage returns the last storage report, probing when it is older than 60
@@ -77,12 +89,12 @@ func (a *App) runProbe(ctx context.Context) storage.Report {
 func (a *App) Storage(ctx context.Context, refresh bool) (StorageView, error) {
 	fresh := func(age time.Duration) bool { return age < storageMinAge || (!refresh && age < storageMaxAge) }
 	rep, at, err := a.health.storage.get(ctx, a.now, fresh, storageDeadline, func(ctx context.Context) storage.Report {
-		return a.scrubStorage(a.runProbe(ctx))
+		return a.readStorage(ctx, true)
 	})
 	if err != nil {
 		return StorageView{}, err
 	}
-	return StorageView{Report: rep, CheckedAt: at}, nil
+	return StorageView{Report: rep, Pools: a.poolViews(rep), CheckedAt: at}, nil
 }
 
 // shared holds the last result of a slow read that callers share: one read
@@ -154,6 +166,9 @@ func (s *shared[T]) peek() (v T, at time.Time, ok bool) {
 func (a *App) scrubStorage(r storage.Report) storage.Report {
 	for i := range r.Problems {
 		r.Problems[i] = a.Sys.Scrub(r.Problems[i])
+	}
+	for i := range r.Alerts {
+		r.Alerts[i].Text = a.Sys.Scrub(r.Alerts[i].Text)
 	}
 	for i := range r.Sources {
 		r.Sources[i].Error = a.Sys.Scrub(r.Sources[i].Error)

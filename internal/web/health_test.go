@@ -78,11 +78,15 @@ func TestDemoStorage(t *testing.T) {
 		}
 		health[d.Name] = d.Health.Status
 	}
-	if w := map[string]string{"sda": "ok", "sdb": "ok", "sdc": "ok", "sdd": "asleep", "nvme0n1": "ok"}; !reflect.DeepEqual(health, w) {
+	if w := map[string]string{"sda": "ok", "sdb": "ok", "sdc": "ok", "sdd": "asleep", "nvme0n1": "ok", "nvme1n1": "ok", "sde": "ok", "sdf": "ok", "sdg": "ok"}; !reflect.DeepEqual(health, w) {
 		t.Errorf("disks: %v", health)
 	}
-	if len(v.Pools) != 1 {
-		t.Fatalf("pools: %+v", v.Pools)
+	var names []string
+	for _, p := range v.Pools {
+		names = append(names, p.Kind+":"+p.Name)
+	}
+	if strings.Join(names, " ") != "zfs:tank mdadm:md0 snapraid:snapraid" {
+		t.Fatalf("pools: %v", names)
 	}
 	p := v.Pools[0]
 	if p.Name != "tank" || p.Kind != "zfs" || p.State != "healthy" || p.Mountpoint != "/mnt" || len(p.Members) != 3 ||
@@ -163,7 +167,7 @@ func TestDemoBackups(t *testing.T) {
 	if err := json.Unmarshal(get(t, h, "/api/session", cookie), &sess); err != nil {
 		t.Fatal(err)
 	}
-	if f, _ := json.Marshal(sess["features"]); string(f) != `{"audit":true,"backupJobs":true,"backups":true,"clients":true,"events":true,"folders":true,"keys":false,"push":false,"storage":true}` {
+	if f, _ := json.Marshal(sess["features"]); string(f) != `{"audit":true,"backupJobs":true,"backups":true,"clients":true,"events":true,"folders":true,"keys":false,"maintenance":true,"push":false,"storage":true}` {
 		t.Errorf("features: %s", f)
 	}
 }

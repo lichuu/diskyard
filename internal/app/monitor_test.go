@@ -20,6 +20,7 @@ import (
 	"diskyard/internal/clients"
 	"diskyard/internal/heartbeat"
 	"diskyard/internal/job"
+	"diskyard/internal/maint"
 	"diskyard/internal/storage"
 )
 
@@ -181,7 +182,7 @@ func TestHealthSinceFromAlerts(t *testing.T) {
 
 func TestUnreadableKey(t *testing.T) {
 	want := map[string]string{"storage": "storage:unreadable", "backups": "backup:unreadable", "jobs": "job:unreadable",
-		"services": "service:unreadable", "files": "files:unreadable"}
+		"maintenance": "maintenance:unreadable", "services": "service:unreadable", "files": "files:unreadable"}
 	for _, src := range healthSources {
 		if got := unreadableKey(src); got != want[src] || sourceOf(got) != src {
 			t.Errorf("%s: %s (source %q)", src, got, sourceOf(got))
@@ -371,6 +372,7 @@ func metricsFixture() metricsInput {
 				{Name: "sda", Serial: "WD-TEST01", Health: &storage.Health{Status: "failing", TemperatureC: i64(41), PowerOnHours: i64(30123)}},
 				{Name: "sdb", Serial: `odd "serial" \ x`, Health: &storage.Health{Status: "ok", TemperatureC: i64(35)}},
 				{Name: "sdc", Serial: "ASLEEP1", Health: &storage.Health{Status: "asleep"}},
+				{Name: "vda", Health: &storage.Health{Status: "unsupported"}},
 				{Name: "sdd", Serial: "NOSMART"},
 			},
 		}},
@@ -384,6 +386,12 @@ func metricsFixture() metricsInput {
 			{name: "offsite", kind: job.KindBackup, next: &next, last: &job.Record{Kind: job.KindBackup, Started: snap, Finished: &fin, State: job.StateWarning,
 				DurationSeconds: 600, Summary: &job.Summary{DataAdded: 123456789}}},
 			{name: "offsite", kind: job.KindVerify, running: true},
+		},
+		maint: []maintMetrics{
+			{pool: "tank", kind: "zfs", op: "scrub", next: &next, last: &maint.Record{Operation: "scrub", Started: snap, Finished: &fin,
+				Outcome: maint.OutcomeOK, DurationSeconds: 600}},
+			{pool: "md0", kind: "mdadm", op: "check", running: true, last: &maint.Record{Operation: "check", Started: snap, Finished: &fin,
+				Outcome: maint.OutcomeErrors, DurationSeconds: 3600}},
 		},
 		shares: map[string]int{"smb": 3, "nfs": 1},
 		clients: &clients.Report{

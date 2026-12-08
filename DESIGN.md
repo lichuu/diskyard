@@ -183,6 +183,9 @@ A request body over 64 KiB, with an unknown field, or with trailing data is
   `frame-ancestors 'none'`), `nosniff`, `no-referrer`, `no-store` on `/api` and `/metrics`.
 - Every mutation logs one line to stderr: action, target, result. Never a password.
 - The UI builds the page with DOM text nodes only; no value is ever set as HTML.
+- The web service cannot open a disk. SMART health comes from
+  `diskyard-smart.service` through a file it parses strictly and only for
+  disks it lists itself ("Disk health through a helper unit").
 - Live updates and Web Push have their own notes: "Live updates" (the stream
   ends with its session) and "Web Push" (push endpoints are capability URLs,
   never logged or returned; an allowlist of push service hosts; the VAPID
@@ -255,7 +258,8 @@ are in `.claude/skills/verify-diskyard/`.
 2. **Storage status, read-only**: ZFS, mdadm, SnapRAID and mergerfs behind one
    pool model (health, capacity, members, last scrub or sync) plus SMART; each
    share shows the pool its folder is on. Backup status for restic, Borg, Proxmox Backup Server and Kopia (done).
-3. **Routine operations**: start a scrub, check or sync, with history.
+3. **Routine operations**: start a scrub, check or sync, on demand and on a
+   schedule, with history (done; see "Routine operations").
 4. **Disk surgery** (create, replace, add): the tool works out and shows the
    exact commands; a person runs them.
 
@@ -604,7 +608,8 @@ Every other code keeps its message unchanged.
 pools, and is anything wrong? It is read-only. The app, the API, the command
 line and MCP use it as "Storage and backups in the app" describes.
 
-`storage.Probe(ctx, runner, fs) Report` never returns an error. Each backend
+`storage.Probe(ctx, runner, fs) Report` (and `ProbeWith`, which adds which
+disks are read elsewhere) never returns an error. Each backend
 reports its own failure in `sources`, so a failed read never looks like
 "nothing there". `storage.OSFS` reads the real files (at most 1 MiB each);
 `storage.MapFS` is the fake for tests and dev mode.
@@ -620,7 +625,7 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
 | `lsblk --json --bytes --nodeps -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN` | always |
 | `zpool list -H -p -o name,size,alloc,free,health` | zpool installed and the ZFS module loaded |
 | `zpool status -p` | as above, after `zpool list` succeeded |
-| `smartctl --json=c --nocheck=standby --info --health --attributes PATH` | once per disk, one at a time, last |
+| `smartctl --json=c --nocheck=standby --info --health --attributes PATH` | once per disk, one at a time, last; for a disk whose device node the process cannot see, in `diskyard-smart.service` instead (see "Disk health through a helper unit") |
 
 | File | Used for |
 |---|---|
@@ -634,9 +639,10 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
 - `--nocheck=standby` makes smartctl leave a sleeping disk alone. It then
   exits with bit 1 set and says "Device is in STANDBY mode"; that is reported
   as `asleep`, never as a failure, and the disk is not woken.
-- SnapRAID is never run: `snapraid status` takes the array's lock and reads
-  every content file. Its state is `unknown` and its summary says diskyard
-  only reads the configuration for now.
+- `snapraid status` is never run in the status path: it takes the array's
+  lock and reads every content file. The state and summary come from the
+  runs diskyard made itself (see "Routine operations"); without one the
+  state is `unknown`.
 - `zpool status` is parsed as text; its JSON form needs OpenZFS 2.3.
 - The tools are `lsblk`, `smartctl` and `zpool` in the runner's allowlist.
 
@@ -667,12 +673,39 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
   string; both forms are read.
 - `health` is null when smartctl is not installed (the `smartctl` source says
   so, once) or was not reached before the deadline. `status` is `ok`,
-  `failing`, `unknown` or `asleep`; `error` says why it is `unknown`.
+  `failing`, `unknown`, `asleep` or `unsupported`; `error` says why it is
+  `unknown` and is empty otherwise.
   smartctl's exit status is decoded as the bit mask it is: bits 3 and 4, or
   `smart_status.passed: false`, mean failing; bits 2, 5, 6 and 7 alone do
   not. `reallocatedSectors` is ATA attribute 5 or the SCSI grown defect list,
   `pendingSectors` attribute 197; `percentageUsed` and `mediaErrors` are NVMe
   only. Every number is null when absent.
+- `unsupported` means smartctl read the device and it has no SMART (a
+  virtual disk, a card reader): a definite answer, not a failed read, so
+  nothing is wrong and nothing more is known. It is the health
+  `{"status": "unsupported", "temperatureC": null, "powerOnHours": null,
+  "reallocatedSectors": null, "pendingSectors": null, "percentageUsed": null,
+  "mediaErrors": null, "error": ""}`: every number null (QEMU's disk reports
+  a temperature of 0) and no reason. It raises no problem, is not counted in
+  the `smartctl` source's error (so it never makes `storage:unreadable`) and
+  has no `diskyard_disk_healthy` metric. Two signals give it, and only when
+  the exit status has neither bit 1 (open failed) nor a failing bit:
+  - the JSON says `smart_support.available: false` (smartctl's "SMART
+    support is: Unavailable - device lacks SMART capability"), with no
+    `smart_status`, on any disk but a USB one. Bit 2 (a command failed) may
+    be set with it: a disk without SMART answers no SMART command.
+    `available: true` with `enabled: false` is SMART switched off, which
+    stays `unknown`, "smartctl gave no health verdict for this disk: SMART
+    Disabled. [...]";
+  - bit 0 with "Unable to detect device type" for a disk named `vd*`,
+    `xvd*` or `mmcblk*` (virtio, Xen and SD/MMC block devices, which have no
+    ATA, SCSI or NVMe pass-through for smartctl to use). The same message
+    for any other disk stays `unknown`, as does every other bit-0 message.
+
+  A USB disk is never `unsupported`: the bridge may hide a SMART disk, so
+  "no SMART" behind it is `unknown` with the reason, as an unknown USB
+  bridge is, and neither is counted in the source's error. Open failed,
+  permission denied, bad arguments and unreadable output stay `unknown`.
 - `pools`: ZFS pools, then md arrays, then SnapRAID, then mergerfs mounts.
   `state` is `healthy`, `degraded`, `failed` or `unknown`; `summary` is one
   sentence a person can act on. Sizes are null where the tool gives none (md
@@ -696,7 +729,9 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
   written. mergerfs may show globs there, and by default it drops the
   branches' common prefix (`disk1:disk2` for `/mnt/disk1:/mnt/disk2`), so a
   branch is not always a path. State is `unknown`.
-- `problems`: a failing disk; pending or reallocated sectors; NVMe media
+- `problems`: the disk health reader not installed, not starting, not
+  reporting or with an unreadable report (see "Disk health through a helper
+  unit"; listed first); a failing disk; pending or reallocated sectors; NVMe media
   errors or endurance at 100 % or more; a degraded, failed or inactive pool;
   read, write or checksum errors on a ZFS device; permanent ZFS data errors;
   a last scrub that found errors, was canceled, never ran or is more than 35
@@ -715,6 +750,127 @@ health, and the `smartctl` source says how many were not read. Every parser
 skips lines it does not know and maps unknown states to `unknown`; tests feed
 each one every truncation of every fixture, shuffled lines, random bytes and
 Go fuzz targets.
+
+## Disk health through a helper unit
+
+The packaged web service cannot read SMART: `PrivateDevices=yes` gives it a
+`/dev` without disks, and SATA, SAS and USB disks need `CAP_SYS_RAWIO` for
+ATA and SCSI pass-through, NVMe `CAP_SYS_ADMIN` for its admin commands;
+the service has neither. Before this, every disk's health on a real install
+was `unknown`, "smartctl could not open the disk: Smartctl open device:
+/dev/sda failed: No such device", the `smartctl` source said "could not read
+the health of N of N disks", so `GET /api/health` carried
+`storage:unreadable` for good, and no disk problem (failing, pending,
+reallocated, media errors, worn) could ever be raised. The trial VMs never
+showed it because they had no smartctl.
+
+The web service is not given the disks. A second unit reads them:
+
+- `packaging/diskyard-smart.service`, `Type=oneshot`, runs `diskyard storage
+  health --config /etc/diskyard/config.json` (root only; refuses `--dev`).
+  It runs lsblk and smartctl exactly as the storage probe does (the same
+  argument lists, `--nocheck=standby`, the device path check, the 1 MiB and
+  256-disk limits, one disk at a time on a 45-second deadline) and replaces
+  `<state dir>/smart.json` atomically, mode 0600. It prints each disk it
+  could not read and a summary for the journal, and exits non-zero only when
+  the report cannot be written or lsblk failed (the report is still
+  written). Nothing needs enabling.
+- Its sandbox: `CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN`,
+  `NoNewPrivileges`, `DevicePolicy=closed` with `DeviceAllow=` `block-sd r`
+  (SATA, SAS, USB), `block-blkext r` (NVMe namespaces) and `block-virtblk r`
+  (virtio disks, so a VM gets smartctl's own answer); `ProtectSystem=strict`
+  with only `StateDirectory=diskyard` writable; `PrivateNetwork`,
+  `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`; `ProtectHome`,
+  `PrivateTmp`, `PrivateIPC`, the kernel, clock, hostname and `/proc`
+  protections; `SystemCallFilter=@system-service ~@privileged @mount`
+  (ioctl stays allowed). Read-only access is enough: with the capability the
+  kernel accepts SG_IO pass-through and NVMe admin commands on a descriptor
+  opened read-only, and smartctl opens every device `O_RDONLY|O_NONBLOCK`.
+  Not `PrivateDevices`, which would hide the disks and drop `CAP_SYS_RAWIO`.
+
+The report (`storage.HealthFile`):
+
+```json
+{"version": 1, "readAt": "RFC3339 (when the read finished)",
+ "lsblkError": "", "smartctlInstalled": true, "smartctlError": "",
+ "disks": [{"name": "sda", "path": "/dev/sda", "serial": "...",
+            "health": Health|null}] | null}
+```
+
+`health` is the storage report's own object. `smartctlError` holds only
+"not installed" or "the time ran out"; each disk's failure is in its health.
+
+**Which disks it is used for.** At every storage read, per disk: when the
+process can see the disk's device node (a terminal, a container, an
+unsandboxed unit, the fake host always) smartctl runs there as before; when
+the node is absent from its `/dev` (`stat` says it does not exist), the disk
+goes to the reader. Only storage reads start the reader: the monitor's
+5-minute read, a page's read of a report older than 60 seconds, "Check
+again" (`refresh=1`), and the read after a maintenance run ends. The health
+answer, `/metrics`, the heartbeat and the alert look read the report held in
+memory, as "Reading without probing" says.
+
+**Timing.** A read that needs the reader runs `systemctl start --no-block
+diskyard-smart.service` (the shared start code, so a missing unit gets the
+same "not installed" sentence as the other units) and polls `smart.json`
+every 250 ms, for at most 40 seconds and never past a second before its own
+deadline, until it holds a report finished at or after the start. If none
+lands in time, the read goes on with the last report, and a watch (one at a
+time, every 2 seconds for 5 minutes) reads the storage again, without
+starting the reader, once the new report lands; a changed report publishes a
+`storage` event as any read does. While a watch runs, a storage read still
+starts the reader but does not wait, so a slow or broken reader holds up at
+most one read (a page, "Check again") per 5 minutes.
+
+**Reading the report** (it is input to a root daemon): `O_NOFOLLOW`, a
+regular file owned by the daemon's user that group and others cannot write,
+at most 1 MiB; one JSON object with no unknown field and nothing after it;
+`version` 1; `readAt` set and not more than 5 minutes ahead; at most 256
+disks, each path matching the command-line path pattern, no path twice,
+names and serials 1-255 bytes (serial may be empty) and notes and errors at
+most 2000 bytes, all without control characters; `status` one of the five;
+no health when `smartctlInstalled` is false. A disk's health is taken only
+when the report lists the same path, name and serial that this process's
+own lsblk listed, so the report can neither add a disk nor give a swapped
+disk the old one's health.
+
+**What a disk shows** (each sentence is the disk's `health.error`; the
+reader's problems are in `problems` and `alerts`, once):
+
+| Case | Disk | Problem key |
+|---|---|---|
+| Report fresh (younger than 15 minutes, three storage intervals) | its health from the report (`unsupported` for a disk without SMART, which is no fault) | - |
+| Disk not in the report, or a different serial | `unknown`, "Not read: the disk health reader's last report does not list this disk." | - |
+| The reader's lsblk failed | `unknown`, "Not read: the disk health reader could not list the disks: ..." | - |
+| Unit not installed | `unknown`, "Not read: diskyard-smart.service could not be started; see the problems." | `storage:smart-reader:not-installed` |
+| systemd refused otherwise | as above | `storage:smart-reader:start-failed` |
+| No report, or an older one, within 2 minutes of this process first starting the reader | health null; the `smartctl` source says "the disk health reader (diskyard-smart.service) has not reported yet; the disks' health shows when it does" | - |
+| No report, or an older one, after that | `unknown`, "Not read: the disk health reader, diskyard-smart.service, has not reported since 2026-12-08 14:03." | `storage:smart-reader:stale` |
+| The report could not be read | `unknown`, "Not read: the disk health reader's report could not be read; see the problems." | `storage:smart-reader:bad-report` |
+
+The problem sentences start "Disk health cannot be read, so no disk alert
+can fire." and then say why:
+
+- not installed: "diskyard's service cannot open the disks itself and reads
+  them through diskyard-smart.service. The unit diskyard-smart.service is
+  not installed. Copy packaging/diskyard-smart.service to
+  /etc/systemd/system/ and run "systemctl daemon-reload"." (For a unit that
+  is not a template the shared sentence now leaves out "so diskyard cannot
+  start ...", which would repeat the name.)
+- start failed: systemd's refusal, then the check sentence;
+- stale: "The disk health reader, diskyard-smart.service, has not reported
+  since <local time>." (or "since diskyard started it at <time>" when there
+  never was a report), then the check sentence;
+- bad report: "The report of diskyard-smart.service could not be read:
+  <why>.", then the check sentence.
+
+The check sentence is `Check it with "systemctl status
+diskyard-smart.service" and "journalctl -u diskyard-smart.service".` All
+four are degraded in the health answer. An unread disk still counts in the
+`smartctl` source's error as before, so the storage source is "could not be
+read" while the reader is broken, and the alerts keep the disks' earlier
+problems instead of resolving them. A disk that is asleep is reported asleep
+by the reader, as by a direct read; its last health is not kept.
 
 ## Backup status
 
@@ -1034,7 +1190,8 @@ its own 45-second deadline (not the caller's context, so a caller that gives
 up does not cut it short for the others; that caller gets its context
 error). Files are read through the host root (`System.ReadLimited`), so on
 the fake host `DIR/proc/mdstat` stands in for `/proc/mdstat`; messages have
-the root removed.
+the root removed: problems, alert texts, source errors, disk health errors
+and pool summaries.
 
 **`App.Backups(ctx)`** returns `{backups, checking, problems, shares}`:
 the Checker's report, `Problems()`, and per share `{name, path, backups,
@@ -1071,13 +1228,17 @@ backup configured>, "audit": true}`, in demo mode too.
   transport, health, temperature, power-on hours), a pools table (name, kind,
   state, size, used, mountpoint, summary), then "Notes:" (each source error,
   and why a disk's health is unknown), then the problems, or "No problems
-  found.", and the time it was read.
+  found.", and the time it was read. The health column says `ok`,
+  `failing`, `asleep`, `unknown` or `no SMART` (for `unsupported`).
 - `diskyard backups [--json]`: checks every backup now, then prints a table
   (name, kind, state, last snapshot, count, summary), a shares table ("backed
   up by" names, "none", or "not known; no folder list from <backups>"), then
   the problems. With none configured it says so.
 - Both exit 0 when the report was read, whatever it says; `--json` prints
   what the HTTP API returns. Both take `--config` and `--dev DIR`.
+- `diskyard storage health`: what `diskyard-smart.service` runs (see "Disk
+  health through a helper unit"); root only, no `--dev`. Its summary counts
+  the disks by health, `unsupported` among them.
 - `diskyard status` gains a row: `problems  storage: 1; backups: not checked
   by this command; run "diskyard backups"` (or `none`, a count, or `none
   configured`).
@@ -1399,7 +1560,10 @@ dates, so they stay the same while the condition does:
   `degraded`, `failed-member`; zfs `degraded`, `failed`, `device-errors`,
   `data-errors`, `scrub-never`, `scrub-canceled`, `scrub-errors`,
   `scrub-overdue`;
-- `storage:too-many-pools`.
+- `storage:too-many-pools`;
+- the disk health reader, once, never per disk: `storage:smart-reader:not-installed`,
+  `:start-failed`, `:stale`, `:bad-report` (see "Disk health through a
+  helper unit").
 
 ### Connected clients in the app
 
@@ -2225,6 +2389,362 @@ before cutting the id to 8 characters, for every kind. It used to cut first,
 so part of a secret could slip through. The full ids are kept (unexported)
 for this, and covered by `TestSecretIDRedactedBeforeTruncation`.
 
+## Routine operations (`internal/maint`)
+
+diskyard scrubs a ZFS pool, checks an md array and syncs and scrubs
+SnapRAID, on demand and on a schedule, and keeps a history of each. It never
+repairs anything: an md check only counts mismatches, a ZFS scrub repairs
+only what ZFS itself repairs while reading, and diskyard never runs
+`snapraid fix`, `zpool clear` or a `repair` write.
+
+| Pool kind | Operations | What runs |
+|---|---|---|
+| `zfs` | `scrub` | `zpool scrub POOL`; a stop is `zpool scrub -s POOL` |
+| `mdadm` | `check` | `check` written to `/sys/block/mdX/md/sync_action`; a stop writes `idle`; the result is `mismatch_cnt` |
+| `snapraid` | `sync`, `scrub` | `snapraid -c /etc/snapraid.conf diff`, then `sync`; `scrub -p N -o M` (defaults 8 and 10) |
+
+Every pool the storage report finds offers its operations on demand,
+scheduled or not. SnapRAID is one pool named `snapraid`.
+
+### What is shared with backup jobs
+
+A maintenance run is a second kind of job, built from the same parts. What
+moved into `internal/sched` is used by both `internal/job` and
+`internal/maint`, unchanged in behaviour for jobs:
+
+- `Prev`, `Next`, `Due` and `Describe` (the schedule rules of "Scheduler"
+  above: local wall-clock times, one catch-up run after any number of missed
+  times, `catch-up` when more than 10 minutes late), and the trigger words.
+- The state helpers: strict JSON reads, atomic writes, the flock `lock`
+  (never stale, 2 s wait), request files (`TakeRequest`) and the run log
+  (timestamped lines, rotated to `.1`, capped at 16 MiB, echoed to stdout so
+  the journal has it).
+- In `internal/app`, `startUnit` writes the request, runs `systemctl start
+  --no-block`, records the start and any start error, and publishes the
+  event; `startFailure` turns systemctl's refusal into the same sentences
+  (unit not installed, with the template derived from the unit name, or
+  systemctl's own words), and `503 start_failed` in the API.
+- The scheduler has the same shape as `RunJobs`: a look every 30 s, `since`
+  on first sight, the last start the later of the scheduler file and the
+  record, nothing started while the lock is held, and one start per pool per
+  look.
+- A record that says `running` while nobody holds the lock is shown as
+  `failed` with "The run ended without finishing: the host restarted or the
+  process was killed. Start it again." A run's end is noticed by the next
+  look (a storage event, and a storage probe so the pool's own state shows
+  it), the way a job's end triggers a recheck.
+
+What differs: a request carries who started it and "sync anyway"
+(`{trigger, at, by, force}`; both are dropped from a `schedule` or
+`catch-up` request, and a manual one's `by` is cut to 200 characters), the
+history keeps 50 runs, and the lock is per pool, not per job.
+
+### Config
+
+```json
+"maintenance": [
+  {"pool": "tank", "operation": "scrub", "schedule": {"at": "03:00", "day_of_month": 1}},
+  {"pool": "md0", "operation": "check", "schedule": {"at": "02:00", "day_of_month": 15}},
+  {"pool": "snapraid", "operation": "sync", "schedule": {"at": "01:30"},
+   "max_deleted": 50, "max_updated": 500},
+  {"pool": "snapraid", "operation": "scrub", "schedule": {"at": "04:00", "days": ["sun"]},
+   "scrub_percent": 8, "scrub_older_than_days": 10}
+]
+```
+
+Checked when the config loads (`system.ValidateMaintenance`); any of these
+is a load error naming the entry, "config: maintenance entry N (POOL OP):
+...":
+
+- at most 64 entries; `schedule` is required and is the backup job schedule;
+- `pool` is a valid ZFS pool name (`^[A-Za-z][A-Za-z0-9_.:-]{0,199}$`, not
+  `mirror`, `raidz`, `draid`, `spare` or `log` at the start, not `c`
+  followed by a digit) or md name (`md` then 1-6 digits, or `md_` and up to 32
+  of `[A-Za-z0-9_]`); `snapraid` passes as a ZFS-shaped name;
+- `operation` is `scrub`, `check` or `sync`; the same pool and operation
+  twice is refused;
+- `scrub_percent` (1-100) and `scrub_older_than_days` (0-3650) only on a
+  scrub of `snapraid`; `max_deleted` and `max_updated` (0-1000000000) only on
+  a sync.
+
+Whether the pool exists, and whether its kind offers the operation, is not a
+load error: pools come and go. Once every pool backend has been read without
+error, an entry whose pool is missing is the problem
+`maintenance:POOL:OP:missing`, and one whose pool does not offer the
+operation (a check of a ZFS pool) is `maintenance:POOL:OP:unsupported`.
+
+### Guards
+
+Before every run, in the run itself (the web service only reads):
+
+- One operation per pool: the pool's lock. A second start is `409 running`,
+  and a scheduled one is skipped.
+- ZFS: refused when the pool is `FAULTED`, `UNAVAIL` or `SUSPENDED`, while
+  it resilvers, or while a scrub started elsewhere runs; a paused scrub is
+  resumed (`zpool scrub` resumes it). A resilver that starts during a scrub
+  shows as the step "waiting for a resilver"; the kernel orders the two.
+- md: refused for raid0, linear or an array without `sync_action`, an
+  array that is not running (`array_state` inactive, clear or suspended),
+  a degraded one (`degraded` not 0), or one already checking, repairing,
+  resyncing, recovering or reshaping. A check that sees the array degrade, or
+  start anything other than its check, ends as failed.
+- SnapRAID, before diff:
+  - `/etc/snapraid.conf` must list data disks, a content file and parity;
+  - each data disk's directory must exist and must not be on the root
+    filesystem (walking up to the first existing directory and comparing
+    `st_dev` with `/`), so an unmounted disk is "not mounted";
+  - each content file's directory must exist; with no content file anywhere
+    a first sync is allowed and a scrub is refused ("run a sync first"); with
+    some present and some missing, refused.
+- SnapRAID sync: `diff` runs first. Exit 0 or 2 (2 means differences) with
+  its complete summary (all seven counts and the closing line) goes on; any
+  other exit or a cut summary is failed.
+  - "All the files previously present are missing" (a disk not mounted) is
+    refused, always, even with sync anyway.
+  - No differences: ok, "Sync finished: nothing changed since the last
+    sync.", and no sync runs.
+  - More removed than `max_deleted` (50) or more updated than `max_updated`
+    (500): refused, "Sync refused: 212 files would be removed from parity,
+    more than the 50 allowed. If that is expected, start the sync by hand
+    and choose to sync anyway."
+  - Sync anyway (`force`) passes those two limits only. It is accepted only
+    on a SnapRAID sync started by hand by an admin (`422 invalid`
+    otherwise), recorded in the run (`force: true`, `by`) and audited as
+    `pool.sync.force`. A scheduled run never forces.
+- A ZFS scrub's outcome is `errors` when the scan line reports errors, when
+  the pool has data errors, or when the scrub repaired anything ("repaired
+  N" in `zpool status -p`): ZFS counts damage it repaired from redundancy
+  as 0 errors, but a disk returned bad data, so the result says to check
+  its SMART health and `zpool clear` the counts.
+- No `snapraid touch`: it changes files' sub-second timestamps on the data
+  disks, which is a change to people's files, and diskyard owns only what
+  it generates. A sync then reports zero-sub-second files the way SnapRAID
+  always does.
+- The change lock (`app.lock`, for the share files) is not taken. A run
+  touches no generated file, and holding the lock for a day-long scrub would
+  stop every share change. The pool lock is the only lock.
+
+### Safety
+
+- The instance name `KIND-OPERATION-POOL` is the only input a unit gets. It
+  is parsed (`system.ParseMaintInstance`) and every part validated again
+  before anything runs.
+- Commands go through `system.MaintExec`, whose own allowlist
+  (`CheckMaintCommand`) accepts exactly: `zpool scrub P`, `zpool scrub -s P`,
+  `zpool status -p P`, and `snapraid -c /etc/snapraid.conf` followed by
+  `diff`, `sync` or `scrub -p N -o M` (plain integers). The program must be
+  an absolute, clean path in the runner's tool directories. No shell.
+- The md writer (`system.WriteMDSyncAction`) writes only `check` or `idle`,
+  only to `/sys/block/NAME/md/sync_action` after resolving symlinks and
+  checking the resolved path is that array's attribute under `/sys`. It
+  opens with `O_WRONLY|O_TRUNC|O_NOFOLLOW` and never creates a file. Reads go
+  through the same check and an allowlist of attributes (`level`,
+  `sync_action`, `sync_completed`, `degraded`, `array_state`,
+  `mismatch_cnt`), 4 KiB at most.
+- snapraid runs with its output split on carriage returns, so progress
+  lines are seen; a stop sends SIGTERM (snapraid saves its state and says
+  "Stopping for interruption") and waits up to 9 minutes before SIGKILL.
+
+### Units and the sandbox
+
+`packaging/diskyard-maintenance@.service` runs `/usr/local/bin/diskyard pool
+run --config /etc/diskyard/config.json %i`: `Type=oneshot`,
+`TimeoutStartSec=infinity`, `KillMode=mixed`, `TimeoutStopSec=10min`,
+`Nice=19`, `IOSchedulingClass=idle`, `CPUSchedulingPolicy=batch`, and no
+sandboxing (`zpool` needs `/dev/zfs`, the sysfs write needs `CAP_SYS_ADMIN`,
+snapraid reads and writes every disk). Nothing needs enabling.
+
+Every operation runs in that unit, never in the web service, whose sandbox
+is unchanged except for one line. Found while checking it:
+`PrivateDevices=yes` hides `/dev/zfs`, so `zpool list` and `zpool status`
+failed inside the service and a ZFS pool never reached the storage page.
+`diskyard.service` now has `BindPaths=-/dev/zfs` and `DeviceAllow=/dev/zfs
+rw`, that one node and nothing else. The same setting hides `/dev/sd*`, and
+SMART reads need `CAP_SYS_RAWIO`, which the service does not have, so
+smartctl cannot read a disk from inside the service either; "Disk health
+through a helper unit" fixes that.
+
+Reviewed with it: `PrivateDevices=yes` gives the service a tmpfs `/dev`
+with the pseudo devices and implies `DevicePolicy=closed`; systemd mounts a
+`BindPaths=` entry under `/dev` after making that tmpfs, and a bind mount of
+a device node keeps working there, so the pair is right and enough for
+libzfs (which opens `/dev/zfs` read-write). With the `-` prefix a missing
+`/dev/zfs` is skipped and the service starts; `DeviceAllow=` by path is
+resolved once at start and only logged when the node is absent. Both are
+settled at start, so the unit is ordered `After=zfs.target` (ordering only,
+nothing pulled in), so that on a host whose ZFS module loads late the node
+exists when the service starts; a module loaded after that needs a restart
+of diskyard. The helper approach is not needed for zpool: it is one node,
+the commands only read, and no capability is involved.
+
+### State files
+
+Each pool has `<state dir>/maintenance/<kind>-<name>/` (0700; files 0600,
+written atomically):
+
+- `<op>.json`: the latest record of that operation.
+- `history.json`: the last 50 finished records of all its operations,
+  newest first.
+- `<op>.log` and `<op>.log.1`: the latest and previous run's log.
+- `lock`, `request-<op>.json`, and `scheduler.json`: `{"operations": {"scrub":
+  {"since", "lastStart", "startError"}}}`.
+
+A record (`maint.Record`, the same in files, API and MCP):
+
+```json
+{"operation": "scrub|check|sync", "trigger": "schedule|catch-up|manual",
+ "by": "", "force": false, "unit": "diskyard-maintenance@zfs-scrub-tank.service",
+ "started": "RFC3339", "finished": "RFC3339|null",
+ "outcome": "running|ok|errors|failed|refused|stopped",
+ "step": "", "percent": 41.5, "result": "Scrub finished: no errors.",
+ "durationSeconds": 0,
+ "numbers": {"errors": 0, "repairedBytes": 0, "mismatchCount": 0, "equal": 0, "added": 0,
+             "removed": 0, "updated": 0, "moved": 0, "copied": 0,
+             "restored": 0, "fileErrors": 0, "ioErrors": 0, "dataErrors": 0} | null}
+```
+
+- `by` is the name of who started a manual run (`""` for a schedule or a
+  terminal run); `unit` is `""` for a run in a terminal.
+- `numbers` holds only what that operation reports: ZFS `errors` and
+  `repairedBytes`, md `mismatchCount`, SnapRAID the diff counts and
+  `fileErrors`, `ioErrors`, `dataErrors`.
+- `result` is one sentence, at most 1000 characters, that says what to do
+  next, for example "Check finished: 128 mismatched sectors; on raid1 this
+  can be harmless (swap, or a write cut short), so check again and look
+  closer if the count grows. diskyard never repairs."
+- The run saves the record at each step, at the first percent, and then at
+  each whole percent at most every 5 s. It reads progress every 5 s for md
+  (`/proc/mdstat`'s "check = N%", which moves with every block, falling back
+  to `sync_completed`, which the kernel moves only in sixteenths of the
+  array) and every 10 s for ZFS (`zpool status -p`); SnapRAID reports its own
+  progress lines. A stopped md check reads the percent once more before it
+  writes `idle`, so "Check stopped at N%" is current.
+- `GET /api/storage` reads every pool's records on each request, and the
+  pool's own `state`, `summary` and `lastCheck` (SnapRAID and md) are worked
+  out from them then too, so a finished run shows at once, not at the next
+  storage probe. `/api/health` and the alerts are a separate look, reused for
+  15 s.
+
+### Storage status changes
+
+- A SnapRAID pool's `lastCheck` is the last sync diskyard made, and its
+  state is `healthy` after an ok sync, `degraded` when the last sync or scrub
+  found errors, else `unknown`. Its summary says what diskyard knows and that
+  it never runs `snapraid status`.
+- An md array's `lastCheck` is the last check diskyard made.
+- A ZFS pool's `scrub-overdue` problem and alert, when no scrub of it is
+  scheduled, end with " To have diskyard scrub it every month, add a scrub of
+  NAME to maintenance in the config."
+
+### API
+
+`GET /api/storage`: each entry of `pools` gains (the report's own fields are
+unchanged):
+
+```json
+{"operations": [{"name": "scrub", "label": "Scrub", "canStart": true, "reason": "",
+                 "schedule": Schedule|null, "nextRun": "RFC3339|null",
+                 "lastRun": Record|null, "startError": "",
+                 "options": {"scrubPercent": 8, "scrubOlderThanDays": 10,
+                             "maxDeleted": 50, "maxUpdated": 500} | null}],
+ "running": {"operation": "scrub", "started": "RFC3339", "percent": 12.0,
+             "step": "scrubbing", "trigger": "manual", "by": "admin",
+             "canStop": true, "stopReason": ""} | null,
+ "lastRun": Record|null, "maintenanceError": ""}
+```
+
+- `operations` is `[]` for a mergerfs mount. `options` holds the scrub
+  options on a SnapRAID scrub and the limits on a sync (defaults filled in),
+  else null. `reason` says why `canStart` is false (running, the pool
+  resilvering or degraded, the tool not installed, ...). `canStop` is false
+  for a run in a terminal ("... stop it there with Ctrl-C.").
+- `POST /api/storage/pools/{name}/{operation}`, body empty or
+  `{"force": true|false}` (unknown fields refused): admin only, audited as
+  `pool.scrub`, `pool.check`, `pool.sync` or `pool.sync.force`.
+  - `202 {"pool": "tank", "kind": "zfs", "operation": "scrub", "force": false, "unit": "diskyard-maintenance@zfs-scrub-tank.service"}`;
+    `unit` is `""` on the fake host.
+  - `404 not_found`: no such pool, or not one of scrub, check, sync.
+  - `422 invalid`: the pool does not offer that operation ("tank offers
+    scrub, not check."), `force` on anything but a SnapRAID sync, or
+    `canStart` false (the reason).
+  - `409 running`: an operation holds the pool's lock.
+  - `503 start_failed`: systemd would not start the unit.
+- `POST /api/storage/pools/{name}/stop`: admin only, audited as
+  `pool.stop`. `202 {"pool", "operation", "unit"}` once `systemctl stop
+  --no-block` is accepted; the record says `stopped` when the run has
+  stopped. `422 invalid` when nothing is running or the run is in a
+  terminal, `404` for no pool.
+- `GET /api/storage/pools/{name}/history` (any role, viewer key too):
+  `{"runs": [Record...]}`, newest first.
+- `GET /api/storage/pools/{name}/log[?operation=scrub|check|sync]` (any
+  role): `{"pool", "operation", "text", "truncated"}`, the last 64 KiB;
+  without `operation`, the latest run's. An operation the pool does not
+  offer is 422.
+- `GET /api/session` `features.maintenance`: always true (every pool offers
+  its operations on demand).
+- Events: `storage` with `{"pool": NAME}` when a run starts, moves or ends.
+
+### Alerts and metrics
+
+The alert source is `maintenance` (key prefix `maintenance:`, unreadable key
+`maintenance:unreadable`, a health source between `jobs` and `services`):
+
+- `maintenance:POOL:OP:failed`: the last run failed or was refused
+  ("The last sync of snapraid was refused: Sync refused: ...");
+- `maintenance:POOL:OP:errors`: the last md check or SnapRAID run found
+  errors (a ZFS scrub's errors stay the storage report's `scrub-errors`);
+- `maintenance:POOL:OP:start-failed`;
+- `maintenance:POOL:OP:missing`, `:unsupported` (above).
+
+All are degraded. A pool's records count even before the first storage
+probe; once the pools have been read in full, a pool that is gone is left
+out.
+
+| Metric | Labels | Value |
+|---|---|---|
+| `diskyard_maintenance_last_run_timestamp_seconds` | `pool`, `kind`, `operation` | when the last finished run ended |
+| `diskyard_maintenance_last_run_success` | same | 1 ok, 0 otherwise |
+| `diskyard_maintenance_last_run_outcome` | same, `outcome` | 1 for the last outcome, 0 for the others |
+| `diskyard_maintenance_last_run_duration_seconds` | same | seconds |
+| `diskyard_maintenance_running` | same | 1 while running |
+| `diskyard_maintenance_next_run_timestamp_seconds` | same | next scheduled run |
+
+### Command line
+
+| Command | Does |
+|---|---|
+| `pool list [--json]` | each pool: operations, schedules, next and last run, running |
+| `pool scrub NAME`, `pool check NAME`, `pool sync NAME [--force]` | the operation now, in the foreground, audited as from the command line |
+| `pool stop NAME` | stop the unit's run |
+| `pool history NAME [--json]` | the last 50 runs |
+| `pool log NAME [--operation OP]` | the end of the latest log |
+| `pool run INSTANCE` | what the unit runs |
+
+All take `--config` and need root; `scrub`, `check`, `sync` and `run` refuse
+`--dev`. The exit status is non-zero unless the run ended ok.
+
+### MCP
+
+`get_pool_history {name}` and `get_pool_log {name, operation?}` are
+read-only; `start_pool_operation {name, operation, force?}` and
+`stop_pool_operation {name}` are changing tools, listed only when changes
+are allowed. `get_storage` describes `operations` and `running`.
+
+### Dev and demo
+
+On the fake host nothing runs and the scheduler only notices runs:
+
+- A start pretends the run: about 20 s in ten steps (a SnapRAID sync shows a
+  diff step with counts first), moving the fake `zpool status`, `mdstat` and
+  `sync_action` along, then ok with numbers, a record, a log and history. A
+  stop ends it as stopped.
+- The demo has tank (a monthly scrub schedule, a manual scrub and three
+  scheduled ones), md0 (raid1, check offered, one manual check), and
+  SnapRAID on three disks (a nightly sync and a weekly scrub; a week of
+  syncs, one refused for 212 removed files and the forced sync after it,
+  three scrubs). It is reseeded at every reset.
+- `DIR/maintenance.json` holds the dev host's `maintenance` list.
+
 ## Monitoring
 
 One overall answer for monitors and people (`GET /api/health`, MCP
@@ -2244,7 +2764,8 @@ or restic, and a scrape every 15 s costs nothing. Backups come from the
 background status check's latest results; jobs from their state files. A
 one-shot process (the stdio MCP server) has no monitor, so there a look reads
 the storage and checks the backups first, as `get_storage` and
-`get_backups` do. One look is shared for 15 s.
+`get_backups` do. One look is shared for 15 s. Only a storage read starts
+`diskyard-smart.service`; a look or a scrape never does.
 
 ### `GET /api/health[?strict=1]`
 
@@ -2279,15 +2800,17 @@ Any signed-in role, or any key (monitor included).
 - **degraded** is everything else: it needs attention but nothing is down.
   A stale or failed backup, a failed job run or start, a scrub overdue, a
   hot or wearing disk, generated files that drifted, a source that could
-  not be read, and any key added later until it is placed here.
-- `source` is `storage`, `backups`, `jobs`, `services` or `files`.
+  not be read, a pool maintenance run that failed, was refused or found
+  errors, and any key added later until it is placed here.
+- `source` is `storage`, `backups`, `jobs`, `maintenance`, `services` or
+  `files`.
 - `since` is when diskyard first saw the problem: the alert state's first
   sight when alerts are configured (it survives restarts), else this
   process's; never null today, nullable in the schema.
 - A source that could not be read keeps the problems it had at the last
   look and adds `<source>:unreadable` (`storage:unreadable`,
-  `backup:unreadable`, `job:unreadable`, `service:unreadable`,
-  `files:unreadable`), level degraded, "diskyard could not read the disks
+  `backup:unreadable`, `job:unreadable`, `maintenance:unreadable`,
+  `service:unreadable`, `files:unreadable`), level degraded, "diskyard could not read the disks
   and pools: <why>. Problems seen there before are kept until it can." So a
   failing disk does not turn ok because smartctl timed out.
 - `notes` say what the answer could not include yet (a source not read
@@ -2314,7 +2837,7 @@ with nothing to report is left out rather than written as 0.
 | `diskyard_up` | | 1 |
 | `diskyard_build_info` | `version` | 1 |
 | `diskyard_health_status` | | 0 ok, 1 degraded, 2 failed |
-| `diskyard_problems` | `source` (all five, always) | open problems |
+| `diskyard_problems` | `source` (all six, always) | open problems |
 | `diskyard_backup_last_snapshot_timestamp_seconds` | `name`, `kind` | newest snapshot, Unix time |
 | `diskyard_backup_snapshots` | `name` | snapshot count when last read (states ok, stale, never) |
 | `diskyard_backup_state` | `name`, `state` (ok, stale, failed, never, unknown) | 1 for the current state, 0 for the others |
@@ -2330,11 +2853,13 @@ with nothing to report is left out rather than written as 0.
 | `diskyard_pool_size_bytes` | `name`, `kind` | |
 | `diskyard_pool_used_bytes` | `name`, `kind` | |
 | `diskyard_pool_last_scrub_timestamp_seconds` | `name`, `kind` | last finished scrub, check or sync |
-| `diskyard_disk_healthy` | `device`, `serial` | 1 ok, 0 failing; absent when unknown or asleep |
+| `diskyard_disk_healthy` | `device`, `serial` | 1 ok, 0 failing; absent when unknown, asleep or unsupported (no SMART) |
 | `diskyard_disk_temperature_celsius` | `device`, `serial` | |
 | `diskyard_disk_power_on_hours` | `device`, `serial` | |
 | `diskyard_shares` | `protocol` (smb, nfs) | shares offered |
 | `diskyard_clients` | `protocol` | connected clients, for each protocol that could be read |
+
+The `diskyard_maintenance_*` families are listed under "Routine operations".
 
 A golden file (`internal/app/testdata/metrics.golden`) fixes the output, and
 a small parser in the test checks every line: a TYPE before every sample,
@@ -2443,7 +2968,7 @@ with the ordinary checks. Code: `internal/app/events.go` (the broker),
   | `state` | `{"revision"}` | a share is created, changed or deleted, the files are applied, a Samba user is added, changed or deleted, or the demo is reset: the revision now stored |
   | `backups` | `{"name"}` | a backup's status was read again (`""`: the whole list, at the start and end of a check of all), a job was started, or a job's run changed (seen by the scheduler's 30 s look, at once for runs the fake host simulates) |
   | `alerts` | `{"count"}` | the problems `GET /api/health` lists changed (key, level or message; seen by the monitor's one-minute look), or the alert loop's tracked state changed; `count` is how many problems there are now |
-  | `storage` | `{}` | the disks and pools read differently from the last read |
+  | `storage` | `{}`, or `{"pool"}` | the disks and pools read differently from the last read (`{}`), or a maintenance run on that pool started, moved or ended |
   | `clients` | `{}` | the connected clients read differently from the last read |
   | `push` | `{}` | a browser turned notifications on or off, or a send was recorded on a subscription (see "Web Push") |
   | `resync` | `{}` | this stream fell behind and events were dropped: fetch everything |

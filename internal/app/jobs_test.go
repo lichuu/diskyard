@@ -235,7 +235,7 @@ func TestRunJobNotInstalled(t *testing.T) {
 		t.Errorf("start error %q", v.StartError)
 	}
 
-	got := startFailure("diskyard-backup@offsite.service", "offsite", system.Result{Code: 1,
+	got := startFailure("diskyard-backup@offsite.service", system.Result{Code: 1,
 		Stderr: "Job for diskyard-backup@offsite.service failed because the control process exited with error code.\nSee \"systemctl status\" for details.\n"})
 	if got != `systemd would not start diskyard-backup@offsite.service: Job for diskyard-backup@offsite.service failed because the control process exited with error code. See "systemctl status" for details.` {
 		t.Errorf("%q", got)

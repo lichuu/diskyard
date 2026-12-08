@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -295,10 +296,12 @@ func zfsPoolState(s string) string {
 }
 
 var (
-	percentRe     = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)% done`)
-	scanErrorsRe  = regexp.MustCompile(`with ([0-9]+) errors? on (.+)$`)
-	scanCanceled  = regexp.MustCompile(`^scrub canceled`)
-	zpoolDateForm = "Mon Jan _2 15:04:05 2006"
+	percentRe    = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)% done`)
+	scanErrorsRe = regexp.MustCompile(`with ([0-9]+) errors? on (.+)$`)
+	scanCanceled = regexp.MustCompile(`^scrub canceled`)
+	// zpool status -p prints exact bytes ("repaired 0"), without -p a size ("repaired 4.50M").
+	scanRepairedRe = regexp.MustCompile(`^scrub repaired ([0-9]{1,20}(?:\.[0-9]{1,6})?)([BKMGTPE]?) in `)
+	zpoolDateForm  = "Mon Jan _2 15:04:05 2006"
 )
 
 // parseScan reads the "scan:" lines. It returns nil for a text it does not
@@ -332,6 +335,7 @@ func parseScan(scan []string, loc *time.Location) *Check {
 			return nil
 		}
 		c.Errors = parseInt(m[1])
+		c.repaired = parseRepaired(first)
 		t, err := time.ParseInLocation(zpoolDateForm, strings.TrimSpace(m[2]), loc)
 		if err != nil {
 			return c // the result without a date is still worth showing
@@ -517,4 +521,73 @@ func deref(p *int64) int64 {
 		return 0
 	}
 	return *p
+}
+
+// ZFSScan is what one pool's scan line in zpool status -p says, for pool
+// maintenance (internal/maint), which reads it while a scrub runs.
+type ZFSScan struct {
+	// Found is false when the pool is not in the output.
+	Found bool
+	// State is the pool's state line ("ONLINE", "DEGRADED"...).
+	State string
+	// Kind is "scrub" or "rebuild" (a resilver); "" when the pool was
+	// never scrubbed or the scan line was not understood.
+	Kind       string
+	InProgress bool
+	Paused     bool
+	Canceled   bool
+	Never      bool
+	// Percent is set while a scan runs, when zpool says.
+	Percent *float64
+	// Finished is when the last scan ended (zero when unknown) and Errors
+	// how many errors it reported (nil when unknown).
+	Finished time.Time
+	Errors   *int64
+	// DataErrors is the "errors:" line's count, nil when unreadable.
+	DataErrors *int64
+	// Repaired is how many bytes the last finished scrub repaired from
+	// the pool's redundancy, nil when unknown.
+	Repaired *int64
+}
+
+// parseRepaired reads how much a finished scrub repaired from its scan
+// line: exact bytes, or a size with a 1024-based suffix.
+func parseRepaired(first string) *int64 {
+	m := scanRepairedRe.FindStringSubmatch(first)
+	if m == nil {
+		return nil
+	}
+	f, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return nil
+	}
+	f *= math.Pow(1024, float64(strings.Index("BKMGTPE", m[2])))
+	if m[2] == "" {
+		f = math.Trunc(f)
+	}
+	if f < 0 || f > math.MaxInt64/2 {
+		return nil
+	}
+	n := int64(f)
+	return &n
+}
+
+// ParseZFSScan reads pool's scan state out of the text of zpool status -p,
+// in loc (zpool prints local times).
+func ParseZFSScan(status, pool string, loc *time.Location) ZFSScan {
+	for _, st := range parseZpoolStatus(status, loc) {
+		if st.name != pool {
+			continue
+		}
+		s := ZFSScan{Found: true, State: st.state, DataErrors: st.dataErrors}
+		if c := st.check; c != nil {
+			s.Kind, s.InProgress, s.Paused, s.Canceled, s.Never = c.Kind, c.InProgress, c.paused, c.canceled, c.never
+			if s.Never {
+				s.Kind = ""
+			}
+			s.Percent, s.Finished, s.Errors, s.Repaired = c.PercentDone, c.finished, c.Errors, c.repaired
+		}
+		return s
+	}
+	return ZFSScan{}
 }

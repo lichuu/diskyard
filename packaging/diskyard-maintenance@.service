@@ -1,0 +1,33 @@
+[Unit]
+Description=diskyard: pool maintenance %i
+
+[Service]
+Type=oneshot
+# %i is KIND-OPERATION-POOL, for example zfs-scrub-tank, mdadm-check-md0 or
+# snapraid-sync-snapraid. The diskyard daemon starts this unit on the
+# operation's schedule (systemctl start --no-block
+# diskyard-maintenance@INSTANCE.service), and "Start" in the console does the
+# same; "diskyard pool scrub|check|sync NAME" does the same work by hand.
+# diskyard checks the instance name before it does anything with it.
+ExecStart=/usr/local/bin/diskyard pool run --config /etc/diskyard/config.json %i
+# A scrub or a sync may take a day; never time it out. A stop sends SIGTERM to
+# diskyard only (KillMode=mixed): it stops the scrub or check in the kernel
+# (zpool scrub -s, or idle to sync_action), or passes the signal to snapraid,
+# which saves its state and exits, then records the run as stopped. SIGKILL
+# follows after TimeoutStopSec; snapraid may need minutes to save a large
+# content file, so the wait is long.
+TimeoutStartSec=infinity
+KillMode=mixed
+TimeoutStopSec=10min
+# Stay out of the way of the shares.
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+
+# No sandboxing, on purpose. zpool needs /dev/zfs; an md check writes
+# /sys/block/mdX/md/sync_action, which needs CAP_SYS_ADMIN; snapraid reads
+# every data disk and writes the parity and content files wherever
+# /etc/snapraid.conf puts them. What a run may do is fixed by diskyard: one of
+# a few allowlisted commands per pool (see DESIGN.md, "Routine operations"),
+# for a pool named in a validated instance. The web daemon, which can only
+# start and stop this unit, keeps its own sandbox.

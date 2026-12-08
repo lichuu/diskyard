@@ -1,6 +1,10 @@
 [Unit]
 Description=diskyard: SMB and NFS share manager
 After=network.target
+# Ordering only (nothing is pulled in): on a host with ZFS, start after the
+# module is loaded and the pools imported, so /dev/zfs exists when the
+# private /dev below is made (see BindPaths=-/dev/zfs).
+After=zfs.target
 
 [Service]
 Type=exec
@@ -39,6 +43,16 @@ StateDirectoryMode=0700
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+# Relaxation: zpool list and zpool status (the storage page, and which pools
+# offer a scrub) talk to the ZFS driver through /dev/zfs, which the private
+# /dev above hides. Only that one node is let in, read-write because libzfs
+# opens it so; the leading - skips it on a host without ZFS (systemd then
+# notes that it cannot find /dev/zfs for DeviceAllow and starts anyway).
+# Both are settled when the service starts: a ZFS module loaded later needs
+# a restart of diskyard. No disk is reachable here: SMART health is read by
+# diskyard-smart.service, which diskyard starts when it needs it.
+BindPaths=-/dev/zfs
+DeviceAllow=/dev/zfs rw
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes

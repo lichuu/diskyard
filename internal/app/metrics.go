@@ -12,6 +12,10 @@ import (
 	"diskyard/internal/backup"
 	"diskyard/internal/clients"
 	"diskyard/internal/job"
+	"diskyard/internal/maint"
+	"diskyard/internal/sched"
+	"diskyard/internal/storage"
+	"diskyard/internal/system"
 )
 
 // /metrics: the Prometheus text exposition format 0.0.4, written by hand.
@@ -32,6 +36,7 @@ type metricsInput struct {
 	// backups is nil when the backups have not been looked at.
 	backups []backup.Status
 	jobs    []jobMetrics
+	maint   []maintMetrics
 	// shares counts shares by protocol; nil when the state could not be read.
 	shares map[string]int
 	// clients is nil when no report has been read yet.
@@ -45,6 +50,57 @@ type jobMetrics struct {
 	last    *job.Record
 	running bool
 	next    *time.Time
+}
+
+// maintMetrics is one operation of one pool.
+type maintMetrics struct {
+	pool, kind, op string
+	// last is the last finished run; nil when none.
+	last    *maint.Record
+	running bool
+	next    *time.Time
+}
+
+// maintMetricsOf lists every operation of every pool in the report that
+// has run or is scheduled.
+func (a *App) maintMetricsOf(rep storage.Report) []maintMetrics {
+	var out []maintMetrics
+	for _, p := range rep.Pools {
+		if !maintainable(p) {
+			continue
+		}
+		st := a.readPool(p.Kind, p.Name)
+		var hist []maint.Record
+		histRead := false
+		for _, op := range system.PoolOperations(p.Kind) {
+			m := maintMetrics{pool: p.Name, kind: p.Kind, op: op, running: st.running == op}
+			e, scheduled := a.maintEntry(p.Name, op)
+			if scheduled {
+				if t := sched.Next(e.Schedule, a.now().Local()); !t.IsZero() {
+					m.next = &t
+				}
+			}
+			r := st.records[op]
+			if r == nil || r.Outcome == maint.OutcomeRunning {
+				if !histRead {
+					hist, _ = maint.ReadHistory(st.dir) // a damaged history only leaves the last run out
+					histRead = true
+				}
+				r = nil
+				for i := range hist {
+					if hist[i].Operation == op {
+						r = &hist[i]
+						break
+					}
+				}
+			}
+			m.last = r
+			if r != nil || scheduled || m.running {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
 }
 
 // Metrics writes the exposition from what the daemon holds: the health
@@ -108,6 +164,9 @@ func (a *App) Metrics(ctx context.Context, version string) ([]byte, error) {
 			in.jobs = append(in.jobs, jm)
 		}
 	}
+	if in.storage != nil {
+		in.maint = a.maintMetricsOf(in.storage.Report)
+	}
 	if st, err := a.load(); err == nil {
 		in.shares = map[string]int{"smb": 0, "nfs": 0}
 		for _, sh := range st.Shares {
@@ -121,6 +180,9 @@ func (a *App) Metrics(ctx context.Context, version string) ([]byte, error) {
 	}
 	return writeMetrics(in), nil
 }
+
+// maintOutcomes are the outcomes of a finished maintenance run.
+var maintOutcomes = []string{maint.OutcomeOK, maint.OutcomeErrors, maint.OutcomeFailed, maint.OutcomeRefused, maint.OutcomeStopped}
 
 // sample is one line of a family: label pairs in order, and the value.
 type sample struct {
@@ -206,7 +268,7 @@ func writeMetrics(in metricsInput) []byte {
 		}
 		probs = append(probs, sample{labels: []string{"source", src}, value: float64(n)})
 	}
-	w.family("diskyard_problems", "gauge", "Problems open now, by source (storage, backups, jobs, services, files).", probs)
+	w.family("diskyard_problems", "gauge", "Problems open now, by source (storage, backups, jobs, maintenance, services, files).", probs)
 
 	// Backups, from the latest status check.
 	var snapTime, snapCount, states, checked []sample
@@ -261,10 +323,40 @@ func writeMetrics(in metricsInput) []byte {
 	w.family("diskyard_job_running", "gauge", "1 while a run of this kind is under way.", running)
 	w.family("diskyard_job_next_run_timestamp_seconds", "gauge", "When the next scheduled run of this kind is due, Unix time.", next)
 
+	// Pool maintenance, from its state files.
+	var mLast, mSuccess, mOutcome, mDuration, mRunning, mNext []sample
+	for _, m := range in.maint {
+		l := []string{"pool", m.pool, "kind", m.kind, "operation", m.op}
+		mRunning = append(mRunning, sample{labels: l, value: b2f(m.running)})
+		if m.next != nil {
+			mNext = append(mNext, sample{labels: l, value: unix(*m.next)})
+		}
+		r := m.last
+		if r == nil {
+			continue
+		}
+		at := r.Started
+		if r.Finished != nil {
+			at = *r.Finished
+		}
+		mLast = append(mLast, sample{labels: l, value: unix(at)})
+		mSuccess = append(mSuccess, sample{labels: l, value: b2f(r.Outcome == maint.OutcomeOK)})
+		for _, o := range maintOutcomes {
+			mOutcome = append(mOutcome, sample{labels: append(append([]string{}, l...), "outcome", o), value: b2f(r.Outcome == o)})
+		}
+		mDuration = append(mDuration, sample{labels: l, value: float64(r.DurationSeconds)})
+	}
+	w.family("diskyard_maintenance_last_run_timestamp_seconds", "gauge", "When the last finished scrub, check or sync of the pool ended, Unix time.", mLast)
+	w.family("diskyard_maintenance_last_run_success", "gauge", "1 if the last finished run ended ok; 0 if it found errors, failed, was refused or was stopped.", mSuccess)
+	w.family("diskyard_maintenance_last_run_outcome", "gauge", "1 for the last finished run's outcome (ok, errors, failed, refused, stopped), 0 for the others.", mOutcome)
+	w.family("diskyard_maintenance_last_run_duration_seconds", "gauge", "How long the last finished run took.", mDuration)
+	w.family("diskyard_maintenance_running", "gauge", "1 while diskyard runs this operation on the pool.", mRunning)
+	w.family("diskyard_maintenance_next_run_timestamp_seconds", "gauge", "When the next scheduled run of this operation is due, Unix time.", mNext)
+
 	// Storage, from the last report.
 	var poolHealthy, poolSize, poolUsed, poolScrub, diskHealthy, diskTemp, diskHours []sample
 	if in.storage != nil {
-		for _, p := range in.storage.Pools {
+		for _, p := range in.storage.Report.Pools {
 			l := []string{"name", p.Name, "kind", p.Kind}
 			switch p.State {
 			case "healthy":
@@ -308,7 +400,7 @@ func writeMetrics(in metricsInput) []byte {
 	w.family("diskyard_pool_size_bytes", "gauge", "Size of the pool or array.", poolSize)
 	w.family("diskyard_pool_used_bytes", "gauge", "Space used in the pool or array.", poolUsed)
 	w.family("diskyard_pool_last_scrub_timestamp_seconds", "gauge", "When the last scrub, check or sync of the pool finished, Unix time.", poolScrub)
-	w.family("diskyard_disk_healthy", "gauge", "1 if SMART says the disk is ok, 0 if failing; absent when unknown or asleep.", diskHealthy)
+	w.family("diskyard_disk_healthy", "gauge", "1 if SMART says the disk is ok, 0 if failing; absent when unknown, asleep or without SMART.", diskHealthy)
 	w.family("diskyard_disk_temperature_celsius", "gauge", "Disk temperature from SMART.", diskTemp)
 	w.family("diskyard_disk_power_on_hours", "gauge", "Disk power-on hours from SMART.", diskHours)
 

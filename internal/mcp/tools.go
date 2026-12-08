@@ -176,7 +176,7 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "get_storage",
-		Description: "Report the host's disks and storage pools and anything wrong with them. disks: each whole disk (name, /dev path, size in bytes, model, serial, transport such as sata, nvme or usb) with health from SMART: status ok, failing, asleep (in standby; deliberately not woken, nothing else known) or unknown (error says why, e.g. a USB enclosure smartctl cannot see through, which is normal), temperature, power-on hours, reallocated and pending sectors, NVMe wear (percentageUsed) and media errors. disks is null when the disks could not be listed. pools: ZFS pools, mdadm arrays, a SnapRAID array and mergerfs mounts, each with state healthy, degraded, failed or unknown, a one-sentence summary, sizes, members and the last scrub, sync or rebuild. problems: plain sentences naming the disk or pool a person should look at; empty when all is well. sources: per backend (lsblk, smartctl, zfs, mdadm, snapraid, mergerfs) whether it is present and any error reading it, so a failed read is never mistaken for nothing there. checkedAt: when it was read. The report is reused for up to 60 seconds; refresh asks for a fresh one (at most every 10 seconds). Reading runs smartctl once per disk and can take several seconds. Changes nothing and never wakes a sleeping disk.",
+		Description: "Report the host's disks and storage pools and anything wrong with them. disks: each whole disk (name, /dev path, size in bytes, model, serial, transport such as sata, nvme or usb) with health from SMART: status ok, failing, asleep (in standby; deliberately not woken, nothing else known), unsupported (smartctl read the device and it has no SMART, e.g. a virtual disk or a card reader; nothing is wrong and nothing else is known) or unknown (error says why, e.g. a USB enclosure smartctl cannot see through, which is normal), temperature, power-on hours, reallocated and pending sectors, NVMe wear (percentageUsed) and media errors. disks is null when the disks could not be listed. pools: ZFS pools, mdadm arrays, a SnapRAID array and mergerfs mounts, each with state healthy, degraded, failed or unknown, a one-sentence summary, sizes, members and the last scrub, sync or rebuild (for SnapRAID and a finished md check, from diskyard's own runs: diskyard never runs snapraid status), and their maintenance: operations (name scrub, check or sync; canStart and the reason when not; schedule and nextRun when one is configured; lastRun; startError; options: a SnapRAID scrub's scrubPercent and scrubOlderThanDays, a sync's maxDeleted and maxUpdated), running (the operation diskyard runs now: started, percent, step, trigger, by, canStop) and lastRun (the newest finished run); start_pool_operation starts one. problems: plain sentences naming the disk or pool a person should look at; empty when all is well. sources: per backend (lsblk, smartctl, zfs, mdadm, snapraid, mergerfs) whether it is present and any error reading it, so a failed read is never mistaken for nothing there. checkedAt: when it was read. The report is reused for up to 60 seconds; refresh asks for a fresh one (at most every 10 seconds). Reading runs smartctl once per disk and can take several seconds; where diskyard's own service cannot open the disks, a separate unit (diskyard-smart.service) reads them and this waits for it, up to about 40 seconds, and a problem says when that unit is missing or has stopped reporting. Changes nothing and never wakes a sleeping disk.",
 		InputSchema: object(props{"refresh": boolean("Read the disks again instead of using a report up to 60 seconds old. Optional; default false.")}),
 		Annotations: withTitle(readOnly, "Get disks and pools"),
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
@@ -231,7 +231,7 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "get_health",
-		Description: "Report diskyard's overall health in one answer, the same as GET /api/health: status is ok, degraded or failed; problems lists every problem diskyard sees now (key, a stable identity such as pool:zfs:tank:degraded; source: storage, backups, jobs, services or files; level: what it makes the status; message: one sentence saying what to do; since: when first seen). failed means act now: a disk SMART calls failing, a pool or array that lost its redundancy, failed or is not running, or shares nobody can reach (Samba or the NFS server stopped, the Samba include missing). degraded is everything else: stale, failed or never-run backups, failed backup job runs, disk warnings (pending or reallocated sectors, wear), overdue scrubs, generated files out of sync, or a source diskyard could not read. notes say what is not known yet (right after start) and whether diskyard's own heartbeat could be sent; they never change status. checkedAt is when it was worked out (reused for 15 seconds); version is diskyard's. For the details call get_storage, get_backups or get_alerts. Changes nothing.",
+		Description: "Report diskyard's overall health in one answer, the same as GET /api/health: status is ok, degraded or failed; problems lists every problem diskyard sees now (key, a stable identity such as pool:zfs:tank:degraded; source: storage, backups, jobs, maintenance, services or files; level: what it makes the status; message: one sentence saying what to do; since: when first seen). failed means act now: a disk SMART calls failing, a pool or array that lost its redundancy, failed or is not running, or shares nobody can reach (Samba or the NFS server stopped, the Samba include missing). degraded is everything else: stale, failed or never-run backups, failed backup job runs, disk warnings (pending or reallocated sectors, wear), overdue scrubs, pool maintenance runs that failed, were refused or found errors, generated files out of sync, or a source diskyard could not read. notes say what is not known yet (right after start) and whether diskyard's own heartbeat could be sent; they never change status. checkedAt is when it was worked out (reused for 15 seconds); version is diskyard's. For the details call get_storage, get_backups or get_alerts. Changes nothing.",
 		InputSchema: object(props{}),
 		Annotations: withTitle(readOnly, "Get overall health"),
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
@@ -366,6 +366,94 @@ var allTools = []*tool{
 				return nil, "", err
 			}
 			res, err := a.RunJob(ctx, *args.Name, args.Verify)
+			return res, *args.Name, err
+		},
+	},
+	{
+		Name:        "get_pool_history",
+		Description: "List the last 50 finished maintenance runs of a pool (ZFS scrub, md check, SnapRAID sync and scrub), newest first. Each run has operation, trigger (schedule, catch-up or manual), by (who started a manual run), force (a SnapRAID sync started with sync anyway), started, finished, outcome (ok, errors: it finished and found errors, failed, refused: a check before it said no, stopped), result (one sentence saying what happened and what to do), durationSeconds and numbers (errors, mismatchCount, the SnapRAID diff counts equal, added, removed, updated, moved, copied, restored, and fileErrors, ioErrors, dataErrors). The current state of each operation is in get_storage (pools[].operations, running, lastRun). Changes nothing.",
+		InputSchema: object(props{"name": nameSchema("The pool's name, as get_storage lists it (snapraid for SnapRAID).")}, "name"),
+		Annotations: withTitle(readOnly, "Get a pool's maintenance history"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Name *string `json:"name"`
+			}
+			if err := decodeArgs("get_pool_history", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needName("get_pool_history", args.Name); err != nil {
+				return nil, "", err
+			}
+			runs, err := a.PoolHistory(ctx, *args.Name)
+			return map[string]any{"runs": runs}, "", err
+		},
+	},
+	{
+		Name:        "get_pool_log",
+		Description: "Return the end (at most 64 KiB) of the log of a pool's latest maintenance run of one operation: the commands diskyard ran (zpool, snapraid, the md sysfs writes), their output and the outcome, one timestamped line each. operation is scrub, check or sync; left out, the operation that ran last. Changes nothing.",
+		InputSchema: object(props{
+			"name":      nameSchema("The pool's name, as get_storage lists it."),
+			"operation": map[string]any{"type": "string", "enum": []string{"scrub", "check", "sync"}, "description": "The operation whose log to read. Optional; default the one that ran last."},
+		}, "name"),
+		Annotations: withTitle(readOnly, "Get a pool maintenance log"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Name      *string `json:"name"`
+				Operation string  `json:"operation"`
+			}
+			if err := decodeArgs("get_pool_log", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needName("get_pool_log", args.Name); err != nil {
+				return nil, "", err
+			}
+			v, err := a.PoolLog(ctx, *args.Name, args.Operation)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "start_pool_operation",
+		Description: "Start a maintenance operation on a pool now, as its schedule would: scrub a ZFS pool, check an md array (it only counts mismatches; diskyard never repairs), or sync or scrub SnapRAID. get_storage lists what each pool offers (pools[].operations, with canStart and the reason when it cannot start). It returns at once with the pool, kind, operation and the systemd unit started; the run can take hours, and its progress and outcome show in get_storage (running, operations[].lastRun) and get_pool_history. Refused while the pool runs another operation (one at a time per pool), while a ZFS pool resilvers or an md array rebuilds or is degraded. A SnapRAID sync first runs snapraid diff and is refused when more files would be removed or updated than the limits allow; force true (sync anyway) passes those limits, never the warning that every file on a disk is missing. Only use force when a person has confirmed the removals are expected.",
+		InputSchema: object(props{
+			"name":      nameSchema("The pool's name, as get_storage lists it (snapraid for SnapRAID)."),
+			"operation": map[string]any{"type": "string", "enum": []string{"scrub", "check", "sync"}, "description": "scrub (ZFS or SnapRAID), check (md) or sync (SnapRAID)."},
+			"force":     boolean("Sync anyway: let a SnapRAID sync pass the removed and updated file limits. Optional; default false; only for operation sync."),
+		}, "name", "operation"),
+		Annotations: withTitle(annotations{}, "Start a pool operation"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Name      *string `json:"name"`
+				Operation string  `json:"operation"`
+				Force     bool    `json:"force"`
+			}
+			if err := decodeArgs("start_pool_operation", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needName("start_pool_operation", args.Name); err != nil {
+				return nil, "", err
+			}
+			res, err := a.StartPoolOperation(ctx, *args.Name, args.Operation, args.Force)
+			return res, *args.Name, err
+		},
+	},
+	{
+		Name:        "stop_pool_operation",
+		Description: "Stop the maintenance operation diskyard is running on a pool: a ZFS scrub is stopped with zpool scrub -s, an md check by writing idle, a SnapRAID sync or scrub is interrupted and saves what it has done. It returns at once; the run then ends as stopped in get_pool_history. Nothing is lost, but a stopped scrub or check has not checked the whole pool. Refused when diskyard is running nothing on the pool, or the run was started in a terminal.",
+		InputSchema: object(props{"name": nameSchema("The pool's name, as get_storage lists it.")}, "name"),
+		Annotations: withTitle(annotations{}, "Stop a pool operation"),
+		changes:     true,
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Name *string `json:"name"`
+			}
+			if err := decodeArgs("stop_pool_operation", raw, &args); err != nil {
+				return nil, "", err
+			}
+			if err := needName("stop_pool_operation", args.Name); err != nil {
+				return nil, "", err
+			}
+			res, err := a.StopPoolOperation(ctx, *args.Name)
 			return res, *args.Name, err
 		},
 	},

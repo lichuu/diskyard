@@ -20,6 +20,7 @@ import (
 
 	"diskyard/internal/backup"
 	"diskyard/internal/heartbeat"
+	"diskyard/internal/sched"
 	"diskyard/internal/system"
 )
 
@@ -256,7 +257,7 @@ func rsyncArgs(s source, from, ssh string) []string {
 type run struct {
 	j       *Job
 	rec     Record
-	log     *logFile
+	log     *sched.Log
 	dir     string
 	env     []string          // restic's environment: the env file, less the heartbeat's
 	vars    map[string]string // every env file variable
@@ -284,13 +285,13 @@ const (
 
 func (r *run) save() {
 	if err := WriteRecord(r.dir, r.rec); err != nil {
-		r.log.line("could not save the run's state: %v", err)
+		r.log.Line("could not save the run's state: %v", err)
 	}
 }
 
 func (r *run) step(name string) {
 	r.rec.Step = name
-	r.log.line("== %s", name)
+	r.log.Line("== %s", name)
 	r.save()
 }
 
@@ -307,7 +308,7 @@ func (r *run) fail(ctx context.Context, msg string) {
 		msg = "The run was stopped (SIGTERM or SIGINT) during " + r.rec.Step + "."
 	}
 	r.rec.Error = cut(redactAll(msg, r.secrets), maxErrorLen)
-	r.log.line("failed: %s", msg)
+	r.log.Line("failed: %s", msg)
 }
 
 func (r *run) ok() bool { return !r.failed }
@@ -350,24 +351,24 @@ func (r *run) exec(ctx context.Context, c command) (code int, stderr []string, e
 			return -1, nil, fmt.Errorf("%s is not installed on this host", c.argv[0])
 		}
 	}
-	r.log.line("$ %s", display(append([]string{prog}, c.argv[1:]...)))
+	r.log.Line("$ %s", display(append([]string{prog}, c.argv[1:]...)))
 	code, err = r.j.Exec.Run(ctx, system.JobCommand{
 		Program: prog, Args: c.argv[1:], Env: c.env, Timeout: c.timeout,
 		Stdout: func(line string) {
 			if c.stdout == nil || c.stdout(line) {
-				r.log.line("  %s", line)
+				r.log.Line("  %s", line)
 			}
 		},
 		Stderr: func(line string) {
-			r.log.line("  %s", line)
+			r.log.Line("  %s", line)
 			stderr = keepLast(stderr, unwrapResticLine(line), 3)
 		},
 	})
 	if err != nil {
-		r.log.line("  %v", err)
+		r.log.Line("  %v", err)
 		return code, stderr, err
 	}
-	r.log.line("  exit status %d", code)
+	r.log.Line("  exit status %d", code)
 	return code, stderr, nil
 }
 
@@ -412,7 +413,6 @@ func (r *run) loadEnv() error {
 				r.env = append(r.env, v.Name+"="+v.Value)
 			}
 		}
-		r.log.secrets = r.secrets
 	}
 	if _, ok := r.vars["RESTIC_CACHE_DIR"]; !ok {
 		if err := os.MkdirAll(r.j.cacheDir(), 0o700); err != nil {
@@ -462,17 +462,18 @@ func (j *Job) start(ctx context.Context, kind string) (*run, func(), error) {
 	}
 	now := j.now()
 	r := &run{j: j, dir: dir, rec: Record{Kind: kind, Trigger: takeRequest(dir, kind, now), Started: now.UTC(), State: StateRunning}}
-	r.log, err = openLog(filepath.Join(dir, LogFile(kind)), j.now)
+	r.log, err = sched.OpenLog(filepath.Join(dir, LogFile(kind)), j.now)
 	if err != nil {
 		unlock()
 		return nil, nil, fmt.Errorf("could not open the log: %w", err)
 	}
+	r.log.Redact = func(s string) string { return redactAll(s, r.secrets) }
 	if j.Out != nil {
-		r.log.echo = j.Out
+		r.log.Echo = j.Out
 	}
-	r.log.line("%s of %s started (%s)", kind, j.Entry.Name, r.rec.Trigger)
+	r.log.Line("%s of %s started (%s)", kind, j.Entry.Name, r.rec.Trigger)
 	r.save()
-	return r, func() { r.log.close(); unlock() }, nil
+	return r, func() { r.log.Close(); unlock() }, nil
 }
 
 // finish records the end of the run, sends the heartbeat and keeps the
@@ -505,24 +506,24 @@ func (r *run) finish(ctx context.Context, summary string) {
 	if err == nil && t != nil {
 		err = t.Send(hctx, r.j.Client, heartbeat.Beat{OK: r.rec.State == StateOK, Duration: end.Sub(r.rec.Started), Error: r.rec.Error})
 		if err == nil {
-			r.log.line("heartbeat sent to %s", t.Where())
+			r.log.Line("heartbeat sent to %s", t.Where())
 		}
 	}
 	if err != nil {
 		r.rec.HeartbeatError = cut(redactAll(err.Error(), r.secrets), maxErrorLen)
-		r.log.line("heartbeat: %s", r.rec.HeartbeatError)
+		r.log.Line("heartbeat: %s", r.rec.HeartbeatError)
 	}
 	switch r.rec.State {
 	case StateOK:
-		r.log.line("finished: ok after %s. %s", (time.Duration(r.rec.DurationSeconds) * time.Second).String(), summary)
+		r.log.Line("finished: ok after %s. %s", (time.Duration(r.rec.DurationSeconds) * time.Second).String(), summary)
 	case StateWarning:
-		r.log.line("finished with a warning: %s", r.rec.Error)
+		r.log.Line("finished with a warning: %s", r.rec.Error)
 	default:
-		r.log.line("finished: failed at %s: %s", r.rec.Step, r.rec.Error)
+		r.log.Line("finished: failed at %s: %s", r.rec.Step, r.rec.Error)
 	}
 	r.save()
 	if err := AppendHistory(r.dir, r.rec); err != nil {
-		r.log.line("could not save the history: %v", err)
+		r.log.Line("could not save the history: %v", err)
 	}
 }
 
@@ -558,7 +559,7 @@ func (j *Job) Run(ctx context.Context) (Record, error) {
 			r.fail(ctx, "could not clean up after an earlier run: "+err.Error())
 		}
 		if err := os.RemoveAll(j.restoreDir()); err != nil {
-			r.log.line("could not remove %s: %v", j.restoreDir(), err)
+			r.log.Line("could not remove %s: %v", j.restoreDir(), err)
 		}
 	}
 	if r.ok() {
@@ -629,7 +630,7 @@ func (j *Job) Run(ctx context.Context) (Record, error) {
 		if err := r.hooks(cctx, c.After); err != nil {
 			if failed {
 				r.rec.Error = cut(r.rec.Error+" The after commands failed too: "+redactAll(err.Error(), r.secrets), maxErrorLen)
-				r.log.line("after: %v", err)
+				r.log.Line("after: %v", err)
 			} else {
 				r.fail(ctx, err.Error())
 			}
@@ -642,7 +643,7 @@ func (j *Job) Run(ctx context.Context) (Record, error) {
 			msg := "could not clean up: " + err.Error() + ". Remove the snapshot by hand, or the next run will try again."
 			if failed {
 				r.rec.Error = cut(r.rec.Error+" "+redactAll(msg, r.secrets), maxErrorLen)
-				r.log.line("%s", msg)
+				r.log.Line("%s", msg)
 			} else {
 				r.fail(ctx, msg)
 			}
@@ -795,7 +796,7 @@ func (r *run) pull(ctx context.Context, s source) error {
 		}
 		sort.Slice(found, func(a, b int) bool { return strings.TrimSuffix(found[a], "/") < strings.TrimSuffix(found[b], "/") })
 		from = found[len(found)-1]
-		r.log.line("newest match: %s", from)
+		r.log.Line("newest match: %s", from)
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("could not make %s: %v", s.dir, err)
@@ -817,7 +818,7 @@ func (r *run) guard(ctx context.Context, srcs []source) error {
 			if err != nil {
 				return err
 			}
-			r.log.line("%s has content", s.dir)
+			r.log.Line("%s has content", s.dir)
 		case <-time.After(timeoutGuard):
 			return fmt.Errorf("%s did not answer within 30 seconds (a hung network mount?); nothing was backed up", s.dir)
 		case <-ctx.Done():
@@ -898,7 +899,7 @@ func (r *run) backup(ctx context.Context) string {
 			snap = "snapshot " + r.rec.SnapshotID + " was saved without them"
 		}
 		r.rec.Error = cut(redactAll(fmt.Sprintf("restic could not read %d files (%s); %s.", max(out.errors, 1), what, snap), r.secrets), maxErrorLen)
-		r.log.line("warning: %s", r.rec.Error)
+		r.log.Line("warning: %s", r.rec.Error)
 		return ""
 	}
 	r.fail(ctx, resticFailure("backup", code, stderr))
@@ -1000,7 +1001,7 @@ func (j *Job) Verify(ctx context.Context) (Record, error) {
 			summary = "restic check passed and " + r.rec.SampledFile + " was restored intact."
 		}
 		if err := os.RemoveAll(j.restoreDir()); err != nil {
-			r.log.line("could not remove %s: %v", j.restoreDir(), err)
+			r.log.Line("could not remove %s: %v", j.restoreDir(), err)
 		}
 	}
 	r.finish(ctx, summary)
@@ -1042,7 +1043,7 @@ func (r *run) sample(ctx context.Context, v *system.JobVerify) error {
 		return fmt.Errorf("the newest snapshot holds no file between 1 kB and 50 MB%s to restore as a sample", where)
 	}
 	r.rec.SampledFile = redactAll(s.pick, r.secrets)
-	r.log.line("sample: %s (%d bytes) from snapshot %s, one of %d candidates", s.pick, s.size, shortID(s.snapshotID), s.seen)
+	r.log.Line("sample: %s (%d bytes) from snapshot %s, one of %d candidates", s.pick, s.size, shortID(s.snapshotID), s.seen)
 	if err := os.MkdirAll(r.j.restoreDir(), 0o700); err != nil {
 		return err
 	}
@@ -1061,7 +1062,7 @@ func (r *run) sample(ctx context.Context, v *system.JobVerify) error {
 	case fi.Size() != s.size:
 		return fmt.Errorf("the restored %s has %d bytes; the snapshot lists %d", s.pick, fi.Size(), s.size)
 	}
-	r.log.line("restored %s intact (%d bytes)", s.pick, fi.Size())
+	r.log.Line("restored %s intact (%d bytes)", s.pick, fi.Size())
 	return nil
 }
 

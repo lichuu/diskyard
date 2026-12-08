@@ -41,6 +41,12 @@ type JobCommand struct {
 	// Stdout and Stderr get each line of output, without its newline. A
 	// line longer than 1 MiB is cut. Nil discards.
 	Stdout, Stderr func(line string)
+	// SplitCR also ends a line at a carriage return, for a program that
+	// redraws a progress line (snapraid); empty lines are then dropped.
+	SplitCR bool
+	// StopGrace is how long the program has after SIGTERM before it and
+	// its group are killed; zero is 30 seconds.
+	StopGrace time.Duration
 }
 
 // JobExec runs a backup job's programs: argument lists only, no shell, in a
@@ -50,18 +56,7 @@ type JobExec struct{}
 
 // Path returns the absolute path of an allowed job tool, or "" when it is
 // not installed.
-func (JobExec) Path(tool string) string {
-	if !jobTools[tool] {
-		return ""
-	}
-	for _, d := range toolDirs {
-		p := filepath.Join(d, tool)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return p
-		}
-	}
-	return ""
-}
+func (JobExec) Path(tool string) string { return findTool(jobTools, tool) }
 
 // homeDir is HOME for the job's programs: the invoking user's home from
 // the account database, since a systemd service has no HOME of its own and
@@ -105,13 +100,22 @@ func (JobExec) Run(ctx context.Context, c JobCommand) (int, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = stopGrace
+	if c.StopGrace > 0 {
+		cmd.WaitDelay = c.StopGrace
+	}
 	outR, outW := io.Pipe()
 	errR, errW := io.Pipe()
 	cmd.Stdout, cmd.Stderr = outW, errW
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go lines(&wg, outR, c.Stdout)
-	go lines(&wg, errR, c.Stderr)
+	var out, errs io.Reader = outR, errR
+	outFn, errFn := c.Stdout, c.Stderr
+	if c.SplitCR {
+		out, errs = crReader{outR}, crReader{errR}
+		outFn, errFn = skipEmpty(outFn), skipEmpty(errFn)
+	}
+	go lines(&wg, out, outFn)
+	go lines(&wg, errs, errFn)
 	err := cmd.Start()
 	if err != nil {
 		_ = outW.Close()
@@ -142,6 +146,30 @@ func (JobExec) Run(ctx context.Context, c JobCommand) (int, error) {
 		return -1, err
 	}
 	return 0, nil
+}
+
+// crReader turns carriage returns into newlines.
+type crReader struct{ r io.Reader }
+
+func (c crReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	for i := range p[:n] {
+		if p[i] == '\r' {
+			p[i] = '\n'
+		}
+	}
+	return n, err
+}
+
+func skipEmpty(fn func(string)) func(string) {
+	if fn == nil {
+		return nil
+	}
+	return func(s string) {
+		if s != "" {
+			fn(s)
+		}
+	}
 }
 
 // lines feeds r to fn one line at a time, cutting lines over maxJobLine.

@@ -13,6 +13,7 @@ import (
 	"diskyard/internal/backup"
 	"diskyard/internal/fileutil"
 	"diskyard/internal/job"
+	"diskyard/internal/sched"
 	"diskyard/internal/system"
 )
 
@@ -31,7 +32,11 @@ const CodeStartFailed = "start_failed"
 
 // unitStartError is a run that systemctl refused to start. Its message is
 // meant for the operator as it stands.
-type unitStartError struct{ msg string }
+type unitStartError struct {
+	msg string
+	// notInstalled is set when the unit is not installed.
+	notInstalled bool
+}
 
 func (e *unitStartError) Error() string { return e.msg }
 
@@ -379,7 +384,7 @@ func (a *App) runJob(ctx context.Context, name, kind string) (JobStart, error) {
 		a.fakeRun(e, dir, kind)
 		return JobStart{Name: e.Name, Kind: kind}, nil
 	}
-	if err := a.startUnit(ctx, e.Name, dir, kind, job.TriggerManual); err != nil {
+	if err := a.startJobUnit(ctx, e.Name, dir, kind, job.TriggerManual); err != nil {
 		var se *unitStartError
 		if errors.As(err, &se) {
 			return JobStart{}, &Error{Code: CodeStartFailed, Msg: se.msg}
@@ -389,54 +394,100 @@ func (a *App) runJob(ctx context.Context, name, kind string) (JobStart, error) {
 	return JobStart{Name: e.Name, Kind: kind, Unit: Unit(e.Name, kind)}, nil
 }
 
-// startUnit leaves the run its trigger and starts its unit without waiting
-// for it, recording the start (or why it failed) in scheduler.json.
-func (a *App) startUnit(ctx context.Context, name, dir, kind, trigger string) error {
+// unitStart is one start of a task's systemd unit. Backup jobs and pool
+// maintenance share it: the request file that tells the run why it
+// started, systemctl start --no-block, the start-failure wording, the
+// scheduler's record of the start and the event.
+type unitStart struct {
+	// what names the task in an error ("backup offsite").
+	what string
+	dir  string
+	// kind names the request file (request-<kind>.json).
+	kind string
+	unit string
+	req  sched.Request
+	// record saves the start, or why it failed, in the task's
+	// scheduler.json.
+	record func(now time.Time, startErr error) error
+	event  string
+	data   any
+}
+
+// startUnit leaves the run its request and starts its unit without waiting
+// for it, recording the start (or why it failed).
+func (a *App) startUnit(ctx context.Context, u unitStart) error {
 	now := a.now()
-	if err := job.WriteRequest(dir, kind, job.Request{Trigger: trigger, At: now.UTC()}); err != nil {
-		return fmt.Errorf("could not prepare the run of backup %s: %s", name, a.Sys.Scrub(err.Error()))
+	u.req.At = now.UTC()
+	if err := sched.WriteRequest(u.dir, u.kind, u.req); err != nil {
+		return fmt.Errorf("could not prepare the run of %s: %s", u.what, a.Sys.Scrub(err.Error()))
 	}
-	unit := Unit(name, kind)
-	res, err := a.Sys.Runner.Run(context.WithoutCancel(ctx), "systemctl", []string{"start", "--no-block", unit}, "")
-	var startErr error
-	switch {
-	case err != nil:
-		startErr = fmt.Errorf("systemctl start %s failed: %v", unit, err)
-	case res.Code != 0:
-		startErr = &unitStartError{msg: startFailure(unit, name, res)}
+	startErr := a.systemctlStart(ctx, u.unit)
+	if werr := u.record(now, startErr); werr != nil {
+		a.logger().Printf("%s: could not save scheduler.json: %s", u.what, a.Sys.Scrub(werr.Error()))
 	}
-	s, rerr := job.ReadScheduler(dir)
-	if rerr != nil {
-		s = job.SchedulerState{}
-	}
-	if s.Since.IsZero() {
-		s.Since = now.UTC()
-	}
-	if kind == job.KindVerify {
-		s.LastVerify = now.UTC()
-	} else {
-		s.LastBackup = now.UTC()
-	}
-	s.StartError = ""
-	if startErr != nil {
-		s.StartError = startErr.Error()
-	}
-	if werr := job.WriteScheduler(dir, s); werr != nil {
-		a.logger().Printf("backup job %s: could not save scheduler.json: %s", name, a.Sys.Scrub(werr.Error()))
-	}
-	a.Publish(EventBackups, map[string]string{"name": name})
+	a.Publish(u.event, u.data)
 	return startErr
 }
 
-// startFailure words a refused systemctl start. A unit that is not
-// installed says how to install it; any other refusal keeps systemctl's own
-// words.
-func startFailure(unit, name string, res system.Result) string {
+// startJobUnit starts a backup job's unit.
+func (a *App) startJobUnit(ctx context.Context, name, dir, kind, trigger string) error {
+	return a.startUnit(ctx, unitStart{what: "backup " + name, dir: dir, kind: kind, unit: Unit(name, kind),
+		req: sched.Request{Trigger: trigger}, event: EventBackups, data: map[string]string{"name": name},
+		record: func(now time.Time, startErr error) error {
+			s, rerr := job.ReadScheduler(dir)
+			if rerr != nil {
+				s = job.SchedulerState{}
+			}
+			if s.Since.IsZero() {
+				s.Since = now.UTC()
+			}
+			if kind == job.KindVerify {
+				s.LastVerify = now.UTC()
+			} else {
+				s.LastBackup = now.UTC()
+			}
+			s.StartError = ""
+			if startErr != nil {
+				s.StartError = startErr.Error()
+			}
+			return job.WriteScheduler(dir, s)
+		}})
+}
+
+// systemctlStart asks systemd to start unit without waiting for it. A
+// refusal is a *unitStartError worded by startFailure.
+func (a *App) systemctlStart(ctx context.Context, unit string) error {
+	res, err := a.Sys.Runner.Run(context.WithoutCancel(ctx), "systemctl", []string{"start", "--no-block", unit}, "")
+	switch {
+	case err != nil:
+		return fmt.Errorf("systemctl start %s failed: %v", unit, err)
+	case res.Code != 0:
+		return &unitStartError{msg: startFailure(unit, res), notInstalled: unitMissing(unit, res)}
+	}
+	return nil
+}
+
+// unitMissing reports whether systemctl refused to start unit because it is
+// not installed. systemctl exits 5 when the unit is not loaded, and says
+// "Unit X not found." in every version diskyard supports.
+func unitMissing(unit string, res system.Result) bool {
 	msg := strings.Join(strings.Fields(res.Stderr), " ")
-	template := strings.Replace(unit, "@"+name+".", "@.", 1)
-	// systemctl exits 5 when the unit is not loaded, and says "Unit X not
-	// found." in every version diskyard supports.
-	if res.Code == 5 || (strings.Contains(msg, unit) && strings.Contains(msg, "not found")) {
+	return res.Code == 5 || (strings.Contains(msg, unit) && strings.Contains(msg, "not found"))
+}
+
+// startFailure words a refused systemctl start. A unit that is not
+// installed says how to install it (a template's file for an instance);
+// any other refusal keeps systemctl's own words.
+func startFailure(unit string, res system.Result) string {
+	msg := strings.Join(strings.Fields(res.Stderr), " ")
+	template := unit
+	if at, dot := strings.Index(unit, "@"), strings.LastIndex(unit, "."); at >= 0 && dot > at {
+		template = unit[:at+1] + unit[dot:]
+	}
+	if unitMissing(unit, res) {
+		if template == unit {
+			return fmt.Sprintf("The unit %s is not installed. Copy packaging/%s to /etc/systemd/system/ and run \"systemctl daemon-reload\".", unit, unit)
+		}
 		return fmt.Sprintf("The unit %s is not installed, so diskyard cannot start %s. Copy packaging/%s to /etc/systemd/system/ and run \"systemctl daemon-reload\".", template, unit, template)
 	}
 	if msg == "" {
@@ -650,7 +701,7 @@ func (a *App) scheduleJobs(ctx context.Context) {
 }
 
 func (a *App) startScheduled(ctx context.Context, name, dir, kind, trigger string) {
-	if err := a.startUnit(ctx, name, dir, kind, trigger); err != nil {
+	if err := a.startJobUnit(ctx, name, dir, kind, trigger); err != nil {
 		a.logger().Printf("backup job %s: %s", name, err)
 		return
 	}

@@ -472,3 +472,56 @@ func TestDemoFolders(t *testing.T) {
 		t.Errorf("after reset: %v", err)
 	}
 }
+
+// The demo's pools offer their operations, with schedules and a history
+// that holds one refused sync and the forced sync after it, and no problem
+// comes of them.
+func TestDemoMaintenance(t *testing.T) {
+	a, _ := open(t)
+	v, err := a.Storage(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools := map[string]app.PoolView{}
+	for _, p := range v.Pools {
+		pools[p.Name] = p
+	}
+	tank, md, sr := pools["tank"], pools["md0"], pools["snapraid"]
+	if len(tank.Operations) != 1 || tank.Operations[0].Schedule == nil || tank.Operations[0].LastRun == nil || tank.Operations[0].LastRun.Outcome != "ok" || !tank.Operations[0].CanStart {
+		t.Errorf("tank %+v", tank.Operations)
+	}
+	if len(md.Operations) != 1 || md.Operations[0].Name != "check" || !md.Operations[0].CanStart || md.Operations[0].Schedule != nil || md.Operations[0].LastRun == nil {
+		t.Errorf("md0 %+v", md.Operations)
+	}
+	if len(sr.Operations) != 2 || sr.Operations[0].Schedule == nil || sr.Operations[1].Schedule == nil || sr.State != "healthy" {
+		t.Errorf("snapraid %s %+v", sr.State, sr.Operations)
+	}
+	h, err := a.PoolHistory(ctx, "tank")
+	if err != nil || len(h) != 4 {
+		t.Errorf("tank history %d %v", len(h), err)
+	}
+	h, err = a.PoolHistory(ctx, "snapraid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, forced := 0, 0
+	for _, r := range h {
+		if r.Outcome == "refused" && strings.Contains(r.Result, "212 files would be removed") {
+			refused++
+		}
+		if r.Force && r.Outcome == "ok" && r.By != "" {
+			forced++
+		}
+	}
+	if refused != 1 || forced != 1 {
+		t.Errorf("refused %d forced %d in %d runs", refused, forced, len(h))
+	}
+	for _, p := range v.Problems {
+		if strings.Contains(p, "maintenance") || strings.Contains(p, "refused") {
+			t.Errorf("problem %q", p)
+		}
+	}
+	if lg, err := a.PoolLog(ctx, "snapraid", "sync"); err != nil || lg.Text == "" {
+		t.Errorf("log %+v %v", lg, err)
+	}
+}

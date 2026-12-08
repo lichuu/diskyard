@@ -94,8 +94,11 @@ type Disk struct {
 // Health is what smartctl says about one disk. Every number is null when
 // smartctl did not report it.
 type Health struct {
-	// Status is "ok", "failing", "unknown" or "asleep". "asleep" means the
-	// disk was in standby and was left alone; nothing else is known.
+	// Status is "ok", "failing", "unknown", "asleep" or "unsupported".
+	// "asleep" means the disk was in standby and was left alone; nothing
+	// else is known. "unsupported" means smartctl read the device and it
+	// has no SMART (a virtual disk, a card reader): nothing is wrong, and
+	// nothing else is known; it is not a failed read.
 	Status             string `json:"status"`
 	TemperatureC       *int64 `json:"temperatureC"`
 	PowerOnHours       *int64 `json:"powerOnHours"`
@@ -167,6 +170,9 @@ type Check struct {
 	never    bool
 	canceled bool
 	paused   bool
+	// repaired is how many bytes the last finished scrub repaired, nil when
+	// unknown.
+	repaired *int64
 }
 
 // Source is one backend.
@@ -251,12 +257,18 @@ func joinErr(old, add string) string {
 // timeout); what was gathered by then is returned, with the backend that was
 // cut short saying so.
 func Probe(ctx context.Context, r system.Runner, fsys FS) Report {
-	return probe(ctx, r, fsys, time.Now(), time.Local)
+	return probe(ctx, r, fsys, Options{}, time.Now(), time.Local)
+}
+
+// ProbeWith is Probe with opt deciding which disks are read here and which
+// through the disk health reader (see Options).
+func ProbeWith(ctx context.Context, r system.Runner, fsys FS, opt Options) Report {
+	return probe(ctx, r, fsys, opt, time.Now(), time.Local)
 }
 
 // probe is Probe with the clock and the time zone of zpool's dates given, so
 // tests do not depend on either.
-func probe(ctx context.Context, r system.Runner, fsys FS, now time.Time, loc *time.Location) Report {
+func probe(ctx context.Context, r system.Runner, fsys FS, opt Options, now time.Time, loc *time.Location) Report {
 	rep := Report{Pools: []Pool{}, Problems: []string{}, Alerts: []Alert{}}
 
 	disks, lsblkSrc := listDisks(ctx, r)
@@ -283,9 +295,12 @@ func probe(ctx context.Context, r system.Runner, fsys FS, now time.Time, loc *ti
 
 	// SMART last: it is the slow part, one command per disk, and whatever it
 	// does not reach before the deadline still leaves the pools reported.
-	smartSrc := probeSMART(ctx, r, disks)
+	smartSrc, smartAlerts := probeSMART(ctx, r, disks, opt)
 	rep.Disks = disks
 
+	// A health reader that cannot report comes first: until it is fixed, no
+	// disk problem below can show.
+	rep.add(smartAlerts...)
 	for _, d := range rep.Disks {
 		rep.add(diskAlerts(d)...)
 	}

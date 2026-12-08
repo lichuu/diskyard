@@ -72,6 +72,9 @@ run --run fold-closed --fold-closed 'click=button|Open the demo' 'click=button|U
 run --run fold-open --fold-open 'click=button|Open the demo' 'click=button|Files' 'see=[media]' shot=files
 run --run fold-wide --fold-wide 'click=button|Open the demo' 'click=button|Backups' 'see=offsite' 'gone=More' shot=backups
 run --run address --phone 'click=button|Open the demo' 'click=button|Users' 'see=alice' 'click=button|More' 'click=button|Backups' 'see=offsite' back 'see=alice' shot=back
+# Pool care: a scrub started and stopped from the page, with its history.
+run --run care 'click=button|Open the demo' goto=storage 'see=03:00 on day 1 of every month' 'see=04:00 on Sundays' shot=idle 'click=button|Scrub now' 'see=Scrubbing now' look=running shot=running 'click=button|Stop the scrub' 'click=button|Stop the scrub' 'see=Stopped' 'click=button|History and log' 'see=by admin' look=history shot=history
+run --run care-phone --phone 'click=button|Open the demo' goto=storage 'click=button|Check now' 'see=Checking now' look=running shot=running 'click=button|History and log' look=history shot=history
 # The Go to box: opens with Ctrl K and from its button, opens a share, goes
 # to a section, changes the theme, and says when nothing matches.
 run --run palette 'click=button|Open the demo' 'see=Each share is a folder' press=Control+k look=palette shot=open 'fill=Go to a section or a share, or do something|med' press=Enter 'see=Share media' look=share-from-palette back press=Control+k 'fill=Go to a section or a share, or do something|backu' press=Enter 'see=offsite' 'click=button|Go to' 'fill=Go to a section or a share, or do something|dark' press=Enter 'true=document.documentElement.dataset.theme === "dark"' shot=dark press=Control+k 'fill=Go to a section or a share, or do something|zzz' 'see=Nothing matches' look=nothing

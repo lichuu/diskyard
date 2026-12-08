@@ -301,10 +301,11 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 				return Result{Stdout: "not-found\n"}, nil
 			}
 			return Result{Stdout: "loaded\n"}, nil
-		case len(args) > 0 && args[0] == "start":
-			// A backup job's unit: started, as far as the fake host goes.
+		case len(args) > 0 && (args[0] == "start" || args[0] == "stop"):
+			// A backup job's or pool operation's unit: started or
+			// stopped, as far as the fake host goes.
 			if !ok {
-				return Result{Stderr: "Failed to start " + last + ": Unit " + last + " not found.", Code: 5}, nil
+				return Result{Stderr: "Failed to " + args[0] + " " + last + ": Unit " + last + " not found.", Code: 5}, nil
 			}
 			return Result{}, nil
 		case !ok:
@@ -338,6 +339,28 @@ func loadDevBackups(file string) ([]BackupConfig, error) {
 	}
 	if err := ValidateBackups(list); err != nil {
 		return nil, fmt.Errorf("dev backups file backups.json: %w", err)
+	}
+	return list, nil
+}
+
+// loadDevMaintenance reads the fake host's maintenance.json, the
+// "maintenance" block of a config on its own. A missing file means none.
+func loadDevMaintenance(file string) ([]MaintenanceConfig, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []MaintenanceConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&list); err != nil {
+		return nil, fmt.Errorf("dev maintenance file maintenance.json is damaged: %w", err)
+	}
+	if err := ValidateMaintenance(list); err != nil {
+		return nil, fmt.Errorf("dev maintenance file maintenance.json: %w", err)
 	}
 	return list, nil
 }
@@ -385,6 +408,9 @@ func DevHost(dir string) (*System, error) {
 	runner.FakeDir = filepath.Join(abs, "fake")
 	cfg := DevHostConfig()
 	if cfg.Backups, err = loadDevBackups(filepath.Join(abs, "backups.json")); err != nil {
+		return nil, err
+	}
+	if cfg.Maintenance, err = loadDevMaintenance(filepath.Join(abs, "maintenance.json")); err != nil {
 		return nil, err
 	}
 	runner.RepoNames = map[string]string{}

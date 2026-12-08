@@ -44,6 +44,10 @@ type Config struct {
 	// Backups are the backups whose state diskyard reports (internal/backup).
 	// A restic entry with a job is also run by diskyard (internal/job).
 	Backups []BackupConfig `json:"backups,omitempty"`
+	// Maintenance schedules pool maintenance: ZFS scrubs, md checks,
+	// SnapRAID syncs and scrubs (internal/maint). Every pool offers its
+	// operations by hand without an entry.
+	Maintenance []MaintenanceConfig `json:"maintenance,omitempty"`
 	// Alerts, when set, sends problems to webhooks or email
 	// (internal/alert). Only "diskyard serve" sends them.
 	Alerts *alert.Config `json:"alerts,omitempty"`
@@ -261,7 +265,10 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	return ValidateBackups(c.Backups)
+	if err := ValidateBackups(c.Backups); err != nil {
+		return err
+	}
+	return ValidateMaintenance(c.Maintenance)
 }
 
 // LoadConfig reads a JSON config file on top of the defaults. Unknown keys are

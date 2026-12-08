@@ -1,0 +1,4 @@
+WARNING! All the files previously present in disk 'd2' at dir '/mnt/disk2/'
+are now missing or have been rewritten!
+This could occur when some disks are not mounted
+in the expected directory.

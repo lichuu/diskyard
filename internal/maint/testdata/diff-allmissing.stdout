@@ -1,0 +1,15 @@
+Loading state from /var/snapraid/snapraid.content...
+Comparing...
+Scanned d1 in 0 seconds
+Scanned d2 in 0 seconds
+remove movies/holiday.mkv
+remove music/a.flac
+
+    9120 equal
+       0 added
+    9221 removed
+       0 updated
+       0 moved
+       0 copied
+       0 restored
+There are differences!
