@@ -1,7 +1,10 @@
 <script lang="ts">
-  import { canChange, ui } from '../lib/store.svelte';
+  import { onDestroy } from 'svelte';
+  import { api } from '../lib/api';
+  import { bytes } from '../lib/format';
+  import { canChange, onLive, ui } from '../lib/store.svelte';
   import { list, nfsSummary, smbSummary, type Summary } from '../lib/summary';
-  import type { Share, View } from '../lib/types';
+  import type { Share, View, Volume } from '../lib/types';
   import ImportShares from './ImportShares.svelte';
   import ShareEditor from './ShareEditor.svelte';
 
@@ -9,6 +12,32 @@
 
   // null: closed. { share: null }: a new share. { share }: that share.
   let editing = $state<{ share: Share | null } | null>(null);
+
+  // How full each share's folder is and how many snapshots it has, where the
+  // folder is something that knows (a ZFS dataset or a Btrfs subvolume).
+  let volumes = $state<Record<string, Volume>>({});
+  async function loadVolumes() {
+    if (!ui.session?.features?.volumes) return;
+    try {
+      const r = await api<{ volumes: Volume[] | null }>('GET', 'volumes');
+      volumes = Object.fromEntries((r.volumes ?? []).map((v) => [v.share, v]));
+    } catch {
+      // The list still shows every share; the editor says what went wrong.
+    }
+  }
+  $effect(() => {
+    void data.revision;
+    loadVolumes();
+  });
+  onDestroy(onLive('snapshots', loadVolumes));
+  function size(v: Volume | undefined): string {
+    if (!v || v.kind === 'directory') return '';
+    const n = v.snapshots.count;
+    return [
+      v.usedBytes != null ? `${bytes(v.usedBytes)} used${v.limitBytes ? ` of ${bytes(v.limitBytes)}` : ''}` : v.limitBytes ? `limited to ${bytes(v.limitBytes)}` : '',
+      n ? `${n} snapshot${n === 1 ? '' : 's'}` : '',
+    ].filter(Boolean).join(', ');
+  }
 
   // A share asked for from the Go to box.
   $effect(() => {
@@ -62,6 +91,7 @@
           <span class="name">{s.name}</span>
           <span class="path">{s.path}</span>
           {#if s.comment}<span class="note">{s.comment}</span>{/if}
+          {#if size(volumes[s.name])}<span class="note">{size(volumes[s.name])}</span>{/if}
         </span>
         {@render lane('smb', 'SMB', smbSummary(s.smb))}
         {@render lane('nfs', 'NFS', nfsSummary(s.nfs))}
@@ -71,5 +101,5 @@
 </div>
 
 {#if editing}
-  <ShareEditor {data} existing={editing.share} onclose={() => (editing = null)} />
+  <ShareEditor {data} existing={editing.share} onclose={() => { editing = null; loadVolumes(); }} />
 {/if}

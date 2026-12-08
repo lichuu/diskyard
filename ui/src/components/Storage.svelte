@@ -156,7 +156,7 @@
                 ].filter(Boolean).join(', ')}
                 {d.health.status === 'asleep' ? 'Spun down; not woken to check.' : ''}
                 {d.health.status === 'unknown' ? d.health.error : ''}
-                {d.health.status === 'unsupported' ? 'This disk has no SMART, so it cannot say how it is.' : ''}
+                {d.health.status === 'unsupported' ? d.health.note || 'This disk has no SMART, so it cannot say how it is.' : ''}
               </span>
             {:else}
               <span class="state unknown">Not checked</span>

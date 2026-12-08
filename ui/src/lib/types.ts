@@ -19,6 +19,9 @@ export interface SMB {
   audit?: boolean;
   // Other Samba settings, from the list the server allows (GET smb/options).
   extra?: Record<string, string> | null;
+  // Snapshots of the share's folder shown to SMB clients as earlier versions.
+  previousVersions?: boolean;
+  previousVersionsFrom?: string;
 }
 
 export interface SmbOption {
@@ -45,6 +48,9 @@ export interface NFS {
   enabled: boolean;
   clients: NFSClient[] | null;
   fsid: number;
+  // Lets NFS clients walk into the snapshots of the share's folder.
+  browseSnapshots?: boolean;
+  snapshotsFrom?: string;
 }
 
 export interface Share {
@@ -81,6 +87,90 @@ export interface Status {
   drift: string[];
   // Shares that a hand-written file still defines as well.
   duplicates?: { share: string; protocol: 'smb' | 'nfs'; file: string; lines: string; what: string }[] | null;
+  // Hand-written NFS exports the NFS server complains about. They do not stop a save.
+  exportsProblems?: { file: string; line: number; problem: string; message: string }[] | null;
+}
+
+// ---- what a share's folder is, its size limit and its snapshots ----
+
+export interface SnapshotRun {
+  trigger: 'schedule' | 'catch-up' | string;
+  unit: string;
+  started: string;
+  finished: string | null;
+  outcome: 'running' | 'ok' | 'warning' | 'failed' | string;
+  result: string;
+  snapshot: string;
+  period: string;
+  removed: string[] | null;
+  durationSeconds: number;
+}
+
+export interface SnapshotSchedule {
+  keep: { frequent: number; hourly: number; daily: number; weekly: number; monthly: number };
+  at: string;
+  weekday: string;
+  dayOfMonth: number;
+  text: string;
+}
+
+export interface Volume {
+  share: string;
+  path: string;
+  kind: 'directory' | 'dataset' | 'subvolume';
+  filesystem: string;
+  dataset: string;
+  subvolumeId: number;
+  usedBytes: number | null;
+  limitBytes: number | null;
+  snapshotsBytes: number | null;
+  canSetLimit: boolean;
+  limitReason: string;
+  snapshots: {
+    canSnapshot: boolean;
+    reason: string;
+    count: number;
+    diskyard: number;
+    newest: string | null;
+    schedule: SnapshotSchedule | null;
+    nextRun: string | null;
+    lastRun: SnapshotRun | null;
+    running: boolean;
+    startError: string;
+    listError: string;
+  };
+  snapshotDir: string;
+  previousVersions: { enabled: boolean; canEnable: boolean; reason: string; where: string };
+  nfsSnapshots: { enabled: boolean; canEnable: boolean; reason: string; path: string; listed: boolean; alwaysVisible: boolean; where: string };
+  error: string;
+}
+
+export interface Snapshot {
+  name: string;
+  created: string;
+  origin: 'scheduled' | 'manual' | 'other';
+  period: string;
+  usedBytes: number | null;
+  referencedBytes: number | null;
+  canDelete: boolean;
+  keptAs: string;
+}
+
+export interface SnapshotList {
+  share: string;
+  volume: Volume;
+  snapshots: Snapshot[] | null;
+  checkedAt: string;
+}
+
+// How a folder that does not exist yet could be made (GET folders/options).
+export interface FolderOption {
+  kind: 'directory' | 'dataset' | 'subvolume';
+  available: boolean;
+  reason: string;
+  dataset: string;
+  canLimit: boolean;
+  limitReason: string;
 }
 
 // ---- shares found in hand-written files (GET /api/import) ----
@@ -163,6 +253,8 @@ export interface DiskHealth {
   percentageUsed: number | null;
   mediaErrors: number | null;
   error: string;
+  // Why there is no health report, when the server knows.
+  note?: string;
 }
 
 export interface Disk {

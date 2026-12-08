@@ -674,11 +674,65 @@ button, .btn, .tab, summary, label.check, .wordmark { -webkit-user-select: none;
    the sheet stays in the lower half of a tall screen. */
 dialog:has(> .more-head) { margin-top: auto; margin-bottom: max(0.75rem, env(safe-area-inset-bottom)); width: min(30rem, calc(100vw - 1.5rem)); padding: 1.1rem 1.1rem 1.25rem; }
 dialog:has(> .more-head) .more-list { grid-template-columns: 1fr 1fr; margin-top: 0.75rem; }
-/* On a phone the top right corner can sit under the system's clock or status
-   pill, so a dialog's Close goes on the left, before its title, as phone
-   sheets have it. */
-@media (max-width: 639px) {
-  dialog .bar > .btn:last-child { order: -1; margin-left: -0.5rem; }
-  dialog .bar > .spacer { display: none; }
-  dialog .bar { gap: 0.5rem; }
+/* A dialog never reaches under the phone's own clock or status area, so its
+   Close is always in the same place: top right. */
+dialog { --edge: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px)); }
+dialog.editor, dialog.joblog { max-height: calc(100dvh - 2rem - 2 * var(--edge)); }
+.joblog .body { max-height: calc(100dvh - 8rem - 2 * var(--edge)); }
+
+/* A share's folder on disk: what it is, how full, its snapshots. */
+.volume { border: 1px solid var(--line); border-radius: 6px; }
+.volume .vrow { display: flex; align-items: center; gap: 0.75rem 1rem; padding: 0.75rem 0.9rem; }
+.volume .vrow + .vrow { border-top: 1px solid var(--line); }
+.volume .vmain { flex: 1 1 0; min-width: 0; display: grid; gap: 0.2rem; overflow-wrap: anywhere; }
+.volume .vmain .meter { margin: 0.2rem 0; }
+.volume .vmain b { display: block; font-weight: 600; }
+.volume .vrow > .btn { flex: none; }
+.volume .meter { max-width: 22rem; }
+.volume .limit { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.15rem 0; }
+.volume details summary, .volume-plain summary { cursor: pointer; }
+.volume details p, .volume-plain p { margin: 0.35rem 0 0; }
+.volume-plain { font-size: var(--s-1); color: var(--muted); }
+/* A number with its unit inside the box. */
+.unit { display: inline-flex; align-items: center; width: 9rem; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
+.unit:focus-within { outline: 2px solid var(--ink); outline-offset: 1px; }
+.unit input { flex: 1; min-width: 0; width: 100%; border: 0; background: transparent; outline: 0; box-shadow: none; }
+.unit > span { padding: 0 0.7rem 0 0.2rem; color: var(--muted); font-size: var(--s-1); }
+/* A folder that will be made when the share is saved. */
+.newfolder { display: grid; gap: 0.6rem; padding: 0.75rem 0.9rem; border: 1px solid var(--line); border-left: 4px solid var(--smb); border-radius: 5px; }
+.newfolder p { margin: 0; }
+.choices.compact .choice { padding: 0.5rem 0.7rem; }
+.limitfield .unit { display: flex; }
+/* The snapshots of one share. */
+.joblog .body.snaps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-content: start; }
+.snaps p { margin: 0; }
+.snaphead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.5rem; }
+.snaphead b { display: block; font-size: var(--s1); font-weight: 700; overflow-wrap: anywhere; }
+.snaphead p + p { margin-top: 0.1rem; }
+.snaps details summary { cursor: pointer; font-weight: 600; font-size: var(--s-1); }
+.snaps details > * + * { margin-top: 0.75rem; }
+.snaps details p { max-width: 44rem; }
+.snaps .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.4rem 1rem; margin-bottom: 0; font-size: var(--s-1); }
+.snaps .facts dt { color: var(--muted); }
+.snaps .facts dd { margin: 0; overflow-wrap: anywhere; }
+.snaplist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.snaplist li { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr) 6rem 4.5rem; align-items: center; gap: 0 1rem; min-height: 2.6rem; padding: 0.2rem 0; border-bottom: 1px solid var(--line); font-size: var(--s-1); }
+.snaplist .when { font-weight: 500; }
+.snaplist .when small { display: block; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+.snaplist .holds { text-align: right; }
+.snaplist .act { text-align: right; }
+.snaplist .btn.quiet { padding: 0.25rem 0.5rem; margin-right: -0.5rem; font-size: inherit; }
+.snaps .history td:last-child { text-align: left; }
+@media (max-width: 600px) {
+  .volume .vrow { flex-wrap: wrap; }
+  .volume .vmain { flex-basis: 100%; }
+  .snaplist li { grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 0.6rem; padding: 0.45rem 0; }
+  .snaplist .when { grid-column: 1 / 3; }
+  .snaplist .kind { grid-column: 1; grid-row: 2; }
+  .snaplist .holds { grid-column: 2; grid-row: 2; }
+  .snaplist .act { grid-column: 3; grid-row: 1 / 3; }
+  .snaplist .btn.quiet { margin-right: 0; padding: 0.5rem 0.6rem; }
+  .snaps .facts { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+  .snaps .facts dd { margin-bottom: 0.5rem; }
+  .snaphead .btn { width: 100%; }
 }

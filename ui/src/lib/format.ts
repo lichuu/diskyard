@@ -95,3 +95,13 @@ export function actorName(actor: string | null | undefined): { name: string; ful
   if (full.startsWith('key:')) return { name: `API key ${full.slice(4)}`, full };
   return { name: full, full: '' };
 }
+
+// How often snapshots are taken, in a few words: "Hourly, daily and weekly".
+export function snapshotRhythm(keep: { frequent: number; hourly: number; daily: number; weekly: number; monthly: number }): string {
+  const names = (
+    [['frequent', 'every 15 minutes'], ['hourly', 'hourly'], ['daily', 'daily'], ['weekly', 'weekly'], ['monthly', 'monthly']] as const
+  ).filter(([k]) => keep[k] > 0).map(([, n]) => n);
+  if (!names.length) return 'Not taken on a schedule';
+  const s = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+  return s[0].toUpperCase() + s.slice(1);
+}

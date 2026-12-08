@@ -3,12 +3,13 @@
   import { api, asApiError } from '../lib/api';
   import { canChange, confirm, fail, refresh, toast, ui, warn } from '../lib/store.svelte';
   import { blankClient, blankShare, list } from '../lib/summary';
-  import type { Access, ChangeResult, FolderList, NFSClient, Perm, Share, View } from '../lib/types';
+  import type { Access, ChangeResult, FolderList, FolderOption, NFSClient, Perm, Share, View, Volume } from '../lib/types';
   import Field from './Field.svelte';
   import FilePane from './FilePane.svelte';
   import FolderPicker from './FolderPicker.svelte';
   import Modal from './Modal.svelte';
   import ShareAudit from './ShareAudit.svelte';
+  import ShareVolume from './ShareVolume.svelte';
   import SmbExtras from './SmbExtras.svelte';
 
   let { data, existing, onclose }: { data: View; existing: Share | null; onclose: () => void } = $props();
@@ -29,6 +30,14 @@
     ['secure', 'Everyone reads, chosen people write', 'No sign-in to read. The people you choose sign in to write.'],
     ['public', 'Everyone reads and writes', 'No sign-in at all. Anyone on the network can change files.'],
   ];
+
+  // On a new share the folder follows the name, until someone types a folder.
+  let folderTyped = false;
+  const root = untrack(() => data.shareRoots[0] || '');
+  function named(v: string) {
+    draft.name = v;
+    if (!existing && !folderTyped && root) draft.path = `${root}/${v.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-')}`;
+  }
 
   function choose(id: Access) {
     draft.smb.access = id;
@@ -82,7 +91,9 @@
         }
         // A share that was only just opened is unfinished, not wrong.
         const untouched = !existing && (!draft.name || draft.path.endsWith('/'));
-        verdict = untouched
+        verdict = e.detail?.missingFolder && canChange()
+          ? { text: 'Everything else is ready. The files are shown here once the folder exists.', hint: true }
+          : untouched
           ? { text: 'Give the share a name and a folder to see what would be written.', hint: true }
           : { text: 'Not ready to save: ' + e.message, hint: false };
       }
@@ -108,11 +119,73 @@
     const names = connected?.users ?? [];
     return names.length ? list(names) : n === 1 ? 'One person' : `${n} people`;
   });
+  // What the saved share's folder is on disk: decides whether it can have a
+  // limit and snapshots, and so whether clients can be shown those snapshots.
+  let volume = $state<Volume | null>(null);
+  if (original && untrack(() => features?.volumes)) {
+    api<Volume>('GET', `shares/${encodeURIComponent(original)}/volume`)
+      .then((v) => open && (volume = v))
+      .catch(() => {});
+  }
+  // Only what is known about the saved folder applies; a changed folder is judged by the server on save.
+  const sameFolder = $derived(!!existing && draft.path === existing.path);
+  const pv = $derived(sameFolder ? volume?.previousVersions : undefined);
+  const ns = $derived(sameFolder ? volume?.nfsSnapshots : undefined);
+
+  function setPreviousVersions(on: boolean) {
+    draft.smb.previousVersions = on;
+    if (!on) draft.smb.previousVersionsFrom = '';
+  }
+  function setBrowseSnapshots(on: boolean) {
+    draft.nfs.browseSnapshots = on;
+    if (!on) draft.nfs.snapshotsFrom = '';
+  }
+
+  // How a folder that is not there yet can be made, and whether it can have a limit.
+  let options = $state<FolderOption[]>([]);
+  let makeAs = $state<FolderOption['kind']>('directory');
+  let limitGB = $state('');
+  const chosen = $derived(options.find((o) => o.kind === makeAs));
+  const makeNames: Record<string, string> = { directory: 'Plain folder', dataset: 'ZFS dataset', subvolume: 'Btrfs subvolume' };
+  const makeNotes = (o: FolderOption) =>
+    o.kind === 'directory' ? 'No snapshots or size limit of its own, and it cannot be converted later.'
+      : o.canLimit ? 'Its own snapshots and size limit.'
+      : o.kind === 'subvolume' ? 'Its own snapshots. No size limit, because Btrfs quotas are off here.'
+      : 'Its own snapshots. No size limit here.';
+  $effect(() => {
+    const path = missingFolder;
+    options = [];
+    makeAs = 'directory';
+    if (!path || !features?.volumes) return;
+    api<{ options: FolderOption[] | null }>('GET', 'folders/options?path=' + encodeURIComponent(path))
+      .then((r) => {
+        if (!open || missingFolder !== path) return;
+        // What can hold snapshots comes first and is chosen: it cannot be had later.
+        const can = (r.options ?? []).filter((o) => o.available);
+        options = can.length < 2 ? [] : [...can.filter((o) => o.kind !== 'directory'), ...can.filter((o) => o.kind === 'directory')];
+        if (options.length) makeAs = options[0].kind;
+      })
+      .catch(() => {});
+  });
+
   const several = $derived((connected?.sessions ?? 0) > 1 || (connected?.users?.length ?? 0) > 1);
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
     saving = true;
+    if (missingFolder && canChange()) {
+      try {
+        await makeFolder();
+      } catch (err) {
+        saving = false;
+        const a = asApiError(err);
+        if (a.status === 401) {
+          onclose();
+          fail(a);
+        } else verdict = { text: 'The folder was not made: ' + a.message, hint: false };
+        return;
+      }
+    }
     try {
       const body = { revision: data.revision, share: $state.snapshot(draft), ...(existing && disconnect && who ? { disconnect: true } : {}) };
       const res = existing
@@ -164,18 +237,19 @@
     return () => clearTimeout(timer);
   });
 
-  async function createFolder() {
-    try {
-      await api('POST', 'folders', { path: missingFolder, group: 'users', mode: '2775' });
-      toast(`Created ${missingFolder}`);
-      again++;
-    } catch (err) {
-      const a = asApiError(err);
-      if (a.status === 401) {
-        onclose();
-        fail(a);
-      } else verdict = { text: 'The folder was not created: ' + a.message, hint: false };
+  // Makes the folder that is not there yet; throws what the server said.
+  async function makeFolder() {
+    const gb = Number(limitGB);
+    if (chosen?.canLimit && limitGB.trim() && !(Number.isFinite(gb) && gb > 0)) {
+      throw new Error('type the size limit in gigabytes, such as 500, or leave it empty.');
     }
+    await api('POST', 'folders', {
+      path: missingFolder, group: 'users', mode: '2775',
+      ...(options.length ? { kind: makeAs } : {}),
+      ...(chosen?.canLimit && limitGB.trim() ? { limitBytes: Math.round(gb * 1e9) } : {}),
+    });
+    limitGB = '';
+    again++;
   }
 
   async function remove() {
@@ -256,18 +330,36 @@
       <div class="fields">
         <div class="group">
           <div class="pair">
-            <Field label="Name" bind:value={draft.name} hint="What people see when they connect." required maxlength={63} />
+            <Field label="Name" value={draft.name} oninput={(e: Event) => named((e.currentTarget as HTMLInputElement).value)} hint="What people see when they connect." required maxlength={63} />
             <Field label="Comment" bind:value={draft.comment} hint="Optional." maxlength={200} />
           </div>
           <div class="with-button">
-            <Field label="Folder" bind:value={draft.path} hint={`A folder inside ${list(data.shareRoots)}.`} class="path" required />
+            <Field label="Folder" bind:value={draft.path} oninput={() => (folderTyped = true)} hint={`A folder inside ${list(data.shareRoots)}.`} class="path" required />
             <button class="btn" type="button" onclick={() => (picking = true)}>Browse</button>
           </div>
           {#if missingFolder && canChange()}
-            <div class="offer">
-              <span><span class="path">{missingFolder}</span> does not exist yet.</span>
-              <button class="btn" type="button" onclick={createFolder}>Create this folder</button>
+            <div class="newfolder" role="group" aria-label="New folder">
+              <p><b>This folder is new.</b> It is made when you save the share.</p>
+              {#if options.length}
+                <div class="choices compact" role="radiogroup" aria-label="Make the folder as">
+                  {#each options as o (o.kind)}
+                    <label class="choice">
+                      <input type="radio" name="makeas" aria-label={makeNames[o.kind]} aria-describedby={`make-${o.kind}`} checked={makeAs === o.kind} onchange={() => (makeAs = o.kind)} />
+                      <b>{makeNames[o.kind]}{#if o.dataset}{' '}<span class="path">{o.dataset}</span>{/if}</b>
+                      <small id={`make-${o.kind}`}>{makeNotes(o)}</small>
+                    </label>
+                  {/each}
+                </div>
+                {#if chosen?.canLimit}
+                  <label class="field limitfield"><span>Size limit</span>
+                    <span class="unit"><input type="text" inputmode="decimal" aria-label="Size limit in GB" placeholder="No limit" autocomplete="off" bind:value={limitGB} /><span>GB</span></span>
+                  </label>
+                {/if}
+              {/if}
             </div>
+          {/if}
+          {#if volume && sameFolder}
+            <ShareVolume share={original} {volume} onchange={(v) => (volume = v)} />
           {/if}
         </div>
 
@@ -327,6 +419,16 @@
                 <small>Files deleted over SMB move to a hidden .recycle folder inside the share. Nothing empties it; clear it out yourself.</small></span>
             </label>
 
+            {#if features?.previousVersions}
+              {@const blocked = !!pv && !pv.canEnable && !draft.smb.previousVersions}
+              <label class="check tall">
+                <input type="checkbox" aria-label="Show snapshots as Previous Versions" disabled={blocked}
+                  checked={!!draft.smb.previousVersions} onchange={(e) => setPreviousVersions(e.currentTarget.checked)} />
+                <span>Show snapshots as Previous Versions
+                  <small>{blocked ? pv?.reason : pv?.where || 'People can open or restore earlier versions of a file from Windows. Needs a folder that is a ZFS dataset or a Btrfs subvolume.'}</small></span>
+              </label>
+            {/if}
+
             <details open={!!(draft.smb.forceUser || draft.smb.forceGroup || draft.smb.createMask || draft.smb.directoryMask)}>
               <summary>File ownership and permissions</summary>
               <div class="group">
@@ -366,6 +468,16 @@
               {/each}
             </div>
             <div><button class="btn" type="button" onclick={() => clients.push(blankClient())}>Add a client</button></div>
+            {#if features?.nfsSnapshots}
+              {@const blocked = !!ns && !ns.canEnable && !draft.nfs.browseSnapshots}
+              <label class="check tall">
+                <input type="checkbox" aria-label="Let NFS clients browse snapshots" disabled={blocked}
+                  checked={!!draft.nfs.browseSnapshots} onchange={(e) => setBrowseSnapshots(e.currentTarget.checked)} />
+                <span>Let NFS clients browse snapshots
+                  <small>{blocked ? ns?.reason : ns?.where || 'Clients can read earlier versions of files under the mount. Needs a folder that is a ZFS dataset or a Btrfs subvolume.'}
+                    {#if !blocked && volume?.filesystem === 'zfs' && sameFolder}While this is on, clients can also enter any other filesystem mounted inside this folder.{/if}</small></span>
+              </label>
+            {/if}
             <details open={draft.nfs.fsid > 0}>
               <summary>Filesystem id</summary>
               <label class="field"><span>fsid</span>
@@ -412,7 +524,7 @@
 
 {#if picking}
   <FolderPicker start={draft.path} roots={data.shareRoots} onclose={() => (picking = false)}
-    onpick={(p) => { draft.path = p; picking = false; again++; }} />
+    onpick={(p) => { draft.path = p; folderTyped = true; picking = false; again++; }} />
 {/if}
 
 {#if auditing}<ShareAudit share={original} onclose={() => (auditing = false)} />{/if}

@@ -21,6 +21,7 @@
   const nfsNotAtBoot = $derived(usesNFS && data.status.nfs.active === 'active' && off(data.status.nfs.enabled));
   const admin = $derived(canChange() && ui.session?.features?.serviceStart);
   const duplicates = $derived(data.status.duplicates ?? []);
+  const exportsProblems = $derived(data.status.exportsProblems ?? []);
   const twice = $derived([...new Set(duplicates.map((d) => d.share))]);
 
   // After the hand-written lines are removed the services have to read their
@@ -146,5 +147,16 @@
       {/each}
     </ul>
     {#if canChange()}<div class="row"><button class="btn" type="button" disabled={checking} onclick={removed}>I have removed them</button></div>{/if}
+  </div>
+{/if}
+{#if exportsProblems.length}
+  <div class="notice">
+    <strong>{exportsProblems.length === 1 ? 'The NFS server refuses one hand-written export.' : `The NFS server refuses ${exportsProblems.length} hand-written exports.`}</strong>
+    <span>These are in files someone wrote by hand, not in the file diskyard writes, so the shares here still save and work. diskyard never edits a hand-written file. Fix or remove them on the server:</span>
+    <ul class="todo">
+      {#each exportsProblems as p (p.file + p.line + p.problem)}
+        <li>{#if p.file}<span class="path">{p.file}</span>{p.line ? `, line ${p.line}` : ''}: {/if}{p.message || p.problem}</li>
+      {/each}
+    </ul>
   </div>
 {/if}
