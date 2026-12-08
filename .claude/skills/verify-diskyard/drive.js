@@ -27,6 +27,7 @@ const { chromium } = require('playwright-core');
   const args = process.argv.slice(2);
   let phone = false;
   let dark = false;
+  let installed = false;
   // Folding phone: its outer display, and its inner display held landscape.
   let size = null;
   let run = 'run';
@@ -34,6 +35,7 @@ const { chromium } = require('playwright-core');
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--phone") phone = true;
     else if (args[i] === "--dark") dark = true;
+    else if (args[i] === "--installed") installed = true;
     else if (args[i] === "--fold-closed") size = { width: 382, height: 580 };
     else if (args[i] === "--fold-open") size = { width: 669, height: 867 };
     else if (args[i] === "--fold-wide") size = { width: 951, height: 585 };
@@ -51,6 +53,8 @@ const { chromium } = require('playwright-core');
     args: ['--no-sandbox'],
   });
   const page = await browser.newPage({ viewport: size || (phone ? { width: 390, height: 844 } : { width: 1360, height: 860 }), colorScheme: dark ? 'dark' : 'light' });
+  // --installed: the page believes it was opened from the Home Screen.
+  if (installed) await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { get: () => true }));
   page.setDefaultTimeout(5000);
   const requests = [];
   page.on('response', (r) => {

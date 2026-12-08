@@ -28,3 +28,13 @@ Preconditions:
 - The harness browser is a private session, where Chromium never offers installation; the `manifest` step proves the manifest, not the install prompt itself. Check the prompt by hand in a normal browser window when it matters.
 - The service worker asks the server first, so a rebuilt binary is picked up on the next load. If an old page appears after a rebuild, it is not the worker: relaunch.
 - `offline` must come after the first page load in the same run; the worker has to be installed before the network is cut.
+
+## The notifications offer
+
+Recipes `push-prompt` and `push-prompt-browser`. `--installed` makes the page
+believe it was opened from the Home Screen (`navigator.standalone`). The
+installed app shows `Get alerts on this device` once, above the page, with
+`Turn on notifications` and `Not now`; either answer is remembered in the
+browser and the offer does not come back. A plain browser tab never shows it.
+The headless browser refuses notification permission, so turning them on for
+real is only provable on a phone.

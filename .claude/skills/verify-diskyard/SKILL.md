@@ -54,7 +54,7 @@ line says `FAIL`, run `cleanup` then `launch` rather than driving on.
 
 ## Drive
 
-    .claude/skills/verify-diskyard/verify browser [--phone] [--dark] --run <name> <step>...
+    .claude/skills/verify-diskyard/verify browser [--phone] [--dark] [--installed] --run <name> <step>...
 
 One invocation is one fresh browser session (so it must start with `signin`);
 the server keeps its state between invocations. Steps run in order and the run

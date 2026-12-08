@@ -2,7 +2,7 @@
   // Notifications on this device, and the list of devices that get them.
   import { onMount } from 'svelte';
   import { api, asApiError } from '../lib/api';
-  import { deviceLabel, keyBytes } from '../lib/device';
+  import { pushCapable, pushWorker as worker, registerPush as send, subscribeHere } from '../lib/push';
   import { ago } from '../lib/format';
   import { app, canChange, confirm, fail, onLive, toast } from '../lib/store.svelte';
   import type { PushSubscriptionInfo, PushView } from '../lib/types';
@@ -14,7 +14,7 @@
   let results = $state<{ id: string; label: string; ok: boolean; gone: boolean; error?: string }[] | null>(null);
 
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const can = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const can = pushCapable;
   let blocked = $state(can && Notification.permission === 'denied');
 
   // Why this device cannot have notifications, in words; '' when it can.
@@ -26,15 +26,6 @@
     if (blocked) return 'Notifications from this page are blocked in the browser’s settings. Allow them there, then come back.';
     return '';
   });
-
-  const worker = () => Promise.race([
-    navigator.serviceWorker.ready,
-    new Promise<never>((_, no) => setTimeout(() => no(new Error('The page’s background worker did not start. Reload and try again.')), 8000)),
-  ]);
-
-  async function send(sub: PushSubscription): Promise<PushSubscriptionInfo> {
-    return api<PushSubscriptionInfo>('POST', 'push/subscriptions', { ...sub.toJSON(), label: deviceLabel(navigator.userAgent, navigator.maxTouchPoints) });
-  }
 
   async function load() {
     try {
@@ -65,23 +56,13 @@
     busy = true;
     problem = '';
     try {
-      const allowed = await Notification.requestPermission();
-      if (allowed !== 'granted') {
-        blocked = allowed === 'denied';
+      const r = await subscribeHere(view.publicKey);
+      if (r === 'denied' || r === 'default') {
+        blocked = r === 'denied';
         if (!blocked) problem = 'Notifications were not allowed, so nothing was turned on.';
         return;
       }
-      const reg = await worker();
-      const options = { userVisibleOnly: true, applicationServerKey: keyBytes(view.publicKey) };
-      let sub: PushSubscription;
-      try {
-        sub = await reg.pushManager.subscribe(options);
-      } catch {
-        // Left over from another server key: drop it and ask afresh.
-        await (await reg.pushManager.getSubscription())?.unsubscribe();
-        sub = await reg.pushManager.subscribe(options);
-      }
-      here = (await send(sub)).id;
+      here = r.id;
       view = await api<PushView>('GET', 'push');
       toast('Notifications are on for this device');
     } catch (err) {

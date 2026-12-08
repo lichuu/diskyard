@@ -51,6 +51,9 @@ run --run live signin 'click=button|Users' 'gone=livetest' "js=fetch('api/users'
 # Notifications: the switch is offered where a browser can have them.
 run --run push signin goto=alerts 'see=Notifications on your devices' 'see=Turn on notifications' look=alerts shot=alerts
 run --run push-phone --phone --dark signin goto=alerts 'see=Turn on notifications' look=alerts shot=alerts
+# The installed app offers notifications once; a browser tab never does.
+run --run push-prompt --phone --installed signin 'see=Get alerts on this device' look=prompt shot=prompt 'click=button|Not now' 'see=You can turn notifications on later under Alerts' 'gone=Get alerts on this device'
+run --run push-prompt-browser --phone signin 'see=No shares yet' 'gone=Get alerts on this device'
 run --run app manifest
 run --run app-offline --phone signin 'see=Shares' offline 'see=diskyard could not be reached' 'gone=New share' shot=offline
 "$v" cleanup >/dev/null

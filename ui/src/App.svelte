@@ -6,6 +6,7 @@
   import Modal from './components/Modal.svelte';
   import Palette, { type Entry } from './components/Palette.svelte';
   import Notices from './components/Notices.svelte';
+  import PushPrompt from './components/PushPrompt.svelte';
   import SignIn from './components/SignIn.svelte';
   import Shares from './components/Shares.svelte';
   import Users from './components/Users.svelte';
@@ -159,6 +160,7 @@
         <p class="demo" role="note"><strong>Looking only.</strong> This account can see everything here but cannot change it.</p>
       {/if}
       <main>
+        <PushPrompt />
         <Notices data={ui.data} />
         {#if ui.view === 'shares'}
           <Shares data={ui.data} />
