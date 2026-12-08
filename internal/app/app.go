@@ -3,15 +3,20 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 
+	"diskyard/internal/clients"
 	"diskyard/internal/model"
 	"diskyard/internal/render"
+	"diskyard/internal/storage"
 	"diskyard/internal/store"
 	"diskyard/internal/system"
 )
@@ -71,6 +76,14 @@ type App struct {
 	monitor monitorState
 	jobs    jobState
 	touches keyTouches
+	events  broker
+	push    pushState
+	// PushOff turns Web Push notifications off: no key is made, nothing is
+	// sent and subscribing is refused. Demo mode sets it.
+	PushOff bool
+	// PushClient, when set, replaces the HTTP client that posts to push
+	// services (tests).
+	PushClient *http.Client
 }
 
 // Limits are caps on what can be created. Zero means no limit.
@@ -101,7 +114,27 @@ func (a *App) checkLimits(ctx context.Context, st *model.State, addUser bool) er
 }
 
 func New(sys *system.System, st *store.Store) *App {
-	return &App{Sys: sys, Store: st}
+	a := &App{Sys: sys, Store: st}
+	// A fresh read of the disks or the clients that differs from the last
+	// one is published, so an open page fetches it.
+	a.health.storage.replaced = func(prev *storage.Report, next storage.Report) {
+		if prev == nil || !sameJSON(*prev, next) {
+			a.Publish(EventStorage, nil)
+		}
+	}
+	a.health.clients.replaced = func(prev *clients.Report, next clients.Report) {
+		if prev == nil || !sameJSON(*prev, next) {
+			a.Publish(EventClients, nil)
+		}
+	}
+	return a
+}
+
+// sameJSON reports whether a and b encode to the same JSON.
+func sameJSON(a, b any) bool {
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
 }
 
 // Result is what a successful share change returns.

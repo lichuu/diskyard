@@ -202,6 +202,9 @@ func (a *App) change(ctx context.Context, action, target string, withRevision bo
 			res.Warnings = append(res.Warnings, msg)
 		}
 	}
+	if err == nil {
+		a.published(action, res)
+	}
 	return res, err
 }
 

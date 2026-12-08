@@ -31,6 +31,7 @@ var adminOnly = map[string]bool{
 	"PUT /api/folders":                true,
 	"POST /api/keys":                  true,
 	"DELETE /api/keys/{id}":           true,
+	"POST /api/push/test":             true,
 }
 
 func TestEveryRouteHasARole(t *testing.T) {
@@ -132,7 +133,8 @@ func TestViewerCanLookButNotChange(t *testing.T) {
 	// for admins only (keys_test.go).
 	for p := range f.srv.routes() {
 		method, path := concrete(p)
-		if method != http.MethodGet || keyRoutes[p] {
+		// The event stream never ends by itself (events_test.go).
+		if method != http.MethodGet || keyRoutes[p] || p == "GET /api/events" {
 			continue
 		}
 		if w := f.do(method, path, "", token); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {

@@ -295,9 +295,11 @@ func (c *cli) serve(args []string) error {
 			logger.Printf("backup jobs enabled: diskyard starts diskyard-backup@NAME.service when a run is due")
 		}
 	}
-	// Alerts are sent by the long-running server alone.
+	// Alerts are sent by the long-running server alone: to the alerts
+	// block's destinations, and to every browser with notifications on,
+	// so the loop runs without an alerts block too.
+	go a.RunAlerts(ctx)
 	if sys.Cfg.Alerts != nil {
-		go a.RunAlerts(ctx)
 		logger.Printf("alerts enabled: the first check is in a minute, then every 5 minutes")
 	}
 	// GET /api/health and /metrics answer from reports kept fresh in the

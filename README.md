@@ -98,6 +98,18 @@ dialogs, and holding the icon offers Shares, Storage, Backups and Alerts
 directly. The layout follows the room it has, so a folding phone gets the
 bottom bar when closed and the sidebar when open.
 
+### Notifications on your phone
+
+The page can send alerts to your phone or computer as notifications, with
+nothing to configure on the server and no other service to sign up for: turn
+them on in the Alerts page, in each browser that should get them. It needs
+the page over HTTPS. On an iPhone or iPad (iOS 16.4 or later) add the app to
+the Home Screen first and turn them on from there; Safari itself cannot. The
+server sends them through the browser maker's push service (Google, Mozilla,
+Apple or Microsoft), so it needs outbound HTTPS to the internet. Optionally,
+give those services a way to reach you if your server misbehaves:
+`"push": {"contact": "mailto:you@example.com"}` in the config.
+
 With a keyboard, Ctrl K (Cmd K on a Mac) opens "Go to": type a few letters
 of a section or a share and press Enter.
 
@@ -281,6 +293,8 @@ so it lives in a root-only file too.
 each one takes. diskyard tells you once when
 a problem starts, again every `remind_hours` while it lasts, and once when it
 clears. `diskyard alerts test` sends a test message to every destination.
+Browsers with notifications turned on (see "Notifications on your phone")
+get the same alerts, with or without an `alerts` block.
 
 ## Monitoring
 

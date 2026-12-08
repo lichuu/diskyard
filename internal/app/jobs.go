@@ -62,7 +62,10 @@ type jobState struct {
 	// it asks for a status recheck when a run ends.
 	finished map[string]time.Time
 	looked   map[string]bool
-	running  bool
+	// seen is what the scheduler last saw of each job's runs, so it can
+	// publish an event when a run starts, changes step or ends.
+	seen    map[string]string
+	running bool
 	// tick is replaced by tests.
 	tick time.Duration
 }
@@ -421,6 +424,7 @@ func (a *App) startUnit(ctx context.Context, name, dir, kind, trigger string) er
 	if werr := job.WriteScheduler(dir, s); werr != nil {
 		a.logger().Printf("backup job %s: could not save scheduler.json: %s", name, a.Sys.Scrub(werr.Error()))
 	}
+	a.Publish(EventBackups, map[string]string{"name": name})
 	return startErr
 }
 
@@ -468,6 +472,7 @@ func (a *App) fakeRun(e system.BackupConfig, dir, kind string) {
 		if err := job.WriteRecord(dir, rec); err != nil {
 			a.logger().Printf("dev: could not write the pretended run of %s: %s", name, a.Sys.Scrub(err.Error()))
 		}
+		a.Publish(EventBackups, map[string]string{"name": name})
 	}
 	save()
 	go func() {
@@ -475,6 +480,8 @@ func (a *App) fakeRun(e system.BackupConfig, dir, kind string) {
 			a.jobs.mu.Lock()
 			delete(a.jobs.fake, name)
 			a.jobs.mu.Unlock()
+			// Only now does the job read as not running.
+			a.Publish(EventBackups, map[string]string{"name": name})
 		}()
 		for _, s := range steps[1:] {
 			time.Sleep(stepTime)
@@ -617,7 +624,9 @@ func (a *App) scheduleJobs(ctx context.Context) {
 			continue
 		}
 		a.noticeFinished(e.Name, last, lastVerify)
-		if job.Held(dir) {
+		held := job.Held(dir)
+		a.noticeRunChange(e.Name, held, last, lastVerify)
+		if held {
 			continue // a run is under way; the other kind waits for it
 		}
 		lastStart := s.LastBackup
@@ -646,6 +655,32 @@ func (a *App) startScheduled(ctx context.Context, name, dir, kind, trigger strin
 		return
 	}
 	a.logger().Printf("backup job %s: started %s (%s)", name, Unit(name, kind), trigger)
+}
+
+// noticeRunChange publishes a backups event when a job's runs look
+// different from the scheduler's last look: a run started (its lock is
+// held), moved to another step, or finished. The runs happen in another
+// process, so this look every 30 seconds is where diskyard learns of them.
+// The first look after start only remembers.
+func (a *App) noticeRunChange(name string, held bool, records ...*job.Record) {
+	sig := fmt.Sprint(held)
+	for _, r := range records {
+		if r == nil {
+			sig += "|-"
+			continue
+		}
+		sig += fmt.Sprintf("|%s %s %s %s %v", r.Kind, r.State, r.Step, r.Started.UTC().Format(time.RFC3339Nano), r.Finished != nil)
+	}
+	a.jobs.mu.Lock()
+	if a.jobs.seen == nil {
+		a.jobs.seen = map[string]string{}
+	}
+	prev, ok := a.jobs.seen[name]
+	a.jobs.seen[name] = sig
+	a.jobs.mu.Unlock()
+	if ok && prev != sig {
+		a.Publish(EventBackups, map[string]string{"name": name})
+	}
 }
 
 // noticeFinished asks the backup status check to look again at this backup

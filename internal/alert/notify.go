@@ -16,9 +16,13 @@ const SendTimeout = 15 * time.Second
 
 // Result is the outcome for one destination.
 type Result struct {
-	// Destination is "webhook:<name>" or "email".
+	// Destination is "webhook:<name>" or "email"; the app adds
+	// "push:<id>" for each browser with notifications on.
 	Destination string `json:"destination"`
-	OK          bool   `json:"ok"`
+	// Label names a push destination for a person (the browser's label);
+	// empty for the others.
+	Label string `json:"label,omitempty"`
+	OK    bool   `json:"ok"`
 	// Error says why delivery failed. It never contains a webhook URL beyond
 	// its scheme and host, or any password.
 	Error string `json:"error,omitempty"`

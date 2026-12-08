@@ -81,6 +81,11 @@ type Server struct {
 	requestRefusals  refusalLogs
 	oidcUnauthorized refusalLog
 	oidcForbidden    refusalLog
+
+	// streams are the open live update streams (GET /api/events);
+	// heartbeat replaces streamHeartbeat in tests.
+	streams   streams
+	heartbeat time.Duration
 }
 
 // refusalLog bounds the audit lines one kind of refusal makes, without
@@ -237,7 +242,7 @@ func New(a *app.App, passwordHash string, secureCookies bool, version string, lo
 // because a change can run testparm, exportfs and smbcontrol in turn, each
 // allowed 30 seconds by the runner.
 func (s *Server) HTTPServer(addr string) *http.Server {
-	return &http.Server{
+	srv := &http.Server{
 		Addr:              addr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -247,6 +252,9 @@ func (s *Server) HTTPServer(addr string) *http.Server {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          s.Log,
 	}
+	// Event streams never finish by themselves; Shutdown must end them.
+	srv.RegisterOnShutdown(s.streams.stopAll)
+	return srv
 }
 
 func (s *Server) Handler() http.Handler {
@@ -317,35 +325,40 @@ func isAPIPath(p string) bool { return p == "/api" || strings.HasPrefix(p, "/api
 // or a monitor key may call.
 func (s *Server) routes() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
-		"POST /api/logout":                s.handleLogout,
-		"GET /api/state":                  s.handleState,
-		"POST /api/shares":                s.handleCreateShare,
-		"PUT /api/shares/{name}":          s.handleUpdateShare,
-		"DELETE /api/shares/{name}":       s.handleDeleteShare,
-		"POST /api/apply":                 s.handleApply,
-		"POST /api/preview":               s.handlePreview,
-		"POST /api/users":                 s.handleAddUser,
-		"PUT /api/users/{name}/password":  s.handleSetPassword,
-		"DELETE /api/users/{name}":        s.handleDeleteUser,
-		"GET /api/audit":                  s.handleAudit,
-		"GET /api/storage":                s.handleStorage,
-		"GET /api/backups":                s.handleBackups,
-		"POST /api/backups/check":         s.handleBackupsCheck,
-		"POST /api/backups/{name}/run":    s.handleJobRun,
-		"POST /api/backups/{name}/verify": s.handleJobVerify,
-		"GET /api/backups/{name}/log":     s.handleJobLog,
-		"GET /api/backups/{name}/history": s.handleJobHistory,
-		"GET /api/clients":                s.handleClients,
-		"GET /api/alerts":                 s.handleAlerts,
-		"POST /api/alerts/test":           s.handleAlertsTest,
-		"GET /api/folders":                s.handleFolders,
-		"POST /api/folders":               s.handleCreateFolder,
-		"PUT /api/folders":                s.handleSetFolder,
-		"GET /api/health":                 s.handleHealth,
-		"GET /metrics":                    s.handleMetrics,
-		"GET /api/keys":                   s.handleKeys,
-		"POST /api/keys":                  s.handleCreateKey,
-		"DELETE /api/keys/{id}":           s.handleRevokeKey,
+		"POST /api/logout":                    s.handleLogout,
+		"GET /api/state":                      s.handleState,
+		"POST /api/shares":                    s.handleCreateShare,
+		"PUT /api/shares/{name}":              s.handleUpdateShare,
+		"DELETE /api/shares/{name}":           s.handleDeleteShare,
+		"POST /api/apply":                     s.handleApply,
+		"POST /api/preview":                   s.handlePreview,
+		"POST /api/users":                     s.handleAddUser,
+		"PUT /api/users/{name}/password":      s.handleSetPassword,
+		"DELETE /api/users/{name}":            s.handleDeleteUser,
+		"GET /api/audit":                      s.handleAudit,
+		"GET /api/storage":                    s.handleStorage,
+		"GET /api/backups":                    s.handleBackups,
+		"POST /api/backups/check":             s.handleBackupsCheck,
+		"POST /api/backups/{name}/run":        s.handleJobRun,
+		"POST /api/backups/{name}/verify":     s.handleJobVerify,
+		"GET /api/backups/{name}/log":         s.handleJobLog,
+		"GET /api/backups/{name}/history":     s.handleJobHistory,
+		"GET /api/clients":                    s.handleClients,
+		"GET /api/alerts":                     s.handleAlerts,
+		"POST /api/alerts/test":               s.handleAlertsTest,
+		"GET /api/folders":                    s.handleFolders,
+		"POST /api/folders":                   s.handleCreateFolder,
+		"PUT /api/folders":                    s.handleSetFolder,
+		"GET /api/health":                     s.handleHealth,
+		"GET /metrics":                        s.handleMetrics,
+		"GET /api/keys":                       s.handleKeys,
+		"POST /api/keys":                      s.handleCreateKey,
+		"DELETE /api/keys/{id}":               s.handleRevokeKey,
+		"GET /api/events":                     s.handleEvents,
+		"GET /api/push":                       s.handlePush,
+		"POST /api/push/subscriptions":        s.handlePushSubscribe,
+		"DELETE /api/push/subscriptions/{id}": s.handlePushUnsubscribe,
+		"POST /api/push/test":                 s.handlePushTest,
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -372,12 +385,16 @@ var monitorRoutes = map[string]bool{
 }
 
 // viewerPOSTs are the only routes other than GET a viewer may call: they
-// change nothing. Every other method and route is refused to viewers, so a
-// route added later is admin-only unless it is listed here.
+// change nothing on the host. Every other method and route is refused to
+// viewers, so a route added later is admin-only unless it is listed here.
+// The two push subscription routes let a viewer turn notifications on and
+// off for their own browser; the app limits removal to their own.
 var viewerPOSTs = map[string]bool{
-	"POST /api/preview":       true,
-	"POST /api/logout":        true,
-	"POST /api/backups/check": true,
+	"POST /api/preview":                   true,
+	"POST /api/logout":                    true,
+	"POST /api/backups/check":             true,
+	"POST /api/push/subscriptions":        true,
+	"DELETE /api/push/subscriptions/{id}": true,
 }
 
 // viewerMay reports whether a viewer may call the route registered as
@@ -706,7 +723,7 @@ func (s *Server) roleOf(r *http.Request) string {
 // features tells the UI which pages to show.
 func (s *Server) features() map[string]bool {
 	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "backupJobs": s.App.HasJobs(),
-		"audit": true, "clients": true, "folders": true, "keys": !s.Demo}
+		"audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff}
 }
 
 // handleHealth is the overall answer: 200 with the status, or with
@@ -952,6 +969,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		delete(s.sessions, tokenKey(c.Value))
 		s.mu.Unlock()
+		s.streams.endSession(tokenKey(c.Value), byeSignedOut)
 	}
 	s.setCookie(w, "", -1)
 	s.Log.Printf("logout from %s: ok", r.RemoteAddr)

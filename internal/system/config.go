@@ -15,6 +15,7 @@ import (
 	"diskyard/internal/alert"
 	"diskyard/internal/fileutil"
 	"diskyard/internal/heartbeat"
+	"diskyard/internal/push"
 )
 
 // Config is the site-specific part of an install. Nothing about a particular
@@ -51,6 +52,9 @@ type Config struct {
 	// diskyard shows there as a missed heartbeat (internal/heartbeat). Only
 	// "diskyard serve" sends it.
 	Heartbeat *heartbeat.Config `json:"heartbeat,omitempty"`
+	// Push tunes Web Push notifications to browsers and the installed app
+	// (internal/push). Optional: notifications work without it.
+	Push *push.Config `json:"push,omitempty"`
 	// MCPAllowChanges offers the changing MCP tools over HTTP (POST /mcp) to
 	// admin API keys. Off, every key gets the read-only tools only. The
 	// stdio server ("diskyard mcp") has its own --allow-changes flag.
@@ -249,6 +253,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Heartbeat != nil {
 		if err := c.Heartbeat.Validate(); err != nil {
+			return err
+		}
+	}
+	if c.Push != nil {
+		if err := c.Push.Validate(); err != nil {
 			return err
 		}
 	}

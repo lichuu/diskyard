@@ -134,6 +134,8 @@ func Open(ctx context.Context, dir string) (*app.App, error) {
 	}
 	a := app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)})
 	a.Limits = app.Limits{Shares: MaxShares, Users: MaxUsers, Folders: MaxFolders}
+	// A demo makes no outbound request, so it sends no notifications.
+	a.PushOff = true
 	if _, err := Reset(ctx, a); err != nil {
 		return nil, err
 	}

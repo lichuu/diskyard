@@ -98,6 +98,7 @@ Errors are `{"error": "<sentence>", "code": "<code>", "detail"?: {...}}`;
 | `forbidden` | 403 | a cross-origin request to a changing route, a viewer calling one (round 6), or a monitor key calling anything but `/api/health` and `/metrics` |
 | `rate_limited` | 429 | too many failed logins, or too many keys that match nothing |
 | `start_failed` | 503 | systemd would not start a backup job's unit (not installed, or refused); the sentence names the unit and what to do |
+| `too_many_streams` | 503 | 32 live-update streams are open already (`GET /api/events`, see "Live updates"); `Retry-After: 30` |
 | `internal` | 500 | a host failure; the sentence is safe to show |
 
 | Method and path | Body | Result |
@@ -182,6 +183,10 @@ A request body over 64 KiB, with an unknown field, or with trailing data is
   `frame-ancestors 'none'`), `nosniff`, `no-referrer`, `no-store` on `/api` and `/metrics`.
 - Every mutation logs one line to stderr: action, target, result. Never a password.
 - The UI builds the page with DOM text nodes only; no value is ever set as HTML.
+- Live updates and Web Push have their own notes: "Live updates" (the stream
+  ends with its session) and "Web Push" (push endpoints are capability URLs,
+  never logged or returned; an allowlist of push service hosts; the VAPID
+  key private to root).
 
 ## Single sign-on (OpenID Connect)
 
@@ -1430,8 +1435,13 @@ dates, so they stay the same while the condition does:
   backups the type moved into `system` instead; here the package was small
   enough to make a leaf.)
 - **Loop.** `App.RunAlerts(ctx)`, started by `serve` only (not demo, the CLI
-  or `mcp`) and only with an alerts block: one check 60 seconds after start,
-  then every 5 minutes. A check gathers problems from:
+  or `mcp`): one check 60 seconds after start, then every 5 minutes. Since
+  Web Push it runs with or without an alerts block, so a browser with
+  notifications on hears of problems when nothing else is configured; it
+  returns at once only when there is no alerts block and push is off (demo).
+  Without an alerts block no Notifier is built, nothing is queued for any
+  destination (`outbox` stays empty) and the "alerts enabled" start-up line
+  is not logged; `alerts.json` is still kept, so raising stays damped. A check gathers problems from:
   storage `alerts`; backup `Problems()` once every configured backup has been
   checked; file services (`service:samba:stopped`, `service:nfs:stopped`:
   installed, used by at least one share, not active); generated files out of
@@ -1455,12 +1465,19 @@ dates, so they stay the same while the condition does:
   lastCheck}`. `kind` is the webhook format or `email`; `to` is the email
   recipients. Never a URL or a password. `current` and `pending` come from
   `alerts.json`; `lastError` and `lastCheck` are known only in the process
-  running the loop (`""` and null elsewhere). Without an alerts block,
-  `configured` is false and `current` is what the sources report now, with
-  `since` null. `POST /api/alerts/test` (session) sends the test message and
-  returns `{"results": [{destination, ok, error?}]}`; it is in the audit log
-  as `alerts.test` (target: the failed destinations; outcome `ok`, `failed`,
-  or `invalid` without an alerts block, which is a 422). It does not take the
+  running the loop (`""` and null elsewhere). `pushSubscriptions` counts the
+  browsers with notifications on (see "Web Push"). `configured` is whether
+  there is an alerts block. With no alerts block and no browser subscribed,
+  `current` is what the sources report now, with `since` null; with a
+  browser subscribed it comes from `alerts.json` as above, because alerts
+  are being sent. `POST /api/alerts/test` (session) sends the test message to
+  every destination and every subscribed browser and returns `{"results":
+  [{destination, label?, ok, error?}]}`, a browser as destination
+  `push:<id>` with its label; it is in the audit log as `alerts.test`
+  (target: the failed destinations; outcome `ok`, `failed`, or `invalid`
+  with no alerts block and no browser, which is a 422: "Alerts are not
+  configured. Add an "alerts" block to the config, or turn on notifications
+  in the app, to send them."). It does not take the
   change lock: it changes nothing on the host and may take a minute.
 - **Command line.** `diskyard alerts [--json]` shows the same as the GET;
   `diskyard alerts test [--json]` loads the config and sends from the CLI
@@ -1468,7 +1485,7 @@ dates, so they stay the same while the condition does:
 - **MCP.** `get_alerts`, read-only. Nothing sends, tests or silences alerts
   over MCP.
 - **Demo.** Never configured and never sends: the demo config has no alerts
-  block, the loop is not started, `alerts test` is refused, and a test
+  block, push is off (`App.PushOff`), the loop is not started, `alerts test` is refused, and a test
   asserts that the demo process builds no Notifier (`app.NotifiersMade`), so
   it can make no outbound request. `GET /api/alerts` lists the demo's
   problems as they stand: `disk:WD-DEMO0003:reallocated` and, once the
@@ -1560,7 +1577,10 @@ creates parents, never recurses, never deletes.
   effect at the next sign-in.
 - **One place, default deny.** `requireSession` in `internal/web` checks every
   route that needs a session: a viewer may use GET (and HEAD) and exactly
-  `POST /api/preview`, `POST /api/logout`, `POST /api/backups/check`. Anything
+  `POST /api/preview`, `POST /api/logout`, `POST /api/backups/check`, and
+  (Web Push) `POST /api/push/subscriptions` and `DELETE
+  /api/push/subscriptions/{id}`, which change no share or host but only
+  whether their own browser is notified. Anything
   else, routes added later included, is 403 `forbidden`, "This account can
   look but not change anything.", logged in the audit log as action
   `request`, target `<METHOD> <path>`, outcome `forbidden`, within the bound
@@ -2398,3 +2418,189 @@ heartbeat. The same senders as the backup jobs' heartbeats
 
 `get_health`, read-only, no arguments, always listed: the same object as
 `GET /api/health`, its description says what failed and degraded mean.
+
+## Live updates (`GET /api/events`)
+
+One server-sent event stream per open page tells it what changed, so it
+fetches that again instead of polling. Events are small pointers, never the
+data itself: the page still reads everything through the ordinary routes,
+with the ordinary checks. Code: `internal/app/events.go` (the broker),
+`internal/web/events.go` (the stream).
+
+- **Who.** A signed-in session, or an admin or viewer key. A monitor key is
+  403 like any route but `/api/health` and `/metrics`; nobody else gets a
+  stream (401). Works the same in demo mode.
+- **Framing.** `Content-Type: text/event-stream; charset=utf-8`,
+  `Cache-Control: no-store`, `X-Accel-Buffering: no` (so nginx does not
+  buffer it). First `retry: 5000` (the browser waits 5 s before
+  reconnecting), then `event: hello` with `{"version"}`. Each event is
+  `event: <name>` and `data: <JSON>`; a comment line `: ping` every 25 s keeps
+  proxies from closing an idle stream.
+
+  | Event | Data | Sent when |
+  |---|---|---|
+  | `hello` | `{"version"}` | first, on every connect |
+  | `state` | `{"revision"}` | a share is created, changed or deleted, the files are applied, a Samba user is added, changed or deleted, or the demo is reset: the revision now stored |
+  | `backups` | `{"name"}` | a backup's status was read again (`""`: the whole list, at the start and end of a check of all), a job was started, or a job's run changed (seen by the scheduler's 30 s look, at once for runs the fake host simulates) |
+  | `alerts` | `{"count"}` | the problems `GET /api/health` lists changed (key, level or message; seen by the monitor's one-minute look), or the alert loop's tracked state changed; `count` is how many problems there are now |
+  | `storage` | `{}` | the disks and pools read differently from the last read |
+  | `clients` | `{}` | the connected clients read differently from the last read |
+  | `push` | `{}` | a browser turned notifications on or off, or a send was recorded on a subscription (see "Web Push") |
+  | `resync` | `{}` | this stream fell behind and events were dropped: fetch everything |
+  | `bye` | `{"reason"}` | the server ends the stream: `signed-out`, `expired` (the session's 12 h are up or it is gone, or the key was revoked) or `shutdown` (diskyard is stopping or restarting); the page should not expect the stream to come back by itself after `signed-out` or `expired` |
+
+  Other changes (folders, keys, the audit log) send nothing; the page reads
+  them when it shows them.
+- **Broker.** `App.SubscribeEvents()` gives a subscription with a queue of
+  64 events; `App.Publish(name, data)` never blocks: an event that does not
+  fit drops the whole queue and the subscriber next takes one `resync`.
+  Publishers are the places that already know a change happened: `App.change`
+  after a successful change (by action), the storage and clients caches when
+  a fresh read differs from the one it replaces, the backup status checker
+  (`OnChange`), the job starter and scheduler, the monitor, the alert loop and
+  the push bookkeeping. Only the serving process publishes: a change made by
+  the CLI in another process is seen by the page at its next read, as before.
+- **Limits.** At most 32 streams at once over the whole server (503
+  `too_many_streams`, `Retry-After: 30`, "32 live update streams are open
+  already, the most diskyard serves; close a few diskyard tabs or windows.
+  The page still works without one."). The page should fall back to its
+  timers when it gets no stream. A browser opens at most about 6 HTTP/1.1
+  connections to one origin, so the page should share one stream between its
+  views (HTTP/2 behind a reverse proxy lifts that).
+- **Timeouts.** The server's 30 s read timeout would cancel a stream's
+  request, and its 2-minute write timeout cut it: the handler clears the read
+  deadline and gives each write its own 15 s deadline instead
+  (`http.ResponseController`). It returns when the client goes away (a write
+  fails, or the request context ends), on shutdown (`RegisterOnShutdown`
+  ends every stream with `bye shutdown`, so `Shutdown` does not wait on
+  them), or when its sign-in ends.
+- **Sign-in ends the stream.** Signing out ends that session's streams at
+  once (`bye signed-out`). A session's stream ends at its expiry (a timer),
+  and every heartbeat checks the session or key again, so a session dropped
+  any other way or a revoked key ends within 25 s (`bye expired`).
+
+## Web Push
+
+A browser, or the app added to a phone's Home Screen, can get alerts as
+notifications with nothing configured on the server: no alerts block, no
+third-party account. Standard Web Push: VAPID (RFC 8292) and message
+encryption (RFC 8291, `aes128gcm`, RFC 8188), in the standard library
+(`crypto/ecdh`, `crypto/ecdsa`, `crypto/hkdf`, `crypto/aes`). Code:
+`internal/push` (keys, encryption, sending, checks), `internal/app/push.go`
+(storage and use), `internal/web/push.go` (routes).
+
+- **Key.** A P-256 key pair, made on first use (the first `GET /api/push` or
+  subscription), in `push-vapid.key` beside the state file: PKCS #8 PEM, mode
+  0600, created atomically (written to a temporary file and hard-linked into
+  place, so two processes cannot both make one) and never replaced. A damaged
+  or loose file is an error saying to move it aside, never a new key, since a
+  new key silently ends every browser's subscription. Logged once: "push:
+  made the notification (VAPID) key <path>".
+- **JWT.** `{"typ":"JWT","alg":"ES256"}`, claims `aud` (the push service's
+  origin, `https://<host>`), `exp` (12 h from now, the most RFC 8292 allows
+  is 24 h) and `sub`. Header `Authorization: vapid t=<jwt>, k=<public key>`.
+- **Contact (`sub`).** Optional config `"push": {"contact":
+  "mailto:admin@example.com"}`; `mailto:` with one plain address, or an
+  `https://` URL with a host and no user, at most 256 characters, no spaces
+  or angle brackets (Apple has refused `mailto: <address>`), checked at load.
+  The default is `mailto:diskyard@example.com`: Apple refuses a token whose
+  `sub` is not a mailto: or https URL, and has been reported to refuse a
+  `.local` host; Mozilla's autopush does not check `sub` at all; Google
+  wants it present. `example.com` is reserved, names no site, and has been
+  reported to work with Apple. Set a real contact so a push service can tell
+  you before it blocks you.
+- **Subscriptions** in `push.json` beside the state file, mode 0600,
+  replaced atomically under the change lock: `{"subscriptions": [{"id",
+  "endpoint", "p256dh", "auth", "label", "owner", "createdAt", "lastOk",
+  "lastError", "lastErrorAt"}]}`. Read strictly: unknown fields, an invalid
+  entry, duplicate ids or `null` are an error that says the file is damaged,
+  never an empty list. At most 20 (`MaxPushSubscriptions`); the 21st is
+  `invalid`, "20 browsers already have notifications turned on, the most
+  diskyard keeps. Turn them off in one you no longer use first." `owner` is
+  who subscribed, as the audit log names them (`admin`, `sub:... <email>`,
+  `key:<name>`). `id` is 5 random characters.
+- **Checks on a subscription.** The endpoint must be `https`, port 443 or
+  none, no user or fragment, at most 2048 bytes, on a known push service:
+  exactly `fcm.googleapis.com` (Chrome, Edge, Android) or
+  `updates.push.services.mozilla.com` (Firefox), or under `.push.apple.com`
+  (Safari and iOS, `web.push.apple.com`) or `.notify.windows.com` (WNS).
+  diskyard posts to the endpoint as root on the server's network, so an
+  arbitrary URL would let any signed-in viewer make it send requests to
+  internal hosts; the allowlist closes that. A browser on another service
+  gets `invalid`, "The subscription's endpoint is not at a push service
+  diskyard knows (<host>). diskyard sends to Google's, Mozilla's, Apple's
+  and Microsoft's push services only." `p256dh` must be
+  base64url of a 65-byte uncompressed point on P-256 (checked with
+  `ecdh.P256().NewPublicKey`), `auth` 16 bytes. The label is cleaned (one
+  line, at most 80 characters, "Browser" when empty).
+- **Sending.** `aes128gcm` with one record (record size 4096, a fresh salt
+  and ephemeral key per message), so the plaintext may be at most 3993
+  bytes; the payload is `{"title", "body", "tag", "url": "#/alerts"}`, cut to
+  at most 2048 bytes (the body is shortened with "…"), so the encrypted body
+  stays well under the 4096 bytes every push service accepts. Headers `TTL`
+  (24 h for alerts, 1 h for a test), `Urgency` (`high` when a problem is
+  newly raised, else `normal`), `Topic` (`reminders` when a batch is only
+  reminders, `test` for a test, so an undelivered one is replaced; none
+  otherwise), `Content-Encoding: aes128gcm`, `User-Agent: diskyard`. 15 s
+  per attempt, response bodies read at most 4 KiB, TLS 1.2 or later,
+  redirects never followed; one more attempt 2 s later on a network error,
+  429 or 5xx. 404 or 410: the subscription is gone and is removed (logged,
+  not audited: it is bookkeeping, not anyone's change). 401 or 403 is a
+  failure whose error adds that the push service refused the notification
+  key or contact (with Apple's `reason` when it gives one). Every outcome is
+  recorded on the entry (`lastOk`, or `lastError` and `lastErrorAt`) under
+  the change lock (giving up after 30 s), and the page is told (`push`
+  event). Sends run in parallel, so one slow or failing browser delays or
+  blocks no other, nor the alerts block's destinations.
+- **What is sent.** The alert loop (see "Alerts in the app") sends every
+  batch of events (raised, reminders, resolved) to every subscription,
+  beside the alerts block's destinations and with the same wording: the
+  title is the subject ("diskyard on <host>: 1 new problem"); the body is
+  the one sentence when there is one event, else the message's lines (at
+  most 1000 bytes). The tag is
+  `diskyard-alerts`, so a newer notification replaces an older one on the
+  device. Push has no outbox: a send that fails (after its retry) is not
+  repeated at the next cycle; a raised problem is announced again at its
+  next reminder.
+- **Never logged or returned.** An endpoint is a capability URL (whoever has
+  it can push to that browser), so it is never logged, never in an error
+  (errors and log lines name the push service's host and the subscription
+  id) and never in any response; nor are the keys. The JWT and the private
+  key are never logged.
+- **Roles.** Turning notifications on and off concerns only the caller's own
+  browser, so a viewer may (`POST /api/push/subscriptions`, `DELETE
+  /api/push/subscriptions/{id}`), as may an admin or viewer key. A viewer
+  sees and removes only their own (another's is `not_found`, as it is not
+  listed); an admin sees and removes all. Sending a test is admin only: it
+  sends to everyone's browsers, like the alerts test. A monitor key may
+  touch none of it.
+- **Audit.** `push.subscribe` (target the label) when a subscription is
+  added or changed: the same subscription sent again, as a page does on
+  every load, is answered without the lock and without an audit line.
+  `push.unsubscribe` (target `<label> (<id>)`). `push.test` (target the ids
+  that failed; outcome `ok`, `failed`, or the error code).
+- **Demo.** `App.PushOff`: `features.push` is false, `GET /api/push` is
+  `{"available": false, "publicKey": "", "subscriptions": []}`, the changing
+  routes are 403 "Notifications are not available in this demo.", no key is
+  made and nothing is sent.
+- **Sandbox.** `packaging/diskyard.service` allows `AF_INET` and `AF_INET6`
+  and sets no `IPAddressDeny`, so outbound HTTPS to the push services works;
+  unchanged. The server needs outbound HTTPS to the push service hosts above;
+  the browser needs the page over HTTPS (or `localhost`), and on an iPhone or
+  iPad (iOS 16.4 or later) the app must be added to the Home Screen first.
+
+### API
+
+| Method and path | Body | Result | Viewer |
+|---|---|---|---|
+| `GET /api/session` | | adds `features.events` (always true) and `features.push` (false in demo mode) | anyone |
+| `GET /api/events` | | the event stream above | yes |
+| `GET /api/push` | | `{"available", "publicKey", "subscriptions": [{"id", "label", "owner", "mine", "createdAt", "lastOk", "lastError", "lastErrorAt"}]}`; `publicKey` is the base64url uncompressed point for `pushManager.subscribe`'s `applicationServerKey`; a viewer gets only their own subscriptions | yes |
+| `POST /api/push/subscriptions` | the browser's `PushSubscription.toJSON()`: `{"endpoint", "expirationTime", "keys": {"p256dh", "auth"}, "label"?}` | 201 with the subscription when new, 200 with it when the endpoint was known (keys, label and owner updated); the same object as in the list | yes (own) |
+| `DELETE /api/push/subscriptions/{id}` | | 204 | yes (own) |
+| `POST /api/push/test` | empty, or `{"id"}` | `{"results": [{"id", "label", "ok", "gone", "error"?}]}`; 422 when no browser has notifications on, 404 for an unknown id | no |
+| `GET /api/alerts` | | adds `pushSubscriptions` (see "Alerts in the app") | yes |
+
+`lastOk`, `lastErrorAt` are RFC 3339 or null; `lastError` is `""` when the
+last send worked. `gone` is true when the push service said the
+subscription no longer exists, and diskyard has forgotten it.

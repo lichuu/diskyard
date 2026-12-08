@@ -144,6 +144,9 @@ type monitorState struct {
 	since map[string]time.Time
 	prev  map[string]HealthProblem
 	snap  shared[HealthView]
+	// sig sums up the last look's problems, so a look that finds a
+	// different set publishes an alerts event.
+	sig string
 
 	// The heartbeat: whether the last push failed (and why), and whether
 	// one was tried yet, so its log lines are once per change.
@@ -164,7 +167,9 @@ func (a *App) monitorRunning() bool {
 // RunMonitor keeps the reports the monitoring reads fresh until ctx is
 // done: the connected clients every minute and the disks and pools every 5
 // minutes (sooner when a page has just read them), so GET /api/health and
-// /metrics answer at once from memory. "diskyard serve" and the demo run it.
+// /metrics answer at once from memory, and takes one look at every source
+// each minute, which publishes EventAlerts when the problems changed.
+// "diskyard serve" and the demo run it.
 func (a *App) RunMonitor(ctx context.Context) {
 	m := &a.monitor
 	m.mu.Lock()
@@ -181,6 +186,9 @@ func (a *App) RunMonitor(ctx context.Context) {
 			_, _ = a.Storage(ctx, false) // only ctx's error; the report says what failed
 		}
 		_, _ = a.Clients(ctx)
+		// A look at every source each minute, from the reports just read,
+		// so a change in the problems reaches open pages (EventAlerts).
+		_, _ = a.Health(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -297,11 +305,17 @@ func (a *App) lookHealth(ctx context.Context) HealthView {
 		return v.Problems[i].Key < v.Problems[j].Key
 	})
 	m.prev = map[string]HealthProblem{}
+	var sig strings.Builder
 	for _, p := range v.Problems {
 		m.prev[p.Key] = p
 		if levelRank(p.Level) > levelRank(v.Status) {
 			v.Status = p.Level
 		}
+		sig.WriteString(p.Key + "\x00" + p.Level + "\x00" + p.Message + "\x00")
+	}
+	if sig.String() != m.sig {
+		m.sig = sig.String()
+		a.Publish(EventAlerts, map[string]int{"count": len(v.Problems)})
 	}
 	for k := range m.since {
 		if !have[k] {

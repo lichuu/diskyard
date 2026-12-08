@@ -34,6 +34,17 @@ type Checker struct {
 	// asked for alone (RecheckOne). Both are taken when Run wakes.
 	full bool
 	one  map[string]bool
+
+	// OnChange, when set (before Run), is called after a backup's result is
+	// stored, with its name, and when a check of several starts or ends,
+	// with "". It must not block.
+	OnChange func(name string)
+}
+
+func (c *Checker) changed(name string) {
+	if c.OnChange != nil {
+		c.OnChange(name)
+	}
 }
 
 // NewChecker validates backups (filling in defaults) and returns a Checker
@@ -168,10 +179,12 @@ func (c *Checker) checkNames(ctx context.Context, names map[string]bool) {
 	c.mu.Lock()
 	c.current.Checking = true
 	c.mu.Unlock()
+	c.changed("")
 	defer func() {
 		c.mu.Lock()
 		c.current.Checking = false
 		c.mu.Unlock()
+		c.changed("")
 	}()
 	for i, b := range c.backups {
 		if !names[b.Name] {
@@ -230,10 +243,12 @@ func (c *Checker) checkAll(ctx context.Context) {
 	c.lastStart = c.prober.now()
 	c.current.Checking = true
 	c.mu.Unlock()
+	c.changed("")
 	defer func() {
 		c.mu.Lock()
 		c.current.Checking = false
 		c.mu.Unlock()
+		c.changed("")
 	}()
 	for i, b := range c.backups {
 		if !c.checkOne(ctx, i, b) {
@@ -258,5 +273,6 @@ func (c *Checker) checkOne(ctx context.Context, i int, b Config) bool {
 	c.mu.Lock()
 	c.current.Backups[i] = s
 	c.mu.Unlock()
+	c.changed(b.Name)
 	return true
 }

@@ -161,3 +161,21 @@ func capText(text string, limit int, size func(string) int) string {
 }
 
 func byteLen(s string) int { return len(s) }
+
+// pushBodyLimit caps the body of a notification: a phone shows a few lines.
+const pushBodyLimit = 1000
+
+// Summary words a batch for a notification on a phone: the subject the
+// other destinations use as the title, and as the body the one sentence of
+// a single event, or the grouped list of several, at most 1000 bytes (cut
+// at a line with "…more in diskyard.").
+func Summary(host string, events []Event) (title, body string) {
+	msg := compose(host, events)
+	if len(events) == 1 {
+		return msg.Subject, CleanText(events[0].Text, events[0].Key)
+	}
+	return msg.Subject, strings.TrimRight(capText(msg.Body, pushBodyLimit, byteLen), "\n")
+}
+
+// TestText is the sentence of the test message.
+func TestText(host string) string { return testText(host) }

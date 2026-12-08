@@ -36,11 +36,19 @@ check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
 sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
 check "setup" diskyard setup
 
-# --- a real Gatus: one endpoint that asks diskyard, two that wait to be told
+# --- a real Gatus: two endpoints that wait to be told
 mkdir -p /etc/gatus /srv/photos /srv/restic-job
 cat >/etc/gatus/config.yaml <<'YAML'
 web:
   port: 8090
+# Gatus refuses to start without one endpoint of its own to ask.
+endpoints:
+  - name: prometheus
+    group: core
+    url: http://127.0.0.1:9090/-/ready
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
 external-endpoints:
   - name: diskyard
     group: core
@@ -52,7 +60,7 @@ YAML
 check "gatus: start the real server" podman run -d --name gatus --network host -v /etc/gatus:/config:ro ghcr.io/twin/gatus:stable
 for i in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8090/health && break; sleep 2; done
 echo "=== gatus $(podman image inspect ghcr.io/twin/gatus:stable --format '{{index .Labels "org.opencontainers.image.version"}}' 2>/dev/null)"
-check "gatus answers" curl -fs http://127.0.0.1:8090/health
+check "gatus answers" sh -c 'curl -fs http://127.0.0.1:8090/health || { podman logs --tail 15 gatus; exit 1; }'
 
 # --- diskyard: its own heartbeat and a backup job, both reporting to Gatus
 printf 'http://127.0.0.1:8090\n' >/etc/diskyard/heartbeat.url

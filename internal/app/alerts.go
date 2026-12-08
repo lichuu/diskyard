@@ -247,10 +247,12 @@ func carryForward(g gathered, prev alert.State) []alert.Problem {
 
 // RunAlerts checks for problems 60 seconds after it starts and then every 5
 // minutes until ctx is done, and delivers what is new to the configured
-// destinations. Only "diskyard serve" calls it; without an alerts block it
-// does nothing.
+// destinations and to every browser with notifications on. Only "diskyard
+// serve" calls it. It runs without an alerts block too, for the browsers,
+// keeping alerts.json; it does nothing only when there is no alerts block
+// and notifications are off (the demo).
 func (a *App) RunAlerts(ctx context.Context) {
-	if a.Sys.Cfg.Alerts == nil {
+	if a.Sys.Cfg.Alerts == nil && a.PushOff {
 		return
 	}
 	h := &a.alerts
@@ -268,7 +270,10 @@ func (a *App) RunAlerts(ctx context.Context) {
 	if every <= 0 {
 		every = alertEvery
 	}
-	n := a.newNotifier()
+	var n *alert.Notifier
+	if a.Sys.Cfg.Alerts != nil {
+		n = a.newNotifier()
+	}
 	t := time.NewTimer(first)
 	defer t.Stop()
 	for {
@@ -283,7 +288,10 @@ func (a *App) RunAlerts(ctx context.Context) {
 }
 
 // alertCycle is one look at every source, one evaluation and one delivery.
-// The state is saved every time, delivered or not.
+// The state is saved every time, delivered or not. n is nil without an
+// alerts block: then nothing is queued, and only the browsers are told.
+// The browsers are told beside the other destinations, never in their way:
+// a push that fails is recorded on its subscription and is not retried.
 func (a *App) alertCycle(ctx context.Context, n *alert.Notifier) {
 	log := a.logger()
 	path := a.AlertsPath()
@@ -315,12 +323,34 @@ func (a *App) alertCycle(ctx context.Context, n *alert.Notifier) {
 		}
 		log.Printf("alerts: %s could not be read (%s); its earlier problems are kept as they were", s, why)
 	}
-	next, events := alert.Evaluate(prev, carryForward(g, prev), a.now().UTC(), a.Sys.Cfg.Alerts.Options())
+	opts := alert.DefaultOptions()
+	if a.Sys.Cfg.Alerts != nil {
+		opts = a.Sys.Cfg.Alerts.Options()
+	}
+	problems := carryForward(g, prev)
+	next, events := alert.Evaluate(prev, problems, a.now().UTC(), opts)
 	counts := map[alert.Kind]int{}
 	for _, e := range events {
 		counts[e.Kind]++
 	}
-	ferr := n.Flush(ctx, &next, events)
+	var pushed sync.WaitGroup
+	if len(events) > 0 && a.pushCount() > 0 {
+		pushed.Add(1)
+		go func() {
+			defer pushed.Done()
+			a.sendPush(ctx, pushMessage(hostName(), events), "")
+		}()
+	}
+	var ferr error
+	if n != nil {
+		ferr = n.Flush(ctx, &next, events)
+	} else {
+		next.Outbox = []alert.Queued{} // no destination is owed anything
+	}
+	pushed.Wait()
+	if alertsChanged(prev, next) {
+		a.publishAlerts(len(problems))
+	}
 	if err := alert.Save(path, next); err != nil {
 		fail("could not save the alert state: " + a.Sys.Scrub(err.Error()))
 		return
@@ -339,13 +369,40 @@ func (a *App) alertCycle(ctx context.Context, n *alert.Notifier) {
 	a.alerts.mu.Unlock()
 }
 
+// alertsChanged reports whether an evaluation changed what GET /api/alerts
+// shows of the problems: which are tracked, or which have been announced.
+func alertsChanged(prev, next alert.State) bool {
+	if len(prev.Problems) != len(next.Problems) {
+		return true
+	}
+	for k, e := range next.Problems {
+		p, ok := prev.Problems[k]
+		if !ok || p.Raised != e.Raised || p.Text != e.Text {
+			return true
+		}
+	}
+	return false
+}
+
+// publishAlerts publishes EventAlerts with the number of problems in the
+// last health answer, or seen, when there has been no health answer yet.
+// It reads only what is held: no source is looked at again.
+func (a *App) publishAlerts(seen int) {
+	if v, _, ok := a.monitor.snap.peek(); ok {
+		seen = len(v.Problems)
+	}
+	a.Publish(EventAlerts, map[string]int{"count": seen})
+}
+
 // AlertsView is what GET /api/alerts returns. It never holds a webhook URL
 // or a password.
 type AlertsView struct {
+	// Configured is whether the config has an alerts block.
 	Configured   bool               `json:"configured"`
 	Destinations []AlertDestination `json:"destinations"`
-	// Current is every problem the alerts track now. Without an alerts
-	// block it is what the sources report at this moment, with no since.
+	// Current is every problem the alerts track now. With no alerts block
+	// and no browser subscribed it is what the sources report at this
+	// moment, with no since.
 	Current []CurrentAlert `json:"current"`
 	// Pending counts alerts waiting to be delivered to some destination.
 	Pending int `json:"pending"`
@@ -354,6 +411,10 @@ type AlertsView struct {
 	LastError string `json:"lastError"`
 	// LastCheck is when this process last ran the alert loop; null if never.
 	LastCheck *time.Time `json:"lastCheck"`
+	// PushSubscriptions counts the browsers with notifications on: alerts
+	// go to them as well as to Destinations, with or without an alerts
+	// block.
+	PushSubscriptions int `json:"pushSubscriptions"`
 }
 
 // AlertDestination is one place alerts go.
@@ -378,20 +439,25 @@ type CurrentAlert struct {
 
 // Alerts describes the alert setup and the problems open now.
 func (a *App) Alerts(ctx context.Context) (AlertsView, error) {
-	v := AlertsView{Destinations: []AlertDestination{}, Current: []CurrentAlert{}}
+	v := AlertsView{Destinations: []AlertDestination{}, Current: []CurrentAlert{}, PushSubscriptions: a.pushCount()}
 	cfg := a.Sys.Cfg.Alerts
-	if cfg == nil {
+	// Nothing is sent anywhere: list what the sources report now. A browser
+	// with notifications on is sent alerts like a destination, so the
+	// tracked state is shown for it, alerts block or not.
+	if cfg == nil && v.PushSubscriptions == 0 {
 		for _, p := range a.gatherProblems(ctx, false).problems {
 			v.Current = append(v.Current, CurrentAlert{Key: p.Key, Text: alert.CleanText(p.Text, p.Key)})
 		}
 		return v, nil
 	}
-	v.Configured = true
-	for _, w := range cfg.Webhooks {
-		v.Destinations = append(v.Destinations, AlertDestination{Name: w.Name, Kind: w.Format})
-	}
-	if e := cfg.Email; e != nil {
-		v.Destinations = append(v.Destinations, AlertDestination{Name: "email", Kind: "email", To: append([]string{}, e.To...)})
+	if cfg != nil {
+		v.Configured = true
+		for _, w := range cfg.Webhooks {
+			v.Destinations = append(v.Destinations, AlertDestination{Name: w.Name, Kind: w.Format})
+		}
+		if e := cfg.Email; e != nil {
+			v.Destinations = append(v.Destinations, AlertDestination{Name: "email", Kind: "email", To: append([]string{}, e.To...)})
+		}
 	}
 	a.alerts.mu.Lock()
 	v.LastError = a.alerts.lastError
@@ -419,18 +485,38 @@ func (a *App) Alerts(ctx context.Context) (AlertsView, error) {
 	return v, nil
 }
 
-// TestAlerts sends one test message to every destination and reports per
-// destination. It is logged as alerts.test; it changes nothing on the host,
-// so it does not take the change lock (a send may take a minute).
+// TestAlerts sends one test message to every destination and every
+// browser with notifications on, and reports per destination (a browser is
+// "push:<id>", with its label). It is logged as alerts.test; it changes
+// nothing on the host, so it does not take the change lock (a send may take
+// a minute).
 func (a *App) TestAlerts(ctx context.Context) ([]alert.Result, error) {
-	if a.Sys.Cfg.Alerts == nil {
-		err := invalid("Alerts are not configured. Add an \"alerts\" block to the config to send them.")
+	browsers := a.pushCount()
+	if a.Sys.Cfg.Alerts == nil && browsers == 0 {
+		err := invalid("Alerts are not configured. Add an \"alerts\" block to the config, or turn on notifications in the app, to send them.")
 		if lerr := a.record(ctx, "alerts.test", "", outcome(err), nil, false); lerr != nil {
 			a.auditWarning(lerr)
 		}
 		return nil, err
 	}
-	results := a.newNotifier().Test(ctx)
+	results := []alert.Result{}
+	var wg sync.WaitGroup
+	var pushed []PushResult
+	if browsers > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ev := alert.Event{Kind: alert.TestKind, Key: "diskyard:test", Text: alert.TestText(hostName()), At: a.now()}
+			pushed = a.sendPush(ctx, pushMessage(hostName(), []alert.Event{ev}), "")
+		}()
+	}
+	if a.Sys.Cfg.Alerts != nil {
+		results = append(results, a.newNotifier().Test(ctx)...)
+	}
+	wg.Wait()
+	for _, p := range pushed {
+		results = append(results, alert.Result{Destination: "push:" + p.ID, Label: p.Label, OK: p.OK, Error: p.Error})
+	}
 	result := "ok"
 	var failed []string
 	for _, r := range results {

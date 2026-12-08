@@ -93,6 +93,9 @@ type shared[T any] struct {
 	val     *T
 	at      time.Time
 	running chan struct{} // closed when the running read is done
+	// replaced, when set, is called after a read has replaced the value
+	// (prev is nil for the first), before the callers waiting are told.
+	replaced func(prev *T, next T)
 }
 
 // get returns the last value when fresh says its age is fine, and otherwise
@@ -114,8 +117,13 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, fresh func(ti
 			v := read(rctx)
 			cancel()
 			s.mu.Lock()
+			prev := s.val
 			s.val, s.at, s.running = &v, now().UTC(), nil
+			hook := s.replaced
 			s.mu.Unlock()
+			if hook != nil {
+				hook(prev, v)
+			}
 			close(done)
 		}()
 	}
@@ -234,6 +242,7 @@ func (a *App) backupChecker() (*backup.Checker, error) {
 	if err != nil {
 		return nil, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}
+	c.OnChange = func(name string) { a.Publish(EventBackups, map[string]string{"name": name}) }
 	h.checker = c
 	return c, nil
 }

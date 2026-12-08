@@ -165,14 +165,43 @@ refuse "MCP: no changing tools without --allow-changes" sh -c 'printf "%s\n%s\n"
 check "CLI: share rm" diskyard share rm bin
 check "CLI: share rm leaves the files" test -d /srv/bin-test/.recycle
 
+# --- live updates: a stream from the sandboxed service sees the next change
+curl -s -N -b $J --max-time 30 $A/events >/tmp/events.out 2>/dev/null &
+evpid=$!
+sleep 1
 expect "delete share scans" 200 DELETE "shares/scans?revision=$(revision)"
+sleep 1
+kill $evpid 2>/dev/null; wait $evpid 2>/dev/null
+check "live updates: hello, then a state event after the change" sh -c 'cat /tmp/events.out; grep -q "^event: hello" /tmp/events.out && grep -q "^event: state" /tmp/events.out'
 refuse "SMB: deleted share is gone" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' -c ls
 refuse "kernel no longer exports the path" sh -c 'exportfs -v | grep -q /srv/scans'
 check "files in the folder were left alone" test -f /srv/scans/up.txt
 expect "delete user scanner" 204 DELETE users/scanner
 refuse "system account is removed" getent passwd scanner
+# --- Web Push: the key, a subscription, and a real send to Google's push
+# service (the endpoint is no real device, so it answers with an HTTP error;
+# any HTTP answer proves the sandboxed service reaches it over HTTPS)
+check "push: available, with a public key" sh -c "curl -s -b $J $A/push | tee /dev/stderr | grep -q '\"available\":true,\"publicKey\":\"B'"
+check "push: the key file is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/push-vapid.key)" = "root 600"'
+pushsub='{"endpoint":"https://fcm.googleapis.com/fcm/send/diskyard-trial-not-a-device","expirationTime":null,"keys":{"p256dh":"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4","auth":"BTBZMqHH6r4Tts7J_aSIgg"},"label":"Trial"}'
+expect "push: subscribe" 201 POST push/subscriptions "$pushsub"
+expect "push: the same subscription again changes nothing" 200 POST push/subscriptions "$pushsub"
+expect "push: an endpoint on an unknown host is refused" 422 POST push/subscriptions "$(echo "$pushsub" | sed 's#fcm.googleapis.com#push.example.com#')"
+check "push: subscriptions file is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/push.json)" = "root 600"'
+check "push: a test reaches the push service" sh -c "curl -s -b $J -X POST $A/push/test | tee /dev/stderr | grep -q '\"ok\":true\|HTTP [0-9]'"
+pushid=$(curl -s -b $J $A/push | sed -n 's/.*"subscriptions":\[{"id":"\([^"]*\)".*/\1/p')
+if [ -n "$pushid" ]; then
+	expect "push: unsubscribe" 204 DELETE "push/subscriptions/$pushid"
+else
+	ok "push: the push service said the trial subscription is gone, and it was forgotten"
+fi
+check "push: subscribe and test are in the audit log" sh -c 'diskyard log -n 100 --json | grep -q push.subscribe && diskyard log -n 100 --json | grep -q push.test'
+refuse "push: the endpoint is not in the journal" sh -c 'journalctl -u diskyard --no-pager | grep -q diskyard-trial-not-a-device'
+refuse "push: the endpoint is not in the audit log" grep -q diskyard-trial-not-a-device /var/lib/diskyard/audit.log
+
 expect "logout" 204 POST logout
 expect "session is gone" 401 GET state
+expect "live updates need a session" 401 GET events
 
 # --- API keys and MCP over HTTP, against the running service
 # code METHOD PATH [CURL ARGS...]  -> prints the HTTP status only
