@@ -32,8 +32,6 @@
     draft.smb.access = id;
     // Keep only what the new mode can express.
     if (id === 'public') draft.smb.users = {};
-    // Time Machine needs a signed-in user.
-    if (id !== 'private') draft.smb.timeMachine = false;
     if (id === 'secure') for (const u of Object.keys(users)) if (users[u] !== 'rw') delete users[u];
   }
 
@@ -299,27 +297,10 @@
             </label>
 
             <label class="check tall">
-              <input type="checkbox" aria-label="Keep deleted files in a recycle bin" disabled={!!draft.smb.timeMachine} checked={!!draft.smb.recycleBin && !draft.smb.timeMachine} onchange={(e) => (draft.smb.recycleBin = e.currentTarget.checked)} />
+              <input type="checkbox" aria-label="Keep deleted files in a recycle bin" checked={!!draft.smb.recycleBin} onchange={(e) => (draft.smb.recycleBin = e.currentTarget.checked)} />
               <span>Keep deleted files in a recycle bin
-                {#if draft.smb.timeMachine}
-                  <small>Not with Time Machine: it deletes old backups to make room, and a recycle bin would keep them all until the disk is full.</small>
-                {:else}
-                  <small>Files deleted over SMB move to a hidden .recycle folder inside the share. Nothing empties it; clear it out yourself.</small>
-                {/if}</span>
+                <small>Files deleted over SMB move to a hidden .recycle folder inside the share. Nothing empties it; clear it out yourself.</small></span>
             </label>
-            {#if draft.smb.access === 'private'}
-              <label class="check tall">
-                <input type="checkbox" aria-label="Let Macs back up here with Time Machine" checked={!!draft.smb.timeMachine} onchange={(e) => { draft.smb.timeMachine = e.currentTarget.checked; if (draft.smb.timeMachine) draft.smb.recycleBin = false; }} />
-                <span>Let Macs back up here with Time Machine
-                  <small>The share shows up as a backup disk in macOS.</small></span>
-              </label>
-              {#if draft.smb.timeMachine}
-                <label class="field narrow"><span>Largest backup size, in GB</span>
-                  <input type="number" min="1" max="1048576" placeholder="no limit" value={draft.smb.timeMachineMaxGB || ''}
-                    oninput={(e) => (draft.smb.timeMachineMaxGB = Number(e.currentTarget.value) || 0)} />
-                </label>
-              {/if}
-            {/if}
 
             <details open={!!(draft.smb.forceUser || draft.smb.forceGroup || draft.smb.createMask || draft.smb.directoryMask)}>
               <summary>File ownership and permissions</summary>

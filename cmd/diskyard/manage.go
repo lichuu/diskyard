@@ -351,7 +351,6 @@ func shareRows(sh model.Share) [][]string {
 			[]string{"force group", or(s.ForceGroup)},
 			[]string{"create mask", or(s.CreateMask)},
 			[]string{"directory mask", or(s.DirectoryMask)},
-			[]string{"time machine", timeMachineText(s)},
 			[]string{"recycle bin", onOff(s.RecycleBin)},
 		)
 	}
@@ -367,16 +366,6 @@ func shareRows(sh model.Share) [][]string {
 		rows = append(rows, []string{"fsid", fsid})
 	}
 	return rows
-}
-
-func timeMachineText(s model.SMB) string {
-	switch {
-	case !s.TimeMachine:
-		return "off"
-	case s.TimeMachineMaxGB > 0:
-		return fmt.Sprintf("on, at most %d GB", s.TimeMachineMaxGB)
-	}
-	return "on, no limit"
 }
 
 func clientSummary(cl model.NFSClient) string {
@@ -449,8 +438,7 @@ type shareFlags struct {
 	rw, ro                                                          listFlag
 	nfs                                                             nfsFlag
 	public, private, hidden, noSMB, noNFS, dryRun                   bool
-	timeMachine, recycleBin                                         bool
-	timeMachineMaxGB                                                int
+	recycleBin                                                      bool
 	fromJSON                                                        string
 	// given records which flags were on the command line, so set changes
 	// only those.
@@ -459,7 +447,7 @@ type shareFlags struct {
 
 // smbFields are the flags that describe the SMB side of a share.
 var smbFields = []string{"rw", "ro", "public", "private", "hidden", "force-user", "force-group", "create-mask", "directory-mask",
-	"time-machine", "time-machine-max-gb", "recycle-bin"}
+	"recycle-bin"}
 
 // fieldFlags are the flags --from-json cannot be combined with.
 var fieldFlags = append([]string{"path", "comment", "no-smb", "nfs", "no-nfs"}, smbFields...)
@@ -475,9 +463,7 @@ func (f *shareFlags) define(fs *flag.FlagSet, set bool) {
 	fs.StringVar(&f.forceGroup, "force-group", "", "the group every file operation runs as")
 	fs.StringVar(&f.createMask, "create-mask", "", "permissions for new files, four octal digits such as 0664")
 	fs.StringVar(&f.directoryMask, "directory-mask", "", "permissions for new directories, four octal digits such as 0775")
-	fs.BoolVar(&f.timeMachine, "time-machine", false, "offer the share to Macs as a Time Machine backup destination (needs private access; not with --recycle-bin)")
-	fs.IntVar(&f.timeMachineMaxGB, "time-machine-max-gb", 0, "cap what Time Machine may use, in GB; 0 is no limit")
-	fs.BoolVar(&f.recycleBin, "recycle-bin", false, "move files deleted over SMB to .recycle/<user> in the share; nothing empties it (not with --time-machine)")
+	fs.BoolVar(&f.recycleBin, "recycle-bin", false, "move files deleted over SMB to .recycle/<user> in the share; nothing empties it")
 	fs.BoolVar(&f.noSMB, "no-smb", false, "do not share over SMB")
 	fs.Var(&f.nfs, "nfs", "export over NFS to CLIENT[,ro][,squash=all|root|none][,async] (repeat for more)")
 	fs.StringVar(&f.fromJSON, "from-json", "", "read the whole share as the JSON the HTTP API takes from this file; - reads stdin")
@@ -595,16 +581,6 @@ func (f *shareFlags) apply(sh *model.Share) {
 		if g[x.flag] {
 			*x.dst = x.val
 		}
-	}
-	if g["time-machine"] {
-		s.TimeMachine = f.timeMachine
-		if !f.timeMachine && !g["time-machine-max-gb"] {
-			// Turning Time Machine off drops its limit with it.
-			s.TimeMachineMaxGB = 0
-		}
-	}
-	if g["time-machine-max-gb"] {
-		s.TimeMachineMaxGB = f.timeMachineMaxGB
 	}
 	if g["recycle-bin"] {
 		s.RecycleBin = f.recycleBin

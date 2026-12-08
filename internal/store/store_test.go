@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +44,43 @@ func TestDamagedFileIsAnError(t *testing.T) {
 				t.Fatalf("want error, got %+v", st)
 			}
 		})
+	}
+}
+
+// Settings a share no longer has are dropped on load and gone after the next
+// save; an unknown setting beside them is still damage.
+func TestRetiredSMBFieldsAreDropped(t *testing.T) {
+	share := `{"name": "backup", "path": "/mnt/backup", "smb": {"enabled": true, "access": "private",
+		"users": {"alice": "rw"}, "timeMachine": true, "timeMachineMaxGB": 500, "recycleBin": false}}`
+	dir := t.TempDir()
+	s := &Store{Path: filepath.Join(dir, "state.json")}
+	if err := os.WriteFile(s.Path, []byte(`{"revision": 3, "shares": [`+share+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Revision != 3 || len(st.Shares) != 1 || st.Shares[0].Name != "backup" || !st.Shares[0].SMB.Enabled || st.Shares[0].SMB.Users["alice"] != "rw" {
+		t.Fatalf("got %+v", st)
+	}
+	if err := s.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "timeMachine") {
+		t.Fatalf("saved state still has the retired fields:\n%s", data)
+	}
+
+	bad := strings.Replace(share, `"recycleBin": false`, `"recycleBin": false, "shadowCopy": true`, 1)
+	if err := os.WriteFile(s.Path, []byte(`{"revision": 3, "shares": [`+bad+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.Load(); err == nil {
+		t.Fatalf("unknown field beside a retired one: want error, got %+v", st)
 	}
 }
 

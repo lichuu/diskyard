@@ -62,19 +62,10 @@ func Samba(st *model.State) string {
 		if s.SMB.DirectoryMask != "" {
 			kv("directory mask", s.SMB.DirectoryMask)
 		}
-		// Nothing below is written for a share without the extras, so a
-		// state saved before they existed renders byte for byte as before.
+		// Nothing below is written for a share without a recycle bin, so
+		// a state saved before it existed renders byte for byte as before.
 		if mods := s.SMB.VFSModules(); len(mods) > 0 {
 			kv("vfs objects", strings.Join(mods, " "))
-		}
-		if s.SMB.TimeMachine {
-			// Per-share fruit options only; the global ones (fruit:aapl,
-			// fruit:model, fruit:nfs_aces, ...) keep Samba's defaults, so
-			// ordinary shares next to this one are untouched.
-			kv("fruit:time machine", "yes")
-			if s.SMB.TimeMachineMaxGB > 0 {
-				kv("fruit:time machine max size", fmt.Sprintf("%dG", s.SMB.TimeMachineMaxGB))
-			}
 		}
 		if s.SMB.RecycleBin {
 			kv("recycle:repository", ".recycle/%U")

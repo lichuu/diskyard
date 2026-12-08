@@ -87,9 +87,6 @@ share add and share set:
   --force-group G         the group every file operation runs as
   --create-mask M         permissions for new files, e.g. 0664
   --directory-mask M      permissions for new directories, e.g. 0775
-  --time-machine          offer the share to Macs as a Time Machine destination; needs
-                          private access (--time-machine=false turns it off)
-  --time-machine-max-gb N cap what Time Machine may use, in GB; 0 is no limit
   --recycle-bin           move files deleted over SMB to .recycle/<user> inside the
                           share; nothing ever empties it (--recycle-bin=false)
   --no-smb                do not share over SMB

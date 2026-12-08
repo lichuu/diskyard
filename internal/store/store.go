@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"diskyard/internal/model"
 	"diskyard/internal/system"
@@ -31,7 +32,7 @@ func (s *Store) Load() (model.State, error) {
 	// Decoded through a pointer because a file holding just "null" decodes
 	// into a struct without error, and would read as an empty state.
 	var p *model.State
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := json.NewDecoder(bytes.NewReader(dropRetiredFields(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return model.State{}, fmt.Errorf("state file %s is damaged: %w", s.Path, err)
@@ -50,6 +51,63 @@ func (s *Store) Load() (model.State, error) {
 		st.Shares = []model.Share{}
 	}
 	return st, nil
+}
+
+// retiredSMBFields are share SMB settings an earlier build wrote and this
+// one no longer has. Load drops them instead of refusing the file, so they
+// are gone after the next save. Any other unknown field is still damage.
+var retiredSMBFields = []string{"timeMachine", "timeMachineMaxGB"}
+
+// dropRetiredFields returns data without retiredSMBFields in any share's
+// smb object, or data unchanged when there is nothing to drop or it does not
+// have the expected shape (the strict decode then reports what is wrong).
+// Keys are matched without regard to case, as encoding/json matches them.
+func dropRetiredFields(data []byte) []byte {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(data, &doc) != nil {
+		return data
+	}
+	var shares []map[string]json.RawMessage
+	if json.Unmarshal(doc["shares"], &shares) != nil {
+		return data
+	}
+	changed := false
+	for _, sh := range shares {
+		var smb map[string]json.RawMessage
+		if json.Unmarshal(sh["smb"], &smb) != nil || smb == nil {
+			continue
+		}
+		dropped := false
+		for k := range smb {
+			for _, r := range retiredSMBFields {
+				if strings.EqualFold(k, r) {
+					delete(smb, k)
+					dropped = true
+				}
+			}
+		}
+		if !dropped {
+			continue
+		}
+		raw, err := json.Marshal(smb)
+		if err != nil {
+			return data
+		}
+		sh["smb"], changed = raw, true
+	}
+	if !changed {
+		return data
+	}
+	raw, err := json.Marshal(shares)
+	if err != nil {
+		return data
+	}
+	doc["shares"] = raw
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return data
+	}
+	return out
 }
 
 // Save replaces the state file atomically. It is private to root because it

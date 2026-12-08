@@ -57,3 +57,14 @@ Without Proxmox, copy `diskyard`, `packaging/diskyard.service` and
 `test/trial.sh` into one directory on any fresh throwaway VM and run
 `sh trial.sh` as root. Containers will not do: the kernel NFS server cannot
 export an overlay file system.
+
+## Proxmox Backup Server
+
+`test/pbs-trial.sh` installs a real Proxmox Backup Server on a throwaway Debian
+VM and has the sandboxed service read it. It needs more memory than the default:
+
+    DISKYARD_TRIAL_SCRIPT=pbs-trial.sh DISKYARD_TRIAL_MEMORY=2048 \
+    DISKYARD_TRIAL_PVE=root@your-pve-host ./test/proxmox-trial.sh debian
+
+Run it after changing anything in `internal/backup` that touches `pbs`.
+

@@ -87,20 +87,14 @@ func TestMissingFolderDetail(t *testing.T) {
 	if err := f.app.CreateFolder(ctx, sh.Path, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	sh.SMB.Access, sh.SMB.TimeMachine, sh.SMB.RecycleBin = model.AccessPrivate, true, true
+	sh.SMB.Access, sh.SMB.RecycleBin = model.AccessPrivate, true
 	sh.SMB.Users = map[string]string{"alice": model.PermRW}
 	f.addUser(t, "alice")
-	// Both extras on one share are refused, whatever else is right.
-	var ae *Error
-	if _, err := f.app.CreateShare(ctx, 0, sh); !errors.As(err, &ae) || ae.Code != CodeInvalid || !strings.Contains(ae.Msg, model.TimeMachineRecycleBinMsg) {
-		t.Fatalf("time machine with a recycle bin: %v", err)
-	}
-	sh.SMB.RecycleBin = false
 	if _, err := f.app.CreateShare(ctx, 0, sh); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(f.app.Sys.Cfg.SambaInclude)
-	if err != nil || !strings.Contains(string(data), "vfs objects = catia fruit streams_xattr\n") {
+	if err != nil || !strings.Contains(string(data), "vfs objects = recycle\n") {
 		t.Errorf("%s %v", data, err)
 	}
 }

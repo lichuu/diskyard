@@ -88,10 +88,7 @@ func shareSchema() map[string]any {
 		"forceGroup":    str("A group every file operation on the share runs as, or empty for none."),
 		"createMask":    map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new files, such as 0664, or empty for the Samba default."},
 		"directoryMask": map[string]any{"type": "string", "pattern": "^(0[0-7]{3})?$", "description": "Permissions for new directories, such as 0775, or empty for the Samba default."},
-		"timeMachine":   boolean("true to offer the share to Macs as a Time Machine backup destination. Needs access \"private\" and recycleBin false. Usually false."),
-		"timeMachineMaxGB": map[string]any{"type": "integer", "minimum": 0, "maximum": model.MaxTimeMachineGB,
-			"description": "The most Time Machine may use on this share, in GB; 0 for no limit, and 0 when timeMachine is false."},
-		"recycleBin": boolean("true to move files deleted over SMB into .recycle/<user> inside the share instead of deleting them. Nothing ever empties it, so it grows until someone deletes from it on the host. Must be false when timeMachine is true. Usually false."),
+		"recycleBin":    boolean("true to move files deleted over SMB into .recycle/<user> inside the share instead of deleting them. Nothing ever empties it, so it grows until someone deletes from it on the host. Usually false."),
 	}, "enabled")
 	nfs := object(props{
 		"enabled": boolean("true to export the share over NFS (mostly Linux and other Unix clients)."),

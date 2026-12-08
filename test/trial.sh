@@ -30,7 +30,7 @@ debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
 	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 >/dev/null
-	# The recycle bin and Time Machine modules: a separate package before Samba 4.20.
+	# The recycle bin module: a separate package before Samba 4.20.
 	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
 	smb=smbd
 	;;
@@ -141,11 +141,6 @@ check "the service sees the share the CLI made" sh -c "curl -s -b $J $A/state | 
 check "testparm accepts the recycle bin share" sh -c 'testparm -s 2>/dev/null | grep -q "recycle:repository"'
 check "SMB: write then delete on the recycle bin share" smbclient //127.0.0.1/bin -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt gone.txt; del gone.txt'
 check "SMB: the deleted file is in the recycle bin" sh -c 'find /srv/bin-test/.recycle -name "gone.txt*" | grep -q .'
-check "CLI: folder add for Time Machine" diskyard folder add /srv/tm --group users --mode 2770
-check "CLI: share add for Time Machine" diskyard share add tm --path /srv/tm --rw scanner --time-machine --time-machine-max-gb 5
-check "testparm accepts the Time Machine share" sh -c 'testparm -s 2>/dev/null | grep -q "fruit:time machine = yes"'
-check "SMB: the Time Machine share takes a file" smbclient //127.0.0.1/tm -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt tm.txt'
-refuse "CLI: Time Machine on a public share is refused" diskyard share add tm2 --path /srv/media --public --time-machine
 check "CLI: dry run changes nothing" sh -c 'diskyard share add dry --path /srv/media --public --dry-run >/dev/null && ! diskyard share list | grep -q "^dry"'
 
 # --- who is connected, read by the sandboxed service
@@ -166,9 +161,8 @@ check "audit log has the browser and the CLI changes" sh -c 'diskyard log -n 100
 refuse "audit log holds no password" grep -q 'scan-pass\|trial-admin-pass' /var/lib/diskyard/audit.log
 check "MCP: lists its tools and reads the status" sh -c 'printf "%s\n%s\n%s\n" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"trial\",\"version\":\"0\"}}}" "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" | diskyard mcp | grep -q get_status'
 refuse "MCP: no changing tools without --allow-changes" sh -c 'printf "%s\n%s\n" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"trial\",\"version\":\"0\"}}}" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" | diskyard mcp | grep -q "\"name\":\"create_share\""'
-check "CLI: share rm" diskyard share rm tm
-check "CLI: share rm the recycle bin share" diskyard share rm bin
-check "CLI: share rm leaves the files" test -f /srv/tm/tm.txt
+check "CLI: share rm" diskyard share rm bin
+check "CLI: share rm leaves the files" test -d /srv/bin-test/.recycle
 
 expect "delete share scans" 200 DELETE "shares/scans?revision=$(revision)"
 refuse "SMB: deleted share is gone" smbclient //127.0.0.1/scans -U 'scanner%scan-pass-2' -c ls
@@ -219,6 +213,32 @@ http.server.HTTPServer(("127.0.0.1", 9911), H).serve_forever()
 PY
 python3 /tmp/hook.py &
 hookpid=$!
+# A mail server that accepts anything and appends each message to a file.
+cat >/tmp/smtp.py <<'PY'
+import socketserver
+class H(socketserver.StreamRequestHandler):
+    def say(self, t): self.wfile.write((t + "\r\n").encode())
+    def handle(self):
+        self.say("220 trial ESMTP")
+        data = False
+        for raw in self.rfile:
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if data:
+                if line == ".":
+                    data = False; self.say("250 queued")
+                else:
+                    open("/tmp/mail.out", "a").write(line + "\n")
+                continue
+            cmd = line.upper()
+            if cmd.startswith("EHLO") or cmd.startswith("HELO"): self.say("250 trial")
+            elif cmd.startswith("DATA"): data = True; self.say("354 go on")
+            elif cmd.startswith("QUIT"): self.say("221 bye"); return
+            else: self.say("250 ok")
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("127.0.0.1", 2525), H).serve_forever()
+PY
+python3 /tmp/smtp.py &
+smtppid=$!
 printf 'http://127.0.0.1:9911/trial-secret-token\n' >/etc/diskyard/hook.url && chmod 600 /etc/diskyard/hook.url
 check "config: add backups and alerts" python3 - <<'PY'
 import json
@@ -231,7 +251,10 @@ c["backups"] = [
     {"name": "plain", "kind": "borg", "repository": "/srv/borg-plain"},
     {"name": "wrongpass", "kind": "borg", "repository": "/srv/borg-repo", "env_file": "/etc/diskyard/restic.env"},
 ]
-c["alerts"] = {"webhooks": [{"name": "trial", "format": "json", "url_file": "/etc/diskyard/hook.url"}]}
+c["alerts"] = {
+    "webhooks": [{"name": "trial", "format": "json", "url_file": "/etc/diskyard/hook.url"}],
+    "email": {"host": "127.0.0.1", "port": 2525, "tls": "none", "from": "nas@example.com", "to": ["you@example.com"]},
+}
 json.dump(c, open(p, "w"), indent=2)
 PY
 check "diskyard restarts with backups and alerts configured" systemctl restart diskyard
@@ -250,13 +273,14 @@ refuse "no backup password in the API answer" grep -q 'trial-restic-pass\|trial-
 check "CLI: backups" sh -c 'diskyard backups | grep -q good'
 check "API: send a test alert" sh -c "curl -s -X POST -H 'Authorization: Bearer $KA' $A/alerts/test | tee /dev/stderr | grep -q '\"ok\":true'"
 check "the webhook received the test alert" sh -c 'sleep 1; grep -qi test /tmp/hook.out'
+check "the mail server received the test alert" sh -c 'cat /tmp/mail.out; grep -qi "^Subject:.*" /tmp/mail.out && grep -q "you@example.com" /tmp/mail.out'
 # A problem is announced once two checks in a row have seen it: one minute
 # after the service starts, then five minutes later.
 echo "waiting up to 8 minutes for the alert about the failing backup"
 for i in $(seq 96); do grep -q wrongpass /tmp/hook.out 2>/dev/null && break; sleep 5; done
 check "the webhook was told about the failing backups" sh -c 'cat /tmp/hook.out; grep -q wrongpass /tmp/hook.out'
 refuse "the webhook address is not in the journal or the audit log" sh -c 'journalctl -u diskyard --no-pager | grep -q trial-secret-token || grep -q trial-secret-token /var/lib/diskyard/audit.log'
-kill $hookpid 2>/dev/null
+kill $hookpid $smtppid 2>/dev/null
 # --- harder Borg cases, each read by the sandboxed service: a key-file
 # repository, one reached over SSH, an unencrypted one once allowed, and one
 # that moves. Three rounds, because some only show on a second look.
@@ -293,6 +317,13 @@ check "borg: key-file repository" sh -c 'export BORG_PASSPHRASE=trial-borg-pass;
 check "borg: repository that will move" sh -c 'export BORG_PASSPHRASE=trial-borg-pass; borg init -e repokey /srv/borg-loc1 && borg create /srv/borg-loc1::first /srv/payload'
 check "borg: repository over SSH" env BORG_PASSPHRASE=trial-borg-pass BORG_RSH="$RSH" sh -c 'borg init -e repokey ssh://root@127.0.0.1/srv/borg-ssh && borg create ssh://root@127.0.0.1/srv/borg-ssh::first /srv/payload'
 name=plain; envfile 'BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes'
+# restic takes its ssh settings only from ssh's own config, so the key and
+# known hosts for this one host name go in the system-wide config. It is
+# "localhost" here so the Borg check to 127.0.0.1 without a key still has none.
+mkdir -p /etc/ssh/ssh_config.d /srv/restic-sftp
+ssh-keyscan -t ed25519 localhost 2>/dev/null >>/etc/diskyard/known_hosts
+printf 'Host localhost\n\tIdentityFile /etc/diskyard/borg_ssh_key\n\tUserKnownHostsFile /etc/diskyard/known_hosts\n\tBatchMode yes\n' >/etc/ssh/ssh_config.d/diskyard-trial.conf
+check "restic: repository over SFTP" env RESTIC_PASSWORD=trial-restic-pass sh -c 'restic -q -r sftp:root@localhost:/srv/restic-sftp init && restic -q -r sftp:root@localhost:/srv/restic-sftp backup /srv/payload'
 name=ssh; envfile 'BORG_PASSPHRASE=trial-borg-pass' "BORG_RSH=$RSH"
 E=/etc/diskyard
 setbackups '[
@@ -300,6 +331,7 @@ setbackups '[
  {"name":"moved","kind":"borg","repository":"/srv/borg-loc1","env_file":"'$E'/borg.env"},
  {"name":"sshbare","kind":"borg","repository":"ssh://root@127.0.0.1/srv/borg-ssh","env_file":"'$E'/borg.env"},
  {"name":"ssh","kind":"borg","repository":"ssh://root@127.0.0.1/srv/borg-ssh","env_file":"'$E'/ssh.env"},
+ {"name":"sftp","kind":"restic","repository":"sftp:root@localhost:/srv/restic-sftp","env_file":"'$E'/restic.env"},
  {"name":"plain","kind":"borg","repository":"/srv/borg-plain","env_file":"'$E'/plain.env"}]'
 recheck
 check "borg key-file repository: refused with advice about the key file" python3 /tmp/b.py keyfile failed BORG_KEY_FILE
@@ -307,6 +339,7 @@ check "borg repository before it moves: ok" python3 /tmp/b.py moved ok
 check "borg over SSH with a key outside root's home: ok" python3 /tmp/b.py ssh ok
 check "borg over SSH with no key the service can read: failed, not a hang" python3 /tmp/b.py sshbare failed
 check "unencrypted borg repository once allowed: ok" python3 /tmp/b.py plain ok
+check "restic over SFTP with a key from the system ssh config: ok" python3 /tmp/b.py sftp ok
 # Round two: give the key file, move the repository.
 check "borg: export the key" env BORG_PASSPHRASE=trial-borg-pass borg key export /srv/borg-keyfile /etc/diskyard/borg-keyfile.key
 chmod 600 /etc/diskyard/borg-keyfile.key

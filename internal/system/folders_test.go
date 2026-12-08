@@ -288,13 +288,8 @@ func TestMissingVFSModules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"usr/lib/x86_64-linux-gnu/samba/vfs/fruit.so", "usr/lib/samba/vfs/recycle.so"} {
-		if err := os.WriteFile(filepath.Join(root, f), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	missing, dirs := missingVFSModules(root, vfsDirGlobs, []string{"catia", "fruit", "streams_xattr", "recycle"})
-	if strings.Join(missing, ",") != "catia,streams_xattr" || strings.Join(dirs, ",") != "/usr/lib/x86_64-linux-gnu/samba/vfs,/usr/lib/samba/vfs" {
+	missing, dirs := missingVFSModules(root, vfsDirGlobs, []string{"recycle"})
+	if strings.Join(missing, ",") != "recycle" || strings.Join(dirs, ",") != "/usr/lib/x86_64-linux-gnu/samba/vfs,/usr/lib/samba/vfs" {
 		t.Errorf("missing %v dirs %v", missing, dirs)
 	}
 	sys := &System{Root: root, Runner: ExecRunner{}}
@@ -304,13 +299,16 @@ func TestMissingVFSModules(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "etc/os-release"), []byte("ID=ubuntu\nID_LIKE=debian\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := sys.CheckVFSModules([]string{"catia", "fruit", "streams_xattr"})
-	wantInput(t, err, "Samba's modules catia.so, streams_xattr.so needed for this share (they are not in /usr/lib/x86_64-linux-gnu/samba/vfs or /usr/lib/samba/vfs). Install the samba-vfs-modules package")
-	if err := sys.CheckVFSModules([]string{"fruit", "recycle"}); err != nil {
-		t.Error(err)
-	}
-	if err := (&System{Root: root, Runner: NewDevRunner()}).CheckVFSModules([]string{"catia"}); err != nil {
+	err := sys.CheckVFSModules([]string{"recycle"})
+	wantInput(t, err, "Samba's module recycle.so is needed for this share (it is not in /usr/lib/x86_64-linux-gnu/samba/vfs or /usr/lib/samba/vfs). Install the samba-vfs-modules package")
+	if err := (&System{Root: root, Runner: NewDevRunner()}).CheckVFSModules([]string{"recycle"}); err != nil {
 		t.Errorf("the fake host has every module: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "usr/lib/samba/vfs/recycle.so"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sys.CheckVFSModules([]string{"recycle"}); err != nil {
+		t.Errorf("an installed module: %v", err)
 	}
 }
 
@@ -344,7 +342,7 @@ func TestVFSModuleAdvice(t *testing.T) {
 			}
 		}
 		err := (&System{Root: root, Runner: ExecRunner{}}).CheckVFSModules([]string{"recycle"})
-		wantInput(t, err, "Samba's module recycle.so needed for this share (no Samba module directory was found). "+tt.want)
+		wantInput(t, err, "Samba's module recycle.so is needed for this share (no Samba module directory was found). "+tt.want)
 		if (tt.want == debian) != strings.Contains(err.Error(), "apt") {
 			t.Errorf("%q: %v", tt.osRelease, err)
 		}

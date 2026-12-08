@@ -34,7 +34,7 @@ The screenshots are of the demo (`diskyard demo`), so everything in them is samp
 - Shows the exact lines it will write before you save, and tells you when the
   files on disk no longer match what it stored.
 - Folders: browse the share roots, create a folder, set its group and mode.
-- Per share: a recycle bin for files deleted over SMB, and Time Machine for Macs.
+- Per share: a recycle bin for files deleted over SMB.
 - Storage: disks and their health, ZFS, Btrfs and md pools, and what is wrong.
 - Backups: whether your restic, Borg or Proxmox Backup Server backups are
   recent, and which shares they cover. It reports; it does not run them.
@@ -57,8 +57,8 @@ Debian (including Proxmox VE), Ubuntu and Arch, with Samba and, for NFS, the
 kernel NFS server installed. The integration tests run against real Samba on
 Debian trixie, Ubuntu 24.04 and Arch.
 
-The recycle bin and Time Machine use Samba modules that Ubuntu 24.04 and
-Debian 12 keep in a separate package: `apt install samba-vfs-modules`.
+The recycle bin uses a Samba module that Ubuntu 24.04 and Debian 12 keep in
+a separate package: `apt install samba-vfs-modules`.
 
 ## Install
 
@@ -162,6 +162,9 @@ is out of reach, so two things differ from running the tool by hand:
 - A Borg repository reached over SSH needs a key and a known-hosts file kept
   outside root's home, named in the env file:
   `BORG_RSH=ssh -i /etc/diskyard/borg_key -o UserKnownHostsFile=/etc/diskyard/known_hosts -o BatchMode=yes`
+- A restic repository reached over SFTP takes its key from ssh's own config,
+  so name the key and known-hosts file for that host in
+  `/etc/ssh/ssh_config.d/`, again outside root's home.
 - A Borg repository that uses a key file needs `BORG_KEY_FILE` pointing at an
   exported copy of the key (`borg key export`).
 - A Borg repository that has moved is refused until the env file has

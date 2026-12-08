@@ -455,7 +455,6 @@ a.btn { display: inline-block; text-decoration: none; }
 label.check.tall { align-items: start; }
 label.check.tall input { margin-top: 0.2rem; }
 label.check.tall small { display: block; color: var(--muted); font-size: var(--s-1); }
-.field.narrow { max-width: 16rem; }
 
 /* ---------- API keys ---------- */
 .howto { max-width: 44rem; margin-top: 2rem; }

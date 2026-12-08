@@ -569,36 +569,19 @@ func TestFolderAndShareExtrasCommands(t *testing.T) {
 	if code, _, errOut := runCLI("a good password\n", "user", "add", "alice", "--dev", dir); code != 0 {
 		t.Fatal(errOut)
 	}
-	if out := run(1, "share", "add", "tm", "--path", "/mnt/backup", "--time-machine", "--public"); !strings.Contains(out, "Time Machine needs a signed-in user") {
-		t.Errorf("public time machine: %q", out)
+	run(0, "share", "add", "bin", "--path", "/mnt/backup", "--rw", "alice", "--recycle-bin")
+	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "recycle bin     on") {
+		t.Errorf("share show lacks the recycle bin:\n%s", out)
 	}
-	if out := run(1, "share", "add", "tm", "--path", "/mnt/backup", "--rw", "alice", "--time-machine", "--recycle-bin"); !strings.Contains(out, model.TimeMachineRecycleBinMsg) {
-		t.Errorf("time machine with a recycle bin: %q", out)
+	if data, err := os.ReadFile(filepath.Join(dir, "etc/samba/diskyard.conf")); err != nil || !strings.Contains(string(data), "vfs objects = recycle\n") {
+		t.Errorf("generated file with a recycle bin:\n%s %v", data, err)
 	}
-	run(0, "share", "add", "tm", "--path", "/mnt/backup", "--rw", "alice", "--time-machine", "--time-machine-max-gb", "750")
-	if out := run(1, "share", "set", "tm", "--recycle-bin"); !strings.Contains(out, model.TimeMachineRecycleBinMsg) {
-		t.Errorf("recycle bin on a time machine share: %q", out)
+	run(0, "share", "set", "bin", "--recycle-bin=false")
+	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "recycle bin     off") {
+		t.Errorf("after turning the recycle bin off:\n%s", out)
 	}
-	run(0, "share", "set", "tm", "--time-machine=false", "--recycle-bin")
-	out := run(0, "share", "show", "tm")
-	for _, want := range []string{"time machine    off", "recycle bin     on"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("share show lacks %q:\n%s", want, out)
-		}
-	}
-	run(0, "share", "set", "tm", "--time-machine", "--time-machine-max-gb", "750", "--recycle-bin=false")
-	out = run(0, "share", "show", "tm")
-	for _, want := range []string{"time machine    on, at most 750 GB", "recycle bin     off"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("share show lacks %q:\n%s", want, out)
-		}
-	}
-	run(0, "share", "set", "tm", "--time-machine=false")
-	if out := run(0, "share", "show", "tm"); !strings.Contains(out, "time machine    off") || !strings.Contains(out, "recycle bin     off") {
-		t.Errorf("after turning both off:\n%s", out)
-	}
-	if data, err := os.ReadFile(filepath.Join(dir, "etc/samba/diskyard.conf")); err != nil || strings.Contains(string(data), "fruit") || strings.Contains(string(data), "recycle") {
-		t.Errorf("generated file after turning both off:\n%s %v", data, err)
+	if data, err := os.ReadFile(filepath.Join(dir, "etc/samba/diskyard.conf")); err != nil || strings.Contains(string(data), "vfs objects") || strings.Contains(string(data), "recycle") {
+		t.Errorf("generated file after turning the recycle bin off:\n%s %v", data, err)
 	}
 	if out := run(1, "share", "add", "gone", "--path", "/mnt/gone", "--rw", "alice"); !strings.Contains(out, "the folder /mnt/gone does not exist; create it first") {
 		t.Errorf("missing folder: %q", out)

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"diskyard/internal/app"
-	"diskyard/internal/model"
 	"diskyard/internal/store"
 	"diskyard/internal/system"
 )
@@ -310,24 +309,14 @@ func TestCreateStaleDelete(t *testing.T) {
 	}
 }
 
-// Time Machine with a recycle bin is refused by validation, in preview and
-// create alike, with the same sentence the web UI and CLI give.
-func TestTimeMachineWithRecycleBin(t *testing.T) {
+// A recycle bin set through the tool reaches the generated file.
+func TestRecycleBin(t *testing.T) {
 	s := newSession(t, true)
-	sh := s.share("tm")
-	sh["smb"] = map[string]any{"enabled": true, "browseable": true, "access": "private", "users": map[string]any{"alice": "rw"},
-		"timeMachine": true, "recycleBin": true}
-	for i, call := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"preview_share", map[string]any{"share": sh}},
-		{"create_share", map[string]any{"revision": 0, "share": sh}},
-	} {
-		res, isErr := s.toolCall(i+1, call.name, call.args)
-		if !isErr || !strings.HasPrefix(res["text"].(string), "invalid: ") || !strings.Contains(res["text"].(string), model.TimeMachineRecycleBinMsg) {
-			t.Errorf("%s: %v", call.name, res)
-		}
+	sh := s.share("bin")
+	sh["smb"].(map[string]any)["recycleBin"] = true
+	prev, isErr := s.toolCall(1, "preview_share", map[string]any{"share": sh})
+	if isErr || !strings.Contains(prev["samba"].(map[string]any)["content"].(string), "vfs objects = recycle\n") {
+		t.Fatalf("preview: %v", prev)
 	}
 }
 

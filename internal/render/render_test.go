@@ -239,7 +239,7 @@ func golden(t *testing.T, name, got string) {
 	}
 }
 
-// A state saved before Time Machine and the recycle bin existed loads
+// A state saved before the recycle bin existed loads
 // without them and renders byte for byte as diskyard rendered it then: the
 // golden files are the output of the round-5 binary for this state.
 func TestOldStateRendersUnchanged(t *testing.T) {
@@ -247,8 +247,8 @@ func TestOldStateRendersUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(data, []byte("timeMachine")) || bytes.Contains(data, []byte("recycleBin")) {
-		t.Fatal("the old state must not have the new fields")
+	if bytes.Contains(data, []byte("recycleBin")) {
+		t.Fatal("the old state must not have the new field")
 	}
 	var st model.State
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -263,19 +263,17 @@ func TestOldStateRendersUnchanged(t *testing.T) {
 	golden(t, "old-state.exports", NFS(&st))
 }
 
-func extrasShare(name string, tm bool, maxGB int, recycle bool) model.Share {
+func recycleShare(name string) model.Share {
 	s := smbShare(name, model.AccessPrivate, map[string]string{"alice": "rw"})
-	s.SMB.TimeMachine, s.SMB.TimeMachineMaxGB, s.SMB.RecycleBin = tm, maxGB, recycle
+	s.SMB.RecycleBin = true
 	return s
 }
 
-// Time Machine shares, one with a recycle bin and one ordinary share render
-// to one valid file; each share has at most one vfs objects line.
+// A share with a recycle bin and an ordinary share render to one valid file;
+// the recycle bin share has one vfs objects line, the ordinary one none.
 func TestSambaExtras(t *testing.T) {
 	st := &model.State{Shares: []model.Share{
-		extrasShare("timemachine", true, 0, false),
-		extrasShare("tm-capped", true, 500, false),
-		extrasShare("bin", false, 0, true),
+		recycleShare("bin"),
 		smbShare("plain", model.AccessPublic, nil),
 	}}
 	if err := st.Validate(); err != nil {
@@ -293,30 +291,13 @@ func TestSambaExtras(t *testing.T) {
 	}
 }
 
-func TestExtrasValidation(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		edit func(*model.Share)
-		want string
-	}{
-		{"time machine on a public share", func(s *model.Share) { s.SMB.Access, s.SMB.Users = model.AccessPublic, nil }, "needs a signed-in user"},
-		{"time machine on a secure share", func(s *model.Share) { s.SMB.Access = model.AccessSecure }, "needs a signed-in user"},
-		{"negative size", func(s *model.Share) { s.SMB.TimeMachineMaxGB = -1 }, "between 1 and 1048576"},
-		{"too large", func(s *model.Share) { s.SMB.TimeMachineMaxGB = model.MaxTimeMachineGB + 1 }, "between 1 and 1048576"},
-		{"size without time machine", func(s *model.Share) { s.SMB.TimeMachine = false; s.SMB.TimeMachineMaxGB = 10 }, "Time Machine is off"},
-		{"time machine with a recycle bin", func(s *model.Share) { s.SMB.RecycleBin = true }, "cannot both be on"},
-	} {
-		s := extrasShare("x", true, 0, false)
-		tt.edit(&s)
-		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("%s: %v", tt.name, err)
-		}
-	}
-	// The largest size and a recycle bin on a public share are fine.
-	ok := extrasShare("x", true, model.MaxTimeMachineGB, false)
+// A recycle bin is allowed whatever the access mode.
+func TestRecycleBinAnyAccess(t *testing.T) {
 	pub := smbShare("y", model.AccessPublic, nil)
 	pub.SMB.RecycleBin = true
-	for _, s := range []model.Share{ok, pub} {
+	sec := recycleShare("z")
+	sec.SMB.Access = model.AccessSecure
+	for _, s := range []model.Share{recycleShare("x"), pub, sec} {
 		if err := s.Validate(); err != nil {
 			t.Errorf("%s: %v", s.Name, err)
 		}

@@ -14,8 +14,6 @@ export interface SMB {
   createMask: string;
   directoryMask: string;
   // Absent on a server from before these existed.
-  timeMachine?: boolean;
-  timeMachineMaxGB?: number;
   recycleBin?: boolean;
 }
 

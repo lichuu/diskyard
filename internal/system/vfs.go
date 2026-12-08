@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// testparm accepts "vfs objects = fruit" whether or not fruit.so exists, and
-// smbd then refuses the share when a client connects. So before a share
+// testparm accepts "vfs objects = recycle" whether or not recycle.so exists,
+// and smbd then refuses the share when a client connects. So before a share
 // that needs a vfs module is saved, the module file is looked for in the
 // directories Samba's packages put them in:
 //
@@ -59,16 +59,17 @@ func (s *System) CheckVFSModules(mods []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
+	n := len(missing)
 	where := "no Samba module directory was found"
 	if len(dirs) > 0 {
-		where = "they are not in " + strings.Join(dirs, " or ")
+		where = plural(n, "it is", "they are") + " not in " + strings.Join(dirs, " or ")
 	}
-	files := make([]string, len(missing))
+	files := make([]string, n)
 	for i, m := range missing {
 		files[i] = m + ".so"
 	}
-	return &InputError{fmt.Sprintf("Samba's %s %s needed for this share (%s). %s",
-		plural(len(files), "module", "modules"), strings.Join(files, ", "), where, s.vfsPackageHint())}
+	return &InputError{fmt.Sprintf("Samba's %s %s %s needed for this share (%s). %s",
+		plural(n, "module", "modules"), strings.Join(files, ", "), plural(n, "is", "are"), where, s.vfsPackageHint())}
 }
 
 func plural(n int, one, many string) string {

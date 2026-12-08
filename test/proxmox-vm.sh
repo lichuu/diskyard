@@ -1,12 +1,12 @@
 #!/bin/bash
-# proxmox-vm.sh ID NAME IMAGE: runs on the Proxmox host (copied there by
+# proxmox-vm.sh ID NAME IMAGE [SCRIPT]: runs on the Proxmox host (copied there by
 # proxmox-trial.sh). Creates a throwaway VM, runs trial.sh in it, destroys it.
 set -u
-id=$1; name=$2; img=$3; dir=/root/diskyard-trial
+id=$1; name=$2; img=$3; script=${4:-trial.sh}; dir=/root/diskyard-trial
 echo 1 > $dir/last-exit
 cleanup() { qm stop $id --skiplock 1 >/dev/null 2>&1; qm destroy $id --purge 1 >/dev/null 2>&1; echo "vm $id destroyed"; }
 trap cleanup EXIT
-qm create $id --name $name --memory 1024 --cores 2 --cpu host --net0 virtio,bridge=vmbr0 --scsihw virtio-scsi-single --serial0 socket --vga serial0 --agent 1 --ostype l26 >/dev/null || exit 1
+qm create $id --name $name --memory ${DISKYARD_TRIAL_MEMORY:-1024} --cores 2 --cpu host --net0 virtio,bridge=vmbr0 --scsihw virtio-scsi-single --serial0 socket --vga serial0 --agent 1 --ostype l26 >/dev/null || exit 1
 qm importdisk $id $img local-lvm >/dev/null 2>&1 || { echo "import failed"; exit 1; }
 qm set $id --scsi0 local-lvm:vm-$id-disk-0,discard=on --ide2 local-lvm:cloudinit --boot order=scsi0 --ipconfig0 ip=dhcp --ciuser root --sshkeys /root/.ssh/id_rsa.pub --cicustom vendor=local:snippets/diskyard-trial.yaml >/dev/null || exit 1
 qm resize $id scsi0 +4G >/dev/null
@@ -28,8 +28,8 @@ if ! ssh $S root@$ip "test -d /lib/modules/\$(uname -r)"; then
   for i in $(seq 40); do ssh $S root@$ip true 2>/dev/null && break; sleep 3; done
   ssh $S root@$ip "mkdir -p /root/t; uname -r"
 fi
-scp $S -q $dir/diskyard $dir/diskyard.service $dir/trial.sh root@$ip:/root/t/ || exit 1
-ssh $S root@$ip "sh /root/t/trial.sh"
+scp $S -q $dir/diskyard $dir/diskyard.service $dir/$script root@$ip:/root/t/ || exit 1
+ssh $S root@$ip "sh /root/t/$script"
 rc=$?
 echo "trial exit $rc"
 echo $rc > $dir/last-exit

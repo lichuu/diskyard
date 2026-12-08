@@ -1280,7 +1280,7 @@ dates, so they stay the same while the condition does:
   `password_file` must live elsewhere, such as `/etc/diskyard`. `alerts.json`
   is in the state directory, which is writable.
 
-## Round 6: folders, a read-only role and two share extras
+## Round 6: folders, a read-only role and a recycle bin
 
 ### API additions
 
@@ -1388,68 +1388,45 @@ creates parents, never recurses, never deletes.
   URL password replaced by `***` (`rest:https://user:***@host/`), in the
   backups page, MCP `get_backups` and alert text alike.
 
-### Share extras (SMB)
+### Recycle bin (SMB)
 
-Two fields on a share's `smb`, both off by default: `timeMachine` (with
-`timeMachineMaxGB`, 0 for no limit, else 1 to 1048576) and `recycleBin`.
-A state saved before them loads with both off and renders byte for byte as
-before (tested against the output of the round-5 binary).
+One field on a share's `smb`, off by default: `recycleBin`. A state saved
+before it loads with it off and renders byte for byte as before (tested
+against the output of the round-5 binary).
 
-- **Time Machine** needs access `private` (a signed-in user), and a size
-  limit needs Time Machine on. Rendered: `vfs objects = catia fruit
-  streams_xattr`, `fruit:time machine = yes`, and `fruit:time machine max size
-  = <N>G` when set.
-- **Recycle bin**: `vfs objects` includes `recycle`, with
+- **Rendered**: `vfs objects = recycle`, with
   `recycle:repository = .recycle/%U`, `recycle:keeptree = yes`,
   `recycle:versions = yes`, `recycle:touch = yes`, `recycle:directory_mode =
   0770`. Nothing empties it: it grows until someone deletes from it on the
-  host.
-- **Not both.** A share with `timeMachine` and `recycleBin` both on is
-  refused by validation (so by the web API, the CLI and MCP alike): Time
-  Machine deletes old band files of its sparse bundle all the time, the
-  recycle bin would keep each one, and nothing empties it, so the disk fills.
-  The sentence is "Time Machine and the recycle bin cannot both be on: Time
-  Machine deletes old backups to make room, the recycle bin would keep every
-  deleted piece, and nothing empties it, so the disk fills up. Turn one of
-  them off." A state saved earlier with both on still loads, but every change
-  is then refused with that sentence, prefixed with the share's name, until
-  one of them is turned off on that share. (`VFSModules` still stacks
-  `catia fruit streams_xattr recycle` in that order if given both, which
-  nothing valid now does.)
-- **What must agree across shares (vfs_fruit).** `fruit:aapl`,
-  `fruit:nfs_aces`, `fruit:copyfile`, `fruit:model`, `fruit:posix_rename` and
-  `fruit:zero_file_id` are global-only options; diskyard writes none of them,
-  so Samba's defaults stand (`fruit:aapl = yes`), and only per-share options
-  (`fruit:time machine`, `fruit:time machine max size`) go in the share. So a
-  host with one Time Machine share and ordinary shares is a valid config, and
-  ordinary shares are unchanged. The caveat vfs_fruit documents: macOS
-  negotiates the AAPL extensions on the first tree connect of a connection,
-  and only a share with fruit loaded answers it; a Mac whose first connection
-  is to an ordinary share does not get AAPL on that connection, which Time
-  Machine relies on. Loading fruit on every share would avoid that but
-  change every ordinary share; diskyard does not do it.
-- **Modules.** testparm accepts `vfs objects` naming a module that is not
+  host. It is allowed with any access mode. A share without it gets no
+  `vfs objects` line.
+- **Module.** testparm accepts `vfs objects` naming a module that is not
   installed, and smbd then refuses the share when a client connects. So
-  before a share with an extra is saved or previewed, `<module>.so` is looked
-  for in `/usr/lib/*/samba/vfs` (Debian, Ubuntu multiarch), `/usr/lib/samba/vfs`
-  (Arch) and `/usr/lib64/samba/vfs`; a missing one is refused, naming the
-  modules, the directories checked (or that no Samba module directory was
-  found) and advice that fits the host, from the ID and ID_LIKE words of
-  `/etc/os-release` (read through the host-file layer, so tests and dev
-  mode use the fake root). Debian family (`debian` or `ubuntu`): install
-  samba-vfs-modules, or reinstall samba on releases where the modules moved
-  into it. Arch (`arch`): "These modules normally come with Samba itself;
-  reinstall the samba package (pacman -S samba)." Anything else, or no
-  os-release: "These modules normally come with Samba itself; reinstall
-  Samba, or check that its package includes them." Only the Debian advice
-  names apt. On the fake host they count as present.
-- CLI: `--time-machine`, `--time-machine-max-gb N`, `--recycle-bin` (each takes
-  `=false`; turning Time Machine off drops its limit unless one is given).
-  MCP schema: `timeMachine`, `timeMachineMaxGB`, `recycleBin`.
+  before a share with the recycle bin is saved or previewed, `recycle.so` is
+  looked for in `/usr/lib/*/samba/vfs` (Debian, Ubuntu multiarch),
+  `/usr/lib/samba/vfs` (Arch) and `/usr/lib64/samba/vfs`; if it is missing
+  the share is refused, naming the module, the directories checked (or that
+  no Samba module directory was found) and advice that fits the host, from
+  the ID and ID_LIKE words of `/etc/os-release` (read through the host-file
+  layer, so tests and dev mode use the fake root). Debian family (`debian`
+  or `ubuntu`): install samba-vfs-modules, or reinstall samba on releases
+  where the modules moved into it. Arch (`arch`): "These modules normally
+  come with Samba itself; reinstall the samba package (pacman -S samba)."
+  Anything else, or no os-release: "These modules normally come with Samba
+  itself; reinstall Samba, or check that its package includes them." Only
+  the Debian advice names apt. On the fake host the module counts as
+  present.
+- **Unknown settings in the state file.** The state file is decoded
+  strictly: an unknown field is damage and loading fails. The one exception
+  is a short list of retired `smb` settings (`retiredSMBFields` in
+  `internal/store`, today `timeMachine` and `timeMachineMaxGB`, which early
+  development builds wrote): they are dropped on load, so the next save
+  writes the file without them. The HTTP API, the CLI's `--from-json` and
+  MCP still refuse them as unknown fields.
+- CLI: `--recycle-bin` (takes `=false`). MCP schema: `recycleBin`.
 - `test/integration_test.go` checks that real Samba on each distribution
-  accepts shares with each extra (Time Machine with and without a size
-  limit) beside ordinary ones, and that `testparm -s` shows the Time Machine
-  shares with their fruit options and one `vfs objects` line.
+  accepts a recycle bin share beside ordinary ones, and that `testparm -s`
+  shows it with its recycle options and one `vfs objects` line.
 
 ## API keys and MCP over HTTP
 

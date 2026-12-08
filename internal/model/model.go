@@ -52,12 +52,6 @@ type SMB struct {
 	ForceGroup    string            `json:"forceGroup"`
 	CreateMask    string            `json:"createMask"`
 	DirectoryMask string            `json:"directoryMask"`
-	// TimeMachine offers the share to Macs as a Time Machine backup
-	// destination (Samba's vfs_fruit). It needs access private.
-	// TimeMachineMaxGB caps how much Time Machine may use, in GB; 0 is no
-	// limit.
-	TimeMachine      bool `json:"timeMachine"`
-	TimeMachineMaxGB int  `json:"timeMachineMaxGB"`
 	// RecycleBin moves files deleted over SMB into .recycle/<user> inside
 	// the share (Samba's vfs_recycle). Nothing ever empties it.
 	RecycleBin bool `json:"recycleBin"`
@@ -102,13 +96,6 @@ const (
 	maxCommentLen = 200
 	maxAnonID     = 4294967294
 	maxFSID       = 2147483647
-	// MaxTimeMachineGB is 1 PiB in GB, far beyond any disk, so the number
-	// always fits Samba's size syntax.
-	MaxTimeMachineGB = 1048576
-	// TimeMachineRecycleBinMsg refuses a share with both extras on: Time
-	// Machine deletes old pieces of its backup all the time, and the recycle
-	// bin would keep every one of them.
-	TimeMachineRecycleBinMsg = "Time Machine and the recycle bin cannot both be on: Time Machine deletes old backups to make room, the recycle bin would keep every deleted piece, and nothing empties it, so the disk fills up. Turn one of them off."
 )
 
 // hasControl reports whether s holds a control character. A newline in any
@@ -241,34 +228,16 @@ func (s *SMB) validate() error {
 			return fmt.Errorf("%s %q must be four octal digits starting with 0, e.g. 0664", f[0], f[1])
 		}
 	}
-	if s.TimeMachineMaxGB < 0 || s.TimeMachineMaxGB > MaxTimeMachineGB {
-		return fmt.Errorf("the Time Machine size limit must be between 1 and %d GB, or 0 for no limit", MaxTimeMachineGB)
-	}
-	if s.TimeMachineMaxGB != 0 && !s.TimeMachine {
-		return errors.New("a Time Machine size limit is set but Time Machine is off; turn it on or set the limit to 0")
-	}
-	if s.TimeMachine && s.Access != AccessPrivate {
-		return errors.New("Time Machine needs a signed-in user: set access to private and list the users who back up to it")
-	}
-	if s.TimeMachine && s.RecycleBin {
-		return errors.New(TimeMachineRecycleBinMsg)
-	}
 	return nil
 }
 
 // VFSModules lists the Samba vfs modules a share loads, in the order Samba
-// stacks them, or nil for none. catia fruit streams_xattr is the stack
-// vfs_fruit documents; recycle goes below it, so a file deleted from a Mac
-// is moved to the recycle bin after fruit has dealt with its streams.
+// stacks them, or nil for none.
 func (s *SMB) VFSModules() []string {
-	var mods []string
-	if s.TimeMachine {
-		mods = append(mods, "catia", "fruit", "streams_xattr")
-	}
 	if s.RecycleBin {
-		mods = append(mods, "recycle")
+		return []string{"recycle"}
 	}
-	return mods
+	return nil
 }
 
 func (n *NFS) validate() error {
