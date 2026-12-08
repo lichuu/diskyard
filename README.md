@@ -1,9 +1,13 @@
 # diskyard
 
-A small web console for SMB and NFS shares on a Linux server you already run.
-It is one static binary with the UI inside it. It does not want to be your
-operating system: it manages shares and share users, and leaves everything
-else on the host alone.
+A console for the file server you already run. diskyard manages SMB and NFS
+shares and the people who use them, and tells you whether the disks, pools
+and backups behind them are healthy, from a web page, a command line, or an
+AI assistant. It is one static binary with the page inside it.
+
+It does not want to be your operating system. It owns two generated files and
+leaves everything else on the host alone, so it sits beside what is already
+there on Debian, Ubuntu, Arch or a Proxmox host.
 
 **Status: early, before 1.0.** It runs as root and writes Samba and NFS
 configuration. Read [DESIGN.md](DESIGN.md) before trusting it with a server,
@@ -25,6 +29,14 @@ design is deliberately small so that a person can read all of it.
 
 The screenshots are of the demo (`diskyard demo`), so everything in them is sample data.
 
+## Try it
+
+The demo is a pretend server with sample shares, disks and backups. It runs no
+system command, needs no password, and refuses to run as root:
+
+    make build                               # needs only Docker
+    ./diskyard demo --listen 127.0.0.1:8481  # then open http://127.0.0.1:8481
+
 ## What it does
 
 - Shares: a folder, plus who may reach it over SMB (everyone, everyone
@@ -35,7 +47,8 @@ The screenshots are of the demo (`diskyard demo`), so everything in them is samp
   files on disk no longer match what it stored.
 - Folders: browse the share roots, create a folder, set its group and mode.
 - Per share: a recycle bin for files deleted over SMB.
-- Storage: disks and their health, ZFS, Btrfs and md pools, and what is wrong.
+- Storage: disks and their health (SMART), and ZFS, mdadm, SnapRAID and
+  mergerfs pools, with what is wrong said in a sentence.
 - Backups: whether your restic, Borg or Proxmox Backup Server backups are
   recent, and which shares they cover. It reports; it does not run them.
 - Who is connected over SMB and NFS right now.
@@ -196,13 +209,6 @@ clears. `diskyard alerts test` sends a test message to every destination.
 With single sign-on, `viewer_groups`, `viewer_emails` or `viewer_subjects` in
 the `oidc` block let people see everything and change nothing.
 
-## Demo
-
-    diskyard demo --listen 127.0.0.1:8481
-
-A pretend server with sample shares, disks and backups, no password, reset
-every 30 minutes. It runs no system command and refuses to run as root.
-
 ## Develop
 
     make dev      # http://127.0.0.1:8480 against a fake host in .dev/run; password "dev-password"
@@ -216,18 +222,15 @@ work, `npm run dev` in `ui/` serves it with hot reload against `make dev`.
 
 ## Roadmap
 
-In this order:
+Not built yet, roughly in this order:
 
-1. A command line and an MCP server alongside the web console, and a demo
-   mode with sample data.
-2. Read-only storage status: ZFS, mdadm, SnapRAID, mergerfs, SMART.
-3. Read-only backup status, per share: when a folder was last backed up, how
-   large the backup is, and whether it was verified. restic first, then Borg
-   (through borgmatic), Proxmox Backup Server, and Kopia.
-4. Routine operations such as scrubs.
+1. Packages (`.deb` and Arch) and tagged releases with built binaries.
+2. HTTPS without a reverse proxy, from a certificate file.
+3. Routine operations: start a scrub or a check from the page, with history.
+4. Btrfs and LVM in the storage view.
 
-diskyard reports on backups; it does not schedule or run them. Details in
-[DESIGN.md](DESIGN.md).
+diskyard reports on backups; it does not schedule or run them, and that will
+not change. The reasoning behind each decision is in [DESIGN.md](DESIGN.md).
 
 ## Licence
 
