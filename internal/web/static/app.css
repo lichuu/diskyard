@@ -655,3 +655,16 @@ dialog.confirm { max-height: calc(100dvh - 2rem - env(safe-area-inset-top) - env
   .tab { padding-block: 0.4rem; }
   .status .btn { min-height: 2.25rem; }
 }
+
+/* Controls are pressed, not read: a long press must not select their words
+   or raise the phone's copy bubble. Text in the page stays selectable. */
+button, .btn, .tab, summary, label.check, .wordmark { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* A keyboard shortcut means nothing on a touch screen. */
+@media (hover: none) { .goto kbd { display: none; } }
+/* With the sidebar, the bottom safe area is the sidebar's and the page's own
+   padding; on the body it made the document taller than the screen, so the
+   whole app could be dragged up. */
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) {
+  body { padding-bottom: 0; }
+  main { padding-bottom: calc(3rem + env(safe-area-inset-bottom)); }
+}
