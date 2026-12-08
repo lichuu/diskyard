@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from './lib/api';
-  import { asking, canChange, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
+  import { asking, canChange, navigate, resume, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
+  import InstallApp from './components/InstallApp.svelte';
   import Modal from './components/Modal.svelte';
+  import Palette, { type Entry } from './components/Palette.svelte';
   import Notices from './components/Notices.svelte';
   import SignIn from './components/SignIn.svelte';
   import Shares from './components/Shares.svelte';
@@ -35,11 +37,52 @@
   const inMore = $derived(tabs.some((t) => t.more && t.id === ui.view));
 
   function go(id: Tab) {
-    ui.view = id;
+    navigate(id);
     moreOpen = false;
   }
 
-  onMount(start);
+  // The Go to box: Ctrl K, or Cmd K on a Mac.
+  let paletteOpen = $state(false);
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  function setTheme(t: Theme) {
+    window.diskyardTheme?.set(t);
+    dispatchEvent(new Event('diskyard-theme'));
+  }
+  function entries(): Entry[] {
+    const out: Entry[] = tabs.map((t) => ({ label: t.label, kind: 'Section', run: () => navigate(t.id) }));
+    const open = (name: string) => {
+      ui.wanted = name;
+      navigate('shares');
+    };
+    if (canChange()) out.push({ label: 'New share', kind: 'Action', words: 'add create', run: () => open('') });
+    for (const s of ui.data?.shares ?? []) out.push({ label: s.name, kind: 'Share', words: `${s.path} ${s.comment}`, run: () => open(s.name) });
+    out.push(
+      { label: 'Light theme', kind: 'Action', words: 'appearance colours', run: () => setTheme('light') },
+      { label: 'Dark theme', kind: 'Action', words: 'appearance colours night', run: () => setTheme('dark') },
+      { label: 'Match the system theme', kind: 'Action', words: 'appearance colours auto', run: () => setTheme('system') },
+      { label: 'Sign out', kind: 'Action', words: 'log out leave', run: signOut },
+    );
+    return out;
+  }
+
+  onMount(() => {
+    start();
+    const keys = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (!ui.session?.authenticated || !ui.data) return;
+      e.preventDefault();
+      if (!document.querySelector('dialog[open]')) paletteOpen = true;
+    };
+    addEventListener('keydown', keys);
+    const seen = () => {
+      if (document.visibilityState === 'visible') resume();
+    };
+    document.addEventListener('visibilitychange', seen);
+    return () => {
+      document.removeEventListener('visibilitychange', seen);
+      removeEventListener('keydown', keys);
+    };
+  });
 
   async function signOut() {
     try {
@@ -63,7 +106,7 @@
 
 {#if ui.unreachable}
   <div class="signin"><div class="card">
-    <div class="wordmark">diskyard</div>
+    <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
     <p class="error">diskyard could not be reached: {ui.unreachable}</p>
     <div><button class="btn" type="button" onclick={() => location.reload()}>Try again</button></div>
   </div></div>
@@ -74,14 +117,16 @@
 {:else}
   <div class="shell">
     <header class="top">
-      <div class="wordmark">diskyard</div>
+      <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
       <nav class="tabs" aria-label="Sections">
         {#each tabs as t (t.id)}
-          <button class={t.more ? 'tab extra' : 'tab'} type="button" aria-current={ui.view === t.id ? 'page' : undefined} onclick={() => go(t.id)}>{t.label}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}</button>
+          <button class={t.more ? 'tab extra' : 'tab'} type="button" aria-current={ui.view === t.id ? 'page' : undefined} title={t.id === 'alerts' && ui.problems ? `${ui.problems} now` : undefined} onclick={() => go(t.id)}>{t.label}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}</button>
         {/each}
-        <button class="tab more" type="button" aria-current={inMore ? 'page' : undefined} aria-haspopup="dialog" onclick={() => (moreOpen = true)}>More{#if drifted}<span class="flag"><span class="sr">, files out of sync</span></span>{/if}</button>
+        <button class="tab more" type="button" aria-current={inMore ? 'page' : undefined} aria-haspopup="dialog" title={ui.problems ? `${ui.problems} alerts now` : undefined} onclick={() => (moreOpen = true)}>More{#if ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{:else if drifted}<span class="flag"><span class="sr">, files out of sync</span></span>{/if}</button>
       </nav>
       <div class="status">
+        <button class="btn quiet goto" type="button" aria-haspopup="dialog" aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} onclick={() => (paletteOpen = true)}>Go to<kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl K'}</kbd></button>
+        <InstallApp />
         <ThemeSwitch />
         <button class="btn quiet" type="button" onclick={signOut}>Sign out</button>
       </div>
@@ -127,12 +172,17 @@
     <h2>More</h2>
     <div class="more-list">
       {#each tabs.filter((t) => t.more) as t (t.id)}
-        <button class="btn" type="button" aria-current={ui.view === t.id ? 'page' : undefined} onclick={() => go(t.id)}>{t.label}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}</button>
+        <button class="btn" type="button" aria-current={ui.view === t.id ? 'page' : undefined} title={t.id === 'alerts' && ui.problems ? `${ui.problems} now` : undefined} onclick={() => go(t.id)}>{t.label}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}</button>
       {/each}
+      <InstallApp />
       <ThemeSwitch />
       <button class="btn" type="button" onclick={() => { moreOpen = false; signOut(); }}>Sign out</button>
     </div>
   </Modal>
+{/if}
+
+{#if paletteOpen}
+  <Palette entries={entries()} onclose={() => (paletteOpen = false)} />
 {/if}
 
 {#if asking.current}

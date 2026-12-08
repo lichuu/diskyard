@@ -35,9 +35,9 @@ launch)
 			-e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -v "$repo":/src -w /src golang:1-bookworm \
 			go build -ldflags "-X main.version=$version" -o .dev/verify/diskyard ./cmd/diskyard
 	fi
-	if [ ! -d "$work/pw/node_modules/playwright-core" ]; then
-		echo "installing playwright-core into .dev/verify/pw"
-		npm install --prefix "$work/pw" --no-audit --no-fund --silent playwright-core
+	if [ ! -d "$work/pw/node_modules/playwright-core" ] || [ ! -d "$work/pw/node_modules/axe-core" ]; then
+		echo "installing playwright-core and axe-core into .dev/verify/pw"
+		npm install --prefix "$work/pw" --no-audit --no-fund --silent playwright-core axe-core
 	fi
 	rm -rf "$work/host"
 	echo "$version" >"$work/version"

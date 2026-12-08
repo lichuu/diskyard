@@ -74,14 +74,19 @@ stops at the first failure with a `failure.png`.
 | `see=<text>` / `gone=<text>` | waits up to 5 s for text to be visible / not visible |
 | `shot=<name>` | screenshot into the run's evidence directory |
 | `aria=<name>` | ARIA snapshot of the open dialog, or the page |
+| `goto=<section>` | opens a section by its address, e.g. `goto=backups` |
+| `look=<name>` | fails on a layout fault (`look.js`: sideways scroll, a broken word, a wrapped label, cut-off text, overlap, a control too small for a finger) or an accessibility fault (axe-core, WCAG 2.2 A and AA) |
+| `sweep` | `look` at every section and the dialogs opened most |
+| `true=<js>` | waits up to 5 s for the expression to be true in the page |
+| `js=<js>` | prints what the expression gives; for finding out why a `look` failed |
 
 While a dialog is open (the share editor, a confirmation), `click`, `fill`,
 `select` and `toggle` act inside it. Screen sizes: the default is 1360 x 860;
-`--phone` is 390 x 844; `--fold-closed` is 383 x 678, a folding phone's outer
-display, which gets the bottom bar; `--fold-open` is 890 x 626, its inner
-display held landscape, which gets the sidebar.
-`--dark` asks for the dark colour scheme.
-Quote every step: they contain `|` and spaces.
+`--phone` is 390 x 844. A folding phone (iPhone Duo's sizes in Safari 27.1):
+`--fold-closed` is 382 x 580, the outer display, which gets the bottom bar;
+`--fold-open` is 669 x 867, the inner display upright, and `--fold-wide` is
+951 x 585, the inner display on its side; both get the sidebar. `back` goes
+back one step, as the back button or a back swipe does.
 
 Stable handles: tabs are buttons named `Shares`, `Users`, `Files`; each share
 row opens with `row=<name>`; the editor's fields are

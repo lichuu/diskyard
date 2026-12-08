@@ -24,6 +24,7 @@ export function smbSummary(smb: SMB): Summary {
     const who = writers.length ? `${list(writers)} can write` : 'Nobody can write';
     return { on: true, main: 'Everyone reads', detail: [who, hidden].filter(Boolean).join('. ') };
   }
+  if (!writers.length && !readers.length) return { on: true, main: 'Nobody yet', detail: ['No users chosen', hidden].filter(Boolean).join('. ') };
   const parts: string[] = [];
   if (writers.length) parts.push(`${list(writers)} can write`);
   if (readers.length) parts.push(`${list(readers)} can read`);
@@ -37,6 +38,7 @@ export function smbSummary(smb: SMB): Summary {
 export function nfsSummary(nfs: NFS): Summary {
   if (!nfs.enabled) return { on: false, main: 'Off', detail: '' };
   const clients = nfs.clients || [];
+  if (!clients.length) return { on: true, main: 'No hosts yet', detail: '' };
   const hosts = clients.map((c) => (c.host === '*' ? 'any host' : c.host));
   const ro = clients.filter((c) => c.readOnly).length;
   let detail = 'Read and write';

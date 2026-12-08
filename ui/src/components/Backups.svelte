@@ -4,6 +4,7 @@
   import { fail, toast } from '../lib/store.svelte';
   import { ago, bytes } from '../lib/format';
   import type { BackupsView } from '../lib/types';
+  import BackupJob from './BackupJob.svelte';
 
   let view = $state<BackupsView | null>(null);
   let asked = $state(false);
@@ -18,8 +19,9 @@
   onMount(load);
 
   // A check runs in the background on the server; look again until it is done.
+  // A running job is watched the same way.
   $effect(() => {
-    if (!view?.checking) return;
+    if (!view?.checking && !view?.backups?.some((b) => b.job?.running)) return;
     const t = setTimeout(load, 3000);
     return () => clearTimeout(t);
   });
@@ -36,7 +38,7 @@
     asked = false;
   }
 
-  const kinds: Record<string, string> = { restic: 'restic', borg: 'Borg', pbs: 'Proxmox Backup Server' };
+  const kinds: Record<string, string> = { restic: 'restic', borg: 'Borg', pbs: 'Proxmox Backup Server', kopia: 'Kopia' };
   const words: Record<string, string> = { ok: 'Up to date', stale: 'Out of date', failed: 'Could not be read', never: 'No backups yet', unknown: 'Not checked' };
   const tone: Record<string, string> = { ok: 'healthy', stale: 'degraded', failed: 'failed', never: 'degraded', unknown: 'unknown' };
 
@@ -47,7 +49,7 @@
 <div class="heading">
   <div>
     <h1>Backups</h1>
-    <p>When each backup last ran and which shares it covers. diskyard reads what your backup tools made; it does not run or change them.</p>
+    <p>When each backup last ran and which shares it covers. diskyard runs the backups that have a job here, and only reads the rest.</p>
   </div>
   <div class="spacer"></div>
   {#if backups.length}
@@ -60,7 +62,7 @@
 {:else if backups.length === 0}
   <div class="empty">
     <h2>No backups are set up to watch</h2>
-    <p class="muted">Tell diskyard where your restic, Borg or Proxmox Backup Server backups are by adding a <span class="path">backups</span> list to <span class="path">/etc/diskyard/config.json</span>, then restart diskyard. The README has an example.</p>
+    <p class="muted">Tell diskyard where your restic, Borg, Kopia or Proxmox Backup Server backups are by adding a <span class="path">backups</span> list to <span class="path">/etc/diskyard/config.json</span>, then restart diskyard. The README has an example.</p>
   </div>
 {:else}
   {#each view.problems ?? [] as p (p.key)}
@@ -90,6 +92,7 @@
           {/if}
         {/if}
         {#if b.checkedAt}<p class="muted small">Checked {ago(b.checkedAt)}.</p>{/if}
+        {#if b.job}<BackupJob name={b.name} job={b.job} changed={load} />{/if}
       </section>
     {/each}
   </div>

@@ -114,8 +114,10 @@
               <small>{used.length ? `Listed on ${list(used)}` : 'Not on any share yet'}</small>
             </div>
             {#if canChange()}
-              <button class="btn" type="button" onclick={() => openChange(u.name)}>Change password</button>
-              <button class="btn danger" type="button" onclick={() => remove(u)}>Delete</button>
+              <div class="acts">
+                <button class="btn" type="button" onclick={() => openChange(u.name)}>Change password</button>
+                <button class="btn danger" type="button" onclick={() => remove(u)}>Delete</button>
+              </div>
             {/if}
           {/if}
         </div>

@@ -93,7 +93,7 @@ input:focus-visible, select:focus-visible { outline-offset: 0; border-color: var
 input.path { font-size: 0.875rem; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1rem; height: 1rem; margin: 0; }
 
-label.field { display: grid; gap: 0.3rem; }
+label.field { display: grid; gap: 0.3rem; align-content: start; }
 label.field > span { font-weight: 600; font-size: var(--s-1); }
 .hint { color: var(--muted); font-size: var(--s-1); overflow-wrap: anywhere; }
 .field { min-width: 0; }
@@ -101,19 +101,28 @@ label.check { display: flex; gap: 0.55rem; align-items: center; cursor: pointer;
 
 /* ---------- page frame ---------- */
 
-/* Two layouts from one piece of markup. Small screens (phones, and a folding
-   phone's outer display, about 383 x 678): a one-line top bar and the sections
-   in a floating bar at the bottom, where a thumb reaches. Wide screens: the
-   same header becomes a sidebar. Wide starts at 860px so a folding phone's
-   inner display held landscape (about 890 x 626) gets the sidebar, but it also
-   needs 480px of height below 1024px so a phone on its side does not. */
+/* Two layouts from one piece of markup. Narrow screens (phones, and a folding
+   phone closed: 382 wide on iPhone Duo's outer display, 385 for two windows
+   side by side): a one-line top bar and the sections in a floating bar at the
+   bottom, where a thumb reaches. Wider screens: the same header becomes a
+   sidebar listing every section. Wide starts at 640px so a folding phone held
+   open gets the sidebar in both poses (669 x 867 upright, 951 x 585 on its
+   side), with the sidebar narrower on the smaller of the two. Below 1024px it
+   also needs 480px of height, so a phone on its side (594 x 368 closed) keeps
+   the bottom bar. Sizes are WebKit's for Safari 27.1; nothing here names a
+   device, the layout only follows the room there is. */
 .top {
   display: flex; align-items: center; gap: 1rem;
   padding: 0.7rem clamp(1rem, 4vw, 2.5rem);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-.wordmark { font-size: var(--s2); font-weight: 850; letter-spacing: -0.035em; }
+.wordmark { display: flex; align-items: center; gap: 0.5em; font-size: var(--s2); font-weight: 850; letter-spacing: -0.035em; }
+/* The app icon beside the name: a tile in the text colour, so it turns light on a dark page. */
+.wordmark .mark { flex: none; height: 1.45em; width: 1.45em; }
+.wordmark .mark .tile { fill: var(--ink); }
+.wordmark .mark .ring { stroke: var(--surface); }
+.wordmark .mark .hub { fill: light-dark(#3cc0a4, #0b7f68); }
 .wordmark span { color: var(--muted); font-weight: 500; }
 
 .status { display: flex; align-items: center; gap: 0.25rem; margin-left: auto; }
@@ -124,27 +133,31 @@ label.check { display: flex; gap: 0.55rem; align-items: center; cursor: pointer;
 .flag { display: inline-block; width: 0.5rem; height: 0.5rem; margin-left: 0.4rem; border-radius: 50%; background: var(--warn); vertical-align: 0.1em; }
 
 .tabs {
-  position: fixed; z-index: 5; left: 50%; translate: -50% 0;
+  /* Centred in the safe area: a folding phone's outer display keeps a column
+     of controls down one side, so the left and right insets can differ. */
+  position: fixed; z-index: 5; left: calc(50% + (env(safe-area-inset-left) - env(safe-area-inset-right)) / 2); translate: -50% 0;
   bottom: max(0.75rem, calc(env(safe-area-inset-bottom) - 0.5rem));
   display: flex; gap: 0.15rem; padding: 0.3rem;
-  width: min(26rem, calc(100% - 1.5rem));
+  width: min(26rem, calc(100% - 1.5rem - env(safe-area-inset-left) - env(safe-area-inset-right)));
   background: var(--surface); border: 1px solid var(--line); border-radius: 999px;
   box-shadow: 0 8px 24px light-dark(rgba(23, 33, 44, 0.16), rgba(0, 0, 0, 0.5));
 }
 .tab {
-  flex: 1; min-height: 2.75rem; padding: 0.4rem 0.8rem; border: 0; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+  flex: 1; min-height: 2.75rem; padding: 0.4rem 0.6rem; border: 0; border-radius: 999px;
   background: none; font-weight: 600; color: var(--muted); cursor: pointer;
 }
-.tab:hover { color: var(--ink); }
+@media (hover: hover) { .tab:hover { color: var(--ink); } }
 .tab[aria-current="page"] { background: var(--sunken); color: var(--ink); }
 
-@media (min-width: 1024px), (min-width: 860px) and (min-height: 480px) {
-  .shell { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); min-height: 100dvh; }
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) {
+  .shell { display: grid; grid-template-columns: calc(clamp(11.5rem, 21vw, 13.5rem) + env(safe-area-inset-left)) minmax(0, 1fr); min-height: 100dvh; }
   .top {
     position: sticky; top: 0; height: 100dvh;
     flex-direction: column; align-items: stretch; gap: 1.75rem;
-    padding: 1.4rem 0.9rem 1rem;
+    padding: max(1.4rem, env(safe-area-inset-top)) 0.9rem max(1rem, env(safe-area-inset-bottom)) calc(0.9rem + env(safe-area-inset-left));
     border-bottom: 0; border-right: 1px solid var(--line);
+    overflow-y: auto;
   }
   .top .wordmark { padding: 0 0.65rem; }
   .tabs {
@@ -152,7 +165,7 @@ label.check { display: flex; gap: 0.55rem; align-items: center; cursor: pointer;
     flex-direction: column; gap: 0.15rem; padding: 0;
     background: none; border: 0; border-radius: 0; box-shadow: none;
   }
-  .tab { flex: none; min-height: 0; padding: 0.5rem 0.65rem; border-radius: 5px; text-align: left; }
+  .tab { flex: none; justify-content: flex-start; min-height: 0; padding: 0.5rem 0.65rem; border-radius: 5px; text-align: left; }
   .status { flex-direction: column; align-items: stretch; gap: 0.15rem; margin: auto 0 0; }
   .status .btn { justify-content: flex-start; text-align: left; padding-inline: 0.65rem; }
   .theme .name { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; }
@@ -160,14 +173,14 @@ label.check { display: flex; gap: 0.55rem; align-items: center; cursor: pointer;
 
 /* The demo strip is quiet on purpose: it is a fact about the page, not a warning. */
 .demo {
-  padding: 0.45rem clamp(1rem, 4vw, 2.5rem);
+  padding: 0.45rem max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-right)) 0.45rem max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-left));
   background: var(--sunken); border-bottom: 1px solid var(--line);
   color: var(--muted); font-size: var(--s-1);
 }
 .demo strong { color: var(--ink); font-weight: 700; }
 
-main { max-width: 70rem; padding: 1.5rem clamp(1rem, 4vw, 2.5rem) 7rem; }
-@media (min-width: 1024px), (min-width: 860px) and (min-height: 480px) { main { padding-block: 2.25rem 5rem; } }
+main { max-width: 70rem; padding: 1.5rem max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-right)) 7rem max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-left)); }
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) { main { padding-block: 2.25rem 5rem; } }
 
 .heading { display: flex; align-items: end; gap: 1rem; margin-bottom: 1.5rem; }
 .heading p { color: var(--muted); margin-top: 0.3rem; max-width: 46rem; }
@@ -223,6 +236,7 @@ main { max-width: 70rem; padding: 1.5rem clamp(1rem, 4vw, 2.5rem) 7rem; }
 .rows > .row { display: flex; align-items: center; gap: 1rem; padding: 0.85rem 1.25rem; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .rows > .row:last-child { border-bottom: 0; }
 .rows .who { flex: 1; min-width: 12rem; }
+.rows .acts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .rows .who b { font-size: var(--s1); font-weight: 700; }
 .rows .who small { display: block; color: var(--muted); font-size: var(--s-1); }
 
@@ -255,6 +269,41 @@ dialog {
 }
 dialog::backdrop { background: rgba(14, 21, 28, 0.55); }
 
+/* A dialog rises a little as it opens; a section fades into the next. Both
+   are short, and neither happens for someone who asked for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] { transition: opacity 0.14s ease-out, translate 0.14s ease-out; }
+  dialog[open]::backdrop { transition: opacity 0.14s ease-out; }
+  @starting-style {
+    dialog[open] { opacity: 0; translate: 0 0.6rem; }
+    dialog[open]::backdrop { opacity: 0; }
+  }
+  main { view-transition-name: page; }
+  ::view-transition-group(*) { animation-duration: 0.13s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
+}
+
+/* ---------- the Go to box ---------- */
+dialog.palette { width: min(34rem, calc(100vw - 2rem)); margin-top: min(14vh, 7rem); overflow: hidden; }
+.palette .ask {
+  display: block; width: 100%; padding: 1rem 1.15rem; border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+  background: none; color: var(--ink); font: 500 var(--s1)/1.4 var(--sans);
+}
+.palette .ask:focus-visible { outline: 0; box-shadow: inset 0 -2px 0 var(--ink); }
+.palette ul { list-style: none; margin: 0; padding: 0.4rem; max-height: min(22rem, 52vh); overflow-y: auto; overscroll-behavior: contain; }
+.palette li { display: flex; align-items: baseline; gap: 1rem; padding: 0.55rem 0.75rem; border-radius: 5px; cursor: pointer; }
+.palette li span { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.palette li small { margin-left: auto; color: var(--muted); font-size: var(--s-1); white-space: nowrap; }
+.palette li[aria-selected="true"] { background: var(--sunken); }
+.palette .none { padding: 0.9rem 1.15rem 1.2rem; color: var(--muted); }
+.goto { display: none; }
+.goto kbd { margin-left: auto; padding: 0.05rem 0.35rem; border: 1px solid var(--line); border-radius: 4px; font: 500 0.6875rem/1.4 var(--sans); color: var(--muted); white-space: nowrap; }
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) {
+  .status .goto { display: inline-flex; gap: 0.75rem; }
+}
+
 dialog.editor { width: min(74rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); }
 .editor form { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; max-height: calc(100vh - 2rem); }
 .editor .bar { display: flex; align-items: center; gap: 1rem; padding: 1.1rem 1.5rem; border-bottom: 1px solid var(--line); }
@@ -275,7 +324,7 @@ dialog.editor { width: min(74rem, calc(100vw - 2rem)); max-height: calc(100vh - 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .editor .fields > * { min-width: 0; }
 .group { display: grid; gap: 1rem; }
-.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
 
 .proto-head { display: flex; align-items: center; gap: 0.7rem; padding-bottom: 0.6rem; border-bottom: 2px solid var(--line); }
 .proto-head.smb { border-bottom-color: var(--smb); }
@@ -297,7 +346,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; grid-t
 .client { display: grid; gap: 0.75rem; padding: 0.85rem; border: 1px solid var(--line); border-radius: 6px; }
 .client .line { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: 0.75rem; align-items: end; }
 
-details > summary { cursor: pointer; font-weight: 600; font-size: var(--s-1); color: var(--muted); }
+details > summary { cursor: pointer; font-weight: 600; font-size: var(--s-1); color: var(--muted); padding-block: 0.3rem; }
 details[open] > summary { margin-bottom: 0.9rem; }
 
 dialog.confirm { width: min(30rem, calc(100vw - 2rem)); padding: 1.5rem; }
@@ -325,18 +374,26 @@ dialog.confirm label.field { margin-bottom: 1.25rem; }
 
 /* ---------- narrow screens ---------- */
 
-@media (max-width: 52rem) {
+/* The page is measured by its own width, not the screen's: beside the
+   sidebar on a folding phone held open it is about as wide as a phone. */
+.page { container: page / inline-size; }
+@container page (max-width: 52rem) {
   .deck-head { display: none; }
   .share { grid-template-columns: 1fr; gap: 0.75rem; }
   .lane .proto { display: inline; font-weight: 700; margin-right: 0.35em; }
+  .inline-form { grid-template-columns: minmax(0, 1fr); }
+  .heading { flex-wrap: wrap; }
+}
+/* Dialogs cover the screen, so they go by the screen. */
+@media (max-width: 52rem) {
   .editor .body { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .editor .fields, .editor .written { overflow: visible; }
   .editor .written { border-left: 0; border-top: 1px solid var(--line); }
-  .editor .foot { flex-wrap: wrap; }
+  /* One row of buttons where they fit, so the fields keep the height. */
+  .editor .foot { flex-wrap: wrap; gap: 0.5rem; padding: 0.75rem 1rem; }
   .editor .foot .spacer { display: none; }
-  .editor .foot .btn { flex: 1 1 auto; }
+  .editor .foot .btn { flex: 1 1 auto; padding-inline: 0.7rem; }
   .inline-form, .pair, .client .line, .people .person { grid-template-columns: minmax(0, 1fr); }
-  .heading { flex-wrap: wrap; }
 }
 
 /* ---------- installed app ---------- */
@@ -344,10 +401,10 @@ dialog.confirm label.field { margin-bottom: 1.25rem; }
 .top { padding-top: max(0.9rem, env(safe-area-inset-top)); padding-left: max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-left)); padding-right: max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-right)); }
 body { padding-bottom: env(safe-area-inset-bottom); }
 #toasts { bottom: calc(5rem + env(safe-area-inset-bottom)); }
-@media (min-width: 1024px), (min-width: 860px) and (min-height: 480px) { #toasts { bottom: calc(1.5rem + env(safe-area-inset-bottom)); } }
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) { #toasts { bottom: calc(1.5rem + env(safe-area-inset-bottom)); } }
 
 /* ---------- theme switch ---------- */
-.theme { display: inline-flex; align-items: center; gap: 0.45rem; color: var(--muted); }
+.theme { display: inline-flex; align-items: center; gap: 0.45rem; color: var(--muted); white-space: nowrap; }
 .theme .glyph { width: 0.85rem; height: 0.85rem; border-radius: 50%; border: 1.5px solid currentColor; }
 .theme .glyph.light { background: transparent; }
 .theme .glyph.dark { background: currentColor; }
@@ -404,16 +461,16 @@ a.btn { display: inline-block; text-decoration: none; }
   padding: 0.7rem 1.25rem; border-bottom: 1px solid var(--line);
 }
 .activity li:last-child { border-bottom: 0; }
-.activity .what { overflow-wrap: anywhere; }
+.activity .what { overflow-wrap: anywhere; min-width: 0; }
 .activity .why { margin-left: 0.6rem; color: var(--warn); font-size: var(--s-1); font-weight: 600; }
 .activity time { text-align: right; }
-
-@media (max-width: 52rem) {
+/* These follow the rules they change, or the ones above would win. */
+@container page (max-width: 52rem) {
   .disk { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
-  .activity li { grid-template-columns: minmax(0, 1fr) auto; }
+  .activity li { grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 1rem; }
   .activity .what { grid-column: 1 / -1; }
-  .activity time { text-align: right; }
 }
+
 
 /* ---------- More: the sections that do not fit the bottom bar ---------- */
 /* Small screens only: the sidebar has room for everything. */
@@ -422,8 +479,8 @@ a.btn { display: inline-block; text-decoration: none; }
 .more-list .btn { justify-content: flex-start; min-height: 2.75rem; }
 .more-list .btn[aria-current="page"] { background: var(--sunken); }
 .more-list .theme .name { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
-@media (min-width: 1024px), (min-width: 860px) and (min-height: 480px) {
-  .tab.extra { display: block; }
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) {
+  .tab.extra { display: flex; }
   .top .status .btn { display: inline-flex; }
   .tab.more { display: none; }
 }
@@ -462,3 +519,74 @@ label.check.tall small { display: block; color: var(--muted); font-size: var(--s
 .howto p { margin: 0 0 0.6rem; }
 .howto pre { margin: 0 0 0.6rem; padding: 0.75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; font-size: var(--s-1); }
 textarea.secret { font-family: var(--mono); font-size: var(--s-1); resize: none; word-break: break-all; }
+
+/* ---------- backup jobs ---------- */
+
+.job { display: grid; gap: 0.7rem; margin-top: 0.4rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
+.job .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.45rem 1rem; margin: 0; font-size: var(--s-1); }
+.job .facts dt { color: var(--muted); }
+.job .facts dd { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; }
+.job .facts .detail { flex-basis: 100%; overflow-wrap: anywhere; }
+.job .working { margin: 0; font-size: var(--s-1); font-weight: 600; }
+.job .working::before { content: ""; display: inline-block; width: 0.55rem; height: 0.55rem; margin-right: 0.5rem; border-radius: 50%; background: var(--smb); animation: working 1.4s ease-in-out infinite; }
+@keyframes working { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .job .working::before { animation: none; } }
+.job .sources { margin: 0 0 0.6rem; padding: 0; list-style: none; display: grid; gap: 0.3rem; font-size: var(--s-1); overflow-wrap: anywhere; }
+.job .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.bad { color: var(--danger); }
+
+dialog.joblog { width: min(64rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); }
+.joblog .bar { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.5rem; border-bottom: 1px solid var(--line); }
+.joblog .bar h2 { margin: 0; }
+.joblog .bar .spacer { flex: 1; }
+.joblog .body { padding: 1.25rem 1.5rem 1.5rem; overflow: auto; max-height: calc(100vh - 8rem); }
+.joblog .history { width: 100%; border-collapse: collapse; font-size: var(--s-1); }
+.joblog .history th { text-align: left; font-weight: 600; color: var(--muted); padding: 0 0.75rem 0.5rem 0; }
+.joblog .history td { padding: 0.5rem 0.75rem 0.5rem 0; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.joblog .history td:not(:last-child) { white-space: nowrap; }
+.joblog .logpick { display: flex; gap: 0.25rem; margin: 1.5rem 0 0.6rem; }
+.joblog .logpick [aria-pressed="true"] { background: var(--sunken); font-weight: 600; }
+.joblog .logtext { margin: 0; padding: 0.9rem 1rem; background: var(--sunken); border-radius: 6px; font-size: var(--s-1); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; }
+@media (max-width: 48rem) {
+  .joblog .history thead { display: none; }
+  .joblog .history tr { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 0.75rem; padding: 0.6rem 0; border-top: 1px solid var(--line); }
+  .joblog .history td { border: 0; padding: 0; }
+  .joblog .history td:last-child { grid-column: 1 / -1; }
+}
+
+/* ---------- the installed app, and touch ---------- */
+
+/* How many alerts there are, on the Alerts entry. */
+.count { display: inline-block; min-width: 1.25rem; margin-left: 0.4rem; padding: 0 0.35rem; border-radius: 999px; background: var(--warn); color: var(--surface); font-size: 0.75rem; font-weight: 700; line-height: 1.25rem; text-align: center; vertical-align: 0.05em; }
+
+html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+button, .btn, .tab, summary, label.check { touch-action: manipulation; }
+.tabs, .top .wordmark { -webkit-user-select: none; user-select: none; }
+/* A sheet scrolls by itself: reaching its end must not drag the page behind it. */
+dialog, dialog .body, .folders { overscroll-behavior: contain; }
+/* Fingers need more room than a pointer does. */
+@media (pointer: coarse) {
+  .btn, .more-list .btn { min-height: 2.75rem; }
+  details > summary { padding-block: 0.65rem; }
+}
+/* Installed, there is no browser around the page: no rubber-band past the top. */
+@media (display-mode: standalone) { html { overscroll-behavior-y: none; } }
+
+/* With the sidebar, the left edge belongs to it: the page beside it only has
+   to clear the right one. */
+@media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) {
+  main { padding-left: clamp(1rem, 4vw, 2.5rem); }
+  .demo { padding-left: clamp(1rem, 4vw, 2.5rem); }
+  .page { padding-top: env(safe-area-inset-top); }
+}
+
+/* A screen that folds down the middle. Where the browser says there are two
+   halves, a small dialog sits in the right-hand one, so its fields and
+   buttons are never on the fold; long pages may scroll across it. Safari 27.1
+   has this behind a setting; where it is off, nothing here applies. */
+@media (horizontal-viewport-segments: 2) {
+  dialog.confirm {
+    margin-left: calc(env(viewport-segment-left 1 0) + 1rem); margin-right: 1rem;
+    width: auto; max-width: calc(env(viewport-segment-width 1 0) - 2rem);
+  }
+}

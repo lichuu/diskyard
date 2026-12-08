@@ -9,7 +9,7 @@
   let loadError = $state('');
 
   let name = $state('');
-  let role = $state<'viewer' | 'admin'>('viewer');
+  let role = $state<'viewer' | 'admin' | 'monitor'>('viewer');
   let error = $state('');
 
   // The key just made. It is held only here, and only until the dialog closes.
@@ -88,6 +88,7 @@
       <select bind:value={role} aria-label="What the key may do">
         <option value="viewer">Look only</option>
         <option value="admin">Look and change</option>
+        <option value="monitor">Health and metrics only</option>
       </select>
     </label>
     <button class="btn primary" type="submit">Create key</button>
@@ -100,7 +101,7 @@
         <div class="row">
           <div class="who"><b>{k.name}</b>
             <small>
-              {k.role === 'admin' ? 'Looks and changes' : 'Looks only'}, starts <span class="path">{k.prefix}</span>,
+              {k.role === 'admin' ? 'Looks and changes' : k.role === 'monitor' ? 'Reads health and metrics only' : 'Looks only'}, starts <span class="path">{k.prefix}</span>,
               made {when(k.createdAt)}, {k.lastUsedAt ? `last used ${ago(k.lastUsedAt)}` : 'never used'}
             </small>
           </div>

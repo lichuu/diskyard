@@ -4,6 +4,13 @@
   const names: Record<Theme, string> = { system: 'System', light: 'Light', dark: 'Dark' };
   let theme = $state<Theme>(window.diskyardTheme?.get() ?? 'system');
 
+  // Something else (the Go to box) may change the theme too.
+  $effect(() => {
+    const changed = () => (theme = window.diskyardTheme?.get() ?? 'system');
+    addEventListener('diskyard-theme', changed);
+    return () => removeEventListener('diskyard-theme', changed);
+  });
+
   function next() {
     theme = order[(order.indexOf(theme) + 1) % order.length];
     window.diskyardTheme?.set(theme);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { canChange } from '../lib/store.svelte';
+  import { canChange, ui } from '../lib/store.svelte';
   import { list, nfsSummary, smbSummary, type Summary } from '../lib/summary';
   import type { Share, View } from '../lib/types';
   import ShareEditor from './ShareEditor.svelte';
@@ -8,6 +8,18 @@
 
   // null: closed. { share: null }: a new share. { share }: that share.
   let editing = $state<{ share: Share | null } | null>(null);
+
+  // A share asked for from the Go to box.
+  $effect(() => {
+    const name = ui.wanted;
+    if (name == null) return;
+    ui.wanted = null;
+    if (name === '') editing = { share: null };
+    else {
+      const share = data.shares.find((s) => s.name === name);
+      if (share) editing = { share };
+    }
+  });
 </script>
 
 {#snippet lane(kind: string, label: string, sum: Summary)}

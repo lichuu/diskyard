@@ -178,7 +178,7 @@ export interface AuditEntry {
 
 export interface BackupStatus {
   name: string;
-  kind: 'restic' | 'borg' | 'pbs';
+  kind: 'restic' | 'borg' | 'pbs' | 'kopia';
   repository: string;
   state: 'ok' | 'stale' | 'failed' | 'never' | 'unknown';
   summary: string;
@@ -187,6 +187,43 @@ export interface BackupStatus {
   maxAgeHours: number;
   coverageKnown: boolean;
   checkedAt: string | null;
+  error: string;
+  job?: BackupJob | null;
+}
+
+// One run of a backup job, or one verification.
+export interface JobRecord {
+  kind: 'backup' | 'verify';
+  trigger: 'schedule' | 'manual' | 'catch-up' | string;
+  started: string;
+  finished: string | null;
+  state: 'running' | 'ok' | 'warning' | 'failed';
+  step: string;
+  error: string;
+  durationSeconds: number;
+  snapshotId: string;
+  summary: { filesNew: number; filesChanged: number; filesUnmodified: number; dataAdded: number; totalFilesProcessed: number; totalBytesProcessed: number } | null;
+  pruned: boolean;
+  sampledFile: string;
+  heartbeatError: string;
+}
+
+export interface JobSchedule { at: string; days: string[] | null; dayOfMonth: number; text: string }
+
+export interface BackupJob {
+  schedule: JobSchedule;
+  nextRun: string | null;
+  running: boolean;
+  runningKind: string;
+  step: string;
+  lastRun: JobRecord | null;
+  lastVerify: JobRecord | null;
+  verifySchedule: JobSchedule | null;
+  nextVerify: string | null;
+  sources: { kind: 'path' | 'lvm' | 'pull' | string; label: string; requireContent: boolean }[] | null;
+  retention: { keepLast: number; keepDaily: number; keepWeekly: number; keepMonthly: number; keepYearly: number; pruneOn: string; maxUnused: string } | null;
+  heartbeat: { kind: string; verify: boolean } | null;
+  startError: string;
   error: string;
 }
 
@@ -233,7 +270,7 @@ export interface FolderList {
 export interface ApiKey {
   id: string;
   name: string;
-  role: 'admin' | 'viewer';
+  role: 'admin' | 'viewer' | 'monitor';
   // The first few characters, enough to recognise a key in a list.
   prefix: string;
   createdAt: string;

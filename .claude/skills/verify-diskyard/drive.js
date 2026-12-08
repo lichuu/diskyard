@@ -11,6 +11,8 @@
 //   select=<label>|<option label>
 //   toggle=<label>         click a checkbox or radio
 //   press=<key>
+//   true=<js>              wait until the expression is true in the page
+//   js=<js>                print what the expression gives
 //   manifest               fail unless the page has a web app manifest that parses without errors
 //   offline                wait for the service worker, cut the network, reload
 //   see=<text>             wait until the text is visible (fails after 5 s)
@@ -32,8 +34,10 @@ const { chromium } = require('playwright-core');
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--phone") phone = true;
     else if (args[i] === "--dark") dark = true;
-    else if (args[i] === "--fold-closed") size = { width: 383, height: 678 };
-    else if (args[i] === "--fold-open") size = { width: 890, height: 626 };
+    else if (args[i] === "--fold-closed") size = { width: 382, height: 580 };
+    else if (args[i] === "--fold-open") size = { width: 669, height: 867 };
+    else if (args[i] === "--fold-wide") size = { width: 951, height: 585 };
+    else if (args[i] === "--narrow") size = { width: 320, height: 568 };
     else if (args[i] === '--run') run = args[++i];
     else steps.push(args[i]);
   }
@@ -54,6 +58,27 @@ const { chromium } = require('playwright-core');
     if (u.pathname.startsWith('/api/') && r.request().method() !== 'GET') requests.push(`${r.request().method()} ${u.pathname} -> ${r.status()}`);
   });
   page.on('pageerror', (e) => note(`PAGE ERROR ${e.message}`));
+
+  // look: layout faults a person would see (look.js) and accessibility faults
+  // (axe-core: WCAG 2.2 A and AA). Either fails the step.
+  const lookFn = require('./look.js');
+  let axeSource = null;
+  try { axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'); } catch { /* reported below */ }
+  const looked = async (what) => {
+    // Let anything that is fading or sliding in finish first.
+    await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))));
+    const faults = await page.evaluate(`(${lookFn.toString()})()`);
+    if (!axeSource) faults.push('axe-core is not installed, so accessibility was not checked (run: verify launch)');
+    else {
+      await page.evaluate(axeSource);
+      const res = await page.evaluate(() => window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }));
+      for (const v of res.violations) faults.push(`accessibility: ${v.help} (${v.id}) at ${v.nodes.slice(0, 2).map((n) => n.target.join(' ')).join(' and ')}${v.nodes.length > 2 ? ` and ${v.nodes.length - 2} more` : ''}`);
+    }
+    if (faults.length) {
+      await page.screenshot({ path: path.join(dir, `look-${what.replace(/\W+/g, '-')}.png`) }).catch(() => {});
+      throw new Error(`${what}: ${faults.join('; ')}`);
+    }
+  };
 
   // While the share editor or a confirmation is open, steps act inside it.
   const scope = async () => ((await page.locator('dialog[open]').count()) ? page.locator('dialog[open]').last() : page);
@@ -76,6 +101,7 @@ const { chromium } = require('playwright-core');
       else if (verb === 'row') await page.getByRole('button', { name: new RegExp('^' + a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' ') }).click();
       else if (verb === 'fill') await root.getByLabel(a, { exact: true }).fill(b);
       else if (verb === 'select') await root.getByLabel(a, { exact: true }).selectOption({ label: b });
+      else if (verb === 'back') { await page.goBack(); await page.waitForTimeout(300); }
       else if (verb === 'toggle') await root.getByLabel(a, { exact: true }).click();
       else if (verb === 'offline') { await page.evaluate(() => navigator.serviceWorker.ready); await page.context().setOffline(true); await page.reload(); }
       else if (verb === 'manifest') {
@@ -87,6 +113,43 @@ const { chromium } = require('playwright-core');
       else if (verb === 'press') await page.keyboard.press(a);
       else if (verb === 'see') await page.getByText(a).first().waitFor({ state: 'visible' });
       else if (verb === 'gone') await page.getByText(a).first().waitFor({ state: 'hidden' });
+      else if (verb === 'goto') { await page.goto(new URL('#/' + a, process.env.DISKYARD_URL).href); await page.waitForTimeout(350); }
+      else if (verb === 'true') {
+        // Asked from outside the page: its own rules forbid evaluating strings.
+        let ok = false;
+        for (let i = 0; i < 50 && !ok; i++) { ok = !!(await page.evaluate(rest)); if (!ok) await page.waitForTimeout(100); }
+        if (!ok) throw new Error('never became true: ' + rest);
+      }
+      else if (verb === 'js') note('     ' + JSON.stringify(await page.evaluate(rest)));
+      else if (verb === 'look') await looked(a || 'here');
+      else if (verb === 'sweep') {
+        // Every section, then the dialogs a person opens most, each looked at.
+        for (const section of ['shares', 'users', 'storage', 'backups', 'clients', 'alerts', 'files', 'activity']) {
+          await page.goto(new URL('#/' + section, process.env.DISKYARD_URL).href);
+          await page.waitForTimeout(450);
+          await looked(section);
+        }
+        await page.goto(new URL('#/shares', process.env.DISKYARD_URL).href);
+        await page.locator('button.share').first().click();
+        await page.waitForTimeout(400);
+        await looked('share editor');
+        await page.goBack();
+        await page.goto(new URL('#/backups', process.env.DISKYARD_URL).href);
+        const history = page.getByRole('button', { name: 'History and log' }).first();
+        if (await history.count()) {
+          await history.click();
+          await page.waitForTimeout(400);
+          await looked('backup history');
+          await page.goBack();
+        }
+        const more = page.getByRole('button', { name: 'More', exact: true });
+        if (await more.isVisible().catch(() => false)) {
+          await more.click();
+          await page.waitForTimeout(300);
+          await looked('more sheet');
+          await page.goBack();
+        }
+      }
       else if (verb === 'shot') await page.screenshot({ path: path.join(dir, `${a}.png`) });
       else if (verb === 'aria') fs.writeFileSync(path.join(dir, `${a}.aria.txt`), await (await scope()).locator(':scope').ariaSnapshot().catch(() => page.locator('body').ariaSnapshot()));
       else throw new Error(`unknown step ${verb}`);
