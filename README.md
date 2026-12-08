@@ -159,6 +159,13 @@ is out of reach, so two things differ from running the tool by hand:
 
 - An unencrypted Borg repository is refused until its env file has
   `BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes`. Encrypted ones need nothing.
+- A Borg repository reached over SSH needs a key and a known-hosts file kept
+  outside root's home, named in the env file:
+  `BORG_RSH=ssh -i /etc/diskyard/borg_key -o UserKnownHostsFile=/etc/diskyard/known_hosts -o BatchMode=yes`
+- A Borg repository that uses a key file needs `BORG_KEY_FILE` pointing at an
+  exported copy of the key (`borg key export`).
+- A Borg repository that has moved is refused until the env file has
+  `BORG_RELOCATED_REPO_ACCESS_IS_OK=yes` for one check; then remove the line.
 - Proxmox Backup Server needs `PBS_FINGERPRINT` in the env file; a fingerprint
   accepted earlier at a prompt is not seen.
 

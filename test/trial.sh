@@ -257,6 +257,78 @@ for i in $(seq 96); do grep -q wrongpass /tmp/hook.out 2>/dev/null && break; sle
 check "the webhook was told about the failing backups" sh -c 'cat /tmp/hook.out; grep -q wrongpass /tmp/hook.out'
 refuse "the webhook address is not in the journal or the audit log" sh -c 'journalctl -u diskyard --no-pager | grep -q trial-secret-token || grep -q trial-secret-token /var/lib/diskyard/audit.log'
 kill $hookpid 2>/dev/null
+# --- harder Borg cases, each read by the sandboxed service: a key-file
+# repository, one reached over SSH, an unencrypted one once allowed, and one
+# that moves. Three rounds, because some only show on a second look.
+cat >/tmp/b.py <<'PY'
+import json, sys
+name, want = sys.argv[1], sys.argv[2]
+b = [x for x in json.load(open("/tmp/backups.json"))["backups"] if x["name"] == name][0]
+print(b["state"], "|", b["summary"], "|", b["error"])
+ok = b["state"] == want and all(t in b["error"] + b["summary"] for t in sys.argv[3:])
+sys.exit(0 if ok else 1)
+PY
+setbackups() { # setbackups 'JSON list'
+	python3 - "$1" <<'PY'
+import json, sys
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c["backups"] = json.loads(sys.argv[1])
+json.dump(c, open(p, "w"), indent=2)
+PY
+}
+recheck() {
+	systemctl restart diskyard; sleep 2
+	curl -s -o /dev/null -X POST -H "Authorization: Bearer $KA" $A/backups/check
+	for i in $(seq 40); do bk backups | grep -q '"checking":true' || break; sleep 2; done
+	bk backups >/tmp/backups.json
+}
+envfile() { printf '%s\n' "$@" >"/etc/diskyard/$name.env"; chmod 600 "/etc/diskyard/$name.env"; }
+mkdir -p /srv/borg-keyfile /srv/borg-loc1 /srv/borg-ssh /root/.ssh
+ssh-keygen -q -t ed25519 -N '' -f /etc/diskyard/borg_ssh_key
+cat /etc/diskyard/borg_ssh_key.pub >>/root/.ssh/authorized_keys
+ssh-keyscan -t ed25519 127.0.0.1 2>/dev/null >/etc/diskyard/known_hosts
+RSH='ssh -i /etc/diskyard/borg_ssh_key -o UserKnownHostsFile=/etc/diskyard/known_hosts -o BatchMode=yes'
+check "borg: key-file repository" sh -c 'export BORG_PASSPHRASE=trial-borg-pass; borg init -e keyfile /srv/borg-keyfile && borg create /srv/borg-keyfile::first /srv/payload'
+check "borg: repository that will move" sh -c 'export BORG_PASSPHRASE=trial-borg-pass; borg init -e repokey /srv/borg-loc1 && borg create /srv/borg-loc1::first /srv/payload'
+check "borg: repository over SSH" env BORG_PASSPHRASE=trial-borg-pass BORG_RSH="$RSH" sh -c 'borg init -e repokey ssh://root@127.0.0.1/srv/borg-ssh && borg create ssh://root@127.0.0.1/srv/borg-ssh::first /srv/payload'
+name=plain; envfile 'BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes'
+name=ssh; envfile 'BORG_PASSPHRASE=trial-borg-pass' "BORG_RSH=$RSH"
+E=/etc/diskyard
+setbackups '[
+ {"name":"keyfile","kind":"borg","repository":"/srv/borg-keyfile","env_file":"'$E'/borg.env"},
+ {"name":"moved","kind":"borg","repository":"/srv/borg-loc1","env_file":"'$E'/borg.env"},
+ {"name":"sshbare","kind":"borg","repository":"ssh://root@127.0.0.1/srv/borg-ssh","env_file":"'$E'/borg.env"},
+ {"name":"ssh","kind":"borg","repository":"ssh://root@127.0.0.1/srv/borg-ssh","env_file":"'$E'/ssh.env"},
+ {"name":"plain","kind":"borg","repository":"/srv/borg-plain","env_file":"'$E'/plain.env"}]'
+recheck
+check "borg key-file repository: refused with advice about the key file" python3 /tmp/b.py keyfile failed BORG_KEY_FILE
+check "borg repository before it moves: ok" python3 /tmp/b.py moved ok
+check "borg over SSH with a key outside root's home: ok" python3 /tmp/b.py ssh ok
+check "borg over SSH with no key the service can read: failed, not a hang" python3 /tmp/b.py sshbare failed
+check "unencrypted borg repository once allowed: ok" python3 /tmp/b.py plain ok
+# Round two: give the key file, move the repository.
+check "borg: export the key" env BORG_PASSPHRASE=trial-borg-pass borg key export /srv/borg-keyfile /etc/diskyard/borg-keyfile.key
+chmod 600 /etc/diskyard/borg-keyfile.key
+name=keyfile; envfile 'BORG_PASSPHRASE=trial-borg-pass' 'BORG_KEY_FILE=/etc/diskyard/borg-keyfile.key'
+mv /srv/borg-loc1 /srv/borg-loc2
+setbackups '[
+ {"name":"keyfile","kind":"borg","repository":"/srv/borg-keyfile","env_file":"'$E'/keyfile.env"},
+ {"name":"moved","kind":"borg","repository":"/srv/borg-loc2","env_file":"'$E'/borg.env"}]'
+recheck
+check "borg key-file repository with BORG_KEY_FILE: ok" python3 /tmp/b.py keyfile ok
+check "borg repository that moved: refused with advice" python3 /tmp/b.py moved failed BORG_RELOCATED_REPO_ACCESS_IS_OK
+# Round three: say the move was meant, then take the answer away again.
+name=moved; envfile 'BORG_PASSPHRASE=trial-borg-pass' 'BORG_RELOCATED_REPO_ACCESS_IS_OK=yes'
+setbackups '[{"name":"moved","kind":"borg","repository":"/srv/borg-loc2","env_file":"'$E'/moved.env"}]'
+recheck
+check "borg repository that moved, once allowed: ok" python3 /tmp/b.py moved ok
+setbackups '[{"name":"moved","kind":"borg","repository":"/srv/borg-loc2","env_file":"'$E'/borg.env"}]'
+recheck
+check "borg remembers the new address after one yes" python3 /tmp/b.py moved ok
+refuse "no borg passphrase in the journal" sh -c 'journalctl -u diskyard --no-pager | grep -q trial-borg-pass'
+setbackups '[]'
+systemctl restart diskyard; sleep 1
 check "CLI: key rm the admin key" diskyard key rm trial-admin
 
 check "service still running" systemctl is-active diskyard
