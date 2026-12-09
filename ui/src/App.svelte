@@ -14,6 +14,7 @@
   import Users from './components/Users.svelte';
   import Files from './components/Files.svelte';
   import Storage from './components/Storage.svelte';
+  import Performance from './components/Performance.svelte';
   import Activity from './components/Activity.svelte';
   import Backups from './components/Backups.svelte';
   import Clients from './components/Clients.svelte';
@@ -29,6 +30,7 @@
     { id: 'shares', label: 'Shares' },
     { id: 'users', label: 'Share users', short: 'Users' },
     { id: 'storage', label: 'Storage' },
+    { id: 'performance', label: 'Performance', more: true },
     { id: 'backups', label: 'Backups', more: true },
     { id: 'clients', label: 'Connected', more: true },
     { id: 'alerts', label: 'Alerts', more: true },
@@ -196,6 +198,8 @@
           <Users data={ui.data} />
         {:else if ui.view === 'storage'}
           <Storage />
+        {:else if ui.view === 'performance'}
+          <Performance />
         {:else if ui.view === 'backups'}
           <Backups />
         {:else if ui.view === 'alerts'}

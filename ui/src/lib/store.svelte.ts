@@ -4,9 +4,9 @@ import { tick } from 'svelte';
 import { api, asApiError } from './api';
 import type { Session, View } from './types';
 
-export type Tab = 'shares' | 'users' | 'storage' | 'backups' | 'alerts' | 'clients' | 'files' | 'activity' | 'keys' | 'help';
+export type Tab = 'shares' | 'users' | 'storage' | 'performance' | 'backups' | 'alerts' | 'clients' | 'files' | 'activity' | 'keys' | 'help';
 
-const tabIds: Tab[] = ['shares', 'users', 'storage', 'backups', 'alerts', 'clients', 'files', 'activity', 'keys', 'help'];
+const tabIds: Tab[] = ['shares', 'users', 'storage', 'performance', 'backups', 'alerts', 'clients', 'files', 'activity', 'keys', 'help'];
 
 // The section is in the address (#/backups), so a link, an app shortcut and
 // the back button all land where they should.

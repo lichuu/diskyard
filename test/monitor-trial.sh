@@ -150,6 +150,20 @@ for i in $(seq 50); do python3 /tmp/g.py core_diskyard True >/dev/null 2>&1 && b
 check "Gatus recorded diskyard reporting in" python3 /tmp/g.py core_diskyard True
 check "a wrong token is refused by Gatus and shows as a note in health" sh -c 'printf "wrong-token\n" >/etc/diskyard/heartbeat.token; systemctl restart diskyard; for i in $(seq 40); do curl -s -H "Authorization: Bearer '"$KM"'" '$B'/api/health | grep -q "heartbeat could not be sent" && exit 0; sleep 3; done; curl -s -H "Authorization: Bearer '"$KM"'" '$B'/api/health; exit 1'
 
+echo "--- the performance history, read under the sandboxed unit"
+# The restart above saved the history: the file is the server's own, 0600.
+check "history: the file was saved on stop, private to root" sh -c 'f=/var/lib/diskyard/history.json.gz; ls -l $f && [ "$(stat -c %a:%U $f)" = 600:root ]'
+sleep 25
+check "history: an admin key reads disks, network, processor and memory" sh -c 'curl -s -H "Authorization: Bearer '"$KA"'" '$B'/api/history?range=hour >/tmp/hist.json && python3 -c "
+import json; v=json.load(open(\"/tmp/hist.json\")); s={(x[\"group\"],x[\"subject\"],x[\"metric\"]):x for x in v[\"series\"]}
+print(sorted(set(x[\"subject\"] for x in v[\"series\"] if x[\"subject\"])), v[\"notes\"])
+need=[(\"disk\",\"\",\"read\"),(\"net\",\"\",\"in\"),(\"system\",\"\",\"cpu\"),(\"system\",\"\",\"memory\")]
+assert all(k in s and s[k][\"now\"] is not None for k in need), [k for k in need if k not in s or s[k][\"now\"] is None]
+assert not any(x[\"subject\"].startswith((\"lo\",\"veth\",\"tap\",\"fwpr\",\"fwln\",\"loop\",\"dm-\",\"zd\")) for x in v[\"series\"])
+"'
+check "history: a monitor key may not read it" sh -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer '"$KM"'" '$B'/api/history)" = 403 ]'
+check "history: the command line reads the saved file" sh -c 'diskyard history && diskyard history --range day --json | python3 -c "import json,sys; json.load(sys.stdin)"'
+
 refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" | grep -E "trial-restic-pass|trial-gatus-token|wrong-token|'"$KM"'"'
 check "service still running" systemctl is-active diskyard
 echo "--- diskyard journal"

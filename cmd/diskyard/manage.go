@@ -25,6 +25,7 @@ import (
 
 	"diskyard/internal/app"
 	"diskyard/internal/demo"
+	"diskyard/internal/history"
 	"diskyard/internal/mcp"
 	"diskyard/internal/model"
 	"diskyard/internal/store"
@@ -1122,8 +1123,13 @@ func (c *cli) demo(args []string) error {
 	go a.RunSnapshots(ctx)
 	go demo.RunResets(resetCtx, a, *every, logger)
 	go demo.RunRefresh(ctx, a, logger)
+	// Two years of made-up history, then the pretend server's counters.
+	histDone := runHistory(ctx, a, &app.HistoryFake{Model: history.DemoModel(), SeedDays: 730}, logger)
 	logger.Printf("demo mode in %s: sample data, anyone may sign in, no system command will run; %s", dir, resetText(*every))
-	return listenAndServe(ctx, ws.HTTPServer(*listen), logger)
+	err = listenAndServe(ctx, ws.HTTPServer(*listen), logger)
+	stop()
+	<-histDone
+	return err
 }
 
 // resetMinutes is the interval shown to visitors, rounded up so a short

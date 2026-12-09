@@ -1,6 +1,7 @@
 package system
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -141,6 +142,42 @@ func (s *System) ReadLimited(path string, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	return data, s.scrub(err)
 }
+
+// ReadInto reads a whole file on the host into buf, growing it when it is
+// too small, and returns the filled part; for the performance history,
+// which reads the same few /proc files every 10 seconds and should not
+// allocate each time. At most 4 MiB is read. Errors have Root removed.
+func (s *System) ReadInto(path string, buf []byte) ([]byte, error) {
+	f, err := os.Open(s.HostPath(path))
+	if err != nil {
+		return nil, s.scrub(err)
+	}
+	defer func() { _ = f.Close() }() // read-only; nothing to lose on close
+	buf = buf[:0]
+	if cap(buf) == 0 {
+		buf = make([]byte, 0, 4096)
+	}
+	for {
+		if len(buf) == cap(buf) {
+			if len(buf) >= 4<<20 {
+				return nil, s.scrub(&os.PathError{Op: "read", Path: s.HostPath(path), Err: errors.New("file larger than 4 MiB")})
+			}
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := f.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, s.scrub(err)
+		}
+	}
+}
+
+// Exists reports whether path exists on the host, without following a
+// final symbolic link.
+func (s *System) Exists(path string) bool { return s.exists(path) }
 
 // ReadDirNames lists a directory on the host, sorted. Errors have Root
 // removed and still satisfy errors.Is.

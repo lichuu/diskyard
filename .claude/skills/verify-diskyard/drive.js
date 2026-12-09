@@ -133,7 +133,7 @@ const { chromium } = require('playwright-core');
       else if (verb === 'look') await looked(a || 'here');
       else if (verb === 'sweep') {
         // Every section, then the dialogs a person opens most, each looked at.
-        for (const section of ['shares', 'users', 'storage', 'backups', 'clients', 'alerts', 'files', 'activity']) {
+        for (const section of ['shares', 'users', 'storage', 'performance', 'backups', 'clients', 'alerts', 'files', 'activity']) {
           await page.goto(new URL('#/' + section, process.env.DISKYARD_URL).href);
           await page.waitForTimeout(450);
           await looked(section);

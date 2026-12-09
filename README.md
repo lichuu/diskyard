@@ -74,6 +74,9 @@ The screenshots here are of the demo, so everything in them is sample data.
 - Start a scrub, check or sync from the page or on a schedule, with history.
 - When a disk fails, the exact commands that replace it, for you to run. See
   [Disks and pools](docs/storage.md).
+- Charts of how hard the disks, network, processor and memory have been
+  working and how full each pool is getting, kept for up to two years with no
+  database. See [Performance](docs/performance.md).
 
 ### Backups
 
@@ -186,6 +189,7 @@ The same pages are in the app, under Help, for the version you are running.
 | [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups |
 | [Datasets, limits and snapshots](docs/snapshots.md) | A dataset or subvolume per share, size limits, scheduled snapshots |
 | [Disks and pools](docs/storage.md) | What the Storage page reads, Btrfs and LVM, the steps to replace or add a disk |
+| [Performance](docs/performance.md) | What each chart means, how long history is kept, what a gap means |
 | [Time Machine (beta)](docs/time-machine.md) | Backing up Macs to a share, and making the server findable |
 | [Alerts and monitoring](docs/alerts.md) | Where alerts go, the health check, Prometheus metrics, heartbeats |
 | [Scripts and AI assistants](docs/assistants.md) | API keys, MCP, and apps that sign in with OAuth |

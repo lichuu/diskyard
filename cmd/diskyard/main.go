@@ -3,7 +3,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 
 	"diskyard/internal/app"
 	"diskyard/internal/devidp"
+	"diskyard/internal/history"
 	"diskyard/internal/oidc"
 	"diskyard/internal/render"
 	"diskyard/internal/store"
@@ -128,6 +131,10 @@ commands:
   pool log NAME           the end of the latest run's log (--operation scrub|check|sync)
   pool run INSTANCE       what diskyard-maintenance@INSTANCE.service runs (zfs-scrub-tank)
   clients [--json]        show who is connected over SMB and NFS right now
+  history [--range hour|day|month|year] [--json]
+                          how the server has been doing: disks, network, processor,
+                          memory and space used, now, on average and at the peak;
+                          read from what diskyard serve saves every 10 minutes
   alerts [--json]         show the alert destinations and the problems they track
   alerts test             send a test alert to every destination now
   log [-n 50] [--json]    show the newest entries of the audit log: who changed what, when
@@ -186,7 +193,7 @@ share add and share set:
   --dry-run               print the files that would be generated; change nothing
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
-status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run or verify), clients, alerts,
+status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run or verify), clients, history, alerts,
 log, import, service, schedule, volume (but not volume do), snapshot (but not snapshot run or restore-run) and mcp also take --dev DIR,
 the fake host serve --dev uses
 `
@@ -257,6 +264,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.volume(rest)
 	case "clients":
 		err = c.clients(rest)
+	case "history":
+		err = c.history(rest)
 	case "alerts":
 		err = c.alerts(rest)
 	case "import":
@@ -440,6 +449,17 @@ func (c *cli) serve(args []string) error {
 	// GET /api/health and /metrics answer from reports kept fresh in the
 	// background, so a scrape never runs smartctl, zpool or restic.
 	go a.RunMonitor(ctx)
+	// The performance history: sampled every 10 seconds, saved beside the
+	// state file. The fake host gets a pretend server's /proc and /sys.
+	var fake *app.HistoryFake
+	if sys.Root != "" {
+		days, err := devHistorySeed(sys)
+		if err != nil {
+			return err
+		}
+		fake = &app.HistoryFake{Model: history.DemoModel(), SeedDays: days}
+	}
+	histDone := runHistory(ctx, a, fake, logger)
 	// The heartbeat loop runs without a heartbeat block too, so one set on
 	// the page starts without a restart.
 	go a.RunHeartbeat(ctx)
@@ -450,7 +470,45 @@ func (c *cli) serve(args []string) error {
 	if certs != nil {
 		srv.TLSConfig = certs.TLSConfig()
 	}
-	return listenAndServe(ctx, srv, logger)
+	err = listenAndServe(ctx, srv, logger)
+	stop()
+	<-histDone
+	return err
+}
+
+// runHistory runs the performance history until ctx is done; the channel
+// closes once its last save is written, so a stopping server keeps it.
+func runHistory(ctx context.Context, a *app.App, fake *app.HistoryFake, logger *log.Logger) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := a.RunHistory(ctx, fake); err != nil {
+			logger.Printf("history: %v; the Performance page has no history until this is fixed", err)
+		}
+	}()
+	return done
+}
+
+// devHistorySeed reads DIR/fake/history-seed.json on the fake host,
+// {"days": N} with N from 1 to 730: that many days of made-up past fill the
+// history at start when none was saved. Absent means none.
+func devHistorySeed(sys *system.System) (int, error) {
+	data, err := os.ReadFile(sys.HostPath("/fake/history-seed.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("dev mode: fake/history-seed.json: %s", sys.Scrub(err.Error()))
+	}
+	var seed struct {
+		Days int `json:"days"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&seed); err != nil || seed.Days < 1 || seed.Days > 730 {
+		return 0, errors.New(`dev mode: fake/history-seed.json must be {"days": N} with N from 1 to 730`)
+	}
+	return seed.Days, nil
 }
 
 // listenAndServe runs srv until it fails or ctx is done, then lets a change

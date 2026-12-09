@@ -412,6 +412,7 @@ func (s *Server) baseRoutes() map[string]http.HandlerFunc {
 		"GET /api/backups/{name}/log":                    s.handleJobLog,
 		"GET /api/backups/{name}/history":                s.handleJobHistory,
 		"GET /api/clients":                               s.handleClients,
+		"GET /api/history":                               s.handleHistory,
 		"GET /api/alerts":                                s.handleAlerts,
 		"POST /api/alerts/test":                          s.handleAlertsTest,
 		"GET /api/folders":                               s.handleFolders,
