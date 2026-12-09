@@ -132,13 +132,10 @@ func (a *App) Metrics(ctx context.Context, version string) ([]byte, error) {
 			in.clients = &v.Report
 		}
 	}
-	a.health.backupsMu.Lock()
-	c := a.health.checker
-	a.health.backupsMu.Unlock()
-	if c != nil {
+	if c := a.currentChecker(); c != nil {
 		in.backups = c.Current().Backups
 	}
-	for _, e := range a.Sys.Cfg.Backups {
+	for _, e := range a.backupList() {
 		if e.Job == nil {
 			continue
 		}

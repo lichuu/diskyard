@@ -22,6 +22,10 @@ const (
 	maxRepositoryLen         = 1024
 )
 
+// MaxBackups is how many backups may be in force at once, from the config
+// and the page together.
+const MaxBackups = maxBackups
+
 // BackupConfig is one entry of the "backups" list in the main config. It is
 // defined here, not in internal/backup, because that package imports this one
 // for its runner; backup.Config is this type.

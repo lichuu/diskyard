@@ -168,6 +168,25 @@ func (r *DevRunner) RunEnv(_ context.Context, tool string, args []string, env []
 	return Result{Code: 255, Stderr: "Error: unable to connect to the repository\n"}, nil
 }
 
+// AddRepo makes the fake backup tool of kind answer for repository from the
+// file of the backup called name (restic-<name>.json, ...), as DevHost does
+// for the backups in DIR/backups.json; for a backup set up on the page. The
+// first backup on a repository keeps it.
+func (r *DevRunner) AddRepo(kind, repository, name string) {
+	tool, ok := backupTool[kind]
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.RepoNames == nil {
+		r.RepoNames = map[string]string{}
+	}
+	if _, dup := r.RepoNames[tool+" "+repository]; !dup {
+		r.RepoNames[tool+" "+repository] = name
+	}
+}
+
 // CallList returns a copy of Calls, safe to read while commands run.
 func (r *DevRunner) CallList() []string {
 	r.mu.Lock()

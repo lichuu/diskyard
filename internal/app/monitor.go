@@ -231,7 +231,7 @@ func (a *App) Health(ctx context.Context) (HealthView, error) {
 // lookHealth gathers every source once and builds the answer.
 func (a *App) lookHealth(ctx context.Context) HealthView {
 	cached := a.monitorRunning()
-	if !cached && len(a.Sys.Cfg.Backups) > 0 {
+	if !cached && len(a.backupList()) > 0 {
 		_, _ = a.Backups(ctx) // checks once; the result is read below
 	}
 	g := a.gatherProblems(ctx, cached)

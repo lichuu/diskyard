@@ -137,10 +137,8 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 	}
 
 	// Backups: only once every configured backup has been checked.
-	if len(a.Sys.Cfg.Backups) > 0 {
-		a.health.backupsMu.Lock()
-		c := a.health.checker
-		a.health.backupsMu.Unlock()
+	if len(a.backupList()) > 0 {
+		c := a.currentChecker()
 		checked := c != nil
 		if c != nil {
 			r := c.Current()

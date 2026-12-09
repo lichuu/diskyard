@@ -387,12 +387,11 @@ func (c *cli) serve(args []string) error {
 		return err
 	}
 	// Backup jobs are started by the long-running server alone, through
-	// their units; the runs happen outside this process.
-	if a.HasJobs() {
-		go a.RunJobs(ctx)
-		if sys.Root == "" {
-			logger.Printf("backup jobs enabled: diskyard starts diskyard-backup@NAME.service when a run is due")
-		}
+	// their units; the runs happen outside this process. The scheduler runs
+	// with no job too, so one set on the page starts without a restart.
+	go a.RunJobs(ctx)
+	if a.HasJobs() && sys.Root == "" {
+		logger.Printf("backup jobs enabled: diskyard starts diskyard-backup@NAME.service when a run is due")
 	}
 	// Pool maintenance: the scheduler starts each due operation through
 	// diskyard-maintenance@KIND-OPERATION-POOL.service and notices runs
@@ -405,7 +404,7 @@ func (c *cli) serve(args []string) error {
 	// Snapshot schedules: each due run goes through
 	// diskyard-snapshot@SHARE.service (on the fake host, in this process).
 	go a.RunSnapshots(ctx)
-	if len(sys.Cfg.Snapshots) > 0 && sys.Root == "" {
+	if a.HasSnapshotSchedules() && sys.Root == "" {
 		logger.Printf("snapshot schedules enabled: diskyard starts diskyard-snapshot@SHARE.service when a snapshot is due")
 	}
 	// Alerts are sent by the long-running server alone: to the alerts

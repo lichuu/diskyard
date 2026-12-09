@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 )
@@ -15,7 +16,10 @@ const (
 // Checker checks every configured backup in the background, one at a time,
 // so a page load never waits on a repository. Safe for concurrent use.
 type Checker struct {
+	// backups and keys (each backup's settings as a string, to tell a
+	// changed one) are replaced whole by SetBackups; read them under mu.
 	backups []Config
+	keys    []string
 	prober  *Prober
 
 	// Set by NewChecker; tests shorten them.
@@ -55,18 +59,98 @@ func NewChecker(backups []Config, p *Prober) (*Checker, error) {
 		return nil, err
 	}
 	c := &Checker{
-		backups: list, prober: p,
+		backups: list, keys: keysOf(list), prober: p,
 		interval: checkInterval, minRecheck: minRecheck, timeout: checkTimeout,
 		recheck: make(chan struct{}, 1),
 	}
 	c.current.Backups = make([]Status, len(list))
 	for i, b := range list {
-		c.current.Backups[i] = Status{
-			Name: b.Name, Kind: b.Kind, Repository: b.Repository, MaxAgeHours: b.MaxAgeHours,
-			State: StateUnknown, Summary: "Not checked yet.",
-		}
+		c.current.Backups[i] = notChecked(b)
 	}
 	return c, nil
+}
+
+func notChecked(b Config) Status {
+	return Status{
+		Name: b.Name, Kind: b.Kind, Repository: b.Repository, MaxAgeHours: b.MaxAgeHours,
+		State: StateUnknown, Summary: "Not checked yet.",
+	}
+}
+
+// key is a backup's settings as one string, so a changed backup is told
+// from an unchanged one.
+func key(b Config) string {
+	data, _ := json.Marshal(b) // a Config always marshals
+	return string(data)
+}
+
+func keysOf(list []Config) []string {
+	out := make([]string, len(list))
+	for i, b := range list {
+		out[i] = key(b)
+	}
+	return out
+}
+
+// SetBackups replaces the list of backups (validated, defaults filled in),
+// as when one is added, changed or removed on the page. A backup whose
+// settings are unchanged keeps its last result; a new or changed one reads
+// "Not checked yet." and Run checks it at once, alone, as RecheckOne does.
+// The result of a check under way of a backup that changed or went is not
+// stored. It returns the names that are new or changed.
+func (c *Checker) SetBackups(backups []Config) ([]string, error) {
+	list := append([]Config(nil), backups...)
+	if err := Validate(list); err != nil {
+		return nil, err
+	}
+	keys := keysOf(list)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	old := map[string]int{}
+	for i := range c.backups {
+		old[c.keys[i]] = i
+	}
+	statuses := make([]Status, len(list))
+	var fresh []string
+	for i, b := range list {
+		if j, ok := old[keys[i]]; ok {
+			statuses[i] = c.current.Backups[j]
+			continue
+		}
+		statuses[i] = notChecked(b)
+		fresh = append(fresh, b.Name)
+	}
+	c.backups, c.keys, c.current.Backups = list, keys, statuses
+	if len(fresh) > 0 {
+		if c.one == nil {
+			c.one = map[string]bool{}
+		}
+		for _, n := range fresh {
+			c.one[n] = true
+		}
+		c.wake()
+	}
+	return fresh, nil
+}
+
+// Try reads one backup that need not be in the list (a backup being set up
+// on the page), exactly as a check would, and returns the result without
+// storing it. It waits for the tool, up to the check's own timeout.
+func (c *Checker) Try(ctx context.Context, b Config) (Status, error) {
+	one := []Config{b}
+	if err := Validate(one); err != nil {
+		return Status{}, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	return c.prober.Check(cctx, one[0]), nil
+}
+
+// list returns the backups as they are now, with their keys.
+func (c *Checker) list() ([]Config, []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.backups, c.keys
 }
 
 // Run checks every backup now and then every 30 minutes, or sooner when
@@ -186,11 +270,12 @@ func (c *Checker) checkNames(ctx context.Context, names map[string]bool) {
 		c.mu.Unlock()
 		c.changed("")
 	}()
-	for i, b := range c.backups {
+	list, keys := c.list()
+	for i, b := range list {
 		if !names[b.Name] {
 			continue
 		}
-		if !c.checkOne(ctx, i, b) {
+		if !c.checkOne(ctx, keys[i], b) {
 			return
 		}
 	}
@@ -250,15 +335,17 @@ func (c *Checker) checkAll(ctx context.Context) {
 		c.mu.Unlock()
 		c.changed("")
 	}()
-	for i, b := range c.backups {
-		if !c.checkOne(ctx, i, b) {
+	list, keys := c.list()
+	for i, b := range list {
+		if !c.checkOne(ctx, keys[i], b) {
 			return
 		}
 	}
 }
 
-// checkOne checks backup i and stores the result; false when ctx ended.
-func (c *Checker) checkOne(ctx context.Context, i int, b Config) bool {
+// checkOne checks backup b and stores its result, unless b was changed or
+// removed meanwhile; false when ctx ended.
+func (c *Checker) checkOne(ctx context.Context, k string, b Config) bool {
 	if ctx.Err() != nil {
 		return false
 	}
@@ -271,8 +358,16 @@ func (c *Checker) checkOne(ctx context.Context, i int, b Config) bool {
 		return false
 	}
 	c.mu.Lock()
-	c.current.Backups[i] = s
+	stored := false
+	for i := range c.backups {
+		if c.keys[i] == k {
+			c.current.Backups[i] = s
+			stored = true
+		}
+	}
 	c.mu.Unlock()
-	c.changed(b.Name)
+	if stored {
+		c.changed(b.Name)
+	}
 	return true
 }

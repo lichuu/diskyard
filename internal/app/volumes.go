@@ -36,6 +36,8 @@ type volumeState struct {
 	// running is set by RunSnapshots; tick is replaced by tests.
 	running bool
 	tick    time.Duration
+	// settingsErr is the last settings.json error the scheduler logged.
+	settingsErr string
 	// fakeRuns are the runs going on in this process on the fake host.
 	fakeRuns map[string]bool
 }
@@ -104,7 +106,10 @@ type SnapshotSummary struct {
 	Newest *time.Time `json:"newest"`
 	// Schedule is the share's "snapshots" entry; null without one.
 	Schedule *SnapshotScheduleView `json:"schedule"`
-	NextRun  *time.Time            `json:"nextRun"`
+	// ScheduleSource is "config" for a schedule in the config file (the
+	// page cannot change it), "page" for one set on the page, "" for none.
+	ScheduleSource string     `json:"scheduleSource"`
+	NextRun        *time.Time `json:"nextRun"`
 	// LastRun is the latest scheduled run; null when none.
 	LastRun *snap.Record `json:"lastRun"`
 	Running bool         `json:"running"`
@@ -330,11 +335,12 @@ func (a *App) fillSchedule(share string, s *SnapshotSummary) {
 	if rec, err := snap.ReadRecord(dir); err == nil {
 		s.LastRun = snap.Effective(rec, held)
 	}
-	e, ok := a.Sys.Cfg.SnapshotEntry(share)
+	e, src, ok := a.snapshotEntry(share)
 	if !ok {
 		return
 	}
 	s.Schedule = snapScheduleView(e)
+	s.ScheduleSource = src
 	if t := snap.NextRun(e, a.now().Local()); !t.IsZero() {
 		s.NextRun = &t
 	}
@@ -408,7 +414,7 @@ func (a *App) ShareSnapshots(ctx context.Context, name string) (SnapshotsView, e
 		names = append(names, s.Name)
 	}
 	keep := map[string]string{}
-	if e, ok := a.Sys.Cfg.SnapshotEntry(sh.Name); ok {
+	if e, _, ok := a.snapshotEntry(sh.Name); ok {
 		keep = snap.Plan(e, snap.Scheduled(names), a.now()).Keep
 	}
 	for i := len(list) - 1; i >= 0; i-- {
@@ -824,9 +830,12 @@ func (a *App) fakeRunning(share string) bool {
 // SnapshotTask is the run of a share's schedule for "diskyard snapshot
 // run" (the unit).
 func (a *App) SnapshotTask(ctx context.Context, name string) (*snap.Task, error) {
-	e, ok := a.Sys.Cfg.SnapshotEntry(name)
+	e, _, ok := a.snapshotEntry(name)
 	if !ok {
-		return nil, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s has no entry in \"snapshots\" in the config.", name)}
+		if _, _, err := a.snapshotsInForce(); err != nil {
+			return nil, err
+		}
+		return nil, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s has no snapshot schedule, in the config's \"snapshots\" list or set on the page.", name)}
 	}
 	t := &snap.Task{Share: e.Share, Entry: e, StateDir: a.stateDir(), Host: a.Sys, Now: a.now}
 	if sh, err := a.findShare(e.Share); err == nil {
@@ -886,7 +895,23 @@ func (a *App) RunSnapshots(ctx context.Context) {
 func (a *App) scheduleSnapshots(ctx context.Context) {
 	now := a.now()
 	log := a.logger()
-	for _, e := range a.Sys.Cfg.Snapshots {
+	list, _, ferr := a.snapshotsInForce()
+	if ferr != nil {
+		// The config's schedules still run; the page's wait for a
+		// readable settings.json. Logged once per change of message.
+		a.vols.mu.Lock()
+		same := a.vols.settingsErr == ferr.Error()
+		a.vols.settingsErr = ferr.Error()
+		a.vols.mu.Unlock()
+		if !same {
+			log.Printf("snapshot schedules set on the page are not running: %s", a.Sys.Scrub(ferr.Error()))
+		}
+	} else {
+		a.vols.mu.Lock()
+		a.vols.settingsErr = ""
+		a.vols.mu.Unlock()
+	}
+	for _, e := range list {
 		if ctx.Err() != nil {
 			return
 		}
@@ -1012,8 +1037,14 @@ func (a *App) SnapshotLog(ctx context.Context, name string) (SnapshotLogView, er
 // run that could not be started, and a schedule whose time passed without
 // a run.
 func (a *App) snapshotProblems() ([]keyedProblem, error) {
-	if len(a.Sys.Cfg.Snapshots) == 0 {
-		return nil, nil
+	list, page, ferr := a.snapshotsInForce()
+	var out []keyedProblem
+	add := func(key, msg string) { out = append(out, keyedProblem{Key: key, Message: a.Sys.Scrub(msg)}) }
+	if ferr != nil {
+		add("snapshot:settings", "Snapshot schedules set on the page are not running: "+ferr.Error())
+	}
+	if len(list) == 0 {
+		return out, nil
 	}
 	st, err := a.load()
 	if err != nil {
@@ -1021,12 +1052,14 @@ func (a *App) snapshotProblems() ([]keyedProblem, error) {
 	}
 	cached, _, haveCache := a.vols.cache.peek()
 	now := a.now()
-	var out []keyedProblem
-	add := func(key, msg string) { out = append(out, keyedProblem{Key: key, Message: a.Sys.Scrub(msg)}) }
-	for _, e := range a.Sys.Cfg.Snapshots {
+	for _, e := range list {
 		i := st.Find(e.Share)
 		if i < 0 {
-			add("snapshot:"+e.Share+":missing", fmt.Sprintf("Snapshots are scheduled for share %s in the config, but there is no such share; remove its entry from \"snapshots\" or give it the share's new name.", e.Share))
+			if page[strings.ToLower(e.Share)] {
+				add("snapshot:"+e.Share+":missing", fmt.Sprintf("Snapshots are scheduled for share %s on the page, but there is no such share; turn its schedule off with \"diskyard snapshot unschedule %s\".", e.Share, e.Share))
+			} else {
+				add("snapshot:"+e.Share+":missing", fmt.Sprintf("Snapshots are scheduled for share %s in the config, but there is no such share; remove its entry from \"snapshots\" or give it the share's new name.", e.Share))
+			}
 			continue
 		}
 		name := st.Shares[i].Name

@@ -50,6 +50,13 @@ var adminOnly = map[string]bool{
 	"PUT /api/settings/heartbeat":                      true,
 	"DELETE /api/settings/heartbeat":                   true,
 	"POST /api/settings/heartbeat/test":                true,
+	"POST /api/settings/backups":                       true,
+	"PUT /api/settings/backups/{name}":                 true,
+	"DELETE /api/settings/backups/{name}":              true,
+	"POST /api/settings/backups/test":                  true,
+	"POST /api/settings/backups/{name}/test":           true,
+	"PUT /api/shares/{name}/snapshots/schedule":        true,
+	"DELETE /api/shares/{name}/snapshots/schedule":     true,
 }
 
 func TestEveryRouteHasARole(t *testing.T) {
@@ -172,6 +179,10 @@ func TestViewerCanLookButNotChange(t *testing.T) {
 	}
 	if w := f.do("POST", "/api/backups/check", "", token); w.Code != http.StatusNoContent {
 		t.Errorf("backups check: %d", w.Code)
+	}
+	// Checking one backup reads too: not refused (there is no such backup).
+	if w := f.do("POST", "/api/backups/media/check", "", token); w.Code != http.StatusNotFound {
+		t.Errorf("backup check: %d %s", w.Code, w.Body)
 	}
 	var sess map[string]any
 	decodeBody(t, f.do("GET", "/api/session", "", token), &sess)

@@ -71,6 +71,8 @@ type jobState struct {
 	// publish an event when a run starts, changes step or ends.
 	seen    map[string]string
 	running bool
+	// settingsErr is the last settings.json error the scheduler logged.
+	settingsErr string
 	// tick is replaced by tests.
 	tick time.Duration
 }
@@ -80,15 +82,21 @@ func (a *App) stateDir() string { return filepath.Dir(a.Sys.HostPath(a.Sys.Cfg.S
 
 func (a *App) jobDir(name string) string { return job.Dir(a.stateDir(), name) }
 
-// jobEntry finds a backup by name (ignoring case) that has a job.
+// jobEntry finds a backup in force by name (ignoring case) that has a job:
+// one in the config file or one set on the page (settings.json), so the
+// units' "diskyard backup run NAME" finds either.
 func (a *App) jobEntry(name string) (system.BackupConfig, error) {
-	for _, b := range a.Sys.Cfg.Backups {
+	f, ferr := a.backups()
+	for _, b := range f.list {
 		if strings.EqualFold(b.Name, name) {
 			if b.Job == nil {
-				return b, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Backup %s has no job: diskyard only reports on it. Add a job to its entry in the config to run it.", b.Name)}
+				return b, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Backup %s has no job: diskyard only reports on it.", b.Name)}
 			}
 			return b, nil
 		}
+	}
+	if ferr != nil {
+		return system.BackupConfig{}, ferr
 	}
 	return system.BackupConfig{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no backup called %q.", name)}
 }
@@ -106,9 +114,9 @@ func (a *App) Job(name string) (*job.Job, error) {
 	return &job.Job{Entry: e, StateDir: a.stateDir(), Exec: system.JobExec{}}, nil
 }
 
-// HasJobs reports whether any backup has a job.
+// HasJobs reports whether any backup in force has a job.
 func (a *App) HasJobs() bool {
-	for _, b := range a.Sys.Cfg.Backups {
+	for _, b := range a.backupList() {
 		if b.Job != nil {
 			return true
 		}
@@ -122,11 +130,11 @@ type JobEntry struct {
 	Job  *JobView `json:"job"`
 }
 
-// Jobs lists the backups that have a job, in config order, without looking
-// at any repository.
+// Jobs lists the backups in force that have a job, the config's first,
+// without looking at any repository.
 func (a *App) Jobs() []JobEntry {
 	out := []JobEntry{}
-	for _, e := range a.Sys.Cfg.Backups {
+	for _, e := range a.backupList() {
 		if e.Job != nil {
 			out = append(out, JobEntry{Name: e.Name, Job: a.jobView(e)})
 		}
@@ -204,7 +212,10 @@ type JobView struct {
 // BackupView is one backup's status and, when it has one, its job.
 type BackupView struct {
 	backup.Status
-	Job *JobView `json:"job"`
+	// Source is "config" for a backup in the config file, "page" for one
+	// set on the page.
+	Source string   `json:"source"`
+	Job    *JobView `json:"job"`
 }
 
 // jobRunning reports whether a run of the job is under way, and which kind.
@@ -311,7 +322,11 @@ func (a *App) seedDevJob(e system.BackupConfig, dir string, now time.Time) {
 // start. err is set when some job's state could not be read.
 func (a *App) jobProblems() (out []backup.Problem, err error) {
 	var errs []string
-	for _, e := range a.Sys.Cfg.Backups {
+	f, ferr := a.backups()
+	if ferr != nil {
+		errs = append(errs, ferr.Error())
+	}
+	for _, e := range f.list {
 		if e.Job == nil {
 			continue
 		}
@@ -375,6 +390,9 @@ func (a *App) runJob(ctx context.Context, name, kind string) (JobStart, error) {
 		return JobStart{}, err
 	}
 	if kind == job.KindVerify && e.Job.Verify == nil {
+		if f, _ := a.backups(); f.source(e.Name) == SourcePage {
+			return JobStart{}, invalid("Backup %s has no scheduled test, so there is nothing to test. Turn one on in its job on the Backups page first.", e.Name)
+		}
 		return JobStart{}, invalid("Backup %s has no verify block, so there is nothing to verify. Add one to its job in the config.", e.Name)
 	}
 	dir := a.jobDir(e.Name)
@@ -622,9 +640,10 @@ func (a *App) JobHistory(name string) ([]job.Record, error) {
 // verify run that is due, through its unit, and asks for a backup status
 // recheck when a run has finished. Only "diskyard serve" calls it, and on
 // the fake host it does nothing. A time missed while diskyard was down is
-// run once when it starts again.
+// run once when it starts again. It runs with no job too, since a job set
+// on the page is picked up at the next look, without a restart.
 func (a *App) RunJobs(ctx context.Context) {
-	if !a.HasJobs() || a.Sys.Root != "" {
+	if a.Sys.Root != "" {
 		return
 	}
 	a.jobs.mu.Lock()
@@ -654,7 +673,20 @@ func (a *App) RunJobs(ctx context.Context) {
 func (a *App) scheduleJobs(ctx context.Context) {
 	now := a.now()
 	log := a.logger()
-	for _, e := range a.Sys.Cfg.Backups {
+	f, ferr := a.backups()
+	a.jobs.mu.Lock()
+	msg := ""
+	if ferr != nil {
+		msg = a.Sys.Scrub(ferr.Error())
+	}
+	repeat := msg == a.jobs.settingsErr
+	a.jobs.settingsErr = msg
+	a.jobs.mu.Unlock()
+	if msg != "" && !repeat {
+		// Said once, not every 30 seconds; the config's jobs still run.
+		log.Printf("backup jobs: %s; only the jobs in the config file are scheduled until it is fixed", msg)
+	}
+	for _, e := range f.list {
 		if e.Job == nil || ctx.Err() != nil {
 			continue
 		}
