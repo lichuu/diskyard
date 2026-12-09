@@ -153,6 +153,18 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, fresh func(ti
 	return *s.val, s.at, nil
 }
 
+// last returns the last value read, however old, without reading; ok is
+// false before the first read.
+func (s *shared[T]) last() (T, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.val == nil {
+		var zero T
+		return zero, false
+	}
+	return *s.val, true
+}
+
 // forget drops the last value, so the next get reads again.
 func (s *shared[T]) forget() {
 	s.mu.Lock()

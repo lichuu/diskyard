@@ -15,6 +15,7 @@ import (
 
 	"diskyard/internal/app"
 	"diskyard/internal/demo"
+	"diskyard/internal/storage"
 )
 
 // demoServer is the demo as "diskyard demo" serves it, background backup
@@ -99,6 +100,21 @@ func TestDemoStorage(t *testing.T) {
 	}
 	if g := v.Pools[0].Guidance; !reflect.DeepEqual(g.Replace, []string{"ata-WDC_WD80EFZZ-68BTXN0_WD-DEMO0003"}) || !g.Add {
 		t.Errorf("tank guidance %+v", g)
+	}
+	// With the report read, each share's folder names its pool: the archive
+	// subvolume is on the Btrfs filesystem, the others on tank.
+	var vols app.VolumesView
+	if err := json.Unmarshal(get(t, h, "/api/volumes", cookie), &vols); err != nil {
+		t.Fatal(err)
+	}
+	for _, vol := range vols.Volumes {
+		want := storage.PoolRef{Kind: "zfs", Name: "tank"}
+		if vol.Share == "archive" {
+			want = storage.PoolRef{Kind: "btrfs", Name: "srv"}
+		}
+		if vol.Pool == nil || *vol.Pool != want {
+			t.Errorf("%s (%s): pool %v", vol.Share, vol.Path, vol.Pool)
+		}
 	}
 	p := v.Pools[0]
 	if p.Name != "tank" || p.Kind != "zfs" || p.State != "healthy" || p.Mountpoint != "/mnt" || len(p.Members) != 3 ||

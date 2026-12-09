@@ -419,6 +419,30 @@ func TestDisksLinked(t *testing.T) {
 	}
 }
 
+// A share's folder is traced to its pool on Btrfs and on an LVM volume as
+// it is on ZFS.
+func TestPoolOf(t *testing.T) {
+	r, fsys := stackHost(t)
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
+	rep.Pools = append(rep.Pools, Pool{Kind: "zfs", Name: "tank", Mountpoint: "/mnt"},
+		Pool{Kind: "snapraid", Name: "snapraid", Members: []Member{{Name: "d1", Path: "/srv/disk1/", Role: "data"}}})
+	for folder, want := range map[string]string{
+		"/srv/archive": "btrfs:srv", "/srv": "btrfs:srv", "/srv/isos/linux": "lvm:vg0", "/srv/isosx": "btrfs:srv",
+		"/srv/disk1/media": "snapraid:snapraid", "/backup/x": "", "/home": "", "relative": "",
+	} {
+		got := ""
+		if p := PoolOf(rep, folder, ""); p != nil {
+			got = p.Kind + ":" + p.Name
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", folder, got, want)
+		}
+	}
+	if p := PoolOf(rep, "/mnt/media", "tank/media"); p == nil || *p != (PoolRef{Kind: "zfs", Name: "tank"}) {
+		t.Errorf("dataset: %v", p)
+	}
+}
+
 func TestByIDRank(t *testing.T) {
 	got := bestByID([]string{"/dev/disk/by-id/wwn-0x5000c500a1b2c3d4", "/dev/disk/by-id/ata-ST8000VN004-3CP101_WTEST", "/dev/disk/by-id/ata-ST8000VN004-3CP101_WTEST-part1"})
 	if got != "/dev/disk/by-id/ata-ST8000VN004-3CP101_WTEST" {
