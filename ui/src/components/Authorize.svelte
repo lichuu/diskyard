@@ -64,7 +64,7 @@
     <p class="muted small">The name is what the app calls itself{#if req.client.uri} (<span class="path">{req.client.uri}</span>){/if}. Connect it only if you started this yourself, just now.</p>
 
     {#if req.changesOff}
-      <p class="muted">This app can only look. Changes over MCP are turned off on this server.</p>
+      <p>This app can only look. Changes over MCP are turned off on this server.</p>
     {:else}
       <div class="choices" role="radiogroup" aria-label="What the app may do">
         <label class="choice">
