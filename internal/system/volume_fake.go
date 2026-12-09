@@ -360,7 +360,9 @@ func (f *FakeVolumes) Snapshot(_ context.Context, v Volume, name string) error {
 		}
 		_, t, _ := model.ParseSnapshotName(name)
 		*list = append(*list, FakeSnapshot{Name: name, Created: t, Used: 0, Referenced: ref})
-		return nil
+		// The snapshot's files: a plain copy of the folder as it is now,
+		// where a real host would show them (.zfs/snapshot or .snapshots).
+		return fakeSnapshotCopy(f.host(v.Path), v, name)
 	})
 }
 
@@ -373,7 +375,11 @@ func (f *FakeVolumes) DeleteSnapshot(_ context.Context, v Volume, name string) e
 		for i, s := range *list {
 			if s.Name == name {
 				*list = append((*list)[:i], (*list)[i+1:]...)
-				return nil
+				top, err := snapshotTop(Volume{Path: f.host(v.Path), Kind: v.Kind}, name)
+				if err != nil {
+					return err
+				}
+				return os.RemoveAll(top)
 			}
 		}
 		return fmt.Errorf("%s has no snapshot called %s", v.Path, name)

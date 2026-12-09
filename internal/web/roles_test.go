@@ -40,6 +40,8 @@ var adminOnly = map[string]bool{
 	"PUT /api/shares/{name}/limit":                   true,
 	"POST /api/shares/{name}/snapshots":              true,
 	"DELETE /api/shares/{name}/snapshots/{snapshot}": true,
+
+	"POST /api/shares/{name}/snapshots/{snapshot}/restore": true,
 }
 
 func TestEveryRouteHasARole(t *testing.T) {

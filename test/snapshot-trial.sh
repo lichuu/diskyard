@@ -36,7 +36,7 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server rpcbind curl python3 btrfs-progs e2fsprogs >/dev/null
+	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server rpcbind curl python3 btrfs-progs e2fsprogs attr >/dev/null
 	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
 	smb=smbd
 	if [ "$ID" = ubuntu ]; then
@@ -46,7 +46,7 @@ debian | ubuntu)
 	fi
 	;;
 arch)
-	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl python btrfs-progs e2fsprogs >/dev/null
+	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl python btrfs-progs e2fsprogs attr >/dev/null
 	smb=smb
 	;;
 *) echo "unknown system $ID"; exit 2 ;;
@@ -76,7 +76,7 @@ fi
 
 # --- diskyard
 install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
-install -m 0644 "$here/diskyard.service" "$here/diskyard-volume@.service" "$here/diskyard-snapshot@.service" /etc/systemd/system/
+install -m 0644 "$here/diskyard.service" "$here/diskyard-volume@.service" "$here/diskyard-snapshot@.service" "$here/diskyard-restore@.service" /etc/systemd/system/
 check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
 sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
 check "setup adds the include line" diskyard setup
@@ -211,6 +211,114 @@ check "archive: the file itself reads v2" sh -c "smbclient //127.0.0.1/archive -
 check "archive: before-upgrade is not offered (only diskyard's snapshots are)" sh -c "smbclient //127.0.0.1/archive -U 'alice%alice-pass-1' -c 'allinfo doc.txt' | grep -c '@GMT' | grep -qx 1"
 [ "$ZFS" = yes ] && check "media (ZFS): allinfo lists the snapshot, and its @GMT path reads the old file" pv media "$Z1"
 
+echo "--- restore from a snapshot, through diskyard-restore@.service"
+KV=$(diskyard key add trial-viewer --role viewer 2>/dev/null)
+# waitrestore SHARE: until the share's latest restore is no longer running;
+# the record is left in /tmp/jv.json
+waitrestore() {
+	for i in $(seq 60); do jv "shares/$1/restore" 'd["restore"] and d["restore"]["outcome"] != "running"' >/dev/null 2>&1 && return 0; sleep 1; done
+	echo "still running: $(cat /tmp/jv.json)"; return 1
+}
+# restored: the name the latest restore was given
+restored() { python3 -c 'import json; print(json.load(open("/tmp/jv.json"))["restore"]["name"])'; }
+# same A B: owner, group, mode, size, modification time and every extended
+# attribute (security.* included) of A and B are the same, and B has the
+# Windows ACL Samba keeps in security.NTACL
+same() {
+	a=$(stat -c '%U %G %a %s %Y' "$1") b=$(stat -c '%U %G %a %s %Y' "$2")
+	[ "$a" = "$b" ] || { echo "stat: $a / $b"; return 1; }
+	a=$(getfattr -h -d -m - -e hex "$1" 2>/dev/null | grep -v '^# file') b=$(getfattr -h -d -m - -e hex "$2" 2>/dev/null | grep -v '^# file')
+	[ "$a" = "$b" ] || { printf 'xattrs differ:\n%s\n--\n%s\n' "$a" "$b"; return 1; }
+	echo "$b" | grep -q '^security.NTACL=' || { echo "no security.NTACL on $2: $b"; return 1; }
+	echo "$b" | grep -q '^user.DOSATTRIB=' || { echo "no user.DOSATTRIB on $2: $b"; return 1; }
+}
+# restore_trial SHARE FOLDER SNAPDIR: the whole round on one share
+restore_trial() {
+	s=$1 root=$2 top=$3
+	mkdir -p "$root/proj/sub" /srv/outside
+	echo report-v1 >"$root/proj/report.docx"
+	echo nested >"$root/proj/sub/deep.txt"
+	echo dash >"$root/-rf"
+	echo gone >"$root/gone.txt"
+	ln -s report.docx "$root/proj/link"
+	ln -s /etc/shadow "$root/proj/shadow"
+	chown -R alice:users "$root/proj"
+	chmod 640 "$root/proj/report.docx"
+	chmod 2750 "$root/proj"
+	for f in "$root/proj" "$root/proj/report.docx"; do
+		setfattr -n user.DOSATTRIB -v 0x0011 "$f"
+		setfattr -n security.NTACL -v 0x04000400000002000400 "$f"
+	done
+	touch -h -d '2020-01-02 03:04:05' "$root/proj/link" "$root/proj/report.docx" "$root/proj/sub/deep.txt" "$root/proj/sub" "$root/proj"
+	R=$(take "$s") && ok "$s: a snapshot to restore from ($R)" || { bad "$s: a snapshot to restore from"; return; }
+	snap=$root/$top/$R
+	echo report-v2 >"$root/proj/report.docx"
+	rm -f "$root/gone.txt"
+
+	check "$s: browse the top of the snapshot" jv "shares/$s/snapshots/$R/files" \
+		'{e["name"]: e["kind"] for e in d["entries"]}.get("proj") == "folder" and {e["name"]: e["kind"] for e in d["entries"]}.get("gone.txt") == "file" and d["entries"][0]["kind"] == "folder"'
+	check "$s: browse a folder: links are shown as links, with their targets" jv "shares/$s/snapshots/$R/files?path=proj" \
+		'{e["name"]: (e["kind"], e.get("target")) for e in d["entries"]} == {"sub": ("folder", None), "link": ("link", "report.docx"), "shadow": ("link", "/etc/shadow"), "report.docx": ("file", None)}'
+	check "$s: a viewer may not browse a snapshot" sh -c "test \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $KV' '$A/shares/$s/snapshots/$R/files')\" = 403"
+	check "$s: nor restore" sh -c "test \"\$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer $KV' -H 'Content-Type: application/json' --data '{\"path\":\"gone.txt\"}' '$A/shares/$s/snapshots/$R/restore')\" = 403"
+
+	check "$s: restore a deleted file: 202, running" want 202 POST "shares/$s/snapshots/$R/restore" '{"path":"gone.txt"}' '"running"'
+	waitrestore "$s" >/tmp/trial.out 2>&1
+	check "$s: ok, under its own name, by that unit" jv "shares/$s/restore" "d['restore']['outcome'] == 'ok' and d['restore']['name'] == 'gone.txt' and d['restore']['unit'] == 'diskyard-restore@$s.service'"
+	check "$s: the file is back" grep -qx gone "$root/gone.txt"
+
+	check "$s: restore a file that is there now" want 202 POST "shares/$s/snapshots/$R/restore" '{"path":"proj/report.docx"}'
+	waitrestore "$s" >/tmp/trial.out 2>&1
+	n=$(restored)
+	check "$s: it goes beside it, as $n" sh -c "case '$n' in 'report (from '*').docx') grep -qx report-v1 '$root/proj/$n' ;; *) exit 1 ;; esac"
+	check "$s: the file there now is unchanged" grep -qx report-v2 "$root/proj/report.docx"
+	check "$s: owner, group, mode, time and extended attributes (Windows ACL too) kept" same "$snap/proj/report.docx" "$root/proj/$n"
+	check "$s: the result says where it went" jv "shares/$s/restore" "'beside the one there now' in d['restore']['result']"
+
+	rm -rf "$root/proj"
+	check "$s: restore a folder" want 202 POST "shares/$s/snapshots/$R/restore" '{"path":"proj"}'
+	waitrestore "$s" >/tmp/trial.out 2>&1
+	check "$s: the folder is back under its own name" jv "shares/$s/restore" "d['restore']['outcome'] == 'ok' and d['restore']['name'] == 'proj' and d['restore']['kind'] == 'folder'"
+	check "$s: the folder keeps its owner, mode, time and attributes" same "$snap/proj" "$root/proj"
+	check "$s: and so does the file in it" same "$snap/proj/report.docx" "$root/proj/report.docx"
+	check "$s: a link inside is copied as a link" sh -c "test -L '$root/proj/link' && test \"\$(readlink '$root/proj/link')\" = report.docx && test \"\$(stat -c %Y '$root/proj/link')\" = \"\$(stat -c %Y '$snap/proj/link')\""
+	check "$s: a link to /etc/shadow is copied as a link, not as the file" sh -c "test -L '$root/proj/shadow' && test \"\$(readlink '$root/proj/shadow')\" = /etc/shadow"
+	check "$s: the folder in it came too" grep -qx nested "$root/proj/sub/deep.txt"
+	refuse "$s: no private copy is left behind" sh -c "ls -a '$root' '$root/proj' | grep -F .diskyard-restore-"
+
+	rm -f -- "$root/-rf"
+	check "$s: CLI: snapshot ls" sh -c "diskyard snapshot ls $s $R proj | tee /dev/stderr | grep -q 'report.docx'"
+	check "$s: CLI: restore a name that starts with a dash" sh -c "diskyard snapshot restore $s $R -- -rf && grep -qx dash -- '$root/-rf'"
+
+	echo "--- $s: what must be refused"
+	check "$s: a path with .. is refused" want 422 POST "shares/$s/snapshots/$R/restore" '{"path":"../etc/passwd"}'
+	check "$s: an absolute path is refused" want 422 POST "shares/$s/snapshots/$R/restore" '{"path":"/etc/passwd"}'
+	check "$s: a path through a link in the snapshot is refused" want 422 POST "shares/$s/snapshots/$R/restore" '{"path":"proj/shadow/x"}' 'symbolic link'
+	check "$s: browsing through a link is refused" want 422 GET "shares/$s/snapshots/$R/files?path=proj/shadow"
+	check "$s: the snapshots themselves are refused" want 422 POST "shares/$s/snapshots/$R/restore" "{\"path\":\"$top\"}"
+	check "$s: a whole share (no path) is refused, and why" want 422 POST "shares/$s/snapshots/$R/restore" '{"path":""}' 'roll'
+	check "$s: a snapshot that is not there is not found" want 404 POST "shares/$s/snapshots/diskyard-manual_2020-01-01_00.00.00Z/restore" '{"path":"gone.txt"}'
+	# A hostile link: the folder the file goes back to is now a link out of
+	# the share. Refused at once (422), or failed in the unit; either way
+	# nothing is written where the link points.
+	rm -rf "$root/proj/sub"
+	ln -s /srv/outside "$root/proj/sub"
+	c=$(code POST "shares/$s/snapshots/$R/restore" '{"path":"proj/sub/deep.txt"}')
+	if [ "$c" = 202 ]; then
+		waitrestore "$s" >/tmp/trial.out 2>&1
+		check "$s: a destination swapped for a link out of the share fails" jv "shares/$s/restore" "d['restore']['outcome'] == 'failed'"
+	else
+		check "$s: a destination swapped for a link out of the share is refused ($c)" sh -c "test '$c' = 422 && grep -q 'symbolic link' /tmp/resp.json && cat /tmp/resp.json"
+	fi
+	refuse "$s: and nothing was written through the link" sh -c 'ls -A /srv/outside | grep .'
+	rm -f "$root/proj/sub"
+}
+restore_trial archive /srv/btr/archive .snapshots
+[ "$ZFS" = yes ] && restore_trial media /mnt/ttank/media .zfs/snapshot
+check "the audit log says who restored what from which snapshot to where" sh -c 'grep -rh "\"action\":\"snapshot.restore\"" /var/lib/diskyard/ | tee /dev/stderr | grep -q "archive@"'
+refuse "no denials in the restore units" sh -c 'journalctl --no-pager -u "diskyard-restore@*" | grep -Ei "permission denied|operation not permitted|bad system call"'
+journalctl --no-pager -u 'diskyard-restore@*' | cut -d' ' -f5- | cut -c1-170 | tail -8 | note
+
 echo "--- snapshots over NFS"
 mkdir -p /mnt/n
 # nfs VERS SHARE_PATH: mount it at /mnt/n
@@ -332,9 +440,9 @@ check "API: delete the archive share" want 200 DELETE "shares/archive?revision=$
 check "the subvolume and its snapshots are still there" sh -c "btrfs subvolume show /srv/btr/archive >/dev/null && test -d /srv/btr/archive/.snapshots/$S1"
 
 check "service still running" systemctl is-active diskyard
-refuse "no internal error in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-volume@*" -u "diskyard-snapshot@*" | grep -i "internal error"'
+refuse "no internal error in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-volume@*" -u "diskyard-snapshot@*" -u "diskyard-restore@*" | grep -i "internal error"'
 refuse "no sandbox denials in the diskyard journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system"'
-refuse "no denials in the helper units" sh -c 'journalctl --no-pager -u "diskyard-volume@*" -u "diskyard-snapshot@*" | grep -Ei "permission denied|operation not permitted|bad system call"'
+refuse "no denials in the helper units" sh -c 'journalctl --no-pager -u "diskyard-volume@*" -u "diskyard-snapshot@*" -u "diskyard-restore@*" | grep -Ei "permission denied|operation not permitted|bad system call"'
 echo "--- helper journals"
 journalctl --no-pager -u 'diskyard-snapshot@*' | cut -d' ' -f5- | cut -c1-170 | tail -12 | note
 echo "--- diskyard journal"

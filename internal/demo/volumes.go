@@ -139,6 +139,13 @@ func writeVolumes(sys *system.System, now time.Time) error {
 	if err := system.WriteFakeVolumes(filepath.Join(dir, "volumes.json"), d); err != nil {
 		return err
 	}
+	// The files in media and archive, and in each of their snapshots.
+	if err := writeSampleFiles(sys, "/mnt/media", system.KindDataset, mediaFiles, media, now); err != nil {
+		return err
+	}
+	if err := writeSampleFiles(sys, archivePath, system.KindSubvolume, archiveFiles, archive, now); err != nil {
+		return err
+	}
 	// Each schedule: seen long ago, last started at its latest time, and
 	// a history of runs ending at that one.
 	stateDir := filepath.Dir(sys.HostPath(sys.Cfg.StateFile))
@@ -185,6 +192,80 @@ func writeVolumes(sys *system.System, now time.Time) error {
 			last.Local().Add(4*time.Second).Format("2006-01-02 15:04:05"), runs[0].Snapshot,
 			last.Local().Add(5*time.Second).Format("2006-01-02 15:04:05"), runs[0].Result)
 		if err := os.WriteFile(filepath.Join(sd, snap.LogFile), []byte(log), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sampleFile is one file of the demo's snapshotted shares: its contents
+// when the snapshots were taken, and now ("" when it has been deleted
+// since, so it comes back under its own name; different when it has been
+// changed since, so it comes back beside the one there now).
+type sampleFile struct {
+	path, then, now string
+}
+
+var mediaFiles = []sampleFile{
+	{"Films/Holiday 2025.mkv", "A pretend film.\n", "A pretend film.\n"},
+	{"Films/Wedding.mkv", "A pretend film, deleted since.\n", ""},
+	{"Music/Road trip.m3u", "Track 1\nTrack 2\n", "Track 1\nTrack 2\nTrack 3\n"},
+	{"Music/Old albums/Live 1998.flac", "Pretend music.\n", "Pretend music.\n"},
+	{"Notes.txt", "What to watch next, as it was.\n", "What to watch next, rewritten.\n"},
+}
+
+var archiveFiles = []sampleFile{
+	{"Garden shed/Plans.pdf", "Pretend plans.\n", "Pretend plans, changed.\n"},
+	{"Garden shed/Receipts/Timber.pdf", "A pretend receipt.\n", ""},
+	{"Kitchen 2024/Quote.pdf", "A pretend quote.\n", "A pretend quote.\n"},
+	{"report.docx", "The report as it was.\n", "The report, rewritten.\n"},
+}
+
+// writeSampleFiles empties the share folder path (on the fake host only:
+// the visitors' restored copies and the snapshots' files go), writes the
+// files as they were, copies them into every snapshot, then changes them
+// to how they are now. Each file's time is eight months back.
+func writeSampleFiles(sys *system.System, path, kind string, files []sampleFile, snaps []system.FakeSnapshot, now time.Time) error {
+	host := sys.HostPath(path)
+	entries, err := os.ReadDir(host)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(host, e.Name())); err != nil {
+			return err
+		}
+	}
+	then := now.AddDate(0, -8, 0)
+	write := func(f sampleFile, text string) error {
+		p := filepath.Join(host, filepath.FromSlash(f.path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			return err
+		}
+		return os.Chtimes(p, then, then)
+	}
+	for _, f := range files {
+		if err := write(f, f.then); err != nil {
+			return err
+		}
+	}
+	v := system.Volume{Path: path, Kind: kind}
+	for _, s := range snaps {
+		if err := sys.WriteFakeSnapshotFiles(v, s.Name); err != nil {
+			return err
+		}
+	}
+	for _, f := range files {
+		switch {
+		case f.now == "":
+			err = os.Remove(filepath.Join(host, filepath.FromSlash(f.path)))
+		case f.now != f.then:
+			err = write(f, f.now)
+		}
+		if err != nil {
 			return err
 		}
 	}
