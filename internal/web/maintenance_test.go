@@ -90,7 +90,7 @@ func TestPoolStartStop(t *testing.T) {
 	f := maintFixture(t)
 	cookie := f.login(t)
 	pools := poolsOf(t, f, cookie)
-	if len(pools) != 3 || len(pools["snapraid"].Operations) != 2 || pools["md0"].Operations[0].Name != "check" || !pools["md0"].Operations[0].CanStart {
+	if len(pools) != 5 || len(pools["snapraid"].Operations) != 2 || pools["md0"].Operations[0].Name != "check" || !pools["md0"].Operations[0].CanStart {
 		t.Fatalf("pools %+v", pools)
 	}
 
@@ -144,4 +144,56 @@ func TestPoolStartStop(t *testing.T) {
 	if strings.Contains(f.logs.String(), "internal") {
 		t.Errorf("log: %s", f.logs)
 	}
+}
+
+// The disk guidance route only reads: a viewer may call it, a monitor key
+// may not, and nothing it writes out is run.
+func TestStorageGuideRoute(t *testing.T) {
+	f := maintFixture(t)
+	admin := f.login(t)
+	viewer, err := f.srv.newSession("sub:viewer-1 <v@example.com>", RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	monitorKey := f.newKey(t, "prom", app.KeyRoleMonitor)
+	const member = "ata-WDC_WD80EFZZ-68BTXN0_WD-DEMO0003"
+	path := "/api/storage/guide?action=replace&kind=zfs&pool=tank&member=" + member
+	if w := f.do("GET", path, "", "", bearer(monitorKey)...); w.Code != http.StatusForbidden {
+		t.Errorf("monitor: %d", w.Code)
+	}
+	var v app.GuideView
+	if err := json.Unmarshal(f.do("GET", path, "", viewer).Body.Bytes(), &v); err != nil || v.Guide != nil {
+		t.Fatalf("%+v %v", v, err)
+	}
+	offered := map[string]string{}
+	for _, c := range v.Candidates {
+		offered[c.Name] = c.Reason
+		if c.Offered {
+			offered[c.Name] = "offered"
+		}
+	}
+	if offered["sdk"] != "offered" || offered["sdd"] != "smaller than the disk it replaces (8.0 TB)" || offered["sda"] != "in ZFS pool tank" {
+		t.Errorf("candidates %v", offered)
+	}
+	if err := json.Unmarshal(f.do("GET", path+"&disk=sdk", "", admin).Body.Bytes(), &v); err != nil || v.Guide == nil {
+		t.Fatalf("%+v %v", v, err)
+	}
+	var cmds []string
+	for _, s := range v.Guide.Steps {
+		if s.Command != "" {
+			cmds = append(cmds, s.Command)
+		}
+	}
+	want := []string{"zpool offline tank " + member, "zpool replace tank " + member + " /dev/disk/by-id/ata-WDC_WD80EFZZ-68BTXN0_WD-DEMO0013", "zpool status tank"}
+	if strings.Join(cmds, "\n") != strings.Join(want, "\n") {
+		t.Errorf("commands %q", cmds)
+	}
+	for _, c := range f.runner.CallList() {
+		if strings.Contains(c, "replace") || strings.Contains(c, "offline") || strings.Contains(c, "attach") {
+			t.Errorf("ran %q", c)
+		}
+	}
+	wantError(t, f.do("GET", path+"&disk=sda", "", admin), http.StatusUnprocessableEntity, "invalid")
+	wantError(t, f.do("GET", "/api/storage/guide?action=format&pool=tank", "", admin), http.StatusUnprocessableEntity, "invalid")
+	wantError(t, f.do("GET", "/api/storage/guide?action=add&pool=tank&run=1", "", admin), http.StatusUnprocessableEntity, "invalid")
 }

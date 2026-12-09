@@ -126,19 +126,21 @@ func findMember(p *Pool, name string) (*Member, error) {
 				continue
 			}
 			if found != nil {
-				return nil, refuse("%s names more than one member of %s", name, p.Name)
+				return nil, refuse("The name %s fits more than one member of %s", name, p.Name)
 			}
 			found = m
 		}
 	}
 	if found == nil {
-		return nil, refuse("%s has no member called %s", p.Name, name)
+		return nil, refuse("Pool %s has no member called %s", p.Name, name)
 	}
 	return found, nil
 }
 
 // ReplaceNeeded reports whether a member is one the Storage page offers to
-// replace: failed, failing, missing, or on a disk SMART says is failing.
+// replace: failed, failing, missing, with I/O or checksum errors, or on a
+// disk SMART says is failing or that has reallocated or pending sectors or
+// media errors (the disk warnings of disks.go).
 func ReplaceNeeded(rep Report, p Pool, m Member) bool {
 	switch m.State {
 	case "failed", "missing", "offline", "degraded":
@@ -147,8 +149,9 @@ func ReplaceNeeded(rep Report, p Pool, m Member) bool {
 	if deref(m.ReadErrors)+deref(m.WriteErrors)+deref(m.ChecksumErrors)+deref(m.FlushErrors)+deref(m.GenerationErrors) > 0 {
 		return true
 	}
-	if d := diskByName(rep, m.Disk); d != nil && d.Health != nil && d.Health.Status == "failing" {
-		return true
+	if d := diskByName(rep, m.Disk); d != nil && d.Health != nil {
+		h := d.Health
+		return h.Status == "failing" || deref(h.ReallocatedSectors) > 0 || deref(h.PendingSectors) > 0 || deref(h.MediaErrors) > 0
 	}
 	return false
 }
@@ -316,11 +319,11 @@ func BuildGuide(rep Report, req GuideRequest) (Guide, error) {
 			return Guide{}, refuse("there is no disk %s", want)
 		}
 		if !c.Offered {
-			return Guide{}, refuse("%s cannot be the new disk: it is %s", c.Name, c.Reason)
+			return Guide{}, refuse("Disk %s cannot be the new disk: %s", c.Name, c.Reason)
 		}
 		for _, d := range disks {
 			if d.Name == c.Name {
-				return Guide{}, refuse("%s is given twice", c.Name)
+				return Guide{}, refuse("Disk %s is given twice", c.Name)
 			}
 		}
 		disks = append(disks, *diskByName(rep, c.Name))
@@ -385,7 +388,7 @@ func kernelPath(d Disk) (string, error) {
 	if devPathRe.MatchString(d.Path) {
 		return d.Path, nil
 	}
-	return "", refuse("%s has a device path diskyard does not put in a command", d.Name)
+	return "", refuse("Disk %s has a device path diskyard does not put in a command", d.Name)
 }
 
 // partPath is partition n of a disk: /dev/sdk1, /dev/nvme0n1p1.
@@ -395,7 +398,7 @@ func partPath(disk string, n string) (string, error) {
 		p = disk + "p" + n
 	}
 	if !devPathRe.MatchString(p) {
-		return "", refuse("%s is not a device path diskyard puts in a command", p)
+		return "", refuse("Path %s is not a device path diskyard puts in a command", p)
 	}
 	return p, nil
 }
@@ -608,7 +611,7 @@ func mdLayoutCopy(g *Guide, rep Report, p *Pool, skip *Member, nd Disk) (string,
 		}
 	}
 	if good == nil {
-		return "", refuse("%s has no healthy member to copy the layout from", p.Name)
+		return "", refuse("Array %s has no healthy member to copy the layout from", p.Name)
 	}
 	if good.Name == good.Disk {
 		return newPath, nil // whole disks
@@ -912,7 +915,7 @@ func snapraidDir(m *Member) (string, error) {
 		dir = path.Dir(m.Path)
 	}
 	if strings.Contains(m.Path, ",") || !SafeMountpoint(dir) || dir == "/" {
-		return "", refuse("%s's path %s is not one diskyard puts in a command", m.Name, m.Path)
+		return "", refuse("The path of SnapRAID disk %s, %s, is not one diskyard puts in a command", m.Name, m.Path)
 	}
 	return dir, nil
 }
@@ -931,10 +934,10 @@ func snapraidReplace(g *Guide, rep Report, p *Pool, m *Member, disks []Disk) err
 	name := m.Name
 	if m.Role == "parity" {
 		if !parityKeyRe.MatchString(name) {
-			return refuse("%s is not a parity name diskyard puts in a command", name)
+			return refuse("Name %s is not a parity name diskyard puts in a command", name)
 		}
 	} else if !snapraidNameRe.MatchString(name) {
-		return refuse("%s is not a disk name diskyard puts in a command", name)
+		return refuse("Name %s is not a disk name diskyard puts in a command", name)
 	}
 	dir, err := snapraidDir(m)
 	if err != nil {

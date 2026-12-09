@@ -267,7 +267,7 @@ func TestLVMHealthy(t *testing.T) {
 	r, fsys := stackHost(t)
 	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	p := findPool(t, rep, "lvm", "vg0")
-	if p.State != "healthy" || p.Summary != "Healthy: all 1 physical volume is present, 3 logical volumes." {
+	if p.State != "healthy" || p.Summary != "Healthy: its physical volume is present; 3 logical volumes." {
 		t.Errorf("pool %+v", p)
 	}
 	if len(p.Members) != 1 || p.Members[0].Path != "/dev/sdj1" || p.Members[0].Disk != "sdj" {

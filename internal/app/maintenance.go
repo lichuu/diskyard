@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -135,6 +136,16 @@ type PoolView struct {
 	// MaintenanceError says why the pool's maintenance state could not be
 	// read; "" when it could.
 	MaintenanceError string `json:"maintenanceError"`
+	// Guidance says which disk guidance the Storage page offers: the
+	// members to replace (failed, failing, missing) and whether it can
+	// write out adding a disk.
+	Guidance GuidanceOffer `json:"guidance"`
+}
+
+// GuidanceOffer is the disk guidance a pool offers.
+type GuidanceOffer struct {
+	Replace []string `json:"replace"` // member names; never null
+	Add     bool     `json:"add"`
 }
 
 // poolState is what diskyard knows of one pool's runs.
@@ -195,9 +206,27 @@ func (a *App) poolViews(rep storage.Report) []PoolView {
 	rep = a.patchStorage(rep)
 	out := make([]PoolView, 0, len(rep.Pools))
 	for _, p := range rep.Pools {
-		out = append(out, a.poolView(p))
+		v := a.poolView(p)
+		v.Guidance = guidanceOffer(rep, p)
+		out = append(out, v)
 	}
 	return out
+}
+
+func guidanceOffer(rep storage.Report, p storage.Pool) GuidanceOffer {
+	g := GuidanceOffer{Replace: []string{}}
+	for _, m := range p.Members {
+		if storage.ReplaceNeeded(rep, p, m) && !slices.Contains(g.Replace, m.Name) {
+			g.Replace = append(g.Replace, m.Name)
+		}
+	}
+	switch p.Kind {
+	case "zfs", "mdadm", "snapraid", "mergerfs":
+		g.Add = true
+	case "btrfs":
+		g.Add = p.Mountpoint != ""
+	}
+	return g
 }
 
 func (a *App) poolView(p storage.Pool) PoolView {

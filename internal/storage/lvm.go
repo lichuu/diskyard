@@ -396,9 +396,13 @@ func assessLVM(p *Pool) {
 	default:
 		p.State = "healthy"
 		lvs := len(p.Volumes)
-		p.Summary = fmt.Sprintf("Healthy: all %d physical %s present, %d logical %s.", pvs, plural(pvs, "volume is", "volumes are"), lvs, plural(lvs, "volume", "volumes"))
+		present := "its physical volume is present"
+		if pvs != 1 {
+			present = fmt.Sprintf("all %d physical volumes are present", pvs)
+		}
+		p.Summary = fmt.Sprintf("Healthy: %s; %d logical %s.", present, lvs, plural(lvs, "volume", "volumes"))
 		if len(syncing) > 0 {
-			p.Summary = fmt.Sprintf("Healthy: all %d physical %s present; %s, leave it to finish.", pvs, plural(pvs, "volume is", "volumes are"), listText(syncing))
+			p.Summary = fmt.Sprintf("Healthy: %s; %s, leave it to finish.", present, listText(syncing))
 		}
 	}
 	for _, lv := range p.Volumes {

@@ -310,7 +310,7 @@ func TestGuideRefuses(t *testing.T) {
 		says string
 	}{
 		{GuideRequest{Action: "replace", Pool: "nope", Member: "x", Disks: []string{"sdx"}}, "no pool called nope"},
-		{GuideRequest{Action: "replace", Pool: "tank", Member: "sdq", Disks: []string{"sdx"}}, "no member called sdq"},
+		{GuideRequest{Action: "replace", Pool: "tank", Member: "sdq", Disks: []string{"sdx"}}, "Pool tank has no member called sdq"},
 		{GuideRequest{Action: "replace", Pool: "tank", Member: "ata-TEST-MODEL_TEST-SDB", Disks: []string{"sda"}}, "in ZFS pool tank"},
 		{GuideRequest{Action: "replace", Pool: "tank", Member: "ata-TEST-MODEL_TEST-SDB", Disks: []string{"sdz"}}, "smaller than the disk it replaces (8.0 TB)"},
 		{GuideRequest{Action: "replace", Pool: "tank", Member: "ata-TEST-MODEL_TEST-SDB", Disks: []string{"sdw"}}, "no disk sdw"},
