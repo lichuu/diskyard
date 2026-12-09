@@ -127,6 +127,14 @@ commands:
   backup restore NAME SNAPSHOT PATH [--to FOLDER]
                           get a file or folder back from a restic backup into a folder of a
                           share (default: where it came from), never over anything; as root
+  mirror list [--json]    the cloud mirrors: mode, folder, destination, schedule, last run
+  mirror show NAME        a mirror's settings, last run and last check (--json)
+  mirror run NAME         copy the folder to the cloud now, in this terminal (as root);
+                          --allow-deletes N lets this run delete past the mirror's limit
+  mirror check NAME       show what a run would copy, update and delete; changes nothing
+                          (--as-mirror: as a copy would run in mirror mode)
+  mirror stop NAME        stop the run the diskyard-mirror@NAME unit makes
+  mirror log NAME         print the end of the latest run's log (--check for the check's)
   pool list [--json]      the pools diskyard maintains: operations, schedules, last runs
   pool scrub NAME         scrub a ZFS pool or SnapRAID now, in this terminal (as root)
   pool check NAME         check an md array now; counts mismatches, never repairs
@@ -259,6 +267,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.backups(rest)
 	case "backup":
 		err = c.backup(rest)
+	case "mirror":
+		err = c.mirror(rest)
 	case "pool":
 		err = c.pool(rest)
 	case "folder":
