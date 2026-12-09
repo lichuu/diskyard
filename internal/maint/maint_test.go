@@ -457,8 +457,19 @@ func TestZFSScrub(t *testing.T) {
 	// Stopped: zpool scrub -s runs.
 	fx = zfsHost(fixtureText("zpool-idle.txt"), fixtureText("zpool-running.txt"))
 	task := zfsTask(t, fx)
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	// Stopped once the record shows the scrub's progress, however long the
+	// machine takes to get there: a fixed delay stopped it before the first
+	// look on a slow one.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if r, _ := ReadRecord(task.Dir(), system.OpScrub); r != nil && r.Percent != nil {
+				break
+			}
+		}
+		cancel()
+	}()
 	rec, _ = task.Run(ctx)
 	if rec.Outcome != OutcomeStopped || rec.Result != "Scrub stopped at 25%; start it again to check the whole pool." || fx.called("zpool scrub -s tank") != 1 {
 		t.Errorf("stop: %+v %v", rec, fx.calls)
@@ -484,8 +495,12 @@ func mdHost(t *testing.T, level string, attrs map[string]string) string {
 	return root
 }
 
+// setAttr replaces an attribute in one step, as sysfs does: a reader never
+// sees the file empty between the truncation and the write.
 func setAttr(root, attr, v string) {
-	_ = os.WriteFile(filepath.Join(root, "sys/devices/virtual/block/md0/md", attr), []byte(v+"\n"), 0o644)
+	p := filepath.Join(root, "sys/devices/virtual/block/md0/md", attr)
+	_ = os.WriteFile(p+".new", []byte(v+"\n"), 0o644)
+	_ = os.Rename(p+".new", p)
 }
 
 func mdTask(t *testing.T, root string) *Task {

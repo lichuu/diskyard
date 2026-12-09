@@ -40,6 +40,9 @@ launch)
 		npm install --prefix "$work/pw" --no-audit --no-fund --silent playwright-core axe-core
 	fi
 	rm -rf "$work/host"
+	# DISKYARD_VERIFY_SEED names a directory copied into the fresh fake host
+	# before it starts, for files read only at start (config-alerts.json).
+	if [ -n "${DISKYARD_VERIFY_SEED:-}" ]; then mkdir -p "$work/host" && cp -R "$DISKYARD_VERIFY_SEED"/. "$work/host/"; fi
 	echo "$version" >"$work/version"
 	# "launch demo" starts the public demo (sample data, no password) instead
 	# of the empty fake host. Its files live in a temp directory of its own.

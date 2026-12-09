@@ -95,16 +95,11 @@ var (
 	appriseTagRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+([ ,]+[A-Za-z0-9_.-]+)*$`)
 )
 
-// checkWebhookFields checks which fields w's format takes: the required
-// ones are set and the others are not, so a field that would be ignored is
-// noticed instead.
-func checkWebhookFields(w Webhook) error {
-	type field struct {
-		name, value string
-	}
-	all := []field{{"url_file", w.URLFile}, {"token_file", w.TokenFile}, {"user_file", w.UserFile}, {"chat_id", w.ChatID}, {"key", w.Key}, {"tag", w.Tag}}
-	var need, may []string
-	switch w.Format {
+// WebhookFields names the fields a webhook format needs and the ones it may
+// have besides (url_file, token_file, user_file, chat_id, key, tag); every
+// other field is refused. Both are nil for a format that does not exist.
+func WebhookFields(format string) (need, may []string) {
+	switch format {
 	case FormatNtfy, FormatDiscord, FormatSlack, FormatJSON:
 		need = []string{"url_file"}
 	case FormatGotify:
@@ -116,6 +111,18 @@ func checkWebhookFields(w Webhook) error {
 	case FormatApprise:
 		need, may = []string{"url_file"}, []string{"key", "tag"}
 	}
+	return need, may
+}
+
+// checkWebhookFields checks which fields w's format takes: the required
+// ones are set and the others are not, so a field that would be ignored is
+// noticed instead.
+func checkWebhookFields(w Webhook) error {
+	type field struct {
+		name, value string
+	}
+	all := []field{{"url_file", w.URLFile}, {"token_file", w.TokenFile}, {"user_file", w.UserFile}, {"chat_id", w.ChatID}, {"key", w.Key}, {"tag", w.Tag}}
+	need, may := WebhookFields(w.Format)
 	for _, f := range all {
 		needed, allowed := slices.Contains(need, f.name), slices.Contains(need, f.name) || slices.Contains(may, f.name)
 		switch {
@@ -195,8 +202,10 @@ func (c Config) Validate() error {
 	if len(c.Webhooks) == 0 && c.Email == nil {
 		return errors.New("config: alerts needs at least one webhook or an email block; remove the alerts block to turn alerts off")
 	}
-	if c.RemindHours != nil && (*c.RemindHours < 0 || *c.RemindHours > 24*366) {
-		return fmt.Errorf("config: alerts remind_hours must be between 0 (no reminders) and 8784, got %d", *c.RemindHours)
+	if c.RemindHours != nil {
+		if err := CheckRemindHours(*c.RemindHours); err != nil {
+			return err
+		}
 	}
 	seen := map[string]bool{}
 	for _, w := range c.Webhooks {
@@ -257,6 +266,15 @@ func (c Config) Validate() error {
 		if strings.ContainsAny(e.Username, "\x00\r\n") {
 			return errors.New("config: alerts email username may not contain control characters")
 		}
+	}
+	return nil
+}
+
+// CheckRemindHours checks remind_hours alone, as Validate does: for a
+// setting kept while there is no destination to validate it with.
+func CheckRemindHours(h int) error {
+	if h < 0 || h > 24*366 {
+		return fmt.Errorf("config: alerts remind_hours must be between 0 (no reminders) and 8784, got %d", h)
 	}
 	return nil
 }

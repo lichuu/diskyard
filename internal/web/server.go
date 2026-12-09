@@ -372,6 +372,14 @@ func isAPIPath(p string) bool { return p == "/api" || strings.HasPrefix(p, "/api
 // Prometheus looks). requireSession decides from the pattern what a viewer
 // or a monitor key may call.
 func (s *Server) routes() map[string]http.HandlerFunc {
+	r := s.baseRoutes()
+	for p, h := range s.settingsRoutes() {
+		r[p] = h
+	}
+	return r
+}
+
+func (s *Server) baseRoutes() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
 		"POST /api/logout":                               s.handleLogout,
 		"GET /api/state":                                 s.handleState,
@@ -511,6 +519,9 @@ func viewerMay(pattern, method string) bool {
 var adminGETs = map[string]bool{
 	"GET /api/import":              true,
 	"GET /api/shares/{name}/audit": true,
+	// Where alerts go in detail (mail server, user name, chat); viewers
+	// see names and kinds in GET /api/alerts.
+	"GET /api/settings/alerts": true,
 }
 
 // keyRoutes manage API keys. They need an interactive admin session: never a
@@ -803,6 +814,9 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 			return
 		case keyRoutes[pattern] && p.key:
 			refuse("an API key", "API keys cannot be managed with an API key; sign in to the web UI as an admin.")
+			return
+		case alertSettingsRoutes[pattern] && p.oauth && !reading:
+			refuse("an app's token", "Where alerts go is set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
 			return
 		case oauthRoutes[pattern] && p.key:
 			refuse("a key or token", "Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token.")

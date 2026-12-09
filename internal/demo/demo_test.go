@@ -426,6 +426,31 @@ func TestDemoAlertsNeverSend(t *testing.T) {
 	if w := do("POST", "/api/alerts/test"); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "not configured") {
 		t.Errorf("test in the demo: %d %s", w.Code, w.Body)
 	}
+	// Visitors cannot set where alerts go, a heartbeat, or test either.
+	for _, p := range []string{
+		`POST /api/settings/alerts/destinations {"kind":"json","name":"phone","secrets":{"url":"https://hooks.example.com/x"}}`,
+		`PUT /api/settings/heartbeat {"kind":"uptime-kuma","secrets":{"url":"https://status.example.com/api/push/x"}}`,
+		`PUT /api/settings/alerts/remind {"remindHours":2}`,
+		`POST /api/settings/alerts/destinations/webhook:phone/test {}`,
+		`POST /api/settings/heartbeat/test {}`,
+	} {
+		mp, body, _ := strings.Cut(p, " {")
+		method, path, _ := strings.Cut(mp, " ")
+		req := httptest.NewRequest(method, path, strings.NewReader("{"+body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: "diskyard_session", Value: cookie})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "demo sends nothing") {
+			t.Errorf("%s in the demo: %d %s", mp, w.Code, w.Body)
+		}
+	}
+	if _, err := os.Stat(a.SecretsPath()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the demo made a secrets directory: %v", err)
+	}
+	if _, err := os.Stat(a.SettingsPath()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the demo wrote settings: %v", err)
+	}
 	if n := app.NotifiersMade(); n != 0 {
 		t.Errorf("the demo built %d alert Notifiers", n)
 	}

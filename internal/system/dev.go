@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"diskyard/internal/alert"
 )
 
 // DevRunner stands in for the real tools so diskyard can run, and be tested,
@@ -421,6 +423,30 @@ func loadDevMaintenance(file string) ([]MaintenanceConfig, error) {
 	return list, nil
 }
 
+// loadDevAlertsConfig reads the fake host's config-alerts.json, the
+// "alerts" block of a config on its own, so the page's read-only state can
+// be driven. (Not alerts.json: that is the alert state.) A missing file
+// means no block.
+func loadDevAlertsConfig(file string) (*alert.Config, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c alert.Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("dev alerts file config-alerts.json is damaged: %w", err)
+	}
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("dev alerts file config-alerts.json: %w", err)
+	}
+	return &c, nil
+}
+
 // loadDevSnapshots reads the fake host's snapshots.json, the "snapshots"
 // block of a config on its own. A missing file means none.
 func loadDevSnapshots(file string) ([]SnapshotConfig, error) {
@@ -492,6 +518,9 @@ func DevHost(dir string) (*System, error) {
 		return nil, err
 	}
 	if cfg.Snapshots, err = loadDevSnapshots(filepath.Join(abs, "snapshots.json")); err != nil {
+		return nil, err
+	}
+	if cfg.Alerts, err = loadDevAlertsConfig(filepath.Join(abs, "config-alerts.json")); err != nil {
 		return nil, err
 	}
 	runner.RepoNames = map[string]string{}

@@ -412,15 +412,14 @@ func (c *cli) serve(args []string) error {
 	// block's destinations, and to every browser with notifications on,
 	// so the loop runs without an alerts block too.
 	go a.RunAlerts(ctx)
-	if sys.Cfg.Alerts != nil {
-		logger.Printf("alerts enabled: the first check is in a minute, then every 5 minutes")
-	}
 	// GET /api/health and /metrics answer from reports kept fresh in the
 	// background, so a scrape never runs smartctl, zpool or restic.
 	go a.RunMonitor(ctx)
-	if hb := sys.Cfg.Heartbeat; hb != nil {
-		go a.RunHeartbeat(ctx)
-		logger.Printf("heartbeat enabled: diskyard pushes its health to %s in a minute, then every %s", hb.Kind, hb.Interval())
+	// The heartbeat loop runs without a heartbeat block too, so one set on
+	// the page starts without a restart.
+	go a.RunHeartbeat(ctx)
+	for _, line := range a.StartupNotes() {
+		logger.Print(line)
 	}
 	srv := ws.HTTPServer(addr)
 	if certs != nil {
@@ -519,9 +518,16 @@ func (c *cli) devOIDC(addr string, sys *system.System) (*devidp.Provider, error)
 		ClientSecretFile: secretFile,
 		RedirectURL:      base + "/api/oidc/callback",
 		AllowedSubjects:  []string{"dev-admin"},
-		// A second persona, so the share account of a person who signs in can
-		// be driven in a browser: see devPersona.
+		// Two more personas, so what a viewer sees and the share account of
+		// a person who signs in can be driven in a browser: see below and
+		// devPersona.
+		ViewerSubjects: []string{"dev-viewer"},
 		MemberSubjects: []string{"dev-member"},
+	}
+	// DISKYARD_DEV_OIDC_VIEWER=1 signs in a viewer instead.
+	subject := "dev-admin"
+	if os.Getenv("DISKYARD_DEV_OIDC_VIEWER") == "1" {
+		subject = "dev-viewer"
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("dev oidc needs a loopback or wildcard listen address: %w", err)
@@ -535,11 +541,11 @@ func (c *cli) devOIDC(addr string, sys *system.System) (*devidp.Provider, error)
 		return nil, err
 	}
 	idp.ClientSecret = secret
-	idp.Subject, idp.Email, idp.EmailVerified = "dev-admin", "dev-admin@example.invalid", true
-	idp.Username = "dev-admin"
+	idp.Subject, idp.Email, idp.EmailVerified = subject, subject+"@example.invalid", true
+	idp.Username = subject
 	persona := filepath.Join(filepath.Dir(sys.HostPath(cfg.StateFile)), devPersonaFile)
 	idp.Claims = devPersona(persona)
-	fmt.Fprintf(c.stderr, "dev oidc: fake provider at %s/dev-idp signs in \"dev-admin\"; open %s/ (not another host name, or the sign-in cookie is lost); write \"member\" in %s to sign in someone with a share account of their own\n", base, base, persona)
+	fmt.Fprintf(c.stderr, "dev oidc: fake provider at %s/dev-idp signs in %q; open %s/ (not another host name, or the sign-in cookie is lost); write \"member\" in %s to sign in someone with a share account of their own\n", base, subject, base, persona)
 	return idp, nil
 }
 

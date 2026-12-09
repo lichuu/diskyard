@@ -54,6 +54,27 @@ run --run push-phone --phone --dark signin goto=alerts 'see=Turn on notification
 # The installed app offers notifications once; a browser tab never does.
 run --run push-prompt --phone --installed signin 'see=Get alerts on this device' look=prompt shot=prompt 'click=button|Not now' 'see=You can turn notifications on later under Alerts' 'gone=Get alerts on this device'
 run --run push-prompt-browser --phone signin 'see=No shares yet' 'gone=Get alerts on this device'
+# Where alerts go, set on the page. A pretend destination on loopback (hook.js)
+# takes the tests: /ok answers 204, anything else 403. A secret typed once is
+# kept on an edit, never shown again, and never written outside secrets/.
+dev=$(cd "$here/../../.." && pwd)/.dev
+: >"$dev/verify-hook.log"; : >"$dev/verify-hook.port"
+node "$here/hook.js" "$dev/verify-hook.log" >"$dev/verify-hook.port" & hook=$!
+for _ in $(seq 25); do [ -s "$dev/verify-hook.port" ] && break; sleep 0.2; done
+H=http://127.0.0.1:$(cat "$dev/verify-hook.port")
+run --run alerts-add signin goto=alerts 'see=Alerts are not being sent anywhere' look=empty shot=empty 'click=button|Add a destination' 'see=Topic URL' look=dialog shot=dialog 'fill=Name|phone' "fill=Topic URL|$H/ok/topic-secret" 'click=button|Save' 'see=Saved phone' look=saved shot=saved aria=saved
+run --run alerts-edit signin goto=alerts 'click=button|Edit phone' 'see=Set' 'click=button|Replace topic url' 'see=Topic URL' 'click=button|Cancel' 'click=button|Edit phone' 'see=Set' look=edit shot=edit 'fill=Name|mobile' 'click=button|Save' 'see=Saved mobile'
+run --run alerts-test signin goto=alerts 'click=button|Send a test to mobile' 'see=The test was sent. Check that it arrived.' look=sent shot=sent
+if grep -q '"path":"/ok/topic-secret"' "$dev/verify-hook.log"; then echo "pass  alerts-reached"; else echo "FAIL  alerts-reached (the test did not reach the kept URL)"; failed=1; fi
+run --run alerts-refused signin goto=alerts 'click=button|Add a destination' 'select=Kind|Webhook (JSON)' 'fill=Name|refused' "fill=URL|$H/no/json-secret" 'click=button|Save' 'see=Saved refused' 'click=button|Send a test to refused' 'see=HTTP 403' 'gone=json-secret' look=failed shot=failed
+run --run alerts-delete signin goto=alerts 'click=button|Delete refused' 'see=Delete refused?' 'click=button|Delete' 'see=Deleted refused' 'gone=Send a test to refused' shot=deleted
+run --run alerts-remind signin goto=alerts 'fill=Repeat a problem every|6' 'click=button|Save how often a problem is repeated' 'see=Problems are repeated every 6 hours'
+run --run alerts-heartbeat signin goto=alerts 'click=button|Set up a heartbeat' 'see=Push URL' look=dialog shot=dialog "fill=Push URL|$H/ok/push-secret" 'click=button|Save' 'see=Saved the heartbeat' 'click=button|Report now' 'see=The test was sent' look=set shot=set 'click=button|Turn off' 'see=Turn the heartbeat off?' 'click=button|Turn off' 'see=Turned the heartbeat off' 'see=Set up a heartbeat'
+run --run alerts-phone --phone --dark signin goto=alerts look=alerts shot=alerts 'click=button|Edit mobile' 'see=Set' look=dialog shot=dialog
+run --run alerts-narrow --narrow signin goto=alerts look=alerts shot=alerts 'click=button|Add a destination' 'select=Kind|Email' 'see=Mail server' look=email shot=email
+run --run alerts-fold --fold-open signin goto=alerts look=alerts shot=alerts 'click=button|Set up a heartbeat' 'select=Monitor|Gatus' 'see=Endpoint key' look=gatus shot=gatus
+kill "$hook" 2>/dev/null
+if grep -rlE 'topic-secret|json-secret|push-secret' "$HOST" --exclude-dir=secrets >/dev/null; then echo "FAIL  alerts-no-leak ($(grep -rlE 'topic-secret|json-secret|push-secret' "$HOST" --exclude-dir=secrets | head -1))"; failed=1; else echo "pass  alerts-no-leak"; fi
 run --run app manifest
 run --run app-offline --phone signin 'see=Shares' offline 'see=diskyard could not be reached' 'gone=New share' shot=offline
 # Apps that sign in by themselves (OAuth): a pretend app asks, the approval
@@ -90,6 +111,18 @@ run --run account-phone --phone 'click=link|Sign in with Dev sign-in' 'see=Share
 run --run account-narrow --narrow 'click=link|Sign in with Dev sign-in' 'see=Shares you can open' look=page shot=page
 "$v" persona admin >/dev/null
 "$v" cleanup >/dev/null
+# Where alerts go, set in the config file: shown, not changeable from the
+# page; and a viewer sees names and kinds only. The seed is copied into the
+# fresh fake host, so its URL file is named where it will be.
+seed=$dev/verify-seed
+rm -rf "$seed"; mkdir -p "$seed"
+printf 'http://127.0.0.1:9/config-topic\n' >"$seed/alert.url"; chmod 600 "$seed/alert.url"
+printf '{"webhooks":[{"name":"ops","url_file":"%s","format":"ntfy"}]}\n' "$dev/verify/host/alert.url" >"$seed/config-alerts.json"
+DISKYARD_VERIFY_SEED=$seed DISKYARD_DEV_OIDC_VIEWER=1 "$v" launch >/dev/null || exit 1
+run --run alerts-config signin goto=alerts 'see=ops' 'see=Set in the config file' 'gone=Add a destination' 'gone=Edit ops' look=config shot=config
+run --run alerts-viewer 'click=link|Sign in with Dev sign-in' 'see=Looking only' 'click=button|Alerts' 'see=ops' 'gone=Add a destination' 'gone=Send a test' 'gone=Set up a heartbeat' look=viewer shot=viewer
+"$v" cleanup >/dev/null
+rm -rf "$seed"
 # The demo: its own instance, sample data, no password.
 "$v" launch demo >/dev/null || exit 1
 run --run demo 'see=Try the demo' shot=signin 'click=button|Open the demo' 'see=This is a pretend server' 'see=documents' 'see=backups' shot=in aria=in
@@ -103,7 +136,9 @@ run --run clients 'click=button|Open the demo' 'click=button|Connected' 'see=ali
 run --run alerts 'click=button|Open the demo' 'click=button|Alerts' 'see=Backup local is stale' 'see=Alerts are not being sent anywhere' shot=alerts
 # Help: the docs/ pages inside the page, from the sidebar, from an empty section and from More.
 run --run help 'click=button|Open the demo' 'click=button|Help' 'see=These pages come with diskyard' look=index shot=index 'click=link|Alerts and monitoring' 'see=Send them to ntfy' 'see=sudo diskyard alerts test' look=page shot=page 'click=link|Notifications on your phone' 'see=Installing diskyard' 'see=Safari itself cannot get notifications' back 'see=Send them to ntfy' 'click=link|Help' 'see=These pages come with diskyard'
-run --run help-from-empty 'click=button|Open the demo' 'click=button|Alerts' 'click=link|Help has an example.' 'see=Send them to ntfy' back 'see=Alerts are not being sent anywhere'
+run --run help-from-empty 'click=button|Open the demo' 'click=button|Alerts' 'click=link|How to set one up' 'see=Send them to ntfy' back 'see=Alerts are not being sent anywhere'
+# The demo sends nothing anywhere, so where alerts go cannot be set in it.
+run --run alerts-demo 'click=button|Open the demo' 'click=button|Alerts' 'click=button|Add a destination' 'fill=Name|phone' 'fill=Topic URL|https://ntfy.example.com/demo' 'click=button|Save' 'see=This demo sends nothing anywhere' shot=refused 'click=button|Cancel' 'click=button|Set up a heartbeat' 'fill=Push URL|https://status.example.com/api/push/demo' 'click=button|Save' 'see=This demo sends nothing anywhere'
 run --run help-phone --phone 'click=button|Open the demo' 'click=button|More' 'click=button|Help' 'click=link|Scripts and AI assistants' 'see=MCP over SSH' look=page shot=page back 'see=These pages come with diskyard'
 run --run activity 'click=button|Open the demo' 'row=documents' 'fill=Comment|Paperwork' 'click=button|Save share' 'see=Saved share documents' 'click=button|Activity' 'see=changed share documents' shot=activity
 run --run more-sheet --fold-closed 'click=button|Open the demo' 'click=button|More' look=more shot=more 'click=button|Close' 'gone=Sign out' 'click=button|More' "js=document.elementFromPoint(5,5).click()" 'gone=Sign out' 'click=button|More' 'click=button|Backups' 'see=offsite' shot=backups 'click=button|More' 'click=button|Sign out' 'see=Try the demo'

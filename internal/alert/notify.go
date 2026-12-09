@@ -175,6 +175,27 @@ func (n *Notifier) Test(ctx context.Context) []Result {
 	return n.Send(ctx, []Event{ev})
 }
 
+// Check reads the secret files of the destination named dest
+// ("webhook:<name>" or "email") and works out where its messages would go,
+// as a send does, without sending anything. Its error is as safe to show as
+// a send's: it names files, never what they hold.
+func (n *Notifier) Check(dest string) error {
+	for _, w := range n.cfg.Webhooks {
+		if dest == "webhook:"+w.Name {
+			_, _, err := n.destination(w)
+			return err
+		}
+	}
+	if e := n.cfg.Email; dest == "email" && e != nil {
+		if e.Username != "" {
+			_, err := readSecret("password_file", e.PasswordFile)
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("no destination named %s", dest)
+}
+
 // Test checks cfg, then sends one clearly labelled test message to every
 // destination and reports per destination. A config that does not validate
 // gives a single result for destination "config".

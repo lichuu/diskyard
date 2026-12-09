@@ -66,8 +66,8 @@ func TestAlertCyclePushesWithoutAlertsBlock(t *testing.T) {
 	}
 
 	f.set(failingDisk)
-	f.cycle(nil)
-	f.cycle(nil)
+	f.cycle()
+	f.cycle()
 	got := sink.headers()
 	if len(got) != 1 || got[0].Get("Urgency") != "high" || got[0].Get("Topic") != "" {
 		t.Fatalf("raise: %v", got)
@@ -82,8 +82,8 @@ func TestAlertCyclePushesWithoutAlertsBlock(t *testing.T) {
 	}
 
 	f.set(healthy)
-	f.cycle(nil)
-	f.cycle(nil)
+	f.cycle()
+	f.cycle()
 	got = sink.headers()
 	if len(got) != 2 || got[1].Get("Urgency") != "normal" {
 		t.Fatalf("resolve: %v", got)

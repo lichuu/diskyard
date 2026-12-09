@@ -410,9 +410,12 @@ func (c *cli) alerts(args []string) error {
 		return c.writeJSON(v)
 	}
 	if !v.Configured {
-		fmt.Fprintln(c.stdout, `Alerts are not configured. Add an "alerts" block to the config to be told about problems.`)
+		fmt.Fprintln(c.stdout, `Alerts are not configured. Add a destination on the Alerts page of the web console, or an "alerts" block to the config, to be told about problems.`)
 		fmt.Fprintln(c.stdout, "\nWhat they would report now:")
 	} else {
+		if v.Source == app.SourcePage {
+			fmt.Fprintln(c.stdout, "Set on the Alerts page of the web console.")
+		}
 		rows := [][]string{{"DESTINATION", "KIND", "TO"}}
 		for _, d := range v.Destinations {
 			rows = append(rows, []string{d.Name, d.Kind, dash(strings.Join(d.To, ", "))})

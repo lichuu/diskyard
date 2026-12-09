@@ -82,11 +82,11 @@ func (f *alertFixture) set(r storage.Report) {
 }
 
 // cycle runs one alert check, a little over a minute after the last.
-func (f *alertFixture) cycle(n *alert.Notifier) {
+func (f *alertFixture) cycle() {
 	f.mu.Lock()
 	f.now = f.now.Add(61 * time.Second)
 	f.mu.Unlock()
-	f.app.alertCycle(context.Background(), n)
+	f.app.alertCycle(context.Background())
 }
 
 var (
@@ -106,10 +106,9 @@ var (
 // resolves it.
 func TestAlertCycle(t *testing.T) {
 	f := newAlertFixture(t)
-	n := f.app.newNotifier()
 
 	f.set(failingDisk)
-	f.cycle(n)
+	f.cycle()
 	if got := f.sink.got(); len(got) != 0 {
 		t.Fatalf("sent on the first sighting: %v", got)
 	}
@@ -120,7 +119,7 @@ func TestAlertCycle(t *testing.T) {
 	if fi.Mode().Perm() != 0o600 || filepath.Dir(f.app.AlertsPath()) != filepath.Dir(f.app.Sys.Cfg.StateFile) {
 		t.Errorf("state file %s mode %v", f.app.AlertsPath(), fi.Mode().Perm())
 	}
-	f.cycle(n)
+	f.cycle()
 	got := f.sink.got()
 	if len(got) != 1 || !strings.Contains(got[0], "disk:WD-TEST01:failing") {
 		t.Fatalf("raise: %v", got)
@@ -130,7 +129,7 @@ func TestAlertCycle(t *testing.T) {
 	// The disk can no longer be read: the alert stays open.
 	f.set(unreadable)
 	for range 4 {
-		f.cycle(n)
+		f.cycle()
 	}
 	if got := f.sink.got(); len(got) != 1 {
 		t.Fatalf("a failed storage read sent something: %v", got[1:])
@@ -148,8 +147,8 @@ func TestAlertCycle(t *testing.T) {
 
 	// A good read without the problem resolves it after two checks.
 	f.set(healthy)
-	f.cycle(n)
-	f.cycle(n)
+	f.cycle()
+	f.cycle()
 	got = f.sink.got()
 	if len(got) != 2 || !strings.Contains(got[1], "disk:WD-TEST01:failing") || !strings.Contains(strings.ToLower(got[1]), "resolved") {
 		t.Fatalf("resolve: %v", got)
@@ -177,13 +176,12 @@ func TestAlertCycle(t *testing.T) {
 // throw away the first sighting either.
 func TestAlertFailedReadKeepsPending(t *testing.T) {
 	f := newAlertFixture(t)
-	n := f.app.newNotifier()
 	f.set(failingDisk)
-	f.cycle(n)
+	f.cycle()
 	f.set(unreadable)
-	f.cycle(n)
+	f.cycle()
 	f.set(failingDisk)
-	f.cycle(n)
+	f.cycle()
 	if got := f.sink.got(); len(got) != 1 {
 		t.Fatalf("sent %d messages, want the raise: %v", len(got), got)
 	}
@@ -200,10 +198,9 @@ func TestAlertDeliveryFailure(t *testing.T) {
 	if err := os.WriteFile(f.app.Sys.Cfg.Alerts.Webhooks[0].URLFile, []byte(dead.URL+"/secret-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	n := f.app.newNotifier()
 	f.set(failingDisk)
-	f.cycle(n)
-	f.cycle(n)
+	f.cycle()
+	f.cycle()
 	v, _ := f.app.Alerts(context.Background())
 	if v.LastError == "" || v.Pending != 1 {
 		t.Fatalf("lastError %q, pending %d", v.LastError, v.Pending)

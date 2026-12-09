@@ -159,6 +159,8 @@ type monitorState struct {
 	// wait and client are replaced by tests.
 	wait   func(time.Duration) <-chan time.Time
 	client *http.Client
+	// kick wakes the heartbeat loop when the page changes the heartbeat.
+	kick chan struct{}
 }
 
 func (a *App) monitorRunning() bool {
@@ -237,7 +239,7 @@ func (a *App) lookHealth(ctx context.Context) HealthView {
 
 	// First sight: the alert state's, which survives restarts, else ours.
 	var first map[string]time.Time
-	if a.Sys.Cfg.Alerts != nil {
+	if cfg, _, _ := a.alertsInForce(); cfg != nil {
 		if st, err := alert.Load(a.AlertsPath()); err == nil {
 			first = map[string]time.Time{}
 			for k, e := range st.Problems {
@@ -354,31 +356,77 @@ func healthText(v HealthView) string {
 // is status ok, or degraded without fail_on_degraded (with the problems as
 // its message); failed is always a failure. A push that fails is logged
 // when pushing starts or stops failing, not at every interval, and shows as
-// a note in GET /api/health. Only "diskyard serve" calls it; without a
-// heartbeat block it does nothing.
+// a note in GET /api/health. Only "diskyard serve" calls it.
+//
+// The heartbeat in force (the config's block, else the page's) is read
+// before every wait. Without one the loop looks again every minute; a
+// change made on the page wakes it at once (heartbeatChanged), and the
+// first push of the new setting follows a minute later. It returns at once
+// only where nothing may be sent (the demo).
 func (a *App) RunHeartbeat(ctx context.Context) {
-	cfg := a.Sys.Cfg.Heartbeat
-	if cfg == nil {
+	if a.NoOutbound && a.Sys.Cfg.Heartbeat == nil {
 		return
 	}
 	wait := a.monitor.wait
 	if wait == nil {
 		wait = time.After
 	}
-	next := wait(heartbeatFirst)
+	kick := a.heartbeatKick()
+	first := true
 	for {
+		cfg, _, err := a.heartbeatInForce()
+		if err != nil {
+			a.heartbeatOutcome("the heartbeat", err)
+		}
+		d := heartbeatFirst
+		if cfg != nil && !first {
+			d = cfg.Interval()
+		}
+		next := wait(d)
 		select {
 		case <-ctx.Done():
 			return
+		case <-kick:
+			first = true
+			continue
 		case <-next:
 		}
+		if cfg == nil {
+			continue
+		}
+		first = false
 		a.pushHeartbeat(ctx, *cfg)
-		next = wait(cfg.Interval())
 	}
 }
 
-// pushHeartbeat sends one heartbeat and notes how it went.
-func (a *App) pushHeartbeat(ctx context.Context, cfg heartbeat.Config) {
+// heartbeatKick is the channel heartbeatChanged wakes the loop with.
+func (a *App) heartbeatKick() chan struct{} {
+	m := &a.monitor
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.kick == nil {
+		m.kick = make(chan struct{}, 1)
+	}
+	return m.kick
+}
+
+// heartbeatChanged forgets how the last heartbeat went and wakes the loop,
+// after the page set or removed the heartbeat.
+func (a *App) heartbeatChanged() {
+	kick := a.heartbeatKick()
+	m := &a.monitor
+	m.mu.Lock()
+	m.hbTried, m.hbFailing, m.hbError = false, false, ""
+	m.mu.Unlock()
+	select {
+	case kick <- struct{}{}:
+	default: // already woken
+	}
+}
+
+// beat is what a heartbeat reports now: diskyard's health, as a success or
+// a failure by cfg's rule.
+func (a *App) beat(ctx context.Context, cfg heartbeat.Config) heartbeat.Beat {
 	var beat heartbeat.Beat
 	v, err := a.Health(ctx)
 	switch {
@@ -392,6 +440,12 @@ func (a *App) pushHeartbeat(ctx context.Context, cfg heartbeat.Config) {
 	default:
 		beat.Error = healthText(v)
 	}
+	return beat
+}
+
+// pushHeartbeat sends one heartbeat and notes how it went.
+func (a *App) pushHeartbeat(ctx context.Context, cfg heartbeat.Config) {
+	beat := a.beat(ctx, cfg)
 	t, err := cfg.Target()
 	where := cfg.Kind
 	if err == nil {
@@ -401,6 +455,12 @@ func (a *App) pushHeartbeat(ctx context.Context, cfg heartbeat.Config) {
 	if ctx.Err() != nil {
 		return // stopping; not a failure of the monitor
 	}
+	a.heartbeatOutcome(where, err)
+}
+
+// heartbeatOutcome notes how a push to where went: logged when pushing
+// starts or stops failing, kept for GET /api/health.
+func (a *App) heartbeatOutcome(where string, err error) {
 	log := a.logger()
 	m := &a.monitor
 	m.mu.Lock()

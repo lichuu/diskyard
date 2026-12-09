@@ -157,6 +157,8 @@ func Open(ctx context.Context, dir string) (*app.App, error) {
 	a.Limits = app.Limits{Shares: MaxShares, Users: MaxUsers, Folders: MaxFolders}
 	// A demo makes no outbound request, so it sends no notifications.
 	a.PushOff = true
+	// Nor may a visitor set up a destination for alerts or a heartbeat.
+	a.NoOutbound = true
 	if _, err := Reset(ctx, a); err != nil {
 		return nil, err
 	}

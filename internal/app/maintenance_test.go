@@ -258,8 +258,8 @@ func TestMaintProblems(t *testing.T) {
 		t.Errorf("gathered %+v", g.problems)
 	}
 	// SnapRAID's state and last check come from diskyard's records.
-	f.app.reprobeStorage()
-	time.Sleep(50 * time.Millisecond)
+	// What reprobeStorage starts in the background, done here and waited for.
+	f.app.rereadStorage(true)
 	sr := storagePool(t, f, "snapraid")
 	if sr.State != "degraded" || sr.LastCheck == nil || sr.LastCheck.Kind != "sync" {
 		t.Errorf("snapraid %+v %+v", sr.State, sr.LastCheck)

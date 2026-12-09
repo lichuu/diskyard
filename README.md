@@ -202,8 +202,8 @@ design is deliberately small so that a person can read all of it.
 
 Not built yet, roughly in this order:
 
-1. Setting up backups, snapshot schedules and alerts from the page. Today
-   they are written in the config file.
+1. Setting up backups and snapshot schedules from the page. Today they are
+   written in the config file.
 2. Btrfs and LVM in the storage view.
 3. Restore a share from a snapshot (roll back, or copy a folder back).
 4. Replacing or adding a disk: diskyard works out and shows the exact
