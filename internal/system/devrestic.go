@@ -188,7 +188,7 @@ func (r *DevRunner) resticStream(ctx context.Context, args, env []string, extra 
 			return -1, errors.New("no folder to restore into")
 		}
 		p := unescapeInclude(strings.TrimPrefix(args[7], "--include="))
-		code, err := fakeResticRestore(ctx, r.fakeResticFiles(name), p, fdPath(int(extra[0].Fd())), pace, stdout)
+		code, err := fakeResticRestore(ctx, r.fakeResticFiles(name), p, fdPath(int(extra[0].Fd()))+strings.TrimPrefix(args[6], "/proc/self/fd/3"), pace, stdout)
 		if err != nil || code != 0 {
 			return code, err
 		}

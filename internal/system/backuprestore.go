@@ -26,10 +26,16 @@ import (
 // MaxBackupPath bounds a path inside a backup.
 const MaxBackupPath = 4096
 
-// ResticRestoreTarget is where restic restores to: the private folder,
-// passed to it as descriptor 3, so restic never sees a path a client
-// could swap for a link.
-const ResticRestoreTarget = "/proc/self/fd/3"
+// resticRestoreDir is the folder diskyard makes inside the private folder
+// for restic to restore into.
+const resticRestoreDir = "restored"
+
+// ResticRestoreTarget is where restic restores to: a folder inside the
+// private folder, which is passed to restic as descriptor 3, so restic
+// never sees a path a client could swap for a link. Not the descriptor's
+// own path: that is a link, which restic 0.17 and later would try to
+// remove and replace with a folder.
+const ResticRestoreTarget = "/proc/self/fd/3/" + resticRestoreDir
 
 var resticIDRe = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
@@ -284,6 +290,9 @@ func (s *System) RestoreFromBackup(ctx context.Context, r BackupRestoreSpec) (Re
 		}
 		say("restoring into " + joinRel(r.Folder, staging))
 	}, func(stage int) (int, string, string, error) {
+		if err := syscall.Mkdirat(stage, resticRestoreDir, 0o700); err != nil {
+			return -1, "", "", err
+		}
 		sfd, err := reopen(stage)
 		if err != nil {
 			return -1, "", "", err
@@ -294,7 +303,7 @@ func (s *System) RestoreFromBackup(ctx context.Context, r BackupRestoreSpec) (Re
 		if err != nil {
 			return -1, "", "", err
 		}
-		from, err := openBelow(stage, parent, "what restic restored")
+		from, err := openBelow(stage, append([]string{resticRestoreDir}, parent...), "what restic restored")
 		var nf *RestoreNotFound
 		if errors.As(err, &nf) {
 			return -1, "", "", fmt.Errorf("restic finished but did not restore %s", r.Path)
