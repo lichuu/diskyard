@@ -68,7 +68,7 @@
   {#if !view.configured}
     <div class="empty">
       <h3>{pushing ? 'Alerts go to your devices only' : 'Alerts are not being sent anywhere'}</h3>
-      <p class="muted">ntfy, Discord, email and other places are added in the config file. The README has an example.</p>
+      <p class="muted">ntfy, Discord, email and other places are added in the config file. The documentation has an example.</p>
     </div>
   {:else}
     <div class="deck">

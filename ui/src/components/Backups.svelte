@@ -65,7 +65,7 @@
 {:else if backups.length === 0}
   <div class="empty">
     <h2>No backups are set up to watch</h2>
-    <p class="muted">restic, Borg, Kopia and Proxmox Backup Server backups show here once a <span class="path">backups</span> list is in the config file. The README has an example.</p>
+    <p class="muted">restic, Borg, Kopia and Proxmox Backup Server backups show here once a <span class="path">backups</span> list is in the config file. The documentation has an example.</p>
   </div>
 {:else}
   {#each view.problems ?? [] as p (p.key)}

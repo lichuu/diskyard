@@ -4137,8 +4137,8 @@ not yet accepted or a missing folder should show before then.
   route, for every outcome. With `--save` it is not: that is the unit the
   route starts, and the route writes the line. MCP `test_backup_ssh`. Demo and the fake host: the
   first source answers, the others say their host key is not accepted.
-- `packaging/diskyard-backup-ssh@.service`; the README's install line and
-  the trial scripts copy it.
+- `packaging/diskyard-backup-ssh@.service`; the install line in
+  `docs/backups.md` and the trial scripts copy it.
 
 ### Roles
 
