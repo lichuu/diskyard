@@ -995,3 +995,10 @@ dialog.confirm .settings-form h2 { margin-bottom: 1.25rem; }
   .perf-card { padding: 0.9rem; }
   .perf-stats th, .perf-stats td { padding-left: 0.5rem; }
 }
+/* Very narrow: each row's name on a line of its own, its three numbers under it. */
+@media (max-width: 22rem) {
+  .perf-stats tr { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .perf-stats thead th:first-child { display: none; }
+  .perf-stats th[scope="row"] { grid-column: 1 / -1; padding: 0.35rem 0 0; }
+  .perf-stats tbody td { padding-top: 0.1rem; }
+}
