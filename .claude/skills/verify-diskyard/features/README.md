@@ -51,6 +51,7 @@ Each feature file has an H1, one paragraph, then exactly these H2s in order:
 - [Time Machine (beta)](./time-machine.md) - the switch, its cap and refusals, the tag on the row, whether Macs are told about the share.
 - [Btrfs, LVM and disk guidance](./storage-guide.md) - Btrfs and LVM pools on the Storage page, the replace and add-a-disk steps, the "Disks and pools" help page.
 - [Backups and snapshot schedules](./backups-setup.md) - backups diskyard runs or watches, and share snapshot schedules, set on the page: add, test, edit keeping the password, refusals, the config file winning by name, viewers, the demo.
+- [Getting files back from a backup](./backup-restore.md) - a restic backup's snapshots and folders, restoring beside what is there or into a chosen folder, stopping, refusals, viewers.
 - [Help](./help.md) - the docs/ pages inside the app: the list, a page, links between pages and from an empty section.
 - [Share accounts](./share-accounts.md) - a person who signs in owns one share user: first password, the admin's view, link, unlink, claim at sign-in.
 - [OAuth for MCP clients](./oauth.md) - a client registers, the person approves it in the browser (also after single sign-on), the client's token on /mcp, refresh and reuse.

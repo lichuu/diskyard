@@ -179,6 +179,42 @@ DISKYARD_VERIFY_SEED=$seed "$v" launch >/dev/null || exit 1
 run --run backups-config signin goto=backups 'see=nas, set on this page, is not in use' 'gone=Edit nas' "js=document.querySelectorAll('details.where').forEach(d=>d.open=true)" 'see=In the config file. To change it here' look=config shot=config 'click=button|Delete nas set on this page' 'click=button|Delete' 'see=Deleted nas' 'gone=is not in use' 'see=Check now'
 "$v" cleanup >/dev/null
 rm -rf "$seed"
+# Getting files back from a restic backup (features/backup-restore.md). The
+# seed: backup offsite (restic) whose fake repository holds /mnt/media with
+# a changed Notes.txt, a name with a newline and 40 photos (slow enough to
+# stop), and /srv/documents, which is in no share; and a Borg backup.
+mkdir -p "$seed/fake" "$seed/mnt/media"
+cp "$here/../../../internal/backup/testdata/restic_snapshots.json" "$seed/fake/restic-offsite.json"
+printf '[{"name":"offsite","kind":"restic","repository":"/srv/backup/offsite"},{"name":"local","kind":"borg","repository":"/srv/backup/borg"}]\n' >"$seed/backups.json"
+files=$seed/fake/restic-offsite.files
+mkdir -p "$files/mnt/media/Films" "$files/mnt/media/Photos 2019" "$files/srv/documents"
+printf 'A pretend film.\n' >"$files/mnt/media/Films/Holiday.mkv"
+printf 'As it was.\n' >"$files/mnt/media/Notes.txt"
+printf 'Pretend notes.\n' >"$files/mnt/media/$(printf 'new\nline.txt')"
+for i in $(seq 1001 1040); do printf 'A pretend photo.\n' >"$files/mnt/media/Photos 2019/IMG_$i.jpg"; done
+printf 'The report.\n' >"$files/srv/documents/report.odt"
+printf 'As it is now.\n' >"$seed/mnt/media/Notes.txt"
+DISKYARD_VERIFY_SEED=$seed DISKYARD_DEV_OIDC_VIEWER=1 "$v" launch >/dev/null || exit 1
+bopen="js=document.querySelector('dialog.joblog .bsnaps .act .btn').click()"
+bnoleft="true=fetch('api/folders?path=/mnt/media').then(r=>r.json()).then(d=>!(d.entries||[]).some(e=>e.name.startsWith('.diskyard-restore')))"
+bbrowse=('see=How getting files back works' "$bopen" 'see=Read-only.' 'click=button|mnt' 'click=button|media' 'see=Restores go to /mnt/media, where they came from.' 'see=new?line.txt' 'see=Photos 2019')
+run --run backup-files signin 'click=button|New share' 'fill=Name|media' 'fill=Folder|/mnt/media' 'toggle=Everyone reads and writes' 'click=button|Save share' 'see=Saved share media' goto=backups 'see=diskyard gets files back from restic backups only.' look=card shot=card 'click=button|Get files back from offsite' 'see=7d2c9e4f' look=list shot=list "${bbrowse[@]}" look=folder shot=folder aria=folder 'click=button|Restore Notes.txt' 'see=will be put in /mnt/media. Nothing that is there now is changed.' look=confirm shot=confirm 'click=button|Restore' 'see=as Notes (from backup' 'see=beside the one there now' look=done shot=done "$bnoleft"
+run --run backup-files-wide --fold-wide --dark signin goto=backups 'click=button|Get files back from offsite' look=list shot=list "${bbrowse[@]}" look=folder shot=folder
+run --run backup-files-fold --fold-open signin goto=backups 'click=button|Get files back from offsite' look=list shot=list "${bbrowse[@]}" look=folder shot=folder
+run --run backup-files-phone --phone --dark signin goto=backups look=card shot=card 'click=button|Get files back from offsite' look=list shot=list "${bbrowse[@]}" look=folder shot=folder
+# Another folder of a share, made in the folder picker; and a folder that is
+# in no share now, which needs one chosen before anything can be restored.
+run --run backup-restore-choose signin goto=backups 'click=button|Get files back from offsite' "${bbrowse[@]}" 'click=button|Choose a folder' 'fill=New folder here|restored' 'click=button|Create and use' 'see=Restores go to /mnt/media/restored.' 'click=button|Films' 'see=Holiday.mkv' look=chosen shot=chosen 'click=button|Restore Holiday.mkv' 'click=button|Restore' 'see=Put Holiday.mkv back in /mnt/media/restored.' 'click=button|media' 'click=button|Back to where it came from' 'see=Restores go to /mnt/media, where they came from.' 'click=button|All snapshots' "$bopen" 'click=button|srv' 'click=button|documents' 'see=report.odt' 'see=Choose a folder of a share to put what you restore in.' "true=document.querySelector('button[aria-label=\"Restore report.odt\"]').disabled" look=noshare shot=noshare
+# Stopped part way: nothing is left in the share.
+run --run backup-restore-stop --phone signin goto=backups 'click=button|Get files back from offsite' "${bbrowse[@]}" 'click=button|Restore Photos 2019' 'click=button|Restore' 'see=Restoring Photos 2019' 'see=of 41 items' look=running shot=running 'click=button|Stop' 'see=what it restored so far is removed' 'click=button|Stop the restore' 'see=The restore was stopped by' 'see=Nothing was put in place.' look=stopped shot=stopped "$bnoleft" "true=fetch('api/folders?path=/mnt/media').then(r=>r.json()).then(d=>!(d.entries||[]).some(e=>e.name==='Photos 2019'))"
+# Paths and folders a client could use to escape, a whole backup, a bad
+# snapshot id and a Borg backup: each refused before restic restores.
+run --run backup-restore-refused signin "true=fetch('api/backups/offsite/snapshots').then(r=>r.json()).then(d=>Promise.all([['offsite',{path:'/'}],['offsite',{path:'/mnt/../etc/passwd'}],['offsite',{path:'mnt/media/Notes.txt'}],['offsite',{path:'/mnt/media/Notes.txt',to:'/etc'}],['offsite',{path:'/mnt/media/Notes.txt',to:'/mnt'}],['offsite',{path:'/mnt/media/Notes.txt',to:'/mnt/media/../photos'}],['offsite',{path:'/srv/documents/report.odt'}],['offsite',{path:'/mnt/media/Notes.txt',snapshot:'--repo=/tmp'}],['local',{path:'/mnt/media/Notes.txt'}]].map(([b,x])=>fetch('api/backups/'+b+'/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({snapshot:d.snapshots[0].id,...x})}).then(r=>r.status)))).then(s=>s.every(c=>c===422))" "$bnoleft"
+# A viewer sees the backups but not their files: no button, and 403 from
+# every route.
+run --run backup-restore-viewer 'click=link|Sign in with Dev sign-in' 'see=Looking only' goto=backups 'see=offsite' 'gone=Get files back' 'gone=diskyard gets files back from restic backups only.' look=viewer "true=Promise.all([['GET','api/backups/offsite/snapshots'],['GET','api/backups/offsite/snapshots/abcdef12/files?path=/'],['GET','api/backups/offsite/restore'],['POST','api/backups/offsite/restore'],['POST','api/backups/offsite/restore/stop']].map(([m,u])=>fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:m==='POST'?'{}':undefined}).then(r=>r.status))).then(s=>s.every(c=>c===403))"
+"$v" cleanup >/dev/null
+rm -rf "$seed"
 # The demo: its own instance, sample data, no password.
 "$v" launch demo >/dev/null || exit 1
 run --run demo 'see=Try the demo' shot=signin 'click=button|Open the demo' 'see=This is a pretend server' 'see=documents' 'see=backups' shot=in aria=in

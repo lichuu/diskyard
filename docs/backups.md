@@ -369,5 +369,79 @@ be: `mount` on an `lvm_snapshot` source and `into` on a `pull` source.
   it is. A double-quoted value that a shell would expand (`$VAR`, `$(...)`,
   backticks) is refused; put it in single quotes.
 
+## Getting files back
+
+An admin can bring a file or folder back from any restic backup on the
+Backups page: one diskyard runs, or one it only watches. A restic backup
+must be what the snapshot is in; for Borg, Kopia and Proxmox Backup Server,
+see [By hand, for other tools](#by-hand-for-other-tools).
+
+1. On the backup's card, press **Get files back**. The backup's snapshots
+   are listed, newest first, with the time, the host, the folders backed up
+   and the tags.
+2. Press a snapshot to open it. Folders open one level at a time.
+3. Choose where it goes. It goes back to the folder it came from when that
+   folder is still in a share. Otherwise, or if you want it somewhere else,
+   press **Choose a folder** and pick a folder of a share.
+4. Press **Restore** beside the file or folder. diskyard first checks that
+   the share has room for it, then restic restores it. The progress shows on
+   the card, and **Stop** stops it.
+5. When it is done, the card says where it went and under what name.
+
+From a terminal, as root:
+
+```sh
+sudo diskyard backup ls NAME                       # the snapshots
+sudo diskyard backup ls NAME latest /srv/documents # one folder of the newest
+sudo diskyard backup restore NAME latest /srv/documents/report.odt
+sudo diskyard backup restore NAME 1a2b3c4d /srv/documents --to /srv/documents/restored
+```
+
+The restore runs in its own unit, `diskyard-backup-restore@.service`, so a
+long one carries on when diskyard restarts. Without the unit the page says
+it is missing; `diskyard backup restore` still works. For a hand install,
+copy it like the others:
+
+```sh
+sudo cp packaging/diskyard-backup-restore@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+### What never happens
+
+- **Nothing is overwritten.** When a file or folder with that name is
+  already there, the restored one goes beside it as
+  `report (from backup 2026-03-01 02-00).odt`, with the snapshot's time.
+- **Nothing is merged or deleted.** A folder is restored whole, under its
+  own name or the one above; it is never mixed into the folder that is
+  there.
+- **Nothing goes outside the shares.** The folder must be in a share, and a
+  link on the way to it is refused.
+- **A stopped or failed restore leaves nothing.** restic writes into a
+  hidden folder inside the destination, which is removed if the restore
+  does not finish. A restore that was killed is cleaned up by the next one.
+- **Links are not followed.** A link in the backup is restored as a link.
+- **There is one restore per backup at a time.**
+
+The password for the repository comes from the backup's password file, as
+for every other restic command. It never shows on the page, in the log or in
+the audit log. The audit log has every restore as `backup.restore`: who
+asked, from which backup and snapshot, what, and where it went.
+
+### By hand, for other tools
+
+These restore into an empty folder you make first, so nothing is
+overwritten. Copy what you need from there into the share yourself.
+
+- **Borg**: `mkdir /srv/restore && cd /srv/restore`, then
+  `borg extract REPOSITORY::ARCHIVE path/inside/the/archive`. `borg list
+  REPOSITORY` shows the archives.
+- **Kopia**: `kopia snapshot list`, then
+  `kopia snapshot restore SNAPSHOT-ID/path/inside /srv/restore/name`.
+- **Proxmox Backup Server**: `proxmox-backup-client snapshot list`, then
+  `proxmox-backup-client restore SNAPSHOT ARCHIVE.pxar /srv/restore/name`.
+  For a single file, the file browser in the Proxmox Backup Server web
+  interface is quicker.
+
 
 [Back to the README](../README.md)
