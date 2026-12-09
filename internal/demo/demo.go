@@ -128,6 +128,11 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := resetBackupRestores(sys, time.Now()); err != nil {
 		return err
 	}
+	// The sample folders inside them, and who may open each: after the
+	// folders were emptied and got their files back.
+	if err := seedPerms(ctx, sys, root); err != nil {
+		return err
+	}
 	// Who is connected, relative to the start or reset.
 	if err := writeClients(sys.Root, time.Now()); err != nil {
 		return err
@@ -145,6 +150,40 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 		return err
 	}
 	return st.Save(state)
+}
+
+// samplePerms are who may open the sample folders: the household's
+// paperwork belongs to alice and the family group, with bob reading and
+// what is made inside inheriting that; the scanner's drop folder lets
+// alice read; the unshared photos folder is alice's and the family's.
+// Folders not listed are root's, as a fresh host has them.
+var samplePerms = []struct {
+	path string
+	p    system.FakePerms
+}{
+	{"documents", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2770, Users: map[string]uint8{"bob": 5}, Inherit: true}},
+	{"documents/Taxes", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2750, Users: map[string]uint8{"bob": 5}, Inherit: true}},
+	{"documents/2026", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2770, Users: map[string]uint8{"bob": 5}, Inherit: true}},
+	{"documents/Letters", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2770, Users: map[string]uint8{"bob": 7}, Inherit: true}},
+	{"scans", system.FakePerms{Owner: "scanner", Group: "users", Mode: 0o2775, Users: map[string]uint8{"alice": 5}}},
+	{"scans/Inbox", system.FakePerms{Owner: "scanner", Group: "users", Mode: 0o2770}},
+	{"photos", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2775}},
+}
+
+// seedPerms makes the sample folders inside documents and scans and gives
+// them samplePerms. resetBackupRestores has emptied both before, so what a
+// visitor made or changed is gone.
+func seedPerms(ctx context.Context, sys *system.System, root string) error {
+	for _, s := range samplePerms {
+		p := filepath.Join(root, s.path)
+		if err := os.MkdirAll(sys.HostPath(p), 0o755); err != nil {
+			return err
+		}
+		if err := sys.SeedFakePerms(ctx, p, s.p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Open makes a demo host in dir, which must be private to this process, and

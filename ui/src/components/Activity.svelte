@@ -34,6 +34,9 @@
       case 'login.failed': return 'failed to sign in';
       case 'logout': return 'signed out';
       case 'reset': return 'put the sample data back';
+      case 'folder.perms': return `changed the permissions of ${t}`;
+      case 'folder.perms.inside': return `changed everything inside ${t}`;
+      case 'folder.perms.stop': return t ? `stopped the change to everything inside ${t}` : 'stopped a change to everything inside a folder';
       default: return `${e.action} ${t}`.trim();
     }
   }
@@ -48,6 +51,9 @@
     unauthorized: 'refused: wrong password',
     rate_limited: 'refused: too many attempts',
     internal: 'failed on the server',
+    stopped: 'stopped part way',
+    partial: 'some could not be changed',
+    running: 'refused: another change was going on',
   };
   const vias: Record<string, string> = { web: 'Web', cli: 'Command line', mcp: 'MCP', 'demo-reset': 'Demo' };
 </script>
@@ -68,7 +74,7 @@
     {#each entries as e, i (i)}
       {@const by = actorName(e.actor)}
       <li class={e.outcome === 'ok' ? '' : 'refused'}>
-        <span class="what"><strong title={by.full || undefined}>{by.name}</strong> {what(e)}{#if e.outcome !== 'ok'}<span class="why">{why[e.outcome] ?? e.outcome}</span>{/if}</span>
+        <span class="what"><strong title={by.full || undefined}>{by.name}</strong> {what(e)}{#if e.outcome !== 'ok'}<span class="why">{why[e.outcome] ?? e.outcome}</span>{/if}{#if e.detail}<span class="detail">{e.detail}</span>{/if}</span>
         <span class="note">{vias[e.via] ?? e.via}</span>
         <time class="note" datetime={e.time} title={when(e.time)}>{ago(e.time)}</time>
       </li>

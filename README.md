@@ -57,6 +57,9 @@ The screenshots here are of the demo, so everything in them is sample data.
   deleting a share.
 - Per share: a recycle bin, Windows permissions, a log of who created,
   renamed or deleted what, and Previous Versions from snapshots.
+- Set who may open a folder: its owner, its group, everyone else and an
+  access list, with a warning when the share lets someone in and the folder
+  does not. See [Folder permissions](docs/permissions.md).
 - Let Macs back up to a share with Time Machine. This is a beta: it is tested
   against real Samba but not yet with a real Mac. See
   [Time Machine](docs/time-machine.md).
@@ -190,6 +193,7 @@ The same pages are in the app, under Help, for the version you are running.
 | [Installing diskyard](docs/install.md) | The units, the reverse proxy, the sandbox, single sign-on, the page as a phone app |
 | [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups and getting files back |
 | [Datasets, limits and snapshots](docs/snapshots.md) | A dataset or subvolume per share, size limits, scheduled snapshots |
+| [Folder permissions](docs/permissions.md) | Owner, group and access lists of a folder, changing everything inside, what the warnings mean |
 | [Disks and pools](docs/storage.md) | What the Storage page reads, Btrfs and LVM, the steps to replace or add a disk |
 | [Performance](docs/performance.md) | What each chart means, how long history is kept, what a gap means |
 | [Time Machine (beta)](docs/time-machine.md) | Backing up Macs to a share, and making the server findable |

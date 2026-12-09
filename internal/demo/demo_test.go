@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"diskyard/internal/app"
+	"diskyard/internal/model"
 	"diskyard/internal/web"
 )
 
@@ -495,6 +496,47 @@ func TestDemoFolders(t *testing.T) {
 	}
 	if err := a.CreateFolder(ctx, "/mnt/again", "", ""); err != nil {
 		t.Errorf("after reset: %v", err)
+	}
+}
+
+// The sample folders have plausible permissions, a visitor's change to
+// them and to everything inside is pretended, and a reset puts them back.
+func TestDemoFolderPermissions(t *testing.T) {
+	a, _ := open(t)
+	v, err := a.FolderPermissions(ctx, "/mnt/documents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Owner.Name != "alice" || v.Group.Name != "family" || v.Mode != "2770" || !v.NewFilesTakeGroup ||
+		len(v.Entries) != 1 || v.Entries[0].Who.Name != "bob" || v.Entries[0].Level.Can != "r" || v.Defaults == nil || !v.CanChange {
+		t.Fatalf("documents: %+v", v)
+	}
+	if len(v.Notes) == 0 || !strings.Contains(strings.Join(v.Notes, " "), "Windows permissions") {
+		t.Errorf("notes %q", v.Notes)
+	}
+	s, err := a.FolderPermissions(ctx, "/mnt/scans")
+	if err != nil || s.Owner.Name != "scanner" || len(s.Entries) != 1 || s.Entries[0].Who.Name != "alice" {
+		t.Fatalf("scans: %+v %v", s, err)
+	}
+	res, err := a.ChangeFolderPermissions(ctx, app.PermRequest{Path: "/mnt/documents", Version: v.Version, Recursive: true,
+		Change: model.PermChange{Grant: []model.PermEntry{{Kind: model.PermUser, Name: "bob", Can: model.CanReadWrite}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WaitPermRun(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if res.Run == nil || res.Run.Total != 7 { // Taxes, Letters and 2026, and the four files in them and beside them
+		t.Fatalf("%+v", res.Run)
+	}
+	if tx, err := a.FolderPermissions(ctx, "/mnt/documents/Taxes"); err != nil || tx.Entries[0].Level.Can != "rw" {
+		t.Fatalf("taxes: %+v %v", tx.Entries, err)
+	}
+	if _, err := Reset(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if tx, err := a.FolderPermissions(ctx, "/mnt/documents/Taxes"); err != nil || tx.Entries[0].Level.Can != "r" || tx.Mode != "2750" {
+		t.Errorf("after reset: %+v %v", tx, err)
 	}
 }
 

@@ -26,6 +26,9 @@ type System struct {
 	// Owners sets folder groups; nil is the real host (fchown). The fake
 	// host records them instead (FakeOwners).
 	Owners Owners
+	// Perms reads and changes folder permissions on open descriptors; nil
+	// is the real host. The fake host records them (FakeOwners).
+	Perms PermOps
 	// Volumes reads and changes ZFS datasets and Btrfs subvolumes; nil is
 	// the real host (HostVolumes). The fake host keeps them in a file
 	// instead (FakeVolumes).

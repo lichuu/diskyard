@@ -7,6 +7,7 @@
   import Field from './Field.svelte';
   import FilePane from './FilePane.svelte';
   import FolderPicker from './FolderPicker.svelte';
+  import FolderPerms from './FolderPerms.svelte';
   import Modal from './Modal.svelte';
   import ShareAudit from './ShareAudit.svelte';
   import ShareTimeMachine from './ShareTimeMachine.svelte';
@@ -67,6 +68,7 @@
   // Set when the only thing wrong is that the folder is not there yet.
   let missingFolder = $state('');
   let picking = $state(false);
+  let folderPerms = $state(false);
   let again = $state(0);
   let seq = 0;
   let open = true;
@@ -446,6 +448,10 @@
                   <Field label="Permissions for new files" bind:value={draft.smb.createMask} placeholder="0664" inputmode="numeric" />
                   <Field label="Permissions for new folders" bind:value={draft.smb.directoryMask} placeholder="0775" inputmode="numeric" />
                 </div>
+                {#if existing && sameFolder}
+                  <p class="hint with-link">Who may open the folder itself is set on the folder.
+                    <button class="btn" type="button" onclick={() => (folderPerms = true)}>Folder permissions</button></p>
+                {/if}
               </div>
             </details>
 
@@ -533,3 +539,7 @@
 {/if}
 
 {#if auditing}<ShareAudit share={original} onclose={() => (auditing = false)} />{/if}
+
+{#if folderPerms && existing}
+  <FolderPerms path={existing.path} onclose={() => (folderPerms = false)} />
+{/if}

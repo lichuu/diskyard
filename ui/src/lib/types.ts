@@ -514,6 +514,7 @@ export interface AuditEntry {
   target: string;
   outcome: string;
   revision?: number;
+  detail?: string; // before and after, in words, for some changes
 }
 
 // ---- backup status (GET /api/backups) ----
@@ -780,6 +781,111 @@ export interface FolderList {
   entries: { name: string; link: boolean }[] | null;
   truncated: boolean;
   owner: { owner: string; group: string; mode: string } | null;
+}
+
+// ---- folder permissions (GET/PUT /api/folders/permissions) ----
+
+export type Can = 'rw' | 'r' | 'none';
+
+export interface PermLevel {
+  bits: number;
+  can: Can | ''; // '' when the bits are not one of the three offered
+  words: string;
+}
+
+export interface NamedPerm extends PermLevel {
+  kind: 'user' | 'group';
+  name: string;
+  id: number;
+  known: boolean;
+  effective: PermLevel;
+  cutByMask: boolean;
+}
+
+export interface ListPerms {
+  ownerCan: PermLevel;
+  groupCan: PermLevel;
+  othersCan: PermLevel;
+  entries: NamedPerm[] | null;
+  mask: PermLevel | null;
+}
+
+export interface FolderPerms extends ListPerms {
+  path: string;
+  isRoot: boolean;
+  owner: { name: string; id: number; known: boolean };
+  group: { name: string; id: number; known: boolean };
+  mode: string;
+  newFilesTakeGroup: boolean;
+  setuid: boolean;
+  sticky: boolean;
+  defaults: ListPerms | null;
+  acls: boolean;
+  aclNote: string;
+  filesystem: string;
+  canChange: boolean;
+  whyNot: string;
+  version: string;
+}
+
+export interface InsideProgress {
+  done: number;
+  changed: number;
+  failed: number;
+  skipped: number;
+  failures: string[] | null;
+}
+
+export interface PermRun {
+  path: string;
+  by: string;
+  started: string;
+  updated: string;
+  finished: string | null;
+  outcome: 'running' | 'done' | 'stopped' | 'failed' | 'interrupted';
+  total: number;
+  progress: InsideProgress;
+  changes: string[] | null;
+  before: string;
+  message: string;
+}
+
+export interface FolderPermsView extends FolderPerms {
+  shares: string[];
+  notes: string[];
+  warnings: string[];
+  choices: { users: string[]; groups: string[]; usersError: string; groupsError: string };
+  run: PermRun | null;
+  limit: number;
+}
+
+export interface PermChange {
+  owner?: string;
+  group?: string;
+  ownerCan?: Can;
+  groupCan?: Can;
+  othersCan?: Can;
+  newFilesTakeGroup?: boolean;
+  grant?: { kind: 'user' | 'group'; name: string; can: Can }[];
+  revoke?: { kind: 'user' | 'group'; name: string }[];
+  defaultGrant?: { kind: 'user' | 'group'; name: string; can: Can }[];
+  defaultRevoke?: { kind: 'user' | 'group'; name: string }[];
+}
+
+export interface PermPreview {
+  before: FolderPerms;
+  after: FolderPerms;
+  changes: string[];
+  notes: string[];
+  warnings: string[] | null;
+  inside: { folders: number; files: number; skipped: number; more: boolean } | null;
+  undo: string;
+}
+
+export interface PermResult {
+  changes: string[];
+  after: FolderPerms;
+  run: PermRun | null;
 }
 
 // ---- API keys (GET/POST /api/keys) ----

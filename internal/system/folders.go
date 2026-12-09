@@ -107,6 +107,13 @@ type fakeOwner struct {
 	Owner   string `json:"owner,omitempty"`
 	Group   string `json:"group"`
 	Created bool   `json:"created,omitempty"`
+	// What the folder permission operations recorded (PermOps): ids, the
+	// mode and the two access lists as the kernel would keep them.
+	UID     *uint32 `json:"uid,omitempty"`
+	GID     *uint32 `json:"gid,omitempty"`
+	Mode    *uint32 `json:"mode,omitempty"`
+	Access  []byte  `json:"access,omitempty"`
+	Default []byte  `json:"default,omitempty"`
 }
 
 func (o *FakeOwners) load() (map[string]fakeOwner, error) {
@@ -132,7 +139,7 @@ func (o *FakeOwners) save(m map[string]fakeOwner) error {
 	return WriteAtomic(o.File, append(data, '\n'), 0o644)
 }
 
-func (o *FakeOwners) SetGroup(_ int, path string, uid, _ int, group string, created bool) error {
+func (o *FakeOwners) SetGroup(_ int, path string, uid, gid int, group string, created bool) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	m, err := o.load()
@@ -141,8 +148,12 @@ func (o *FakeOwners) SetGroup(_ int, path string, uid, _ int, group string, crea
 	}
 	e := m[path]
 	e.Group = group
+	g := uint32(gid)
+	e.GID = &g
 	if uid == 0 {
 		e.Owner = "root"
+		u := uint32(0)
+		e.UID = &u
 	}
 	e.Created = e.Created || created
 	m[path] = e
@@ -172,6 +183,172 @@ func (o *FakeOwners) Lookup(path string) (string, string, bool) {
 	}
 	e, ok := m[path]
 	return e.Owner, e.Group, ok
+}
+
+// The fake host's PermOps: owners, groups, modes and lists are recorded in
+// owners.json, keyed by the path as seen on the host, and read back over
+// what the directory really has. Nothing is recorded is root:root with the
+// real mode. A mode is also applied for real with the owner's bits kept
+// open, so the developer's own process can always get back in.
+
+func (o *FakeOwners) edit(path string, f func(e *fakeOwner)) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	m, err := o.load()
+	if err != nil {
+		return err
+	}
+	e := m[path]
+	f(&e)
+	m[path] = e
+	return o.save(m)
+}
+
+func (o *FakeOwners) Stat(fd int, path string) (PermStat, error) {
+	st, err := realPerms{}.Stat(fd, path)
+	if err != nil {
+		return st, err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	m, err := o.load()
+	if err != nil {
+		return st, err
+	}
+	e := m[path]
+	st.UID, st.GID = 0, 0
+	if e.UID != nil {
+		st.UID = *e.UID
+	}
+	if e.GID != nil {
+		st.GID = *e.GID
+	}
+	if e.Mode != nil {
+		st.Mode = *e.Mode
+	}
+	return st, nil
+}
+
+func (o *FakeOwners) GetACL(_ int, path, name string) ([]byte, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	m, err := o.load()
+	if err != nil {
+		return nil, err
+	}
+	e := m[path]
+	if name == aclXattrDefault {
+		return e.Default, nil
+	}
+	return e.Access, nil
+}
+
+func (o *FakeOwners) Chown(_ int, path string, uid, gid int) error {
+	return o.edit(path, func(e *fakeOwner) {
+		if uid >= 0 {
+			u := uint32(uid)
+			e.UID, e.Owner = &u, ""
+		}
+		if gid >= 0 {
+			g := uint32(gid)
+			e.GID, e.Group = &g, ""
+		}
+	})
+}
+
+func (o *FakeOwners) Chmod(fd int, path string, mode uint32) error {
+	if err := syscall.Fchmod(fd, mode|0o700); err != nil {
+		return err
+	}
+	return o.edit(path, func(e *fakeOwner) {
+		m := mode & 0o7777
+		e.Mode = &m
+		// As the kernel does: the mode's bits go to the access list's
+		// owner, mask (or owning group) and other entries.
+		if e.Access != nil {
+			if a, err := DecodeACL(e.Access); err == nil {
+				if b, err := a.withMode(mode).Encode(); err == nil {
+					e.Access = b
+				}
+			}
+		}
+	})
+}
+
+func (o *FakeOwners) SetACL(_ int, path, name string, data []byte) error {
+	return o.edit(path, func(e *fakeOwner) {
+		if name == aclXattrDefault {
+			e.Default = data
+		} else {
+			e.Access = data
+		}
+	})
+}
+
+// FakePerms are sample permissions for a folder on the fake host: owner and
+// group by name, the mode, and named access-list entries (perm bits, 7 for
+// rwx). With Inherit, the default list is the same as the access list.
+type FakePerms struct {
+	Owner, Group  string
+	Mode          uint32
+	Users, Groups map[string]uint8
+	Inherit       bool
+}
+
+// SeedFakePerms records p for the folder path on the fake host, as if
+// chown, chmod and setfacl had set it. The demo's seed uses it.
+func (s *System) SeedFakePerms(ctx context.Context, path string, p FakePerms) error {
+	fo, ok := s.Owners.(*FakeOwners)
+	if !ok || s.Root == "" {
+		return errors.New("only the fake host takes sample permissions")
+	}
+	uid, err := s.lookupID(ctx, model.PermUser, p.Owner)
+	if err != nil {
+		return err
+	}
+	gid, err := s.lookupID(ctx, model.PermGroup, p.Group)
+	if err != nil {
+		return err
+	}
+	a := aclFromMode(p.Mode)
+	for name, perm := range p.Users {
+		id, err := s.lookupID(ctx, model.PermUser, name)
+		if err != nil {
+			return err
+		}
+		a.Users = append(a.Users, ACLID{ID: id, Perm: perm})
+	}
+	for name, perm := range p.Groups {
+		id, err := s.lookupID(ctx, model.PermGroup, name)
+		if err != nil {
+			return err
+		}
+		a.Groups = append(a.Groups, ACLID{ID: id, Perm: perm})
+	}
+	var access, def []byte
+	if a.Extended() {
+		a.CalcMask()
+		if access, err = a.Encode(); err != nil {
+			return err
+		}
+	}
+	if p.Inherit {
+		if def, err = a.Encode(); err != nil {
+			return err
+		}
+	}
+	mode := p.Mode & 0o7777
+	if a.Extended() {
+		mode = mode&^0o070 | uint32(a.Mask)<<3
+	}
+	if err := syscall.Chmod(s.HostPath(path), mode|0o700); err != nil {
+		return s.scrub(err)
+	}
+	return fo.edit(path, func(e *fakeOwner) {
+		e.Owner, e.Group = "", ""
+		e.UID, e.GID, e.Mode = &uid, &gid, &mode
+		e.Access, e.Default = access, def
+	})
 }
 
 // Created lists the folders diskyard created on the fake host, sorted.
@@ -377,7 +554,7 @@ func (s *System) CreateFolder(ctx context.Context, path, group, mode string) err
 		_ = syscall.Close(fd)
 		return s.undoCreate(pfd, path, fmt.Errorf("could not give %s the group %s: %w", path, group, err))
 	}
-	if err := syscall.Fchmod(fd, perm); err != nil {
+	if err := s.perms().Chmod(fd, path, perm); err != nil {
 		_ = syscall.Close(fd)
 		return s.undoCreate(pfd, path, fmt.Errorf("could not set the mode of %s: %w", path, err))
 	}
@@ -419,7 +596,7 @@ func (s *System) SetFolderPermissions(ctx context.Context, path, group, mode str
 	if err := s.owners().SetGroup(fd, path, -1, gid, group, false); err != nil {
 		return s.scrub(fmt.Errorf("could not give %s the group %s: %w", path, group, err))
 	}
-	if err := syscall.Fchmod(fd, perm); err != nil {
+	if err := s.perms().Chmod(fd, path, perm); err != nil {
 		return s.scrub(fmt.Errorf("could not set the mode of %s: %w", path, err))
 	}
 	return nil
@@ -483,22 +660,15 @@ func (s *System) ListFolders(ctx context.Context, path string) (FolderList, erro
 		out.Entries = entries
 	}
 	if !out.IsRoot {
-		var st syscall.Stat_t
-		if err := syscall.Fstat(fd, &st); err != nil {
+		st, err := s.perms().Stat(fd, path)
+		if err != nil {
 			return out, s.scrub(fmt.Errorf("could not read the owner of %s: %w", path, err))
 		}
-		ow := &FolderOwner{
-			Owner: s.idName(ctx, "passwd", int(st.Uid)),
-			Group: s.idName(ctx, "group", int(st.Gid)),
-			Mode:  fmt.Sprintf("%04o", st.Mode&0o7777),
+		out.Owner = &FolderOwner{
+			Owner: s.idName(ctx, "passwd", int(st.UID)),
+			Group: s.idName(ctx, "group", int(st.GID)),
+			Mode:  fmt.Sprintf("%04o", st.Mode),
 		}
-		if owner, group, ok := s.owners().Lookup(path); ok {
-			ow.Group = group
-			if owner != "" {
-				ow.Owner = owner
-			}
-		}
-		out.Owner = ow
 	}
 	return out, nil
 }

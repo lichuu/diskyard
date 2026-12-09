@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ServiceStatus, View } from '../lib/types';
   import FilePane from './FilePane.svelte';
+  import FolderBrowser from './FolderBrowser.svelte';
 
   let { data }: { data: View } = $props();
   const status = $derived(data.status);
@@ -16,7 +17,7 @@
 <div class="heading">
   <div>
     <h1>Files</h1>
-    <p>The two files diskyard writes, as they should be right now.</p>
+    <p>The two files diskyard writes, as they should be right now, and who may open each folder.</p>
   </div>
 </div>
 
@@ -40,3 +41,11 @@
 
 <FilePane kind="smb" label="Samba" path={data.rendered.samba.path} content={data.rendered.samba.content} />
 <FilePane kind="nfs" label="NFS" path={data.rendered.nfs.path} content={data.rendered.nfs.content} />
+
+<div class="heading folders-heading">
+  <div>
+    <h2>Folders</h2>
+    <p>Who may open each folder inside the share roots: its owner, its group, everyone else and anyone on its access list.</p>
+  </div>
+</div>
+<FolderBrowser roots={data.shareRoots} />

@@ -87,6 +87,9 @@ type App struct {
 	// brestores serialises starting restores from backups and holds how to
 	// stop the ones this process runs (backuprestore.go).
 	brestores backupRestoreState
+	// permRun is the change to everything inside a folder going on now
+	// (perms.go).
+	permRun permRunState
 	// VolumeHelper makes dataset, subvolume and snapshot changes go
 	// through diskyard-volume@.service and waits for it. "diskyard serve"
 	// sets it on a real host: the web service has neither the privilege
