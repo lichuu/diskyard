@@ -162,10 +162,24 @@ check "the new file inherited reader's entry" sh -c 'getfacl -cp /srv/permtest/r
 expect "API: take reader off again" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"revoke":[{"kind":"user","name":"reader"}]}}'
 refuse "SMB: reader is locked out again" smbclient //127.0.0.1/permtest -U 'reader%read-pass-1' -c ls
 mkdir -p /srv/permtest/sub && echo x >/srv/permtest/sub/a.txt && ln -sf /etc/hostname /srv/permtest/host-link && ln -sfn /etc /srv/permtest/etc-link
+# A file with a second name outside the folder (a hard link): left alone
+# unless asked for.
+echo x >/srv/permtest/sub/linked.txt && chmod 640 /srv/permtest/sub/linked.txt && ln -f /srv/permtest/sub/linked.txt /srv/linked-outside.txt
+check "API: the preview counts the hard link" sh -c "curl -s -b $J -H 'Content-Type: application/json' -d '{\"path\":\"/srv/permtest\",\"change\":{\"othersCan\":\"r\"},\"recursive\":true}' $A/folders/permissions/preview | grep -q '\"hardLinks\":1'"
 expect "API: the same change to everything inside" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"othersCan":"r"},"recursive":true}'
 for i in $(seq 20); do api GET folders/permissions/run | grep -q '"outcome":"running"' || break; sleep 1; done
 check "the run finished" sh -c "curl -s -b $J $A/folders/permissions/run | grep -q '\"outcome\":\"done\"'"
-check "everything inside changed; the links and what they point to did not" sh -c 'stat -c %a /srv/permtest/sub | grep -q "5$" && stat -c %a /srv/permtest/sub/a.txt | grep -q "4$" &&test "$(stat -c %a /etc)" = 755 && test "$(stat -c %G /etc/hostname)" = root && ! getfacl -cp /etc | grep -q reader'
+check "everything inside changed; the links and what they point to did not" sh -c 'stat -c %a /srv/permtest/sub | grep -q "5$" && stat -c %a /srv/permtest/sub/a.txt | grep -q "4$" && test "$(stat -c %a /etc)" = 755 && test "$(stat -c %G /etc/hostname)" = root && ! getfacl -cp /etc | grep -q reader'
+check "the hard-linked file was left as it was, under both names" sh -c 'test "$(stat -c %a /srv/permtest/sub/linked.txt)" = 640 && test "$(stat -c %a /srv/linked-outside.txt)" = 640'
+check "an admin reads which file was left" sh -c "curl -s -b $J $A/folders/permissions/run | grep -q 'sub/linked.txt'"
+KP=$(diskyard key add trial-perms-viewer 2>/dev/null)
+check "a viewer key reads how many, not which" sh -c "curl -s -H 'Authorization: Bearer $KP' $A/folders/permissions/run >/tmp/perms-viewer.json && grep -q '\"hardLinks\":1' /tmp/perms-viewer.json && ! grep -q linked /tmp/perms-viewer.json"
+check "nor in the audit log" sh -c "curl -s -H 'Authorization: Bearer $KP' '$A/audit?limit=20' | grep -q 'named to admins' && ! curl -s -H 'Authorization: Bearer $KP' '$A/audit?limit=20' | grep -q linked.txt"
+diskyard key rm trial-perms-viewer >/dev/null
+expect "API: the same change, hard links too" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"othersCan":"r"},"recursive":true,"hardLinks":true}'
+for i in $(seq 20); do api GET folders/permissions/run | grep -q '"outcome":"running"' || break; sleep 1; done
+check "now the file changed, under its other name too" sh -c 'test "$(stat -c %a /srv/linked-outside.txt)" = 644'
+rm -f /srv/linked-outside.txt
 expect "API: a link is refused" 422 PUT folders/permissions '{"path":"/srv/permtest/etc-link","change":{"othersCan":"none"}}'
 expect "API: a share root is refused" 422 PUT folders/permissions '{"path":"/srv","change":{"othersCan":"none"}}'
 expect "API: root is never given a folder" 422 PUT folders/permissions '{"path":"/srv/permtest","change":{"owner":"root"}}'
