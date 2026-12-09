@@ -16,6 +16,7 @@ import (
 	"diskyard/internal/model"
 	"diskyard/internal/sched"
 	"diskyard/internal/snap"
+	"diskyard/internal/storage"
 	"diskyard/internal/system"
 )
 
@@ -69,6 +70,11 @@ type VolumeView struct {
 	Dataset string `json:"dataset"`
 	// SubvolumeID is a Btrfs subvolume's id; 0 otherwise.
 	SubvolumeID uint64 `json:"subvolumeId"`
+	// Pool is the storage pool the folder is on: a ZFS pool, an mdadm
+	// array, a Btrfs filesystem, an LVM volume group, a mergerfs or
+	// SnapRAID array (storage.PoolOf). Null when it is on none, or before
+	// the storage report has been read once.
+	Pool *storage.PoolRef `json:"pool"`
 	// UsedBytes is the share's own data (ZFS referenced, Btrfs quota
 	// group referenced); null when the filesystem does not say.
 	UsedBytes *int64 `json:"usedBytes"`
@@ -368,7 +374,22 @@ func (a *App) Volumes(ctx context.Context, refresh bool) (VolumesView, error) {
 	if r.err != "" {
 		return VolumesView{}, &Error{Code: CodeInternal, Msg: r.err}
 	}
-	return VolumesView{Volumes: append([]VolumeView{}, r.views...), CheckedAt: at}, nil
+	views := append([]VolumeView{}, r.views...)
+	for i := range views {
+		views[i].Pool = a.poolOf(views[i])
+	}
+	return VolumesView{Volumes: views, CheckedAt: at}, nil
+}
+
+// poolOf finds the pool of a share's folder in the last storage report,
+// without reading the disks for it: the folders are looked at more often
+// than the disks, and a pool is a label here.
+func (a *App) poolOf(v VolumeView) *storage.PoolRef {
+	rep, ok := a.health.storage.last()
+	if !ok || v.Error != "" {
+		return nil
+	}
+	return storage.PoolOf(rep, v.Path, v.Dataset)
 }
 
 // forgetVolumes makes the next look read the folders again, after a
@@ -382,6 +403,7 @@ func (a *App) ShareVolume(ctx context.Context, name string) (VolumeView, error) 
 		return VolumeView{}, err
 	}
 	v, _ := a.volumeView(ctx, sh)
+	v.Pool = a.poolOf(v)
 	return v, nil
 }
 

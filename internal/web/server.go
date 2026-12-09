@@ -397,6 +397,7 @@ func (s *Server) baseRoutes() map[string]http.HandlerFunc {
 		"PUT /api/me/share-account/password":             s.handleMyPassword,
 		"GET /api/audit":                                 s.handleAudit,
 		"GET /api/storage":                               s.handleStorage,
+		"GET /api/storage/guide":                         s.handleStorageGuide,
 		"POST /api/storage/pools/{name}/{operation}":     s.handlePoolStart,
 		"POST /api/storage/pools/{name}/stop":            s.handlePoolStop,
 		"GET /api/storage/pools/{name}/history":          s.handlePoolHistory,

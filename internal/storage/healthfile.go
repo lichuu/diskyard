@@ -65,7 +65,7 @@ type HealthFileDisk struct {
 // disk health reader. It finishes within ctx's deadline as far as the tools
 // allow; disks not reached keep a null Health and SmartctlError says so.
 func ReadHealth(ctx context.Context, r system.Runner, now func() time.Time) HealthFile {
-	disks, lsblkSrc := listDisks(ctx, r)
+	disks, _, lsblkSrc := listDisks(ctx, r, lsblkArgs)
 	f := HealthFile{Version: HealthFileVersion, LsblkError: lsblkSrc.Error}
 	if r.Has("smartctl") {
 		f.SmartctlInstalled = true

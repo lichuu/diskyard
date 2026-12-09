@@ -27,21 +27,23 @@ func smartctlArgs(path string) []string {
 // devices.
 var virtualPrefixes = []string{"loop", "ram", "zram", "zd", "nbd"}
 
-func listDisks(ctx context.Context, r system.Runner) ([]Disk, Source) {
+// listDisks runs lsblk with args (lsblkArgs or lsblkTreeArgs) and returns
+// the whole disks and lsblk's output, for the tree.
+func listDisks(ctx context.Context, r system.Runner, args []string) ([]Disk, string, Source) {
 	src := Source{Name: "lsblk"}
 	if !r.Has("lsblk") {
 		src.Error = "lsblk is not installed (it is part of util-linux), so the disks cannot be listed"
-		return nil, src
+		return nil, "", src
 	}
 	src.Available = true
-	res, err := r.Run(ctx, "lsblk", lsblkArgs, "")
+	res, err := r.Run(ctx, "lsblk", args, "")
 	if err != nil {
 		src.Error = "could not list the disks: " + err.Error()
-		return nil, src
+		return nil, "", src
 	}
 	if res.Code != 0 {
 		src.Error = fmt.Sprintf("lsblk failed (exit %d): %s", res.Code, firstLines(res.Stderr, 2))
-		return nil, src
+		return nil, "", src
 	}
 	out, cut := clip(res.Stdout)
 	disks, err := parseLsblk(out)
@@ -50,13 +52,13 @@ func listDisks(ctx context.Context, r system.Runner) ([]Disk, Source) {
 		if cut {
 			src.Error = joinErr(src.Error, clipNote)
 		}
-		return nil, src
+		return nil, "", src
 	}
 	if len(disks) > maxItems {
 		disks = disks[:maxItems]
 		src.Error = "there are more than 256 disks; only the first 256 are shown"
 	}
-	return disks, src
+	return disks, out, src
 }
 
 // parseLsblk reads lsblk's JSON. Newer lsblk (util-linux 2.37 and later)
@@ -93,6 +95,7 @@ func parseLsblk(s string) ([]Disk, error) {
 			Serial:     jsonString(dev["serial"]),
 			Rotational: jsonBool(dev["rota"]),
 			Transport:  jsonString(dev["tran"]),
+			Pools:      []PoolRef{},
 		}
 		if d.Path == "" {
 			d.Path = "/dev/" + name

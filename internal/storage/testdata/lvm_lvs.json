@@ -1,0 +1,11 @@
+  {
+      "report": [
+          {
+              "lv": [
+                  {"vg_name":"vg0", "lv_name":"data", "lv_path":"", "lv_dm_path":"/dev/mapper/vg0-data", "lv_size":"1500000000000", "lv_attr":"twi-aotz--", "segtype":"thin-pool", "pool_lv":"", "lv_health_status":"", "sync_percent":"", "data_percent":"62.18", "metadata_percent":"21.04"},
+                  {"vg_name":"vg0", "lv_name":"isos", "lv_path":"/dev/vg0/isos", "lv_dm_path":"/dev/mapper/vg0-isos", "lv_size":"214748364800", "lv_attr":"-wi-ao----", "segtype":"linear", "pool_lv":"", "lv_health_status":"", "sync_percent":"", "data_percent":"", "metadata_percent":""},
+                  {"vg_name":"vg0", "lv_name":"vm-101-disk-0", "lv_path":"/dev/vg0/vm-101-disk-0", "lv_dm_path":"/dev/mapper/vg0-vm--101--disk--0", "lv_size":"107374182400", "lv_attr":"Vwi-aotz--", "segtype":"thin", "pool_lv":"data", "lv_health_status":"", "sync_percent":"", "data_percent":"48.71", "metadata_percent":""}
+              ]
+          }
+      ]
+  }

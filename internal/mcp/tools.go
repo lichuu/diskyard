@@ -7,6 +7,7 @@ import (
 
 	"diskyard/internal/app"
 	"diskyard/internal/model"
+	"diskyard/internal/storage"
 	"diskyard/internal/system"
 )
 
@@ -195,7 +196,7 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "get_storage",
-		Description: "Report the host's disks and storage pools and anything wrong with them. disks: each whole disk (name, /dev path, size in bytes, model, serial, transport such as sata, nvme or usb) with health from SMART: status ok, failing, asleep (in standby; deliberately not woken, nothing else known), unsupported (smartctl read the device and it has no SMART, e.g. a virtual disk or a card reader; nothing is wrong and nothing else is known) or unknown (error says why, e.g. a USB enclosure smartctl cannot see through, which is normal), temperature, power-on hours, reallocated and pending sectors, NVMe wear (percentageUsed) and media errors. disks is null when the disks could not be listed. pools: ZFS pools, mdadm arrays, a SnapRAID array and mergerfs mounts, each with state healthy, degraded, failed or unknown, a one-sentence summary, sizes, members and the last scrub, sync or rebuild (for SnapRAID and a finished md check, from diskyard's own runs: diskyard never runs snapraid status), and their maintenance: operations (name scrub, check or sync; canStart and the reason when not; schedule and nextRun when one is configured; lastRun; startError; options: a SnapRAID scrub's scrubPercent and scrubOlderThanDays, a sync's maxDeleted and maxUpdated), running (the operation diskyard runs now: started, percent, step, trigger, by, canStop) and lastRun (the newest finished run); start_pool_operation starts one. problems: plain sentences naming the disk or pool a person should look at; empty when all is well. sources: per backend (lsblk, smartctl, zfs, mdadm, snapraid, mergerfs) whether it is present and any error reading it, so a failed read is never mistaken for nothing there. checkedAt: when it was read. The report is reused for up to 60 seconds; refresh asks for a fresh one (at most every 10 seconds). Reading runs smartctl once per disk and can take several seconds; where diskyard's own service cannot open the disks, a separate unit (diskyard-smart.service) reads them and this waits for it, up to about 40 seconds, and a problem says when that unit is missing or has stopped reporting. Changes nothing and never wakes a sleeping disk.",
+		Description: "Report the host's disks and storage pools and anything wrong with them. disks: each whole disk (name, /dev path, size in bytes, model, serial, transport such as sata, nvme or usb, byId: its /dev/disk/by-id name, pools: the pools it is in, holds: what is on a disk in no pool) with health from SMART: status ok, failing, asleep (in standby; deliberately not woken, nothing else known), unsupported (smartctl read the device and it has no SMART, e.g. a virtual disk or a card reader; nothing is wrong and nothing else is known) or unknown (error says why, e.g. a USB enclosure smartctl cannot see through, which is normal), temperature, power-on hours, reallocated and pending sectors, NVMe wear (percentageUsed) and media errors. disks is null when the disks could not be listed. pools: ZFS pools, mdadm arrays, a SnapRAID array, mergerfs mounts, Btrfs filesystems (profile, per-device write, read, flush, corruption and generation error counts, last scrub) and LVM volume groups (volumes: logical volumes with layout, mountpoint, RAID health and sync percent, thin pool data and metadata percent), each with state healthy, degraded, failed or unknown, a one-sentence summary, sizes, members and the last scrub, sync or rebuild (for SnapRAID and a finished md check, from diskyard's own runs: diskyard never runs snapraid status), and their maintenance: operations (name scrub, check or sync; canStart and the reason when not; schedule and nextRun when one is configured; lastRun; startError; options: a SnapRAID scrub's scrubPercent and scrubOlderThanDays, a sync's maxDeleted and maxUpdated), running (the operation diskyard runs now: started, percent, step, trigger, by, canStop) and lastRun (the newest finished run); start_pool_operation starts one. Each pool's guidance says which members need replacing (replace) and whether adding a disk is written out (add); get_disk_guidance writes the steps. problems: plain sentences naming the disk or pool a person should look at; empty when all is well. sources: per backend (lsblk, smartctl, zfs, mdadm, snapraid, mergerfs, btrfs, lvm) whether it is present, any error reading it, and a note when it was deliberately skipped (LVM on a sleeping disk), so a failed read is never mistaken for nothing there. checkedAt: when it was read. The report is reused for up to 60 seconds; refresh asks for a fresh one (at most every 10 seconds). Reading runs smartctl once per disk and can take several seconds; where diskyard's own service cannot open the disks, a separate unit (diskyard-smart.service) reads them and this waits for it, up to about 40 seconds, and a problem says when that unit is missing or has stopped reporting. Changes nothing and never wakes a sleeping disk.",
 		InputSchema: object(props{"refresh": boolean("Read the disks again instead of using a report up to 60 seconds old. Optional; default false.")}),
 		Annotations: withTitle(readOnly, "Get disks and pools"),
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
@@ -206,6 +207,32 @@ var allTools = []*tool{
 				return nil, "", err
 			}
 			v, err := a.Storage(ctx, args.Refresh)
+			return v, "", err
+		},
+	},
+	{
+		Name:        "get_disk_guidance",
+		Description: "Write out, for a person to run by hand, the commands that replace a pool's member with a new disk (action replace) or add a disk to a pool (action add). diskyard never runs them, and neither may you: show them to the person. Without disks it lists candidates: every disk with offered (in no pool, holding nothing lsblk shows, not failing, at least as large as the disk it replaces) or the reason it is not. With disks it returns guide: summary; supported (false when diskyard has no worked-out sequence for the case, e.g. LVM, a mergerfs branch, a raidz pool with several raidz vdevs; summary then says why and docs where to read); steps in order, each with text, an optional command (one line for a root shell), or file and line (a line to put in a configuration file), a warning shown before what it destroys, and optional; docs naming the upstream documentation the steps follow. Covers ZFS (zpool replace, mirror add, attach to a single disk, raidz expansion), mdadm (fail/remove, partition table copy, add, hot replace, grow), Btrfs (btrfs replace, including a missing device, device add, balance) and SnapRAID (fix -d, add a data disk). get_storage lists pools, members and disks; its pools' guidance says which members need replacing. Changes nothing.",
+		InputSchema: object(props{
+			"action": map[string]any{"type": "string", "enum": []string{"replace", "add"}, "description": "replace a member, or add a disk."},
+			"kind":   str("The pool's kind (zfs, mdadm, btrfs, snapraid, mergerfs, lvm). Optional; needed only when two pools share a name."),
+			"pool":   str("The pool's name, as get_storage gives it."),
+			"member": str("For replace: the member's name, as get_storage gives it."),
+			"disks":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 8, "description": "The new disks' names (sdk) or paths. Optional: leave out to list candidates. Two for a new ZFS mirror; otherwise one."},
+		}, "action", "pool"),
+		Annotations: withTitle(readOnly, "Get disk replace and add steps"),
+		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
+			var args struct {
+				Action string   `json:"action"`
+				Kind   string   `json:"kind"`
+				Pool   string   `json:"pool"`
+				Member string   `json:"member"`
+				Disks  []string `json:"disks"`
+			}
+			if err := decodeArgs("get_disk_guidance", raw, &args); err != nil {
+				return nil, "", err
+			}
+			v, err := a.StorageGuide(ctx, storage.GuideRequest{Action: args.Action, Kind: args.Kind, Pool: args.Pool, Member: args.Member, Disks: args.Disks})
 			return v, "", err
 		},
 	},

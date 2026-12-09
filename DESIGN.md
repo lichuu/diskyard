@@ -490,8 +490,9 @@ are in `.claude/skills/verify-diskyard/`.
    share shows the pool its folder is on. Backup status for restic, Borg, Proxmox Backup Server and Kopia (done).
 3. **Routine operations**: start a scrub, check or sync, on demand and on a
    schedule, with history (done; see "Routine operations").
-4. **Disk surgery** (create, replace, add): the tool works out and shows the
-   exact commands; a person runs them.
+4. **Disk surgery** (replace, add): the tool works out and shows the exact
+   commands; a person runs them (done; see "Btrfs, LVM and disk
+   replacement"). Creating a pool is left out.
 5. **Restore from a snapshot**: copy a file or folder back (done; see
    "Restoring from a snapshot"). Rolling a whole share back is left out on
    purpose.
@@ -1015,23 +1016,30 @@ reports its own failure in `sources`, so a failed read never looks like
 
 ### What it runs and reads
 
-Every command and argument list is fixed in code. The only value taken from
-tool output that reaches a command line is a disk's path from lsblk, and only
-when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
+Every command and argument list is fixed in code. The values taken from tool
+output that reach a command line are a device path from lsblk or LVM's own
+report, only when it matches `^/dev/[a-zA-Z0-9/_-]+$`, and a Btrfs mount point
+from `/proc/mounts`, only when it passes `storage.SafeMountpoint` (see "Btrfs,
+LVM and disk replacement"). No command gets input on stdin.
 
 | Command | When |
 |---|---|
-| `lsblk --json --bytes --nodeps -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN` | always |
+| `lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE` | always; the device tree (partitions, md arrays, LVM volumes under the disks). The health reader keeps `--nodeps` and the first eight columns |
 | `zpool list -H -p -o name,size,alloc,free,health` | zpool installed and the ZFS module loaded |
 | `zpool status -p` | as above, after `zpool list` succeeded |
-| `smartctl --json=c --nocheck=standby --info --health --attributes PATH` | once per disk, one at a time, last; for a disk whose device node the process cannot see, in `diskyard-smart.service` instead (see "Disk health through a helper unit") |
+| `btrfs --format json device stats MOUNTPOINT` | btrfs installed; once per mounted Btrfs filesystem |
+| `smartctl --json=c --nocheck=standby --info --health --attributes PATH` | once per disk, one at a time, after the pools above; for a disk whose device node the process cannot see, in `diskyard-smart.service` instead (see "Disk health through a helper unit") |
+| `vgs`, `pvs`, `lvs` with `--reportformat json --units b --nosuffix --nolocking --nohints --config log/report_command_log=0 --devices PV,... -o COLUMNS` | last; vgs, pvs and lvs installed, lsblk lists an `LVM2_member`, none of its disks asleep and every PV's node visible |
 
 | File | Used for |
 |---|---|
 | `/proc/mdstat` | mdadm arrays (mdadm itself is never run) |
-| `/proc/mounts` | mergerfs mounts; where a ZFS pool or md array is mounted |
+| `/proc/mounts` | mergerfs mounts; where a ZFS pool, md array, Btrfs filesystem or logical volume is mounted |
 | `/etc/snapraid.conf` | SnapRAID data and parity disks |
 | `/sys/module/zfs/version` | only whether the ZFS module is loaded |
+| `/sys/fs/btrfs/<fsid>/` | mounted Btrfs filesystems: label, devices, missing devices, error counters, profiles, sizes |
+| `/var/lib/btrfs/scrub.status.<fsid>` | the last Btrfs scrub, as btrfs-progs records it |
+| `/run/udev/data/b<major>:<minor>` | a disk's `/dev/disk/by-id` names (`S:` lines) |
 
 - `zpool` is not run unless the ZFS module is already loaded: libzfs loads it
   with modprobe otherwise, and loading a kernel module is a change.
@@ -1043,7 +1051,8 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
   runs diskyard made itself (see "Routine operations"); without one the
   state is `unknown`.
 - `zpool status` is parsed as text; its JSON form needs OpenZFS 2.3.
-- The tools are `lsblk`, `smartctl` and `zpool` in the runner's allowlist.
+- The tools are `lsblk`, `smartctl`, `zpool`, `btrfs`, `vgs`, `pvs` and `lvs`
+  in the runner's allowlist.
 
 ### Report
 
@@ -1122,15 +1131,17 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
   arguments, unreadable output, and a USB adapter message with any other
   bit set stay `unknown`. The UI's fixed sentence for `unsupported` ("This
   disk has no SMART") does not show `note` yet.
-- `pools`: ZFS pools, then md arrays, then SnapRAID, then mergerfs mounts.
+- `pools`: ZFS pools, then md arrays, then SnapRAID, then mergerfs mounts,
+  then Btrfs filesystems, then LVM volume groups.
   `state` is `healthy`, `degraded`, `failed` or `unknown`; `summary` is one
   sentence a person can act on. Sizes are null where the tool gives none (md
   gives only the size; SnapRAID and mergerfs none).
 - `members[].role` is `data`, `parity`, `spare`, `cache`, `log` or `branch`
   (ZFS special and dedup devices are `data`); `state` is `healthy`,
   `degraded`, `rebuilding`, `failed`, `missing`, `offline`, `spare` (an idle
-  hot spare) or `unknown`. Error counts are ZFS only, null elsewhere. `path`
-  is set for md members and SnapRAID disks.
+  hot spare) or `unknown`. Error counts are ZFS and Btrfs only, null
+  elsewhere. `path` is set for md members, SnapRAID disks and Btrfs and LVM
+  devices.
 - `lastCheck.kind` is `scrub` (ZFS), `rebuild` (ZFS resilver, md recovery),
   `sync` (md resync or reshape) or `check` (md check or repair). ZFS forgets
   the last scrub while a resilver is shown, and md keeps no history, so
@@ -1151,10 +1162,13 @@ when it matches `^/dev/[a-zA-Z0-9/_-]+$`. No command gets input on stdin.
   errors or endurance at 100 % or more; a degraded, failed or inactive pool;
   read, write or checksum errors on a ZFS device; permanent ZFS data errors;
   a last scrub that found errors, was canceled, never ran or is more than 35
-  days old; an md array that still lists a failed member.
-- `sources`: always six, in order `lsblk`, `smartctl`, `zfs`, `mdadm`,
-  `snapraid`, `mergerfs`. `available` means the tool is installed or the file
-  is present (for mergerfs: at least one `fuse.mergerfs` mount).
+  days old; an md array that still lists a failed member; the Btrfs and LVM
+  problems that "Btrfs, LVM and disk replacement" lists.
+- `sources`: always eight, in order `lsblk`, `smartctl`, `zfs`, `mdadm`,
+  `snapraid`, `mergerfs`, `btrfs`, `lvm`. `available` means the tool is
+  installed or the file is present (for mergerfs: at least one
+  `fuse.mergerfs` mount). `note` (omitted when empty) says why a backend that
+  is present was deliberately not read this time; it is not an error.
 
 ### Limits
 
@@ -1287,6 +1301,285 @@ four are degraded in the health answer. An unread disk still counts in the
 read" while the reader is broken, and the alerts keep the disks' earlier
 problems instead of resolving them. A disk that is asleep is reported asleep
 by the reader, as by a direct read; its last health is not kept.
+
+## Btrfs, LVM and disk replacement
+
+The storage report also covers Btrfs filesystems and LVM volume groups, read
+only, and diskyard writes out the steps that replace a pool's member with a
+new disk or add a disk to a pool. **It never runs those steps**: no route,
+tool, button or CLI command does. A person reads them and runs them.
+
+### The device tree
+
+The probe's lsblk now lists the whole tree (the command in "What it runs
+and reads"), so a member on a partition, an md array or an LVM volume can be
+traced to its disk. Each `disks[]` entry gains:
+
+- `byId`: the disk's `/dev/disk/by-id` name, from udev's database
+  (`/run/udev/data/b<major>:<minor>`, the `S:` lines; links that do not match
+  `^/dev/disk/by-id/[A-Za-z0-9][A-Za-z0-9._:+-]{0,200}$` are ignored). Of
+  several, the one a person can read off the label comes first: `ata-` and
+  `nvme-` by model, then `scsi-`, `usb-`, then `wwn-`, never a `-part` link.
+  `""` when udev gives none.
+- `partTable`: `gpt`, `dos`, or `""` (none, or lsblk does not say).
+- `pools`: `[{"kind", "name"}]`, the pools the disk or something on it is in.
+- `holds`: for a disk in no pool, what lsblk shows on it ("partition sdl1
+  (mounted at /backup)", "a btrfs signature, mounted at /srv", up to four
+  names then "and N more"); `""` when nothing, which is what makes it a
+  candidate for guidance.
+
+Each member gains `disk` (the whole disk it is on, `""` for a missing device
+or one on several disks); a ZFS member gains `group` (its top-level vdev,
+`mirror-0`, `raidz2-1`; omitted for a single-disk vdev). A pool gains
+`layout`: a ZFS pool's data vdevs (`mirror`, `raidz1`-`raidz3`, `draid`,
+`disk`, `mixed`) or an md array's level. An md array whose mdstat line has
+fewer members than its count, and is not rebuilding, lists each empty slot
+as a member `{"name": "missing", "state": "missing"}`.
+
+### Btrfs
+
+A mounted filesystem is read from the kernel's record,
+`/sys/fs/btrfs/<fsid>/`: `label`, `devinfo/<devid>/{missing,replace_target,
+error_stats}`, `devices/` (the kernel names of the present devices) and
+`allocation/{data,metadata,system}/` (the profile from the `raid*`, `single`
+or `dup` directory, sizes from `total_bytes` and `disk_used`). The last scrub
+is `/var/lib/btrfs/scrub.status.<fsid>`, which btrfs-progs writes every 5
+seconds while a scrub runs and once at its end: per device `t_start`,
+`t_resumed`, `duration`, `finished`, `canceled` and the read, csum, verify
+and super error counts, summed as `btrfs scrub status` sums them. A record
+neither finished nor canceled is running when it moved in the last 2
+minutes, otherwise interrupted (its process ended). No file means never
+scrubbed. None
+of that needs a capability or a device node. One command runs per mounted
+filesystem, `btrfs --format json device stats MOUNTPOINT`, only to learn
+which device has which devid (sysfs has no link between them); it uses the
+FS_INFO, DEV_INFO and GET_DEV_STATS ioctls, none of which needs
+CAP_SYS_ADMIN when it does not reset the counters (kernel
+`fs/btrfs/ioctl.c`). `btrfs filesystem show` and `usage` are not run: inside
+the sandbox `show` calls every device missing (it opens the nodes) and
+`usage` needs CAP_SYS_ADMIN.
+
+- The mount point is the shortest one in `/proc/mounts` whose source is one
+  of the filesystem's devices. It goes on the command line only when
+  `storage.SafeMountpoint` holds: `^/[A-Za-z0-9._/+:-]{0,1000}$` with no `.`
+  or `..` component. Otherwise, or when the command fails, a device is named
+  `devid N` and the source says why.
+- `name` is the label when it matches `^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$`,
+  otherwise the fsid; `uuid` is the fsid. `profile` is `raid1`, or "data
+  single, metadata dup" when they differ. `sizeBytes` is the devices' total,
+  `usedBytes` the sum of `disk_used`.
+- Members: one per devid, `role` `data`, `devid`, `state` `healthy`,
+  `missing` or `rebuilding` (the target of a running `btrfs replace`), and
+  `writeErrors`, `readErrors`, `flushErrors`, `checksumErrors` (Btrfs's
+  corruption count) and `generationErrors`.
+- State: a missing device with a profile that keeps two copies (raid1,
+  raid1c3, raid1c4, raid10, raid5, raid6 for data and metadata) is
+  `degraded`; with one that does not, `failed`. Otherwise `healthy`, and a
+  multi-device filesystem with a one-copy profile says so in its summary.
+- Problems (key `pool:btrfs:<name>:<suffix>`): `degraded`, `failed`,
+  `device-errors` (any counter above 0; the sentence names `btrfs device
+  stats -z MOUNTPOINT` to clear them after a scrub), `scrub-never`,
+  `scrub-canceled`, `scrub-errors`, `scrub-overdue` (more than 35 days, as
+  ZFS). No scrub problem while a device is missing or a scrub runs.
+- A filesystem lsblk sees but that is not mounted has no record in `/sys`:
+  it is listed once per fsid, state `unknown`, "Not mounted: diskyard reads
+  a Btrfs filesystem only while it is mounted. ...", its devices as
+  members. Nothing is guessed about it.
+- Without the `btrfs` tool the kind is absent (source not available), as
+  ZFS without zpool.
+
+### LVM
+
+vgs, pvs and lvs, each with fixed columns:
+
+- vgs: `vg_name,vg_uuid,vg_size,vg_free,vg_attr,pv_count,lv_count,vg_missing_pv_count`
+- pvs: `pv_name,pv_uuid,vg_name,pv_size,pv_free,pv_attr`
+- lvs: `vg_name,lv_name,lv_path,lv_dm_path,lv_size,lv_attr,segtype,pool_lv,lv_health_status,sync_percent,data_percent,metadata_percent`
+
+Unlike the other backends these read the disks (the LVM label and
+metadata), so:
+
+- they run only when lsblk lists a device with the `LVM2_member` signature
+  (udev's record), and `--devices` limits them to those devices (paths
+  matching the device pattern), so no other disk is opened;
+- they run last, after SMART, and not at all when a physical volume is on a
+  disk SMART found `asleep`. The `lvm` source's `note` says so ("LVM was
+  not read this time: a physical volume is on sdj, which is asleep, ...").
+  The pools are then absent for that read;
+- they do not run when this process cannot see a PV's device node (the
+  packaged service's private `/dev`): the note says "LVM is not read by
+  diskyard's service: its sandbox hides the disks, and vgs needs to open
+  them. Run "sudo diskyard storage" to see the volume groups."
+
+Locking: `--readonly` is not used, because it also turns off every question
+to the kernel, so activity, RAID health and thin figures would read unknown.
+`--nolocking` takes no lock and writes nothing under a read-only `/run`; a
+report taken while lvconvert writes metadata may show the old or new layout,
+and the next read corrects it. `--nohints` keeps off `/run/lvm/hints`;
+`log/report_command_log=0` keeps 2.03.26 and later from moving messages
+into the JSON. vgs exits 5 for a partial group and still reports it; output
+that does not parse is the error, with the exit status.
+
+- A volume group is a pool, kind `lvm`: `uuid`, `sizeBytes`, `freeBytes`,
+  `usedBytes`; members are its PVs (`missing`, named "missing (uuid)", when
+  `pv_attr`'s third character is `m` or the name is `[unknown]`).
+- `volumes[]`: `name`, `sizeBytes`, `layout` (LVM's segment type: linear,
+  striped, raid1, mirror, thin-pool, thin, ...), `active`, `health`
+  (`lv_health_status`), `state` (`healthy`, `degraded`, `failed`, `inactive`,
+  `unknown`), `mountpoint` (from `/proc/mounts`, by its dm or `/dev/vg/lv`
+  path), `pool` (a thin volume's pool), `syncPercent`, `dataPercent`,
+  `metadataPercent`. A thin volume's `F` in `lv_attr` is failed.
+- State: missing PVs and a volume that cannot be read in full is `failed`;
+  missing PVs alone, or a RAID volume that needs a refresh or repair or has
+  mismatches, `degraded`. A RAID volume below 100 % in sync is healthy and
+  the summary says to let it finish.
+- Thin pools: metadata at 80 % or more and data at 90 % or more raise
+  `<lv>:thin-metadata-full` and `<lv>:thin-data-full` (keys
+  `pool:lvm:<vg>:<lv>:thin-...`); from 95 % the sentence says critically
+  full, at 100 % full. dmeventd's own thin plugin warns from 80 % and
+  unmounts at 95 % when it cannot extend; metadata is raised at its 80 %
+  because full metadata can damage the pool, data at 90 % because thin pools
+  are often kept well filled on purpose (a Proxmox host's VM disks). Both
+  are degraded, not failed.
+- Problems: `failed`, `degraded` (both failed in the health answer, as for
+  the other kinds), and the two thin keys.
+
+### Sandbox
+
+The packaged unit is unchanged. Btrfs works in it as it stands: sysfs and
+`/var/lib/btrfs` are readable under `ProtectSystem=strict`, and the stats
+ioctls go to the mounted directory, not to a device. LVM does not: vgs must
+open the PVs, which `PrivateDevices=yes` hides, so the packaged service
+reports the note above, and `sudo diskyard storage` shows the groups. Making
+it read LVM is a packaging decision (a `DeviceAllow` list without
+`PrivateDevices`, or reading LVM in the helper unit as SMART is) and is not
+made here.
+
+### Shares
+
+A share's volume (`GET /api/shares` and the share views) gains `pool`,
+`{"kind", "name"}` or null: the pool its folder is on, from the last storage
+report held in memory (no new read; null before the first read). A ZFS
+dataset names its pool. Otherwise the pool is the one with the longest
+mount point at or above the folder: an md array, Btrfs filesystem or
+mergerfs mount, a logical volume (naming its volume group), or a SnapRAID
+data disk's path. The share page says "A plain folder in ZFS pool tank,
+...".
+
+### Disk guidance (`internal/storage/guide.go`)
+
+`storage.BuildGuide(report, GuideRequest{Action, Kind, Pool, Member,
+Disks})` is pure: it reads only the report it is given and runs nothing.
+`storage.Candidates` lists every disk with `offered` and, when not, the
+reason. A disk is offered when it is in no pool, `holds` is empty, SMART
+does not call it failing, its size is known and at least the size it
+replaces (the old member's disk, else the smallest disk of the pool's other
+data members), and its path matches the device pattern.
+
+Every path, name and mount point in a command comes from the report and
+passes a strict pattern (the device and by-id patterns, `SafeMountpoint`,
+ZFS vdev and group names, SnapRAID names): nothing a shell would expand, so
+nothing is quoted by hand, and anything else is refused. A new disk is
+named by its `/dev/disk/by-id` path where the kind keeps names (ZFS, Btrfs),
+by `/dev/sdX` for mdadm and partitioning tools.
+
+A refused request (no such pool, member or disk, a disk not offered, the
+wrong number of disks) is a `GuideError`, `invalid` in the API. A case with
+no worked-out sequence is a guide with `supported: false`, a summary saying
+why and `docs`; it is never guessed. Each step has `text`, and may have
+`command` (one line for a root shell), `file` and `line` (a line to put in a
+file), `warning` (shown before the command: what it erases or what cannot be
+undone) and `optional`. Every guide names the documentation it follows in
+`docs`; each generator cites it in its comment.
+
+| Case | Commands (new disk `sdx`, by-id `X`) | Source |
+|---|---|---|
+| ZFS replace a failed or missing member | `zpool replace tank OLD X`, `zpool status tank` | zpool-replace(8) |
+| ZFS replace a member that still works | optional `zpool offline tank OLD` (only with no free port), then as above | zpool-offline(8) |
+| ZFS add to a pool of mirrors (two disks) | `zpool add -n tank mirror X Y`, `zpool add tank mirror X Y`, `zpool list -v tank` | zpool-add(8), zpool-remove(8) |
+| ZFS single-disk pool | `zpool attach solo OLD X`, `zpool status solo` | zpool-attach(8) |
+| ZFS one raidz vdev | `zpool get feature@raidz_expansion vault`, `zpool attach vault raidz1-0 X`, `zpool status vault`; warns it cannot be undone | zpool-attach(8), zpoolprops(7) |
+| mdadm replace a failed member on a partition | `mdadm --manage /dev/md0 --remove /dev/sdh1`, `sgdisk --replicate=/dev/sdx /dev/sdg`, `sgdisk -G /dev/sdx`, `mdadm --manage /dev/md0 --add /dev/sdx1`, `cat /proc/mdstat` | mdadm(8), Linux RAID wiki |
+| mdadm, the disk also carries members of other arrays | after the above, for each other array on the same disks: `mdadm --manage /dev/md9 --add /dev/sdx2`, and when its member on the old disk still works `mdadm --manage /dev/md9 --replace /dev/sdh2 --with /dev/sdx2` and, once finished, `--remove /dev/sdh2`. One sequence covers every array, because the new disk is no longer blank, so no longer offered, once it is partitioned. An array there with no second copy gets a sentence and no command | mdadm(8) |
+| mdadm, an empty slot | `mdadm --manage /dev/mdN --remove detached`, then the copy and add | mdadm(8) |
+| mdadm, an MBR table | `sfdisk -d /dev/OLD \| sfdisk /dev/sdx` in place of sgdisk | sfdisk(8) |
+| mdadm hot replace of a working member | `--add /dev/sdx`, `--replace /dev/sdj --with /dev/sdx`, `cat /proc/mdstat`, `--remove /dev/sdj` | mdadm(8) |
+| mdadm grow raid5/6 | `--add`, `mdadm --grow /dev/md1 --raid-devices=4`, `cat /proc/mdstat`, optional `resize2fs /dev/md1` or `xfs_growfs MOUNT` | mdadm(8) grow mode |
+| mdadm grow raid1 | `--add`, `--grow --raid-devices=N+1` (another full copy, no space) | mdadm(8) |
+| Btrfs replace a missing device | optional `mount -o degraded /dev/PRESENT /srv`, `btrfs replace start 2 X /srv`, `btrfs replace status /srv`, `btrfs balance start -dconvert=raid1,soft -mconvert=raid1,soft /srv`, optional `btrfs filesystem resize 2:max /srv` | btrfs-replace(8), Volume management, btrfs-balance(8) |
+| Btrfs replace a working device | `btrfs replace start -r /dev/sdl X /srv` (`-r` only with a second copy), status, optional resize | btrfs-replace(8) |
+| Btrfs add | `btrfs device add X /srv`, optional `btrfs balance start --full-balance /srv` (or `-dconvert=raid1 -mconvert=raid1` when it was single), `btrfs filesystem show /srv` | btrfs-device(8), btrfs-balance(8) |
+| SnapRAID recover a data disk | stop scheduled runs; format and mount at the old path; line `data d2 /mnt/disk2/` unchanged; `snapraid -d d2 -l fix.log fix`, optional `snapraid -d d2 -a check`, `snapraid sync` (warns the fix cannot run again after it) | SnapRAID manual, Recovering |
+| SnapRAID recover parity | as above with `-d parity` (or `2-parity` ...), no check | SnapRAID manual |
+| SnapRAID add a data disk | format and mount; line `data d3 /mnt/d3/` in `/etc/snapraid.conf`; `snapraid sync`; warns when the disk is larger than a parity disk | SnapRAID manual, FAQ |
+| mergerfs add a branch | format and mount; the new branch list for the line that mounts the pool; remount | mergerfs docs, branches |
+
+Not worked out, `supported: false`, said before a disk is picked where the
+disk changes nothing:
+
+- LVM, replace and add: "diskyard does not write out LVM steps: what to run
+  depends on each logical volume's layout, and the wrong command on a volume
+  group with a missing disk drops data." Docs: lvmraid(7) DEVICE FAILURE,
+  vgextend(8), pvmove(8), vgreduce(8).
+- mergerfs replace: it keeps no copy; with a SnapRAID array present the
+  summary sends the person to SnapRAID's steps for that disk.
+- A ZFS cache or log device; a ZFS single-disk vdev or an mdadm raid0 or
+  linear array that lost a member (nothing to rebuild from); a Btrfs
+  one-copy profile with a missing device; an md array that is rebuilding;
+  growing an md array with a failed member, or other than raid1/5/6; adding
+  to a ZFS pool striped over several single disks, with several raidz vdevs,
+  or mixed; adding to Btrfs with a missing device; mergerfs branches written
+  with globs or options.
+
+`storage.ReplaceNeeded` says which members the Storage page offers to
+replace: failed, missing, offline or degraded, with any error count above
+0, or on a disk
+that is failing or has reallocated or pending sectors or media errors.
+
+### API, CLI, MCP
+
+- `GET /api/storage`: each pool gains `guidance: {"replace": [member names],
+  "add": bool}`. `add` is true for zfs, mdadm, snapraid and mergerfs, and
+  for a mounted Btrfs filesystem.
+- `GET /api/storage/guide?action=replace|add&pool=P[&kind=K][&member=M][&disk=D...]`
+  (any role, viewer keys too; it only reads). Without `disk` it returns
+  `{"candidates": [...], "guide": null}`, or the unsupported guide at once
+  where no disk would change it; with `disk` (repeated for a ZFS mirror)
+  `{"candidates", "guide"}`. Unknown parameters are `invalid`. It reads the
+  storage report as the Storage page does (cached up to 60 seconds).
+- `diskyard storage replace POOL MEMBER [DISK]` and `diskyard storage add
+  POOL [DISK...]` (`--json` as the API): without a disk, a candidates table;
+  with one, numbered steps, warnings before commands, `In FILE:` lines,
+  "Read more: ..." and "diskyard runs none of this; run each command
+  yourself, as root, in order." `POOL` may be `KIND:NAME`.
+- MCP `get_disk_guidance` (read-only): `action`, `pool`, optional `kind`,
+  `member`, `disks` (at most 8). Its description tells the caller that
+  diskyard never runs the steps and neither may it.
+- The Storage page: "How to replace this disk" on each member in
+  `guidance.replace` (once for an md array's empty slots), "How to add a
+  disk" on a pool with `guidance.add`; a dialog to pick the disk (two
+  checkboxes for a ZFS mirror), then the steps with a Copy button per
+  command. "Disks not offered" lists the others with the reason.
+
+### Btrfs scrub as maintenance: not added
+
+A Btrfs scrub would fit "Routine operations" in spirit, but not cleanly: a
+maintenance task is named by the pool, and the command needs the mount point
+resolved at run time, which would have to be checked again as the runner
+starts; progress is only in the scrub status file, with bytes but no
+percent; and it touches `PoolBtrfs`, name validation, `CheckMaintCommand`,
+the fake host, the UI and the docs. Until it is designed on its own the
+Storage page shows the last scrub, its age and errors, and `scrub-never` and
+`scrub-overdue` name the command, `btrfs scrub start MOUNTPOINT`, in the
+help page.
+
+### Demo
+
+The demo host adds a Btrfs raid1 filesystem `srv` on `sdh` and `sdi`
+(mounted at `/srv`, scrubbed 9 days before, the `archive` share's folder on
+it), an LVM group `vg0` on `sdj1` with a thin pool (41 % data, 12 %
+metadata), `isos` mounted at `/srv/isos` and a thin volume, and a blank 8 TB
+disk `sdk` in no pool, so every guide can be shown. All pools stay healthy.
 
 ## Backup status
 

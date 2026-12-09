@@ -572,6 +572,27 @@ dialog.joblog { width: min(64rem, calc(100vw - 2rem)); max-height: calc(100vh - 
   .joblog .history td:nth-child(2), .joblog .history td:nth-child(4) { text-align: right; }
 }
 
+/* Disk guidance: pick the new disk, then numbered steps to copy. */
+.guide-add { display: flex; justify-content: flex-start; }
+.pool .sub { margin-top: 0.6rem; }
+.pool .volumes { margin-top: 0; }
+.members .btn.small, .guide-add .btn.small { min-height: 0; padding: 0.15rem 0.5rem; margin-left: -0.5rem; font-size: var(--s-1); }
+.members li .btn.small { margin-left: 0; }
+.guide > p { margin: 0 0 0.9rem; max-width: 46rem; overflow-wrap: anywhere; }
+.guide .picks { border: 0; margin: 0 0 1rem; padding: 0; display: grid; gap: 0.4rem; }
+.guide .pick { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.6rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.guide .pick:has(input:checked) { border-color: var(--smb); background: var(--sunken); }
+.guide .pick .path { display: block; color: var(--muted); margin-top: 0.15rem; }
+.guide .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0; }
+.guide .notoffered ul { margin: 0.5rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.3rem; font-size: var(--s-1); overflow-wrap: anywhere; }
+.guide .steps { margin: 0; padding-left: 1.6rem; display: grid; gap: 1.1rem; }
+.guide .steps li > p { margin: 0 0 0.4rem; }
+.guide .steps .tag { margin-right: 0.2rem; }
+.guide .warning { padding: 0.45rem 0.7rem; border-left: 3px solid var(--danger); background: var(--sunken); border-radius: 4px; font-size: var(--s-1); }
+.guide .cmd { display: flex; align-items: flex-start; gap: 0.5rem; }
+.guide .cmd pre { flex: 1; min-width: 0; margin: 0; padding: 0.55rem 0.75rem; background: var(--sunken); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.guide .cmd .btn { flex: none; }
+
 /* ---------- the installed app, and touch ---------- */
 
 /* How many alerts there are, on the Alerts entry. */

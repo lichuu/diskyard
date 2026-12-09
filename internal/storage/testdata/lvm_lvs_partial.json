@@ -1,0 +1,11 @@
+  {
+      "report": [
+          {
+              "lv": [
+                  {"vg_name":"vgraid", "lv_name":"mirror", "lv_path":"/dev/vgraid/mirror", "lv_dm_path":"/dev/mapper/vgraid-mirror", "lv_size":"1000000000000", "lv_attr":"rwi-aor-p-", "segtype":"raid1", "pool_lv":"", "lv_health_status":"partial", "sync_percent":"100.00", "data_percent":"", "metadata_percent":""},
+                  {"vg_name":"vgraid", "lv_name":"scratch", "lv_path":"/dev/vgraid/scratch", "lv_dm_path":"/dev/mapper/vgraid-scratch", "lv_size":"0", "lv_attr":"-wi-----p-", "segtype":"linear", "pool_lv":"", "lv_health_status":"partial", "sync_percent":"", "data_percent":"", "metadata_percent":""},
+                  {"vg_name":"vgraid", "lv_name":"scratch", "lv_path":"/dev/vgraid/scratch", "lv_dm_path":"/dev/mapper/vgraid-scratch", "lv_size":"0", "lv_attr":"-wi-----p-", "segtype":"linear", "pool_lv":"", "lv_health_status":"partial", "sync_percent":"", "data_percent":"", "metadata_percent":""}
+              ]
+          }
+      ]
+  }

@@ -15,6 +15,7 @@ import (
 
 	"diskyard/internal/app"
 	"diskyard/internal/demo"
+	"diskyard/internal/storage"
 )
 
 // demoServer is the demo as "diskyard demo" serves it, background backup
@@ -78,15 +79,42 @@ func TestDemoStorage(t *testing.T) {
 		}
 		health[d.Name] = d.Health.Status
 	}
-	if w := map[string]string{"sda": "ok", "sdb": "ok", "sdc": "ok", "sdd": "asleep", "nvme0n1": "ok", "nvme1n1": "ok", "sde": "ok", "sdf": "ok", "sdg": "ok"}; !reflect.DeepEqual(health, w) {
+	if w := map[string]string{"sda": "ok", "sdb": "ok", "sdc": "ok", "sdd": "asleep", "nvme0n1": "ok", "nvme1n1": "ok", "sde": "ok", "sdf": "ok", "sdg": "ok",
+		"sdh": "ok", "sdi": "ok", "sdj": "ok", "sdk": "ok"}; !reflect.DeepEqual(health, w) {
 		t.Errorf("disks: %v", health)
 	}
 	var names []string
 	for _, p := range v.Pools {
-		names = append(names, p.Kind+":"+p.Name)
+		names = append(names, p.Kind+":"+p.Name+":"+p.State)
 	}
-	if strings.Join(names, " ") != "zfs:tank mdadm:md0 snapraid:snapraid" {
+	if strings.Join(names, " ") != "zfs:tank:healthy mdadm:md0:healthy snapraid:snapraid:healthy btrfs:srv:healthy lvm:vg0:healthy" {
 		t.Fatalf("pools: %v", names)
+	}
+	// Every disk is traced to its pool; sdd and sdk hold nothing and are the
+	// disks guidance can offer.
+	for _, d := range v.Disks {
+		inPool := len(d.Pools) > 0
+		if spare := d.Name == "sdd" || d.Name == "sdk"; inPool == spare || (spare && d.Holds != "") || d.ByID == "" {
+			t.Errorf("%s: pools %v holds %q byId %q", d.Name, d.Pools, d.Holds, d.ByID)
+		}
+	}
+	if g := v.Pools[0].Guidance; !reflect.DeepEqual(g.Replace, []string{"ata-WDC_WD80EFZZ-68BTXN0_WD-DEMO0003"}) || !g.Add {
+		t.Errorf("tank guidance %+v", g)
+	}
+	// With the report read, each share's folder names its pool: the archive
+	// subvolume is on the Btrfs filesystem, the others on tank.
+	var vols app.VolumesView
+	if err := json.Unmarshal(get(t, h, "/api/volumes", cookie), &vols); err != nil {
+		t.Fatal(err)
+	}
+	for _, vol := range vols.Volumes {
+		want := storage.PoolRef{Kind: "zfs", Name: "tank"}
+		if vol.Share == "archive" {
+			want = storage.PoolRef{Kind: "btrfs", Name: "srv"}
+		}
+		if vol.Pool == nil || *vol.Pool != want {
+			t.Errorf("%s (%s): pool %v", vol.Share, vol.Path, vol.Pool)
+		}
 	}
 	p := v.Pools[0]
 	if p.Name != "tank" || p.Kind != "zfs" || p.State != "healthy" || p.Mountpoint != "/mnt" || len(p.Members) != 3 ||

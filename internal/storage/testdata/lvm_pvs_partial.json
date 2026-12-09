@@ -1,0 +1,10 @@
+  {
+      "report": [
+          {
+              "pv": [
+                  {"pv_name":"/dev/sdk", "pv_uuid":"Pv0aaa-Test-0002-AbCd-EfGh-IjKl-MnOpQr", "vg_name":"vgraid", "pv_size":"4000780910592", "pv_free":"3000780910592", "pv_attr":"a--"},
+                  {"pv_name":"[unknown]", "pv_uuid":"Pv1bbb-Test-0003-AbCd-EfGh-IjKl-MnOpQr", "vg_name":"vgraid", "pv_size":"4000780910592", "pv_free":"3000780910592", "pv_attr":"a-m"}
+              ]
+          }
+      ]
+  }

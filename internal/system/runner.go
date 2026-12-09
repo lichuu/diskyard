@@ -37,6 +37,9 @@ var allowedTools = map[string]bool{
 	// Read-only storage status (internal/storage); its fixed argument lists
 	// are the whole of how these are run.
 	"lsblk": true, "smartctl": true, "zpool": true,
+	// Read-only Btrfs device names (btrfs device stats) and LVM reports
+	// (vgs, pvs, lvs), internal/storage, fixed argument lists.
+	"btrfs": true, "vgs": true, "pvs": true, "lvs": true,
 	// Read-only list of connected clients (internal/clients).
 	"smbstatus": true,
 	// Read-only: the audit log of a share (ShareAudit), fixed arguments.

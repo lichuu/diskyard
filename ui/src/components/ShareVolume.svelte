@@ -11,6 +11,9 @@
 
   const kinds: Record<string, string> = { dataset: 'ZFS dataset', subvolume: 'Btrfs subvolume' };
   const fsNames: Record<string, string> = { zfs: 'ZFS', btrfs: 'Btrfs' };
+  const poolNames: Record<string, string> = { zfs: 'ZFS pool', mdadm: 'Linux RAID array', snapraid: 'SnapRAID array', mergerfs: 'mergerfs pool', btrfs: 'Btrfs filesystem', lvm: 'LVM volume group' };
+  // The pool the folder is on, where the dataset's name does not say it already.
+  const inPool = $derived(volume.pool && volume.kind !== 'dataset' ? ` in ${poolNames[volume.pool.kind] ?? volume.pool.kind} ${volume.pool.name}` : '');
   const snaps = $derived(volume.snapshots);
   const full = $derived(volume.limitBytes && volume.usedBytes != null ? Math.min(100, (volume.usedBytes / volume.limitBytes) * 100) : null);
   const trouble = $derived(
@@ -57,14 +60,14 @@
   <p class="small bad">{volume.error}</p>
 {:else if volume.kind === 'directory'}
   <details class="volume-plain">
-    <summary>A plain folder{fsNames[volume.filesystem] ? ` on ${fsNames[volume.filesystem]}` : ''}, with no size limit or snapshots of its own</summary>
+    <summary>A plain folder{inPool || (fsNames[volume.filesystem] ? ` on ${fsNames[volume.filesystem]}` : '')}, with no size limit or snapshots of its own</summary>
     <p class="small muted">{snaps.reason || volume.limitReason}</p>
   </details>
 {:else}
   <div class="volume">
     <div class="vrow">
       <div class="vmain">
-        <span class="small muted">{kinds[volume.kind]}{#if volume.dataset}{' '}<span class="path">{volume.dataset}</span>{/if}</span>
+        <span class="small muted">{kinds[volume.kind]}{#if volume.dataset}{' '}<span class="path">{volume.dataset}</span>{/if}{inPool}</span>
         {#if editing}
           <!-- Not a form: this sits inside the share's own form, and Enter here must not save the share. -->
           <div class="limit" role="group" aria-label="Size limit">

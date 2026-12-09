@@ -102,6 +102,13 @@ commands:
   storage [--json]        show the disks, their health and the pools, then any problems
   storage health          read every disk's SMART health and write it for the web service
                           (what diskyard-smart.service runs; as root)
+  storage replace POOL MEMBER [DISK]
+                          print the steps that replace a pool's member with DISK, a disk in
+                          no pool; without DISK, list the disks that can be it. Runs nothing.
+                          POOL may be KIND:NAME (zfs:tank) when two pools share a name
+  storage add POOL [DISK...]
+                          print the steps that add DISK to a pool (two for a ZFS mirror);
+                          without DISK, list the disks that can be it. Runs nothing
   backups [--json]        check every configured backup now and show its state, which
                           shares it covers, then any problems
   backup list [--json]    the backup jobs diskyard runs: schedule, next run, last run and verify

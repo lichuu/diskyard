@@ -27,6 +27,12 @@ import (
 //   - SnapRAID over sde and sdf with parity on sdg, synced nightly and
 //     scrubbed weekly, one sync refused three nights ago and then synced
 //     anyway (see maintenance.go);
+//   - Btrfs filesystem "srv", raid1 over sdh and sdi, mounted on /srv (where
+//     the archive share's subvolume is), scrubbed nine days ago;
+//   - LVM volume group vg0 on sdj1, an SSD: thin pool "data" with the VM
+//     disk the offsite backup snapshots, and "isos" mounted on /srv/isos;
+//   - sdk, a new 8 TB disk with nothing on it: the disk the Storage page
+//     offers in place of sdc, or to grow a pool (see stack.go);
 //   - backups "offsite" (restic, a few hours old, holding /mnt/documents and
 //     /mnt/media) and "local" (borg, several days old: the one backup
 //     problem); offsite is a job diskyard runs, with a week of history (one
@@ -57,6 +63,10 @@ var demoDisks = []demoDisk{
 	{name: "sde", model: "ST8000VN004-3CP101", serial: "WDEMO0007", tran: "sata", size: 8001563222016, rota: true, temp: 32, hours: 15210},
 	{name: "sdf", model: "ST8000VN004-3CP101", serial: "WDEMO0008", tran: "sata", size: 8001563222016, rota: true, temp: 33, hours: 15207},
 	{name: "sdg", model: "ST8000VN004-3CP101", serial: "WDEMO0009", tran: "sata", size: 8001563222016, rota: true, temp: 31, hours: 15199},
+	{name: "sdh", model: "ST4000VN006-3CW104", serial: "ZDEMO0010", tran: "sata", size: 4000787030016, rota: true, temp: 32, hours: 11870},
+	{name: "sdi", model: "ST4000VN006-3CW104", serial: "ZDEMO0011", tran: "sata", size: 4000787030016, rota: true, temp: 33, hours: 11868},
+	{name: "sdj", model: "Samsung SSD 870 EVO 2TB", serial: "S6DEMO0012", tran: "sata", size: 2000398934016, temp: 30, hours: 8211},
+	{name: "sdk", model: "WDC WD80EFZZ-68BTXN0", serial: "WD-DEMO0013", tran: "sata", size: 8001563222016, rota: true, temp: 30, hours: 112},
 }
 
 // backupsConfig is the demo's backups.json.
@@ -99,9 +109,9 @@ func writeHealth(dir string, now time.Time) error {
 	}
 
 	var devs []map[string]any
-	for _, d := range demoDisks {
-		devs = append(devs, map[string]any{"name": d.name, "path": "/dev/" + d.name, "size": d.size,
-			"model": d.model, "serial": d.serial, "rota": d.rota, "type": "disk", "tran": d.tran})
+	for i, d := range demoDisks {
+		devs = append(devs, lsblkDisk(i, d))
+		files[udevFile(i, d)] = []byte(udevRecord(d))
 		if err := put("fake/smartctl-"+d.name+".json", smartJSON(d)); err != nil {
 			return err
 		}
@@ -134,6 +144,9 @@ func writeHealth(dir string, now time.Time) error {
 		"/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n" +
 		"/dev/nvme0n1p1 /boot/efi vfat rw,relatime 0 0\n" +
 		"tank /mnt zfs rw,xattr,posixacl 0 0\n" +
+		"/dev/sdh /srv btrfs rw,relatime,space_cache=v2,subvolid=5,subvol=/ 0 0\n" +
+		"/dev/sdh /srv/archive btrfs rw,relatime,space_cache=v2,subvolid=256,subvol=/archive 0 0\n" +
+		"/dev/mapper/vg0-isos /srv/isos ext4 rw,relatime 0 0\n" +
 		"/dev/md0 /srv/vm ext4 rw,relatime 0 0\n" +
 		"/dev/sde1 /srv/disk1 ext4 rw,relatime 0 0\n" +
 		"/dev/sdf1 /srv/disk2 ext4 rw,relatime 0 0\n" +
@@ -149,6 +162,9 @@ func writeHealth(dir string, now time.Time) error {
 	}
 	// SnapRAID: two data disks and a parity disk.
 	files["etc/snapraid.conf"] = []byte(demoSnapraidConf)
+	if err := writeStack(files, put, now); err != nil {
+		return err
+	}
 	if err := put("maintenance.json", maintenanceConfig); err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"diskyard/internal/app"
+	"diskyard/internal/storage"
 )
 
 // --- storage and backups: read-only status ---
@@ -19,6 +20,9 @@ import (
 func (c *cli) storage(args []string) error {
 	if len(args) > 0 && args[0] == "health" {
 		return c.storageHealth(args[1:])
+	}
+	if len(args) > 0 && (args[0] == "replace" || args[0] == "add") {
+		return c.storageGuide(args[0], args[1:])
 	}
 	var h hostFlags
 	var asJSON bool
@@ -89,6 +93,9 @@ func (c *cli) storage(args []string) error {
 		if s.Error != "" {
 			notes = append(notes, fmt.Sprintf("%s: %s", s.Name, s.Error))
 		}
+		if s.Note != "" {
+			notes = append(notes, fmt.Sprintf("%s: %s", s.Name, s.Note))
+		}
 	}
 	if len(notes) > 0 {
 		fmt.Fprintln(c.stdout, "\nNotes:")
@@ -98,6 +105,100 @@ func (c *cli) storage(args []string) error {
 	}
 	c.problems(v.Problems)
 	fmt.Fprintf(c.stdout, "\nRead at %s.\n", v.CheckedAt.Local().Format("2006-01-02 15:04:05 MST"))
+	return nil
+}
+
+// storageGuide prints how to replace a member or add a disk, or, without a
+// disk, which disks can be the new one. It runs none of it.
+func (c *cli) storageGuide(action string, args []string) error {
+	var h hostFlags
+	var asJSON bool
+	fs := c.newFlags("storage "+action, &h)
+	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/storage/guide returns it")
+	// Positional arguments may come before or after the flags.
+	var pos []string
+	for len(args) > 0 {
+		if err := fs.Parse(args); err != nil {
+			return errUsage
+		}
+		args = fs.Args()
+		if len(args) > 0 {
+			pos, args = append(pos, args[0]), args[1:]
+		}
+	}
+	req := storage.GuideRequest{Action: action}
+	if len(pos) == 0 {
+		return usagef("storage %s needs a POOL", action)
+	}
+	req.Pool = pos[0]
+	if kind, name, ok := strings.Cut(pos[0], ":"); ok && kind != "" && !strings.HasPrefix(pos[0], "/") {
+		req.Kind, req.Pool = kind, name
+	}
+	pos = pos[1:]
+	if action == "replace" {
+		if len(pos) == 0 {
+			return usagef("storage replace needs a MEMBER, as diskyard storage --json names it")
+		}
+		req.Member, pos = pos[0], pos[1:]
+		if len(pos) > 1 {
+			return usagef("storage replace takes one DISK")
+		}
+	}
+	req.Disks = pos
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	v, err := a.StorageGuide(ctx, req)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return c.writeJSON(v)
+	}
+	if v.Guide == nil {
+		rows := [][]string{{"DISK", "SIZE", "MODEL", "SERIAL", "CAN BE THE NEW DISK"}}
+		for _, d := range v.Candidates {
+			can := "yes"
+			if !d.Offered {
+				can = "no: " + d.Reason
+			}
+			rows = append(rows, []string{d.Path, sizeText(d.SizeBytes), dash(d.Model), dash(d.Serial), can})
+		}
+		if err := c.table(rows); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stdout, "\nGive one of the disks marked yes as DISK to see the steps.\n")
+		return nil
+	}
+	g := v.Guide
+	fmt.Fprintln(c.stdout, g.Summary)
+	n := 0
+	for _, s := range g.Steps {
+		n++
+		opt := ""
+		if s.Optional {
+			opt = "(Optional) "
+		}
+		fmt.Fprintf(c.stdout, "\n%d. %s%s\n", n, opt, s.Text)
+		if s.Warning != "" {
+			fmt.Fprintf(c.stdout, "   Warning: %s\n", s.Warning)
+		}
+		if s.Command != "" {
+			fmt.Fprintf(c.stdout, "     %s\n", s.Command)
+		}
+		if s.Line != "" {
+			fmt.Fprintf(c.stdout, "   In %s:\n     %s\n", s.File, s.Line)
+		}
+	}
+	if len(g.Docs) > 0 {
+		fmt.Fprintf(c.stdout, "\nRead more: %s.\n", strings.Join(g.Docs, "; "))
+	}
+	if g.Supported {
+		fmt.Fprintln(c.stdout, "\ndiskyard runs none of this; run each command yourself, as root, in order.")
+	}
 	return nil
 }
 

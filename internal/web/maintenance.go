@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"diskyard/internal/app"
+	"diskyard/internal/storage"
 )
 
 // handlePoolStart starts an operation on a pool now: POST
@@ -56,6 +57,35 @@ func (s *Server) handlePoolHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+// handleStorageGuide writes out how to replace a pool's member or add a
+// disk (?action=replace|add&kind=&pool=&member=&disk=, disk repeated for
+// several). It only reads; nothing runs the steps.
+func (s *Server) handleStorageGuide(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for k := range q {
+		switch k {
+		case "action", "kind", "pool", "member", "disk":
+		default:
+			s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "Unknown parameter " + k + "; give action, kind, pool, member and disk."})
+			return
+		}
+	}
+	var disks []string
+	for _, d := range q["disk"] {
+		if d != "" {
+			disks = append(disks, d)
+		}
+	}
+	v, err := s.App.StorageGuide(r.Context(), storage.GuideRequest{
+		Action: q.Get("action"), Kind: q.Get("kind"), Pool: q.Get("pool"), Member: q.Get("member"), Disks: disks,
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 // handlePoolLog returns the end of an operation's latest log

@@ -1,0 +1,9 @@
+  {
+      "report": [
+          {
+              "vg": [
+                  {"vg_name":"vgraid", "vg_uuid":"Rr7aId-Test-0002-Vg01-AbCd-EfGh-IjKlMn", "vg_size":"8001561821184", "vg_free":"6001561821184", "vg_attr":"wz-pn-", "pv_count":"2", "lv_count":"2", "vg_missing_pv_count":"1"}
+              ]
+          }
+      ]
+  }

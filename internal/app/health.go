@@ -66,6 +66,8 @@ type hostFS struct{ sys *system.System }
 
 func (h hostFS) ReadFile(name string) ([]byte, error) { return h.sys.ReadLimited(name, 1<<20) }
 
+func (h hostFS) ReadDir(name string) ([]string, error) { return h.sys.ReadDirNames(name) }
+
 // runProbe reads the disks and pools. Disks whose device node this process
 // cannot see are read through the disk health reader (smart.go), which this
 // read starts when start is set.
@@ -149,6 +151,18 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, fresh func(ti
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return *s.val, s.at, nil
+}
+
+// last returns the last value read, however old, without reading; ok is
+// false before the first read.
+func (s *shared[T]) last() (T, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.val == nil {
+		var zero T
+		return zero, false
+	}
+	return *s.val, true
 }
 
 // forget drops the last value, so the next get reads again.

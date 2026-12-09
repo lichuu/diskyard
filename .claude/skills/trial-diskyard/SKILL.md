@@ -111,3 +111,21 @@ scheduled run (`diskyard-snapshot@.service`) that prunes by retention:
 Run it after changing `internal/snap`, `internal/system/volume*.go`,
 `internal/app/volumes.go`, the shadow_copy2 or crossmnt rendering, or either
 unit. About six minutes per system; it ends with "N passed, M failed".
+
+## Btrfs, LVM and disk guidance
+
+`test/storage-trial.sh` makes five RAM-backed SCSI disks (`scsi_debug`; loop
+devices would not do, as the storage report lists only real disks), a Btrfs
+raid1 and an LVM volume group with a raid1 volume and a thin pool filled
+past 90 %. It reads them with `diskyard storage --json` as root and through
+the sandboxed service (Btrfs must be read there, LVM must be skipped with
+the sandbox note), deletes a disk from each, checks the problems, then runs
+the commands `diskyard storage replace` prints for the missing Btrfs device
+and checks the filesystem is healthy again with no single-copy chunks:
+
+    DISKYARD_TRIAL_SCRIPT=storage-trial.sh DISKYARD_TRIAL_MEMORY=3072 \
+    DISKYARD_TRIAL_PVE=root@your-pve-host ./test/proxmox-trial.sh debian ubuntu arch
+
+Run it after changing `internal/storage` (blockdev, btrfs, lvm, guide) or the
+service unit. A kernel without `scsi_debug` skips the whole trial and says so.
+Not yet run.

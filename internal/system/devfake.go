@@ -27,6 +27,10 @@ import (
 //	kopia-<backup>.json     kopia snapshot list
 //	smbstatus.json          smbstatus --json
 //	journal-smbd_audit.json journalctl -o json -t smbd_audit (the audit log)
+//	btrfs-device-stats.json btrfs --format json device stats MOUNT: an
+//	                        object from mount point to that output
+//	vgs.json, pvs.json,     vgs, pvs and lvs --reportformat json (each is
+//	lvs.json                installed with its file)
 //
 // testparm-smb.conf.txt, when present, is what testparm -s prints for a
 // copy of smb.conf (the import reads it; testparm stays installed without
@@ -42,6 +46,7 @@ var fakeTools = map[string]string{
 	// smbd -b and avahi-browse (Time Machine): fake/avahi-browse.txt may
 	// write the host's name as @HOST@.
 	"smbd": "smbd-b.txt", "avahi-browse": "avahi-browse.txt",
+	"btrfs": "btrfs-device-stats.json", "vgs": "vgs.json", "pvs": "pvs.json", "lvs": "lvs.json",
 }
 
 // The backup tools, the file name prefix of each, and the flag the
@@ -98,7 +103,7 @@ func (r *DevRunner) runFake(tool string, args []string) (Result, error) {
 		last = args[len(args)-1]
 	}
 	switch tool {
-	case "lsblk", "smbstatus", "journalctl", "smbd":
+	case "lsblk", "smbstatus", "journalctl", "smbd", "vgs", "pvs", "lvs":
 		res, _, err := r.fakeFile(fakeTools[tool])
 		return res, err
 	case "avahi-browse":
@@ -107,6 +112,22 @@ func (r *DevRunner) runFake(tool string, args []string) (Result, error) {
 		short, _, _ := strings.Cut(host, ".")
 		res.Stdout = strings.ReplaceAll(res.Stdout, "@HOST@", strings.ToUpper(short))
 		return res, err
+	case "btrfs":
+		// btrfs-device-stats.json maps each mount point to what btrfs
+		// --format json device stats prints for it.
+		res, _, err := r.fakeFile(fakeTools[tool])
+		if err != nil || res.Code != 0 {
+			return res, err
+		}
+		var byMount map[string]json.RawMessage
+		if json.Unmarshal([]byte(res.Stdout), &byMount) != nil {
+			return Result{Code: 1, Stderr: "ERROR: dev file fake/btrfs-device-stats.json is not a JSON object\n"}, nil
+		}
+		out, ok := byMount[last]
+		if !ok {
+			return Result{Code: 1, Stderr: "ERROR: not a btrfs filesystem: " + last + "\n"}, nil
+		}
+		return Result{Stdout: string(out) + "\n"}, nil
 	case "smartctl":
 		disk := strings.TrimPrefix(last, "/dev/")
 		res, ok, err := r.fakeFile("smartctl-" + disk + ".json")

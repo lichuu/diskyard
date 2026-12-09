@@ -357,6 +357,15 @@ func (a mdArray) pool() Pool {
 		}
 		p.Members = append(p.Members, mem)
 	}
+	// mdstat does not list a member that is gone, only the count; each
+	// empty slot is shown as a missing member, so it can be replaced like
+	// any other.
+	if a.active && a.disks > 0 && !rebuilding {
+		for i := 0; i < missing && len(p.Members) < maxItems; i++ {
+			p.Members = append(p.Members, Member{Name: "missing", Role: "data", State: "missing"})
+		}
+	}
+	p.Layout = a.level
 
 	switch a.progress {
 	case "recovery":
