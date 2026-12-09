@@ -62,9 +62,11 @@ The screenshots here are of the demo, so everything in them is sample data.
 ![The Storage page: pools, their members and the last scrub](docs/screenshots/storage.png)
 
 - Every disk with its SMART health, temperature and age.
-- ZFS, mdadm, SnapRAID and mergerfs pools, with what is wrong said in a
-  sentence.
+- ZFS, mdadm, SnapRAID, mergerfs, Btrfs and LVM, with what is wrong said in
+  a sentence.
 - Start a scrub, check or sync from the page or on a schedule, with history.
+- When a disk fails, the exact commands that replace it, for you to run. See
+  [Disks and pools](docs/storage.md).
 
 ### Backups
 
@@ -155,6 +157,7 @@ The same pages are in the app, under Help, for the version you are running.
 | [Installing diskyard](docs/install.md) | The units, the reverse proxy, the sandbox, single sign-on, the page as a phone app |
 | [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups |
 | [Datasets, limits and snapshots](docs/snapshots.md) | A dataset or subvolume per share, size limits, scheduled snapshots |
+| [Disks and pools](docs/storage.md) | What the Storage page reads, Btrfs and LVM, the steps to replace or add a disk |
 | [Alerts and monitoring](docs/alerts.md) | Where alerts go, the health check, Prometheus metrics, heartbeats |
 | [Scripts and AI assistants](docs/assistants.md) | API keys, MCP, and apps that sign in with OAuth |
 | [DESIGN.md](DESIGN.md) | Every decision and the reasoning behind it |

@@ -110,7 +110,159 @@ deletes the oldest of these once there are more than <code class="keep">keep</co
 </tr>
 </tbody></table></div>
 <p>On Btrfs, each snapshot is a read-only subvolume in <code class="keep">.snapshots</code> inside the
-share&#39;s folder.</p>`},{id:`backups`,title:`Backups`,sections:[{id:`watching-backups`,title:`Watching backups`,level:2},{id:`what-goes-in-the-password-file`,title:`What goes in the password file`,level:3},{id:`the-settings-of-a-backup`,title:`The settings of a backup`,level:3},{id:`an-example-for-each-tool`,title:`An example for each tool`,level:3},{id:`when-a-check-fails-that-works-by-hand`,title:`When a check fails that works by hand`,level:3},{id:`running-backups`,title:`Running backups`,level:2},{id:`what-to-back-up`,title:`What to back up`,level:3},{id:`when-it-runs`,title:`When it runs`,level:3},{id:`what-to-keep`,title:`What to keep`,level:3},{id:`testing-that-the-backup-can-be-restored`,title:`Testing that the backup can be restored`,level:3},{id:`telling-a-monitor-that-it-ran`,title:`Telling a monitor that it ran`,level:3},{id:`other-settings-of-a-job`,title:`Other settings of a job`,level:3},{id:`taking-over-a-backup-you-already-have`,title:`Taking over a backup you already have`,level:3},{id:`things-to-know`,title:`Things to know`,level:3}],html:`<p>diskyard does two separate things with backups:</p>
+share&#39;s folder.</p>`},{id:`storage`,title:`Disks and pools`,sections:[{id:`what-it-shows`,title:`What it shows`,level:2},{id:`when-lvm-is-not-shown`,title:`When LVM is not shown`,level:3},{id:`thin-pools`,title:`Thin pools`,level:3},{id:`btrfs-scrubs`,title:`Btrfs scrubs`,level:3},{id:`replace-a-disk`,title:`Replace a disk`,level:2},{id:`cases-it-does-not-write-out`,title:`Cases it does not write out`,level:3},{id:`add-a-disk`,title:`Add a disk`,level:2},{id:`for-assistants`,title:`For assistants`,level:2}],html:`<p>The Storage page shows each disk with its SMART health, and each pool:
+ZFS pools, mdadm arrays, a SnapRAID array, mergerfs mounts, Btrfs
+filesystems and LVM volume groups. diskyard only reads them. When a disk
+fails, it writes out the commands that replace it, for you to run.</p>
+<h2 id="help-what-it-shows">What it shows</h2>
+<p>Each pool has a state (healthy, degraded, failed or unknown), one sentence
+saying what to do, its size, its members and its last scrub or check. A
+problem also shows at the top of the page and can send an alert.</p>
+<ul>
+<li><strong>Btrfs</strong>: its profile (raid1, or data and metadata apart when they
+differ), each device&#39;s write, read, flush, corruption and generation
+error counts, missing devices and the last scrub. A filesystem is read
+only while it is mounted.</li>
+<li><strong>LVM</strong>: each volume group&#39;s size, free space and physical volumes, and
+its logical volumes with their layout and where they are mounted. A RAID
+volume shows its health and how far it is in sync; a thin pool shows how
+full its data and metadata are.</li>
+</ul>
+<p>A share&#39;s page names the pool its folder is on.</p>
+<h3 id="help-when-lvm-is-not-shown">When LVM is not shown</h3>
+<p>LVM&#39;s tools read the disks themselves, so diskyard holds back in two cases
+and says so under the pools:</p>
+<ul>
+<li><strong>A disk is asleep.</strong> Reading LVM would wake it, so it waits until the
+disk is awake.</li>
+<li><strong>diskyard&#39;s service cannot see the disks.</strong> The packaged service runs in
+a sandbox without the disks. Run <code class="keep">sudo diskyard storage</code> in a terminal to
+see the volume groups.</li>
+</ul>
+<h3 id="help-thin-pools">Thin pools</h3>
+<p>A thin pool that fills up stops or fails writes to every volume in it. The
+page raises a problem when its metadata is 80 % full or its data 90 %, and
+calls it critical from 95 %. To make room:</p>
+<pre><code class="language-sh">sudo lvextend -L +50G vg0/data
+sudo lvextend --poolmetadatasize +1G vg0/data
+</code></pre>
+<h3 id="help-btrfs-scrubs">Btrfs scrubs</h3>
+<p>diskyard does not start Btrfs scrubs. It raises a problem when a
+filesystem has never been scrubbed or the last scrub is more than 35 days
+old. Start one by its mount point:</p>
+<pre><code class="language-sh">sudo btrfs scrub start /srv
+sudo btrfs scrub status /srv
+</code></pre>
+<h2 id="help-replace-a-disk">Replace a disk</h2>
+<p>A member that failed, is missing, has errors, or sits on a disk SMART warns
+about gets a <strong>How to replace this disk</strong> button.</p>
+<ol>
+<li><strong>Connect the new disk.</strong> It must be in no pool, have nothing on it (no
+partitions, filesystem or mount) and be at least as large as the old one.</li>
+<li><strong>Choose it in the list.</strong> Each disk shows its size, model and serial, so
+you can match it to its label. The ones that cannot be used are listed
+below, with the reason.</li>
+<li><strong>Run the steps.</strong> Each command has a Copy button. Read the warnings:
+they say which step erases a disk, or cannot be undone.</li>
+</ol>
+<p>From a terminal, the same steps:</p>
+<pre><code class="language-sh">sudo diskyard storage replace tank ata-EXAMPLE_SERIAL1
+sudo diskyard storage replace tank ata-EXAMPLE_SERIAL1 sdk
+</code></pre>
+<p>The first lists the disks that can be the new one; the second prints the
+steps. A member&#39;s name is the one <code class="keep">diskyard storage --json</code> gives.</p>
+<p>What the steps do, per kind:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ZFS</td>
+<td><code class="keep">zpool replace</code>, then follow the resilver with <code class="keep">zpool status</code></td>
+</tr>
+<tr>
+<td>mdadm</td>
+<td>remove the old member, copy the partition table if the members are partitions, add the new one, follow <code class="keep">/proc/mdstat</code></td>
+</tr>
+<tr>
+<td>Btrfs</td>
+<td><code class="keep">btrfs replace start</code>, mounting degraded first if needed, then a balance that restores the second copy</td>
+</tr>
+<tr>
+<td>SnapRAID</td>
+<td>mount the new disk where the old one was, then <code class="keep">snapraid fix</code> for that disk, a check and a sync</td>
+</tr>
+</tbody></table></div>
+<p><strong>diskyard runs none of it.</strong> It writes commands only from what it read,
+and refuses any name or path it would have to quote.</p>
+<h3 id="help-cases-it-does-not-write-out">Cases it does not write out</h3>
+<p>For these the dialog says why and names the documentation to read instead:</p>
+<ul>
+<li>LVM: what to run depends on each logical volume&#39;s layout, and the wrong
+command on a group with a missing disk drops data.</li>
+<li>A mergerfs branch: mergerfs keeps no copy. If the disk is also a SnapRAID
+disk, use the SnapRAID array&#39;s replace.</li>
+<li>A pool or array with no second copy (a ZFS single-disk vdev, an md raid0,
+a Btrfs single profile): there is nothing to rebuild from.</li>
+<li>A ZFS cache or log device, and an md array that is still rebuilding.</li>
+</ul>
+<h2 id="help-add-a-disk">Add a disk</h2>
+<p>Each pool that can grow has a <strong>How to add a disk</strong> button.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ZFS of mirrors</td>
+<td>adds a new mirror of two disks (pick two)</td>
+</tr>
+<tr>
+<td>ZFS on one disk</td>
+<td>attaches the disk, making a mirror</td>
+</tr>
+<tr>
+<td>ZFS with one raidz vdev</td>
+<td>expands it by one disk (OpenZFS 2.3 or later). This cannot be undone: a disk never leaves a raidz vdev again</td>
+</tr>
+<tr>
+<td>mdadm raid1, raid5, raid6</td>
+<td>adds the disk and grows the array, then the filesystem</td>
+</tr>
+<tr>
+<td>Btrfs</td>
+<td><code class="keep">btrfs device add</code>, then an optional balance</td>
+</tr>
+<tr>
+<td>SnapRAID</td>
+<td>the <code class="keep">data</code> line for <code class="keep">/etc/snapraid.conf</code>, then a sync</td>
+</tr>
+<tr>
+<td>mergerfs</td>
+<td>the new branch list for the line that mounts the pool</td>
+</tr>
+</tbody></table></div>
+<pre><code class="language-sh">sudo diskyard storage add srv sdk
+</code></pre>
+<p>Good to know:</p>
+<ul>
+<li>A ZFS pool that has a raidz vdev can never have a vdev removed again.
+The steps say so before the command.</li>
+<li>Every SnapRAID parity disk must be at least as large as the largest data
+disk. The steps warn when the new disk is larger.</li>
+<li>diskyard does not edit <code class="keep">/etc/snapraid.conf</code> or <code class="keep">/etc/fstab</code>. It shows the
+line to put there.</li>
+</ul>
+<h2 id="help-for-assistants">For assistants</h2>
+<p>The MCP tool <code class="keep">get_disk_guidance</code> returns the same steps, and
+<code class="keep">get_storage</code> says which members need replacing. Both only read; an
+assistant must show the steps to you, not run them. See
+<a href="#/help/assistants">Assistants</a>.</p>`},{id:`backups`,title:`Backups`,sections:[{id:`watching-backups`,title:`Watching backups`,level:2},{id:`what-goes-in-the-password-file`,title:`What goes in the password file`,level:3},{id:`the-settings-of-a-backup`,title:`The settings of a backup`,level:3},{id:`an-example-for-each-tool`,title:`An example for each tool`,level:3},{id:`when-a-check-fails-that-works-by-hand`,title:`When a check fails that works by hand`,level:3},{id:`running-backups`,title:`Running backups`,level:2},{id:`what-to-back-up`,title:`What to back up`,level:3},{id:`when-it-runs`,title:`When it runs`,level:3},{id:`what-to-keep`,title:`What to keep`,level:3},{id:`testing-that-the-backup-can-be-restored`,title:`Testing that the backup can be restored`,level:3},{id:`telling-a-monitor-that-it-ran`,title:`Telling a monitor that it ran`,level:3},{id:`other-settings-of-a-job`,title:`Other settings of a job`,level:3},{id:`taking-over-a-backup-you-already-have`,title:`Taking over a backup you already have`,level:3},{id:`things-to-know`,title:`Things to know`,level:3}],html:`<p>diskyard does two separate things with backups:</p>
 <ul>
 <li><strong>It watches backups</strong> made by restic, Borg, Kopia or Proxmox Backup
 Server, whoever runs them. The Backups page says whether each one is recent
