@@ -919,9 +919,6 @@ func (a *App) SaveBackup(ctx context.Context, name string, in BackupInput) (Back
 // job's lock.
 func (a *App) RemoveBackup(ctx context.Context, name string) error {
 	err := a.settingsChangeOf(ctx, backupSettings, "backup.settings.remove", name, func() (string, error) {
-		if inConfig(a.Sys.Cfg.Backups, name) {
-			return "", errBackupInConfig(name)
-		}
 		d, err := a.loadSettings()
 		if err != nil {
 			return "", err
@@ -931,13 +928,20 @@ func (a *App) RemoveBackup(ctx context.Context, name string) error {
 			return "", err
 		}
 		at := findPageBackup(page, name)
+		// One the config file has too is not in force: deleting the page's
+		// entry removes it and its secrets and leaves the job's state alone,
+		// which is the config's job's now.
+		shadowed := inConfig(a.Sys.Cfg.Backups, name)
+		if shadowed && at < 0 {
+			return "", errBackupInConfig(name)
+		}
 		if at < 0 {
 			return "", &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no backup called %q set on this page.", name)}
 		}
 		gone := page[at]
 		var unlock func()
 		dir := a.jobDir(gone.Name)
-		if gone.Job != nil {
+		if gone.Job != nil && !shadowed {
 			if a.Sys.Root != "" {
 				a.jobs.mu.Lock()
 				running := a.jobs.fake[gone.Name] != ""
@@ -972,6 +976,9 @@ func (a *App) RemoveBackup(ctx context.Context, name string) error {
 			a.removeSecrets(a.Sys.HostPath(gone.EnvFile))
 		}
 		changes := []string{}
+		if shadowed {
+			changes = append(changes, "not in use (the config file's stays)")
+		}
 		if unlock != nil {
 			kept := filepath.Join(a.stateDir(), "backup-removed", gone.Name+"-"+a.now().UTC().Format("20060102T150405Z"))
 			if err := os.MkdirAll(filepath.Dir(kept), 0o700); err == nil {
@@ -1059,7 +1066,14 @@ func (a *App) testBackup(ctx context.Context, name string, in BackupInput) (Back
 		old = &page[at]
 	}
 	// The test is checked alone: whether the name is free is the save's
-	// question.
+	// question. It reads the repository, so a job's own settings (its
+	// folders, not chosen yet on the form's first step) play no part.
+	in.Job = nil
+	if old != nil && old.Job != nil {
+		o := *old
+		o.Job = nil
+		old = &o
+	}
 	built, err := a.buildBackup(in, old, nil)
 	if err != nil {
 		return BackupTest{}, err

@@ -183,8 +183,22 @@ func TestBackupConfigWins(t *testing.T) {
 	if len(set.Backups) != 1 || !set.Backups[0].Shadowed || strings.Join(set.ConfigNames, ",") != "offsite,Local" {
 		t.Fatalf("settings %+v", set)
 	}
-	// The shadowed entry can still be deleted, by its page name... but the
-	// config's name refuses it first: say how.
+	// The shadowed entry can be deleted; the config's backup and its job
+	// state stay.
+	dir := f.app.jobDir("Local")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.RemoveBackup(bg, "local"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("the config job's state went: %v", err)
+	}
+	fl, _ = f.app.backups()
+	if len(fl.list) != 2 || len(fl.shadowed) != 0 || len(secretFiles(t, f)) != 0 {
+		t.Fatalf("after delete %+v", fl)
+	}
 	wantCode(t, f.app.RemoveBackup(bg, "local"), CodeInvalid, "set in the config file")
 }
 
