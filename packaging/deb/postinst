@@ -1,0 +1,12 @@
+#!/bin/sh
+# Makes systemd see the new or changed units. Nothing is enabled or
+# started, and no config is written: that is "diskyard passwd", "diskyard
+# setup" and "systemctl enable --now diskyard", done by a person.
+set -e
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+if [ "$1" = configure ] && [ -z "$2" ] && [ ! -e /etc/diskyard/config.json ]; then
+	echo "diskyard is installed. Next: diskyard passwd, diskyard setup, systemctl enable --now diskyard"
+fi
+exit 0
