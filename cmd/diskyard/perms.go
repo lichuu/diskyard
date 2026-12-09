@@ -23,7 +23,7 @@ func permName(s string) (kind, name string) {
 
 func (c *cli) folderPerms(args []string) error {
 	var h hostFlags
-	var asJSON, def, recursive, dryRun bool
+	var asJSON, def, recursive, dryRun, hardLinks bool
 	var owner, group, ownerCan, groupCan, othersCan, takeGroup string
 	var grants, revokes listFlag
 	fs := c.newFlags("folder perms", &h)
@@ -38,6 +38,7 @@ func (c *cli) folderPerms(args []string) error {
 	fs.Var(&revokes, "revoke", "NAME or @GROUP: take an entry off the access list (repeat for more)")
 	fs.BoolVar(&def, "default", false, "--grant and --revoke edit what new files and folders inside inherit, not the folder's own list")
 	fs.BoolVar(&recursive, "recursive", false, "make the same change to everything inside too (cannot be undone as a whole; Ctrl-C stops it)")
+	fs.BoolVar(&hardLinks, "hard-links", false, "with --recursive, also change files that have another name elsewhere on the disk (hard links), which changes them under that name too, even outside this folder; without it they are left as they are")
 	fs.BoolVar(&dryRun, "dry-run", false, "say what the change would do, and change nothing")
 	path, err := parse(fs, args, true)
 	if err != nil {
@@ -84,8 +85,8 @@ func (c *cli) folderPerms(args []string) error {
 	ctx, stop := changeContext()
 	defer stop()
 	if ch.Empty() {
-		if recursive || dryRun {
-			return usagef("--recursive and --dry-run go with a change; give --owner, --group, --owner-can, --grant or another")
+		if recursive || dryRun || hardLinks {
+			return usagef("--recursive, --hard-links and --dry-run go with a change; give --owner, --group, --owner-can, --grant or another")
 		}
 		v, err := a.FolderPermissions(ctx, path)
 		if err != nil {
@@ -97,7 +98,10 @@ func (c *cli) folderPerms(args []string) error {
 		c.printPerms(v)
 		return nil
 	}
-	p, err := a.PreviewFolderPermissions(ctx, path, ch, recursive)
+	if hardLinks && !recursive {
+		return usagef("--hard-links goes with --recursive")
+	}
+	p, err := a.PreviewFolderPermissions(ctx, path, ch, recursive, hardLinks)
 	if err != nil {
 		return err
 	}
@@ -121,7 +125,7 @@ func (c *cli) folderPerms(args []string) error {
 		}()
 	}
 	last := 0
-	res, err := a.ChangeFolderPermissions(ctx, app.PermRequest{Path: path, Change: ch, Recursive: recursive}, func(pr system.InsideProgress) {
+	res, err := a.ChangeFolderPermissions(ctx, app.PermRequest{Path: path, Change: ch, Recursive: recursive, HardLinks: hardLinks}, func(pr system.InsideProgress) {
 		if pr.Done-last >= 1000 {
 			last = pr.Done
 			fmt.Fprintf(c.stderr, "%d files and folders looked at...\n", pr.Done)
@@ -143,9 +147,7 @@ func (c *cli) folderPerms(args []string) error {
 	}
 	if res.Run != nil {
 		fmt.Fprintln(c.stdout, res.Run.Message)
-		for _, f := range res.Run.Progress.Failures {
-			fmt.Fprintln(c.stderr, "warning: not changed: "+f)
-		}
+		c.printInsideNames(res.Run.Progress.InsideCount)
 		if res.Run.Outcome != app.PermDone || res.Run.Progress.Failed > 0 {
 			return fmt.Errorf("the change to everything inside %s did not all go through; see above", path)
 		}
@@ -218,5 +220,25 @@ func (c *cli) printPermPreview(p app.PermPreview) {
 	}
 	if p.Undo != "" {
 		fmt.Fprintln(c.stdout, p.Undo)
+	}
+	if p.Inside != nil {
+		c.printInsideNames(*p.Inside)
+	}
+}
+
+// printInsideNames lists the first paths that could not be changed or were
+// left as they are, quoted, so a file name cannot carry terminal escapes
+// to the screen.
+func (c *cli) printInsideNames(n system.InsideCount) {
+	for _, f := range n.Failures {
+		fmt.Fprintf(c.stderr, "warning: not changed: %q\n", f)
+	}
+	if !n.HardLinksIncluded {
+		for _, f := range n.HardLinkNames {
+			fmt.Fprintf(c.stderr, "left as it is (hard link): %q\n", f)
+		}
+	}
+	for _, f := range n.SkippedNames {
+		fmt.Fprintf(c.stderr, "left as it is: %q\n", f)
 	}
 }
