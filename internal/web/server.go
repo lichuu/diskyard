@@ -45,8 +45,12 @@ type Server struct {
 	App           *app.App
 	PasswordHash  string
 	SecureCookies bool
-	Version       string
-	Log           *log.Logger
+	// TLS is set when diskyard serves HTTPS itself (tls_cert and tls_key):
+	// cookies are then Secure whatever SecureCookies says, and every
+	// answer carries Strict-Transport-Security.
+	TLS     bool
+	Version string
+	Log     *log.Logger
 	// Now is replaceable so tests can move the clock.
 	Now func() time.Time
 	// OIDC, when set, offers single sign-on.
@@ -339,7 +343,7 @@ func (s *Server) Handler() http.Handler {
 		writeError(w, http.StatusForbidden, "forbidden", "Cross-origin requests are refused.")
 	}))
 	withCOP := cop.Handler(mux)
-	return securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return securityHeaders(s.TLS, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The cross-origin check exists for the session cookie, which a
 		// browser attaches by itself. A bearer key is sent only by a client
 		// that holds it, and a page on another site cannot add the header
@@ -510,9 +514,17 @@ var oauthRoutes = map[string]bool{
 	"DELETE /api/oauth/grants/{id}":         true,
 }
 
-func securityHeaders(next http.Handler) http.Handler {
+// hstsValue keeps browsers on HTTPS for a year once they have seen it. No
+// includeSubDomains: other names under the same domain are not diskyard's
+// to decide.
+const hstsValue = "max-age=31536000"
+
+func securityHeaders(hsts bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		if hsts {
+			h.Set("Strict-Transport-Security", hstsValue)
+		}
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
@@ -777,10 +789,15 @@ func (s *Server) setCookie(w http.ResponseWriter, value string, maxAge int) {
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   s.SecureCookies,
+		Secure:   s.secureCookies(),
 		SameSite: http.SameSiteStrictMode,
 	})
 }
+
+// secureCookies says whether cookies are HTTPS-only: always when diskyard
+// serves HTTPS itself, otherwise as the config's secure_cookies says (on
+// behind a TLS reverse proxy, off only for plain HTTP on loopback).
+func (s *Server) secureCookies() bool { return s.SecureCookies || s.TLS }
 
 // --- handlers ---
 

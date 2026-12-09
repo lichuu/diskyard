@@ -23,7 +23,8 @@ import (
 // host is compiled in; it all comes from this file.
 type Config struct {
 	// Listen is the address the web UI is served on. Keep it on loopback and
-	// put a TLS-terminating reverse proxy in front.
+	// put a TLS-terminating reverse proxy in front, or set TLSCert and
+	// TLSKey and listen where browsers can reach it.
 	Listen string `json:"listen"`
 	// ShareRoots are the only directories shares may live in.
 	ShareRoots []string `json:"share_roots"`
@@ -78,6 +79,32 @@ type Config struct {
 	// for MCP clients is on only when it is known: from this field, or
 	// failing that from oidc.redirect_url.
 	PublicURL string `json:"public_url,omitempty"`
+	// TLSCert and TLSKey, both set, make serve answer HTTPS on listen with
+	// this certificate and key (PEM files), so no reverse proxy is needed.
+	// The key must not be readable by group or others. Both are read again
+	// when they change, so a renewal needs no restart.
+	TLSCert string `json:"tls_cert,omitempty"`
+	TLSKey  string `json:"tls_key,omitempty"`
+}
+
+// TLS reports whether serve answers HTTPS itself.
+func (c *Config) TLS() bool { return c.TLSCert != "" && c.TLSKey != "" }
+
+func (c *Config) validateTLS() error {
+	switch {
+	case c.TLSCert == "" && c.TLSKey == "":
+		return nil
+	case c.TLSKey == "":
+		return errors.New("config: tls_cert is set but tls_key is not; set tls_key to the certificate's private key file, or remove tls_cert to serve plain HTTP")
+	case c.TLSCert == "":
+		return errors.New("config: tls_key is set but tls_cert is not; set tls_cert to the certificate file (with its chain), or remove tls_key to serve plain HTTP")
+	}
+	for label, p := range map[string]string{"tls_cert": c.TLSCert, "tls_key": c.TLSKey} {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return fmt.Errorf("config: %s must be a clean absolute path, got %q", label, p)
+		}
+	}
+	return nil
 }
 
 // publicPathRe is what the path of public_url may hold: the characters of a
@@ -320,6 +347,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	if _, err := ParseTrustedProxies(c.TrustedProxies); err != nil {
+		return err
+	}
+	if err := c.validateTLS(); err != nil {
 		return err
 	}
 	if c.Alerts != nil {

@@ -150,7 +150,7 @@ func (s *Server) setOIDCCookie(w http.ResponseWriter, value string, maxAge int) 
 		Path:     "/",
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   s.SecureCookies,
+		Secure:   s.secureCookies(),
 		// Lax, not Strict: the cookie must come back with the provider's
 		// top-level redirect to the callback, which is a cross-site GET.
 		SameSite: http.SameSiteLaxMode,
