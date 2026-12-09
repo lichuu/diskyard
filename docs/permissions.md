@@ -44,9 +44,11 @@ From a terminal:
 sudo diskyard folder perms /mnt/tank/documents --group family --group-can rw --others-can none --new-files-take-group yes
 ```
 
-diskyard picks people and groups from the accounts the server has. It
-never gives a folder to root, and never sets the special set-user-ID or
-"sticky" bits, though it shows them when a folder has them.
+A folder is given to a share user, and to the group `users` or an
+ordinary group, the same ones the page offers; a person named in an access
+list can be any account on the server. diskyard never gives a folder to
+root, and never sets the special set-user-ID or "sticky" bits, though it
+shows them when a folder has them.
 
 ## Access lists
 
@@ -63,6 +65,10 @@ when:
 sudo diskyard folder perms /mnt/tank/documents --grant bob:r --grant @guests:r
 sudo diskyard folder perms /mnt/tank/documents --revoke bob
 ```
+
+An entry for an account or group that no longer exists shows as a number.
+It can still be removed: by **Remove** on the page, or `--revoke 1234` in
+a terminal. Nothing is ever given to a number.
 
 An access list has a limit, the **mask**, which caps what the group and
 every named entry can get. diskyard keeps the mask just wide enough for
@@ -83,7 +89,10 @@ sudo diskyard folder perms /mnt/tank/documents --default --grant bob:r
 ```
 
 The inherited list applies to files made after it is set, not to files
-already there. For those, see the next part.
+already there. For those, see the next part. Removing someone from it on a
+folder that has none changes nothing: no list is made, so new files keep
+following the program that saves them. Removing the last person named on it
+removes the whole list, for the same reason.
 
 ## Everything inside
 
@@ -92,10 +101,11 @@ each file and folder in it, the same way. Files keep "execute" only where
 they had it; the inherited list and **New files take this folder's group**
 apply to folders only.
 
-Before it starts, the dialog says how many files and folders there are.
-diskyard changes at most 20,000 from the page; for a bigger folder it says
-so and points to the terminal, where `chown -R`, `chmod -R` and
-`setfacl -R` can be watched as they go.
+Before it starts, the dialog says how many files and folders there are,
+and how many it will leave as they are. diskyard looks at most 20,000
+entries from the page, counting links and the other entries it leaves
+alone; for a bigger folder it says so and points to the terminal, where
+`chown -R`, `chmod -R` and `setfacl -R` can be watched as they go.
 
 Know this before you press the button:
 
@@ -105,10 +115,35 @@ Know this before you press the button:
 - It can be stopped part way. What was changed stays changed, and the
   dialog says how far it got.
 - It never follows a link, never goes into another filesystem mounted
-  inside, and leaves snapshots, devices and other special files alone.
+  inside, and leaves snapshots, devices and other special files alone. A
+  folder named `.zfs` or `.snapshots` counts as a snapshot only when root
+  owns it, as the snapshot tools make it; one a person made with that name
+  is changed like any other.
+- A file or folder it cannot open is passed over, counted and named, and
+  the rest goes on. If a change to one file fails half way, that file is
+  put back; if even that fails, the dialog says it was partly changed.
 
 A change to the folder alone is all or nothing: if any part of it fails,
 the folder is put back as it was.
+
+### Hard links
+
+A file can have more than one name: a hard link is a second name for the
+same file, and it can sit anywhere on the same disk, also outside this
+folder and outside every share. Changing who may open the file through one
+name changes it under all of them.
+
+So a change to everything inside leaves such files as they are, and says
+how many and which. Someone who can write in a share could otherwise put a
+second name for another person's file in it, and a change here would hand
+that file over. When the preview finds some, the dialog offers **Also
+change files with another name elsewhere**; in a terminal, add
+`--hard-links`. Turn it on only when you know where the other names are.
+
+The usual case is a media library: download programs often hard-link a
+finished download into the library, so the same file is in both. Changing
+the library with the option on changes the download too, which is what you
+want there.
 
 ## When permissions cannot be changed here
 
@@ -143,10 +178,15 @@ For a plain private share, the dialog warns when someone the share allows
 cannot get into the folder, or cannot write in it when the share lets them
 write: "bob is allowed into share documents, but this folder does not let
 bob in". It says nothing for shares with a forced user or group, Windows
-permissions or guest access, where it could not be sure.
+permissions or guest access, where it could not be sure. When it cannot
+read what it needs (an account, a group's members), it says it could not
+check, rather than show no warning.
 
 ## Who may change them
 
 Anyone signed in except a member can see a folder's permissions. Only an
 admin can change them. Every change goes in the audit log, with who made
-it and the permissions before and after, in words.
+it and the permissions before and after, in words. A change to everything
+inside names the first few files it could not change or left as they
+were; those names are for admins only. Everyone else, and the MCP tool,
+sees how many, not which.
