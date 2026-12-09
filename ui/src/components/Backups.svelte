@@ -52,7 +52,7 @@
 <div class="heading">
   <div>
     <h1>Backups</h1>
-    <p>When each backup last ran and which shares it covers. diskyard runs the backups that have a job here, and only reads the rest.</p>
+    <p>When each backup last ran and which shares it covers.</p>
   </div>
   <div class="spacer"></div>
   {#if backups.length}
@@ -65,7 +65,7 @@
 {:else if backups.length === 0}
   <div class="empty">
     <h2>No backups are set up to watch</h2>
-    <p class="muted">Tell diskyard where your restic, Borg, Kopia or Proxmox Backup Server backups are by adding a <span class="path">backups</span> list to <span class="path">/etc/diskyard/config.json</span>, then restart diskyard. The README has an example.</p>
+    <p class="muted">restic, Borg, Kopia and Proxmox Backup Server backups show here once a <span class="path">backups</span> list is in the config file. The README has an example.</p>
   </div>
 {:else}
   {#each view.problems ?? [] as p (p.key)}
@@ -119,6 +119,6 @@
         </div>
       {/each}
     </div>
-    <p class="muted small footnote">“Not known” means the only backups left to ask do not list the folders they hold (Borg and Proxmox Backup Server).</p>
+    <p class="muted small footnote">“Not known”: Borg and Proxmox Backup Server do not list the folders they hold.</p>
   {/if}
 {/if}

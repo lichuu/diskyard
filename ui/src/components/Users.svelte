@@ -112,7 +112,7 @@
         <div class="row">
           {#if u.unsupported}
             <div class="who"><b>{u.name}</b>
-              <small>Samba has this account, but diskyard only manages lowercase names, so it is shown and left alone.</small>
+              <small>diskyard only manages lowercase names, so this account is shown and left alone.</small>
             </div>
           {:else}
             <div class="who"><b>{u.name}</b>

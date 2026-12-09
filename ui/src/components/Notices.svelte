@@ -82,7 +82,7 @@
 {:else if usesSMB && !data.status.includePresent}
   <div class="notice">
     <strong>Samba is not reading these shares yet.</strong>
-    <span>Its main config file needs one line that points at the file diskyard writes. Run “diskyard setup” on the server, or add this line yourself:</span>
+    <span>Its main config file needs one line. Run “diskyard setup” on the server, or add it yourself:</span>
     <code>{data.status.includeLine}</code>
   </div>
 {/if}
@@ -90,7 +90,7 @@
   <div class="notice">
     <strong>Samba is {data.status.samba.active === 'failed' ? 'failing to start' : 'not running'}.</strong>
     {#if admin && data.status.samba.canStart}
-      <span>SMB shares are saved but nobody can connect to them. Starting it here also makes it start with the server.</span>
+      <span>SMB shares are saved but nobody can connect. Starting it here also starts it with the server.</span>
       {#if startError.smb}<span class="bad">{startError.smb}</span>{/if}
       <div class="row"><button class="btn" type="button" disabled={starting === 'smb'} onclick={() => startService('smb', 'Samba')}>Start Samba</button></div>
     {:else}
@@ -109,7 +109,7 @@
   <div class="notice">
     <strong>The NFS server is {data.status.nfs.active === 'failed' ? 'failing to start' : 'not running'}.</strong>
     {#if admin && data.status.nfs.canStart}
-      <span>NFS exports are saved but no client can mount them. Starting it here also makes it start with the server.</span>
+      <span>NFS exports are saved but no client can mount them. Starting it here also starts it with the server.</span>
       {#if startError.nfs}<span class="bad">{startError.nfs}</span>{/if}
       <div class="row"><button class="btn" type="button" disabled={starting === 'nfs'} onclick={() => startService('nfs', 'the NFS server')}>Start the NFS server</button></div>
     {:else}
@@ -152,7 +152,7 @@
 {#if exportsProblems.length}
   <div class="notice">
     <strong>{exportsProblems.length === 1 ? 'The NFS server refuses one hand-written export.' : `The NFS server refuses ${exportsProblems.length} hand-written exports.`}</strong>
-    <span>These are in files someone wrote by hand, not in the file diskyard writes, so the shares here still save and work. diskyard never edits a hand-written file. Fix or remove them on the server:</span>
+    <span>These are in hand-written files, which diskyard never edits. The shares here still work. Fix or remove them on the server:</span>
     <ul class="todo">
       {#each exportsProblems as p (p.file + p.line + p.problem)}
         <li>{#if p.file}<span class="path">{p.file}</span>{p.line ? `, line ${p.line}` : ''}: {/if}{p.message || p.problem}</li>

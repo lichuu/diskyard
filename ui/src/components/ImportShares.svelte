@@ -90,7 +90,7 @@
   </div>
   <div class="body import">
     {#if done}
-      <p><strong>One thing is left for you to do.</strong> diskyard never edits a file a person wrote, so the old definitions are still there. Remove them on the server:</p>
+      <p><strong>One thing is left for you to do.</strong> The old definitions are still in your own files. Remove them on the server:</p>
       <ul class="todo">
         {#each done.imported as s (s.name)}
           {#each s.removeFrom ?? [] as r (r.file + r.lines)}
@@ -98,10 +98,10 @@
           {/each}
         {/each}
       </ul>
-      <p class="muted">Until then each share is defined twice. diskyard keeps a reminder at the top of the page, with a button to press once the lines are gone.</p>
+      <p class="muted">Until then each share is defined twice. A reminder stays at the top of the page.</p>
       <div class="foot"><button class="btn primary" type="button" onclick={() => (open = false)}>Done</button></div>
     {:else}
-      <p class="muted">Choose what diskyard should take over. Nothing changes for people who are connected; diskyard writes the same share into its own files.</p>
+      <p class="muted">Choose what diskyard should take over. Nothing changes for people who are connected.</p>
       {#each items as i (i.name)}
         {@const smb = smbSummary(i.share.smb)}
         {@const nfs = nfsSummary(i.share.nfs)}

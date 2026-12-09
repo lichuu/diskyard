@@ -95,6 +95,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 
 label.field { display: grid; gap: 0.3rem; align-content: start; }
 label.field > span { font-weight: 600; font-size: var(--s-1); }
+label.field > span.hint, label.field > .hint { font-weight: 400; }
 .hint { color: var(--muted); font-size: var(--s-1); overflow-wrap: anywhere; }
 .field { min-width: 0; }
 label.check { display: flex; gap: 0.55rem; align-items: center; cursor: pointer; }

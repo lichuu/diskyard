@@ -55,7 +55,7 @@
 <div class="heading">
   <div>
     <h1>Activity</h1>
-    <p>Every change and sign-in, newest first, including the ones that were refused.</p>
+    <p>Every change and sign-in, newest first.</p>
   </div>
 </div>
 

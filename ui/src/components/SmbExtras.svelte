@@ -46,7 +46,7 @@
 <label class="check tall">
   <input type="checkbox" aria-label="Use Windows permissions" checked={!!smb.windowsAcls} onchange={(e) => (smb.windowsAcls = e.currentTarget.checked)} />
   <span>Use Windows permissions
-    <small>People set who may open each file and folder from the Security tab in Windows, and Samba keeps those lists exactly.</small></span>
+    <small>People set who may open each file from the Security tab in Windows.</small></span>
 </label>
 
 <label class="check tall">
@@ -58,7 +58,7 @@
 <details open={chosen.length > 0}>
   <summary>More Samba settings{chosen.length ? ` (${chosen.length})` : ''}</summary>
   <div class="group extras">
-    <p class="hint">For the rare case the switches above do not cover. Each one is checked before it is written, and the preview of the file shows the result.</p>
+    <p class="hint">For what the switches above do not cover. Each one is checked before it is written.</p>
     {#each chosen as name (name)}
       {@const o = byName.get(name)}
       <div class="extra">

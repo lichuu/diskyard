@@ -21,7 +21,7 @@
   const cannot = $derived.by(() => {
     if (!isSecureContext) return 'Notifications need diskyard to be opened over HTTPS.';
     if (!can) return ios && !app.installed
-      ? 'On an iPhone or iPad, add diskyard to the Home Screen first (Share, then “Add to Home Screen”), and turn notifications on from there.'
+      ? 'On an iPhone or iPad, add diskyard to the Home Screen first, then turn notifications on from there.'
       : 'This browser cannot show notifications from a web page.';
     if (blocked) return 'Notifications from this page are blocked in the browser’s settings. Allow them there, then come back.';
     return '';
@@ -118,7 +118,7 @@
     {:else if cannot}
       <p class="muted">{cannot}</p>
     {:else}
-      <p class="muted">Get a notification here when a disk starts failing, a backup goes stale or a file service stops. Nothing else is ever sent.</p>
+      <p class="muted">For a failing disk, a stale backup or a stopped file service. Nothing else is sent.</p>
       <div class="row"><button class="btn primary" type="button" disabled={busy} onclick={turnOn}>{busy ? 'Turning on…' : 'Turn on notifications'}</button></div>
     {/if}
     {#if problem}<p class="error" role="alert">{problem}</p>{/if}

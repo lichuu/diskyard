@@ -73,7 +73,7 @@
 <div class="heading">
   <div>
     <h1>Storage</h1>
-    <p>The disks in this server and the pools built on them. diskyard can scrub, check and sync a pool; it changes nothing else here.</p>
+    <p>The disks in this server and the pools built on them.</p>
   </div>
   <div class="spacer"></div>
   <button class="btn" type="button" disabled={busy} onclick={() => load(true)}>{busy && report ? 'Checking…' : 'Check again'}</button>

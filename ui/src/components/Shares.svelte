@@ -64,7 +64,7 @@
 <div class="heading">
   <div>
     <h1>Shares</h1>
-    <p>Each share is a folder on this server and who may reach it. Select one to change it.</p>
+    <p>Each share is a folder on this server and who may reach it.</p>
   </div>
   <div class="spacer"></div>
   {#if data.shares.length}

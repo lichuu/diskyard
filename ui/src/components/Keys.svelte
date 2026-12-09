@@ -50,7 +50,7 @@
   }
 
   async function revoke(k: ApiKey) {
-    const ok = await confirm(`Revoke the key ${k.name}?`, 'Anything using this key stops working at once. This cannot be undone; make a new key if it is needed again.', 'Revoke key');
+    const ok = await confirm(`Revoke the key ${k.name}?`, 'Anything using this key stops working at once. This cannot be undone.', 'Revoke key');
     if (!ok) return;
     try {
       await api('DELETE', `keys/${encodeURIComponent(k.id)}`);

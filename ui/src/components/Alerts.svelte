@@ -45,7 +45,7 @@
 <div class="heading">
   <div>
     <h1>Alerts</h1>
-    <p>What needs your attention right now, and where diskyard sends word when that changes.</p>
+    <p>What needs attention now, and where word is sent.</p>
   </div>
 </div>
 

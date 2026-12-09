@@ -416,7 +416,7 @@
             <label class="check tall">
               <input type="checkbox" aria-label="Keep deleted files in a recycle bin" checked={!!draft.smb.recycleBin} onchange={(e) => (draft.smb.recycleBin = e.currentTarget.checked)} />
               <span>Keep deleted files in a recycle bin
-                <small>Files deleted over SMB move to a hidden .recycle folder inside the share. Nothing empties it; clear it out yourself.</small></span>
+                <small>Deleted files move to a hidden .recycle folder in the share. Nothing empties it.</small></span>
             </label>
 
             {#if features?.previousVersions}
@@ -425,14 +425,14 @@
                 <input type="checkbox" aria-label="Show snapshots as Previous Versions" disabled={blocked}
                   checked={!!draft.smb.previousVersions} onchange={(e) => setPreviousVersions(e.currentTarget.checked)} />
                 <span>Show snapshots as Previous Versions
-                  <small>{blocked ? pv?.reason : pv?.where || 'People can open or restore earlier versions of a file from Windows. Needs a folder that is a ZFS dataset or a Btrfs subvolume.'}</small></span>
+                  <small>{blocked ? pv?.reason : pv?.where || 'Earlier versions of a file can be opened from Windows. Needs a ZFS dataset or a Btrfs subvolume.'}</small></span>
               </label>
             {/if}
 
             <details open={!!(draft.smb.forceUser || draft.smb.forceGroup || draft.smb.createMask || draft.smb.directoryMask)}>
               <summary>File ownership and permissions</summary>
               <div class="group">
-                <p class="hint">Leave these empty unless files must be owned by one account whoever writes them, for example so containers can read them.</p>
+                <p class="hint">Leave empty unless every file must be owned by one account, for example for containers.</p>
                 <div class="pair">
                   <Field label="Write files as user" bind:value={draft.smb.forceUser} placeholder="nobody" />
                   <Field label="Write files as group" bind:value={draft.smb.forceGroup} placeholder="users" />
@@ -461,7 +461,7 @@
             </label>
           </div>
           {#if draft.nfs.enabled}
-            <p class="hint">NFS trusts the client’s address, not a password. List each machine or network that may mount this folder.</p>
+            <p class="hint">NFS trusts the client’s address, not a password. List who may mount this folder.</p>
             <div class="clients">
               {#each clients as c, i}
                 {@render client(c, i)}
@@ -474,7 +474,7 @@
                 <input type="checkbox" aria-label="Let NFS clients browse snapshots" disabled={blocked}
                   checked={!!draft.nfs.browseSnapshots} onchange={(e) => setBrowseSnapshots(e.currentTarget.checked)} />
                 <span>Let NFS clients browse snapshots
-                  <small>{blocked ? ns?.reason : ns?.where || 'Clients can read earlier versions of files under the mount. Needs a folder that is a ZFS dataset or a Btrfs subvolume.'}
+                  <small>{blocked ? ns?.reason : ns?.where || 'Clients can read earlier versions under the mount. Needs a ZFS dataset or a Btrfs subvolume.'}
                     {#if !blocked && volume?.filesystem === 'zfs' && sameFolder}While this is on, clients can also enter any other filesystem mounted inside this folder.{/if}</small></span>
               </label>
             {/if}
@@ -492,7 +492,7 @@
 
       <div class="written">
         <h3>What gets written</h3>
-        <p class="hint">These are the two files diskyard keeps on the server, as they would be after saving. Changed lines are marked.</p>
+        <p class="hint">The two files diskyard keeps, as they would be after saving. Changed lines are marked.</p>
         {#if verdict}
           <p class={verdict.hint ? 'verdict hint' : 'verdict'} role="status">{verdict.text}</p>
         {/if}
@@ -510,7 +510,7 @@
       <label class="check tall cutoff">
         <input type="checkbox" aria-label="Disconnect people when saving" bind:checked={disconnect} />
         <span>{who} {several ? 'are' : 'is'} connected to this share. Disconnect {several ? 'them' : 'that person'} when saving
-          <small>Samba applies most changes only to new connections. Disconnecting makes them take effect now; a file being saved at that moment can be lost.</small></span>
+          <small>Samba applies most changes to new connections only. Disconnecting applies them now; a file being saved at that moment can be lost.</small></span>
       </label>
     {/if}
     <div class="foot">

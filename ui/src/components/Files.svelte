@@ -16,7 +16,7 @@
 <div class="heading">
   <div>
     <h1>Files</h1>
-    <p>diskyard writes exactly two files and never edits any other. This is what they should contain right now.</p>
+    <p>The two files diskyard writes, as they should be right now.</p>
   </div>
 </div>
 

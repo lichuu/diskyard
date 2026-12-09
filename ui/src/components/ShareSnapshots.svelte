@@ -118,7 +118,7 @@
 
       <details>
         <summary>Getting a file back</summary>
-        <p>Each snapshot holds the share’s files as they were at that moment. Copy the file you want out of one; diskyard never rolls a whole share back.</p>
+        <p>Each snapshot holds the files as they were then. Copy what you need out of one; diskyard never rolls a share back.</p>
         <dl class="facts">
           <dt>On the server</dt><dd><span class="path">{vol.path}/{vol.snapshotDir}</span></dd>
           {#if vol.previousVersions.enabled}<dt>Over SMB</dt><dd>{vol.previousVersions.where}</dd>{/if}
@@ -141,7 +141,7 @@
             </li>
           {/each}
         </ul>
-        <p class="muted small">Scheduled snapshots are removed as newer ones are taken. One taken by hand stays until you delete it. The size is what deleting that snapshot alone would free.</p>
+        <p class="muted small">Scheduled snapshots go as newer ones come. One taken by hand stays until you delete it. Size is what deleting it alone would free.</p>
       {/if}
 
       <details ontoggle={history}>

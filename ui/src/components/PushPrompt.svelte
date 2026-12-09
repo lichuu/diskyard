@@ -65,7 +65,7 @@
 {#if key}
   <div class="notice calm">
     <strong>Get alerts on this device</strong>
-    <span>diskyard can send a notification here when a disk starts failing, a backup goes stale or a file service stops. Nothing else is ever sent.</span>
+    <span>For a failing disk, a stale backup or a stopped file service. Nothing else is sent.</span>
     {#if problem}<span class="bad" role="alert">{problem}</span>{/if}
     <div class="row">
       <button class="btn primary" type="button" disabled={busy} onclick={turnOn}>{busy ? 'Turning on…' : 'Turn on notifications'}</button>

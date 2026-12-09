@@ -27,7 +27,7 @@
 {#if how}
   <Modal kind="confirm" label="Install diskyard" onclose={() => (how = false)}>
     <h2>Install diskyard</h2>
-    <p>In Safari, tap Share, then “Add to Home Screen”. diskyard then opens like any other app, and its icon shows how many alerts there are.</p>
+    <p>In Safari, tap Share, then “Add to Home Screen”.</p>
     <div class="foot"><button class="btn primary" type="button" onclick={() => (how = false)}>Done</button></div>
   </Modal>
 {/if}
