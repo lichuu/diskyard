@@ -662,9 +662,9 @@ dialog.confirm { max-height: calc(100dvh - 2rem - env(safe-area-inset-top) - env
 /* A short window with the sidebar: tighter rows, so the sections and Sign out
    fit without the sidebar scrolling. */
 @media (min-width: 640px) and (min-height: 480px) and (max-height: 700px) {
-  .top { gap: 1rem; }
-  .tab { padding-block: 0.4rem; }
-  .status .btn { min-height: 2.25rem; }
+  .top { gap: 0.75rem; }
+  .tab { padding-block: 0.3rem; }
+  .status .btn { min-height: 2rem; padding-block: 0.25rem; }
 }
 
 /* Controls are pressed, not read: a long press must not select their words
@@ -809,3 +809,69 @@ details.howto p { margin-bottom: 0; }
   .tab .short { display: inline; }
   .tab .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+
+/* ---------- Help: the documentation, inside the page ---------- */
+.status .btn[aria-current="page"] { background: var(--sunken); }
+.back { display: inline-flex; align-items: center; gap: 0.2rem; min-height: 1.75rem; margin: 0 0 0.3rem -0.2rem; color: var(--muted); font-weight: 600; text-decoration: none; }
+@media (hover: hover) { .back:hover { color: var(--ink); } }
+/* The list of pages is a deck like the Shares list: a page to a row, its sections beside it. */
+.help-index { max-width: 56rem; }
+.help-index section { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0.5rem 2rem; align-items: baseline; padding: 1.1rem 1.25rem; }
+.help-index section + section { border-top: 1px solid var(--line); }
+.help-index h2 { font-size: var(--s1); letter-spacing: 0; }
+.help-index h2 a { color: inherit; text-decoration: none; }
+.help-index ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem 1.5rem; }
+.help-toc ul { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.4rem; }
+.help-toc .sub { padding-left: 0.85rem; }
+@container page (max-width: 40rem) {
+  .help-index section { grid-template-columns: minmax(0, 1fr); }
+  .help-index ul { display: grid; gap: 0.5rem; }
+}
+.help-index li a, .help-toc a { color: var(--muted); text-decoration: none; }
+@media (hover: hover) { .help-index a:hover, .help-toc a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 0.2em; } }
+.help-index a:focus-visible, .help-toc a:focus-visible, .prose a:focus-visible, .back:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 2px; }
+
+.help-page { display: grid; grid-template-columns: minmax(0, 42rem) minmax(0, 14rem); gap: 3rem; align-items: start; }
+.help-toc { position: sticky; top: 1.5rem; max-height: calc(100dvh - 3rem); overflow-y: auto; padding-left: 1.25rem; border-left: 1px solid var(--line); font-size: var(--s-1); }
+.help-toc h2 { font-size: inherit; letter-spacing: 0; color: var(--muted); font-weight: 600; }
+@container page (max-width: 60rem) {
+  .help-page { grid-template-columns: minmax(0, 42rem); }
+  .help-toc { display: none; }
+}
+
+/* Reading text: a longer line height than the rest of the page, and room between blocks. */
+.prose { font-size: var(--s1); line-height: 1.65; overflow-wrap: break-word; }
+.prose > * + * { margin-top: 1rem; }
+.prose h2 { margin-top: 2.75rem; padding-top: 1.5rem; border-top: 1px solid var(--line); scroll-margin-top: 1rem; }
+.prose h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.prose h3 { margin-top: 2rem; font-size: 1.1875rem; scroll-margin-top: 1rem; }
+.prose h2 + *, .prose h3 + * { margin-top: 0.6rem; }
+.prose ul, .prose ol { margin-bottom: 0; padding-left: 1.4rem; }
+.prose li + li { margin-top: 0.45rem; }
+.prose li > p + p, .prose li > pre, .prose li > ul { margin-top: 0.5rem; }
+.prose a { color: inherit; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 0.2em; }
+@media (hover: hover) { .prose a:hover { text-decoration-color: currentColor; } }
+.prose code { padding: 0.1em 0.3em; background: var(--sunken); border-radius: 4px; font-size: 0.84em; overflow-wrap: anywhere; }
+/* A long line wraps where it is shown, so nothing is hidden off the side; copying it still gives one line. */
+.prose pre { margin-bottom: 0; padding: 0.9rem 1.1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--s-1); line-height: 1.55; }
+.prose code.keep { white-space: nowrap; }
+.prose pre code { padding: 0; background: none; border-radius: 0; font-size: inherit; overflow-wrap: inherit; }
+.prose .scroll { overflow-x: auto; }
+.prose table { width: 100%; border-collapse: collapse; font-size: var(--s0); line-height: 1.45; }
+.prose th, .prose td { padding: 0.55rem 1rem 0.55rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.prose th { font-size: var(--s-1); font-weight: 600; color: var(--muted); }
+.prose td:first-child code { white-space: nowrap; }
+.prose ol > li::marker { font-weight: 600; color: var(--muted); font-variant-numeric: normal; }
+/* Where a table has no room for columns, each row is a small block: the first cell names it. */
+@container page (max-width: 40rem) {
+  .prose thead { display: none; }
+  .prose tr { display: block; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
+  .prose td { display: block; padding: 0; border: 0; }
+  .prose td:first-child { font-weight: 600; }
+  .prose td + td { margin-top: 0.2rem; }
+  .prose td:first-child code { white-space: normal; }
+}
+.prose blockquote { margin-inline: 0; padding: 0.1rem 0 0.1rem 1rem; border-left: 3px solid var(--line); color: var(--muted); }
+/* A link in running text: the padding gives a finger more to hit without moving the line. */
+p a, .prose a, .help-index a, .help-toc a { padding-block: 0.2rem; }
+p a { color: var(--ink); text-underline-offset: 0.2em; }

@@ -148,6 +148,8 @@ OpenID Connect provider.
 
 ## Documentation
 
+The same pages are in the app, under Help, for the version you are running.
+
 | Page | What is in it |
 | --- | --- |
 | [Installing diskyard](docs/install.md) | The units, the reverse proxy, the sandbox, single sign-on, the page as a phone app |

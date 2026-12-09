@@ -4,15 +4,22 @@ import { tick } from 'svelte';
 import { api, asApiError } from './api';
 import type { Session, View } from './types';
 
-export type Tab = 'shares' | 'users' | 'storage' | 'backups' | 'alerts' | 'clients' | 'files' | 'activity' | 'keys';
+export type Tab = 'shares' | 'users' | 'storage' | 'backups' | 'alerts' | 'clients' | 'files' | 'activity' | 'keys' | 'help';
 
-const tabIds: Tab[] = ['shares', 'users', 'storage', 'backups', 'alerts', 'clients', 'files', 'activity', 'keys'];
+const tabIds: Tab[] = ['shares', 'users', 'storage', 'backups', 'alerts', 'clients', 'files', 'activity', 'keys', 'help'];
 
 // The section is in the address (#/backups), so a link, an app shortcut and
 // the back button all land where they should.
 function fromAddress(): Tab {
-  const id = location.hash.replace(/^#\/?/, '') as Tab;
+  const id = location.hash.replace(/^#\/?/, '').split('/')[0] as Tab;
   return tabIds.includes(id) ? id : 'shares';
+}
+
+// Help has pages of its own: #/help is the list, #/help/backups a page, and
+// #/help/backups/running-backups a heading on it.
+function helpFromAddress(): { page: string; section: string } {
+  const [view, page = '', section = ''] = location.hash.replace(/^#\/?/, '').split('/');
+  return view === 'help' ? { page, section } : { page: '', section: '' };
 }
 
 // A request from an app to be connected (#/authorize/<id>), shown instead of
@@ -24,7 +31,7 @@ function authorizeFromAddress(): string | null {
 
 // wanted: a share to open (its name), or '' for a new one, asked for from
 // outside the Shares page; that page opens it and clears this.
-export const ui = $state<{ view: Tab; session: Session | null; data: View | null; unreachable: string; problems: number; wanted: string | null; authorize: string | null }>({
+export const ui = $state<{ view: Tab; session: Session | null; data: View | null; unreachable: string; problems: number; wanted: string | null; authorize: string | null; help: { page: string; section: string } }>({
   view: fromAddress(),
   session: null,
   data: null,
@@ -32,6 +39,7 @@ export const ui = $state<{ view: Tab; session: Session | null; data: View | null
   problems: 0,
   wanted: null,
   authorize: authorizeFromAddress(),
+  help: helpFromAddress(),
 });
 
 export function leaveAuthorize() {
@@ -63,8 +71,20 @@ export function navigate(id: Tab) {
   else history.pushState(null, '', '#/' + id);
 }
 
+// Help, or one page of it. A link in the page itself needs none of this: it
+// is an ordinary link to the address, and the address is followed below.
+export function openHelp(page = '') {
+  const to = page ? '#/help/' + page : '#/help';
+  if (ui.view === 'help' && ui.help.page === page && !ui.help.section) return;
+  if (history.state?.dialog) history.replaceState(null, '', to);
+  else history.pushState(null, '', to);
+  ui.help = { page, section: '' };
+  if (ui.view !== 'help') show('help');
+}
+
 addEventListener('popstate', () => {
   ui.authorize = authorizeFromAddress();
+  ui.help = helpFromAddress();
   const id = fromAddress();
   if (id !== ui.view) show(id);
 });

@@ -351,6 +351,18 @@ the server does not answer, and never answers for `/api`: an installed app
 that is offline opens and says the server cannot be reached. Installing needs
 HTTPS, or `localhost`.
 
+Help is the `docs/` folder, inside the page. `ui/help.ts` turns each
+`docs/*.md` into HTML when the UI is built (the `marked` package, at build
+time only), so the page carries the documentation of exactly its own version
+and needs nothing from the internet. `#/help` lists the pages, `#/help/<file>`
+is one, and `#/help/<file>/<heading>` a heading on it; a heading's address is
+the anchor GitHub gives it, so one link works in both places. The build fails
+on a link between pages that lands nowhere, on raw HTML in a page, and on a
+link it cannot place. A link to a file outside `docs/` (the README) becomes
+plain words, because that file does not come with the page. The docs are
+written to be read there: steps for a task, a table for settings, one idea to
+a paragraph.
+
 Behaviour is proven by driving the real UI against a fake host; the recipes
 are in `.claude/skills/verify-diskyard/`.
 

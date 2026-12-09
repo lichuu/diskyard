@@ -147,7 +147,7 @@
       <details ontoggle={history}>
         <summary>Schedule and past runs</summary>
         {#if !sn.schedule}
-          <p class="muted">No schedule. To have snapshots taken by themselves, add this share to the <span class="path">snapshots</span> list in <span class="path">/etc/diskyard/config.json</span> and restart diskyard. The documentation has an example.</p>
+          <p class="muted">No schedule. To have snapshots taken by themselves, add this share to the <span class="path">snapshots</span> list in <span class="path">/etc/diskyard/config.json</span> and restart diskyard. Help has an example, under Datasets, limits and snapshots.</p>
         {:else}
           <p>Taken {sn.schedule.text}.</p>
           {#if !runs}

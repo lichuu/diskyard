@@ -1,12 +1,13 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { help } from './help';
 
 // The build goes straight into the directory the Go binary embeds. File names
 // are fixed, not hashed: the service worker lists them, and the binary is the
 // unit of release, so there is no stale-cache problem for hashes to solve.
 export default defineConfig({
   base: './',
-  plugins: [svelte()],
+  plugins: [svelte(), help(new URL('../docs', import.meta.url).pathname)],
   build: {
     outDir: '../internal/web/static',
     emptyOutDir: true,

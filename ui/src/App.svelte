@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from './lib/api';
-  import { asking, canChange, navigate, resume, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
+  import { pages as helpPages } from 'virtual:help';
+  import { asking, canChange, navigate, openHelp, resume, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
   import InstallApp from './components/InstallApp.svelte';
   import Modal from './components/Modal.svelte';
   import Palette, { type Entry } from './components/Palette.svelte';
@@ -18,6 +19,7 @@
   import Clients from './components/Clients.svelte';
   import Alerts from './components/Alerts.svelte';
   import Keys from './components/Keys.svelte';
+  import Help from './components/Help.svelte';
   import ThemeSwitch from './components/ThemeSwitch.svelte';
 
   // On a small screen the bar at the bottom has room for a few sections; the
@@ -44,7 +46,7 @@
   // An address for a section this account has no tab for (API keys in the
   // demo) shows Shares, not an empty page.
   $effect(() => {
-    if (ui.session && !tabs.some((t) => t.id === ui.view)) {
+    if (ui.session && ui.view !== 'help' && !tabs.some((t) => t.id === ui.view)) {
       history.replaceState(null, '', '#/shares');
       ui.view = 'shares';
     }
@@ -69,10 +71,11 @@
   let moreOpen = $state(false);
   // Where a pull on the More sheet's handle began; pulling it down closes the sheet.
   let pullFrom = 0;
-  const inMore = $derived(tabs.some((t) => t.more && t.id === ui.view));
+  const inMore = $derived(ui.view === 'help' || tabs.some((t) => t.more && t.id === ui.view));
 
   function go(id: Tab) {
-    navigate(id);
+    if (id === 'help') openHelp();
+    else navigate(id);
     moreOpen = false;
   }
 
@@ -91,6 +94,8 @@
     };
     if (canChange()) out.push({ label: 'New share', kind: 'Action', words: 'add create', run: () => open('') });
     for (const s of ui.data?.shares ?? []) out.push({ label: s.name, kind: 'Share', words: `${s.path} ${s.comment}`, run: () => open(s.name) });
+    out.push({ label: 'Help', kind: 'Section', words: 'documentation docs manual guide', run: () => openHelp() });
+    for (const p of helpPages) out.push({ label: p.title, kind: 'Help', words: p.sections.map((s) => s.title).join(' '), run: () => openHelp(p.id) });
     out.push(
       { label: 'Light theme', kind: 'Action', words: 'appearance colours', run: () => setTheme('light') },
       { label: 'Dark theme', kind: 'Action', words: 'appearance colours night', run: () => setTheme('dark') },
@@ -163,6 +168,7 @@
       </nav>
       <div class="status">
         <button class="btn quiet goto" type="button" aria-haspopup="dialog" aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} onclick={() => (paletteOpen = true)}>Go to<kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl K'}</kbd></button>
+        <button class="btn quiet" type="button" aria-current={ui.view === 'help' ? 'page' : undefined} onclick={() => go('help')}>Help</button>
         <InstallApp />
         <ThemeSwitch />
         <button class="btn quiet" type="button" onclick={signOut}>Sign out</button>
@@ -197,6 +203,8 @@
           <Activity />
         {:else if ui.view === 'keys'}
           <Keys />
+        {:else if ui.view === 'help'}
+          <Help />
         {:else}
           <Files data={ui.data} />
         {/if}
@@ -222,6 +230,7 @@
           {#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}
         </button>
       {/each}
+      <button type="button" aria-current={ui.view === 'help' ? 'page' : undefined} onclick={() => go('help')}><span>Help</span></button>
     </nav>
     <div class="more-foot">
       <ThemeSwitch />
