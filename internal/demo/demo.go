@@ -109,6 +109,9 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := runner.ResetAccounts(Users...); err != nil {
 		return err
 	}
+	if err := seedPerms(ctx, sys, root); err != nil {
+		return err
+	}
 	// smb.conf with two sections written by hand and the include line,
 	// /etc/exports with one line, and the documents share's audit log.
 	if err := writeHandWritten(sys, time.Now()); err != nil {
@@ -139,6 +142,50 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 		return err
 	}
 	return st.Save(state)
+}
+
+// samplePerms are who may open the sample folders: the household's
+// paperwork belongs to alice and the family group, with bob reading and
+// what is made inside inheriting that; the scanner's drop folder lets
+// alice read; the unshared photos folder is alice's and the family's.
+// Folders not listed are root's, as a fresh host has them.
+var samplePerms = []struct {
+	path string
+	p    system.FakePerms
+}{
+	{"documents", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2770, Users: map[string]uint8{"bob": 5}, Inherit: true}},
+	{"documents/Taxes", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2750, Users: map[string]uint8{"bob": 5}, Inherit: true}},
+	{"documents/Letters", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2770, Users: map[string]uint8{"bob": 7}, Inherit: true}},
+	{"scans", system.FakePerms{Owner: "scanner", Group: "users", Mode: 0o2775, Users: map[string]uint8{"alice": 5}}},
+	{"scans/Inbox", system.FakePerms{Owner: "scanner", Group: "users", Mode: 0o2770}},
+	{"photos", system.FakePerms{Owner: "alice", Group: "family", Mode: 0o2775}},
+}
+
+// seedPerms makes the sample folders inside documents and scans (empty
+// again after a visitor's changes) and gives them samplePerms.
+func seedPerms(ctx context.Context, sys *system.System, root string) error {
+	for _, d := range []string{"documents", "scans"} {
+		host := sys.HostPath(filepath.Join(root, d))
+		entries, err := os.ReadDir(host)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := os.RemoveAll(filepath.Join(host, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	for _, s := range samplePerms {
+		p := filepath.Join(root, s.path)
+		if err := os.MkdirAll(sys.HostPath(p), 0o755); err != nil {
+			return err
+		}
+		if err := sys.SeedFakePerms(ctx, p, s.p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Open makes a demo host in dir, which must be private to this process, and

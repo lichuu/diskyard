@@ -285,6 +285,72 @@ func (o *FakeOwners) SetACL(_ int, path, name string, data []byte) error {
 	})
 }
 
+// FakePerms are sample permissions for a folder on the fake host: owner and
+// group by name, the mode, and named access-list entries (perm bits, 7 for
+// rwx). With Inherit, the default list is the same as the access list.
+type FakePerms struct {
+	Owner, Group  string
+	Mode          uint32
+	Users, Groups map[string]uint8
+	Inherit       bool
+}
+
+// SeedFakePerms records p for the folder path on the fake host, as if
+// chown, chmod and setfacl had set it. The demo's seed uses it.
+func (s *System) SeedFakePerms(ctx context.Context, path string, p FakePerms) error {
+	fo, ok := s.Owners.(*FakeOwners)
+	if !ok || s.Root == "" {
+		return errors.New("only the fake host takes sample permissions")
+	}
+	uid, err := s.lookupID(ctx, model.PermUser, p.Owner)
+	if err != nil {
+		return err
+	}
+	gid, err := s.lookupID(ctx, model.PermGroup, p.Group)
+	if err != nil {
+		return err
+	}
+	a := aclFromMode(p.Mode)
+	for name, perm := range p.Users {
+		id, err := s.lookupID(ctx, model.PermUser, name)
+		if err != nil {
+			return err
+		}
+		a.Users = append(a.Users, ACLID{ID: id, Perm: perm})
+	}
+	for name, perm := range p.Groups {
+		id, err := s.lookupID(ctx, model.PermGroup, name)
+		if err != nil {
+			return err
+		}
+		a.Groups = append(a.Groups, ACLID{ID: id, Perm: perm})
+	}
+	var access, def []byte
+	if a.Extended() {
+		a.CalcMask()
+		if access, err = a.Encode(); err != nil {
+			return err
+		}
+	}
+	if p.Inherit {
+		if def, err = a.Encode(); err != nil {
+			return err
+		}
+	}
+	mode := p.Mode & 0o7777
+	if a.Extended() {
+		mode = mode&^0o070 | uint32(a.Mask)<<3
+	}
+	if err := syscall.Chmod(s.HostPath(path), mode|0o700); err != nil {
+		return s.scrub(err)
+	}
+	return fo.edit(path, func(e *fakeOwner) {
+		e.Owner, e.Group = "", ""
+		e.UID, e.GID, e.Mode = &uid, &gid, &mode
+		e.Access, e.Default = access, def
+	})
+}
+
 // Created lists the folders diskyard created on the fake host, sorted.
 func (o *FakeOwners) Created() ([]string, error) {
 	o.mu.Lock()
