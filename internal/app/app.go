@@ -81,6 +81,7 @@ type App struct {
 	events  broker
 	push    pushState
 	vols    volumeState
+	hist    historyState
 	// restores serialises starting restores from snapshots (restore.go).
 	restores restoreState
 	// VolumeHelper makes dataset, subvolume and snapshot changes go
