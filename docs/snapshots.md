@@ -38,6 +38,35 @@ Good to know:
 
 ### Take them on a schedule
 
+Open the share on the page. Under its snapshots, an admin presses **Take
+snapshots on a schedule** and picks one:
+
+| Choice | Keeps |
+| --- | --- |
+| Every hour | The last day of hourly snapshots. |
+| Every hour and every day | A day of hourly and a week of daily snapshots. |
+| Every day and every week | Two weeks of daily and two months of weekly snapshots. |
+| Something else | As many of each kind as you say. |
+
+The page says the schedule in a sentence, such as "Every hour, keeping 24;
+every day at 00:00, keeping 7.", and when the next one is taken. "Time of
+day" under it moves the daily, weekly and monthly snapshots. **Save schedule**
+puts it in force at once; the first snapshot is taken at the next due time.
+**Change schedule** and **Turn off** are in the same place, and in "See
+snapshots". Turning it off deletes nothing. When a share's folder cannot have
+snapshots, the page says why instead.
+
+A renamed share keeps its schedule; a deleted share's schedule goes with it.
+From a terminal, `sudo diskyard snapshot unschedule media` turns off a
+schedule set on the page.
+
+#### In the config file instead
+
+A schedule in the config file is shown on the page as set in the config file,
+and wins over one set on the page for the same share. To manage it on the
+page instead, remove the share from the config's list, restart diskyard, and
+set it on the page.
+
 1. **Add the share to a `snapshots` list** in `/etc/diskyard/config.json`,
    inside the outer `{ }`:
 

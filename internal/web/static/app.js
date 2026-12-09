@@ -26,6 +26,47 @@ diskyard never turns them on.</li>
 </ul>
 <h2 id="help-snapshots">Snapshots</h2>
 <h3 id="help-take-them-on-a-schedule">Take them on a schedule</h3>
+<p>Open the share on the page. Under its snapshots, an admin presses <strong>Take
+snapshots on a schedule</strong> and picks one:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Keeps</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Every hour</td>
+<td>The last day of hourly snapshots.</td>
+</tr>
+<tr>
+<td>Every hour and every day</td>
+<td>A day of hourly and a week of daily snapshots.</td>
+</tr>
+<tr>
+<td>Every day and every week</td>
+<td>Two weeks of daily and two months of weekly snapshots.</td>
+</tr>
+<tr>
+<td>Something else</td>
+<td>As many of each kind as you say.</td>
+</tr>
+</tbody></table></div>
+<p>The page says the schedule in a sentence, such as &quot;Every hour, keeping 24;
+every day at 00:00, keeping 7.&quot;, and when the next one is taken. &quot;Time of
+day&quot; under it moves the daily, weekly and monthly snapshots. <strong>Save schedule</strong>
+puts it in force at once; the first snapshot is taken at the next due time.
+<strong>Change schedule</strong> and <strong>Turn off</strong> are in the same place, and in &quot;See
+snapshots&quot;. Turning it off deletes nothing. When a share&#39;s folder cannot have
+snapshots, the page says why instead.</p>
+<p>A renamed share keeps its schedule; a deleted share&#39;s schedule goes with it.
+From a terminal, <code>sudo diskyard snapshot unschedule media</code> turns off a
+schedule set on the page.</p>
+<h4 id="help-in-the-config-file-instead">In the config file instead</h4>
+<p>A schedule in the config file is shown on the page as set in the config file,
+and wins over one set on the page for the same share. To manage it on the
+page instead, remove the share from the config&#39;s list, restart diskyard, and
+set it on the page.</p>
 <ol>
 <li><p><strong>Add the share to a <code class="keep">snapshots</code> list</strong> in <code class="keep">/etc/diskyard/config.json</code>,
 inside the outer <code class="keep">{ }</code>:</p>
@@ -110,7 +151,7 @@ deletes the oldest of these once there are more than <code class="keep">keep</co
 </tr>
 </tbody></table></div>
 <p>On Btrfs, each snapshot is a read-only subvolume in <code class="keep">.snapshots</code> inside the
-share&#39;s folder.</p>`},{id:`backups`,title:`Backups`,sections:[{id:`watching-backups`,title:`Watching backups`,level:2},{id:`what-goes-in-the-password-file`,title:`What goes in the password file`,level:3},{id:`the-settings-of-a-backup`,title:`The settings of a backup`,level:3},{id:`an-example-for-each-tool`,title:`An example for each tool`,level:3},{id:`when-a-check-fails-that-works-by-hand`,title:`When a check fails that works by hand`,level:3},{id:`running-backups`,title:`Running backups`,level:2},{id:`what-to-back-up`,title:`What to back up`,level:3},{id:`when-it-runs`,title:`When it runs`,level:3},{id:`what-to-keep`,title:`What to keep`,level:3},{id:`testing-that-the-backup-can-be-restored`,title:`Testing that the backup can be restored`,level:3},{id:`telling-a-monitor-that-it-ran`,title:`Telling a monitor that it ran`,level:3},{id:`other-settings-of-a-job`,title:`Other settings of a job`,level:3},{id:`taking-over-a-backup-you-already-have`,title:`Taking over a backup you already have`,level:3},{id:`things-to-know`,title:`Things to know`,level:3}],html:`<p>diskyard does two separate things with backups:</p>
+share&#39;s folder.</p>`},{id:`backups`,title:`Backups`,sections:[{id:`watching-backups`,title:`Watching backups`,level:2},{id:`in-the-config-file-instead`,title:`In the config file instead`,level:3},{id:`what-goes-in-the-password-file`,title:`What goes in the password file`,level:3},{id:`the-settings-of-a-backup`,title:`The settings of a backup`,level:3},{id:`an-example-for-each-tool`,title:`An example for each tool`,level:3},{id:`when-a-check-fails-that-works-by-hand`,title:`When a check fails that works by hand`,level:3},{id:`running-backups`,title:`Running backups`,level:2},{id:`a-job-in-the-config-file`,title:`A job in the config file`,level:3},{id:`what-to-back-up`,title:`What to back up`,level:3},{id:`when-it-runs`,title:`When it runs`,level:3},{id:`what-to-keep`,title:`What to keep`,level:3},{id:`testing-that-the-backup-can-be-restored`,title:`Testing that the backup can be restored`,level:3},{id:`telling-a-monitor-that-it-ran`,title:`Telling a monitor that it ran`,level:3},{id:`other-settings-of-a-job`,title:`Other settings of a job`,level:3},{id:`taking-over-a-backup-you-already-have`,title:`Taking over a backup you already have`,level:3},{id:`things-to-know`,title:`Things to know`,level:3}],html:`<p>diskyard does two separate things with backups:</p>
 <ul>
 <li><strong>It watches backups</strong> made by restic, Borg, Kopia or Proxmox Backup
 Server, whoever runs them. The Backups page says whether each one is recent
@@ -118,11 +159,35 @@ and which shares it covers, and you get an alert when one goes stale.</li>
 <li><strong>It runs restic backups</strong> itself, on a schedule, and tests that they can
 be restored.</li>
 </ul>
-<p>Both are set up in <code class="keep">/etc/diskyard/config.json</code>. The Backups page shows them
-and can run and test a job. It cannot edit them yet.</p>
+<p>An admin sets both up on the Backups page. They can also be set in
+<code class="keep">/etc/diskyard/config.json</code>, for the few things the page does not offer.
+When the config file and the page both have a backup with the same name, the
+config file&#39;s is the one in use.</p>
 <h2 id="help-watching-backups">Watching backups</h2>
 <p>Use this for a backup that something else already makes: a timer, a cron
 job, another machine.</p>
+<ol>
+<li>On the Backups page, press <strong>Add a backup</strong>, then <strong>Something else runs
+it, diskyard watches</strong>.</li>
+<li>Choose the kind (restic, Borg, Kopia or Proxmox Backup Server), give it a
+name, and say where the repository is.</li>
+<li>Type the password, and for cloud storage its keys. The boxes change with
+the kind and the repository.</li>
+<li>Press <strong>Test</strong>. diskyard reads the repository the way its check does and
+says what it found, or the tool&#39;s own error. Nothing is saved yet.</li>
+<li>Press <strong>Add backup</strong>. The check reads it at once.</li>
+</ol>
+<p>Passwords are kept in a file only root can read, beside diskyard&#39;s state.
+They are never shown again: an edit shows &quot;Set&quot; with a <strong>Replace</strong> button,
+and leaving it alone keeps the password. If you change where the repository
+is, type its password again; a password is only sent to the place it was
+typed for.</p>
+<p>The page takes a repository that is a folder on this server, <code class="keep">sftp:</code>,
+<code class="keep">rest:</code>, <code class="keep">s3:</code>, <code class="keep">b2:</code> or <code class="keep">azure:</code> for restic, a folder or an SSH address for
+Borg, and <code class="keep">user@realm@host:datastore</code> for Proxmox Backup Server. Anything
+else, such as an <code class="keep">rclone:</code> repository, goes in the config file, since it can
+start other programs.</p>
+<h3 id="help-in-the-config-file-instead">In the config file instead</h3>
 <ol>
 <li><p><strong>Put the passwords in a file only root can read.</strong> One <code class="keep">NAME=VALUE</code> on
 each line. Passwords never go in the config itself.</p>
@@ -149,8 +214,10 @@ the outer <code class="keep">{ }</code>:</p>
 </code></pre>
 </li>
 </ol>
-<p>The backup is now on the Backups page. <code class="keep">sudo diskyard backups</code> checks every
-backup from a terminal and prints the same thing.</p>
+<p>The backup is now on the Backups page, marked as set in the config file, and
+cannot be changed there. To manage it on the page instead, remove it from
+the config, restart diskyard, and add it on the page. <code class="keep">sudo diskyard backups</code>
+checks every backup from a terminal and prints the same thing.</p>
 <h3 id="help-what-goes-in-the-password-file">What goes in the password file</h3>
 <div class="scroll"><table>
 <thead>
@@ -271,13 +338,38 @@ is the path of that file, not the repository&#39;s address. Make the file once:<
 earlier at a prompt is not seen.</p>
 <h2 id="help-running-backups">Running backups</h2>
 <p>diskyard can make a restic backup itself, on a schedule.</p>
-<ol>
-<li><p><strong>Install the units, once.</strong> A job runs in its own systemd unit, not
-inside the web service, so a long upload carries on when diskyard
-restarts.</p>
+<p>A job runs in its own systemd unit, not inside the web service, so a long
+upload carries on when diskyard restarts. The package installs the units; for
+a hand install, copy them once:</p>
 <pre><code class="language-sh">sudo cp packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service packaging/diskyard-backup-ssh@.service /etc/systemd/system/
 sudo systemctl daemon-reload
 </code></pre>
+<p>On the Backups page, press <strong>Add a backup</strong>, then <strong>diskyard runs it</strong>. Four
+steps follow:</p>
+<ol>
+<li><strong>Where it goes.</strong> A name, the repository and its password. <strong>Test</strong>
+reads the repository before anything is saved. For a new repository, run
+<code class="keep">restic init</code> on it once first.</li>
+<li><strong>What it backs up.</strong> Folders inside the share roots, and patterns to
+leave out. &quot;Fail if it is empty or does not answer&quot; is ticked for each
+folder, so a disk that is not mounted is not recorded as &quot;everything was
+deleted&quot;.</li>
+<li><strong>When.</strong> The time and the days, and how many snapshots to keep.</li>
+<li><strong>Checks.</strong> A scheduled test that reads the data back or restores a file,
+and a monitor (Gatus, Healthchecks or Uptime Kuma) to report each run to.</li>
+</ol>
+<p>Press <strong>Add backup</strong>. Nothing runs yet: the first run is at its next
+scheduled time, or press <strong>Run now</strong>. <strong>Edit</strong> changes any of it later;
+<strong>Delete</strong> removes the job and moves its history aside, to
+<code>/var/lib/diskyard/backup-removed/</code>, so a new job with the same name starts
+fresh.</p>
+<p>Commands to run before and after a backup, LVM snapshot sources, folders
+copied from another machine, an exclude file, and folders outside the share
+roots are set in the config file only, since each can start other programs
+or reach places a share cannot.</p>
+<h3 id="help-a-job-in-the-config-file">A job in the config file</h3>
+<ol>
+<li><p><strong>Install the units</strong>, as above.</p>
 </li>
 <li><p><strong>Add a <code class="keep">job</code> to a restic backup</strong> in the <code class="keep">backups</code> list. The smallest
 useful one backs a folder up every night and keeps a week of days:</p>
@@ -466,6 +558,9 @@ be: <code class="keep">mount</code> on an <code class="keep">lvm_snapshot</code>
 <h3 id="help-things-to-know">Things to know</h3>
 <ul>
 <li>Only restic jobs for now, and LVM snapshots need thin volumes.</li>
+<li>A repository over SFTP takes its key from ssh&#39;s own config, set up by hand
+as described under &quot;When a check fails that works by hand&quot;. The page&#39;s
+Test shows whether it works.</li>
 <li>When restic could not read some files (its exit code 3), the run is shown
 as a warning and reported as a failure. The snapshot is kept.</li>
 <li>The password file may use <code class="keep">export NAME=value</code> lines, and values in single
