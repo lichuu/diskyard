@@ -25,8 +25,9 @@ const (
 	// MaxFolders caps the folders visitors create; every reset removes
 	// them.
 	MaxFolders = 24
-	// MaxRestores caps the restores from snapshots into each share; every
-	// reset clears the count and the restored copies.
+	// MaxRestores caps the restores from snapshots into each share, and
+	// from each backup; every reset clears the counts and the restored
+	// copies.
 	MaxRestores = 20
 )
 
@@ -122,6 +123,11 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := writeVolumes(sys, time.Now()); err != nil {
 		return err
 	}
+	// The files restored from the offsite backup go, and documents gets
+	// back its files.
+	if err := resetBackupRestores(sys, time.Now()); err != nil {
+		return err
+	}
 	// Who is connected, relative to the start or reset.
 	if err := writeClients(sys.Root, time.Now()); err != nil {
 		return err
@@ -164,6 +170,10 @@ func Open(ctx context.Context, dir string) (*app.App, error) {
 	a.NoOutbound = true
 	a.Serving = true
 	a.Limits.Restores = MaxRestores
+	// The pretend restic takes its time restoring, so progress shows.
+	if r, ok := sys.Runner.(*system.DevRunner); ok {
+		r.ResticPace = ResticPace
+	}
 	if _, err := Reset(ctx, a); err != nil {
 		return nil, err
 	}

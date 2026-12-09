@@ -430,45 +430,72 @@ func (s *System) Restore(ctx context.Context, r RestoreSpec, say func(string)) (
 			return done, &InputError{fmt.Sprintf("%s needs about %s, and %s has only %s free. Make room first, or restore something smaller.", w.plan.Name, SizeWords(need), where, SizeWords(free))}
 		}
 	}
-	staging, err := newStagingName()
+	final, err := s.viaStaging(w.dst, w.plan.Into, func(staging string) {
+		if r.OnStaging != nil {
+			r.OnStaging(w.plan.Into, staging)
+		}
+		say("copying into " + joinRel(w.plan.Into, staging))
+	}, func(stage int) (int, string, string, error) {
+		if err := s.copyOut(ctx, w.src, stage, w.plan.Name); err != nil {
+			return -1, "", "", err
+		}
+		from, err := reopen(stage)
+		return from, w.plan.Name, w.plan.Kind, err
+	}, r.Taken, "", say)
 	if err != nil {
 		return done, err
 	}
-	if r.OnStaging != nil {
-		r.OnStaging(w.plan.Into, staging)
-	}
-	if err := syscall.Mkdirat(w.dst, staging, 0o700); err != nil {
-		return done, s.scrub(fmt.Errorf("could not make a folder to copy into: %w", err))
-	}
-	stage, err := syscall.Openat(w.dst, staging, dirOpenFlags, 0)
+	done.Final = final
+	return done, nil
+}
+
+// viaStaging makes a private folder (mode 0700, owned by root, so nobody
+// else can put anything in it) in the folder open as dst, which into names
+// for messages (relative to the share's folder, or the folder's own path),
+// tells onStaging its name, and has fill put what is restored in it. fill
+// returns the folder (a descriptor viaStaging closes) that holds it, its
+// name there and its kind. That is then placed in dst with placeNoReplace
+// under name, or a name saying where it came from (source: "" for a
+// snapshot, "backup"), and the private folder is removed. On any failure
+// the private folder goes with whatever was in it, so a partial copy never
+// shows under a name of its own.
+func (s *System) viaStaging(dst int, into string, onStaging func(staging string), fill func(stage int) (from int, got, kind string, err error), taken *time.Time, source string, say func(string)) (string, error) {
+	staging, err := newStagingName()
 	if err != nil {
-		_ = syscall.Rmdir(fdPath(w.dst) + "/" + staging)
-		return done, s.scrub(fmt.Errorf("could not open the folder to copy into: %w", err))
+		return "", err
+	}
+	onStaging(staging)
+	if err := syscall.Mkdirat(dst, staging, 0o700); err != nil {
+		return "", s.scrub(fmt.Errorf("could not make a folder to copy into: %w", err))
+	}
+	stage, err := syscall.Openat(dst, staging, dirOpenFlags, 0)
+	if err != nil {
+		_ = syscall.Rmdir(fdPath(dst) + "/" + staging)
+		return "", s.scrub(fmt.Errorf("could not open the folder to copy into: %w", err))
 	}
 	defer func() { _ = syscall.Close(stage) }() // read-only
 	cleanup := func(failure error) error {
-		rmErr := os.RemoveAll(fdPath(stage) + "/" + w.plan.Name)
-		if rmErr == nil {
-			rmErr = syscall.Rmdir(fdPath(w.dst) + "/" + staging)
-		}
+		rmErr := os.RemoveAll(fdPath(dst) + "/" + staging)
 		if rmErr != nil {
-			return s.scrub(fmt.Errorf("%w; the partial copy could not be removed (%v), so %s is left in the share", failure, rmErr, joinRel(w.plan.Into, staging)))
+			return s.scrub(fmt.Errorf("%w; the partial copy could not be removed (%v), so %s is left in the share", failure, rmErr, joinRel(into, staging)))
 		}
 		return s.scrub(failure)
 	}
-	say("copying into " + joinRel(w.plan.Into, staging))
-	if err := s.copyOut(ctx, w.src, stage, w.plan.Name); err != nil {
-		return done, cleanup(err)
-	}
-	final, err := placeNoReplace(stage, w.dst, w.plan.Name, w.plan.Kind, r.Taken)
+	from, got, kind, err := fill(stage)
 	if err != nil {
-		return done, cleanup(err)
+		return "", cleanup(err)
 	}
-	done.Final = final
-	if err := syscall.Rmdir(fdPath(w.dst) + "/" + staging); err != nil {
-		say(fmt.Sprintf("the empty folder %s could not be removed: %v", joinRel(w.plan.Into, staging), err))
+	final, err := placeNoReplace(from, dst, got, kind, taken, source)
+	_ = syscall.Close(from) // read-only
+	if err != nil {
+		return "", cleanup(err)
 	}
-	return done, nil
+	// What is left is the private folder, empty or holding only the empty
+	// folders a backup restored on the way (restic restores the full path).
+	if err := os.RemoveAll(fdPath(dst) + "/" + staging); err != nil {
+		say(fmt.Sprintf("the empty folder %s could not be removed: %v", joinRel(into, staging), err))
+	}
+	return final, nil
 }
 
 func joinRel(dir, name string) string {
@@ -550,12 +577,27 @@ func SizeWords(n int64) string {
 // accepts are added (no colon), the extension stays last so the file
 // still opens with the same program, and the result fits in 255 bytes.
 func RestoredName(name string, taken *time.Time, n int) string {
+	return RestoredNameFrom(name, "", taken, n)
+}
+
+// RestoredNameFrom is RestoredName for a copy from source: "" for a
+// snapshot ("report (from 2026-03-01 02-00).docx"), "backup" for a backup
+// ("report (from backup 2026-03-01 02-00).docx").
+func RestoredNameFrom(name, source string, taken *time.Time, n int) string {
 	if n == 0 {
 		return name
 	}
 	tag := "from snapshot"
+	if source != "" {
+		tag = "from " + source
+	}
 	if taken != nil {
-		tag = "from " + taken.Local().Format("2006-01-02 15-04")
+		stamp := taken.Local().Format("2006-01-02 15-04")
+		if source == "" {
+			tag = "from " + stamp
+		} else {
+			tag += " " + stamp
+		}
 	}
 	if n > 1 {
 		tag += ", " + strconv.Itoa(n)
@@ -625,9 +667,9 @@ func linkat(olddir int, oldname string, newdir int, newname string) error {
 // then is renamed after checking the name is free; the only thing a rename
 // can replace is an empty folder made in that instant, and it is never
 // merged into.
-func placeNoReplace(from, to int, name, kind string, taken *time.Time) (string, error) {
+func placeNoReplace(from, to int, name, kind string, taken *time.Time, source string) (string, error) {
 	for n := 0; n < maxRestoreNames; n++ {
-		cand := RestoredName(name, taken, n)
+		cand := RestoredNameFrom(name, source, taken, n)
 		err := renameat2(from, name, to, cand, renameNoReplace)
 		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) {
 			err = placeFallback(from, to, name, cand, kind)
@@ -640,7 +682,11 @@ func placeNoReplace(from, to int, name, kind string, taken *time.Time) (string, 
 		}
 		return "", fmt.Errorf("could not give the copy its name %s: %w", cand, err)
 	}
-	return "", &InputError{fmt.Sprintf("%s and %d copies of it from snapshots are in the way; tidy some up and restore again.", name, maxRestoreNames-1)}
+	what := "snapshots"
+	if source != "" {
+		what = source + "s"
+	}
+	return "", &InputError{fmt.Sprintf("%s and %d copies of it from %s are in the way; tidy some up and restore again.", name, maxRestoreNames-1, what)}
 }
 
 func placeFallback(from, to int, name, cand, kind string) error {

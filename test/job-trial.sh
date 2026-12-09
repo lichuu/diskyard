@@ -2,10 +2,11 @@
 # A trial of diskyard's backup jobs on a real machine: a restic job with an
 # LVM thin snapshot, folders fetched over SSH, a must-not-be-empty guard,
 # retention, a test restore and a heartbeat, started by the sandboxed service
-# and run by its own unit.
+# and run by its own unit; then files got back from the backup into a share,
+# in diskyard-backup-restore@, and a restore stopped part way.
 #
-# Run as root on a FRESH throwaway VM, with the diskyard binary and the three
-# unit files next to this script; never on a machine you keep.
+# Run as root on a FRESH throwaway VM, with the diskyard binary and the unit
+# files next to this script; never on a machine you keep.
 #
 #   DISKYARD_TRIAL_SCRIPT=job-trial.sh DISKYARD_TRIAL_PVE=root@host \
 #   ./test/proxmox-trial.sh debian ubuntu arch
@@ -29,10 +30,10 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends curl python3 ca-certificates restic rsync lvm2 thin-provisioning-tools openssh-client >/dev/null
+	apt-get install -y -qq --no-install-recommends curl python3 ca-certificates restic rsync lvm2 thin-provisioning-tools openssh-client samba >/dev/null
 	;;
 arch)
-	pacman -Sy --noconfirm --needed curl python restic rsync lvm2 thin-provisioning-tools openssh >/dev/null
+	pacman -Sy --noconfirm --needed curl python restic rsync lvm2 thin-provisioning-tools openssh samba >/dev/null
 	;;
 *) echo "unknown system $ID"; exit 2 ;;
 esac
@@ -76,7 +77,7 @@ python3 /tmp/gatus.py & gatuspid=$!
 
 # --- diskyard and the job
 install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
-install -m 0644 "$here/diskyard.service" "$here/diskyard-backup@.service" "$here/diskyard-backup-verify@.service" "$here/diskyard-backup-ssh@.service" /etc/systemd/system/
+install -m 0644 "$here/diskyard.service" "$here/diskyard-backup@.service" "$here/diskyard-backup-verify@.service" "$here/diskyard-backup-ssh@.service" "$here/diskyard-backup-restore@.service" /etc/systemd/system/
 check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
 sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
 # "export" lines, as a file written for a shell script has them
@@ -242,6 +243,84 @@ cp /tmp/pack.keep "$P"
 setjob; systemctl restart diskyard; sleep 2
 check "the test passes again once the repository is whole" diskyard backup verify nightly
 
+echo "--- getting files back: diskyard-backup-restore@nightly restores into a share"
+check "a share over the backed-up photos" diskyard share add photos --path /srv/photos --public
+# bpost PATH BODY: POST JSON as the admin; the status, the body in /tmp/post.out
+bpost() { curl -s -o /tmp/post.out -w '%{http_code}' -X POST -H "Authorization: Bearer $KA" -H 'Content-Type: application/json' --data "$2" "$A/$1"; }
+# brec EXPR: python over the backup's latest restore "r"
+brec() {
+	bk backups/nightly/restore >/tmp/brec.json
+	python3 - "$1" <<'PY'
+import json, sys
+r = json.load(open("/tmp/brec.json"))["restore"] or {}
+print("restore:", r.get("outcome"), r.get("unit"), "|", r.get("result"))
+sys.exit(0 if eval(sys.argv[1]) else 1)
+PY
+}
+wait_restore() { for i in $(seq 90); do brec 'r.get("outcome") != "running"' >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
+SN=$(bk backups/nightly/snapshots | python3 -c 'import json,sys; print(json.load(sys.stdin)["snapshots"][0]["id"])')
+check "API: the snapshots are listed" sh -c "echo '$SN' | grep -Eqx '[0-9a-f]{64}'"
+bk "backups/nightly/snapshots/$SN/files?path=/srv/photos" >/tmp/bfiles.json
+check "API: one folder of a snapshot, and the share it is in now" python3 -c 'import json; d=json.load(open("/tmp/bfiles.json")); n=[e["name"] for e in d["entries"]]; print(n, d.get("original")); exit(0 if "one.jpg" in n and "two.jpg" in n and (d.get("original") or {}).get("path") == "/srv/photos" else 1)'
+check "CLI: backup ls lists the same folder" sh -c 'diskyard backup ls nightly latest /srv/photos | grep -q one.jpg'
+check "a viewer key may not list a backup's files" sh -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer $KV' '$A/backups/nightly/snapshots')\" = 403 ]"
+cp /srv/photos/one.jpg /tmp/one.keep; sha=$(sha256sum </srv/photos/two.jpg)
+rm /srv/photos/one.jpg
+code=$(bpost backups/nightly/restore "{\"snapshot\":\"$SN\",\"path\":\"/srv/photos/one.jpg\"}")
+check "API: restoring a deleted file is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+wait_restore
+check "it ran in diskyard-backup-restore@nightly and worked" brec 'r.get("outcome") == "ok" and r.get("unit") == "diskyard-backup-restore@nightly.service" and r.get("name") == "one.jpg"'
+check "the file is back as it was" cmp /tmp/one.keep /srv/photos/one.jpg
+check "the unit really ran" sh -c 'journalctl -q --no-pager -u diskyard-backup-restore@nightly.service | grep -q "Finished\|Deactivated successfully"'
+code=$(bpost backups/nightly/restore "{\"snapshot\":\"$SN\",\"path\":\"/srv/photos/two.jpg\"}")
+check "API: restoring a file that is there now is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+wait_restore
+check "it was put beside the one there now" sh -c 'ls /srv/photos | grep -q "^two (from backup [0-9-]* [0-9-]*)\.jpg$"'
+check "the one there now is unchanged" sh -c "[ \"\$(sha256sum </srv/photos/two.jpg)\" = '$sha' ]"
+code=$(bpost backups/nightly/restore "{\"snapshot\":\"$SN\",\"path\":\"/srv/etc-copy\",\"to\":\"/srv/photos\"}")
+check "API: a folder in no share, into a chosen folder of one, is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+wait_restore
+check "the folder was restored" brec 'r.get("outcome") == "ok" and r.get("kind") == "folder"'
+check "with what it held" grep -q conf /srv/photos/etc-copy/fstab
+code=$(bpost backups/nightly/restore "{\"snapshot\":\"$SN\",\"path\":\"/srv/photos/one.jpg\",\"to\":\"/etc\"}")
+check "a folder outside the shares is refused" sh -c "cat /tmp/post.out; [ '$code' = 422 ]"
+refuse "no private folder is left in the share" sh -c 'ls -a /srv/photos | grep -q "^.diskyard-restore"'
+check "the restores are in the audit log" sh -c 'diskyard log -n 40 --json >/tmp/audit.out; grep -q "\"backup.restore\"" /tmp/audit.out && ! grep -q trial-restic-pass /tmp/audit.out'
+rm -rf /srv/photos/etc-copy /srv/photos/two\ \(from\ backup*
+
+echo "--- a restore stopped part way leaves nothing"
+head -c 400000000 /dev/urandom >/srv/photos/big-restore.bin
+check "a run that backs up a big file" diskyard backup run nightly
+rm /srv/photos/big-restore.bin
+SN=$(bk backups/nightly/snapshots | python3 -c 'import json,sys; print(json.load(sys.stdin)["snapshots"][0]["id"])')
+# Slow restic down so there is time to stop it.
+mkdir -p /run/systemd/system/diskyard-backup-restore@nightly.service.d
+printf '[Service]\nCPUQuota=2%%\n' >/run/systemd/system/diskyard-backup-restore@nightly.service.d/slow.conf
+systemctl daemon-reload
+code=$(bpost backups/nightly/restore "{\"snapshot\":\"$SN\",\"path\":\"/srv/photos/big-restore.bin\"}")
+check "API: restoring the big file is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+for i in $(seq 60); do ls -a /srv/photos | grep -q '^.diskyard-restore' && break; sleep 1; done
+check "it is restoring into a private folder" sh -c 'ls -a /srv/photos | grep -q "^.diskyard-restore" && systemctl is-active diskyard-backup-restore@nightly.service'
+code=$(bpost backups/nightly/restore "{\"snapshot\":\"$SN\",\"path\":\"/srv/photos/one.jpg\"}")
+check "a second restore from the same backup is refused" sh -c "cat /tmp/post.out; [ '$code' = 409 ] && grep -q 'going on' /tmp/post.out"
+code=$(bpost backups/nightly/restore/stop '{}')
+check "API: stop is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+wait_restore
+check "the record says who stopped it and that nothing was put in place" brec 'r.get("outcome") == "failed" and "stopped by key:trial-admin" in r.get("result", "") and "Nothing was put in place" in r.get("result", "")'
+refuse "the private folder is gone" sh -c 'ls -a /srv/photos | grep -q "^.diskyard-restore"'
+refuse "nothing of the big file is in the share" sh -c 'ls /srv/photos | grep -q big-restore'
+rm -r /run/systemd/system/diskyard-backup-restore@nightly.service.d; systemctl daemon-reload
+check "the stop is in the audit log" sh -c 'diskyard log -n 40 --json | grep -q backup.restore.stop'
+check "CLI: backup restore works without the unit" sh -c 'rm /srv/photos/one.jpg && diskyard backup restore nightly latest /srv/photos/one.jpg && cmp /tmp/one.keep /srv/photos/one.jpg'
+cp /etc/diskyard/nightly.env /root/env.keep
+sed -i 's/trial-restic-pass/trial-wrong-pass/' /etc/diskyard/nightly.env
+diskyard backup ls nightly >/tmp/wrong.out 2>&1; wrong=$?
+bk backups/nightly/snapshots >>/tmp/wrong.out
+cp /root/env.keep /etc/diskyard/nightly.env
+check "a wrong password fails in words, on the command line and the API" sh -c "cat /tmp/wrong.out; [ $wrong -ne 0 ] && [ \"\$(grep -c 'wrong password' /tmp/wrong.out)\" -ge 2 ]"
+refuse "with no secret in it" grep -E "trial-wrong-pass|trial-restic-pass" /tmp/wrong.out
+check "remove the photos share" diskyard share rm photos
+
 echo "--- a long run: a second start, a restart of diskyard, and a stop"
 head -c 150000000 /dev/urandom >/srv/photos/big.bin
 setjob 'limit_upload_kib=1500'
@@ -318,9 +397,14 @@ mv /etc/systemd/system/diskyard-backup@.service /root/unit.away; systemctl daemo
 systemctl start diskyard; sleep 2
 check "run now says the unit is not installed" sh -c 'c=$(curl -s -o /tmp/post.out -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/run); cat /tmp/post.out; [ "$c" != 202 ] && grep -q "diskyard-backup@" /tmp/post.out && ! grep -qi "internal" /tmp/post.out'
 mv /root/unit.away /etc/systemd/system/diskyard-backup@.service; systemctl daemon-reload
+diskyard share add photos --path /srv/photos --public >/dev/null
+mv /etc/systemd/system/diskyard-backup-restore@.service /root/unit.away; systemctl daemon-reload
+check "Get files back says the unit is not installed, and what to run instead" sh -c 'c=$(curl -s -o /tmp/post.out -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KA"'" -H "Content-Type: application/json" --data "{\"snapshot\":\"latest\",\"path\":\"/srv/photos/one.jpg\"}" '$A'/backups/nightly/restore); cat /tmp/post.out; [ "$c" = 503 ] && grep -q "diskyard-backup-restore@" /tmp/post.out && grep -q "diskyard backup restore nightly" /tmp/post.out'
+mv /root/unit.away /etc/systemd/system/diskyard-backup-restore@.service; systemctl daemon-reload
+diskyard share rm photos >/dev/null
 
 kill $gatuspid 2>/dev/null
-refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" -u "diskyard-backup-verify@nightly" -u "diskyard-backup@pagejob" | grep -E "trial-restic-pass|trial-gatus-token|trial-page-pass"'
+refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" -u "diskyard-backup-verify@nightly" -u "diskyard-backup@pagejob" -u "diskyard-backup-restore@nightly" | grep -E "trial-restic-pass|trial-gatus-token|trial-page-pass|trial-wrong-pass"'
 check "service still running" systemctl is-active diskyard
 refuse "no sandbox denials or errors in the diskyard journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system|internal:"'
 echo "--- diskyard journal"

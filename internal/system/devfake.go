@@ -174,6 +174,16 @@ func (r *DevRunner) RunEnv(_ context.Context, tool string, args []string, env []
 	if msg, ok := r.Fail[tool]; ok {
 		return Result{Stderr: msg, Code: 1}, nil
 	}
+	if tool == "restic" && len(args) > 4 && args[4] == "ls" {
+		// Getting files back from a backup (devrestic.go).
+		if err := CheckResticFilesArgs(args); err != nil {
+			return Result{}, err
+		}
+		var out strings.Builder
+		res := r.fakeResticLs(args, func(l string) { out.WriteString(l + "\n") })
+		res.Stdout = out.String()
+		return res, nil
+	}
 	repo := ""
 	for i, a := range args {
 		if a == bt.repoFlag && i+1 < len(args) {

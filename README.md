@@ -85,6 +85,8 @@ The screenshots here are of the demo, so everything in them is sample data.
 - Watch restic, Borg, Kopia and Proxmox Backup Server backups, whoever runs
   them: whether each is recent and which shares it covers.
 - Have diskyard run restic backups itself, on a schedule, with a test restore.
+- Get a file or folder back from a restic backup: browse its snapshots on the
+  page and restore beside what is there now, never over it.
 
 Both are set up on the Backups page, and snapshot schedules on each share.
 See [Backups](docs/backups.md).
@@ -160,7 +162,7 @@ The package installs Samba with it and starts nothing by itself.
     install -m 0644 packaging/diskyard.service packaging/diskyard-smart.service \
         packaging/diskyard-maintenance@.service packaging/diskyard-volume@.service \
         packaging/diskyard-snapshot@.service packaging/diskyard-restore@.service \
-        /etc/systemd/system/
+        packaging/diskyard-backup-restore@.service /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable --now diskyard
 
@@ -186,7 +188,7 @@ The same pages are in the app, under Help, for the version you are running.
 | Page | What is in it |
 | --- | --- |
 | [Installing diskyard](docs/install.md) | The units, the reverse proxy, the sandbox, single sign-on, the page as a phone app |
-| [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups |
+| [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups and getting files back |
 | [Datasets, limits and snapshots](docs/snapshots.md) | A dataset or subvolume per share, size limits, scheduled snapshots |
 | [Disks and pools](docs/storage.md) | What the Storage page reads, Btrfs and LVM, the steps to replace or add a disk |
 | [Performance](docs/performance.md) | What each chart means, how long history is kept, what a gap means |

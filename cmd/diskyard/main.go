@@ -122,6 +122,11 @@ commands:
   backup test-ssh NAME    test each pull source's SSH connection as a run makes it, as root
                           (--save keeps the result for the web UI: what
                           diskyard-backup-ssh@NAME.service runs)
+  backup ls NAME [SNAPSHOT [PATH]]
+                          a restic backup's snapshots, or one folder of one (SNAPSHOT may be latest)
+  backup restore NAME SNAPSHOT PATH [--to FOLDER]
+                          get a file or folder back from a restic backup into a folder of a
+                          share (default: where it came from), never over anything; as root
   pool list [--json]      the pools diskyard maintains: operations, schedules, last runs
   pool scrub NAME         scrub a ZFS pool or SnapRAID now, in this terminal (as root)
   pool check NAME         check an md array now; counts mismatches, never repairs
@@ -193,7 +198,7 @@ share add and share set:
   --dry-run               print the files that would be generated; change nothing
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
-status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run or verify), clients, history, alerts,
+status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run, verify or restore-run), clients, history, alerts,
 log, import, service, schedule, volume (but not volume do), snapshot (but not snapshot run or restore-run) and mcp also take --dev DIR,
 the fake host serve --dev uses
 `
@@ -561,6 +566,10 @@ func (c *cli) devSystem(dir string) (*system.System, string, error) {
 	sys, err := system.DevHost(dir)
 	if err != nil {
 		return nil, "", err
+	}
+	// The pretend restic takes its time restoring, so progress shows.
+	if r, ok := sys.Runner.(*system.DevRunner); ok {
+		r.ResticPace = 500 * time.Millisecond
 	}
 	password := os.Getenv("DISKYARD_DEV_PASSWORD")
 	if password == "" {

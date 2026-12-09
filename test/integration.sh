@@ -3,8 +3,9 @@
 # the generated files, share accounts, a Time Machine share served by real
 # smbd and announced through Avahi, and the OAuth flow for MCP clients over
 # a real listener ending in a share made through MCP that testparm accepts,
-# and a restore from a snapshot with the distribution's own cp (Btrfs itself:
-# test/restore-btrfs.sh). The test binary is built once, statically, and copied into a throwaway
+# a restore from a snapshot with the distribution's own cp (Btrfs itself:
+# test/restore-btrfs.sh), and getting files back from a backup with the
+# distribution's own restic. The test binary is built once, statically, and copied into a throwaway
 # container per distribution, where it runs as root so it may create accounts.
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,12 +19,12 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/src/.dev/goc
 # signs in to a share and reads what Samba announces. Ubuntu 24.04 keeps
 # fruit.so and streams_xattr.so in samba-vfs-modules (a Recommends, which
 # --no-install-recommends leaves out); Debian 13 ships them in samba itself.
-apt_pkgs='samba smbclient avahi-daemon avahi-utils dbus'
+apt_pkgs='samba smbclient avahi-daemon avahi-utils dbus restic'
 # A mirror that is being updated answers 404 for a package its index just
 # named, so the install is tried up to three times.
 retry='r() { n=0; until "$@"; do n=$((n+1)); [ $n -lt 3 ] || return 1; sleep 20; done; }'
 apt_install() { echo "$retry; r sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $apt_pkgs $1 >/dev/null'"; }
-pacman_install="$retry; r sh -c 'pacman -Sy --noconfirm --needed samba smbclient avahi dbus >/dev/null'"
+pacman_install="$retry; r sh -c 'pacman -Sy --noconfirm --needed samba smbclient avahi dbus restic >/dev/null'"
 # No systemd in the container: a private system bus and avahi-daemon are
 # started by hand, as root.
 daemons='mkdir -p /run/dbus && dbus-daemon --system --fork && avahi-daemon -D --no-drop-root --no-rlimits'

@@ -2969,6 +2969,114 @@ same place. Nothing in the share is ever replaced, merged into or removed.
   background, and at most 20 per share until the next reset, which puts
   the files back as they were.
 
+## Restoring from a backup
+
+An admin browses a snapshot of a restic backup and gets one file or folder
+back into a share, where it came from or into a folder they choose. As with
+a snapshot, nothing in the share is ever replaced, merged into or removed.
+
+- **Which backups.** Every restic backup in force (`a.backups()`: the config
+  file's and the page's, the config file winning by name), whether diskyard
+  runs it or only watches it. Borg, Kopia and Proxmox Backup Server are
+  refused in words that name the tool's own command ("local is a Borg
+  backup; diskyard gets files back from restic backups only. Use borg
+  extract ..."); their cards say so and link to "By hand, for other tools"
+  in Help. A whole backup (`/`) is refused like a whole share.
+- **Browsing.** `GET /api/backups/{name}/snapshots` lists the snapshots
+  (time, host, paths, tags, short id) and the latest restore.
+  `GET /api/backups/{name}/snapshots/{snapshot}/files?path=` lists one
+  folder with `restic ls --json` (not recursive), read one line at a time:
+  folders first, at most 1000 entries, and the folder the path is in now
+  when a share holds it and it is there (`original`), else null. A name
+  that is not UTF-8 is shown with U+FFFD and can only be restored with its
+  folder. Both run in the web service through the runner's `RunEnv`: three
+  minutes at most, output bounded. Both GETs and
+  `GET /api/backups/{name}/restore` are in `adminGETs`; viewers see no
+  button. `snapshot` is a restic id (8 to 64 lower-case hex digits) or
+  `latest`, which a restore resolves to the newest snapshot's id first.
+- **What reaches restic.** Three argument shapes and no others
+  (`CheckResticFilesArgs` refuses anything else before anything runs):
+  `--repo REPO --no-lock --json snapshots`; `--repo REPO --no-lock --json
+  ls [--recursive] -- ID DIR`; and `--repo REPO --no-lock --json restore
+  --target /proc/self/fd/3/restored --include=PATTERN -- ID`. REPO is the
+  backup's repository as configured, never empty, never starting with `-`
+  and without control characters; ID is hex as above; DIR and the
+  restored path are absolute and clean, without NUL, at most 4096 bytes,
+  each name at most 255 bytes (any other byte, a newline included, is
+  allowed: each is one argument); PATTERN is the path with restic's glob
+  characters (`* ? [ ] \`) escaped byte by byte. `--no-lock` because these
+  only read, and a lock fails on append-only or no-delete keys. The
+  password and the rest of the environment come from the backup's env file
+  as for its status check; the refusal error does not repeat the
+  arguments, and every message from restic has each env-file value
+  redacted before it reaches the record, the page or the audit log. Nothing
+  secret is ever an argument.
+- **Where it goes.** By default the folder it came from, when a share holds
+  that folder and it is there now (reached without a link); otherwise the
+  page asks for a folder (the folder picker, which can make one), and the
+  API refuses ("... is not in any share now ... choose a folder in a share
+  to put it in"). A chosen folder must be absolute and clean, under the
+  share roots, inside or equal to a share's folder, and not inside a
+  snapshot folder or a private copy folder. Under its own name when free;
+  otherwise beside it as `NAME (from backup YYYY-MM-DD HH-MM).EXT` (the
+  snapshot's time, in the server's time zone), with the snapshot restore's
+  numbering, extension and length rules.
+- **The restore.** restic restores into `restored`, a folder diskyard makes
+  inside a private folder `.diskyard-restore-<12 letters>` (mode 0700) in
+  the destination folder, passed to restic as descriptor 3. Not
+  `/proc/self/fd/3` itself: restic 0.17 and later tries to remove a target
+  that is a link. What it restored is then found below `restored` one
+  component at a time with `O_NOFOLLOW` and put in place with the snapshot
+  restore's no-replace rename (`viaStaging`); a link in the backup is
+  restored as a link, never followed. restic keeps owner, mode, times and
+  extended attributes. The private folder is then removed; on failure, or
+  when stopped, it goes with everything in it.
+- **Room.** First a recursive `ls` of what is restored adds up its sizes;
+  when the destination's filesystem, or the share's limit less what it
+  uses, has less room the restore fails in words before restic restores
+  anything, as the snapshot restore does.
+- **Where it runs.** A restore can take hours, so the web service never
+  runs one. It writes the request to
+  `<state>/backup/<name>/restore-files/request.json` and starts
+  `diskyard-backup-restore@<name>.service` with `systemctl start
+  --no-block`, which runs `diskyard backup restore-run NAME`. The unit has
+  no filesystem sandbox (it writes into any share), `NoNewPrivileges`,
+  idle I/O and `KillMode=mixed`. When it is not installed the page says so
+  and gives the command to run as root instead (`diskyard backup restore
+  NAME ID PATH --to FOLDER`). The command line and stdio MCP restore in
+  their own process; the fake host in a goroutine.
+- **One at a time, and stopping.** The run holds
+  `<state>/backup/<name>/restore-files/lock`; a second restore from the
+  same backup is refused while it runs ("A restore from offsite is going
+  on; wait for it to finish, or stop it, then restore again."). `POST
+  .../restore/stop` writes who asked to `stop.json` and stops the unit
+  (`systemctl stop --no-block`; restic gets SIGTERM) or cancels the
+  goroutine; the private folder is removed and the record says "The
+  restore was stopped by NAME before it finished. Nothing was put in
+  place." A run that was killed outright leaves its private folder named in
+  the record, and the next restore from that backup removes it first.
+- **The record.** `restore.json` in the same folder: backup, snapshot and
+  short id, when it was taken, path, kind, where it went, share, the name
+  it was given, bytes, progress (restic's `--json` status, saved every two
+  seconds; the page polls while it runs), who asked, the unit, start and
+  end, outcome and a sentence ("Put Notes.txt back in /mnt/media as Notes
+  (from backup 2026-01-08 20-00).txt, beside the one there now."). A record
+  that says running while nobody holds the lock reads as failed after a
+  minute.
+- **Audit.** `backup.restore`, target `name@shortid:path -> placed` (the
+  folder when it did not get that far), when it ends; a refusal at once.
+  `backup.restore.stop` for a stop.
+- **CLI and MCP.** `diskyard backup ls NAME [SNAPSHOT [PATH]] [--json]`
+  (snapshots, then one folder; names with odd bytes quoted), `diskyard
+  backup restore NAME SNAPSHOT PATH [--to FOLDER]` and `diskyard backup
+  restore-run NAME` (what the unit runs). MCP has `restore_from_backup` as
+  a change tool, offered only with allow-changes, and no tool that lists a
+  backup's files, as for snapshots.
+- **Demo.** The demo's offsite backup holds a pretend tree (documents, a
+  name with a newline, 40 photos). A restore runs in the background at a
+  pace slow enough to stop, at most 20 per backup until the next reset,
+  which empties what was restored.
+
 ## API keys and MCP over HTTP
 
 The HTTP API needed a browser session and `diskyard mcp` needed stdio, so an

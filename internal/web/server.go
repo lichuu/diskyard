@@ -457,6 +457,13 @@ func (s *Server) baseRoutes() map[string]http.HandlerFunc {
 		"POST /api/shares/{name}/snapshots/{snapshot}/restore": s.handleRestore,
 		"GET /api/shares/{name}/restore":                       s.handleLatestRestore,
 
+		// Getting files back from a backup (backuprestore.go).
+		"GET /api/backups/{name}/snapshots":                  s.handleBackupSnapshots,
+		"GET /api/backups/{name}/snapshots/{snapshot}/files": s.handleBackupFiles,
+		"GET /api/backups/{name}/restore":                    s.handleLatestBackupRestore,
+		"POST /api/backups/{name}/restore":                   s.handleBackupRestore,
+		"POST /api/backups/{name}/restore/stop":              s.handleStopBackupRestore,
+
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -539,6 +546,10 @@ var adminGETs = map[string]bool{
 	// a viewer sees folder names only (GET /api/folders).
 	"GET /api/shares/{name}/snapshots/{snapshot}/files": true,
 	"GET /api/shares/{name}/restore":                    true,
+	// A backup's snapshots, files and latest restore name backed-up files.
+	"GET /api/backups/{name}/snapshots":                  true,
+	"GET /api/backups/{name}/snapshots/{snapshot}/files": true,
+	"GET /api/backups/{name}/restore":                    true,
 	// Backups set on the page in detail (folders, which secrets are set).
 	"GET /api/settings/backups": true,
 }
