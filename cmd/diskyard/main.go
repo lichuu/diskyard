@@ -570,6 +570,7 @@ func (c *cli) devSystem(dir string) (*system.System, string, error) {
 	// The pretend restic takes its time restoring, so progress shows.
 	if r, ok := sys.Runner.(*system.DevRunner); ok {
 		r.ResticPace = 500 * time.Millisecond
+		r.RclonePace = 400 * time.Millisecond
 	}
 	password := os.Getenv("DISKYARD_DEV_PASSWORD")
 	if password == "" {

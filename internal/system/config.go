@@ -59,6 +59,13 @@ type Config struct {
 	// dataset or Btrfs subvolume of its own, with how many of each period
 	// to keep (see DESIGN.md, "Datasets, limits and snapshots").
 	Snapshots []SnapshotConfig `json:"snapshots,omitempty"`
+	// Mirrors keep a copy of a share's folder at a cloud provider with
+	// rclone (internal/mirror), run by diskyard-mirror@.service.
+	Mirrors []MirrorConfig `json:"mirrors,omitempty"`
+	// RcloneConfig is root's rclone config file, when it is not where
+	// rclone looks by itself (~/.config/rclone/rclone.conf). diskyard only
+	// ever reads it through rclone; it never writes it.
+	RcloneConfig string `json:"rclone_config,omitempty"`
 	// Alerts, when set, sends problems to webhooks or email
 	// (internal/alert). Only "diskyard serve" sends them.
 	Alerts *alert.Config `json:"alerts,omitempty"`
@@ -396,6 +403,12 @@ func (c *Config) Validate() error {
 	}
 	if err := ValidateBackups(c.Backups); err != nil {
 		return err
+	}
+	if err := ValidateMirrors(c.Mirrors); err != nil {
+		return err
+	}
+	if c.RcloneConfig != "" && !cleanAbs(c.RcloneConfig) {
+		return fmt.Errorf("config: rclone_config must be a clean absolute path, got %q", c.RcloneConfig)
 	}
 	if err := ValidateMaintenance(c.Maintenance); err != nil {
 		return err
