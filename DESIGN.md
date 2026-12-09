@@ -4120,6 +4120,216 @@ On the fake host nothing runs and the scheduler only notices runs:
   three scrubs). It is reseeded at every reset.
 - `DIR/maintenance.json` holds the dev host's `maintenance` list.
 
+## Performance history
+
+How hard the server has worked and how full its pools are getting, over up
+to two years, without a database and without running anything. Code:
+`internal/history` (parsers, rings, the file, the forecast, the fake host),
+`internal/app/history.go`, the Performance page (`Performance.svelte`,
+`PerfChart.svelte`, `PerfSpark.svelte`, `ui/src/lib/perf.ts`).
+
+### What is recorded
+
+Every 10 seconds `diskyard serve` (and the demo) runs `App.RunHistory`,
+which reads five files and nothing else: `/proc/diskstats`, `/proc/net/dev`,
+`/proc/stat`, `/proc/loadavg`, `/proc/meminfo`. No command runs and nothing
+joins the tool allowlist. Once a minute it also looks at `/sys/block` and
+`/sys/class/net` to decide which disks and interfaces count.
+
+| Group | Subject | Metric | Unit | From |
+|---|---|---|---|---|
+| `disk` | each disk, and `""` for all of them | `read`, `write` | B/s | sectors read and written (always 512 bytes) |
+| `disk` | each disk | `busy` | % | time doing I/O (`io_ticks`), capped at 100 |
+| `net` | each interface, and `""` for all of them | `in`, `out` | B/s | `rx_bytes`, `tx_bytes` |
+| `system` | `""` | `cpu` | % | `/proc/stat` cpu line: 100 − (idle + iowait) share |
+| `system` | `""` | `load` | — | 1-minute load average |
+| `system` | `""` | `memory` | B | MemTotal − MemAvailable; capacity MemTotal |
+| `space` | each pool | `used` | B | the last storage report; capacity the pool's size |
+| `clients` | `smb` | `connected` | — | the last clients report |
+
+- **Disks** are the entries of `/sys/block` that pass `PhysicalDiskName`,
+  are not `hidden` and have a size. Left out: loop, ram, zram, device-mapper
+  (LVM, LUKS, multipath), md, ZFS volumes (`zd*`), nbd, optical and floppy
+  drives, NVMe per-path devices (`nvme0c0n1`), eMMC boot and RPMB areas.
+  Everything left out sits on top of a counted disk, so including it would
+  count the same bytes twice; partitions are not in `/sys/block` at all.
+- **Interfaces** (`Shown`): never `lo`, never one with a `master` (a bridge
+  or bond member: on Proxmox VE every guest's `tap`, `veth`, `fwpr` and
+  `fwln` port and the physical port under `vmbr0`). Of the rest, one that
+  holds an address (a route in `/proc/net/route`, or an IPv6 address in
+  `/proc/net/if_inet6` that is not link-local) or a physical device
+  (`/sys/class/net/X/device` exists) that is up. A guest's firewall bridge
+  (`fwbr`) has neither, so it is left out too. The bridge carries its
+  members' traffic, so the total is not counted twice.
+- **Space and clients** come from what diskyard already holds
+  (`shared.peek` of the storage and clients reports the monitor reads), if
+  read in the last 15 minutes. The history never starts a probe of its own.
+  A pool without both a size and a used figure (Linux RAID, SnapRAID,
+  mergerfs) has no line.
+- Caps: 32 disks, 16 interfaces, 16 pools. Past a cap the subject is not
+  recorded and the view's notes say so; when a subject has to make room,
+  the one whose newest data is oldest goes.
+
+### Rates, resets and gaps
+
+A rate is the counter's change over the time between two readings, and is
+recorded only when there is a previous reading, the time between is from 1
+to 25 seconds, the counter did not go back, and the rate is under 10^12 per
+second. Anything else (the first reading, a pause, a clock that moved, a
+counter reset by a reboot or a device coming back, a 32-bit wrap) records
+nothing for that step, so it shows as a gap, never as a spike or a negative
+rate. Downtime is a gap. Values are kept as float32.
+
+### Tiers
+
+Each series has four fixed rings; each bucket holds the mean and the peak of
+the 10-second samples in it (NaN when nothing was recorded).
+
+| Tier | Step | Kept | Buckets |
+|---|---|---|---|
+| 0 | 10 s | 1 hour | 360 |
+| 1 | 1 min | 1 day | 1440 |
+| 2 | 15 min | 30 days | 2880 |
+| 3 | 1 day (UTC) | 2 years | 730 |
+
+A sample goes into all four at once; a bucket's mean is the mean of the
+samples that reached it. Peak is always the highest single 10-second sample.
+Memory held is at most about 6.6 MB (every series at every cap); a host
+with 12 disks and three interfaces holds about 2 MB.
+
+### The file
+
+`history.json.gz` beside the state file (`/var/lib/diskyard`), written with
+`fileutil.WriteAtomic`, mode 0600, every 10 minutes and when the server
+stops. One gzip-compressed JSON document: `version` (1), `savedAt`,
+`since`, and per series its key, capacity and four tiers, each ring as
+little-endian float32s in base64. Reading is strict: the version, each key
+against the known groups and metrics, no duplicates, each tier's step and
+size, no unknown fields, and the series count against the caps; a failure
+changes nothing in memory. The file is at most `MaxFileBytes` (10 MiB)
+decompressed; the most this build can write is about 8.6 MB.
+
+A file that cannot be read (damaged, or written by a newer diskyard,
+`ErrNewer`) is never overwritten: at start it is renamed to
+`history.json.gz.unreadable` (replacing an older one), the log says so, the
+view's notes say so, and recording starts afresh. A failed save is logged
+once and retried at the next save.
+
+### Range views
+
+`View(range)` reads one tier and combines buckets so each range is at most
+720 points:
+
+| Range | Tier | Point | Points |
+|---|---|---|---|
+| `hour` | 0 | 10 s | 360 |
+| `day` | 1 | 2 min | 720 |
+| `month` | 2 | 1 hour | 720 |
+| `year` | 3 | 1 day | 365 |
+
+Each series has `mean` (null for no data), `peak` (absent for the hour,
+where a point is one sample), `now` (the newest point, only if at most two
+points old, three for the hour), `average` (mean of the recorded points),
+`max` (the highest peak), `capacity` for memory and space, and `fullIn` for
+space when there is a forecast. `since` is when recording began; `notes`
+carry the caps, read errors and a set-aside file.
+
+### Forecast
+
+For a pool only, from the daily means of the last 30 days: least squares of
+used bytes against time. A forecast needs at least 14 daily points spanning
+at least 13 days, a rising slope, a fit with R² of at least 0.8, and growth
+over the span of at least 0.1% of the pool's size. The days to full are
+counted from the fitted line's value now, and must be at most five years.
+Anything else (flat, falling, noisy, too short, too far) says nothing.
+`fullIn` is `{days, basedOnDays, bytesPerDay}`; the page says "At this
+rate, full in about 5 months."
+
+### API, command line, MCP
+
+- `GET /api/history?range=hour|day|month|year` (default `hour`): the view
+  above; any other range is 422 `range must be hour, day, month or year.`
+  Admins, viewers and keys of either role may read it; members may not
+  (403), as for every route but their own account's. Nothing changes
+  anything.
+- `diskyard history [--range R] [--json]`: a table of WHAT, NOW, AVERAGE and
+  PEAK per series, then the forecasts and notes; `--json` prints the view.
+  It reads the file the server saves, so it is up to 10 minutes behind and
+  says so; without a file it says nothing has been saved yet. Reading the
+  file needs root (it is 0600); takes `--dev`.
+- MCP `get_history {range, points?}`, read-only: the view without the
+  `mean` and `peak` arrays unless `points` is true.
+
+### The page
+
+Performance, after Storage in the navigation. One row of range buttons
+above four same-size charts on one time axis: Disks (read, written),
+Network (in, out; SMB clients in its table), Processor and memory (both in
+%, load in the table), Space used (the three fullest pools in %, every
+pool and its forecast listed under it). Under each chart a table of now,
+average and peak.
+
+- SVG drawn by hand, no chart library. At most three lines a chart, in the
+  series colours `--series-1..3` (violet, orange, magenta; the protocol and
+  state colours are left alone), each also solid, dashed or dotted, and a key
+  beside each table row, so no line relies on colour. Gaps are breaks in the
+  line; a lone point is a dot.
+- One cursor for the page: pointing at a chart, or the arrow keys, Page
+  Up/Down, Home, End on a focused chart (`role="slider"`, the readout as
+  `aria-valuetext`), shows the same moment on every chart and sparkline.
+  Escape or leaving lets go, and the readout rests on the newest point.
+- Twelve disks: small multiples, not a pick-list. Each disk and interface
+  gets a card with a sparkline on one shared scale (stated in words above
+  the cards) and its own now, average and peak, so a disk that is busier
+  than its neighbours stands out without choosing it first. A pick-list
+  would hide exactly the disk worth noticing.
+- Polling, not the event stream: the page reads the range again every
+  10 s for the hour, 60 s for the day, 5 minutes for the month and
+  15 minutes for the year, only while the page is visible, keeping the old
+  numbers on screen until the new ones arrive. A sample every 10 s for
+  every open page would be the only event at that rate, and a chart's
+  scale moves only when a nicer round number is needed.
+- Empty: "diskyard started recording N minutes ago, so the charts begin
+  there", and a chart with fewer than two points says "Not enough history
+  yet".
+
+### Cost
+
+`BenchmarkSample` (12 disks and a bridge, the files served from memory, the
+minute's look at `/sys` left out): about 4.7 µs to parse and record one
+sample, with no allocations in the steady state; the buffers are reused.
+What remains is the kernel's work for the five `/proc` reads, tens of
+microseconds, every 10 s. The look at `/sys` reads a few small files per
+disk and interface once a minute. Saving is one gzip of at most a few MB
+every 10 minutes.
+
+### Dev and demo
+
+The dev host and the demo have a fake `/proc` and `/sys`: a deterministic
+model (`history.FakeModel`, `DemoModel`: nvme0n1, sda to sdc and a sleeping
+sdd; `vmbr0` with an address, its port `enp3s0`, a guest's `tap100i0`,
+`veth101i0` and `fwbr102i0`, `tailscale0`; 8 CPUs, 32 GB) written under the
+host root before each sample, so the same parsers run against it. Rates are
+sums of waves with periods from a minute to a season, and counters are
+their exact integrals, so they never go back. Memory stays bounded by the
+same rings.
+
+- The demo seeds two years of past at start (`Seed`, 730 days). A pool or
+  the SMB clients first read later (the monitor's first read) are backfilled
+  over the same span, space rising 0.08% of the pool a day to its value now.
+- `serve --dev DIR` seeds the number of days in `DIR/fake/history-seed.json`
+  (`{"days": N}`, 1 to 730) when no history was saved; without the file it
+  starts empty. A verify recipe seeds it through `DISKYARD_VERIFY_SEED`.
+- The history file is saved beside the dev host's state as on a real host.
+
+### The unit
+
+`packaging/diskyard.service` needs no change: `ProtectSystem=strict` leaves
+`/proc` and `/sys` readable, `PrivateDevices` does not hide `/sys/block` or
+`/proc/diskstats`, there is no `PrivateNetwork` (so `/proc/net/dev` is the
+host's), and `StateDirectory=diskyard` makes `/var/lib/diskyard` writable
+for the file.
+
 ## Monitoring
 
 One overall answer for monitors and people (`GET /api/health`, MCP
