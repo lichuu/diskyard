@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"diskyard/internal/app"
+	"diskyard/internal/model"
 	"diskyard/internal/store"
 	"diskyard/internal/system"
 )
@@ -28,7 +29,7 @@ type session struct {
 	dir  string
 }
 
-func newSession(t *testing.T, allowChanges bool) *session {
+func newSession(t *testing.T, allowChanges bool, users ...string) *session {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -42,6 +43,11 @@ func newSession(t *testing.T, allowChanges bool) *session {
 		t.Fatal(err)
 	}
 	a := app.New(&system.System{Cfg: cfg, Runner: system.NewDevRunner()}, &store.Store{Path: cfg.StateFile})
+	for _, u := range users {
+		if err := a.AddUser(context.Background(), u, "a good password"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return serveApp(t, a, allowChanges, dir)
 }
 
@@ -208,7 +214,7 @@ func toolNames(t *testing.T, s *session) map[string]map[string]any {
 
 func TestToolsList(t *testing.T) {
 	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "get_health", "list_shares", "get_share", "list_users", "list_folders", "get_pool_history", "get_pool_log", "preview_share",
-		"get_smb_options", "get_share_clients", "preview_schedule", "get_volumes", "list_snapshots", "get_folder_options"}
+		"get_smb_options", "get_share_clients", "preview_schedule", "get_volumes", "list_snapshots", "get_folder_options", "get_time_machine"}
 	// preview_import is a read, offered only where changes are.
 	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder", "run_backup", "start_pool_operation", "stop_pool_operation",
 		"preview_import", "import_shares", "start_service", "test_backup_ssh", "create_snapshot", "delete_snapshot", "set_share_limit"}
@@ -324,6 +330,40 @@ func TestRecycleBin(t *testing.T) {
 	prev, isErr := s.toolCall(1, "preview_share", map[string]any{"share": sh})
 	if isErr || !strings.Contains(prev["samba"].(map[string]any)["content"].(string), "vfs objects = recycle\n") {
 		t.Fatalf("preview: %v", prev)
+	}
+}
+
+// Time Machine through the tools: refused on a public share and with a
+// recycle bin, in preview and create alike, with the sentences the web UI
+// and CLI give; written with fruit when right; and get_time_machine asks
+// about it.
+func TestTimeMachine(t *testing.T) {
+	s := newSession(t, true, "alice")
+	sh := s.share("tm")
+	sh["smb"].(map[string]any)["timeMachine"] = true
+	for i, call := range []string{"preview_share", "create_share"} {
+		args := map[string]any{"share": sh}
+		if call == "create_share" {
+			args["revision"] = 0
+		}
+		res, isErr := s.toolCall(i+1, call, args)
+		if !isErr || !strings.Contains(res["text"].(string), model.TimeMachineAccessMsg) {
+			t.Errorf("%s public: %v", call, res)
+		}
+	}
+	sh["smb"] = map[string]any{"enabled": true, "browseable": true, "access": "private", "users": map[string]any{"alice": "rw"},
+		"timeMachine": true, "timeMachineMaxGB": 500, "recycleBin": true}
+	if res, isErr := s.toolCall(3, "preview_share", map[string]any{"share": sh}); !isErr || !strings.Contains(res["text"].(string), model.TimeMachineRecycleBinMsg) {
+		t.Errorf("recycle bin: %v", res)
+	}
+	sh["smb"].(map[string]any)["recycleBin"] = false
+	prev, isErr := s.toolCall(4, "preview_share", map[string]any{"share": sh})
+	if isErr || !strings.Contains(prev["samba"].(map[string]any)["content"].(string), "fruit:time machine max size = 500G\n") {
+		t.Fatalf("preview: %v", prev)
+	}
+	st, isErr := s.toolCall(5, "get_time_machine", map[string]any{"share": "tm"})
+	if isErr || st["state"] == "" || !strings.Contains(st["beta"].(string), "beta") {
+		t.Errorf("get_time_machine: %v", st)
 	}
 }
 

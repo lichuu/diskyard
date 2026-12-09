@@ -267,6 +267,7 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 	}
 	if check != nil {
 		warnings = append(warnings, a.shareWarnings(check)...)
+		warnings = append(warnings, a.timeMachineWarnings(&cur, check)...)
 	}
 	next.Revision = cur.Revision + 1
 	if err := a.Store.Save(next); err != nil {
@@ -553,6 +554,9 @@ func (a *App) Preview(ctx context.Context, sh model.Share, original string) (Ren
 	}
 	r := a.rendered(&st)
 	r.Warnings = append([]string{}, a.shareWarnings(&sh)...)
+	if sh.SMB.Enabled && sh.SMB.TimeMachine {
+		r.Warnings = append(r.Warnings, a.Sys.TimeMachineXattrWarnings(sh.Path)...)
+	}
 	return r, nil
 }
 

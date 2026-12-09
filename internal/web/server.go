@@ -416,6 +416,7 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"DELETE /api/push/subscriptions/{id}":            s.handlePushUnsubscribe,
 		"POST /api/push/test":                            s.handlePushTest,
 		"GET /api/smb/options":                           s.handleSMBOptions,
+		"GET /api/smb/timemachine":                       s.handleTimeMachine,
 		"GET /api/import":                                s.handleImportPreview,
 		"POST /api/import":                               s.handleImport,
 		"GET /api/shares/{name}/clients":                 s.handleShareClients,
@@ -891,7 +892,8 @@ func (s *Server) features() map[string]bool {
 		"maintenance": true, "audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff,
 		"smbOptions": true, "smbPresets": true, "import": true, "disconnect": true, "serviceStart": true,
 		"schedulePreview": true, "testSSH": s.App.HasJobs(), "shareAudit": true,
-		"volumes": true, "snapshots": true, "previousVersions": true, "nfsSnapshots": true, "oauth": s.oauthOn()}
+		"volumes": true, "snapshots": true, "previousVersions": true, "nfsSnapshots": true, "oauth": s.oauthOn(),
+		"timeMachine": true}
 }
 
 // handleHealth is the overall answer: 200 with the status, or with

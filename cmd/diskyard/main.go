@@ -45,6 +45,9 @@ commands:
   share options [--json]  list the extra Samba options --option takes
   share clients NAME      show who has the share open over SMB right now (--json)
   share audit NAME        the newest lines of the share's audit log (-n 50, --json)
+  share time-machine [NAME]
+                          whether this server announces its Time Machine shares (or
+                          NAME) to Macs, and what to do if not (--json)
   import [NAME...]        import shares written by hand in smb.conf and /etc/exports;
                           without NAME (or with --dry-run) only shows what it would do;
                           --accept-dropped imports shares whose dropped settings are lost
@@ -135,6 +138,12 @@ share add and share set:
   --directory-mask M      permissions for new directories, e.g. 0775
   --recycle-bin           move files deleted over SMB to .recycle/<user> inside the
                           share; nothing ever empties it (--recycle-bin=false)
+  --time-machine          let Macs back up here with Time Machine; needs private access
+                          and someone with read-write access; not with --recycle-bin
+                          (--time-machine=false turns it off). A beta that has not
+                          been tried with a real Mac yet; please report how it goes.
+  --time-machine-max-gb N the most Time Machine may use, in GB; 0 is no limit. A size
+                          limit on the folder itself also applies; the smaller wins
   --windows-acls          Windows permissions: Windows clients see and edit file
                           permissions; needs extended attributes and POSIX ACLs
   --audit                 log who makes folders, renames and deletes what over SMB

@@ -273,6 +273,17 @@ func TestFromSamba(t *testing.T) {
 			StatusReady, nil, "is ignored: the recycle module is not loaded"},
 		{"fruit", section("m", "path", "/srv/m", "valid users", "alice", "vfs objects", "catia fruit streams_xattr", "fruit:metadata", "stream", "fstype", "NTFS"),
 			StatusPartial, func(c *Candidate) bool { return len(c.Dropped) == 5 }, "vfs module fruit"},
+		{"time machine", section("tm", "path", "/srv/tm", "valid users", "alice", "write list", "alice", "vfs objects", "catia fruit streams_xattr",
+			"fruit:time machine", "Yes", "fruit:time machine max size", "1T", "fruit:metadata", "netatalk"),
+			StatusPartial, func(c *Candidate) bool {
+				s := c.Share.SMB
+				return s.TimeMachine && s.TimeMachineMaxGB == 1024 && len(c.Replaced) == 1 && len(c.Dropped) == 1 && c.Dropped[0] == "vfs module catia"
+			}, "fruit:metadata = netatalk (diskyard's Time Machine settings are used)"},
+		{"time machine without fruit loaded", section("tm", "path", "/srv/tm", "valid users", "alice", "fruit:time machine", "yes"),
+			StatusPartial, func(c *Candidate) bool { return !c.Share.SMB.TimeMachine }, "fruit:time machine = yes"},
+		{"time machine size in odd units", section("tm", "path", "/srv/tm", "valid users", "alice", "vfs objects", "fruit streams_xattr",
+			"fruit:time machine", "yes", "fruit:time machine max size", "1500M"),
+			StatusBlocked, nil, "whole GB"},
 		{"unknown module", section("m", "path", "/srv/m", "valid users", "alice", "vfs objects", "shell_snap"),
 			StatusBlocked, nil, "vfs module shell_snap"},
 		{"unknown module option", section("m", "path", "/srv/m", "valid users", "alice", "worm:grace_period", "10"),
@@ -312,6 +323,16 @@ func TestFromSamba(t *testing.T) {
 			if err := c.Share.Validate(); err != nil {
 				t.Errorf("%s: an importable share does not validate: %v", tt.name, err)
 			}
+		}
+	}
+}
+
+func TestSizeGB(t *testing.T) {
+	for v, want := range map[string]int{"500G": 500, "500g": 500, "2T": 2048, "1P": 1048576, "1048576M": 1024, "536870912000": 500,
+		"1500M": 0, "0G": 0, "": 0, "G": 0, "2P": 0, "-1G": 0, "1.5T": 0, "18446744073709551615P": 0} {
+		got, ok := sizeGB(v)
+		if got != want || ok != (want > 0) {
+			t.Errorf("%q: %d %v, want %d", v, got, ok, want)
 		}
 	}
 }

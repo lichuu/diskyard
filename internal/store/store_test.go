@@ -47,40 +47,55 @@ func TestDamagedFileIsAnError(t *testing.T) {
 	}
 }
 
-// Settings a share no longer has are dropped on load and gone after the next
-// save; an unknown setting beside them is still damage.
-func TestRetiredSMBFieldsAreDropped(t *testing.T) {
-	share := `{"name": "backup", "path": "/mnt/backup", "smb": {"enabled": true, "access": "private",
-		"users": {"alice": "rw"}, "timeMachine": true, "timeMachineMaxGB": 500, "recycleBin": false}}`
-	dir := t.TempDir()
-	s := &Store{Path: filepath.Join(dir, "state.json")}
-	if err := os.WriteFile(s.Path, []byte(`{"revision": 3, "shares": [`+share+`]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, err := s.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Revision != 3 || len(st.Shares) != 1 || st.Shares[0].Name != "backup" || !st.Shares[0].SMB.Enabled || st.Shares[0].SMB.Users["alice"] != "rw" {
-		t.Fatalf("got %+v", st)
-	}
-	if err := s.Save(st); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(s.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "timeMachine") {
-		t.Fatalf("saved state still has the retired fields:\n%s", data)
+// Time Machine was in the state file, then removed (63fe113, which dropped
+// the two fields on load), and is back. A file written before the removal
+// loads with Time Machine as it was saved; one written after it loads with
+// Time Machine off; both save and load again unchanged. Any other unknown
+// field is still damage.
+func TestTimeMachineStateFiles(t *testing.T) {
+	before := `{"name": "backup", "path": "/mnt/backup", "comment": "", "smb": {"enabled": true, "browseable": true, "access": "private",
+		"users": {"alice": "rw"}, "forceUser": "", "forceGroup": "", "createMask": "", "directoryMask": "",
+		"timeMachine": true, "timeMachineMaxGB": 500, "recycleBin": false}, "nfs": {"enabled": false, "clients": [], "fsid": 0}}`
+	after := `{"name": "backup", "path": "/mnt/backup", "comment": "", "smb": {"enabled": true, "browseable": true, "access": "private",
+		"users": {"alice": "rw"}, "forceUser": "", "forceGroup": "", "createMask": "", "directoryMask": "",
+		"recycleBin": false, "windowsAcls": false, "audit": false}, "nfs": {"enabled": false, "clients": [], "fsid": 0}}`
+	for _, tt := range []struct {
+		name, share string
+		tm          bool
+		maxGB       int
+	}{{"before the removal", before, true, 500}, {"after the removal", after, false, 0}} {
+		dir := t.TempDir()
+		s := &Store{Path: filepath.Join(dir, "state.json")}
+		if err := os.WriteFile(s.Path, []byte(`{"revision": 3, "shares": [`+tt.share+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.Load()
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		sh := st.Shares[0]
+		if st.Revision != 3 || sh.Name != "backup" || sh.SMB.Users["alice"] != "rw" || sh.SMB.TimeMachine != tt.tm || sh.SMB.TimeMachineMaxGB != tt.maxGB {
+			t.Fatalf("%s: got %+v", tt.name, st)
+		}
+		if err := st.Validate(); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if err := s.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		again, err := s.Load()
+		if err != nil || again.Shares[0].SMB.TimeMachine != tt.tm || again.Shares[0].SMB.TimeMachineMaxGB != tt.maxGB {
+			t.Fatalf("%s: after a save: %+v %v", tt.name, again, err)
+		}
 	}
 
-	bad := strings.Replace(share, `"recycleBin": false`, `"recycleBin": false, "shadowCopy": true`, 1)
+	bad := strings.Replace(before, `"recycleBin": false`, `"recycleBin": false, "shadowCopy": true`, 1)
+	s := &Store{Path: filepath.Join(t.TempDir(), "state.json")}
 	if err := os.WriteFile(s.Path, []byte(`{"revision": 3, "shares": [`+bad+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := s.Load(); err == nil {
-		t.Fatalf("unknown field beside a retired one: want error, got %+v", st)
+		t.Fatalf("unknown field: want error, got %+v", st)
 	}
 }
 

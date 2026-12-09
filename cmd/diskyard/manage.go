@@ -253,6 +253,8 @@ func (c *cli) share(args []string) error {
 		return c.shareClients(rest)
 	case "audit":
 		return c.shareAudit(rest)
+	case "time-machine":
+		return c.shareTimeMachine(rest)
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usage)
 		return nil
@@ -364,6 +366,7 @@ func shareRows(sh model.Share) [][]string {
 			[]string{"create mask", or(s.CreateMask)},
 			[]string{"directory mask", or(s.DirectoryMask)},
 			[]string{"recycle bin", onOff(s.RecycleBin)},
+			[]string{"time machine", timeMachineText(s)},
 			[]string{"windows permissions", onOff(s.WindowsACLs)},
 			[]string{"audit log", onOff(s.Audit)},
 			[]string{"previous versions", onOff(s.PreviousVersions)},
@@ -458,6 +461,8 @@ type shareFlags struct {
 	nfs                                                             nfsFlag
 	public, private, hidden, noSMB, noNFS, dryRun                   bool
 	recycleBin, windowsACLs, audit, disconnect, previousVersions    bool
+	timeMachine                                                     bool
+	timeMachineMaxGB                                                int
 	nfsSnapshots                                                    bool
 	options, noOptions                                              listFlag
 	fromJSON                                                        string
@@ -468,7 +473,7 @@ type shareFlags struct {
 
 // smbFields are the flags that describe the SMB side of a share.
 var smbFields = []string{"rw", "ro", "public", "private", "hidden", "force-user", "force-group", "create-mask", "directory-mask",
-	"recycle-bin", "windows-acls", "audit", "previous-versions", "option", "no-option"}
+	"recycle-bin", "windows-acls", "audit", "previous-versions", "option", "no-option", "time-machine", "time-machine-max-gb"}
 
 // fieldFlags are the flags --from-json cannot be combined with.
 var fieldFlags = append([]string{"path", "comment", "no-smb", "nfs", "no-nfs", "nfs-snapshots"}, smbFields...)
@@ -485,6 +490,8 @@ func (f *shareFlags) define(fs *flag.FlagSet, set bool) {
 	fs.StringVar(&f.createMask, "create-mask", "", "permissions for new files, four octal digits such as 0664")
 	fs.StringVar(&f.directoryMask, "directory-mask", "", "permissions for new directories, four octal digits such as 0775")
 	fs.BoolVar(&f.recycleBin, "recycle-bin", false, "move files deleted over SMB to .recycle/<user> in the share; nothing empties it")
+	fs.BoolVar(&f.timeMachine, "time-machine", false, "let Macs back up to the share with Time Machine (beta, not yet tried with a real Mac; please report how it goes); needs private access, not with --recycle-bin")
+	fs.IntVar(&f.timeMachineMaxGB, "time-machine-max-gb", 0, "the most Time Machine may use, in GB; 0 is no limit; a size limit on the folder itself also applies, and the smaller wins")
 	fs.BoolVar(&f.windowsACLs, "windows-acls", false, "let Windows clients see and edit file permissions (needs xattrs and POSIX ACLs)")
 	fs.BoolVar(&f.audit, "audit", false, "log who makes folders, renames and deletes what over SMB (not files written) to the journal (journalctl -t smbd_audit)")
 	fs.BoolVar(&f.previousVersions, "previous-versions", false, "show the share's snapshots in Windows as Previous Versions (the folder must be a ZFS dataset or Btrfs subvolume of its own)")
@@ -626,6 +633,16 @@ func (f *shareFlags) apply(sh *model.Share) {
 	}
 	if g["recycle-bin"] {
 		s.RecycleBin = f.recycleBin
+	}
+	if g["time-machine"] {
+		s.TimeMachine = f.timeMachine
+		if !f.timeMachine && !g["time-machine-max-gb"] {
+			// Turning Time Machine off drops its limit with it.
+			s.TimeMachineMaxGB = 0
+		}
+	}
+	if g["time-machine-max-gb"] {
+		s.TimeMachineMaxGB = f.timeMachineMaxGB
 	}
 	if g["windows-acls"] {
 		s.WindowsACLs = f.windowsACLs
