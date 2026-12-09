@@ -58,7 +58,8 @@ The screenshots here are of the demo, so everything in them is sample data.
 - Per share: a recycle bin, Windows permissions, a log of who created,
   renamed or deleted what, and Previous Versions from snapshots.
 - Give a share a ZFS dataset or Btrfs subvolume of its own, with a size limit
-  and scheduled snapshots. See [Datasets, limits and snapshots](docs/snapshots.md).
+  and scheduled snapshots, and copy a file or folder back from a snapshot.
+  See [Datasets, limits and snapshots](docs/snapshots.md).
 
 ### Storage
 
@@ -149,7 +150,8 @@ The package installs Samba with it and starts nothing by itself.
     diskyard setup                    # adds the include line to smb.conf
     install -m 0644 packaging/diskyard.service packaging/diskyard-smart.service \
         packaging/diskyard-maintenance@.service packaging/diskyard-volume@.service \
-        packaging/diskyard-snapshot@.service /etc/systemd/system/
+        packaging/diskyard-snapshot@.service packaging/diskyard-restore@.service \
+        /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable --now diskyard
 
@@ -205,8 +207,7 @@ Not built yet, roughly in this order:
 1. Setting up backups and snapshot schedules from the page. Today they are
    written in the config file.
 2. Btrfs and LVM in the storage view.
-3. Restore a share from a snapshot (roll back, or copy a folder back).
-4. Replacing or adding a disk: diskyard works out and shows the exact
+3. Replacing or adding a disk: diskyard works out and shows the exact
    commands, and a person runs them.
 
 ## Licence

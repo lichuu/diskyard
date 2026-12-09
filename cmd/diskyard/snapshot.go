@@ -24,7 +24,14 @@ const snapshotUsage = `usage: diskyard snapshot list SHARE [--json]   the share'
        diskyard snapshot history SHARE       the share's last 50 scheduled runs (--json)
        diskyard snapshot log SHARE           the end of the latest scheduled run's log
        diskyard snapshot run SHARE           take what the schedule says is due and prune
-                                             (what diskyard-snapshot@SHARE.service runs)`
+                                             (what diskyard-snapshot@SHARE.service runs)
+       diskyard snapshot ls SHARE SNAPSHOT [PATH] [--json]
+                                             list a folder of a snapshot (its top without PATH)
+       diskyard snapshot restore SHARE SNAPSHOT PATH
+                                             copy a file or folder out of the snapshot back into
+                                             the share at the same place; never over anything
+                                             (put -- before a PATH that starts with a dash)
+       diskyard snapshot restore-run SHARE   what diskyard-restore@SHARE.service runs`
 
 const volumeUsage = `usage: diskyard volume list [--json] [--refresh]  every share's folder: kind, size, limit, snapshots
        diskyard volume limit SHARE SIZE|none        set or remove the limit of a share's dataset or
@@ -60,6 +67,12 @@ func (c *cli) snapshot(args []string) error {
 		return c.snapshotLog(rest)
 	case "run":
 		return c.snapshotRun(rest)
+	case "ls":
+		return c.snapshotLs(rest)
+	case "restore":
+		return c.snapshotRestore(rest)
+	case "restore-run":
+		return c.snapshotRestoreRun(rest)
 	}
 	return usagef("unknown snapshot command %q\n%s", sub, snapshotUsage)
 }

@@ -808,6 +808,9 @@ func (a *App) volumeChange(ctx context.Context, req volumeRequest) (volumeResult
 	if _, _, ok := model.ParseSnapshotName(req.Snapshot); !ok {
 		return res, invalid("%s was not made by diskyard, so diskyard does not delete it; delete it with the tool that made it.", req.Snapshot)
 	}
+	if a.restoreRunning(sh.Name, req.Snapshot) {
+		return res, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is going on; delete the snapshot when it has finished.", req.Snapshot)}
+	}
 	return res, a.Sys.RemoveSnapshot(ctx, v, req.Snapshot)
 }
 

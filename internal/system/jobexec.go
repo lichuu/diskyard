@@ -44,6 +44,9 @@ type JobCommand struct {
 	// SplitCR also ends a line at a carriage return, for a program that
 	// redraws a progress line (snapraid); empty lines are then dropped.
 	SplitCR bool
+	// ExtraFiles are passed to the program as descriptors 3 and up (a
+	// restore hands cp the two folders it copies between).
+	ExtraFiles []*os.File
 	// StopGrace is how long the program has after SIGTERM before it and
 	// its group are killed; zero is 30 seconds.
 	StopGrace time.Duration
@@ -98,6 +101,7 @@ func (JobExec) Run(ctx context.Context, c JobCommand) (int, error) {
 	cmd := exec.CommandContext(ctx, c.Program, c.Args...)
 	cmd.Env = append([]string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + homeDir()}, c.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.ExtraFiles = c.ExtraFiles
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = stopGrace
 	if c.StopGrace > 0 {

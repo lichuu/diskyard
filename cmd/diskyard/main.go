@@ -72,6 +72,15 @@ commands:
   snapshot history SHARE  the share's last 50 scheduled runs (--json)
   snapshot log SHARE      the end of the latest scheduled run's log
   snapshot run SHARE      what diskyard-snapshot@SHARE.service runs (as root)
+  snapshot ls SHARE SNAPSHOT [PATH]
+                          list a folder of a snapshot: names, sizes, times (--json)
+  snapshot restore SHARE SNAPSHOT PATH
+                          copy a file or folder out of a snapshot back into the share at
+                          the same place, keeping owners, times and extended attributes;
+                          beside what is there now, under a name saying where it came
+                          from, never over it (-- before a PATH starting with a dash)
+  snapshot restore-run SHARE
+                          what diskyard-restore@SHARE.service runs (as root)
   user list [--json]      list the share users and who each one belongs to
   user add NAME           add a share user; the password is read as one line from stdin
   user passwd NAME        change a share user's password, read as one line from stdin
@@ -162,7 +171,7 @@ share add and share set:
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
 status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run or verify), clients, alerts,
-log, import, service, schedule, volume (but not volume do), snapshot (but not snapshot run) and mcp also take --dev DIR,
+log, import, service, schedule, volume (but not volume do), snapshot (but not snapshot run or restore-run) and mcp also take --dev DIR,
 the fake host serve --dev uses
 `
 
@@ -347,6 +356,7 @@ func (c *cli) serve(args []string) error {
 	// The web service is sandboxed and cannot mount, snapshot or set
 	// limits: diskyard-volume@.service makes those changes for it.
 	a.VolumeHelper = sys.Root == ""
+	a.Serving = true
 	ws := web.New(a, hash, sys.Cfg.SecureCookies, version, logger)
 	// HTTPS without a reverse proxy: the pair is loaded now, so a bad one
 	// stops serve here, and again on each change while serving.

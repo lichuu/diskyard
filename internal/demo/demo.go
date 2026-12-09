@@ -25,6 +25,9 @@ const (
 	// MaxFolders caps the folders visitors create; every reset removes
 	// them.
 	MaxFolders = 24
+	// MaxRestores caps the restores from snapshots into each share; every
+	// reset clears the count and the restored copies.
+	MaxRestores = 20
 )
 
 // Folders are the directories under the share root; photos is left unshared
@@ -159,6 +162,8 @@ func Open(ctx context.Context, dir string) (*app.App, error) {
 	a.PushOff = true
 	// Nor may a visitor set up a destination for alerts or a heartbeat.
 	a.NoOutbound = true
+	a.Serving = true
+	a.Limits.Restores = MaxRestores
 	if _, err := Reset(ctx, a); err != nil {
 		return nil, err
 	}

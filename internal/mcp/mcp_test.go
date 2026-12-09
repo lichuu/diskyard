@@ -211,7 +211,8 @@ func TestToolsList(t *testing.T) {
 		"get_smb_options", "get_share_clients", "preview_schedule", "get_volumes", "list_snapshots", "get_folder_options"}
 	// preview_import is a read, offered only where changes are.
 	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder", "run_backup", "start_pool_operation", "stop_pool_operation",
-		"preview_import", "import_shares", "start_service", "test_backup_ssh", "create_snapshot", "delete_snapshot", "set_share_limit"}
+		"preview_import", "import_shares", "start_service", "test_backup_ssh", "create_snapshot", "delete_snapshot", "set_share_limit",
+		"restore_from_snapshot"}
 	for _, allow := range []bool{false, true} {
 		tools := toolNames(t, newSession(t, allow))
 		want := append([]string{}, reads...)

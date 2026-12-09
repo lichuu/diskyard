@@ -12,7 +12,8 @@ check() { # check "name" command...
 	if "$@" >/tmp/check.out 2>&1; then ok "$name"; else bad "$name"; sed 's/^/        /' /tmp/check.out | tail -15; fi
 }
 units="diskyard.service diskyard-smart.service diskyard-maintenance@.service diskyard-volume@.service
-diskyard-snapshot@.service diskyard-backup@.service diskyard-backup-verify@.service diskyard-backup-ssh@.service"
+diskyard-snapshot@.service diskyard-restore@.service diskyard-backup@.service diskyard-backup-verify@.service
+diskyard-backup-ssh@.service"
 
 # Every file on the system but the package managers' own books, caches,
 # logs and the pseudo file systems.

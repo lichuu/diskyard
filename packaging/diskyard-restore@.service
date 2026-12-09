@@ -1,0 +1,45 @@
+[Unit]
+Description=diskyard: restore from a snapshot of share %i
+After=zfs.target
+
+[Service]
+Type=oneshot
+# %i is the share's name in lower case. The web service writes the request
+# (which snapshot, which file or folder, who asked) to
+# /var/lib/diskyard/snapshots/SHARE/restore/request.json and runs
+# "systemctl start --no-block" on this unit, so a copy of many hours never
+# runs inside the web service and survives its restart. "diskyard snapshot
+# restore SHARE SNAPSHOT PATH" makes the same copy itself. One restore per
+# share at a time: the run holds the share's restore lock. The copy is
+# made by cp in a private folder inside the destination, then renamed into
+# place under a name nothing has; nothing that is there is ever replaced
+# (see DESIGN.md, "Restoring from a snapshot").
+ExecStart=/usr/local/bin/diskyard snapshot restore-run --config /etc/diskyard/config.json %i
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle
+
+# No mount namespace, as in diskyard-snapshot@.service: a ZFS snapshot is
+# mounted on demand when .zfs/snapshot/NAME is opened, and that mount must
+# be the host's. So no ProtectSystem, ProtectHome, PrivateTmp or
+# PrivateDevices; everything below narrows root without one.
+NoNewPrivileges=yes
+# Reading a snapshot and writing a share need no device.
+DevicePolicy=closed
+# A faithful copy keeps owner, group, mode, times and extended attributes,
+# whoever owns the files: CAP_CHOWN, CAP_FOWNER and CAP_FSETID for the
+# owner, mode and set-id bits; CAP_DAC_* to read and write any file;
+# CAP_SYS_ADMIN to write security.* attributes, such as the Windows ACL
+# Samba keeps in security.NTACL (cp fails loudly without it rather than
+# drop the ACL).
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0022

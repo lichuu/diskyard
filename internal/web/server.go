@@ -445,6 +445,12 @@ func (s *Server) baseRoutes() map[string]http.HandlerFunc {
 		"POST /api/oauth/requests/{id}/deny":             s.handleAuthDeny,
 		"GET /api/oauth/grants":                          s.handleGrants,
 		"DELETE /api/oauth/grants/{id}":                  s.handleRevokeGrant,
+
+		// Restoring from a snapshot (restore.go).
+		"GET /api/shares/{name}/snapshots/{snapshot}/files":    s.handleSnapshotFiles,
+		"POST /api/shares/{name}/snapshots/{snapshot}/restore": s.handleRestore,
+		"GET /api/shares/{name}/restore":                       s.handleLatestRestore,
+
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -522,6 +528,10 @@ var adminGETs = map[string]bool{
 	// Where alerts go in detail (mail server, user name, chat); viewers
 	// see names and kinds in GET /api/alerts.
 	"GET /api/settings/alerts": true,
+	// A snapshot's files and the latest restore name the share's files;
+	// a viewer sees folder names only (GET /api/folders).
+	"GET /api/shares/{name}/snapshots/{snapshot}/files": true,
+	"GET /api/shares/{name}/restore":                    true,
 }
 
 // keyRoutes manage API keys. They need an interactive admin session: never a

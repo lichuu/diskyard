@@ -379,6 +379,7 @@ is work for them.
 | `diskyard-maintenance@.service` | Runs pool scrubs, checks and syncs. |
 | `diskyard-volume@.service` | Makes ZFS datasets and Btrfs subvolumes, sets their limits, and takes or deletes a snapshot by hand. |
 | `diskyard-snapshot@.service` | Takes the scheduled snapshots and prunes the old ones. |
+| `diskyard-restore@.service` | Copies a file or folder back from a snapshot. Without it, Restore on the page says the unit is missing; `diskyard snapshot restore` still works. |
 
 Backups that diskyard runs have three more units. See
 [Backups](backups.md#running-backups).

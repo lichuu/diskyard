@@ -45,6 +45,9 @@ run --run shares-delete signin 'row=scans' 'click=button|Delete share' 'click=bu
 "$v" state shares-delete >/dev/null
 run --run users-delete signin 'click=button|Share users' 'click=button|Delete' 'click=button|Delete user' 'see=Deleted user scanner' 'see=No users yet' shot=deleted
 run --run keys signin 'click=button|API keys' 'see=No keys yet' 'fill=Name|assistant' 'click=button|Create key' 'see=Copy the key assistant now' shot=made 'click=button|Done' 'see=Looks only' 'see=never used' shot=list 'click=button|Revoke' 'click=button|Revoke key' 'see=Revoked the key assistant' 'see=No keys yet'
+# A viewer may not browse a snapshot's files, read the latest restore, or
+# restore: a viewer key gets 403 on all three (before any share is looked up).
+run --run snapshot-viewer signin "js=fetch('api/keys',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'viewer-check',role:'viewer'})}).then(r=>r.json()).then(d=>{window.vk=d.key;window.vid=d.entry.id;return !!d.key})" "true=Promise.all([fetch('api/shares/media/snapshots/x/files',{credentials:'omit',headers:{Authorization:'Bearer '+window.vk}}),fetch('api/shares/media/restore',{credentials:'omit',headers:{Authorization:'Bearer '+window.vk}}),fetch('api/shares/media/snapshots/x/restore',{method:'POST',credentials:'omit',headers:{Authorization:'Bearer '+window.vk,'Content-Type':'application/json'},body:'{\"path\":\"a\"}'})]).then(async rs=>rs.every(r=>r.status===403)&&(await rs[0].text()).includes('Only an admin can see this.'))" "js=fetch('api/keys/'+window.vid,{method:'DELETE'}).then(r=>r.status)"
 # Live updates: a change made behind the page's back (here, straight to the
 # API) shows up without anything being pressed.
 run --run live signin 'click=button|Share users' 'gone=livetest' "js=fetch('api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'livetest',password:'live-pass-1'})}).then(r=>r.status)" 'see=livetest' shot=arrived "js=fetch('api/users/livetest',{method:'DELETE'}).then(r=>r.status)" 'gone=livetest'
@@ -159,6 +162,22 @@ run --run import-phone --phone --dark 'click=button|Open the demo' 'see=already 
 run --run share-samba 'click=button|Open the demo' 'row=documents' 'see=alice and bob are connected to this share.' look=editor shot=editor "js=document.querySelectorAll('dialog details').forEach(d=>d.open=true)" 'select=Add a setting|veto files' 'fill=veto files|/*.tmp/' 'see=veto files = /*.tmp/' 'select=Add a setting|hosts allow' 'fill=hosts allow|not a host %h' 'see=Not ready to save' look=added shot=added 'click=button|Remove hosts allow' 'click=button|See recent changes' 'see=Renamed' 'see=Scan 0412.pdf → Taxes/2026/Receipts.pdf' look=audit shot=audit 'click=button|Close' 'toggle=Disconnect people when saving' 'click=button|Save share' 'see=Saved share documents' shot=saved
 run --run share-samba-phone --phone 'click=button|Open the demo' 'row=media' "js=document.querySelectorAll('dialog details').forEach(d=>d.open=true)" 'see=More Samba settings (2)' look=editor shot=editor
 run --run test-ssh --narrow 'click=button|Open the demo' goto=backups 'click=button|Test SSH' 'see=in under a second' look=ssh shot=ssh
+# These run before "snapshots", which lowers media's limit below what the demo
+# pretends it uses, after which a restore is refused for want of room.
+# Restoring from a snapshot: browse the newest snapshot of media (its first
+# Browse button, as snapshot times move with the clock), then put a deleted
+# file back under its own name and a changed one beside the one there now.
+browse="js=document.querySelector('dialog.joblog .snaplist .act .btn:not(.danger)').click()"
+snapbrowse=('click=button|Open the demo' 'row=media' 'click=button|See snapshots' 'see=Getting a file back' look=list shot=list "$browse" 'see=Read-only.' 'see=Notes.txt' look=top shot=top 'click=button|Films' 'see=Wedding.mkv' 'see=Holiday 2025.mkv' look=folder shot=folder)
+run --run snapshot-browse "${snapbrowse[@]}" 'click=button|media' 'see=Notes.txt' 'click=button|All snapshots' 'see=Getting a file back' aria=back
+run --run snapshot-browse-wide --fold-wide "${snapbrowse[@]}"
+run --run snapshot-browse-fold --fold-open "${snapbrowse[@]}"
+run --run snapshot-browse-phone --phone --dark "${snapbrowse[@]}"
+run --run snapshot-browse-narrow --narrow "${snapbrowse[@]}"
+run --run snapshot-restore 'click=button|Open the demo' 'row=media' 'click=button|See snapshots' 'see=Getting a file back' "$browse" 'click=button|Films' 'click=button|Restore Wedding.mkv' 'see=will be put back in Films. Nothing that is there now is changed.' look=confirm shot=confirm 'click=button|Restore' 'see=Put Wedding.mkv back in Films.' look=done shot=done
+run --run snapshot-restore-beside --phone 'click=button|Open the demo' 'row=media' 'click=button|See snapshots' 'see=Getting a file back' "$browse" 'click=button|Restore Notes.txt' 'see=will be put back in media. Nothing that is there now is changed.' look=confirm shot=confirm 'click=button|Restore' 'see=beside the one there now' look=done shot=done
+# Paths a client could use to escape: each refused with 422 before anything runs.
+run --run snapshot-refused 'click=button|Open the demo' "true=fetch('api/shares/media/snapshots').then(r=>r.json()).then(d=>Promise.all(['../etc/passwd','/etc/passwd','Films/../../x','','.zfs/snapshot'].map(p=>fetch('api/shares/media/snapshots/'+encodeURIComponent(d.snapshots[0].name)+'/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p})}).then(r=>r.status)))).then(s=>s.every(x=>x===422))" "true=fetch('api/shares/media/snapshots').then(r=>r.json()).then(d=>fetch('api/shares/media/snapshots/'+encodeURIComponent(d.snapshots[0].name)+'/files?path=..')).then(r=>r.status===422)"
 # Datasets, size limits and snapshots: what a share's folder is, changing its
 # limit, taking and deleting a snapshot, the scheduled runs, the two switches
 # that show snapshots to clients, and making a new folder as a dataset.

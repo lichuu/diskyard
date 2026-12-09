@@ -1,11 +1,12 @@
 <script lang="ts">
   // The snapshots of one share: what there is, taking one now, deleting one
-  // diskyard made, and what the scheduled runs did.
+  // diskyard made, what the scheduled runs did, and browsing one to put a
+  // file or folder back (admins only: file names are not for viewers).
   import { onDestroy, untrack } from 'svelte';
   import { api, asApiError } from '../lib/api';
   import { ago, bytes, snapshotRhythm, took, until, whenShort } from '../lib/format';
   import { canChange, confirm, fail, onLive, toast } from '../lib/store.svelte';
-  import type { Snapshot, SnapshotList, SnapshotRun, Volume } from '../lib/types';
+  import type { RestoreRecord, Snapshot, SnapshotEntry, SnapshotFiles, SnapshotList, SnapshotRun, Volume } from '../lib/types';
   import Modal from './Modal.svelte';
 
   let { share, onclose, onchange }: { share: string; onclose: () => void; onchange?: (v: Volume) => void } = $props();
@@ -31,7 +32,93 @@
     }
   }
   load();
-  onDestroy(onLive('snapshots', load));
+  onDestroy(
+    onLive('snapshots', () => {
+      load();
+      if (canChange()) readRestore();
+    }),
+  );
+
+  // ---- browsing a snapshot and restoring from it
+  let browsing = $state<Snapshot | null>(null);
+  let folder = $state('');
+  let files = $state<SnapshotFiles | null>(null);
+  let filesError = $state('');
+  let latest = $state<RestoreRecord | null>(null);
+  let poll: ReturnType<typeof setInterval> | undefined;
+  const running = $derived(latest?.outcome === 'running');
+  const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+
+  // settle takes the latest restore; one that was running and has now
+  // finished says how it went.
+  function settle(r: RestoreRecord | null) {
+    const was = latest;
+    latest = r;
+    if (was?.outcome === 'running' && r && r.started === was.started && r.outcome !== 'running') toast(r.result, r.outcome === 'failed');
+    if (r?.outcome === 'running' && !poll) poll = setInterval(readRestore, 1500);
+    if (r?.outcome !== 'running' && poll) {
+      clearInterval(poll);
+      poll = undefined;
+    }
+  }
+  async function readRestore() {
+    try {
+      settle((await api<{ restore: RestoreRecord | null }>('GET', `shares/${encodeURIComponent(share)}/restore`)).restore);
+    } catch (err) {
+      if (asApiError(err).status === 401) {
+        onclose();
+        fail(err);
+      }
+    }
+  }
+  if (canChange()) readRestore();
+  onDestroy(() => poll && clearInterval(poll));
+
+  async function open(s: Snapshot, path: string) {
+    if (browsing?.name !== s.name) files = null;
+    browsing = s;
+    filesError = '';
+    try {
+      const f = await api<SnapshotFiles>('GET', `${base}/${encodeURIComponent(s.name)}/files?path=${encodeURIComponent(path)}`);
+      files = f;
+      folder = path;
+      settle(f.restore);
+    } catch (err) {
+      const a = asApiError(err);
+      if (a.status === 401) {
+        onclose();
+        fail(a);
+      } else filesError = a.message;
+    }
+  }
+  function back() {
+    browsing = null;
+    files = null;
+    folder = '';
+    filesError = '';
+  }
+
+  // "1 March 02:00": when a snapshot was taken, for sentences.
+  const dayTime = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const kindWords: Record<string, string> = { folder: 'Folder', file: 'File', link: 'Link', other: 'Other' };
+
+  async function restore(e: SnapshotEntry) {
+    const s = browsing;
+    if (!s) return;
+    const path = join(folder, e.name);
+    const into = folder ? folder.slice(folder.lastIndexOf('/') + 1) : share;
+    const ok = await confirm(
+      `Restore ${e.name}?`,
+      `${e.name} from ${dayTime(files?.taken ?? s.created)} will be put back in ${into}. Nothing that is there now is changed.`,
+      'Restore',
+    );
+    if (!ok) return;
+    try {
+      settle(await api<RestoreRecord>('POST', `${base}/${encodeURIComponent(s.name)}/restore`, { path }));
+    } catch (err) {
+      fail(err);
+    }
+  }
 
   const vol = $derived(view?.volume);
   const list = $derived(view?.snapshots ?? []);
@@ -91,7 +178,7 @@
 
 <Modal kind="joblog" label={`Snapshots of ${share}`} {onclose}>
   <div class="bar">
-    <h2>Snapshots</h2>
+    <h2>{browsing ? 'Snapshot' : 'Snapshots'}</h2>
     <div class="spacer"></div>
     <button class="btn quiet" type="button" onclick={onclose}>Close</button>
   </div>
@@ -100,6 +187,70 @@
       <p class="error">{error}</p>
     {:else if !view || !vol}
       <p class="muted">Reading the snapshots…</p>
+    {:else if browsing}
+      {@const taken = files?.taken ?? browsing.created}
+      {@const parts = folder ? folder.split('/') : []}
+      <nav class="crumbs" aria-label="Where in the snapshot">
+        <button class="btn quiet" type="button" onclick={back}>All snapshots</button>
+        <span aria-hidden="true">/</span>
+        {#if parts.length}
+          <button class="btn quiet" type="button" onclick={() => browsing && open(browsing, '')}>{share}</button>
+        {:else}
+          <span aria-current="page">{share}</span>
+        {/if}
+        {#each parts as p, i (i)}
+          <span aria-hidden="true">/</span>
+          {#if i < parts.length - 1}
+            <button class="btn quiet" type="button" onclick={() => browsing && open(browsing, parts.slice(0, i + 1).join('/'))}>{p}</button>
+          {:else}
+            <span aria-current="page">{p}</span>
+          {/if}
+        {/each}
+      </nav>
+      <p class="small muted">As it was {ago(taken)}, on {whenShort(taken)}. Read-only.</p>
+      {#if latest}
+        <p class="small {latest.outcome === 'failed' ? 'bad' : 'muted'}" aria-live="polite">
+          {latest.outcome === 'running' ? `Restoring ${latest.path}…` : `Last restore, ${ago(latest.finished ?? latest.started)}: ${latest.result}`}
+        </p>
+      {/if}
+      {#if filesError}
+        <p class="error">{filesError}</p>
+      {:else if !files}
+        <p class="muted">Reading the snapshot…</p>
+      {:else if !files.entries?.length}
+        <p class="muted">This folder is empty in the snapshot.</p>
+      {:else}
+        <ul class="snaplist filelist">
+          {#each files.entries as e (e.name)}
+            {@const here = running && latest?.snapshot === browsing.name && latest?.path === join(folder, e.name)}
+            <li>
+              <span class="name">
+                {#if e.kind === 'folder'}
+                  <button class="open" type="button" onclick={() => browsing && open(browsing, join(folder, e.name))}>{e.name}</button>
+                {:else}
+                  {e.name}
+                {/if}
+                {#if e.kind === 'link'}<small class="path">to {e.target}</small>{/if}
+              </span>
+              <span class="meta muted">
+                <span class="kind">{kindWords[e.kind] ?? e.kind}</span>
+                <span class="mod">{e.modified ? whenShort(e.modified) : ''}</span>
+                <span class="size">{e.kind === 'file' ? bytes(e.sizeBytes) : ''}</span>
+              </span>
+              <span class="act">
+                {#if here}
+                  <span class="state unknown">Restoring…</span>
+                {:else if e.canRestore}
+                  <button class="btn quiet" type="button" disabled={running} aria-label={`Restore ${e.name}`} onclick={() => restore(e)}>Restore</button>
+                {/if}
+              </span>
+            </li>
+          {/each}
+        </ul>
+        {#if files.more || files.entries.length < files.total}
+          <p class="muted small">Showing the first {files.entries.length} of {files.more ? `more than ${files.total}` : files.total}.</p>
+        {/if}
+      {/if}
     {:else}
       {@const sn = vol.snapshots}
       <div class="snaphead">
@@ -115,10 +266,11 @@
       {#if sn.startError}<p class="small bad">{sn.startError}</p>{/if}
       {#if sn.listError}<p class="small bad">{sn.listError}</p>{/if}
       {#if sn.lastRun && !['ok', 'running'].includes(sn.lastRun.outcome)}<p class="small bad">The last scheduled run {sn.lastRun.outcome === 'failed' ? 'failed' : 'had a warning'}: {sn.lastRun.result}</p>{/if}
+      {#if latest?.outcome === 'running'}<p class="small muted" aria-live="polite">Restoring {latest.path} from the snapshot of {whenShort(latest.taken ?? latest.started)}…</p>{/if}
 
       <details>
         <summary>Getting a file back</summary>
-        <p>Each snapshot holds the files as they were then. Copy what you need out of one; diskyard never rolls a share back.</p>
+        <p>Each snapshot holds the files as they were then. {canChange() ? 'Browse one to put a file or folder back, or copy' : 'Copy'} what you need out of one; diskyard never rolls a share back.</p>
         <dl class="facts">
           <dt>On the server</dt><dd><span class="path">{vol.path}/{vol.snapshotDir}</span></dd>
           {#if vol.previousVersions.enabled}<dt>Over SMB</dt><dd>{vol.previousVersions.where}</dd>{/if}
@@ -134,6 +286,9 @@
               <span class="kind muted">{kindOf(s)}</span>
               <span class="holds muted" title="What deleting only this snapshot would free">{s.usedBytes != null ? bytes(s.usedBytes) : ''}</span>
               <span class="act">
+                {#if canChange()}
+                  <button class="btn quiet" type="button" aria-label={`Browse the snapshot from ${whenShort(s.created)}`} onclick={() => open(s, '')}>Browse</button>
+                {/if}
                 {#if canChange() && s.canDelete}
                   <button class="btn quiet danger" type="button" aria-label={`Delete the snapshot from ${whenShort(s.created)}`} onclick={() => remove(s)}>Delete</button>
                 {/if}

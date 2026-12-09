@@ -81,12 +81,18 @@ type App struct {
 	events  broker
 	push    pushState
 	vols    volumeState
+	// restores serialises starting restores from snapshots (restore.go).
+	restores restoreState
 	// VolumeHelper makes dataset, subvolume and snapshot changes go
 	// through diskyard-volume@.service and waits for it. "diskyard serve"
 	// sets it on a real host: the web service has neither the privilege
 	// nor the host's mount namespace to make them. The command line runs
 	// as root and makes them itself.
 	VolumeHelper bool
+	// Serving is set by a long-running server ("diskyard serve", the
+	// demo): a restore it makes itself (the fake host) runs in the
+	// background instead of holding the request.
+	Serving bool
 	// PushOff turns Web Push notifications off: no key is made, nothing is
 	// sent and subscribing is refused. Demo mode sets it.
 	PushOff bool
@@ -106,6 +112,9 @@ type Limits struct {
 	// Folders caps the folders created through diskyard (counted on the
 	// fake host only).
 	Folders int
+	// Restores caps the restores from snapshots into each share until its
+	// snapshot state is cleared (the demo's reset).
+	Restores int
 }
 
 // checkLimits is the one place the caps are enforced: called with the state
