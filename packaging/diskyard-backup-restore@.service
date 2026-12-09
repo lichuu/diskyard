@@ -1,0 +1,40 @@
+[Unit]
+Description=diskyard: restore from restic backup %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# %i is the backup's name. The web service writes the request (which
+# snapshot, which file or folder, which folder of a share it goes into, who
+# asked) to /var/lib/diskyard/backup/NAME/restore-files/request.json and
+# runs "systemctl start --no-block" on this unit, so a restore of many hours
+# never runs inside the web service and survives its restart. "diskyard
+# backup restore NAME SNAPSHOT PATH" makes the same restore itself. One
+# restore per backup at a time: the run holds the backup's restore lock.
+# restic restores into a private folder inside the destination, which is
+# then renamed into place under a name nothing has; nothing that is there
+# is ever replaced (see DESIGN.md, "Restoring from a backup").
+ExecStart=/usr/local/bin/diskyard backup restore-run --config /etc/diskyard/config.json %i
+# A restore may take hours; never time it out. Stop on the page sends
+# SIGTERM to diskyard only (KillMode=mixed): it stops restic and removes the
+# private folder, then exits. SIGKILL follows after TimeoutStopSec; the next
+# restore removes what that left.
+TimeoutStartSec=infinity
+KillMode=mixed
+TimeoutStopSec=5min
+Nice=10
+IOSchedulingClass=idle
+
+# No filesystem sandboxing, as in diskyard-backup@.service: restic reaches
+# the repository the way the backup's own runs do (a local folder anywhere,
+# sftp with root's SSH keys, rclone, a REST or S3 server over the network),
+# and writes the restic cache. Writing into the share keeps owner, group,
+# mode and times, whoever owns the files. What the unit restores is checked
+# by diskyard before restic runs.
+NoNewPrivileges=yes
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0022

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"diskyard/internal/alert"
 )
@@ -48,6 +49,10 @@ type DevRunner struct {
 	// RepoNames maps "<tool> <repository>" to the backup name whose file
 	// in FakeDir answers for it.
 	RepoNames map[string]string
+	// ResticPace is how long the fake restic takes per file it restores
+	// (devrestic.go), so a restore on the fake host can be watched and
+	// stopped; zero restores at once.
+	ResticPace time.Duration
 	// Calls holds the most recent commands, at most maxCalls, so a long
 	// running demo does not grow without bound. Arguments only: a password
 	// goes on stdin and is never recorded.

@@ -20,7 +20,13 @@ const backupUsage = `usage: diskyard backup list [--json]
        diskyard backup run NAME       make a backup now (what diskyard-backup@NAME.service runs)
        diskyard backup verify NAME    check the repository now (diskyard-backup-verify@NAME.service)
        diskyard backup log NAME       print the end of the latest run's log (--verify: the verify's)
-       diskyard backup test-ssh NAME  test each pull source's SSH connection as a run makes it (as root)`
+       diskyard backup test-ssh NAME  test each pull source's SSH connection as a run makes it (as root)
+       diskyard backup ls NAME [SNAPSHOT [PATH]]
+                                      a restic backup's snapshots, or one folder of one (--json)
+       diskyard backup restore NAME SNAPSHOT PATH [--to FOLDER]
+                                      get a file or folder back from a restic backup into a share, never over anything
+       diskyard backup restore-run NAME
+                                      what diskyard-backup-restore@NAME.service runs`
 
 func (c *cli) backup(args []string) error {
 	if len(args) == 0 {
@@ -38,6 +44,12 @@ func (c *cli) backup(args []string) error {
 		return c.backupLog(rest)
 	case "test-ssh":
 		return c.backupTestSSH(rest)
+	case "ls":
+		return c.backupLs(rest)
+	case "restore":
+		return c.backupRestore(rest)
+	case "restore-run":
+		return c.backupRestoreRun(rest)
 	}
 	return usagef("unknown backup command %q\n%s", sub, backupUsage)
 }

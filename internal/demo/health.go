@@ -185,6 +185,10 @@ func writeHealth(dir string, now time.Time) error {
 	if err := put("fake/restic-offsite.json", snaps); err != nil {
 		return err
 	}
+	// What every snapshot of offsite holds, for Get files back.
+	if err := writeBackupFiles(filepath.Join(dir, "fake", "restic-offsite.files"), now); err != nil {
+		return err
+	}
 
 	// borg: fourteen nightly archives, the newest four days old. borg 1.x
 	// prints local time without an offset.
