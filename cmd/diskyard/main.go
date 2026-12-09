@@ -60,6 +60,13 @@ commands:
                           (--group G, default users; --mode M, default 2775)
   folder set PATH         set the group and mode of one folder, not what is inside it
                           (--group G, default users; --mode M, default 2775)
+  folder perms PATH       show a folder's owner, group, what each may do and its access
+                          lists (--json); change them with --owner NAME, --group NAME,
+                          --owner-can, --group-can, --others-can rw|r|none,
+                          --new-files-take-group yes|no, --grant NAME:rw|r|none and
+                          --revoke NAME (@GROUP for a group; repeatable), --default (the
+                          two edit what new files inherit), --recursive (everything
+                          inside too; cannot be undone as a whole), --dry-run
                           modes: 0755 0775 2775 0750 0770 2770 1777
                           folder add --as dataset|subvolume makes the folder a ZFS
                           dataset or Btrfs subvolume of its own (--limit SIZE: a new

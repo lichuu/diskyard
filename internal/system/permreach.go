@@ -1,0 +1,180 @@
+package system
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"diskyard/internal/model"
+)
+
+// Who can reach a folder, for the warnings beside its permissions, and the
+// groups a person may pick.
+
+// reachTarget is a folder's permissions as read (FolderPermsRead) or as a
+// change would leave them (PermPlan).
+type reachTarget interface{ target() permState }
+
+// ReachWarnings says, for each user an SMB share lists (users maps a name
+// to rw or ro), when the folder at path, inside the share's folder
+// sharePath, would not let them do what the share allows: enter every
+// folder from the share's folder down, then read, and for rw write. Only
+// the plain cases are judged: a user that cannot be looked up, or any
+// group whose members cannot be read, makes the check say nothing for that
+// user rather than guess. The caller leaves out shares that force a user
+// or keep Windows permissions, where the answer is not in these bits.
+func (s *System) ReachWarnings(ctx context.Context, share, sharePath, path string, t reachTarget, users map[string]string) []string {
+	if path != sharePath && !strings.HasPrefix(path, sharePath+"/") {
+		return nil
+	}
+	type step struct {
+		path string
+		p    permState
+	}
+	var chain []step
+	for dir := sharePath; dir != path; {
+		fd, err := s.openDir(dir)
+		if err != nil {
+			return nil
+		}
+		p, err := s.readPerms(fd, dir)
+		_ = syscall.Close(fd) // read-only
+		if err != nil {
+			return nil
+		}
+		chain = append(chain, step{dir, p})
+		rest := strings.TrimPrefix(path, dir+"/")
+		next, _, _ := strings.Cut(rest, "/")
+		dir = filepath.Join(dir, next)
+	}
+	target := t.target()
+	names := make([]string, 0, len(users))
+	for n := range users {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	gids := aclGIDs(target)
+	for _, st := range chain {
+		gids = append(gids, aclGIDs(st.p)...)
+	}
+	groups := map[uint32]map[string]bool{}
+	var out []string
+	for _, name := range names {
+		who, ok := s.whoIs(ctx, name, gids, groups)
+		if !ok || who.uid == 0 {
+			continue
+		}
+		blocked := ""
+		for _, st := range chain {
+			if !st.p.access.Allows(st.p.st.UID, st.p.st.GID, who, permX) {
+				blocked = st.path
+				break
+			}
+		}
+		a := target.access
+		switch {
+		case blocked != "":
+			out = append(out, fmt.Sprintf("%s is allowed into share %s, but the folder %s on the way does not let %s in.", name, share, blocked, name))
+		case !a.Allows(target.st.UID, target.st.GID, who, permX):
+			out = append(out, fmt.Sprintf("%s is allowed into share %s, but this folder does not let %s in.", name, share, name))
+		case !a.Allows(target.st.UID, target.st.GID, who, permR):
+			out = append(out, fmt.Sprintf("%s is allowed into share %s, but this folder does not let %s see what is in it.", name, share, name))
+		case users[name] == model.PermRW && !a.Allows(target.st.UID, target.st.GID, who, permW):
+			out = append(out, fmt.Sprintf("%s may write in share %s, but this folder does not let %s write.", name, share, name))
+		}
+	}
+	return out
+}
+
+// aclGIDs are the groups whose membership decides access to p.
+func aclGIDs(p permState) []uint32 {
+	out := []uint32{p.st.GID}
+	for _, g := range p.access.Groups {
+		out = append(out, g.ID)
+	}
+	return out
+}
+
+// whoIs looks a user up: uid, primary group, and which of gids they are a
+// member of. ok is false when anything could not be read.
+func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache map[uint32]map[string]bool) (aclWho, bool) {
+	line, found, err := s.getent(ctx, "passwd", name)
+	if err != nil || !found {
+		return aclWho{}, false
+	}
+	f := strings.Split(line, ":")
+	if len(f) < 4 {
+		return aclWho{}, false
+	}
+	uid, err1 := strconv.ParseUint(f[2], 10, 32)
+	gid, err2 := strconv.ParseUint(f[3], 10, 32)
+	if err1 != nil || err2 != nil {
+		return aclWho{}, false
+	}
+	who := aclWho{uid: uint32(uid), gids: map[uint32]bool{uint32(gid): true}}
+	for _, g := range gids {
+		members, ok := cache[g]
+		if !ok {
+			line, found, err := s.getent(ctx, "group", strconv.FormatUint(uint64(g), 10))
+			if err != nil {
+				return aclWho{}, false
+			}
+			members = map[string]bool{}
+			if found {
+				f := strings.Split(line, ":")
+				if len(f) < 4 {
+					return aclWho{}, false
+				}
+				for _, m := range strings.Split(f[3], ",") {
+					if m != "" {
+						members[m] = true
+					}
+				}
+			}
+			cache[g] = members
+		}
+		if members[name] {
+			who.gids[g] = true
+		}
+	}
+	return who, true
+}
+
+// PermGroups lists the groups a folder may be given or name in an access
+// list: users (gid 100) and ordinary groups (1000 to 59999), never root
+// or the system's own, sorted, at most 500.
+func (s *System) PermGroups(ctx context.Context) ([]string, error) {
+	res, err := s.Runner.Run(ctx, "getent", []string{"group"}, "")
+	if err != nil {
+		return nil, fmt.Errorf("could not list the groups: %w", err)
+	}
+	if res.Code != 0 {
+		return nil, fmt.Errorf("could not list the groups: getent exited %d", res.Code)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		f := strings.Split(line, ":")
+		if len(f) < 3 {
+			continue
+		}
+		gid, err := strconv.Atoi(f[2])
+		if err != nil || !(gid == 100 || (gid >= minUserUID && gid <= maxUserUID)) {
+			continue
+		}
+		if !model.UserNameRe.MatchString(f[0]) || f[0] == "root" || seen[f[0]] {
+			continue
+		}
+		seen[f[0]] = true
+		out = append(out, f[0])
+	}
+	sort.Strings(out)
+	if len(out) > 500 {
+		out = out[:500]
+	}
+	return out, nil
+}

@@ -37,8 +37,10 @@ type DevRunner struct {
 	Fail map[string]string
 	// Missing lists tools to report as not installed.
 	Missing map[string]bool
-	// Groups maps a system group name to its gid.
-	Groups map[string]int
+	// Groups maps a system group name to its gid, and Members a group to
+	// the accounts listed in it (besides those whose primary group it is).
+	Groups  map[string]int
+	Members map[string][]string
 	// Units maps a systemd unit that exists to what is-active prints for it.
 	// Units not listed do not exist.
 	Units map[string]string
@@ -67,9 +69,11 @@ type DevAccount struct {
 func NewDevRunner() *DevRunner {
 	r := &DevRunner{Accounts: builtinAccounts(),
 		// users is the group useradd puts share users in; root and nogroup
-		// are the groups of the two built-in accounts.
-		Groups: map[string]int{"root": 0, "users": 100, "nogroup": 65534},
-		Units:  map[string]string{"smbd": "active", "nfs-server": "active"}}
+		// are the groups of the two built-in accounts. family is a group
+		// for folder permissions to offer.
+		Groups:  map[string]int{"root": 0, "users": 100, "nogroup": 65534, "family": 1100},
+		Members: map[string][]string{"family": {"alice", "bob"}},
+		Units:   map[string]string{"smbd": "active", "nfs-server": "active"}}
 	return r
 }
 
@@ -246,18 +250,49 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 	}
 	switch tool {
 	case "getent":
+		// A key that is a number looks the id up, as getent does; no key
+		// lists the whole database.
 		if len(args) > 0 && args[0] == "group" {
-			gid, ok := r.Groups[last]
-			if !ok {
+			line := func(name string) string {
+				return fmt.Sprintf("%s:x:%d:%s\n", name, r.Groups[name], strings.Join(r.Members[name], ","))
+			}
+			if len(args) == 1 {
+				names := make([]string, 0, len(r.Groups))
+				for n := range r.Groups {
+					names = append(names, n)
+				}
+				sort.Strings(names)
+				var b strings.Builder
+				for _, n := range names {
+					b.WriteString(line(n))
+				}
+				return Result{Stdout: b.String()}, nil
+			}
+			for n, gid := range r.Groups {
+				if fmt.Sprint(gid) == last {
+					return Result{Stdout: line(n)}, nil
+				}
+			}
+			if _, ok := r.Groups[last]; !ok {
 				return Result{Code: 2}, nil
 			}
-			return Result{Stdout: fmt.Sprintf("%s:x:%d:\n", last, gid)}, nil
+			return Result{Stdout: line(last)}, nil
+		}
+		for n, a := range r.Accounts {
+			if fmt.Sprint(a.UID) == last {
+				last = n
+				break
+			}
 		}
 		a, ok := r.Accounts[last]
 		if !ok {
 			return Result{Code: 2}, nil
 		}
-		return Result{Stdout: fmt.Sprintf("%s:x:%d:100:%s:/nonexistent:/usr/sbin/nologin\n", last, a.UID, a.Comment)}, nil
+		gid := 100
+		if a.UID == 0 {
+			gid = 0
+		}
+		return Result{Stdout: fmt.Sprintf("%s:x:%d:%d:%s:/nonexistent:/usr/sbin/nologin\n", last, a.UID, gid, a.Comment)}, nil
 	case "pdbedit":
 		var names []string
 		for n, a := range r.Accounts {
@@ -533,7 +568,8 @@ func DevHost(dir string) (*System, error) {
 			runner.RepoNames[key] = b.Name
 		}
 	}
-	sys := &System{Cfg: cfg, Runner: runner, Root: abs, Owners: &FakeOwners{File: filepath.Join(abs, "owners.json")},
+	owners := &FakeOwners{File: filepath.Join(abs, "owners.json")}
+	sys := &System{Cfg: cfg, Runner: runner, Root: abs, Owners: owners, Perms: owners,
 		Volumes: &FakeVolumes{File: filepath.Join(abs, "volumes.json"), Root: abs}}
 	if !sys.exists(sys.Cfg.SambaMain) {
 		if err := sys.writeAtomic(sys.Cfg.SambaMain, []byte(DevSambaStub), 0o644); err != nil {

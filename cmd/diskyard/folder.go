@@ -27,6 +27,8 @@ func (c *cli) folder(args []string) error {
 		return c.folderChange("folder add", rest, true)
 	case "set":
 		return c.folderChange("folder set", rest, false)
+	case "perms":
+		return c.folderPerms(rest)
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usage)
 		return nil

@@ -214,7 +214,7 @@ func toolNames(t *testing.T, s *session) map[string]map[string]any {
 
 func TestToolsList(t *testing.T) {
 	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "get_health", "list_shares", "get_share", "list_users", "list_folders", "get_pool_history", "get_pool_log", "preview_share", "get_disk_guidance",
-		"get_smb_options", "get_share_clients", "preview_schedule", "get_volumes", "list_snapshots", "get_folder_options", "get_time_machine"}
+		"get_smb_options", "get_share_clients", "preview_schedule", "get_volumes", "list_snapshots", "get_folder_options", "get_time_machine", "get_folder_permissions"}
 	// preview_import is a read, offered only where changes are.
 	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder", "run_backup", "start_pool_operation", "stop_pool_operation",
 		"preview_import", "import_shares", "start_service", "test_backup_ssh", "create_snapshot", "delete_snapshot", "set_share_limit",
@@ -581,6 +581,23 @@ func TestHealthToolsShowNoSecrets(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("result lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+// get_folder_permissions reads, in words, and refuses what is not inside a
+// share root; nothing changes permissions over MCP.
+func TestGetFolderPermissions(t *testing.T) {
+	s := newSession(t, true)
+	p := filepath.Join(s.dir, "mnt", "media")
+	got, isErr := s.toolCall(1, "get_folder_permissions", map[string]any{"path": p})
+	if isErr || got["mode"] != "0755" || got["othersCan"].(map[string]any)["words"] != "read only" || got["version"] == "" {
+		t.Errorf("read: %v", got)
+	}
+	if res, isErr := s.toolCall(2, "get_folder_permissions", map[string]any{"path": "/etc"}); !isErr || !strings.Contains(res["text"].(string), "share roots") {
+		t.Errorf("/etc: %v", res)
+	}
+	if res, isErr := s.toolCall(3, "get_folder_permissions", map[string]any{}); !isErr || !strings.Contains(res["text"].(string), "path is required") {
+		t.Errorf("no path: %v", res)
 	}
 }
 

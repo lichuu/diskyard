@@ -50,6 +50,36 @@ type AuditEntry struct {
 	Outcome string `json:"outcome"`
 	// Revision is set when the change saved a new revision.
 	Revision *int `json:"revision,omitempty"`
+	// Detail is what a change cannot say in its target, in words: a
+	// folder's permissions before and after (DESIGN.md, "Folder
+	// permissions"). Never a password or a share's settings.
+	Detail string `json:"detail,omitempty"`
+}
+
+// maxDetail bounds an audit line's detail.
+const maxDetail = 2000
+
+type detailKey struct{}
+
+// auditDetail is where a change puts its detail for the audit line that
+// change writes after it.
+type auditDetail struct{ text string }
+
+// withAuditDetail returns ctx carrying a detail a change can fill in.
+func withAuditDetail(ctx context.Context) (context.Context, *auditDetail) {
+	d := &auditDetail{}
+	return context.WithValue(ctx, detailKey{}, d), d
+}
+
+func truncateDetail(s string) string {
+	if len(s) <= maxDetail {
+		return s
+	}
+	s = s[:maxDetail]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s + "..."
 }
 
 // auditMaxSize is the size past which the log is moved to audit.log.1,
@@ -114,9 +144,13 @@ func truncateTarget(s string) string {
 // lock.
 func (a *App) record(ctx context.Context, action, target, result string, revision *int, locked bool) error {
 	actor := ActorFrom(ctx)
+	detail := ""
+	if d, ok := ctx.Value(detailKey{}).(*auditDetail); ok {
+		detail = truncateDetail(d.text)
+	}
 	line, err := json.Marshal(AuditEntry{
 		Time: time.Now().UTC().Format(time.RFC3339), Actor: actor.Name, Via: actor.Via,
-		Action: action, Target: truncateTarget(target), Outcome: result, Revision: revision,
+		Action: action, Target: truncateTarget(target), Outcome: result, Revision: revision, Detail: detail,
 	})
 	if err != nil {
 		return err
