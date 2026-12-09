@@ -138,12 +138,12 @@ func TestMaskCutIsShown(t *testing.T) {
 	}
 	// A change of owner alone keeps the mask someone set; a change to the
 	// list works it out again, and the words say alice gains write.
-	plan, err := sys.PlanFolderPerms(bg, "/mnt/docs", model.PermChange{Owner: "bob"}, false)
+	plan, err := sys.PlanFolderPerms(bg, "/mnt/docs", model.PermChange{Owner: "bob"}, false, false)
 	must(t, err)
 	if !plan.After.Entries[0].CutByMask {
 		t.Error("owner change recalculated the mask")
 	}
-	plan, err = sys.PlanFolderPerms(bg, "/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "user", Name: "bob", Can: "r"}}}, false)
+	plan, err = sys.PlanFolderPerms(bg, "/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "user", Name: "bob", Can: "r"}}}, false, false)
 	must(t, err)
 	if w := strings.Join(ChangeWords(plan.Before, plan.After), " "); !strings.Contains(w, "alice will be able to read and write here.") {
 		t.Errorf("%s", w)
@@ -166,7 +166,7 @@ func TestFolderPermsRefusals(t *testing.T) {
 		"root owner":       {"/mnt/docs", model.PermChange{Owner: "root"}, "root"},
 		"root group":       {"/mnt/docs", model.PermChange{Group: "root"}, "root"},
 		"root entry":       {"/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "user", Name: "root", Can: "r"}}}, "root"},
-		"unknown user":     {"/mnt/docs", model.PermChange{Owner: "mallory"}, "not a user on this host"},
+		"unknown user":     {"/mnt/docs", model.PermChange{Owner: "mallory"}, "not a share user"},
 		"unknown group":    {"/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "group", Name: "nobody-here", Can: "r"}}}, "not a group on this host"},
 		"a number":         {"/mnt/docs", model.PermChange{Owner: "1001"}, "not a valid name"},
 		"nothing":          {"/mnt/docs", model.PermChange{}, "changes nothing"},
@@ -222,13 +222,19 @@ func TestSetFolderPermsRollsBack(t *testing.T) {
 func TestApplyInsideSkipsLinksAndSpecialFiles(t *testing.T) {
 	sys := permsHost(t)
 	c := model.PermChange{Owner: "alice", GroupCan: "r", OthersCan: "none", Grant: []model.PermEntry{{Kind: "user", Name: "bob", Can: "rw"}}}
-	plan, err := sys.PlanFolderPerms(bg, "/mnt/docs/Taxes", c, true)
+	plan, err := sys.PlanFolderPerms(bg, "/mnt/docs/Taxes", c, true, false)
 	must(t, err)
 	if plan.Inside == nil || plan.Inside.Folders != 1 || plan.Inside.Files != 2 || plan.Inside.Skipped != 3 {
 		t.Fatalf("counted %+v", plan.Inside)
 	}
+	sk := strings.Join(plan.Inside.SkippedNames, "\n")
+	for _, want := range []string{"/mnt/docs/Taxes/away (a symbolic link, never followed)", "/mnt/docs/Taxes/pipe (a device, pipe or socket)"} {
+		if !strings.Contains(sk, want) {
+			t.Errorf("skipped names lack %q:\n%s", want, sk)
+		}
+	}
 	var seen []int
-	got, err := sys.ApplyInside(bg, "/mnt/docs/Taxes", c, func(p InsideProgress) { seen = append(seen, p.Done) })
+	got, err := sys.ApplyInside(bg, "/mnt/docs/Taxes", plan.Ident(), c, false, func(p InsideProgress) { seen = append(seen, p.Done) })
 	must(t, err)
 	if got.Done != 3 || got.Changed != 3 || got.Failed != 0 || got.Skipped != 3 || len(seen) != 3 {
 		t.Errorf("%+v %v", got, seen)
@@ -273,29 +279,29 @@ func TestWalkInsideStaysOnOneFilesystemAndStops(t *testing.T) {
 	var st syscall.Stat_t
 	must(t, syscall.Fstat(fd, &st))
 	var visited []string
-	n, err := sys.walkInside(bg, fd, "/mnt/docs", st.Dev, 100, func(_ int, p string) { visited = append(visited, p) })
-	must(t, err)
+	visit := func(_ int, p string) { visited = append(visited, p) }
+	var n InsideCount
+	must(t, sys.walkInside(bg, fd, "/mnt/docs", st.Dev, walkOpts{limit: 100, visit: visit}, &n))
 	if n.Folders != 2 || n.Files != 2 || n.More {
 		t.Errorf("%+v %v", n, visited)
 	}
 	// Seen from another device, every folder inside is on another
 	// filesystem: skipped and not entered.
-	visited = nil
-	n, err = sys.walkInside(bg, fd, "/mnt/docs", st.Dev+1, 100, func(_ int, p string) { visited = append(visited, p) })
-	must(t, err)
+	visited, n = nil, InsideCount{}
+	must(t, sys.walkInside(bg, fd, "/mnt/docs", st.Dev+1, walkOpts{limit: 100, visit: visit}, &n))
 	if n.Folders != 0 || n.Files != 0 || n.Skipped != 1 || len(visited) != 0 {
 		t.Errorf("crossed: %+v %v", n, visited)
 	}
 	// The limit stops the count.
-	n, err = sys.walkInside(bg, fd, "/mnt/docs", st.Dev, 2, nil)
-	must(t, err)
-	if !n.More || n.Folders+n.Files > 2 {
+	n = InsideCount{}
+	must(t, sys.walkInside(bg, fd, "/mnt/docs", st.Dev, walkOpts{limit: 2}, &n))
+	if !n.More || n.Seen() > 2 {
 		t.Errorf("limit %+v", n)
 	}
 	// So does a stop.
 	ctx, cancel := context.WithCancel(bg)
 	cancel()
-	if _, err := sys.walkInside(ctx, fd, "/mnt/docs", st.Dev, 100, nil); !errors.Is(err, context.Canceled) {
+	if err := sys.walkInside(ctx, fd, "/mnt/docs", st.Dev, walkOpts{limit: 100}, &InsideCount{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("stop: %v", err)
 	}
 }
@@ -317,7 +323,7 @@ func TestReachWarnings(t *testing.T) {
 	}
 	// Group family writes, everyone else nothing: alice and bob through
 	// the group, scanner shut out; and shut out of the folder on the way.
-	plan, err := sys.PlanFolderPerms(bg, "/mnt/docs", model.PermChange{Group: "family", GroupCan: "rw", OthersCan: "none"}, false)
+	plan, err := sys.PlanFolderPerms(bg, "/mnt/docs", model.PermChange{Group: "family", GroupCan: "rw", OthersCan: "none"}, false, false)
 	must(t, err)
 	got = strings.Join(sys.ReachWarnings(bg, "docs", "/mnt/docs", "/mnt/docs", plan, users), "\n")
 	if got != "scanner is allowed into share docs, but this folder does not let scanner in." {
