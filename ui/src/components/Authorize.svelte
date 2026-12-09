@@ -63,18 +63,22 @@
     </dl>
     <p class="muted small">The name is what the app calls itself{#if req.client.uri} (<span class="path">{req.client.uri}</span>){/if}. Connect it only if you started this yourself, just now.</p>
 
-    <div class="choices" role="radiogroup" aria-label="What the app may do">
-      <label class="choice">
-        <input type="radio" name="role" aria-label="Look only" aria-describedby="role-viewer" checked={role === 'viewer'} onchange={() => (role = 'viewer')} />
-        <b>Look only</b><small id="role-viewer">It can read shares, storage, backups and alerts.</small>
-      </label>
-      {#if canChange}
+    {#if req.changesOff}
+      <p class="muted">This app can only look. Changes over MCP are turned off on this server.</p>
+    {:else}
+      <div class="choices" role="radiogroup" aria-label="What the app may do">
         <label class="choice">
-          <input type="radio" name="role" aria-label="Look and change" aria-describedby="role-admin" checked={role === 'admin'} onchange={() => (role = 'admin')} />
-          <b>Look and change</b><small id="role-admin">It can also change shares and share users, as you can.{#if !req.resource.endsWith('/api')}{' '}Over MCP, changes also need <span class="path">mcp_allow_changes</span> in the config.{/if}</small>
+          <input type="radio" name="role" aria-label="Look only" aria-describedby="role-viewer" checked={role === 'viewer'} onchange={() => (role = 'viewer')} />
+          <b>Look only</b><small id="role-viewer">It can read shares, storage, backups and alerts.</small>
         </label>
-      {/if}
-    </div>
+        {#if canChange}
+          <label class="choice">
+            <input type="radio" name="role" aria-label="Look and change" aria-describedby="role-admin" checked={role === 'admin'} onchange={() => (role = 'admin')} />
+            <b>Look and change</b><small id="role-admin">It can also change shares and share users, as you can.</small>
+          </label>
+        {/if}
+      </div>
+    {/if}
 
     {#if problem}<p class="error" role="alert">{problem}</p>{/if}
     <div class="foot">

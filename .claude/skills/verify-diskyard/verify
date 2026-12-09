@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verification helper for diskyard. Usage: verify <launch [demo]|doctor|browser|oauth start|oauth finish URL|oauth exchange URL|state [run]|cleanup> [...]
+# Verification helper for diskyard. Usage: verify <launch [demo]|doctor|browser|oauth start [api]|oauth finish URL|oauth exchange URL|state [run]|cleanup> [...]
 # Everything it creates lives in .dev/verify/ (git-ignored). It drives only the
 # instance it started itself, on its own port and its own fake host.
 set -euo pipefail

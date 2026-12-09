@@ -954,6 +954,13 @@ func grantableRoles(role string) []string {
 	return []string{RoleViewer}
 }
 
+// mcpChangesOff is true for a request for the MCP endpoint while the config
+// turns changes off there. Such an app could look and change nothing, so the
+// person is not offered a choice that cannot work.
+func (s *Server) mcpChangesOff(req *authRequest) bool {
+	return req.resource == s.resourceMCP() && !s.App.Sys.Cfg.MCPAllowChanges
+}
+
 func redirectHost(raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -985,7 +992,7 @@ func (s *Server) handleAuthRequest(w http.ResponseWriter, r *http.Request) {
 		t := req.client.RegisteredAt
 		registered = &t
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"id": req.id,
 		"client": map[string]any{
 			"id": req.client.ID, "name": req.client.Name, "uri": req.client.URI,
@@ -994,7 +1001,12 @@ func (s *Server) handleAuthRequest(w http.ResponseWriter, r *http.Request) {
 		"resource":  req.resource,
 		"roles":     grantableRoles(p.role),
 		"expiresAt": req.created.Add(authRequestTTL).UTC().Truncate(time.Second),
-	})
+	}
+	if s.mcpChangesOff(req) {
+		out["roles"] = []string{RoleViewer}
+		out["changesOff"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleAuthApprove(w http.ResponseWriter, r *http.Request) {
@@ -1009,13 +1021,23 @@ func (s *Server) handleAuthApprove(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	// Checked before the request is taken, so a person who is refused here
+	// can still answer it another way.
+	req, err := s.request(p, r.PathValue("id"), false)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	if !contains(grantableRoles(p.role), body.Role) {
 		s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "The role must be one you have: " + strings.Join(grantableRoles(p.role), " or ") + "."})
 		return
 	}
-	// Taken before approving, so a second click cannot approve twice.
-	req, err := s.request(p, r.PathValue("id"), true)
-	if err != nil {
+	if body.Role == RoleAdmin && s.mcpChangesOff(req) {
+		s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "Changes over MCP are turned off on this server, so this app could not change anything. Approve it as a viewer, or set \"mcp_allow_changes\": true in diskyard's config and restart diskyard."})
+		return
+	}
+	// Taken here, so a second click cannot approve twice.
+	if _, err := s.request(p, r.PathValue("id"), true); err != nil {
 		s.fail(w, err)
 		return
 	}

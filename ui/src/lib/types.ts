@@ -502,6 +502,8 @@ export interface OAuthRequest {
   client: { id: string; name: string; uri: string; redirectHost: string; redirectLocal: boolean; registeredAt: string | null; metadata?: boolean; idHost?: string };
   resource: string;
   roles: ('viewer' | 'admin')[];
+  /** True when the app is asking for MCP and this server has changes over MCP off, so there is nothing to choose. */
+  changesOff?: boolean;
   expiresAt: string;
 }
 

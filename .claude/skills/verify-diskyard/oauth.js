@@ -4,6 +4,9 @@
 // through "verify oauth start" and "verify oauth finish <address>".
 // "verify oauth exchange <address>" only trades the code for tokens, which
 // leaves the app connected for the list of connected apps.
+// "verify oauth start api" asks for the HTTP API instead of /mcp; that is the
+// request whose approval page offers "Look and change" on an instance with
+// changes over MCP off, as the one "verify launch" starts is.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -11,7 +14,7 @@ const path = require('path');
 const base = process.env.DISKYARD_URL.replace(/\/$/, '');
 const stateFile = path.join(process.env.DISKYARD_WORK, 'oauth-client.json');
 const redirect = base + '/verify-callback';
-const resource = base + '/mcp';
+const mcpResource = base + '/mcp';
 
 async function json(res) {
   const text = await res.text();
@@ -39,6 +42,7 @@ async function mcp(access, method) {
 (async () => {
   const [cmd, arg] = process.argv.slice(2);
   if (cmd === 'start') {
+    const resource = arg === 'api' ? base + '/api' : mcpResource;
     const reg = await fetch(base + '/oauth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -49,7 +53,7 @@ async function mcp(access, method) {
     const verifier = crypto.randomBytes(32).toString('base64url');
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
     const state = crypto.randomBytes(8).toString('hex');
-    fs.writeFileSync(stateFile, JSON.stringify({ clientId: client.client_id, verifier, state }), { mode: 0o600 });
+    fs.writeFileSync(stateFile, JSON.stringify({ clientId: client.client_id, verifier, state, resource }), { mode: 0o600 });
     const q = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, response_type: 'code', state,
       code_challenge: challenge, code_challenge_method: 'S256', resource });
     console.log('registered client ' + client.client_id);
@@ -58,6 +62,7 @@ async function mcp(access, method) {
   }
   if (cmd === 'finish') {
     const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const resource = mcpResource;
     const back = new URL(arg);
     if (back.searchParams.get('error')) { console.log('refused: ' + back.searchParams.get('error') + ' ' + (back.searchParams.get('error_description') || '')); process.exit(1); }
     const checks = [];
@@ -82,12 +87,13 @@ async function mcp(access, method) {
   if (cmd === 'exchange') {
     // Trade the code for tokens and stop there, so the app stays connected.
     const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const resource = saved.resource || mcpResource;
     const back = new URL(arg);
     const t = await token({ grant_type: 'authorization_code', code: back.searchParams.get('code'), redirect_uri: redirect,
       client_id: saved.clientId, code_verifier: saved.verifier, resource });
     console.log((t.status === 200 ? 'ok   ' : 'FAIL ') + `code for tokens (${t.status}, scope ${t.body.scope})`);
     process.exit(t.status === 200 ? 0 : 1);
   }
-  console.error('usage: verify oauth start | verify oauth exchange <address> | verify oauth finish <address the browser was sent to>');
+  console.error('usage: verify oauth start [api] | verify oauth exchange <address> | verify oauth finish <address the browser was sent to>');
   process.exit(2);
 })();

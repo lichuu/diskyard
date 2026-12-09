@@ -167,7 +167,10 @@ func TestOAuthWholeFlow(t *testing.T) {
 		t.Fatalf("authorization server metadata %v", as)
 	}
 
-	// 3-5. Register, ask, and the person approves in the UI.
+	// 3-5. Register, ask, and the person approves in the UI. Changes over MCP
+	// are turned on here, because only then is "Look and change" a choice;
+	// step 7 turns them off again.
+	f.srv.App.Sys.Cfg.MCPAllowChanges = true
 	cid := f.register(t, `{"client_name":"Claude Code","redirect_uris":["`+appRedirect+`"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none","unknown_field":1}`)
 	verifier, challenge := pkce("abc")
 	q := authQuery(cid, challenge)
@@ -211,7 +214,10 @@ func TestOAuthWholeFlow(t *testing.T) {
 		t.Fatalf("oauth.json mode: %v %v", fi, err)
 	}
 
-	// 7. The token works on /mcp, as an admin with changes off.
+	// 7. The token works on /mcp, and its tools follow the config now rather
+	// than the config at the moment of approval: turned off again, even an
+	// admin token gets the read tools only.
+	f.srv.App.Sys.Cfg.MCPAllowChanges = false
 	names := toolNames(t, f, tok.Access)
 	if !strings.Contains(names, `"name":"list_shares"`) || strings.Contains(names, `"name":"create_share"`) {
 		t.Fatalf("tools %s", names)
@@ -557,6 +563,57 @@ func TestOAuthRequestRefusals(t *testing.T) {
 	}
 }
 
+// While changes over MCP are off, an app pointed at /mcp can only look: the
+// request says so instead of offering the person a choice.
+func TestOAuthApprovalWithoutMCPChanges(t *testing.T) {
+	f := oauthFixture(t)
+	admin := f.login(t)
+	cid := f.register(t, `{"client_name":"Quiet","redirect_uris":["`+appRedirect+`"]}`)
+	_, challenge := pkce("s")
+
+	ask := func(resource string) map[string]any {
+		q := authQuery(cid, challenge)
+		if resource != "" {
+			q.Set("resource", resource)
+		}
+		var req map[string]any
+		decodeBody(t, f.do("GET", "/api/oauth/requests/"+f.authorize(t, q), "", admin), &req)
+		return req
+	}
+	if req := ask(""); fmt.Sprint(req["roles"]) != "[viewer]" || req["changesOff"] != true {
+		t.Fatalf("MCP with changes off: %v", req)
+	}
+	// The HTTP API has routes of its own to change, so the choice stays
+	// there; and with changes on, an MCP request is an ordinary one.
+	f.srv.App.Sys.Cfg.MCPAllowChanges = true
+	for _, r := range []string{"", pub + "/api"} {
+		if req := ask(r); fmt.Sprint(req["roles"]) != "[viewer admin]" || req["changesOff"] != nil {
+			t.Fatalf("roles for %q: %v", r, req)
+		}
+	}
+}
+
+// The same request answered: "admin" is refused while changes over MCP are
+// off, and the request is left there to be answered as a viewer.
+func TestOAuthApproveAdminWithoutMCPChanges(t *testing.T) {
+	f := oauthFixture(t)
+	admin := f.login(t)
+	cid := f.register(t, `{"client_name":"Quiet","redirect_uris":["`+appRedirect+`"]}`)
+	_, challenge := pkce("s")
+
+	id := f.authorize(t, authQuery(cid, challenge))
+	w := f.do("POST", "/api/oauth/requests/"+id+"/approve", `{"role":"admin"}`, admin)
+	wantError(t, w, http.StatusUnprocessableEntity, "invalid")
+	if !strings.Contains(w.Body.String(), "Changes over MCP are turned off on this server") {
+		t.Fatalf("sentence: %s", w.Body)
+	}
+	// A refusal is not an answer: the person can still connect the app as a
+	// viewer, and with changes on again "admin" is accepted.
+	f.approve(t, admin, id, "viewer")
+	f.srv.App.Sys.Cfg.MCPAllowChanges = true
+	f.approve(t, admin, f.authorize(t, authQuery(cid, challenge)), "admin")
+}
+
 // What a token may do: its role, its resource, and never manage keys or
 // grants.
 func TestOAuthTokenLimits(t *testing.T) {
@@ -597,7 +654,9 @@ func TestOAuthTokenLimits(t *testing.T) {
 	}
 
 	// An admin's token for the API can change shares; the audit actor names
-	// the app and the person.
+	// the app and the person. (Over MCP an admin may only be asked for while
+	// changes there are on.)
+	f.srv.App.Sys.Cfg.MCPAllowChanges = true
 	_, atok := f.connect(t, admin, "admin")
 	if w := f.do("POST", "/api/apply", `{"revision":0}`, "", bearer(atok.Access)...); w.Code != http.StatusUnauthorized {
 		t.Fatalf("an /mcp token on /api: %d", w.Code)

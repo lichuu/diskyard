@@ -2428,6 +2428,13 @@ the page can name it as who published the app's claim. `idHost` is `""`
 for a registered client. `roles` is what this person may give: an admin
 either role, a viewer only `viewer`.
 
+For a request whose resource is the MCP endpoint while changes over MCP are
+off (`mcp_allow_changes`, see "MCP over HTTP"), there is nothing to choose:
+approved as `admin` or not, an app there gets the reading tools only. `roles`
+is then `["viewer"]` whatever the person's role, and the answer has
+`"changesOff": true`; the page shows one sentence instead of a choice. A
+request for `/api` is not affected.
+
 `POST /api/oauth/requests/{id}/approve` with `{"role": "viewer"|"admin"}`
 answers `{"redirect": "<redirect_uri>?code=...&state=...&iss=..."}`;
 `.../deny` (no body) answers `{"redirect": "<redirect_uri>?error=access_denied&error_description=...&state=...&iss=..."}`.
@@ -2439,6 +2446,7 @@ The UI then sets `location` to `redirect`. Each request is answered once.
 | unknown, expired, answered, or another session's | 404 | `not_found` | This request to connect an app has expired or was already answered. Start again from the app. |
 | refused at `/oauth/authorize` | 422 | `invalid` | the reason, e.g. The app asked to be sent back to an address it did not register, so diskyard will not send anything there. |
 | a role the person does not have | 422 | `invalid` | The role must be one you have: viewer or admin. (a viewer: "viewer.") |
+| `admin` for a `/mcp` request while changes over MCP are off | 422 | `invalid` | Changes over MCP are turned off on this server, so this app could not change anything. Approve it as a viewer, or set "mcp_allow_changes": true in diskyard's config and restart diskyard. |
 | 64 grants already | 422 | `invalid` | There are already 64 connected apps, the most diskyard keeps. Revoke one you no longer use first. |
 | an API key or app token | 403 | `forbidden` | Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token. |
 | OAuth off | 404 | `not_found` | Connecting apps is not available: diskyard does not know its public address. Set public_url in the config and restart diskyard. (demo: Connecting apps is not available in this demo.) |

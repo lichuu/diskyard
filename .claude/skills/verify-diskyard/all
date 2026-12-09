@@ -60,12 +60,13 @@ run --run app-offline --phone signin 'see=Shares' offline 'see=diskyard could no
 # page answers, and the app uses what it was given. Each run starts a new
 # request, because a request belongs to the first browser session that opens it.
 oauth() { "$v" oauth start 2>/dev/null | grep '^open=' | head -1; }
-run --run oauth-approve --phone signin "$(oauth)" 'see=Connect Verify client to diskyard?' 'see=An app on the computer this browser is on' look=request shot=request 'click=button|Connect' 'true=location.pathname === "/verify-callback" && location.search.includes("code=")' 'js=location.href'
+run --run oauth-approve --phone signin "$(oauth)" 'see=Connect Verify client to diskyard?' 'see=An app on the computer this browser is on' 'see=This app can only look. Changes over MCP are turned off on this server.' 'gone=Look and change' look=request shot=request 'click=button|Connect' 'true=location.pathname === "/verify-callback" && location.search.includes("code=")' 'js=location.href'
 back=$(grep -o 'http://127.0.0.1:[0-9]*/verify-callback[^"]*' "$here/../../../.dev/verify/evidence/oauth-approve/steps.log" 2>/dev/null | head -1)
 if [ "$("$v" oauth finish "$back" 2>/dev/null | grep -c '^ok')" = 7 ]; then echo "pass  oauth-finish"; else echo "FAIL  oauth-finish (verify oauth finish)"; failed=1; fi
 run --run oauth-deny signin "$(oauth)" 'see=Connect Verify client to diskyard?' 'click=button|Do not connect' 'true=location.pathname === "/verify-callback" && location.search.includes("error=access_denied")'
 run --run oauth-sso "$(oauth)" 'click=link|Sign in with Dev sign-in' 'see=Connect Verify client to diskyard?' shot=back
-run --run oauth-apps-connect signin "$(oauth)" 'click=radio|Look and change' 'click=button|Connect' 'true=location.pathname === "/verify-callback" && location.search.includes("code=")' 'js=location.href'
+# An app that asks for the HTTP API is still offered "Look and change".
+run --run oauth-apps-connect signin "$("$v" oauth start api 2>/dev/null | grep '^open=' | head -1)" 'gone=This app can only look' 'click=radio|Look and change' 'click=button|Connect' 'true=location.pathname === "/verify-callback" && location.search.includes("code=")' 'js=location.href'
 back=$(grep -o 'http://127.0.0.1:[0-9]*/verify-callback[^"]*' "$here/../../../.dev/verify/evidence/oauth-apps-connect/steps.log" 2>/dev/null | head -1)
 if "$v" oauth exchange "$back" 2>/dev/null | grep -q '^ok'; then echo "pass  oauth-apps-exchange"; else echo "FAIL  oauth-apps-exchange (verify oauth exchange)"; failed=1; fi
 run --run oauth-apps signin 'open=/#/keys' 'see=Connected apps' 'see=Verify client' 'see=Looks and changes' look=apps shot=apps 'click=button|Disconnect Verify client' 'click=button|Disconnect' 'see=Disconnected Verify client' 'see=No apps are connected.'
