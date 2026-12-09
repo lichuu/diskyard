@@ -83,7 +83,8 @@ The screenshots here are of the demo, so everything in them is sample data.
   them: whether each is recent and which shares it covers.
 - Have diskyard run restic backups itself, on a schedule, with a test restore.
 
-Both are set up in the config file. See [Backups](docs/backups.md).
+Both are set up on the Backups page, and snapshot schedules on each share.
+See [Backups](docs/backups.md).
 
 ### Alerts and monitoring
 
@@ -211,9 +212,7 @@ design is deliberately small so that a person can read all of it.
 
 Not built yet, roughly in this order:
 
-1. Setting up backups and snapshot schedules from the page. Today they are
-   written in the config file.
-2. Reading LVM from the service itself. Today its sandbox hides the disks
+1. Reading LVM from the service itself. Today its sandbox hides the disks
    LVM needs to open, so the page points to `sudo diskyard storage`.
 
 ## Licence

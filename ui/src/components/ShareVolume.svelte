@@ -2,10 +2,11 @@
   // What a share's folder is on disk (a plain folder, a ZFS dataset, a Btrfs
   // subvolume), how full it is, its size limit and its snapshots.
   import { api, asApiError } from '../lib/api';
-  import { ago, bytes, snapshotRhythm, until } from '../lib/format';
+  import { ago, bytes } from '../lib/format';
   import { canChange, fail, toast } from '../lib/store.svelte';
   import type { Volume } from '../lib/types';
   import ShareSnapshots from './ShareSnapshots.svelte';
+  import SnapshotSchedule from './SnapshotSchedule.svelte';
 
   let { share, volume, onchange }: { share: string; volume: Volume; onchange: (v: Volume) => void } = $props();
 
@@ -99,10 +100,7 @@
       <div class="vmain">
         {#if snaps.canSnapshot}
           <b>{snaps.count === 0 ? 'No snapshots yet' : snaps.count === 1 ? '1 snapshot' : `${snaps.count} snapshots`}</b>
-          <span class="small muted">{[
-            snaps.running ? 'Taking one now' : snaps.newest ? `Newest ${ago(snaps.newest)}` : '',
-            snaps.schedule ? `${snapshotRhythm(snaps.schedule.keep).toLowerCase()}${snaps.nextRun ? `, next ${until(snaps.nextRun)}` : ''}` : 'none on a schedule',
-          ].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase())}</span>
+          {#if snaps.running || snaps.newest}<span class="small muted">{snaps.running ? 'Taking one now' : `Newest ${ago(snaps.newest)}`}</span>{/if}
           {#each trouble as t (t)}<span class="small bad">{t}</span>{/each}
         {:else}
           <details><summary>No snapshots can be taken</summary><p class="small muted">{snaps.reason}</p></details>
@@ -110,6 +108,7 @@
       </div>
       {#if snaps.canSnapshot}<button class="btn" type="button" onclick={() => (showing = true)}>See snapshots</button>{/if}
     </div>
+    {#if snaps.canSnapshot}<div class="vrow vsched"><SnapshotSchedule {share} {volume} {onchange} /></div>{/if}
   </div>
 {/if}
 

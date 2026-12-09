@@ -147,6 +147,38 @@ run --run alerts-config signin goto=alerts 'see=ops' 'see=Set in the config file
 run --run alerts-viewer 'click=link|Sign in with Dev sign-in' 'see=Looking only' 'click=button|Alerts' 'see=ops' 'gone=Add a destination' 'gone=Send a test' 'gone=Set up a heartbeat' look=viewer shot=viewer
 "$v" cleanup >/dev/null
 rm -rf "$seed"
+# Backups and snapshot schedules set on the page (features/backups-setup.md).
+# The seed: a ZFS dataset at /mnt/media to schedule, and the fake restic's
+# answer for the repository the page names (fake/restic-offsite.json).
+mkdir -p "$seed/fake"
+cp "$here/../../../internal/backup/testdata/restic_snapshots.json" "$seed/fake/restic-offsite.json"
+printf '{"datasets":[{"name":"tank","mountpoint":"/mnt","referenced":0,"refquota":0,"snapshots":[]},{"name":"tank/media","mountpoint":"/mnt/media","referenced":1000000000,"refquota":0,"snapshots":[]}]}\n' >"$seed/volumes.json"
+DISKYARD_VERIFY_SEED=$seed DISKYARD_DEV_OIDC_VIEWER=1 "$v" launch >/dev/null || exit 1
+run --run backups-add signin goto=backups 'see=Who runs it?' look=empty shot=empty 'click=button|diskyard runs it' 'see=Add a backup diskyard runs' 'fill=Name|offsite' 'fill=Repository|/srv/backup/offsite' 'fill=Repository password|secret-pw-1' 'click=button|Test' 'see=It could be read.' look=tested shot=tested 'click=button|Next' 'fill=Folder 1|/mnt/media' look=folders shot=folders 'click=button|Next' 'see=Forget old snapshots' look=when shot=when 'click=button|Next' 'see=Test the repository on a schedule' look=checks shot=checks 'click=button|Add backup' 'see=Added offsite' 'see=02:00 every day' look=added shot=added aria=added
+run --run backups-edit signin goto=backups 'click=button|Edit offsite' 'click=button|Replace repository password' 'see=Repository password' 'click=button|Cancel' 'click=button|Edit offsite' 'click=button|When' 'select=Back up: which days|Some days of the week' 'toggle=Sat' look=days shot=days 'click=button|Save' 'see=Saved offsite' 'see=02:00 at weekends' 'click=button|Check now: offsite' 'see=Checking offsite' shot=saved
+run --run backups-watch signin goto=backups 'click=button|Add a backup' 'click=button|Something else runs it, diskyard watches' 'select=Kind|Borg' 'fill=Name|nas-borg' 'fill=Repository|/srv/backup/borg' 'see=Passphrase' 'click=button|Test' 'see=It could not be read. borg is not installed' look=watch shot=watch 'select=Kind|Proxmox Backup Server' 'see=Server fingerprint' look=pbs shot=pbs 'select=Kind|Borg' 'fill=Repository|/srv/backup/borg' 'click=button|Add backup' 'see=Added nas-borg' 'click=button|Delete nas-borg' 'see=Delete nas-borg?' 'click=button|Delete' 'see=Deleted nas-borg' 'gone=Edit nas-borg'
+run --run backups-refused signin goto=backups 'click=button|Add a backup' 'click=button|Something else runs it, diskyard watches' 'fill=Name|cloud' 'fill=Repository|rclone:remote:path' 'fill=Repository password|secret-pw-2' 'click=button|Add backup' 'see=set in the config file, since they can start other programs' 'gone=secret-pw-2' look=refused shot=refused
+run --run backups-phone --phone --dark signin goto=backups look=list shot=list 'click=button|Edit offsite' look=dialog shot=dialog 'click=button|What it backs up' look=folders shot=folders
+run --run backups-fold --fold-open signin goto=backups look=list shot=list 'click=button|Add a backup' look=choice shot=choice 'click=button|diskyard runs it' 'click=button|Next' 'see=Type a name for the backup.' look=dialog shot=dialog
+run --run backups-wide --fold-wide signin goto=backups look=list shot=list 'click=button|Edit offsite' 'click=button|Checks' 'select=Report each run to|Gatus' 'see=Endpoint key' look=gatus shot=gatus
+run --run backups-narrow --narrow --dark signin goto=backups look=list shot=list 'click=button|Edit offsite' 'click=button|When' look=when shot=when
+run --run backups-viewer 'click=link|Sign in with Dev sign-in' 'see=Looking only' goto=backups 'see=offsite' 'see=Check now' 'gone=Edit offsite' 'gone=Add a backup' look=viewer shot=viewer
+run --run snapshot-schedule signin 'click=button|New share' 'fill=Name|media' 'fill=Folder|/mnt/media' 'toggle=Everyone reads and writes' 'click=button|Save share' 'see=Saved share media' 'row=media' 'see=No snapshots are taken by themselves.' 'click=button|Take snapshots on a schedule' 'see=Every hour, keeping 24; every day at 00:00, keeping 7.' look=edit shot=edit 'click=radio|Something else' 'fill=Hourly: how many to keep|12' 'see=Every hour, keeping 12; every day at 00:00, keeping 7.' look=custom shot=custom 'click=button|Save schedule' 'see=Snapshots of media are now taken on a schedule' 'see=The next one is taken' look=on shot=on aria=on
+run --run snapshot-schedule-dialog signin 'row=media' 'see=Every hour, keeping 12' 'click=button|See snapshots' 'see=Getting a file back' "js=document.querySelectorAll('dialog.joblog details').forEach(d=>d.open=true)" 'see=Nothing has run yet.' look=dialog shot=dialog "js=document.querySelector('dialog.joblog .snapsched .btn.danger').click()" 'see=Turn off the snapshot schedule of media?' 'click=button|Turn off' 'see=Turned off the snapshot schedule of media' 'see=No snapshots are taken by themselves.' shot=off
+run --run snapshot-schedule-phone --phone --dark signin 'row=media' 'click=button|Take snapshots on a schedule' 'click=radio|Something else' "js=document.querySelector('.schededit details')?.setAttribute('open','')" look=edit shot=edit
+run --run snapshot-schedule-viewer 'click=link|Sign in with Dev sign-in' 'row=media' 'see=No snapshots are taken by themselves.' 'gone=Take snapshots on a schedule' look=viewer
+if grep -rlE 'secret-pw-1|secret-pw-2' "$HOST" --exclude-dir=secrets >/dev/null; then echo "FAIL  backups-no-leak ($(grep -rlE 'secret-pw-1|secret-pw-2' "$HOST" --exclude-dir=secrets | head -1))"; failed=1; else echo "pass  backups-no-leak"; fi
+"$v" cleanup >/dev/null
+# A backup in the config file is shown, not changeable here; a page entry
+# with the same name is not in use, and says so.
+rm -rf "$seed"; mkdir -p "$seed/fake"
+cp "$here/../../../internal/backup/testdata/restic_snapshots.json" "$seed/fake/restic-nas.json"
+printf '[{"name":"nas","kind":"restic","repository":"/srv/backup/nas"}]\n' >"$seed/backups.json"
+printf '{"version":1,"backups":[{"name":"nas","kind":"restic","repository":"/srv/backup/nas-page"}]}\n' >"$seed/settings.json"
+DISKYARD_VERIFY_SEED=$seed "$v" launch >/dev/null || exit 1
+run --run backups-config signin goto=backups 'see=nas, set on this page, is not in use' 'gone=Edit nas' "js=document.querySelectorAll('details.where').forEach(d=>d.open=true)" 'see=In the config file. To change it here' look=config shot=config 'click=button|Delete nas set on this page' 'click=button|Delete' 'see=Deleted nas' 'gone=is not in use' 'see=Check now'
+"$v" cleanup >/dev/null
+rm -rf "$seed"
 # The demo: its own instance, sample data, no password.
 "$v" launch demo >/dev/null || exit 1
 run --run demo 'see=Try the demo' shot=signin 'click=button|Open the demo' 'see=This is a pretend server' 'see=documents' 'see=backups' shot=in aria=in
@@ -171,6 +203,8 @@ run --run help 'click=button|Open the demo' 'click=button|Help' 'see=These pages
 run --run help-from-empty 'click=button|Open the demo' 'click=button|Alerts' 'click=link|How to set one up' 'see=Send them to ntfy' back 'see=Alerts are not being sent anywhere'
 # The demo sends nothing anywhere, so where alerts go cannot be set in it.
 run --run alerts-demo 'click=button|Open the demo' 'click=button|Alerts' 'click=button|Add a destination' 'fill=Name|phone' 'fill=Topic URL|https://ntfy.example.com/demo' 'click=button|Save' 'see=This demo sends nothing anywhere' shot=refused 'click=button|Cancel' 'click=button|Set up a heartbeat' 'fill=Push URL|https://status.example.com/api/push/demo' 'click=button|Save' 'see=This demo sends nothing anywhere'
+# The demo runs nothing and keeps no passwords, so backups and snapshot schedules cannot be set in it.
+run --run backups-demo 'click=button|Open the demo' 'click=button|Backups' 'click=button|Add a backup' 'click=button|Something else runs it, diskyard watches' 'fill=Name|demo' 'fill=Repository|/srv/backup/demo' 'click=button|Add backup' 'see=This demo runs nothing and keeps no passwords' shot=refused
 run --run help-phone --phone 'click=button|Open the demo' 'click=button|More' 'click=button|Help' 'click=link|Scripts and AI assistants' 'see=MCP over SSH' look=page shot=page back 'see=These pages come with diskyard'
 run --run activity 'click=button|Open the demo' 'row=documents' 'fill=Comment|Paperwork' 'click=button|Save share' 'see=Saved share documents' 'click=button|Activity' 'see=changed share documents' shot=activity
 run --run more-sheet --fold-closed 'click=button|Open the demo' 'click=button|More' look=more shot=more 'click=button|Close' 'gone=Sign out' 'click=button|More' "js=document.elementFromPoint(5,5).click()" 'gone=Sign out' 'click=button|More' 'click=button|Backups' 'see=offsite' shot=backups 'click=button|More' 'click=button|Sign out' 'see=Try the demo'

@@ -376,6 +376,9 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 	for p, h := range s.settingsRoutes() {
 		r[p] = h
 	}
+	for p, h := range s.backupRoutes() {
+		r[p] = h
+	}
 	return r
 }
 
@@ -498,6 +501,7 @@ var viewerPOSTs = map[string]bool{
 	"POST /api/preview":                   true,
 	"POST /api/logout":                    true,
 	"POST /api/backups/check":             true,
+	"POST /api/backups/{name}/check":      true,
 	"POST /api/push/subscriptions":        true,
 	"DELETE /api/push/subscriptions/{id}": true,
 	// A person's own share password: it changes only their own account, so a
@@ -534,6 +538,8 @@ var adminGETs = map[string]bool{
 	// a viewer sees folder names only (GET /api/folders).
 	"GET /api/shares/{name}/snapshots/{snapshot}/files": true,
 	"GET /api/shares/{name}/restore":                    true,
+	// Backups set on the page in detail (folders, which secrets are set).
+	"GET /api/settings/backups": true,
 }
 
 // keyRoutes manage API keys. They need an interactive admin session: never a
@@ -830,6 +836,9 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 		case alertSettingsRoutes[pattern] && p.oauth && !reading:
 			refuse("an app's token", "Where alerts go is set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
 			return
+		case backupSettingsRoutes[pattern] && p.oauth && !reading:
+			refuse("an app's token", "Backups are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			return
 		case oauthRoutes[pattern] && p.key:
 			refuse("a key or token", "Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token.")
 			return
@@ -913,7 +922,7 @@ func (s *Server) sessionState(r *http.Request) (authenticated bool, role string,
 
 // features tells the UI which pages to show.
 func (s *Server) features() map[string]bool {
-	return map[string]bool{"storage": true, "backups": len(s.App.Sys.Cfg.Backups) > 0, "backupJobs": s.App.HasJobs(),
+	return map[string]bool{"storage": true, "backups": s.App.HasBackups(), "backupJobs": s.App.HasJobs(),
 		"maintenance": true, "audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff,
 		"smbOptions": true, "smbPresets": true, "import": true, "disconnect": true, "serviceStart": true,
 		"schedulePreview": true, "testSSH": s.App.HasJobs(), "shareAudit": true,

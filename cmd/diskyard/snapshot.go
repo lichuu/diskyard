@@ -31,7 +31,9 @@ const snapshotUsage = `usage: diskyard snapshot list SHARE [--json]   the share'
                                              copy a file or folder out of the snapshot back into
                                              the share at the same place; never over anything
                                              (put -- before a PATH that starts with a dash)
-       diskyard snapshot restore-run SHARE   what diskyard-restore@SHARE.service runs`
+       diskyard snapshot restore-run SHARE   what diskyard-restore@SHARE.service runs
+       diskyard snapshot unschedule SHARE    turn off a schedule set on the page, also for a
+                                             share that no longer exists`
 
 const volumeUsage = `usage: diskyard volume list [--json] [--refresh]  every share's folder: kind, size, limit, snapshots
        diskyard volume limit SHARE SIZE|none        set or remove the limit of a share's dataset or
@@ -73,6 +75,8 @@ func (c *cli) snapshot(args []string) error {
 		return c.snapshotRestore(rest)
 	case "restore-run":
 		return c.snapshotRestoreRun(rest)
+	case "unschedule":
+		return c.snapshotUnschedule(rest)
 	}
 	return usagef("unknown snapshot command %q\n%s", sub, snapshotUsage)
 }
@@ -243,6 +247,22 @@ func (c *cli) snapshotTake(args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.stdout, "Took %s of %s.\n", res.Snapshot, res.Share)
+	return nil
+}
+
+// snapshotUnschedule turns off a share's schedule set on the page. A
+// schedule in the config file is removed there instead.
+func (c *cli) snapshotUnschedule(args []string) error {
+	a, name, _, err := c.openRoot("snapshot unschedule", args, nil, "")
+	if err != nil {
+		return err
+	}
+	ctx, stop := changeContext()
+	defer stop()
+	if err := a.RemoveSnapshotSchedule(ctx, name); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "Turned off the snapshot schedule of %s. Its snapshots stay.\n", name)
 	return nil
 }
 

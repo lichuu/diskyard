@@ -166,6 +166,8 @@ export interface Volume {
     diskyard: number;
     newest: string | null;
     schedule: SnapshotSchedule | null;
+    // Where the schedule is set: the config file, this page, or nowhere.
+    scheduleSource?: 'config' | 'page' | '';
     nextRun: string | null;
     lastRun: SnapshotRun | null;
     running: boolean;
@@ -529,6 +531,8 @@ export interface BackupStatus {
   checkedAt: string | null;
   error: string;
   job?: BackupJob | null;
+  // Where it is set: the config file or this page.
+  source?: 'config' | 'page';
 }
 
 // One run of a backup job, or one verification.
@@ -567,6 +571,45 @@ export interface BackupJob {
   startError: string;
   error: string;
 }
+
+// ---- backups set on the page (GET /api/settings/backups, admin only) ----
+
+export interface ScheduleInput { at: string; days: string[]; dayOfMonth: number }
+
+export interface BackupJobInput {
+  schedule: ScheduleInput;
+  host: string;
+  tags: string[];
+  sources: { path: string; requireContent: boolean }[];
+  excludes: string[];
+  limitUploadKiB: number;
+  retention: { keepLast: number; keepDaily: number; keepWeekly: number; keepMonthly: number; keepYearly: number; pruneOn: string; maxUnused: string } | null;
+  verify: { schedule: ScheduleInput; readDataSubset: string; restoreSample: boolean; sampleUnder: string[] } | null;
+  heartbeat: { kind: string; endpoint: string; verifyEndpoint: string } | null;
+}
+
+// A backup as the page edits it. secrets says which are set, never their values.
+export interface BackupSetting {
+  name: string;
+  kind: 'restic' | 'borg' | 'pbs' | 'kopia';
+  repository: string;
+  maxAgeHours: number;
+  namespace: string;
+  host: string;
+  backupId: string;
+  secrets: Record<string, boolean>;
+  job: BackupJobInput | null;
+  shadowed: boolean;
+}
+
+export interface BackupSettings {
+  backups: BackupSetting[] | null;
+  configNames: string[] | null;
+  shareRoots: string[] | null;
+  max: number;
+}
+
+export interface BackupTest { ok: boolean; state: string; summary: string; error: string }
 
 export interface BackupsView {
   backups: BackupStatus[] | null;

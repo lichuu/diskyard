@@ -275,6 +275,43 @@ check "the next run is tomorrow" j 'j.get("nextRun") is not None'
 sleep 70
 check "it ran once, not again a minute later" sh -c 'curl -s -H "Authorization: Bearer '"$KA"'" '$A'/backups/nightly/history | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)[\"runs\"] if x[\"trigger\"]==\"schedule\"]; print(len(r)); sys.exit(0 if len(r)==1 else 1)"'
 
+echo "--- a job set on the page: no config change, no restart"
+mkdir -p /srv/restic-page
+# A password with a quote, a dollar and a backtick, as people type them.
+PAGEPW="trial-page-pass 'q' \$HOME \`x\`"
+check "restic: make the page job's repository" env RESTIC_PASSWORD="$PAGEPW" restic -q -r /srv/restic-page init
+# pj METHOD PATH [BODY] [KEY]: the HTTP status; the body in /tmp/pj.out
+pj() { curl -s -o /tmp/pj.out -w '%{http_code}' -X "$1" -H "Authorization: Bearer ${4:-$KA}" -H 'Content-Type: application/json' ${3:+--data "$3"} "$A/$2"; }
+python3 - "$PAGEPW" "$(date -d '+2 minutes' +%H:%M)" >/tmp/pagejob.json <<'PY'
+import json, sys
+print(json.dumps({"name": "pagejob", "kind": "restic", "repository": "/srv/restic-page", "secrets": {"password": sys.argv[1]},
+    "job": {"schedule": {"at": sys.argv[2]}, "sources": [{"path": "/srv/photos", "requireContent": True}], "retention": {"keepLast": 2}}}))
+PY
+check "a viewer key may not add a backup" sh -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer $KV' -H 'Content-Type: application/json' --data @/tmp/pagejob.json $A/settings/backups)\" = 403 ]"
+code=$(pj POST settings/backups/test "$(cat /tmp/pagejob.json)")
+check "Test reads the new repository with the typed password" sh -c "cat /tmp/pj.out; [ '$code' = 200 ] && grep -q '\"ok\":true' /tmp/pj.out"
+code=$(pj POST settings/backups "$(cat /tmp/pagejob.json)")
+check "API: add the page job" sh -c "cat /tmp/pj.out; [ '$code' = 201 ]"
+refuse "the config file was not touched" grep -q pagejob /etc/diskyard/config.json
+check "settings.json and the env file under secrets/ are root's and 0600" sh -c 'stat -c "%U %a" /var/lib/diskyard/settings.json | grep -qx "root 600" && f=$(ls /var/lib/diskyard/secrets/backups-*) && stat -c "%U %a" $f | grep -qx "root 600"'
+check "the env file holds the password variable (the run below proves its value)" sh -c 'f=$(ls /var/lib/diskyard/secrets/backups-*); grep -q RESTIC_PASSWORD $f'
+code=$(pj PUT settings/backups/pagejob "$(python3 -c 'import json; d=json.load(open("/tmp/pagejob.json")); d.pop("secrets"); d["job"]["tags"]=["page"]; print(json.dumps(d))')")
+check "API: an edit without the password keeps it" sh -c "cat /tmp/pj.out; [ '$code' = 200 ]"
+code=$(pj POST settings/backups/pagejob/test "$(python3 -c 'import json; d=json.load(open("/tmp/pagejob.json")); d.pop("secrets"); print(json.dumps(d))')")
+check "and Test still reads with the kept password" sh -c "cat /tmp/pj.out; [ '$code' = 200 ] && grep -q '\"ok\":true' /tmp/pj.out"
+check "plan finds the page job (the CLI reads settings.json)" sh -c 'diskyard backup plan pagejob | grep -q "restic"'
+check "the backups list says it is the page's" sh -c 'bk backups | python3 -c "import json,sys; b=[x for x in json.load(sys.stdin)[\"backups\"] if x[\"name\"]==\"pagejob\"][0]; sys.exit(0 if b[\"source\"]==\"page\" else 1)"'
+echo "      scheduled for $(python3 -c 'import json; print(json.load(open("/tmp/pagejob.json"))["job"]["schedule"]["at"])'), now $(date +%H:%M:%S)"
+pr() { bk backups | python3 -c "import json,sys; b=[x for x in json.load(sys.stdin)[\"backups\"] if x[\"name\"]==\"pagejob\"][0]; r=(b.get(\"job\") or {}).get(\"lastRun\") or {}; print(r.get(\"trigger\"), r.get(\"state\"), r.get(\"error\")); sys.exit(0 if r.get(\"trigger\")==\"schedule\" and r.get(\"state\")==\"ok\" else 1)"; }
+for i in $(seq 100); do pr >/dev/null 2>&1 && break; sleep 3; done
+check "diskyard-backup@pagejob ran on its schedule, with the password from secrets/" pr
+check "the snapshot has the page's tag" sh -c "env RESTIC_PASSWORD=\"\$0\" restic -r /srv/restic-page snapshots --json | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s); sys.exit(0 if len(s)==1 and s[0][\"tags\"]==[\"page\"] else 1)'" "$PAGEPW"
+check "a page repository given as rclone: is refused" sh -c "[ \"\$(curl -s -o /tmp/pj.out -w '%{http_code}' -X POST -H 'Authorization: Bearer $KA' -H 'Content-Type: application/json' --data '{\"name\":\"rc\",\"kind\":\"restic\",\"repository\":\"rclone:x:y\",\"secrets\":{\"password\":\"p\"}}' $A/settings/backups)\" = 422 ] && grep -q 'config file' /tmp/pj.out"
+code=$(pj DELETE settings/backups/pagejob)
+check "API: delete the page job" sh -c "cat /tmp/pj.out; [ '$code' = 204 ]"
+check "its history was moved aside, and its env file removed" sh -c 'ls -d /var/lib/diskyard/backup-removed/pagejob-* && ! test -e /var/lib/diskyard/backup/pagejob && ! ls /var/lib/diskyard/secrets/backups-* 2>/dev/null | grep -q .'
+check "the delete and the add are in the audit log, with no password" sh -c 'diskyard log -n 40 --json >/tmp/audit.out; grep -q backup.settings.add /tmp/audit.out && grep -q backup.settings.remove /tmp/audit.out && ! grep -q trial-page-pass /tmp/audit.out'
+
 echo "--- a job diskyard cannot start says so"
 systemctl stop diskyard
 mv /etc/systemd/system/diskyard-backup@.service /root/unit.away; systemctl daemon-reload
@@ -283,7 +320,7 @@ check "run now says the unit is not installed" sh -c 'c=$(curl -s -o /tmp/post.o
 mv /root/unit.away /etc/systemd/system/diskyard-backup@.service; systemctl daemon-reload
 
 kill $gatuspid 2>/dev/null
-refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" -u "diskyard-backup-verify@nightly" | grep -E "trial-restic-pass|trial-gatus-token"'
+refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" -u "diskyard-backup-verify@nightly" -u "diskyard-backup@pagejob" | grep -E "trial-restic-pass|trial-gatus-token|trial-page-pass"'
 check "service still running" systemctl is-active diskyard
 refuse "no sandbox denials or errors in the diskyard journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system|internal:"'
 echo "--- diskyard journal"

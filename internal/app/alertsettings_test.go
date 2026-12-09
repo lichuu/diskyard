@@ -251,7 +251,7 @@ func TestDestinationConfigWins(t *testing.T) {
 func TestSettingsFile(t *testing.T) {
 	f, hook := pageFixture(t)
 	bg := context.Background()
-	if err := os.WriteFile(f.app.SettingsPath(), []byte(`{"version":1,"snapshots":{"later":true}}`), 0o600); err != nil {
+	if err := os.WriteFile(f.app.SettingsPath(), []byte(`{"version":1,"future":{"later":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.app.SaveDestination(bg, "", DestinationInput{Kind: "json", Name: "phone", Secrets: map[string]string{"url": hook}}); err != nil {

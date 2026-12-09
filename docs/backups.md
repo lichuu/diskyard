@@ -8,13 +8,39 @@ diskyard does two separate things with backups:
 - **It runs restic backups** itself, on a schedule, and tests that they can
   be restored.
 
-Both are set up in `/etc/diskyard/config.json`. The Backups page shows them
-and can run and test a job. It cannot edit them yet.
+An admin sets both up on the Backups page. They can also be set in
+`/etc/diskyard/config.json`, for the few things the page does not offer.
+When the config file and the page both have a backup with the same name, the
+config file's is the one in use.
 
 ## Watching backups
 
 Use this for a backup that something else already makes: a timer, a cron
 job, another machine.
+
+1. On the Backups page, press **Add a backup**, then **Something else runs
+   it, diskyard watches**.
+2. Choose the kind (restic, Borg, Kopia or Proxmox Backup Server), give it a
+   name, and say where the repository is.
+3. Type the password, and for cloud storage its keys. The boxes change with
+   the kind and the repository.
+4. Press **Test**. diskyard reads the repository the way its check does and
+   says what it found, or the tool's own error. Nothing is saved yet.
+5. Press **Add backup**. The check reads it at once.
+
+Passwords are kept in a file only root can read, beside diskyard's state.
+They are never shown again: an edit shows "Set" with a **Replace** button,
+and leaving it alone keeps the password. If you change where the repository
+is, type its password again; a password is only sent to the place it was
+typed for.
+
+The page takes a repository that is a folder on this server, `sftp:`,
+`rest:`, `s3:`, `b2:` or `azure:` for restic, a folder or an SSH address for
+Borg, and `user@realm@host:datastore` for Proxmox Backup Server. Anything
+else, such as an `rclone:` repository, goes in the config file, since it can
+start other programs.
+
+### In the config file instead
 
 1. **Put the passwords in a file only root can read.** One `NAME=VALUE` on
    each line. Passwords never go in the config itself.
@@ -49,8 +75,10 @@ job, another machine.
    sudo systemctl restart diskyard
    ```
 
-The backup is now on the Backups page. `sudo diskyard backups` checks every
-backup from a terminal and prints the same thing.
+The backup is now on the Backups page, marked as set in the config file, and
+cannot be changed there. To manage it on the page instead, remove it from
+the config, restart diskyard, and add it on the page. `sudo diskyard backups`
+checks every backup from a terminal and prints the same thing.
 
 ### What goes in the password file
 
@@ -143,14 +171,43 @@ earlier at a prompt is not seen.
 
 diskyard can make a restic backup itself, on a schedule.
 
-1. **Install the units, once.** A job runs in its own systemd unit, not
-   inside the web service, so a long upload carries on when diskyard
-   restarts.
+A job runs in its own systemd unit, not inside the web service, so a long
+upload carries on when diskyard restarts. The package installs the units; for
+a hand install, copy them once:
 
-   ```sh
-   sudo cp packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service packaging/diskyard-backup-ssh@.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   ```
+```sh
+sudo cp packaging/diskyard-backup@.service packaging/diskyard-backup-verify@.service packaging/diskyard-backup-ssh@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+On the Backups page, press **Add a backup**, then **diskyard runs it**. Four
+steps follow:
+
+1. **Where it goes.** A name, the repository and its password. **Test**
+   reads the repository before anything is saved. For a new repository, run
+   `restic init` on it once first.
+2. **What it backs up.** Folders inside the share roots, and patterns to
+   leave out. "Fail if it is empty or does not answer" is ticked for each
+   folder, so a disk that is not mounted is not recorded as "everything was
+   deleted".
+3. **When.** The time and the days, and how many snapshots to keep.
+4. **Checks.** A scheduled test that reads the data back or restores a file,
+   and a monitor (Gatus, Healthchecks or Uptime Kuma) to report each run to.
+
+Press **Add backup**. Nothing runs yet: the first run is at its next
+scheduled time, or press **Run now**. **Edit** changes any of it later;
+**Delete** removes the job and moves its history aside, to
+`/var/lib/diskyard/backup-removed/`, so a new job with the same name starts
+fresh.
+
+Commands to run before and after a backup, LVM snapshot sources, folders
+copied from another machine, an exclude file, and folders outside the share
+roots are set in the config file only, since each can start other programs
+or reach places a share cannot.
+
+### A job in the config file
+
+1. **Install the units**, as above.
 
 2. **Add a `job` to a restic backup** in the `backups` list. The smallest
    useful one backs a folder up every night and keeps a week of days:
@@ -302,6 +359,9 @@ be: `mount` on an `lvm_snapshot` source and `into` on a `pull` source.
 ### Things to know
 
 - Only restic jobs for now, and LVM snapshots need thin volumes.
+- A repository over SFTP takes its key from ssh's own config, set up by hand
+  as described under "When a check fails that works by hand". The page's
+  Test shows whether it works.
 - When restic could not read some files (its exit code 3), the run is shown
   as a warning and reported as a failure. The snapshot is kept.
 - The password file may use `export NAME=value` lines, and values in single

@@ -1,10 +1,11 @@
 package app
 
 // Settings made on the page: settings.json beside the state file, one
-// section per kind of setting ("alerts", "heartbeat"; snapshot schedules
-// and backups later), and the secrets typed into the page in files of their
-// own under secrets/. diskyard owns both; it never writes the config file.
-// See DESIGN.md, "Settings made on the page".
+// section per kind of setting ("alerts", "heartbeat", "backups",
+// "snapshots"), and the secrets typed into the page in files of their own
+// under secrets/. diskyard owns both; it never writes the config file. See
+// DESIGN.md, "Settings made on the page" and "Backups and snapshot
+// schedules set on the page".
 
 import (
 	"bytes"
@@ -204,6 +205,12 @@ func checkSecretValue(label, v string) error {
 // writeSecret stores value in a new file under secrets/, mode 0600, named
 // section-<random>, and returns its path. The value is never logged.
 func (a *App) writeSecret(section, value string) (string, error) {
+	return a.writeSecretFile(section, []byte(strings.TrimSpace(value)+"\n"))
+}
+
+// writeSecretFile stores content in a new file under secrets/, mode 0600,
+// named section-<random>, and returns its path.
+func (a *App) writeSecretFile(section string, content []byte) (string, error) {
 	dir, err := a.secretsDirReady()
 	if err != nil {
 		return "", err
@@ -214,7 +221,7 @@ func (a *App) writeSecret(section, value string) (string, error) {
 			return "", err
 		}
 		path := filepath.Join(dir, section+"-"+hex.EncodeToString(b))
-		err := fileutil.CreateAtomic(path, []byte(strings.TrimSpace(value)+"\n"), 0o600)
+		err := fileutil.CreateAtomic(path, content, 0o600)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -250,8 +257,21 @@ func (a *App) removeSecrets(paths ...string) {
 // what changed, never a value). A success tells open pages to read the
 // alerts again.
 func (a *App) settingsChange(ctx context.Context, action, asked string, do func() (string, error)) error {
+	return a.settingsChangeOf(ctx, settingsKind{demo: "This demo sends nothing anywhere, so where alerts go cannot be set here.", event: EventAlerts}, action, asked, do)
+}
+
+// settingsKind is what differs between the kinds of page settings: what the
+// demo says when it refuses a change, and the event that tells open pages
+// to read them again.
+type settingsKind struct {
+	demo  string
+	event string
+}
+
+// settingsChangeOf is settingsChange for any kind of page setting.
+func (a *App) settingsChangeOf(ctx context.Context, kind settingsKind, action, asked string, do func() (string, error)) error {
 	if a.NoOutbound {
-		err := invalid("This demo sends nothing anywhere, so where alerts go cannot be set here.")
+		err := invalid("%s", kind.demo)
 		if lerr := a.record(ctx, action, asked, outcome(err), nil, false); lerr != nil {
 			a.auditWarning(lerr)
 		}
@@ -273,7 +293,7 @@ func (a *App) settingsChange(ctx context.Context, action, asked string, do func(
 		a.auditWarning(lerr)
 	}
 	if err == nil {
-		a.Publish(EventAlerts, nil)
+		a.Publish(kind.event, nil)
 	}
 	return err
 }

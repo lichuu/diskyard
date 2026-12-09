@@ -961,3 +961,49 @@ dialog.confirm .settings-form h2 { margin-bottom: 1.25rem; }
 .settings-rows { max-width: 44rem; }
 .rows .who .tag { margin-left: 0.25rem; }
 .rows .who small[role="status"] { overflow-wrap: anywhere; }
+
+/* Backups and snapshot schedules set on the page. */
+.addchoice { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); margin: 0.5rem 0 1rem; max-width: 44rem; }
+.addchoice .choice { grid-template-columns: 1fr; gap: 0.5rem; align-content: start; justify-items: start; cursor: auto; border: 0; background: none; padding: 0; }
+.addchoice .choice .btn { white-space: normal; text-align: left; }
+.backupacts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
+.stepper { display: flex; flex-wrap: wrap; gap: 0.25rem; list-style: none; margin: -0.5rem 0 1.25rem; padding: 0; }
+.stepper .btn { padding-inline: 0.5rem; font-size: var(--s-1); }
+.stepper .btn[aria-current="step"] { font-weight: 600; text-decoration: underline; text-underline-offset: 0.3em; }
+.stepper .num { display: inline-grid; place-items: center; width: 1.4rem; height: 1.4rem; border: 1px solid var(--line); border-radius: 50%; font-size: 0.8em; }
+.stepper .btn[aria-current="step"] .num { border-color: var(--ink); }
+.backup-form .foot { flex-wrap: wrap; }
+.backup-form .addrow { margin: 0 0 1.25rem; }
+.backup-form .foot .spacer { flex: 1; }
+.backup-form .source { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 0.5rem; align-items: end; margin-bottom: 1rem; }
+.backup-form .source label.field { margin-bottom: 0; }
+.backup-form .source .acts { display: flex; gap: 0.5rem; }
+.backup-form .source label.check { grid-column: 1 / -1; margin: 0.4rem 0 0; }
+.backup-form textarea { width: 100%; font: inherit; }
+.backup-form fieldset.sched { border: 0; padding: 0; margin: 0 0 1.25rem; min-width: 0; }
+.backup-form fieldset.sched legend { font-weight: 600; margin-bottom: 0.5rem; padding: 0; }
+.backup-form input[type="time"], .schededit input[type="time"] { width: 100%; padding: 0.5rem 0.65rem; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: inherit; font: inherit; }
+.backup-form fieldset.sched .pair { margin-bottom: 0.75rem; }
+.daypick { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; }
+.keepgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); align-items: end; gap: 0.75rem; margin-bottom: 0.75rem; }
+.keepgrid label.field { margin-bottom: 0; }
+.keepgrid input { width: 100%; }
+.testrow { display: grid; gap: 0.4rem; justify-items: start; margin-bottom: 0.5rem; }
+.testrow p { margin: 0; overflow-wrap: anywhere; }
+.backup-form details.more { margin-bottom: 1.25rem; }
+.backup-form details.more > summary { margin-bottom: 0.75rem; }
+.snapsched { display: grid; gap: 0.4rem; margin-top: 0.4rem; }
+.snapsched p { margin: 0; }
+.snapsched .sentence { font-weight: 500; }
+.snapsched .acts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.schededit { display: grid; gap: 0.75rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); max-width: 40rem; }
+.schededit .hint { margin: -0.4rem 0 0; }
+.volume .vrow.vsched { display: block; border-top: 0; padding-top: 0; }
+.volume .vsched .snapsched { margin-top: 0; }
+@media (max-width: 600px) {
+  .backup-form .source { grid-template-columns: minmax(0, 1fr); }
+  .backup-form .source .acts { margin-top: 0.5rem; }
+  .backup-form .foot .btn { flex: 1 1 auto; }
+  .backup-form .foot .spacer { display: none; }
+}

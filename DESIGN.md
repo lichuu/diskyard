@@ -2067,8 +2067,8 @@ beside the state file.
   `{"version": 1, "alerts": {...}, "heartbeat": {...}}`. One section per
   kind, each in the config file's own shape (`alerts` is an `alert.Config`,
   `heartbeat` a `heartbeat.Config`), so the same validation applies. A
-  section diskyard does not know is kept as it is when another is saved, so
-  `snapshots` and `backups` can be added later without a new format. A
+  section diskyard does not know is kept as it is when another is saved. The
+  `backups` and `snapshots` sections are described in the next part. A
   missing file is "nothing set". A damaged file, or one with a newer
   `version`, is an error: it is never saved over, the alert check of that
   cycle is skipped, and the error is shown on the page and in `lastError`.
@@ -2187,6 +2187,158 @@ with success. That is less than an admin can already do (an admin can share
 any folder), and it is the same as the config file allows. It cannot make
 diskyard read a reply, follow a redirect to another address, or reach a
 host name over plain HTTP.
+
+## Backups and snapshot schedules set on the page
+
+An admin can add, change, test and delete backups on the Backups page, both
+kinds: a job diskyard runs (restic, from folders on this server, on a
+schedule, with retention, a scheduled test and a heartbeat) and a repository
+something else writes that diskyard only watches (restic, Borg, Kopia,
+Proxmox Backup Server). An admin can also turn a share's snapshot schedule on,
+change it and turn it off, in the share editor and in "See snapshots". The
+foundation is the one above: `settings.json`, `secrets/`, `settingsChange`
+(change lock, audit line, event, the demo's refusal), nothing cached.
+
+### Sections
+
+- `"backups": [...]` is a list of `system.BackupConfig`, the config's own
+  `backups` entries, validated by `system.ValidateBackups` together with the
+  config's (names unique ignoring case, a job's rules, the heartbeat's). A
+  backup's secrets are one env file under `secrets/` (`backups-<16 hex>`),
+  named by `env_file` and read by the same parser as a person's env file.
+- `"snapshots": [...]` is a list of `system.SnapshotConfig`, validated by
+  the config's rules, for shares that exist and can be snapshotted.
+
+### Precedence: the config wins by name
+
+The config file's entry wins for a backup name (ignoring case) or a share it
+names; a page entry with the same name is not in force. That is decided in
+one place per kind: `backups()` (config entries in config order, then the
+page's the config does not name, plus the shadowed ones) and
+`snapshotsInForce()` / `snapshotEntry(share)`. The scheduler, status checks,
+health, alerts, metrics, the CLI, MCP and the units' commands
+(`diskyard backup run|verify NAME`, `diskyard snapshot run SHARE`) all read
+through them, so a page job runs under the same `diskyard-backup@` units as a
+config job and nothing in the unit files changed: the backup units run as
+root with no sandbox, and the snapshot unit has `CAP_DAC_OVERRIDE` to read
+`settings.json` (0600) in the state directory.
+
+- A config entry is shown with "Set in the config file" and how to move it
+  (remove it from the config, restart diskyard, add it on the page); every
+  change to it is refused with those words.
+- Adding a backup whose name the config already has is refused. A page entry
+  the config overtook later (a person added the name to the config) is listed
+  as "not in use" with a Delete that removes only the page entry and its
+  secrets; the job's state directory belongs to the config's job.
+- A backup's name and kind cannot be changed; add a new one and delete the
+  old.
+
+### Live, and what happens to history
+
+A save calls the status check at once with the new list (`backupsChanged`):
+unchanged backups keep their status, a new or changed one reads "Not checked
+yet." until its read finishes. The job scheduler and the snapshot scheduler
+read the list in force on each tick, so a job or schedule added on the page is
+picked up without a restart and a deleted one is no longer started.
+
+- A new job or schedule waits for its first due time after diskyard first saw
+  it (`since`); nothing runs on save. Check now only reads the repository.
+- Deleting a page job moves its state directory (history, logs, records) to
+  `<state>/backup-removed/<name>-<UTC time>/`, kept for a person to read or
+  delete, and the audit line names the place. A backup added later with the
+  same name starts with no history and waits for its first time. Refused
+  while a run holds the job's lock (`409 running`).
+- A schedule's state (`snapshots/<share>/`) is left where it is when the
+  schedule is turned off, so its run history is still there if it is turned
+  on again; scheduled snapshots already taken are kept (turning a schedule
+  off deletes nothing; snapshots are deleted by hand as before).
+- Renaming a share moves its page schedule to the new name
+  (`snapshot.schedule.rename`); the run history stays under the old name and
+  the schedule waits for its next time under the new one. Deleting a share
+  drops its page schedule. A hand-edited
+  `settings.json` naming a share that does not exist is a problem on the
+  Problems list that says to run `diskyard snapshot unschedule SHARE`.
+- A damaged `settings.json` is never saved over. The backups and schedules
+  in the config file still run; the problem `snapshot:settings` (and the
+  backup page's error) say what is wrong.
+
+### What the page cannot set
+
+Kept to the config file, because each can make a root process start another
+program or read a file the admin names:
+
+- `before` and `after` commands (hooks). The input has no field for them,
+  and an entry that somehow has them is refused: "Commands to run before and
+  after, and an exclude file, are set in the config file only."
+- `exclude_file`, LVM snapshot sources and pull sources.
+- Folders outside `share_roots` (the page's folders pass the same
+  `CheckPath` as a share's folder).
+- restic repositories other than a folder, `sftp:`, `rest:`, `s3:`, `b2:`
+  and `azure:` (so not `rclone:`, `swift:`, `gs:` or an option form), and any
+  environment variable other than the fixed list below.
+
+The SFTP repository is tested by the repository Test, which runs `restic
+snapshots` as the status check does; `diskyard backup test-ssh` covers pull
+sources, which the page cannot set.
+
+### Every page value that reaches a command, the environment or a path
+
+| Value | Reaches | Rule |
+| --- | --- | --- |
+| Name | state paths, unit instance, audit | the config's backup name rule; unique with the config's, ignoring case |
+| Repository (restic) | `--repo <value>` | a clean absolute path; or `sftp:[user@]host:path` with a host name or IP and a path of `A-Za-z0-9._/+@%=,:~-` not starting with `-`; `rest:http(s)://host/...` with no user in it; `s3:`, `b2:bucket[:path]`, `azure:container:/path` by pattern; at most 1024 characters |
+| Repository (Borg) | after `--` | a clean absolute path, `ssh://[user@]host[:port]/path` or `[user@]host:path`, same host and path characters |
+| Repository (PBS) | `--repository <value>` | `[user@realm[!token]@]host[:port]:datastore` |
+| Repository (Kopia) | `--config-file <value>` | the config's rule (a clean absolute path) |
+| Namespace, backup group, host (PBS, watched) | arguments | the config's rules (namespace pattern, `type/id` with type vm, ct or host, host name) |
+| Folders | arguments after `--` | `CheckPath`: inside `share_roots`, clean absolute, at most 64 |
+| Excludes | `--exclude=<pattern>` | non-empty, no control characters, at most the config's count and length |
+| Tags, host (job) | `--tag`, `--host` | the config's tag and host name patterns |
+| Upload limit | `--limit-upload` | an integer 0 to 2^30 |
+| Retention | `forget --keep-*`, `prune --max-unused` | counts 0 to 100000, at least one; `prune_on` a weekday or daily; `max_unused` a percent, a size or `unlimited` |
+| Test | `check --read-data-subset=`, restore sample | a percent, `n/t` or a size; folders to restore from are clean absolute paths |
+| Schedules (job, test, snapshots) | timers | `at` HH:MM, days `mon`..`sun` or day of month 1 to 28; snapshot keep counts 0 to 1000, one above 0 |
+| Heartbeat kind and Gatus keys | the report URL | the config's heartbeat rules; the URL itself is a secret and passes `heartbeat.CheckURL` (HTTPS, or HTTP to a private IP) |
+| Secrets | the env file | one line, at most 4 KiB, no control characters; written quoted so the env parser reads them back exactly, then read back before the save is kept |
+
+The env file's variable names are fixed by diskyard, chosen by the
+repository's kind and prefix, never typed: `RESTIC_PASSWORD`,
+`BORG_PASSPHRASE`, `PBS_PASSWORD`, `KOPIA_PASSWORD`, `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`,
+`AZURE_ACCOUNT_NAME`, `AZURE_ACCOUNT_KEY`, `RESTIC_REST_USERNAME`,
+`RESTIC_REST_PASSWORD`, `PBS_FINGERPRINT`, `DISKYARD_HEARTBEAT_URL`,
+`DISKYARD_HEARTBEAT_TOKEN`, `DISKYARD_HEARTBEAT_VERIFY_URL`. None names a
+program, a library or a file.
+
+A secret not typed in an edit is kept only while the repository stays the
+same; a changed repository needs its password typed again, so a stored
+password is never sent to an address it was not typed for. Heartbeat
+secrets are kept either way.
+
+### API
+
+| Route | Role | Does |
+| --- | --- | --- |
+| `GET /api/settings/backups` | admin | each page backup with its source, whether shadowed, the job's fields and which secrets are set |
+| `POST /api/settings/backups` | admin | add one (201) |
+| `PUT`, `DELETE /api/settings/backups/{name}` | admin | change, delete |
+| `POST /api/settings/backups/test` | admin | read a repository as typed, before saving; nothing is kept |
+| `POST /api/settings/backups/{name}/test` | admin | the same for an edit, using the stored secrets not typed |
+| `POST /api/backups/{name}/check` | viewer | read one repository now (any backup in force) |
+| `PUT`, `DELETE /api/shares/{name}/snapshots/schedule` | admin | set or turn off a share's page schedule |
+
+`GET /api/backups` and the volume view now carry `source` (`config` or
+`page`) and `scheduleSource`. Admin API keys may change and test; OAuth app
+tokens may read but not change or test, for the reason given for alerts. No
+MCP tool sets a backup, a schedule or a secret. The CLI has `diskyard
+snapshot unschedule SHARE` (no secrets involved); backups are added on the
+page only, for the secrets reason above. Audit actions:
+`backup.settings.add|change|remove`, `backup.test`,
+`snapshot.schedule.set|remove|rename`, each naming the backup or share and
+what changed, never a value. The demo refuses every change and test with
+"This demo runs nothing and keeps no passwords, so backups cannot be set up
+here." or "This demo keeps its sample schedules, so snapshot schedules cannot
+be changed here."
 
 ## Connected clients
 
@@ -5186,10 +5338,11 @@ snapshots.
 ]
 ```
 
-In `/etc/diskyard/config.json`, like `backups` and `maintenance`: what runs
-as root on its own and deletes data on a timer is set by whoever may edit
-the config, not by anyone who can sign in to the page. The API shows a
-schedule (`snapshots.schedule`) and does not change it. Each share at most
+In `/etc/diskyard/config.json`, or set by an admin on the page and kept in
+`settings.json` (see "Backups and snapshot schedules set on the page"); the
+config's entry wins for a share it names. The API shows the schedule in
+force (`snapshots.schedule`, with `scheduleSource` `config` or `page`).
+Each share at most
 once (ignoring case), at most 256 entries; `keep` 0 to 1000 per period and
 at least one above 0; `at` HH:MM (default 00:00) is when daily, weekly
 (on `weekday`, default sun) and monthly (on `day_of_month` 1 to 28,

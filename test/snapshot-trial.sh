@@ -430,6 +430,23 @@ check "metrics: newest snapshot time per share" sh -c "curl -s -H 'Authorization
 check "a run by hand while the lock is free works the same" sh -c 'diskyard snapshot run archive && diskyard snapshot history archive | head -3'
 check "the audit log has the changes and the runs" sh -c 'for a in folder.create share.limit snapshot.create snapshot.delete snapshot.run; do grep -rq "\"action\":\"$a\"" /var/lib/diskyard/ || { echo "no $a"; exit 1; }; done'
 
+echo "--- a schedule set on the page, run by diskyard-snapshot@.service"
+check "a share the config schedules cannot be changed on the page" want 422 PUT shares/archive/snapshots/schedule '{"keep":{"frequent":1}}' 'set in the config file'
+check "API: a schedule for data, set on the page" want 200 PUT shares/data/snapshots/schedule '{"keep":{"frequent":2}}'
+check "the view says it is the page's" jv shares/data/volume 'd["snapshots"]["scheduleSource"] == "page" and d["snapshots"]["nextRun"] is not None'
+check "settings.json holds it, 0600, and the config does not" sh -c 'stat -c %a /var/lib/diskyard/settings.json | grep -qx 600 && grep -q "\"share\": *\"data\"" /var/lib/diskyard/settings.json && ! grep -q "\"data\"" /etc/diskyard/config.json'
+# As above: make the new schedule look an hour old so the unit starts now.
+systemctl stop diskyard
+mkdir -p /var/lib/diskyard/snapshots/data
+python3 -c 'import json,sys,datetime; t=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"); json.dump({"since":t,"lastStart":t,"startError":""}, open(sys.argv[1],"w"))' /var/lib/diskyard/snapshots/data/scheduler.json
+systemctl start diskyard
+for i in $(seq 40); do jv shares/data/volume 'd["snapshots"]["lastRun"] and d["snapshots"]["lastRun"]["outcome"] != "running"' >/dev/null 2>&1 && break; sleep 2; done
+check "the unit read the page's schedule from settings.json and took a snapshot" jv shares/data/volume 'd["snapshots"]["lastRun"]["outcome"] == "ok" and d["snapshots"]["lastRun"]["unit"] == "diskyard-snapshot@data.service" and d["snapshots"]["lastRun"]["period"] == "frequent"'
+check "API: turn it off" want 204 DELETE shares/data/snapshots/schedule
+check "the view has no schedule, and the snapshot is kept" jv shares/data/volume 'd["snapshots"]["schedule"] is None and d["snapshots"]["count"] >= 1'
+check "CLI: snapshot unschedule of a schedule that is off says so" sh -c '! diskyard snapshot unschedule data >/tmp/unsched.out 2>&1 && grep -q "no snapshot schedule set on this page" /tmp/unsched.out'
+check "the audit log has the page's changes" sh -c 'for a in snapshot.schedule.set snapshot.schedule.remove; do grep -rq "\"action\":\"$a\"" /var/lib/diskyard/ || { echo "no $a"; exit 1; }; done'
+
 echo "--- the CLI"
 check "CLI: volume list" sh -c 'diskyard volume list | tee /dev/stderr | grep -q "archive *subvolume"'
 check "CLI: snapshot take and rm" sh -c 'n=$(diskyard snapshot take archive | grep -o "diskyard-manual_[0-9._-]*Z") && diskyard snapshot rm archive "$n" && ! test -e "/srv/btr/archive/.snapshots/$n"'

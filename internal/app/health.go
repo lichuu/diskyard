@@ -234,43 +234,44 @@ type ShareBackups struct {
 // (mode 0700, made when a backup of that kind is configured): restic's cache
 // <dir of state_file>/cache/restic, borg's home <dir of state_file>/borg,
 // and kopia's <dir of state_file>/kopia (its caches and logs).
+//
+// The list is the backups in force (the config's and the page's), read
+// again at every call: a backup added, changed or removed on the page is
+// handed to the Checker here (SetBackups), which keeps the results of the
+// others. Called with backupsMu held.
 func (a *App) backupChecker() (*backup.Checker, error) {
 	h := &a.health
-	if h.checker != nil {
-		return h.checker, nil
-	}
-	list := append([]system.BackupConfig(nil), a.Sys.Cfg.Backups...)
-	stateDir := filepath.Dir(a.Sys.HostPath(a.Sys.Cfg.StateFile))
-	cacheDir := filepath.Join(stateDir, "cache", "restic")
-	borgDir := filepath.Join(stateDir, "borg")
-	kopiaDir := filepath.Join(stateDir, "kopia")
+	f, ferr := a.backups()
+	list := append([]system.BackupConfig(nil), f.list...)
+	adder, _ := a.Sys.Runner.(interface {
+		AddRepo(kind, repository, name string)
+	})
 	for i, b := range list {
 		// On the fake host an env file lives under its directory too.
 		if b.EnvFile != "" {
 			list[i].EnvFile = a.Sys.HostPath(b.EnvFile)
 		}
-		if b.Kind == backup.KindRestic {
-			if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-				return nil, &Error{Code: CodeInternal, Msg: "Could not make restic's cache directory: " + a.Sys.Scrub(err.Error())}
-			}
+		if err := a.makeToolDirs(b.Kind); err != nil {
+			return nil, err
 		}
-		if b.Kind == backup.KindBorg {
-			if err := os.MkdirAll(borgDir, 0o700); err != nil {
-				return nil, &Error{Code: CodeInternal, Msg: "Could not make borg's directory: " + a.Sys.Scrub(err.Error())}
-			}
-		}
-		if b.Kind == backup.KindKopia {
-			if err := os.MkdirAll(kopiaDir, 0o700); err != nil {
-				return nil, &Error{Code: CodeInternal, Msg: "Could not make kopia's directory: " + a.Sys.Scrub(err.Error())}
-			}
+		if adder != nil && f.page[strings.ToLower(b.Name)] {
+			adder.AddRepo(b.Kind, b.Repository, b.Name)
 		}
 	}
+	if h.checker != nil {
+		if _, err := h.checker.SetBackups(list); err != nil {
+			return nil, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
+		}
+		return h.checker, ferr
+	}
+	stateDir := a.stateDir()
 	runner, _ := a.Sys.Runner.(backup.Runner)
 	if runner == nil {
 		runner = noEnvRunner{}
 	}
 	c, err := backup.NewChecker(list, &backup.Prober{
-		Runner: runner, CacheDir: cacheDir, BorgDir: borgDir, KopiaDir: kopiaDir,
+		Runner: runner, CacheDir: filepath.Join(stateDir, "cache", "restic"), BorgDir: filepath.Join(stateDir, "borg"),
+		KopiaDir: filepath.Join(stateDir, "kopia"),
 		// The kopia config file is checked on the host (the fake host in dev
 		// mode); the tool is given the path as configured.
 		HostPath: a.Sys.HostPath,
@@ -281,7 +282,42 @@ func (a *App) backupChecker() (*backup.Checker, error) {
 	}
 	c.OnChange = func(name string) { a.Publish(EventBackups, map[string]string{"name": name}) }
 	h.checker = c
-	return c, nil
+	return c, ferr
+}
+
+// currentChecker is the Checker if this process made one, given the backups
+// in force now; nil when none was made (nothing has asked for the backups).
+func (a *App) currentChecker() *backup.Checker {
+	h := &a.health
+	h.backupsMu.Lock()
+	defer h.backupsMu.Unlock()
+	if h.checker == nil {
+		return nil
+	}
+	if _, err := a.backupChecker(); err != nil {
+		a.logger().Printf("backups: %s", a.Sys.Scrub(err.Error()))
+	}
+	return h.checker
+}
+
+// makeToolDirs makes the directory a backup tool of kind keeps its files in
+// under the state directory (mode 0700), the first time one is set up:
+// restic's cache <dir of state_file>/cache/restic, borg's home
+// <dir of state_file>/borg, and kopia's <dir of state_file>/kopia.
+func (a *App) makeToolDirs(kind string) error {
+	dirs := map[string][2]string{
+		backup.KindRestic: {filepath.Join("cache", "restic"), "restic's cache directory"},
+		backup.KindBorg:   {"borg", "borg's directory"},
+		backup.KindKopia:  {"kopia", "kopia's directory"},
+	}
+	d, ok := dirs[kind]
+	if !ok {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(a.stateDir(), d[0]), 0o700); err != nil {
+		return &Error{Code: CodeInternal, Msg: "Could not make " + d[1] + ": " + a.Sys.Scrub(err.Error())}
+	}
+	return nil
 }
 
 // noEnvRunner stands in for a runner that cannot pass an environment: every
@@ -304,8 +340,13 @@ func (a *App) RunBackups(ctx context.Context) error {
 		return nil
 	}
 	c, err := a.backupChecker()
-	if err != nil {
+	if c == nil {
 		return err
+	}
+	if err != nil {
+		// A damaged settings.json: the config's backups are checked, and
+		// the page says what is wrong.
+		a.logger().Printf("backups: %s", a.Sys.Scrub(err.Error()))
 	}
 	h.running = true
 	go c.Run(ctx)
@@ -367,9 +408,10 @@ func (a *App) backupsView(r backup.Report) (BackupsView, error) {
 		r.Backups[i].Error = clean(r.Backups[i].Error)
 	}
 	v := BackupsView{Backups: []BackupView{}, Checking: r.Checking, Problems: problems, Shares: []ShareBackups{}}
+	f, _ := a.backups() // read just now by backupChecker, which reported its error
 	for _, b := range r.Backups {
-		bv := BackupView{Status: b}
-		for _, e := range a.Sys.Cfg.Backups {
+		bv := BackupView{Status: b, Source: f.source(b.Name)}
+		for _, e := range f.list {
 			if e.Name == b.Name && e.Job != nil {
 				bv.Job = a.jobView(e)
 			}

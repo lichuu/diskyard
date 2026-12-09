@@ -8,6 +8,7 @@
   import { canChange, confirm, fail, onLive, toast } from '../lib/store.svelte';
   import type { RestoreRecord, Snapshot, SnapshotEntry, SnapshotFiles, SnapshotList, SnapshotRun, Volume } from '../lib/types';
   import Modal from './Modal.svelte';
+  import SnapshotSchedule from './SnapshotSchedule.svelte';
 
   let { share, onclose, onchange }: { share: string; onclose: () => void; onchange?: (v: Volume) => void } = $props();
   const base = `shares/${encodeURIComponent(untrack(() => share))}/snapshots`;
@@ -301,10 +302,8 @@
 
       <details ontoggle={history}>
         <summary>Schedule and past runs</summary>
-        {#if !sn.schedule}
-          <p class="muted">No schedule. To have snapshots taken by themselves, add this share to the <span class="path">snapshots</span> list in <span class="path">/etc/diskyard/config.json</span> and restart diskyard. Help has an example, under Datasets, limits and snapshots.</p>
-        {:else}
-          <p>Taken {sn.schedule.text}.</p>
+        <SnapshotSchedule {share} volume={vol} onchange={(v) => { if (view) view.volume = v; runs = v.snapshots.schedule ? (runs ?? []) : null; onchange?.(v); }} />
+        {#if sn.schedule}
           {#if !runs}
             <p class="muted">Reading the history…</p>
           {:else if !runs.length}
