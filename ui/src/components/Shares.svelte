@@ -84,7 +84,7 @@
       {#if canChange()}<button class="btn primary" type="button" onclick={() => (editing = { share: null })}>New share</button>{/if}
     </div>
   {:else}
-    <div class="deck-head" aria-hidden="true"><span>Share</span><span>SMB</span><span>NFS</span></div>
+    <div class="deck-head" aria-hidden="true"><span>Share</span><span>SMB <small>Windows, macOS, phones</small></span><span>NFS <small>Linux machines</small></span></div>
     {#each data.shares as s (s.name)}
       <button class="share" type="button" onclick={() => (editing = { share: s })}>
         <span>
@@ -95,6 +95,7 @@
         </span>
         {@render lane('smb', 'SMB', smbSummary(s.smb))}
         {@render lane('nfs', 'NFS', nfsSummary(s.nfs))}
+        <svg class="go" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     {/each}
   {/if}

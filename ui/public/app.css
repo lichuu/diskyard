@@ -203,8 +203,14 @@ main { max-width: 70rem; padding: 1.5rem max(clamp(1rem, 4vw, 2.5rem), env(safe-
   display: grid;
   grid-template-columns: minmax(12rem, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 1.5rem; align-items: center;
-  padding: 0 1.25rem;
+  padding: 0 3rem 0 1.25rem;
 }
+/* Says what each column is for, once, for someone who does not know the two. */
+.deck-head small { font-size: inherit; font-weight: 400; margin-left: 0.4em; }
+/* A row opens its share; the mark at its end says so where nothing hovers. */
+.share { position: relative; }
+.share .go { position: absolute; right: 1.25rem; top: 50%; translate: 0 -50%; color: var(--muted); }
+@container page (max-width: 52rem) { .share .go { top: 1.35rem; translate: none; } }
 .deck-head { padding-block: 0.6rem; font-size: var(--s-1); font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
 .share {
   width: 100%; padding-block: 1rem;
