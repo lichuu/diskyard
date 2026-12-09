@@ -147,6 +147,30 @@ run --run alerts-config signin goto=alerts 'see=ops' 'see=Set in the config file
 run --run alerts-viewer 'click=link|Sign in with Dev sign-in' 'see=Looking only' 'click=button|Alerts' 'see=ops' 'gone=Add a destination' 'gone=Send a test' 'gone=Set up a heartbeat' look=viewer shot=viewer
 "$v" cleanup >/dev/null
 rm -rf "$seed"
+# Performance: a fresh dev host (recording just began), a dev host seeded
+# with 20 days of history, and the demo's two years, at every size.
+"$v" launch >/dev/null || exit 1
+run --run perf-empty signin goto=performance 'see=diskyard started recording less than 2 minutes ago' 'see=Not enough history yet' 'see=No pool reports its used space' look=empty shot=empty
+"$v" cleanup >/dev/null
+rm -rf "$seed"; mkdir -p "$seed/fake"
+echo '{"days": 20}' >"$seed/fake/history-seed.json"
+DISKYARD_VERIFY_SEED=$seed "$v" launch >/dev/null || exit 1
+run --run perf-seeded signin goto=performance 'see=Each disk' 'gone=Not enough history yet' look=hour shot=hour 'click=button|Month' 'see=diskyard started recording 20 days ago' 'true=document.querySelector(".perf-card .perf-note")?.textContent.includes("an hour")' look=month shot=month
+"$v" cleanup >/dev/null
+rm -rf "$seed"
+"$v" launch demo >/dev/null || exit 1
+perfkeys=("js=document.querySelector('.perf-plot svg').focus()" press=Home 'true=document.querySelectorAll(".perf-cursor").length >= 4' 'true=/^\S/.test(document.querySelector(".perf-readout").textContent) && document.querySelector(".perf-plot svg").getAttribute("aria-valuenow") === "0"' press=End press=ArrowLeft 'true=document.querySelector(".perf-plot svg").getAttribute("aria-valuetext") === document.querySelector(".perf-readout").textContent')
+# Pools and SMB clients join the history from the monitor's first read, a few
+# seconds after start; wait for the server to have them (at most 30 s).
+perfready="js=(async()=>{for(let i=0;i<60;i++){const j=await(await fetch('api/history?range=hour')).json();if(j.series.some(s=>s.group==='space')&&j.series.some(s=>s.group==='clients'))return true;await new Promise(r=>setTimeout(r,500))}return false})()"
+run --run perf 'click=button|Open the demo' "$perfready" 'click=button|Performance' 'see=How hard this server has been working' 'see=nvme0n1' 'see=vmbr0' 'gone=veth101i0' 'gone=tap100i0' 'gone=enp3s0' 'see=SMB clients' shot=hour aria=hour "${perfkeys[@]}" shot=cursor 'click=button|Year' 'true=document.querySelector(".perf-card .perf-note")?.textContent.includes("a day")' 'see=At this rate, full in about' look=year shot=year
+for w in desktop fold-wide fold-open phone; do for d in light dark; do
+	flags=()
+	[ "$w" = desktop ] || flags+=("--$w")
+	[ "$d" = light ] || flags+=(--dark)
+	run --run "perf-look-$w-$d" "${flags[@]}" 'click=button|Open the demo' "$perfready" goto=performance 'see=Each disk' 'see=At this rate' look=hour shot=top "js=document.querySelector('.perf-charts').lastElementChild.scrollIntoView()" shot=charts "js=window.scrollTo(0,99999)" shot=bottom 'click=button|Day' 'true=document.querySelector(".perf-card .perf-note")?.textContent.includes("2 minutes")' look=day shot=day
+done; done
+"$v" cleanup >/dev/null
 # The demo: its own instance, sample data, no password.
 "$v" launch demo >/dev/null || exit 1
 run --run demo 'see=Try the demo' shot=signin 'click=button|Open the demo' 'see=This is a pretend server' 'see=documents' 'see=backups' shot=in aria=in
