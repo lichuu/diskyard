@@ -476,7 +476,7 @@ a.btn { display: inline-block; text-decoration: none; }
 }
 .activity li:last-child { border-bottom: 0; }
 .activity .what { overflow-wrap: anywhere; min-width: 0; }
-.activity .why { margin-left: 0.6rem; color: var(--warn); font-size: var(--s-1); font-weight: 600; }
+.activity .why { margin-left: 0.6rem; color: var(--warn); font-size: var(--s-1); font-weight: 600; display: inline-block; overflow-wrap: normal; }
 .activity time { text-align: right; }
 /* These follow the rules they change, or the ones above would win. */
 @container page (max-width: 52rem) {
@@ -768,7 +768,7 @@ dialog.editor, dialog.joblog { max-height: calc(100dvh - 2rem - 2 * var(--edge))
 /* Browsing a snapshot: where you are, then its folder. */
 .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0.3rem; margin: -0.25rem 0 0.25rem -0.5rem; font-size: var(--s0); }
 .crumbs .btn.quiet { padding: 0.25rem 0.5rem; font-size: inherit; }
-.crumbs [aria-current] { font-weight: 600; overflow-wrap: anywhere; padding: 0 0.5rem 0 0; }
+.crumbs [aria-current] { font-weight: 600; overflow-wrap: anywhere; padding: 0 0.5rem; }
 .crumbs > span[aria-hidden] { color: var(--muted); }
 .filelist { margin-top: 0.75rem; }
 .filelist li { grid-template-columns: minmax(0, 1fr) 4rem 10.5rem 4.5rem 5.5rem; }
