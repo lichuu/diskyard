@@ -779,9 +779,9 @@ func (a *App) runBackupRestore(ctx context.Context, name string, req backupResto
 					if prog.Line(l) {
 						c := prog
 						rec.Progress = &c
+						// The page polls while a restore runs; no event.
 						if a.now().Sub(lastSave) >= progressEvery {
 							save()
-							a.Publish(EventBackups, map[string]string{"name": b.Name})
 						}
 					}
 				}, keep)

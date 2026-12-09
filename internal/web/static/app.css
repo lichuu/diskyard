@@ -1007,3 +1007,28 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
   .backup-form .foot .btn { flex: 1 1 auto; }
   .backup-form .foot .spacer { display: none; }
 }
+
+/* Getting files back from a backup: the restore under way, where it goes,
+   and the snapshot list (when, host and paths, tags). */
+.bfiles .brestore { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 1rem; padding: 0.8rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
+.bfiles .brestore p { overflow-wrap: anywhere; }
+.bfiles .brestore .meter { margin-top: 0.4rem; max-width: 28rem; }
+.bfiles .dest { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.6rem 0; border-top: 1px solid var(--line); }
+.bfiles .dest p { overflow-wrap: anywhere; min-width: 0; flex: 1 1 16rem; }
+.bfiles .dest .acts { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.bfiles .filelist { margin-top: 0; }
+.bsnaps li { grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) minmax(0, 7rem) 5rem; }
+.bsnaps .kind small { display: block; overflow-wrap: anywhere; }
+.bsnaps .holds { text-align: left; overflow-wrap: anywhere; }
+.bfiles-other a { padding-block: 0.3rem; }
+@media (max-width: 600px) {
+  .bfiles .brestore { grid-template-columns: minmax(0, 1fr); }
+  .bfiles .brestore .btn { width: 100%; }
+  .bfiles .dest .acts, .bfiles .dest .acts .btn { width: 100%; }
+  .bsnaps li { grid-template-columns: minmax(0, 1fr) auto; }
+  .bsnaps .when { grid-column: 1; grid-row: 1; }
+  .bsnaps .kind { grid-column: 1; grid-row: 2; }
+  .bsnaps .holds { grid-column: 1; grid-row: 3; }
+  .bsnaps .holds:empty { display: none; }
+  .bsnaps .act { grid-column: 2; grid-row: 1 / 4; }
+}

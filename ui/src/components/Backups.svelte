@@ -4,6 +4,7 @@
   import { canChange, confirm, fail, toast, onLive } from '../lib/store.svelte';
   import { ago, bytes } from '../lib/format';
   import type { BackupSetting, BackupSettings, BackupsView, BackupStatus } from '../lib/types';
+  import BackupFiles from './BackupFiles.svelte';
   import BackupForm from './BackupForm.svelte';
   import BackupJob from './BackupJob.svelte';
 
@@ -71,6 +72,8 @@
   // ---- adding, changing and deleting ----
 
   let form = $state<{ editing: BackupSetting | null; runs: boolean } | null>(null);
+  // The backup whose files are being browsed to get some back.
+  let gettingBack = $state<string | null>(null);
   let choosing = $state(false);
   const pageEntry = (name: string) => settings?.backups?.find((x) => x.name === name && !x.shadowed) ?? null;
 
@@ -182,11 +185,17 @@
         </p>
         <div class="acts backupacts">
           <button class="btn" type="button" disabled={checking[b.name] || view.checking} onclick={() => checkOne(b.name)} aria-label={`Check now: ${b.name}`}>Check now</button>
+          {#if admin && b.kind === 'restic'}
+            <button class="btn" type="button" onclick={() => (gettingBack = b.name)} aria-label={`Get files back from ${b.name}`}>Get files back</button>
+          {/if}
           {#if mine}
             <button class="btn" type="button" onclick={() => (form = { editing: mine, runs: !!mine.job })} aria-label={`Edit ${b.name}`}>Edit</button>
             <button class="btn danger" type="button" onclick={() => remove(mine)} aria-label={`Delete ${b.name}`}>Delete</button>
           {/if}
         </div>
+        {#if admin && b.kind !== 'restic'}
+          <p class="muted small bfiles-other">diskyard gets files back from restic backups only. <a href="#/help/backups/by-hand-for-other-tools">How to get files back from {kinds[b.kind] ?? b.kind}</a></p>
+        {/if}
         <details class="where">
           <summary>{b.job?.sources?.length ? 'Where it goes' : 'Where it goes and what it covers'}</summary>
           <dl>
@@ -227,6 +236,10 @@
     </div>
     <p class="muted small footnote">“Not known”: Borg and Proxmox Backup Server do not list the folders they hold.</p>
   {/if}
+{/if}
+
+{#if gettingBack}
+  <BackupFiles backup={gettingBack} roots={settings?.shareRoots ?? []} onclose={() => (gettingBack = null)} />
 {/if}
 
 {#if form}

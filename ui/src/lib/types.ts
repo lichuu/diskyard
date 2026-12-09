@@ -535,6 +535,69 @@ export interface BackupStatus {
   source?: 'config' | 'page';
 }
 
+// ---- getting files back from a restic backup ----
+
+export interface ResticSnapshot {
+  id: string;
+  shortId: string;
+  time: string;
+  host: string;
+  paths: string[];
+  tags: string[];
+}
+
+// What restic last said while restoring.
+export interface RestoreProgress {
+  percent: number;
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+  secondsLeft: number;
+  errors: number;
+}
+
+// A backup's latest restore (GET backups/NAME/restore).
+export interface BackupRestoreRecord {
+  backup: string;
+  snapshot: string;
+  shortId: string;
+  taken: string | null;
+  path: string;
+  kind: string;
+  to: string;
+  share: string;
+  name: string;
+  bytes: number | null;
+  progress: RestoreProgress | null;
+  by: string;
+  unit: string;
+  started: string;
+  finished: string | null;
+  outcome: 'running' | 'ok' | 'failed';
+  result: string;
+}
+
+export interface BackupSnapshots {
+  backup: string;
+  snapshots: ResticSnapshot[] | null;
+  restore: BackupRestoreRecord | null;
+}
+
+// One folder of a backup's snapshot (GET backups/NAME/snapshots/ID/files?path=).
+export interface BackupFiles {
+  backup: string;
+  snapshot: string;
+  shortId: string;
+  taken: string | null;
+  path: string;
+  entries: SnapshotEntry[] | null;
+  total: number;
+  more: boolean;
+  original: { path: string; share: string } | null;
+  restore: BackupRestoreRecord | null;
+}
+
 // One run of a backup job, or one verification.
 export interface JobRecord {
   kind: 'backup' | 'verify';
