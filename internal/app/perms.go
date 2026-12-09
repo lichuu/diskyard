@@ -194,7 +194,7 @@ func progressWords(p system.InsideProgress, total int) string {
 		s += fmt.Sprintf(", %d %s another name elsewhere on the disk (hard links) and %s", p.HardLinks, plural(p.HardLinks, "file has", "files have"), plural(p.HardLinks, "was left as it was", "were left as they were"))
 	}
 	if p.Skipped > 0 {
-		s += fmt.Sprintf(", %d links, special files, snapshot folders or folders on other filesystems left as they are", p.Skipped)
+		s += fmt.Sprintf(", %d %s (links, special files, snapshot folders or folders on other filesystems) left as %s", p.Skipped, plural(p.Skipped, "entry", "entries"), plural(p.Skipped, "it was", "they were"))
 	}
 	return s
 }
@@ -405,8 +405,9 @@ func (a *App) PreviewFolderPermissions(ctx context.Context, path string, c model
 			}
 		}
 		if plan.Inside.Skipped > 0 {
-			p.Changes = append(p.Changes, fmt.Sprintf("Left as they are inside: %d %s that %s links, special files, snapshot folders or folders on other filesystems.",
-				plan.Inside.Skipped, plural(plan.Inside.Skipped, "entry", "entries"), plural(plan.Inside.Skipped, "is", "are")))
+			p.Changes = append(p.Changes, fmt.Sprintf("Left as %s inside: %d %s.", plural(plan.Inside.Skipped, "it is", "they are"),
+				plan.Inside.Skipped, plural(plan.Inside.Skipped, "entry that is a link, a special file, a snapshot folder or a folder on another filesystem",
+					"entries that are links, special files, snapshot folders or folders on other filesystems")))
 		}
 		if plan.Inside.Failed > 0 {
 			p.Changes = append(p.Changes, fmt.Sprintf("%d %s inside could not be looked at, and will not be changed.",

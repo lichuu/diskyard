@@ -765,12 +765,26 @@ export interface FolderPerms extends ListPerms {
   version: string;
 }
 
-export interface InsideProgress {
+// What is inside a folder, counted before and during a change to everything
+// inside. The name lists are the first 20 of each, for admins only (empty
+// for everyone else).
+export interface InsideCount {
+  folders: number;
+  files: number;
+  skipped: number;
+  hardLinks: number;
+  hardLinksIncluded: boolean;
+  failed: number;
+  more: boolean;
+  skippedNames: string[] | null;
+  hardLinkNames: string[] | null;
+  failures: string[] | null;
+}
+
+export interface InsideProgress extends InsideCount {
   done: number;
   changed: number;
-  failed: number;
-  skipped: number;
-  failures: string[] | null;
+  partly: number;
 }
 
 export interface PermRun {
@@ -793,6 +807,7 @@ export interface FolderPermsView extends FolderPerms {
   warnings: string[];
   choices: { users: string[]; groups: string[]; usersError: string; groupsError: string };
   run: PermRun | null;
+  runError: string;
   limit: number;
 }
 
@@ -815,7 +830,7 @@ export interface PermPreview {
   changes: string[];
   notes: string[];
   warnings: string[] | null;
-  inside: { folders: number; files: number; skipped: number; more: boolean } | null;
+  inside: InsideCount | null;
   undo: string;
 }
 

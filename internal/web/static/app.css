@@ -1045,5 +1045,10 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
 .perm-run { display: grid; gap: 0.5rem; justify-items: start; margin-bottom: 1rem; padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 .perm-run p { margin: 0; }
 .perm-run progress { width: 100%; }
+.perm-run .perm-names { width: 100%; }
+.perm-names { margin: 0 0 0.75rem; }
+.perm-names summary { cursor: pointer; font-weight: 600; }
+.perm-names ul { margin: 0.4rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
+.perm-names code { overflow-wrap: anywhere; font-size: 0.88em; }
 .with-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
 .activity .detail { display: block; margin-top: 0.15rem; color: var(--muted); font-size: var(--s-1); }
