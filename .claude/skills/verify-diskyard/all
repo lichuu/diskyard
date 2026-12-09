@@ -37,6 +37,27 @@ run --run files-drift signin 'see=The files on the server differ from the saved 
 run --run files-rewrite signin 'click=button|Write the files again' 'see=Wrote the files again' 'gone=The files on the server differ' shot=rewritten
 run --run share-extras signin 'row=scans' 'toggle=Keep deleted files in a recycle bin' 'see=recycle:repository = .recycle/%U' 'see=vfs objects = recycle' shot=extras 'click=button|Save share' 'see=Saved share scans'
 run --run share-extras-kept signin 'row=scans' 'see=vfs objects = recycle' 'toggle=Keep deleted files in a recycle bin' 'gone=vfs objects' 'click=button|Save share' 'see=Saved share scans'
+# Time Machine (beta): the refusals, the cap, the tag on the row, and whether
+# Macs are told about the share, first with no Avahi, then with a fake one.
+run --run tm-refused signin 'row=scans' 'toggle=Let Macs back up here with Time Machine' 'see=has not been tried with a real Mac yet' 'toggle=Keep deleted files in a recycle bin' 'see=Time Machine and the recycle bin cannot both be on' shot=recycle 'toggle=Keep deleted files in a recycle bin' 'toggle=Everyone reads and writes' 'see=Time Machine needs each Mac to sign in' shot=public 'click=button|Cancel'
+run --run tm-on signin 'row=scans' 'toggle=Let Macs back up here with Time Machine' 'see=fruit:time machine = yes' 'see=vfs objects = fruit streams_xattr' 'fill=Most Time Machine may use, in GB|500' 'see=fruit:time machine max size = 500G' 'see=restart Samba after saving' look=editor 'js=document.querySelector(".timemachine").scrollIntoView({block:"center"})' shot=editor aria=editor 'click=button|Save share' 'see=Saved share scans' 'see=Time Machine (beta)' look=list shot=list
+"$v" state tm-on >/dev/null
+run --run tm-not-found signin 'row=scans' 'see=Macs will not find scans on their own' 'see=Connect to Server' look=status 'js=document.querySelector(".timemachine").scrollIntoView({block:"center"})' shot=status
+mkdir -p "$HOST/fake"
+printf 'Build environment:\n   WITH_AVAHI_SUPPORT\n' >"$HOST/fake/smbd-b.txt"
+printf '=;eth0;IPv4;@HOST@;_adisk._tcp;local;nas.local;192.0.2.10;9;"sys=adVF=0x100" "dk0=adVN=scans,adVF=0x82"\n' >"$HOST/fake/avahi-browse.txt"
+echo '{"avahi-daemon":"active"}' >"$HOST/services.json"
+run --run tm-announced signin 'row=scans' 'see=This server is announcing scans' 'gone=Connect to Server' 'js=document.querySelector(".timemachine").scrollIntoView({block:"center"})' shot=announced
+for w in desktop fold-wide fold-open phone; do for d in light dark; do
+	flags=()
+	[ "$w" = desktop ] || flags+=("--$w")
+	[ "$d" = light ] || flags+=(--dark)
+	run --run "tm-look-$w-$d" "${flags[@]}" signin 'row=scans' 'see=Let Macs back up here' look=editor 'js=document.querySelector(".timemachine").scrollIntoView({block:"center"})' shot=editor 'click=button|Cancel' look=list shot=list
+done; done
+rm "$HOST/services.json" "$HOST/fake/smbd-b.txt" "$HOST/fake/avahi-browse.txt"
+run --run tm-off signin 'row=scans' 'toggle=Let Macs back up here with Time Machine' 'gone=fruit:time machine' 'click=button|Save share' 'see=Saved share scans' 'gone=Time Machine (beta)'
+run --run tm-help signin 'click=button|Help' 'click=link|Time Machine (beta)' 'see=Make a share a Time Machine destination' look=page shot=page
+run --run tm-help-phone --phone --dark signin 'click=button|More' 'click=button|Help' 'click=link|Time Machine (beta)' 'see=Making the server findable' look=page shot=page
 run --run folder-create signin 'click=button|New share' 'fill=Name|projects' 'see=This folder is new.' 'true=document.querySelector("input[aria-label=Folder]").value === "/mnt/projects"' shot=offer 'toggle=Everyone reads and writes' 'see=Everything else is ready' 'click=button|Save share' 'see=Saved share projects' 'row=projects' 'see=[projects]' shot=created 'click=button|Delete share' 'click=button|Delete share' 'see=Deleted share projects'
 run --run folder-browse signin 'click=button|New share' 'click=button|Browse' 'see=Choose a folder' 'click=button|projects' 'see=No folders inside this one.' shot=picker 'click=button|Use this folder' 'fill=Name|projects' 'toggle=Everyone reads and writes' 'see=path = /mnt/projects'
 run --run shares-edit signin 'row=scans' 'toggle=Everyone reads and writes' 'see=guest ok = yes' 'click=button|Save share' 'see=Saved share scans' 'see=Everyone' shot=edited

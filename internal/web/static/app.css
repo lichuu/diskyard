@@ -223,6 +223,11 @@ main { max-width: 70rem; padding: 1.5rem max(clamp(1rem, 4vw, 2.5rem), env(safe-
 .share .name { font-size: var(--s1); font-weight: 700; letter-spacing: -0.01em; }
 .share .path { display: block; color: var(--muted); overflow-wrap: anywhere; margin-top: 0.1rem; }
 .share .note { display: block; color: var(--muted); font-size: var(--s-1); margin-top: 0.15rem; }
+/* Time Machine (beta): the tag on a share's row, and the editor's options. */
+.share .tag { margin-left: 0.5rem; vertical-align: 0.15em; white-space: nowrap; }
+.timemachine { gap: 0.75rem; padding-left: 1.6rem; }
+.timemachine .unit { font-weight: 400; font-size: 1rem; }
+.timemachine p, .timemachine .verdict { margin: 0; }
 
 /* A lane says who gets in over one protocol. The bar is the protocol colour
    when the lane is open and a hairline when it is off. */

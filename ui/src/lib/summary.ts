@@ -52,7 +52,7 @@ export function blankShare(root: string): Share {
     name: '',
     path: root + '/',
     comment: '',
-    smb: { enabled: true, browseable: true, access: 'private', users: {}, forceUser: '', forceGroup: '', createMask: '', directoryMask: '', recycleBin: false },
+    smb: { enabled: true, browseable: true, access: 'private', users: {}, forceUser: '', forceGroup: '', createMask: '', directoryMask: '', recycleBin: false, timeMachine: false, timeMachineMaxGB: 0 },
     nfs: { enabled: false, clients: [], fsid: 0 },
   };
 }

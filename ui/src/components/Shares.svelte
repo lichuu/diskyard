@@ -89,6 +89,7 @@
       <button class="share" type="button" onclick={() => (editing = { share: s })}>
         <span>
           <span class="name">{s.name}</span>
+          {#if s.smb.enabled && s.smb.timeMachine}<span class="tag">Time Machine (beta)</span>{/if}
           <span class="path">{s.path}</span>
           {#if s.comment}<span class="note">{s.comment}</span>{/if}
           {#if size(volumes[s.name])}<span class="note">{size(volumes[s.name])}</span>{/if}
