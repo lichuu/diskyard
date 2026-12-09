@@ -226,3 +226,57 @@ func TestConfigBackupsValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://shares.example.com":            "https://shares.example.com",
+		"https://shares.example.com/":           "https://shares.example.com",
+		"https://Shares.Example.com:8443/disk/": "https://shares.example.com:8443/disk",
+		"http://127.0.0.1:8480":                 "http://127.0.0.1:8480",
+		"http://localhost:8480/x":               "http://localhost:8480/x",
+	} {
+		c := DefaultConfig()
+		c.PublicURL = in
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", in, err)
+		}
+		if got := c.PublicBase(); got != want {
+			t.Errorf("%s: base %q, want %q", in, got, want)
+		}
+	}
+	for in, msg := range map[string]string{
+		"shares.example.com":                "absolute URL",
+		"http://shares.example.com":         "must use https",
+		"ftp://shares.example.com":          "https URL",
+		"https://shares.example.com/?x=1":   "without query",
+		"https://shares.example.com/#x":     "fragment",
+		"https://u:p@shares.example.com":    "credentials",
+		"https://shares.example.com/{x}":    "path",
+		"https://shares.example.com/a%2Fb":  "path",
+		"https://shares.example.com/a b":    "",
+		"https://shares.example.com/a//b":   "path",
+		"https://shares.example.com/a/../b": "path",
+	} {
+		c := DefaultConfig()
+		c.PublicURL = in
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: %v, want %q", in, err, msg)
+		}
+	}
+	// Without public_url, the single sign-on redirect URL gives it; with
+	// neither, there is none and OAuth is off.
+	c := DefaultConfig()
+	if c.PublicBase() != "" {
+		t.Error("a public address from nothing")
+	}
+	c.OIDC = validOIDC()
+	c.OIDC.RedirectURL = "https://example.com/shares/api/oidc/callback"
+	if got := c.PublicBase(); got != "https://example.com/shares" {
+		t.Errorf("from oidc: %q", got)
+	}
+	c.PublicURL = "https://other.example.com"
+	if got := c.PublicBase(); got != "https://other.example.com" {
+		t.Errorf("public_url wins: %q", got)
+	}
+}

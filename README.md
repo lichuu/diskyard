@@ -210,6 +210,44 @@ tools that change shares need an admin key and `"mcp_allow_changes": true`
 in `/etc/diskyard/config.json` (then restart diskyard). Keys cannot create or
 revoke keys; that takes the command line or an admin signed in to the web UI.
 
+## MCP clients that sign in (OAuth)
+
+An MCP client that supports OAuth needs no key. Point it at
+`https://diskyard.example.com/mcp` and nothing else: it registers itself and
+opens a browser, you sign in to diskyard as usual (password or single
+sign-on) and approve it as a viewer or an admin, and it gets its own token,
+which it renews by itself. A viewer can connect apps too, as a viewer only.
+
+diskyard has to know the address clients use, so set it in
+`/etc/diskyard/config.json` and restart:
+
+    "public_url": "https://diskyard.example.com"
+
+With single sign-on configured, the address in `oidc.redirect_url` is used
+when `public_url` is not set. Without either, OAuth is off and only keys
+work. If diskyard is served below a path (`https://example.com/diskyard`),
+use that as `public_url`, and have the proxy pass
+`/.well-known/oauth-protected-resource/diskyard/...` and
+`/.well-known/oauth-authorization-server/diskyard` to diskyard as well,
+since clients look for those at the host's root.
+
+An app's token works like a key with the role you gave it: changing shares
+over MCP still needs an admin approval and `"mcp_allow_changes": true`. A
+token for `/mcp` does not open the HTTP API, and no token can manage keys or
+approve other apps. See and disconnect connected apps in the web UI, or:
+
+    diskyard oauth list
+    diskyard oauth revoke ID                      # its tokens stop now
+
+An approval lasts at most a year: after 365 days the app must be approved
+again, however often it was used. Changing the admin password with
+`diskyard passwd` disconnects the apps approved by signing in with the
+password. For single sign-on users diskyard cannot see changes at the
+provider: removing someone from the admin or viewer group does not
+disconnect the apps they approved, which keep working until their year is
+up or someone disconnects them (`diskyard oauth list` shows who approved
+each; `diskyard oauth revoke ID`).
+
 ## Backup status
 
 Add a `backups` list to `/etc/diskyard/config.json` and restart diskyard.

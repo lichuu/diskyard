@@ -63,6 +63,14 @@ type Server struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For header
 	// is believed (config trusted_proxies; see clientAddr).
 	TrustedProxies []netip.Prefix
+	// PublicURL is the address diskyard is reached at from outside, without
+	// a trailing slash (config public_url, or derived from the single
+	// sign-on redirect URL, or in dev mode from the listen address). OAuth
+	// for MCP clients is offered only when it is set, and never in a demo.
+	PublicURL string
+	// MetadataClient, when set, replaces the fenced HTTP client that reads
+	// client metadata documents (tests).
+	MetadataClient *http.Client
 
 	mu sync.Mutex
 	// Keyed by the SHA-256 of the token, so the map lookup does not compare
@@ -90,6 +98,13 @@ type Server struct {
 	// heartbeat replaces streamHeartbeat in tests.
 	streams   streams
 	heartbeat time.Duration
+
+	// oauth holds the OAuth requests waiting for a person, the codes not
+	// yet redeemed, and the limits on registration and token requests.
+	oauth oauthState
+	// beforeGrant, when set (tests), runs as a code is turned into a grant,
+	// so a test can redeem the code again at that moment.
+	beforeGrant func()
 }
 
 // refusalLog bounds the audit lines one kind of refusal makes, without
@@ -205,6 +220,13 @@ func (t *throttle) take(now time.Time) int {
 	return n
 }
 
+// locked reports whether the throttle holds now.
+func (t *throttle) locked(now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return now.Before(t.lockedUntil)
+}
+
 // fail counts a failed attempt, locking once there are too many.
 func (t *throttle) fail(now time.Time) {
 	t.mu.Lock()
@@ -277,8 +299,14 @@ func (s *Server) Handler() http.Handler {
 	for pattern, h := range s.routes() {
 		mux.Handle(pattern, s.requireSession(pattern, h))
 	}
-	// MCP over HTTP authenticates on its own: a bearer key, never a cookie.
+	// MCP over HTTP authenticates on its own: a bearer key or an OAuth
+	// access token, never a cookie.
 	mux.HandleFunc("/mcp", s.handleMCP)
+	// OAuth discovery, registration, authorization and tokens exist only
+	// while diskyard knows its public address.
+	if s.oauthOn() {
+		s.oauthHandlers(mux)
+	}
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		panic(err)
@@ -287,6 +315,11 @@ func (s *Server) Handler() http.Handler {
 	// "/api/" catch-all above; the method is checked here instead.
 	files := http.FileServerFS(static)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// With OAuth off its routes do not exist, whatever the method.
+		if strings.HasPrefix(r.URL.Path, "/oauth/") || strings.HasPrefix(r.URL.Path, "/.well-known/") {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -314,6 +347,13 @@ func (s *Server) Handler() http.Handler {
 		// header that matches no key is refused without looking at the
 		// cookie, so skipping the check cannot let a cookie through.
 		if _, ok := bearerToken(r); ok && (isAPIPath(r.URL.Path) || r.URL.Path == "/mcp" || r.URL.Path == "/metrics") {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		// Registration and the token endpoint use no cookie and are meant to
+		// be called from other origins (a browser-based client), so the
+		// check, which exists for the cookie, does not apply.
+		if r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/token" {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -384,6 +424,11 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"DELETE /api/shares/{name}/snapshots/{snapshot}": s.handleDeleteSnapshot,
 		"GET /api/shares/{name}/snapshots/history":       s.handleSnapshotHistory,
 		"GET /api/shares/{name}/snapshots/log":           s.handleSnapshotLog,
+		"GET /api/oauth/requests/{id}":                   s.handleAuthRequest,
+		"POST /api/oauth/requests/{id}/approve":          s.handleAuthApprove,
+		"POST /api/oauth/requests/{id}/deny":             s.handleAuthDeny,
+		"GET /api/oauth/grants":                          s.handleGrants,
+		"DELETE /api/oauth/grants/{id}":                  s.handleRevokeGrant,
 		// Anything else under /api, including a known path with the wrong
 		// method, still needs a session before it learns it does not exist.
 		"/api/": func(w http.ResponseWriter, r *http.Request) {
@@ -420,6 +465,12 @@ var viewerPOSTs = map[string]bool{
 	"POST /api/backups/check":             true,
 	"POST /api/push/subscriptions":        true,
 	"DELETE /api/push/subscriptions/{id}": true,
+	// Approving or refusing an app for oneself, never above one's own role,
+	// and revoking an app one approved (the app layer limits a viewer to
+	// their own) change no share or host.
+	"POST /api/oauth/requests/{id}/approve": true,
+	"POST /api/oauth/requests/{id}/deny":    true,
+	"DELETE /api/oauth/grants/{id}":         true,
 }
 
 // viewerMay reports whether a viewer may call the route registered as
@@ -448,6 +499,17 @@ var keyRoutes = map[string]bool{
 	"DELETE /api/keys/{id}": true,
 }
 
+// oauthRoutes approve apps and list and revoke their grants. They need a
+// person signed in to the web UI: never a key and never an app's token, so
+// an app cannot approve another or keep itself alive past a revocation.
+var oauthRoutes = map[string]bool{
+	"GET /api/oauth/requests/{id}":          true,
+	"POST /api/oauth/requests/{id}/approve": true,
+	"POST /api/oauth/requests/{id}/deny":    true,
+	"GET /api/oauth/grants":                 true,
+	"DELETE /api/oauth/grants/{id}":         true,
+}
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -455,7 +517,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
-		if isAPIPath(r.URL.Path) || r.URL.Path == "/mcp" || r.URL.Path == "/metrics" {
+		if isAPIPath(r.URL.Path) || r.URL.Path == "/mcp" || r.URL.Path == "/metrics" || strings.HasPrefix(r.URL.Path, "/oauth/") {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
@@ -653,7 +715,7 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 			// Monitors (Prometheus, Gatus) read the challenge to know to
 			// send a bearer key.
 			if _, hasKey := bearerToken(r); !hasKey && !s.validSession(r) {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="diskyard"`)
+				s.challenge(w, "api", "", "")
 			}
 		}
 		p, ok := s.principalOf(w, r, "api")
@@ -682,14 +744,23 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 			refuse("a viewer", "Only an admin can see this.")
 			return
 		case p.role != RoleAdmin && !viewerMay(pattern, r.Method):
-			if p.key {
+			switch {
+			case p.oauth:
+				refuse("a viewer app", "This app was approved as a viewer: it can look but not change anything.")
+			case p.key:
 				refuse("a viewer key", "This key can look but not change anything.")
-			} else {
+			default:
 				refuse("a viewer", "This account can look but not change anything.")
 			}
 			return
+		case keyRoutes[pattern] && p.oauth:
+			refuse("an app's token", "API keys cannot be managed with an app's token; sign in to the web UI as an admin.")
+			return
 		case keyRoutes[pattern] && p.key:
 			refuse("an API key", "API keys cannot be managed with an API key; sign in to the web UI as an admin.")
+			return
+		case oauthRoutes[pattern] && p.key:
+			refuse("a key or token", "Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token.")
 			return
 		case keyRoutes[pattern] && p.role != RoleAdmin:
 			refuse("a viewer", "Only an admin can see and manage API keys.")
@@ -763,7 +834,7 @@ func (s *Server) features() map[string]bool {
 		"maintenance": true, "audit": true, "clients": true, "folders": true, "keys": !s.Demo, "events": true, "push": !s.Demo && !s.App.PushOff,
 		"smbOptions": true, "smbPresets": true, "import": true, "disconnect": true, "serviceStart": true,
 		"schedulePreview": true, "testSSH": s.App.HasJobs(), "shareAudit": true,
-		"volumes": true, "snapshots": true, "previousVersions": true, "nfsSnapshots": true}
+		"volumes": true, "snapshots": true, "previousVersions": true, "nfsSnapshots": true, "oauth": s.oauthOn()}
 }
 
 // handleHealth is the overall answer: 200 with the status, or with
@@ -967,7 +1038,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.loginThrottle.succeed()
-	token, err := s.newSession("admin", RoleAdmin)
+	token, err := s.newSession(PasswordActor, RoleAdmin)
 	if err != nil {
 		s.fail(w, err)
 		return

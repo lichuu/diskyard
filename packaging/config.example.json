@@ -8,5 +8,6 @@
   "admin_password_hash": "",
   "secure_cookies": true,
   "trusted_proxies": [],
-  "mcp_allow_changes": false
+  "mcp_allow_changes": false,
+  "public_url": ""
 }

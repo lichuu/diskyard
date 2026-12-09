@@ -12,10 +12,14 @@ import (
 )
 
 // The protocol versions this server speaks. A client asking for another gets
-// the newest, and decides itself whether it can go on.
-var protocolVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18"}
+// the newest, and decides itself whether it can go on. All are revisions
+// with the initialize handshake; 2026-07-28 removed it (DESIGN.md, "MCP
+// server"), so it is not offered. A client that speaks both eras asks
+// server/discover first, gets "method not supported" (or, over HTTP, a 400
+// without a modern error), and falls back to initialize.
+var protocolVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
-const latestProtocol = "2025-06-18"
+const latestProtocol = "2025-11-25"
 
 // SupportedProtocol reports whether v is a protocol version this server
 // speaks; the HTTP transport checks the MCP-Protocol-Version header with it.
@@ -134,6 +138,11 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *RP
 	if t == nil {
 		return nil, invalidParams("Unknown tool %q.", p.Name)
 	}
+	// arguments, when sent, must be an object (the CallToolRequest schema);
+	// anything else is a malformed request, not a mistake in the input.
+	if a := bytes.TrimSpace(p.Arguments); len(a) > 0 && !bytes.Equal(a, []byte("null")) && a[0] != '{' {
+		return nil, invalidParams("tools/call arguments must be an object.")
+	}
 	if t.privileged && !s.AllowChanges {
 		return nil, invalidParams("%s shows what only a connection that may change the host can see, and this connection cannot.", p.Name)
 	}
@@ -148,9 +157,13 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *RP
 		hv.Version = s.Version // the same answer as GET /api/health
 		value = hv
 	}
+	// Arguments the tool refused (a missing field, a wrong type, an unknown
+	// one) are a tool execution error the model can read and correct, not a
+	// protocol error: input validation is a tool result with isError in
+	// every revision, and 2025-11-25 says so outright.
 	var rerr *RPCError
 	if errors.As(err, &rerr) {
-		return nil, rerr
+		return callResult{Content: []textContent{{Type: "text", Text: app.CodeInvalid + ": " + rerr.Message}}, IsError: true}, nil
 	}
 	if t.changes {
 		s.logChange(p.Name, target, err)

@@ -12,6 +12,10 @@ import (
 	"strings"
 )
 
+// PasswordActor is who a session signed in with the admin password acts
+// as, in the audit log and as the approver of the apps it connects.
+const PasswordActor = "admin"
+
 const (
 	hashScheme     = "pbkdf2-sha256"
 	hashIterations = 600000

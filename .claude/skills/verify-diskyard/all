@@ -56,6 +56,20 @@ run --run push-prompt --phone --installed signin 'see=Get alerts on this device'
 run --run push-prompt-browser --phone signin 'see=No shares yet' 'gone=Get alerts on this device'
 run --run app manifest
 run --run app-offline --phone signin 'see=Shares' offline 'see=diskyard could not be reached' 'gone=New share' shot=offline
+# Apps that sign in by themselves (OAuth): a pretend app asks, the approval
+# page answers, and the app uses what it was given. Each run starts a new
+# request, because a request belongs to the first browser session that opens it.
+oauth() { "$v" oauth start 2>/dev/null | grep '^open=' | head -1; }
+run --run oauth-approve --phone signin "$(oauth)" 'see=Connect Verify client to diskyard?' 'see=An app on the computer this browser is on' look=request shot=request 'click=button|Connect' 'true=location.pathname === "/verify-callback" && location.search.includes("code=")' 'js=location.href'
+back=$(grep -o 'http://127.0.0.1:[0-9]*/verify-callback[^"]*' "$here/../../../.dev/verify/evidence/oauth-approve/steps.log" 2>/dev/null | head -1)
+if [ "$("$v" oauth finish "$back" 2>/dev/null | grep -c '^ok')" = 7 ]; then echo "pass  oauth-finish"; else echo "FAIL  oauth-finish (verify oauth finish)"; failed=1; fi
+run --run oauth-deny signin "$(oauth)" 'see=Connect Verify client to diskyard?' 'click=button|Do not connect' 'true=location.pathname === "/verify-callback" && location.search.includes("error=access_denied")'
+run --run oauth-sso "$(oauth)" 'click=link|Sign in with Dev sign-in' 'see=Connect Verify client to diskyard?' shot=back
+run --run oauth-apps-connect signin "$(oauth)" 'click=radio|Look and change' 'click=button|Connect' 'true=location.pathname === "/verify-callback" && location.search.includes("code=")' 'js=location.href'
+back=$(grep -o 'http://127.0.0.1:[0-9]*/verify-callback[^"]*' "$here/../../../.dev/verify/evidence/oauth-apps-connect/steps.log" 2>/dev/null | head -1)
+if "$v" oauth exchange "$back" 2>/dev/null | grep -q '^ok'; then echo "pass  oauth-apps-exchange"; else echo "FAIL  oauth-apps-exchange (verify oauth exchange)"; failed=1; fi
+run --run oauth-apps signin 'open=/#/keys' 'see=Connected apps' 'see=Verify client' 'see=Looks and changes' look=apps shot=apps 'click=button|Disconnect Verify client' 'click=button|Disconnect' 'see=Disconnected Verify client' 'see=No apps are connected.'
+run --run oauth-gone signin 'open=/#/authorize/aaaaaaaaaaaaaaaa' 'see=This app cannot be connected' 'click=button|Go to diskyard' 'see=Each share is a folder' look=gone
 "$v" cleanup >/dev/null
 # The demo: its own instance, sample data, no password.
 "$v" launch demo >/dev/null || exit 1

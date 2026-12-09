@@ -410,6 +410,93 @@ check "API: a revoked key is refused" test "$(code GET /api/state -H "Authorizat
 check "audit log has the key's lifecycle" sh -c 'diskyard log -n 100 --json | grep -q key.create && diskyard log -n 100 --json | grep -q key.revoke'
 refuse "audit log holds no key" grep -q "$K" /var/lib/diskyard/audit.log
 
+# --- OAuth for MCP clients, against the running service: off without a
+# public URL, then the whole flow a client and a person go through (the
+# person's approval is the UI's API call), the token on /mcp, and revoking
+check "OAuth: off without public_url" test "$(code GET /.well-known/oauth-authorization-server)" = 404
+python3 - <<'PY2'
+import json
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c["public_url"] = "http://127.0.0.1:8480"
+json.dump(c, open(p, "w"), indent=2)
+PY2
+systemctl restart diskyard; sleep 1
+check "OAuth: discovery names the issuer" sh -c "test \"\$(curl -s -o /tmp/trial.body -w '%{http_code}' http://127.0.0.1:8480/.well-known/oauth-authorization-server)\" = 200 && grep -q '\"issuer\":\"http://127.0.0.1:8480\"' /tmp/trial.body"
+check "OAuth: a 401 on /mcp points at the resource metadata" sh -c "curl -s -D - -o /dev/null -X POST -H 'Content-Type: application/json' -d '$mcplist' http://127.0.0.1:8480/mcp | grep -qi 'resource_metadata=\"http://127.0.0.1:8480/.well-known/oauth-protected-resource/mcp\"'"
+cat >/tmp/oauth-trial.py <<'PY2'
+# register, authorize, sign in, approve as a viewer, redeem the code with
+# PKCE, then list the tools with the token; leaves the token in a file
+import base64, hashlib, http.cookiejar, json, secrets, sys, urllib.error, urllib.parse, urllib.request
+B = "http://127.0.0.1:8480"
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a): return None
+op = urllib.request.build_opener(NoRedirect, urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def call(method, path, body=None, ctype=None, headers=None):
+    req = urllib.request.Request(B + path, data=body.encode() if body is not None else None, method=method)
+    if ctype: req.add_header("Content-Type", ctype)
+    for k, v in (headers or {}).items(): req.add_header(k, v)
+    try:
+        r = op.open(req)
+    except urllib.error.HTTPError as e:
+        r = e
+    return r.code, r.headers, r.read().decode()
+def need(ok, what):
+    if not ok: sys.exit("oauth trial: " + what)
+redirect = "http://127.0.0.1:9/callback"
+st, _, body = call("POST", "/oauth/register", json.dumps({"client_name": "Trial", "redirect_uris": [redirect]}), "application/json")
+need(st == 201, "register %s %s" % (st, body))
+cid = json.loads(body)["client_id"]
+verifier = secrets.token_urlsafe(32)
+challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+q = urllib.parse.urlencode({"client_id": cid, "redirect_uri": redirect, "response_type": "code", "state": "s1",
+    "code_challenge": challenge, "code_challenge_method": "S256", "resource": B + "/mcp"})
+st, h, _ = call("GET", "/oauth/authorize?" + q)
+loc = h.get("Location", "")
+need(st == 302 and loc.startswith("../#/authorize/"), "authorize %s %s" % (st, loc))
+rid = loc.rsplit("/", 1)[1]
+st, _, body = call("POST", "/api/login", json.dumps({"password": "trial-admin-pass"}), "application/json", {"Origin": B})
+need(st == 204, "login %s %s" % (st, body))
+st, _, body = call("POST", "/api/oauth/requests/%s/approve" % rid, json.dumps({"role": "viewer"}), "application/json", {"Origin": B})
+need(st == 200, "approve %s %s" % (st, body))
+back = urllib.parse.urlparse(json.loads(body)["redirect"])
+got = urllib.parse.parse_qs(back.query)
+need(got.get("state") == ["s1"] and got.get("iss") == [B], "redirect %s" % back.geturl())
+form = urllib.parse.urlencode({"grant_type": "authorization_code", "code": got["code"][0], "redirect_uri": redirect,
+    "client_id": cid, "code_verifier": verifier, "resource": B + "/mcp"})
+st, _, body = call("POST", "/oauth/token", form, "application/x-www-form-urlencoded")
+need(st == 200, "token %s %s" % (st, body))
+tok = json.loads(body)
+need(tok["access_token"].startswith("dya_") and tok["refresh_token"].startswith("dyr_") and tok["scope"] == "viewer", "token shape %s" % sorted(tok))
+st, _, body = call("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), "application/json",
+    {"Authorization": "Bearer " + tok["access_token"]})
+need(st == 200 and '"name":"get_status"' in body and '"name":"create_share"' not in body, "tools/list %s" % st)
+st, _, _ = call("GET", "/api/state", headers={"Authorization": "Bearer " + tok["access_token"]})
+need(st == 401, "an /mcp token on /api gave %s, want 401" % st)
+open("/tmp/oauth-trial.token", "w").write(tok["access_token"])
+PY2
+check "OAuth: register, approve as a viewer, token, tools/list without create_share" python3 /tmp/oauth-trial.py
+T=$(cat /tmp/oauth-trial.token 2>/dev/null)
+check "OAuth: the file is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/oauth.json)" = "root 600"'
+refuse "OAuth: the file holds no token" grep -q "${T:-no-token}" /var/lib/diskyard/oauth.json
+check "CLI: oauth list names the app" sh -c 'diskyard oauth list | grep -q "\"Trial\""'
+check "audit log has the approval" sh -c 'diskyard log -n 100 --json | grep -q oauth.approve'
+G=$(diskyard oauth list --json | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])')
+check "CLI: oauth revoke" diskyard oauth revoke "$G"
+check "OAuth: a revoked app's token is refused" test "$(code POST /mcp -H "Authorization: Bearer $T" -H 'Content-Type: application/json' -d "$mcplist")" = 401
+check "audit log has the revocation" sh -c 'diskyard log -n 100 --json | grep -q oauth.revoke'
+refuse "audit log holds no token" grep -q "${T:-no-token}" /var/lib/diskyard/audit.log
+rm -f /tmp/oauth-trial.token
+python3 - <<'PY2'
+import json
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c.pop("public_url", None)
+json.dump(c, open(p, "w"), indent=2)
+PY2
+systemctl restart diskyard; sleep 1
+check "OAuth: off again once public_url is gone" test "$(code POST /oauth/register -H 'Content-Type: application/json' -d '{}')" = 404
+
 # --- real backups and a real alert, checked by the sandboxed service
 mkdir -p /srv/restic-repo /srv/restic-empty /srv/borg-repo /srv/borg-plain /srv/payload && echo data >/srv/payload/file.txt
 printf 'RESTIC_PASSWORD=trial-restic-pass\n' >/etc/diskyard/restic.env

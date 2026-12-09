@@ -15,16 +15,30 @@ function fromAddress(): Tab {
   return tabIds.includes(id) ? id : 'shares';
 }
 
+// A request from an app to be connected (#/authorize/<id>), shown instead of
+// the sections until it is answered.
+function authorizeFromAddress(): string | null {
+  const m = /^#\/authorize\/([a-z2-7]{16})$/.exec(location.hash);
+  return m ? m[1] : null;
+}
+
 // wanted: a share to open (its name), or '' for a new one, asked for from
 // outside the Shares page; that page opens it and clears this.
-export const ui = $state<{ view: Tab; session: Session | null; data: View | null; unreachable: string; problems: number; wanted: string | null }>({
+export const ui = $state<{ view: Tab; session: Session | null; data: View | null; unreachable: string; problems: number; wanted: string | null; authorize: string | null }>({
   view: fromAddress(),
   session: null,
   data: null,
   unreachable: '',
   problems: 0,
   wanted: null,
+  authorize: authorizeFromAddress(),
 });
+
+export function leaveAuthorize() {
+  ui.authorize = null;
+  history.replaceState(null, '', '#/shares');
+  ui.view = 'shares';
+}
 
 // The page fades from one section to the next where the browser can do it
 // and the person has not asked for less motion.
@@ -50,6 +64,7 @@ export function navigate(id: Tab) {
 }
 
 addEventListener('popstate', () => {
+  ui.authorize = authorizeFromAddress();
   const id = fromAddress();
   if (id !== ui.view) show(id);
 });

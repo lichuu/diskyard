@@ -55,7 +55,7 @@
       <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
       {#if methods.oidc}
         <!-- A plain link: the server redirects to the provider and back. -->
-        <div><a class="btn primary" href="api/oidc/login">Sign in with {methods.oidcName || 'single sign-on'}</a></div>
+        <div><a class="btn primary" href={ui.authorize ? `api/oidc/login?authorize=${ui.authorize}` : 'api/oidc/login'}>Sign in with {methods.oidcName || 'single sign-on'}</a></div>
       {/if}
       {#if methods.oidc && methods.password}
         <p class="or muted">or use the admin password</p>

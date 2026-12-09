@@ -218,7 +218,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			} else if isKey {
-				if _, found, err := s.App.AuthenticateKey(token, s.Now()); err != nil || !found {
+				if !s.bearerStillValid(token, p.via) {
 					bye(byeExpired)
 					return
 				}

@@ -1,5 +1,7 @@
 #!/bin/sh
-# Runs the integration tests against real Samba on each supported distribution.
+# Runs the integration tests against real Samba on each supported distribution:
+# the generated files, share accounts, and the OAuth flow for MCP clients over
+# a real listener ending in a share made through MCP that testparm accepts.
 # The test binary is built once, statically, and copied into a throwaway
 # container per distribution, where it runs as root so it may create accounts.
 set -eu

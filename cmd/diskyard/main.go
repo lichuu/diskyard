@@ -82,6 +82,9 @@ commands:
   key add NAME            create an API key and print it once (--role viewer|admin|monitor,
                           default viewer; monitor reads only /api/health and /metrics)
   key rm NAME             revoke an API key at once
+  oauth list [--json]     list the apps connected with OAuth: client, role, who approved
+                          it, created, last used
+  oauth revoke ID         revoke a connected app's access at once
   storage [--json]        show the disks, their health and the pools, then any problems
   storage health          read every disk's SMART health and write it for the web service
                           (what diskyard-smart.service runs; as root)
@@ -156,7 +159,7 @@ share add and share set:
   --dry-run               print the files that would be generated; change nothing
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
-status, share, folder, user, key, storage (but not storage health), backups, backup (but not backup run or verify), clients, alerts,
+status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run or verify), clients, alerts,
 log, import, service, schedule, volume (but not volume do), snapshot (but not snapshot run) and mcp also take --dev DIR,
 the fake host serve --dev uses
 `
@@ -205,6 +208,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.mcp(rest)
 	case "key":
 		err = c.key(rest)
+	case "oauth":
+		err = c.oauth(rest)
 	case "demo":
 		err = c.demo(rest)
 	case "log":
@@ -327,6 +332,13 @@ func (c *cli) serve(args []string) error {
 			return err
 		}
 	}
+	// Dev mode offers OAuth without any config: its public address is the
+	// one it listens on, as the browser reaches it.
+	if devDir != "" && sys.Cfg.PublicURL == "" {
+		if sys.Cfg.PublicURL, err = loopbackBase(addr); err != nil {
+			return fmt.Errorf("dev mode: %w", err)
+		}
+	}
 
 	a := app.New(sys, &store.Store{Path: sys.HostPath(sys.Cfg.StateFile)})
 	a.Log = logger
@@ -349,6 +361,12 @@ func (c *cli) serve(args []string) error {
 	}
 	if devIDP != nil {
 		ws.DevIDP = devIDP
+	}
+	ws.PublicURL = sys.Cfg.PublicBase()
+	if ws.PublicURL != "" {
+		logger.Printf("OAuth for MCP clients enabled: the MCP endpoint is %s/mcp", ws.PublicURL)
+	} else {
+		logger.Printf("OAuth for MCP clients is off: set public_url in the config to the address diskyard is reached at")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -457,14 +475,10 @@ func (c *cli) devSystem(dir string) (*system.System, string, error) {
 // browser uses, so a wildcard listen address becomes 127.0.0.1.
 func (c *cli) devOIDC(addr string, sys *system.System) (*devidp.Provider, error) {
 	cfg := &sys.Cfg
-	host, port, err := net.SplitHostPort(addr)
+	base, err := loopbackBase(addr)
 	if err != nil {
-		return nil, fmt.Errorf("dev oidc: listen address %q: %w", addr, err)
+		return nil, fmt.Errorf("dev oidc: %w", err)
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
-	base := "http://" + net.JoinHostPort(host, port)
 	// Next to the dev state file, so everything stays inside the dev dir.
 	secretFile := filepath.Join(filepath.Dir(sys.HostPath(cfg.StateFile)), "oidc-secret")
 	if _, err := os.Stat(secretFile); errors.Is(err, os.ErrNotExist) {
@@ -501,6 +515,19 @@ func (c *cli) devOIDC(addr string, sys *system.System) (*devidp.Provider, error)
 	return idp, nil
 }
 
+// loopbackBase is the address a browser on this machine uses for a listen
+// address: a wildcard becomes 127.0.0.1.
+func loopbackBase(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("listen address %q: %w", addr, err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
+}
+
 func (c *cli) passwd(args []string) error {
 	configPath, err := c.flags("passwd", args, nil)
 	if err != nil {
@@ -529,6 +556,19 @@ func (c *cli) passwd(args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.stderr, "admin password saved to %s; restart diskyard for it to take effect\n", configPath)
+	// Apps connected by signing in with the old password must not outlive
+	// it (DESIGN.md, "OAuth for MCP clients", "Grants").
+	sys := &system.System{Cfg: cfg, Runner: system.ExecRunner{}}
+	a := app.New(sys, &store.Store{Path: sys.HostPath(cfg.StateFile)})
+	ctx, stop := changeContext()
+	defer stop()
+	n, err := a.RevokeOAuthGrantsApprovedBy(ctx, web.PasswordActor, time.Now())
+	if n > 0 {
+		fmt.Fprintf(c.stderr, "disconnected %d app(s) approved by signing in with the admin password; a person must approve them again\n", n)
+	}
+	if err != nil {
+		return fmt.Errorf("the apps approved with the old admin password could not all be disconnected: %w; list them with \"diskyard oauth list\" and disconnect them with \"diskyard oauth revoke ID\"", err)
+	}
 	return nil
 }
 

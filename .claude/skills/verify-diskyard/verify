@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verification helper for diskyard. Usage: verify <launch [demo]|doctor|browser|state [run]|cleanup> [...]
+# Verification helper for diskyard. Usage: verify <launch [demo]|doctor|browser|oauth start|oauth finish URL|oauth exchange URL|state [run]|cleanup> [...]
 # Everything it creates lives in .dev/verify/ (git-ignored). It drives only the
 # instance it started itself, on its own port and its own fake host.
 set -euo pipefail
@@ -78,6 +78,14 @@ browser)
 	NODE_PATH="$work/pw/node_modules" DISKYARD_CHROMIUM="$(chromium_path)" \
 		DISKYARD_URL="$url/" DISKYARD_EVIDENCE="$work/evidence" node "$here/drive.js" "$@"
 	;;
+oauth)
+	# The MCP client's side of OAuth: "oauth start" registers a client and
+	# prints the open= step for the browser; "oauth finish ADDRESS" trades the
+	# code in the address the browser was sent back to for tokens and uses them.
+	shift
+	alive || { echo "no instance; run: verify launch" >&2; exit 1; }
+	DISKYARD_URL="$url/" DISKYARD_WORK="$work" node "$here/oauth.js" "$@"
+	;;
 state)
 	# A second, read-only view of what the server stored and wrote.
 	# With a run name the same text is also saved next to that run's evidence.
@@ -91,11 +99,21 @@ state)
 	if [ -n "${2:-}" ]; then mkdir -p "$work/evidence/$2"; show | tee "$work/evidence/$2/state.txt"; else show; fi
 	;;
 cleanup)
-	if [ -f "$work/pid" ]; then
-		pid=$(cat "$work/pid")
-		if kill -0 "$pid" 2>/dev/null && [ "$(readlink "/proc/$pid/exe")" = "$work/diskyard" ]; then kill "$pid"; echo "stopped pid $pid"; fi
-		rm -f "$work/pid"
-	fi
+	# Stop every server started from the work directory, not only the one the
+	# pid file names: a server that never got as far as listening leaves no
+	# pid file, and a rebuilt binary shows as "(deleted)". Ask first, then
+	# force after three seconds; a server spinning at startup ignores nothing
+	# but cannot be left behind.
+	stop() {
+		kill "$1" 2>/dev/null || return 0
+		for _ in 1 2 3 4 5 6; do kill -0 "$1" 2>/dev/null || { echo "stopped pid $1"; return 0; }; sleep 0.5; done
+		kill -9 "$1" 2>/dev/null; echo "force-stopped pid $1"
+	}
+	for exe in /proc/[0-9]*/exe; do
+		target=$(readlink "$exe" 2>/dev/null) || continue
+		case "$target" in "$work/diskyard"|"$work/diskyard (deleted)") pid=${exe#/proc/}; stop "${pid%/exe}" ;; esac
+	done
+	rm -f "$work/pid"
 	rm -rf "$work/host" "$work/version"
 	echo "evidence kept in $work/evidence"
 	;;

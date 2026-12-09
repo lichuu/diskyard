@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -161,8 +162,11 @@ func TestInitializeVersions(t *testing.T) {
 		{"2024-11-05", "2024-11-05"},
 		{"2025-03-26", "2025-03-26"},
 		{"2025-06-18", "2025-06-18"},
-		{"2099-01-01", "2025-06-18"},
-		{"", "2025-06-18"},
+		{"2025-11-25", "2025-11-25"},
+		// Unknown, including 2026-07-28, which has no initialize: the newest.
+		{"2026-07-28", "2025-11-25"},
+		{"2099-01-01", "2025-11-25"},
+		{"", "2025-11-25"},
 	}
 	s := newSession(t, false)
 	for i, tt := range tests {
@@ -342,16 +346,79 @@ func TestBadArguments(t *testing.T) {
 		{"reapply", map[string]any{}},
 		{"no_such_tool", map[string]any{}},
 	}
+	// Arguments a tool refuses are a tool execution error the model can
+	// correct (isError, the reason as text), not a protocol error.
 	for i, tt := range tests {
-		r := s.call(i+1, "tools/call", map[string]any{"name": tt.name, "arguments": tt.args})
-		if errCode(r) != CodeInvalidParams {
-			t.Errorf("%s %v: got %v", tt.name, tt.args, r)
+		if tt.name == "no_such_tool" {
+			continue
+		}
+		res, isErr := s.toolCall(i+1, tt.name, tt.args)
+		if !isErr || !strings.HasPrefix(res["text"].(string), "invalid: ") {
+			t.Errorf("%s %v: got %v", tt.name, tt.args, res)
 		}
 	}
 	withUnknown := s.share("media")
 	withUnknown["smb"].(map[string]any)["guestOk"] = true
-	if r := s.call(50, "tools/call", map[string]any{"name": "create_share", "arguments": map[string]any{"revision": 0, "share": withUnknown}}); errCode(r) != CodeInvalidParams {
-		t.Errorf("unknown nested field: %v", r)
+	if res, isErr := s.toolCall(50, "create_share", map[string]any{"revision": 0, "share": withUnknown}); !isErr || !strings.Contains(res["text"].(string), "guestOk") {
+		t.Errorf("unknown nested field: %v", res)
+	}
+	// An unknown tool and arguments that are not an object are malformed
+	// requests: protocol errors.
+	if r := s.call(51, "tools/call", map[string]any{"name": "no_such_tool", "arguments": map[string]any{}}); errCode(r) != CodeInvalidParams {
+		t.Errorf("unknown tool: %v", r)
+	}
+	for i, args := range []any{"x", 1, []any{}} {
+		if r := s.call(52+i, "tools/call", map[string]any{"name": "get_status", "arguments": args}); errCode(r) != CodeInvalidParams {
+			t.Errorf("arguments %v: %v", args, r)
+		}
+	}
+	if res, isErr := s.toolCall(60, "get_status", nil); isErr {
+		t.Errorf("null arguments: %v", res)
+	}
+}
+
+// Tool names and schemas follow the 2025-11-25 rules: names of 1-128
+// characters from A-Z, a-z, 0-9, _, - and ., unique; every inputSchema an
+// object schema in JSON Schema 2020-12 (the default when $schema is absent),
+// so no draft-07 keyword.
+func TestToolDefinitionsFollowSpec(t *testing.T) {
+	nameRe := regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	seen := map[string]bool{}
+	var walk func(tool, path string, v any)
+	walk = func(tool, path string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, sub := range x {
+				switch k {
+				case "$schema", "definitions", "dependencies", "additionalItems":
+					t.Errorf("%s: %s%s is not JSON Schema 2020-12", tool, path, k)
+				case "items":
+					if _, ok := sub.([]any); ok {
+						t.Errorf("%s: %sitems is an array (draft-07 tuple form)", tool, path)
+					}
+				}
+				walk(tool, path+k+".", sub)
+			}
+		case []any:
+			for _, sub := range x {
+				walk(tool, path, sub)
+			}
+		}
+	}
+	for _, tl := range allTools {
+		if !nameRe.MatchString(tl.Name) || seen[tl.Name] {
+			t.Errorf("tool name %q", tl.Name)
+		}
+		seen[tl.Name] = true
+		data, err := json.Marshal(tl.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(data, &schema); err != nil || schema == nil || schema["type"] != "object" {
+			t.Errorf("%s: inputSchema %s", tl.Name, data)
+		}
+		walk(tl.Name, "", schema)
 	}
 }
 
@@ -518,7 +585,7 @@ func TestHandleMessage(t *testing.T) {
 	if msg := r["error"].(map[string]any)["message"].(string); errCode(r) != CodeInvalidParams || !strings.Contains(msg, "viewer key") || strings.Contains(msg, "--allow-changes") {
 		t.Fatalf("refusal: %v", r)
 	}
-	for v, ok := range map[string]bool{"2024-11-05": true, "2025-03-26": true, "2025-06-18": true, "2099-01-01": false, "": false} {
+	for v, ok := range map[string]bool{"2024-11-05": true, "2025-03-26": true, "2025-06-18": true, "2025-11-25": true, "2026-07-28": false, "2099-01-01": false, "": false} {
 		if SupportedProtocol(v) != ok {
 			t.Errorf("SupportedProtocol(%q)", v)
 		}

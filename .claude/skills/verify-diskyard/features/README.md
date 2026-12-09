@@ -47,3 +47,4 @@ Each feature file has an H1, one paragraph, then exactly these H2s in order:
 - [Installed app](./installed-app.md) - the web app manifest, and opening while the server cannot be reached.
 - [Import, Samba settings, connected people, Test SSH](./import-and-samba.md) - taking over hand-written shares, extra Samba settings, the change log, cutting people off on save.
 - [Datasets, size limits and snapshots](./snapshots.md) - what a share's folder is on disk, limits, taking and deleting snapshots, showing them to SMB and NFS clients.
+- [OAuth for MCP clients](./oauth.md) - a client registers, the person approves it in the browser (also after single sign-on), the client's token on /mcp, refresh and reuse.

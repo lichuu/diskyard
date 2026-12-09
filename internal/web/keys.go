@@ -17,10 +17,13 @@ import (
 
 // principal is who a request acts as: a browser session or an API key.
 type principal struct {
-	actor string // as in the audit log: "admin", "sub:...", "key:<name>"
+	actor string // as in the audit log: "admin", "sub:...", "key:<name>", "oauth:..."
 	role  string
-	via   string // "web" for a session; "api" or "mcp" for a key
-	key   bool
+	via   string // "web" for a session; "api" or "mcp" for a key or token
+	key   bool   // a bearer credential: an API key or an OAuth access token
+	oauth bool   // an OAuth access token
+	// session is the SHA-256 of the session cookie, for a session.
+	session [32]byte
 }
 
 type principalKey struct{}
@@ -47,10 +50,14 @@ func (s *Server) principalOf(w http.ResponseWriter, r *http.Request, via string)
 	}
 	sess, ok := s.sessionOf(r)
 	if !ok {
+		if s.oauthOn() {
+			s.challenge(w, via, "", "")
+		}
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in first.")
 		return principal{}, false
 	}
-	return principal{actor: sess.actor, role: sess.role, via: "web"}, true
+	c, _ := r.Cookie(cookieName)
+	return principal{actor: sess.actor, role: sess.role, via: "web", session: tokenKey(c.Value)}, true
 }
 
 // keyPrincipal authenticates a request by its bearer key. A key that matches
@@ -60,17 +67,18 @@ func (s *Server) principalOf(w http.ResponseWriter, r *http.Request, via string)
 // guessing a 256-bit key is hopeless, so the lockout is there to bound the
 // log, and a stranger sending junk must not stop the keys that work.
 func (s *Server) keyPrincipal(w http.ResponseWriter, r *http.Request, via string) (principal, bool) {
-	unauthorized := func(msg string) {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="diskyard"`)
-		writeError(w, http.StatusUnauthorized, "unauthorized", msg)
-	}
 	if s.Demo {
-		unauthorized("This demo does not accept API keys.")
+		s.challenge(w, via, "", "")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "This demo does not accept API keys.")
 		return principal{}, false
 	}
 	token, _ := bearerToken(r)
-	now := s.Now()
-	info, found, err := s.App.AuthenticateKey(token, now)
+	// An OAuth access token says what it is by its prefix, so only one
+	// file is read.
+	if strings.HasPrefix(token, app.OAuthAccessPrefix) {
+		return s.oauthPrincipal(w, r, via, token)
+	}
+	info, found, err := s.App.AuthenticateKey(token, s.Now())
 	if err != nil {
 		s.fail(w, err)
 		return principal{}, false
@@ -78,6 +86,15 @@ func (s *Server) keyPrincipal(w http.ResponseWriter, r *http.Request, via string
 	if found {
 		return principal{actor: "key:" + info.Name, role: info.Role, via: via, key: true}, true
 	}
+	s.unknownToken(w, r, via, "The API key is not valid; it may have been revoked.")
+	return principal{}, false
+}
+
+// unknownToken refuses a bearer credential that matches nothing: 401 below
+// the lockout, 429 while it holds, with the audit lines bounded as for wrong
+// passwords.
+func (s *Server) unknownToken(w http.ResponseWriter, r *http.Request, via, msg string) {
+	now := s.Now()
 	ctx := app.WithActor(r.Context(), app.Actor{Name: "unknown key", Via: via})
 	ok, wait, first, summary := s.keyThrottle.allow(now)
 	if first {
@@ -91,13 +108,13 @@ func (s *Server) keyPrincipal(w http.ResponseWriter, r *http.Request, via string
 	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests with keys that are not valid; wait a minute and try again.")
-		return principal{}, false
+		return
 	}
 	s.keyThrottle.fail(now)
 	s.Log.Printf("API key from %s: no such key", s.clientAddr(r))
 	s.App.RecordSession(ctx, "key.failed", "", "unauthorized")
-	unauthorized("The API key is not valid; it may have been revoked.")
-	return principal{}, false
+	s.challenge(w, via, "invalid_token", "")
+	writeError(w, http.StatusUnauthorized, "unauthorized", msg)
 }
 
 // --- key management (an admin session only; see keyRoutes) ---
@@ -181,8 +198,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, ok := bearerToken(r); !ok {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="diskyard"`)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "MCP over HTTP needs an API key in an \"Authorization: Bearer\" header; an admin can create one with \"diskyard key add NAME\".")
+		s.challenge(w, "mcp", "", "")
+		msg := "MCP over HTTP needs an API key in an \"Authorization: Bearer\" header; an admin can create one with \"diskyard key add NAME\"."
+		if s.oauthOn() {
+			msg = "MCP over HTTP needs an access token or an API key in an \"Authorization: Bearer\" header. An MCP client that supports OAuth gets a token by itself once a person approves it; or an admin can create a key with \"diskyard key add NAME\"."
+		}
+		writeError(w, http.StatusUnauthorized, "unauthorized", msg)
 		return
 	}
 	p, ok := s.keyPrincipal(w, r, "mcp")
@@ -213,6 +234,8 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	srv := &mcp.Server{App: s.App, Version: s.Version, Log: s.Log}
 	switch {
+	case p.role != RoleAdmin && p.oauth:
+		srv.ReadOnlyNote = "This app was approved as a viewer, which can only read; to change anything, a person must connect it again and approve it as admin."
 	case p.role != RoleAdmin:
 		srv.ReadOnlyNote = "The API key in use is a viewer key, which can only read; an admin key is needed to change anything."
 	case !s.App.Sys.Cfg.MCPAllowChanges:

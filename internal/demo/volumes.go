@@ -51,15 +51,7 @@ func writeSnapshotsConfig(dir string) error {
 // largest period due then, pruned by retention. Each is taken a few
 // seconds after its time.
 func history(c system.SnapshotConfig, now time.Time) []snap.Snap {
-	start := now.AddDate(0, -7, 0)
-	label := map[time.Time]string{}
-	for _, p := range c.Periods() {
-		for t := snap.Next(c, p, start); !t.IsZero() && !t.After(now); t = snap.Next(c, p, t) {
-			if model.SnapRank(p) > model.SnapRank(label[t]) {
-				label[t] = p
-			}
-		}
-	}
+	label, _ := dueTimes(c, now.AddDate(0, -7, 0), now)
 	var all []snap.Snap
 	for t, p := range label {
 		at := t.Add(4 * time.Second)
@@ -74,6 +66,36 @@ func history(c system.SnapshotConfig, now time.Time) []snap.Snap {
 		}
 	}
 	return out
+}
+
+// maxHistorySteps bounds the due times dueTimes walks for one period:
+// seven months of quarter hours is about 20,600.
+const maxHistorySteps = 25000
+
+// dueTimes is every due time of every period after start and up to now,
+// labelled with the largest period due then; steps is how many times it
+// asked snap.Next. Each period's walk stops at maxHistorySteps, and when
+// snap.Next does not move forward, so whatever the clock says (a time
+// near the ends of what time.Time holds wraps around), the demo's start
+// cannot spin.
+func dueTimes(c system.SnapshotConfig, start, now time.Time) (label map[time.Time]string, steps int) {
+	label = map[time.Time]string{}
+	for _, p := range c.Periods() {
+		t := snap.Next(c, p, start)
+		steps++
+		for n := 0; n < maxHistorySteps && !t.IsZero() && t.After(start) && !t.After(now); n++ {
+			if model.SnapRank(p) > model.SnapRank(label[t]) {
+				label[t] = p
+			}
+			next := snap.Next(c, p, t)
+			steps++
+			if !next.After(t) {
+				break
+			}
+			t = next
+		}
+	}
+	return label, steps
 }
 
 func fakeSnaps(list []snap.Snap, referenced int64) []system.FakeSnapshot {

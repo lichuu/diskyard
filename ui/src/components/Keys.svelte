@@ -3,6 +3,8 @@
   import { confirm, fail, toast } from '../lib/store.svelte';
   import { ago, when } from '../lib/format';
   import type { ApiKey, ApiKeyCreated, ApiKeyList } from '../lib/types';
+  import { canChange, ui } from '../lib/store.svelte';
+  import ConnectedApps from './ConnectedApps.svelte';
   import Modal from './Modal.svelte';
 
   let keys = $state<ApiKey[] | null>(null);
@@ -28,7 +30,8 @@
       else loadError = a.message;
     }
   }
-  load();
+  const hasKeys = !!ui.session?.features?.keys && canChange();
+  if (hasKeys) load();
 
   async function add(e: SubmitEvent) {
     e.preventDefault();
@@ -70,6 +73,7 @@
   }
 </script>
 
+{#if hasKeys}
 <div class="heading">
   <div>
     <h1>API keys</h1>
@@ -120,6 +124,9 @@
     <p class="muted">A key cannot create or revoke keys, and no key can read or set a share password. Over MCP, changes also need <span class="path">mcp_allow_changes</span> turned on in the config.</p>
   </section>
 {/if}
+{/if}
+
+{#if ui.session?.features?.oauth}<ConnectedApps />{/if}
 
 {#if made}
   <Modal kind="confirm" label="Your new key" onclose={() => (made = null)}>

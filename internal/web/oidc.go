@@ -40,6 +40,9 @@ type OIDC struct {
 type pendingLogin struct {
 	nonce, verifier string
 	created         time.Time
+	// authorize is the id of an OAuth request to return to once signed in
+	// ("" for none): the callback continues to #/authorize/<id>.
+	authorize string
 }
 
 // NewOIDC builds the sign-on side from the config and the client secret
@@ -108,21 +111,23 @@ var oidcPage = template.Must(template.New("oidc").Parse(`<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{{if .Refresh}}<meta http-equiv="refresh" content="0;url={{.Link}}">
+{{if .Refresh}}<meta http-equiv="refresh" content="0;url={{.Next}}">
 {{end}}<title>{{.Title}} · diskyard</title>
 <link rel="stylesheet" href="{{.Link}}app.css">
 <div class="signin"><div class="card">
 <div class="wordmark">diskyard</div>
 <h2>{{.Title}}</h2>
 <p{{if not .Refresh}} class="error"{{end}}>{{.Message}}</p>
-<div><a class="btn primary" href="{{.Link}}">{{.LinkText}}</a></div>
+<div><a class="btn primary" href="{{if .Next}}{{.Next}}{{else}}{{.Link}}{{end}}">{{.LinkText}}</a></div>
 </div></div>
 </html>
 `))
 
 type oidcPageData struct {
-	Title, Message, Link, LinkText string
-	Refresh                        bool
+	// Link is the way back to the UI, also the base of its stylesheet;
+	// Next, when set, is where Continue goes instead.
+	Title, Message, Link, LinkText, Next string
+	Refresh                              bool
 }
 
 func (s *Server) oidcFail(w http.ResponseWriter, status int, msg string) {
@@ -157,6 +162,13 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Single sign-on is not configured.")
 		return
 	}
+	// ?authorize=<id>: the person was asked to approve an app and must
+	// come back to that page. Only an id of the right form is kept, so the
+	// way back can only be a page of this UI.
+	authorize := r.URL.Query().Get("authorize")
+	if authorize != "" && !authRequestIDRe.MatchString(authorize) {
+		authorize = ""
+	}
 	var state, nonce, verifier string
 	var err error
 	for _, p := range []*string{&state, &nonce, &verifier} {
@@ -172,7 +184,7 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, http.StatusBadGateway, providerMessage(err))
 		return
 	}
-	s.OIDC.put(state, pendingLogin{nonce: nonce, verifier: verifier, created: s.Now()})
+	s.OIDC.put(state, pendingLogin{nonce: nonce, verifier: verifier, created: s.Now(), authorize: authorize})
 	s.setOIDCCookie(w, state, int(pendingTTL/time.Second))
 	http.Redirect(w, r, target, http.StatusFound)
 }
@@ -271,8 +283,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	s.setCookie(w, token, int(sessionLifetime/time.Second))
 	s.Log.Printf("login via oidc sub=%q as %s: ok", claims.Subject, role)
 	s.App.RecordSession(actorContext(r, actor), "login", "", "ok")
+	next := backToTheUI
+	if pending.authorize != "" {
+		next += "#/authorize/" + pending.authorize
+	}
 	s.writeOIDCPage(w, http.StatusOK, oidcPageData{
-		Title: "Signed in", Message: "You are signed in.", Link: backToTheUI, LinkText: "Continue", Refresh: true,
+		Title: "Signed in", Message: "You are signed in.", Link: backToTheUI, LinkText: "Continue", Refresh: true, Next: next,
 	})
 }
 

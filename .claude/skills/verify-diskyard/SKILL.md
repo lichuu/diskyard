@@ -13,7 +13,7 @@ keeps the evidence.
 
 All commands below are run from the repository root through one helper:
 
-    .claude/skills/verify-diskyard/verify <launch|doctor|browser|state|cleanup>
+    .claude/skills/verify-diskyard/verify <launch|doctor|browser|oauth|state|cleanup>
 
 Everything it creates is under `.dev/verify/` (git-ignored). It needs `node`,
 `npm`, a Chromium on `PATH` (or `DISKYARD_CHROMIUM=/path/to/chrome`), and
@@ -75,6 +75,7 @@ stops at the first failure with a `failure.png`.
 | `shot=<name>` | screenshot into the run's evidence directory |
 | `aria=<name>` | ARIA snapshot of the open dialog, or the page |
 | `goto=<section>` | opens a section by its address, e.g. `goto=backups` |
+| `open=<path>` | loads a path on the instance as a browser would, following redirects: `open=/oauth/authorize?...` (what `verify oauth start` prints) |
 | `look=<name>` | fails on a layout fault (`look.js`: sideways scroll, a broken word, a wrapped label, cut-off text, overlap, a control too small for a finger) or an accessibility fault (axe-core, WCAG 2.2 A and AA) |
 | `sweep` | `look` at every section and the dialogs opened most |
 | `true=<js>` | waits up to 5 s for the expression to be true in the page |
@@ -132,4 +133,10 @@ kept. Run it after every run, including failed ones.
   pass or FAIL per recipe; the regression run after any UI or API change:
   `.claude/skills/verify-diskyard/all`
 - `verify` - the commands above. `verify` with no argument prints its usage.
+- `verify oauth start` / `verify oauth finish <address>` - an MCP client's
+  side of OAuth (`oauth.js`): `start` registers a client and prints the
+  `open=` step that sends the browser to the approval page; `finish` takes
+  the address the browser ended on, trades the code for tokens, lists the
+  MCP tools with the token, refreshes, checks a reused refresh token is
+  refused and revoked. See `features/oauth.md`.
 - `drive.js` - the browser steps; called by `verify browser`, not directly.

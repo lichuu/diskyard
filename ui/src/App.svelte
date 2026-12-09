@@ -5,6 +5,7 @@
   import InstallApp from './components/InstallApp.svelte';
   import Modal from './components/Modal.svelte';
   import Palette, { type Entry } from './components/Palette.svelte';
+  import Authorize from './components/Authorize.svelte';
   import Notices from './components/Notices.svelte';
   import PushPrompt from './components/PushPrompt.svelte';
   import SignIn from './components/SignIn.svelte';
@@ -33,7 +34,13 @@
     { id: 'keys', label: 'API keys', more: true },
   ];
   // Keys are an admin matter, and the demo has none.
-  const tabs = $derived(allTabs.filter((t) => t.id !== 'keys' || (ui.session?.features?.keys && canChange())));
+  // An admin's page of keys also lists connected apps; someone who can only
+  // look has no keys, but still sees and disconnects the apps they connected.
+  const tabs = $derived(
+    allTabs
+      .filter((t) => t.id !== 'keys' || (ui.session?.features?.keys && canChange()) || ui.session?.features?.oauth)
+      .map((t) => (t.id === 'keys' && !(ui.session?.features?.keys && canChange()) ? { ...t, label: 'Connected apps' } : t)),
+  );
   // Some phones keep a tall strip at the top for their own clock and status
   // (a folding phone held open, for one). When there is one, the name moves up
   // into it and the sidebar keeps its whole height for the sections. CSS
@@ -134,6 +141,8 @@
   <!-- nothing until the server has said whether anyone is signed in -->
 {:else if !ui.session.authenticated || !ui.data}
   <SignIn />
+{:else if ui.authorize && ui.session.features?.oauth}
+  {#key ui.authorize}<Authorize id={ui.authorize} />{/key}
 {:else}
   <div class="shell">
     <header class="top">

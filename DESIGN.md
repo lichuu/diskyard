@@ -176,7 +176,7 @@ Errors are `{"error": "<sentence>", "code": "<code>", "detail"?: {...}}`;
 | Method and path | Body | Result |
 |---|---|---|
 | `GET /api/session` | | `{"authenticated", "setupNeeded", "version", "methods": {"password": bool, "oidc": bool, "oidcName": "..."}}` |
-| `GET /api/oidc/login` | | 302 to the sign-in provider |
+| `GET /api/oidc/login[?authorize=ID]` | | 302 to the sign-in provider; with `authorize`, the callback page continues to that OAuth request's approval page ("OAuth for MCP clients") |
 | `GET /api/oidc/callback` | | a small page that continues to the UI, or says why sign-in failed |
 | `POST /api/login` | `{"password"}` | 204 and the session cookie |
 | `POST /api/logout` | | 204 |
@@ -270,11 +270,17 @@ A request body over 64 KiB, with an unknown field, or with trailing data is
   does not overwrite. Right-most-untrusted, because each proxy appends the
   address it was reached from, so only the entries right of the client's
   were written by proxies the config trusts; anything left of it is
-  whatever the client sent. The address appears nowhere else: audit lines,
-  sessions and push subscriptions hold no address, and the sign-in and key
-  throttles are global (below), so nothing else changes with it.
+  whatever the client sent. The address is used only there and in the OAuth
+  endpoints' per-address rate limits (authorization requests, registration,
+  metadata fetches; see "OAuth for MCP clients"): audit lines, sessions and
+  push subscriptions hold no address, and the sign-in and key throttles are
+  global (below).
 - Changing the admin password takes effect when diskyard restarts.
-- Every `/api` route except session and login, and `/metrics`, needs a session, or an API key (see "API keys and MCP over HTTP"). Nothing is anonymous.
+  `diskyard passwd` also disconnects every OAuth app approved by signing in
+  with the password (actor `admin`), each audited as `oauth.revoke` via
+  `cli` (see "OAuth for MCP clients", "Grants"); sessions live in memory
+  only, so the restart the new password needs ends them all.
+- Every `/api` route except session and login, and `/metrics`, needs a session, or an API key (see "API keys and MCP over HTTP") or an app's OAuth token (see "OAuth for MCP clients"). Nothing is anonymous. The OAuth discovery documents, registration, authorization and token endpoints are open by design, with their own limits.
 - Headers: a strict `Content-Security-Policy` (`default-src 'self'`,
   `frame-ancestors 'none'`), `nosniff`, `no-referrer`, `no-store` on `/api` and `/metrics`.
 - Every mutation logs one line to stderr: action, target, result. Never a password.
@@ -472,14 +478,39 @@ every file under DIR, `DevRunner` instead of real commands.
   messages only; diagnostics and one log line per change go to stderr. A line
   over 1 MiB is answered with -32700 and skipped without being kept in
   memory. Malformed JSON: -32700. A batch, a non-object, a bad id or a
-  missing `"jsonrpc": "2.0"`: -32600. Unknown method: -32601. Bad params or
-  arguments: -32602. A message with no id is a notification and never gets a
+  missing `"jsonrpc": "2.0"`: -32600. Unknown method: -32601. Bad params,
+  an unknown tool, or `arguments` that is not an object: -32602. Arguments a
+  tool refuses (a missing or unknown field, a wrong type) are a tool result
+  with `isError: true` and the text `invalid: <why>`, so the model can read
+  and correct them: the specification has always listed invalid input under
+  tool execution errors, and 2025-11-25 says so outright. A message with no id is a notification and never gets a
   reply, whatever its method. Requests are handled one at a time, in order.
 - Methods: `initialize` (answers the client's `protocolVersion` if it is
-  2024-11-05, 2025-03-26 or 2025-06-18, else 2025-06-18; capabilities
+  2024-11-05, 2025-03-26, 2025-06-18 or 2025-11-25, else 2025-11-25; capabilities
   `{"tools":{}}`; serverInfo `diskyard` and the build version;
   `instructions`), `notifications/initialized` (no reply, like every
   notification), `ping`, `tools/list`, `tools/call`.
+- **Protocol revisions.** 2025-11-25 needs nothing new of a server that
+  offers only tools: its changes are optional features (icons, tasks,
+  elicitation, sampling with tools, an `Implementation.description`) or
+  rules diskyard already met (the `tools` capability, tool names of 1-128
+  characters from `A-Za-z0-9_.-`, input schemas read as JSON Schema
+  2020-12, 403 for a foreign `Origin`, logs on stderr), plus input errors
+  as tool results (above); a test checks the names and schemas.
+  **2026-07-28 is not offered.** It removes `initialize` and `ping` and
+  makes every request stateless, which needs: `server/discover` (supported
+  versions, capabilities, identity); the version and client capabilities
+  read from each request's `_meta`, and -32022 `UnsupportedProtocolVersion`
+  with the supported list when they do not fit; `resultType: "complete"` on
+  every result; `ttlMs` and `cacheScope` on `tools/list` and discovery
+  results; `serverInfo` in each result's `_meta`; and over HTTP the
+  `Mcp-Method` and `Mcp-Name` headers checked against the body (-32020 on a
+  mismatch). That is a second lifecycle beside the first, and the headers
+  are the HTTP transport's, outside this package. Clients are not cut off:
+  one that speaks both eras probes with `server/discover` on stdio (here
+  -32601, not a modern error) or sends a modern request over HTTP (here 400
+  with -32600 for its `MCP-Protocol-Version`), and either way falls back to
+  `initialize`. A client that speaks only 2026-07-28 cannot use diskyard.
 - Read-only tools, always present: `get_status` (as `status --json`),
   `list_shares` (`{"revision", "shares"}`), `get_share {name}`
   (`{"revision", "share"}`, from one read), `list_users` (`{"users"}`),
@@ -651,7 +682,8 @@ A root-level tool must be able to say who changed what, and when.
   already writable by the unit.
 - **Line.** `{"time", "actor", "via", "action", "target", "outcome",
   "revision"?}`. `time` is RFC 3339 UTC. `via` is `web`, `cli`, `mcp` or
-  `demo-reset`. `action` is `share.create`, `share.update`, `share.delete`,
+  `demo-reset` (later: `api` for API keys, `oauth` for the OAuth token
+  endpoint). `action` is `share.create`, `share.update`, `share.delete`,
   `apply`, `user.add`, `user.password`, `user.delete`, `login`,
   `login.failed`, `logout`, and `reset` for a demo reset (later rounds add
   more; round 7: `share.import`, `share.disconnect`, `service.start`,
@@ -1898,7 +1930,10 @@ creates parents, never recurses, never deletes.
   `POST /api/preview`, `POST /api/logout`, `POST /api/backups/check`, and
   (Web Push) `POST /api/push/subscriptions` and `DELETE
   /api/push/subscriptions/{id}`, which change no share or host but only
-  whether their own browser is notified. Anything
+  whether their own browser is notified, and (OAuth) `POST
+  /api/oauth/requests/{id}/approve`, `.../deny` and `DELETE
+  /api/oauth/grants/{id}`, where a viewer can give an app no more than
+  viewer and revoke only what they approved. Anything
   else, routes added later included, is 403 `forbidden`, "This account can
   look but not change anything.", logged in the audit log as action
   `request`, target `<METHOD> <path>`, outcome `forbidden`, within the bound
@@ -2021,7 +2056,8 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
 
 - **Bearer keys.** Every `/api` route that needs a session also takes
   `Authorization: Bearer <key>`, and the key's role applies exactly as a
-  session's does (`requireSession`, the one place). A viewer key is refused
+  session's does (`requireSession`, the one place). An OAuth access token
+  (`dya_`) goes the same way; see "OAuth for MCP clients" for what differs. A viewer key is refused
   with "This key can look but not change anything." Only the `Bearer` scheme
   (any case) counts; another scheme, such as a reverse proxy's `Basic`
   sign-in, is not a key and leaves the cookie in charge.
@@ -2075,14 +2111,16 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
   not one request object (an error with a null id) is 400 with the JSON-RPC
   error; a body over 1 MiB is 413 with it. An `MCP-Protocol-Version` header,
   when sent, must be one of the versions `initialize` offers (2024-11-05,
-  2025-03-26, 2025-06-18), else 400; the tools behave the same in all three.
+  2025-03-26, 2025-06-18, 2025-11-25), else 400; the tools behave the same
+  in all four.
 - **Transport factored, not copied.** `mcp.HandleMessage` answers one whole
   message with the same code that answers a stdio line (`handleLine`), so the
   rules for ids, notifications and errors are one set. `internal/web` builds
   an `mcp.Server` per request with the same tools.
-- **Auth.** A bearer key only; a session cookie is not accepted, since `/mcp`
-  is for programs. No key is 401 with `WWW-Authenticate: Bearer` and says how
-  to make one. A key that matches nothing goes through the same throttle and
+- **Auth.** A bearer key or an OAuth access token; a session cookie is not
+  accepted, since `/mcp` is for programs. No key is 401 with
+  `WWW-Authenticate: Bearer` (with `resource_metadata` when OAuth is on) and
+  says how to make one. A key that matches nothing goes through the same throttle and
   audit lines as on `/api`, with via `mcp`.
 - **Origin.** If an `Origin` header is present its host must equal the
   request's `Host`, else 403, before the key is looked at: a page on another
@@ -2107,7 +2145,8 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
 
 - Changes made with a key have actor `key:<name>` and via `api` (HTTP API)
   or `mcp` (`POST /mcp`); `via` now has `web`, `api`, `cli`, `mcp`,
-  `demo-reset`.
+  `demo-reset` (and `oauth`, see "OAuth for MCP clients", whose tokens have
+  actor `oauth:<client name> (<grant id>) for <approver>`).
 - `key.create` and `key.revoke`, target `<name> (<role>)` (neither can hold
   a space or a parenthesis), for every outcome; a revoke of an id that does
   not exist has the id as target. Never the key, its hash or its prefix.
@@ -2124,6 +2163,543 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
 All take `--config` and `--dev DIR`, are audited with the invoking user as
 actor via `cli`, and need no running server. They are the way to make the
 first key; after that an admin can also use the web routes.
+
+## OAuth for MCP clients
+
+An MCP client that supports OAuth can be pointed at `https://shares.example.com/mcp`
+and needs nothing pasted in: it registers itself, opens a browser, a person
+signs in to diskyard and approves it, and the client gets its own token.
+API keys are unchanged and still work everywhere they did.
+
+diskyard is its own small authorization server. It does not hand the client
+on to the single sign-on provider: the person proves who they are with the
+web UI's own session (password or single sign-on, whichever they use), and
+the approval page is part of the UI. That keeps one model of who may do what
+(the roles), works with password-only installs, and needs nothing from the
+provider beyond what sign-in already uses.
+
+Written against the MCP authorization specification 2026-07-28 (and
+checked against 2025-11-25, the one before), which builds on OAuth 2.1
+(draft-ietf-oauth-v2-1), RFC 9728 (protected resource metadata), RFC 8414
+(authorization server metadata), RFC 7591 (dynamic client registration),
+RFC 8707 (resource indicators), RFC 7636 (PKCE), RFC 9207 (`iss` in the
+authorization response) and OAuth Client ID Metadata Documents
+(draft-ietf-oauth-client-id-metadata-document).
+
+### When it is on
+
+- **`public_url`** in the config: the address people and clients use, such
+  as `https://shares.example.com` or `https://example.com/diskyard`. It must
+  be `https` (or `http` to `127.0.0.1`, `[::1]` or `localhost`), with no
+  query, fragment or credentials, and a plain path without `.` or `..`
+  segments; the scheme and host are lower-cased and a trailing slash is
+  dropped. Without it, the base of `oidc.redirect_url` (that URL without
+  `/api/oidc/callback`) is used, since single sign-on already had to know
+  the public address. With neither, OAuth is off. diskyard cannot work the
+  address out from a request: behind a proxy, `Host` and the scheme are
+  whatever the proxy sends, and tokens and metadata must name one fixed
+  address.
+- `GET /api/session` has `features.oauth`: true when it is on, so the UI
+  offers the approval page and the connected-apps list.
+- **Off** means every route below is 404 (any method), `features.oauth` is
+  false, a 401 carries a plain `WWW-Authenticate:
+  Bearer realm="diskyard"`, and a `dya_` bearer token is refused like any
+  key that matches nothing. `serve` logs which it is at start: "OAuth for MCP
+  clients enabled: the MCP endpoint is https://shares.example.com/mcp", or
+  "... is off: set public_url ...".
+- **Demo**: always off, whatever the config says.
+- **Dev mode** (`--dev`): when the config sets no `public_url`, it is the
+  listen address (`http://127.0.0.1:8482` for the verify skill), so OAuth is
+  on with no extra config.
+- **Below a path.** With `public_url` `https://example.com/diskyard`, the
+  proxy is expected to strip `/diskyard`, as it already must for the UI. The
+  metadata documents are served both where the proxy sends them stripped
+  (`/.well-known/oauth-protected-resource/mcp`) and with the path after the
+  well-known part (`/.well-known/oauth-protected-resource/diskyard/mcp`, the
+  form RFC 9728 puts at the host's root), so a proxy that passes `/.well-known/`
+  through to diskyard serves the spec's address too.
+
+### Routes
+
+| Method and path | Who | Does |
+|---|---|---|
+| `GET /.well-known/oauth-protected-resource/mcp` | anyone, CORS | RFC 9728 metadata for the MCP endpoint |
+| `GET /.well-known/oauth-protected-resource/api` | anyone, CORS | the same for the HTTP API |
+| `GET /.well-known/oauth-authorization-server` | anyone, CORS | RFC 8414 metadata |
+| `POST /oauth/register` | anyone, CORS | RFC 7591 registration, public clients only |
+| `GET /oauth/authorize` | a browser | checks the request, then 302 to the UI's approval page |
+| `POST /oauth/token` | the client, CORS | redeems a code; trades a refresh token |
+| `GET /api/oauth/requests/{id}` | a session | the request the approval page shows |
+| `POST /api/oauth/requests/{id}/approve` | a session | approves it; returns where to send the browser |
+| `POST /api/oauth/requests/{id}/deny` | a session | turns it down; returns where to send the browser |
+| `GET /api/oauth/grants` | a session | connected apps: an admin sees all, a viewer their own |
+| `DELETE /api/oauth/grants/{id}` | a session | disconnects an app; its tokens stop at once |
+
+Protected resource metadata:
+
+```json
+{"resource": "https://shares.example.com/mcp",
+ "authorization_servers": ["https://shares.example.com"],
+ "bearer_methods_supported": ["header"], "resource_name": "diskyard"}
+```
+
+Authorization server metadata: `issuer` (`public_url`),
+`authorization_endpoint`, `token_endpoint`, `registration_endpoint`,
+`response_types_supported: ["code"]`, `response_modes_supported:
+["query"]`, `grant_types_supported: ["authorization_code",
+"refresh_token"]`, `code_challenge_methods_supported: ["S256"]`,
+`token_endpoint_auth_methods_supported: ["none"]`,
+`client_id_metadata_document_supported: true`,
+`authorization_response_iss_parameter_supported: true`. No
+`scopes_supported` (below).
+
+**The 401.** With OAuth on, every 401 from `/mcp` and `/api` carries
+`WWW-Authenticate: Bearer realm="diskyard",
+resource_metadata="<public_url>/.well-known/oauth-protected-resource/mcp"`
+(`/api` for the API), and for a token that was refused also
+`error="invalid_token", error_description="..."`. That header is how a
+client finds the rest.
+
+### Registration (`POST /oauth/register`)
+
+- `application/json`, 16 KiB at most. Read: `redirect_uris` (1-10, each
+  `https`, or `http` to `127.0.0.1`, `[::1]` or `localhost`; at most 2000
+  characters, no fragment, no credentials, and at most 4000 characters
+  together, `app.MaxOAuthRedirectBytes`, so a client cannot grow
+  `oauth.json` to megabytes), `client_name` (1-100
+  characters, no control or formatting characters; "Unnamed app" when
+  absent), `client_uri` (`https`), and `grant_types`, `response_types`,
+  `application_type`, `token_endpoint_auth_method` only to refuse what
+  cannot work. Other metadata is ignored, as RFC 7591 asks.
+- **Public clients only.** No secret is ever issued; a client asking for a
+  secret-based method gets `token_endpoint_auth_method: "none"` back, which
+  RFC 7591 allows. PKCE is what proves a client is the one that started.
+- 201: `{"client_id", "client_id_issued_at", "client_name",
+  "redirect_uris", "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"], "token_endpoint_auth_method": "none",
+  "client_uri"?}`. `client_id` is 24 random lower-case base32 characters.
+- **Limits.** 10 registrations a minute from one client address (the
+  address as "Client address" in "Security" works it out; an IPv6 address
+  counts by its /64), and 60 a minute over all addresses as a backstop, so
+  one caller cannot use up everyone's share (429 `temporarily_unavailable`,
+  `Retry-After`). The table of addresses keeps at most 4096: those idle for
+  a minute are forgotten first, then the one idle longest. At most 100 clients
+  (`app.MaxOAuthClients`): when full, the client without a grant that was
+  active longest ago makes room (never one registered in the last 10
+  minutes, whose person may be approving it now); if there is none, 503
+  `temporarily_unavailable`. A client that never connected is dropped after
+  24 hours, and one whose grants are all gone 90 days after its last use; a
+  client with a grant is kept while the grant lasts.
+
+| Refusal | Status | `error` | `error_description` |
+|---|---|---|---|
+| not POST | 405 | `invalid_request` | Register with POST. |
+| over the rate for the address | 429 | `temporarily_unavailable` | Too many apps registered from this address in the last minute; try again in a minute. |
+| over the rate for all | 429 | `temporarily_unavailable` | Too many apps registered in the last minute; try again in a minute. |
+| not JSON | 400 | `invalid_client_metadata` | Send the client metadata as application/json. |
+| over 16 KiB | 413 | `invalid_client_metadata` | The client metadata is larger than 16 KiB. |
+| bad JSON or types | 400 | `invalid_client_metadata` | The client metadata is not valid JSON of the expected types. |
+| no `authorization_code` | 400 | `invalid_client_metadata` | diskyard offers only the authorization_code grant (with refresh_token); grant_types must include authorization_code. |
+| no `code` | 400 | `invalid_client_metadata` | response_types must include code. |
+| `application_type` | 400 | `invalid_client_metadata` | application_type must be native or web. |
+| a redirect URI | 400 | `invalid_redirect_uri` | e.g. Redirect URI "http://example.com/cb" must use https; plain http is allowed only to 127.0.0.1, [::1] or localhost. |
+| none, or over 10 | 400 | `invalid_redirect_uri` | redirect_uris must list 1-10 URIs. |
+| over 4000 characters together | 400 | `invalid_redirect_uri` | redirect_uris may hold at most 4000 characters together. |
+| name or URI | 400 | `invalid_client_metadata` | Client_name must be 1-100 characters without leading or trailing spaces. (and the like) |
+| full | 503 | `temporarily_unavailable` | diskyard already has 100 registered apps, the most it keeps. An admin can revoke apps no longer used. |
+
+### Client ID metadata documents
+
+A `client_id` that starts with `https://` is a URL whose JSON document
+describes the client (the MCP specification's preferred way; registration is
+kept for clients that do not do it yet). diskyard fetches it when the
+authorization request arrives, and the fetch is fenced, since anyone can
+make the server fetch a URL of their choosing:
+
+- `https` on port 443 only, a path, no credentials, query, fragment or `.`
+  and `..` segments, at most 2000 characters.
+- The dialler checks the address it actually connects to, after DNS (so a
+  name that resolves to an inside address is caught, and so is a rebinding
+  between lookups): only public unicast addresses. Refused: loopback,
+  private (RFC 1918, `fc00::/7`), link-local, CGNAT `100.64.0.0/10`,
+  multicast, unspecified, documentation and benchmarking ranges, `0.0.0.0/8`,
+  `192.0.0.0/24`, `240.0.0.0/4`, `100::/64`, site-local `fec0::/10`, and the
+  IPv6 forms that carry an IPv4 address (IPv4-compatible `::/96`, NAT64
+  `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo
+  `2001::/32`; an IPv4-mapped address is judged as the IPv4 address it
+  holds).
+- No proxy from the environment, no redirects, 5 seconds, 5 KiB, and the
+  answer must be `application/json`. 10 fetches a minute from one client
+  address and 60 over all addresses, counted as for registration.
+  Nothing is cached: each authorization request fetches afresh.
+- The document must have `client_id` equal to the URL, `client_name`,
+  `redirect_uris` (the same rules as registration), and no
+  `token_endpoint_auth_method` other than `none`.
+- A client known this way is stored only when its approved code is
+  redeemed, so fetching documents fills nothing; its name, URI and redirect
+  URIs are refreshed from the document each time it connects again.
+
+Every refusal is shown in the UI, never sent to a redirect URI, since the
+document was what said which redirect URIs to trust: "The app's client id is
+a web address diskyard will not read: ...", "Too many apps are connecting
+from this address; try again in a minute.", "Too many apps are connecting at
+once; try again in a minute.", or "diskyard could not read the app's
+description at URL. Try again; if it keeps failing, the app's publisher has a
+problem." (the detail goes to the server log).
+
+### Authorization (`GET /oauth/authorize`)
+
+Parameters (each at most once): `client_id`, `redirect_uri`,
+`response_type=code`, `code_challenge` with `code_challenge_method=S256`,
+`state`, `resource`, `scope`.
+
+- **Redirect URI.** Must match a registered one exactly, except that for
+  `http` to a loopback address the port may differ, as OAuth 2.1 requires
+  for native apps that take whatever port is free. It may be left out only
+  when the client registered exactly one that is not loopback.
+- **Every refusal is shown in the UI, never sent to the client.** Nothing
+  goes to a redirect URI until a person approves or denies, so the endpoint
+  can never bounce a browser to an address of the asker's choosing (an open
+  redirect through the error response, which RFC 9700 warns of for a
+  client anyone can register). That covers the refusals before the redirect
+  URI is trusted (no or unknown client, a parameter sent twice, a redirect
+  URI not registered, a metadata document that fails) and the ones after
+  (below): the request is kept as a failed one and the browser goes to the
+  approval page as usual, which shows the sentence (the GET below answers
+  422 `invalid`), the "this app cannot be connected" page. The server log
+  has the OAuth error code: "oauth authorize \"Example client\":
+  unsupported_response_type".
+
+| Problem | Sentence shown |
+|---|---|
+| `state` over 4096 characters | The app sent a state longer than 4096 characters, more than diskyard accepts. Start again from the app; if this keeps happening, the app has a bug. |
+| `response_type` not `code` | The app asked for an answer diskyard does not give: diskyard supports only response_type=code, so this app cannot be connected as it is. |
+| no `code_challenge` | The app did not use PKCE (code_challenge with code_challenge_method=S256), which diskyard requires, so this app cannot be connected as it is. |
+| method not S256 | The app's PKCE method is not S256, the only one diskyard accepts, so this app cannot be connected as it is. |
+| challenge not 43 base64url characters | The app's code_challenge is not the base64url SHA-256 of a verifier (43 characters). Start again from the app; if this keeps happening, the app has a bug. |
+| `resource` not ours | The app asked for access to something other than this diskyard: the resource must be …/mcp or …/api. Point the app at …/mcp and start again. |
+| `scope` not well formed | The app sent a scope that is not well formed. Start again from the app; if this keeps happening, the app has a bug. |
+
+- **Rate.** 30 authorization requests a minute from one client address
+  (counted as for registration): past that, 429 `rate_limited`, "Too many
+  requests to connect apps from this address; wait a minute and start again
+  from the app.", with `Retry-After`, and nothing is kept.
+- **Resource.** `<public_url>/mcp` or `<public_url>/api`, compared after
+  lower-casing the scheme and host and dropping a default port and a
+  trailing slash. Absent means `/mcp`.
+- **Scope.** diskyard has no scopes: what an app may do is the role the
+  person gives it. A well-formed `scope` is accepted and ignored.
+- **Then** the request is kept in memory (10 minutes, at most 1000) under a
+  16-character id, and the answer is `302` with `Location:
+  ../#/authorize/<id>`, relative so it works below a proxy's path. Nothing
+  is stored on disk until a person approves.
+- **When 1000 are kept**, room is made by dropping the oldest refused request
+  no session has opened, then the oldest waiting request no session has
+  opened. A request a session has opened is never dropped, so a flood of
+  requests from strangers cannot take away the one a person is approving.
+  When every kept request is opened by some session, a new one is refused:
+  503 `busy`, "Too many requests to connect apps are waiting for a person;
+  try again in a few minutes.", `Retry-After: 60`.
+
+### The approval page
+
+The UI's route `#/authorize/<id>`. It asks the API:
+
+`GET /api/oauth/requests/{id}` (any signed-in role):
+
+```json
+{"id": "abcdefgh23456723",
+ "client": {"id": "...", "name": "Example client", "uri": "https://example.com",
+            "redirectHost": "127.0.0.1:43210", "redirectLocal": true,
+            "registeredAt": "2026-12-08T10:00:00Z", "metadata": false,
+            "idHost": ""},
+ "resource": "https://shares.example.com/mcp",
+ "roles": ["viewer", "admin"],
+ "expiresAt": "2026-12-08T10:10:00Z"}
+```
+
+`client.name` and `client.uri` are whatever the client said: the page shows
+them as the app's claim, beside `redirectHost`, the one thing diskyard
+checked (`redirectLocal` is true when it is this computer). For a client
+known by its metadata document, `client.id` is the document's URL,
+`metadata` is true, `registeredAt` null, and `idHost` the host of that URL
+in lower case (`example.com`), where diskyard fetched the description from:
+the page can name it as who published the app's claim. `idHost` is `""`
+for a registered client. `roles` is what this person may give: an admin
+either role, a viewer only `viewer`.
+
+`POST /api/oauth/requests/{id}/approve` with `{"role": "viewer"|"admin"}`
+answers `{"redirect": "<redirect_uri>?code=...&state=...&iss=..."}`;
+`.../deny` (no body) answers `{"redirect": "<redirect_uri>?error=access_denied&error_description=...&state=...&iss=..."}`.
+The UI then sets `location` to `redirect`. Each request is answered once.
+
+| Refusal | Status | `code` | Sentence |
+|---|---|---|---|
+| no session | 401 | `unauthorized` | (as every `/api` route) |
+| unknown, expired, answered, or another session's | 404 | `not_found` | This request to connect an app has expired or was already answered. Start again from the app. |
+| refused at `/oauth/authorize` | 422 | `invalid` | the reason, e.g. The app asked to be sent back to an address it did not register, so diskyard will not send anything there. |
+| a role the person does not have | 422 | `invalid` | The role must be one you have: viewer or admin. (a viewer: "viewer.") |
+| 64 grants already | 422 | `invalid` | There are already 64 connected apps, the most diskyard keeps. Revoke one you no longer use first. |
+| an API key or app token | 403 | `forbidden` | Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token. |
+| OAuth off | 404 | `not_found` | Connecting apps is not available: diskyard does not know its public address. Set public_url in the config and restart diskyard. (demo: Connecting apps is not available in this demo.) |
+
+- **Bound to one browser.** The first session that opens a request owns it;
+  any other session gets the 404 above. Someone who sends a person a link to
+  a request they started cannot then watch or answer it from their own
+  session.
+- **Approve and deny are viewer POSTs**: a viewer may connect an app as a
+  viewer, never more than their own role.
+- **Back after signing in.** A person who is not signed in sees the sign-in
+  page first, and the page must come back to `#/authorize/<id>`:
+  - Password: the sign-in form is on the same page and the hash stays in
+    the address bar, so after `POST /api/login` the UI routes on the hash
+    it already has.
+  - Single sign-on leaves the page, so the UI sends the id along:
+    `GET /api/oidc/login?authorize=<id>` (16 characters of `a-z2-7`, else
+    the parameter is ignored). The id is kept with the sign-in's state, and
+    the callback page's refresh and Continue link go to
+    `../../#/authorize/<id>` instead of `../../`.
+
+### Tokens (`POST /oauth/token`)
+
+`application/x-www-form-urlencoded`, 16 KiB at most, each parameter at most
+once, `client_id` in the body.
+
+- `grant_type=authorization_code` with `code`, `redirect_uri` (when the
+  authorization request had one, the same string), `client_id`,
+  `code_verifier` and optionally `resource` (the same as approved).
+- `grant_type=refresh_token` with `refresh_token`, `client_id`, optionally
+  `resource` (the grant's).
+- 200, `Cache-Control: no-store`, `Pragma: no-cache`:
+  `{"access_token": "dya_...", "token_type": "Bearer", "expires_in": 3600,
+  "refresh_token": "dyr_...", "scope": "viewer"|"admin"}`. `scope` reports
+  the role the person gave.
+- **Codes** are 32 random bytes, kept in memory as their SHA-256, work for
+  2 minutes, and are spent by the first request that names one, whatever
+  follows, so a stolen code is spent too. A spent code is remembered for 10
+  minutes, and a second use revokes the grant the first made (OAuth 2.1).
+  When the second use arrives while the first is still storing its grant,
+  the code is marked replayed; the first use then revokes the grant as soon
+  as it exists and answers `invalid_grant` too, so neither gets a token
+  that works.
+- **Access tokens** last one hour; **refresh tokens** 90 days from their
+  last use; neither past the grant's own end, **365 days after it was
+  approved** (`app.OAuthGrantLife`), however often it was refreshed, so
+  `expires_in` can be less than 3600 in its last hour. Then a refresh is
+  400 `invalid_grant`, "This app was approved more than 365 days ago, the
+  longest an approval lasts; connect the app again so a person can approve
+  it.", the grant is gone, and the app must be approved again. Every refresh
+  issues both anew; the old refresh token stops
+  working, and the old access token with it. A refresh token that was
+  already traded in means someone holds a copy: the whole grant is revoked,
+  and the person must connect the app again. The last 8 retired refresh
+  tokens of each grant are remembered for that.
+- **Form.** `dya_` or `dyr_` and 32 bytes from `crypto/rand` in lower-case
+  base32, like keys, so a token pasted where it should not be is easy to
+  find, and an access token on `/api` or `/mcp` is told from a key by its
+  prefix alone.
+
+| Refusal | Status | `error` | `error_description` |
+|---|---|---|---|
+| not POST | 405 | `invalid_request` | Use POST. |
+| not a form | 400 | `invalid_request` | Send the token request as application/x-www-form-urlencoded. |
+| over 16 KiB | 413 | `invalid_request` | The token request is larger than 16 KiB. |
+| a parameter twice | 400 | `invalid_request` | code is sent more than once. |
+| `Authorization` header or `client_secret` | 401 | `invalid_client` | diskyard registers public clients only: send client_id in the body and no client secret. |
+| no `client_id` | 401 | `invalid_client` | client_id is required. |
+| no `grant_type` | 400 | `invalid_request` | grant_type is required. |
+| another grant type | 400 | `unsupported_grant_type` | diskyard supports the authorization_code and refresh_token grants. |
+| unknown code | 400 | `invalid_grant` | The authorization code is not valid. |
+| code used before | 400 | `invalid_grant` | The authorization code was already used; any access it gave has been revoked. |
+| code over 2 minutes | 400 | `invalid_grant` | The authorization code has expired; start again. |
+| another client's code | 400 | `invalid_grant` | The authorization code was issued to another client. |
+| `redirect_uri` differs | 400 | `invalid_grant` | redirect_uri is not the one the authorization request used. |
+| bad verifier | 400 | `invalid_grant` | code_verifier is missing or not 43-128 unreserved characters. / code_verifier does not match the code_challenge. |
+| `resource` differs | 400 | `invalid_target` | resource is not the one this code was approved for. / The resource is not the one this grant was approved for. |
+| unknown refresh token | 400 | `invalid_grant` | The refresh token is not valid; it may have expired or been revoked. |
+| grant over 365 days old | 400 | `invalid_grant` | This app was approved more than 365 days ago, the longest an approval lasts; connect the app again so a person can approve it. |
+| refresh token used before | 400 | `invalid_grant` | This refresh token was already used, so it may have been copied; the app's access has been revoked. Connect the app again. |
+| another client's refresh token | 400 | `invalid_grant` | The refresh token was issued to another client. |
+| client gone | 401 | `invalid_client` | This client is no longer registered; register it again. |
+| 64 grants | 400 | `invalid_grant` | There are already 64 connected apps, the most diskyard keeps. |
+| throttled | 429 | `temporarily_unavailable` | Too many refused token requests; wait a minute and try again. |
+
+**Throttle.** Refused token requests count like keys that match nothing: 5
+in a minute and, for a minute, further refusals are 429 with `Retry-After`.
+A request that would succeed still does, so junk from a stranger cannot stop
+a working client.
+
+### Using a token
+
+- `Authorization: Bearer dya_...` works where a key does: `/mcp`, and every
+  `/api` route a key may use, with the role the person gave (`admin` or
+  `viewer`; never `monitor`), through the same `requireSession` and the same
+  limits. On `/mcp` an admin app may change shares only when
+  `mcp_allow_changes` is on, exactly like an admin key; a viewer app's
+  refusal says "This app was approved as a viewer, which can only read; to
+  change anything, a person must connect it again and approve it as admin."
+- **Audience, strictly per resource.** A token is for `/mcp` or for `/api`,
+  as the client asked (RFC 8707), and is refused on the other: 401
+  `invalid_token`, "This access token was issued for
+  https://shares.example.com/mcp, not for this endpoint." The two are not
+  the same power: `/api` has user and password routes that MCP deliberately
+  lacks, so a token the person approved for an assistant must not open them.
+  A client that wants the API asks for `resource=<public_url>/api`, and the
+  approval page names which it is.
+- **Not on key or app routes.** A token cannot list or make API keys
+  ("API keys cannot be managed with an app's token; sign in to the web UI
+  as an admin.") or approve or revoke apps (the 403 above), so a leaked
+  token cannot make itself a longer-lived credential.
+- **Refusals.** An unknown or revoked token: 401 "The access token is not
+  valid; it may have been revoked.", counted by the key throttle and audited
+  as `key.failed` like a key that matches nothing. An expired one: 401
+  "The access token has expired; get a new one with the refresh token."
+  Both carry the `WWW-Authenticate` above.
+- **Lookup** reads `oauth.json` on every request, like keys, so a grant
+  revoked from the command line is refused at once. Last use is written at
+  most once a minute per grant, without waiting for the change lock.
+- **Junk is refused before the file is read.** A `dya_` token that is not
+  `dya_` and 52 characters of `a-z2-7` cannot match, so it is refused
+  without reading `oauth.json`. While the key throttle holds, a well-formed
+  token is looked up only if it is one of the last 256 access tokens that
+  worked or were issued (kept in memory by hash until its hour is up);
+  any other is 429 at once. So junk cannot make the server parse the file
+  for each request, and an app whose token works keeps working through a
+  lockout, and is still refused at once if its grant is revoked.
+- **Event streams.** A stream opened with an app's token for `/api`
+  (`GET /api/events`) checks the token again at each heartbeat the same
+  way, resource included, and ends (`bye expired`) once the token has
+  expired or its grant is revoked.
+- **Actor** in the audit log: `oauth:<client name> (<grant id>) for
+  <approver>`, e.g. `oauth:Example client (k3m9qx2a) for sub:abc123
+  <a@example.com>`, via `mcp` or `api`. The client name is the client's own
+  claim; the grant id and the approver are diskyard's, so a line can always
+  be traced to the person who said yes.
+
+### Grants
+
+`GET /api/oauth/grants`: `{"grants": [{"id", "client": {"id", "name",
+"uri"}, "role", "approvedBy", "resource", "createdAt", "lastUsedAt"}]}`,
+newest first. An admin sees every grant; a viewer only those they approved
+(`approvedBy` is their actor). `DELETE /api/oauth/grants/{id}` is 204; an id
+that does not exist, or a grant a viewer did not approve, is 404 "There is
+no connected app \"ID\"." At most 64 grants (`app.MaxOAuthGrants`). A grant
+whose refresh token went unused for 90 days is dropped, and so is one
+approved 365 days ago, however much it is used.
+
+**A grant does not outlive its approver's say for ever.**
+
+- `diskyard passwd` disconnects every app approved by signing in with the
+  admin password (approver `admin`), each audited as `oauth.revoke` via
+  `cli` ("disconnected 2 app(s) approved by signing in with the admin
+  password; a person must approve them again"). If that fails, the
+  password is still saved and the command exits 1 saying to use
+  `diskyard oauth list` and `diskyard oauth revoke ID`. The password is the
+  only local account; its sessions are in memory and end with the restart
+  the new password needs, so there is no separate session revocation.
+- For a single sign-on user, diskyard learns about a change at the provider
+  only when the person signs in again. Removing someone from the admin or
+  viewer group therefore does **not** disconnect the apps they approved:
+  those keep the role they were given until their 365 days are up, their
+  refresh token goes 90 days unused, or someone disconnects them (in the
+  UI, or `diskyard oauth revoke ID`; `diskyard oauth list` shows who
+  approved each).
+
+### Stored
+
+`oauth.json` beside `keys.json`, mode 0600, replaced atomically, changed only
+under the change lock:
+
+```json
+{"clients": [{"id", "name", "uri", "redirectUris", "metadata",
+              "registeredAt", "lastUsedAt"}],
+ "grants": [{"id", "clientId", "role", "approvedBy", "resource",
+             "createdAt", "lastUsedAt", "accessHash", "accessExpiresAt",
+             "refreshHash", "refreshExpiresAt", "retiredRefreshHashes"}]}
+```
+
+Only SHA-256 hashes of tokens, compared in constant time; never a token or a
+code. A missing file is no clients and no grants; a damaged one (bad JSON,
+an unknown field, trailing data, `null` lists, an entry that does not check
+out) is an `internal` error, "The OAuth file is damaged: ...", and nothing is
+saved over it. Pending requests and codes are in memory only: a restart
+drops them, and a person approving at that moment starts again.
+
+### Audit
+
+- `oauth.approve`, target `<client name> (<role>)`, actor the person, via
+  `web`, for every outcome.
+- `oauth.deny`, target the client name.
+- `oauth.revoke`, target `<client name> (<role>)` (the id when there is no
+  such grant), via `web` or `cli`.
+- `oauth.reuse`, outcome `revoked`, when a code or refresh token is used
+  twice and the grant is revoked; the actor is the grant's actor and via
+  `oauth`, the new `via` for the token endpoint.
+- Registration, authorization requests and token issues are lines in the
+  server log only ("oauth register \"Example client\" from ADDRESS: ok"):
+  anyone can make them, so they must not fill the audit log. Never a token,
+  a code, a verifier or a hash in either log.
+
+### Command line
+
+| Command | Does |
+|---|---|
+| `oauth list [--json]` | connected apps: id, app, role, resource, approved by, created, last used; `--json` prints the `grants` array |
+| `oauth revoke ID` | disconnects the app; its tokens stop working now |
+
+Both take `--config` and `--dev DIR` and need no running server.
+
+### Hardening, in one list
+
+- Constant-time comparison of every token, code and verifier, after hashing.
+- Size limits: 16 KiB request bodies, 4096-character `state`, 1000-character
+  `scope`, 2000-character URIs, 100-character names, 5 KiB metadata
+  documents, 4000 characters of redirect URIs per client; in-memory
+  requests and codes capped at 1000 each, and a request a person opened is
+  never dropped to make room.
+- No open redirect: nothing goes to a redirect URI before a person approves
+  or denies, and only to one that is registered (or in the client's own
+  document); every refusal at the authorize endpoint is shown in the UI,
+  whose redirect is a fixed relative path.
+- `state` is passed back byte for byte, never read.
+- `Cache-Control: no-store` on everything under `/oauth/`, the token answer
+  also `Pragma: no-cache`.
+- CORS (`Access-Control-Allow-Origin: *`, never with credentials) only on
+  the metadata documents, registration and the token endpoint, which a
+  browser-based client must reach. Those two POST routes skip
+  `http.CrossOriginProtection`: they take no cookie, so there is nothing for
+  it to protect. The UI's `/api/oauth/...` routes keep the cookie and the
+  check.
+- Rate limits: authorization requests 30 a minute per client address;
+  registration and metadata fetches 10 a minute per address each, 60 over
+  all addresses; refused token requests through a throttle; the key
+  throttle for unknown tokens, consulted before `oauth.json` is read.
+- Grants end: 365 days after approval at the latest, and at once for the
+  ones approved with the admin password when it is changed.
+- No secrets in logs; the audit line names the client and the approver.
+
+### Where the specification and the first outline differ
+
+- **Loopback ports.** The outline matched redirect URIs exactly. OAuth 2.1
+  requires a server to accept any port for `http` loopback redirects, so
+  diskyard does, for loopback only.
+- **No custom schemes.** RFC 8252 allows private-use schemes for native
+  apps; MCP clients use loopback or `https`, and a custom scheme is
+  something any app on the machine can claim, so diskyard does not accept
+  them.
+- **`iss` on every authorization response** (RFC 9207), and advertised, as
+  the 2026-07-28 revision recommends against mix-up attacks.
+- **Client ID metadata documents** are built (with the fence above): they
+  are what the 2026-07-28 revision prefers, and dynamic registration is
+  kept because clients still use it (that revision deprecates it but still
+  allows it).
+- **No scopes.** The specification lets a server name scopes in the 401 and
+  metadata. diskyard has roles, chosen by the person on the approval page,
+  so it names none; the token answer's `scope` reports the role.
+- **No metadata at the root.** RFC 9728's root form
+  (`/.well-known/oauth-protected-resource`) is not served: diskyard has two
+  resources, each with its own document, and the 401 names the right one.
+- **Strict audience** between `/mcp` and `/api` (above).
 
 ## Backup jobs (`internal/job`)
 
@@ -3107,7 +3683,8 @@ data itself: the page still reads everything through the ordinary routes,
 with the ordinary checks. Code: `internal/app/events.go` (the broker),
 `internal/web/events.go` (the stream).
 
-- **Who.** A signed-in session, or an admin or viewer key. A monitor key is
+- **Who.** A signed-in session, an admin or viewer key, or an app's OAuth
+  token for `/api` (see "OAuth for MCP clients"). A monitor key is
   403 like any route but `/api/health` and `/metrics`; nobody else gets a
   stream (401). Works the same in demo mode.
 - **Framing.** `Content-Type: text/event-stream; charset=utf-8`,
@@ -3157,7 +3734,8 @@ with the ordinary checks. Code: `internal/app/events.go` (the broker),
 - **Sign-in ends the stream.** Signing out ends that session's streams at
   once (`bye signed-out`). A session's stream ends at its expiry (a timer),
   and every heartbeat checks the session or key again, so a session dropped
-  any other way or a revoked key ends within 25 s (`bye expired`).
+  any other way, a revoked key, or an app's token that has expired or been
+  revoked ends within 25 s (`bye expired`).
 
 ## Web Push
 

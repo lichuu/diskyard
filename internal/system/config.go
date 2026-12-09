@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"diskyard/internal/alert"
@@ -71,6 +72,61 @@ type Config struct {
 	// X-Forwarded-For header names the client in sign-in log lines. Empty,
 	// the header is ignored and the client is the connection's peer.
 	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	// PublicURL is the address people and programs reach diskyard at, such
+	// as https://shares.example.com, through the reverse proxy. It names
+	// diskyard to OAuth clients (the issuer and the resources), so OAuth
+	// for MCP clients is on only when it is known: from this field, or
+	// failing that from oidc.redirect_url.
+	PublicURL string `json:"public_url,omitempty"`
+}
+
+// publicPathRe is what the path of public_url may hold: the characters of a
+// plain URL path, none that the web server's route patterns treat
+// specially.
+var publicPathRe = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)*$`)
+
+// checkPublicURL accepts an absolute https URL (http only to this machine)
+// without query, fragment or credentials, whose path is plain; it returns
+// it without a trailing slash.
+func checkPublicURL(label, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || u.User != nil || u.Opaque != "" {
+		return "", fmt.Errorf("config: %s %q must be an absolute URL without query, fragment or credentials", label, raw)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !IsLoopbackHost(u.Hostname()) {
+			return "", fmt.Errorf("config: %s %q must use https (plain http is allowed only for localhost)", label, raw)
+		}
+	default:
+		return "", fmt.Errorf("config: %s %q must be an https URL", label, raw)
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	if !publicPathRe.MatchString(path) || u.RawPath != "" || strings.Contains(path+"/", "/./") || strings.Contains(path+"/", "/../") {
+		return "", fmt.Errorf("config: %s %q may hold only letters, digits, dot, dash, underscore and tilde in its path", label, raw)
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + path, nil
+}
+
+// PublicBase is the public address without a trailing slash: public_url,
+// or the part of oidc.redirect_url before /api/oidc/callback, or "" when
+// neither is set (and OAuth is then off).
+func (c *Config) PublicBase() string {
+	if c.PublicURL != "" {
+		base, err := checkPublicURL("public_url", c.PublicURL)
+		if err != nil {
+			return ""
+		}
+		return base
+	}
+	if c.OIDC != nil && strings.HasSuffix(c.OIDC.RedirectURL, oidcCallbackPath) {
+		base, err := checkPublicURL("oidc redirect_url", strings.TrimSuffix(c.OIDC.RedirectURL, oidcCallbackPath))
+		if err == nil {
+			return base
+		}
+	}
+	return ""
 }
 
 // OIDCConfig describes the OpenID Connect provider used for single sign-on.
@@ -257,6 +313,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Listen == "" {
 		return errors.New("config: listen is required")
+	}
+	if c.PublicURL != "" {
+		if _, err := checkPublicURL("public_url", c.PublicURL); err != nil {
+			return err
+		}
 	}
 	if _, err := ParseTrustedProxies(c.TrustedProxies); err != nil {
 		return err

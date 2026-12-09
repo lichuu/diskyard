@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
+	"diskyard/internal/app"
+	"diskyard/internal/store"
 	"diskyard/internal/system"
 	"diskyard/internal/web"
 )
@@ -232,5 +236,40 @@ func TestPasswordNote(t *testing.T) {
 		if got := passwordNote(tt.cfg, tt.hash, "/etc/diskyard/config.json"); got != tt.want {
 			t.Errorf("%s: %q", tt.name, got)
 		}
+	}
+}
+
+// Changing the admin password disconnects the apps approved by signing in
+// with it, and only those.
+func TestPasswdRevokesAppsApprovedWithIt(t *testing.T) {
+	path, cfg := testConfig(t)
+	sys := &system.System{Cfg: cfg, Runner: system.ExecRunner{}}
+	a := app.New(sys, &store.Store{Path: sys.HostPath(cfg.StateFile)})
+	now := time.Now()
+	c, err := a.RegisterOAuthClient(context.Background(), app.OAuthClientInput{Name: "Claude Code", RedirectURIs: []string{"http://127.0.0.1:9/cb"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := a.CreateOAuthGrant(context.Background(), app.OAuthGrantInput{Client: c, Role: "admin", ApprovedBy: web.PasswordActor, Resource: "http://127.0.0.1:8480/mcp"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := a.CreateOAuthGrant(context.Background(), app.OAuthGrantInput{Client: c, Role: "viewer", ApprovedBy: "sub:abc <a@example.com>", Resource: "http://127.0.0.1:8480/mcp"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCLI("a long admin password\n", "passwd", "--config", path)
+	if code != 0 || !strings.Contains(stderr, "disconnected 1 app(s)") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if _, st, _ := a.AuthenticateOAuth(mine.Access, time.Now()); st != app.OAuthTokenUnknown {
+		t.Error("an app approved with the old password still works")
+	}
+	if _, st, _ := a.AuthenticateOAuth(theirs.Access, time.Now()); st != app.OAuthTokenOK {
+		t.Error("a single sign-on user's app was disconnected")
+	}
+	entries, _ := a.AuditEntries(5)
+	if len(entries) == 0 || entries[0].Action != "oauth.revoke" || entries[0].Target != "Claude Code (admin)" || entries[0].Via != "cli" {
+		t.Fatalf("audit %+v", entries)
 	}
 }

@@ -19,6 +19,7 @@
 //   gone=<text>            wait until the text is not visible
 //   shot=<name>            screenshot to the evidence directory
 //   aria=<name>            ARIA snapshot of the page (or open dialog) to the evidence directory
+//   open=<path>            load a server path (an OAuth authorization address from "verify oauth start")
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright-core');
@@ -118,6 +119,10 @@ const { chromium } = require('playwright-core');
       else if (verb === 'see') await page.getByText(a).first().waitFor({ state: 'visible' });
       else if (verb === 'gone') await page.getByText(a).first().waitFor({ state: 'hidden' });
       else if (verb === 'goto') { await page.goto(new URL('#/' + a, process.env.DISKYARD_URL).href); await page.waitForTimeout(350); }
+      // open=<path>: load a server path, such as the OAuth authorization
+      // address that "verify oauth start" prints; the server answers with
+      // a redirect into the UI.
+      else if (verb === 'open') { await page.goto(new URL(rest, process.env.DISKYARD_URL).href); await page.waitForTimeout(350); }
       else if (verb === 'true') {
         // Asked from outside the page: its own rules forbid evaluating strings.
         let ok = false;

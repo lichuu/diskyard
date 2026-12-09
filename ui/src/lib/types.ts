@@ -494,3 +494,23 @@ export interface ApiKeyCreated {
   key: string;
   entry: ApiKey;
 }
+
+// ---- apps that sign in by themselves (OAuth) ----
+
+export interface OAuthRequest {
+  id: string;
+  client: { id: string; name: string; uri: string; redirectHost: string; redirectLocal: boolean; registeredAt: string | null; metadata?: boolean; idHost?: string };
+  resource: string;
+  roles: ('viewer' | 'admin')[];
+  expiresAt: string;
+}
+
+export interface OAuthGrant {
+  id: string;
+  client: { id: string; name: string; uri: string };
+  role: 'viewer' | 'admin';
+  approvedBy: string;
+  resource: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}

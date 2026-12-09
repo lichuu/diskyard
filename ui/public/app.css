@@ -357,8 +357,8 @@ dialog.confirm label.field { margin-bottom: 1.25rem; }
 /* ---------- sign in ---------- */
 
 .signin { min-height: 100vh; display: grid; align-content: center; padding: 2rem clamp(1rem, 8vw, 7rem); }
-.signin .card { max-width: 24rem; display: grid; gap: 1.1rem; }
-.signin .wordmark { font-size: 3rem; line-height: 1; }
+.signin .card { max-width: 24rem; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
+.signin .wordmark { font-size: clamp(2.2rem, 13vw, 3rem); line-height: 1; }
 .signin pre { margin: 0; padding: 0.7rem 0.9rem; background: var(--sunken); border-radius: 5px; overflow-x: auto; }
 .error { color: var(--danger); font-weight: 600; }
 .error:empty { display: none; }
@@ -760,3 +760,18 @@ dialog.editor, dialog.joblog { max-height: calc(100dvh - 2rem - 2 * var(--edge))
   .snaps .facts dd { margin-bottom: 0.5rem; }
   .snaphead .btn { width: 100%; }
 }
+
+/* An app asking to be connected, and the list of connected apps. */
+.signin .card.authorize { max-width: 30rem; }
+.authorize h1 { font-size: var(--s2, 1.5rem); line-height: 1.2; overflow-wrap: anywhere; }
+.authorize .facts { display: grid; gap: 0.15rem; margin: 0; }
+.authorize .facts dt { color: var(--muted); font-size: var(--s-1); }
+.authorize .facts dd { margin: 0 0 0.5rem; font-weight: 600; overflow-wrap: anywhere; }
+.authorize .facts dd .path { display: block; font-weight: 400; color: var(--muted); }
+.authorize p { margin: 0; }
+.authorize .foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; }
+.apps { margin-top: 2.5rem; display: grid; gap: 0.9rem; }
+.apps h2, .apps p { margin: 0; }
+.apps p { max-width: 44rem; overflow-wrap: anywhere; }
+.heading + .apps, main > .apps:first-child { margin-top: 0; }
+@media (max-width: 600px) { .authorize .foot .btn { flex: 1 1 auto; } }
