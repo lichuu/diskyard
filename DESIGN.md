@@ -2256,12 +2256,10 @@ against the output of the round-5 binary).
   the Debian advice names apt. On the fake host the module counts as
   present.
 - **Unknown settings in the state file.** The state file is decoded
-  strictly: an unknown field is damage and loading fails. The one exception
-  is a short list of retired `smb` settings (`retiredSMBFields` in
-  `internal/store`, today `timeMachine` and `timeMachineMaxGB`, which early
-  development builds wrote): they are dropped on load, so the next save
-  writes the file without them. The HTTP API, the CLI's `--from-json` and
-  MCP still refuse them as unknown fields.
+  strictly: an unknown field is damage and loading fails. (Builds between
+  Time Machine's removal and its return dropped `timeMachine` and
+  `timeMachineMaxGB` on load; they are fields again, see "Time Machine
+  (beta)".)
 - CLI: `--recycle-bin` (takes `=false`). MCP schema: `recycleBin`.
 - `test/integration_test.go` checks that real Samba on each distribution
   accepts a recycle bin share beside ordinary ones, and that `testparm -s`
@@ -2974,6 +2972,120 @@ Both take `--config` and `--dev DIR` and need no running server.
   (`/.well-known/oauth-protected-resource`) is not served: diskyard has two
   resources, each with its own document, and the 401 names the right one.
 - **Strict audience** between `/mcp` and `/api` (above).
+
+## Time Machine (beta)
+
+A share can be a Time Machine destination for Macs. It was built, removed
+(63fe113) and is back as a beta: tested against real Samba and Avahi on
+Debian, Ubuntu and Arch, never yet with a real Mac. Every place that turns it
+on says so in one sentence (`model.TimeMachineBeta`): the editor, the CLI's
+help and `share time-machine`, the MCP schema, and the save's warnings. A
+share in the list carries a `Time Machine (beta)` tag.
+
+- **Fields.** `smb.timeMachine` (bool) and `smb.timeMachineMaxGB` (int, 0 is
+  no limit, at most 1048576). A cap without Time Machine is refused. State
+  files from before the removal (with the fields) and from after it
+  (without) both load; `internal/store` tests both, through a save.
+- **Rendered**, checked against the vfs_fruit man page and the Samba wiki's
+  "Configure Samba to Work Better with Mac OS X":
+
+      vfs objects = fruit streams_xattr
+      fruit:metadata = stream
+      fruit:veto_appledouble = no
+      fruit:wipe_intentionally_left_blank_rfork = yes
+      fruit:delete_empty_adfiles = yes
+      fruit:time machine = yes
+      fruit:time machine max size = 500G   (only with a cap)
+
+  The module order with every switch on is `full_audit shadow_copy2 fruit
+  streams_xattr acl_xattr recycle`, one `vfs objects` line. `fruit` must
+  come before `streams_xattr` (man page). The four `fruit:` options are the
+  wiki's per-share recommendations; `fruit:time machine` itself turns on
+  durable handles and turns off kernel oplocks, kernel share modes and
+  POSIX locking for the share (man page), so diskyard sets none of those.
+  The cap is written as `<N>G`, which Samba reads as N x 1024^3 bytes, and
+  is an approximation Time Machine honours, not a quota (man page).
+- **Left out, and why.** `catia`: only needed with `fruit:encoding =
+  native`, which diskyard does not set (the old code loaded it anyway).
+  `fruit:posix_rename`: the wiki marks it obsolete from 4.23 (and 4.22.6).
+  `fruit:aapl`, `fruit:nfs_aces`, `fruit:model` and `fruit:copyfile` are
+  global-only (man page): diskyard never edits `smb.conf`, and none is
+  needed (`fruit:aapl` defaults to yes; `fruit:model` only changes the icon
+  Finder shows). `min protocol` (SMB2 by default since 4.11) and `ea
+  support` (yes since 4.9) need nothing either.
+- **Refused**, before anything is written, with sentences that say what to
+  choose: Time Machine on a `public` or `secure` share (it signs in as a
+  person: "Only people you choose", with read and write); with nobody given
+  read and write; with the recycle bin (Time Machine deletes old backups,
+  the bin would keep them, nothing empties it); with an extra `ea support =
+  no` (streams_xattr keeps the Mac metadata in xattrs). `fruit:` and
+  `streams_xattr:` options are not offered as extras ("the Time Machine
+  switch").
+- **Modules.** `fruit.so` and `streams_xattr.so` are looked for like
+  `recycle.so`. Ubuntu 24.04 ships them in `samba-vfs-modules`, a
+  Recommends; without it the share is refused naming the package. Debian 13
+  ships both in `samba`; Arch in `samba`.
+- **Extended attributes.** Saving or previewing a Time Machine share whose
+  folder's filesystem refuses xattrs (`ENOTSUP` from `listxattr`) warns,
+  naming ZFS's `xattr=sa`.
+- **Being found.** Macs find Time Machine shares through Bonjour. Samba
+  announces them itself when built with Avahi support and `multicast dns
+  register` is yes (the default): `_smb._tcp`, plus `_adisk._tcp` with
+  `dk<N>=adVN=<share>,adVF=0x82` per share with `fruit:time machine`
+  (`source3/smbd/avahi_register.c`). It registers only when smbd starts or
+  its Avahi client reconnects, **not on a reload** (proven by the
+  integration test), so diskyard says to restart Samba after a share
+  becomes a Time Machine share or is renamed: in the save's warnings, and in
+  the editor before the first save. diskyard writes no Avahi service file
+  and installs nothing.
+- **Status** (`System.TimeMachine`, read only): `GET
+  /api/smb/timemachine[?share=NAME]` (any signed-in role), CLI `diskyard
+  share time-machine [NAME]`, MCP `get_time_machine`. Without a name it asks
+  about every saved Time Machine share. It checks, in order: Samba's unit is
+  active; `smbd -b` shows `WITH_AVAHI_SUPPORT`; the hand-written `[global]`
+  (through testparm, as the import reads it) has no `multicast dns register
+  = no` or `fruit:aapl = no`; the `avahi-daemon` unit is active. Then, when
+  `avahi-browse` is installed, `avahi-browse --resolve --parsable
+  --terminate --no-db-lookup _adisk._tcp` lists what this host announces
+  (matched by the short host name, the NetBIOS name, or the host name cut to
+  15 characters). The state is `blocked` (a problem, each named with its
+  fix), `probably` (all in place, announcement not checkable), `restart`
+  (Avahi answers but a share is missing: Samba has not restarted since), or
+  `advertised`. Anything but `advertised` also gives the way in by hand:
+  Finder, Go, Connect to Server, `smb://<address>/<share>`. `smbd` and
+  `avahi-browse` are on the runner's allowlist with one fixed argument list
+  each (`fixedArgs`); any other arguments are refused before running.
+- **Per distribution.** Debian 12 (4.17), Debian 13 (4.22), Ubuntu 24.04
+  (4.19) and Arch (4.25) all build Samba with Avahi support. Debian and
+  Ubuntu do not install `avahi-daemon` with Samba (`apt install
+  avahi-daemon`; `avahi-browse` is in `avahi-utils`). Arch's samba depends
+  on `avahi`, but the service is not enabled (`systemctl enable --now
+  avahi-daemon`). The advice names apt only on the Debian family.
+- **First connection.** Samba negotiates Apple's extensions (AAPL) on the
+  first tree connect of a connection: a Mac that opens a share without
+  `fruit` first gets none for the whole connection, Time Machine share
+  included. diskyard loads `fruit` only on Time Machine shares, so the help
+  page tells people to eject the server's other shares and connect to the
+  Time Machine share first if backups fail. Loading `fruit` on every share
+  would change how every share looks to Macs, so it is not done.
+- **Import.** A hand-written share with `fruit` in `vfs objects` and
+  `fruit:time machine = yes` imports with Time Machine on; `fruit:time
+  machine max size` in whole GB (any K/M/G/T/P suffix that divides exactly)
+  becomes the cap, anything else is a problem; other `fruit:` and
+  `streams_xattr:` options are replaced by diskyard's.
+- CLI: `--time-machine` (takes `=false`, which also drops the cap) and
+  `--time-machine-max-gb N` on `share add` and `share set`. MCP schema:
+  `timeMachine`, `timeMachineMaxGB`.
+- **Tests.** `test/timemachine_test.go` (integration build tag) runs on
+  each distribution's real Samba with D-Bus and avahi-daemon in the
+  container: testparm accepts the lines; smbclient signs in and writes; the
+  cap shows as the share's size; a named stream is stored; a malformed
+  `AFP_AfpInfo` stream is refused as `fruit` refuses it (and a share without
+  Time Machine refuses it differently); `smbd -b` has Avahi;
+  `avahi-browse` sees the share; a second share turned on by a reload is
+  not announced until smbd restarts. It cannot prove what a Mac does: the
+  AAPL negotiation, a sparsebundle, the cap being honoured. The trial
+  (`test/trial.sh`) repeats this under systemd, installing Avahi part way.
 
 ## Backup jobs (`internal/job`)
 
@@ -4210,7 +4322,8 @@ with them off and renders byte for byte as before.
 - **Module order** is fixed: `vfs objects = full_audit acl_xattr recycle`
   (whichever are on), so the audit sees every operation first and the
   recycle bin moves files last. Each module is looked for like `recycle`
-  before a save. No `fruit` or Time Machine.
+  before a save. Time Machine adds `fruit streams_xattr` (see "Time
+  Machine (beta)").
 - **Reading the audit log.** `GET /api/shares/{name}/audit?lines=N`
   (admin only: it shows file paths; N 1 to 500, default 100) reads the
   newest 5000 `smbd_audit` lines (`journalctl --no-pager -q -o json
@@ -4259,7 +4372,9 @@ again (`POST /api/apply`: "I have removed them" on the web console's notice,
   only`. `vfs objects`: `recycle`, `acl_xattr`, `full_audit` turn the
   switches on (their own module options are **replaced** by diskyard's);
   modules that change only how files look or perform (`fruit`,
-  `streams_xattr`, `catia`, `shadow_copy2`, ...) are **dropped**; any other
+  `streams_xattr`, `catia`, `shadow_copy2`, ...) are **dropped**, except
+  `fruit` with `fruit:time machine = yes`, which turns Time Machine on (see
+  "Time Machine (beta)"); any other
   module is a problem. Any other parameter: in the extra-option catalogue
   and with a value its kind takes, it is kept as an extra (testparm
   spellings normalised: `Yes` to `yes`, `0755` octal, `server smb encrypt`
