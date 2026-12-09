@@ -74,14 +74,14 @@ button, input, select { font: inherit; color: inherit; }
   background: var(--surface); color: var(--ink);
   font-weight: 600; cursor: pointer; white-space: nowrap;
 }
-.btn:hover { border-color: var(--muted); }
+@media (hover: hover) { .btn:hover { border-color: var(--muted); } }
 .btn[disabled] { opacity: 0.5; cursor: not-allowed; }
 .btn.primary { background: var(--ink); border-color: var(--ink); color: var(--paper); }
-.btn.primary:hover { opacity: 0.88; }
+@media (hover: hover) { .btn.primary:hover { opacity: 0.88; } }
 .btn.danger { color: var(--danger); }
-.btn.danger:hover { border-color: var(--danger); }
+@media (hover: hover) { .btn.danger:hover { border-color: var(--danger); } }
 .btn.quiet { border-color: transparent; background: none; padding-inline: 0.5rem; }
-.btn.quiet:hover { background: var(--sunken); }
+@media (hover: hover) { .btn.quiet:hover { background: var(--sunken); } }
 
 input[type="text"], input[type="password"], input[type="number"], select, textarea {
   width: 100%;
@@ -475,10 +475,6 @@ a.btn { display: inline-block; text-decoration: none; }
 /* ---------- More: the sections that do not fit the bottom bar ---------- */
 /* Small screens only: the sidebar has room for everything. */
 .tab.extra, .top .status .btn { display: none; }
-.more-list { display: grid; gap: 0.5rem; margin-top: 1rem; }
-.more-list .btn { justify-content: flex-start; min-height: 2.75rem; }
-.more-list .btn[aria-current="page"] { background: var(--sunken); }
-.more-list .theme .name { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 @media (min-width: 1024px), (min-width: 640px) and (min-height: 480px) {
   .tab.extra { display: flex; }
   .top .status .btn { display: inline-flex; }
@@ -567,7 +563,7 @@ button, .btn, .tab, summary, label.check { touch-action: manipulation; }
 dialog, dialog .body, .folders { overscroll-behavior: contain; }
 /* Fingers need more room than a pointer does. */
 @media (pointer: coarse) {
-  .btn, .more-list .btn { min-height: 2.75rem; }
+  .btn { min-height: 2.75rem; }
   details > summary { padding-block: 0.65rem; }
 }
 /* Installed, there is no browser around the page: no rubber-band past the top. */
@@ -629,7 +625,6 @@ label.check.tall.cutoff { margin: 0; padding: 0.7rem 1.25rem; background: var(--
 
 /* The More sheet: a way out that does not depend on a back gesture, and it
    scrolls instead of growing past the screen. */
-.more-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 dialog.confirm { max-height: calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
 .theme .glyph { flex: none; display: inline-block; min-width: 0.85rem; box-sizing: border-box; }
 
@@ -672,8 +667,30 @@ button, .btn, .tab, summary, label.check, .wordmark { -webkit-user-select: none;
 /* The More sheet rises from the bottom, where the thumb is and where no
    phone draws a clock or a status pill over it. Sections sit two to a row so
    the sheet stays in the lower half of a tall screen. */
-dialog:has(> .more-head) { margin-top: auto; margin-bottom: max(0.75rem, env(safe-area-inset-bottom)); width: min(30rem, calc(100vw - 1.5rem)); padding: 1.1rem 1.1rem 1.25rem; }
-dialog:has(> .more-head) .more-list { grid-template-columns: 1fr 1fr; margin-top: 0.75rem; }
+/* The More sheet: the sections that do not fit the tab bar, as a list that
+   rises from the bottom edge, where the thumb already is. */
+dialog:has(> .more-head) {
+  margin: auto auto 0; width: min(34rem, 100vw); max-width: 100vw;
+  padding: 0.6rem 1.25rem calc(0.9rem + env(safe-area-inset-bottom));
+  border-radius: 16px 16px 0 0; max-height: 85dvh; overflow-y: auto;
+}
+dialog:focus { outline: 0; }
+.more-head { display: flex; justify-content: center; margin: -0.6rem -1.25rem 0; touch-action: none; }
+.more-head .handle { width: 100%; height: 2rem; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
+.more-head .handle::before { content: ""; width: 2.5rem; height: 0.3rem; border-radius: 999px; background: var(--line); }
+.more-head .handle:focus-visible { outline: 2px solid var(--ink); outline-offset: -4px; border-radius: 12px; }
+.more-list { display: grid; margin: 0; }
+.more-list button {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  min-height: 3.25rem; padding: 0 0.25rem; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: var(--s1);
+  background: none; color: var(--ink); font: inherit; font-weight: 500; text-align: left; cursor: pointer;
+  touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+.more-list button[aria-current="page"] { font-weight: 700; box-shadow: inset 3px 0 0 var(--ink); padding-left: 0.85rem; }
+.more-list button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.more-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.6rem -0.6rem 0; }
+.more-foot .btn { background: none; border-color: transparent; font-weight: 500; }
+.more-foot .theme .name { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 /* On a phone the top right corner can sit under the system's clock or status
    pill, which the phone does not report as a reserved area. So on a phone
    every dialog has its Close on the left, before the title, as phone sheets
@@ -682,8 +699,6 @@ dialog:has(> .more-head) .more-list { grid-template-columns: 1fr 1fr; margin-top
   dialog .bar > .btn:last-child { order: -1; margin-left: -0.5rem; }
   dialog .bar > .spacer { display: none; }
   dialog .bar { gap: 0.5rem; }
-  .more-head { flex-direction: row-reverse; justify-content: flex-end; gap: 0.5rem; }
-  .more-head .btn { margin-left: -0.5rem; }
 }
 dialog { --edge: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px)); }
 dialog.editor, dialog.joblog { max-height: calc(100dvh - 2rem - 2 * var(--edge)); }

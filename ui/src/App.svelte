@@ -52,6 +52,8 @@
   });
 
   let moreOpen = $state(false);
+  // Where a pull on the More sheet's handle began; pulling it down closes the sheet.
+  let pullFrom = 0;
   const inMore = $derived(tabs.some((t) => t.more && t.id === ui.view));
 
   function go(id: Tab) {
@@ -188,17 +190,26 @@
 
 {#if moreOpen}
   <Modal kind="confirm" label="More" onclose={() => (moreOpen = false)}>
-    <div class="more-head">
-      <h2>More</h2>
-      <button class="btn quiet" type="button" onclick={() => (moreOpen = false)}>Close</button>
+    <!-- Pulling the handle down closes the sheet; the button inside it is what a keyboard or screen reader uses. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="more-head" ontouchstart={(e) => (pullFrom = e.touches[0].clientY)}
+      ontouchend={(e) => { if (e.changedTouches[0].clientY - pullFrom > 40) moreOpen = false; }}>
+      <h2 class="sr">More</h2>
+      <button class="handle" type="button" aria-label="Close" onclick={() => (moreOpen = false)}></button>
     </div>
-    <div class="more-list">
+    <nav class="more-list" aria-label="More sections">
       {#each tabs.filter((t) => t.more) as t (t.id)}
-        <button class="btn" type="button" aria-current={ui.view === t.id ? 'page' : undefined} title={t.id === 'alerts' && ui.problems ? `${ui.problems} now` : undefined} onclick={() => go(t.id)}>{t.label}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}</button>
+        <button type="button" aria-current={ui.view === t.id ? 'page' : undefined} onclick={() => go(t.id)}>
+          <span>{t.label}{#if t.id === 'files' && drifted}<span class="sr">, out of sync</span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="sr">, {ui.problems} now</span>{/if}</span>
+          {#if t.id === 'files' && drifted}<span class="flag" aria-hidden="true"></span>{/if}
+          {#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}
+        </button>
       {/each}
-      <InstallApp />
+    </nav>
+    <div class="more-foot">
       <ThemeSwitch />
-      <button class="btn" type="button" onclick={() => { moreOpen = false; signOut(); }}>Sign out</button>
+      <InstallApp />
+      <button class="btn quiet" type="button" onclick={() => { moreOpen = false; signOut(); }}>Sign out</button>
     </div>
   </Modal>
 {/if}

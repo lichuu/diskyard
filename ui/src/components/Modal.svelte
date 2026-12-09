@@ -15,6 +15,9 @@
   // swipe closes it, as it would in any app, and does not leave the page.
   $effect(() => {
     el.showModal();
+    // A dialog with a title bar opens with nothing ringed: the ring belongs to
+    // someone using the keyboard, who gets it on the first Tab.
+    if (el.querySelector(':scope > .more-head, .bar')) el.focus();
     const depth = ++open;
     history.pushState({ dialog: depth }, '');
     const back = (e: PopStateEvent) => {
@@ -38,6 +41,6 @@
 <!-- A tap outside the box closes it, as people expect of a sheet. Not the
      editor: a stray tap there would throw away what was typed. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={el} class={kind} aria-label={label} {onclose} onclick={outside}>
+<dialog bind:this={el} tabindex="-1" class={kind} aria-label={label} {onclose} onclick={outside}>
   {@render children()}
 </dialog>

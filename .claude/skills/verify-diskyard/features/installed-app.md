@@ -38,3 +38,11 @@ installed app shows `Get alerts on this device` once, above the page, with
 browser and the offer does not come back. A plain browser tab never shows it.
 The headless browser refuses notification permission, so turning them on for
 real is only provable on a phone.
+
+## The More sheet
+
+Recipe `more-sheet`. On a phone the sections that do not fit the tab bar open
+in a sheet that rises from the bottom edge: a handle (a button named `Close`;
+pulling it down also closes), one row per section, then the theme switch and
+`Sign out`. A tap outside closes it too. There is no title row.
+
