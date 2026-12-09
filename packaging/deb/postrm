@@ -1,0 +1,11 @@
+#!/bin/sh
+# Removing, and purging too, leaves /etc/diskyard (the config and its
+# secrets) and /var/lib/diskyard (the shares, the audit log, app grants,
+# backup state) alone, and the generated Samba and NFS files with them, so
+# the shares keep working and a reinstall finds everything as it was. See
+# "Removing diskyard" in docs/install.md for deleting them by hand.
+set -e
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+exit 0

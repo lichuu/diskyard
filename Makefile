@@ -14,7 +14,7 @@ VERSION ?= dev
 # never becomes a dependency in go.mod.
 ERRCHECK := github.com/kisielk/errcheck@v1.30.0
 
-.PHONY: build test vet lint integration dev ui check
+.PHONY: build test vet lint integration dev ui check package package-test
 
 .dev/gocache:
 	mkdir -p $@ .dev/gomodcache
@@ -36,6 +36,18 @@ lint: .dev/gocache
 
 integration:
 	./test/integration.sh
+
+# Release files in dist/: tarballs, .deb and Arch packages for amd64 and
+# arm64, and SHA256SUMS. Needs only Docker. VERSION must be a release
+# number such as 1.2.3; see packaging/release/build.sh.
+package:
+	IMAGE="$(IMAGE)" ./packaging/release/build.sh "$(VERSION)"
+
+# Installs and removes the packages in dist/ in fresh debian:12,
+# ubuntu:24.04 and archlinux containers. Not part of check: it downloads
+# distribution packages.
+package-test:
+	./test/packages.sh
 
 # Serves on http://127.0.0.1:8480 with a fake host in .dev/run.
 # Inside the container it must listen on all interfaces to be reachable

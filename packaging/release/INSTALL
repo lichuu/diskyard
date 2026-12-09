@@ -1,0 +1,22 @@
+Installing diskyard from this tarball
+
+On Debian, Ubuntu or Proxmox VE, the .deb does all of this for you; on
+Arch, the .pkg.tar.zst. This tarball is for any other Linux with systemd.
+
+You need Samba and, for NFS, the kernel NFS server. As root, from the
+directory this file is in:
+
+  install -m 0755 diskyard /usr/local/bin/diskyard
+  install -m 0644 systemd/* /etc/systemd/system/
+  systemctl daemon-reload
+  diskyard passwd                  # sets the admin password, writes /etc/diskyard/config.json
+  diskyard setup                   # adds the include line to smb.conf
+  systemctl enable --now diskyard
+
+The units run /usr/local/bin/diskyard. To keep the binary somewhere else,
+change ExecStart in each unit to match.
+
+diskyard then listens on http://127.0.0.1:8480. To reach it from other
+machines, put a TLS reverse proxy in front, or give it a certificate
+(tls_cert and tls_key in the config). The examples/ directory has sample
+configs; README.md and the Help pages inside the app have the rest.

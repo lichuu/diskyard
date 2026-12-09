@@ -1,0 +1,40 @@
+# The fast part of the gate on every pull request and push to main: Go vet,
+# tests and lint, and the UI build, whose output is committed and so must
+# come out unchanged. The browser recipes and the Samba containers
+# (make check) are left to the developer's machine.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Go vet, tests and lint
+        run: make vet test lint
+
+      - name: UI check and build
+        run: make ui
+
+      - name: The committed UI build is current
+        run: |
+          if [ -n "$(git status --porcelain -- internal/web/static)" ]; then
+            git status --short -- internal/web/static
+            echo "::error::internal/web/static differs from what make ui builds; run make ui and commit the result"
+            exit 1
+          fi

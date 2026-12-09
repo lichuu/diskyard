@@ -1,0 +1,14 @@
+# Nothing is enabled or started and no config is written; pacman reloads
+# systemd itself when units change. Removing the package leaves
+# /etc/diskyard and /var/lib/diskyard alone.
+post_install() {
+  if [ ! -e /etc/diskyard/config.json ]; then
+    echo "diskyard is installed. Next: diskyard passwd, diskyard setup, systemctl enable --now diskyard"
+  fi
+}
+
+pre_remove() {
+  if [ -d /run/systemd/system ]; then
+    systemctl stop diskyard.service >/dev/null 2>&1 || true
+  fi
+}

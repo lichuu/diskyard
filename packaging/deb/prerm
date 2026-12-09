@@ -1,0 +1,8 @@
+#!/bin/sh
+# On removal, stop the service, whose program is about to go. An upgrade
+# leaves it running; the new program runs from its next restart.
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+	systemctl stop diskyard.service >/dev/null 2>&1 || true
+fi
+exit 0

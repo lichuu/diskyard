@@ -348,6 +348,15 @@ func (c *cli) serve(args []string) error {
 	// limits: diskyard-volume@.service makes those changes for it.
 	a.VolumeHelper = sys.Root == ""
 	ws := web.New(a, hash, sys.Cfg.SecureCookies, version, logger)
+	// HTTPS without a reverse proxy: the pair is loaded now, so a bad one
+	// stops serve here, and again on each change while serving.
+	var certs *system.CertFiles
+	if sys.Cfg.TLS() {
+		if certs, err = system.LoadCertFiles(sys.Cfg.TLSCert, sys.Cfg.TLSKey, logger); err != nil {
+			return err
+		}
+		ws.TLS = true
+	}
 	if ws.TrustedProxies, err = system.ParseTrustedProxies(sys.Cfg.TrustedProxies); err != nil {
 		return err
 	}
@@ -413,15 +422,26 @@ func (c *cli) serve(args []string) error {
 		go a.RunHeartbeat(ctx)
 		logger.Printf("heartbeat enabled: diskyard pushes its health to %s in a minute, then every %s", hb.Kind, hb.Interval())
 	}
-	return listenAndServe(ctx, ws.HTTPServer(addr), logger)
+	srv := ws.HTTPServer(addr)
+	if certs != nil {
+		srv.TLSConfig = certs.TLSConfig()
+	}
+	return listenAndServe(ctx, srv, logger)
 }
 
 // listenAndServe runs srv until it fails or ctx is done, then lets a change
-// in progress finish.
+// in progress finish. With srv.TLSConfig set it serves HTTPS, the
+// certificate coming from TLSConfig.GetCertificate.
 func listenAndServe(ctx context.Context, srv *http.Server, logger *log.Logger) error {
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	logger.Printf("diskyard %s listening on http://%s", version, srv.Addr)
+	scheme := "http"
+	if srv.TLSConfig != nil {
+		scheme = "https"
+		go func() { errc <- srv.ListenAndServeTLS("", "") }()
+	} else {
+		go func() { errc <- srv.ListenAndServe() }()
+	}
+	logger.Printf("diskyard %s listening on %s://%s", version, scheme, srv.Addr)
 	select {
 	case err := <-errc:
 		return err

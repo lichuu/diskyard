@@ -75,8 +75,12 @@ SystemCallErrorNumber=EPERM
 # listener, AF_NETLINK for the audit records useradd writes.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # What the account and file tools need as root; notably no CAP_SYS_ADMIN,
-# CAP_NET_ADMIN or CAP_SYS_MODULE.
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_KILL CAP_AUDIT_WRITE
+# CAP_NET_ADMIN or CAP_SYS_MODULE. CAP_NET_BIND_SERVICE lets diskyard listen
+# on port 443 when it serves HTTPS itself (tls_cert and tls_key). Those
+# files are read where people keep them, /etc/letsencrypt or /etc/ssl:
+# ProtectSystem=strict leaves everything readable but /home and /root
+# (ProtectHome), so keep them out of a home directory.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_KILL CAP_AUDIT_WRITE CAP_NET_BIND_SERVICE
 UMask=0022
 
 [Install]

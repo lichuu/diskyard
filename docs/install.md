@@ -1,15 +1,18 @@
 # Installing diskyard
 
-The commands that install diskyard are in the
-[README](../README.md#install). This page is what comes after:
+This page covers:
 
-- [putting it behind a reverse proxy](#behind-a-reverse-proxy), so other
+- [installing from a package](#install-from-a-package): a `.deb` for
+  Debian, Ubuntu and Proxmox VE, a package for Arch, or a tarball
+- [putting it behind a reverse proxy](#behind-a-reverse-proxy), or
+  [serving HTTPS without one](#https-without-a-reverse-proxy), so other
   machines can reach it
 - [signing in with single sign-on](#single-sign-on)
 - [using the page as an app](#the-page-as-an-app), with notifications
 - [keeping shares somewhere other than `/mnt` and `/srv`](#shares-outside-mnt-and-srv)
 - what the [systemd units](#what-the-units-are-for) and the
   [sandbox](#the-sandbox) do
+- [removing diskyard](#removing-diskyard)
 
 Settings go in `/etc/diskyard/config.json`. After a change, restart
 diskyard:
@@ -17,6 +20,82 @@ diskyard:
 ```sh
 sudo systemctl restart diskyard
 ```
+
+## Install from a package
+
+Each release has a package for Debian 12 or later, Ubuntu 24.04 or later
+and Proxmox VE (`.deb`), one for Arch (`.pkg.tar.zst`), and a tarball for
+any other Linux with systemd. Each comes for `amd64` (`x86_64`) and `arm64`
+(`aarch64`). Building from source is in the
+[README](../README.md#install).
+
+1. **Download the file for your system and `SHA256SUMS`** from the
+   release page, into one folder.
+
+2. **Check the download.** In that folder:
+
+   ```sh
+   sha256sum --check --ignore-missing SHA256SUMS
+   ```
+
+   It must say `OK` for your file. Anything else means the file is
+   damaged or not the one released: do not install it.
+
+3. **Install it.** On Debian, Ubuntu or Proxmox VE (this also installs
+   Samba, and the NFS server and SMART tools unless you turn
+   recommendations off):
+
+   ```sh
+   sudo apt install ./diskyard_1.2.3_amd64.deb
+   ```
+
+   On Arch:
+
+   ```sh
+   sudo pacman -U diskyard-1.2.3-1-x86_64.pkg.tar.zst
+   ```
+
+   From the tarball, see `INSTALL` inside it. In short:
+
+   ```sh
+   tar xzf diskyard_1.2.3_linux_amd64.tar.gz
+   cd diskyard_1.2.3_linux_amd64
+   sudo install -m 0755 diskyard /usr/local/bin/diskyard
+   sudo install -m 0644 systemd/* /etc/systemd/system/
+   sudo systemctl daemon-reload
+   ```
+
+4. **Set the admin password.** This writes `/etc/diskyard/config.json`:
+
+   ```sh
+   sudo diskyard passwd
+   ```
+
+5. **Let Samba read diskyard's shares.** This adds one `include` line to
+   `smb.conf`:
+
+   ```sh
+   sudo diskyard setup
+   ```
+
+6. **Start it, now and at every boot:**
+
+   ```sh
+   sudo systemctl enable --now diskyard
+   ```
+
+The package starts nothing and writes no config by itself, so steps 4 to 6
+are always yours to do. It listens on `127.0.0.1:8480`: reach it from
+other machines [through a reverse proxy](#behind-a-reverse-proxy) or
+[with its own certificate](#https-without-a-reverse-proxy).
+
+The packages put the program in `/usr/bin` and the units in
+`/usr/lib/systemd/system`, with the example configs in
+`/usr/share/doc/diskyard`. The tarball and a build from source use
+`/usr/local/bin` and `/etc/systemd/system`.
+
+On Arch, NFS needs `nfs-utils` and disk health needs `smartmontools`.
+Install them if you want either.
 
 ## Behind a reverse proxy
 
@@ -49,6 +128,79 @@ use it from anywhere else, put a reverse proxy with TLS in front.
 Steps 2 and 3 make the sign-in lines in the journal name the browser's
 address and not the proxy's. diskyard believes the header only from the
 addresses you listed. Without the list it ignores it.
+
+## HTTPS without a reverse proxy
+
+diskyard can serve HTTPS itself, with a certificate you get from Let's
+Encrypt or anywhere else. It does not get certificates by itself; certbot
+or acme.sh does that, and diskyard picks up each renewal within a few
+seconds, without a restart.
+
+This example uses certbot for `example.com`, a name that points at this
+machine.
+
+1. **Get the certificate.** With nothing else listening on port 80:
+
+   ```sh
+   sudo apt install certbot
+   sudo certbot certonly --standalone -d example.com
+   ```
+
+   certbot keeps it in `/etc/letsencrypt/live/example.com/` and renews it
+   by itself. Its key file is readable by root alone, as diskyard
+   requires.
+
+2. **Add the certificate to the config:**
+
+   ```json
+   "listen": "0.0.0.0:443",
+   "tls_cert": "/etc/letsencrypt/live/example.com/fullchain.pem",
+   "tls_key": "/etc/letsencrypt/live/example.com/privkey.pem",
+   "public_url": "https://example.com"
+   ```
+
+3. **Restart diskyard:**
+
+   ```sh
+   sudo systemctl restart diskyard
+   ```
+
+   The journal says `listening on https://0.0.0.0:443`. Open
+   `https://example.com` and sign in.
+
+| Setting | What it does |
+| --- | --- |
+| `tls_cert` | The certificate file, with its chain (`fullchain.pem` from certbot). |
+| `tls_key` | The private key file. It must not be readable by group or others: `chmod 600` it. |
+| `listen` | Where to answer. `0.0.0.0:443` is every address on the usual HTTPS port. |
+| `public_url` | The address people use. Single sign-on and apps connecting over OAuth need it. |
+
+Set both `tls_cert` and `tls_key`, or neither. With only one, diskyard
+does not start and says which one is missing.
+
+With HTTPS on, the sign-in cookie only travels over HTTPS, whatever
+`secure_cookies` says. Browsers are also told to use HTTPS for this name
+for a year, so do not go back to plain HTTP on the same name.
+
+A renewal that leaves a broken pair behind, such as a key that does not
+match the certificate, is logged once. diskyard keeps serving the
+certificate it had until the files are right again.
+
+With acme.sh, copy the certificate out of root's home folder, which the
+service cannot see. `--install-cert` does that on every renewal:
+
+```sh
+sudo mkdir -p /etc/diskyard/tls
+sudo acme.sh --install-cert -d example.com \
+  --fullchain-file /etc/diskyard/tls/fullchain.pem \
+  --key-file /etc/diskyard/tls/privkey.pem
+sudo chmod 600 /etc/diskyard/tls/privkey.pem
+```
+
+Anyone who can reach the page can try passwords. After five wrong ones in
+a minute, sign-in is locked for a minute for everyone, so a stranger can
+keep you out. Keep the port open to your own network only, or turn the
+password off once [single sign-on](#single-sign-on) works.
 
 ## Single sign-on
 
@@ -191,18 +343,29 @@ which are `/mnt` and `/srv` unless you change them. To use another place:
    "share_roots": ["/mnt", "/srv", "/data"]
    ```
 
-2. **Let the service write there.** Add the folder to `ReadWritePaths` in
-   `/etc/systemd/system/diskyard.service`, so that diskyard can create
-   folders for shares.
-
-3. **Reload and restart:**
+2. **Let the service write there**, so that diskyard can create folders
+   for shares. Add a drop-in, which an upgrade of the package leaves
+   alone:
 
    ```sh
-   sudo systemctl daemon-reload
+   sudo systemctl edit diskyard
+   ```
+
+   and in the editor:
+
+   ```
+   [Service]
+   ReadWritePaths=/data
+   ```
+
+3. **Restart:**
+
+   ```sh
    sudo systemctl restart diskyard
    ```
 
-`packaging/config.example.json` shows the settings of a plain install.
+`config.example.json` (in `/usr/share/doc/diskyard` from a package, or
+`packaging/` in the source) shows the settings of a plain install.
 
 ## What the units are for
 
@@ -233,8 +396,36 @@ Backups that diskyard runs have three more units. See
 - **Both units keep their state in `/var/lib/diskyard`.** If you move
   `state_file` elsewhere, give both units the new directory.
 
+- **It can read a certificate anywhere but home folders**, such as
+  `/etc/letsencrypt` or `/etc/ssl`, and may listen on port 443.
+
 The units have not yet had much use on real hosts. If a tool fails under
 one with a permission error, that is a bug worth reporting.
+
+## Removing diskyard
+
+Removing the package stops the service and removes the program and the
+units. Your shares keep working: Samba and the NFS server still read the
+files diskyard generated.
+
+```sh
+sudo apt remove diskyard     # Debian, Ubuntu, Proxmox VE
+sudo pacman -R diskyard      # Arch
+```
+
+Removal leaves these alone, and so does `apt purge`, so a reinstall finds
+everything as it was:
+
+| What | Where |
+| --- | --- |
+| The config and its secret files | `/etc/diskyard` |
+| The shares, the audit log, connected apps, backup and snapshot state | `/var/lib/diskyard` |
+| The generated Samba and NFS files | `/etc/samba/diskyard.conf`, `/etc/exports.d/diskyard.exports` |
+| The `include` line `setup` added | `/etc/samba/smb.conf` |
+
+To remove all trace, delete them by hand: first the `include` line in
+`smb.conf`, then the generated files, then reload Samba and the exports
+(`sudo exportfs -ra`), and last the two folders.
 
 
 [Back to the README](../README.md)

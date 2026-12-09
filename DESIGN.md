@@ -796,6 +796,144 @@ The system layer has one notion of where the host's files are: `System.Root`.
 - In dev mode the stderr note `dev mode in DIR` still names the directory, on
   purpose: it is the developer's own terminal.
 
+## Packages and releases
+
+Installing should not need a Go toolchain or copying units by hand.
+`make package VERSION=x.y.z` (`packaging/release/build.sh`) builds every
+release file into `dist/` with Docker alone, like the rest of the Makefile.
+
+- **Files.** For amd64 and arm64: `diskyard_<version>_linux_<arch>.tar.gz`
+  (the binary, `systemd/` with the units, `examples/` with the example
+  configs, `README.md`, `LICENSE`, `INSTALL`); `diskyard_<version>_<arch>.deb`
+  for Debian 12+, Ubuntu 24.04+ and Proxmox VE;
+  `diskyard-<version>-1-<x86_64|aarch64>.pkg.tar.zst` for Arch; and
+  `SHA256SUMS` over all of them. The binary is the same static build in
+  each (`CGO_ENABLED=0`, `-trimpath`, `-s -w`, `-X main.version=<version>`),
+  so `diskyard version` prints the release number. `VERSION` must be
+  `x.y.z` or `x.y.z-pre`; `dev` and anything else is refused, because a
+  release must say which one it is. A pre-release becomes `x.y.z~pre` in
+  the `.deb` and `x.y.zpre` in the Arch package, which both sort before
+  `x.y.z`.
+- **Built from the tarball.** The `.deb` (`dpkg-deb` in `debian:12`, as
+  the invoking user, files owned by root) and the Arch package (`makepkg`
+  in `archlinux` with `packaging/arch/PKGBUILD`, checksums filled in from
+  the tarball) are both made from the tarball's contents, so the three
+  cannot drift apart. Every file is dated by the last commit
+  (`SOURCE_DATE_EPOCH`), so the tarballs of one commit are the same bytes.
+- **Where things go.** `/usr/bin/diskyard`, the units in
+  `/usr/lib/systemd/system`, the example configs, README and INSTALL in
+  `/usr/share/doc/diskyard` (and on Arch the licence in
+  `/usr/share/licenses/diskyard`). `.deb`: `Depends: samba`;
+  `Recommends: nfs-kernel-server, smartmontools, samba-vfs-modules`. Arch:
+  `depends=(samba)`, the NFS server and smartmontools as optional, since
+  Arch's samba already holds the VFS modules.
+- **One unit file, two paths.** The units in `packaging/` run
+  `/usr/local/bin/diskyard`, where a build from source and the tarball put
+  it, and stay that way: the README's install, the trial scripts and the
+  tarball's `INSTALL` all depend on it. The packages rewrite `ExecStart`
+  to `/usr/bin/diskyard` as they are built (`sed` in `assemble.sh` and in
+  the PKGBUILD). Nothing in the program assumes either path: the web
+  service starts its helpers by unit name through `systemctl`, never by
+  the binary's path.
+- **The package starts nothing.** It does not enable or start the service
+  and does not write `/etc/diskyard/config.json`: the admin password,
+  `setup`'s line in `smb.conf` and `systemctl enable --now diskyard` are
+  each a person's decision, as in the from-source install. The `.deb`
+  maintainer scripts only run `systemctl daemon-reload` (when systemd is
+  running) and, on removal, stop `diskyard.service` before its program
+  goes. The Arch install script does the same stop; pacman reloads systemd
+  itself.
+- **Removal leaves the data, purge too.** `/etc/diskyard` (the config and
+  secret files), `/var/lib/diskyard` (shares, audit log, OAuth grants, job
+  state) and the generated Samba and NFS files are not the package's
+  files and are left alone by `apt remove`, `apt purge` and `pacman -R`.
+  Purge could delete `/var/lib/diskyard`, but the generated files in
+  `/etc/samba` and `/etc/exports.d` would then describe shares nobody
+  remembers, and a reinstall would show drift for every one; and the
+  audit log is the record of who did what, which an uninstall should not
+  destroy. Keeping both means the shares keep working after removal and
+  a reinstall finds everything as it was. `docs/install.md` ("Removing
+  diskyard") says how to delete them by hand.
+- **Proof.** `make package-test` (`test/packages.sh`) installs the amd64
+  package in fresh `debian:12`, `ubuntu:24.04` and `archlinux`
+  containers, after their dependencies, and checks: `SHA256SUMS`; the
+  arm64 package's architecture; `/usr/bin/diskyard`; `diskyard version`;
+  each unit in `/usr/lib/systemd/system` with the rewritten `ExecStart`
+  and a directory `systemd-analyze unit-paths` names; the service not
+  enabled; no config written; `systemd-analyze verify` printing nothing
+  (it exits 0 on lines it ignores, so any output fails); `diskyard passwd`
+  writing the config; then removal, after which the file list of the
+  whole system differs from before the install by `/etc/diskyard` and
+  `/var/lib/diskyard` only. It is not part of `make check`: it downloads
+  distribution packages. The arm64 binaries are built and packaged but run
+  nowhere in the test.
+- **Releases.** `.github/workflows/release.yml`, on a `v*` tag: `make vet
+  test lint`, `make package VERSION=<tag without v>`, `make package-test`,
+  then `gh release create` with every file and `SHA256SUMS`, using only
+  the workflow's own `GITHUB_TOKEN` (`contents: write` on that job alone).
+  A tag with a `-` makes a pre-release. `.github/workflows/ci.yml`, on pull
+  requests and pushes to `main`: `make vet test lint`, `make ui`, and a
+  failure if `internal/web/static` then differs from what is committed.
+  The browser recipes and the Samba containers stay in `make check` on a
+  developer's machine.
+
+## Serving HTTPS itself
+
+A reverse proxy is one more program to install and keep running for what
+is often one page on a home network. With `tls_cert` and `tls_key` in the
+config, `serve` answers HTTPS on `listen` itself. diskyard does not get
+certificates: certbot, acme.sh or anything else does, and diskyard reads
+the files they write. An ACME client would be a large piece of security
+code to own, and the tools that exist already handle the challenges,
+DNS providers and renewal timers.
+
+- **Config.** Both or neither. One alone is refused at load with a
+  sentence naming the missing one and what to do. Each must be a clean
+  absolute path. The key must be a regular file not readable by group or
+  others, the same rule and wording as the single sign-on client secret;
+  certbot's `privkey.pem` already is.
+- **Start.** `serve` loads the pair before it listens; a missing, open or
+  mismatched pair stops it with the reason. The log line says
+  `listening on https://...`.
+- **Renewal without a restart** (`internal/system/tls.go`, `CertFiles`).
+  The pair is handed out by `tls.Config.GetCertificate`. On a handshake,
+  at most every 5 seconds, both files are looked at with `stat`; when
+  either differs in inode, size or modification time, the pair is loaded
+  again. The inode catches the rename certbot and acme.sh do, and the
+  moved symbolic link in `/etc/letsencrypt/live`, even within the same
+  second. A new pair that does not load (half written, key and
+  certificate not matching yet, a key made readable by others, a file
+  gone) keeps the old pair serving and is logged once; the next change to
+  either file tries again. No timer and no inotify: nothing happens while
+  nobody connects, and a renewal is seen by the first connection after
+  it.
+- **TLS 1.2 at least**, Go's default cipher suites and curves; HTTP/2 as
+  the standard server offers it.
+- **Cookies and HSTS.** With TLS on, the session and single sign-on
+  cookies are `Secure` whatever `secure_cookies` says, and every answer
+  carries `Strict-Transport-Security: max-age=31536000`, without
+  `includeSubDomains` because other names under the domain are not
+  diskyard's to decide. Without TLS nothing changes: `secure_cookies`
+  decides as before (on behind a TLS proxy, off only for plain HTTP on
+  loopback), no HSTS header is sent (the proxy may send one), and
+  `trusted_proxies` and `X-Forwarded-For` work as in "Security"; TLS and
+  a proxy can also be combined.
+- **URLs.** Nothing is built from the request's scheme or `Host`: the
+  OAuth issuer, resources and `resource_metadata` come from `public_url`
+  (or `oidc.redirect_url`), which must be `https` unless it is loopback.
+  So a proxied install and a TLS one give the same documents; set
+  `public_url` to the `https://` address either way.
+- **The unit.** `diskyard.service` gains `CAP_NET_BIND_SERVICE` in its
+  bounding set so `listen` may be port 443. Reading the files needed no
+  change: `ProtectSystem=strict` leaves `/etc/letsencrypt` and `/etc/ssl`
+  readable, and only home folders are hidden (`ProtectHome`), which is why
+  the docs have acme.sh copy its files out of `/root/.acme.sh`.
+- **Exposure.** Serving on the network directly removes the proxy's
+  loopback-only listener from the threat model in "Security": the global
+  sign-in throttle lets anyone who reaches the page lock the password out
+  for a minute at a time. The docs say to keep the port to the local
+  network, or to turn the password off once single sign-on works.
+
 ## Audit log
 
 A root-level tool must be able to say who changed what, and when.
