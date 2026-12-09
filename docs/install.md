@@ -381,6 +381,7 @@ is work for them.
 | `diskyard-snapshot@.service` | Takes the scheduled snapshots and prunes the old ones. |
 | `diskyard-restore@.service` | Copies a file or folder back from a snapshot. Without it, Restore on the page says the unit is missing; `diskyard snapshot restore` still works. |
 | `diskyard-backup-restore@.service` | Gets a file or folder back from a restic backup into a share. Without it, Get files back on the page says the unit is missing; `diskyard backup restore` still works. |
+| `diskyard-mirror@.service` | Runs and checks the cloud mirrors with rclone, and lists root's rclone remotes for the page (instance `_remotes`). Without it, Run now on a mirror says the unit is missing; `diskyard mirror run` still works. Cloud mirrors need rclone 1.60 or later: `apt install rclone` or `pacman -S rclone`. See [Cloud mirrors](mirrors.md). |
 
 Backups that diskyard runs have three more units. See
 [Backups](backups.md#running-backups).

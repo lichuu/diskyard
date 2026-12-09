@@ -13,7 +13,7 @@ check() { # check "name" command...
 }
 units="diskyard.service diskyard-smart.service diskyard-maintenance@.service diskyard-volume@.service
 diskyard-snapshot@.service diskyard-restore@.service diskyard-backup@.service diskyard-backup-verify@.service
-diskyard-backup-ssh@.service diskyard-backup-restore@.service"
+diskyard-backup-ssh@.service diskyard-backup-restore@.service diskyard-mirror@.service"
 
 # Every file on the system but the package managers' own books, caches,
 # logs and the pseudo file systems.
@@ -81,7 +81,8 @@ if command -v systemd-analyze >/dev/null; then
 	check "systemd-analyze verify accepts the units, silently" sh -c 'out=$(systemd-analyze verify \
 		diskyard.service diskyard-smart.service diskyard-maintenance@zfs-scrub-tank.service \
 		diskyard-volume@a.service diskyard-snapshot@a.service diskyard-backup@a.service \
-		diskyard-backup-verify@a.service diskyard-backup-ssh@a.service diskyard-backup-restore@a.service 2>&1); printf "%s\n" "$out"; [ -z "$out" ]'
+		diskyard-backup-verify@a.service diskyard-backup-ssh@a.service diskyard-backup-restore@a.service \
+		diskyard-mirror@a.service 2>&1); printf "%s\n" "$out"; [ -z "$out" ]'
 else
 	echo "  skip  systemd-analyze is not installed"
 fi
