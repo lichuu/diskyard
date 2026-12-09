@@ -79,12 +79,17 @@
 
 <div class="heading">
   <div>
-    <h1>Users</h1>
-    <p>People and devices that sign in to SMB shares. These accounts cannot log in to the server itself.</p>
+    <h1>Share users</h1>
+    <p>Accounts for signing in to SMB shares. They cannot sign in to diskyard or to the server.</p>
   </div>
 </div>
 
-{#if data.users === null}
+{#if data.users === null && data.status && !data.status.samba.installed}
+  <div class="empty">
+    <h3>Samba is not installed</h3>
+    <p class="muted">Share users are for SMB shares. Install Samba to add them.</p>
+  </div>
+{:else if data.users === null}
   <div class="notice"><strong>Share users could not be read.</strong><span>{data.usersError}</span></div>
 {:else}
   {#if canChange()}

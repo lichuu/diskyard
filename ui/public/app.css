@@ -775,3 +775,21 @@ dialog.editor, dialog.joblog { max-height: calc(100dvh - 2rem - 2 * var(--edge))
 .apps p { max-width: 44rem; overflow-wrap: anywhere; }
 .heading + .apps, main > .apps:first-child { margin-top: 0; }
 @media (max-width: 600px) { .authorize .foot .btn { flex: 1 1 auto; } }
+
+/* Detail a person rarely needs sits behind one line. */
+.pool .where dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 1rem; margin: 0; font-size: var(--s-1); }
+.pool .where dt { color: var(--muted); }
+.pool .where dd { margin: 0; overflow-wrap: anywhere; }
+.pool .where ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; }
+details.howto { margin-top: 1.5rem; max-width: 44rem; }
+details.howto > * + * { margin-top: 0.6rem; }
+details.howto p { margin-bottom: 0; }
+.apps pre { margin: 0; padding: 0.7rem 0.9rem; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; overflow-x: auto; max-width: 44rem; }
+
+/* A tab with a shorter name for the phone bar keeps its full name for
+   screen readers. */
+.tab .short { display: none; }
+@media (max-width: 639px) {
+  .tab .short { display: inline; }
+  .tab .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}

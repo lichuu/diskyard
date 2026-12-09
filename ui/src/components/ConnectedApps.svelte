@@ -38,7 +38,8 @@
 
 <section class="apps" aria-labelledby="apps-h">
   <h2 id="apps-h">Connected apps</h2>
-  <p class="muted">An app that can sign in by itself needs no key. Give it the address <span class="path">{mcpUrl}</span>; it opens this site in a browser, and you approve it there.</p>
+  <p class="muted">Apps you approved in a browser. To connect one, give it this address.</p>
+  <pre>{mcpUrl}</pre>
   {#if loadError}
     <div class="notice"><strong>The connected apps could not be read.</strong><span>{loadError}</span></div>
   {:else if grants?.length}

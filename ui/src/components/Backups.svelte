@@ -85,16 +85,19 @@
         </header>
         <p>{b.summary}</p>
         {#if b.error && b.error !== b.summary}<p class="small bad">{b.error}</p>{/if}
-        <p class="muted small path">{b.repository}</p>
-        {#if b.lastSnapshot}
-          <p class="muted small">
-            {b.snapshotCount} snapshot{b.snapshotCount === 1 ? '' : 's'}{b.lastSnapshot.host ? `, newest from ${b.lastSnapshot.host}` : ''}{b.lastSnapshot.sizeBytes != null ? `, ${bytes(b.lastSnapshot.sizeBytes)}` : ''}
-          </p>
-          {#if b.lastSnapshot.paths?.length}
-            <p class="muted small">Covers {#each b.lastSnapshot.paths as path, i (path)}{i ? ', ' : ''}<span class="path">{path}</span>{/each}</p>
-          {/if}
-        {/if}
-        {#if b.checkedAt}<p class="muted small">Checked {ago(b.checkedAt)}.</p>{/if}
+        <p class="muted small">
+          {#if b.lastSnapshot}{b.snapshotCount} snapshot{b.snapshotCount === 1 ? '' : 's'}{b.lastSnapshot.sizeBytes != null ? `, ${bytes(b.lastSnapshot.sizeBytes)}` : ''}{b.checkedAt ? ', ' : ''}{/if}{#if b.checkedAt}{b.lastSnapshot ? 'checked' : 'Checked'} {ago(b.checkedAt)}{/if}
+        </p>
+        <details class="where">
+          <summary>Where it goes and what it covers</summary>
+          <dl>
+            <dt>Goes to</dt><dd class="path">{b.repository}</dd>
+            {#if b.lastSnapshot?.host}<dt>Newest from</dt><dd>{b.lastSnapshot.host}</dd>{/if}
+            {#if b.lastSnapshot?.paths?.length}
+              <dt>Covers</dt><dd><ul>{#each b.lastSnapshot.paths as path (path)}<li class="path">{path}</li>{/each}</ul></dd>
+            {/if}
+          </dl>
+        </details>
         {#if b.job}<BackupJob name={b.name} job={b.job} changed={load} />{/if}
       </section>
     {/each}

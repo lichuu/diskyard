@@ -77,7 +77,7 @@
 <div class="heading">
   <div>
     <h1>API keys</h1>
-    <p>A key lets a script or an AI assistant use diskyard without your password. Each key either only looks, or can also change things.</p>
+    <p>For scripts and AI assistants that use diskyard without your password.</p>
   </div>
 </div>
 
@@ -114,15 +114,16 @@
       {/each}
     </div>
   {:else}
-    <p class="muted">No keys yet. Name one after what will use it, so the activity log says who made each change.</p>
+    <p class="muted">No keys yet.</p>
   {/if}
 
-  <section class="howto">
-    <h2>Using a key</h2>
-    <p>Send it as a bearer token. For an AI assistant, the MCP address is <span class="path">{mcpUrl}</span>.</p>
+  <details class="howto">
+    <summary>How to use a key</summary>
+    <p>Send it as a bearer token.</p>
     <pre>curl -H "Authorization: Bearer dy_..." {location.origin}/api/state</pre>
-    <p class="muted">A key cannot create or revoke keys, and no key can read or set a share password. Over MCP, changes also need <span class="path">mcp_allow_changes</span> turned on in the config.</p>
-  </section>
+    <p>For an AI assistant, the MCP address is <span class="path">{mcpUrl}</span>.</p>
+    <p class="muted">A key cannot make or revoke keys, or read a share password. Over MCP, changes also need <span class="path">mcp_allow_changes</span> in the config.</p>
+  </details>
 {/if}
 {/if}
 

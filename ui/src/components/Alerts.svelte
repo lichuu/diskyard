@@ -68,7 +68,7 @@
   {#if !view.configured}
     <div class="empty">
       <h3>{pushing ? 'Alerts go to your devices only' : 'Alerts are not being sent anywhere'}</h3>
-      <p class="muted">diskyard can also send a message through ntfy, Discord, Slack, Gotify, Pushover, Telegram, any webhook, or email when a disk starts failing, a pool degrades, a backup goes stale or a file service stops. Add an <span class="path">alerts</span> block to <span class="path">/etc/diskyard/config.json</span> and restart diskyard. The README has an example.</p>
+      <p class="muted">ntfy, Discord, email and other places are added in the config file. The README has an example.</p>
     </div>
   {:else}
     <div class="deck">

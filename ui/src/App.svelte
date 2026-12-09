@@ -22,9 +22,9 @@
 
   // On a small screen the bar at the bottom has room for a few sections; the
   // rest sit behind More, with the theme and Sign out.
-  const allTabs: { id: Tab; label: string; more?: boolean }[] = [
+  const allTabs: { id: Tab; label: string; short?: string; more?: boolean }[] = [
     { id: 'shares', label: 'Shares' },
-    { id: 'users', label: 'Users' },
+    { id: 'users', label: 'Share users', short: 'Users' },
     { id: 'storage', label: 'Storage' },
     { id: 'backups', label: 'Backups', more: true },
     { id: 'clients', label: 'Connected', more: true },
@@ -149,7 +149,7 @@
       <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
       <nav class="tabs" aria-label="Sections">
         {#each tabs as t (t.id)}
-          <button class={t.more ? 'tab extra' : 'tab'} type="button" aria-current={ui.view === t.id ? 'page' : undefined} title={t.id === 'alerts' && ui.problems ? `${ui.problems} now` : undefined} onclick={() => go(t.id)}>{t.label}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}</button>
+          <button class={t.more ? 'tab extra' : 'tab'} type="button" aria-current={ui.view === t.id ? 'page' : undefined} title={t.id === 'alerts' && ui.problems ? `${ui.problems} now` : undefined} onclick={() => go(t.id)}>{#if t.short}<span class="long">{t.label}</span><span class="short" aria-hidden="true">{t.short}</span>{:else}{t.label}{/if}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}</button>
         {/each}
         <button class="tab more" type="button" aria-current={inMore ? 'page' : undefined} aria-haspopup="dialog" title={ui.problems ? `${ui.problems} alerts now` : undefined} onclick={() => (moreOpen = true)}>More{#if ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{:else if drifted}<span class="flag"><span class="sr">, files out of sync</span></span>{/if}</button>
       </nav>

@@ -21,11 +21,11 @@ Preconditions:
 
 - Baseline.
 
-- **Add.** Run `verify browser --run users signin 'click=button|Users' 'fill=Name|scanner' 'fill=Password|scan-pass-1' 'click=button|Add user' 'see=Added user scanner' 'see=Not on any share yet' shot=added aria=added`. `steps.log` has `POST /api/users -> 204`; `verify state users` lists `scanner` in `accounts.json`.
-- **Invalid.** Run `verify browser --run users-invalid signin 'click=button|Users' 'fill=Name|Bad Name' 'fill=Password|long-enough-1' 'click=button|Add user' 'see=user name must be' shot=invalid`. `steps.log` has `POST /api/users -> 422` and the list is unchanged.
-- **Change password.** Run `verify browser --run users-password signin 'click=button|Users' 'click=button|Change password' 'fill=New password|another-pass-2' 'click=button|Change password' 'see=Changed the password for scanner'`. The second click is the dialog's button.
-- **Refused while in use.** With the `scans` share from [Shares](./shares.md) listing `scanner`: `verify browser --run users-in-use signin 'click=button|Users' 'see=Listed on scans' 'click=button|Delete' 'click=button|Delete user' 'see=still listed on these shares' shot=refused`. `steps.log` has `DELETE /api/users/scanner -> 409` and the user is still listed.
-- **Delete.** With no share listing the user: `verify browser --run users-delete signin 'click=button|Users' 'click=button|Delete' 'click=button|Delete user' 'see=Deleted user scanner' 'see=No users yet' shot=deleted`.
+- **Add.** Run `verify browser --run users signin 'click=button|Share users' 'fill=Name|scanner' 'fill=Password|scan-pass-1' 'click=button|Add user' 'see=Added user scanner' 'see=Not on any share yet' shot=added aria=added`. `steps.log` has `POST /api/users -> 204`; `verify state users` lists `scanner` in `accounts.json`.
+- **Invalid.** Run `verify browser --run users-invalid signin 'click=button|Share users' 'fill=Name|Bad Name' 'fill=Password|long-enough-1' 'click=button|Add user' 'see=user name must be' shot=invalid`. `steps.log` has `POST /api/users -> 422` and the list is unchanged.
+- **Change password.** Run `verify browser --run users-password signin 'click=button|Share users' 'click=button|Change password' 'fill=New password|another-pass-2' 'click=button|Change password' 'see=Changed the password for scanner'`. The second click is the dialog's button.
+- **Refused while in use.** With the `scans` share from [Shares](./shares.md) listing `scanner`: `verify browser --run users-in-use signin 'click=button|Share users' 'see=Listed on scans' 'click=button|Delete' 'click=button|Delete user' 'see=still listed on these shares' shot=refused`. `steps.log` has `DELETE /api/users/scanner -> 409` and the user is still listed.
+- **Delete.** With no share listing the user: `verify browser --run users-delete signin 'click=button|Share users' 'click=button|Delete' 'click=button|Delete user' 'see=Deleted user scanner' 'see=No users yet' shot=deleted`.
 
 ## Gotchas
 
