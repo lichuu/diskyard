@@ -214,7 +214,7 @@ func toolNames(t *testing.T, s *session) map[string]map[string]any {
 
 func TestToolsList(t *testing.T) {
 	reads := []string{"get_status", "get_storage", "get_backups", "get_clients", "get_alerts", "get_health", "list_shares", "get_share", "list_users", "list_folders", "get_pool_history", "get_pool_log", "preview_share", "get_disk_guidance",
-		"get_smb_options", "get_share_clients", "preview_schedule", "get_volumes", "list_snapshots", "get_folder_options", "get_time_machine", "get_history"}
+		"get_smb_options", "get_share_clients", "preview_schedule", "get_volumes", "list_snapshots", "get_folder_options", "get_time_machine", "get_history", "get_remote_folders"}
 	// preview_import is a read, offered only where changes are.
 	changes := []string{"create_share", "update_share", "delete_share", "reapply", "create_folder", "run_backup", "start_pool_operation", "stop_pool_operation",
 		"preview_import", "import_shares", "start_service", "test_backup_ssh", "create_snapshot", "delete_snapshot", "set_share_limit",

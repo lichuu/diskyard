@@ -126,6 +126,10 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := writeClients(sys.Root, time.Now()); err != nil {
 		return err
 	}
+	// Two folders from other servers: one connected, one down.
+	if err := writeRemotes(sys, st, time.Now()); err != nil {
+		return err
+	}
 	if runner.ServicesFile != "" {
 		if err := os.Remove(runner.ServicesFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

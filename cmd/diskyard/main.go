@@ -72,6 +72,16 @@ commands:
   volume limit SHARE SIZE set or remove (none) the limit of a share's dataset or subvolume
   volume options PATH     what a new folder at PATH could be made as, and why not
   volume do ID            what diskyard-volume@ID.service runs for the web service
+  remote list [--json]    folders from other servers mounted here: where each comes from,
+                          where it is here, connected or not, space used and free
+  remote add FOLDER       connect an SMB share (--smb //SERVER/SHARE) or an NFS export
+                          (--nfs SERVER:/EXPORT) at FOLDER, inside a share root; an SMB
+                          password is read as one line from stdin ("remote help" for flags)
+  remote set FOLDER       change a folder from another server; the password is kept
+  remote rm FOLDER        disconnect one and remove its units
+  remote check [FOLDER]   look at each one now; exits 1 if any is not connected
+  remote connect FOLDER   try to connect one again now
+  remote do ID            what diskyard-remote@ID.service runs for the web service
   snapshot list SHARE     the share's snapshots, newest first (--json)
   snapshot take SHARE     take a snapshot of the share's dataset or subvolume now
   snapshot rm SHARE NAME  delete one of diskyard's snapshots
@@ -194,7 +204,7 @@ share add and share set:
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
 status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run or verify), clients, history, alerts,
-log, import, service, schedule, volume (but not volume do), snapshot (but not snapshot run or restore-run) and mcp also take --dev DIR,
+log, import, service, schedule, volume (but not volume do), remote (but not remote do), snapshot (but not snapshot run or restore-run) and mcp also take --dev DIR,
 the fake host serve --dev uses
 `
 
@@ -262,6 +272,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.snapshot(rest)
 	case "volume":
 		err = c.volume(rest)
+	case "remote":
+		err = c.remote(rest)
 	case "clients":
 		err = c.clients(rest)
 	case "history":
