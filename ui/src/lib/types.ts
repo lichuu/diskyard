@@ -66,6 +66,21 @@ export interface User {
   uid: number;
   managed: boolean;
   unsupported?: boolean;
+  // The person this share user belongs to, when someone who signs in with
+  // single sign-on owns it. signedIn is false for a link an admin made that
+  // the person has not taken yet.
+  person?: { email: string; signedIn: boolean; lastSeen?: string };
+}
+
+// GET /api/me/share-account: the share user of the person signed in.
+export interface ShareAccount {
+  user: string;
+  // Without a user: the name a new account would get, and why none can be made.
+  suggested: string;
+  blocked: string;
+  // What to type before a share's name: \\host\share.
+  host: string;
+  shares: { name: string; comment: string; access: 'read' | 'write' }[] | null;
 }
 
 export interface ServiceStatus {
@@ -230,8 +245,11 @@ export interface Session {
   demo?: boolean;
   // How often the demo puts its sample data back, in minutes. 0 or absent: never.
   demoResetMinutes?: number;
-  // "viewer" may look but not change anything. Absent on an older server: admin.
-  role?: 'admin' | 'viewer';
+  // "viewer" may look but not change anything; "member" sees only their own
+  // share account. Absent on an older server: admin.
+  role?: 'admin' | 'viewer' | 'member';
+  // Signed in with single sign-on, so they can have a share account of their own.
+  person?: boolean;
   features?: Record<string, boolean>;
 }
 

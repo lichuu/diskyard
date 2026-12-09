@@ -26,6 +26,8 @@ var adminOnly = map[string]bool{
 	"POST /api/users":                                true,
 	"PUT /api/users/{name}/password":                 true,
 	"DELETE /api/users/{name}":                       true,
+	"PUT /api/users/{name}/person":                   true,
+	"DELETE /api/users/{name}/person":                true,
 	"POST /api/alerts/test":                          true,
 	"POST /api/backups/{name}/run":                   true,
 	"POST /api/backups/{name}/verify":                true,
@@ -217,6 +219,63 @@ func TestOIDCViewerRole(t *testing.T) {
 	}
 	f := newOIDCFixture(t, func(c *system.OIDCConfig) { c.AllowedSubjects = []string{"x"}; c.ViewerSubjects = []string{"y"} })
 	wantRefused(t, f.signIn(t), http.StatusForbidden, "not allowed")
+}
+
+// A member is closed out of everything but their own share account. Every
+// route there is gets a refusal, so a route added later is closed to members
+// until someone says otherwise.
+func TestMemberIsRefusedEveryRouteButItsOwn(t *testing.T) {
+	f := newFixture(t, true)
+	token, err := f.srv.newSession("sub:dana <dana@example.com>", RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"revision":0,"share":{},"name":"dana","email":"dana@example.com","password":"a good password","path":"/mnt/media","group":"users","mode":"2775"}`
+	// The session read is open to any signed-in caller and says what they are.
+	var sess map[string]any
+	w := f.do("GET", "/api/session", "", token)
+	decodeBody(t, w, &sess)
+	if w.Code != http.StatusOK || sess["role"] != "member" || sess["person"] != false {
+		t.Fatalf("session: %d %s", w.Code, w.Body)
+	}
+	refused := 0
+	for p := range f.srv.routes() {
+		if memberRoutes[p] || !strings.Contains(p, " ") {
+			continue
+		}
+		method, path := concrete(p)
+		w := f.do(method, path, body, token)
+		wantError(t, w, http.StatusForbidden, "forbidden")
+		if !strings.Contains(w.Body.String(), ownPasswordOnly) {
+			t.Errorf("%s: %s", p, w.Body)
+		}
+		refused++
+	}
+	// A path no route has is refused before the 404, and reading is refused
+	// too: a member sees nothing of the server.
+	for _, r := range [][2]string{{"POST", "/api/nothing"}, {"GET", "/api/nothing"}, {"GET", "/api/state"}} {
+		wantError(t, f.do(r[0], r[1], body, token), http.StatusForbidden, "forbidden")
+	}
+	if refused < len(adminOnly) {
+		t.Fatalf("only %d routes were tried", refused)
+	}
+	// What a member may call is not refused that way.
+	for p := range memberRoutes {
+		if p == "POST /api/logout" {
+			continue // it ends the session, so it is tried last
+		}
+		method, path := concrete(p)
+		if w := f.do(method, path, body, token); w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), ownPasswordOnly) {
+			t.Errorf("%s: %s", p, w.Body)
+		}
+	}
+	if w := f.do("POST", "/api/logout", "", token); w.Code != http.StatusNoContent {
+		t.Fatalf("a member cannot sign out: %d %s", w.Code, w.Body)
+	}
+	// None of it reached the host.
+	if len(f.runner.Calls) != 0 {
+		t.Errorf("a member's request reached the host: %q", f.runner.Calls)
+	}
 }
 
 // Each caller's refusals are counted apart: a script refused over and over

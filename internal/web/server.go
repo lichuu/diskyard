@@ -379,6 +379,10 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"POST /api/users":                                s.handleAddUser,
 		"PUT /api/users/{name}/password":                 s.handleSetPassword,
 		"DELETE /api/users/{name}":                       s.handleDeleteUser,
+		"PUT /api/users/{name}/person":                   s.handleLinkPerson,
+		"DELETE /api/users/{name}/person":                s.handleUnlinkPerson,
+		"GET /api/me/share-account":                      s.handleMyAccount,
+		"PUT /api/me/share-account/password":             s.handleMyPassword,
 		"GET /api/audit":                                 s.handleAudit,
 		"GET /api/storage":                               s.handleStorage,
 		"POST /api/storage/pools/{name}/{operation}":     s.handlePoolStart,
@@ -437,15 +441,26 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 	}
 }
 
-// Roles. The admin password always gives admin; single sign-on gives admin
-// or viewer by its allow lists; demo visitors are admin of the pretend
-// server. Monitor is for API keys only: it may read monitorRoutes and
-// nothing else.
+// Roles. The admin password always gives admin; single sign-on gives admin,
+// viewer or member by its allow lists; demo visitors are admin of the pretend
+// server. Monitor is for API keys only: it may read monitorRoutes and nothing
+// else.
 const (
 	RoleAdmin   = "admin"
 	RoleViewer  = "viewer"
+	RoleMember  = "member"
 	RoleMonitor = "monitor"
 )
+
+// memberRoutes are the routes a member may call besides the session read,
+// which needs no role: a member manages the share account that is their own
+// and sees nothing else of the server. requireSession refuses every other
+// route, so a route added later is closed to members unless listed here.
+var memberRoutes = map[string]bool{
+	"POST /api/logout":                   true,
+	"GET /api/me/share-account":          true,
+	"PUT /api/me/share-account/password": true,
+}
 
 // monitorRoutes are the only routes a monitor key may call (with GET or
 // HEAD): the overall health and the Prometheus metrics. Every role may.
@@ -465,6 +480,9 @@ var viewerPOSTs = map[string]bool{
 	"POST /api/backups/check":             true,
 	"POST /api/push/subscriptions":        true,
 	"DELETE /api/push/subscriptions/{id}": true,
+	// A person's own share password: it changes only their own account, so a
+	// viewer may set it too.
+	"PUT /api/me/share-account/password": true,
 	// Approving or refusing an app for oneself, never above one's own role,
 	// and revoking an app one approved (the app layer limits a viewer to
 	// their own) change no share or host.
@@ -634,16 +652,28 @@ func needRevision(rev *int) error {
 type session struct {
 	exp   time.Time
 	actor string
-	// role is RoleAdmin or RoleViewer, fixed at sign-in, so a change of the
-	// allow lists takes effect at the next sign-in.
+	// role is RoleAdmin, RoleViewer or RoleMember, fixed at sign-in, so a
+	// change of the allow lists takes effect at the next sign-in.
 	role string
+	// person is who the single sign-on provider signed in, so the routes
+	// under /api/me/ can find the share account that is theirs. It is nil for
+	// the admin password, in demo mode, and for any key or app token.
+	person *app.Person
 }
 
 func tokenKey(token string) [32]byte { return sha256.Sum256([]byte(token)) }
 
-// newSession starts a session for actor: "admin" for the password, the
-// subject and email for single sign-on, "visitor" in demo mode.
+// newSession starts a session for actor: "admin" for the password, or
+// "visitor" in demo mode. A session from the provider is made by
+// newPersonSession, which also says who signed in.
 func (s *Server) newSession(actor, role string) (string, error) {
+	return s.newPersonSession(actor, role, nil)
+}
+
+// newPersonSession starts the session of someone the provider signed in, and
+// remembers who: their issuer, subject, email and username as the token sent
+// them.
+func (s *Server) newPersonSession(actor, role string, p *app.Person) (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -671,7 +701,7 @@ func (s *Server) newSession(actor, role string) (string, error) {
 			delete(s.sessions, oldest)
 		}
 	}
-	s.sessions[tokenKey(token)] = session{exp: now.Add(sessionLifetime), actor: actor, role: role}
+	s.sessions[tokenKey(token)] = session{exp: now.Add(sessionLifetime), actor: actor, role: role, person: p}
 	return token, nil
 }
 
@@ -736,7 +766,10 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 		}
 		reading := r.Method == http.MethodGet || r.Method == http.MethodHead
 		switch {
-		case p.role != RoleAdmin && p.role != RoleViewer && !(monitorRoutes[pattern] && reading):
+		case p.role == RoleMember && !memberRoutes[pattern]:
+			refuse("a member", "This account can only manage its own share password.")
+			return
+		case p.role != RoleAdmin && p.role != RoleViewer && p.role != RoleMember && !(monitorRoutes[pattern] && reading):
 			// A monitor key, or any role not known here: default deny.
 			refuse("a monitor key", "This key is a monitor key: it can read only /api/health and /metrics.")
 			return
@@ -787,18 +820,19 @@ func (s *Server) setCookie(w http.ResponseWriter, value string, maxAge int) {
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	// A key-authenticated request is signed in with the key's role; a bearer
 	// header that matches no key is refused, as on every /api route.
-	authenticated, role := s.validSession(r), s.roleOf(r)
+	authenticated, role, person := s.sessionState(r)
 	if _, ok := bearerToken(r); ok {
 		p, ok := s.keyPrincipal(w, r, "api")
 		if !ok {
 			return
 		}
-		authenticated, role = true, p.role
+		authenticated, role, person = true, p.role, false
 	}
 	if s.Demo {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated":    authenticated,
 			"role":             role,
+			"person":           person,
 			"setupNeeded":      false,
 			"version":          s.Version,
 			"methods":          map[string]any{"password": false, "oidc": false, "oidcName": ""},
@@ -815,6 +849,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": authenticated,
 		"role":          role,
+		"person":        person,
 		"setupNeeded":   !s.passwordEnabled() && !s.oidcEnabled(),
 		"version":       s.Version,
 		"methods":       methods,
@@ -822,10 +857,15 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// roleOf is the session's role, "" when not signed in.
-func (s *Server) roleOf(r *http.Request) string {
-	sess, _ := s.sessionOf(r)
-	return sess.role
+// sessionState is what GET /api/session says about the caller: whether they
+// are signed in, with what role, and whether they are a person the provider
+// signed in (a key or an app token never is).
+func (s *Server) sessionState(r *http.Request) (authenticated bool, role string, person bool) {
+	sess, ok := s.sessionOf(r)
+	if !ok {
+		return false, "", false
+	}
+	return true, sess.role, sess.person != nil
 }
 
 // features tells the UI which pages to show.

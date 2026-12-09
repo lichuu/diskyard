@@ -162,7 +162,7 @@ func (a *App) published(action string, res Result) {
 	switch action {
 	case "share.create", "share.update", "share.delete", "reset":
 		a.Publish(EventState, map[string]int{"revision": res.Revision})
-	case "apply", "user.add", "user.password", "user.delete", "service.start":
+	case "apply", "user.add", "user.password", "user.delete", "user.link", "user.unlink", "service.start":
 		rev := res.Revision
 		if st, err := a.load(); err == nil {
 			rev = st.Revision

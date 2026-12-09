@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from './lib/api';
   import { pages as helpPages } from 'virtual:help';
-  import { asking, canChange, navigate, openHelp, resume, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
+  import { asking, canChange, isMember, navigate, openHelp, resume, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
   import InstallApp from './components/InstallApp.svelte';
   import Modal from './components/Modal.svelte';
   import Palette, { type Entry } from './components/Palette.svelte';
@@ -20,6 +20,7 @@
   import Alerts from './components/Alerts.svelte';
   import Keys from './components/Keys.svelte';
   import Help from './components/Help.svelte';
+  import Member from './components/Member.svelte';
   import ThemeSwitch from './components/ThemeSwitch.svelte';
 
   // On a small screen the bar at the bottom has room for a few sections; the
@@ -152,6 +153,8 @@
   </div></div>
 {:else if !ui.session}
   <!-- nothing until the server has said whether anyone is signed in -->
+{:else if ui.session.authenticated && isMember()}
+  <Member onsignout={signOut} />
 {:else if !ui.session.authenticated || !ui.data}
   <SignIn />
 {:else if ui.authorize && ui.session.features?.oauth}

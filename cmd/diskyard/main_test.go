@@ -273,3 +273,31 @@ func TestPasswdRevokesAppsApprovedWithIt(t *testing.T) {
 		t.Fatalf("audit %+v", entries)
 	}
 }
+
+// The file beside the dev state file chooses who the built-in provider signs
+// in, so the share account of a person who signs in can be driven in a
+// browser. Anything but "member" is the ordinary dev admin.
+func TestDevPersona(t *testing.T) {
+	path := filepath.Join(t.TempDir(), devPersonaFile)
+	claims := map[string]any{"sub": "dev-admin", "email": "admin@example.com",
+		"email_verified": true, "preferred_username": "dev-admin"}
+	devPersona(path)(claims)
+	if claims["sub"] != "dev-admin" {
+		t.Fatalf("no persona file signed in %v", claims)
+	}
+	if err := os.WriteFile(path, []byte("admin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	devPersona(path)(claims)
+	if claims["sub"] != "dev-admin" {
+		t.Fatalf("another persona signed in %v", claims)
+	}
+	if err := os.WriteFile(path, []byte("member\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	devPersona(path)(claims)
+	if claims["sub"] != "dev-member" || claims["email"] != "dana@example.com" ||
+		claims["email_verified"] != true || claims["preferred_username"] != "dana" {
+		t.Fatalf("the member persona signed in %v", claims)
+	}
+}

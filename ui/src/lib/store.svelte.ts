@@ -91,6 +91,8 @@ addEventListener('popstate', () => {
 
 // A viewer may look but not change; the server enforces it, this only hides the controls.
 export const canChange = () => ui.session?.role !== 'viewer';
+// A member sees their own share account and nothing of the server.
+export const isMember = () => ui.session?.role === 'member';
 
 export const toasts = $state<{ id: number; message: string; bad: boolean }[]>([]);
 let nextToast = 1;
@@ -253,7 +255,7 @@ export async function resume() {
       return;
     }
     if (!now.authenticated) return signedOut();
-    await loadState();
+    if (!isMember()) await loadState();
   } catch (err) {
     const e = asApiError(err);
     if (e.status === 401) signedOut();
@@ -288,7 +290,7 @@ export async function start() {
   ui.unreachable = '';
   try {
     ui.session = await api<Session>('GET', 'session');
-    if (ui.session.authenticated) await loadState();
+    if (ui.session.authenticated && !isMember()) await loadState();
   } catch (err) {
     const e = asApiError(err);
     if (e.status === 401) signedOut();

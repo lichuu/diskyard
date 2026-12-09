@@ -72,6 +72,24 @@ if "$v" oauth exchange "$back" 2>/dev/null | grep -q '^ok'; then echo "pass  oau
 run --run oauth-apps signin 'open=/#/keys' 'see=Connected apps' 'see=Verify client' 'see=Looks and changes' look=apps shot=apps 'click=button|Disconnect Verify client' 'click=button|Disconnect' 'see=Disconnected Verify client' 'see=No apps are connected.'
 run --run oauth-gone signin 'open=/#/authorize/aaaaaaaaaaaaaaaa' 'see=This app cannot be connected' 'click=button|Go to diskyard' 'see=Each share is a folder' look=gone
 "$v" cleanup >/dev/null
+# Share accounts of people who sign in: a fresh instance, since the member's
+# account must be the only share user. The fake provider signs in whoever
+# "verify persona" names.
+"$v" launch >/dev/null || exit 1
+"$v" persona member >/dev/null
+run --run account-member 'click=link|Sign in with Dev sign-in' 'see=Your share account' 'see=Create my share account' 'gone=Share users' look=first shot=first 'fill=Share password|a good password' 'click=button|Create my share account' 'see=Created your share account, dana' 'see=You sign in to shares as' 'see=No share lists you yet' look=made shot=made
+"$v" persona admin >/dev/null
+run --run account-admin 'click=link|Sign in with Dev sign-in' 'see=Shares' 'click=button|Share users' 'see=Belongs to dana@example.com' 'see=Your own share account' look=users shot=users 'click=button|Unlink' 'see=Unlink dana from dana@example.com?' 'click=button|Unlink' 'see=Unlinked dana' 'gone=Belongs to dana@example.com'
+"$v" persona member >/dev/null
+run --run account-never-adopts 'click=link|Sign in with Dev sign-in' 'see=You have no share account yet.' 'see=There is already an account named' 'gone=Create my share account' look=blocked shot=blocked
+"$v" persona admin >/dev/null
+run --run account-link 'click=link|Sign in with Dev sign-in' 'see=Shares' 'click=button|Share users' 'click=button|Link to a person' 'see=Link dana to a person' look=dialog shot=dialog 'fill=Their email at Dev sign-in|Dana@example.com' 'click=button|Link' 'see=Waiting for Dana@example.com to sign in' look=linked shot=linked 'click=button|Shares' 'click=button|New share' 'fill=Name|films' 'fill=Folder|/mnt/media' 'select=Access for dana|Read and write' 'click=button|Save share' 'see=Saved share films'
+"$v" persona member >/dev/null
+run --run account-claimed 'click=link|Sign in with Dev sign-in' 'see=You sign in to shares as' 'see=films' 'see=Read and write' look=shares shot=shares 'fill=New password|another good password' 'click=button|Change my password' 'see=Changed your share password'
+run --run account-phone --phone 'click=link|Sign in with Dev sign-in' 'see=Shares you can open' look=page shot=page 'click=button|Sign out' 'see=Sign in with Dev sign-in'
+run --run account-narrow --narrow 'click=link|Sign in with Dev sign-in' 'see=Shares you can open' look=page shot=page
+"$v" persona admin >/dev/null
+"$v" cleanup >/dev/null
 # The demo: its own instance, sample data, no password.
 "$v" launch demo >/dev/null || exit 1
 run --run demo 'see=Try the demo' shot=signin 'click=button|Open the demo' 'see=This is a pretend server' 'see=documents' 'see=backups' shot=in aria=in

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verification helper for diskyard. Usage: verify <launch [demo]|doctor|browser|oauth start [api]|oauth finish URL|oauth exchange URL|state [run]|cleanup> [...]
+# Verification helper for diskyard. Usage: verify <launch [demo]|persona admin|member|doctor|browser|oauth start [api]|oauth finish URL|oauth exchange URL|state [run]|cleanup> [...]
 # Everything it creates lives in .dev/verify/ (git-ignored). It drives only the
 # instance it started itself, on its own port and its own fake host.
 set -euo pipefail
@@ -54,6 +54,15 @@ launch)
 		sleep 0.1
 	done
 	echo "did not become ready; see $work/server.log" >&2; exit 1
+	;;
+persona)
+	# Who the fake sign-in provider signs in next: "admin" (dev-admin) or
+	# "member" (dev-member, dana@example.com), read by the server at every sign-in.
+	case "${2:-}" in admin|member) ;; *) echo "usage: verify persona admin|member" >&2; exit 2 ;; esac
+	secret=$(find "$work/host" -name oidc-secret 2>/dev/null | head -1)
+	if [ -z "$secret" ]; then echo "no instance with the fake sign-in provider; run: verify launch" >&2; exit 1; fi
+	echo "$2" >"$(dirname "$secret")/oidc-persona"
+	echo "the next single sign-on signs in the dev $2"
 	;;
 doctor)
 	ok=0

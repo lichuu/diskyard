@@ -36,6 +36,9 @@ type Provider struct {
 	Email         string
 	EmailVerified bool
 	Groups        []string
+	// Username is sent as the preferred_username claim: the name a share
+	// account of their own would be given.
+	Username string
 
 	// Test hooks, all optional.
 	Claims func(map[string]any) // edit the ID token claims before signing
@@ -255,6 +258,9 @@ func (p *Provider) IDToken(nonce string) (string, error) {
 	}
 	if p.Groups != nil {
 		claims["groups"] = p.Groups
+	}
+	if p.Username != "" {
+		claims["preferred_username"] = p.Username
 	}
 	if p.Claims != nil {
 		p.Claims(claims)

@@ -893,6 +893,12 @@ func (c *cli) user(args []string) error {
 		return c.userChange("user rm", rest, false, func(ctx context.Context, a *app.App, name, _ string) (string, error) {
 			return fmt.Sprintf("Removed share user %q.", name), a.DeleteUser(ctx, name)
 		})
+	case "link":
+		return c.userLink(rest)
+	case "unlink":
+		return c.userChange("user unlink", rest, false, func(ctx context.Context, a *app.App, name, _ string) (string, error) {
+			return fmt.Sprintf("No longer linking share user %q to anyone. The account and its password are unchanged.", name), a.UnlinkUser(ctx, name)
+		})
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usage)
 		return nil
@@ -924,7 +930,7 @@ func (c *cli) userList(args []string) error {
 		return nil
 	}
 	sort.Slice(users, func(i, j int) bool { return users[i].Name < users[j].Name })
-	rows := [][]string{{"NAME", "UID", "ACCOUNT"}}
+	rows := [][]string{{"NAME", "UID", "ACCOUNT", "PERSON", "SIGNED IN"}}
 	for _, u := range users {
 		account := "existing account"
 		switch {
@@ -933,9 +939,47 @@ func (c *cli) userList(args []string) error {
 		case u.Managed:
 			account = "created by diskyard"
 		}
-		rows = append(rows, []string{u.Name, fmt.Sprint(u.UID), account})
+		email, seen := "-", "-"
+		if u.Person != nil {
+			email, seen = u.Person.Email, "never"
+			if u.Person.LastSeen != "" {
+				seen = u.Person.LastSeen
+			}
+		}
+		rows = append(rows, []string{u.Name, fmt.Sprint(u.UID), account, email, seen})
 	}
 	return c.table(rows)
+}
+
+// userLink links a share user to the address someone signs in with, so that
+// person can set its password: "diskyard user link NAME EMAIL".
+func (c *cli) userLink(args []string) error {
+	var h hostFlags
+	fs := c.newFlags("user link", &h)
+	name, email := "", ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		name, args = args[0], args[1:]
+	}
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		email, args = args[0], args[1:]
+	}
+	if _, err := parse(fs, args, false); err != nil {
+		return err
+	}
+	if name == "" || email == "" {
+		return usagef("user link needs a NAME and an EMAIL")
+	}
+	a, err := c.open(h)
+	if err != nil {
+		return err
+	}
+	ctx, stop := changeContext()
+	defer stop()
+	if err := a.LinkUser(ctx, name, email); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "Linked share user %q to %s: whoever signs in from that address can set its password.\n", name, email)
+	return nil
 }
 
 // userChange runs one user operation. The password, when needed, is read

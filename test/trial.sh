@@ -89,6 +89,18 @@ check "system account cannot log in" sh -c 'getent passwd scanner | grep -q "dis
 check "samba knows the user" sh -c 'pdbedit -L | grep -q "^scanner:"'
 expect "root cannot be made a share user" 422 POST users '{"name":"root","password":"long-enough-1"}'
 
+# Share accounts for people who sign in: the link an admin makes, kept beside
+# the state file. There is no provider here, so nobody takes it.
+expect "link a share user to an address" 204 PUT users/reader/person '{"email":"reader@example.com"}'
+check "the links file is private to root" sh -c 'test "$(stat -c "%U %a" /var/lib/diskyard/people.json)" = "root 600"'
+check "the user list says who it waits for" sh -c "curl -s -b $J $A/state | grep -q '\"person\":{\"email\":\"reader@example.com\",\"signedIn\":false'"
+expect "a second link to the same address is refused" 422 PUT users/scanner/person '{"email":"reader@example.com"}'
+expect "the admin password is not a person" 404 GET me/share-account
+check "command line unlinks" diskyard user unlink reader
+check "command line links" diskyard user link reader reader@example.com
+check "command line lists the person" sh -c 'diskyard user list | grep -q "reader@example.com"'
+expect "unlink" 204 DELETE users/reader/person
+
 share='{"name":"scans","path":"/srv/scans","comment":"Trial share","smb":{"enabled":true,"browseable":true,"access":"private","users":{"scanner":"rw","reader":"ro"},"forceUser":"","forceGroup":"users","createMask":"0664","directoryMask":"0775"},"nfs":{"enabled":true,"clients":[{"host":"127.0.0.1","readOnly":false,"squash":"none","anonUid":null,"anonGid":null,"async":false}],"fsid":0}}'
 expect "path outside the share roots is refused" 422 POST shares '{"revision":0,"share":{"name":"etc","path":"/etc","comment":"","smb":{"enabled":true,"browseable":true,"access":"public","users":{},"forceUser":"","forceGroup":"","createMask":"","directoryMask":""},"nfs":{"enabled":false,"clients":[],"fsid":0}}}'
 expect "create share over SMB and NFS" 200 POST shares "{\"revision\":0,\"share\":$share}"

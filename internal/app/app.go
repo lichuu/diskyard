@@ -560,7 +560,7 @@ func (a *App) Preview(ctx context.Context, sh model.Share, original string) (Ren
 type View struct {
 	Revision   int           `json:"revision"`
 	Shares     []model.Share `json:"shares"`
-	Users      []system.User `json:"users"`
+	Users      []ListedUser  `json:"users"`
 	UsersError string        `json:"usersError"`
 	Status     system.Status `json:"status"`
 	ShareRoots []string      `json:"shareRoots"`
@@ -581,7 +581,7 @@ func (a *App) Read(ctx context.Context) (View, error) {
 		ShareRoots: append([]string{}, a.Sys.Cfg.ShareRoots...),
 		Rendered:   a.rendered(&st),
 	}
-	users, err := a.Sys.ListUsers(ctx)
+	users, err := a.listUsers(ctx)
 	if err != nil {
 		v.UsersError = err.Error()
 	} else {
@@ -638,6 +638,8 @@ func (a *App) DeleteUser(ctx context.Context, name string) error {
 		if err := a.Sys.DeleteUser(ctx, name); err != nil {
 			return hostError(err)
 		}
+		// Deleting a share user removes its link.
+		a.removeLink(ctx, name)
 		return nil
 	})
 }
@@ -675,15 +677,15 @@ func (a *App) Share(name string) (model.Share, error) {
 	return st.Shares[i], nil
 }
 
-// Users returns the share users. A failed read is an error, never an empty
-// list.
-func (a *App) Users(ctx context.Context) ([]system.User, error) {
-	users, err := a.Sys.ListUsers(ctx)
+// Users returns the share users, each with the person whose account it is
+// when one has claimed it. A failed read is an error, never an empty list.
+func (a *App) Users(ctx context.Context) ([]ListedUser, error) {
+	users, err := a.listUsers(ctx)
 	if err != nil {
-		return nil, hostError(err)
+		return nil, err
 	}
 	if users == nil {
-		users = []system.User{}
+		users = []ListedUser{}
 	}
 	return users, nil
 }

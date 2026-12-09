@@ -250,3 +250,18 @@ func TestFindAndSharesUsing(t *testing.T) {
 		t.Fatalf("SharesUsing(carol) = %v", got)
 	}
 }
+
+// The host people type before a share's name is only ever shown or copied,
+// never run: it just has to be one host.
+func TestValidateShareHost(t *testing.T) {
+	for _, ok := range []string{"nas", "files.example.com", "192.0.2.7", "Nas-1", strings.Repeat("n", 253)} {
+		if err := ValidateShareHost(ok); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "nas one", "files/example", "nas\x01x", strings.Repeat("n", 254)} {
+		if err := ValidateShareHost(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

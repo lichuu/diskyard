@@ -24,6 +24,10 @@ type principal struct {
 	oauth bool   // an OAuth access token
 	// session is the SHA-256 of the session cookie, for a session.
 	session [32]byte
+	// person is who the single sign-on provider signed in, for the routes
+	// under /api/me/; nil for a key, an app token, the admin password and
+	// every demo visitor.
+	person *app.Person
 }
 
 type principalKey struct{}
@@ -57,7 +61,7 @@ func (s *Server) principalOf(w http.ResponseWriter, r *http.Request, via string)
 		return principal{}, false
 	}
 	c, _ := r.Cookie(cookieName)
-	return principal{actor: sess.actor, role: sess.role, via: "web", session: tokenKey(c.Value)}, true
+	return principal{actor: sess.actor, role: sess.role, via: "web", session: tokenKey(c.Value), person: sess.person}, true
 }
 
 // keyPrincipal authenticates a request by its bearer key. A key that matches

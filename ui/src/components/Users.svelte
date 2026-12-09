@@ -1,9 +1,11 @@
 <script lang="ts">
   import { api, asApiError } from '../lib/api';
-  import { canChange, confirm, fail, refresh, toast } from '../lib/store.svelte';
+  import { canChange, confirm, fail, refresh, toast, ui } from '../lib/store.svelte';
+  import { ago } from '../lib/format';
   import { list } from '../lib/summary';
   import type { User, View } from '../lib/types';
   import Modal from './Modal.svelte';
+  import ShareAccount from './ShareAccount.svelte';
 
   let { data }: { data: View } = $props();
 
@@ -15,6 +17,58 @@
   let changing = $state<string | null>(null);
   let newPassword = $state('');
   let changeError = $state('');
+
+  // With single sign-on, a share user can belong to a person, who then sets
+  // its password themselves. The user being linked, if any.
+  const people = $derived(!!ui.session?.methods?.oidc);
+  const provider = $derived(ui.session?.methods?.oidcName || 'single sign-on');
+  let linking = $state<string | null>(null);
+  let email = $state('');
+  let linkError = $state('');
+
+  const owner = (u: User) =>
+    !u.person ? ''
+    : !u.person.signedIn ? `Waiting for ${u.person.email} to sign in`
+    : `Belongs to ${u.person.email}${u.person.lastSeen ? `, signed in ${ago(u.person.lastSeen)}` : ''}`;
+
+  function openLink(who: string) {
+    email = '';
+    linkError = '';
+    linking = who;
+  }
+
+  async function link(e: SubmitEvent) {
+    e.preventDefault();
+    const who = linking!;
+    try {
+      await api('PUT', `users/${encodeURIComponent(who)}/person`, { email: email.trim() });
+      linking = null;
+      toast(`Linked ${who} to ${email.trim()}`);
+      refresh();
+    } catch (err) {
+      const a = asApiError(err);
+      if (a.status === 401) {
+        linking = null;
+        fail(a);
+      } else linkError = a.message;
+    }
+  }
+
+  async function unlink(u: User) {
+    const ok = await confirm(
+      `Unlink ${u.name} from ${u.person!.email}?`,
+      'They can no longer change this password themselves. The share user and its password stay as they are.',
+      'Unlink',
+    );
+    if (!ok) return;
+    try {
+      await api('DELETE', `users/${encodeURIComponent(u.name)}/person`);
+      toast(`Unlinked ${u.name}`);
+    } catch (err) {
+      fail(err);
+    }
+    refresh();
+  }
 
   // The server refuses to delete a user listed on any share, SMB on or off; say the same here.
   const listedOn = (u: User) => data.shares.filter((s) => s.smb.users && u.name in s.smb.users).map((s) => s.name);
@@ -117,9 +171,15 @@
           {:else}
             <div class="who"><b>{u.name}</b>
               <small>{used.length ? `Listed on ${list(used)}` : 'Not on any share yet'}</small>
+              {#if u.person}<small>{owner(u)}</small>{/if}
             </div>
             {#if canChange()}
               <div class="acts">
+                {#if u.person}
+                  <button class="btn" type="button" onclick={() => unlink(u)}>Unlink</button>
+                {:else if people}
+                  <button class="btn" type="button" onclick={() => openLink(u.name)}>Link to a person</button>
+                {/if}
                 <button class="btn" type="button" onclick={() => openChange(u.name)}>Change password</button>
                 <button class="btn danger" type="button" onclick={() => remove(u)}>Delete</button>
               </div>
@@ -131,6 +191,30 @@
   {:else}
     <p class="muted">No users yet. Add one above, then give them access from a share.</p>
   {/if}
+{/if}
+
+{#if ui.session?.person}
+  <section class="section own">
+    <h2>Your own share account</h2>
+    <ShareAccount />
+  </section>
+{/if}
+
+{#if linking}
+  <Modal kind="confirm" label={`Link ${linking} to a person`} onclose={() => (linking = null)}>
+    <form onsubmit={link}>
+      <h2>Link {linking} to a person</h2>
+      <p>The person with this email at {provider} can then sign in to diskyard and set this share user's password themselves. Nothing else about the share user changes.</p>
+      <label class="field"><span>Their email at {provider}</span>
+        <input bind:value={email} type="email" autocomplete="off" spellcheck="false" required />
+      </label>
+      <p class="error" role="alert">{linkError}</p>
+      <div class="foot">
+        <button class="btn" type="button" onclick={() => (linking = null)}>Cancel</button>
+        <button class="btn primary" type="submit">Link</button>
+      </div>
+    </form>
+  </Modal>
 {/if}
 
 {#if changing}

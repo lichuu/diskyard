@@ -213,6 +213,23 @@ func ValidateHost(h string) error {
 	return nil
 }
 
+// ValidateShareHost checks the host people type before a share's name, such
+// as "nas" or "files.example.com": no spaces, no slashes, at most 253
+// characters. It is shown as it was typed, so nothing here rewrites it.
+func ValidateShareHost(h string) error {
+	switch {
+	case h == "":
+		return errors.New("host is required")
+	case len(h) > 253:
+		return fmt.Errorf("host is longer than 253 characters")
+	case hasControl(h):
+		return errors.New("host contains a control character")
+	case strings.ContainsAny(h, " /"):
+		return errors.New("host may not contain a space or a /")
+	}
+	return nil
+}
+
 func (s *SMB) validate() error {
 	// Extra options are checked even while SMB is off: nothing else stops
 	// them reaching the file the moment it is turned on.

@@ -323,6 +323,122 @@ that follows the standard. Standard library only, like the rest.
 - Dev mode can run a fake provider (`DISKYARD_DEV_OIDC=1` with `--dev`) so
   the flow can be driven in a browser. It cannot be enabled any other way.
 
+## Share accounts for people who sign in
+
+SMB clients cannot present a single sign-on token: a share is opened with a
+user name and a password that Samba holds. So single sign-on does not replace
+the share password. It decides who owns a share account: a person who signs
+in through the provider can have one share user that is theirs, and sets its
+password themselves. An admin never has to choose or hand over a password.
+
+Nothing here applies without an `oidc` block. NFS has no users and is not
+affected.
+
+### Who
+
+- A **person** is a single sign-on session: the provider's issuer and
+  subject, with the email and the `preferred_username` claim as they were at
+  the last sign-in. The admin password, API keys and OAuth app tokens are not
+  people and can never use the routes under `/api/me/`.
+- Role `member`, below `viewer`: `member_subjects`, `member_emails`,
+  `member_groups` in the `oidc` block, matched exactly like the other lists.
+  Someone on several lists gets the highest role. A member can do four
+  things and nothing else: read their session, sign out, read their own
+  share account, set its password. `requireSession` enforces it in the one
+  place: for a member every route is 403 `forbidden`, "This account can only
+  manage its own share password.", except `POST /api/logout`,
+  `GET /api/me/share-account` and `PUT /api/me/share-account/password` (and
+  the session read, which needs no role). A member never sees the shares,
+  users, disks or files of the server through any other route. The route
+  test covers it: a member is refused on every registered route that is not
+  one of those.
+- Admins and viewers who signed in through the provider are people too and
+  may use the two `/api/me/` routes; for a viewer the `PUT` is on the short
+  list of changes a viewer may make, because it changes only their own
+  account.
+
+### The link
+
+`people.json` beside the state file (mode 0600, written atomically, like
+`keys.json`) holds one entry per link:
+
+    { "user": "dana", "email": "dana@example.com", "issuer": "https://id.example.com",
+      "subject": "…", "by": "self" | "admin", "linkedAt": "…", "lastSeen": "…" }
+
+- A share user has at most one person and a person at most one share user.
+- **Made by the person.** The first time a person with no link sets a
+  password, diskyard creates the share user and the link in one change. The
+  name is the `preferred_username` claim in lower case. It is refused, with
+  the reason shown to the person, when the claim is missing or is not a name
+  diskyard manages (`model.UserNameRe`), or when any account of that name
+  already exists on the host (a system account of any uid, or a share user).
+  diskyard never attaches a person to an account that already exists because
+  the names happen to match: that is the admin's decision.
+- **Made by an admin.** `PUT /api/users/{name}/person` with `{"email": …}`
+  links an existing share user to an email; `DELETE` removes the link and
+  leaves the share user as it is. Such a link has no subject yet. At the
+  next sign-in of a person whose email the provider says is verified and
+  equals it (case-insensitive), and who has no link of their own, the link
+  takes that person's issuer and subject, and from then on only they match
+  it. Refused: a user diskyard does not manage, a user that is already
+  linked, an email another link already holds, something that is not an
+  email address.
+- A link whose issuer is not the configured one, or whose share user no
+  longer exists, is ignored and removed at the next write.
+- Deleting a share user removes its link.
+- Every single sign-on sign-in of a linked person updates `lastSeen`, and
+  `email` unless another link already holds the new address. Failing to
+  write the file never fails the sign-in; it is logged.
+- There is no expiry. A share password that stopped working because its
+  owner had not opened diskyard lately would break a mapped drive for the
+  very people this is for. The share user list shows each person's last
+  sign-in instead, and removing someone is the admin's act.
+
+### Routes
+
+- `GET /api/me/share-account` (a person):
+
+      { "user": "dana", "suggested": "", "blocked": "",
+        "host": "nas", "shares": [ { "name": "media", "comment": "Films", "access": "write" } ] }
+
+  `user` is the linked share user, or empty. Without one, `suggested` is the
+  name a new account would get and `blocked` is the sentence saying why none
+  can be made (then `suggested` may be empty). `shares` are the SMB shares
+  that user could open, by the share's own rules: a public share is `write`,
+  a secure one is `read` unless the user is listed to write, a private one
+  only when the user is listed, with the level listed. It is empty without a
+  user. `host` is what to type before the share's name: `share_host` from
+  the config when set, else the machine's host name.
+- `PUT /api/me/share-account/password` with `{"password": …}`: sets the
+  linked user's password, or makes the account as above. 204. The password
+  rules are the share users' own (`system.ValidatePassword`).
+- Both answer 404 `not_found`, "Only someone signed in with <provider name>
+  has a share account of their own.", to a caller that is not a person.
+- Wherever share users are listed (`GET /api/state`, `diskyard user list`,
+  the MCP `list_users` tool) each gains `"person": { "email": …,
+  "signedIn": true|false, "lastSeen": … }` when linked; `signedIn` is false
+  for an admin's link no one has taken yet.
+- The session read gains `"person": true` for a person, and the role may be
+  `member`.
+
+### Audit, command line, MCP
+
+- A person's own changes are `user.add` and `user.password` with the person
+  as actor, like an admin's. Linking is `user.link` and `user.unlink`; the
+  target is the share user with the address, `dana (dana@example.com)`.
+- `diskyard user link NAME EMAIL`, `diskyard user unlink NAME`; `user list`
+  shows the person and the last sign-in.
+- No MCP tool: no tool sets a password, and who owns an account is not an
+  assistant's decision.
+
+### Dev mode
+
+The fake provider signs in `dev-admin` unless the file `oidc-persona` beside
+the dev state file holds `member`, read at every sign-in: then it signs in
+subject `dev-member`, email `dana@example.com` (verified), username `dana`.
+The dev config lists `dev-member` in `member_subjects`. `dev-admin` has the
+username `dev-admin`.
+
 ## The UI
 
 Svelte 5 and TypeScript, built by Vite from `ui/` into `internal/web/static`,

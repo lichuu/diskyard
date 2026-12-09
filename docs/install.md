@@ -92,6 +92,57 @@ sign-on as the only way in.
 `viewer_groups`, `viewer_emails` or `viewer_subjects` in the `oidc` block
 let people see everything and change nothing.
 
+### Share accounts people manage themselves
+
+A Windows PC, a Mac or a phone opens a share with a user name and a
+password. Single sign-on cannot replace that password, but it can say whose
+it is: someone who signs in to diskyard through your provider gets one share
+user of their own and sets its password themselves. You never choose a
+password for them or hand one over.
+
+To let people in for that and nothing else, list them in the `oidc` block:
+
+```json
+"member_groups": ["family"]
+```
+
+`member_emails` and `member_subjects` work the same way. A member sees one
+page: their share user's name, a box for a new password, and the shares they
+can open. They see nothing else of the server. Admins and people who may
+only look get the same box at the foot of Share users.
+
+What happens the first time someone sets a password:
+
+- **Their name is free on the server.** diskyard makes a share user named
+  after their user name at the provider, in lower case.
+- **The name is taken**, or the provider sends none diskyard can use.
+  Nothing is made, and the page tells them to ask you. diskyard never hands
+  an existing account to someone because the names match.
+
+To give someone a share user that already exists, open Share users, choose
+"Link to a person" on it and enter their email at the provider. From a
+terminal:
+
+```sh
+sudo diskyard user link dana dana@example.com
+sudo diskyard user unlink dana
+```
+
+The link is taken the next time that person signs in, and only if the
+provider says the email is verified.
+
+Good to know:
+
+- A new share user is on no share yet. Add them to a share as you would any
+  share user.
+- Share users lists who each one belongs to and when they last signed in.
+  Nothing expires by itself: taking someone out of the group at the provider
+  stops them signing in to diskyard, but their share password keeps working
+  until you delete the share user.
+- The page shows people the address to type, such as `\\nas\media`. It
+  uses the server's host name. If your network knows the server by another
+  name, set `"share_host": "nas.example.com"` in the config.
+
 ## The page as an app
 
 Over HTTPS, the page can be installed as an app:

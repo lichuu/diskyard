@@ -57,6 +57,10 @@ func newOIDCFixture(t *testing.T, edit func(*system.OIDCConfig)) *oidcFixture {
 		edit(f.cfg)
 	}
 	f.srv.OIDC = NewOIDC(f.cfg, testSecret)
+	// The app is told the issuer too, as it is in a real config: a link to a
+	// share account only counts for the provider the server is configured
+	// with.
+	f.srv.App.Sys.Cfg.OIDC = f.cfg
 	f.h = f.srv.Handler()
 	return f
 }

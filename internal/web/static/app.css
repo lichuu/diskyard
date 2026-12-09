@@ -875,3 +875,27 @@ details.howto p { margin-bottom: 0; }
 /* A link in running text: the padding gives a finger more to hit without moving the line. */
 p a, .prose a, .help-index a, .help-toc a { padding-block: 0.2rem; }
 p a { color: var(--ink); text-underline-offset: 0.2em; }
+
+/* ---------- A person's own share account ---------- */
+/* Someone who may only manage their own share password sees this and nothing of the server. */
+.member { min-height: 100dvh; container: page / inline-size; }
+.member > header { display: flex; align-items: center; gap: 1rem; padding: max(1rem, env(safe-area-inset-top)) max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-right)) 1rem max(clamp(1rem, 4vw, 2.5rem), env(safe-area-inset-left)); background: var(--surface); border-bottom: 1px solid var(--line); }
+.member > header .status { flex-direction: row; align-items: center; margin: 0 0 0 auto; }
+.member > header .status .btn { display: inline-flex; }
+.member main { max-width: 48rem; padding-bottom: 3rem; }
+.account + .account { margin-top: 2.25rem; }
+.account .lead { font-size: var(--s1); margin-bottom: 1rem; max-width: 40rem; }
+.account .lead b { font-size: inherit; font-weight: 700; }
+.account .inline-form { grid-template-columns: minmax(8rem, 18rem) max-content; margin-bottom: 0.5rem; }
+.account .inline-form + .error { margin: 0 0 0.5rem; }
+.account h2 { margin-bottom: 0.9rem; }
+.account .rows { margin-bottom: 0.75rem; }
+.account .rows .path { color: var(--muted); overflow-wrap: anywhere; }
+.account .small { max-width: 40rem; }
+.section.own { max-width: 48rem; }
+.section.own > h2 { margin-bottom: 1rem; }
+@container page (max-width: 36rem) {
+  .account .inline-form { grid-template-columns: minmax(0, 1fr); }
+}
+/* An address moves to the next line whole, and breaks only when it is longer than a line. */
+.account .path.keep { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }

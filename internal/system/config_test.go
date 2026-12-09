@@ -41,6 +41,11 @@ func TestOIDCConfigValidation(t *testing.T) {
 		{"empty allow entry", func(o *OIDCConfig) { o.AllowedEmails = []string{" "} }, "empty entries"},
 		{"viewer list only", func(o *OIDCConfig) { o.AllowedGroups = nil; o.ViewerGroups = []string{"family"} }, ""},
 		{"empty viewer entry", func(o *OIDCConfig) { o.ViewerEmails = []string{""} }, "empty entries"},
+		{"member list only", func(o *OIDCConfig) { o.AllowedGroups = nil; o.MemberGroups = []string{"family"} }, ""},
+		{"empty member entry", func(o *OIDCConfig) { o.MemberEmails = []string{" "} }, "empty entries"},
+		{"members and viewers only and no password", func(o *OIDCConfig) {
+			o.AllowedGroups, o.ViewerGroups, o.MemberGroups, o.DisablePassword = nil, []string{"family"}, []string{"guests"}, true
+		}, "nobody could be admin"},
 		{"viewers only and no password", func(o *OIDCConfig) {
 			o.AllowedGroups, o.ViewerGroups, o.DisablePassword = nil, []string{"family"}, true
 		}, "nobody could be admin"},
@@ -74,6 +79,9 @@ func TestOIDCConfigRoundTrip(t *testing.T) {
     "allowed_subjects": ["s1"],
     "allowed_emails": ["a@example.com"],
     "allowed_groups": ["admins"],
+    "member_subjects": ["m1"],
+    "member_emails": ["m@example.com"],
+    "member_groups": ["family"],
     "disable_password": true
   }
 }`
@@ -278,5 +286,23 @@ func TestPublicURL(t *testing.T) {
 	c.PublicURL = "https://other.example.com"
 	if got := c.PublicBase(); got != "https://other.example.com" {
 		t.Errorf("public_url wins: %q", got)
+	}
+}
+
+// Without share_host the host's own name is used, so it is only checked when
+// it is set.
+func TestConfigShareHost(t *testing.T) {
+	c := DefaultConfig()
+	for _, host := range []string{"", "nas", "files.example.com", "192.0.2.7"} {
+		c.ShareHost = host
+		if err := c.Validate(); err != nil {
+			t.Fatalf("share_host %q: %v", host, err)
+		}
+	}
+	for _, host := range []string{"files example", "files/example", "nas\x01"} {
+		c.ShareHost = host
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "share_host") {
+			t.Fatalf("share_host %q: %v", host, err)
+		}
 	}
 }

@@ -46,6 +46,9 @@ The screenshots here are of the demo, so everything in them is sample data.
   machines or networks, read-only or not).
 - Add the people who sign in to SMB shares. They get a name and a password
   for the shares and cannot log in to the server.
+- With single sign-on, let people set their own share password: they sign
+  in through your provider and see only their own share account. See
+  [Share accounts people manage themselves](docs/install.md#share-accounts-people-manage-themselves).
 - See the exact lines diskyard will write before you save.
 - Take over shares the server already has: it reads your `smb.conf` and
   `/etc/exports`, shows what it found, and tells you which lines to remove

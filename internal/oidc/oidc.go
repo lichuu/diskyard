@@ -271,6 +271,9 @@ type Claims struct {
 	Email         string
 	EmailVerified bool
 	Groups        []string
+	// Username is the provider's preferred_username claim, as it was sent:
+	// the name a person's own share account would be called.
+	Username string
 }
 
 type rawClaims struct {
@@ -284,6 +287,7 @@ type rawClaims struct {
 	Email         string          `json:"email"`
 	EmailVerified bool            `json:"email_verified"`
 	Groups        []string        `json:"groups"`
+	Username      string          `json:"preferred_username"`
 }
 
 func audience(raw json.RawMessage) ([]string, error) {
@@ -379,7 +383,7 @@ func (p *Provider) Verify(ctx context.Context, raw, nonce string) (*Claims, erro
 	if c.Sub == "" {
 		return nil, fail("the ID token has no subject")
 	}
-	return &Claims{Subject: c.Sub, Email: c.Email, EmailVerified: c.EmailVerified, Groups: c.Groups}, nil
+	return &Claims{Subject: c.Sub, Email: c.Email, EmailVerified: c.EmailVerified, Groups: c.Groups, Username: c.Username}, nil
 }
 
 func contains(list []string, v string) bool {

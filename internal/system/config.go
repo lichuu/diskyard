@@ -16,6 +16,7 @@ import (
 	"diskyard/internal/alert"
 	"diskyard/internal/fileutil"
 	"diskyard/internal/heartbeat"
+	"diskyard/internal/model"
 	"diskyard/internal/push"
 )
 
@@ -40,6 +41,10 @@ type Config struct {
 	// SecureCookies marks the session cookie HTTPS-only. Turn it off only for
 	// plain-HTTP testing on loopback.
 	SecureCookies bool `json:"secure_cookies"`
+	// ShareHost is the host people type before a share's name, such as
+	// "nas" or "files.example.com". Empty means the machine's own host
+	// name, which diskyard reads from the host.
+	ShareHost string `json:"share_host,omitempty"`
 	// OIDC, when set, offers single sign-on through an OpenID provider.
 	OIDC *OIDCConfig `json:"oidc,omitempty"`
 	// Backups are the backups whose state diskyard reports (internal/backup).
@@ -149,6 +154,12 @@ type OIDCConfig struct {
 	ViewerSubjects []string `json:"viewer_subjects,omitempty"`
 	ViewerEmails   []string `json:"viewer_emails,omitempty"`
 	ViewerGroups   []string `json:"viewer_groups,omitempty"`
+	// A provider account on none of the lists above that matches one of
+	// these becomes a member: it may only manage the password of the share
+	// account that is its own.
+	MemberSubjects []string `json:"member_subjects,omitempty"`
+	MemberEmails   []string `json:"member_emails,omitempty"`
+	MemberGroups   []string `json:"member_groups,omitempty"`
 	// DisablePassword turns password sign-in off, leaving only the provider.
 	DisablePassword bool `json:"disable_password"`
 }
@@ -213,13 +224,13 @@ func (o *OIDCConfig) validate() error {
 	if o.ClientSecretFile != "" && (!filepath.IsAbs(o.ClientSecretFile) || filepath.Clean(o.ClientSecretFile) != o.ClientSecretFile) {
 		return fmt.Errorf("config: oidc client_secret_file must be a clean absolute path, got %q", o.ClientSecretFile)
 	}
-	if !o.HasAdminList() && len(o.ViewerSubjects)+len(o.ViewerEmails)+len(o.ViewerGroups) == 0 {
-		return errors.New("config: oidc needs at least one of allowed_subjects, allowed_emails, allowed_groups or the viewer_ lists; without one, anyone with an account at the provider could sign in")
+	if !o.HasAdminList() && o.viewerLists()+o.memberLists() == 0 {
+		return errors.New("config: oidc needs at least one of allowed_subjects, allowed_emails, allowed_groups or the viewer_ or member_ lists; without one, anyone with an account at the provider could sign in")
 	}
 	if !o.HasAdminList() && o.DisablePassword {
-		return errors.New("config: oidc has only viewer lists and disable_password is on, so nobody could be admin; add allowed_subjects, allowed_emails or allowed_groups, or turn disable_password off")
+		return errors.New("config: oidc has only viewer or member lists and disable_password is on, so nobody could be admin; add allowed_subjects, allowed_emails or allowed_groups, or turn disable_password off")
 	}
-	for _, list := range [][]string{o.AllowedSubjects, o.AllowedEmails, o.AllowedGroups, o.ViewerSubjects, o.ViewerEmails, o.ViewerGroups} {
+	for _, list := range [][]string{o.AllowedSubjects, o.AllowedEmails, o.AllowedGroups, o.ViewerSubjects, o.ViewerEmails, o.ViewerGroups, o.MemberSubjects, o.MemberEmails, o.MemberGroups} {
 		for _, v := range list {
 			if strings.TrimSpace(v) == "" {
 				return errors.New("config: oidc allow lists may not contain empty entries")
@@ -227,6 +238,17 @@ func (o *OIDCConfig) validate() error {
 		}
 	}
 	return nil
+}
+
+// viewerLists and memberLists count the entries of the lists that make
+// someone a viewer or a member. Only a list of admin accounts can make
+// someone admin, so these are never enough to start without a password.
+func (o *OIDCConfig) viewerLists() int {
+	return len(o.ViewerSubjects) + len(o.ViewerEmails) + len(o.ViewerGroups)
+}
+
+func (o *OIDCConfig) memberLists() int {
+	return len(o.MemberSubjects) + len(o.MemberEmails) + len(o.MemberGroups)
 }
 
 // ReadOIDCSecret reads the client secret file. It must not be readable by
@@ -287,6 +309,11 @@ func DevConfig(dir string) Config {
 // Validate checks the config; LoadConfig calls it, and so must anything that
 // builds a Config in code.
 func (c *Config) Validate() error {
+	if c.ShareHost != "" {
+		if err := model.ValidateShareHost(c.ShareHost); err != nil {
+			return fmt.Errorf("config: share_host: %w", err)
+		}
+	}
 	if c.OIDC != nil {
 		if err := c.OIDC.validate(); err != nil {
 			return err

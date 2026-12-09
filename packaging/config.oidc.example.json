@@ -16,6 +16,9 @@
     "allowed_subjects": [],
     "allowed_emails": [],
     "allowed_groups": ["diskyard-admins"],
+    "member_subjects": [],
+    "member_emails": [],
+    "member_groups": [],
     "disable_password": false
   }
 }

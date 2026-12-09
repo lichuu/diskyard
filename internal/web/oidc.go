@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"diskyard/internal/app"
 	"diskyard/internal/oidc"
 	"diskyard/internal/system"
 )
@@ -24,11 +25,13 @@ const (
 // OIDC is the single sign-on side of a Server.
 type OIDC struct {
 	Name     string
+	Issuer   string
 	Provider *oidc.Provider
 	Allow    oidc.Allow
-	// ViewerAllow lists the accounts that may look but not change; Allow
-	// wins for an account on both.
+	// ViewerAllow and MemberAllow are the accounts that become a viewer or a
+	// member; Allow wins for an account on several lists.
 	ViewerAllow     oidc.Allow
+	MemberAllow     oidc.Allow
 	DisablePassword bool
 
 	mu      sync.Mutex
@@ -49,12 +52,14 @@ type pendingLogin struct {
 // ("" for a public client).
 func NewOIDC(cfg *system.OIDCConfig, secret string) *OIDC {
 	return &OIDC{
-		Name: cfg.DisplayName(),
+		Name:   cfg.DisplayName(),
+		Issuer: cfg.Issuer,
 		Provider: oidc.New(oidc.Config{
 			Issuer: cfg.Issuer, ClientID: cfg.ClientID, ClientSecret: secret, RedirectURL: cfg.RedirectURL,
 		}),
 		Allow:           oidc.Allow{Subjects: cfg.AllowedSubjects, Emails: cfg.AllowedEmails, Groups: cfg.AllowedGroups},
 		ViewerAllow:     oidc.Allow{Subjects: cfg.ViewerSubjects, Emails: cfg.ViewerEmails, Groups: cfg.ViewerGroups},
+		MemberAllow:     oidc.Allow{Subjects: cfg.MemberSubjects, Emails: cfg.MemberEmails, Groups: cfg.MemberGroups},
 		DisablePassword: cfg.DisablePassword,
 		pending:         map[string]pendingLogin{},
 	}
@@ -268,6 +273,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		role = RoleAdmin
 	case s.OIDC.ViewerAllow.Authorize(claims):
 		role = RoleViewer
+	case s.OIDC.MemberAllow.Authorize(claims):
+		role = RoleMember
 	}
 	if role == "" {
 		s.Log.Printf("login via oidc sub=%q email=%q: refused, matches no allow list", claims.Subject, claims.Email)
@@ -275,10 +282,22 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		s.oidcFail(w, http.StatusForbidden, "Your account at "+s.OIDC.Name+" is not allowed to manage this host.")
 		return
 	}
-	token, err := s.newSession(actor, role)
+	// The session remembers the person, so the routes under /api/me/ know
+	// whose share account they are for.
+	person := &app.Person{
+		Issuer: s.OIDC.Issuer, Subject: claims.Subject, Email: claims.Email,
+		Username: claims.Username, EmailVerified: claims.EmailVerified,
+	}
+	token, err := s.newPersonSession(actor, role, person)
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	// A link an admin made to this address is taken now, and the last sign-in
+	// is recorded. Neither is part of signing in: a file that cannot be
+	// written is logged and the sign-in stands.
+	if err := s.App.NoteSignIn(actorContext(r, actor), *person); err != nil {
+		s.Log.Printf("login via oidc sub=%q: the share account link could not be recorded: %s", claims.Subject, err.Error())
 	}
 	s.setCookie(w, token, int(sessionLifetime/time.Second))
 	s.Log.Printf("login via oidc sub=%q as %s: ok", claims.Subject, role)

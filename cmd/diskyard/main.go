@@ -72,10 +72,12 @@ commands:
   snapshot history SHARE  the share's last 50 scheduled runs (--json)
   snapshot log SHARE      the end of the latest scheduled run's log
   snapshot run SHARE      what diskyard-snapshot@SHARE.service runs (as root)
-  user list [--json]      list the share users
+  user list [--json]      list the share users and who each one belongs to
   user add NAME           add a share user; the password is read as one line from stdin
   user passwd NAME        change a share user's password, read as one line from stdin
   user rm NAME            remove a share user
+  user link NAME EMAIL    link a share user to the address someone signs in with
+  user unlink NAME        remove that link, leaving the share user as it is
   mcp                     serve the Model Context Protocol on stdin and stdout, read-only
                           unless --allow-changes is given
   key list [--json]       list the API keys for the HTTP API and MCP over HTTP
@@ -315,7 +317,7 @@ func (c *cli) serve(args []string) error {
 		sys = &system.System{Cfg: cfg, Runner: system.ExecRunner{}}
 		hash = cfg.AdminPasswordHash
 		if o := cfg.OIDC; o != nil && !o.HasAdminList() && hash == "" {
-			return fmt.Errorf("nobody could be admin: single sign-on has only viewer lists and no admin password is set; run \"diskyard passwd --config %s\" or add allowed_subjects, allowed_emails or allowed_groups", configPath)
+			return fmt.Errorf("nobody could be admin: single sign-on has only viewer or member lists and no admin password is set; run \"diskyard passwd --config %s\" or add allowed_subjects, allowed_emails or allowed_groups", configPath)
 		}
 		if note := passwordNote(&cfg, hash, configPath); note != "" {
 			logger.Print(note)
@@ -497,6 +499,9 @@ func (c *cli) devOIDC(addr string, sys *system.System) (*devidp.Provider, error)
 		ClientSecretFile: secretFile,
 		RedirectURL:      base + "/api/oidc/callback",
 		AllowedSubjects:  []string{"dev-admin"},
+		// A second persona, so the share account of a person who signs in can
+		// be driven in a browser: see devPersona.
+		MemberSubjects: []string{"dev-member"},
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("dev oidc needs a loopback or wildcard listen address: %w", err)
@@ -511,8 +516,27 @@ func (c *cli) devOIDC(addr string, sys *system.System) (*devidp.Provider, error)
 	}
 	idp.ClientSecret = secret
 	idp.Subject, idp.Email, idp.EmailVerified = "dev-admin", "dev-admin@example.invalid", true
-	fmt.Fprintf(c.stderr, "dev oidc: fake provider at %s/dev-idp signs in \"dev-admin\"; open %s/ (not another host name, or the sign-in cookie is lost)\n", base, base)
+	idp.Username = "dev-admin"
+	persona := filepath.Join(filepath.Dir(sys.HostPath(cfg.StateFile)), devPersonaFile)
+	idp.Claims = devPersona(persona)
+	fmt.Fprintf(c.stderr, "dev oidc: fake provider at %s/dev-idp signs in \"dev-admin\"; open %s/ (not another host name, or the sign-in cookie is lost); write \"member\" in %s to sign in someone with a share account of their own\n", base, base, persona)
 	return idp, nil
+}
+
+// devPersonaFile is the file beside the dev state file that picks who the
+// fake provider signs in.
+const devPersonaFile = "oidc-persona"
+
+// devPersona is the hook that signs in a different person: when the file
+// holds "member", the dev-member persona, someone with a share account of
+// their own and no rights over the server. The file is read at every
+// sign-in, so it can be changed while dev mode runs.
+func devPersona(path string) func(map[string]any) {
+	return func(c map[string]any) {
+		if b, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(b)) == "member" {
+			c["sub"], c["email"], c["email_verified"], c["preferred_username"] = "dev-member", "dana@example.com", true, "dana"
+		}
+	}
 }
 
 // loopbackBase is the address a browser on this machine uses for a listen
