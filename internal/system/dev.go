@@ -246,6 +246,18 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 	}
 	switch tool {
 	case "getent":
+		if len(args) == 1 && args[0] == "group" {
+			names := make([]string, 0, len(r.Groups))
+			for n := range r.Groups {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			var b strings.Builder
+			for _, n := range names {
+				fmt.Fprintf(&b, "%s:x:%d:\n", n, r.Groups[n])
+			}
+			return Result{Stdout: b.String()}, nil
+		}
 		if len(args) > 0 && args[0] == "group" {
 			gid, ok := r.Groups[last]
 			if !ok {
@@ -534,7 +546,8 @@ func DevHost(dir string) (*System, error) {
 		}
 	}
 	sys := &System{Cfg: cfg, Runner: runner, Root: abs, Owners: &FakeOwners{File: filepath.Join(abs, "owners.json")},
-		Volumes: &FakeVolumes{File: filepath.Join(abs, "volumes.json"), Root: abs}}
+		Volumes: &FakeVolumes{File: filepath.Join(abs, "volumes.json"), Root: abs},
+		Remotes: &FakeRemotes{Root: abs, File: filepath.Join(abs, "remote-mounts.json")}}
 	if !sys.exists(sys.Cfg.SambaMain) {
 		if err := sys.writeAtomic(sys.Cfg.SambaMain, []byte(DevSambaStub), 0o644); err != nil {
 			return nil, err

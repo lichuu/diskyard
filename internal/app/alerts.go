@@ -37,8 +37,10 @@ var alertSources = map[string][]string{
 	"maintenance": {"maintenance:"},
 	// Snapshot schedules (volumes.go).
 	"snapshots": {"snapshot:"},
-	"services":  {"service:"},
-	"files":     {"files:", "samba:"},
+	// Folders from other servers (remotes.go).
+	"remotes":  {"remote:"},
+	"services": {"service:"},
+	"files":    {"files:", "samba:"},
 }
 
 // sourceOf names the source that owns key, "" for none.
@@ -192,6 +194,19 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 		g.failed["snapshots"] = a.Sys.Scrub(serr.Error())
 	}
 	for _, p := range sp {
+		add(p.Key, p.Message)
+	}
+
+	// Folders from other servers: down, not answering, or something else
+	// mounted on them.
+	rp, rpending, rerr := a.remoteProblems(ctx, cached)
+	switch {
+	case rerr != nil:
+		g.failed["remotes"] = a.Sys.Scrub(rerr.Error())
+	case rpending != "":
+		g.pending["remotes"] = rpending
+	}
+	for _, p := range rp {
 		add(p.Key, p.Message)
 	}
 

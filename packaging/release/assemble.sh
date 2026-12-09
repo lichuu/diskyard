@@ -8,7 +8,7 @@ version=$1
 epoch=${SOURCE_DATE_EPOCH:-0}
 # Debian sorts "~" before anything, so 1.2.0~rc1 comes before 1.2.0.
 debversion=$(printf '%s' "$version" | tr - '~')
-units="diskyard.service diskyard-smart.service diskyard-maintenance@.service diskyard-volume@.service
+units="diskyard.service diskyard-smart.service diskyard-maintenance@.service diskyard-volume@.service diskyard-remote@.service
 diskyard-snapshot@.service diskyard-restore@.service diskyard-backup@.service diskyard-backup-verify@.service
 diskyard-backup-ssh@.service"
 
