@@ -8,8 +8,10 @@ import (
 )
 
 // Folder permissions (DESIGN.md, "Folder permissions"). Reading follows
-// reading folder names (any role but member); the preview, the change and
-// stopping a change to everything inside are admin changes like any other.
+// reading folder names (any role but member), and so does what it shows: a
+// viewer gets the counts of a change to everything inside but not the
+// names of the files in it. The preview, the change and stopping a change
+// to everything inside are admin changes like any other.
 
 // handleFolderPerms reads one folder's permissions: ?path=.
 func (s *Server) handleFolderPerms(w http.ResponseWriter, r *http.Request) {
@@ -18,6 +20,9 @@ func (s *Server) handleFolderPerms(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if s.principal(r).role != RoleAdmin {
+		v.HideNames()
+	}
 	writeJSON(w, http.StatusOK, v)
 }
 
@@ -25,6 +30,7 @@ type permPreviewBody struct {
 	Path      string           `json:"path"`
 	Change    model.PermChange `json:"change"`
 	Recursive bool             `json:"recursive"`
+	HardLinks bool             `json:"hardLinks"`
 }
 
 // handlePreviewFolderPerms says what a change would do, changing nothing.
@@ -34,7 +40,7 @@ func (s *Server) handlePreviewFolderPerms(w http.ResponseWriter, r *http.Request
 		s.fail(w, err)
 		return
 	}
-	p, err := s.App.PreviewFolderPermissions(r.Context(), body.Path, body.Change, body.Recursive)
+	p, err := s.App.PreviewFolderPermissions(r.Context(), body.Path, body.Change, body.Recursive, body.HardLinks)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -66,6 +72,9 @@ func (s *Server) handlePermRun(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	if run != nil && s.principal(r).role != RoleAdmin {
+		run.HideNames()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }

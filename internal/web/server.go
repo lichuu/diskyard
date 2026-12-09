@@ -1357,6 +1357,11 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if s.principal(r).role != RoleAdmin {
+		// Folder names only: the files a change to everything inside could
+		// not change are named to admins.
+		entries = app.HideAuditNames(entries)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 

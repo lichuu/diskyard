@@ -88,7 +88,7 @@ func TestChangeFolderPermissionsAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := model.PermChange{Grant: []model.PermEntry{{Kind: model.PermUser, Name: "alice", Can: model.CanReadWrite}}, OthersCan: model.CanNothing}
-	p, err := f.app.PreviewFolderPermissions(ctx, top, c, false)
+	p, err := f.app.PreviewFolderPermissions(ctx, top, c, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestChangeEverythingInside(t *testing.T) {
 	f, top := permsFixture(t)
 	a := filepath.Join(top, "a")
 	c := model.PermChange{Owner: "bob"}
-	p, err := f.app.PreviewFolderPermissions(ctx, a, c, true)
+	p, err := f.app.PreviewFolderPermissions(ctx, a, c, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}

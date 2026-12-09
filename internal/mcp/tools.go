@@ -365,7 +365,7 @@ var allTools = []*tool{
 	},
 	{
 		Name:        "get_folder_permissions",
-		Description: "Read who may open one folder: path is a share root or a folder inside one, as an absolute path with no symbolic link in it. Returns the owner and group (names, and ids), what the owner (ownerCan), the group (groupCan) and everyone else (othersCan) may do, each as bits and in words (read and write, read only, nothing), the mode as four octal digits, whether new files take the folder's group, the POSIX access list's named entries (entries: a user or group, what it is given, what it gets once the mask limits it, cutByMask), the list new files and folders inherit (defaults, or null), whether the filesystem keeps access lists at all (acls, with aclNote saying what to do when not), whether diskyard can change the folder (canChange, whyNot), the shares the folder is in, notes on what those shares' own settings (a forced user, Windows permissions, guests, NFS) mean for these permissions, and warnings naming people a share lets in whom this folder does not. Changing permissions is done by a person in the web console or with diskyard folder perms; no tool changes them. Changes nothing.",
+		Description: "Read who may open one folder: path is a share root or a folder inside one, as an absolute path with no symbolic link in it. Returns the owner and group (names, and ids), what the owner (ownerCan), the group (groupCan) and everyone else (othersCan) may do, each as bits and in words (read and write, read only, nothing), the mode as four octal digits, whether new files take the folder's group, the POSIX access list's named entries (entries: a user or group, what it is given, what it gets once the mask limits it, cutByMask), the list new files and folders inherit (defaults, or null), whether the filesystem keeps access lists at all (acls, with aclNote saying what to do when not), whether diskyard can change the folder (canChange, whyNot), the shares the folder is in, notes on what those shares' own settings (a forced user, Windows permissions, guests, NFS) mean for these permissions, warnings naming people a share lets in whom this folder does not, and run: the latest change to everything inside this folder (outcome, counts of what was changed, could not be changed, and left as it is, such as hard-linked files; the files themselves are not named). Changing permissions is done by a person in the web console or with diskyard folder perms; no tool changes them. Changes nothing.",
 		InputSchema: object(props{"path": map[string]any{"type": "string", "minLength": 2, "description": "The folder, such as /mnt/media/Films."}}, "path"),
 		Annotations: withTitle(readOnly, "Read a folder's permissions"),
 		call: func(ctx context.Context, a *app.App, raw json.RawMessage) (any, string, error) {
@@ -379,6 +379,8 @@ var allTools = []*tool{
 				return nil, "", invalidParams("Arguments for get_folder_permissions are not valid: path is required")
 			}
 			v, err := a.FolderPermissions(ctx, *args.Path)
+			// No tool shows the names of files in a share.
+			v.HideNames()
 			return v, *args.Path, err
 		},
 	},
