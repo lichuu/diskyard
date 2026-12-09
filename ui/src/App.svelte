@@ -41,6 +41,14 @@
       .filter((t) => t.id !== 'keys' || (ui.session?.features?.keys && canChange()) || ui.session?.features?.oauth)
       .map((t) => (t.id === 'keys' && !(ui.session?.features?.keys && canChange()) ? { ...t, label: 'Connected apps' } : t)),
   );
+  // An address for a section this account has no tab for (API keys in the
+  // demo) shows Shares, not an empty page.
+  $effect(() => {
+    if (ui.session && !tabs.some((t) => t.id === ui.view)) {
+      history.replaceState(null, '', '#/shares');
+      ui.view = 'shares';
+    }
+  });
   // Some phones keep a tall strip at the top for their own clock and status
   // (a folding phone held open, for one). When there is one, the name moves up
   // into it and the sidebar keeps its whole height for the sections. CSS

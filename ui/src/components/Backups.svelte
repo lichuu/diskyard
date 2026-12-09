@@ -89,11 +89,12 @@
           {#if b.lastSnapshot}{b.snapshotCount} snapshot{b.snapshotCount === 1 ? '' : 's'}{b.lastSnapshot.sizeBytes != null ? `, ${bytes(b.lastSnapshot.sizeBytes)}` : ''}{b.checkedAt ? ', ' : ''}{/if}{#if b.checkedAt}{b.lastSnapshot ? 'checked' : 'Checked'} {ago(b.checkedAt)}{/if}
         </p>
         <details class="where">
-          <summary>Where it goes and what it covers</summary>
+          <summary>{b.job?.sources?.length ? 'Where it goes' : 'Where it goes and what it covers'}</summary>
           <dl>
             <dt>Goes to</dt><dd class="path">{b.repository}</dd>
             {#if b.lastSnapshot?.host}<dt>Newest from</dt><dd>{b.lastSnapshot.host}</dd>{/if}
-            {#if b.lastSnapshot?.paths?.length}
+            <!-- A backup diskyard runs lists its places below, with its schedule. -->
+            {#if b.lastSnapshot?.paths?.length && !b.job?.sources?.length}
               <dt>Covers</dt><dd><ul>{#each b.lastSnapshot.paths as path (path)}<li class="path">{path}</li>{/each}</ul></dd>
             {/if}
           </dl>

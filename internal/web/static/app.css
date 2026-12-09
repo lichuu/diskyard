@@ -383,7 +383,14 @@ dialog.confirm label.field { margin-bottom: 1.25rem; }
   .share { grid-template-columns: 1fr; gap: 0.75rem; }
   .lane .proto { display: inline; font-weight: 700; margin-right: 0.35em; }
   .inline-form { grid-template-columns: minmax(0, 1fr); }
+}
+/* A page's button goes under its title on a narrow page and stays beside it
+   on a wider one. The page's width decides, not how long the title's line
+   happens to be, so the button is in the same place on every page. */
+@container page (max-width: 36rem) {
   .heading { flex-wrap: wrap; }
+  .heading .spacer { display: none; }
+  .heading > :first-child { flex: 1 1 100%; }
 }
 /* Dialogs cover the screen, so they go by the screen. */
 @media (max-width: 52rem) {
@@ -485,6 +492,8 @@ a.btn { display: inline-block; text-decoration: none; }
 .section.first { margin-top: 0; }
 .note.inline { display: inline; }
 .empty { padding: 2rem 1.5rem; background: var(--surface); border: 1px dashed var(--line); border-radius: 8px; display: grid; gap: 0.5rem; max-width: 44rem; }
+.empty > p { max-width: none; }
+.empty > p:last-child { margin-bottom: 0; }
 /* Inside the shares card the card is the box already. */
 .deck .empty { display: block; max-width: none; padding: 3rem 1.5rem; background: none; border: 0; border-radius: 0; }
 .cover { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--line); }

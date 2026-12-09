@@ -53,6 +53,27 @@
     return `Last ${word} ${ago(c.finishedAt)}${c.errors ? `, ${c.errors} error${c.errors === 1 ? '' : 's'}` : ', no errors'}.`;
   }
 
+  // The server's sentence for a healthy pool opens with "Healthy: ", which
+  // the state beside the name has just said.
+  function said(p: Pool): string {
+    const m = p.state === 'healthy' ? /^Healthy: (all \d+ .*)$/s.exec(p.summary) : null;
+    return m ? 'A' + m[1].slice(1) : p.summary;
+  }
+
+  // The maintenance block under the members says how diskyard's own last
+  // scrub, check or sync went. When that is the run the pool reports too,
+  // saying it twice on one card is noise. A newer run made by something else
+  // (the distribution's monthly scrub, say) is still shown.
+  function shownBelow(p: Pool): boolean {
+    const c = p.lastCheck;
+    if (!c || c.inProgress || !c.finishedAt) return false;
+    const at = Date.parse(c.finishedAt);
+    return (p.operations ?? []).some((o) => {
+      const r = o.lastRun;
+      return o.name === c.kind && r != null && r.outcome !== 'running' && r.finished != null && Date.parse(r.finished) >= at - 5 * 60_000;
+    });
+  }
+
   function errors(m: { readErrors: number | null; writeErrors: number | null; checksumErrors: number | null }): string {
     const parts = [
       m.readErrors ? `${m.readErrors} read` : '',
@@ -99,12 +120,12 @@
             <span class="tag">{kinds[p.kind] ?? p.kind}</span>
             <span class="state {p.state}">{p.state === 'unknown' ? 'State not known' : p.state[0].toUpperCase() + p.state.slice(1)}</span>
           </header>
-          <p>{p.summary}</p>
+          <p>{said(p)}</p>
           {#if used(p) != null}
             <div class="meter" role="img" aria-label={`${Math.round(used(p)!)}% used`}><span style:width={`${used(p)}%`}></span></div>
             <p class="muted small">{bytes(p.usedBytes)} used of {bytes(p.sizeBytes)}{p.freeBytes != null ? `, ${bytes(p.freeBytes)} free` : ''}</p>
           {/if}
-          {#if p.lastCheck}<p class="muted small">{lastCheck(p.lastCheck)}</p>{/if}
+          {#if p.lastCheck && !shownBelow(p)}<p class="muted small">{lastCheck(p.lastCheck)}</p>{/if}
           {#if p.mountpoint}<p class="muted small">Mounted at <span class="path">{p.mountpoint}</span></p>{/if}
           {#if p.members.length}
             <ul class="members">
