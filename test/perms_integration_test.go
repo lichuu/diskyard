@@ -48,6 +48,13 @@ func permsHost(t *testing.T) (*system.System, string) {
 		sh(t, "useradd", "-M", "-N", "-g", "dyfam", "-s", "/bin/false", u)
 		t.Cleanup(func() { _ = exec.Command("userdel", u).Run() })
 	}
+	// A folder is given only to a share user, so dypa is one.
+	add := exec.Command("pdbedit", "-a", "-t", "-u", "dypa")
+	add.Stdin = strings.NewReader("a good password\na good password\n")
+	if out, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("pdbedit -a dypa: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("pdbedit", "-x", "-u", "dypa").Run() })
 	cfg := system.DefaultConfig()
 	cfg.ShareRoots = []string{root}
 	return &system.System{Cfg: cfg, Runner: runner}, root
@@ -179,20 +186,25 @@ func TestPermsInsideStayInside(t *testing.T) {
 	must(t, os.Symlink(secret, filepath.Join(tree, "out")))
 	must(t, os.Symlink(outside, filepath.Join(tree, "dirlink")))
 	sh(t, "mkfifo", filepath.Join(tree, "pipe"))
+	// A file with a second name outside the folder (same filesystem).
+	elsewhere := filepath.Join(root, "elsewhere.txt")
+	must(t, os.WriteFile(elsewhere, []byte("x"), 0o644))
+	must(t, os.Link(elsewhere, filepath.Join(tree, "sub", "linked.txt")))
 	t.Cleanup(func() {
 		for _, n := range []string{"sub", "run.sh", "out", "dirlink", "pipe", "other/in-other.txt"} {
 			_ = os.RemoveAll(filepath.Join(tree, n))
 		}
+		_ = os.Remove(elsewhere)
 	})
 	c := model.PermChange{Group: "dyfam", GroupCan: model.CanReadWrite, Grant: []model.PermEntry{{Kind: model.PermUser, Name: "dypa", Can: model.CanRead}}}
-	plan, err := sys.PlanFolderPerms(ctx, tree, c, true)
+	plan, err := sys.PlanFolderPerms(ctx, tree, c, true, false)
 	must(t, err)
-	if plan.Inside == nil || plan.Inside.Folders != 1 || plan.Inside.Files != 2 || plan.Inside.Skipped != 4 {
+	if plan.Inside == nil || plan.Inside.Folders != 1 || plan.Inside.Files != 2 || plan.Inside.Skipped != 4 || plan.Inside.HardLinks != 1 {
 		t.Fatalf("count %+v", plan.Inside)
 	}
-	got, err := sys.ApplyInside(ctx, tree, c, nil)
+	got, err := sys.ApplyInside(ctx, tree, plan.Ident(), c, false, nil)
 	must(t, err)
-	if got.Done != 3 || got.Changed != 3 || got.Failed != 0 || got.Skipped != 4 {
+	if got.Done != 3 || got.Changed != 3 || got.Failed != 0 || got.Skipped != 4 || got.HardLinks != 1 {
 		t.Errorf("progress %+v", got)
 	}
 	for p, want := range map[string]string{
@@ -207,7 +219,7 @@ func TestPermsInsideStayInside(t *testing.T) {
 		t.Errorf("file.txt:\n%s", a)
 	}
 	// Nothing a link points to, and no pipe, was touched.
-	for _, p := range []string{secret, outside, filepath.Join(tree, "pipe")} {
+	for _, p := range []string{secret, outside, filepath.Join(tree, "pipe"), elsewhere} {
 		var s syscall.Stat_t
 		must(t, syscall.Lstat(p, &s))
 		if s.Gid != 0 {
