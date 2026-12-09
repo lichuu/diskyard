@@ -60,13 +60,17 @@ var notifiersMade atomic.Int64
 // NotifiersMade is how many alert Notifiers this process has built.
 func NotifiersMade() int64 { return notifiersMade.Load() }
 
-func (a *App) newNotifier() *alert.Notifier {
+// newNotifier builds a Notifier for cfg, which has passed validation. A
+// Notifier keeps nothing between sends, so one is built for every check from
+// the destinations in force then: a change made on the page takes effect at
+// the next check, and what the alert state knows is untouched.
+func (a *App) newNotifier(cfg alert.Config) *alert.Notifier {
 	notifiersMade.Add(1)
 	host, err := os.Hostname()
 	if err != nil || host == "" {
 		host = "this server"
 	}
-	return alert.New(*a.Sys.Cfg.Alerts, host)
+	return alert.New(cfg, host)
 }
 
 // alertState is App's share of the alert loop.
@@ -297,10 +301,12 @@ func carryForward(g gathered, prev alert.State) []alert.Problem {
 // minutes until ctx is done, and delivers what is new to the configured
 // destinations and to every browser with notifications on. Only "diskyard
 // serve" calls it. It runs without an alerts block too, for the browsers,
-// keeping alerts.json; it does nothing only when there is no alerts block
-// and notifications are off (the demo).
+// keeping alerts.json; it does nothing only when there is no alerts block,
+// notifications are off and nothing may be sent anywhere (the demo). The
+// destinations are read at every check, from the config's block or the
+// page's settings, so one set on the page needs no restart.
 func (a *App) RunAlerts(ctx context.Context) {
-	if a.Sys.Cfg.Alerts == nil && a.PushOff {
+	if a.Sys.Cfg.Alerts == nil && a.PushOff && a.NoOutbound {
 		return
 	}
 	h := &a.alerts
@@ -318,10 +324,6 @@ func (a *App) RunAlerts(ctx context.Context) {
 	if every <= 0 {
 		every = alertEvery
 	}
-	var n *alert.Notifier
-	if a.Sys.Cfg.Alerts != nil {
-		n = a.newNotifier()
-	}
 	t := time.NewTimer(first)
 	defer t.Stop()
 	for {
@@ -330,17 +332,19 @@ func (a *App) RunAlerts(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		a.alertCycle(ctx, n)
+		a.alertCycle(ctx)
 		t.Reset(every)
 	}
 }
 
 // alertCycle is one look at every source, one evaluation and one delivery.
-// The state is saved every time, delivered or not. n is nil without an
-// alerts block: then nothing is queued, and only the browsers are told.
-// The browsers are told beside the other destinations, never in their way:
-// a push that fails is recorded on its subscription and is not retried.
-func (a *App) alertCycle(ctx context.Context, n *alert.Notifier) {
+// The state is saved every time, delivered or not. Without a destination in
+// force nothing is queued, and only the browsers are told. The browsers are
+// told beside the other destinations, never in their way: a push that fails
+// is recorded on its subscription and is not retried. When the page's
+// settings cannot be read the check is skipped, so nothing is evaluated
+// that could not be delivered.
+func (a *App) alertCycle(ctx context.Context) {
 	log := a.logger()
 	path := a.AlertsPath()
 	fail := func(msg string) {
@@ -349,6 +353,15 @@ func (a *App) alertCycle(ctx context.Context, n *alert.Notifier) {
 		a.alerts.lastError = msg
 		a.alerts.lastCycle = a.now().UTC()
 		a.alerts.mu.Unlock()
+	}
+	cfg, _, err := a.alertsInForce()
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	var n *alert.Notifier
+	if cfg != nil {
+		n = a.newNotifier(*cfg)
 	}
 	prev, err := alert.Load(path)
 	if err != nil {
@@ -371,10 +384,7 @@ func (a *App) alertCycle(ctx context.Context, n *alert.Notifier) {
 		}
 		log.Printf("alerts: %s could not be read (%s); its earlier problems are kept as they were", s, why)
 	}
-	opts := alert.DefaultOptions()
-	if a.Sys.Cfg.Alerts != nil {
-		opts = a.Sys.Cfg.Alerts.Options()
-	}
+	opts := a.alertOptions()
 	problems := carryForward(g, prev)
 	next, events := alert.Evaluate(prev, problems, a.now().UTC(), opts)
 	counts := map[alert.Kind]int{}
@@ -445,8 +455,13 @@ func (a *App) publishAlerts(seen int) {
 // AlertsView is what GET /api/alerts returns. It never holds a webhook URL
 // or a password.
 type AlertsView struct {
-	// Configured is whether the config has an alerts block.
-	Configured   bool               `json:"configured"`
+	// Configured is whether alerts go anywhere: the config has an alerts
+	// block, or the page has set at least one destination.
+	Configured bool `json:"configured"`
+	// Source says where the destinations are set: "config" (the config
+	// file, read-only on the page), "page" (settings.json), or "" for
+	// nowhere.
+	Source       string             `json:"source"`
 	Destinations []AlertDestination `json:"destinations"`
 	// Current is every problem the alerts track now. With no alerts block
 	// and no browser subscribed it is what the sources report at this
@@ -488,18 +503,20 @@ type CurrentAlert struct {
 // Alerts describes the alert setup and the problems open now.
 func (a *App) Alerts(ctx context.Context) (AlertsView, error) {
 	v := AlertsView{Destinations: []AlertDestination{}, Current: []CurrentAlert{}, PushSubscriptions: a.pushCount()}
-	cfg := a.Sys.Cfg.Alerts
+	// The page's settings could not be read: say so below, and show what
+	// the alert state holds.
+	cfg, source, serr := a.alertsInForce()
 	// Nothing is sent anywhere: list what the sources report now. A browser
 	// with notifications on is sent alerts like a destination, so the
 	// tracked state is shown for it, alerts block or not.
-	if cfg == nil && v.PushSubscriptions == 0 {
+	if cfg == nil && v.PushSubscriptions == 0 && serr == nil {
 		for _, p := range a.gatherProblems(ctx, false).problems {
 			v.Current = append(v.Current, CurrentAlert{Key: p.Key, Text: alert.CleanText(p.Text, p.Key)})
 		}
 		return v, nil
 	}
 	if cfg != nil {
-		v.Configured = true
+		v.Configured, v.Source = true, source
 		for _, w := range cfg.Webhooks {
 			v.Destinations = append(v.Destinations, AlertDestination{Name: w.Name, Kind: w.Format})
 		}
@@ -514,6 +531,9 @@ func (a *App) Alerts(ctx context.Context) (AlertsView, error) {
 		v.LastCheck = &t
 	}
 	a.alerts.mu.Unlock()
+	if serr != nil {
+		v.LastError = serr.Error()
+	}
 	st, err := alert.Load(a.AlertsPath())
 	if err != nil {
 		v.LastError = a.Sys.Scrub(err.Error())
@@ -540,8 +560,11 @@ func (a *App) Alerts(ctx context.Context) (AlertsView, error) {
 // a minute).
 func (a *App) TestAlerts(ctx context.Context) ([]alert.Result, error) {
 	browsers := a.pushCount()
-	if a.Sys.Cfg.Alerts == nil && browsers == 0 {
-		err := invalid("Alerts are not configured. Add an \"alerts\" block to the config, or turn on notifications in the app, to send them.")
+	cfg, _, err := a.alertsInForce()
+	if err == nil && cfg == nil && browsers == 0 {
+		err = invalid("Alerts are not configured. Add a destination on the Alerts page, or turn on notifications in the app, to send them.")
+	}
+	if err != nil {
 		if lerr := a.record(ctx, "alerts.test", "", outcome(err), nil, false); lerr != nil {
 			a.auditWarning(lerr)
 		}
@@ -558,8 +581,8 @@ func (a *App) TestAlerts(ctx context.Context) ([]alert.Result, error) {
 			pushed = a.sendPush(ctx, pushMessage(hostName(), []alert.Event{ev}), "")
 		}()
 	}
-	if a.Sys.Cfg.Alerts != nil {
-		results = append(results, a.newNotifier().Test(ctx)...)
+	if cfg != nil {
+		results = append(results, a.newNotifier(*cfg).Test(ctx)...)
 	}
 	wg.Wait()
 	for _, p := range pushed {

@@ -434,6 +434,8 @@ export interface ClientsReport {
 
 export interface AlertsView {
   configured: boolean;
+  // Where the destinations are set: the config file, the page, or nowhere.
+  source?: 'config' | 'page' | '';
   destinations: { name: string; kind: string; to?: string[] }[];
   current: { key: string; text: string; since: string | null; announced: boolean }[];
   pending: number;
@@ -441,6 +443,53 @@ export interface AlertsView {
   lastCheck: string | null;
   // How many browsers get notifications; absent on an older server.
   pushSubscriptions?: number;
+}
+
+// ---- where alerts go, set on the page (GET /api/settings/alerts, admin only) ----
+
+// Which secrets are set; their values never leave the server.
+export type SecretsSet = Partial<Record<'url' | 'token' | 'user' | 'password', boolean>>;
+
+export interface DestinationSetting {
+  id: string; // "webhook:<name>" or "email"
+  name: string;
+  kind: string;
+  chatId?: string;
+  key?: string;
+  tag?: string;
+  host?: string;
+  port?: number;
+  from?: string;
+  to?: string[];
+  username?: string;
+  tls?: string;
+  secrets: SecretsSet;
+}
+
+export interface HeartbeatSetting {
+  source: 'config' | 'page';
+  readOnly: boolean;
+  set: boolean;
+  kind?: string;
+  endpoint?: string;
+  intervalMinutes?: number;
+  failOnDegraded: boolean;
+  secrets: SecretsSet;
+  lastError: string;
+}
+
+export interface AlertSettings {
+  source: 'config' | 'page';
+  readOnly: boolean;
+  remindHours: number;
+  destinations: DestinationSetting[];
+  heartbeat: HeartbeatSetting;
+}
+
+export interface SendResult {
+  destination: string;
+  ok: boolean;
+  error?: string;
 }
 
 // ---- notifications to browsers (GET /api/push) ----

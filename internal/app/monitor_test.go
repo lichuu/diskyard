@@ -168,11 +168,10 @@ func TestHealthUnreadableAndPending(t *testing.T) {
 // survives a restart.
 func TestHealthSinceFromAlerts(t *testing.T) {
 	f := newAlertFixture(t)
-	n := f.app.newNotifier()
 	f.set(failingDisk)
-	f.cycle(n)
+	f.cycle()
 	first := f.clock()
-	f.cycle(n)
+	f.cycle()
 	f.advance(time.Hour)
 	v := health(t, f)
 	if len(v.Problems) != 1 || v.Problems[0].Since == nil || !v.Problems[0].Since.Equal(first) {
@@ -337,14 +336,49 @@ func TestHeartbeatLoop(t *testing.T) {
 }
 
 // Without a heartbeat block the loop returns at once.
+// Without a heartbeat block or one set on the page, the loop pushes nothing
+// and looks again every minute; where nothing may be sent (the demo) it
+// returns at once.
 func TestHeartbeatUnconfigured(t *testing.T) {
 	f := newFixture(t)
 	f.app.Sys.Cfg.Heartbeat = nil
-	f.app.monitor.wait = func(time.Duration) <-chan time.Time {
-		t.Error("waited without a heartbeat block")
+	waits := make(chan time.Duration, 4)
+	n := 0 // only the loop's goroutine calls wait
+	f.app.monitor.wait = func(d time.Duration) <-chan time.Time {
+		n++
+		waits <- d
+		c := make(chan time.Time, 1)
+		if n <= 2 {
+			c <- time.Time{}
+		}
+		return c
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.app.RunHeartbeat(ctx); close(done) }()
+	for range 3 {
+		select {
+		case d := <-waits:
+			if d != heartbeatFirst {
+				t.Errorf("waited %v without a heartbeat, want %v", d, heartbeatFirst)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the loop did not look again")
+		}
+	}
+	cancel()
+	<-done
+	if f.app.monitor.hbTried {
+		t.Error("pushed without a heartbeat")
+	}
+
+	g := newFixture(t)
+	g.app.NoOutbound = true
+	g.app.monitor.wait = func(time.Duration) <-chan time.Time {
+		t.Error("the demo's loop waited")
 		return nil
 	}
-	f.app.RunHeartbeat(context.Background())
+	g.app.RunHeartbeat(context.Background())
 }
 
 func i64(v int64) *int64 { return &v }

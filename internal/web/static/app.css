@@ -875,3 +875,20 @@ details.howto p { margin-bottom: 0; }
 /* A link in running text: the padding gives a finger more to hit without moving the line. */
 p a, .prose a, .help-index a, .help-toc a { padding-block: 0.2rem; }
 p a { color: var(--ink); text-underline-offset: 0.2em; }
+
+/* ---------- where alerts go (AlertSettings.svelte) ---------- */
+/* A secret already set shows as "Set" with a Replace button, at the height of a field. */
+.setsecret { display: grid; gap: 0.3rem; }
+.setsecret > span { font-weight: 600; font-size: var(--s-1); }
+.setsecret .row { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
+dialog.confirm .setsecret, dialog.confirm .settings-form .pair, dialog.confirm .settings-form label.check { margin-bottom: 1.25rem; }
+dialog.confirm .settings-form .pair label.field { margin-bottom: 0; }
+dialog.confirm .settings-form h2 { margin-bottom: 1.25rem; }
+.settings-form div.field:not(.setsecret) { display: grid; gap: 0.3rem; margin-bottom: 1.25rem; }
+.settings-form div.field > label { font-weight: 600; font-size: var(--s-1); }
+.addrow { margin-top: 1rem; }
+.inline-form.remind { grid-template-columns: minmax(8rem, 14rem) max-content; margin: 1.5rem 0 0.3rem; }
+.remind-hint { margin: 0 0 1rem; }
+.settings-rows { max-width: 44rem; }
+.rows .who .tag { margin-left: 0.25rem; }
+.rows .who small[role="status"] { overflow-wrap: anywhere; }

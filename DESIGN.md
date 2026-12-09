@@ -1507,6 +1507,140 @@ covered by offsite, scans and backups are "not known".
 The "Storage status" section's "not yet wired into the app" and the "Backup
 status" section's "unknown is not a problem" are superseded by this section.
 
+## Settings made on the page
+
+Where alerts go (the `alerts` block) and the heartbeat (the `heartbeat`
+block) can be set on the Alerts page instead of in the config file. diskyard
+never edits the config file; what is set on the page is kept in its own files
+beside the state file.
+
+### Files
+
+- `settings.json`, mode 0600, written atomically under the change lock:
+  `{"version": 1, "alerts": {...}, "heartbeat": {...}}`. One section per
+  kind, each in the config file's own shape (`alerts` is an `alert.Config`,
+  `heartbeat` a `heartbeat.Config`), so the same validation applies. A
+  section diskyard does not know is kept as it is when another is saved, so
+  `snapshots` and `backups` can be added later without a new format. A
+  missing file is "nothing set". A damaged file, or one with a newer
+  `version`, is an error: it is never saved over, the alert check of that
+  cycle is skipped, and the error is shown on the page and in `lastError`.
+- `secrets/`, mode 0700 (checked and corrected on each write). Each secret is
+  one file, mode 0600, named `<section>-<16 hex digits>` by diskyard, and
+  `settings.json` refers to it the way the config does (`url_file`,
+  `token_file`, `user_file`, `password_file`). Only files that match
+  that name inside `secrets/` are ever removed. A secret is at most 4 KiB, one
+  line, with no control characters.
+
+### The config file wins, a whole block at a time
+
+If the config has an `alerts` block, the page shows those destinations
+read-only with one line saying how to move them to the page (remove the block
+and restart), and every change to them is refused with that line. The same
+holds for `heartbeat`. The two sources are never merged: with an `alerts`
+block in the config, a `settings.json` alerts section is not used at all. The
+log line at start says which source is in force.
+
+### Live, without a restart
+
+Nothing is cached. Each alert cycle, each heartbeat tick and each read of the
+page resolves the block in force from the config or from `settings.json`, and
+builds its notifier from that read. A save is therefore in force from the next
+check (at most five minutes; the heartbeat loop is woken at once and reports
+in a minute). The alert state (`alerts.json`: open problems, reminders, the
+outbox) is kept across a change; an event owed only to a destination that was
+removed is dropped by the outbox's existing rule. Writes are serialised by the
+change lock and are atomic renames, so a cycle reads the old file or the new
+one, never half of either.
+
+A save is checked before anything is kept: the new secrets are written, the
+whole block passes `alert.Config.Validate` (or `heartbeat.Config.Validate`),
+then the new destination's secrets are read back exactly as a send would read
+them. On any failure the new secret files are removed and `settings.json` is
+not touched. Old secret files are removed only after the new `settings.json`
+is in place.
+
+### Secrets are write-only
+
+- No API response, log line, audit line, error or MCP result contains a
+  stored secret. Responses say which secrets are set (`"secrets": {"url":
+  true}`); the page shows "Set" with a Replace button.
+- An edit that leaves a secret out keeps it; an empty string removes an
+  optional one; a value replaces it. A secret the kind does not take is
+  dropped.
+- Errors from validation and from a test are passed through a scrubber that
+  replaces every secret value of that destination with `[redacted]` and
+  removes the secret file paths and file field names. URLs in errors are
+  already only scheme and host (`internal/alert`).
+- Deleting a destination or turning the heartbeat off removes its secret
+  files.
+- The audit line names the destination and what changed, never a value:
+  `alerts.destination.change webhook:phone (ntfy): name, URL replaced`.
+
+### API
+
+All under the session, admin role:
+
+| Route | Does |
+| --- | --- |
+| `GET /api/settings/alerts` | Source, read-only flag, remind hours, the destinations and the heartbeat, with which secrets are set |
+| `POST /api/settings/alerts/destinations` | Add one (201) |
+| `PUT /api/settings/alerts/destinations/{id}` | Change one |
+| `DELETE /api/settings/alerts/destinations/{id}` | Remove one and its secrets |
+| `POST /api/settings/alerts/destinations/{id}/test` | Send a test to that one; the result in words |
+| `PUT /api/settings/alerts/remind` | `{"remindHours": n}` |
+| `PUT`, `DELETE /api/settings/heartbeat` | Set, turn off |
+| `POST /api/settings/heartbeat/test` | Report in now |
+
+A destination's id is `webhook:<name>` or `email` (there is one email
+destination). A webhook cannot be changed into email or back; delete and add.
+The page's `remind_hours` also applies with no destination, to browsers with
+notifications on.
+
+### Who can change it
+
+- Only an admin may change or test; `GET /api/settings/alerts` is admin-only
+  too. A viewer sees destination names and kinds through `GET /api/alerts`,
+  as before, and no controls.
+- Admin API keys may change and test (they already may change shares).
+- OAuth app tokens may read but not change or test, whatever their scope:
+  where alerts go decides where the server sends data, which is not a power
+  an app connected for MCP should get by being approved once.
+- No MCP tool reads or sets a destination or a secret.
+- The CLI has no `alerts add|set|rm`: it would need its own secret entry
+  (secrets on a command line end up in shell history and `ps`), and the page
+  already does it under the change lock. `diskyard alerts` says "Set on the
+  Alerts page of the web console." for destinations set there.
+- The demo (`App.NoOutbound`) refuses every change and test with "This demo
+  sends nothing anywhere, so where alerts go cannot be set here.", runs no
+  heartbeat, and writes no `settings.json` or `secrets/`; with nothing set,
+  its alert checks have no destination to send to.
+  The page is still shown so visitors can see it.
+
+### What an admin can make the server call
+
+Setting a destination makes diskyard, running as root, call out. The rules
+are those of the config file, applied the same way:
+
+- Webhooks (ntfy, Discord, Slack, Gotify, Pushover, Telegram, Apprise, JSON):
+  an HTTPS POST to any host and port, or plain HTTP only to a loopback,
+  private (RFC 1918, fc00::/7) or link-local address written as an IP. A host
+  name over HTTP, `localhost` included, is refused. Redirects are not
+  followed. The body is diskyard's alert text; only the status code is read,
+  and only it is reported back, so the page cannot be used to read another
+  server's responses.
+- Email: SMTP to any host and port with STARTTLS or TLS; no encryption only
+  to this machine.
+- Heartbeat (Uptime Kuma, Healthchecks, Gatus): the same HTTPS/HTTP rule,
+  redirects not followed, status only.
+
+So an admin can make the server send a request with fixed content to an
+address on the private network or the internet and learn whether it answered
+with success. That is less than an admin can already do (an admin can share
+any folder), and it is the same as the config file allows. It cannot make
+diskyard read a reply, follow a redirect to another address, or reach a
+host name over plain HTTP.
+
 ## Connected clients
 
 `clients.Probe(ctx, runner, fs)` (`internal/clients`) answers "who is

@@ -90,6 +90,10 @@ type App struct {
 	// PushOff turns Web Push notifications off: no key is made, nothing is
 	// sent and subscribing is refused. Demo mode sets it.
 	PushOff bool
+	// NoOutbound refuses every setting that would make the server send
+	// something somewhere (alert destinations, the heartbeat) and their
+	// tests. Demo mode sets it.
+	NoOutbound bool
 	// PushClient, when set, replaces the HTTP client that posts to push
 	// services (tests).
 	PushClient *http.Client
