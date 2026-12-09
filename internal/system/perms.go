@@ -741,9 +741,12 @@ func addName(list []string, s string) []string {
 	return list
 }
 
-func (n *InsideCount) fail(s string)     { n.Failed++; n.Failures = addName(n.Failures, s) }
-func (n *InsideCount) skip(s string)     { n.Skipped++; n.SkippedNames = addName(n.SkippedNames, s) }
-func (n *InsideCount) hardLink(s string) { n.HardLinks++; n.HardLinkNames = addName(n.HardLinkNames, s) }
+func (n *InsideCount) fail(s string) { n.Failed++; n.Failures = addName(n.Failures, s) }
+func (n *InsideCount) skip(s string) { n.Skipped++; n.SkippedNames = addName(n.SkippedNames, s) }
+func (n *InsideCount) hardLink(s string) {
+	n.HardLinks++
+	n.HardLinkNames = addName(n.HardLinkNames, s)
+}
 
 // FolderIdent is which folder a path led to: its filesystem and inode.
 type FolderIdent struct {
@@ -1100,7 +1103,6 @@ func (s *System) walkEntry(fd int, path, name string, depth int, dev uint64, o w
 	}
 	return nil
 }
-
 
 // --- words ---
 
