@@ -477,6 +477,28 @@ func loadDevSnapshots(file string) ([]SnapshotConfig, error) {
 	return list, nil
 }
 
+// loadDevReplications reads the fake host's replications.json, the
+// "replications" block of a config on its own. A missing file means none.
+func loadDevReplications(file string) ([]ReplicationConfig, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []ReplicationConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&list); err != nil {
+		return nil, fmt.Errorf("dev replications file replications.json is damaged: %w", err)
+	}
+	if err := ValidateReplications(list); err != nil {
+		return nil, fmt.Errorf("dev replications file replications.json: %w", err)
+	}
+	return list, nil
+}
+
 // DevSambaStub is the stand-in for /etc/samba/smb.conf that DevHost writes.
 const DevSambaStub = "# Stand-in for /etc/samba/smb.conf in diskyard dev mode.\n[global]\n\tworkgroup = WORKGROUP\n"
 
@@ -526,6 +548,9 @@ func DevHost(dir string) (*System, error) {
 		return nil, err
 	}
 	if cfg.Snapshots, err = loadDevSnapshots(filepath.Join(abs, "snapshots.json")); err != nil {
+		return nil, err
+	}
+	if cfg.Replications, err = loadDevReplications(filepath.Join(abs, "replications.json")); err != nil {
 		return nil, err
 	}
 	if cfg.Alerts, err = loadDevAlertsConfig(filepath.Join(abs, "config-alerts.json")); err != nil {

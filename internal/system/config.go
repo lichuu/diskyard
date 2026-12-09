@@ -59,6 +59,9 @@ type Config struct {
 	// dataset or Btrfs subvolume of its own, with how many of each period
 	// to keep (see DESIGN.md, "Datasets, limits and snapshots").
 	Snapshots []SnapshotConfig `json:"snapshots,omitempty"`
+	// Replications send a share's snapshots to another pool or another
+	// server (see DESIGN.md, "Replication to another server").
+	Replications []ReplicationConfig `json:"replications,omitempty"`
 	// Alerts, when set, sends problems to webhooks or email
 	// (internal/alert). Only "diskyard serve" sends them.
 	Alerts *alert.Config `json:"alerts,omitempty"`
@@ -400,7 +403,10 @@ func (c *Config) Validate() error {
 	if err := ValidateMaintenance(c.Maintenance); err != nil {
 		return err
 	}
-	return ValidateSnapshots(c.Snapshots)
+	if err := ValidateSnapshots(c.Snapshots); err != nil {
+		return err
+	}
+	return ValidateReplications(c.Replications)
 }
 
 // LoadConfig reads a JSON config file on top of the defaults. Unknown keys are
