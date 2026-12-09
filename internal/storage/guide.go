@@ -286,6 +286,9 @@ func BuildGuide(rep Report, req GuideRequest) (Guide, error) {
 		return Guide{}, err
 	}
 	g := Guide{Action: req.Action, Pool: PoolRef{Kind: p.Kind, Name: p.Name}, Steps: []Step{}, Docs: []string{}, Disks: []string{}}
+	// LVM, and replacing a mergerfs branch, have no worked-out steps
+	// whatever the disk: say so before one is picked.
+	diskless := len(req.Disks) == 0 && (p.Kind == "lvm" || (p.Kind == "mergerfs" && req.Action == "replace"))
 	var m *Member
 	switch req.Action {
 	case "replace":
@@ -293,11 +296,11 @@ func BuildGuide(rep Report, req GuideRequest) (Guide, error) {
 			return Guide{}, err
 		}
 		g.Member = m.Name
-		if len(req.Disks) != 1 {
+		if len(req.Disks) != 1 && !diskless {
 			return Guide{}, refuse("give one new disk")
 		}
 	case "add":
-		if len(req.Disks) == 0 {
+		if len(req.Disks) == 0 && !diskless {
 			return Guide{}, refuse("give the new disk")
 		}
 	default:

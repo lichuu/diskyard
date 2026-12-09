@@ -121,6 +121,8 @@ export interface Volume {
   filesystem: string;
   dataset: string;
   subvolumeId: number;
+  // The storage pool the folder is on; null when none, absent on an older server.
+  pool?: PoolRef | null;
   usedBytes: number | null;
   limitBytes: number | null;
   snapshotsBytes: number | null;
@@ -266,6 +268,18 @@ export interface Disk {
   rotational: boolean | null;
   transport: string;
   health: DiskHealth | null;
+  // Absent on an older server.
+  byId?: string;
+  partTable?: string;
+  // The pools the disk, or something on it, is in.
+  pools?: PoolRef[];
+  // What is on a disk that is in no pool; "" when nothing lsblk shows.
+  holds?: string;
+}
+
+export interface PoolRef {
+  kind: string;
+  name: string;
 }
 
 export interface PoolMember {
@@ -276,6 +290,26 @@ export interface PoolMember {
   readErrors: number | null;
   writeErrors: number | null;
   checksumErrors: number | null;
+  // The whole disk the member is on; "" when none is known.
+  disk?: string;
+  group?: string;
+  devid?: number;
+  flushErrors?: number | null;
+  generationErrors?: number | null;
+}
+
+export interface LogicalVolume {
+  name: string;
+  sizeBytes: number | null;
+  layout: string;
+  state: string;
+  active: boolean;
+  health: string;
+  mountpoint: string;
+  pool: string;
+  syncPercent: number | null;
+  dataPercent: number | null;
+  metadataPercent: number | null;
 }
 
 export interface PoolCheck {
@@ -288,7 +322,7 @@ export interface PoolCheck {
 
 export interface Pool {
   name: string;
-  kind: 'zfs' | 'mdadm' | 'snapraid' | 'mergerfs';
+  kind: 'zfs' | 'mdadm' | 'snapraid' | 'mergerfs' | 'btrfs' | 'lvm';
   state: 'healthy' | 'degraded' | 'failed' | 'unknown';
   summary: string;
   sizeBytes: number | null;
@@ -297,6 +331,15 @@ export interface Pool {
   members: PoolMember[];
   lastCheck: PoolCheck | null;
   mountpoint: string;
+  uuid?: string;
+  // A Btrfs filesystem's profiles ("raid1").
+  profile?: string;
+  // A ZFS pool's vdev kind or an mdadm array's level.
+  layout?: string;
+  // An LVM volume group's logical volumes.
+  volumes?: LogicalVolume[];
+  // Which disk guidance the page offers; absent on an older server.
+  guidance?: { replace: string[]; add: boolean };
   // Routine operations (scrub, check, sync); absent on an older server.
   operations?: PoolOperation[];
   running?: PoolRunning | null;
@@ -344,8 +387,46 @@ export interface StorageReport {
   disks: Disk[] | null;
   pools: Pool[];
   problems: string[];
-  sources: { name: string; available: boolean; error: string }[];
+  sources: { name: string; available: boolean; error: string; note?: string }[];
   checkedAt?: string;
+}
+
+// ---- disk guidance (GET /api/storage/guide) ----
+
+export interface GuideCandidate {
+  name: string;
+  path: string;
+  byId: string;
+  sizeBytes: number | null;
+  model: string;
+  serial: string;
+  offered: boolean;
+  reason: string;
+}
+
+export interface GuideStep {
+  text: string;
+  command?: string;
+  file?: string;
+  line?: string;
+  warning?: string;
+  optional?: boolean;
+}
+
+export interface Guide {
+  action: 'replace' | 'add';
+  pool: PoolRef;
+  member?: string;
+  disks: string[];
+  supported: boolean;
+  summary: string;
+  steps: GuideStep[];
+  docs: string[];
+}
+
+export interface GuideView {
+  candidates: GuideCandidate[];
+  guide: Guide | null;
 }
 
 // ---- audit log (GET /api/audit) ----

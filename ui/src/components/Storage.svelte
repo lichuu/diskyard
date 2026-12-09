@@ -3,7 +3,8 @@
   import { api } from '../lib/api';
   import { fail, onLive } from '../lib/store.svelte';
   import { ago, bytes, runtime } from '../lib/format';
-  import type { Disk, Pool, PoolCheck, StorageReport } from '../lib/types';
+  import type { Disk, LogicalVolume, Pool, PoolCheck, PoolMember, StorageReport } from '../lib/types';
+  import DiskGuide from './DiskGuide.svelte';
   import PoolCare from './PoolCare.svelte';
 
   let report = $state<StorageReport | null>(null);
@@ -32,7 +33,36 @@
     return () => clearTimeout(t);
   });
 
-  const kinds: Record<string, string> = { zfs: 'ZFS', mdadm: 'Linux RAID', snapraid: 'SnapRAID', mergerfs: 'mergerfs' };
+  const kinds: Record<string, string> = { zfs: 'ZFS', mdadm: 'Linux RAID', snapraid: 'SnapRAID', mergerfs: 'mergerfs', btrfs: 'Btrfs', lvm: 'LVM' };
+  const kindLong: Record<string, string> = { zfs: 'ZFS pool', mdadm: 'Linux RAID array', snapraid: 'SnapRAID array', mergerfs: 'mergerfs pool', btrfs: 'Btrfs filesystem', lvm: 'LVM volume group' };
+
+  // The tag beside a pool's name: its kind, and how it keeps copies.
+  function tag(p: Pool): string {
+    const how = p.profile || (p.layout && p.layout !== 'disk' && p.layout !== 'mixed' ? p.layout : '');
+    return [kinds[p.kind] ?? p.kind, how].filter(Boolean).join(' ');
+  }
+
+  // A disk guidance dialog: replacing a member, or adding a disk (member '').
+  let guiding = $state<{ pool: Pool; member: string } | null>(null);
+
+  function where(d: Disk): string {
+    if (d.pools?.length) return `In ${d.pools.map((r) => `${kindLong[r.kind] ?? r.kind} ${r.name}`).join(', ')}`;
+    if (d.holds) return `Not in a pool; holds ${d.holds}`;
+    if (d.holds === '') return 'Not in a pool; nothing on it';
+    return '';
+  }
+
+  function lvText(v: LogicalVolume): string {
+    const layout = v.layout === 'thin-pool' ? 'thin pool' : v.layout === 'thin' ? `thin, in ${v.pool}` : v.layout;
+    return [
+      bytes(v.sizeBytes),
+      layout,
+      v.layout === 'thin-pool' && v.dataPercent != null ? `${Math.round(v.dataPercent)}% of data used` : '',
+      v.layout === 'thin-pool' && v.metadataPercent != null ? `${Math.round(v.metadataPercent)}% of metadata` : '',
+      v.syncPercent != null && v.syncPercent < 100 ? `${v.syncPercent.toFixed(1)}% in sync` : '',
+      v.active ? '' : 'not active',
+    ].filter(Boolean).join(', ');
+  }
   const checks: Record<string, string> = { scrub: 'scrub', sync: 'sync', check: 'check', rebuild: 'rebuild' };
 
   function kindOf(d: Disk): string {
@@ -56,8 +86,8 @@
   // The server's sentence for a healthy pool opens with "Healthy: ", which
   // the state beside the name has just said.
   function said(p: Pool): string {
-    const m = p.state === 'healthy' ? /^Healthy: (all \d+ .*)$/s.exec(p.summary) : null;
-    return m ? 'A' + m[1].slice(1) : p.summary;
+    const m = p.state === 'healthy' ? /^Healthy: ((?:all \d+|its) .*)$/s.exec(p.summary) : null;
+    return m ? m[1][0].toUpperCase() + m[1].slice(1) : p.summary;
   }
 
   // The maintenance block under the members says how diskyard's own last
@@ -74,11 +104,13 @@
     });
   }
 
-  function errors(m: { readErrors: number | null; writeErrors: number | null; checksumErrors: number | null }): string {
+  function errors(m: PoolMember, kind: string): string {
     const parts = [
       m.readErrors ? `${m.readErrors} read` : '',
       m.writeErrors ? `${m.writeErrors} write` : '',
-      m.checksumErrors ? `${m.checksumErrors} checksum` : '',
+      m.flushErrors ? `${m.flushErrors} flush` : '',
+      m.checksumErrors ? `${m.checksumErrors} ${kind === 'btrfs' ? 'corruption' : 'checksum'}` : '',
+      m.generationErrors ? `${m.generationErrors} generation` : '',
     ].filter(Boolean);
     return parts.length ? `${parts.join(', ')} errors` : '';
   }
@@ -87,8 +119,9 @@
     return p.sizeBytes && p.usedBytes != null ? Math.min(100, (p.usedBytes / p.sizeBytes) * 100) : null;
   }
 
-  // Sources that are simply not installed are not news; ones that failed are.
-  const failedSources = $derived((report?.sources ?? []).filter((s) => s.error));
+  // Sources that are simply not installed are not news; ones that failed, or
+  // were left alone on purpose, are.
+  const failedSources = $derived((report?.sources ?? []).filter((s) => s.error || s.note));
 </script>
 
 <div class="heading">
@@ -117,7 +150,7 @@
         <section class="pool" aria-label={`Pool ${p.name}`}>
           <header>
             <h3>{p.name}</h3>
-            <span class="tag">{kinds[p.kind] ?? p.kind}</span>
+            <span class="tag">{tag(p)}</span>
             <span class="state {p.state}">{p.state === 'unknown' ? 'State not known' : p.state[0].toUpperCase() + p.state.slice(1)}</span>
           </header>
           <p>{said(p)}</p>
@@ -129,15 +162,35 @@
           {#if p.mountpoint}<p class="muted small">Mounted at <span class="path">{p.mountpoint}</span></p>{/if}
           {#if p.members.length}
             <ul class="members">
-              {#each p.members as m (m.role + m.name)}
+              {#each p.members as m, i (m.role + m.name + i)}
                 <li>
                   <span class="path">{m.name}</span>
+                  {#if m.disk && m.disk !== m.name}<span class="muted small">on {m.disk}</span>{/if}
                   <span class="muted small">{m.role}</span>
                   <span class="state {m.state === 'healthy' || m.state === 'spare' ? 'healthy' : m.state === 'unknown' ? 'unknown' : 'degraded'}">{m.state}</span>
-                  {#if errors(m)}<span class="small bad">{errors(m)}</span>{/if}
+                  {#if errors(m, p.kind)}<span class="small bad">{errors(m, p.kind)}</span>{/if}
+                  {#if p.guidance?.replace.includes(m.name) && (m.name !== 'missing' || i === p.members.findIndex((x) => x.name === 'missing'))}
+                    <button class="btn quiet small" type="button" onclick={() => (guiding = { pool: p, member: m.name })}>How to replace this disk</button>
+                  {/if}
                 </li>
               {/each}
             </ul>
+          {/if}
+          {#if p.volumes?.length}
+            <p class="muted small sub">Logical volumes</p>
+            <ul class="members volumes" aria-label={`Logical volumes of ${p.name}`}>
+              {#each p.volumes as v (v.name)}
+                <li>
+                  <span class="path">{v.name}</span>
+                  <span class="muted small">{lvText(v)}</span>
+                  {#if v.mountpoint}<span class="muted small">at <span class="path">{v.mountpoint}</span></span>{/if}
+                  <span class="state {v.state === 'healthy' ? 'healthy' : v.state === 'failed' ? 'failed' : v.state === 'inactive' ? 'unknown' : 'degraded'}">{v.state}</span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if p.guidance?.add}
+            <div class="guide-add"><button class="btn quiet small" type="button" onclick={() => (guiding = { pool: p, member: '' })}>How to add a disk</button></div>
           {/if}
           <PoolCare pool={p} changed={() => load(false, true)} />
         </section>
@@ -158,6 +211,7 @@
             <span class="name">{d.model || d.name}</span>
             <span class="path">{d.path}</span>
             {#if d.serial}<span class="note">Serial {d.serial}</span>{/if}
+            {#if where(d)}<span class="note">{where(d)}</span>{/if}
           </div>
           <div>
             <span class="strongish">{bytes(d.sizeBytes)}</span>
@@ -189,6 +243,8 @@
   {/if}
 
   {#each failedSources as s (s.name)}
-    <p class="muted small footnote">{s.name}: {s.error}</p>
+    <p class="muted small footnote">{s.name}: {s.error || s.note}</p>
   {/each}
 {/if}
+
+{#if guiding}<DiskGuide pool={guiding.pool} member={guiding.member} onclose={() => (guiding = null)} />{/if}

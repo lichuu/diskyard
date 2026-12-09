@@ -43,6 +43,11 @@ func (a *App) StorageGuide(ctx context.Context, req storage.GuideRequest) (Guide
 	}
 	out := GuideView{Candidates: cands}
 	if len(req.Disks) == 0 {
+		// Where no disk would make a difference (LVM, a mergerfs branch),
+		// the guide that says so comes at once.
+		if g, err := storage.BuildGuide(rep, req); err == nil && !g.Supported {
+			out.Guide = &g
+		}
 		return out, nil
 	}
 	g, err := storage.BuildGuide(rep, req)

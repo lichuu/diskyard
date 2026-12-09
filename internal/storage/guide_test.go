@@ -224,6 +224,8 @@ func TestGuideUnsupported(t *testing.T) {
 	}{
 		{"lvm", GuideRequest{Action: "replace", Pool: "vg0", Member: "sdq1", Disks: []string{"sdx"}}, "lvmraid(7)"},
 		{"lvm add", GuideRequest{Action: "add", Pool: "vg0", Disks: []string{"sdx"}}, "LVM"},
+		{"lvm before a disk is picked", GuideRequest{Action: "replace", Pool: "vg0", Member: "sdq1"}, "lvmraid(7)"},
+		{"mergerfs before a disk is picked", GuideRequest{Action: "replace", Pool: "/mnt/storage", Member: "/mnt/disk1"}, "SnapRAID"},
 		{"mergerfs replace with snapraid", GuideRequest{Action: "replace", Pool: "/mnt/storage", Member: "/mnt/disk2", Disks: []string{"sdx"}}, "SnapRAID"},
 		{"zfs cache device", GuideRequest{Action: "replace", Pool: "vault", Member: "sdf", Disks: []string{"sdx"}}, "cache"},
 		{"mdadm add with a failed member", GuideRequest{Action: "add", Pool: "md0", Disks: []string{"sdx"}}, "replace that first"},
