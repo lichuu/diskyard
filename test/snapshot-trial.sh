@@ -36,7 +36,7 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server rpcbind curl python3 btrfs-progs e2fsprogs attr >/dev/null
+	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server rpcbind curl python3 btrfs-progs e2fsprogs attr acl >/dev/null
 	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
 	smb=smbd
 	if [ "$ID" = ubuntu ]; then
@@ -46,7 +46,7 @@ debian | ubuntu)
 	fi
 	;;
 arch)
-	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl python btrfs-progs e2fsprogs attr >/dev/null
+	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl python btrfs-progs e2fsprogs attr acl >/dev/null
 	smb=smb
 	;;
 *) echo "unknown system $ID"; exit 2 ;;
@@ -141,6 +141,17 @@ if [ "$ZFS" = yes ]; then
 	check "API: a dataset with a 256 MiB limit" want 204 POST folders '{"path":"/mnt/ttank/media","group":"users","mode":"2775","kind":"dataset","limitBytes":268435456}'
 	check "it is mounted, with refquota and the mode asked for" sh -c 'findmnt -n -o SOURCE /mnt/ttank/media | grep -qx ttank/media && test "$(zfs get -Hp -o value refquota ttank/media)" = 268435456 && test "$(stat -c "%G %a" /mnt/ttank/media)" = "users 2775"'
 	check "the sandboxed service sees the new mount" sh -c "nsenter -t \$(systemctl show -p MainPID --value diskyard) -m findmnt /mnt/ttank/media"
+	# folder permissions: a dataset without POSIX access lists, then with them
+	groupadd -f permz
+	zfs create -o acltype=off ttank/perms && chgrp users /mnt/ttank/perms
+	check "ZFS acltype=off: no access lists, and the note names the dataset" jv 'folders/permissions?path=/mnt/ttank/perms' 'not d["acls"] and "ttank/perms" in d["aclNote"] and "acltype=posixacl" in d["aclNote"]'
+	check "ZFS acltype=off: a grant is refused with the reason" want 422 PUT folders/permissions '{"path":"/mnt/ttank/perms","change":{"grant":[{"kind":"group","name":"permz","can":"r"}]}}' acltype
+	check "ZFS acltype=off: the mode still changes" want 200 PUT folders/permissions '{"path":"/mnt/ttank/perms","change":{"othersCan":"none"}}'
+	zfs set acltype=posixacl ttank/perms && zfs set xattr=sa ttank/perms
+	check "ZFS acltype=posixacl: access lists are on" jv 'folders/permissions?path=/mnt/ttank/perms' 'd["acls"] and not d["aclNote"]'
+	check "ZFS acltype=posixacl: a grant is written" want 200 PUT folders/permissions '{"path":"/mnt/ttank/perms","change":{"grant":[{"kind":"group","name":"permz","can":"r"}]}}'
+	check "getfacl reads it" sh -c 'getfacl -cp /mnt/ttank/perms | grep -qx "group:permz:r-x"'
+	zfs destroy ttank/perms
 fi
 journalctl -u 'diskyard-volume@*' --no-pager | grep -E 'Deactivated|Failed|denied' | cut -d' ' -f5- | tail -4 | note
 

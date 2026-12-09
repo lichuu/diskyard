@@ -29,13 +29,13 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 smartmontools attr >/dev/null
+	apt-get install -y -qq --no-install-recommends samba smbclient nfs-kernel-server curl restic borgbackup python3 smartmontools attr acl >/dev/null
 	# The recycle bin module: a separate package before Samba 4.20.
 	apt-get install -y -qq --no-install-recommends samba-vfs-modules >/dev/null 2>&1 || true
 	smb=smbd
 	;;
 arch)
-	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl restic borg python smartmontools >/dev/null
+	pacman -Sy --noconfirm --needed samba smbclient nfs-utils curl restic borg python smartmontools acl >/dev/null
 	smb=smb
 	;;
 *) echo "unsupported distribution $ID"; exit 2 ;;
@@ -143,6 +143,35 @@ check "folder exists with the group and mode asked for" sh -c 'test "$(stat -c "
 got=$(api POST folders '{"path":"/etc/diskyard-nope","group":"users","mode":"2775"}')
 case "$got" in 4*) ok "API: a folder outside the share roots is refused" ;; *) bad "API: folder outside the share roots: got $got" ;; esac
 refuse "nothing was created outside the share roots" test -e /etc/diskyard-nope
+
+# --- folder permissions, changed by the service inside its sandbox, and a
+# share user gaining and losing access over SMB because of them
+groupadd -f permtrial
+check "CLI: folder add for the permissions trial" diskyard folder add /srv/permtest --group users --mode 2775
+perm='{"name":"permtest","path":"/srv/permtest","comment":"","smb":{"enabled":true,"browseable":true,"access":"private","users":{"reader":"rw"},"forceUser":"","forceGroup":"","createMask":"","directoryMask":""},"nfs":{"enabled":false,"clients":[],"fsid":0}}'
+expect "a private share for reader" 200 POST shares "{\"revision\":$(revision),\"share\":$perm}"
+check "SMB: reader lists the share at first" smbclient //127.0.0.1/permtest -U 'reader%read-pass-1' -c ls
+expect "API: give the folder to group permtrial, nothing for everyone else" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"group":"permtrial","groupCan":"rw","othersCan":"none"}}'
+check "the folder has the group and mode asked for" sh -c 'test "$(stat -c "%G %a" /srv/permtest)" = "permtrial 2770"'
+refuse "SMB: reader is locked out by the folder" smbclient //127.0.0.1/permtest -U 'reader%read-pass-1' -c ls
+check "the page warns that the share allows reader but the folder does not" sh -c "curl -s -b $J '$A/folders/permissions?path=/srv/permtest' | grep -q 'reader is allowed into share permtest, but this folder does not let reader in.'"
+expect "API: give reader read and write, and what is made inside" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"grant":[{"kind":"user","name":"reader","can":"rw"}],"defaultGrant":[{"kind":"user","name":"reader","can":"rw"}]}}'
+check "getfacl reads what the sandboxed service wrote" sh -c 'getfacl -cp /srv/permtest | grep -qx "user:reader:rwx" && getfacl -cp /srv/permtest | grep -qx "default:user:reader:rwx" && getfacl -cp /srv/permtest | grep -qx "mask::rwx"'
+check "SMB: reader is back in, and writes" smbclient //127.0.0.1/permtest -U 'reader%read-pass-1' -c 'put /tmp/up.txt reader.txt'
+check "the new file inherited reader's entry" sh -c 'getfacl -cp /srv/permtest/reader.txt | grep -q "^user:reader:rw-"'
+expect "API: take reader off again" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"revoke":[{"kind":"user","name":"reader"}]}}'
+refuse "SMB: reader is locked out again" smbclient //127.0.0.1/permtest -U 'reader%read-pass-1' -c ls
+mkdir -p /srv/permtest/sub && echo x >/srv/permtest/sub/a.txt && ln -sf /etc/hostname /srv/permtest/host-link && ln -sfn /etc /srv/permtest/etc-link
+expect "API: the same change to everything inside" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"othersCan":"r"},"recursive":true}'
+for i in $(seq 20); do api GET folders/permissions/run | grep -q '"outcome":"running"' || break; sleep 1; done
+check "the run finished" sh -c "curl -s -b $J $A/folders/permissions/run | grep -q '\"outcome\":\"done\"'"
+check "everything inside changed; the links and what they point to did not" sh -c 'stat -c %a /srv/permtest/sub | grep -q "5$" && stat -c %a /srv/permtest/sub/a.txt | grep -q "4$" &&test "$(stat -c %a /etc)" = 755 && test "$(stat -c %G /etc/hostname)" = root && ! getfacl -cp /etc | grep -q reader'
+expect "API: a link is refused" 422 PUT folders/permissions '{"path":"/srv/permtest/etc-link","change":{"othersCan":"none"}}'
+expect "API: a share root is refused" 422 PUT folders/permissions '{"path":"/srv","change":{"othersCan":"none"}}'
+expect "API: root is never given a folder" 422 PUT folders/permissions '{"path":"/srv/permtest","change":{"owner":"root"}}'
+check "CLI: folder perms says it in words" sh -c 'diskyard folder perms /srv/permtest | grep -q "group permtrial: read and write"'
+check "the audit log has the before and after" sh -c 'grep "\"action\":\"folder.perms\"" /var/lib/diskyard/audit.log | grep -q "before: owner root"'
+expect "delete the permissions trial share" 200 DELETE "shares/permtest?revision=$(revision)"
 
 # --- the command line, while the service is running (both take the same lock)
 check "CLI: status" sh -c 'diskyard status | grep -qi samba'
