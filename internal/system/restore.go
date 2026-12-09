@@ -759,7 +759,14 @@ func (s *System) copyOut(ctx context.Context, src, dst int, name string) error {
 // copyTree is the fake host's copy: folders, files and links (as links),
 // with modes and modification times; never through a link.
 func copyTree(ctx context.Context, from, to string) error {
-	return filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+	// A folder's mode and times are set once its entries are in, deepest
+	// first, as writing into it changes them.
+	type dirInfo struct {
+		path string
+		fi   fs.FileInfo
+	}
+	var dirs []dirInfo
+	err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -777,6 +784,8 @@ func copyTree(ctx context.Context, from, to string) error {
 			if err := os.Mkdir(target, fi.Mode().Perm()|0o700); err != nil {
 				return err
 			}
+			dirs = append(dirs, dirInfo{target, fi})
+			return nil
 		case fi.Mode()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(p)
 			if err != nil {
@@ -792,6 +801,19 @@ func copyTree(ctx context.Context, from, to string) error {
 		}
 		return os.Chtimes(target, fi.ModTime(), fi.ModTime())
 	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		d := dirs[i]
+		if err := os.Chmod(d.path, d.fi.Mode().Perm()); err != nil {
+			return err
+		}
+		if err := os.Chtimes(d.path, d.fi.ModTime(), d.fi.ModTime()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func copyFile(from, to string, perm fs.FileMode) error {

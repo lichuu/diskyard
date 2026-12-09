@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs the integration tests against real Samba on each supported distribution:
 # the generated files, share accounts, and the OAuth flow for MCP clients over
-# a real listener ending in a share made through MCP that testparm accepts.
-# The test binary is built once, statically, and copied into a throwaway
+# a real listener ending in a share made through MCP that testparm accepts,
+# and a restore from a snapshot with the distribution's own cp (Btrfs itself:
+# test/restore-btrfs.sh). The test binary is built once, statically, and copied into a throwaway
 # container per distribution, where it runs as root so it may create accounts.
 set -eu
 cd "$(dirname "$0")/.."

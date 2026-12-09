@@ -1,9 +1,13 @@
 # Datasets, size limits and snapshots
 
 Recipes: `snapshots`, `snapshots-phone`, `snapshot-switches`, `new-dataset`,
-`new-dataset-phone` in `../all`. All run against the demo, whose `media` share
-is a ZFS dataset with a limit, a schedule and snapshots, whose `archive` share
-is a Btrfs subvolume with quotas off, and whose other shares are plain folders.
+`new-dataset-phone`, and for restoring `snapshot-browse` (with `-wide`,
+`-fold`, `-phone`, `-narrow`), `snapshot-restore`, `snapshot-restore-beside`,
+`snapshot-refused` and `snapshot-viewer` in `../all`. All but the last run
+against the demo, whose `media` share is a ZFS dataset with a limit, a
+schedule and snapshots, whose `archive` share is a Btrfs subvolume with quotas
+off, and whose other shares are plain folders. `snapshot-viewer` runs on the
+plain dev instance, because the demo makes no API keys.
 
 ## What to look for
 
@@ -29,8 +33,31 @@ is a Btrfs subvolume with quotas off, and whose other shares are plain folders.
   more than a plain folder, `Make it as` appears; a kind that can have a limit
   adds `Size limit in GB`.
 
+- **Browsing a snapshot.** Each snapshot row has Browse (admins only) beside
+  Delete; recipes click the first one by selector. Browsing replaces the list
+  with breadcrumbs (`All snapshots`, the share, its folders) and `As it was
+  ... Read-only.` The demo's media snapshots hold `Films/` (`Holiday
+  2025.mkv`, and `Wedding.mkv`, deleted since), `Music/` and `Notes.txt`
+  (changed since); archive's hold `Garden shed/`, `Kitchen 2024/` and
+  `report.docx` (changed since). A folder name is a button that opens it.
+- **Restoring.** Each row has `Restore NAME` (its accessible name). The
+  confirm says `NAME from <day> <time> will be put back in FOLDER. Nothing
+  that is there now is changed.` and its button is `Restore`. The result comes
+  as a message and stays above the list as `Last restore, ...`: `Put
+  Wedding.mkv back in Films.` for a free name, `... as Notes (from YYYY-MM-DD
+  HH-MM).txt, beside the one there now.` when the name is taken. The demo
+  allows 20 restores per share until its reset. While one runs, its row says
+  `Restoring…` and the other Restore buttons are off.
+- **Refused.** A path with `..`, an absolute path, an empty one (the whole
+  share) and the snapshot folder itself get 422 from
+  `POST shares/{name}/snapshots/{snapshot}/restore`; a viewer gets 403 from it
+  and from both GETs.
+
 ## Not provable here
 
-The demo's snapshots are invented. Real ZFS and Btrfs behaviour, Previous
-Versions in Windows and snapshots over a real NFS mount are the real-machine
-trial's job (`test/snapshot-trial.sh`).
+The demo's snapshots are invented, and its restore is a copy in Go, not cp.
+Real ZFS and Btrfs behaviour, cp keeping owner, times and Windows ACLs, a
+link swapped in on a real filesystem, Previous Versions in Windows and
+snapshots over a real NFS mount are the real-machine trial's job
+(`test/snapshot-trial.sh`); `go test ./internal/system` runs the real cp
+against a temporary folder.

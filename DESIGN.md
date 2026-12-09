@@ -2013,6 +2013,131 @@ against the output of the round-5 binary).
   accepts a recycle bin share beside ordinary ones, and that `testparm -s`
   shows it with its recycle options and one `vfs objects` line.
 
+## Restoring from a snapshot
+
+An admin browses a snapshot of a share (see "Round 8: datasets, limits and
+snapshots") and copies one file or folder back into the live share, at the
+same place. Nothing in the share is ever replaced, merged into or removed.
+
+- **No rollback.** diskyard does not roll a share back to a snapshot
+  (`zfs rollback`, or swapping a Btrfs subvolume). It throws away every
+  change since, for every user, cannot be undone, and on ZFS also destroys
+  every newer snapshot. A restore of the top folder is refused for the same
+  reason: "Choose a file or folder in the snapshot to restore; diskyard
+  does not roll a whole share back."
+- **Browsing.** `GET /api/shares/{name}/snapshots/{snapshot}/files?path=`
+  lists one folder of the snapshot's files (`.zfs/snapshot/NAME` or
+  `.snapshots/NAME` in the share's folder): name, kind (folder, file, link,
+  other), size, modified time, a link's target and whether it can be
+  restored (not "other" kinds, such as devices and sockets, nor names that
+  are not UTF-8). Folders first, then names in case-insensitive order; at
+  most 1000 entries (`total` says how many there are, `more` that there
+  were more than 200 000 to count). Snapshots are read-only, so the page
+  says so once rather than per row.
+- **Admin only, browsing too.** Viewers see folder names in the folder
+  picker but never file names, and a snapshot is a share's files. So both
+  GETs (`.../files` and `GET /api/shares/{name}/restore`) are in
+  `adminGETs`, and the restore is an admin change like any other. The page
+  shows Browse only to admins.
+- **Paths.** `path` is relative to the snapshot's top: no NUL, no leading
+  `/`, no empty, `.` or `..` component, no component over 255 bytes. The
+  snapshot's own folder (`.zfs`, `.snapshots`) and diskyard's private copy
+  folders are refused at the top. Both the snapshot folder and the
+  destination folder are opened one component at a time from `/` with
+  `O_NOFOLLOW|O_DIRECTORY`, so a symbolic link anywhere on either path is
+  refused ("... is a symbolic link; diskyard never follows links there.").
+  What is restored may itself be a link: it is copied as a link.
+- **Where it goes.** The same folder in the share, which must still exist
+  ("restore the folder itself instead" when it does not). Under its own
+  name when that is free; otherwise beside it as `NAME (from YYYY-MM-DD
+  HH-MM).EXT`, in the server's time zone, with `, 2`, `, 3` up to 99 when
+  that is taken too. The extension is kept when the name has a dot that is
+  not its first character and the extension is at most 10 characters
+  without spaces. No character in it is invalid on Windows, and it is cut
+  to 255 bytes on a UTF-8 boundary.
+- **The copy.** `cp -a --preserve=xattr --reflink=auto
+  --no-target-directory -- /proc/self/fd/3/NAME /proc/self/fd/4/NAME`, run
+  by absolute path from the allowlist with no shell. Descriptor 3 is the
+  opened snapshot folder and 4 a private folder `.diskyard-restore-<12
+  letters>` (mode 0700) that diskyard makes inside the destination folder,
+  so cp never sees a path a client could swap. `-a` keeps owner, group,
+  mode, times and links as links; `--preserve=xattr` makes a failure to
+  copy an extended attribute an error, where plain `-a` drops
+  `security.NTACL` (the Windows ACL Samba keeps) without a word when it
+  cannot set it. `--reflink=auto` shares blocks on Btrfs and copies
+  elsewhere. `-T` and the empty private folder matter: cp onto an existing
+  folder merges into it, and cp onto a planted link follows it. GNU cp 9.1
+  (Debian 12), 9.4 (Ubuntu 24.04), 9.5 (Ubuntu 25.10), 9.7 (Debian 13,
+  Ubuntu 26.04) and 9.12 (Arch) behave the same, with names that start with
+  a dash or hold a newline; uutils cp 0.10 (shipped but not the default on
+  Ubuntu 26.04) also fails on the attribute it cannot set.
+- **Into place.** The copy is moved from the private folder to its name
+  with `renameat2(RENAME_NOREPLACE)`; when the name was taken meanwhile,
+  the next name is tried. Where the filesystem does not support it (ZFS
+  before 2.2), a file or link is placed with `linkat` (which never
+  replaces) then unlinked from the private folder, and a folder with
+  `renameat` after checking the name is free: the one thing that could be
+  replaced is an empty folder made in that instant. Then the private folder
+  is removed; on failure the partial copy goes with it.
+- **Room.** Before copying, diskyard adds up the allocated size of what is
+  restored (without following links) and compares it with the free space
+  of the destination's filesystem, and with the share's limit less what it
+  uses. Short of room it refuses in words: "Films needs about 4.2 GB, and
+  media has only 1.1 GB free. Make room first, or restore something
+  smaller." On Btrfs there is no check: the copy shares its blocks with
+  the snapshot.
+- **Where it runs.** A copy can take hours, and the web service is
+  sandboxed and may restart, so it never makes one. It writes the request
+  to `<state>/snapshots/<share>/restore/request.json` and starts
+  `diskyard-restore@<share>.service` with `systemctl start --no-block`.
+  This is a unit of its own rather than `diskyard-volume@`, which the web
+  service waits for (two minutes at most) and which needs no xattr or
+  ownership capabilities. The restore unit is keyed by share like
+  `diskyard-snapshot@`, so starting it again while it runs does nothing.
+  It has no mount namespace (a ZFS snapshot is mounted when it
+  is opened, and that mount must be the host's), and the capabilities a
+  faithful copy needs: `CAP_SYS_ADMIN` (for `security.*` attributes),
+  `CAP_CHOWN`, `CAP_FOWNER`, `CAP_FSETID` and `CAP_DAC_*`. The command line
+  (`diskyard snapshot restore`), the stdio MCP server and the fake host
+  copy in their own process.
+- **One at a time.** The run holds the share's restore lock
+  (`<state>/snapshots/<share>/restore/lock`). A second restore is refused
+  while one runs ("A restore into media is going on; wait for it to
+  finish, then restore again."), and so is deleting the snapshot it reads
+  from. A scheduled prune does not wait for it: the restore then fails and
+  removes its partial copy. A record that says running while nobody holds
+  the lock reads as failed after a minute; the next restore removes the
+  private folder a killed one left.
+- **The record.** `restore.json` keeps the share's latest restore: share,
+  snapshot, when it was taken, path, kind, the folder it went into, the
+  name it was given, bytes, who asked, the unit, start and end, outcome
+  (running, ok, failed) and a sentence: "Put report.docx back in
+  Projects." or "Put report.docx back in Projects as report (from
+  2026-03-01 02-00).docx, beside the one there now." The page reads it
+  through `GET /api/shares/{name}/restore`, so a reload shows the same
+  restore running, then how it ended.
+- **Audit.** `snapshot.restore`, target `share@snapshot:path -> placed`
+  (placed is the path in the share it was given), by the admin who asked,
+  when it ends; a refusal is audited at once.
+- **Page.** Each snapshot row has Browse. Browsing replaces the list with
+  breadcrumbs back (All snapshots, the share, its folders) and "As it was
+  3 days ago, on 9 Dec 2026, 02:00. Read-only." Each row has Restore,
+  confirmed with one sentence ("report.docx from 1 March 02:00 will be put
+  back in Projects. Nothing that is there now is changed."). While it runs
+  the row says Restoring and the other Restore buttons are off; the result
+  comes as a message.
+- **CLI and MCP.** `diskyard snapshot ls SHARE SNAPSHOT [PATH] [--json]`,
+  `diskyard snapshot restore SHARE SNAPSHOT PATH` (with `--` before a path
+  that starts with a dash) and `diskyard snapshot restore-run SHARE` (what
+  the unit runs). MCP has `restore_from_snapshot` as a change tool, offered
+  only with allow-changes. There is no MCP tool that lists a snapshot's
+  files, because no MCP tool shows file names anywhere else.
+- **Demo.** The demo's media and archive shares hold a few pretend files,
+  and every pretend snapshot holds them as they were: some deleted since,
+  some changed. A restore copies within the demo's own folder, in the
+  background, and at most 20 per share until the next reset, which puts
+  the files back as they were.
+
 ## API keys and MCP over HTTP
 
 The HTTP API needed a browser session and `diskyard mcp` needed stdio, so an

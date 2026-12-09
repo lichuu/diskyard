@@ -81,6 +81,43 @@ sudo diskyard snapshot take media
 sudo diskyard snapshot list media
 ```
 
+### Get a file back from a snapshot
+
+1. Open the share on the page and choose Snapshots.
+2. Choose Browse beside the snapshot from before the file was lost or
+   changed.
+3. Open folders until you see the file or folder.
+4. Choose Restore, then Restore again to confirm.
+
+The copy goes back to the same folder in the share. Nothing that is there
+now is changed: if the name is taken, the copy is put beside it as, for
+example, `report (from 2026-03-01 02-00).docx`. Owner, group, permissions,
+times and extended attributes (Windows ACLs too) are kept, and links inside
+a folder stay links.
+
+From a terminal:
+
+```sh
+sudo diskyard snapshot list media
+sudo diskyard snapshot ls media diskyard-daily_2026-03-01_02.00.00Z Films
+sudo diskyard snapshot restore media diskyard-daily_2026-03-01_02.00.00Z "Films/Holiday.mkv"
+```
+
+Put `--` before a path that starts with a dash.
+
+- Only an admin can browse or restore. File names can be private, so a
+  viewer sees only the list of snapshots.
+- One restore at a time per share. A large one keeps running if you close
+  the page, and the page shows how it ended when you come back.
+- diskyard checks there is room first. On Btrfs the copy shares its blocks
+  with the snapshot, so it takes almost no room.
+- There is no way to roll a whole share back. It would throw away every
+  change made since, for everyone, and cannot be undone. Restore what you
+  need instead.
+
+The restore runs in `diskyard-restore@.service`, which is installed with
+diskyard.
+
 ### What diskyard deletes
 
 - Scheduled snapshots are named `diskyard-<period>_<UTC time>`. diskyard

@@ -163,6 +163,45 @@ export interface SnapshotList {
   checkedAt: string;
 }
 
+// One folder of a snapshot (GET shares/NAME/snapshots/SNAP/files?path=).
+export interface SnapshotEntry {
+  name: string;
+  kind: 'folder' | 'file' | 'link' | 'other';
+  sizeBytes: number | null;
+  modified: string | null;
+  target?: string;
+  canRestore: boolean;
+}
+
+// A share's latest restore from a snapshot (GET shares/NAME/restore).
+export interface RestoreRecord {
+  share: string;
+  snapshot: string;
+  taken: string | null;
+  path: string;
+  kind: string;
+  into: string;
+  name: string;
+  bytes: number | null;
+  by: string;
+  unit: string;
+  started: string;
+  finished: string | null;
+  outcome: 'running' | 'ok' | 'failed';
+  result: string;
+}
+
+export interface SnapshotFiles {
+  share: string;
+  snapshot: string;
+  taken: string | null;
+  path: string;
+  entries: SnapshotEntry[] | null;
+  total: number;
+  more: boolean;
+  restore: RestoreRecord | null;
+}
+
 // How a folder that does not exist yet could be made (GET folders/options).
 export interface FolderOption {
   kind: 'directory' | 'dataset' | 'subvolume';

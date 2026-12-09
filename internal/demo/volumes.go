@@ -252,6 +252,16 @@ func writeSampleFiles(sys *system.System, path, kind string, files []sampleFile,
 			return err
 		}
 	}
+	// The folders are as old as their files.
+	err = filepath.WalkDir(host, func(p string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || p == host {
+			return err
+		}
+		return os.Chtimes(p, then, then)
+	})
+	if err != nil {
+		return err
+	}
 	v := system.Volume{Path: path, Kind: kind}
 	for _, s := range snaps {
 		if err := sys.WriteFakeSnapshotFiles(v, s.Name); err != nil {
