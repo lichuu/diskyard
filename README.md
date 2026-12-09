@@ -121,8 +121,22 @@ they can only read until you allow changes. See
 
 ## Install
 
-You need Debian (including Proxmox VE), Ubuntu or Arch, with Samba and, for
-NFS, the kernel NFS server installed.
+You need Debian 12 or later (including Proxmox VE), Ubuntu 24.04 or later,
+or Arch, with Samba and, for NFS, the kernel NFS server.
+
+**From a package.** Each release has a `.deb`, an Arch package and a
+tarball for amd64 and arm64, with `SHA256SUMS`. Download the one for your
+system and `SHA256SUMS`, then:
+
+    sha256sum --check --ignore-missing SHA256SUMS
+    sudo apt install ./diskyard_1.2.3_amd64.deb     # or: sudo pacman -U diskyard-1.2.3-1-x86_64.pkg.tar.zst
+    sudo diskyard passwd                            # sets the admin password, writes /etc/diskyard/config.json
+    sudo diskyard setup                             # adds the include line to smb.conf
+    sudo systemctl enable --now diskyard
+
+The package installs Samba with it and starts nothing by itself.
+
+**From source**, as root:
 
     make build                         # needs only Docker; or: go build ./cmd/diskyard
     install -m 0755 diskyard /usr/local/bin/
@@ -134,17 +148,20 @@ NFS, the kernel NFS server installed.
     systemctl daemon-reload
     systemctl enable --now diskyard
 
-It listens on `127.0.0.1:8480`. Put a TLS reverse proxy in front of it and
-sign in with the admin password. Shares may only live under the `share_roots`
-in the config (`/mnt` and `/srv` by default); see
-`packaging/config.example.json`.
+It listens on `127.0.0.1:8480`. Put a TLS reverse proxy in front of it, or
+give it a certificate (`tls_cert` and `tls_key` in the config) and let it
+serve HTTPS itself, then sign in with the admin password. Shares may only
+live under the `share_roots` in the config (`/mnt` and `/srv` by default);
+see `packaging/config.example.json`.
 
 The recycle bin uses a Samba module that Ubuntu 24.04 and Debian 12 keep in
-a separate package: `apt install samba-vfs-modules`.
+a separate package: `apt install samba-vfs-modules` (the `.deb` recommends
+it).
 
-[Installing diskyard](docs/install.md) has the rest: what each unit is for,
-the reverse proxy, the sandbox, and single sign-on with Pocket ID or another
-OpenID Connect provider.
+[Installing diskyard](docs/install.md) has the rest: the packages, what each
+unit is for, the reverse proxy or HTTPS with a certbot certificate, the
+sandbox, single sign-on with Pocket ID or another OpenID Connect provider,
+and removing diskyard.
 
 ## Documentation
 
