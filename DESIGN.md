@@ -948,7 +948,7 @@ A root-level tool must be able to say who changed what, and when.
   once; "Audit log flood (round 5)" says how writers without it rotate. `packaging/` is unchanged: the state directory is
   already writable by the unit.
 - **Line.** `{"time", "actor", "via", "action", "target", "outcome",
-  "revision"?}`. `time` is RFC 3339 UTC. `via` is `web`, `cli`, `mcp` or
+  "revision"?, "detail"?}` (`detail`, at most 2000 characters, says a change in words; "Folder permissions"). `time` is RFC 3339 UTC. `via` is `web`, `cli`, `mcp` or
   `demo-reset` (later: `api` for API keys, `oauth` for the OAuth token
   endpoint). `action` is `share.create`, `share.update`, `share.delete`,
   `apply`, `user.add`, `user.password`, `user.delete`, `login`,
@@ -2340,6 +2340,202 @@ what changed, never a value. The demo refuses every change and test with
 here." or "This demo keeps its sample schedules, so snapshot schedules cannot
 be changed here."
 
+## Folder permissions
+
+A share decides who may connect; the folder decides what they can do once
+in. diskyard reads and changes who may open a folder inside a share root:
+its owner, its group, what the owner, the group and everyone else may do,
+the set-group-ID bit, and its POSIX access lists, the folder's own and the
+one new entries inherit. Files are never edited one by one; a folder's
+change can be made to everything inside it.
+
+### What is shown
+
+`system.FolderPerms`, in words first: owner and group by name (the number
+when the host has no name, `known: false`); for the owner, the group, each
+named entry and everyone else a `Level` (`bits`, `can` = `rw`, `r` or
+`none` when the bits are one of the three offered, else `""`, and `words`:
+"read and write", "read only", "nothing", or what odd bits really allow,
+such as "list names only"); the mode as four octal digits, shown small;
+`newFilesTakeGroup` (set-group-ID, "new files take this folder's group");
+`setuid` and `sticky` shown, never added; the mask, when there is one, and
+for each named entry and the group whether the mask cuts it (`cutByMask`,
+`effective`), so the dialog can say "read and write, cut to read only by
+the access list's limit"; `defaults`, what new files and folders inside
+inherit, or null; `acls` false with `aclNote` when the filesystem keeps no
+lists; `canChange` false with `whyNot`; `version`, the first 16 hex digits
+of a SHA-256 over uid, gid, mode and both raw lists.
+
+### Access lists
+
+Read and written as the `system.posix_acl_access` and
+`system.posix_acl_default` extended attributes, through `fgetxattr`,
+`fsetxattr` and `fremovexattr` on a descriptor (raw syscalls; the standard
+library has no wrapper that takes a descriptor). The codec (`acl.go`) is
+the kernel's format: a little-endian u32 version 2, then 8-byte entries
+(u16 tag, u16 perm, u32 id), tags USER_OBJ, USER, GROUP_OBJ, GROUP, MASK,
+OTHER, the id 0xffffffff for the unnamed ones. Decoding is strict (version,
+length, known tags, perm bits, the order and uniqueness the kernel keeps, a
+mask whenever anything is named) and an invalid list is an error, never
+read as empty. Encoding sorts into the kernel's order and refuses an
+invalid list before anything is written. With a mask, the mode's group
+bits are the mask (acl(5)); the mask is worked out again (the union of the
+group and every named entry) only when the group's level or a named entry
+changes, as setfacl does, so a change of owner leaves a narrower mask
+someone set on purpose. A list with nothing named and no mask is removed
+(the mode says it all). `ENODATA` is "no list"; `EOPNOTSUPP` means the
+filesystem keeps none: owner, group and levels can still change, list edits
+are refused with `aclNote`, which on ZFS names the dataset and the property
+("zfs set acltype=posixacl DATASET (with xattr=sa)").
+
+### Where it runs and how a path is opened
+
+In the web service itself: no helper unit, no unit or capability change.
+`diskyard.service` already has `CAP_CHOWN`, `CAP_FOWNER`, `CAP_FSETID` and
+`CAP_DAC_*`, `ReadWritePaths=-/mnt -/srv`, and `@system-service`, which
+holds the `f*xattr` calls. A share root outside those paths is read-only
+under the unit and is reported as such, pointing at a drop-in.
+
+- The folder is opened as every folder operation opens it (`openDir`): from
+  `/` one component at a time with `O_NOFOLLOW|O_DIRECTORY`, inside a share
+  root after resolving the roots. A share root itself is shown and never
+  changed; nothing outside the roots, no root's parent, never `/`.
+- Refused before anything is written: a share root; a path through `.zfs`
+  or `.snapshots`; a folder on an NFS or SMB mount ("its permissions belong
+  to the server that exports it"); a read-only filesystem; list edits where
+  there are none.
+- Inside, each entry is opened relative to its folder's descriptor with
+  `O_PATH|O_NOFOLLOW` and `fstat`ed first. A symbolic link is skipped and
+  never changed; a device, pipe or socket is skipped; a folder on another
+  device than the top folder (`st_dev`) is skipped and not entered; so are
+  `.zfs`, `.snapshots` and diskyard's `.diskyard-restore-*` folders, and
+  anything deeper than 128 levels. A folder is then reopened from that very
+  descriptor (`openat(fd, ".")`), a file through `/proc/self/fd/N` with
+  `O_RDONLY|O_NONBLOCK|O_NOCTTY`, never by name, so swapping a name for a
+  link after the look changes nothing. Every change is made on that
+  descriptor.
+- Ids come only from names that exist on the host (getent), never from a
+  typed number; uid 0 or gid 0 is shown but never given ("diskyard never
+  gives root anything in a folder's permissions").
+
+### A change
+
+`model.PermChange`: `owner`, `group`, `ownerCan`, `groupCan`, `othersCan`
+(`rw`, `r`, `none`), `newFilesTakeGroup` (bool), `grant`
+(`[{kind: user|group, name, can}]`), `revoke` (`[{kind, name}]`),
+`defaultGrant`, `defaultRevoke`. Validation refuses an empty change, root,
+a name that is not a user name, a level that is not one of the three, a
+name twice in one list or both given and taken out, more than 64 entries.
+On a folder `rw` is rwx and `r` is r-x; on a file `rw` is rw plus x where
+the file had any x, and never adds x (chmod's `X`). Set-group-ID and the
+inherited list apply to folders only; chown clears set-user-ID and
+set-group-ID on a file and diskyard never puts them back. The order on one
+entry is chown, the access list, the inherited list, chmod.
+
+- **Check before change.** The preview (`PlanFolderPerms`) works out the
+  result from what is on disk and says it in sentences (`ChangeWords`:
+  "bob will be able to read and write here.", "Everyone else loses
+  access.", "The mode changes from 0755 to 2770.", "New files and folders
+  made here will give bob read only."). A change carries the `version` the
+  page read; a different one is `stale` (409).
+- **The folder alone** is all or nothing: when a step fails, everything
+  already written is put back and the error says "the folder was put back
+  as it was", or says that putting it back failed too.
+- **Everything inside.** The preview counts first (folders, files,
+  skipped) and refuses more than 20,000 (`PermLimit`: about ten system calls
+  an entry, about a minute on cold metadata) with a pointer to `chown -R`,
+  `chmod -R` and `setfacl -R` in a terminal. It says before it starts that
+  it cannot be undone as a whole and can be stopped. The folder is changed
+  first (as above); then each entry inside gets the same edits applied to
+  what it has (not a copy of the folder's result). An entry that cannot be
+  changed is counted and named (up to 20) and the run goes on. Only one run
+  at a time per process (`running`, 409). The record (`folder-perms.json`
+  beside the state file: path, who, start, progress, outcome, the folder's
+  before-state in words, the message) is saved at the start, every 200
+  entries and at the end; one still saying `running` and not updated for two
+  minutes reads as `interrupted` (the process that ran it stopped). On a
+  server the run goes on after the answer, which carries the record; the
+  page reads `GET /api/folders/permissions/run` each second and can stop it.
+  The CLI runs it in the foreground; Ctrl-C stops it.
+
+### What the shares make of it
+
+`notes`, one sentence each, for each share whose folder holds this one: a
+forced user ("connects everyone as alice, so through it only what alice may
+do here counts"), a forced group, Windows permissions (`acl_xattr`: "a
+person needs both to allow them"), a public share (the guest gets what
+everyone else gets), an NFS export (checked against the numbers each client
+sends). `warnings` name people a plain share allows whom the folder does
+not let in: "bob is allowed into share docs, but this folder does not let
+bob in.", "...the folder /mnt/docs/a on the way does not let bob in.",
+"...does not let bob see what is in it.", "alice may write in share docs,
+but this folder does not let alice write." They are worked out with the
+acl(5) check on every folder from the share's folder down (enter on the
+way; enter, read and, for `rw`, write on the target) for each listed user,
+with their primary and supplementary groups from getent. Covered: SMB
+shares with users listed, without a forced user or group, without Windows
+permissions, not public. Silent, rather than wrong, for those, for NFS, for
+a user getent cannot resolve, and for capabilities or Samba's `admin users`.
+No health problem is raised: health reads never walk folders, and a getent
+per listed user on every health read is not cheap.
+
+### API, roles, CLI, MCP, audit
+
+| Method and path | Body | Result | Role |
+|---|---|---|---|
+| `GET /api/folders/permissions?path=P` | | `FolderPerms` + `shares`, `notes`, `warnings`, `choices` (`users`, `groups`, and an error for either that could not be read), `run` (the latest run when it was for P), `limit` | viewer |
+| `POST /api/folders/permissions/preview` | `{path, change, recursive}` | `{before, after, changes, notes, warnings, inside, undo}` | admin |
+| `PUT /api/folders/permissions` | `{path, version, change, recursive}` | `{changes, after, run}` | admin |
+| `GET /api/folders/permissions/run` | | `{"run": record or null}` | viewer |
+| `POST /api/folders/permissions/run/stop` | | 204; `not_found` when none | admin |
+
+Reading follows reading folder names (`GET /api/folders`): any role but a
+member. Changes are admin only: a person signed in as admin, an admin API
+key, or an app's OAuth token approved to change, as for every other folder
+and share change. `choices.users` are the share users (root never);
+`choices.groups` are `users` (gid 100) and the groups with gid 1000 to
+59999, at most 500, sorted. A failed read is an error, never an empty list.
+
+CLI: `diskyard folder perms PATH [--json]` shows them; with `--owner`,
+`--group`, `--owner-can`, `--group-can`, `--others-can` (`rw|r|none`),
+`--new-files-take-group yes|no`, `--grant NAME:LEVEL` or `@GROUP:LEVEL`,
+`--revoke NAME|@GROUP` (both repeatable), `--default` (the grants and
+revokes edit the inherited list), `--recursive`, `--dry-run`, it changes
+them. MCP: `get_folder_permissions {path}`, read-only; no tool changes
+permissions.
+
+Audit: `folder.perms` (target the folder, `detail` "before: ...; after:
+..." in words, plus "then everything inside (N files and folders), which
+cannot be undone as a whole"), `folder.perms.inside` (outcome `ok`,
+`partial` or `stopped`, `detail` how far it got and what could not be
+changed), `folder.perms.stop`. Activity shows the detail under the line.
+
+### Page, demo, tests
+
+The Files page lists the folders inside the share roots, one level at a
+time, each with Permissions; a share's editor links to its folder's from
+"File ownership and permissions". The dialog shows the words, picks people
+and groups from `choices` (never a typed number), previews each edit, and
+during a run shows progress and Stop. Help: `docs/permissions.md`.
+
+The fake host's `FakeOwners` implements the operations (`PermOps`):
+owners, groups, modes and lists are recorded in `owners.json`; the mode is
+also set on the real directory with the owner's bits kept open. The demo
+seeds plausible permissions (documents: alice and family, bob reads, with
+inherited entries; scans: scanner and users, alice reads) and a reset puts
+them back and empties documents and scans.
+
+Unit tests cover the codec against the kernel's bytes, the words, the
+validation and refusals, the walker's refusals (links, special files, other
+filesystems, the limit, a stop), roles, the CLI and the MCP tool;
+`test/perms_integration_test.go` checks against getfacl and setfacl on
+Debian, Ubuntu and Arch, and the refusals on real links and a tmpfs mounted
+inside. What only a real machine shows (ZFS with and without
+`acltype=posixacl`, a change under the real unit, a share user gaining and
+losing access over SMB) is in `test/trial.sh`. NFSv4 ACLs (ZFS's
+`acltype=nfsv4`) are not read or written; such a dataset reads as keeping
+no POSIX lists.
+
 ## Connected clients
 
 `clients.Probe(ctx, runner, fs)` (`internal/clients`) answers "who is
@@ -2712,7 +2908,7 @@ Other errors have no `detail` key.
 
 A share's folder had to exist already, with the right owner. Now diskyard can
 list, create and set the permissions of folders, and nothing more: it never
-creates parents, never recurses, never deletes.
+creates parents, never recurses (but see "Folder permissions"), never deletes.
 
 - **Listing.** `GET /api/folders` without `path` lists the share roots
   (`roots`, and the same as `entries` with full paths). With `path` (a share
@@ -2755,7 +2951,7 @@ creates parents, never recurses, never deletes.
   `DIR/owners.json`, which the listing reports back; the mode is applied for
   real. Demo: visitors may create at most 24 folders (`Limits.Folders`,
   counted from `owners.json`); every reset removes them, puts the sample
-  folders back to 0755 and forgets the recorded groups.
+  folders back to 0755 and forgets the recorded groups, then records the sample permissions ("Folder permissions").
 
 ### Roles
 
