@@ -65,7 +65,7 @@ const DefaultMaxDelete = 1000
 // Limits.
 const (
 	maxMirrors        = 64
-	maxMaxDelete      = 1000000
+	MaxMaxDelete      = 1000000
 	maxMirrorExcludes = 256
 	maxExcludeLen     = 1024
 	maxDestinationLen = 1024
@@ -246,8 +246,8 @@ func (m *MirrorConfig) validate() error {
 		if m.EffectiveMode() != MirrorMirror {
 			return bad("max_delete applies to mode mirror only: a copy never deletes")
 		}
-		if *m.MaxDelete < 0 || *m.MaxDelete > maxMaxDelete {
-			return bad("max_delete must be 0 to %d, got %d", maxMaxDelete, *m.MaxDelete)
+		if *m.MaxDelete < 0 || *m.MaxDelete > MaxMaxDelete {
+			return bad("max_delete must be 0 to %d, got %d", MaxMaxDelete, *m.MaxDelete)
 		}
 	}
 	if m.LimitUploadKiB < 0 || m.LimitUploadKiB > maxBwlimitKiB {
@@ -583,7 +583,7 @@ func CheckRcloneArgs(args []string) error {
 		case flag == "--max-delete":
 			v, _ := take()
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 || n > maxMaxDelete || strconv.Itoa(n) != v {
+			if err != nil || n < 0 || n > MaxMaxDelete || strconv.Itoa(n) != v {
 				return refuse
 			}
 			r.MaxDelete = n
@@ -626,6 +626,10 @@ func CheckRcloneArgs(args []string) error {
 	}
 	return nil
 }
+
+// RcloneEnvOK reports whether name is a variable diskyard may give rclone:
+// RCLONE_CONFIG_<NAME>_<KEY> for the keys a B2 or S3 remote needs.
+func RcloneEnvOK(name string) bool { return rcloneEnvRe.MatchString(name) }
 
 // checkRcloneEnv refuses any variable but the RCLONE_CONFIG_<NAME>_<KEY>
 // ones a page remote sets, so the environment cannot point rclone at

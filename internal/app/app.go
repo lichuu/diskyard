@@ -76,6 +76,7 @@ type App struct {
 	monitor monitorState
 	jobs    jobState
 	maint   maintState
+	cloud   mirrorState
 	smart   smartState
 	touches keyTouches
 	events  broker

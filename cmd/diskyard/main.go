@@ -438,6 +438,8 @@ func (c *cli) serve(args []string) error {
 	// started by hand (an event when they move, a storage probe when they
 	// end), so it runs with no "maintenance" entries too.
 	go a.RunMaintenance(ctx)
+	// Cloud mirrors: each due run goes through diskyard-mirror@NAME.service.
+	go a.RunMirrors(ctx)
 	if a.HasMaintenance() && sys.Root == "" {
 		logger.Printf("pool maintenance enabled: diskyard starts diskyard-maintenance@KIND-OPERATION-POOL.service when an operation is due")
 	}

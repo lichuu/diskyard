@@ -145,14 +145,11 @@ func recordFile(kind string) string { return kind + ".json" }
 func LogFile(kind string) string { return kind + ".log" }
 
 // Fingerprint names the settings that decide what a run changes at the
-// destination: what a check is valid for.
+// destination: what a check is valid for. The delete limit is not among
+// them: a check lists every deletion, whatever the limit.
 func Fingerprint(m system.MirrorConfig) string {
 	h := sha256.New()
-	maxDel := 0
-	if m.EffectiveMode() == system.MirrorMirror {
-		maxDel = m.MaxDeletes()
-	}
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d", m.EffectiveMode(), m.Source, m.Destination, maxDel)
+	fmt.Fprintf(h, "%s\x00%s\x00%s", m.EffectiveMode(), m.Source, m.Destination)
 	for _, e := range m.Excludes {
 		fmt.Fprintf(h, "\x00%s", e)
 	}
