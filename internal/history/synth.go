@@ -67,12 +67,13 @@ func DemoModel() FakeModel {
 	}
 }
 
-// The rhythms the pretend numbers move in: a week, a day, a few hours, and
-// quicker swings, with amplitudes that add up to less than 1, so a rate is
-// never negative and a counter never goes back.
+// The rhythms the pretend numbers move in: a season, a few weeks, a week, a
+// day, a few hours, and quicker swings, with amplitudes that add up to less
+// than 1, so a rate is never negative and a counter never goes back. The
+// slow ones keep the month and the year from being one regular zigzag.
 var (
-	periods = [...]float64{7 * 86400, 86400, 3 * 3600 * 1.37, 1700, 290, 70}
-	amps    = [...]float64{0.08, 0.32, 0.18, 0.14, 0.1, 0.08}
+	periods = [...]float64{97 * 86400, 23 * 86400, 7 * 86400, 86400, 3 * 3600 * 1.37, 1700, 290, 70}
+	amps    = [...]float64{0.08, 0.06, 0.07, 0.27, 0.12, 0.12, 0.1, 0.08}
 )
 
 // hashName is FNV-1a of name, without allocating.
