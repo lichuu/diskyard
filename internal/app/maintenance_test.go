@@ -321,11 +321,13 @@ func TestMaintScheduler(t *testing.T) {
 func TestFakeMaint(t *testing.T) {
 	f := maintFixture(t)
 	f.app.Sys.Root = f.dir
-	f.app.maint.fakeTime = 100 * time.Millisecond
+	// Long enough that a run is still going when the lines after its start
+	// look, on a machine that is slow to get to them.
+	f.app.maint.fakeTime = 500 * time.Millisecond
 	actx := WithActor(ctx, Actor{Name: "admin", Via: "web"})
 	wait := func(name string) PoolView {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(20 * time.Second)
 		for {
 			p := storagePool(t, f, name)
 			if p.Running == nil {

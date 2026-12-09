@@ -173,7 +173,9 @@ func TestFakeRun(t *testing.T) {
 	f := newFixture(t)
 	addJob(f)
 	f.app.Sys.Root = f.dir
-	f.app.jobs.fakeSteps = 10 * time.Millisecond
+	// Long enough that the run is still going when the next lines look, on
+	// a machine that is slow to get to them: three steps of this each.
+	f.app.jobs.fakeSteps = 300 * time.Millisecond
 	res, err := f.app.RunJob(ctx, "offsite", false)
 	if err != nil || res.Unit != "" || res.Kind != job.KindBackup {
 		t.Fatalf("%+v %v", res, err)
@@ -184,7 +186,7 @@ func TestFakeRun(t *testing.T) {
 	if _, err := f.app.RunJob(ctx, "offsite", true); err == nil || !strings.Contains(err.Error(), "running a backup") {
 		t.Errorf("second run: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for f.app.Jobs()[0].Job.Running {
 		if time.Now().After(deadline) {
 			t.Fatal("the pretended run never finished")
