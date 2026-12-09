@@ -48,6 +48,7 @@ Each feature file has an H1, one paragraph, then exactly these H2s in order:
 - [Import, Samba settings, connected people, Test SSH](./import-and-samba.md) - taking over hand-written shares, extra Samba settings, the change log, cutting people off on save.
 - [Datasets, size limits and snapshots](./snapshots.md) - what a share's folder is on disk, limits, taking and deleting snapshots, showing them to SMB and NFS clients.
 - [Where alerts go](./alerts-setup.md) - destinations and the heartbeat set on the Alerts page: add, edit keeping the secret, test, delete, read-only from the config file, viewers, the demo.
+- [Time Machine (beta)](./time-machine.md) - the switch, its cap and refusals, the tag on the row, whether Macs are told about the share.
 - [Help](./help.md) - the docs/ pages inside the app: the list, a page, links between pages and from an empty section.
 - [Share accounts](./share-accounts.md) - a person who signs in owns one share user: first password, the admin's view, link, unlink, claim at sign-in.
 - [OAuth for MCP clients](./oauth.md) - a client registers, the person approves it in the browser (also after single sign-on), the client's token on /mcp, refresh and reuse.

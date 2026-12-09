@@ -57,6 +57,9 @@ The screenshots here are of the demo, so everything in them is sample data.
   deleting a share.
 - Per share: a recycle bin, Windows permissions, a log of who created,
   renamed or deleted what, and Previous Versions from snapshots.
+- Let Macs back up to a share with Time Machine. This is a beta: it is tested
+  against real Samba but not yet with a real Mac. See
+  [Time Machine](docs/time-machine.md).
 - Give a share a ZFS dataset or Btrfs subvolume of its own, with a size limit
   and scheduled snapshots, and copy a file or folder back from a snapshot.
   See [Datasets, limits and snapshots](docs/snapshots.md).
@@ -179,6 +182,7 @@ The same pages are in the app, under Help, for the version you are running.
 | [Installing diskyard](docs/install.md) | The units, the reverse proxy, the sandbox, single sign-on, the page as a phone app |
 | [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups |
 | [Datasets, limits and snapshots](docs/snapshots.md) | A dataset or subvolume per share, size limits, scheduled snapshots |
+| [Time Machine (beta)](docs/time-machine.md) | Backing up Macs to a share, and making the server findable |
 | [Alerts and monitoring](docs/alerts.md) | Where alerts go, the health check, Prometheus metrics, heartbeats |
 | [Scripts and AI assistants](docs/assistants.md) | API keys, MCP, and apps that sign in with OAuth |
 | [DESIGN.md](DESIGN.md) | Every decision and the reasoning behind it |

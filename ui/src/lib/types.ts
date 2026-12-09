@@ -22,6 +22,22 @@ export interface SMB {
   // Snapshots of the share's folder shown to SMB clients as earlier versions.
   previousVersions?: boolean;
   previousVersionsFrom?: string;
+  // Macs may back up here with Time Machine (a beta), using at most this many GB; 0 is no limit.
+  timeMachine?: boolean;
+  timeMachineMaxGB?: number;
+}
+
+// GET smb/timemachine: whether this server tells Macs about its Time Machine shares.
+export interface TimeMachineStatus {
+  shares: string[];
+  state: 'advertised' | 'restart' | 'probably' | 'blocked';
+  sambaAvahi: string;
+  avahi: string;
+  announced: string[] | null;
+  problems: string[] | null;
+  message: string;
+  byHand: string;
+  beta: string;
 }
 
 export interface SmbOption {

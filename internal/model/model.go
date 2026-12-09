@@ -55,6 +55,12 @@ type SMB struct {
 	// RecycleBin moves files deleted over SMB into .recycle/<user> inside
 	// the share (Samba's vfs_recycle). Nothing ever empties it.
 	RecycleBin bool `json:"recycleBin"`
+	// TimeMachine offers the share to Macs as a Time Machine backup
+	// destination (Samba's vfs_fruit), a beta; see timemachine.go.
+	// TimeMachineMaxGB caps what Time Machine may use, in GB; 0 is no
+	// limit.
+	TimeMachine      bool `json:"timeMachine"`
+	TimeMachineMaxGB int  `json:"timeMachineMaxGB"`
 	// WindowsACLs keeps Windows access lists set from Windows clients in
 	// extended attributes (Samba's vfs_acl_xattr); see DESIGN.md, "Shares:
 	// extra options, presets, import".
@@ -242,6 +248,9 @@ func (s *SMB) validate() error {
 	case !s.PreviousVersions && s.PreviousVersionsFrom != "":
 		return errors.New("previousVersionsFrom is set only while previous versions are on")
 	}
+	if err := s.validateTimeMachineSize(); err != nil {
+		return err
+	}
 	if !s.Enabled {
 		return nil
 	}
@@ -284,7 +293,7 @@ func (s *SMB) validate() error {
 			return fmt.Errorf("%s %q must be four octal digits starting with 0, e.g. 0664", f[0], f[1])
 		}
 	}
-	return nil
+	return s.validateTimeMachine()
 }
 
 // VFSModules lists the Samba vfs modules a share loads, in the order Samba
@@ -296,7 +305,9 @@ func (s *SMB) validate() error {
 // shadow_copy2 comes right after full_audit: it turns a path holding an
 // @GMT token into the path inside the snapshot, so acl_xattr reads the ACL
 // of the file as it was then and recycle never sees a snapshot path (a
-// snapshot is read-only anyway).
+// snapshot is read-only anyway). fruit streams_xattr (Time Machine) come
+// next, in the order vfs_fruit documents, so the Apple streams are dealt
+// with before the access list and the recycle bin see a file.
 func (s *SMB) VFSModules() []string {
 	var mods []string
 	if s.Audit {
@@ -304,6 +315,9 @@ func (s *SMB) VFSModules() []string {
 	}
 	if s.PreviousVersions {
 		mods = append(mods, "shadow_copy2")
+	}
+	if s.TimeMachine {
+		mods = append(mods, TimeMachineModules...)
 	}
 	if s.WindowsACLs {
 		mods = append(mods, "acl_xattr")

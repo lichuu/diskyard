@@ -154,6 +154,31 @@ check "the service sees the share the CLI made" sh -c "curl -s -b $J $A/state | 
 check "testparm accepts the recycle bin share" sh -c 'testparm -s 2>/dev/null | grep -q "recycle:repository"'
 check "SMB: write then delete on the recycle bin share" smbclient //127.0.0.1/bin -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt gone.txt; del gone.txt'
 check "SMB: the deleted file is in the recycle bin" sh -c 'find /srv/bin-test/.recycle -name "gone.txt*" | grep -q .'
+
+# --- Time Machine (beta): the share, real smbd, and the announcement to Macs
+# through Avahi, read by the sandboxed service (D-Bus to avahi-daemon).
+check "CLI: folder add for Time Machine" diskyard folder add /srv/tm --group users --mode 2770
+refuse "CLI: Time Machine on a public share is refused" diskyard share add tm2 --path /srv/media --public --time-machine
+refuse "CLI: Time Machine with a recycle bin is refused" diskyard share set bin --time-machine
+check "CLI: share add for Time Machine" diskyard share add tm --path /srv/tm --rw scanner --force-group users --time-machine --time-machine-max-gb 5
+check "testparm accepts the Time Machine share" sh -c 'testparm -s 2>/dev/null | grep -q "fruit:time machine max size = 5G"'
+check "SMB: the Time Machine share takes a file and a stream" sh -c "smbclient //127.0.0.1/tm -U 'scanner%scan-pass-2' -c 'put /tmp/up.txt tm.txt; put /tmp/up.txt tm.txt:extra; allinfo tm.txt' | grep -q ':extra:'"
+check "SMB: the Time Machine share reports the 5G cap as its size" sh -c "smbclient //127.0.0.1/tm -U 'scanner%scan-pass-2' -c ls | grep -q '5242880 blocks of size 1024'"
+check "API: without Avahi running the service says what to do" sh -c "curl -s -b $J '$A/smb/timemachine?share=tm' | tee /dev/stderr | grep -q '\"state\":\"blocked\"'"
+case "$ID" in
+debian | ubuntu) apt-get install -y -qq --no-install-recommends avahi-daemon avahi-utils >/dev/null ;;
+arch) pacman -S --noconfirm --needed avahi >/dev/null ;;
+esac
+check "avahi-daemon starts" systemctl enable --now avahi-daemon
+check "samba restarts, as the service told us" systemctl restart "$smb"
+sleep 3
+check "mDNS: Samba announces the Time Machine share" sh -c 'avahi-browse --resolve --parsable --terminate _adisk._tcp | tee /dev/stderr | grep -q "adVN=tm,"'
+check "API: the sandboxed service sees the announcement" sh -c "curl -s -b $J '$A/smb/timemachine?share=tm' | tee /dev/stderr | grep -q '\"state\":\"advertised\"'"
+check "CLI: share time-machine says it is announced" sh -c 'diskyard share time-machine tm | grep -q "is announcing tm"'
+check "CLI: folder add for a second Time Machine share" diskyard folder add /srv/tm3 --group users --mode 2770
+check "CLI: a second Time Machine share while Samba runs" diskyard share add tm3 --path /srv/tm3 --rw scanner --time-machine
+check "API: Samba has not announced it, and the service says to restart" sh -c "curl -s -b $J $A/smb/timemachine | tee /dev/stderr | grep -q '\"state\":\"restart\"'"
+check "CLI: share rm the second Time Machine share" diskyard share rm tm3
 check "CLI: dry run changes nothing" sh -c 'diskyard share add dry --path /srv/media --public --dry-run >/dev/null && ! diskyard share list | grep -q "^dry"'
 
 # --- who is connected, read by the sandboxed service
@@ -236,6 +261,8 @@ check "MCP: lists its tools and reads the status" sh -c 'printf "%s\n%s\n%s\n" "
 refuse "MCP: no changing tools without --allow-changes" sh -c 'printf "%s\n%s\n" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"trial\",\"version\":\"0\"}}}" "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" | diskyard mcp | grep -q "\"name\":\"create_share\""'
 check "CLI: share rm" diskyard share rm bin
 check "CLI: share rm leaves the files" test -d /srv/bin-test/.recycle
+check "CLI: share rm the Time Machine share" diskyard share rm tm
+check "CLI: share rm leaves the backups" test -f /srv/tm/tm.txt
 
 # --- extra Samba options and the two presets, with the audit log read
 # from the journal by the sandboxed service

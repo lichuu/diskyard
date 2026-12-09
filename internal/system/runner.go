@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -42,6 +43,26 @@ var allowedTools = map[string]bool{
 	"journalctl": true,
 	// Read-only backup status (internal/backup); the argument lists are fixed there.
 	"restic": true, "borg": true, "proxmox-backup-client": true, "kopia": true,
+	// Read-only, for whether Time Machine shares are announced to Macs
+	// (TimeMachine); each only ever with the arguments in fixedArgs.
+	"smbd": true, "avahi-browse": true,
+}
+
+// fixedArgs are the only argument lists some tools may be run with: smbd
+// is the Samba server itself, and only "smbd -b" (print how it was built,
+// then exit) is read-only.
+var fixedArgs = map[string][]string{
+	"smbd":         {"-b"},
+	"avahi-browse": avahiBrowseArgs,
+}
+
+// argsAllowed refuses a tool with fixed arguments run with any others.
+func argsAllowed(tool string, args []string) error {
+	want, ok := fixedArgs[tool]
+	if !ok || slices.Equal(want, args) {
+		return nil
+	}
+	return fmt.Errorf("refusing to run %s with arguments other than %q", tool, strings.Join(want, " "))
 }
 
 var toolDirs = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
@@ -68,6 +89,9 @@ func (ExecRunner) path(tool string) string {
 func (r ExecRunner) Has(tool string) bool { return r.path(tool) != "" }
 
 func (r ExecRunner) Run(ctx context.Context, tool string, args []string, stdin string) (Result, error) {
+	if err := argsAllowed(tool, args); err != nil {
+		return Result{}, err
+	}
 	p := r.path(tool)
 	if p == "" {
 		return Result{}, fmt.Errorf("%s is not installed", tool)
@@ -125,6 +149,9 @@ func (r ExecRunner) RunEnv(ctx context.Context, tool string, args []string, env 
 		if name == "LC_ALL" || name == "PATH" || strings.HasPrefix(name, "LD_") || strings.ContainsRune(kv, 0) {
 			return Result{}, fmt.Errorf("refusing to run %s with environment variable %q", tool, name)
 		}
+	}
+	if err := argsAllowed(tool, args); err != nil {
+		return Result{}, err
 	}
 	p := r.path(tool)
 	if p == "" {

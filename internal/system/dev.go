@@ -223,6 +223,9 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 	if !r.Has(tool) {
 		return Result{}, fmt.Errorf("%s is not installed", tool)
 	}
+	if err := argsAllowed(tool, args); err != nil {
+		return Result{}, err
+	}
 	r.record(tool, args)
 	if msg, ok := r.Fail[tool]; ok {
 		return Result{Stderr: msg, Code: 1}, nil

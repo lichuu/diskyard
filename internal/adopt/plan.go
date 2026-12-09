@@ -2,9 +2,11 @@ package adopt
 
 import (
 	"fmt"
+	"math/big"
 	"net"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,9 +179,20 @@ func FromSamba(sec Section) *Candidate {
 	if v, ok := get("directory mask"); ok {
 		sh.SMB.DirectoryMask = octal4(v)
 	}
+	// A share Macs back up to keeps being one: fruit loaded with
+	// fruit:time machine = yes becomes diskyard's Time Machine switch.
+	tm := false
+	if v, ok := get("vfs objects"); ok && slices.Contains(listValue(v), "fruit") {
+		if t, ok := get("fruit:time machine"); ok && parseBool(t, false) {
+			tm = true
+			sh.SMB.TimeMachine = true
+		}
+	}
 	if v, ok := get("vfs objects"); ok {
 		for _, m := range listValue(v) {
 			switch {
+			case tm && (m == "fruit" || m == "streams_xattr"):
+				// Written again by the Time Machine switch.
 			case m == "recycle":
 				sh.SMB.RecycleBin = true
 			case m == "acl_xattr":
@@ -203,6 +216,15 @@ func FromSamba(sec Section) *Candidate {
 		shown := name + " = " + p.Value
 		if mod, _, ok := strings.Cut(name, ":"); ok {
 			switch {
+			case tm && name == "fruit:time machine":
+			case tm && name == "fruit:time machine max size":
+				if gb, ok := sizeGB(p.Value); ok {
+					sh.SMB.TimeMachineMaxGB = gb
+				} else {
+					c.problem("It sets %s, which diskyard cannot keep: it takes a Time Machine limit in whole GB, from 1 to %d.", shown, model.MaxTimeMachineGB)
+				}
+			case tm && (mod == "fruit" || mod == "streams_xattr"):
+				c.Replaced = append(c.Replaced, shown+" (diskyard's Time Machine settings are used)")
 			case switchModules[mod] != "" && moduleOn(sh.SMB, mod):
 				c.Replaced = append(c.Replaced, shown+" (diskyard's "+switchModules[mod]+" settings are used)")
 			case droppableModules[mod]:
@@ -246,6 +268,30 @@ func FromSamba(sec Section) *Candidate {
 	sort.Strings(c.Dropped)
 	c.Share = sh
 	return c
+}
+
+// sizeGB reads a Samba size (a number with an optional K, M, G, T or P
+// suffix, each 1024 times the one before, as Samba reads them) as whole
+// G of 1024^3 bytes, the unit diskyard writes the limit in.
+func sizeGB(v string) (int, bool) {
+	v = strings.ToUpper(strings.TrimSpace(v))
+	shift := map[byte]uint{'K': 10, 'M': 20, 'G': 30, 'T': 40, 'P': 50}
+	var s uint
+	if v != "" {
+		if n, ok := shift[v[len(v)-1]]; ok {
+			s, v = n, v[:len(v)-1]
+		}
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil || n == 0 {
+		return 0, false
+	}
+	b := new(big.Int).Lsh(new(big.Int).SetUint64(n), s)
+	q, r := new(big.Int).QuoRem(b, new(big.Int).Lsh(big.NewInt(1), 30), new(big.Int))
+	if r.Sign() != 0 || !q.IsInt64() || q.Int64() < 1 || q.Int64() > model.MaxTimeMachineGB {
+		return 0, false
+	}
+	return int(q.Int64()), true
 }
 
 func moduleOn(s model.SMB, mod string) bool {

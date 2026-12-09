@@ -9,6 +9,7 @@
   import FolderPicker from './FolderPicker.svelte';
   import Modal from './Modal.svelte';
   import ShareAudit from './ShareAudit.svelte';
+  import ShareTimeMachine from './ShareTimeMachine.svelte';
   import ShareVolume from './ShareVolume.svelte';
   import SmbExtras from './SmbExtras.svelte';
 
@@ -427,6 +428,10 @@
                 <span>Show snapshots as Previous Versions
                   <small>{blocked ? pv?.reason : pv?.where || 'Earlier versions of a file can be opened from Windows. Needs a ZFS dataset or a Btrfs subvolume.'}</small></span>
               </label>
+            {/if}
+
+            {#if features?.timeMachine}
+              <ShareTimeMachine smb={draft.smb} saved={existing?.smb.timeMachine ? original : ''} />
             {/if}
 
             <details open={!!(draft.smb.forceUser || draft.smb.forceGroup || draft.smb.createMask || draft.smb.directoryMask)}>

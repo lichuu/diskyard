@@ -284,6 +284,19 @@ func clean(s string) string {
 	return b.String()
 }
 
+// TimeMachineXattrWarnings says when the filesystem under path has no
+// extended attributes, where streams_xattr keeps the Mac's metadata of a
+// Time Machine share. On the fake host nothing is checked.
+func (s *System) TimeMachineXattrWarnings(path string) []string {
+	if _, fake := s.Runner.(*DevRunner); fake {
+		return nil
+	}
+	if _, err := syscall.Listxattr(s.HostPath(path), make([]byte, 0)); errors.Is(err, syscall.ENOTSUP) {
+		return []string{fmt.Sprintf("The filesystem under %s does not support extended attributes, where a Time Machine share keeps each file's Mac metadata, so backups will fail there. On ext4, XFS and Btrfs they are on by default; on ZFS set xattr=sa.", path)}
+	}
+	return nil
+}
+
 // XattrWarnings says what the filesystem under path lacks for Windows
 // permissions: extended attributes (where acl_xattr keeps the access list)
 // and POSIX ACLs (which Samba maps the access list onto). Only warnings:

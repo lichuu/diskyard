@@ -74,6 +74,9 @@ func Samba(st *model.State) string {
 			kv("recycle:touch", "yes")
 			kv("recycle:directory_mode", "0770")
 		}
+		for _, p := range s.SMB.TimeMachineParams() {
+			kv(p[0], p[1])
+		}
 		for _, p := range s.ShadowParams() {
 			kv(p[0], p[1])
 		}

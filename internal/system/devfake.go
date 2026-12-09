@@ -39,6 +39,9 @@ var fakeTools = map[string]string{
 	"lsblk": "lsblk.json", "smartctl": "smartctl-*.json", "zpool": "zpool-list.txt",
 	"restic": "restic-*.json", "borg": "borg-*.json", "proxmox-backup-client": "pbs-*.json",
 	"kopia": "kopia-*.json", "smbstatus": "smbstatus.json", "journalctl": "journal-smbd_audit.json",
+	// smbd -b and avahi-browse (Time Machine): fake/avahi-browse.txt may
+	// write the host's name as @HOST@.
+	"smbd": "smbd-b.txt", "avahi-browse": "avahi-browse.txt",
 }
 
 // The backup tools, the file name prefix of each, and the flag the
@@ -95,8 +98,14 @@ func (r *DevRunner) runFake(tool string, args []string) (Result, error) {
 		last = args[len(args)-1]
 	}
 	switch tool {
-	case "lsblk", "smbstatus", "journalctl":
+	case "lsblk", "smbstatus", "journalctl", "smbd":
 		res, _, err := r.fakeFile(fakeTools[tool])
+		return res, err
+	case "avahi-browse":
+		res, _, err := r.fakeFile(fakeTools[tool])
+		host, _ := hostname()
+		short, _, _ := strings.Cut(host, ".")
+		res.Stdout = strings.ReplaceAll(res.Stdout, "@HOST@", strings.ToUpper(short))
 		return res, err
 	case "smartctl":
 		disk := strings.TrimPrefix(last, "/dev/")

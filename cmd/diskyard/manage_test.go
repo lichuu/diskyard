@@ -583,6 +583,31 @@ func TestFolderAndShareExtrasCommands(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(dir, "etc/samba/diskyard.conf")); err != nil || strings.Contains(string(data), "vfs objects") || strings.Contains(string(data), "recycle") {
 		t.Errorf("generated file after turning the recycle bin off:\n%s %v", data, err)
 	}
+	// Time Machine (beta).
+	if out := run(1, "share", "add", "tm", "--path", "/mnt/backup", "--time-machine", "--public"); !strings.Contains(out, model.TimeMachineAccessMsg) {
+		t.Errorf("public time machine: %q", out)
+	}
+	if out := run(1, "share", "set", "bin", "--time-machine", "--recycle-bin"); !strings.Contains(out, model.TimeMachineRecycleBinMsg) {
+		t.Errorf("time machine with a recycle bin: %q", out)
+	}
+	run(0, "share", "set", "bin", "--time-machine", "--time-machine-max-gb", "750")
+	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "time machine         on (beta), at most 750 GB") {
+		t.Errorf("share show lacks Time Machine:\n%s", out)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "etc/samba/diskyard.conf")); err != nil ||
+		!strings.Contains(string(data), "vfs objects = fruit streams_xattr\n") || !strings.Contains(string(data), "fruit:time machine max size = 750G\n") {
+		t.Errorf("generated file with Time Machine:\n%s %v", data, err)
+	}
+	if out := run(0, "share", "time-machine"); !strings.Contains(out, "Macs will not find bin on their own") || !strings.Contains(out, "Connect to Server") || !strings.Contains(out, "beta") {
+		t.Errorf("share time-machine:\n%s", out)
+	}
+	run(0, "share", "set", "bin", "--time-machine=false")
+	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "time machine         off") {
+		t.Errorf("after turning Time Machine off:\n%s", out)
+	}
+	if out := run(0, "share", "time-machine"); !strings.HasPrefix(out, "No share is a Time Machine destination.") {
+		t.Errorf("share time-machine with none:\n%s", out)
+	}
 	if out := run(1, "share", "add", "gone", "--path", "/mnt/gone", "--rw", "alice"); !strings.Contains(out, "the folder /mnt/gone does not exist; create it first") {
 		t.Errorf("missing folder: %q", out)
 	}

@@ -269,12 +269,26 @@ func recycleShare(name string) model.Share {
 	return s
 }
 
-// A share with a recycle bin and an ordinary share render to one valid file;
-// the recycle bin share has one vfs objects line, the ordinary one none.
+func timeMachineShare(name string, maxGB int) model.Share {
+	s := smbShare(name, model.AccessPrivate, map[string]string{"alice": "rw"})
+	s.SMB.TimeMachine, s.SMB.TimeMachineMaxGB = true, maxGB
+	return s
+}
+
+// A recycle bin share, Time Machine shares (one with a size cap, one with
+// every other switch that combines with it) and an ordinary share render
+// to one valid file; each share has at most one vfs objects line, the
+// ordinary one none.
 func TestSambaExtras(t *testing.T) {
+	all := timeMachineShare("tm-all", 0)
+	all.SMB.Audit, all.SMB.WindowsACLs = true, true
+	all.SMB.PreviousVersions, all.SMB.PreviousVersionsFrom = true, model.VersionsZFS
 	st := &model.State{Shares: []model.Share{
 		recycleShare("bin"),
 		smbShare("plain", model.AccessPublic, nil),
+		timeMachineShare("timemachine", 0),
+		timeMachineShare("tm-capped", 500),
+		all,
 	}}
 	if err := st.Validate(); err != nil {
 		t.Fatal(err)
@@ -288,6 +302,62 @@ func TestSambaExtras(t *testing.T) {
 		if strings.HasPrefix(sec, "plain]") && strings.Contains(sec, "vfs") {
 			t.Error("the ordinary share got vfs settings")
 		}
+	}
+}
+
+func TestTimeMachineModules(t *testing.T) {
+	all := timeMachineShare("x", 0)
+	all.SMB.Audit, all.SMB.WindowsACLs = true, true
+	all.SMB.PreviousVersions, all.SMB.PreviousVersionsFrom = true, model.VersionsBtrfs
+	if got := strings.Join(all.SMB.VFSModules(), " "); got != "full_audit shadow_copy2 fruit streams_xattr acl_xattr" {
+		t.Errorf("modules %q", got)
+	}
+	y := timeMachineShare("y", 0)
+	if got := strings.Join(y.SMB.VFSModules(), " "); got != "fruit streams_xattr" {
+		t.Errorf("modules %q", got)
+	}
+}
+
+func TestTimeMachineValidation(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*model.Share)
+		want string
+	}{
+		{"public", func(s *model.Share) { s.SMB.Access, s.SMB.Users = model.AccessPublic, nil }, model.TimeMachineAccessMsg},
+		{"secure", func(s *model.Share) { s.SMB.Access = model.AccessSecure }, model.TimeMachineAccessMsg},
+		{"nobody writes", func(s *model.Share) { s.SMB.Users = map[string]string{"alice": "ro"} }, "read and write access"},
+		{"negative size", func(s *model.Share) { s.SMB.TimeMachineMaxGB = -1 }, "between 1 and 1048576"},
+		{"too large", func(s *model.Share) { s.SMB.TimeMachineMaxGB = model.MaxTimeMachineGB + 1 }, "between 1 and 1048576"},
+		{"size without time machine", func(s *model.Share) { s.SMB.TimeMachine = false; s.SMB.TimeMachineMaxGB = 10 }, "Time Machine is off"},
+		{"size without time machine, SMB off", func(s *model.Share) {
+			s.SMB.Enabled, s.SMB.TimeMachine, s.SMB.TimeMachineMaxGB = false, false, 10
+		}, "Time Machine is off"},
+		{"recycle bin", func(s *model.Share) { s.SMB.RecycleBin = true }, model.TimeMachineRecycleBinMsg},
+		{"no extended attributes", func(s *model.Share) { s.SMB.Extra = map[string]string{"ea support": "no"} }, "ea support = no"},
+		{"a fruit option by hand", func(s *model.Share) { s.SMB.Extra = map[string]string{"fruit:time machine": "yes"} }, "the Time Machine switch"},
+		{"a streams option by hand", func(s *model.Share) { s.SMB.Extra = map[string]string{"streams_xattr:prefix": "user."} }, "the Time Machine switch"},
+	} {
+		s := timeMachineShare("x", 0)
+		tt.edit(&s)
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: %v", tt.name, err)
+		}
+	}
+	// The largest size, a reader beside the writer, and a share with SMB
+	// off that keeps its Time Machine setting are fine.
+	ok := timeMachineShare("x", model.MaxTimeMachineGB)
+	ok.SMB.Users["bob"] = model.PermRO
+	off := timeMachineShare("y", 100)
+	off.SMB.Enabled, off.SMB.Access, off.SMB.Users = false, model.AccessPublic, nil
+	off.NFS = model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.0/24", Squash: model.SquashRoot}}}
+	for _, s := range []model.Share{ok, off} {
+		if err := s.Validate(); err != nil {
+			t.Errorf("%s: %v", s.Name, err)
+		}
+	}
+	if got := (&model.State{Shares: []model.Share{ok, off, smbShare("p", model.AccessPublic, nil)}}).TimeMachineShares(); strings.Join(got, ",") != "x" {
+		t.Errorf("time machine shares %v", got)
 	}
 }
 

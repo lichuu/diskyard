@@ -162,15 +162,17 @@ var generatedParams = map[string]string{
 	"create mode":    "the share's create mask",
 	"directory mask": "the share's directory mask",
 	"directory mode": "the share's directory mask",
-	"vfs objects":    "the recycle bin, Windows permissions and audit log switches",
-	"vfs object":     "the recycle bin, Windows permissions and audit log switches",
+	"vfs objects":    "the recycle bin, Windows permissions, audit log, Previous Versions and Time Machine switches",
+	"vfs object":     "the recycle bin, Windows permissions, audit log, Previous Versions and Time Machine switches",
 }
 
 // generatedPrefixes are the module settings diskyard writes for a switch.
 var generatedPrefixes = map[string]string{
-	"recycle:":    "the recycle bin switch",
-	"acl_xattr:":  "the Windows permissions switch",
-	"full_audit:": "the audit log switch",
+	"recycle:":       "the recycle bin switch",
+	"acl_xattr:":     "the Windows permissions switch",
+	"full_audit:":    "the audit log switch",
+	"fruit:":         "the Time Machine switch",
+	"streams_xattr:": "the Time Machine switch",
 }
 
 // dangerousParams run programs, read other files or reach outside the
