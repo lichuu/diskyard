@@ -17,7 +17,7 @@ export interface HelpPage {
 }
 
 // The order in the app follows the sidebar; a page not named here comes after.
-const order = ['snapshots', 'time-machine', 'storage', 'backups', 'alerts', 'assistants', 'install'];
+const order = ['snapshots', 'permissions', 'time-machine', 'storage', 'backups', 'alerts', 'assistants', 'install'];
 
 // The same rule GitHub uses for a heading's anchor, so a link written for one
 // works in the other.
