@@ -80,7 +80,7 @@ func TestPermsWrittenAsGetfaclReads(t *testing.T) {
 	yes := true
 	_, err := sys.SetFolderPerms(ctx, docs, "", model.PermChange{
 		Owner: "dypa", Group: "dyfam", GroupCan: model.CanReadWrite, OthersCan: model.CanNothing, NewFilesTakeGroup: &yes,
-		Grant: []model.PermEntry{{Kind: model.PermUser, Name: "dypb", Can: model.CanRead}, {Kind: model.PermGroup, Name: "dyguests", Can: model.CanReadWrite}},
+		Grant:        []model.PermEntry{{Kind: model.PermUser, Name: "dypb", Can: model.CanRead}, {Kind: model.PermGroup, Name: "dyguests", Can: model.CanReadWrite}},
 		DefaultGrant: []model.PermEntry{{Kind: model.PermUser, Name: "dypb", Can: model.CanReadWrite}},
 	})
 	if err != nil {
