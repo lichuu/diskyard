@@ -59,7 +59,7 @@ func (f *fakeRunner) Run(_ context.Context, tool string, args []string, stdin st
 }
 
 const (
-	cmdLsblk       = "lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN"
+	cmdLsblk       = "lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE"
 	cmdLsblkDisks  = "lsblk --json --bytes --nodeps -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN"
 	cmdZpoolList   = "zpool list -H -p -o name,size,alloc,free,health"
 	cmdZpoolStatus = "zpool status -p"
@@ -224,11 +224,11 @@ func TestReportJSON(t *testing.T) {
 	}
 	check("report", doc, "alerts", "disks", "pools", "problems", "sources")
 	disk := doc["disks"].([]any)[0]
-	check("disk", disk, "name", "path", "sizeBytes", "model", "serial", "rotational", "transport", "health", "byId", "pools", "holds")
+	check("disk", disk, "name", "path", "sizeBytes", "model", "serial", "rotational", "transport", "health", "byId", "pools", "holds", "partTable")
 	check("health", disk.(map[string]any)["health"], "status", "temperatureC", "powerOnHours", "reallocatedSectors", "pendingSectors", "percentageUsed", "mediaErrors", "error")
 	pool := doc["pools"].([]any)[0]
-	check("pool", pool, "name", "kind", "state", "summary", "sizeBytes", "usedBytes", "freeBytes", "members", "lastCheck", "mountpoint")
-	check("member", pool.(map[string]any)["members"].([]any)[0], "name", "path", "disk", "role", "state", "readErrors", "writeErrors", "checksumErrors")
+	check("pool", pool, "name", "kind", "state", "summary", "sizeBytes", "usedBytes", "freeBytes", "members", "lastCheck", "mountpoint", "layout")
+	check("member", pool.(map[string]any)["members"].([]any)[0], "name", "path", "disk", "role", "state", "readErrors", "writeErrors", "checksumErrors", "group")
 	check("lastCheck", pool.(map[string]any)["lastCheck"], "kind", "finishedAt", "errors", "inProgress", "percentDone")
 	check("source", doc["sources"].([]any)[0], "name", "available", "error")
 }

@@ -94,6 +94,9 @@ type Disk struct {
 	// udev gives none. Disk guidance names a disk by it where the pool kind
 	// wants a stable name.
 	ByID string `json:"byId"`
+	// PartTable is the disk's partition table, "gpt" or "dos", from lsblk;
+	// "" when it has none or lsblk does not say.
+	PartTable string `json:"partTable"`
 	// Pools are the pools this disk, or something on it, is a member of.
 	// Never null.
 	Pools []PoolRef `json:"pools"`
@@ -156,6 +159,11 @@ type Pool struct {
 	// Profile is a Btrfs filesystem's block group profiles: "raid1", or
 	// "data single, metadata dup" when they differ. Omitted elsewhere.
 	Profile string `json:"profile,omitempty"`
+	// Layout is how a ZFS pool's data vdevs keep redundancy ("mirror",
+	// "raidz1", "raidz2", "raidz3", "draid", "disk" for single-disk vdevs,
+	// "mixed") or an mdadm array's level ("raid1", "raid5", ...). Omitted
+	// elsewhere and when it is not known.
+	Layout string `json:"layout,omitempty"`
 	// Volumes are an LVM volume group's logical volumes; omitted elsewhere.
 	Volumes []LogicalVolume `json:"volumes,omitempty"`
 
@@ -176,6 +184,9 @@ type Member struct {
 	// "sdb1"), from lsblk; "" when it is on none diskyard sees (a missing
 	// device) or on more than one (an array used as a member).
 	Disk string `json:"disk"`
+	// Group is the ZFS top-level vdev the device is in ("mirror-0",
+	// "raidz2-1"); omitted for a single-disk vdev and the other kinds.
+	Group string `json:"group,omitempty"`
 	// Devid is a Btrfs device's id; omitted elsewhere.
 	Devid *int64 `json:"devid,omitempty"`
 	// Role is "data", "parity", "spare", "cache", "log" or "branch".
@@ -458,7 +469,7 @@ func linkDisks(disks []Disk, pools []Pool, t *blockTree, mounts []mountEntry) {
 		byName[d.Name] = d
 		d.Pools = []PoolRef{}
 		if n := t.nodes[d.Name]; n != nil {
-			d.ByID = bestByID(n.byID)
+			d.ByID, d.PartTable = bestByID(n.byID), n.ptType
 		}
 	}
 	for i := range pools {

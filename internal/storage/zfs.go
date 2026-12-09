@@ -221,9 +221,13 @@ func zfsMembers(config []zline) ([]Member, bool) {
 	members := []Member{}
 	index := map[string]int{}
 	role := "data"
+	group := ""
 	cut := false
 	for i, l := range config {
 		name := l.fields[0]
+		if l.depth <= 1 {
+			group = ""
+		}
 		if l.depth == 0 {
 			if r, ok := zfsSections[name]; ok && len(l.fields) == 1 {
 				role = r
@@ -233,9 +237,12 @@ func zfsMembers(config []zline) ([]Member, bool) {
 			continue
 		}
 		if i+1 < len(config) && config[i+1].depth > l.depth {
+			if l.depth == 1 {
+				group = name
+			}
 			continue // a group
 		}
-		m := Member{Name: name, Role: role, State: "unknown"}
+		m := Member{Name: name, Role: role, State: "unknown", Group: group}
 		if len(l.fields) > 1 {
 			m.State = zfsMemberState(l.fields[1])
 		}
@@ -379,6 +386,7 @@ func zfsPools(list []zlist, status []zstatus, mounts []mountEntry, now time.Time
 			p.Members, p.membersCut = st.members, st.cut
 			p.LastCheck = st.check
 		}
+		p.Layout = zfsLayout(p.Members)
 		p.State = zfsPoolState(health)
 		p.Mountpoint = findMount(mounts, p.Name, "zfs")
 		assessZFS(&p, st, now)
@@ -395,6 +403,51 @@ func zfsPools(list []zlist, status []zstatus, mounts []mountEntry, now time.Time
 		}
 	}
 	return pools
+}
+
+// zfsLayout is the kind of the pool's data vdevs: "mirror", "raidz1",
+// "raidz2", "raidz3", "draid", "disk" (single-disk vdevs), "mixed" when they
+// differ, "" when there are none.
+func zfsLayout(members []Member) string {
+	layout := ""
+	for _, m := range members {
+		if m.Role != "data" {
+			continue
+		}
+		k := "disk"
+		if m.Group != "" {
+			k = zfsGroupKind(m.Group)
+		}
+		switch layout {
+		case "", k:
+			layout = k
+		default:
+			return "mixed"
+		}
+	}
+	return layout
+}
+
+// zfsGroupKind is a top-level vdev's kind from its name: "mirror-0" is a
+// mirror, "raidz2-1" a raidz2, "draid1:4d:6c:1s-0" a draid. A group being
+// replaced or with a spare in use ("replacing-0", "spare-1") at the top
+// stands for a single-disk vdev.
+func zfsGroupKind(g string) string {
+	switch {
+	case strings.HasPrefix(g, "mirror-"):
+		return "mirror"
+	case strings.HasPrefix(g, "raidz1-"), strings.HasPrefix(g, "raidz-"):
+		return "raidz1"
+	case strings.HasPrefix(g, "raidz2-"):
+		return "raidz2"
+	case strings.HasPrefix(g, "raidz3-"):
+		return "raidz3"
+	case strings.HasPrefix(g, "draid"):
+		return "draid"
+	case strings.HasPrefix(g, "replacing-"), strings.HasPrefix(g, "spare-"):
+		return "disk"
+	}
+	return "unknown"
 }
 
 // unhealthy lists the members that are not healthy, as "sdc (failed)".

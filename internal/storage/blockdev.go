@@ -19,7 +19,7 @@ import (
 // lsblkTreeArgs is lsblkArgs without --nodeps (so partitions, md arrays and
 // device-mapper devices are listed under their disks) and with the columns
 // the tree needs. The health reader keeps lsblkArgs: it needs only the disks.
-var lsblkTreeArgs = []string{"--json", "--bytes", "-o", "NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN"}
+var lsblkTreeArgs = []string{"--json", "--bytes", "-o", "NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE"}
 
 // udevDataDir is where udev keeps what it knows of each device.
 const udevDataDir = "/run/udev/data/"
@@ -35,6 +35,7 @@ var majMinRe = regexp.MustCompile(`^[0-9]{1,6}:[0-9]{1,9}$`)
 // blockNode is one block device in the tree.
 type blockNode struct {
 	name, path, typ, fstype, uuid, mountpoint, majmin string
+	ptType                                            string // "gpt", "dos", ""
 	size                                              *int64
 	parents                                           []string // names
 	children                                          []string // names
@@ -77,6 +78,9 @@ func parseLsblkTree(s string) *blockTree {
 		if n == nil {
 			n = &blockNode{name: name, path: jsonString(dev["path"]), typ: jsonString(dev["type"]), fstype: jsonString(dev["fstype"]),
 				uuid: jsonString(dev["uuid"]), mountpoint: jsonString(dev["mountpoint"]), majmin: jsonString(dev["maj:min"]), size: jsonInt(dev["size"])}
+			if pt := jsonString(dev["pttype"]); pt == "gpt" || pt == "dos" {
+				n.ptType = pt
+			}
 			if n.path == "" {
 				n.path = "/dev/" + name
 			}
