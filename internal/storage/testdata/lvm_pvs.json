@@ -1,0 +1,9 @@
+  {
+      "report": [
+          {
+              "pv": [
+                  {"pv_name":"/dev/sdj1", "pv_uuid":"q3Zr1k-Test-0001-AbCd-EfGh-IjKl-MnOpQr", "vg_name":"vg0", "pv_size":"2000397795328", "pv_free":"84825604096", "pv_attr":"a--"}
+              ]
+          }
+      ]
+  }

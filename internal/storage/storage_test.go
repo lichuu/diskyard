@@ -59,7 +59,8 @@ func (f *fakeRunner) Run(_ context.Context, tool string, args []string, stdin st
 }
 
 const (
-	cmdLsblk       = "lsblk --json --bytes --nodeps -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN"
+	cmdLsblk       = "lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN"
+	cmdLsblkDisks  = "lsblk --json --bytes --nodeps -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN"
 	cmdZpoolList   = "zpool list -H -p -o name,size,alloc,free,health"
 	cmdZpoolStatus = "zpool status -p"
 )
@@ -74,6 +75,7 @@ func cmdSmart(path string) string {
 func fullHost(t *testing.T) (*fakeRunner, MapFS) {
 	r := &fakeRunner{results: map[string]system.Result{
 		cmdLsblk:                 {Stdout: fixture(t, "lsblk.json")},
+		cmdLsblkDisks:            {Stdout: fixture(t, "lsblk.json")},
 		cmdZpoolList:             {Stdout: fixture(t, "zpool_list_degraded.txt")},
 		cmdZpoolStatus:           {Stdout: fixture(t, "zpool_status_raidz2_degraded.txt")},
 		cmdSmart("/dev/sda"):     {Stdout: fixture(t, "smartctl_sata_ok.json")},
@@ -222,11 +224,11 @@ func TestReportJSON(t *testing.T) {
 	}
 	check("report", doc, "alerts", "disks", "pools", "problems", "sources")
 	disk := doc["disks"].([]any)[0]
-	check("disk", disk, "name", "path", "sizeBytes", "model", "serial", "rotational", "transport", "health")
+	check("disk", disk, "name", "path", "sizeBytes", "model", "serial", "rotational", "transport", "health", "byId", "pools", "holds")
 	check("health", disk.(map[string]any)["health"], "status", "temperatureC", "powerOnHours", "reallocatedSectors", "pendingSectors", "percentageUsed", "mediaErrors", "error")
 	pool := doc["pools"].([]any)[0]
 	check("pool", pool, "name", "kind", "state", "summary", "sizeBytes", "usedBytes", "freeBytes", "members", "lastCheck", "mountpoint")
-	check("member", pool.(map[string]any)["members"].([]any)[0], "name", "path", "role", "state", "readErrors", "writeErrors", "checksumErrors")
+	check("member", pool.(map[string]any)["members"].([]any)[0], "name", "path", "disk", "role", "state", "readErrors", "writeErrors", "checksumErrors")
 	check("lastCheck", pool.(map[string]any)["lastCheck"], "kind", "finishedAt", "errors", "inProgress", "percentDone")
 	check("source", doc["sources"].([]any)[0], "name", "available", "error")
 }
@@ -445,7 +447,7 @@ func TestProbeFileErrors(t *testing.T) {
 	denied := errors.New("permission denied")
 	fsys.Errs = map[string]error{mdstatPath: denied, mountsPath: denied, snapraidConf: denied}
 	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
-	for _, s := range rep.Sources[3:] {
+	for _, s := range rep.Sources[3:6] {
 		if !strings.Contains(s.Error, "permission denied") {
 			t.Errorf("source %+v should report the read error", s)
 		}

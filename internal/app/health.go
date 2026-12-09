@@ -66,6 +66,8 @@ type hostFS struct{ sys *system.System }
 
 func (h hostFS) ReadFile(name string) ([]byte, error) { return h.sys.ReadLimited(name, 1<<20) }
 
+func (h hostFS) ReadDir(name string) ([]string, error) { return h.sys.ReadDirNames(name) }
+
 // runProbe reads the disks and pools. Disks whose device node this process
 // cannot see are read through the disk health reader (smart.go), which this
 // read starts when start is set.

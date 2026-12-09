@@ -27,7 +27,7 @@ func TestReadHealthRoundTrip(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	// The reader runs exactly lsblk and smartctl per disk, as Probe does.
-	want := []string{cmdLsblk, cmdSmart("/dev/sda"), cmdSmart("/dev/sdb"), cmdSmart("/dev/sdc"), cmdSmart("/dev/nvme0n1")}
+	want := []string{cmdLsblkDisks, cmdSmart("/dev/sda"), cmdSmart("/dev/sdb"), cmdSmart("/dev/sdc"), cmdSmart("/dev/nvme0n1")}
 	if !slices.Equal(r.calls, want) {
 		t.Errorf("calls %q", r.calls)
 	}

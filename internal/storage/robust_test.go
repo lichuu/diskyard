@@ -26,6 +26,62 @@ func parseAll(s string) {
 	_, _ = parseSnapraidConf(s)
 	_, _ = probeMergerfs(parseMounts(s), nil)
 	_ = unescapeMount(s)
+	tr := parseLsblkTree(s)
+	for name := range tr.nodes {
+		_ = tr.holds(name)
+		_ = tr.disksUnder(tr.nodes[name])
+		_ = tr.memberDisk(name)
+	}
+	_ = parseErrorStats(s)
+	names, _ := parseBtrfsStats(s)
+	_, _ = parseBtrfsScrub(s, testNow)
+	_ = btrfsPool(btrfsFS{uuid: testFSID, label: s, devs: []btrfsDev{{devid: 1}, {devid: 2, missing: true}}}, names, tr, testNow)
+	vg, _ := parseLVMReport(s, "vg")
+	pv, _ := parseLVMReport(s, "pv")
+	lv, _ := parseLVMReport(s, "lv")
+	_ = lvmPools(vg, pv, lv, tr, parseMounts(s))
+}
+
+func FuzzBtrfs(f *testing.F) {
+	for _, name := range []string{"btrfs_device_stats.json", "btrfs_device_stats_missing.json", "btrfs_scrub_finished.txt", "btrfs_scrub_errors.txt", "btrfs_scrub_running.txt"} {
+		b, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(string(b))
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		// A device name from the tool reaches a member only through lsblk
+		// or the strict device pattern.
+		names, _ := parseBtrfsStats(s)
+		p := btrfsPool(btrfsFS{uuid: testFSID, devs: []btrfsDev{{devid: 1}, {devid: 2}}}, names, parseLsblkTree("{}"), testNow)
+		for _, m := range p.Members {
+			if m.Path != "" && !devPathRe.MatchString(m.Path) {
+				t.Errorf("member path %q", m.Path)
+			}
+		}
+		c, _ := parseBtrfsScrub(s, testNow)
+		if c != nil && c.InProgress && c.FinishedAt != nil {
+			t.Errorf("running and finished: %+v", c)
+		}
+	})
+}
+
+func FuzzLVM(f *testing.F) {
+	for _, name := range []string{"lvm_vgs.json", "lvm_pvs.json", "lvm_lvs.json", "lvm_vgs_partial.json", "lvm_pvs_partial.json", "lvm_lvs_partial.json"} {
+		b, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(string(b))
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		tr := parseLsblkTree("{}")
+		for _, key := range []string{"vg", "pv", "lv"} {
+			rows, _ := parseLVMReport(s, key)
+			_ = lvmPools(rows, rows, rows, tr, nil)
+		}
+	})
 }
 
 // Every fixture, cut at every byte, and with lines shuffled, parses
@@ -96,7 +152,7 @@ func TestProbeGarbage(t *testing.T) {
 	}}
 	fsys := MapFS{Files: map[string]string{zfsModulePath: "x", mdstatPath: "\x00", mountsPath: "\x00", snapraidConf: "\x00"}}
 	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
-	if len(rep.Sources) != 6 || rep.Problems == nil || rep.Pools == nil {
+	if len(rep.Sources) != 8 || rep.Problems == nil || rep.Pools == nil {
 		t.Errorf("report = %+v", rep)
 	}
 	if rep.Disks[0].Health == nil || rep.Disks[0].Health.Status != "unknown" {

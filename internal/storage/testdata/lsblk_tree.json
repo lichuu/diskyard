@@ -1,0 +1,162 @@
+{
+   "blockdevices": [
+      {
+         "name": "sdh",
+         "path": "/dev/sdh",
+         "size": 4000787030016,
+         "model": "ST4000VN006-3CW104",
+         "serial": "ZTEST0008",
+         "rota": true,
+         "type": "disk",
+         "tran": "sata",
+         "fstype": "btrfs",
+         "uuid": "3f6e1d2a-8b4c-4e7f-9a10-2b3c4d5e6f70",
+         "mountpoint": "/srv",
+         "maj:min": "8:112"
+      },
+      {
+         "name": "sdi",
+         "path": "/dev/sdi",
+         "size": 4000787030016,
+         "model": "ST4000VN006-3CW104",
+         "serial": "ZTEST0009",
+         "rota": true,
+         "type": "disk",
+         "tran": "sata",
+         "fstype": "btrfs",
+         "uuid": "3f6e1d2a-8b4c-4e7f-9a10-2b3c4d5e6f70",
+         "mountpoint": null,
+         "maj:min": "8:128"
+      },
+      {
+         "name": "sdj",
+         "path": "/dev/sdj",
+         "size": 2000398934016,
+         "model": "Samsung SSD 870 EVO 2TB",
+         "serial": "S6TEST0010",
+         "rota": false,
+         "type": "disk",
+         "tran": "sata",
+         "fstype": null,
+         "uuid": null,
+         "mountpoint": null,
+         "maj:min": "8:144",
+         "children": [
+            {
+               "name": "sdj1",
+               "path": "/dev/sdj1",
+               "size": 2000397868544,
+               "model": null,
+               "serial": null,
+               "rota": false,
+               "type": "part",
+               "tran": null,
+               "fstype": "LVM2_member",
+               "uuid": "q3Zr1k-Test-0001-AbCd-EfGh-IjKl-MnOpQr",
+               "mountpoint": null,
+               "maj:min": "8:145",
+               "children": [
+                  {
+                     "name": "vg0-data_tmeta",
+                     "path": "/dev/mapper/vg0-data_tmeta",
+                     "size": 1073741824,
+                     "type": "lvm",
+                     "fstype": null,
+                     "uuid": null,
+                     "mountpoint": null,
+                     "maj:min": "252:0",
+                     "children": [
+                        {
+                           "name": "vg0-data-tpool",
+                           "path": "/dev/mapper/vg0-data-tpool",
+                           "size": 1500000000000,
+                           "type": "lvm",
+                           "fstype": null,
+                           "uuid": null,
+                           "mountpoint": null,
+                           "maj:min": "252:2",
+                           "children": [
+                              {
+                                 "name": "vg0-vm--101--disk--0",
+                                 "path": "/dev/mapper/vg0-vm--101--disk--0",
+                                 "size": 107374182400,
+                                 "type": "lvm",
+                                 "fstype": null,
+                                 "uuid": null,
+                                 "mountpoint": null,
+                                 "maj:min": "252:4"
+                              }
+                           ]
+                        }
+                     ]
+                  },
+                  {
+                     "name": "vg0-isos",
+                     "path": "/dev/mapper/vg0-isos",
+                     "size": 214748364800,
+                     "type": "lvm",
+                     "fstype": "ext4",
+                     "uuid": "0b7c9e1f-1111-4a2b-8c3d-4e5f60718293",
+                     "mountpoint": "/srv/isos",
+                     "maj:min": "252:5"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "sdk",
+         "path": "/dev/sdk",
+         "size": 8001563222016,
+         "model": "WDC WD80EFZZ-68BTXN0",
+         "serial": "WD-TEST0011",
+         "rota": true,
+         "type": "disk",
+         "tran": "sata",
+         "fstype": null,
+         "uuid": null,
+         "mountpoint": null,
+         "maj:min": "8:160"
+      },
+      {
+         "name": "sdl",
+         "path": "/dev/sdl",
+         "size": 500107862016,
+         "model": "CT500MX500SSD1",
+         "serial": "TEST0012",
+         "rota": false,
+         "type": "disk",
+         "tran": "sata",
+         "fstype": null,
+         "uuid": null,
+         "mountpoint": null,
+         "maj:min": "8:176",
+         "children": [
+            {
+               "name": "sdl1",
+               "path": "/dev/sdl1",
+               "size": 500106813440,
+               "type": "part",
+               "fstype": "ext4",
+               "uuid": "9c1d2e3f-2222-4b5c-9d6e-7f8091a2b3c4",
+               "mountpoint": "/backup",
+               "maj:min": "8:177"
+            }
+         ]
+      },
+      {
+         "name": "sdm",
+         "path": "/dev/sdm",
+         "size": 1000204886016,
+         "model": "ST1000DM010-2EP102",
+         "serial": "ZTEST0013",
+         "rota": true,
+         "type": "disk",
+         "tran": "usb",
+         "fstype": "btrfs",
+         "uuid": "c0ffee00-1234-4abc-8def-0123456789ab",
+         "mountpoint": null,
+         "maj:min": "8:192"
+      }
+   ]
+}
