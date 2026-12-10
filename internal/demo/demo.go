@@ -123,6 +123,10 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := writeVolumes(sys, time.Now()); err != nil {
 		return err
 	}
+	// media's copy on backup.example.com, up to date, with its runs.
+	if err := writeReplication(sys, app.FakeReplKeysDir(sys.Root), time.Now()); err != nil {
+		return err
+	}
 	// The files restored from the offsite backup go, and documents gets
 	// back its files.
 	if err := resetBackupRestores(sys, time.Now()); err != nil {
@@ -156,6 +160,9 @@ func Open(ctx context.Context, dir string) (*app.App, error) {
 		return nil, err
 	}
 	if err := writeSnapshotsConfig(dir); err != nil {
+		return nil, err
+	}
+	if err := writeReplicationsConfig(dir); err != nil {
 		return nil, err
 	}
 	sys, err := system.DevHost(dir)

@@ -337,8 +337,10 @@ func (a *App) ReplicationKey(ctx context.Context, make bool) (ReplicationKeyView
 	if pub != "" || !make {
 		return ReplicationKeyView{PublicKey: pub}, nil
 	}
-	if _, err := a.secretsDirReady(); err != nil {
-		return ReplicationKeyView{}, err
+	if a.Sys.Root == "" {
+		if _, err := a.secretsDirReady(); err != nil {
+			return ReplicationKeyView{}, err
+		}
 	}
 	pub, made, err := repl.EnsureKey(ctx, a.replExec(), a.ReplKeys())
 	if made || err != nil {

@@ -56,8 +56,17 @@ func ReplicationUnit(share string) string {
 func (a *App) replDir(share string) string { return repl.Dir(a.stateDir(), share) }
 
 // ReplKeys are diskyard's own SSH key and known hosts, in the secrets
-// directory.
-func (a *App) ReplKeys() repl.Keys { return repl.Keys{Dir: a.SecretsPath()} }
+// directory. The fake host keeps its pretend ones beside the fake far
+// servers instead, so the demo makes no secrets directory.
+func (a *App) ReplKeys() repl.Keys {
+	if a.Sys.Root != "" {
+		return repl.Keys{Dir: FakeReplKeysDir(a.Sys.Root)}
+	}
+	return repl.Keys{Dir: a.SecretsPath()}
+}
+
+// FakeReplKeysDir is where the fake host keeps the replication's keys.
+func FakeReplKeysDir(root string) string { return filepath.Join(root, "replication-keys") }
 
 // replExec runs the replication's commands: the real programs, or on the
 // fake host the fake far servers in replication.json.
