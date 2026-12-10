@@ -151,7 +151,7 @@ func ValidateBtrfsTarget(p string) error {
 
 // ShellQuote quotes s for a POSIX shell as one word: inside single quotes
 // nothing is special, and a single quote itself is closed, escaped and
-// reopened ('\''). Validation keeps control characters out before this.
+// reopened (quote, backslash, quote, quote). Validation keeps control characters out before this.
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

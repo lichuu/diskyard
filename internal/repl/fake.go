@@ -204,11 +204,14 @@ func (f *FakeExec) Output(ctx context.Context, c Cmd, _ time.Duration) (Out, err
 		return f.keygen()
 	case "ssh-keyscan":
 		host, port := a[7], a[5]
+		p, _ := strconv.Atoi(port)
+		if err := f.meet(host, p); err != nil {
+			return Out{}, err
+		}
 		d, err := f.read()
 		if err != nil {
 			return Out{}, err
 		}
-		p, _ := strconv.Atoi(port)
 		s := d.server(host, p)
 		if s == nil || s.Unreachable || s.HostKey == "" {
 			return res(1, "", "")
@@ -243,6 +246,22 @@ func (f *FakeExec) Output(ctx context.Context, c Cmd, _ time.Duration) (Out, err
 		}
 	}
 	return f.far("", append([]string{c.Tool}, a...))
+}
+
+// meet makes a far server the fake world has not seen yet, with a host
+// key of its own and nothing on it, so a new target can be tried out in
+// dev mode and the demo. Servers already there, unreachable ones too,
+// are left as they are.
+func (f *FakeExec) meet(host string, port int) error {
+	if host == "" {
+		return nil
+	}
+	return f.change(func(d *FakeData) error {
+		if d.server(host, port) == nil {
+			d.Servers = append(d.Servers, FakeServer{Host: host, Port: port, HostKey: FakeHostKey(Pattern(host, port))})
+		}
+		return nil
+	})
 }
 
 func (d *FakeData) server(host string, port int) *FakeServer {

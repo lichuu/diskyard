@@ -81,6 +81,7 @@ type App struct {
 	events  broker
 	push    pushState
 	vols    volumeState
+	repl    replState
 	hist    historyState
 	// restores serialises starting restores from snapshots (restore.go).
 	restores restoreState
@@ -447,6 +448,7 @@ func (a *App) updateShare(ctx context.Context, revision int, name string, edit f
 	})
 	if err == nil {
 		a.moveSchedule(ctx, before.Name, after.Name)
+		a.moveReplication(ctx, before.Name, after.Name)
 	}
 	if err == nil && opt.Disconnect {
 		res.Disconnect = a.disconnect(ctx, before, &after)
@@ -476,6 +478,7 @@ func (a *App) deleteShare(ctx context.Context, revision int, name string, opt Ch
 	})
 	if err == nil {
 		a.dropSchedule(ctx, before.Name)
+		a.dropReplication(ctx, before.Name)
 	}
 	if err == nil && opt.Disconnect {
 		res.Disconnect = a.disconnect(ctx, before, nil)

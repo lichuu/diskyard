@@ -471,6 +471,7 @@ func (r *run) zfs(ctx context.Context, v system.Volume) {
 	raw := false
 	if f := strings.Split(strings.TrimSpace(out.Stdout), "\t"); len(f) == 2 && f[1] != "off" && f[1] != "-" {
 		raw = true
+		r.rec.Raw = true
 		r.log.Line("%s is encrypted (%s): sending raw; the copy cannot be opened without the key", ds, f[1])
 	}
 	source, ok := r.sourceList(ctx, ds)

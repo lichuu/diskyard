@@ -56,6 +56,9 @@ type Record struct {
 	Sent []string `json:"sent"`
 	// Resumed is set when the run went on with an interrupted receive.
 	Resumed bool `json:"resumed"`
+	// Raw is set when the share is encrypted and was sent raw: the copy
+	// cannot be opened without the share's key.
+	Raw bool `json:"raw"`
 	// BytesSent is how much went through the pipe; BytesTotal what zfs
 	// estimated in all (0 when unknown, as with Btrfs).
 	BytesSent  int64 `json:"bytesSent"`

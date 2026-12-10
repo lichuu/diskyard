@@ -50,12 +50,13 @@ var sourceLabels = map[string]string{
 	"jobs":        "the backup jobs' state",
 	"maintenance": "the pool maintenance state",
 	"snapshots":   "the snapshot schedules' state",
+	"replication": "the replications' state",
 	"services":    "whether the file services run",
 	"files":       "the generated files",
 }
 
 // healthSources is every source, in the order /metrics lists them.
-var healthSources = []string{"storage", "backups", "jobs", "maintenance", "snapshots", "services", "files"}
+var healthSources = []string{"storage", "backups", "jobs", "maintenance", "snapshots", "replication", "services", "files"}
 
 // HealthProblem is one problem in GET /api/health.
 type HealthProblem struct {

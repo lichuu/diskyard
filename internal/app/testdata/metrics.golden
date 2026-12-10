@@ -14,6 +14,7 @@ diskyard_problems{source="backups"} 1
 diskyard_problems{source="jobs"} 0
 diskyard_problems{source="maintenance"} 0
 diskyard_problems{source="snapshots"} 0
+diskyard_problems{source="replication"} 0
 diskyard_problems{source="services"} 0
 diskyard_problems{source="files"} 0
 # HELP diskyard_backup_last_snapshot_timestamp_seconds When the newest snapshot of the backup was taken, Unix time.

@@ -290,6 +290,7 @@ func targetSnapPath(p string) bool {
 //	ssh FIXED-OPTIONS -p PORT -l USER -- HOST 'env' 'PATH=...' 'zfs'|'btrfs' 'version'
 //	ssh-keyscan -T 10 -t ed25519,ecdsa,rsa -p PORT -- HOST
 //	ssh-keygen -q -t ed25519 -N '' -C diskyard-replication -f KEY
+//	zfs version, btrfs version (the test of a copy on this server)
 //
 // and the copy-side commands, here or (quoted) on the far server:
 //
@@ -357,6 +358,9 @@ func CheckCommand(c Cmd, k Keys) error {
 		if len(a) == 9 && eq("-q", "-t", "ed25519", "-N", "", "-C", KeyComment, "-f") && a[8] == k.Private() && cleanAbs(a[8]) {
 			return nil
 		}
+	}
+	if (c.Tool == "zfs" || c.Tool == "btrfs") && len(a) == 1 && a[0] == "version" {
+		return nil // the connection test of a copy on this server
 	}
 	if CheckFar(append([]string{c.Tool}, a...)) == nil {
 		return nil
@@ -474,8 +478,8 @@ func CheckFar(argv []string) error {
 }
 
 // ShellSplit reads back a command string made of single-quoted words
-// separated by single spaces, as ShellJoin writes it ('\'' for a quote
-// inside a word). Anything else is an error: it is how CheckCommand and
+// separated by single spaces, as ShellJoin writes it (a quote inside a
+// word as quote, backslash, quote, quote). Anything else is an error: it is how CheckCommand and
 // the fake far server know exactly what the far shell will run.
 func ShellSplit(s string) ([]string, error) {
 	var out []string
