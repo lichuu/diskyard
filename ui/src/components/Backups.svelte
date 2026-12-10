@@ -164,7 +164,7 @@
   <div class="empty">
     {#if admin && settings}
       <h2>Add a backup</h2>
-      <p class="muted">Who runs it, or is it a cloud mirror? <a href="#/help/backups">Help</a></p>
+      <p class="muted">Who runs it? <a href="#/help/backups">Help</a></p>
       {@render chooser()}
     {:else}
       <h2>No backups are set up to watch</h2>
