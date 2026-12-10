@@ -88,10 +88,10 @@ func validatePermName(kind, name string) error {
 		return fmt.Errorf("kind %q is not user or group", kind)
 	}
 	if !UserNameRe.MatchString(name) {
-		return fmt.Errorf("%s name %q is not a valid name", kind, name)
+		return fmt.Errorf("%s name %q must be "+userNameRule, kind, name)
 	}
 	if name == "root" {
-		return fmt.Errorf("diskyard does not give root anything in a folder's permissions; root can always open every folder, and a change for root belongs in a terminal")
+		return errors.New("root can't be given permissions here; it can already open every folder")
 	}
 	return nil
 }
@@ -106,7 +106,7 @@ func validateEntries(what string, grant []PermEntry, revoke []PermRef) error {
 			return err
 		}
 		if !validCan(e.Can, false) {
-			return fmt.Errorf("%s %s: %q is not rw, r or none", e.Kind, e.Name, e.Can)
+			return fmt.Errorf("%s %s: access must be rw, r or none, not %q", e.Kind, e.Name, e.Can)
 		}
 		key := e.Kind + ":" + e.Name
 		if seen[key] {
@@ -124,7 +124,7 @@ func validateEntries(what string, grant []PermEntry, revoke []PermRef) error {
 		}
 		key := r.Kind + ":" + r.Name
 		if seen[key] {
-			return fmt.Errorf("%s %s is both given access and taken out of %s", r.Kind, r.Name, what)
+			return fmt.Errorf("%s %s is both added to and removed from %s", r.Kind, r.Name, what)
 		}
 		seen[key] = true
 	}
@@ -151,7 +151,7 @@ func IsPermID(name string) bool {
 // written.
 func (c PermChange) Validate() error {
 	if c.Empty() {
-		return errors.New("the change changes nothing")
+		return errors.New("there's nothing to change")
 	}
 	if c.Owner != "" {
 		if err := validatePermName(PermUser, c.Owner); err != nil {
@@ -165,7 +165,7 @@ func (c PermChange) Validate() error {
 	}
 	for _, w := range [][2]string{{"the owner", c.OwnerCan}, {"the group", c.GroupCan}, {"everyone else", c.OthersCan}} {
 		if !validCan(w[1], true) {
-			return fmt.Errorf("what %s may do, %q, is not rw, r or none", w[0], w[1])
+			return fmt.Errorf("access for %s must be rw, r or none, not %q", w[0], w[1])
 		}
 	}
 	if err := validateEntries("the access list", c.Grant, c.Revoke); err != nil {

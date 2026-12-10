@@ -106,7 +106,7 @@ func TestBtrfsHealthy(t *testing.T) {
 	if p.State != "healthy" || p.Mountpoint != "/srv" || p.Profile != "raid1" || p.UUID != testFSID {
 		t.Errorf("pool %+v", p)
 	}
-	if p.Summary != "Healthy: all 2 devices are present; the last scrub, on 2025-11-15, found no errors." {
+	if p.Summary != "Healthy: all 2 devices are present and the scrub on 2025-11-15 found no errors." {
 		t.Errorf("summary %q", p.Summary)
 	}
 	if p.SizeBytes == nil || *p.SizeBytes != 2*7814037168*512 || p.UsedBytes == nil || *p.UsedBytes != 2407884619776+1317650432+32768 {
@@ -136,7 +136,7 @@ func TestBtrfsMissingDevice(t *testing.T) {
 	if p.State != "degraded" || p.Members[1].State != "missing" || p.Members[1].Name != "devid 2" || p.Members[1].Disk != "" {
 		t.Errorf("pool %+v", p)
 	}
-	want := "Btrfs filesystem srv is degraded: 1 of 2 devices is missing; replace it (diskyard shows how) or reconnect it."
+	want := "Btrfs filesystem srv is degraded: 1 of 2 devices is missing. Replace or reconnect it."
 	if !slices.Contains(rep.Problems, want) {
 		t.Errorf("problems %q", rep.Problems)
 	}
@@ -267,7 +267,7 @@ func TestLVMHealthy(t *testing.T) {
 	r, fsys := stackHost(t)
 	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
 	p := findPool(t, rep, "lvm", "vg0")
-	if p.State != "healthy" || p.Summary != "Healthy: its physical volume is present; 3 logical volumes." {
+	if p.State != "healthy" || p.Summary != "Healthy: its physical volume is present, with 3 logical volumes." {
 		t.Errorf("pool %+v", p)
 	}
 	if len(p.Members) != 1 || p.Members[0].Path != "/dev/sdj1" || p.Members[0].Disk != "sdj" {
@@ -303,7 +303,7 @@ func TestLVMThinPoolThresholds(t *testing.T) {
 		{"89.99", "79.99", nil, ""},
 		{"90.00", "10.00", []string{"pool:lvm:vg0:data:thin-data-full"}, "nearly full"},
 		{"96.50", "10.00", []string{"pool:lvm:vg0:data:thin-data-full"}, "critically full"},
-		{"100.00", "10.00", []string{"pool:lvm:vg0:data:thin-data-full"}, "writes to its volumes stop or fail"},
+		{"100.00", "10.00", []string{"pool:lvm:vg0:data:thin-data-full"}, "writes to its volumes fail"},
 		{"10.00", "80.00", []string{"pool:lvm:vg0:data:thin-metadata-full"}, "nearly full"},
 		{"95.00", "100.00", []string{"pool:lvm:vg0:data:thin-metadata-full", "pool:lvm:vg0:data:thin-data-full"}, "full"},
 	}
@@ -342,7 +342,7 @@ func TestLVMPartial(t *testing.T) {
 	if p.Volumes[0].State != "degraded" || p.Volumes[1].State != "failed" {
 		t.Errorf("volumes %+v", p.Volumes)
 	}
-	want := "LVM volume group vgraid has lost 1 physical volume, and logical volume scratch cannot be read; reconnect the missing disk before anything else."
+	want := "LVM volume group vgraid lost 1 physical volume and logical volume scratch can't be read. Reconnect the missing disk before anything else."
 	if !slices.Contains(rep.Problems, want) || rep.Alerts[0].Key != "pool:lvm:vgraid:failed" {
 		t.Errorf("problems %q alerts %+v", rep.Problems, rep.Alerts)
 	}
@@ -367,13 +367,13 @@ func TestLVMLeavesSleepingAndHiddenDisks(t *testing.T) {
 			t.Errorf("ran %q", c)
 		}
 	}
-	if s := rep.Sources[7]; s.Name != "lvm" || s.Error != "" || !strings.Contains(s.Note, "sdj, which is asleep") {
+	if s := rep.Sources[7]; s.Name != "lvm" || s.Error != "" || !strings.Contains(s.Note, "while sdj is asleep") {
 		t.Errorf("source %+v", s)
 	}
 
 	r, fsys = stackHost(t)
 	rep = probe(context.Background(), r, fsys, Options{Hidden: func(p string) bool { return p == "/dev/sdj1" }}, testNow, time.UTC)
-	if s := rep.Sources[7]; s.Error != "" || !strings.Contains(s.Note, "sandbox hides the disks") {
+	if s := rep.Sources[7]; s.Error != "" || !strings.Contains(s.Note, "service sandbox") {
 		t.Errorf("source %+v", s)
 	}
 	for _, p := range rep.Pools {

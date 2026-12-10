@@ -44,7 +44,7 @@ const (
 )
 
 // demoRemotes is the demo's refusal.
-const demoRemotes = "This demo connects to no other server, so folders from other servers cannot be added, changed or removed here."
+const demoRemotes = "This demo connects to no other server."
 
 // storedRemote is one entry of remotes.json.
 type storedRemote struct {
@@ -155,7 +155,7 @@ func (a *App) loadRemotes() ([]storedRemote, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, a.remotesError("could not be read", err)
+		return nil, a.remotesError("couldn't be read", err)
 	}
 	var doc remotesDoc
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -167,7 +167,7 @@ func (a *App) loadRemotes() ([]storedRemote, error) {
 		return nil, a.remotesError("is damaged", fmt.Errorf("%s: unexpected data after the JSON value", a.remotesPath()))
 	}
 	if doc.Version < 1 || doc.Version > remotesVersion {
-		return nil, a.remotesError("has a version this diskyard cannot read", fmt.Errorf("%s: version %d", a.remotesPath(), doc.Version))
+		return nil, a.remotesError("has a version this diskyard can't read", fmt.Errorf("%s: version %d", a.remotesPath(), doc.Version))
 	}
 	seen := map[string]bool{}
 	for _, r := range doc.Remotes {
@@ -189,10 +189,10 @@ func (a *App) saveRemotes(list []storedRemote) error {
 	}
 	data, err := json.MarshalIndent(remotesDoc{Version: remotesVersion, Remotes: list}, "", "  ")
 	if err != nil {
-		return a.remotesError("could not be written", err)
+		return a.remotesError("couldn't be written", err)
 	}
 	if err := fileutil.WriteAtomic(a.remotesPath(), append(data, '\n'), 0o600); err != nil {
-		return a.remotesError("could not be written", err)
+		return a.remotesError("couldn't be written", err)
 	}
 	return nil
 }
@@ -220,7 +220,7 @@ func findRemote(list []storedRemote, id string) int {
 }
 
 func notFoundRemote(id string) error {
-	return &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no folder from another server called %q.", id)}
+	return &Error{Code: CodeNotFound, Msg: fmt.Sprintf("No folder from another server is called %q.", id)}
 }
 
 // RemoteID is the id of the remote folder at a folder here, for the
@@ -249,7 +249,7 @@ func (a *App) Remotes(ctx context.Context, refresh bool) (RemotesView, error) {
 	fresh := func(age time.Duration) bool { return !refresh && age < remotesMaxAge }
 	rep, _, err := a.remotes.cache.get(ctx, a.now, fresh, time.Minute, a.readRemotes)
 	if err != nil {
-		return RemotesView{}, &Error{Code: CodeInternal, Msg: "Reading the folders from other servers took too long."}
+		return RemotesView{}, &Error{Code: CodeInternal, Msg: "Loading folders from other servers timed out."}
 	}
 	if rep.err != "" {
 		return rep.view, &Error{Code: CodeInternal, Msg: rep.err}
@@ -304,7 +304,7 @@ func (a *App) readRemotes(ctx context.Context) remotesReport {
 	}
 	users, err := a.Sys.ListUsers(ctx)
 	if err != nil {
-		v.ChoicesError = "The users could not be read, so a folder from a Windows or Samba server cannot be added now: " + a.Sys.Scrub(err.Error())
+		v.ChoicesError = "Couldn't load users, so SMB folders can't be added now: " + a.Sys.Scrub(err.Error())
 	}
 	for _, u := range users {
 		if !u.Unsupported && u.Name != "root" {
@@ -313,7 +313,7 @@ func (a *App) readRemotes(ctx context.Context) remotesReport {
 	}
 	v.Owners = append(v.Owners, "nobody")
 	if groups, err := a.Sys.RemoteGroups(ctx); err != nil {
-		v.ChoicesError = "The groups could not be read, so a folder from a Windows or Samba server cannot be added now: " + a.Sys.Scrub(err.Error())
+		v.ChoicesError = "Couldn't load groups, so SMB folders can't be added now: " + a.Sys.Scrub(err.Error())
 	} else {
 		v.Groups = groups
 	}
@@ -354,8 +354,8 @@ func (a *App) remoteHelper() RemoteHelperView {
 			return RemoteHelperView{Installed: true}
 		}
 	}
-	return RemoteHelperView{Message: "The unit " + RemoteUnitTemplate + " is not installed, so this page cannot add, change or remove folders from other servers. " +
-		"Copy packaging/" + RemoteUnitTemplate + " to /etc/systemd/system/ and run \"systemctl daemon-reload\"; or make the change in a terminal, as root, with \"diskyard remote add\" (see \"diskyard help\")."}
+	return RemoteHelperView{Message: "The unit " + RemoteUnitTemplate + " isn't installed, so folders from other servers can't be changed here. " +
+		"Copy packaging/" + RemoteUnitTemplate + " to /etc/systemd/system/ and run \"systemctl daemon-reload\", or use \"diskyard remote\" as root."}
 }
 
 // --- shares on remote folders ---
@@ -376,11 +376,11 @@ func (a *App) remoteShareRefusal(sh *model.Share) error {
 		return nil
 	}
 	if r.Protocol == model.RemoteNFS {
-		return invalid("Share %q: %s is on %s, a folder from another server over NFS. diskyard does not export an NFS mount again over NFS: the kernel needs an fsid or reexport setting for it that diskyard does not write (exports(5)), and clients' file handles and locks do not survive a restart of either server. Let NFS clients mount %s from %s directly, or share it over SMB only.",
-			sh.Name, sh.Path, r.MountPoint, r.Export, r.Server)
+		return invalid("Share %q: %s is on %s, an NFS mount from %s, and NFS can't re-export it. Share it over SMB, or have NFS clients mount %s from %s directly.",
+			sh.Name, sh.Path, r.MountPoint, r.Server, r.Export, r.Server)
 	}
-	return invalid("Share %q: %s is on %s, a folder from another server over SMB, and the kernel's NFS server cannot export an SMB mount. Share it over SMB only, or let NFS clients reach %s directly.",
-		sh.Name, sh.Path, r.MountPoint, r.Server)
+	return invalid("Share %q: %s is on %s, an SMB mount from %s, and NFS can't export an SMB mount. Share it over SMB, or have NFS clients reach %s directly.",
+		sh.Name, sh.Path, r.MountPoint, r.Server, r.Server)
 }
 
 // remoteShareWarnings says what a share on, or around, a remote folder
@@ -393,12 +393,12 @@ func (a *App) remoteShareWarnings(sh *model.Share) []string {
 	plain := plainRemotes(list)
 	var out []string
 	if r := remoteOf(plain, sh.Path); r != nil && sh.SMB.Enabled {
-		out = append(out, fmt.Sprintf("Share %s is on %s, a folder from %s: every file travels twice over the network, from %s to this server and on to the client, and the share cannot be reached while %s is off.",
-			sh.Name, r.MountPoint, r.Server, r.Server, r.Server))
+		out = append(out, fmt.Sprintf("Share %s is on %s, a folder from %s. Every file travels twice over the network, and the share is unreachable while %s is off.",
+			sh.Name, r.MountPoint, r.Server, r.Server))
 	}
 	for _, r := range plain {
 		if strings.HasPrefix(r.MountPoint, sh.Path+"/") {
-			out = append(out, fmt.Sprintf("Share %s contains %s, a folder from %s: SMB clients reach its files through this server, and NFS clients of the share see it as an empty folder.",
+			out = append(out, fmt.Sprintf("Share %s contains %s, a folder from %s. NFS clients of the share see it as an empty folder.",
 				sh.Name, r.MountPoint, r.Server))
 		}
 	}
@@ -478,11 +478,11 @@ func (a *App) checkRemotePlace(r model.Remote, others []storedRemote) error {
 	for _, sh := range st.Shares {
 		switch {
 		case sh.Path == mp:
-			return invalid("%s is the folder of share %s; a folder from another server needs a folder of its own.", mp, sh.Name)
+			return invalid("%s is the folder of share %s. Choose another folder.", mp, sh.Name)
 		case strings.HasPrefix(sh.Path, mp+"/"):
-			return invalid("%s holds the folder of share %s, which a folder from another server would hide.", mp, sh.Name)
+			return invalid("%s contains the folder of share %s, which the mount would hide. Choose another folder.", mp, sh.Name)
 		case strings.HasPrefix(mp, sh.Path+"/"):
-			return invalid("%s is inside the folder of share %s; put a folder from another server beside the shares, then share it on its own if you want to.", mp, sh.Name)
+			return invalid("%s is inside share %s. Choose a folder outside the shares.", mp, sh.Name)
 		}
 	}
 	for _, o := range others {
@@ -490,7 +490,7 @@ func (a *App) checkRemotePlace(r model.Remote, others []storedRemote) error {
 		case o.MountPoint == mp:
 			return invalid("%s is already a folder from another server (%s).", mp, o.Source())
 		case strings.HasPrefix(mp, o.MountPoint+"/"), strings.HasPrefix(o.MountPoint, mp+"/"):
-			return invalid("%s and %s, a folder from %s, would be one inside the other; pick a folder beside it.", mp, o.MountPoint, o.Server)
+			return invalid("%s and %s (from %s) would be one inside the other. Choose another folder.", mp, o.MountPoint, o.Server)
 		}
 	}
 	return nil
@@ -505,9 +505,9 @@ func (a *App) checkTools(proto string) error {
 	}
 	name := map[string]string{model.RemoteSMB: "SMB", model.RemoteNFS: "NFS"}[proto]
 	if t.Install != "" {
-		return invalid("This server cannot mount %s folders yet: install the %s package (%s), then try again.", name, t.Package, t.Install)
+		return invalid("The server can't mount %s folders yet. Install the %s package (%s).", name, t.Package, t.Install)
 	}
-	return invalid("This server cannot mount %s folders yet: install the %s package from your distribution, then try again.", name, t.Package)
+	return invalid("The server can't mount %s folders yet. Install the %s package.", name, t.Package)
 }
 
 // scrubSecret removes a password and the credentials file from a message.
@@ -547,18 +547,18 @@ func (a *App) remoteRequestOf(ctx context.Context, r storedRemote) (system.Remot
 // readPassword reads the password back from a stored credentials file.
 func (a *App) readPassword(path string) (string, error) {
 	if !a.ownSecret(path) {
-		return "", &Error{Code: CodeInternal, Msg: "The stored password is not where diskyard keeps it; type it again."}
+		return "", &Error{Code: CodeInternal, Msg: "The stored password file isn't one diskyard made. Type the password again."}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", &Error{Code: CodeInternal, Msg: "The stored password could not be read (" + a.Sys.Scrub(err.Error()) + "); type it again."}
+		return "", &Error{Code: CodeInternal, Msg: "Couldn't read the stored password (" + a.Sys.Scrub(err.Error()) + "). Type it again."}
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if pw, ok := strings.CutPrefix(line, "password="); ok {
 			return pw, nil
 		}
 	}
-	return "", &Error{Code: CodeInternal, Msg: "The stored password could not be read; type it again."}
+	return "", &Error{Code: CodeInternal, Msg: "Couldn't read the stored password. Type it again."}
 }
 
 // AddRemote mounts a folder of another server here and keeps it in the
@@ -581,14 +581,14 @@ func (a *App) AddRemote(ctx context.Context, in RemoteInput) (RemoteView, error)
 				return "", invalid("%s", upperFirst(err.Error())+".")
 			}
 		} else if in.Password != nil && *in.Password != "" {
-			return "", invalid("An NFS folder takes no password.")
+			return "", invalid("NFS folders don't take a password.")
 		}
 		list, err := a.loadRemotes()
 		if err != nil {
 			return "", err
 		}
 		if len(list) >= maxRemotes {
-			return "", invalid("diskyard keeps at most %d folders from other servers.", maxRemotes)
+			return "", invalid("You already have %d folders from other servers, which is the limit.", maxRemotes)
 		}
 		if err := a.checkRemotePlace(r, list); err != nil {
 			return "", err
@@ -623,7 +623,7 @@ func (a *App) AddRemote(ctx context.Context, in RemoteInput) (RemoteView, error)
 		if err := a.saveRemotes(append(list, stored)); err != nil {
 			req.MadeFolder = res.MadeFolder
 			if _, uerr := a.remoteDo(ctx, remoteRequest{Op: opRemoteRemove, Old: &req}); uerr != nil {
-				err = fmt.Errorf("%w; it was connected, and disconnecting it again failed too (%v), so its units in %s are left behind", err, uerr, system.RemoteUnitDir)
+				err = fmt.Errorf("%w. Disconnecting it also failed (%v), and its units are left in %s", err, uerr, system.RemoteUnitDir)
 			}
 			return fail(err)
 		}
@@ -674,7 +674,7 @@ func (a *App) SetRemote(ctx context.Context, id string, in RemoteInput) (RemoteV
 			r.Protocol = old.Protocol
 		}
 		if r.MountPoint != old.MountPoint || r.Protocol != old.Protocol {
-			return target, invalid("The folder here and the protocol cannot be changed; remove this folder and add it again.")
+			return target, invalid("The local folder and protocol can't be changed. Remove this folder and add it again.")
 		}
 		if err := r.Validate(); err != nil {
 			return target, invalid("%s", upperFirst(err.Error())+".")
@@ -691,7 +691,7 @@ func (a *App) SetRemote(ctx context.Context, id string, in RemoteInput) (RemoteV
 				}
 				changed = append(changed, "password replaced")
 			case !strings.EqualFold(r.Server, old.Server):
-				return target, invalid("The server changed, so its password must be typed again: diskyard never sends a stored password to a server it was not typed for.")
+				return target, invalid("The server changed. Type the password again.")
 			default:
 				if password, err = a.readPassword(old.Credentials); err != nil {
 					return target, err
@@ -706,7 +706,7 @@ func (a *App) SetRemote(ctx context.Context, id string, in RemoteInput) (RemoteV
 			}
 			next.Credentials = path
 		} else if in.Password != nil && *in.Password != "" {
-			return target, invalid("An NFS folder takes no password.")
+			return target, invalid("NFS folders don't take a password.")
 		}
 		if len(changed) > 0 {
 			target += ": " + strings.Join(changed, ", ")
@@ -739,7 +739,7 @@ func (a *App) SetRemote(ctx context.Context, id string, in RemoteInput) (RemoteV
 			// The new units are in place and connected; both credentials
 			// files are kept, so neither the units nor the record name a
 			// file that is gone.
-			return target, &Error{Code: CodeInternal, Msg: err.Error() + " The folder was changed on this server, but diskyard could not record the change; change it again."}
+			return target, &Error{Code: CodeInternal, Msg: err.Error() + " The folder was changed, but the change couldn't be saved. Make it again."}
 		}
 		a.removeSecrets(old.Credentials)
 		out = remoteView(next)
@@ -842,7 +842,7 @@ func (a *App) remoteUsers(ctx context.Context, r model.Remote) error {
 	if len(who) == 0 {
 		return nil
 	}
-	msg := fmt.Sprintf("%s is in use by %s; remove or move them first.", r.MountPoint, strings.Join(who, ", "))
+	msg := fmt.Sprintf("%s is used by %s. Remove or move %s first.", r.MountPoint, strings.Join(who, ", "), plural(len(who), "it", "them"))
 	if len(shares) > 0 {
 		if v, err := a.Clients(ctx); err == nil {
 			var people []string
@@ -856,7 +856,7 @@ func (a *App) remoteUsers(ctx context.Context, r model.Remote) error {
 				}
 			}
 			if len(people) > 0 {
-				msg += " Connected to those shares now: " + strings.Join(people, ", ") + "."
+				msg += " Connected now: " + strings.Join(people, ", ") + "."
 			}
 		}
 	}
@@ -935,7 +935,7 @@ func (a *App) remoteDo(ctx context.Context, req remoteRequest) (remoteResult, er
 	}
 	id, err := newVolumeID()
 	if err != nil {
-		return remoteResult{}, &Error{Code: CodeInternal, Msg: "Could not make a request id: " + err.Error()}
+		return remoteResult{}, &Error{Code: CodeInternal, Msg: "Couldn't make a request id: " + err.Error()}
 	}
 	dir := a.remoteReqDir()
 	reqFile, resFile := filepath.Join(dir, id+".json"), filepath.Join(dir, id+".result.json")
@@ -944,10 +944,10 @@ func (a *App) remoteDo(ctx context.Context, req remoteRequest) (remoteResult, er
 		_ = os.Remove(resFile)
 	}()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return remoteResult{}, &Error{Code: CodeInternal, Msg: "Could not prepare the change: " + err.Error()}
+		return remoteResult{}, &Error{Code: CodeInternal, Msg: "Couldn't prepare the change: " + err.Error()}
 	}
 	if err := sched.WriteJSON(reqFile, req); err != nil {
-		return remoteResult{}, &Error{Code: CodeInternal, Msg: "Could not prepare the change: " + err.Error()}
+		return remoteResult{}, &Error{Code: CodeInternal, Msg: "Couldn't prepare the change: " + err.Error()}
 	}
 	unit := RemoteUnit(id)
 	// Blocking: the unit is Type=oneshot, so start returns when the change
@@ -959,15 +959,15 @@ func (a *App) remoteDo(ctx context.Context, req remoteRequest) (remoteResult, er
 	data, rerr := os.ReadFile(resFile)
 	switch {
 	case errors.Is(rerr, os.ErrNotExist) && out.Code != 0:
-		return remoteResult{}, &Error{Code: CodeStartFailed, Msg: startFailure(unit, out) + " Until it is, make the change in a terminal, as root, with \"diskyard remote\"."}
+		return remoteResult{}, &Error{Code: CodeStartFailed, Msg: startFailure(unit, out) + " Until then, make the change as root with \"diskyard remote\"."}
 	case errors.Is(rerr, os.ErrNotExist):
-		return remoteResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s finished without saving a result; \"journalctl -u %s\" shows why.", unit, unit)}
+		return remoteResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s finished without a result. Run \"journalctl -u %s\" to see why.", unit, unit)}
 	case rerr != nil:
 		return remoteResult{}, &Error{Code: CodeInternal, Msg: rerr.Error()}
 	}
 	var res remoteResult
 	if err := sched.StrictJSON(data, &res); err != nil {
-		return remoteResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s saved a result diskyard cannot read: %v", unit, err)}
+		return remoteResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s saved a result that can't be read: %v", unit, err)}
 	}
 	return res, remoteResultError(res)
 }
@@ -991,13 +991,13 @@ func remoteResultError(r remoteResult) error {
 // removes is in the record), makes the change and leaves the result.
 func (a *App) RemoteHelperRun(ctx context.Context, id string) error {
 	if !volumeIDRe.MatchString(id) {
-		return fmt.Errorf("%q is not a request id", id)
+		return fmt.Errorf("%q isn't a request id", id)
 	}
 	dir := a.remoteReqDir()
 	reqFile := filepath.Join(dir, id+".json")
 	data, err := os.ReadFile(reqFile)
 	if err != nil {
-		return fmt.Errorf("could not read the request: %w", err)
+		return fmt.Errorf("couldn't read the request: %w", err)
 	}
 	_ = os.Remove(reqFile) // taken; a request is never made twice
 	var req remoteRequest
@@ -1033,7 +1033,7 @@ func (a *App) checkHelperRequest(req remoteRequest) error {
 		}
 	}
 	if req.Op == opRemoteAdd && req.New != nil && findRemote(list, req.New.Remote.UnitName()) >= 0 {
-		return errors.New("the folder is in diskyard's record already")
+		return errors.New("the folder is already in diskyard's record")
 	}
 	return nil
 }
@@ -1052,7 +1052,7 @@ func (a *App) remoteHere(ctx context.Context, req remoteRequest) remoteResult {
 	case req.Op == opRemoteConnect && req.Old != nil && req.New == nil:
 		err = a.Sys.ConnectRemote(ctx, *req.Old)
 	default:
-		err = invalid("%q is not a change diskyard makes.", req.Op)
+		err = invalid("%q isn't a known change.", req.Op)
 	}
 	if err == nil {
 		res.OK = true
@@ -1087,7 +1087,7 @@ func (a *App) remoteProblems(ctx context.Context, cached bool) ([]keyedProblem, 
 	if cached {
 		rep, _, ok := a.remotes.cache.peek()
 		if !ok {
-			return nil, "The folders from other servers have not been read yet since diskyard started.", nil
+			return nil, "Folders from other servers haven't been checked since diskyard started.", nil
 		}
 		if rep.err != "" {
 			return nil, "", errors.New(rep.err)
@@ -1106,7 +1106,7 @@ func (a *App) remoteProblems(ctx context.Context, cached bool) ([]keyedProblem, 
 		}
 		if len(r.Shares) > 0 {
 			out = append(out, keyedProblem{Key: "remote:" + r.ID + ":shares-down",
-				Message: r.Problem + " " + plural(len(r.Shares), "Share ", "Shares ") + strings.Join(r.Shares, ", ") + " cannot be reached until it is back."})
+				Message: r.Problem + " " + plural(len(r.Shares), "Share ", "Shares ") + strings.Join(r.Shares, ", ") + " can't be reached until it's back."})
 			continue
 		}
 		out = append(out, keyedProblem{Key: "remote:" + r.ID + ":down", Message: r.Problem})

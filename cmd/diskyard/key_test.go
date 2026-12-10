@@ -21,7 +21,7 @@ func TestKeyCommands(t *testing.T) {
 	}
 	// stdout is the key and nothing else; the warning is on stderr.
 	key := strings.TrimSuffix(out, "\n")
-	if !regexp.MustCompile(`^dy_[a-z2-7]{52}$`).MatchString(key) || !strings.Contains(errOut, "will not be shown again") || strings.Contains(errOut, key) {
+	if !regexp.MustCompile(`^dy_[a-z2-7]{52}$`).MatchString(key) || !strings.Contains(errOut, "won't be shown again") || strings.Contains(errOut, key) {
 		t.Fatalf("add printed %q / %q", out, errOut)
 	}
 	if code, _, errOut := runCLI("", "key", "add", "--role", "admin", "robot", "--dev", dir); code != 0 || !strings.Contains(errOut, `admin key "robot"`) {

@@ -171,11 +171,11 @@ func TestProbeFullHost(t *testing.T) {
 	}
 
 	wantProblems := []string{
-		"Disk sdb (ST4000VN008-2DR166, serial ZTEST0002) is failing its SMART health check; copy its data off and replace it.",
-		"Disk sdb (ST4000VN008-2DR166, serial ZTEST0002) has 24 sectors it could not read, waiting to be reallocated; check the pool it belongs to and watch the number.",
-		"Disk sdb (ST4000VN008-2DR166, serial ZTEST0002) has reallocated 1832 sectors; replace it if the number keeps growing.",
-		"ZFS pool tank is degraded: ata-ST8000VN004-2M2101_WTEST0003 (failed); replace or reconnect it.",
-		"ZFS pool tank has I/O or checksum errors on ata-ST8000VN004-2M2101_WTEST0003 (23 read, 112 write, 0 checksum) and ata-ST8000VN004-2M2101_WTEST0006 (0 read, 0 write, 4 checksum); check those disks' cables and SMART data, then clear the counts with zpool clear.",
+		"Disk sdb (ST4000VN008-2DR166, serial ZTEST0002) is failing its SMART health check. Copy its data off and replace it.",
+		"Disk sdb (ST4000VN008-2DR166, serial ZTEST0002) has 24 pending sectors. Check its pool and watch the count.",
+		"Disk sdb (ST4000VN008-2DR166, serial ZTEST0002) has reallocated 1832 sectors. Replace it if the count keeps growing.",
+		"ZFS pool tank is degraded: replace or reconnect ata-ST8000VN004-2M2101_WTEST0003 (failed).",
+		"ZFS pool tank has I/O or checksum errors on ata-ST8000VN004-2M2101_WTEST0003 (23 read, 112 write, 0 checksum) and ata-ST8000VN004-2M2101_WTEST0006 (0 read, 0 write, 4 checksum). Check those disks' cables and SMART data, then run zpool clear.",
 	}
 	if !slices.Equal(rep.Problems, wantProblems) {
 		t.Errorf("problems:\n%s\nwant:\n%s", strings.Join(rep.Problems, "\n"), strings.Join(wantProblems, "\n"))
@@ -253,7 +253,7 @@ func TestProbeHealthyHostHasNoProblems(t *testing.T) {
 	if len(rep.Pools) != 2 || rep.Pools[0].State != "healthy" || rep.Pools[1].State != "healthy" {
 		t.Errorf("pools = %+v", rep.Pools)
 	}
-	if got := rep.Pools[0].Summary; got != "Healthy: all 2 devices are online; the last scrub, on 2025-11-09, found no errors." {
+	if got := rep.Pools[0].Summary; got != "Healthy: all 2 devices are online and the scrub on 2025-11-09 found no errors." {
 		t.Errorf("summary = %q", got)
 	}
 	for _, s := range rep.Sources {
@@ -286,7 +286,7 @@ func TestProbeSmartctlMissing(t *testing.T) {
 	for _, s := range rep.Sources {
 		if s.Name == "smartctl" {
 			n++
-			if s.Available || !strings.Contains(s.Error, "smartctl is not installed") {
+			if s.Available || !strings.Contains(s.Error, "smartctl isn't installed") {
 				t.Errorf("smartctl source = %+v", s)
 			}
 		}
@@ -412,7 +412,7 @@ func TestProbeZFSModuleNotLoaded(t *testing.T) {
 			t.Errorf("ran %q without the ZFS module loaded", c)
 		}
 	}
-	if s := rep.Sources[2]; !s.Available || !strings.Contains(s.Error, "not loaded") {
+	if s := rep.Sources[2]; !s.Available || !strings.Contains(s.Error, "isn't loaded") {
 		t.Errorf("zfs source = %+v", s)
 	}
 }
@@ -487,7 +487,7 @@ func TestCaps(t *testing.T) {
 		md.WriteString("md" + strings.Repeat("1", 1) + string(rune('a'+i%26)) + " : active raid1 sda1[0] sdb1[1]\n      100 blocks super 1.2 [2/2] [UU]\n\n")
 	}
 	rep := probe(context.Background(), r, MapFS{Files: map[string]string{mdstatPath: md.String()}}, Options{}, testNow, time.UTC)
-	if len(rep.Disks) != maxItems || !strings.Contains(rep.Sources[0].Error, "more than 256 disks") {
+	if len(rep.Disks) != maxItems || !strings.Contains(rep.Sources[0].Error, "first 256 disks") {
 		t.Errorf("%d disks, source %+v", len(rep.Disks), rep.Sources[0])
 	}
 	if len(rep.Pools) != maxItems {

@@ -28,7 +28,7 @@ var ehloRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$`)
 func headerLine(b *bytes.Buffer, name, value string) error {
 	for _, r := range value {
 		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("the %s header would contain a line break or control character; nothing was sent", name)
+			return fmt.Errorf("the %s header contains a line break or control character. Nothing was sent.", name)
 		}
 	}
 	b.WriteString(name + ": " + value + "\r\n")
@@ -111,13 +111,13 @@ func smtpError(step string, err error) error {
 	}
 	var cv *tls.CertificateVerificationError
 	if errors.As(err, &cv) {
-		return fmt.Errorf("the mail server's certificate could not be verified: %v", cv.Err)
+		return fmt.Errorf("couldn't verify the mail server's certificate: %v", cv.Err)
 	}
 	var ne net.Error
 	if errors.As(err, &ne) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
-		return &transient{fmt.Errorf("talking to the mail server failed at %s: %v", step, err)}
+		return &transient{fmt.Errorf("the mail server connection failed at %s: %v", step, err)}
 	}
-	return fmt.Errorf("talking to the mail server failed at %s: %v", step, err)
+	return fmt.Errorf("the mail server connection failed at %s: %v", step, err)
 }
 
 // smtpOnce makes one delivery attempt within n.timeout.
@@ -153,7 +153,7 @@ func (n *Notifier) smtpOnce(ctx context.Context, e *Email, password string, data
 	}
 	if e.mode() == TLSStartTLS {
 		if ok, _ := c.Extension("STARTTLS"); !ok {
-			return errors.New(`the mail server does not offer STARTTLS, so nothing was sent: diskyard does not send a password or a message unencrypted. Use a server that offers STARTTLS, or tls "tls" on port 465`)
+			return errors.New(`the mail server doesn't offer STARTTLS, so nothing was sent. Use a server that does, or tls "tls" on port 465.`)
 		}
 		if err := c.StartTLS(tlsCfg); err != nil {
 			return smtpError("STARTTLS", err)
@@ -162,7 +162,7 @@ func (n *Notifier) smtpOnce(ctx context.Context, e *Email, password string, data
 	if e.Username != "" {
 		ok, mechs := c.Extension("AUTH")
 		if !ok || !slicesContainsFold(strings.Fields(mechs), "PLAIN") {
-			return errors.New("the mail server does not offer AUTH PLAIN, the only sign-in diskyard uses; nothing was sent")
+			return errors.New("the mail server doesn't offer AUTH PLAIN, so nothing was sent")
 		}
 		// PlainAuth itself also refuses to run without TLS.
 		if err := c.Auth(smtp.PlainAuth("", e.Username, password, e.Host)); err != nil {

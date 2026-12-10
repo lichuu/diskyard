@@ -32,7 +32,7 @@
     load();
     return onLive('storage', () => load());
   });
-  // Check again on the Storage page: look at each folder afresh.
+  // Refresh on the Storage page: look at each folder afresh.
   let seen = 0;
   $effect(() => {
     if (checks > seen) {
@@ -49,7 +49,7 @@
     waiting: 'Connects when used',
     down: 'Not connected',
     'not-answering': 'Not answering',
-    other: 'Something else is there',
+    other: 'Something else mounted',
   };
   const stateClass = (s: RemoteFolder['state']) => (s === 'connected' ? 'healthy' : s === 'waiting' ? 'unknown' : 'failed');
 
@@ -61,9 +61,9 @@
     return [
       r.readOnly ? 'Read-only' : 'Read and write',
       r.onDemand ? 'connects when first used' : 'connects at start-up',
-      r.allowExec ? 'programs on it may run' : '',
+      r.allowExec ? 'programs can run' : '',
       r.version ? `${r.protocol === 'smb' ? 'SMB' : 'NFS'} ${r.version}` : '',
-      r.protocol === 'smb' && r.owner ? `files belong to ${r.owner}:${r.group}` : '',
+      r.protocol === 'smb' && r.owner ? `owned by ${r.owner}:${r.group}` : '',
     ].filter(Boolean).join(', ');
   }
 
@@ -80,8 +80,8 @@
   }
 
   async function remove(r: RemoteFolder) {
-    const detail = `diskyard disconnects it and removes its units. The files on ${r.server} are not touched.` +
-      (r.madeFolder ? ` The empty folder ${r.mountPoint} goes too.` : ` The empty folder ${r.mountPoint} stays.`);
+    const detail = (r.madeFolder ? 'It’s unmounted and its empty folder is deleted.' : 'It’s unmounted.') +
+      ` Files on ${r.server} aren’t touched.`;
     if (!(await confirm(`Remove ${r.mountPoint}?`, detail, 'Remove'))) return;
     busy = r.id;
     try {
@@ -107,12 +107,12 @@
     <button class="btn" type="button" onclick={() => (form = { editing: null })}>Add a folder</button>
   {/if}
 </div>
-<p class="muted small remotes-intro">A share or export of another machine, mounted at a folder here: share it again, back it up, or just keep an eye on it.</p>
+<p class="muted small remotes-intro">SMB shares and NFS exports from other machines, mounted on the server.</p>
 
 {#if readError}
-  <p class="bad">The folders from other servers could not be read: {readError}</p>
+  <p class="bad">Couldn’t load folders from other servers: {readError}</p>
 {:else if !view}
-  <p class="muted">Reading the folders from other servers…</p>
+  <p class="muted">Loading…</p>
 {:else if view.error}
   <p class="bad">{view.error}</p>
 {:else}
@@ -122,7 +122,7 @@
   {#if admin}
     {#each missing as [proto, t] (proto)}
       <div class="notice calm">
-        <span>This server cannot mount {proto === 'smb' ? 'SMB (Windows or Samba)' : 'NFS'} folders yet: install the {t.package} package{t.install ? ':' : ' from your distribution.'}</span>
+        <span>Mounting {proto === 'smb' ? 'SMB shares' : 'NFS exports'} needs the {t.package} package{t.install ? ':' : '.'}</span>
         {#if t.install}<code>{t.install}</code>{/if}
       </div>
     {/each}
@@ -145,7 +145,7 @@
           {/if}
           <p class="muted small">{how(r)}.</p>
           {#if r.shares.length}
-            <p class="small">Shared as {r.shares.join(', ')}{r.state === 'connected' || r.state === 'waiting' ? '' : ', which cannot be reached until it is back'}.</p>
+            <p class="small">Shared as {r.shares.join(', ')}{r.state === 'connected' || r.state === 'waiting' ? '' : ' (unreachable)'}.</p>
           {/if}
           {#if admin}
             <div class="acts">
@@ -160,7 +160,7 @@
       {/each}
     </div>
   {:else}
-    <p class="muted">None yet.{admin ? ' Add a folder to mount a share or export of another server here.' : ''}</p>
+    <p class="muted">None yet.</p>
   {/if}
 
   {#if view.outside.length}
@@ -170,10 +170,10 @@
         <li><span class="path">{o.mountPoint}</span><span class="muted small">from <span class="path">{o.source}</span></span><span class="tag">{o.type}</span></li>
       {/each}
     </ul>
-    <p class="muted small">Mounted by /etc/fstab or by hand. diskyard shows them and never changes them.</p>
+    <p class="muted small">Mounted by /etc/fstab or by hand. They can’t be edited here.</p>
   {/if}
-  {#if view.outsideError}<p class="muted small">The mounts set outside diskyard could not be read: {view.outsideError}</p>{/if}
-  {#if view.checkedAt}<p class="muted small footnote">Looked at {ago(view.checkedAt)}.</p>{/if}
+  {#if view.outsideError}<p class="muted small">Couldn’t load other mounts: {view.outsideError}</p>{/if}
+  {#if view.checkedAt}<p class="muted small footnote">Checked {ago(view.checkedAt)}.</p>{/if}
 {/if}
 
 {#if form && view}

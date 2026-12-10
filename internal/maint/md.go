@@ -78,11 +78,11 @@ func (t *Task) mdCheck(ctx context.Context, r *run) {
 	r.progress("checking", nil)
 	level, err := t.mdAttr("level")
 	if errors.Is(err, system.ErrNoMDAttr) {
-		r.end(OutcomeFailed, fmt.Sprintf("Check failed: there is no md array %s on this host; cat /proc/mdstat lists them.", t.Name))
+		r.end(OutcomeFailed, fmt.Sprintf("Check failed: there's no md array %s. cat /proc/mdstat lists them.", t.Name))
 		return
 	}
 	if err != nil {
-		r.end(OutcomeFailed, "Check failed: could not read the array's level: "+err.Error())
+		r.end(OutcomeFailed, "Check failed: couldn't read the array's level: "+err.Error())
 		return
 	}
 	action, err := t.mdAttr("sync_action")
@@ -91,27 +91,27 @@ func (t *Task) mdCheck(ctx context.Context, r *run) {
 		return
 	}
 	if err != nil {
-		r.end(OutcomeFailed, "Check failed: could not read sync_action: "+err.Error())
+		r.end(OutcomeFailed, "Check failed: couldn't read sync_action: "+err.Error())
 		return
 	}
 	if state, err := t.mdAttr("array_state"); err == nil && (state == "inactive" || state == "clear" || state == "suspended") {
-		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s is not running (array_state %s); assemble it first.", t.Name, state))
+		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s isn't running (array_state %s). Assemble it first.", t.Name, state))
 		return
 	}
 	if d, err := t.mdAttr("degraded"); err == nil && d != "0" {
-		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s is degraded (%s missing); replace the failed member and let it rebuild first.", t.Name, plural(atoi(d), "member", "members")))
+		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s is degraded (%s missing). Replace the failed member and let it rebuild first.", t.Name, plural(atoi(d), "member", "members")))
 		return
 	}
 	switch action {
 	case "idle":
 	case "check", "repair":
-		r.end(OutcomeRefused, fmt.Sprintf("Check refused: a %s of %s started outside diskyard is already running; let it finish, or stop it by writing idle to /sys/block/%s/md/sync_action.", action, t.Name, t.Name))
+		r.end(OutcomeRefused, fmt.Sprintf("Check refused: a %s of %s started outside diskyard is already running. Let it finish, or write idle to /sys/block/%s/md/sync_action.", action, t.Name, t.Name))
 		return
 	case "resync", "recover", "reshape":
-		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s is busy with a %s; start the check when it has finished.", t.Name, action))
+		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s is busy with a %s. Start the check when it's done.", t.Name, action))
 		return
 	default:
-		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s is %s (sync_action); start the check when it is idle.", t.Name, action))
+		r.end(OutcomeRefused, fmt.Sprintf("Check refused: %s is %s (sync_action). Start the check when it's idle.", t.Name, action))
 		return
 	}
 	r.log.Line("writing check to /sys/block/%s/md/sync_action", t.Name)
@@ -126,14 +126,14 @@ func (t *Task) mdCheck(ctx context.Context, r *run) {
 	for {
 		action, err := t.mdAttr("sync_action")
 		if err != nil {
-			r.end(OutcomeFailed, "Check failed: could not read sync_action: "+err.Error()+"; the check may still be running.")
+			r.end(OutcomeFailed, "Check failed: couldn't read sync_action: "+err.Error()+". The check may still be running.")
 			return
 		}
 		if action == "idle" {
 			break
 		}
 		if action != "check" {
-			r.end(OutcomeFailed, fmt.Sprintf("Check failed: %s started a %s while it was being checked; look at cat /proc/mdstat and the kernel log.", t.Name, action))
+			r.end(OutcomeFailed, fmt.Sprintf("Check failed: %s started a %s during the check. See cat /proc/mdstat and the kernel log.", t.Name, action))
 			return
 		}
 		r.progress("checking", t.mdPercent())
@@ -147,21 +147,21 @@ func (t *Task) mdCheck(ctx context.Context, r *run) {
 				at = fmt.Sprintf(" at %.0f%%", *r.rec.Percent)
 			}
 			if err := system.WriteMDSyncAction(t.Root, t.Name, "idle"); err != nil {
-				r.end(OutcomeFailed, "Check was asked to stop, but "+err.Error()+"; it may still be running.")
+				r.end(OutcomeFailed, "Couldn't stop the check: "+err.Error()+". It may still be running.")
 				return
 			}
-			r.end(OutcomeStopped, fmt.Sprintf("Check stopped%s; start it again to check the whole array.", at))
+			r.end(OutcomeStopped, fmt.Sprintf("Check stopped%s. Start it again to check the whole array.", at))
 			return
 		}
 	}
 	if d, err := t.mdAttr("degraded"); err == nil && d != "0" {
-		r.end(OutcomeFailed, fmt.Sprintf("Check failed: %s became degraded during the check; replace the failed member (cat /proc/mdstat).", t.Name))
+		r.end(OutcomeFailed, fmt.Sprintf("Check failed: %s became degraded during the check. Replace the failed member (cat /proc/mdstat).", t.Name))
 		return
 	}
 	cnt, err := t.mdAttr("mismatch_cnt")
 	n, perr := strconv.ParseInt(cnt, 10, 64)
 	if err != nil || perr != nil || n < 0 {
-		r.end(OutcomeFailed, fmt.Sprintf("Check finished, but mismatch_cnt could not be read (%q).", cnt))
+		r.end(OutcomeFailed, fmt.Sprintf("Check finished, but couldn't read mismatch_cnt (%q).", cnt))
 		return
 	}
 	r.rec.Step = "finished"
@@ -178,11 +178,11 @@ func mismatchSentence(n int64, level string) string {
 	head := fmt.Sprintf("Check finished: %s", plural(n, "mismatched sector", "mismatched sectors"))
 	switch level {
 	case "raid1", "raid10":
-		return head + fmt.Sprintf("; on %s this can be harmless (swap, or a write cut short), so check again and look closer if the count grows. diskyard never repairs.", level)
+		return head + fmt.Sprintf(". On %s this can be harmless (swap, or an interrupted write). Check again and look closer if the count grows.", level)
 	case "raid4", "raid5", "raid6":
-		return head + fmt.Sprintf("; on %s parity disagrees with the data, so check the members' SMART health and the kernel log before you repair. diskyard never repairs.", level)
+		return head + fmt.Sprintf(". On %s, parity disagrees with the data. Check the members' SMART health and the kernel log before you repair.", level)
 	}
-	return head + "; check the members' SMART health and the kernel log. diskyard never repairs."
+	return head + ". Check the members' SMART health and the kernel log."
 }
 
 func atoi(s string) int64 {

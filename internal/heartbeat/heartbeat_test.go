@@ -152,8 +152,8 @@ func TestCheckURL(t *testing.T) {
 	}
 	// The refusal of a host name over http says what is allowed and why.
 	err := CheckURL("http://gatus.lan:8080/secret-path?token=x")
-	if err == nil || !strings.Contains(err.Error(), `names the host "gatus.lan"`) || !strings.Contains(err.Error(), "192.168.0.0/16") ||
-		!strings.Contains(err.Error(), "Use the monitor's IP address, or https") || strings.Contains(err.Error(), "secret-path") {
+	if err == nil || !strings.Contains(err.Error(), `uses the host name "gatus.lan"`) || !strings.Contains(err.Error(), "192.168.0.0/16") ||
+		!strings.Contains(err.Error(), "For plain http, use the monitor's private IP address") || strings.Contains(err.Error(), "secret-path") {
 		t.Errorf("%v", err)
 	}
 	if err := CheckURL("http://192.0.2.1/x"); err == nil || !strings.Contains(err.Error(), "192.0.2.1 is a public address") {

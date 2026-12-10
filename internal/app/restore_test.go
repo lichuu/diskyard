@@ -57,7 +57,7 @@ func TestRestoreFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec.Outcome != RestoreOK || rec.Name == "report.docx" || !strings.HasPrefix(rec.Name, "report (from ") || rec.Into != "" || rec.Kind != "file" ||
-		rec.By != "alice" || rec.Bytes == nil || !strings.Contains(rec.Result, "beside the one there now") || rec.Staging != "" {
+		rec.By != "alice" || rec.Bytes == nil || !strings.Contains(rec.Result, "next to the existing one") || rec.Staging != "" {
 		t.Errorf("%+v", rec)
 	}
 	if b, _ := os.ReadFile(filepath.Join(live, "report.docx")); string(b) != "april" {
@@ -74,7 +74,7 @@ func TestRestoreFlow(t *testing.T) {
 	if err := os.Remove(filepath.Join(live, "Projects", "plan.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if rec, err := f.app.StartRestore(actx, "films", snap, "Projects/plan.txt"); err != nil || rec.Name != "plan.txt" || rec.Into != "Projects" || rec.Result != "Put plan.txt back in Projects." {
+	if rec, err := f.app.StartRestore(actx, "films", snap, "Projects/plan.txt"); err != nil || rec.Name != "plan.txt" || rec.Into != "Projects" || rec.Result != "Restored plan.txt to Projects." {
 		t.Errorf("%+v %v", rec, err)
 	}
 	// Refusals: not in the snapshot, no snapshot, no share, a hostile
@@ -88,7 +88,7 @@ func TestRestoreFlow(t *testing.T) {
 	_, err = f.app.StartRestore(actx, "films", snap, "../../etc/passwd")
 	wantCode(t, err, CodeInvalid, "without . or ..")
 	_, err = f.app.StartRestore(actx, "films", snap, "")
-	wantCode(t, err, CodeInvalid, "does not roll a whole share back")
+	wantCode(t, err, CodeInvalid, "can't be rolled back")
 
 	var got []string
 	for _, e := range auditLines(t, f.app) {
@@ -123,7 +123,7 @@ func TestRestoreOneAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = f.app.StartRestore(ctx, "films", snap, "report.docx")
-	wantCode(t, err, CodeRunning, "is going on")
+	wantCode(t, err, CodeRunning, "already running")
 	err = f.app.DeleteSnapshot(ctx, "films", snap)
 	wantCode(t, err, CodeRunning, "A restore from")
 	unlock()
@@ -137,7 +137,7 @@ func TestRestoreOneAtATime(t *testing.T) {
 	if err := writeRestore(dir, RestoreRecord{Share: "films", Snapshot: snap, Path: "report.docx", Started: time.Now().Add(-time.Hour).UTC(), Outcome: RestoreRunning, Staging: staging}); err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := f.app.LatestRestore(ctx, "films"); r.Outcome != RestoreFailed || !strings.Contains(r.Result, "ended without finishing") || r.Staging != "" {
+	if r, _ := f.app.LatestRestore(ctx, "films"); r.Outcome != RestoreFailed || !strings.Contains(r.Result, "was interrupted") || r.Staging != "" {
 		t.Errorf("%+v", r)
 	}
 	if rec, err := f.app.StartRestore(ctx, "films", snap, "report.docx"); err != nil || rec.Outcome != RestoreOK {

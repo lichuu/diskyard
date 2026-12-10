@@ -24,7 +24,7 @@
 
   async function revoke(g: OAuthGrant) {
     const name = g.client.name || 'this app';
-    const ok = await confirm(`Disconnect ${name}?`, 'It stops working at once. To use it again, connect it from the app and approve it here.', 'Disconnect');
+    const ok = await confirm(`Disconnect ${name}?`, 'It stops working immediately. To use it again, reconnect it from the app.', 'Disconnect');
     if (!ok) return;
     try {
       await api('DELETE', `oauth/grants/${encodeURIComponent(g.id)}`);
@@ -38,17 +38,17 @@
 
 <section class="apps" aria-labelledby="apps-h">
   <h2 id="apps-h">Connected apps</h2>
-  <p class="muted">Apps you approved in a browser. To connect one, give it this address.</p>
+  <p class="muted">To connect an app, give it this address.</p>
   <pre>{mcpUrl}</pre>
   {#if loadError}
-    <div class="notice"><strong>The connected apps could not be read.</strong><span>{loadError}</span></div>
+    <div class="notice"><strong>Couldn’t load connected apps.</strong><span>{loadError}</span></div>
   {:else if grants?.length}
     <div class="rows">
       {#each grants as g (g.id)}
         <div class="row">
           <div class="who"><b>{g.client.name || 'Unnamed app'}</b>
             <small>
-              {g.role === 'admin' ? 'Looks and changes' : 'Looks only'}{g.resource.endsWith('/api') ? ', through the API' : ''},
+              {g.role === 'admin' ? 'Read and write' : 'Read-only'}{g.resource.endsWith('/api') ? ', via the API' : ''},
               approved by {actorName(g.approvedBy).name} {whenShort(g.createdAt)}, {g.lastUsedAt ? `last used ${ago(g.lastUsedAt)}` : 'never used'}
             </small>
           </div>
@@ -57,6 +57,6 @@
       {/each}
     </div>
   {:else if grants}
-    <p class="muted">No apps are connected.</p>
+    <p class="muted">No connected apps.</p>
   {/if}
 </section>

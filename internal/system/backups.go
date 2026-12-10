@@ -77,7 +77,7 @@ var (
 // calls it, and so must anything that builds the list in code.
 func ValidateBackups(list []BackupConfig) error {
 	if len(list) > maxBackups {
-		return fmt.Errorf("config: at most %d backups may be listed, got %d", maxBackups, len(list))
+		return fmt.Errorf("config: at most %d backups allowed, got %d", maxBackups, len(list))
 	}
 	seen := map[string]bool{}
 	for i := range list {
@@ -95,7 +95,7 @@ func ValidateBackups(list []BackupConfig) error {
 
 func (c *BackupConfig) validate() error {
 	if !backupNameRe.MatchString(c.Name) {
-		return fmt.Errorf("config: backup name %q must be 1-63 letters, digits, dot, dash or underscore, starting with a letter or digit", c.Name)
+		return fmt.Errorf("config: backup name %q must be 1-63 letters, digits, dots, dashes or underscores", c.Name)
 	}
 	switch c.Kind {
 	case BackupRestic, BackupBorg, BackupPBS, BackupKopia:
@@ -116,7 +116,7 @@ func (c *BackupConfig) validate() error {
 		return fmt.Errorf("config: backup %q: repository may not start or end with a space", c.Name)
 	}
 	if c.Kind == BackupKopia && (!filepath.IsAbs(r) || filepath.Clean(r) != r) {
-		return fmt.Errorf("config: backup %q: for kind kopia, repository must be the clean absolute path of a Kopia config file (made with kopia repository connect --config-file), got %q", c.Name, r)
+		return fmt.Errorf("config: backup %q: for kopia, repository must be the absolute path of a Kopia config file, got %q", c.Name, r)
 	}
 	if c.EnvFile != "" && (!filepath.IsAbs(c.EnvFile) || filepath.Clean(c.EnvFile) != c.EnvFile) {
 		return fmt.Errorf("config: backup %q: env_file must be a clean absolute path, got %q", c.Name, c.EnvFile)
@@ -140,7 +140,7 @@ func (c *BackupConfig) validate() error {
 			return fmt.Errorf("config: backup %q: host applies only to kinds restic and kopia", c.Name)
 		}
 		if len(c.Host) > 253 || !hostRe.MatchString(c.Host) {
-			return fmt.Errorf("config: backup %q: host %q must be a host name: letters, digits, dashes and dots, starting with a letter or digit", c.Name, c.Host)
+			return fmt.Errorf("config: backup %q: host %q isn't a valid host name", c.Name, c.Host)
 		}
 	}
 	if c.BackupID != "" {
@@ -148,7 +148,7 @@ func (c *BackupConfig) validate() error {
 			return fmt.Errorf("config: backup %q: backup_id applies only to kind pbs", c.Name)
 		}
 		if !backupIDRe.MatchString(c.BackupID) {
-			return fmt.Errorf("config: backup %q: backup_id %q must be type/id, with type vm, ct or host, such as host/nas", c.Name, c.BackupID)
+			return fmt.Errorf("config: backup %q: backup_id %q must be type/id with type vm, ct or host, such as host/nas", c.Name, c.BackupID)
 		}
 	}
 	return c.validateJob()

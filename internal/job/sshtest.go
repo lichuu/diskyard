@@ -97,7 +97,7 @@ func (j *Job) testOne(ctx context.Context, s source) SSHResult {
 	r := SSHResult{Source: s.Pull, Host: dest}
 	ssh := j.Exec.Path("ssh")
 	if ssh == "" {
-		r.Error = "ssh is not installed on this host; install the OpenSSH client."
+		r.Error = "ssh isn't installed. Install the OpenSSH client."
 		return r
 	}
 	argv := testSSHArgs(s)
@@ -112,7 +112,7 @@ func (j *Job) testOne(ctx context.Context, s source) SSHResult {
 	r.Seconds = float64(time.Since(start).Milliseconds()) / 1000
 	switch {
 	case err != nil && strings.Contains(err.Error(), "did not finish"):
-		r.Error = fmt.Sprintf("%s did not answer within %d seconds; check that it is on and that its SSH port is reachable from this host.", hostOf(dest), int(timeoutSSHTest.Seconds()))
+		r.Error = fmt.Sprintf("%s didn't answer within %d seconds. Check that it's on and its SSH port is reachable.", hostOf(dest), int(timeoutSSHTest.Seconds()))
 	case err != nil:
 		r.Error = upperFirst(err.Error()) + "."
 	case code == 0:
@@ -154,23 +154,23 @@ func classifySSH(dest, p string, pick bool, code int, stderr []string) string {
 	}
 	switch {
 	case has("remote host identification has changed", "host key for", "offending"):
-		return fmt.Sprintf("The host key of %s has changed since root last connected. If the server was reinstalled, run \"ssh-keygen -R %s\" as root and connect once (\"ssh %s true\") to accept the new key; otherwise find out why first.", host, host, dest)
+		return fmt.Sprintf("The host key of %s has changed. If it was reinstalled, run \"ssh-keygen -R %s\" and then \"ssh %s true\" as root to accept the new key.", host, host, dest)
 	case has("host key verification failed", "no ed25519 host key is known", "no rsa host key is known", "no ecdsa host key is known", "host key is known for"):
-		return fmt.Sprintf("Root on this host has not accepted the host key of %s yet. Run \"ssh %s true\" once as root, check the fingerprint and answer yes.", host, dest)
+		return fmt.Sprintf("Root hasn't accepted the host key of %s yet. Run \"ssh %s true\" once as root, check the fingerprint and answer yes.", host, dest)
 	case has("permission denied"):
-		return fmt.Sprintf("%s refused root's SSH key. Add root's public key (such as /root/.ssh/id_ed25519.pub; make one with ssh-keygen -t ed25519 if there is none) to ~/.ssh/authorized_keys of %s on %s.", host, userOf(dest), host)
+		return fmt.Sprintf("%s refused root's SSH key. Add root's public key (such as /root/.ssh/id_ed25519.pub) to ~/.ssh/authorized_keys of %s on %s.", host, userOf(dest), host)
 	case has("could not resolve hostname", "name or service not known", "temporary failure in name resolution", "nodename nor servname"):
-		return fmt.Sprintf("%s could not be found (DNS); check the name in the job's pull, or use the address.", host)
+		return fmt.Sprintf("Couldn't find %s (DNS). Check the name in the job's pull, or use the address.", host)
 	case has("connection refused"):
-		return fmt.Sprintf("%s refused the connection on its SSH port; check that its SSH server is running.", host)
+		return fmt.Sprintf("%s refused the connection on its SSH port. Check that its SSH server is running.", host)
 	case has("connection timed out", "operation timed out", "timed out"):
-		return fmt.Sprintf("%s did not answer; check that it is on and that its SSH port is reachable from this host.", host)
+		return fmt.Sprintf("%s didn't answer. Check that it's on and its SSH port is reachable.", host)
 	case has("no route to host", "network is unreachable"):
-		return fmt.Sprintf("%s cannot be reached from this host (%s); check the network.", host, map[bool]string{true: "no route", false: "network unreachable"}[has("no route to host")])
+		return fmt.Sprintf("Can't reach %s (%s). Check the network.", host, map[bool]string{true: "no route", false: "network unreachable"}[has("no route to host")])
 	case code != 255 && pick:
-		return fmt.Sprintf("Signed in to %s, but nothing there matches %s; fix the job's pull, or check that the backups it copies exist.", host, p)
+		return fmt.Sprintf("Signed in to %s, but nothing there matches %s. Fix the job's pull, or check that the backups exist.", host, p)
 	case code != 255:
-		return fmt.Sprintf("Signed in to %s, but %s does not exist there; fix the job's pull.", host, p)
+		return fmt.Sprintf("Signed in to %s, but %s doesn't exist there. Fix the job's pull.", host, p)
 	}
 	msg := "no message"
 	if len(stderr) > 0 {
@@ -210,7 +210,7 @@ func ReadSSHTest(dir string) (*SSHTest, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("could not read the SSH test: %v", err)
+		return nil, fmt.Errorf("couldn't read the SSH test: %v", err)
 	}
 	if len(data) > 1<<20 {
 		return nil, errors.New("the SSH test file is larger than 1 MiB")

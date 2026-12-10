@@ -19,7 +19,7 @@ The Performance page charts the history diskyard records every 10 seconds from `
 
 The recipes are in `../all`, after `alerts-viewer`, as one block with its own launches.
 
-- **Empty.** `verify launch`, then `verify browser --run perf-empty signin goto=performance 'see=diskyard started recording less than 2 minutes ago' 'see=Not enough history yet'`.
+- **Empty.** `verify launch`, then `verify browser --run perf-empty signin goto=performance 'see=Recording started less than 2 minutes ago' 'see=Not enough history yet'`.
 - **Seeded.** Make a seed directory with `fake/history-seed.json` containing `{"days": 20}` and launch with `DISKYARD_VERIFY_SEED=<dir> verify launch`; the server fills the past at start. Any whole number of days from 1 to 730 works.
 - **Demo.** `verify launch demo`, then `'click=button|Open the demo' goto=performance`. The demo seeds two years, so every range is full and the space forecast shows.
 - **A moment.** Focus a chart with `js=document.querySelector('.perf-plot svg').focus()`, then `press=Home`, `press=End`, `press=ArrowLeft`; the cursor is the `.perf-cursor` line, and the slider's `aria-valuenow` is the point's index.

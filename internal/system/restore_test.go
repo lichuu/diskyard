@@ -253,7 +253,7 @@ func TestRestoreRefuses(t *testing.T) {
 		".zfs":                     "holds snapshots",
 		".zfs/snapshot/x":          "holds snapshots",
 		"nothing.txt":              "is not in the snapshot",
-		RestoreStagingPrefix + "x": "a copy diskyard was making",
+		RestoreStagingPrefix + "x": "unfinished restore copy",
 	} {
 		_, err := sys.Restore(ctx, RestoreSpec{Volume: v, Snapshot: snap, Path: path}, nil)
 		if err == nil || !strings.Contains(err.Error(), want) {

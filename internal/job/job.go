@@ -305,7 +305,7 @@ func (r *run) fail(ctx context.Context, msg string) {
 	r.failStep = r.rec.Step
 	r.rec.State = StateFailed
 	if ctx.Err() != nil {
-		msg = "The run was stopped (SIGTERM or SIGINT) during " + r.rec.Step + "."
+		msg = "Run stopped (SIGTERM or SIGINT) during " + r.rec.Step + "."
 	}
 	r.rec.Error = cut(redactAll(msg, r.secrets), maxErrorLen)
 	r.log.Line("failed: %s", msg)
@@ -348,7 +348,7 @@ func (r *run) exec(ctx context.Context, c command) (code int, stderr []string, e
 	if !filepath.IsAbs(prog) {
 		prog = r.j.Exec.Path(c.argv[0])
 		if prog == "" {
-			return -1, nil, fmt.Errorf("%s is not installed on this host", c.argv[0])
+			return -1, nil, fmt.Errorf("%s isn't installed", c.argv[0])
 		}
 	}
 	r.log.Line("$ %s", display(append([]string{prog}, c.argv[1:]...)))
@@ -416,7 +416,7 @@ func (r *run) loadEnv() error {
 	}
 	if _, ok := r.vars["RESTIC_CACHE_DIR"]; !ok {
 		if err := os.MkdirAll(r.j.cacheDir(), 0o700); err != nil {
-			return fmt.Errorf("could not make restic's cache directory: %v", err)
+			return fmt.Errorf("couldn't create restic's cache directory: %v", err)
 		}
 		r.env = append(r.env, "RESTIC_CACHE_DIR="+r.j.cacheDir())
 	}
@@ -437,7 +437,7 @@ func (j *Job) resolveHost() (string, error) {
 	}
 	h, err := name()
 	if err != nil || h == "" || len(h) > 253 || !hostNameRe.MatchString(h) {
-		return "", fmt.Errorf("this host's name %q cannot be used as restic's --host; set host in the job", h)
+		return "", fmt.Errorf("the server's name %q can't be used as restic's --host. Set host in the job", h)
 	}
 	return h, nil
 }
@@ -455,17 +455,17 @@ func (j *Job) start(ctx context.Context, kind string) (*run, func(), error) {
 	}
 	unlock, err := Lock(ctx, dir)
 	if errors.Is(err, ErrRunning) {
-		return nil, nil, fmt.Errorf("backup %s is already running (a backup or verify run holds %s)", j.Entry.Name, filepath.Join(dir, lockFile))
+		return nil, nil, fmt.Errorf("backup %s is already running (%s is locked)", j.Entry.Name, filepath.Join(dir, lockFile))
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not take the lock: %w", err)
+		return nil, nil, fmt.Errorf("couldn't take the lock: %w", err)
 	}
 	now := j.now()
 	r := &run{j: j, dir: dir, rec: Record{Kind: kind, Trigger: takeRequest(dir, kind, now), Started: now.UTC(), State: StateRunning}}
 	r.log, err = sched.OpenLog(filepath.Join(dir, LogFile(kind)), j.now)
 	if err != nil {
 		unlock()
-		return nil, nil, fmt.Errorf("could not open the log: %w", err)
+		return nil, nil, fmt.Errorf("couldn't open the log: %w", err)
 	}
 	r.log.Redact = func(s string) string { return redactAll(s, r.secrets) }
 	if j.Out != nil {
@@ -556,7 +556,7 @@ func (j *Job) Run(ctx context.Context) (Record, error) {
 	if r.ok() {
 		r.step("cleanup-leftovers")
 		if err := r.cleanupLVM(ctx, srcs); err != nil {
-			r.fail(ctx, "could not clean up after an earlier run: "+err.Error())
+			r.fail(ctx, "couldn't clean up after an earlier run: "+err.Error())
 		}
 		if err := os.RemoveAll(j.restoreDir()); err != nil {
 			r.log.Line("could not remove %s: %v", j.restoreDir(), err)
@@ -629,7 +629,7 @@ func (j *Job) Run(ctx context.Context) (Record, error) {
 		r.step("after")
 		if err := r.hooks(cctx, c.After); err != nil {
 			if failed {
-				r.rec.Error = cut(r.rec.Error+" The after commands failed too: "+redactAll(err.Error(), r.secrets), maxErrorLen)
+				r.rec.Error = cut(r.rec.Error+" The after commands also failed: "+redactAll(err.Error(), r.secrets), maxErrorLen)
 				r.log.Line("after: %v", err)
 			} else {
 				r.fail(ctx, err.Error())
@@ -640,7 +640,7 @@ func (j *Job) Run(ctx context.Context) (Record, error) {
 		failed := r.failed
 		r.step("cleanup")
 		if err := r.cleanupLVM(cctx, srcs); err != nil {
-			msg := "could not clean up: " + err.Error() + ". Remove the snapshot by hand, or the next run will try again."
+			msg := "couldn't clean up: " + err.Error() + ". Remove the snapshot manually, or the next run will retry."
 			if failed {
 				r.rec.Error = cut(r.rec.Error+" "+redactAll(msg, r.secrets), maxErrorLen)
 				r.log.Line("%s", msg)
@@ -759,7 +759,7 @@ func (r *run) snapshot(ctx context.Context, s source) error {
 		}
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("could not make the mount point: %v", err)
+		return fmt.Errorf("couldn't create the mount point: %v", err)
 	}
 	return r.simple(ctx, command{argv: mountArgs(s), timeout: timeoutLVM})
 }
@@ -769,7 +769,7 @@ var remoteNameRe = regexp.MustCompile(`^/[A-Za-z0-9._/+@%=,:~-]*$`)
 func (r *run) pull(ctx context.Context, s source) error {
 	ssh := r.j.Exec.Path("ssh")
 	if ssh == "" {
-		return errors.New("ssh is not installed on this host")
+		return errors.New("ssh isn't installed")
 	}
 	_, from := system.SplitPull(s.Pull)
 	if s.Pick == "latest" {
@@ -792,7 +792,7 @@ func (r *run) pull(ctx context.Context, s source) error {
 			if msg == "" {
 				msg = "nothing matched"
 			}
-			return fmt.Errorf("no directory matching %s was found on %s: %s", from, s.Pull[:strings.Index(s.Pull, ":")], msg)
+			return fmt.Errorf("no directory matching %s on %s: %s", from, s.Pull[:strings.Index(s.Pull, ":")], msg)
 		}
 		sort.Slice(found, func(a, b int) bool { return strings.TrimSuffix(found[a], "/") < strings.TrimSuffix(found[b], "/") })
 		from = found[len(found)-1]
@@ -820,7 +820,7 @@ func (r *run) guard(ctx context.Context, srcs []source) error {
 			}
 			r.log.Line("%s has content", s.dir)
 		case <-time.After(timeoutGuard):
-			return fmt.Errorf("%s did not answer within 30 seconds (a hung network mount?); nothing was backed up", s.dir)
+			return fmt.Errorf("%s didn't answer within 30 seconds (a hung network mount?). Nothing was backed up", s.dir)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -831,25 +831,25 @@ func (r *run) guard(ctx context.Context, srcs []source) error {
 func hasContent(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("%s cannot be read: %v; nothing was backed up", dir, unwrapPath(err))
+		return fmt.Errorf("couldn't read %s: %v. Nothing was backed up", dir, unwrapPath(err))
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("%s cannot be read: %v", dir, unwrapPath(err))
+		return fmt.Errorf("couldn't read %s: %v", dir, unwrapPath(err))
 	}
 	if !fi.IsDir() {
 		if fi.Size() == 0 {
-			return fmt.Errorf("%s is empty; nothing was backed up", dir)
+			return fmt.Errorf("%s is empty. Nothing was backed up", dir)
 		}
 		return nil
 	}
 	names, err := f.Readdirnames(1)
 	if errors.Is(err, io.EOF) || (err == nil && len(names) == 0) {
-		return fmt.Errorf("%s is empty (an unmounted disk or share?); nothing was backed up, so the snapshot does not look as if everything was deleted", dir)
+		return fmt.Errorf("%s is empty (an unmounted disk or share?). Nothing was backed up", dir)
 	}
 	if err != nil {
-		return fmt.Errorf("%s cannot be read: %v", dir, unwrapPath(err))
+		return fmt.Errorf("couldn't read %s: %v", dir, unwrapPath(err))
 	}
 	return nil
 }
@@ -894,11 +894,11 @@ func (r *run) backup(ctx context.Context) string {
 		if what == "" {
 			what = strings.Join(stderr, "; ")
 		}
-		snap := "a snapshot was saved without them"
+		snap := "The snapshot was saved without them"
 		if r.rec.SnapshotID != "" {
-			snap = "snapshot " + r.rec.SnapshotID + " was saved without them"
+			snap = "Snapshot " + r.rec.SnapshotID + " was saved without them"
 		}
-		r.rec.Error = cut(redactAll(fmt.Sprintf("restic could not read %d files (%s); %s.", max(out.errors, 1), what, snap), r.secrets), maxErrorLen)
+		r.rec.Error = cut(redactAll(fmt.Sprintf("restic couldn't read %d files (%s). %s.", max(out.errors, 1), what, snap), r.secrets), maxErrorLen)
 		r.log.Line("warning: %s", r.rec.Error)
 		return ""
 	}
@@ -977,7 +977,7 @@ func (j *Job) Verify(ctx context.Context) (Record, error) {
 	}
 	if r.ok() {
 		if err := os.RemoveAll(j.restoreDir()); err != nil {
-			r.fail(ctx, "could not remove what an earlier verify left: "+err.Error())
+			r.fail(ctx, "couldn't remove what an earlier verify left: "+err.Error())
 		}
 	}
 	if r.ok() {
@@ -1033,14 +1033,14 @@ func (r *run) sample(ctx context.Context, v *system.JobVerify) error {
 		return errors.New(resticFailure("ls", code, stderr))
 	}
 	if s.snapshotID == "" {
-		return fmt.Errorf("restic ls printed no snapshot for host %s; is there a backup yet?", r.host)
+		return fmt.Errorf("no snapshot for host %s. Run a backup first", r.host)
 	}
 	if s.pick == "" {
 		where := ""
 		if len(v.SampleUnder) > 0 {
 			where = " under " + strings.Join(v.SampleUnder, ", ")
 		}
-		return fmt.Errorf("the newest snapshot holds no file between 1 kB and 50 MB%s to restore as a sample", where)
+		return fmt.Errorf("the newest snapshot has no file of 1 kB to 50 MB%s to sample", where)
 	}
 	r.rec.SampledFile = redactAll(s.pick, r.secrets)
 	r.log.Line("sample: %s (%d bytes) from snapshot %s, one of %d candidates", s.pick, s.size, shortID(s.snapshotID), s.seen)
@@ -1060,7 +1060,7 @@ func (r *run) sample(ctx context.Context, v *system.JobVerify) error {
 	case fi.Size() == 0:
 		return fmt.Errorf("the restored %s is empty", s.pick)
 	case fi.Size() != s.size:
-		return fmt.Errorf("the restored %s has %d bytes; the snapshot lists %d", s.pick, fi.Size(), s.size)
+		return fmt.Errorf("the restored %s has %d bytes, but the snapshot lists %d", s.pick, fi.Size(), s.size)
 	}
 	r.log.Line("restored %s intact (%d bytes)", s.pick, fi.Size())
 	return nil

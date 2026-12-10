@@ -31,7 +31,7 @@ func (s *Server) oidcName() string {
 // account of their own to look at or change.
 func (s *Server) notAPerson(w http.ResponseWriter) {
 	writeError(w, http.StatusNotFound, "not_found",
-		"Only someone signed in with "+s.oidcName()+" has a share account of their own.")
+		"Only someone signed in with "+s.oidcName()+" has their own share account.")
 }
 
 // handleMyAccount is what a person is told about their own share account.

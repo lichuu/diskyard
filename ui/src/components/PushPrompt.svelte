@@ -41,16 +41,16 @@
       if (r === 'denied' || r === 'default') {
         remember();
         key = '';
-        toast('Notifications were not allowed. You can turn them on later under Alerts.');
+        toast('Notifications not allowed');
       } else {
         remember();
         key = '';
-        toast('Notifications are on for this device');
+        toast('Notifications on');
       }
     } catch (err) {
       const e = asApiError(err);
       if (e.status === 401) fail(e);
-      else problem = e.message || 'Notifications could not be turned on.';
+      else problem = e.message || 'Couldn’t turn on notifications.';
     }
     busy = false;
   }
@@ -58,14 +58,14 @@
   function later() {
     remember();
     key = '';
-    toast('You can turn notifications on later under Alerts');
+    toast('You can turn them on under Alerts');
   }
 </script>
 
 {#if key}
   <div class="notice calm">
     <strong>Get alerts on this device</strong>
-    <span>For a failing disk, a stale backup or a stopped file service. Nothing else is sent.</span>
+    <span>Get notified about failing disks, stale backups and stopped file services.</span>
     {#if problem}<span class="bad" role="alert">{problem}</span>{/if}
     <div class="row">
       <button class="btn primary" type="button" disabled={busy} onclick={turnOn}>{busy ? 'Turning on…' : 'Turn on notifications'}</button>

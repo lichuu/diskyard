@@ -57,10 +57,10 @@ func TestMDRaid5Rebuilding(t *testing.T) {
 	if c == nil || c.Kind != "rebuild" || !c.InProgress || *c.PercentDone != 28.3 || c.FinishedAt != nil || c.Errors != nil {
 		t.Errorf("lastCheck = %+v", c)
 	}
-	if p.Summary != "Degraded and rebuilding (28.3% done); leave it running and do not remove any disk." {
+	if p.Summary != "Degraded and rebuilding (28.3% done). Leave it running and don't remove any disk." {
 		t.Errorf("summary = %q", p.Summary)
 	}
-	if !slices.Equal(p.problems, []string{"mdadm array md1 is degraded and rebuilding (28.3% done); leave it running and do not remove any disk."}) {
+	if !slices.Equal(p.problems, []string{"mdadm array md1 is degraded and rebuilding (28.3% done). Leave it running and don't remove any disk."}) {
 		t.Errorf("problems = %q", p.problems)
 	}
 }
@@ -73,7 +73,7 @@ func TestMDRaid5Degraded(t *testing.T) {
 	if p.Members[0].State != "failed" {
 		t.Errorf("members = %q", mdMembers(p.Members))
 	}
-	if !slices.Equal(p.problems, []string{"mdadm array md1 is degraded: 1 of 4 members is missing; add a replacement disk to the array."}) {
+	if !slices.Equal(p.problems, []string{"mdadm array md1 is degraded: 1 of 4 members is missing. Add a replacement disk."}) {
 		t.Errorf("problems = %q", p.problems)
 	}
 }
@@ -100,7 +100,7 @@ func TestMDCheckRaid0AndPending(t *testing.T) {
 	if md0.State != "healthy" || md0.LastCheck == nil || md0.LastCheck.Kind != "check" || *md0.LastCheck.PercentDone != 47.5 {
 		t.Errorf("md0 = %+v %+v", md0, md0.LastCheck)
 	}
-	if md0.Summary != "Healthy: all 2 members are in sync; a check is running (47.5% done)." {
+	if md0.Summary != "Healthy: all 2 members are in sync. A check is running (47.5% done)." {
 		t.Errorf("md0 summary = %q", md0.Summary)
 	}
 	if md2.State != "healthy" || !strings.Contains(md2.Summary, "no redundancy (raid0)") || len(md2.Members) != 2 {
@@ -159,7 +159,7 @@ func TestSnapraid(t *testing.T) {
 		t.Fatalf("pools %v source %+v", pools, src)
 	}
 	p := pools[0]
-	if p.Kind != "snapraid" || p.State != "unknown" || !strings.Contains(p.Summary, "only reads the SnapRAID configuration") || p.LastCheck != nil {
+	if p.Kind != "snapraid" || p.State != "unknown" || !strings.Contains(p.Summary, "Sync and scrub state isn't shown") || p.LastCheck != nil {
 		t.Errorf("pool = %+v", p)
 	}
 	want := []string{

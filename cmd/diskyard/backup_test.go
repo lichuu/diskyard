@@ -26,7 +26,7 @@ func TestBackupCommand(t *testing.T) {
 		{[]string{"backup", "plan", "offsite", "--dev", dir}, 0, "restic --repo /srv/repo backup --json --host nas -- /srv/documents", ""},
 		{[]string{"backup", "plan", "local", "--dev", dir}, 1, "", "has no job"},
 		{[]string{"backup", "plan", "--dev", dir}, 2, "", "needs a NAME"},
-		{[]string{"backup", "run", "offsite", "--dev", dir}, 2, "", "does not run on the fake host"},
+		{[]string{"backup", "run", "offsite", "--dev", dir}, 2, "", "doesn't work on the fake host"},
 		{[]string{"backup", "log", "offsite", "--dev", dir}, 0, "backup of offsite started", ""}, // the fake host seeds a log
 	} {
 		code, out, errOut := runCLI("", s.args...)

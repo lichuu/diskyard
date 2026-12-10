@@ -46,7 +46,7 @@ func (c *cli) shareTimeMachine(args []string) error {
 		return c.writeJSON(v)
 	}
 	if len(v.Shares) == 0 {
-		fmt.Fprintln(c.stdout, "No share is a Time Machine destination. Make one with: diskyard share set NAME --time-machine")
+		fmt.Fprintln(c.stdout, "No Time Machine shares. Make one with: diskyard share set NAME --time-machine")
 		fmt.Fprintln(c.stdout, v.Beta)
 		return nil
 	}

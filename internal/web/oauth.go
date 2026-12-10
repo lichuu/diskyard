@@ -326,11 +326,11 @@ func (s *Server) challenge(w http.ResponseWriter, via, errCode, desc string) {
 // their passwords), and the other way round.
 func (s *Server) oauthPrincipal(w http.ResponseWriter, r *http.Request, via, token string) (principal, bool) {
 	if !s.oauthOn() {
-		s.unknownToken(w, r, via, "The access token is not valid; this server does not offer OAuth.")
+		s.unknownToken(w, r, via, "The access token isn't valid. This server doesn't offer OAuth.")
 		return principal{}, false
 	}
 	now := s.Now()
-	const unknown = "The access token is not valid; it may have been revoked."
+	const unknown = "The access token isn't valid or was revoked."
 	// Junk is refused before oauth.json is read: a token of the wrong
 	// shape cannot match, and while the key throttle holds only a token
 	// that recently worked is looked up.
@@ -350,7 +350,7 @@ func (s *Server) oauthPrincipal(w http.ResponseWriter, r *http.Request, via, tok
 		s.unknownToken(w, r, via, unknown)
 		return principal{}, false
 	case app.OAuthTokenExpired:
-		msg := "The access token has expired; get a new one with the refresh token."
+		msg := "The access token has expired. Use the refresh token to get a new one."
 		s.challenge(w, via, "invalid_token", msg)
 		writeError(w, http.StatusUnauthorized, "unauthorized", msg)
 		return principal{}, false
@@ -498,9 +498,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if ok, wait, global := s.oauth.register.allow(s.Now(), limitKey(s.clientAddr(r)), registerPerMinute, registerPerMinuteAll); !ok {
 		s.Log.Printf("oauth register from %s: rate limited (all addresses: %v)", s.clientAddr(r), global)
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
-		msg := "Too many apps registered from this address in the last minute; try again in a minute."
+		msg := "Too many apps registered from this address. Try again in a minute."
 		if global {
-			msg = "Too many apps registered in the last minute; try again in a minute."
+			msg = "Too many apps registered. Try again in a minute."
 		}
 		oauthJSONError(w, http.StatusTooManyRequests, "temporarily_unavailable", msg)
 		return
@@ -533,11 +533,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			oauthJSONError(w, http.StatusRequestEntityTooLarge, "invalid_client_metadata", "The client metadata is larger than 16 KiB.")
 			return
 		}
-		oauthJSONError(w, http.StatusBadRequest, "invalid_client_metadata", "The client metadata is not valid JSON of the expected types.")
+		oauthJSONError(w, http.StatusBadRequest, "invalid_client_metadata", "The client metadata isn't valid JSON of the expected types.")
 		return
 	}
 	if body.GrantTypes != nil && !contains(body.GrantTypes, "authorization_code") {
-		oauthJSONError(w, http.StatusBadRequest, "invalid_client_metadata", "diskyard offers only the authorization_code grant (with refresh_token); grant_types must include authorization_code.")
+		oauthJSONError(w, http.StatusBadRequest, "invalid_client_metadata", "grant_types must include authorization_code. Only authorization_code and refresh_token are supported.")
 		return
 	}
 	if body.ResponseTypes != nil && !contains(body.ResponseTypes, "code") {
@@ -580,7 +580,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Log.Printf("oauth register %q: internal: %q", body.ClientName, err.Error())
-		oauthJSONError(w, http.StatusInternalServerError, "server_error", "The client could not be registered; see the server log.")
+		oauthJSONError(w, http.StatusInternalServerError, "server_error", "Couldn't register the client. See the server log.")
 		return
 	}
 	s.Log.Printf("oauth register %q from %s: ok", c.Name, s.clientAddr(r))
@@ -744,7 +744,7 @@ func (s *Server) putRequest(req *authRequest) bool {
 // tooManyWaiting answers when no request can be kept.
 func tooManyWaiting(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "60")
-	writeError(w, http.StatusServiceUnavailable, app.CodeBusy, "Too many requests to connect apps are waiting for a person; try again in a few minutes.")
+	writeError(w, http.StatusServiceUnavailable, app.CodeBusy, "Too many app requests are waiting for approval. Try again in a few minutes.")
 }
 
 // toUI sends the browser to the page that asks the person, #/authorize/<id>,
@@ -768,7 +768,7 @@ func (s *Server) authorizeFailure(w http.ResponseWriter, r *http.Request, msg st
 	s.Log.Printf("oauth authorize from %s: refused: %s", s.clientAddr(r), msg)
 	id, err := newAuthRequestID()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, app.CodeInternal, "Could not start the request; see the server log.")
+		writeError(w, http.StatusInternalServerError, app.CodeInternal, "Couldn't start the request. See the server log.")
 		return
 	}
 	if !s.putRequest(&authRequest{id: id, created: s.Now(), failure: msg}) {
@@ -787,7 +787,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if ok, wait, _ := s.oauth.authorize.allow(s.Now(), limitKey(s.clientAddr(r)), authorizePerMinute, 0); !ok {
 		s.Log.Printf("oauth authorize from %s: rate limited", s.clientAddr(r))
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests to connect apps from this address; wait a minute and start again from the app.")
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many app requests from this address. Wait a minute, then start again from the app.")
 		return
 	}
 	q := r.URL.Query()
@@ -795,7 +795,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	for _, name := range []string{"client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "resource", "scope"} {
 		v, ok := single(q, name)
 		if !ok {
-			s.authorizeFailure(w, r, fmt.Sprintf("The app sent the parameter %s more than once. Start again from the app; if this keeps happening, the app has a bug.", name))
+			s.authorizeFailure(w, r, fmt.Sprintf("The app sent %s more than once. Start again from the app.", name))
 			return
 		}
 		val[name] = v
@@ -804,7 +804,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	var client app.OAuthClient
 	switch {
 	case clientID == "":
-		s.authorizeFailure(w, r, "The app did not say who it is (no client_id). Start again from the app.")
+		s.authorizeFailure(w, r, "The app sent no client_id. Start again from the app.")
 		return
 	case strings.HasPrefix(clientID, "https://"):
 		c, err := s.clientFromMetadata(r, clientID)
@@ -817,11 +817,11 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		c, ok, err := s.App.LookupOAuthClient(clientID, s.Now())
 		if err != nil {
 			s.Log.Printf("oauth authorize: %q", err.Error())
-			s.authorizeFailure(w, r, "diskyard could not read its registered apps; see the server log.")
+			s.authorizeFailure(w, r, "Couldn't load registered apps. See the server log.")
 			return
 		}
 		if !ok {
-			s.authorizeFailure(w, r, "diskyard does not know this app: it may have registered too long ago without being approved. Start again from the app, which should register again.")
+			s.authorizeFailure(w, r, "This app isn't registered, or its registration expired. Start again from the app.")
 			return
 		}
 		client = c
@@ -830,60 +830,60 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	given := redirect != ""
 	switch {
 	case given && !app.MatchRedirectURI(client.RedirectURIs, redirect):
-		s.authorizeFailure(w, r, "The app asked to be sent back to an address it did not register, so diskyard will not send anything there.")
+		s.authorizeFailure(w, r, "The app asked to return to an address it didn't register.")
 		return
 	case !given && len(client.RedirectURIs) == 1:
 		redirect = client.RedirectURIs[0]
 		if u, err := url.Parse(redirect); err != nil || loopbackHTTP(u) {
-			s.authorizeFailure(w, r, "The app did not say where to send its answer (no redirect_uri). Start again from the app.")
+			s.authorizeFailure(w, r, "The app sent no redirect_uri. Start again from the app.")
 			return
 		}
 	case !given:
-		s.authorizeFailure(w, r, "The app did not say where to send its answer (no redirect_uri). Start again from the app.")
+		s.authorizeFailure(w, r, "The app sent no redirect_uri. Start again from the app.")
 		return
 	}
 	// The redirect URI is the client's own, but nothing goes there before a
 	// person answers: a refusal from here on is shown in the UI too.
 	state := val["state"]
-	const bug = " Start again from the app; if this keeps happening, the app has a bug."
+	const bug = " Start again from the app."
 	refuse := func(code, msg string) {
 		s.Log.Printf("oauth authorize %q: %s", client.Name, code)
 		s.authorizeFailure(w, r, msg)
 	}
 	if len(state) > maxState {
-		refuse("invalid_request", "The app sent a state longer than 4096 characters, more than diskyard accepts."+bug)
+		refuse("invalid_request", "The app sent a state longer than 4096 characters."+bug)
 		return
 	}
 	if val["response_type"] != "code" {
-		refuse("unsupported_response_type", "The app asked for an answer diskyard does not give: diskyard supports only response_type=code, so this app cannot be connected as it is.")
+		refuse("unsupported_response_type", "Only response_type=code is supported, so this app can't connect.")
 		return
 	}
 	if val["code_challenge"] == "" {
-		refuse("invalid_request", "The app did not use PKCE (code_challenge with code_challenge_method=S256), which diskyard requires, so this app cannot be connected as it is.")
+		refuse("invalid_request", "The app didn't use PKCE with S256, which is required, so it can't connect.")
 		return
 	}
 	if val["code_challenge_method"] != "S256" {
-		refuse("invalid_request", "The app's PKCE method is not S256, the only one diskyard accepts, so this app cannot be connected as it is.")
+		refuse("invalid_request", "The app's PKCE method isn't S256, so it can't connect.")
 		return
 	}
 	if !challengeRe.MatchString(val["code_challenge"]) {
-		refuse("invalid_request", "The app's code_challenge is not the base64url SHA-256 of a verifier (43 characters)."+bug)
+		refuse("invalid_request", "The app's code_challenge isn't a base64url SHA-256 (43 characters)."+bug)
 		return
 	}
 	resource, ok := s.resourceFor(val["resource"])
 	if !ok {
-		refuse("invalid_target", "The app asked for access to something other than this diskyard: the resource must be "+s.resourceMCP()+" or "+s.resourceAPI()+". Point the app at "+s.resourceMCP()+" and start again.")
+		refuse("invalid_target", "The app asked for the wrong resource. Point it at "+s.resourceMCP()+" or "+s.resourceAPI()+" and start again.")
 		return
 	}
 	// diskyard has no scopes: the person picks the role when approving. A
 	// scope is accepted if it is well formed, and otherwise ignored.
 	if sc := val["scope"]; sc != "" && (len(sc) > maxScope || !scopeRe.MatchString(sc)) {
-		refuse("invalid_scope", "The app sent a scope that is not well formed."+bug)
+		refuse("invalid_scope", "The app sent a malformed scope."+bug)
 		return
 	}
 	id, err := newAuthRequestID()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, app.CodeInternal, "Could not start the request; see the server log.")
+		writeError(w, http.StatusInternalServerError, app.CodeInternal, "Couldn't start the request. See the server log.")
 		return
 	}
 	if !s.putRequest(&authRequest{id: id, created: s.Now(), client: client, redirectURI: redirect, redirectGiven: given,
@@ -907,15 +907,15 @@ func (s *Server) oauthOff(w http.ResponseWriter) bool {
 	if s.oauthOn() {
 		return false
 	}
-	msg := "Connecting apps is not available: diskyard does not know its public address. Set public_url in the config and restart diskyard."
+	msg := "Connecting apps needs public_url. Set it in the config and restart diskyard."
 	if s.Demo {
-		msg = "Connecting apps is not available in this demo."
+		msg = "Connecting apps isn't available in the demo."
 	}
 	writeError(w, http.StatusNotFound, app.CodeNotFound, msg)
 	return true
 }
 
-var errRequestGone = &app.Error{Code: app.CodeNotFound, Msg: "This request to connect an app has expired or was already answered. Start again from the app."}
+var errRequestGone = &app.Error{Code: app.CodeNotFound, Msg: "This request has expired or was already answered. Start again from the app."}
 
 // request returns the pending request id for the session in p, binding it
 // to that session the first time. take removes it, so it is answered once.
@@ -1033,7 +1033,7 @@ func (s *Server) handleAuthApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Role == RoleAdmin && s.mcpChangesOff(req) {
-		s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "Changes over MCP are turned off on this server, so this app could not change anything. Approve it as a viewer, or set \"mcp_allow_changes\": true in diskyard's config and restart diskyard."})
+		s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "Changes over MCP are turned off. Approve the app as a viewer, or set \"mcp_allow_changes\": true in the config and restart diskyard."})
 		return
 	}
 	// Taken here, so a second click cannot approve twice.
@@ -1073,7 +1073,7 @@ func (s *Server) handleAuthDeny(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Printf("oauth deny %q: ok", req.client.Name)
 	s.App.RecordSession(r.Context(), "oauth.deny", req.client.Name, "ok")
-	params := url.Values{"error": {"access_denied"}, "error_description": {"The person signed in to diskyard did not approve this app."}}
+	params := url.Values{"error": {"access_denied"}, "error_description": {"The app wasn't approved."}}
 	if req.state != "" {
 		params.Set("state", req.state)
 	}
@@ -1186,7 +1186,7 @@ func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, status int
 	}
 	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
-		oauthJSONError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many refused token requests; wait a minute and try again.")
+		oauthJSONError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many refused token requests. Try again in a minute.")
 		return
 	}
 	s.oauth.tokens.fail(now)
@@ -1217,7 +1217,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	form, err := url.ParseQuery(string(data))
 	if err != nil {
-		oauthJSONError(w, http.StatusBadRequest, "invalid_request", "The token request body is not valid form data.")
+		oauthJSONError(w, http.StatusBadRequest, "invalid_request", "The token request body isn't valid form data.")
 		return
 	}
 	val := map[string]string{}
@@ -1230,7 +1230,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		val[name] = v
 	}
 	if r.Header.Get("Authorization") != "" || val["client_secret"] != "" {
-		s.tokenFailure(w, r, http.StatusUnauthorized, "invalid_client", "diskyard registers public clients only: send client_id in the body and no client secret.")
+		s.tokenFailure(w, r, http.StatusUnauthorized, "invalid_client", "Only public clients are supported. Send client_id in the body and no client secret.")
 		return
 	}
 	if val["client_id"] == "" {
@@ -1243,14 +1243,14 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		tokens, err = s.redeemCode(r, val)
 	case "refresh_token":
 		if !strings.HasPrefix(val["refresh_token"], app.OAuthRefreshPrefix) {
-			err = &app.OAuthError{Code: "invalid_grant", Desc: "The refresh token is not valid."}
+			err = &app.OAuthError{Code: "invalid_grant", Desc: "The refresh token isn't valid."}
 			break
 		}
 		resource := ""
 		if val["resource"] != "" {
 			res, ok := s.resourceFor(val["resource"])
 			if !ok {
-				err = &app.OAuthError{Code: "invalid_target", Desc: "resource is not this server's MCP endpoint or HTTP API."}
+				err = &app.OAuthError{Code: "invalid_target", Desc: "resource isn't this server's MCP endpoint or HTTP API."}
 				break
 			}
 			resource = res
@@ -1261,7 +1261,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		oauthJSONError(w, http.StatusBadRequest, "invalid_request", "grant_type is required.")
 		return
 	default:
-		oauthJSONError(w, http.StatusBadRequest, "unsupported_grant_type", "diskyard supports the authorization_code and refresh_token grants.")
+		oauthJSONError(w, http.StatusBadRequest, "unsupported_grant_type", "Only the authorization_code and refresh_token grants are supported.")
 		return
 	}
 	if err != nil {
@@ -1280,7 +1280,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Log.Printf("oauth token: internal: %q", err.Error())
-		oauthJSONError(w, http.StatusInternalServerError, "server_error", "The token could not be issued; see the server log.")
+		oauthJSONError(w, http.StatusInternalServerError, "server_error", "Couldn't issue the token. See the server log.")
 		return
 	}
 	s.oauth.tokens.succeed()
@@ -1307,7 +1307,7 @@ func (s *Server) redeemCode(r *http.Request, val map[string]string) (app.OAuthTo
 	now := s.Now()
 	switch {
 	case code == "" || !ok:
-		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "The authorization code is not valid."}
+		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "The authorization code isn't valid."}
 	case used:
 		// While the first use is still making its grant, grantID is empty:
 		// takeCode marked the code replayed, and the first use revokes it.
@@ -1316,21 +1316,21 @@ func (s *Server) redeemCode(r *http.Request, val map[string]string) (app.OAuthTo
 		}
 		return app.OAuthTokens{}, errCodeReused
 	case now.Sub(c.created) >= authCodeTTL:
-		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "The authorization code has expired; start again."}
+		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "The authorization code has expired. Start again."}
 	case val["client_id"] != c.client.ID:
 		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "The authorization code was issued to another client."}
 	case c.redirectGiven && val["redirect_uri"] != c.redirectURI, !c.redirectGiven && val["redirect_uri"] != "" && val["redirect_uri"] != c.redirectURI:
-		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "redirect_uri is not the one the authorization request used."}
+		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "redirect_uri doesn't match the authorization request."}
 	case !verifierRe.MatchString(val["code_verifier"]):
-		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "code_verifier is missing or not 43-128 unreserved characters."}
+		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "code_verifier must be 43-128 unreserved characters."}
 	}
 	sum := sha256.Sum256([]byte(val["code_verifier"]))
 	if subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(c.challenge)) != 1 {
-		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "code_verifier does not match the code_challenge."}
+		return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_grant", Desc: "code_verifier doesn't match the code_challenge."}
 	}
 	if val["resource"] != "" {
 		if res, ok := s.resourceFor(val["resource"]); !ok || res != c.resource {
-			return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_target", Desc: "resource is not the one this code was approved for."}
+			return app.OAuthTokens{}, &app.OAuthError{Code: "invalid_target", Desc: "resource doesn't match the one this code was approved for."}
 		}
 	}
 	if s.beforeGrant != nil {
@@ -1347,7 +1347,7 @@ func (s *Server) redeemCode(r *http.Request, val map[string]string) (app.OAuthTo
 	return tokens, nil
 }
 
-var errCodeReused = &app.OAuthError{Code: "invalid_grant", Desc: "The authorization code was already used; any access it gave has been revoked."}
+var errCodeReused = &app.OAuthError{Code: "invalid_grant", Desc: "The authorization code was already used, so its access has been revoked."}
 
 // revokeReused revokes the grant a code made once the code is presented a
 // second time.

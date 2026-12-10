@@ -45,7 +45,7 @@
   <div class="heading">
     <div>
       <h1>Help</h1>
-      <p>How to set up what the page cannot change yet, and what each part does. These pages come with diskyard, so they describe the version you are running.</p>
+      <p>Guides for the version you’re running.</p>
     </div>
   </div>
   <div class="deck help-index">

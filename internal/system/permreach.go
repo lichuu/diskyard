@@ -67,7 +67,7 @@ func (s *System) ReachWarnings(ctx context.Context, share, sharePath, path strin
 	for _, name := range names {
 		who, found, err := s.whoIs(ctx, name, gids, groups)
 		if err != nil {
-			out = append(out, fmt.Sprintf("Whether %s, whom share %s lets in, can open this folder could not be checked: %s.", name, share, strings.TrimSuffix(s.Scrub(err.Error()), ".")))
+			out = append(out, fmt.Sprintf("Couldn't check whether %s (allowed into share %s) can open this folder: %s.", name, share, strings.TrimSuffix(s.Scrub(err.Error()), ".")))
 			continue
 		}
 		if !found || who.uid == 0 {
@@ -114,12 +114,12 @@ func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache ma
 	}
 	f := strings.Split(line, ":")
 	if len(f) < 4 {
-		return aclWho{}, false, fmt.Errorf("the account entry for %s cannot be read", name)
+		return aclWho{}, false, fmt.Errorf("the account entry for %s can't be read", name)
 	}
 	uid, err1 := strconv.ParseUint(f[2], 10, 32)
 	gid, err2 := strconv.ParseUint(f[3], 10, 32)
 	if err1 != nil || err2 != nil {
-		return aclWho{}, false, fmt.Errorf("the account entry for %s cannot be read", name)
+		return aclWho{}, false, fmt.Errorf("the account entry for %s can't be read", name)
 	}
 	who := aclWho{uid: uint32(uid), gids: map[uint32]bool{uint32(gid): true}}
 	for _, g := range gids {
@@ -133,7 +133,7 @@ func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache ma
 			if found {
 				f := strings.Split(line, ":")
 				if len(f) < 4 {
-					return aclWho{}, false, fmt.Errorf("the entry for group %d cannot be read", g)
+					return aclWho{}, false, fmt.Errorf("the entry for group %d can't be read", g)
 				}
 				for _, m := range strings.Split(f[3], ",") {
 					if m != "" {
@@ -153,7 +153,7 @@ func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache ma
 // notChecked says that a share's people could not be checked against the
 // folder, and why.
 func notChecked(share, why string) string {
-	return fmt.Sprintf("Whether the people share %s lets in can open this folder could not be checked: %s.", share, strings.TrimSuffix(why, "."))
+	return fmt.Sprintf("Couldn't check whether the people share %s lets in can open this folder: %s.", share, strings.TrimSuffix(why, "."))
 }
 
 // PermOwners lists who a folder may be given to or name in an access list:

@@ -10,5 +10,5 @@
 <section class="file {kind}">
   <header><span class="swatch"></span><b>{label}</b><span class="path muted">{path}</span></header>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <pre tabindex="0" aria-label="The file's lines">{#each lines as l}<span class={known && !known.has(l) ? 'ln added' : 'ln'}>{l}</span>{/each}</pre>
+  <pre tabindex="0" aria-label="File contents">{#each lines as l}<span class={known && !known.has(l) ? 'ln added' : 'ln'}>{l}</span>{/each}</pre>
 </section>

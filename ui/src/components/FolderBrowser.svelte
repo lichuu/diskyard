@@ -51,7 +51,7 @@
     {#each listing?.entries ?? [] as f (f.name)}
       <div class="row">
         {#if f.link}
-          <span class="who"><b>{f.name}</b> <small>A link; diskyard does not follow it.</small></span>
+          <span class="who"><b>{f.name}</b> <small>Symlink, not followed</small></span>
         {:else}
           <button class="who name" type="button" onclick={() => load(`${here}/${f.name}`)}><b>{f.name}</b></button>
           <div class="acts"><button class="btn" type="button" aria-label={`Permissions of ${f.name}`} onclick={() => (perms = `${here}/${f.name}`)}>Permissions</button></div>
@@ -61,7 +61,7 @@
       {#if listing}<div class="row"><span class="muted">No folders inside this one.</span></div>{/if}
     {/each}
   </div>
-  {#if listing?.truncated}<p class="muted small">Only the first 500 are shown.</p>{/if}
+  {#if listing?.truncated}<p class="muted small">Showing the first 500.</p>{/if}
   <p class="error" role="alert">{error}</p>
 </section>
 

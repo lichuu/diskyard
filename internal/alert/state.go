@@ -47,7 +47,7 @@ func Load(path string) (State, error) {
 		return State{}, fmt.Errorf("alert state: %w", err)
 	}
 	damaged := func(why string) error {
-		return fmt.Errorf("alert state file %s is damaged: %s; move it aside to start again, which announces every current problem anew", path, why)
+		return fmt.Errorf("alert state file %s is damaged: %s. Move it aside to start fresh. Every current problem will alert again.", path, why)
 	}
 	var p *State
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -135,7 +135,7 @@ func enqueue(outbox []Queued, events []Event, to []string, at time.Time) []Queue
 
 func droppedText(n int) string {
 	if n == 1 {
-		return "1 older alert could not be delivered and was dropped."
+		return "Dropped 1 older alert that couldn't be delivered."
 	}
-	return fmt.Sprintf("%d older alerts could not be delivered and were dropped.", n)
+	return fmt.Sprintf("Dropped %d older alerts that couldn't be delivered.", n)
 }

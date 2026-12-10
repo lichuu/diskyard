@@ -85,7 +85,7 @@ func TestTaskRun(t *testing.T) {
 	if !h.snaps[took] || !h.snaps[other] || !h.snaps[manual] || len(h.snaps) != 4 {
 		t.Errorf("left %v", h.snaps)
 	}
-	if !strings.HasPrefix(rec.Result, "Took "+took+". Removed 2 old snapshots; 2 scheduled snapshots are kept.") {
+	if !strings.HasPrefix(rec.Result, "Took "+took+". Removed 2 old snapshots. Kept 2 scheduled snapshots.") {
 		t.Errorf("result %q", rec.Result)
 	}
 	hist, err := ReadHistory(task.Dir())
@@ -98,7 +98,7 @@ func TestTaskRun(t *testing.T) {
 
 	// The same hour again: nothing is due, nothing to prune.
 	rec, _ = task.Run(context.Background())
-	if rec.Outcome != OutcomeOK || rec.Snapshot != "" || rec.Result != "No snapshot was due. 2 scheduled snapshots are kept." {
+	if rec.Outcome != OutcomeOK || rec.Snapshot != "" || rec.Result != "No snapshot was due. Kept 2 scheduled snapshots." {
 		t.Errorf("again: %+v", rec)
 	}
 }
@@ -111,7 +111,7 @@ func TestTaskRunWarnings(t *testing.T) {
 		h.snaps[n] = true
 	}
 	rec, _ := newTask(t, h, now).Run(context.Background())
-	if rec.Outcome != OutcomeWarning || !strings.Contains(rec.Result, "could not remove "+old[0]+" (dataset is busy)") {
+	if rec.Outcome != OutcomeWarning || !strings.Contains(rec.Result, "Couldn't remove "+old[0]+" (dataset is busy)") {
 		t.Errorf("delete failed: %+v", rec)
 	}
 

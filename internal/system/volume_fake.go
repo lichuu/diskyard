@@ -106,7 +106,7 @@ func (f *FakeVolumes) inspect(d FakeVolumeData, path string) (Volume, error) {
 		if err == nil {
 			err = errors.New("not a directory")
 		}
-		return v, fmt.Errorf("could not look at %s: %w", path, err)
+		return v, fmt.Errorf("couldn't check %s: %w", path, err)
 	}
 	zfsAt, btrfsAt := -1, -1
 	var ds *FakeDataset
@@ -124,12 +124,12 @@ func (f *FakeVolumes) inspect(d FakeVolumeData, path string) (Volume, error) {
 	switch {
 	case ds != nil && zfsAt >= btrfsAt:
 		v.Filesystem, v.Dataset, v.DatasetTop = "zfs", ds.Name, ds.Mountpoint == path
-		v.LimitReason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not a dataset of its own, so it has no limit of its own.", path, ds.Name)
+		v.LimitReason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not a dataset of its own, so it can't have a limit.", path, ds.Name)
 		if !v.DatasetTop {
 			return v, nil
 		}
 		if !strings.Contains(ds.Name, "/") {
-			v.LimitReason = fmt.Sprintf("%s is the top of pool %s itself; diskyard limits and snapshots only datasets inside a pool.", path, ds.Name)
+			v.LimitReason = fmt.Sprintf("%s is the top of pool %s. Limits and snapshots only work on datasets inside a pool.", path, ds.Name)
 			return v, nil
 		}
 		v.Kind, v.CanLimit, v.LimitReason = KindDataset, true, ""
@@ -148,7 +148,7 @@ func (f *FakeVolumes) inspect(d FakeVolumeData, path string) (Volume, error) {
 		}
 	case fs != nil:
 		v.Filesystem, v.Quotas = "btrfs", fs.Quotas
-		v.LimitReason = fmt.Sprintf("%s is a folder on Btrfs, not a subvolume of its own, so it has no limit of its own.", path)
+		v.LimitReason = fmt.Sprintf("%s is a folder on Btrfs, not a subvolume of its own, so it can't have a limit.", path)
 		for _, sv := range d.Subvolumes {
 			if sv.Path != path {
 				continue
@@ -166,7 +166,7 @@ func (f *FakeVolumes) inspect(d FakeVolumeData, path string) (Volume, error) {
 		}
 	default:
 		v.Filesystem = "ext4"
-		v.LimitReason = fmt.Sprintf("%s is a plain folder, so it has no limit of its own; a limit needs a ZFS dataset or a Btrfs subvolume with quotas.", path)
+		v.LimitReason = fmt.Sprintf("%s is a plain folder, so it can't have a limit. Limits need a ZFS dataset or a Btrfs subvolume with quotas.", path)
 	}
 	return v, nil
 }
@@ -200,9 +200,9 @@ func (f *FakeVolumes) Options(_ context.Context, path string) ([]FolderOption, e
 		sv.Reason = fmt.Sprintf("%s is on ZFS, not Btrfs.", parent)
 		switch {
 		case !pv.DatasetTop:
-			ds.Reason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not the top of a dataset, so a dataset made here would not be mounted at %s; make the new folder directly in the folder of a dataset.", parent, pv.Dataset, path)
+			ds.Reason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not the top of a dataset, so a new dataset wouldn't be mounted at %s. Create the folder directly in a dataset's folder.", parent, pv.Dataset, path)
 		case !ValidDatasetComponent(name):
-			ds.Reason = fmt.Sprintf("%q cannot be part of a dataset's name; for a dataset, name the folder with letters, digits and _ . : - only, starting with a letter or digit.", name)
+			ds.Reason = fmt.Sprintf("%q can't be a dataset name. Use letters, digits and _ . : -, starting with a letter or digit.", name)
 		default:
 			ds.Available, ds.CanLimit, ds.Dataset = true, true, pv.Dataset+"/"+name
 		}
@@ -245,7 +245,7 @@ func (f *FakeVolumes) Create(_ context.Context, kind, path string, limit *int64)
 			return err
 		}
 		if err := os.Mkdir(f.host(path), 0o755); err != nil {
-			return fmt.Errorf("could not make %s: %w", path, err)
+			return fmt.Errorf("couldn't create %s: %w", path, err)
 		}
 		switch kind {
 		case KindDataset:
@@ -355,7 +355,7 @@ func (f *FakeVolumes) Snapshot(_ context.Context, v Volume, name string) error {
 		}
 		for _, s := range *list {
 			if s.Name == name {
-				return fmt.Errorf("a snapshot called %s exists already", name)
+				return fmt.Errorf("a snapshot called %s already exists", name)
 			}
 		}
 		_, t, _ := model.ParseSnapshotName(name)

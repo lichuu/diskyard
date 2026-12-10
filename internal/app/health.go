@@ -315,7 +315,7 @@ func (a *App) makeToolDirs(kind string) error {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Join(a.stateDir(), d[0]), 0o700); err != nil {
-		return &Error{Code: CodeInternal, Msg: "Could not make " + d[1] + ": " + a.Sys.Scrub(err.Error())}
+		return &Error{Code: CodeInternal, Msg: "Couldn't make " + d[1] + ": " + a.Sys.Scrub(err.Error())}
 	}
 	return nil
 }

@@ -27,19 +27,19 @@ func (c *cli) folderPerms(args []string) error {
 	var owner, group, ownerCan, groupCan, othersCan, takeGroup string
 	var grants, revokes listFlag
 	fs := c.newFlags("folder perms", &h)
-	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/folders/permissions returns it (or the preview, with --dry-run)")
-	fs.StringVar(&owner, "owner", "", "give the folder this owner, an account on the host (never root)")
-	fs.StringVar(&group, "group", "", "give the folder this group, a group on the host (never root)")
-	fs.StringVar(&ownerCan, "owner-can", "", "what the owner may do: rw, r or none")
-	fs.StringVar(&groupCan, "group-can", "", "what the folder's group may do: rw, r or none")
-	fs.StringVar(&othersCan, "others-can", "", "what everyone else may do: rw, r or none")
-	fs.StringVar(&takeGroup, "new-files-take-group", "", "yes: new files and folders made here take the folder's group (set-group-ID); no: they do not")
-	fs.Var(&grants, "grant", "NAME:rw|r|none, or @GROUP:rw|r|none: add or change an access-list entry (repeat for more)")
-	fs.Var(&revokes, "revoke", "NAME or @GROUP: take an entry off the access list (repeat for more)")
-	fs.BoolVar(&def, "default", false, "--grant and --revoke edit what new files and folders inside inherit, not the folder's own list")
-	fs.BoolVar(&recursive, "recursive", false, "make the same change to everything inside too (cannot be undone as a whole; Ctrl-C stops it)")
-	fs.BoolVar(&hardLinks, "hard-links", false, "with --recursive, also change files that have another name elsewhere on the disk (hard links), which changes them under that name too, even outside this folder; without it they are left as they are")
-	fs.BoolVar(&dryRun, "dry-run", false, "say what the change would do, and change nothing")
+	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/folders/permissions (the preview with --dry-run)")
+	fs.StringVar(&owner, "owner", "", "set the owner, an account on the server (not root)")
+	fs.StringVar(&group, "group", "", "set the group, a group on the server (not root)")
+	fs.StringVar(&ownerCan, "owner-can", "", "owner access: rw, r or none")
+	fs.StringVar(&groupCan, "group-can", "", "group access: rw, r or none")
+	fs.StringVar(&othersCan, "others-can", "", "everyone else's access: rw, r or none")
+	fs.StringVar(&takeGroup, "new-files-take-group", "", "yes or no: new files take the folder's group (setgid)")
+	fs.Var(&grants, "grant", "add or change an ACL entry, NAME:rw|r|none or @GROUP:rw|r|none (repeatable)")
+	fs.Var(&revokes, "revoke", "remove an ACL entry, NAME or @GROUP (repeatable)")
+	fs.BoolVar(&def, "default", false, "--grant and --revoke edit the default ACL that new files inherit")
+	fs.BoolVar(&recursive, "recursive", false, "change everything inside too; can't be undone (Ctrl-C stops it)")
+	fs.BoolVar(&hardLinks, "hard-links", false, "with --recursive, also change hard-linked files, which changes them everywhere they appear")
+	fs.BoolVar(&dryRun, "dry-run", false, "show what would change; change nothing")
 	path, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -76,7 +76,7 @@ func (c *cli) folderPerms(args []string) error {
 		ch.Grant, ch.Revoke = g, r
 	}
 	if def && len(g)+len(r) == 0 {
-		return usagef("--default edits what --grant and --revoke say; give at least one")
+		return usagef("--default needs --grant or --revoke")
 	}
 	a, err := c.open(h)
 	if err != nil {
@@ -86,7 +86,7 @@ func (c *cli) folderPerms(args []string) error {
 	defer stop()
 	if ch.Empty() {
 		if recursive || dryRun || hardLinks {
-			return usagef("--recursive, --hard-links and --dry-run go with a change; give --owner, --group, --owner-can, --grant or another")
+			return usagef("--recursive, --hard-links and --dry-run go with a change, such as --owner or --grant")
 		}
 		v, err := a.FolderPermissions(ctx, path)
 		if err != nil {
@@ -128,7 +128,7 @@ func (c *cli) folderPerms(args []string) error {
 	res, err := a.ChangeFolderPermissions(ctx, app.PermRequest{Path: path, Change: ch, Recursive: recursive, HardLinks: hardLinks}, func(pr system.InsideProgress) {
 		if pr.Done-last >= 1000 {
 			last = pr.Done
-			fmt.Fprintf(c.stderr, "%d files and folders looked at...\n", pr.Done)
+			fmt.Fprintf(c.stderr, "%d files and folders checked...\n", pr.Done)
 		}
 	})
 	if err != nil {
@@ -149,7 +149,7 @@ func (c *cli) folderPerms(args []string) error {
 		fmt.Fprintln(c.stdout, res.Run.Message)
 		c.printInsideNames(res.Run.Progress.InsideCount)
 		if res.Run.Outcome != app.PermDone || res.Run.Progress.Failed > 0 {
-			return fmt.Errorf("the change to everything inside %s did not all go through; see above", path)
+			return fmt.Errorf("some changes inside %s failed; see above", path)
 		}
 	}
 	return nil
@@ -180,7 +180,7 @@ func (c *cli) printPerms(v app.FolderPermsView) {
 	fmt.Fprintf(c.stdout, "  everyone else: %s\n", v.OthersCan.Words)
 	c.printList(v.ListPerms, "  ")
 	if v.Mask != nil {
-		fmt.Fprintf(c.stdout, "  mask: %s (limits the group and every named entry)\n", v.Mask.Words)
+		fmt.Fprintf(c.stdout, "  mask: %s (caps the group and named entries)\n", v.Mask.Words)
 	}
 	extra := []string{"mode " + v.Mode}
 	if v.NewFilesTakeGroup {
@@ -190,7 +190,7 @@ func (c *cli) printPerms(v app.FolderPermsView) {
 		extra = append(extra, "set-user-ID is set")
 	}
 	if v.Sticky {
-		extra = append(extra, "sticky: only owners may delete or rename")
+		extra = append(extra, "sticky: only owners can delete or rename")
 	}
 	fmt.Fprintf(c.stdout, "  %s\n", strings.Join(extra, "; "))
 	if d := v.Defaults; d != nil {
@@ -210,7 +210,7 @@ func (c *cli) printPerms(v app.FolderPermsView) {
 
 func (c *cli) printPermPreview(p app.PermPreview) {
 	if len(p.Changes) == 0 {
-		fmt.Fprintf(c.stdout, "%s already has these permissions; nothing would change.\n", p.Before.Path)
+		fmt.Fprintf(c.stdout, "%s already has these permissions.\n", p.Before.Path)
 	}
 	for _, s := range p.Changes {
 		fmt.Fprintln(c.stdout, s)

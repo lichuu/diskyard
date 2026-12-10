@@ -165,12 +165,12 @@ func TestDevHostPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		"/mnt/escape":     "leads outside the host's files",
-		"/mnt/inside":     "use the real path /mnt/media",
+		"/mnt/escape":     "leads outside the server's files",
+		"/mnt/inside":     "Use the real path, /mnt/media",
 		"/mnt/missing":    "/mnt/missing does not exist",
 		"/etc":            "outside the allowed share roots (/mnt, /srv)",
 		"/mnt":            "share root itself",
-		"/mnt/../../etc":  "use the real path /etc",
+		"/mnt/../../etc":  "Use the real path, /etc",
 		"/../../tmp/mnt0": "does not exist",
 	} {
 		err := s.CheckPath(path)

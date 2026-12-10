@@ -32,13 +32,13 @@ var virtualPrefixes = []string{"loop", "ram", "zram", "zd", "nbd"}
 func listDisks(ctx context.Context, r system.Runner, args []string) ([]Disk, string, Source) {
 	src := Source{Name: "lsblk"}
 	if !r.Has("lsblk") {
-		src.Error = "lsblk is not installed (it is part of util-linux), so the disks cannot be listed"
+		src.Error = "lsblk isn't installed. Install util-linux to list the disks."
 		return nil, "", src
 	}
 	src.Available = true
 	res, err := r.Run(ctx, "lsblk", args, "")
 	if err != nil {
-		src.Error = "could not list the disks: " + err.Error()
+		src.Error = "couldn't list the disks: " + err.Error()
 		return nil, "", src
 	}
 	if res.Code != 0 {
@@ -48,7 +48,7 @@ func listDisks(ctx context.Context, r system.Runner, args []string) ([]Disk, str
 	out, cut := clip(res.Stdout)
 	disks, err := parseLsblk(out)
 	if err != nil {
-		src.Error = "could not read the disk list from lsblk: " + err.Error()
+		src.Error = "couldn't read lsblk's disk list: " + err.Error()
 		if cut {
 			src.Error = joinErr(src.Error, clipNote)
 		}
@@ -56,7 +56,7 @@ func listDisks(ctx context.Context, r system.Runner, args []string) ([]Disk, str
 	}
 	if len(disks) > maxItems {
 		disks = disks[:maxItems]
-		src.Error = "there are more than 256 disks; only the first 256 are shown"
+		src.Error = "only the first 256 disks are shown"
 	}
 	return disks, out, src
 }
@@ -73,7 +73,7 @@ func parseLsblk(s string) ([]Disk, error) {
 		return nil, err
 	}
 	if doc.Blockdevices == nil {
-		return nil, fmt.Errorf("there is no device list in its output")
+		return nil, fmt.Errorf("no device list in the output")
 	}
 	disks := []Disk{}
 	for _, dev := range doc.Blockdevices {
@@ -257,7 +257,7 @@ func hasPrefix(name string, prefixes []string) bool {
 
 // noVerdict is the error of a disk smartctl read without a health verdict.
 func noVerdict(msgs []string) string {
-	e := "smartctl gave no health verdict for this disk"
+	e := "smartctl gave no health verdict"
 	if len(msgs) > 0 {
 		e += ": " + firstLines(strings.Join(msgs, "\n"), 2)
 	}
@@ -293,16 +293,16 @@ func parseSmartMsgs(stdout, stderr string, code int) (h Health, msgs []string) {
 		// common for USB sticks and enclosures. Only output that is not JSON
 		// at all means a smartctl too old for --json.
 		if m := usbBridgeRe.FindString(strings.Join(msgs, "\n")); m != "" && jsonErr == nil && code == smartBadArgs {
-			return Health{Status: "unsupported", Note: "The USB adapter this disk is connected through does not pass SMART on to smartctl (" + m +
-				"), so its health cannot be read. Nothing is known to be wrong; to see its health, connect the disk directly or through an adapter that supports SAT."}, msgs
+			return Health{Status: "unsupported", Note: "The USB adapter doesn't pass SMART through (" + m +
+				"). Connect the disk directly or through a SAT-capable adapter to see its health."}, msgs
 		}
 		switch {
 		case len(msgs) > 0:
-			h.Error = "smartctl could not read this disk: " + firstLines(strings.Join(msgs, "\n"), 1)
+			h.Error = "smartctl couldn't read this disk: " + firstLines(strings.Join(msgs, "\n"), 1)
 		case jsonErr == nil:
-			h.Error = "smartctl could not read this disk"
+			h.Error = "smartctl couldn't read this disk"
 		default:
-			h.Error = "smartctl did not accept its options; smartmontools 7.0 or later is needed"
+			h.Error = "smartctl rejected its options and needs smartmontools 7.0 or later"
 			if t := firstLines(stderr+"\n"+stdout, 1); t != "" {
 				h.Error += " (" + t + ")"
 			}
@@ -310,14 +310,14 @@ func parseSmartMsgs(stdout, stderr string, code int) (h Health, msgs []string) {
 		return h, msgs
 	}
 	if jsonErr != nil {
-		h.Error = "could not read smartctl's output"
+		h.Error = "couldn't read smartctl's output"
 		if t := firstLines(stderr+"\n"+stdout, 1); t != "" {
 			h.Error += ": " + t
 		}
 		return h, msgs
 	}
 	if code&smartOpenFailed != 0 {
-		h.Error = "smartctl could not open the disk"
+		h.Error = "smartctl couldn't open the disk"
 		if len(msgs) > 0 {
 			h.Error += ": " + firstLines(strings.Join(msgs, "\n"), 2)
 		}
@@ -377,7 +377,7 @@ func parseSmartMsgs(stdout, stderr string, code int) (h Health, msgs []string) {
 	return h, msgs
 }
 
-const smartMissing = "smartctl is not installed, so disk health is unknown; install smartmontools to see it"
+const smartMissing = "smartctl isn't installed. Install smartmontools to see disk health."
 
 // Options change how Probe reads the disks' SMART health. The zero value
 // reads every disk here, as Probe does.
@@ -442,7 +442,7 @@ func probeSMART(ctx context.Context, r system.Runner, disks []Disk, opt Options)
 		}
 	}
 	if unread > 0 {
-		src.Error = joinErr(src.Error, fmt.Sprintf("could not read the health of %d of %d disks; each disk says why", unread, len(disks)))
+		src.Error = joinErr(src.Error, fmt.Sprintf("couldn't read the health of %d of %d disks", unread, len(disks)))
 	}
 	return src, alerts
 }
@@ -452,14 +452,14 @@ func probeSMART(ctx context.Context, r system.Runner, disks []Disk, opt Options)
 // those disks keep a null Health.
 func readSMART(ctx context.Context, r system.Runner, disks []*Disk) string {
 	ranOut := func(i int) string {
-		return fmt.Sprintf("stopped before reading %d of %d disks because the time ran out", len(disks)-i, len(disks))
+		return fmt.Sprintf("timed out before reading %d of %d disks", len(disks)-i, len(disks))
 	}
 	for i, d := range disks {
 		if ctx.Err() != nil {
 			return ranOut(i)
 		}
 		if !devPathRe.MatchString(d.Path) {
-			d.Health = &Health{Status: "unknown", Error: "not checked: the device path has an unexpected form"}
+			d.Health = &Health{Status: "unknown", Error: "not checked: unexpected device path"}
 			continue
 		}
 		res, err := r.Run(ctx, "smartctl", smartctlArgs(d.Path), "")
@@ -518,19 +518,19 @@ func diskAlerts(d Disk) []Alert {
 	var out []Alert
 	add := func(cond, text string) { out = append(out, Alert{Key: "disk:" + id + ":" + cond, Text: text}) }
 	if h.Status == "failing" {
-		add("failing", name+" is failing its SMART health check; copy its data off and replace it.")
+		add("failing", name+" is failing its SMART health check. Copy its data off and replace it.")
 	}
 	if n := h.PendingSectors; n != nil && *n > 0 {
-		add("pending", fmt.Sprintf("%s has %d %s it could not read, waiting to be reallocated; check the pool it belongs to and watch the number.", name, *n, plural(int(min(*n, 2)), "sector", "sectors")))
+		add("pending", fmt.Sprintf("%s has %d pending %s. Check its pool and watch the count.", name, *n, plural(int(min(*n, 2)), "sector", "sectors")))
 	}
 	if n := h.ReallocatedSectors; n != nil && *n > 0 {
-		add("reallocated", fmt.Sprintf("%s has reallocated %d %s; replace it if the number keeps growing.", name, *n, plural(int(min(*n, 2)), "sector", "sectors")))
+		add("reallocated", fmt.Sprintf("%s has reallocated %d %s. Replace it if the count keeps growing.", name, *n, plural(int(min(*n, 2)), "sector", "sectors")))
 	}
 	if n := h.MediaErrors; n != nil && *n > 0 {
-		add("media-errors", fmt.Sprintf("%s reports %d media %s; make sure its data is backed up and consider replacing it.", name, *n, plural(int(min(*n, 2)), "error", "errors")))
+		add("media-errors", fmt.Sprintf("%s reports %d media %s. Check its backups and consider replacing it.", name, *n, plural(int(min(*n, 2)), "error", "errors")))
 	}
 	if n := h.PercentageUsed; n != nil && *n >= 100 {
-		add("worn", fmt.Sprintf("%s has used %d%% of its rated write endurance; plan to replace it.", name, *n))
+		add("worn", fmt.Sprintf("%s has used %d%% of its rated write endurance. Plan to replace it.", name, *n))
 	}
 	return out
 }

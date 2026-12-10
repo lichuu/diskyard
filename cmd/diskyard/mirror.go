@@ -17,14 +17,14 @@ import (
 // --- mirror: cloud mirrors, kept with rclone ---
 
 const mirrorUsage = `usage: diskyard mirror list [--json]
-       diskyard mirror show NAME [--json]   a mirror's settings, last run and last check
+       diskyard mirror show NAME [--json]   show settings, last run and dry run
        diskyard mirror run NAME [--allow-deletes N]
-                                            run it now, in this terminal (as root)
+                                            sync now in this terminal (as root)
        diskyard mirror check NAME [--as-mirror]
-                                            show what a run would change, changing nothing
-       diskyard mirror stop NAME            stop the run diskyard-mirror@NAME.service makes
-       diskyard mirror log NAME [--check]   print the end of the latest run's log
-       diskyard mirror run-unit NAME        what diskyard-mirror@NAME.service runs`
+                                            dry run: show what a run would change
+       diskyard mirror stop NAME            stop the running diskyard-mirror@NAME.service
+       diskyard mirror log NAME [--check]   show the end of the latest run's log
+       diskyard mirror run-unit NAME        run diskyard-mirror@NAME.service's work`
 
 func (c *cli) mirror(args []string) error {
 	if len(args) == 0 {
@@ -52,7 +52,7 @@ func (c *cli) mirror(args []string) error {
 
 func mirrorNeedRoot(h hostFlags, what string) error {
 	if h.dev == "" && geteuid() != 0 {
-		return fmt.Errorf("diskyard mirror %s must run as root (the config, the keys and the mirrors' state are root's, and rclone reads root's rclone config); run it with sudo", what)
+		return fmt.Errorf("diskyard mirror %s must run as root; use sudo", what)
 	}
 	return nil
 }
@@ -90,10 +90,10 @@ func (c *cli) mirrorList(args []string) error {
 		fmt.Fprintf(c.stderr, "warning: %s\n", v.Error)
 	}
 	if !v.Rclone.Installed {
-		fmt.Fprintln(c.stdout, "rclone is not installed, so no mirror can run. Install it: apt install rclone (Debian, Ubuntu, Proxmox VE) or pacman -S rclone (Arch).")
+		fmt.Fprintln(c.stdout, "rclone isn't installed. Install it: apt install rclone, or pacman -S rclone on Arch.")
 	}
 	if len(v.Mirrors) == 0 {
-		fmt.Fprintln(c.stdout, `No cloud mirror is set. Add one on the Backups page, or to "mirrors" in the config.`)
+		fmt.Fprintln(c.stdout, `No cloud mirrors. Add one on the Backups page or under "mirrors" in the config.`)
 		return nil
 	}
 	rows := [][]string{{"MIRROR", "MODE", "FOLDER", "DESTINATION", "SCHEDULE", "NEXT RUN", "LAST RUN"}}
@@ -147,7 +147,7 @@ func (c *cli) mirrorShow(args []string) error {
 		}
 		fmt.Fprintf(c.stdout, "%s: %s %s to %s, %s (set in the %s)\n", m.Name, m.Mode, m.Folder, m.Destination, m.Schedule.Text, m.Origin)
 		if m.MaxDelete != nil {
-			fmt.Fprintf(c.stdout, "  deletes at most %d files at the destination per run\n", *m.MaxDelete)
+			fmt.Fprintf(c.stdout, "  deletes at most %d files per run\n", *m.MaxDelete)
 		}
 		if m.LimitUploadKiB > 0 {
 			fmt.Fprintf(c.stdout, "  uploads at most %d KiB/s\n", m.LimitUploadKiB)
@@ -191,9 +191,9 @@ func (c *cli) mirrorRun(args []string, kind string) error {
 	var asMirror bool
 	fs := c.newFlags("mirror "+kind, &h)
 	if kind == mirror.KindRun {
-		fs.IntVar(&allow, "allow-deletes", 0, "let this one run delete up to N files at the destination, past the mirror's limit")
+		fs.IntVar(&allow, "allow-deletes", 0, "let this run delete up to N files, past the mirror's limit")
 	} else {
-		fs.BoolVar(&asMirror, "as-mirror", false, "check a copy as it would run in mirror mode: what it would delete")
+		fs.BoolVar(&asMirror, "as-mirror", false, "dry-run a copy as if in mirror mode, to see what it would delete")
 	}
 	name, err := parse(fs, args, true)
 	if err != nil {
@@ -214,7 +214,7 @@ func (c *cli) mirrorRun(args []string, kind string) error {
 	case allow < 0 || allow > system.MaxMaxDelete:
 		return usagef("--allow-deletes must be 1 to %d", system.MaxMaxDelete)
 	case allow > 0 && t.Entry.EffectiveMode() != system.MirrorMirror:
-		return fmt.Errorf("mirror %s is a copy, which never deletes; there is nothing to allow", t.Entry.Name)
+		return fmt.Errorf("mirror %s is a copy, which never deletes", t.Entry.Name)
 	}
 	t.Kind, t.AllowDeletes = kind, allow
 	if asMirror {
@@ -222,7 +222,7 @@ func (c *cli) mirrorRun(args []string, kind string) error {
 	}
 	if h.dev == "" {
 		if err := system.LowerPriority(); err != nil {
-			fmt.Fprintf(c.stderr, "warning: could not lower this run's priority: %v\n", err)
+			fmt.Fprintf(c.stderr, "warning: couldn't lower this run's priority: %v\n", err)
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -271,7 +271,7 @@ func (c *cli) mirrorLog(args []string) error {
 	var h hostFlags
 	var check bool
 	fs := c.newFlags("mirror log", &h)
-	fs.BoolVar(&check, "check", false, "print the latest check's log instead of the latest run's")
+	fs.BoolVar(&check, "check", false, "show the latest dry run's log instead")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -292,10 +292,10 @@ func (c *cli) mirrorLog(args []string) error {
 		return err
 	}
 	if v.Text == "" {
-		return errors.New("there is no log yet: the mirror has not run on this host")
+		return errors.New("no log yet: the mirror hasn't run on this server")
 	}
 	if v.Truncated {
-		fmt.Fprintln(c.stdout, "[earlier lines left out; the whole log is in the mirror's directory]")
+		fmt.Fprintln(c.stdout, "[earlier lines cut; the full log is in the mirror's directory]")
 	}
 	fmt.Fprint(c.stdout, v.Text)
 	return nil
@@ -320,7 +320,7 @@ func (c *cli) mirrorRunUnit(args []string) error {
 	}
 	if h.dev == "" && name != app.RemotesInstance {
 		if err := system.LowerPriority(); err != nil {
-			fmt.Fprintf(c.stderr, "warning: could not lower this run's priority: %v\n", err)
+			fmt.Fprintf(c.stderr, "warning: couldn't lower this run's priority: %v\n", err)
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

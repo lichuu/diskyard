@@ -109,7 +109,7 @@ func (a *App) PeoplePath() string {
 
 // peopleError is the one message for a file that cannot be read or written.
 func (a *App) peopleError(what string, err error) error {
-	return &Error{Code: CodeInternal, Msg: "The share account links file " + what + ": " + a.Sys.Scrub(err.Error())}
+	return &Error{Code: CodeInternal, Msg: what + ": " + a.Sys.Scrub(err.Error())}
 }
 
 // stamp reports whether people.json can use s as a timestamp: "" for never,
@@ -135,19 +135,19 @@ func (a *App) loadPeople() ([]personLink, error) {
 		return []personLink{}, nil
 	}
 	if err != nil {
-		return nil, a.peopleError("could not be read", err)
+		return nil, a.peopleError("Couldn't read the share account links file", err)
 	}
 	var doc *peopleDoc
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
-		return nil, a.peopleError("is damaged", fmt.Errorf("%s: %w", path, err))
+		return nil, a.peopleError("The share account links file is damaged", fmt.Errorf("%s: %w", path, err))
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, a.peopleError("is damaged", fmt.Errorf("%s: unexpected data after the JSON value", path))
+		return nil, a.peopleError("The share account links file is damaged", fmt.Errorf("%s: unexpected data after the JSON value", path))
 	}
 	if doc == nil || doc.People == nil {
-		return nil, a.peopleError("is damaged", fmt.Errorf("%s: it holds no link list", path))
+		return nil, a.peopleError("The share account links file is damaged", fmt.Errorf("%s: no link list", path))
 	}
 	users, emails, people := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, l := range doc.People {
@@ -160,7 +160,7 @@ func (a *App) loadPeople() ([]personLink, error) {
 		if !model.UserNameRe.MatchString(l.User) || !validEmail(l.Email) ||
 			(l.By != linkedBySelf && l.By != linkedByAdmin) || l.LinkedAt == "" || !stamp(l.LinkedAt) ||
 			!stamp(l.LastSeen) || users[l.User] || emails[email] || (l.Subject != "" && clash) {
-			return nil, a.peopleError("is damaged", fmt.Errorf("%s: entry %d is not a valid link", path, i+1))
+			return nil, a.peopleError("The share account links file is damaged", fmt.Errorf("%s: entry %d isn't a valid link", path, i+1))
 		}
 		users[l.User], emails[email], people[l.Issuer+"\x00"+l.Subject] = true, true, true
 	}
@@ -178,7 +178,7 @@ func (a *App) savePeople(links []personLink) error {
 		return err
 	}
 	if err := fileutil.WriteAtomic(a.PeoplePath(), append(data, '\n'), 0o600); err != nil {
-		return a.peopleError("could not be written", err)
+		return a.peopleError("Couldn't save the share account links file", err)
 	}
 	return nil
 }
@@ -391,9 +391,9 @@ func (a *App) suggestedName(ctx context.Context, p Person) (string, error) {
 	name := strings.ToLower(strings.TrimSpace(p.Username))
 	switch {
 	case name == "":
-		return "", invalid("%s did not send a user name, so diskyard cannot choose one for your share account. Ask an admin to link you to a share user.", a.providerName())
+		return "", invalid("%s didn't send a user name. Ask an admin to link you to a share user.", a.providerName())
 	case !model.UserNameRe.MatchString(name):
-		return "", invalid("%q is not a name diskyard can use for a share account: at most 32 characters of lower-case letters, digits, dash or underscore, starting with a letter or underscore. Ask an admin to link you to a share user.", name)
+		return "", invalid("%q can't be used as a share account name. Ask an admin to link you to a share user.", name)
 	}
 	// Never a name that is already taken: diskyard does not attach a person
 	// to an account because the names happen to match, and useradd would
@@ -403,7 +403,7 @@ func (a *App) suggestedName(ctx context.Context, p Person) (string, error) {
 		return "", hostError(err)
 	}
 	if exists {
-		return "", invalid("There is already an account named %q on this host, so diskyard will not make a share user with that name. Ask an admin to link you to a share user.", name)
+		return "", invalid("An account named %q already exists on the server. Ask an admin to link you to a share user.", name)
 	}
 	if err := a.checkLimits(ctx, nil, true); err != nil {
 		return "", err
@@ -514,7 +514,7 @@ func (a *App) undoUser(ctx context.Context, name string) {
 func (a *App) LinkUser(ctx context.Context, name, email string) error {
 	email = strings.TrimSpace(email)
 	if !validEmail(email) {
-		return invalid("%q is not one email address.", email)
+		return invalid("%q isn't a single email address.", email)
 	}
 	return a.userChange(ctx, "user.link", linkTarget(name, email), func(ctx context.Context) error {
 		users, err := a.Sys.ListUsers(ctx)
@@ -527,13 +527,13 @@ func (a *App) LinkUser(ctx context.Context, name, email string) error {
 				continue
 			}
 			if u.Unsupported {
-				return invalid("%q is a name diskyard leaves alone, so it cannot be linked to a person.", u.Name)
+				return invalid("%q is a reserved account and can't be linked to a person.", u.Name)
 			}
 			// The name as the host has it, whatever case was typed.
 			found, name = true, u.Name
 		}
 		if !found {
-			return &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no share user %q. Add it first, then link it.", name)}
+			return &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There's no share user %q. Add it first.", name)}
 		}
 		links, err := a.loadPeople()
 		if err != nil {

@@ -33,8 +33,8 @@ func TestStorageGuideCommands(t *testing.T) {
 	out = run(0, "storage", "replace", "zfs:tank", member, "sdk")
 	for _, want := range []string{
 		"1. Connect the new disk, sdk (8.0 TB, WDC WD80EFZZ-68BTXN0, serial WD-DEMO0013)",
-		"(Optional) Only if you must take the old disk out",
-		"   Warning: This erases sdk: ZFS writes a new partition table and label on it.\n     zpool replace tank " + member + " /dev/disk/by-id/ata-WDC_WD80EFZZ-68BTXN0_WD-DEMO0013\n",
+		"(Optional) Only if there's no free port",
+		"   Warning: This erases sdk.\n     zpool replace tank " + member + " /dev/disk/by-id/ata-WDC_WD80EFZZ-68BTXN0_WD-DEMO0013\n",
 		"diskyard runs none of this",
 	} {
 		if !strings.Contains(out, want) {
@@ -46,10 +46,10 @@ func TestStorageGuideCommands(t *testing.T) {
 		t.Errorf("add:\n%s", out)
 	}
 	out = run(0, "storage", "replace", "vg0", "/dev/sdj1", "sdk")
-	if !strings.Contains(out, "diskyard does not write out LVM steps") || strings.Contains(out, "runs none of this") {
+	if !strings.Contains(out, "There are no steps for LVM") || strings.Contains(out, "runs none of this") {
 		t.Errorf("lvm:\n%s", out)
 	}
-	if out := run(1, "storage", "replace", "tank", member, "sda"); !strings.Contains(out, "Disk sda cannot be the new disk: in ZFS pool tank.") {
+	if out := run(1, "storage", "replace", "tank", member, "sda"); !strings.Contains(out, "Disk sda can't be the new disk: in ZFS pool tank.") {
 		t.Errorf("refusal:\n%s", out)
 	}
 	run(2, "storage", "replace", "tank")

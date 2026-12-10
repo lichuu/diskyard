@@ -323,7 +323,7 @@ func TestRunWarning(t *testing.T) {
 	if err == nil || rec.State != StateWarning || rec.SnapshotID != "01234567" || rec.Step != "backup" {
 		t.Fatalf("%+v %v", rec, err)
 	}
-	if !strings.Contains(rec.Error, "/data/locked: permission denied") || !strings.Contains(rec.Error, "snapshot 01234567") {
+	if !strings.Contains(rec.Error, "/data/locked: permission denied") || !strings.Contains(rec.Error, "Snapshot 01234567") {
 		t.Errorf("error %q", rec.Error)
 	}
 	if !strings.Contains(strings.Join(f.lines(), "\n"), "forget") {
@@ -471,7 +471,7 @@ func TestHeartbeatTarget(t *testing.T) {
 	if err != nil || tg.Endpoint != "v" || tg.Token != "tok" || tg.URL != "https://status.example.com" {
 		t.Errorf("%+v %v", tg, err)
 	}
-	if _, err := target(g, KindBackup, map[string]string{"U": "https://status.example.com"}); err == nil || !strings.Contains(err.Error(), "does not set T") {
+	if _, err := target(g, KindBackup, map[string]string{"U": "https://status.example.com"}); err == nil || !strings.Contains(err.Error(), "doesn't set T") {
 		t.Errorf("%v", err)
 	}
 	hc := &system.JobHeartbeat{Kind: system.HeartbeatHealthchecks, URLEnv: "U"}
@@ -687,7 +687,7 @@ func TestSeedDemo(t *testing.T) {
 		"run.log": {"backup of offsite started (schedule)", "== unlock", "/usr/sbin/lvcreate -qq -s -n diskyard-offsite-data vg0/data",
 			"/usr/bin/rsync -a --delete", "/srv/documents has content", "backup --json --host nas --tag nightly", "== forget",
 			"== cleanup", "heartbeat sent to https://status.example.com", "finished: ok after 41m17s. Snapshot abcd1234"},
-		"run.log.1": {"exit status 3", "warning: restic could not read 2 files", "finished with a warning"},
+		"run.log.1": {"exit status 3", "warning: restic couldn't read 2 files", "finished with a warning"},
 		"verify.log": {"verify of offsite started (schedule)", "== check", "no errors were found", "== sample", "restored /mnt/documents/taxes/2025/return.pdf intact",
 			"finished: ok after 18m4s. restic check passed and"},
 	} {

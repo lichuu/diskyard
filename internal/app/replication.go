@@ -153,7 +153,7 @@ func (w replWhen) text() string {
 		}
 		return "After each scheduled snapshot, " + strings.Join(ps, ", ")
 	case w.own:
-		return sched.Describe(w.schedule) + ", taking a snapshot first, since the share has no snapshot schedule"
+		return sched.Describe(w.schedule) + ", taking a snapshot first"
 	}
 	return sched.Describe(w.schedule)
 }
@@ -406,7 +406,7 @@ func (a *App) lookReplication(ctx context.Context, e system.ReplicationConfig, s
 func (a *App) lookHere(ctx context.Context, sh model.Share, w replWhen, v *ReplicationView) {
 	vol, err := a.Sys.InspectFolder(ctx, sh.Path)
 	if err != nil {
-		v.Reason = "The share's folder could not be read: " + a.Sys.Scrub(err.Error())
+		v.Reason = "Couldn't read the share's folder: " + a.Sys.Scrub(err.Error())
 		return
 	}
 	if why := repl.NotReplicable(vol); why != "" {
@@ -426,7 +426,7 @@ func (a *App) lookHere(ctx context.Context, sh model.Share, w replWhen, v *Repli
 	}
 	list, err := a.Sys.ListSnapshots(ctx, vol)
 	if err != nil {
-		v.Reason = "The share's snapshots could not be listed: " + a.Sys.Scrub(err.Error())
+		v.Reason = "Couldn't list the share's snapshots: " + a.Sys.Scrub(err.Error())
 		return
 	}
 	for _, s := range list {
@@ -478,7 +478,7 @@ func (a *App) noReplication(share string) error {
 	if _, _, err := a.replicationsInForce(); err != nil {
 		return err
 	}
-	return &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s is not replicated: it has no entry in the config's \"replications\" list or on the Backups page.", share)}
+	return &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s isn't replicated.", share)}
 }
 
 // ReplicationHistory is a replication's last 50 runs, newest first.
@@ -574,7 +574,7 @@ func (a *App) runReplication(ctx context.Context, share, trigger string) (Replic
 		return ReplicationStart{}, a.noReplication(share)
 	}
 	if a.replRunning(e.Share) {
-		return ReplicationStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("The replication of %s is running now; wait for it to finish, or stop it.", e.Share)}
+		return ReplicationStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("The replication of %s is running. Wait for it to finish, or stop it.", e.Share)}
 	}
 	if err := a.startReplication(ctx, e, trigger, ""); err != nil {
 		var se *unitStartError
@@ -840,20 +840,20 @@ func (a *App) replProblems(l replLook, page bool) []keyedProblem {
 	}
 	if l.missing {
 		if page {
-			add("missing", fmt.Sprintf("Share %s is replicated on the page, but there is no such share; remove its replication on the Backups page or with \"diskyard replicate remove %s\".", v.Share, v.Share))
+			add("missing", fmt.Sprintf("Share %s no longer exists, but it's still replicated. Remove the replication on the Backups page or with \"diskyard replicate remove %s\".", v.Share, v.Share))
 		} else {
-			add("missing", fmt.Sprintf("Share %s is replicated in the config, but there is no such share; remove its entry from \"replications\" or give it the share's new name.", v.Share))
+			add("missing", fmt.Sprintf("Share %s no longer exists, but the config file still replicates it. Remove or rename its entry in \"replications\".", v.Share))
 		}
 		return out
 	}
 	if l.failed != nil {
-		add("failed", fmt.Sprintf("The last replication of %s to %s failed: %s", v.Share, v.TargetText, l.failed.Result))
+		add("failed", fmt.Sprintf("Replication of %s to %s failed: %s", v.Share, v.TargetText, l.failed.Result))
 	}
 	if l.startError != "" {
-		add("start-failed", fmt.Sprintf("The replication of %s could not be started: %s", v.Share, l.startError))
+		add("start-failed", fmt.Sprintf("Couldn't start the replication of %s: %s", v.Share, l.startError))
 	}
 	if v.Behind && v.BehindSeconds != nil {
-		add("behind", fmt.Sprintf("The copy of %s on %s is %s behind the share, more than twice as long as between runs. Look at its last run on the Backups page.", v.Share, v.Server, ageText(time.Duration(*v.BehindSeconds)*time.Second)))
+		add("behind", fmt.Sprintf("The copy of %s on %s is %s behind. Check its last run on the Backups page.", v.Share, v.Server, ageText(time.Duration(*v.BehindSeconds)*time.Second)))
 	}
 	return out
 }
@@ -903,7 +903,7 @@ func (a *App) replicationProblems(ctx context.Context) ([]keyedProblem, error) {
 	list, page, ferr := a.replicationsInForce()
 	var out []keyedProblem
 	if ferr != nil {
-		out = append(out, keyedProblem{Key: "replication:settings", Message: a.Sys.Scrub("Replications set on the page are not running: " + ferr.Error())})
+		out = append(out, keyedProblem{Key: "replication:settings", Message: a.Sys.Scrub("Replications set on the page aren't running: " + ferr.Error())})
 	}
 	set, err := a.replicationProblemsOf(ctx, list, page, a.now())
 	if err != nil {

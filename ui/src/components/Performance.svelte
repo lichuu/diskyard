@@ -70,7 +70,7 @@
     peak: valueText(s?.max, unit ?? s?.unit ?? ''),
   });
   const said = (i: number, parts: [string, string][]) =>
-    parts.every(([, x]) => x === '–') ? `${at(i)}: nothing recorded` : `${at(i)}: ` + parts.map(([w, x]) => `${w} ${x}`).join(', ');
+    parts.every(([, x]) => x === '–') ? `${at(i)}: no data` : `${at(i)}: ` + parts.map(([w, x]) => `${w} ${x}`).join(', ');
 
   // Disks: all of them together.
   const dRead = $derived(find(v, 'disk', '', 'read'));
@@ -122,7 +122,7 @@
 <div class="heading">
   <div>
     <h1>Performance</h1>
-    <p>How hard this server has been working, and how full it is getting.</p>
+    <p>Load, traffic and space used over time.</p>
   </div>
 </div>
 
@@ -137,14 +137,14 @@
 {/if}
 
 {#if !v}
-  <p class="muted">{loading ? 'Reading the history…' : ''}</p>
+  <p class="muted">{loading ? 'Loading…' : ''}</p>
 {:else}
   {#if late}
     <p class="perf-since" role="note">
       {#if started == null}
-        diskyard has not recorded anything yet. The first numbers appear within a minute.
+        No data yet. The first numbers appear within a minute.
       {:else}
-        diskyard started recording {sinceText(v.since as string, Date.now())} ago, so the charts begin there.
+        Recording started {sinceText(v.since as string, Date.now())} ago.
       {/if}
     </p>
   {/if}
@@ -159,13 +159,13 @@
       rows={[row('In', 1, nIn), row('Out', 2, nOut), ...(smb ? [row('SMB clients', null, smb)] : [])]}
       readout={(i) => said(i, [['in', val(nIn, i)], ['out', val(nOut, i)], ...(smb ? [['SMB clients', val(smb, i)] as [string, string]] : [])])} />
     <PerfChart title="Processor and memory" view={v} unit="%" fixedMax={100} bind:cursor
-      foot={mem?.capacity ? `The server has ${bytes(mem.capacity)} of memory.` : ''}
+      foot={mem?.capacity ? `${bytes(mem.capacity)} memory` : ''}
       lines={[{ label: 'Processor', values: or(cpu), slot: 1 }, { label: 'Memory', values: mem ? memPct : blank, slot: 2 }] as Line[]}
       rows={[row('Processor busy', 1, cpu), row('Memory used', 2, mem), row('Load average', null, load1)]}
       readout={(i) => said(i, [['processor', val(cpu, i)], ['memory', pct(memPct[i])], ['load', val(load1, i)]])} />
     <PerfChart title="Space used" view={v} unit="%" fixedMax={100} bind:cursor
-      empty="No pool reports its used space"
-      foot={pools.length ? '' : 'ZFS pools report their used space. Linux RAID, SnapRAID and mergerfs pools do not.'}
+      empty="No space data"
+      foot={pools.length ? '' : 'Linux RAID, SnapRAID and mergerfs pools don’t report space used.'}
       lines={drawn.map((s, k) => ({ label: s.subject, values: percentOf(s.mean, s.capacity), slot: (k + 1) as 1 | 2 | 3 }))}
       rows={pools.map((s, k) => ({ label: s.subject, slot: k < 3 ? ((k + 1) as 1 | 2 | 3) : null, now: poolPct(s, s.now), average: poolPct(s, s.average), peak: poolPct(s, s.max) }))}
       readout={(i) => said(i, drawn.map((s) => [s.subject, poolPct(s, s.mean[i])] as [string, string]))} />
@@ -175,17 +175,17 @@
     <ul class="perf-pools">
       {#each pools as s (s.subject)}
         <li>
-          <strong>{s.subject}</strong>: {s.now != null && s.capacity ? `${bytes(s.now)} of ${bytes(s.capacity)} used.` : 'not read lately.'}
+          <strong>{s.subject}</strong>: {s.now != null && s.capacity ? `${bytes(s.now)} of ${bytes(s.capacity)} used.` : 'no recent data.'}
           {#if s.fullIn}At this rate, full in about {durationText(s.fullIn.days)}.{/if}
         </li>
       {/each}
-      {#if pools.length > 3}<li class="muted">The chart draws the three fullest pools.</li>{/if}
+      {#if pools.length > 3}<li class="muted">Chart shows the three fullest.</li>{/if}
     </ul>
   {/if}
 
   {#if disks.length}
     <h2 class="section">Each disk</h2>
-    <p class="muted small perf-hint">Busy is the share of time the disk was working. A disk near 100% is the one holding the others up. The lines share one scale, from 0 to {busyMax}%.</p>
+    <p class="muted small perf-hint">Busy: share of time the disk was working. Scale 0 to {busyMax}%.</p>
     <div class="perf-subjects">
       {#each disks as d (d)}
         {@const busy = find(v, 'disk', d, 'busy')}
@@ -202,7 +202,7 @@
 
   {#if ifaces.length}
     <h2 class="section">Each network interface</h2>
-    <p class="muted small perf-hint">Interfaces inside a bridge or bond (a virtual machine's network, the port under a bridge) are counted in the bridge, not on their own. The lines share one scale, from 0 to {valueText(netMax, 'B/s')}.</p>
+    <p class="muted small perf-hint">Bridge and bond members are counted in the bridge. Scale 0 to {valueText(netMax, 'B/s')}.</p>
     <div class="perf-subjects">
       {#each ifaces as n (n)}
         {@const i = find(v, 'net', n, 'in')}

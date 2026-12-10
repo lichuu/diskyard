@@ -200,7 +200,7 @@ func TestUnknownUserOnShare(t *testing.T) {
 	sh.SMB.Access = model.AccessPrivate
 	sh.SMB.Users = map[string]string{"alice": model.PermRW, "mallory": model.PermRO}
 	_, err := f.app.CreateShare(ctx, 0, sh)
-	wantCode(t, err, CodeInvalid, `"mallory"`, "not a share user")
+	wantCode(t, err, CodeInvalid, `"mallory"`, "isn't a share user")
 	if _, statErr := os.Stat(f.app.Sys.Cfg.StateFile); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatal("state saved after a refused change")
 	}
@@ -222,20 +222,20 @@ func TestUsersCheckWithoutSamba(t *testing.T) {
 	sh.SMB.Access = model.AccessSecure
 	sh.SMB.Users = map[string]string{"alice": model.PermRW}
 	_, err := f.app.CreateShare(ctx, 1, sh)
-	wantCode(t, err, CodeInvalid, "Samba is not installed")
+	wantCode(t, err, CodeInvalid, "Samba isn't installed")
 }
 
 func TestPathChecked(t *testing.T) {
 	f := newFixture(t)
 	sh := f.share("media", "missing")
 	_, err := f.app.CreateShare(ctx, 0, sh)
-	wantCode(t, err, CodeInvalid, "does not exist")
+	wantCode(t, err, CodeInvalid, "doesn't exist")
 	sh.Path = "/etc"
 	_, err = f.app.CreateShare(ctx, 0, sh)
 	wantCode(t, err, CodeInvalid, "outside the allowed share roots")
 	sh.Path = "relative"
 	_, err = f.app.CreateShare(ctx, 0, sh)
-	wantCode(t, err, CodeInvalid, "absolute")
+	wantCode(t, err, CodeInvalid, "must start with /")
 }
 
 func TestDeleteUserInUse(t *testing.T) {
@@ -371,7 +371,7 @@ func TestCorruptStateIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := f.app.Read(ctx)
-	wantCode(t, err, CodeInternal, "could not be read")
+	wantCode(t, err, CodeInternal, "Couldn't read the stored shares")
 	_, err = f.app.CreateShare(ctx, 3, f.share("media", "media"))
 	wantCode(t, err, CodeInternal)
 	if fileOrEmpty(f.app.Sys.Cfg.StateFile) != `{"revision": 3, "shares": [` {
@@ -383,13 +383,13 @@ func TestPreviewRunsHostChecks(t *testing.T) {
 	f := newFixture(t)
 	calls := len(f.runner.Calls)
 	_, err := f.app.Preview(ctx, f.share("films", "missing"), "")
-	wantCode(t, err, CodeInvalid, "does not exist")
+	wantCode(t, err, CodeInvalid, "doesn't exist")
 
 	sh := f.share("films", "media")
 	sh.SMB.Access = model.AccessSecure
 	sh.SMB.Users = map[string]string{"mallory": model.PermRW}
 	_, err = f.app.Preview(ctx, sh, "")
-	wantCode(t, err, CodeInvalid, `"mallory"`, "not a share user")
+	wantCode(t, err, CodeInvalid, `"mallory"`, "isn't a share user")
 
 	sh = f.share("films", "media")
 	sh.SMB.ForceUser = "ghost"
@@ -412,8 +412,8 @@ func TestForceUserAndGroupMustExist(t *testing.T) {
 		user, group string
 		want        string
 	}{
-		{"ghost", "", `force user "ghost" is not an account`},
-		{"", "ghosts", `force group "ghosts" is not a group`},
+		{"ghost", "", `force user "ghost" isn't an account`},
+		{"", "ghosts", `force group "ghosts" isn't a group`},
 		{"nobody", "users", ""},
 		{"root", "nogroup", ""},
 	}
@@ -458,7 +458,7 @@ func TestHandWrittenSectionClash(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := f.app.CreateShare(ctx, 0, f.share("MEDIA", "media"))
-	wantCode(t, err, CodeInvalid, "already has a section [Media] that diskyard did not write")
+	wantCode(t, err, CodeInvalid, "already has a section [Media] that diskyard didn't write")
 	if _, err := f.app.CreateShare(ctx, 0, f.share("photos", "photos")); err != nil {
 		t.Fatalf("commented-out section counted as a clash: %v", err)
 	}
@@ -478,7 +478,7 @@ func TestHandWrittenSectionClash(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = f.app.CreateShare(ctx, 2, f.share("other", "photos"))
-	wantCode(t, err, CodeInternal, "cannot read")
+	wantCode(t, err, CodeInternal, "couldn't read")
 	// Missing smb.conf: no clashes.
 	if err := os.Remove(f.app.Sys.Cfg.SambaMain); err != nil {
 		t.Fatal(err)
@@ -501,7 +501,7 @@ func TestLockAcrossProcesses(t *testing.T) {
 	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
 	_, err = other.CreateShare(short, 0, f.share("media", "media"))
-	wantCode(t, err, CodeBusy, "Another diskyard command")
+	wantCode(t, err, CodeBusy, "Another change is in progress")
 	err = other.AddUser(short, "alice", "a good password")
 	wantCode(t, err, CodeBusy)
 	if st := f.state(t); len(st.Shares) != 0 {

@@ -24,11 +24,11 @@ const snapraidStopGrace = 9 * time.Minute
 func (t *Task) snapraidGuard(r *run, label string) string {
 	data, err := os.ReadFile(t.hostPath(system.SnapRAIDConf))
 	if err != nil {
-		return fmt.Sprintf("%s refused: could not read %s: %s.", label, system.SnapRAIDConf, scrubErr(t.Root, err))
+		return fmt.Sprintf("%s refused: couldn't read %s: %s.", label, system.SnapRAIDConf, scrubErr(t.Root, err))
 	}
 	conf := parseSnapraidConf(string(data))
 	if len(conf.data) == 0 || len(conf.content) == 0 || len(conf.parity) == 0 {
-		return fmt.Sprintf("%s refused: %s lists no data disk, content file or parity; fix the configuration first.", label, system.SnapRAIDConf)
+		return fmt.Sprintf("%s refused: %s lists no data disk, content file or parity. Fix the configuration first.", label, system.SnapRAIDConf)
 	}
 	same := t.SameDevice
 	if same == nil {
@@ -38,7 +38,7 @@ func (t *Task) snapraidGuard(r *run, label string) string {
 		dir := filepath.Clean(d.dir)
 		fi, err := os.Stat(t.hostPath(dir))
 		if err != nil || !fi.IsDir() {
-			return fmt.Sprintf("%s refused: data disk %s (%s) is not there; mount it and start the %s again.", label, d.name, dir, strings.ToLower(label))
+			return fmt.Sprintf("%s refused: data disk %s (%s) is missing. Mount it and start the %s again.", label, d.name, dir, strings.ToLower(label))
 		}
 		// A disk that is not mounted leaves an empty directory on the
 		// filesystem below it. Walk up to the mount point's parent.
@@ -47,7 +47,7 @@ func (t *Task) snapraidGuard(r *run, label string) string {
 			parent := filepath.Dir(mount)
 			s, err := same(t.hostPath(mount), t.hostPath(parent))
 			if err != nil {
-				return fmt.Sprintf("%s refused: could not check that data disk %s (%s) is mounted: %s.", label, d.name, dir, scrubErr(t.Root, err))
+				return fmt.Sprintf("%s refused: couldn't check that data disk %s (%s) is mounted: %s.", label, d.name, dir, scrubErr(t.Root, err))
 			}
 			if !s {
 				break
@@ -55,14 +55,14 @@ func (t *Task) snapraidGuard(r *run, label string) string {
 			mount = parent
 		}
 		if mount == "/" {
-			return fmt.Sprintf("%s refused: data disk %s (%s) is not mounted (it is on the root filesystem); mount it and start the %s again.", label, d.name, dir, strings.ToLower(label))
+			return fmt.Sprintf("%s refused: data disk %s (%s) isn't mounted. Mount it and start the %s again.", label, d.name, dir, strings.ToLower(label))
 		}
 	}
 	var have, missing []string
 	for _, c := range conf.content {
 		c = filepath.Clean(c)
 		if !exists(t.hostPath(filepath.Dir(c))) {
-			return fmt.Sprintf("%s refused: the directory of content file %s is not there; mount its disk and start the %s again.", label, c, strings.ToLower(label))
+			return fmt.Sprintf("%s refused: the folder for content file %s is missing. Mount its disk and start the %s again.", label, c, strings.ToLower(label))
 		}
 		if exists(t.hostPath(c)) {
 			have = append(have, c)
@@ -75,10 +75,10 @@ func (t *Task) snapraidGuard(r *run, label string) string {
 			r.log.Line("no content file yet: this is the first sync")
 			return ""
 		}
-		return "Scrub refused: there is no content file yet; run a sync first."
+		return "Scrub refused: there's no content file yet. Run a sync first."
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("%s refused: content file %s is missing while %s is there; mount its disk, or if the disk was replaced copy a content file there, then start the %s again.", label, missing[0], have[0], strings.ToLower(label))
+		return fmt.Sprintf("%s refused: content file %s is missing but %s exists. Mount its disk, or copy a content file there if the disk was replaced, then start the %s again.", label, missing[0], have[0], strings.ToLower(label))
 	}
 	return ""
 }
@@ -113,7 +113,7 @@ func (t *Task) snapraid(ctx context.Context, r *run, fn func(string), args ...st
 // sync.
 func (t *Task) snapraidSync(ctx context.Context, r *run) {
 	if t.Exec.Path("snapraid") == "" {
-		r.end(OutcomeFailed, "Sync failed: snapraid is not installed.")
+		r.end(OutcomeFailed, "Sync failed: snapraid isn't installed.")
 		return
 	}
 	r.progress("checking", nil)
@@ -125,11 +125,11 @@ func (t *Task) snapraidSync(ctx context.Context, r *run) {
 	var d DiffSummary
 	code, err := t.snapraid(ctx, r, d.Line, "diff")
 	if ctx.Err() != nil {
-		r.end(OutcomeStopped, "Sync stopped before it started; parity was not changed.")
+		r.end(OutcomeStopped, "Sync stopped before it started. Parity wasn't changed.")
 		return
 	}
 	if err != nil {
-		r.end(OutcomeFailed, "Sync failed: snapraid diff did not run: "+err.Error()+".")
+		r.end(OutcomeFailed, "Sync failed: snapraid diff didn't run: "+err.Error()+".")
 		return
 	}
 	if d.AllMissing {
@@ -138,15 +138,15 @@ func (t *Task) snapraidSync(ctx context.Context, r *run) {
 			what = d.Warning + " are now missing or have been rewritten"
 		}
 		r.rec.Numbers = d.Numbers()
-		r.end(OutcomeRefused, fmt.Sprintf("Sync refused: %s, which usually means a disk is not mounted. Mount it and start the sync again; diskyard never syncs past this.", what))
+		r.end(OutcomeRefused, fmt.Sprintf("Sync refused: %s. A disk is probably not mounted. Mount it and start the sync again.", what))
 		return
 	}
 	if code != 0 && code != 2 {
-		r.end(OutcomeFailed, fmt.Sprintf("Sync failed: snapraid diff exited with status %d; read the log.", code))
+		r.end(OutcomeFailed, fmt.Sprintf("Sync failed: snapraid diff exited with status %d. See the log.", code))
 		return
 	}
 	if !d.Complete() {
-		r.end(OutcomeFailed, "Sync failed: snapraid diff did not print its summary; read the log.")
+		r.end(OutcomeFailed, "Sync failed: snapraid diff didn't print its summary. See the log.")
 		return
 	}
 	r.rec.Numbers = d.Numbers()
@@ -166,7 +166,7 @@ func (t *Task) snapraidSync(ctx context.Context, r *run) {
 	}
 	if over != "" {
 		if !r.rec.Force {
-			r.end(OutcomeRefused, "Sync refused: "+over+". If that is expected, start the sync by hand and choose to sync anyway.")
+			r.end(OutcomeRefused, "Sync refused: "+over+". If that's expected, use Sync anyway.")
 			return
 		}
 		r.log.Line("sync anyway: %s", over)
@@ -188,7 +188,7 @@ func (t *Task) snapraidSync(ctx context.Context, r *run) {
 // snapraidScrub runs the guards, then snapraid scrub -p -o.
 func (t *Task) snapraidScrub(ctx context.Context, r *run) {
 	if t.Exec.Path("snapraid") == "" {
-		r.end(OutcomeFailed, "Scrub failed: snapraid is not installed.")
+		r.end(OutcomeFailed, "Scrub failed: snapraid isn't installed.")
 		return
 	}
 	r.progress("checking", nil)
@@ -215,24 +215,24 @@ func (t *Task) snapraidResult(ctx context.Context, r *run, label string, s *RunS
 		r.rec.Numbers = mergeNumbers(r.rec.Numbers, &Numbers{FileErrors: s.FileErrors, IOErrors: s.IOErrors, DataErrors: s.DataErrors})
 		if n > 0 {
 			r.rec.Step = "finished"
-			r.end(OutcomeErrors, fmt.Sprintf("%s finished with errors: %s, %s and %s. snapraid status lists the bad blocks; check the disks' SMART health before running snapraid fix.",
+			r.end(OutcomeErrors, fmt.Sprintf("%s finished with errors: %s, %s and %s. snapraid status lists the bad blocks. Check the disks' SMART health before running snapraid fix.",
 				label, plural(deref(s.FileErrors), "file error", "file errors"), plural(deref(s.IOErrors), "I/O error", "I/O errors"), plural(deref(s.DataErrors), "data error", "data errors")))
 			return
 		}
 	}
 	switch {
 	case ctx.Err() != nil || s.Interrupted:
-		r.end(OutcomeStopped, fmt.Sprintf("%s stopped; SnapRAID saved what it had done. Start it again to finish.", label))
+		r.end(OutcomeStopped, fmt.Sprintf("%s stopped. Progress was saved, so start it again to finish.", label))
 	case err != nil:
 		r.end(OutcomeFailed, fmt.Sprintf("%s failed: %s.", label, err.Error()))
 	case code != 0:
-		r.end(OutcomeFailed, fmt.Sprintf("%s failed: snapraid exited with status %d; read the log.", label, code))
+		r.end(OutcomeFailed, fmt.Sprintf("%s failed: snapraid exited with status %d. See the log.", label, code))
 	case s.NothingToDo:
 		r.rec.Step = "finished"
 		if label == "Sync" {
 			r.end(OutcomeOK, "Sync finished: nothing to do.")
 		} else {
-			r.end(OutcomeOK, "Scrub finished: nothing was due for a scrub.")
+			r.end(OutcomeOK, "Scrub finished: nothing was due.")
 		}
 	default:
 		r.rec.Step = "finished"

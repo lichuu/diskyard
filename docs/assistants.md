@@ -1,27 +1,27 @@
 # Scripts and AI assistants
 
-Everything the page does can also be done by a script or an AI assistant.
-There are three ways in, from the simplest to the most convenient:
+Scripts and AI assistants can do everything the page does. There are three
+ways to connect:
 
-| Way in | For | Needs |
+| Method | For | Setup |
 | --- | --- | --- |
-| [`diskyard mcp` over SSH](#mcp-over-ssh) | An assistant on a machine with root SSH to the server | Nothing to set up |
-| [An API key](#api-keys-and-mcp-over-http) | Scripts, monitoring, assistants that take a header | `diskyard key add` |
-| [OAuth](#mcp-clients-that-sign-in-oauth) | Assistants that can sign in through a browser | `public_url` or single sign-on |
+| [`diskyard mcp` over SSH](#mcp-over-ssh) | Assistants on a machine with root SSH to the server | None |
+| [API key](#api-keys-and-mcp-over-http) | Scripts, monitoring, assistants that accept a header | `diskyard key add` |
+| [OAuth](#mcp-clients-that-sign-in-oauth) | Assistants that sign in through a browser | `public_url` or single sign-on |
 
-In every case an assistant can only read until you allow changes, and no
-tool ever reads or sets a password.
+Assistants are read-only until you allow changes. No tool reads or sets a
+password.
 
 ## MCP over SSH
 
-Give the assistant this as its MCP command:
+Use this as the assistant's MCP command:
 
 ```sh
 ssh root@server diskyard mcp
 ```
 
-It can look at everything and change nothing. To let it create, change and
-delete shares and create folders, add `--allow-changes`:
+It's read-only. To let it create, change and delete shares and create
+folders, add `--allow-changes`:
 
 ```sh
 ssh root@server diskyard mcp --allow-changes
@@ -29,47 +29,46 @@ ssh root@server diskyard mcp --allow-changes
 
 ## API keys and MCP over HTTP
 
-An API key lets a script or an assistant in without a browser sign-in or
-root SSH.
+API keys let scripts and assistants in without a browser sign-in or root
+SSH.
 
-1. **Make a key on the server.** It is printed once, and only its hash is
-   kept.
+1. **Create a key on the server.** It's shown once. Only its hash is
+   stored.
 
    ```sh
    sudo diskyard key add backup-script
    ```
 
-2. **Send it as a bearer token.** For a script:
+2. **Send it as a bearer token.** From a script:
 
    ```sh
    curl -H "Authorization: Bearer dy_..." https://diskyard.example.com/api/state
    ```
 
-   For an MCP client, the address is `https://diskyard.example.com/mcp`
-   and the header is `Authorization: Bearer dy_...`.
+   For an MCP client, use `https://diskyard.example.com/mcp` with the
+   header `Authorization: Bearer dy_...`.
 
-A key has one of three roles, chosen with `--role`:
+Choose the key's role with `--role`:
 
-| Role | What the key can do |
-| --- | --- |
-| `viewer` | Read everything. This is what you get without `--role`. |
-| `admin` | Read and change. |
-| `monitor` | Read `/api/health` and `/metrics`, nothing else. |
+| Role | Shown as | Access |
+| --- | --- | --- |
+| `viewer` | Read-only | Read everything. The default. |
+| `admin` | Read and write | Read and change. |
+| `monitor` | Health and metrics only | `/api/health` and `/metrics` only. |
 
-To list the keys and to revoke one, which works at once:
+List and revoke keys. Revoking takes effect immediately.
 
 ```sh
 sudo diskyard key list
 sudo diskyard key rm backup-script
 ```
 
-A key cannot create or revoke keys. That takes the command line, or an
-admin signed in to the page.
+Keys can't create or revoke keys. Use the command line, or sign in to the
+page as an admin.
 
-### Letting an assistant change things over HTTP
+### Allow changes over HTTP
 
-Any key gets the tools that read. The tools that change shares need both of
-these:
+Every key gets the read tools. The tools that change shares need both:
 
 1. An `admin` key.
 2. This line in `/etc/diskyard/config.json`, then a restart:
@@ -80,65 +79,63 @@ these:
 
 ## MCP clients that sign in (OAuth)
 
-An MCP client that supports OAuth needs no key. You approve it in the
-browser, once.
+MCP clients that support OAuth don't need a key. You approve them once in
+the browser.
 
-1. **Tell diskyard the address people use for it**, in the config, and
-   restart:
+1. **Set the public address** in the config, and restart:
 
    ```json
    "public_url": "https://diskyard.example.com"
    ```
 
-   With single sign-on set up you can skip this: the address in
+   With single sign-on set up, skip this. The address in
    `oidc.redirect_url` is used.
 
-2. **Point the client at `https://diskyard.example.com/mcp`** and give it
-   nothing else. It registers itself and opens a browser.
+2. **Point the client at `https://diskyard.example.com/mcp`.** Nothing
+   else is needed. It registers itself and opens a browser.
 
-3. **Sign in to diskyard as usual and approve the app**, as a viewer or as
-   an admin.
+3. **Sign in and approve the app** as **Read-only** or **Read and write**.
 
-The app gets a token of its own, which it renews by itself. Without
+The app gets its own token and renews it automatically. Without
 `public_url` or single sign-on, OAuth is off and only keys work.
 
 ### What a connected app can do
 
-- Its token works like a key with the role you approved. Changing shares
-  still needs an admin approval and `"mcp_allow_changes": true`. While that
-  is off, the approval page says the app can only look, and offers no
-  choice.
-- A token for `/mcp` does not open the HTTP API.
+- Its token works like a key with the access you approved. Changing shares
+  still needs **Read and write** and `"mcp_allow_changes": true`. While
+  that's off, the approval page only offers read-only access.
+- A token for `/mcp` doesn't work on the HTTP API.
 - No token can manage keys or approve other apps.
-- Someone who may only look can connect apps too, as a viewer only.
+- Read-only users can connect apps too, as read-only.
 
 ### Seeing and disconnecting apps
 
-The page lists the connected apps. From a terminal:
+Connected apps are listed under API keys (or Connected apps for read-only
+users). From a terminal:
 
 ```sh
 sudo diskyard oauth list
 sudo diskyard oauth revoke ID
 ```
 
-A revoked app's tokens stop working at once.
+A disconnected app's tokens stop working immediately.
 
 ### When an approval ends
 
-- **After a year.** An app must be approved again after 365 days, however
-  often it was used.
-- **When the admin password changes.** `diskyard passwd` disconnects the
-  apps that were approved by signing in with the password.
-- **Not when someone leaves a single sign-on group.** diskyard cannot see
-  changes at the provider. An app approved by someone you later removed
-  keeps working until its year is up or someone disconnects it.
-  `diskyard oauth list` shows who approved each app.
+- **After a year.** Apps must be approved again after 365 days, however
+  often they're used.
+- **When the admin password changes.** `diskyard passwd` disconnects apps
+  approved by a password sign-in.
+- **Not when someone leaves a single sign-on group.** diskyard can't see
+  changes at the provider, so their apps keep working until the year is up
+  or you disconnect them. `diskyard oauth list` shows who approved each
+  app.
 
-### When diskyard is served below a path
+### Served below a path
 
 If diskyard is at `https://example.com/diskyard`, use that as `public_url`.
 Clients look for two addresses at the host's root, so have the proxy pass
-these to diskyard as well:
+these to diskyard too:
 
 - `/.well-known/oauth-protected-resource/diskyard/...`
 - `/.well-known/oauth-authorization-server/diskyard`

@@ -268,12 +268,12 @@ func TestSnapraidSync(t *testing.T) {
 		{"ok", "diff-differences", 2, "sync-ok", false, OutcomeOK, "Sync finished: no errors.", true},
 		{"nothing", "diff-none", 0, "sync-ok", false, OutcomeOK, "nothing changed", false},
 		{"too many removed", "diff-removed", 2, "sync-ok", false, OutcomeRefused,
-			"Sync refused: 212 files would be removed from parity, more than the 50 allowed. If that is expected, start the sync by hand and choose to sync anyway.", false},
+			"Sync refused: 212 files would be removed from parity, more than the 50 allowed. If that's expected, use Sync anyway.", false},
 		{"sync anyway", "diff-removed", 2, "sync-ok", true, OutcomeOK, "Sync finished: no errors.", true},
 		{"all missing even with force", "diff-allmissing", 2, "sync-ok", true, OutcomeRefused, "disk 'd2' at dir '/mnt/disk2/' are now missing", false},
 		{"errors", "diff-differences", 2, "sync-errors", false, OutcomeErrors, "1 file error, 0 I/O errors and 0 data errors", true},
 		{"diff failed", "diff-none", 1, "sync-ok", false, OutcomeFailed, "exited with status 1", false},
-		{"diff cut short", "diff-cut", 2, "sync-ok", false, OutcomeFailed, "did not print its summary", false},
+		{"diff cut short", "diff-cut", 2, "sync-ok", false, OutcomeFailed, "didn't print its summary", false},
 	} {
 		fx := &fakeExec{answer: snapraidAnswers(tc.diff, tc.code, tc.run)}
 		task := snapraidTask(t, snapraidHost(t), system.OpSync, fx)
@@ -316,13 +316,13 @@ func TestSnapraidGuards(t *testing.T) {
 	}
 	// A data disk that is not mounted.
 	rec := run(snapraidHost(t), mounted("disk2"))
-	if rec.Outcome != OutcomeRefused || !strings.Contains(rec.Result, "data disk d2 (/mnt/disk2) is not mounted") {
+	if rec.Outcome != OutcomeRefused || !strings.Contains(rec.Result, "data disk d2 (/mnt/disk2) isn't mounted") {
 		t.Errorf("unmounted: %+v", rec)
 	}
 	// A data disk's directory missing.
 	root := snapraidHost(t)
 	_ = os.RemoveAll(filepath.Join(root, "mnt/disk1"))
-	if rec := run(root, nil); rec.Outcome != OutcomeRefused || !strings.Contains(rec.Result, "data disk d1 (/mnt/disk1) is not there") {
+	if rec := run(root, nil); rec.Outcome != OutcomeRefused || !strings.Contains(rec.Result, "data disk d1 (/mnt/disk1) is missing") {
 		t.Errorf("missing dir: %+v", rec)
 	}
 	// One content file missing while the others are there.
@@ -341,7 +341,7 @@ func TestSnapraidGuards(t *testing.T) {
 	}
 	// ...but a scrub needs one.
 	task := snapraidTask(t, root, system.OpScrub, fx)
-	if rec, _ := task.Run(context.Background()); rec.Outcome != OutcomeRefused || !strings.Contains(rec.Result, "run a sync first") {
+	if rec, _ := task.Run(context.Background()); rec.Outcome != OutcomeRefused || !strings.Contains(rec.Result, "Run a sync first") {
 		t.Errorf("scrub first: %+v", rec)
 	}
 	// No configuration.
@@ -434,7 +434,7 @@ func TestZFSScrub(t *testing.T) {
 	for _, repaired := range []string{"41943040", "40.0M"} {
 		fx = zfsHost(fixtureText("zpool-idle.txt"), strings.Replace(zpoolDone(0), "repaired 0B", "repaired "+repaired, 1))
 		rec, _ = zfsTask(t, fx).Run(context.Background())
-		if rec.Outcome != OutcomeErrors || !strings.Contains(rec.Result, "repaired 40.0 MiB of it") || *rec.Numbers.RepairedBytes != 41943040 || *rec.Numbers.Errors != 0 {
+		if rec.Outcome != OutcomeErrors || !strings.Contains(rec.Result, "repaired 40.0 MiB of damaged data") || *rec.Numbers.RepairedBytes != 41943040 || *rec.Numbers.Errors != 0 {
 			t.Errorf("repaired %s: %+v", repaired, rec)
 		}
 	}
@@ -451,7 +451,7 @@ func TestZFSScrub(t *testing.T) {
 	}
 	// Unknown pool.
 	fx = &fakeExec{answer: func(string) (string, string, int, bool) { return "", "cannot open 'tank': no such pool", 1, false }}
-	if rec, _ = zfsTask(t, fx).Run(context.Background()); rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "does not know a pool named tank") {
+	if rec, _ = zfsTask(t, fx).Run(context.Background()); rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "no ZFS pool named tank") {
 		t.Errorf("no pool: %+v", rec)
 	}
 	// Stopped: zpool scrub -s runs.
@@ -471,7 +471,7 @@ func TestZFSScrub(t *testing.T) {
 		cancel()
 	}()
 	rec, _ = task.Run(ctx)
-	if rec.Outcome != OutcomeStopped || rec.Result != "Scrub stopped at 25%; start it again to check the whole pool." || fx.called("zpool scrub -s tank") != 1 {
+	if rec.Outcome != OutcomeStopped || rec.Result != "Scrub stopped at 25%. Start it again to check the whole pool." || fx.called("zpool scrub -s tank") != 1 {
 		t.Errorf("stop: %+v %v", rec, fx.calls)
 	}
 }
@@ -535,7 +535,7 @@ func TestMDCheck(t *testing.T) {
 	root = mdHost(t, "raid1", nil)
 	go kernel(root, "128")
 	rec, _ = mdTask(t, root).Run(context.Background())
-	if rec.Outcome != OutcomeErrors || !strings.HasPrefix(rec.Result, "Check finished: 128 mismatched sectors; on raid1 this can be harmless") || *rec.Numbers.MismatchCount != 128 {
+	if rec.Outcome != OutcomeErrors || !strings.HasPrefix(rec.Result, "Check finished: 128 mismatched sectors. On raid1 this can be harmless") || *rec.Numbers.MismatchCount != 128 {
 		t.Errorf("mismatch: %+v", rec)
 	}
 	for _, tc := range []struct {
@@ -548,7 +548,7 @@ func TestMDCheck(t *testing.T) {
 		{"raid5", map[string]string{"sync_action": "resync"}, "busy with a resync"},
 		{"raid1", map[string]string{"sync_action": "check"}, "already running"},
 		{"raid0", map[string]string{"sync_action": "-"}, "no redundancy"},
-		{"raid1", map[string]string{"array_state": "inactive"}, "not running"},
+		{"raid1", map[string]string{"array_state": "inactive"}, "isn't running"},
 	} {
 		root := mdHost(t, tc.level, tc.attrs)
 		rec, _ := mdTask(t, root).Run(context.Background())
@@ -617,7 +617,7 @@ func TestMDCheckPercent(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	if rec := <-done; rec.Outcome != OutcomeStopped || rec.Result != "Check stopped at 37%; start it again to check the whole array." {
+	if rec := <-done; rec.Outcome != OutcomeStopped || rec.Result != "Check stopped at 37%. Start it again to check the whole array." {
 		t.Errorf("stop: %+v", rec)
 	}
 }

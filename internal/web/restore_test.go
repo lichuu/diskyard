@@ -89,7 +89,7 @@ func TestDemoRestore(t *testing.T) {
 		t.Errorf("free name: %+v", r)
 	}
 	if r := restore("report.docx"); r.Outcome != app.RestoreOK || !strings.HasPrefix(r.Name, "report (from ") || !strings.HasSuffix(r.Name, ").docx") ||
-		!strings.Contains(r.Result, "beside the one there now") {
+		!strings.Contains(r.Result, "next to the existing one") {
 		t.Errorf("beside: %+v", r)
 	}
 

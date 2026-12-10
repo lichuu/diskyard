@@ -33,7 +33,7 @@ const (
 )
 
 var mirrorSettings = settingsKind{
-	demo:  "This demo sends nothing anywhere and keeps no keys, so cloud mirrors cannot be set up here.",
+	demo:  "Cloud mirrors can't be set up in the demo.",
 	event: EventBackups,
 }
 
@@ -62,7 +62,7 @@ func (a *App) pageMirrorsIn(d settingsDoc) ([]system.MirrorConfig, []system.Mirr
 	}
 	for _, m := range list {
 		if m.EnvFile != "" || m.Heartbeat != nil {
-			return nil, nil, a.settingsError("is damaged", fmt.Errorf("%s: mirror %q has an env file or heartbeat, which are set in the config file only", a.SettingsPath(), m.Name))
+			return nil, nil, a.settingsError("is damaged", fmt.Errorf("%s: mirror %q has an env file or heartbeat, which only the config file can set", a.SettingsPath(), m.Name))
 		}
 	}
 	if err := system.ValidateMirrorRemotes(remotes); err != nil {
@@ -247,7 +247,7 @@ func (a *App) MirrorSettings() (MirrorSettings, error) {
 // --- mirrors ---
 
 func errMirrorInConfig(name string) error {
-	return invalid("Mirror %s is set in the config file, so it cannot be changed here. To set it here instead, remove it from the \"mirrors\" list in the config, restart diskyard, then add it on this page.", name)
+	return invalid("Mirror %s is in the config file, so it can't be edited here.", name)
 }
 
 // mirrorWords turns a validation error from the config's rules into the
@@ -279,7 +279,7 @@ func (a *App) buildMirror(in MirrorInput, f mirrorsInForce) (system.MirrorConfig
 		return m, invalid("Choose the folder to mirror.")
 	}
 	if m.Destination == "" {
-		return m, invalid("Type where the copy goes, as REMOTE:path, such as b2:my-bucket/photos.")
+		return m, invalid("Type the destination as REMOTE:path, such as b2:my-bucket/photos.")
 	}
 	for _, e := range in.Excludes {
 		if e = strings.TrimSpace(e); e != "" {
@@ -295,21 +295,21 @@ func (a *App) buildMirror(in MirrorInput, f mirrorsInForce) (system.MirrorConfig
 	}
 	// The folder: a share's folder or one inside it, reached without a link.
 	if err := a.Sys.CheckPath(m.Source); err != nil {
-		return m, invalid("The folder %s cannot be mirrored from here: %s. A mirror set here takes a folder inside the share roots (%s); others are set in the config file.",
+		return m, invalid("Can't mirror %s: %s. Choose a folder inside the share roots (%s), or set the mirror in the config file.",
 			m.Source, strings.TrimSuffix(a.Sys.Scrub(err.Error()), "."), strings.Join(a.Sys.Cfg.ShareRoots, ", "))
 	}
 	if _, _, ok := a.shareHolding(m.Source); !ok {
-		return m, invalid("The folder %s is not in a share. Choose a share's folder, or a folder inside one.", m.Source)
+		return m, invalid("%s isn't in a share. Choose a share's folder or a folder inside one.", m.Source)
 	}
 	if _, ok := a.originalFolder(m.Source); !ok {
-		return m, invalid("The folder %s is not there, or is reached through a link. Choose a folder that is there now.", m.Source)
+		return m, invalid("%s doesn't exist or is a link. Choose another folder.", m.Source)
 	}
 	// The remote: one set here, or one rclone knows.
 	remote, _, _ := system.ParseDestination(m.Destination)
 	if _, ok := f.pageRemote(m.Destination); !ok {
 		if r, err := mirror.ReadRemotes(a.stateDir()); err == nil && r != nil && r.Error == "" &&
 			!slices.ContainsFunc(r.Names, func(n string) bool { return n == remote }) {
-			return m, invalid("rclone has no remote called %s. Add it here (B2 or S3), or make it with rclone config on the server and choose Look again.", remote)
+			return m, invalid("rclone has no remote called %s. Add it here, or create it with rclone config on the server and choose Refresh.", remote)
 		}
 	}
 	return m, nil
@@ -367,19 +367,19 @@ func (a *App) SaveMirror(ctx context.Context, name string, in MirrorInput) (Mirr
 			o := page[at]
 			old = &o
 			if n := strings.TrimSpace(in.Name); n != "" && !strings.EqualFold(n, o.Name) {
-				return "", invalid("A mirror's name cannot be changed: its history is kept under it. Add a new mirror instead, then remove this one.")
+				return "", invalid("A mirror's name can't be changed. Add a new mirror, then remove this one.")
 			}
 			in.Name = o.Name
 		} else {
 			n := strings.TrimSpace(in.Name)
 			if findMirror(a.Sys.Cfg.Mirrors, n) >= 0 {
-				return "", invalid("There is already a mirror called %s in the config file; choose another name.", n)
+				return "", invalid("The config file already has a mirror called %s. Choose another name.", n)
 			}
 			if findMirror(page, n) >= 0 {
-				return "", invalid("There is already a mirror called %s; choose another name.", n)
+				return "", invalid("A mirror called %s already exists. Choose another name.", n)
 			}
 			if len(f.list) >= 64 {
-				return "", invalid("There are 64 mirrors already, the most diskyard keeps.")
+				return "", invalid("You already have 64 mirrors, which is the limit.")
 			}
 		}
 		m, err := a.buildMirror(in, f)
@@ -389,7 +389,7 @@ func (a *App) SaveMirror(ctx context.Context, name string, in MirrorInput) (Mirr
 		if m.Mode == system.MirrorMirror {
 			switch {
 			case old == nil:
-				return "", invalid("A new mirror starts as a copy, which never deletes. Save it as a copy, choose Check what would change as a mirror, then switch it.")
+				return "", invalid("A new mirror starts as a copy. Save it, run a dry run as a mirror, then switch it.")
 			case old.EffectiveMode() != system.MirrorMirror:
 				if err := a.mirrorSwitchAllowed(*old, m); err != nil {
 					return "", err
@@ -397,7 +397,7 @@ func (a *App) SaveMirror(ctx context.Context, name string, in MirrorInput) (Mirr
 			}
 		}
 		if old != nil && a.mirrorRunning(old.Name) && (old.Source != m.Source || old.Destination != m.Destination || old.EffectiveMode() != m.EffectiveMode()) {
-			return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running now; wait for it to finish, or stop it, then change where it copies.", m.Name)}
+			return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running. Wait for it to finish or stop it, then change the destination.", m.Name)}
 		}
 		next := append([]system.MirrorConfig(nil), page...)
 		if at >= 0 {
@@ -431,14 +431,14 @@ func (a *App) mirrorSwitchAllowed(old, next system.MirrorConfig) error {
 	as := old
 	as.Mode = system.MirrorMirror
 	if mirror.Fingerprint(as) != mirror.Fingerprint(next) {
-		return invalid("Save the other changes first, with the mirror still a copy. Then check what would change as a mirror, and switch it.")
+		return invalid("Save the other changes first with the mirror still a copy, then run a dry run as a mirror and switch it.")
 	}
 	c, err := mirror.ReadRecord(a.mirrorDir(old.Name), mirror.KindCheck)
 	if err != nil {
 		return &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}
 	if c == nil || c.Outcome != mirror.OutcomeOK || c.Finished == nil || c.Fingerprint != mirror.Fingerprint(next) || a.now().Sub(*c.Finished) >= checkValidFor {
-		return invalid("Before %s can delete at the destination, see what it would delete: choose Check what would change as a mirror, read the result, then switch it. A check is good for a day.", old.Name)
+		return invalid("Before %s can delete at the destination, see what it would delete. Run a dry run as a mirror within the last day, then switch it.", old.Name)
 	}
 	return nil
 }
@@ -469,15 +469,15 @@ func (a *App) RemoveMirror(ctx context.Context, name string) error {
 		dir := a.mirrorDir(gone.Name)
 		if !shadowed {
 			if a.mirrorCancel(gone.Name) != nil {
-				return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running now; wait for it to finish, or stop it, then remove it.", gone.Name)}
+				return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running. Wait for it to finish or stop it, then remove it.", gone.Name)}
 			}
 			if _, err := os.Stat(dir); err == nil {
 				unlock, err = sched.Lock(ctx, dir)
 				if errors.Is(err, sched.ErrRunning) {
-					return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running now; wait for it to finish, or stop it, then remove it.", gone.Name)}
+					return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running. Wait for it to finish or stop it, then remove it.", gone.Name)}
 				}
 				if err != nil {
-					return "", &Error{Code: CodeInternal, Msg: "The mirror's state could not be locked: " + a.Sys.Scrub(err.Error())}
+					return "", &Error{Code: CodeInternal, Msg: "Couldn't lock the mirror's state: " + a.Sys.Scrub(err.Error())}
 				}
 				defer unlock()
 			}
@@ -575,19 +575,19 @@ func (a *App) SaveMirrorRemote(ctx context.Context, name string, in MirrorRemote
 			o := remotes[at]
 			old = &o
 			if r.Name != "" && !strings.EqualFold(r.Name, o.Name) {
-				return "", invalid("A remote's name cannot be changed: mirrors send to it by name. Add a new remote instead.")
+				return "", invalid("A remote's name can't be changed. Add a new remote instead.")
 			}
 			r.Name = o.Name
 		} else {
 			if r.Name == "" {
-				return "", invalid("Type a name for the remote, such as b2 or offsite.")
+				return "", invalid("Type a name for the remote.")
 			}
 			if findMirrorRemote(remotes, r.Name) >= 0 {
-				return "", invalid("There is already a remote called %s; choose another name.", r.Name)
+				return "", invalid("A remote called %s already exists. Choose another name.", r.Name)
 			}
 			if rl, err := mirror.ReadRemotes(a.stateDir()); err == nil && rl != nil &&
 				slices.ContainsFunc(rl.Names, func(n string) bool { return strings.EqualFold(n, r.Name) }) {
-				return "", invalid("rclone's own config already has a remote called %s; choose another name, or use that one.", r.Name)
+				return "", invalid("rclone's config already has a remote called %s. Choose another name, or use that one.", r.Name)
 			}
 		}
 		if r.Kind == system.RemoteB2 {
@@ -706,7 +706,7 @@ func (a *App) RemoveMirrorRemote(ctx context.Context, name string) error {
 			}
 		}
 		if len(users) > 0 {
-			return "", invalid("Remote %s is used by %s. Remove those mirrors, or send them elsewhere, first.", gone.Name, strings.Join(users, ", "))
+			return "", invalid("Remote %s is used by %s. Remove those mirrors or change their destination first.", gone.Name, strings.Join(users, ", "))
 		}
 		next := append(append([]system.MirrorRemote(nil), remotes[:at]...), remotes[at+1:]...)
 		var section any = next

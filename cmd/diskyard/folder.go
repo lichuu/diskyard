@@ -93,10 +93,10 @@ func (c *cli) folderChange(cmd string, args []string, create bool) error {
 	var h hostFlags
 	var group, mode, kind, limit string
 	fs := c.newFlags(cmd, &h)
-	fs.StringVar(&group, "group", system.DefaultFolderGroup, "the folder's group, which must exist on the host")
+	fs.StringVar(&group, "group", system.DefaultFolderGroup, "the folder's group; must exist")
 	fs.StringVar(&mode, "mode", system.DefaultFolderMode, "one of "+strings.Join(system.FolderModes, ", "))
 	if create {
-		fs.StringVar(&kind, "as", system.KindDirectory, "directory, dataset (a ZFS dataset of its own) or subvolume (a Btrfs subvolume of its own)")
+		fs.StringVar(&kind, "as", system.KindDirectory, "directory, dataset (ZFS) or subvolume (Btrfs)")
 		fs.StringVar(&limit, "limit", "", "a new dataset's limit (refquota): bytes, or 500G, 2T, 1.5TiB")
 	}
 	path, err := parse(fs, args, true)

@@ -48,7 +48,7 @@ type hostFlags struct {
 
 func (h *hostFlags) define(fs *flag.FlagSet) {
 	fs.StringVar(&h.config, "config", defaultConfig, "path to the config file")
-	fs.StringVar(&h.dev, "dev", "", "work on the fake host kept in this directory, as serve --dev does; runs no system command")
+	fs.StringVar(&h.dev, "dev", "", "work on the fake host in this directory, as serve --dev does")
 }
 
 // open builds the App for the host the flags name.
@@ -185,13 +185,13 @@ func (c *cli) status(args []string) error {
 		include = "unknown: " + st.IncludeError
 	case !st.IncludePresent && h.dev != "":
 		// setup has no --dev; it would edit the real smb.conf.
-		include = "missing: the stand-in " + a.Sys.Cfg.SambaMain + " in the dev directory does not include the generated file"
+		include = "missing: the dev directory's " + a.Sys.Cfg.SambaMain + " doesn't include the generated file"
 	case !st.IncludePresent:
-		include = "missing; run \"diskyard setup\" so Samba reads the generated file"
+		include = "missing; run \"diskyard setup\""
 	}
 	files := "in sync"
 	if !st.InSync {
-		files = "drifted: " + strings.Join(st.Drift, ", ") + "; run \"diskyard apply\" to write them again"
+		files = "drifted: " + strings.Join(st.Drift, ", ") + "; run \"diskyard apply\""
 	}
 	users := fmt.Sprint("unknown: ", sum.UsersError)
 	if sum.UserCount != nil {
@@ -211,7 +211,7 @@ func (c *cli) status(args []string) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Fprintln(c.stdout, "\nFor disks and pools run \"diskyard storage\"; for backups, \"diskyard backups\".")
+	fmt.Fprintln(c.stdout, "\nDisks and pools: \"diskyard storage\". Backups: \"diskyard backups\".")
 	return nil
 }
 
@@ -224,7 +224,7 @@ func service(s system.ServiceStatus, name string) string {
 	}
 	out := fmt.Sprintf("installed, %s, %s at boot (%s)", s.Active, s.Enabled, s.Unit)
 	if s.CanStart {
-		out += "; \"diskyard service start " + name + "\" starts it and enables it at boot"
+		out += "; start it with \"diskyard service start " + name + "\""
 	}
 	return out
 }
@@ -438,7 +438,7 @@ func parseClient(v string) (model.NFSClient, error) {
 	parts := strings.Split(v, ",")
 	cl := model.NFSClient{Host: parts[0], Squash: model.SquashRoot}
 	if cl.Host == "" {
-		return cl, errors.New("the client comes first, e.g. 192.0.2.0/24,ro")
+		return cl, errors.New("put the client first, e.g. 192.0.2.0/24,ro")
 	}
 	for _, opt := range parts[1:] {
 		switch opt {
@@ -482,31 +482,31 @@ var fieldFlags = append([]string{"path", "comment", "no-smb", "nfs", "no-nfs", "
 func (f *shareFlags) define(fs *flag.FlagSet, set bool) {
 	fs.StringVar(&f.path, "path", "", "the directory to share")
 	fs.StringVar(&f.comment, "comment", "", "a description clients see")
-	fs.Var(&f.rw, "rw", "a share user with read-write access (repeat for more)")
-	fs.Var(&f.ro, "ro", "a share user with read-only access (repeat for more)")
-	fs.BoolVar(&f.public, "public", false, "anyone on the network may read and write without signing in")
-	fs.BoolVar(&f.hidden, "hidden", false, "keep the share out of network browsing")
-	fs.StringVar(&f.forceUser, "force-user", "", "the account every file operation runs as")
-	fs.StringVar(&f.forceGroup, "force-group", "", "the group every file operation runs as")
-	fs.StringVar(&f.createMask, "create-mask", "", "permissions for new files, four octal digits such as 0664")
-	fs.StringVar(&f.directoryMask, "directory-mask", "", "permissions for new directories, four octal digits such as 0775")
-	fs.BoolVar(&f.recycleBin, "recycle-bin", false, "move files deleted over SMB to .recycle/<user> in the share; nothing empties it")
-	fs.BoolVar(&f.timeMachine, "time-machine", false, "let Macs back up to the share with Time Machine (beta, not yet tried with a real Mac; please report how it goes); needs private access, not with --recycle-bin")
-	fs.IntVar(&f.timeMachineMaxGB, "time-machine-max-gb", 0, "the most Time Machine may use, in GB; 0 is no limit; a size limit on the folder itself also applies, and the smaller wins")
-	fs.BoolVar(&f.windowsACLs, "windows-acls", false, "let Windows clients see and edit file permissions (needs xattrs and POSIX ACLs)")
-	fs.BoolVar(&f.audit, "audit", false, "log who makes folders, renames and deletes what over SMB (not files written) to the journal (journalctl -t smbd_audit)")
-	fs.BoolVar(&f.previousVersions, "previous-versions", false, "show the share's snapshots in Windows as Previous Versions (the folder must be a ZFS dataset or Btrfs subvolume of its own)")
-	fs.Var(&f.options, "option", "an extra Samba option as NAME=VALUE, from \"diskyard share options\" (repeat for more)")
-	fs.BoolVar(&f.noSMB, "no-smb", false, "do not share over SMB")
-	fs.Var(&f.nfs, "nfs", "export over NFS to CLIENT[,ro][,squash=all|root|none][,async] (repeat for more)")
-	fs.BoolVar(&f.nfsSnapshots, "nfs-snapshots", false, "let NFS clients browse the share's snapshots, read-only, under the mount (the folder must be a ZFS dataset or Btrfs subvolume of its own)")
-	fs.StringVar(&f.fromJSON, "from-json", "", "read the whole share as the JSON the HTTP API takes from this file; - reads stdin")
-	fs.BoolVar(&f.dryRun, "dry-run", false, "print the files that would be generated and change nothing")
+	fs.Var(&f.rw, "rw", "a user with read-write access (repeatable)")
+	fs.Var(&f.ro, "ro", "a user with read-only access (repeatable)")
+	fs.BoolVar(&f.public, "public", false, "anyone can read and write without signing in")
+	fs.BoolVar(&f.hidden, "hidden", false, "hide the share from network browsing")
+	fs.StringVar(&f.forceUser, "force-user", "", "run every file operation as this account")
+	fs.StringVar(&f.forceGroup, "force-group", "", "run every file operation as this group")
+	fs.StringVar(&f.createMask, "create-mask", "", "mode for new files, e.g. 0664")
+	fs.StringVar(&f.directoryMask, "directory-mask", "", "mode for new directories, e.g. 0775")
+	fs.BoolVar(&f.recycleBin, "recycle-bin", false, "move SMB deletes to .recycle/<user>; never emptied")
+	fs.BoolVar(&f.timeMachine, "time-machine", false, "allow Time Machine backups (beta); needs private access, not with --recycle-bin")
+	fs.IntVar(&f.timeMachineMaxGB, "time-machine-max-gb", 0, "Time Machine size limit in GB; 0 is no limit")
+	fs.BoolVar(&f.windowsACLs, "windows-acls", false, "let Windows clients edit permissions (needs xattrs and POSIX ACLs)")
+	fs.BoolVar(&f.audit, "audit", false, "log SMB creates, renames and deletes (journalctl -t smbd_audit)")
+	fs.BoolVar(&f.previousVersions, "previous-versions", false, "show snapshots as Windows Previous Versions (needs its own dataset or subvolume)")
+	fs.Var(&f.options, "option", "an extra Samba option as NAME=VALUE (repeatable; see \"share options\")")
+	fs.BoolVar(&f.noSMB, "no-smb", false, "don't share over SMB")
+	fs.Var(&f.nfs, "nfs", "export over NFS to CLIENT[,ro][,squash=all|root|none][,async] (repeatable)")
+	fs.BoolVar(&f.nfsSnapshots, "nfs-snapshots", false, "let NFS clients browse snapshots, read-only (needs its own dataset or subvolume)")
+	fs.StringVar(&f.fromJSON, "from-json", "", "read the whole share as API JSON from this file (- for stdin)")
+	fs.BoolVar(&f.dryRun, "dry-run", false, "print the generated files; change nothing")
 	if set {
-		fs.BoolVar(&f.private, "private", false, "only the listed users may connect (undoes --public)")
+		fs.BoolVar(&f.private, "private", false, "only listed users can connect (undoes --public)")
 		fs.BoolVar(&f.noNFS, "no-nfs", false, "stop exporting over NFS")
-		fs.Var(&f.noOptions, "no-option", "remove an extra Samba option by NAME (repeat for more)")
-		fs.BoolVar(&f.disconnect, "disconnect", false, "close every SMB connection to the share once the change is saved")
+		fs.Var(&f.noOptions, "no-option", "remove an extra Samba option by NAME (repeatable)")
+		fs.BoolVar(&f.disconnect, "disconnect", false, "close the share's SMB sessions after saving")
 	}
 }
 
@@ -523,7 +523,7 @@ func (f *shareFlags) any(names []string) string {
 func (f *shareFlags) check() error {
 	if f.fromJSON != "" {
 		if n := f.any(fieldFlags); n != "" {
-			return usagef("--from-json gives the whole share; it cannot be combined with --%s", n)
+			return usagef("--from-json can't be used with --%s", n)
 		}
 		return nil
 	}
@@ -531,18 +531,18 @@ func (f *shareFlags) check() error {
 		return usagef("give --public or --private, not both")
 	}
 	if f.public && (f.given["rw"] || f.given["ro"]) {
-		return usagef("a public share lets everyone read and write; it cannot be combined with --rw or --ro")
+		return usagef("--public can't be used with --rw or --ro")
 	}
 	if f.noSMB {
 		if n := f.any(smbFields); n != "" {
-			return usagef("--no-smb turns SMB off; it cannot be combined with --%s", n)
+			return usagef("--no-smb can't be used with --%s", n)
 		}
 	}
 	if f.noNFS && f.given["nfs"] {
 		return usagef("give --nfs or --no-nfs, not both")
 	}
 	if f.disconnect && f.dryRun {
-		return usagef("--dry-run changes nothing, so there is nothing to --disconnect")
+		return usagef("--dry-run can't be used with --disconnect")
 	}
 	for _, o := range f.options {
 		name, _, ok := strings.Cut(o, "=")
@@ -719,7 +719,7 @@ func (c *cli) readShareJSON(file string) (model.Share, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(r, maxShareJSON+1))
 	if err != nil {
-		return model.Share{}, fmt.Errorf("cannot read the share JSON from %s: %w", label, err)
+		return model.Share{}, fmt.Errorf("couldn't read the share JSON from %s: %w", label, err)
 	}
 	if len(data) > maxShareJSON {
 		return model.Share{}, fmt.Errorf("the share JSON in %s is larger than 64 KiB", label)
@@ -868,7 +868,7 @@ func (c *cli) shareRm(args []string) error {
 	var h hostFlags
 	var disconnect bool
 	fs := c.newFlags("share rm", &h)
-	fs.BoolVar(&disconnect, "disconnect", false, "close every SMB connection to the share once it is removed")
+	fs.BoolVar(&disconnect, "disconnect", false, "close the share's SMB sessions after removing it")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -905,7 +905,7 @@ func (c *cli) user(args []string) error {
 		})
 	case "passwd":
 		return c.userChange("user passwd", rest, true, func(ctx context.Context, a *app.App, name, pw string) (string, error) {
-			return fmt.Sprintf("Changed the password of share user %q.", name), a.SetPassword(ctx, name, pw)
+			return fmt.Sprintf("Changed share user %q's password.", name), a.SetPassword(ctx, name, pw)
 		})
 	case "rm":
 		return c.userChange("user rm", rest, false, func(ctx context.Context, a *app.App, name, _ string) (string, error) {
@@ -915,7 +915,7 @@ func (c *cli) user(args []string) error {
 		return c.userLink(rest)
 	case "unlink":
 		return c.userChange("user unlink", rest, false, func(ctx context.Context, a *app.App, name, _ string) (string, error) {
-			return fmt.Sprintf("No longer linking share user %q to anyone. The account and its password are unchanged.", name), a.UnlinkUser(ctx, name)
+			return fmt.Sprintf("Unlinked share user %q. The account and password are unchanged.", name), a.UnlinkUser(ctx, name)
 		})
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, usage)
@@ -953,7 +953,7 @@ func (c *cli) userList(args []string) error {
 		account := "existing account"
 		switch {
 		case u.Unsupported:
-			account = "name diskyard does not manage; left alone"
+			account = "not managed"
 		case u.Managed:
 			account = "created by diskyard"
 		}
@@ -996,7 +996,7 @@ func (c *cli) userLink(args []string) error {
 	if err := a.LinkUser(ctx, name, email); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "Linked share user %q to %s: whoever signs in from that address can set its password.\n", name, email)
+	fmt.Fprintf(c.stdout, "Linked share user %q to %s. Whoever signs in with that email can set its password.\n", name, email)
 	return nil
 }
 
@@ -1016,7 +1016,7 @@ func (c *cli) userChange(cmd string, args []string, needPassword bool, do func(c
 	}
 	pw := ""
 	if needPassword {
-		if pw, err = c.readPassword(fmt.Sprintf("Password for share user %q (it will be visible as you type): ", name)); err != nil {
+		if pw, err = c.readPassword(fmt.Sprintf("Password for share user %q (shown as you type): ", name)); err != nil {
 			return err
 		}
 	}
@@ -1052,7 +1052,7 @@ func (c *cli) mcp(args []string) error {
 	var h hostFlags
 	var allow bool
 	fs := c.newFlags("mcp", &h)
-	fs.BoolVar(&allow, "allow-changes", false, "offer the tools that create, change and delete shares; without it the server only reads")
+	fs.BoolVar(&allow, "allow-changes", false, "allow tools that create, change and delete; read-only without it")
 	if _, err := parse(fs, args, false); err != nil {
 		return err
 	}
@@ -1086,16 +1086,16 @@ func (c *cli) demo(args []string) error {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 	listen := fs.String("listen", "127.0.0.1:8480", "address to listen on")
-	every := fs.Duration("reset", 30*time.Minute, "how often to go back to the sample data; 0 for never")
-	secure := fs.Bool("secure-cookies", false, "mark the session cookie Secure; required when the demo is served over HTTPS")
+	every := fs.Duration("reset", 30*time.Minute, "how often to reset the sample data; 0 for never")
+	secure := fs.Bool("secure-cookies", false, "mark the session cookie Secure (needed behind HTTPS)")
 	if _, err := parse(fs, args, false); err != nil {
 		return err
 	}
 	if *every < 0 {
-		return usagef("--reset must be a duration such as 30m, or 0 for never")
+		return usagef("--reset takes a duration such as 30m, or 0 for never")
 	}
 	if geteuid() == 0 {
-		return errors.New("diskyard demo refuses to run as root: a demo changes nothing on the host and serves strangers, so it has no reason to be root; run it as an ordinary user")
+		return errors.New("diskyard demo refuses to run as root; run it as an ordinary user")
 	}
 	dir, err := os.MkdirTemp("", "diskyard-demo-") // created 0700
 	if err != nil {
@@ -1144,9 +1144,9 @@ func resetMinutes(d time.Duration) int {
 
 func resetText(d time.Duration) string {
 	if d <= 0 {
-		return "the sample data is never put back"
+		return "the sample data is never reset"
 	}
-	return "the sample data is put back every " + d.String()
+	return "the sample data resets every " + d.String()
 }
 
 // --- log ---
@@ -1158,7 +1158,7 @@ func (c *cli) log(args []string) error {
 	var asJSON bool
 	var n int
 	fs := c.newFlags("log", &h)
-	fs.IntVar(&n, "n", 50, fmt.Sprintf("how many entries to show, at most %d", app.MaxAuditEntries))
+	fs.IntVar(&n, "n", 50, fmt.Sprintf("entries to show, at most %d", app.MaxAuditEntries))
 	fs.BoolVar(&asJSON, "json", false, "print JSON")
 	if _, err := parse(fs, args, false); err != nil {
 		return err
@@ -1178,7 +1178,7 @@ func (c *cli) log(args []string) error {
 		return c.writeJSON(map[string]any{"entries": entries})
 	}
 	if len(entries) == 0 {
-		fmt.Fprintln(c.stdout, "No changes have been logged.")
+		fmt.Fprintln(c.stdout, "No changes logged.")
 		return nil
 	}
 	rows := [][]string{{"TIME", "ACTOR", "VIA", "ACTION", "TARGET", "OUTCOME", "REVISION"}}

@@ -157,14 +157,14 @@ func TestDestinationRefused(t *testing.T) {
 		want string
 	}{
 		{DestinationInput{Kind: "telegram", Name: "chat", ChatID: "not a chat", Secrets: map[string]string{"token": "123:SECRET-TOKEN"}}, "chat ID must be"},
-		{DestinationInput{Kind: "telegram", Name: "chat", ChatID: "-100", Secrets: map[string]string{"token": "SECRET-TOKEN"}}, "does not hold a Telegram bot token"},
+		{DestinationInput{Kind: "telegram", Name: "chat", ChatID: "-100", Secrets: map[string]string{"token": "SECRET-TOKEN"}}, "doesn't hold a Telegram bot token"},
 		{DestinationInput{Kind: "ntfy", Name: "pub", Secrets: map[string]string{"url": "http://ntfy.example.com/SECRET-TOPIC"}}, "must use https"},
 		{DestinationInput{Kind: "ntfy", Name: "pub"}, "needs the URL"},
 		{DestinationInput{Kind: "json", Name: "phone", Secrets: map[string]string{"url": hook}}, "already a destination called phone"},
 		{DestinationInput{Kind: "json", Name: "Bad Name", Secrets: map[string]string{"url": hook}}, "lowercase"},
 		{DestinationInput{Kind: "pager", Name: "x", Secrets: map[string]string{"url": hook}}, "format must be"},
 		{DestinationInput{Kind: "ntfy", Name: "two", Secrets: map[string]string{"url": "https://a.example.com/x\nhttps://b.example.com/y"}}, "one line"},
-		{DestinationInput{Kind: "email", Host: "smtp.example.com", From: "nas@example.com", To: []string{"me@example.com"}, Username: "nas", TLS: "none"}, "allowed only when host is this machine"},
+		{DestinationInput{Kind: "email", Host: "smtp.example.com", From: "nas@example.com", To: []string{"me@example.com"}, Username: "nas", TLS: "none"}, "works only when host is localhost"},
 	} {
 		_, err := f.app.SaveDestination(bg, "", tt.in)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {

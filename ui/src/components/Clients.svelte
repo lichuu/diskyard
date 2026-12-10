@@ -31,20 +31,20 @@
 <div class="heading">
   <div>
     <h1>Connected</h1>
-    <p>Who is using the shares right now.</p>
+    <p>Who’s using the shares right now.</p>
   </div>
   <div class="spacer"></div>
-  <button class="btn" type="button" disabled={busy} onclick={load}>{busy && report ? 'Looking…' : 'Look again'}</button>
+  <button class="btn" type="button" disabled={busy} onclick={load}>{busy && report ? 'Refreshing…' : 'Refresh'}</button>
 </div>
 
 {#if !report}
-  <p class="muted">{busy ? 'Looking…' : 'The connections could not be read.'}</p>
+  <p class="muted">{busy ? 'Loading…' : 'Couldn’t load connections.'}</p>
 {:else}
   <h2 class="section first">SMB</h2>
   {#if source('smb')?.error}
     <p class="muted">{source('smb')?.error}</p>
   {:else if report.smb.length === 0}
-    <p class="muted">Nobody is connected over SMB.</p>
+    <p class="muted">No SMB clients connected.</p>
   {:else}
     <div class="deck">
       {#each report.smb as s, i (i)}
@@ -72,7 +72,7 @@
   {#if source('nfs')?.error}
     <p class="muted">{source('nfs')?.error}</p>
   {:else if report.nfs.length === 0}
-    <p class="muted">No NFS version 4 client is connected.</p>
+    <p class="muted">No NFSv4 clients connected.</p>
   {:else}
     <div class="deck">
       {#each report.nfs as c, i (i)}

@@ -131,10 +131,10 @@ func TestTestReports(t *testing.T) {
 		t.Errorf("email %+v", res[2])
 	}
 	h := ok.all()[0]
-	if !strings.HasSuffix(h.header.Get("Title"), ": test alert") || !strings.HasPrefix(h.body, "This is a test alert from diskyard on ") {
+	if !strings.HasSuffix(h.header.Get("Title"), ": test alert") || !strings.HasPrefix(h.body, "Test alert from diskyard on ") {
 		t.Errorf("ntfy test message %v %q", h.header, h.body)
 	}
-	if s := fake.sessions(); len(s) != 1 || !strings.Contains(s[0].data, ": test alert") || !strings.Contains(s[0].data, "This is a test alert") {
+	if s := fake.sessions(); len(s) != 1 || !strings.Contains(s[0].data, ": test alert") || !strings.Contains(s[0].data, "Test alert from diskyard") {
 		t.Errorf("email test message %+v", s)
 	}
 

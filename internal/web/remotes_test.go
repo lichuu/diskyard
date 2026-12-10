@@ -90,7 +90,7 @@ func TestRemoteRoutes(t *testing.T) {
 		m, path, _ := strings.Cut(p, " ")
 		w := f.do(m, path, `{}`, "", bearer(tok.Access)...)
 		wantError(t, w, http.StatusForbidden, "forbidden")
-		if !strings.Contains(w.Body.String(), "not with an app's token") {
+		if !strings.Contains(w.Body.String(), "An app's token can't change") {
 			t.Errorf("%s: %s", p, w.Body)
 		}
 	}

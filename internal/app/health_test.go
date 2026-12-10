@@ -152,7 +152,7 @@ func TestStorageThroughHostRoot(t *testing.T) {
 		t.Errorf("pools: %+v", v.Pools)
 	}
 	for _, s := range v.Sources {
-		if s.Name == "mergerfs" && s.Error != "could not read the mount table: open /proc/mounts: no such file or directory" {
+		if s.Name == "mergerfs" && s.Error != "couldn't read the mount table: open /proc/mounts: no such file or directory" {
 			t.Errorf("mergerfs source: %q", s.Error)
 		}
 	}
@@ -187,7 +187,7 @@ func TestBackupsCoverage(t *testing.T) {
 	}
 
 	// A borg backup could hold scans: not known. Covered shares stay known.
-	known.Backups = append(known.Backups, backup.Status{Name: "local", State: "stale", Summary: "Last backup 4 days ago; expected within 36 hours."})
+	known.Backups = append(known.Backups, backup.Status{Name: "local", State: "stale", Summary: "Last backup 4 days ago. Expected within 36 hours."})
 	v, err = f.app.backupsView(known)
 	if err != nil {
 		t.Fatal(err)

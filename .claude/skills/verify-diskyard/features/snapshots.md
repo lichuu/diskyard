@@ -14,12 +14,12 @@ plain dev instance, because the demo makes no API keys.
 - **Shares list.** A share whose folder is a dataset or subvolume has a line
   such as `2.6 TB used of 4.4 TB, 41 snapshots`. A plain folder has none.
 - **Editor, existing share.** Under Folder, a box says what the folder is on
-  disk, how full it is, and its snapshots. `Change limit` / `Set a limit`
+  disk, how full it is, and its snapshots. `Change limit` / `Set limit`
   appears only when `canSetLimit`; otherwise the server's reason is shown.
   The limit is saved on its own (`PUT shares/{name}/limit`), not with the
   share, and the box says so.
-- **Snapshots dialog.** `See snapshots` opens it. `Take a snapshot now` makes
-  one marked `Taken by hand`. Only snapshots diskyard made have Delete; one
+- **Snapshots dialog.** `See snapshots` opens it. `Take snapshot` makes
+  one marked `Manual`. Only snapshots diskyard made have Delete; one
   something else made shows its name instead. `Scheduled runs and log` is a
   closed `<details>`: open it with
   `js=document.querySelectorAll('dialog.joblog details').forEach(d=>d.open=true)`.
@@ -41,11 +41,11 @@ plain dev instance, because the demo makes no API keys.
   (changed since); archive's hold `Garden shed/`, `Kitchen 2024/` and
   `report.docx` (changed since). A folder name is a button that opens it.
 - **Restoring.** Each row has `Restore NAME` (its accessible name). The
-  confirm says `NAME from <day> <time> will be put back in FOLDER. Nothing
-  that is there now is changed.` and its button is `Restore`. The result comes
-  as a message and stays above the list as `Last restore, ...`: `Put
-  Wedding.mkv back in Films.` for a free name, `... as Notes (from YYYY-MM-DD
-  HH-MM).txt, beside the one there now.` when the name is taken. The demo
+  confirm says `The copy from <day> <time> goes into FOLDER. Restoring never
+  replaces existing files.` and its button is `Restore`. The result comes
+  as a message and stays above the list as `Last restore, ...`: `Restored
+  Wedding.mkv to Films.` for a free name, `... as Notes (from YYYY-MM-DD
+  HH-MM).txt, next to the existing one.` when the name is taken. The demo
   allows 20 restores per share until its reset. While one runs, its row says
   `Restoring…` and the other Restore buttons are off.
 - **Refused.** A path with `..`, an absolute path, an empty one (the whole

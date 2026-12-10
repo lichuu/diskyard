@@ -111,43 +111,43 @@ func (r *Recorder) Encode(now time.Time) ([]byte, error) {
 func (r *Recorder) Decode(data []byte) error {
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("it is not a history file: %w", err)
+		return fmt.Errorf("it isn't a history file: %w", err)
 	}
 	raw, err := io.ReadAll(io.LimitReader(zr, MaxFileBytes+1))
 	if err != nil {
-		return fmt.Errorf("it is cut short or damaged: %w", err)
+		return fmt.Errorf("it's truncated or damaged: %w", err)
 	}
 	if len(raw) > MaxFileBytes {
-		return fmt.Errorf("it is larger than %d bytes", MaxFileBytes)
+		return fmt.Errorf("it's larger than %d bytes", MaxFileBytes)
 	}
 	var probe struct {
 		Version *int `json:"version"`
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
-		return fmt.Errorf("it is damaged: %w", err)
+		return fmt.Errorf("it's damaged: %w", err)
 	}
 	if probe.Version == nil || *probe.Version < 1 {
 		return errors.New("it has no version")
 	}
 	if *probe.Version > FileVersion {
-		return fmt.Errorf("%w (version %d; this one reads up to %d)", ErrNewer, *probe.Version, FileVersion)
+		return fmt.Errorf("%w (version %d, this one reads up to %d)", ErrNewer, *probe.Version, FileVersion)
 	}
 	var doc fileDoc
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
-		return fmt.Errorf("it is damaged: %w", err)
+		return fmt.Errorf("it's damaged: %w", err)
 	}
 	if doc.Since.IsZero() {
-		return errors.New("it does not say when the history began")
+		return errors.New("it doesn't say when the history began")
 	}
 	if len(doc.Series) > MaxSeries {
-		return fmt.Errorf("it holds %d series, more than the %d there can be", len(doc.Series), MaxSeries)
+		return fmt.Errorf("it holds %d series, more than the limit of %d", len(doc.Series), MaxSeries)
 	}
 	out := map[Key]*series{}
 	for _, fs := range doc.Series {
 		if !knownKey(fs.Key) {
-			return fmt.Errorf("it holds a series this build does not know (%s %q %s)", fs.Group, fs.Subject, fs.Metric)
+			return fmt.Errorf("it holds an unknown series (%s %q %s)", fs.Group, fs.Subject, fs.Metric)
 		}
 		if out[fs.Key] != nil {
 			return fmt.Errorf("it holds the series %s %q %s twice", fs.Group, fs.Subject, fs.Metric)

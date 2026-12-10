@@ -73,45 +73,45 @@ func kindOpt(name, kind, def, group, desc string) SMBOption {
 // test feeds each one, with a sample value, through the real testparm.
 var smbOptions = []SMBOption{
 	// File names
-	kindOpt("veto files", OptPatterns, "", "files", "Names that cannot be seen or opened at all, e.g. /*.tmp/Thumbs.db/."),
-	boolOpt("delete veto files", "no", "files", "Let a folder be deleted even when it holds vetoed files, which are deleted with it."),
-	kindOpt("hide files", OptPatterns, "", "files", "Names that are marked hidden but can still be opened, e.g. /desktop.ini/."),
+	kindOpt("veto files", OptPatterns, "", "files", "Files that can't be seen or opened, such as /*.tmp/Thumbs.db/."),
+	boolOpt("delete veto files", "no", "files", "Allow deleting a folder that holds vetoed files. Those files are deleted too."),
+	kindOpt("hide files", OptPatterns, "", "files", "Files marked hidden but still openable, such as /desktop.ini/."),
 	boolOpt("hide dot files", "yes", "files", "Mark names starting with a dot as hidden."),
-	boolOpt("hide unreadable", "no", "files", "Leave out files and folders the signed-in user cannot read."),
-	boolOpt("hide special files", "no", "files", "Leave out sockets, devices and pipes."),
-	enumOpt("case sensitive", "auto", "files", "Whether names differing only in case are different files.", "auto", "yes", "no"),
-	boolOpt("preserve case", "yes", "files", "Keep the case a new name was given in."),
-	boolOpt("short preserve case", "yes", "files", "Keep the case of new names that fit in 8.3 characters."),
-	enumOpt("default case", "lower", "files", "The case new names are given in when case is not preserved.", "lower", "upper"),
+	boolOpt("hide unreadable", "no", "files", "Hide files and folders the user can't read."),
+	boolOpt("hide special files", "no", "files", "Hide sockets, devices and pipes."),
+	enumOpt("case sensitive", "auto", "files", "Whether names that differ only in case are different files.", "auto", "yes", "no"),
+	boolOpt("preserve case", "yes", "files", "Keep the case of new names."),
+	boolOpt("short preserve case", "yes", "files", "Keep the case of new 8.3 names."),
+	enumOpt("default case", "lower", "files", "Case for new names when case isn't preserved.", "lower", "upper"),
 	// Access
-	kindOpt("hosts allow", OptHosts, "", "access", "Only these addresses or networks may connect, e.g. 192.0.2.0/24 EXCEPT 192.0.2.9. Host names match only when Samba looks them up (hostname lookups = yes in [global])."),
-	kindOpt("hosts deny", OptHosts, "", "access", "These addresses or networks may not connect. Host names match only when Samba looks them up (hostname lookups = yes in [global])."),
-	kindOpt("invalid users", OptUsers, "", "access", "Accounts (or @groups) that may never connect, even if listed as users."),
-	intOpt("max connections", 0, 65535, "0", "access", "How many connections the share takes at once; 0 is no limit."),
-	boolOpt("access based share enum", "no", "access", "Hide the share from people who may not open it when they browse the server."),
-	boolOpt("follow symlinks", "yes", "access", "Follow symbolic links that stay inside the share; links leading outside it are never followed."),
-	enumOpt("server smb encrypt", "default", "access", "Whether connections to this share must be encrypted (smb encrypt).", "default", "off", "if_required", "desired", "required"),
+	kindOpt("hosts allow", OptHosts, "", "access", "Only these addresses or networks can connect, such as 192.0.2.0/24 EXCEPT 192.0.2.9. Host names need hostname lookups = yes in [global]."),
+	kindOpt("hosts deny", OptHosts, "", "access", "These addresses or networks can't connect. Host names need hostname lookups = yes in [global]."),
+	kindOpt("invalid users", OptUsers, "", "access", "Accounts or @groups that can never connect, even if listed as users."),
+	intOpt("max connections", 0, 65535, "0", "access", "Most connections at once. 0 is no limit."),
+	boolOpt("access based share enum", "no", "access", "Hide the share from people who can't open it."),
+	boolOpt("follow symlinks", "yes", "access", "Follow symbolic links inside the share. Links outside it are never followed."),
+	enumOpt("server smb encrypt", "default", "access", "Whether connections to this share must be encrypted.", "default", "off", "if_required", "desired", "required"),
 	// Permissions
-	boolOpt("inherit permissions", "no", "permissions", "New files and folders take the permissions of the folder they are made in."),
-	boolOpt("inherit acls", "no", "permissions", "New files and folders take the POSIX ACL of the folder they are made in."),
-	enumOpt("inherit owner", "no", "permissions", "New files and folders take the owner of the folder they are made in.", "no", "windows and unix", "unix only"),
-	kindOpt("force create mode", OptMode, "0000", "permissions", "Permission bits always set on new files, e.g. 0660."),
-	kindOpt("force directory mode", OptMode, "0000", "permissions", "Permission bits always set on new folders, e.g. 0770."),
-	boolOpt("nt acl support", "yes", "permissions", "Show Unix permissions to Windows as an access list it can view and change."),
+	boolOpt("inherit permissions", "no", "permissions", "New files and folders take the parent folder's permissions."),
+	boolOpt("inherit acls", "no", "permissions", "New files and folders take the parent folder's POSIX ACL."),
+	enumOpt("inherit owner", "no", "permissions", "New files and folders take the parent folder's owner.", "no", "windows and unix", "unix only"),
+	kindOpt("force create mode", OptMode, "0000", "permissions", "Permission bits always set on new files, such as 0660."),
+	kindOpt("force directory mode", OptMode, "0000", "permissions", "Permission bits always set on new folders, such as 0770."),
+	boolOpt("nt acl support", "yes", "permissions", "Show Unix permissions to Windows as an editable access list."),
 	boolOpt("acl allow execute always", "no", "permissions", "Let Windows run any file it can read, whatever its execute bit."),
-	boolOpt("dos filemode", "no", "permissions", "Let anyone who may write a file change its permissions, not only its owner."),
-	boolOpt("dos filetimes", "yes", "permissions", "Let anyone who may write a file change its times, not only its owner."),
-	boolOpt("store dos attributes", "yes", "permissions", "Keep the DOS attributes (hidden, system, archive, read-only) in extended attributes."),
+	boolOpt("dos filemode", "no", "permissions", "Let anyone who can write a file change its permissions, not just the owner."),
+	boolOpt("dos filetimes", "yes", "permissions", "Let anyone who can write a file change its times, not just the owner."),
+	boolOpt("store dos attributes", "yes", "permissions", "Keep DOS attributes (hidden, system, archive, read-only) in extended attributes."),
 	enumOpt("map readonly", "no", "permissions", "Where the read-only attribute comes from: no (extended attributes), yes (the owner's write bit) or permissions (whether the user may write).", "no", "yes", "permissions"),
-	boolOpt("ea support", "yes", "permissions", "Let clients store their own extended attributes on files."),
-	boolOpt("map acl inherit", "no", "permissions", "Keep the inheritance flags of Windows access lists."),
+	boolOpt("ea support", "yes", "permissions", "Let clients store extended attributes on files."),
+	boolOpt("map acl inherit", "no", "permissions", "Keep inheritance flags on Windows access lists."),
 	// Performance and safety
-	boolOpt("oplocks", "yes", "performance", "Let clients cache files they have open (opportunistic locks)."),
+	boolOpt("oplocks", "yes", "performance", "Let clients cache open files (opportunistic locks)."),
 	boolOpt("level2 oplocks", "yes", "performance", "Let several clients cache a file they only read."),
-	boolOpt("kernel oplocks", "no", "performance", "Break a client's cached copy when the file changes on the server or over NFS."),
-	boolOpt("strict sync", "yes", "performance", "Write data to disk when a client asks for it to be flushed."),
-	boolOpt("sync always", "no", "performance", "Write every change to disk before answering; slow, and safest."),
-	boolOpt("strict allocate", "no", "performance", "Reserve disk space for a file when it is made, not as it is written."),
+	boolOpt("kernel oplocks", "no", "performance", "Break a client's cache when the file changes on the server or over NFS."),
+	boolOpt("strict sync", "yes", "performance", "Write data to disk when a client asks for a flush."),
+	boolOpt("sync always", "no", "performance", "Write every change to disk before replying. Slow but safest."),
+	boolOpt("strict allocate", "no", "performance", "Reserve disk space when a file is created, not as it's written."),
 	enumOpt("csc policy", "manual", "performance", "Whether Windows keeps offline copies of the share's files.", "manual", "documents", "programs", "disable"),
 }
 
@@ -233,12 +233,12 @@ func checkOptionName(name string) (SMBOption, error) {
 		return SMBOption{}, fmt.Errorf("write the Samba option %s as %q", shown, c)
 	}
 	if w := GeneratedBy(c); w != "" {
-		return SMBOption{}, fmt.Errorf("the Samba option %s is written by diskyard; set it with %s instead", shown, w)
+		return SMBOption{}, fmt.Errorf("the Samba option %s comes from %s; set it there", shown, w)
 	}
 	if Dangerous(c) {
-		return SMBOption{}, fmt.Errorf("the Samba option %s is not allowed: it can run programs, read other files or reach outside the share", shown)
+		return SMBOption{}, fmt.Errorf("the Samba option %s isn't allowed; it can run programs, read other files or reach outside the share", shown)
 	}
-	return SMBOption{}, fmt.Errorf("the Samba option %s is not one diskyard allows; the allowed options are listed by \"diskyard share options\"", shown)
+	return SMBOption{}, fmt.Errorf("the Samba option %s isn't supported; run \"diskyard share options\" for the list", shown)
 }
 
 var (
@@ -260,11 +260,11 @@ func cleanText(v string) error {
 	case hasControl(v):
 		return errors.New("contains a control character")
 	case strings.ContainsAny(v, "%\"\\"):
-		return errors.New(`may not contain %, " or \`)
+		return errors.New(`can't contain %, " or \`)
 	case v != strings.TrimSpace(v):
-		return errors.New("may not start or end with a space")
+		return errors.New("can't start or end with a space")
 	case strings.Contains(v, "  "):
-		return errors.New("may not contain two spaces in a row")
+		return errors.New("can't contain two spaces in a row")
 	}
 	return nil
 }
@@ -301,7 +301,7 @@ func (o SMBOption) checkValue(v string) error {
 		}
 	case OptMode:
 		if !optModeRe.MatchString(v) {
-			return errors.New("must be four octal digits starting with 0, e.g. 0660")
+			return errors.New("must be four octal digits starting with 0, such as 0660")
 		}
 	case OptHosts:
 		return checkHosts(v)
@@ -326,12 +326,12 @@ func checkHosts(v string) error {
 	for i, t := range tokens {
 		if t == "EXCEPT" {
 			if i == 0 || i == len(tokens)-1 || tokens[i-1] == "EXCEPT" {
-				return errors.New("has EXCEPT where it does not stand between two entries")
+				return errors.New("has EXCEPT that isn't between two entries")
 			}
 			continue
 		}
 		if err := ValidateHost(t); err != nil {
-			return fmt.Errorf("lists %q, which is not an IP address, network or host name (separate entries with one space)", t)
+			return fmt.Errorf("lists %q, which isn't an IP address, network or host name (separate entries with one space)", t)
 		}
 	}
 	return nil
@@ -354,7 +354,7 @@ func checkPatterns(v string) error {
 		case p != strings.TrimSpace(p):
 			return fmt.Errorf("has the name %q, which starts or ends with a space", p)
 		case p == "." || p == "..":
-			return fmt.Errorf("has the name %q, which is not a file name", p)
+			return fmt.Errorf("has the name %q, which isn't a file name", p)
 		case len(p) > 255:
 			return errors.New("has a name longer than 255 bytes")
 		}
@@ -372,7 +372,7 @@ func checkUserList(v string) error {
 	}
 	for _, e := range entries {
 		if !UserNameRe.MatchString(strings.TrimPrefix(e, "@")) {
-			return fmt.Errorf("lists %q, which is not an account name or @group (separate entries with one space)", e)
+			return fmt.Errorf("lists %q, which isn't an account name or @group (separate entries with one space)", e)
 		}
 		if seen[e] {
 			return fmt.Errorf("lists %q twice", e)
@@ -417,7 +417,7 @@ func (s *SMB) validateExtras() error {
 			return err
 		}
 		if w, ok := preset[name]; ok {
-			return fmt.Errorf("the Samba option %q is written by %s; remove it from the extra options", name, w)
+			return fmt.Errorf("the Samba option %q is set by %s; remove it from the extra options", name, w)
 		}
 	}
 	return nil

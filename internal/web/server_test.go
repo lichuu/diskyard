@@ -286,8 +286,8 @@ func TestBodyRules(t *testing.T) {
 		{"unknown field", `{"revision":0,"share":{"name":"x"},"extra":1}`, "unknown field"},
 		{"unknown nested field", `{"revision":0,"share":{"name":"x","pwned":true}}`, "unknown field"},
 		{"trailing data", `{"revision":0,"share":{}} {"x":1}`, "after the JSON"},
-		{"not json", `revision=0`, "not valid"},
-		{"empty", ``, "not valid"},
+		{"not json", `revision=0`, "isn't valid"},
+		{"empty", ``, "isn't valid"},
 		{"oversized", `{"revision":0,"share":{"comment":"` + strings.Repeat("a", 70<<10) + `"}}`, "64 KiB"},
 		{"missing revision", `{"share":{"name":"x"}}`, "revision is required"},
 	}
@@ -481,7 +481,7 @@ func TestPreviewReportsHostProblems(t *testing.T) {
 	w := f.do("POST", "/api/preview", `{"share":{"name":"films","path":"`+filepath.Join(f.dir, "mnt/missing")+
 		`","smb":{"enabled":true,"access":"public"}},"original":""}`, cookie)
 	wantError(t, w, 422, "invalid")
-	if !strings.Contains(w.Body.String(), "does not exist") {
+	if !strings.Contains(w.Body.String(), "doesn't exist") {
 		t.Fatalf("body %s", w.Body)
 	}
 }

@@ -149,7 +149,7 @@ func (s *System) FolderOptions(ctx context.Context, path string) ([]FolderOption
 	if err := s.checkNewFolder(path); err != nil {
 		return nil, err
 	}
-	dir := FolderOption{Kind: KindDirectory, Available: true, LimitReason: "A plain folder has no limit of its own; make it a ZFS dataset or Btrfs subvolume for one."}
+	dir := FolderOption{Kind: KindDirectory, Available: true, LimitReason: "A plain folder can't have a limit. Use a ZFS dataset or Btrfs subvolume for one."}
 	opts, err := s.volumes().Options(ctx, path)
 	if err != nil {
 		return nil, s.scrub(err)
@@ -173,9 +173,9 @@ func (s *System) checkNewFolder(path string) error {
 	_ = syscall.Close(fd) // opened read-only to check the way there
 	switch _, err := os.Lstat(s.HostPath(path)); {
 	case err == nil:
-		return &InputError{fmt.Sprintf("%s already exists; pick another name", path)}
+		return &InputError{fmt.Sprintf("%s already exists. Pick another name", path)}
 	case !errors.Is(err, os.ErrNotExist):
-		return s.scrub(fmt.Errorf("could not look at %s: %w", path, err))
+		return s.scrub(fmt.Errorf("couldn't check %s: %w", path, err))
 	}
 	return nil
 }
@@ -216,30 +216,30 @@ func (s *System) CreateVolumeFolder(ctx context.Context, kind, path, group, mode
 	}
 	undo := func(failure error) error {
 		if rmErr := vols.Remove(context.WithoutCancel(ctx), kind, path); rmErr != nil {
-			return s.scrub(fmt.Errorf("%w; taking the new %s away again also failed (%v), so %s is left behind", failure, kind, rmErr, path))
+			return s.scrub(fmt.Errorf("%w; removing the new %s also failed (%v), so %s is left behind", failure, kind, rmErr, path))
 		}
 		_ = s.owners().Forget(path)
-		return s.scrub(fmt.Errorf("%w; the new %s was taken away again", failure, kind))
+		return s.scrub(fmt.Errorf("%w; the new %s was removed", failure, kind))
 	}
 	// What was made must be what was asked for, at path, reached without
 	// a link: a link swapped into the path would show here.
 	v, err := vols.Inspect(ctx, path)
 	switch {
 	case err != nil:
-		return undo(fmt.Errorf("could not look at %s after making it: %w", path, err))
+		return undo(fmt.Errorf("couldn't check %s after creating it: %w", path, err))
 	case v.Kind != kind:
-		return undo(fmt.Errorf("%s was made, but %s is not that %s", kind, path, kind))
+		return undo(fmt.Errorf("%s was created, but %s isn't that %s", kind, path, kind))
 	}
 	fd, err := s.openDir(path)
 	if err != nil {
-		return undo(fmt.Errorf("could not open %s after making it: %w", path, err))
+		return undo(fmt.Errorf("couldn't open %s after creating it: %w", path, err))
 	}
 	defer func() { _ = syscall.Close(fd) }()
 	if err := s.owners().SetGroup(fd, path, 0, gid, group, true); err != nil {
-		return undo(fmt.Errorf("could not give %s the group %s: %w", path, group, err))
+		return undo(fmt.Errorf("couldn't give %s the group %s: %w", path, group, err))
 	}
 	if err := syscall.Fchmod(fd, perm); err != nil {
-		return undo(fmt.Errorf("could not set the mode of %s: %w", path, err))
+		return undo(fmt.Errorf("couldn't set the mode of %s: %w", path, err))
 	}
 	return nil
 }
@@ -297,7 +297,7 @@ func (s *System) TakeSnapshot(ctx context.Context, v Volume, name string) error 
 // RemoveSnapshot deletes one of diskyard's snapshots of a share's folder.
 func (s *System) RemoveSnapshot(ctx context.Context, v Volume, name string) error {
 	if _, _, ok := model.ParseSnapshotName(name); !ok {
-		return &InputError{fmt.Sprintf("%s was not made by diskyard, so diskyard does not delete it", name)}
+		return &InputError{fmt.Sprintf("%s wasn't made by diskyard, so it can't be deleted here", name)}
 	}
 	if !v.Snapshottable() {
 		return &InputError{NotSnapshottable(v)}
@@ -309,13 +309,13 @@ func (s *System) RemoveSnapshot(ctx context.Context, v Volume, name string) erro
 func NotSnapshottable(v Volume) string {
 	switch v.Filesystem {
 	case "zfs":
-		return fmt.Sprintf("%s is a folder inside ZFS dataset %s, not a dataset of its own, so it cannot be snapshotted on its own; diskyard never turns an existing folder into a dataset. Make a new folder as a dataset and move the files into it.", v.Path, v.Dataset)
+		return fmt.Sprintf("%s is a folder inside ZFS dataset %s, not a dataset of its own, so it can't be snapshotted. Create a new folder as a dataset and move the files into it.", v.Path, v.Dataset)
 	case "btrfs":
-		return fmt.Sprintf("%s is a folder on Btrfs, not a subvolume of its own, so it cannot be snapshotted on its own; diskyard never turns an existing folder into a subvolume. Make a new folder as a subvolume and move the files into it.", v.Path)
+		return fmt.Sprintf("%s is a folder on Btrfs, not a subvolume of its own, so it can't be snapshotted. Create a new folder as a subvolume and move the files into it.", v.Path)
 	case "":
-		return fmt.Sprintf("%s is a plain folder, so it cannot be snapshotted; snapshots need a ZFS dataset or Btrfs subvolume of its own.", v.Path)
+		return fmt.Sprintf("%s is a plain folder, so it can't be snapshotted. Snapshots need a ZFS dataset or Btrfs subvolume.", v.Path)
 	}
-	return fmt.Sprintf("%s is a plain folder on %s, so it cannot be snapshotted; snapshots need a ZFS dataset or Btrfs subvolume of its own.", v.Path, v.Filesystem)
+	return fmt.Sprintf("%s is a plain folder on %s, so it can't be snapshotted. Snapshots need a ZFS dataset or Btrfs subvolume.", v.Path, v.Filesystem)
 }
 
 // SnapshotDir is where a dataset's or subvolume's snapshots appear inside
@@ -335,7 +335,7 @@ func SnapshotDir(v Volume) string {
 // share's folder although it has them; "" when they can.
 func SnapshotsHidden(v Volume) string {
 	if v.Kind == KindDataset && v.SnapDir == "disabled" {
-		return fmt.Sprintf("ZFS dataset %s has snapdir=disabled, so its .zfs directory cannot be reached and no client can see its snapshots; set it back with zfs set snapdir=hidden %s.", v.Dataset, v.Dataset)
+		return fmt.Sprintf("ZFS dataset %s has snapdir=disabled, so clients can't see its snapshots. Run zfs set snapdir=hidden %s to fix it.", v.Dataset, v.Dataset)
 	}
 	return ""
 }

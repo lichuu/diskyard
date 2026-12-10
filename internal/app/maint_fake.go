@@ -87,7 +87,7 @@ func (a *App) fakeMaint(p storage.Pool, op string, force bool, by string) {
 		logLine("step: %s", step)
 		for i := 0; i < steps; i++ {
 			if stopped() {
-				a.fakeEnd(p, op, &rec, start, maint.OutcomeStopped, fmt.Sprintf("%s stopped at %.0f%%; start it again to finish.", maint.Label(op), pct(rec.Percent)), lines)
+				a.fakeEnd(p, op, &rec, start, maint.OutcomeStopped, fmt.Sprintf("%s stopped at %.0f%%. Start it again to finish.", maint.Label(op), pct(rec.Percent)), lines)
 				a.fakeScan(p, nil, false)
 				return
 			}

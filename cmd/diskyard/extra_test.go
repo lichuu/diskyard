@@ -40,7 +40,7 @@ func TestImportServiceScheduleCommands(t *testing.T) {
 
 	out, _ := run(0, "", "import", "--dry-run")
 	for _, want := range []string{"photos: blocked (/etc/samba/smb.conf lines 3-6; /etc/exports line 1)", "kept as an option: hide dot files = no",
-		"problem: alice has no SMB password in diskyard yet", "/etc/exports line 1"} {
+		"problem: alice has no SMB password yet", "/etc/exports line 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("import --dry-run lacks %q:\n%s", want, out)
 		}

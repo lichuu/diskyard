@@ -53,8 +53,8 @@ var secretLabel = map[string]string{
 }
 
 var (
-	errAlertsInConfig    = invalid("Where alerts go is set in the config file. To set it here instead, remove the \"alerts\" block from the config and restart diskyard.")
-	errHeartbeatInConfig = invalid("The heartbeat is set in the config file. To set it here instead, remove the \"heartbeat\" block from the config and restart diskyard.")
+	errAlertsInConfig    = invalid("Alerts are set in the config file, so they can't be edited here.")
+	errHeartbeatInConfig = invalid("The heartbeat is set in the config file, so it can't be edited here.")
 )
 
 // pageAlerts is the page's "alerts" section: nil when there is none. It may
@@ -484,10 +484,10 @@ func (a *App) SaveDestination(ctx context.Context, id string, in DestinationInpu
 		var newID string
 		if in.Kind == "email" {
 			if oldHook != nil {
-				return "", invalid("A webhook cannot become email. Add an email destination instead, then delete this one.")
+				return "", invalid("A webhook can't be changed to email. Add an email destination, then delete this one.")
 			}
 			if oldEmail == nil && cfg.Email != nil {
-				return "", invalid("There is already an email destination; edit it instead.")
+				return "", invalid("There's already an email destination. Edit that one instead.")
 			}
 			e := &alert.Email{Host: strings.TrimSpace(in.Host), Port: in.Port, From: strings.TrimSpace(in.From), Username: strings.TrimSpace(in.Username), TLS: in.TLS}
 			for _, t := range in.To {
@@ -506,12 +506,12 @@ func (a *App) SaveDestination(ctx context.Context, id string, in DestinationInpu
 			cfg.Email, newID = e, "email"
 		} else {
 			if oldEmail != nil {
-				return "", invalid("Email cannot become a webhook. Add the webhook instead, then delete this one.")
+				return "", invalid("Email can't be changed to a webhook. Add a webhook, then delete this one.")
 			}
 			name := strings.TrimSpace(in.Name)
 			for i, w := range cfg.Webhooks {
 				if w.Name == name && i != hookAt {
-					return "", invalid("There is already a destination called %s; choose another name.", name)
+					return "", invalid("There's already a destination called %s. Choose another name.", name)
 				}
 			}
 			w := alert.Webhook{Name: name, Format: in.Kind, ChatID: strings.TrimSpace(in.ChatID), Key: strings.TrimSpace(in.Key), Tag: strings.TrimSpace(in.Tag)}

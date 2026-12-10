@@ -134,7 +134,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		w.Header().Set("Retry-After", "30")
 		writeError(w, http.StatusServiceUnavailable, "too_many_streams",
-			fmt.Sprintf("%d live update streams are open already, the most diskyard serves; close a few diskyard tabs or windows. The page still works without one.", maxStreams))
+			fmt.Sprintf("%d live update streams are already open, the limit. Close a few diskyard tabs. The page still works without live updates.", maxStreams))
 		return
 	}
 	defer s.streams.close(sessKey, end)

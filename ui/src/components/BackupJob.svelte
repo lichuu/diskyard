@@ -37,19 +37,19 @@
 
   const steps: Record<string, string> = {
     prepare: 'getting ready',
-    'cleanup-leftovers': 'clearing up after an earlier run',
+    'cleanup-leftovers': 'cleaning up an earlier run',
     unlock: 'unlocking the repository',
-    before: 'running the commands that come first',
+    before: 'running before commands',
     snapshot: 'taking snapshots',
     pull: 'fetching remote folders',
-    guard: 'checking the folders are really there',
+    guard: 'checking the folders',
     backup: 'backing up',
-    forget: 'dropping old snapshots',
-    prune: 'freeing space in the repository',
-    after: 'running the commands that come last',
-    cleanup: 'removing its snapshots',
+    forget: 'forgetting old snapshots',
+    prune: 'pruning',
+    after: 'running after commands',
+    cleanup: 'removing snapshots',
     check: 'checking the repository',
-    sample: 'restoring one file as a test',
+    sample: 'test-restoring one file',
     heartbeat: 'reporting the result',
   };
   const sourceWords: Record<string, string> = { path: 'Folder', lvm: 'Snapshot of', pull: 'Fetched from' };
@@ -61,7 +61,7 @@
 
   function outcome(r: JobRecord): string {
     const s = r.summary;
-    if (r.kind === 'verify') return r.sampledFile ? `The repository checked out and one file was restored as a test.` : 'The repository checked out.';
+    if (r.kind === 'verify') return r.sampledFile ? 'Repository OK. One file test-restored.' : 'Repository OK.';
     if (!s) return '';
     return `${s.filesNew.toLocaleString()} new and ${s.filesChanged.toLocaleString()} changed files, ${bytes(s.dataAdded)} added.`;
   }
@@ -136,7 +136,7 @@
         <span class="muted">{ago(job.lastRun.started)}{job.lastRun.finished ? `, took ${took(job.lastRun.durationSeconds)}` : ''}</span>
         {#if job.lastRun.error}<span class="detail bad">{job.lastRun.error}</span>
         {:else if outcome(job.lastRun)}<span class="detail muted">{outcome(job.lastRun)}</span>{/if}
-        {#if job.lastRun.heartbeatError}<span class="detail bad">The result could not be reported: {job.lastRun.heartbeatError}</span>{/if}
+        {#if job.lastRun.heartbeatError}<span class="detail bad">Heartbeat failed: {job.lastRun.heartbeatError}</span>{/if}
       {:else}
         <span class="muted">Not run yet</span>
       {/if}
@@ -149,7 +149,7 @@
           <span class="state {tone[job.lastVerify.state] ?? 'unknown'}">{stateWords[job.lastVerify.state] ?? job.lastVerify.state}</span>
           <span class="muted">{ago(job.lastVerify.started)}</span>
           {#if job.lastVerify.error}<span class="detail bad">{job.lastVerify.error}</span>
-          {:else if job.lastVerify.sampledFile}<span class="detail muted">Restored <span class="path">{job.lastVerify.sampledFile}</span> as a test.</span>{/if}
+          {:else if job.lastVerify.sampledFile}<span class="detail muted">Test-restored <span class="path">{job.lastVerify.sampledFile}</span>.</span>{/if}
         {:else}
           <span class="muted">Not tested yet</span>
         {/if}
@@ -160,14 +160,14 @@
 
   {#if job.sources?.length}
     <details>
-      <summary>Backs up {job.sources.length} place{job.sources.length === 1 ? '' : 's'}</summary>
+      <summary>Sources ({job.sources.length})</summary>
       <ul class="sources">
         {#each job.sources as s (s.kind + s.label)}
           <li><span class="muted">{sourceWords[s.kind] ?? s.kind}</span> <span class="path">{s.label}</span>{#if s.requireContent}{' '}<span class="muted">(must not be empty)</span>{/if}</li>
         {/each}
       </ul>
-      {#if keeps}<p class="muted small">{keeps}{job.retention?.pruneOn ? ` Space is freed ${job.retention.pruneOn === 'daily' ? 'every day' : `on ${days[job.retention.pruneOn] ?? job.retention.pruneOn}`}.` : ''}</p>{/if}
-      {#if job.heartbeat}<p class="muted small">Reports each result to {reporters[job.heartbeat.kind] ?? job.heartbeat.kind}.</p>{/if}
+      {#if keeps}<p class="muted small">{keeps}{job.retention?.pruneOn ? ` Prunes ${job.retention.pruneOn === 'daily' ? 'daily' : `on ${days[job.retention.pruneOn] ?? job.retention.pruneOn}`}.` : ''}</p>{/if}
+      {#if job.heartbeat}<p class="muted small">Reports to {reporters[job.heartbeat.kind] ?? job.heartbeat.kind}.</p>{/if}
     </details>
   {/if}
 
@@ -179,13 +179,13 @@
     {#if canTest}<button class="btn" type="button" disabled={testing || job.running} onclick={testSSH}>{testing ? 'Testing…' : 'Test SSH'}</button>{/if}
     <button class="btn quiet" type="button" onclick={open}>History and log</button>
   </div>
-  {#if sshError}<p class="small bad" role="status">The connection could not be tested: {sshError}</p>{/if}
+  {#if sshError}<p class="small bad" role="status">Couldn’t test SSH: {sshError}</p>{/if}
   <div role="status">
   {#if ssh}
     <ul class="sshtest">
       {#each ssh as r (r.source + r.host)}
         <li>
-          <span class="state {r.ok ? 'healthy' : 'failed'}">{r.ok ? 'Connected' : 'Could not connect'}</span>
+          <span class="state {r.ok ? 'healthy' : 'failed'}">{r.ok ? 'Connected' : 'Couldn’t connect'}</span>
           <span class="path">{r.host}</span>
           {#if r.ok}<span class="muted">in {r.seconds < 1 ? 'under a second' : took(r.seconds)}</span>{:else}<span class="detail bad">{r.error}</span>{/if}
         </li>
@@ -210,7 +210,7 @@
           {#each runs as r (r.started + r.kind)}
             <tr>
               <td>{whenShort(r.started)}</td>
-              <td>{r.kind === 'verify' ? 'Test' : 'Backup'}{r.trigger === 'manual' ? ', by hand' : r.trigger === 'catch-up' ? ', caught up' : ''}</td>
+              <td>{r.kind === 'verify' ? 'Test' : 'Backup'}{r.trigger === 'manual' ? ', manual' : r.trigger === 'catch-up' ? ', catch-up' : ''}</td>
               <td><span class="state {tone[r.state] ?? 'unknown'}">{shortWords[r.state] ?? r.state}</span></td>
               <td>{r.finished ? took(r.durationSeconds) : ''}</td>
               <td class="muted">{r.error || outcome(r)}</td>
@@ -227,11 +227,11 @@
       {#if job.verifySchedule}<button class="btn quiet" type="button" aria-pressed={which === 'verify'} onclick={() => show('verify')}>Last test</button>{/if}
     </div>
     {#if !log}
-      <p class="muted">Reading the log…</p>
+      <p class="muted">Loading log…</p>
     {:else if !log.text}
       <p class="muted">No log yet.</p>
     {:else}
-      {#if log.truncated}<p class="muted small">Only the end of the log is shown.</p>{/if}
+      {#if log.truncated}<p class="muted small">Showing the end of the log.</p>{/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <pre class="logtext" tabindex="0" aria-label="Log">{log.text}</pre>
     {/if}

@@ -26,17 +26,17 @@
       case 'share.create': return `added share ${t}`;
       case 'share.update': return `changed share ${t}`;
       case 'share.delete': return `deleted share ${t}`;
-      case 'apply': return 'wrote the files again';
+      case 'apply': return 'rewrote the generated files';
       case 'user.add': return `added user ${t}`;
       case 'user.password': return `changed the password for ${t}`;
       case 'user.delete': return `deleted user ${t}`;
       case 'login': return 'signed in';
       case 'login.failed': return 'failed to sign in';
       case 'logout': return 'signed out';
-      case 'reset': return 'put the sample data back';
+      case 'reset': return 'reset the sample data';
       case 'folder.perms': return `changed the permissions of ${t}`;
-      case 'folder.perms.inside': return `changed everything inside ${t}`;
-      case 'folder.perms.stop': return t ? `stopped the change to everything inside ${t}` : 'stopped a change to everything inside a folder';
+      case 'folder.perms.inside': return `changed permissions inside ${t}`;
+      case 'folder.perms.stop': return t ? `stopped the permission change inside ${t}` : 'stopped a permission change';
       default: return `${e.action} ${t}`.trim();
     }
   }
@@ -51,9 +51,9 @@
     unauthorized: 'refused: wrong password',
     rate_limited: 'refused: too many attempts',
     internal: 'failed on the server',
-    stopped: 'stopped part way',
-    partial: 'some could not be changed',
-    running: 'refused: another change was going on',
+    stopped: 'stopped partway',
+    partial: 'partly failed',
+    running: 'refused: another change was running',
   };
   const vias: Record<string, string> = { web: 'Web', cli: 'Command line', mcp: 'MCP', 'demo-reset': 'Demo' };
 </script>
@@ -61,14 +61,14 @@
 <div class="heading">
   <div>
     <h1>Activity</h1>
-    <p>Every change and sign-in, newest first.</p>
+    <p>Changes and sign-ins, newest first.</p>
   </div>
 </div>
 
 {#if entries === null}
-  <p class="muted">Reading the log…</p>
+  <p class="muted">Loading…</p>
 {:else if entries.length === 0}
-  <p class="muted">Nothing has happened yet.</p>
+  <p class="muted">No activity yet.</p>
 {:else}
   <ol class="deck activity">
     {#each entries as e, i (i)}

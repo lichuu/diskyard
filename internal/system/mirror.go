@@ -138,7 +138,7 @@ func ParseDestination(d string) (remote, path string, err error) {
 		return "", "", fmt.Errorf("the destination is longer than %d characters", maxDestinationLen)
 	}
 	if hasControl(d) {
-		return "", "", errors.New("the destination holds a control character")
+		return "", "", errors.New("the destination contains a control character")
 	}
 	remote, path, ok := strings.Cut(d, ":")
 	if !ok || remote == "" {
@@ -156,20 +156,20 @@ func ParseDestination(d string) (remote, path string, err error) {
 func checkRemotePath(p string) error {
 	switch {
 	case p == "":
-		return errors.New("the destination needs a path after the colon, such as a bucket and a folder in it")
+		return errors.New("the destination needs a path after the colon, such as a bucket and folder")
 	case strings.HasPrefix(p, "-"):
-		return fmt.Errorf("the path %q must not start with a dash", p)
+		return fmt.Errorf("the path %q can't start with a dash", p)
 	case strings.HasPrefix(p, "/"):
-		return fmt.Errorf("the path %q must not start with /: it is a path inside the remote", p)
+		return fmt.Errorf("the path %q can't start with / (it's relative to the remote)", p)
 	case strings.ContainsAny(p, ":\\"):
-		return fmt.Errorf("the path %q must not hold a colon or a backslash", p)
+		return fmt.Errorf("the path %q can't contain a colon or backslash", p)
 	}
 	for _, el := range strings.Split(p, "/") {
 		switch {
 		case el == "":
 			return fmt.Errorf("the path %q has an empty part (a doubled or trailing /)", p)
 		case el == "." || el == "..":
-			return fmt.Errorf("the path %q must not hold . or ..", p)
+			return fmt.Errorf("the path %q can't contain . or ..", p)
 		case strings.TrimSpace(el) != el:
 			return fmt.Errorf("the path %q has a part that starts or ends with a space", p)
 		}
@@ -186,13 +186,13 @@ func CheckMirrorSource(p string) error {
 	case p == "" || !cleanAbs(p):
 		return fmt.Errorf("the folder must be a clean absolute path, got %q", p)
 	case p == "/":
-		return errors.New("the folder cannot be /")
+		return errors.New("the folder can't be /")
 	case len(p) > maxSourceLen:
 		return errors.New("the folder's path is too long")
 	case strings.Contains(p, ":"):
-		return fmt.Errorf("the folder %q holds a colon, which rclone would read as a remote; rename it to mirror it", p)
+		return fmt.Errorf("the folder %q contains a colon, which rclone reads as a remote. Rename it to mirror it", p)
 	case hasControl(p):
-		return errors.New("the folder's path holds a control character")
+		return errors.New("the folder's path contains a control character")
 	}
 	return nil
 }
@@ -201,7 +201,7 @@ func CheckMirrorSource(p string) error {
 // --exclude=PATTERN argument, so only its shape matters.
 func checkExclude(e string) error {
 	if e == "" || len(e) > maxExcludeLen || hasControl(e) {
-		return errors.New("excludes must be non-empty patterns of at most 1024 characters without control characters")
+		return errors.New("excludes must be non-empty patterns of up to 1024 characters, without control characters")
 	}
 	return nil
 }
@@ -249,7 +249,7 @@ func (m *MirrorConfig) validate() error {
 	}
 	if m.MaxDelete != nil {
 		if m.EffectiveMode() != MirrorMirror {
-			return bad("max_delete applies to mode mirror only: a copy never deletes")
+			return bad("max_delete applies only to mode mirror")
 		}
 		if *m.MaxDelete < 0 || *m.MaxDelete > MaxMaxDelete {
 			return bad("max_delete must be 0 to %d, got %d", MaxMaxDelete, *m.MaxDelete)
@@ -271,10 +271,10 @@ func (m *MirrorConfig) validate() error {
 	}
 	if h := m.Heartbeat; h != nil {
 		if m.EnvFile == "" {
-			return bad("heartbeat needs env_file, which holds its URL")
+			return bad("heartbeat needs env_file to hold its URL")
 		}
 		if h.VerifyEndpoint != "" || h.VerifyURLEnv != "" {
-			return bad("heartbeat: a mirror has no verify run, so verify_endpoint and verify_url_env do not apply")
+			return bad("heartbeat: verify_endpoint and verify_url_env don't apply to mirrors")
 		}
 		if err := validHeartbeat(h); err != nil {
 			return bad("heartbeat: %v", err)
@@ -360,7 +360,7 @@ func CheckEndpoint(e string) error {
 	}
 	if port != "" {
 		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
-			return fmt.Errorf("the endpoint %q has a port that is not 1 to 65535", e)
+			return fmt.Errorf("the endpoint %q has a port outside 1 to 65535", e)
 		}
 	}
 	ip := net.ParseIP(host)
@@ -368,7 +368,7 @@ func CheckEndpoint(e string) error {
 	case ip == nil && !hostRe.MatchString(host):
 		return fmt.Errorf("the endpoint must be https://host or host[:port], with no path, got %q", e)
 	case plain && ip == nil:
-		return fmt.Errorf("the endpoint %q uses plain http to a host name; use https, or an IP address for storage on this network", e)
+		return fmt.Errorf("the endpoint %q uses plain http with a host name. Use https, or an IP address for local storage", e)
 	}
 	return nil
 }
@@ -391,13 +391,13 @@ func (r MirrorRemote) Validate() error {
 			return err
 		}
 		if r.Provider != "AWS" && r.Endpoint == "" {
-			return fmt.Errorf("%s storage needs its endpoint, the address its documentation gives for S3", r.Provider)
+			return fmt.Errorf("%s storage needs an endpoint (the S3 address from its documentation)", r.Provider)
 		}
 		if r.Region != "" && r.Region != "auto" && !regionRe.MatchString(r.Region) {
 			return fmt.Errorf("the region must be lower-case letters, digits and dashes, got %q", r.Region)
 		}
 	default:
-		return fmt.Errorf("a remote set here is b2 or s3, got %q", r.Kind)
+		return fmt.Errorf("a remote must be b2 or s3, got %q", r.Kind)
 	}
 	if r.EnvFile != "" && !cleanAbs(r.EnvFile) {
 		return fmt.Errorf("env_file must be a clean absolute path, got %q", r.EnvFile)
@@ -703,7 +703,7 @@ func (s *System) Rclone(ctx context.Context, args, env []string, stdout, stderr 
 	}
 	p := RclonePath()
 	if p == "" {
-		return -1, errors.New("rclone is not installed on this server")
+		return -1, errors.New("rclone isn't installed")
 	}
 	return RcloneExec{}.Run(ctx, JobCommand{Program: p, Args: args, Env: env, Stdout: stdout, Stderr: stderr})
 }

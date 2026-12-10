@@ -80,7 +80,7 @@ func joinLines(data string) []logical {
 // nothing else; err is only for a file too large to read.
 func ParseExports(data []byte) ([]Export, error) {
 	if len(data) > maxExportsBytes {
-		return nil, fmt.Errorf("it is larger than %d KiB, more than diskyard reads", maxExportsBytes>>10)
+		return nil, fmt.Errorf("it's larger than the %d KiB limit", maxExportsBytes>>10)
 	}
 	text := string(data)
 	var out []Export
@@ -91,7 +91,7 @@ func ParseExports(data []byte) ([]Export, error) {
 		}
 		e := Export{Line: l.first, LastLine: l.last, Defaults: []string{}, Clients: []ExportClient{}}
 		if len(out) >= maxExportLines {
-			return out, fmt.Errorf("it has more than %d exports, more than diskyard reads", maxExportLines)
+			return out, fmt.Errorf("it has more than %d exports", maxExportLines)
 		}
 		if err == nil {
 			err = e.fill(toks)
@@ -125,7 +125,7 @@ func tokens(line string) ([]string, error) {
 			if line[i] == '"' {
 				end := strings.IndexByte(line[i+1:], '"')
 				if end < 0 {
-					return nil, errors.New("a quote is not closed")
+					return nil, errors.New("a quote isn't closed")
 				}
 				b.WriteString(line[i+1 : i+1+end])
 				i += end + 2
@@ -154,13 +154,13 @@ func unescape(s string) (string, error) {
 			continue
 		}
 		if i+4 > len(s) {
-			return "", errors.New("the path has a backslash that is not an octal escape such as \\040")
+			return "", errors.New("the path has a backslash that isn't an octal escape such as \\040")
 		}
 		oct := s[i+1 : i+4]
 		n := 0
 		for _, d := range oct {
 			if d < '0' || d > '7' {
-				return "", errors.New("the path has a backslash that is not an octal escape such as \\040")
+				return "", errors.New("the path has a backslash that isn't an octal escape such as \\040")
 			}
 			n = n*8 + int(d-'0')
 		}
@@ -181,11 +181,11 @@ func (e *Export) fill(toks []string) error {
 		return err
 	}
 	if !utf8.ValidString(p) {
-		return errors.New("the path is not valid UTF-8")
+		return errors.New("the path isn't valid UTF-8")
 	}
 	e.Path = p
 	if !strings.HasPrefix(p, "/") {
-		return fmt.Errorf("%q is not an absolute path", p)
+		return fmt.Errorf("%q isn't an absolute path", p)
 	}
 	for _, t := range toks[1:] {
 		if strings.HasPrefix(t, "-") {
@@ -207,7 +207,7 @@ func (e *Export) fill(toks []string) error {
 		e.Clients = append(e.Clients, ExportClient{Host: host, Options: splitOptions(opts)})
 	}
 	if len(e.Clients) == 0 {
-		return errors.New("it lists no client")
+		return errors.New("it lists no clients")
 	}
 	return nil
 }

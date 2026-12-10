@@ -71,7 +71,7 @@ func ChangeWords(before, after FolderPerms) []string {
 	}
 	for _, e := range before.Entries {
 		if _, ok := a[entryKey(e)]; !ok {
-			add(fmt.Sprintf("%s is taken off the access list, and gets what the group or everyone else gets.", entryWho(e)))
+			add(fmt.Sprintf("%s is removed from the access list and gets what the group or everyone else gets.", entryWho(e)))
 		}
 	}
 	add(levelChange("Everyone else", before.OthersCan, after.OthersCan))
@@ -84,12 +84,12 @@ func ChangeWords(before, after FolderPerms) []string {
 		if after.NewFilesTakeGroup {
 			add(fmt.Sprintf("New files and folders made here will take this folder's group, %s.", after.Group.Name))
 		} else {
-			add("New files and folders made here will no longer take this folder's group; they take the group of whoever makes them.")
+			add("New files and folders made here will take the group of whoever makes them.")
 		}
 	}
 	switch {
 	case before.Defaults != nil && after.Defaults == nil:
-		add("New files and folders made here will no longer inherit an access list; they follow the settings of whoever makes them.")
+		add("New files and folders made here will no longer inherit an access list.")
 	case after.Defaults != nil:
 		var bd []NamedPerm
 		if before.Defaults != nil {

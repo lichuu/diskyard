@@ -101,15 +101,15 @@ var ErrRunning = errors.New("already running")
 // record.
 func (t *Task) Run(ctx context.Context) (Record, error) {
 	if !system.ValidMirrorName(t.Entry.Name) {
-		return Record{}, fmt.Errorf("%q is not a mirror name", t.Entry.Name)
+		return Record{}, fmt.Errorf("%q isn't a valid mirror name", t.Entry.Name)
 	}
 	dir := t.Dir()
 	unlock, err := sched.Lock(ctx, dir)
 	if errors.Is(err, sched.ErrRunning) {
-		return Record{}, fmt.Errorf("mirror %s is already running; wait for it to finish or stop it: %w", t.Entry.Name, ErrRunning)
+		return Record{}, fmt.Errorf("mirror %s is already running. Wait for it to finish or stop it: %w", t.Entry.Name, ErrRunning)
 	}
 	if err != nil {
-		return Record{}, fmt.Errorf("could not take the lock: %w", err)
+		return Record{}, fmt.Errorf("couldn't take the lock: %w", err)
 	}
 	defer unlock()
 	now := t.now()
@@ -143,7 +143,7 @@ func (t *Task) Run(ctx context.Context) (Record, error) {
 	}
 	r.log, err = sched.OpenLog(filepath.Join(dir, LogFile(req.Kind)), t.now)
 	if err != nil {
-		return Record{}, fmt.Errorf("could not open the log: %w", err)
+		return Record{}, fmt.Errorf("couldn't open the log: %w", err)
 	}
 	defer r.log.Close()
 	r.log.Redact = r.redact
@@ -165,7 +165,7 @@ func (t *Task) Run(ctx context.Context) (Record, error) {
 	t.work(ctx, r, req, checked)
 
 	if r.rec.Outcome == OutcomeRunning {
-		r.end(OutcomeFailed, "The run ended without a result; read its log.")
+		r.end(OutcomeFailed, "The run ended without a result. See its log.")
 	}
 	end := t.now()
 	fin := end.UTC()
@@ -202,7 +202,7 @@ func (t *Task) step(r *run, s string) {
 func (t *Task) work(ctx context.Context, r *run, req Request, m system.MirrorConfig) {
 	label := "Run"
 	if req.Kind == KindCheck {
-		label = "Check"
+		label = "Dry run"
 	}
 	// rclone itself, and a version it can be trusted with.
 	t.step(r, "rclone")
@@ -217,14 +217,14 @@ func (t *Task) work(ctx context.Context, r *run, req Request, m system.MirrorCon
 		r.end(OutcomeStopped, label+" stopped before it began.")
 		return
 	case err != nil || code != 0:
-		msg := "rclone could not be run"
+		msg := "Couldn't run rclone"
 		if err != nil {
 			msg += ": " + err.Error()
 		}
-		r.end(OutcomeFailed, msg+". Install rclone (see Help, Cloud mirrors), then start the mirror again.")
+		r.end(OutcomeFailed, msg+". Install rclone (see Help), then start the mirror again.")
 		return
 	case !VersionOK(version):
-		r.end(OutcomeRefused, fmt.Sprintf("%s is older than %s, the oldest diskyard works with; install a newer rclone, then start the mirror again.", version, MinVersion))
+		r.end(OutcomeRefused, fmt.Sprintf("%s is too old. Install rclone %s or later, then start the mirror again.", version, MinVersion))
 		return
 	}
 	r.log.Line("%s", version)
@@ -237,7 +237,7 @@ func (t *Task) work(ctx context.Context, r *run, req Request, m system.MirrorCon
 				r.end(OutcomeStopped, label+" stopped before it began.")
 				return
 			}
-			r.end(OutcomeRefused, fmt.Sprintf("%s refused, and nothing was sent: %s.", label, strings.TrimSuffix(err.Error(), ".")))
+			r.end(OutcomeRefused, fmt.Sprintf("%s refused, nothing was sent: %s.", label, strings.TrimSuffix(err.Error(), ".")))
 			return
 		}
 	}
@@ -316,10 +316,10 @@ func (t *Task) work(ctx context.Context, r *run, req Request, m system.MirrorCon
 		r.end(OutcomeFailed, fmt.Sprintf("%s failed: %s.", label, strings.TrimSuffix(err.Error(), ".")))
 	case tl.thresholdHits > 0:
 		want := c.Deleted + c.DeletesRefused
-		r.end(OutcomeFailed, fmt.Sprintf("The run stopped at the delete limit: rclone deleted %s at the destination and refused %s more, because one run may delete at most %d. "+
-			"If those files were meant to go, allow them once: diskyard mirror run %s --allow-deletes %d, or Run now on the Backups page and allow %d deletions. "+
-			"If not, check the folder %s first: something emptied it.",
-			files(c.Deleted), files(c.DeletesRefused), maxDelete, m.Name, want, want, m.Source))
+		r.end(OutcomeFailed, fmt.Sprintf("Stopped at the delete limit of %d: deleted %s and skipped %s more. "+
+			"If that's expected, allow %d deletions once on the Backups page or with diskyard mirror run %s --allow-deletes %d. "+
+			"If not, check what emptied %s first.",
+			maxDelete, files(c.Deleted), files(c.DeletesRefused), want, m.Name, want, m.Source))
 	case code != 0:
 		why := errText
 		if why == "" {
@@ -406,13 +406,13 @@ func runSentence(c Counts, mode string) string {
 
 func checkSentence(c Counts, mode string) string {
 	if c.New+c.Updated+c.Deleted == 0 {
-		return "Nothing would change: the copy is up to date."
+		return "Nothing would change."
 	}
 	s := fmt.Sprintf("A run would copy %d new and %d changed files (%s)", c.New, c.Updated, Bytes(c.Bytes))
 	if mode == system.MirrorMirror {
 		s += fmt.Sprintf(" and delete %s at the destination", files(c.Deleted))
 	}
-	return s + ". Nothing was changed."
+	return s + "."
 }
 
 // Bytes says a size the way people read it.
@@ -466,14 +466,14 @@ func ListRemotes(ctx context.Context, rclone Exec, stateDir, config string, now 
 	}
 	switch {
 	case err != nil:
-		out.Error = "rclone could not be run: " + err.Error()
+		out.Error = "couldn't run rclone: " + err.Error()
 	case code != 0:
 		out.Error = fmt.Sprintf("rclone listremotes exited with status %d", code)
 		if len(errLines) > 0 {
 			out.Error += ": " + strings.Join(errLines, "; ")
 		}
 	case !VersionOK(out.Version):
-		out.Error = fmt.Sprintf("%s is older than %s, the oldest diskyard works with", out.Version, MinVersion)
+		out.Error = fmt.Sprintf("%s is too old. Mirrors need rclone %s or later", out.Version, MinVersion)
 	}
 	if werr := WriteRemotes(stateDir, out); werr != nil {
 		return out, werr

@@ -67,7 +67,7 @@ func TestTimeMachineStatus(t *testing.T) {
 
 	// A share Samba has not announced since it started.
 	st = s.TimeMachine(ctx, []string{"tm", "new"})
-	if st.State != TMRestart || !strings.Contains(st.Message, "not announcing new yet") || !strings.Contains(st.Message, "systemctl restart smbd") {
+	if st.State != TMRestart || !strings.Contains(st.Message, "isn't announcing new yet") || !strings.Contains(st.Message, "systemctl restart smbd") {
 		t.Errorf("not yet announced: %+v", st)
 	}
 
@@ -86,7 +86,7 @@ func TestTimeMachineStatus(t *testing.T) {
 	if st.State != TMBlocked || st.SambaAvahi != "no" || st.Avahi != "missing" || len(st.Problems) != 4 {
 		t.Fatalf("blocked: %+v", st)
 	}
-	for i, want := range []string{"without Avahi support", "multicast dns register = No", "fruit:aapl = no", "Avahi, which Samba announces shares through, is not running"} {
+	for i, want := range []string{"no Avahi support", "multicast dns register = No", "fruit:aapl = no", "Avahi isn't running"} {
 		if !strings.Contains(st.Problems[i], want) {
 			t.Errorf("problem %d %q lacks %q", i, st.Problems[i], want)
 		}

@@ -247,7 +247,7 @@ func TestRetries(t *testing.T) {
 		{"503 then success", []int{503, 200}, true, 2, ""},
 		{"429 then success", []int{429, 204}, true, 2, ""},
 		{"503 three times", []int{503}, false, 3, "the server answered HTTP 503 (tried 3 times)"},
-		{"400 is not retried", []int{400}, false, 1, "the server refused the message (HTTP 400); check the URL and the format"},
+		{"400 is not retried", []int{400}, false, 1, "the server refused the message (HTTP 400). Check the URL and the format."},
 		{"404 is not retried", []int{404, 200}, false, 1, "HTTP 404"},
 	}
 	for _, tc := range tests {
@@ -273,7 +273,7 @@ func TestRedirectNotFollowed(t *testing.T) {
 	defer srv.Close()
 	file := writeFile(t, "hook.url", srv.URL+secretPath, 0o600)
 	res := sendOne(t, hookConfig("phone", file, "ntfy"), evRaised)
-	if res.OK || !strings.Contains(res.Error, "redirect (HTTP 302), which diskyard does not follow") {
+	if res.OK || !strings.Contains(res.Error, "redirect (HTTP 302). Put the final URL") {
 		t.Fatalf("result %+v", res)
 	}
 	if rec.count() != 1 || target.count() != 0 {
@@ -342,7 +342,7 @@ func TestWebhookTLS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	res := n.Send(ctx, []Event{evRaised})[0]
-	if res.OK || !strings.Contains(res.Error, "certificate could not be verified") || strings.Contains(res.Error, "gave up") {
+	if res.OK || !strings.Contains(res.Error, "couldn't verify the server's certificate") || strings.Contains(res.Error, "gave up") {
 		t.Fatalf("untrusted certificate: %+v", res)
 	}
 	if strings.Contains(res.Error, "SECRET") {
@@ -366,7 +366,7 @@ func TestTimeout(t *testing.T) {
 	n.timeout = 50 * time.Millisecond
 	start := time.Now()
 	res := n.Send(context.Background(), []Event{evRaised})[0]
-	if res.OK || !strings.Contains(res.Error, "could not be reached") || !strings.Contains(res.Error, "tried 3 times") {
+	if res.OK || !strings.Contains(res.Error, "couldn't reach the server") || !strings.Contains(res.Error, "tried 3 times") {
 		t.Fatalf("%+v", res)
 	}
 	if time.Since(start) > 5*time.Second {

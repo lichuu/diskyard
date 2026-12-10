@@ -102,8 +102,8 @@ const (
 	smartKeyStale        = "storage:smart-reader:stale"
 	smartKeyBadReport    = "storage:smart-reader:bad-report"
 
-	smartLead  = "Disk health cannot be read, so no disk alert can fire. "
-	smartCheck = " Check it with \"systemctl status " + SmartUnit + "\" and \"journalctl -u " + SmartUnit + "\"."
+	smartLead  = "Can't read disk health, so disk alerts can't fire. "
+	smartCheck = " Check \"systemctl status " + SmartUnit + "\" and \"journalctl -u " + SmartUnit + "\"."
 )
 
 // smartElsewhere fills in the health of the disks this process cannot open
@@ -118,11 +118,11 @@ func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start b
 	begun := a.now()
 	if start {
 		if err := a.systemctlStart(ctx, SmartUnit); err != nil {
-			unknown("Not read: " + SmartUnit + " could not be started; see the problems.")
+			unknown("Not read: couldn't start " + SmartUnit + ".")
 			var se *unitStartError
 			if errors.As(err, &se) && se.notInstalled {
 				return storage.Elsewhere{Alerts: []storage.Alert{{Key: smartKeyNotInstalled,
-					Text: smartLead + "diskyard's service cannot open the disks itself and reads them through " + SmartUnit + ". " + se.msg}}}
+					Text: smartLead + se.msg}}}
 			}
 			return storage.Elsewhere{Alerts: []storage.Alert{{Key: smartKeyStartFailed,
 				Text: smartLead + strings.TrimSuffix(a.Sys.Scrub(err.Error()), ".") + "." + smartCheck}}}
@@ -176,9 +176,9 @@ func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start b
 	now := a.now()
 	switch {
 	case err != nil:
-		unknown("Not read: the disk health reader's report could not be read; see the problems.")
+		unknown("Not read: couldn't read the disk health report.")
 		return storage.Elsewhere{Alerts: []storage.Alert{{Key: smartKeyBadReport,
-			Text: smartLead + "The report of " + SmartUnit + " could not be read: " + strings.TrimSuffix(a.Sys.Scrub(err.Error()), ".") + "." + smartCheck}}}
+			Text: smartLead + "Couldn't read the report of " + SmartUnit + ": " + strings.TrimSuffix(a.Sys.Scrub(err.Error()), ".") + "." + smartCheck}}}
 	case f == nil || now.Sub(f.ReadAt) >= smartStaleAfter:
 		a.smart.mu.Lock()
 		since := a.smart.waitingSince
@@ -186,30 +186,30 @@ func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start b
 		if !since.IsZero() && now.Sub(since) < smartGrace {
 			// Just started, and the first report takes a while: the disks
 			// are not read yet, which is not a fault.
-			return storage.Elsewhere{Notes: []string{"the disk health reader (" + SmartUnit + ") has not reported yet; the disks' health shows when it does"}}
+			return storage.Elsewhere{Notes: []string{"waiting for the first report from " + SmartUnit}}
 		}
 		var when string
 		switch {
 		case f != nil:
-			when = "has not reported since " + localMinute(f.ReadAt)
+			when = "hasn't reported since " + localMinute(f.ReadAt)
 		case !since.IsZero():
-			when = "has not reported since diskyard started it at " + localMinute(since)
+			when = "hasn't reported since it was started at " + localMinute(since)
 		default:
-			when = "has not reported"
+			when = "hasn't reported"
 		}
-		unknown("Not read: the disk health reader, " + SmartUnit + ", " + when + ".")
+		unknown("Not read: " + SmartUnit + " " + when + ".")
 		return storage.Elsewhere{Alerts: []storage.Alert{{Key: smartKeyStale,
-			Text: smartLead + "The disk health reader, " + SmartUnit + ", " + when + "." + smartCheck}}}
+			Text: smartLead + SmartUnit + " " + when + "." + smartCheck}}}
 	}
 
 	var e storage.Elsewhere
 	if f.Disks == nil {
-		unknown("Not read: the disk health reader could not list the disks: " + a.Sys.Scrub(f.LsblkError))
+		unknown("Not read: the disk health reader couldn't list the disks: " + a.Sys.Scrub(f.LsblkError))
 		e.Notes = append(e.Notes, "the disk health reader: "+a.Sys.Scrub(f.LsblkError))
 		return e
 	}
 	for _, d := range f.Fill(disks) {
-		d.Health = &storage.Health{Status: "unknown", Error: "Not read: the disk health reader's last report does not list this disk."}
+		d.Health = &storage.Health{Status: "unknown", Error: "Not read: the last disk health report doesn't list this disk."}
 	}
 	if f.SmartctlError != "" {
 		e.Notes = append(e.Notes, "the disk health reader: "+a.Sys.Scrub(f.SmartctlError))
@@ -304,10 +304,10 @@ func (a *App) WriteDiskHealth(ctx context.Context) (storage.HealthFile, string, 
 	}
 	path := a.smartPath()
 	if len(data) > storage.MaxHealthFile {
-		return f, path, fmt.Errorf("the report is larger than %d KiB, more than the web service reads", storage.MaxHealthFile>>10)
+		return f, path, fmt.Errorf("the report is larger than %d KiB", storage.MaxHealthFile>>10)
 	}
 	if err := fileutil.WriteAtomic(path, append(data, '\n'), 0o600); err != nil {
-		return f, path, fmt.Errorf("could not write %s: %w", path, err)
+		return f, path, fmt.Errorf("couldn't write %s: %w", path, err)
 	}
 	return f, path, nil
 }

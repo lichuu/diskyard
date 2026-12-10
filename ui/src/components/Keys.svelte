@@ -50,11 +50,11 @@
   }
 
   async function revoke(k: ApiKey) {
-    const ok = await confirm(`Revoke the key ${k.name}?`, 'Anything using this key stops working at once. This cannot be undone.', 'Revoke key');
+    const ok = await confirm(`Revoke ${k.name}?`, 'Anything using it stops working immediately. This can’t be undone.', 'Revoke key');
     if (!ok) return;
     try {
       await api('DELETE', `keys/${encodeURIComponent(k.id)}`);
-      toast(`Revoked the key ${k.name}`);
+      toast(`Revoked ${k.name}`);
     } catch (err) {
       fail(err);
     }
@@ -77,21 +77,21 @@
 <div class="heading">
   <div>
     <h1>API keys</h1>
-    <p>For scripts and AI assistants that use diskyard without your password.</p>
+    <p>For scripts and AI assistants.</p>
   </div>
 </div>
 
 {#if loadError}
-  <div class="notice"><strong>The keys could not be read.</strong><span>{loadError}</span></div>
+  <div class="notice"><strong>Couldn’t load API keys.</strong><span>{loadError}</span></div>
 {:else if keys}
   <form class="inline-form" onsubmit={add}>
     <label class="field"><span>Name</span>
       <input bind:value={name} type="text" autocomplete="off" spellcheck="false" required maxlength="32" placeholder="assistant" />
     </label>
-    <label class="field"><span>May</span>
-      <select bind:value={role} aria-label="What the key may do">
-        <option value="viewer">Look only</option>
-        <option value="admin">Look and change</option>
+    <label class="field"><span>Access</span>
+      <select bind:value={role} aria-label="Access">
+        <option value="viewer">Read-only</option>
+        <option value="admin">Read and write</option>
         <option value="monitor">Health and metrics only</option>
       </select>
     </label>
@@ -105,8 +105,8 @@
         <div class="row">
           <div class="who"><b>{k.name}</b>
             <small>
-              {k.role === 'admin' ? 'Looks and changes' : k.role === 'monitor' ? 'Reads health and metrics only' : 'Looks only'}, starts <span class="path">{k.prefix}</span>,
-              made {when(k.createdAt)}, {k.lastUsedAt ? `last used ${ago(k.lastUsedAt)}` : 'never used'}
+              {k.role === 'admin' ? 'Read and write' : k.role === 'monitor' ? 'Health and metrics only' : 'Read-only'}, starts <span class="path">{k.prefix}</span>,
+              created {when(k.createdAt)}, {k.lastUsedAt ? `last used ${ago(k.lastUsedAt)}` : 'never used'}
             </small>
           </div>
           <button class="btn danger" type="button" onclick={() => revoke(k)}>Revoke</button>
@@ -121,8 +121,8 @@
     <summary>How to use a key</summary>
     <p>Send it as a bearer token.</p>
     <pre>curl -H "Authorization: Bearer dy_..." {location.origin}/api/state</pre>
-    <p>For an AI assistant, the MCP address is <span class="path">{mcpUrl}</span>.</p>
-    <p class="muted">A key cannot make or revoke keys, or read a share password. Over MCP, changes also need <span class="path">mcp_allow_changes</span> in the config.</p>
+    <p>MCP address: <span class="path">{mcpUrl}</span>.</p>
+    <p class="muted">Keys can’t manage keys or read share passwords. Changes over MCP also need <span class="path">mcp_allow_changes</span> in the config.</p>
   </details>
 {/if}
 {/if}
@@ -132,7 +132,7 @@
 {#if made}
   <Modal kind="confirm" label="Your new key" onclose={() => (made = null)}>
     <h2>Copy the key {made.entry.name} now</h2>
-    <p>This is the only time it is shown. diskyard keeps a fingerprint of it, not the key itself.</p>
+    <p>It won’t be shown again.</p>
     <label class="field"><span>Key</span>
       <textarea class="secret" rows="2" readonly spellcheck="false" onfocus={(e) => e.currentTarget.select()}>{made.key}</textarea>
     </label>

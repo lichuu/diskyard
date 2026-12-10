@@ -55,16 +55,16 @@ func CheckBackupPath(p string) error {
 	case len(p) > MaxBackupPath || strings.ContainsRune(p, 0):
 		return &InputError{"The path is too long or holds a NUL character."}
 	case !strings.HasPrefix(p, "/"):
-		return &InputError{fmt.Sprintf("%q does not start with /; give the path inside the backup from its top, such as /mnt/documents/report.docx.", p)}
+		return &InputError{fmt.Sprintf("%q must start with /, such as /mnt/documents/report.docx.", p)}
 	case p == "/":
 		return nil
 	}
 	for _, c := range strings.Split(p[1:], "/") {
 		switch {
 		case c == "":
-			return &InputError{fmt.Sprintf("%q has an empty part; give a path such as /mnt/documents/report.docx.", p)}
+			return &InputError{fmt.Sprintf("%q has an empty part.", p)}
 		case c == "." || c == "..":
-			return &InputError{fmt.Sprintf("%q holds %q; give the path inside the backup without . or .. parts.", p, c)}
+			return &InputError{fmt.Sprintf("%q holds %q. Give the path without . or .. parts.", p, c)}
 		case len(c) > 255:
 			return &InputError{"A name in the path is longer than 255 bytes."}
 		}
@@ -118,7 +118,7 @@ func ResticRestoreArgs(repo, id, path string) []string {
 // and a path CheckBackupPath accepts (not the top, for a restore).
 func CheckResticFilesArgs(args []string) error {
 	// The arguments are not repeated: the repository may hold a password.
-	refuse := errors.New("refusing to run restic with arguments of a shape diskyard does not make")
+	refuse := errors.New("refusing to run restic with unexpected arguments")
 	if len(args) < 5 || args[0] != "--repo" || args[1] == "" || strings.HasPrefix(args[1], "-") || hasControlChar(args[1]) {
 		return refuse
 	}
@@ -183,7 +183,7 @@ func (s *System) ResticRead(ctx context.Context, args, env []string) (Result, er
 	}
 	r, ok := s.Runner.(EnvRunner)
 	if !ok {
-		return Result{}, errors.New("restic cannot be run here")
+		return Result{}, errors.New("restic can't run here")
 	}
 	return r.RunEnv(ctx, "restic", args, env, resticListTimeout)
 }
@@ -201,7 +201,7 @@ func (s *System) ResticStream(ctx context.Context, args, env []string, extra []*
 	}
 	p := JobExec{}.Path("restic")
 	if p == "" {
-		return -1, errors.New("restic is not installed on this server")
+		return -1, errors.New("restic isn't installed on the server")
 	}
 	return JobExec{}.Run(ctx, JobCommand{Program: p, Args: args, Env: env, ExtraFiles: extra, Stdout: stdout, Stderr: stderr})
 }
@@ -213,7 +213,7 @@ func (s *System) ResticStream(ctx context.Context, args, env []string, extra []*
 func (s *System) CheckRestoreFolder(folder string) error {
 	for _, c := range strings.Split(strings.Trim(folder, "/"), "/") {
 		if c == ".zfs" || c == ".snapshots" || strings.HasPrefix(c, RestoreStagingPrefix) {
-			return &InputError{fmt.Sprintf("%s is inside %s, where nothing can be restored; choose another folder.", folder, c)}
+			return &InputError{fmt.Sprintf("%s is inside %s, which can't be restored into. Choose another folder.", folder, c)}
 		}
 	}
 	fd, err := s.openDir(folder)
@@ -263,7 +263,7 @@ func (s *System) RestoreFromBackup(ctx context.Context, r BackupRestoreSpec) (Re
 		return RestoreDone{}, err
 	}
 	if r.Path == "/" {
-		return RestoreDone{}, &InputError{"Choose a file or folder in the backup to restore, not the whole backup."}
+		return RestoreDone{}, &InputError{"Choose a file or folder to restore, not the whole backup."}
 	}
 	comps := strings.Split(r.Path[1:], "/")
 	parent, name := comps[:len(comps)-1], comps[len(comps)-1]
@@ -282,7 +282,7 @@ func (s *System) RestoreFromBackup(ctx context.Context, r BackupRestoreSpec) (Re
 	}
 	say(fmt.Sprintf("%s needs about %s; %s has %s free", r.Path, SizeWords(r.Need), r.Folder, SizeWords(free)))
 	if r.Need > free {
-		return done, &InputError{fmt.Sprintf("%s needs about %s, and %s has only %s free. Make room first, or restore something smaller.", name, SizeWords(r.Need), r.Folder, SizeWords(free))}
+		return done, &InputError{fmt.Sprintf("%s needs about %s, but %s has only %s free. Make room first, or restore something smaller.", name, SizeWords(r.Need), r.Folder, SizeWords(free))}
 	}
 	final, err := s.viaStaging(dst, r.Folder, func(staging string) {
 		if r.OnStaging != nil {
@@ -322,7 +322,7 @@ func (s *System) RestoreFromBackup(ctx context.Context, r BackupRestoreSpec) (Re
 		kind := entryKind(fi.Mode())
 		if kind == EntryOther {
 			_ = syscall.Close(from) // read-only
-			return -1, "", "", &InputError{fmt.Sprintf("%s is not a file, folder or link (a device, pipe or socket); diskyard restores only those.", r.Path)}
+			return -1, "", "", &InputError{fmt.Sprintf("%s isn't a file, folder or link, so it can't be restored.", r.Path)}
 		}
 		done.Kind = kind
 		return from, name, kind, nil

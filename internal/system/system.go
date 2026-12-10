@@ -50,20 +50,20 @@ func (s *System) CheckPath(path string) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return &MissingPathError{Path: path}
 		}
-		return fmt.Errorf("%s cannot be read: %v", path, err)
+		return fmt.Errorf("%s can't be read: %v", path, err)
 	}
 	if outside {
-		return fmt.Errorf("%s goes through a symbolic link that leads outside the host's files", path)
+		return fmt.Errorf("%s goes through a symbolic link that leads outside the server's files", path)
 	}
 	if resolved != path {
-		return fmt.Errorf("%s goes through a symbolic link; use the real path %s", path, resolved)
+		return fmt.Errorf("%s goes through a symbolic link. Use the real path, %s", path, resolved)
 	}
 	fi, err := s.stat(path)
 	if err != nil {
-		return fmt.Errorf("%s cannot be read: %v", path, err)
+		return fmt.Errorf("%s can't be read: %v", path, err)
 	}
 	if !fi.IsDir() {
-		return fmt.Errorf("%s is not a directory", path)
+		return fmt.Errorf("%s isn't a directory", path)
 	}
 	for _, root := range s.Cfg.ShareRoots {
 		rr, outside, err := s.evalSymlinks(root)
@@ -71,13 +71,13 @@ func (s *System) CheckPath(path string) error {
 			continue
 		}
 		if path == rr {
-			return fmt.Errorf("%s is a share root itself; share a directory inside it", path)
+			return fmt.Errorf("%s is a share root itself. Share a folder inside it", path)
 		}
 		if strings.HasPrefix(path, rr+"/") {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s is outside the allowed share roots (%s); change share_roots in the config to allow it",
+	return fmt.Errorf("%s is outside the allowed share roots (%s). Add it to share_roots in the config to allow it",
 		path, strings.Join(s.Cfg.ShareRoots, ", "))
 }
 
@@ -104,7 +104,7 @@ func (s *System) Apply(ctx context.Context, st *model.State) (warnings []string,
 	smbTmp := s.Cfg.SambaInclude + ".new"
 	if doSMB {
 		if render.HasSMB(st) && !s.Runner.Has("testparm") {
-			return nil, errors.New("Samba is not installed (testparm not found), so SMB shares cannot be created")
+			return nil, errors.New("Samba isn't installed (testparm not found), so SMB shares can't be created")
 		}
 		if err := s.mkdirAll(filepath.Dir(smbTmp), 0o755); err != nil {
 			return nil, err
@@ -122,7 +122,7 @@ func (s *System) Apply(ctx context.Context, st *model.State) (warnings []string,
 		if s.Runner.Has("testparm") {
 			res, err := s.Runner.Run(ctx, "testparm", []string{"-s", smbTmp}, "")
 			if err != nil {
-				return nil, fmt.Errorf("could not check the Samba config: %w", err)
+				return nil, fmt.Errorf("couldn't check the Samba config: %w", err)
 			}
 			if res.Code != 0 {
 				return nil, fmt.Errorf("Samba rejected the generated config: %s", firstLines(res.Stderr, 4))
@@ -133,7 +133,7 @@ func (s *System) Apply(ctx context.Context, st *model.State) (warnings []string,
 	restoreNFS := func() error { return nil }
 	if doNFS {
 		if render.HasNFS(st) && !s.Runner.Has("exportfs") {
-			return nil, errors.New("the NFS server is not installed (exportfs not found), so NFS exports cannot be created")
+			return nil, errors.New("the NFS server isn't installed (exportfs not found), so NFS exports can't be created")
 		}
 		w, restore, err := s.applyExports(ctx, st)
 		if err != nil {
@@ -150,7 +150,7 @@ func (s *System) Apply(ctx context.Context, st *model.State) (warnings []string,
 		if s.Runner.Has("smbcontrol") {
 			res, err := s.Runner.Run(ctx, "smbcontrol", []string{"all", "reload-config"}, "")
 			if err != nil || res.Code != 0 {
-				warnings = append(warnings, "The Samba config was written, but Samba could not be told to reload it (is smbd running?). It will be read on the next start.")
+				warnings = append(warnings, "The Samba config was saved, but Samba couldn't reload it (is smbd running?). It'll be read on the next start.")
 			}
 		}
 	}
@@ -163,7 +163,7 @@ func withRollback(failure, rollback error) error {
 	if rollback == nil {
 		return failure
 	}
-	return fmt.Errorf("%w; putting the host back also failed: %v", failure, rollback)
+	return fmt.Errorf("%w; restoring the previous state also failed: %v", failure, rollback)
 }
 
 // ServiceStatus describes one of the two file services.
@@ -252,7 +252,7 @@ func (s *System) includePresent() (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("cannot read %s: %w", s.Cfg.SambaMain, err)
+		return false, fmt.Errorf("couldn't read %s: %w", s.Cfg.SambaMain, err)
 	}
 	return s.hasIncludeLine(data), nil
 }
@@ -270,7 +270,7 @@ func (s *System) HandWrittenSection(name string) (string, error) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("cannot read %s to check for clashing share names: %w", s.Cfg.SambaMain, err)
+		return "", fmt.Errorf("couldn't read %s to check for clashing share names: %w", s.Cfg.SambaMain, err)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if t := strings.TrimLeft(line, " \t"); strings.HasPrefix(t, "#") || strings.HasPrefix(t, ";") {
@@ -341,10 +341,10 @@ func (s *System) Setup() (changed bool, err error) {
 	if fi, err := s.lstat(main); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		var outside bool
 		if main, outside, err = s.evalSymlinks(main); err != nil {
-			return false, fmt.Errorf("%s is a symbolic link that cannot be followed: %w", s.Cfg.SambaMain, err)
+			return false, fmt.Errorf("%s is a symbolic link that can't be followed: %w", s.Cfg.SambaMain, err)
 		}
 		if outside {
-			return false, fmt.Errorf("%s is a symbolic link that leads outside the host's files", s.Cfg.SambaMain)
+			return false, fmt.Errorf("%s is a symbolic link that leads outside the server's files", s.Cfg.SambaMain)
 		}
 	}
 	if !s.exists(s.Cfg.SambaInclude) {
@@ -358,7 +358,7 @@ func (s *System) Setup() (changed bool, err error) {
 		return true, s.writeAtomic(main, []byte(conf), 0o644)
 	}
 	if err != nil {
-		return false, fmt.Errorf("cannot read %s: %w", main, err)
+		return false, fmt.Errorf("couldn't read %s: %w", main, err)
 	}
 	if s.hasIncludeLine(data) {
 		return false, nil

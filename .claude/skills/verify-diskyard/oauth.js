@@ -5,7 +5,7 @@
 // "verify oauth exchange <address>" only trades the code for tokens, which
 // leaves the app connected for the list of connected apps.
 // "verify oauth start api" asks for the HTTP API instead of /mcp; that is the
-// request whose approval page offers "Look and change" on an instance with
+// request whose approval page offers "Read and write" on an instance with
 // changes over MCP off, as the one "verify launch" starts is.
 const crypto = require('crypto');
 const fs = require('fs');

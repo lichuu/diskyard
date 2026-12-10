@@ -39,7 +39,7 @@ func SeedDemo(dir string, e system.BackupConfig, now, lastStart time.Time, lastS
 		if i == 1 {
 			r.State = StateWarning
 			r.Step = "backup"
-			r.Error = "restic could not read 2 files (" + demoUnreadable[0] + ": permission denied; " + demoUnreadable[1] + ": permission denied); snapshot " + r.SnapshotID + " was saved without them."
+			r.Error = "restic couldn't read 2 files (" + demoUnreadable[0] + ": permission denied; " + demoUnreadable[1] + ": permission denied). Snapshot " + r.SnapshotID + " was saved without them."
 		}
 		if i == 0 && start.Local().Weekday() == time.Sunday {
 			r.Pruned = true

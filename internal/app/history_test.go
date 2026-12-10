@@ -103,7 +103,7 @@ func TestHistorySetAside(t *testing.T) {
 		}
 		v, err := a.History(context.Background(), "hour")
 		notes := strings.Join(v.Notes, " ")
-		if err != nil || !strings.Contains(notes, "was moved to /history.json.gz.unreadable and recording started afresh") || strings.Contains(notes, dir) {
+		if err != nil || !strings.Contains(notes, "was moved to /history.json.gz.unreadable and recording started over") || strings.Contains(notes, dir) {
 			t.Fatalf("%s: %q %v", name, notes, err)
 		}
 		if name == "newer" && !strings.Contains(notes, "newer diskyard") {

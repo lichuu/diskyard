@@ -122,7 +122,7 @@ func TestOAuthStore(t *testing.T) {
 		refresh = next.Refresh
 	}
 	// The oldest two are forgotten: invalid, but no revocation.
-	if _, err := f.app.RefreshOAuth(ctx, old[0], c.ID, "", now); err == nil || !strings.Contains(err.Error(), "not valid") {
+	if _, err := f.app.RefreshOAuth(ctx, old[0], c.ID, "", now); err == nil || !strings.Contains(err.Error(), "isn't valid") {
 		t.Fatalf("forgotten token: %v", err)
 	}
 	if grants, _ := f.app.OAuthGrants("", true, now); len(grants) != 1 {

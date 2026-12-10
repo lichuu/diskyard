@@ -122,12 +122,12 @@ func (p *Provider) do(req *http.Request, v any) error {
 	resp, err := p.client.Do(req)
 	if err != nil {
 		// The error names the URL and the network failure; neither is secret.
-		return fail("the sign-in provider could not be reached: %v", err)
+		return fail("couldn't reach the sign-in provider: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }() // body fully read or abandoned; nothing to report
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return fail("reading the sign-in provider's reply failed: %v", err)
+		return fail("couldn't read the sign-in provider's reply: %v", err)
 	}
 	if len(body) > maxBody {
 		return fail("the sign-in provider's reply is larger than 1 MiB")
@@ -330,7 +330,7 @@ func (p *Provider) Verify(ctx context.Context, raw, nonce string) (*Claims, erro
 	// Only the two algorithms providers actually use; in particular never
 	// "none", and never an HMAC that would make the public key a secret.
 	if header.Alg != "RS256" && header.Alg != "ES256" {
-		return nil, fail("the ID token uses signature algorithm %q, which diskyard does not accept", clean(header.Alg))
+		return nil, fail("the ID token uses unsupported signature algorithm %q", clean(header.Alg))
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
@@ -360,7 +360,7 @@ func (p *Provider) Verify(ctx context.Context, raw, nonce string) (*Claims, erro
 	}
 	aud, err := audience(c.Aud)
 	if err != nil || !contains(aud, p.cfg.ClientID) {
-		return nil, fail("the ID token is not meant for this client")
+		return nil, fail("the ID token is for another client")
 	}
 	if (len(aud) > 1 || c.Azp != "") && c.Azp != p.cfg.ClientID {
 		return nil, fail("the ID token was issued to another party (azp)")
@@ -378,7 +378,7 @@ func (p *Provider) Verify(ctx context.Context, raw, nonce string) (*Claims, erro
 		return nil, fail("the ID token's issue time is missing or in the future")
 	}
 	if subtle.ConstantTimeCompare([]byte(c.Nonce), []byte(nonce)) != 1 || nonce == "" {
-		return nil, fail("the ID token does not belong to this sign-in (nonce mismatch)")
+		return nil, fail("the ID token is from another sign-in (nonce mismatch)")
 	}
 	if c.Sub == "" {
 		return nil, fail("the ID token has no subject")
@@ -425,7 +425,7 @@ func (p *Provider) key(ctx context.Context, kid, alg string) (crypto.PublicKey, 
 		k, ok = pick(keys, kid, alg)
 	}
 	if !ok {
-		return nil, fail("the ID token is signed with a key the provider does not publish")
+		return nil, fail("the ID token is signed with a key the provider doesn't publish")
 	}
 	return k, nil
 }

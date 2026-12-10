@@ -38,151 +38,125 @@ const defaultConfig = "/etc/diskyard/config.json"
 const usage = `usage: diskyard <command> [flags]
 
 commands:
-  serve                   run the web UI (--dev DIR runs against a fake host inside DIR)
-  status [--json]         show the services, the include line, drift, counts and revision
-  share list [--json]     list the shares
-  share show NAME         show one share (--json for JSON)
+  serve                   run the web UI (--dev DIR: against a fake host in DIR)
+  status [--json]         show services, the include line, drift and counts
+  share list [--json]     list shares
+  share show NAME         show one share (--json)
   share add NAME --path P add a share (flags below)
-  share set NAME          change only the given fields of a share (flags below)
-  share rm NAME           remove a share (--disconnect closes its SMB connections now)
+  share set NAME          change the given fields of a share (flags below)
+  share rm NAME           remove a share (--disconnect closes its SMB sessions)
   share options [--json]  list the extra Samba options --option takes
-  share clients NAME      show who has the share open over SMB right now (--json)
-  share audit NAME        the newest lines of the share's audit log (-n 50, --json)
+  share clients NAME      show who has the share open over SMB (--json)
+  share audit NAME        show the share's newest audit log lines (-n 50, --json)
   share time-machine [NAME]
-                          whether this server announces its Time Machine shares (or
-                          NAME) to Macs, and what to do if not (--json)
-  import [NAME...]        import shares written by hand in smb.conf and /etc/exports;
-                          without NAME (or with --dry-run) only shows what it would do;
-                          --accept-dropped imports shares whose dropped settings are lost
-  service start smb|nfs   start Samba or the NFS server and enable it at boot
-  schedule preview        list the next runs of a schedule: --at HH:MM [--days mon,thu |
-                          --day-of-month N] [--count 5]
-  folder list [PATH]      list the folders in PATH, a share root or a folder inside one
-                          (the share roots without PATH; --json for JSON)
-  folder add PATH         create one folder whose parent exists, owned by root
-                          (--group G, default users; --mode M, default 2775)
-  folder set PATH         set the group and mode of one folder, not what is inside it
-                          (--group G, default users; --mode M, default 2775)
-  folder perms PATH       show a folder's owner, group, what each may do and its access
-                          lists (--json); change them with --owner NAME, --group NAME,
-                          --owner-can, --group-can, --others-can rw|r|none,
-                          --new-files-take-group yes|no, --grant NAME:rw|r|none and
-                          --revoke NAME (@GROUP for a group; repeatable), --default (the
-                          two edit what new files inherit), --recursive (everything
-                          inside too; cannot be undone as a whole), --dry-run
+                          check that Time Machine shares are announced to Macs (--json)
+  import [NAME...]        import shares from smb.conf and /etc/exports (no NAME: dry run;
+                          --accept-dropped imports despite dropped settings)
+  service start smb|nfs   start and enable Samba or the NFS server
+  schedule preview        list a schedule's next runs (--at HH:MM [--days mon,thu |
+                          --day-of-month N] [--count 5])
+  folder list [PATH]      list folders in PATH, or the share roots (--json)
+  folder add PATH         create a folder (--group users, --mode 2775,
+                          --as dataset|subvolume, --limit SIZE)
+  folder set PATH         set one folder's group and mode (--group, --mode)
+  folder perms PATH       show or change owner, group, modes and ACLs (--json):
+                          --owner, --group, --owner-can|--group-can|--others-can rw|r|none,
+                          --new-files-take-group yes|no, --grant NAME:rw|r|none,
+                          --revoke NAME (@GROUP for a group), --default, --recursive
+                          (can't be undone), --dry-run
                           modes: 0755 0775 2775 0750 0770 2770 1777
-                          folder add --as dataset|subvolume makes the folder a ZFS
-                          dataset or Btrfs subvolume of its own (--limit SIZE: a new
-                          dataset's limit); volume options PATH says which it can be
-  volume list [--json]    every share's folder: plain, dataset or subvolume; used, limit,
-                          snapshots and schedule
-  volume limit SHARE SIZE set or remove (none) the limit of a share's dataset or subvolume
-  volume options PATH     what a new folder at PATH could be made as, and why not
-  volume do ID            what diskyard-volume@ID.service runs for the web service
-  remote list [--json]    folders from other servers mounted here: where each comes from,
-                          where it is here, connected or not, space used and free
-  remote add FOLDER       connect an SMB share (--smb //SERVER/SHARE) or an NFS export
-                          (--nfs SERVER:/EXPORT) at FOLDER, inside a share root; an SMB
-                          password is read as one line from stdin ("remote help" for flags)
-  remote set FOLDER       change a folder from another server; the password is kept
-  remote rm FOLDER        disconnect one and remove its units
-  remote check [FOLDER]   look at each one now; exits 1 if any is not connected
-  remote connect FOLDER   try to connect one again now
-  remote do ID            what diskyard-remote@ID.service runs for the web service
-  snapshot list SHARE     the share's snapshots, newest first (--json)
-  snapshot take SHARE     take a snapshot of the share's dataset or subvolume now
-  snapshot rm SHARE NAME  delete one of diskyard's snapshots
-  snapshot history SHARE  the share's last 50 scheduled runs (--json)
-  snapshot log SHARE      the end of the latest scheduled run's log
-  snapshot run SHARE      what diskyard-snapshot@SHARE.service runs (as root)
+  volume list [--json]    list share folders: kind, used, limit, snapshots, schedule
+  volume limit SHARE SIZE set or remove (none) a dataset or subvolume limit
+  volume options PATH     show what a new folder at PATH can be made as
+  volume do ID            run diskyard-volume@ID.service's work
+  remote list [--json]    list remote folders mounted here and their state
+  remote add FOLDER       mount --smb //SERVER/SHARE or --nfs SERVER:/EXPORT at FOLDER;
+                          reads an SMB password from stdin ("remote help" for flags)
+  remote set FOLDER       change a remote folder; the password is kept
+  remote rm FOLDER        disconnect a remote folder and remove its units
+  remote check [FOLDER]   check remote folders; exits 1 if any is disconnected
+  remote connect FOLDER   reconnect a remote folder now
+  remote do ID            run diskyard-remote@ID.service's work
+  snapshot list SHARE     list a share's snapshots, newest first (--json)
+  snapshot take SHARE     take a snapshot now
+  snapshot rm SHARE NAME  delete a snapshot
+  snapshot history SHARE  show the last 50 scheduled runs (--json)
+  snapshot log SHARE      show the end of the latest run's log
+  snapshot run SHARE      run diskyard-snapshot@SHARE.service's work (as root)
   snapshot ls SHARE SNAPSHOT [PATH]
-                          list a folder of a snapshot: names, sizes, times (--json)
+                          list a folder in a snapshot (--json)
   snapshot restore SHARE SNAPSHOT PATH
-                          copy a file or folder out of a snapshot back into the share at
-                          the same place, keeping owners, times and extended attributes;
-                          beside what is there now, under a name saying where it came
-                          from, never over it (-- before a PATH starting with a dash)
+                          restore a file or folder beside the current one, never over it
+                          (-- before a PATH starting with a dash)
   snapshot restore-run SHARE
-                          what diskyard-restore@SHARE.service runs (as root)
-  replicate list          every replication: the copy, when, last run, how far behind (--json)
-  replicate show SHARE    one replication, its problems and its last runs (--json)
-  replicate run SHARE     start a run now through diskyard-replicate@SHARE.service
-  replicate stop SHARE    stop the run going on; the next run goes on from there
-  replicate log SHARE     the end of the latest run's log
-  replicate key           print diskyard's public SSH key, making it if there is none
-  replicate trust HOST    show a server's host keys (--port N); with --fingerprint
-                          SHA256:..., trust the one you checked on the server itself
-  replicate remove SHARE  stop replicating a share set on the page; the copy stays
+                          run diskyard-restore@SHARE.service's work (as root)
+  replicate list          list replications and how far behind each is (--json)
+  replicate show SHARE    show a replication, its problems and last runs (--json)
+  replicate run SHARE     start a run through diskyard-replicate@SHARE.service
+  replicate stop SHARE    stop the current run; the next run resumes it
+  replicate log SHARE     show the end of the latest run's log
+  replicate key           print the public SSH key, creating it if needed
+  replicate trust HOST    show a server's host keys (--port N); trust one with
+                          --fingerprint SHA256:...
+  replicate remove SHARE  stop replicating a share; the copy stays
   replicate run-unit SHARE
-                          what diskyard-replicate@SHARE.service runs (as root)
-  user list [--json]      list the share users and who each one belongs to
-  user add NAME           add a share user; the password is read as one line from stdin
-  user passwd NAME        change a share user's password, read as one line from stdin
+                          run diskyard-replicate@SHARE.service's work (as root)
+  user list [--json]      list share users and their groups
+  user add NAME           add a share user (password from stdin)
+  user passwd NAME        change a share user's password (from stdin)
   user rm NAME            remove a share user
-  user link NAME EMAIL    link a share user to the address someone signs in with
-  user unlink NAME        remove that link, leaving the share user as it is
-  mcp                     serve the Model Context Protocol on stdin and stdout, read-only
-                          unless --allow-changes is given
-  key list [--json]       list the API keys for the HTTP API and MCP over HTTP
-  key add NAME            create an API key and print it once (--role viewer|admin|monitor,
-                          default viewer; monitor reads only /api/health and /metrics)
-  key rm NAME             revoke an API key at once
-  oauth list [--json]     list the apps connected with OAuth: client, role, who approved
-                          it, created, last used
-  oauth revoke ID         revoke a connected app's access at once
-  storage [--json]        show the disks, their health and the pools, then any problems
-  storage health          read every disk's SMART health and write it for the web service
-                          (what diskyard-smart.service runs; as root)
+  user link NAME EMAIL    link a share user to a sign-in email
+  user unlink NAME        remove a share user's sign-in link
+  mcp                     serve MCP on stdin/stdout, read-only without --allow-changes
+  key list [--json]       list API keys
+  key add NAME            create an API key and print it once
+                          (--role viewer|admin|monitor, default viewer)
+  key rm NAME             revoke an API key
+  oauth list [--json]     list apps connected with OAuth
+  oauth revoke ID         revoke a connected app
+  storage [--json]        show disks, pools and problems
+  storage health          read SMART health for the web service (diskyard-smart.service; as root)
   storage replace POOL MEMBER [DISK]
-                          print the steps that replace a pool's member with DISK, a disk in
-                          no pool; without DISK, list the disks that can be it. Runs nothing.
-                          POOL may be KIND:NAME (zfs:tank) when two pools share a name
+                          print the steps to replace a pool member; runs nothing
+                          (POOL may be KIND:NAME, e.g. zfs:tank)
   storage add POOL [DISK...]
-                          print the steps that add DISK to a pool (two for a ZFS mirror);
-                          without DISK, list the disks that can be it. Runs nothing
-  backups [--json]        check every configured backup now and show its state, which
-                          shares it covers, then any problems
-  backup list [--json]    the backup jobs diskyard runs: schedule, next run, last run and verify
-  backup plan NAME        print every step and command of a run and a verify; changes nothing
-  backup run NAME         make a backup now (what the diskyard-backup@NAME unit runs; as root)
-  backup verify NAME      check the repository now, restoring a sample file if configured
-  backup log NAME         print the end of the latest run's log (--verify for the verify's)
-  backup test-ssh NAME    test each pull source's SSH connection as a run makes it, as root
-                          (--save keeps the result for the web UI: what
-                          diskyard-backup-ssh@NAME.service runs)
+                          print the steps to add disks to a pool; runs nothing
+  backups [--json]        check every backup now and show its state and problems
+  backup list [--json]    list backup jobs: schedule, next run, last run, verify
+  backup plan NAME        print a run's and a verify's steps; changes nothing
+  backup run NAME         run a backup now (diskyard-backup@NAME's work; as root)
+  backup verify NAME      check the repository now
+  backup log NAME         show the end of the latest run's log (--verify for verify)
+  backup test-ssh NAME    test each pull source's SSH connection, as root (--save keeps
+                          the result for the web UI)
   backup ls NAME [SNAPSHOT [PATH]]
-                          a restic backup's snapshots, or one folder of one (SNAPSHOT may be latest)
+                          list a restic backup's snapshots, or a folder in one
   backup restore NAME SNAPSHOT PATH [--to FOLDER]
-                          get a file or folder back from a restic backup into a folder of a
-                          share (default: where it came from), never over anything; as root
-  mirror list [--json]    the cloud mirrors: mode, folder, destination, schedule, last run
-  mirror show NAME        a mirror's settings, last run and last check (--json)
-  mirror run NAME         copy the folder to the cloud now, in this terminal (as root);
-                          --allow-deletes N lets this run delete past the mirror's limit
-  mirror check NAME       show what a run would copy, update and delete; changes nothing
-                          (--as-mirror: as a copy would run in mirror mode)
-  mirror stop NAME        stop the run the diskyard-mirror@NAME unit makes
-  mirror log NAME         print the end of the latest run's log (--check for the check's)
-  pool list [--json]      the pools diskyard maintains: operations, schedules, last runs
-  pool scrub NAME         scrub a ZFS pool or SnapRAID now, in this terminal (as root)
-  pool check NAME         check an md array now; counts mismatches, never repairs
-  pool sync NAME          sync SnapRAID now (--force: sync anyway past the diff limits)
-  pool stop NAME          stop the operation diskyard's unit runs on the pool
-  pool history NAME       the pool's last 50 runs (--json)
-  pool log NAME           the end of the latest run's log (--operation scrub|check|sync)
-  pool run INSTANCE       what diskyard-maintenance@INSTANCE.service runs (zfs-scrub-tank)
-  clients [--json]        show who is connected over SMB and NFS right now
+                          restore a file or folder into a share, never over anything; as root
+  mirror list [--json]    list cloud mirrors
+  mirror show NAME        show a mirror's settings, last run and dry run (--json)
+  mirror run NAME         sync now in this terminal, as root (--allow-deletes N)
+  mirror check NAME       dry run: show what a run would change (--as-mirror)
+  mirror stop NAME        stop the mirror's running unit
+  mirror log NAME         show the end of the latest run's log (--check for the dry run)
+  pool list [--json]      list maintained pools: operations, schedules, last runs
+  pool scrub NAME         scrub a ZFS pool or SnapRAID now, as root
+  pool check NAME         check an md array now; never repairs
+  pool sync NAME          sync SnapRAID now (--force ignores the diff limits)
+  pool stop NAME          stop the running pool operation
+  pool history NAME       show the pool's last 50 runs (--json)
+  pool log NAME           show the end of the latest run's log (--operation scrub|check|sync)
+  pool run INSTANCE       run diskyard-maintenance@INSTANCE.service's work
+  clients [--json]        show who is connected over SMB and NFS
   history [--range hour|day|month|year] [--json]
-                          how the server has been doing: disks, network, processor,
-                          memory and space used, now, on average and at the peak;
-                          read from what diskyard serve saves every 10 minutes
-  alerts [--json]         show the alert destinations and the problems they track
-  alerts test             send a test alert to every destination now
-  log [-n 50] [--json]    show the newest entries of the audit log: who changed what, when
-  demo                    serve a pretend server with sample data that anyone may open
-                          (--listen ADDR, --reset 30m, --secure-cookies behind HTTPS)
-  passwd                  set the admin password, read as one line from stdin
-  setup                   add the include line for the generated file to smb.conf
+                          show disk, network, CPU, memory and space history
+  alerts [--json]         show alert destinations and the problems they track
+  alerts test             send a test alert to every destination
+  log [-n 50] [--json]    show the newest audit log entries
+  demo                    serve a demo with sample data (--listen ADDR, --reset 30m,
+                          --secure-cookies)
+  passwd                  set the admin password (from stdin)
+  setup                   add the include line to smb.conf
   render                  print the generated Samba and NFS files
   apply                   write the generated files and reload the services
   version                 print the version
@@ -191,52 +165,43 @@ commands:
 share add and share set:
   --path P                the directory to share
   --comment C             a description clients see
-  --rw USER, --ro USER    a share user with read-write or read-only access; repeat
-                          for more; on set, any of them replaces the whole list
-  --public                anyone may read and write without signing in
-  --private               (set only) only the listed users may connect; undoes --public
-  --hidden                keep the share out of network browsing (--hidden=false shows it)
-  --force-user U          the account every file operation runs as
-  --force-group G         the group every file operation runs as
-  --create-mask M         permissions for new files, e.g. 0664
-  --directory-mask M      permissions for new directories, e.g. 0775
-  --recycle-bin           move files deleted over SMB to .recycle/<user> inside the
-                          share; nothing ever empties it (--recycle-bin=false)
-  --time-machine          let Macs back up here with Time Machine; needs private access
-                          and someone with read-write access; not with --recycle-bin
-                          (--time-machine=false turns it off). A beta that has not
-                          been tried with a real Mac yet; please report how it goes.
-  --time-machine-max-gb N the most Time Machine may use, in GB; 0 is no limit. A size
-                          limit on the folder itself also applies; the smaller wins
-  --windows-acls          Windows permissions: Windows clients see and edit file
-                          permissions; needs extended attributes and POSIX ACLs
-  --audit                 log who makes folders, renames and deletes what over SMB
-                          (not files written) to the journal (journalctl -t
-                          smbd_audit; diskyard share audit NAME)
-  --previous-versions     show the share's snapshots in Windows as Previous Versions;
-                          the folder must be a ZFS dataset or Btrfs subvolume of its own
-  --option NAME=VALUE     an extra Samba option from "diskyard share options"; repeat
-                          for more; on set, adds or replaces that option only
+  --rw USER, --ro USER    a user with read-write or read-only access; repeatable;
+                          on set, replaces the whole list
+  --public                anyone can read and write without signing in
+  --private               (set only) only listed users can connect
+  --hidden                hide from network browsing (--hidden=false shows it)
+  --force-user U          run every file operation as this account
+  --force-group G         run every file operation as this group
+  --create-mask M         mode for new files, e.g. 0664
+  --directory-mask M      mode for new directories, e.g. 0775
+  --recycle-bin           move SMB deletes to .recycle/<user>; never emptied
+  --time-machine          allow Time Machine backups (beta); needs private access and
+                          a read-write user; not with --recycle-bin
+  --time-machine-max-gb N Time Machine size limit in GB; 0 is no limit
+  --windows-acls          let Windows clients edit permissions; needs xattrs and POSIX ACLs
+  --audit                 log SMB creates, renames and deletes (journalctl -t smbd_audit)
+  --previous-versions     show snapshots as Windows Previous Versions; needs its own
+                          ZFS dataset or Btrfs subvolume
+  --option NAME=VALUE     an extra Samba option (see "share options"); repeatable;
+                          on set, adds or replaces that option
   --no-option NAME        (set only) remove an extra Samba option
-  --disconnect            (set only) close every SMB connection to the share once the
-                          change is saved, so removed access ends now
-  --no-smb                do not share over SMB
+  --disconnect            (set only) close the share's SMB sessions after saving
+  --no-smb                don't share over SMB
   --nfs CLIENT[,ro][,squash=all|root|none][,async]
-                          export over NFS to this client; repeat for more; on set,
-                          replaces the whole list
+                          export over NFS to a client; repeatable; on set, replaces
+                          the whole list
   --no-nfs                (set only) stop exporting over NFS
-  --nfs-snapshots         let NFS clients browse the share's snapshots, read-only, in
-                          .zfs/snapshot or .snapshots under the mount; the folder must
-                          be a ZFS dataset or Btrfs subvolume of its own
-  --from-json FILE        the whole share as the JSON the HTTP API takes (- reads
-                          stdin); not combined with the flags above; the only way
-                          to give "secure" access, anonuid, anongid or an fsid
-  --dry-run               print the files that would be generated; change nothing
+  --nfs-snapshots         let NFS clients browse snapshots, read-only; needs its own
+                          ZFS dataset or Btrfs subvolume
+  --from-json FILE        the whole share as API JSON (- for stdin); not with other flags;
+                          the only way to set "secure", anonuid, anongid or fsid
+  --dry-run               print the generated files; change nothing
 
-every command except version, help and demo takes --config (default ` + defaultConfig + `);
-status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run, verify or restore-run), clients, history, alerts,
-log, import, service, schedule, volume (but not volume do), remote (but not remote do), snapshot (but not snapshot run or restore-run), replicate (but not replicate run-unit) and mcp also take --dev DIR,
-the fake host serve --dev uses
+every command except version, help and demo takes --config (default ` + defaultConfig + `).
+--dev DIR (the fake host of serve --dev) works with status, share, folder, user, key,
+oauth, storage, backups, backup, clients, history, alerts, log, import, service, schedule,
+volume, remote, snapshot, replicate and mcp, but not storage health, backup run, verify or
+restore-run, volume do, remote do, snapshot run or restore-run, or replicate run-unit.
 `
 
 func main() {
@@ -334,7 +299,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case errors.Is(err, errUsage):
 		return 2
 	case errors.As(err, &ue):
-		fmt.Fprintf(stderr, "diskyard: %s\nrun \"diskyard help\" for the commands and their flags\n", ue)
+		fmt.Fprintf(stderr, "diskyard: %s\nrun \"diskyard help\" for usage\n", ue)
 		return 2
 	case err != nil:
 		fmt.Fprintln(stderr, "diskyard:", err)
@@ -398,7 +363,7 @@ func (c *cli) serve(args []string) error {
 		sys = &system.System{Cfg: cfg, Runner: system.ExecRunner{}}
 		hash = cfg.AdminPasswordHash
 		if o := cfg.OIDC; o != nil && !o.HasAdminList() && hash == "" {
-			return fmt.Errorf("nobody could be admin: single sign-on has only viewer or member lists and no admin password is set; run \"diskyard passwd --config %s\" or add allowed_subjects, allowed_emails or allowed_groups", configPath)
+			return fmt.Errorf("nobody could be admin: single sign-on has no admin list and there's no admin password; run \"diskyard passwd --config %s\" or add allowed_subjects, allowed_emails or allowed_groups", configPath)
 		}
 		if note := passwordNote(&cfg, hash, configPath); note != "" {
 			logger.Print(note)
@@ -735,7 +700,7 @@ func (c *cli) passwd(args []string) error {
 	if err != nil {
 		return err
 	}
-	pw, err := c.readPassword("New admin password (it will be visible as you type): ")
+	pw, err := c.readPassword("New admin password (shown as you type): ")
 	if err != nil {
 		return err
 	}
@@ -749,7 +714,7 @@ func (c *cli) passwd(args []string) error {
 	if err := system.SaveConfig(configPath, cfg); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stderr, "admin password saved to %s; restart diskyard for it to take effect\n", configPath)
+	fmt.Fprintf(c.stderr, "admin password saved to %s; restart diskyard to use it\n", configPath)
 	// Apps connected by signing in with the old password must not outlive
 	// it (DESIGN.md, "OAuth for MCP clients", "Grants").
 	sys := &system.System{Cfg: cfg, Runner: system.ExecRunner{}}
@@ -758,10 +723,10 @@ func (c *cli) passwd(args []string) error {
 	defer stop()
 	n, err := a.RevokeOAuthGrantsApprovedBy(ctx, web.PasswordActor, time.Now())
 	if n > 0 {
-		fmt.Fprintf(c.stderr, "disconnected %d app(s) approved by signing in with the admin password; a person must approve them again\n", n)
+		fmt.Fprintf(c.stderr, "disconnected %d app(s) approved with the admin password; they need approving again\n", n)
 	}
 	if err != nil {
-		return fmt.Errorf("the apps approved with the old admin password could not all be disconnected: %w; list them with \"diskyard oauth list\" and disconnect them with \"diskyard oauth revoke ID\"", err)
+		return fmt.Errorf("couldn't disconnect every app approved with the old password: %w; see \"diskyard oauth list\" and \"diskyard oauth revoke ID\"", err)
 	}
 	return nil
 }
@@ -773,7 +738,7 @@ func readLine(r io.Reader) (string, error) {
 		if errors.Is(err, io.EOF) {
 			return "", errors.New("no password given on stdin")
 		}
-		return "", fmt.Errorf("cannot read the password from stdin: %w", err)
+		return "", fmt.Errorf("couldn't read the password from stdin: %w", err)
 	}
 	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
 }

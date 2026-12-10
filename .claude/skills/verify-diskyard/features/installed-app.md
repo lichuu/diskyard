@@ -5,7 +5,7 @@ diskyard can be installed from the browser as an app on a phone or desktop. Inst
 ## Sub-features
 
 - `app-manifest` the page declares a web app manifest that parses without errors.
-- `app-offline` with the network gone, the page still opens and shows `diskyard could not be reached` with `Try again`.
+- `app-offline` with the network gone, the page still opens and shows `Couldn’t reach diskyard` with `Try again`.
 - `app-no-stale-data` after signing in, going offline never shows the share list.
 
 ## How to get to it (user POV)
@@ -20,7 +20,7 @@ Preconditions:
 - Baseline.
 
 - **Manifest.** Run `verify browser --run app manifest`. `steps.log` has a `manifest http://127.0.0.1:8482/manifest.json` line.
-- **Offline.** Run `verify browser --phone --run app signin 'see=Shares' offline 'see=diskyard could not be reached' 'gone=New share' shot=offline`. The screenshot shows the message and `Try again`, and nothing from the Shares page.
+- **Offline.** Run `verify browser --phone --run app signin 'see=Shares' offline 'see=Couldn’t reach diskyard' 'gone=New share' shot=offline`. The screenshot shows the message and `Try again`, and nothing from the Shares page.
 
 ## Gotchas
 

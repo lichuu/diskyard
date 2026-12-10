@@ -35,5 +35,5 @@ Preconditions:
 - The preview is debounced by a quarter of a second; use `see=` on a line of the expected output, never a fixed wait.
 - Turning `Share over SMB` or `Share over NFS` on or off redraws the form. Fill fields after toggling, not before, when order matters.
 - With the default access (`Only people you choose`) a share needs at least one user with access, so the `scanner` precondition is real: without it the verdict stays `Not ready to save`.
-- After the first SMB share is saved the page shows `Samba is not reading these shares yet.` That is correct on the fake host (see [Files and drift](./files.md)), not a failure.
-- Two people saving at once: the second gets "The shares changed since this page loaded". A run that reuses a stale page will see the same.
+- After the first SMB share is saved the page shows `Samba isn’t loading these shares.` That is correct on the fake host (see [Files and drift](./files.md)), not a failure.
+- Two people saving at once: the second gets "Shares changed elsewhere". A run that reuses a stale page will see the same.

@@ -15,9 +15,9 @@
   type Keep = { frequent: number; hourly: number; daily: number; weekly: number; monthly: number };
   const none: Keep = { frequent: 0, hourly: 0, daily: 0, weekly: 0, monthly: 0 };
   const presets: { id: string; title: string; detail: string; keep: Keep }[] = [
-    { id: 'day', title: 'Every hour', detail: 'Keeps the last day.', keep: { ...none, hourly: 24 } },
-    { id: 'week', title: 'Every hour and every day', detail: 'Keeps a day of hourly and a week of daily snapshots.', keep: { ...none, hourly: 24, daily: 7 } },
-    { id: 'month', title: 'Every day and every week', detail: 'Keeps two weeks of daily and two months of weekly snapshots.', keep: { ...none, daily: 14, weekly: 8 } },
+    { id: 'day', title: 'Every hour', detail: 'Keeps 24.', keep: { ...none, hourly: 24 } },
+    { id: 'week', title: 'Every hour and every day', detail: 'Keeps 24 hourly and 7 daily.', keep: { ...none, hourly: 24, daily: 7 } },
+    { id: 'month', title: 'Every day and every week', detail: 'Keeps 14 daily and 8 weekly.', keep: { ...none, daily: 14, weekly: 8 } },
   ];
   const days: Record<string, string> = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
 
@@ -64,7 +64,7 @@
       k.weekly > 0 ? `every ${days[wd || 'sun'] ?? wd} at ${t}, keeping ${k.weekly}` : '',
       k.monthly > 0 ? `on day ${dom || 1} of every month at ${t}, keeping ${k.monthly}` : '',
     ].filter(Boolean);
-    if (!parts.length) return 'Nothing is kept, so nothing would be taken.';
+    if (!parts.length) return 'Nothing is kept, so no snapshots are taken.';
     const s = parts.join('; ');
     return s[0].toUpperCase() + s.slice(1) + '.';
   }
@@ -78,7 +78,7 @@
     error = '';
     for (const k of counts) {
       if (!Number.isInteger(keep[k]) || keep[k] < 0) {
-        error = `${names[k]}: type how many to keep, 0 or more.`;
+        error = `${names[k]}: enter 0 or more.`;
         return;
       }
     }
@@ -90,7 +90,7 @@
       });
       onchange(v);
       editing = false;
-      toast(had ? `Changed the snapshot schedule of ${share}` : `Snapshots of ${share} are now taken on a schedule`);
+      toast(had ? `Changed the snapshot schedule of ${share}` : `Scheduled snapshots of ${share}`);
     } catch (err) {
       const a = asApiError(err);
       if (a.status === 401) fail(a);
@@ -100,7 +100,7 @@
   }
 
   async function off() {
-    const ok = await confirm(`Turn off the snapshot schedule of ${share}?`, 'No more snapshots are taken by themselves. The ones there are stay until you delete them.', 'Turn off');
+    const ok = await confirm(`Turn off the snapshot schedule of ${share}?`, 'Existing snapshots stay until you delete them.', 'Turn off');
     if (!ok) return;
     busy = true;
     try {
@@ -124,19 +124,19 @@
 
 <div class="snapsched">
   {#if !sn.canSnapshot}
-    <p class="small muted">Snapshots cannot be scheduled here: {sn.reason}</p>
+    <p class="small muted">Can’t schedule snapshots: {sn.reason}</p>
   {:else if !editing}
     {#if sn.schedule}
       <p class="sentence">{sentence(sn.schedule.keep, sn.schedule.at, sn.schedule.weekday, sn.schedule.dayOfMonth)}</p>
-      {#if sn.nextRun}<p class="small muted">The next one is taken {until(sn.nextRun)}.</p>{/if}
+      {#if sn.nextRun}<p class="small muted">Next snapshot {until(sn.nextRun)}.</p>{/if}
     {:else}
-      <p class="small muted">No snapshots are taken by themselves.</p>
+      <p class="small muted">No snapshot schedule.</p>
     {/if}
     {#if fromConfig}
-      <p class="small muted">Set in the config file. To set it here instead, remove the share from the <span class="path">snapshots</span> list in the config, restart diskyard, then set it here.</p>
+      <p class="small muted">In the config file, so it can’t be edited here.</p>
     {:else if canChange()}
       <div class="acts">
-        <button class="btn" type="button" disabled={busy} onclick={edit}>{sn.schedule ? 'Change schedule' : 'Take snapshots on a schedule'}</button>
+        <button class="btn" type="button" disabled={busy} onclick={edit}>{sn.schedule ? 'Change schedule' : 'Schedule snapshots'}</button>
         {#if sn.schedule}<button class="btn danger" type="button" disabled={busy} onclick={off}>Turn off</button>{/if}
       </div>
     {/if}
@@ -147,7 +147,7 @@
         {#each presets as p (p.id)}
           <label class="choice"><input type="radio" name={`sched-${share}`} aria-label={p.title} aria-describedby={`sched-${p.id}`} checked={preset === p.id} onchange={() => pick(p.id)} /><b>{p.title}</b><small id={`sched-${p.id}`}>{p.detail}</small></label>
         {/each}
-        <label class="choice"><input type="radio" name={`sched-${share}`} aria-label="Something else" aria-describedby="sched-custom" checked={preset === 'custom'} onchange={() => (preset = 'custom')} /><b>Something else</b><small id="sched-custom">Choose how many of each to keep.</small></label>
+        <label class="choice"><input type="radio" name={`sched-${share}`} aria-label="Custom" aria-describedby="sched-custom" checked={preset === 'custom'} onchange={() => (preset = 'custom')} /><b>Custom</b><small id="sched-custom">Choose how many of each to keep.</small></label>
       </div>
       {#if preset === 'custom'}
         <div class="keepgrid">
@@ -155,7 +155,6 @@
             <label class="field"><span>{names[k]}</span><input type="number" min="0" max="1000" inputmode="numeric" bind:value={keep[k]} aria-label={`${names[k]}: how many to keep`} /></label>
           {/each}
         </div>
-        <p class="hint">How many of each to keep; 0 takes none of that kind.</p>
       {/if}
       {#if timed}
         <details class="when">
@@ -175,7 +174,7 @@
       {/if}
       <p class="sentence" aria-live="polite">{preview}</p>
       {#if error}<p class="small bad" role="alert">{error}</p>{/if}
-      <p class="small muted">Starts now, without saving the share. The first one is taken at the next time due.</p>
+      <p class="small muted">Saved right away, not with the share.</p>
       <div class="acts">
         <button class="btn primary" type="button" disabled={busy} onclick={save}>{busy ? 'Saving…' : 'Save schedule'}</button>
         <button class="btn quiet" type="button" onclick={() => (editing = false)}>Cancel</button>

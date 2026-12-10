@@ -95,18 +95,18 @@ const maxRemotePassword = 256
 func ValidateRemoteServer(protocol, s string) error {
 	switch {
 	case s == "":
-		return errors.New("the server is required: a host name such as nas.example.com, or an address such as 192.0.2.10")
+		return errors.New("enter the server's host name or IP address")
 	case len(s) > 253:
 		return errors.New("the server name is longer than 253 characters")
 	}
 	if addr, err := netip.ParseAddr(s); err == nil {
 		switch {
 		case addr.Zone() != "":
-			return errors.New("an address with a zone (%) cannot be used; use a host name or an address without one")
+			return errors.New("remove the zone (%) from the address, or use a host name")
 		case addr.Is4In6():
 			return fmt.Errorf("write %s as %s", s, addr.Unmap())
 		case addr.Is6() && protocol == RemoteSMB:
-			return errors.New("an SMB server is given by host name or IPv4 address; for an IPv6-only server, use its host name")
+			return errors.New("use a host name or IPv4 address for an SMB server")
 		case addr.IsUnspecified() || addr.IsMulticast():
 			return fmt.Errorf("%s is not the address of a server", s)
 		}
@@ -116,7 +116,7 @@ func ValidateRemoteServer(protocol, s string) error {
 		return fmt.Errorf("%q is not a host name or address", s)
 	}
 	if !remoteHostRe.MatchString(s) {
-		return fmt.Errorf("%q is not a host name: use letters, digits, dots and dashes, such as nas.example.com", s)
+		return fmt.Errorf("host name %q can only have letters, digits, dots and dashes", s)
 	}
 	return nil
 }
@@ -126,19 +126,19 @@ func ValidateRemoteServer(protocol, s string) error {
 // host's to check.
 func ValidateMountPoint(p string) error {
 	if err := ValidatePath(p); err != nil {
-		return fmt.Errorf("the folder here: %w", err)
+		return fmt.Errorf("local folder: %w", err)
 	}
 	if !mountPointRe.MatchString(p) {
-		return fmt.Errorf("the folder here, %s, may hold only letters, digits, . _ + @ - and single spaces between them", p)
+		return fmt.Errorf("local folder %s can only have letters, digits, . _ + @ - and single spaces", p)
 	}
 	for _, c := range strings.Split(p[1:], "/") {
 		if c == "." || c == ".." {
-			return fmt.Errorf("the folder here, %s, may not contain . or ..", p)
+			return fmt.Errorf("local folder %s can't contain . or ..", p)
 		}
 	}
 	// A mount unit's name is at most 255 characters with ".automount".
 	if len(EscapeSystemdPath(p)) > 255-len(".automount") {
-		return fmt.Errorf("the folder here, %s, is too long for a systemd unit name; pick a shorter path", p)
+		return fmt.Errorf("local folder %s is too long; pick a shorter path", p)
 	}
 	return nil
 }
@@ -161,9 +161,9 @@ func (r *Remote) Validate() error {
 	if !ok {
 		offered := strings.Join(RemoteVersions[r.Protocol][1:], ", ")
 		if r.Protocol == RemoteSMB {
-			return fmt.Errorf("SMB version %q is not offered; leave it automatic or use %s (SMB1 is never used)", r.Version, offered)
+			return fmt.Errorf("SMB version %q isn't supported; use automatic or %s", r.Version, offered)
 		}
-		return fmt.Errorf("NFS version %q is not offered; leave it automatic or use %s", r.Version, offered)
+		return fmt.Errorf("NFS version %q isn't supported; use automatic or %s", r.Version, offered)
 	}
 	if r.Protocol == RemoteNFS {
 		if r.Share != "" || r.Subfolder != "" || r.User != "" || r.Domain != "" || r.Owner != "" || r.Group != "" {
@@ -178,7 +178,7 @@ func (r *Remote) Validate() error {
 	case r.Share == "":
 		return errors.New("the share name on the server is required")
 	case !smbShareRe.MatchString(r.Share) || strings.Contains(r.Share, "  "):
-		return fmt.Errorf("share name %q may hold only letters, digits, $ . _ - and single spaces, at most 80", r.Share)
+		return fmt.Errorf("share name %q can only have letters, digits, $ . _ - and single spaces, up to 80 characters", r.Share)
 	}
 	if r.Subfolder != "" {
 		if len(r.Subfolder) > 255 {
@@ -186,27 +186,27 @@ func (r *Remote) Validate() error {
 		}
 		for _, c := range strings.Split(r.Subfolder, "/") {
 			if c == "." || c == ".." || !smbFolderRe.MatchString(c) || strings.Contains(c, "  ") {
-				return fmt.Errorf("sub-folder %q: write it as folder/folder, each name of letters, digits, . _ - and single spaces, without / at either end", r.Subfolder)
+				return fmt.Errorf("sub-folder %q must look like folder/folder, using letters, digits, . _ - and single spaces", r.Subfolder)
 			}
 		}
 	}
 	switch {
 	case r.User == "":
-		return errors.New("the user name to sign in to the server is required")
+		return errors.New("the user name for the server is required")
 	case !remoteUserRe.MatchString(r.User):
-		return fmt.Errorf("user name %q may hold only letters, digits and . _ @ + -, starting with a letter or digit; give the domain in its own field", r.User)
+		return fmt.Errorf("user name %q can only have letters, digits and . _ @ + -, starting with a letter or digit; put the domain in its own field", r.User)
 	case r.Domain != "" && !remoteDomainRe.MatchString(r.Domain):
-		return fmt.Errorf("domain %q may hold only letters, digits, dots and dashes", r.Domain)
+		return fmt.Errorf("domain %q can only have letters, digits, dots and dashes", r.Domain)
 	}
 	switch {
 	case r.Owner == "" || r.Group == "":
-		return errors.New("pick the user and group the files appear to belong to here")
+		return errors.New("choose the user and group that own the files here")
 	case !UserNameRe.MatchString(r.Owner):
 		return fmt.Errorf("owner %q is not a user name", r.Owner)
 	case !UserNameRe.MatchString(r.Group):
 		return fmt.Errorf("group %q is not a group name", r.Group)
 	case r.Owner == "root" || r.Group == "root":
-		return errors.New("the files of a folder from another server never appear to belong to root here; pick a share user and a group such as users")
+		return errors.New("files from another server can't be owned by root here; choose a share user and a group such as users")
 	}
 	return nil
 }
@@ -226,7 +226,7 @@ func validateExport(p string) error {
 	}
 	for _, c := range strings.Split(p[1:], "/") {
 		if c == "." || c == ".." || !nfsComponentRe.MatchString(c) {
-			return fmt.Errorf("export path %q may hold only letters, digits and . _ + @ - between the slashes", p)
+			return fmt.Errorf("export path %q can only have letters, digits and . _ + @ - between the slashes", p)
 		}
 	}
 	return nil

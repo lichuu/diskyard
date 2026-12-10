@@ -107,23 +107,23 @@ func probeLVM(ctx context.Context, r system.Runner, t *blockTree, asleep map[str
 	}
 	for _, d := range disks {
 		if asleep[d] {
-			src.Note = fmt.Sprintf("LVM was not read this time: a physical volume is on %s, which is asleep, and reading LVM's labels would wake it. It is read when the disk is awake.", d)
+			src.Note = fmt.Sprintf("LVM isn't read while %s is asleep.", d)
 			return pools, src
 		}
 	}
 	for _, d := range devs {
 		if hidden != nil && hidden(d) {
-			src.Note = "LVM is not read by diskyard's service: its sandbox hides the disks, and vgs needs to open them. Run \"sudo diskyard storage\" to see the volume groups."
+			src.Note = "LVM can't be read inside the service sandbox. Run \"sudo diskyard storage\" to see volume groups."
 			return pools, src
 		}
 	}
 	run := func(tool, columns, key string) ([]map[string]json.RawMessage, string) {
 		if ctx.Err() != nil {
-			return nil, "not read because the time ran out"
+			return nil, "timed out"
 		}
 		res, err := r.Run(ctx, tool, lvmArgs(columns, devs), "")
 		if err != nil {
-			return nil, fmt.Sprintf("could not run %s: %v", tool, err)
+			return nil, fmt.Sprintf("couldn't run %s: %v", tool, err)
 		}
 		out, cut := clip(res.Stdout)
 		rows, perr := parseLVMReport(out, key)
@@ -131,7 +131,7 @@ func probeLVM(ctx context.Context, r system.Runner, t *blockTree, asleep map[str
 		if perr != nil {
 			msg := fmt.Sprintf("%s failed (exit %d): %s", tool, res.Code, firstLines(res.Stderr, 2))
 			if res.Code == 0 {
-				msg = fmt.Sprintf("could not read the output of %s: %v", tool, perr)
+				msg = fmt.Sprintf("couldn't read %s output: %v", tool, perr)
 			}
 			return nil, msg
 		}
@@ -154,7 +154,7 @@ func probeLVM(ctx context.Context, r system.Runner, t *blockTree, asleep map[str
 	pools = lvmPools(vgs, pvs, lvs, t, mounts)
 	if len(pools) > maxItems {
 		pools = pools[:maxItems]
-		src.Error = joinErr(src.Error, "there are more than 256 volume groups; only the first 256 are shown")
+		src.Error = joinErr(src.Error, "only the first 256 volume groups are shown")
 	}
 	return pools, src
 }
@@ -169,7 +169,7 @@ func parseLVMReport(s, key string) ([]map[string]json.RawMessage, error) {
 		return nil, err
 	}
 	if doc.Report == nil {
-		return nil, fmt.Errorf("there is no report in its output")
+		return nil, fmt.Errorf("no report in the output")
 	}
 	var out []map[string]json.RawMessage
 	for _, part := range doc.Report {
@@ -368,31 +368,31 @@ func assessLVM(p *Pool) {
 			degraded = append(degraded, fmt.Sprintf("%s (%s)", lv.Name, lvHealthText(lv.Health)))
 		}
 		if redundant(lv.Layout) && lv.SyncPercent != nil && *lv.SyncPercent < 100 && lv.State == "healthy" {
-			syncing = append(syncing, fmt.Sprintf("%s (%.1f%% in sync)", lv.Name, *lv.SyncPercent))
+			syncing = append(syncing, fmt.Sprintf("%s (%.1f%%)", lv.Name, *lv.SyncPercent))
 		}
 	}
 	pvs := len(p.Members)
 	switch {
 	case missing > 0 && len(broken) > 0:
 		p.State = "failed"
-		p.Summary = fmt.Sprintf("Failed: %d of %d physical %s missing, and %s lost data that is only on %s; reconnect the missing disk before anything else.", missing, pvs, plural(pvs, "volume", "volumes")+" "+plural(missing, "is", "are"), listText(broken), plural(missing, "it", "them"))
-		p.addProblem("failed", fmt.Sprintf("%s has lost %d physical %s, and logical %s %s cannot be read; reconnect the missing disk before anything else.", label, missing, plural(missing, "volume", "volumes"), plural(len(broken), "volume", "volumes"), listText(broken)))
+		p.Summary = fmt.Sprintf("Failed: %d of %d physical %s missing and %s can't be read.", missing, pvs, plural(pvs, "volume", "volumes")+" "+plural(missing, "is", "are"), listText(broken))
+		p.addProblem("failed", fmt.Sprintf("%s lost %d physical %s and logical %s %s can't be read. Reconnect the missing disk before anything else.", label, missing, plural(missing, "volume", "volumes"), plural(len(broken), "volume", "volumes"), listText(broken)))
 	case missing > 0:
 		p.State = "degraded"
-		what := "replace or reconnect it"
+		what := "Replace or reconnect it."
 		if missing > 1 {
-			what = "replace or reconnect them"
+			what = "Replace or reconnect them."
 		}
-		p.Summary = fmt.Sprintf("Degraded: %d of %d physical %s missing; %s.", missing, pvs, plural(pvs, "volume", "volumes")+" "+plural(missing, "is", "are"), what)
-		p.addProblem("degraded", fmt.Sprintf("%s is degraded: %d physical %s missing; %s.", label, missing, plural(missing, "volume is", "volumes are"), what))
+		p.Summary = fmt.Sprintf("Degraded: %d of %d physical %s missing.", missing, pvs, plural(pvs, "volume", "volumes")+" "+plural(missing, "is", "are"))
+		p.addProblem("degraded", fmt.Sprintf("%s is degraded: %d physical %s missing. %s", label, missing, plural(missing, "volume is", "volumes are"), what))
 	case len(broken) > 0:
 		p.State = "failed"
-		p.Summary = fmt.Sprintf("Failed: logical %s %s cannot be read in full; run lvs -a on the host to see why.", plural(len(broken), "volume", "volumes"), listText(broken))
-		p.addProblem("failed", fmt.Sprintf("%s has logical %s that cannot be read in full: %s; run lvs -a on the host.", label, plural(len(broken), "volume", "volumes"), listText(broken)))
+		p.Summary = fmt.Sprintf("Failed: logical %s %s can't be fully read.", plural(len(broken), "volume", "volumes"), listText(broken))
+		p.addProblem("failed", fmt.Sprintf("%s has logical %s that can't be fully read: %s. Run lvs -a to see why.", label, plural(len(broken), "volume", "volumes"), listText(broken)))
 	case len(degraded) > 0:
 		p.State = "degraded"
-		p.Summary = fmt.Sprintf("Degraded: %s; see lvmraid(7) on repairing it.", listText(degraded))
-		p.addProblem("degraded", fmt.Sprintf("%s has a RAID volume that needs attention: %s; see lvmraid(7).", label, listText(degraded)))
+		p.Summary = fmt.Sprintf("Degraded: %s.", listText(degraded))
+		p.addProblem("degraded", fmt.Sprintf("%s has a degraded RAID volume: %s.", label, listText(degraded)))
 	default:
 		p.State = "healthy"
 		lvs := len(p.Volumes)
@@ -400,9 +400,9 @@ func assessLVM(p *Pool) {
 		if pvs != 1 {
 			present = fmt.Sprintf("all %d physical volumes are present", pvs)
 		}
-		p.Summary = fmt.Sprintf("Healthy: %s; %d logical %s.", present, lvs, plural(lvs, "volume", "volumes"))
+		p.Summary = fmt.Sprintf("Healthy: %s, with %d logical %s.", present, lvs, plural(lvs, "volume", "volumes"))
 		if len(syncing) > 0 {
-			p.Summary = fmt.Sprintf("Healthy: %s; %s, leave it to finish.", present, listText(syncing))
+			p.Summary = fmt.Sprintf("Healthy: %s, syncing %s.", present, listText(syncing))
 		}
 	}
 	for _, lv := range p.Volumes {
@@ -418,17 +418,17 @@ func assessLVM(p *Pool) {
 			case *lv.MetadataPercent >= thinCritical:
 				full = "critically full"
 			}
-			p.addProblem(key+"thin-metadata-full", fmt.Sprintf("The metadata of thin pool %s/%s is %s (%.0f%%); extend it with lvextend --poolmetadatasize before it fills, or the pool can be damaged.", p.Name, lv.Name, full, *lv.MetadataPercent))
+			p.addProblem(key+"thin-metadata-full", fmt.Sprintf("Thin pool %s/%s metadata is %s (%.0f%%). Extend it with lvextend --poolmetadatasize before it fills, or the pool can be damaged.", p.Name, lv.Name, full, *lv.MetadataPercent))
 		}
 		if lv.DataPercent != nil && *lv.DataPercent >= thinDataWarn {
 			full := "nearly full"
 			switch {
 			case *lv.DataPercent >= 100:
-				full = "full, so writes to its volumes stop or fail"
+				full = "full and writes to its volumes fail"
 			case *lv.DataPercent >= thinCritical:
 				full = "critically full"
 			}
-			p.addProblem(key+"thin-data-full", fmt.Sprintf("Thin pool %s/%s is %s (%.0f%% of its data space used); extend it with lvextend, or free space in its volumes.", p.Name, lv.Name, full, *lv.DataPercent))
+			p.addProblem(key+"thin-data-full", fmt.Sprintf("Thin pool %s/%s is %s (%.0f%% used). Extend it with lvextend or free space in its volumes.", p.Name, lv.Name, full, *lv.DataPercent))
 		}
 	}
 }
@@ -438,9 +438,9 @@ func lvHealthText(h string) string {
 	case "partial":
 		return "a device is missing"
 	case "refresh needed":
-		return "a device had errors; lvchange --refresh it"
+		return "device errors, run lvchange --refresh"
 	case "repair needed", "refresh or repair needed":
-		return "a device needs repair; see lvconvert --repair in lvmraid(7)"
+		return "needs repair, run lvconvert --repair"
 	case "mismatches exist":
 		return "a scrub found mismatches"
 	case "out_of_data":

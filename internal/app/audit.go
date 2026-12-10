@@ -205,7 +205,7 @@ func (a *App) logger() *log.Logger {
 // stands: refusing a change the host already has would be worse than an
 // incomplete log.
 func (a *App) auditWarning(err error) string {
-	msg := "The change was made, but it could not be written to the audit log: " + a.Sys.Scrub(err.Error())
+	msg := "The change was made, but couldn't be written to the audit log: " + a.Sys.Scrub(err.Error())
 	a.logger().Printf("warning: %s", msg)
 	return msg
 }
@@ -270,7 +270,7 @@ func (a *App) AuditEntries(limit int) ([]AuditEntry, error) {
 			continue
 		}
 		if err != nil {
-			return nil, &Error{Code: CodeInternal, Msg: "The audit log could not be read: " + a.Sys.Scrub(err.Error())}
+			return nil, &Error{Code: CodeInternal, Msg: "Couldn't read the audit log: " + a.Sys.Scrub(err.Error())}
 		}
 		var entries []AuditEntry
 		for _, line := range bytes.Split(data, []byte("\n")) {

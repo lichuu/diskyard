@@ -185,7 +185,7 @@ func TestReadFailureIsNoted(t *testing.T) {
 	r.Sample(t0)
 	v := r.View(Ranges["hour"], t0)
 	joined := strings.Join(v.Notes, "\n")
-	if !strings.Contains(joined, "/proc/diskstats could not be read") || !strings.Contains(joined, "/proc/stat could not be read") {
+	if !strings.Contains(joined, "Couldn't read /proc/diskstats") || !strings.Contains(joined, "Couldn't read /proc/stat") {
 		t.Fatalf("notes %q", v.Notes)
 	}
 	fs.set(nil, nil, 1, 1)

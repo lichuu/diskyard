@@ -137,15 +137,15 @@ func (r *run) end(outcome, result string) {
 // other ending is in the record.
 func (t *Task) Run(ctx context.Context) (Record, error) {
 	if !system.ValidPoolName(t.Kind, t.Name) || !system.OperationFits(t.Kind, t.Op) {
-		return Record{}, fmt.Errorf("%s is not something diskyard can do to %s pool %q", t.Op, t.Kind, t.Name)
+		return Record{}, fmt.Errorf("%s isn't supported on %s pool %q", t.Op, t.Kind, t.Name)
 	}
 	dir := t.Dir()
 	unlock, err := sched.Lock(ctx, dir)
 	if errors.Is(err, sched.ErrRunning) {
-		return Record{}, fmt.Errorf("another operation on %s is running (it holds %s); wait for it to finish or stop it", t.Name, filepath.Join(dir, sched.LockFile))
+		return Record{}, fmt.Errorf("another operation on %s is running (lock %s). Wait for it to finish or stop it", t.Name, filepath.Join(dir, sched.LockFile))
 	}
 	if err != nil {
-		return Record{}, fmt.Errorf("could not take the lock: %w", err)
+		return Record{}, fmt.Errorf("couldn't take the lock: %w", err)
 	}
 	defer unlock()
 	now := t.now()
@@ -157,7 +157,7 @@ func (t *Task) Run(ctx context.Context) (Record, error) {
 		Force: req.Force && req.Trigger == sched.TriggerManual, Unit: t.Unit, Started: now.UTC(), Outcome: OutcomeRunning, Step: "starting"}}
 	r.log, err = sched.OpenLog(filepath.Join(dir, LogFile(t.Op)), t.now)
 	if err != nil {
-		return Record{}, fmt.Errorf("could not open the log: %w", err)
+		return Record{}, fmt.Errorf("couldn't open the log: %w", err)
 	}
 	defer r.log.Close()
 	r.log.Echo = t.Out
@@ -182,7 +182,7 @@ func (t *Task) Run(ctx context.Context) (Record, error) {
 		t.snapraidScrub(ctx, r)
 	}
 	if r.rec.Outcome == OutcomeRunning {
-		r.end(OutcomeFailed, Label(t.Op)+" ended without a result; read the log.")
+		r.end(OutcomeFailed, Label(t.Op)+" ended without a result. See the log.")
 	}
 	end := t.now()
 	fin := end.UTC()

@@ -211,7 +211,7 @@ func TestFolderOptionsAndCreate(t *testing.T) {
 		t.Errorf("inside a dataset: %+v", opts[1])
 	}
 	opts, _ = sys.FolderOptions(ctx, "/mnt/btr/data")
-	if opts[1].Available || !opts[2].Available || opts[2].CanLimit || !strings.Contains(opts[2].LimitReason, "never turns them on") {
+	if opts[1].Available || !opts[2].Available || opts[2].CanLimit || !strings.Contains(opts[2].LimitReason, "To set limits, turn them on") {
 		t.Errorf("btrfs: %+v", opts)
 	}
 	if _, err := sys.FolderOptions(ctx, "/mnt/tank/plain"); err == nil {
@@ -229,7 +229,7 @@ func TestFolderOptionsAndCreate(t *testing.T) {
 	if m := modeOf(t, sys, "/mnt/tank/media"); m.Perm() != 0o775 || m&os.ModeSetgid == 0 {
 		t.Errorf("mode %v", m)
 	}
-	wantInput(t, sys.CreateVolumeFolder(ctx, KindSubvolume, "/mnt/btr/data", "users", "2775", &limit), "never turns them on")
+	wantInput(t, sys.CreateVolumeFolder(ctx, KindSubvolume, "/mnt/btr/data", "users", "2775", &limit), "To set limits, turn them on")
 	wantInput(t, sys.CreateVolumeFolder(ctx, KindDataset, "/mnt/btr/data", "users", "2775", nil), "not ZFS")
 	tiny := int64(1000)
 	wantInput(t, sys.CreateVolumeFolder(ctx, KindDataset, "/mnt/tank/x", "users", "2775", &tiny), "from 1 MiB")
@@ -266,7 +266,7 @@ func TestSnapshotsOnFake(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Name != name {
 		t.Fatalf("%+v %v", list, err)
 	}
-	wantInput(t, sys.RemoveSnapshot(ctx, v, "autosnap_x"), "not made by diskyard")
+	wantInput(t, sys.RemoveSnapshot(ctx, v, "autosnap_x"), "wasn't made by diskyard")
 	if err := sys.RemoveSnapshot(ctx, v, name); err != nil {
 		t.Fatal(err)
 	}

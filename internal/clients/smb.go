@@ -21,10 +21,10 @@ import (
 var smbstatusArgs = []string{"--json"}
 
 const (
-	msgSambaMissing = "Samba is not installed (smbstatus was not found), so there are no SMB connections to list."
-	msgSambaOld     = "Samba on this server is too old to list connections (needs 4.17)."
-	msgSambaStopped = "Samba is not running, so no SMB clients are connected."
-	msgSambaBadJSON = "smbstatus printed output diskyard could not read, so SMB connections cannot be listed"
+	msgSambaMissing = "Samba isn't installed."
+	msgSambaOld     = "Samba is too old to list connections. It needs 4.17 or later."
+	msgSambaStopped = "Samba isn't running."
+	msgSambaBadJSON = "Couldn't read the output of smbstatus"
 )
 
 func probeSMB(ctx context.Context, r system.Runner) ([]SMBSession, Source, []string) {
@@ -36,7 +36,7 @@ func probeSMB(ctx context.Context, r system.Runner) ([]SMBSession, Source, []str
 	}
 	res, err := r.Run(ctx, "smbstatus", smbstatusArgs, "")
 	if err != nil {
-		src.Error = clean("Could not run smbstatus: " + err.Error())
+		src.Error = clean("Couldn't run smbstatus: " + err.Error())
 		return list, src, nil
 	}
 	out := strings.TrimSpace(res.Stdout)
@@ -55,7 +55,7 @@ func probeSMB(ctx context.Context, r system.Runner) ([]SMBSession, Source, []str
 		return list, src, nil
 	}
 	if len(res.Stdout) > maxSMBOutput {
-		src.Error = fmt.Sprintf("smbstatus printed more than %d MiB, which is more than diskyard reads, so SMB connections cannot be listed.", maxSMBOutput>>20)
+		src.Error = fmt.Sprintf("smbstatus printed more than %d MiB, too much to read.", maxSMBOutput>>20)
 		return list, src, nil
 	}
 	list, notes, err := parseSMBStatus(res.Stdout)
@@ -329,7 +329,7 @@ func parseSMBStatus(out string) ([]SMBSession, []string, error) {
 		notes = append(notes, fmt.Sprintf("Only the first %d SMB sessions are shown.", maxSessions))
 	}
 	if truncTcons || truncFiles {
-		notes = append(notes, "There are more share connections or open files than diskyard reads, so some shares or open-file counts may be missing.")
+		notes = append(notes, "Some shares or open-file counts may be missing because there are too many to list.")
 	}
 	return list, notes, nil
 }

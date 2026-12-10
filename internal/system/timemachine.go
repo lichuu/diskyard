@@ -90,7 +90,7 @@ func (s *System) avahiInstallHint(state string) string {
 	case ids["arch"]:
 		return "install it with \"pacman -S avahi\" and start it with \"systemctl enable --now avahi-daemon\""
 	}
-	return "install Avahi from your distribution's packages and start avahi-daemon"
+	return "install Avahi and start avahi-daemon"
 }
 
 // TimeMachineByHand is how to reach a Time Machine share from a Mac
@@ -100,8 +100,8 @@ func TimeMachineByHand(share string) string {
 	if share != "" {
 		example = "smb://192.0.2.10/" + share
 	}
-	return "A Mac can still use it without the announcement: in Finder choose Go, then Connect to Server, type the server's address and the share's name (such as " +
-		example + "), sign in, then choose the share in Time Machine settings."
+	return "To connect without the announcement, choose Go, then Connect to Server in Finder, enter " +
+		example + ", sign in, then pick the share in Time Machine settings."
 }
 
 // TimeMachine reports whether the shares named (the Time Machine shares,
@@ -125,7 +125,7 @@ func (s *System) TimeMachine(ctx context.Context, shares []string) TimeMachineSt
 		restart = "systemctl restart " + sambaUnit
 	}
 	if sambaUnit != "" && sambaActive != "active" {
-		st.Problems = append(st.Problems, fmt.Sprintf("Samba is not running; start it (systemctl enable --now %s).", sambaUnit))
+		st.Problems = append(st.Problems, fmt.Sprintf("Samba isn't running. Start it with systemctl enable --now %s.", sambaUnit))
 	}
 
 	if s.Runner.Has("smbd") {
@@ -137,7 +137,7 @@ func (s *System) TimeMachine(ctx context.Context, shares []string) TimeMachineSt
 		}
 	}
 	if st.SambaAvahi == "no" {
-		st.Problems = append(st.Problems, "This Samba was built without Avahi support, so it cannot announce Time Machine shares; use a Samba package built with Avahi, as Debian, Ubuntu and Arch ship it.")
+		st.Problems = append(st.Problems, "This Samba build has no Avahi support, so it can't announce Time Machine shares. Install a Samba package built with Avahi.")
 	}
 
 	// [global] as the person wrote it: testparm prints only what differs
@@ -149,10 +149,10 @@ func (s *System) TimeMachine(ctx context.Context, shares []string) TimeMachineSt
 				continue
 			}
 			if v, ok := sec.Get("multicast dns register"); ok && !yes(v) {
-				st.Problems = append(st.Problems, fmt.Sprintf("%s turns off Samba's announcements: remove \"multicast dns register = %s\" from its [global] section, then restart Samba (%s).", s.Cfg.SambaMain, v, restart))
+				st.Problems = append(st.Problems, fmt.Sprintf("%s turns off Samba's announcements. Remove \"multicast dns register = %s\" from [global], then restart Samba (%s).", s.Cfg.SambaMain, v, restart))
 			}
 			if v, ok := sec.Get("fruit:aapl"); ok && !yes(v) {
-				st.Problems = append(st.Problems, fmt.Sprintf("%s turns off Apple's SMB extensions, which Time Machine needs: remove \"fruit:aapl = %s\" from its [global] section, then restart Samba (%s).", s.Cfg.SambaMain, v, restart))
+				st.Problems = append(st.Problems, fmt.Sprintf("%s turns off Apple's SMB extensions, which Time Machine needs. Remove \"fruit:aapl = %s\" from [global], then restart Samba (%s).", s.Cfg.SambaMain, v, restart))
 			}
 			netbios, _ = sec.Get("netbios name")
 		}
@@ -166,7 +166,7 @@ func (s *System) TimeMachine(ctx context.Context, shares []string) TimeMachineSt
 		st.Avahi = active
 	}
 	if st.Avahi != "active" && st.Avahi != "unknown" {
-		st.Problems = append(st.Problems, fmt.Sprintf("Avahi, which Samba announces shares through, is not running: %s, then restart Samba (%s).", s.avahiInstallHint(st.Avahi), restart))
+		st.Problems = append(st.Problems, fmt.Sprintf("Avahi isn't running. To fix it, %s, then restart Samba (%s).", s.avahiInstallHint(st.Avahi), restart))
 	}
 
 	if st.Avahi == "active" && s.Runner.Has("avahi-browse") {
@@ -197,15 +197,15 @@ func (s *System) TimeMachine(ctx context.Context, shares []string) TimeMachineSt
 		st.Message = fmt.Sprintf("Macs will not find %s on their own. %s", what, strings.Join(st.Problems, " "))
 	case st.Announced == nil:
 		st.State = TMProbably
-		st.Message = fmt.Sprintf("Samba and Avahi are in place, so Macs should find %s once Samba has restarted after it was turned on; Samba announces Time Machine shares only when it starts (%s). diskyard cannot check what is announced unless avahi-browse is installed (the avahi-utils package on Debian and Ubuntu).", what, restart)
+		st.Message = fmt.Sprintf("Macs should find %s once Samba has restarted (%s). Install avahi-utils to check what's announced.", what, restart)
 	case len(missing) > 0:
 		st.State = TMRestart
-		st.Message = fmt.Sprintf("Samba is not announcing %s yet: it announces Time Machine shares only when it starts. Restart Samba (%s) so Macs find it; anyone connected is cut off for a moment.", strings.Join(missing, ", "), restart)
+		st.Message = fmt.Sprintf("Samba isn't announcing %s yet. Restart Samba (%s) so Macs find it. Connected clients drop for a moment.", strings.Join(missing, ", "), restart)
 	default:
 		st.State = TMAdvertised
-		st.Message = "This server is announcing its Time Machine shares, so Macs on this network find them in Time Machine settings."
+		st.Message = "This server is announcing its Time Machine shares."
 		if len(st.Shares) == 1 {
-			st.Message = fmt.Sprintf("This server is announcing %s, so Macs on this network find it in Time Machine settings.", what)
+			st.Message = fmt.Sprintf("This server is announcing %s.", what)
 		}
 	}
 	return st

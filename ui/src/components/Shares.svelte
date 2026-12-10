@@ -57,7 +57,7 @@
   function remoteDown(s: Share): string {
     const r = remotes.find((r) => s.path === r.mountPoint || s.path.startsWith(r.mountPoint + '/'));
     if (!r || r.state === 'connected' || r.state === 'waiting') return '';
-    return `On ${r.mountPoint} from ${r.server}, which is not connected: nobody can reach this share until it is.`;
+    return `On ${r.mountPoint} from ${r.server}, which isn’t connected.`;
   }
 
   // A share asked for from the Go to box.
@@ -85,7 +85,7 @@
 <div class="heading">
   <div>
     <h1>Shares</h1>
-    <p>Each share is a folder on this server and who may reach it.</p>
+    <p>Folders shared over SMB and NFS.</p>
   </div>
   <div class="spacer"></div>
   {#if data.shares.length}
@@ -98,9 +98,9 @@
     <div class="empty">
       <h2>No shares yet</h2>
       {#if canChange()}
-        <p>Pick a folder inside {list(data.shareRoots)} and choose who can open it over SMB, NFS or both.</p>
+        <p>Share a folder inside {list(data.shareRoots)} over SMB, NFS or both.</p>
       {:else}
-        <p>Nothing on this server is shared over SMB or NFS.</p>
+        <p>Nothing is shared yet.</p>
       {/if}
       {#if canChange()}<button class="btn primary" type="button" onclick={() => (editing = { share: null })}>New share</button>{/if}
     </div>

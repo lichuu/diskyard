@@ -93,15 +93,15 @@ func ReadHealth(ctx context.Context, r system.Runner, now func() time.Time) Heal
 func ParseHealthFile(data []byte, now time.Time) (HealthFile, error) {
 	var f HealthFile
 	if len(data) > MaxHealthFile {
-		return f, fmt.Errorf("it is larger than %d KiB", MaxHealthFile>>10)
+		return f, fmt.Errorf("it's larger than %d KiB", MaxHealthFile>>10)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
-		return HealthFile{}, fmt.Errorf("it is not a valid report: %w", err)
+		return HealthFile{}, fmt.Errorf("it isn't a valid report: %w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return HealthFile{}, errors.New("it is not a valid report: there is more after the report")
+		return HealthFile{}, errors.New("it isn't a valid report: there's data after the report")
 	}
 	if err := f.check(now); err != nil {
 		return HealthFile{}, err
@@ -111,16 +111,16 @@ func ParseHealthFile(data []byte, now time.Time) (HealthFile, error) {
 
 func (f *HealthFile) check(now time.Time) error {
 	if f.Version != HealthFileVersion {
-		return fmt.Errorf("it is version %d, and this diskyard reads version %d; install the same diskyard binary for both units", f.Version, HealthFileVersion)
+		return fmt.Errorf("it's version %d, but this diskyard reads version %d. Install the same diskyard binary for both units", f.Version, HealthFileVersion)
 	}
 	if f.ReadAt.IsZero() {
-		return errors.New("it does not say when it was read")
+		return errors.New("it doesn't say when it was read")
 	}
 	if f.ReadAt.After(now.Add(5 * time.Minute)) {
-		return fmt.Errorf("it says it was read at %s, which is in the future", f.ReadAt.UTC().Format(time.RFC3339))
+		return fmt.Errorf("its read time, %s, is in the future", f.ReadAt.UTC().Format(time.RFC3339))
 	}
 	if !cleanText(f.LsblkError, maxHealthText) || !cleanText(f.SmartctlError, maxHealthText) {
-		return errors.New("a note in it is too long or holds control characters")
+		return errors.New("a note in it is too long or has control characters")
 	}
 	if len(f.Disks) > maxItems {
 		return fmt.Errorf("it lists more than %d disks", maxItems)
@@ -129,11 +129,11 @@ func (f *HealthFile) check(now time.Time) error {
 	for i, d := range f.Disks {
 		switch {
 		case !devPathRe.MatchString(d.Path):
-			return fmt.Errorf("disk %d has a path of an unexpected form", i+1)
+			return fmt.Errorf("disk %d has an unexpected path", i+1)
 		case seen[d.Path]:
 			return fmt.Errorf("it lists %s twice", d.Path)
 		case d.Name == "" || !cleanText(d.Name, maxHealthName) || !cleanText(d.Serial, maxHealthName):
-			return fmt.Errorf("the name or serial of %s is empty, too long or holds control characters", d.Path)
+			return fmt.Errorf("the name or serial of %s is empty, too long or has control characters", d.Path)
 		}
 		seen[d.Path] = true
 		if h := d.Health; h != nil {
@@ -143,11 +143,11 @@ func (f *HealthFile) check(now time.Time) error {
 				return fmt.Errorf("the health of %s has an unknown status", d.Path)
 			}
 			if !cleanText(h.Error, maxHealthText) || !cleanText(h.Note, maxHealthText) {
-				return fmt.Errorf("the health error of %s is too long or holds control characters", d.Path)
+				return fmt.Errorf("the health error of %s is too long or has control characters", d.Path)
 			}
 		}
 		if d.Health != nil && !f.SmartctlInstalled {
-			return fmt.Errorf("it gives the health of %s but says smartctl is not installed", d.Path)
+			return fmt.Errorf("it gives the health of %s but says smartctl isn't installed", d.Path)
 		}
 	}
 	return nil

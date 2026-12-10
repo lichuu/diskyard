@@ -107,9 +107,9 @@ func SplitSnapshotPath(rel string) ([]string, error) {
 	for _, c := range comps {
 		switch {
 		case c == "":
-			return nil, &InputError{fmt.Sprintf("%q has an empty part; give a path such as Projects/report.docx.", rel)}
+			return nil, &InputError{fmt.Sprintf("%q has an empty part.", rel)}
 		case c == "." || c == "..":
-			return nil, &InputError{fmt.Sprintf("%q holds %q; give the path inside the snapshot without . or .. parts.", rel, c)}
+			return nil, &InputError{fmt.Sprintf("%q holds %q. Give the path without . or .. parts.", rel, c)}
 		case len(c) > 255:
 			return nil, &InputError{"A name in the path is longer than 255 bytes."}
 		}
@@ -161,11 +161,11 @@ func openBelow(dir int, comps []string, where string) (int, error) {
 			case errors.Is(err, syscall.ENOENT):
 				return -1, &RestoreNotFound{fmt.Sprintf("%s is not in %s.", shown, where)}
 			case isLink:
-				return -1, &InputError{fmt.Sprintf("%s in %s is a symbolic link; diskyard never follows links there.", shown, where)}
+				return -1, &InputError{fmt.Sprintf("%s in %s is a symbolic link, which isn't followed.", shown, where)}
 			case errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
 				return -1, &InputError{fmt.Sprintf("%s in %s is not a folder.", shown, where)}
 			}
-			return -1, fmt.Errorf("could not open %s in %s: %w", shown, where, err)
+			return -1, fmt.Errorf("couldn't open %s in %s: %w", shown, where, err)
 		}
 		_ = syscall.Close(fd) // read-only
 		fd = next
@@ -184,7 +184,7 @@ func (s *System) openSnapshot(v Volume, snapshot string, comps []string) (int, e
 	if err != nil {
 		var in *InputError
 		if errors.As(err, &in) && strings.HasSuffix(in.Msg, " does not exist") {
-			return -1, &RestoreNotFound{fmt.Sprintf("The files of snapshot %s cannot be found at %s.", snapshot, top)}
+			return -1, &RestoreNotFound{fmt.Sprintf("Couldn't find the files of snapshot %s at %s.", snapshot, top)}
 		}
 		return -1, err
 	}
@@ -232,7 +232,7 @@ func (s *System) ListSnapshotFolder(v Volume, snapshot, rel string) (SnapshotFol
 			break
 		}
 		if err != nil {
-			return out, s.scrub(fmt.Errorf("could not list the snapshot's folder: %w", err))
+			return out, s.scrub(fmt.Errorf("couldn't list the snapshot's folder: %w", err))
 		}
 	}
 	if len(items) >= maxSnapshotScan {
@@ -335,15 +335,15 @@ func (s *System) openRestore(r RestoreSpec) (*restoreWays, error) {
 		return nil, err
 	}
 	if len(comps) == 0 {
-		return nil, &InputError{"Choose a file or folder in the snapshot to restore; diskyard does not roll a whole share back."}
+		return nil, &InputError{"Choose a file or folder to restore, not the whole share."}
 	}
 	if dir := SnapshotDir(r.Volume); dir != "" && comps[0] == strings.Split(dir, "/")[0] {
-		return nil, &InputError{fmt.Sprintf("%s holds snapshots, not files of the share; it cannot be restored.", comps[0])}
+		return nil, &InputError{fmt.Sprintf("%s holds snapshots, not share files, and can't be restored.", comps[0])}
 	}
 	parent, name := comps[:len(comps)-1], comps[len(comps)-1]
 	w.plan = RestorePlan{Into: strings.Join(parent, "/"), Name: name}
 	if strings.HasPrefix(name, RestoreStagingPrefix) {
-		return nil, &InputError{fmt.Sprintf("%s is a copy diskyard was making when the snapshot was taken; it is not restored.", name)}
+		return nil, &InputError{fmt.Sprintf("%s is an unfinished restore copy and can't be restored.", name)}
 	}
 	if w.src, err = s.openSnapshot(r.Volume, r.Snapshot, parent); err != nil {
 		return nil, err
@@ -354,12 +354,12 @@ func (s *System) openRestore(r RestoreSpec) (*restoreWays, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, &RestoreNotFound{fmt.Sprintf("%s is not in the snapshot.", r.Path)}
 		}
-		return nil, fmt.Errorf("could not look at %s in the snapshot: %w", r.Path, err)
+		return nil, fmt.Errorf("couldn't read %s in the snapshot: %w", r.Path, err)
 	}
 	w.plan.Kind = entryKind(fi.Mode())
 	if w.plan.Kind == EntryOther {
 		w.close()
-		return nil, &InputError{fmt.Sprintf("%s is not a file, folder or link (a device, pipe or socket); diskyard restores only those.", r.Path)}
+		return nil, &InputError{fmt.Sprintf("%s isn't a file, folder or link, so it can't be restored.", r.Path)}
 	}
 	share, err := s.openDir(r.Volume.Path)
 	if err != nil {
@@ -372,7 +372,7 @@ func (s *System) openRestore(r RestoreSpec) (*restoreWays, error) {
 		w.close()
 		var nf *RestoreNotFound
 		if errors.As(err, &nf) {
-			return nil, &InputError{fmt.Sprintf("The folder %s is no longer in the share, so %s has nowhere to go back to; restore the folder itself instead.", w.plan.Into, name)}
+			return nil, &InputError{fmt.Sprintf("The folder %s is no longer in the share. Restore the folder instead of %s.", w.plan.Into, name)}
 		}
 		return nil, err
 	}
@@ -409,7 +409,7 @@ func (s *System) Restore(ctx context.Context, r RestoreSpec, say func(string)) (
 	src := fdPath(w.src) + "/" + w.plan.Name
 	need, err := treeSize(ctx, src)
 	if err != nil {
-		return done, s.scrub(fmt.Errorf("could not measure %s in the snapshot: %w", r.Path, err))
+		return done, s.scrub(fmt.Errorf("couldn't measure %s in the snapshot: %w", r.Path, err))
 	}
 	done.Bytes = need
 	say(fmt.Sprintf("%s is a %s of %s", r.Path, w.plan.Kind, SizeWords(need)))
@@ -427,7 +427,7 @@ func (s *System) Restore(ctx context.Context, r RestoreSpec, say func(string)) (
 			if w.plan.Into != "" {
 				where = w.plan.Into
 			}
-			return done, &InputError{fmt.Sprintf("%s needs about %s, and %s has only %s free. Make room first, or restore something smaller.", w.plan.Name, SizeWords(need), where, SizeWords(free))}
+			return done, &InputError{fmt.Sprintf("%s needs about %s, but %s has only %s free. Make room first, or restore something smaller.", w.plan.Name, SizeWords(need), where, SizeWords(free))}
 		}
 	}
 	final, err := s.viaStaging(w.dst, w.plan.Into, func(staging string) {
@@ -466,18 +466,18 @@ func (s *System) viaStaging(dst int, into string, onStaging func(staging string)
 	}
 	onStaging(staging)
 	if err := syscall.Mkdirat(dst, staging, 0o700); err != nil {
-		return "", s.scrub(fmt.Errorf("could not make a folder to copy into: %w", err))
+		return "", s.scrub(fmt.Errorf("couldn't make a folder to copy into: %w", err))
 	}
 	stage, err := syscall.Openat(dst, staging, dirOpenFlags, 0)
 	if err != nil {
 		_ = syscall.Rmdir(fdPath(dst) + "/" + staging)
-		return "", s.scrub(fmt.Errorf("could not open the folder to copy into: %w", err))
+		return "", s.scrub(fmt.Errorf("couldn't open the folder to copy into: %w", err))
 	}
 	defer func() { _ = syscall.Close(stage) }() // read-only
 	cleanup := func(failure error) error {
 		rmErr := os.RemoveAll(fdPath(dst) + "/" + staging)
 		if rmErr != nil {
-			return s.scrub(fmt.Errorf("%w; the partial copy could not be removed (%v), so %s is left in the share", failure, rmErr, joinRel(into, staging)))
+			return s.scrub(fmt.Errorf("%w. The partial copy couldn't be removed (%v) and is left at %s", failure, rmErr, joinRel(into, staging)))
 		}
 		return s.scrub(failure)
 	}
@@ -493,7 +493,7 @@ func (s *System) viaStaging(dst int, into string, onStaging func(staging string)
 	// What is left is the private folder, empty or holding only the empty
 	// folders a backup restored on the way (restic restores the full path).
 	if err := os.RemoveAll(fdPath(dst) + "/" + staging); err != nil {
-		say(fmt.Sprintf("the empty folder %s could not be removed: %v", joinRel(into, staging), err))
+		say(fmt.Sprintf("couldn't remove the empty folder %s: %v", joinRel(into, staging), err))
 	}
 	return final, nil
 }
@@ -543,7 +543,7 @@ func treeSize(ctx context.Context, path string) (int64, error) {
 func freeBytes(fd int, v Volume) (int64, error) {
 	var st syscall.Statfs_t
 	if err := syscall.Fstatfs(fd, &st); err != nil {
-		return 0, fmt.Errorf("could not read the free space of the share: %w", err)
+		return 0, fmt.Errorf("couldn't read the share's free space: %w", err)
 	}
 	free := int64(st.Bavail) * st.Bsize
 	if v.LimitBytes != nil && v.UsedBytes != nil {
@@ -680,13 +680,13 @@ func placeNoReplace(from, to int, name, kind string, taken *time.Time, source st
 		case errors.Is(err, syscall.EEXIST), errors.Is(err, syscall.ENOTEMPTY):
 			continue
 		}
-		return "", fmt.Errorf("could not give the copy its name %s: %w", cand, err)
+		return "", fmt.Errorf("couldn't rename the copy to %s: %w", cand, err)
 	}
 	what := "snapshots"
 	if source != "" {
 		what = source + "s"
 	}
-	return "", &InputError{fmt.Sprintf("%s and %d copies of it from %s are in the way; tidy some up and restore again.", name, maxRestoreNames-1, what)}
+	return "", &InputError{fmt.Sprintf("%s and %d earlier copies from %s are in the way. Remove some and try again.", name, maxRestoreNames-1, what)}
 }
 
 func placeFallback(from, to int, name, cand, kind string) error {

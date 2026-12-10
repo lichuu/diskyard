@@ -105,7 +105,7 @@
     if (!s || !dest) return;
     const ok = await confirm(
       `Restore ${shown(e.name)}?`,
-      `${shown(e.name)} from ${dayTime(files?.taken ?? s.time)} will be put in ${dest}. Nothing that is there now is changed.`,
+      `${shown(e.name)} from ${dayTime(files?.taken ?? s.time)} goes to ${dest}. Existing files aren’t replaced.`,
       'Restore',
     );
     if (!ok) return;
@@ -121,11 +121,11 @@
   }
 
   async function stop() {
-    const ok = await confirm('Stop the restore?', 'restic stops, and what it restored so far is removed. Nothing in the share is changed.', 'Stop the restore');
+    const ok = await confirm('Stop the restore?', 'Files restored so far are removed. Nothing in the share changes.', 'Stop the restore');
     if (!ok) return;
     try {
       await api('POST', `${base}/restore/stop`);
-      toast('Stopping the restore');
+      toast('Stopping restore');
       await readRestore();
     } catch (err) {
       fail(err);
@@ -142,9 +142,9 @@
   const parts = $derived(folder === '/' ? [] : folder.slice(1).split('/'));
 </script>
 
-<Modal kind="joblog" label={`Get files back from ${backup}`} {onclose}>
+<Modal kind="joblog" label={`Restore files from ${backup}`} {onclose}>
   <div class="bar">
-    <h2>Get files back from {backup}</h2>
+    <h2>Restore files from {backup}</h2>
     <div class="spacer"></div>
     <button class="btn quiet" type="button" onclick={onclose}>Close</button>
   </div>
@@ -156,7 +156,7 @@
           <div>
             <p><b>Restoring {shown(baseName(latest.path))}</b> into <span class="path">{latest.to}</span></p>
             <p class="small muted">{progressWords(latest)}</p>
-            <div class="meter" role="progressbar" aria-label="How much is restored" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent(latest)}><span style:width={`${percent(latest)}%`}></span></div>
+            <div class="meter" role="progressbar" aria-label="Restore progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent(latest)}><span style:width={`${percent(latest)}%`}></span></div>
           </div>
           <button class="btn danger" type="button" onclick={stop}>Stop</button>
         </div>
@@ -168,10 +168,10 @@
     {#if error}
       <p class="error">{error}</p>
     {:else if !view}
-      <p class="muted">Reading the snapshots…</p>
+      <p class="muted">Loading snapshots…</p>
     {:else if browsing}
       {@const taken = files?.taken ?? browsing.time}
-      <nav class="crumbs" aria-label="Where in the snapshot">
+      <nav class="crumbs" aria-label="Snapshot path">
         <button class="btn quiet" type="button" onclick={back}>All snapshots</button>
         <span aria-hidden="true">/</span>
         {#if parts.length}
@@ -188,18 +188,18 @@
           {/if}
         {/each}
       </nav>
-      <p class="small muted">As it was {ago(taken)}, on {whenShort(taken)}, from {browsing.host}. Read-only.</p>
+      <p class="small muted">Taken {ago(taken)} ({whenShort(taken)}) on {browsing.host}. Read-only.</p>
       {#if files}
         <div class="dest">
           {#if dest}
             <p class="small">Restores go to <span class="path">{dest}</span>{chosen ? '' : ', where they came from'}.</p>
           {:else}
-            <p class="small">The folder this came from is not in a share now, or is gone. Choose a folder of a share to put what you restore in.</p>
+            <p class="small">The original folder isn’t in a share anymore. Choose a folder to restore into.</p>
           {/if}
           <div class="acts">
             <button class="btn" type="button" onclick={() => (picking = true)}>Choose a folder</button>
             {#if chosen && files.original}
-              <button class="btn quiet" type="button" onclick={() => (chosen = null)}>Back to where it came from</button>
+              <button class="btn quiet" type="button" onclick={() => (chosen = null)}>Use original folder</button>
             {/if}
           </div>
         </div>
@@ -207,9 +207,9 @@
       {#if filesError}
         <p class="error">{filesError}</p>
       {:else if !files}
-        <p class="muted">Reading the snapshot…</p>
+        <p class="muted">Loading snapshot…</p>
       {:else if !files.entries?.length}
-        <p class="muted">This folder is empty in the snapshot.</p>
+        <p class="muted">This folder is empty.</p>
       {:else}
         <ul class="snaplist filelist">
           {#each files.entries as e, i (i)}
@@ -221,7 +221,7 @@
                 {:else}
                   {shown(e.name)}
                 {/if}
-                {#if !e.canRestore && e.kind !== 'other'}<small>Restore the folder that holds it</small>{/if}
+                {#if !e.canRestore && e.kind !== 'other'}<small>Restore the parent folder</small>{/if}
               </span>
               <span class="meta muted">
                 <span class="kind">{kindWords[e.kind] ?? e.kind}</span>
@@ -244,11 +244,11 @@
       {/if}
     {:else}
       <details>
-        <summary>How getting files back works</summary>
-        <p>Open a snapshot and go to the file or folder. It goes back to the folder it came from when that folder is still in a share, or to a folder you choose. Nothing that is there is replaced: if the name is taken, the restored one goes beside it with the snapshot’s date in its name. <a href="#/help/backups/getting-files-back">Help</a></p>
+        <summary>How restoring works</summary>
+        <p>Files go back to their original folder, or to one you choose. Nothing is overwritten. If the name is taken, the snapshot’s date is added to it. <a href="#/help/backups/restoring-files">Help</a></p>
       </details>
       {#if !list.length}
-        <p class="muted">{backup} has no snapshots yet.</p>
+        <p class="muted">No snapshots yet.</p>
       {:else}
         <ul class="snaplist bsnaps">
           {#each list as s (s.id)}

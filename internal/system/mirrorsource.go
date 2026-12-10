@@ -28,7 +28,7 @@ func (s *System) CheckMirrorSourceReady(ctx context.Context, path string) error 
 	if mp, err := s.unmountedFstab(path); err != nil {
 		return err
 	} else if mp != "" {
-		return &InputError{fmt.Sprintf("%s is under %s, which /etc/fstab mounts but is not mounted now; mount it, then run the mirror again", path, mp)}
+		return &InputError{fmt.Sprintf("%s is under %s, which is in /etc/fstab but isn't mounted. Mount it, then run the mirror again", path, mp)}
 	}
 	type answer struct{ err error }
 	done := make(chan answer, 1)
@@ -43,9 +43,9 @@ func (s *System) CheckMirrorSourceReady(ctx context.Context, path string) error 
 		names, err := f.Readdirnames(1)
 		switch {
 		case errors.Is(err, io.EOF) || (err == nil && len(names) == 0):
-			done <- answer{&InputError{fmt.Sprintf("%s is empty, so mirroring it could empty the copy too; if it should be empty, mirror another folder", path)}}
+			done <- answer{&InputError{fmt.Sprintf("%s is empty, so it wasn't mirrored. Mirroring it could empty the destination", path)}}
 		case err != nil:
-			done <- answer{s.scrub(fmt.Errorf("%s cannot be read: %w", path, err))}
+			done <- answer{s.scrub(fmt.Errorf("%s can't be read: %w", path, err))}
 		default:
 			done <- answer{nil}
 		}
@@ -56,7 +56,7 @@ func (s *System) CheckMirrorSourceReady(ctx context.Context, path string) error 
 	case a := <-done:
 		return a.err
 	case <-t.C:
-		return &InputError{fmt.Sprintf("%s did not answer within %s (a network share or disk that hangs?); fix it, then run the mirror again", path, MirrorSourceWait)}
+		return &InputError{fmt.Sprintf("%s didn't answer within %s. Check the disk or network share it's on, then run the mirror again", path, MirrorSourceWait)}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -72,14 +72,14 @@ func (s *System) unmountedFstab(path string) (string, error) {
 		return "", nil
 	}
 	if err != nil {
-		return "", s.scrub(fmt.Errorf("/etc/fstab cannot be read: %w", err))
+		return "", s.scrub(fmt.Errorf("/etc/fstab can't be read: %w", err))
 	}
 	info, err := os.ReadFile(s.HostPath("/proc/self/mountinfo"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {
-		return "", s.scrub(fmt.Errorf("/proc/self/mountinfo cannot be read: %w", err))
+		return "", s.scrub(fmt.Errorf("/proc/self/mountinfo can't be read: %w", err))
 	}
 	return UnmountedFstab(path, fstab, info), nil
 }

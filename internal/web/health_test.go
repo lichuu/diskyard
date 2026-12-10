@@ -68,7 +68,7 @@ func TestDemoStorage(t *testing.T) {
 	if err := json.Unmarshal(body, &v); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Disk sdc (WDC WD80EFZZ-68BTXN0, serial WD-DEMO0003) has reallocated 8 sectors; replace it if the number keeps growing."}
+	want := []string{"Disk sdc (WDC WD80EFZZ-68BTXN0, serial WD-DEMO0003) has reallocated 8 sectors. Replace it if the count keeps growing."}
 	if !reflect.DeepEqual(v.Problems, want) {
 		t.Errorf("problems: %q", v.Problems)
 	}
@@ -166,7 +166,7 @@ func TestDemoBackups(t *testing.T) {
 		t.Errorf("local: %+v", local)
 	}
 	if len(v.Problems) != 1 || v.Problems[0].Key != "backup:local:stale" ||
-		!strings.HasPrefix(v.Problems[0].Message, "Backup local is stale: Last backup 4 days ago") {
+		!strings.HasPrefix(v.Problems[0].Message, "Backup local is out of date. Last backup 4 days ago") {
 		t.Errorf("problems: %+v", v.Problems)
 	}
 	cover := map[string]string{}

@@ -90,7 +90,7 @@
         if (mv.running) continue;
         const c = mv.lastCheck;
         if (c && c.outcome === 'ok' && c.mode === 'mirror' && mv.checkCurrent) check = c;
-        else checkError = c?.result || 'The check did not finish. Look at its log under History and log.';
+        else checkError = c?.result || 'The dry run didn’t finish. See History and log.';
         break;
       }
     } catch (err) {
@@ -108,19 +108,19 @@
   async function save(e: SubmitEvent) {
     e.preventDefault();
     error = '';
-    if (!m.name.trim()) error = 'Type a name for the mirror.';
-    else if (!m.folder.trim()) error = 'Choose the folder to mirror.';
-    else if (!m.remote) error = 'Choose where the copy goes. If the storage is not listed, add it first.';
-    else if (switching && !sameWhat) error = 'Save the other changes first, with the mirror still a copy. Then check what would change as a mirror, and switch it.';
-    else if (switching && !check) error = 'Check what it would delete first.';
-    else if (switching && !seen) error = 'Tick the box to say you have read what it would delete.';
+    if (!m.name.trim()) error = 'Enter a name.';
+    else if (!m.folder.trim()) error = 'Choose a folder.';
+    else if (!m.remote) error = 'Choose the storage. Add it first if it isn’t listed.';
+    else if (switching && !sameWhat) error = 'Save your other changes first, then do a dry run as a mirror.';
+    else if (switching && !check) error = 'Do a dry run first.';
+    else if (switching && !seen) error = 'Tick the box to confirm the deletions.';
     if (error) return;
     saving = true;
     try {
       const saved = isNew
         ? await api<MirrorInput>('POST', 'settings/mirrors', body())
         : await api<MirrorInput>('PUT', `settings/mirrors/${encodeURIComponent(e0!.name)}`, body());
-      toast(isNew ? `Added ${saved.name}; it first runs at its next scheduled time` : `Saved ${saved.name}`);
+      toast(isNew ? `Added ${saved.name}` : `Saved ${saved.name}`);
       onsaved();
       onclose();
     } catch (err) {
@@ -142,17 +142,17 @@
   <form class="settings-form mirror-form" onsubmit={save} novalidate>
     <h2>{title}</h2>
     {#if !rclone.installed}
-      <div class="notice"><strong>rclone is not installed, so this mirror cannot run yet.</strong><span>Install it on the server: <span class="path">apt install rclone</span>, or <span class="path">pacman -S rclone</span> on Arch. diskyard needs rclone {rclone.minVersion} or later.</span></div>
+      <div class="notice"><strong>rclone isn’t installed.</strong><span>Mirrors need rclone {rclone.minVersion} or later on the server. <a href="#/help/mirrors/installing-rclone" target="_blank" rel="noopener">How to install it</a></span></div>
     {/if}
     {#if isNew}
-      <p class="small muted">A mirror keeps a copy of one folder at a cloud provider. It is not a backup: it keeps no history. <a href="#/help/mirrors" target="_blank" rel="noopener">Help</a></p>
+      <p class="small muted">A mirror keeps no history, so it isn’t a backup. <a href="#/help/mirrors" target="_blank" rel="noopener">Help</a></p>
     {/if}
-    <Field label="Name" bind:value={m.name} hint={isNew ? 'Letters, digits, dots, dashes and underscores. It cannot be changed later.' : 'A mirror’s name cannot be changed.'} maxlength={63} readonly={!isNew} required />
+    <Field label="Name" bind:value={m.name} hint={isNew ? 'Letters, digits, dots, dashes and underscores. Can’t be changed later.' : 'Can’t be changed.'} maxlength={63} readonly={!isNew} required />
 
     <div class="source">
       <label class="field"><span>Folder</span>
         <input type="text" bind:value={m.folder} aria-label="Folder" spellcheck="false" autocomplete="off" placeholder={roots[0] ? `${roots[0]}/…` : '/srv/…'} />
-        <span class="hint">A share’s folder, or a folder inside one.</span>
+        <span class="hint">A share or a folder inside one.</span>
       </label>
       <div class="acts"><button class="btn" type="button" onclick={() => (picking = true)} aria-label="Choose the folder">Choose…</button></div>
     </div>
@@ -160,32 +160,32 @@
     <div class="pair destpair">
       <label class="field"><span>Storage</span>
         <select bind:value={m.remote} aria-label="Storage">
-          {#if !remotes.length}<option value="">None set up yet</option>{/if}
+          {#if !remotes.length}<option value="">None yet</option>{/if}
           {#each remotes as r (r)}<option value={r}>{r}</option>{/each}
           {#if m.remote && !remotes.includes(m.remote)}<option value={m.remote}>{m.remote} (not found)</option>{/if}
         </select>
       </label>
-      <label class="field"><span>Path there</span>
-        <input type="text" bind:value={m.path} aria-label="Path there" spellcheck="false" autocomplete="off" placeholder="bucket/folder" />
+      <label class="field"><span>Path</span>
+        <input type="text" bind:value={m.path} aria-label="Path" spellcheck="false" autocomplete="off" placeholder="bucket/folder" />
       </label>
     </div>
     <p class="hint destline">
-      {#if m.remote && m.path.trim()}Copies to <span class="path">{destination}</span>.{' '}{/if}<button class="linkish" type="button" onclick={onaddremote}>Add B2 or S3 storage</button>; other providers are set up with <span class="path">rclone config</span>.
+      {#if m.remote && m.path.trim()}Copies to <span class="path">{destination}</span>.{' '}{/if}<button class="linkish" type="button" onclick={onaddremote}>Add B2 or S3 storage</button>, or use <span class="path">rclone config</span> for other providers.
     </p>
 
     <fieldset class="modes">
       <legend>Mode</legend>
-      <label class="check"><input type="radio" name="mode" value="copy" bind:group={m.mode} /> <span><strong>Copy</strong>: new and changed files are copied. Nothing is ever deleted there.</span></label>
-      <label class="check"><input type="radio" name="mode" value="mirror" bind:group={m.mode} disabled={isNew} /> <span><strong>Mirror</strong>: files gone from the folder are deleted there too, so it matches the folder.</span></label>
-      {#if isNew}<p class="hint">A new mirror starts as a copy. Once it has run, check what it would delete as a mirror, then switch it here.</p>{/if}
+      <label class="check"><input type="radio" name="mode" value="copy" bind:group={m.mode} /> <span><strong>Copy</strong>: copies new and changed files. Never deletes anything there.</span></label>
+      <label class="check"><input type="radio" name="mode" value="mirror" bind:group={m.mode} disabled={isNew} /> <span><strong>Mirror</strong>: also deletes files that are deleted here.</span></label>
+      {#if isNew}<p class="hint">New mirrors start as a copy. After the first run, do a dry run as a mirror, then switch.</p>{/if}
     </fieldset>
 
     {#if switching}
       <div class="mirror-switch" role="group" aria-label="What it would delete">
         {#if !sameWhat}
-          <p class="small bad">Save the other changes first, with the mirror still a copy. Then check what would change as a mirror, and switch it.</p>
+          <p class="small bad">Save your other changes first, then do a dry run as a mirror.</p>
         {:else if check}
-          <p class="small">Checked {ago(check.finished)}: {check.result}</p>
+          <p class="small">Dry run {ago(check.finished)}: {check.result}</p>
           {#if check.items?.some((it) => it.action === 'delete')}
             <table class="history mirror-items">
               <thead><tr><th>What</th><th>File</th><th>Size</th></tr></thead>
@@ -195,13 +195,13 @@
                 {/each}
               </tbody>
             </table>
-            {#if deletes > check.items.filter((it) => it.action === 'delete').length}<p class="muted small">Only the first names are listed.</p>{/if}
+            {#if deletes > check.items.filter((it) => it.action === 'delete').length}<p class="muted small">Only the first files are listed.</p>{/if}
           {/if}
-          <label class="check"><input type="checkbox" bind:checked={seen} /> {deletes ? `I have read this. Delete ${deletes.toLocaleString()} file${deletes === 1 ? '' : 's'} there at the next run.` : 'I have read this. Nothing would be deleted now.'}</label>
-          <button class="btn quiet" type="button" disabled={checking} onclick={runCheck}>Check again</button>
+          <label class="check"><input type="checkbox" bind:checked={seen} /> {deletes ? `I’ve read this. Delete ${deletes.toLocaleString()} file${deletes === 1 ? '' : 's'} at the next run.` : 'I’ve read this. Nothing would be deleted.'}</label>
+          <button class="btn quiet" type="button" disabled={checking} onclick={runCheck}>Dry run again</button>
         {:else}
-          <p class="small">Before {e0?.name} deletes anything at the destination, see what it would delete. Nothing changes there during a check.</p>
-          <button class="btn" type="button" disabled={checking} onclick={runCheck}>{checking ? 'Checking…' : 'Check what would change as a mirror'}</button>
+          <p class="small">Do a dry run to see what {e0?.name} would delete.</p>
+          <button class="btn" type="button" disabled={checking} onclick={runCheck}>{checking ? 'Running…' : 'Dry run as a mirror'}</button>
           {#if checkError}<p class="small bad" role="status">{checkError}</p>{/if}
         {/if}
       </div>
@@ -233,12 +233,12 @@
     <details class="more">
       <summary>More</summary>
       {#if m.mode === 'mirror'}
-        <Field label="Most deletions in one run" bind:value={m.maxDelete} hint={`0 to 1,000,000. A run that would delete more stops and asks. Empty: ${settings.defaultMaxDelete.toLocaleString()}.`} inputmode="numeric" maxlength={7} />
+        <Field label="Delete limit" bind:value={m.maxDelete} hint={`Per run, 0 to 1,000,000. Default ${settings.defaultMaxDelete.toLocaleString()}.`} inputmode="numeric" maxlength={7} />
       {/if}
-      <Field label="Upload limit" bind:value={m.limit} hint="Optional, in KiB per second." inputmode="numeric" maxlength={9} />
-      <label class="field"><span>Leave out</span>
+      <Field label="Upload limit" bind:value={m.limit} hint="KiB/s. Optional." inputmode="numeric" maxlength={9} />
+      <label class="field"><span>Excludes</span>
         <textarea bind:value={m.excludes} rows="3" spellcheck="false" placeholder="*.tmp"></textarea>
-        <span class="hint">Optional. One pattern per line, as rclone’s --exclude reads it.</span>
+        <span class="hint">One rclone --exclude pattern per line.</span>
       </label>
     </details>
 

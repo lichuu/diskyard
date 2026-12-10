@@ -74,14 +74,14 @@
     {#if listing}
       {#each listing.entries ?? [] as f (f.name)}
         {#if f.link}
-          <span class="folder link">{f.name} <small>a link; not followed</small></span>
+          <span class="folder link">{f.name} <small>symlink, not followed</small></span>
         {:else}
           <button class="folder" type="button" onclick={() => load(`${here}/${f.name}`)}>{f.name}</button>
         {/if}
       {/each}
       {#if listing.owner}<p class="muted small">Group {listing.owner.group}, permissions {listing.owner.mode}.</p>{/if}
       {#if (listing.entries ?? []).length === 0}<p class="muted small">No folders inside this one.</p>{/if}
-      {#if listing.truncated}<p class="muted small">Only the first 500 are shown.</p>{/if}
+      {#if listing.truncated}<p class="muted small">Showing the first 500.</p>{/if}
     {/if}
   </div>
   {#if canChange()}

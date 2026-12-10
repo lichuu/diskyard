@@ -90,7 +90,7 @@ func (a *App) jobEntry(name string) (system.BackupConfig, error) {
 	for _, b := range f.list {
 		if strings.EqualFold(b.Name, name) {
 			if b.Job == nil {
-				return b, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Backup %s has no job: diskyard only reports on it.", b.Name)}
+				return b, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Backup %s has no job to run.", b.Name)}
 			}
 			return b, nil
 		}
@@ -350,7 +350,7 @@ func (a *App) jobProblems() (out []backup.Problem, err error) {
 		}
 		if v.StartError != "" {
 			out = append(out, backup.Problem{Key: "job:" + e.Name + ":start-failed",
-				Message: fmt.Sprintf("diskyard could not start backup job %s: %s", e.Name, v.StartError)})
+				Message: fmt.Sprintf("Couldn't start backup job %s: %s", e.Name, v.StartError)})
 		}
 	}
 	if len(errs) > 0 {
@@ -391,15 +391,15 @@ func (a *App) runJob(ctx context.Context, name, kind string) (JobStart, error) {
 	}
 	if kind == job.KindVerify && e.Job.Verify == nil {
 		if f, _ := a.backups(); f.source(e.Name) == SourcePage {
-			return JobStart{}, invalid("Backup %s has no scheduled test, so there is nothing to test. Turn one on in its job on the Backups page first.", e.Name)
+			return JobStart{}, invalid("Backup %s has no scheduled test. Turn one on in its job on the Backups page.", e.Name)
 		}
-		return JobStart{}, invalid("Backup %s has no verify block, so there is nothing to verify. Add one to its job in the config.", e.Name)
+		return JobStart{}, invalid("Backup %s has no verify block. Add one to its job in the config.", e.Name)
 	}
 	dir := a.jobDir(e.Name)
 	last, _ := job.ReadRecord(dir, job.KindBackup)
 	lastVerify, _ := job.ReadRecord(dir, job.KindVerify)
 	if running, rk := a.jobRunning(e.Name, dir, last, lastVerify); running {
-		return JobStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("Backup %s is running a %s now; wait for it to finish.", e.Name, rk)}
+		return JobStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("Backup %s is running a %s. Wait for it to finish.", e.Name, rk)}
 	}
 	if a.Sys.Root != "" {
 		a.fakeRun(e, dir, kind)
@@ -440,7 +440,7 @@ func (a *App) startUnit(ctx context.Context, u unitStart) error {
 	now := a.now()
 	u.req.At = now.UTC()
 	if err := sched.WriteRequest(u.dir, u.kind, u.req); err != nil {
-		return fmt.Errorf("could not prepare the run of %s: %s", u.what, a.Sys.Scrub(err.Error()))
+		return fmt.Errorf("couldn't prepare the run of %s: %s", u.what, a.Sys.Scrub(err.Error()))
 	}
 	startErr := a.systemctlStart(ctx, u.unit)
 	if werr := u.record(now, startErr); werr != nil {
@@ -509,7 +509,7 @@ func startFailure(unit string, res system.Result) string {
 		if template == unit {
 			return fmt.Sprintf("The unit %s is not installed. Copy packaging/%s to /etc/systemd/system/ and run \"systemctl daemon-reload\".", unit, unit)
 		}
-		return fmt.Sprintf("The unit %s is not installed, so diskyard cannot start %s. Copy packaging/%s to /etc/systemd/system/ and run \"systemctl daemon-reload\".", template, unit, template)
+		return fmt.Sprintf("The unit %s is not installed, so %s can't start. Copy packaging/%s to /etc/systemd/system/ and run \"systemctl daemon-reload\".", template, unit, template)
 	}
 	if msg == "" {
 		msg = fmt.Sprintf("exit status %d", res.Code)
@@ -616,7 +616,7 @@ func (a *App) JobLog(name, which string) (JobLogView, error) {
 	}
 	text, trunc, err := job.ReadLogTail(filepath.Join(a.jobDir(e.Name), job.LogFile(kind)), jobLogTail)
 	if err != nil {
-		return JobLogView{}, &Error{Code: CodeInternal, Msg: "The log could not be read: " + a.Sys.Scrub(err.Error())}
+		return JobLogView{}, &Error{Code: CodeInternal, Msg: "Couldn't read the log: " + a.Sys.Scrub(err.Error())}
 	}
 	return JobLogView{Name: e.Name, Which: which, Text: a.Sys.Scrub(text), Truncated: trunc}, nil
 }

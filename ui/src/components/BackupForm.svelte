@@ -81,7 +81,7 @@
   const repoSecrets = $derived.by((): Secret[] => {
     const r = b.repository.trim();
     const pw: Secret = b.kind === 'borg'
-      ? { id: 'password', title: 'Passphrase', optional: true, hint: 'Leave empty for a repository made without encryption.' }
+      ? { id: 'password', title: 'Passphrase', optional: true, hint: 'Leave empty if the repository isn’t encrypted.' }
       : b.kind === 'pbs'
         ? { id: 'password', title: 'Password or API token secret' }
         : { id: 'password', title: 'Repository password' };
@@ -92,23 +92,23 @@
       if (r.startsWith('azure:')) out.push({ id: 'azureAccountName', title: 'Azure account name' }, { id: 'azureAccountKey', title: 'Azure account key' });
       if (r.startsWith('rest:')) out.push({ id: 'restUser', title: 'REST server user', optional: true }, { id: 'restPassword', title: 'REST server password', optional: true });
     }
-    if (b.kind === 'pbs') out.push({ id: 'pbsFingerprint', title: 'Server fingerprint', optional: true, hint: 'Needed when the server’s certificate is its own, not from a known authority.' });
+    if (b.kind === 'pbs') out.push({ id: 'pbsFingerprint', title: 'Server fingerprint', optional: true, hint: 'Needed for a self-signed certificate.' });
     return out;
   });
   const beatSecrets = $derived.by((): Secret[] => {
     if (!job || !j.heartbeat) return [];
-    if (j.heartbeat === 'gatus') return [{ id: 'heartbeatUrl', title: 'Gatus URL', hint: 'Gatus’s own address.' }, { id: 'heartbeatToken', title: 'Gatus token' }];
+    if (j.heartbeat === 'gatus') return [{ id: 'heartbeatUrl', title: 'Gatus URL' }, { id: 'heartbeatToken', title: 'Gatus token' }];
     return [
-      { id: 'heartbeatUrl', title: j.heartbeat === 'healthchecks' ? 'Ping URL' : 'Push URL', hint: 'Reported after each backup.' },
-      { id: 'heartbeatVerifyUrl', title: 'Test URL', optional: true, hint: 'Reported after each scheduled test; leave empty for none.' },
+      { id: 'heartbeatUrl', title: j.heartbeat === 'healthchecks' ? 'Ping URL' : 'Push URL', hint: 'Pinged after each backup.' },
+      { id: 'heartbeatVerifyUrl', title: 'Test URL', optional: true, hint: 'Pinged after each scheduled test.' },
     ];
   });
 
   const repoHint: Record<string, string> = {
-    restic: 'A folder on this server, or sftp:user@host:/path, rest:https://…, s3:…, b2:… or azure:….',
-    borg: 'A folder on this server, ssh://user@host/path or user@host:path.',
+    restic: 'A path on the server, or sftp:user@host:/path, rest:https://…, s3:…, b2:… or azure:….',
+    borg: 'A path on the server, ssh://user@host/path or user@host:path.',
     pbs: 'user@realm@host:datastore, or user@realm!token@host:port:datastore.',
-    kopia: 'The config file “kopia repository connect --config-file” wrote, such as /etc/kopia/nas.config.',
+    kopia: 'The file written by “kopia repository connect --config-file”.',
   };
   const repoPlaceholder: Record<string, string> = {
     restic: '/mnt/backup/restic', borg: '/mnt/backup/borg', pbs: 'backup@pbs@pbs.example.com:store', kopia: '/etc/kopia/nas.config',
@@ -116,7 +116,7 @@
 
   // ---- steps ----
 
-  const steps = job ? ['Where it goes', 'What it backs up', 'When', 'Checks'] : ['Where it is'];
+  const steps = job ? ['Repository', 'Folders', 'Schedule', 'Checks'] : ['Repository'];
   let step = $state(0);
   let error = $state('');
   let saving = $state(false);
@@ -159,10 +159,10 @@
 
   function stepError(): string {
     if (step === 0) {
-      if (!b.name.trim()) return 'Type a name for the backup.';
-      if (!b.repository.trim()) return 'Type where the backup is kept.';
+      if (!b.name.trim()) return 'Enter a name.';
+      if (!b.repository.trim()) return 'Enter the repository.';
     }
-    if (job && step === 1 && !j.sources.some((s) => s.path.trim())) return 'Add at least one folder to back up.';
+    if (job && step === 1 && !j.sources.some((s) => s.path.trim())) return 'Add at least one folder.';
     return '';
   }
 
@@ -200,7 +200,7 @@
       const saved = isNew
         ? await api<BackupSetting>('POST', 'settings/backups', body())
         : await api<BackupSetting>('PUT', `settings/backups/${encodeURIComponent(editing!.name)}`, body());
-      toast(isNew ? `Added ${saved.name}${job ? '; its first run is at its next scheduled time' : '; checking it now'}` : `Saved ${saved.name}`);
+      toast(isNew ? `Added ${saved.name}` : `Saved ${saved.name}`);
       onsaved();
       onclose();
     } catch (err) {
@@ -213,7 +213,7 @@
     saving = false;
   }
 
-  const title = isNew ? (job ? 'Add a backup diskyard runs' : 'Watch a backup') : `Edit ${untrack(() => editing!.name)}`;
+  const title = isNew ? (job ? 'Schedule a backup' : 'Watch a backup') : `Edit ${untrack(() => editing!.name)}`;
 </script>
 
 {#snippet secretField(s: Secret)}
@@ -278,33 +278,33 @@
           </select>
         </label>
       {/if}
-      <Field label="Name" bind:value={b.name} hint={isNew ? 'Letters, digits, dots, dashes and underscores. It cannot be changed later.' : 'A backup’s name cannot be changed.'} maxlength={63} readonly={!isNew} required />
+      <Field label="Name" bind:value={b.name} hint={isNew ? 'Letters, digits, dots, dashes and underscores. Can’t be changed later.' : 'Can’t be changed.'} maxlength={63} readonly={!isNew} required />
       <Field label={b.kind === 'kopia' ? 'Kopia config file' : 'Repository'} bind:value={b.repository} placeholder={repoPlaceholder[job ? 'restic' : b.kind]} hint={repoHint[job ? 'restic' : b.kind]} required />
       {#each repoSecrets as s (s.id)}{@render secretField(s)}{/each}
       {#if !isNew && editing && b.repository.trim() !== editing.repository}
-        <p class="hint">The repository changed, so its password and keys must be typed again.</p>
+        <p class="hint">Enter the password and keys again for the new repository.</p>
       {/if}
       {#if !job}
         {#if b.kind === 'pbs'}
           <div class="pair">
             <Field label="Namespace" bind:value={b.namespace} hint="Optional." />
-            <Field label="Backup group" bind:value={b.backupId} placeholder="host/nas" hint="Optional: count only this group." />
+            <Field label="Backup group" bind:value={b.backupId} placeholder="host/nas" hint="Optional. Only count this group." />
           </div>
         {:else if b.kind === 'restic' || b.kind === 'kopia'}
-          <Field label="Only from host" bind:value={b.host} hint="Optional: count only snapshots taken on this host." />
+          <Field label="Only from host" bind:value={b.host} hint="Optional. Only count snapshots from this host." />
         {/if}
-        <Field label="Out of date after" bind:value={b.maxAge} placeholder="36" hint="Hours without a new snapshot. Empty: 36." inputmode="numeric" maxlength={5} />
+        <Field label="Out of date after" bind:value={b.maxAge} placeholder="36" hint="In hours. Default 36." inputmode="numeric" maxlength={5} />
       {/if}
       <div class="testrow">
-        <button class="btn" type="button" disabled={tested === 'testing'} onclick={test}>{tested === 'testing' ? 'Reading the repository…' : 'Test'}</button>
+        <button class="btn" type="button" disabled={tested === 'testing'} onclick={test}>{tested === 'testing' ? 'Testing…' : 'Test'}</button>
         {#if tested && tested !== 'testing'}
-          <p class={tested.ok ? 'small muted' : 'small bad'} role="status">{tested.ok ? `It could be read. ${tested.summary}` : tested.state ? `It could not be read. ${tested.error || tested.summary}` : tested.error}</p>
+          <p class={tested.ok ? 'small muted' : 'small bad'} role="status">{tested.ok ? `Test passed. ${tested.summary}` : tested.state ? `Test failed. ${tested.error || tested.summary}` : tested.error}</p>
         {:else}
-          <p class="small muted">Reads the repository the way the status check does. Nothing is saved.</p>
+          <p class="small muted">Reads the repository without saving anything.</p>
         {/if}
       </div>
     {:else if step === 1}
-      <p class="small muted">Folders on this server inside {roots.join(', ') || 'the share roots'}. Folders on other machines and LVM snapshots are set in the config file.</p>
+      <p class="small muted">Folders inside {roots.join(', ') || 'the share roots'}. Remote folders and LVM snapshots are set in the config file.</p>
       {#each j.sources as s, i (i)}
         <div class="source">
           <label class="field"><span>Folder {i + 1}</span>
@@ -314,13 +314,13 @@
             <button class="btn" type="button" onclick={() => (picking = i)} aria-label={`Choose folder ${i + 1}`}>Choose…</button>
             {#if j.sources.length > 1}<button class="btn quiet" type="button" onclick={() => (j.sources = j.sources.filter((_, k) => k !== i))} aria-label={`Remove folder ${i + 1}`}>Remove</button>{/if}
           </div>
-          <label class="check"><input type="checkbox" bind:checked={s.requireContent} /> Fail if it is empty or does not answer</label>
+          <label class="check"><input type="checkbox" bind:checked={s.requireContent} /> Fail if empty or unreachable</label>
         </div>
       {/each}
       <div class="addrow"><button class="btn" type="button" onclick={() => (j.sources = [...j.sources, { path: '', requireContent: true }])}>Add a folder</button></div>
-      <label class="field"><span>Leave out</span>
+      <label class="field"><span>Excludes</span>
         <textarea bind:value={j.excludes} rows="3" spellcheck="false" placeholder="*.tmp"></textarea>
-        <span class="hint">Optional. One pattern per line, as restic’s --exclude reads it.</span>
+        <span class="hint">Optional. One restic --exclude pattern per line.</span>
       </label>
     {:else if step === 2}
       {@render schedule(j.schedule, 'Back up')}
@@ -333,25 +333,25 @@
           <label class="field"><span>Monthly</span><input type="number" min="0" bind:value={j.keep.monthly} aria-label="Keep monthly" /></label>
           <label class="field"><span>Yearly</span><input type="number" min="0" bind:value={j.keep.yearly} aria-label="Keep yearly" /></label>
         </div>
-        <label class="field"><span>Free the space</span>
-          <select bind:value={j.pruneOn} aria-label="When to free the space">
+        <label class="field"><span>Prune</span>
+          <select bind:value={j.pruneOn} aria-label="When to prune">
             <option value="">Never</option>
             <option value="daily">After every run</option>
             {#each dayNames as [d] (d)}<option value={d}>On {({ mon: 'Mondays', tue: 'Tuesdays', wed: 'Wednesdays', thu: 'Thursdays', fri: 'Fridays', sat: 'Saturdays', sun: 'Sundays' } as Record<string, string>)[d]}</option>{/each}
           </select>
-          <span class="hint">Pruning frees what forgotten snapshots held. It is slow, so once a week is usual.</span>
+          <span class="hint">Pruning is slow. Weekly is usual.</span>
         </label>
       {/if}
     {:else}
       <label class="check"><input type="checkbox" bind:checked={j.verify} /> Test the repository on a schedule</label>
       {#if j.verify}
         {@render schedule(j.verifySchedule, 'Test')}
-        <Field label="Read back" bind:value={j.readData} placeholder="5%" hint="Optional: how much of the data to read back each time, such as 5% or 500M. Empty checks the structure only." />
-        <label class="check"><input type="checkbox" bind:checked={j.restoreSample} /> Restore one file and check it</label>
+        <Field label="Read data" bind:value={j.readData} placeholder="5%" hint="Optional, such as 5% or 500M. Empty checks structure only." />
+        <label class="check"><input type="checkbox" bind:checked={j.restoreSample} /> Test-restore one file</label>
       {/if}
       <label class="field"><span>Report each run to</span>
         <select bind:value={j.heartbeat} aria-label="Report each run to">
-          <option value="">Nowhere</option>
+          <option value="">None</option>
           <option value="healthchecks">Healthchecks</option>
           <option value="uptime-kuma">Uptime Kuma</option>
           <option value="gatus">Gatus</option>
@@ -366,14 +366,14 @@
       {/if}
       <details class="more">
         <summary>More</summary>
-        <Field label="Out of date after" bind:value={b.maxAge} placeholder="36" hint="Hours without a new snapshot. Empty: 36." inputmode="numeric" maxlength={5} />
-        <Field label="Upload limit" bind:value={j.limit} hint="Optional, in KiB per second." inputmode="numeric" maxlength={9} />
+        <Field label="Out of date after" bind:value={b.maxAge} placeholder="36" hint="In hours. Default 36." inputmode="numeric" maxlength={5} />
+        <Field label="Upload limit" bind:value={j.limit} hint="Optional, in KiB/s." inputmode="numeric" maxlength={9} />
         <div class="pair">
           <Field label="Host name" bind:value={j.jobHost} hint="Optional: restic’s --host." />
-          <Field label="Tags" bind:value={j.tags} hint="Optional, separated by commas." />
+          <Field label="Tags" bind:value={j.tags} hint="Optional, comma-separated." />
         </div>
       </details>
-      <p class="small muted">Commands to run before and after a backup are set in the config file only.</p>
+      <p class="small muted">Before and after commands are set in the config file.</p>
     {/if}
 
     <p class="error" role="alert">{error}</p>

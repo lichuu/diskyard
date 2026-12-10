@@ -77,12 +77,12 @@ func readEnvFile(path string) ([]envVar, error) {
 	// O_NONBLOCK so a FIFO put in its place cannot hang the check.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, fmt.Errorf("could not read the env file: %w", err)
+		return nil, fmt.Errorf("couldn't read the env file: %w", err)
 	}
 	defer func() { _ = f.Close() }() // read-only; nothing to lose on close
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("could not read env file %s: %w", path, err)
+		return nil, fmt.Errorf("couldn't read env file %s: %w", path, err)
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("env file %s is not a regular file", path)
@@ -96,7 +96,7 @@ func readEnvFile(path string) ([]envVar, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEnvFileSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("could not read env file %s: %w", path, err)
+		return nil, fmt.Errorf("couldn't read env file %s: %w", path, err)
 	}
 	if len(data) > maxEnvFileSize {
 		return nil, fmt.Errorf("env file %s is larger than %d KiB", path, maxEnvFileSize>>10)
@@ -133,17 +133,17 @@ func parseEnv(path, text string) ([]envVar, error) {
 			return nil, fmt.Errorf("env file %s line %d is not NAME=VALUE", path, n)
 		}
 		if !envNameRe.MatchString(name) {
-			return nil, fmt.Errorf("env file %s line %d: the name must be capital letters, digits and underscores, starting with a letter, with nothing before the =", path, n)
+			return nil, fmt.Errorf("env file %s line %d: names use capital letters, digits and underscores, starting with a letter", path, n)
 		}
 		if refusedEnvName(name) {
-			return nil, fmt.Errorf("env file %s line %d: %s may not be set here, because it changes which program runs or what it loads", path, n, name)
+			return nil, fmt.Errorf("env file %s line %d: %s can't be set here", path, n, name)
 		}
 		if hasControl(value) {
-			return nil, fmt.Errorf("env file %s line %d: the value of %s contains a control character (a Windows line ending?)", path, n, name)
+			return nil, fmt.Errorf("env file %s line %d: the value of %s has a control character (a Windows line ending?)", path, n, name)
 		}
 		value, why := envValue(value)
 		if why != "" {
-			return nil, fmt.Errorf("env file %s line %d: the value of %s %s; write it in single quotes ('...'), which a shell and diskyard both take literally, or in double quotes with \\\" for a quote it holds, or without quotes, which diskyard takes literally", path, n, name, why)
+			return nil, fmt.Errorf("env file %s line %d: the value of %s %s. Use single quotes ('...'), or no quotes", path, n, name, why)
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("env file %s line %d: %s is set more than once", path, n, name)
@@ -186,7 +186,7 @@ func envValue(raw string) (value, why string) {
 				end = i
 				break scan
 			case '$', '`':
-				return "", "has a $ or a backtick inside double quotes, which a shell would expand"
+				return "", "has a $ or a backtick inside double quotes"
 			case '\\':
 				if i+1 < len(raw) && strings.IndexByte("\"\\$`", raw[i+1]) >= 0 {
 					i++
@@ -198,11 +198,11 @@ func envValue(raw string) (value, why string) {
 		}
 	}
 	if end < 0 {
-		return "", "has a quote that is not closed"
+		return "", "has an unclosed quote"
 	}
 	rest := raw[end+1:]
 	if t := strings.TrimLeft(rest, " \t"); t != "" && (t == rest || t[0] != '#') {
-		return "", "has more after its closing quote"
+		return "", "has text after its closing quote"
 	}
 	return b.String(), ""
 }

@@ -18,35 +18,34 @@ import (
 
 // --- snapshot and volume: datasets, subvolumes, limits and snapshots ---
 
-const snapshotUsage = `usage: diskyard snapshot list SHARE [--json]   the share's snapshots, newest first
+const snapshotUsage = `usage: diskyard snapshot list SHARE [--json]   list the share's snapshots, newest first
        diskyard snapshot take SHARE          take a snapshot now (diskyard-manual_<UTC time>)
-       diskyard snapshot rm SHARE NAME       delete one of diskyard's snapshots
-       diskyard snapshot history SHARE       the share's last 50 scheduled runs (--json)
-       diskyard snapshot log SHARE           the end of the latest scheduled run's log
-       diskyard snapshot run SHARE           take what the schedule says is due and prune
-                                             (what diskyard-snapshot@SHARE.service runs)
+       diskyard snapshot rm SHARE NAME       delete a snapshot
+       diskyard snapshot history SHARE       show the last 50 scheduled runs (--json)
+       diskyard snapshot log SHARE           show the end of the latest scheduled run's log
+       diskyard snapshot run SHARE           take due snapshots and prune
+                                             (diskyard-snapshot@SHARE.service's work)
        diskyard snapshot ls SHARE SNAPSHOT [PATH] [--json]
-                                             list a folder of a snapshot (its top without PATH)
+                                             list a folder in a snapshot
        diskyard snapshot restore SHARE SNAPSHOT PATH
-                                             copy a file or folder out of the snapshot back into
-                                             the share at the same place; never over anything
-                                             (put -- before a PATH that starts with a dash)
-       diskyard snapshot restore-run SHARE   what diskyard-restore@SHARE.service runs
-       diskyard snapshot unschedule SHARE    turn off a schedule set on the page, also for a
-                                             share that no longer exists`
+                                             restore a file or folder beside the current one,
+                                             never over it (-- before a PATH starting with -)
+       diskyard snapshot restore-run SHARE   run diskyard-restore@SHARE.service's work
+       diskyard snapshot unschedule SHARE    turn off a schedule set in the web UI, even for
+                                             a deleted share`
 
-const volumeUsage = `usage: diskyard volume list [--json] [--refresh]  every share's folder: kind, size, limit, snapshots
-       diskyard volume limit SHARE SIZE|none        set or remove the limit of a share's dataset or
-                                                    subvolume (SIZE: bytes, or 500G, 2T, 1.5TiB)
-       diskyard volume options PATH [--json]        what a new folder at PATH could be made as
-       diskyard volume do ID                        what diskyard-volume@ID.service runs`
+const volumeUsage = `usage: diskyard volume list [--json] [--refresh]  list share folders: kind, size, limit, snapshots
+       diskyard volume limit SHARE SIZE|none        set or remove a dataset or subvolume limit
+                                                    (SIZE: bytes, or 500G, 2T, 1.5TiB)
+       diskyard volume options PATH [--json]        show what a new folder at PATH can be made as
+       diskyard volume do ID                        run diskyard-volume@ID.service's work`
 
 // needRootVolume refuses a volume or snapshot command not run as root,
 // except on the fake host: the state is root's, and the changes need
 // CAP_SYS_ADMIN.
 func needRootVolume(h hostFlags, what string) error {
 	if h.dev == "" && geteuid() != 0 {
-		return fmt.Errorf("diskyard %s must run as root (the snapshot state is root's, and datasets, subvolumes and snapshots are changed as root); run it with sudo", what)
+		return fmt.Errorf("diskyard %s must run as root; use sudo", what)
 	}
 	return nil
 }
@@ -164,7 +163,7 @@ func parseSize(s string) (int64, error) {
 	}
 	f, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
 	if err != nil || !(f > 0) || math.IsInf(f, 0) || f*mult > float64(system.MaxLimitBytes) {
-		return 0, fmt.Errorf("%q is not a size: give bytes, or a number with K, M, G, T or P, such as 500G or 1.5T", s)
+		return 0, fmt.Errorf("%q isn't a size; use bytes or a number with K, M, G, T or P, such as 500G", s)
 	}
 	return int64(f * mult), nil
 }
@@ -196,7 +195,7 @@ func (c *cli) snapshotList(args []string) error {
 	}
 	vol := v.Volume
 	if !vol.Snapshots.CanSnapshot {
-		fmt.Fprintf(c.stdout, "%s cannot have snapshots: %s\n", v.Share, vol.Snapshots.Reason)
+		fmt.Fprintf(c.stdout, "%s can't have snapshots: %s\n", v.Share, vol.Snapshots.Reason)
 		return nil
 	}
 	what := "dataset " + vol.Dataset
@@ -262,7 +261,7 @@ func (c *cli) snapshotUnschedule(args []string) error {
 	if err := a.RemoveSnapshotSchedule(ctx, name); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "Turned off the snapshot schedule of %s. Its snapshots stay.\n", name)
+	fmt.Fprintf(c.stdout, "Turned off the snapshot schedule for %s. Existing snapshots stay.\n", name)
 	return nil
 }
 
@@ -298,7 +297,7 @@ func (c *cli) snapshotHistory(args []string) error {
 		return c.writeJSON(map[string]any{"runs": runs})
 	}
 	if len(runs) == 0 {
-		fmt.Fprintf(c.stdout, "No scheduled snapshot run for %s yet.\n", name)
+		fmt.Fprintf(c.stdout, "No scheduled snapshot runs for %s yet.\n", name)
 		return nil
 	}
 	rows := [][]string{{"STARTED", "TRIGGER", "OUTCOME", "RESULT"}}
@@ -318,7 +317,7 @@ func (c *cli) snapshotLog(args []string) error {
 		return err
 	}
 	if v.Text == "" {
-		return fmt.Errorf("there is no snapshot run log for %s yet", v.Share)
+		return fmt.Errorf("no snapshot run log for %s yet", v.Share)
 	}
 	if v.Truncated {
 		fmt.Fprintln(c.stdout, "[earlier lines left out]")
@@ -334,7 +333,7 @@ func (c *cli) snapshotRun(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("snapshot run does not run on the fake host; serve --dev runs the schedule itself")
+		return usagef("snapshot run doesn't work on the fake host; serve --dev runs the schedule itself")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -362,7 +361,7 @@ func (c *cli) volumeList(args []string) error {
 	var asJSON, refresh bool
 	fs := c.newFlags("volume list", &h)
 	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET /api/volumes returns it")
-	fs.BoolVar(&refresh, "refresh", true, "look at every folder now")
+	fs.BoolVar(&refresh, "refresh", true, "check every folder now")
 	if _, err := parse(fs, args, false); err != nil {
 		return err
 	}
@@ -485,7 +484,7 @@ func (c *cli) volumeDo(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("volume do does not run on the fake host")
+		return usagef("volume do doesn't work on the fake host")
 	}
 	if err := needRootVolume(h, "volume do"); err != nil {
 		return err

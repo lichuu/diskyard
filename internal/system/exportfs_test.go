@@ -158,7 +158,7 @@ func TestApplyRejectionBesideDuplicateRollsBack(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the NFS server rejected the exports: exportfs: Failed to stat "+gone) {
 		t.Fatalf("got %v", err)
 	}
-	if strings.Contains(err.Error(), "putting the host back also failed") {
+	if strings.Contains(err.Error(), "restoring the previous state also failed") {
 		t.Fatalf("the rollback's duplicate was taken for a failure: %v", err)
 	}
 	if readFile(t, s.Cfg.NFSExports) != oldNFS {
@@ -273,7 +273,7 @@ func TestApplyUnattributedProblemFromBefore(t *testing.T) {
 	if n := s.Runner.(*hookRunner).counts["exportfs"]; n != 3 {
 		t.Fatalf("exportfs ran %d times, want 3 (the change, the old file, the change again)", n)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "was there before diskyard's last change too (Invalid prefix `33' for 192.0.2.0/33)") {
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "names no file (Invalid prefix `33' for 192.0.2.0/33)") {
 		t.Fatalf("warnings %q", warnings)
 	}
 	ps := s.Status(ctx, st).ExportsProblems
@@ -295,7 +295,7 @@ func TestApplyUnattributedProblemFromTheChange(t *testing.T) {
 		return Result{}, false
 	}}
 	_, err := s.Apply(ctx, bothState(dir))
-	if err == nil || !strings.Contains(err.Error(), "the NFS server rejected the exports: exportfs: unknown flavor bogus") || strings.Contains(err.Error(), "putting the host back") {
+	if err == nil || !strings.Contains(err.Error(), "the NFS server rejected the exports: exportfs: unknown flavor bogus") || strings.Contains(err.Error(), "restoring the previous state") {
 		t.Fatalf("got %v", err)
 	}
 	if readFile(t, s.Cfg.NFSExports) != oldNFS {

@@ -178,7 +178,7 @@ func TestValidateMaintenance(t *testing.T) {
 		m    MaintenanceConfig
 		want string
 	}{
-		{MaintenanceConfig{Pool: "../x", Operation: OpScrub, Schedule: JobSchedule{At: "03:00"}}, "not a pool name"},
+		{MaintenanceConfig{Pool: "../x", Operation: OpScrub, Schedule: JobSchedule{At: "03:00"}}, "must be a ZFS pool"},
 		{MaintenanceConfig{Pool: "tank", Operation: "repair", Schedule: JobSchedule{At: "03:00"}}, "operation must be"},
 		{MaintenanceConfig{Pool: "tank", Operation: OpScrub}, "schedule"},
 		{MaintenanceConfig{Pool: "tank", Operation: OpScrub, Schedule: JobSchedule{At: "03:00"}, ScrubPercent: n(8)}, "only to a scrub of snapraid"},

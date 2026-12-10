@@ -89,7 +89,7 @@ func (s *Server) handleShareAudit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleServiceStart(w http.ResponseWriter, r *http.Request) {
 	svc := r.PathValue("service")
 	if svc != system.ServiceSMB && svc != system.ServiceNFS {
-		s.fail(w, &app.Error{Code: app.CodeNotFound, Msg: "There is no such service; use smb or nfs."})
+		s.fail(w, &app.Error{Code: app.CodeNotFound, Msg: "Unknown service. Use smb or nfs."})
 		return
 	}
 	v, err := s.App.StartService(r.Context(), svc)

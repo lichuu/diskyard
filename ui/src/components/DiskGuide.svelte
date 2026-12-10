@@ -85,14 +85,14 @@
     {#if member}<p class="small muted">Replacing <span class="path">{member}</span>{memberDisk && memberDisk !== member ? `, on ${memberDisk}` : ''}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if !candidates}
-      {#if !error}<p class="muted">Looking at the disks…</p>{/if}
+      {#if !error}<p class="muted">Loading disks…</p>{/if}
     {:else if !guide}
       <p>
-        {wantTwo ? 'Choose two new disks of about the same size for the new mirror.' : 'Choose the new disk.'}
-        diskyard offers only disks in no pool, with nothing on them{member ? ', at least as large as the one they replace' : ''}.
+        {wantTwo ? 'Choose two disks of about the same size.' : 'Choose the new disk.'}
+        Only empty disks outside any pool are listed{member ? ', at least as large as the old one' : ''}.
       </p>
       {#if offered.length === 0}
-        <p class="notice calm">No disk can be the new one. Connect a new disk, then use Check again on the Storage page.</p>
+        <p class="notice calm">No suitable disk. Connect one, then refresh the Storage page.</p>
       {:else}
         <fieldset class="picks" aria-label="New disk">
           {#each offered as c (c.name)}
@@ -117,7 +117,7 @@
     {:else}
       <p>{guide.summary}</p>
       {#if guide.supported}
-        <p class="notice calm small">diskyard runs none of this. Run each command yourself, as root, in order, and read each step before you run it.</p>
+        <p class="notice calm small">Run these yourself as root, in order. Read each step first.</p>
         <ol class="steps">
           {#each guide.steps as s, i (i)}
             <li>
@@ -141,7 +141,7 @@
         </ol>
       {/if}
       {#if guide.docs.length}
-        <p class="small muted footnote">{guide.supported ? 'These steps follow' : 'Read'} {guide.docs.join('; ')}.</p>
+        <p class="small muted footnote">{guide.supported ? 'Based on' : 'See'} {guide.docs.join('; ')}.</p>
       {/if}
       {#if guide.supported}
         <div class="actions"><button class="btn" type="button" onclick={() => { guide = null; chosen = []; }}>Choose another disk</button></div>

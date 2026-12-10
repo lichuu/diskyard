@@ -90,13 +90,13 @@ func TestImportPreview(t *testing.T) {
 	if len(photos.RemoveFrom) != 2 || photos.RemoveFrom[0] != (Removal{Protocol: "smb", File: cfg.SambaMain, Lines: "5-8", What: "[photos]"}) {
 		t.Errorf("photos remove from %+v", photos.RemoveFrom)
 	}
-	if notes := strings.Join(photos.Notes, " "); !strings.Contains(notes, "takes diskyard's value (its include on line 12 is read later)") ||
+	if notes := strings.Join(photos.Notes, " "); !strings.Contains(notes, "diskyard's wins (include on line 12)") ||
 		!strings.Contains(notes, "exported twice") {
 		t.Errorf("photos notes %q", photos.Notes)
 	}
 	docs := item(t, v, "docs")
 	if docs.Status != "blocked" || strings.Join(docs.UsersWithoutPassword, ",") != "carol" ||
-		!strings.Contains(strings.Join(docs.Problems, " "), "carol has no SMB password in diskyard yet") {
+		!strings.Contains(strings.Join(docs.Problems, " "), "carol has no SMB password yet") {
 		t.Errorf("docs %+v", docs)
 	}
 	media := item(t, v, "media")
@@ -124,7 +124,7 @@ func TestImport(t *testing.T) {
 		wantCode(t, err, CodeStale)
 	}
 	_, err := f.app.Import(ctx, rev, []string{"docs"}, false)
-	wantCode(t, err, CodeInvalid, "docs cannot be imported", "carol has no SMB password")
+	wantCode(t, err, CodeInvalid, "docs can't be imported", "carol has no SMB password")
 	_, err = f.app.Import(ctx, rev, []string{"media"}, false)
 	wantCode(t, err, CodeInvalid, "would drop insecure", "acceptDropped")
 	_, err = f.app.Import(ctx, rev, []string{"nosuch"}, false)
@@ -145,7 +145,7 @@ func TestImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Revision != rev+1 || len(res.Imported) != 2 || len(res.Imported[0].RemoveFrom) != 2 || len(res.Warnings) != 0 ||
-		!strings.Contains(res.Next, "Remove the lines listed") || !strings.Contains(res.Next, "I have removed them") ||
+		!strings.Contains(res.Next, "Remove the listed lines") || !strings.Contains(res.Next, "Check again") ||
 		!strings.Contains(res.Next, "diskyard apply") || strings.Contains(res.Next, "Re-apply") {
 		t.Fatalf("%+v", res)
 	}
@@ -212,10 +212,10 @@ func TestExtraOptionAccounts(t *testing.T) {
 	sh := f.share("media", "media")
 	sh.SMB.Extra = map[string]string{"invalid users": "root nosuch"}
 	_, err := f.app.CreateShare(ctx, 0, sh)
-	wantCode(t, err, CodeInvalid, `invalid users names "nosuch", which is not an account`)
+	wantCode(t, err, CodeInvalid, `invalid users names "nosuch", which isn't an account`)
 	sh.SMB.Extra = map[string]string{"invalid users": "root @nosuchgroup"}
 	_, err = f.app.CreateShare(ctx, 0, sh)
-	wantCode(t, err, CodeInvalid, "@nosuchgroup, which is not a group")
+	wantCode(t, err, CodeInvalid, "@nosuchgroup, which isn't a group")
 	sh.SMB.Extra = map[string]string{"invalid users": "root"}
 	if _, err := f.app.CreateShare(ctx, 0, sh); err != nil {
 		t.Fatal(err)
@@ -252,7 +252,7 @@ func TestDisconnect(t *testing.T) {
 	}
 	d := res.Disconnect
 	if d == nil || !d.Closed || d.Sessions == nil || *d.Sessions != 2 || strings.Join(d.Users, ",") != "alice,bob" || d.NFS == "" ||
-		!strings.Contains(d.Message, "Closed the share for 2 SMB sessions (alice, bob); they may open it again only as the share now allows.") {
+		!strings.Contains(d.Message, "Closed 2 SMB sessions (alice, bob). They can reconnect as the share now allows.") {
 		t.Fatalf("disconnect %+v", d)
 	}
 	if !strings.Contains(strings.Join(f.runner.Calls, "\n"), "smbcontrol smbd close-share media") {
@@ -271,7 +271,7 @@ func TestDisconnect(t *testing.T) {
 	f.runner.Fail = map[string]string{"smbcontrol": "Can't find pid for destination 'smbd'"}
 	res, err = f.app.DeleteShare(ctx, 3, "media", ChangeOptions{Disconnect: true})
 	if err != nil || res.Disconnect == nil || res.Disconnect.Closed || !strings.Contains(res.Disconnect.Error, "is smbd running?") ||
-		!strings.Contains(res.Disconnect.Message, "They last until the clients disconnect") {
+		!strings.Contains(res.Disconnect.Message, "They stay open until the clients disconnect") {
 		t.Fatalf("%+v %v", res.Disconnect, err)
 	}
 	if st := f.state(t); len(st.Shares) != 0 {

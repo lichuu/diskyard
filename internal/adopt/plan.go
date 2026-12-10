@@ -64,9 +64,9 @@ func (c *Candidate) problem(format string, a ...any) {
 // Special sections are never imported.
 var specialSections = map[string]string{
 	"global":   "holds Samba's global settings, not a share",
-	"homes":    "is Samba's home directories section, which diskyard does not manage",
-	"printers": "shares printers, which diskyard does not manage",
-	"print$":   "holds printer drivers, which diskyard does not manage",
+	"homes":    "is Samba's home directories section, which can't be imported",
+	"printers": "shares printers, which can't be imported",
+	"print$":   "holds printer drivers, which can't be imported",
 }
 
 // Special says why a section is never imported, or "" when it may be.
@@ -75,7 +75,7 @@ func Special(sec Section) string {
 		return why
 	}
 	if v, ok := sec.Get("printable"); ok && parseBool(v, false) {
-		return "shares a printer, which diskyard does not manage"
+		return "shares a printer, which can't be imported"
 	}
 	return ""
 }
@@ -152,10 +152,10 @@ func FromSamba(sec Section) *Candidate {
 	if p, ok := get("path"); ok && p != "" {
 		sh.Path = path.Clean(p)
 		if sh.Path != p && sh.Path+"/" != p {
-			c.Notes = append(c.Notes, fmt.Sprintf("Its path %s is written as %s.", p, sh.Path))
+			c.Notes = append(c.Notes, fmt.Sprintf("Path %s becomes %s.", p, sh.Path))
 		}
 	} else {
-		c.problem("It has no path, so there is no folder to share.")
+		c.problem("It has no path.")
 	}
 	if v, ok := get("comment"); ok {
 		sh.Comment = v
@@ -164,7 +164,7 @@ func FromSamba(sec Section) *Candidate {
 		sh.SMB.Browseable = parseBool(v, true)
 	}
 	if v, ok := get("guest only"); ok && parseBool(v, false) {
-		c.problem("It sets guest only = yes, which makes everyone a guest; diskyard's public access lets anyone in without that.")
+		c.problem("It sets guest only = yes. Use public access instead.")
 	}
 	mapAccess(c, &sh, get)
 	if v, ok := get("force user"); ok {
@@ -202,7 +202,7 @@ func FromSamba(sec Section) *Candidate {
 			case droppableModules[m]:
 				c.Dropped = append(c.Dropped, "vfs module "+m)
 			default:
-				c.problem("It loads the vfs module %s, which diskyard does not offer and which may change who can reach the files.", m)
+				c.problem("It loads the vfs module %s, which isn't supported and may change who can reach the files.", m)
 			}
 		}
 	}
@@ -221,18 +221,18 @@ func FromSamba(sec Section) *Candidate {
 				if gb, ok := sizeGB(p.Value); ok {
 					sh.SMB.TimeMachineMaxGB = gb
 				} else {
-					c.problem("It sets %s, which diskyard cannot keep: it takes a Time Machine limit in whole GB, from 1 to %d.", shown, model.MaxTimeMachineGB)
+					c.problem("It sets %s. The Time Machine limit must be whole GB, from 1 to %d.", shown, model.MaxTimeMachineGB)
 				}
 			case tm && (mod == "fruit" || mod == "streams_xattr"):
-				c.Replaced = append(c.Replaced, shown+" (diskyard's Time Machine settings are used)")
+				c.Replaced = append(c.Replaced, shown+" (replaced by the Time Machine setting)")
 			case switchModules[mod] != "" && moduleOn(sh.SMB, mod):
-				c.Replaced = append(c.Replaced, shown+" (diskyard's "+switchModules[mod]+" settings are used)")
+				c.Replaced = append(c.Replaced, shown+" (replaced by the "+switchModules[mod]+" setting)")
 			case droppableModules[mod]:
 				c.Dropped = append(c.Dropped, shown)
 			case switchModules[mod] != "":
-				c.Notes = append(c.Notes, fmt.Sprintf("%s is ignored: the %s module is not loaded.", shown, mod))
+				c.Notes = append(c.Notes, fmt.Sprintf("%s is ignored because the %s module isn't loaded.", shown, mod))
 			default:
-				c.problem("It sets %s, a module option diskyard cannot keep.", shown)
+				c.problem("It sets %s, a module option that isn't supported.", shown)
 			}
 			continue
 		}
@@ -245,7 +245,7 @@ func FromSamba(sec Section) *Candidate {
 		if opt, ok := model.LookupSMBOption(name); ok {
 			v := normalise(opt, p.Value)
 			if err := model.ValidateOption(name, v); err != nil {
-				c.problem("It sets %s, and diskyard cannot keep that value: %s.", shown, strings.TrimPrefix(err.Error(), "the value of "))
+				c.problem("It sets %s, which isn't supported: %s.", shown, strings.TrimPrefix(err.Error(), "the value of "))
 				continue
 			}
 			extra[name] = v
@@ -256,10 +256,10 @@ func FromSamba(sec Section) *Candidate {
 			continue
 		}
 		if model.Dangerous(name) {
-			c.problem("It sets %s, which diskyard never writes: it can run programs, read other files or reach outside the share.", shown)
+			c.problem("It sets %s, which can run programs or reach files outside the share.", shown)
 			continue
 		}
-		c.problem("It sets %s, which diskyard cannot represent.", shown)
+		c.problem("It sets %s, which isn't supported.", shown)
 	}
 	if len(extra) > 0 {
 		sh.SMB.Extra = extra
@@ -369,7 +369,7 @@ func normalise(o model.SMBOption, v string) string {
 func plainUsers(c *Candidate, param string, list []string) bool {
 	for _, u := range list {
 		if strings.ContainsAny(u, "@+&%\"\\") {
-			c.problem("Its %s names %s, a group or a pattern; diskyard lists users one by one.", param, u)
+			c.problem("Its %s names %s. Only single users are supported, not groups or patterns.", param, u)
 			return false
 		}
 	}
@@ -405,10 +405,10 @@ func mapAccess(c *Candidate, sh *model.Share, get func(string) (string, bool)) {
 	s := &sh.SMB
 	switch {
 	case guest && len(valid) > 0:
-		c.problem("It lets guests in (guest ok = yes) but also lists valid users; diskyard cannot represent that mix.")
+		c.problem("It allows guests (guest ok = yes) and also lists valid users, which isn't supported.")
 	case guest && !readOnly:
 		if len(read) > 0 {
-			c.problem("It lets anyone write (guest ok = yes, read only = no) but limits some users with read list; diskyard cannot represent that.")
+			c.problem("It lets guests write (guest ok = yes, read only = no) and also has a read list, which isn't supported.")
 			return
 		}
 		s.Access = model.AccessPublic
@@ -418,7 +418,7 @@ func mapAccess(c *Candidate, sh *model.Share, get func(string) (string, bool)) {
 			s.Users[u] = model.PermRW
 		}
 	case len(valid) == 0:
-		c.problem("Anyone with a Samba password may connect (there is no valid users list); a private share in diskyard lists its users. Add a valid users line first, or import it and then choose its users.")
+		c.problem("It has no valid users list, so anyone with a Samba password can connect. Add a valid users line first, or import it and choose its users.")
 	default:
 		s.Access = model.AccessPrivate
 		for _, u := range valid {
@@ -441,7 +441,7 @@ func mapAccess(c *Candidate, sh *model.Share, get func(string) (string, bool)) {
 			}
 		}
 		if len(outside) > 0 {
-			c.Notes = append(c.Notes, fmt.Sprintf("%s %s in write list or read list but not in valid users, so cannot connect; left out.",
+			c.Notes = append(c.Notes, fmt.Sprintf("%s %s in write list or read list but not in valid users. Left out.",
 				strings.Join(outside, ", "), map[bool]string{true: "is", false: "are"}[len(outside) == 1]))
 		}
 	}
@@ -458,9 +458,9 @@ func optionValue(o string) (string, string) {
 // droppableNFS are export options that never widen access: dropping one can
 // only make the export stricter or slower.
 var droppableNFS = map[string]string{
-	"subtree_check":  "diskyard always sets no_subtree_check",
-	"insecure":       "clients using a port above 1024 will be refused",
-	"no_wdelay":      "writes may be grouped as usual",
+	"subtree_check":  "no_subtree_check is always set",
+	"insecure":       "clients on ports above 1024 are refused",
+	"no_wdelay":      "writes may be grouped",
 	"nohide":         "file systems mounted below it are not shown",
 	"crossmnt":       "file systems mounted below it are not shown",
 	"no_acl":         "",
@@ -486,9 +486,9 @@ func exportHost(h string) (string, error) {
 	case h == "" || h == "*":
 		return "*", nil
 	case strings.HasPrefix(h, "@"):
-		return "", fmt.Errorf("the client %s is a netgroup, which diskyard does not offer", h)
+		return "", fmt.Errorf("the client %s is a netgroup, which isn't supported", h)
 	case strings.HasPrefix(h, "gss/"), h == "krb5", h == "krb5i", h == "krb5p":
-		return "", fmt.Errorf("the client %s is a Kerberos mechanism, which diskyard does not offer", h)
+		return "", fmt.Errorf("the client %s is a Kerberos mechanism, which isn't supported", h)
 	}
 	if m := dottedMask.FindStringSubmatch(h); m != nil {
 		ip, mask := net.ParseIP(m[1]).To4(), net.ParseIP(m[2]).To4()
@@ -500,7 +500,7 @@ func exportHost(h string) (string, error) {
 		}
 	}
 	if err := model.ValidateHost(h); err != nil {
-		return "", fmt.Errorf("the client %s is not an address, network or host name diskyard takes", h)
+		return "", fmt.Errorf("the client %s isn't a valid address, network or host name", h)
 	}
 	return h, nil
 }
@@ -513,7 +513,7 @@ func FromExport(e Export, file string) *Candidate {
 		SMB: model.SMB{Browseable: true, Access: model.AccessPrivate, Users: map[string]string{}},
 		NFS: model.NFS{Enabled: true, Clients: []model.NFSClient{}}}
 	if e.Err != "" {
-		c.problem("Line %s of %s could not be read: %s.", lineRange(e.Line, e.LastLine), file, e.Err)
+		c.problem("Couldn't read line %s of %s: %s.", lineRange(e.Line, e.LastLine), file, e.Err)
 		c.Share = sh
 		return c
 	}
@@ -526,7 +526,7 @@ func FromExport(e Export, file string) *Candidate {
 			continue
 		}
 		if cl.Host == "" {
-			c.Notes = append(c.Notes, "A client given only as (options) is everyone; it is imported as *.")
+			c.Notes = append(c.Notes, "A client given only as (options) means everyone. Imported as *.")
 		}
 		nc := model.NFSClient{Host: host, ReadOnly: true, Squash: model.SquashRoot}
 		allSquash, rootSquash := false, true
@@ -552,7 +552,7 @@ func FromExport(e Export, file string) *Candidate {
 			case k == "anonuid" || k == "anongid":
 				n, err := strconv.Atoi(v)
 				if err != nil || n < 0 || n > 4294967294 {
-					c.problem("The option %s is not a number diskyard takes.", o)
+					c.problem("The option %s isn't a valid number.", o)
 					continue
 				}
 				if k == "anonuid" {
@@ -563,7 +563,7 @@ func FromExport(e Export, file string) *Candidate {
 			case k == "fsid":
 				fsids[v] = true
 			case k == "sec" && v != "sys":
-				c.problem("The option %s asks for Kerberos security, which diskyard does not offer.", o)
+				c.problem("The option %s asks for Kerberos, which isn't supported.", o)
 			case harmlessNFS[k]:
 			case droppableNFS[k] != "" || isDroppableNFS(k):
 				if !dropped[k] {
@@ -575,7 +575,7 @@ func FromExport(e Export, file string) *Candidate {
 					c.Dropped = append(c.Dropped, what)
 				}
 			default:
-				c.problem("The option %s is one diskyard cannot represent.", o)
+				c.problem("The option %s isn't supported.", o)
 			}
 		}
 		// root_squash and all_squash are separate switches: all_squash
@@ -594,13 +594,13 @@ func FromExport(e Export, file string) *Candidate {
 		for v := range fsids {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 || n > 2147483647 {
-				c.problem("Its fsid=%s is not a number from 1 to 2147483647; diskyard does not offer fsid=0, root or a UUID.", v)
+				c.problem("Its fsid=%s isn't supported. Use a number from 1 to 2147483647.", v)
 			} else {
 				sh.NFS.FSID = n
 			}
 		}
 	default:
-		c.problem("Its clients have different fsid values; diskyard gives a share one.")
+		c.problem("Its clients have different fsid values. A share can have only one.")
 	}
 	sort.Strings(c.Dropped)
 	c.Share = sh

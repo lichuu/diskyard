@@ -18,13 +18,13 @@ import (
 
 const poolUsage = `usage: diskyard pool list [--json]
        diskyard pool scrub NAME      scrub a ZFS pool or SnapRAID now, in this terminal
-       diskyard pool check NAME      check an md array now (counts mismatches; never repairs)
-       diskyard pool sync NAME       sync SnapRAID now (--force: sync anyway past the diff limits)
-       diskyard pool stop NAME       stop what diskyard-maintenance@ runs on the pool
-       diskyard pool history NAME    the pool's last 50 runs (--json)
-       diskyard pool log NAME        the end of the latest run's log (--operation scrub|check|sync)
+       diskyard pool check NAME      check an md array now; never repairs
+       diskyard pool sync NAME       sync SnapRAID now (--force ignores the diff limits)
+       diskyard pool stop NAME       stop the running pool operation
+       diskyard pool history NAME    show the pool's last 50 runs (--json)
+       diskyard pool log NAME        show the end of the latest run's log (--operation scrub|check|sync)
        diskyard pool run KIND-OPERATION-POOL
-                                     what diskyard-maintenance@KIND-OPERATION-POOL.service runs`
+                                     run diskyard-maintenance@KIND-OPERATION-POOL.service's work`
 
 func (c *cli) pool(args []string) error {
 	if len(args) == 0 {
@@ -52,7 +52,7 @@ func (c *cli) pool(args []string) error {
 // host: the state is root's, and the operations need /dev/zfs and sysfs.
 func needRootPool(h hostFlags, what string) error {
 	if h.dev == "" && geteuid() != 0 {
-		return fmt.Errorf("diskyard pool %s must run as root (the maintenance state is root's, and scrubs and checks need the pool devices); run it with sudo", what)
+		return fmt.Errorf("diskyard pool %s must run as root; use sudo", what)
 	}
 	return nil
 }
@@ -89,7 +89,7 @@ func (c *cli) poolList(args []string) error {
 		return c.writeJSON(pools)
 	}
 	if len(pools) == 0 {
-		fmt.Fprintln(c.stdout, "diskyard found no ZFS pool, md array with redundancy or SnapRAID to maintain.")
+		fmt.Fprintln(c.stdout, "No ZFS pools, redundant md arrays or SnapRAID to maintain.")
 		return nil
 	}
 	rows := [][]string{{"POOL", "KIND", "OPERATION", "SCHEDULE", "NEXT RUN", "LAST RUN", "OUTCOME"}}
@@ -143,14 +143,14 @@ func (c *cli) poolRun(op string, args []string) error {
 	var force bool
 	fs := c.newFlags("pool "+op, &h)
 	if op == system.OpSync {
-		fs.BoolVar(&force, "force", false, "sync anyway: pass the limits on files removed and updated (never the warning that a disk's files are all missing)")
+		fs.BoolVar(&force, "force", false, "sync past the removed and updated file limits (not past a disk with all files missing)")
 	}
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("pool %s does not run on the fake host; use the button in the web UI of serve --dev, which pretends a run", op)
+		return usagef("pool %s doesn't work on the fake host; use the button in the serve --dev web UI", op)
 	}
 	if err := needRootPool(h, op); err != nil {
 		return err
@@ -182,7 +182,7 @@ func (c *cli) poolUnit(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("pool run does not run on the fake host")
+		return usagef("pool run doesn't work on the fake host")
 	}
 	if err := needRootPool(h, "run"); err != nil {
 		return err
@@ -209,7 +209,7 @@ func (c *cli) poolUnit(args []string) error {
 
 func (c *cli) runTask(ctx context.Context, t *maint.Task) error {
 	if err := system.LowerPriority(); err != nil {
-		fmt.Fprintf(c.stderr, "warning: could not lower this run's priority: %v\n", err)
+		fmt.Fprintf(c.stderr, "warning: couldn't lower this run's priority: %v\n", err)
 	}
 	t.Out = c.stdout
 	rec, err := t.Run(ctx)
@@ -242,7 +242,7 @@ func (c *cli) poolStop(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "Asked the %s of %s to stop; diskyard pool history %s shows when it has.\n", res.Operation, res.Pool, res.Pool)
+	fmt.Fprintf(c.stdout, "Stopping the %s of %s. Check with: diskyard pool history %s\n", res.Operation, res.Pool, res.Pool)
 	return nil
 }
 
@@ -270,7 +270,7 @@ func (c *cli) poolHistory(args []string) error {
 		return c.writeJSON(map[string]any{"runs": runs})
 	}
 	if len(runs) == 0 {
-		fmt.Fprintf(c.stdout, "diskyard has not run anything on %s yet.\n", name)
+		fmt.Fprintf(c.stdout, "No runs on %s yet.\n", name)
 		return nil
 	}
 	rows := [][]string{{"STARTED", "OPERATION", "TRIGGER", "DURATION", "OUTCOME", "RESULT"}}
@@ -289,7 +289,7 @@ func (c *cli) poolLog(args []string) error {
 	var h hostFlags
 	var op string
 	fs := c.newFlags("pool log", &h)
-	fs.StringVar(&op, "operation", "", "scrub, check or sync; default the one that ran last")
+	fs.StringVar(&op, "operation", "", "scrub, check or sync; default: the last one run")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -306,10 +306,10 @@ func (c *cli) poolLog(args []string) error {
 		return err
 	}
 	if v.Text == "" {
-		return fmt.Errorf("there is no %s log for %s yet", v.Operation, v.Pool)
+		return fmt.Errorf("no %s log for %s yet", v.Operation, v.Pool)
 	}
 	if v.Truncated {
-		fmt.Fprintln(c.stdout, "[earlier lines left out; the whole log is in the pool's maintenance directory]")
+		fmt.Fprintln(c.stdout, "[earlier lines cut; the full log is in the pool's maintenance directory]")
 	}
 	fmt.Fprint(c.stdout, v.Text)
 	return nil

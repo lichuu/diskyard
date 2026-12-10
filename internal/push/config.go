@@ -60,7 +60,7 @@ func CheckContact(s string) error {
 		return fmt.Errorf("config: push contact must be at most %d characters", maxContact)
 	}
 	if strings.ContainsAny(s, " \t\r\n<>\"") {
-		return fmt.Errorf("config: push contact %q must be a mailto: or https: URL with no spaces or angle brackets, such as mailto:admin@example.com", s)
+		return fmt.Errorf("config: push contact %q must be a mailto: or https: URL, such as mailto:admin@example.com", s)
 	}
 	if addr, ok := strings.CutPrefix(s, "mailto:"); ok {
 		p, err := mail.ParseAddress(addr)

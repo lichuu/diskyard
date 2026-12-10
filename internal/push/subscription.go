@@ -53,27 +53,27 @@ func CheckEndpoint(raw string) (*url.URL, error) {
 		return nil, errors.New("The subscription has no endpoint.")
 	}
 	if len(raw) > MaxEndpoint {
-		return nil, errors.New("The subscription's endpoint is longer than any push service's.")
+		return nil, errors.New("The subscription's endpoint is too long.")
 	}
 	if strings.ContainsAny(raw, " \t\r\n") {
-		return nil, errors.New("The subscription's endpoint is not a URL.")
+		return nil, errors.New("The subscription's endpoint isn't a URL.")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Opaque != "" {
-		return nil, errors.New("The subscription's endpoint is not an absolute URL.")
+		return nil, errors.New("The subscription's endpoint isn't an absolute URL.")
 	}
 	if u.Scheme != "https" {
 		return nil, errors.New("The subscription's endpoint must use https.")
 	}
 	if u.User != nil || u.Fragment != "" || u.RawFragment != "" {
-		return nil, errors.New("The subscription's endpoint must not hold a user name or a fragment.")
+		return nil, errors.New("The subscription's endpoint can't include a user name or a fragment.")
 	}
 	if p := u.Port(); p != "" && p != "443" {
 		return nil, errors.New("The subscription's endpoint must use the standard https port.")
 	}
 	if !KnownHost(u.Hostname()) {
-		return nil, errors.New("The subscription's endpoint is not at a push service diskyard knows (" + safeHost(u.Hostname()) +
-			"). diskyard sends to Google's, Mozilla's, Apple's and Microsoft's push services only.")
+		return nil, errors.New("The subscription's endpoint (" + safeHost(u.Hostname()) +
+			") isn't a supported push service. Use Google, Mozilla, Apple or Microsoft push.")
 	}
 	return u, nil
 }
@@ -116,7 +116,7 @@ func DecodeKeys(p256dh, auth string) (pub, secret []byte, err error) {
 		return nil, nil, errors.New("The subscription's p256dh key must be a 65-byte P-256 public key in base64url.")
 	}
 	if _, err := ecdh.P256().NewPublicKey(pub); err != nil {
-		return nil, nil, errors.New("The subscription's p256dh key is not a point on the P-256 curve.")
+		return nil, nil, errors.New("The subscription's p256dh key isn't on the P-256 curve.")
 	}
 	secret, err = decode64(auth)
 	if err != nil || len(secret) != 16 {

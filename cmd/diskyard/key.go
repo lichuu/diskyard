@@ -68,7 +68,7 @@ func (c *cli) keyAdd(args []string) error {
 	var h hostFlags
 	var role string
 	fs := c.newFlags("key add", &h)
-	fs.StringVar(&role, "role", app.KeyRoleViewer, "viewer (reads only), admin, or monitor (reads only /api/health and /metrics)")
+	fs.StringVar(&role, "role", app.KeyRoleViewer, "viewer (read-only), admin, or monitor (/api/health and /metrics only)")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -87,7 +87,7 @@ func (c *cli) keyAdd(args []string) error {
 		return err
 	}
 	fmt.Fprintln(c.stdout, key)
-	fmt.Fprintf(c.stderr, "Created %s key %q. Copy the key now: it is not stored and will not be shown again.\n", info.Role, info.Name)
+	fmt.Fprintf(c.stderr, "Created %s key %q. Copy it now; it won't be shown again.\n", info.Role, info.Name)
 	return nil
 }
 

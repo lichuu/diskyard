@@ -105,7 +105,7 @@ func (t *tally) line(s string) string {
 		t.logged++
 		if t.logged > maxLoggedFiles {
 			if t.logged == maxLoggedFiles+1 {
-				return "(further files are not listed in this log)"
+				return "(more files not listed)"
 			}
 			return ""
 		}

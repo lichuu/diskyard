@@ -115,7 +115,7 @@ name (all three word them alike):
   change brought it and stays rolled back. This costs two more reloads, so
   only in that case; on the way the exports go old, new, old, new.
 
-The rollback's own reload is a failure ("could not reload it") only when it
+The rollback's own reload is a failure ("couldn't reload it") only when it
 says something of diskyard's or of neither that the change's reload did not
 say, since that is in the refusal already.
 
@@ -413,7 +413,7 @@ affected.
   linked user's password, or makes the account as above. 204. The password
   rules are the share users' own (`system.ValidatePassword`).
 - Both answer 404 `not_found`, "Only someone signed in with <provider name>
-  has a share account of their own.", to a caller that is not a person.
+  has their own share account.", to a caller that is not a person.
 - Wherever share users are listed (`GET /api/state`, `diskyard user list`,
   the MCP `list_users` tool) each gains `"person": { "email": …,
   "signedIn": true|false, "lastSeen": … }` when linked; `signedIn` is false
@@ -530,7 +530,7 @@ store's `ErrBusy` to its own error.
   process does not hold the mutex that `Read` and `Preview` need.
 - Non-blocking attempts every 50 ms until the caller's context is done or 10
   seconds have passed (`store.LockWait`); then the error code `busy`, HTTP
-  409, "Another diskyard command is making changes. Try again in a moment."
+  409, "Another change is in progress. Try again in a moment."
   The wait honours the caller's context; once the lock is held, the change
   detaches from it as before.
 - The lock file is created 0600 beside the state file and never deleted:
@@ -705,8 +705,8 @@ or stores is as on a real host, `/mnt/media`, not `DIR/mnt/media`.)
 
 ### Corrections (round 2)
 
-- The `stale` message is now "The shares were changed somewhere else since
-  they were read. Load them again and retry.", for the web page, the CLI and
+- The `stale` message is now "The shares changed since you loaded them.
+  Reload and try again.", for the web page, the CLI and
   MCP alike.
 - `share set NAME --public` empties the user list. `--public` with `--rw` or
   `--ro` is a usage error on `add` and `set`.
@@ -1074,7 +1074,7 @@ LVM and disk replacement"). No command gets input on stdin.
       "reallocatedSectors": 0, "pendingSectors": 0, "percentageUsed": null,
       "mediaErrors": null, "error": ""}}],
   "pools": [{"name": "tank", "kind": "zfs", "state": "healthy",
-    "summary": "Healthy: all 2 devices are online; the last scrub, on 2025-11-09, found no errors.",
+    "summary": "Healthy: all 2 devices are online and the scrub on 2025-11-09 found no errors.",
     "sizeBytes": 1, "usedBytes": 1, "freeBytes": 1, "mountpoint": "/tank",
     "members": [{"name": "...", "path": "", "role": "data", "state": "healthy",
       "readErrors": 0, "writeErrors": 0, "checksumErrors": 0}],
@@ -1114,8 +1114,8 @@ LVM and disk replacement"). No command gets input on stdin.
     `smart_status`, on any disk but a USB one. Bit 2 (a command failed) may
     be set with it: a disk without SMART answers no SMART command.
     `available: true` with `enabled: false` is SMART switched off, which
-    stays `unknown`, "smartctl gave no health verdict for this disk: SMART
-    Disabled. [...]";
+    stays `unknown`, "smartctl gave no health verdict: SMART Disabled.
+    [...]";
   - bit 0 with "Unable to detect device type" for a disk named `vd*`,
     `xvd*` or `mmcblk*` (virtio, Xen and SD/MMC block devices, which have no
     ATA, SCSI or NVMe pass-through for smartctl to use). The same message
@@ -1126,10 +1126,9 @@ LVM and disk replacement"). No command gets input on stdin.
     smartctl's drive database) or `Unsupported USB bridge [...]` (one listed
     there as without SMART pass-through), on any disk: smartctl has no way
     to the drive behind it, which is a fact about the adapter, not a failed
-    read. `note` says so: "The USB adapter this disk is connected through
-    does not pass SMART on to smartctl (Unknown USB bridge [...]), so its
-    health cannot be read. Nothing is known to be wrong; to see its health,
-    connect the disk directly or through an adapter that supports SAT."
+    read. `note` says so: "The USB adapter doesn't pass SMART through
+    (Unknown USB bridge [...]). Connect the disk directly or through a
+    SAT-capable adapter to see its health."
     smartctl 7.4 prints that message alone in `messages`, with
     `exit_status` 1, as it does for "Unable to detect device type".
     `USB bridge [...] type is ambiguous` stays `unknown`: smartctl could
@@ -1139,8 +1138,8 @@ LVM and disk replacement"). No command gets input on stdin.
   disk, so "no SMART" behind it is `unknown` with the reason, and is not
   counted in the source's error. Open failed, permission denied, bad
   arguments, unreadable output, and a USB adapter message with any other
-  bit set stay `unknown`. The UI's fixed sentence for `unsupported` ("This
-  disk has no SMART") does not show `note` yet.
+  bit set stay `unknown`. For `unsupported` the UI shows `note`, or "No
+  SMART support." when there is none.
 - `pools`: ZFS pools, then md arrays, then SnapRAID, then mergerfs mounts,
   then Btrfs filesystems, then LVM volume groups.
   `state` is `healthy`, `degraded`, `failed` or `unknown`; `summary` is one
@@ -1238,15 +1237,15 @@ The report (`storage.HealthFile`):
 ```
 
 `health` is the storage report's own object. `smartctlError` holds only
-"not installed" or "the time ran out"; each disk's failure is in its health.
+"isn't installed" or "timed out"; each disk's failure is in its health.
 
 **Which disks it is used for.** At every storage read, per disk: when the
 process can see the disk's device node (a terminal, a container, an
 unsandboxed unit, the fake host always) smartctl runs there as before; when
 the node is absent from its `/dev` (`stat` says it does not exist), the disk
 goes to the reader. Only storage reads start the reader: the monitor's
-5-minute read, a page's read of a report older than 60 seconds, "Check
-again" (`refresh=1`), and the read after a maintenance run ends. The health
+5-minute read, a page's read of a report older than 60 seconds, "Refresh"
+(`refresh=1`), and the read after a maintenance run ends. The health
 answer, `/metrics`, the heartbeat and the alert look read the report held in
 memory, as "Reading without probing" says.
 
@@ -1260,7 +1259,7 @@ time, every 2 seconds for 5 minutes) reads the storage again, without
 starting the reader, once the new report lands; a changed report publishes a
 `storage` event as any read does. While a watch runs, a storage read still
 starts the reader but does not wait, so a slow or broken reader holds up at
-most one read (a page, "Check again") per 5 minutes.
+most one read (a page, "Refresh") per 5 minutes.
 
 **Reading the report** (it is input to a root daemon): `O_NOFOLLOW`, a
 regular file owned by the daemon's user that group and others cannot write,
@@ -1280,31 +1279,29 @@ reader's problems are in `problems` and `alerts`, once):
 | Case | Disk | Problem key |
 |---|---|---|
 | Report fresh (younger than 15 minutes, three storage intervals) | its health from the report (`unsupported` for a disk without SMART, which is no fault) | - |
-| Disk not in the report, or a different serial | `unknown`, "Not read: the disk health reader's last report does not list this disk." | - |
-| The reader's lsblk failed | `unknown`, "Not read: the disk health reader could not list the disks: ..." | - |
-| Unit not installed | `unknown`, "Not read: diskyard-smart.service could not be started; see the problems." | `storage:smart-reader:not-installed` |
+| Disk not in the report, or a different serial | `unknown`, "Not read: the last disk health report doesn't list this disk." | - |
+| The reader's lsblk failed | `unknown`, "Not read: the disk health reader couldn't list the disks: ..." | - |
+| Unit not installed | `unknown`, "Not read: couldn't start diskyard-smart.service." | `storage:smart-reader:not-installed` |
 | systemd refused otherwise | as above | `storage:smart-reader:start-failed` |
-| No report, or an older one, within 2 minutes of this process first starting the reader | health null; the `smartctl` source says "the disk health reader (diskyard-smart.service) has not reported yet; the disks' health shows when it does" | - |
-| No report, or an older one, after that | `unknown`, "Not read: the disk health reader, diskyard-smart.service, has not reported since 2026-12-08 14:03." | `storage:smart-reader:stale` |
-| The report could not be read | `unknown`, "Not read: the disk health reader's report could not be read; see the problems." | `storage:smart-reader:bad-report` |
+| No report, or an older one, within 2 minutes of this process first starting the reader | health null; the `smartctl` source says "waiting for the first report from diskyard-smart.service" | - |
+| No report, or an older one, after that | `unknown`, "Not read: diskyard-smart.service hasn't reported since 2026-12-08 14:03." | `storage:smart-reader:stale` |
+| The report could not be read | `unknown`, "Not read: couldn't read the disk health report." | `storage:smart-reader:bad-report` |
 
-The problem sentences start "Disk health cannot be read, so no disk alert
-can fire." and then say why:
+The problem sentences start "Can't read disk health, so disk alerts can't
+fire." and then say why:
 
-- not installed: "diskyard's service cannot open the disks itself and reads
-  them through diskyard-smart.service. The unit diskyard-smart.service is
+- not installed: "The unit diskyard-smart.service is
   not installed. Copy packaging/diskyard-smart.service to
   /etc/systemd/system/ and run "systemctl daemon-reload"." (For a unit that
-  is not a template the shared sentence now leaves out "so diskyard cannot
-  start ...", which would repeat the name.)
+  is not a template the shared sentence now leaves out "so ... can't
+  start", which would repeat the name.)
 - start failed: systemd's refusal, then the check sentence;
-- stale: "The disk health reader, diskyard-smart.service, has not reported
-  since <local time>." (or "since diskyard started it at <time>" when there
-  never was a report), then the check sentence;
-- bad report: "The report of diskyard-smart.service could not be read:
+- stale: "diskyard-smart.service hasn't reported since <local time>."
+  (or "since it was started at <time>" when there never was a report), then the check sentence;
+- bad report: "Couldn't read the report of diskyard-smart.service:
   <why>.", then the check sentence.
 
-The check sentence is `Check it with "systemctl status
+The check sentence is `Check "systemctl status
 diskyard-smart.service" and "journalctl -u diskyard-smart.service".` All
 four are degraded in the health answer. An unread disk still counts in the
 `smartctl` source's error as before, so the storage source is "could not be
@@ -1392,8 +1389,8 @@ the sandbox `show` calls every device missing (it opens the nodes) and
   `scrub-canceled`, `scrub-errors`, `scrub-overdue` (more than 35 days, as
   ZFS). No scrub problem while a device is missing or a scrub runs.
 - A filesystem lsblk sees but that is not mounted has no record in `/sys`:
-  it is listed once per fsid, state `unknown`, "Not mounted: diskyard reads
-  a Btrfs filesystem only while it is mounted. ...", its devices as
+  it is listed once per fsid, state `unknown`, "Not mounted: mount it to see
+  its devices, errors and scrubs.", its devices as
   members. Nothing is guessed about it.
 - Without the `btrfs` tool the kind is absent (source not available), as
   ZFS without zpool.
@@ -1413,13 +1410,13 @@ metadata), so:
   (udev's record), and `--devices` limits them to those devices (paths
   matching the device pattern), so no other disk is opened;
 - they run last, after SMART, and not at all when a physical volume is on a
-  disk SMART found `asleep`. The `lvm` source's `note` says so ("LVM was
-  not read this time: a physical volume is on sdj, which is asleep, ...").
+  disk SMART found `asleep`. The `lvm` source's `note` says so ("LVM
+  isn't read while sdj is asleep.").
   The pools are then absent for that read;
 - they do not run when this process cannot see a PV's device node (the
-  packaged service's private `/dev`): the note says "LVM is not read by
-  diskyard's service: its sandbox hides the disks, and vgs needs to open
-  them. Run "sudo diskyard storage" to see the volume groups."
+  packaged service's private `/dev`): the note says "LVM can't be read
+  inside the service sandbox. Run "sudo diskyard storage" to see volume
+  groups."
 
 Locking: `--readonly` is not used, because it also turns off every question
 to the kernel, so activity, RAID health and thin figures would read unknown.
@@ -1527,9 +1524,8 @@ undone) and `optional`. Every guide names the documentation it follows in
 Not worked out, `supported: false`, said before a disk is picked where the
 disk changes nothing:
 
-- LVM, replace and add: "diskyard does not write out LVM steps: what to run
-  depends on each logical volume's layout, and the wrong command on a volume
-  group with a missing disk drops data." Docs: lvmraid(7) DEVICE FAILURE,
+- LVM, replace and add: "There are no steps for LVM. The wrong command on a
+  volume group with a missing disk loses data." Docs: lvmraid(7) DEVICE FAILURE,
   vgextend(8), pvmove(8), vgreduce(8).
 - mergerfs replace: it keeps no copy; with a SnapRAID array present the
   summary sends the person to SnapRAID's steps for that disk.
@@ -1638,8 +1634,7 @@ separate process and package; see "Backup jobs".
   that needs a shell to evaluate is refused: a quote not closed, `$VAR`,
   `${...}`, `$(...)` or a backtick inside double quotes, text after the
   closing quote. The error names the file, line and variable and says to
-  write the value in single quotes, in double quotes with `\"` for a quote
-  it holds, or without quotes, never the value. Every reader of an env file (the status check, backup jobs, the
+  use single quotes or no quotes, never the value. Every reader of an env file (the status check, backup jobs, the
   plan, the heartbeat's variables) goes through this one parser
   (`backup.ReadEnvFile`). It is read at each check and must be a regular file owned by
   root, not readable by group or others, at most 64 KiB and 64 variables.
@@ -1718,7 +1713,7 @@ no terminal to prompt on and a timeout kills helpers such as ssh too, a
 capped at 32 MiB, beyond which the check fails.
 
 **A check stopped at the timeout** says what the tool last printed: `<tool>
-did not finish within 3m0s. The last it printed: <the last two stderr
+did not finish within 3m0s. Last output: <the last two stderr
 lines>` (restic's JSON lines unwrapped, terminal control sequences removed,
 at most 400 bytes, env file values redacted, then scrubbed like every tool
 message). restic does not fail fast on wrong credentials: against S3 it
@@ -1727,8 +1722,7 @@ and a wrong secret key: `Stat(<config/>) returned error, retrying after
 1m20.252245767s: Stat: The request signature we calculated does not match
 the signature you provided. Check your key and signing method.`, still
 retrying after 100 seconds), so when restic's stderr has `returned error,
-retrying after` the message adds that restic retries for a long time when
-the storage refuses it and to check the credentials and address in the env
+retrying after` the message adds to check the credentials and address in the env
 file. restic cannot be told to give up sooner: 0.16 to 0.18 have no flag or
 feature for it (`--retry-lock` is for repository locks, and
 `--stuck-request-timeout`, 0.17 and later, only retries a request that hangs;
@@ -1750,7 +1744,7 @@ lines are unwrapped to their message).
 
 | State | Meaning |
 |---|---|
-| `ok` | Newest snapshot within `max_age_hours` ("Last backup 5 hours ago; expected within 36 hours.") |
+| `ok` | Newest snapshot within `max_age_hours` ("Last backup 5 hours ago. Expected within 36 hours.") |
 | `stale` | Newest snapshot older than that |
 | `failed` | The env file, the tool or its output failed; `error` says how |
 | `never` | The repository was read and holds no snapshots |
@@ -1796,8 +1790,7 @@ prefers to `KOPIA_CONFIG_PATH` (diskyard does not set that). The file holds
 the storage credentials, so it stays root's (kopia writes it 0600); it must
 be outside `/root`, `/home` and `/run/user`, which the service cannot see.
 Before running kopia, the check fails with what to do if the file does not
-exist ("connect the repository once with kopia repository connect, adding
---config-file <path>", plus a sentence about `/root` and `/home` when the
+exist ("Run kopia repository connect with --config-file <path>", plus a sentence about `/root` and `/home` when the
 path is under one) or is not a regular file (a FIFO would make kopia wait).
 diskyard does not read the file's content. Setting it up, as root, for a
 filesystem repository (other storage: `kopia repository connect s3 ...` and
@@ -1895,10 +1888,10 @@ is true. Without `host`, paths from other machines are listed too; set
 
 | stderr contains | Sentence |
 |---|---|
-| `invalid repository password` | The password does not open this repository. Set KOPIA_PASSWORD in this backup's env file to the repository's password. |
-| `get password` | kopia was given no password and cannot ask for one. Set KOPIA_PASSWORD in this backup's env file to the repository's password. |
-| `repository is not connected` or `not connected to a repository` | There is no Kopia connection at `<repository>`. Connect the repository once with kopia repository connect, adding --config-file `<repository>`, then check again. |
-| `error loading config file` or `error decoding config json` | kopia could not read `<repository>` as its config file. Point repository at the file kopia repository connect --config-file wrote, readable by root and outside /root and /home. |
+| `invalid repository password` | Wrong repository password. Set KOPIA_PASSWORD in this backup's env file. |
+| `get password` | No repository password. Set KOPIA_PASSWORD in this backup's env file. |
+| `repository is not connected` or `not connected to a repository` | No Kopia connection at `<repository>`. Run kopia repository connect with --config-file `<repository>`, then check again. |
+| `error loading config file` or `error decoding config json` | kopia couldn't read `<repository>` as its config file. Use the file kopia repository connect --config-file wrote, outside /root and /home. |
 
 Anything else keeps kopia's message alone.
 
@@ -1986,7 +1979,7 @@ backup configured>, "audit": true}`, in demo mode too.
   `failing`, `asleep`, `unknown` or `no SMART` (for `unsupported`).
 - `diskyard backups [--json]`: checks every backup now, then prints a table
   (name, kind, state, last snapshot, count, summary), a shares table ("backed
-  up by" names, "none", or "not known; no folder list from <backups>"), then
+  up by" names, "none", or "unknown; no folder list from <backups>"), then
   the problems. With none configured it says so.
 - Both exit 0 when the report was read, whatever it says; `--json` prints
   what the HTTP API returns. Both take `--config` and `--dev DIR`.
@@ -2047,18 +2040,17 @@ the demo never ages into a stale backup or an overdue scrub on its own,
 
 So the storage page shows exactly one problem (sdc's sectors) and the
 backups page exactly one (`backup:local:stale`); media and documents are
-covered by offsite, scans and backups are "not known".
+covered by offsite, scans and backups are "Unknown".
 
 ### Corrections to the two packages
 
 - storage: smartctl exit bit 0 with a message ("/dev/sdi: Unknown USB bridge
-  [...]") is "smartctl could not read this disk: <message>"; the "7.0 or
+  [...]") is "smartctl couldn't read this disk: <message>"; the "7.0 or
   later" hint is kept only when the output is not JSON at all. A USB disk
   whose health is unknown is not counted in the `smartctl` source's error,
   and was never a problem.
 - backup: a backup whose tool is not installed stays `unknown` and is in
-  `Problems()`: "Backup X cannot be checked: restic is not installed on
-  this server.", key `backup:<name>:unchecked`. A backup not checked yet is
+  `Problems()`: "Backup X can't be checked: restic isn't installed.", key `backup:<name>:unchecked`. A backup not checked yet is
   still not a problem. borg is unchanged (no `--format`, coverage unknown).
 
 The "Storage status" section's "not yet wired into the app" and the "Backup
@@ -2167,9 +2159,9 @@ notifications on.
 - The CLI has no `alerts add|set|rm`: it would need its own secret entry
   (secrets on a command line end up in shell history and `ps`), and the page
   already does it under the change lock. `diskyard alerts` says "Set on the
-  Alerts page of the web console." for destinations set there.
+  Alerts page." for destinations set there.
 - The demo (`App.NoOutbound`) refuses every change and test with "This demo
-  sends nothing anywhere, so where alerts go cannot be set here.", runs no
+  sends nothing anywhere.", runs no
   heartbeat, and writes no `settings.json` or `secrets/`; with nothing set,
   its alert checks have no destination to send to.
   The page is still shown so visitors can see it.
@@ -2278,8 +2270,8 @@ Kept to the config file, because each can make a root process start another
 program or read a file the admin names:
 
 - `before` and `after` commands (hooks). The input has no field for them,
-  and an entry that somehow has them is refused: "Commands to run before and
-  after, and an exclude file, are set in the config file only."
+  and an entry that somehow has them is refused: "Before and after commands
+  and exclude files can only be set in the config file."
 - `exclude_file`, LVM snapshot sources and pull sources.
 - Folders outside `share_roots` (the page's folders pass the same
   `CheckPath` as a share's folder).
@@ -2346,9 +2338,8 @@ page only, for the secrets reason above. Audit actions:
 `backup.settings.add|change|remove`, `backup.test`,
 `snapshot.schedule.set|remove|rename`, each naming the backup or share and
 what changed, never a value. The demo refuses every change and test with
-"This demo runs nothing and keeps no passwords, so backups cannot be set up
-here." or "This demo keeps its sample schedules, so snapshot schedules cannot
-be changed here."
+"Backups can't be set up in the demo." or "Snapshot schedules can't be
+changed in the demo."
 
 ## Folder permissions
 
@@ -2370,8 +2361,8 @@ such as "list names only"); the mode as four octal digits, shown small;
 `newFilesTakeGroup` (set-group-ID, "new files take this folder's group");
 `setuid` and `sticky` shown, never added; the mask, when there is one, and
 for each named entry and the group whether the mask cuts it (`cutByMask`,
-`effective`), so the dialog can say "read and write, cut to read only by
-the access list's limit"; `defaults`, what new files and folders inside
+`effective`), so the dialog can say "read and write, limited to read only by
+the ACL mask"; `defaults`, what new files and folders inside
 inherit, or null; `acls` false with `aclNote` when the filesystem keeps no
 lists; `canChange` false with `whyNot`; `version`, the first 16 hex digits
 of a SHA-256 over uid, gid, mode and both raw lists.
@@ -2400,7 +2391,7 @@ someone set on purpose. A list with nothing named and no mask is removed
 (the mode says it all). `ENODATA` is "no list"; `EOPNOTSUPP` means the
 filesystem keeps none: owner, group and levels can still change, list edits
 are refused with `aclNote`, which on ZFS names the dataset and the property
-("zfs set acltype=posixacl DATASET (with xattr=sa)").
+("zfs set acltype=posixacl xattr=sa DATASET").
 
 ### Where it runs and how a path is opened
 
@@ -2415,8 +2406,8 @@ under the unit and is reported as such, pointing at a drop-in.
   root after resolving the roots. A share root itself is shown and never
   changed; nothing outside the roots, no root's parent, never `/`.
 - Refused before anything is written: a share root; a path through `.zfs`
-  or `.snapshots`; a folder on an NFS or SMB mount ("its permissions belong
-  to the server that exports it"); a read-only filesystem; list edits where
+  or `.snapshots`; a folder on an NFS or SMB mount ("Change its permissions
+  on the server that exports it."); a read-only filesystem; list edits where
   there are none.
 - Inside, each entry is opened relative to its folder's descriptor with
   `O_PATH|O_NOFOLLOW` and `fstat`ed first. Left as they are, counted, and
@@ -2462,8 +2453,8 @@ under the unit and is reported as such, pointing at a drop-in.
   has owners to pick), the group `users` or an ordinary group (gid 1000 to
   59999). Named entries come from names that
   exist on the host (getent). Nothing is ever given to a typed number;
-  uid 0 or gid 0 is shown but never given ("diskyard never gives root
-  anything in a folder's permissions"). To take out an entry whose account
+  uid 0 or gid 0 is shown but never given ("has id 0 (root) and can't be
+  named in folder permissions"). To take out an entry whose account
   is gone, a revoke may name the number the read shows (digits only, below
   2^32-1), and an existing entry for id 0 may be taken out by "0".
 
@@ -2492,8 +2483,8 @@ out the last named entry of one removes it.
   made here will give bob read only."). A change carries the `version` the
   page read; a different one is `stale` (409).
 - **The folder alone** is all or nothing: when a step fails, everything
-  already written is put back and the error says "the folder was put back
-  as it was", or says that putting it back failed too; the audit line then
+  already written is put back and the error says "The old permissions
+  were restored.", or says that putting it back failed too; the audit line then
   keeps the folder's before-state in its detail.
 - **Everything inside.** The preview counts first (folders, files, hard
   links, skipped, failures) and refuses more than 20,000 entries looked at
@@ -2505,8 +2496,8 @@ out the last named entry of one removes it.
   before the folder itself is changed, so a second request is refused
   (`running`, 409) before it changes or audits anything. The folder is
   changed first (as above); its device and inode are kept, and the run
-  reopens the path, checks it is still that folder ("another folder was
-  moved into its place", nothing changed otherwise) and repeats the share
+  reopens the path, checks it is still that folder ("was replaced by
+  another folder after the change", nothing changed otherwise) and repeats the share
   root, snapshot and filesystem checks. Then each entry inside gets the
   same edits applied to what it has (not a copy of the folder's result). An
   entry whose change fails half way is put back as the folder would be; if
@@ -2528,9 +2519,9 @@ out the last named entry of one removes it.
 ### What the shares make of it
 
 `notes`, one sentence each, for each share whose folder holds this one: a
-forced user ("connects everyone as alice, so through it only what alice may
-do here counts"), a forced group, Windows permissions (`acl_xattr`: "a
-person needs both to allow them"), a public share (the guest gets what
+forced user ("connects everyone as alice, so only alice's access
+counts"), a forced group, Windows permissions (`acl_xattr`: "both must
+allow access"), a public share (the guest gets what
 everyone else gets), an NFS export (checked against the numbers each client
 sends). `warnings` name people a plain share allows whom the folder does
 not let in: "bob is allowed into share docs, but this folder does not let
@@ -2544,8 +2535,8 @@ shares with users listed, without a forced user or group, without Windows
 permissions, not public. Silent, rather than wrong, for those, for NFS, for
 a listed user the host does not have, and for capabilities or Samba's
 `admin users`. When what the check needs cannot be read (a folder on the
-way, a user's entry, a group's members) it says so in a sentence ("Whether
-bob, whom share docs lets in, can open this folder could not be checked:
+way, a user's entry, a group's members) it says so in a sentence ("Couldn't
+check whether bob (allowed into share docs) can open this folder:
 ..."), never no warning.
 No health problem is raised: health reads never walk folders, and a getent
 per listed user on every health read is not cheap.
@@ -2573,7 +2564,7 @@ the paths inside (`failures`, `skippedNames`, `hardLinkNames`) only to an
 admin. For anyone else `GET /api/folders/permissions`,
 `GET /api/folders/permissions/run` and `GET /api/audit` give the lists
 empty and the `folder.perms.inside` detail cut before its " Inside: " part
-("(the files are named to admins)"); the MCP tool never names them.
+("(file names hidden; admins can see them)"); the MCP tool never names them.
 
 CLI: `diskyard folder perms PATH [--json]` shows them; with `--owner`,
 `--group`, `--owner-can`, `--group-can`, `--others-can` (`rw|r|none`),
@@ -2587,8 +2578,7 @@ read-only, with the run's counts and no file names; no tool changes
 permissions, so there is no `hardLinks` parameter.
 
 Audit: `folder.perms` (target the folder, `detail` "before: ...; after:
-..." in words, plus "then everything inside (N files and folders), which
-cannot be undone as a whole"), `folder.perms.inside` (outcome `ok`,
+..." in words, plus "then everything inside (N files and folders)"), `folder.perms.inside` (outcome `ok`,
 `partial` or `stopped`, `detail` how far it got, then " Inside: " and the
 first paths not changed, hard links and others left as they were, for
 admins), `folder.perms.stop`. Activity shows the detail under the line.
@@ -2659,9 +2649,9 @@ is connected".
   one connection both show the same count). Every string is cut to 256 bytes
   and control characters or invalid UTF-8 become U+FFFD.
 - **SMB failures**, as plain sentences in the source's `error`: smbstatus not
-  found; "Samba on this server is too old to list connections (needs 4.17)"
+  found; "Samba is too old to list connections. It needs 4.17 or later."
   when it refuses `--json` (there is no fallback to the text form);
-  "Samba is not running, so no SMB clients are connected." when it exits
+  "Samba isn't running." when it exits
   non-zero or prints nothing, followed by what smbstatus said, because the
   same exit covers a database it could not open.
 - **NFS.** Version 4 clients only, from `/proc/fs/nfsd/clients/<id>/info`
@@ -2855,7 +2845,7 @@ any.
   those shares cannot be reached). `remote:unreadable` when the record
   cannot be read. They are alerts like any other.
 - The Storage page shows a notice at the top while any is not connected,
-  and the Shares page says "On FOLDER from SERVER, which is not connected"
+  and the Shares page says "On FOLDER from SERVER, which isn't connected."
   under a share whose folder is on one.
 
 ### Shares on a folder from another server
@@ -2883,8 +2873,8 @@ any.
 | `DELETE /api/remotes/{id}` | | 204 |
 
 - Reading follows the Storage page. Changes are admin only; an app's OAuth
-  token is refused for them, as for page settings ("not with an app's
-  token"); an admin API key may. `features.remotes` is true. Errors: 422
+  token is refused for them, as for page settings ("An app's token
+  can't change remote folders."); an admin API key may. `features.remotes` is true. Errors: 422
   (with the hint), 404, 409 in use, 503 `start_failed`.
 - `diskyard remote list|add|set|rm|check|connect`: `add FOLDER --smb
   //SERVER/SHARE[/SUB] --user U --owner U --group G` or `--nfs
@@ -2901,8 +2891,7 @@ any.
 - The demo seeds two folders: `//oldnas.example.com/Photos` at
   `/mnt/old-nas-photos`, connected, and
   `offline-archive.example.com:/export/archive` at `/mnt/archive-server`,
-  down. Every change is refused: "This demo connects to no other server, so
-  folders from other servers cannot be added, changed or removed here."
+  down. Every change is refused: "This demo connects to no other server."
 - On the fake host `FakeRemotes` plays systemd and the mount table from
   `remote-mounts.json`: a server whose first label is `offline` cannot be
   reached, an SMB password containing `wrong` is refused, a share called
@@ -2961,7 +2950,7 @@ delivers it. "Alerts in the app (round 5)" describes who calls it.
   broken destination neither loses events nor makes the working ones repeat
   them. Events owed only to destinations no longer configured are dropped.
   At most 200 queued events: the oldest are folded into one note at the front
-  ("N older alerts could not be delivered and were dropped."). The error
+  ("Dropped N older alerts that couldn't be delivered."). The error
   joins one sentence per failing destination; the caller saves the state
   either way.
 - **Wording.** Subject `diskyard on <host>: 1 new problem, 1 problem still
@@ -3097,7 +3086,7 @@ the file's size must be bounded.
 `App.Summary`, `diskyard status` and MCP `get_status` never run the storage
 probe or look at backups: they are meant to be quick. The storage and backup
 counts are gone from them; the status text ends with
-`For disks and pools run "diskyard storage"; for backups, "diskyard backups".`
+`Disks and pools: "diskyard storage". Backups: "diskyard backups".`
 and the `get_status` description sends callers to `get_storage`,
 `get_backups`, `get_clients` and `get_alerts`.
 
@@ -3193,9 +3182,8 @@ dates, so they stay the same while the condition does:
   [{destination, label?, ok, error?}]}`, a browser as destination
   `push:<id>` with its label; it is in the audit log as `alerts.test`
   (target: the failed destinations; outcome `ok`, `failed`, or `invalid`
-  with no alerts block and no browser, which is a 422: "Alerts are not
-  configured. Add an "alerts" block to the config, or turn on notifications
-  in the app, to send them."). It does not take the
+  with no alerts block and no browser, which is a 422: "Alerts aren't
+  set up. Add a destination on the Alerts page or turn on notifications."). It does not take the
   change lock: it changes nothing on the host and may take a minute.
 - **Command line.** `diskyard alerts [--json]` shows the same as the GET;
   `diskyard alerts test [--json]` loads the config and sends from the CLI
@@ -3227,7 +3215,7 @@ dates, so they stay the same while the condition does:
 
 Errors may carry `detail`. The only one so far: a share (create, update or
 preview) whose folder does not exist is `invalid`, "Share "x": the folder
-/mnt/new does not exist; create it first.", with `"detail": {"missingFolder":
+/mnt/new doesn't exist. Create it first.", with `"detail": {"missingFolder":
 "/mnt/new"}`, which the UI can offer to create with `POST /api/folders`.
 Other errors have no `detail` key.
 
@@ -3302,8 +3290,8 @@ creates parents, never recurses (but see "Folder permissions"), never deletes.
   /api/oauth/requests/{id}/approve`, `.../deny` and `DELETE
   /api/oauth/grants/{id}`, where a viewer can give an app no more than
   viewer and revoke only what they approved. Anything
-  else, routes added later included, is 403 `forbidden`, "This account can
-  look but not change anything.", logged in the audit log as action
+  else, routes added later included, is 403 `forbidden`, "This account is
+  read-only.", logged in the audit log as action
   `request`, target `<METHOD> <path>`, outcome `forbidden`, within the bound
   below. A test lists the
   registered routes and fails on a non-GET route that is neither allowed to
@@ -3351,10 +3339,10 @@ against the output of the round-5 binary).
   the ID and ID_LIKE words of `/etc/os-release` (read through the host-file
   layer, so tests and dev mode use the fake root). Debian family (`debian`
   or `ubuntu`): install samba-vfs-modules, or reinstall samba on releases
-  where the modules moved into it. Arch (`arch`): "These modules normally
-  come with Samba itself; reinstall the samba package (pacman -S samba)."
-  Anything else, or no os-release: "These modules normally come with Samba
-  itself; reinstall Samba, or check that its package includes them." Only
+  where the modules moved into it. Arch (`arch`): "Reinstall Samba (pacman
+  -S samba)."
+  Anything else, or no os-release: "Reinstall Samba, or check that its
+  package includes them." Only
   the Debian advice names apt. On the fake host the module counts as
   present.
 - **Unknown settings in the state file.** The state file is decoded
@@ -3377,8 +3365,8 @@ same place. Nothing in the share is ever replaced, merged into or removed.
   (`zfs rollback`, or swapping a Btrfs subvolume). It throws away every
   change since, for every user, cannot be undone, and on ZFS also destroys
   every newer snapshot. A restore of the top folder is refused for the same
-  reason: "Choose a file or folder in the snapshot to restore; diskyard
-  does not roll a whole share back."
+  reason: "Choose a file or folder in the snapshot to restore. A whole
+  share can't be rolled back."
 - **Browsing.** `GET /api/shares/{name}/snapshots/{snapshot}/files?path=`
   lists one folder of the snapshot's files (`.zfs/snapshot/NAME` or
   `.snapshots/NAME` in the share's folder): name, kind (folder, file, link,
@@ -3399,10 +3387,10 @@ same place. Nothing in the share is ever replaced, merged into or removed.
   folders are refused at the top. Both the snapshot folder and the
   destination folder are opened one component at a time from `/` with
   `O_NOFOLLOW|O_DIRECTORY`, so a symbolic link anywhere on either path is
-  refused ("... is a symbolic link; diskyard never follows links there.").
+  refused ("... is a symbolic link, which isn't followed.").
   What is restored may itself be a link: it is copied as a link.
 - **Where it goes.** The same folder in the share, which must still exist
-  ("restore the folder itself instead" when it does not). Under its own
+  ("Restore the folder instead of ..." when it does not). Under its own
   name when that is free; otherwise beside it as `NAME (from YYYY-MM-DD
   HH-MM).EXT`, in the server's time zone, with `, 2`, `, 3` up to 99 when
   that is taken too. The extension is kept when the name has a dot that is
@@ -3456,8 +3444,8 @@ same place. Nothing in the share is ever replaced, merged into or removed.
   copy in their own process.
 - **One at a time.** The run holds the share's restore lock
   (`<state>/snapshots/<share>/restore/lock`). A second restore is refused
-  while one runs ("A restore into media is going on; wait for it to
-  finish, then restore again."), and so is deleting the snapshot it reads
+  while one runs ("A restore into media is already running. Wait for it
+  to finish."), and so is deleting the snapshot it reads
   from. A scheduled prune does not wait for it: the restore then fails and
   removes its partial copy. A record that says running while nobody holds
   the lock reads as failed after a minute; the next restore removes the
@@ -3465,9 +3453,9 @@ same place. Nothing in the share is ever replaced, merged into or removed.
 - **The record.** `restore.json` keeps the share's latest restore: share,
   snapshot, when it was taken, path, kind, the folder it went into, the
   name it was given, bytes, who asked, the unit, start and end, outcome
-  (running, ok, failed) and a sentence: "Put report.docx back in
-  Projects." or "Put report.docx back in Projects as report (from
-  2026-03-01 02-00).docx, beside the one there now." The page reads it
+  (running, ok, failed) and a sentence: "Restored report.docx to
+  Projects." or "Restored report.docx to Projects as report (from
+  2026-03-01 02-00).docx, next to the existing one." The page reads it
   through `GET /api/shares/{name}/restore`, so a reload shows the same
   restore running, then how it ended.
 - **Audit.** `snapshot.restore`, target `share@snapshot:path -> placed`
@@ -3476,8 +3464,8 @@ same place. Nothing in the share is ever replaced, merged into or removed.
 - **Page.** Each snapshot row has Browse. Browsing replaces the list with
   breadcrumbs back (All snapshots, the share, its folders) and "As it was
   3 days ago, on 9 Dec 2026, 02:00. Read-only." Each row has Restore,
-  confirmed with one sentence ("report.docx from 1 March 02:00 will be put
-  back in Projects. Nothing that is there now is changed."). While it runs
+  confirmed with one sentence ("The copy from 1 March 02:00 goes into
+  Projects. Restoring never replaces existing files."). While it runs
   the row says Restoring and the other Restore buttons are off; the result
   comes as a message.
 - **CLI and MCP.** `diskyard snapshot ls SHARE SNAPSHOT [PATH] [--json]`,
@@ -3502,9 +3490,9 @@ a snapshot, nothing in the share is ever replaced, merged into or removed.
   file's and the page's, the config file winning by name), whether diskyard
   runs it or only watches it. Borg, Kopia and Proxmox Backup Server are
   refused in words that name the tool's own command ("local is a Borg
-  backup; diskyard gets files back from restic backups only. Use borg
-  extract ..."); their cards say so and link to "By hand, for other tools"
-  in Help. A whole backup (`/`) is refused like a whole share.
+  backup, and only restic backups can be restored here. Use borg
+  extract ..."); their cards say so and link to Help ("Restoring from
+  Borg"). A whole backup (`/`) is refused like a whole share.
 - **Browsing.** `GET /api/backups/{name}/snapshots` lists the snapshots
   (time, host, paths, tags, short id) and the latest restore.
   `GET /api/backups/{name}/snapshots/{snapshot}/files?path=` lists one
@@ -3537,8 +3525,8 @@ a snapshot, nothing in the share is ever replaced, merged into or removed.
 - **Where it goes.** By default the folder it came from, when a share holds
   that folder and it is there now (reached without a link); otherwise the
   page asks for a folder (the folder picker, which can make one), and the
-  API refuses ("... is not in any share now ... choose a folder in a share
-  to put it in"). A chosen folder must be absolute and clean, under the
+  API refuses ("... is no longer in a share. Choose a folder in a share to
+  restore ... to."). A chosen folder must be absolute and clean, under the
   share roots, inside or equal to a share's folder, and not inside a
   snapshot folder or a private copy folder. Under its own name when free;
   otherwise beside it as `NAME (from backup YYYY-MM-DD HH-MM).EXT` (the
@@ -3570,20 +3558,19 @@ a snapshot, nothing in the share is ever replaced, merged into or removed.
   their own process; the fake host in a goroutine.
 - **One at a time, and stopping.** The run holds
   `<state>/backup/<name>/restore-files/lock`; a second restore from the
-  same backup is refused while it runs ("A restore from offsite is going
-  on; wait for it to finish, or stop it, then restore again."). `POST
+  same backup is refused while it runs ("A restore from offsite is already
+  running. Wait for it, or stop it."). `POST
   .../restore/stop` writes who asked to `stop.json` and stops the unit
   (`systemctl stop --no-block`; restic gets SIGTERM) or cancels the
-  goroutine; the private folder is removed and the record says "The
-  restore was stopped by NAME before it finished. Nothing was put in
-  place." A run that was killed outright leaves its private folder named in
+  goroutine; the private folder is removed and the record says "NAME
+  stopped the restore. Nothing was restored." A run that was killed outright leaves its private folder named in
   the record, and the next restore from that backup removes it first.
 - **The record.** `restore.json` in the same folder: backup, snapshot and
   short id, when it was taken, path, kind, where it went, share, the name
   it was given, bytes, progress (restic's `--json` status, saved every two
   seconds; the page polls while it runs), who asked, the unit, start and
-  end, outcome and a sentence ("Put Notes.txt back in /mnt/media as Notes
-  (from backup 2026-01-08 20-00).txt, beside the one there now."). A record
+  end, outcome and a sentence ("Restored Notes.txt to /mnt/media as Notes
+  (from backup 2026-01-08 20-00).txt, next to the existing one."). A record
   that says running while nobody holds the lock reads as failed after a
   minute.
 - **Audit.** `backup.restore`, target `name@shortid:path -> placed` (the
@@ -3657,7 +3644,7 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
   `Authorization: Bearer <key>`, and the key's role applies exactly as a
   session's does (`requireSession`, the one place). An OAuth access token
   (`dya_`) goes the same way; see "OAuth for MCP clients" for what differs. A viewer key is refused
-  with "This key can look but not change anything." Only the `Bearer` scheme
+  with "This key is read-only." Only the `Bearer` scheme
   (any case) counts; another scheme, such as a reverse proxy's `Basic`
   sign-in, is not a key and leaves the cookie in charge.
 - **No fallback.** A request with a bearer header that matches no key
@@ -3673,8 +3660,8 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
   without one are checked exactly as before.
 - **Key routes need an admin session.** `GET`, `POST /api/keys` and `DELETE
   /api/keys/{id}` (`keyRoutes`) are 403 to any key, whatever its role and
-  whatever cookie is beside it ("API keys cannot be managed with an API key;
-  sign in to the web UI as an admin."), and to a viewer session ("Only an
+  whatever cookie is beside it ("Sign in to the web UI as an admin to
+  manage API keys."), and to a viewer session ("Only an
   admin can see and manage API keys."). So a leaked admin key cannot mint a
   key that outlives its revocation. The refusals are audited as `request`
   `forbidden`, like a viewer's. `GET /api/keys` is the one GET a viewer may
@@ -3695,7 +3682,7 @@ assistant needed root SSH. Named API keys open the HTTP API to scripts, and
   counts mean a script with a revoked key cannot lock the admin out of the
   password, or the reverse.
 - **Demo.** `features.keys` is false, the three key routes are 403 ("API
-  keys are not available in this demo."), every bearer header is 401 without
+  keys aren't available in the demo."), every bearer header is 401 without
   a lookup, and `/mcp` is 404.
 
 ### MCP over HTTP (`POST /mcp`)
@@ -3893,19 +3880,19 @@ client finds the rest.
 | Refusal | Status | `error` | `error_description` |
 |---|---|---|---|
 | not POST | 405 | `invalid_request` | Register with POST. |
-| over the rate for the address | 429 | `temporarily_unavailable` | Too many apps registered from this address in the last minute; try again in a minute. |
-| over the rate for all | 429 | `temporarily_unavailable` | Too many apps registered in the last minute; try again in a minute. |
+| over the rate for the address | 429 | `temporarily_unavailable` | Too many apps registered from this address. Try again in a minute. |
+| over the rate for all | 429 | `temporarily_unavailable` | Too many apps registered. Try again in a minute. |
 | not JSON | 400 | `invalid_client_metadata` | Send the client metadata as application/json. |
 | over 16 KiB | 413 | `invalid_client_metadata` | The client metadata is larger than 16 KiB. |
-| bad JSON or types | 400 | `invalid_client_metadata` | The client metadata is not valid JSON of the expected types. |
-| no `authorization_code` | 400 | `invalid_client_metadata` | diskyard offers only the authorization_code grant (with refresh_token); grant_types must include authorization_code. |
+| bad JSON or types | 400 | `invalid_client_metadata` | The client metadata isn't valid JSON of the expected types. |
+| no `authorization_code` | 400 | `invalid_client_metadata` | grant_types must include authorization_code. Only authorization_code and refresh_token are supported. |
 | no `code` | 400 | `invalid_client_metadata` | response_types must include code. |
 | `application_type` | 400 | `invalid_client_metadata` | application_type must be native or web. |
-| a redirect URI | 400 | `invalid_redirect_uri` | e.g. Redirect URI "http://example.com/cb" must use https; plain http is allowed only to 127.0.0.1, [::1] or localhost. |
+| a redirect URI | 400 | `invalid_redirect_uri` | e.g. Redirect URI "http://example.com/cb" must use https, or http to 127.0.0.1, [::1] or localhost. |
 | none, or over 10 | 400 | `invalid_redirect_uri` | redirect_uris must list 1-10 URIs. |
 | over 4000 characters together | 400 | `invalid_redirect_uri` | redirect_uris may hold at most 4000 characters together. |
 | name or URI | 400 | `invalid_client_metadata` | Client_name must be 1-100 characters without leading or trailing spaces. (and the like) |
-| full | 503 | `temporarily_unavailable` | diskyard already has 100 registered apps, the most it keeps. An admin can revoke apps no longer used. |
+| full | 503 | `temporarily_unavailable` | There are already 100 registered apps, the maximum. An admin can revoke unused ones. |
 
 ### Client ID metadata documents
 
@@ -3939,12 +3926,11 @@ make the server fetch a URL of their choosing:
   URIs are refreshed from the document each time it connects again.
 
 Every refusal is shown in the UI, never sent to a redirect URI, since the
-document was what said which redirect URIs to trust: "The app's client id is
-a web address diskyard will not read: ...", "Too many apps are connecting
-from this address; try again in a minute.", "Too many apps are connecting at
-once; try again in a minute.", or "diskyard could not read the app's
-description at URL. Try again; if it keeps failing, the app's publisher has a
-problem." (the detail goes to the server log).
+document was what said which redirect URIs to trust: "The app's client id
+isn't an address that can be fetched: ...", "Too many apps are connecting
+from this address. Try again in a minute.", "Too many apps are connecting.
+Try again in a minute.", or "Couldn't load the app's description at URL.
+Try again later." (the detail goes to the server log).
 
 ### Authorization (`GET /oauth/authorize`)
 
@@ -3965,24 +3951,24 @@ Parameters (each at most once): `client_id`, `redirect_uri`,
   URI not registered, a metadata document that fails) and the ones after
   (below): the request is kept as a failed one and the browser goes to the
   approval page as usual, which shows the sentence (the GET below answers
-  422 `invalid`), the "this app cannot be connected" page. The server log
+  422 `invalid`), the "Can't connect this app" page. The server log
   has the OAuth error code: "oauth authorize \"Example client\":
   unsupported_response_type".
 
 | Problem | Sentence shown |
 |---|---|
-| `state` over 4096 characters | The app sent a state longer than 4096 characters, more than diskyard accepts. Start again from the app; if this keeps happening, the app has a bug. |
-| `response_type` not `code` | The app asked for an answer diskyard does not give: diskyard supports only response_type=code, so this app cannot be connected as it is. |
-| no `code_challenge` | The app did not use PKCE (code_challenge with code_challenge_method=S256), which diskyard requires, so this app cannot be connected as it is. |
-| method not S256 | The app's PKCE method is not S256, the only one diskyard accepts, so this app cannot be connected as it is. |
-| challenge not 43 base64url characters | The app's code_challenge is not the base64url SHA-256 of a verifier (43 characters). Start again from the app; if this keeps happening, the app has a bug. |
-| `resource` not ours | The app asked for access to something other than this diskyard: the resource must be …/mcp or …/api. Point the app at …/mcp and start again. |
-| `scope` not well formed | The app sent a scope that is not well formed. Start again from the app; if this keeps happening, the app has a bug. |
+| `state` over 4096 characters | The app sent a state longer than 4096 characters. Start again from the app. |
+| `response_type` not `code` | Only response_type=code is supported, so this app can't connect. |
+| no `code_challenge` | The app didn't use PKCE with S256, which is required, so it can't connect. |
+| method not S256 | The app's PKCE method isn't S256, so it can't connect. |
+| challenge not 43 base64url characters | The app's code_challenge isn't a base64url SHA-256 (43 characters). Start again from the app. |
+| `resource` not ours | The app asked for the wrong resource. Point it at …/mcp or …/api and start again. |
+| `scope` not well formed | The app sent a malformed scope. Start again from the app. |
 
 - **Rate.** 30 authorization requests a minute from one client address
   (counted as for registration): past that, 429 `rate_limited`, "Too many
-  requests to connect apps from this address; wait a minute and start again
-  from the app.", with `Retry-After`, and nothing is kept.
+  app requests from this address. Wait a minute, then start again from the
+  app.", with `Retry-After`, and nothing is kept.
 - **Resource.** `<public_url>/mcp` or `<public_url>/api`, compared after
   lower-casing the scheme and host and dropping a default port and a
   trailing slash. Absent means `/mcp`.
@@ -3997,8 +3983,8 @@ Parameters (each at most once): `client_id`, `redirect_uri`,
   opened. A request a session has opened is never dropped, so a flood of
   requests from strangers cannot take away the one a person is approving.
   When every kept request is opened by some session, a new one is refused:
-  503 `busy`, "Too many requests to connect apps are waiting for a person;
-  try again in a few minutes.", `Retry-After: 60`.
+  503 `busy`, "Too many app requests are waiting for approval. Try
+  again in a few minutes.", `Retry-After: 60`.
 
 ### The approval page
 
@@ -4042,13 +4028,13 @@ The UI then sets `location` to `redirect`. Each request is answered once.
 | Refusal | Status | `code` | Sentence |
 |---|---|---|---|
 | no session | 401 | `unauthorized` | (as every `/api` route) |
-| unknown, expired, answered, or another session's | 404 | `not_found` | This request to connect an app has expired or was already answered. Start again from the app. |
-| refused at `/oauth/authorize` | 422 | `invalid` | the reason, e.g. The app asked to be sent back to an address it did not register, so diskyard will not send anything there. |
+| unknown, expired, answered, or another session's | 404 | `not_found` | This request has expired or was already answered. Start again from the app. |
+| refused at `/oauth/authorize` | 422 | `invalid` | the reason, e.g. The app asked to return to an address it didn't register. |
 | a role the person does not have | 422 | `invalid` | The role must be one you have: viewer or admin. (a viewer: "viewer.") |
-| `admin` for a `/mcp` request while changes over MCP are off | 422 | `invalid` | Changes over MCP are turned off on this server, so this app could not change anything. Approve it as a viewer, or set "mcp_allow_changes": true in diskyard's config and restart diskyard. |
-| 64 grants already | 422 | `invalid` | There are already 64 connected apps, the most diskyard keeps. Revoke one you no longer use first. |
-| an API key or app token | 403 | `forbidden` | Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token. |
-| OAuth off | 404 | `not_found` | Connecting apps is not available: diskyard does not know its public address. Set public_url in the config and restart diskyard. (demo: Connecting apps is not available in this demo.) |
+| `admin` for a `/mcp` request while changes over MCP are off | 422 | `invalid` | Changes over MCP are turned off. Approve the app as a viewer, or set "mcp_allow_changes": true in the config and restart diskyard. |
+| 64 grants already | 422 | `invalid` | There are already 64 connected apps, the maximum. Revoke one first. |
+| an API key or app token | 403 | `forbidden` | Apps can only be approved or revoked in the web UI. |
+| OAuth off | 404 | `not_found` | Connecting apps needs public_url. Set it in the config and restart diskyard. (demo: Connecting apps isn't available in the demo.) |
 
 - **Bound to one browser.** The first session that opens a request owns it;
   any other session gets the 404 above. Someone who sends a person a link to
@@ -4093,9 +4079,8 @@ once, `client_id` in the body.
   last use; neither past the grant's own end, **365 days after it was
   approved** (`app.OAuthGrantLife`), however often it was refreshed, so
   `expires_in` can be less than 3600 in its last hour. Then a refresh is
-  400 `invalid_grant`, "This app was approved more than 365 days ago, the
-  longest an approval lasts; connect the app again so a person can approve
-  it.", the grant is gone, and the app must be approved again. Every refresh
+  400 `invalid_grant`, "This app was approved more than 365 days ago.
+  Connect it again to renew the approval.", the grant is gone, and the app must be approved again. Every refresh
   issues both anew; the old refresh token stops
   working, and the old access token with it. A refresh token that was
   already traded in means someone holds a copy: the whole grant is revoked,
@@ -4112,24 +4097,24 @@ once, `client_id` in the body.
 | not a form | 400 | `invalid_request` | Send the token request as application/x-www-form-urlencoded. |
 | over 16 KiB | 413 | `invalid_request` | The token request is larger than 16 KiB. |
 | a parameter twice | 400 | `invalid_request` | code is sent more than once. |
-| `Authorization` header or `client_secret` | 401 | `invalid_client` | diskyard registers public clients only: send client_id in the body and no client secret. |
+| `Authorization` header or `client_secret` | 401 | `invalid_client` | Only public clients are supported. Send client_id in the body and no client secret. |
 | no `client_id` | 401 | `invalid_client` | client_id is required. |
 | no `grant_type` | 400 | `invalid_request` | grant_type is required. |
-| another grant type | 400 | `unsupported_grant_type` | diskyard supports the authorization_code and refresh_token grants. |
-| unknown code | 400 | `invalid_grant` | The authorization code is not valid. |
-| code used before | 400 | `invalid_grant` | The authorization code was already used; any access it gave has been revoked. |
-| code over 2 minutes | 400 | `invalid_grant` | The authorization code has expired; start again. |
+| another grant type | 400 | `unsupported_grant_type` | Only the authorization_code and refresh_token grants are supported. |
+| unknown code | 400 | `invalid_grant` | The authorization code isn't valid. |
+| code used before | 400 | `invalid_grant` | The authorization code was already used, so its access has been revoked. |
+| code over 2 minutes | 400 | `invalid_grant` | The authorization code has expired. Start again. |
 | another client's code | 400 | `invalid_grant` | The authorization code was issued to another client. |
-| `redirect_uri` differs | 400 | `invalid_grant` | redirect_uri is not the one the authorization request used. |
-| bad verifier | 400 | `invalid_grant` | code_verifier is missing or not 43-128 unreserved characters. / code_verifier does not match the code_challenge. |
-| `resource` differs | 400 | `invalid_target` | resource is not the one this code was approved for. / The resource is not the one this grant was approved for. |
-| unknown refresh token | 400 | `invalid_grant` | The refresh token is not valid; it may have expired or been revoked. |
-| grant over 365 days old | 400 | `invalid_grant` | This app was approved more than 365 days ago, the longest an approval lasts; connect the app again so a person can approve it. |
-| refresh token used before | 400 | `invalid_grant` | This refresh token was already used, so it may have been copied; the app's access has been revoked. Connect the app again. |
+| `redirect_uri` differs | 400 | `invalid_grant` | redirect_uri doesn't match the authorization request. |
+| bad verifier | 400 | `invalid_grant` | code_verifier must be 43-128 unreserved characters. / code_verifier doesn't match the code_challenge. |
+| `resource` differs | 400 | `invalid_target` | resource doesn't match the one this code was approved for. / The resource isn't the one this grant was approved for. |
+| unknown refresh token | 400 | `invalid_grant` | The refresh token isn't valid. It may have expired or been revoked. |
+| grant over 365 days old | 400 | `invalid_grant` | This app was approved more than 365 days ago. Connect it again to renew the approval. |
+| refresh token used before | 400 | `invalid_grant` | This refresh token was already used, so the app's access was revoked. Connect the app again. |
 | another client's refresh token | 400 | `invalid_grant` | The refresh token was issued to another client. |
-| client gone | 401 | `invalid_client` | This client is no longer registered; register it again. |
-| 64 grants | 400 | `invalid_grant` | There are already 64 connected apps, the most diskyard keeps. |
-| throttled | 429 | `temporarily_unavailable` | Too many refused token requests; wait a minute and try again. |
+| client gone | 401 | `invalid_client` | This client isn't registered anymore. Register it again. |
+| 64 grants | 400 | `invalid_grant` | There are already 64 connected apps, the maximum. |
+| throttled | 429 | `temporarily_unavailable` | Too many refused token requests. Try again in a minute. |
 
 **Throttle.** Refused token requests count like keys that match nothing: 5
 in a minute and, for a minute, further refusals are 429 with `Retry-After`.
@@ -4154,13 +4139,12 @@ a working client.
   A client that wants the API asks for `resource=<public_url>/api`, and the
   approval page names which it is.
 - **Not on key or app routes.** A token cannot list or make API keys
-  ("API keys cannot be managed with an app's token; sign in to the web UI
-  as an admin.") or approve or revoke apps (the 403 above), so a leaked
+  ("Sign in to the web UI as an admin to manage API keys.") or approve or revoke apps (the 403 above), so a leaked
   token cannot make itself a longer-lived credential.
-- **Refusals.** An unknown or revoked token: 401 "The access token is not
-  valid; it may have been revoked.", counted by the key throttle and audited
+- **Refusals.** An unknown or revoked token: 401 "The access token isn't
+  valid or was revoked.", counted by the key throttle and audited
   as `key.failed` like a key that matches nothing. An expired one: 401
-  "The access token has expired; get a new one with the refresh token."
+  "The access token has expired. Use the refresh token to get a new one."
   Both carry the `WWW-Authenticate` above.
 - **Lookup** reads `oauth.json` on every request, like keys, so a grant
   revoked from the command line is refused at once. Last use is written at
@@ -4198,8 +4182,8 @@ approved 365 days ago, however much it is used.
 
 - `diskyard passwd` disconnects every app approved by signing in with the
   admin password (approver `admin`), each audited as `oauth.revoke` via
-  `cli` ("disconnected 2 app(s) approved by signing in with the admin
-  password; a person must approve them again"). If that fails, the
+  `cli` ("disconnected 2 app(s) approved with the admin password; they
+  need approving again"). If that fails, the
   password is still saved and the command exits 1 saying to use
   `diskyard oauth list` and `diskyard oauth revoke ID`. The password is the
   only local account; its sessions are in memory and end with the restart
@@ -4448,7 +4432,7 @@ pruning.
     (`ProtectHome`), so the list is made by the unit's `_remotes` instance
     and saved to `<state>/mirror/remotes.json` (names, rclone's version,
     when, the error); the scheduler makes it once when it is missing, and
-    **Look again** (`POST /api/mirrors/remotes`) asks again. On the fake
+    **Refresh** (`POST /api/mirrors/remotes`) asks again. On the fake
     host and in the command line it is made in-process.
   - *Remotes set on the page*: Backblaze B2 and S3-compatible only (`kind`
     b2 or s3; S3 `provider` one of AWS, Cloudflare, Wasabi, Minio, Ceph,
@@ -4496,12 +4480,12 @@ pruning.
   rclone's `--max-delete N` deletes up to N files and gives up at the next;
   a run that hit it counts what is still to delete with a dry run (no
   limit), fails, says how many deletions were refused, and how to
-  allow them once: `diskyard mirror run NAME --allow-deletes N` or **Allow
-  N deletions and run** on the card, after a confirmation (N is those
+  allow them once: `diskyard mirror run NAME --allow-deletes N` or **Delete
+  N files and run** on the card, after a confirmation (N is those
   deleted plus those refused; it must exceed the mirror's limit and is for
   that run only). MCP's `run_mirror` cannot allow deletions: that stays
   with a person.
-- **Try it first.** **Check what would change** and `diskyard mirror
+- **Try it first.** **Dry run** and `diskyard mirror
   check NAME` run the same command with `--dry-run` and without
   `--max-delete` (rclone counts a dry run's deletions against it, and a
   check must see them all): counts, and the first
@@ -4542,7 +4526,7 @@ pruning.
   `mirror.settings.add|change|remove`, `mirror.remote.add|change|remove`
   (target the name; never a key).
 - **Surfaces.** Page: "Cloud mirrors" under the backups on the Backups
-  page, the third add choice "Mirror a folder to cloud storage", a
+  page, the third add choice "Mirror a folder", a
   "Cloud storage" list. API: `/api/mirrors`, `/api/mirrors/remotes`,
   `/api/mirrors/{name}/run|check|stop|history|log`,
   `/api/settings/mirrors[/{name}]`,
@@ -4591,7 +4575,7 @@ Validation (`internal/system/backupjob.go`) is strict and every message says
 `config: backup "NAME": job: ...`. Unknown keys are refused, as in the rest
 of the config.
 
-- Only `kind: restic`: "jobs can only run restic backups for now".
+- Only `kind: restic`: "jobs can only run restic backups, not KIND".
 - `schedule` (required): `at` is `HH:MM`. `days` lists any of
   `mon`..`sun`, with no repeats; leave it out for every day. `day_of_month`
   is 1-28, so every month has it. Give `days` or `day_of_month`, not both.
@@ -4707,7 +4691,7 @@ are set.
 - A failure in after or cleanup after an earlier failure is appended to the
   first error.
 - On SIGTERM or SIGINT (unit stop, Ctrl-C), the running command gets SIGTERM
-  and the run is marked "stopped during <step>". after and cleanup then run
+  and the run is marked "Run stopped (SIGTERM or SIGINT) during <step>.". after and cleanup then run
   on a fresh 3-minute context, and the heartbeat is sent.
 - restic backup's JSON lines:
   - `status` and `verbose_status` stay out of the log;
@@ -4799,8 +4783,8 @@ A record (`job.Record`, the same in files, API and MCP):
 - `step` is the running step, or the step that failed. Errors are at most
   1000 characters.
 - A record that says `running` while nobody holds the lock is shown as
-  `failed`, with error "interrupted: the run ended without finishing (the
-  host restarted, or the process was killed)".
+  `failed`, with error "interrupted: the run didn't finish (the
+  server restarted or the process was killed)".
 
 ### Units
 
@@ -4848,8 +4832,8 @@ every 30 s:
   - A failed start is an alert, `job:NAME:start-failed`. Its message is
     the same sentence the API gives (below): for a unit that is not
     installed (systemctl exit 5, or "Unit ... not found"), "The unit
-    diskyard-backup@.service is not installed, so diskyard cannot start
-    diskyard-backup@NAME.service. Copy packaging/diskyard-backup@.service to
+    diskyard-backup@.service is not installed, so
+    diskyard-backup@NAME.service can't start. Copy packaging/diskyard-backup@.service to
     /etc/systemd/system/ and run "systemctl daemon-reload"."; for any other
     refusal, "systemd would not start UNIT: " and systemctl's own message
     (white space collapsed, at most 300 characters).
@@ -5176,9 +5160,8 @@ counts them.
 
 ### The page
 
-Backups page, "Copies on another server": a card per replication, admins
-add through the add choices ("Replicate a share's snapshots to another
-server", a form in three steps: what and where, when, set it up there).
+Backups page, "Replication": a card per replication, admins
+add through the add choices ("Replicate a share", a form in three steps: what and where, when, set it up there).
 A share's snapshot dialog says in one line where it is replicated. Viewers
 see the cards without buttons. Help: `docs/replication.md`.
 
@@ -5195,8 +5178,8 @@ see the cards without buttons. Help: `docs/replication.md`.
   one. The fake host's SSH files are in `<root>/replication-keys`.
 - Demo: media replicated to `diskyard@backup.example.com:tank/copies/media`,
   healthy, with twelve runs of history; reset restores it. Its settings are
-  config-level, so the page cannot change them ("This demo keeps its sample
-  replication...").
+  config-level, so the page cannot change them ("In the demo, replications and
+  trusted servers are read-only.").
 
 ### Decisions
 
@@ -5249,8 +5232,8 @@ moved into `internal/sched` is used by both `internal/job` and
   record, nothing started while the lock is held, and one start per pool per
   look.
 - A record that says `running` while nobody holds the lock is shown as
-  `failed` with "The run ended without finishing: the host restarted or the
-  process was killed. Start it again." A run's end is noticed by the next
+  `failed` with "The run was interrupted by a restart or a killed
+  process. Start it again." A run's end is noticed by the next
   look (a storage event, and a storage probe so the pool's own state shows
   it), the way a job's end triggers a recheck.
 
@@ -5312,9 +5295,9 @@ Before every run, in the run itself (the web service only reads):
   - `/etc/snapraid.conf` must list data disks, a content file and parity;
   - each data disk's directory must exist and must not be on the root
     filesystem (walking up to the first existing directory and comparing
-    `st_dev` with `/`), so an unmounted disk is "not mounted";
+    `st_dev` with `/`), so an unmounted disk is "isn't mounted";
   - each content file's directory must exist; with no content file anywhere
-    a first sync is allowed and a scrub is refused ("run a sync first"); with
+    a first sync is allowed and a scrub is refused ("Run a sync first."); with
     some present and some missing, refused.
 - SnapRAID sync: `diff` runs first. Exit 0 or 2 (2 means differences) with
   its complete summary (all seven counts and the closing line) goes on; any
@@ -5325,8 +5308,7 @@ Before every run, in the run itself (the web service only reads):
     sync.", and no sync runs.
   - More removed than `max_deleted` (50) or more updated than `max_updated`
     (500): refused, "Sync refused: 212 files would be removed from parity,
-    more than the 50 allowed. If that is expected, start the sync by hand
-    and choose to sync anyway."
+    more than the 50 allowed. If that's expected, use Sync anyway."
   - Sync anyway (`force`) passes those two limits only. It is accepted only
     on a SnapRAID sync started by hand by an admin (`422 invalid`
     otherwise), recorded in the run (`force: true`, `by`) and audited as
@@ -5429,9 +5411,9 @@ A record (`maint.Record`, the same in files, API and MCP):
   `repairedBytes`, md `mismatchCount`, SnapRAID the diff counts and
   `fileErrors`, `ioErrors`, `dataErrors`.
 - `result` is one sentence, at most 1000 characters, that says what to do
-  next, for example "Check finished: 128 mismatched sectors; on raid1 this
-  can be harmless (swap, or a write cut short), so check again and look
-  closer if the count grows. diskyard never repairs."
+  next, for example "Check finished: 128 mismatched sectors. On raid1 this
+  can be harmless (swap, or an interrupted write). Check again and look
+  closer if the count grows."
 - The run saves the record at each step, at the first percent, and then at
   each whole percent at most every 5 s. It reads progress every 5 s for md
   (`/proc/mdstat`'s "check = N%", which moves with every block, falling back
@@ -5450,10 +5432,10 @@ A record (`maint.Record`, the same in files, API and MCP):
 - A SnapRAID pool's `lastCheck` is the last sync diskyard made, and its
   state is `healthy` after an ok sync, `degraded` when the last sync or scrub
   found errors, else `unknown`. Its summary says what diskyard knows and that
-  it never runs `snapraid status`.
+  runs started outside diskyard aren't shown.
 - An md array's `lastCheck` is the last check diskyard made.
 - A ZFS pool's `scrub-overdue` problem and alert, when no scrub of it is
-  scheduled, end with " To have diskyard scrub it every month, add a scrub of
+  scheduled, end with " To scrub it monthly, add a scrub of
   NAME to maintenance in the config."
 
 ### API
@@ -5477,7 +5459,7 @@ unchanged):
   options on a SnapRAID scrub and the limits on a sync (defaults filled in),
   else null. `reason` says why `canStart` is false (running, the pool
   resilvering or degraded, the tool not installed, ...). `canStop` is false
-  for a run in a terminal ("... stop it there with Ctrl-C.").
+  for a run in a terminal ("... Stop it there with Ctrl-C.").
 - `POST /api/storage/pools/{name}/{operation}`, body empty or
   `{"force": true|false}` (unknown fields refused): admin only, audited as
   `pool.scrub`, `pool.check`, `pool.sync` or `pool.sync.force`.
@@ -5736,8 +5718,7 @@ average and peak.
   numbers on screen until the new ones arrive. A sample every 10 s for
   every open page would be the only event at that rate, and a chart's
   scale moves only when a nicer round number is needed.
-- Empty: "diskyard started recording N minutes ago, so the charts begin
-  there", and a chart with fewer than two points says "Not enough history
+- Empty: "Recording started N minutes ago.", and a chart with fewer than two points says "Not enough history
   yet".
 
 ### Cost
@@ -5808,13 +5789,13 @@ Any signed-in role, or any key (monitor included).
   "status": "failed",
   "problems": [
     {"key": "disk:WD-ABC123:failing", "source": "storage", "level": "failed",
-     "message": "Disk sda (WD-ABC123) reports that it is failing; replace it.",
+     "message": "Disk sda (serial WD-ABC123) is failing its SMART health check. Copy its data off and replace it.",
      "since": "2026-03-01T09:00:00Z"},
     {"key": "backup:offsite:stale", "source": "backups", "level": "degraded",
-     "message": "Backup offsite has no snapshot newer than 26 hours.",
+     "message": "Backup offsite is out of date. Last backup 30 hours ago. Expected within 26 hours.",
      "since": "2026-03-01T08:30:00Z"}
   ],
-  "notes": ["Not every backup has been checked yet since diskyard started."],
+  "notes": ["Some backups haven't been checked yet."],
   "checkedAt": "2026-03-01T09:00:05Z",
   "version": "1.4.0"
 }
@@ -5844,12 +5825,12 @@ Any signed-in role, or any key (monitor included).
 - A source that could not be read keeps the problems it had at the last
   look and adds `<source>:unreadable` (`storage:unreadable`,
   `backup:unreadable`, `job:unreadable`, `maintenance:unreadable`,
-  `snapshot:unreadable`, `remote:unreadable`, `service:unreadable`, `files:unreadable`), level degraded, "diskyard could not read the disks
-  and pools: <why>. Problems seen there before are kept until it can." So a
+  `snapshot:unreadable`, `remote:unreadable`, `service:unreadable`, `files:unreadable`), level degraded, "Couldn't read the disks
+  and pools: <why>. Earlier problems there stay listed until it can be read." So a
   failing disk does not turn ok because smartctl timed out.
 - `notes` say what the answer could not include yet (a source not read
   since start: the backups before every one was checked, the storage before
-  the first probe) and "The heartbeat could not be sent: <why>" while the
+  the first probe) and "Couldn't send the heartbeat: <why>" while the
   heartbeat fails. Notes never change `status`; `[]` when none.
 - `strict=1` answers 503 with the same body when `status` is not `ok`, for
   monitors that look only at the HTTP status. `strict` absent or `0` is
@@ -5907,9 +5888,9 @@ is anonymous. Admin and viewer (sessions and keys) may read both. A key with
 role `monitor` (`diskyard key add NAME --role monitor`, or `POST /api/keys`
 `{"name": "prom", "role": "monitor"}`) may read only `GET`/`HEAD
 /api/health` and `/metrics`: every other route, the `/api/` catch-all, and
-`POST /mcp` are 403 `forbidden`, "This key is a monitor key: it can read
-only /api/health and /metrics." (on `/mcp`: "... not MCP. Use a viewer or
-admin key."), audited like a viewer's refusals. Any role diskyard does not
+`POST /mcp` are 403 `forbidden`, "Monitor keys can only read /api/health
+and /metrics." (on `/mcp`: "... Use a viewer or admin key for
+MCP."), audited like a viewer's refusals. Any role diskyard does not
 know is refused the same way. A request to either route with no key and no
 session gets `WWW-Authenticate: Bearer realm="diskyard"` with the 401.
 `/metrics` gets the same bearer bypass of the cross-origin check as `/api`.
@@ -5961,8 +5942,7 @@ heartbeat. The same senders as the backup jobs' heartbeats
 - The URL must be https; plain http only to an IP address on this machine or
   a private network (127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12,
   192.168.0.0/16, fc00::/7 or link-local) written as the IP itself. The
-  refusal says exactly that and why: a host name can resolve anywhere, so
-  the URL and any token would cross the network unencrypted.
+  refusal says so, and why (a host name, or a public address).
 - Each push: three attempts, 2 then 5 s apart, on network errors, 5xx and
   429; 15 s each; redirects never followed. A Healthchecks.io 200 whose body
   starts with "OK (" ("OK (not found)", "OK (rate limited)") is a failure.
@@ -6021,9 +6001,9 @@ with the ordinary checks. Code: `internal/app/events.go` (the broker),
   the push bookkeeping. Only the serving process publishes: a change made by
   the CLI in another process is seen by the page at its next read, as before.
 - **Limits.** At most 32 streams at once over the whole server (503
-  `too_many_streams`, `Retry-After: 30`, "32 live update streams are open
-  already, the most diskyard serves; close a few diskyard tabs or windows.
-  The page still works without one."). The page should fall back to its
+  `too_many_streams`, `Retry-After: 30`, "32 live update streams are already
+  open, the limit. Close a few diskyard tabs. The page still works without
+  live updates."). The page should fall back to its
   timers when it gets no stream. A browser opens at most about 6 HTTP/1.1
   connections to one origin, so the page should share one stream between its
   views (HTTP/2 behind a reverse proxy lifts that).
@@ -6076,8 +6056,8 @@ encryption (RFC 8291, `aes128gcm`, RFC 8188), in the standard library
   "lastError", "lastErrorAt"}]}`. Read strictly: unknown fields, an invalid
   entry, duplicate ids or `null` are an error that says the file is damaged,
   never an empty list. At most 20 (`MaxPushSubscriptions`); the 21st is
-  `invalid`, "20 browsers already have notifications turned on, the most
-  diskyard keeps. Turn them off in one you no longer use first." `owner` is
+  `invalid`, "20 browsers already have notifications on, which is the
+  limit. Turn them off in one you no longer use." `owner` is
   who subscribed, as the audit log names them (`admin`, `sub:... <email>`,
   `key:<name>`). `id` is 5 random characters.
 - **Checks on a subscription.** The endpoint must be `https`, port 443 or
@@ -6088,9 +6068,8 @@ encryption (RFC 8291, `aes128gcm`, RFC 8188), in the standard library
   diskyard posts to the endpoint as root on the server's network, so an
   arbitrary URL would let any signed-in viewer make it send requests to
   internal hosts; the allowlist closes that. A browser on another service
-  gets `invalid`, "The subscription's endpoint is not at a push service
-  diskyard knows (<host>). diskyard sends to Google's, Mozilla's, Apple's
-  and Microsoft's push services only." `p256dh` must be
+  gets `invalid`, "The subscription's endpoint (<host>) isn't a supported
+  push service. Use Google, Mozilla, Apple or Microsoft push." `p256dh` must be
   base64url of a 65-byte uncompressed point on P-256 (checked with
   `ecdh.P256().NewPublicKey`), `auth` 16 bytes. The label is cleaned (one
   line, at most 80 characters, "Browser" when empty).
@@ -6142,7 +6121,7 @@ encryption (RFC 8291, `aes128gcm`, RFC 8188), in the standard library
   that failed; outcome `ok`, `failed`, or the error code).
 - **Demo.** `App.PushOff`: `features.push` is false, `GET /api/push` is
   `{"available": false, "publicKey": "", "subscriptions": []}`, the changing
-  routes are 403 "Notifications are not available in this demo.", no key is
+  routes are 403 "Notifications aren't available in the demo.", no key is
   made and nothing is sent.
 - **Sandbox.** `packaging/diskyard.service` allows `AF_INET` and `AF_INET6`
   and sets no `IPAddressDeny`, so outbound HTTPS to the push services works;
@@ -6265,7 +6244,7 @@ with them off and renders byte for byte as before.
 diskyard still never edits a file a person wrote. Import reads them, maps
 each share onto diskyard's model, and adds the chosen ones as diskyard's
 own; the person then removes the hand-written lines and writes the files
-again (`POST /api/apply`: "I have removed them" on the web console's notice,
+again (`POST /api/apply`: "Check again" on the web console's notice,
 `diskyard apply`).
 
 - **What is read.** Samba: `testparm -s` on a private copy of the main
@@ -6330,10 +6309,9 @@ again (`POST /api/apply`: "I have removed them" on the web console's notice,
   all or none, under the lock: the plan is made again, every name must be a
   ready item (or partial with `acceptDropped`); then one `Apply`, one save,
   one new revision. 200 `{"revision", "warnings": [], "imported": [{"name",
-  "removeFrom": []}], "next"}`; `next` is the sentence to show ("... Remove
-  the lines listed from FILE, then reload the services: choose I have
-  removed them on the notice in the web console, or run diskyard apply.
-  Until then each share is defined twice."). The hand-written export and
+  "removeFrom": []}], "next"}`; `next` is the sentence to show ("Imported ...
+  Remove the listed lines from FILE, then choose Check again on the notice
+  or run diskyard apply. Until then each share is defined twice."). The hand-written export and
   diskyard's of the same folder make exportfs report a duplicate, which does
   not fail the import (see Operations). Stale 409,
   unknown name 404, blocked or partial 422. One audit line `share.import`
@@ -6341,9 +6319,9 @@ again (`POST /api/apply`: "I have removed them" on the web console's notice,
 - **Until the lines are removed**, `status.duplicates` lists
   `{"share", "protocol", "file", "lines", "what"}` for each share a
   hand-written file still defines, and health has the degraded problem
-  `files:duplicate:<smb|nfs>:<share>` ("Share X is still defined in FILE
-  (lines L, WHAT) as well as by diskyard; remove those lines, then choose I
-  have removed them in the web console, or run diskyard apply."). Editing such a share is refused like any
+  `files:duplicate:<smb|nfs>:<share>` ("Share X is also defined in FILE
+  (lines L, WHAT). Remove those lines, then choose Check again in the web
+  console or run diskyard apply."). Editing such a share is refused like any
   share whose name clashes with a hand-written section.
 - CLI: `diskyard import [--dry-run] [--accept-dropped] [--json] [NAME...]`:
   no names or `--dry-run` previews; names import them. `diskyard status`
@@ -6492,8 +6470,8 @@ and then gets its group and mode as round 6 does. Any failure after it was
 made takes it away again (`zfs destroy` / `btrfs subvolume delete` of the
 empty new volume only).
 
-A subvolume is never given a limit at creation ("A new subvolume is made
-without a limit; set its limit once it is shared."): the quota group exists
+A subvolume is never given a limit at creation ("Set a subvolume's limit
+after it's shared."): the quota group exists
 only once the subvolume does, and a second step that can fail would leave a
 subvolume nobody asked for without a limit.
 
@@ -6514,8 +6492,9 @@ snapshots.
   runs `btrfs quota enable`: turning quotas on rescans the whole filesystem,
   slows every write and snapshot deletion, and is a decision for whoever
   runs the filesystem. Without them `canSetLimit` is false and
-  `limitReason` says so ("Btrfs quotas are off on this filesystem, so ...
-  diskyard never turns them on: ...").
+  `limitReason` says so ("Btrfs quotas are off on the filesystem of ...
+  To set limits, turn them on with btrfs quota enable on its mount point.
+  ...").
 - A limit is 1 MiB to 1 EiB, or none (`null`).
 
 ### Snapshots
@@ -6586,13 +6565,14 @@ A run record: `{"trigger": "schedule|catch-up", "unit", "started",
 "snapshot", "period", "removed": [], "durationSeconds"}`. `warning` means
 the snapshot was taken (or none was due) but pruning was refused or a
 deletion failed. A run whose record says running and whose lock nobody
-holds reads as failed ("The run ended without finishing ...").
+holds reads as failed ("The run was interrupted by a restart or a killed
+process. ...").
 
 ### Previous Versions (SMB) and snapshots over NFS
 
 Two per-share switches, each refused on a plain folder with the reason
-("Share "docs": Previous Versions show the share's snapshots, and
-/srv/docs is a plain folder on ext4, so it cannot be snapshotted; ..."),
+("Share "docs" can't use Previous Versions. /srv/docs is a plain folder,
+so it can't be snapshotted. ..."),
 and on a ZFS dataset with `snapdir=disabled`:
 
 - `smb.previousVersions` writes `vfs_shadow_copy2` with
@@ -6704,7 +6684,7 @@ btrfs qgroup limit BYTES|none PATH
                "startError": "", "listError": ""},
  "snapshotDir": ".zfs/snapshot",
  "previousVersions": {"enabled": true, "canEnable": true, "reason": "",
-                      "where": "In Windows, a file's or folder's Properties, Previous Versions; ..."},
+                      "where": "In Windows: Properties, Previous Versions. ..."},
  "nfsSnapshots": {"enabled": true, "canEnable": true, "reason": "", "path": ".zfs/snapshot",
                   "listed": false, "alwaysVisible": false,
                   "where": "Under the mount, in .zfs/snapshot/<snapshot>, read-only. ..."},

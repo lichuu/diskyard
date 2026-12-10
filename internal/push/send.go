@@ -152,7 +152,7 @@ func (s *Sender) Send(ctx context.Context, t Target, m Message) Result {
 	}
 	body, err := Encrypt(m.Payload(), t.P256DH, t.Auth)
 	if err != nil {
-		return Result{Error: "the message could not be encrypted: " + err.Error()}
+		return Result{Error: "couldn't encrypt the message: " + err.Error()}
 	}
 	now := time.Now
 	if s.Now != nil {
@@ -209,7 +209,7 @@ func (s *Sender) Send(ctx context.Context, t Target, m Message) Result {
 func post(ctx context.Context, client *http.Client, u *url.URL, h http.Header, body []byte) (Result, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return Result{Error: "the request could not be built"}, false
+		return Result{Error: "couldn't build the request"}, false
 	}
 	for k, v := range h {
 		req.Header[k] = v
@@ -223,12 +223,12 @@ func post(ctx context.Context, client *http.Client, u *url.URL, h http.Header, b
 		}
 		var cv *tls.CertificateVerificationError
 		if errors.As(err, &cv) {
-			return Result{Error: fmt.Sprintf("%s: the push service's certificate could not be verified: %v", u.Hostname(), cv.Err)}, false
+			return Result{Error: fmt.Sprintf("%s: couldn't verify the push service's certificate: %v", u.Hostname(), cv.Err)}, false
 		}
 		if ctx.Err() != nil {
 			return Result{Error: fmt.Sprintf("%s: sending was cancelled", u.Hostname())}, false
 		}
-		return Result{Error: fmt.Sprintf("%s: the push service could not be reached: %v", u.Hostname(), err)}, true
+		return Result{Error: fmt.Sprintf("%s: couldn't reach the push service: %v", u.Hostname(), err)}, true
 	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse)) // only for the reason in an error
 	_ = resp.Body.Close()                                         // read-only; nothing to lose
@@ -243,15 +243,15 @@ func post(ctx context.Context, client *http.Client, u *url.URL, h http.Header, b
 		res.Error = fmt.Sprintf("%s: the subscription has expired or was cancelled (HTTP %d)", u.Hostname(), code)
 		return res, false
 	case code >= 300 && code < 400:
-		res.Error = fmt.Sprintf("%s: the push service answered with a redirect (HTTP %d), which diskyard does not follow", u.Hostname(), code)
+		res.Error = fmt.Sprintf("%s: the push service answered with a redirect (HTTP %d)", u.Hostname(), code)
 		return res, false
 	}
 	res.Error = fmt.Sprintf("%s: the push service refused the message (HTTP %d%s)", u.Hostname(), code, reason(data))
 	switch {
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		res.Error += "; it did not accept diskyard's VAPID signature or contact (push.contact)"
+		res.Error += ". It rejected the VAPID signature or contact (push.contact)."
 	case code == http.StatusRequestEntityTooLarge:
-		res.Error += "; the message is too large"
+		res.Error += ". The message is too large."
 	}
 	return res, code == http.StatusTooManyRequests || code >= 500
 }

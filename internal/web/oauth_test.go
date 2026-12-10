@@ -437,14 +437,14 @@ func TestOAuthAuthorizeRefusals(t *testing.T) {
 		msg  string
 	}{
 		{"no client", func(q url.Values) { q.Del("client_id") }, "no client_id"},
-		{"unknown client", func(q url.Values) { q.Set("client_id", strings.Repeat("a", 24)) }, "does not know this app"},
-		{"unregistered redirect", func(q url.Values) { q.Set("redirect_uri", "https://evil.example.com/cb") }, "did not register"},
-		{"other loopback path", func(q url.Values) { q.Set("redirect_uri", "http://127.0.0.1:43210/other") }, "did not register"},
-		{"loopback to https", func(q url.Values) { q.Set("redirect_uri", "https://127.0.0.1:43210/callback") }, "did not register"},
-		{"query differs", func(q url.Values) { q.Set("redirect_uri", "https://app.example.com/cb?x=2") }, "did not register"},
+		{"unknown client", func(q url.Values) { q.Set("client_id", strings.Repeat("a", 24)) }, "isn't registered"},
+		{"unregistered redirect", func(q url.Values) { q.Set("redirect_uri", "https://evil.example.com/cb") }, "didn't register"},
+		{"other loopback path", func(q url.Values) { q.Set("redirect_uri", "http://127.0.0.1:43210/other") }, "didn't register"},
+		{"loopback to https", func(q url.Values) { q.Set("redirect_uri", "https://127.0.0.1:43210/callback") }, "didn't register"},
+		{"query differs", func(q url.Values) { q.Set("redirect_uri", "https://app.example.com/cb?x=2") }, "didn't register"},
 		{"no redirect with two registered", func(q url.Values) { q.Del("redirect_uri") }, "no redirect_uri"},
 		{"repeated", func(q url.Values) { q.Add("state", "again") }, "more than once"},
-		{"bad metadata URL", func(q url.Values) { q.Set("client_id", "https://example.com:8443/client.json") }, "will not read"},
+		{"bad metadata URL", func(q url.Values) { q.Set("client_id", "https://example.com:8443/client.json") }, "can be fetched"},
 	}
 	for _, tt := range shown {
 		q := authQuery(cid, challenge)
@@ -466,14 +466,14 @@ func TestOAuthAuthorizeRefusals(t *testing.T) {
 		edit func(url.Values)
 		msg  string
 	}{
-		{"implicit", func(q url.Values) { q.Set("response_type", "token") }, "only response_type=code"},
-		{"no response type", func(q url.Values) { q.Del("response_type") }, "only response_type=code"},
-		{"no PKCE", func(q url.Values) { q.Del("code_challenge"); q.Del("code_challenge_method") }, "did not use PKCE"},
-		{"plain PKCE", func(q url.Values) { q.Set("code_challenge_method", "plain") }, "not S256"},
-		{"no method", func(q url.Values) { q.Del("code_challenge_method") }, "not S256"},
+		{"implicit", func(q url.Values) { q.Set("response_type", "token") }, "Only response_type=code"},
+		{"no response type", func(q url.Values) { q.Del("response_type") }, "Only response_type=code"},
+		{"no PKCE", func(q url.Values) { q.Del("code_challenge"); q.Del("code_challenge_method") }, "didn't use PKCE"},
+		{"plain PKCE", func(q url.Values) { q.Set("code_challenge_method", "plain") }, "isn't S256"},
+		{"no method", func(q url.Values) { q.Del("code_challenge_method") }, "isn't S256"},
 		{"short challenge", func(q url.Values) { q.Set("code_challenge", "abc") }, "code_challenge"},
-		{"other resource", func(q url.Values) { q.Set("resource", "https://other.example.com/mcp") }, "something other than this diskyard"},
-		{"resource with fragment", func(q url.Values) { q.Set("resource", pub+"/mcp#x") }, "something other than this diskyard"},
+		{"other resource", func(q url.Values) { q.Set("resource", "https://other.example.com/mcp") }, "wrong resource"},
+		{"resource with fragment", func(q url.Values) { q.Set("resource", pub+"/mcp#x") }, "wrong resource"},
 		{"bad scope", func(q url.Values) { q.Set("scope", "a\"b") }, "scope"},
 		{"long state", func(q url.Values) { q.Set("state", strings.Repeat("s", maxState+1)) }, "longer than 4096"},
 	}
@@ -604,7 +604,7 @@ func TestOAuthApproveAdminWithoutMCPChanges(t *testing.T) {
 	id := f.authorize(t, authQuery(cid, challenge))
 	w := f.do("POST", "/api/oauth/requests/"+id+"/approve", `{"role":"admin"}`, admin)
 	wantError(t, w, http.StatusUnprocessableEntity, "invalid")
-	if !strings.Contains(w.Body.String(), "Changes over MCP are turned off on this server") {
+	if !strings.Contains(w.Body.String(), "Changes over MCP are turned off") {
 		t.Fatalf("sentence: %s", w.Body)
 	}
 	// A refusal is not an answer: the person can still connect the app as a
@@ -638,7 +638,7 @@ func TestOAuthTokenLimits(t *testing.T) {
 	}
 	w = f.do("POST", "/api/apply", `{"revision":0}`, "", bearer(tok.Access)...)
 	wantError(t, w, http.StatusForbidden, "forbidden")
-	if !strings.Contains(w.Body.String(), "approved as a viewer") {
+	if !strings.Contains(w.Body.String(), "This app is read-only") {
 		t.Errorf("%s", w.Body)
 	}
 	for _, p := range []string{"GET /api/keys", "GET /api/oauth/grants"} {
@@ -839,14 +839,14 @@ func TestOAuthClientMetadataDocument(t *testing.T) {
 	}
 
 	bad := []struct{ name, doc, ctype, path, msg string }{
-		{"names another id", strings.Replace(doc, `"client_id":"https://example.com/client.json"`, `"client_id":"https://example.com/other.json"`, 1), "application/json", "/client.json", "another client id"},
-		{"wants a secret", strings.Replace(doc, `"none"`, `"client_secret_basic"`, 1), "application/json", "/client.json", "public clients only"},
-		{"bad redirect", strings.Replace(doc, appRedirect, "http://example.com/cb", 1), "application/json", "/client.json", "not acceptable"},
-		{"no name", strings.Replace(doc, `"client_name":"Metadata app",`, "", 1), "application/json", "/client.json", "not acceptable"},
+		{"names another id", strings.Replace(doc, `"client_id":"https://example.com/client.json"`, `"client_id":"https://example.com/other.json"`, 1), "application/json", "/client.json", "a client id other than"},
+		{"wants a secret", strings.Replace(doc, `"none"`, `"client_secret_basic"`, 1), "application/json", "/client.json", "Only public clients are supported"},
+		{"bad redirect", strings.Replace(doc, appRedirect, "http://example.com/cb", 1), "application/json", "/client.json", "isn't acceptable"},
+		{"no name", strings.Replace(doc, `"client_name":"Metadata app",`, "", 1), "application/json", "/client.json", "isn't acceptable"},
 		{"too large", strings.Replace(doc, `"Metadata app"`, `"Metadata app","pad":"`+strings.Repeat("x", 6000)+`"`, 1), "application/json", "/client.json", "larger than 5 KiB"},
-		{"not JSON", doc, "text/html", "/client.json", "could not read"},
-		{"redirected", doc, "application/json", "/moved.json", "could not read"},
-		{"missing", doc, "application/json", "/gone.json", "could not read"},
+		{"not JSON", doc, "text/html", "/client.json", "Couldn't load the app's description"},
+		{"redirected", doc, "application/json", "/moved.json", "Couldn't load the app's description"},
+		{"missing", doc, "application/json", "/gone.json", "Couldn't load the app's description"},
 	}
 	for _, tt := range bad {
 		f.now = f.now.Add(time.Minute) // past the fetch limit

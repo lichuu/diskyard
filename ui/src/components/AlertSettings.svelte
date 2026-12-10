@@ -111,7 +111,7 @@
   const label = (x: DestinationSetting) => (x.kind === 'email' ? 'email' : x.name);
 
   async function remove(x: DestinationSetting) {
-    const ok = await confirm(`Delete ${label(x)}?`, 'Alerts stop going there. What was typed for it is deleted from the server.', 'Delete');
+    const ok = await confirm(`Delete ${label(x)}?`, 'Alerts stop going there, and its saved secrets are deleted.', 'Delete');
     if (!ok) return;
     try {
       await api('DELETE', `settings/alerts/destinations/${encodeURIComponent(x.id)}`);
@@ -142,12 +142,12 @@
     remindError = '';
     const n = Number(remind.trim());
     if (!/^\d+$/.test(remind.trim())) {
-      remindError = 'Type a whole number of hours; 0 means never.';
+      remindError = 'Enter a whole number of hours. 0 means never.';
       return;
     }
     try {
       await api('PUT', 'settings/alerts/remind', { remindHours: n });
-      toast(n === 0 ? 'Problems are no longer repeated' : `Problems are repeated every ${n} ${n === 1 ? 'hour' : 'hours'}`);
+      toast(n === 0 ? 'Alerts won’t repeat' : `Alerts repeat every ${n} ${n === 1 ? 'hour' : 'hours'}`);
       load();
     } catch (err) {
       const a = asApiError(err);
@@ -160,8 +160,8 @@
 
   const monitors: Record<string, { name: string; url: string; hint: string }> = {
     'uptime-kuma': { name: 'Uptime Kuma', url: 'Push URL', hint: 'From a Push monitor.' },
-    healthchecks: { name: 'Healthchecks', url: 'Ping URL', hint: 'The check’s ping address.' },
-    gatus: { name: 'Gatus', url: 'Gatus URL', hint: 'Gatus’s own address.' },
+    healthchecks: { name: 'Healthchecks', url: 'Ping URL', hint: '' },
+    gatus: { name: 'Gatus', url: 'Gatus URL', hint: '' },
   };
   let beat = $state<{ kind: string; endpoint: string; interval: string; failOnDegraded: boolean } | null>(null);
   let beatTyped = $state<{ url: string; token: string }>({ url: '', token: '' });
@@ -189,7 +189,7 @@
       await api('PUT', 'settings/heartbeat', {
         kind: beat.kind, endpoint: beat.endpoint.trim(), intervalMinutes: Number(beat.interval) || 0, failOnDegraded: beat.failOnDegraded, secrets,
       });
-      toast('Saved the heartbeat; the first report goes in a minute');
+      toast('Heartbeat saved');
       beat = null;
       load();
     } catch (err) {
@@ -201,11 +201,11 @@
   }
 
   async function removeBeat() {
-    const ok = await confirm('Turn the heartbeat off?', 'diskyard stops reporting in, so your monitor will show it as down.', 'Turn off');
+    const ok = await confirm('Turn off the heartbeat?', 'Your monitor will show the server as down.', 'Turn off');
     if (!ok) return;
     try {
       await api('DELETE', 'settings/heartbeat');
-      toast('Turned the heartbeat off');
+      toast('Heartbeat turned off');
     } catch (err) {
       fail(err);
     }
@@ -218,7 +218,7 @@
   {#if r === 'sending'}
     <small class="muted" role="status">Sending…</small>
   {:else if r}
-    <small class={r.ok ? 'muted' : 'bad'} role="status">{r.ok ? 'The test was sent. Check that it arrived.' : `The test failed: ${r.error}`}</small>
+    <small class={r.ok ? 'muted' : 'bad'} role="status">{r.ok ? 'Test sent. Check that it arrived.' : `Test failed: ${r.error}`}</small>
   {/if}
 {/snippet}
 
@@ -237,7 +237,7 @@
 {/snippet}
 
 {#if loadError}
-  <div class="notice"><strong>Where alerts go could not be read.</strong><span>{loadError}</span></div>
+  <div class="notice"><strong>Couldn’t load alert settings.</strong><span>{loadError}</span></div>
 {:else if view}
   {#if view.destinations.length}
     <div class="rows settings-rows">
@@ -260,21 +260,21 @@
     </div>
   {:else}
     <div class="empty">
-      <h3>Alerts are not being sent anywhere</h3>
-      <p class="muted">Add ntfy, Discord, email or another place. <a href="#/help/alerts/send-them-to-ntfy-discord-slack-and-others">How to set one up</a></p>
+      <h3>No alert destinations</h3>
+      <p class="muted">Send alerts to ntfy, Discord, email and more. <a href="#/help/alerts/send-them-to-ntfy-discord-slack-and-others">How to set one up</a></p>
     </div>
   {/if}
   {#if view.readOnly}
-    <p class="muted small footnote">Set in the config file. To change them here, remove its <span class="path">alerts</span> block and restart diskyard. <a href="#/help/alerts/set-them-in-the-config-file-instead">Help</a></p>
+    <p class="muted small footnote">Set in the config file, so they can’t be edited here. <a href="#/help/alerts/set-them-in-the-config-file-instead">Help</a></p>
   {:else}
     <div class="row section addrow">
       <button class="btn primary" type="button" onclick={() => open('new')}>Add a destination</button>
     </div>
     <form class="inline-form remind" onsubmit={saveRemind}>
-      <Field label="Repeat a problem every" bind:value={remind} inputmode="numeric" maxlength={4} aria-describedby="remind-hint" />
-      <button class="btn" type="submit" aria-label="Save how often a problem is repeated">Save</button>
+      <Field label="Repeat alerts every" bind:value={remind} inputmode="numeric" maxlength={4} aria-describedby="remind-hint" />
+      <button class="btn" type="submit" aria-label="Save repeat interval">Save</button>
     </form>
-    <p class="hint remind-hint" id="remind-hint">Hours, while it lasts; 0 for never.</p>
+    <p class="hint remind-hint" id="remind-hint">Hours. 0 means never.</p>
     <p class="error" role="alert">{remindError}</p>
   {/if}
 
@@ -285,7 +285,7 @@
         <div class="who">
           <b>{monitors[view.heartbeat.kind ?? '']?.name ?? view.heartbeat.kind}</b>
           <small>Every {view.heartbeat.intervalMinutes} {view.heartbeat.intervalMinutes === 1 ? 'minute' : 'minutes'}{view.heartbeat.failOnDegraded ? ', warnings count as down' : ''}</small>
-          {#if view.heartbeat.lastError}<small class="bad">The last report failed: {view.heartbeat.lastError}</small>{/if}
+          {#if view.heartbeat.lastError}<small class="bad">Last report failed: {view.heartbeat.lastError}</small>{/if}
           {@render result('heartbeat')}
         </div>
         <div class="acts">
@@ -298,11 +298,11 @@
       </div>
     </div>
     {#if view.heartbeat.readOnly}
-      <p class="muted small footnote">Set in the config file. To change it here, remove its <span class="path">heartbeat</span> block and restart diskyard.</p>
+      <p class="muted small footnote">Set in the config file, so it can’t be edited here.</p>
     {/if}
   {:else}
     <div class="empty">
-      <p class="muted">diskyard can report in to Uptime Kuma, Healthchecks or Gatus every few minutes, so a server that stops shows there. <a href="#/help/alerts/have-diskyard-report-in-by-itself">Help</a></p>
+      <p class="muted">Check in with Uptime Kuma, Healthchecks or Gatus every few minutes. <a href="#/help/alerts/have-diskyard-report-in-by-itself">Help</a></p>
       <div><button class="btn" type="button" onclick={openBeat}>Set up a heartbeat</button></div>
     </div>
   {/if}
@@ -334,8 +334,8 @@
           <Field label="Port" bind:value={d.port} hint="Optional." inputmode="numeric" maxlength={5} />
         </div>
         <Field label="From" bind:value={d.from} placeholder="nas@example.com" required />
-        <Field label="To" bind:value={d.to} placeholder="you@example.com" hint="Several addresses: separate them with commas." required />
-        <Field label="User name" bind:value={d.username} hint="Optional. With a user name, a password." />
+        <Field label="To" bind:value={d.to} placeholder="you@example.com" hint="Separate addresses with commas." required />
+        <Field label="User name" bind:value={d.username} hint="Optional." />
       {/if}
       {#each shown.secrets as [s, title, placeholder] (s)}
         {#if d.kind !== 'email' || d.username.trim()}
@@ -343,7 +343,7 @@
         {/if}
       {/each}
       {#if shown.chat}
-        <Field label="Chat ID" bind:value={d.chatId} placeholder="-1001234567890" hint="The chat’s number, or @channelname." required />
+        <Field label="Chat ID" bind:value={d.chatId} placeholder="-1001234567890" hint="Numeric ID or @channelname." required />
       {/if}
       {#if shown.apprise}
         <div class="pair">
@@ -378,8 +378,8 @@
       {:else}
         <div class="field">
           <label for="beat-url">{monitors[beat.kind].url}</label>
-          <input id="beat-url" type="password" bind:value={beatTyped.url} autocomplete="new-password" spellcheck="false" placeholder="https://" aria-describedby="beat-url-hint" />
-          <span class="hint" id="beat-url-hint">{monitors[beat.kind].hint}</span>
+          <input id="beat-url" type="password" bind:value={beatTyped.url} autocomplete="new-password" spellcheck="false" placeholder="https://" aria-describedby={monitors[beat.kind].hint ? 'beat-url-hint' : undefined} />
+          {#if monitors[beat.kind].hint}<span class="hint" id="beat-url-hint">{monitors[beat.kind].hint}</span>{/if}
         </div>
       {/if}
       {#if beat.kind === 'gatus'}

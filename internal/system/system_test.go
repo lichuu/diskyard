@@ -212,12 +212,12 @@ func TestApplyMissingTools(t *testing.T) {
 
 	smbOnly := bothState(dir)
 	smbOnly.Shares[0].NFS.Enabled = false
-	if _, err := s.Apply(ctx, smbOnly); err == nil || !strings.Contains(err.Error(), "Samba is not installed") {
+	if _, err := s.Apply(ctx, smbOnly); err == nil || !strings.Contains(err.Error(), "Samba isn't installed") {
 		t.Fatalf("SMB share without Samba: got %v", err)
 	}
 	nfsOnly := bothState(dir)
 	nfsOnly.Shares[0].SMB.Enabled = false
-	if _, err := s.Apply(ctx, nfsOnly); err == nil || !strings.Contains(err.Error(), "NFS server is not installed") {
+	if _, err := s.Apply(ctx, nfsOnly); err == nil || !strings.Contains(err.Error(), "NFS server isn't installed") {
 		t.Fatalf("NFS share without exportfs: got %v", err)
 	}
 	assertMissing(t, s.Cfg.NFSExports)
@@ -307,7 +307,7 @@ func TestCheckPath(t *testing.T) {
 		{filepath.Join(root, "media"), ""},
 		{filepath.Join(root, "media", "sub dir"), ""},
 		{filepath.Join(root, "missing"), "does not exist"},
-		{filepath.Join(root, "file"), "not a directory"},
+		{filepath.Join(root, "file"), "isn't a directory"},
 		{filepath.Join(root, "link"), "symbolic link"},
 		{filepath.Join(root, "link", "sub dir"), "symbolic link"},
 		{filepath.Join(root, "escape"), "symbolic link"},
@@ -476,7 +476,7 @@ func TestApplyRollbackReloadFailureIsReported(t *testing.T) {
 		t.Fatal("want error")
 	}
 	msg := err.Error()
-	for _, want := range []string{"rejected the exports: exportfs failure 1", "putting the host back also failed", "could not reload it", "exportfs failure 2"} {
+	for _, want := range []string{"rejected the exports: exportfs failure 1", "restoring the previous state also failed", "couldn't reload it", "exportfs failure 2"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error %q does not say %q", msg, want)
 		}
@@ -511,7 +511,7 @@ func TestApplyRollbackWriteFailureIsReported(t *testing.T) {
 		t.Skip("root ignores directory permissions, so the rollback cannot be made to fail")
 	}
 	msg := err.Error()
-	for _, want := range []string{"rejected the exports: bad export", "putting the host back also failed", "could not be put back and was left in its new state"} {
+	for _, want := range []string{"rejected the exports: bad export", "restoring the previous state also failed", "couldn't be restored and was left in its new state"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error %q does not say %q", msg, want)
 		}
@@ -535,10 +535,10 @@ func TestIncludeUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	st = s.Status(ctx, &model.State{})
-	if st.IncludePresent || !strings.Contains(st.IncludeError, "cannot read") {
+	if st.IncludePresent || !strings.Contains(st.IncludeError, "couldn't read") {
 		t.Fatalf("unreadable smb.conf: %+v", st)
 	}
-	if _, err := s.Setup(); err == nil || !strings.Contains(err.Error(), "cannot read") {
+	if _, err := s.Setup(); err == nil || !strings.Contains(err.Error(), "couldn't read") {
 		t.Fatalf("setup on unreadable smb.conf: %v", err)
 	}
 }

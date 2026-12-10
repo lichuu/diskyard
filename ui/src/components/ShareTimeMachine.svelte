@@ -15,7 +15,7 @@
   if (asked) {
     api<TimeMachineStatus>('GET', `smb/timemachine?share=${encodeURIComponent(asked)}`)
       .then((s) => (status = s))
-      .catch((err) => (statusError = `Whether Macs can find it could not be checked: ${asApiError(err).message}`));
+      .catch((err) => (statusError = `Couldn’t check whether Macs can find it: ${asApiError(err).message}`));
   }
 
   // What is typed stays as typed; the share gets a whole number, or -1 so the
@@ -38,16 +38,16 @@
 <label class="check tall">
   <input type="checkbox" aria-label="Let Macs back up here with Time Machine" checked={!!smb.timeMachine} onchange={(e) => set(e.currentTarget.checked)} />
   <span>Let Macs back up here with Time Machine <span class="tag">Beta</span>
-    <small>Each Mac signs in as one of the people with read and write access.</small></span>
+    <small>Each Mac signs in as a user with read and write access.</small></span>
 </label>
 {#if smb.timeMachine}
   <div class="group timemachine">
-    <p class="hint">Time Machine support is a beta that has not been tried with a real Mac yet. Please report how it goes.</p>
+    <p class="hint">Not yet tested with a real Mac.</p>
     <label class="field">
-      <span>Most Time Machine may use</span>
-      <span class="unit"><input type="text" inputmode="numeric" aria-label="Most Time Machine may use, in GB" placeholder="no limit"
+      <span>Size limit</span>
+      <span class="unit"><input type="text" inputmode="numeric" aria-label="Time Machine size limit in GB" placeholder="no limit"
         value={gb} oninput={(e) => setGB(e.currentTarget.value)} autocomplete="off" /><span>GB</span></span>
-      <span class="hint">Leave empty for no limit. Time Machine deletes its oldest backups to stay under it. If the folder also has a size limit of its own, the smaller one wins.</span>
+      <span class="hint">Oldest backups are deleted to stay under it. A smaller folder limit wins.</span>
     </label>
     {#if status}
       <p class={status.state === 'advertised' ? 'hint' : 'verdict caution'} role="status">{status.message}</p>
@@ -56,7 +56,7 @@
     {:else if statusError}
       <p class="hint">{statusError}</p>
     {:else if !saved}
-      <p class="hint">Samba tells Macs about a new Time Machine share only when it starts, so restart Samba after saving. diskyard then shows here whether Macs can find it.</p>
+      <p class="hint">Restart Samba after saving so Macs can find the share.</p>
     {/if}
   </div>
 {/if}

@@ -133,7 +133,7 @@ func WriteHistory(dir string, list []Record) error {
 
 // Interrupted is the result of a run whose record says running but whose
 // lock nobody holds.
-const Interrupted = "The run ended without finishing: the host restarted or the process was killed. The next scheduled time runs it again."
+const Interrupted = "The run was interrupted by a restart or a killed process. The next scheduled run tries again."
 
 // Effective returns r as it stands, with a running record whose lock is not
 // held reported as failed.

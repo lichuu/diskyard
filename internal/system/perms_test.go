@@ -162,17 +162,17 @@ func TestFolderPermsRefusals(t *testing.T) {
 		"through a link":   {"/mnt/link/sub", model.PermChange{OthersCan: "r"}, "symbolic link"},
 		"a link itself":    {"/mnt/docs/Taxes/away", model.PermChange{OthersCan: "r"}, "symbolic link"},
 		"a file":           {"/mnt/file", model.PermChange{OthersCan: "r"}, "not a directory"},
-		"not simplest":     {"/mnt/docs/../etc", model.PermChange{OthersCan: "r"}, "simplest form"},
+		"not simplest":     {"/mnt/docs/../etc", model.PermChange{OthersCan: "r"}, "write the path as"},
 		"root owner":       {"/mnt/docs", model.PermChange{Owner: "root"}, "root"},
 		"root group":       {"/mnt/docs", model.PermChange{Group: "root"}, "root"},
 		"root entry":       {"/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "user", Name: "root", Can: "r"}}}, "root"},
-		"unknown user":     {"/mnt/docs", model.PermChange{Owner: "mallory"}, "not a share user"},
+		"unknown user":     {"/mnt/docs", model.PermChange{Owner: "mallory"}, "isn't a share user"},
 		"unknown group":    {"/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "group", Name: "nobody-here", Can: "r"}}}, "not a group on this host"},
-		"a number":         {"/mnt/docs", model.PermChange{Owner: "1001"}, "not a valid name"},
-		"nothing":          {"/mnt/docs", model.PermChange{}, "changes nothing"},
+		"a number":         {"/mnt/docs", model.PermChange{Owner: "1001"}, "must be up to 32"},
+		"nothing":          {"/mnt/docs", model.PermChange{}, "nothing to change"},
 		"twice":            {"/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "user", Name: "bob", Can: "r"}, {Kind: "user", Name: "bob", Can: "rw"}}}, "named twice"},
 		"grant and revoke": {"/mnt/docs", model.PermChange{Grant: []model.PermEntry{{Kind: "user", Name: "bob", Can: "r"}}, Revoke: []model.PermRef{{Kind: "user", Name: "bob"}}}, "both"},
-		"bad level":        {"/mnt/docs", model.PermChange{OthersCan: "rwx"}, "not rw, r or none"},
+		"bad level":        {"/mnt/docs", model.PermChange{OthersCan: "rwx"}, "must be rw, r or none"},
 	} {
 		_, err := sys.SetFolderPerms(bg, tt.path, "", tt.c)
 		t.Run(name, func(t *testing.T) { wantInput(t, err, tt.want) })
@@ -210,7 +210,7 @@ func TestSetFolderPermsRollsBack(t *testing.T) {
 	sys.Perms = fp
 	before := readPerms(t, sys, "/mnt/docs")
 	_, err := sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Owner: "alice", Grant: []model.PermEntry{{Kind: "user", Name: "bob", Can: "rw"}}})
-	if err == nil || !strings.Contains(err.Error(), "put back as it was") {
+	if err == nil || !strings.Contains(err.Error(), "The old permissions were restored") {
 		t.Fatalf("%v", err)
 	}
 	after := readPerms(t, sys, "/mnt/docs")

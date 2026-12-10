@@ -51,16 +51,16 @@ func ValidateReplHost(h string) error {
 	case strings.HasPrefix(h, "-"):
 		return fmt.Errorf("the server's address %q starts with a dash", h)
 	case !utf8.ValidString(h) || hasControl(h) || strings.ContainsAny(h, " \t"):
-		return errors.New("the server's address may not contain spaces or control characters")
+		return errors.New("the server's address can't contain spaces or control characters")
 	}
 	if ip := net.ParseIP(h); ip != nil {
 		if strings.Contains(h, "%") {
-			return fmt.Errorf("the server's address %q has a zone; give an address without one", h)
+			return fmt.Errorf("remove the zone from the server's address %q", h)
 		}
 		return nil
 	}
 	if !dnsNameRe.MatchString(h) {
-		return fmt.Errorf("the server's address %q is not a host name or an IP address", h)
+		return fmt.Errorf("the server's address %q isn't a host name or IP address", h)
 	}
 	return nil
 }
@@ -68,10 +68,10 @@ func ValidateReplHost(h string) error {
 // ValidateSSHUser checks the account on the far server.
 func ValidateSSHUser(u string) error {
 	if u == "" {
-		return errors.New("the account on the far server is required")
+		return errors.New("the account on the other server is required")
 	}
 	if !sshUserRe.MatchString(u) {
-		return fmt.Errorf("the account %q must be lower-case letters, digits, _ and -, starting with a letter or _, at most 32 characters", u)
+		return fmt.Errorf("the account %q must be "+userNameRule, u)
 	}
 	return nil
 }
@@ -97,20 +97,20 @@ func ValidateZFSDataset(name string) error {
 	case len(name) > maxZFSName:
 		return fmt.Errorf("the dataset name is longer than %d bytes", maxZFSName)
 	case !utf8.ValidString(name) || hasControl(name):
-		return errors.New("the dataset name may not contain control characters")
+		return errors.New("the dataset name can't contain control characters")
 	case strings.ContainsAny(name, "@#%"):
-		return fmt.Errorf("the dataset name %q names a snapshot or bookmark (@, #) or has a %%; give the dataset itself", name)
+		return fmt.Errorf("the dataset name %q can't contain @, # or %%; give the dataset itself", name)
 	}
 	parts := strings.Split(name, "/")
 	if len(parts) < 2 {
-		return fmt.Errorf("the dataset %q is a pool's own root; give a dataset inside it, such as %s/copies", name, name)
+		return fmt.Errorf("the dataset %q is a pool root; use a dataset inside it, such as %s/copies", name, name)
 	}
 	pool := parts[0]
 	if pool == "" || !(pool[0] >= 'A' && pool[0] <= 'Z' || pool[0] >= 'a' && pool[0] <= 'z') {
 		return fmt.Errorf("the pool name in %q must start with a letter", name)
 	}
 	if zfsReservedPools[strings.ToLower(pool)] || len(pool) >= 2 && pool[0] == 'c' && pool[1] >= '0' && pool[1] <= '9' {
-		return fmt.Errorf("%q is not a pool name ZFS allows", pool)
+		return fmt.Errorf("%q isn't a valid ZFS pool name", pool)
 	}
 	for _, c := range parts {
 		switch {
@@ -121,7 +121,7 @@ func ValidateZFSDataset(name string) error {
 		case c != strings.TrimSpace(c):
 			return fmt.Errorf("a part of the dataset name %q starts or ends with a space", name)
 		case !zfsComponentRe.MatchString(c):
-			return fmt.Errorf("the dataset name %q may hold only letters, digits, _ - : . and space in each part", name)
+			return fmt.Errorf("the dataset name %q can only have letters, digits, _ - : . and spaces in each part", name)
 		}
 	}
 	return nil
@@ -138,13 +138,13 @@ func ValidateBtrfsTarget(p string) error {
 	case len(p) > maxPathLen:
 		return fmt.Errorf("the folder is longer than %d bytes", maxPathLen)
 	case !strings.HasPrefix(p, "/"):
-		return errors.New("the folder must be an absolute path (start with /)")
+		return errors.New("the folder must start with /")
 	case !utf8.ValidString(p) || hasControl(p):
-		return errors.New("the folder may not contain control characters")
+		return errors.New("the folder can't contain control characters")
 	case filepath.Clean(p) != p:
-		return fmt.Errorf("the folder is not in its simplest form; use %s", filepath.Clean(p))
+		return fmt.Errorf("write the folder as %s", filepath.Clean(p))
 	case p == "/":
-		return errors.New("the folder cannot be the filesystem root")
+		return errors.New("the folder can't be the filesystem root")
 	}
 	return nil
 }

@@ -410,11 +410,11 @@ func ResticMessage(line string) string {
 func ResticAdvice(stderr string) string {
 	switch {
 	case strings.Contains(stderr, "wrong password") || strings.Contains(stderr, "no key found"):
-		return "The repository password does not open this repository. Set it again in this backup's settings, or set RESTIC_PASSWORD in its env file"
+		return "Wrong repository password. Set it again in this backup's settings, or set RESTIC_PASSWORD in its env file"
 	case strings.Contains(stderr, "returned error, retrying after"):
-		return "restic retries for a long time when the repository's storage refuses it, so check the credentials and address in this backup's settings or env file"
+		return "The storage refused restic. Check the credentials and address in this backup's settings or env file"
 	case strings.Contains(stderr, "repository does not exist") || strings.Contains(stderr, "unable to open config file"):
-		return "There is no restic repository at that address. Check the repository in this backup's settings"
+		return "No restic repository at that address. Check the repository in this backup's settings"
 	}
 	return ""
 }

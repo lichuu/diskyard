@@ -161,21 +161,21 @@ func TestCheckOK(t *testing.T) {
 	}{
 		{KindRestic, "restic_snapshots.json", Snapshot{ID: "7d2c9e4f", Time: time.Date(2026, 1, 9, 1, 0, 3, 100000000, time.UTC),
 			Host: "nas.example.com", Paths: []string{"/mnt/media", "/srv/documents"}, SizeBytes: size(73015492608)}, 3, true,
-			"Last backup 10 hours ago; expected within 36 hours."},
+			"Last backup 10 hours ago. Expected within 36 hours."},
 		{KindRestic, "restic_snapshots_pre017.json", Snapshot{ID: "01234567", Time: time.Date(2026, 1, 9, 1, 0, 0, 123456789, time.UTC),
 			Host: "nas.example.com", Paths: []string{"/srv/documents"}}, 1, true,
-			"Last backup 10 hours ago; expected within 36 hours."},
+			"Last backup 10 hours ago. Expected within 36 hours."},
 		{KindBorg, "borg_list.json", Snapshot{ID: "f0e1d2c3", Time: time.Date(2026, 1, 9, 3, 0, 2, 0, time.UTC), Paths: []string{}}, 2, false,
-			"Last backup 8 hours ago; expected within 36 hours."},
+			"Last backup 8 hours ago. Expected within 36 hours."},
 		{KindPBS, "pbs_snapshots.json", Snapshot{ID: "host/nas/2026-01-09T02:00:00Z", Time: time.Date(2026, 1, 9, 2, 0, 0, 0, time.UTC),
 			Host: "nas", Paths: []string{}, SizeBytes: size(73015574620)}, 3, false,
-			"Last backup 10 hours ago; expected within 36 hours."},
+			"Last backup 10 hours ago. Expected within 36 hours."},
 		// Every host counts without a host filter; the incomplete snapshot
 		// of /mnt/photos does not, and /srv/old, last backed up months
 		// before the newest snapshot, is not among the paths.
 		{KindKopia, "kopia_snapshots.json", Snapshot{ID: "5a9a1d2a", Time: time.Date(2026, 1, 9, 9, 0, 0, 0, time.UTC),
 			Host: "laptop.example.com", Paths: []string{"/home/alice", "/mnt/media", "/srv/documents"}, SizeBytes: size(21474836480)}, 5, true,
-			"Last backup 3 hours ago; expected within 36 hours."},
+			"Last backup 3 hours ago. Expected within 36 hours."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -206,7 +206,7 @@ func TestCheckStale(t *testing.T) {
 		f := newFake()
 		f.results[toolFor[kind]] = system.Result{Stdout: fixture(t, fx)}
 		s := newProber(f, later).Check(context.Background(), cfg(kind))
-		if s.State != StateStale || !strings.HasPrefix(s.Summary, "Last backup 3 days ago; expected within 36 hours.") {
+		if s.State != StateStale || !strings.HasPrefix(s.Summary, "Last backup 3 days ago. Expected within 36 hours.") {
 			t.Errorf("%s: state %q summary %q", kind, s.State, s.Summary)
 		}
 		if s.LastSnapshot == nil {
@@ -232,7 +232,7 @@ func TestCheckFailedBadPassword(t *testing.T) {
 		KindBorg:         {"borg_wrong_passphrase.stderr", "borg exited with status 12: passphrase supplied in BORG_PASSPHRASE"},
 		KindPBS:          {"pbs_auth_failed.stderr", "proxmox-backup-client exited with status 12: Error: authentication failed - invalid credentials"},
 		"restic-json-17": {"restic_wrong_password_json.stderr", "restic exited with status 12: Fatal: wrong password or no key found"},
-		KindKopia:        {"kopia_wrong_password.stderr", "kopia exited with status 12: open repository: unable to open repository: unable to create format manager: invalid repository password. The password does not open this repository"},
+		KindKopia:        {"kopia_wrong_password.stderr", "kopia exited with status 12: open repository: unable to open repository: unable to create format manager: invalid repository password. Wrong repository password"},
 	}
 	for name, tc := range cases {
 		kind := strings.TrimSuffix(name, "-json-17")
@@ -242,7 +242,7 @@ func TestCheckFailedBadPassword(t *testing.T) {
 		if s.State != StateFailed || !strings.HasPrefix(s.Error, tc.want) {
 			t.Errorf("%s: state %q error %q", name, s.State, s.Error)
 		}
-		if !strings.HasPrefix(s.Summary, "Could not check this backup: ") {
+		if !strings.HasPrefix(s.Summary, "Couldn't check this backup: ") {
 			t.Errorf("%s: summary %q", name, s.Summary)
 		}
 		p := Report{Backups: []Status{s}}.Problems()
@@ -277,8 +277,8 @@ func TestCheckTimeoutSaysWhy(t *testing.T) {
 	c := cfg(KindRestic)
 	c.EnvFile = writeEnv(t, "AWS_SECRET_ACCESS_KEY=s3cr3t-value\n", 0o600)
 	s := newProber(f, fixedNow).Check(context.Background(), c)
-	for _, want := range []string{"restic did not finish within 3m0s. The last it printed: Stat(<config/>) returned error, retrying after 1m20.252245767s: Stat: The request signature we calculated does not match",
-		"using key [redacted]", "check the credentials and address in this backup's env file"} {
+	for _, want := range []string{"restic did not finish within 3m0s. Last output: Stat(<config/>) returned error, retrying after 1m20.252245767s: Stat: The request signature we calculated does not match",
+		"using key [redacted]", "Check the credentials and address in this backup's env file"} {
 		if !strings.Contains(s.Error, want) {
 			t.Errorf("error lacks %q: %q", want, s.Error)
 		}
@@ -298,14 +298,14 @@ func TestCheckToolMissing(t *testing.T) {
 		f := newFake()
 		f.installed = map[string]bool{}
 		s := newProber(f, fixedNow).Check(context.Background(), cfg(kind))
-		if s.State != StateUnknown || !strings.Contains(s.Summary, toolFor[kind]+" is not installed") {
+		if s.State != StateUnknown || !strings.Contains(s.Summary, toolFor[kind]+" isn't installed") {
 			t.Errorf("%s: %+v", kind, s)
 		}
 		if f.callCount() != 0 {
 			t.Errorf("%s: ran a missing tool", kind)
 		}
 		want := []Problem{{Key: "backup:b-" + kind + ":unchecked",
-			Message: "Backup b-" + kind + " cannot be checked: " + toolFor[kind] + " is not installed on this server."}}
+			Message: "Backup b-" + kind + " can't be checked: " + toolFor[kind] + " isn't installed."}}
 		if got := (Report{Backups: []Status{s}}).Problems(); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: problems %#v", kind, got)
 		}
@@ -490,20 +490,20 @@ func TestRefusalAdvice(t *testing.T) {
 		{KindBorg, "Warning: The repository at location ssh://backup@backup.example.com/./borg was previously located at ssh://backup@old.example.com/./borg\nDo you want to continue? [yN] no (from BORG_RELOCATED_REPO_ACCESS_IS_OK)\nRepository access aborted\n",
 			"add BORG_RELOCATED_REPO_ACCESS_IS_OK=yes to this backup's env file until a check passes, then remove it"},
 		{KindBorg, "No key file for repository 0123abcd found in /var/lib/diskyard/borg/.config/borg/keys.\n",
-			"diskyard's borg directory (/var/lib/diskyard/borg) has none"},
+			"there's none in /var/lib/diskyard/borg"},
 		{KindPBS, "Error: error trying to connect: certificate validation failed - Certificate fingerprint was not confirmed.\n",
 			"Set PBS_FINGERPRINT to the server's certificate fingerprint in this backup's env file"},
 		{KindKopia, fixtureText("kopia_wrong_password.stderr"),
-			"The password does not open this repository. Set KOPIA_PASSWORD in this backup's env file to the repository's password"},
+			"Wrong repository password. Set KOPIA_PASSWORD in this backup's env file"},
 		{KindKopia, fixtureText("kopia_no_password.stderr"),
-			"kopia was given no password and cannot ask for one. Set KOPIA_PASSWORD in this backup's env file"},
+			"No repository password. Set KOPIA_PASSWORD in this backup's env file"},
 		{KindKopia, fixtureText("kopia_not_connected.stderr"),
-			"There is no Kopia connection at " + kopiaConfig + ". Connect the repository once with kopia repository connect, adding --config-file " + kopiaConfig + ", then check again"},
-		{KindKopia, "open repository: not connected to a repository, use 'kopia connect'\n", "There is no Kopia connection at "},
+			"No Kopia connection at " + kopiaConfig + ". Run kopia repository connect with --config-file " + kopiaConfig + ", then check again"},
+		{KindKopia, "open repository: not connected to a repository, use 'kopia connect'\n", "No Kopia connection at "},
 		{KindKopia, "open repository: unable to open repository: error loading config file: open " + kopiaConfig + ": permission denied\n",
-			"kopia could not read " + kopiaConfig + " as its config file"},
+			"kopia couldn't read " + kopiaConfig + " as its config file"},
 		{KindKopia, "open repository: unable to open repository: error decoding config json: invalid character 'x'\n",
-			"kopia could not read " + kopiaConfig + " as its config file"},
+			"kopia couldn't read " + kopiaConfig + " as its config file"},
 	} {
 		f := newFake()
 		f.results[toolFor[tt.kind]] = system.Result{Code: 2, Stderr: tt.stderr}
@@ -825,16 +825,16 @@ func TestPBSBackupIDFilter(t *testing.T) {
 func TestProblems(t *testing.T) {
 	r := Report{Backups: []Status{
 		{Name: "a", State: StateOK},
-		{Name: "b", State: StateStale, Summary: "Last backup 3 days ago; expected within 36 hours."},
+		{Name: "b", State: StateStale, Summary: "Last backup 3 days ago. Expected within 36 hours."},
 		{Name: "c", State: StateFailed, Error: "restic exited with status 1: Fatal: unable to open config file"},
 		{Name: "d", State: StateNever},
 		{Name: "e", State: StateUnknown},
 	}}
 	got := r.Problems()
 	want := []Problem{
-		{"backup:b:stale", "Backup b is stale: Last backup 3 days ago; expected within 36 hours."},
-		{"backup:c:failed", "Backup c could not be checked: restic exited with status 1: Fatal: unable to open config file"},
-		{"backup:d:never", "Backup d has no snapshots yet; run it once and check again."},
+		{"backup:b:stale", "Backup b is out of date. Last backup 3 days ago. Expected within 36 hours."},
+		{"backup:c:failed", "Couldn't check backup c: restic exited with status 1: Fatal: unable to open config file"},
+		{"backup:d:never", "Backup d has no snapshots yet. Run it once."},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %#v", got)
@@ -848,14 +848,14 @@ func TestSummaries(t *testing.T) {
 		st   string
 		want string
 	}{
-		{30 * time.Second, 36, StateOK, "Last backup less than a minute ago; expected within 36 hours."},
-		{time.Minute, 36, StateOK, "Last backup 1 minute ago; expected within 36 hours."},
-		{90 * time.Minute, 36, StateOK, "Last backup 1 hour ago; expected within 36 hours."},
-		{36 * time.Hour, 36, StateOK, "Last backup 36 hours ago; expected within 36 hours."},
-		{37 * time.Hour, 36, StateStale, "Last backup 37 hours ago; expected within 36 hours."},
-		{50 * time.Hour, 1, StateStale, "Last backup 2 days ago; expected within 1 hours."},
-		{-time.Minute, 36, StateOK, "Last backup less than a minute ago; expected within 36 hours."},
-		{-2 * time.Hour, 36, StateOK, "Last backup is dated 2 hours in the future; check the clocks on this host and the backed-up one."},
+		{30 * time.Second, 36, StateOK, "Last backup less than a minute ago. Expected within 36 hours."},
+		{time.Minute, 36, StateOK, "Last backup 1 minute ago. Expected within 36 hours."},
+		{90 * time.Minute, 36, StateOK, "Last backup 1 hour ago. Expected within 36 hours."},
+		{36 * time.Hour, 36, StateOK, "Last backup 36 hours ago. Expected within 36 hours."},
+		{37 * time.Hour, 36, StateStale, "Last backup 37 hours ago. Expected within 36 hours."},
+		{50 * time.Hour, 1, StateStale, "Last backup 2 days ago. Expected within 1 hours."},
+		{-time.Minute, 36, StateOK, "Last backup less than a minute ago. Expected within 36 hours."},
+		{-2 * time.Hour, 36, StateOK, "Last backup is dated 2 hours in the future. Check the clocks on both servers."},
 	}
 	for _, tc := range cases {
 		s := Status{MaxAgeHours: tc.max, LastSnapshot: &Snapshot{Time: fixedNow.Add(-tc.age)}}
@@ -1266,10 +1266,10 @@ func TestKopiaConfigFile(t *testing.T) {
 	}
 	missing := filepath.Join(dir, "missing.kopia.config")
 	for _, tt := range []struct{ repo, want string }{
-		{missing, "the Kopia config file " + missing + " does not exist; connect the repository once with kopia repository connect, adding --config-file " + missing},
+		{missing, "the Kopia config file " + missing + " doesn't exist. Run kopia repository connect with --config-file " + missing},
 		{dir, "the Kopia config file " + dir + " is not a regular file"},
 		{fifo, "the Kopia config file " + fifo + " is not a regular file"},
-		{"/root/no-such-diskyard-test.kopia.config", "the diskyard service cannot see files under /root, /home or /run/user, so keep it in /etc/diskyard"},
+		{"/root/no-such-diskyard-test.kopia.config", "The diskyard service can't see /root, /home or /run/user, so keep it in /etc/diskyard"},
 	} {
 		f := newFake()
 		c := cfg(KindKopia)

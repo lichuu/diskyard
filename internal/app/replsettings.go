@@ -22,12 +22,12 @@ import (
 const sectionReplications = "replications"
 
 var replicationSettings = settingsKind{
-	demo:  "This demo keeps its sample replication, so replications and trusted servers cannot be changed here.",
+	demo:  "In the demo, replications and trusted servers are read-only.",
 	event: EventReplication,
 }
 
 func errReplicationInConfig(share string) error {
-	return invalid("The replication of %s is set in the config file, so it cannot be changed here. To set it here instead, remove the share's entry from the \"replications\" list in the config, restart diskyard, then set it on this page.", share)
+	return invalid("The replication of %s is in the config file, so it can't be edited here.", share)
 }
 
 // pageReplicationsIn reads the page's "replications" section, checked as
@@ -110,7 +110,7 @@ func (a *App) checkReplicable(ctx context.Context, sh model.Share, t system.Repl
 		return vol, invalid("%s", a.Sys.Scrub(why))
 	}
 	if vol.Kind == system.KindSubvolume && !t.Local() && t.User != "root" {
-		return vol, invalid("btrfs receive needs root on the copy's server, so the user must be root for a Btrfs copy on another server.")
+		return vol, invalid("A Btrfs copy on another server must use the root user.")
 	}
 	return vol, nil
 }
@@ -156,7 +156,7 @@ func (a *App) SaveReplication(ctx context.Context, share string, in ReplicationI
 			}
 		}
 		if share == "" && at >= 0 {
-			return "", invalid("Share %s is replicated already; change its replication instead.", sh.Name)
+			return "", invalid("Share %s already has a replication. Edit it instead.", sh.Name)
 		}
 		if share != "" && at < 0 {
 			return "", &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s has no replication set on this page.", share)}
@@ -186,7 +186,7 @@ func (a *App) SaveReplication(ctx context.Context, share string, in ReplicationI
 			}
 			st.Since, st.StartError = a.now().UTC(), ""
 			if err := repl.WriteScheduler(dir, st); err != nil {
-				return "", &Error{Code: CodeInternal, Msg: "The replication's state could not be saved: " + a.Sys.Scrub(err.Error())}
+				return "", &Error{Code: CodeInternal, Msg: "Couldn't save the replication's state: " + a.Sys.Scrub(err.Error())}
 			}
 		}
 		if err := d.put(sectionReplications, next); err != nil {
@@ -221,7 +221,7 @@ func (a *App) removeReplication(share string) (string, error) {
 		return "", errReplicationInConfig(share)
 	}
 	if a.replRunning(share) {
-		return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("The replication of %s is running now; stop it first, or wait for it to finish.", share)}
+		return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("The replication of %s is running. Stop it or wait for it to finish.", share)}
 	}
 	d, err := a.loadSettings()
 	if err != nil {
@@ -349,7 +349,7 @@ func (a *App) ReplicationKey(ctx context.Context, make bool) (ReplicationKeyView
 		}
 	}
 	if err != nil {
-		return ReplicationKeyView{}, &Error{Code: CodeInternal, Msg: "diskyard's SSH key could not be made: " + a.Sys.Scrub(err.Error())}
+		return ReplicationKeyView{}, &Error{Code: CodeInternal, Msg: "Couldn't make the SSH key: " + a.Sys.Scrub(err.Error())}
 	}
 	return ReplicationKeyView{PublicKey: pub, Made: made}, nil
 }
@@ -436,7 +436,7 @@ func (a *App) TrustHost(ctx context.Context, host string, port int, fingerprint 
 			return "", err
 		}
 		if fingerprint == "" {
-			return "", invalid("Give the fingerprint of the host key to trust, as the server's keys show it.")
+			return "", invalid("Enter the fingerprint of the host key to trust.")
 		}
 		keys, err := repl.Scan(ctx, a.replExec(), host, port)
 		if err != nil {
@@ -445,12 +445,12 @@ func (a *App) TrustHost(ctx context.Context, host string, port int, fingerprint 
 		for _, k := range keys {
 			if k.Fingerprint == fingerprint {
 				if err := repl.Trust(a.ReplKeys(), host, port, k); err != nil {
-					return "", &Error{Code: CodeInternal, Msg: "The server could not be trusted: " + a.Sys.Scrub(err.Error())}
+					return "", &Error{Code: CodeInternal, Msg: "Couldn't trust the server: " + a.Sys.Scrub(err.Error())}
 				}
 				return repl.Pattern(host, port) + " " + k.Fingerprint, nil
 			}
 		}
-		return "", invalid("%s does not offer a host key with the fingerprint %s now, so nothing was trusted. Look at its keys again.", repl.Pattern(host, port), fingerprint)
+		return "", invalid("%s doesn't offer a host key with fingerprint %s, so nothing was trusted. Refresh its keys.", repl.Pattern(host, port), fingerprint)
 	})
 	if err != nil {
 		return HostScanView{}, err
@@ -554,7 +554,7 @@ func (a *App) TestReplication(ctx context.Context, in ReplicationInput) (Replica
 	trusted := true
 	if !t.Local() {
 		if pub, err := repl.PublicKey(keys); err != nil || pub == "" {
-			return ReplicationTest{Message: "diskyard has no SSH key yet: open the set-up steps, which make it, and put it on " + t.Server() + "."}, nil
+			return ReplicationTest{Message: "No SSH key yet. Open the set-up steps to make one, then add it to " + t.Server() + "."}, nil
 		}
 		tk, err := repl.Trusted(keys, t.Host, t.SSHPort())
 		if err != nil {
@@ -562,7 +562,7 @@ func (a *App) TestReplication(ctx context.Context, in ReplicationInput) (Replica
 		}
 		trusted = len(tk) > 0
 		if !trusted {
-			return ReplicationTest{Message: t.Server() + " is not trusted yet: look at its host key and trust it first."}, nil
+			return ReplicationTest{Message: t.Server() + " isn't trusted yet. Check its host key and trust it."}, nil
 		}
 	}
 	o, err := x.Output(ctx, repl.SSHTest(t, keys), time.Minute)
@@ -572,7 +572,7 @@ func (a *App) TestReplication(ctx context.Context, in ReplicationInput) (Replica
 	case o.Code == 255 && !t.Local():
 		return ReplicationTest{Message: a.Sys.Scrub(repl.SSHFailure(t, o.Stderr, trusted))}, nil
 	case o.Code != 0:
-		return ReplicationTest{Message: fmt.Sprintf("%s did not answer %s version: %s. Is %s installed there?", t.Server(), kind, a.Sys.Scrub(strings.TrimSpace(o.Stderr+" "+o.Stdout)), kind)}, nil
+		return ReplicationTest{Message: fmt.Sprintf("%s didn't answer %s version: %s. Is %s installed there?", t.Server(), kind, a.Sys.Scrub(strings.TrimSpace(o.Stderr+" "+o.Stdout)), kind)}, nil
 	}
 	version := strings.TrimSpace(strings.SplitN(o.Stdout, "\n", 2)[0])
 	reached := "Connected to " + t.Server()
@@ -594,9 +594,9 @@ func (a *App) TestReplication(ctx context.Context, in ReplicationInput) (Replica
 	}
 	o, err = x.Output(ctx, repl.Far(t, keys, probe), time.Minute)
 	if err != nil || o.Code != 0 {
-		return ReplicationTest{Message: fmt.Sprintf("%s (%s), but the %s could not be read: %s. Make it as the set-up steps show.", reached, version, where, a.Sys.Scrub(strings.TrimSpace(o.Stderr)))}, nil
+		return ReplicationTest{Message: fmt.Sprintf("%s (%s), but couldn't read the %s: %s. Create it as the set-up steps show.", reached, version, where, a.Sys.Scrub(strings.TrimSpace(o.Stderr)))}, nil
 	}
-	return ReplicationTest{OK: true, Message: fmt.Sprintf("%s (%s); the %s is there.", reached, version, where)}, nil
+	return ReplicationTest{OK: true, Message: fmt.Sprintf("%s (%s). Found the %s.", reached, version, where)}, nil
 }
 
 func parentOfDataset(ds string) string {

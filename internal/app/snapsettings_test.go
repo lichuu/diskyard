@@ -123,7 +123,7 @@ func TestPageSnapshotScheduleRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := f.app.SetSnapshotSchedule(ctx, "plain", SnapshotScheduleInput{Keep: system.SnapshotKeep{Daily: 1}})
-	wantCode(t, err, CodeInvalid, "Snapshots of plain cannot be scheduled:", "subvolume")
+	wantCode(t, err, CodeInvalid, "Snapshots of plain can't be scheduled:", "subvolume")
 	_, err = f.app.SetSnapshotSchedule(ctx, "nope", SnapshotScheduleInput{Keep: system.SnapshotKeep{Daily: 1}})
 	wantCode(t, err, CodeNotFound)
 
@@ -146,5 +146,5 @@ func TestPageSnapshotScheduleRefused(t *testing.T) {
 
 	f.app.NoOutbound = true
 	_, err = f.app.SetSnapshotSchedule(ctx, "plain", SnapshotScheduleInput{Keep: system.SnapshotKeep{Daily: 1}})
-	wantCode(t, err, CodeInvalid, "This demo")
+	wantCode(t, err, CodeInvalid, "in the demo")
 }

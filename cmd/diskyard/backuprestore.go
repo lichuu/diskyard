@@ -156,7 +156,7 @@ func quoted(s string) string {
 func (c *cli) backupRestore(args []string) error {
 	var to string
 	a, pos, err := c.backupFilesArgs("backup restore", args, 3, "NAME SNAPSHOT PATH", func(fs *flag.FlagSet) {
-		fs.StringVar(&to, "to", "", "the folder of a share to put it in (default: the folder it came from, when that is in a share)")
+		fs.StringVar(&to, "to", "", "the share folder to restore into (default: where it came from)")
 	})
 	if err != nil {
 		return err
@@ -180,7 +180,7 @@ func (c *cli) backupRestoreRun(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("backup restore-run does not run on the fake host; serve --dev restores in its own process")
+		return usagef("backup restore-run doesn't work on the fake host; serve --dev restores in-process")
 	}
 	if err := needRoot(h, "restore-run"); err != nil {
 		return err
@@ -190,7 +190,7 @@ func (c *cli) backupRestoreRun(args []string) error {
 		return err
 	}
 	if err := system.LowerPriority(); err != nil {
-		fmt.Fprintf(c.stderr, "warning: could not lower this restore's priority: %v\n", err)
+		fmt.Fprintf(c.stderr, "warning: couldn't lower this restore's priority: %v\n", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

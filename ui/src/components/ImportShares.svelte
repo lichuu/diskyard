@@ -61,7 +61,7 @@
     } catch (err) {
       const e = asApiError(err);
       if (e.status === 401) fail(e);
-      else if (e.code === 'stale') problem = 'The shares changed since this list was read. Close this and open it again.';
+      else if (e.code === 'stale') problem = 'The shares have changed. Close and reopen this list.';
       else problem = e.message;
     }
     busy = false;
@@ -70,12 +70,12 @@
 
 {#if can && items.length}
   <div class="notice calm">
-    <strong>{items.length === 1 ? `This server already has a share, ${items[0].name}, set up outside diskyard.` : `This server already has ${items.length} shares set up outside diskyard.`}</strong>
+    <strong>{items.length === 1 ? `Found a share set up outside diskyard: ${items[0].name}.` : `Found ${items.length} shares set up outside diskyard.`}</strong>
     {#if usable}
-      <span>diskyard can take {items.length === 1 ? 'it' : 'them'} over, so everything is managed in one place.</span>
+      <span>Import {items.length === 1 ? 'it' : 'them'} to manage everything here.</span>
       <div class="row"><button class="btn" type="button" onclick={show}>Review and import</button></div>
     {:else}
-      <span>diskyard cannot take {items.length === 1 ? 'it' : 'them'} over as {items.length === 1 ? 'it is' : 'they are'}. {items.length === 1 ? 'It keeps' : 'They keep'} working as before.</span>
+      <span>{items.length === 1 ? 'It can’t be imported, but it keeps' : 'They can’t be imported, but they keep'} working.</span>
       <div class="row"><button class="btn" type="button" onclick={show}>See why</button></div>
     {/if}
   </div>
@@ -90,7 +90,7 @@
   </div>
   <div class="body import">
     {#if done}
-      <p><strong>One thing is left for you to do.</strong> The old definitions are still in your own files. Remove them on the server:</p>
+      <p><strong>One thing is left for you to do.</strong> Remove the old definitions on the server:</p>
       <ul class="todo">
         {#each done.imported as s (s.name)}
           {#each s.removeFrom ?? [] as r (r.file + r.lines)}
@@ -98,10 +98,10 @@
           {/each}
         {/each}
       </ul>
-      <p class="muted">Until then each share is defined twice. A reminder stays at the top of the page.</p>
+      <p class="muted">Until then, each share is defined twice.</p>
       <div class="foot"><button class="btn primary" type="button" onclick={() => (open = false)}>Done</button></div>
     {:else}
-      <p class="muted">Choose what diskyard should take over. Nothing changes for people who are connected.</p>
+      <p class="muted">Choose the shares to import. Connected users aren’t affected.</p>
       {#each items as i (i.name)}
         {@const smb = smbSummary(i.share.smb)}
         {@const nfs = nfsSummary(i.share.nfs)}
@@ -120,12 +120,12 @@
             <p class="muted small">Kept as extra settings: {Object.keys(i.share.smb.extra).sort().join(', ')}.</p>
           {/if}
           {#each i.problems ?? [] as p (p)}<p class="small bad">{p}</p>{/each}
-          {#if i.addRoot}<p class="small bad">Its folder is outside the folders diskyard may share. Add <span class="path">{i.addRoot}</span> to share_roots in the config first.</p>{/if}
-          {#if i.usersWithoutPassword?.length}<p class="small bad">{i.usersWithoutPassword.join(', ')} {i.usersWithoutPassword.length === 1 ? 'has' : 'have'} no SMB password in diskyard yet. Add {i.usersWithoutPassword.length === 1 ? 'that person' : 'them'} under Users first.</p>{/if}
+          {#if i.addRoot}<p class="small bad">Its folder is outside the share roots. Add <span class="path">{i.addRoot}</span> to share_roots in the config first.</p>{/if}
+          {#if i.usersWithoutPassword?.length}<p class="small bad">{i.usersWithoutPassword.join(', ')} {i.usersWithoutPassword.length === 1 ? 'has' : 'have'} no SMB password yet. Add them under Users first.</p>{/if}
           {#if i.dropped?.length}
             <p class="small {i.status === 'partial' ? 'warned' : 'muted'}">{i.status === 'blocked' ? 'Also not carried over' : 'Would be imported without'}: {i.dropped.join('; ')}.</p>
           {/if}
-          {#if i.status === 'blocked'}<p class="small muted">This one cannot be imported as it is.</p>{/if}
+          {#if i.status === 'blocked'}<p class="small muted">This one can’t be imported.</p>{/if}
         </div>
       {/each}
       {#each view?.errors ?? [] as e (e)}<p class="small bad">{e}</p>{/each}

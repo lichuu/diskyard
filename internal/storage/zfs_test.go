@@ -65,7 +65,7 @@ func TestZFSHealthyMirror(t *testing.T) {
 
 	// The same pool 36 days after its scrub.
 	p = zfsFrom(t, "zpool_list.txt", "zpool_status_mirror.txt", time.Date(2025, 12, 15, 4, 0, 0, 0, time.UTC))
-	if !slices.Equal(p.problems, []string{"ZFS pool tank was last scrubbed on 2025-11-09, more than 35 days ago; start a scrub."}) {
+	if !slices.Equal(p.problems, []string{"ZFS pool tank hasn't been scrubbed since 2025-11-09. Start a scrub."}) {
 		t.Errorf("stale scrub problems = %q", p.problems)
 	}
 	if p.State != "healthy" {
@@ -100,7 +100,7 @@ func TestZFSDegradedRaidz2WithSpare(t *testing.T) {
 	if c == nil || c.Kind != "rebuild" || c.InProgress || c.FinishedAt == nil || *c.FinishedAt != "2025-11-10T09:15:02Z" {
 		t.Errorf("lastCheck = %+v", c)
 	}
-	if p.Summary != "Degraded: ata-ST8000VN004-2M2101_WTEST0003 (failed); replace or reconnect it." {
+	if p.Summary != "Degraded: replace or reconnect ata-ST8000VN004-2M2101_WTEST0003 (failed)." {
 		t.Errorf("summary = %q", p.Summary)
 	}
 	if len(p.problems) != 2 || !strings.Contains(p.problems[1], "4 checksum") {
@@ -114,7 +114,7 @@ func TestZFSScrubInProgress(t *testing.T) {
 	if c == nil || c.Kind != "scrub" || !c.InProgress || c.FinishedAt != nil || c.PercentDone == nil || *c.PercentDone != 32.28 {
 		t.Errorf("lastCheck = %+v", c)
 	}
-	if p.State != "healthy" || p.Summary != "Healthy: all 2 devices are online; a scrub is running (32.3% done)." {
+	if p.State != "healthy" || p.Summary != "Healthy: all 2 devices are online and a scrub is running (32.3% done)." {
 		t.Errorf("state %q summary %q", p.State, p.Summary)
 	}
 	if len(p.problems) != 0 {
@@ -139,10 +139,10 @@ func TestZFSResilver(t *testing.T) {
 	if c == nil || c.Kind != "rebuild" || !c.InProgress || c.PercentDone == nil || *c.PercentDone != 10.02 {
 		t.Errorf("lastCheck = %+v", c)
 	}
-	if p.Summary != "Degraded and resilvering (10.0% done); leave it running and do not remove any disk." {
+	if p.Summary != "Degraded and resilvering (10.0% done): don't remove any disk until it finishes." {
 		t.Errorf("summary = %q", p.Summary)
 	}
-	if !slices.Equal(p.problems, []string{"ZFS pool tank is degraded and resilvering (10.0% done); leave it running and do not remove any disk."}) {
+	if !slices.Equal(p.problems, []string{"ZFS pool tank is degraded and resilvering (10.0% done): don't remove any disk until it finishes."}) {
 		t.Errorf("problems = %q", p.problems)
 	}
 }
@@ -187,14 +187,14 @@ func TestZFSInline(t *testing.T) {
 		t.Errorf("alpha = %+v %+v", a, a.LastCheck)
 	}
 	wantA := []string{
-		"ZFS pool alpha has permanent errors in 3 files; zpool status -v alpha lists them, restore them from a backup.",
-		"ZFS pool alpha has never been scrubbed; start a scrub.",
+		"ZFS pool alpha has permanent errors in 3 files. Restore them from a backup (zpool status -v alpha lists them).",
+		"ZFS pool alpha has never been scrubbed. Start a scrub.",
 	}
 	if !slices.Equal(a.problems, wantA) {
 		t.Errorf("alpha problems = %q", a.problems)
 	}
 
-	if b.State != "failed" || !strings.HasPrefix(b.Summary, "Failed: the pool cannot be used (sdb (failed))") {
+	if b.State != "failed" || !strings.HasPrefix(b.Summary, "Failed: check the cables and power of sdb (failed)") {
 		t.Errorf("beta = %q %q", b.State, b.Summary)
 	}
 	if b.LastCheck == nil || *b.LastCheck.FinishedAt != "2025-11-01T01:00:00Z" || *b.LastCheck.Errors != 2 {
@@ -208,7 +208,7 @@ func TestZFSInline(t *testing.T) {
 	if got := memberSummary(g.Members); !slices.Equal(got, wantG) {
 		t.Errorf("gamma members = %q", got)
 	}
-	if !slices.Equal(g.problems, []string{"The last scrub of ZFS pool gamma was canceled; start a new one."}) {
+	if !slices.Equal(g.problems, []string{"The last scrub of ZFS pool gamma was canceled. Start a new one."}) {
 		t.Errorf("gamma problems = %q", g.problems)
 	}
 }

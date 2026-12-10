@@ -376,7 +376,7 @@ func clip(s string) (string, bool) {
 	return s[:maxOutput], true
 }
 
-const clipNote = "the output was longer than 1 MiB and only the first 1 MiB was read"
+const clipNote = "only the first 1 MiB of the output was read"
 
 // joinErr adds one more sentence to a source's error.
 func joinErr(old, add string) string {
@@ -441,7 +441,7 @@ func probe(ctx context.Context, r system.Runner, fsys FS, opt Options, now time.
 		}
 	}
 	if poolsCut {
-		rep.add(Alert{Key: "storage:too-many-pools", Text: "There are more than 256 pools and arrays; only the first 256 are shown."})
+		rep.add(Alert{Key: "storage:too-many-pools", Text: "Only the first 256 pools and arrays are shown."})
 	}
 	linkDisks(disks, rep.Pools, tree, mounts)
 	rep.Disks = disks

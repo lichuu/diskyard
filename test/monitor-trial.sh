@@ -148,7 +148,7 @@ check "strict answers 200 again" sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ "$(c
 echo "--- diskyard's own heartbeat reaches Gatus"
 for i in $(seq 50); do python3 /tmp/g.py core_diskyard True >/dev/null 2>&1 && break; sleep 3; done
 check "Gatus recorded diskyard reporting in" python3 /tmp/g.py core_diskyard True
-check "a wrong token is refused by Gatus and shows as a note in health" sh -c 'printf "wrong-token\n" >/etc/diskyard/heartbeat.token; systemctl restart diskyard; for i in $(seq 40); do curl -s -H "Authorization: Bearer '"$KM"'" '$B'/api/health | grep -q "heartbeat could not be sent" && exit 0; sleep 3; done; curl -s -H "Authorization: Bearer '"$KM"'" '$B'/api/health; exit 1'
+check "a wrong token is refused by Gatus and shows as a note in health" sh -c 'printf "wrong-token\n" >/etc/diskyard/heartbeat.token; systemctl restart diskyard; for i in $(seq 40); do curl -s -H "Authorization: Bearer '"$KM"'" '$B'/api/health | grep -q "send the heartbeat" && exit 0; sleep 3; done; curl -s -H "Authorization: Bearer '"$KM"'" '$B'/api/health; exit 1'
 
 echo "--- the performance history, read under the sandboxed unit"
 # The restart above saved the history: the file is the server's own, 0600.

@@ -20,7 +20,7 @@ Preconditions:
 
 - Baseline. No earlier failed sign-ins in the last minute (see Gotchas).
 
-- **Wrong password.** Run `verify browser --run signin 'fill=Admin password|not-the-password' 'click=button|Sign in' 'see=That password is not right.' shot=wrong`. The form is still shown; `steps.log` has `POST /api/login -> 401`.
+- **Wrong password.** Run `verify browser --run signin 'fill=Admin password|not-the-password' 'click=button|Sign in' 'see=Wrong password.' shot=wrong`. The form is still shown; `steps.log` has `POST /api/login -> 401`.
 - **Single sign-on.** Run `verify browser --run signin-sso 'click=link|Sign in with Dev sign-in' 'see=Shares' shot=in`. The server log (`.dev/verify/server.log`) gains `login via oidc sub="dev-admin": ok`.
 - **Right password and sign out.** Run `verify browser --run signin signin 'see=Shares' shot=in 'click=button|Sign out' 'see=Admin password' shot=out`. `steps.log` has `POST /api/login -> 204` and `POST /api/logout -> 204`.
 

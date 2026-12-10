@@ -18,7 +18,11 @@ behaviour: it is the contract, and it is updated in the same change.
 - Nothing about any one site goes in the repository: no addresses, host names,
   domains, share names or secrets. Examples use `example.com` and
   `192.0.2.0/24`.
-- User-facing text is plain, in sentence case, and says what to do next.
+- User-facing text is short, ordinary English in sentence case, the way a
+  good product's settings pages read. Say the state and the next step, once.
+  No hint under a field whose label is clear, one sentence of intro per
+  section at most, two sentences at most in a notice or a confirm dialog.
+  Contractions are fine. Explanations belong in `docs/`, linked with `Help`.
 
 ## Layout
 

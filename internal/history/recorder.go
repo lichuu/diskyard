@@ -579,7 +579,7 @@ func (r *Recorder) notes() []string {
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		out = append(out, p+" could not be read: "+r.errs[p])
+		out = append(out, "Couldn't read "+p+": "+r.errs[p])
 	}
 	return out
 }

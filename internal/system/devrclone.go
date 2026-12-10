@@ -67,7 +67,7 @@ func (r *DevRunner) rclone(ctx context.Context, args, env []string, stdout, stde
 	r.mu.Lock()
 	if !r.rcloneInstalled() {
 		r.mu.Unlock()
-		return -1, errors.New("rclone is not installed on this server")
+		return -1, errors.New("rclone isn't installed")
 	}
 	r.record("rclone", args)
 	pace := r.RclonePace

@@ -19,7 +19,7 @@
     <div class="heading">
       <div>
         <h1>Your share account</h1>
-        <p>The name and password you use to open shared folders on this server.</p>
+        <p>Your name and password for shared folders on this server.</p>
       </div>
     </div>
     <ShareAccount />

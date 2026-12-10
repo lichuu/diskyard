@@ -124,7 +124,7 @@ func (a *App) effectiveRestore(dir string, r *RestoreRecord) *RestoreRecord {
 	}
 	c := *r
 	c.Outcome = RestoreFailed
-	c.Result = "The restore ended without finishing: diskyard or the server stopped while it ran. Nothing was put in place; restore it again."
+	c.Result = "The restore was interrupted, and nothing was restored. Start it again."
 	return &c
 }
 
@@ -278,7 +278,7 @@ func (a *App) StartRestore(ctx context.Context, name, snapshot, path string) (*R
 	switch {
 	case a.viaHelper():
 		if err := sched.WriteJSON(filepath.Join(dir, restoreRequestFile), req); err != nil {
-			return nil, a.failStart(ctx, dir, *rec, fmt.Errorf("could not prepare the restore: %s", a.Sys.Scrub(err.Error())))
+			return nil, a.failStart(ctx, dir, *rec, fmt.Errorf("couldn't prepare the restore: %s", a.Sys.Scrub(err.Error())))
 		}
 		if err := a.systemctlStart(ctx, RestoreUnit(share)); err != nil {
 			_ = os.Remove(filepath.Join(dir, restoreRequestFile))
@@ -331,7 +331,7 @@ func (a *App) prepareRestore(ctx context.Context, name, snapshot, path string) (
 		return rec, req, err
 	}
 	if path == "" {
-		return rec, req, invalid("Choose a file or folder in the snapshot to restore; diskyard does not roll a whole share back.")
+		return rec, req, invalid("Choose a file or folder in the snapshot to restore. A whole share can't be rolled back.")
 	}
 	plan, err := a.Sys.PlanRestore(system.RestoreSpec{Volume: v, Snapshot: snapshot, Path: path, Taken: s.Created})
 	if err != nil {
@@ -346,7 +346,7 @@ func (a *App) prepareRestore(ctx context.Context, name, snapshot, path string) (
 		return rec, req, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}
 	if eff := a.effectiveRestore(dir, old); eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) {
-		return rec, req, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore into %s is going on; wait for it to finish, then restore again.", share)}
+		return rec, req, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore into %s is already running. Wait for it to finish.", share)}
 	}
 	if old != nil {
 		rec.Count = old.Count
@@ -368,7 +368,7 @@ func (a *App) prepareRestore(ctx context.Context, name, snapshot, path string) (
 		rec.Unit = RestoreUnit(share)
 	}
 	if err := writeRestore(dir, *rec); err != nil {
-		return rec, req, &Error{Code: CodeInternal, Msg: "Could not save the restore's record: " + a.Sys.Scrub(err.Error())}
+		return rec, req, &Error{Code: CodeInternal, Msg: "Couldn't save the restore record: " + a.Sys.Scrub(err.Error())}
 	}
 	return rec, req, nil
 }
@@ -384,7 +384,7 @@ func (a *App) RestoreRun(ctx context.Context, name string) (*RestoreRecord, erro
 	p := filepath.Join(a.restoreDir(sh.Name), restoreRequestFile)
 	data, err := os.ReadFile(p)
 	if err != nil {
-		return nil, fmt.Errorf("there is no restore to make for %s: %w", sh.Name, err)
+		return nil, fmt.Errorf("no restore request for %s: %w", sh.Name, err)
 	}
 	_ = os.Remove(p) // taken; a request is never made twice
 	var req restoreRequest
@@ -403,10 +403,10 @@ func (a *App) runRestore(ctx context.Context, share string, req restoreRequest) 
 	actx := WithActor(ctx, Actor{Name: req.Actor, Via: req.Via})
 	unlock, err := sched.Lock(ctx, dir)
 	if errors.Is(err, sched.ErrRunning) {
-		return nil, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore into %s is going on; wait for it to finish, then restore again.", share)}
+		return nil, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore into %s is already running. Wait for it to finish.", share)}
 	}
 	if err != nil {
-		return nil, &Error{Code: CodeInternal, Msg: "Could not take the restore lock: " + a.Sys.Scrub(err.Error())}
+		return nil, &Error{Code: CodeInternal, Msg: "Couldn't take the restore lock: " + a.Sys.Scrub(err.Error())}
 	}
 	defer unlock()
 	defer a.Publish(EventSnapshots, map[string]string{"share": share})
@@ -475,9 +475,9 @@ func (a *App) runRestore(ctx context.Context, share string, req restoreRequest) 
 		where = done.Into
 	}
 	if done.Final == done.Name {
-		rec.Result = fmt.Sprintf("Put %s back in %s.", done.Name, where)
+		rec.Result = fmt.Sprintf("Restored %s to %s.", done.Name, where)
 	} else {
-		rec.Result = fmt.Sprintf("Put %s back in %s as %s, beside the one there now.", done.Name, where, done.Final)
+		rec.Result = fmt.Sprintf("Restored %s to %s as %s, next to the existing one.", done.Name, where, done.Final)
 	}
 	return finish(nil, joinRel(done.Into, done.Final))
 }

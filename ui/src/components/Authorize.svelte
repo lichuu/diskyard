@@ -46,35 +46,35 @@
   <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
 
   {#if gone}
-    <h1>This app cannot be connected</h1>
+    <h1>Can’t connect this app</h1>
     <p class="muted">{gone}</p>
     <div><button class="btn" type="button" onclick={leaveAuthorize}>Go to diskyard</button></div>
   {:else if !req}
-    <p class="muted">Reading the request…</p>
+    <p class="muted">Loading…</p>
   {:else}
     <h1>Connect {name} to {what}?</h1>
     <dl class="facts">
       {#if req.client.metadata && req.client.idHost}
-        <dt>The app comes from</dt>
+        <dt>From</dt>
         <dd><span class="path">{req.client.idHost}</span></dd>
       {/if}
-      <dt>Your answer goes to</dt>
-      <dd>{#if req.client.redirectLocal}An app on the computer this browser is on<span class="path">{req.client.redirectHost}</span>{:else}<span class="path">{req.client.redirectHost}</span>{/if}</dd>
+      <dt>Redirects to</dt>
+      <dd>{#if req.client.redirectLocal}An app on this computer<span class="path">{req.client.redirectHost}</span>{:else}<span class="path">{req.client.redirectHost}</span>{/if}</dd>
     </dl>
-    <p class="muted small">The name is what the app calls itself{#if req.client.uri} (<span class="path">{req.client.uri}</span>){/if}. Connect it only if you started this yourself, just now.</p>
+    <p class="muted small">The app chose this name itself{#if req.client.uri} (<span class="path">{req.client.uri}</span>){/if}. Only connect it if you just started this.</p>
 
     {#if req.changesOff}
-      <p>This app can only look. Changes over MCP are turned off on this server.</p>
+      <p>This app gets read-only access. Changes over MCP are off on this server.</p>
     {:else}
-      <div class="choices" role="radiogroup" aria-label="What the app may do">
+      <div class="choices" role="radiogroup" aria-label="Access">
         <label class="choice">
-          <input type="radio" name="role" aria-label="Look only" aria-describedby="role-viewer" checked={role === 'viewer'} onchange={() => (role = 'viewer')} />
-          <b>Look only</b><small id="role-viewer">It can read shares, storage, backups and alerts.</small>
+          <input type="radio" name="role" aria-label="Read-only" aria-describedby="role-viewer" checked={role === 'viewer'} onchange={() => (role = 'viewer')} />
+          <b>Read-only</b><small id="role-viewer">Can view shares, storage, backups and alerts.</small>
         </label>
         {#if canChange}
           <label class="choice">
-            <input type="radio" name="role" aria-label="Look and change" aria-describedby="role-admin" checked={role === 'admin'} onchange={() => (role = 'admin')} />
-            <b>Look and change</b><small id="role-admin">It can also change shares and share users, as you can.</small>
+            <input type="radio" name="role" aria-label="Read and write" aria-describedby="role-admin" checked={role === 'admin'} onchange={() => (role = 'admin')} />
+            <b>Read and write</b><small id="role-admin">Can also change shares and share users, as you can.</small>
           </label>
         {/if}
       </div>
@@ -82,9 +82,9 @@
 
     {#if problem}<p class="error" role="alert">{problem}</p>{/if}
     <div class="foot">
-      <button class="btn" type="button" disabled={busy} onclick={() => answer('deny')}>Do not connect</button>
+      <button class="btn" type="button" disabled={busy} onclick={() => answer('deny')}>Don’t connect</button>
       <button class="btn primary" type="button" disabled={busy} onclick={() => answer('approve')}>{busy ? 'Connecting…' : 'Connect'}</button>
     </div>
-    <p class="muted small">Disconnect it at any time under {canChange ? 'API keys' : 'Connected apps'}. It never sees a password.</p>
+    <p class="muted small">You can disconnect it anytime under {canChange ? 'API keys' : 'Connected apps'}. It never sees your password.</p>
   {/if}
 </div></div>

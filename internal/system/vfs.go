@@ -86,9 +86,9 @@ func (s *System) vfsPackageHint() string {
 	ids := s.osIDs()
 	switch {
 	case ids["debian"] || ids["ubuntu"]:
-		return "Install the samba-vfs-modules package (apt install samba-vfs-modules); on releases where it no longer exists the modules are part of the samba package, so reinstall that."
+		return "Install samba-vfs-modules (apt install samba-vfs-modules). On releases without that package, reinstall samba."
 	case ids["arch"]:
-		return "These modules normally come with Samba itself; reinstall the samba package (pacman -S samba)."
+		return "Reinstall Samba (pacman -S samba)."
 	}
-	return "These modules normally come with Samba itself; reinstall Samba, or check that its package includes them."
+	return "Reinstall Samba, or check that its package includes them."
 }

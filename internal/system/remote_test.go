@@ -168,7 +168,7 @@ func TestRemoteAddChangeRemove(t *testing.T) {
 		t.Fatalf("state %+v", st)
 	}
 	// Adding it again is refused: its unit is there.
-	if _, err := sys.AddRemote(ctx, req); err == nil || !strings.Contains(err.Error(), "not in its list") {
+	if _, err := sys.AddRemote(ctx, req); err == nil || !strings.Contains(err.Error(), "isn't in its list") {
 		t.Errorf("add twice: %v", err)
 	}
 
@@ -193,7 +193,7 @@ func TestRemoteAddChangeRemove(t *testing.T) {
 	broken.Remote.Server = "offline.example.com"
 	err = sys.ChangeRemote(ctx, next, broken)
 	var mf *MountFailure
-	if !errors.As(err, &mf) || !strings.Contains(mf.Hint, "could not be reached") {
+	if !errors.As(err, &mf) || !strings.Contains(mf.Hint, "couldn't be reached") {
 		t.Fatalf("broken change: %v", err)
 	}
 	if text, _ := unitText(t, sys, name+".mount"); !strings.Contains(text, "What=//nas.example.com/Photos") {
@@ -235,7 +235,7 @@ func TestRemoteAddRollsBack(t *testing.T) {
 	}{
 		{"wrong password", "a wrong password", "Photos", "nas.example.com", "refused the user name or password"},
 		{"no such share", "fine", "missing", "nas.example.com", "has no share called missing"},
-		{"server off", "fine", "Photos", "offline.example.com", "could not be reached"},
+		{"server off", "fine", "Photos", "offline.example.com", "couldn't be reached"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			sys, creds := remoteHost(t, c.password)
@@ -283,14 +283,14 @@ func TestRemoteNFSAddAndState(t *testing.T) {
 	denied := model.Remote{Protocol: model.RemoteNFS, Server: "192.0.2.10", Export: "/denied", MountPoint: "/srv/denied"}
 	_, err := sys.AddRemote(ctx, RemoteRequest{Remote: denied})
 	var mf *MountFailure
-	if !errors.As(err, &mf) || !strings.Contains(mf.Hint, "add this server's address to that export") {
+	if !errors.As(err, &mf) || !strings.Contains(mf.Hint, "Add this server's address to that export") {
 		t.Fatalf("%v", err)
 	}
 	// Stopped by hand: down, saying why from the journal.
 	if err := sys.systemctl(ctx, "stop", "--", r.UnitName()+".mount"); err != nil {
 		t.Fatal(err)
 	}
-	if st := state(t, sys, r); st.State != RemoteDown || !strings.Contains(st.Problem, "is not connected to 2001:db8::10") {
+	if st := state(t, sys, r); st.State != RemoteDown || !strings.Contains(st.Problem, "isn't connected to 2001:db8::10") {
 		t.Errorf("%+v", st)
 	}
 	if err := sys.ConnectRemote(ctx, RemoteRequest{Remote: r}); err != nil {
@@ -321,14 +321,14 @@ func TestRemoteRefusals(t *testing.T) {
 	write("/etc/systemd/system/mnt-left.mount", render.RemoteHeader+"\n[Mount]\nWhere=/mnt/left\n")
 	write("/etc/fstab", "# a comment\nUUID=abc / ext4 defaults 0 1\n//nas.example.com/x /mnt/in\\040fstab cifs credentials=/root/c 0 0\n")
 	for where, want := range map[string]string{
-		"/mnt/real/sub":     "is not empty",
+		"/mnt/real/sub":     "isn't empty",
 		"/mnt/link":         "link",
 		"/mnt/file":         "",
 		"/mnt":              "share root itself",
 		"/outside/x":        "",
-		"/mnt/byhand":       "/etc/systemd/system/mnt-byhand.mount already mounts something at /mnt/byhand, and diskyard did not write it",
+		"/mnt/byhand":       "/etc/systemd/system/mnt-byhand.mount already mounts something at /mnt/byhand and wasn't written by diskyard",
 		"/mnt/packaged":     "/usr/lib/systemd/system/mnt-packaged.mount already mounts something",
-		"/mnt/left":         "left from an interrupted change",
+		"/mnt/left":         "leftover diskyard unit",
 		"/mnt/in fstab":     "line 3 of /etc/fstab already mounts something at /mnt/in fstab",
 		"/mnt/real/sub/x/y": "",
 	} {
@@ -409,7 +409,7 @@ func TestStatfsBounded(t *testing.T) {
 	old := statfsWait
 	defer func() { statfsWait = old }()
 	statfsWait = 0
-	if st := state(t, sys, r); st.State != RemoteNotAnswering || !strings.Contains(st.Problem, "does not answer") {
+	if st := state(t, sys, r); st.State != RemoteNotAnswering || !strings.Contains(st.Problem, "isn't answering") {
 		t.Fatalf("%+v", st)
 	}
 	<-b.calls
@@ -430,9 +430,9 @@ func TestMountHint(t *testing.T) {
 	for said, want := range map[string]string{
 		"mount error(13): Permission denied":               "refused the user name or password",
 		"mount error(2): No such file or directory":        "has no share called x",
-		"mount error(113): could not connect":              "could not be reached",
-		"mount error(95): Operation not supported":         "leave the version automatic",
-		"mount: wrong fs type, bad option, bad superblock": "install cifs-utils",
+		"mount error(113): could not connect":              "couldn't be reached",
+		"mount error(95): Operation not supported":         "Set the version to automatic",
+		"mount: wrong fs type, bad option, bad superblock": "Install cifs-utils",
 		"something nobody has seen":                        "",
 	} {
 		if got := mountHint(smb, said); !strings.Contains(got, want) || (want == "" && got != "") {
@@ -440,9 +440,9 @@ func TestMountHint(t *testing.T) {
 		}
 	}
 	for said, want := range map[string]string{
-		"mount.nfs: access denied by server while mounting x":                     "add this server's address",
-		"mount.nfs: Connection timed out":                                         "could not be reached",
-		"mount.nfs: requested NFS version or transport protocol is not supported": "leave the version automatic",
+		"mount.nfs: access denied by server while mounting x":                     "Add this server's address",
+		"mount.nfs: Connection timed out":                                         "couldn't be reached",
+		"mount.nfs: requested NFS version or transport protocol is not supported": "Set the version to automatic",
 		"mount: unknown filesystem type 'nfs'":                                    "nfs-common",
 	} {
 		if got := mountHint(nfs, said); !strings.Contains(got, want) {

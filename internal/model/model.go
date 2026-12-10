@@ -122,6 +122,9 @@ var (
 	hostNameRe = regexp.MustCompile(`^(\*\.)?([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
+// userNameRule says in words what UserNameRe allows.
+const userNameRule = "up to 32 lowercase letters, digits, _ or -, starting with a letter or _"
+
 // Section names Samba gives a special meaning to.
 var reservedNames = map[string]bool{"global": true, "homes": true, "printers": true}
 
@@ -152,7 +155,7 @@ func ValidatePath(p string) error {
 	case len(p) > maxPathLen:
 		return fmt.Errorf("path is longer than %d bytes", maxPathLen)
 	case !strings.HasPrefix(p, "/"):
-		return errors.New("path must be absolute (start with /)")
+		return errors.New("path must start with /")
 	case !utf8.ValidString(p):
 		return errors.New("path is not valid UTF-8")
 	case hasControl(p):
@@ -160,17 +163,17 @@ func ValidatePath(p string) error {
 	case strings.ContainsAny(p, "%\"\\"):
 		// % is expanded by Samba, a trailing \ continues the line, and quotes
 		// are stripped; none of them survive a config file unchanged.
-		return errors.New(`path may not contain %, " or \`)
+		return errors.New(`path can't contain %, " or \`)
 	case p != strings.TrimSpace(p):
-		return errors.New("path may not start or end with a space")
+		return errors.New("path can't start or end with a space")
 	case strings.Contains(p, "  "):
 		// Samba's parser merges a run of spaces into one, so it would serve
 		// a different directory from the one stored.
-		return errors.New("path may not contain two spaces in a row")
+		return errors.New("path can't contain two spaces in a row")
 	case filepath.Clean(p) != p:
-		return fmt.Errorf("path is not in its simplest form; use %s", filepath.Clean(p))
+		return fmt.Errorf("write the path as %s", filepath.Clean(p))
 	case p == "/":
-		return errors.New("the filesystem root cannot be shared")
+		return errors.New("the filesystem root can't be shared")
 	}
 	return nil
 }
@@ -185,11 +188,11 @@ func validateComment(c string) error {
 		return errors.New("comment contains a control character")
 	case strings.ContainsAny(c, "%\"\\"):
 		// Same reasons as for a path; DESIGN.md promises no quote reaches Samba.
-		return errors.New(`comment may not contain %, " or \`)
+		return errors.New(`comment can't contain %, " or \`)
 	case c != strings.TrimSpace(c):
-		return errors.New("comment may not start or end with a space")
+		return errors.New("comment can't start or end with a space")
 	case strings.Contains(c, "  "):
-		return errors.New("comment may not contain two spaces in a row")
+		return errors.New("comment can't contain two spaces in a row")
 	}
 	return nil
 }
@@ -209,12 +212,12 @@ func ValidateHost(h string) error {
 	}
 	if strings.Contains(h, "/") {
 		if _, _, err := net.ParseCIDR(h); err != nil {
-			return fmt.Errorf("client %q is not a valid network (expected e.g. 192.168.1.0/24)", h)
+			return fmt.Errorf("client %q must be a network in CIDR form, such as 192.0.2.0/24", h)
 		}
 		return nil
 	}
 	if len(h) > 253 || !hostNameRe.MatchString(h) {
-		return fmt.Errorf("client %q is not an IP address, network or host name", h)
+		return fmt.Errorf("client %q isn't an IP address, network or host name", h)
 	}
 	return nil
 }
@@ -231,7 +234,7 @@ func ValidateShareHost(h string) error {
 	case hasControl(h):
 		return errors.New("host contains a control character")
 	case strings.ContainsAny(h, " /"):
-		return errors.New("host may not contain a space or a /")
+		return errors.New("host can't contain a space or /")
 	}
 	return nil
 }
@@ -244,7 +247,7 @@ func (s *SMB) validate() error {
 	}
 	switch {
 	case s.PreviousVersions && s.PreviousVersionsFrom != VersionsZFS && s.PreviousVersionsFrom != VersionsBtrfs:
-		return errors.New("previous versions need the share's folder to be a ZFS dataset or a Btrfs subvolume of its own")
+		return errors.New("previous versions need a folder that is its own ZFS dataset or Btrfs subvolume")
 	case !s.PreviousVersions && s.PreviousVersionsFrom != "":
 		return errors.New("previousVersionsFrom is set only while previous versions are on")
 	}
@@ -257,12 +260,12 @@ func (s *SMB) validate() error {
 	switch s.Access {
 	case AccessPublic:
 		if len(s.Users) > 0 {
-			return errors.New("a public share gives everyone read-write access; remove the user list or choose secure or private")
+			return errors.New("a public share can't list users; remove them or choose secure or private access")
 		}
 	case AccessSecure:
 		for _, u := range s.UsersOf("") {
 			if perm := s.Users[u]; perm != PermRW {
-				return fmt.Errorf("on a secure share everyone can already read; user %q can only be listed as read-write", u)
+				return fmt.Errorf("on a secure share, user %q must be read-write because everyone can already read", u)
 			}
 		}
 	case AccessPrivate:
@@ -280,17 +283,17 @@ func (s *SMB) validate() error {
 	// Ordered checks, so the same input always gives the same message.
 	for _, u := range s.UsersOf("") {
 		if !UserNameRe.MatchString(u) {
-			return fmt.Errorf("%q is not a valid user name", u)
+			return fmt.Errorf("user name %q must be "+userNameRule, u)
 		}
 	}
 	for _, f := range [][2]string{{"force user", s.ForceUser}, {"force group", s.ForceGroup}} {
 		if f[1] != "" && !UserNameRe.MatchString(f[1]) {
-			return fmt.Errorf("%s %q is not a valid account name", f[0], f[1])
+			return fmt.Errorf("%s %q must be "+userNameRule, f[0], f[1])
 		}
 	}
 	for _, f := range [][2]string{{"create mask", s.CreateMask}, {"directory mask", s.DirectoryMask}} {
 		if f[1] != "" && !maskRe.MatchString(f[1]) {
-			return fmt.Errorf("%s %q must be four octal digits starting with 0, e.g. 0664", f[0], f[1])
+			return fmt.Errorf("%s %q must be four octal digits starting with 0, such as 0664", f[0], f[1])
 		}
 	}
 	return s.validateTimeMachine()
@@ -331,7 +334,7 @@ func (s *SMB) VFSModules() []string {
 func (n *NFS) validate() error {
 	switch {
 	case n.BrowseSnapshots && n.SnapshotsFrom != VersionsZFS && n.SnapshotsFrom != VersionsBtrfs:
-		return errors.New("NFS clients can browse snapshots only when the share's folder is a ZFS dataset or a Btrfs subvolume of its own")
+		return errors.New("browsing snapshots over NFS needs a folder that is its own ZFS dataset or Btrfs subvolume")
 	case !n.BrowseSnapshots && n.SnapshotsFrom != "":
 		return errors.New("snapshotsFrom is set only while browseSnapshots is on")
 	}
@@ -357,7 +360,7 @@ func (n *NFS) validate() error {
 		switch c.Squash {
 		case SquashRoot, SquashNone, SquashAll:
 		default:
-			return fmt.Errorf("client %q has unknown squash mode %q", c.Host, c.Squash)
+			return fmt.Errorf("client %q: squash must be root, none or all, not %q", c.Host, c.Squash)
 		}
 		for _, f := range []struct {
 			label string
@@ -380,10 +383,10 @@ func ValidName(name string) bool { return shareNameRe.MatchString(name) }
 // Validate checks one share on its own.
 func (s *Share) Validate() error {
 	if !shareNameRe.MatchString(s.Name) {
-		return errors.New("share name must be 1-63 characters: letters, digits, dot, dash or underscore, starting with a letter or digit")
+		return errors.New("share name must be 1-63 letters, digits, dots, dashes or underscores, starting with a letter or digit")
 	}
 	if reservedNames[strings.ToLower(s.Name)] {
-		return fmt.Errorf("%q is a reserved Samba section name", s.Name)
+		return fmt.Errorf("share name %q is reserved by Samba", s.Name)
 	}
 	if err := ValidatePath(s.Path); err != nil {
 		return err
@@ -409,12 +412,12 @@ func (st *State) Validate() error {
 		}
 		key := strings.ToLower(s.Name)
 		if names[key] {
-			return fmt.Errorf("share name %q is used twice (names are case-insensitive)", s.Name)
+			return fmt.Errorf("share name %q is used twice (names ignore case)", s.Name)
 		}
 		names[key] = true
 		if s.NFS.Enabled {
 			if other, dup := nfsPaths[s.Path]; dup {
-				return fmt.Errorf("shares %q and %q both export %s over NFS; a path can be exported once", other, s.Name, s.Path)
+				return fmt.Errorf("shares %q and %q both export %s over NFS; a folder can be exported only once", other, s.Name, s.Path)
 			}
 			nfsPaths[s.Path] = s.Name
 			if s.NFS.FSID != 0 {

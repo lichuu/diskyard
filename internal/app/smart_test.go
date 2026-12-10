@@ -201,7 +201,7 @@ func TestSmartReaderOnlyListedDisks(t *testing.T) {
 	if len(v.Disks) != 2 {
 		t.Errorf("disks %+v", v.Disks)
 	}
-	if hl := diskHealth(t, v.Report, "sda"); hl == nil || hl.Status != "unknown" || !strings.Contains(hl.Error, "does not list this disk") {
+	if hl := diskHealth(t, v.Report, "sda"); hl == nil || hl.Status != "unknown" || !strings.Contains(hl.Error, "doesn't list this disk") {
 		t.Errorf("sda %+v", hl)
 	}
 	if hl := diskHealth(t, v.Report, "sdb"); hl == nil || hl.Status != "ok" {
@@ -224,13 +224,13 @@ func TestSmartReaderNotInstalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	al := readerAlerts(v.Report)
-	want := "Disk health cannot be read, so no disk alert can fire. diskyard's service cannot open the disks itself and reads them through diskyard-smart.service. " +
+	want := "Can't read disk health, so disk alerts can't fire. " +
 		"The unit diskyard-smart.service is not installed. Copy packaging/diskyard-smart.service to /etc/systemd/system/ and run \"systemctl daemon-reload\"."
 	if len(al) != 1 || al[0].Key != "storage:smart-reader:not-installed" || al[0].Text != want {
 		t.Errorf("alerts %+v", al)
 	}
 	for _, d := range v.Disks {
-		if d.Health == nil || d.Health.Status != "unknown" || !strings.Contains(d.Health.Error, "could not be started") {
+		if d.Health == nil || d.Health.Status != "unknown" || !strings.Contains(d.Health.Error, "couldn't start") {
 			t.Errorf("%s %+v", d.Name, d.Health)
 		}
 	}
@@ -298,7 +298,7 @@ func TestSmartReaderStale(t *testing.T) {
 	f.app.smart.waitingSince = now.Add(-time.Minute)
 	writeReport(t, f.app, now.Add(-20*time.Minute), 0o600)
 	rep = probe()
-	if hl := diskHealth(t, rep, "sda"); hl != nil || len(readerAlerts(rep)) != 0 || !strings.Contains(rep.Sources[1].Error, "has not reported yet") {
+	if hl := diskHealth(t, rep, "sda"); hl != nil || len(readerAlerts(rep)) != 0 || !strings.Contains(rep.Sources[1].Error, "waiting for the first report") {
 		t.Errorf("pending: %+v %+v %q", hl, rep.Alerts, rep.Sources[1].Error)
 	}
 
@@ -308,11 +308,11 @@ func TestSmartReaderStale(t *testing.T) {
 	al := readerAlerts(rep)
 	since := localMinute(now.Add(-25 * time.Minute))
 	if len(al) != 1 || al[0].Key != "storage:smart-reader:stale" ||
-		!strings.Contains(al[0].Text, "The disk health reader, diskyard-smart.service, has not reported since "+since+".") ||
+		!strings.Contains(al[0].Text, "diskyard-smart.service hasn't reported since "+since+".") ||
 		!strings.Contains(al[0].Text, "systemctl status diskyard-smart.service") {
 		t.Errorf("stale: %+v", al)
 	}
-	if hl := diskHealth(t, rep, "sda"); hl == nil || hl.Status != "unknown" || !strings.Contains(hl.Error, "has not reported since "+since) {
+	if hl := diskHealth(t, rep, "sda"); hl == nil || hl.Status != "unknown" || !strings.Contains(hl.Error, "hasn't reported since "+since) {
 		t.Errorf("stale disk: %+v", hl)
 	}
 
@@ -320,7 +320,7 @@ func TestSmartReaderStale(t *testing.T) {
 	_ = os.Remove(f.app.smartPath())
 	rep = probe()
 	al = readerAlerts(rep)
-	if len(al) != 1 || !strings.Contains(al[0].Text, "has not reported since diskyard started it at "+localMinute(now.Add(-6*time.Minute))) {
+	if len(al) != 1 || !strings.Contains(al[0].Text, "hasn't reported since it was started at "+localMinute(now.Add(-6*time.Minute))) {
 		t.Errorf("never: %+v", al)
 	}
 
@@ -353,7 +353,7 @@ func TestSmartReaderBadReport(t *testing.T) {
 		write()
 		rep := f.app.readStorage(ctx, true)
 		al := readerAlerts(rep)
-		if len(al) != 1 || al[0].Key != "storage:smart-reader:bad-report" || !strings.Contains(al[0].Text, "could not be read") {
+		if len(al) != 1 || al[0].Key != "storage:smart-reader:bad-report" || !strings.Contains(al[0].Text, "Couldn't read the report of") {
 			t.Errorf("%s: %+v", name, al)
 		}
 		if hl := diskHealth(t, rep, "sda"); hl == nil || hl.Status != "unknown" {

@@ -236,7 +236,7 @@ func (a *App) Health(ctx context.Context) (HealthView, error) {
 	out.Notes = append([]string{}, v.Notes...)
 	a.monitor.mu.Lock()
 	if a.monitor.hbFailing {
-		out.Notes = append(out.Notes, "The heartbeat could not be sent: "+a.monitor.hbError)
+		out.Notes = append(out.Notes, "Couldn't send the heartbeat: "+a.monitor.hbError)
 	}
 	a.monitor.mu.Unlock()
 	return out, nil
@@ -314,7 +314,7 @@ func (a *App) lookHealth(ctx context.Context) HealthView {
 		}
 		if why := g.failed[src]; why != "" {
 			add(HealthProblem{Key: unreadableKey(src), Source: src, Level: HealthDegraded,
-				Message: alert.CleanText(fmt.Sprintf("diskyard could not read %s: %s. Problems seen there before are kept until it can.",
+				Message: alert.CleanText(fmt.Sprintf("Couldn't read %s: %s. Earlier problems there stay listed until it can be read.",
 					sourceLabels[src], strings.TrimSuffix(why, ".")), unreadableKey(src))})
 		} else {
 			v.Notes = append(v.Notes, g.pending[src])
@@ -445,7 +445,7 @@ func (a *App) beat(ctx context.Context, cfg heartbeat.Config) heartbeat.Beat {
 	v, err := a.Health(ctx)
 	switch {
 	case err != nil:
-		beat.Error = "diskyard could not work out its health: " + err.Error()
+		beat.Error = "Couldn't check health: " + err.Error()
 	case v.Status == HealthOK, v.Status == HealthDegraded && !cfg.FailOnDegraded:
 		beat.OK = true
 		if v.Status != HealthOK {

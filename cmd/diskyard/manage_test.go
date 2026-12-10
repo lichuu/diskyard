@@ -61,7 +61,7 @@ func TestManageCommands(t *testing.T) {
 				t.Fatalf("set changed more than the comment: %+v", sh)
 			}
 		}},
-		{"", []string{"share", "set", "media", "--private", "--rw", "alice"}, 1, "", `diskyard: Share "media": "alice" is not a share user; add the user first.`, "", nil},
+		{"", []string{"share", "set", "media", "--private", "--rw", "alice"}, 1, "", `diskyard: Share "media": "alice" isn't a share user. Add the user first.`, "", nil},
 		{"a good password\n", []string{"user", "add", "alice"}, 0, `Added share user "alice".`, "", "", nil},
 		{"", []string{"user", "list"}, 0, "alice", "", "a good password", nil},
 		{"", []string{"share", "set", "media", "--private", "--rw", "alice", "--hidden"}, 0, "Changed share", "", "", func(t *testing.T, st model.State) {
@@ -70,8 +70,8 @@ func TestManageCommands(t *testing.T) {
 				t.Fatalf("%+v", s)
 			}
 		}},
-		{"", []string{"user", "rm", "alice"}, 1, "", "still listed on these shares: media", "", nil},
-		{"another good password\n", []string{"user", "passwd", "alice"}, 0, `Changed the password of share user "alice".`, "", "", nil},
+		{"", []string{"user", "rm", "alice"}, 1, "", "still on these shares: media", "", nil},
+		{"another good password\n", []string{"user", "passwd", "alice"}, 0, `Changed share user "alice"'s password.`, "", "", nil},
 		{"", []string{"share", "set", "media", "--no-nfs", "--dry-run"}, 0, "### /etc/samba/diskyard.conf", "dry run: nothing was changed", "192.0.2.0/24", func(t *testing.T, st model.State) {
 			if st.Revision != 4 || !st.Shares[st.Find("media")].NFS.Enabled {
 				t.Fatalf("dry run changed the state: %+v", st)
@@ -97,13 +97,13 @@ func TestManageCommands(t *testing.T) {
 		{"", []string{"share", "set", "media", "--rename", "x"}, 2, "", "flag provided but not defined", "", nil},
 		{"", []string{"share", "set", "media"}, 2, "", "needs at least one change", "", nil},
 		{"", []string{"share", "set", "media", "--public", "--private"}, 2, "", "not both", "", nil},
-		{"", []string{"share", "set", "media", "--no-smb", "--rw", "alice"}, 2, "", "--no-smb turns SMB off", "", nil},
-		{"", []string{"share", "add", "docs", "--from-json", "-", "--path", photos}, 2, "", "cannot be combined with --path", "", nil},
+		{"", []string{"share", "set", "media", "--no-smb", "--rw", "alice"}, 2, "", "--no-smb can't be used with --rw", "", nil},
+		{"", []string{"share", "add", "docs", "--from-json", "-", "--path", photos}, 2, "", "can't be used with --path", "", nil},
 		{shareJSON, []string{"share", "add", "docs", "--from-json", "-"}, 2, "", `named "scans", not "docs"`, "", nil},
 		{`{"name":"docs","bogus":1}`, []string{"share", "add", "docs", "--from-json", "-"}, 1, "", "not valid", "", nil},
 		{"", []string{"share", "add", "docs"}, 2, "", "needs --path", "", nil},
 		{"", []string{"share", "add"}, 2, "", "needs a NAME", "", nil},
-		{"", []string{"share", "add", "docs", "--path", "relative"}, 1, "", "path must be absolute", "", nil},
+		{"", []string{"share", "add", "docs", "--path", "relative"}, 1, "", "path must start with /", "", nil},
 		{"", []string{"share", "show", "nope"}, 1, "", `diskyard: There is no share named "nope".`, "", nil},
 		{"", []string{"share", "rm", "photos"}, 0, `Removed share "photos"`, "", "", nil},
 		{"", []string{"share", "rm", "photos"}, 1, "", "There is no share", "", nil},
@@ -172,7 +172,7 @@ func TestManageBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, errOut := runCLI("", "share", "add", "media", "--path", "/mnt/media", "--public", "--dev", dir)
-	if code != 1 || !strings.Contains(errOut, "diskyard: Another diskyard command is making changes. Try again in a moment.") {
+	if code != 1 || !strings.Contains(errOut, "diskyard: Another change is in progress. Try again in a moment.") {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	// Reads take no lock.
@@ -237,7 +237,7 @@ func TestManageCorrections(t *testing.T) {
 	if code, _, errOut := runCLI("", "share", "add", "media", "--path", media, "--rw", "alice", "--dev", dir); code != 0 {
 		t.Fatal(errOut)
 	}
-	if code, _, errOut := runCLI("", "share", "set", "media", "--public", "--rw", "alice", "--dev", dir); code != 2 || !strings.Contains(errOut, "cannot be combined with --rw") {
+	if code, _, errOut := runCLI("", "share", "set", "media", "--public", "--rw", "alice", "--dev", dir); code != 2 || !strings.Contains(errOut, "can't be used with --rw") {
 		t.Fatalf("--public --rw: %d %s", code, errOut)
 	}
 	if code, _, errOut := runCLI("", "share", "set", "media", "--public", "--dev", dir); code != 0 {
@@ -249,7 +249,7 @@ func TestManageCorrections(t *testing.T) {
 	}
 	// In dev mode status does not send anyone to "diskyard setup".
 	_, out, _ := runCLI("", "status", "--dev", dir)
-	if strings.Contains(out, "diskyard setup") || !strings.Contains(out, "the stand-in /etc/samba/smb.conf in the dev directory does not include the generated file") {
+	if strings.Contains(out, "diskyard setup") || !strings.Contains(out, "the dev directory's /etc/samba/smb.conf doesn't include the generated file") {
 		t.Fatalf("status:\n%s", out)
 	}
 }
@@ -322,7 +322,7 @@ func TestLockTwoProcesses(t *testing.T) {
 
 	add := []string{"share", "add", "media", "--path", "/mnt/media", "--public", "--dev", dir}
 	code, _, errOut := runCLI("", add...)
-	if code != 1 || !strings.Contains(errOut, "Another diskyard command is making changes") {
+	if code != 1 || !strings.Contains(errOut, "Another change is in progress") {
 		t.Fatalf("while another process holds the lock: %d %s", code, errOut)
 	}
 	_ = stdin.Close()
@@ -356,7 +356,7 @@ func TestDevPathsAndAudit(t *testing.T) {
 	if code, out := run("", "share", "add", "media", "--path", "/mnt/media", "--rw", "alice", "--nfs", "192.0.2.0/24"); code != 0 {
 		t.Fatal(out)
 	}
-	if _, out := run("", "share", "add", "bad", "--path", "/mnt/nowhere", "--public"); !strings.Contains(out, "/mnt/nowhere does not exist") {
+	if _, out := run("", "share", "add", "bad", "--path", "/mnt/nowhere", "--public"); !strings.Contains(out, "/mnt/nowhere doesn't exist") {
 		t.Fatal(out)
 	}
 	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"share", "list"}, {"share", "list", "--json"}, {"share", "show", "media"}, {"share", "set", "media", "--comment", "x", "--dry-run"}} {
@@ -441,7 +441,7 @@ func TestStorageAndBackupsCommands(t *testing.T) {
 	}
 	out := run("storage")
 	for _, want := range []string{"/dev/sda", "4.0 TB", "/dev/sdi", "Pools: none found.",
-		"no SMART", "sdi: The USB adapter this disk is connected through does not pass SMART on to smartctl (Unknown USB bridge",
+		"no SMART", "sdi: The USB adapter doesn't pass SMART through (Unknown USB bridge",
 		"Problems (1):\n  - Disk sda (Disk A, serial S1) has reallocated 3 sectors"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("storage lacks %q:\n%s", want, out)
@@ -458,7 +458,7 @@ func TestStorageAndBackupsCommands(t *testing.T) {
 	out = run("backups")
 	for _, want := range []string{"offsite  restic  ok", "pbs      pbs     unknown",
 		"media  /mnt/media  offsite",
-		"Problems (1):\n  - Backup pbs cannot be checked: proxmox-backup-client is not installed on this server."} {
+		"Problems (1):\n  - Backup pbs can't be checked: proxmox-backup-client isn't installed."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("backups lacks %q:\n%s", want, out)
 		}
@@ -467,7 +467,7 @@ func TestStorageAndBackupsCommands(t *testing.T) {
 	if err := json.Unmarshal([]byte(run("backups", "--json")), &bv); err != nil || len(bv.Backups) != 2 || len(bv.Shares) != 1 {
 		t.Errorf("backups --json: %+v %v", bv, err)
 	}
-	if out := run("status"); !strings.HasSuffix(out, "For disks and pools run \"diskyard storage\"; for backups, \"diskyard backups\".\n") || strings.Contains(out, "problems") {
+	if out := run("status"); !strings.HasSuffix(out, "Disks and pools: \"diskyard storage\". Backups: \"diskyard backups\".\n") || strings.Contains(out, "problems") {
 		t.Errorf("status:\n%s", out)
 	}
 }
@@ -489,7 +489,7 @@ func TestClientsAndAlertsCommands(t *testing.T) {
 		return out
 	}
 	out := run(0, "clients")
-	for _, want := range []string{"SMB: Samba is not installed", "NFS: The NFS server is not loaded"} {
+	for _, want := range []string{"SMB: Samba isn't installed", "NFS: The NFS server isn't loaded"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("clients lacks %q:\n%s", want, out)
 		}
@@ -523,7 +523,7 @@ func TestClientsAndAlertsCommands(t *testing.T) {
 	if !strings.Contains(out, "Alerts are not configured") || !strings.Contains(out, "No problems found.") {
 		t.Errorf("alerts:\n%s", out)
 	}
-	if out := run(1, "alerts", "test"); !strings.Contains(out, "Alerts are not configured") {
+	if out := run(1, "alerts", "test"); !strings.Contains(out, "Alerts aren't set up") {
 		t.Errorf("alerts test:\n%s", out)
 	}
 }
@@ -605,10 +605,10 @@ func TestFolderAndShareExtrasCommands(t *testing.T) {
 	if out := run(0, "share", "show", "bin"); !strings.Contains(out, "time machine         off") {
 		t.Errorf("after turning Time Machine off:\n%s", out)
 	}
-	if out := run(0, "share", "time-machine"); !strings.HasPrefix(out, "No share is a Time Machine destination.") {
+	if out := run(0, "share", "time-machine"); !strings.HasPrefix(out, "No Time Machine shares.") {
 		t.Errorf("share time-machine with none:\n%s", out)
 	}
-	if out := run(1, "share", "add", "gone", "--path", "/mnt/gone", "--rw", "alice"); !strings.Contains(out, "the folder /mnt/gone does not exist; create it first") {
+	if out := run(1, "share", "add", "gone", "--path", "/mnt/gone", "--rw", "alice"); !strings.Contains(out, "the folder /mnt/gone doesn't exist. Create it first") {
 		t.Errorf("missing folder: %q", out)
 	}
 }

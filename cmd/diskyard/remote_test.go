@@ -51,10 +51,10 @@ func TestRemoteCommands(t *testing.T) {
 	if out := run("", 0, "remote", "list", "--json"); !strings.Contains(out, `"readOnly": false`) || !strings.Contains(out, `"share": "Photos"`) {
 		t.Errorf("json:\n%s", out)
 	}
-	if out := run("", 2, "remote", "set", "/srv/archive", "--user", "bob"); !strings.Contains(out, "--user does not apply to an NFS folder") {
+	if out := run("", 2, "remote", "set", "/srv/archive", "--user", "bob"); !strings.Contains(out, "--user doesn't apply to an NFS folder") {
 		t.Errorf("smb flag on nfs:\n%s", out)
 	}
-	if out := run("", 1, "remote", "set", "/srv/nothing", "--read-only"); !strings.Contains(out, "no folder from another server is connected at /srv/nothing") {
+	if out := run("", 1, "remote", "set", "/srv/nothing", "--read-only"); !strings.Contains(out, "no remote folder at /srv/nothing") {
 		t.Errorf("unknown:\n%s", out)
 	}
 	// check exits 1 once one is down, and says why.

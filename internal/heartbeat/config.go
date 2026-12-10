@@ -57,14 +57,14 @@ func (c Config) Validate() error {
 		return fmt.Errorf("config: heartbeat kind must be gatus, healthchecks or uptime-kuma, got %q", c.Kind)
 	}
 	if c.URLFile == "" {
-		return errors.New("config: heartbeat url_file is required: a root-only file (mode 0600) holding the URL to push to")
+		return errors.New("config: heartbeat url_file is required (a mode 0600 file holding the push URL)")
 	}
 	if err := checkFile("url_file", c.URLFile); err != nil {
 		return err
 	}
 	if c.Kind == KindGatus {
 		if c.TokenFile == "" {
-			return errors.New("config: heartbeat token_file is required for gatus: a root-only file holding the external endpoint's token")
+			return errors.New("config: heartbeat token_file is required for gatus (a mode 0600 file holding the endpoint token)")
 		}
 		if err := checkFile("token_file", c.TokenFile); err != nil {
 			return err
@@ -73,7 +73,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("config: heartbeat endpoint must be the Gatus endpoint key, 1-128 of A-Z a-z 0-9 . _ -, got %q", c.Endpoint)
 		}
 	} else if c.TokenFile != "" || c.Endpoint != "" {
-		return fmt.Errorf("config: heartbeat token_file and endpoint are for gatus only; %s takes the whole URL in url_file", c.Kind)
+		return fmt.Errorf("config: heartbeat token_file and endpoint are for gatus only. For %s, put the whole URL in url_file.", c.Kind)
 	}
 	if c.IntervalMinutes < 0 || c.IntervalMinutes > 1440 {
 		return fmt.Errorf("config: heartbeat interval_minutes must be between 1 and 1440 (absent means 5), got %d", c.IntervalMinutes)

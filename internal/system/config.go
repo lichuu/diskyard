@@ -110,9 +110,9 @@ func (c *Config) validateTLS() error {
 	case c.TLSCert == "" && c.TLSKey == "":
 		return nil
 	case c.TLSKey == "":
-		return errors.New("config: tls_cert is set but tls_key is not; set tls_key to the certificate's private key file, or remove tls_cert to serve plain HTTP")
+		return errors.New("config: tls_cert is set without tls_key. Set tls_key, or remove tls_cert to serve plain HTTP")
 	case c.TLSCert == "":
-		return errors.New("config: tls_key is set but tls_cert is not; set tls_cert to the certificate file (with its chain), or remove tls_key to serve plain HTTP")
+		return errors.New("config: tls_key is set without tls_cert. Set tls_cert, or remove tls_key to serve plain HTTP")
 	}
 	for label, p := range map[string]string{"tls_cert": c.TLSCert, "tls_key": c.TLSKey} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
@@ -139,14 +139,14 @@ func checkPublicURL(label, raw string) (string, error) {
 	case "https":
 	case "http":
 		if !IsLoopbackHost(u.Hostname()) {
-			return "", fmt.Errorf("config: %s %q must use https (plain http is allowed only for localhost)", label, raw)
+			return "", fmt.Errorf("config: %s %q must use https (http only works for localhost)", label, raw)
 		}
 	default:
 		return "", fmt.Errorf("config: %s %q must be an https URL", label, raw)
 	}
 	path := strings.TrimSuffix(u.Path, "/")
 	if !publicPathRe.MatchString(path) || u.RawPath != "" || strings.Contains(path+"/", "/./") || strings.Contains(path+"/", "/../") {
-		return "", fmt.Errorf("config: %s %q may hold only letters, digits, dot, dash, underscore and tilde in its path", label, raw)
+		return "", fmt.Errorf("config: %s %q can only have letters, digits, dot, dash, underscore and tilde in its path", label, raw)
 	}
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + path, nil
 }
@@ -227,7 +227,7 @@ func checkProviderURL(label, raw string) (*url.URL, error) {
 	case "https":
 	case "http":
 		if !IsLoopbackHost(u.Hostname()) {
-			return nil, fmt.Errorf("config: oidc %s %q must use https (plain http is allowed only for localhost)", label, raw)
+			return nil, fmt.Errorf("config: oidc %s %q must use https (http only works for localhost)", label, raw)
 		}
 	default:
 		return nil, fmt.Errorf("config: oidc %s %q must be an https URL", label, raw)
@@ -253,7 +253,7 @@ func (o *OIDCConfig) validate() error {
 		return err
 	}
 	if !strings.HasSuffix(ru.Path, oidcCallbackPath) {
-		return fmt.Errorf("config: oidc redirect_url must end in %s, the path diskyard answers on", oidcCallbackPath)
+		return fmt.Errorf("config: oidc redirect_url must end in %s", oidcCallbackPath)
 	}
 	if o.ClientID == "" {
 		return errors.New("config: oidc client_id is required")
@@ -262,15 +262,15 @@ func (o *OIDCConfig) validate() error {
 		return fmt.Errorf("config: oidc client_secret_file must be a clean absolute path, got %q", o.ClientSecretFile)
 	}
 	if !o.HasAdminList() && o.viewerLists()+o.memberLists() == 0 {
-		return errors.New("config: oidc needs at least one of allowed_subjects, allowed_emails, allowed_groups or the viewer_ or member_ lists; without one, anyone with an account at the provider could sign in")
+		return errors.New("config: oidc needs at least one allowed_, viewer_ or member_ list. Without one, anyone with an account at the provider could sign in")
 	}
 	if !o.HasAdminList() && o.DisablePassword {
-		return errors.New("config: oidc has only viewer or member lists and disable_password is on, so nobody could be admin; add allowed_subjects, allowed_emails or allowed_groups, or turn disable_password off")
+		return errors.New("config: oidc has only viewer or member lists and disable_password is on, so nobody could be admin. Add an allowed_ list or turn disable_password off")
 	}
 	for _, list := range [][]string{o.AllowedSubjects, o.AllowedEmails, o.AllowedGroups, o.ViewerSubjects, o.ViewerEmails, o.ViewerGroups, o.MemberSubjects, o.MemberEmails, o.MemberGroups} {
 		for _, v := range list {
 			if strings.TrimSpace(v) == "" {
-				return errors.New("config: oidc allow lists may not contain empty entries")
+				return errors.New("config: oidc allow lists can't have empty entries")
 			}
 		}
 	}
@@ -302,7 +302,7 @@ func ReadOIDCSecret(path string) (string, error) {
 		return "", fmt.Errorf("oidc client secret: %w", err)
 	}
 	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("oidc client secret %s is not a regular file", path)
+		return "", fmt.Errorf("oidc client secret %s isn't a regular file", path)
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		return "", fmt.Errorf("oidc client secret %s is readable by group or others (mode %04o); run chmod 600 on it", path, fi.Mode().Perm())
@@ -365,7 +365,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	if filepath.Ext(c.NFSExports) != ".exports" {
-		return errors.New("config: nfs_exports must end in .exports or exportfs will ignore it")
+		return errors.New("config: nfs_exports must end in .exports")
 	}
 	if len(c.ShareRoots) == 0 {
 		return errors.New("config: share_roots must list at least one directory")

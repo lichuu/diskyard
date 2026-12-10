@@ -45,8 +45,8 @@
     for (const k of keys) {
       if ((!have[k.id] || replacing[k.id]) && typed[k.id]) sent[k.id] = typed[k.id];
     }
-    if (!r.name.trim()) error = 'Type a name for the storage, such as b2 or offsite.';
-    else if (keys.some((k) => !have[k.id] && !sent[k.id])) error = `Type the ${keys.map((k) => k.title.toLowerCase()).join(' and the ')}.`;
+    if (!r.name.trim()) error = 'Enter a name.';
+    else if (keys.some((k) => !have[k.id] && !sent[k.id])) error = `Enter the ${keys.map((k) => k.title.toLowerCase()).join(' and the ')}.`;
     if (error) return;
     saving = true;
     const s3 = r.kind === 's3';
@@ -76,8 +76,8 @@
 <Modal kind="confirm" label={title} {onclose}>
   <form class="settings-form mirror-storage-form" onsubmit={save} novalidate>
     <h2>{title}</h2>
-    <p class="small muted">Google Drive, OneDrive, Dropbox and others sign in through a browser, so they are set up with <span class="path">rclone config</span> on the server, then show here by themselves. <a href="#/help/mirrors/storage" target="_blank" rel="noopener">Help</a></p>
-    <Field label="Name" bind:value={r.name} placeholder="offsite" hint={isNew ? 'A letter, then letters, digits and underscores. Mirrors use it as NAME:bucket/path.' : 'The name cannot be changed: mirrors send to it by name.'} maxlength={32} readonly={!isNew} required />
+    <p class="small muted">For other providers, run <span class="path">rclone config</span> on the server. <a href="#/help/mirrors/storage" target="_blank" rel="noopener">Help</a></p>
+    <Field label="Name" bind:value={r.name} placeholder="offsite" hint={isNew ? 'A letter, then letters, digits and underscores.' : 'Can’t be changed.'} maxlength={32} readonly={!isNew} required />
     <label class="field"><span>Kind</span>
       <select bind:value={r.kind} aria-label="Kind" disabled={!isNew}>
         <option value="b2">Backblaze B2</option>
@@ -90,8 +90,8 @@
           {#each providers as p (p)}<option value={p}>{p === 'Other' ? 'Another S3-compatible provider' : p}</option>{/each}
         </select>
       </label>
-      <Field label="Endpoint" bind:value={r.endpoint} placeholder="https://s3.example.com" hint={r.provider === 'AWS' ? 'Optional for AWS.' : 'The S3 address the provider’s documentation gives.'} />
-      <Field label="Region" bind:value={r.region} placeholder="us-east-1" hint="Optional. Some providers want auto." />
+      <Field label="Endpoint" bind:value={r.endpoint} placeholder="https://s3.example.com" hint={r.provider === 'AWS' ? 'Optional for AWS.' : 'From your provider’s docs.'} />
+      <Field label="Region" bind:value={r.region} placeholder="us-east-1" hint="Optional. Some providers use auto." />
     {/if}
     {#each keys as k (k.id)}
       {#if have[k.id] && !replacing[k.id]}
@@ -105,7 +105,7 @@
         </label>
       {/if}
     {/each}
-    <p class="small muted">The keys stay on this server in a file only root can read. Give diskyard a key that reaches only this bucket.</p>
+    <p class="small muted">Keys are stored on the server, readable only by root. Use a key scoped to this bucket.</p>
 
     <p class="error" role="alert">{error}</p>
     <div class="foot">

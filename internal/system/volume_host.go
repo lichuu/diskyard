@@ -114,7 +114,7 @@ func mountOf(mounts []mountEntry, dev uint64, path string) (m mountEntry, ok boo
 func readMounts() ([]mountEntry, error) {
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
-		return nil, fmt.Errorf("could not read the mount table: %w", err)
+		return nil, fmt.Errorf("couldn't read the mount table: %w", err)
 	}
 	return parseMountinfo(string(data)), nil
 }
@@ -123,11 +123,11 @@ func (h HostVolumes) Inspect(ctx context.Context, path string) (Volume, error) {
 	v := Volume{Path: path, Kind: KindDirectory}
 	st, err := statDir(path)
 	if err != nil {
-		return v, fmt.Errorf("could not look at %s: %w", path, err)
+		return v, fmt.Errorf("couldn't check %s: %w", path, err)
 	}
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(path, &fs); err != nil {
-		return v, fmt.Errorf("could not look at the filesystem of %s: %w", path, err)
+		return v, fmt.Errorf("couldn't check the filesystem of %s: %w", path, err)
 	}
 	switch uint32(fs.Type) {
 	case zfsMagic:
@@ -142,14 +142,14 @@ func (h HostVolumes) Inspect(ctx context.Context, path string) (Volume, error) {
 		}
 		v.Dataset = m.source
 		v.DatasetTop = m.mountPoint == path
-		v.LimitReason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not a dataset of its own, so it has no limit of its own.", path, m.source)
+		v.LimitReason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not a dataset of its own, so it can't have a limit.", path, m.source)
 		if m.mountPoint != path {
 			return v, nil
 		}
 		if !ValidDatasetName(m.source) || !strings.Contains(m.source, "/") {
-			v.LimitReason = fmt.Sprintf("%s is the top of ZFS dataset %s, which diskyard does not change: it handles child datasets whose names are letters, digits and _ . : -.", path, m.source)
+			v.LimitReason = fmt.Sprintf("%s is the top of ZFS dataset %s. diskyard only changes child datasets named with letters, digits and _ . : -.", path, m.source)
 			if !strings.Contains(m.source, "/") {
-				v.LimitReason = fmt.Sprintf("%s is the top of pool %s itself; diskyard limits and snapshots only datasets inside a pool.", path, m.source)
+				v.LimitReason = fmt.Sprintf("%s is the top of pool %s. Limits and snapshots only work on datasets inside a pool.", path, m.source)
 			}
 			return v, nil
 		}
@@ -157,7 +157,7 @@ func (h HostVolumes) Inspect(ctx context.Context, path string) (Volume, error) {
 		return v, h.zfsSizes(ctx, &v)
 	case btrfsMagic:
 		v.Filesystem = "btrfs"
-		v.LimitReason = fmt.Sprintf("%s is a folder on Btrfs, not a subvolume of its own, so it has no limit of its own.", path)
+		v.LimitReason = fmt.Sprintf("%s is a folder on Btrfs, not a subvolume of its own, so it can't have a limit.", path)
 		if st.Ino != btrfsSubvolIno {
 			return v, nil
 		}
@@ -169,7 +169,7 @@ func (h HostVolumes) Inspect(ctx context.Context, path string) (Volume, error) {
 			v.Filesystem = m.fstype
 		}
 	}
-	v.LimitReason = fmt.Sprintf("%s is a plain folder, so it has no limit of its own; a limit needs a ZFS dataset or a Btrfs subvolume with quotas.", path)
+	v.LimitReason = fmt.Sprintf("%s is a plain folder, so it can't have a limit. Limits need a ZFS dataset or a Btrfs subvolume with quotas.", path)
 	return v, nil
 }
 
@@ -188,13 +188,13 @@ func parseZFSList(out string) ([]zfsDataset, error) {
 		}
 		f := strings.Split(line, "\t")
 		if len(f) != 7 {
-			return nil, fmt.Errorf("zfs list printed a line diskyard cannot read: %q", line)
+			return nil, fmt.Errorf("zfs list printed a line diskyard can't read: %q", line)
 		}
 		var nums [4]int64
 		for i := range nums {
 			n, err := strconv.ParseInt(f[i+1], 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("zfs list printed a size diskyard cannot read: %q", f[i+1])
+				return nil, fmt.Errorf("zfs list printed a size diskyard can't read: %q", f[i+1])
 			}
 			nums[i] = n
 		}
@@ -213,7 +213,7 @@ func zfsGet(ctx context.Context, ds string) (zfsDataset, error) {
 		return zfsDataset{}, err
 	}
 	if len(list) != 1 || list[0].name != ds {
-		return zfsDataset{}, fmt.Errorf("zfs list did not describe %s", ds)
+		return zfsDataset{}, fmt.Errorf("zfs list didn't describe %s", ds)
 	}
 	return list[0], nil
 }
@@ -246,13 +246,13 @@ func (h HostVolumes) Options(ctx context.Context, path string) ([]FolderOption, 
 		sv.Reason = fmt.Sprintf("%s is on ZFS, not Btrfs.", parent)
 		switch {
 		case !pv.DatasetTop:
-			ds.Reason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not the top of a dataset, so a dataset made here would not be mounted at %s; make the new folder directly in the folder of a dataset.", parent, pv.Dataset, path)
+			ds.Reason = fmt.Sprintf("%s is a folder inside ZFS dataset %s, not the top of a dataset, so a new dataset wouldn't be mounted at %s. Create the folder directly in a dataset's folder.", parent, pv.Dataset, path)
 		case !ValidDatasetName(pv.Dataset):
-			ds.Reason = fmt.Sprintf("diskyard does not make datasets under %s: it handles dataset names of letters, digits and _ . : - only.", pv.Dataset)
+			ds.Reason = fmt.Sprintf("diskyard doesn't create datasets under %s, because its name has characters other than letters, digits and _ . : -.", pv.Dataset)
 		case !ValidDatasetComponent(name):
-			ds.Reason = fmt.Sprintf("%q cannot be part of a dataset's name; for a dataset, name the folder with letters, digits and _ . : - only, starting with a letter or digit.", name)
+			ds.Reason = fmt.Sprintf("%q can't be a dataset name. Use letters, digits and _ . : -, starting with a letter or digit.", name)
 		case VolumeToolPath("zfs") == "":
-			ds.Reason = "The zfs command is not installed."
+			ds.Reason = "The zfs command isn't installed."
 		default:
 			child := pv.Dataset + "/" + name
 			d, err := zfsGet(ctx, pv.Dataset)
@@ -260,11 +260,11 @@ func (h HostVolumes) Options(ctx context.Context, path string) ([]FolderOption, 
 				return nil, err
 			}
 			if d.mountpoint != parent {
-				ds.Reason = fmt.Sprintf("Dataset %s is mounted at %s by its mountpoint property %q, so a child dataset would not be mounted at %s.", pv.Dataset, parent, d.mountpoint, path)
+				ds.Reason = fmt.Sprintf("Dataset %s is mounted at %s by its mountpoint property %q, so a child dataset wouldn't be mounted at %s.", pv.Dataset, parent, d.mountpoint, path)
 				break
 			}
 			if _, err := zfsGet(ctx, child); err == nil {
-				ds.Reason = fmt.Sprintf("Dataset %s exists already, mounted somewhere else; pick another name.", child)
+				ds.Reason = fmt.Sprintf("Dataset %s already exists, mounted somewhere else. Pick another name.", child)
 				break
 			}
 			ds.Available, ds.CanLimit, ds.Dataset = true, true, child
@@ -272,7 +272,7 @@ func (h HostVolumes) Options(ctx context.Context, path string) ([]FolderOption, 
 	case "btrfs":
 		ds.Reason = fmt.Sprintf("%s is on Btrfs, not ZFS.", parent)
 		if VolumeToolPath("btrfs") == "" {
-			sv.Reason = "The btrfs command is not installed."
+			sv.Reason = "The btrfs command isn't installed."
 			break
 		}
 		sv.Available = true
@@ -287,7 +287,7 @@ func (h HostVolumes) Options(ctx context.Context, path string) ([]FolderOption, 
 	default:
 		fs := pv.Filesystem
 		if fs == "" {
-			fs = "a filesystem diskyard could not tell"
+			fs = "an unknown filesystem"
 		}
 		ds.Reason = fmt.Sprintf("%s is on %s, not ZFS.", parent, fs)
 		sv.Reason = fmt.Sprintf("%s is on %s, not Btrfs.", parent, fs)
@@ -304,7 +304,7 @@ func (h HostVolumes) Options(ctx context.Context, path string) ([]FolderOption, 
 // btrfsNoQuotas says why a subvolume on the filesystem of path cannot have a
 // limit.
 func btrfsNoQuotas(path string) string {
-	return fmt.Sprintf("Btrfs quotas are off on the filesystem of %s, and diskyard never turns them on: on a large filesystem they slow writes, snapshots and deletes. Turn them on yourself (btrfs quota enable on its mount point) to set limits.", path)
+	return fmt.Sprintf("Btrfs quotas are off on the filesystem of %s. To set limits, turn them on with btrfs quota enable on its mount point. Quotas can slow down large filesystems.", path)
 }
 
 func (h HostVolumes) Create(ctx context.Context, kind, path string, limit *int64) error {
@@ -326,7 +326,7 @@ func (h HostVolumes) Create(ctx context.Context, kind, path string, limit *int64
 		_, err := runVolumeOK(ctx, "btrfs", "subvolume", "create", path)
 		return err
 	}
-	return fmt.Errorf("cannot make a %s", kind)
+	return fmt.Errorf("can't create a %s", kind)
 }
 
 // Remove takes away a dataset or subvolume just made, and only an empty
@@ -337,7 +337,7 @@ func (h HostVolumes) Remove(ctx context.Context, kind, path string) error {
 		return err
 	}
 	if v.Kind != kind {
-		return fmt.Errorf("%s is not a %s", path, kind)
+		return fmt.Errorf("%s isn't a %s", path, kind)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -347,7 +347,7 @@ func (h HostVolumes) Remove(ctx context.Context, kind, path string) error {
 	_ = f.Close()
 	if !errors.Is(err, io.EOF) {
 		if err == nil {
-			return fmt.Errorf("%s is no longer empty (%s), so it is left as it is", path, names[0])
+			return fmt.Errorf("%s is no longer empty (%s), so it was left in place", path, names[0])
 		}
 		return err
 	}
@@ -383,7 +383,7 @@ func parseZFSSnapshots(ds, out string) ([]VolumeSnapshot, error) {
 		}
 		f := strings.Split(line, "\t")
 		if len(f) != 4 {
-			return nil, fmt.Errorf("zfs list printed a line diskyard cannot read: %q", line)
+			return nil, fmt.Errorf("zfs list printed a line diskyard can't read: %q", line)
 		}
 		d, name, ok := strings.Cut(f[0], "@")
 		if !ok || d != ds {
@@ -393,7 +393,7 @@ func parseZFSSnapshots(ds, out string) ([]VolumeSnapshot, error) {
 		for i := range nums {
 			n, err := strconv.ParseInt(f[i+1], 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("zfs list printed a number diskyard cannot read: %q", f[i+1])
+				return nil, fmt.Errorf("zfs list printed a number diskyard can't read: %q", f[i+1])
 			}
 			nums[i] = n
 		}
@@ -444,7 +444,7 @@ func (h HostVolumes) Snapshot(ctx context.Context, v Volume, name string) error 
 			return err
 		}
 		if fileExists(filepath.Join(dir, name)) {
-			return fmt.Errorf("%s exists already", filepath.Join(dir, name))
+			return fmt.Errorf("%s already exists", filepath.Join(dir, name))
 		}
 		_, err := runVolumeOK(ctx, "btrfs", "subvolume", "snapshot", "-r", v.Path, filepath.Join(dir, name))
 		return err
@@ -480,10 +480,10 @@ func (h HostVolumes) DeleteSnapshot(ctx context.Context, v Volume, name string) 
 func btrfsSnapDir(path string) error {
 	dir := filepath.Join(path, model.BtrfsSnapDir)
 	if err := syscall.Mkdir(dir, 0o755); err != nil && !errors.Is(err, syscall.EEXIST) {
-		return fmt.Errorf("could not make %s: %w", dir, err)
+		return fmt.Errorf("couldn't create %s: %w", dir, err)
 	}
 	if _, err := statDir(dir); err != nil {
-		return fmt.Errorf("%s cannot hold snapshots: %w", dir, err)
+		return fmt.Errorf("%s can't hold snapshots: %w", dir, err)
 	}
 	return nil
 }
@@ -559,7 +559,7 @@ func btrfsSubvol(path string) (btrfsSubvolInfo, error) {
 	defer func() { _ = syscall.Close(fd) }()
 	buf := make([]byte, btrfsSubvolInfoSize)
 	if err := ioctl(fd, btrfsIocGetSubvolInfo, buf); err != nil {
-		return btrfsSubvolInfo{}, fmt.Errorf("could not read the Btrfs subvolume %s: %w", path, err)
+		return btrfsSubvolInfo{}, fmt.Errorf("couldn't read the Btrfs subvolume %s: %w", path, err)
 	}
 	return parseSubvolInfo(buf), nil
 }
@@ -574,7 +574,7 @@ func btrfsFSID(path string) (string, error) {
 	defer func() { _ = syscall.Close(fd) }()
 	buf := make([]byte, btrfsFSInfoSize)
 	if err := ioctl(fd, btrfsIocFSInfo, buf); err != nil {
-		return "", fmt.Errorf("could not read the Btrfs filesystem of %s: %w", path, err)
+		return "", fmt.Errorf("couldn't read the Btrfs filesystem of %s: %w", path, err)
 	}
 	return formatUUID(buf[16:32]), nil
 }
@@ -625,7 +625,7 @@ func btrfsInspect(v *Volume) error {
 		return nil
 	}
 	if VolumeToolPath("btrfs") == "" {
-		v.LimitReason = "The btrfs command is not installed."
+		v.LimitReason = "The btrfs command isn't installed."
 	} else {
 		v.CanLimit, v.LimitReason = true, ""
 	}
@@ -651,7 +651,7 @@ func btrfsSnapshots(v Volume) ([]VolumeSnapshot, error) {
 		return []VolumeSnapshot{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("could not list %s: %w", dir, err)
+		return nil, fmt.Errorf("couldn't list %s: %w", dir, err)
 	}
 	var fsid string
 	if v.Quotas {

@@ -23,7 +23,7 @@
       ui.session = { ...ui.session, authenticated: true };
     } catch (err) {
       const a = asApiError(err);
-      error = a.status === 401 ? 'That password is not right.' : a.message;
+      error = a.status === 401 ? 'Wrong password.' : a.message;
       busy = false;
       input?.select();
     }
@@ -36,7 +36,7 @@
     <div class="card">
       <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
       <h2>Set an admin password first</h2>
-      <p class="muted">No password is set yet, so nobody can sign in. On the server, run:</p>
+      <p class="muted">No admin password is set. On the server, run:</p>
       <pre>diskyard passwd</pre>
       <p class="muted">Then restart diskyard and reload this page.</p>
     </div>
@@ -44,7 +44,7 @@
     <div class="card">
       <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
       <h2>Try the demo</h2>
-      <p class="muted">A pretend server with sample shares and users. Nothing real is touched.</p>
+      <p class="muted">A sample server with shares and users. Nothing real changes.</p>
       <form class="stack" onsubmit={submit}>
         <p class="error" role="alert">{error}</p>
         <div><button class="btn primary" type="submit" disabled={busy}>Open the demo</button></div>

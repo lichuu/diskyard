@@ -87,7 +87,7 @@ func seedMaintenance(dir string, now, scrub time.Time) error {
 			anyway.Force = true
 			sr = append(sr, anyway)
 			sr = append(sr, run(system.OpSync, sched.TriggerSchedule, "", t, 4*time.Second, maint.OutcomeRefused,
-				"Sync refused: 212 files would be removed from parity, more than the 50 allowed. If that is expected, start the sync by hand and choose to sync anyway.", nums))
+				"Sync refused: 212 files would be removed from parity, more than the 50 allowed. If that's expected, use Sync anyway.", nums))
 			sr[len(sr)-1].Step = "diff"
 			continue
 		}

@@ -139,7 +139,7 @@ func TestPlan(t *testing.T) {
 
 	future := append(have, Scheduled(names(model.SnapHourly, "2026-07-17T10:00:00Z"))...)
 	r = Plan(c, future, now)
-	if r.Refused == "" || len(r.Remove) != 0 || !strings.Contains(r.Refused, "after the host's clock") {
+	if r.Refused == "" || len(r.Remove) != 0 || !strings.Contains(r.Refused, "after the server's clock") {
 		t.Errorf("future: %+v", r)
 	}
 	// A few minutes ahead is clock jitter, not a clock gone back.

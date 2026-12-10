@@ -90,9 +90,9 @@ func TestCreateFolderRefusals(t *testing.T) {
 	ctx := context.Background()
 	for _, tt := range []struct{ path, want string }{
 		// Traversal and text.
-		{"/mnt/../etc/x", "simplest form"},
-		{"/mnt/real/../../etc", "simplest form"},
-		{"mnt/x", "must be absolute"},
+		{"/mnt/../etc/x", "write the path as"},
+		{"/mnt/real/../../etc", "write the path as"},
+		{"mnt/x", "must start with /"},
 		{"/etc/diskyard", "outside the allowed share roots"},
 		{"/mnt", "outside the allowed share roots"}, // its parent is /
 		{"/outside/x", "outside the allowed share roots"},
@@ -115,7 +115,7 @@ func TestCreateFolderRefusals(t *testing.T) {
 		t.Error("a folder was made through a link")
 	}
 	for _, mode := range []string{"", "0777", "777", "0644", "4755", "02775", "0o755", "2777", "1775", "0700"} {
-		wantInput(t, sys.CreateFolder(ctx, "/mnt/m", "users", mode), "is not offered")
+		wantInput(t, sys.CreateFolder(ctx, "/mnt/m", "users", mode), "isn't offered")
 	}
 	wantInput(t, sys.CreateFolder(ctx, "/mnt/m", "nosuchgroup", "2775"), `group "nosuchgroup" is not a group on this host`)
 	wantInput(t, sys.CreateFolder(ctx, "/mnt/m", "Bad Group", "2775"), "not a valid group name")
@@ -162,7 +162,7 @@ func TestCreateFolderRollsBack(t *testing.T) {
 	sys := folderHost(t)
 	sys.Owners = &failingOwners{FakeOwners: sys.Owners.(*FakeOwners), fail: true}
 	err := sys.CreateFolder(context.Background(), "/mnt/real/new", "users", "2775")
-	if err == nil || !strings.Contains(err.Error(), "could not give /mnt/real/new the group users: operation not permitted; the new folder was removed again") {
+	if err == nil || !strings.Contains(err.Error(), "could not give /mnt/real/new the group users: operation not permitted. The new folder was removed.") {
 		t.Fatalf("%v", err)
 	}
 	if strings.Contains(err.Error(), sys.Root) {
@@ -236,7 +236,7 @@ func TestSetFolderPermissions(t *testing.T) {
 	if m := modeOf(t, sys, "/mnt/real/sub"); m.Perm() != 0o770 {
 		t.Errorf("a refused change went through the link: %v", m)
 	}
-	wantInput(t, sys.SetFolderPermissions(ctx, "/mnt/real/sub", "users", "0777"), "is not offered")
+	wantInput(t, sys.SetFolderPermissions(ctx, "/mnt/real/sub", "users", "0777"), "isn't offered")
 }
 
 func TestListFolders(t *testing.T) {
@@ -262,7 +262,7 @@ func TestListFolders(t *testing.T) {
 		{"/mnt/link", "/mnt/link is a symbolic link"},
 		{"/mnt/file", "is not a directory"},
 		{"/etc", "outside the allowed share roots"},
-		{"/mnt/../etc", "simplest form"},
+		{"/mnt/../etc", "write the path as"},
 	} {
 		_, err := sys.ListFolders(ctx, tt.path)
 		wantInput(t, err, tt.want)
@@ -300,7 +300,7 @@ func TestMissingVFSModules(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := sys.CheckVFSModules([]string{"recycle"})
-	wantInput(t, err, "Samba's module recycle.so is needed for this share (it is not in /usr/lib/x86_64-linux-gnu/samba/vfs or /usr/lib/samba/vfs). Install the samba-vfs-modules package")
+	wantInput(t, err, "Samba's module recycle.so is needed for this share (it is not in /usr/lib/x86_64-linux-gnu/samba/vfs or /usr/lib/samba/vfs). Install samba-vfs-modules")
 	if err := (&System{Root: root, Runner: NewDevRunner()}).CheckVFSModules([]string{"recycle"}); err != nil {
 		t.Errorf("the fake host has every module: %v", err)
 	}
@@ -316,9 +316,9 @@ func TestMissingVFSModules(t *testing.T) {
 // keeps them in a package of their own. With no module directory at all,
 // the sentence says so.
 func TestVFSModuleAdvice(t *testing.T) {
-	debian := "Install the samba-vfs-modules package (apt install samba-vfs-modules)"
-	arch := "These modules normally come with Samba itself; reinstall the samba package (pacman -S samba)."
-	other := "These modules normally come with Samba itself; reinstall Samba, or check that its package includes them."
+	debian := "Install samba-vfs-modules (apt install samba-vfs-modules)"
+	arch := "Reinstall Samba (pacman -S samba)."
+	other := "Reinstall Samba, or check that its package includes them."
 	for _, tt := range []struct {
 		osRelease string // "" for no file
 		want      string

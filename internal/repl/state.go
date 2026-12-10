@@ -271,7 +271,7 @@ func WriteScheduler(dir string, s SchedulerState) error { return write(dir, Sche
 
 // Interrupted is the result of a run whose record says running but whose
 // lock nobody holds.
-const Interrupted = "The run ended without finishing: the host restarted or the process was killed. The next run goes on from where it stopped."
+const Interrupted = "The run was interrupted by a restart or a killed process. The next run resumes where it stopped."
 
 // Effective returns r as it stands, with a running record whose lock is
 // not held reported as failed.

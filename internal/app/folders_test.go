@@ -72,7 +72,7 @@ func TestMissingFolderDetail(t *testing.T) {
 	check := func(err error) {
 		t.Helper()
 		var ae *Error
-		if !errors.As(err, &ae) || ae.Code != CodeInvalid || !strings.Contains(ae.Msg, "does not exist; create it first") {
+		if !errors.As(err, &ae) || ae.Code != CodeInvalid || !strings.Contains(ae.Msg, "doesn't exist. Create it first") {
 			t.Fatalf("%v", err)
 		}
 		d, ok := ae.Detail.(map[string]string)

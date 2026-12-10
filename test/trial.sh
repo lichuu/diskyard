@@ -174,7 +174,7 @@ check "the hard-linked file was left as it was, under both names" sh -c 'test "$
 check "an admin reads which file was left" sh -c "curl -s -b $J $A/folders/permissions/run | grep -q 'sub/linked.txt'"
 KP=$(diskyard key add trial-perms-viewer 2>/dev/null)
 check "a viewer key reads how many, not which" sh -c "curl -s -H 'Authorization: Bearer $KP' $A/folders/permissions/run >/tmp/perms-viewer.json && grep -q '\"hardLinks\":1' /tmp/perms-viewer.json && ! grep -q linked /tmp/perms-viewer.json"
-check "nor in the audit log" sh -c "curl -s -H 'Authorization: Bearer $KP' '$A/audit?limit=20' | grep -q 'named to admins' && ! curl -s -H 'Authorization: Bearer $KP' '$A/audit?limit=20' | grep -q linked.txt"
+check "nor in the audit log" sh -c "curl -s -H 'Authorization: Bearer $KP' '$A/audit?limit=20' | grep -q 'admins can see them' && ! curl -s -H 'Authorization: Bearer $KP' '$A/audit?limit=20' | grep -q linked.txt"
 diskyard key rm trial-perms-viewer >/dev/null
 expect "API: the same change, hard links too" 200 PUT folders/permissions '{"path":"/srv/permtest","change":{"othersCan":"r"},"recursive":true,"hardLinks":true}'
 for i in $(seq 20); do api GET folders/permissions/run | grep -q '"outcome":"running"' || break; sleep 1; done
@@ -251,7 +251,8 @@ cat >/tmp/smart.py <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 bad = ("No such device", "No such file", "ermission denied", "not permitted", "could not open",
-       "has not reported", "not installed", "could not be started", "does not list", "could not be read")
+       "has not reported", "not installed", "could not be started", "does not list", "could not be read",
+       "hasn't reported", "couldn't start", "doesn't list", "couldn't read", "couldn't list")
 ok = bool(d["disks"])
 for x in d["disks"] or []:
     h = x["health"]

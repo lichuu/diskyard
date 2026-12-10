@@ -124,7 +124,7 @@ func (a *App) loadKeys() ([]storedKey, error) {
 		return []storedKey{}, nil
 	}
 	if err != nil {
-		return nil, a.keysError("could not be read", err)
+		return nil, a.keysError("can't be read", err)
 	}
 	var doc *keysDoc
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -158,7 +158,7 @@ func (a *App) saveKeys(keys []storedKey) error {
 		return err
 	}
 	if err := fileutil.WriteAtomic(a.KeysPath(), append(data, '\n'), 0o600); err != nil {
-		return a.keysError("could not be written", err)
+		return a.keysError("can't be written", err)
 	}
 	return nil
 }
@@ -202,22 +202,22 @@ func (a *App) CreateKey(ctx context.Context, name, role string) (string, KeyInfo
 	var info KeyInfo
 	_, err := a.change(ctx, "key.create", keyTarget(name, role), false, func(context.Context) (Result, error) {
 		if !model.ValidName(name) {
-			return Result{}, invalid("A key name must be 1-63 characters: letters, digits, dot, dash or underscore, starting with a letter or digit.")
+			return Result{}, invalid("Key names are 1-63 letters, digits, dots, dashes or underscores, starting with a letter or digit.")
 		}
 		if !validKeyRole(role) {
-			return Result{}, invalid("A key's role must be viewer, admin or monitor (reads only /api/health and /metrics).")
+			return Result{}, invalid("Role must be viewer, admin or monitor.")
 		}
 		keys, err := a.loadKeys()
 		if err != nil {
 			return Result{}, err
 		}
 		if len(keys) >= MaxKeys {
-			return Result{}, invalid("There are already %d API keys, the most diskyard keeps. Remove one you no longer use first.", MaxKeys)
+			return Result{}, invalid("You already have %d API keys, the maximum. Remove one first.", MaxKeys)
 		}
 		ids := map[string]bool{}
 		for _, k := range keys {
 			if strings.EqualFold(k.Name, name) {
-				return Result{}, invalid("An API key named %q already exists (names are case-insensitive).", k.Name)
+				return Result{}, invalid("An API key named %q already exists.", k.Name)
 			}
 			ids[k.ID] = true
 		}

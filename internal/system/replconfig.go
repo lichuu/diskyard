@@ -114,7 +114,7 @@ func ValidateTarget(t ReplicationTarget) error {
 	}
 	if t.Local() {
 		if t.User != "" || t.Port != 0 {
-			return fmt.Errorf("a copy on this server has no user or port; give a host to send it to another server")
+			return fmt.Errorf("a local copy can't have a user or port. Give a host to send it to another server")
 		}
 		return nil
 	}
@@ -160,12 +160,12 @@ func ValidateReplications(list []ReplicationConfig) error {
 				any = any || n > 0
 			}
 			if !any {
-				return fmt.Errorf("%s: keep must keep at least one period; leave keep out to keep every snapshot sent", where)
+				return fmt.Errorf("%s: keep needs at least one period above 0, or leave it out to keep every snapshot sent", where)
 			}
 		}
 		key := strings.ToLower(c.Share)
 		if seen[key] {
-			return fmt.Errorf("%s: share %s is listed twice; a share has one replication", where, c.Share)
+			return fmt.Errorf("%s: share %s is listed twice", where, c.Share)
 		}
 		seen[key] = true
 	}

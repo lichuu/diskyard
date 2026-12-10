@@ -106,9 +106,9 @@ func (a *App) backupRestoreDir(name string) string {
 // byHand is what to run for each backup tool diskyard does not restore
 // from, for the refusal.
 var byHand = map[string]string{
-	backup.KindBorg:  "borg extract (run it in an empty folder: borg extract REPOSITORY::ARCHIVE PATH)",
-	backup.KindKopia: "kopia restore (kopia snapshot restore SNAPSHOT-ID TARGET)",
-	backup.KindPBS:   "proxmox-backup-client restore (or the file browser in the Proxmox Backup Server web interface)",
+	backup.KindBorg:  "borg extract REPOSITORY::ARCHIVE PATH in an empty folder",
+	backup.KindKopia: "kopia snapshot restore SNAPSHOT-ID TARGET",
+	backup.KindPBS:   "proxmox-backup-client restore, or the file browser in the Proxmox Backup Server web interface",
 }
 
 var kindNames = map[string]string{backup.KindBorg: "Borg", backup.KindKopia: "Kopia", backup.KindPBS: "Proxmox Backup Server"}
@@ -121,7 +121,7 @@ func (a *App) resticBackup(name string) (system.BackupConfig, error) {
 			continue
 		}
 		if b.Kind != backup.KindRestic {
-			return b, invalid("%s is a %s backup; diskyard gets files back from restic backups only. Use %s; Help has the steps.", b.Name, kindNames[b.Kind], byHand[b.Kind])
+			return b, invalid("%s is a %s backup, and only restic backups can be restored here. Use %s.", b.Name, kindNames[b.Kind], byHand[b.Kind])
 		}
 		return b, nil
 	}
@@ -170,7 +170,7 @@ func (a *App) resticFailure(what string, res system.Result, err error, secrets [
 		}
 	}
 	msg = sched.Cut(backup.Redact(a.Sys.Scrub(msg), secrets), 600)
-	return &Error{Code: CodeInternal, Msg: "Could not read the backup: " + msg + "."}
+	return &Error{Code: CodeInternal, Msg: "Couldn't read the backup: " + msg + "."}
 }
 
 // BackupSnapshotsView is GET /api/backups/{name}/snapshots.
@@ -192,7 +192,7 @@ func (a *App) resticSnapshots(ctx context.Context, b system.BackupConfig) ([]bac
 	}
 	list, err := backup.ParseResticSnapshots(res.Stdout)
 	if err != nil {
-		return nil, secrets, &Error{Code: CodeInternal, Msg: "Could not read restic's list of snapshots: " + backup.Redact(err.Error(), secrets) + "."}
+		return nil, secrets, &Error{Code: CodeInternal, Msg: "Couldn't read restic's list of snapshots: " + backup.Redact(err.Error(), secrets) + "."}
 	}
 	for i := range list {
 		list[i].Host = backup.Redact(list[i].Host, secrets)
@@ -246,7 +246,7 @@ type BackupFilesView struct {
 // checkSnapshotID refuses anything but restic's hex ids.
 func checkSnapshotID(id string) error {
 	if !system.ValidResticID(id) {
-		return invalid("%q is not a restic snapshot id; give one as the list of snapshots shows it.", id)
+		return invalid("%q isn't a restic snapshot ID.", id)
 	}
 	return nil
 }
@@ -282,11 +282,11 @@ func (a *App) BackupFiles(ctx context.Context, name, snapshot, dir string) (Back
 	folder, err := ls.Result()
 	switch {
 	case err != nil:
-		return BackupFilesView{}, &Error{Code: CodeInternal, Msg: "Could not read restic's listing: " + backup.Redact(err.Error(), secrets) + "."}
+		return BackupFilesView{}, &Error{Code: CodeInternal, Msg: "Couldn't read restic's listing: " + backup.Redact(err.Error(), secrets) + "."}
 	case !ls.Found:
-		return BackupFilesView{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("%s is not in this snapshot of %s.", dir, b.Name)}
+		return BackupFilesView{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("%s isn't in this snapshot of %s.", dir, b.Name)}
 	case ls.Kind != system.EntryFolder:
-		return BackupFilesView{}, invalid("%s is not a folder in this snapshot.", dir)
+		return BackupFilesView{}, invalid("%s isn't a folder in this snapshot.", dir)
 	}
 	for i := range folder.Entries {
 		folder.Entries[i].Name = backup.Redact(folder.Entries[i].Name, secrets)
@@ -336,10 +336,10 @@ func (a *App) restoreDestination(p, to string) (OriginalFolder, error) {
 		if o, ok := a.originalFolder(path.Dir(p)); ok {
 			return o, nil
 		}
-		return OriginalFolder{}, invalid("%s is not in any share now, so %s has nowhere to go back to; choose a folder in a share to put it in.", path.Dir(p), path.Base(p))
+		return OriginalFolder{}, invalid("%s is no longer in a share. Choose a folder in a share to restore %s to.", path.Dir(p), path.Base(p))
 	}
 	if !strings.HasPrefix(to, "/") || filepath.Clean(to) != to || strings.ContainsRune(to, 0) || len(to) > system.MaxBackupPath {
-		return OriginalFolder{}, invalid("%q is not a folder path; give a full path such as /mnt/documents.", to)
+		return OriginalFolder{}, invalid("%q isn't a full folder path, such as /mnt/documents.", to)
 	}
 	inRoots := false
 	for _, r := range a.Sys.Cfg.ShareRoots {
@@ -347,7 +347,7 @@ func (a *App) restoreDestination(p, to string) (OriginalFolder, error) {
 	}
 	share, _, ok := a.shareHolding(to)
 	if !inRoots || !ok {
-		return OriginalFolder{}, invalid("%s is not in a share; choose a folder of one of the shares to put it in.", to)
+		return OriginalFolder{}, invalid("%s isn't in a share. Choose a folder in a share.", to)
 	}
 	if err := a.Sys.CheckRestoreFolder(to); err != nil {
 		return OriginalFolder{}, hostError(err)
@@ -386,7 +386,7 @@ func (a *App) effectiveBackupRestore(dir string, r *BackupRestoreRecord) *Backup
 	}
 	c := *r
 	c.Outcome = RestoreFailed
-	c.Result = "The restore ended without finishing: diskyard or the server stopped while it ran. Nothing was put in place; restore it again."
+	c.Result = "The restore was interrupted, and nothing was restored. Start it again."
 	return &c
 }
 
@@ -461,13 +461,13 @@ func (a *App) StartBackupRestore(ctx context.Context, name, snapshot, p, to stri
 	switch {
 	case a.viaHelper():
 		if err := sched.WriteJSON(filepath.Join(dir, restoreRequestFile), req); err != nil {
-			return nil, a.failBackupStart(ctx, dir, *rec, fmt.Errorf("could not prepare the restore: %s", a.Sys.Scrub(err.Error())))
+			return nil, a.failBackupStart(ctx, dir, *rec, fmt.Errorf("couldn't prepare the restore: %s", a.Sys.Scrub(err.Error())))
 		}
 		if err := a.systemctlStart(ctx, BackupRestoreUnit(rec.Backup)); err != nil {
 			_ = os.Remove(filepath.Join(dir, restoreRequestFile))
 			var se *unitStartError
 			if errors.As(err, &se) && se.notInstalled {
-				err = &unitStartError{msg: se.msg + " Or restore from a terminal on the server, as root: diskyard backup restore " +
+				err = &unitStartError{msg: se.msg + " Or run this as root on the server: diskyard backup restore " +
 					shellQuote(rec.Backup) + " " + rec.ShortID + " " + shellQuote(rec.Path) + " --to " + shellQuote(rec.To), notInstalled: true}
 			}
 			return nil, a.failBackupStart(ctx, dir, *rec, err)
@@ -538,7 +538,7 @@ func (a *App) prepareBackupRestore(ctx context.Context, name, snapshot, p, to st
 		return rec, req, invalid("Choose a file or folder in the backup to restore, not the whole backup.")
 	}
 	if !backup.Restorable(path.Base(p)) {
-		return rec, req, invalid("The name %s is not valid UTF-8, so it cannot be restored by itself; restore the folder that holds it.", path.Base(p))
+		return rec, req, invalid("%s isn't valid UTF-8. Restore the folder that holds it instead.", path.Base(p))
 	}
 	if snapshot == "latest" {
 		list, _, err := a.resticSnapshots(ctx, b)
@@ -577,11 +577,11 @@ func (a *App) prepareBackupRestore(ctx context.Context, name, snapshot, p, to st
 	}
 	switch {
 	case item.Err() != nil:
-		return rec, req, &Error{Code: CodeInternal, Msg: "Could not read restic's listing: " + backup.Redact(item.Err().Error(), secrets) + "."}
+		return rec, req, &Error{Code: CodeInternal, Msg: "Couldn't read restic's listing: " + backup.Redact(item.Err().Error(), secrets) + "."}
 	case !item.Found:
-		return rec, req, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("%s is not in this snapshot of %s.", p, b.Name)}
+		return rec, req, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("%s isn't in this snapshot of %s.", p, b.Name)}
 	case item.Kind == system.EntryOther:
-		return rec, req, invalid("%s is not a file, folder or link (a device, pipe or socket); diskyard restores only those.", p)
+		return rec, req, invalid("%s is a device, pipe or socket. Only files, folders and links can be restored.", p)
 	}
 	rec.Kind, rec.Taken = item.Kind, item.Taken
 	a.brestores.mu.Lock()
@@ -598,7 +598,7 @@ func (a *App) prepareBackupRestore(ctx context.Context, name, snapshot, p, to st
 		time.Sleep(50 * time.Millisecond)
 	}
 	if eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) {
-		return rec, req, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is going on; wait for it to finish, or stop it, then restore again.", b.Name)}
+		return rec, req, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is already running. Wait for it, or stop it.", b.Name)}
 	}
 	if old != nil {
 		rec.Count = old.Count
@@ -619,7 +619,7 @@ func (a *App) prepareBackupRestore(ctx context.Context, name, snapshot, p, to st
 	}
 	_ = os.Remove(filepath.Join(dir, backupStopFile))
 	if err := writeBackupRestore(dir, *rec); err != nil {
-		return rec, req, &Error{Code: CodeInternal, Msg: "Could not save the restore's record: " + a.Sys.Scrub(err.Error())}
+		return rec, req, &Error{Code: CodeInternal, Msg: "Couldn't save the restore record: " + a.Sys.Scrub(err.Error())}
 	}
 	return rec, req, nil
 }
@@ -635,7 +635,7 @@ func (a *App) BackupRestoreRun(ctx context.Context, name string) (*BackupRestore
 	p := filepath.Join(a.backupRestoreDir(b.Name), restoreRequestFile)
 	data, err := os.ReadFile(p)
 	if err != nil {
-		return nil, fmt.Errorf("there is no restore to make from %s: %w", b.Name, err)
+		return nil, fmt.Errorf("no restore request for %s: %w", b.Name, err)
 	}
 	_ = os.Remove(p) // taken; a request is never made twice
 	var req backupRestoreRequest
@@ -662,10 +662,10 @@ func (a *App) runBackupRestore(ctx context.Context, name string, req backupResto
 	actx := WithActor(ctx, Actor{Name: req.Actor, Via: req.Via})
 	unlock, err := sched.Lock(ctx, dir)
 	if errors.Is(err, sched.ErrRunning) {
-		return nil, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is going on; wait for it to finish, or stop it, then restore again.", b.Name)}
+		return nil, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is already running. Wait for it, or stop it.", b.Name)}
 	}
 	if err != nil {
-		return nil, &Error{Code: CodeInternal, Msg: "Could not take the restore lock: " + a.Sys.Scrub(err.Error())}
+		return nil, &Error{Code: CodeInternal, Msg: "Couldn't take the restore lock: " + a.Sys.Scrub(err.Error())}
 	}
 	defer unlock()
 	defer a.Publish(EventBackups, map[string]string{"name": b.Name})
@@ -703,9 +703,9 @@ func (a *App) runBackupRestore(ctx context.Context, name string, req backupResto
 			errors.As(a.restoreError(err), &ae) // always an *Error
 			code, msg := ae.Code, ae.Msg
 			if ctx.Err() != nil {
-				code, msg = CodeInternal, "The restore was stopped before it finished. Nothing was put in place."
+				code, msg = CodeInternal, "The restore was stopped. Nothing was restored."
 				if st, rerr := readStop(dir); rerr == nil && st != nil && st.By != "" {
-					msg = fmt.Sprintf("The restore was stopped by %s before it finished. Nothing was put in place.", st.By)
+					msg = fmt.Sprintf("%s stopped the restore. Nothing was restored.", st.By)
 				}
 			}
 			rec.Result = backup.Redact(a.Sys.Scrub(msg), secrets)
@@ -764,9 +764,9 @@ func (a *App) runBackupRestore(ctx context.Context, name string, req backupResto
 	}
 	switch {
 	case total.Err() != nil:
-		return finish(fmt.Errorf("could not read restic's listing: %w", total.Err()), "")
+		return finish(fmt.Errorf("couldn't read restic's listing: %w", total.Err()), "")
 	case !total.Found:
-		return finish(&Error{Code: CodeNotFound, Msg: fmt.Sprintf("%s is not in this snapshot of %s.", req.Path, b.Name)}, "")
+		return finish(&Error{Code: CodeNotFound, Msg: fmt.Sprintf("%s isn't in this snapshot of %s.", req.Path, b.Name)}, "")
 	}
 	rec.Kind, rec.Taken = total.Kind, total.Taken
 	need := total.Bytes
@@ -818,9 +818,9 @@ func (a *App) runBackupRestore(ctx context.Context, name string, req backupResto
 	rec.Name, rec.Outcome = done.Final, RestoreOK
 	base := path.Base(req.Path)
 	if done.Final == base {
-		rec.Result = fmt.Sprintf("Put %s back in %s.", base, dest.Path)
+		rec.Result = fmt.Sprintf("Restored %s to %s.", base, dest.Path)
 	} else {
-		rec.Result = fmt.Sprintf("Put %s back in %s as %s, beside the one there now.", base, dest.Path, done.Final)
+		rec.Result = fmt.Sprintf("Restored %s to %s as %s, next to the existing one.", base, dest.Path, done.Final)
 	}
 	rec.Result = backup.Redact(rec.Result, secrets)
 	return finish(nil, filepath.Join(dest.Path, done.Final))
@@ -885,7 +885,7 @@ func (a *App) StopBackupRestore(ctx context.Context, name string) (*BackupRestor
 			return nil, err
 		}
 	default:
-		err := invalid("The restore from %s runs in a terminal on the server; stop it there with Ctrl-C.", b.Name)
+		err := invalid("The restore from %s is running in a terminal on the server. Stop it there with Ctrl-C.", b.Name)
 		a.audit(ctx, "backup.restore.stop", target, err)
 		return nil, err
 	}

@@ -119,13 +119,13 @@ func (a *App) loadHistory(rec *history.Recorder, setAside bool) (string, error) 
 	}
 	why := a.Sys.Scrub(err.Error())
 	if !setAside {
-		return "", &Error{Code: CodeInternal, Msg: "The saved performance history could not be read: " + why + "."}
+		return "", &Error{Code: CodeInternal, Msg: "Couldn't read the saved performance history: " + why + "."}
 	}
 	aside := path + ".unreadable"
 	if rerr := os.Rename(path, aside); rerr != nil {
-		return "", fmt.Errorf("the saved performance history could not be read (%s) nor moved aside: %s", why, a.Sys.Scrub(rerr.Error()))
+		return "", fmt.Errorf("couldn't read the saved performance history (%s) or move it aside: %s", why, a.Sys.Scrub(rerr.Error()))
 	}
-	return fmt.Sprintf("The saved performance history could not be read (%s), so it was moved to %s and recording started afresh.", why, a.Sys.Scrub(aside)), nil
+	return fmt.Sprintf("Couldn't read the saved performance history (%s). It was moved to %s and recording started over.", why, a.Sys.Scrub(aside)), nil
 }
 
 // readCapped reads a file of at most limit bytes.
@@ -135,7 +135,7 @@ func readCapped(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if fi.Size() > limit {
-		return nil, fmt.Errorf("it is larger than %d bytes", limit)
+		return nil, fmt.Errorf("it's larger than %d bytes", limit)
 	}
 	return os.ReadFile(path)
 }
@@ -242,7 +242,7 @@ func (a *App) History(ctx context.Context, rangeName string) (history.View, erro
 			v.Notes = append(v.Notes, note)
 		}
 		if saveErr != "" {
-			v.Notes = append(v.Notes, "The history could not be saved: "+saveErr+". It is kept while diskyard runs but would be lost on a restart.")
+			v.Notes = append(v.Notes, "Couldn't save the history: "+saveErr+". It will be lost on a restart.")
 		}
 		return v, nil
 	}
@@ -252,9 +252,9 @@ func (a *App) History(ctx context.Context, rangeName string) (history.View, erro
 	}
 	v := rec.View(rng, a.now())
 	if v.Since == nil {
-		v.Notes = append(v.Notes, "No history has been saved yet. diskyard serve records it and saves it every 10 minutes.")
+		v.Notes = append(v.Notes, "No history has been saved yet. diskyard serve saves it every 10 minutes.")
 	} else {
-		v.Notes = append(v.Notes, "Read from the file diskyard serve saves every 10 minutes, so the last few minutes may be missing.")
+		v.Notes = append(v.Notes, "Read from the file saved every 10 minutes. The last few minutes may be missing.")
 	}
 	return v, nil
 }

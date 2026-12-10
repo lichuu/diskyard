@@ -245,7 +245,7 @@ func validSchedule(s JobSchedule) error {
 			return fmt.Errorf("give days or day_of_month, not both")
 		}
 		if s.DayOfMonth < 1 || s.DayOfMonth > 28 {
-			return fmt.Errorf("day_of_month must be 1 to 28 (every month has those), got %d", s.DayOfMonth)
+			return fmt.Errorf("day_of_month must be 1 to 28, got %d", s.DayOfMonth)
 		}
 	}
 	seen := map[string]bool{}
@@ -297,7 +297,7 @@ func validRemote(pull, pick string) error {
 	dir, last := path.Split(strings.TrimSuffix(p, "/"))
 	if pick == "latest" {
 		if strings.HasSuffix(p, "/") || last == "" {
-			return fmt.Errorf("with pick latest, the last part of %q is the pattern to match and has no trailing /", pull)
+			return fmt.Errorf("with pick latest, the last part of %q is the pattern and can't end in /", pull)
 		}
 		if !strings.ContainsAny(last, "*?[") {
 			return fmt.Errorf("with pick latest, the last part of %q must be a pattern such as ab_*", pull)
@@ -309,7 +309,7 @@ func validRemote(pull, pick string) error {
 			return fmt.Errorf("the pattern in %q is not valid: %v", pull, err)
 		}
 		if !remotePathRe.MatchString(dir) || path.Clean(dir) != strings.TrimSuffix(dir, "/") && dir != "/" {
-			return fmt.Errorf("the path in %q must be a clean absolute path of letters, digits and ._/+@%%=,:~- (no spaces or shell characters)", pull)
+			return fmt.Errorf("the path in %q must be a clean absolute path without spaces or shell characters", pull)
 		}
 		return nil
 	}
@@ -317,10 +317,10 @@ func validRemote(pull, pick string) error {
 		return fmt.Errorf("pick may only be \"latest\", got %q", pick)
 	}
 	if strings.ContainsAny(p, "*?[") {
-		return fmt.Errorf("%q holds a pattern; set pick to \"latest\" to copy the newest match, or give a plain path", pull)
+		return fmt.Errorf("%q holds a pattern; set pick to \"latest\" or give a plain path", pull)
 	}
 	if !remotePathRe.MatchString(p) || path.Clean(p) != strings.TrimSuffix(p, "/") && p != "/" {
-		return fmt.Errorf("the path in %q must be a clean absolute path of letters, digits and ._/+@%%=,:~- (no spaces or shell characters); a trailing / copies the folder's contents", pull)
+		return fmt.Errorf("the path in %q must be a clean absolute path without spaces or shell characters", pull)
 	}
 	return nil
 }
@@ -333,11 +333,11 @@ func validHook(h []string) error {
 		return fmt.Errorf("a command may have at most %d arguments", maxHookArgs)
 	}
 	if !cleanAbs(h[0]) {
-		return fmt.Errorf("a command must start with the program's clean absolute path, such as /usr/local/bin/stop-app, got %q", h[0])
+		return fmt.Errorf("a command must start with an absolute path, such as /usr/local/bin/stop-app, got %q", h[0])
 	}
 	for _, a := range h[1:] {
 		if len(a) > maxJobPathLen || hasControlChar(a) {
-			return fmt.Errorf("an argument of %s is longer than %d bytes or holds a control character", h[0], maxJobPathLen)
+			return fmt.Errorf("an argument of %s is over %d bytes or holds a control character", h[0], maxJobPathLen)
 		}
 	}
 	return nil
@@ -353,24 +353,24 @@ func (c *BackupConfig) validateJob() error {
 		return fmt.Errorf("config: backup %q: job: %s", c.Name, fmt.Sprintf(format, a...))
 	}
 	if c.Kind != BackupRestic {
-		return bad("jobs can only run restic backups for now; this backup is kind %s", c.Kind)
+		return bad("jobs can only run restic backups, not %s", c.Kind)
 	}
 	if err := validSchedule(j.Schedule); err != nil {
 		return bad("schedule: %v", err)
 	}
 	if j.Host != "" && (len(j.Host) > 253 || !hostRe.MatchString(j.Host)) {
-		return bad("host %q must be a host name: letters, digits, dashes and dots, starting with a letter or digit", j.Host)
+		return bad("host %q isn't a valid host name", j.Host)
 	}
 	if len(j.Tags) > maxJobTags {
 		return bad("at most %d tags", maxJobTags)
 	}
 	for _, t := range j.Tags {
 		if !tagRe.MatchString(t) {
-			return bad("tag %q must be 1-64 letters, digits, dot, dash or underscore, starting with a letter or digit", t)
+			return bad("tag %q must be 1-64 letters, digits, dots, dashes or underscores", t)
 		}
 	}
 	if len(j.Sources) == 0 {
-		return bad("sources must list at least one thing to back up")
+		return bad("sources can't be empty")
 	}
 	if len(j.Sources) > maxJobSources {
 		return bad("at most %d sources", maxJobSources)
@@ -406,11 +406,11 @@ func (c *BackupConfig) validateJob() error {
 			}
 			snap := SnapshotLVName(c.Name, lv)
 			if !validLVMName(snap) || len(dmName(vg, snap)) > maxLVMName {
-				return bad("%s: the snapshot's name %s/%s is too long or not a valid LVM name; shorten the backup's name", where, vg, snap)
+				return bad("%s: snapshot name %s/%s is too long or invalid; shorten the backup's name", where, vg, snap)
 			}
 			if s.Mount == "" {
 				if prev, ok := defaultLV[lv]; ok {
-					return bad("%s and %s snapshot volumes both called %s, which would be mounted in the same place; give one a mount", prev, where, lv)
+					return bad("%s and %s both snapshot a volume called %s; give one a mount", prev, where, lv)
 				}
 				defaultLV[lv] = where
 			}
@@ -459,7 +459,7 @@ func (c *BackupConfig) validateJob() error {
 			}
 			p := s.Path
 			if a == p || strings.HasPrefix(a, p+"/") || p == "/" || strings.HasPrefix(p, a+"/") {
-				return bad("%s's directory %s overlaps sources[%d]'s path %s; diskyard mounts on or deletes into it, so pick a directory outside it", wa, a, i, p)
+				return bad("%s's directory %s overlaps sources[%d]'s path %s and could hide or delete its files; pick another directory", wa, a, i, p)
 			}
 		}
 	}
@@ -484,10 +484,10 @@ func (c *BackupConfig) validateJob() error {
 			}
 		}
 		if r.KeepLast+r.KeepDaily+r.KeepWeekly+r.KeepMonthly+r.KeepYearly == 0 {
-			return bad("retention must keep something: set at least one of keep_last, keep_daily, keep_weekly, keep_monthly and keep_yearly, or leave retention out")
+			return bad("retention must keep something: set a keep_ count, or leave retention out")
 		}
 		if r.PruneOn != "" && r.PruneOn != "daily" && !validWeekday(r.PruneOn) {
-			return bad("retention: prune_on must be a weekday (mon ... sun), daily, or left out for never, got %q", r.PruneOn)
+			return bad("retention: prune_on must be a weekday (mon to sun) or daily, got %q", r.PruneOn)
 		}
 		if r.MaxUnused != "" {
 			if r.PruneOn == "" {
@@ -527,7 +527,7 @@ func (c *BackupConfig) validateJob() error {
 			return bad("heartbeat: %v", err)
 		}
 		if c.EnvFile == "" {
-			return bad("heartbeat: its URL is read from the env file, so the backup needs env_file")
+			return bad("heartbeat needs env_file, which holds its URL")
 		}
 	}
 	if len(j.Before) > maxHooks || len(j.After) > maxHooks {
@@ -547,29 +547,29 @@ func validHeartbeat(h *JobHeartbeat) error {
 	names := map[string]string{"url_env": h.URLEnv, "token_env": h.TokenEnv, "verify_url_env": h.VerifyURLEnv}
 	for label, n := range names {
 		if n != "" && (!jobEnvNameRe.MatchString(n) || refusedJobEnv(n)) {
-			return fmt.Errorf("%s must name a variable of the env file (capital letters, digits and underscores), got %q", label, n)
+			return fmt.Errorf("%s must name an env file variable (capital letters, digits, underscores), got %q", label, n)
 		}
 	}
 	if h.URLEnv == "" {
-		return fmt.Errorf("url_env is required: the name of the env file variable that holds the URL")
+		return fmt.Errorf("url_env is required: the env file variable that holds the URL")
 	}
 	switch h.Kind {
 	case HeartbeatGatus:
 		if h.TokenEnv == "" {
-			return fmt.Errorf("gatus needs token_env, the variable holding the external endpoint's token")
+			return fmt.Errorf("gatus needs token_env, the variable that holds the endpoint's token")
 		}
 		if !gatusKeyRe.MatchString(h.Endpoint) {
-			return fmt.Errorf("gatus needs endpoint, the external endpoint's key such as backups_offsite, got %q", h.Endpoint)
+			return fmt.Errorf("gatus needs endpoint, an external endpoint key such as backups_offsite, got %q", h.Endpoint)
 		}
 		if h.VerifyEndpoint != "" && !gatusKeyRe.MatchString(h.VerifyEndpoint) {
 			return fmt.Errorf("verify_endpoint must be a Gatus endpoint key, got %q", h.VerifyEndpoint)
 		}
 		if h.VerifyURLEnv != "" {
-			return fmt.Errorf("gatus reports verify runs to verify_endpoint; verify_url_env is for healthchecks and uptime-kuma")
+			return fmt.Errorf("gatus uses verify_endpoint, not verify_url_env")
 		}
 	case HeartbeatHealthchecks, HeartbeatUptimeKuma:
 		if h.TokenEnv != "" || h.Endpoint != "" || h.VerifyEndpoint != "" {
-			return fmt.Errorf("%s takes url_env and verify_url_env only: the whole check URL is the secret", h.Kind)
+			return fmt.Errorf("%s takes only url_env and verify_url_env", h.Kind)
 		}
 	default:
 		return fmt.Errorf("kind must be gatus, healthchecks or uptime-kuma, got %q", h.Kind)

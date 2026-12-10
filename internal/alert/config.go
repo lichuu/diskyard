@@ -146,7 +146,7 @@ func checkWebhookFields(w Webhook) error {
 		return fmt.Errorf("config: alerts webhook %s key must be 1-128 letters, digits, dash or underscore, got %q", w.Name, w.Key)
 	}
 	if w.Tag != "" && (len(w.Tag) > 128 || !appriseTagRe.MatchString(w.Tag)) {
-		return fmt.Errorf("config: alerts webhook %s tag must be Apprise tags (letters, digits, dot, dash, underscore, separated by commas or spaces), got %q", w.Name, w.Tag)
+		return fmt.Errorf("config: alerts webhook %s tag must be Apprise tags (letters, digits, dot, dash or underscore, separated by commas or spaces), got %q", w.Name, w.Tag)
 	}
 	return nil
 }
@@ -200,7 +200,7 @@ func checkSecretPath(label, p string) error {
 // files; a missing or unreadable one is reported when sending, and by Test.
 func (c Config) Validate() error {
 	if len(c.Webhooks) == 0 && c.Email == nil {
-		return errors.New("config: alerts needs at least one webhook or an email block; remove the alerts block to turn alerts off")
+		return errors.New("config: alerts needs a webhook or an email block. To turn alerts off, remove the alerts block.")
 	}
 	if c.RemindHours != nil {
 		if err := CheckRemindHours(*c.RemindHours); err != nil {
@@ -236,10 +236,10 @@ func (c Config) Validate() error {
 		case TLSStartTLS, TLSImplicit:
 		case TLSNone:
 			if !isLoopbackHost(e.Host) {
-				return errors.New(`config: alerts email tls "none" is allowed only when host is this machine (localhost, 127.0.0.1 or ::1); use "starttls" or "tls"`)
+				return errors.New(`config: alerts email tls "none" works only when host is localhost, 127.0.0.1 or ::1. Use "starttls" or "tls".`)
 			}
 			if e.Username != "" {
-				return errors.New(`config: alerts email username needs tls "starttls" or "tls": a password is never sent unencrypted`)
+				return errors.New(`config: alerts email username needs tls "starttls" or "tls". Passwords are never sent unencrypted.`)
 			}
 		default:
 			return fmt.Errorf(`config: alerts email tls must be "starttls", "tls" or "none", got %q`, e.TLS)
@@ -256,7 +256,7 @@ func (c Config) Validate() error {
 			}
 		}
 		if (e.Username == "") != (e.PasswordFile == "") {
-			return errors.New("config: alerts email username and password_file go together; set both or neither")
+			return errors.New("config: alerts email username and password_file go together. Set both or neither.")
 		}
 		if e.PasswordFile != "" {
 			if err := checkSecretPath("email password_file", e.PasswordFile); err != nil {
@@ -264,7 +264,7 @@ func (c Config) Validate() error {
 			}
 		}
 		if strings.ContainsAny(e.Username, "\x00\r\n") {
-			return errors.New("config: alerts email username may not contain control characters")
+			return errors.New("config: alerts email username can't contain control characters")
 		}
 	}
 	return nil
@@ -322,10 +322,10 @@ func parseWebhookURL(raw string) (*url.URL, error) {
 	case "http":
 		ip := net.ParseIP(u.Hostname())
 		if ip == nil {
-			return nil, fmt.Errorf("%s must use https; plain http is allowed only to a loopback or private address written as an IP, not to a host name", redact(u))
+			return nil, fmt.Errorf("%s must use https. Plain http works only with a loopback or private IP address, not a host name.", redact(u))
 		}
 		if !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() {
-			return nil, fmt.Errorf("%s must use https; plain http is allowed only to a loopback, private or link-local address", redact(u))
+			return nil, fmt.Errorf("%s must use https. Plain http works only with a loopback, private or link-local address.", redact(u))
 		}
 		return u, nil
 	}

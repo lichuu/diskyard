@@ -33,7 +33,7 @@
       const res = await api<ChangeResult>('POST', 'apply', { revision: data.revision });
       warn(res.warnings);
       await refresh();
-      toast(ui.data?.status.duplicates?.length ? 'The old definitions are still there' : 'Each share is now defined once', !!ui.data?.status.duplicates?.length);
+      toast(ui.data?.status.duplicates?.length ? 'Still defined twice' : 'Duplicates removed', !!ui.data?.status.duplicates?.length);
     } catch (err) {
       fail(err);
     }
@@ -60,7 +60,7 @@
   async function reapply() {
     try {
       const res = await api<ChangeResult>('POST', 'apply', { revision: data.revision });
-      toast('Wrote the files again');
+      toast('Files rewritten');
       warn(res.warnings);
     } catch (err) {
       fail(err);
@@ -71,88 +71,88 @@
 
 {#if usesSMB && !data.status.samba.installed}
   <div class="notice">
-    <strong>Samba is not installed on this server.</strong>
-    <span>SMB shares are saved but nobody can connect to them.</span>
+    <strong>Samba isn’t installed.</strong>
+    <span>SMB shares won’t work until it is.</span>
   </div>
 {:else if data.status.includeError}
   <div class="notice">
-    <strong>Samba’s main config file could not be read.</strong>
-    <span>So nobody can say whether Samba is reading these shares. {data.status.includeError}</span>
+    <strong>Couldn’t read Samba’s config file.</strong>
+    <span>{data.status.includeError}</span>
   </div>
 {:else if usesSMB && !data.status.includePresent}
   <div class="notice">
-    <strong>Samba is not reading these shares yet.</strong>
-    <span>Its main config file needs one line. Run “diskyard setup” on the server, or add it yourself:</span>
+    <strong>Samba isn’t loading these shares.</strong>
+    <span>Run “diskyard setup” on the server, or add this line to smb.conf:</span>
     <code>{data.status.includeLine}</code>
   </div>
 {/if}
 {#if sambaStopped}
   <div class="notice">
-    <strong>Samba is {data.status.samba.active === 'failed' ? 'failing to start' : 'not running'}.</strong>
+    <strong>Samba {data.status.samba.active === 'failed' ? 'is failing to start' : 'isn’t running'}.</strong>
     {#if admin && data.status.samba.canStart}
-      <span>SMB shares are saved but nobody can connect. Starting it here also starts it with the server.</span>
+      <span>Starting it here also enables it at boot.</span>
       {#if startError.smb}<span class="bad">{startError.smb}</span>{/if}
       <div class="row"><button class="btn" type="button" disabled={starting === 'smb'} onclick={() => startService('smb', 'Samba')}>Start Samba</button></div>
     {:else}
-      <span>SMB shares are saved but nobody can connect to them. Start it on the server:</span>
+      <span>Start it on the server:</span>
       <code>systemctl enable --now {data.status.samba.unit}</code>
     {/if}
   </div>
 {:else if sambaNotAtBoot}
   <div class="notice">
-    <strong>Samba will not start again after a restart.</strong>
-    <span>It is running now, but it is not set to start with the server. {data.status.samba.enabled === 'masked' ? 'It has been masked, so someone turned it off on purpose.' : 'Turn that on:'}</span>
+    <strong>Samba won’t start after a reboot.</strong>
+    <span>{data.status.samba.enabled === 'masked' ? 'The service is masked.' : 'Enable it:'}</span>
     {#if data.status.samba.enabled !== 'masked'}<code>systemctl enable {data.status.samba.unit}</code>{/if}
   </div>
 {/if}
 {#if nfsStopped}
   <div class="notice">
-    <strong>The NFS server is {data.status.nfs.active === 'failed' ? 'failing to start' : 'not running'}.</strong>
+    <strong>The NFS server {data.status.nfs.active === 'failed' ? 'is failing to start' : 'isn’t running'}.</strong>
     {#if admin && data.status.nfs.canStart}
-      <span>NFS exports are saved but no client can mount them. Starting it here also starts it with the server.</span>
+      <span>Starting it here also enables it at boot.</span>
       {#if startError.nfs}<span class="bad">{startError.nfs}</span>{/if}
       <div class="row"><button class="btn" type="button" disabled={starting === 'nfs'} onclick={() => startService('nfs', 'the NFS server')}>Start the NFS server</button></div>
     {:else}
-      <span>NFS exports are saved but no client can mount them. Start it on the server:</span>
+      <span>Start it on the server:</span>
       <code>systemctl enable --now {data.status.nfs.unit}</code>
     {/if}
   </div>
 {:else if nfsNotAtBoot}
   <div class="notice">
-    <strong>The NFS server will not start again after a restart.</strong>
-    <span>It is running now, but it is not set to start with the server. {data.status.nfs.enabled === 'masked' ? 'It has been masked, so someone turned it off on purpose.' : 'Turn that on:'}</span>
+    <strong>The NFS server won’t start after a reboot.</strong>
+    <span>{data.status.nfs.enabled === 'masked' ? 'The service is masked.' : 'Enable it:'}</span>
     {#if data.status.nfs.enabled !== 'masked'}<code>systemctl enable {data.status.nfs.unit}</code>{/if}
   </div>
 {/if}
 {#if usesNFS && !data.status.nfs.installed}
   <div class="notice">
-    <strong>The NFS server is not installed on this server.</strong>
-    <span>NFS exports are saved but no client can mount them.</span>
+    <strong>The NFS server isn’t installed.</strong>
+    <span>NFS exports won’t work until it is.</span>
   </div>
 {/if}
 {#if !data.status.inSync}
   <div class="notice">
-    <strong>The files on the server differ from the saved shares.</strong>
-    <span>Someone may have edited them by hand, or a save was interrupted. Writing them again replaces: {data.status.drift.join(', ')}</span>
-    {#if canChange()}<div class="row"><button class="btn" type="button" onclick={reapply}>Write the files again</button></div>{/if}
+    <strong>Files on the server don’t match the saved shares.</strong>
+    <span>Rewriting replaces {data.status.drift.join(', ')}.</span>
+    {#if canChange()}<div class="row"><button class="btn" type="button" onclick={reapply}>Rewrite files</button></div>{/if}
   </div>
 {/if}
 {#if duplicates.length}
   <div class="notice">
     <strong>{twice.length === 1 ? `Share ${twice[0]} is defined twice.` : `${twice.length} shares are defined twice.`}</strong>
-    <span>A file someone wrote by hand still defines {twice.length === 1 ? 'it' : 'them'}, next to the file diskyard writes, and settings from both can end up in force. diskyard never edits a hand-written file. Remove these on the server:</span>
+    <span>Remove these hand-written lines on the server:</span>
     <ul class="todo">
       {#each duplicates as d (d.protocol + d.share + d.file)}
         <li><span class="path">{d.what}</span>: {d.lines.includes('-') ? 'lines' : 'line'} {d.lines} of {d.file}</li>
       {/each}
     </ul>
-    {#if canChange()}<div class="row"><button class="btn" type="button" disabled={checking} onclick={removed}>I have removed them</button></div>{/if}
+    {#if canChange()}<div class="row"><button class="btn" type="button" disabled={checking} onclick={removed}>Check again</button></div>{/if}
   </div>
 {/if}
 {#if exportsProblems.length}
   <div class="notice">
-    <strong>{exportsProblems.length === 1 ? 'The NFS server refuses one hand-written export.' : `The NFS server refuses ${exportsProblems.length} hand-written exports.`}</strong>
-    <span>These are in hand-written files, which diskyard never edits. The shares here still work. Fix or remove them on the server:</span>
+    <strong>{exportsProblems.length === 1 ? 'The NFS server rejects one hand-written export.' : `The NFS server rejects ${exportsProblems.length} hand-written exports.`}</strong>
+    <span>Shares set up here still work. Fix or remove these on the server:</span>
     <ul class="todo">
       {#each exportsProblems as p (p.file + p.line + p.problem)}
         <li>{#if p.file}<span class="path">{p.file}</span>{p.line ? `, line ${p.line}` : ''}: {/if}{p.message || p.problem}</li>

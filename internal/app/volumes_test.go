@@ -128,7 +128,7 @@ func TestOtherToolsSnapshotsAreNotDeleted(t *testing.T) {
 	if err := fv.Snapshot(ctx, v, "autosnap_2026-07-01_00:00:00_daily"); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, f.app.DeleteSnapshot(ctx, "films", "autosnap_2026-07-01_00:00:00_daily"), CodeInvalid, "not made by diskyard")
+	wantCode(t, f.app.DeleteSnapshot(ctx, "films", "autosnap_2026-07-01_00:00:00_daily"), CodeInvalid, "wasn't made by diskyard")
 	list, _ := f.app.ShareSnapshots(ctx, "films")
 	if len(list.Snapshots) != 1 || list.Snapshots[0].Origin != OriginOther || list.Snapshots[0].CanDelete {
 		t.Errorf("%+v", list.Snapshots)
@@ -143,12 +143,12 @@ func TestSnapshotSwitchesNeedAVolume(t *testing.T) {
 	sh := f.share("media", "media")
 	sh.SMB.PreviousVersions = true
 	_, err := f.app.CreateShare(ctx, 0, sh)
-	wantCode(t, err, CodeInvalid, "Previous Versions show", "not a dataset of its own")
+	wantCode(t, err, CodeInvalid, "can't use Previous Versions", "not a dataset of its own")
 
 	sh = f.share("plain", "btr/plain")
 	sh.NFS = model.NFS{Enabled: true, Clients: []model.NFSClient{{Host: "192.0.2.0/24", Squash: model.SquashRoot}}, BrowseSnapshots: true}
 	_, err = f.app.CreateShare(ctx, 0, sh)
-	wantCode(t, err, CodeInvalid, "NFS clients browse", "not a subvolume of its own")
+	wantCode(t, err, CodeInvalid, "can't use NFS snapshot browsing", "not a subvolume of its own")
 	if _, err := f.app.Preview(ctx, sh, ""); err == nil {
 		t.Error("preview accepted it")
 	}
@@ -163,7 +163,7 @@ func TestSnapshotSwitchesNeedAVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, _ := f.app.ShareVolume(ctx, "data")
-	if v.Kind != system.KindSubvolume || v.CanSetLimit || !strings.Contains(v.LimitReason, "never turns them on") ||
+	if v.Kind != system.KindSubvolume || v.CanSetLimit || !strings.Contains(v.LimitReason, "To set limits, turn them on") ||
 		v.NFSSnapshots.Enabled || !v.NFSSnapshots.AlwaysVisible || v.NFSSnapshots.Path != ".snapshots" || !v.NFSSnapshots.CanEnable {
 		t.Errorf("subvolume view %+v", v)
 	}
@@ -171,7 +171,7 @@ func TestSnapshotSwitchesNeedAVolume(t *testing.T) {
 		t.Errorf("crossmnt on Btrfs:\n%s", exp)
 	}
 	wantCode(t, f.app.CreateFolderAs(ctx, NewFolder{Path: filepath.Join(f.dir, "mnt", "btr", "x"), Kind: system.KindSubvolume, LimitBytes: new(int64)}),
-		CodeInvalid, "set its limit once it is shared")
+		CodeInvalid, "after it's shared")
 }
 
 func TestSnapshotSchedule(t *testing.T) {

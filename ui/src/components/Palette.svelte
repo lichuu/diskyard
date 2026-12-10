@@ -62,5 +62,5 @@
       </li>
     {/each}
   </ul>
-  {#if !found.length}<p class="none">Nothing matches “{query}”.</p>{/if}
+  {#if !found.length}<p class="none">No matches for “{query}”.</p>{/if}
 </Modal>

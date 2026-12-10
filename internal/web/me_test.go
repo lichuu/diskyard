@@ -183,7 +183,7 @@ func TestNotAPersonHasNoShareAccount(t *testing.T) {
 	for _, r := range [][2]string{{"GET", "/api/me/share-account"}, {"PUT", "/api/me/share-account/password"}} {
 		w := f.do(r[0], r[1], `{"password":"a good password"}`, "", bearer(key)...)
 		wantError(t, w, http.StatusNotFound, "not_found")
-		if !strings.Contains(w.Body.String(), "has a share account of their own") {
+		if !strings.Contains(w.Body.String(), "has their own share account") {
 			t.Errorf("%s %s: %s", r[0], r[1], w.Body)
 		}
 	}

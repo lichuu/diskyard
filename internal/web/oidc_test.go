@@ -289,7 +289,7 @@ func TestOIDCTokenChecks(t *testing.T) {
 		}, "not the configured provider"},
 		{"wrong audience", func(f *oidcFixture) {
 			f.idp.Claims = func(c map[string]any) { c["aud"] = "someone-else" }
-		}, "not meant for this client"},
+		}, "is for another client"},
 		{"several audiences without azp", func(f *oidcFixture) {
 			f.idp.Claims = func(c map[string]any) { c["aud"] = []string{testClient, "other"} }
 		}, "another party"},
@@ -347,7 +347,7 @@ func TestOIDCKeyRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Within a minute of the last fetch, an unknown kid does not refetch.
-	wantRefused(t, f.signIn(t), 403, "key the provider does not publish")
+	wantRefused(t, f.signIn(t), 403, "key the provider doesn&#39;t publish")
 	if n := f.idp.JWKSServed(); n != 1 {
 		t.Fatalf("refetched within the rate limit: %d", n)
 	}
@@ -398,7 +398,7 @@ func TestOIDCAuthorization(t *testing.T) {
 				}
 				return
 			}
-			wantRefused(t, w, 403, "is not allowed to manage this host")
+			wantRefused(t, w, 403, "is not allowed to sign in here")
 			if !strings.Contains(f.logs.String(), `login via oidc sub="user-123" email="admin@example.com": refused`) {
 				t.Fatalf("log:\n%s", f.logs)
 			}
@@ -424,7 +424,7 @@ func TestOIDCSessionMethodsAndDisablePassword(t *testing.T) {
 	}
 	w := f.do("POST", "/api/login", `{"password":"`+testPassword+`"}`, "")
 	wantError(t, w, 404, "not_found")
-	if !strings.Contains(w.Body.String(), "sign in with Test ID") {
+	if !strings.Contains(w.Body.String(), "Sign in with Test ID") {
 		t.Fatalf("body %s", w.Body)
 	}
 	if w := f.signIn(t); w.Code != 200 {
@@ -457,7 +457,7 @@ func TestOIDCRoutesPassCrossOriginProtection(t *testing.T) {
 
 func TestOIDCProviderUnreachable(t *testing.T) {
 	f := newOIDCFixture(t, func(c *system.OIDCConfig) { c.Issuer = "http://127.0.0.1:1/dev-idp" })
-	wantRefused(t, f.get("/api/oidc/login", nil), 502, "could not be reached")
+	wantRefused(t, f.get("/api/oidc/login", nil), 502, "reach the sign-in provider")
 }
 
 func TestOIDCNoSecretsInLogsOrPages(t *testing.T) {
@@ -555,14 +555,14 @@ func TestOIDCFailuresBounded(t *testing.T) {
 	f := newOIDCFixture(t, nil)
 	f.idp.Subject = "someone-else"
 	for i := 0; i < refusalsLogged+3; i++ {
-		wantRefused(t, f.signIn(t), http.StatusForbidden, "is not allowed to manage this host")
+		wantRefused(t, f.signIn(t), http.StatusForbidden, "is not allowed to sign in here")
 	}
 	entries, err := f.srv.App.AuditEntries(100)
 	if err != nil || len(entries) != refusalsLogged {
 		t.Fatalf("%d entries, want %d: %+v %v", len(entries), refusalsLogged, entries, err)
 	}
 	f.now = f.now.Add(refusalWindow)
-	wantRefused(t, f.signIn(t), http.StatusForbidden, "is not allowed to manage this host")
+	wantRefused(t, f.signIn(t), http.StatusForbidden, "is not allowed to sign in here")
 	entries, _ = f.srv.App.AuditEntries(2)
 	if len(entries) != 2 {
 		t.Fatalf("%+v", entries)

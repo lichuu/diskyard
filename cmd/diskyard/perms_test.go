@@ -66,7 +66,7 @@ func TestFolderPermsCommand(t *testing.T) {
 	}
 
 	out, errOut := run(0, "folder", "perms", "/mnt/team", "--group-can", "rw", "--recursive")
-	if !strings.Contains(errOut, "the 1 folder and 0 files inside") || !strings.Contains(errOut, "cannot be undone as a whole") || !strings.Contains(out, "Done: 1 of 1") {
+	if !strings.Contains(errOut, "the 1 folder and 0 files inside") || !strings.Contains(errOut, "can't be undone in one step") || !strings.Contains(out, "Done: 1 of 1") {
 		t.Errorf("recursive:\n%s%s", out, errOut)
 	}
 
@@ -77,12 +77,12 @@ func TestFolderPermsCommand(t *testing.T) {
 	}{
 		{[]string{"--owner", "root"}, "root"},
 		{[]string{"--owner", "1000"}, "1000"},
-		{[]string{"--grant", "alice:all"}, "is not rw, r or none"},
+		{[]string{"--grant", "alice:all"}, "must be rw, r or none"},
 		{[]string{"--grant", "alice"}, "give NAME:rw"},
-		{[]string{"--revoke", "alice", "--grant", "alice:r"}, "both given access and taken out of"},
+		{[]string{"--revoke", "alice", "--grant", "alice:r"}, "both added to and removed from"},
 		{[]string{"--new-files-take-group", "maybe"}, "yes or no"},
 		{[]string{"--recursive"}, "go with a change"},
-		{[]string{"--default"}, "give at least one"},
+		{[]string{"--default"}, "needs --grant or --revoke"},
 	} {
 		code, _, errOut := runCLI("", append(append([]string{"folder", "perms", "/mnt/team"}, c.args...), "--dev", dir)...)
 		if code == 0 || !strings.Contains(errOut, c.want) {
@@ -107,7 +107,7 @@ func TestFolderPermsCommand(t *testing.T) {
 	}
 	out, errOut = run(0, "folder", "perms", "/mnt/team", "--others-can", "r", "--recursive")
 	if strings.Contains(errOut, "\x1b") || !strings.Contains(errOut, `left as it is (hard link): "/mnt/team/inside/evil\x1b[2Jname"`) ||
-		!strings.Contains(out, "1 file has another name elsewhere on the disk (hard links) and was left as it was") {
+		!strings.Contains(out, "1 hard link skipped") {
 		t.Errorf("hard link:\n%s%q", out, errOut)
 	}
 	out, errOut = run(0, "folder", "perms", "/mnt/team", "--others-can", "none", "--recursive", "--hard-links")

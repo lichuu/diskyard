@@ -45,19 +45,19 @@ func TestJobValidation(t *testing.T) {
 		{"pick latest", func(b map[string]any) {
 			job(b)["sources"] = append(job(b)["sources"].([]any), map[string]any{"pull": "192.0.2.4:/var/backups/db-*", "pick": "latest", "into": "/var/lib/staging/db"})
 		}, ""},
-		{"not restic", func(b map[string]any) { b["kind"] = "borg" }, "jobs can only run restic backups for now"},
+		{"not restic", func(b map[string]any) { b["kind"] = "borg" }, "jobs can only run restic backups"},
 		{"bad time", func(b map[string]any) { job(b)["schedule"] = map[string]any{"at": "24:00"} }, "HH:MM"},
 		{"days and day", func(b map[string]any) {
 			job(b)["schedule"] = map[string]any{"at": "01:00", "days": []any{"mon"}, "day_of_month": 2}
 		}, "not both"},
 		{"day 31", func(b map[string]any) { job(b)["schedule"] = map[string]any{"at": "01:00", "day_of_month": 31} }, "1 to 28"},
 		{"bad weekday", func(b map[string]any) { job(b)["schedule"] = map[string]any{"at": "01:00", "days": []any{"monday"}} }, "mon, tue"},
-		{"no sources", func(b map[string]any) { job(b)["sources"] = []any{} }, "at least one"},
+		{"no sources", func(b map[string]any) { job(b)["sources"] = []any{} }, "can't be empty"},
 		{"two kinds", func(b map[string]any) { src(b, 0)["lvm_snapshot"] = "vg0/x" }, "exactly one"},
 		{"relative path", func(b map[string]any) { src(b, 0)["path"] = "srv/x" }, "clean absolute"},
 		{"bad lv", func(b map[string]any) { src(b, 1)["lvm_snapshot"] = "vg0/snapshot1" }, "valid LVM name"},
 		{"into on path", func(b map[string]any) { src(b, 0)["into"] = "/x" }, "apply only to"},
-		{"shell in pull", func(b map[string]any) { src(b, 2)["pull"] = "router.example.com:/etc/$(id)" }, "no spaces or shell"},
+		{"shell in pull", func(b map[string]any) { src(b, 2)["pull"] = "router.example.com:/etc/$(id)" }, "without spaces or shell"},
 		{"pull option host", func(b map[string]any) { src(b, 2)["pull"] = "-oProxyCommand=x:/etc" }, "pull must be"},
 		{"pattern without pick", func(b map[string]any) { src(b, 2)["pull"] = "router.example.com:/etc/c*" }, "set pick"},
 		{"into in a path", func(b map[string]any) { src(b, 2)["into"] = "/srv/documents/router" }, "overlaps"},

@@ -21,12 +21,12 @@ import (
 const sectionSnapshots = "snapshots"
 
 var snapshotSettings = settingsKind{
-	demo:  "This demo keeps its sample schedules, so snapshot schedules cannot be changed here.",
+	demo:  "Snapshot schedules can't be changed in the demo.",
 	event: EventSnapshots,
 }
 
 func errScheduleInConfig(share string) error {
-	return invalid("The snapshot schedule of %s is set in the config file, so it cannot be changed here. To set it here instead, remove the share's entry from the \"snapshots\" list in the config, restart diskyard, then set it on this page.", share)
+	return invalid("The snapshot schedule of %s is set in the config file, so it can't be changed here. To manage it here, remove it from the config file and restart diskyard.", share)
 }
 
 // pageSnapshotsIn reads the page's "snapshots" section, checked as the
@@ -131,9 +131,9 @@ func (a *App) SetSnapshotSchedule(ctx context.Context, share string, in Snapshot
 		if !v.Snapshots.CanSnapshot {
 			why := v.Snapshots.Reason
 			if why == "" {
-				why = "its folder cannot have snapshots."
+				why = "its folder doesn't support snapshots."
 			}
-			return "", invalid("Snapshots of %s cannot be scheduled: %s", sh.Name, why)
+			return "", invalid("Snapshots of %s can't be scheduled: %s", sh.Name, why)
 		}
 		d, err := a.loadSettings()
 		if err != nil {
@@ -176,7 +176,7 @@ func (a *App) SetSnapshotSchedule(ctx context.Context, share string, in Snapshot
 			st.Since = a.now().UTC()
 			st.StartError = ""
 			if err := snap.WriteScheduler(dir, st); err != nil {
-				return "", &Error{Code: CodeInternal, Msg: "The schedule's state could not be saved: " + a.Sys.Scrub(err.Error())}
+				return "", &Error{Code: CodeInternal, Msg: "Couldn't save the schedule state: " + a.Sys.Scrub(err.Error())}
 			}
 		}
 		if err := d.put(sectionSnapshots, next); err != nil {

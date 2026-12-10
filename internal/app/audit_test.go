@@ -168,7 +168,7 @@ func TestAuditFailureIsAWarning(t *testing.T) {
 	var logs bytes.Buffer
 	f.app.Log = newTestLogger(&logs)
 	res, err := f.app.CreateShare(ctx, 0, f.share("media", "media"))
-	if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "could not be written to the audit log") {
+	if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "couldn't be written to the audit log") {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if !strings.Contains(logs.String(), "audit log") || strings.Contains(res.Warnings[0], f.dir) && f.app.Sys.Root != "" {

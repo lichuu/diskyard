@@ -27,7 +27,7 @@ func (a *App) StorageGuide(ctx context.Context, req storage.GuideRequest) (Guide
 		}
 	case "add":
 		if req.Member != "" {
-			return GuideView{}, invalid("Adding a disk takes no member.")
+			return GuideView{}, invalid("Don't name a member when adding a disk.")
 		}
 	default:
 		return GuideView{}, invalid("The action must be replace or add.")

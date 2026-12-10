@@ -661,7 +661,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		}
 	}
 	s.Log.Printf("unexpected error: %q", err.Error())
-	writeError(w, http.StatusInternalServerError, app.CodeInternal, "Something went wrong on the host; the details are in the server log.")
+	writeError(w, http.StatusInternalServerError, app.CodeInternal, "Something went wrong on the server. See the server log.")
 }
 
 // logResult writes the one line per mutation. Names come from the client, so
@@ -707,7 +707,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 		return &app.Error{Code: app.CodeInvalid, Msg: "The request body is larger than 64 KiB."}
 	}
 	// Shown to the client that sent the body, never logged (see logResult).
-	return &app.Error{Code: app.CodeInvalid, Msg: "The request body is not valid: " + err.Error()}
+	return &app.Error{Code: app.CodeInvalid, Msg: "The request body isn't valid: " + err.Error()}
 }
 
 func needRevision(rev *int) error {
@@ -843,7 +843,7 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 			return
 		case p.role != RoleAdmin && p.role != RoleViewer && p.role != RoleMember && !(monitorRoutes[pattern] && reading):
 			// A monitor key, or any role not known here: default deny.
-			refuse("a monitor key", "This key is a monitor key: it can read only /api/health and /metrics.")
+			refuse("a monitor key", "Monitor keys can only read /api/health and /metrics.")
 			return
 		case p.role != RoleAdmin && adminGETs[pattern]:
 			refuse("a viewer", "Only an admin can see this.")
@@ -851,36 +851,36 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 		case p.role != RoleAdmin && !viewerMay(pattern, r.Method):
 			switch {
 			case p.oauth:
-				refuse("a viewer app", "This app was approved as a viewer: it can look but not change anything.")
+				refuse("a viewer app", "This app is read-only.")
 			case p.key:
-				refuse("a viewer key", "This key can look but not change anything.")
+				refuse("a viewer key", "This key is read-only.")
 			default:
-				refuse("a viewer", "This account can look but not change anything.")
+				refuse("a viewer", "This account is read-only.")
 			}
 			return
 		case keyRoutes[pattern] && p.oauth:
-			refuse("an app's token", "API keys cannot be managed with an app's token; sign in to the web UI as an admin.")
+			refuse("an app's token", "Sign in to the web UI as an admin to manage API keys.")
 			return
 		case keyRoutes[pattern] && p.key:
-			refuse("an API key", "API keys cannot be managed with an API key; sign in to the web UI as an admin.")
+			refuse("an API key", "Sign in to the web UI as an admin to manage API keys.")
 			return
 		case alertSettingsRoutes[pattern] && p.oauth && !reading:
-			refuse("an app's token", "Where alerts go is set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			refuse("an app's token", "An app's token can't change alert destinations. Use the web UI or an admin API key.")
 			return
 		case backupSettingsRoutes[pattern] && p.oauth && !reading:
-			refuse("an app's token", "Backups are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			refuse("an app's token", "An app's token can't change backups. Use the web UI or an admin API key.")
 			return
 		case remoteChangeRoutes[pattern] && p.oauth:
-			refuse("an app's token", "Folders from other servers are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			refuse("an app's token", "An app's token can't change remote folders. Use the web UI or an admin API key.")
 			return
 		case mirrorSettingsRoutes[pattern] && p.oauth && !reading:
-			refuse("an app's token", "Cloud mirrors and their storage keys are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			refuse("an app's token", "An app's token can't change cloud mirrors. Use the web UI or an admin API key.")
 			return
 		case replicationSettingsRoutes[pattern] && p.oauth:
-			refuse("an app's token", "Replications and trusted servers are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			refuse("an app's token", "An app's token can't change replication. Use the web UI or an admin API key.")
 			return
 		case oauthRoutes[pattern] && p.key:
-			refuse("a key or token", "Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token.")
+			refuse("a key or token", "Apps can only be approved or revoked in the web UI.")
 			return
 		case keyRoutes[pattern] && p.role != RoleAdmin:
 			refuse("a viewer", "Only an admin can see and manage API keys.")
@@ -1133,7 +1133,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.OIDC != nil && s.OIDC.DisablePassword {
-		writeError(w, http.StatusNotFound, "not_found", "Password sign-in is turned off; sign in with "+s.OIDC.Name+".")
+		writeError(w, http.StatusNotFound, "not_found", "Password sign-in is off. Sign in with "+s.OIDC.Name+".")
 		return
 	}
 	s.loginMu.Lock()
@@ -1150,12 +1150,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many failed sign-ins; wait a minute and try again.")
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many failed sign-ins. Try again in a minute.")
 		return
 	}
 	if s.PasswordHash == "" {
 		s.Log.Printf("login from %s: no admin password configured", s.clientAddr(r))
-		writeError(w, http.StatusUnauthorized, "unauthorized", "No admin password is set; run \"diskyard passwd\" on the host.")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "No admin password is set. Run \"diskyard passwd\" on the server.")
 		return
 	}
 	ok, err := CheckPassword(s.PasswordHash, body.Password)

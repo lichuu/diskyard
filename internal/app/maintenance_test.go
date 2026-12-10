@@ -79,7 +79,7 @@ func TestPoolViews(t *testing.T) {
 		sr.Operations[1].Name != "scrub" || *sr.Operations[1].Options.ScrubPercent != 8 || sr.Operations[0].Schedule != nil {
 		t.Errorf("snapraid %+v", sr.Operations)
 	}
-	if !strings.Contains(sr.Summary, "no record of a sync") {
+	if !strings.Contains(sr.Summary, "No record of a sync") {
 		t.Errorf("snapraid summary %q", sr.Summary)
 	}
 	if m := storagePool(t, f, "media"); m.Operations == nil || len(m.Operations) != 0 {
@@ -115,7 +115,7 @@ func TestPatchStorageKeepsEmptyLists(t *testing.T) {
 func TestScrubOverdueMentionsSchedule(t *testing.T) {
 	f := maintFixture(t)
 	v, _ := f.app.Storage(ctx, false)
-	want := " To have diskyard scrub it every month, add a scrub of tank to maintenance in the config."
+	want := " To scrub it monthly, add a scrub of tank to maintenance in the config."
 	if !strings.HasSuffix(v.Problems[0], want) || !strings.HasSuffix(v.Alerts[0].Text, want) {
 		t.Errorf("%q / %q", v.Problems[0], v.Alerts[0].Text)
 	}
@@ -189,7 +189,7 @@ func TestStartPoolOperation(t *testing.T) {
 	unlock()
 	// Nothing running.
 	_, err = f.app.StopPoolOperation(actx, "tank")
-	wantCode(t, err, CodeInvalid, "not running anything")
+	wantCode(t, err, CodeInvalid, "isn't running anything")
 	if !strings.Contains(fileOrEmpty(f.app.AuditPath()), `"action":"pool.stop"`) {
 		t.Error("stop not audited")
 	}
@@ -224,7 +224,7 @@ func TestMaintProblems(t *testing.T) {
 	srDir := f.app.maintDir("snapraid", "snapraid")
 	n := int64(3)
 	_ = maint.WriteRecord(srDir, maint.Record{Operation: "sync", Started: fin, Finished: &fin, Outcome: maint.OutcomeRefused,
-		Result: "Sync refused: 212 files would be removed from parity, more than the 50 allowed. If that is expected, start the sync by hand and choose to sync anyway."})
+		Result: "Sync refused: 212 files would be removed from parity, more than the 50 allowed. If that's expected, use Sync anyway."})
 	_ = maint.WriteRecord(srDir, maint.Record{Operation: "scrub", Started: fin, Finished: &fin, Outcome: maint.OutcomeErrors,
 		Result: "Scrub finished with errors.", Numbers: &maint.Numbers{DataErrors: &n}})
 	// ZFS errors are the storage report's own problem.
@@ -407,7 +407,7 @@ func TestPoolStateFollowsRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := storagePool(t, f, "snapraid")
-	if p.State != "healthy" || p.LastCheck == nil || p.LastCheck.Kind != "sync" || !strings.Contains(p.Summary, "never runs snapraid status") {
+	if p.State != "healthy" || p.LastCheck == nil || p.LastCheck.Kind != "sync" || !strings.Contains(p.Summary, "outside diskyard aren't shown") {
 		t.Errorf("after the sync: %s %+v %q", p.State, p.LastCheck, p.Summary)
 	}
 	v, err := f.app.Storage(ctx, false)

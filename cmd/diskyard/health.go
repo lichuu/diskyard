@@ -46,7 +46,7 @@ func (c *cli) storage(args []string) error {
 	}
 	var notes []string
 	if v.Disks == nil {
-		fmt.Fprintln(c.stdout, "Disks: could not be listed.")
+		fmt.Fprintln(c.stdout, "Disks: couldn't list them.")
 	} else if len(v.Disks) == 0 {
 		fmt.Fprintln(c.stdout, "Disks: none found.")
 	} else {
@@ -137,7 +137,7 @@ func (c *cli) storageGuide(action string, args []string) error {
 	pos = pos[1:]
 	if action == "replace" {
 		if len(pos) == 0 {
-			return usagef("storage replace needs a MEMBER, as diskyard storage --json names it")
+			return usagef("storage replace needs a MEMBER, as named by diskyard storage --json")
 		}
 		req.Member, pos = pos[0], pos[1:]
 		if len(pos) > 1 {
@@ -170,7 +170,7 @@ func (c *cli) storageGuide(action string, args []string) error {
 		if err := c.table(rows); err != nil {
 			return err
 		}
-		fmt.Fprintf(c.stdout, "\nGive one of the disks marked yes as DISK to see the steps.\n")
+		fmt.Fprintf(c.stdout, "\nPass a disk marked yes as DISK to see the steps.\n")
 		return nil
 	}
 	g := v.Guide
@@ -214,10 +214,10 @@ func (c *cli) storageHealth(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("storage health does not run on the fake host; serve --dev reads its fake disks itself")
+		return usagef("storage health doesn't work on the fake host; serve --dev reads its fake disks itself")
 	}
 	if geteuid() != 0 {
-		return fmt.Errorf("diskyard storage health must run as root (it opens the disks and writes diskyard's state directory); it is what %s runs", app.SmartUnit)
+		return fmt.Errorf("diskyard storage health must run as root; %s runs it", app.SmartUnit)
 	}
 	a, err := c.open(h)
 	if err != nil {
@@ -253,7 +253,7 @@ func (c *cli) storageHealth(args []string) error {
 		fmt.Fprintln(c.stdout, "smartctl: "+f.SmartctlError)
 	}
 	if f.Disks == nil {
-		return fmt.Errorf("wrote %s, but the disks could not be listed: %s", path, f.LsblkError)
+		return fmt.Errorf("wrote %s, but couldn't list the disks: %s", path, f.LsblkError)
 	}
 	summary := "no disks"
 	if len(parts) > 0 {
@@ -287,7 +287,7 @@ func (c *cli) backups(args []string) error {
 		return c.writeJSON(v)
 	}
 	if len(v.Backups) == 0 {
-		fmt.Fprintln(c.stdout, `No backups are configured. Add a "backups" list to the config to see when each was last taken.`)
+		fmt.Fprintln(c.stdout, `No backups configured. Add a "backups" list to the config.`)
 		return nil
 	}
 	rows := [][]string{{"BACKUP", "KIND", "STATE", "LAST SNAPSHOT", "SNAPSHOTS", "SUMMARY"}}
@@ -319,7 +319,7 @@ func (c *cli) backups(args []string) error {
 			case by == "" && s.CoverageKnown:
 				by = "none"
 			case by == "":
-				by = "not known; no folder list from " + strings.Join(unsure, ", ")
+				by = "unknown; no folder list from " + strings.Join(unsure, ", ")
 			}
 			rows = append(rows, []string{s.Name, s.Path, by})
 		}
@@ -443,7 +443,7 @@ func (c *cli) clients(args []string) error {
 	case unavailable["nfs"] != "":
 		fmt.Fprintln(c.stdout, "NFS: "+unavailable["nfs"])
 	case len(v.NFS) == 0:
-		fmt.Fprintln(c.stdout, "NFS: no NFS version 4 clients are connected.")
+		fmt.Fprintln(c.stdout, "NFS: no NFSv4 clients connected.")
 	default:
 		rows := [][]string{{"ADDRESS", "VERSION", "STATE", "NAME"}}
 		for _, n := range v.NFS {
@@ -511,11 +511,11 @@ func (c *cli) alerts(args []string) error {
 		return c.writeJSON(v)
 	}
 	if !v.Configured {
-		fmt.Fprintln(c.stdout, `Alerts are not configured. Add a destination on the Alerts page of the web console, or an "alerts" block to the config, to be told about problems.`)
-		fmt.Fprintln(c.stdout, "\nWhat they would report now:")
+		fmt.Fprintln(c.stdout, `Alerts are not configured. Add a destination on the Alerts page or an "alerts" block in the config.`)
+		fmt.Fprintln(c.stdout, "\nThey would report:")
 	} else {
 		if v.Source == app.SourcePage {
-			fmt.Fprintln(c.stdout, "Set on the Alerts page of the web console.")
+			fmt.Fprintln(c.stdout, "Set on the Alerts page.")
 		}
 		rows := [][]string{{"DESTINATION", "KIND", "TO"}}
 		for _, d := range v.Destinations {
@@ -586,7 +586,7 @@ func (c *cli) alertsTest(args []string) error {
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d of %d destinations did not receive the test alert", failed, len(results))
+		return fmt.Errorf("%d of %d destinations didn't get the test alert", failed, len(results))
 	}
 	return nil
 }

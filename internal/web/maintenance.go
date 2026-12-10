@@ -68,7 +68,7 @@ func (s *Server) handleStorageGuide(w http.ResponseWriter, r *http.Request) {
 		switch k {
 		case "action", "kind", "pool", "member", "disk":
 		default:
-			s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "Unknown parameter " + k + "; give action, kind, pool, member and disk."})
+			s.fail(w, &app.Error{Code: app.CodeInvalid, Msg: "Unknown parameter " + k + ". Use action, kind, pool, member and disk."})
 			return
 		}
 	}

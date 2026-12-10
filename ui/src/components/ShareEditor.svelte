@@ -28,9 +28,9 @@
   const people = $derived((data.users || []).filter((u) => !u.unsupported));
 
   const choices: [Access, string, string][] = [
-    ['private', 'Only people you choose', 'Each person signs in and gets read or read-write access.'],
-    ['secure', 'Everyone reads, chosen people write', 'No sign-in to read. The people you choose sign in to write.'],
-    ['public', 'Everyone reads and writes', 'No sign-in at all. Anyone on the network can change files.'],
+    ['private', 'Only people you choose', 'Each person signs in.'],
+    ['secure', 'Everyone reads, chosen people write', 'Reading needs no sign-in.'],
+    ['public', 'Everyone reads and writes', 'Anyone on the network can change files.'],
   ];
 
   // On a new share the folder follows the name, until someone types a folder.
@@ -95,9 +95,9 @@
         // A share that was only just opened is unfinished, not wrong.
         const untouched = !existing && (!draft.name || draft.path.endsWith('/'));
         verdict = e.detail?.missingFolder && canChange()
-          ? { text: 'Everything else is ready. The files are shown here once the folder exists.', hint: true }
+          ? { text: 'Everything else is ready. The preview appears once the folder exists.', hint: true }
           : untouched
-          ? { text: 'Give the share a name and a folder to see what would be written.', hint: true }
+          ? { text: 'Add a name and a folder to see the preview.', hint: true }
           : { text: 'Not ready to save: ' + e.message, hint: false };
       }
     }, 250);
@@ -151,10 +151,10 @@
   const chosen = $derived(options.find((o) => o.kind === makeAs));
   const makeNames: Record<string, string> = { directory: 'Plain folder', dataset: 'ZFS dataset', subvolume: 'Btrfs subvolume' };
   const makeNotes = (o: FolderOption) =>
-    o.kind === 'directory' ? 'No snapshots or size limit of its own, and it cannot be converted later.'
-      : o.canLimit ? 'Its own snapshots and size limit.'
-      : o.kind === 'subvolume' ? 'Its own snapshots. No size limit, because Btrfs quotas are off here.'
-      : 'Its own snapshots. No size limit here.';
+    o.kind === 'directory' ? 'No snapshots or size limit. Can’t be converted later.'
+      : o.canLimit ? 'Snapshots and a size limit.'
+      : o.kind === 'subvolume' ? 'Snapshots. No size limit while Btrfs quotas are off.'
+      : 'Snapshots. No size limit.';
   $effect(() => {
     const path = missingFolder;
     options = [];
@@ -185,7 +185,7 @@
         if (a.status === 401) {
           onclose();
           fail(a);
-        } else verdict = { text: 'The folder was not made: ' + a.message, hint: false };
+        } else verdict = { text: 'Couldn’t create the folder: ' + a.message, hint: false };
         return;
       }
     }
@@ -203,7 +203,7 @@
       saving = false;
       const a = asApiError(err);
       if (a.code === 'stale') {
-        toast('The shares changed since this page loaded. Close this, check the list and try again.', true);
+        toast('Shares changed elsewhere. Close and try again.', true);
       } else if (a.status === 401) {
         onclose();
         fail(a);
@@ -244,7 +244,7 @@
   async function makeFolder() {
     const gb = Number(limitGB);
     if (chosen?.canLimit && limitGB.trim() && !(Number.isFinite(gb) && gb > 0)) {
-      throw new Error('type the size limit in gigabytes, such as 500, or leave it empty.');
+      throw new Error('enter the size limit in GB, or leave it empty.');
     }
     await api('POST', 'folders', {
       path: missingFolder, group: 'users', mode: '2775',
@@ -259,8 +259,8 @@
     const ok = await confirm(
       `Delete share ${original}?`,
       who
-        ? `${who} ${several ? 'are' : 'is'} connected to it right now and will be cut off; a file being saved at that moment can be lost. The files in ${existing!.path} are not touched.`
-        : `Nobody is connected to it right now. The files in ${existing!.path} are not touched.`,
+        ? `${who} will be disconnected, and a file being saved can be lost. Files in ${existing!.path} aren’t deleted.`
+        : `Files in ${existing!.path} aren’t deleted.`,
       'Delete share',
     );
     if (!ok) return;
@@ -287,16 +287,16 @@
       <label class="field"><span>Access</span>
         <select aria-label="Access" value={c.readOnly ? 'ro' : 'rw'} onchange={(e) => (c.readOnly = e.currentTarget.value === 'ro')}>
           <option value="rw">Read and write</option>
-          <option value="ro">Read only</option>
+          <option value="ro">Read-only</option>
         </select>
       </label>
       <button class="btn quiet danger" type="button" aria-label={`Remove client ${c.host || i + 1}`} onclick={() => clients.splice(i, 1)}>Remove</button>
     </div>
     <label class="field"><span>Root on the client is</span>
       <select bind:value={c.squash}>
-        <option value="root">Treated as an anonymous user (safest)</option>
+        <option value="root">Mapped to anonymous (safest)</option>
         <option value="none">Kept as root</option>
-        <option value="all">Every user becomes anonymous</option>
+        <option value="all">All users mapped to anonymous</option>
       </select>
     </label>
     <details open={c.anonUid != null || c.anonGid != null || c.async}>
@@ -314,7 +314,7 @@
         </div>
         <label class="check">
           <input type="checkbox" bind:checked={c.async} />
-          Confirm writes before they reach the disk (faster, can lose data in a power cut)
+          Async writes (faster, can lose data in a power cut)
         </label>
       </div>
     </details>
@@ -333,16 +333,16 @@
       <div class="fields">
         <div class="group">
           <div class="pair">
-            <Field label="Name" value={draft.name} oninput={(e: Event) => named((e.currentTarget as HTMLInputElement).value)} hint="What people see when they connect." required maxlength={63} />
-            <Field label="Comment" bind:value={draft.comment} hint="Optional." maxlength={200} />
+            <Field label="Name" value={draft.name} oninput={(e: Event) => named((e.currentTarget as HTMLInputElement).value)} required maxlength={63} />
+            <Field label="Comment (optional)" bind:value={draft.comment} maxlength={200} />
           </div>
           <div class="with-button">
-            <Field label="Folder" bind:value={draft.path} oninput={() => (folderTyped = true)} hint={`A folder inside ${list(data.shareRoots)}.`} class="path" required />
+            <Field label="Folder" bind:value={draft.path} oninput={() => (folderTyped = true)} hint={`Inside ${list(data.shareRoots)}.`} class="path" required />
             <button class="btn" type="button" onclick={() => (picking = true)}>Browse</button>
           </div>
           {#if missingFolder && canChange()}
             <div class="newfolder" role="group" aria-label="New folder">
-              <p><b>This folder is new.</b> It is made when you save the share.</p>
+              <p><b>This folder is new.</b> It’s created when you save.</p>
               {#if options.length}
                 <div class="choices compact" role="radiogroup" aria-label="Make the folder as">
                   {#each options as o (o.kind)}
@@ -388,9 +388,9 @@
 
             {#if draft.smb.access !== 'public'}
               {#if data.users === null}
-                <p class="hint">Share users could not be read: {data.usersError}</p>
+                <p class="hint">Couldn’t load share users: {data.usersError}</p>
               {:else if !people.length}
-                <p class="hint">There are no share users yet. Add one under Users, then come back to give them access.</p>
+                <p class="hint">No share users yet. Add one under Users.</p>
               {:else}
                 <div class="people">
                   {#each people as u (u.name)}
@@ -398,10 +398,10 @@
                       <b>{u.name}</b>
                       <select aria-label={`Access for ${u.name}`} value={users[u.name] || ''} onchange={(e) => setAccess(u.name, e.currentTarget.value)}>
                         {#if draft.smb.access === 'secure'}
-                          <option value="">Read only</option>
+                          <option value="">Read-only</option>
                         {:else}
                           <option value="">No access</option>
-                          <option value="ro">Read only</option>
+                          <option value="ro">Read-only</option>
                         {/if}
                         <option value="rw">Read and write</option>
                       </select>
@@ -413,13 +413,13 @@
 
             <label class="check">
               <input type="checkbox" bind:checked={draft.smb.browseable} />
-              Show this share when someone browses the server
+              Show when browsing the server
             </label>
 
             <label class="check tall">
               <input type="checkbox" aria-label="Keep deleted files in a recycle bin" checked={!!draft.smb.recycleBin} onchange={(e) => (draft.smb.recycleBin = e.currentTarget.checked)} />
               <span>Keep deleted files in a recycle bin
-                <small>Deleted files move to a hidden .recycle folder in the share. Nothing empties it.</small></span>
+                <small>Files go to a hidden .recycle folder. It isn’t emptied automatically.</small></span>
             </label>
 
             {#if features?.previousVersions}
@@ -428,7 +428,7 @@
                 <input type="checkbox" aria-label="Show snapshots as Previous Versions" disabled={blocked}
                   checked={!!draft.smb.previousVersions} onchange={(e) => setPreviousVersions(e.currentTarget.checked)} />
                 <span>Show snapshots as Previous Versions
-                  <small>{blocked ? pv?.reason : pv?.where || 'Earlier versions of a file can be opened from Windows. Needs a ZFS dataset or a Btrfs subvolume.'}</small></span>
+                  <small>{blocked ? pv?.reason : pv?.where || 'Needs a ZFS dataset or Btrfs subvolume.'}</small></span>
               </label>
             {/if}
 
@@ -439,7 +439,7 @@
             <details open={!!(draft.smb.forceUser || draft.smb.forceGroup || draft.smb.createMask || draft.smb.directoryMask)}>
               <summary>File ownership and permissions</summary>
               <div class="group">
-                <p class="hint">Leave empty unless every file must be owned by one account, for example for containers.</p>
+                <p class="hint">Leave empty unless one account must own every file.</p>
                 <div class="pair">
                   <Field label="Write files as user" bind:value={draft.smb.forceUser} placeholder="nobody" />
                   <Field label="Write files as group" bind:value={draft.smb.forceGroup} placeholder="users" />
@@ -449,8 +449,7 @@
                   <Field label="Permissions for new folders" bind:value={draft.smb.directoryMask} placeholder="0775" inputmode="numeric" />
                 </div>
                 {#if existing && sameFolder}
-                  <p class="hint with-link">Who may open the folder itself is set on the folder.
-                    <button class="btn" type="button" onclick={() => (folderPerms = true)}>Folder permissions</button></p>
+                  <p class="hint with-link"><button class="btn" type="button" onclick={() => (folderPerms = true)}>Folder permissions</button></p>
                 {/if}
               </div>
             </details>
@@ -472,7 +471,7 @@
             </label>
           </div>
           {#if draft.nfs.enabled}
-            <p class="hint">NFS trusts the client’s address, not a password. List who may mount this folder.</p>
+            <p class="hint">NFS trusts client addresses, not passwords.</p>
             <div class="clients">
               {#each clients as c, i}
                 {@render client(c, i)}
@@ -485,8 +484,8 @@
                 <input type="checkbox" aria-label="Let NFS clients browse snapshots" disabled={blocked}
                   checked={!!draft.nfs.browseSnapshots} onchange={(e) => setBrowseSnapshots(e.currentTarget.checked)} />
                 <span>Let NFS clients browse snapshots
-                  <small>{blocked ? ns?.reason : ns?.where || 'Clients can read earlier versions under the mount. Needs a ZFS dataset or a Btrfs subvolume.'}
-                    {#if !blocked && volume?.filesystem === 'zfs' && sameFolder}While this is on, clients can also enter any other filesystem mounted inside this folder.{/if}</small></span>
+                  <small>{blocked ? ns?.reason : ns?.where || 'Needs a ZFS dataset or Btrfs subvolume.'}
+                    {#if !blocked && volume?.filesystem === 'zfs' && sameFolder}Clients can also enter any other filesystem mounted inside this folder.{/if}</small></span>
               </label>
             {/if}
             <details open={draft.nfs.fsid > 0}>
@@ -494,7 +493,7 @@
               <label class="field"><span>fsid</span>
                 <input type="number" min="1" max="2147483647" placeholder="not set" value={draft.nfs.fsid || ''}
                   oninput={(e) => (draft.nfs.fsid = Number(e.currentTarget.value) || 0)} />
-                <span class="hint">Only needed for pooled filesystems such as mergerfs, which have no stable id of their own.</span>
+                <span class="hint">Only for pooled filesystems such as mergerfs.</span>
               </label>
             </details>
           {/if}
@@ -503,7 +502,7 @@
 
       <div class="written">
         <h3>What gets written</h3>
-        <p class="hint">The two files diskyard keeps, as they would be after saving. Changed lines are marked.</p>
+        <p class="hint">Changed lines are marked.</p>
         {#if verdict}
           <p class={verdict.hint ? 'verdict hint' : 'verdict'} role="status">{verdict.text}</p>
         {/if}
@@ -521,7 +520,7 @@
       <label class="check tall cutoff">
         <input type="checkbox" aria-label="Disconnect people when saving" bind:checked={disconnect} />
         <span>{who} {several ? 'are' : 'is'} connected to this share. Disconnect {several ? 'them' : 'that person'} when saving
-          <small>Samba applies most changes to new connections only. Disconnecting applies them now; a file being saved at that moment can be lost.</small></span>
+          <small>Most changes only reach new connections. A file being saved can be lost.</small></span>
       </label>
     {/if}
     <div class="foot">

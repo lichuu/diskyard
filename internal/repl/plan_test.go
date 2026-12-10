@@ -96,7 +96,7 @@ func TestPlanDiverged(t *testing.T) {
 		t.Errorf("no common: %+v", p)
 	}
 	// It exists and is empty.
-	if p := PlanZFS("tank/c", src, nil, true); !strings.Contains(p.Diverged, "exists already") {
+	if p := PlanZFS("tank/c", src, nil, true); !strings.Contains(p.Diverged, "already exists") {
 		t.Errorf("empty: %+v", p)
 	}
 }

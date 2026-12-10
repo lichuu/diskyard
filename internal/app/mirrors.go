@@ -115,11 +115,11 @@ func (a *App) mirrorEnv(e system.MirrorConfig, f mirrorsInForce) (env, secrets [
 	if r, ok := f.pageRemote(e.Destination); ok {
 		vars, err := backup.ReadEnvFile(a.Sys.HostPath(r.EnvFile))
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("the keys of remote %s could not be read: %v; set them again on the Backups page", r.Name, err)
+			return nil, nil, nil, fmt.Errorf("couldn't read the keys of remote %s: %v. Set them again on the Backups page", r.Name, err)
 		}
 		for _, v := range vars {
 			if !system.RemoteEnvAllowed(r.Name, r.Kind, v.Name) {
-				return nil, nil, nil, fmt.Errorf("the keys file of remote %s sets %s, which is not one of its own; set the remote again on the Backups page", r.Name, v.Name)
+				return nil, nil, nil, fmt.Errorf("the keys file of remote %s sets %s, which belongs to another remote. Set the remote again on the Backups page", r.Name, v.Name)
 			}
 			env = append(env, v.Name+"="+v.Value)
 			if isSecretVar(v.Name) {
@@ -130,7 +130,7 @@ func (a *App) mirrorEnv(e system.MirrorConfig, f mirrorsInForce) (env, secrets [
 	if e.EnvFile != "" {
 		vars, err := backup.ReadEnvFile(a.Sys.HostPath(e.EnvFile))
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("the env file of mirror %s could not be read: %v", e.Name, err)
+			return nil, nil, nil, fmt.Errorf("couldn't read the env file of mirror %s: %v", e.Name, err)
 		}
 		for _, v := range vars {
 			switch {
@@ -140,7 +140,7 @@ func (a *App) mirrorEnv(e system.MirrorConfig, f mirrorsInForce) (env, secrets [
 					secrets = append(secrets, v.Value)
 				}
 			case strings.HasPrefix(v.Name, "RCLONE_"):
-				return nil, nil, nil, fmt.Errorf("the env file of mirror %s sets %s; a mirror gives rclone only RCLONE_CONFIG_<REMOTE>_<TYPE, ACCOUNT, KEY, PROVIDER, ENDPOINT, REGION, ACCESS_KEY_ID or SECRET_ACCESS_KEY>. Set other options with rclone config", e.Name, v.Name)
+				return nil, nil, nil, fmt.Errorf("the env file of mirror %s sets %s, which isn't allowed. Only RCLONE_CONFIG_<REMOTE>_* remote settings are; set other options with rclone config", e.Name, v.Name)
 			default:
 				hb[v.Name] = v.Value
 				secrets = append(secrets, v.Value)
@@ -314,13 +314,13 @@ func (a *App) rcloneView() (RcloneView, error) {
 	v := RcloneView{Installed: a.Sys.RcloneInstalled(), MinVersion: mirror.MinVersion, Remotes: []string{}}
 	r, err := mirror.ReadRemotes(a.stateDir())
 	if err != nil {
-		return v, &Error{Code: CodeInternal, Msg: "The list of rclone remotes could not be read: " + a.Sys.Scrub(err.Error())}
+		return v, &Error{Code: CodeInternal, Msg: "Couldn't load the rclone remotes: " + a.Sys.Scrub(err.Error())}
 	}
 	// The fake host has no scheduler to make the first list; make it here.
 	if r == nil && v.Installed && a.Sys.Root != "" {
 		got, err := mirror.ListRemotes(context.Background(), a.Sys.Rclone, a.stateDir(), a.rcloneConfig(), a.now())
 		if err != nil {
-			return v, &Error{Code: CodeInternal, Msg: "The list of rclone remotes could not be saved: " + a.Sys.Scrub(err.Error())}
+			return v, &Error{Code: CodeInternal, Msg: "Couldn't save the rclone remotes: " + a.Sys.Scrub(err.Error())}
 		}
 		r = &got
 	}
@@ -442,19 +442,19 @@ func mirrorViewProblems(v MirrorView) []backup.Problem {
 	var out []backup.Problem
 	if r := v.LastRun; r != nil && (r.Outcome == mirror.OutcomeFailed || r.Outcome == mirror.OutcomeRefused) {
 		out = append(out, backup.Problem{Key: "mirror:" + v.Name + ":failed",
-			Message: fmt.Sprintf("The last run of cloud mirror %s failed: %s", v.Name, strings.TrimSuffix(r.Result, ".")+".")})
+			Message: fmt.Sprintf("Cloud mirror %s failed: %s", v.Name, strings.TrimSuffix(r.Result, ".")+".")})
 	}
 	if v.Stale {
-		when := "has never finished a run"
+		when := "It has never finished a run."
 		if v.LastOK != nil {
-			when = "last finished a run on " + v.LastOK.Local().Format("2006-01-02 15:04")
+			when = "Last good run: " + v.LastOK.Local().Format("2006-01-02 15:04") + "."
 		}
 		out = append(out, backup.Problem{Key: "mirror:" + v.Name + ":stale",
-			Message: fmt.Sprintf("Cloud mirror %s %s, more than twice its schedule (%s) ago, so the copy at %s is out of date.", v.Name, when, v.Schedule.Text, v.Destination)})
+			Message: fmt.Sprintf("Cloud mirror %s is out of date. %s", v.Name, when)})
 	}
 	if v.StartError != "" {
 		out = append(out, backup.Problem{Key: "mirror:" + v.Name + ":start-failed",
-			Message: fmt.Sprintf("diskyard could not start cloud mirror %s: %s", v.Name, v.StartError)})
+			Message: fmt.Sprintf("Couldn't start cloud mirror %s: %s", v.Name, v.StartError)})
 	}
 	return out
 }
@@ -509,7 +509,7 @@ func (a *App) MirrorLog(name, which string) (JobLogView, error) {
 	}
 	text, trunc, err := sched.ReadLogTail(filepath.Join(a.mirrorDir(e.Name), mirror.LogFile(which)), jobLogTail)
 	if err != nil {
-		return JobLogView{}, &Error{Code: CodeInternal, Msg: "The log could not be read: " + a.Sys.Scrub(err.Error())}
+		return JobLogView{}, &Error{Code: CodeInternal, Msg: "Couldn't load the log: " + a.Sys.Scrub(err.Error())}
 	}
 	return JobLogView{Name: e.Name, Which: which, Text: a.Sys.Scrub(text), Truncated: trunc}, nil
 }
@@ -556,25 +556,25 @@ func (a *App) startMirror(ctx context.Context, name string, req mirror.Request) 
 		return MirrorStart{}, err
 	}
 	if !a.Sys.RcloneInstalled() {
-		return MirrorStart{}, invalid("rclone is not installed on this server. Install it (Help, Cloud mirrors, says how), then try again.")
+		return MirrorStart{}, invalid("rclone isn't installed on the server. See Help, Cloud mirrors, for how to install it.")
 	}
 	switch req.Mode {
 	case "", system.MirrorCopy, system.MirrorMirror:
 	default:
-		return MirrorStart{}, invalid("A check runs as copy or mirror.")
+		return MirrorStart{}, invalid("A dry run must be copy or mirror.")
 	}
 	if req.AllowDeletes != 0 {
 		switch {
 		case e.EffectiveMode() != system.MirrorMirror:
-			return MirrorStart{}, invalid("Mirror %s is a copy, which never deletes, so there are no deletions to allow.", e.Name)
+			return MirrorStart{}, invalid("Mirror %s is a copy and never deletes, so there's nothing to allow.", e.Name)
 		case req.AllowDeletes < 0 || req.AllowDeletes > system.MaxMaxDelete:
 			return MirrorStart{}, invalid("Deletions to allow must be 1 to %d.", system.MaxMaxDelete)
 		case req.AllowDeletes <= e.MaxDeletes():
-			return MirrorStart{}, invalid("Mirror %s may already delete up to %d files in one run; allow more than that, or run it as it is.", e.Name, e.MaxDeletes())
+			return MirrorStart{}, invalid("Mirror %s can already delete up to %d files per run. Allow more, or run it as it is.", e.Name, e.MaxDeletes())
 		}
 	}
 	if a.mirrorRunning(e.Name) {
-		return MirrorStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running now; wait for it to finish, or stop it.", e.Name)}
+		return MirrorStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running. Wait for it to finish, or stop it.", e.Name)}
 	}
 	req.Trigger, req.By = sched.TriggerManual, ActorFrom(ctx).Name
 	if a.Sys.Root == "" {
@@ -583,7 +583,7 @@ func (a *App) startMirror(ctx context.Context, name string, req mirror.Request) 
 			if errors.As(err, &se) {
 				msg := se.msg
 				if se.notInstalled {
-					msg += " Or run it from a terminal on the server, as root: diskyard mirror " + req.Kind + " " + e.Name
+					msg += " Or run it on the server as root: diskyard mirror " + req.Kind + " " + e.Name
 				}
 				return MirrorStart{}, &Error{Code: CodeStartFailed, Msg: msg}
 			}
@@ -604,7 +604,7 @@ func (a *App) startMirrorUnit(ctx context.Context, name string, req mirror.Reque
 	now := a.now()
 	req.At = now.UTC()
 	if err := mirror.WriteRequest(dir, req); err != nil {
-		return fmt.Errorf("could not prepare the run of mirror %s: %s", name, a.Sys.Scrub(err.Error()))
+		return fmt.Errorf("couldn't prepare the run of mirror %s: %s", name, a.Sys.Scrub(err.Error()))
 	}
 	startErr := a.systemctlStart(ctx, MirrorUnit(name))
 	s, rerr := mirror.ReadScheduler(dir)
@@ -646,7 +646,7 @@ func (a *App) runMirrorHere(name string, req mirror.Request) error {
 	if a.cloud.cancel[key] != nil {
 		a.cloud.mu.Unlock()
 		cancel()
-		return &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running now; wait for it to finish, or stop it.", t.Entry.Name)}
+		return &Error{Code: CodeRunning, Msg: fmt.Sprintf("Mirror %s is running. Wait for it to finish, or stop it.", t.Entry.Name)}
 	}
 	a.cloud.cancel[key] = cancel
 	a.cloud.mu.Unlock()
@@ -698,14 +698,14 @@ func (a *App) stopMirror(ctx context.Context, name string) error {
 		}
 	}
 	if unit == "" || a.Sys.Root != "" {
-		return invalid("Mirror %s is running in a terminal on the server; stop it there with Ctrl-C.", e.Name)
+		return invalid("Mirror %s is running in a terminal on the server. Stop it there with Ctrl-C.", e.Name)
 	}
 	res, err := a.Sys.Runner.Run(context.WithoutCancel(ctx), "systemctl", []string{"stop", "--no-block", MirrorUnit(e.Name)}, "")
 	switch {
 	case err != nil:
 		return &Error{Code: CodeInternal, Msg: fmt.Sprintf("systemctl stop %s failed: %v", MirrorUnit(e.Name), err)}
 	case res.Code != 0:
-		return &Error{Code: CodeStartFailed, Msg: fmt.Sprintf("systemd would not stop %s: %s", MirrorUnit(e.Name), sched.Cut(strings.Join(strings.Fields(res.Stderr), " "), 300))}
+		return &Error{Code: CodeStartFailed, Msg: fmt.Sprintf("systemd couldn't stop %s: %s", MirrorUnit(e.Name), sched.Cut(strings.Join(strings.Fields(res.Stderr), " "), 300))}
 	}
 	a.Publish(EventBackups, map[string]string{"mirror": e.Name})
 	return nil
@@ -730,7 +730,7 @@ func (a *App) RefreshMirrorRemotes(ctx context.Context) (RcloneView, error) {
 		return a.rcloneView()
 	}
 	if _, err := mirror.ListRemotes(ctx, a.Sys.Rclone, a.stateDir(), a.rcloneConfig(), a.now()); err != nil {
-		return RcloneView{}, &Error{Code: CodeInternal, Msg: "The list of rclone remotes could not be saved: " + a.Sys.Scrub(err.Error())}
+		return RcloneView{}, &Error{Code: CodeInternal, Msg: "Couldn't save the rclone remotes: " + a.Sys.Scrub(err.Error())}
 	}
 	a.Publish(EventBackups, map[string]string{"mirror": ""})
 	return a.rcloneView()

@@ -122,7 +122,7 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 	if cached {
 		rep, at, ok := a.health.storage.peek()
 		if !ok {
-			g.pending["storage"] = "Disks and pools have not been read yet since diskyard started; they are read in the background."
+			g.pending["storage"] = "Disks and pools haven't been read yet."
 		}
 		v = StorageView{Report: rep, CheckedAt: at}
 	} else {
@@ -161,7 +161,7 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 			}
 		}
 		if !checked {
-			g.pending["backups"] = "Not every backup has been checked yet since diskyard started."
+			g.pending["backups"] = "Some backups haven't been checked yet."
 		}
 	}
 
@@ -269,22 +269,22 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 		if svc.s.Active == "active" {
 			// Running now, but not at the next boot.
 			if svc.s.Enabled == "disabled" {
-				add(strings.TrimSuffix(svc.key, "stopped")+"disabled", fmt.Sprintf("%s is running but does not start at boot, so %d %s shared over %s will be unreachable after a restart; use Start on the status page (diskyard service start %s), or systemctl enable %s.",
+				add(strings.TrimSuffix(svc.key, "stopped")+"disabled", fmt.Sprintf("%s is running but doesn't start at boot, so %d %s over %s will be unreachable after a restart. Use Start on the status page, diskyard service start %s, or systemctl enable %s.",
 					svc.name, svc.shares, plural(svc.shares, "share", "shares"), svc.proto, svc.cli, svc.s.Unit))
 			}
 			continue
 		}
 		if svc.s.Active == "unknown" {
-			g.failed["services"] = "systemd could not say whether " + svc.name + " is running"
+			g.failed["services"] = "systemd couldn't say whether " + svc.name + " is running"
 			continue
 		}
-		add(svc.key, fmt.Sprintf("%s is %s, so %d %s shared over %s cannot be reached; use Start on the status page (diskyard service start %s), or systemctl enable --now %s.",
+		add(svc.key, fmt.Sprintf("%s is %s, so %d %s over %s can't be reached. Use Start on the status page, diskyard service start %s, or systemctl enable --now %s.",
 			svc.name, svc.s.Active, svc.shares, plural(svc.shares, "share", "shares"), svc.proto, svc.cli, svc.s.Unit))
 	}
 	// A share a file a person wrote still defines (an import whose lines
 	// were not removed yet).
 	for _, d := range status.Duplicates {
-		add("files:duplicate:"+d.Protocol+":"+d.Share, fmt.Sprintf("Share %s is still defined in %s (lines %s, %s) as well as by diskyard; remove those lines, then choose I have removed them in the web console, or run diskyard apply.",
+		add("files:duplicate:"+d.Protocol+":"+d.Share, fmt.Sprintf("Share %s is also defined in %s (lines %s, %s). Remove those lines, then choose Check again in the web console or run diskyard apply.",
 			d.Share, d.File, d.Lines, d.What))
 	}
 	// What exportfs refuses in an exports file a person wrote.
@@ -292,13 +292,13 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 		add(p.Key(), p.Message)
 	}
 	if !status.InSync {
-		add("files:drift", "The generated Samba or NFS files differ from the stored shares ("+strings.Join(status.Drift, ", ")+"); run \"diskyard apply\" to write them again.")
+		add("files:drift", "The Samba or NFS files don't match the stored shares ("+strings.Join(status.Drift, ", ")+"). Run \"diskyard apply\" to write them again.")
 	}
 	switch {
 	case status.IncludeError != "":
 		g.failed["files"] = a.Sys.Scrub(status.IncludeError)
 	case smb > 0 && !status.IncludePresent:
-		add("samba:include-missing", fmt.Sprintf("%s does not include %s, so Samba ignores every share; run \"diskyard setup\".", a.Sys.Cfg.SambaMain, a.Sys.Cfg.SambaInclude))
+		add("samba:include-missing", fmt.Sprintf("%s doesn't include %s, so Samba ignores every share. Run \"diskyard setup\".", a.Sys.Cfg.SambaMain, a.Sys.Cfg.SambaInclude))
 	}
 	return g
 }
@@ -449,12 +449,12 @@ func (a *App) alertCycle(ctx context.Context) {
 		a.publishAlerts(len(problems))
 	}
 	if err := alert.Save(path, next); err != nil {
-		fail("could not save the alert state: " + a.Sys.Scrub(err.Error()))
+		fail("couldn't save the alert state: " + a.Sys.Scrub(err.Error()))
 		return
 	}
 	msg := ""
 	if ferr != nil {
-		msg = "could not deliver every alert: " + ferr.Error()
+		msg = "couldn't deliver every alert: " + ferr.Error()
 		log.Printf("alerts: %s", msg)
 	}
 	if len(events) > 0 {
@@ -601,7 +601,7 @@ func (a *App) TestAlerts(ctx context.Context) ([]alert.Result, error) {
 	browsers := a.pushCount()
 	cfg, _, err := a.alertsInForce()
 	if err == nil && cfg == nil && browsers == 0 {
-		err = invalid("Alerts are not configured. Add a destination on the Alerts page, or turn on notifications in the app, to send them.")
+		err = invalid("Alerts aren't set up. Add a destination on the Alerts page or turn on notifications.")
 	}
 	if err != nil {
 		if lerr := a.record(ctx, "alerts.test", "", outcome(err), nil, false); lerr != nil {

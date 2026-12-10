@@ -125,7 +125,7 @@ check "add user alice" want 204 POST users '{"name":"alice","password":"alice-pa
 
 echo "--- what a new folder can be"
 check "Btrfs without quotas: a subvolume, without a limit, and why" jv 'folders/options?path=/srv/btr/archive' \
-	'[o["kind"] for o in d["options"]] == ["directory","dataset","subvolume"] and d["options"][2]["available"] and not d["options"][2]["canLimit"] and "never turns them on" in d["options"][2]["limitReason"] and not d["options"][1]["available"]'
+	'[o["kind"] for o in d["options"]] == ["directory","dataset","subvolume"] and d["options"][2]["available"] and not d["options"][2]["canLimit"] and "To set limits, turn them on" in d["options"][2]["limitReason"] and not d["options"][1]["available"]'
 check "Btrfs with quotas: a subvolume that can be limited" jv 'folders/options?path=/srv/btrq/data' 'd["options"][2]["available"] and d["options"][2]["canLimit"]'
 check "ext4: only a plain folder, and why" jv 'folders/options?path=/srv/plain/x' 'not d["options"][1]["available"] and not d["options"][2]["available"] and "not ZFS" in d["options"][1]["reason"]'
 [ "$ZFS" = yes ] && check "ZFS: a dataset, with its name" jv 'folders/options?path=/mnt/ttank/media' 'd["options"][1]["available"] and d["options"][1]["dataset"] == "ttank/media"'
@@ -159,7 +159,7 @@ echo "--- shares, and the switches that need a volume"
 mkdir -p /srv/plain/docs
 check "a share on a plain folder" add_share 200 docs /srv/plain/docs false false
 check "Previous Versions on a plain folder are refused with the reason" put_share 422 docs /srv/plain/docs true false 0 'plain folder'
-check "NFS snapshot browsing on a plain folder is refused with the reason" put_share 422 docs /srv/plain/docs false true 0 'NFS clients browse'
+check "NFS snapshot browsing on a plain folder is refused with the reason" put_share 422 docs /srv/plain/docs false true 0 'NFS snapshot browsing'
 check "the archive share (Btrfs), Previous Versions on, NFS browsing off" add_share 200 archive /srv/btr/archive true false
 check "the data share (Btrfs with quotas)" add_share 200 data /srv/btrq/data false false
 [ "$ZFS" = yes ] && check "the media share (ZFS), Previous Versions on, NFS browsing off" add_share 200 media /mnt/ttank/media true false
@@ -193,7 +193,7 @@ check "a read-only subvolume in .snapshots" sh -c "btrfs subvolume show /srv/btr
 check "listed by the API, as manual" jv shares/archive/snapshots "[(s['name'], s['origin'], s['canDelete']) for s in d['snapshots']] == [('$S1', 'manual', True)]"
 check "another tool's snapshot, and a snapshot of another subvolume put there" sh -c 'btrfs subvolume snapshot -r /srv/btr/archive /srv/btr/archive/.snapshots/before-upgrade && btrfs subvolume create /srv/btr/other && btrfs subvolume snapshot -r /srv/btr/other /srv/btr/archive/.snapshots/stray'
 check "the API shows the first as other, not deletable, and leaves out the stray" jv shares/archive/snapshots "sorted((s['name'], s['origin'], s['canDelete']) for s in d['snapshots']) == sorted([('$S1', 'manual', True), ('before-upgrade', 'other', False)])"
-check "deleting it is refused" want 422 DELETE shares/archive/snapshots/before-upgrade '' 'not made by diskyard'
+check "deleting it is refused" want 422 DELETE shares/archive/snapshots/before-upgrade '' "wasn't made by diskyard"
 check "and it is still there" btrfs subvolume show /srv/btr/archive/.snapshots/before-upgrade
 check "a name that is not there is not found" want 404 DELETE "shares/archive/snapshots/diskyard-manual_2020-01-01_00.00.00Z"
 echo v2 >/srv/btr/archive/doc.txt
@@ -284,7 +284,7 @@ restore_trial() {
 	check "$s: it goes beside it, as $n" sh -c "case '$n' in 'report (from '*').docx') grep -qx report-v1 '$root/proj/$n' ;; *) exit 1 ;; esac"
 	check "$s: the file there now is unchanged" grep -qx report-v2 "$root/proj/report.docx"
 	check "$s: owner, group, mode, time and extended attributes (Windows ACL too) kept" same "$snap/proj/report.docx" "$root/proj/$n"
-	check "$s: the result says where it went" jv "shares/$s/restore" "'beside the one there now' in d['restore']['result']"
+	check "$s: the result says where it went" jv "shares/$s/restore" "'next to the existing one' in d['restore']['result']"
 
 	rm -rf "$root/proj"
 	check "$s: restore a folder" want 202 POST "shares/$s/snapshots/$R/restore" '{"path":"proj"}'

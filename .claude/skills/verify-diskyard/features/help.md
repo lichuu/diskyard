@@ -22,7 +22,7 @@ Preconditions:
 
 - The demo (`verify launch demo`); Help needs no data.
 
-- **List and page.** Run `verify browser --run help 'click=button|Open the demo' 'click=button|Help' 'see=These pages come with diskyard' look=index 'click=link|Alerts and monitoring' 'see=Send them to ntfy' look=page shot=page`. The screenshot shows numbered steps with code blocks and the "On this page" list.
+- **List and page.** Run `verify browser --run help 'click=button|Open the demo' 'click=button|Help' 'see=Guides for the version' look=index 'click=link|Alerts and monitoring' 'see=Send them to ntfy' look=page shot=page`. The screenshot shows numbered steps with code blocks and the "On this page" list.
 - **Links.** Continue with `'click=link|Notifications on your phone' 'see=Installing diskyard' back 'see=Send them to ntfy'`.
 - **From an empty section.** Run `verify browser --run help-from-empty 'click=button|Open the demo' 'click=button|Alerts' 'click=link|How to set one up' 'see=Send them to ntfy'`.
 - **Phone.** Run `verify browser --phone --run help-phone 'click=button|Open the demo' 'click=button|More' 'click=button|Help' 'click=link|Scripts and AI assistants' 'see=MCP over SSH' look=page shot=page`. The table at the top is three stacked blocks, and nothing runs off the side.

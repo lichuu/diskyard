@@ -120,7 +120,7 @@ func (a *App) importPlan(ctx context.Context, st *model.State) (ImportView, erro
 		v.Errors = append(v.Errors, upper(a.Sys.Scrub(lerr.Error()))+".")
 	}
 	for _, f := range skippedFiles {
-		v.Errors = append(v.Errors, fmt.Sprintf("%s, included from %s, could not be read; shares in it are not listed.", f, a.Sys.Cfg.SambaMain))
+		v.Errors = append(v.Errors, fmt.Sprintf("Couldn't read %s (included from %s). Its shares aren't listed.", f, a.Sys.Cfg.SambaMain))
 	}
 	where := func(name string) []ImportSource {
 		out := []ImportSource{}
@@ -168,7 +168,7 @@ func (a *App) importPlan(ctx context.Context, st *model.State) (ImportView, erro
 		e := &entry{c: c, hasSMB: true, item: ImportItem{Name: sec.Name, Samba: srcs}}
 		taken[strings.ToLower(sec.Name)] = true
 		if len(srcs) > 1 {
-			c.Notes = append(c.Notes, fmt.Sprintf("[%s] is written %d times; Samba merges them, and this is the result.", sec.Name, len(srcs)))
+			c.Notes = append(c.Notes, fmt.Sprintf("[%s] appears %d times. This is the merged result.", sec.Name, len(srcs)))
 		}
 		list = append(list, e)
 	}
@@ -195,7 +195,7 @@ func (a *App) importPlan(ctx context.Context, st *model.State) (ImportView, erro
 			match.item.NFS = src
 			continue
 		case match != nil:
-			n.Problems = append(n.Problems, fmt.Sprintf("%s is exported again on line %s of %s; remove one of the two lines first.",
+			n.Problems = append(n.Problems, fmt.Sprintf("%s is also exported on line %s of %s. Remove one of the two lines first.",
 				n.Share.Path, match.item.NFS.Lines, match.item.NFS.File))
 		}
 		name := adopt.ExportName(n.Share.Path, taken)
@@ -212,7 +212,7 @@ func (a *App) importPlan(ctx context.Context, st *model.State) (ImportView, erro
 			users[u.Name] = true
 		}
 	} else if !errors.Is(err, system.ErrNoSamba) {
-		v.Errors = append(v.Errors, "The share users could not be listed: "+a.Sys.Scrub(err.Error()))
+		v.Errors = append(v.Errors, "Couldn't list share users: "+a.Sys.Scrub(err.Error()))
 	}
 
 	for _, e := range list {
@@ -223,15 +223,15 @@ func (a *App) importPlan(ctx context.Context, st *model.State) (ImportView, erro
 		if e.hasSMB && len(it.Samba) > 0 {
 			switch {
 			case diskyardLine == 0:
-				c.Notes = append(c.Notes, fmt.Sprintf("%s does not include diskyard's file yet, so the imported share is not served until you run diskyard setup.", a.Sys.Cfg.SambaMain))
+				c.Notes = append(c.Notes, fmt.Sprintf("%s doesn't include diskyard's file yet. Run diskyard setup to serve the imported share.", a.Sys.Cfg.SambaMain))
 			case lastTop(c.Share.Name) > diskyardLine:
-				c.Notes = append(c.Notes, fmt.Sprintf("Until you remove [%s] from %s, Samba merges it with diskyard's: any setting both give takes the hand-written value (it is read after diskyard's include on line %d), and settings only it gives stay in force.", c.Share.Name, it.Samba[0].File, diskyardLine))
+				c.Notes = append(c.Notes, fmt.Sprintf("Until you remove [%s] from %s, Samba merges it with diskyard's share. Where both set a value, the hand-written one wins (it's read after line %d).", c.Share.Name, it.Samba[0].File, diskyardLine))
 			default:
-				c.Notes = append(c.Notes, fmt.Sprintf("Until you remove [%s] from %s, Samba merges it with diskyard's: any setting both give takes diskyard's value (its include on line %d is read later), but settings only the hand-written section gives stay in force.", c.Share.Name, it.Samba[0].File, diskyardLine))
+				c.Notes = append(c.Notes, fmt.Sprintf("Until you remove [%s] from %s, Samba merges it with diskyard's share. Where both set a value, diskyard's wins (include on line %d). Its other settings still apply.", c.Share.Name, it.Samba[0].File, diskyardLine))
 			}
 		}
 		if it.NFS != nil {
-			c.Notes = append(c.Notes, fmt.Sprintf("Until you remove line %s of %s, the folder is exported twice; exportfs warns about the duplicate, and for a client both lines name, the line read first applies (/etc/exports, then /etc/exports.d in name order).", it.NFS.Lines, it.NFS.File))
+			c.Notes = append(c.Notes, fmt.Sprintf("Until you remove line %s of %s, the folder is exported twice and exportfs warns about it.", it.NFS.Lines, it.NFS.File))
 		}
 		for _, s := range it.Samba {
 			it.RemoveFrom = append(it.RemoveFrom, Removal{Protocol: "smb", File: s.File, Lines: s.Lines, What: "[" + s.Section + "]"})
@@ -266,14 +266,14 @@ func (a *App) checkCandidate(ctx context.Context, st *model.State, c *adopt.Cand
 		return
 	}
 	if i := st.Find(sh.Name); i >= 0 {
-		c.Problems = append(c.Problems, fmt.Sprintf("diskyard already has a share named %q; rename the hand-written one, or delete diskyard's, first.", st.Shares[i].Name))
+		c.Problems = append(c.Problems, fmt.Sprintf("A share named %q already exists. Rename the hand-written one first.", st.Shares[i].Name))
 	}
 	for _, other := range st.Shares {
 		if other.Path == sh.Path && !strings.EqualFold(other.Name, sh.Name) {
 			if other.NFS.Enabled && sh.NFS.Enabled {
-				c.Problems = append(c.Problems, fmt.Sprintf("diskyard's share %q already exports %s over NFS; a folder can be exported once. Remove the export line, or stop NFS on %q, first.", other.Name, sh.Path, other.Name))
+				c.Problems = append(c.Problems, fmt.Sprintf("Share %q already exports %s over NFS. Remove the export line, or turn off NFS on %q, first.", other.Name, sh.Path, other.Name))
 			} else {
-				c.Notes = append(c.Notes, fmt.Sprintf("diskyard's share %q already shares %s.", other.Name, sh.Path))
+				c.Notes = append(c.Notes, fmt.Sprintf("Share %q already shares %s.", other.Name, sh.Path))
 			}
 		}
 	}
@@ -287,14 +287,14 @@ func (a *App) checkCandidate(ctx context.Context, st *model.State, c *adopt.Cand
 		var missing *system.MissingPathError
 		switch {
 		case errors.As(err, &missing):
-			c.Problems = append(c.Problems, fmt.Sprintf("The folder %s does not exist; create it, or fix the path, first.", sh.Path))
+			c.Problems = append(c.Problems, fmt.Sprintf("%s doesn't exist. Create it or fix the path first.", sh.Path))
 		case strings.Contains(err.Error(), "outside the allowed share roots"):
 			parent := filepath.Dir(sh.Path)
 			if parent == "/" {
-				c.Problems = append(c.Problems, fmt.Sprintf("The folder %s is outside the share roots (%s), and diskyard never shares a folder directly under /; move the data into a share root first.", sh.Path, strings.Join(a.Sys.Cfg.ShareRoots, ", ")))
+				c.Problems = append(c.Problems, fmt.Sprintf("%s is outside the share roots (%s), and a folder directly under / can't be shared. Move the data into a share root first.", sh.Path, strings.Join(a.Sys.Cfg.ShareRoots, ", ")))
 			} else {
 				it.AddRoot = parent
-				c.Problems = append(c.Problems, fmt.Sprintf("The folder %s is outside the share roots (%s); add %s to share_roots in diskyard's config and restart diskyard, then import it.", sh.Path, strings.Join(a.Sys.Cfg.ShareRoots, ", "), parent))
+				c.Problems = append(c.Problems, fmt.Sprintf("%s is outside the share roots (%s). Add %s to share_roots in the config, restart diskyard, then import it.", sh.Path, strings.Join(a.Sys.Cfg.ShareRoots, ", "), parent))
 			}
 		default:
 			c.Problems = append(c.Problems, upper(a.Sys.Scrub(err.Error()))+".")
@@ -305,7 +305,7 @@ func (a *App) checkCandidate(ctx context.Context, st *model.State, c *adopt.Cand
 		for _, u := range sh.SMB.UsersOf("") {
 			if !users[u] {
 				it.UsersWithoutPassword = append(it.UsersWithoutPassword, u)
-				c.Problems = append(c.Problems, fmt.Sprintf("%s has no SMB password in diskyard yet; add %s under Users (diskyard user add %s), then import.", u, u, u))
+				c.Problems = append(c.Problems, fmt.Sprintf("%s has no SMB password yet. Add them under Users (diskyard user add %s), then import.", u, u))
 			}
 		}
 		if len(it.UsersWithoutPassword) > 0 {
@@ -446,11 +446,11 @@ func (a *App) importLocked(ctx context.Context, revision int, names []string, ac
 		case seen[key]:
 			return ImportResult{}, invalid("%q is named twice.", n)
 		case it == nil:
-			return ImportResult{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no hand-written share named %q to import; list them with diskyard import --dry-run.", n)}
+			return ImportResult{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There's no hand-written share named %q. List them with diskyard import --dry-run.", n)}
 		case it.Status == adopt.StatusBlocked:
-			return ImportResult{}, invalid("%s cannot be imported: %s", it.Name, strings.Join(it.Problems, " "))
+			return ImportResult{}, invalid("%s can't be imported: %s", it.Name, strings.Join(it.Problems, " "))
 		case it.Status == adopt.StatusPartial && !acceptDropped:
-			return ImportResult{}, invalid("Importing %s would drop %s. Import it again accepting that (acceptDropped, or --accept-dropped), or change the hand-written share first.", it.Name, strings.Join(it.Dropped, ", "))
+			return ImportResult{}, invalid("Importing %s would drop %s. Accept that with --accept-dropped (acceptDropped), or change the hand-written share first.", it.Name, strings.Join(it.Dropped, ", "))
 		}
 		seen[key] = true
 		picked = append(picked, it)
@@ -468,7 +468,7 @@ func (a *App) importLocked(ctx context.Context, revision int, names []string, ac
 	}
 	next.Revision = cur.Revision + 1
 	if err := a.Store.Save(next); err != nil {
-		return ImportResult{}, &Error{Code: CodeInternal, Msg: "The shares were written to the host but could not be saved (" + a.Sys.Scrub(err.Error()) + "); the files now differ from the stored shares; write them again (Write the files again in the web console, or diskyard apply)."}
+		return ImportResult{}, &Error{Code: CodeInternal, Msg: "The shares were written to the server but couldn't be saved (" + a.Sys.Scrub(err.Error()) + "). Rewrite the files from the web console, or run diskyard apply."}
 	}
 	out := ImportResult{Revision: next.Revision, Warnings: warnings, Imported: []ImportedShare{}}
 	if out.Warnings == nil {
@@ -485,7 +485,7 @@ func (a *App) importLocked(ctx context.Context, revision int, names []string, ac
 			}
 		}
 	}
-	out.Next = fmt.Sprintf("diskyard now serves %s. Remove the lines listed from %s, then reload the services: choose I have removed them on the notice in the web console, or run diskyard apply. Until then each share is defined twice.",
+	out.Next = fmt.Sprintf("Imported %s. Remove the listed lines from %s, then choose Check again on the notice or run diskyard apply. Until then each share is defined twice.",
 		plural(len(picked), "the share", "the shares"), strings.Join(files, " and "))
 	return out, nil
 }

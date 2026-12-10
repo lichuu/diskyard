@@ -16,17 +16,17 @@ import (
 // --- backup: the backup jobs diskyard runs ---
 
 const backupUsage = `usage: diskyard backup list [--json]
-       diskyard backup plan NAME      print every step of a run and a verify, changing nothing
-       diskyard backup run NAME       make a backup now (what diskyard-backup@NAME.service runs)
+       diskyard backup plan NAME      print a run's and a verify's steps; changes nothing
+       diskyard backup run NAME       run a backup now (diskyard-backup@NAME.service's work)
        diskyard backup verify NAME    check the repository now (diskyard-backup-verify@NAME.service)
-       diskyard backup log NAME       print the end of the latest run's log (--verify: the verify's)
-       diskyard backup test-ssh NAME  test each pull source's SSH connection as a run makes it (as root)
+       diskyard backup log NAME       show the end of the latest run's log (--verify for verify)
+       diskyard backup test-ssh NAME  test each pull source's SSH connection (as root)
        diskyard backup ls NAME [SNAPSHOT [PATH]]
-                                      a restic backup's snapshots, or one folder of one (--json)
+                                      list a restic backup's snapshots, or a folder in one (--json)
        diskyard backup restore NAME SNAPSHOT PATH [--to FOLDER]
-                                      get a file or folder back from a restic backup into a share, never over anything
+                                      restore a file or folder into a share, never over anything
        diskyard backup restore-run NAME
-                                      what diskyard-backup-restore@NAME.service runs`
+                                      run diskyard-backup-restore@NAME.service's work`
 
 func (c *cli) backup(args []string) error {
 	if len(args) == 0 {
@@ -59,7 +59,7 @@ func (c *cli) backup(args []string) error {
 // takes snapshots and mounts them.
 func needRoot(h hostFlags, what string) error {
 	if h.dev == "" && geteuid() != 0 {
-		return fmt.Errorf("diskyard backup %s must run as root (the config, env files and job state are root's, and a run snapshots and mounts volumes); run it with sudo", what)
+		return fmt.Errorf("diskyard backup %s must run as root; use sudo", what)
 	}
 	return nil
 }
@@ -84,7 +84,7 @@ func (c *cli) backupList(args []string) error {
 		return c.writeJSON(jobs)
 	}
 	if len(jobs) == 0 {
-		fmt.Fprintln(c.stdout, `No backup has a job. Add a "job" to a restic entry of "backups" in the config for diskyard to run it.`)
+		fmt.Fprintln(c.stdout, `No backup jobs. Add a "job" to a restic entry under "backups" in the config.`)
 		return nil
 	}
 	rows := [][]string{{"BACKUP", "SCHEDULE", "NEXT RUN", "LAST RUN", "STATE", "LAST VERIFY"}}
@@ -158,7 +158,7 @@ func (c *cli) backupRun(sub string, args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("backup %s does not run on the fake host; use Run now in the web UI of serve --dev, which pretends a run", sub)
+		return usagef("backup %s doesn't work on the fake host; use Run now in the serve --dev web UI", sub)
 	}
 	if err := needRoot(h, sub); err != nil {
 		return err
@@ -172,7 +172,7 @@ func (c *cli) backupRun(sub string, args []string) error {
 		return err
 	}
 	if err := system.LowerPriority(); err != nil {
-		fmt.Fprintf(c.stderr, "warning: could not lower this run's priority: %v\n", err)
+		fmt.Fprintf(c.stderr, "warning: couldn't lower this run's priority: %v\n", err)
 	}
 	j.Out = c.stdout
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -193,7 +193,7 @@ func (c *cli) backupLog(args []string) error {
 	var h hostFlags
 	var verify bool
 	fs := c.newFlags("backup log", &h)
-	fs.BoolVar(&verify, "verify", false, "print the latest verify's log instead of the latest run's")
+	fs.BoolVar(&verify, "verify", false, "show the latest verify's log instead")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -214,10 +214,10 @@ func (c *cli) backupLog(args []string) error {
 		return err
 	}
 	if v.Text == "" {
-		return errors.New("there is no log yet: the job has not run on this host")
+		return errors.New("no log yet: the job hasn't run on this server")
 	}
 	if v.Truncated {
-		fmt.Fprintln(c.stdout, "[earlier lines left out; the whole log is in the job's directory]")
+		fmt.Fprintln(c.stdout, "[earlier lines cut; the full log is in the job's directory]")
 	}
 	fmt.Fprint(c.stdout, v.Text)
 	return nil

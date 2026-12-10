@@ -19,13 +19,13 @@
   const extra = $derived(smb.extra ?? {});
   const chosen = $derived(Object.keys(extra).sort());
   const byName = $derived(new Map(all.map((o) => [o.name, o])));
-  const groups: [string, string][] = [['files', 'Files and names'], ['access', 'Who may connect'], ['permissions', 'Permissions'], ['performance', 'Speed and safety']];
+  const groups: [string, string][] = [['files', 'Files and names'], ['access', 'Access'], ['permissions', 'Permissions'], ['performance', 'Performance']];
   const free = $derived(all.filter((o) => !(o.name in extra)));
   const hints: Record<string, string> = {
     mode: 'Four digits, such as 0660.',
     hosts: 'Addresses or networks, separated by spaces.',
     patterns: 'Names between slashes, such as /*.tmp/Thumbs.db/.',
-    users: 'Account names separated by spaces; @name for a group.',
+    users: 'Account names separated by spaces, @name for a group.',
   };
 
   function add(name: string) {
@@ -46,19 +46,18 @@
 <label class="check tall">
   <input type="checkbox" aria-label="Use Windows permissions" checked={!!smb.windowsAcls} onchange={(e) => (smb.windowsAcls = e.currentTarget.checked)} />
   <span>Use Windows permissions
-    <small>People set who may open each file from the Security tab in Windows.</small></span>
+    <small>Manage file access from the Security tab in Windows.</small></span>
 </label>
 
 <label class="check tall">
   <input type="checkbox" aria-label="Keep a log of changes" checked={!!smb.audit} onchange={(e) => (smb.audit = e.currentTarget.checked)} />
   <span>Keep a log of changes
-    <small>Records who made, renamed or deleted each file over SMB, in the server’s journal.</small></span>
+    <small>Logs who creates, renames or deletes files over SMB.</small></span>
 </label>
 
 <details open={chosen.length > 0}>
   <summary>More Samba settings{chosen.length ? ` (${chosen.length})` : ''}</summary>
   <div class="group extras">
-    <p class="hint">For what the switches above do not cover. Each one is checked before it is written.</p>
     {#each chosen as name (name)}
       {@const o = byName.get(name)}
       <div class="extra">

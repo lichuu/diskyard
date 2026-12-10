@@ -65,7 +65,7 @@ func probeMergerfs(mounts []mountEntry, mountsErr error) ([]Pool, Source) {
 	src := Source{Name: "mergerfs"}
 	pools := []Pool{}
 	if mountsErr != nil {
-		src.Error = "could not read the mount table: " + mountsErr.Error()
+		src.Error = "couldn't read the mount table: " + mountsErr.Error()
 		return pools, src
 	}
 	for _, m := range mounts {
@@ -78,14 +78,14 @@ func probeMergerfs(mounts []mountEntry, mountsErr error) ([]Pool, Source) {
 		}
 		p := Pool{
 			Name: m.mountpoint, Kind: "mergerfs", State: "unknown", Members: []Member{}, Mountpoint: m.mountpoint,
-			Summary: "diskyard reads mergerfs branches from the mount table and does not check them; check each branch's disk above.",
+			Summary: "Branches aren't checked. See each branch's disk above.",
 		}
 		for _, b := range strings.Split(m.source, ":") {
 			if b == "" {
 				continue
 			}
 			if len(p.Members) == maxItems {
-				src.Error = joinErr(src.Error, "mergerfs mount "+m.mountpoint+" has more than 256 branches; only the first 256 are shown")
+				src.Error = joinErr(src.Error, "mergerfs mount "+m.mountpoint+" has more than 256 branches. Only the first 256 are shown.")
 				break
 			}
 			p.Members = append(p.Members, Member{Name: b, Role: "branch", State: "unknown"})
@@ -107,7 +107,7 @@ func probeSnapraid(fsys FS) ([]Pool, Source) {
 	}
 	src.Available = true
 	if err != nil {
-		src.Error = "could not read " + snapraidConf + ": " + err.Error()
+		src.Error = "couldn't read " + snapraidConf + ": " + err.Error()
 		return pools, src
 	}
 	s, cut := clip(string(data))
@@ -116,11 +116,11 @@ func probeSnapraid(fsys FS) ([]Pool, Source) {
 	}
 	members, membersCut := parseSnapraidConf(s)
 	if membersCut {
-		src.Error = joinErr(src.Error, "the SnapRAID configuration lists more than 256 disks; only the first 256 are shown")
+		src.Error = joinErr(src.Error, "the SnapRAID configuration lists more than 256 disks. Only the first 256 are shown.")
 	}
 	pools = append(pools, Pool{
 		Name: "snapraid", Kind: "snapraid", State: "unknown", Members: members,
-		Summary: "diskyard only reads the SnapRAID configuration for now, not the array's sync or scrub state; run snapraid status on the host to see it.",
+		Summary: "Sync and scrub state isn't shown. Run snapraid status on the server to see it.",
 	})
 	return pools, src
 }
@@ -177,7 +177,7 @@ func probeMD(fsys FS, mounts []mountEntry) ([]Pool, Source) {
 		p := a.pool()
 		p.Mountpoint = findMountAny(mounts, "/dev/"+a.name)
 		if a.membersCut {
-			src.Error = joinErr(src.Error, "array "+a.name+" has more than 256 members; only the first 256 are shown")
+			src.Error = joinErr(src.Error, "array "+a.name+" has more than 256 members. Only the first 256 are shown.")
 		}
 		pools = append(pools, p)
 	}
@@ -380,24 +380,24 @@ func (a mdArray) pool() Pool {
 	switch {
 	case !a.active:
 		p.State = "failed"
-		p.Summary = "Not running: the array is inactive, usually because members are missing; check that all its disks are connected, then look at mdadm --detail on the host."
-		p.addProblem("inactive", label+" is inactive and not running; check that all its disks are connected.")
+		p.Summary = "Inactive, usually because members are missing. Check that all its disks are connected."
+		p.addProblem("inactive", label+" is inactive. Check that all its disks are connected.")
 	case a.disks > 0 && missing > 0:
 		tol := mdTolerance(a.level, a.disks)
 		lost := fmt.Sprintf("%d of %d members %s missing", missing, a.disks, plural(missing, "is", "are"))
 		switch {
 		case tol >= 0 && missing > tol:
 			p.State = "failed"
-			p.Summary = fmt.Sprintf("Failed: %s, more than %s can lose; do not write to it, and check the missing disks' cables and power.", lost, a.level)
-			p.addProblem("failed", fmt.Sprintf("%s has failed: %s, more than %s can lose; do not write to it.", label, lost, a.level))
+			p.Summary = fmt.Sprintf("Failed: %s, more than %s can lose. Don't write to it, and check the missing disks' cables and power.", lost, a.level)
+			p.addProblem("failed", fmt.Sprintf("%s has failed: %s, more than %s can lose. Don't write to it.", label, lost, a.level))
 		case rebuilding:
 			p.State = "degraded"
-			p.Summary = "Degraded and rebuilding" + mdPercent(a.percent) + "; leave it running and do not remove any disk."
-			p.addProblem("degraded", label+" is degraded and rebuilding"+mdPercent(a.percent)+"; leave it running and do not remove any disk.")
+			p.Summary = "Degraded and rebuilding" + mdPercent(a.percent) + ". Leave it running and don't remove any disk."
+			p.addProblem("degraded", label+" is degraded and rebuilding"+mdPercent(a.percent)+". Leave it running and don't remove any disk.")
 		default:
 			p.State = "degraded"
-			p.Summary = fmt.Sprintf("Degraded: %s; add a replacement disk to the array.", lost)
-			p.addProblem("degraded", fmt.Sprintf("%s is degraded: %s; add a replacement disk to the array.", label, lost))
+			p.Summary = fmt.Sprintf("Degraded: %s. Add a replacement disk.", lost)
+			p.addProblem("degraded", fmt.Sprintf("%s is degraded: %s. Add a replacement disk.", label, lost))
 		}
 	case a.disks == 0 && len(failedMembers) > 0:
 		// RAID 0 and linear have no member map and no redundancy.
@@ -406,20 +406,20 @@ func (a mdArray) pool() Pool {
 		p.addProblem("failed", fmt.Sprintf("%s has failed: member %s failed and %s has no redundancy.", label, listText(failedMembers), a.level))
 	case a.disks == 0:
 		p.State = "healthy"
-		p.Summary = fmt.Sprintf("Running on %d %s with no redundancy (%s): one failed disk loses the array, so keep a backup.", n, plural(n, "member", "members"), a.level)
+		p.Summary = fmt.Sprintf("Running on %d %s with no redundancy (%s). Keep a backup.", n, plural(n, "member", "members"), a.level)
 	default:
 		p.State = "healthy"
 		switch a.progress {
 		case "check", "repair":
-			p.Summary = fmt.Sprintf("Healthy: all %d members are in sync; a %s is running%s.", a.disks, a.progress, mdPercent(a.percent))
+			p.Summary = fmt.Sprintf("Healthy: all %d members are in sync. A %s is running%s.", a.disks, a.progress, mdPercent(a.percent))
 		case "resync", "reshape":
-			p.Summary = fmt.Sprintf("Healthy: all %d members are present; a %s is running%s, leave it to finish.", a.disks, a.progress, mdPercent(a.percent))
+			p.Summary = fmt.Sprintf("Healthy: all %d members are present. A %s is running%s.", a.disks, a.progress, mdPercent(a.percent))
 		default:
 			p.Summary = fmt.Sprintf("Healthy: all %d members are in sync.", a.disks)
 		}
 	}
 	if a.active && len(failedMembers) > 0 && a.disks > 0 && missing == 0 {
-		p.addProblem("failed-member", fmt.Sprintf("%s still lists failed member %s; remove it from the array and replace the disk.", label, listText(failedMembers)))
+		p.addProblem("failed-member", fmt.Sprintf("%s still lists failed member %s. Remove it from the array and replace the disk.", label, listText(failedMembers)))
 	}
 	return p
 }

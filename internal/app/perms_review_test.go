@@ -120,7 +120,7 @@ func TestFailedFolderChangeAuditsWhatItHad(t *testing.T) {
 	f, top := permsFixture(t)
 	hooked(f).fail = top
 	_, err := f.app.ChangeFolderPermissions(ctx, PermRequest{Path: top, Change: model.PermChange{Owner: "alice"}}, nil)
-	if err == nil || !strings.Contains(err.Error(), "putting the folder back also failed") {
+	if err == nil || !strings.Contains(err.Error(), "Restoring the old permissions also failed") {
 		t.Fatalf("%v", err)
 	}
 	entries, _ := f.app.AuditEntries(1)
@@ -144,10 +144,10 @@ func TestHardLinksAndHiddenNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := strings.Join(p.Changes, " ")
-	if p.Inside.HardLinks != 1 || !strings.Contains(words, "1 file has another name somewhere else on this disk (hard links) and is left as it is.") {
+	if p.Inside.HardLinks != 1 || !strings.Contains(words, "1 hard link is skipped.") {
 		t.Errorf("%q", p.Changes)
 	}
-	if p, err = f.app.PreviewFolderPermissions(ctx, a, c, true, true); err != nil || !strings.Contains(strings.Join(p.Changes, " "), "changed under every name, also where that is outside this folder") {
+	if p, err = f.app.PreviewFolderPermissions(ctx, a, c, true, true); err != nil || !strings.Contains(strings.Join(p.Changes, " "), "changed under every name, including outside this folder") {
 		t.Errorf("%q %v", p.Changes, err)
 	}
 	res, err := f.app.ChangeFolderPermissions(ctx, PermRequest{Path: a, Change: c, Recursive: true}, nil)
@@ -156,7 +156,7 @@ func TestHardLinksAndHiddenNames(t *testing.T) {
 	}
 	link := filepath.Join(a, "one.txt")
 	if res.Run.Progress.Changed != 2 || len(res.Run.Progress.HardLinkNames) != 1 || res.Run.Progress.HardLinkNames[0] != link ||
-		!strings.Contains(res.Run.Message, "1 file has another name elsewhere on the disk (hard links) and was left as it was") {
+		!strings.Contains(res.Run.Message, "1 hard link skipped") {
 		t.Errorf("%+v", res.Run)
 	}
 	v, err := f.app.FolderPermissions(ctx, a)
@@ -176,7 +176,7 @@ func TestHardLinksAndHiddenNames(t *testing.T) {
 		t.Errorf("admins do not see the names: %s", entries[0].Detail)
 	}
 	hidden := HideAuditNames(entries)
-	if strings.Contains(hidden[0].Detail, "one.txt") || !strings.Contains(hidden[0].Detail, "named to admins") || !strings.HasPrefix(hidden[0].Detail, "Done") {
+	if strings.Contains(hidden[0].Detail, "one.txt") || !strings.Contains(hidden[0].Detail, "admins can see them") || !strings.HasPrefix(hidden[0].Detail, "Done") {
 		t.Errorf("hidden: %s", hidden[0].Detail)
 	}
 }

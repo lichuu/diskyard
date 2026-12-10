@@ -57,7 +57,7 @@
   async function unlink(u: User) {
     const ok = await confirm(
       `Unlink ${u.name} from ${u.person!.email}?`,
-      'They can no longer change this password themselves. The share user and its password stay as they are.',
+      'They won’t be able to change this password themselves.',
       'Unlink',
     );
     if (!ok) return;
@@ -94,8 +94,8 @@
     const ok = await confirm(
       `Delete user ${u.name}?`,
       u.managed
-        ? 'Their share password and their account on this server are removed.'
-        : 'Their share password is removed. Their account on this server existed before diskyard and is left alone.',
+        ? 'Their share password and server account are deleted.'
+        : 'Their share password is deleted. Their server account stays.',
       'Delete user',
     );
     if (!ok) return;
@@ -134,17 +134,17 @@
 <div class="heading">
   <div>
     <h1>Share users</h1>
-    <p>Accounts for signing in to SMB shares. They cannot sign in to diskyard or to the server.</p>
+    <p>Accounts for SMB shares only. They can’t sign in to diskyard or the server.</p>
   </div>
 </div>
 
 {#if data.users === null && data.status && !data.status.samba.installed}
   <div class="empty">
-    <h3>Samba is not installed</h3>
-    <p class="muted">Share users are for SMB shares. Install Samba to add them.</p>
+    <h3>Samba isn’t installed</h3>
+    <p class="muted">Install Samba to add share users.</p>
   </div>
 {:else if data.users === null}
-  <div class="notice"><strong>Share users could not be read.</strong><span>{data.usersError}</span></div>
+  <div class="notice"><strong>Couldn’t load share users.</strong><span>{data.usersError}</span></div>
 {:else}
   {#if canChange()}
   <form class="inline-form" onsubmit={add}>
@@ -166,7 +166,7 @@
         <div class="row">
           {#if u.unsupported}
             <div class="who"><b>{u.name}</b>
-              <small>diskyard only manages lowercase names, so this account is shown and left alone.</small>
+              <small>Only lowercase names can be managed here.</small>
             </div>
           {:else}
             <div class="who"><b>{u.name}</b>
@@ -189,7 +189,7 @@
       {/each}
     </div>
   {:else}
-    <p class="muted">No users yet. Add one above, then give them access from a share.</p>
+    <p class="muted">No users yet. Add one, then give them access from a share.</p>
   {/if}
 {/if}
 
@@ -204,7 +204,7 @@
   <Modal kind="confirm" label={`Link ${linking} to a person`} onclose={() => (linking = null)}>
     <form onsubmit={link}>
       <h2>Link {linking} to a person</h2>
-      <p>The person with this email at {provider} can then sign in to diskyard and set this share user's password themselves. Nothing else about the share user changes.</p>
+      <p>They can then sign in with {provider} and set this user’s password themselves.</p>
       <label class="field"><span>Their email at {provider}</span>
         <input bind:value={email} type="email" autocomplete="off" spellcheck="false" required />
       </label>
@@ -221,7 +221,7 @@
   <Modal kind="confirm" label={`New password for ${changing}`} onclose={() => (changing = null)}>
     <form onsubmit={change}>
       <h2>New password for {changing}</h2>
-      <p>Devices that connect as this user need the new password from now on.</p>
+      <p>Devices that connect as this user will need the new password.</p>
       <label class="field"><span>New password</span>
         <input bind:value={newPassword} type="password" autocomplete="new-password" required minlength="8" />
       </label>

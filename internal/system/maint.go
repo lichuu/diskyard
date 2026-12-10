@@ -117,7 +117,7 @@ func ParseMaintInstance(s string) (kind, op, name string, err error) {
 	kind, rest, ok1 := strings.Cut(s, "-")
 	op, name, ok2 := strings.Cut(rest, "-")
 	if !ok1 || !ok2 || !ValidPoolName(kind, name) || !OperationFits(kind, op) {
-		return "", "", "", fmt.Errorf("%q is not a pool operation; give KIND-OPERATION-POOL, for example zfs-scrub-tank", s)
+		return "", "", "", fmt.Errorf("%q isn't a pool operation. Use KIND-OPERATION-POOL, such as zfs-scrub-tank", s)
 	}
 	return kind, op, name, nil
 }
@@ -178,7 +178,7 @@ func ValidateMaintenance(list []MaintenanceConfig) error {
 			where += " (" + m.Pool + " " + m.Operation + ")"
 		}
 		if !ValidZFSPoolName(m.Pool) && !ValidMDName(m.Pool) {
-			return fmt.Errorf("%s: pool %q is not a pool name: give a ZFS pool's name, an md array's kernel name such as md0, or snapraid", where, m.Pool)
+			return fmt.Errorf("%s: pool %q must be a ZFS pool, an md array such as md0, or snapraid", where, m.Pool)
 		}
 		switch m.Operation {
 		case OpScrub, OpCheck, OpSync:
@@ -325,7 +325,7 @@ func mdAttrPath(root, name, attr string) (string, error) {
 		return "", fmt.Errorf("%q is not an md array's name", name)
 	}
 	if !mdAttrs[attr] {
-		return "", fmt.Errorf("diskyard does not use the md attribute %q", attr)
+		return "", fmt.Errorf("the md attribute %q isn't allowed", attr)
 	}
 	sys, err := filepath.EvalSymlinks(filepath.Join(root, "/sys"))
 	if err != nil {
@@ -340,7 +340,7 @@ func mdAttrPath(root, name, attr string) (string, error) {
 	}
 	md := filepath.Dir(real)
 	if !strings.HasPrefix(real, sys+"/") || filepath.Base(real) != attr || filepath.Base(md) != "md" || filepath.Base(filepath.Dir(md)) != name {
-		return "", fmt.Errorf("/sys/block/%s/md/%s does not lead to that array's attribute; not touching it", name, attr)
+		return "", fmt.Errorf("/sys/block/%s/md/%s doesn't lead to that array's attribute, so it was left alone", name, attr)
 	}
 	return real, nil
 }
@@ -376,7 +376,7 @@ func ReadMDAttr(root, name, attr string) (string, error) {
 // following a final link and without creating it.
 func WriteMDSyncAction(root, name, action string) error {
 	if action != "check" && action != "idle" {
-		return fmt.Errorf("refusing to write %q to sync_action: diskyard writes only check or idle", action)
+		return fmt.Errorf("refusing to write %q to sync_action: only check and idle are allowed", action)
 	}
 	p, err := mdAttrPath(root, name, "sync_action")
 	if err != nil {
@@ -391,7 +391,7 @@ func WriteMDSyncAction(root, name, action string) error {
 		err = cerr
 	}
 	if err != nil {
-		return scrubRoot(root, fmt.Errorf("could not write %s to /sys/block/%s/md/sync_action: %w", action, name, err))
+		return scrubRoot(root, fmt.Errorf("couldn't write %s to /sys/block/%s/md/sync_action: %w", action, name, err))
 	}
 	return nil
 }

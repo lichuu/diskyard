@@ -172,7 +172,7 @@ func Held(dir string) bool { return sched.Held(dir) }
 
 // Interrupted is the error of a run whose record says running but whose
 // lock nobody holds: the process ended without finishing its record.
-const Interrupted = "interrupted: the run ended without finishing (the host restarted, or the process was killed)"
+const Interrupted = "interrupted: the run didn't finish (the server restarted or the process was killed)"
 
 // Effective returns r as it stands, with a running record whose lock is not
 // held reported as failed and interrupted.

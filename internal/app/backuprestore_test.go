@@ -99,11 +99,11 @@ func TestBackupRestoreBrowse(t *testing.T) {
 	}
 	// Refusals: not in the snapshot, a file, a bad id, a bad path, Borg.
 	_, err = f.app.BackupFiles(ctx, "offsite", brSnap, docs+"/nothing")
-	wantCode(t, err, CodeNotFound, "is not in this snapshot")
+	wantCode(t, err, CodeNotFound, "isn't in this snapshot")
 	_, err = f.app.BackupFiles(ctx, "offsite", brSnap, docs+"/report.odt")
-	wantCode(t, err, CodeInvalid, "is not a folder")
+	wantCode(t, err, CodeInvalid, "isn't a folder")
 	_, err = f.app.BackupFiles(ctx, "offsite", "--repo=/x", "/")
-	wantCode(t, err, CodeInvalid, "is not a restic snapshot id")
+	wantCode(t, err, CodeInvalid, "isn't a restic snapshot ID")
 	_, err = f.app.BackupFiles(ctx, "offsite", brSnap, docs+"/../etc")
 	wantCode(t, err, CodeInvalid)
 	_, err = f.app.BackupFiles(ctx, "local", brSnap, "/")
@@ -122,7 +122,7 @@ func TestBackupRestoreFlow(t *testing.T) {
 	}
 	if rec.Outcome != RestoreOK || rec.Name != "report (from backup 2026-03-01 "+time.Date(2026, 3, 1, 2, 0, 0, 0, time.UTC).Local().Format("15-04")+").odt" ||
 		rec.To != docs || rec.Share != "docs" || rec.Kind != system.EntryFile || rec.By != "alice" || rec.Bytes == nil || *rec.Bytes != 4 ||
-		!strings.Contains(rec.Result, "beside the one there now") || rec.Staging != "" {
+		!strings.Contains(rec.Result, "next to the existing one") || rec.Staging != "" {
 		t.Fatalf("%+v", rec)
 	}
 	if b, _ := os.ReadFile(filepath.Join(docs, "report.odt")); string(b) != "now" {
@@ -137,7 +137,7 @@ func TestBackupRestoreFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec, err = f.app.StartBackupRestore(actx, "offsite", "latest", docs+"/Letters", into)
-	if err != nil || rec.Name != "Letters" || rec.Kind != system.EntryFolder || rec.Snapshot != brSnap || rec.Result != "Put Letters back in "+into+"." {
+	if err != nil || rec.Name != "Letters" || rec.Kind != system.EntryFolder || rec.Snapshot != brSnap || rec.Result != "Restored Letters to "+into+"." {
 		t.Fatalf("%+v %v", rec, err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(into, "Letters", "Bank.pdf")); string(b) != "bank" {
@@ -173,13 +173,13 @@ func TestBackupRestoreFlow(t *testing.T) {
 		{"offsite", brSnap, "/", "", CodeInvalid, "not the whole backup"},
 		{"offsite", brSnap, docs + "/../x", "", CodeInvalid, ""},
 		{"offsite", brSnap, "relative/path", "", CodeInvalid, ""},
-		{"offsite", brSnap, docs + "/nothing", "", CodeNotFound, "is not in this snapshot"},
-		{"offsite", "nothex!", docs + "/report.odt", "", CodeInvalid, "is not a restic snapshot id"},
-		{"offsite", brSnap, docs + "/report.odt", "/etc", CodeInvalid, "is not in a share"},
-		{"offsite", brSnap, docs + "/report.odt", outside, CodeInvalid, "is not in a share"},
-		{"offsite", brSnap, docs + "/report.odt", docs + "/../docs", CodeInvalid, "is not a folder path"},
+		{"offsite", brSnap, docs + "/nothing", "", CodeNotFound, "isn't in this snapshot"},
+		{"offsite", "nothex!", docs + "/report.odt", "", CodeInvalid, "isn't a restic snapshot ID"},
+		{"offsite", brSnap, docs + "/report.odt", "/etc", CodeInvalid, "isn't in a share"},
+		{"offsite", brSnap, docs + "/report.odt", outside, CodeInvalid, "isn't in a share"},
+		{"offsite", brSnap, docs + "/report.odt", docs + "/../docs", CodeInvalid, "isn't a full folder path"},
 		{"offsite", brSnap, docs + "/report.odt", docs + "/nofolder", CodeInvalid, "does not exist"},
-		{"offsite", brSnap, "/srv/elsewhere/x.txt", "", CodeInvalid, "choose a folder in a share"},
+		{"offsite", brSnap, "/srv/elsewhere/x.txt", "", CodeInvalid, "Choose a folder in a share"},
 		{"local", brSnap, docs + "/report.odt", "", CodeInvalid, "Borg"},
 	} {
 		_, err := f.app.StartBackupRestore(actx, tt.name, tt.snap, tt.path, tt.to)
@@ -245,7 +245,7 @@ func TestBackupRestoreOneAtATimeAndLeftover(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = f.app.StartBackupRestore(ctx, "offsite", brSnap, docs+"/report.odt", "")
-	wantCode(t, err, CodeRunning, "is going on")
+	wantCode(t, err, CodeRunning, "already running")
 	unlock()
 	// Killed: it reads as failed after a while, and its private folder is
 	// removed by the next restore.
@@ -257,7 +257,7 @@ func TestBackupRestoreOneAtATimeAndLeftover(t *testing.T) {
 		Started: time.Now().Add(-time.Hour).UTC(), Outcome: RestoreRunning, Staging: filepath.Join(docs, staging)}); err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := f.app.LatestBackupRestore(ctx, "offsite"); r.Outcome != RestoreFailed || !strings.Contains(r.Result, "ended without finishing") || r.Staging != "" {
+	if r, _ := f.app.LatestBackupRestore(ctx, "offsite"); r.Outcome != RestoreFailed || !strings.Contains(r.Result, "was interrupted") || r.Staging != "" {
 		t.Errorf("%+v", r)
 	}
 	if rec, err := f.app.StartBackupRestore(ctx, "offsite", brSnap, docs+"/report.odt", ""); err != nil || rec.Outcome != RestoreOK {
@@ -347,7 +347,7 @@ func TestBackupRestoreStopAndLimit(t *testing.T) {
 		return r.Outcome == RestoreFailed && !sched.Held(f.app.backupRestoreDir("offsite"))
 	})
 	r, _ := f.app.LatestBackupRestore(ctx, "offsite")
-	if r.Result != "The restore was stopped by bob before it finished. Nothing was put in place." {
+	if r.Result != "bob stopped the restore. Nothing was restored." {
 		t.Errorf("%q", r.Result)
 	}
 	if staged() {

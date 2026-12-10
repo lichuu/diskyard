@@ -47,9 +47,9 @@ func invalid(format string, a ...any) error {
 	return &Error{Code: CodeInvalid, Msg: fmt.Sprintf(format, a...)}
 }
 
-var errStale = &Error{Code: CodeStale, Msg: "The shares were changed somewhere else since they were read. Load them again and retry."}
+var errStale = &Error{Code: CodeStale, Msg: "The shares changed since you loaded them. Reload and try again."}
 
-var errBusy = &Error{Code: CodeBusy, Msg: "Another diskyard command is making changes. Try again in a moment."}
+var errBusy = &Error{Code: CodeBusy, Msg: "Another change is in progress. Try again in a moment."}
 
 // latest is the revision the command line passes: it reads the revision
 // itself, under the lock, so there is nothing stale to refuse. It is never
@@ -203,7 +203,7 @@ func (a *App) lock(ctx context.Context) (unlock func(), err error) {
 		return nil, errBusy
 	}
 	if err != nil {
-		return nil, &Error{Code: CodeInternal, Msg: "The lock file beside the stored shares could not be used: " + a.Sys.Scrub(err.Error())}
+		return nil, &Error{Code: CodeInternal, Msg: "Couldn't lock the stored shares: " + a.Sys.Scrub(err.Error())}
 	}
 	a.mu.Lock()
 	return func() {
@@ -236,7 +236,7 @@ func (a *App) load() (model.State, error) {
 	if err != nil {
 		// The path and parse position help the admin fix the file and say
 		// nothing about anything else.
-		return st, &Error{Code: CodeInternal, Msg: "The stored shares could not be read: " + a.Sys.Scrub(err.Error())}
+		return st, &Error{Code: CodeInternal, Msg: "Couldn't read the stored shares: " + a.Sys.Scrub(err.Error())}
 	}
 	return st, nil
 }
@@ -296,7 +296,7 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 	if err := a.Store.Save(next); err != nil {
 		// The files are now ahead of the state; Status shows that as drift
 		// and Re-apply puts the files back in line with what is stored.
-		return Result{}, &Error{Code: CodeInternal, Msg: "The change was applied to the host but could not be saved (" + a.Sys.Scrub(err.Error()) + "); the files now differ from the stored shares; write them again (Write the files again in the web console, or diskyard apply)."}
+		return Result{}, &Error{Code: CodeInternal, Msg: "The change was applied but couldn't be saved (" + a.Sys.Scrub(err.Error()) + "). Choose Rewrite files in the web console, or run diskyard apply."}
 	}
 	if warnings == nil {
 		warnings = []string{}
@@ -326,7 +326,7 @@ func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) er
 		return &Error{Code: CodeInternal, Msg: err.Error()}
 	}
 	if clash != "" && !adopting {
-		return invalid("%s already has a section [%s] that diskyard did not write; pick another name or remove that section.", a.Sys.Cfg.SambaMain, clash)
+		return invalid("%s already has a section [%s] that diskyard didn't write. Pick another name or remove that section.", a.Sys.Cfg.SambaMain, clash)
 	}
 	if err := a.checkExtraAccounts(ctx, sh); err != nil {
 		return err
@@ -337,7 +337,7 @@ func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) er
 			return hostError(err)
 		}
 		if !ok {
-			return invalid("Share %q: force user %q is not an account on this host.", sh.Name, u)
+			return invalid("Share %q: force user %q isn't an account on the server.", sh.Name, u)
 		}
 	}
 	if g := sh.SMB.ForceGroup; g != "" {
@@ -346,7 +346,7 @@ func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) er
 			return hostError(err)
 		}
 		if !ok {
-			return invalid("Share %q: force group %q is not a group on this host.", sh.Name, g)
+			return invalid("Share %q: force group %q isn't a group on the server.", sh.Name, g)
 		}
 	}
 	if len(sh.SMB.Users) == 0 {
@@ -362,7 +362,7 @@ func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) er
 	}
 	for _, u := range sh.SMB.UsersOf("") {
 		if !have[u] {
-			return invalid("Share %q: %q is not a share user; add the user first.", sh.Name, u)
+			return invalid("Share %q: %q isn't a share user. Add the user first.", sh.Name, u)
 		}
 	}
 	return nil
@@ -373,7 +373,7 @@ func pathError(sh *model.Share, err error) error {
 	var missing *system.MissingPathError
 	if errors.As(err, &missing) {
 		return &Error{Code: CodeInvalid,
-			Msg:    fmt.Sprintf("Share %q: the folder %s does not exist; create it first.", sh.Name, missing.Path),
+			Msg:    fmt.Sprintf("Share %q: the folder %s doesn't exist. Create it first.", sh.Name, missing.Path),
 			Detail: map[string]string{"missingFolder": missing.Path}}
 	}
 	return invalid("Share %q: %s", sh.Name, err)
@@ -392,7 +392,7 @@ func (a *App) CreateShareLatest(ctx context.Context, sh model.Share) (Result, er
 func (a *App) createShare(ctx context.Context, revision int, sh model.Share) (Result, error) {
 	return a.mutate(ctx, "share.create", sh.Name, revision, func(st model.State) (model.State, *model.Share, error) {
 		if st.Find(sh.Name) >= 0 {
-			return st, nil, invalid("A share named %q already exists (names are case-insensitive).", sh.Name)
+			return st, nil, invalid("A share named %q already exists. Names are case-insensitive.", sh.Name)
 		}
 		if err := a.checkLimits(ctx, &st, false); err != nil {
 			return st, nil, err
@@ -448,7 +448,7 @@ func (a *App) updateShare(ctx context.Context, revision int, name string, edit f
 			return st, nil, err
 		}
 		if j := st.Find(sh.Name); j >= 0 && j != i {
-			return st, nil, invalid("A share named %q already exists (names are case-insensitive).", sh.Name)
+			return st, nil, invalid("A share named %q already exists. Names are case-insensitive.", sh.Name)
 		}
 		st.Shares[i] = sh
 		after = sh
@@ -520,7 +520,7 @@ func (a *App) reapplyLocked(ctx context.Context, revision int) (Result, error) {
 		return Result{}, err
 	}
 	if err := cur.Validate(); err != nil {
-		return Result{}, invalid("The stored shares are not valid, so they were not applied: %s", err)
+		return Result{}, invalid("The stored shares aren't valid, so they weren't applied: %s", err)
 	}
 	warnings, err := a.Sys.Apply(ctx, &cur)
 	if err != nil {
@@ -671,7 +671,7 @@ func (a *App) DeleteUser(ctx context.Context, name string) error {
 			return err
 		}
 		if using := st.SharesUsing(name); len(using) > 0 {
-			return &Error{Code: CodeInUse, Msg: fmt.Sprintf("%q is still listed on these shares: %s. Remove the user from them first.", name, strings.Join(using, ", "))}
+			return &Error{Code: CodeInUse, Msg: fmt.Sprintf("%q is still on these shares: %s. Remove the user from them first.", name, strings.Join(using, ", "))}
 		}
 		if err := a.Sys.DeleteUser(ctx, name); err != nil {
 			return hostError(err)
@@ -779,7 +779,7 @@ func (a *App) Restore(ctx context.Context, restore func(ctx context.Context, rev
 		}
 		next := cur.Revision + 1
 		if err := restore(ctx, next); err != nil {
-			return Result{}, &Error{Code: CodeInternal, Msg: "Could not restore the host: " + a.Sys.Scrub(err.Error())}
+			return Result{}, &Error{Code: CodeInternal, Msg: "Couldn't restore the server: " + a.Sys.Scrub(err.Error())}
 		}
 		return Result{Revision: next, Warnings: []string{}}, nil
 	})

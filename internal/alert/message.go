@@ -89,7 +89,7 @@ func compose(host string, events []Event) message {
 
 // testText is the sentence of the message Test sends.
 func testText(host string) string {
-	return "This is a test alert from diskyard on " + CleanText(host, "this server") + ". If you can read it, alerts reach you here; nothing needs attention."
+	return "Test alert from diskyard on " + CleanText(host, "this server") + ". Alerts reach you here."
 }
 
 // utf16Len counts the way Discord and Slack do (JavaScript string length).

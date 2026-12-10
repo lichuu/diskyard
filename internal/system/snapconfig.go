@@ -114,7 +114,7 @@ func ValidateSnapshots(list []SnapshotConfig) error {
 			any = any || n > 0
 		}
 		if !any {
-			return fmt.Errorf("%s: keep must keep at least one period: give frequent, hourly, daily, weekly or monthly a count above 0", where)
+			return fmt.Errorf("%s: keep needs at least one period above 0 (frequent, hourly, daily, weekly or monthly)", where)
 		}
 		if c.At != "" && !atRe.MatchString(c.At) {
 			return fmt.Errorf("%s: at must be a time of day as HH:MM (00:00 to 23:59), got %q", where, c.At)
@@ -123,7 +123,7 @@ func ValidateSnapshots(list []SnapshotConfig) error {
 			return fmt.Errorf("%s: weekday must be mon, tue, wed, thu, fri, sat or sun, got %q", where, c.Weekday)
 		}
 		if c.DayOfMonth != 0 && (c.DayOfMonth < 1 || c.DayOfMonth > 28) {
-			return fmt.Errorf("%s: day_of_month must be 1 to 28 (every month has those), got %d", where, c.DayOfMonth)
+			return fmt.Errorf("%s: day_of_month must be 1 to 28, got %d", where, c.DayOfMonth)
 		}
 		key := strings.ToLower(c.Share)
 		if seen[key] {

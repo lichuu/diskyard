@@ -49,11 +49,11 @@
   onDestroy(onLive('replication', readReplica));
   function replicaWords(r: Replication): [string, boolean] {
     if (r.reason) return [r.reason, true];
-    if (r.running) return ['a run is going on now', false];
+    if (r.running) return ['running now', false];
     if (!r.lastRun) return ['not run yet', false];
     const o = r.lastRun.outcome;
-    if (o === 'failed') return [`the last run failed, ${ago(r.lastRun.started)}`, true];
-    if (r.behind) return [`behind; the last run was ${ago(r.lastRun.started)}`, true];
+    if (o === 'failed') return [`last run failed ${ago(r.lastRun.started)}`, true];
+    if (r.behind) return [`behind, last run ${ago(r.lastRun.started)}`, true];
     return [`last run ${ago(r.lastRun.started)}${o === 'stopped' ? ', stopped' : ''}`, false];
   }
 
@@ -134,7 +134,7 @@
     const into = folder ? folder.slice(folder.lastIndexOf('/') + 1) : share;
     const ok = await confirm(
       `Restore ${e.name}?`,
-      `${e.name} from ${dayTime(files?.taken ?? s.created)} will be put back in ${into}. Nothing that is there now is changed.`,
+      `The copy from ${dayTime(files?.taken ?? s.created)} goes into ${into}. Restoring never replaces existing files.`,
       'Restore',
     );
     if (!ok) return;
@@ -149,7 +149,7 @@
   const list = $derived(view?.snapshots ?? []);
   const periods: Record<string, string> = { frequent: 'Every 15 minutes', hourly: 'Hourly', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
   const kindOf = (s: Snapshot) =>
-    s.origin === 'manual' ? 'Taken by hand' : s.origin === 'scheduled' ? periods[s.keptAs || s.period] ?? 'Scheduled' : 'Made by something else';
+    s.origin === 'manual' ? 'Manual' : s.origin === 'scheduled' ? periods[s.keptAs || s.period] ?? 'Scheduled' : 'Made by another tool';
   const tone: Record<string, string> = { ok: 'healthy', warning: 'degraded', failed: 'failed', running: 'unknown' };
   const words: Record<string, string> = { ok: 'Worked', warning: 'Worked, with a warning', failed: 'Failed', running: 'Running' };
 
@@ -172,7 +172,7 @@
   async function remove(s: Snapshot) {
     const ok = await confirm(
       `Delete the snapshot from ${whenShort(s.created)}?`,
-      `The files as they were then can no longer be brought back from it${s.usedBytes ? `, and about ${bytes(s.usedBytes)} is freed` : ''}. The files in the share now are not touched.`,
+      `You won’t be able to restore from it${s.usedBytes ? `. Frees about ${bytes(s.usedBytes)}` : ''}.`,
       'Delete snapshot',
     );
     if (!ok) return;
@@ -211,7 +211,7 @@
     {#if error}
       <p class="error">{error}</p>
     {:else if !view || !vol}
-      <p class="muted">Reading the snapshots…</p>
+      <p class="muted">Loading snapshots…</p>
     {:else if browsing}
       {@const taken = files?.taken ?? browsing.created}
       {@const parts = folder ? folder.split('/') : []}
@@ -241,9 +241,9 @@
       {#if filesError}
         <p class="error">{filesError}</p>
       {:else if !files}
-        <p class="muted">Reading the snapshot…</p>
+        <p class="muted">Loading…</p>
       {:else if !files.entries?.length}
-        <p class="muted">This folder is empty in the snapshot.</p>
+        <p class="muted">Empty folder.</p>
       {:else}
         <ul class="snaplist filelist">
           {#each files.entries as e (e.name)}
@@ -285,23 +285,23 @@
           {#if sn.schedule && sn.nextRun}<p class="small muted">Next {until(sn.nextRun)}</p>{/if}
         </div>
         {#if canChange() && sn.canSnapshot}
-          <button class="btn" type="button" disabled={busy || sn.running} onclick={take}>{busy ? 'Taking a snapshot…' : 'Take a snapshot now'}</button>
+          <button class="btn" type="button" disabled={busy || sn.running} onclick={take}>{busy ? 'Taking snapshot…' : 'Take snapshot'}</button>
         {/if}
       </div>
       {#if replica}
         {@const [w, bad] = replicaWords(replica)}
         <p class="small replline {bad ? 'bad' : 'muted'}">Replicated to <span class="path">{replica.targetText}</span>: {w}. <a href="#/backups">See replication</a></p>
       {:else if replica === null && canChange() && sn.canSnapshot}
-        <p class="small muted replline">Not replicated to another server. <a href="#/backups">Set it up on the Backups page</a></p>
+        <p class="small muted replline">Not replicated. <a href="#/backups">Set up replication</a></p>
       {/if}
       {#if sn.startError}<p class="small bad">{sn.startError}</p>{/if}
       {#if sn.listError}<p class="small bad">{sn.listError}</p>{/if}
-      {#if sn.lastRun && !['ok', 'running'].includes(sn.lastRun.outcome)}<p class="small bad">The last scheduled run {sn.lastRun.outcome === 'failed' ? 'failed' : 'had a warning'}: {sn.lastRun.result}</p>{/if}
-      {#if latest?.outcome === 'running'}<p class="small muted" aria-live="polite">Restoring {latest.path} from the snapshot of {whenShort(latest.taken ?? latest.started)}…</p>{/if}
+      {#if sn.lastRun && !['ok', 'running'].includes(sn.lastRun.outcome)}<p class="small bad">Last scheduled run {sn.lastRun.outcome === 'failed' ? 'failed' : 'had a warning'}: {sn.lastRun.result}</p>{/if}
+      {#if latest?.outcome === 'running'}<p class="small muted" aria-live="polite">Restoring {latest.path} from {whenShort(latest.taken ?? latest.started)}…</p>{/if}
 
       <details>
-        <summary>Getting a file back</summary>
-        <p>Each snapshot holds the files as they were then. {canChange() ? 'Browse one to put a file or folder back, or copy' : 'Copy'} what you need out of one; diskyard never rolls a share back.</p>
+        <summary>Restoring files</summary>
+        <p>{canChange() ? 'Browse a snapshot to restore files, or copy them from here:' : 'Copy files from here:'}</p>
         <dl class="facts">
           <dt>On the server</dt><dd><span class="path">{vol.path}/{vol.snapshotDir}</span></dd>
           {#if vol.previousVersions.enabled}<dt>Over SMB</dt><dd>{vol.previousVersions.where}</dd>{/if}
@@ -315,7 +315,7 @@
             <li>
               <span class="when">{whenShort(s.created)}{#if s.origin === 'other'}<small class="path">{s.name}</small>{/if}</span>
               <span class="kind muted">{kindOf(s)}</span>
-              <span class="holds muted" title="What deleting only this snapshot would free">{s.usedBytes != null ? bytes(s.usedBytes) : ''}</span>
+              <span class="holds muted" title="Space freed by deleting this snapshot">{s.usedBytes != null ? bytes(s.usedBytes) : ''}</span>
               <span class="act">
                 {#if canChange()}
                   <button class="btn quiet" type="button" aria-label={`Browse the snapshot from ${whenShort(s.created)}`} onclick={() => open(s, '')}>Browse</button>
@@ -327,7 +327,7 @@
             </li>
           {/each}
         </ul>
-        <p class="muted small">Scheduled snapshots go as newer ones come. One taken by hand stays until you delete it. Size is what deleting it alone would free.</p>
+        <p class="muted small">Scheduled snapshots expire as new ones are taken. Manual ones stay until you delete them.</p>
       {/if}
 
       <details ontoggle={history}>
@@ -335,7 +335,7 @@
         <SnapshotSchedule {share} volume={vol} onchange={(v) => { if (view) view.volume = v; runs = v.snapshots.schedule ? (runs ?? []) : null; onchange?.(v); }} />
         {#if sn.schedule}
           {#if !runs}
-            <p class="muted">Reading the history…</p>
+            <p class="muted">Loading history…</p>
           {:else if !runs.length}
             <p class="muted">Nothing has run yet.</p>
           {:else}
@@ -344,7 +344,7 @@
               <tbody>
                 {#each runs as r (r.started)}
                   <tr>
-                    <td>{whenShort(r.started)}{r.trigger === 'catch-up' ? ', caught up' : ''}</td>
+                    <td>{whenShort(r.started)}{r.trigger === 'catch-up' ? ', catch-up' : ''}</td>
                     <td><span class="state {tone[r.outcome] ?? 'unknown'}">{words[r.outcome] ?? r.outcome}</span></td>
                     <td>{r.finished ? took(r.durationSeconds) : ''}</td>
                     <td class="muted">{r.result}</td>
@@ -354,7 +354,7 @@
             </table>
           {/if}
           {#if log?.text}
-            {#if log.truncated}<p class="muted small">Only the end of the log is shown.</p>{/if}
+            {#if log.truncated}<p class="muted small">Showing the end of the log.</p>{/if}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
             <pre class="logtext" tabindex="0" aria-label="Log">{log.text}</pre>
           {/if}

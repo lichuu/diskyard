@@ -81,10 +81,10 @@ func dialPublicOnly(_, address string, _ syscall.RawConn) error {
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil || !publicAddress(ip) {
-		return fmt.Errorf("%s is not a public address", host)
+		return fmt.Errorf("%s isn't a public address", host)
 	}
 	if port != "443" {
-		return fmt.Errorf("port %s is not 443", port)
+		return fmt.Errorf("port %s isn't 443", port)
 	}
 	return nil
 }
@@ -118,13 +118,13 @@ func (e metadataError) Error() string { return e.msg }
 // client changes takes effect at its next request.
 func (s *Server) clientFromMetadata(r *http.Request, id string) (app.OAuthClient, error) {
 	if err := app.CheckClientMetadataURL(id); err != nil {
-		return app.OAuthClient{}, metadataError{"The app's client id is a web address diskyard will not read: " + err.Error() + "."}
+		return app.OAuthClient{}, metadataError{"The app's client id isn't an address that can be fetched: " + err.Error() + "."}
 	}
 	if ok, _, global := s.oauth.fetches.allow(s.Now(), limitKey(s.clientAddr(r)), fetchPerMinute, fetchPerMinuteAll); !ok {
 		if global {
-			return app.OAuthClient{}, metadataError{"Too many apps are connecting at once; try again in a minute."}
+			return app.OAuthClient{}, metadataError{"Too many apps are connecting. Try again in a minute."}
 		}
-		return app.OAuthClient{}, metadataError{"Too many apps are connecting from this address; try again in a minute."}
+		return app.OAuthClient{}, metadataError{"Too many apps are connecting from this address. Try again in a minute."}
 	}
 	client := s.MetadataClient
 	if client == nil {
@@ -139,7 +139,7 @@ func (s *Server) clientFromMetadata(r *http.Request, id string) (app.OAuthClient
 		if errors.As(err, &me) {
 			return app.OAuthClient{}, err
 		}
-		return app.OAuthClient{}, metadataError{"diskyard could not read the app's description at " + id + ". Try again; if it keeps failing, the app's publisher has a problem."}
+		return app.OAuthClient{}, metadataError{"Couldn't load the app's description at " + id + ". Try again later."}
 	}
 	return c, nil
 }
@@ -166,7 +166,7 @@ func fetchMetadata(ctx context.Context, client *http.Client, id string) (app.OAu
 		return app.OAuthClient{}, err
 	}
 	if len(data) > maxMetadataDoc {
-		return app.OAuthClient{}, metadataError{"The app's description is larger than 5 KiB, the most diskyard reads."}
+		return app.OAuthClient{}, metadataError{"The app's description is larger than 5 KiB."}
 	}
 	var doc struct {
 		ClientID      string   `json:"client_id"`
@@ -178,24 +178,24 @@ func fetchMetadata(ctx context.Context, client *http.Client, id string) (app.OAu
 		ResponseTypes []string `json:"response_types"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return app.OAuthClient{}, metadataError{"The app's description is not valid JSON of the expected types."}
+		return app.OAuthClient{}, metadataError{"The app's description isn't valid JSON of the expected types."}
 	}
 	// A simple string comparison, as the draft asks: the document must name
 	// itself.
 	if doc.ClientID != id {
-		return app.OAuthClient{}, metadataError{"The app's description names another client id than its own address."}
+		return app.OAuthClient{}, metadataError{"The app's description names a client id other than its own address."}
 	}
 	if doc.AuthMethod != "" && doc.AuthMethod != "none" {
-		return app.OAuthClient{}, metadataError{"The app's description asks for client authentication (" + doc.AuthMethod + "); diskyard accepts public clients only."}
+		return app.OAuthClient{}, metadataError{"The app's description asks for client authentication (" + doc.AuthMethod + "). Only public clients are supported."}
 	}
 	if doc.GrantTypes != nil && !contains(doc.GrantTypes, "authorization_code") {
-		return app.OAuthClient{}, metadataError{"The app's description does not use the authorization_code grant."}
+		return app.OAuthClient{}, metadataError{"The app's description doesn't use the authorization_code grant."}
 	}
 	if doc.ResponseTypes != nil && !contains(doc.ResponseTypes, "code") {
-		return app.OAuthClient{}, metadataError{"The app's description does not use response_type code."}
+		return app.OAuthClient{}, metadataError{"The app's description doesn't use response_type code."}
 	}
 	if err := app.CheckOAuthClient(doc.ClientName, doc.ClientURI, doc.RedirectURIs); err != nil {
-		return app.OAuthClient{}, metadataError{"The app's description is not acceptable: " + err.Error() + "."}
+		return app.OAuthClient{}, metadataError{"The app's description isn't acceptable: " + err.Error() + "."}
 	}
 	return app.OAuthClient{ID: id, Name: doc.ClientName, URI: doc.ClientURI, RedirectURIs: doc.RedirectURIs, Metadata: true}, nil
 }

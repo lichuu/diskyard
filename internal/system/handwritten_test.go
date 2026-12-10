@@ -115,7 +115,7 @@ func TestHandWrittenSamba(t *testing.T) {
 		t.Error("smb.conf was changed")
 	}
 	r.Missing = map[string]bool{"testparm": true}
-	if _, _, err := s.HandWrittenSamba(ctx); err == nil || !strings.Contains(err.Error(), "Samba is not installed") {
+	if _, _, err := s.HandWrittenSamba(ctx); err == nil || !strings.Contains(err.Error(), "Samba isn't installed") {
 		t.Errorf("no testparm: %v", err)
 	}
 }
@@ -209,7 +209,7 @@ func TestStartServiceOnTheFakeHost(t *testing.T) {
 	}
 	s.Runner = r
 	r.Missing = map[string]bool{"exportfs": true}
-	if _, err := s.StartService(ctx, ServiceNFS); err == nil || !strings.Contains(err.Error(), "not installed") {
+	if _, err := s.StartService(ctx, ServiceNFS); err == nil || !strings.Contains(err.Error(), "isn't installed") {
 		t.Errorf("not installed: %v", err)
 	}
 }

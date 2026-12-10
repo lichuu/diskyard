@@ -164,7 +164,7 @@ func (s *Server) setOIDCCookie(w http.ResponseWriter, value string, maxAge int) 
 
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.oidcEnabled() {
-		writeError(w, http.StatusNotFound, "not_found", "Single sign-on is not configured.")
+		writeError(w, http.StatusNotFound, "not_found", "Single sign-on isn't configured.")
 		return
 	}
 	// ?authorize=<id>: the person was asked to approve an app and must
@@ -179,7 +179,7 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	for _, p := range []*string{&state, &nonce, &verifier} {
 		if *p, err = oidc.Random(); err != nil {
 			s.Log.Printf("login via oidc from %s: %q", s.clientAddr(r), err.Error())
-			s.oidcFail(w, http.StatusInternalServerError, "Could not start the sign-in; see the server log.")
+			s.oidcFail(w, http.StatusInternalServerError, "Couldn't start the sign-in. See the server log.")
 			return
 		}
 	}
@@ -201,7 +201,7 @@ func providerMessage(err error) string {
 	if errors.As(err, &oe) {
 		return oe.Msg + "."
 	}
-	return "The sign-in could not be completed; see the server log."
+	return "Couldn't complete the sign-in. See the server log."
 }
 
 func truncate(s string) string {
@@ -213,7 +213,7 @@ func truncate(s string) string {
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if !s.oidcEnabled() {
-		writeError(w, http.StatusNotFound, "not_found", "Single sign-on is not configured.")
+		writeError(w, http.StatusNotFound, "not_found", "Single sign-on isn't configured.")
 		return
 	}
 	// The state cookie has done its job whatever happens next.
@@ -223,7 +223,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	c, err := r.Cookie(oidcCookie)
 	if err != nil || c.Value == "" {
 		s.Log.Printf("login via oidc from %s: no sign-in cookie", s.clientAddr(r))
-		s.oidcFail(w, http.StatusBadRequest, "This sign-in was not started in this browser, or it took longer than 10 minutes. Start again.")
+		s.oidcFail(w, http.StatusBadRequest, "This sign-in was not started in this browser, or took longer than 10 minutes. Start again.")
 		return
 	}
 	if state == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
@@ -279,7 +279,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		s.Log.Printf("login via oidc sub=%q email=%q: refused, matches no allow list", claims.Subject, claims.Email)
 		s.recordOIDCFailure(r, &s.oidcForbidden, actor, "forbidden")
-		s.oidcFail(w, http.StatusForbidden, "Your account at "+s.OIDC.Name+" is not allowed to manage this host.")
+		s.oidcFail(w, http.StatusForbidden, "Your account at "+s.OIDC.Name+" is not allowed to sign in here.")
 		return
 	}
 	// The session remembers the person, so the routes under /api/me/ know

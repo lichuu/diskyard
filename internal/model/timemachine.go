@@ -15,12 +15,12 @@ const (
 	// TimeMachineRecycleBinMsg refuses a share with both on: Time Machine
 	// deletes old pieces of its backup all the time, and the recycle bin
 	// would keep every one of them.
-	TimeMachineRecycleBinMsg = "Time Machine and the recycle bin cannot both be on: Time Machine deletes old backups to make room, the recycle bin would keep every deleted piece, and nothing empties it, so the disk fills up. Turn one of them off."
+	TimeMachineRecycleBinMsg = "Time Machine and the recycle bin can't both be on. Turn one of them off."
 	// TimeMachineAccessMsg refuses a Time Machine share anyone may open.
-	TimeMachineAccessMsg = "Time Machine needs each Mac to sign in: choose \"Only people you choose\" (private access) and give the person each Mac backs up as read and write access."
+	TimeMachineAccessMsg = "Time Machine needs private access. Give each Mac's user read and write access."
 	// TimeMachineBeta is the one sentence every place that turns Time
 	// Machine on carries.
-	TimeMachineBeta = "Time Machine support is a beta that has not been tried with a real Mac yet; please report how it goes."
+	TimeMachineBeta = "Time Machine support is a beta and hasn't been tested with a real Mac yet."
 )
 
 // TimeMachineModules are the vfs modules a Time Machine share loads, in
@@ -51,14 +51,14 @@ func (s *SMB) validateTimeMachine() error {
 		return errors.New(TimeMachineAccessMsg)
 	}
 	if len(s.UsersOf(PermRW)) == 0 {
-		return errors.New("Time Machine needs someone to back up as: give at least one person read and write access")
+		return errors.New("Time Machine needs at least one person with read and write access")
 	}
 	if s.RecycleBin {
 		return errors.New(TimeMachineRecycleBinMsg)
 	}
 	// streams_xattr keeps the Mac's metadata in extended attributes.
 	if v, ok := s.Extra["ea support"]; ok && v == "no" {
-		return errors.New("Time Machine keeps each file's Mac metadata in extended attributes, so the extra option \"ea support = no\" cannot be set with it; remove that option")
+		return errors.New("Time Machine needs extended attributes; remove the extra option \"ea support = no\"")
 	}
 	return nil
 }

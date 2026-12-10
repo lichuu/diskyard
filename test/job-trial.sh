@@ -303,11 +303,11 @@ check "API: restoring the big file is accepted" sh -c "cat /tmp/post.out; [ '$co
 for i in $(seq 60); do ls -a /srv/photos | grep -q '^.diskyard-restore' && break; sleep 1; done
 check "it is restoring into a private folder" sh -c 'ls -a /srv/photos | grep -q "^.diskyard-restore" && systemctl is-active diskyard-backup-restore@nightly.service'
 code=$(bpost backups/nightly/restore "{\"snapshot\":\"$SN\",\"path\":\"/srv/photos/one.jpg\"}")
-check "a second restore from the same backup is refused" sh -c "cat /tmp/post.out; [ '$code' = 409 ] && grep -q 'going on' /tmp/post.out"
+check "a second restore from the same backup is refused" sh -c "cat /tmp/post.out; [ '$code' = 409 ] && grep -q 'already running' /tmp/post.out"
 code=$(bpost backups/nightly/restore/stop '{}')
 check "API: stop is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
 wait_restore
-check "the record says who stopped it and that nothing was put in place" brec 'r.get("outcome") == "failed" and "stopped by key:trial-admin" in r.get("result", "") and "Nothing was put in place" in r.get("result", "")'
+check "the record says who stopped it and that nothing was put in place" brec 'r.get("outcome") == "failed" and "key:trial-admin stopped the restore" in r.get("result", "") and "Nothing was restored" in r.get("result", "")'
 refuse "the private folder is gone" sh -c 'ls -a /srv/photos | grep -q "^.diskyard-restore"'
 refuse "nothing of the big file is in the share" sh -c 'ls /srv/photos | grep -q big-restore'
 rm -r /run/systemd/system/diskyard-backup-restore@nightly.service.d; systemctl daemon-reload

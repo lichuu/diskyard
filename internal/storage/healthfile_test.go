@@ -76,7 +76,7 @@ func TestProbeHiddenDisks(t *testing.T) {
 	if rep.Disks[0].Health.Status != "ok" || rep.Disks[1].Health.Error != "Not read: test" {
 		t.Errorf("disks %+v %+v", rep.Disks[0].Health, rep.Disks[1].Health)
 	}
-	if e := rep.Sources[1].Error; e != "the reader said so; could not read the health of 2 of 4 disks; each disk says why" {
+	if e := rep.Sources[1].Error; e != "the reader said so; couldn't read the health of 2 of 4 disks" {
 		t.Errorf("smartctl source %q", e)
 	}
 	if rep.Alerts[0].Key != "storage:smart-reader:stale" || rep.Problems[0] != "Reader stale." {
@@ -121,16 +121,16 @@ func TestParseHealthFileStrict(t *testing.T) {
 		"unknown field":      {strings.Replace(string(good), `"version":1`, `"version":1,"extra":true`, 1), "unknown field"},
 		"unknown disk field": {strings.Replace(string(good), `"name":"sda"`, `"name":"sda","model":"x"`, 1), "unknown field"},
 		"unknown health key": {strings.Replace(string(good), `"status":"ok"`, `"status":"ok","x":1`, 1), "unknown field"},
-		"trailing data":      {string(good) + "{}", "more after"},
-		"not JSON":           {"hello", "not a valid report"},
-		"empty":              {"", "not a valid report"},
-		"array":              {"[]", "not a valid report"},
-		"wrong type":         {strings.Replace(string(good), `"version":1`, `"version":"1"`, 1), "not a valid report"},
+		"trailing data":      {string(good) + "{}", "data after"},
+		"not JSON":           {"hello", "isn't a valid report"},
+		"empty":              {"", "isn't a valid report"},
+		"array":              {"[]", "isn't a valid report"},
+		"wrong type":         {strings.Replace(string(good), `"version":1`, `"version":"1"`, 1), "isn't a valid report"},
 		"version":            {edit(func(h *HealthFile) { h.Version = 2 }), "version 2"},
 		"no time":            {edit(func(h *HealthFile) { h.ReadAt = time.Time{} }), "when it was read"},
 		"future":             {edit(func(h *HealthFile) { h.ReadAt = testNow.Add(time.Hour) }), "in the future"},
-		"bad path":           {edit(func(h *HealthFile) { h.Disks[0].Path = "/dev/sda; rm -rf /" }), "unexpected form"},
-		"relative path":      {edit(func(h *HealthFile) { h.Disks[0].Path = "sda" }), "unexpected form"},
+		"bad path":           {edit(func(h *HealthFile) { h.Disks[0].Path = "/dev/sda; rm -rf /" }), "unexpected path"},
+		"relative path":      {edit(func(h *HealthFile) { h.Disks[0].Path = "sda" }), "unexpected path"},
 		"twice":              {edit(func(h *HealthFile) { h.Disks[1].Path = "/dev/sda" }), "twice"},
 		"no name":            {edit(func(h *HealthFile) { h.Disks[0].Name = "" }), "name or serial"},
 		"control in serial":  {edit(func(h *HealthFile) { h.Disks[0].Serial = "S\n1" }), "name or serial"},
@@ -139,7 +139,7 @@ func TestParseHealthFileStrict(t *testing.T) {
 		"control in error":   {edit(func(h *HealthFile) { h.Disks[1].Health.Error = "a\x1b[31mb" }), "health error"},
 		"long error":         {edit(func(h *HealthFile) { h.Disks[1].Health.Error = strings.Repeat("e", 2001) }), "health error"},
 		"long note":          {edit(func(h *HealthFile) { h.LsblkError = strings.Repeat("e", 2001) }), "note"},
-		"health, no tool":    {edit(func(h *HealthFile) { h.SmartctlInstalled = false }), "not installed"},
+		"health, no tool":    {edit(func(h *HealthFile) { h.SmartctlInstalled = false }), "isn't installed"},
 		"too many disks":     {string(manyJSON), "more than 256 disks"},
 		"too large":          {strings.Repeat(" ", MaxHealthFile) + string(good), "larger than"},
 	} {

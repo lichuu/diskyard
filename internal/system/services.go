@@ -71,16 +71,16 @@ func (e *ServiceError) Error() string { return e.Msg }
 func (s *System) StartService(ctx context.Context, service string) (ServiceStatus, error) {
 	units, label, ok := serviceUnits(service)
 	if !ok {
-		return ServiceStatus{}, &InputError{fmt.Sprintf("There is no service %q; use smb or nfs.", service)}
+		return ServiceStatus{}, &InputError{fmt.Sprintf("There's no service %q. Use smb or nfs.", service)}
 	}
 	st := s.serviceStatus(ctx, service, units)
 	switch {
 	case !st.Installed:
-		return st, &InputError{fmt.Sprintf("%s is not installed, so there is nothing to start; install it first.", label)}
+		return st, &InputError{fmt.Sprintf("%s isn't installed.", label)}
 	case st.Unit == "":
 		return st, &InputError{fmt.Sprintf("%s is installed, but systemd has no unit for it (tried %s).", label, strings.Join(units, ", "))}
 	case strings.HasPrefix(st.Enabled, "masked"):
-		return st, &InputError{fmt.Sprintf("The unit %s is masked, so it cannot be started; run \"systemctl unmask %s\" if that was not meant.", st.Unit, st.Unit)}
+		return st, &InputError{fmt.Sprintf("%s is masked. Run \"systemctl unmask %s\" to allow it to start.", st.Unit, st.Unit)}
 	}
 	res, err := s.Runner.Run(ctx, "systemctl", []string{"enable", "--now", "--", st.Unit}, "")
 	if err != nil {
@@ -95,7 +95,7 @@ func (s *System) StartService(ctx context.Context, service string) (ServiceStatu
 			msg = msg[:300] + "..."
 		}
 		after := s.serviceStatus(ctx, service, units)
-		return after, &ServiceError{fmt.Sprintf("systemd would not start %s: %s. \"journalctl -u %s\" shows why.", st.Unit, msg, st.Unit)}
+		return after, &ServiceError{fmt.Sprintf("systemd couldn't start %s: %s. Run \"journalctl -u %s\" for details.", st.Unit, msg, st.Unit)}
 	}
 	return s.serviceStatus(ctx, service, units), nil
 }
@@ -121,21 +121,21 @@ func (s *System) serviceStatus(ctx context.Context, service string, units []stri
 // once, with the share as it is now; for a deleted share they cannot.
 func (s *System) CloseShare(ctx context.Context, name string) error {
 	if !model.ValidName(name) {
-		return &InputError{fmt.Sprintf("%q is not a share name.", name)}
+		return &InputError{fmt.Sprintf("%q isn't a share name.", name)}
 	}
 	if !s.Runner.Has("smbcontrol") {
-		return errors.New("smbcontrol is not installed, so connections cannot be closed")
+		return errors.New("smbcontrol isn't installed, so connections can't be closed")
 	}
 	res, err := s.Runner.Run(ctx, "smbcontrol", []string{"smbd", "close-share", name}, "")
 	if err != nil {
-		return fmt.Errorf("could not run smbcontrol: %v", err)
+		return fmt.Errorf("couldn't run smbcontrol: %v", err)
 	}
 	if res.Code != 0 {
 		msg := firstLines(s.Scrub(res.Stderr+res.Stdout), 2)
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d", res.Code)
 		}
-		return fmt.Errorf("smbcontrol could not close the share (is smbd running?): %s", msg)
+		return fmt.Errorf("smbcontrol couldn't close the share (is smbd running?): %s", msg)
 	}
 	return nil
 }
@@ -164,15 +164,15 @@ const (
 // field is name, as ParseAudit reads them.
 func (s *System) ShareAudit(ctx context.Context, name, root string, n int) ([]AuditLine, error) {
 	if !model.ValidName(name) {
-		return nil, &InputError{fmt.Sprintf("%q is not a share name.", name)}
+		return nil, &InputError{fmt.Sprintf("%q isn't a share name.", name)}
 	}
 	if !s.Runner.Has("journalctl") {
-		return nil, errors.New("journalctl is not installed, so the audit log cannot be read")
+		return nil, errors.New("journalctl isn't installed, so the audit log can't be read")
 	}
 	res, err := s.Runner.Run(ctx, "journalctl", []string{"--no-pager", "-q", "-o", "json", "--output-fields=MESSAGE",
 		"-t", "smbd_audit", "-n", strconv.Itoa(auditScan)}, "")
 	if err != nil {
-		return nil, fmt.Errorf("could not run journalctl: %v", err)
+		return nil, fmt.Errorf("couldn't run journalctl: %v", err)
 	}
 	if res.Code != 0 && strings.TrimSpace(res.Stdout) == "" {
 		msg := firstLines(s.Scrub(res.Stderr), 2)
@@ -180,7 +180,7 @@ func (s *System) ShareAudit(ctx context.Context, name, root string, n int) ([]Au
 			// journalctl exits 1 when nothing matches on some versions.
 			return []AuditLine{}, nil
 		}
-		return nil, fmt.Errorf("journalctl could not read the journal: %s", msg)
+		return nil, fmt.Errorf("journalctl couldn't read the journal: %s", msg)
 	}
 	return ParseAudit(res.Stdout, name, root, n), nil
 }
@@ -292,7 +292,7 @@ func (s *System) TimeMachineXattrWarnings(path string) []string {
 		return nil
 	}
 	if _, err := syscall.Listxattr(s.HostPath(path), make([]byte, 0)); errors.Is(err, syscall.ENOTSUP) {
-		return []string{fmt.Sprintf("The filesystem under %s does not support extended attributes, where a Time Machine share keeps each file's Mac metadata, so backups will fail there. On ext4, XFS and Btrfs they are on by default; on ZFS set xattr=sa.", path)}
+		return []string{fmt.Sprintf("The filesystem under %s doesn't support extended attributes, so Time Machine backups will fail there. On ZFS, set xattr=sa.", path)}
 	}
 	return nil
 }
@@ -310,10 +310,10 @@ func (s *System) XattrWarnings(path string) []string {
 	var out []string
 	buf := make([]byte, 0)
 	if _, err := syscall.Listxattr(real, buf); errors.Is(err, syscall.ENOTSUP) {
-		out = append(out, fmt.Sprintf("The filesystem under %s does not support extended attributes, where Windows permissions are kept; Windows will not be able to save the permissions it sets. On ext4 and XFS they are on by default; on ZFS set xattr=sa.", path))
+		out = append(out, fmt.Sprintf("The filesystem under %s doesn't support extended attributes, so Windows can't save permissions there. On ZFS, set xattr=sa.", path))
 	}
 	if _, err := syscall.Getxattr(real, "system.posix_acl_access", buf); errors.Is(err, syscall.ENOTSUP) {
-		out = append(out, fmt.Sprintf("The filesystem under %s does not support POSIX ACLs, which Samba maps Windows permissions onto. On ext4 and XFS they are on by default; on ZFS set acltype=posixacl.", path))
+		out = append(out, fmt.Sprintf("The filesystem under %s doesn't support POSIX ACLs, which Samba needs for Windows permissions. On ZFS, set acltype=posixacl.", path))
 	}
 	return out
 }

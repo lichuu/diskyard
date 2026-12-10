@@ -29,18 +29,18 @@ func probeNFS(fsys FS) ([]NFSClient, Source, []string) {
 
 	if _, err := fsys.ReadDir(nfsdDir); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			src.Error = "The NFS server is not loaded on this host, so no NFS clients can be connected."
+			src.Error = "The NFS server isn't loaded."
 		} else {
-			src.Error = fmt.Sprintf("Could not read %s, so NFS clients cannot be listed: %v", nfsdDir, err)
+			src.Error = fmt.Sprintf("Couldn't read %s: %v", nfsdDir, err)
 		}
 		return list, src, nil
 	}
 	ids, err := fsys.ReadDir(clientsDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			src.Error = "The NFS server's client list is not available (" + clientsDir + " is missing). Either the NFS server is not running or the kernel is older than 5.3, which cannot list clients."
+			src.Error = "Can't list NFS clients: " + clientsDir + " is missing. The NFS server isn't running, or the kernel is older than 5.3."
 		} else {
-			src.Error = fmt.Sprintf("Could not read %s, so NFS clients cannot be listed: %v", clientsDir, err)
+			src.Error = fmt.Sprintf("Couldn't read %s: %v", clientsDir, err)
 		}
 		return list, src, nil
 	}
@@ -77,7 +77,7 @@ func probeNFS(fsys FS) ([]NFSClient, Source, []string) {
 		if len(shown) > 3 {
 			shown = shown[:3]
 		}
-		src.Error = fmt.Sprintf("%d NFS client(s) could not be read, so the list may be incomplete: %s",
+		src.Error = fmt.Sprintf("Couldn't read %d NFS client(s), so the list may be incomplete: %s",
 			len(failed), clean(strings.Join(shown, "; ")))
 	}
 	sort.SliceStable(list, func(i, j int) bool {

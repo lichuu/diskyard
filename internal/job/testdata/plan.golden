@@ -53,4 +53,4 @@ diskyard backup verify nightly:
  4. heartbeat: none (no verify_endpoint)
 
 Notes:
-  - the env file does not set GATUS_TOKEN, the Gatus token the heartbeat needs
+  - the env file doesn't set GATUS_TOKEN (the heartbeat's Gatus token)

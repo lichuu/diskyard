@@ -67,7 +67,7 @@ const farTimeout = 2 * time.Minute
 
 // WaysOut is what a person can do when the copy has changed or has
 // snapshots the share lacks; the help page says more.
-const WaysOut = "Two ways out: on the copy's server, roll the copy back to the last snapshot both have (this throws away what was written there since), or give this replication a new target, which diskyard then fills with a new full copy. See Help, Replication, \"The copy has changed\"."
+const WaysOut = "Roll the copy back to the last snapshot both sides have, which deletes changes made there since, or set a new target to start a full copy. See Help, Replication, \"The copy has changed\"."
 
 // Run sends what the copy lacks, under the replication's lock, keeping the
 // record, the copy's state and the history. err is set only when the run
@@ -79,10 +79,10 @@ func (t *Task) Run(ctx context.Context) (Record, error) {
 	dir := t.Dir()
 	unlock, err := sched.Lock(ctx, dir)
 	if errors.Is(err, sched.ErrRunning) {
-		return Record{}, fmt.Errorf("%w: the replication of %s is running already (it holds %s); wait for it to finish", ErrBusy, t.Share, filepath.Join(dir, sched.LockFile))
+		return Record{}, fmt.Errorf("%w: the replication of %s is already running (it holds %s); wait for it to finish", ErrBusy, t.Share, filepath.Join(dir, sched.LockFile))
 	}
 	if err != nil {
-		return Record{}, fmt.Errorf("could not take the lock: %w", err)
+		return Record{}, fmt.Errorf("couldn't take the lock: %w", err)
 	}
 	defer unlock()
 	now := t.now()
@@ -91,7 +91,7 @@ func (t *Task) Run(ctx context.Context) (Record, error) {
 		Target: t.Entry.Target.String(), Sent: []string{}, Removed: []string{}}
 	log, err := sched.OpenLog(filepath.Join(dir, LogFile), t.now)
 	if err != nil {
-		return Record{}, fmt.Errorf("could not open the log: %w", err)
+		return Record{}, fmt.Errorf("couldn't open the log: %w", err)
 	}
 	defer log.Close()
 	log.Echo = t.Out
@@ -146,7 +146,7 @@ func (r *run) save() {
 func (r *run) saveCopy() {
 	if err := WriteCopy(r.dir, r.cp); err != nil {
 		r.log.Line("could not save copy.json: %v", err)
-		r.warnings = append(r.warnings, "diskyard could not save what it knows of the copy ("+err.Error()+")")
+		r.warnings = append(r.warnings, "couldn't save the copy's state ("+err.Error()+")")
 	}
 }
 
@@ -161,9 +161,9 @@ func (r *run) stopped(ctx context.Context) bool {
 	if r.rec.Outcome == OutcomeRunning || r.rec.Outcome == OutcomeFailed {
 		r.rec.Outcome = OutcomeStopped
 		if r.rec.Sending != "" {
-			r.rec.Result = fmt.Sprintf("Stopped while sending %s. The next run goes on from where it stopped.", r.rec.Sending)
+			r.rec.Result = fmt.Sprintf("Stopped while sending %s. The next run resumes where it stopped.", r.rec.Sending)
 		} else {
-			r.rec.Result = "Stopped. The next run goes on from where it stopped."
+			r.rec.Result = "Stopped. The next run resumes where it stopped."
 		}
 	}
 	return true
@@ -190,7 +190,7 @@ func (r *run) far(ctx context.Context, argv []string) (Out, error) {
 		return out, errors.New(r.sshFailure(out.Stderr))
 	}
 	if out.Code == 127 || strings.Contains(out.Stderr, "command not found") || strings.Contains(out.Stderr, "No such file or directory") && strings.Contains(out.Stderr, "env:") {
-		return out, fmt.Errorf("%s is not installed on %s, or not where diskyard looks (%s).", argv[0], tg.Server(), strings.TrimPrefix(FarPath, "PATH="))
+		return out, fmt.Errorf("%s isn't installed on %s, or isn't on the path (%s).", argv[0], tg.Server(), strings.TrimPrefix(FarPath, "PATH="))
 	}
 	return out, nil
 }
@@ -204,17 +204,17 @@ func (r *run) sshFailure(stderr string) string {
 func (r *run) go_(ctx context.Context) {
 	t := r.t
 	if t.Path == "" {
-		r.fail("Share %s no longer exists; remove its replication, or give the replication the share's new name.", t.Share)
+		r.fail("Share %s no longer exists. Delete its replication, or point it at the share's new name.", t.Share)
 		return
 	}
 	tg := t.Entry.Target
 	if err := system.ValidateTarget(tg); err != nil {
-		r.fail("The replication's target is not valid: %s.", strings.TrimSuffix(err.Error(), "."))
+		r.fail("The replication's target isn't valid: %s.", strings.TrimSuffix(err.Error(), "."))
 		return
 	}
 	v, err := t.Host.InspectFolder(ctx, t.Path)
 	if err != nil {
-		r.fail("Could not look at %s: %s.", t.Path, strings.TrimSuffix(err.Error(), "."))
+		r.fail("Couldn't read %s: %s.", t.Path, strings.TrimSuffix(err.Error(), "."))
 		return
 	}
 	if why := NotReplicable(v); why != "" {
@@ -230,7 +230,7 @@ func (r *run) go_(ctx context.Context) {
 		r.rec.Kind = "btrfs"
 	}
 	if r.cp, err = ReadCopy(r.dir, tg.String()); err != nil {
-		r.fail("Could not read what diskyard knows of the copy: %s.", err)
+		r.fail("Couldn't read the copy's state: %s.", err)
 		return
 	}
 	if !t.Scheduled {
@@ -256,7 +256,7 @@ func NotReplicable(v system.Volume) string {
 	if v.Snapshottable() {
 		return ""
 	}
-	return fmt.Sprintf("%s is not a ZFS dataset or Btrfs subvolume of its own, so it has no snapshots to send. Replication needs one; to keep a copy of a plain folder elsewhere, add a backup instead.", v.Path)
+	return fmt.Sprintf("%s isn't a ZFS dataset or Btrfs subvolume, so it can't be replicated. Use a backup for a plain folder.", v.Path)
 }
 
 // TargetMismatch says why a target does not suit the share's folder: a
@@ -265,18 +265,18 @@ func NotReplicable(v system.Volume) string {
 func TargetMismatch(v system.Volume, tg system.ReplicationTarget) string {
 	switch {
 	case v.Kind == system.KindDataset && tg.Dataset == "":
-		return fmt.Sprintf("%s is ZFS dataset %s, so its copy is a ZFS dataset: give the target a dataset, not a folder.", v.Path, v.Dataset)
+		return fmt.Sprintf("%s is ZFS dataset %s, so the target must be a dataset, not a folder.", v.Path, v.Dataset)
 	case v.Kind == system.KindSubvolume && tg.Path == "":
-		return fmt.Sprintf("%s is a Btrfs subvolume, so its copy goes in a Btrfs folder: give the target a folder, not a dataset.", v.Path)
+		return fmt.Sprintf("%s is a Btrfs subvolume, so the target must be a folder, not a dataset.", v.Path)
 	}
 	if !tg.Local() {
 		return ""
 	}
 	if tg.Dataset != "" && (tg.Dataset == v.Dataset || strings.HasPrefix(tg.Dataset, v.Dataset+"/") || strings.HasPrefix(v.Dataset, tg.Dataset+"/")) {
-		return fmt.Sprintf("The copy %s would be the share's own dataset %s, inside it or above it; give a dataset elsewhere, best on another pool.", tg.Dataset, v.Dataset)
+		return fmt.Sprintf("The copy %s overlaps the share's dataset %s. Choose a dataset elsewhere, ideally on another pool.", tg.Dataset, v.Dataset)
 	}
 	if tg.Path != "" && (tg.Path == v.Path || strings.HasPrefix(tg.Path, v.Path+"/") || strings.HasPrefix(v.Path, tg.Path+"/")) {
-		return fmt.Sprintf("The copy's folder %s would be the share's folder %s, inside it or above it; give a folder elsewhere, best on another disk.", tg.Path, v.Path)
+		return fmt.Sprintf("The copy's folder %s overlaps the share's folder %s. Choose a folder elsewhere, ideally on another disk.", tg.Path, v.Path)
 	}
 	return ""
 }
@@ -290,7 +290,7 @@ func (r *run) takeOwn(ctx context.Context, v system.Volume) bool {
 	r.save()
 	unlock, err := sched.Lock(ctx, snap.Dir(r.t.StateDir, r.t.Share))
 	if err != nil {
-		r.fail("Could not take a snapshot of %s to send: a snapshot is being taken or deleted there now (%v). The next run tries again.", r.t.Share, err)
+		r.fail("Couldn't snapshot %s: another snapshot is being taken or deleted (%v). The next run tries again.", r.t.Share, err)
 		return false
 	}
 	defer unlock()
@@ -304,7 +304,7 @@ func (r *run) takeOwn(ctx context.Context, v system.Volume) bool {
 	}
 	r.log.Line("the share has no snapshot schedule: taking %s", name)
 	if err := r.t.Host.TakeSnapshot(ctx, v, name); err != nil {
-		r.fail("Could not take a snapshot of %s to send: %s.", r.t.Share, strings.TrimSuffix(err.Error(), "."))
+		r.fail("Couldn't snapshot %s: %s.", r.t.Share, strings.TrimSuffix(err.Error(), "."))
 		return false
 	}
 	r.rec.Taken = name
@@ -337,7 +337,7 @@ func (r *run) pruneOwn(ctx context.Context, v system.Volume) {
 		r.log.Line("removing %s, which an earlier run took", name)
 		if err := r.t.Host.RemoveSnapshot(ctx, v, name); err != nil && !NotFound(err.Error()) {
 			r.log.Line("could not remove %s: %v", name, err)
-			r.warnings = append(r.warnings, fmt.Sprintf("could not remove %s, which an earlier run took (%s)", name, strings.TrimSuffix(err.Error(), ".")))
+			r.warnings = append(r.warnings, fmt.Sprintf("couldn't delete %s from an earlier run (%s)", name, strings.TrimSuffix(err.Error(), ".")))
 			keep = append(keep, name)
 		}
 	}
@@ -361,15 +361,15 @@ func (r *run) finish() {
 	var what string
 	switch {
 	case n == 0 && r.rec.Resumed:
-		what = "Finished the interrupted send; the copy is up to date."
+		what = "Finished the interrupted send. The copy is up to date."
 	case n == 0 && r.rec.Result != "":
 		what = r.rec.Result
 	case n == 0:
-		what = "Nothing new to send; the copy is up to date."
+		what = "Nothing new to send. The copy is up to date."
 	case n == 1:
-		what = "Sent " + r.rec.Sent[0] + "; the copy is up to date."
+		what = "Sent " + r.rec.Sent[0] + ". The copy is up to date."
 	default:
-		what = fmt.Sprintf("Sent %d snapshots, the newest %s; the copy is up to date.", n, r.rec.Sent[n-1])
+		what = fmt.Sprintf("Sent %d snapshots, the newest %s. The copy is up to date.", n, r.rec.Sent[n-1])
 	}
 	if len(r.rec.Removed) > 0 {
 		what += fmt.Sprintf(" Removed %s from the copy.", plural(len(r.rec.Removed), "old snapshot", "old snapshots"))
@@ -434,18 +434,18 @@ func (r *run) pipeFailure(res PipeResult, what string) string {
 	case !tg.Local() && res.RecvCode == 255:
 		return r.sshFailure(res.RecvErr)
 	case strings.Contains(low, "has been modified"):
-		return fmt.Sprintf("The copy %s was changed on %s since the last snapshot diskyard sent (it was written to, or mounted and changed), so it refused %s and diskyard changed nothing there. %s", tg.Where(), tg.Server(), what, WaysOut)
+		return fmt.Sprintf("The copy %s was changed on %s after the last send, so it refused %s. %s", tg.Where(), tg.Server(), what, WaysOut)
 	case strings.Contains(low, "does not match incremental source") || strings.Contains(low, "most recent snapshot"):
-		return fmt.Sprintf("The copy %s on %s has a newer snapshot than the one this send starts from, so it refused %s and diskyard changed nothing there. %s", tg.Where(), tg.Server(), what, WaysOut)
+		return fmt.Sprintf("The copy %s on %s has a newer snapshot than this send starts from, so it refused %s. %s", tg.Where(), tg.Server(), what, WaysOut)
 	case strings.Contains(low, "already exists") || strings.Contains(low, "destination") && strings.Contains(low, "exists"):
-		return fmt.Sprintf("%s on %s already has something called %s that did not come from this share, so it refused %s and diskyard changed nothing there. %s", tg.Where(), tg.Server(), r.rec.Sending, what, WaysOut)
+		return fmt.Sprintf("%s on %s already has a %s that didn't come from this share, so it refused %s. %s", tg.Where(), tg.Server(), r.rec.Sending, what, WaysOut)
 	case strings.Contains(low, "permission denied") || strings.Contains(low, "permission") && strings.Contains(low, "receive"):
 		if tg.Dataset != "" {
-			return fmt.Sprintf("The account %s on %s may not receive into %s. Give it the rights with \"zfs allow -u %s create,mount,receive %s\", run on %s, as the set-up steps show.", tg.User, tg.Server(), tg.Where(), tg.User, parentOf(tg.Dataset), tg.Server())
+			return fmt.Sprintf("The account %s on %s can't receive into %s. Run \"zfs allow -u %s create,mount,receive %s\" on %s.", tg.User, tg.Server(), tg.Where(), tg.User, parentOf(tg.Dataset), tg.Server())
 		}
 		return fmt.Sprintf("%s on %s refused %s: %s. btrfs receive needs root there.", tg.Where(), tg.Server(), what, firstLine(res.RecvErr, res.RecvCode))
 	case strings.Contains(low, "cannot find parent subvolume") || strings.Contains(low, "cannot find parent"):
-		return fmt.Sprintf("The copy's folder %s on %s no longer has %s, which this send builds on, so nothing was changed there; the next run looks again and starts from what both sides have.", tg.Where(), tg.Server(), "the snapshot it shared with the share")
+		return fmt.Sprintf("The copy's folder %s on %s no longer has %s. Nothing was sent; the next run starts from what both sides have.", tg.Where(), tg.Server(), "the snapshot it shared with the share")
 	case res.RecvCode != 0 && res.RecvCode != -1:
 		return fmt.Sprintf("Receiving %s on %s failed: %s.", what, tg.Server(), strings.TrimSuffix(firstLine(res.RecvErr, res.RecvCode), "."))
 	case res.SendCode != 0:
@@ -453,7 +453,7 @@ func (r *run) pipeFailure(res PipeResult, what string) string {
 	case res.CopyErr != "":
 		return fmt.Sprintf("Sending %s failed: %s.", what, res.CopyErr)
 	}
-	return fmt.Sprintf("Sending %s failed: the receiving side ended with exit status %d.", what, res.RecvCode)
+	return fmt.Sprintf("Sending %s failed: the receiver exited with status %d.", what, res.RecvCode)
 }
 
 func parentOf(ds string) string {
@@ -472,7 +472,7 @@ func (r *run) zfs(ctx context.Context, v system.Volume) {
 	r.save()
 	out, err := r.output(ctx, ZFSDataset(ds))
 	if err != nil || out.Code != 0 {
-		r.fail("Could not read dataset %s: %s.", ds, errText(err, out))
+		r.fail("Couldn't read dataset %s: %s.", ds, errText(err, out))
 		return
 	}
 	raw := false
@@ -492,7 +492,7 @@ func (r *run) zfs(ctx context.Context, v system.Volume) {
 	}
 	exists := probe.Code == 0
 	if !exists && !NotFound(probe.Stderr) {
-		r.fail("Could not look at %s on %s: %s.", tg.Dataset, tg.Server(), strings.TrimSuffix(firstLine(probe.Stderr, probe.Code), "."))
+		r.fail("Couldn't read %s on %s: %s.", tg.Dataset, tg.Server(), strings.TrimSuffix(firstLine(probe.Stderr, probe.Code), "."))
 		return
 	}
 	if exists {
@@ -532,7 +532,7 @@ func (r *run) zfs(ctx context.Context, v system.Volume) {
 	if len(plan.Steps) == 0 {
 		r.log.Line("nothing to send")
 		if len(source) == 0 || !hasMine(source) {
-			r.rec.Result = "The share has no snapshot diskyard took yet, so there was nothing to send."
+			r.rec.Result = "The share has no snapshots to send yet."
 		}
 	}
 	// What zfs expects to send, for the progress shown.
@@ -605,7 +605,7 @@ func errText(err error, out Out) string {
 func (r *run) sourceList(ctx context.Context, ds string) ([]ZSnap, bool) {
 	out, err := r.output(ctx, ZFSSourceList(ds))
 	if err != nil || out.Code != 0 {
-		r.fail("Could not list the snapshots of %s: %s.", ds, errText(err, out))
+		r.fail("Couldn't list the snapshots of %s: %s.", ds, errText(err, out))
 		return nil, false
 	}
 	list, err := ParseZFSList(ds, out.Stdout)
@@ -624,7 +624,7 @@ func (r *run) farList(ctx context.Context) ([]ZSnap, bool) {
 		return nil, false
 	}
 	if out.Code != 0 {
-		r.fail("Could not list the snapshots of %s on %s: %s.", tg.Dataset, tg.Server(), strings.TrimSuffix(firstLine(out.Stderr, out.Code), "."))
+		r.fail("Couldn't list the snapshots of %s on %s: %s.", tg.Dataset, tg.Server(), strings.TrimSuffix(firstLine(out.Stderr, out.Code), "."))
 		return nil, false
 	}
 	list, err := ParseZFSList(tg.Dataset, out.Stdout)
@@ -674,7 +674,7 @@ func (r *run) resume(ctx context.Context, token string) bool {
 			return false
 		}
 		if out.Code != 0 {
-			r.fail("The interrupted receive into %s on %s could not be thrown away: %s.", tg.Dataset, tg.Server(), strings.TrimSuffix(firstLine(out.Stderr, out.Code), "."))
+			r.fail("Couldn't discard the interrupted receive into %s on %s: %s.", tg.Dataset, tg.Server(), strings.TrimSuffix(firstLine(out.Stderr, out.Code), "."))
 			return false
 		}
 		r.cp.InFlight = ""
@@ -693,7 +693,7 @@ func (r *run) bookmark(ctx context.Context, ds string, s ZSnap, source []ZSnap) 
 	out, err := r.output(ctx, ZFSBookmark(s.Full))
 	if err != nil || out.Code != 0 && !strings.Contains(out.Stderr, "exists") {
 		r.log.Line("could not make a bookmark of %s: %s", s.Full, errText(err, out))
-		r.warnings = append(r.warnings, fmt.Sprintf("could not keep a bookmark of %s (%s), so the next run needs that snapshot to still be here", s.Name, errText(err, out)))
+		r.warnings = append(r.warnings, fmt.Sprintf("couldn't bookmark %s (%s), so the next run needs that snapshot to still exist", s.Name, errText(err, out)))
 		return
 	}
 	if r.marks == nil {
@@ -762,7 +762,7 @@ func (r *run) pruneZFS(ctx context.Context, far []ZSnap) {
 		}
 		out, err := r.far(ctx, FarZFSDestroy(tg.Dataset+"@"+s.Name))
 		if err != nil || out.Code != 0 {
-			r.warnings = append(r.warnings, fmt.Sprintf("could not remove %s from the copy (%s)", s.Name, errText(err, out)))
+			r.warnings = append(r.warnings, fmt.Sprintf("couldn't delete %s from the copy (%s)", s.Name, errText(err, out)))
 			continue
 		}
 		r.cp.drop(s.ID)
@@ -792,15 +792,15 @@ func (r *run) btrfs(ctx context.Context, v system.Volume) {
 	}
 	if top.Code != 0 {
 		if NotFound(top.Stderr) || strings.Contains(strings.ToLower(top.Stderr), "not a btrfs subvolume") {
-			r.fail("%s on %s is not a Btrfs subvolume. Make it one there with \"btrfs subvolume create %s\" (the copies are received into it), as the set-up steps show.", dir, tg.Server(), dir)
+			r.fail("%s on %s isn't a Btrfs subvolume. Create it there with \"btrfs subvolume create %s\".", dir, tg.Server(), dir)
 			return
 		}
-		r.fail("Could not look at %s on %s: %s.", dir, tg.Server(), strings.TrimSuffix(firstLine(top.Stderr, top.Code), "."))
+		r.fail("Couldn't read %s on %s: %s.", dir, tg.Server(), strings.TrimSuffix(firstLine(top.Stderr, top.Code), "."))
 		return
 	}
 	list, err := r.t.Host.ListSnapshots(ctx, v)
 	if err != nil {
-		r.fail("Could not list the snapshots of %s: %s.", v.Path, strings.TrimSuffix(err.Error(), "."))
+		r.fail("Couldn't list the snapshots of %s: %s.", v.Path, strings.TrimSuffix(err.Error(), "."))
 		return
 	}
 	var src []bsnap
@@ -813,7 +813,7 @@ func (r *run) btrfs(ctx context.Context, v system.Volume) {
 	}
 	sort.SliceStable(src, func(i, j int) bool { return src[i].created.Before(src[j].created) })
 	if len(src) == 0 {
-		r.rec.Result = "The share has no snapshot diskyard took yet, so there was nothing to send."
+		r.rec.Result = "The share has no snapshots to send yet."
 		return
 	}
 	uuid := func(s *bsnap) bool {
@@ -822,7 +822,7 @@ func (r *run) btrfs(ctx context.Context, v system.Volume) {
 		}
 		out, err := r.output(ctx, BtrfsShow(s.path))
 		if err != nil || out.Code != 0 {
-			r.fail("Could not read snapshot %s: %s.", s.path, errText(err, out))
+			r.fail("Couldn't read snapshot %s: %s.", s.path, errText(err, out))
 			return false
 		}
 		info := ParseBtrfsShow(out.Stdout)
@@ -928,7 +928,7 @@ func (r *run) farSubvol(ctx context.Context, s *bsnap, uuid func(*bsnap) bool) (
 		if NotFound(out.Stderr) {
 			return subvolMissing, true
 		}
-		r.fail("Could not look at %s on %s: %s.", p, tg.Server(), strings.TrimSuffix(firstLine(out.Stderr, out.Code), "."))
+		r.fail("Couldn't read %s on %s: %s.", p, tg.Server(), strings.TrimSuffix(firstLine(out.Stderr, out.Code), "."))
 		return 0, false
 	}
 	if !uuid(s) {
@@ -946,12 +946,12 @@ func (r *run) farSubvol(ctx context.Context, s *bsnap, uuid func(*bsnap) bool) (
 			return 0, false
 		}
 		if o.Code != 0 {
-			r.fail("The part of %s an interrupted run received on %s could not be deleted: %s.", s.name, tg.Server(), strings.TrimSuffix(firstLine(o.Stderr, o.Code), "."))
+			r.fail("Couldn't delete the partial %s an interrupted run left on %s: %s.", s.name, tg.Server(), strings.TrimSuffix(firstLine(o.Stderr, o.Code), "."))
 			return 0, false
 		}
 		return subvolMissing, true
 	}
-	r.fail("The copy's folder %s on %s has a subvolume %s that was not received from this share's snapshot of that name (it was changed there, or came from somewhere else), so diskyard changed nothing there. %s", tg.Path, tg.Server(), s.name, WaysOut)
+	r.fail("The copy's folder %s on %s has a subvolume %s that didn't come from this share's snapshot. Nothing was sent. %s", tg.Path, tg.Server(), s.name, WaysOut)
 	return 0, false
 }
 
@@ -972,7 +972,7 @@ func (r *run) pruneBtrfs(ctx context.Context, newest string) {
 		p := filepath.Join(tg.Path, s.Name)
 		out, err := r.far(ctx, FarBtrfsShow(p))
 		if err != nil {
-			r.warnings = append(r.warnings, fmt.Sprintf("could not look at %s on the copy (%s)", s.Name, err))
+			r.warnings = append(r.warnings, fmt.Sprintf("couldn't read %s on the copy (%s)", s.Name, err))
 			continue
 		}
 		if out.Code != 0 {
@@ -986,7 +986,7 @@ func (r *run) pruneBtrfs(ctx context.Context, newest string) {
 		}
 		o, err := r.far(ctx, FarBtrfsDelete(p))
 		if err != nil || o.Code != 0 {
-			r.warnings = append(r.warnings, fmt.Sprintf("could not remove %s from the copy (%s)", s.Name, errText(err, o)))
+			r.warnings = append(r.warnings, fmt.Sprintf("couldn't delete %s from the copy (%s)", s.Name, errText(err, o)))
 			continue
 		}
 		r.cp.drop(s.ID)

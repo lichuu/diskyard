@@ -44,7 +44,7 @@
     busy[r.share] = true;
     try {
       await api('POST', `replications/${encodeURIComponent(r.share)}/${what}`);
-      toast(what === 'run' ? `Replication of ${r.share} started` : `Stopping the replication of ${r.share}`);
+      toast(what === 'run' ? `Replication of ${r.share} started` : `Stopping replication of ${r.share}`);
       await load();
     } catch (err) {
       fail(err);
@@ -55,7 +55,7 @@
   async function remove(r: Replication) {
     const ok = await confirm(
       `Stop replicating ${r.share}?`,
-      `diskyard stops sending ${r.share}’s snapshots to ${r.targetText}. The copy there is not touched: delete it there yourself if you no longer want it.`,
+      `Snapshots stop going to ${r.targetText}. The copy there stays until you delete it.`,
       'Stop replicating',
     );
     if (!ok) return;
@@ -97,12 +97,12 @@
   const outcomeWords: Record<string, string> = { ok: 'Worked', warning: 'Finished with a warning', failed: 'Failed', stopped: 'Stopped', running: 'Running' };
   const shortWords: Record<string, string> = { ok: 'Worked', warning: 'Warning', failed: 'Failed', stopped: 'Stopped', running: 'Running' };
   const tone: Record<string, string> = { ok: 'healthy', warning: 'degraded', failed: 'failed', stopped: 'unknown', running: 'unknown' };
-  const triggers: Record<string, string> = { manual: ', by hand', 'catch-up': ', caught up', 'after-snapshot': ', after a snapshot' };
+  const triggers: Record<string, string> = { manual: ', manual', 'catch-up': ', catch-up', 'after-snapshot': ', after a snapshot' };
   const steps: Record<string, string> = {
-    look: 'comparing the snapshots here and on the copy',
-    snapshot: 'taking a snapshot to send',
+    look: 'comparing snapshots',
+    snapshot: 'taking a snapshot',
     send: 'sending',
-    prune: 'removing old snapshots from the copy',
+    prune: 'removing old snapshots',
   };
 
   function span(s: number): string {
@@ -116,7 +116,7 @@
 
   // The state in a word or two, for the chip on the card.
   function chipOf(r: Replication): [string, string] {
-    if (r.reason) return ['Cannot run', 'failed'];
+    if (r.reason) return ['Can’t run', 'failed'];
     if (r.running) return ['Running', 'unknown'];
     const o = r.lastRun?.outcome;
     if (!r.lastRun) return ['Not run yet', 'unknown'];
@@ -132,7 +132,7 @@
     if (run.step !== 'send') return `${step[0].toUpperCase()}${step.slice(1)}…`;
     const what = run.sending ? `Sending ${run.sending}` : 'Sending';
     const amount = run.bytesTotal ? `${bytes(run.bytesSent)} of about ${bytes(run.bytesTotal)}` : run.bytesSent ? `${bytes(run.bytesSent)} so far` : '';
-    return `${what}${run.resumed ? ', going on from where it stopped' : ''}${amount ? `: ${amount}` : '…'}`;
+    return `${what}${run.resumed ? ', resumed' : ''}${amount ? `: ${amount}` : '…'}`;
   }
 
   function sentWords(run: ReplicationRun): string {
@@ -144,7 +144,7 @@
 
   function keepWords(r: Replication): string {
     const k = r.keep;
-    if (!k) return 'Everything sent stays on the copy.';
+    if (!k) return 'All kept.';
     const parts = [
       k.frequent ? `${k.frequent} of every 15 minutes` : '',
       k.hourly ? `${k.hourly} hourly` : '',
@@ -152,23 +152,23 @@
       k.weekly ? `${k.weekly} weekly` : '',
       k.monthly ? `${k.monthly} monthly` : '',
     ].filter(Boolean);
-    return parts.length ? `The copy keeps ${parts.join(', ')} snapshots; older ones diskyard sent are removed there.` : 'Everything sent stays on the copy.';
+    return parts.length ? `Keeps ${parts.join(', ')}. Older ones are removed.` : 'All kept.';
   }
 </script>
 
-<h2 class="section" id="copies">Copies on another server</h2>
-<p class="muted replintro">Replication keeps a copy of a share’s snapshots on another pool or another server. Each run sends only what changed since the last one. The copy has the same history of snapshots as the share, and it is only as good as the last run. <a href="#/help/replication">Help</a></p>
+<h2 class="section" id="copies">Replication</h2>
+<p class="muted replintro">Sends a share’s snapshots to another pool or server. Each run sends only what changed. <a href="#/help/replication">Help</a></p>
 
 {#if error}
-  <div class="notice"><strong>The replications could not be read.</strong><span>{error}</span></div>
+  <div class="notice"><strong>Couldn’t load replications.</strong><span>{error}</span></div>
 {:else if !view}
-  <p class="muted">Reading the replications…</p>
+  <p class="muted">Loading…</p>
 {:else}
   {#if view.settingsError}
-    <div class="notice"><strong>The replications set on this page could not be read.</strong><span>{view.settingsError}</span></div>
+    <div class="notice"><strong>Couldn’t load the replications set up here.</strong><span>{view.settingsError}</span></div>
   {/if}
   {#if !list.length}
-    <p class="muted small">{admin ? 'No share is replicated yet. Add one with Add a backup, then Replicate a share’s snapshots to another server.' : 'No share is replicated.'}</p>
+    <p class="muted small">{admin ? 'No shares are replicated yet. Use Add a backup to set one up.' : 'No shares are replicated.'}</p>
   {:else}
     <div class="pools">
       {#each list as r (r.share)}
@@ -193,9 +193,9 @@
               <dt>{r.target.dataset ? 'Dataset' : 'Folder'}</dt><dd class="path">{r.target.dataset || r.target.path}</dd>
               {#if r.target.host}<dt>As</dt><dd>{r.target.user}{r.target.port && r.target.port !== 22 ? `, port ${r.target.port}` : ''}</dd>{/if}
               <dt>Old snapshots</dt><dd>{keepWords(r)}</dd>
-              {#if r.limitKiB}<dt>Speed</dt><dd>At most {bytes(r.limitKiB * 1024)} a second</dd>{/if}
+              {#if r.limitKiB}<dt>Speed</dt><dd>Up to {bytes(r.limitKiB * 1024)}/s</dd>{/if}
               {#if admin}
-                <dt>Set</dt><dd>{r.source === 'page' ? 'On this page' : 'In the config file. To change it here, remove it from the config file, restart diskyard, then add it on this page.'}</dd>
+                <dt>Set</dt><dd>{r.source === 'page' ? 'On this page' : 'In the config file, so it can’t be edited here.'}</dd>
               {/if}
             </dl>
           </details>
@@ -205,7 +205,7 @@
             <div class="replrun" role="status">
               <p class="working">{progress(last)}</p>
               {#if last.step === 'send' && last.bytesTotal}
-                <progress max={last.bytesTotal} value={Math.min(last.bytesSent, last.bytesTotal)} aria-label={`How much of ${r.share} is sent`}></progress>
+                <progress max={last.bytesTotal} value={Math.min(last.bytesSent, last.bytesTotal)} aria-label={`Sent so far: ${r.share}`}></progress>
               {/if}
             </div>
           {/if}
@@ -241,12 +241,12 @@
                   <span class="muted">has everything</span>
                 {/if}
               {:else}
-                <span class="muted">Has nothing from diskyard yet</span>
+                <span class="muted">Nothing sent yet</span>
               {/if}
             </dd>
           </dl>
           {#if r.encrypted}
-            <p class="small muted">{r.share} is encrypted, so it is sent as it is stored: the copy cannot be opened without {r.share}’s key. Keep the key somewhere other than this server.</p>
+            <p class="small muted">{r.share} is sent encrypted, and the copy can’t be opened without its key. Keep a copy of the key off this server.</p>
           {/if}
 
           {#if admin}
@@ -283,7 +283,7 @@
   </div>
   <div class="body">
     {#if !runs}
-      <p class="muted">Reading the history…</p>
+      <p class="muted">Loading…</p>
     {:else if runs.length}
       <table class="history">
         <thead><tr><th>Started</th><th>Result</th><th>Took</th><th></th></tr></thead>
@@ -299,15 +299,15 @@
         </tbody>
       </table>
     {:else}
-      <p class="muted">Nothing has run yet.</p>
+      <p class="muted">No runs yet.</p>
     {/if}
     <h3 class="loghead">Last run’s log</h3>
     {#if !log}
-      <p class="muted">Reading the log…</p>
+      <p class="muted">Loading…</p>
     {:else if !log.text}
       <p class="muted">No log yet.</p>
     {:else}
-      {#if log.truncated}<p class="muted small">Only the end of the log is shown.</p>{/if}
+      {#if log.truncated}<p class="muted small">Showing the end of the log.</p>{/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <pre class="logtext" tabindex="0" aria-label="Log">{log.text}</pre>
     {/if}

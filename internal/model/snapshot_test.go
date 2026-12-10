@@ -83,7 +83,7 @@ func TestPreviousVersionsValidate(t *testing.T) {
 	base := validShare
 	s := base()
 	s.SMB.PreviousVersions = true
-	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or a Btrfs subvolume") {
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or Btrfs subvolume") {
 		t.Errorf("no source: %v", err)
 	}
 	s.SMB.PreviousVersionsFrom = VersionsZFS

@@ -26,7 +26,7 @@ const (
 
 func ordinaryUID(uid int) bool { return uid >= minUserUID && uid <= maxUserUID }
 
-var ErrNoSamba = errors.New("Samba is not installed, so there are no share users")
+var ErrNoSamba = errors.New("Samba isn't installed, so there are no share users")
 
 type User struct {
 	Name string `json:"name"`
@@ -43,7 +43,7 @@ type User struct {
 // reach smbpasswd, useradd or userdel.
 func checkManageable(name string) error {
 	if !model.UserNameRe.MatchString(name) {
-		return &InputError{fmt.Sprintf("diskyard does not manage share users named like %q: names must be 1-32 characters of lowercase letters, digits, dash or underscore, starting with a letter or underscore; manage that account with smbpasswd on the host", name)}
+		return &InputError{fmt.Sprintf("%q isn't a share user name diskyard manages. Names are 1-32 lowercase letters, digits, dashes or underscores, starting with a letter or underscore. Use smbpasswd on the server for that account.", name)}
 	}
 	return nil
 }
@@ -185,7 +185,7 @@ func (s *System) hasUser(ctx context.Context, name string) (bool, error) {
 // without smb.conf, which Arch does not ship until "diskyard setup" writes one.
 func (s *System) needSmbConf() error {
 	if !s.exists(s.Cfg.SambaMain) {
-		return &InputError{fmt.Sprintf("there is no Samba config at %s yet; run \"diskyard setup\" on the host first", s.Cfg.SambaMain)}
+		return &InputError{fmt.Sprintf("there's no Samba config at %s yet. Run \"diskyard setup\" on the server first.", s.Cfg.SambaMain)}
 	}
 	return nil
 }
@@ -234,7 +234,7 @@ func (s *System) AddUser(ctx context.Context, name, password string) error {
 	created := false
 	if ok {
 		if !ordinaryUID(entry.uid) {
-			return &InputError{fmt.Sprintf("%q is a system account (uid %d); it cannot be given a share password", name, entry.uid)}
+			return &InputError{fmt.Sprintf("%q is a system account (uid %d) and can't get a share password", name, entry.uid)}
 		}
 	} else {
 		res, err := s.Runner.Run(ctx, "useradd", []string{
@@ -256,7 +256,7 @@ func (s *System) AddUser(ctx context.Context, name, password string) error {
 				delErr = errors.New(firstLines(res.Stderr, 2))
 			}
 			if delErr != nil {
-				return fmt.Errorf("%w; the system account %q created for it could not be removed again (%v) and was left behind", err, name, delErr)
+				return fmt.Errorf("%w. The system account %q created for it couldn't be removed (%v), so it was left behind.", err, name, delErr)
 			}
 		}
 		return err

@@ -95,11 +95,11 @@
 
   function stepError(): string {
     if (step === 0) {
-      if (!f.share) return 'Choose the share to replicate.';
-      if (f.remote && !f.host.trim()) return 'Type the server the copy goes to.';
-      if (!f.place.trim()) return kind === 'btrfs' ? 'Type the folder the copy goes in.' : 'Type the dataset the copy goes to.';
+      if (!f.share) return 'Choose a share.';
+      if (f.remote && !f.host.trim()) return 'Enter the server.';
+      if (!f.place.trim()) return kind === 'btrfs' ? 'Enter the folder.' : 'Enter the dataset.';
     }
-    if (step === 1 && f.own && !f.schedule.at) return 'Choose the time it runs.';
+    if (step === 1 && f.own && !f.schedule.at) return 'Choose a time.';
     return '';
   }
 
@@ -158,14 +158,14 @@
     if (scan.changed) {
       const ok = await confirm(
         `Trust the new key of ${scan.host}?`,
-        `The key ${scan.host} offers now is not the one diskyard trusted. That happens when the server was reinstalled, and also when something else answers in its place. Trust it only once you have checked the fingerprint on the server itself.`,
+        `${scan.host} now offers a different key from the one you trusted. Trust it only after checking the fingerprint on the server itself.`,
         'Trust the new key',
       );
       if (!ok) return;
     }
     try {
       scan = await api<HostScan>('POST', 'settings/replications/trust', { host: scan.host, port: scan.port, fingerprint: pick.fingerprint });
-      toast(`diskyard trusts ${scan.host} now`);
+      toast(`Trusted ${scan.host}`);
     } catch (err) {
       fail(err);
     }
@@ -193,7 +193,7 @@
       copied = text;
       setTimeout(() => (copied = copied === text ? '' : copied), 2000);
     } catch {
-      toast('The browser would not copy it: select the text and copy it by hand.', true);
+      toast('Couldn’t copy. Select the text and copy it manually.', true);
     }
   }
 
@@ -208,7 +208,7 @@
     try {
       if (isNew) await api('POST', 'settings/replications', body());
       else await api('PUT', `settings/replications/${encodeURIComponent(f.share)}`, body());
-      toast(isNew ? `${f.share} is replicated now; the first run sends everything` : `Saved the replication of ${f.share}`);
+      toast(isNew ? `${f.share} is replicated now` : `Saved replication of ${f.share}`);
       onsaved();
       onclose();
     } catch (err) {
@@ -221,7 +221,7 @@
     saving = false;
   }
 
-  const title = isNew ? 'Replicate a share' : `Edit the replication of ${untrack(() => e0!.share)}`;
+  const title = isNew ? 'Replicate a share' : `Edit replication of ${untrack(() => e0!.share)}`;
 </script>
 
 <Modal kind="confirm" label={title} {onclose}>
@@ -240,51 +240,51 @@
     {#if step === 0}
       {#if isNew}
         {#if volumesError}
-          <p class="error">The shares could not be read: {volumesError}</p>
+          <p class="error">Couldn’t load shares: {volumesError}</p>
         {:else if !volumes}
-          <p class="muted">Reading the shares…</p>
+          <p class="muted">Loading shares…</p>
         {:else}
           <label class="field"><span>Share</span>
             <select bind:value={f.share} aria-label="Share">
               <option value="" disabled>Choose a share</option>
               {#each choosable as v (v.share)}<option value={v.share}>{v.share} ({v.kind === 'dataset' ? `ZFS ${v.dataset}` : 'Btrfs subvolume'})</option>{/each}
             </select>
-            {#if !choosable.length}<span class="hint">No share can be replicated: {takenNow.length ? 'each one that can is already, or ' : ''}none is a ZFS dataset or Btrfs subvolume of its own.</span>{/if}
+            {#if !choosable.length}<span class="hint">No shares available. A share must be its own ZFS dataset or Btrfs subvolume{takenNow.length ? ', and not replicated already' : ''}.</span>{/if}
           </label>
           {#if plain.length}
-            <p class="small muted">{plain.map((v) => v.share).join(', ')} {plain.length === 1 ? 'is a plain folder' : 'are plain folders'}, with no snapshots to send, so {plain.length === 1 ? 'it cannot' : 'they cannot'} be replicated. Keep a copy elsewhere with a backup instead.</p>
+            <p class="small muted">{plain.map((v) => v.share).join(', ')} {plain.length === 1 ? 'is a plain folder' : 'are plain folders'} and can’t be replicated. Use a backup instead.</p>
           {/if}
         {/if}
       {:else}
-        <Field label="Share" value={f.share} readonly hint="To replicate another share, add a replication of it." />
+        <Field label="Share" value={f.share} readonly />
       {/if}
 
       <fieldset class="where-to">
-        <legend>The copy goes to</legend>
+        <legend>Destination</legend>
         <label class="check"><input type="radio" name="where" checked={f.remote} onchange={() => (f.remote = true)} /> Another server, over SSH</label>
         <label class="check"><input type="radio" name="where" checked={!f.remote} onchange={() => (f.remote = false)} /> Another pool or disk on this server</label>
       </fieldset>
       {#if f.remote}
         <div class="pair">
-          <Field label="Server" bind:value={f.host} placeholder="backup.example.com" hint="Its name or address." required />
+          <Field label="Server" bind:value={f.host} placeholder="backup.example.com" required />
           <Field label="SSH port" bind:value={f.port} placeholder="22" inputmode="numeric" maxlength={5} />
         </div>
-        <Field label="User there" bind:value={f.user} placeholder={kind === 'btrfs' ? 'root' : 'diskyard'} hint={kind === 'btrfs' ? 'btrfs receive needs root, so this is root.' : 'An account of its own, made in the last step. Empty: diskyard.'} />
+        <Field label="User there" bind:value={f.user} placeholder={kind === 'btrfs' ? 'root' : 'diskyard'} hint={kind === 'btrfs' ? 'btrfs receive needs root.' : 'Created in the last step. Default diskyard.'} />
       {/if}
       {#if kind === 'btrfs'}
-        <Field label={f.remote ? 'Folder there' : 'Folder'} bind:value={f.place} placeholder={`/mnt/copies/${f.share || 'media'}`} hint="A Btrfs subvolume the snapshots are received into." required />
+        <Field label={f.remote ? 'Folder there' : 'Folder'} bind:value={f.place} placeholder={`/mnt/copies/${f.share || 'media'}`} hint="A Btrfs subvolume to receive into." required />
       {:else}
-        <Field label={f.remote ? 'Dataset there' : 'Dataset'} bind:value={f.place} placeholder={`tank/copies/${f.share || 'media'}`} hint="The first run makes it. The dataset above it must exist." required />
+        <Field label={f.remote ? 'Dataset there' : 'Dataset'} bind:value={f.place} placeholder={`tank/copies/${f.share || 'media'}`} hint="Created on the first run. Its parent must exist." required />
       {/if}
     {:else if step === 1}
       <fieldset class="where-to">
-        <legend>It runs</legend>
+        <legend>Schedule</legend>
         <label class="check"><input type="radio" name="when" checked={!f.own} onchange={() => (f.own = false)} /> After each scheduled snapshot of {f.share}</label>
         <label class="check"><input type="radio" name="when" checked={f.own} onchange={() => (f.own = true)} /> At a time of its own</label>
       </fieldset>
       <p class="small muted">
-        {f.own ? 'Each run sends every snapshot taken since the last one.' : 'The copy is then at most one snapshot behind.'}
-        If {f.share} has no snapshot schedule, {f.own ? '' : 'it runs daily at 03:00 instead, and '}each run takes a snapshot to send, removed again once a newer one is on the copy.
+        {f.own ? 'Each run sends every snapshot since the last one.' : 'The copy stays at most one snapshot behind.'}
+        If {f.share} has no snapshot schedule, {f.own ? '' : 'it runs daily at 03:00 and '}each run takes its own snapshot.
       </p>
       {#if f.own}
         <fieldset class="sched">
@@ -319,22 +319,20 @@
           <label class="field"><span>Weekly</span><input type="number" min="0" bind:value={f.keep.weekly} aria-label="Keep weekly" /></label>
           <label class="field"><span>Monthly</span><input type="number" min="0" bind:value={f.keep.monthly} aria-label="Keep monthly" /></label>
         </div>
-        <p class="small muted">Only snapshots diskyard sent are removed, and never the newest one both sides have. {f.remote && kind === 'zfs' ? 'The account there also needs the destroy permission; the last step includes it.' : ''}</p>
-      {:else}
-        <p class="small muted">Everything sent stays on the copy until you remove it there.</p>
+        <p class="small muted">Only snapshots sent from here are removed, never the newest one both sides have. {f.remote && kind === 'zfs' ? 'The last step adds the destroy permission this needs.' : ''}</p>
       {/if}
-      <Field label="Speed limit" bind:value={f.limit} hint="Optional, in KiB a second." inputmode="numeric" maxlength={9} />
+      <Field label="Speed limit" bind:value={f.limit} hint="KiB/s. Optional." inputmode="numeric" maxlength={9} />
     {:else}
       {#if setupError}
         <p class="error" role="alert">{setupError}</p>
       {:else if !setup}
-        <p class="muted">Working out the steps…</p>
+        <p class="muted">Loading…</p>
       {:else}
         {#if setup.encrypted}
-          <p class="small notice-line">{f.share} is encrypted, so it is sent as it is stored. The copy cannot be opened without {f.share}’s key, and the server there never sees the data.</p>
+          <p class="small notice-line">{f.share} is sent encrypted. The copy can’t be opened without its key.</p>
         {/if}
         {#if setup.steps?.length}
-          <p class="small">{f.remote ? `On ${f.host.trim()}, as root:` : 'On this server, as root:'}</p>
+          <p class="small">{f.remote ? `Run these as root on ${f.host.trim()}:` : 'Run these as root on this server:'}</p>
           <ol class="replsteps">
             {#each setup.steps as s (s.command)}
               <li>
@@ -353,24 +351,24 @@
           <h3 class="small">Trust this server</h3>
           {#if scanError}
             <p class="small bad" role="status">{scanError}</p>
-            <button class="btn" type="button" onclick={look}>Look again</button>
+            <button class="btn" type="button" onclick={look}>Try again</button>
           {:else if !scan || scan === 'reading'}
-            <p class="muted small">Asking {f.host.trim()} for its host key…</p>
+            <p class="muted small">Getting {f.host.trim()}’s host key…</p>
           {:else if scan.trusted}
-            <p class="small"><span class="state healthy">Trusted</span> diskyard knows {scan.host}’s host key, <code>{(scan.keys ?? []).find((k) => k.trusted)?.fingerprint}</code>.</p>
+            <p class="small"><span class="state healthy">Trusted</span> Host key <code>{(scan.keys ?? []).find((k) => k.trusted)?.fingerprint}</code></p>
           {:else}
             {#if scan.changed}
               <div class="notice bad-notice" role="alert">
-                <strong>{scan.host}’s host key has changed since diskyard trusted it.</strong>
-                <span>Runs refuse to connect until you trust a key again. It was {(scan.trustedKeys ?? []).map((k) => k.fingerprint).join(', ')}. If you did not reinstall that server or change its keys, do not trust the new one: something else may be answering in its place.</span>
+                <strong>{scan.host}’s host key has changed.</strong>
+                <span>It was {(scan.trustedKeys ?? []).map((k) => k.fingerprint).join(', ')}. Don’t trust the new key unless you reinstalled the server or changed its keys.</span>
               </div>
             {/if}
             {#if pick}
-              <p class="small">{scan.host} offers this {pick.type.replace(/^ssh-/, '')} key. Check it on the server itself with <code>ssh-keygen -lf /etc/ssh/ssh_host_{pick.type.replace(/^ssh-/, '').replace(/^ecdsa-sha2-nistp\d+$/, 'ecdsa')}_key.pub</code> before you trust it:</p>
+              <p class="small">Before trusting it, check this {pick.type.replace(/^ssh-/, '')} fingerprint on the server with <code>ssh-keygen -lf /etc/ssh/ssh_host_{pick.type.replace(/^ssh-/, '').replace(/^ecdsa-sha2-nistp\d+$/, 'ecdsa')}_key.pub</code>:</p>
               <p class="fingerprint"><code>{pick.fingerprint}</code></p>
               <button class={scan.changed ? 'btn danger' : 'btn'} type="button" onclick={trust}>{scan.changed ? 'Trust the new key' : 'Trust this server'}</button>
             {:else}
-              <p class="small bad">{scan.host} offered no host key.</p>
+              <p class="small bad">{scan.host} didn’t offer a host key.</p>
             {/if}
           {/if}
         {/if}
@@ -380,7 +378,7 @@
           {#if tested && tested !== 'testing'}
             <p class={tested.ok ? 'small muted' : 'small bad'} role="status">{tested.message}</p>
           {:else}
-            <p class="small muted">{f.remote ? 'Signs in as a run would and looks for the place the copy goes. Nothing is sent.' : 'Looks for the place the copy goes. Nothing is sent.'}</p>
+            <p class="small muted">{f.remote ? 'Signs in and checks the destination. Nothing is sent.' : 'Checks the destination. Nothing is sent.'}</p>
           {/if}
         </div>
       {/if}

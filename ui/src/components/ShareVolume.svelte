@@ -52,7 +52,7 @@
 
   function save() {
     const n = Number(gb);
-    if (!gb.trim() || !Number.isFinite(n) || n <= 0) error = 'Type a size in gigabytes, such as 500.';
+    if (!gb.trim() || !Number.isFinite(n) || n <= 0) error = 'Enter a size in GB, such as 500.';
     else setLimit(Math.round(n * GB));
   }
 </script>
@@ -61,7 +61,7 @@
   <p class="small bad">{volume.error}</p>
 {:else if volume.kind === 'directory'}
   <details class="volume-plain">
-    <summary>A plain folder{inPool || (fsNames[volume.filesystem] ? ` on ${fsNames[volume.filesystem]}` : '')}, with no size limit or snapshots of its own</summary>
+    <summary>Plain folder{inPool || (fsNames[volume.filesystem] ? ` on ${fsNames[volume.filesystem]}` : '')}, no size limit or snapshots</summary>
     <p class="small muted">{snaps.reason || volume.limitReason}</p>
   </details>
 {:else}
@@ -79,7 +79,7 @@
             <button class="btn quiet" type="button" onclick={() => (editing = false)}>Cancel</button>
           </div>
           {#if error}<span class="small bad" role="alert">{error}</span>{/if}
-          <span class="small muted">Covers the files and their snapshots. Applies now, without saving the share.</span>
+          <span class="small muted">Includes snapshots. Saved right away, not with the share.</span>
         {:else}
           {#if volume.usedBytes != null || volume.limitBytes}
             <b>{volume.usedBytes != null ? `${bytes(volume.usedBytes)} used${volume.limitBytes ? ` of ${bytes(volume.limitBytes)}` : ''}` : `Limited to ${bytes(volume.limitBytes)}`}</b>
@@ -92,7 +92,7 @@
         {/if}
       </div>
       {#if volume.canSetLimit && canChange() && !editing}
-        <button class="btn" type="button" onclick={edit}>{volume.limitBytes ? 'Change limit' : 'Set a limit'}</button>
+        <button class="btn" type="button" onclick={edit}>{volume.limitBytes ? 'Change limit' : 'Set limit'}</button>
       {/if}
     </div>
 
@@ -100,7 +100,7 @@
       <div class="vmain">
         {#if snaps.canSnapshot}
           <b>{snaps.count === 0 ? 'No snapshots yet' : snaps.count === 1 ? '1 snapshot' : `${snaps.count} snapshots`}</b>
-          {#if snaps.running || snaps.newest}<span class="small muted">{snaps.running ? 'Taking one now' : `Newest ${ago(snaps.newest)}`}</span>{/if}
+          {#if snaps.running || snaps.newest}<span class="small muted">{snaps.running ? 'Taking a snapshot' : `Newest ${ago(snaps.newest)}`}</span>{/if}
           {#each trouble as t (t)}<span class="small bad">{t}</span>{/each}
         {:else}
           <details><summary>No snapshots can be taken</summary><p class="small muted">{snaps.reason}</p></details>

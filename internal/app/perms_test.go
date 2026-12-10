@@ -49,7 +49,7 @@ func TestFolderPermissionsView(t *testing.T) {
 	if strings.Join(v.Shares, ",") != "docs" || !v.CanChange || v.Limit != system.PermLimit {
 		t.Errorf("%+v", v)
 	}
-	if len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "exported over NFS") {
+	if len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "is also on NFS") {
 		t.Errorf("notes %q", v.Notes)
 	}
 	if strings.Join(v.Warnings, "|") != "alice may write in share docs, but this folder does not let alice write." {
@@ -107,7 +107,7 @@ func TestChangeFolderPermissionsAudited(t *testing.T) {
 	}
 	// The page's reading is old now.
 	_, err = f.app.ChangeFolderPermissions(ctx, PermRequest{Path: top, Version: v.Version, Change: c}, nil)
-	wantCode(t, err, CodeStale, "changed somewhere else")
+	wantCode(t, err, CodeStale, "changed since you opened them")
 	_, err = f.app.ChangeFolderPermissions(ctx, PermRequest{Path: top, Change: model.PermChange{Owner: "root"}}, nil)
 	wantCode(t, err, CodeInvalid, "root")
 	entries, err := f.app.AuditEntries(10)
@@ -135,7 +135,7 @@ func TestChangeEverythingInside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Inside == nil || p.Inside.Folders != 1 || p.Inside.Files != 2 || !strings.Contains(p.Undo, "cannot be undone as a whole") ||
+	if p.Inside == nil || p.Inside.Folders != 1 || p.Inside.Files != 2 || !strings.Contains(p.Undo, "can't be undone in one step") ||
 		!strings.Contains(strings.Join(p.Changes, " "), "the 1 folder and 2 files inside") {
 		t.Errorf("%+v", p)
 	}
@@ -172,7 +172,7 @@ func TestStopEverythingInside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Run.Outcome != PermStopped || res.Run.Progress.Done != 1 || !strings.Contains(res.Run.Message, "1 of 3 files and folders looked at, 1 changed") {
+	if res.Run.Outcome != PermStopped || res.Run.Progress.Done != 1 || !strings.Contains(res.Run.Message, "1 of 3 files and folders checked, 1 changed") {
 		t.Errorf("%+v", res.Run)
 	}
 	wantCode(t, f.app.StopPermRun(ctx), CodeNotFound)

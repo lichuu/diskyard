@@ -10,7 +10,7 @@
 
   let report = $state<StorageReport | null>(null);
   let busy = $state(false);
-  // Counts presses of Check again, so the folders from other servers look again too.
+  // Counts presses of Refresh, so the folders from other servers look again too.
   let rechecks = $state(0);
   let remotesDown = $state(0);
 
@@ -51,8 +51,8 @@
 
   function where(d: Disk): string {
     if (d.pools?.length) return `In ${d.pools.map((r) => `${kindLong[r.kind] ?? r.kind} ${r.name}`).join(', ')}`;
-    if (d.holds) return `Not in a pool; holds ${d.holds}`;
-    if (d.holds === '') return 'Not in a pool; nothing on it';
+    if (d.holds) return `Not in a pool, holds ${d.holds}`;
+    if (d.holds === '') return 'Not in a pool, empty';
     return '';
   }
 
@@ -77,12 +77,12 @@
     return '';
   }
 
-  const healthWord: Record<string, string> = { ok: 'Healthy', failing: 'Failing', asleep: 'Asleep', unknown: 'Not known', unsupported: 'No health report' };
+  const healthWord: Record<string, string> = { ok: 'Healthy', failing: 'Failing', asleep: 'Asleep', unknown: 'Unknown', unsupported: 'No health report' };
 
   function lastCheck(c: PoolCheck | null): string {
     if (!c) return '';
     const word = checks[c.kind] ?? c.kind;
-    if (c.inProgress) return `A ${word} is running${c.percentDone != null ? `, ${Math.round(c.percentDone)}% done` : ''}.`;
+    if (c.inProgress) return `${word[0].toUpperCase() + word.slice(1)} running${c.percentDone != null ? `, ${Math.round(c.percentDone)}% done` : ''}.`;
     if (!c.finishedAt) return `No ${word} on record.`;
     return `Last ${word} ${ago(c.finishedAt)}${c.errors ? `, ${c.errors} error${c.errors === 1 ? '' : 's'}` : ', no errors'}.`;
   }
@@ -131,20 +131,20 @@
 <div class="heading">
   <div>
     <h1>Storage</h1>
-    <p>The disks in this server and the pools built on them.</p>
+    <p>Disks and pools on the server.</p>
   </div>
   <div class="spacer"></div>
-  <button class="btn" type="button" disabled={busy} onclick={() => { rechecks++; load(true); }}>{busy && report ? 'Checking…' : 'Check again'}</button>
+  <button class="btn" type="button" disabled={busy} onclick={() => { rechecks++; load(true); }}>{busy && report ? 'Refreshing…' : 'Refresh'}</button>
 </div>
 
 {#if !report}
-  <p class="muted">{busy ? 'Reading the disks…' : 'Storage status could not be read.'}</p>
+  <p class="muted">{busy ? 'Loading…' : 'Couldn’t load storage status.'}</p>
 {:else}
   {#each report.problems as problem (problem)}
     <div class="notice"><strong>{problem}</strong></div>
   {/each}
   {#if remotesDown > 0}
-    <div class="notice"><strong>{remotesDown === 1 ? 'A folder from another server is' : `${remotesDown} folders from other servers are`} not connected; see below.</strong></div>
+    <div class="notice"><strong>{remotesDown === 1 ? 'A folder from another server isn’t' : `${remotesDown} folders from other servers aren’t`} connected.</strong></div>
   {:else if report.problems.length === 0}
     <p class="allwell">No problems found{report.checkedAt ? `, checked ${ago(report.checkedAt)}` : ''}.</p>
   {/if}
@@ -157,7 +157,7 @@
           <header>
             <h3>{p.name}</h3>
             <span class="tag">{tag(p)}</span>
-            <span class="state {p.state}">{p.state === 'unknown' ? 'State not known' : p.state[0].toUpperCase() + p.state.slice(1)}</span>
+            <span class="state {p.state}">{p.state === 'unknown' ? 'Unknown' : p.state[0].toUpperCase() + p.state.slice(1)}</span>
           </header>
           <p>{said(p)}</p>
           {#if used(p) != null}
@@ -206,7 +206,7 @@
 
   <h2 class="section">Disks</h2>
   {#if report.disks === null}
-    <p class="muted">The disks could not be listed.</p>
+    <p class="muted">Couldn’t list disks.</p>
   {:else if report.disks.length === 0}
     <p class="muted">No disks found.</p>
   {:else}
@@ -235,9 +235,9 @@
                   d.health.pendingSectors ? `${d.health.pendingSectors} pending sectors` : '',
                   d.health.mediaErrors ? `${d.health.mediaErrors} media errors` : '',
                 ].filter(Boolean).join(', ')}
-                {d.health.status === 'asleep' ? 'Spun down; not woken to check.' : ''}
+                {d.health.status === 'asleep' ? 'Spun down, not checked.' : ''}
                 {d.health.status === 'unknown' ? d.health.error : ''}
-                {d.health.status === 'unsupported' ? d.health.note || 'This disk has no SMART, so it cannot say how it is.' : ''}
+                {d.health.status === 'unsupported' ? d.health.note || 'No SMART support.' : ''}
               </span>
             {:else}
               <span class="state unknown">Not checked</span>

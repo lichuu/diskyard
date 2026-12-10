@@ -158,7 +158,7 @@ func (r *DevRunner) resticStream(ctx context.Context, args, env []string, extra 
 	r.mu.Lock()
 	if !r.Has("restic") {
 		r.mu.Unlock()
-		return -1, errors.New("restic is not installed on this server")
+		return -1, errors.New("restic isn't installed on the server")
 	}
 	r.record("restic", args)
 	if msg, ok := r.Fail["restic"]; ok {

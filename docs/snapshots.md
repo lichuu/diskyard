@@ -1,24 +1,23 @@
 # Datasets, limits and snapshots
 
-A share's folder can be a ZFS dataset or a Btrfs subvolume of its own. The
-share can then have a size limit and snapshots, which Windows shows as
-Previous Versions.
+A share's folder can be its own ZFS dataset or Btrfs subvolume. The share can
+then have a size limit and snapshots, which Windows shows as Previous
+Versions.
 
 ## A folder of its own, with a limit
 
-Choose it when the folder is made. On the page, a share whose folder does
-not exist yet asks what to make it as: a plain folder, a ZFS dataset or a
-Btrfs subvolume. From a terminal:
+When a share's folder doesn't exist yet, the page asks whether to create a
+plain folder, a ZFS dataset or a Btrfs subvolume. From a terminal:
 
 ```sh
 sudo diskyard folder add /mnt/tank/media --as dataset --limit 500G
 ```
 
-`--as subvolume` makes a Btrfs subvolume. `diskyard volume options PATH`
-says what a new folder at that path could be, and why not.
+`--as subvolume` creates a Btrfs subvolume. `diskyard volume options PATH`
+shows what a new folder at that path can be, and why not.
 
-To change the limit later, open the share on the page, or (with `none` to
-remove it):
+To change the limit, open the share and click **Set limit** (or **Change
+limit**). In a terminal, `none` removes it:
 
 ```sh
 sudo diskyard volume limit media 750G
@@ -26,48 +25,40 @@ sudo diskyard volume limit media 750G
 
 Good to know:
 
-- A ZFS dataset can only be made inside a dataset's own folder.
-- A dataset's limit is its `refquota`. It caps the share's own files, and
-  snapshots do not count against it.
-- A Btrfs subvolume can have a limit only when Btrfs quotas are already on.
+- A ZFS dataset can only be created inside another dataset's folder.
+- A dataset's limit is its `refquota`. Snapshots don't count against it.
+- A Btrfs subvolume can have a limit only if Btrfs quotas are already on.
   diskyard never turns them on.
-- An existing folder is never converted.
-- Deleting a share never deletes its dataset or subvolume.
+- Existing folders aren't converted, and deleting a share doesn't delete its
+  dataset or subvolume.
 
 ## Snapshots
 
-### Take them on a schedule
+### Schedule snapshots
 
-Open the share on the page. Under its snapshots, an admin presses **Take
-snapshots on a schedule** and picks one:
+Open the share. Under its snapshots, an admin clicks **Schedule snapshots**
+and picks one:
 
 | Choice | Keeps |
 | --- | --- |
-| Every hour | The last day of hourly snapshots. |
-| Every hour and every day | A day of hourly and a week of daily snapshots. |
-| Every day and every week | Two weeks of daily and two months of weekly snapshots. |
-| Something else | As many of each kind as you say. |
+| Every hour | 24 hourly snapshots. |
+| Every hour and every day | 24 hourly and 7 daily. |
+| Every day and every week | 14 daily and 8 weekly. |
+| Custom | As many of each kind as you set. |
 
-The page says the schedule in a sentence, such as "Every hour, keeping 24;
-every day at 00:00, keeping 7.", and when the next one is taken. "Time of
-day" under it moves the daily, weekly and monthly snapshots. **Save schedule**
-puts it in force at once; the first snapshot is taken at the next due time.
-**Change schedule** and **Turn off** are in the same place, and in "See
-snapshots". Turning it off deletes nothing. When a share's folder cannot have
-snapshots, the page says why instead.
+**Time of day** moves the daily, weekly and monthly snapshots. **Save
+schedule** applies it at once. **Change schedule** and **Turn off** are in the
+same place. Turning a schedule off deletes no snapshots.
 
-A renamed share keeps its schedule; a deleted share's schedule goes with it.
-From a terminal, `sudo diskyard snapshot unschedule media` turns off a
-schedule set on the page.
+A renamed share keeps its schedule. Deleting a share removes it. In a
+terminal, `sudo diskyard snapshot unschedule media` turns it off.
 
-#### In the config file instead
+#### In the config file
 
-A schedule in the config file is shown on the page as set in the config file,
-and wins over one set on the page for the same share. To manage it on the
-page instead, remove the share from the config's list, restart diskyard, and
-set it on the page.
+A schedule in the config file wins over one set on the page for the same
+share, and can't be edited on the page.
 
-1. **Add the share to a `snapshots` list** in `/etc/diskyard/config.json`,
+1. Add the share to a `snapshots` list in `/etc/diskyard/config.json`,
    inside the outer `{ }`:
 
    ```json
@@ -77,14 +68,14 @@ set it on the page.
    ]
    ```
 
-2. **Restart diskyard.**
+2. Restart diskyard:
 
    ```sh
    sudo systemctl restart diskyard
    ```
 
-`keep` says which snapshots are taken and how many of each stay. A period
-you leave out is not taken.
+`keep` sets which snapshots are taken and how many of each to keep. Omitted
+periods aren't taken.
 
 | In `keep` | Taken |
 | --- | --- |
@@ -94,35 +85,33 @@ you leave out is not taken.
 | `weekly` | On Sunday at 00:00. |
 | `monthly` | On the 1st at 00:00. |
 
-To move them, add `"at": "03:00"` for the time of day, `"weekday": "sat"`
-for the weekly one and `"day_of_month": 15` (1 to 28) for the monthly one,
-beside `keep`. Times are in the server's time zone.
+To move them, add `"at": "03:00"` (time of day), `"weekday": "sat"` (weekly)
+or `"day_of_month": 15` (monthly, 1 to 28) next to `keep`. Times are in the
+server's time zone.
 
-The schedule is run by `diskyard-snapshot@.service`, which is installed with
-diskyard.
+Scheduled snapshots run in `diskyard-snapshot@.service`.
 
-### Take one by hand
+### Take a manual snapshot
 
-Open the share on the page and choose "Take a snapshot now", or:
+Open the share, click **See snapshots**, then **Take snapshot**. Or:
 
 ```sh
 sudo diskyard snapshot take media
 sudo diskyard snapshot list media
 ```
 
-### Get a file back from a snapshot
+### Restore a file from a snapshot
 
-1. Open the share on the page and choose Snapshots.
-2. Choose Browse beside the snapshot from before the file was lost or
+1. Open the share and click **See snapshots**.
+2. Click **Browse** next to a snapshot from before the file was lost or
    changed.
-3. Open folders until you see the file or folder.
-4. Choose Restore, then Restore again to confirm.
+3. Open folders until you find the file or folder.
+4. Click **Restore**, then **Restore** again to confirm.
 
-The copy goes back to the same folder in the share. Nothing that is there
-now is changed: if the name is taken, the copy is put beside it as, for
-example, `report (from 2026-03-01 02-00).docx`. Owner, group, permissions,
-times and extended attributes (Windows ACLs too) are kept, and links inside
-a folder stay links.
+The file is restored to its original folder. Nothing is overwritten: if the
+name is taken, the snapshot's date is added, as in
+`report (from 2026-03-01 02-00).docx`. Ownership, permissions, times,
+extended attributes (Windows ACLs too) and links are kept.
 
 From a terminal:
 
@@ -134,38 +123,30 @@ sudo diskyard snapshot restore media diskyard-daily_2026-03-01_02.00.00Z "Films/
 
 Put `--` before a path that starts with a dash.
 
-- Only an admin can browse or restore. File names can be private, so a
-  viewer sees only the list of snapshots.
-- One restore at a time per share. A large one keeps running if you close
-  the page, and the page shows how it ended when you come back.
-- diskyard checks there is room first. On Btrfs the copy shares its blocks
-  with the snapshot, so it takes almost no room.
-- There is no way to roll a whole share back. It would throw away every
-  change made since, for everyone, and cannot be undone. Restore what you
-  need instead.
+- Only admins can browse or restore. Other users see only the list.
+- One restore runs at a time per share. It keeps running if you close the
+  page.
+- Free space is checked first. On Btrfs a restore takes almost no space.
+- You can't roll a whole share back.
 
-The restore runs in `diskyard-restore@.service`, which is installed with
-diskyard.
+Restores run in `diskyard-restore@.service`.
 
-### What diskyard deletes
+### What gets deleted
 
-- Scheduled snapshots are named `diskyard-<period>_<UTC time>`. diskyard
-  deletes the oldest of these once there are more than `keep` allows.
-- A snapshot taken by hand stays until someone deletes it.
-- Snapshots made by other tools are shown and never touched.
+- Scheduled snapshots are named `diskyard-<period>_<UTC time>`. The oldest
+  are deleted once there are more than `keep` allows.
+- Manual snapshots stay until you delete them.
+- Snapshots made by another tool are shown and never touched.
 
-### Reaching snapshots from other machines
+### Snapshots on other machines
 
 Snapshots are read-only to every client.
 
 | From | How |
 | --- | --- |
-| Windows | Turn on Previous Versions in the share (`--previous-versions`). The snapshots appear in the folder's Properties. |
-| NFS, on ZFS | Turn on "let NFS clients browse snapshots" in the share (`--nfs-snapshots`). They are under `.zfs/snapshot` in the mount. The export gets `crossmnt`. |
-| NFS, on Btrfs | Nothing to turn on. They are in `.snapshots` inside the share's folder. |
-
-On Btrfs, each snapshot is a read-only subvolume in `.snapshots` inside the
-share's folder.
+| Windows | Turn on **Show snapshots as Previous Versions** in the share (`--previous-versions`). Snapshots appear in the folder's Properties. |
+| NFS, on ZFS | Turn on **Let NFS clients browse snapshots** in the share (`--nfs-snapshots`). They're under `.zfs/snapshot` in the mount. The export gets `crossmnt`. |
+| NFS, on Btrfs | Nothing to turn on. Each is a read-only subvolume in `.snapshots` inside the share's folder. |
 
 
 [Back to the README](../README.md)

@@ -129,13 +129,13 @@ func (p *Prober) checkKopiaConfig(path string) error {
 	fi, err := os.Stat(real)
 	hint := ""
 	if under(path, "/root") || under(path, "/home") || under(path, "/run/user") {
-		hint = "; the diskyard service cannot see files under /root, /home or /run/user, so keep it in /etc/diskyard"
+		hint = ". The diskyard service can't see /root, /home or /run/user, so keep it in /etc/diskyard"
 	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return fmt.Errorf("the Kopia config file %s does not exist; connect the repository once with kopia repository connect, adding --config-file %s%s", path, path, hint)
+		return fmt.Errorf("the Kopia config file %s doesn't exist. Run kopia repository connect with --config-file %s%s", path, path, hint)
 	case err != nil:
-		return fmt.Errorf("could not read the Kopia config file %s: %s%s", path, errText(err), hint)
+		return fmt.Errorf("couldn't read the Kopia config file %s: %s%s", path, errText(err), hint)
 	case !fi.Mode().IsRegular():
 		return fmt.Errorf("the Kopia config file %s is not a regular file", path)
 	}
@@ -190,13 +190,13 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 	if !p.Runner.Has(tool) {
 		s.State = StateUnknown
 		s.missingTool = tool
-		s.Summary = fmt.Sprintf("%s is not installed on this server, so this backup cannot be checked; install it to see this backup's state.", tool)
+		s.Summary = fmt.Sprintf("%s isn't installed, so this backup can't be checked.", tool)
 		return s
 	}
 	var env []string
 	if c.Kind == KindBorg {
 		if !filepath.IsAbs(p.BorgDir) {
-			fail(&s, "no directory is set for borg (an internal setup error)")
+			fail(&s, "no borg directory is set (internal setup error)")
 			return s
 		}
 		// borg's own questions are answered no without a prompt; first, so
@@ -205,7 +205,7 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 	}
 	if c.Kind == KindKopia {
 		if !filepath.IsAbs(p.KopiaDir) {
-			fail(&s, "no directory is set for kopia (an internal setup error)")
+			fail(&s, "no kopia directory is set (internal setup error)")
 			return s
 		}
 		if err := p.checkKopiaConfig(c.Repository); err != nil {
@@ -226,7 +226,7 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 	}
 	if c.Kind == KindRestic {
 		if !filepath.IsAbs(p.CacheDir) {
-			fail(&s, "no cache directory is set for restic (an internal setup error)")
+			fail(&s, "no restic cache directory is set (internal setup error)")
 			return s
 		}
 		// Last, so it wins over a RESTIC_CACHE_DIR in the env file.
@@ -246,9 +246,9 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 		// printing the reason each time.
 		msg := strings.TrimSuffix(err.Error(), ".")
 		if tail := stderrTail(res.Stderr); tail != "" {
-			msg += ". The last it printed: " + strings.TrimSuffix(tail, ".")
+			msg += ". Last output: " + strings.TrimSuffix(tail, ".")
 			if c.Kind == KindRestic && strings.Contains(res.Stderr, "returned error, retrying after") {
-				msg += ". restic retries for a long time when the repository's storage refuses it, so check the credentials and address in this backup's env file"
+				msg += ". Check the credentials and address in this backup's env file"
 			}
 		}
 		fail(&s, msg)
@@ -282,7 +282,7 @@ func (p *Prober) Check(ctx context.Context, c Config) (s Status) {
 	}
 	if err != nil {
 		s.CoverageKnown = false
-		fail(&s, fmt.Sprintf("could not read the output of %s: %v", tool, err))
+		fail(&s, fmt.Sprintf("couldn't read the output of %s: %v", tool, err))
 		return s
 	}
 	s.LastSnapshot, s.SnapshotCount = snap, count
@@ -314,23 +314,19 @@ func (p *Prober) adviceFor(c Config, stderr string) string {
 	case KindBorg:
 		switch {
 		case strings.Contains(stderr, "previously unknown unencrypted repository") || strings.Contains(stderr, "Cache initialization aborted"):
-			return "This repository is not encrypted, and borg reads an unencrypted repository it has not seen before only when told to. " +
-				"If it is meant to be unencrypted, add BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes to this backup's env file; " +
-				"if it should be encrypted, this is not the repository you expect, so check it"
+			return "This repository isn't encrypted. " +
+				"If that's expected, add BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes to this backup's env file. Otherwise, check the repository"
 		case strings.Contains(stderr, "previously located at") || strings.Contains(stderr, "Repository access aborted"):
-			return "borg has read this repository at another address before. " +
-				"If it moved on purpose, add BORG_RELOCATED_REPO_ACCESS_IS_OK=yes to this backup's env file until a check passes, then remove it; " +
-				"otherwise check the repository address"
+			return "borg has seen this repository at another address. " +
+				"If you moved it, add BORG_RELOCATED_REPO_ACCESS_IS_OK=yes to this backup's env file until a check passes, then remove it. Otherwise, check the address"
 		case strings.Contains(stderr, "No key file for repository"):
-			return "This repository's key is kept in a key file, and diskyard's borg directory (" + p.BorgDir + ") has none. " +
-				"Export the key where the backups are made (borg key export), keep the copy outside any home directory and readable only by root, " +
-				"and set BORG_KEY_FILE to its path in this backup's env file"
+			return "This repository uses a key file, and there's none in " + p.BorgDir + ". " +
+				"Export it with borg key export to a root-only file outside any home directory, and set BORG_KEY_FILE to its path in this backup's env file"
 		}
 	case KindPBS:
 		if strings.Contains(stderr, "certificate validation failed") || strings.Contains(stderr, "fingerprint") {
-			return "proxmox-backup-client does not trust the server's certificate. " +
-				"Set PBS_FINGERPRINT to the server's certificate fingerprint in this backup's env file (the server's dashboard shows it under Show Fingerprint); " +
-				"a fingerprint accepted earlier at a prompt is kept in root's home directory, which the diskyard service cannot read"
+			return "proxmox-backup-client doesn't trust the server's certificate. " +
+				"Set PBS_FINGERPRINT to the server's certificate fingerprint in this backup's env file (Show Fingerprint on its dashboard)"
 		}
 	case KindKopia:
 		// Matched on kopia's own wording, which it prints after
@@ -338,13 +334,13 @@ func (p *Prober) adviceFor(c Config, stderr string) string {
 		// a failure to get the password right.
 		switch {
 		case strings.Contains(stderr, "invalid repository password"):
-			return "The password does not open this repository. Set KOPIA_PASSWORD in this backup's env file to the repository's password"
+			return "Wrong repository password. Set KOPIA_PASSWORD in this backup's env file"
 		case strings.Contains(stderr, "get password"):
-			return "kopia was given no password and cannot ask for one. Set KOPIA_PASSWORD in this backup's env file to the repository's password"
+			return "No repository password. Set KOPIA_PASSWORD in this backup's env file"
 		case strings.Contains(stderr, "repository is not connected") || strings.Contains(stderr, "not connected to a repository"):
-			return "There is no Kopia connection at " + c.Repository + ". Connect the repository once with kopia repository connect, adding --config-file " + c.Repository + ", then check again"
+			return "No Kopia connection at " + c.Repository + ". Run kopia repository connect with --config-file " + c.Repository + ", then check again"
 		case strings.Contains(stderr, "error loading config file") || strings.Contains(stderr, "error decoding config json"):
-			return "kopia could not read " + c.Repository + " as its config file. Point repository at the file kopia repository connect --config-file wrote, readable by root and outside /root and /home"
+			return "kopia couldn't read " + c.Repository + " as its config file. Use the file kopia repository connect --config-file wrote, outside /root and /home"
 		}
 	}
 	return ""
@@ -353,7 +349,7 @@ func (p *Prober) adviceFor(c Config, stderr string) string {
 func fail(s *Status, msg string) {
 	s.State = StateFailed
 	s.Error = msg
-	s.Summary = "Could not check this backup: " + strings.TrimSuffix(msg, ".") + "."
+	s.Summary = "Couldn't check this backup: " + strings.TrimSuffix(msg, ".") + "."
 }
 
 // stderrMessage returns the first few lines of a tool's error output. Newer

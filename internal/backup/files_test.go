@@ -162,7 +162,7 @@ func TestResticMessageAndAdvice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ResticAdvice(string(data)), "password does not open") || ResticAdvice("something else") != "" {
+	if !strings.Contains(ResticAdvice(string(data)), "Wrong repository password") || ResticAdvice("something else") != "" {
 		t.Error("advice")
 	}
 }

@@ -41,7 +41,7 @@ func (a *App) checkExtraAccounts(ctx context.Context, sh *model.Share) error {
 				return hostError(err)
 			}
 			if !ok {
-				return invalid("Share %q: %s names %q, which is not an account on this host.", sh.Name, name, u)
+				return invalid("Share %q: %s names %q, which isn't an account on the server.", sh.Name, name, u)
 			}
 		}
 		for _, g := range groups {
@@ -50,7 +50,7 @@ func (a *App) checkExtraAccounts(ctx context.Context, sh *model.Share) error {
 				return hostError(err)
 			}
 			if !ok {
-				return invalid("Share %q: %s names @%s, which is not a group on this host.", sh.Name, name, g)
+				return invalid("Share %q: %s names @%s, which isn't a group on the server.", sh.Name, name, g)
 			}
 		}
 	}
@@ -90,7 +90,7 @@ type DisconnectResult struct {
 
 // nfsNoDisconnect is what disconnecting means for NFS: nothing can be
 // closed.
-const nfsNoDisconnect = "NFS has no way to close a client's mount: the server stopped serving the folder to clients no longer allowed when the exports were reloaded, and a client that still has it mounted gets errors (\"stale file handle\" or \"permission denied\") until it unmounts."
+const nfsNoDisconnect = "NFS can't close a client's mount. Clients no longer allowed get errors until they unmount."
 
 // SessionsOn returns the SMB sessions that have share open.
 func SessionsOn(r clients.Report, share string) []clients.SMBSession {
@@ -133,7 +133,7 @@ func (a *App) disconnect(ctx context.Context, before model.Share, after *model.S
 	}
 	var parts []string
 	if !before.SMB.Enabled {
-		parts = append(parts, "The share was not shared over SMB, so there was no SMB connection to close.")
+		parts = append(parts, "The share wasn't on SMB. Nothing to close.")
 	} else {
 		rep := a.probeClients(context.WithoutCancel(ctx))
 		for _, src := range rep.Sources {
@@ -150,20 +150,20 @@ func (a *App) disconnect(ctx context.Context, before model.Share, after *model.S
 		case err != nil:
 			d.Error = a.Sys.Scrub(err.Error())
 			outcome = CodeInternal
-			parts = append(parts, "Could not close the SMB connections: "+strings.TrimSuffix(d.Error, ".")+". They last until the clients disconnect.")
+			parts = append(parts, "Couldn't close the SMB connections: "+strings.TrimSuffix(d.Error, ".")+". They stay open until the clients disconnect.")
 		case d.Sessions == nil:
 			d.Closed = true
-			parts = append(parts, "Told Samba to close every SMB connection to the share; who was connected could not be read.")
+			parts = append(parts, "Closed every SMB connection to the share. Couldn't read who was connected.")
 		case *d.Sessions == 0:
 			d.Closed = true
 			parts = append(parts, "No one had the share open over SMB.")
 		default:
 			d.Closed = true
-			again := "they cannot open it again"
+			again := "They can't open it again"
 			if after != nil && after.SMB.Enabled {
-				again = "they may open it again only as the share now allows"
+				again = "They can reconnect as the share now allows"
 			}
-			parts = append(parts, fmt.Sprintf("Closed the share for %d SMB %s (%s); %s.", *d.Sessions,
+			parts = append(parts, fmt.Sprintf("Closed %d SMB %s (%s). %s.", *d.Sessions,
 				plural(*d.Sessions, "session", "sessions"), strings.Join(d.Users, ", "), again))
 		}
 		if lerr := a.record(ctx, "share.disconnect", before.Name, outcome, nil, false); lerr != nil {
@@ -220,7 +220,7 @@ func (a *App) ShareClients(ctx context.Context, name string) (ShareClientsView, 
 		out.Users = sessionUsers(on)
 	}
 	if sh.NFS.Enabled {
-		out.NFS = "The NFS server does not say which export a client uses; the connected clients list every NFS version 4 client."
+		out.NFS = "NFS doesn't report which export a client uses. The list shows every NFSv4 client."
 	}
 	return out, nil
 }

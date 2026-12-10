@@ -45,8 +45,8 @@ func TestReplicationSetUp(t *testing.T) {
 		t.Fatalf("scan %+v %v", scan, err)
 	}
 	_, err = f.app.TrustHost(ctx, "backup.example.com", 22, "SHA256:not-it")
-	wantCode(t, err, CodeInvalid, "does not offer")
-	if test, err := f.app.TestReplication(ctx, in); err != nil || test.OK || !strings.Contains(test.Message, "no SSH key") {
+	wantCode(t, err, CodeInvalid, "doesn't offer")
+	if test, err := f.app.TestReplication(ctx, in); err != nil || test.OK || !strings.Contains(test.Message, "No SSH key") {
 		t.Fatalf("test before the key %+v %v", test, err)
 	}
 
@@ -71,14 +71,14 @@ func TestReplicationSetUp(t *testing.T) {
 		t.Fatalf("private key %v %v", fi, err)
 	}
 
-	if test, _ := f.app.TestReplication(ctx, in); test.OK || !strings.Contains(test.Message, "not trusted yet") {
+	if test, _ := f.app.TestReplication(ctx, in); test.OK || !strings.Contains(test.Message, "isn't trusted yet") {
 		t.Fatalf("test before trust %+v", test)
 	}
 	scan, err = f.app.TrustHost(ctx, "backup.example.com", 22, scan.Keys[0].Fingerprint)
 	if err != nil || !scan.Trusted || len(scan.TrustedKeys) != 1 {
 		t.Fatalf("trust %+v %v", scan, err)
 	}
-	if test, _ := f.app.TestReplication(ctx, in); test.OK || !strings.Contains(test.Message, "dataset tank/copies could not be read") {
+	if test, _ := f.app.TestReplication(ctx, in); test.OK || !strings.Contains(test.Message, "couldn't read the dataset tank/copies") {
 		t.Fatalf("test without the parent %+v", test)
 	}
 	d, err := repl.ReadFakeData(x.File)
@@ -97,7 +97,7 @@ func TestReplicationSetUp(t *testing.T) {
 	bad := in
 	bad.Target = system.ReplicationTarget{Dataset: "tank/films/copy"}
 	_, err = f.app.SaveReplication(ctx, "", bad)
-	wantCode(t, err, CodeInvalid, "inside it")
+	wantCode(t, err, CodeInvalid, "overlaps the share's dataset")
 	bad.Target = system.ReplicationTarget{Host: "backup.example.com", User: "diskyard", Path: "/srv/copies"}
 	_, err = f.app.SaveReplication(ctx, "", bad)
 	wantCode(t, err, CodeInvalid, "ZFS dataset")
@@ -113,7 +113,7 @@ func TestReplicationSetUp(t *testing.T) {
 		t.Fatalf("view %+v", v)
 	}
 	_, err = f.app.SaveReplication(ctx, "", in)
-	wantCode(t, err, CodeInvalid, "replicated already")
+	wantCode(t, err, CodeInvalid, "already has a replication")
 	in.LimitKiB = 1024
 	in.Keep = &system.SnapshotKeep{Daily: 7}
 	if v, err = f.app.SaveReplication(ctx, "films", in); err != nil || v.LimitKiB != 1024 || v.Keep == nil {

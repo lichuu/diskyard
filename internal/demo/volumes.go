@@ -170,7 +170,7 @@ func writeVolumes(sys *system.System, now time.Time) error {
 			fin := at.Add(time.Second).UTC()
 			name := model.SnapshotName(period, at)
 			runs = append(runs, snap.Record{Trigger: "schedule", Unit: "diskyard-snapshot@" + c.Share + ".service", Started: t.UTC(), Finished: &fin,
-				Outcome: snap.OutcomeOK, Result: fmt.Sprintf("Took %s. Removed 1 old snapshot; %d scheduled snapshots are kept.", name, len(history(c, at))),
+				Outcome: snap.OutcomeOK, Result: fmt.Sprintf("Took %s. Removed 1 old snapshot. Kept %d scheduled snapshots.", name, len(history(c, at))),
 				Snapshot: name, Period: period, Removed: []string{}, DurationSeconds: 1})
 			// The run before: the latest time before this one.
 			prev := time.Time{}

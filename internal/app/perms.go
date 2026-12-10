@@ -167,7 +167,7 @@ func (a *App) LatestPermRun() (*PermRun, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, &Error{Code: CodeInternal, Msg: "The record of the last change to everything inside a folder could not be read: " + a.Sys.Scrub(err.Error())}
+		return nil, &Error{Code: CodeInternal, Msg: "Couldn't read the last change to everything inside a folder: " + a.Sys.Scrub(err.Error())}
 	}
 	var r PermRun
 	if err := json.Unmarshal(data, &r); err != nil {
@@ -175,25 +175,25 @@ func (a *App) LatestPermRun() (*PermRun, error) {
 	}
 	if r.Outcome == PermRunning && a.now().Sub(r.Updated) > permRunStale {
 		r.Outcome = PermInterrupted
-		r.Message = fmt.Sprintf("It was cut off part way, when diskyard stopped: %s. Look at the folder and run it again to finish.", progressWords(r.Progress, r.Total))
+		r.Message = fmt.Sprintf("Interrupted when diskyard stopped: %s. Run it again to finish.", progressWords(r.Progress, r.Total))
 	}
 	return &r, nil
 }
 
 // progressWords says how far a run got.
 func progressWords(p system.InsideProgress, total int) string {
-	s := fmt.Sprintf("%d of %d files and folders looked at, %d changed", p.Done, total, p.Changed)
+	s := fmt.Sprintf("%d of %d files and folders checked, %d changed", p.Done, total, p.Changed)
 	if p.Failed > 0 {
-		s += fmt.Sprintf(", %d could not be changed", p.Failed)
+		s += fmt.Sprintf(", %d couldn't be changed", p.Failed)
 		if p.Partly > 0 {
 			s += fmt.Sprintf(" (%d of them partly changed)", p.Partly)
 		}
 	}
 	if p.HardLinks > 0 && !p.HardLinksIncluded {
-		s += fmt.Sprintf(", %d %s another name elsewhere on the disk (hard links) and %s", p.HardLinks, plural(p.HardLinks, "file has", "files have"), plural(p.HardLinks, "was left as it was", "were left as they were"))
+		s += fmt.Sprintf(", %d %s skipped", p.HardLinks, plural(p.HardLinks, "hard link", "hard links"))
 	}
 	if p.Skipped > 0 {
-		s += fmt.Sprintf(", %d %s (links, special files, snapshot folders or folders on other filesystems) left as %s", p.Skipped, plural(p.Skipped, "entry", "entries"), plural(p.Skipped, "it was", "they were"))
+		s += fmt.Sprintf(", %d %s skipped (links, special files, snapshots or other filesystems)", p.Skipped, plural(p.Skipped, "entry", "entries"))
 	}
 	return s
 }
@@ -209,10 +209,10 @@ func namesDetail(c system.InsideCount) string {
 		parts = append(parts, "not changed: "+strings.Join(c.Failures, "; "))
 	}
 	if len(c.HardLinkNames) > 0 && !c.HardLinksIncluded {
-		parts = append(parts, "hard links left as they are: "+strings.Join(c.HardLinkNames, "; "))
+		parts = append(parts, "hard links skipped: "+strings.Join(c.HardLinkNames, "; "))
 	}
 	if len(c.SkippedNames) > 0 {
-		parts = append(parts, "left as they are: "+strings.Join(c.SkippedNames, "; "))
+		parts = append(parts, "skipped: "+strings.Join(c.SkippedNames, "; "))
 	}
 	if len(parts) == 0 {
 		return ""
@@ -240,7 +240,7 @@ func HideAuditNames(entries []AuditEntry) []AuditEntry {
 	out := make([]AuditEntry, len(entries))
 	for i, e := range entries {
 		if before, _, ok := strings.Cut(e.Detail, auditNames); ok && e.Action == "folder.perms.inside" {
-			e.Detail = before + " (the files are named to admins)"
+			e.Detail = before + " (file names hidden; admins can see them)"
 		}
 		out[i] = e
 	}
@@ -250,7 +250,7 @@ func HideAuditNames(entries []AuditEntry) []AuditEntry {
 // permError turns a system error into an app error.
 func permError(err error) error {
 	if errors.Is(err, system.ErrPermsChanged) {
-		return &Error{Code: CodeStale, Msg: "The folder's permissions were changed somewhere else since they were read. Look at them again, then make the change."}
+		return &Error{Code: CodeStale, Msg: "The folder's permissions changed since you opened them. Refresh and try again."}
 	}
 	return hostError(err)
 }
@@ -274,19 +274,19 @@ func shareNotes(shares []model.Share) []string {
 		if sh.SMB.Enabled {
 			switch {
 			case sh.SMB.ForceUser != "":
-				out = append(out, fmt.Sprintf("Share %s connects everyone as %s, so through it only what %s may do here counts, whoever signs in.", sh.Name, sh.SMB.ForceUser, sh.SMB.ForceUser))
+				out = append(out, fmt.Sprintf("Share %s connects everyone as %s, so only %s's access counts.", sh.Name, sh.SMB.ForceUser, sh.SMB.ForceUser))
 			case sh.SMB.ForceGroup != "":
-				out = append(out, fmt.Sprintf("Share %s makes everyone who connects act as a member of group %s, so what %s may do here counts for all of them.", sh.Name, sh.SMB.ForceGroup, sh.SMB.ForceGroup))
+				out = append(out, fmt.Sprintf("Share %s connects everyone as a member of group %s, so the group's access counts for all of them.", sh.Name, sh.SMB.ForceGroup))
 			}
 			if sh.SMB.WindowsACLs {
-				out = append(out, fmt.Sprintf("Share %s uses Windows permissions: Windows shows and changes an access list kept beside these, Samba checks that one too, and a person needs both to allow them.", sh.Name))
+				out = append(out, fmt.Sprintf("Share %s uses Windows permissions. Samba checks those too, and both must allow access.", sh.Name))
 			}
 			if sh.SMB.Access == model.AccessPublic {
-				out = append(out, fmt.Sprintf("Share %s lets anyone in without a password, as the guest account: what everyone else may do here is what they get.", sh.Name))
+				out = append(out, fmt.Sprintf("Share %s lets guests in without a password. They get what everyone else gets here.", sh.Name))
 			}
 		}
 		if sh.NFS.Enabled {
-			out = append(out, fmt.Sprintf("Share %s is also exported over NFS: there these permissions are checked against the user and group numbers each client sends.", sh.Name))
+			out = append(out, fmt.Sprintf("Share %s is also on NFS, where these permissions apply to the user and group IDs each client sends.", sh.Name))
 		}
 	}
 	return out
@@ -319,16 +319,16 @@ func (a *App) permChoices(ctx context.Context) PermChoices {
 	users, shareErr, err := a.Sys.PermOwners(ctx)
 	switch {
 	case err != nil:
-		c.UsersError = "The accounts could not be read: " + a.Sys.Scrub(err.Error())
+		c.UsersError = "Couldn't load accounts: " + a.Sys.Scrub(err.Error())
 	case shareErr != nil && len(users) == 0:
-		c.UsersError = "The share users could not be read: " + a.Sys.Scrub(shareErr.Error())
+		c.UsersError = "Couldn't load share users: " + a.Sys.Scrub(shareErr.Error())
 	}
 	if users != nil {
 		c.Users = users
 	}
 	groups, err := a.Sys.PermGroups(ctx)
 	if err != nil {
-		c.GroupsError = "The groups could not be read: " + a.Sys.Scrub(err.Error())
+		c.GroupsError = "Couldn't load groups: " + a.Sys.Scrub(err.Error())
 	} else {
 		c.Groups = groups
 	}
@@ -364,7 +364,7 @@ func (a *App) FolderPermissions(ctx context.Context, path string) (FolderPermsVi
 	return v, nil
 }
 
-const undoWords = "This cannot be undone as a whole: diskyard keeps what this folder had, in the audit log, but not what each file and folder inside had. It can be stopped part way."
+const undoWords = "This can't be undone in one step. You can stop it part way."
 
 // PreviewFolderPermissions checks a change and says what it will do,
 // changing nothing. With recursive it counts what is inside first, and
@@ -389,27 +389,26 @@ func (a *App) PreviewFolderPermissions(ctx context.Context, path string, c model
 	}
 	if recursive {
 		if plan.Inside.Folders+plan.Inside.Files == 0 {
-			p.Changes = append(p.Changes, "There is nothing inside to change.")
+			p.Changes = append(p.Changes, "Nothing inside to change.")
 		} else {
-			p.Changes = append(p.Changes, fmt.Sprintf("The same change is made to the %d %s and %d %s inside.",
+			p.Changes = append(p.Changes, fmt.Sprintf("Also changes the %d %s and %d %s inside.",
 				plan.Inside.Folders, plural(plan.Inside.Folders, "folder", "folders"), plan.Inside.Files, plural(plan.Inside.Files, "file", "files")))
 		}
 		if in := plan.Inside; in.HardLinks > 0 {
 			if in.HardLinksIncluded {
-				p.Changes = append(p.Changes, fmt.Sprintf("%d of the files %s another name somewhere else on this disk (hard links); %s changed under every name, also where that is outside this folder.",
-					in.HardLinks, plural(in.HardLinks, "has", "have"), plural(in.HardLinks, "it is", "they are")))
+				p.Changes = append(p.Changes, fmt.Sprintf("%d %s changed under every name, including outside this folder.",
+					in.HardLinks, plural(in.HardLinks, "hard link is", "hard links are")))
 			} else {
-				p.Changes = append(p.Changes, fmt.Sprintf("%d %s another name somewhere else on this disk (hard links) and %s.",
-					in.HardLinks, plural(in.HardLinks, "file has", "files have"), plural(in.HardLinks, "is left as it is", "are left as they are")))
+				p.Changes = append(p.Changes, fmt.Sprintf("%d %s skipped.",
+					in.HardLinks, plural(in.HardLinks, "hard link is", "hard links are")))
 			}
 		}
 		if plan.Inside.Skipped > 0 {
-			p.Changes = append(p.Changes, fmt.Sprintf("Left as %s inside: %d %s.", plural(plan.Inside.Skipped, "it is", "they are"),
-				plan.Inside.Skipped, plural(plan.Inside.Skipped, "entry that is a link, a special file, a snapshot folder or a folder on another filesystem",
-					"entries that are links, special files, snapshot folders or folders on other filesystems")))
+			p.Changes = append(p.Changes, fmt.Sprintf("%d %s skipped (links, special files, snapshots or other filesystems).",
+				plan.Inside.Skipped, plural(plan.Inside.Skipped, "entry", "entries")))
 		}
 		if plan.Inside.Failed > 0 {
-			p.Changes = append(p.Changes, fmt.Sprintf("%d %s inside could not be looked at, and will not be changed.",
+			p.Changes = append(p.Changes, fmt.Sprintf("%d %s inside couldn't be read and won't be changed.",
 				plan.Inside.Failed, plural(plan.Inside.Failed, "entry", "entries")))
 		}
 		p.Undo = undoWords
@@ -430,7 +429,7 @@ func (a *App) ChangeFolderPermissions(ctx context.Context, req PermRequest, prog
 		// request cannot change and audit the folder and then be told one
 		// is running.
 		if !a.reservePermRun() {
-			err := &Error{Code: CodeRunning, Msg: "A change to everything inside a folder is going on; wait for it to finish, or stop it, then try again."}
+			err := &Error{Code: CodeRunning, Msg: "A change to everything inside a folder is in progress. Wait for it or stop it, then try again."}
 			a.audit(ctx, "folder.perms", req.Path, err)
 			return res, err
 		}
@@ -477,7 +476,7 @@ func (a *App) changeOneFolder(ctx context.Context, req PermRequest, res *PermRes
 		res.before = plan.Before.Summary()
 		detail.text = "before: " + plan.Before.Summary() + "; after: " + plan.After.Summary()
 		if req.Recursive {
-			detail.text += fmt.Sprintf("; then everything inside (%d files and folders), which cannot be undone as a whole", total)
+			detail.text += fmt.Sprintf("; then everything inside (%d files and folders)", total)
 		}
 		return Result{}, nil
 	})
@@ -593,15 +592,15 @@ func (a *App) runInside(ctx context.Context, cancel context.CancelFunc, req Perm
 	switch {
 	case errors.Is(err, context.Canceled):
 		run.Outcome = PermStopped
-		run.Message = "Stopped part way: " + how + ". What was changed stays changed."
+		run.Message = "Stopped: " + how + ". Changes made so far stay."
 		outcomeErr = &Error{Code: "stopped", Msg: run.Message}
 	case err != nil:
 		run.Outcome = PermFailed
-		run.Message = "It ended early: " + strings.TrimSuffix(a.Sys.Scrub(err.Error()), ".") + ". So far: " + how + "."
+		run.Message = "Failed: " + strings.TrimSuffix(a.Sys.Scrub(err.Error()), ".") + ". So far: " + how + "."
 		outcomeErr = permError(err)
 	case got.Failed > 0:
 		run.Outcome = PermDone
-		run.Message = "Done, except for what could not be changed: " + how + "."
+		run.Message = "Done, except what couldn't be changed: " + how + "."
 		outcomeErr = &Error{Code: "partial", Msg: run.Message}
 	default:
 		run.Outcome = PermDone
@@ -631,7 +630,7 @@ func (a *App) StopPermRun(ctx context.Context) error {
 	}
 	a.permRun.mu.Unlock()
 	if cancel == nil {
-		err := &Error{Code: CodeNotFound, Msg: "No change to everything inside a folder is going on."}
+		err := &Error{Code: CodeNotFound, Msg: "No change to everything inside a folder is running."}
 		a.audit(ctx, "folder.perms.stop", "", err)
 		return err
 	}

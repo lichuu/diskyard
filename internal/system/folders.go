@@ -463,7 +463,7 @@ func (s *System) openError(cur string, err error) error {
 	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
 		// O_NOFOLLOW with O_DIRECTORY gives either for a link; ask.
 		if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return &InputError{shown + " is a symbolic link; diskyard never follows links in folder paths, so use the real path"}
+			return &InputError{shown + " is a symbolic link. Use the real path."}
 		}
 		return &InputError{shown + " is not a directory"}
 	}
@@ -480,7 +480,7 @@ func (s *System) checkFolderArgs(ctx context.Context, path, group, mode string) 
 		ok = ok || m == mode
 	}
 	if !ok {
-		return 0, 0, &InputError{fmt.Sprintf("mode %q is not offered; use one of %s", mode, strings.Join(FolderModes, ", "))}
+		return 0, 0, &InputError{fmt.Sprintf("mode %q isn't offered. Use one of %s.", mode, strings.Join(FolderModes, ", "))}
 	}
 	p, _ := strconv.ParseUint(mode, 8, 32) // one of FolderModes
 	if !model.UserNameRe.MatchString(group) {
@@ -569,9 +569,9 @@ func (s *System) undoCreate(pfd int, path string, failure error) error {
 		rmErr = s.owners().Forget(path)
 	}
 	if rmErr != nil {
-		return s.scrub(fmt.Errorf("%w; removing the new folder again also failed (%v), so %s is left behind", failure, rmErr, path))
+		return s.scrub(fmt.Errorf("%w. Removing the new folder failed too (%v), so %s is still there.", failure, rmErr, path))
 	}
-	return s.scrub(fmt.Errorf("%w; the new folder was removed again", failure))
+	return s.scrub(fmt.Errorf("%w. The new folder was removed.", failure))
 }
 
 // SetFolderPermissions sets the group and mode of one existing folder that
@@ -586,7 +586,7 @@ func (s *System) SetFolderPermissions(ctx context.Context, path, group, mode str
 		return s.outsideRoots(path)
 	}
 	if root == path {
-		return &InputError{fmt.Sprintf("%s is a share root itself; diskyard changes only folders inside it", path)}
+		return &InputError{fmt.Sprintf("%s is a share root itself. Only folders inside it can be changed.", path)}
 	}
 	fd, err := s.openDir(path)
 	if err != nil {

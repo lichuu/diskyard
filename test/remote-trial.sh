@@ -144,7 +144,7 @@ check "opening it connects" sh -c 'grep -q "from the nas" /srv/remote-smb/hello.
 check "a server change without a password is refused" want 422 PUT "remotes/$(enc "$ID_SMB")" "$(smbbody '' ',"server":"localhost"' | sed 's/"password":"",//')" 'typed again'
 
 echo "--- NFS"
-check "an export this server may not mount is refused with the hint" want 422 POST remotes '{"protocol":"nfs","server":"127.0.0.1","export":"/srv/nas/nothere","mountPoint":"/srv/remote-nfs","readOnly":false,"allowExec":false,"onDemand":false,"version":""}' 'did not connect'
+check "an export this server may not mount is refused with the hint" want 422 POST remotes '{"protocol":"nfs","server":"127.0.0.1","export":"/srv/nas/nothere","mountPoint":"/srv/remote-nfs","readOnly":false,"allowExec":false,"onDemand":false,"version":""}' "Couldn't connect"
 check "and nothing is left behind" nothing_left /srv/remote-nfs "$ID_NFS"
 check "add the NFS folder, version 4.2" want 201 POST remotes '{"protocol":"nfs","server":"127.0.0.1","export":"/srv/nas/export","mountPoint":"/srv/remote-nfs","readOnly":false,"allowExec":false,"onDemand":false,"version":"4.2"}'
 check "an nfs4 mount, hard, nosuid, nodev, noexec" sh -c 'findmnt -n -o FSTYPE,OPTIONS /srv/remote-nfs | tee /dev/stderr | grep -Eq "^nfs4? .*vers=4.2.*hard" && findmnt -n -o OPTIONS /srv/remote-nfs | grep -q noexec'
@@ -152,7 +152,7 @@ check "its file reads here" grep -q exported /srv/remote-nfs/data.txt
 
 echo "--- shares on a remote folder"
 check "SMB on the NFS folder is allowed, with the warning" want 200 POST shares "$(share onremote /srv/remote-nfs true false)" 'travels twice'
-check "NFS on it is refused, with the reason" want 422 PUT shares/onremote "$(share onremote /srv/remote-nfs true true)" 'exports(5)'
+check "NFS on it is refused, with the reason" want 422 PUT shares/onremote "$(share onremote /srv/remote-nfs true true)" 're-export it'
 check "removing it while shared is refused, naming the share" want 409 DELETE "remotes/$(enc "$ID_NFS")" '' 'onremote'
 
 echo "--- the server goes away"

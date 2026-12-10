@@ -92,16 +92,16 @@ func (r Report) Problems() []Problem {
 		var msg string
 		if s.State == StateUnknown && s.missingTool != "" {
 			out = append(out, Problem{Key: "backup:" + s.Name + ":unchecked",
-				Message: fmt.Sprintf("Backup %s cannot be checked: %s is not installed on this server.", s.Name, s.missingTool)})
+				Message: fmt.Sprintf("Backup %s can't be checked: %s isn't installed.", s.Name, s.missingTool)})
 			continue
 		}
 		switch s.State {
 		case StateStale:
-			msg = fmt.Sprintf("Backup %s is stale: %s", s.Name, s.Summary)
+			msg = fmt.Sprintf("Backup %s is out of date. %s", s.Name, s.Summary)
 		case StateFailed:
-			msg = fmt.Sprintf("Backup %s could not be checked: %s", s.Name, s.Error)
+			msg = fmt.Sprintf("Couldn't check backup %s: %s", s.Name, s.Error)
 		case StateNever:
-			msg = fmt.Sprintf("Backup %s has no snapshots yet; run it once and check again.", s.Name)
+			msg = fmt.Sprintf("Backup %s has no snapshots yet. Run it once.", s.Name)
 		default:
 			continue
 		}
@@ -150,29 +150,29 @@ func covers(snapshotPath, path string) bool {
 // judge sets State and Summary from the newest snapshot and the age limit.
 func judge(s *Status, now time.Time) {
 	limit := time.Duration(s.MaxAgeHours) * time.Hour
-	expect := fmt.Sprintf("expected within %d hours", s.MaxAgeHours)
+	expect := fmt.Sprintf("Expected within %d hours", s.MaxAgeHours)
 	if s.LastSnapshot == nil {
 		s.State = StateNever
-		s.Summary = "The repository was read but holds no snapshots yet; run the backup once."
+		s.Summary = "No snapshots yet. Run the backup once."
 		return
 	}
 	age := now.Sub(s.LastSnapshot.Time)
 	if age < -5*time.Minute {
 		s.State = StateOK
-		s.Summary = fmt.Sprintf("Last backup is dated %s in the future; check the clocks on this host and the backed-up one.", span(-age))
+		s.Summary = fmt.Sprintf("Last backup is dated %s in the future. Check the clocks on both servers.", span(-age))
 		return
 	}
 	if age > limit {
 		s.State = StateStale
-		s.Summary = fmt.Sprintf("Last backup %s ago; %s.", span(age), expect)
+		s.Summary = fmt.Sprintf("Last backup %s ago. %s.", span(age), expect)
 		return
 	}
 	s.State = StateOK
 	if age < time.Minute {
-		s.Summary = fmt.Sprintf("Last backup less than a minute ago; %s.", expect)
+		s.Summary = fmt.Sprintf("Last backup less than a minute ago. %s.", expect)
 		return
 	}
-	s.Summary = fmt.Sprintf("Last backup %s ago; %s.", span(age), expect)
+	s.Summary = fmt.Sprintf("Last backup %s ago. %s.", span(age), expect)
 }
 
 // span says how long d is in the largest sensible unit, rounded down.

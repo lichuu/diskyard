@@ -139,7 +139,7 @@ func TestHealthUnreadableAndPending(t *testing.T) {
 	}
 	u := v.Problems[1]
 	if u.Key != "storage:unreadable" || u.Level != HealthDegraded || u.Source != "storage" ||
-		!strings.Contains(u.Message, "diskyard could not read the disks and pools: smartctl") || !strings.Contains(u.Message, "Problems seen there before are kept") {
+		!strings.Contains(u.Message, "Couldn't read the disks and pools: smartctl") || !strings.Contains(u.Message, "Earlier problems there stay listed") {
 		t.Errorf("unreadable problem: %+v", u)
 	}
 
@@ -153,13 +153,13 @@ func TestHealthUnreadableAndPending(t *testing.T) {
 	}
 	g.app.monitor.running = true
 	v = health(t, g)
-	if v.Status != HealthOK || len(v.Problems) != 0 || len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "have not been read yet") {
+	if v.Status != HealthOK || len(v.Problems) != 0 || len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "haven't been read yet") {
 		t.Fatalf("pending: %+v", v)
 	}
 
 	// A failing heartbeat is a note too.
 	g.app.monitor.hbFailing, g.app.monitor.hbError = true, "heartbeat to https://status.example.com: it answered 404 Not Found"
-	if v := health(t, g); len(v.Notes) != 2 || v.Notes[1] != "The heartbeat could not be sent: heartbeat to https://status.example.com: it answered 404 Not Found" || v.Status != HealthOK {
+	if v := health(t, g); len(v.Notes) != 2 || v.Notes[1] != "Couldn't send the heartbeat: heartbeat to https://status.example.com: it answered 404 Not Found" || v.Status != HealthOK {
 		t.Fatalf("heartbeat note: %+v", v)
 	}
 }
@@ -314,7 +314,7 @@ func TestHeartbeatLoop(t *testing.T) {
 	}
 	f.advance(16 * time.Second)
 	v := health(t, f)
-	if len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "The heartbeat could not be sent: heartbeat to "+srv.URL+": it answered 404") {
+	if len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "Couldn't send the heartbeat: heartbeat to "+srv.URL+": it answered 404") {
 		t.Fatalf("notes %v", v.Notes)
 	}
 	k.set(http.StatusOK)

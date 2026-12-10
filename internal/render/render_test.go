@@ -426,7 +426,7 @@ func TestSambaPreviousVersions(t *testing.T) {
 	}
 	bad := sub
 	bad.SMB.PreviousVersionsFrom = ""
-	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or a Btrfs subvolume") {
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or Btrfs subvolume") {
 		t.Errorf("previous versions without a source: %v", err)
 	}
 	off := plain
@@ -458,7 +458,7 @@ func TestNFSBrowseSnapshots(t *testing.T) {
 
 	bad := plain
 	bad.NFS.BrowseSnapshots = true
-	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or a Btrfs subvolume") {
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "ZFS dataset or Btrfs subvolume") {
 		t.Errorf("browsing without a source: %v", err)
 	}
 	bad = plain

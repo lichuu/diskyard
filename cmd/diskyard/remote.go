@@ -13,19 +13,16 @@ import (
 
 // --- remote: folders from other servers ---
 
-const remoteUsage = `usage: diskyard remote list [--json] [--refresh]  every folder from another server: where it
-                                                   comes from, where it is here, connected or not
-       diskyard remote add FOLDER (flags below)    connect a folder from another server at FOLDER,
-                                                   a new or empty folder inside a share root; an
-                                                   SMB password is read as one line from stdin
-       diskyard remote set FOLDER (flags below)    change only the given settings; the password is
-                                                   kept unless --password is given or the server
-                                                   changes
-       diskyard remote rm FOLDER                   disconnect it and remove its units; refused while
-                                                   a share, a backup or a client uses it
-       diskyard remote check [FOLDER] [--json]     look at each one now; exits 1 if any is down
-       diskyard remote connect FOLDER              try to connect one again now
-       diskyard remote do ID                       what diskyard-remote@ID.service runs
+const remoteUsage = `usage: diskyard remote list [--json] [--refresh]  list remote folders and their state
+       diskyard remote add FOLDER (flags below)    mount a remote folder at FOLDER, a new or empty
+                                                   folder in a share root (SMB password from stdin)
+       diskyard remote set FOLDER (flags below)    change the given settings; keeps the password
+                                                   unless --password or the server changes
+       diskyard remote rm FOLDER                   disconnect and remove its units; refused while
+                                                   a share, backup or client uses it
+       diskyard remote check [FOLDER] [--json]     check now; exits 1 if any is down
+       diskyard remote connect FOLDER              reconnect now
+       diskyard remote do ID                       run diskyard-remote@ID.service's work
 
 flags of add and set:
   --smb //SERVER/SHARE[/SUBFOLDER]  (add) a Windows or Samba share
@@ -33,14 +30,13 @@ flags of add and set:
   --server S, --share S, --subfolder P, --export P
                                     (set) change where it comes from
   --user U                          the SMB user name
-  --domain D                        the SMB domain or workgroup, if the server needs one
+  --domain D                        the SMB domain or workgroup, if needed
   --password                        (set) read a new SMB password from stdin
-  --owner U, --group G              who the SMB folder's files appear to belong to here
-                                    (a share user or nobody; a group that exists)
+  --owner U, --group G              local owner and group of the SMB folder's files
   --version V                       SMB: 3.1.1, 3.02 or 3.0; NFS: 4.2, 4.1, 4 or 3;
-                                    auto (the default) lets the two servers agree
+                                    or auto (default)
   --read-only                       mount it read-only (--read-only=false: read-write)
-  --allow-exec                      allow running programs stored on it (off by default)
+  --allow-exec                      allow running programs stored on it
   --on-demand                       connect when first used instead of at start-up`
 
 func (c *cli) remote(args []string) error {
@@ -75,7 +71,7 @@ func (c *cli) remote(args []string) error {
 // mounts are changed as root.
 func needRootRemote(h hostFlags, what string) error {
 	if h.dev == "" && geteuid() != 0 {
-		return fmt.Errorf("diskyard %s must run as root (the folders' record and passwords are root's, and mounts are changed as root); run it with sudo", what)
+		return fmt.Errorf("diskyard %s must run as root; use sudo", what)
 	}
 	return nil
 }
@@ -102,8 +98,8 @@ func (f *remoteFlags) define(fs *flag.FlagSet, set bool) {
 	}
 	fs.StringVar(&f.user, "user", "", "the SMB user name")
 	fs.StringVar(&f.domain, "domain", "", "the SMB domain or workgroup")
-	fs.StringVar(&f.owner, "owner", "", "who the SMB folder's files appear to belong to here")
-	fs.StringVar(&f.group, "group", "", "the group they appear to belong to here")
+	fs.StringVar(&f.owner, "owner", "", "local owner of the SMB folder's files")
+	fs.StringVar(&f.group, "group", "", "local group of the SMB folder's files")
 	fs.StringVar(&f.vers, "version", "auto", "the protocol version, or auto")
 	fs.BoolVar(&f.readOnly, "read-only", false, "mount it read-only")
 	fs.BoolVar(&f.allowExec, "allow-exec", false, "allow running programs stored on it")
@@ -129,7 +125,7 @@ func parseSMBSource(s string) (server, share, sub string, err error) {
 
 // parseNFSSource splits SERVER:/EXPORT, with [IPv6]:/EXPORT.
 func parseNFSSource(s string) (server, export string, err error) {
-	bad := usagef("--nfs must look like SERVER:/EXPORT (an IPv6 address in brackets: [2001:db8::1]:/EXPORT)")
+	bad := usagef("--nfs must look like SERVER:/EXPORT ([2001:db8::1]:/EXPORT for IPv6)")
 	if strings.HasPrefix(s, "[") {
 		end := strings.Index(s, "]:")
 		if end < 0 {
@@ -159,7 +155,7 @@ func versionFlag(v string) string {
 func remoteNotFound(err error, folder string) error {
 	var ae *app.Error
 	if errors.As(err, &ae) && ae.Code == app.CodeNotFound {
-		return fmt.Errorf("no folder from another server is connected at %s; \"diskyard remote list\" shows them", folder)
+		return fmt.Errorf("no remote folder at %s; see \"diskyard remote list\"", folder)
 	}
 	return err
 }
@@ -180,7 +176,7 @@ func (c *cli) remoteAdd(args []string) error {
 		OnDemand: f.onDemand, Version: versionFlag(f.vers)}}
 	switch {
 	case (f.smb == "") == (f.nfs == ""):
-		return usagef("remote add needs exactly one of --smb //SERVER/SHARE and --nfs SERVER:/EXPORT")
+		return usagef("remote add needs --smb //SERVER/SHARE or --nfs SERVER:/EXPORT, not both")
 	case f.smb != "":
 		in.Protocol = model.RemoteSMB
 		if in.Server, in.Share, in.Subfolder, err = parseSMBSource(f.smb); err != nil {
@@ -205,7 +201,7 @@ func (c *cli) remoteAdd(args []string) error {
 		return err
 	}
 	if in.Protocol == model.RemoteSMB {
-		pw, err := c.readPassword(fmt.Sprintf("Password for %s on %s (it will be visible as you type): ", in.User, in.Server))
+		pw, err := c.readPassword(fmt.Sprintf("Password for %s on %s (shown as you type): ", in.User, in.Server))
 		if err != nil {
 			return err
 		}
@@ -276,14 +272,14 @@ func (c *cli) remoteSet(args []string) error {
 		}
 	})
 	if wrong != "" {
-		return usagef("--%s does not apply to an %s folder", wrong, strings.ToUpper(r.Protocol))
+		return usagef("--%s doesn't apply to an %s folder", wrong, strings.ToUpper(r.Protocol))
 	}
 	if err := r.Validate(); err != nil {
 		return fmt.Errorf("%s", err)
 	}
 	in := app.RemoteInput{Remote: r}
 	if f.password {
-		pw, err := c.readPassword(fmt.Sprintf("New password for %s on %s (it will be visible as you type): ", r.User, r.Server))
+		pw, err := c.readPassword(fmt.Sprintf("New password for %s on %s (shown as you type): ", r.User, r.Server))
 		if err != nil {
 			return err
 		}
@@ -318,7 +314,7 @@ func (c *cli) remoteRemove(args []string) error {
 	if err := a.RemoveRemote(ctx, app.RemoteID(folder)); err != nil {
 		return remoteNotFound(err, folder)
 	}
-	fmt.Fprintf(c.stdout, "Disconnected %s and removed its units. The files on the other server are untouched.\n", folder)
+	fmt.Fprintf(c.stdout, "Disconnected %s. Files on the other server are untouched.\n", folder)
 	return nil
 }
 
@@ -354,7 +350,7 @@ func (c *cli) remoteDo(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("remote do does not run on the fake host")
+		return usagef("remote do doesn't work on the fake host")
 	}
 	if err := needRootRemote(h, "remote do"); err != nil {
 		return err
@@ -376,13 +372,13 @@ func stateText(s string) string {
 	case "not-answering":
 		return "mounted but not answering"
 	case "other":
-		return "covered by something else mounted there"
+		return "hidden by another mount"
 	}
 	return "not connected"
 }
 
 // errRemoteDown makes "remote check" exit 1 after printing.
-var errRemoteDown = errors.New("a folder from another server is not connected")
+var errRemoteDown = errors.New("a remote folder is disconnected")
 
 // remoteList prints every remote folder; check looks again now and exits
 // 1 when one is down.
@@ -473,7 +469,7 @@ func (c *cli) printRemotes(v app.RemotesView) error {
 		if t, ok := v.Tools[p]; ok && !t.Installed {
 			how := t.Install
 			if how == "" {
-				how = "install it with this system's package manager"
+				how = "install it with the package manager"
 			}
 			fmt.Fprintf(c.stdout, "\n%s folders need %s: %s\n", strings.ToUpper(p), t.Package, how)
 		}
@@ -489,7 +485,7 @@ func (c *cli) printRemotes(v app.RemotesView) error {
 		}
 	}
 	if v.OutsideError != "" {
-		fmt.Fprintf(c.stdout, "\nThe mounts set outside diskyard could not be read: %s\n", v.OutsideError)
+		fmt.Fprintf(c.stdout, "\nCouldn't read mounts set outside diskyard: %s\n", v.OutsideError)
 	}
 	return nil
 }

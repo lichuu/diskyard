@@ -282,7 +282,7 @@ func stopReason(p storage.Pool, op string, r *maint.Record, fake bool) string {
 	if fake || r.Unit != "" {
 		return ""
 	}
-	return fmt.Sprintf("This %s of %s was started in a terminal (diskyard pool %s); stop it there with Ctrl-C.", op, p.Name, op)
+	return fmt.Sprintf("This %s of %s was started in a terminal (diskyard pool %s). Stop it there with Ctrl-C.", op, p.Name, op)
 }
 
 // cannotStart says why op cannot be started on the pool now, "" when it
@@ -291,10 +291,10 @@ func stopReason(p storage.Pool, op string, r *maint.Record, fake bool) string {
 // the run can see (SnapRAID's disks and diff) the run checks and refuses.
 func (a *App) cannotStart(p storage.Pool, op string, st poolState) string {
 	if st.running != "" {
-		return fmt.Sprintf("A %s of %s is running; wait for it to finish.", st.running, p.Name)
+		return fmt.Sprintf("A %s of %s is running. Wait for it to finish.", st.running, p.Name)
 	}
 	if st.held {
-		return fmt.Sprintf("Another operation on %s is starting; wait for it to finish.", p.Name)
+		return fmt.Sprintf("Another operation on %s is starting. Wait for it to finish.", p.Name)
 	}
 	fake := a.Sys.Root != ""
 	switch p.Kind {
@@ -304,27 +304,27 @@ func (a *App) cannotStart(p storage.Pool, op string, st poolState) string {
 		}
 		if c := p.LastCheck; c != nil && c.InProgress {
 			if c.Kind == "rebuild" {
-				return fmt.Sprintf("%s is resilvering; start a scrub when the resilver has finished.", p.Name)
+				return fmt.Sprintf("%s is resilvering. Start a scrub when it's done.", p.Name)
 			}
-			return fmt.Sprintf("A scrub of %s started outside diskyard is running; let it finish, or stop it with zpool scrub -s %s.", p.Name, p.Name)
+			return fmt.Sprintf("A scrub of %s started outside diskyard is running. Let it finish, or stop it with zpool scrub -s %s.", p.Name, p.Name)
 		}
 		if p.State == "failed" {
-			return fmt.Sprintf("%s has failed; bring the pool back before scrubbing it.", p.Name)
+			return fmt.Sprintf("%s has failed. Bring the pool back before scrubbing it.", p.Name)
 		}
 	case system.PoolMD:
 		action, err := system.ReadMDAttr(a.Sys.Root, p.Name, "sync_action")
 		switch {
 		case errors.Is(err, system.ErrNoMDAttr):
-			return fmt.Sprintf("%s has no redundancy to check (raid0 or linear), or is not running.", p.Name)
+			return fmt.Sprintf("%s has no redundancy to check (raid0 or linear), or isn't running.", p.Name)
 		case err != nil:
-			return "diskyard could not read the array's sync_action: " + a.Sys.Scrub(err.Error())
+			return "Couldn't read the array's sync_action: " + a.Sys.Scrub(err.Error())
 		case action == "check" || action == "repair":
-			return fmt.Sprintf("A %s of %s started outside diskyard is running; let it finish.", action, p.Name)
+			return fmt.Sprintf("A %s of %s started outside diskyard is running. Let it finish.", action, p.Name)
 		case action != "idle":
-			return fmt.Sprintf("%s is busy with a %s; start a check when it has finished.", p.Name, action)
+			return fmt.Sprintf("%s is busy with a %s. Start a check when it's done.", p.Name, action)
 		}
 		if d, err := system.ReadMDAttr(a.Sys.Root, p.Name, "degraded"); err == nil && d != "0" {
-			return fmt.Sprintf("%s is degraded; replace the failed member and let it rebuild before checking it.", p.Name)
+			return fmt.Sprintf("%s is degraded. Replace the failed member and let it rebuild first.", p.Name)
 		}
 	case system.PoolSnapRAID:
 		if !fake && a.maintTool("snapraid") == "" {
@@ -339,7 +339,7 @@ func (a *App) cannotStart(p storage.Pool, op string, st poolState) string {
 func (a *App) findPool(ctx context.Context, name, op string) (storage.Pool, error) {
 	v, err := a.Storage(ctx, false)
 	if err != nil {
-		return storage.Pool{}, &Error{Code: CodeInternal, Msg: "The storage report could not be read: " + err.Error()}
+		return storage.Pool{}, &Error{Code: CodeInternal, Msg: "Couldn't read the storage report: " + err.Error()}
 	}
 	var found []storage.Pool
 	for _, p := range v.Report.Pools {
@@ -348,7 +348,7 @@ func (a *App) findPool(ctx context.Context, name, op string) (storage.Pool, erro
 		}
 	}
 	if len(found) == 0 {
-		return storage.Pool{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no pool called %q that diskyard can maintain; diskyard pool list shows the ZFS pools, md arrays and SnapRAID it found.", cutName(name))}
+		return storage.Pool{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There's no pool called %q to maintain. Run diskyard pool list to see them.", cutName(name))}
 	}
 	for _, p := range found {
 		if op == "" || system.OperationFits(p.Kind, op) {
@@ -415,7 +415,7 @@ func (a *App) startPoolOperation(ctx context.Context, name, op string, force boo
 	switch op {
 	case system.OpScrub, system.OpCheck, system.OpSync:
 	default:
-		return PoolStart{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("%q is not a pool operation; diskyard offers scrub, check and sync.", cutName(op))}
+		return PoolStart{}, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("%q is not a pool operation. Use scrub, check or sync.", cutName(op))}
 	}
 	p, err := a.findPool(ctx, name, op)
 	if err != nil {
@@ -433,7 +433,7 @@ func (a *App) startPoolOperation(ctx context.Context, name, op string, force boo
 		if st.running != "" {
 			what = "A " + st.running
 		}
-		return PoolStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("%s on %s is running; wait for it to finish.", what, p.Name)}
+		return PoolStart{}, &Error{Code: CodeRunning, Msg: fmt.Sprintf("%s on %s is running. Wait for it to finish.", what, p.Name)}
 	}
 	if reason := a.cannotStart(p, op, st); reason != "" {
 		return PoolStart{}, invalid("%s", reason)
@@ -513,7 +513,7 @@ func (a *App) stopPoolOperation(ctx context.Context, name string) (PoolStop, err
 		}
 	}
 	if st.running == "" {
-		return PoolStop{}, invalid("diskyard is not running anything on %s.", p.Name)
+		return PoolStop{}, invalid("diskyard isn't running anything on %s.", p.Name)
 	}
 	r := st.records[st.running]
 	res := PoolStop{Pool: p.Name, Operation: st.running}
@@ -602,7 +602,7 @@ func (a *App) PoolLog(ctx context.Context, name, op string) (PoolLogView, error)
 	}
 	text, trunc, err := sched.ReadLogTail(filepath.Join(a.maintDir(p.Kind, p.Name), maint.LogFile(op)), jobLogTail)
 	if err != nil {
-		return PoolLogView{}, &Error{Code: CodeInternal, Msg: "The log could not be read: " + a.Sys.Scrub(err.Error())}
+		return PoolLogView{}, &Error{Code: CodeInternal, Msg: "Couldn't read the log: " + a.Sys.Scrub(err.Error())}
 	}
 	return PoolLogView{Pool: p.Name, Operation: op, Text: a.Sys.Scrub(text), Truncated: trunc}, nil
 }
@@ -659,7 +659,7 @@ func (a *App) patchStorage(rep storage.Report) storage.Report {
 				continue
 			}
 			key := "pool:zfs:" + p.Name + ":scrub-overdue"
-			hint := " To have diskyard scrub it every month, add a scrub of " + p.Name + " to maintenance in the config."
+			hint := " To scrub it monthly, add a scrub of " + p.Name + " to maintenance in the config."
 			for j := range rep.Alerts {
 				if rep.Alerts[j].Key == key && !strings.HasSuffix(rep.Alerts[j].Text, hint) {
 					text := rep.Alerts[j].Text + hint
@@ -720,19 +720,19 @@ func (a *App) patchSnapraid(p *storage.Pool, st poolState) {
 	}
 	var parts []string
 	if done(sync) {
-		parts = append(parts, "last synced by diskyard on "+when(sync))
+		parts = append(parts, "last synced on "+when(sync))
 	}
 	if done(scrub) {
 		parts = append(parts, "last scrubbed on "+when(scrub))
 	}
 	switch {
 	case p.State == "degraded":
-		p.Summary = "SnapRAID found errors in its last run; read that run's result below and check the disks' SMART health."
+		p.Summary = "SnapRAID found errors in its last run. Check the result below and the disks' SMART health."
 	case len(parts) > 0:
 		s := strings.Join(parts, "; ")
-		p.Summary = strings.ToUpper(s[:1]) + s[1:] + ". diskyard knows only the runs it made; it never runs snapraid status."
+		p.Summary = strings.ToUpper(s[:1]) + s[1:] + ". Runs started outside diskyard aren't shown."
 	default:
-		p.Summary = "diskyard has no record of a sync; it knows only the runs it made and never runs snapraid status. Start a sync, or schedule one in the config's maintenance list."
+		p.Summary = "No record of a sync from diskyard. Start one, or schedule one in the config's maintenance list."
 	}
 }
 
@@ -785,7 +785,7 @@ func (a *App) maintProblems(rep *storage.Report) (out []backup.Problem, err erro
 			}
 			if e := st.sched.Operations[op].StartError; e != "" {
 				out = append(out, backup.Problem{Key: key + "start-failed",
-					Message: fmt.Sprintf("diskyard could not start the %s of %s: %s", label, p.name, a.Sys.Scrub(e))})
+					Message: fmt.Sprintf("Couldn't start the %s of %s: %s", label, p.name, a.Sys.Scrub(e))})
 			}
 		}
 	}
@@ -805,10 +805,10 @@ func (a *App) maintProblems(rep *storage.Report) (out []backup.Problem, err erro
 			switch {
 			case !found:
 				out = append(out, backup.Problem{Key: key + "missing",
-					Message: fmt.Sprintf("A %s of %s is scheduled, but diskyard finds no such pool; import or assemble it, or remove the entry from maintenance in the config.", m.Operation, m.Pool)})
+					Message: fmt.Sprintf("A %s of %s is scheduled, but there's no such pool. Import or assemble it, or remove the entry from maintenance in the config.", m.Operation, m.Pool)})
 			case !fits:
 				out = append(out, backup.Problem{Key: key + "unsupported",
-					Message: fmt.Sprintf("A %s of %s is scheduled, but %s is %s, which offers %s; fix the entry in maintenance in the config.", m.Operation, m.Pool, m.Pool, kinds[0], strings.Join(system.PoolOperations(kinds[0]), " and "))})
+					Message: fmt.Sprintf("A %s of %s is scheduled, but %s is %s, which offers %s. Fix the entry in maintenance in the config.", m.Operation, m.Pool, m.Pool, kinds[0], strings.Join(system.PoolOperations(kinds[0]), " and "))})
 			}
 		}
 	}

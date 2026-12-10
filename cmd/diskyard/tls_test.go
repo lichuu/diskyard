@@ -27,7 +27,7 @@ func TestServeRefusesBadTLSConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, stderr := runCLI("", "serve", "--config", path, "--listen", "127.0.0.1:0")
-	if code != 1 || !strings.Contains(stderr, "tls_cert is set but tls_key is not; set tls_key") {
+	if code != 1 || !strings.Contains(stderr, "tls_cert is set without tls_key. Set tls_key") {
 		t.Fatalf("cert only: exit %d, %s", code, stderr)
 	}
 
@@ -44,7 +44,7 @@ func TestServeRefusesBadTLSConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, stderr = runCLI("", "serve", "--config", path, "--listen", "127.0.0.1:0")
-	if code != 1 || !strings.Contains(stderr, "do not make a pair") {
+	if code != 1 || !strings.Contains(stderr, "don't match") {
 		t.Fatalf("not a pair: exit %d, %s", code, stderr)
 	}
 }

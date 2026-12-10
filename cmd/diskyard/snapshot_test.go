@@ -56,7 +56,7 @@ func TestVolumeAndSnapshotCommands(t *testing.T) {
 	}
 	run(1, "snapshot", "rm", "films", "autosnap_x")
 	run(0, "folder", "add", "/mnt/films/sub")
-	if out := run(1, "share", "add", "sub", "--path", "/mnt/films/sub", "--public", "--nfs", "192.0.2.1", "--nfs-snapshots"); !strings.Contains(out, "NFS clients browse the share's snapshots, and /mnt/films/sub is a folder inside ZFS dataset tank/films") {
+	if out := run(1, "share", "add", "sub", "--path", "/mnt/films/sub", "--public", "--nfs", "192.0.2.1", "--nfs-snapshots"); !strings.Contains(out, "Share \"sub\" can't use NFS snapshot browsing. /mnt/films/sub is a folder inside ZFS dataset tank/films") {
 		t.Errorf("a plain folder:\n%s", out)
 	}
 	run(0, "share", "set", "films", "--nfs-snapshots=false")

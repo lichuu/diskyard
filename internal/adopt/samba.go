@@ -47,10 +47,10 @@ func (s Section) Get(name string) (string, bool) {
 // diskyard knows how to read.
 func ParseTestparm(out string) ([]Section, error) {
 	if len(out) > maxTestparmBytes {
-		return nil, errors.New("testparm printed more than 4 MiB, more than diskyard reads")
+		return nil, errors.New("testparm printed more than 4 MiB, too much to read")
 	}
 	if !utf8.ValidString(out) {
-		return nil, errors.New("testparm printed text that is not valid UTF-8")
+		return nil, errors.New("testparm printed text that isn't valid UTF-8")
 	}
 	var secs []Section
 	for i, line := range strings.Split(out, "\n") {
@@ -68,7 +68,7 @@ func ParseTestparm(out string) ([]Section, error) {
 		}
 		name, value, ok := strings.Cut(t, "=")
 		if !ok || len(secs) == 0 {
-			return nil, fmt.Errorf("line %d of testparm's output is not a section or a parameter: %q", i+1, cut(t, 80))
+			return nil, fmt.Errorf("line %d of testparm's output isn't a section or a parameter: %q", i+1, cut(t, 80))
 		}
 		sec := &secs[len(secs)-1]
 		if len(sec.Params) >= maxParams {

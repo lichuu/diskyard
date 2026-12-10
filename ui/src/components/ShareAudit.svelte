@@ -11,7 +11,7 @@
   let command = $state('');
   let error = $state('');
 
-  const did: Record<string, string> = { mkdirat: 'Made a folder', renameat: 'Renamed', unlinkat: 'Deleted' };
+  const did: Record<string, string> = { mkdirat: 'New folder', renameat: 'Renamed', unlinkat: 'Deleted' };
 
   api<{ lines: Line[] | null; command: string }>('GET', `shares/${encodeURIComponent(untrack(() => share))}/audit?lines=200`)
     .then((r) => {
@@ -31,9 +31,9 @@
     {#if error}
       <p class="error">{error}</p>
     {:else if !lines}
-      <p class="muted">Reading the log…</p>
+      <p class="muted">Loading…</p>
     {:else if !lines.length}
-      <p class="muted">Nothing has been made, renamed or deleted since the log was turned on.</p>
+      <p class="muted">No changes since the log was turned on.</p>
     {:else}
       <table class="history">
         <thead><tr><th>When</th><th>Who</th><th>What</th><th>From</th><th></th></tr></thead>
@@ -50,6 +50,6 @@
         </tbody>
       </table>
     {/if}
-    {#if command}<p class="muted small footnote">The whole log, on the server: <span class="path">{command}</span></p>{/if}
+    {#if command}<p class="muted small footnote">Full log on the server: <span class="path">{command}</span></p>{/if}
   </div>
 </Modal>

@@ -271,7 +271,7 @@ func readToken(label, path string) (string, error) {
 		return "", err
 	}
 	if !tokenRe.MatchString(tok) {
-		return "", fmt.Errorf("%s %s must hold the token alone: printable characters, no spaces or line breaks", label, path)
+		return "", fmt.Errorf("%s %s must hold only the token, with no spaces or line breaks", label, path)
 	}
 	return tok, nil
 }
@@ -301,7 +301,7 @@ func (n *Notifier) destination(w Webhook) (*target, creds, error) {
 		return &target{u: u, shown: redact(u), secrets: secrets}, c, nil
 	case FormatTelegram:
 		if !telegramTokenRe.MatchString(c.token) {
-			return nil, c, fmt.Errorf("token_file %s does not hold a Telegram bot token (digits, a colon, then letters, digits, dash or underscore); copy it from @BotFather", w.TokenFile)
+			return nil, c, fmt.Errorf("token_file %s doesn't hold a Telegram bot token. Copy it from @BotFather.", w.TokenFile)
 		}
 		u, err := url.Parse(strings.TrimRight(n.telegramBase, "/") + "/bot" + c.token + "/sendMessage")
 		if err != nil {
@@ -321,7 +321,7 @@ func (n *Notifier) destination(w Webhook) (*target, creds, error) {
 	switch w.Format {
 	case FormatGotify:
 		if c.token == "" && u.Query().Get("token") == "" {
-			return nil, c, fmt.Errorf("webhook %s needs the Gotify application token: put it in a file named by token_file, or end the URL in url_file with ?token=...", w.Name)
+			return nil, c, fmt.Errorf("webhook %s needs the Gotify app token. Put it in token_file, or end the URL in url_file with ?token=...", w.Name)
 		}
 		t.u = withPath(u, "message")
 	case FormatApprise:
@@ -369,7 +369,7 @@ func (n *Notifier) sendWebhook(ctx context.Context, w Webhook, events []Event) e
 func post(ctx context.Context, client *http.Client, u *url.URL, r request) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(r.body))
 	if err != nil {
-		return errors.New("the request could not be built")
+		return errors.New("couldn't build the request")
 	}
 	for k, v := range r.header {
 		req.Header[k] = v
@@ -384,12 +384,12 @@ func post(ctx context.Context, client *http.Client, u *url.URL, r request) error
 		}
 		var cv *tls.CertificateVerificationError
 		if errors.As(err, &cv) {
-			return fmt.Errorf("the server's certificate could not be verified: %v", cv.Err)
+			return fmt.Errorf("couldn't verify the server's certificate: %v", cv.Err)
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("sending was cancelled: %v", ctx.Err())
 		}
-		return &transient{fmt.Errorf("the server could not be reached: %v", err)}
+		return &transient{fmt.Errorf("couldn't reach the server: %v", err)}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // drained only to reuse the connection
 	_ = resp.Body.Close()                                         // nothing in the body is used
@@ -397,11 +397,11 @@ func post(ctx context.Context, client *http.Client, u *url.URL, r request) error
 	case c >= 200 && c < 300:
 		return nil
 	case c >= 300 && c < 400:
-		return fmt.Errorf("the server answered with a redirect (HTTP %d), which diskyard does not follow; put the final URL in the URL file", c)
+		return fmt.Errorf("the server answered with a redirect (HTTP %d). Put the final URL in the URL file.", c)
 	case c == http.StatusTooManyRequests || c >= 500:
 		return &transient{fmt.Errorf("the server answered HTTP %d", c)}
 	default:
-		return fmt.Errorf("the server refused the message (HTTP %d); check the URL and the format", c)
+		return fmt.Errorf("the server refused the message (HTTP %d). Check the URL and the format.", c)
 	}
 }
 

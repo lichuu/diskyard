@@ -71,12 +71,12 @@
   }
 
   function check(): string {
-    if (!r.server.trim()) return 'Type the other server’s name or address.';
+    if (!r.server.trim()) return 'Enter the server’s name or address.';
     if (r.protocol === 'smb') {
-      if (!r.share.trim()) return 'Type the name of the share on the other server.';
-      if (!r.user.trim()) return 'Type the user name to sign in with.';
-      if (askPassword && !password) return serverChanged ? 'The server changed, so type the password again.' : 'Type the password.';
-    } else if (!r.export.trim()) return 'Type the export path on the other server, such as /export/media.';
+      if (!r.share.trim()) return 'Enter the share name.';
+      if (!r.user.trim()) return 'Enter the user name.';
+      if (askPassword && !password) return serverChanged ? 'The server changed. Enter the password again.' : 'Enter the password.';
+    } else if (!r.export.trim()) return 'Enter the export path, such as /export/media.';
     if (!r.mountPoint.trim()) return 'Choose the folder here.';
     return '';
   }
@@ -112,20 +112,20 @@
 
     {#if isNew}
       <div class="choices compact remote-kind" role="radiogroup" aria-label="Kind of server">
-        <label class="choice"><input type="radio" aria-label="Windows or Samba share" name="remote-protocol" value="smb" bind:group={r.protocol} /><b>Windows or Samba share</b><small>SMB, as Windows, macOS and most NAS boxes offer it.{smbTool && !smbTool.installed ? ` Needs ${smbTool.package} first.` : ''}</small></label>
-        <label class="choice"><input type="radio" aria-label="NFS export" name="remote-protocol" value="nfs" bind:group={r.protocol} /><b>NFS export</b><small>As Linux servers and most NAS boxes offer it.{nfsTool && !nfsTool.installed ? ` Needs ${nfsTool.package} first.` : ''}</small></label>
+        <label class="choice"><input type="radio" aria-label="Windows or Samba share" name="remote-protocol" value="smb" bind:group={r.protocol} /><b>Windows or Samba share</b>{#if smbTool && !smbTool.installed}<small>Needs {smbTool.package}.</small>{/if}</label>
+        <label class="choice"><input type="radio" aria-label="NFS export" name="remote-protocol" value="nfs" bind:group={r.protocol} /><b>NFS export</b>{#if nfsTool && !nfsTool.installed}<small>Needs {nfsTool.package}.</small>{/if}</label>
       </div>
     {/if}
 
-    <Field label="Server" bind:value={r.server} placeholder={r.protocol === 'smb' ? 'nas.example.com' : '192.0.2.10'} hint={r.protocol === 'smb' ? 'Its name or IPv4 address.' : 'Its name, or an IPv4 or IPv6 address.'} maxlength={253} required />
+    <Field label="Server" bind:value={r.server} placeholder={r.protocol === 'smb' ? 'nas.example.com' : '192.0.2.10'} maxlength={253} required />
     {#if r.protocol === 'smb'}
       <div class="pair">
-        <Field label="Share" bind:value={r.share} placeholder="Photos" hint="The share’s name on that server." maxlength={80} required />
+        <Field label="Share" bind:value={r.share} placeholder="Photos" maxlength={80} required />
         <Field label="Folder inside it" bind:value={r.subfolder} placeholder="2024/Holiday" hint="Optional." maxlength={255} />
       </div>
       <div class="pair">
-        <Field label="User" bind:value={r.user} placeholder="alice" hint="The account on that server." maxlength={104} required />
-        <Field label="Domain" bind:value={r.domain} hint="Optional: only if the server asks for one." maxlength={255} />
+        <Field label="User" bind:value={r.user} placeholder="alice" maxlength={104} required />
+        <Field label="Domain" bind:value={r.domain} hint="Optional." maxlength={255} />
       </div>
       {#if !askPassword}
         <div class="field setsecret">
@@ -135,11 +135,11 @@
       {:else}
         <label class="field"><span>Password</span>
           <input type="password" aria-label="Password" bind:value={password} autocomplete="new-password" spellcheck="false" maxlength={256} />
-          <span class="hint">{serverChanged ? 'The server changed, so its password must be typed again.' : 'Kept in a file only root can read, never shown again.'}</span>
+          {#if serverChanged}<span class="hint">The server changed. Enter the password again.</span>{/if}
         </label>
       {/if}
     {:else}
-      <Field label="Export" bind:value={r.export} placeholder="/export/media" hint="The exported path on that server." maxlength={1024} required />
+      <Field label="Export" bind:value={r.export} placeholder="/export/media" maxlength={1024} required />
     {/if}
 
     <div class="field mountpoint">
@@ -148,14 +148,13 @@
         <input id="remote-where" aria-label="Folder here" class="path" type="text" bind:value={r.mountPoint} readonly={!isNew} spellcheck="false" autocomplete="off" placeholder={roots[0] ? `${roots[0]}/…` : '/srv/…'} />
         {#if isNew}<button class="btn" type="button" onclick={() => (picking = true)}>Choose…</button>{/if}
       </div>
-      <span class="hint">{isNew ? `A new or empty folder inside ${roots.join(' or ') || 'the share roots'}, not a share’s folder. A new one is made for it.` : 'The folder here cannot be changed; remove this one and add it again.'}</span>
+      <span class="hint">{isNew ? `An empty or new folder in ${roots.join(' or ') || 'the share roots'}, not a shared folder.` : 'Can’t be changed.'}</span>
     </div>
 
     <label class="field version"><span>Version</span>
       <select bind:value={r.version} aria-label="Version">
         {#each versions as v (v)}<option value={v}>{v === '' ? 'Automatic' : `${r.protocol === 'smb' ? 'SMB' : 'NFS'} ${v}`}</option>{/each}
       </select>
-      <span class="hint">{r.protocol === 'smb' ? 'Automatic picks the newest both offer. SMB1 is never used.' : 'Automatic picks the newest both offer.'}</span>
     </label>
     {#if r.protocol === 'smb'}
       {#if view.choicesError}<p class="bad small">{view.choicesError}</p>{/if}
@@ -171,14 +170,14 @@
           </select>
         </label>
       </div>
-      <p class="hint ownhint">Here, every file on that share looks as if this user and group own it; what may be done is still decided by the other server.</p>
+      <p class="hint ownhint">Shown as the owner of every file here. The other server still decides access.</p>
     {/if}
 
-    <label class="check tall"><input type="checkbox" aria-label="Read-only" bind:checked={r.readOnly} /><span>Read-only<small>Nothing here can change the files there.</small></span></label>
-    <label class="check tall"><input type="checkbox" aria-label="Connect when first used" bind:checked={r.onDemand} /><span>Connect when first used<small>Instead of at start-up; it is connected the first time someone opens the folder.</small></span></label>
-    <label class="check tall"><input type="checkbox" aria-label="Allow running programs stored there" bind:checked={r.allowExec} /><span>Allow running programs stored there<small>While this is off, nothing on that server can run as a program on this one.</small></span></label>
+    <label class="check tall"><input type="checkbox" aria-label="Read-only" bind:checked={r.readOnly} /><span>Read-only</span></label>
+    <label class="check tall"><input type="checkbox" aria-label="Connect when first used" bind:checked={r.onDemand} /><span>Connect when first used</span></label>
+    <label class="check tall"><input type="checkbox" aria-label="Allow running programs stored there" bind:checked={r.allowExec} /><span>Allow running programs stored there</span></label>
     {#if r.allowExec}
-      <p class="verdict">Programs on {r.server.trim() || 'that server'} can then be run on this server, by anyone here who can reach the folder. Whoever can write on that server could put one there. Leave this off unless something here needs it.</p>
+      <p class="verdict">Anyone who can write to {r.server.trim() || 'that server'} could then run programs on this server. Leave this off unless you need it.</p>
     {/if}
 
     <p class="error" role="alert">{error}</p>

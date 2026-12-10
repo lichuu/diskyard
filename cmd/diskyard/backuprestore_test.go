@@ -52,7 +52,7 @@ func TestBackupLsAndRestore(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "mnt", "docs", "back"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out := run(0, "backup", "restore", "offsite", "latest", "/mnt/docs/Letters", "--to", "/mnt/docs/back"); !strings.HasPrefix(out, "Put Letters back in /mnt/docs/back.\n") {
+	if out := run(0, "backup", "restore", "offsite", "latest", "/mnt/docs/Letters", "--to", "/mnt/docs/back"); !strings.HasPrefix(out, "Restored Letters to /mnt/docs/back.\n") {
 		t.Errorf("restore --to:\n%s", out)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "mnt", "docs", "back", "Letters", "Bank.pdf")); string(b) != "bank" {
@@ -67,9 +67,9 @@ func TestBackupLsAndRestore(t *testing.T) {
 		{2, []string{"backup", "ls"}, "needs NAME"},
 		{2, []string{"backup", "restore", "offsite", "latest"}, "needs NAME SNAPSHOT PATH"},
 		{1, []string{"backup", "ls", "local"}, "Borg backup"},
-		{1, []string{"backup", "restore", "offsite", "latest", "/mnt/docs/report.odt", "--to", "/etc"}, "is not in a share"},
+		{1, []string{"backup", "restore", "offsite", "latest", "/mnt/docs/report.odt", "--to", "/etc"}, "isn't in a share"},
 		{1, []string{"backup", "restore", "offsite", "latest", "/"}, "not the whole backup"},
-		{2, []string{"backup", "restore-run", "offsite"}, "does not run on the fake host"},
+		{2, []string{"backup", "restore-run", "offsite"}, "doesn't work on the fake host"},
 	} {
 		if out := run(s.code, s.args...); !strings.Contains(out, s.want) {
 			t.Errorf("%v:\n%s", s.args, out)

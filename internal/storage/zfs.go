@@ -31,19 +31,19 @@ func probeZFS(ctx context.Context, r system.Runner, fsys FS, mounts []mountEntry
 	src.Available = true
 	if _, err := fsys.ReadFile(zfsModulePath); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			src.Error = "the ZFS kernel module is not loaded, so no pool is imported; diskyard does not load it"
+			src.Error = "the ZFS kernel module isn't loaded"
 		} else {
-			src.Error = "could not tell whether the ZFS kernel module is loaded: " + err.Error()
+			src.Error = "couldn't tell whether the ZFS kernel module is loaded: " + err.Error()
 		}
 		return pools, src
 	}
 	if ctx.Err() != nil {
-		src.Error = "not read because the time ran out"
+		src.Error = "timed out"
 		return pools, src
 	}
 	res, err := r.Run(ctx, "zpool", zpoolListArgs, "")
 	if err != nil {
-		src.Error = "could not list the ZFS pools: " + err.Error()
+		src.Error = "couldn't list ZFS pools: " + err.Error()
 		return pools, src
 	}
 	if res.Code != 0 {
@@ -57,14 +57,14 @@ func probeZFS(ctx context.Context, r system.Runner, fsys FS, mounts []mountEntry
 	list := parseZpoolList(listOut)
 
 	if ctx.Err() != nil {
-		src.Error = joinErr(src.Error, "the pool details were not read because the time ran out")
+		src.Error = joinErr(src.Error, "timed out before reading pool details")
 		return zfsPools(list, nil, mounts, now), src
 	}
 	res, err = r.Run(ctx, "zpool", zpoolStatusArgs, "")
 	var status []zstatus
 	switch {
 	case err != nil:
-		src.Error = joinErr(src.Error, "could not read the pool details: "+err.Error())
+		src.Error = joinErr(src.Error, "couldn't read pool details: "+err.Error())
 	case res.Code != 0:
 		src.Error = joinErr(src.Error, fmt.Sprintf("zpool status failed (exit %d): %s", res.Code, firstLines(res.Stderr, 2)))
 	default:
@@ -77,7 +77,7 @@ func probeZFS(ctx context.Context, r system.Runner, fsys FS, mounts []mountEntry
 	pools = zfsPools(list, status, mounts, now)
 	for _, p := range pools {
 		if p.membersCut {
-			src.Error = joinErr(src.Error, "pool "+p.Name+" has more than 256 members; only the first 256 are shown")
+			src.Error = joinErr(src.Error, "only the first 256 members of pool "+p.Name+" are shown")
 		}
 	}
 	return pools, src
@@ -498,17 +498,17 @@ func assessZFS(p *Pool, st *zstatus, now time.Time) {
 		disks := fmt.Sprintf("all %d %s online", online, plural(online, "device is", "devices are"))
 		switch {
 		case st == nil:
-			p.Summary = "Healthy; the pool's devices could not be read."
+			p.Summary = "Healthy, but its devices couldn't be read."
 		case c != nil && c.InProgress && c.Kind == "scrub" && c.paused:
-			p.Summary = fmt.Sprintf("Healthy: %s; a scrub is paused%s, resume it with zpool scrub.", disks, percentText(c))
+			p.Summary = fmt.Sprintf("Healthy: %s and a scrub is paused%s.", disks, percentText(c))
 		case c != nil && c.InProgress:
-			p.Summary = fmt.Sprintf("Healthy: %s; a %s is running%s.", disks, map[string]string{"scrub": "scrub", "rebuild": "resilver"}[c.Kind], percentText(c))
+			p.Summary = fmt.Sprintf("Healthy: %s and a %s is running%s.", disks, map[string]string{"scrub": "scrub", "rebuild": "resilver"}[c.Kind], percentText(c))
 		case c != nil && c.Kind == "scrub" && c.never:
-			p.Summary = fmt.Sprintf("Healthy: %s, but it has never been scrubbed; start a scrub.", disks)
+			p.Summary = fmt.Sprintf("Healthy: %s, but it has never been scrubbed.", disks)
 		case c != nil && c.Kind == "scrub" && c.FinishedAt != nil && c.Errors != nil && *c.Errors > 0:
 			p.Summary = fmt.Sprintf("Healthy: %s, but the scrub on %s found %d errors.", disks, dateText(c.finished), *c.Errors)
 		case c != nil && c.Kind == "scrub" && c.FinishedAt != nil:
-			p.Summary = fmt.Sprintf("Healthy: %s; the last scrub, on %s, found no errors.", disks, dateText(c.finished))
+			p.Summary = fmt.Sprintf("Healthy: %s and the scrub on %s found no errors.", disks, dateText(c.finished))
 		default:
 			p.Summary = fmt.Sprintf("Healthy: %s.", disks)
 		}
@@ -516,27 +516,27 @@ func assessZFS(p *Pool, st *zstatus, now time.Time) {
 		var what string
 		switch {
 		case rebuilding:
-			what = "resilvering" + percentText(c) + "; leave it running and do not remove any disk."
+			what = "resilvering" + percentText(c) + ": don't remove any disk until it finishes."
 			p.Summary = "Degraded and " + what
 			p.addProblem("degraded", label+" is degraded and "+what)
 		case len(bad) > 0:
-			what = fmt.Sprintf("%s; replace or reconnect %s.", listText(bad), plural(len(bad), "it", "them"))
+			what = "replace or reconnect " + listText(bad) + "."
 			p.Summary = "Degraded: " + what
 			p.addProblem("degraded", label+" is degraded: "+what)
 		default:
-			what = "run zpool status on the host to see which device is affected."
-			p.Summary = "Degraded; " + what
-			p.addProblem("degraded", label+" is degraded; "+what)
+			what = "run zpool status to see which device is affected."
+			p.Summary = "Degraded: " + what
+			p.addProblem("degraded", label+" is degraded: "+what)
 		}
 	case "failed":
 		if len(bad) > 0 {
-			p.Summary = fmt.Sprintf("Failed: the pool cannot be used (%s); check those disks' cables and power before anything else.", listText(bad))
+			p.Summary = fmt.Sprintf("Failed: check the cables and power of %s before anything else.", listText(bad))
 		} else {
-			p.Summary = "Failed: the pool cannot be used; check its disks' cables and power before anything else."
+			p.Summary = "Failed: check its disks' cables and power before anything else."
 		}
-		p.addProblem("failed", label+" has failed and cannot be used; check its disks' cables and power before anything else.")
+		p.addProblem("failed", label+" has failed. Check its disks' cables and power before anything else.")
 	default:
-		p.Summary = "The pool's state is unknown; run zpool status on the host."
+		p.Summary = "Unknown state: run zpool status on the server."
 	}
 
 	var withErrors []string
@@ -547,23 +547,23 @@ func assessZFS(p *Pool, st *zstatus, now time.Time) {
 		}
 	}
 	if len(withErrors) > 0 {
-		p.addProblem("device-errors", fmt.Sprintf("%s has I/O or checksum errors on %s; check %s cables and SMART data, then clear the counts with zpool clear.", label, listText(withErrors), plural(len(withErrors), "that disk's", "those disks'")))
+		p.addProblem("device-errors", fmt.Sprintf("%s has I/O or checksum errors on %s. Check %s cables and SMART data, then run zpool clear.", label, listText(withErrors), plural(len(withErrors), "that disk's", "those disks'")))
 	}
 	if st != nil && st.dataErrors != nil && *st.dataErrors > 0 {
-		p.addProblem("data-errors", fmt.Sprintf("%s has permanent errors in %d %s; zpool status -v %s lists them, restore them from a backup.", label, *st.dataErrors, plural(int(min(*st.dataErrors, 2)), "file", "files"), p.Name))
+		p.addProblem("data-errors", fmt.Sprintf("%s has permanent errors in %d %s. Restore them from a backup (zpool status -v %s lists them).", label, *st.dataErrors, plural(int(min(*st.dataErrors, 2)), "file", "files"), p.Name))
 	}
 	if c != nil && c.Kind == "scrub" && !c.InProgress {
 		switch {
 		case c.never:
-			p.addProblem("scrub-never", label+" has never been scrubbed; start a scrub.")
+			p.addProblem("scrub-never", label+" has never been scrubbed. Start a scrub.")
 		case c.canceled:
-			p.addProblem("scrub-canceled", "The last scrub of "+label+" was canceled; start a new one.")
+			p.addProblem("scrub-canceled", "The last scrub of "+label+" was canceled. Start a new one.")
 		case c.FinishedAt != nil:
 			if c.Errors != nil && *c.Errors > 0 {
-				p.addProblem("scrub-errors", fmt.Sprintf("The last scrub of %s, on %s, found %d errors.", label, dateText(c.finished), *c.Errors))
+				p.addProblem("scrub-errors", fmt.Sprintf("The %[2]s scrub of %[1]s found %[3]d errors.", label, dateText(c.finished), *c.Errors))
 			}
 			if now.Sub(c.finished) > staleScrub {
-				p.addProblem("scrub-overdue", fmt.Sprintf("%s was last scrubbed on %s, more than 35 days ago; start a scrub.", label, dateText(c.finished)))
+				p.addProblem("scrub-overdue", fmt.Sprintf("%s hasn't been scrubbed since %s. Start a scrub.", label, dateText(c.finished)))
 			}
 		}
 	}

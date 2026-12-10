@@ -64,7 +64,7 @@ func (a *App) SecretsPath() string {
 }
 
 func (a *App) settingsError(what string, err error) error {
-	return &Error{Code: CodeInternal, Msg: "The page's settings file " + what + ": " + a.Sys.Scrub(err.Error())}
+	return &Error{Code: CodeInternal, Msg: "The settings file " + what + ": " + a.Sys.Scrub(err.Error())}
 }
 
 // loadSettings reads settings.json. A missing file is no settings; a damaged
@@ -77,7 +77,7 @@ func (a *App) loadSettings() (settingsDoc, error) {
 		return settingsDoc{sections: map[string]json.RawMessage{}}, nil
 	}
 	if err != nil {
-		return settingsDoc{}, a.settingsError("could not be read", err)
+		return settingsDoc{}, a.settingsError("couldn't be read", err)
 	}
 	var top map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -95,7 +95,7 @@ func (a *App) loadSettings() (settingsDoc, error) {
 		return settingsDoc{}, a.settingsError("is damaged", fmt.Errorf("%s: it has no version", path))
 	}
 	if version > settingsVersion {
-		return settingsDoc{}, a.settingsError("was written by a newer diskyard", fmt.Errorf("%s has version %d; this one reads up to %d", path, version, settingsVersion))
+		return settingsDoc{}, a.settingsError("was written by a newer diskyard", fmt.Errorf("%s has version %d; this version reads up to %d", path, version, settingsVersion))
 	}
 	delete(top, "version")
 	for name, raw := range top {
@@ -148,14 +148,14 @@ func (a *App) saveSettings(d settingsDoc) error {
 	for _, n := range names {
 		var ind bytes.Buffer
 		if err := json.Indent(&ind, d.sections[n], "  ", "  "); err != nil {
-			return a.settingsError("could not be written", err)
+			return a.settingsError("couldn't be written", err)
 		}
 		key, _ := json.Marshal(n) // a string always marshals
 		fmt.Fprintf(&b, ",\n  %s: %s", key, ind.Bytes())
 	}
 	b.WriteString("\n}\n")
 	if err := fileutil.WriteAtomic(a.SettingsPath(), b.Bytes(), 0o600); err != nil {
-		return a.settingsError("could not be written", err)
+		return a.settingsError("couldn't be written", err)
 	}
 	return nil
 }
@@ -165,18 +165,18 @@ func (a *App) saveSettings(d settingsDoc) error {
 func (a *App) secretsDirReady() (string, error) {
 	dir := a.SecretsPath()
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", a.settingsError("secrets directory could not be made", err)
+		return "", a.settingsError("secrets directory couldn't be made", err)
 	}
 	fi, err := os.Lstat(dir)
 	if err != nil {
-		return "", a.settingsError("secrets directory could not be read", err)
+		return "", a.settingsError("secrets directory couldn't be read", err)
 	}
 	if !fi.IsDir() {
 		return "", a.settingsError("secrets directory is not a directory", errors.New(dir))
 	}
 	if fi.Mode().Perm() != 0o700 {
 		if err := os.Chmod(dir, 0o700); err != nil {
-			return "", a.settingsError("secrets directory could not be made private", err)
+			return "", a.settingsError("secrets directory couldn't be made private", err)
 		}
 	}
 	return dir, nil
@@ -196,7 +196,7 @@ func checkSecretValue(label, v string) error {
 	}
 	for _, r := range v {
 		if r < 0x20 || r == 0x7f {
-			return invalid("The %s must be one line, without control characters.", label)
+			return invalid("The %s must be one line with no control characters.", label)
 		}
 	}
 	return nil
@@ -226,11 +226,11 @@ func (a *App) writeSecretFile(section string, content []byte) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", a.settingsError("secret could not be written", err)
+			return "", a.settingsError("secret couldn't be written", err)
 		}
 		return path, nil
 	}
-	return "", a.settingsError("secret could not be written", errors.New("no free name"))
+	return "", a.settingsError("secret couldn't be written", errors.New("no free name"))
 }
 
 // ownSecret reports whether path is a file diskyard made under secrets/:
@@ -257,7 +257,7 @@ func (a *App) removeSecrets(paths ...string) {
 // what changed, never a value). A success tells open pages to read the
 // alerts again.
 func (a *App) settingsChange(ctx context.Context, action, asked string, do func() (string, error)) error {
-	return a.settingsChangeOf(ctx, settingsKind{demo: "This demo sends nothing anywhere, so where alerts go cannot be set here.", event: EventAlerts}, action, asked, do)
+	return a.settingsChangeOf(ctx, settingsKind{demo: "This demo sends nothing anywhere.", event: EventAlerts}, action, asked, do)
 }
 
 // settingsKind is what differs between the kinds of page settings: what the

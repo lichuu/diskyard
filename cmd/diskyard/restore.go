@@ -131,7 +131,7 @@ func (c *cli) snapshotRestoreRun(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("snapshot restore-run does not run on the fake host; serve --dev restores in its own process")
+		return usagef("snapshot restore-run doesn't work on the fake host; serve --dev restores in-process")
 	}
 	if err := needRootVolume(h, "snapshot restore-run"); err != nil {
 		return err

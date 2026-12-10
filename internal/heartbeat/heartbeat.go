@@ -82,13 +82,11 @@ func CheckURL(raw string) error {
 		if ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
 			return nil
 		}
-		why := fmt.Sprintf("%s names the host %q, and a host name can resolve to any address", u.Scheme+"://"+u.Host, host)
+		why := fmt.Sprintf("%s uses the host name %q, not an IP address", u.Scheme+"://"+u.Host, host)
 		if ip != nil {
 			why = fmt.Sprintf("%s is a public address", host)
 		}
-		return fmt.Errorf("must use https. Plain http is allowed only to an IP address on this machine or a private network "+
-			"(127.0.0.0/8, ::1, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 or link-local), written as the IP itself: "+
-			"%s, so the URL and any token would cross the network unencrypted. Use the monitor's IP address, or https", why)
+		return fmt.Errorf("must use https: %s. For plain http, use the monitor's private IP address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, link-local or loopback)", why)
 	}
 	return errors.New("must be an http or https URL")
 }
@@ -204,7 +202,7 @@ func (t *Target) once(ctx context.Context, c *http.Client, b Beat) (retry bool, 
 	defer cancel()
 	req, err := t.request(ctx, b)
 	if err != nil {
-		return false, errors.New("could not build the request")
+		return false, errors.New("couldn't build the request")
 	}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -212,7 +210,7 @@ func (t *Target) once(ctx context.Context, c *http.Client, b Beat) (retry bool, 
 		if errors.As(err, &ue) {
 			err = ue.Err // url.Error quotes the whole URL, secrets and all
 		}
-		return true, fmt.Errorf("could not reach it: %v", err)
+		return true, fmt.Errorf("couldn't reach it: %v", err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
@@ -222,7 +220,7 @@ func (t *Target) once(ctx context.Context, c *http.Client, b Beat) (retry bool, 
 		// so in the body: "OK (not found)", "OK (rate limited)".
 		if t.Kind == KindHealthchecks {
 			if s := strings.TrimSpace(string(body)); strings.HasPrefix(s, "OK (") {
-				return false, fmt.Errorf("it answered %q: the check was not updated; check the ping URL", cut(s, 60))
+				return false, fmt.Errorf("it answered %q and the check wasn't updated. Check the ping URL.", cut(s, 60))
 			}
 		}
 		return false, nil

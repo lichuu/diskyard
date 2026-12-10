@@ -184,7 +184,7 @@ func (a *App) loadOAuth() (*oauthDoc, error) {
 		return &oauthDoc{Clients: []OAuthClient{}, Grants: []storedGrant{}}, nil
 	}
 	if err != nil {
-		return nil, a.oauthError("could not be read", err)
+		return nil, a.oauthError("couldn't be read", err)
 	}
 	var doc *oauthDoc
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -235,7 +235,7 @@ func (a *App) saveOAuth(doc *oauthDoc) error {
 		return err
 	}
 	if err := fileutil.WriteAtomic(a.OAuthPath(), append(data, '\n'), 0o600); err != nil {
-		return a.oauthError("could not be written", err)
+		return a.oauthError("couldn't be written", err)
 	}
 	return nil
 }
@@ -328,13 +328,13 @@ func CheckRedirectURI(raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" {
-		return fmt.Errorf("redirect URI %q is not an absolute URL without credentials", raw)
+		return fmt.Errorf("redirect URI %q isn't an absolute URL without credentials", raw)
 	}
 	switch u.Scheme {
 	case "https":
 	case "http":
 		if !system.IsLoopbackHost(u.Hostname()) {
-			return fmt.Errorf("redirect URI %q must use https; plain http is allowed only to 127.0.0.1, [::1] or localhost", raw)
+			return fmt.Errorf("redirect URI %q must use https, or http to 127.0.0.1, [::1] or localhost", raw)
 		}
 	default:
 		return fmt.Errorf("redirect URI %q must use https, or http to 127.0.0.1, [::1] or localhost", raw)
@@ -488,7 +488,7 @@ func (a *App) RegisterOAuthClient(ctx context.Context, in OAuthClientInput, now 
 				}
 			}
 			if oldest < 0 {
-				return false, &OAuthError{Code: "temporarily_unavailable", Desc: fmt.Sprintf("diskyard already has %d registered apps, the most it keeps. An admin can revoke apps no longer used.", MaxOAuthClients)}
+				return false, &OAuthError{Code: "temporarily_unavailable", Desc: fmt.Sprintf("There are already %d registered apps, the maximum. An admin can revoke unused ones.", MaxOAuthClients)}
 			}
 			d.Clients = append(d.Clients[:oldest:oldest], d.Clients[oldest+1:]...)
 		}
@@ -537,7 +537,7 @@ func (a *App) ApproveOAuth(ctx context.Context, clientName, role string, now tim
 		}
 		return Result{}, a.changeOAuthLocked(now, func(d *oauthDoc) (bool, error) {
 			if len(d.Grants) >= MaxOAuthGrants {
-				return false, invalid("There are already %d connected apps, the most diskyard keeps. Revoke one you no longer use first.", MaxOAuthGrants)
+				return false, invalid("There are already %d connected apps, the maximum. Revoke one first.", MaxOAuthGrants)
 			}
 			return false, nil
 		})
@@ -609,12 +609,12 @@ func (a *App) CreateOAuthGrant(ctx context.Context, in OAuthGrantInput, now time
 			d.Clients = append(d.Clients, nc)
 			c = &d.Clients[len(d.Clients)-1]
 		case c == nil:
-			return false, &OAuthError{Code: "invalid_client", Desc: "This client is no longer registered; register it again."}
+			return false, &OAuthError{Code: "invalid_client", Desc: "This client isn't registered anymore. Register it again."}
 		case in.Client.Metadata:
 			c.Name, c.URI, c.RedirectURIs = in.Client.Name, in.Client.URI, in.Client.RedirectURIs
 		}
 		if len(d.Grants) >= MaxOAuthGrants {
-			return false, invalidGrant(fmt.Sprintf("There are already %d connected apps, the most diskyard keeps.", MaxOAuthGrants))
+			return false, invalidGrant(fmt.Sprintf("There are already %d connected apps, the maximum.", MaxOAuthGrants))
 		}
 		ids := map[string]bool{}
 		for _, g := range d.Grants {
@@ -647,7 +647,7 @@ func (a *App) CreateOAuthGrant(ctx context.Context, in OAuthGrantInput, now time
 func (a *App) RefreshOAuth(ctx context.Context, refresh, clientID, resource string, now time.Time) (OAuthTokens, error) {
 	now = now.UTC().Truncate(time.Second)
 	if !WellFormedOAuthToken(refresh, OAuthRefreshPrefix) {
-		return OAuthTokens{}, invalidGrant("The refresh token is not valid; it may have expired or been revoked.")
+		return OAuthTokens{}, invalidGrant("The refresh token isn't valid. It may have expired or been revoked.")
 	}
 	h := hashKey(refresh)
 	// A grant past its life is pruned before it is looked up, so look
@@ -665,7 +665,7 @@ func (a *App) RefreshOAuth(ctx context.Context, refresh, clientID, resource stri
 		if err := a.changeOAuth(ctx, now, func(*oauthDoc) (bool, error) { return false, nil }); err != nil {
 			return OAuthTokens{}, err
 		}
-		return OAuthTokens{}, invalidGrant(fmt.Sprintf("This app was approved more than %d days ago, the longest an approval lasts; connect the app again so a person can approve it.", int(OAuthGrantLife/(24*time.Hour))))
+		return OAuthTokens{}, invalidGrant(fmt.Sprintf("This app was approved more than %d days ago. Connect it again to renew the approval.", int(OAuthGrantLife/(24*time.Hour))))
 	}
 	var out OAuthTokens
 	var reused *storedGrant
@@ -689,17 +689,17 @@ func (a *App) RefreshOAuth(ctx context.Context, refresh, clientID, resource stri
 				reusedName = c.Name
 			}
 			d.Grants = append(d.Grants[:old:old], d.Grants[old+1:]...)
-			return true, invalidGrant("This refresh token was already used, so it may have been copied; the app's access has been revoked. Connect the app again.")
+			return true, invalidGrant("This refresh token was already used, so the app's access was revoked. Connect the app again.")
 		}
 		if cur < 0 {
-			return false, invalidGrant("The refresh token is not valid; it may have expired or been revoked.")
+			return false, invalidGrant("The refresh token isn't valid. It may have expired or been revoked.")
 		}
 		g := &d.Grants[cur]
 		if g.ClientID != clientID {
 			return false, invalidGrant("The refresh token was issued to another client.")
 		}
 		if resource != "" && resource != g.Resource {
-			return false, &OAuthError{Code: "invalid_target", Desc: "The resource is not the one this grant was approved for."}
+			return false, &OAuthError{Code: "invalid_target", Desc: "The resource isn't the one this grant was approved for."}
 		}
 		var err error
 		if out, err = g.issue(now); err != nil {

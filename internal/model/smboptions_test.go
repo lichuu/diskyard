@@ -79,7 +79,7 @@ func TestValidateOption(t *testing.T) {
 		{"veto files", "/a b/", ""},
 		{"veto files", "*.tmp", "between slashes"},
 		{"veto files", "/a//b/", "empty name"},
-		{"veto files", "/../", "not a file name"},
+		{"veto files", "/../", "isn't a file name"},
 		{"veto files", "/ a/", "space"},
 		{"veto files", "/" + strings.Repeat("a", 256) + "/", "longer than 255"},
 		{"veto files", "/" + strings.Repeat("a/", 65), "more than 64"},
@@ -89,13 +89,13 @@ func TestValidateOption(t *testing.T) {
 		{"hosts allow", "EXCEPT 192.0.2.9", "EXCEPT"},
 		{"hosts allow", "192.0.2.1 EXCEPT", "EXCEPT"},
 		{"hosts allow", "192.0.2.1 EXCEPT EXCEPT 192.0.2.2", "EXCEPT"},
-		{"hosts allow", "192.0.2.1,192.0.2.2", "not an IP address"},
+		{"hosts allow", "192.0.2.1,192.0.2.2", "isn't an IP address"},
 		{"hosts allow", "ALL", ""}, // a host name to the validator; Samba reads it as everyone
-		{"hosts deny", "@netgroup", "not an IP address"},
+		{"hosts deny", "@netgroup", "isn't an IP address"},
 		{"invalid users", "root @wheel", ""},
 		{"invalid users", "root root", "twice"},
-		{"invalid users", "Root", "not an account"},
-		{"invalid users", "+group", "not an account"},
+		{"invalid users", "Root", "isn't an account"},
+		{"invalid users", "+group", "isn't an account"},
 		{"max connections", "0", ""},
 		{"max connections", "65535", ""},
 		{"max connections", "65536", "from 0 to 65535"},
@@ -116,9 +116,9 @@ func TestValidateOption(t *testing.T) {
 		{"hide files", "/a/\n[evil]/", "control character"},
 		{"hide files", "/a/\r/", "control character"},
 		{"hide files", "/a/\t/", "control character"},
-		{"hide files", "/a\\/", `may not contain %`},
-		{"hide files", "/%U/", `may not contain %`},
-		{"hide files", `/"a"/`, `may not contain %`},
+		{"hide files", "/a\\/", `can't contain %`},
+		{"hide files", "/%U/", `can't contain %`},
+		{"hide files", `/"a"/`, `can't contain %`},
 		{"hide files", " /a/", "start or end with a space"},
 		{"hide files", "/a  b/", "two spaces"},
 		{"hide files", "/\xff/", "UTF-8"},
@@ -127,8 +127,8 @@ func TestValidateOption(t *testing.T) {
 		// names
 		{"Veto Files", "/a/", `write the Samba option "Veto Files" as "veto files"`},
 		{"veto  files", "/a/", `as "veto files"`},
-		{"path", "/etc", "set it with the share's folder"},
-		{"valid users", "root", "set it with the share's users"},
+		{"path", "/etc", "comes from the share's folder"},
+		{"valid users", "root", "comes from the share's users"},
 		{"vfs objects", "fruit", "switches"},
 		{"recycle:repository", ".bin", "recycle bin switch"},
 		{"full_audit:success", "all", "audit log switch"},
@@ -142,10 +142,10 @@ func TestValidateOption(t *testing.T) {
 		{"something script", "/bin/true", "run programs"},
 		{"usershare path", "/x", "run programs"},
 		{"fruit:metadata", "stream", "the Time Machine switch"},
-		{"catia:mappings", "0x22:0xf022", "not one diskyard allows"},
-		{"workgroup", "X", "not one diskyard allows"},
+		{"catia:mappings", "0x22:0xf022", "isn't supported"},
+		{"workgroup", "X", "isn't supported"},
 		{"veto files\n[x]", "/a/", "control characters"},
-		{"", "x", "not one diskyard allows"},
+		{"", "x", "isn't supported"},
 	}
 	for _, tt := range tests {
 		err := ValidateOption(tt.name, tt.value)
@@ -188,7 +188,7 @@ func TestShareExtras(t *testing.T) {
 	s = validShare()
 	s.SMB.WindowsACLs = true
 	s.SMB.Extra = map[string]string{"map acl inherit": "no"}
-	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "written by the Windows permissions switch") {
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "set by the Windows permissions switch") {
 		t.Errorf("an option the preset writes: %v", err)
 	}
 	s.SMB.WindowsACLs = false

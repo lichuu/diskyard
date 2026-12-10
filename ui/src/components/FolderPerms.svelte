@@ -39,7 +39,7 @@
 
   const admin = $derived(canChange());
   const editable = $derived(admin && !!view?.canChange);
-  const canWords: Record<Can, string> = { rw: 'Read and write', r: 'Read only', none: 'Nothing' };
+  const canWords: Record<Can, string> = { rw: 'Read and write', r: 'Read', none: 'No access' };
 
   const toRows = (l: ListPerms | null): Row[] =>
     (l?.entries ?? []).map((e: NamedPerm) => ({ kind: e.kind, name: e.name, id: e.id, can: e.can, words: e.words, known: e.known }));
@@ -163,7 +163,7 @@
       if (res.run) {
         run = res.run;
         watch();
-      } else toast(`Changed who may open ${path}.`);
+      } else toast('Permissions changed');
       await load();
     } catch (err) {
       const a = asApiError(err);
@@ -213,7 +213,7 @@
 
 {#snippet levelSelect(label: string, value: Can | '', words: string, set: (v: Can | '') => void, disabled = false)}
   <select aria-label={label} {disabled} value={value} onchange={(e) => set(e.currentTarget.value as Can | '')}>
-    {#if value === '' || !['rw', 'r', 'none'].includes(value)}<option value="">As it is ({words})</option>{/if}
+    {#if value === '' || !['rw', 'r', 'none'].includes(value)}<option value="">Unchanged ({words})</option>{/if}
     {#each ['rw', 'r', 'none'] as c (c)}<option value={c}>{canWords[c as Can]}</option>{/each}
   </select>
 {/snippet}
@@ -221,19 +221,19 @@
 {#snippet names(n: InsideCount)}
   {#if (n.failures ?? []).length}
     <details class="perm-names" open>
-      <summary>Not changed ({n.failed.toLocaleString()}{n.failed > (n.failures ?? []).length ? `, the first ${(n.failures ?? []).length} named` : ''})</summary>
+      <summary>Not changed ({n.failed.toLocaleString()}{n.failed > (n.failures ?? []).length ? `, first ${(n.failures ?? []).length} shown` : ''})</summary>
       <ul>{#each n.failures ?? [] as f (f)}<li><code>{f}</code></li>{/each}</ul>
     </details>
   {/if}
   {#if !n.hardLinksIncluded && (n.hardLinkNames ?? []).length}
     <details class="perm-names">
-      <summary>Hard links left as they are ({n.hardLinks.toLocaleString()}{n.hardLinks > (n.hardLinkNames ?? []).length ? `, the first ${(n.hardLinkNames ?? []).length} named` : ''})</summary>
+      <summary>Hard links skipped ({n.hardLinks.toLocaleString()}{n.hardLinks > (n.hardLinkNames ?? []).length ? `, first ${(n.hardLinkNames ?? []).length} shown` : ''})</summary>
       <ul>{#each n.hardLinkNames ?? [] as f (f)}<li><code>{f}</code></li>{/each}</ul>
     </details>
   {/if}
   {#if (n.skippedNames ?? []).length}
     <details class="perm-names">
-      <summary>Left as they are ({n.skipped.toLocaleString()}{n.skipped > (n.skippedNames ?? []).length ? `, the first ${(n.skippedNames ?? []).length} named` : ''})</summary>
+      <summary>Skipped ({n.skipped.toLocaleString()}{n.skipped > (n.skippedNames ?? []).length ? `, first ${(n.skippedNames ?? []).length} shown` : ''})</summary>
       <ul>{#each n.skippedNames ?? [] as f (f)}<li><code>{f}</code></li>{/each}</ul>
     </details>
   {/if}
@@ -243,9 +243,9 @@
   <div class="perm-list" role="group" aria-label={title}>
     {#each list as r, i (key(r))}
       <div class="perm-row">
-        <span class="who"><b>{r.name}</b> <small>{r.kind === 'group' ? 'group' : 'user'}{r.known ? '' : ', no name on this host'}</small></span>
+        <span class="who"><b>{r.name}</b> <small>{r.kind === 'group' ? 'group' : 'user'}{r.known ? '' : ', no name on the server'}</small></span>
         {#if editable}
-          {@render levelSelect(`What ${r.name} may do`, r.can, r.words, (v) => (r.can = v))}
+          {@render levelSelect(`Access for ${r.name}`, r.can, r.words, (v) => (r.can = v))}
           <button class="btn quiet" type="button" aria-label={`Remove ${r.name}`} onclick={() => list.splice(i, 1)}>Remove</button>
         {:else}
           <span class="level">{r.words}</span>
@@ -257,10 +257,10 @@
   </div>
 {/snippet}
 
-<Modal kind="editor" label={`Who may open ${path}`} {onclose}>
+<Modal kind="editor" label={`Who can open ${path}`} {onclose}>
   <form method="dialog" novalidate onsubmit={save} class="perms">
     <div class="bar">
-      <h2>Who may open this folder</h2>
+      <h2>Who can open this folder</h2>
       <div class="spacer"></div>
       <button class="btn quiet" type="button" onclick={onclose}>Close</button>
     </div>
@@ -272,18 +272,18 @@
           {#if view}
             <dl class="perm-now">
               <div><dt>Owner <b>{view.owner.name}</b></dt><dd>{view.ownerCan.words}</dd></div>
-              <div><dt>Group <b>{view.group.name}</b></dt><dd>{view.groupCan.words}{#if view.mask && view.mask.bits < view.groupCan.bits}, cut to {view.mask.words} by the access list{/if}</dd></div>
+              <div><dt>Group <b>{view.group.name}</b></dt><dd>{view.groupCan.words}{#if view.mask && view.mask.bits < view.groupCan.bits}, limited to {view.mask.words} by the ACL mask{/if}</dd></div>
               {#each view.entries ?? [] as e (e.kind + e.name)}
-                <div><dt>{e.kind === 'group' ? 'Group' : 'User'} <b>{e.name}</b></dt><dd>{e.words}{#if e.cutByMask}, cut to {e.effective.words} by the access list's limit{/if}</dd></div>
+                <div><dt>{e.kind === 'group' ? 'Group' : 'User'} <b>{e.name}</b></dt><dd>{e.words}{#if e.cutByMask}, limited to {e.effective.words} by the ACL mask{/if}</dd></div>
               {/each}
               <div><dt>Everyone else</dt><dd>{view.othersCan.words}</dd></div>
             </dl>
             <p class="muted small">
-              Mode <code>{view.mode}</code>{#if view.newFilesTakeGroup}; new files take this folder's group{/if}{#if view.setuid}; set-user-ID is set{/if}{#if view.sticky}; only owners may delete or rename{/if}{#if view.filesystem}; on {view.filesystem}{/if}.
+              Mode <code>{view.mode}</code>{#if view.newFilesTakeGroup}; new files take this folder's group{/if}{#if view.setuid}; set-user-ID is set{/if}{#if view.sticky}; only owners can delete or rename{/if}{#if view.filesystem}; on {view.filesystem}{/if}.
               {#if view.shares.length}In share {view.shares.join(', ')}.{/if}
             </p>
             {#if view.defaults}
-              <p class="small"><b>New files and folders inside get</b>: owner {view.defaults.ownerCan.words}, group {view.defaults.groupCan.words}, everyone else {view.defaults.othersCan.words}{#each view.defaults.entries ?? [] as e (e.kind + e.name)}, {e.kind === 'group' ? 'group ' : ''}{e.name} {e.words}{/each}.</p>
+              <p class="small"><b>Inherited by new files and folders</b>: owner {view.defaults.ownerCan.words}, group {view.defaults.groupCan.words}, everyone else {view.defaults.othersCan.words}{#each view.defaults.entries ?? [] as e (e.kind + e.name)}, {e.kind === 'group' ? 'group ' : ''}{e.name} {e.words}{/each}.</p>
             {/if}
             {#if !view.acls && view.aclNote}<p class="verdict hint">{view.aclNote}</p>{/if}
             {#if !view.canChange && view.whyNot}<p class="verdict hint">{view.whyNot}</p>{/if}
@@ -291,7 +291,7 @@
             {#each view.notes as n (n)}<p class="verdict hint">{n}</p>{/each}
             {#if view.runError}<p class="error">{view.runError}</p>{/if}
           {:else if !error}
-            <p class="muted">Reading the folder…</p>
+            <p class="muted">Loading…</p>
           {/if}
         </div>
 
@@ -303,44 +303,43 @@
             <div class="pair">
               <label class="field"><span>Owner</span>
                 <select bind:value={owner}>
-                  {#if !view.choices.users.includes(view.owner.name)}<option value={view.owner.name}>{view.owner.name} (as it is)</option>{/if}
+                  {#if !view.choices.users.includes(view.owner.name)}<option value={view.owner.name}>{view.owner.name} (current)</option>{/if}
                   {#each view.choices.users as u (u)}<option value={u}>{u}</option>{/each}
                 </select>
               </label>
-              <label class="field"><span>The owner may</span>
-                {@render levelSelect('The owner may', ownerCan, view.ownerCan.words, (v) => (ownerCan = v))}
+              <label class="field"><span>Owner access</span>
+                {@render levelSelect('Owner access', ownerCan, view.ownerCan.words, (v) => (ownerCan = v))}
               </label>
             </div>
             <div class="pair">
               <label class="field"><span>Group</span>
                 <select bind:value={group}>
-                  {#if !view.choices.groups.includes(view.group.name)}<option value={view.group.name}>{view.group.name} (as it is)</option>{/if}
+                  {#if !view.choices.groups.includes(view.group.name)}<option value={view.group.name}>{view.group.name} (current)</option>{/if}
                   {#each view.choices.groups as g (g)}<option value={g}>{g}</option>{/each}
                 </select>
               </label>
-              <label class="field"><span>Its members may</span>
-                {@render levelSelect('Its members may', groupCan, view.groupCan.words, (v) => (groupCan = v))}
+              <label class="field"><span>Group access</span>
+                {@render levelSelect('Group access', groupCan, view.groupCan.words, (v) => (groupCan = v))}
               </label>
             </div>
             <div class="pair">
-              <label class="field"><span>Everyone else may</span>
-                {@render levelSelect('Everyone else may', othersCan, view.othersCan.words, (v) => (othersCan = v))}
+              <label class="field"><span>Everyone else</span>
+                {@render levelSelect('Everyone else', othersCan, view.othersCan.words, (v) => (othersCan = v))}
               </label>
-              <label class="check tall"><input type="checkbox" aria-label="New files take this folder's group" bind:checked={takeGroup} />
-                <span>New files take this folder's group <small>Otherwise they take the group of whoever makes them.</small></span></label>
+              <label class="check tall"><input type="checkbox" aria-label="New files take this folder’s group" bind:checked={takeGroup} />
+                <span>New files take this folder’s group</span></label>
             </div>
 
             {#if view.acls}
-              <h3>Access list</h3>
-              <p class="hint">For a person or group other than the owner and the group.</p>
-              {@render entries(rows, 'Access list', 'No one else is listed.')}
+              <h3>Access list (ACL)</h3>
+              {@render entries(rows, 'Access list', 'No entries.')}
               {#if offer(rows).length}
                 <div class="perm-add">
                   <select aria-label="Add to the access list" bind:value={adding}>
                     <option value="">Add a person or group…</option>
                     {#each offer(rows) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
                   </select>
-                  <select aria-label="What they may do" bind:value={addingCan}>
+                  <select aria-label="Access" bind:value={addingCan}>
                     {#each ['rw', 'r', 'none'] as c (c)}<option value={c}>{canWords[c as Can]}</option>{/each}
                   </select>
                   <button class="btn" type="button" disabled={!adding} onclick={() => { add(rows, adding, addingCan); adding = ''; }}>Add</button>
@@ -348,15 +347,15 @@
               {/if}
 
               <details open={defRows.length > 0}>
-                <summary>What new files and folders inside get</summary>
-                {@render entries(defRows, 'Inherited access list', 'Nothing extra: new files follow the settings of whoever makes them.')}
+                <summary>Inherited access list</summary>
+                {@render entries(defRows, 'Inherited access list', 'No inherited entries.')}
                 {#if offer(defRows).length}
                   <div class="perm-add">
-                    <select aria-label="Add to what is inherited" bind:value={defAdding}>
+                    <select aria-label="Add to the inherited access list" bind:value={defAdding}>
                       <option value="">Add a person or group…</option>
                       {#each offer(defRows) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
                     </select>
-                    <select aria-label="What they get" bind:value={defAddingCan}>
+                    <select aria-label="Inherited access" bind:value={defAddingCan}>
                       {#each ['rw', 'r', 'none'] as c (c)}<option value={c}>{canWords[c as Can]}</option>{/each}
                     </select>
                     <button class="btn" type="button" disabled={!defAdding} onclick={() => { add(defRows, defAdding, defAddingCan); defAdding = ''; }}>Add</button>
@@ -365,11 +364,11 @@
               </details>
             {/if}
 
-            <label class="check tall"><input type="checkbox" aria-label="Make the same change to everything inside" bind:checked={recursive} />
-              <span>Make the same change to everything inside <small>Up to {view.limit.toLocaleString()} files, folders and links. It cannot be undone as a whole.</small></span></label>
+            <label class="check tall"><input type="checkbox" aria-label="Apply to everything inside" bind:checked={recursive} />
+              <span>Apply to everything inside <small>Up to {view.limit.toLocaleString()} files, folders and links. This can’t be undone.</small></span></label>
             {#if linksFound}
-              <label class="check tall"><input type="checkbox" aria-label="Also change files with another name elsewhere" bind:checked={hardLinks} />
-                <span>Also change files with another name elsewhere <small>These files are hard links: changing one changes it under its other names too, which may be outside this folder. Leave this off unless you know where they are, such as a media library that links in its downloads.</small></span></label>
+              <label class="check tall"><input type="checkbox" aria-label="Include hard links" bind:checked={hardLinks} />
+                <span>Include hard links <small>Changes them under every name, even outside this folder.</small></span></label>
             {/if}
           </fieldset>
         {:else if view && !admin}
@@ -382,7 +381,7 @@
         {#if run}
           <div class="perm-run" role="status">
             {#if run.outcome === 'running'}
-              <p><b>Going on</b>: {run.progress.done.toLocaleString()} of {run.total.toLocaleString()} looked at, {run.progress.changed.toLocaleString()} changed.</p>
+              <p><b>Running</b>: {run.progress.done.toLocaleString()} of {run.total.toLocaleString()} checked, {run.progress.changed.toLocaleString()} changed.</p>
             {:else}
               <p><b>Everything inside.</b> {run.message}</p>
             {/if}
@@ -405,7 +404,7 @@
           {#if preview.undo}<p class="verdict">{preview.undo}</p>{/if}
           {#if preview.inside}{@render names(preview.inside)}{/if}
         {:else if !done && !run}
-          <p class="hint">{editable ? 'Change something on the left to see here what it does.' : 'Nothing is being changed.'}</p>
+          <p class="hint">{editable ? 'Make a change to preview it here.' : 'No changes.'}</p>
         {/if}
       </div>
     </div>
@@ -417,7 +416,7 @@
       <button class="btn" type="button" onclick={onclose}>{editable ? 'Cancel' : 'Close'}</button>
       {#if editable}
         <button class="btn primary" type="submit" disabled={empty || saving || running || !preview}>
-          {recursive ? 'Change this and everything inside' : 'Change permissions'}</button>
+          {recursive ? 'Change everything' : 'Change permissions'}</button>
       {/if}
     </div>
   </form>

@@ -329,7 +329,7 @@ func TestUnsupportedUsersAreNeverChanged(t *testing.T) {
 	} {
 		err := op()
 		var in *InputError
-		if !errors.As(err, &in) || !strings.Contains(err.Error(), "does not manage share users named like") {
+		if !errors.As(err, &in) || !strings.Contains(err.Error(), "isn't a share user name diskyard manages") {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}

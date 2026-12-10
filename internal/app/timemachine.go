@@ -49,7 +49,7 @@ func (a *App) timeMachineWarnings(cur *model.State, sh *model.Share) []string {
 	}
 	var out []string
 	if i := cur.Find(sh.Name); i < 0 || !cur.Shares[i].SMB.Enabled || !cur.Shares[i].SMB.TimeMachine || cur.Shares[i].Name != sh.Name {
-		out = append(out, fmt.Sprintf("Samba announces Time Machine shares to Macs only when it starts, so restart Samba (systemctl restart smbd, or smb on Arch) for Macs to find %s on their own. %s", sh.Name, model.TimeMachineBeta))
+		out = append(out, fmt.Sprintf("Macs won't find %s until you restart Samba (systemctl restart smbd, or smb on Arch). %s", sh.Name, model.TimeMachineBeta))
 	}
 	return append(out, a.Sys.TimeMachineXattrWarnings(sh.Path)...)
 }

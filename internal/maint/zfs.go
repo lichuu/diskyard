@@ -14,7 +14,7 @@ import (
 func (t *Task) zfsScrub(ctx context.Context, r *run) {
 	zpool := t.Exec.Path("zpool")
 	if zpool == "" {
-		r.end(OutcomeFailed, "Scrub failed: zpool is not installed.")
+		r.end(OutcomeFailed, "Scrub failed: zpool isn't installed.")
 		return
 	}
 	r.progress("checking", nil)
@@ -25,16 +25,16 @@ func (t *Task) zfsScrub(ctx context.Context, r *run) {
 	}
 	switch {
 	case !st.Found:
-		r.end(OutcomeFailed, fmt.Sprintf("Scrub failed: zpool does not know a pool named %s; check that it is imported.", t.Name))
+		r.end(OutcomeFailed, fmt.Sprintf("Scrub failed: there's no ZFS pool named %s. Check that it's imported.", t.Name))
 		return
 	case st.State == "FAULTED" || st.State == "UNAVAIL" || st.State == "SUSPENDED":
-		r.end(OutcomeRefused, fmt.Sprintf("Scrub refused: %s is %s; bring the pool back first (zpool status %s says what is wrong).", t.Name, st.State, t.Name))
+		r.end(OutcomeRefused, fmt.Sprintf("Scrub refused: %s is %s. Fix the pool first (see zpool status %s).", t.Name, st.State, t.Name))
 		return
 	case st.InProgress && st.Kind == "rebuild":
-		r.end(OutcomeRefused, fmt.Sprintf("Scrub refused: %s is resilvering; start the scrub when the resilver has finished.", t.Name))
+		r.end(OutcomeRefused, fmt.Sprintf("Scrub refused: %s is resilvering. Start the scrub when it's done.", t.Name))
 		return
 	case st.InProgress && !st.Paused:
-		r.end(OutcomeRefused, fmt.Sprintf("Scrub refused: a scrub of %s started outside diskyard is already running; let it finish, or stop it with zpool scrub -s %s.", t.Name, t.Name))
+		r.end(OutcomeRefused, fmt.Sprintf("Scrub refused: a scrub of %s started outside diskyard is already running. Let it finish, or stop it with zpool scrub -s %s.", t.Name, t.Name))
 		return
 	}
 	resumed := st.InProgress && st.Paused
@@ -44,7 +44,7 @@ func (t *Task) zfsScrub(ctx context.Context, r *run) {
 		if err != nil {
 			msg = err.Error()
 		}
-		r.end(OutcomeFailed, fmt.Sprintf("Scrub failed: zpool scrub %s did not start it: %s", t.Name, firstLine(msg)))
+		r.end(OutcomeFailed, fmt.Sprintf("Scrub failed: zpool scrub %s didn't start: %s", t.Name, firstLine(msg)))
 		return
 	}
 	if resumed {
@@ -64,7 +64,7 @@ func (t *Task) zfsScrub(ctx context.Context, r *run) {
 		if err != nil || !st.Found {
 			misses++
 			if misses >= 10 {
-				r.end(OutcomeFailed, fmt.Sprintf("Scrub failed: diskyard could not read zpool status %s ten times in a row; the scrub may still be running (zpool status %s).", t.Name, t.Name))
+				r.end(OutcomeFailed, fmt.Sprintf("Scrub failed: couldn't read zpool status %s ten times in a row. The scrub may still be running (zpool status %s).", t.Name, t.Name))
 				return
 			}
 			continue
@@ -78,7 +78,7 @@ func (t *Task) zfsScrub(ctx context.Context, r *run) {
 		case st.InProgress:
 			r.progress("scrubbing", st.Percent)
 		case st.Canceled:
-			r.end(OutcomeStopped, fmt.Sprintf("Scrub stopped outside diskyard (zpool scrub -s %s); start it again to check the whole pool.", t.Name))
+			r.end(OutcomeStopped, fmt.Sprintf("Scrub stopped outside diskyard (zpool scrub -s %s). Start it again to check the whole pool.", t.Name))
 			return
 		case st.Kind == "scrub" && !st.Finished.IsZero() && !st.Finished.Before(started):
 			t.zfsResult(r, st)
@@ -95,7 +95,7 @@ func (t *Task) zfsResult(r *run, st storage.ZFSScan) {
 		n = *st.Errors
 	}
 	if n > 0 {
-		r.end(OutcomeErrors, fmt.Sprintf("Scrub finished: %s found. zpool status -v %s lists the affected files; check the disks' SMART health.", plural(n, "error", "errors"), t.Name))
+		r.end(OutcomeErrors, fmt.Sprintf("Scrub finished: %s found. zpool status -v %s lists the affected files. Check the disks' SMART health.", plural(n, "error", "errors"), t.Name))
 		return
 	}
 	if st.DataErrors != nil && *st.DataErrors > 0 {
@@ -103,7 +103,7 @@ func (t *Task) zfsResult(r *run, st storage.ZFSScan) {
 		return
 	}
 	if st.Repaired != nil && *st.Repaired > 0 {
-		r.end(OutcomeErrors, fmt.Sprintf("Scrub finished: it found damaged data and repaired %s of it from the pool's redundancy. zpool status %s shows which disk had the errors; check its SMART health and cables, then clear the counts with zpool clear %s.", sizeText(*st.Repaired), t.Name, t.Name))
+		r.end(OutcomeErrors, fmt.Sprintf("Scrub finished: repaired %s of damaged data. Check the SMART health and cables of the disk zpool status %s points to, then run zpool clear %s.", sizeText(*st.Repaired), t.Name, t.Name))
 		return
 	}
 	r.end(OutcomeOK, "Scrub finished: no errors.")
@@ -152,10 +152,10 @@ func (t *Task) zfsStop(ctx context.Context, r *run, zpool string) {
 		if err != nil {
 			msg = err.Error()
 		}
-		r.end(OutcomeFailed, fmt.Sprintf("Scrub was asked to stop, but zpool scrub -s %s failed: %s; it may still be running.", t.Name, firstLine(msg)))
+		r.end(OutcomeFailed, fmt.Sprintf("Couldn't stop the scrub: zpool scrub -s %s failed: %s. It may still be running.", t.Name, firstLine(msg)))
 		return
 	}
-	r.end(OutcomeStopped, fmt.Sprintf("Scrub stopped%s; start it again to check the whole pool.", pct))
+	r.end(OutcomeStopped, fmt.Sprintf("Scrub stopped%s. Start it again to check the whole pool.", pct))
 }
 
 func firstLine(s string) string {

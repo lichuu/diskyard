@@ -109,7 +109,7 @@
   <p class="perf-readout">{said}</p>
   <div class="perf-plot" bind:clientWidth={width}>
     {#if width > 0}
-      <svg width={width} height={H} role="slider" tabindex="0" aria-label={`${title} over time; use the arrow keys to read a moment`}
+      <svg width={width} height={H} role="slider" tabindex="0" aria-label={`${title} over time, arrow keys to move`}
         aria-valuemin={0} aria-valuemax={Math.max(0, n - 1)} aria-valuenow={at} aria-valuetext={said}
         onpointermove={point} onpointerdown={point} onpointerleave={(e) => { if (e.pointerType === 'mouse') cursor = null; }}
         onkeydown={key} onblur={() => (cursor = null)}>
@@ -161,6 +161,6 @@
   </table>
   {/if}
   {#if foot}<p class="perf-note">{foot}</p>{/if}
-  {#if view.range !== 'hour'}<p class="perf-note">Each point is the average over {view.step >= 86400 ? 'a day' : view.step >= 3600 ? 'an hour' : view.step / 60 + ' minutes'}; peak is the highest 10-second sample.</p>{/if}
+  {#if view.range !== 'hour'}<p class="perf-note">Points: average over {view.step >= 86400 ? 'a day' : view.step >= 3600 ? 'an hour' : view.step / 60 + ' minutes'}. Peak: highest 10-second sample.</p>{/if}
 </section>
 

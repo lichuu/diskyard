@@ -22,7 +22,7 @@ func (s *Server) principal(r *http.Request) principal {
 // outbound request.
 func (s *Server) demoNoPush(w http.ResponseWriter) bool {
 	if s.Demo || s.App.PushOff {
-		writeError(w, http.StatusForbidden, "forbidden", "Notifications are not available in this demo.")
+		writeError(w, http.StatusForbidden, "forbidden", "Notifications aren't available in the demo.")
 		return true
 	}
 	return false

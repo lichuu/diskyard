@@ -250,7 +250,7 @@ func (s *System) applyExports(ctx context.Context, st *model.State) (warnings []
 	hadOld := readErr == nil
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		// Without the old content there is nothing to roll back to.
-		return nil, nil, fmt.Errorf("cannot read %s: %w", s.Cfg.NFSExports, readErr)
+		return nil, nil, fmt.Errorf("couldn't read %s: %w", s.Cfg.NFSExports, readErr)
 	}
 	newText, newPaths, oldPaths := []byte(render.NFS(st)), statePaths(st), filePaths(old)
 	putBack := func() error {
@@ -261,12 +261,12 @@ func (s *System) applyExports(ctx context.Context, st *model.State) (warnings []
 			err = nil
 		}
 		if err != nil {
-			return fmt.Errorf("the exports file %s could not be put back and was left in its new state (%v)", s.Cfg.NFSExports, err)
+			return fmt.Errorf("the exports file %s couldn't be restored and was left in its new state (%v)", s.Cfg.NFSExports, err)
 		}
 		return nil
 	}
 	notReloaded := func(err error) error {
-		return fmt.Errorf("the previous exports file %s was put back but the NFS server could not reload it (%v), so the exports in effect may not match it", s.Cfg.NFSExports, err)
+		return fmt.Errorf("the previous exports file %s was restored, but the NFS server couldn't reload it (%v). The exports in effect may not match it", s.Cfg.NFSExports, err)
 	}
 	var seen exportsVerdict // what the change's reload said
 	restore = func() error {
@@ -293,7 +293,7 @@ func (s *System) applyExports(ctx context.Context, st *model.State) (warnings []
 		if errors.As(err, &refusal) {
 			return fmt.Errorf("the NFS server rejected the exports: %s", refusal.msg)
 		}
-		return fmt.Errorf("could not reload NFS exports: %w", err)
+		return fmt.Errorf("couldn't reload NFS exports: %w", err)
 	}
 
 	if err := s.writeAtomic(s.Cfg.NFSExports, newText, 0o644); err != nil {
@@ -340,7 +340,7 @@ func (s *System) applyExports(ctx context.Context, st *model.State) (warnings []
 	problems := s.foreignProblems(v.foreign, before)
 	warnings = append(duplicateWarnings(st, v.dups), problemWarnings(problems)...)
 	if err := s.recordExportsProblems(problems); err != nil {
-		warnings = append(warnings, fmt.Sprintf("The exports were loaded, but what exportfs reported about files diskyard did not write could not be kept for the status page (%v).", err))
+		warnings = append(warnings, fmt.Sprintf("The exports were loaded, but exportfs's warnings about other exports files couldn't be saved for the status page (%v).", err))
 	}
 	return warnings, restore, nil
 }
@@ -381,7 +381,7 @@ func duplicateWarnings(st *model.State, dups []exportDuplicate) []string {
 			continue
 		}
 		seen[d] = true
-		out = append(out, fmt.Sprintf("exportfs reports that %s is exported to %s twice in exports files diskyard did not write; the line read first applies. Remove one of the two lines.", d.Path, d.Client))
+		out = append(out, fmt.Sprintf("%s is exported to %s twice in exports files diskyard didn't write. The first line wins. Remove one of them.", d.Path, d.Client))
 	}
 	return out
 }

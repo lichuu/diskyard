@@ -72,7 +72,7 @@ func TestMirrorOnThePage(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 	_, err = a.SaveMirrorRemote(ctx, "", MirrorRemoteInput{Name: "Offsite", Kind: "b2", Keys: map[string]string{"keyId": "1", "applicationKey": "2"}})
-	wantCode(t, err, CodeInvalid, "rclone's own config")
+	wantCode(t, err, CodeInvalid, "already has a remote called Offsite")
 	_, err = a.SaveMirrorRemote(ctx, "", MirrorRemoteInput{Name: "s3x", Kind: "s3", Provider: "Minio", Endpoint: "http://minio.example.com", Keys: map[string]string{"accessKeyId": "1", "secretAccessKey": "2"}})
 	wantCode(t, err, CodeInvalid, "plain http")
 	_, err = a.SaveMirrorRemote(ctx, "", MirrorRemoteInput{Name: "bad", Kind: "b2", Keys: map[string]string{"keyId": "1", "applicationKey": "x\ny"}})

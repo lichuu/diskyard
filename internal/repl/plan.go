@@ -33,7 +33,7 @@ func ParseZFSList(ds, out string) ([]ZSnap, error) {
 		}
 		f := strings.Split(line, "\t")
 		if len(f) != 4 {
-			return nil, fmt.Errorf("zfs list printed a line diskyard cannot read: %q", line)
+			return nil, fmt.Errorf("zfs list printed a line that can't be parsed: %q", line)
 		}
 		s := ZSnap{Full: f[0], GUID: f[1]}
 		var name string
@@ -44,21 +44,21 @@ func ParseZFSList(ds, out string) ([]ZSnap, error) {
 			name, ok, s.Bookmark = n, d == ds, true
 		}
 		if !ok {
-			return nil, fmt.Errorf("zfs list printed %q, which is not a snapshot or bookmark of %s", f[0], ds)
+			return nil, fmt.Errorf("zfs list printed %q, which isn't a snapshot or bookmark of %s", f[0], ds)
 		}
 		s.Name = name
 		txg, err := strconv.ParseUint(f[2], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("zfs list printed a createtxg diskyard cannot read: %q", line)
+			return nil, fmt.Errorf("zfs list printed a createtxg that can't be parsed: %q", line)
 		}
 		s.TXG = txg
 		sec, err := strconv.ParseInt(f[3], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("zfs list printed a creation time diskyard cannot read: %q", line)
+			return nil, fmt.Errorf("zfs list printed a creation time that can't be parsed: %q", line)
 		}
 		s.Created = time.Unix(sec, 0).UTC()
 		if _, err := strconv.ParseUint(s.GUID, 10, 64); err != nil {
-			return nil, fmt.Errorf("zfs list printed a guid diskyard cannot read: %q", line)
+			return nil, fmt.Errorf("zfs list printed a guid that can't be parsed: %q", line)
 		}
 		list = append(list, s)
 	}
@@ -112,7 +112,7 @@ func PlanZFS(target string, source []ZSnap, far []ZSnap, exists bool) ZPlan {
 		return p
 	}
 	if len(far) == 0 {
-		p.Diverged = fmt.Sprintf("%s exists already and holds no snapshot, so it is not a copy diskyard made; a first copy needs a dataset that does not exist yet. Give a new dataset name (diskyard makes it), or remove that dataset if it is not needed.", target)
+		p.Diverged = fmt.Sprintf("%s already exists and has no snapshots. Use a new dataset name for the first copy, or delete that dataset if you don't need it.", target)
 		return p
 	}
 	farByGUID := map[string]ZSnap{}
@@ -136,7 +136,7 @@ func PlanZFS(target string, source []ZSnap, far []ZSnap, exists bool) ZPlan {
 		}
 	}
 	if p.Common == nil {
-		p.Diverged = fmt.Sprintf("The copy %s shares no snapshot with the share, so nothing can be sent onto it without throwing it away. It was made from something else, or every snapshot it had in common with the share is gone here.", target)
+		p.Diverged = fmt.Sprintf("The copy %s shares no snapshot with the share, so nothing can be sent to it without replacing it.", target)
 		return p
 	}
 	farCommon := farByGUID[p.Common.GUID]
@@ -147,7 +147,7 @@ func PlanZFS(target string, source []ZSnap, far []ZSnap, exists bool) ZPlan {
 		}
 	}
 	if len(newer) > 0 {
-		p.Diverged = fmt.Sprintf("The copy %s has snapshots the share does not have (%s), taken there after %s, the last one both have. diskyard never throws a copy's snapshots away to make it fit, so nothing was sent.", target, listShort(newer), p.Common.Name)
+		p.Diverged = fmt.Sprintf("The copy %s has snapshots the share doesn't have (%s), taken after %s, the last one both have. Nothing was sent.", target, listShort(newer), p.Common.Name)
 		return p
 	}
 	base := p.Common.Full
@@ -174,13 +174,13 @@ func ParseProbe(out string) (string, error) {
 	line := strings.TrimSpace(out)
 	f := strings.Split(line, "\t")
 	if len(f) != 2 {
-		return "", fmt.Errorf("zfs list printed a line diskyard cannot read: %q", line)
+		return "", fmt.Errorf("zfs list printed a line that can't be parsed: %q", line)
 	}
 	if f[1] == "-" || f[1] == "" {
 		return "", nil
 	}
 	if !validToken(f[1]) {
-		return "", fmt.Errorf("the copy's receive_resume_token %q is not one diskyard can use", sCut(f[1], 40))
+		return "", fmt.Errorf("the copy's receive_resume_token %q isn't usable", sCut(f[1], 40))
 	}
 	return f[1], nil
 }

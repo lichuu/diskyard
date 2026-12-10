@@ -190,7 +190,7 @@ func Plan(c system.SnapshotConfig, have []Snap, now time.Time) Retention {
 	r := Retention{Keep: map[string]string{}, Remove: []string{}}
 	for _, s := range have {
 		if s.Time.After(now.Add(clockSlack)) {
-			r.Refused = fmt.Sprintf("snapshot %s is dated after the host's clock (%s), so the clock is not to be trusted to tell the newest; nothing was removed. Check the clock, then delete the snapshots from the future by hand.",
+			r.Refused = fmt.Sprintf("snapshot %s is dated after the server's clock (%s). Check the clock, then delete the future-dated snapshots manually.",
 				s.Name, now.UTC().Format(time.RFC3339))
 			return r
 		}

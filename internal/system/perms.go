@@ -62,7 +62,7 @@ type PermStat struct {
 // without reading or following it.
 const oPath = 0x200000
 
-var errNoACLs = errors.New("this filesystem keeps no POSIX access lists")
+var errNoACLs = errors.New("this filesystem has access lists turned off")
 
 type realPerms struct{}
 
@@ -194,7 +194,7 @@ func (s *System) readPerms(fd int, path string) (permState, error) {
 	case raw != nil:
 		a, err := DecodeACL(raw)
 		if err != nil {
-			return p, fmt.Errorf("the access list of %s cannot be read: %w", path, err)
+			return p, fmt.Errorf("the access list of %s can't be read: %w", path, err)
 		}
 		p.access, p.rawAccess = a, raw
 	}
@@ -206,11 +206,11 @@ func (s *System) readPerms(fd int, path string) (permState, error) {
 	case errors.Is(err, errNoACLs):
 		p.noACLs = true
 	case err != nil:
-		return p, fmt.Errorf("could not read the list new files in %s inherit: %w", path, err)
+		return p, fmt.Errorf("could not read the inherited access list of %s: %w", path, err)
 	case raw != nil:
 		a, err := DecodeACL(raw)
 		if err != nil {
-			return p, fmt.Errorf("the list new files in %s inherit cannot be read: %w", path, err)
+			return p, fmt.Errorf("the inherited access list of %s can't be read: %w", path, err)
 		}
 		p.def, p.hasDef, p.rawDef = a, true, raw
 	}
@@ -259,10 +259,10 @@ func (s *System) lookupID(ctx context.Context, kind, name string) (uint32, error
 		return 0, &InputError{fmt.Sprintf("%s is not a %s on this host", name, kind)}
 	}
 	if id == 0 {
-		return 0, &InputError{fmt.Sprintf("%s %s has id 0, like root; diskyard never gives root anything in a folder's permissions", kind, name)}
+		return 0, &InputError{fmt.Sprintf("%s %s has id 0 (root) and can't be named in folder permissions", kind, name)}
 	}
 	if id < 0 || id >= aclUndefinedID {
-		return 0, &InputError{fmt.Sprintf("%s %s has an id diskyard cannot use", kind, name)}
+		return 0, &InputError{fmt.Sprintf("%s %s has an id that can't be used here", kind, name)}
 	}
 	return uint32(id), nil
 }
@@ -288,7 +288,7 @@ func (s *System) offeredOwner(ctx context.Context, name string) error {
 	if found && ordinaryUID(e.uid) {
 		return nil
 	}
-	return &InputError{fmt.Sprintf("%s is not a share user or an ordinary account (ids %d to %d). A folder can be given to one of those only; pick one from the list.", name, minUserUID, maxUserUID)}
+	return &InputError{fmt.Sprintf("%s isn't a share user or an ordinary account (ids %d to %d). Pick one from the list.", name, minUserUID, maxUserUID)}
 }
 
 // offeredGroup refuses a group the page would not offer: users or an
@@ -303,7 +303,7 @@ func (s *System) offeredGroup(ctx context.Context, name string) error {
 			return nil
 		}
 	}
-	return &InputError{fmt.Sprintf("group %s is not one a folder can be given: pick users or an ordinary group (ids %d to %d) from the list.", name, minUserUID, maxUserUID)}
+	return &InputError{fmt.Sprintf("group %s can't own a folder. Pick users or an ordinary group (ids %d to %d) from the list.", name, minUserUID, maxUserUID)}
 }
 
 // ResolveChange checks a change and looks up every name in it. Owner and
@@ -529,12 +529,12 @@ func encodeOrNil(a ACL) ([]byte, error) {
 func (s *System) writePerms(fd int, path string, have, want permState) error {
 	acc, err := encodeOrNil(want.access)
 	if err != nil {
-		return &InputError{fmt.Sprintf("the access list for %s is not valid: %s", path, err)}
+		return &InputError{fmt.Sprintf("the access list for %s isn't valid: %s", path, err)}
 	}
 	var def []byte
 	if want.hasDef {
 		if def, err = want.def.Encode(); err != nil {
-			return &InputError{fmt.Sprintf("the list new files in %s would inherit is not valid: %s", path, err)}
+			return &InputError{fmt.Sprintf("the inherited access list for %s isn't valid: %s", path, err)}
 		}
 	}
 	ops := s.perms()
@@ -557,7 +557,7 @@ func (s *System) writePerms(fd int, path string, have, want permState) error {
 	}
 	if want.st.Dir && (want.hasDef || have.hasDef) {
 		if err := ops.SetACL(fd, path, aclXattrDefault, def); err != nil {
-			return fmt.Errorf("could not write the list new files inherit: %w", err)
+			return fmt.Errorf("could not write the inherited access list: %w", err)
 		}
 	}
 	if err := ops.Chmod(fd, path, want.st.Mode); err != nil {
@@ -593,20 +593,20 @@ func isSnapshotPath(path string) bool {
 func (s *System) fsCheck(fd int, path string) (why, fstype string) {
 	var fs syscall.Statfs_t
 	if err := syscall.Fstatfs(fd, &fs); err != nil {
-		return fmt.Sprintf("diskyard could not tell what filesystem %s is on (%v), so it changes nothing there.", path, err), ""
+		return fmt.Sprintf("Couldn't tell what filesystem %s is on (%v), so it can't be changed.", path, err), ""
 	}
 	switch uint32(fs.Type) {
 	case nfsMagic:
-		return fmt.Sprintf("%s is on an NFS mount: its permissions belong to the server that exports it. Change them there.", path), "nfs"
+		return fmt.Sprintf("%s is on an NFS mount. Change its permissions on the server that exports it.", path), "nfs"
 	case smbMagic, cifsMagic, smb2Magic:
-		return fmt.Sprintf("%s is on a mounted SMB share: its permissions belong to the server that shares it. Change them there.", path), "cifs"
+		return fmt.Sprintf("%s is on a mounted SMB share. Change its permissions on the server that shares it.", path), "cifs"
 	case zfsMagic:
 		fstype = "zfs"
 	case btrfsMagic:
 		fstype = "btrfs"
 	}
 	if fs.Flags&stRdonly != 0 {
-		return fmt.Sprintf("%s is on a filesystem that is read-only to diskyard. If the folder is under a share root you added yourself, list that root in ReadWritePaths in a drop-in for diskyard.service (see the install guide).", path), fstype
+		return fmt.Sprintf("%s is read-only to diskyard. If it's under a share root you added, add that root to ReadWritePaths in a diskyard.service drop-in.", path), fstype
 	}
 	return "", fstype
 }
@@ -616,12 +616,12 @@ func (s *System) noACLsNote(st PermStat, path, fstype string) string {
 	if fstype == "zfs" && s.Root == "" {
 		if mounts, err := readMounts(); err == nil {
 			if m, ok := mountOf(mounts, st.Dev, path); ok && m.fstype == "zfs" {
-				return fmt.Sprintf("ZFS dataset %s keeps no POSIX access lists: its acltype is not posixacl. To use them, run zfs set acltype=posixacl %s (with xattr=sa). The owner, the group and what everyone may do can be changed without them.", m.source, m.source)
+				return fmt.Sprintf("ZFS dataset %s has access lists turned off. To turn them on, run zfs set acltype=posixacl xattr=sa %s. Owner, group and mode still work.", m.source, m.source)
 			}
 		}
-		return "This ZFS dataset keeps no POSIX access lists: its acltype is not posixacl. To use them, set acltype=posixacl on it (with xattr=sa). The owner, the group and what everyone may do can be changed without them."
+		return "This ZFS dataset has access lists turned off. To turn them on, set acltype=posixacl and xattr=sa on it. Owner, group and mode still work."
 	}
-	return "This filesystem keeps no POSIX access lists here (on ext4 and XFS they are on unless turned off with the noacl mount option). The owner, the group and what everyone may do can still be changed."
+	return "This filesystem has access lists turned off (on ext4 and XFS, check for the noacl mount option). Owner, group and mode still work."
 }
 
 // openFolder opens a folder for its permissions: path must be a share root
@@ -662,9 +662,9 @@ func (s *System) ReadFolderPerms(ctx context.Context, path string) (FolderPermsR
 	why, fstype := s.fsCheck(fd, path)
 	switch {
 	case root == path:
-		why = fmt.Sprintf("%s is a share root; diskyard changes only the folders inside it.", path)
+		why = fmt.Sprintf("%s is a share root. Only folders inside it can be changed.", path)
 	case isSnapshotPath(strings.TrimPrefix(path, root)):
-		why = fmt.Sprintf("%s is inside a snapshot, and snapshots are read-only.", path)
+		why = fmt.Sprintf("%s is inside a snapshot, which is read-only.", path)
 	}
 	fp := s.describe(ctx, path, p)
 	fp.IsRoot = root == path
@@ -800,10 +800,10 @@ func (s *System) PlanFolderPerms(ctx context.Context, path string, c model.PermC
 // folder inside a snapshot, one on a network or read-only filesystem.
 func (s *System) changeable(fd int, root, path string) error {
 	if root == path {
-		return &InputError{fmt.Sprintf("%s is a share root; diskyard changes only the folders inside it.", path)}
+		return &InputError{fmt.Sprintf("%s is a share root. Only folders inside it can be changed.", path)}
 	}
 	if isSnapshotPath(strings.TrimPrefix(path, root)) {
-		return &InputError{fmt.Sprintf("%s is inside a snapshot, and snapshots are read-only.", path)}
+		return &InputError{fmt.Sprintf("%s is inside a snapshot, which is read-only.", path)}
 	}
 	if why, _ := s.fsCheck(fd, path); why != "" {
 		return &InputError{why}
@@ -833,7 +833,7 @@ func (s *System) planOpen(ctx context.Context, fd int, root, path string, rc Res
 		}
 		plan.Inside = &n
 		if n.More {
-			return plan, &InputError{fmt.Sprintf("%s holds more than %d files, folders and other entries, more than diskyard changes from the page. Make this change in a terminal (chown -R, chmod -R, setfacl -R), where it can be watched.", path, permLimit)}
+			return plan, &InputError{fmt.Sprintf("%s holds more than %d files, folders and other entries, too many to change here. Use chown -R, chmod -R or setfacl -R in a terminal.", path, permLimit)}
 		}
 	}
 	return plan, nil
@@ -841,7 +841,7 @@ func (s *System) planOpen(ctx context.Context, fd int, root, path string, rc Res
 
 // ErrPermsChanged is a folder whose permissions changed after the caller
 // read them.
-var ErrPermsChanged = errors.New("the folder's permissions changed since they were read")
+var ErrPermsChanged = errors.New("the folder's permissions changed since you opened them")
 
 // putBack gives the entry open as fd the permissions it had.
 func (s *System) putBack(fd int, path string, had permState) error {
@@ -883,9 +883,9 @@ func (s *System) SetFolderPerms(ctx context.Context, path, version string, c mod
 			return plan, err
 		}
 		if rerr := s.putBack(fd, path, plan.before); rerr != nil {
-			return plan, s.scrub(fmt.Errorf("%s: %w; putting the folder back also failed (%v), so it may be left part way: it had %s", path, err, rerr, plan.Before.Summary()))
+			return plan, s.scrub(fmt.Errorf("%s: %w. Restoring the old permissions also failed (%v), so the folder may be half changed. It had: %s", path, err, rerr, plan.Before.Summary()))
 		}
-		return plan, s.scrub(fmt.Errorf("%s: %w; the folder was put back as it was", path, err))
+		return plan, s.scrub(fmt.Errorf("%s: %w. The old permissions were restored.", path, err))
 	}
 	return plan, nil
 }
@@ -927,7 +927,7 @@ func (s *System) ApplyInside(ctx context.Context, path string, ident FolderIdent
 		return out, s.scrub(err)
 	}
 	if top.Dev != ident.Dev || top.Ino != ident.Ino {
-		return out, &InputError{fmt.Sprintf("%s is no longer the folder that was just changed: another folder was moved into its place. Nothing inside it was changed; look at it again.", path)}
+		return out, &InputError{fmt.Sprintf("%s was replaced by another folder after the change. Nothing inside it was changed. Open it again.", path)}
 	}
 	visit := func(efd int, epath string) {
 		out.Done++
@@ -942,7 +942,7 @@ func (s *System) ApplyInside(ctx context.Context, path string, ident FolderIdent
 					out.Changed++
 				} else if rerr := s.putBack(efd, epath, have); rerr != nil {
 					out.Partly++
-					err = fmt.Errorf("%w; it is partly changed, and putting it back failed too (%v)", err, rerr)
+					err = fmt.Errorf("%w. It's partly changed, and restoring it failed too (%v)", err, rerr)
 				}
 			}
 		}
@@ -955,7 +955,7 @@ func (s *System) ApplyInside(ctx context.Context, path string, ident FolderIdent
 	}
 	err = s.walkInside(ctx, fd, path, top.Dev, walkOpts{limit: permLimit, hardLinks: hardLinks, visit: visit}, &out.InsideCount)
 	if err == nil && out.More {
-		err = &InputError{fmt.Sprintf("%s now holds more than %d files, folders and other entries. diskyard stopped after looking at %d of them, of which %d were changed; the rest were left as they are. Change the rest in a terminal (chown -R, chmod -R, setfacl -R).", path, permLimit, out.Seen(), out.Changed)}
+		err = &InputError{fmt.Sprintf("%s now holds more than %d files, folders and other entries. Stopped after %d of them, %d changed. Change the rest in a terminal with chown -R, chmod -R or setfacl -R.", path, permLimit, out.Seen(), out.Changed)}
 	}
 	return out, s.scrub(err)
 }

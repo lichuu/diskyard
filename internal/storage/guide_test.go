@@ -229,8 +229,8 @@ func TestGuideUnsupported(t *testing.T) {
 		{"mergerfs before a disk is picked", GuideRequest{Action: "replace", Pool: "/mnt/storage", Member: "/mnt/disk1"}, "SnapRAID"},
 		{"mergerfs replace with snapraid", GuideRequest{Action: "replace", Pool: "/mnt/storage", Member: "/mnt/disk2", Disks: []string{"sdx"}}, "SnapRAID"},
 		{"zfs cache device", GuideRequest{Action: "replace", Pool: "vault", Member: "sdf", Disks: []string{"sdx"}}, "cache"},
-		{"mdadm add with a failed member", GuideRequest{Action: "add", Pool: "md0", Disks: []string{"sdx"}}, "replace that first"},
-		{"btrfs add with a missing device", GuideRequest{Action: "add", Pool: "srv", Disks: []string{"sdx"}}, "replace that first"},
+		{"mdadm add with a failed member", GuideRequest{Action: "add", Pool: "md0", Disks: []string{"sdx"}}, "Replace that first"},
+		{"btrfs add with a missing device", GuideRequest{Action: "add", Pool: "srv", Disks: []string{"sdx"}}, "Replace that first"},
 	}
 	for _, c := range cases {
 		g, err := BuildGuide(r, c.req)
@@ -276,7 +276,7 @@ func TestGuidePartitionTables(t *testing.T) {
 	}
 	r.Disks[6].PartTable = ""
 	g, _ = BuildGuide(r, GuideRequest{Action: "replace", Pool: "md0", Member: "sdh1", Disks: []string{"sdx"}})
-	if got := commands(g); len(got) != 3 || !strings.Contains(g.Steps[2].Text, "cannot tell its partition table") {
+	if got := commands(g); len(got) != 3 || !strings.Contains(g.Steps[2].Text, "partition table type is unknown") {
 		t.Errorf("%q %+v", got, g.Steps)
 	}
 	// NVMe partitions take a p.
@@ -348,7 +348,7 @@ func TestGuideMDSiblings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(commands(g), "\n"); strings.Contains(got, "md9") || !strings.Contains(fmt.Sprint(g.Steps), "keeps no second copy") {
+	if got := strings.Join(commands(g), "\n"); strings.Contains(got, "md9") || !strings.Contains(fmt.Sprint(g.Steps), "no redundancy") {
 		t.Errorf("%s\n%+v", got, g.Steps)
 	}
 	// Whole-disk members share their disks with no other array.

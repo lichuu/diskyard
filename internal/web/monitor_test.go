@@ -118,12 +118,12 @@ func TestMonitorAuthMatrix(t *testing.T) {
 		method, path := concrete(p)
 		w := f.do(method, path, body, "", bearer(monitor)...)
 		wantError(t, w, http.StatusForbidden, "forbidden")
-		if !strings.Contains(w.Body.String(), "This key is a monitor key: it can read only /api/health and /metrics.") {
+		if !strings.Contains(w.Body.String(), "Monitor keys can only read /api/health and /metrics.") {
 			t.Errorf("%s: %s", p, w.Body)
 		}
 	}
 	w := f.do("POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "", bearer(monitor)...)
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "not MCP. Use a viewer or admin key.") {
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Use a viewer or admin key for MCP.") {
 		t.Fatalf("monitor key on /mcp: %d %s", w.Code, w.Body)
 	}
 	if len(f.runner.Calls) != calls {

@@ -200,10 +200,10 @@ func (s *System) HandWrittenSamba(ctx context.Context) (secs []adopt.Section, wa
 		return nil, "", fmt.Errorf("cannot read %s: %w", s.Cfg.SambaMain, err)
 	}
 	if len(data) > adopt.MaxConfBytes {
-		return nil, "", fmt.Errorf("%s is larger than 1 MiB, more than diskyard reads", s.Cfg.SambaMain)
+		return nil, "", fmt.Errorf("%s is larger than 1 MiB, too big to read", s.Cfg.SambaMain)
 	}
 	if !s.Runner.Has("testparm") {
-		return nil, "", errors.New("Samba is not installed (testparm not found), so smb.conf cannot be read the way Samba reads it")
+		return nil, "", errors.New("Samba isn't installed (no testparm), so smb.conf can't be read")
 	}
 	var kept []string
 	for _, line := range strings.Split(string(data), "\n") {
@@ -213,14 +213,14 @@ func (s *System) HandWrittenSamba(ctx context.Context) (secs []adopt.Section, wa
 	}
 	dir, err := os.MkdirTemp("", "diskyard-import-")
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot make a private copy of %s: %v", s.Cfg.SambaMain, err)
+		return nil, "", fmt.Errorf("couldn't copy %s: %v", s.Cfg.SambaMain, err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	// The copy is named smb.conf; the fake host answers testparm on a
 	// file of that name from its own output (see DevRunner).
 	copyPath := filepath.Join(dir, "smb.conf")
 	if err := os.WriteFile(copyPath, []byte(strings.Join(kept, "\n")), 0o600); err != nil {
-		return nil, "", fmt.Errorf("cannot make a private copy of %s: %v", s.Cfg.SambaMain, err)
+		return nil, "", fmt.Errorf("couldn't copy %s: %v", s.Cfg.SambaMain, err)
 	}
 	res, err := s.Runner.Run(ctx, "testparm", []string{"-s", copyPath}, "")
 	if err != nil {

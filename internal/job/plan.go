@@ -29,7 +29,7 @@ func (j *Job) Plan(now time.Time) string {
 			if p := j.Exec.Path(prog); p != "" {
 				prog = p
 			} else {
-				note("%s is not installed on this host (looked in /usr/sbin, /usr/bin, /sbin, /bin).", argv[0])
+				note("%s isn't installed (looked in /usr/sbin, /usr/bin, /sbin, /bin).", argv[0])
 			}
 		}
 		out := append([]string{prog}, argv[1:]...)

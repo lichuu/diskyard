@@ -159,7 +159,7 @@ func TestSMBNotAvailable(t *testing.T) {
 		{"not running, error", &fakeRunner{res: system.Result{Stderr: "Can't initialise locking module - exiting\n", Code: 1}},
 			msgSambaStopped + " (smbstatus said: Can't initialise locking module - exiting)"},
 		{"not running, silent", &fakeRunner{res: system.Result{}}, msgSambaStopped},
-		{"run error", &fakeRunner{err: errors.New("smbstatus did not finish within 30s")}, "Could not run smbstatus: smbstatus did not finish within 30s"},
+		{"run error", &fakeRunner{err: errors.New("smbstatus did not finish within 30s")}, "Couldn't run smbstatus: smbstatus did not finish within 30s"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestNFSClients(t *testing.T) {
 func TestNFSNotLoaded(t *testing.T) {
 	rep := Probe(context.Background(), &fakeRunner{missing: true}, noNFS)
 	s := source(t, rep, "nfs")
-	if s.Available || s.Error != "The NFS server is not loaded on this host, so no NFS clients can be connected." {
+	if s.Available || s.Error != "The NFS server isn't loaded." {
 		t.Fatalf("%+v", s)
 	}
 	if rep.NFS == nil || len(rep.NFS) != 0 || !strings.Contains(strings.Join(rep.Notes, "\n"), NoteNFSv4Only) {
@@ -289,7 +289,7 @@ func TestNFSNotLoaded(t *testing.T) {
 	}
 	// Loaded, but no client list (nfsd filesystem not mounted, or old kernel).
 	s = source(t, Probe(context.Background(), &fakeRunner{missing: true}, MapFS{Files: map[string]string{"/proc/fs/nfsd/": ""}}), "nfs")
-	if s.Available || !strings.Contains(s.Error, "client list is not available") {
+	if s.Available || !strings.Contains(s.Error, "Can't list NFS clients") {
 		t.Fatalf("%+v", s)
 	}
 	// Running with nobody connected.
@@ -304,7 +304,7 @@ func TestNFSUnreadable(t *testing.T) {
 	m.Errs["/proc/fs/nfsd/clients/7/info"] = &fs.PathError{Op: "open", Path: "/proc/fs/nfsd/clients/7/info", Err: fs.ErrPermission}
 	rep := Probe(context.Background(), &fakeRunner{missing: true}, m)
 	s := source(t, rep, "nfs")
-	if !s.Available || !strings.HasPrefix(s.Error, "1 NFS client(s) could not be read, so the list may be incomplete: client 7:") {
+	if !s.Available || !strings.HasPrefix(s.Error, "Couldn't read 1 NFS client(s), so the list may be incomplete: client 7:") {
 		t.Fatalf("%+v", s)
 	}
 	if len(rep.NFS) != 1 || rep.NFS[0].Address != "192.0.2.31" {

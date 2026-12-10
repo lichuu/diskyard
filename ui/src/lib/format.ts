@@ -101,7 +101,7 @@ export function snapshotRhythm(keep: { frequent: number; hourly: number; daily: 
   const names = (
     [['frequent', 'every 15 minutes'], ['hourly', 'hourly'], ['daily', 'daily'], ['weekly', 'weekly'], ['monthly', 'monthly']] as const
   ).filter(([k]) => keep[k] > 0).map(([, n]) => n);
-  if (!names.length) return 'Not taken on a schedule';
+  if (!names.length) return 'Not scheduled';
   const s = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
   return s[0].toUpperCase() + s.slice(1);
 }

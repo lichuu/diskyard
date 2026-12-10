@@ -42,12 +42,12 @@ import (
 const sectionBackups = "backups"
 
 var backupSettings = settingsKind{
-	demo:  "This demo runs nothing and keeps no passwords, so backups cannot be set up here.",
+	demo:  "Backups can't be set up in the demo.",
 	event: EventBackups,
 }
 
 func errBackupInConfig(name string) error {
-	return invalid("Backup %s is set in the config file, so it cannot be changed here. To set it here instead, remove it from the \"backups\" list in the config, restart diskyard, then add it on this page.", name)
+	return invalid("Backup %s is set in the config file, so it can't be changed here. To manage it here, remove it from the config file and restart diskyard.", name)
 }
 
 // --- what is in force ---
@@ -461,43 +461,43 @@ func checkPageRepository(kind, repo string) error {
 			if resticSFTPRe.MatchString(repo) {
 				return nil
 			}
-			return invalid("An sftp repository is sftp:user@host:/path, with a host name or IP address and a path of letters, digits and ._/+@%%=,:~- only.")
+			return invalid("An sftp repository looks like sftp:user@host:/path. The path can use letters, digits and ._/+@%%=,:~- only.")
 		case strings.HasPrefix(repo, "rest:"):
 			u, err := url.Parse(strings.TrimPrefix(repo, "rest:"))
 			switch {
 			case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.HasPrefix(u.Host, "-") || strings.ContainsAny(repo, " \t"):
-				return invalid("A REST server repository is rest:https://host:port/path.")
+				return invalid("A REST server repository looks like rest:https://host:port/path.")
 			case u.User != nil:
-				return invalid("Put the REST server's user and password in their own boxes, not in the address.")
+				return invalid("Enter the REST server's user and password in their own fields, not in the address.")
 			}
 			return nil
 		case strings.HasPrefix(repo, "s3:"):
 			if resticS3Re.MatchString(repo) {
 				return nil
 			}
-			return invalid("An S3 repository is s3:https://host/bucket or s3:host/bucket/path.")
+			return invalid("An S3 repository looks like s3:https://host/bucket or s3:host/bucket/path.")
 		case strings.HasPrefix(repo, "b2:"):
 			if resticB2Re.MatchString(repo) {
 				return nil
 			}
-			return invalid("A B2 repository is b2:bucket or b2:bucket:path.")
+			return invalid("A B2 repository looks like b2:bucket or b2:bucket:path.")
 		case strings.HasPrefix(repo, "azure:"):
 			if resticAzRe.MatchString(repo) {
 				return nil
 			}
-			return invalid("An Azure repository is azure:container:/path.")
+			return invalid("An Azure repository looks like azure:container:/path.")
 		}
-		return invalid("Here a restic repository is a folder on this server (such as /mnt/backup/restic), or starts with sftp:, rest:, s3:, b2: or azure:. Others, such as rclone:, are set in the config file, since they can start other programs.")
+		return invalid("A restic repository here is a folder on the server, such as /mnt/backup/restic, or starts with sftp:, rest:, s3:, b2: or azure:. Others, such as rclone:, can only be set in the config file.")
 	case system.BackupBorg:
 		if cleanAbs || borgSSHRe.MatchString(repo) || borgSCPRe.MatchString(repo) {
 			return nil
 		}
-		return invalid("A Borg repository is a folder on this server, ssh://user@host:port/path or user@host:path, with a host name or IP address and a path of letters, digits and ._/+@%%=,:~- only.")
+		return invalid("A Borg repository is a folder on the server, ssh://user@host:port/path or user@host:path. The path can use letters, digits and ._/+@%%=,:~- only.")
 	case system.BackupPBS:
 		if pbsRepoRe.MatchString(repo) {
 			return nil
 		}
-		return invalid("A Proxmox Backup Server repository is user@realm@host:datastore (or user@realm!token@host:port:datastore).")
+		return invalid("A Proxmox Backup Server repository looks like user@realm@host:datastore or user@realm!token@host:port:datastore.")
 	}
 	// kopia: a clean absolute path, the config's own rule.
 	return nil
@@ -569,7 +569,7 @@ func (a *App) buildBackup(in BackupInput, old *system.BackupConfig, others []sys
 	if old != nil {
 		cfg.Name = old.Name
 		if in.Kind != old.Kind {
-			return out, invalid("A backup's kind cannot be changed. Add a new backup instead, then delete this one.")
+			return out, invalid("A backup's kind can't be changed. Add a new backup and delete this one.")
 		}
 	}
 	if err := checkPageRepository(cfg.Kind, cfg.Repository); err != nil && cfg.Repository != "" {
@@ -593,7 +593,7 @@ func (a *App) buildBackup(in BackupInput, old *system.BackupConfig, others []sys
 		}
 		for i, s := range j.Sources {
 			if err := a.Sys.CheckPath(s.Path); err != nil {
-				return out, invalid("Folder %d: %s. A backup set here can only take folders inside the share roots (%s); others are set in the config file.",
+				return out, invalid("Folder %d: %s. Backups set here can only use folders inside the share roots (%s).",
 					i+1, strings.TrimSuffix(a.Sys.Scrub(err.Error()), "."), strings.Join(a.Sys.Cfg.ShareRoots, ", "))
 			}
 		}
@@ -661,7 +661,7 @@ func (a *App) buildBackup(in BackupInput, old *system.BackupConfig, others []sys
 				out.changes = append(out.changes, sec.label+" removed")
 			}
 		case had && moved && !sec.heartbeat:
-			return out, invalid("The repository changed, so type its %s again: a secret is only sent to the address it was typed for.", sec.label)
+			return out, invalid("The repository changed. Enter its %s again.", sec.label)
 		case had:
 			vars[sec.env] = cur
 		}
@@ -673,10 +673,10 @@ func (a *App) buildBackup(in BackupInput, old *system.BackupConfig, others []sys
 		hb := h.Heartbeat
 		u := vars[hb.URLEnv]
 		if u == "" {
-			return out, invalid("Type the heartbeat URL, where each run reports.")
+			return out, invalid("Enter the heartbeat URL.")
 		}
 		if hb.Kind == system.HeartbeatGatus && vars[hb.TokenEnv] == "" {
-			return out, invalid("Type the Gatus token for the heartbeat.")
+			return out, invalid("Enter the Gatus token for the heartbeat.")
 		}
 		for _, env := range []string{hb.URLEnv, backupSecretTable["heartbeatVerifyUrl"].env} {
 			if val := vars[env]; val != "" {
@@ -702,10 +702,10 @@ func (a *App) buildBackup(in BackupInput, old *system.BackupConfig, others []sys
 	}
 	cfg = all[len(all)-1]
 	if cfg.Repository == "" {
-		return out, invalid("Type where the backup is kept.")
+		return out, invalid("Enter the repository.")
 	}
 	if j := cfg.Job; j != nil && (len(j.Before) > 0 || len(j.After) > 0 || j.ExcludeFile != "") {
-		return out, invalid("Commands to run before and after, and an exclude file, are set in the config file only.")
+		return out, invalid("Before and after commands and exclude files can only be set in the config file.")
 	}
 	out.cfg, out.vars = cfg, vars
 	return out, nil
@@ -739,7 +739,7 @@ func (a *App) writeBackupVars(vars map[string]string) (string, error) {
 	if !ok {
 		a.removeSecrets(path)
 		if err == nil {
-			err = errors.New("it does not read back as written")
+			err = errors.New("it didn't read back as written")
 		}
 		return "", a.settingsError("secret could not be written", err)
 	}
@@ -843,15 +843,15 @@ func (a *App) SaveBackup(ctx context.Context, name string, in BackupInput) (Back
 			o := page[at]
 			old = &o
 			if n := strings.TrimSpace(in.Name); n != "" && !strings.EqualFold(n, o.Name) {
-				return "", invalid("A backup's name cannot be changed: its history is kept under it. Add a new backup instead, then delete this one.")
+				return "", invalid("A backup's name can't be changed. Add a new backup and delete this one.")
 			}
 		} else {
 			n := strings.TrimSpace(in.Name)
 			if inConfig(a.Sys.Cfg.Backups, n) {
-				return "", invalid("There is already a backup called %s in the config file; choose another name.", n)
+				return "", invalid("There's already a backup called %s in the config file. Choose another name.", n)
 			}
 			if findPageBackup(page, n) >= 0 {
-				return "", invalid("There is already a backup called %s; choose another name.", n)
+				return "", invalid("There's already a backup called %s. Choose another name.", n)
 			}
 		}
 		others := append([]system.BackupConfig(nil), a.Sys.Cfg.Backups...)
@@ -947,16 +947,16 @@ func (a *App) RemoveBackup(ctx context.Context, name string) error {
 				running := a.jobs.fake[gone.Name] != ""
 				a.jobs.mu.Unlock()
 				if running {
-					return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Backup %s is running now; wait for it to finish, then delete it.", gone.Name)}
+					return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Backup %s is running. Wait for it to finish, then delete it.", gone.Name)}
 				}
 			}
 			if _, err := os.Stat(dir); err == nil {
 				unlock, err = sched.Lock(ctx, dir)
 				if errors.Is(err, sched.ErrRunning) {
-					return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Backup %s is running now; wait for it to finish, then delete it.", gone.Name)}
+					return "", &Error{Code: CodeRunning, Msg: fmt.Sprintf("Backup %s is running. Wait for it to finish, then delete it.", gone.Name)}
 				}
 				if err != nil {
-					return "", &Error{Code: CodeInternal, Msg: "The backup's state could not be locked: " + a.Sys.Scrub(err.Error())}
+					return "", &Error{Code: CodeInternal, Msg: "Couldn't lock the backup's state: " + a.Sys.Scrub(err.Error())}
 				}
 				defer unlock()
 			}

@@ -38,7 +38,7 @@ func target(h *system.JobHeartbeat, kind string, env map[string]string) (*heartb
 		}
 		tok, ok := env[h.TokenEnv]
 		if !ok || tok == "" {
-			return nil, fmt.Errorf("the env file does not set %s, the Gatus token the heartbeat needs", h.TokenEnv)
+			return nil, fmt.Errorf("the env file doesn't set %s (the heartbeat's Gatus token)", h.TokenEnv)
 		}
 		t.Token = tok
 	default:
@@ -51,7 +51,7 @@ func target(h *system.JobHeartbeat, kind string, env map[string]string) (*heartb
 	}
 	base, ok := env[urlVar]
 	if !ok || base == "" {
-		return nil, fmt.Errorf("the env file does not set %s, the URL the heartbeat needs", urlVar)
+		return nil, fmt.Errorf("the env file doesn't set %s (the heartbeat's URL)", urlVar)
 	}
 	if err := heartbeat.CheckURL(base); err != nil {
 		return nil, fmt.Errorf("%s %v", urlVar, err)

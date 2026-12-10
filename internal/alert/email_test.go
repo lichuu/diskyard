@@ -310,7 +310,7 @@ func TestEmailRefusesWithoutStartTLS(t *testing.T) {
 	cfg := emailConfig(f, "starttls")
 	cfg = withAuth(t, cfg)
 	res := emailNotifier(f, cfg).Send(context.Background(), []Event{evRaised})[0]
-	if res.OK || !strings.Contains(res.Error, "does not offer STARTTLS, so nothing was sent") {
+	if res.OK || !strings.Contains(res.Error, "doesn't offer STARTTLS, so nothing was sent") {
 		t.Fatalf("%+v", res)
 	}
 	ss := f.sessions()
@@ -342,7 +342,7 @@ func TestEmailImplicitTLS(t *testing.T) {
 	// The system roots do not know the test certificate.
 	n := emailNotifier(f, cfg)
 	n.rootCAs = nil
-	if res := n.Send(context.Background(), []Event{evRaised})[0]; res.OK || !strings.Contains(res.Error, "certificate could not be verified") {
+	if res := n.Send(context.Background(), []Event{evRaised})[0]; res.OK || !strings.Contains(res.Error, "couldn't verify the mail server's certificate") {
 		t.Fatalf("%+v", res)
 	}
 }

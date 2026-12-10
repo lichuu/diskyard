@@ -236,7 +236,7 @@ func parseBtrfsStats(s string) (map[int64]string, error) {
 		return nil, err
 	}
 	if doc.Stats == nil {
-		return nil, fmt.Errorf("there is no device list in its output")
+		return nil, fmt.Errorf("no device list in the output")
 	}
 	out := map[int64]string{}
 	for _, row := range doc.Stats {
@@ -368,9 +368,9 @@ func probeBtrfs(ctx context.Context, r system.Runner, fsys FS, t *blockTree, mou
 	src.Available = true
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && mountedAny:
-		src.Error = "a Btrfs filesystem is mounted, but /sys/fs/btrfs does not exist"
+		src.Error = "a Btrfs filesystem is mounted but /sys/fs/btrfs is missing"
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		src.Error = "could not read /sys/fs/btrfs: " + err.Error()
+		src.Error = "couldn't read /sys/fs/btrfs: " + err.Error()
 	}
 	mountedUUID := map[string]bool{}
 	for _, u := range uuids {
@@ -378,12 +378,12 @@ func probeBtrfs(ctx context.Context, r system.Runner, fsys FS, t *blockTree, mou
 			continue
 		}
 		if len(pools) == maxItems {
-			src.Error = joinErr(src.Error, "there are more than 256 Btrfs filesystems; only the first 256 are shown")
+			src.Error = joinErr(src.Error, "only the first 256 Btrfs filesystems are shown")
 			break
 		}
 		f, err := readBtrfsFS(fsys, u)
 		if err != nil {
-			src.Error = joinErr(src.Error, "could not read the devices of Btrfs filesystem "+u+": "+err.Error())
+			src.Error = joinErr(src.Error, "couldn't read the devices of Btrfs filesystem "+u+": "+err.Error())
 			continue
 		}
 		mountedUUID[u] = true
@@ -394,7 +394,7 @@ func probeBtrfs(ctx context.Context, r system.Runner, fsys FS, t *blockTree, mou
 		} else if errors.Is(err, fs.ErrNotExist) {
 			f.scrub = &Check{Kind: "scrub", never: true}
 		} else {
-			src.Error = joinErr(src.Error, "could not read the scrub record of "+u+": "+err.Error())
+			src.Error = joinErr(src.Error, "couldn't read the scrub record of "+u+": "+err.Error())
 		}
 		names := map[int64]string{}
 		// A mount point diskyard cannot find or cannot put on a command line
@@ -402,19 +402,19 @@ func probeBtrfs(ctx context.Context, r system.Runner, fsys FS, t *blockTree, mou
 		switch {
 		case f.mountpoint == "", !SafeMountpoint(f.mountpoint):
 		case ctx.Err() != nil:
-			f.statsErr = "the devices were not named because the time ran out"
+			f.statsErr = "timed out before naming the devices"
 		default:
 			res, err := r.Run(ctx, "btrfs", btrfsStatsArgs(f.mountpoint), "")
 			switch {
 			case err != nil:
-				f.statsErr = "could not run btrfs device stats: " + err.Error()
+				f.statsErr = "couldn't run btrfs device stats: " + err.Error()
 			case res.Code != 0:
 				f.statsErr = fmt.Sprintf("btrfs device stats failed (exit %d): %s", res.Code, firstLines(res.Stderr, 2))
 			default:
 				out, _ := clip(res.Stdout)
 				names, err = parseBtrfsStats(out)
 				if err != nil {
-					f.statsErr = "could not read the output of btrfs device stats: " + err.Error()
+					f.statsErr = "couldn't read btrfs device stats output: " + err.Error()
 				}
 			}
 		}
@@ -436,7 +436,7 @@ func probeBtrfs(ctx context.Context, r system.Runner, fsys FS, t *blockTree, mou
 				break
 			}
 			pools = append(pools, Pool{Name: n.uuid, Kind: "btrfs", UUID: n.uuid, State: "unknown", Members: []Member{},
-				Summary: "Not mounted: diskyard reads a Btrfs filesystem only while it is mounted. Mount it to see its devices, errors and scrubs."})
+				Summary: "Not mounted: mount it to see its devices, errors and scrubs."})
 			p = &pools[len(pools)-1]
 			seen[n.uuid] = p
 		}
@@ -495,30 +495,30 @@ func assessBtrfs(p *Pool, f btrfsFS, missing int, now time.Time) {
 	switch {
 	case missing > 0 && redundant:
 		p.State = "degraded"
-		what := fmt.Sprintf("%d of %d %s missing; replace %s (diskyard shows how) or reconnect %s.", missing, n, plural(n, "device", "devices")+" "+plural(missing, "is", "are"), plural(missing, "it", "them"), plural(missing, "it", "them"))
+		what := fmt.Sprintf("%d of %d %s missing.", missing, n, plural(n, "device", "devices")+" "+plural(missing, "is", "are"))
 		p.Summary = "Degraded: " + what
-		p.addProblem("degraded", label+" is degraded: "+what)
+		p.addProblem("degraded", label+" is degraded: "+what+" Replace or reconnect "+plural(missing, "it.", "them."))
 	case missing > 0:
 		p.State = "failed"
-		p.Summary = fmt.Sprintf("Failed: %d of %d %s missing and the %s profile keeps no second copy; reconnect the missing disk before anything else.", missing, n, plural(n, "device", "devices")+" "+plural(missing, "is", "are"), p.Profile)
-		p.addProblem("failed", fmt.Sprintf("%s has lost a device and keeps no second copy (%s); reconnect the missing disk before anything else.", label, p.Profile))
+		p.Summary = fmt.Sprintf("Failed: %d of %d %s missing and the %s profile keeps no second copy.", missing, n, plural(n, "device", "devices")+" "+plural(missing, "is", "are"), p.Profile)
+		p.addProblem("failed", fmt.Sprintf("%s lost a device and keeps no second copy (%s). Reconnect the missing disk before anything else.", label, p.Profile))
 	default:
 		p.State = "healthy"
 		devs := fmt.Sprintf("all %d %s present", n, plural(n, "device is", "devices are"))
 		switch {
 		case c != nil && c.InProgress:
-			p.Summary = fmt.Sprintf("Healthy: %s; a scrub is running.", devs)
+			p.Summary = fmt.Sprintf("Healthy: %s and a scrub is running.", devs)
 		case c != nil && c.never:
-			p.Summary = fmt.Sprintf("Healthy: %s, but it has never been scrubbed; start a scrub.", devs)
+			p.Summary = fmt.Sprintf("Healthy: %s, but it has never been scrubbed.", devs)
 		case c != nil && c.FinishedAt != nil && c.Errors != nil && *c.Errors > 0:
 			p.Summary = fmt.Sprintf("Healthy: %s, but the scrub on %s found %d errors.", devs, dateText(c.finished.In(time.Local)), *c.Errors)
 		case c != nil && c.FinishedAt != nil:
-			p.Summary = fmt.Sprintf("Healthy: %s; the last scrub, on %s, found no errors.", devs, dateText(c.finished.In(time.Local)))
+			p.Summary = fmt.Sprintf("Healthy: %s and the scrub on %s found no errors.", devs, dateText(c.finished.In(time.Local)))
 		default:
 			p.Summary = fmt.Sprintf("Healthy: %s.", devs)
 		}
 		if n > 1 && !redundant && f.profileText() != "" {
-			p.Summary = strings.TrimSuffix(p.Summary, ".") + fmt.Sprintf("; the %s profile keeps one copy, so one failed disk loses data.", p.Profile)
+			p.Summary = strings.TrimSuffix(p.Summary, ".") + fmt.Sprintf(". With the %s profile, one failed disk loses data.", p.Profile)
 		}
 	}
 
@@ -531,24 +531,24 @@ func assessBtrfs(p *Pool, f btrfsFS, missing int, now time.Time) {
 	}
 	if len(withErrors) > 0 {
 		clear := "btrfs device stats -z" + where
-		p.addProblem("device-errors", fmt.Sprintf("%s has I/O or corruption errors on %s; check %s cables and SMART data, run a scrub, then clear the counts with %s.", label, listText(withErrors), plural(len(withErrors), "that disk's", "those disks'"), clear))
+		p.addProblem("device-errors", fmt.Sprintf("%s has I/O or corruption errors on %s. Check %s cables and SMART data, run a scrub, then clear the counts with %s.", label, listText(withErrors), plural(len(withErrors), "that disk's", "those disks'"), clear))
 	}
 	if c == nil || c.InProgress || missing > 0 {
 		return
 	}
 	switch {
 	case c.never:
-		p.addProblem("scrub-never", label+" has never been scrubbed; start a scrub.")
+		p.addProblem("scrub-never", label+" has never been scrubbed. Start a scrub.")
 	case c.interrupted:
-		p.addProblem("scrub-canceled", "The last scrub of "+label+" did not finish (its process ended); start a new one.")
+		p.addProblem("scrub-canceled", "The last scrub of "+label+" didn't finish. Start a new one.")
 	case c.canceled:
-		p.addProblem("scrub-canceled", "The last scrub of "+label+" was canceled; start a new one.")
+		p.addProblem("scrub-canceled", "The last scrub of "+label+" was canceled. Start a new one.")
 	case c.FinishedAt != nil:
 		if c.Errors != nil && *c.Errors > 0 {
-			p.addProblem("scrub-errors", fmt.Sprintf("The last scrub of %s, on %s, found %d errors; btrfs scrub status%s says how many were corrected.", label, dateText(c.finished.In(time.Local)), *c.Errors, where))
+			p.addProblem("scrub-errors", fmt.Sprintf("The %[2]s scrub of %[1]s found %[3]d errors. Run btrfs scrub status%[4]s to see how many were corrected.", label, dateText(c.finished.In(time.Local)), *c.Errors, where))
 		}
 		if now.Sub(c.finished) > staleScrub {
-			p.addProblem("scrub-overdue", fmt.Sprintf("%s was last scrubbed on %s, more than 35 days ago; start a scrub.", label, dateText(c.finished.In(time.Local))))
+			p.addProblem("scrub-overdue", fmt.Sprintf("%s hasn't been scrubbed since %s. Start a scrub.", label, dateText(c.finished.In(time.Local))))
 		}
 	}
 }

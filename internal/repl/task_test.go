@@ -210,7 +210,7 @@ func TestZFSStopAndResume(t *testing.T) {
 		cancel()
 	}()
 	rec := r.run(ctx)
-	if rec.Outcome != OutcomeStopped || rec.Sending != dname(1) || !strings.Contains(rec.Result, "goes on from where it stopped") {
+	if rec.Outcome != OutcomeStopped || rec.Sending != dname(1) || !strings.Contains(rec.Result, "resumes where it stopped") {
 		t.Fatalf("stopped run %+v", rec)
 	}
 	far := r.far()
@@ -240,7 +240,7 @@ func TestZFSDivergedChangesNothing(t *testing.T) {
 	r.take(3)
 	r.server(func(s *FakeServer) { s.dataset("tank/copies/media").Modified = true })
 	rec := r.run(context.Background())
-	if rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "was changed") || !strings.Contains(rec.Result, "Two ways out") {
+	if rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "was changed") || !strings.Contains(rec.Result, "Roll the copy back") {
 		t.Fatalf("%+v", rec)
 	}
 	if r.farNames() != dname(1)+" "+dname(2) {
@@ -268,7 +268,7 @@ func TestSSHFailures(t *testing.T) {
 		t.Errorf("the changed key was accepted: %+v", keys)
 	}
 	r.server(func(s *FakeServer) { s.HostKey, s.Unreachable = FakeHostKey("backup"), true })
-	if rec := r.run(context.Background()); rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "could not be reached") {
+	if rec := r.run(context.Background()); rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "is unreachable") {
 		t.Errorf("unreachable %+v", rec)
 	}
 	r.server(func(s *FakeServer) { s.Unreachable = false })
@@ -356,7 +356,7 @@ func TestBtrfsRunStopAndDiverged(t *testing.T) {
 		s.Folders[0].Subvolumes = append(s.Folders[0].Subvolumes, FakeFarSubvol{Name: dname(4), UUID: "x", ReceivedUUID: "other", ReadOnly: true})
 	})
 	rec = r.run(context.Background())
-	if rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "was not received from this share") {
+	if rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "didn't come from this share") {
 		t.Fatalf("diverged %+v", rec)
 	}
 }
@@ -376,7 +376,7 @@ func TestBusyAndInterrupted(t *testing.T) {
 	}
 	r.task.Path = "/mnt/media"
 	r.host.vol.Kind = system.KindDirectory
-	if rec := r.run(context.Background()); rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "add a backup instead") {
+	if rec := r.run(context.Background()); rec.Outcome != OutcomeFailed || !strings.Contains(rec.Result, "Use a backup for a plain folder") {
 		t.Errorf("%+v", rec)
 	}
 }

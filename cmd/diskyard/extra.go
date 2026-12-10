@@ -117,7 +117,7 @@ func (c *cli) shareClients(args []string) error {
 	}
 	switch {
 	case !v.SMBAvailable:
-		fmt.Fprintf(c.stdout, "Who is connected over SMB is not known: %s\n", v.SMBError)
+		fmt.Fprintf(c.stdout, "Couldn't read who's connected over SMB: %s\n", v.SMBError)
 	case v.Sessions == 0:
 		fmt.Fprintf(c.stdout, "No one has %s open over SMB.\n", v.Share)
 	default:
@@ -166,7 +166,7 @@ func (c *cli) shareAudit(args []string) error {
 		return c.writeJSON(v)
 	}
 	if !v.Enabled {
-		fmt.Fprintf(c.stdout, "The audit log of %s is off; turn it on with: diskyard share set %s --audit\n", v.Share, v.Share)
+		fmt.Fprintf(c.stdout, "Auditing is off for %s. Turn it on with: diskyard share set %s --audit\n", v.Share, v.Share)
 	}
 	if len(v.Lines) == 0 {
 		fmt.Fprintln(c.stdout, "No audit lines for this share in the journal.")
@@ -186,7 +186,7 @@ func (c *cli) importShares(args []string) error {
 	var dryRun, acceptDropped, asJSON bool
 	fs := c.newFlags("import", &h)
 	fs.BoolVar(&dryRun, "dry-run", false, "show what importing would do; change nothing")
-	fs.BoolVar(&acceptDropped, "accept-dropped", false, "import shares whose dropped settings would be lost")
+	fs.BoolVar(&acceptDropped, "accept-dropped", false, "import even if some settings are dropped")
 	fs.BoolVar(&asJSON, "json", false, "print JSON, as GET or POST /api/import")
 	// Names and flags may come in any order.
 	var names []string
@@ -369,7 +369,7 @@ func (c *cli) backupTestSSH(args []string) error {
 	var asJSON, save bool
 	fs := c.newFlags("backup test-ssh", &h)
 	fs.BoolVar(&asJSON, "json", false, "print JSON, as POST /api/backups/NAME/test-ssh")
-	fs.BoolVar(&save, "save", false, "keep the result for the web service (what diskyard-backup-ssh@NAME.service runs)")
+	fs.BoolVar(&save, "save", false, "keep the result for the web UI (diskyard-backup-ssh@NAME.service)")
 	name, err := parse(fs, args, true)
 	if err != nil {
 		return err
@@ -400,7 +400,7 @@ func (c *cli) backupTestSSH(args []string) error {
 		fmt.Fprintf(c.stdout, "failed  %s (%.1fs): %s\n", r.Source, r.Seconds, r.Error)
 	}
 	if failed > 0 {
-		return errors.New(plural(failed, "one pull source cannot be reached", fmt.Sprintf("%d pull sources cannot be reached", failed)))
+		return errors.New(plural(failed, "one pull source can't be reached", fmt.Sprintf("%d pull sources can't be reached", failed)))
 	}
 	return nil
 }

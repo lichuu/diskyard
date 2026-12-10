@@ -76,7 +76,7 @@ const (
 	// OverflowKey is the problem raised while more than MaxTracked problems
 	// are reported. It does not count towards MaxTracked.
 	OverflowKey  = "diskyard:too-many-problems"
-	overflowText = "Too many problems to track; open diskyard to see them all."
+	overflowText = "Too many problems to track. Open diskyard to see them all."
 	// maxText caps a problem sentence, in characters.
 	maxText = 500
 	// stateVersion is written into every saved state.

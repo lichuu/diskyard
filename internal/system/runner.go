@@ -184,7 +184,7 @@ func (r ExecRunner) RunEnv(ctx context.Context, tool string, args []string, env 
 		return res, fmt.Errorf("%s was stopped: %w", tool, ctx.Err())
 	}
 	if out.over {
-		return res, fmt.Errorf("%s printed more than %d MiB, which is more than diskyard reads", tool, maxEnvStdout>>20)
+		return res, fmt.Errorf("%s printed more than %d MiB of output", tool, maxEnvStdout>>20)
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

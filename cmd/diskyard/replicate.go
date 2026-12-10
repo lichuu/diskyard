@@ -17,19 +17,18 @@ import (
 
 // --- replicate: a share's snapshots sent to another pool or server ---
 
-const replicateUsage = `usage: diskyard replicate list [--json]        every replication: where to, when, last run, how far behind
-       diskyard replicate show SHARE [--json]  one replication, its problems and its last runs
-       diskyard replicate run SHARE            start a run now (diskyard-replicate@SHARE.service);
-                                               with --dev, the run goes on in this terminal
-       diskyard replicate stop SHARE           stop the run going on; the next goes on from there
-       diskyard replicate log SHARE            the end of the latest run's log
-       diskyard replicate key                  diskyard's public SSH key, made if there is none
+const replicateUsage = `usage: diskyard replicate list [--json]        list replications and how far behind each is
+       diskyard replicate show SHARE [--json]  show a replication, its problems and last runs
+       diskyard replicate run SHARE            start a run (diskyard-replicate@SHARE.service);
+                                               with --dev, runs in this terminal
+       diskyard replicate stop SHARE           stop the current run; the next run resumes it
+       diskyard replicate log SHARE            show the end of the latest run's log
+       diskyard replicate key                  print the public SSH key, creating it if needed
        diskyard replicate trust HOST [--port N] [--fingerprint SHA256:...]
-                                               show a server's host keys; with --fingerprint,
-                                               trust the one you checked on the server itself
-       diskyard replicate remove SHARE         stop replicating a share set on the page; the
-                                               copy is left as it is
-       diskyard replicate run-unit SHARE       what diskyard-replicate@SHARE.service runs`
+                                               show a server's host keys; trust one with
+                                               --fingerprint
+       diskyard replicate remove SHARE         stop replicating a share; the copy stays
+       diskyard replicate run-unit SHARE       run diskyard-replicate@SHARE.service's work`
 
 func (c *cli) replicate(args []string) error {
 	if len(args) == 0 {
@@ -72,7 +71,7 @@ func (c *cli) openReplicate(cmd string, args []string, wantName bool, more func(
 		return nil, "", h, err
 	}
 	if h.dev == "" && geteuid() != 0 {
-		return nil, "", h, fmt.Errorf("diskyard %s must run as root (the replication's state and SSH key are root's); run it with sudo", cmd)
+		return nil, "", h, fmt.Errorf("diskyard %s must run as root; use sudo", cmd)
 	}
 	a, err := c.open(h)
 	return a, name, h, err
@@ -181,7 +180,7 @@ func (c *cli) replicateShow(args []string) error {
 	}
 	fmt.Fprintf(out, "Behind:    %s\n", behindText(v))
 	if v.Encrypted {
-		fmt.Fprintln(out, "Encrypted: the share is encrypted and is sent raw; the copy cannot be opened without the share's key.")
+		fmt.Fprintln(out, "Encrypted: sent raw; the copy needs the share's key to open.")
 	}
 	if !v.Trusted {
 		fmt.Fprintf(out, "Not trusted yet: run \"diskyard replicate trust %s\".\n", v.Target.Host)
@@ -224,7 +223,7 @@ func (c *cli) replicateRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "Started %s. \"diskyard replicate show %s\" says how it goes.\n", res.Unit, res.Share)
+	fmt.Fprintf(c.stdout, "Started %s. Follow it with \"diskyard replicate show %s\".\n", res.Unit, res.Share)
 	return nil
 }
 
@@ -251,7 +250,7 @@ func (c *cli) replicateStop(args []string) error {
 	if err := a.StopReplication(ctx, name); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "Stopping the replication of %s. What the copy received so far is kept; the next run goes on from there.\n", name)
+	fmt.Fprintf(c.stdout, "Stopping the replication of %s. The next run resumes from here.\n", name)
 	return nil
 }
 
@@ -265,7 +264,7 @@ func (c *cli) replicateLog(args []string) error {
 		return err
 	}
 	if v.Text == "" {
-		return fmt.Errorf("there is no replication log for %s yet", v.Share)
+		return fmt.Errorf("no replication log for %s yet", v.Share)
 	}
 	if v.Truncated {
 		fmt.Fprintln(c.stdout, "[earlier lines left out]")
@@ -286,7 +285,7 @@ func (c *cli) replicateKey(args []string) error {
 		return err
 	}
 	if k.Made {
-		fmt.Fprintf(c.stderr, "Made diskyard's SSH key in %s.\n", a.ReplKeys().Dir)
+		fmt.Fprintf(c.stderr, "Created the SSH key in %s.\n", a.ReplKeys().Dir)
 	}
 	fmt.Fprintln(c.stdout, k.PublicKey)
 	return nil
@@ -297,7 +296,7 @@ func (c *cli) replicateTrust(args []string) error {
 	var fingerprint string
 	a, host, _, err := c.openReplicate("replicate trust", args, true, func(fs *flag.FlagSet) {
 		fs.IntVar(&port, "port", 22, "the server's SSH port")
-		fs.StringVar(&fingerprint, "fingerprint", "", "the fingerprint of the host key to trust, as checked on the server")
+		fs.StringVar(&fingerprint, "fingerprint", "", "the host key fingerprint to trust, as checked on the server")
 	})
 	if err != nil {
 		return err
@@ -326,10 +325,10 @@ func (c *cli) replicateTrust(args []string) error {
 	case fingerprint != "":
 		fmt.Fprintf(out, "Trusted %s.\n", fingerprint)
 	case v.Changed:
-		fmt.Fprintln(out, "None of them is the key diskyard trusts for this server: its key has changed. Find out why before you trust a new one.")
+		fmt.Fprintln(out, "None of them is the trusted key: the server's key has changed. Find out why before trusting a new one.")
 		fallthrough
 	case !v.Trusted:
-		fmt.Fprintf(out, "On the server itself, run: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\nIf it prints the same fingerprint, trust it with: diskyard replicate trust %s --port %d --fingerprint FINGERPRINT\n", v.Host, v.Port)
+		fmt.Fprintf(out, "On the server, run: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\nIf the fingerprint matches, run: diskyard replicate trust %s --port %d --fingerprint FINGERPRINT\n", v.Host, v.Port)
 	default:
 		fmt.Fprintln(out, "diskyard trusts this server.")
 	}
@@ -346,7 +345,7 @@ func (c *cli) replicateRemove(args []string) error {
 	if err := a.RemoveReplication(ctx, name); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "Share %s is no longer replicated. The copy is left as it is.\n", name)
+	fmt.Fprintf(c.stdout, "Share %s is no longer replicated. The copy stays.\n", name)
 	return nil
 }
 
@@ -359,7 +358,7 @@ func (c *cli) replicateRunUnit(args []string) error {
 		return err
 	}
 	if h.dev != "" {
-		return usagef("replicate run-unit does not run on the fake host; use replicate run --dev")
+		return usagef("replicate run-unit doesn't work on the fake host; use replicate run --dev")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

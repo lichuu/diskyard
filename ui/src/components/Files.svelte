@@ -7,17 +7,17 @@
   const status = $derived(data.status);
 
   function service(label: string, s: ServiceStatus): { cls: string; text: string } {
-    if (!s.installed) return { cls: 'na', text: `${label} is not installed` };
+    if (!s.installed) return { cls: 'na', text: `${label} isn’t installed` };
     if (s.active === 'active') return { cls: '', text: `${label} is running` };
-    if (s.active === 'unknown') return { cls: 'na', text: `${label} is installed; whether it is running could not be checked` };
-    return { cls: 'bad', text: `${label} is installed but not running (${s.active})` };
+    if (s.active === 'unknown') return { cls: 'na', text: `${label} is installed, status unknown` };
+    return { cls: 'bad', text: `${label} isn’t running (${s.active})` };
   }
 </script>
 
 <div class="heading">
   <div>
     <h1>Files</h1>
-    <p>The two files diskyard writes, as they should be right now, and who may open each folder.</p>
+    <p>The config files diskyard generates, and folder permissions.</p>
   </div>
 </div>
 
@@ -27,15 +27,15 @@
   {/each}
   <li class={status.includePresent && !status.includeError ? '' : 'bad'}>
     {#if status.includeError}
-      Samba’s main config could not be read
+      Couldn’t read Samba’s config file
     {:else if status.includePresent}
-      Samba’s main config includes the diskyard file
+      Samba’s config includes the diskyard file
     {:else}
-      Samba’s main config does not include the diskyard file
+      Samba’s config doesn’t include the diskyard file
     {/if}
   </li>
   <li class={status.inSync ? '' : 'bad'}>
-    {status.inSync ? 'Both files on the server match the saved shares' : 'Files on the server differ from the saved shares'}
+    {status.inSync ? 'Both files match the saved shares' : 'Files differ from the saved shares'}
   </li>
 </ul>
 
@@ -45,7 +45,7 @@
 <div class="heading folders-heading">
   <div>
     <h2>Folders</h2>
-    <p>Who may open each folder inside the share roots: its owner, its group, everyone else and anyone on its access list.</p>
+    <p>Who can open each folder inside the share roots.</p>
   </div>
 </div>
 <FolderBrowser roots={data.shareRoots} />

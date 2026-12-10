@@ -50,7 +50,7 @@
     asked = true;
     try {
       await api('POST', 'backups/check');
-      toast('Checking the backups');
+      toast('Checking backups');
       await load();
     } catch (err) {
       fail(err);
@@ -101,8 +101,8 @@
     const ok = await confirm(
       `Delete ${x.name}?`,
       x.job
-        ? 'diskyard stops running it and deletes its password and keys from this server. The repository and its snapshots are not touched; the run history is kept aside on the server.'
-        : 'diskyard stops watching it and deletes its password and keys from this server. The repository and its snapshots are not touched.',
+        ? 'The schedule stops and its password and keys are deleted. The repository and snapshots stay.'
+        : 'Its password and keys are deleted. The repository and snapshots stay.',
       'Delete',
     );
     if (!ok) return;
@@ -116,7 +116,7 @@
   }
 
   const kinds: Record<string, string> = { restic: 'restic', borg: 'Borg', pbs: 'Proxmox Backup Server', kopia: 'Kopia' };
-  const words: Record<string, string> = { ok: 'Up to date', stale: 'Out of date', failed: 'Could not be read', never: 'No backups yet', unknown: 'Not checked' };
+  const words: Record<string, string> = { ok: 'Up to date', stale: 'Out of date', failed: 'Can’t be read', never: 'No backups yet', unknown: 'Not checked' };
   const tone: Record<string, string> = { ok: 'healthy', stale: 'degraded', failed: 'failed', never: 'degraded', unknown: 'unknown' };
 
   const backups = $derived(view?.backups ?? []);
@@ -129,21 +129,21 @@
 {#snippet chooser()}
   <div class="choices addchoice" role="group" aria-label="Add a backup">
     <div class="choice">
-      <button class="btn" type="button" onclick={() => add(true)} aria-describedby="add-runs">diskyard runs it</button>
-      <small id="add-runs">restic, on a schedule, from folders on this server. diskyard forgets old snapshots and tests the repository.</small>
+      <button class="btn" type="button" onclick={() => add(true)} aria-describedby="add-runs">Schedule a backup</button>
+      <small id="add-runs">restic, from folders on the server.</small>
     </div>
     <div class="choice">
-      <button class="btn" type="button" onclick={() => add(false)} aria-describedby="add-watches">Something else runs it, diskyard watches</button>
-      <small id="add-watches">restic, Borg, Kopia or Proxmox Backup Server. diskyard reads the repository and says when it falls behind.</small>
+      <button class="btn" type="button" onclick={() => add(false)} aria-describedby="add-watches">Watch a backup</button>
+      <small id="add-watches">restic, Borg, Kopia or Proxmox Backup Server, run by another tool.</small>
     </div>
     <div class="choice">
-      <button class="btn" type="button" onclick={addMirror} aria-describedby="add-mirror">Mirror a folder to cloud storage</button>
-      <small id="add-mirror">A copy of one folder at B2, S3 or any rclone remote, kept up to date. Not a backup: it keeps no history.</small>
+      <button class="btn" type="button" onclick={addMirror} aria-describedby="add-mirror">Mirror a folder</button>
+      <small id="add-mirror">Sync to cloud storage. Keeps no history.</small>
     </div>
     {#if canReplicate}
       <div class="choice">
-        <button class="btn" type="button" onclick={replicate} aria-describedby="add-replicates">Replicate a share’s snapshots to another server</button>
-        <small id="add-replicates">ZFS or Btrfs, to another server or pool. The copy keeps the share’s snapshots, and each run sends only what changed.</small>
+        <button class="btn" type="button" onclick={replicate} aria-describedby="add-replicates">Replicate a share</button>
+        <small id="add-replicates">Send ZFS or Btrfs snapshots to another server or pool.</small>
       </div>
     {/if}
   </div>
@@ -156,33 +156,33 @@
   </div>
   <div class="spacer"></div>
   {#if backups.length}
-    <button class="btn" type="button" disabled={asked || view?.checking} onclick={check}>{view?.checking ? 'Checking…' : 'Check again'}</button>
+    <button class="btn" type="button" disabled={asked || view?.checking} onclick={check}>{view?.checking ? 'Refreshing…' : 'Refresh'}</button>
     {#if admin && settings && !full}<button class="btn primary" type="button" onclick={() => (choosing = !choosing)} aria-expanded={choosing}>Add a backup</button>{/if}
   {/if}
 </div>
 
 {#if settingsError}
-  <div class="notice"><strong>The backups set on this page could not be read.</strong><span>{settingsError}</span></div>
+  <div class="notice"><strong>Couldn’t load the backups set up here.</strong><span>{settingsError}</span></div>
 {/if}
 {#each shadowed as x (x.name)}
   <div class="notice">
-    <strong>{x.name}, set on this page, is not in use: the config file has a backup with the same name.</strong>
-    <span>The config file’s {x.name} is the one shown and run. Delete this one, or, to keep it instead, remove {x.name} from the config file and restart diskyard.</span>
+    <strong>{x.name} is also in the config file, and that one is used.</strong>
+    <span>Delete this copy, or delete {x.name} from the config file and restart diskyard.</span>
     <div><button class="btn danger" type="button" onclick={() => remove(x)} aria-label={`Delete ${x.name} set on this page`}>Delete</button></div>
   </div>
 {/each}
 
 {#if !view}
-  <p class="muted">Reading the backups…</p>
+  <p class="muted">Loading backups…</p>
 {:else if backups.length === 0}
   <div class="empty">
     {#if admin && settings}
-      <h2>Add a backup</h2>
-      <p class="muted">Who runs it? <a href="#/help/backups">Help</a></p>
+      <h2>No backups yet</h2>
+      <p class="muted">Choose what to set up. <a href="#/help/backups">Help</a></p>
       {@render chooser()}
     {:else}
-      <h2>No backups are set up to watch</h2>
-      <p class="muted">restic, Borg, Kopia and Proxmox Backup Server backups show here once an admin adds one, or once a <span class="path">backups</span> list is in the config file. <a href="#/help/backups/watching-backups">Help has an example.</a></p>
+      <h2>No backups yet</h2>
+      <p class="muted">An admin can add one here, or under <span class="path">backups</span> in the config file. <a href="#/help/backups/watching-backups">Help</a></p>
     {/if}
   </div>
   <Mirrors bind:adding={addingMirror} roots={settings?.shareRoots ?? []} />
@@ -213,7 +213,7 @@
         <div class="acts backupacts">
           <button class="btn" type="button" disabled={checking[b.name] || view.checking} onclick={() => checkOne(b.name)} aria-label={`Check now: ${b.name}`}>Check now</button>
           {#if admin && b.kind === 'restic'}
-            <button class="btn" type="button" onclick={() => (gettingBack = b.name)} aria-label={`Get files back from ${b.name}`}>Get files back</button>
+            <button class="btn" type="button" onclick={() => (gettingBack = b.name)} aria-label={`Restore files from ${b.name}`}>Restore files</button>
           {/if}
           {#if mine}
             <button class="btn" type="button" onclick={() => (form = { editing: mine, runs: !!mine.job })} aria-label={`Edit ${b.name}`}>Edit</button>
@@ -221,19 +221,19 @@
           {/if}
         </div>
         {#if admin && b.kind !== 'restic'}
-          <p class="muted small bfiles-other">diskyard gets files back from restic backups only. <a href="#/help/backups/by-hand-for-other-tools">How to get files back from {kinds[b.kind] ?? b.kind}</a></p>
+          <p class="muted small bfiles-other">Only restic backups can be restored here. <a href="#/help/backups/by-hand-for-other-tools">Restoring from {kinds[b.kind] ?? b.kind}</a></p>
         {/if}
         <details class="where">
-          <summary>{b.job?.sources?.length ? 'Where it goes' : 'Where it goes and what it covers'}</summary>
+          <summary>{b.job?.sources?.length ? 'Repository' : 'Repository and paths'}</summary>
           <dl>
-            <dt>Goes to</dt><dd class="path">{b.repository}</dd>
-            {#if b.lastSnapshot?.host}<dt>Newest from</dt><dd>{b.lastSnapshot.host}</dd>{/if}
+            <dt>Repository</dt><dd class="path">{b.repository}</dd>
+            {#if b.lastSnapshot?.host}<dt>Latest from</dt><dd>{b.lastSnapshot.host}</dd>{/if}
             <!-- A backup diskyard runs lists its places below, with its schedule. -->
             {#if b.lastSnapshot?.paths?.length && !b.job?.sources?.length}
-              <dt>Covers</dt><dd><ul>{#each b.lastSnapshot.paths as path (path)}<li class="path">{path}</li>{/each}</ul></dd>
+              <dt>Paths</dt><dd><ul>{#each b.lastSnapshot.paths as path (path)}<li class="path">{path}</li>{/each}</ul></dd>
             {/if}
             {#if admin}
-              <dt>Set</dt><dd>{setHere(b) ? 'On this page' : 'In the config file. To change it here, remove it from the config file, restart diskyard, then add it on this page.'}</dd>
+              <dt>Set</dt><dd>{setHere(b) ? 'On this page' : 'In the config file, so it can’t be edited here.'}</dd>
             {/if}
           </dl>
         </details>
@@ -242,7 +242,7 @@
     {/each}
   </div>
   {#if admin && full}
-    <p class="muted small footnote">{settings?.max} backups is the most diskyard watches at once.</p>
+    <p class="muted small footnote">You’ve reached the limit of {settings?.max} backups.</p>
   {/if}
 
   <Mirrors bind:adding={addingMirror} roots={settings?.shareRoots ?? []} />
@@ -259,12 +259,12 @@
           {:else if s.coverageKnown}
             <span class="state degraded">Not in any backup</span>
           {:else}
-            <span class="state unknown">Not known</span>
+            <span class="state unknown">Unknown</span>
           {/if}
         </div>
       {/each}
     </div>
-    <p class="muted small footnote">“Not known”: Borg and Proxmox Backup Server do not list the folders they hold.</p>
+    <p class="muted small footnote">“Unknown”: Borg and Proxmox Backup Server don’t list the folders they back up.</p>
   {/if}
 {/if}
 

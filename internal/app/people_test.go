@@ -128,11 +128,11 @@ func TestOwnAccountNameRefused(t *testing.T) {
 	actx := WithActor(ctx, Actor{Name: "admin", Via: "web"})
 	f.addUser(t, "taken")
 	for _, tt := range []struct{ name, username, want string }{
-		{"no claim", "", "did not send a user name"},
-		{"a name with a space", "dana smith", "not a name diskyard can use"},
-		{"a system account", "root", "already an account named"},
-		{"an existing share user", "taken", "already an account named"},
-		{"too long", strings.Repeat("dana", 20), "not a name diskyard can use"},
+		{"no claim", "", "didn't send a user name"},
+		{"a name with a space", "dana smith", "can't be used as a share account name"},
+		{"a system account", "root", "already exists on the server"},
+		{"an existing share user", "taken", "already exists on the server"},
+		{"too long", strings.Repeat("dana", 20), "can't be used as a share account name"},
 	} {
 		p := danaPerson()
 		p.Username = tt.username

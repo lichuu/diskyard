@@ -59,7 +59,7 @@ func TestTestSSH(t *testing.T) {
 	if r := got.Results[0]; !r.OK || r.Source != "backup@router.example.com:/etc/config" || r.Host != "backup@router.example.com" || r.Error != "" {
 		t.Errorf("first %+v", r)
 	}
-	if r := got.Results[2]; r.OK || !strings.Contains(r.Error, `has not accepted the host key of gone.example.com yet. Run "ssh root@gone.example.com true"`) {
+	if r := got.Results[2]; r.OK || !strings.Contains(r.Error, `hasn't accepted the host key of gone.example.com yet. Run "ssh root@gone.example.com true"`) {
 		t.Errorf("third %+v", r)
 	}
 	want := map[string]bool{
@@ -91,14 +91,14 @@ func TestClassifySSH(t *testing.T) {
 		want   string
 	}{
 		{255, "@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.", false, `ssh-keygen -R h.example.com`},
-		{255, "Host key verification failed.", false, "has not accepted the host key of h.example.com"},
+		{255, "Host key verification failed.", false, "hasn't accepted the host key of h.example.com"},
 		{255, "u@h.example.com: Permission denied (publickey,password).", false, "refused root's SSH key. Add root's public key"},
-		{255, "ssh: Could not resolve hostname h.example.com: Name or service not known", false, "could not be found (DNS)"},
+		{255, "ssh: Could not resolve hostname h.example.com: Name or service not known", false, "Couldn't find h.example.com (DNS)"},
 		{255, "ssh: connect to host h.example.com port 22: Connection refused", false, "refused the connection on its SSH port"},
-		{255, "ssh: connect to host h.example.com port 22: Connection timed out", false, "did not answer"},
+		{255, "ssh: connect to host h.example.com port 22: Connection timed out", false, "didn't answer"},
 		{255, "ssh: connect to host h.example.com port 22: No route to host", false, "no route"},
 		{255, "ssh: connect to host h.example.com port 22: Network is unreachable", false, "network unreachable"},
-		{1, "", false, "Signed in to h.example.com, but /data does not exist there"},
+		{1, "", false, "Signed in to h.example.com, but /data doesn't exist there"},
 		{2, "ls: cannot access '/data': No such file or directory", true, "nothing there matches /data"},
 		{255, "kex_exchange_identification: read: Connection reset by peer", false, "ssh to h.example.com failed (exit status 255): kex_exchange_identification"},
 	} {

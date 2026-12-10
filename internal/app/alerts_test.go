@@ -222,7 +222,7 @@ func TestAlertsUnconfigured(t *testing.T) {
 	if v.Configured || len(v.Destinations) != 0 || len(v.Current) != 1 || v.Current[0].Since != nil {
 		t.Fatalf("%+v", v)
 	}
-	if _, err := f.app.TestAlerts(context.Background()); err == nil || !strings.Contains(err.Error(), "not configured") {
+	if _, err := f.app.TestAlerts(context.Background()); err == nil || !strings.Contains(err.Error(), "aren't set up") {
 		t.Errorf("test without alerts: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -65,7 +65,7 @@ func TestParseSmart(t *testing.T) {
 		{"sata failing", "smartctl_sata_failing.json", 24, Health{Status: "failing", TemperatureC: i64(39), PowerOnHours: i64(45810), ReallocatedSectors: i64(1832), PendingSectors: i64(24)}},
 		{"nvme", "smartctl_nvme.json", 0, Health{Status: "ok", TemperatureC: i64(41), PowerOnHours: i64(8123), PercentageUsed: i64(3), MediaErrors: i64(0)}},
 		{"asleep", "smartctl_standby.json", 2, Health{Status: "asleep"}},
-		{"permission", "smartctl_permission.json", 2, Health{Status: "unknown", Error: "smartctl could not open the disk: Smartctl open device: /dev/sda failed: Permission denied"}},
+		{"permission", "smartctl_permission.json", 2, Health{Status: "unknown", Error: "smartctl couldn't open the disk: Smartctl open device: /dev/sda failed: Permission denied"}},
 		// Bit 5 (an attribute was below threshold in the past) and bit 6 (the
 		// error log has entries) do not make a passing disk failing.
 		{"ok with history bits", "smartctl_sata_ok.json", 32 | 64, Health{Status: "ok", TemperatureC: i64(34), PowerOnHours: i64(31234), ReallocatedSectors: i64(0), PendingSectors: i64(0)}},
@@ -80,15 +80,15 @@ func TestParseSmart(t *testing.T) {
 		{"scsi without SMART, bit 2", "smartctl_scsi_no_smart.json", 4, Health{Status: "unsupported"}},
 		{"ata without SMART", "smartctl_ata_no_smart.json", 4, Health{Status: "unsupported"}},
 		// SMART present but switched off is not "no SMART".
-		{"sata SMART disabled", "smartctl_sata_disabled.json", 4, Health{Status: "unknown", Error: "smartctl gave no health verdict for this disk: SMART Disabled. Use option -s with argument 'on' to enable it.; A mandatory SMART command failed: exiting. To continue, add one or more '-T permissive' options."}},
+		{"sata SMART disabled", "smartctl_sata_disabled.json", 4, Health{Status: "unknown", Error: "smartctl gave no health verdict: SMART Disabled. Use option -s with argument 'on' to enable it.; A mandatory SMART command failed: exiting. To continue, add one or more '-T permissive' options."}},
 		// The same "lacks SMART" answer behind a failed open, bad arguments
 		// or a failing verdict does not count.
-		{"no SMART but open failed", "smartctl_scsi_no_smart.json", 2, Health{Status: "unknown", Error: "smartctl could not open the disk"}},
-		{"no SMART but bad arguments", "smartctl_scsi_no_smart.json", 1, Health{Status: "unknown", Error: "smartctl could not read this disk"}},
+		{"no SMART but open failed", "smartctl_scsi_no_smart.json", 2, Health{Status: "unknown", Error: "smartctl couldn't open the disk"}},
+		{"no SMART but bad arguments", "smartctl_scsi_no_smart.json", 1, Health{Status: "unknown", Error: "smartctl couldn't read this disk"}},
 		{"no SMART but failing bits", "smartctl_scsi_no_smart.json", 8, Health{Status: "failing", TemperatureC: i64(0)}},
 		// A virtio disk smartctl cannot classify: parseSmart alone does not
 		// know the disk, so it stays unknown here (see TestDiskHealth).
-		{"virtio, no disk known", "smartctl_virtio.json", 1, Health{Status: "unknown", Error: "smartctl could not read this disk: /dev/vda: Unable to detect device type"}},
+		{"virtio, no disk known", "smartctl_virtio.json", 1, Health{Status: "unknown", Error: "smartctl couldn't read this disk: /dev/vda: Unable to detect device type"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,7 +114,7 @@ func TestParseSmartEdgeCases(t *testing.T) {
 	// (its messages and exit status, as for /dev/null), with the message
 	// of a real host's adapter.
 	h = parseSmart(fixture(t, "smartctl_usb_unknown_bridge.json"), "", 1)
-	if h.Status != "unsupported" || h.Error != "" || !strings.Contains(h.Note, "does not pass SMART on to smartctl (Unknown USB bridge [0x3346:0x1009 (0x510)])") {
+	if h.Status != "unsupported" || h.Error != "" || !strings.Contains(h.Note, "doesn't pass SMART through (Unknown USB bridge [0x3346:0x1009 (0x510)])") {
 		t.Errorf("USB bridge: %+v", h)
 	}
 	if p := diskProblems(Disk{Name: "sdi", Transport: "usb", Health: &h}); len(p) != 0 {
@@ -134,7 +134,7 @@ func TestParseSmartEdgeCases(t *testing.T) {
 		t.Errorf("USB disk that went away: %+v", h)
 	}
 	h = parseSmart(`{"smartctl":{"exit_status":1}}`, "", 1)
-	if h.Error != "smartctl could not read this disk" {
+	if h.Error != "smartctl couldn't read this disk" {
 		t.Errorf("bit 0 with JSON and no message: %+v", h)
 	}
 	// Bit 1 without a sleep message is an open failure, not sleep.
@@ -187,7 +187,7 @@ func TestDiskProblemsNone(t *testing.T) {
 		}
 	}
 	p := diskProblems(Disk{Name: "sda", Health: &Health{Status: "ok", PendingSectors: i64(1)}})
-	if len(p) != 1 || !strings.Contains(p[0], "1 sector it could not read") || !strings.HasPrefix(p[0], "Disk sda has") {
+	if len(p) != 1 || !strings.Contains(p[0], "1 pending sector") || !strings.HasPrefix(p[0], "Disk sda has") {
 		t.Errorf("one pending sector: %q", p)
 	}
 }
@@ -224,7 +224,7 @@ func TestDiskHealth(t *testing.T) {
 		{"xen", "xvda", "", strings.ReplaceAll(virtio, "/dev/vda", "/dev/xvda"), 1, "unsupported", ""},
 		{"sd card", "mmcblk0", "", strings.ReplaceAll(virtio, "/dev/vda", "/dev/mmcblk0"), 1, "unsupported", ""},
 		{"unclassified sd disk", "sdq", "sas", strings.ReplaceAll(virtio, "/dev/vda", "/dev/sdq"), 1, "unknown", "Unable to detect device type"},
-		{"virtio, open failed", "vda", "", virtio, 2, "unknown", "could not open"},
+		{"virtio, open failed", "vda", "", virtio, 2, "unknown", "couldn't open"},
 		{"qemu scsi disk", "sda", "", noSmart, 0, "unsupported", ""},
 		{"usb, bridge shows no SMART", "sdi", "usb", noSmart, 0, "unknown", "no health verdict"},
 		{"usb, unknown bridge", "sdi", "usb", usbBridge, 1, "unsupported", ""},

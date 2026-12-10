@@ -77,7 +77,7 @@ func (h HostExec) command(ctx context.Context, c Cmd) (*exec.Cmd, error) {
 	}
 	p := system.ReplToolPath(c.Tool)
 	if p == "" {
-		return nil, fmt.Errorf("%s is not installed on this server", c.Tool)
+		return nil, fmt.Errorf("%s isn't installed on the server", c.Tool)
 	}
 	cmd := exec.CommandContext(ctx, p, c.Args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/nonexistent"}
@@ -184,7 +184,7 @@ func (h HostExec) Start(ctx context.Context, c Cmd, side Side) (Proc, error) {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("could not start %s: %w", c.Tool, err)
+		return nil, fmt.Errorf("couldn't start %s: %w", c.Tool, err)
 	}
 	return p, nil
 }

@@ -37,21 +37,21 @@ func (p ExportsProblem) Key() string {
 	return "files:exports:" + p.Problem
 }
 
-const exportsFix = "then run exportfs -ra. diskyard's own exports are saved and loaded regardless."
+const exportsFix = "then run exportfs -ra. diskyard's own exports aren't affected."
 
 func (s *System) lineProblem(file string, line int, msg string) ExportsProblem {
 	return ExportsProblem{File: file, Line: line, Problem: msg, Message: fmt.Sprintf(
-		"exportfs refuses line %d of %s, a file diskyard did not write (%s). Correct or remove the line, %s", line, file, msg, exportsFix)}
+		"exportfs refuses line %d of %s (%s). Fix or remove the line, %s", line, file, msg, exportsFix)}
 }
 
 func (s *System) folderProblem(file string, line int, path, why string) ExportsProblem {
 	return ExportsProblem{File: file, Line: line, Problem: path + " " + why, live: true, Message: fmt.Sprintf(
-		"Line %d of %s, a file diskyard did not write, exports %s, which %s, so exportfs refuses the line and exits with an error. Create the folder or remove the line, %s", line, file, path, why, exportsFix)}
+		"Line %d of %s exports %s, which %s, so exportfs refuses it. Create the folder or remove the line, %s", line, file, path, why, exportsFix)}
 }
 
 func (s *System) otherProblem(msg string) ExportsProblem {
 	return ExportsProblem{Problem: msg, Message: fmt.Sprintf(
-		"exportfs reports a problem that names no file and was there before diskyard's last change too (%s). It may be a line in %s or %s, or the NFS server itself; correct it, %s", msg, s.ExportsMain(), s.ExportsDir(), exportsFix)}
+		"exportfs reports a problem that names no file (%s). It may be in %s, %s or the NFS server itself. Fix it, %s", msg, s.ExportsMain(), s.ExportsDir(), exportsFix)}
 }
 
 // foreignProblems words what a reload said about files a person wrote, and

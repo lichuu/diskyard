@@ -62,23 +62,23 @@ func Setup(t system.ReplicationTarget, kind, pub string, prune bool) []SetupStep
 		} else {
 			// The password * matches nothing, yet is not "locked" (!),
 			// which sshd refuses for every login when it does not use PAM.
-			add("Make the account diskyard signs in as. It needs a shell, since ssh runs each command through it, and no password that works.",
+			add("Create the account, with a shell and no usable password.",
 				"useradd", "--system", "--create-home", "--shell", "/bin/sh", "--password", "*", u)
 		}
-		raw("Let diskyard's key in, and nothing else: restrict turns off forwarding, a terminal and the other extras of a login.",
+		raw("Add diskyard's key, limited by restrict.",
 			"install -d -m 700 -o "+u+" -g "+u+" "+home+"/.ssh && echo "+model.ShellQuote("restrict "+strings.TrimSpace(pub))+" >> "+home+"/.ssh/authorized_keys && chown "+u+": "+home+"/.ssh/authorized_keys && chmod 600 "+home+"/.ssh/authorized_keys")
 	}
 	switch kind {
 	case "zfs":
 		parent := parentOf(t.Dataset)
-		add("Make the dataset the copy goes under, if it is not there. Do not make "+t.Dataset+" itself: the first run makes it.",
+		add("Create the parent dataset. The first run creates "+t.Dataset+" itself.",
 			"zfs", "create", "-p", parent)
 		if !t.Local() && t.User != "root" {
-			add("Let the account receive copies under it, with only the permissions receiving needs (zfs-allow(8), zfs-receive(8)).",
+			add("Let the account receive under it.",
 				"zfs", "allow", "-u", t.User, ZFSAllow(prune), parent)
 		}
 	case "btrfs":
-		add("Make the Btrfs subvolume the copies go in, if it is not there. It must be a subvolume of its own, on Btrfs.",
+		add("Create the Btrfs subvolume for the copies.",
 			"btrfs", "subvolume", "create", t.Path)
 	}
 	return out
@@ -89,13 +89,13 @@ func Setup(t system.ReplicationTarget, kind, pub string, prune bool) []SetupStep
 func SetupNote(t system.ReplicationTarget, kind string) string {
 	switch {
 	case t.Local():
-		return "The copy is on this server: no account or key is needed. Best on another pool or disk than the share's."
+		return "The copy is on this server, so no account or key is needed. Put it on a different pool or disk from the share."
 	case kind == "btrfs" && t.User != "root":
-		return "btrfs receive needs root on the copy's server, so this target's user must be root. The key is still limited by restrict, but an account that can receive can change anything there."
+		return "btrfs receive needs root, so the user must be root. That account can change anything on the server."
 	case kind == "btrfs":
-		return "btrfs receive needs root on the copy's server, so diskyard signs in as root there. The key is limited by restrict, but an account that can receive can change anything there: keep that server for copies."
+		return "btrfs receive needs root, so this account can change anything on the server. Use a server kept only for copies."
 	case t.User == "root":
-		return "diskyard signs in as root on the copy's server. An account of its own with zfs allow (the steps without root) is safer: it can then only receive under one dataset."
+		return "This signs in as root. A separate account with zfs allow is safer, since it can only receive under one dataset."
 	}
-	return "The account can only make datasets under " + parentOf(t.Dataset) + " and receive into them: zfs allow gives it nothing else, and the account has no password."
+	return "The account can only create and receive datasets under " + parentOf(t.Dataset) + ", and has no password."
 }

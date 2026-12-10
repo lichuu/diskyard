@@ -103,7 +103,7 @@ func (a *App) pushError(what string, err error) error {
 	return &Error{Code: CodeInternal, Msg: "The notification subscriptions file " + what + ": " + a.Sys.Scrub(err.Error())}
 }
 
-var errPushOff = &Error{Code: CodeInvalid, Msg: "Notifications are not available here."}
+var errPushOff = &Error{Code: CodeInvalid, Msg: "Notifications aren't available here."}
 
 // vapidKey returns the VAPID key, making it the first time: a P-256 key in
 // a PKCS #8 PEM file, mode 0600, created atomically and never replaced. A
@@ -119,11 +119,11 @@ func (a *App) vapidKey() (*push.Key, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		k, err := push.GenerateKey()
 		if err != nil {
-			return nil, &Error{Code: CodeInternal, Msg: "Could not make the notification key: " + err.Error()}
+			return nil, &Error{Code: CodeInternal, Msg: "Couldn't make the notification key: " + err.Error()}
 		}
 		data, err := k.MarshalPEM()
 		if err != nil {
-			return nil, &Error{Code: CodeInternal, Msg: "Could not make the notification key: " + err.Error()}
+			return nil, &Error{Code: CodeInternal, Msg: "Couldn't make the notification key: " + err.Error()}
 		}
 		switch err := fileutil.CreateAtomic(path, data, 0o600); {
 		case err == nil:
@@ -131,7 +131,7 @@ func (a *App) vapidKey() (*push.Key, error) {
 			a.push.key = k
 			return k, nil
 		case !errors.Is(err, os.ErrExist):
-			return nil, &Error{Code: CodeInternal, Msg: "Could not save the notification key: " + a.Sys.Scrub(err.Error())}
+			return nil, &Error{Code: CodeInternal, Msg: "Couldn't save the notification key: " + a.Sys.Scrub(err.Error())}
 		}
 		// Another process made it first: read that one.
 	}
@@ -141,7 +141,7 @@ func (a *App) vapidKey() (*push.Key, error) {
 	}
 	k, err := push.ParseKey([]byte(text))
 	if err != nil {
-		return nil, &Error{Code: CodeInternal, Msg: fmt.Sprintf("The notification key %s is damaged: %s. Move it aside to make a new one; every browser must then turn notifications on again.", a.Sys.Scrub(path), err)}
+		return nil, &Error{Code: CodeInternal, Msg: fmt.Sprintf("The notification key %s is damaged: %s. Move it aside to make a new one, then turn notifications on again in each browser.", a.Sys.Scrub(path), err)}
 	}
 	a.push.key = k
 	return k, nil
@@ -302,7 +302,7 @@ func (a *App) SubscribePush(ctx context.Context, in PushInput) (PushSubscription
 			}
 		}
 		if len(subs) >= MaxPushSubscriptions {
-			return Result{}, invalid("%d browsers already have notifications turned on, the most diskyard keeps. Turn them off in one you no longer use first.", MaxPushSubscriptions)
+			return Result{}, invalid("%d browsers already have notifications on, which is the limit. Turn them off in one you no longer use.", MaxPushSubscriptions)
 		}
 		ids := map[string]bool{}
 		for _, p := range subs {
@@ -564,7 +564,7 @@ func (a *App) testPush(ctx context.Context, id string) ([]PushResult, error) {
 	case !found && id != "":
 		return nil, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("There is no notification subscription %q.", id)}
 	case !found:
-		return nil, invalid("No browser has notifications turned on. Turn them on in the app first.")
+		return nil, invalid("No browser has notifications on. Turn them on in the app first.")
 	}
 	ev := alert.Event{Kind: alert.TestKind, Key: "diskyard:test", Text: alert.TestText(hostName()), At: a.now()}
 	return a.sendPush(ctx, pushMessage(hostName(), []alert.Event{ev}), id), nil

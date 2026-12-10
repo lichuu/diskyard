@@ -4,7 +4,7 @@ The Storage page shows Btrfs filesystems and LVM volume groups next to the ZFS, 
 
 ## Sub-features
 
-- `storage-stack` the Btrfs pool (tag "Btrfs raid1", its devices with their error counts, the last scrub) and the LVM pool (physical volume, "Logical volumes" with layout, mount point and thin pool fullness); a blank disk says "Not in a pool; nothing on it".
+- `storage-stack` the Btrfs pool (tag "Btrfs raid1", its devices with their error counts, the last scrub) and the LVM pool (physical volume, "Logical volumes" with layout, mount point and thin pool fullness); a blank disk says "Not in a pool, empty".
 - `guide-replace` "How to replace this disk" on a member whose disk SMART warns about: the dialog lists the disks that can be the new one (size, model, serial) and, folded, the ones that cannot with the reason; picking one shows the ZFS replace steps.
 - `guide-add-btrfs-phone` "How to add a disk" on the Btrfs pool, on a phone in dark: `btrfs device add` with its warning before it, the optional balance, and "Choose another disk" going back to the list.
 - `guide-add-snapraid` the SnapRAID add: a line to put in `/etc/snapraid.conf` (shown as "In /etc/snapraid.conf:"), then `snapraid sync`.
@@ -23,8 +23,8 @@ Preconditions:
 
 - The demo (`verify launch demo`). Its tank member on `sdc` has reallocated sectors, so it is offered for replacing, and `sdk` (8 TB, serial WD-DEMO0013) is the blank disk. Everything else is healthy.
 
-- **The pools.** Run `verify browser --run storage-stack 'click=button|Open the demo' 'click=button|Storage' 'see=Btrfs raid1' 'see=all 2 devices are present' 'see=vg0' 'see=Logical volumes' 'see=isos' 'see=Not in a pool; nothing on it' look=stack shot=stack`.
-- **Replace.** Run `verify browser --run guide-replace 'click=button|Open the demo' goto=storage 'click=button|How to replace this disk' 'see=Choose the new disk.' 'see=Disks not offered' look=pick shot=pick toggle=sdk 'click=button|Show the steps' 'see=zpool replace tank' 'see=diskyard runs none of this' look=steps shot=steps`. The steps screenshot shows the warning above `zpool replace` and the by-id path of the new disk.
+- **The pools.** Run `verify browser --run storage-stack 'click=button|Open the demo' 'click=button|Storage' 'see=Btrfs raid1' 'see=all 2 devices are present' 'see=vg0' 'see=Logical volumes' 'see=isos' 'see=Not in a pool, empty' look=stack shot=stack`.
+- **Replace.** Run `verify browser --run guide-replace 'click=button|Open the demo' goto=storage 'click=button|How to replace this disk' 'see=Choose the new disk.' 'see=Disks not offered' look=pick shot=pick toggle=sdk 'click=button|Show the steps' 'see=zpool replace tank' 'see=Run these yourself as root' look=steps shot=steps`. The steps screenshot shows the warning above `zpool replace` and the by-id path of the new disk.
 - **Add, Btrfs, phone.** Run `verify browser --run guide-add-btrfs-phone --phone --dark 'click=button|Open the demo' goto=storage "js=document.querySelector('[aria-label=\"Pool srv\"] .guide-add button').click()" 'see=Add a disk to srv' toggle=sdk 'click=button|Show the steps' 'see=btrfs device add' look=btrfs shot=btrfs 'click=button|Choose another disk' 'see=Choose the new disk.'`.
 - **Add, SnapRAID.** Run `verify browser --run guide-add-snapraid 'click=button|Open the demo' goto=storage "js=document.querySelector('[aria-label=\"Pool snapraid\"] .guide-add button').click()" toggle=sdk 'click=button|Show the steps' 'see=/etc/snapraid.conf' look=sr shot=sr`.
 - **Help.** Run `verify browser --run help-storage 'click=button|Open the demo' 'click=button|Help' 'click=link|Disks and pools' 'see=How to replace this disk' 'see=Cases it does not write out' look=page shot=page`.

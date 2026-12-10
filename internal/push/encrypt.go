@@ -43,7 +43,7 @@ func Encrypt(plaintext, uaPublic, authSecret []byte) ([]byte, error) {
 // vector of RFC 8291 Appendix A can be checked exactly.
 func encrypt(plaintext, uaPublic, authSecret []byte, eph *ecdh.PrivateKey, salt []byte) ([]byte, error) {
 	if len(plaintext) > MaxPlaintext {
-		return nil, fmt.Errorf("the message is %d bytes, more than the %d one Web Push message can carry", len(plaintext), MaxPlaintext)
+		return nil, fmt.Errorf("the message is %d bytes, over the Web Push limit of %d", len(plaintext), MaxPlaintext)
 	}
 	if len(salt) != 16 {
 		return nil, errors.New("the salt must be 16 bytes")

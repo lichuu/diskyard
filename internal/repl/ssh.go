@@ -44,15 +44,15 @@ func keyRank(t string) int {
 // names the same type. It returns the key with its fingerprint.
 func ParseKey(typ, b64 string) (HostKey, error) {
 	if keyRank(typ) < 0 {
-		return HostKey{}, fmt.Errorf("%q is not a host key type diskyard accepts", typ)
+		return HostKey{}, fmt.Errorf("%q isn't a supported host key type", typ)
 	}
 	blob, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil || len(blob) < 4 {
-		return HostKey{}, errors.New("the key is not valid base64")
+		return HostKey{}, errors.New("the key isn't valid base64")
 	}
 	n := binary.BigEndian.Uint32(blob)
 	if int(n) > len(blob)-4 || string(blob[4:4+n]) != typ {
-		return HostKey{}, fmt.Errorf("the key does not hold a %s key", typ)
+		return HostKey{}, fmt.Errorf("the key isn't a %s key", typ)
 	}
 	sum := sha256.Sum256(blob)
 	return HostKey{Type: typ, Key: b64, Fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])}, nil
@@ -105,7 +105,7 @@ func Scan(ctx context.Context, x Exec, host string, port int) ([]HostKey, error)
 	keys := ParseKeyscan(out.Stdout)
 	if len(keys) == 0 {
 		where := Pattern(host, port)
-		return nil, fmt.Errorf("%s did not answer with an SSH host key: it cannot be reached from this server, or nothing listens for SSH on that port. Check the address and port, and that sshd runs there.", where)
+		return nil, fmt.Errorf("%s didn't answer with an SSH host key. Check the address and port, and that sshd is running there.", where)
 	}
 	return keys, nil
 }
@@ -266,7 +266,7 @@ func EnsureKey(ctx context.Context, x Exec, k Keys) (pub string, made bool, err 
 		return "", false, err
 	}
 	if _, err := os.Lstat(k.Private()); err == nil {
-		return "", false, fmt.Errorf("%s exists without its public key %s; remove it, and diskyard makes a new pair", k.Private(), k.Public())
+		return "", false, fmt.Errorf("%s exists without its public key %s; delete it to create a new pair", k.Private(), k.Public())
 	}
 	out, err := x.Output(ctx, Keygen(k), time.Minute)
 	if err != nil {
@@ -313,17 +313,17 @@ func SSHFailure(t system.ReplicationTarget, stderr string, trusted bool) string 
 	switch {
 	case strings.Contains(low, "remote host identification has changed") ||
 		strings.Contains(low, "host key verification failed") && trusted:
-		return fmt.Sprintf("The host key of %s has changed since it was trusted, so diskyard did not connect. Either that server was reinstalled or its SSH keys were replaced, or something between the two servers is pretending to be it. Check the key on %s itself (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub, run there), and only if it is the one shown, trust the server again on the page or with \"diskyard replicate trust %s\".", server, t.Host, t.Host)
+		return fmt.Sprintf("The host key of %s has changed since it was trusted. Check the key on %s with ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub, then trust it again on the page or with \"diskyard replicate trust %s\".", server, t.Host, t.Host)
 	case strings.Contains(low, "host key verification failed") || strings.Contains(low, "host key is known"):
-		return fmt.Sprintf("%s is not trusted yet, so diskyard did not connect. Check its host key and trust it on the page, or with \"diskyard replicate trust %s\".", server, t.Host)
+		return fmt.Sprintf("%s is not trusted yet. Check its host key and trust it on the page or with \"diskyard replicate trust %s\".", server, t.Host)
 	case strings.Contains(low, "permission denied"):
-		return fmt.Sprintf("%s refused diskyard's key for the account %s. Add diskyard's public key to ~%s/.ssh/authorized_keys there, as the set-up steps show.", server, t.User, t.User)
+		return fmt.Sprintf("%s refused the key for %s. Add diskyard's public key to ~%s/.ssh/authorized_keys there.", server, t.User, t.User)
 	case strings.Contains(low, "could not resolve hostname") || strings.Contains(low, "name or service not known") || strings.Contains(low, "temporary failure in name resolution"):
-		return fmt.Sprintf("The name %s could not be looked up from this server. Check the address.", t.Host)
+		return fmt.Sprintf("Couldn't resolve %s. Check the address.", t.Host)
 	case strings.Contains(low, "connection refused"):
-		return fmt.Sprintf("%s refused the connection: nothing listens for SSH on port %d there. Check that sshd runs and the port is right.", server, t.SSHPort())
+		return fmt.Sprintf("%s refused the connection on port %d. Check that sshd is running and the port is right.", server, t.SSHPort())
 	case strings.Contains(low, "timed out") || strings.Contains(low, "no route to host") || strings.Contains(low, "network is unreachable") || strings.Contains(low, "connection closed") || strings.Contains(low, "broken pipe"):
-		return fmt.Sprintf("%s could not be reached from this server (%s). Check that it is on and that the network between the two servers is up; the next run tries again.", server, firstLine(stderr, 255))
+		return fmt.Sprintf("%s is unreachable (%s). The next run tries again.", server, firstLine(stderr, 255))
 	}
 	return fmt.Sprintf("ssh to %s failed: %s.", server, strings.TrimSuffix(firstLine(stderr, 255), "."))
 }

@@ -105,7 +105,7 @@ func TestBackupOnThePage(t *testing.T) {
 	// A new repository without the password is refused; with it, saved.
 	in.Repository = "/srv/backup/elsewhere"
 	_, err = f.app.SaveBackup(bg, "nightly", in)
-	wantCode(t, err, CodeInvalid, "type its repository password again")
+	wantCode(t, err, CodeInvalid, "Enter its repository password again")
 	answers = append(answers, err.Error())
 	in.Secrets = map[string]string{"password": pw2}
 	if _, err := f.app.SaveBackup(bg, "nightly", in); err != nil {
@@ -256,9 +256,9 @@ func TestBackupRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := f.app.SaveBackup(bg, "nightly", BackupInput{Name: "nightly", Kind: system.BackupKopia, Repository: "/srv/backup/n"})
-	wantCode(t, err, CodeInvalid, "kind cannot be changed")
+	wantCode(t, err, CodeInvalid, "kind can't be changed")
 	_, err = f.app.SaveBackup(bg, "nightly", BackupInput{Name: "weekly", Kind: system.BackupRestic, Repository: "/srv/backup/n"})
-	wantCode(t, err, CodeInvalid, "name cannot be changed")
+	wantCode(t, err, CodeInvalid, "name can't be changed")
 	_, err = f.app.SaveBackup(bg, "", job(good))
 	wantCode(t, err, CodeInvalid, "already a backup called nightly")
 	_, err = f.app.SaveBackup(bg, "nope", job(good))
@@ -288,9 +288,9 @@ func TestBackupRefusals(t *testing.T) {
 	}
 	f.app.NoOutbound = true
 	_, err = f.app.SaveBackup(bg, "", BackupInput{Name: "demo", Kind: system.BackupRestic, Repository: "/srv/d"})
-	wantCode(t, err, CodeInvalid, "This demo")
+	wantCode(t, err, CodeInvalid, "in the demo")
 	_, err = f.app.TestBackup(bg, "", BackupInput{Name: "demo", Kind: system.BackupRestic, Repository: "/srv/d"})
-	wantCode(t, err, CodeInvalid, "This demo")
+	wantCode(t, err, CodeInvalid, "in the demo")
 }
 
 // A job set on the page: the scheduler picks it up at its next look with
@@ -338,7 +338,7 @@ func TestPageJobScheduler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, f.app.RemoveBackup(bg, "nightly"), CodeRunning, "running now")
+	wantCode(t, f.app.RemoveBackup(bg, "nightly"), CodeRunning, "is running")
 	unlock()
 	if err := f.app.RemoveBackup(bg, "nightly"); err != nil {
 		t.Fatal(err)

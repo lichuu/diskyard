@@ -243,7 +243,7 @@ func TestEnqueue(t *testing.T) {
 	}
 	note := out[0]
 	if note.Event.Kind != Note || note.Event.Key != DroppedKey || note.Dropped != 3 ||
-		note.Event.Text != "3 older alerts could not be delivered and were dropped." ||
+		note.Event.Text != "Dropped 3 older alerts that couldn't be delivered." ||
 		!reflect.DeepEqual(note.To, []string{"email"}) || !note.Event.At.Equal(t0.Add(time.Hour)) {
 		t.Fatalf("note %+v", note)
 	}
@@ -256,7 +256,7 @@ func TestEnqueue(t *testing.T) {
 
 	// A second overflow adds to the same note and its destinations.
 	out = enqueue(out, []Event{ev(2000)}, []string{"webhook:a"}, t0.Add(2*time.Hour))
-	if len(out) != MaxOutbox || out[0].Dropped != 4 || out[0].Event.Text != "4 older alerts could not be delivered and were dropped." {
+	if len(out) != MaxOutbox || out[0].Dropped != 4 || out[0].Event.Text != "Dropped 4 older alerts that couldn't be delivered." {
 		t.Fatalf("second note %+v", out[0])
 	}
 	if out[1].Event.Key != "k4" {
@@ -265,7 +265,7 @@ func TestEnqueue(t *testing.T) {
 	if !reflect.DeepEqual(out[0].To, []string{"email"}) {
 		t.Fatalf("note destinations %v", out[0].To)
 	}
-	if droppedText(1) != "1 older alert could not be delivered and was dropped." {
+	if droppedText(1) != "Dropped 1 older alert that couldn't be delivered." {
 		t.Fatal(droppedText(1))
 	}
 }

@@ -240,11 +240,11 @@ func VolumeUnit(id string) string { return "diskyard-volume@" + id + ".service" 
 func snapshotAccess(v *VolumeView, vol system.Volume, sh model.Share) {
 	dir := system.SnapshotDir(vol)
 	v.SnapshotDir = dir
-	v.PreviousVersions.Where = "In Windows, a file's or folder's Properties, Previous Versions; other SMB clients open @GMT-YYYY.MM.DD-HH.MM.SS (UTC) as a folder in the share."
+	v.PreviousVersions.Where = "In Windows: Properties, Previous Versions. Other SMB clients open @GMT-YYYY.MM.DD-HH.MM.SS (UTC) as a folder."
 	if sh.SMB.Enabled {
 		v.PreviousVersions.CanEnable = true
 	} else {
-		v.PreviousVersions.Reason = "Previous Versions are a Windows feature of SMB; turn SMB on for this share first."
+		v.PreviousVersions.Reason = "Turn on SMB for this share first."
 	}
 	n := &v.NFSSnapshots
 	n.Path = dir
@@ -253,16 +253,16 @@ func snapshotAccess(v *VolumeView, vol system.Volume, sh model.Share) {
 		n.Listed = vol.SnapDir == "visible"
 		n.Where = "Under the mount, in " + dir + "/<snapshot>, read-only."
 		if !n.Listed {
-			n.Where += " The dataset hides .zfs from listings (snapdir=hidden), so type the path; it is there."
+			n.Where += " .zfs is hidden from listings (snapdir=hidden), so type the path."
 		}
 	case system.KindSubvolume:
 		n.Listed, n.AlwaysVisible = true, true
-		n.Where = "Under the mount, in " + dir + "/<snapshot>, read-only. On Btrfs the snapshots are inside the share's folder, so NFS and SMB clients see " + dir + " whether or not this is on."
+		n.Where = "Under the mount, in " + dir + "/<snapshot>, read-only. On Btrfs, clients always see " + dir + "."
 	}
 	if sh.NFS.Enabled {
 		n.CanEnable = true
 	} else {
-		n.Reason = "This is for NFS clients; turn NFS on for this share first."
+		n.Reason = "Turn on NFS for this share first."
 	}
 }
 
@@ -293,7 +293,7 @@ func (a *App) volumeView(ctx context.Context, sh model.Share) (VolumeView, []sys
 	vol, err := a.Sys.InspectFolder(ctx, sh.Path)
 	if err != nil {
 		v.Error = a.Sys.Scrub(err.Error())
-		v.LimitReason = "The folder could not be read."
+		v.LimitReason = "Couldn't read the folder."
 		v.Snapshots.Reason = v.LimitReason
 		v.PreviousVersions.Reason = v.LimitReason
 		v.NFSSnapshots.Reason = v.LimitReason
@@ -488,9 +488,9 @@ func (a *App) fillVersions(ctx context.Context, sh *model.Share) error {
 	if err != nil {
 		return hostError(err)
 	}
-	what := "Previous Versions show"
+	what := "Previous Versions"
 	if !sh.SMB.PreviousVersions {
-		what = "NFS clients browse"
+		what = "NFS snapshot browsing"
 	}
 	var from string
 	switch v.Kind {
@@ -499,10 +499,10 @@ func (a *App) fillVersions(ctx context.Context, sh *model.Share) error {
 	case system.KindSubvolume:
 		from = model.VersionsBtrfs
 	default:
-		return invalid("Share %q: %s the share's snapshots, and %s", sh.Name, what, a.Sys.Scrub(system.NotSnapshottable(v)))
+		return invalid("Share %q can't use %s. %s", sh.Name, what, a.Sys.Scrub(system.NotSnapshottable(v)))
 	}
 	if why := system.SnapshotsHidden(v); why != "" {
-		return invalid("Share %q: %s the share's snapshots, but %s", sh.Name, what, a.Sys.Scrub(why))
+		return invalid("Share %q can't use %s. %s", sh.Name, what, a.Sys.Scrub(why))
 	}
 	if sh.SMB.PreviousVersions {
 		sh.SMB.PreviousVersionsFrom = from
@@ -539,12 +539,12 @@ func (a *App) CreateFolderAs(ctx context.Context, f NewFolder) error {
 	switch f.Kind {
 	case system.KindDirectory:
 		if f.LimitBytes != nil {
-			return invalid("A plain folder has no limit of its own; make it a dataset or subvolume to give it one.")
+			return invalid("A plain folder can't have a limit. Make it a dataset or subvolume.")
 		}
 	case system.KindDataset:
 	case system.KindSubvolume:
 		if f.LimitBytes != nil {
-			return invalid("A new subvolume is made without a limit; set its limit once it is shared.")
+			return invalid("Set a subvolume's limit after it's shared.")
 		}
 	default:
 		return invalid("kind must be directory, dataset or subvolume, got %q.", f.Kind)
@@ -556,7 +556,7 @@ func (a *App) CreateFolderAs(ctx context.Context, f NewFolder) error {
 				return Result{}, hostError(err)
 			}
 			if n >= a.Limits.Folders {
-				return Result{}, invalid("This demo allows at most %d new folders. They are removed at the next reset.", a.Limits.Folders)
+				return Result{}, invalid("This demo allows at most %d new folders.", a.Limits.Folders)
 			}
 		}
 		if f.Kind == system.KindDirectory {
@@ -689,7 +689,7 @@ func (a *App) volumeDo(ctx context.Context, req volumeRequest) (volumeResult, er
 	}
 	id, err := newVolumeID()
 	if err != nil {
-		return volumeResult{}, &Error{Code: CodeInternal, Msg: "Could not make a request id: " + err.Error()}
+		return volumeResult{}, &Error{Code: CodeInternal, Msg: "Couldn't make a request id: " + err.Error()}
 	}
 	dir := a.volumeReqDir()
 	reqFile, resFile := filepath.Join(dir, id+".json"), filepath.Join(dir, id+".result.json")
@@ -698,10 +698,10 @@ func (a *App) volumeDo(ctx context.Context, req volumeRequest) (volumeResult, er
 		_ = os.Remove(resFile)
 	}()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return volumeResult{}, &Error{Code: CodeInternal, Msg: "Could not prepare the change: " + err.Error()}
+		return volumeResult{}, &Error{Code: CodeInternal, Msg: "Couldn't prepare the change: " + err.Error()}
 	}
 	if err := sched.WriteJSON(reqFile, req); err != nil {
-		return volumeResult{}, &Error{Code: CodeInternal, Msg: "Could not prepare the change: " + err.Error()}
+		return volumeResult{}, &Error{Code: CodeInternal, Msg: "Couldn't prepare the change: " + err.Error()}
 	}
 	unit := VolumeUnit(id)
 	// Blocking: the unit is Type=oneshot, so start returns when the change
@@ -715,13 +715,13 @@ func (a *App) volumeDo(ctx context.Context, req volumeRequest) (volumeResult, er
 	case errors.Is(rerr, os.ErrNotExist) && out.Code != 0:
 		return volumeResult{}, &Error{Code: CodeStartFailed, Msg: startFailure(unit, out)}
 	case errors.Is(rerr, os.ErrNotExist):
-		return volumeResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s finished without saving a result; \"journalctl -u %s\" shows why.", unit, unit)}
+		return volumeResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s saved no result. See \"journalctl -u %s\".", unit, unit)}
 	case rerr != nil:
 		return volumeResult{}, &Error{Code: CodeInternal, Msg: rerr.Error()}
 	}
 	var res volumeResult
 	if err := sched.StrictJSON(data, &res); err != nil {
-		return volumeResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s saved a result diskyard cannot read: %v", unit, err)}
+		return volumeResult{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("Couldn't read the result of %s: %v", unit, err)}
 	}
 	return res, resultError(res)
 }
@@ -750,7 +750,7 @@ func (a *App) VolumeHelperRun(ctx context.Context, id string) error {
 	reqFile := filepath.Join(dir, id+".json")
 	data, err := os.ReadFile(reqFile)
 	if err != nil {
-		return fmt.Errorf("could not read the request: %w", err)
+		return fmt.Errorf("couldn't read the request: %w", err)
 	}
 	_ = os.Remove(reqFile) // taken; a request is never made twice
 	var req volumeRequest
@@ -789,10 +789,10 @@ func (a *App) volumeChange(ctx context.Context, req volumeRequest) (volumeResult
 	res := volumeResult{Share: sh.Name}
 	unlock, err := sched.Lock(ctx, a.snapDir(sh.Name))
 	if errors.Is(err, sched.ErrRunning) {
-		return res, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A snapshot run or change for %s is going on; try again when it has finished.", sh.Name)}
+		return res, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A snapshot run or change for %s is in progress. Try again when it finishes.", sh.Name)}
 	}
 	if err != nil {
-		return res, &Error{Code: CodeInternal, Msg: "Could not take the share's snapshot lock: " + a.Sys.Scrub(err.Error())}
+		return res, &Error{Code: CodeInternal, Msg: "Couldn't lock the share's snapshots: " + a.Sys.Scrub(err.Error())}
 	}
 	defer unlock()
 	switch req.Op {
@@ -800,7 +800,7 @@ func (a *App) volumeChange(ctx context.Context, req volumeRequest) (volumeResult
 		return res, a.Sys.SetVolumeLimit(ctx, sh.Path, req.LimitBytes)
 	case opSnapshotCreate, opSnapshotDelete:
 	default:
-		return res, invalid("%q is not a change diskyard makes.", req.Op)
+		return res, invalid("Unknown change %q.", req.Op)
 	}
 	v, err := a.Sys.InspectFolder(ctx, sh.Path)
 	if err != nil {
@@ -817,7 +817,7 @@ func (a *App) volumeChange(ctx context.Context, req volumeRequest) (volumeResult
 		name := model.SnapshotName(model.SnapManual, a.now())
 		for _, s := range list {
 			if s.Name == name {
-				return res, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A snapshot called %s was taken this very second; try again in a moment.", name)}
+				return res, &Error{Code: CodeRunning, Msg: fmt.Sprintf("Snapshot %s already exists. Try again in a second.", name)}
 			}
 		}
 		if err := a.Sys.TakeSnapshot(ctx, v, name); err != nil {
@@ -834,10 +834,10 @@ func (a *App) volumeChange(ctx context.Context, req volumeRequest) (volumeResult
 		return res, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s has no snapshot called %q.", sh.Name, req.Snapshot)}
 	}
 	if _, _, ok := model.ParseSnapshotName(req.Snapshot); !ok {
-		return res, invalid("%s was not made by diskyard, so diskyard does not delete it; delete it with the tool that made it.", req.Snapshot)
+		return res, invalid("%s wasn't made by diskyard. Delete it with the tool that made it.", req.Snapshot)
 	}
 	if a.restoreRunning(sh.Name, req.Snapshot) {
-		return res, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is going on; delete the snapshot when it has finished.", req.Snapshot)}
+		return res, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is in progress. Delete the snapshot when it finishes.", req.Snapshot)}
 	}
 	return res, a.Sys.RemoveSnapshot(ctx, v, req.Snapshot)
 }
@@ -860,7 +860,7 @@ func (a *App) SnapshotTask(ctx context.Context, name string) (*snap.Task, error)
 		if _, _, err := a.snapshotsInForce(); err != nil {
 			return nil, err
 		}
-		return nil, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s has no snapshot schedule, in the config's \"snapshots\" list or set on the page.", name)}
+		return nil, &Error{Code: CodeNotFound, Msg: fmt.Sprintf("Share %s has no snapshot schedule.", name)}
 	}
 	t := &snap.Task{Share: e.Share, Entry: e, StateDir: a.stateDir(), Host: a.Sys, Now: a.now}
 	if sh, err := a.findShare(e.Share); err == nil {
@@ -1066,7 +1066,7 @@ func (a *App) snapshotProblems() ([]keyedProblem, error) {
 	var out []keyedProblem
 	add := func(key, msg string) { out = append(out, keyedProblem{Key: key, Message: a.Sys.Scrub(msg)}) }
 	if ferr != nil {
-		add("snapshot:settings", "Snapshot schedules set on the page are not running: "+ferr.Error())
+		add("snapshot:settings", "Snapshot schedules set on the page aren't running: "+ferr.Error())
 	}
 	if len(list) == 0 {
 		return out, nil
@@ -1081,9 +1081,9 @@ func (a *App) snapshotProblems() ([]keyedProblem, error) {
 		i := st.Find(e.Share)
 		if i < 0 {
 			if page[strings.ToLower(e.Share)] {
-				add("snapshot:"+e.Share+":missing", fmt.Sprintf("Snapshots are scheduled for share %s on the page, but there is no such share; turn its schedule off with \"diskyard snapshot unschedule %s\".", e.Share, e.Share))
+				add("snapshot:"+e.Share+":missing", fmt.Sprintf("Snapshots are scheduled for share %s, which doesn't exist. Remove the schedule with \"diskyard snapshot unschedule %s\".", e.Share, e.Share))
 			} else {
-				add("snapshot:"+e.Share+":missing", fmt.Sprintf("Snapshots are scheduled for share %s in the config, but there is no such share; remove its entry from \"snapshots\" or give it the share's new name.", e.Share))
+				add("snapshot:"+e.Share+":missing", fmt.Sprintf("Snapshots are scheduled in the config for share %s, which doesn't exist. Remove or rename its entry in \"snapshots\".", e.Share))
 			}
 			continue
 		}
@@ -1091,7 +1091,7 @@ func (a *App) snapshotProblems() ([]keyedProblem, error) {
 		if haveCache && cached.err == "" {
 			for _, v := range cached.views {
 				if v.Share == name && v.Error == "" && !v.Snapshots.CanSnapshot {
-					add("snapshot:"+name+":unsupported", "Snapshots are scheduled for share "+name+", but they cannot be taken: "+v.Snapshots.Reason)
+					add("snapshot:"+name+":unsupported", "Snapshots are scheduled for share "+name+" but can't be taken: "+v.Snapshots.Reason)
 				}
 			}
 		}
@@ -1107,7 +1107,7 @@ func (a *App) snapshotProblems() ([]keyedProblem, error) {
 			case snap.OutcomeFailed:
 				add("snapshot:"+name+":failed", fmt.Sprintf("The last snapshot run for %s failed: %s", name, rec.Result))
 			case snap.OutcomeWarning:
-				add("snapshot:"+name+":prune-refused", fmt.Sprintf("The last snapshot run for %s did not prune: %s", name, rec.Result))
+				add("snapshot:"+name+":prune-refused", fmt.Sprintf("The last snapshot run for %s didn't prune: %s", name, rec.Result))
 			}
 		}
 		s, serr := snap.ReadScheduler(dir)
@@ -1115,7 +1115,7 @@ func (a *App) snapshotProblems() ([]keyedProblem, error) {
 			return out, serr
 		}
 		if s.StartError != "" {
-			add("snapshot:"+name+":start-failed", fmt.Sprintf("The scheduled snapshot run for %s could not be started: %s", name, s.StartError))
+			add("snapshot:"+name+":start-failed", fmt.Sprintf("Couldn't start the scheduled snapshot run for %s: %s", name, s.StartError))
 		}
 		small := snap.Smallest(e)
 		if small == "" || s.Since.IsZero() || held {
@@ -1126,7 +1126,7 @@ func (a *App) snapshotProblems() ([]keyedProblem, error) {
 			continue
 		}
 		if rec == nil || rec.Started.Before(expected) {
-			add("snapshot:"+name+":overdue", fmt.Sprintf("The %s snapshot of %s due at %s has not been taken: no run started since. Check that diskyard is running and that diskyard-snapshot@.service is installed (diskyard snapshot run %s runs it by hand).",
+			add("snapshot:"+name+":overdue", fmt.Sprintf("The %s snapshot of %s due at %s wasn't taken. Check that diskyard is running and diskyard-snapshot@.service is installed, or run \"diskyard snapshot run %s\".",
 				small, name, expected.Local().Format("2006-01-02 15:04"), name))
 		}
 	}

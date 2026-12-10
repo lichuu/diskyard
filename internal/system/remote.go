@@ -247,7 +247,7 @@ func sameSource(r model.Remote, m Mount) bool {
 func (s *System) mounts() ([]Mount, error) {
 	data, err := s.remoteHost().Mountinfo()
 	if err != nil {
-		return nil, s.scrub(fmt.Errorf("could not read the mount table: %w", err))
+		return nil, s.scrub(fmt.Errorf("couldn't read the mount table: %w", err))
 	}
 	return ParseMountinfo(string(data)), nil
 }
@@ -274,7 +274,7 @@ func (s *System) fstabEntry(path string) (int, error) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, s.scrub(fmt.Errorf("could not read /etc/fstab: %w", err))
+		return 0, s.scrub(fmt.Errorf("couldn't read /etc/fstab: %w", err))
 	}
 	for i, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
@@ -301,20 +301,20 @@ func (s *System) RemoteConflicts(r model.Remote, owned bool) error {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				return s.scrub(fmt.Errorf("could not look at %s: %w", p, err))
+				return s.scrub(fmt.Errorf("couldn't check %s: %w", p, err))
 			}
 			if dir != RemoteUnitDir {
-				return &InputError{fmt.Sprintf("%s already mounts something at %s, and diskyard did not write it; diskyard does not change units it did not write, so pick another folder or remove that unit first", p, r.MountPoint)}
+				return &InputError{fmt.Sprintf("%s already mounts something at %s and wasn't written by diskyard. Pick another folder or remove that unit first", p, r.MountPoint)}
 			}
 			ours, err := s.isOurUnit(p)
 			if err != nil {
-				return s.scrub(fmt.Errorf("could not read %s: %w", p, err))
+				return s.scrub(fmt.Errorf("couldn't read %s: %w", p, err))
 			}
 			switch {
 			case !ours:
-				return &InputError{fmt.Sprintf("%s already mounts something at %s, and diskyard did not write it; diskyard does not change units it did not write, so pick another folder or remove that unit first", p, r.MountPoint)}
+				return &InputError{fmt.Sprintf("%s already mounts something at %s and wasn't written by diskyard. Pick another folder or remove that unit first", p, r.MountPoint)}
 			case !owned:
-				return &InputError{fmt.Sprintf("%s was written by diskyard but is not in its list of folders from other servers (left from an interrupted change); remove the file, run \"systemctl daemon-reload\", and try again", p)}
+				return &InputError{fmt.Sprintf("%s is a leftover diskyard unit that isn't in its list of remote folders. Remove it, run \"systemctl daemon-reload\", and try again", p)}
 			}
 		}
 	}
@@ -323,7 +323,7 @@ func (s *System) RemoteConflicts(r model.Remote, owned bool) error {
 		return err
 	}
 	if line > 0 {
-		return &InputError{fmt.Sprintf("line %d of /etc/fstab already mounts something at %s; diskyard never edits /etc/fstab, so pick another folder or remove that line first", line, r.MountPoint)}
+		return &InputError{fmt.Sprintf("line %d of /etc/fstab already mounts something at %s. Pick another folder or remove that line first", line, r.MountPoint)}
 	}
 	return nil
 }
@@ -350,18 +350,18 @@ func (s *System) prepareMountPoint(path string) (made bool, err error) {
 	fd, err := syscall.Openat(pfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, syscall.ENOENT) {
 		if err := syscall.Mkdirat(pfd, name, 0o755); err != nil {
-			return false, s.scrub(fmt.Errorf("could not create %s: %w", path, err))
+			return false, s.scrub(fmt.Errorf("couldn't create %s: %w", path, err))
 		}
 		fd, err = syscall.Openat(pfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 		if err != nil {
-			return false, s.undoCreate(pfd, path, fmt.Errorf("could not open %s after creating it: %w", path, err))
+			return false, s.undoCreate(pfd, path, fmt.Errorf("couldn't open %s after creating it: %w", path, err))
 		}
 		defer func() { _ = syscall.Close(fd) }()
 		if err := s.owners().SetGroup(fd, path, 0, 0, "root", true); err != nil {
-			return false, s.undoCreate(pfd, path, fmt.Errorf("could not give %s to root: %w", path, err))
+			return false, s.undoCreate(pfd, path, fmt.Errorf("couldn't give %s to root: %w", path, err))
 		}
 		if err := syscall.Fchmod(fd, 0o755); err != nil {
-			return false, s.undoCreate(pfd, path, fmt.Errorf("could not set the mode of %s: %w", path, err))
+			return false, s.undoCreate(pfd, path, fmt.Errorf("couldn't set the mode of %s: %w", path, err))
 		}
 		return true, nil
 	}
@@ -377,14 +377,14 @@ func (s *System) prepareMountPoint(path string) (made bool, err error) {
 		return false, s.scrub(err)
 	}
 	if st.Dev != pst.Dev {
-		return false, &InputError{fmt.Sprintf("%s is a mount point already; pick an empty folder that is not", path)}
+		return false, &InputError{fmt.Sprintf("%s is already a mount point. Pick another folder", path)}
 	}
 	empty, err := dirEmpty(fd)
 	if err != nil {
-		return false, s.scrub(fmt.Errorf("could not list %s: %w", path, err))
+		return false, s.scrub(fmt.Errorf("couldn't list %s: %w", path, err))
 	}
 	if !empty {
-		return false, &InputError{fmt.Sprintf("%s is not empty; a folder from another server would hide what is in it, so pick an empty folder or a new one", path)}
+		return false, &InputError{fmt.Sprintf("%s isn't empty. Pick an empty or new folder", path)}
 	}
 	return false, nil
 }
@@ -415,7 +415,7 @@ func (s *System) removeMountPoint(path string) error {
 	// rmdir through the open parent: it removes only an empty directory,
 	// never a file or a link put in its place.
 	if err := syscall.Rmdir(fmt.Sprintf("/proc/self/fd/%d/%s", pfd, filepath.Base(path))); err != nil && !errors.Is(err, syscall.ENOENT) {
-		return s.scrub(fmt.Errorf("could not remove the folder %s: %w", path, err))
+		return s.scrub(fmt.Errorf("couldn't remove the folder %s: %w", path, err))
 	}
 	return s.owners().Forget(path)
 }
@@ -444,7 +444,7 @@ func checkSpec(r model.Remote, spec render.RemoteMountSpec) error {
 	}
 	switch {
 	case !credentialsRe.MatchString(spec.Credentials) || filepath.Clean(spec.Credentials) != spec.Credentials:
-		return fmt.Errorf("the credentials file %q cannot be named in a unit", spec.Credentials)
+		return fmt.Errorf("the credentials file %q can't be named in a unit", spec.Credentials)
 	case spec.UID <= 0 || spec.GID <= 0:
 		return errors.New("the files of a folder from another server never appear to belong to root")
 	}
@@ -459,7 +459,7 @@ func (s *System) RemoteIDs(ctx context.Context, owner, group string) (uid, gid i
 		return 0, 0, err
 	}
 	if !ok {
-		return 0, 0, &InputError{fmt.Sprintf("%q is not a user on this server", owner)}
+		return 0, 0, &InputError{fmt.Sprintf("%q isn't a local user", owner)}
 	}
 	f := strings.Split(line, ":")
 	if len(f) < 3 {
@@ -473,7 +473,7 @@ func (s *System) RemoteIDs(ctx context.Context, owner, group string) (uid, gid i
 		return 0, 0, err
 	}
 	if !found {
-		return 0, 0, &InputError{fmt.Sprintf("%q is not a group on this server", group)}
+		return 0, 0, &InputError{fmt.Sprintf("%q isn't a local group", group)}
 	}
 	if uid == 0 || gid == 0 {
 		return 0, 0, &InputError{"the files of a folder from another server never appear to belong to root here; pick a share user and a group such as users"}
@@ -486,10 +486,10 @@ func (s *System) RemoteIDs(ctx context.Context, owner, group string) (uid, gid i
 func (s *System) RemoteGroups(ctx context.Context) ([]string, error) {
 	res, err := s.Runner.Run(ctx, "getent", []string{"group"}, "")
 	if err != nil {
-		return nil, s.scrub(fmt.Errorf("could not list the groups: %w", err))
+		return nil, s.scrub(fmt.Errorf("couldn't list the groups: %w", err))
 	}
 	if res.Code != 0 {
-		return nil, fmt.Errorf("could not list the groups: getent exited %d", res.Code)
+		return nil, fmt.Errorf("couldn't list the groups: getent exited %d", res.Code)
 	}
 	var out []string
 	for _, line := range strings.Split(res.Stdout, "\n") {
@@ -514,7 +514,7 @@ type MountFailure struct {
 }
 
 func (e *MountFailure) Error() string {
-	msg := "It did not connect"
+	msg := "Couldn't connect"
 	if e.Said != "" {
 		msg += ": " + e.Said
 	}
@@ -542,23 +542,23 @@ func mountHint(r model.Remote, said string) string {
 	switch {
 	case has("wrong fs type", "helper program", "unknown filesystem type"):
 		if r.Protocol == model.RemoteSMB {
-			return "The SMB mount helper is missing: install cifs-utils."
+			return "The SMB mount helper is missing. Install cifs-utils."
 		}
-		return "The NFS mount helper is missing: install nfs-common (Debian, Ubuntu) or nfs-utils (Arch)."
+		return "The NFS mount helper is missing. Install nfs-common (Debian, Ubuntu) or nfs-utils (Arch)."
 	case has("error(13)", "permission denied") && r.Protocol == model.RemoteSMB:
-		return fmt.Sprintf("%s refused the user name or password; check both, and the domain if it needs one.", r.Server)
+		return fmt.Sprintf("%s refused the user name or password. Check both, and the domain if it needs one.", r.Server)
 	case has("access denied by server"):
-		return fmt.Sprintf("%s does not let this server mount %s; add this server's address to that export on %s.", r.Server, r.Export, r.Server)
+		return fmt.Sprintf("%s doesn't let this server mount %s. Add this server's address to that export on %s.", r.Server, r.Export, r.Server)
 	case has("error(2)", "no such file or directory"):
 		if r.Protocol == model.RemoteSMB {
-			return fmt.Sprintf("%s has no share called %s, or no such sub-folder in it; check the names.", r.Server, r.Share)
+			return fmt.Sprintf("%s has no share called %s, or no such subfolder in it. Check the names.", r.Server, r.Share)
 		}
-		return fmt.Sprintf("%s does not export %s; check the path.", r.Server, r.Export)
+		return fmt.Sprintf("%s doesn't export %s. Check the path.", r.Server, r.Export)
 	case has("error(112)", "error(113)", "error(115)", "error(110)", "host is down", "no route to host", "unable to find suitable address",
 		"could not resolve", "failed to resolve", "name or service not known", "timed out", "timeout", "connection refused", "network is unreachable"):
-		return fmt.Sprintf("%s could not be reached: check that it is on, that its name or address is right, and that this server may reach it.", r.Server)
+		return fmt.Sprintf("%s couldn't be reached. Check that it's on and that its name or address is right.", r.Server)
 	case has("error(95)", "operation not supported", "protocol not supported", "requested nfs version"):
-		return "The server does not offer the version chosen; leave the version automatic."
+		return "The server doesn't offer that version. Set the version to automatic."
 	}
 	return ""
 }
@@ -634,7 +634,7 @@ func (s *System) bringUp(ctx context.Context, r model.Remote) error {
 		if ok {
 			got = fmt.Sprintf("%s (%s)", m.Source, m.FSType)
 		}
-		return fmt.Errorf("systemd started %s, but the mount table shows %s at %s instead of %s", mount, got, r.MountPoint, r.Source())
+		return fmt.Errorf("systemd started %s, but %s is mounted at %s instead of %s", mount, got, r.MountPoint, r.Source())
 	}
 	if !r.OnDemand {
 		if err := s.systemctl(ctx, "enable", "--", mount); err != nil {
@@ -687,7 +687,7 @@ func (s *System) takeDown(ctx context.Context, r model.Remote) error {
 func (s *System) inUse(r model.Remote, err error) error {
 	msg := err.Error()
 	if strings.Contains(strings.ToLower(msg), "busy") || strings.Contains(msg, "still mounted") {
-		return &InputError{fmt.Sprintf("%s could not be disconnected: something on this server still has files open in it (%s). Close them, then try again.", r.MountPoint, s.Scrub(msg))}
+		return &InputError{fmt.Sprintf("Couldn't disconnect %s because files in it are still open (%s). Close them and try again.", r.MountPoint, s.Scrub(msg))}
 	}
 	return err
 }
@@ -701,15 +701,15 @@ func (s *System) writeUnits(req RemoteRequest) error {
 		return err
 	}
 	if err := s.writeAtomic(remoteUnitPath(name+".mount"), []byte(render.RemoteMountUnit(&r, req.Spec)), 0o644); err != nil {
-		return fmt.Errorf("could not write %s: %w", remoteUnitPath(name+".mount"), err)
+		return fmt.Errorf("couldn't write %s: %w", remoteUnitPath(name+".mount"), err)
 	}
 	auto := remoteUnitPath(name + ".automount")
 	if r.OnDemand {
 		if err := s.writeAtomic(auto, []byte(render.RemoteAutomountUnit(&r)), 0o644); err != nil {
-			return fmt.Errorf("could not write %s: %w", auto, err)
+			return fmt.Errorf("couldn't write %s: %w", auto, err)
 		}
 	} else if err := s.remove(auto); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("could not remove %s: %w", auto, err)
+		return fmt.Errorf("couldn't remove %s: %w", auto, err)
 	}
 	return nil
 }
@@ -727,7 +727,7 @@ func (s *System) removeUnits(r model.Remote) error {
 			errs = append(errs, err)
 			continue
 		case !ours:
-			errs = append(errs, fmt.Errorf("%s was not written by diskyard, so it was left alone", p))
+			errs = append(errs, fmt.Errorf("%s wasn't written by diskyard, so it was left alone", p))
 			continue
 		}
 		if err := s.remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -778,7 +778,7 @@ func (s *System) AddRemote(ctx context.Context, req RemoteRequest) (madeFolder b
 			}
 		}
 		if len(left) > 0 {
-			return fmt.Errorf("%w (putting things back also failed: %s)", failure, s.Scrub(strings.Join(left, "; ")))
+			return fmt.Errorf("%w (undoing the change also failed: %s)", failure, s.Scrub(strings.Join(left, "; ")))
 		}
 		return failure
 	}
@@ -806,7 +806,7 @@ func (s *System) ChangeRemote(ctx context.Context, old, next RemoteRequest) erro
 		return err
 	}
 	if old.Remote.MountPoint != next.Remote.MountPoint || old.Remote.Protocol != next.Remote.Protocol {
-		return &InputError{"the folder here and the protocol cannot be changed; remove the folder and add it again"}
+		return &InputError{"the folder here and the protocol can't be changed. Remove the folder and add it again"}
 	}
 	if err := s.RemoteConflicts(old.Remote, true); err != nil {
 		return err
@@ -816,7 +816,7 @@ func (s *System) ChangeRemote(ctx context.Context, old, next RemoteRequest) erro
 	}
 	if err := s.systemctl(ctx, append([]string{"disable", "--"}, remoteUnits(old.Remote)...)...); err != nil {
 		if rerr := s.bringUp(context.WithoutCancel(ctx), old.Remote); rerr != nil {
-			return fmt.Errorf("%w (connecting it again also failed: %v)", err, rerr)
+			return fmt.Errorf("%w (reconnecting also failed: %v)", err, rerr)
 		}
 		return err
 	}
@@ -828,10 +828,10 @@ func (s *System) ChangeRemote(ctx context.Context, old, next RemoteRequest) erro
 		} else if err := s.systemctl(bg, "daemon-reload"); err != nil {
 			left = append(left, err.Error())
 		} else if err := s.bringUp(bg, old.Remote); err != nil {
-			left = append(left, "the old settings did not connect either: "+err.Error())
+			left = append(left, "the old settings didn't connect either: "+err.Error())
 		}
 		if len(left) > 0 {
-			return fmt.Errorf("%w (the old settings were put back, but: %s)", failure, s.Scrub(strings.Join(left, "; ")))
+			return fmt.Errorf("%w (the old settings were restored, but: %s)", failure, s.Scrub(strings.Join(left, "; ")))
 		}
 		return failure
 	}
@@ -887,7 +887,7 @@ func (s *System) ConnectRemote(ctx context.Context, req RemoteRequest) error {
 		return err
 	}
 	if _, err := s.lstat(remoteUnitPath(req.Remote.UnitName() + ".mount")); err != nil {
-		return &InputError{fmt.Sprintf("the unit %s is missing; remove the folder and add it again", remoteUnitPath(req.Remote.UnitName()+".mount"))}
+		return &InputError{fmt.Sprintf("the unit %s is missing. Remove the folder and add it again", remoteUnitPath(req.Remote.UnitName()+".mount"))}
 	}
 	mounts, err := s.mounts()
 	if err != nil {
@@ -897,7 +897,7 @@ func (s *System) ConnectRemote(ctx context.Context, req RemoteRequest) error {
 		if sameSource(req.Remote, m) {
 			return nil
 		}
-		return &InputError{fmt.Sprintf("%s has %s mounted on it, which is not this folder; unmount it first", req.Remote.MountPoint, m.Source)}
+		return &InputError{fmt.Sprintf("%s has another mount on it (%s). Unmount it first", req.Remote.MountPoint, m.Source)}
 	}
 	if req.Remote.OnDemand {
 		_ = s.systemctl(ctx, "stop", "--", req.Remote.UnitName()+".automount") // started again by bringUp
@@ -990,7 +990,7 @@ func (s *System) RemoteStates(ctx context.Context, list []model.Remote) ([]Remot
 func (s *System) remoteState(ctx context.Context, r model.Remote, mounts []Mount) RemoteState {
 	unit := r.UnitName() + ".mount"
 	if _, err := s.lstat(remoteUnitPath(unit)); err != nil {
-		return RemoteState{State: RemoteDown, Problem: fmt.Sprintf("%s is not connected: its unit %s is missing. Remove the folder and add it again.", r.MountPoint, remoteUnitPath(unit))}
+		return RemoteState{State: RemoteDown, Problem: fmt.Sprintf("%s isn't connected because its unit %s is missing. Remove the folder and add it again.", r.MountPoint, remoteUnitPath(unit))}
 	}
 	m, ok := topAt(mounts, r.MountPoint)
 	switch {
@@ -998,7 +998,7 @@ func (s *System) remoteState(ctx context.Context, r model.Remote, mounts []Mount
 		sp, answered, err := s.boundedStatfs(r.MountPoint)
 		switch {
 		case !answered:
-			return RemoteState{State: RemoteNotAnswering, Problem: fmt.Sprintf("%s is connected, but %s does not answer; files there cannot be read until it does. Check that %s is on and reachable.", r.MountPoint, r.Server, r.Server)}
+			return RemoteState{State: RemoteNotAnswering, Problem: fmt.Sprintf("%s is connected, but %s isn't answering. Check that %s is on and reachable.", r.MountPoint, r.Server, r.Server)}
 		case err != nil:
 			return RemoteState{State: RemoteNotAnswering, Problem: s.Scrub(fmt.Sprintf("%s is connected, but reading it failed: %v. Check that %s is on and reachable.", r.MountPoint, err, r.Server))}
 		}
@@ -1006,11 +1006,11 @@ func (s *System) remoteState(ctx context.Context, r model.Remote, mounts []Mount
 	case ok && m.FSType == "autofs" && r.OnDemand:
 		return RemoteState{State: RemoteWaiting}
 	case ok:
-		return RemoteState{State: RemoteOther, Problem: fmt.Sprintf("%s has %s (%s) mounted on it, not %s; unmount that, then use Connect.", r.MountPoint, m.Source, m.FSType, r.Source())}
+		return RemoteState{State: RemoteOther, Problem: fmt.Sprintf("%s has %s (%s) mounted on it instead of %s. Unmount it, then use Connect.", r.MountPoint, m.Source, m.FSType, r.Source())}
 	}
-	msg := fmt.Sprintf("%s is not connected to %s.", r.MountPoint, r.Server)
+	msg := fmt.Sprintf("%s isn't connected to %s.", r.MountPoint, r.Server)
 	if r.OnDemand {
-		msg = fmt.Sprintf("%s is not connected to %s and is not set to connect when used.", r.MountPoint, r.Server)
+		msg = fmt.Sprintf("%s isn't connected to %s and won't connect when used.", r.MountPoint, r.Server)
 	}
 	if w := said(s.remoteHost().Journal(ctx, unit, time.Now().Add(-7*24*time.Hour))); w != "" {
 		msg += " The last attempt said: " + s.Scrub(w)

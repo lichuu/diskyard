@@ -35,7 +35,7 @@ func TestBearerKeyOnTheAPI(t *testing.T) {
 	}
 	w := f.do("POST", "/api/apply", `{"revision":0}`, "", bearer(viewer)...)
 	wantError(t, w, http.StatusForbidden, "forbidden")
-	if !strings.Contains(w.Body.String(), "This key can look but not change anything.") {
+	if !strings.Contains(w.Body.String(), "This key is read-only.") {
 		t.Fatalf("%s", w.Body)
 	}
 	if w := f.do("POST", "/api/preview", `{"share":{"name":"x","path":"/nowhere","smb":{"enabled":false},"nfs":{"enabled":false}},"original":""}`, "", bearer(viewer)...); w.Code == http.StatusForbidden {

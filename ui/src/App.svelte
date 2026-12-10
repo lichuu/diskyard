@@ -102,7 +102,7 @@
     out.push(
       { label: 'Light theme', kind: 'Action', words: 'appearance colours', run: () => setTheme('light') },
       { label: 'Dark theme', kind: 'Action', words: 'appearance colours night', run: () => setTheme('dark') },
-      { label: 'Match the system theme', kind: 'Action', words: 'appearance colours auto', run: () => setTheme('system') },
+      { label: 'System theme', kind: 'Action', words: 'appearance colours auto', run: () => setTheme('system') },
       { label: 'Sign out', kind: 'Action', words: 'log out leave', run: signOut },
     );
     return out;
@@ -150,7 +150,7 @@
 {#if ui.unreachable}
   <div class="signin"><div class="card">
     <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
-    <p class="error">diskyard could not be reached: {ui.unreachable}</p>
+    <p class="error">Couldn’t reach diskyard: {ui.unreachable}</p>
     <div><button class="btn" type="button" onclick={() => location.reload()}>Try again</button></div>
   </div></div>
 {:else if !ui.session}
@@ -183,11 +183,11 @@
       {#if ui.session.demo}
         <p class="demo" role="note">
           <strong>Demo.</strong>
-          This is a pretend server: nothing here changes a real one{ui.session.demoResetMinutes ? `, and the sample data comes back every ${ui.session.demoResetMinutes} minutes` : ''}.
+          Changes here don’t touch a real server{ui.session.demoResetMinutes ? `. The sample data resets every ${ui.session.demoResetMinutes} minutes` : ''}.
         </p>
       {/if}
       {#if ui.session.role === 'viewer'}
-        <p class="demo" role="note"><strong>Looking only.</strong> This account can see everything here but cannot change it.</p>
+        <p class="demo" role="note"><strong>Read-only.</strong> You can view everything but can’t make changes.</p>
       {/if}
       <main>
         <PushPrompt />

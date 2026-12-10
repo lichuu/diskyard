@@ -125,8 +125,8 @@ func TestTLSConfigValidation(t *testing.T) {
 	}{
 		{"neither", "", "", ""},
 		{"both", "/etc/letsencrypt/live/example.com/fullchain.pem", "/etc/letsencrypt/live/example.com/privkey.pem", ""},
-		{"cert only", "/etc/ssl/diskyard.pem", "", "tls_cert is set but tls_key is not; set tls_key"},
-		{"key only", "", "/etc/ssl/diskyard.key", "tls_key is set but tls_cert is not; set tls_cert"},
+		{"cert only", "/etc/ssl/diskyard.pem", "", "tls_cert is set without tls_key. Set tls_key"},
+		{"key only", "", "/etc/ssl/diskyard.key", "tls_key is set without tls_cert. Set tls_cert"},
 		{"relative cert", "diskyard.pem", "/etc/ssl/diskyard.key", "tls_cert must be a clean absolute path"},
 		{"unclean key", "/etc/ssl/diskyard.pem", "/etc/ssl/../ssl/diskyard.key", "tls_key must be a clean absolute path"},
 	}
@@ -179,7 +179,7 @@ func TestTLSKeyMustBePrivate(t *testing.T) {
 	// A key that does not belong to the certificate.
 	_, other := selfSigned(t, 2)
 	replace(t, key, other, 0o600)
-	if _, err := LoadCertFiles(cert, key, log.New(io.Discard, "", 0)); err == nil || !strings.Contains(err.Error(), "do not make a pair") {
+	if _, err := LoadCertFiles(cert, key, log.New(io.Discard, "", 0)); err == nil || !strings.Contains(err.Error(), "don't match") {
 		t.Fatalf("mismatched pair: %v", err)
 	}
 	if _, err := LoadCertFiles(filepath.Join(dir, "missing.pem"), key, log.New(io.Discard, "", 0)); err == nil {

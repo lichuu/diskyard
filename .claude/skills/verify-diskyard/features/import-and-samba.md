@@ -16,8 +16,8 @@ one fetched source. The maintained runs are in `all`: `import`,
   remove, and `steps.log` shows `POST /api/import -> 200`.
 - The offer stops listing a share once it is imported; with only blocked
   shares left the button reads `See why`.
-- The demo cannot remove hand-written lines, so `I have removed them` answers
-  `The old definitions are still there`. Removing them for real is proved by
+- The demo cannot remove hand-written lines, so `Check again` answers
+  `Still defined twice`. Removing them for real is proved by
   the real-machine trial, not here.
 
 ## Samba settings on a share

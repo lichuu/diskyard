@@ -93,7 +93,7 @@ func TestGotifyTokenInURL(t *testing.T) {
 	// No token anywhere: refused before anything is sent.
 	w.URLFile = writeFile(t, "bare.url", base+"/", 0o600)
 	res := sendTo(t, testNotifier(Config{Webhooks: []Webhook{w}}), evRaised)
-	if res.OK || !strings.Contains(res.Error, "needs the Gotify application token") || rec.count() != 1 {
+	if res.OK || !strings.Contains(res.Error, "needs the Gotify app token") || rec.count() != 1 {
 		t.Fatalf("result %+v, %d requests", res, rec.count())
 	}
 }
@@ -220,7 +220,7 @@ func TestTelegramBadToken(t *testing.T) {
 	n := testNotifier(Config{Webhooks: []Webhook{w}})
 	n.telegramBase = base
 	res := sendTo(t, n, evRaised)
-	if res.OK || !strings.Contains(res.Error, "does not hold a Telegram bot token") || strings.Contains(res.Error, "SECRET") || rec.count() != 0 {
+	if res.OK || !strings.Contains(res.Error, "doesn't hold a Telegram bot token") || strings.Contains(res.Error, "SECRET") || rec.count() != 0 {
 		t.Fatalf("result %+v, %d requests", res, rec.count())
 	}
 }

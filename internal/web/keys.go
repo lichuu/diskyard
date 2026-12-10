@@ -73,7 +73,7 @@ func (s *Server) principalOf(w http.ResponseWriter, r *http.Request, via string)
 func (s *Server) keyPrincipal(w http.ResponseWriter, r *http.Request, via string) (principal, bool) {
 	if s.Demo {
 		s.challenge(w, via, "", "")
-		writeError(w, http.StatusUnauthorized, "unauthorized", "This demo does not accept API keys.")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "The demo doesn't accept API keys.")
 		return principal{}, false
 	}
 	token, _ := bearerToken(r)
@@ -90,7 +90,7 @@ func (s *Server) keyPrincipal(w http.ResponseWriter, r *http.Request, via string
 	if found {
 		return principal{actor: "key:" + info.Name, role: info.Role, via: via, key: true}, true
 	}
-	s.unknownToken(w, r, via, "The API key is not valid; it may have been revoked.")
+	s.unknownToken(w, r, via, "The API key isn't valid or was revoked.")
 	return principal{}, false
 }
 
@@ -111,7 +111,7 @@ func (s *Server) unknownToken(w http.ResponseWriter, r *http.Request, via, msg s
 	}
 	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests with keys that are not valid; wait a minute and try again.")
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests with invalid keys. Try again in a minute.")
 		return
 	}
 	s.keyThrottle.fail(now)
@@ -126,7 +126,7 @@ func (s *Server) unknownToken(w http.ResponseWriter, r *http.Request, via, msg s
 // demoNoKeys refuses the key routes in demo mode, where anyone is admin.
 func (s *Server) demoNoKeys(w http.ResponseWriter) bool {
 	if s.Demo {
-		writeError(w, http.StatusForbidden, "forbidden", "API keys are not available in this demo.")
+		writeError(w, http.StatusForbidden, "forbidden", "API keys aren't available in the demo.")
 	}
 	return s.Demo
 }
@@ -183,12 +183,12 @@ func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
 // key is accepted; the session cookie is not.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if s.Demo {
-		writeError(w, http.StatusNotFound, app.CodeNotFound, "MCP over HTTP is not available in this demo.")
+		writeError(w, http.StatusNotFound, app.CodeNotFound, "MCP over HTTP isn't available in the demo.")
 		return
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Send MCP messages with POST; this server offers no event stream.")
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Send MCP messages with POST. There's no event stream.")
 		return
 	}
 	// DNS rebinding: a page on another site whose name now points here
@@ -203,9 +203,9 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := bearerToken(r); !ok {
 		s.challenge(w, "mcp", "", "")
-		msg := "MCP over HTTP needs an API key in an \"Authorization: Bearer\" header; an admin can create one with \"diskyard key add NAME\"."
+		msg := "MCP over HTTP needs an API key in an \"Authorization: Bearer\" header. Create one with \"diskyard key add NAME\"."
 		if s.oauthOn() {
-			msg = "MCP over HTTP needs an access token or an API key in an \"Authorization: Bearer\" header. An MCP client that supports OAuth gets a token by itself once a person approves it; or an admin can create a key with \"diskyard key add NAME\"."
+			msg = "MCP over HTTP needs an access token or API key in an \"Authorization: Bearer\" header. OAuth clients get a token once approved, or create a key with \"diskyard key add NAME\"."
 		}
 		writeError(w, http.StatusUnauthorized, "unauthorized", msg)
 		return
@@ -215,12 +215,12 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !mcp.SupportedProtocol(v) {
-		writeRPCError(w, http.StatusBadRequest, mcp.CodeInvalidRequest, fmt.Sprintf("MCP-Protocol-Version %q is not supported.", v))
+		writeRPCError(w, http.StatusBadRequest, mcp.CodeInvalidRequest, fmt.Sprintf("MCP-Protocol-Version %q isn't supported.", v))
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, mcp.MaxLine+1))
 	if err != nil {
-		writeRPCError(w, http.StatusBadRequest, mcp.CodeParse, "The request body could not be read.")
+		writeRPCError(w, http.StatusBadRequest, mcp.CodeParse, "Couldn't read the request body.")
 		return
 	}
 	if p.role != RoleAdmin && p.role != RoleViewer {
@@ -233,7 +233,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		if one {
 			s.App.RecordSession(ctx, "request", "POST /mcp", "forbidden")
 		}
-		writeError(w, http.StatusForbidden, "forbidden", "This key is a monitor key: it can read only /api/health and /metrics, not MCP. Use a viewer or admin key.")
+		writeError(w, http.StatusForbidden, "forbidden", "Monitor keys can only read /api/health and /metrics. Use a viewer or admin key for MCP.")
 		return
 	}
 	srv := &mcp.Server{App: s.App, Version: s.Version, Log: s.Log}

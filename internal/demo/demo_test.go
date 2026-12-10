@@ -255,8 +255,8 @@ func TestNoTempPathShown(t *testing.T) {
 		t.Errorf("preview: %s", out)
 	}
 	for path, want := range map[string]string{
-		"/mnt/nowhere": "/mnt/nowhere does not exist",
-		"/mnt/../etc":  "simplest form",
+		"/mnt/nowhere": "/mnt/nowhere doesn't exist",
+		"/mnt/../etc":  "write the path as /etc",
 		"/etc":         "outside the allowed share roots",
 	} {
 		if out := do("POST", "/api/shares", `{"revision":1,"share":`+share(path)+`}`, cookie); !strings.Contains(out, want) {
@@ -424,7 +424,7 @@ func TestDemoAlertsNeverSend(t *testing.T) {
 	if v.Configured || len(v.Destinations) != 0 || strings.Join(keys, ",") != `disk:WD-DEMO0003:reallocated,backup:local:stale,remote:mnt-archive\x2dserver:down` {
 		t.Errorf("alerts view: %s", body)
 	}
-	if w := do("POST", "/api/alerts/test"); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "not configured") {
+	if w := do("POST", "/api/alerts/test"); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "aren't set up") {
 		t.Errorf("test in the demo: %d %s", w.Code, w.Body)
 	}
 	// Visitors cannot set where alerts go, a heartbeat, or test either.

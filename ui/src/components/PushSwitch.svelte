@@ -19,11 +19,11 @@
 
   // Why this device cannot have notifications, in words; '' when it can.
   const cannot = $derived.by(() => {
-    if (!isSecureContext) return 'Notifications need diskyard to be opened over HTTPS.';
+    if (!isSecureContext) return 'Notifications need HTTPS.';
     if (!can) return ios && !app.installed
-      ? 'On an iPhone or iPad, add diskyard to the Home Screen first, then turn notifications on from there.'
-      : 'This browser cannot show notifications from a web page.';
-    if (blocked) return 'Notifications from this page are blocked in the browser’s settings. Allow them there, then come back.';
+      ? 'On iPhone or iPad, add diskyard to the Home Screen first.'
+      : 'This browser doesn’t support web notifications.';
+    if (blocked) return 'Notifications are blocked in this browser’s settings.';
     return '';
   });
 
@@ -59,16 +59,16 @@
       const r = await subscribeHere(view.publicKey);
       if (r === 'denied' || r === 'default') {
         blocked = r === 'denied';
-        if (!blocked) problem = 'Notifications were not allowed, so nothing was turned on.';
+        if (!blocked) problem = 'Notifications weren’t allowed.';
         return;
       }
       here = r.id;
       view = await api<PushView>('GET', 'push');
-      toast('Notifications are on for this device');
+      toast('Notifications on');
     } catch (err) {
       const e = asApiError(err);
       if (e.status === 401) fail(e);
-      else problem = e.message || 'Notifications could not be turned on.';
+      else problem = e.message || 'Couldn’t turn on notifications.';
     } finally {
       busy = false;
     }
@@ -76,7 +76,7 @@
 
   async function remove(s: PushSubscriptionInfo) {
     const self = s.id === here;
-    if (!self && !(await confirm(`Stop notifications to ${s.label || 'that device'}?`, 'It can be turned on again from that device.', 'Stop notifications'))) return;
+    if (!self && !(await confirm(`Stop notifications to ${s.label || 'that device'}?`, 'You can turn them back on from that device.', 'Stop notifications'))) return;
     busy = true;
     problem = '';
     try {
@@ -84,7 +84,7 @@
       await api('DELETE', `push/subscriptions/${encodeURIComponent(s.id)}`);
       if (self) here = null;
       view = await api<PushView>('GET', 'push');
-      toast(self ? 'Notifications are off for this device' : `Stopped notifications to ${s.label || 'that device'}`);
+      toast(self ? 'Notifications off' : `Removed ${s.label || 'that device'}`);
     } catch (err) {
       fail(err);
     } finally {
@@ -114,11 +114,11 @@
   <section class="push" aria-labelledby="push-h">
     <h3 id="push-h">Notifications on your devices</h3>
     {#if mine}
-      <p class="muted">This device gets a notification when something starts or stops needing attention.</p>
+      <p class="muted">This device gets a notification when an alert starts or clears.</p>
     {:else if cannot}
       <p class="muted">{cannot}</p>
     {:else}
-      <p class="muted">For a failing disk, a stale backup or a stopped file service. Nothing else is sent.</p>
+      <p class="muted">Get notified about failing disks, stale backups and stopped file services.</p>
       <div class="row"><button class="btn primary" type="button" disabled={busy} onclick={turnOn}>{busy ? 'Turning on…' : 'Turn on notifications'}</button></div>
     {/if}
     {#if problem}<p class="error" role="alert">{problem}</p>{/if}
@@ -128,13 +128,13 @@
         {#each view.subscriptions as s (s.id)}
           <li>
             <span class="who"><b>{s.label || 'A browser'}</b>{#if s.id === here}<span class="tag">This device</span>{/if}{#if s.owner && !s.mine}<span class="muted small">{s.owner}</span>{/if}</span>
-            <span class="muted small">Added {ago(s.createdAt)}{#if s.lastError}; <span class="bad">the last one failed: {s.lastError}</span>{/if}</span>
+            <span class="muted small">Added {ago(s.createdAt)}{#if s.lastError}, <span class="bad">last one failed: {s.lastError}</span>{/if}</span>
             <button class="btn quiet" type="button" disabled={busy} onclick={() => remove(s)} aria-label={s.id === here ? 'Turn off notifications for this device' : `Stop notifications to ${s.label || 'that device'}`}>{s.id === here ? 'Turn off' : 'Remove'}</button>
           </li>
         {/each}
       </ul>
       {#if canChange()}
-        <div class="row"><button class="btn" type="button" disabled={busy} onclick={test}>Send a test notification</button></div>
+        <div class="row"><button class="btn" type="button" disabled={busy} onclick={test}>Send a test</button></div>
       {/if}
     {/if}
     {#if results}

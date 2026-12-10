@@ -96,14 +96,14 @@ func (a *App) testSSH(ctx context.Context, name string) (job.SSHTest, error) {
 	}
 	pulls := j.PullSources()
 	if len(pulls) == 0 {
-		return job.SSHTest{}, invalid("Backup %s has no pull sources, so there is no SSH connection to test.", j.Entry.Name)
+		return job.SSHTest{}, invalid("Backup %s has no pull sources to test over SSH.", j.Entry.Name)
 	}
 	if a.Sys.Root != "" {
 		return a.fakeSSHTest(j.Entry.Name, pulls), nil
 	}
 	dir := a.jobDir(j.Entry.Name)
 	if err := job.RemoveSSHTest(dir); err != nil {
-		return job.SSHTest{}, &Error{Code: CodeInternal, Msg: "The last SSH test could not be cleared: " + a.Sys.Scrub(err.Error())}
+		return job.SSHTest{}, &Error{Code: CodeInternal, Msg: "Couldn't clear the last SSH test: " + a.Sys.Scrub(err.Error())}
 	}
 	unit := SSHUnit(j.Entry.Name)
 	// Blocking: the unit is Type=oneshot, so start returns when the test
@@ -119,7 +119,7 @@ func (a *App) testSSH(ctx context.Context, name string) (job.SSHTest, error) {
 	case t == nil && res.Code != 0:
 		return job.SSHTest{}, &Error{Code: CodeStartFailed, Msg: startFailure(unit, res)}
 	case t == nil:
-		return job.SSHTest{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s finished without saving a result; \"journalctl -u %s\" shows why.", unit, unit)}
+		return job.SSHTest{}, &Error{Code: CodeInternal, Msg: fmt.Sprintf("%s saved no result. See \"journalctl -u %s\".", unit, unit)}
 	}
 	for i := range t.Results {
 		t.Results[i].Error = a.Sys.Scrub(t.Results[i].Error)
@@ -148,7 +148,7 @@ func (a *App) testSSHHere(ctx context.Context, name string, save bool) (job.SSHT
 		return job.SSHTest{}, err
 	}
 	if len(j.PullSources()) == 0 {
-		return job.SSHTest{}, invalid("Backup %s has no pull sources, so there is no SSH connection to test.", j.Entry.Name)
+		return job.SSHTest{}, invalid("Backup %s has no pull sources to test over SSH.", j.Entry.Name)
 	}
 	if a.Sys.Root != "" {
 		return a.fakeSSHTest(j.Entry.Name, j.PullSources()), nil
@@ -159,7 +159,7 @@ func (a *App) testSSHHere(ctx context.Context, name string, save bool) (job.SSHT
 	}
 	if save {
 		if err := job.WriteSSHTest(a.jobDir(j.Entry.Name), t); err != nil {
-			return t, &Error{Code: CodeInternal, Msg: "The SSH test ran but could not be saved: " + a.Sys.Scrub(err.Error())}
+			return t, &Error{Code: CodeInternal, Msg: "The SSH test ran but couldn't be saved: " + a.Sys.Scrub(err.Error())}
 		}
 	}
 	return t, nil
@@ -175,7 +175,7 @@ func (a *App) fakeSSHTest(name string, pulls []string) job.SSHTest {
 		if i > 0 {
 			host := dest[strings.LastIndex(dest, "@")+1:]
 			r.Seconds = 0.2
-			r.Error = fmt.Sprintf("Root on this host has not accepted the host key of %s yet. Run \"ssh %s true\" once as root, check the fingerprint and answer yes.", host, dest)
+			r.Error = fmt.Sprintf("Root on the server hasn't accepted the host key of %s yet. Run \"ssh %s true\" as root, check the fingerprint and answer yes.", host, dest)
 		}
 		t.Results = append(t.Results, r)
 	}

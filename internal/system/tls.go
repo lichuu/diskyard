@@ -119,7 +119,7 @@ func loadPair(certPath, keyPath string) (*tls.Certificate, error) {
 	}
 	cert, err := tls.X509KeyPair(certPEM, key)
 	if err != nil {
-		return nil, fmt.Errorf("tls_cert %s and tls_key %s do not make a pair: %w", certPath, keyPath, err)
+		return nil, fmt.Errorf("tls_cert %s and tls_key %s don't match: %w", certPath, keyPath, err)
 	}
 	if cert.Leaf == nil {
 		if cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
@@ -140,7 +140,7 @@ func readKeyFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("tls_key: %w", err)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("tls_key %s is not a regular file", path)
+		return nil, fmt.Errorf("tls_key %s isn't a regular file", path)
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("tls_key %s is readable by group or others (mode %04o); run chmod 600 on it", path, fi.Mode().Perm())

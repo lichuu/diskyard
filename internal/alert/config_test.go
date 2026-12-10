@@ -31,7 +31,7 @@ func TestConfigValidate(t *testing.T) {
 		{"valid", func(*Config) {}, ""},
 		{"webhook only", func(c *Config) { c.Email = nil }, ""},
 		{"email only", func(c *Config) { c.Webhooks = nil }, ""},
-		{"nothing", func(c *Config) { c.Webhooks, c.Email = nil, nil }, "at least one webhook"},
+		{"nothing", func(c *Config) { c.Webhooks, c.Email = nil, nil }, "needs a webhook or an email block"},
 		{"negative remind", func(c *Config) { c.RemindHours = intp(-1) }, "remind_hours"},
 		{"remind off", func(c *Config) { c.RemindHours = intp(0) }, ""},
 		{"bad name", func(c *Config) { c.Webhooks[0].Name = "My Phone" }, "webhook name"},
@@ -81,8 +81,8 @@ func TestConfigValidate(t *testing.T) {
 		{"default tls", func(c *Config) { c.Email.TLS = "" }, ""},
 		{"implicit tls", func(c *Config) { c.Email.TLS, c.Email.Port = "tls", 465 }, ""},
 		{"unknown tls", func(c *Config) { c.Email.TLS = "ssl" }, `tls must be`},
-		{"none to remote", func(c *Config) { c.Email.TLS = "none" }, "only when host is this machine"},
-		{"none with password", func(c *Config) { c.Email.TLS, c.Email.Host = "none", "127.0.0.1" }, "never sent unencrypted"},
+		{"none to remote", func(c *Config) { c.Email.TLS = "none" }, "works only when host is localhost"},
+		{"none with password", func(c *Config) { c.Email.TLS, c.Email.Host = "none", "127.0.0.1" }, "Passwords are never sent unencrypted"},
 		{"none to loopback", func(c *Config) {
 			c.Email.TLS, c.Email.Host, c.Email.Username, c.Email.PasswordFile = "none", "localhost", "", ""
 		}, ""},
@@ -141,9 +141,9 @@ func TestParseWebhookURL(t *testing.T) {
 		{"http://[fd00::1]/SECRET", ""},
 		{"http://169.254.10.10/SECRET", ""},
 		{"http://[fe80::1]/SECRET", ""},
-		{"http://hooks.example.com/SECRET", "http://hooks.example.com must use https; plain http is allowed only to a loopback or private address written as an IP, not to a host name"},
-		{"http://localhost/SECRET", "not to a host name"},
-		{"http://192.0.2.1/SECRET", "http://192.0.2.1 must use https; plain http is allowed only to a loopback, private or link-local address"},
+		{"http://hooks.example.com/SECRET", "http://hooks.example.com must use https. Plain http works only with a loopback or private IP address, not a host name."},
+		{"http://localhost/SECRET", "not a host name"},
+		{"http://192.0.2.1/SECRET", "http://192.0.2.1 must use https. Plain http works only with a loopback, private or link-local address."},
 		{"http://8.8.8.8/SECRET", "loopback, private or link-local"},
 		{"ftp://example.com/SECRET", "must hold an https URL"},
 		{"hooks.example.com/SECRET", "absolute URL"},
@@ -248,7 +248,7 @@ func TestStateLoadSave(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := Load(p)
-		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "move it aside") {
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Move it aside") {
 			t.Errorf("%q: error %v, want %q", tc.content, err, tc.want)
 		}
 	}

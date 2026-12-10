@@ -148,7 +148,7 @@ func TestViewerCanLookButNotChange(t *testing.T) {
 		method, path := concrete(p)
 		w := f.do(method, path, body, token)
 		wantError(t, w, http.StatusForbidden, "forbidden")
-		if !strings.Contains(w.Body.String(), "This account can look but not change anything.") {
+		if !strings.Contains(w.Body.String(), "This account is read-only.") {
 			t.Errorf("%s: %s", p, w.Body)
 		}
 	}

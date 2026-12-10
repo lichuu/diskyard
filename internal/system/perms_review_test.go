@@ -153,7 +153,7 @@ func TestApplyInsideChecksTheFolderAgain(t *testing.T) {
 	must(t, os.Mkdir(sys.HostPath("/mnt/docs/Taxes"), 0o755))
 	must(t, os.WriteFile(sys.HostPath("/mnt/docs/Taxes/other.txt"), []byte("x"), 0o644))
 	_, err = sys.ApplyInside(bg, "/mnt/docs/Taxes", plan.Ident(), c, false, nil)
-	wantInput(t, err, "no longer the folder that was just changed")
+	wantInput(t, err, "was replaced by another folder after the change")
 	if strings.Contains(ownersJSON(t, sys), "other.txt") {
 		t.Error("changed the folder moved into its place")
 	}
@@ -200,7 +200,7 @@ func TestLimitCountsWhatIsLeftAlone(t *testing.T) {
 	plan, err := sys.PlanFolderPerms(bg, "/mnt/docs/Taxes", c, false, false)
 	must(t, err)
 	got, err := sys.ApplyInside(bg, "/mnt/docs/Taxes", plan.Ident(), c, false, nil)
-	wantInput(t, err, "stopped after looking at 2 of them, of which")
+	wantInput(t, err, "Stopped after 2 of them, ")
 	if got.Seen() != 2 || !got.More {
 		t.Errorf("%+v", got)
 	}
@@ -270,7 +270,7 @@ func TestRevokeByNumber(t *testing.T) {
 		t.Fatalf("%+v", p.Entries)
 	}
 	_, err = sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Grant: []model.PermEntry{{Kind: "user", Name: "4242", Can: "r"}}})
-	wantInput(t, err, "not a valid name")
+	wantInput(t, err, "must be up to 32")
 	_, err = sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Revoke: []model.PermRef{{Kind: "user", Name: "4242"}, {Kind: "user", Name: "0"}}})
 	must(t, err)
 	if p := readPerms(t, sys, "/mnt/docs"); len(p.Entries) != 0 {
@@ -283,9 +283,9 @@ func TestRevokeByNumber(t *testing.T) {
 func TestOwnerAndGroupAreOnesThePageOffers(t *testing.T) {
 	sys := permsHost(t)
 	_, err := sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Owner: "nobody"})
-	wantInput(t, err, "nobody is not a share user")
+	wantInput(t, err, "nobody isn't a share user")
 	_, err = sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Group: "nogroup"})
-	wantInput(t, err, "group nogroup is not one a folder can be given")
+	wantInput(t, err, "group nogroup can't own a folder")
 	_, err = sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Owner: "alice", Group: "family"})
 	must(t, err)
 	// An ordinary account that is not a share user may own a folder too, so
@@ -297,7 +297,7 @@ func TestOwnerAndGroupAreOnesThePageOffers(t *testing.T) {
 	_, err = sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Owner: "carol"})
 	must(t, err)
 	_, err = sys.SetFolderPerms(bg, "/mnt/docs", "", model.PermChange{Owner: "daemon9"})
-	wantInput(t, err, "daemon9 is not a share user or an ordinary account")
+	wantInput(t, err, "daemon9 isn't a share user or an ordinary account")
 	names, _, err := sys.PermOwners(bg)
 	must(t, err)
 	if got := strings.Join(names, " "); !strings.Contains(got, "carol") || strings.Contains(got, "daemon9") || strings.Contains(got, "root") {
@@ -312,7 +312,7 @@ func TestReachWarningsSayWhenTheyCannotCheck(t *testing.T) {
 	must(t, err)
 	sys.Runner.(*DevRunner).Fail = map[string]string{"getent": "boom"}
 	got := strings.Join(sys.ReachWarnings(bg, "docs", "/mnt/docs", "/mnt/docs/Taxes", r, map[string]string{"alice": "rw"}), "\n")
-	if !strings.Contains(got, "Whether alice, whom share docs lets in, can open this folder could not be checked") {
+	if !strings.Contains(got, "Couldn't check whether alice (allowed into share docs) can open this folder") {
 		t.Errorf("%q", got)
 	}
 }

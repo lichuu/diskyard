@@ -95,10 +95,10 @@ const (
 )
 
 // NoteNFSv4Only is always in Report.Notes.
-const NoteNFSv4Only = "Only NFS version 4 clients are shown. NFS version 3 clients cannot be listed reliably."
+const NoteNFSv4Only = "Only NFS version 4 clients are shown."
 
 // NoteNFSOpenFiles is always in Report.Notes.
-const NoteNFSOpenFiles = "Open files are counted for SMB only, not for NFS clients."
+const NoteNFSOpenFiles = "Open files are counted for SMB only."
 
 // Probe reads every source. It never fails as a whole: each source reports
 // its own failure in Sources.

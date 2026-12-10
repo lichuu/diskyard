@@ -116,7 +116,7 @@ func TestRemoteAddEditRemove(t *testing.T) {
 	moved := RemoteInput{Remote: v2.Remote}
 	moved.Server = "files.example.com"
 	_, err = a.SetRemote(ctx, v.ID, moved)
-	wantCode(t, err, CodeInvalid, "password must be typed again")
+	wantCode(t, err, CodeInvalid, "Type the password again")
 	// A wrong new password: refused with the hint, the old settings stay.
 	wrong := RemoteInput{Remote: v2.Remote, Password: pw("a wrong password")}
 	wrong.ReadOnly = false
@@ -138,7 +138,7 @@ func TestRemoteAddEditRemove(t *testing.T) {
 	other := RemoteInput{Remote: v2.Remote}
 	other.MountPoint = "/srv/elsewhere"
 	_, err = a.SetRemote(ctx, v.ID, other)
-	wantCode(t, err, CodeInvalid, "cannot be changed")
+	wantCode(t, err, CodeInvalid, "can't be changed")
 
 	if err := a.RemoveRemote(ctx, v.ID); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestRemoteAddEditRemove(t *testing.T) {
 func TestRemoteAddFailureLeavesNothing(t *testing.T) {
 	a := remoteApp(t)
 	_, err := a.AddRemote(ctx, smbInput("/srv/new", "a wrong password"))
-	wantCode(t, err, CodeInvalid, "It did not connect", "Permission denied", "refused the user name or password")
+	wantCode(t, err, CodeInvalid, "Couldn't connect", "Permission denied", "refused the user name or password")
 	if strings.Contains(err.Error(), "a wrong password") {
 		t.Errorf("password in %v", err)
 	}
@@ -204,12 +204,12 @@ func TestRemoteAddRefusals(t *testing.T) {
 	}{
 		"no password":    {smbInput("/srv/x", ""), "Type the password"},
 		"share folder":   {smbInput("/srv/media", "p"), "is the folder of share media"},
-		"inside share":   {smbInput("/srv/media/inner/x", "p"), "inside the folder of share media"},
-		"holds share":    {smbInput("/srv", "p"), "holds the folder of share media"},
-		"root owner":     {func() RemoteInput { i := smbInput("/srv/x", "p"); i.Owner = "root"; return i }(), "never appear to belong to root"},
-		"unknown owner":  {func() RemoteInput { i := smbInput("/srv/x", "p"); i.Owner = "carol"; return i }(), `"carol" is not a user`},
-		"smb1":           {func() RemoteInput { i := smbInput("/srv/x", "p"); i.Version = "1.0"; return i }(), "SMB1 is never used"},
-		"nfs password":   {RemoteInput{Remote: model.Remote{Protocol: model.RemoteNFS, Server: "192.0.2.1", Export: "/x", MountPoint: "/srv/x"}, Password: pw("p")}, "takes no password"},
+		"inside share":   {smbInput("/srv/media/inner/x", "p"), "is inside share media"},
+		"holds share":    {smbInput("/srv", "p"), "contains the folder of share media"},
+		"root owner":     {func() RemoteInput { i := smbInput("/srv/x", "p"); i.Owner = "root"; return i }(), "can't be owned by root"},
+		"unknown owner":  {func() RemoteInput { i := smbInput("/srv/x", "p"); i.Owner = "carol"; return i }(), `"carol" isn't a local user`},
+		"smb1":           {func() RemoteInput { i := smbInput("/srv/x", "p"); i.Version = "1.0"; return i }(), "isn't supported"},
+		"nfs password":   {RemoteInput{Remote: model.Remote{Protocol: model.RemoteNFS, Server: "192.0.2.1", Export: "/x", MountPoint: "/srv/x"}, Password: pw("p")}, "don't take a password"},
 		"password lines": {smbInput("/srv/x", "a\nb"), "one line"},
 		"outside":        {smbInput("/etc/x", "p"), ""},
 	} {
@@ -241,7 +241,7 @@ func TestRemoteAddRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = a.AddRemote(ctx, RemoteInput{Remote: model.Remote{Protocol: model.RemoteNFS, Server: "192.0.2.1", Export: "/x", MountPoint: "/srv/nfs"}})
-	wantCode(t, err, CodeInvalid, "cannot mount NFS folders yet", "nfs-")
+	wantCode(t, err, CodeInvalid, "can't mount NFS folders yet", "nfs-")
 	if v, _ := a.Remotes(ctx, true); v.Tools["nfs"].Installed || !v.Tools["smb"].Installed {
 		t.Errorf("tools %+v", v.Tools)
 	}
@@ -269,18 +269,18 @@ func TestRemoteShares(t *testing.T) {
 		return sh
 	}
 	_, err = a.CreateShare(ctx, 0, share("archive", "/srv/archive", true))
-	wantCode(t, err, CodeInvalid, "does not export an NFS mount again over NFS", "exports(5)")
+	wantCode(t, err, CodeInvalid, "an NFS mount from", "NFS can't re-export it")
 	_, err = a.CreateShare(ctx, 0, share("photos", "/srv/photos", true))
-	wantCode(t, err, CodeInvalid, "cannot export an SMB mount")
+	wantCode(t, err, CodeInvalid, "NFS can't export an SMB mount")
 	res, err := a.CreateShare(ctx, 0, share("photos", "/srv/photos", false))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "every file travels twice") {
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "Every file travels twice") {
 		t.Errorf("warnings %v", res.Warnings)
 	}
 	err = a.RemoveRemote(ctx, smb.ID)
-	wantCode(t, err, CodeInUse, "in use by share photos")
+	wantCode(t, err, CodeInUse, "is used by share photos")
 	if v, _ := a.Remotes(ctx, true); v.Remotes[1].ID != smb.ID || strings.Join(v.Remotes[1].Shares, ",") != "photos" {
 		t.Errorf("shares on it %+v", v.Remotes)
 	}
@@ -305,7 +305,7 @@ func TestRemoteShares(t *testing.T) {
 	for _, p := range h.Problems {
 		if p.Source == "remotes" {
 			levels[p.Key] = p.Level
-			if p.Key == "remote:"+smb.ID+":shares-down" && !strings.Contains(p.Message, "Share photos cannot be reached") {
+			if p.Key == "remote:"+smb.ID+":shares-down" && !strings.Contains(p.Message, "Share photos can't be reached") {
 				t.Errorf("message %q", p.Message)
 			}
 		}
