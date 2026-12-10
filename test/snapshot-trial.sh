@@ -447,6 +447,72 @@ check "the view has no schedule, and the snapshot is kept" jv shares/data/volume
 check "CLI: snapshot unschedule of a schedule that is off says so" sh -c '! diskyard snapshot unschedule data >/tmp/unsched.out 2>&1 && grep -q "no snapshot schedule set on this page" /tmp/unsched.out'
 check "the audit log has the page's changes" sh -c 'for a in snapshot.schedule.set snapshot.schedule.remove; do grep -rq "\"action\":\"$a\"" /var/lib/diskyard/ || { echo "no $a"; exit 1; }; done'
 
+echo "--- replication to another pool or disk, through diskyard-replicate@.service"
+# replrun NAME: run a replication now through the API, and wait for it
+replrun() {
+	want 202 POST "replications/$1/run" '' '' || return 1
+	for i in $(seq 60); do jv "replications/$1" 'd["lastRun"] and d["lastRun"]["outcome"] != "running" and not d["running"]' >/dev/null 2>&1 && return 0; sleep 2; done
+	echo "the run of $1 did not finish" >&2; return 1
+}
+export A KA
+btrfs subvolume create /srv/btr/copies >/dev/null
+check "API: replicate data (Btrfs, no snapshot schedule) to a folder on another filesystem" want 201 POST settings/replications '{"share":"data","target":{"path":"/srv/btr/copies"},"schedule":null,"limitKiB":0,"keep":null}'
+mkdir -p /srv/plain/copies
+check "Check it: a folder that is not a Btrfs subvolume is not ok, and says why" sh -c 'c=$(curl -s -o /tmp/rt.json -w "%{http_code}" -X POST -H "Authorization: Bearer $KA" -H "Content-Type: application/json" --data "{\"share\":\"data\",\"target\":{\"path\":\"/srv/plain/copies\"}}" $A/settings/replications/test); cat /tmp/rt.json >&2; test "$c" != 200 || python3 -c "import json,sys; sys.exit(1 if json.load(open(\"/tmp/rt.json\"))[\"ok\"] else 0)"'
+check "API: run it" replrun data
+check "the unit ran, and the run is ok" jv replications/data 'd["lastRun"]["outcome"] == "ok" and d["lastRun"]["unit"] == "diskyard-replicate@data.service" and len(d["lastRun"]["sent"]) >= 1'
+check "what it sent is a received, read-only subvolume in the copy's folder" sh -c 'n=$(curl -s -H "Authorization: Bearer $KA" $A/replications/data | python3 -c "import json,sys; print(json.load(sys.stdin)[\"lastRun\"][\"sent\"][-1])") && btrfs subvolume show "/srv/btr/copies/$n" | tee /dev/stderr | grep -E "Received UUID: +[0-9a-f-]{36}" && btrfs property get -ts "/srv/btr/copies/$n" ro | grep -qx ro=true'
+check "the snapshot it took to send is a daily one on the share" sh -c 'ls /srv/btrq/data/.snapshots | grep -q "^diskyard-daily_"'
+replrun data
+check "a second run is ok, and the copy is known" jv replications/data 'd["lastRun"]["outcome"] == "ok" and d["there"] is not None'
+# A subvolume of the next name that this share did not send: the run must
+# refuse and change nothing.
+n=$(date -u -d '+1 day' +diskyard-daily_%Y-%m-%d_00.00.00Z)
+btrfs subvolume create "/srv/btr/copies/$n" >/dev/null
+btrfs subvolume snapshot -r /srv/btrq/data "/srv/btrq/data/.snapshots/$n" >/dev/null
+before=$(ls /srv/btr/copies | sort | tr '\n' ' ')
+replrun data
+check "a subvolume on the copy that this share did not send: the run fails and says why" jv replications/data 'd["lastRun"]["outcome"] == "failed" and "was not received from this share" in d["lastRun"]["result"]'
+check "and nothing in the copy's folder changed" sh -c "test \"\$(ls /srv/btr/copies | sort | tr '\n' ' ')\" = '$before' && test \"\$(btrfs subvolume show /srv/btr/copies/$n | awk '/Received UUID/{print \$3}')\" = -"
+btrfs subvolume delete "/srv/btr/copies/$n" >/dev/null
+replrun data
+check "with it gone, the next run sends it and is ok again" jv replications/data "d['lastRun']['outcome'] == 'ok' and '$n' in d['lastRun']['sent']"
+
+if [ "$ZFS" = yes ]; then
+	zfs create ttank/copies
+	check "API: replicate media (ZFS) to ttank/copies/media" want 201 POST settings/replications '{"share":"media","target":{"dataset":"ttank/copies/media"},"schedule":null,"limitKiB":0,"keep":{"daily":3}}'
+	check "API: run it" replrun media
+	check "the first run is a full send through the unit, and ok" jv replications/media 'd["lastRun"]["outcome"] == "ok" and d["lastRun"]["unit"] == "diskyard-replicate@media.service" and len(d["lastRun"]["sent"]) >= 1'
+	check "the copy has the share's diskyard snapshots and is not mounted (-u)" sh -c 'zfs list -H -t snapshot -o name ttank/copies/media | tee /dev/stderr | grep -q "@diskyard-" && test "$(zfs get -H -o value mounted ttank/copies/media)" = no'
+	check "the share keeps a bookmark of what it sent" sh -c 'zfs list -H -t bookmark -o name ttank/media | tee /dev/stderr | grep -q "#diskyard-"'
+	check "the copy's other snapshots (not diskyard's) were not sent" sh -c '! zfs list -H -t snapshot -o name ttank/copies/media | grep -q autosnap'
+	s=$(take media) || s=
+	check "a snapshot by hand, then a run" replrun media
+	check "the run sent just that one, incrementally" jv replications/media "d['lastRun']['outcome'] == 'ok' and d['lastRun']['sent'] == ['$s']"
+	# Delete the snapshot the copy last got from the share: the bookmark is
+	# what the next incremental starts from.
+	zfs destroy "ttank/media@$s"
+	s2=$(take media) || s2=
+	replrun media
+	check "after the shared snapshot is deleted here, the bookmark carries the next incremental" jv replications/media "d['lastRun']['outcome'] == 'ok' and d['lastRun']['sent'] == ['$s2']"
+	# Write to the copy: the next run must refuse, never roll it back (-F).
+	zfs set mountpoint=/mnt/ttank/copies/media ttank/copies/media
+	zfs mount ttank/copies/media && echo changed >/mnt/ttank/copies/media/written-there && zfs umount ttank/copies/media
+	before=$(zfs list -H -t snapshot -o name ttank/copies/media | tr '\n' ' ')
+	take media >/dev/null
+	replrun media
+	check "a copy changed there: the run fails, says why and the ways out" jv replications/media 'd["lastRun"]["outcome"] == "failed" and "was changed" in d["lastRun"]["result"]'
+	check "and the copy was not rolled back: same snapshots, the file still there" sh -c "test \"\$(zfs list -H -t snapshot -o name ttank/copies/media | tr '\n' ' ')\" = '$before' && zfs mount ttank/copies/media && test -e /mnt/ttank/copies/media/written-there && zfs umount ttank/copies/media"
+	for i in $(seq 25); do curl -s -H "Authorization: Bearer $KA" "$A/health" | grep -q 'replication:media:failed' && break; sleep 2; done
+	check "and that is an alert" sh -c "curl -s -H 'Authorization: Bearer $KA' $A/health | grep -q 'replication:media:failed'"
+	zfs rollback "$(zfs list -H -t snapshot -o name -s creation ttank/copies/media | tail -1)"
+	replrun media
+	check "rolled back by hand, the next run is ok" jv replications/media 'd["lastRun"]["outcome"] == "ok"'
+	check "CLI: replicate list and show" sh -c 'diskyard replicate list | tee /dev/stderr | grep -q media && diskyard replicate show media | head -8'
+fi
+check "the audit log has the replication changes and runs" sh -c 'for a in replication.settings.add replication.run; do grep -rq "\"action\":\"$a\"" /var/lib/diskyard/ || { echo "no $a"; exit 1; }; done'
+journalctl --no-pager -u 'diskyard-replicate@*' | cut -d' ' -f5- | cut -c1-170 | tail -12 | note
+
 echo "--- the CLI"
 check "CLI: volume list" sh -c 'diskyard volume list | tee /dev/stderr | grep -q "archive *subvolume"'
 check "CLI: snapshot take and rm" sh -c 'n=$(diskyard snapshot take archive | grep -o "diskyard-manual_[0-9._-]*Z") && diskyard snapshot rm archive "$n" && ! test -e "/srv/btr/archive/.snapshots/$n"'
