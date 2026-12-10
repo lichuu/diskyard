@@ -1,14 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
-  import { fail, onLive } from '../lib/store.svelte';
+  import { fail, onLive, ui } from '../lib/store.svelte';
   import { ago, bytes, runtime } from '../lib/format';
   import type { Disk, LogicalVolume, Pool, PoolCheck, PoolMember, StorageReport } from '../lib/types';
   import DiskGuide from './DiskGuide.svelte';
   import PoolCare from './PoolCare.svelte';
+  import Remotes from './Remotes.svelte';
 
   let report = $state<StorageReport | null>(null);
   let busy = $state(false);
+  // Counts presses of Check again, so the folders from other servers look again too.
+  let rechecks = $state(0);
+  let remotesDown = $state(0);
 
   // quiet: a look for progress, which should not grey the button out.
   async function load(refresh = false, quiet = false) {
@@ -130,7 +134,7 @@
     <p>The disks in this server and the pools built on them.</p>
   </div>
   <div class="spacer"></div>
-  <button class="btn" type="button" disabled={busy} onclick={() => load(true)}>{busy && report ? 'Checking…' : 'Check again'}</button>
+  <button class="btn" type="button" disabled={busy} onclick={() => { rechecks++; load(true); }}>{busy && report ? 'Checking…' : 'Check again'}</button>
 </div>
 
 {#if !report}
@@ -139,7 +143,9 @@
   {#each report.problems as problem (problem)}
     <div class="notice"><strong>{problem}</strong></div>
   {/each}
-  {#if report.problems.length === 0}
+  {#if remotesDown > 0}
+    <div class="notice"><strong>{remotesDown === 1 ? 'A folder from another server is' : `${remotesDown} folders from other servers are`} not connected; see below.</strong></div>
+  {:else if report.problems.length === 0}
     <p class="allwell">No problems found{report.checkedAt ? `, checked ${ago(report.checkedAt)}` : ''}.</p>
   {/if}
 
@@ -246,5 +252,7 @@
     <p class="muted small footnote">{s.name}: {s.error || s.note}</p>
   {/each}
 {/if}
+
+{#if ui.session?.features?.remotes}<Remotes checks={rechecks} bind:down={remotesDown} />{/if}
 
 {#if guiding}<DiskGuide pool={guiding.pool} member={guiding.member} onclose={() => (guiding = null)} />{/if}

@@ -199,7 +199,7 @@ func fakeMountError(u map[string]string) string {
 	cifs := u["Type"] == "cifs"
 	switch {
 	case first == "offline" && cifs:
-		return "mount error(113): could not connect to " + server + "Unable to find suitable address."
+		return "mount error(113): could not connect to " + server + "\nUnable to find suitable address."
 	case first == "offline":
 		return "mount.nfs: Connection timed out"
 	case cifs:

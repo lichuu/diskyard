@@ -1068,3 +1068,25 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
   .perf-stats th[scope="row"] { grid-column: 1 / -1; padding: 0.35rem 0 0; }
   .perf-stats tbody td { padding-top: 0.1rem; }
 }
+
+/* ---------- folders from other servers (Remotes.svelte, RemoteForm.svelte) ---------- */
+.remotes-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin: 2rem 0 0.25rem; }
+.remotes-head h2.section { margin: 0; }
+.remotes-head .btn { margin-left: auto; }
+.remotes-intro { margin: 0 0 1rem; max-width: 46rem; }
+.pool.remote h3.path { min-width: 0; overflow-wrap: anywhere; font-size: var(--s0); }
+.pool.remote .from { overflow-wrap: anywhere; }
+.pool.remote .problem { margin: 0; overflow-wrap: anywhere; }
+.pool.remote .acts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.25rem; }
+.sub-section { margin: 1.5rem 0 0.25rem; font-size: var(--s0); }
+.members.outside li { overflow-wrap: anywhere; }
+.members.outside .tag { margin-left: auto; }
+.share .note.bad { color: var(--danger); }
+dialog.confirm:has(.remote-form) { width: min(38rem, calc(100vw - 2rem)); }
+.remote-form .remote-kind { margin-bottom: 1.25rem; }
+.remote-form .mountpoint .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
+.remote-form .mountpoint input { width: 100%; min-width: 0; }
+.remote-form .ownhint { margin: -0.75rem 0 1.25rem; }
+.remote-form label.check.tall input { flex: none; }
+.remote-form label.check.tall span { min-width: 0; }
+.remote-form .verdict { margin-top: -0.5rem; }
