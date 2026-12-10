@@ -1119,11 +1119,11 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
 .linkish { background: none; border: 0; padding: 0.3rem 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
 .mirror-form .modes { border: 0; padding: 0; margin: 0 0 1.25rem; display: grid; gap: 0.5rem; }
 .mirror-form .modes legend { font-weight: 600; font-size: var(--s-1); margin-bottom: 0.3rem; }
-.mirror-form .modes label.check { margin-bottom: 0; align-items: start; }
+dialog.confirm .mirror-form .modes label.check { margin-bottom: 0; align-items: start; }
 .mirror-form .modes label.check input { margin-top: 0.25rem; }
 .mirror-switch { display: grid; gap: 0.6rem; justify-items: start; padding: 0.8rem 1rem; margin-bottom: 1.25rem; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
 .mirror-switch p { margin: 0; }
-.mirror-switch label.check { margin-bottom: 0; }
+dialog.confirm .mirror-switch label.check { margin-bottom: 0; }
 @media (max-width: 600px) {
   .mirror-storage { padding: 0.8rem 1rem; }
   .mirror-form .source { grid-template-columns: minmax(0, 1fr); }

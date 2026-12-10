@@ -89,8 +89,9 @@ the copy cannot be read, and they are only in the rclone config.
 
 1. On the Backups page, press **Add a backup**, then **Mirror a folder to
    cloud storage**.
-2. Give it a name, and choose the folder. The folder must be inside the share
-   roots, and reached without a symbolic link.
+2. Give it a name, and choose the folder: a share's folder, or a folder
+   inside one, reached without a symbolic link. (A mirror in the config file
+   may name any folder inside the share roots.)
 3. Choose the storage, and type the path there, such as `bucket/folder`.
 4. Choose when it runs.
 5. Under **More**, you can set an upload limit and patterns to leave out,

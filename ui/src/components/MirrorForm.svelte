@@ -151,8 +151,8 @@
 
     <div class="source">
       <label class="field"><span>Folder</span>
-        <input type="text" bind:value={m.folder} spellcheck="false" autocomplete="off" placeholder={roots[0] ? `${roots[0]}/…` : '/srv/…'} />
-        <span class="hint">A folder on this server, inside {roots.join(', ') || 'the share roots'}.</span>
+        <input type="text" bind:value={m.folder} aria-label="Folder" spellcheck="false" autocomplete="off" placeholder={roots[0] ? `${roots[0]}/…` : '/srv/…'} />
+        <span class="hint">A share’s folder, or a folder inside one.</span>
       </label>
       <div class="acts"><button class="btn" type="button" onclick={() => (picking = true)} aria-label="Choose the folder">Choose…</button></div>
     </div>
@@ -166,11 +166,11 @@
         </select>
       </label>
       <label class="field"><span>Path there</span>
-        <input type="text" bind:value={m.path} spellcheck="false" autocomplete="off" placeholder="bucket/folder" />
+        <input type="text" bind:value={m.path} aria-label="Path there" spellcheck="false" autocomplete="off" placeholder="bucket/folder" />
       </label>
     </div>
     <p class="hint destline">
-      {#if destination}Copies to <span class="path">{destination}</span>. {/if}<button class="linkish" type="button" onclick={onaddremote}>Add B2 or S3 storage</button>; other providers are set up with <span class="path">rclone config</span>.
+      {#if m.remote && m.path.trim()}Copies to <span class="path">{destination}</span>.{' '}{/if}<button class="linkish" type="button" onclick={onaddremote}>Add B2 or S3 storage</button>; other providers are set up with <span class="path">rclone config</span>.
     </p>
 
     <fieldset class="modes">

@@ -316,6 +316,14 @@ func (a *App) rcloneView() (RcloneView, error) {
 	if err != nil {
 		return v, &Error{Code: CodeInternal, Msg: "The list of rclone remotes could not be read: " + a.Sys.Scrub(err.Error())}
 	}
+	// The fake host has no scheduler to make the first list; make it here.
+	if r == nil && v.Installed && a.Sys.Root != "" {
+		got, err := mirror.ListRemotes(context.Background(), a.Sys.Rclone, a.stateDir(), a.rcloneConfig(), a.now())
+		if err != nil {
+			return v, &Error{Code: CodeInternal, Msg: "The list of rclone remotes could not be saved: " + a.Sys.Scrub(err.Error())}
+		}
+		r = &got
+	}
 	if r != nil {
 		t := r.CheckedAt
 		v.CheckedAt, v.Version, v.Remotes, v.Error = &t, r.Version, r.Names, a.Sys.Scrub(r.Error)
