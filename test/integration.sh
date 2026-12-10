@@ -8,10 +8,13 @@
 # distribution's own restic, folder permissions checked with getfacl and
 # setfacl on a tmpfs share root with a second tmpfs mounted inside it,
 # the units of folders from other servers with systemd-escape and
-# systemd-analyze verify, and cloud mirrors with the distribution's own
-# rclone (a local remote defined by RCLONE_CONFIG_* variables). The test
-# binary is built once, statically, and copied into a throwaway
-# container per distribution, where it runs as root so it may create accounts.
+# systemd-analyze verify, cloud mirrors with the distribution's own
+# rclone (a local remote defined by RCLONE_CONFIG_* variables), and
+# replication's SSH against the distribution's own sshd on 127.0.0.1 (a
+# trusted key, an unknown and a changed one refused, hostile names arriving
+# whole). The test binary is built once, statically, and copied into a
+# throwaway container per distribution, where it runs as root so it may
+# create accounts.
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p .dev/gocache
@@ -25,12 +28,12 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/src/.dev/goc
 # fruit.so and streams_xattr.so in samba-vfs-modules (a Recommends, which
 # --no-install-recommends leaves out); Debian 13 ships them in samba itself.
 # acl: getfacl and setfacl, for the folder permissions test.
-apt_pkgs='samba smbclient avahi-daemon avahi-utils dbus restic acl systemd rclone'
+apt_pkgs='samba smbclient avahi-daemon avahi-utils dbus restic acl systemd rclone openssh-server openssh-client'
 # A mirror that is being updated answers 404 for a package its index just
 # named, so the install is tried up to three times.
 retry='r() { n=0; until "$@"; do n=$((n+1)); [ $n -lt 3 ] || return 1; sleep 20; done; }'
 apt_install() { echo "$retry; r sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $apt_pkgs $1 >/dev/null'"; }
-pacman_install="$retry; r sh -c 'pacman -Sy --noconfirm --needed samba smbclient avahi dbus restic acl systemd rclone >/dev/null'"
+pacman_install="$retry; r sh -c 'pacman -Sy --noconfirm --needed samba smbclient avahi dbus restic acl systemd rclone openssh >/dev/null'"
 # No systemd in the container: a private system bus and avahi-daemon are
 # started by hand, as root.
 daemons='mkdir -p /run/dbus && dbus-daemon --system --fork && avahi-daemon -D --no-drop-root --no-rlimits'

@@ -591,11 +591,13 @@ func (a *App) prepareBackupRestore(ctx context.Context, name, snapshot, p, to st
 	if err != nil {
 		return rec, req, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}
-	// A restore that has saved its finished record still holds the lock for
-	// a moment (its audit line); the next waits for it in runBackupRestore,
-	// so only a running record, or a lock with no finished record, refuses.
-	finished := old != nil && old.Outcome != RestoreRunning
-	if eff := a.effectiveBackupRestore(dir, old); eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) && !finished {
+	eff := a.effectiveBackupRestore(dir, old)
+	// A restore that has saved its end still holds the lock for a moment
+	// while it returns; give it that moment rather than refuse.
+	for i := 0; i < 40 && (eff == nil || eff.Outcome != RestoreRunning) && sched.Held(dir); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) {
 		return rec, req, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is going on; wait for it to finish, or stop it, then restore again.", b.Name)}
 	}
 	if old != nil {
@@ -710,8 +712,10 @@ func (a *App) runBackupRestore(ctx context.Context, name string, req backupResto
 			err = &Error{Code: code, Msg: rec.Result}
 		}
 		_ = os.Remove(filepath.Join(dir, backupStopFile))
-		save()
+		// The audit line first: once the record says the restore has
+		// ended, its line is in the audit log.
 		a.audit(actx, "backup.restore", backupRestoreTarget(b.Name, req.Snapshot, req.Path, where), err)
+		save()
 		a.forgetVolumes()
 		return &rec, err
 	}

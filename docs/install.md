@@ -95,7 +95,8 @@ The packages put the program in `/usr/bin` and the units in
 `/usr/local/bin` and `/etc/systemd/system`.
 
 On Arch, NFS needs `nfs-utils` and disk health needs `smartmontools`.
-Install them if you want either.
+Install them if you want either. Replication to another server needs the
+SSH client: `openssh` on Arch, `openssh-client` on Debian and Ubuntu.
 
 ## Behind a reverse proxy
 
@@ -379,6 +380,7 @@ is work for them.
 | `diskyard-maintenance@.service` | Runs pool scrubs, checks and syncs. |
 | `diskyard-volume@.service` | Makes ZFS datasets and Btrfs subvolumes, sets their limits, and takes or deletes a snapshot by hand. |
 | `diskyard-snapshot@.service` | Takes the scheduled snapshots and prunes the old ones. |
+| `diskyard-replicate@.service` | Sends a share's snapshots to another pool or another server. See [Replication](replication.md). Without it, Run now on a replication says the unit is missing. |
 | `diskyard-restore@.service` | Copies a file or folder back from a snapshot. Without it, Restore on the page says the unit is missing; `diskyard snapshot restore` still works. |
 | `diskyard-backup-restore@.service` | Gets a file or folder back from a restic backup into a share. Without it, Get files back on the page says the unit is missing; `diskyard backup restore` still works. |
 | `diskyard-remote@.service` | Adds, changes and removes [folders from other servers](remote-folders.md): writes their mount units and starts or stops them. Without it, the Storage page says the unit is missing; `diskyard remote` still works. |

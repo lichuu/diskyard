@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, asApiError } from '../lib/api';
-  import { canChange, confirm, fail, toast, onLive } from '../lib/store.svelte';
+  import { canChange, confirm, fail, toast, onLive, ui } from '../lib/store.svelte';
   import { ago, bytes } from '../lib/format';
   import type { BackupSetting, BackupSettings, BackupsView, BackupStatus } from '../lib/types';
   import BackupFiles from './BackupFiles.svelte';
   import BackupForm from './BackupForm.svelte';
   import BackupJob from './BackupJob.svelte';
   import Mirrors from './Mirrors.svelte';
+  import Replications from './Replications.svelte';
 
   let view = $state<BackupsView | null>(null);
   let asked = $state(false);
@@ -88,6 +89,13 @@
     choosing = false;
     addingMirror = true;
   }
+  // Replication is set up in its own form, in the section below.
+  let replicating = $state(false);
+  const canReplicate = $derived(!!ui.session?.features?.replication);
+  function replicate() {
+    choosing = false;
+    replicating = true;
+  }
 
   async function remove(x: BackupSetting) {
     const ok = await confirm(
@@ -132,6 +140,12 @@
       <button class="btn" type="button" onclick={addMirror} aria-describedby="add-mirror">Mirror a folder to cloud storage</button>
       <small id="add-mirror">A copy of one folder at B2, S3 or any rclone remote, kept up to date. Not a backup: it keeps no history.</small>
     </div>
+    {#if canReplicate}
+      <div class="choice">
+        <button class="btn" type="button" onclick={replicate} aria-describedby="add-replicates">Replicate a share’s snapshots to another server</button>
+        <small id="add-replicates">ZFS or Btrfs, to another server or pool. The copy keeps the share’s snapshots, and each run sends only what changed.</small>
+      </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -172,6 +186,7 @@
     {/if}
   </div>
   <Mirrors bind:adding={addingMirror} roots={settings?.shareRoots ?? []} />
+  {#if canReplicate}<Replications bind:adding={replicating} />{/if}
 {:else}
   {#if choosing}{@render chooser()}{/if}
   {#each view.problems ?? [] as p (p.key)}
@@ -231,6 +246,7 @@
   {/if}
 
   <Mirrors bind:adding={addingMirror} roots={settings?.shareRoots ?? []} />
+  {#if canReplicate}<Replications bind:adding={replicating} />{/if}
 
   {#if shares.length}
     <h2 class="section">Your shares</h2>

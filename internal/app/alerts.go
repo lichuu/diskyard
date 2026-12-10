@@ -40,9 +40,11 @@ var alertSources = map[string][]string{
 	// Snapshot schedules (volumes.go).
 	"snapshots": {"snapshot:"},
 	// Folders from other servers (remotes.go).
-	"remotes":  {"remote:"},
-	"services": {"service:"},
-	"files":    {"files:", "samba:"},
+	"remotes": {"remote:"},
+	// Replications (replication.go).
+	"replication": {"replication:"},
+	"services":    {"service:"},
+	"files":       {"files:", "samba:"},
 }
 
 // sourceOf names the source that owns key, "" for none.
@@ -213,12 +215,22 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 
 	// Folders from other servers: down, not answering, or something else
 	// mounted on them.
-	rp, rpending, rerr := a.remoteProblems(ctx, cached)
+	fp, fpending, ferr := a.remoteProblems(ctx, cached)
 	switch {
-	case rerr != nil:
-		g.failed["remotes"] = a.Sys.Scrub(rerr.Error())
-	case rpending != "":
-		g.pending["remotes"] = rpending
+	case ferr != nil:
+		g.failed["remotes"] = a.Sys.Scrub(ferr.Error())
+	case fpending != "":
+		g.pending["remotes"] = fpending
+	}
+	for _, p := range fp {
+		add(p.Key, p.Message)
+	}
+
+	// Replications: a share gone, a failed run, a start that failed, a
+	// copy more than twice its interval behind.
+	rp, rerr := a.replicationProblems(ctx)
+	if rerr != nil {
+		g.failed["replication"] = a.Sys.Scrub(rerr.Error())
 	}
 	for _, p := range rp {
 		add(p.Key, p.Message)

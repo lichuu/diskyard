@@ -11,7 +11,8 @@ license=('Apache-2.0')
 depends=('samba')
 optdepends=('nfs-utils: NFS shares'
             'smartmontools: disk health on the Storage page'
-            'rclone: cloud mirrors')
+            'rclone: cloud mirrors'
+            'openssh: replication to another server')
 install=diskyard.install
 # The binary is already stripped, and static.
 options=('!strip' '!debug')

@@ -104,6 +104,17 @@ commands:
                           from, never over it (-- before a PATH starting with a dash)
   snapshot restore-run SHARE
                           what diskyard-restore@SHARE.service runs (as root)
+  replicate list          every replication: the copy, when, last run, how far behind (--json)
+  replicate show SHARE    one replication, its problems and its last runs (--json)
+  replicate run SHARE     start a run now through diskyard-replicate@SHARE.service
+  replicate stop SHARE    stop the run going on; the next run goes on from there
+  replicate log SHARE     the end of the latest run's log
+  replicate key           print diskyard's public SSH key, making it if there is none
+  replicate trust HOST    show a server's host keys (--port N); with --fingerprint
+                          SHA256:..., trust the one you checked on the server itself
+  replicate remove SHARE  stop replicating a share set on the page; the copy stays
+  replicate run-unit SHARE
+                          what diskyard-replicate@SHARE.service runs (as root)
   user list [--json]      list the share users and who each one belongs to
   user add NAME           add a share user; the password is read as one line from stdin
   user passwd NAME        change a share user's password, read as one line from stdin
@@ -224,7 +235,7 @@ share add and share set:
 
 every command except version, help and demo takes --config (default ` + defaultConfig + `);
 status, share, folder, user, key, oauth, storage (but not storage health), backups, backup (but not backup run, verify or restore-run), clients, history, alerts,
-log, import, service, schedule, volume (but not volume do), remote (but not remote do), snapshot (but not snapshot run or restore-run) and mcp also take --dev DIR,
+log, import, service, schedule, volume (but not volume do), remote (but not remote do), snapshot (but not snapshot run or restore-run), replicate (but not replicate run-unit) and mcp also take --dev DIR,
 the fake host serve --dev uses
 `
 
@@ -296,6 +307,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.volume(rest)
 	case "remote":
 		err = c.remote(rest)
+	case "replicate":
+		err = c.replicate(rest)
 	case "clients":
 		err = c.clients(rest)
 	case "history":
@@ -477,6 +490,13 @@ func (c *cli) serve(args []string) error {
 	go a.RunSnapshots(ctx)
 	if a.HasSnapshotSchedules() && sys.Root == "" {
 		logger.Printf("snapshot schedules enabled: diskyard starts diskyard-snapshot@SHARE.service when a snapshot is due")
+	}
+	// Replications: each run goes through diskyard-replicate@SHARE.service
+	// (on the fake host, in this process), after each scheduled snapshot
+	// or at the replication's own times.
+	go a.RunReplications(ctx)
+	if a.HasReplications() && sys.Root == "" {
+		logger.Printf("replication enabled: diskyard starts diskyard-replicate@SHARE.service when a run is due")
 	}
 	// Alerts are sent by the long-running server alone: to the alerts
 	// block's destinations, and to every browser with notifications on,

@@ -96,6 +96,9 @@ The screenshots here are of the demo, so everything in them is sample data.
 - Keep a copy of a folder at Backblaze B2, S3 or any other rclone remote, on
   a schedule. A mirror is not a backup: it has no history. See
   [Cloud mirrors](docs/mirrors.md).
+- Send a share's snapshots to another pool or another server (ZFS or
+  Btrfs), each run sending only what changed. See
+  [Replication](docs/replication.md).
 
 All of these are set up on the Backups page, and snapshot schedules on each share.
 See [Backups](docs/backups.md).
@@ -172,7 +175,8 @@ The package installs Samba with it and starts nothing by itself.
         packaging/diskyard-maintenance@.service packaging/diskyard-volume@.service \
         packaging/diskyard-snapshot@.service packaging/diskyard-restore@.service \
         packaging/diskyard-backup-restore@.service packaging/diskyard-remote@.service \
-        packaging/diskyard-mirror@.service /etc/systemd/system/
+        packaging/diskyard-mirror@.service packaging/diskyard-replicate@.service \
+        /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable --now diskyard
 
@@ -199,6 +203,7 @@ The same pages are in the app, under Help, for the version you are running.
 | --- | --- |
 | [Installing diskyard](docs/install.md) | The units, the reverse proxy, the sandbox, single sign-on, the page as a phone app |
 | [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups and getting files back |
+| [Replication](docs/replication.md) | Copies of a share's snapshots on another server or pool, setting up the far server, what to do when the copy has changed |
 | [Cloud mirrors](docs/mirrors.md) | Copying a folder to cloud storage with rclone, the delete limit, what a failed run looks like |
 | [Datasets, limits and snapshots](docs/snapshots.md) | A dataset or subvolume per share, size limits, scheduled snapshots |
 | [Folder permissions](docs/permissions.md) | Owner, group and access lists of a folder, changing everything inside, what the warnings mean |

@@ -1197,3 +1197,33 @@ dialog.confirm .mirror-switch label.check { margin-bottom: 0; }
   .mirror-form .source { grid-template-columns: minmax(0, 1fr); }
   .mirror-form .source .acts { padding-top: 0; margin: -0.75rem 0 1.25rem; }
 }
+/* Replication: the cards of copies on another server (progress of a run),
+   the form's commands to run there and the host key to check, and the
+   one line on a share's snapshots. */
+.replintro { max-width: 46rem; margin: 0 0 1rem; }
+.repl p { overflow-wrap: anywhere; }
+.repl progress { width: 100%; max-width: 28rem; height: 0.5rem; margin-top: 0.4rem; accent-color: var(--smb); }
+.repl .job .facts dd span { overflow-wrap: anywhere; }
+.repl-form fieldset.where-to { gap: 0.4rem; margin-bottom: 1.25rem; }
+.repl-form fieldset.where-to legend { font-weight: 600; margin-bottom: 0.5rem; padding: 0; }
+.repl-form fieldset.where-to label.check { margin-bottom: 0; }
+.repl-form h3.small { margin: 1.25rem 0 0.5rem; font-size: var(--s0); }
+.repl-form p.small { margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+.repl-form code { font-family: var(--mono); font-size: var(--s-1); overflow-wrap: anywhere; }
+.replsteps { margin: 0 0 1rem; padding-left: 1.3rem; display: grid; gap: 0.75rem; font-size: var(--s-1); }
+.replsteps .cmd { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.5rem; margin-top: 0.35rem; }
+.replsteps .cmd code { display: block; padding: 0.45rem 0.6rem; background: var(--sunken); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; word-break: break-all; }
+.repl-form .fingerprint code { display: inline-block; padding: 0.35rem 0.6rem; background: var(--sunken); border: 1px solid var(--line); border-radius: 4px; word-break: break-all; }
+.repl-form .notice-line { padding: 0.6rem 0.8rem; border-left: 4px solid var(--smb); background: var(--sunken); border-radius: 0 5px 5px 0; }
+.notice.bad-notice { border-left-color: var(--danger); margin: 0 0 0.75rem; font-size: var(--s-1); }
+.replline { margin: 0.25rem 0 0; overflow-wrap: anywhere; }
+.joblog .loghead { margin: 1.5rem 0 0.5rem; font-size: var(--s0); }
+/* The empty Backups page's three choices: its grid column follows the
+   screen, not the widest choice. */
+.empty { grid-template-columns: minmax(0, 1fr); }
+.replline a { white-space: nowrap; display: inline-block; padding-block: 0.2rem; }
+@media (max-width: 600px) {
+  .replsteps { padding-left: 1rem; }
+  .replsteps .cmd { grid-template-columns: minmax(0, 1fr); }
+  .replsteps .cmd .btn { justify-self: start; }
+}

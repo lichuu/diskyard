@@ -1,0 +1,40 @@
+[Unit]
+Description=diskyard: replication of share %i
+After=network-online.target zfs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# %i is the share's name in lower case. The diskyard daemon starts this
+# unit after each scheduled snapshot of the share, or at the replication's
+# own times (systemctl start --no-block diskyard-replicate@SHARE.service);
+# "Run now" on the Backups page and "diskyard replicate run SHARE" do the
+# same. A run sends the share's snapshots that the copy lacks, with zfs
+# send | zfs receive or btrfs send | btrfs receive, piped through diskyard,
+# to another pool here or over ssh to another server, with diskyard's own
+# key and known_hosts in its secrets directory, never root's ~/.ssh.
+ExecStart=/usr/local/bin/diskyard replicate run-unit --config /etc/diskyard/config.json %i
+# A first copy may take days; never time it out. A stop sends SIGTERM to
+# diskyard only (KillMode=mixed): it stops the send, ssh and the receive,
+# which keeps what has arrived (ZFS resumes from there; Btrfs starts that
+# snapshot again), records the run as stopped, then exits. SIGKILL follows
+# after TimeoutStopSec.
+TimeoutStartSec=infinity
+KillMode=mixed
+TimeoutStopSec=2min
+# Stay out of the way of the shares.
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+
+# Little sandboxing, on purpose, as in diskyard-backup@.service: zfs send
+# and receive and the Btrfs send and receive ioctls need CAP_SYS_ADMIN and
+# the host's mounts (no mount namespace: a received Btrfs subvolume and a
+# snapshot taken here must be the host's own), ssh needs the network, and a
+# copy on this server may be on any pool. What a run does is fixed by
+# diskyard (internal/repl allows only a short list of commands, each in one
+# shape); which share goes where is decided by the config or an admin on
+# the page.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes

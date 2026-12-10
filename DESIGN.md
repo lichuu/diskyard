@@ -4959,6 +4959,246 @@ before cutting the id to 8 characters, for every kind. It used to cut first,
 so part of a secret could slip through. The full ids are kept (unexported)
 for this, and covered by `TestSecretIDRedactedBeforeTruncation`.
 
+## Replication to another server
+
+Replication keeps a copy of a share's snapshots on another pool or another
+server: `zfs send | zfs receive` for a ZFS dataset, `btrfs send | btrfs
+receive` for a Btrfs subvolume. Each run sends only what changed since the
+last one; the copy has the same history of snapshots as the share and is
+only as good as the last run. The code is `internal/repl` (commands, plan,
+run, SSH, state, the fake), `internal/app/replication.go` (views,
+scheduler, problems) and `internal/app/replsettings.go` (the page's
+settings, keys, trust, set-up, test).
+
+Not in scope: receiving copies as a managed feature, whole pools,
+syncoid or sanoid, promoting a copy or failing over, mbuffer and
+compression of the stream.
+
+### Which shares
+
+Only a share whose folder is a ZFS dataset or a Btrfs subvolume of its own
+(`Volume.Snapshottable`). Any other share is refused with one sentence
+(`repl.NotReplicable`): it has no snapshots to send; keep a copy with a
+backup. The copy suits the folder (`repl.TargetMismatch`): a dataset's copy
+is a dataset, a subvolume's goes in a Btrfs subvolume, and a copy on this
+server is never the share's own dataset or folder, inside it or above it.
+
+### Config
+
+`replications` in the config file, one entry per share; the page's are in
+`settings.json`'s `replications` section, and the config file's entry wins
+by share name (the page's is then not in use, as with backups).
+
+```json
+"replications": [{
+  "share": "media",
+  "target": {"host": "backup.example.com", "port": 22, "user": "diskyard",
+             "dataset": "tank/copies/media"},
+  "schedule": {"at": "01:00", "days": ["mon"]},
+  "limit_kib": 20480,
+  "keep": {"hourly": 24, "daily": 14, "weekly": 8, "monthly": 12}
+}]
+```
+
+- `target.host` empty is this server (then no `port` or `user`); exactly
+  one of `dataset` (ZFS) and `path` (Btrfs) is set. `user` is required for
+  another server (the page fills in `diskyard`); a Btrfs copy on another
+  server needs `root`, since `btrfs receive` does.
+- Validation (`system.ValidateReplications`, `internal/model`): the share a
+  valid name; the host a DNS name or an IP literal, never starting with a
+  dash, no white space or control characters (`ValidateReplHost`); the port
+  1 to 65535; the user lower-case letters, digits, `_` and `-`, starting
+  with a letter or `_`, at most 32 (`ValidateSSHUser`); the dataset by ZFS's
+  own rules, with a parent, never a pool's root (`ValidateZFSDataset`); the
+  Btrfs folder absolute, in its simplest form, not `/`, no control
+  characters (`ValidateBtrfsTarget`). Spaces and other characters a dataset
+  or folder may have are allowed: every far argument is single-quoted
+  (`model.ShellQuote`) and every local one is its own argv word. The unit
+  tests feed hostile names (quotes, `$(...)`, `;`, newlines, leading
+  dashes) to the validators and to the quoting, and the command allowlist
+  (`repl.CheckCommand`) checks each argv before it runs.
+- `schedule` absent: the replication runs after each scheduled snapshot of
+  the share (the run starts when the share's snapshot run has finished ok
+  or with a warning, with a snapshot the scheduler has not yet replicated
+  after). A share with no snapshot schedule then runs daily at 03:00, and
+  the page says so. `schedule` present: the backup job schedule's shape and
+  `sched.Due`, catch-up included.
+- `keep` absent keeps everything sent on the copy. Present, it prunes the
+  copy by the snapshot keep rule's shape, over the snapshots diskyard sent
+  only (by name and ZFS guid, or Btrfs received UUID), never the newest one
+  both sides have; it needs `destroy` in the far account's `zfs allow`.
+- `limit_kib` caps the stream in the Go pipe (an average since the start,
+  in chunks of a tenth of a second); 0 is no limit.
+
+### SSH, owned by diskyard
+
+- diskyard's own ed25519 key: `ssh-keygen -q -t ed25519 -N '' -C
+  diskyard-replication -f <secrets>/replication_ed25519`, made when the page
+  shows the set-up steps or by `diskyard replicate key` (audited
+  `replication.key`). The private key is 0600 in the secrets directory; the
+  trusted host keys are `<secrets>/replication_known_hosts`. Root's
+  `~/.ssh` is never read or written.
+- Every ssh: `ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=yes -o
+  UserKnownHostsFile=<file> -o GlobalKnownHostsFile=/dev/null -o
+  UpdateHostKeys=no -o CheckHostIP=no -o IdentitiesOnly=yes -o
+  IdentityAgent=none -o ConnectTimeout=15 -o ServerAliveInterval=30 -o
+  ServerAliveCountMax=4 -o LogLevel=ERROR -T -x -a -i <key> -p PORT -l USER
+  -- HOST 'env' 'PATH=...' 'zfs' ...`. No shell on this side (argv to
+  `exec`); on the far side every word is single-quoted, so the far
+  account's login shell must be POSIX.
+- Trust: the page (or `diskyard replicate trust HOST`) runs `ssh-keyscan
+  -T 10 -t ed25519,ecdsa,rsa -p PORT -- HOST` and shows each key's SHA256 fingerprint. The admin
+  checks it on the server and trusts it; trusting scans again and keeps a
+  key only if the server still offers the very fingerprint shown (audited
+  `replication.trust`). A changed key is a hard failure of every run and of
+  the test: it is never accepted on its own, and the page warns, shows the
+  old fingerprint and asks before trusting a new one.
+- Set-up steps the page shows (`repl.Setup`), exact commands with the real
+  key: `useradd --system --create-home --shell /bin/sh --password '*' USER`
+  (a password that matches nothing but is not `!`, which sshd without PAM
+  refuses); the key installed as `restrict ssh-ed25519 ...` in the account's
+  `authorized_keys`; `zfs create -p PARENT`; and `zfs allow -u USER
+  create,mount,receive PARENT` (`zfs-allow(8)`, `zfs-receive(8)`: `receive`
+  to receive, `create` to make the copy's dataset, `mount` which `receive`
+  needs; `destroy` too when the copy is pruned). Btrfs: `btrfs subvolume
+  create PATH`, and the page says honestly that the account is root.
+
+### A ZFS run
+
+1. Look: the share's dataset and encryption, its snapshots and bookmarks;
+   the copy's dataset, its `receive_resume_token` and its snapshots.
+2. A share without a snapshot schedule: take `diskyard-daily_<UTC>` under the
+   share's snapshot lock, so the pruner treats it like the others.
+3. A resume token: `zfs send -t TOKEN | zfs receive -u -s TARGET`, then go on.
+4. Plan (`repl.Plan`): the newest snapshot both sides have is found by guid,
+   not name. None on a new copy: send the oldest diskyard snapshot in full,
+   then each newer one with `-i` (only diskyard's own snapshots, so the
+   copy's history matches the share's schedule). Diverged (the copy has
+   snapshots after the common one, has no snapshot in common, or exists
+   with none): fail with one sentence and the two ways out (roll the copy
+   back there, or a new target), and change nothing; there is no `-F`,
+   ever. A copy written to since its newest snapshot is found when `zfs
+   receive` refuses the stream, and is worded the same way.
+5. Send: `zfs send -L -e -c [-i BASE] SNAP`, or `-w` (raw) for an
+   encrypted dataset, piped in Go to `zfs receive -u -s TARGET` (unmounted,
+   resumable). The pipe (`repl.Pipe`) keeps both exit codes and both stderr,
+   counts bytes against `zfs send -n -P`'s estimate for progress, and applies
+   the limit.
+6. After each send: `zfs bookmark SNAP SHARE#NAME`, and the bookmark before
+   it is destroyed. The next run can start from the bookmark even once the
+   snapshot is pruned here; bookmarks, not holds, so the share's own pruner
+   is never blocked. A snapshot this run took itself, and earlier ones it
+   took, are removed once the copy has a newer one.
+7. Prune the copy when `keep` is set.
+
+A stopped run (`SIGTERM` to the unit) leaves the receive's partial state
+on the copy; the next run resumes it. Outcomes: `ok`, `warning` (sent, but
+pruning or removing its own snapshot did not fully succeed), `failed`,
+`stopped`.
+
+### A Btrfs run
+
+`btrfs send -q [-p PARENT] SNAP | btrfs receive DIR`. The parent is the
+newest share snapshot whose UUID is the received UUID of a read-only
+subvolume in DIR; with none, the first send is full. A subvolume in DIR
+of the same name that did not come from the share is a divergence, as
+above.
+
+### Units and state
+
+- `packaging/diskyard-replicate@.service`: oneshot, `ExecStart=diskyard
+  replicate run-unit --config /etc/diskyard/config.json %i`,
+  `KillMode=mixed`, `TimeoutStopSec=2min`, idle IO, batch CPU, Nice 10,
+  `NoNewPrivileges`. No mount namespace or `ProtectHome`: it runs `zfs` and
+  `btrfs` against the pools and ssh with its own files. One run per share
+  (a lock in the state directory).
+- The web service only starts units (`systemctl start --no-block`) and
+  reads state; on the fake host the run is a goroutine.
+- State per share in `<state>/replication/<share>/`: `run.json` (the run
+  going on or the last, with its progress), `history.json` (the last 50),
+  `copy.json` (what was sent, by name and guid, the newest, the snapshots
+  runs took), `scheduler.json` and `run.log`.
+
+### Status, problems, alerts
+
+Each replication's view: the last run, whether one runs now, the next run,
+the newest snapshot here that the copy should have and the copy's newest,
+how far the copy is behind (`behindSeconds`), whether the share is sent raw,
+whether the server is trusted, a start error, and its problems. The alert
+source is `replication` (key prefix `replication:`, between `snapshots` and
+`services`); all degraded:
+
+- `replication:SHARE:failed`: the last run failed (its sentence);
+- `replication:SHARE:behind`: the copy is more than twice its interval
+  behind the share (the share's smallest snapshot period, or the longest
+  gap in the replication's own schedule), and no run is going on;
+- `replication:SHARE:start-failed`: the unit could not be started;
+- `replication:SHARE:missing`: an entry for a share that is gone;
+- `replication:settings`: the page's replications could not be read (the
+  config file's still run).
+
+A stopped run is not a problem. `diskyard_problems{source="replication"}`
+counts them.
+
+### API, command line, MCP
+
+- `GET /api/replications`, `GET /api/replications/{share}` (404 when the
+  share is not replicated), `GET .../history` (`{runs}`), `GET .../log`;
+  `POST .../run` (202; audited `replication.run`) and `POST .../stop` (202;
+  `replication.stop`).
+- Admin only, never an app's OAuth token, like the backup settings:
+  `POST /api/settings/replications`, `PUT` and `DELETE
+  /api/settings/replications/{share}` (`replication.settings.add`,
+  `.change`, `.remove`; remove refuses while a run goes on and leaves the
+  copy), `POST /api/settings/replications/setup` (the steps; may make the
+  key), `.../test` (signs in as a run would, asks `zfs version` or `btrfs
+  version` there and looks for the parent dataset or the subvolume; sends
+  nothing), `.../scan` and `.../trust` (`{host, port, fingerprint}`).
+- Live event `replication` (`{"share": ...}`): set up, changed, removed, a
+  run started, moved on or ended.
+- Command line: `diskyard replicate list|show SHARE|run SHARE|stop SHARE|log
+  SHARE|key|trust HOST [--port N] [--fingerprint SHA256:...]|remove SHARE`,
+  and `run-unit SHARE` (what the unit runs; refuses `--dev`). All but
+  `run-unit` take `--dev DIR`.
+- MCP: `get_replications` (read) and `run_replication` (a change).
+- A run's audit line is `replication.finished` by `diskyard` via
+  `replication`.
+
+### The page
+
+Backups page, "Copies on another server": a card per replication, admins
+add through the add choices ("Replicate a share's snapshots to another
+server", a form in three steps: what and where, when, set it up there).
+A share's snapshot dialog says in one line where it is replicated. Viewers
+see the cards without buttons. Help: `docs/replication.md`.
+
+### Dev and demo
+
+- Dev: `replications.json` beside the other config parts, and
+  `replication.json`, the fake world (`repl.FakeExec`): far servers with
+  host keys, datasets and folders, speeds, `unreachable`, `refuseKey`, a
+  `modified` copy, and this server's bookmarks. Every command a run makes,
+  ssh and the quoted far command included, is played there and streamed
+  through the real pipe, so first runs, incrementals, a stop and a resume,
+  a changed copy, a changed host key and an unreachable server are the
+  run's own code. A far server asked for its key for the first time gets
+  one. The fake host's SSH files are in `<root>/replication-keys`.
+- Demo: media replicated to `diskyard@backup.example.com:tank/copies/media`,
+  healthy, with twelve runs of history; reset restores it. Its settings are
+  config-level, so the page cannot change them ("This demo keeps its sample
+  replication...").
+
+### Decisions
+
+- After each scheduled snapshot is the default: the copy is then at most
+  one snapshot behind and no second schedule needs keeping in step. A share
+  without a snapshot schedule falls back to daily at 03:00, and each run
+  takes its own snapshot.
+- Bookmarks, not holds: a hold would stop the share's pruner.
+- The web service runs `ssh-keyscan`, `ssh-keygen` and the test itself
+  (they are short); runs go through the unit.
+- The far account gets `--password '*'`, not a locked password.
+
 ## Routine operations (`internal/maint`)
 
 diskyard scrubs a ZFS pool, checks an md array and syncs and scrubs

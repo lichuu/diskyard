@@ -385,6 +385,9 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 	for p, h := range s.mirrorRoutes() {
 		r[p] = h
 	}
+	for p, h := range s.replicationRoutes() {
+		r[p] = h
+	}
 	return r
 }
 
@@ -873,6 +876,9 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 		case mirrorSettingsRoutes[pattern] && p.oauth && !reading:
 			refuse("an app's token", "Cloud mirrors and their storage keys are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
 			return
+		case replicationSettingsRoutes[pattern] && p.oauth:
+			refuse("an app's token", "Replications and trusted servers are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			return
 		case oauthRoutes[pattern] && p.key:
 			refuse("a key or token", "Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token.")
 			return
@@ -961,7 +967,7 @@ func (s *Server) features() map[string]bool {
 		"smbOptions": true, "smbPresets": true, "import": true, "disconnect": true, "serviceStart": true,
 		"schedulePreview": true, "testSSH": s.App.HasJobs(), "shareAudit": true,
 		"volumes": true, "snapshots": true, "previousVersions": true, "nfsSnapshots": true, "oauth": s.oauthOn(),
-		"timeMachine": true, "remotes": true}
+		"timeMachine": true, "remotes": true, "replication": true}
 }
 
 // handleHealth is the overall answer: 200 with the status, or with

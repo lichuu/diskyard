@@ -38,6 +38,9 @@ const (
 	// snapshot taken or deleted, a limit set, a scheduled run started or
 	// ended). Data {"share": "media"}.
 	EventSnapshots = "snapshots"
+	// EventReplication: a replication was set up, changed or removed, or
+	// one of its runs started or ended. Data {"share": "media"} or {}.
+	EventReplication = "replication"
 	// EventResync: events were dropped because this subscriber fell
 	// behind; fetch everything again. Data {}. Made by Subscription.Take,
 	// never published.

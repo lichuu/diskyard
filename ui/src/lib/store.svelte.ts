@@ -122,8 +122,8 @@ export function fail(err: unknown) {
 
 // ---- live updates: one stream from the server says what changed ----
 
-export type Topic = 'state' | 'backups' | 'alerts' | 'storage' | 'clients' | 'push' | 'snapshots';
-const topics: Topic[] = ['state', 'backups', 'alerts', 'storage', 'clients', 'push', 'snapshots'];
+export type Topic = 'state' | 'backups' | 'alerts' | 'storage' | 'clients' | 'push' | 'snapshots' | 'replication';
+const topics: Topic[] = ['state', 'backups', 'alerts', 'storage', 'clients', 'push', 'snapshots', 'replication'];
 
 // onLive runs fn when the server says that part changed; a page calls it
 // while it is shown and calls what it returns when it goes away.
@@ -171,7 +171,7 @@ function listen() {
     if (typeof n === 'number') showProblems(n);
     tell('alerts');
   });
-  for (const t of ['backups', 'storage', 'clients', 'push', 'snapshots'] as Topic[]) es.addEventListener(t, () => tell(t));
+  for (const t of ['backups', 'storage', 'clients', 'push', 'snapshots', 'replication'] as Topic[]) es.addEventListener(t, () => tell(t));
   es.addEventListener('resync', () => {
     refresh();
     topics.forEach(tell);
