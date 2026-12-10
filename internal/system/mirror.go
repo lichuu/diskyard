@@ -46,8 +46,10 @@ type MirrorConfig struct {
 	LimitUploadKiB int      `json:"limit_upload_kib,omitempty"`
 	Excludes       []string `json:"excludes,omitempty"`
 	// EnvFile and Heartbeat: where each run reports, as a backup job's
-	// heartbeat (config file only). The env file's variables are read for
-	// the heartbeat alone; none of them is given to rclone.
+	// heartbeat (config file only). Of the env file's variables, rclone is
+	// given the RCLONE_CONFIG_<REMOTE>_<KEY> ones that RcloneEnvOK allows
+	// (any other RCLONE_ variable is an error); the rest are the
+	// heartbeat's.
 	EnvFile   string        `json:"env_file,omitempty"`
 	Heartbeat *JobHeartbeat `json:"heartbeat,omitempty"`
 }

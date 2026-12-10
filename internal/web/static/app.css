@@ -1093,3 +1093,39 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
   .bsnaps .holds:empty { display: none; }
   .bsnaps .act { grid-column: 2; grid-row: 1 / 4; }
 }
+
+/* Cloud mirrors, under the backups: the card's route and check, the storage
+   list, and the forms' destination, mode and switch-to-mirror check. */
+.mirror-intro { max-width: 46rem; margin: -0.25rem 0 1rem; }
+.mirror-route { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 0.5rem; overflow-wrap: anywhere; }
+.mirror-route .path { min-width: 0; }
+.job .mirror-allow { margin: 0; }
+.mirror-check summary, .mirror-storage summary { cursor: pointer; font-size: var(--s-1); padding-block: 0.3rem; overflow-wrap: anywhere; }
+.mirror-items { width: 100%; border-collapse: collapse; font-size: var(--s-1); margin-top: 0.5rem; }
+.mirror-items th { text-align: left; font-weight: 600; color: var(--muted); padding: 0 0.75rem 0.4rem 0; }
+.mirror-items td { padding: 0.35rem 0.75rem 0.35rem 0; border-top: 1px solid var(--line); vertical-align: top; }
+.mirror-items td:first-child, .mirror-items td:last-child { white-space: nowrap; }
+.mirror-items td.path { overflow-wrap: anywhere; width: 100%; }
+.mirror-storage { margin-top: 1.25rem; padding: 0.9rem 1.25rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.mirror-storage > p { margin: 0.5rem 0; }
+.mirror-remotes { list-style: none; margin: 0 0 0.75rem; padding: 0; }
+.mirror-remotes li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; padding: 0.4rem 0; border-top: 1px solid var(--line); font-size: var(--s-1); }
+.mirror-remotes .name { font-weight: 600; overflow-wrap: anywhere; }
+.mirror-remotes .spacer { flex: 1; }
+.mirror-storage .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.mirror-form .source { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 0.5rem; }
+.mirror-form .source .acts { padding-top: 1.55rem; }
+.mirror-form .destline { margin: -0.75rem 0 1.25rem; overflow-wrap: anywhere; }
+.linkish { background: none; border: 0; padding: 0.3rem 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+.mirror-form .modes { border: 0; padding: 0; margin: 0 0 1.25rem; display: grid; gap: 0.5rem; }
+.mirror-form .modes legend { font-weight: 600; font-size: var(--s-1); margin-bottom: 0.3rem; }
+.mirror-form .modes label.check { margin-bottom: 0; align-items: start; }
+.mirror-form .modes label.check input { margin-top: 0.25rem; }
+.mirror-switch { display: grid; gap: 0.6rem; justify-items: start; padding: 0.8rem 1rem; margin-bottom: 1.25rem; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
+.mirror-switch p { margin: 0; }
+.mirror-switch label.check { margin-bottom: 0; }
+@media (max-width: 600px) {
+  .mirror-storage { padding: 0.8rem 1rem; }
+  .mirror-form .source { grid-template-columns: minmax(0, 1fr); }
+  .mirror-form .source .acts { padding-top: 0; margin: -0.75rem 0 1.25rem; }
+}

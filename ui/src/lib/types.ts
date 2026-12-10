@@ -681,6 +681,98 @@ export interface BackupsView {
   shares: { name: string; path: string; backups: string[] | null; coverageKnown: boolean }[] | null;
 }
 
+// ---- cloud mirrors (GET /api/mirrors; settings admin only) ----
+
+export interface MirrorCounts { new: number; updated: number; deleted: number; deletesRefused: number; bytes: number; errors: number }
+
+export interface MirrorProgress {
+  bytes: number; totalBytes: number; transfers: number; totalTransfers: number; checks: number; totalChecks: number;
+  deletes: number; speedBytes: number; etaSeconds: number | null; percent: number | null;
+}
+
+// One run or check of a mirror.
+export interface MirrorRecord {
+  kind: 'run' | 'check';
+  trigger: 'schedule' | 'manual' | 'catch-up' | string;
+  by: string;
+  unit: string;
+  mode: 'copy' | 'mirror';
+  source: string;
+  destination: string;
+  maxDelete: number;
+  allowDeletes: number;
+  started: string;
+  finished: string | null;
+  outcome: 'running' | 'ok' | 'failed' | 'refused' | 'stopped';
+  step: string;
+  result: string;
+  error: string;
+  durationSeconds: number;
+  progress: MirrorProgress | null;
+  counts: MirrorCounts | null;
+  items: { action: 'copy' | 'update' | 'delete' | string; name: string; size: number }[] | null;
+  moreItems: number;
+  fingerprint: string;
+  heartbeatError: string;
+}
+
+export interface MirrorView {
+  name: string;
+  origin: 'config' | 'page';
+  mode: 'copy' | 'mirror';
+  folder: string;
+  destination: string;
+  remote: string;
+  schedule: JobSchedule;
+  nextRun: string | null;
+  maxDelete: number | null;
+  limitUploadKiB: number;
+  excludes: string[] | null;
+  heartbeat: { kind: string } | null;
+  running: boolean;
+  runningKind: '' | 'run' | 'check';
+  lastRun: MirrorRecord | null;
+  lastCheck: MirrorRecord | null;
+  checkCurrent: boolean;
+  lastOk: string | null;
+  stale: boolean;
+  startError: string;
+  error: string;
+}
+
+export interface PageRemote { name: string; kind: 'b2' | 's3'; provider: string; endpoint: string; region: string; usedBy: string[] | null }
+
+export interface MirrorsView {
+  mirrors: MirrorView[] | null;
+  rclone: { installed: boolean; version: string; minVersion: string; remotes: string[] | null; checkedAt: string | null; error: string };
+  pageRemotes: PageRemote[] | null;
+  shadowed: string[] | null;
+  problems: { key: string; message: string }[] | null;
+  error: string;
+}
+
+export interface MirrorInput {
+  name: string;
+  folder: string;
+  destination: string;
+  mode: 'copy' | 'mirror';
+  schedule: ScheduleInput;
+  maxDelete: number | null;
+  limitUploadKiB: number;
+  excludes: string[];
+}
+
+export interface RemoteSetting { name: string; kind: 'b2' | 's3'; provider: string; endpoint: string; region: string; keys: Record<string, boolean> }
+
+export interface MirrorSettings {
+  mirrors: (MirrorInput & { shadowed: boolean })[] | null;
+  remotes: RemoteSetting[] | null;
+  configNames: string[] | null;
+  shareRoots: string[] | null;
+  s3Providers: string[] | null;
+  defaultMaxDelete: number;
+}
+
 // ---- connected clients (GET /api/clients) ----
 
 export interface ClientsReport {
