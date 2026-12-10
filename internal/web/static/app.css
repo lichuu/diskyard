@@ -1097,6 +1097,8 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
 /* Cloud mirrors, under the backups: the card's route and check, the storage
    list, and the forms' destination, mode and switch-to-mirror check. */
 .mirror-intro { max-width: 46rem; margin: -0.25rem 0 1rem; }
+/* The add-a-backup choices, now three, wrap inside the empty Backups page. */
+.empty:has(> .addchoice) { grid-template-columns: minmax(0, 1fr); }
 .mirror-route { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 0.5rem; overflow-wrap: anywhere; }
 .mirror-route .path { min-width: 0; }
 .job .mirror-allow { margin: 0; }
@@ -1108,6 +1110,7 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
 .mirror-items td.path { overflow-wrap: anywhere; width: 100%; }
 .mirror-storage { margin-top: 1.25rem; padding: 0.9rem 1.25rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 .mirror-storage > p { margin: 0.5rem 0; }
+.mirror-storage > p a, .mirror-form > p a, .remote-form > p a, .mirror-form .notice a { display: inline-block; padding-block: 0.3rem; }
 .mirror-remotes { list-style: none; margin: 0 0 0.75rem; padding: 0; }
 .mirror-remotes li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; padding: 0.4rem 0; border-top: 1px solid var(--line); font-size: var(--s-1); }
 .mirror-remotes .name { font-weight: 600; overflow-wrap: anywhere; }
