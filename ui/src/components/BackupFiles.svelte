@@ -144,7 +144,7 @@
 
 <Modal kind="joblog" label={`Restore files from ${backup}`} {onclose}>
   <div class="bar">
-    <h2>Restore files from {backup}</h2>
+    <h2>Restore from {backup}</h2>
     <div class="spacer"></div>
     <button class="btn quiet" type="button" onclick={onclose}>Close</button>
   </div>

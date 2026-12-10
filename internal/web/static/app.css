@@ -741,6 +741,9 @@ dialog:focus { outline: 0; }
   dialog .bar > .btn:last-child { order: -1; margin-left: -0.5rem; }
   dialog .bar > .spacer { display: none; }
   dialog .bar { gap: 0.5rem; }
+  /* A title beside Close has little room: smaller, and if it must wrap, in
+     two even lines rather than one long and one short. */
+  dialog .bar h2 { font-size: 1.2rem; line-height: 1.25; min-width: 0; text-wrap: balance; overflow-wrap: anywhere; }
 }
 dialog { --edge: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px)); }
 dialog.editor, dialog.joblog { max-height: calc(100dvh - 2rem - 2 * var(--edge)); }

@@ -257,10 +257,10 @@
   </div>
 {/snippet}
 
-<Modal kind="editor" label={`Who can open ${path}`} {onclose}>
+<Modal kind="editor" label={`Permissions of ${path}`} {onclose}>
   <form method="dialog" novalidate onsubmit={save} class="perms">
     <div class="bar">
-      <h2>Who can open this folder</h2>
+      <h2>Folder permissions</h2>
       <div class="spacer"></div>
       <button class="btn quiet" type="button" onclick={onclose}>Close</button>
     </div>
