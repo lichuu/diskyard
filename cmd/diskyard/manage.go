@@ -1121,6 +1121,7 @@ func (c *cli) demo(args []string) error {
 	}
 	go a.RunMonitor(ctx)
 	go a.RunSnapshots(ctx)
+	go a.RunReplications(ctx)
 	go demo.RunResets(resetCtx, a, *every, logger)
 	go demo.RunRefresh(ctx, a, logger)
 	// Two years of made-up history, then the pretend server's counters.

@@ -60,6 +60,15 @@ var adminOnly = map[string]bool{
 	"DELETE /api/shares/{name}/snapshots/schedule":         true,
 	"POST /api/backups/{name}/restore":                     true,
 	"POST /api/backups/{name}/restore/stop":                true,
+	"POST /api/replications/{name}/run":                    true,
+	"POST /api/replications/{name}/stop":                   true,
+	"POST /api/settings/replications":                      true,
+	"PUT /api/settings/replications/{name}":                true,
+	"DELETE /api/settings/replications/{name}":             true,
+	"POST /api/settings/replications/setup":                true,
+	"POST /api/settings/replications/test":                 true,
+	"POST /api/settings/replications/scan":                 true,
+	"POST /api/settings/replications/trust":                true,
 }
 
 func TestEveryRouteHasARole(t *testing.T) {
