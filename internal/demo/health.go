@@ -210,6 +210,9 @@ func writeHealth(dir string, now time.Time) error {
 	if err := put("backups.json", backupsConfig); err != nil {
 		return err
 	}
+	if err := mirrorFiles(put, files); err != nil {
+		return err
+	}
 
 	for name, data := range files {
 		if err := system.WriteAtomic(filepath.Join(dir, name), data, 0o644); err != nil {

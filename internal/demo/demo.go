@@ -128,6 +128,11 @@ func Seed(ctx context.Context, sys *system.System, st *store.Store, revision int
 	if err := resetBackupRestores(sys, time.Now()); err != nil {
 		return err
 	}
+	// The cloud mirror's pretend bucket and history, from the documents
+	// share as it is now.
+	if err := resetMirrors(sys, time.Now()); err != nil {
+		return err
+	}
 	// Who is connected, relative to the start or reset.
 	if err := writeClients(sys.Root, time.Now()); err != nil {
 		return err
@@ -173,6 +178,7 @@ func Open(ctx context.Context, dir string) (*app.App, error) {
 	// The pretend restic takes its time restoring, so progress shows.
 	if r, ok := sys.Runner.(*system.DevRunner); ok {
 		r.ResticPace = ResticPace
+		r.RclonePace = RclonePace
 	}
 	if _, err := Reset(ctx, a); err != nil {
 		return nil, err
