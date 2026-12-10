@@ -3899,6 +3899,132 @@ share in the list carries a `Time Machine (beta)` tag.
   AAPL negotiation, a sparsebundle, the cap being honoured. The trial
   (`test/trial.sh`) repeats this under systemd, installing Avahi part way.
 
+## Cloud mirrors
+
+A cloud mirror keeps a copy of one folder at a cloud provider with rclone,
+on a schedule. It is not a backup: it keeps no history, so a file deleted,
+damaged or encrypted here is soon the same there. The page, the help and
+`diskyard mirror` say so and point to backups for history. Not in this
+round: OAuth remotes or crypt remotes made from the page, bisync, mounting,
+pruning.
+
+- **rclone.** Run by absolute path from the runner's allowlist, never
+  through a shell, with no time limit (a first mirror may take days). The
+  minimum is **rclone 1.60** (Debian 12's; every flag and S3 provider used
+  is in it): `rclone version` is read before each run and an older one is
+  refused in words. When rclone is missing the section says so with
+  `apt install rclone` and `pacman -S rclone`; the deb `Suggests: rclone`,
+  the Arch package lists it in `optdepends`.
+- **Where remotes come from.** Two places, and no other:
+  - *Root's rclone config*, read-only. Its remotes are what `rclone
+    listremotes [--config FILE]` prints; FILE is `rclone_config` in the
+    config file, else rclone's default. diskyard never writes that file.
+    OAuth remotes (Google Drive, OneDrive, Dropbox and the rest) and crypt
+    remotes are made there with `rclone config`, and a crypt remote is used
+    like any other. The web service cannot read root's home
+    (`ProtectHome`), so the list is made by the unit's `_remotes` instance
+    and saved to `<state>/mirror/remotes.json` (names, rclone's version,
+    when, the error); the scheduler makes it once when it is missing, and
+    **Look again** (`POST /api/mirrors/remotes`) asks again. On the fake
+    host and in the command line it is made in-process.
+  - *Remotes set on the page*: Backblaze B2 and S3-compatible only (`kind`
+    b2 or s3; S3 `provider` one of AWS, Cloudflare, Wasabi, Minio, Ceph,
+    DigitalOcean, Scaleway, Other, with an endpoint unless AWS, and a
+    region). A remote is the env file rclone reads for it,
+    `RCLONE_CONFIG_<NAME>_<KEY>`, KEY from the kind's own list (TYPE,
+    ACCOUNT and KEY for B2; TYPE, PROVIDER, ENDPOINT, REGION, ACCESS_KEY_ID
+    and SECRET_ACCESS_KEY for S3), written whole to a new file under
+    `secrets/` (0600) on every save and read back before it is used. The
+    name is a letter then up to 31 letters, digits and underscores, and
+    may not match a root's-config remote ignoring case. Keys typed once
+    are never sent back (`keys` says only which are set); keys not sent on
+    an edit are kept. A remote in use by a mirror cannot be removed.
+- **What reaches rclone.** `RcloneArgs` builds, and `CheckRcloneArgs`
+  reads back, rebuilds and compares, exactly: `copy|sync --use-json-log
+  --log-level INFO --stats 5s --stats-log-level NOTICE [--dry-run]
+  [--max-delete N] [--bwlimit NK] [--exclude=PATTERN]... [--config FILE]
+  -- SOURCE REMOTE:PATH`, plus `listremotes` and `version`. The source is
+  an absolute clean folder; the destination passes `ParseDestination`
+  (remote: letters, digits, `_` and `-`, not starting with `-`; path:
+  relative, no leading `-` or `/`, no `.`, `..` or empty element, no colon,
+  backslash or control character). The environment is only
+  `RCLONE_CONFIG_*` variables of the shape above, from a page remote's
+  file, or from a config-file mirror's `env_file` (which may also hold its
+  heartbeat's variables; any other `RCLONE_` variable there is an error).
+  Every env value is redacted from rclone's words before they reach the
+  record, the log, the page, the API, MCP, the CLI or the audit log.
+- **The model.** `name` (the backup-name rules), `source` (inside the
+  share roots, reached without a link; on the page also a share's folder
+  or inside one), `destination` (`REMOTE:path`), `mode`, `schedule` (the
+  backup-job schedule), `max_delete`, `limit_upload_kib` (`--bwlimit`),
+  `excludes` (rclone's `--exclude`, at most 256), and in the config file
+  only `env_file` and `heartbeat`. **Copy** (the default, and the only
+  mode a new page mirror can have) is `rclone copy`: nothing is ever
+  deleted at the destination. **Mirror** is `rclone sync` with
+  `--max-delete` (default 1000, 0 to 1,000,000) and never `--backup-dir`.
+  Config-file mirrors are in `mirrors`; page ones in `settings.json`
+  (`mirrors`, `mirror_remotes`), and the config file wins by name (the page
+  one is shown as not in use, with Remove).
+- **Never wipe the far side.** Before every run and check,
+  `CheckMirrorSourceReady` refuses a source that is missing, reached
+  through a link, empty, slow to answer (30 s: a hung network mount), or
+  under an `/etc/fstab` mount point that is not mounted. An unmounted ZFS
+  dataset leaves a missing or empty folder, which the first checks catch.
+  rclone's `--max-delete N` deletes up to N files and refuses the rest; a
+  run that hit it fails, says how many deletions were refused, and how to
+  allow them once: `diskyard mirror run NAME --allow-deletes N` or **Allow
+  N deletions and run** on the card, after a confirmation (N is those
+  deleted plus those refused; it must exceed the mirror's limit and is for
+  that run only). MCP's `run_mirror` cannot allow deletions: that stays
+  with a person.
+- **Try it first.** **Check what would change** and `diskyard mirror
+  check NAME` run the same command with `--dry-run`: counts, and the first
+  50 names (action, name, size). A check of a copy can be made as a mirror
+  (`{"mode":"mirror"}`, `--as-mirror`). A page mirror becomes a mirror only
+  with a check made as a mirror that worked, less than a day old, whose
+  fingerprint (sha256 of mode, source, destination and excludes) is the
+  new settings'; other changes are saved first with it still a copy. The
+  page shows the check's names and a tick box before Save.
+- **Where it runs.** `diskyard-mirror@NAME.service` (Type=oneshot, no time
+  limit, `KillMode=mixed`, Nice 19, idle I/O, batch CPU,
+  `NoNewPrivileges`; no filesystem sandbox, as it reads any share and root's
+  rclone config) runs `diskyard mirror run-unit --config
+  /etc/diskyard/config.json NAME`, which takes `request.json` (a run or a
+  check, who asked, allow-deletes) or, without one, a scheduled run. The
+  web service only writes the request and runs `systemctl start
+  --no-block` or `stop --no-block`. One run per mirror: the run holds
+  `<state>/mirror/<name>/lock`. The existing scheduler (`RunMirrors`, every
+  30 s, catching up a missed time once) starts due runs; a start that
+  fails is recorded and raises a problem. `diskyard mirror run|check` run
+  in the terminal (Ctrl-C stops rclone); the fake host runs in a goroutine
+  with a fake rclone (`fake/rclone-remotes.txt`, a folder per remote) that
+  keeps `--dry-run` and `--max-delete` as rclone does.
+- **Status.** `run.json`, `check.json` and the last 30 of each in
+  `history.json`, with a log per kind. The card shows the last run (files
+  and bytes, deletions, the last error, redacted), the next run, progress
+  while running (rclone's stats), and **Out of date** when no run worked
+  within twice the schedule's interval. Problems, alert source `mirrors`:
+  `mirror:NAME:failed` (a failed or refused run), `mirror:NAME:stale`,
+  `mirror:NAME:start-failed`; `diskyard_problems{source="mirrors"}`.
+  Events reuse `backups` with `{"mirror": NAME}`. A config-file mirror may
+  report each run to a heartbeat, as a backup job does.
+- **Who sees what.** `GET /api/mirrors` for everyone signed in; a viewer
+  gets a check's counts but no file names. The log, `GET
+  /api/settings/mirrors` and every change are admin-only; the settings
+  routes refuse an app's OAuth token, as backups' do. Audit:
+  `mirror.run`, `mirror.check`, `mirror.stop`,
+  `mirror.settings.add|change|remove`, `mirror.remote.add|change|remove`
+  (target the name; never a key).
+- **Surfaces.** Page: "Cloud mirrors" under the backups on the Backups
+  page, the third add choice "Mirror a folder to cloud storage", a
+  "Cloud storage" list. API: `/api/mirrors`, `/api/mirrors/remotes`,
+  `/api/mirrors/{name}/run|check|stop|history|log`,
+  `/api/settings/mirrors[/{name}]`,
+  `/api/settings/mirrors/remotes[/{name}]`. CLI: `diskyard mirror
+  list|show|run|check|stop|log|run-unit`. MCP: `get_mirrors` (read) and
+  `run_mirror` (change; `check` for a dry run). Demo: one healthy mirror,
+  `documents-offsite`, restored by a reset; the demo refuses changes.
+
 ## Backup jobs (`internal/job`)
 
 A restic entry of `backups` may carry a `job`: diskyard then makes that

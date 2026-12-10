@@ -62,6 +62,7 @@ func TestValidateMirrors(t *testing.T) {
 	cases := map[string]func(m *MirrorConfig){
 		"name":             func(m *MirrorConfig) { m.Name = "-photos" },
 		"name dot":         func(m *MirrorConfig) { m.Name = ".photos" },
+		"name state file":  func(m *MirrorConfig) { m.Name = "Remotes.json" },
 		"source":           func(m *MirrorConfig) { m.Source = "/mnt/../etc" },
 		"destination":      func(m *MirrorConfig) { m.Destination = "--config:x" },
 		"mode":             func(m *MirrorConfig) { m.Mode = "bisync" },

@@ -112,8 +112,11 @@ func ValidRemoteName(n string) bool { return rcloneRemoteRe.MatchString(n) }
 // ValidPageRemoteName reports whether n may name a remote set on the page.
 func ValidPageRemoteName(n string) bool { return pageRemoteRe.MatchString(n) }
 
-// ValidMirrorName is the rule for a mirror's name: the backup name rule.
-func ValidMirrorName(n string) bool { return backupNameRe.MatchString(n) }
+// ValidMirrorName is the rule for a mirror's name: the backup name rule,
+// less remotes.json, the file beside the mirrors' state folders.
+func ValidMirrorName(n string) bool {
+	return backupNameRe.MatchString(n) && !strings.EqualFold(n, "remotes.json")
+}
 
 // hasControl reports whether s holds a control character, a line or
 // paragraph separator, or invalid UTF-8.
@@ -225,7 +228,7 @@ func ValidateMirrors(list []MirrorConfig) error {
 
 func (m *MirrorConfig) validate() error {
 	if !ValidMirrorName(m.Name) {
-		return fmt.Errorf("config: mirror name %q must be 1-63 letters, digits, dot, dash or underscore, starting with a letter or digit", m.Name)
+		return fmt.Errorf("config: mirror name %q must be 1-63 letters, digits, dot, dash or underscore, starting with a letter or digit, and not remotes.json", m.Name)
 	}
 	bad := func(format string, a ...any) error {
 		return fmt.Errorf("config: mirror %q: %s", m.Name, fmt.Sprintf(format, a...))
