@@ -295,6 +295,13 @@ func (r *run) takeOwn(ctx context.Context, v system.Volume) bool {
 	}
 	defer unlock()
 	name := model.SnapshotName(model.SnapDaily, r.t.now())
+	if n := len(r.cp.Taken); n > 0 && r.cp.Taken[n-1] == name {
+		// A run in the same second (Run now straight after a stop) took
+		// it already; send that one.
+		r.log.Line("the share has no snapshot schedule: %s, which the last run took this second, is the one to send", name)
+		r.rec.Taken = name
+		return true
+	}
 	r.log.Line("the share has no snapshot schedule: taking %s", name)
 	if err := r.t.Host.TakeSnapshot(ctx, v, name); err != nil {
 		r.fail("Could not take a snapshot of %s to send: %s.", r.t.Share, strings.TrimSuffix(err.Error(), "."))

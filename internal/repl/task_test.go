@@ -291,6 +291,10 @@ func TestNoScheduleTakesOwnSnapshot(t *testing.T) {
 	if rec.Outcome != OutcomeOK || rec.Taken != own || rec.Sent[len(rec.Sent)-1] != own {
 		t.Fatalf("%+v", rec)
 	}
+	// Run now again in the same second: no second snapshot of that name.
+	if rec = r.run(context.Background()); rec.Outcome != OutcomeOK || rec.Taken != own {
+		t.Fatalf("same second %+v", rec)
+	}
 	r.clock = r.clock.Add(24 * time.Hour)
 	rec = r.run(context.Background())
 	if rec.Outcome != OutcomeOK || len(rec.Sent) != 1 {
