@@ -52,6 +52,7 @@ Each feature file has an H1, one paragraph, then exactly these H2s in order:
 - [Btrfs, LVM and disk guidance](./storage-guide.md) - Btrfs and LVM pools on the Storage page, the replace and add-a-disk steps, the "Disks and pools" help page.
 - [Backups and snapshot schedules](./backups-setup.md) - backups diskyard runs or watches, and share snapshot schedules, set on the page: add, test, edit keeping the password, refusals, the config file winning by name, viewers, the demo.
 - [Performance](./performance.md) - the history charts: empty, seeded, the demo's two years, reading a moment with the keyboard, every size in both schemes.
+- [Replication to another server](./replication.md) - a share's snapshots sent to another server or pool: set up with the far side's commands and its host key, first and incremental runs, stop and resume, a changed copy, a changed host key, an unreachable server, viewers, the demo.
 - [Getting files back from a backup](./backup-restore.md) - a restic backup's snapshots and folders, restoring beside what is there or into a chosen folder, stopping, refusals, viewers.
 - [Help](./help.md) - the docs/ pages inside the app: the list, a page, links between pages and from an empty section.
 - [Share accounts](./share-accounts.md) - a person who signs in owns one share user: first password, the admin's view, link, unlink, claim at sign-in.
