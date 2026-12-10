@@ -485,7 +485,9 @@ func RcloneArgs(r RcloneRun) []string {
 	if r.DryRun {
 		args = append(args, "--dry-run")
 	}
-	if r.Mode == MirrorMirror {
+	// A dry run deletes nothing, but rclone counts its would-be deletions
+	// against --max-delete and stops at the limit; a check must see them all.
+	if r.Mode == MirrorMirror && !r.DryRun {
 		args = append(args, "--max-delete", strconv.Itoa(r.MaxDelete))
 	}
 	if r.LimitUploadKiB > 0 {

@@ -284,6 +284,13 @@ func (t *Task) work(ctx context.Context, r *run, req Request, m system.MirrorCon
 	}
 	code, err = t.Rclone(ctx, args, t.Env, feed, feed)
 	mu.Lock()
+	hit := tl.thresholdHits
+	mu.Unlock()
+	remaining, counted := int64(0), false
+	if !dry && hit > 0 && err == nil && ctx.Err() == nil {
+		remaining, counted = t.countDeletes(ctx, r, m)
+	}
+	mu.Lock()
 	defer mu.Unlock()
 	c := tl.counts
 	if !dry && tl.stats != nil {
@@ -293,6 +300,9 @@ func (t *Task) work(ctx context.Context, r *run, req Request, m system.MirrorCon
 		c.Errors = tl.stats.Errors
 	}
 	c.DeletesRefused = tl.thresholdHits
+	if counted && remaining > 0 {
+		c.DeletesRefused = remaining
+	}
 	r.rec.Counts = &c
 	if dry {
 		r.rec.Items, r.rec.MoreItems = tl.items, tl.more
@@ -321,6 +331,31 @@ func (t *Task) work(ctx context.Context, r *run, req Request, m system.MirrorCon
 	default:
 		r.end(OutcomeOK, runSentence(c, m.EffectiveMode()))
 	}
+}
+
+// countDeletes asks rclone, with --dry-run and no limit, how many files a
+// run stopped at the delete limit still had to delete. rclone gives up at
+// the first deletion past the limit, so the run's own log does not say how
+// many it refused, and "allow N" must cover them all.
+func (t *Task) countDeletes(ctx context.Context, r *run, m system.MirrorConfig) (int64, bool) {
+	args := system.RcloneArgs(system.RcloneRun{Mode: system.MirrorMirror, Source: m.Source, Destination: m.Destination, DryRun: true,
+		LimitUploadKiB: m.LimitUploadKiB, Excludes: m.Excludes, Config: t.Config})
+	r.log.Line("counting the deletions still to make: rclone %s", strings.Join(args, " "))
+	tl := newTally(true)
+	var mu sync.Mutex
+	feed := func(s string) {
+		mu.Lock()
+		tl.line(s)
+		mu.Unlock()
+	}
+	code, err := t.Rclone(ctx, args, t.Env, feed, feed)
+	if err != nil || code != 0 {
+		r.log.Line("could not count them: rclone exited with status %d", code)
+		return 0, false
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return tl.counts.Deleted, true
 }
 
 func (t *Task) beat(ctx context.Context, r *run, end time.Time) {

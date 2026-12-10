@@ -263,7 +263,7 @@ func (r *DevRunner) rclone(ctx context.Context, args, env []string, stdout, stde
 		if maxDelete >= 0 && deletes >= maxDelete {
 			refused++
 			stderr(jsonLine("error", "Got fatal error on delete: --max-delete threshold reached", nil))
-			continue
+			break // rclone gives up at the first deletion past the limit
 		}
 		if err := os.Remove(filepath.Join(to, filepath.FromSlash(n))); err != nil {
 			errs++

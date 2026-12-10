@@ -3970,15 +3970,18 @@ pruning.
   through a link, empty, slow to answer (30 s: a hung network mount), or
   under an `/etc/fstab` mount point that is not mounted. An unmounted ZFS
   dataset leaves a missing or empty folder, which the first checks catch.
-  rclone's `--max-delete N` deletes up to N files and refuses the rest; a
-  run that hit it fails, says how many deletions were refused, and how to
+  rclone's `--max-delete N` deletes up to N files and gives up at the next;
+  a run that hit it counts what is still to delete with a dry run (no
+  limit), fails, says how many deletions were refused, and how to
   allow them once: `diskyard mirror run NAME --allow-deletes N` or **Allow
   N deletions and run** on the card, after a confirmation (N is those
   deleted plus those refused; it must exceed the mirror's limit and is for
   that run only). MCP's `run_mirror` cannot allow deletions: that stays
   with a person.
 - **Try it first.** **Check what would change** and `diskyard mirror
-  check NAME` run the same command with `--dry-run`: counts, and the first
+  check NAME` run the same command with `--dry-run` and without
+  `--max-delete` (rclone counts a dry run's deletions against it, and a
+  check must see them all): counts, and the first
   50 names (action, name, size). A check of a copy can be made as a mirror
   (`{"mode":"mirror"}`, `--as-mirror`). A page mirror becomes a mirror only
   with a check made as a mirror that worked, less than a day old, whose

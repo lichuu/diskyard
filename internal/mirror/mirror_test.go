@@ -124,8 +124,25 @@ func TestCopyNeverDeletesAndMirrorGuardsDeletes(t *testing.T) {
 		t.Fatalf("allowed: %+v %+v", rec, rec.Counts)
 	}
 
+	// rclone gives up at the first deletion past the limit; the refused
+	// ones are counted with a dry run, so "allow N" covers them all. A
+	// check is not held to the limit.
+	for _, n := range []string{"old1", "old2", "old3"} {
+		f.write(t, "fake/rclone/b2/bucket/photos/"+n, "x")
+	}
+	one := 1
+	m.MaxDelete = &one
+	rec, _ = f.task(m, KindRun).Run(ctx)
+	if rec.Outcome != OutcomeFailed || rec.Counts.Deleted != 1 || rec.Counts.DeletesRefused != 2 || !strings.Contains(rec.Result, "--allow-deletes 3") {
+		t.Fatalf("limit of 1: %+v %+v", rec, rec.Counts)
+	}
+	rec, _ = f.task(m, KindCheck).Run(ctx)
+	if rec.Outcome != OutcomeOK || rec.Counts.Deleted != 2 {
+		t.Fatalf("check past the limit: %+v %+v", rec, rec.Counts)
+	}
+
 	h, err := ReadHistory(Dir(f.state, "photos"))
-	if err != nil || len(h) != 6 || h[0].Items != nil {
+	if err != nil || len(h) != 8 || h[0].Items != nil {
 		t.Fatalf("history: %v %d", err, len(h))
 	}
 }
