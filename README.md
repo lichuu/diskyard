@@ -139,9 +139,10 @@ they can only read until you allow changes. See
 
 - Create, grow or repair a pool, or format a disk. It reports on storage and
   runs routine scrubs; building it stays with you.
-- Edit your `smb.conf` or `/etc/exports`. It owns two generated files
-  (`/etc/samba/diskyard.conf` and `/etc/exports.d/diskyard.exports`) and
-  nothing else. `diskyard setup` adds one `include =` line to `smb.conf`, once.
+- Edit your `smb.conf`, `/etc/exports` or `/etc/fstab`. It owns the files it
+  generates (`/etc/samba/diskyard.conf`, `/etc/exports.d/diskyard.exports`
+  and a systemd mount unit for each folder from another server) and nothing
+  else. `diskyard setup` adds one `include =` line to `smb.conf`, once.
 - Run anything through a shell, or run any program outside a fixed list.
 - Save a change Samba rejects: the file is checked with `testparm` first, and a
   failed NFS reload is rolled back.

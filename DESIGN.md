@@ -497,8 +497,18 @@ are in `.claude/skills/verify-diskyard/`.
    "Restoring from a snapshot"). Rolling a whole share back is left out on
    purpose.
 
-Also later: reverse-proxy sign-in, per-path filesystem permissions,
-a connected-client view.
+6. **Folder permissions**: owner, group, mode and access lists of a folder
+   (done; see "Folder permissions"), and the connected-client view (done;
+   see "Connected clients").
+7. **Folders from other servers**: SMB and NFS mounts as systemd units
+   (done; see "Folders from other servers").
+8. **Copies elsewhere**: getting files back from a restic backup, cloud
+   mirrors with rclone, and replication of snapshots to another server
+   (done; see "Restoring from a backup", "Cloud mirrors" and "Replication
+   to another server").
+
+Also later: reverse-proxy sign-in, and reading LVM from the service itself
+(its sandbox hides the disks today).
 
 ## Command line and MCP
 
