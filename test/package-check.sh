@@ -11,7 +11,7 @@ check() { # check "name" command...
 	name=$1; shift
 	if "$@" >/tmp/check.out 2>&1; then ok "$name"; else bad "$name"; sed 's/^/        /' /tmp/check.out | tail -15; fi
 }
-units="diskyard.service diskyard-smart.service diskyard-maintenance@.service diskyard-volume@.service
+units="diskyard.service diskyard-smart.service diskyard-maintenance@.service diskyard-volume@.service diskyard-remote@.service
 diskyard-snapshot@.service diskyard-restore@.service diskyard-backup@.service diskyard-backup-verify@.service
 diskyard-backup-ssh@.service diskyard-backup-restore@.service"
 
@@ -80,7 +80,7 @@ if command -v systemd-analyze >/dev/null; then
 	# ignores ("Failed to parse ..."), so any output at all is a failure.
 	check "systemd-analyze verify accepts the units, silently" sh -c 'out=$(systemd-analyze verify \
 		diskyard.service diskyard-smart.service diskyard-maintenance@zfs-scrub-tank.service \
-		diskyard-volume@a.service diskyard-snapshot@a.service diskyard-backup@a.service \
+		diskyard-volume@a.service diskyard-remote@a.service diskyard-snapshot@a.service diskyard-backup@a.service \
 		diskyard-backup-verify@a.service diskyard-backup-ssh@a.service diskyard-backup-restore@a.service 2>&1); printf "%s\n" "$out"; [ -z "$out" ]'
 else
 	echo "  skip  systemd-analyze is not installed"

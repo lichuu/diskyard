@@ -365,5 +365,39 @@ run --run look-narrow --narrow 'click=button|Open the demo' sweep
 run --run look-signin look=sign-in
 run --run look-signin-phone --phone --dark look=sign-in
 run --run demo-phone --phone --dark 'click=button|Open the demo' 'see=This is a pretend server' shot=phone
+# Folders from other servers (features/remote-folders.md): the demo's two,
+# one down, and its refusal; then, on a fresh instance, an SMB folder that
+# fails with a wrong password and leaves nothing, added, edited keeping its
+# password, an NFS folder refused and added, a share on it, the folder going
+# down, connected again, refused removal while shared, and removed; every
+# size in both schemes.
+run --run remote-demo 'click=button|Open the demo' goto=storage 'see=Folders from other servers' 'see=From //oldnas.example.com/Photos' 'see=From offline-archive.example.com:/export/archive' 'see=Not connected' 'see=A folder from another server is not connected' look=demo 'js=document.querySelector(".remotes-head").scrollIntoView()' shot=demo aria=demo 'click=button|Add a folder' 'fill=Server|nas.example.com' 'fill=Share|Photos' 'fill=User|alice' 'fill=Password|demo-pass' 'fill=Folder here|/srv/nas-photos' 'click=button|Add folder' 'see=This demo connects to no other server' shot=refused
+"$v" cleanup >/dev/null
+"$v" launch >/dev/null || exit 1
+HOST=$(cd "$here/../../../.dev/verify/host" && pwd)
+run --run remote-empty signin goto=storage 'see=Folders from other servers' 'see=None yet.' 'see=No problems found' look=empty shot=empty
+run --run remote-wrong signin goto=storage 'click=button|Add a folder' 'fill=Server|nas.example.com' 'fill=Share|Photos' 'fill=User|alice' 'fill=Password|wrong-pass' 'fill=Folder here|/mnt/photos-nas' 'click=button|Add folder' 'see=nas.example.com refused the user name or password' shot=wrong 'click=button|Cancel' 'see=None yet.'
+if [ -e "$HOST/mnt/photos-nas" ] || ls "$HOST/etc/systemd/system" 2>/dev/null | grep -q mount || ls "$HOST/secrets" 2>/dev/null | grep -q remote; then echo "FAIL  remote-wrong-left (a failed add left files behind)"; failed=1; else echo "pass  remote-wrong-left"; fi
+run --run remote-add signin goto=storage 'click=button|Add a folder' 'fill=Server|nas.example.com' 'fill=Share|Photos' 'fill=Folder inside it|2024' 'fill=User|alice' 'fill=Password|good-pass' 'fill=Folder here|/mnt/photos-nas' 'toggle=Read-only' 'click=button|Add folder' 'see=Connected //nas.example.com/Photos/2024 at /mnt/photos-nas' 'see=Read-only, connects at start-up' shot=added aria=added
+run --run remote-edit signin goto=storage 'click=button|Edit /mnt/photos-nas' 'see=Edit /mnt/photos-nas' 'see=Set' 'toggle=Read-only' 'toggle=Connect when first used' 'click=button|Save' 'see=Saved /mnt/photos-nas' 'see=Connects when used' 'see=Read and write, connects when first used' shot=edited
+if grep -qx 'password=good-pass' "$HOST"/secrets/remote-* && ! grep -rqs 'good-pass\|wrong-pass' "$HOST/remotes.json" "$HOST/audit.log" "$HOST/state.json" "$HOST/etc/systemd/system"; then echo "pass  remote-password-kept"; else echo "FAIL  remote-password-kept (the password changed, or is somewhere it should not be)"; failed=1; fi
+run --run remote-nfs-denied signin goto=storage 'click=button|Add a folder' 'toggle=NFS export' 'fill=Server|192.0.2.10' 'fill=Export|/export/denied' 'fill=Folder here|/mnt/media-nfs' 'click=button|Add folder' 'see=does not let this server mount /export/denied' shot=denied
+run --run remote-nfs signin goto=storage 'click=button|Add a folder' 'toggle=NFS export' 'fill=Server|192.0.2.10' 'fill=Export|/export/media' 'fill=Folder here|/mnt/media-nfs' 'toggle=Allow running programs stored there' 'see=can then be run on this server' shot=exec 'toggle=Allow running programs stored there' 'gone=can then be run on this server' 'click=button|Add folder' 'see=Connected 192.0.2.10:/export/media at /mnt/media-nfs' shot=added
+"$v" state remote-nfs >/dev/null
+run --run remote-share signin 'click=button|New share' 'fill=Name|media' 'fill=Folder|/mnt/media-nfs' 'toggle=Everyone reads and writes' 'see=every file travels twice' 'toggle=Share over NFS' 'fill=Client|192.0.2.0/24' 'see=does not export an NFS mount again over NFS' shot=refused 'toggle=Share over NFS' 'click=button|Save share' 'see=Saved share media'
+for w in desktop fold-wide fold-open phone; do for d in light dark; do
+	flags=()
+	[ "$w" = desktop ] || flags+=("--$w")
+	[ "$d" = light ] || flags+=(--dark)
+	run --run "remote-look-$w-$d" "${flags[@]}" signin goto=storage 'see=/mnt/media-nfs' look=list 'js=document.querySelector(".remotes-head").scrollIntoView()' shot=list 'click=button|Add a folder' 'see=Add a folder from another server' look=smb shot=smb 'js=document.querySelector(".remote-form .foot").scrollIntoView()' shot=smb-foot 'toggle=NFS export' 'see=Export' look=nfs shot=nfs 'click=button|Cancel' 'click=button|Edit /mnt/photos-nas' 'see=Replace' look=edit 'js=document.querySelector(".remote-form .foot").scrollIntoView()' shot=edit
+done; done
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); del d["mounts"]["/mnt/media-nfs"]; json.dump(d, open(p, "w"))' "$HOST/remote-mounts.json"
+run --run remote-down signin goto=storage 'click=button|Check again' 'see=/mnt/media-nfs is not connected to 192.0.2.10' 'see=Shared as media, which cannot be reached until it is back' 'see=A folder from another server is not connected' look=storage 'js=document.querySelector(".remotes-head").scrollIntoView()' shot=storage goto=shares 'see=On /mnt/media-nfs from 192.0.2.10, which is not connected' shot=shares goto=alerts 'see=Share media cannot be reached until it is back' shot=alerts
+run --run remote-down-phone --phone --dark signin goto=storage 'see=Not connected' look=storage 'js=document.querySelector(".remotes-head").scrollIntoView()' shot=storage
+run --run remote-connect signin goto=storage 'click=button|Connect' 'see=/mnt/media-nfs is connected' 'gone=A folder from another server is not connected' shot=connected
+run --run remote-in-use signin goto=storage 'click=button|Remove /mnt/media-nfs' 'click=button|Remove' 'see=in use by share media' shot=refused
+run --run remote-remove signin 'row=media' 'click=button|Delete share' 'click=button|Delete share' 'see=Deleted share media' goto=storage 'click=button|Remove /mnt/media-nfs' 'click=button|Remove' 'see=Removed /mnt/media-nfs' 'click=button|Remove /mnt/photos-nas' 'see=The files on nas.example.com are not touched' 'click=button|Remove' 'see=Removed /mnt/photos-nas' 'see=None yet.' shot=removed
+if ls "$HOST/etc/systemd/system" 2>/dev/null | grep -q mount || ls "$HOST/secrets" 2>/dev/null | grep -q remote || [ -e "$HOST/mnt/photos-nas" ]; then echo "FAIL  remote-removed-left (units, a password file or the folder stayed)"; failed=1; else echo "pass  remote-removed-left"; fi
+run --run remote-help signin 'click=button|Help' 'click=link|Folders from other servers' 'see=Add an SMB folder' 'see=When the other server is off' look=page shot=page
 "$v" cleanup >/dev/null
 exit $failed

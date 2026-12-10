@@ -343,7 +343,8 @@ func TestBackupRestoreStopAndLimit(t *testing.T) {
 	}
 	waitUntil(t, "the stop", func() bool {
 		r, _ := f.app.LatestBackupRestore(ctx, "offsite")
-		return r.Outcome == RestoreFailed
+		// The record is saved just before the run lets go of its lock.
+		return r.Outcome == RestoreFailed && !sched.Held(f.app.backupRestoreDir("offsite"))
 	})
 	r, _ := f.app.LatestBackupRestore(ctx, "offsite")
 	if r.Result != "The restore was stopped by bob before it finished. Nothing was put in place." {
@@ -364,7 +365,8 @@ func TestBackupRestoreStopAndLimit(t *testing.T) {
 	}
 	waitUntil(t, "the restore", func() bool {
 		r, _ := f.app.LatestBackupRestore(ctx, "offsite")
-		return r.Outcome == RestoreOK
+		// The record is saved just before the run lets go of its lock.
+		return r.Outcome == RestoreOK && !sched.Held(f.app.backupRestoreDir("offsite"))
 	})
 	_, err = f.app.StartBackupRestore(actx, "offsite", brSnap, docs+"/report.odt", "")
 	wantCode(t, err, CodeInvalid, "allows 2 restores")

@@ -81,6 +81,7 @@ type App struct {
 	events  broker
 	push    pushState
 	vols    volumeState
+	remotes remoteState
 	hist    historyState
 	// restores serialises starting restores from snapshots (restore.go).
 	restores restoreState
@@ -308,6 +309,9 @@ func (a *App) mutateLocked(ctx context.Context, revision int, build func(st mode
 func (a *App) checkShare(ctx context.Context, sh *model.Share, adopting bool) error {
 	if err := a.Sys.CheckPath(sh.Path); err != nil {
 		return pathError(sh, err)
+	}
+	if err := a.remoteShareRefusal(sh); err != nil {
+		return err
 	}
 	if !sh.SMB.Enabled {
 		return nil

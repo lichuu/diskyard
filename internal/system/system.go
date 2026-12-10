@@ -33,6 +33,10 @@ type System struct {
 	// the real host (HostVolumes). The fake host keeps them in a file
 	// instead (FakeVolumes).
 	Volumes Volumes
+	// Remotes runs systemctl for folders from other servers and reads the
+	// mount table; nil is the real host (HostRemotes). The fake host
+	// pretends the mounts instead (FakeRemotes).
+	Remotes RemoteHost
 }
 
 // CheckPath verifies that a share path is a real directory strictly inside one

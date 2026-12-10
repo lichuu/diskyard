@@ -591,7 +591,8 @@ func DevHost(dir string) (*System, error) {
 	}
 	owners := &FakeOwners{File: filepath.Join(abs, "owners.json")}
 	sys := &System{Cfg: cfg, Runner: runner, Root: abs, Owners: owners, Perms: owners,
-		Volumes: &FakeVolumes{File: filepath.Join(abs, "volumes.json"), Root: abs}}
+		Volumes: &FakeVolumes{File: filepath.Join(abs, "volumes.json"), Root: abs},
+		Remotes: &FakeRemotes{Root: abs, File: filepath.Join(abs, "remote-mounts.json")}}
 	if !sys.exists(sys.Cfg.SambaMain) {
 		if err := sys.writeAtomic(sys.Cfg.SambaMain, []byte(DevSambaStub), 0o644); err != nil {
 			return nil, err

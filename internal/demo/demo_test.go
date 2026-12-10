@@ -421,7 +421,7 @@ func TestDemoAlertsNeverSend(t *testing.T) {
 			t.Errorf("%s: since %v announced %v", c.Key, c.Since, c.Announced)
 		}
 	}
-	if v.Configured || len(v.Destinations) != 0 || strings.Join(keys, ",") != "disk:WD-DEMO0003:reallocated,backup:local:stale" {
+	if v.Configured || len(v.Destinations) != 0 || strings.Join(keys, ",") != `disk:WD-DEMO0003:reallocated,backup:local:stale,remote:mnt-archive\x2dserver:down` {
 		t.Errorf("alerts view: %s", body)
 	}
 	if w := do("POST", "/api/alerts/test"); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "not configured") {

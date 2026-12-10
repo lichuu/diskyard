@@ -4,7 +4,7 @@
   import { bytes } from '../lib/format';
   import { canChange, onLive, ui } from '../lib/store.svelte';
   import { list, nfsSummary, smbSummary, type Summary } from '../lib/summary';
-  import type { Share, View, Volume } from '../lib/types';
+  import type { RemoteFolder, RemotesView, Share, View, Volume } from '../lib/types';
   import ImportShares from './ImportShares.svelte';
   import ShareEditor from './ShareEditor.svelte';
 
@@ -37,6 +37,27 @@
       v.usedBytes != null ? `${bytes(v.usedBytes)} used${v.limitBytes ? ` of ${bytes(v.limitBytes)}` : ''}` : v.limitBytes ? `limited to ${bytes(v.limitBytes)}` : '',
       n ? `${n} snapshot${n === 1 ? '' : 's'}` : '',
     ].filter(Boolean).join(', ');
+  }
+
+  // Folders from other servers: a share on one that is not connected says so.
+  let remotes = $state<RemoteFolder[]>([]);
+  async function loadRemotes() {
+    if (!ui.session?.features?.remotes) return;
+    try {
+      remotes = (await api<RemotesView>('GET', 'remotes')).remotes ?? [];
+    } catch {
+      // The Storage page says what went wrong.
+    }
+  }
+  $effect(() => {
+    void data.revision;
+    loadRemotes();
+  });
+  onDestroy(onLive('storage', loadRemotes));
+  function remoteDown(s: Share): string {
+    const r = remotes.find((r) => s.path === r.mountPoint || s.path.startsWith(r.mountPoint + '/'));
+    if (!r || r.state === 'connected' || r.state === 'waiting') return '';
+    return `On ${r.mountPoint} from ${r.server}, which is not connected: nobody can reach this share until it is.`;
   }
 
   // A share asked for from the Go to box.
@@ -92,6 +113,7 @@
           {#if s.smb.enabled && s.smb.timeMachine}<span class="tag">Time Machine (beta)</span>{/if}
           <span class="path">{s.path}</span>
           {#if s.comment}<span class="note">{s.comment}</span>{/if}
+          {#if remoteDown(s)}<span class="note bad">{remoteDown(s)}</span>{/if}
           {#if size(volumes[s.name])}<span class="note">{size(volumes[s.name])}</span>{/if}
         </span>
         {@render lane('smb', 'SMB', smbSummary(s.smb))}

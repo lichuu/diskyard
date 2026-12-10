@@ -946,3 +946,56 @@ export interface OAuthGrant {
   createdAt: string;
   lastUsedAt: string | null;
 }
+
+// ---- folders from other servers ----
+
+/** A folder from another server as it is sent: never its password back. */
+export interface RemoteInput {
+  protocol: 'smb' | 'nfs';
+  server: string;
+  share?: string;
+  subfolder?: string;
+  export?: string;
+  mountPoint: string;
+  readOnly: boolean;
+  allowExec: boolean;
+  onDemand: boolean;
+  /** "" is automatic. */
+  version: string;
+  user?: string;
+  domain?: string;
+  owner?: string;
+  group?: string;
+  /** SMB only: required when adding; absent on a change keeps the stored one. */
+  password?: string;
+}
+
+export interface RemoteFolder extends Omit<RemoteInput, 'password'> {
+  /** Its units' name: systemd's escaping of the folder here. */
+  id: string;
+  source: string;
+  units: string[];
+  state: 'connected' | 'waiting' | 'down' | 'not-answering' | 'other';
+  problem: string;
+  sizeBytes: number | null;
+  usedBytes: number | null;
+  freeBytes: number | null;
+  shares: string[];
+  secrets: Record<string, boolean>;
+  madeFolder: boolean;
+}
+
+export interface RemotesView {
+  remotes: RemoteFolder[] | null;
+  /** SMB and NFS mounts set outside diskyard, shown only. */
+  outside: { source: string; mountPoint: string; type: string }[];
+  outsideError: string;
+  tools: Record<string, { installed: boolean; package: string; install: string }>;
+  helper: { installed: boolean; message: string };
+  owners: string[];
+  groups: string[];
+  choicesError: string;
+  versions: Record<string, string[]>;
+  checkedAt: string;
+  error: string;
+}

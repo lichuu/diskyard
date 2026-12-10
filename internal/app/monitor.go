@@ -50,12 +50,13 @@ var sourceLabels = map[string]string{
 	"jobs":        "the backup jobs' state",
 	"maintenance": "the pool maintenance state",
 	"snapshots":   "the snapshot schedules' state",
+	"remotes":     "the folders from other servers",
 	"services":    "whether the file services run",
 	"files":       "the generated files",
 }
 
 // healthSources is every source, in the order /metrics lists them.
-var healthSources = []string{"storage", "backups", "jobs", "maintenance", "snapshots", "services", "files"}
+var healthSources = []string{"storage", "backups", "jobs", "maintenance", "snapshots", "remotes", "services", "files"}
 
 // HealthProblem is one problem in GET /api/health.
 type HealthProblem struct {
@@ -107,6 +108,12 @@ func problemLevel(key string) string {
 		}
 	case "samba":
 		if last == "include-missing" {
+			return HealthFailed
+		}
+	case "remote":
+		// A folder from another server that shares are on is down: those
+		// shares cannot be reached.
+		if last == "shares-down" {
 			return HealthFailed
 		}
 	}
@@ -194,6 +201,11 @@ func (a *App) RunMonitor(ctx context.Context) {
 		// Every share's folder and snapshots, for the alerts and /metrics.
 		if _, at, ok := a.vols.cache.peek(); !ok || a.now().Sub(at) >= monitorStorageEvery {
 			_, _ = a.Volumes(ctx, true)
+		}
+		// Folders from other servers, each minute: a server going away
+		// should not wait five minutes to show.
+		if list, err := a.loadRemotes(); err != nil || len(list) > 0 {
+			_, _ = a.Remotes(ctx, true)
 		}
 		// A look at every source each minute, from the reports just read,
 		// so a change in the problems reaches open pages (EventAlerts).

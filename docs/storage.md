@@ -5,6 +5,9 @@ ZFS pools, mdadm arrays, a SnapRAID array, mergerfs mounts, Btrfs
 filesystems and LVM volume groups. diskyard only reads them. When a disk
 fails, it writes out the commands that replace it, for you to run.
 
+The same page lists [folders from other servers](remote-folders.md): shares
+and exports of other machines mounted here.
+
 ## What it shows
 
 Each pool has a state (healthy, degraded, failed or unknown), one sentence

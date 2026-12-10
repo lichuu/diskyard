@@ -1102,7 +1102,7 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
 .browse-head { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
 .browse-head .here { flex: 1 1 12rem; margin: 0; }
 .browse .rows > .row { padding-block: 0.55rem; gap: 0.5rem 1rem; }
-.browse .who.name { flex: 1 1 0; min-width: 0; border: 0; background: none; padding: 0.3rem 0; text-align: left; font-family: var(--mono); font-size: 0.92em; cursor: pointer; overflow-wrap: anywhere; color: inherit; }
+.browse .who.name { flex: 1 1 12rem; min-width: 0; border: 0; background: none; padding: 0.3rem 0; text-align: left; font-family: var(--mono); font-size: 0.92em; cursor: pointer; overflow-wrap: anywhere; color: inherit; }
 @media (hover: hover) { .browse .who.name:hover b { text-decoration: underline; text-underline-offset: 0.2em; } }
 .perms .here { margin: 0; }
 .perm-now { display: grid; gap: 0; margin: 0; border: 1px solid var(--line); border-radius: 6px; }
@@ -1138,3 +1138,24 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
 .perm-names code { overflow-wrap: anywhere; font-size: 0.88em; }
 .with-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
 .activity .detail { display: block; margin-top: 0.15rem; color: var(--muted); font-size: var(--s-1); }
+/* ---------- folders from other servers (Remotes.svelte, RemoteForm.svelte) ---------- */
+.remotes-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin: 2rem 0 0.25rem; }
+.remotes-head h2.section { margin: 0; }
+.remotes-head .btn { margin-left: auto; }
+.remotes-intro { margin: 0 0 1rem; max-width: 46rem; }
+.pool.remote h3.path { min-width: 0; overflow-wrap: anywhere; font-size: var(--s0); }
+.pool.remote .from { overflow-wrap: anywhere; }
+.pool.remote .problem { margin: 0; overflow-wrap: anywhere; }
+.pool.remote .acts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.25rem; }
+.sub-section { margin: 1.5rem 0 0.25rem; font-size: var(--s0); }
+.members.outside li { overflow-wrap: anywhere; }
+.members.outside .tag { margin-left: auto; }
+.share .note.bad { color: var(--danger); }
+dialog.confirm:has(.remote-form) { width: min(38rem, calc(100vw - 2rem)); }
+.remote-form .remote-kind { margin-bottom: 1.25rem; }
+.remote-form .mountpoint .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
+.remote-form .mountpoint input { width: 100%; min-width: 0; }
+.remote-form .ownhint { margin: -0.75rem 0 1.25rem; }
+.remote-form label.check.tall input { flex: none; }
+.remote-form label.check.tall span { min-width: 0; }
+.remote-form .verdict { margin-top: -0.5rem; }

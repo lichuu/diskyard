@@ -61,10 +61,11 @@ func (a *App) checkExtraAccounts(ctx context.Context, sh *model.Share) error {
 // Windows permissions, a filesystem without extended attributes or POSIX
 // ACLs.
 func (a *App) shareWarnings(sh *model.Share) []string {
+	out := a.remoteShareWarnings(sh)
 	if !sh.SMB.Enabled || !sh.SMB.WindowsACLs {
-		return nil
+		return out
 	}
-	return a.Sys.XattrWarnings(sh.Path)
+	return append(out, a.Sys.XattrWarnings(sh.Path)...)
 }
 
 // DisconnectResult is what happened to the people connected to a share

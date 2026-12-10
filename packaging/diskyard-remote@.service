@@ -1,0 +1,45 @@
+[Unit]
+Description=diskyard: folder from another server change %i
+
+[Service]
+Type=oneshot
+# %i is a request id the web service makes (16 letters and digits). The web
+# service writes the request to /var/lib/diskyard/remote/ID.json and runs
+# "systemctl start" on this unit, which blocks until the change is made:
+# a folder from another server (an SMB share or an NFS export) added,
+# changed, removed or connected again. The command line ("diskyard remote
+# add|set|rm|connect") makes the same changes itself. diskyard checks the
+# id and the request against its own record, writes only the .mount and
+# .automount units it generates in /etc/systemd/system, and runs only
+# "systemctl daemon-reload" and "systemctl start|stop|enable|disable" on
+# those units (see DESIGN.md, "Folders from other servers"). The request
+# never holds a password: the web service writes the credentials file
+# itself, and only its path is passed on.
+ExecStart=/usr/local/bin/diskyard remote do --config /etc/diskyard/config.json %i
+# Each systemctl call is bounded by diskyard itself; a mount unit gives up
+# after 20 seconds.
+TimeoutStartSec=3min
+
+# No mount namespace, on purpose: this unit writes to /etc/systemd/system
+# and makes or removes the empty folder the other server is mounted on,
+# both of which must be the host's. So no ProtectSystem, ProtectHome or
+# PrivateTmp here; everything below narrows root without one. The mount
+# itself is made by systemd from the generated unit, not by this process,
+# so it needs no CAP_SYS_ADMIN and no network.
+NoNewPrivileges=yes
+# No device at all (PrivateDevices would need a mount namespace).
+DevicePolicy=closed
+# CAP_CHOWN and CAP_FOWNER: a new folder is root's, mode 0755. The DAC
+# ones: reading the folders inside the share roots, whoever owns them.
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+# systemctl talks to systemd over its Unix socket; nothing else.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0022

@@ -51,6 +51,7 @@ Each feature file has an H1, one paragraph, then exactly these H2s in order:
 - [Where alerts go](./alerts-setup.md) - destinations and the heartbeat set on the Alerts page: add, edit keeping the secret, test, delete, read-only from the config file, viewers, the demo.
 - [Time Machine (beta)](./time-machine.md) - the switch, its cap and refusals, the tag on the row, whether Macs are told about the share.
 - [Btrfs, LVM and disk guidance](./storage-guide.md) - Btrfs and LVM pools on the Storage page, the replace and add-a-disk steps, the "Disks and pools" help page.
+- [Folders from other servers](./remote-folders.md) - SMB shares and NFS exports of other machines mounted here from the Storage page: add, a wrong password, edit keeping the password, a share on one, down and connected again, removal refused and done, the demo.
 - [Backups and snapshot schedules](./backups-setup.md) - backups diskyard runs or watches, and share snapshot schedules, set on the page: add, test, edit keeping the password, refusals, the config file winning by name, viewers, the demo.
 - [Performance](./performance.md) - the history charts: empty, seeded, the demo's two years, reading a moment with the keyboard, every size in both schemes.
 - [Getting files back from a backup](./backup-restore.md) - a restic backup's snapshots and folders, restoring beside what is there or into a chosen folder, stopping, refusals, viewers.
