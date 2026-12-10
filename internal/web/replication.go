@@ -64,7 +64,7 @@ func (s *Server) handleReplicationHistory(w http.ResponseWriter, r *http.Request
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, v)
+	writeJSON(w, http.StatusOK, map[string]any{"runs": v})
 }
 
 func (s *Server) handleReplicationLog(w http.ResponseWriter, r *http.Request) {

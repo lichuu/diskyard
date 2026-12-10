@@ -142,7 +142,16 @@ func (w replWhen) interval(now time.Time) time.Duration {
 func (w replWhen) text() string {
 	switch {
 	case w.afterSnapshots:
-		return "After each scheduled snapshot (" + snap.Describe(w.snapEntry) + ")"
+		names := map[string]string{model.SnapFrequent: "every 15 minutes", model.SnapHourly: "hourly", model.SnapDaily: "daily",
+			model.SnapWeekly: "weekly", model.SnapMonthly: "monthly"}
+		var ps []string
+		for _, p := range w.snapEntry.Periods() {
+			ps = append(ps, names[p])
+		}
+		if len(ps) > 1 {
+			ps = append(ps[:len(ps)-2], ps[len(ps)-2]+" and "+ps[len(ps)-1])
+		}
+		return "After each scheduled snapshot, " + strings.Join(ps, ", ")
 	case w.own:
 		return sched.Describe(w.schedule) + ", taking a snapshot first, since the share has no snapshot schedule"
 	}

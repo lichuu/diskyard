@@ -575,6 +575,10 @@ func (a *App) TestReplication(ctx context.Context, in ReplicationInput) (Replica
 		return ReplicationTest{Message: fmt.Sprintf("%s did not answer %s version: %s. Is %s installed there?", t.Server(), kind, a.Sys.Scrub(strings.TrimSpace(o.Stderr+" "+o.Stdout)), kind)}, nil
 	}
 	version := strings.TrimSpace(strings.SplitN(o.Stdout, "\n", 2)[0])
+	reached := "Connected to " + t.Server()
+	if t.Local() {
+		reached = kind + " works here"
+	}
 	// The place the copy goes: the dataset it is made under, or the
 	// subvolume it is received into. A copy made directly under a pool's
 	// root dataset has no parent to look at.
@@ -586,13 +590,13 @@ func (a *App) TestReplication(ctx context.Context, in ReplicationInput) (Replica
 	case strings.Contains(parentOfDataset(t.Dataset), "/"):
 		probe = repl.FarZFSProbe(parentOfDataset(t.Dataset))
 	default:
-		return ReplicationTest{OK: true, Message: fmt.Sprintf("Connected to %s (%s).", t.Server(), version)}, nil
+		return ReplicationTest{OK: true, Message: fmt.Sprintf("%s (%s).", reached, version)}, nil
 	}
 	o, err = x.Output(ctx, repl.Far(t, keys, probe), time.Minute)
 	if err != nil || o.Code != 0 {
-		return ReplicationTest{Message: fmt.Sprintf("Connected to %s (%s), but its %s could not be read: %s. Make it as the set-up steps show.", t.Server(), version, where, a.Sys.Scrub(strings.TrimSpace(o.Stderr)))}, nil
+		return ReplicationTest{Message: fmt.Sprintf("%s (%s), but the %s could not be read: %s. Make it as the set-up steps show.", reached, version, where, a.Sys.Scrub(strings.TrimSpace(o.Stderr)))}, nil
 	}
-	return ReplicationTest{OK: true, Message: fmt.Sprintf("Connected to %s (%s); the %s is there.", t.Server(), version, where)}, nil
+	return ReplicationTest{OK: true, Message: fmt.Sprintf("%s (%s); the %s is there.", reached, version, where)}, nil
 }
 
 func parentOfDataset(ds string) string {

@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, asApiError } from '../lib/api';
-  import { canChange, confirm, fail, toast, onLive } from '../lib/store.svelte';
+  import { canChange, confirm, fail, toast, onLive, ui } from '../lib/store.svelte';
   import { ago, bytes } from '../lib/format';
   import type { BackupSetting, BackupSettings, BackupsView, BackupStatus } from '../lib/types';
   import BackupFiles from './BackupFiles.svelte';
   import BackupForm from './BackupForm.svelte';
   import BackupJob from './BackupJob.svelte';
+  import Replications from './Replications.svelte';
 
   let view = $state<BackupsView | null>(null);
   let asked = $state(false);
@@ -81,6 +82,13 @@
     choosing = false;
     form = { editing: null, runs };
   }
+  // Replication is set up in its own form, in the section below.
+  let replicating = $state(false);
+  const canReplicate = $derived(!!ui.session?.features?.replication);
+  function replicate() {
+    choosing = false;
+    replicating = true;
+  }
 
   async function remove(x: BackupSetting) {
     const ok = await confirm(
@@ -121,6 +129,12 @@
       <button class="btn" type="button" onclick={() => add(false)} aria-describedby="add-watches">Something else runs it, diskyard watches</button>
       <small id="add-watches">restic, Borg, Kopia or Proxmox Backup Server. diskyard reads the repository and says when it falls behind.</small>
     </div>
+    {#if canReplicate}
+      <div class="choice">
+        <button class="btn" type="button" onclick={replicate} aria-describedby="add-replicates">Replicate a share’s snapshots to another server</button>
+        <small id="add-replicates">ZFS or Btrfs, to another server or pool. The copy keeps the share’s snapshots, and each run sends only what changed.</small>
+      </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -236,6 +250,10 @@
     </div>
     <p class="muted small footnote">“Not known”: Borg and Proxmox Backup Server do not list the folders they hold.</p>
   {/if}
+{/if}
+
+{#if view && canReplicate}
+  <Replications bind:adding={replicating} />
 {/if}
 
 {#if gettingBack}

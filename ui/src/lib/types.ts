@@ -825,3 +825,66 @@ export interface OAuthGrant {
   createdAt: string;
   lastUsedAt: string | null;
 }
+
+// ---- replication to another server (GET /api/replications) ----
+
+export interface ReplicationTarget { host?: string; port?: number; user?: string; dataset?: string; path?: string }
+export interface SnapshotKeep { frequent: number; hourly: number; daily: number; weekly: number; monthly: number }
+
+// One run of a replication; while it runs, its progress.
+export interface ReplicationRun {
+  trigger: 'schedule' | 'catch-up' | 'after-snapshot' | 'manual' | string;
+  unit: string;
+  started: string;
+  finished: string | null;
+  outcome: 'running' | 'ok' | 'warning' | 'failed' | 'stopped';
+  result: string;
+  step: 'look' | 'snapshot' | 'send' | 'prune' | string;
+  kind: string;
+  target: string;
+  sending: string;
+  sent: string[] | null;
+  resumed: boolean;
+  raw: boolean;
+  bytesSent: number;
+  bytesTotal: number;
+  snapshot: string;
+  snapshotTime: string | null;
+  taken: string;
+  removed: string[] | null;
+  durationSeconds: number;
+}
+
+export interface Replication {
+  share: string;
+  source: 'config' | 'page';
+  target: ReplicationTarget;
+  targetText: string;
+  server: string;
+  kind: 'zfs' | 'btrfs' | '';
+  schedule: { afterSnapshots: boolean; own: boolean; at: string; days: string[] | null; dayOfMonth: number; takesSnapshot: boolean; text: string };
+  limitKiB: number;
+  keep: SnapshotKeep | null;
+  lastRun: ReplicationRun | null;
+  running: boolean;
+  nextRun: string | null;
+  here: { name: string; time: string | null } | null;
+  there: { name: string; time: string | null } | null;
+  behindSeconds: number | null;
+  behind: boolean;
+  encrypted: boolean;
+  trusted: boolean;
+  startError: string;
+  reason: string;
+  problems: string[] | null;
+}
+
+export interface ReplicationsView { replications: Replication[] | null; settingsError: string; checkedAt: string }
+
+// What the page sends to set one up (POST /api/settings/replications).
+export interface ReplicationInput { share: string; target: ReplicationTarget; schedule: ScheduleInput | null; limitKiB: number; keep: SnapshotKeep | null }
+
+export interface ReplicationSetup { kind: 'zfs' | 'btrfs'; publicKey: string; steps: { text: string; command: string }[] | null; note: string; allow: string; encrypted: boolean }
+
+export interface HostKey { type: string; fingerprint: string; trusted: boolean }
+export interface HostScan { host: string; port: number; keys: HostKey[] | null; trusted: boolean; changed: boolean; trustedKeys: HostKey[] | null }

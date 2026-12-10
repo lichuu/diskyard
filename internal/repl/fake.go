@@ -257,8 +257,11 @@ func (f *FakeExec) meet(host string, port int) error {
 		return nil
 	}
 	return f.change(func(d *FakeData) error {
-		if d.server(host, port) == nil {
+		// A server written without a host key (a seed) gets one too.
+		if s := d.server(host, port); s == nil {
 			d.Servers = append(d.Servers, FakeServer{Host: host, Port: port, HostKey: FakeHostKey(Pattern(host, port))})
+		} else if s.HostKey == "" && !s.Unreachable {
+			s.HostKey = FakeHostKey(Pattern(host, port))
 		}
 		return nil
 	})

@@ -5,8 +5,8 @@
   import { onDestroy, untrack } from 'svelte';
   import { api, asApiError } from '../lib/api';
   import { ago, bytes, snapshotRhythm, took, until, whenShort } from '../lib/format';
-  import { canChange, confirm, fail, onLive, toast } from '../lib/store.svelte';
-  import type { RestoreRecord, Snapshot, SnapshotEntry, SnapshotFiles, SnapshotList, SnapshotRun, Volume } from '../lib/types';
+  import { canChange, confirm, fail, onLive, toast, ui } from '../lib/store.svelte';
+  import type { Replication, RestoreRecord, Snapshot, SnapshotEntry, SnapshotFiles, SnapshotList, SnapshotRun, Volume } from '../lib/types';
   import Modal from './Modal.svelte';
   import SnapshotSchedule from './SnapshotSchedule.svelte';
 
@@ -33,6 +33,30 @@
     }
   }
   load();
+
+  // The share's replication, in one line: null when it has none, undefined
+  // while reading or when it could not be read.
+  let replica = $state<Replication | null | undefined>(undefined);
+  async function readReplica() {
+    if (!ui.session?.features?.replication) return;
+    try {
+      replica = await api<Replication>('GET', `replications/${encodeURIComponent(share)}`);
+    } catch (err) {
+      replica = asApiError(err).status === 404 ? null : undefined;
+    }
+  }
+  readReplica();
+  onDestroy(onLive('replication', readReplica));
+  function replicaWords(r: Replication): [string, boolean] {
+    if (r.reason) return [r.reason, true];
+    if (r.running) return ['a run is going on now', false];
+    if (!r.lastRun) return ['not run yet', false];
+    const o = r.lastRun.outcome;
+    if (o === 'failed') return [`the last run failed, ${ago(r.lastRun.started)}`, true];
+    if (r.behind) return [`behind; the last run was ${ago(r.lastRun.started)}`, true];
+    return [`last run ${ago(r.lastRun.started)}${o === 'stopped' ? ', stopped' : ''}`, false];
+  }
+
   onDestroy(
     onLive('snapshots', () => {
       load();
@@ -264,6 +288,12 @@
           <button class="btn" type="button" disabled={busy || sn.running} onclick={take}>{busy ? 'Taking a snapshot…' : 'Take a snapshot now'}</button>
         {/if}
       </div>
+      {#if replica}
+        {@const [w, bad] = replicaWords(replica)}
+        <p class="small replline {bad ? 'bad' : 'muted'}">Replicated to <span class="path">{replica.targetText}</span>: {w}. <a href="#/backups">See replication</a></p>
+      {:else if replica === null && canChange() && sn.canSnapshot}
+        <p class="small muted replline">Not replicated to another server. <a href="#/backups">Set it up on the Backups page</a></p>
+      {/if}
       {#if sn.startError}<p class="small bad">{sn.startError}</p>{/if}
       {#if sn.listError}<p class="small bad">{sn.listError}</p>{/if}
       {#if sn.lastRun && !['ok', 'running'].includes(sn.lastRun.outcome)}<p class="small bad">The last scheduled run {sn.lastRun.outcome === 'failed' ? 'failed' : 'had a warning'}: {sn.lastRun.result}</p>{/if}

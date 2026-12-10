@@ -105,7 +105,7 @@ func Scan(ctx context.Context, x Exec, host string, port int) ([]HostKey, error)
 	keys := ParseKeyscan(out.Stdout)
 	if len(keys) == 0 {
 		where := Pattern(host, port)
-		return nil, fmt.Errorf("%s did not answer with an SSH host key: it cannot be reached from this server, or nothing listens for SSH on that port. Check the address and port, and that sshd runs there", where)
+		return nil, fmt.Errorf("%s did not answer with an SSH host key: it cannot be reached from this server, or nothing listens for SSH on that port. Check the address and port, and that sshd runs there.", where)
 	}
 	return keys, nil
 }
