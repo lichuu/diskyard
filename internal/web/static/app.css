@@ -1118,7 +1118,7 @@ dialog.confirm:has(.backup-form) { width: min(38rem, calc(100vw - 2rem)); }
 /* The empty Backups page's three choices: its grid column follows the
    screen, not the widest choice. */
 .empty { grid-template-columns: minmax(0, 1fr); }
-.replline a { white-space: nowrap; }
+.replline a { white-space: nowrap; display: inline-block; padding-block: 0.2rem; }
 @media (max-width: 600px) {
   .replsteps { padding-left: 1rem; }
   .replsteps .cmd { grid-template-columns: minmax(0, 1fr); }
