@@ -111,9 +111,9 @@
 
   async function allow(m: MirrorView, n: number) {
     const ok = await confirm(
-      `Let ${m.name} delete ${n.toLocaleString()} file${n === 1 ? '' : 's'}?`,
+      `Let ${m.name} delete up to ${n.toLocaleString()} file${n === 1 ? '' : 's'}?`,
       `This one run may delete up to ${n.toLocaleString()} files at ${m.destination}, past its limit of ${m.maxDelete?.toLocaleString()}. They are the files gone from ${m.folder}. If they should still be there, do not do this: something emptied the folder. Deleted files cannot be got back from a mirror.`,
-      `Delete ${n.toLocaleString()} and run`,
+      'Allow and run',
     );
     if (ok) act(m, 'run', { allowDeletes: n });
   }

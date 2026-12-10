@@ -239,6 +239,45 @@ run --run backup-restore-refused signin "true=fetch('api/backups/offsite/snapsho
 run --run backup-restore-viewer 'click=link|Sign in with Dev sign-in' 'see=Looking only' goto=backups 'see=offsite' 'gone=Get files back' 'gone=diskyard gets files back from restic backups only.' look=viewer "true=Promise.all([['GET','api/backups/offsite/snapshots'],['GET','api/backups/offsite/snapshots/abcdef12/files?path=/'],['GET','api/backups/offsite/restore'],['POST','api/backups/offsite/restore'],['POST','api/backups/offsite/restore/stop']].map(([m,u])=>fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:m==='POST'?'{}':undefined}).then(r=>r.status))).then(s=>s.every(c=>c===403))"
 "$v" cleanup >/dev/null
 rm -rf "$seed"
+# Cloud mirrors (features/mirrors.md). The seed: root's rclone config has
+# remote gdrive (the fake rclone's remotes are folders under fake/rclone/);
+# three mirrors in the config file: photos-offsite (a copy of 12 files, slow
+# enough to stop), scans-mirror (a mirror that may delete 1 file a run, with
+# 3 old files at the far side), empty-offsite (an empty folder); and an old
+# file at b2:bucket/docs for the mirror added on the page to delete.
+mkdir -p "$seed/fake/rclone/gdrive/photos" "$seed/fake/rclone/gdrive/scans" "$seed/fake/rclone/b2/bucket/docs" "$seed/mnt/photos" "$seed/mnt/documents" "$seed/mnt/scans" "$seed/mnt/empty"
+printf 'gdrive:\n' >"$seed/fake/rclone-remotes.txt"
+for i in $(seq 1 12); do printf 'A pretend photo.\n' >"$seed/mnt/photos/IMG_$i.jpg"; done
+printf 'Kept there.\n' >"$seed/fake/rclone/gdrive/photos/old.jpg"
+printf 'The report.\n' >"$seed/mnt/documents/report.odt"
+printf 'Letters.\n' >"$seed/mnt/documents/letter.txt"
+printf 'Gone from here.\n' >"$seed/fake/rclone/b2/bucket/docs/old-draft.txt"
+printf 'A scan.\n' >"$seed/mnt/scans/scan-1.pdf"
+for i in 1 2 3; do printf 'An old scan.\n' >"$seed/fake/rclone/gdrive/scans/old-$i.pdf"; done
+printf '%s\n' '[{"name":"photos-offsite","source":"/mnt/photos","destination":"gdrive:photos","mode":"copy","schedule":{"at":"01:15"}},' \
+	'{"name":"scans-mirror","source":"/mnt/scans","destination":"gdrive:scans","mode":"mirror","max_delete":1,"schedule":{"at":"02:30","days":["mon","thu"]}},' \
+	'{"name":"empty-offsite","source":"/mnt/empty","destination":"gdrive:empty","schedule":{"at":"03:00"}}]' >"$seed/mirrors.json"
+DISKYARD_VERIFY_SEED=$seed DISKYARD_DEV_OIDC_VIEWER=1 "$v" launch >/dev/null || exit 1
+mnosecret="true=Promise.all(['api/mirrors','api/settings/mirrors','api/mirrors/docs-offsite/log','api/audit'].map(u=>fetch(u).then(r=>r.text()))).then(t=>t.every(x=>!x.includes('key-id-secret-1')&&!x.includes('app-key-secret-2')))"
+run --run mirror-config signin goto=backups 'see=Cloud mirrors' 'see=It is not a backup: it keeps no history' 'see=Not run yet' look=cards shot=cards 'click=button|Run now: photos-offsite' 'see=Running now' 'click=button|Stop: photos-offsite' 'see=Run stopped' look=stopped shot=stopped 'click=button|Run now: photos-offsite' 'see=Running now' 'true=new Promise(r=>setTimeout(()=>r(true),4000))' 'see=12 new' "true=fetch('api/mirrors').then(r=>r.json()).then(d=>d.mirrors.find(m=>m.name==='photos-offsite').lastRun.counts.deleted===0)" shot=copied
+run --run mirror-guard signin goto=backups 'click=button|Run now: empty-offsite' 'see=/mnt/empty is empty' look=refused shot=refused 'click=button|Run now: scans-mirror' 'see=Allow 3 deletions and run' look=limit shot=limit aria=limit 'click=button|Allow 3 deletions and run' 'see=Let scans-mirror delete up to 3 files?' shot=confirm 'click=button|Allow and run' 'see=2 files deleted' 'gone=Allow 3 deletions and run' shot=allowed
+run --run mirror-check signin goto=backups 'click=button|Check what would change: scans-mirror' 'see=Nothing would change: the copy is up to date.' look=check shot=check
+run --run mirror-add signin 'click=button|New share' 'fill=Name|documents' 'fill=Folder|/mnt/documents' 'toggle=Everyone reads and writes' 'click=button|Save share' 'see=Saved share documents' goto=backups "js=document.querySelector('.mirror-storage summary').click()" 'see=from rclone config' 'click=button|Add B2 or S3 storage' 'fill=Name|b2' 'fill=Key ID|key-id-secret-1' 'fill=Application key|app-key-secret-2' look=remote shot=remote 'click=button|Add storage' 'see=Added b2' 'click=button|Mirror a folder to cloud storage' 'fill=Name|docs-offsite' 'fill=Folder|/mnt/documents' 'select=Storage|b2' 'fill=Path there|bucket/docs' "true=document.querySelector('.mirror-form input[value=mirror]').disabled" look=form shot=form 'click=button|Add mirror' 'see=Added docs-offsite' 'click=button|Run now: docs-offsite' 'see=2 new' "$mnosecret" "true=fetch('api/settings/mirrors/remotes/b2',{method:'DELETE'}).then(r=>r.status===422)"
+run --run mirror-switch signin goto=backups 'click=button|Edit docs-offsite' "js=document.querySelector('.mirror-form input[value=mirror]').click()" 'click=button|Check what would change as a mirror' 'see=I have read this' 'see=Delete 1 file there at the next run' look=switch shot=switch aria=switch 'click=button|Save' 'see=Tick the box' "js=document.querySelector('.mirror-switch input[type=checkbox]').click()" 'click=button|Save' 'see=Saved docs-offsite' 'click=button|Run now: docs-offsite' 'see=1 file deleted' look=switched shot=switched "$mnosecret"
+for w in fold-wide fold-open phone; do
+	run --run "mirror-look-$w" "--$w" --dark signin goto=backups "js=document.getElementById('cloud-mirrors').scrollIntoView()" look=cards shot=cards "js=document.querySelector('.mirror-storage summary').click()" look=storage 'click=button|History and log: docs-offsite' 'see=Last check' look=history shot=history 'press=Escape' 'click=button|Edit docs-offsite' "js=document.querySelector('.mirror-form details.more summary').click()" 'see=Most deletions in one run' look=form shot=form 'press=Escape' 'click=button|Edit b2' 'see=Application key' look=remote shot=remote
+done
+run --run mirror-viewer 'click=link|Sign in with Dev sign-in' 'see=Looking only' goto=backups 'see=docs-offsite' 'gone=Run now' 'gone=Cloud storage' look=viewer shot=viewer "true=Promise.all([['GET','api/settings/mirrors'],['GET','api/mirrors/docs-offsite/log'],['POST','api/mirrors/docs-offsite/run'],['POST','api/mirrors/docs-offsite/check'],['POST','api/mirrors/docs-offsite/stop'],['POST','api/mirrors/remotes'],['DELETE','api/settings/mirrors/docs-offsite'],['DELETE','api/settings/mirrors/remotes/b2']].map(([m,u])=>fetch(u,{method:m}).then(r=>r.status))).then(s=>s.every(c=>c===403))" "true=fetch('api/mirrors').then(r=>r.json()).then(d=>d.mirrors.every(m=>!m.lastCheck||!(m.lastCheck.items||[]).length))"
+mv "$HOST/fake/rclone-remotes.txt" "$HOST/fake/rclone-remotes.off"
+run --run mirror-no-rclone signin goto=backups 'see=rclone is not installed, so no mirror can run.' 'see=apt install rclone' "true=document.querySelector('button[aria-label=\"Run now: docs-offsite\"]').disabled" look=missing shot=missing
+mv "$HOST/fake/rclone-remotes.off" "$HOST/fake/rclone-remotes.txt"
+run --run mirror-help signin 'click=button|Help' 'click=link|Cloud mirrors' 'see=A mirror is not a backup.' 'see=The delete guard' look=page shot=page
+"$v" cleanup >/dev/null
+rm -rf "$seed"
+# The demo's cloud mirror: healthy, and refused a change (the demo keeps no keys).
+"$v" launch demo >/dev/null || exit 1
+run --run mirror-demo 'click=button|Open the demo' goto=backups 'see=documents-offsite' 'see=Up to date' look=demo shot=demo "true=fetch('api/settings/mirrors',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status>=400)"
+"$v" cleanup >/dev/null
 # The demo: its own instance, sample data, no password.
 "$v" launch demo >/dev/null || exit 1
 run --run demo 'see=Try the demo' shot=signin 'click=button|Open the demo' 'see=This is a pretend server' 'see=documents' 'see=backups' shot=in aria=in
