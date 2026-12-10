@@ -55,6 +55,7 @@ Each feature file has an H1, one paragraph, then exactly these H2s in order:
 - [Backups and snapshot schedules](./backups-setup.md) - backups diskyard runs or watches, and share snapshot schedules, set on the page: add, test, edit keeping the password, refusals, the config file winning by name, viewers, the demo.
 - [Performance](./performance.md) - the history charts: empty, seeded, the demo's two years, reading a moment with the keyboard, every size in both schemes.
 - [Getting files back from a backup](./backup-restore.md) - a restic backup's snapshots and folders, restoring beside what is there or into a chosen folder, stopping, refusals, viewers.
+- [Cloud mirrors](./mirrors.md) - a folder kept at cloud storage with rclone: config and page mirrors, B2/S3 storage with keys never shown, run, stop, check, the switch to mirror mode, the empty-folder and delete-limit guards, rclone missing, viewers, the demo.
 - [Help](./help.md) - the docs/ pages inside the app: the list, a page, links between pages and from an empty section.
 - [Share accounts](./share-accounts.md) - a person who signs in owns one share user: first password, the admin's view, link, unlink, claim at sign-in.
 - [OAuth for MCP clients](./oauth.md) - a client registers, the person approves it in the browser (also after single sign-on), the client's token on /mcp, refresh and reuse.

@@ -370,10 +370,11 @@ func TestBackupRestoreStopAndLimit(t *testing.T) {
 	})
 	_, err = f.app.StartBackupRestore(actx, "offsite", brSnap, docs+"/report.odt", "")
 	wantCode(t, err, CodeInvalid, "allows 2 restores")
-	// After the refusal while it ran: the stop and the restore it ended,
-	// in either order.
+	// After the refusal while it ran: the stop and the restore it ended, in
+	// any order. The ended restore writes its line after its record, so the
+	// second stop's refusal may come first.
 	got := backupAudit(t, f.app)
-	first := strings.Join(got[1:min(3, len(got))], "\n")
+	first := strings.Join(got[1:min(4, len(got))], "\n")
 	if !strings.Contains(first, "bob backup.restore.stop ok offsite@"+brSnap[:8]) || !strings.Contains(first, "bob backup.restore internal offsite@"+brSnap[:8]) {
 		t.Errorf("audit:\n%s", strings.Join(got, "\n"))
 	}

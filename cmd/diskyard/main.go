@@ -144,6 +144,14 @@ commands:
   backup restore NAME SNAPSHOT PATH [--to FOLDER]
                           get a file or folder back from a restic backup into a folder of a
                           share (default: where it came from), never over anything; as root
+  mirror list [--json]    the cloud mirrors: mode, folder, destination, schedule, last run
+  mirror show NAME        a mirror's settings, last run and last check (--json)
+  mirror run NAME         copy the folder to the cloud now, in this terminal (as root);
+                          --allow-deletes N lets this run delete past the mirror's limit
+  mirror check NAME       show what a run would copy, update and delete; changes nothing
+                          (--as-mirror: as a copy would run in mirror mode)
+  mirror stop NAME        stop the run the diskyard-mirror@NAME unit makes
+  mirror log NAME         print the end of the latest run's log (--check for the check's)
   pool list [--json]      the pools diskyard maintains: operations, schedules, last runs
   pool scrub NAME         scrub a ZFS pool or SnapRAID now, in this terminal (as root)
   pool check NAME         check an md array now; counts mismatches, never repairs
@@ -276,6 +284,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = c.backups(rest)
 	case "backup":
 		err = c.backup(rest)
+	case "mirror":
+		err = c.mirror(rest)
 	case "pool":
 		err = c.pool(rest)
 	case "folder":
@@ -457,6 +467,8 @@ func (c *cli) serve(args []string) error {
 	// started by hand (an event when they move, a storage probe when they
 	// end), so it runs with no "maintenance" entries too.
 	go a.RunMaintenance(ctx)
+	// Cloud mirrors: each due run goes through diskyard-mirror@NAME.service.
+	go a.RunMirrors(ctx)
 	if a.HasMaintenance() && sys.Root == "" {
 		logger.Printf("pool maintenance enabled: diskyard starts diskyard-maintenance@KIND-OPERATION-POOL.service when an operation is due")
 	}
@@ -589,6 +601,7 @@ func (c *cli) devSystem(dir string) (*system.System, string, error) {
 	// The pretend restic takes its time restoring, so progress shows.
 	if r, ok := sys.Runner.(*system.DevRunner); ok {
 		r.ResticPace = 500 * time.Millisecond
+		r.RclonePace = 400 * time.Millisecond
 	}
 	password := os.Getenv("DISKYARD_DEV_PASSWORD")
 	if password == "" {

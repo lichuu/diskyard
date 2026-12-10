@@ -76,5 +76,30 @@
       "max_age_hours": 36,
       "host": "nas.example.com"
     }
+  ],
+  "rclone_config": "/root/.config/rclone/rclone.conf",
+  "mirrors": [
+    {
+      "name": "photos-offsite",
+      "source": "/mnt/media/photos",
+      "destination": "b2:example-photos/photos",
+      "mode": "copy",
+      "schedule": {"at": "01:15"},
+      "limit_upload_kib": 4000,
+      "excludes": ["*.tmp", ".Trash-*"]
+    },
+    {
+      "name": "documents",
+      "source": "/srv/documents",
+      "destination": "offsite:documents",
+      "mode": "mirror",
+      "max_delete": 200,
+      "schedule": {"at": "03:45", "days": ["mon", "thu"]},
+      "env_file": "/etc/diskyard/mirror-documents.env",
+      "heartbeat": {
+        "kind": "healthchecks",
+        "url_env": "DISKYARD_HEARTBEAT_URL"
+      }
+    }
   ]
 }

@@ -1,0 +1,35 @@
+[Unit]
+Description=diskyard: cloud mirror %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The diskyard daemon starts this unit on the mirror's schedule (systemctl
+# start --no-block diskyard-mirror@NAME.service); Run now and Check what
+# would change on the page do the same, leaving a request file that says
+# which. The instance _remotes lists root's rclone remotes for the page.
+# "diskyard mirror run NAME" does the same work by hand.
+ExecStart=/usr/local/bin/diskyard mirror run-unit --config /etc/diskyard/config.json %i
+# A first mirror may take days; never time it out. A stop sends SIGTERM to
+# diskyard only (KillMode=mixed): it stops rclone, records the run as
+# stopped, then exits. SIGKILL follows after TimeoutStopSec.
+TimeoutStartSec=infinity
+KillMode=mixed
+TimeoutStopSec=2min
+# Stay out of the way of the shares; diskyard also lowers its own priority.
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+# rclone needs no new privileges, no realtime scheduling and no other
+# personality.
+NoNewPrivileges=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+# No filesystem sandboxing, on purpose, as for diskyard-backup@.service. A
+# run reads the mirrored folder wherever the config puts it (any path, for a
+# mirror in the config file) and root's rclone config in /root/.config/rclone
+# (or rclone_config), and rclone may refresh that config's OAuth tokens. The
+# web daemon, which can only start and stop this unit, keeps its own sandbox
+# and never reads root's rclone config.

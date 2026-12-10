@@ -3,7 +3,8 @@
 # LVM thin snapshot, folders fetched over SSH, a must-not-be-empty guard,
 # retention, a test restore and a heartbeat, started by the sandboxed service
 # and run by its own unit; then files got back from the backup into a share,
-# in diskyard-backup-restore@, and a restore stopped part way.
+# in diskyard-backup-restore@, and a restore stopped part way; then cloud
+# mirrors with rclone in diskyard-mirror@, one stopped part way.
 #
 # Run as root on a FRESH throwaway VM, with the diskyard binary and the unit
 # files next to this script; never on a machine you keep.
@@ -30,10 +31,10 @@ case "$ID" in
 debian | ubuntu)
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq >/dev/null
-	apt-get install -y -qq --no-install-recommends curl python3 ca-certificates restic rsync lvm2 thin-provisioning-tools openssh-client samba >/dev/null
+	apt-get install -y -qq --no-install-recommends curl python3 ca-certificates restic rclone rsync lvm2 thin-provisioning-tools openssh-client samba >/dev/null
 	;;
 arch)
-	pacman -Sy --noconfirm --needed curl python restic rsync lvm2 thin-provisioning-tools openssh samba >/dev/null
+	pacman -Sy --noconfirm --needed curl python restic rclone rsync lvm2 thin-provisioning-tools openssh samba >/dev/null
 	;;
 *) echo "unknown system $ID"; exit 2 ;;
 esac
@@ -77,7 +78,7 @@ python3 /tmp/gatus.py & gatuspid=$!
 
 # --- diskyard and the job
 install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
-install -m 0644 "$here/diskyard.service" "$here/diskyard-backup@.service" "$here/diskyard-backup-verify@.service" "$here/diskyard-backup-ssh@.service" "$here/diskyard-backup-restore@.service" /etc/systemd/system/
+install -m 0644 "$here/diskyard.service" "$here/diskyard-backup@.service" "$here/diskyard-backup-verify@.service" "$here/diskyard-backup-ssh@.service" "$here/diskyard-backup-restore@.service" "$here/diskyard-mirror@.service" /etc/systemd/system/
 check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
 sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
 # "export" lines, as a file written for a shell script has them
@@ -391,6 +392,80 @@ check "API: delete the page job" sh -c "cat /tmp/pj.out; [ '$code' = 204 ]"
 check "its history was moved aside, and its env file removed" sh -c 'ls -d /var/lib/diskyard/backup-removed/pagejob-* && ! test -e /var/lib/diskyard/backup/pagejob && ! ls /var/lib/diskyard/secrets/backups-* 2>/dev/null | grep -q .'
 check "the delete and the add are in the audit log, with no password" sh -c 'diskyard log -n 40 --json >/tmp/audit.out; grep -q backup.settings.add /tmp/audit.out && grep -q backup.settings.remove /tmp/audit.out && ! grep -q trial-page-pass /tmp/audit.out'
 
+echo "--- cloud mirrors: diskyard-mirror@ under systemd, root's rclone config, a stop part way"
+# The far side is a local remote in root's rclone config, which the
+# sandboxed web service cannot read (ProtectHome): only the unit lists it.
+# Its paths are relative to /, where the unit runs.
+mkdir -p /root/.config/rclone /srv/mirror-far /srv/mirror-big
+printf '[offsite]\ntype = local\n' >/root/.config/rclone/rclone.conf
+for i in $(seq 1 40); do head -c 2000000 /dev/urandom >/srv/mirror-big/part-$i.bin; done
+python3 - <<'PY'
+import json
+p = "/etc/diskyard/config.json"
+c = json.load(open(p))
+c["mirrors"] = [
+    {"name": "photos-offsite", "source": "/srv/photos", "destination": "offsite:srv/mirror-far/photos", "mode": "mirror", "schedule": {"at": "04:00"}},
+    {"name": "big", "source": "/srv/mirror-big", "destination": "offsite:srv/mirror-far/big", "schedule": {"at": "04:30"}, "limit_upload_kib": 256},
+]
+json.dump(c, open(p, "w"), indent=2)
+PY
+systemctl restart diskyard; sleep 2
+# mv MIRROR EXPR: python over the mirror's view "m"
+mv_() {
+	bk mirrors >/tmp/mirrors.json
+	python3 - "$1" "$2" <<'PY'
+import json, sys
+d = json.load(open("/tmp/mirrors.json"))
+m = [x for x in d["mirrors"] or [] if x["name"] == sys.argv[1]][0]
+r = m.get("lastRun") or {}
+print("mirror:", m.get("running"), r.get("outcome"), r.get("unit"), "|", r.get("result"), "| rclone:", d["rclone"])
+sys.exit(0 if eval(sys.argv[2]) else 1)
+PY
+}
+wait_mirror() { for i in $(seq 120); do mv_ "$1" 'not m["running"]' >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
+check "rclone is installed and new enough" sh -c 'rclone version | head -1'
+code=$(post mirrors/remotes)
+check "API: look again at rclone's remotes is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+for i in $(seq 30); do bk mirrors | grep -q '"offsite"' && break; sleep 1; done
+bk mirrors >/tmp/mirrors.json
+check "diskyard-mirror@_remotes read root's rclone config" python3 -c 'import json; r=json.load(open("/tmp/mirrors.json"))["rclone"]; print(r); exit(0 if "offsite" in r["remotes"] and r["version"] else 1)'
+code=$(post mirrors/photos-offsite/check)
+check "API: check what would change is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+wait_mirror photos-offsite
+refuse "the check copied nothing" test -e /srv/mirror-far/photos
+code=$(post mirrors/photos-offsite/run)
+check "API: run now is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+wait_mirror photos-offsite
+check "it ran in diskyard-mirror@photos-offsite and worked" mv_ photos-offsite 'r.get("outcome") == "ok" and r.get("unit") == "diskyard-mirror@photos-offsite.service"'
+check "the photos are at the far side" cmp /srv/photos/two.jpg /srv/mirror-far/photos/two.jpg
+check "the unit really ran" sh -c 'journalctl -q --no-pager -u diskyard-mirror@photos-offsite.service | grep -q "Finished\|Deactivated successfully"'
+echo extra >/srv/mirror-far/photos/only-there.txt
+code=$(post mirrors/photos-offsite/run); wait_mirror photos-offsite
+refuse "mirror mode deleted the file gone from the folder" test -e /srv/mirror-far/photos/only-there.txt
+code=$(post mirrors/big/run)
+check "API: run the big mirror" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+for i in $(seq 30); do mv_ big 'm["running"]' >/dev/null 2>&1 && break; sleep 1; done
+check "it is running in its unit" sh -c 'systemctl is-active diskyard-mirror@big.service'
+code=$(post mirrors/big/run)
+check "a second run of the same mirror is refused" sh -c "cat /tmp/post.out; [ '$code' = 409 ]"
+code=$(post mirrors/big/stop)
+check "API: stop is accepted" sh -c "cat /tmp/post.out; [ '$code' = 202 ]"
+wait_mirror big
+check "the record says it was stopped" mv_ big 'r.get("outcome") == "stopped"'
+refuse "the unit is still running" systemctl is-active diskyard-mirror@big.service
+check "rclone is gone too" sh -c '! pgrep -x rclone'
+check "the stop is in the audit log" sh -c 'diskyard log -n 40 --json | grep -q mirror.stop'
+code=$(pj POST settings/mirrors/remotes '{"name":"b2page","kind":"b2","keys":{"keyId":"trial-b2-id","applicationKey":"trial-b2-secret"}}')
+check "API: a B2 remote set on the page" sh -c "cat /tmp/pj.out; [ '$code' = 201 ]"
+check "its keys are in a 0600 root file under secrets/, and in no answer" sh -c 'f=$(ls /var/lib/diskyard/secrets/mirrors-*) && stat -c "%U %a" $f | grep -qx "root 600" && grep -q trial-b2-secret $f && ! curl -s -H "Authorization: Bearer '"$KA"'" '$A'/settings/mirrors | grep -q trial-b2'
+code=$(pj DELETE settings/mirrors/remotes/b2page)
+check "API: remove it" sh -c "cat /tmp/pj.out; [ '$code' = 204 ]"
+mv /etc/systemd/system/diskyard-mirror@.service /root/unit.away; systemctl daemon-reload
+check "run now says the mirror unit is not installed" sh -c 'c=$(curl -s -o /tmp/post.out -w "%{http_code}" -X POST -H "Authorization: Bearer '"$KA"'" '$A'/mirrors/photos-offsite/run); cat /tmp/post.out; [ "$c" != 202 ] && grep -q "diskyard-mirror@" /tmp/post.out'
+mv /root/unit.away /etc/systemd/system/diskyard-mirror@.service; systemctl daemon-reload
+check "CLI: mirror run works without the unit" diskyard mirror run photos-offsite
+refuse "no key in any mirror journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-mirror@*" | grep -E "trial-b2"'
+
 echo "--- a job diskyard cannot start says so"
 systemctl stop diskyard
 mv /etc/systemd/system/diskyard-backup@.service /root/unit.away; systemctl daemon-reload
@@ -404,7 +479,7 @@ mv /root/unit.away /etc/systemd/system/diskyard-backup-restore@.service; systemc
 diskyard share rm photos >/dev/null
 
 kill $gatuspid 2>/dev/null
-refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" -u "diskyard-backup-verify@nightly" -u "diskyard-backup@pagejob" -u "diskyard-backup-restore@nightly" | grep -E "trial-restic-pass|trial-gatus-token|trial-page-pass|trial-wrong-pass"'
+refuse "no secret in any journal" sh -c 'journalctl --no-pager -u diskyard -u "diskyard-backup@nightly" -u "diskyard-backup-verify@nightly" -u "diskyard-backup@pagejob" -u "diskyard-backup-restore@nightly" -u "diskyard-mirror@*" | grep -E "trial-restic-pass|trial-gatus-token|trial-page-pass|trial-wrong-pass|trial-b2"'
 check "service still running" systemctl is-active diskyard
 refuse "no sandbox denials or errors in the diskyard journal" sh -c 'journalctl -u diskyard --no-pager | grep -Ei "permission denied|operation not permitted|read-only file system|internal:"'
 echo "--- diskyard journal"

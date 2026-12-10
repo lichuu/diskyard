@@ -93,8 +93,11 @@ The screenshots here are of the demo, so everything in them is sample data.
 - Have diskyard run restic backups itself, on a schedule, with a test restore.
 - Get a file or folder back from a restic backup: browse its snapshots on the
   page and restore beside what is there now, never over it.
+- Keep a copy of a folder at Backblaze B2, S3 or any other rclone remote, on
+  a schedule. A mirror is not a backup: it has no history. See
+  [Cloud mirrors](docs/mirrors.md).
 
-Both are set up on the Backups page, and snapshot schedules on each share.
+All of these are set up on the Backups page, and snapshot schedules on each share.
 See [Backups](docs/backups.md).
 
 ### Alerts and monitoring
@@ -169,7 +172,7 @@ The package installs Samba with it and starts nothing by itself.
         packaging/diskyard-maintenance@.service packaging/diskyard-volume@.service \
         packaging/diskyard-snapshot@.service packaging/diskyard-restore@.service \
         packaging/diskyard-backup-restore@.service packaging/diskyard-remote@.service \
-        /etc/systemd/system/
+        packaging/diskyard-mirror@.service /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable --now diskyard
 
@@ -196,6 +199,7 @@ The same pages are in the app, under Help, for the version you are running.
 | --- | --- |
 | [Installing diskyard](docs/install.md) | The units, the reverse proxy, the sandbox, single sign-on, the page as a phone app |
 | [Backups](docs/backups.md) | Watching restic, Borg, Kopia and Proxmox Backup Server; running restic backups and getting files back |
+| [Cloud mirrors](docs/mirrors.md) | Copying a folder to cloud storage with rclone, the delete limit, what a failed run looks like |
 | [Datasets, limits and snapshots](docs/snapshots.md) | A dataset or subvolume per share, size limits, scheduled snapshots |
 | [Folder permissions](docs/permissions.md) | Owner, group and access lists of a folder, changing everything inside, what the warnings mean |
 | [Disks and pools](docs/storage.md) | What the Storage page reads, Btrfs and LVM, the steps to replace or add a disk |

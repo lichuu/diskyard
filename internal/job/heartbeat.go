@@ -12,6 +12,13 @@ import (
 // shared with diskyard's own heartbeat; this file works out where a run
 // reports from the job's config and env file.
 
+// HeartbeatTarget works out where a run reports, for other kinds of run
+// that share a backup job's heartbeat settings (a cloud mirror's): nil when
+// h is nil.
+func HeartbeatTarget(h *system.JobHeartbeat, env map[string]string) (*heartbeat.Target, error) {
+	return target(h, KindBackup, env)
+}
+
 // target works out where a run of kind reports, or nil when it does not
 // (no heartbeat, or no verify target). env is the env file's variables.
 func target(h *system.JobHeartbeat, kind string, env map[string]string) (*heartbeat.Target, error) {

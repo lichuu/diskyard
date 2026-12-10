@@ -35,6 +35,8 @@ var alertSources = map[string][]string{
 	"jobs":    {"job:"},
 	// Pool maintenance (maintenance.go).
 	"maintenance": {"maintenance:"},
+	// Cloud mirrors (mirrors.go).
+	"mirrors": {"mirror:"},
 	// Snapshot schedules (volumes.go).
 	"snapshots": {"snapshot:"},
 	// Folders from other servers (remotes.go).
@@ -169,6 +171,18 @@ func (a *App) gatherProblems(ctx context.Context, cached bool) gathered {
 			g.failed["jobs"] = a.Sys.Scrub(err.Error())
 		}
 		for _, p := range jp {
+			add(p.Key, p.Message)
+		}
+	}
+
+	// Cloud mirrors: a failed or refused last run, no good run for twice
+	// the schedule's interval, a run that could not be started.
+	if a.HasMirrors() {
+		mp, err := a.mirrorProblems()
+		if err != nil {
+			g.failed["mirrors"] = a.Sys.Scrub(err.Error())
+		}
+		for _, p := range mp {
 			add(p.Key, p.Message)
 		}
 	}

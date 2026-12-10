@@ -7,6 +7,7 @@
   import BackupFiles from './BackupFiles.svelte';
   import BackupForm from './BackupForm.svelte';
   import BackupJob from './BackupJob.svelte';
+  import Mirrors from './Mirrors.svelte';
 
   let view = $state<BackupsView | null>(null);
   let asked = $state(false);
@@ -81,6 +82,12 @@
     choosing = false;
     form = { editing: null, runs };
   }
+  // Adding a cloud mirror opens its form in the Mirrors section.
+  let addingMirror = $state(false);
+  function addMirror() {
+    choosing = false;
+    addingMirror = true;
+  }
 
   async function remove(x: BackupSetting) {
     const ok = await confirm(
@@ -121,6 +128,10 @@
       <button class="btn" type="button" onclick={() => add(false)} aria-describedby="add-watches">Something else runs it, diskyard watches</button>
       <small id="add-watches">restic, Borg, Kopia or Proxmox Backup Server. diskyard reads the repository and says when it falls behind.</small>
     </div>
+    <div class="choice">
+      <button class="btn" type="button" onclick={addMirror} aria-describedby="add-mirror">Mirror a folder to cloud storage</button>
+      <small id="add-mirror">A copy of one folder at B2, S3 or any rclone remote, kept up to date. Not a backup: it keeps no history.</small>
+    </div>
   </div>
 {/snippet}
 
@@ -160,6 +171,7 @@
       <p class="muted">restic, Borg, Kopia and Proxmox Backup Server backups show here once an admin adds one, or once a <span class="path">backups</span> list is in the config file. <a href="#/help/backups/watching-backups">Help has an example.</a></p>
     {/if}
   </div>
+  <Mirrors bind:adding={addingMirror} roots={settings?.shareRoots ?? []} />
 {:else}
   {#if choosing}{@render chooser()}{/if}
   {#each view.problems ?? [] as p (p.key)}
@@ -217,6 +229,8 @@
   {#if admin && full}
     <p class="muted small footnote">{settings?.max} backups is the most diskyard watches at once.</p>
   {/if}
+
+  <Mirrors bind:adding={addingMirror} roots={settings?.shareRoots ?? []} />
 
   {#if shares.length}
     <h2 class="section">Your shares</h2>

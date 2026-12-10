@@ -185,6 +185,9 @@ func TestPackagingExamplesLoad(t *testing.T) {
 		if strings.HasSuffix(f, "config.backups.example.json") && (len(c.Backups) != 4 || c.Backups[2].MaxAgeHours != DefaultBackupMaxAgeHours || c.Backups[3].Kind != BackupKopia) {
 			t.Errorf("%s: backups %+v", f, c.Backups)
 		}
+		if strings.HasSuffix(f, "config.backups.example.json") && (len(c.Mirrors) != 2 || c.Mirrors[1].MaxDeletes() != 200) {
+			t.Errorf("%s: mirrors %+v", f, c.Mirrors)
+		}
 	}
 }
 

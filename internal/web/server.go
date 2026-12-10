@@ -382,6 +382,9 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 	for p, h := range s.remoteRoutes() {
 		r[p] = h
 	}
+	for p, h := range s.mirrorRoutes() {
+		r[p] = h
+	}
 	return r
 }
 
@@ -561,6 +564,10 @@ var adminGETs = map[string]bool{
 	"GET /api/backups/{name}/restore":                    true,
 	// Backups set on the page in detail (folders, which secrets are set).
 	"GET /api/settings/backups": true,
+	// Cloud mirrors and remotes set on the page (which keys are set).
+	"GET /api/settings/mirrors": true,
+	// A mirror's log names the folder's files.
+	"GET /api/mirrors/{name}/log": true,
 }
 
 // keyRoutes manage API keys. They need an interactive admin session: never a
@@ -862,6 +869,9 @@ func (s *Server) requireSession(pattern string, next http.HandlerFunc) http.Hand
 			return
 		case remoteChangeRoutes[pattern] && p.oauth:
 			refuse("an app's token", "Folders from other servers are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
+			return
+		case mirrorSettingsRoutes[pattern] && p.oauth && !reading:
+			refuse("an app's token", "Cloud mirrors and their storage keys are set by an admin signed in to the web UI or with an admin API key, not with an app's token.")
 			return
 		case oauthRoutes[pattern] && p.key:
 			refuse("a key or token", "Apps are approved and revoked by a person signed in to the web UI, not with an API key or an app's token.")

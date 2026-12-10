@@ -55,6 +55,9 @@ type DevRunner struct {
 	// (devrestic.go), so a restore on the fake host can be watched and
 	// stopped; zero restores at once.
 	ResticPace time.Duration
+	// RclonePace is how long the fake rclone takes per file it copies
+	// (devrclone.go), so a mirror run can be watched and stopped.
+	RclonePace time.Duration
 	// Calls holds the most recent commands, at most maxCalls, so a long
 	// running demo does not grow without bound. Arguments only: a password
 	// goes on stdin and is never recorded.
@@ -460,6 +463,28 @@ func loadDevBackups(file string) ([]BackupConfig, error) {
 	return list, nil
 }
 
+// loadDevMirrors reads the fake host's mirrors.json, the "mirrors" block of
+// a config on its own. A missing file means none.
+func loadDevMirrors(file string) ([]MirrorConfig, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []MirrorConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&list); err != nil {
+		return nil, fmt.Errorf("dev mirrors file mirrors.json is damaged: %w", err)
+	}
+	if err := ValidateMirrors(list); err != nil {
+		return nil, fmt.Errorf("dev mirrors file mirrors.json: %w", err)
+	}
+	return list, nil
+}
+
 // loadDevMaintenance reads the fake host's maintenance.json, the
 // "maintenance" block of a config on its own. A missing file means none.
 func loadDevMaintenance(file string) ([]MaintenanceConfig, error) {
@@ -577,6 +602,9 @@ func DevHost(dir string) (*System, error) {
 		return nil, err
 	}
 	if cfg.Snapshots, err = loadDevSnapshots(filepath.Join(abs, "snapshots.json")); err != nil {
+		return nil, err
+	}
+	if cfg.Mirrors, err = loadDevMirrors(filepath.Join(abs, "mirrors.json")); err != nil {
 		return nil, err
 	}
 	if cfg.Alerts, err = loadDevAlertsConfig(filepath.Join(abs, "config-alerts.json")); err != nil {

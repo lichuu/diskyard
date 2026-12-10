@@ -13,6 +13,7 @@ diskyard_problems{source="storage"} 1
 diskyard_problems{source="backups"} 1
 diskyard_problems{source="jobs"} 0
 diskyard_problems{source="maintenance"} 0
+diskyard_problems{source="mirrors"} 0
 diskyard_problems{source="snapshots"} 0
 diskyard_problems{source="remotes"} 0
 diskyard_problems{source="services"} 0

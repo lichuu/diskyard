@@ -181,7 +181,7 @@ func TestHealthSinceFromAlerts(t *testing.T) {
 
 func TestUnreadableKey(t *testing.T) {
 	want := map[string]string{"storage": "storage:unreadable", "backups": "backup:unreadable", "jobs": "job:unreadable",
-		"maintenance": "maintenance:unreadable", "snapshots": "snapshot:unreadable", "remotes": "remote:unreadable", "services": "service:unreadable", "files": "files:unreadable"}
+		"maintenance": "maintenance:unreadable", "mirrors": "mirror:unreadable", "snapshots": "snapshot:unreadable", "remotes": "remote:unreadable", "services": "service:unreadable", "files": "files:unreadable"}
 	for _, src := range healthSources {
 		if got := unreadableKey(src); got != want[src] || sourceOf(got) != src {
 			t.Errorf("%s: %s (source %q)", src, got, sourceOf(got))

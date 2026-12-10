@@ -591,7 +591,11 @@ func (a *App) prepareBackupRestore(ctx context.Context, name, snapshot, p, to st
 	if err != nil {
 		return rec, req, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}
-	if eff := a.effectiveBackupRestore(dir, old); eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) {
+	// A restore that has saved its finished record still holds the lock for
+	// a moment (its audit line); the next waits for it in runBackupRestore,
+	// so only a running record, or a lock with no finished record, refuses.
+	finished := old != nil && old.Outcome != RestoreRunning
+	if eff := a.effectiveBackupRestore(dir, old); eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) && !finished {
 		return rec, req, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore from %s is going on; wait for it to finish, or stop it, then restore again.", b.Name)}
 	}
 	if old != nil {
