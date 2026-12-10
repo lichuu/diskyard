@@ -634,9 +634,9 @@ func (a *App) PoolTask(ctx context.Context, kind, name, op string) (*maint.Task,
 // (poolViews), so it must give the same answer applied twice, and it
 // copies what it changes: the cached report is shared.
 func (a *App) patchStorage(rep storage.Report) storage.Report {
-	rep.Pools = append([]storage.Pool(nil), rep.Pools...)
-	rep.Problems = append([]string(nil), rep.Problems...)
-	rep.Alerts = append([]storage.Alert(nil), rep.Alerts...)
+	rep.Pools = append([]storage.Pool{}, rep.Pools...)
+	rep.Problems = append([]string{}, rep.Problems...)
+	rep.Alerts = append([]storage.Alert{}, rep.Alerts...)
 	for i := range rep.Pools {
 		p := &rep.Pools[i]
 		if !maintainable(*p) {

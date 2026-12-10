@@ -97,6 +97,21 @@ func TestPoolViews(t *testing.T) {
 	}
 }
 
+// A healthy host's report has no problems: the page reads "problems" as a
+// list, so it must be [], never null.
+func TestPatchStorageKeepsEmptyLists(t *testing.T) {
+	a := &App{}
+	data, err := json.Marshal(a.patchStorage(storage.Report{Pools: []storage.Pool{}, Problems: []string{}, Alerts: []storage.Alert{}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"pools":[]`, `"problems":[]`, `"alerts":[]`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("want %s in %s", want, data)
+		}
+	}
+}
+
 func TestScrubOverdueMentionsSchedule(t *testing.T) {
 	f := maintFixture(t)
 	v, _ := f.app.Storage(ctx, false)
