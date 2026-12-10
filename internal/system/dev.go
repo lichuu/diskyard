@@ -283,6 +283,22 @@ func (r *DevRunner) Run(_ context.Context, tool string, args []string, stdin str
 			}
 			return Result{Stdout: line(last)}, nil
 		}
+		if len(args) == 1 && args[0] == "passwd" {
+			names := make([]string, 0, len(r.Accounts))
+			for n := range r.Accounts {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			var b strings.Builder
+			for _, n := range names {
+				gid := 100
+				if r.Accounts[n].UID == 0 {
+					gid = 0
+				}
+				fmt.Fprintf(&b, "%s:x:%d:%d:%s:/nonexistent:/usr/sbin/nologin\n", n, r.Accounts[n].UID, gid, r.Accounts[n].Comment)
+			}
+			return Result{Stdout: b.String()}, nil
+		}
 		for n, a := range r.Accounts {
 			if fmt.Sprint(a.UID) == last {
 				last = n

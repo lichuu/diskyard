@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -92,5 +94,27 @@ func TestFolderPermsCommand(t *testing.T) {
 	}
 	if _, errOut := run(1, "folder", "perms", "/etc"); errOut == "" {
 		t.Error("/etc was read")
+	}
+
+	// A hard-linked file is left as it is unless --hard-links, and its
+	// name is printed quoted: terminal escapes in it never reach the screen.
+	evil := filepath.Join(dir, "mnt", "team", "inside", "evil\x1b[2Jname")
+	if err := os.WriteFile(evil, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(evil, filepath.Join(dir, "mnt", "other-name")); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut = run(0, "folder", "perms", "/mnt/team", "--others-can", "r", "--recursive")
+	if strings.Contains(errOut, "\x1b") || !strings.Contains(errOut, `left as it is (hard link): "/mnt/team/inside/evil\x1b[2Jname"`) ||
+		!strings.Contains(out, "1 file has another name elsewhere on the disk (hard links) and was left as it was") {
+		t.Errorf("hard link:\n%s%q", out, errOut)
+	}
+	out, errOut = run(0, "folder", "perms", "/mnt/team", "--others-can", "none", "--recursive", "--hard-links")
+	if strings.Contains(errOut, "left as it is (hard link)") || !strings.Contains(errOut, "changed under every name") || !strings.Contains(out, "Done: 2 of 2") {
+		t.Errorf("--hard-links:\n%s%s", out, errOut)
+	}
+	if code, _, errOut := runCLI("", "folder", "perms", "/mnt/team", "--others-can", "r", "--hard-links", "--dev", dir); code == 0 || !strings.Contains(errOut, "goes with --recursive") {
+		t.Errorf("--hard-links alone: %d %s", code, errOut)
 	}
 }

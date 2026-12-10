@@ -267,14 +267,57 @@ func (s *System) lookupID(ctx context.Context, kind, name string) (uint32, error
 	return uint32(id), nil
 }
 
-// ResolveChange checks a change and looks up every name in it. Only names
-// that exist on the host become ids; nothing typed as a number ever does.
+// offeredOwner refuses an owner the page would not offer: a folder is given
+// to a share user or an ordinary account (PermOwners), never root or a
+// system account. The ordinary accounts are what a host that serves NFS
+// only, with no share users, has to pick from.
+func (s *System) offeredOwner(ctx context.Context, name string) error {
+	// A share user may have a system id; when the share users cannot be
+	// read (no Samba here), the account's own id decides.
+	if users, err := s.ListUsers(ctx); err == nil {
+		for _, u := range users {
+			if u.Name == name && !u.Unsupported && u.UID != 0 {
+				return nil
+			}
+		}
+	}
+	e, found, err := s.lookup(ctx, name)
+	if err != nil {
+		return fmt.Errorf("could not look up the new owner: %w", err)
+	}
+	if found && ordinaryUID(e.uid) {
+		return nil
+	}
+	return &InputError{fmt.Sprintf("%s is not a share user or an ordinary account (ids %d to %d). A folder can be given to one of those only; pick one from the list.", name, minUserUID, maxUserUID)}
+}
+
+// offeredGroup refuses a group the page would not offer: users or an
+// ordinary group (PermGroups).
+func (s *System) offeredGroup(ctx context.Context, name string) error {
+	groups, err := s.PermGroups(ctx)
+	if err != nil {
+		return fmt.Errorf("could not read the groups to check the new group: %w", err)
+	}
+	for _, g := range groups {
+		if g == name {
+			return nil
+		}
+	}
+	return &InputError{fmt.Sprintf("group %s is not one a folder can be given: pick users or an ordinary group (ids %d to %d) from the list.", name, minUserUID, maxUserUID)}
+}
+
+// ResolveChange checks a change and looks up every name in it. Owner and
+// group must be ones the page offers. Only names that exist on the host
+// become ids, except that an entry shown by number may be taken out.
 func (s *System) ResolveChange(ctx context.Context, c model.PermChange) (ResolvedChange, error) {
 	rc := ResolvedChange{PermChange: c, UID: -1, GID: -1}
 	if err := c.Validate(); err != nil {
 		return rc, &InputError{err.Error()}
 	}
 	if c.Owner != "" {
+		if err := s.offeredOwner(ctx, c.Owner); err != nil {
+			return rc, err
+		}
 		id, err := s.lookupID(ctx, model.PermUser, c.Owner)
 		if err != nil {
 			return rc, err
@@ -282,6 +325,9 @@ func (s *System) ResolveChange(ctx context.Context, c model.PermChange) (Resolve
 		rc.UID = int(id)
 	}
 	if c.Group != "" {
+		if err := s.offeredGroup(ctx, c.Group); err != nil {
+			return rc, err
+		}
 		id, err := s.lookupID(ctx, model.PermGroup, c.Group)
 		if err != nil {
 			return rc, err
@@ -298,6 +344,14 @@ func (s *System) ResolveChange(ctx context.Context, c model.PermChange) (Resolve
 			g = append(g, resolvedEntry{e.Kind, id, e.Can})
 		}
 		for _, e := range revoke {
+			if model.IsPermID(e.Name) {
+				// An entry shown by number, its account or group gone: it may
+				// be taken out, whatever the number (even 0, which diskyard
+				// never gives but may find).
+				id, _ := strconv.ParseUint(e.Name, 10, 32)
+				r = append(r, resolvedEntry{e.Kind, uint32(id), ""})
+				continue
+			}
 			id, err := s.lookupID(ctx, e.Kind, e.Name)
 			if err != nil {
 				return nil, nil, err
@@ -428,11 +482,16 @@ func (rc ResolvedChange) apply(p permState) permState {
 		named := len(d.Users)+len(d.Groups) > 0
 		d = editList(d, rc.dgrant, rc.drevoke, true, true)
 		d.CalcMask()
-		if named && len(d.Users)+len(d.Groups) == 0 && p.hasDef {
+		switch {
+		case len(d.Users)+len(d.Groups) == 0 && !p.hasDef:
+			// Nothing named and no list before (taking out an entry that
+			// was not there): writing one would make new entries ignore the
+			// creator's umask from now on.
+		case named && len(d.Users)+len(d.Groups) == 0:
 			// The last named entry went: new entries follow the creator's
 			// umask again.
 			n.hasDef, n.def = false, ACL{}
-		} else {
+		default:
 			n.def, n.hasDef = d, true
 		}
 	}
@@ -617,27 +676,90 @@ func (s *System) ReadFolderPerms(ctx context.Context, path string) (FolderPermsR
 	return FolderPermsRead{Perms: fp, state: p}, nil
 }
 
-// PermLimit is the most entries "apply to everything inside" changes. Each
-// entry costs about ten system calls (open, look, open again, up to two
-// list reads, owner, mode, up to two list writes); on a disk whose metadata
-// is not cached that is about a minute for 20 000, which the web service
-// can run and a person can wait for. A larger tree is a job for the
-// terminal (chown -R, chmod -R, setfacl -R), where it can be watched.
+// PermLimit is the most entries a change to everything inside looks at:
+// folders and files, and also the links, special files, hard-linked files
+// and folders it leaves as they are, so that a tree of millions of links
+// costs no more than one of 20 000 files. Each entry costs about ten system
+// calls (open, look, open again, up to two list reads, owner, mode, up to
+// two list writes); on a disk whose metadata is not cached that is about a
+// minute for 20 000, which the web service can run and a person can wait
+// for. A larger tree is a job for the terminal (chown -R, chmod -R,
+// setfacl -R), where it can be watched.
 const PermLimit = 20000
 
-// maxPermDepth is how deep a recursive change goes; one descriptor stays
-// open per level.
+// permLimit is PermLimit, lowered by tests.
+var permLimit = PermLimit
+
+// maxPermDepth is how deep a change to everything inside goes; two
+// descriptors stay open per level.
 const maxPermDepth = 128
 
-// InsideCount is what is inside a folder, counted before a recursive change.
+// maxPermNames is how many paths of each kind (left as they are, hard
+// links, failures) are kept to show an admin.
+const maxPermNames = 20
+
+// permReadBatch is how many names of one folder are read at a time, so a
+// folder with a million names is never held in memory at once.
+const permReadBatch = 256
+
+// InsideCount is what is inside a folder: counted before a change to
+// everything inside, and kept as the change goes.
 type InsideCount struct {
 	Folders int `json:"folders"`
 	Files   int `json:"files"`
-	// Skipped are links, devices, pipes, sockets, snapshot folders and
-	// folders on another filesystem: never changed, never entered.
+	// Skipped are symbolic links, devices, pipes and sockets, folders on
+	// another filesystem, and snapshot and restore folders that root owns:
+	// never changed, never entered.
 	Skipped int `json:"skipped"`
+	// HardLinks are files with another name somewhere else on the disk.
+	// They are left as they are unless the change asks for them
+	// (HardLinksIncluded), and then also counted in Files.
+	HardLinks         int  `json:"hardLinks"`
+	HardLinksIncluded bool `json:"hardLinksIncluded"`
+	// Failed are entries that could not be listed, opened or changed, and
+	// folders too deep to enter.
+	Failed int `json:"failed"`
 	// More is set when there were more than PermLimit, and counting stopped.
 	More bool `json:"more"`
+	// The first few paths of each kind, with why. File names: for admins
+	// only (HideNames).
+	SkippedNames  []string `json:"skippedNames"`
+	HardLinkNames []string `json:"hardLinkNames"`
+	Failures      []string `json:"failures"`
+}
+
+// Seen is how many entries were looked at, which PermLimit bounds.
+func (n InsideCount) Seen() int {
+	s := n.Folders + n.Files + n.Skipped + n.Failed
+	if !n.HardLinksIncluded {
+		s += n.HardLinks
+	}
+	return s
+}
+
+// HideNames leaves the counts and drops every path inside the folder: a
+// viewer sees folder names only.
+func (n *InsideCount) HideNames() {
+	n.SkippedNames, n.HardLinkNames, n.Failures = []string{}, []string{}, []string{}
+}
+
+func addName(list []string, s string) []string {
+	if len(list) < maxPermNames {
+		list = append(list, s)
+	}
+	return list
+}
+
+func (n *InsideCount) fail(s string) { n.Failed++; n.Failures = addName(n.Failures, s) }
+func (n *InsideCount) skip(s string) { n.Skipped++; n.SkippedNames = addName(n.SkippedNames, s) }
+func (n *InsideCount) hardLink(s string) {
+	n.HardLinks++
+	n.HardLinkNames = addName(n.HardLinkNames, s)
+}
+
+// FolderIdent is which folder a path led to: its filesystem and inode.
+type FolderIdent struct {
+	Dev, Ino uint64
 }
 
 // PermPlan is what a change will do, before it does it.
@@ -654,9 +776,14 @@ type PermPlan struct {
 func (p PermPlan) target() permState        { return p.after }
 func (r FolderPermsRead) target() permState { return r.state }
 
+// Ident is the folder the plan was made for, so that a change to
+// everything inside can make sure it goes into that very folder.
+func (p PermPlan) Ident() FolderIdent { return FolderIdent{p.before.st.Dev, p.before.st.Ino} }
+
 // PlanFolderPerms checks a change to one folder, and with recursive counts
-// what is inside, without changing anything.
-func (s *System) PlanFolderPerms(ctx context.Context, path string, c model.PermChange, recursive bool) (PermPlan, error) {
+// what is inside, without changing anything. hardLinks says whether files
+// with another name elsewhere would be changed too.
+func (s *System) PlanFolderPerms(ctx context.Context, path string, c model.PermChange, recursive, hardLinks bool) (PermPlan, error) {
 	rc, err := s.ResolveChange(ctx, c)
 	if err != nil {
 		return PermPlan{}, err
@@ -666,18 +793,27 @@ func (s *System) PlanFolderPerms(ctx context.Context, path string, c model.PermC
 		return PermPlan{}, err
 	}
 	defer func() { _ = syscall.Close(fd) }() // read-only
-	return s.planOpen(ctx, fd, root, path, rc, recursive)
+	return s.planOpen(ctx, fd, root, path, rc, recursive, hardLinks)
 }
 
-func (s *System) planOpen(ctx context.Context, fd int, root, path string, rc ResolvedChange, recursive bool) (PermPlan, error) {
+// changeable refuses a folder diskyard does not change: a share root, a
+// folder inside a snapshot, one on a network or read-only filesystem.
+func (s *System) changeable(fd int, root, path string) error {
 	if root == path {
-		return PermPlan{}, &InputError{fmt.Sprintf("%s is a share root; diskyard changes only the folders inside it.", path)}
+		return &InputError{fmt.Sprintf("%s is a share root; diskyard changes only the folders inside it.", path)}
 	}
 	if isSnapshotPath(strings.TrimPrefix(path, root)) {
-		return PermPlan{}, &InputError{fmt.Sprintf("%s is inside a snapshot, and snapshots are read-only.", path)}
+		return &InputError{fmt.Sprintf("%s is inside a snapshot, and snapshots are read-only.", path)}
 	}
 	if why, _ := s.fsCheck(fd, path); why != "" {
-		return PermPlan{}, &InputError{why}
+		return &InputError{why}
+	}
+	return nil
+}
+
+func (s *System) planOpen(ctx context.Context, fd int, root, path string, rc ResolvedChange, recursive, hardLinks bool) (PermPlan, error) {
+	if err := s.changeable(fd, root, path); err != nil {
+		return PermPlan{}, err
 	}
 	have, err := s.readPerms(fd, path)
 	if err != nil {
@@ -691,13 +827,13 @@ func (s *System) planOpen(ctx context.Context, fd int, root, path string, rc Res
 	plan := PermPlan{before: have, after: want, change: rc,
 		Before: s.describe(ctx, path, have), After: s.describe(ctx, path, want)}
 	if recursive {
-		n, err := s.walkInside(ctx, fd, path, have.st.Dev, PermLimit, nil)
-		if err != nil {
+		n := InsideCount{HardLinksIncluded: hardLinks}
+		if err := s.walkInside(ctx, fd, path, have.st.Dev, walkOpts{limit: permLimit, hardLinks: hardLinks}, &n); err != nil {
 			return PermPlan{}, s.scrub(err)
 		}
 		plan.Inside = &n
 		if n.More {
-			return plan, &InputError{fmt.Sprintf("%s holds more than %d files and folders, more than diskyard changes from the page. Make this change in a terminal (chown -R, chmod -R, setfacl -R), where it can be watched.", path, PermLimit)}
+			return plan, &InputError{fmt.Sprintf("%s holds more than %d files, folders and other entries, more than diskyard changes from the page. Make this change in a terminal (chown -R, chmod -R, setfacl -R), where it can be watched.", path, permLimit)}
 		}
 	}
 	return plan, nil
@@ -707,10 +843,20 @@ func (s *System) planOpen(ctx context.Context, fd int, root, path string, rc Res
 // read them.
 var ErrPermsChanged = errors.New("the folder's permissions changed since they were read")
 
+// putBack gives the entry open as fd the permissions it had.
+func (s *System) putBack(fd int, path string, had permState) error {
+	cur, err := s.readPerms(fd, path)
+	if err != nil {
+		return err
+	}
+	return s.writePerms(fd, path, cur, had)
+}
+
 // SetFolderPerms changes one folder, never what is inside it, and only when
 // its permissions are still those of version (when version is not empty).
 // It fully applies or is put back: on a failure the folder is given back
-// what it had, and the error says if even that failed.
+// what it had, and the error says if even that failed. The plan comes back
+// with the error too, so the caller can record what the folder had.
 func (s *System) SetFolderPerms(ctx context.Context, path, version string, c model.PermChange) (PermPlan, error) {
 	rc, err := s.ResolveChange(ctx, c)
 	if err != nil {
@@ -721,7 +867,7 @@ func (s *System) SetFolderPerms(ctx context.Context, path, version string, c mod
 		return PermPlan{}, err
 	}
 	defer func() { _ = syscall.Close(fd) }() // read-only
-	plan, err := s.planOpen(ctx, fd, root, path, rc, false)
+	plan, err := s.planOpen(ctx, fd, root, path, rc, false, false)
 	if err != nil {
 		return plan, err
 	}
@@ -736,11 +882,7 @@ func (s *System) SetFolderPerms(ctx context.Context, path, version string, c mod
 		if errors.As(err, &in) {
 			return plan, err
 		}
-		cur, rerr := s.readPerms(fd, path)
-		if rerr == nil {
-			rerr = s.writePerms(fd, path, cur, plan.before)
-		}
-		if rerr != nil {
+		if rerr := s.putBack(fd, path, plan.before); rerr != nil {
 			return plan, s.scrub(fmt.Errorf("%s: %w; putting the folder back also failed (%v), so it may be left part way: it had %s", path, err, rerr, plan.Before.Summary()))
 		}
 		return plan, s.scrub(fmt.Errorf("%s: %w; the folder was put back as it was", path, err))
@@ -750,23 +892,24 @@ func (s *System) SetFolderPerms(ctx context.Context, path, version string, c mod
 
 // InsideProgress is how far a change to everything inside has got.
 type InsideProgress struct {
+	InsideCount
+	// Done are the folders and files looked at and, where needed, changed.
 	Done    int `json:"done"`
 	Changed int `json:"changed"`
-	Failed  int `json:"failed"`
-	Skipped int `json:"skipped"`
-	// Failures are the first few entries that could not be changed, with
-	// why.
-	Failures []string `json:"failures"`
+	// Partly are entries whose change failed half way and could not be put
+	// back; they are counted in Failed too.
+	Partly int `json:"partly"`
 }
 
-const maxPermFailures = 20
-
 // ApplyInside makes the same change to everything inside the folder at
-// path (not the folder itself), one entry at a time, up to PermLimit. It
-// stops when ctx is done. An entry that cannot be changed is counted and
-// named, and the run goes on. progress is told after each entry.
-func (s *System) ApplyInside(ctx context.Context, path string, c model.PermChange, progress func(InsideProgress)) (InsideProgress, error) {
-	var out InsideProgress
+// path (not the folder itself), one entry at a time, up to PermLimit
+// entries looked at. ident is the folder that was just changed: if the
+// path now leads elsewhere, nothing is changed. It stops when ctx is done.
+// An entry that cannot be listed, opened or changed is counted and named,
+// and the run goes on; only a failure on the folder itself ends it.
+// progress is told after each folder and file.
+func (s *System) ApplyInside(ctx context.Context, path string, ident FolderIdent, c model.PermChange, hardLinks bool, progress func(InsideProgress)) (InsideProgress, error) {
+	out := InsideProgress{InsideCount: InsideCount{HardLinksIncluded: hardLinks}}
 	rc, err := s.ResolveChange(ctx, c)
 	if err != nil {
 		return out, err
@@ -776,12 +919,15 @@ func (s *System) ApplyInside(ctx context.Context, path string, c model.PermChang
 		return out, err
 	}
 	defer func() { _ = syscall.Close(fd) }() // read-only
-	if root == path {
-		return out, &InputError{fmt.Sprintf("%s is a share root; diskyard changes only the folders inside it.", path)}
+	if err := s.changeable(fd, root, path); err != nil {
+		return out, err
 	}
 	top, err := s.perms().Stat(fd, path)
 	if err != nil {
 		return out, s.scrub(err)
+	}
+	if top.Dev != ident.Dev || top.Ino != ident.Ino {
+		return out, &InputError{fmt.Sprintf("%s is no longer the folder that was just changed: another folder was moved into its place. Nothing inside it was changed; look at it again.", path)}
 	}
 	visit := func(efd int, epath string) {
 		out.Done++
@@ -794,138 +940,177 @@ func (s *System) ApplyInside(ctx context.Context, path string, c model.PermChang
 			if !same(have, want) {
 				if err = s.writePerms(efd, epath, have, want); err == nil {
 					out.Changed++
+				} else if rerr := s.putBack(efd, epath, have); rerr != nil {
+					out.Partly++
+					err = fmt.Errorf("%w; it is partly changed, and putting it back failed too (%v)", err, rerr)
 				}
 			}
 		}
 		if err != nil {
-			out.Failed++
-			if len(out.Failures) < maxPermFailures {
-				out.Failures = append(out.Failures, s.Scrub(fmt.Sprintf("%s: %v", epath, err)))
-			}
+			out.fail(s.Scrub(fmt.Sprintf("%s: %v", epath, err)))
 		}
 		if progress != nil {
 			progress(out)
 		}
 	}
-	n, err := s.walkInside(ctx, fd, path, top.Dev, PermLimit, visit)
-	out.Skipped = n.Skipped
-	if err == nil && n.More {
-		err = &InputError{fmt.Sprintf("%s holds more than %d files and folders; the first %d were changed and the rest were not. Change the rest in a terminal.", path, PermLimit, PermLimit)}
+	err = s.walkInside(ctx, fd, path, top.Dev, walkOpts{limit: permLimit, hardLinks: hardLinks, visit: visit}, &out.InsideCount)
+	if err == nil && out.More {
+		err = &InputError{fmt.Sprintf("%s now holds more than %d files, folders and other entries. diskyard stopped after looking at %d of them, of which %d were changed; the rest were left as they are. Change the rest in a terminal (chown -R, chmod -R, setfacl -R).", path, permLimit, out.Seen(), out.Changed)}
 	}
 	return out, s.scrub(err)
 }
 
-// walkInside goes through everything inside the folder open as dir (path),
-// depth first, and calls visit (when not nil) with each folder and file,
-// opened from its own descriptor. It never follows or changes a link,
-// never opens a device, pipe or socket, and does not enter a folder on
-// another filesystem than dev, a snapshot folder, or diskyard's private
-// restore folders. It stops after limit entries, with More set, and when
-// ctx is done.
-func (s *System) walkInside(ctx context.Context, dir int, path string, dev uint64, limit int, visit func(fd int, path string)) (InsideCount, error) {
-	var n InsideCount
-	type level struct {
-		fd   int
-		path string
-	}
-	var walk func(lv level, depth int) error
-	walk = func(lv level, depth int) error {
-		names, more, err := readNames(lv.fd, limit)
-		if err != nil {
-			return fmt.Errorf("could not list %s: %w", lv.path, err)
-		}
-		if more {
-			n.More = true
-			return nil
-		}
-		for _, name := range names {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if snapshotNames[name] || strings.HasPrefix(name, RestoreStagingPrefix) {
-				n.Skipped++
-				continue
-			}
-			epath := lv.path + "/" + name
-			o, err := syscall.Openat(lv.fd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-			if err != nil {
-				if errors.Is(err, syscall.ENOENT) {
-					continue // removed meanwhile
-				}
-				return fmt.Errorf("could not open %s: %w", epath, err)
-			}
-			var st syscall.Stat_t
-			if err := syscall.Fstat(o, &st); err != nil {
-				_ = syscall.Close(o)
-				return fmt.Errorf("could not look at %s: %w", epath, err)
-			}
-			kind := st.Mode & syscall.S_IFMT
-			var fd int
-			switch {
-			case kind == syscall.S_IFDIR && st.Dev == dev && depth < maxPermDepth:
-				fd, err = reopen(o)
-			case kind == syscall.S_IFREG:
-				fd, err = syscall.Open(fdPath(o), syscall.O_RDONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-			default:
-				// A link, a device, pipe or socket, or a folder on another
-				// filesystem (or too deep).
-				_ = syscall.Close(o)
-				n.Skipped++
-				continue
-			}
-			_ = syscall.Close(o)
-			if err != nil {
-				return fmt.Errorf("could not open %s: %w", epath, err)
-			}
-			if n.Folders+n.Files >= limit {
-				_ = syscall.Close(fd)
-				n.More = true
-				return nil
-			}
-			if kind == syscall.S_IFDIR {
-				n.Folders++
-			} else {
-				n.Files++
-			}
-			if visit != nil {
-				visit(fd, epath)
-			}
-			if kind == syscall.S_IFDIR {
-				err = walk(level{fd, epath}, depth+1)
-			}
-			_ = syscall.Close(fd)
-			if err != nil || n.More {
-				return err
-			}
-		}
-		return nil
-	}
-	err := walk(level{dir, path}, 1)
-	return n, err
+// walkOpts says how walkInside goes.
+type walkOpts struct {
+	// limit bounds the entries looked at (InsideCount.Seen).
+	limit int
+	// hardLinks opens files with another name elsewhere too.
+	hardLinks bool
+	// visit, when not nil, is called with each folder and file, open.
+	visit func(fd int, path string)
 }
 
-// readNames lists the folder open as dir by name, from a descriptor of its
-// own; more is set, and the list cut, past max names.
-func readNames(dir, max int) (names []string, more bool, err error) {
-	fd, err := reopen(dir)
-	if err != nil {
-		return nil, false, err
-	}
-	f := os.NewFile(uintptr(fd), fdPath(fd))
-	defer func() { _ = f.Close() }() // read-only
-	for {
-		batch, err := f.Readdirnames(1024)
-		names = append(names, batch...)
-		if len(names) > max {
-			return names[:max], true, nil
+// gone is an entry removed or replaced while the walk was looking at it.
+func gone(err error) bool { return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) }
+
+// walkInside goes through everything inside the folder open as dir (path),
+// depth first, counting into n, and calls o.visit with each folder and
+// file, opened from its own descriptor. It never follows or changes a
+// symbolic link, never opens a device, pipe or socket, and does not enter a
+// folder on another filesystem than dev, or a snapshot or restore folder
+// that root owns (one a share user made with such a name is an ordinary
+// folder). A file with another name elsewhere is left alone unless
+// o.hardLinks. An entry that cannot be listed or opened is counted as a
+// failure and the walk goes on; one removed meanwhile is passed over. Only
+// a failure to list dir itself, or ctx ending, is an error. It stops after
+// o.limit entries, with n.More set.
+func (s *System) walkInside(ctx context.Context, dir int, path string, dev uint64, o walkOpts, n *InsideCount) error {
+	var walk func(fd int, path string, depth int) error
+	walk = func(fd int, path string, depth int) error {
+		listFailed := func(err error) error {
+			if depth == 1 {
+				return fmt.Errorf("could not list %s: %w", path, err)
+			}
+			if !gone(err) {
+				n.fail(s.Scrub(fmt.Sprintf("%s: could not be listed: %v", path, err)))
+			}
+			return nil
 		}
-		if errors.Is(err, io.EOF) || (err == nil && len(batch) == 0) {
-			return names, false, nil
-		}
+		d, err := reopen(fd)
 		if err != nil {
-			return nil, false, err
+			return listFailed(err)
+		}
+		f := os.NewFile(uintptr(d), fdPath(d))
+		defer func() { _ = f.Close() }() // read-only
+		for {
+			names, rerr := f.Readdirnames(permReadBatch)
+			for _, name := range names {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if n.Seen() >= o.limit {
+					n.More = true
+					return nil
+				}
+				if err := s.walkEntry(fd, path, name, depth, dev, o, n, walk); err != nil || n.More {
+					return err
+				}
+			}
+			if errors.Is(rerr, io.EOF) || (rerr == nil && len(names) == 0) {
+				return nil
+			}
+			if rerr != nil {
+				return listFailed(rerr)
+			}
 		}
 	}
+	return walk(dir, path, 1)
+}
+
+// walkEntry looks at one name in the folder open as fd, and changes and
+// enters it as walkInside says.
+func (s *System) walkEntry(fd int, path, name string, depth int, dev uint64, o walkOpts, n *InsideCount, walk func(int, string, int) error) error {
+	epath := path + "/" + name
+	failed := func(what string, err error) {
+		if !gone(err) {
+			n.fail(s.Scrub(fmt.Sprintf("%s: %s: %v", epath, what, err)))
+		}
+	}
+	p, err := syscall.Openat(fd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		failed("could not be opened", err)
+		return nil
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(p, &st); err != nil {
+		_ = syscall.Close(p)
+		failed("could not be looked at", err)
+		return nil
+	}
+	kind := st.Mode & syscall.S_IFMT
+	why := ""
+	switch {
+	case kind == syscall.S_IFLNK:
+		why = "a symbolic link, never followed"
+	case kind != syscall.S_IFDIR && kind != syscall.S_IFREG:
+		why = "a device, pipe or socket"
+	case kind == syscall.S_IFDIR && st.Dev != dev:
+		why = "a folder on another filesystem, not entered"
+	case kind == syscall.S_IFDIR && (snapshotNames[name] || strings.HasPrefix(name, RestoreStagingPrefix)):
+		// Only root makes these (diskyard, the snapshot tools); a share
+		// user's folder of the same name is changed like any other.
+		if pst, err := s.perms().Stat(p, epath); err != nil {
+			_ = syscall.Close(p)
+			failed("could not be looked at", err)
+			return nil
+		} else if pst.UID == 0 {
+			why = "a snapshot folder"
+			if !snapshotNames[name] {
+				why = "diskyard's own folder for a restore"
+			}
+		}
+	}
+	if why != "" {
+		_ = syscall.Close(p)
+		n.skip(s.Scrub(epath + " (" + why + ")"))
+		return nil
+	}
+	if kind == syscall.S_IFDIR && depth >= maxPermDepth {
+		_ = syscall.Close(p)
+		n.fail(s.Scrub(fmt.Sprintf("%s: more than %d folders deep, so not entered", epath, maxPermDepth)))
+		return nil
+	}
+	if kind == syscall.S_IFREG && st.Nlink > 1 {
+		n.hardLink(s.Scrub(epath))
+		if !o.hardLinks {
+			_ = syscall.Close(p)
+			return nil
+		}
+	}
+	var efd int
+	if kind == syscall.S_IFDIR {
+		efd, err = reopen(p)
+	} else {
+		efd, err = syscall.Open(fdPath(p), syscall.O_RDONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	}
+	_ = syscall.Close(p)
+	if err != nil {
+		failed("could not be opened", err)
+		return nil
+	}
+	defer func() { _ = syscall.Close(efd) }() // changed through, never written to
+	if kind == syscall.S_IFDIR {
+		n.Folders++
+	} else {
+		n.Files++
+	}
+	if o.visit != nil {
+		o.visit(efd, epath)
+	}
+	if kind == syscall.S_IFDIR {
+		return walk(efd, epath, depth+1)
+	}
+	return nil
 }
 
 // --- words ---

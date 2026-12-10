@@ -23,10 +23,11 @@ type reachTarget interface{ target() permState }
 // to rw or ro), when the folder at path, inside the share's folder
 // sharePath, would not let them do what the share allows: enter every
 // folder from the share's folder down, then read, and for rw write. Only
-// the plain cases are judged: a user that cannot be looked up, or any
-// group whose members cannot be read, makes the check say nothing for that
-// user rather than guess. The caller leaves out shares that force a user
-// or keep Windows permissions, where the answer is not in these bits.
+// the plain cases are judged: a user the host does not have is left out.
+// When what the check needs cannot be read (a folder on the way, a user, a
+// group's members), it says so in a sentence rather than show no warning.
+// The caller leaves out shares that force a user or keep Windows
+// permissions, where the answer is not in these bits.
 func (s *System) ReachWarnings(ctx context.Context, share, sharePath, path string, t reachTarget, users map[string]string) []string {
 	if path != sharePath && !strings.HasPrefix(path, sharePath+"/") {
 		return nil
@@ -39,12 +40,12 @@ func (s *System) ReachWarnings(ctx context.Context, share, sharePath, path strin
 	for dir := sharePath; dir != path; {
 		fd, err := s.openDir(dir)
 		if err != nil {
-			return nil
+			return []string{notChecked(share, s.Scrub(err.Error()))}
 		}
 		p, err := s.readPerms(fd, dir)
 		_ = syscall.Close(fd) // read-only
 		if err != nil {
-			return nil
+			return []string{notChecked(share, s.Scrub(err.Error()))}
 		}
 		chain = append(chain, step{dir, p})
 		rest := strings.TrimPrefix(path, dir+"/")
@@ -64,8 +65,12 @@ func (s *System) ReachWarnings(ctx context.Context, share, sharePath, path strin
 	groups := map[uint32]map[string]bool{}
 	var out []string
 	for _, name := range names {
-		who, ok := s.whoIs(ctx, name, gids, groups)
-		if !ok || who.uid == 0 {
+		who, found, err := s.whoIs(ctx, name, gids, groups)
+		if err != nil {
+			out = append(out, fmt.Sprintf("Whether %s, whom share %s lets in, can open this folder could not be checked: %s.", name, share, strings.TrimSuffix(s.Scrub(err.Error()), ".")))
+			continue
+		}
+		if !found || who.uid == 0 {
 			continue
 		}
 		blocked := ""
@@ -100,20 +105,21 @@ func aclGIDs(p permState) []uint32 {
 }
 
 // whoIs looks a user up: uid, primary group, and which of gids they are a
-// member of. ok is false when anything could not be read.
-func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache map[uint32]map[string]bool) (aclWho, bool) {
+// member of. found is false when the host has no such user; err says what
+// could not be read.
+func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache map[uint32]map[string]bool) (aclWho, bool, error) {
 	line, found, err := s.getent(ctx, "passwd", name)
 	if err != nil || !found {
-		return aclWho{}, false
+		return aclWho{}, false, err
 	}
 	f := strings.Split(line, ":")
 	if len(f) < 4 {
-		return aclWho{}, false
+		return aclWho{}, false, fmt.Errorf("the account entry for %s cannot be read", name)
 	}
 	uid, err1 := strconv.ParseUint(f[2], 10, 32)
 	gid, err2 := strconv.ParseUint(f[3], 10, 32)
 	if err1 != nil || err2 != nil {
-		return aclWho{}, false
+		return aclWho{}, false, fmt.Errorf("the account entry for %s cannot be read", name)
 	}
 	who := aclWho{uid: uint32(uid), gids: map[uint32]bool{uint32(gid): true}}
 	for _, g := range gids {
@@ -121,13 +127,13 @@ func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache ma
 		if !ok {
 			line, found, err := s.getent(ctx, "group", strconv.FormatUint(uint64(g), 10))
 			if err != nil {
-				return aclWho{}, false
+				return aclWho{}, false, fmt.Errorf("the members of group %d could not be read: %w", g, err)
 			}
 			members = map[string]bool{}
 			if found {
 				f := strings.Split(line, ":")
 				if len(f) < 4 {
-					return aclWho{}, false
+					return aclWho{}, false, fmt.Errorf("the entry for group %d cannot be read", g)
 				}
 				for _, m := range strings.Split(f[3], ",") {
 					if m != "" {
@@ -141,7 +147,53 @@ func (s *System) whoIs(ctx context.Context, name string, gids []uint32, cache ma
 			who.gids[g] = true
 		}
 	}
-	return who, true
+	return who, true, nil
+}
+
+// notChecked says that a share's people could not be checked against the
+// folder, and why.
+func notChecked(share, why string) string {
+	return fmt.Sprintf("Whether the people share %s lets in can open this folder could not be checked: %s.", share, strings.TrimSuffix(why, "."))
+}
+
+// PermOwners lists who a folder may be given to or name in an access list:
+// the share users, and the host's ordinary accounts (ids 1000 to 59999),
+// so a host that serves NFS only has people to pick too. Never root or a
+// system account that is not a share user. Sorted, at most 500. shareErr
+// is why the share users could not be read, when they could not.
+func (s *System) PermOwners(ctx context.Context) (names []string, shareErr, err error) {
+	seen := map[string]bool{}
+	users, shareErr := s.ListUsers(ctx)
+	for _, u := range users {
+		if !u.Unsupported && u.UID != 0 && !seen[u.Name] {
+			seen[u.Name] = true
+			names = append(names, u.Name)
+		}
+	}
+	res, err := s.Runner.Run(ctx, "getent", []string{"passwd"}, "")
+	if err == nil && res.Code != 0 {
+		err = fmt.Errorf("getent exited %d", res.Code)
+	}
+	if err != nil {
+		return names, shareErr, fmt.Errorf("could not list the accounts: %w", err)
+	}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		f := strings.Split(line, ":")
+		if len(f) < 3 {
+			continue
+		}
+		uid, err := strconv.Atoi(f[2])
+		if err != nil || !ordinaryUID(uid) || !model.UserNameRe.MatchString(f[0]) || seen[f[0]] {
+			continue
+		}
+		seen[f[0]] = true
+		names = append(names, f[0])
+	}
+	sort.Strings(names)
+	if len(names) > 500 {
+		names = names[:500]
+	}
+	return names, shareErr, nil
 }
 
 // PermGroups lists the groups a folder may be given or name in an access

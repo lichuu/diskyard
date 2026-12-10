@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { api, asApiError } from '../lib/api';
   import { canChange, fail, toast } from '../lib/store.svelte';
-  import type { Can, FolderPermsView, ListPerms, NamedPerm, PermChange, PermPreview, PermResult, PermRun } from '../lib/types';
+  import type { Can, FolderPermsView, InsideCount, ListPerms, NamedPerm, PermChange, PermPreview, PermResult, PermRun } from '../lib/types';
   import Modal from './Modal.svelte';
 
   // Who may open one folder, and changing it (DESIGN.md, "Folder
@@ -10,7 +10,8 @@
   let { path, onclose }: { path: string; onclose: () => void } = $props();
 
   type Kind = 'user' | 'group';
-  type Row = { kind: Kind; name: string; can: Can | ''; words: string; known: boolean };
+  // id is the uid or gid as read (-1 for a row added here).
+  type Row = { kind: Kind; name: string; id: number; can: Can | ''; words: string; known: boolean };
 
   let view = $state<FolderPermsView | null>(null);
   let error = $state('');
@@ -24,6 +25,7 @@
   let rows = $state<Row[]>([]);
   let defRows = $state<Row[]>([]);
   let recursive = $state(false);
+  let hardLinks = $state(false);
   let adding = $state('');
   let addingCan = $state<Can>('r');
   let defAdding = $state('');
@@ -40,7 +42,7 @@
   const canWords: Record<Can, string> = { rw: 'Read and write', r: 'Read only', none: 'Nothing' };
 
   const toRows = (l: ListPerms | null): Row[] =>
-    (l?.entries ?? []).map((e: NamedPerm) => ({ kind: e.kind, name: e.name, can: e.can, words: e.words, known: e.known }));
+    (l?.entries ?? []).map((e: NamedPerm) => ({ kind: e.kind, name: e.name, id: e.id, can: e.can, words: e.words, known: e.known }));
 
   function fill(v: FolderPermsView) {
     view = v;
@@ -53,11 +55,14 @@
     rows = toRows(v);
     defRows = toRows(v.defaults);
     recursive = false;
+    hardLinks = false;
     preview = null;
     previewError = '';
-    if (v.run?.outcome === 'running' && run?.outcome !== 'running') {
+    // The last change to everything inside this folder shows when the
+    // dialog opens; one going on is followed.
+    if (v.run && (!run || (v.run.outcome === 'running' && run.outcome !== 'running'))) {
       run = v.run;
-      watch();
+      if (v.run.outcome === 'running') watch();
     }
   }
 
@@ -84,7 +89,9 @@
     const was = new Map(before.map((r) => [key(r), r]));
     const now = new Map(after.map((r) => [key(r), r]));
     const grant = after.filter((r) => r.can !== '' && was.get(key(r))?.can !== r.can).map((r) => ({ kind: r.kind, name: r.name, can: r.can as Can }));
-    const revoke = before.filter((r) => !now.has(key(r))).map((r) => ({ kind: r.kind, name: r.name }));
+    // An entry for id 0 shows as root, which is never named in a change: it
+    // is taken out by its number, as one whose account is gone already is.
+    const revoke = before.filter((r) => !now.has(key(r))).map((r) => ({ kind: r.kind, name: r.id === 0 ? '0' : r.name }));
     return { grant, revoke };
   }
   const change = $derived.by((): PermChange => {
@@ -110,7 +117,7 @@
   // Ask the server what the change would do, shortly after the form settles.
   let asked = 0;
   $effect(() => {
-    const body = { path, change: $state.snapshot(change), recursive };
+    const body = { path, change: $state.snapshot(change), recursive, hardLinks: recursive && hardLinks };
     if (!editable || Object.keys(body.change).length === 0) {
       preview = null;
       previewError = '';
@@ -142,7 +149,7 @@
   };
   function add(list: Row[], value: string, can: Can) {
     const [kind, name] = [value.slice(0, value.indexOf(':')) as Kind, value.slice(value.indexOf(':') + 1)];
-    list.push({ kind, name, can, words: '', known: true });
+    list.push({ kind, name, id: -1, can, words: '', known: true });
   }
 
   async function save(e: SubmitEvent) {
@@ -151,7 +158,7 @@
     saving = true;
     error = '';
     try {
-      const res = await api<PermResult>('PUT', 'folders/permissions', { path, version: view.version, change: $state.snapshot(change), recursive });
+      const res = await api<PermResult>('PUT', 'folders/permissions', { path, version: view.version, change: $state.snapshot(change), recursive, hardLinks: recursive && hardLinks });
       done = res.changes;
       if (res.run) {
         run = res.run;
@@ -197,6 +204,9 @@
     }
   }
 
+  // The hard-link choice shows once the preview found some, and stays while
+  // it is ticked.
+  const linksFound = $derived(recursive && ((preview?.inside?.hardLinks ?? 0) > 0 || hardLinks));
   const percent = (r: PermRun) => (r.total > 0 ? Math.min(100, Math.round((100 * r.progress.done) / r.total)) : 0);
   const running = $derived(run?.outcome === 'running');
 </script>
@@ -206,6 +216,27 @@
     {#if value === '' || !['rw', 'r', 'none'].includes(value)}<option value="">As it is ({words})</option>{/if}
     {#each ['rw', 'r', 'none'] as c (c)}<option value={c}>{canWords[c as Can]}</option>{/each}
   </select>
+{/snippet}
+
+{#snippet names(n: InsideCount)}
+  {#if (n.failures ?? []).length}
+    <details class="perm-names" open>
+      <summary>Not changed ({n.failed.toLocaleString()}{n.failed > (n.failures ?? []).length ? `, the first ${(n.failures ?? []).length} named` : ''})</summary>
+      <ul>{#each n.failures ?? [] as f (f)}<li><code>{f}</code></li>{/each}</ul>
+    </details>
+  {/if}
+  {#if !n.hardLinksIncluded && (n.hardLinkNames ?? []).length}
+    <details class="perm-names">
+      <summary>Hard links left as they are ({n.hardLinks.toLocaleString()}{n.hardLinks > (n.hardLinkNames ?? []).length ? `, the first ${(n.hardLinkNames ?? []).length} named` : ''})</summary>
+      <ul>{#each n.hardLinkNames ?? [] as f (f)}<li><code>{f}</code></li>{/each}</ul>
+    </details>
+  {/if}
+  {#if (n.skippedNames ?? []).length}
+    <details class="perm-names">
+      <summary>Left as they are ({n.skipped.toLocaleString()}{n.skipped > (n.skippedNames ?? []).length ? `, the first ${(n.skippedNames ?? []).length} named` : ''})</summary>
+      <ul>{#each n.skippedNames ?? [] as f (f)}<li><code>{f}</code></li>{/each}</ul>
+    </details>
+  {/if}
 {/snippet}
 
 {#snippet entries(list: Row[], title: string, empty: string)}
@@ -258,6 +289,7 @@
             {#if !view.canChange && view.whyNot}<p class="verdict hint">{view.whyNot}</p>{/if}
             {#each view.warnings as w (w)}<p class="verdict caution">{w}</p>{/each}
             {#each view.notes as n (n)}<p class="verdict hint">{n}</p>{/each}
+            {#if view.runError}<p class="error">{view.runError}</p>{/if}
           {:else if !error}
             <p class="muted">Reading the folder…</p>
           {/if}
@@ -334,7 +366,11 @@
             {/if}
 
             <label class="check tall"><input type="checkbox" aria-label="Make the same change to everything inside" bind:checked={recursive} />
-              <span>Make the same change to everything inside <small>Up to {view.limit.toLocaleString()} files and folders. It cannot be undone as a whole.</small></span></label>
+              <span>Make the same change to everything inside <small>Up to {view.limit.toLocaleString()} files, folders and links. It cannot be undone as a whole.</small></span></label>
+            {#if linksFound}
+              <label class="check tall"><input type="checkbox" aria-label="Also change files with another name elsewhere" bind:checked={hardLinks} />
+                <span>Also change files with another name elsewhere <small>These files are hard links: changing one changes it under its other names too, which may be outside this folder. Leave this off unless you know where they are, such as a media library that links in its downloads.</small></span></label>
+            {/if}
           </fieldset>
         {:else if view && !admin}
           <p class="hint">Only an admin can change these.</p>
@@ -354,7 +390,7 @@
               <progress max="100" value={percent(run)}>{percent(run)}%</progress>
               {#if admin}<button class="btn" type="button" onclick={stop}>Stop</button>{/if}
             {/if}
-            {#each run.progress.failures ?? [] as f (f)}<p class="error small">Not changed: {f}</p>{/each}
+            {@render names(run.progress)}
           </div>
         {/if}
         {#if done}
@@ -367,6 +403,7 @@
           <ul class="perm-changes">{#each preview.changes as c (c)}<li>{c}</li>{/each}</ul>
           {#each preview.warnings ?? [] as w (w)}<p class="verdict caution">{w}</p>{/each}
           {#if preview.undo}<p class="verdict">{preview.undo}</p>{/if}
+          {#if preview.inside}{@render names(preview.inside)}{/if}
         {:else if !done && !run}
           <p class="hint">{editable ? 'Change something on the left to see here what it does.' : 'Nothing is being changed.'}</p>
         {/if}

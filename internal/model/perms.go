@@ -34,7 +34,9 @@ type PermEntry struct {
 	Can  string `json:"can"`
 }
 
-// PermRef names one user or group to take out of an access list.
+// PermRef names one user or group to take out of an access list. Name may
+// also be the number an entry is shown by when its account or group is gone
+// (only to take it out; nothing is ever given to a number).
 type PermRef struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
@@ -113,7 +115,11 @@ func validateEntries(what string, grant []PermEntry, revoke []PermRef) error {
 		seen[key] = true
 	}
 	for _, r := range revoke {
-		if err := validatePermName(r.Kind, r.Name); err != nil {
+		if IsPermID(r.Name) {
+			if r.Kind != PermUser && r.Kind != PermGroup {
+				return fmt.Errorf("kind %q is not user or group", r.Kind)
+			}
+		} else if err := validatePermName(r.Kind, r.Name); err != nil {
 			return err
 		}
 		key := r.Kind + ":" + r.Name
@@ -123,6 +129,22 @@ func validateEntries(what string, grant []PermEntry, revoke []PermRef) error {
 		seen[key] = true
 	}
 	return nil
+}
+
+// IsPermID reports whether name is a uid or gid as an access list shows an
+// entry whose account or group is gone: digits only, below 2^32 - 1.
+func IsPermID(name string) bool {
+	if name == "" || len(name) > 10 {
+		return false
+	}
+	var n uint64
+	for _, c := range name {
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + uint64(c-'0')
+	}
+	return n < 0xffffffff && (name == "0" || name[0] != '0')
 }
 
 // Validate checks a change before any name is looked up or anything is

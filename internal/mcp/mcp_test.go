@@ -601,6 +601,39 @@ func TestGetFolderPermissions(t *testing.T) {
 	}
 }
 
+// get_folder_permissions gives the counts of the last change to everything
+// inside, never the names of the files in it.
+func TestGetFolderPermissionsNamesNoFiles(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "mnt", "media")
+	if err := os.MkdirAll(filepath.Join(p, "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(p, "inside", "salaries-2026.txt")
+	if err := os.WriteFile(secret, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(secret, filepath.Join(dir, "mnt", "elsewhere.txt")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := system.DevConfig(dir)
+	a := app.New(&system.System{Cfg: cfg, Runner: system.NewDevRunner(), Owners: &system.FakeOwners{File: filepath.Join(dir, "owners.json")}}, &store.Store{Path: cfg.StateFile})
+	ctx := context.Background()
+	res, err := a.ChangeFolderPermissions(ctx, app.PermRequest{Path: p, Change: model.PermChange{OthersCan: model.CanNothing}, Recursive: true}, nil)
+	if err != nil || res.Run == nil || len(res.Run.Progress.HardLinkNames) != 1 {
+		t.Fatalf("%+v %v", res.Run, err)
+	}
+	s := serveApp(t, a, false, dir)
+	got, isErr := s.toolCall(1, "get_folder_permissions", map[string]any{"path": p})
+	raw, _ := json.Marshal(got)
+	if isErr || strings.Contains(string(raw), "salaries") || !strings.Contains(string(raw), `"hardLinks":1`) {
+		t.Errorf("%s", raw)
+	}
+}
+
 // HandleMessage is the transport for one message received whole (POST /mcp):
 // the same answers as a line on stdin.
 func TestHandleMessage(t *testing.T) {

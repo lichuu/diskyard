@@ -12,10 +12,13 @@ import (
 // posix_acl_xattr.h): a little-endian u32 version, 2, then one 8-byte entry
 // per line: u16 tag, u16 permission (r 4, w 2, x 1), u32 id. The id is the
 // uid or gid of a named entry and 0xffffffff for the others. The kernel
-// refuses a list that is not in tag order, names an id twice, or lacks one
-// of the owner, owning-group and other entries, or the mask once anything is
-// named (posix_acl_valid); Encode refuses the same before anything is
-// written, and Decode reads only lists the kernel would accept.
+// refuses a list that is not in tag order or lacks one of the owner,
+// owning-group and other entries, or the mask once anything is named
+// (posix_acl_valid). It does not require the named entries to be sorted by
+// id, and does not refuse an id named twice: its access check takes the
+// first entry that matches. Encode writes them sorted and each id once, as
+// setfacl does; Decode reads any list the kernel accepts, sorting the named
+// entries and keeping the first of an id named twice.
 
 const (
 	aclXattrAccess  = "system.posix_acl_access"
@@ -159,9 +162,10 @@ func (a ACL) Encode() ([]byte, error) {
 }
 
 // DecodeACL reads a list in the kernel's format. It refuses a wrong length
-// or version, an unknown tag or permission, entries out of order, an id
-// named twice, a missing owner, owning-group or other entry, and a missing
-// mask when anything is named.
+// or version, an unknown tag or permission, tags out of order, a missing
+// owner, owning-group or other entry, and a missing mask when anything is
+// named. Named entries come back sorted by id; of an id named twice the
+// first is kept, the one the kernel's access check uses.
 func DecodeACL(b []byte) (ACL, error) {
 	var a ACL
 	if len(b) < 4 || (len(b)-4)%8 != 0 {
@@ -199,15 +203,9 @@ func DecodeACL(b []byte) (ACL, error) {
 		case aclMask:
 			a.Mask, a.HasMask = perm, true
 		case aclUser:
-			if n := len(a.Users); n > 0 && a.Users[n-1].ID >= id {
-				return a, fmt.Errorf("user %d is out of order or named twice in the access list", id)
-			}
-			a.Users = append(a.Users, ACLID{id, perm})
+			a.Users = addFirst(a.Users, id, perm)
 		case aclGroup:
-			if n := len(a.Groups); n > 0 && a.Groups[n-1].ID >= id {
-				return a, fmt.Errorf("group %d is out of order or named twice in the access list", id)
-			}
-			a.Groups = append(a.Groups, ACLID{id, perm})
+			a.Groups = addFirst(a.Groups, id, perm)
 		default:
 			return a, fmt.Errorf("an access list entry has the unknown tag %#x", tag)
 		}
@@ -220,10 +218,21 @@ func DecodeACL(b []byte) (ACL, error) {
 			return a, fmt.Errorf("the access list has no %s entry", need.what)
 		}
 	}
+	a.Users, a.Groups = sortedIDs(a.Users), sortedIDs(a.Groups)
 	if err := a.Validate(); err != nil {
 		return a, err
 	}
 	return a, nil
+}
+
+// addFirst adds a named entry unless its id is there already.
+func addFirst(list []ACLID, id uint32, perm uint8) []ACLID {
+	for _, e := range list {
+		if e.ID == id {
+			return list
+		}
+	}
+	return append(list, ACLID{id, perm})
 }
 
 // aclFromMode is the minimal list a mode stands for.

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +22,7 @@ import (
 // folder alone or on everything inside too.
 
 // PermChoices are the people a change may name, picked from lists: the
-// share users and the host's ordinary groups.
+// share users, the host's ordinary accounts and its ordinary groups.
 type PermChoices struct {
 	Users       []string `json:"users"`
 	Groups      []string `json:"groups"`
@@ -43,8 +42,9 @@ type FolderPermsView struct {
 	Warnings []string    `json:"warnings"`
 	Choices  PermChoices `json:"choices"`
 	// Run is the latest change to everything inside a folder, when it is
-	// this one.
-	Run *PermRun `json:"run"`
+	// this one; RunError says why the record of it could not be read.
+	Run      *PermRun `json:"run"`
+	RunError string   `json:"runError"`
 	// Limit is the most entries a change to everything inside may touch.
 	Limit int `json:"limit"`
 }
@@ -71,6 +71,9 @@ type PermRequest struct {
 	Version   string           `json:"version"`
 	Change    model.PermChange `json:"change"`
 	Recursive bool             `json:"recursive"`
+	// HardLinks also changes files inside that have another name somewhere
+	// else on the disk, which changes them under that name too.
+	HardLinks bool `json:"hardLinks"`
 }
 
 // PermResult is what a change did.
@@ -80,6 +83,8 @@ type PermResult struct {
 	// Run is the change to everything inside, when one was asked for:
 	// running in the web service, ended on the command line.
 	Run *PermRun `json:"run"`
+	// before is the folder as it was, in words, for the run's record.
+	before string
 }
 
 // Outcomes of a change to everything inside.
@@ -110,9 +115,13 @@ type PermRun struct {
 }
 
 type permRunState struct {
-	mu     sync.Mutex
-	cur    *PermRun
-	cancel context.CancelFunc
+	mu sync.Mutex
+	// reserved is set from the moment a change to everything inside is
+	// asked for, before the folder itself is changed, until it ends: one at
+	// a time.
+	reserved bool
+	cur      *PermRun
+	cancel   context.CancelFunc
 	// done is closed when the run in cur ends.
 	done chan struct{}
 }
@@ -120,8 +129,13 @@ type permRunState struct {
 const permRunFile = "folder-perms.json"
 
 // permRunStale is how long a record may say running without an update
-// before another process reads it as cut off.
-const permRunStale = 2 * time.Minute
+// before another process reads it as cut off. A run saves its record every
+// permRunSave, on a timer and as it goes, so a slow entry does not make a
+// healthy run look cut off.
+const (
+	permRunStale = 2 * time.Minute
+	permRunSave  = 20 * time.Second
+)
 
 func (a *App) permRunPath() string {
 	return filepath.Join(filepath.Dir(a.Store.Path), permRunFile)
@@ -171,8 +185,66 @@ func progressWords(p system.InsideProgress, total int) string {
 	s := fmt.Sprintf("%d of %d files and folders looked at, %d changed", p.Done, total, p.Changed)
 	if p.Failed > 0 {
 		s += fmt.Sprintf(", %d could not be changed", p.Failed)
+		if p.Partly > 0 {
+			s += fmt.Sprintf(" (%d of them partly changed)", p.Partly)
+		}
+	}
+	if p.HardLinks > 0 && !p.HardLinksIncluded {
+		s += fmt.Sprintf(", %d %s another name elsewhere on the disk (hard links) and %s", p.HardLinks, plural(p.HardLinks, "file has", "files have"), plural(p.HardLinks, "was left as it was", "were left as they were"))
+	}
+	if p.Skipped > 0 {
+		s += fmt.Sprintf(", %d %s (links, special files, snapshot folders or folders on other filesystems) left as %s", p.Skipped, plural(p.Skipped, "entry", "entries"), plural(p.Skipped, "it was", "they were"))
 	}
 	return s
+}
+
+// auditNames starts the part of an audit detail that names files inside a
+// folder, which only admins read (HideAuditNames).
+const auditNames = " Inside: "
+
+// namesDetail is the paths a run kept, for the audit detail.
+func namesDetail(c system.InsideCount) string {
+	var parts []string
+	if len(c.Failures) > 0 {
+		parts = append(parts, "not changed: "+strings.Join(c.Failures, "; "))
+	}
+	if len(c.HardLinkNames) > 0 && !c.HardLinksIncluded {
+		parts = append(parts, "hard links left as they are: "+strings.Join(c.HardLinkNames, "; "))
+	}
+	if len(c.SkippedNames) > 0 {
+		parts = append(parts, "left as they are: "+strings.Join(c.SkippedNames, "; "))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return auditNames + strings.Join(parts, ". ") + "."
+}
+
+// HideNames drops the paths inside the folder from a run's record: a
+// viewer sees folder names only.
+func (r *PermRun) HideNames() { r.Progress.HideNames() }
+
+// HideNames drops the paths inside the folder from the view.
+func (v *FolderPermsView) HideNames() {
+	if v.Run != nil {
+		r := *v.Run
+		r.HideNames()
+		v.Run = &r
+	}
+}
+
+// HideAuditNames drops from audit details the paths of files inside a
+// folder (a change to everything inside), for readers who see folder names
+// only.
+func HideAuditNames(entries []AuditEntry) []AuditEntry {
+	out := make([]AuditEntry, len(entries))
+	for i, e := range entries {
+		if before, _, ok := strings.Cut(e.Detail, auditNames); ok && e.Action == "folder.perms.inside" {
+			e.Detail = before + " (the files are named to admins)"
+		}
+		out[i] = e
+	}
+	return out
 }
 
 // permError turns a system error into an app error.
@@ -244,16 +316,16 @@ func (a *App) reachWarnings(ctx context.Context, shares []model.Share, path stri
 
 func (a *App) permChoices(ctx context.Context) PermChoices {
 	c := PermChoices{Users: []string{}, Groups: []string{}}
-	users, err := a.Sys.ListUsers(ctx)
-	if err != nil {
-		c.UsersError = "The share users could not be read: " + a.Sys.Scrub(err.Error())
+	users, shareErr, err := a.Sys.PermOwners(ctx)
+	switch {
+	case err != nil:
+		c.UsersError = "The accounts could not be read: " + a.Sys.Scrub(err.Error())
+	case shareErr != nil && len(users) == 0:
+		c.UsersError = "The share users could not be read: " + a.Sys.Scrub(shareErr.Error())
 	}
-	for _, u := range users {
-		if !u.Unsupported && u.UID != 0 {
-			c.Users = append(c.Users, u.Name)
-		}
+	if users != nil {
+		c.Users = users
 	}
-	sort.Strings(c.Users)
 	groups, err := a.Sys.PermGroups(ctx)
 	if err != nil {
 		c.GroupsError = "The groups could not be read: " + a.Sys.Scrub(err.Error())
@@ -283,7 +355,10 @@ func (a *App) FolderPermissions(ctx context.Context, path string) (FolderPermsVi
 	if v.Notes == nil {
 		v.Notes = []string{}
 	}
-	if run, err := a.LatestPermRun(); err == nil && run != nil && run.Path == path {
+	switch run, err := a.LatestPermRun(); {
+	case err != nil:
+		v.RunError = err.Error()
+	case run != nil && run.Path == path:
 		v.Run = run
 	}
 	return v, nil
@@ -294,8 +369,8 @@ const undoWords = "This cannot be undone as a whole: diskyard keeps what this fo
 // PreviewFolderPermissions checks a change and says what it will do,
 // changing nothing. With recursive it counts what is inside first, and
 // refuses past system.PermLimit.
-func (a *App) PreviewFolderPermissions(ctx context.Context, path string, c model.PermChange, recursive bool) (PermPreview, error) {
-	plan, err := a.Sys.PlanFolderPerms(ctx, path, c, recursive)
+func (a *App) PreviewFolderPermissions(ctx context.Context, path string, c model.PermChange, recursive, hardLinks bool) (PermPreview, error) {
+	plan, err := a.Sys.PlanFolderPerms(ctx, path, c, recursive, hardLinks)
 	if err != nil {
 		return PermPreview{}, permError(err)
 	}
@@ -319,9 +394,23 @@ func (a *App) PreviewFolderPermissions(ctx context.Context, path string, c model
 			p.Changes = append(p.Changes, fmt.Sprintf("The same change is made to the %d %s and %d %s inside.",
 				plan.Inside.Folders, plural(plan.Inside.Folders, "folder", "folders"), plan.Inside.Files, plural(plan.Inside.Files, "file", "files")))
 		}
+		if in := plan.Inside; in.HardLinks > 0 {
+			if in.HardLinksIncluded {
+				p.Changes = append(p.Changes, fmt.Sprintf("%d of the files %s another name somewhere else on this disk (hard links); %s changed under every name, also where that is outside this folder.",
+					in.HardLinks, plural(in.HardLinks, "has", "have"), plural(in.HardLinks, "it is", "they are")))
+			} else {
+				p.Changes = append(p.Changes, fmt.Sprintf("%d %s another name somewhere else on this disk (hard links) and %s.",
+					in.HardLinks, plural(in.HardLinks, "file has", "files have"), plural(in.HardLinks, "is left as it is", "are left as they are")))
+			}
+		}
 		if plan.Inside.Skipped > 0 {
-			p.Changes = append(p.Changes, fmt.Sprintf("Left as they are inside: %d %s that %s links, special files, snapshot folders or folders on other filesystems.",
-				plan.Inside.Skipped, plural(plan.Inside.Skipped, "entry", "entries"), plural(plan.Inside.Skipped, "is", "are")))
+			p.Changes = append(p.Changes, fmt.Sprintf("Left as %s inside: %d %s.", plural(plan.Inside.Skipped, "it is", "they are"),
+				plan.Inside.Skipped, plural(plan.Inside.Skipped, "entry that is a link, a special file, a snapshot folder or a folder on another filesystem",
+					"entries that are links, special files, snapshot folders or folders on other filesystems")))
+		}
+		if plan.Inside.Failed > 0 {
+			p.Changes = append(p.Changes, fmt.Sprintf("%d %s inside could not be looked at, and will not be changed.",
+				plan.Inside.Failed, plural(plan.Inside.Failed, "entry", "entries")))
 		}
 		p.Undo = undoWords
 	}
@@ -337,94 +426,163 @@ func (a *App) PreviewFolderPermissions(ctx context.Context, path string, c model
 func (a *App) ChangeFolderPermissions(ctx context.Context, req PermRequest, progress func(system.InsideProgress)) (PermResult, error) {
 	var res PermResult
 	if req.Recursive {
-		a.permRun.mu.Lock()
-		busy := a.permRun.cur != nil
-		a.permRun.mu.Unlock()
-		if busy {
+		// The slot is taken before the folder is changed, so a second
+		// request cannot change and audit the folder and then be told one
+		// is running.
+		if !a.reservePermRun() {
 			err := &Error{Code: CodeRunning, Msg: "A change to everything inside a folder is going on; wait for it to finish, or stop it, then try again."}
 			a.audit(ctx, "folder.perms", req.Path, err)
 			return res, err
 		}
-	}
-	var total int
-	if req.Recursive {
-		plan, err := a.Sys.PlanFolderPerms(ctx, req.Path, req.Change, true)
+		started := false
+		defer func() {
+			if !started {
+				a.releasePermRun()
+			}
+		}()
+		var total int
+		plan, err := a.Sys.PlanFolderPerms(ctx, req.Path, req.Change, true, req.HardLinks)
 		if err != nil {
 			err = permError(err)
 			a.audit(ctx, "folder.perms", req.Path, err)
 			return res, err
 		}
 		total = plan.Inside.Folders + plan.Inside.Files
+		ident, err := a.changeOneFolder(ctx, req, &res, total)
+		if err != nil {
+			return res, err
+		}
+		started = true
+		return a.startInside(ctx, req, ident, total, res, progress)
 	}
+	_, err := a.changeOneFolder(ctx, req, &res, 0)
+	return res, err
+}
+
+// changeOneFolder changes the folder itself and writes its audit line.
+func (a *App) changeOneFolder(ctx context.Context, req PermRequest, res *PermResult, total int) (system.FolderIdent, error) {
 	dctx, detail := withAuditDetail(ctx)
-	var before system.FolderPerms
+	var ident system.FolderIdent
 	_, err := a.change(dctx, "folder.perms", req.Path, false, func(ctx context.Context) (Result, error) {
 		plan, err := a.Sys.SetFolderPerms(ctx, req.Path, req.Version, req.Change)
 		if err != nil {
+			if plan.Before.Path != "" && !errors.Is(err, system.ErrPermsChanged) {
+				// It may be left part way: the audit keeps what it had.
+				detail.text = "before: " + plan.Before.Summary()
+			}
 			return Result{}, permError(err)
 		}
-		before = plan.Before
+		ident = plan.Ident()
 		res.After, res.Changes = plan.After, system.ChangeWords(plan.Before, plan.After)
+		res.before = plan.Before.Summary()
 		detail.text = "before: " + plan.Before.Summary() + "; after: " + plan.After.Summary()
 		if req.Recursive {
 			detail.text += fmt.Sprintf("; then everything inside (%d files and folders), which cannot be undone as a whole", total)
 		}
 		return Result{}, nil
 	})
-	if err != nil {
-		return res, err
-	}
 	if res.Changes == nil {
 		res.Changes = []string{}
 	}
-	if !req.Recursive {
-		return res, nil
+	return ident, err
+}
+
+// reservePermRun takes the one slot for a change to everything inside.
+func (a *App) reservePermRun() bool {
+	a.permRun.mu.Lock()
+	defer a.permRun.mu.Unlock()
+	if a.permRun.reserved {
+		return false
 	}
+	a.permRun.reserved = true
+	a.permRun.done = make(chan struct{})
+	return true
+}
+
+// releasePermRun gives the slot back when the run never started.
+func (a *App) releasePermRun() {
+	a.permRun.mu.Lock()
+	done := a.permRun.done
+	a.permRun.reserved = false
+	a.permRun.mu.Unlock()
+	close(done)
+}
+
+// startInside starts the change to everything inside, in the slot taken.
+func (a *App) startInside(ctx context.Context, req PermRequest, ident system.FolderIdent, total int, res PermResult, progress func(system.InsideProgress)) (PermResult, error) {
 	actor := ActorFrom(ctx)
 	now := a.now().UTC()
 	run := &PermRun{Path: req.Path, By: actor.Name, Started: now, Updated: now, Outcome: PermRunning, Total: total,
-		Changes: res.Changes, Before: before.Summary()}
+		Changes: res.Changes, Before: res.before}
+	run.Progress.HardLinksIncluded = req.HardLinks
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	a.permRun.mu.Lock()
-	if a.permRun.cur != nil {
-		a.permRun.mu.Unlock()
-		cancel()
-		return res, &Error{Code: CodeRunning, Msg: "A change to everything inside a folder is going on; wait for it to finish, or stop it, then try again."}
-	}
 	a.permRun.cur, a.permRun.cancel = run, cancel
-	a.permRun.done = make(chan struct{})
 	a.permRun.mu.Unlock()
 	a.savePermRun(*run)
 	if a.Serving {
-		go a.runInside(runCtx, cancel, req, progress)
+		go a.runInside(runCtx, cancel, req, ident, progress)
 		r := *run
 		res.Run = &r
 		return res, nil
 	}
-	done := a.runInside(runCtx, cancel, req, progress)
+	done := a.runInside(runCtx, cancel, req, ident, progress)
 	res.Run = &done
 	return res, nil
 }
 
 // runInside changes everything inside, records how far it got and how it
 // ended, and writes the audit line.
-func (a *App) runInside(ctx context.Context, cancel context.CancelFunc, req PermRequest, progress func(system.InsideProgress)) PermRun {
+func (a *App) runInside(ctx context.Context, cancel context.CancelFunc, req PermRequest, ident system.FolderIdent, progress func(system.InsideProgress)) PermRun {
 	defer cancel()
-	last := 0
-	got, err := a.Sys.ApplyInside(ctx, req.Path, req.Change, func(p system.InsideProgress) {
+	var saveMu sync.Mutex
+	lastSave := a.now()
+	save := func(force bool) {
+		saveMu.Lock()
+		defer saveMu.Unlock()
+		if !force && a.now().Sub(lastSave) < permRunSave {
+			return
+		}
 		a.permRun.mu.Lock()
-		a.permRun.cur.Progress = p
+		if a.permRun.cur == nil {
+			a.permRun.mu.Unlock()
+			return
+		}
 		a.permRun.cur.Updated = a.now().UTC()
 		r := *a.permRun.cur
 		a.permRun.mu.Unlock()
-		if p.Done-last >= 200 {
-			last = p.Done
-			a.savePermRun(r)
+		lastSave = a.now()
+		a.savePermRun(r)
+	}
+	// The record is saved on a timer too, so one slow entry (a file on a
+	// slow disk, a lease) does not make the run look cut off.
+	tick := time.NewTicker(permRunSave)
+	stopTick := make(chan struct{})
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		for {
+			select {
+			case <-tick.C:
+				save(true)
+			case <-stopTick:
+				return
+			}
 		}
+	}()
+	got, err := a.Sys.ApplyInside(ctx, req.Path, ident, req.Change, req.HardLinks, func(p system.InsideProgress) {
+		a.permRun.mu.Lock()
+		a.permRun.cur.Progress = p
+		a.permRun.cur.Updated = a.now().UTC()
+		a.permRun.mu.Unlock()
+		save(false)
 		if progress != nil {
 			progress(p)
 		}
 	})
+	tick.Stop()
+	close(stopTick)
+	<-tickDone
 	a.permRun.mu.Lock()
 	run := a.permRun.cur
 	run.Progress = got
@@ -439,7 +597,7 @@ func (a *App) runInside(ctx context.Context, cancel context.CancelFunc, req Perm
 		outcomeErr = &Error{Code: "stopped", Msg: run.Message}
 	case err != nil:
 		run.Outcome = PermFailed
-		run.Message = "It ended early: " + a.Sys.Scrub(err.Error()) + " So far: " + how + "."
+		run.Message = "It ended early: " + strings.TrimSuffix(a.Sys.Scrub(err.Error()), ".") + ". So far: " + how + "."
 		outcomeErr = permError(err)
 	case got.Failed > 0:
 		run.Outcome = PermDone
@@ -450,17 +608,14 @@ func (a *App) runInside(ctx context.Context, cancel context.CancelFunc, req Perm
 		run.Message = "Done: " + how + "."
 	}
 	out := *run
-	a.permRun.cur, a.permRun.cancel = nil, nil
+	a.permRun.cur, a.permRun.cancel, a.permRun.reserved = nil, nil, false
 	done := a.permRun.done
 	a.permRun.mu.Unlock()
 	// Waiters learn of the end once it is saved and audited.
 	defer close(done)
 	a.savePermRun(out)
 	dctx, detail := withAuditDetail(ctx)
-	detail.text = out.Message
-	if len(got.Failures) > 0 {
-		detail.text += " Not changed: " + strings.Join(got.Failures, "; ")
-	}
+	detail.text = out.Message + namesDetail(got.InsideCount)
 	a.audit(dctx, "folder.perms.inside", req.Path, outcomeErr)
 	return out
 }
@@ -490,7 +645,7 @@ func (a *App) StopPermRun(ctx context.Context) error {
 func (a *App) WaitPermRun(ctx context.Context) error {
 	a.permRun.mu.Lock()
 	done := a.permRun.done
-	busy := a.permRun.cur != nil
+	busy := a.permRun.reserved
 	a.permRun.mu.Unlock()
 	if !busy {
 		return nil

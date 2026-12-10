@@ -119,7 +119,6 @@ func TestDecodeACLRefusals(t *testing.T) {
 	u := entry(aclUserObj, 7, aclUndefinedID)
 	g := entry(aclGroupObj, 5, aclUndefinedID)
 	o := entry(aclOther, 0, aclUndefinedID)
-	m := entry(aclMask, 7, aclUndefinedID)
 	for name, tt := range map[string]struct {
 		raw  []byte
 		want string
@@ -135,9 +134,6 @@ func TestDecodeACLRefusals(t *testing.T) {
 		"no owner":       {rawACL(g, o), "no owner"},
 		"no group":       {rawACL(u, o), "no owning group"},
 		"no mask":        {rawACL(u, entry(aclUser, 7, 1001), g, o), "needs a mask"},
-		"user twice":     {rawACL(u, entry(aclUser, 7, 1001), entry(aclUser, 5, 1001), g, m, o), "named twice"},
-		"users unsorted": {rawACL(u, entry(aclUser, 7, 1002), entry(aclUser, 5, 1001), g, m, o), "out of order"},
-		"group twice":    {rawACL(u, g, entry(aclGroup, 7, 5), entry(aclGroup, 7, 5), m, o), "named twice"},
 	} {
 		if _, err := DecodeACL(tt.raw); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want %q", name, err, tt.want)
@@ -145,6 +141,30 @@ func TestDecodeACLRefusals(t *testing.T) {
 	}
 	if _, err := DecodeACL(rawACL(u, g, o)); err != nil {
 		t.Errorf("minimal: %v", err)
+	}
+}
+
+// The kernel takes named entries in any order and an id twice (its check
+// uses the first that matches); Decode reads such a list, sorted, keeping
+// the first of a pair.
+func TestDecodeACLTakesWhatTheKernelTakes(t *testing.T) {
+	u := entry(aclUserObj, 7, aclUndefinedID)
+	g := entry(aclGroupObj, 5, aclUndefinedID)
+	o := entry(aclOther, 0, aclUndefinedID)
+	m := entry(aclMask, 7, aclUndefinedID)
+	a, err := DecodeACL(rawACL(u, entry(aclUser, 7, 1002), entry(aclUser, 5, 1001), entry(aclUser, 4, 1002),
+		g, entry(aclGroup, 4, 300), entry(aclGroup, 6, 200), entry(aclGroup, 7, 300), m, o))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Users) != 2 || a.Users[0] != (ACLID{1001, 5}) || a.Users[1] != (ACLID{1002, 7}) {
+		t.Errorf("users %+v", a.Users)
+	}
+	if len(a.Groups) != 2 || a.Groups[0] != (ACLID{200, 6}) || a.Groups[1] != (ACLID{300, 4}) {
+		t.Errorf("groups %+v", a.Groups)
+	}
+	if _, err := a.Encode(); err != nil {
+		t.Errorf("written back: %v", err)
 	}
 }
 

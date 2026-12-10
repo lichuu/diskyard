@@ -2374,11 +2374,15 @@ Read and written as the `system.posix_acl_access` and
 library has no wrapper that takes a descriptor). The codec (`acl.go`) is
 the kernel's format: a little-endian u32 version 2, then 8-byte entries
 (u16 tag, u16 perm, u32 id), tags USER_OBJ, USER, GROUP_OBJ, GROUP, MASK,
-OTHER, the id 0xffffffff for the unnamed ones. Decoding is strict (version,
-length, known tags, perm bits, the order and uniqueness the kernel keeps, a
-mask whenever anything is named) and an invalid list is an error, never
-read as empty. Encoding sorts into the kernel's order and refuses an
-invalid list before anything is written. With a mask, the mode's group
+OTHER, the id 0xffffffff for the unnamed ones. Decoding takes what the
+kernel takes (`posix_acl_valid`): strict on version, length, known tags,
+perm bits, tag order, one of each unnamed entry, a mask whenever anything
+is named; an invalid list is an error, never read as empty. The kernel
+does not require named entries sorted by id or each id once (its access
+check takes the first that matches), so Decode sorts them and keeps the
+first of an id named twice; such a folder reads and changes like any
+other. Encoding writes them sorted and once, as setfacl does, and refuses
+an invalid list before anything is written. With a mask, the mode's group
 bits are the mask (acl(5)); the mask is worked out again (the union of the
 group and every named entry) only when the group's level or a named entry
 changes, as setfacl does, so a change of owner leaves a narrower mask
@@ -2405,18 +2409,53 @@ under the unit and is reported as such, pointing at a drop-in.
   to the server that exports it"); a read-only filesystem; list edits where
   there are none.
 - Inside, each entry is opened relative to its folder's descriptor with
-  `O_PATH|O_NOFOLLOW` and `fstat`ed first. A symbolic link is skipped and
-  never changed; a device, pipe or socket is skipped; a folder on another
-  device than the top folder (`st_dev`) is skipped and not entered; so are
-  `.zfs`, `.snapshots` and diskyard's `.diskyard-restore-*` folders, and
-  anything deeper than 128 levels. A folder is then reopened from that very
-  descriptor (`openat(fd, ".")`), a file through `/proc/self/fd/N` with
-  `O_RDONLY|O_NONBLOCK|O_NOCTTY`, never by name, so swapping a name for a
-  link after the look changes nothing. Every change is made on that
-  descriptor.
-- Ids come only from names that exist on the host (getent), never from a
-  typed number; uid 0 or gid 0 is shown but never given ("diskyard never
-  gives root anything in a folder's permissions").
+  `O_PATH|O_NOFOLLOW` and `fstat`ed first. Left as they are, counted, and
+  the first 20 named with why: a symbolic link (never followed); a device,
+  pipe or socket; a folder on another device than the top folder
+  (`st_dev`), not entered; and a folder named `.zfs`, `.snapshots` or
+  `.diskyard-restore-*` **only when uid 0 owns it**, as diskyard and the
+  snapshot tools make them. A share user cannot make a root-owned folder,
+  so one they name `.snapshots` to keep its owner and lists through a
+  revoke is changed like any other. A folder deeper than 128 levels is not
+  entered and is a failure, not a skip.
+- **Hard links.** A regular file with `st_nlink > 1` has another name
+  somewhere on the same filesystem, possibly outside the folder and every
+  share root; chown, chmod and the lists act on the inode, so changing it
+  changes it under every name. A share user who can write in the folder
+  could link in a file they can read and write but do not own, and "owner
+  alice, everything inside" would hand it to them. So such a file is left
+  as it is by default, counted (`hardLinks`) and named (first 20), and the
+  preview says so. `hardLinks: true` on the preview and the change (page:
+  a checkbox shown only when the preview found some; CLI `--hard-links`)
+  changes them too, and the preview then says they change under every
+  name. The legitimate case is a media library whose download tool
+  hard-links finished downloads into it. `fs.protected_hardlinks=1` does
+  not make this safe: it only stops a user linking a file they could not
+  already read and write, so it does not cover a file they can (the case
+  above), links that already exist, hosts where it is 0, or links made
+  through the kernel NFS server, which does not apply it.
+- A folder is then reopened from that very descriptor (`openat(fd, ".")`),
+  a file through `/proc/self/fd/N` with `O_RDONLY|O_NONBLOCK|O_NOCTTY`,
+  never by name, so swapping a name for a link after the look changes
+  nothing. Every change is made on that descriptor. A folder's names are
+  read 256 at a time, so a folder with a million names is never held in
+  memory.
+- An entry removed or replaced while the walk looks at it (`ENOENT`,
+  `ENOTDIR`) is passed over. Any other error listing, opening or reading an
+  entry (a file under a lease, `EACCES`, `EIO`) is a failure, counted with
+  its path, and the walk goes on; only an error on the top folder itself
+  ends the run, so a share user who keeps making and removing a folder
+  cannot stop it.
+- Owner and group are checked against the same rule as the page's choices:
+  the owner a share user (`pdbedit`, never uid 0) or an ordinary account
+  (uid 1000 to 59999, from `getent passwd`, so a host that serves NFS only
+  has owners to pick), the group `users` or an ordinary group (gid 1000 to
+  59999). Named entries come from names that
+  exist on the host (getent). Nothing is ever given to a typed number;
+  uid 0 or gid 0 is shown but never given ("diskyard never gives root
+  anything in a folder's permissions"). To take out an entry whose account
+  is gone, a revoke may name the number the read shows (digits only, below
+  2^32-1), and an existing entry for id 0 may be taken out by "0".
 
 ### A change
 
@@ -2424,13 +2463,17 @@ under the unit and is reported as such, pointing at a drop-in.
 (`rw`, `r`, `none`), `newFilesTakeGroup` (bool), `grant`
 (`[{kind: user|group, name, can}]`), `revoke` (`[{kind, name}]`),
 `defaultGrant`, `defaultRevoke`. Validation refuses an empty change, root,
-a name that is not a user name, a level that is not one of the three, a
-name twice in one list or both given and taken out, more than 64 entries.
+a name that is not a user name (a number only in a revoke), a level that
+is not one of the three, a name twice in one list or both given and taken
+out, more than 64 entries.
 On a folder `rw` is rwx and `r` is r-x; on a file `rw` is rw plus x where
 the file had any x, and never adds x (chmod's `X`). Set-group-ID and the
 inherited list apply to folders only; chown clears set-user-ID and
 set-group-ID on a file and diskyard never puts them back. The order on one
-entry is chown, the access list, the inherited list, chmod.
+entry is chown, the access list, the inherited list, chmod. Taking entries
+out of the inherited list of a folder that has none writes none (writing
+one would make new entries ignore the creator's umask from then on); taking
+out the last named entry of one removes it.
 
 - **Check before change.** The preview (`PlanFolderPerms`) works out the
   result from what is on disk and says it in sentences (`ChangeWords`:
@@ -2440,23 +2483,37 @@ entry is chown, the access list, the inherited list, chmod.
   page read; a different one is `stale` (409).
 - **The folder alone** is all or nothing: when a step fails, everything
   already written is put back and the error says "the folder was put back
-  as it was", or says that putting it back failed too.
-- **Everything inside.** The preview counts first (folders, files,
-  skipped) and refuses more than 20,000 (`PermLimit`: about ten system calls
-  an entry, about a minute on cold metadata) with a pointer to `chown -R`,
-  `chmod -R` and `setfacl -R` in a terminal. It says before it starts that
-  it cannot be undone as a whole and can be stopped. The folder is changed
-  first (as above); then each entry inside gets the same edits applied to
-  what it has (not a copy of the folder's result). An entry that cannot be
-  changed is counted and named (up to 20) and the run goes on. Only one run
-  at a time per process (`running`, 409). The record (`folder-perms.json`
-  beside the state file: path, who, start, progress, outcome, the folder's
-  before-state in words, the message) is saved at the start, every 200
-  entries and at the end; one still saying `running` and not updated for two
-  minutes reads as `interrupted` (the process that ran it stopped). On a
-  server the run goes on after the answer, which carries the record; the
-  page reads `GET /api/folders/permissions/run` each second and can stop it.
-  The CLI runs it in the foreground; Ctrl-C stops it.
+  as it was", or says that putting it back failed too; the audit line then
+  keeps the folder's before-state in its detail.
+- **Everything inside.** The preview counts first (folders, files, hard
+  links, skipped, failures) and refuses more than 20,000 entries looked at
+  (`PermLimit`, counting what is left alone too, so a tree of millions of
+  links costs no more than 20,000 files: about ten system calls an entry,
+  about a minute on cold metadata) with a pointer to `chown -R`, `chmod -R`
+  and `setfacl -R` in a terminal. It says before it starts that it cannot
+  be undone as a whole and can be stopped. The one run slot is taken
+  before the folder itself is changed, so a second request is refused
+  (`running`, 409) before it changes or audits anything. The folder is
+  changed first (as above); its device and inode are kept, and the run
+  reopens the path, checks it is still that folder ("another folder was
+  moved into its place", nothing changed otherwise) and repeats the share
+  root, snapshot and filesystem checks. Then each entry inside gets the
+  same edits applied to what it has (not a copy of the folder's result). An
+  entry whose change fails half way is put back as the folder would be; if
+  that fails too it is counted as partly changed (`partly`, also in
+  `failed`). If the tree grew past the limit since the preview, the run
+  stops there and says how many it looked at and changed. The record
+  (`folder-perms.json` beside the state file: path, who, start, progress,
+  outcome, the folder's before-state in words, the message) is saved at
+  the start, every 20 seconds as entries go and on a timer between them,
+  and at the end; one still saying `running` and not updated for two
+  minutes reads as `interrupted` (the process that ran it stopped). A
+  record that cannot be read or is damaged is an error on
+  `GET /api/folders/permissions/run`, and `runError` on the folder's view,
+  never "no run". On a server the run goes on after the answer, which
+  carries the record; the page reads `GET /api/folders/permissions/run`
+  each second and can stop it. The CLI runs it in the foreground; Ctrl-C
+  stops it.
 
 ### What the shares make of it
 
@@ -2475,7 +2532,11 @@ way; enter, read and, for `rw`, write on the target) for each listed user,
 with their primary and supplementary groups from getent. Covered: SMB
 shares with users listed, without a forced user or group, without Windows
 permissions, not public. Silent, rather than wrong, for those, for NFS, for
-a user getent cannot resolve, and for capabilities or Samba's `admin users`.
+a listed user the host does not have, and for capabilities or Samba's
+`admin users`. When what the check needs cannot be read (a folder on the
+way, a user's entry, a group's members) it says so in a sentence ("Whether
+bob, whom share docs lets in, can open this folder could not be checked:
+..."), never no warning.
 No health problem is raised: health reads never walk folders, and a getent
 per listed user on every health read is not cheap.
 
@@ -2483,9 +2544,9 @@ per listed user on every health read is not cheap.
 
 | Method and path | Body | Result | Role |
 |---|---|---|---|
-| `GET /api/folders/permissions?path=P` | | `FolderPerms` + `shares`, `notes`, `warnings`, `choices` (`users`, `groups`, and an error for either that could not be read), `run` (the latest run when it was for P), `limit` | viewer |
-| `POST /api/folders/permissions/preview` | `{path, change, recursive}` | `{before, after, changes, notes, warnings, inside, undo}` | admin |
-| `PUT /api/folders/permissions` | `{path, version, change, recursive}` | `{changes, after, run}` | admin |
+| `GET /api/folders/permissions?path=P` | | `FolderPerms` + `shares`, `notes`, `warnings`, `choices` (`users`, `groups`, and an error for either that could not be read), `run` (the latest run when it was for P), `runError`, `limit` | viewer |
+| `POST /api/folders/permissions/preview` | `{path, change, recursive, hardLinks}` | `{before, after, changes, notes, warnings, inside, undo}` | admin |
+| `PUT /api/folders/permissions` | `{path, version, change, recursive, hardLinks}` | `{changes, after, run}` | admin |
 | `GET /api/folders/permissions/run` | | `{"run": record or null}` | viewer |
 | `POST /api/folders/permissions/run/stop` | | 204; `not_found` when none | admin |
 
@@ -2496,27 +2557,43 @@ and share change. `choices.users` are the share users (root never);
 `choices.groups` are `users` (gid 100) and the groups with gid 1000 to
 59999, at most 500, sorted. A failed read is an error, never an empty list.
 
+A viewer sees folder names only. The counts of a run (`folders`, `files`,
+`skipped`, `hardLinks`, `failed`, `partly`) go to everyone who may read;
+the paths inside (`failures`, `skippedNames`, `hardLinkNames`) only to an
+admin. For anyone else `GET /api/folders/permissions`,
+`GET /api/folders/permissions/run` and `GET /api/audit` give the lists
+empty and the `folder.perms.inside` detail cut before its " Inside: " part
+("(the files are named to admins)"); the MCP tool never names them.
+
 CLI: `diskyard folder perms PATH [--json]` shows them; with `--owner`,
 `--group`, `--owner-can`, `--group-can`, `--others-can` (`rw|r|none`),
 `--new-files-take-group yes|no`, `--grant NAME:LEVEL` or `@GROUP:LEVEL`,
-`--revoke NAME|@GROUP` (both repeatable), `--default` (the grants and
-revokes edit the inherited list), `--recursive`, `--dry-run`, it changes
-them. MCP: `get_folder_permissions {path}`, read-only; no tool changes
-permissions.
+`--revoke NAME|@GROUP` (both repeatable; a revoke may be a number),
+`--default` (the grants and revokes edit the inherited list), `--recursive`,
+`--hard-links` (with `--recursive`), `--dry-run`, it changes them. Paths it
+could not change or left as they are print quoted (`%q`), so a file name
+cannot carry terminal escapes. MCP: `get_folder_permissions {path}`,
+read-only, with the run's counts and no file names; no tool changes
+permissions, so there is no `hardLinks` parameter.
 
 Audit: `folder.perms` (target the folder, `detail` "before: ...; after:
 ..." in words, plus "then everything inside (N files and folders), which
 cannot be undone as a whole"), `folder.perms.inside` (outcome `ok`,
-`partial` or `stopped`, `detail` how far it got and what could not be
-changed), `folder.perms.stop`. Activity shows the detail under the line.
+`partial` or `stopped`, `detail` how far it got, then " Inside: " and the
+first paths not changed, hard links and others left as they were, for
+admins), `folder.perms.stop`. Activity shows the detail under the line.
 
 ### Page, demo, tests
 
 The Files page lists the folders inside the share roots, one level at a
 time, each with Permissions; a share's editor links to its folder's from
 "File ownership and permissions". The dialog shows the words, picks people
-and groups from `choices` (never a typed number), previews each edit, and
-during a run shows progress and Stop. Help: `docs/permissions.md`.
+and groups from `choices` (never a typed number; an entry shown by number
+is removed by that number), previews each edit, shows the hard-link
+checkbox only when the preview found some, lists what will be or was left
+as it is and what failed (admins), and during a run shows progress and
+Stop; the last run on the folder shows when it opens. Help:
+`docs/permissions.md`.
 
 The fake host's `FakeOwners` implements the operations (`PermOps`):
 owners, groups, modes and lists are recorded in `owners.json`; the mode is
@@ -2530,11 +2607,23 @@ validation and refusals, the walker's refusals (links, special files, other
 filesystems, the limit, a stop), roles, the CLI and the MCP tool;
 `test/perms_integration_test.go` checks against getfacl and setfacl on
 Debian, Ubuntu and Arch, and the refusals on real links and a tmpfs mounted
-inside. What only a real machine shows (ZFS with and without
-`acltype=posixacl`, a change under the real unit, a share user gaining and
-losing access over SMB) is in `test/trial.sh`. NFSv4 ACLs (ZFS's
+inside, and a hard link out of the folder left alone. What only a real
+machine shows (a change under the real unit, a share user gaining and
+losing access over SMB, a hard link) is in `test/trial.sh`; ZFS with and
+without `acltype=posixacl` in `test/snapshot-trial.sh`. NFSv4 ACLs (ZFS's
 `acltype=nfsv4`) are not read or written; such a dataset reads as keeping
 no POSIX lists.
+
+Known limits, left as they are:
+
+- Taking out the last named entry of the inherited list removes the whole
+  list, also its owner, group and other entries if they differed from the
+  folder's mode.
+- A bind mount of part of the same filesystem inside the folder has the
+  same `st_dev`, so the walk goes into it.
+- The command line and the service each keep their own run slot: a change
+  to everything inside started from a terminal while the service runs one
+  is not refused.
 
 ## Connected clients
 

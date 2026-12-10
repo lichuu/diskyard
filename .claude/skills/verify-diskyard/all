@@ -328,6 +328,29 @@ for w in desktop fold-wide fold-open phone; do for d in light dark; do
 	run --run "perms-look-$w-$d" "${flags[@]}" 'click=button|Open the demo' "${nav[@]}" 'click=button|scans' 'see=Inbox' "js=document.querySelector('.browse').scrollIntoView()" look=browse shot=browse 'click=button|Permissions of this folder' 'see=Who may open this folder' look=top shot=top 'select=Add to the access list|group family' 'click=button|Add' 'select=Everyone else may|Nothing' 'see=Members of group family will be able to read here.' "js=document.querySelector('dialog .fields').scrollTop=1e5;document.querySelector('dialog .body').scrollTop=1e5" look=form shot=form 'toggle=Make the same change to everything inside' 'see=cannot be undone as a whole' "js=document.querySelector('dialog .written').scrollIntoView()" look=preview shot=preview
 done; done
 run --run perms-help 'click=button|Open the demo' 'click=button|Help' 'click=link|Folder permissions' 'see=Owner, group and everyone else' 'see=It cannot be undone as a whole.' 'see=acltype=posixacl' look=page shot=page
+# Hard links, a file that cannot be opened and a link, in a folder made for
+# them: the folder is made through the API with a name of its own, which
+# finds the demo's directory on disk among any others, and the files are
+# made there. The preview counts and names them, the hard-link choice shows
+# and says what it does, and the run lists what it left and what failed.
+tag=Linked-$$
+run --run perms-links-made 'click=button|Open the demo' "true=fetch('api/folders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:'/mnt/scans/$tag'})}).then(r=>r.ok)"
+linked=$(ls -d "${TMPDIR:-/tmp}"/diskyard-demo-*/mnt/scans/"$tag" 2>/dev/null | head -1)
+if [ -n "$linked" ] && mkdir "$linked/2026" && echo x >"$linked/2026/invoice.pdf" && ln "$linked/2026/invoice.pdf" "$linked/../invoice-$tag.pdf" &&
+	echo x >"$linked/locked.txt" && chmod 000 "$linked/locked.txt" && ln -s /etc "$linked/etc-link"; then
+	for w in desktop fold-wide fold-open phone; do for d in light dark; do
+		flags=(); nav=('click=button|Files')
+		[ "$w" = desktop ] || flags+=("--$w")
+		[ "$d" = light ] || flags+=(--dark)
+		[ "$w" = phone ] && nav=('click=button|More' 'click=button|Files')
+		run --run "perms-links-$w-$d" "${flags[@]}" 'click=button|Open the demo' "${nav[@]}" 'click=button|scans' "click=button|Permissions of $tag" 'see=Who may open this folder' 'select=Everyone else may|Nothing' 'toggle=Make the same change to everything inside' 'see=1 file has another name somewhere else on this disk (hard links) and is left as it is.' 'see=1 entry inside could not be looked at' 'see=Also change files with another name elsewhere' "js=document.querySelectorAll('dialog details.perm-names').forEach(d=>d.open=true)" 'see=Hard links left as they are (1)' 'see=etc-link (a symbolic link, never followed)' "js=document.querySelector('input[aria-label=\"Also change files with another name elsewhere\"]').scrollIntoView({block:'center'})" look=choice shot=choice "js=document.querySelector('dialog details.perm-names').scrollIntoView()" look=names shot=names
+	done; done
+	run --run perms-links-on 'click=button|Open the demo' 'click=button|Files' 'click=button|scans' "click=button|Permissions of $tag" 'select=Everyone else may|Nothing' 'toggle=Make the same change to everything inside' 'toggle=Also change files with another name elsewhere' 'see=changed under every name, also where that is outside this folder' look=on shot=on aria=on
+	run --run perms-links-done 'click=button|Open the demo' 'click=button|Files' 'click=button|scans' "click=button|Permissions of $tag" 'select=Everyone else may|Nothing' 'toggle=Make the same change to everything inside' 'see=Also change files with another name elsewhere' 'click=button|Change this and everything inside' 'see=Done, except for what could not be changed' 'see=Not changed (1)' 'see=Hard links left as they are (1)' "js=document.querySelectorAll('dialog details.perm-names').forEach(d=>d.open=true)" 'see=locked.txt' look=done shot=done aria=done
+	run --run perms-links-done-phone --phone --dark 'click=button|Open the demo' 'click=button|More' 'click=button|Files' 'click=button|scans' "click=button|Permissions of $tag" 'see=Done, except for what could not be changed' "js=document.querySelectorAll('dialog details.perm-names').forEach(d=>d.open=true);document.querySelector('dialog .perm-run').scrollIntoView()" look=done shot=done
+else
+	echo "FAIL  perms-links-made (the demo's folder $tag was not found on disk)"; failed=1
+fi
 # Every screen at every size, in both colour schemes, looked at for layout
 # faults (a broken word, a wrapped label, cut-off text, overlap, sideways
 # scroll) and accessibility faults. See look.js.
