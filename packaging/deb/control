@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: diskyard maintainers <diskyard@example.com>
 Installed-Size: @SIZE@
 Depends: samba
-Recommends: nfs-kernel-server, smartmontools, samba-vfs-modules
+Recommends: nfs-kernel-server, smartmontools, samba-vfs-modules, openssh-client
 Section: admin
 Priority: optional
 Description: web console, command line and MCP server for SMB and NFS shares

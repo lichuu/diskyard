@@ -10,7 +10,7 @@ epoch=${SOURCE_DATE_EPOCH:-0}
 debversion=$(printf '%s' "$version" | tr - '~')
 units="diskyard.service diskyard-smart.service diskyard-maintenance@.service diskyard-volume@.service
 diskyard-snapshot@.service diskyard-restore@.service diskyard-backup@.service diskyard-backup-verify@.service
-diskyard-backup-ssh@.service diskyard-backup-restore@.service"
+diskyard-backup-ssh@.service diskyard-backup-restore@.service diskyard-replicate@.service"
 
 for arch in amd64 arm64; do
 	# The tarball: a directory named like the file, for the from-source

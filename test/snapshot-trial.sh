@@ -76,7 +76,7 @@ fi
 
 # --- diskyard
 install -m 0755 "$here/diskyard" /usr/local/bin/diskyard
-install -m 0644 "$here/diskyard.service" "$here/diskyard-volume@.service" "$here/diskyard-snapshot@.service" "$here/diskyard-restore@.service" /etc/systemd/system/
+install -m 0644 "$here/diskyard.service" "$here/diskyard-volume@.service" "$here/diskyard-snapshot@.service" "$here/diskyard-replicate@.service" "$here/diskyard-restore@.service" /etc/systemd/system/
 check "passwd writes the config" sh -c 'echo trial-admin-pass | diskyard passwd'
 sed -i 's/"secure_cookies": true/"secure_cookies": false/' /etc/diskyard/config.json
 check "setup adds the include line" diskyard setup
