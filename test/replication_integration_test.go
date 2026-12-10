@@ -40,7 +40,7 @@ func standIn(t *testing.T, name string) {
 		"for a in \"$@\"; do printf '%s\\0' \"$a\"; done > " + farArgv + "\n"
 	must(t, os.MkdirAll("/usr/local/sbin", 0o755))
 	must(t, os.WriteFile("/usr/local/sbin/"+name, []byte(script), 0o755))
-	t.Cleanup(func() { os.Remove("/usr/local/sbin/" + name) })
+	t.Cleanup(func() { _ = os.Remove("/usr/local/sbin/" + name) })
 }
 
 // sshd starts sshd on 127.0.0.1:farPort with hostKey and its own
@@ -84,15 +84,15 @@ func sshd(t *testing.T, dir, hostKey string) func() {
 			break
 		}
 		if i == 50 {
-			cmd.Process.Kill()
-			cmd.Wait()
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
 			t.Fatalf("sshd did not answer: %s", log.String())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	return func() {
-		cmd.Process.Kill()
-		cmd.Wait()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		if t.Failed() {
 			t.Logf("sshd said:\n%s", log.String())
 		}
@@ -138,8 +138,8 @@ func TestReplicationSSH(t *testing.T) {
 
 	// The set-up steps the page shows, run as root as a person would.
 	target := system.ReplicationTarget{Host: "127.0.0.1", Port: farPort, User: farUser, Dataset: "tank/copies/media"}
-	exec.Command("userdel", "-r", farUser).Run()
-	t.Cleanup(func() { exec.Command("userdel", "-r", farUser).Run() })
+	_ = exec.Command("userdel", "-r", farUser).Run()
+	t.Cleanup(func() { _ = exec.Command("userdel", "-r", farUser).Run() })
 	for _, s := range repl.Setup(target, "zfs", pub, false) {
 		cmd := exec.Command("/bin/sh", "-c", s.Command)
 		cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
@@ -185,7 +185,7 @@ func TestReplicationSSH(t *testing.T) {
 
 	// Hostile names reach the far side as one word each, and nothing in
 	// them runs.
-	os.Remove(pwned)
+	_ = os.Remove(pwned)
 	hostile := []string{
 		`/srv/it's a "copy" $(touch ` + pwned + `) ` + "`touch " + pwned + "`" + ` ;touch ` + pwned + ` & | > \ * ~ #x`,
 		"/srv/-rf --help",
@@ -194,7 +194,7 @@ func TestReplicationSSH(t *testing.T) {
 	for _, p := range hostile {
 		bt := target
 		bt.Dataset, bt.Path = "", p
-		os.Remove(farArgv)
+		_ = os.Remove(farArgv)
 		out, err := x.Output(ctx, repl.Far(bt, keys, repl.FarBtrfsShow(p)), time.Minute)
 		if err != nil || out.Code != 0 {
 			t.Fatalf("btrfs subvolume show %q: %+v, %v", p, out, err)
@@ -204,7 +204,7 @@ func TestReplicationSSH(t *testing.T) {
 		}
 	}
 	for _, ds := range []string{"tank/copies/media: x", "tank/copies/me dia:-x"} {
-		os.Remove(farArgv)
+		_ = os.Remove(farArgv)
 		out, err := x.Output(ctx, repl.Far(target, keys, repl.FarZFSProbe(ds)), time.Minute)
 		if err != nil || out.Code != 0 {
 			t.Fatalf("zfs list %q: %+v, %v", ds, out, err)
