@@ -345,7 +345,13 @@ func (a *App) prepareRestore(ctx context.Context, name, snapshot, path string) (
 	if err != nil {
 		return rec, req, &Error{Code: CodeInternal, Msg: a.Sys.Scrub(err.Error())}
 	}
-	if eff := a.effectiveRestore(dir, old); eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) {
+	eff := a.effectiveRestore(dir, old)
+	// A restore that has saved its end still holds the lock for a moment
+	// while it returns; give it that moment rather than refuse.
+	for i := 0; i < 40 && (eff == nil || eff.Outcome != RestoreRunning) && sched.Held(dir); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if eff != nil && eff.Outcome == RestoreRunning || sched.Held(dir) {
 		return rec, req, &Error{Code: CodeRunning, Msg: fmt.Sprintf("A restore into %s is already running. Wait for it to finish.", share)}
 	}
 	if old != nil {

@@ -191,7 +191,7 @@
                   <span class="path">{v.name}</span>
                   <span class="muted small">{lvText(v)}</span>
                   {#if v.mountpoint}<span class="muted small">at <span class="path">{v.mountpoint}</span></span>{/if}
-                  <span class="state {v.state === 'healthy' ? 'healthy' : v.state === 'failed' ? 'failed' : v.state === 'inactive' ? 'unknown' : 'degraded'}">{cap(v.state)}</span>
+                  <span class="state {v.state === 'healthy' ? 'healthy' : v.state === 'failed' ? 'failed' : v.state === 'inactive' || v.state === 'unknown' ? 'unknown' : 'degraded'}">{cap(v.state)}</span>
                 </li>
               {/each}
             </ul>

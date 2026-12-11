@@ -294,6 +294,25 @@ func TestLVMHealthy(t *testing.T) {
 	}
 }
 
+// Without the device-mapper control node lvm2 prints X where it would say
+// whether a volume is active. That is "unknown", never "inactive", and no
+// problem.
+func TestLVMStateNotAsked(t *testing.T) {
+	r, fsys := stackHost(t)
+	lvs := strings.Replace(fixture(t, "lvm_lvs.json"), `"lv_attr":"-wi-ao----"`, `"lv_attr":"-wi-XX----"`, 1)
+	r.results[cmdLVM("lvs", lvColumns)] = system.Result{Stdout: lvs}
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
+	p := findPool(t, rep, "lvm", "vg0")
+	for _, lv := range p.Volumes {
+		if lv.Name == "isos" && (lv.State != "unknown" || lv.Active) {
+			t.Errorf("isos %+v", lv)
+		}
+	}
+	if p.State != "healthy" || len(rep.Alerts) != 0 {
+		t.Errorf("state %s, alerts %+v", p.State, rep.Alerts)
+	}
+}
+
 func TestLVMThinPoolThresholds(t *testing.T) {
 	cases := []struct {
 		data, meta string

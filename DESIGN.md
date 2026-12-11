@@ -1439,7 +1439,10 @@ that does not parse is the error, with the exit status.
   (`lv_health_status`), `state` (`healthy`, `degraded`, `failed`, `inactive`,
   `unknown`), `mountpoint` (from `/proc/mounts`, by its dm or `/dev/vg/lv`
   path), `pool` (a thin volume's pool), `syncPercent`, `dataPercent`,
-  `metadataPercent`. A thin volume's `F` in `lv_attr` is failed.
+  `metadataPercent`. A thin volume's `F` in `lv_attr` is failed. An `X`
+  where `lv_attr` says whether the volume is active (lvm2 could not ask
+  the kernel, as under a `diskyard-smart.service` older than the binary)
+  is `unknown`, not `inactive`.
 - State: missing PVs and a volume that cannot be read in full is `failed`;
   missing PVs alone, or a RAID volume that needs a refresh or repair or has
   mismatches, `degraded`. A RAID volume below 100 % in sync is healthy and

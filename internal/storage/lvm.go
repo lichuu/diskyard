@@ -361,8 +361,11 @@ func lvmPools(vgRows, pvRows, lvRows []map[string]json.RawMessage, t *blockTree,
 			Health:      jsonString(row["lv_health_status"]),
 			SyncPercent: lvmPercent(row["sync_percent"]), DataPercent: lvmPercent(row["data_percent"]),
 			MetadataPercent: lvmPercent(row["metadata_percent"]), State: "healthy"}
-		// lv_attr's fifth character is 'a' when the volume is active.
+		// lv_attr's fifth character is 'a' when the volume is active, and
+		// 'X' when lvm2 could not ask the kernel (no device-mapper control
+		// node): the volume may well be active, so it is not called inactive.
 		lv.Active = len(attr) >= 5 && attr[4] == 'a'
+		unasked := len(attr) >= 5 && attr[4] == 'X'
 		if lv.Layout != "thin-pool" {
 			for _, path := range []string{jsonString(row["lv_dm_path"]), jsonString(row["lv_path"])} {
 				if path != "" {
@@ -394,6 +397,9 @@ func lvmPools(vgRows, pvRows, lvRows []map[string]json.RawMessage, t *blockTree,
 		}
 		if !lv.Active && lv.State == "healthy" {
 			lv.State = "inactive"
+			if unasked {
+				lv.State = "unknown"
+			}
 		}
 		p.Volumes = append(p.Volumes, lv)
 	}
