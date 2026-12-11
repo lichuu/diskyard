@@ -2361,7 +2361,7 @@ such as "list names only"); the mode as four octal digits, shown small;
 `newFilesTakeGroup` (set-group-ID, "new files take this folder's group");
 `setuid` and `sticky` shown, never added; the mask, when there is one, and
 for each named entry and the group whether the mask cuts it (`cutByMask`,
-`effective`), so the dialog can say "read and write, limited to read only by
+`effective`), so the dialog can say "read and write, limited to read-only by
 the ACL mask"; `defaults`, what new files and folders inside
 inherit, or null; `acls` false with `aclNote` when the filesystem keeps no
 lists; `canChange` false with `whyNot`; `version`, the first 16 hex digits
@@ -2480,7 +2480,7 @@ out the last named entry of one removes it.
   result from what is on disk and says it in sentences (`ChangeWords`:
   "bob will be able to read and write here.", "Everyone else loses
   access.", "The mode changes from 0755 to 2770.", "New files and folders
-  made here will give bob read only."). A change carries the `version` the
+  made here will give bob read-only access."). A change carries the `version` the
   page read; a different one is `stale` (409).
 - **The folder alone** is all or nothing: when a step fails, everything
   already written is put back and the error says "The old permissions

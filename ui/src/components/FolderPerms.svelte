@@ -39,7 +39,9 @@
 
   const admin = $derived(canChange());
   const editable = $derived(admin && !!view?.canChange);
-  const canWords: Record<Can, string> = { rw: 'Read and write', r: 'Read', none: 'No access' };
+  const canWords: Record<Can, string> = { rw: 'Read and write', r: 'Read-only', none: 'No access' };
+  // The server's words are lower case, for the middle of a sentence.
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
   const toRows = (l: ListPerms | null): Row[] =>
     (l?.entries ?? []).map((e: NamedPerm) => ({ kind: e.kind, name: e.name, id: e.id, can: e.can, words: e.words, known: e.known }));
@@ -248,7 +250,7 @@
           {@render levelSelect(`Access for ${r.name}`, r.can, r.words, (v) => (r.can = v))}
           <button class="btn quiet" type="button" aria-label={`Remove ${r.name}`} onclick={() => list.splice(i, 1)}>Remove</button>
         {:else}
-          <span class="level">{r.words}</span>
+          <span class="level">{cap(r.words)}</span>
         {/if}
       </div>
     {:else}
@@ -271,12 +273,12 @@
           <p class="path here">{path}</p>
           {#if view}
             <dl class="perm-now">
-              <div><dt>Owner <b>{view.owner.name}</b></dt><dd>{view.ownerCan.words}</dd></div>
-              <div><dt>Group <b>{view.group.name}</b></dt><dd>{view.groupCan.words}{#if view.mask && view.mask.bits < view.groupCan.bits}, limited to {view.mask.words} by the ACL mask{/if}</dd></div>
+              <div><dt>Owner <b>{view.owner.name}</b></dt><dd>{cap(view.ownerCan.words)}</dd></div>
+              <div><dt>Group <b>{view.group.name}</b></dt><dd>{cap(view.groupCan.words)}{#if view.mask && view.mask.bits < view.groupCan.bits}, limited to {view.mask.words} by the ACL mask{/if}</dd></div>
               {#each view.entries ?? [] as e (e.kind + e.name)}
-                <div><dt>{e.kind === 'group' ? 'Group' : 'User'} <b>{e.name}</b></dt><dd>{e.words}{#if e.cutByMask}, limited to {e.effective.words} by the ACL mask{/if}</dd></div>
+                <div><dt>{e.kind === 'group' ? 'Group' : 'User'} <b>{e.name}</b></dt><dd>{cap(e.words)}{#if e.cutByMask}, limited to {e.effective.words} by the ACL mask{/if}</dd></div>
               {/each}
-              <div><dt>Everyone else</dt><dd>{view.othersCan.words}</dd></div>
+              <div><dt>Everyone else</dt><dd>{cap(view.othersCan.words)}</dd></div>
             </dl>
             <p class="muted small">
               Mode <code>{view.mode}</code>{#if view.newFilesTakeGroup}; new files take this folder's group{/if}{#if view.setuid}; set-user-ID is set{/if}{#if view.sticky}; only owners can delete or rename{/if}{#if view.filesystem}; on {view.filesystem}{/if}.

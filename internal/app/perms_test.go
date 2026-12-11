@@ -118,8 +118,8 @@ func TestChangeFolderPermissionsAudited(t *testing.T) {
 		t.Fatalf("%+v", entries)
 	}
 	d := entries[2].Detail
-	if !strings.Contains(d, "before: owner root (read and write), group root (read only), everyone else read only; mode 0755") ||
-		!strings.Contains(d, "after: owner root (read and write), group root (read only), everyone else nothing; alice read and write; mode 0770") {
+	if !strings.Contains(d, "before: owner root (read and write), group root (read-only), everyone else read-only; mode 0755") ||
+		!strings.Contains(d, "after: owner root (read and write), group root (read-only), everyone else no access; alice read and write; mode 0770") {
 		t.Errorf("detail %s", d)
 	}
 	if entries[1].Outcome != CodeStale || entries[0].Outcome != CodeInvalid || entries[0].Detail != "" {

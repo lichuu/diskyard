@@ -89,6 +89,7 @@
 
   // The server's sentence for a healthy pool opens with "Healthy: ", which
   // the state beside the name has just said.
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   function said(p: Pool): string {
     const m = p.state === 'healthy' ? /^Healthy: ((?:all \d+|its) .*)$/s.exec(p.summary) : null;
     return m ? m[1][0].toUpperCase() + m[1].slice(1) : p.summary;
@@ -157,7 +158,7 @@
           <header>
             <h3>{p.name}</h3>
             <span class="tag">{tag(p)}</span>
-            <span class="state {p.state}">{p.state === 'unknown' ? 'Unknown' : p.state[0].toUpperCase() + p.state.slice(1)}</span>
+            <span class="state {p.state}">{cap(p.state)}</span>
           </header>
           <p>{said(p)}</p>
           {#if used(p) != null}
@@ -173,7 +174,7 @@
                   <span class="path">{m.name}</span>
                   {#if m.disk && m.disk !== m.name}<span class="muted small">on {m.disk}</span>{/if}
                   <span class="muted small">{m.role}</span>
-                  <span class="state {m.state === 'healthy' || m.state === 'spare' ? 'healthy' : m.state === 'unknown' ? 'unknown' : 'degraded'}">{m.state}</span>
+                  <span class="state {m.state === 'healthy' || m.state === 'spare' ? 'healthy' : m.state === 'unknown' ? 'unknown' : 'degraded'}">{cap(m.state)}</span>
                   {#if errors(m, p.kind)}<span class="small bad">{errors(m, p.kind)}</span>{/if}
                   {#if p.guidance?.replace.includes(m.name) && (m.name !== 'missing' || i === p.members.findIndex((x) => x.name === 'missing'))}
                     <button class="btn quiet small" type="button" onclick={() => (guiding = { pool: p, member: m.name })}>How to replace this disk</button>
@@ -190,7 +191,7 @@
                   <span class="path">{v.name}</span>
                   <span class="muted small">{lvText(v)}</span>
                   {#if v.mountpoint}<span class="muted small">at <span class="path">{v.mountpoint}</span></span>{/if}
-                  <span class="state {v.state === 'healthy' ? 'healthy' : v.state === 'failed' ? 'failed' : v.state === 'inactive' ? 'unknown' : 'degraded'}">{v.state}</span>
+                  <span class="state {v.state === 'healthy' ? 'healthy' : v.state === 'failed' ? 'failed' : v.state === 'inactive' ? 'unknown' : 'degraded'}">{cap(v.state)}</span>
                 </li>
               {/each}
             </ul>

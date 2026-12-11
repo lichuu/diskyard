@@ -133,7 +133,7 @@
     saving = false;
   }
 
-  const title = isNew ? 'Mirror a folder to cloud storage' : `Edit ${untrack(() => e0!.name)}`;
+  const title = isNew ? 'Mirror a folder' : `Edit ${untrack(() => e0!.name)}`;
   const deletes = $derived(check?.counts?.deleted ?? 0);
   const actionWords: Record<string, string> = { copy: 'New', update: 'Changed', delete: 'Delete' };
 </script>

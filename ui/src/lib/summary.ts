@@ -43,7 +43,7 @@ export function nfsSummary(nfs: NFS): Summary {
   const ro = clients.filter((c) => c.readOnly).length;
   let detail = 'Read and write';
   if (ro === clients.length) detail = 'Read-only';
-  else if (ro > 0) detail = `${ro} read only, ${clients.length - ro} read and write`;
+  else if (ro > 0) detail = `${ro} read-only, ${clients.length - ro} read and write`;
   return { on: true, main: list(hosts), detail };
 }
 

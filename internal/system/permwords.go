@@ -98,7 +98,7 @@ func ChangeWords(before, after FolderPerms) []string {
 		bm, am := entryMap(bd), entryMap(after.Defaults.Entries)
 		for _, e := range after.Defaults.Entries {
 			if old, ok := bm[entryKey(e)]; !ok || old.Effective.Bits != e.Effective.Bits {
-				add(fmt.Sprintf("New files and folders made here will give %s %s.", inheritWho(e), e.Effective.Words))
+				add(fmt.Sprintf("New files and folders made here will give %s %s access.", inheritWho(e), e.Effective.Words))
 			}
 		}
 		for _, e := range bd {

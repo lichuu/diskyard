@@ -106,8 +106,8 @@
   {#if admin && view && !view.error}
     <button class="btn" type="button" onclick={() => (form = { editing: null })}>Add a folder</button>
   {/if}
+  <p class="muted small remotes-intro">SMB shares and NFS exports from other machines, mounted on the server.</p>
 </div>
-<p class="muted small remotes-intro">SMB shares and NFS exports from other machines, mounted on the server.</p>
 
 {#if readError}
   <p class="bad">Couldn’t load folders from other servers: {readError}</p>

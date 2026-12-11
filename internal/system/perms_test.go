@@ -57,7 +57,7 @@ func readPerms(t *testing.T, sys *System, path string) FolderPerms {
 func TestFolderPermsReadDefaults(t *testing.T) {
 	sys := permsHost(t)
 	p := readPerms(t, sys, "/mnt/docs")
-	if p.Owner.Name != "root" || p.Group.Name != "root" || p.Mode != "0755" || p.OwnerCan.Can != "rw" || p.GroupCan.Can != "r" || p.OthersCan.Words != "read only" {
+	if p.Owner.Name != "root" || p.Group.Name != "root" || p.Mode != "0755" || p.OwnerCan.Can != "rw" || p.GroupCan.Can != "r" || p.OthersCan.Words != "read-only" {
 		t.Errorf("%+v", p)
 	}
 	if !p.CanChange || !p.ACLs || p.Defaults != nil || len(p.Entries) != 0 || p.Version == "" {
@@ -83,7 +83,7 @@ func TestSetFolderPermsGrantAndWords(t *testing.T) {
 	if after.Mode != "2770" || after.Group.Name != "family" || after.Mask == nil || after.Mask.Bits != 7 {
 		t.Errorf("after %+v", after)
 	}
-	if len(after.Entries) != 1 || after.Entries[0].Name != "scanner" || after.Entries[0].Effective.Words != "read only" {
+	if len(after.Entries) != 1 || after.Entries[0].Name != "scanner" || after.Entries[0].Effective.Words != "read-only" {
 		t.Errorf("entries %+v", after.Entries)
 	}
 	if after.Defaults == nil || len(after.Defaults.Entries) != 2 || after.Defaults.OthersCan.Can != "none" {
@@ -96,8 +96,8 @@ func TestSetFolderPermsGrantAndWords(t *testing.T) {
 		"scanner will be able to read here.",
 		"Everyone else loses access.",
 		"New files and folders made here will take this folder's group, family.",
-		"New files and folders made here will give scanner read only.",
-		"New files and folders made here will give group family read and write.",
+		"New files and folders made here will give scanner read-only access.",
+		"New files and folders made here will give group family read and write access.",
 		"The mode changes from 0755 to 2770.",
 	} {
 		if !strings.Contains(words, want) {
@@ -105,7 +105,7 @@ func TestSetFolderPermsGrantAndWords(t *testing.T) {
 		}
 	}
 	sum := after.Summary()
-	if !strings.Contains(sum, "group family (read and write)") || !strings.Contains(sum, "scanner read only") || !strings.Contains(sum, "mode 2770") {
+	if !strings.Contains(sum, "group family (read and write)") || !strings.Contains(sum, "scanner read-only") || !strings.Contains(sum, "mode 2770") {
 		t.Errorf("summary %s", sum)
 	}
 	// The version the page read is now old.
@@ -133,7 +133,7 @@ func TestMaskCutIsShown(t *testing.T) {
 	must(t, sys.perms().Chmod(fd, "/mnt/docs", 0o750))
 	_ = syscall.Close(fd)
 	p := readPerms(t, sys, "/mnt/docs")
-	if len(p.Entries) != 1 || !p.Entries[0].CutByMask || p.Entries[0].Words != "read and write" || p.Entries[0].Effective.Words != "read only" {
+	if len(p.Entries) != 1 || !p.Entries[0].CutByMask || p.Entries[0].Words != "read and write" || p.Entries[0].Effective.Words != "read-only" {
 		t.Fatalf("%+v", p.Entries)
 	}
 	// A change of owner alone keeps the mask someone set; a change to the

@@ -103,7 +103,7 @@
     saving = false;
   }
 
-  const title = isNew ? 'Add a folder from another server' : `Edit ${untrack(() => e0!.mountPoint)}`;
+  const title = isNew ? 'Add a folder' : `Edit ${untrack(() => e0!.mountPoint)}`;
 </script>
 
 <Modal kind="confirm" label={title} {onclose}>

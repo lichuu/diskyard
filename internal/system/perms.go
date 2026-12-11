@@ -1124,7 +1124,7 @@ type Level struct {
 	Words string `json:"words"`
 }
 
-var dirWords = [8]string{"nothing", "enter only", "nothing (write without enter does nothing)", "enter and write, not list", "list names only", "read only", "list names only", "read and write"}
+var dirWords = [8]string{"no access", "enter only", "no access (write without enter does nothing)", "enter and write, not list", "list names only", "read-only", "list names only", "read and write"}
 
 func level(bits uint8) Level {
 	l := Level{Bits: int(bits), Words: dirWords[bits&7]}
@@ -1244,8 +1244,8 @@ func (fp FolderPerms) groupEffective() Level {
 }
 
 // Summary is the permissions in one line of words, for the audit log and a
-// message: "owner root (read and write), group users (read only), everyone
-// else nothing; alice read and write; new files take the group; new files
+// message: "owner root (read and write), group users (read-only), everyone
+// else no access; alice read and write; new files take the group; new files
 // inherit: alice read and write; mode 2750".
 func (fp FolderPerms) Summary() string {
 	var b strings.Builder

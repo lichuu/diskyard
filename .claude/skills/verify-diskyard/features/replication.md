@@ -6,7 +6,7 @@ An admin replicates a share whose folder is a ZFS dataset or Btrfs subvolume of 
 
 - `repl-shares` makes shares media, photos, documents and scans on the seeded datasets.
 - `repl-add` the section and the config file's `scans` card before anything is added; the form's three steps; the setup commands (`useradd`, `restrict ssh-ed25519 ...`, `zfs allow -u diskyard create,mount,receive tank/copies`); Test off until the server is trusted; trusting it; the test; saving.
-- `repl-first` a first run (three snapshots: the two seeded and the one the run takes, since media has no snapshot schedule), an incremental run (one), "has everything", the history table and log, and the line on media's snapshots.
+- `repl-first` a first run (three snapshots: the two seeded and the one the run takes, since media has no snapshot schedule), an incremental run (one), the copy "Up to date", the history table and log, and the line on media's snapshots.
 - `repl-stop-resume` a schedule of its own, a speed limit, pruning the copy (the allow set gains `destroy`), a run to a slow server with its progress, Stop, "Stopped while sending", and the next run "resumed".
 - `repl-local` a copy on this server's other pool: no account, key or trust, `Check it`.
 - `repl-diverged` the local copy written to (the `modified` flag set in `replication.json`): the run fails, says so, gives the two ways out and changes nothing.

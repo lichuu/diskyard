@@ -238,7 +238,7 @@
                 {#if r.behindSeconds != null && r.behindSeconds >= 120}
                   <span class={r.behind ? 'bad' : 'muted'}>{span(r.behindSeconds)} behind</span>
                 {:else if r.behindSeconds != null}
-                  <span class="muted">has everything</span>
+                  <span class="muted">Up to date</span>
                 {/if}
               {:else}
                 <span class="muted">Nothing sent yet</span>

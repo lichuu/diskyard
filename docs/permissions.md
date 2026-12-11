@@ -22,7 +22,7 @@ Every folder has one owner and one group. The dialog sets access for:
 Each gets one of:
 
 - **Read and write**: list, open, add, change, rename and delete files.
-- **Read**: list and open files.
+- **Read-only**: list and open files.
 - **No access**: can't even see the names inside.
 
 The dialog also shows the mode in octal (`2770`, for example).

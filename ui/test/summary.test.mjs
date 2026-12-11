@@ -38,6 +38,6 @@ test('nfs', () => {
   assert.deepEqual(nfsSummary({ enabled: false, clients: [], fsid: 0 }), { on: false, main: 'Off', detail: '' });
   assert.deepEqual(nfsSummary({ enabled: true, clients: [client('*')], fsid: 0 }), { on: true, main: 'any host', detail: 'Read and write' });
   assert.equal(nfsSummary({ enabled: true, clients: [client('192.0.2.5', true)], fsid: 0 }).detail, 'Read-only');
-  assert.equal(nfsSummary({ enabled: true, clients: [client('a', true), client('b'), client('c')], fsid: 0 }).detail, '1 read only, 2 read and write');
+  assert.equal(nfsSummary({ enabled: true, clients: [client('a', true), client('b'), client('c')], fsid: 0 }).detail, '1 read-only, 2 read and write');
   assert.deepEqual(nfsSummary({ enabled: true, clients: [], fsid: 0 }), { on: true, main: 'No hosts yet', detail: '' });
 });

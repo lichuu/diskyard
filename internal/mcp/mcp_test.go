@@ -590,7 +590,7 @@ func TestGetFolderPermissions(t *testing.T) {
 	s := newSession(t, true)
 	p := filepath.Join(s.dir, "mnt", "media")
 	got, isErr := s.toolCall(1, "get_folder_permissions", map[string]any{"path": p})
-	if isErr || got["mode"] != "0755" || got["othersCan"].(map[string]any)["words"] != "read only" || got["version"] == "" {
+	if isErr || got["mode"] != "0755" || got["othersCan"].(map[string]any)["words"] != "read-only" || got["version"] == "" {
 		t.Errorf("read: %v", got)
 	}
 	if res, isErr := s.toolCall(2, "get_folder_permissions", map[string]any{"path": "/etc"}); !isErr || !strings.Contains(res["text"].(string), "share roots") {

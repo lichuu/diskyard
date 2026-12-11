@@ -30,7 +30,7 @@ func TestFolderPermsCommand(t *testing.T) {
 	run(0, "folder", "add", "/mnt/team/inside", "--mode", "0755")
 
 	out, _ := run(0, "folder", "perms", "/mnt/team")
-	for _, want := range []string{"/mnt/team\n", "  owner root: read and write\n", "  group users: read only\n", "  everyone else: read only\n", "  mode 0755\n"} {
+	for _, want := range []string{"/mnt/team\n", "  owner root: read and write\n", "  group users: read-only\n", "  everyone else: read-only\n", "  mode 0755\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("perms lacks %q:\n%s", want, out)
 		}
@@ -55,7 +55,7 @@ func TestFolderPermsCommand(t *testing.T) {
 		t.Errorf("grant:\n%s", out)
 	}
 	out, _ = run(0, "folder", "perms", "/mnt/team")
-	for _, want := range []string{"  alice: read and write\n", "  group family: read only\n", "  everyone else: nothing\n", "  mask: read and write"} {
+	for _, want := range []string{"  alice: read and write\n", "  group family: read-only\n", "  everyone else: no access\n", "  mask: read and write"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("after grant lacks %q:\n%s", want, out)
 		}

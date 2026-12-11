@@ -71,7 +71,7 @@ func (c PermChange) Empty() bool {
 }
 
 // CanWords is what each level is called on the page and in messages.
-var CanWords = map[string]string{CanReadWrite: "read and write", CanRead: "read only", CanNothing: "nothing"}
+var CanWords = map[string]string{CanReadWrite: "read and write", CanRead: "read-only", CanNothing: "no access"}
 
 func validCan(can string, empty bool) bool {
 	if can == "" {
