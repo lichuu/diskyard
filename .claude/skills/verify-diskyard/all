@@ -486,4 +486,36 @@ run --run remote-remove signin 'row=media' 'click=button|Delete share' 'click=bu
 if ls "$HOST/etc/systemd/system" 2>/dev/null | grep -q mount || ls "$HOST/secrets" 2>/dev/null | grep -q remote || [ -e "$HOST/mnt/photos-nas" ]; then echo "FAIL  remote-removed-left (units, a password file or the folder stayed)"; failed=1; else echo "pass  remote-removed-left"; fi
 run --run remote-help signin 'click=button|Help' 'click=link|Folders from other servers' 'see=Add an SMB folder' 'see=When the other server is off' look=page shot=page
 "$v" cleanup >/dev/null
+# LVM read by diskyard-smart.service (features/storage-lvm-reader.md): a fake
+# host that hides its physical volume, as the packaged service's sandbox
+# does, with the reader's report already written; the fake vgs reports no
+# group, so a group on the page came from the report. Then the report goes
+# stale, goes missing and is damaged.
+seed=$dev/verify-seed
+rm -rf "$seed"; mkdir -p "$seed/fake"
+printf '{"blockdevices":[{"name":"sdx","path":"/dev/sdx","size":2000398934016,"model":"Example Disk","serial":"EX-0001","rota":true,"type":"disk","tran":"sata","children":[{"name":"sdx1","path":"/dev/sdx1","size":2000397795328,"type":"part","fstype":"LVM2_member","maj:min":"8:1"}]}]}\n' >"$seed/fake/lsblk.json"
+for k in vg pv lv; do printf '{"report":[{"%s":[]}]}\n' "$k" >"$seed/fake/${k}s.json"; done
+echo /dev/sdx1 >"$seed/fake/hidden-devices.txt"
+mkdir -p "$seed/proc"
+printf '/dev/mapper/media-films /srv/films ext4 rw,relatime 0 0\n' >"$seed/proc/mounts"
+echo '{"diskyard-smart.service":"inactive"}' >"$seed/services.json"
+lvmreport() {
+	printf '{"version":1,"readAt":"%s","devices":["/dev/sdx1"],"note":"","error":"","vgs":[{"vg_name":"media","vg_uuid":"Ex4mpl-0001","vg_size":"2000397795328","vg_free":"500397795328","vg_attr":"wz--n-","pv_count":"1","lv_count":"1","vg_missing_pv_count":"0"}],"pvs":[{"pv_name":"/dev/sdx1","pv_uuid":"Ex4mpl-0002","vg_name":"media","pv_size":"2000397795328","pv_free":"500397795328","pv_attr":"a--"}],"lvs":[{"vg_name":"media","lv_name":"films","lv_path":"/dev/media/films","lv_dm_path":"/dev/mapper/media-films","lv_size":"1500000000000","lv_attr":"-wi-ao----","segtype":"linear","pool_lv":"","lv_health_status":"","sync_percent":"","data_percent":"","metadata_percent":""}]}\n' "$1" >"$2"
+	chmod 600 "$2"
+}
+lvmreport "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$seed/lvm.json"
+DISKYARD_VERIFY_SEED=$seed "$v" launch >/dev/null || exit 1
+run --run lvm-reader signin goto=storage 'see=media' 'see=Logical volumes' 'see=films' 'see=/srv/films' 'see=Its physical volume is present, with 1 logical volume.' 'gone=lvm:' look=lvm shot=lvm aria=lvm
+run --run lvm-reader-phone --phone --dark signin goto=storage 'see=films' look=lvm shot=lvm
+lvmreport "$(date -u -d '-20 minutes' +%Y-%m-%dT%H:%M:%SZ)" "$HOST/lvm.json"
+sleep 11 # a refresh within 10 s of the last read shows that read
+run --run lvm-reader-stale signin goto=storage 'click=button|Refresh' "see=LVM isn't shown: diskyard-smart.service hasn't reported since" 'see=journalctl -u diskyard-smart.service' 'gone=films' look=stale shot=stale
+rm "$HOST/lvm.json"
+sleep 11
+run --run lvm-reader-missing signin goto=storage 'click=button|Refresh' "see=hasn't reported since it was started at" 'gone=films' shot=missing
+printf '{"version":1,' >"$HOST/lvm.json"; chmod 600 "$HOST/lvm.json"
+sleep 11
+run --run lvm-reader-damaged signin goto=storage 'click=button|Refresh' "see=couldn't read the LVM report of diskyard-smart.service" 'gone=films' shot=damaged
+"$v" cleanup >/dev/null
+rm -rf "$seed"
 exit $failed

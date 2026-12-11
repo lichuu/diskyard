@@ -118,14 +118,17 @@ unit. About six minutes per system; it ends with "N passed, M failed".
 devices would not do, as the storage report lists only real disks), a Btrfs
 raid1 and an LVM volume group with a raid1 volume and a thin pool filled
 past 90 %. It reads them with `diskyard storage --json` as root and through
-the sandboxed service (Btrfs must be read there, LVM must be skipped with
-the sandbox note), deletes a disk from each, checks the problems, then runs
+the sandboxed service (Btrfs must be read there; LVM through
+`diskyard-smart.service`, the same groups as the terminal's read, active
+volumes and thin figures, plus groups on an md array and a device-mapper
+device, and a PV on a loop device the helper must name and refuse),
+deletes a disk from each, checks the problems, then runs
 the commands `diskyard storage replace` prints for the missing Btrfs device
 and checks the filesystem is healthy again with no single-copy chunks:
 
     DISKYARD_TRIAL_SCRIPT=storage-trial.sh DISKYARD_TRIAL_MEMORY=3072 \
     DISKYARD_TRIAL_PVE=root@your-pve-host ./test/proxmox-trial.sh debian ubuntu arch
 
-Run it after changing `internal/storage` (blockdev, btrfs, lvm, guide) or the
-service unit. A kernel without `scsi_debug` skips the whole trial and says so.
+Run it after changing `internal/storage` (blockdev, btrfs, lvm, lvmfile,
+guide), the service unit or `diskyard-smart.service`. A kernel without `scsi_debug` skips the whole trial and says so.
 Not yet run.

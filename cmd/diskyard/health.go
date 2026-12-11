@@ -203,10 +203,11 @@ func (c *cli) storageGuide(action string, args []string) error {
 }
 
 // storageHealth is what diskyard-smart.service runs: it reads every disk's
-// SMART health, as "diskyard storage" does, and writes it for the web
-// service, which cannot open the disks inside its sandbox. Each disk that
-// could not be read is printed, for the journal. It fails only when the
-// report could not be written or the disks could not be listed.
+// SMART health and LVM, as "diskyard storage" does, and writes them for the
+// web service, which cannot open the disks inside its sandbox. Each disk
+// that could not be read, and why LVM was not, is printed, for the journal.
+// It fails only when a report could not be written or the disks could not
+// be listed.
 func (c *cli) storageHealth(args []string) error {
 	var h hostFlags
 	fs := c.newFlags("storage health", &h)
@@ -225,9 +226,17 @@ func (c *cli) storageHealth(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	f, path, err := a.WriteDiskHealth(ctx)
+	f, lf, path, err := a.WriteDiskHealth(ctx)
 	if err != nil {
 		return err
+	}
+	switch {
+	case lf.Error != "":
+		fmt.Fprintln(c.stdout, "lvm: "+lf.Error)
+	case lf.Note != "":
+		fmt.Fprintln(c.stdout, "lvm: "+lf.Note)
+	case len(lf.VGs) > 0:
+		fmt.Fprintf(c.stdout, "lvm: read %d volume %s.\n", len(lf.VGs), plural(len(lf.VGs), "group", "groups"))
 	}
 	counts := map[string]int{}
 	for _, d := range f.Disks {
@@ -259,7 +268,7 @@ func (c *cli) storageHealth(args []string) error {
 	if len(parts) > 0 {
 		summary = strings.Join(parts, ", ")
 	}
-	fmt.Fprintf(c.stdout, "Read %d %s (%s); wrote %s.\n", len(f.Disks), plural(len(f.Disks), "disk", "disks"), summary, path)
+	fmt.Fprintf(c.stdout, "Read %d %s (%s); wrote %s and %s.\n", len(f.Disks), plural(len(f.Disks), "disk", "disks"), summary, path, app.LVMReportName)
 	return nil
 }
 

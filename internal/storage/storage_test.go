@@ -59,8 +59,8 @@ func (f *fakeRunner) Run(_ context.Context, tool string, args []string, stdin st
 }
 
 const (
-	cmdLsblk       = "lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE"
-	cmdLsblkDisks  = "lsblk --json --bytes --nodeps -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN"
+	cmdLsblk = "lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE"
+
 	cmdZpoolList   = "zpool list -H -p -o name,size,alloc,free,health"
 	cmdZpoolStatus = "zpool status -p"
 )
@@ -75,7 +75,6 @@ func cmdSmart(path string) string {
 func fullHost(t *testing.T) (*fakeRunner, MapFS) {
 	r := &fakeRunner{results: map[string]system.Result{
 		cmdLsblk:                 {Stdout: fixture(t, "lsblk.json")},
-		cmdLsblkDisks:            {Stdout: fixture(t, "lsblk.json")},
 		cmdZpoolList:             {Stdout: fixture(t, "zpool_list_degraded.txt")},
 		cmdZpoolStatus:           {Stdout: fixture(t, "zpool_status_raidz2_degraded.txt")},
 		cmdSmart("/dev/sda"):     {Stdout: fixture(t, "smartctl_sata_ok.json")},

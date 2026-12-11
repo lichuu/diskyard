@@ -285,9 +285,10 @@ A request body over 64 KiB, with an unknown field, or with trailing data is
   `frame-ancestors 'none'`), `nosniff`, `no-referrer`, `no-store` on `/api` and `/metrics`.
 - Every mutation logs one line to stderr: action, target, result. Never a password.
 - The UI builds the page with DOM text nodes only; no value is ever set as HTML.
-- The web service cannot open a disk. SMART health comes from
-  `diskyard-smart.service` through a file it parses strictly and only for
-  disks it lists itself ("Disk health through a helper unit").
+- The web service cannot open a disk. SMART health and LVM come from
+  `diskyard-smart.service` through two files it parses strictly, used only
+  for disks and physical volumes it lists itself ("Disk health through a
+  helper unit"; "Btrfs, LVM and disk replacement", "Sandbox").
 - Live updates and Web Push have their own notes: "Live updates" (the stream
   ends with its session) and "Web Push" (push endpoints are capability URLs,
   never logged or returned; an allowlist of push service hosts; the VAPID
@@ -507,8 +508,8 @@ are in `.claude/skills/verify-diskyard/`.
    (done; see "Restoring from a backup", "Cloud mirrors" and "Replication
    to another server").
 
-Also later: reverse-proxy sign-in, and reading LVM from the service itself
-(its sandbox hides the disks today).
+Also later: reverse-proxy sign-in. (LVM in the packaged service is done; see
+"Btrfs, LVM and disk replacement", "Sandbox".)
 
 ## Command line and MCP
 
@@ -1034,12 +1035,12 @@ LVM and disk replacement"). No command gets input on stdin.
 
 | Command | When |
 |---|---|
-| `lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE` | always; the device tree (partitions, md arrays, LVM volumes under the disks). The health reader keeps `--nodeps` and the first eight columns |
+| `lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE` | always; the device tree (partitions, md arrays, LVM volumes under the disks). The health reader runs the same |
 | `zpool list -H -p -o name,size,alloc,free,health` | zpool installed and the ZFS module loaded |
 | `zpool status -p` | as above, after `zpool list` succeeded |
 | `btrfs --format json device stats MOUNTPOINT` | btrfs installed; once per mounted Btrfs filesystem |
 | `smartctl --json=c --nocheck=standby --info --health --attributes PATH` | once per disk, one at a time, after the pools above; for a disk whose device node the process cannot see, in `diskyard-smart.service` instead (see "Disk health through a helper unit") |
-| `vgs`, `pvs`, `lvs` with `--reportformat json --units b --nosuffix --nolocking --nohints --config log/report_command_log=0 --devices PV,... -o COLUMNS` | last; vgs, pvs and lvs installed, lsblk lists an `LVM2_member`, none of its disks asleep and every PV's node visible |
+| `vgs`, `pvs`, `lvs` with `--reportformat json --units b --nosuffix --nolocking --nohints --config log/report_command_log=0 --devices PV,... -o COLUMNS` | last; vgs, pvs and lvs installed, lsblk lists an `LVM2_member`, none of its disks asleep; when a PV's node is not visible, in `diskyard-smart.service` instead (see "Btrfs, LVM and disk replacement", "Sandbox") |
 
 | File | Used for |
 |---|---|
@@ -1210,14 +1211,18 @@ The web service is not given the disks. A second unit reads them:
   It runs lsblk and smartctl exactly as the storage probe does (the same
   argument lists, `--nocheck=standby`, the device path check, the 1 MiB and
   256-disk limits, one disk at a time on a 45-second deadline) and replaces
-  `<state dir>/smart.json` atomically, mode 0600. It prints each disk it
-  could not read and a summary for the journal, and exits non-zero only when
-  the report cannot be written or lsblk failed (the report is still
-  written). Nothing needs enabling.
+  `<state dir>/smart.json` atomically, mode 0600. In the same run, on the
+  same deadline, it reads LVM and writes `<state dir>/lvm.json` just before
+  `smart.json` (see "Btrfs, LVM and disk replacement", "Sandbox"). It prints
+  each disk it could not read, why LVM was not read, and a summary for the
+  journal, and exits non-zero only when a report cannot be written or lsblk
+  failed (the reports are still written). Nothing needs enabling.
 - Its sandbox: `CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN`,
   `NoNewPrivileges`, `DevicePolicy=closed` with `DeviceAllow=` `block-sd r`
-  (SATA, SAS, USB), `block-blkext r` (NVMe namespaces) and `block-virtblk r`
-  (virtio disks, so a VM gets smartctl's own answer); `ProtectSystem=strict`
+  (SATA, SAS, USB, and their partitions), `block-blkext r` (NVMe namespaces
+  and partitions), `block-virtblk r` (virtio disks, so a VM gets smartctl's
+  own answer), and for LVM `block-md r`, `block-device-mapper r` and
+  `/dev/mapper/control rw` (the "Sandbox" section says why); `ProtectSystem=strict`
   with only `StateDirectory=diskyard` writable; `PrivateNetwork`,
   `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`; `ProtectHome`,
   `PrivateTmp`, `PrivateIPC`, the kernel, clock, hostname and `/proc`
@@ -1413,10 +1418,9 @@ metadata), so:
   disk SMART found `asleep`. The `lvm` source's `note` says so ("LVM
   isn't read while sdj is asleep.").
   The pools are then absent for that read;
-- they do not run when this process cannot see a PV's device node (the
-  packaged service's private `/dev`): the note says "LVM can't be read
-  inside the service sandbox. Run "sudo diskyard storage" to see volume
-  groups."
+- they do not run in a process that cannot see a PV's device node (the
+  packaged service's private `/dev`): `diskyard-smart.service` runs them
+  instead, and the volume groups come from its report ("Sandbox" below).
 
 Locking: `--readonly` is not used, because it also turns off every question
 to the kernel, so activity, RAID health and thin figures would read unknown.
@@ -1453,14 +1457,108 @@ that does not parse is the error, with the exit status.
 
 ### Sandbox
 
-The packaged unit is unchanged. Btrfs works in it as it stands: sysfs and
+Btrfs works in the packaged web service as it stands: sysfs and
 `/var/lib/btrfs` are readable under `ProtectSystem=strict`, and the stats
 ioctls go to the mounted directory, not to a device. LVM does not: vgs must
-open the PVs, which `PrivateDevices=yes` hides, so the packaged service
-reports the note above, and `sudo diskyard storage` shows the groups. Making
-it read LVM is a packaging decision (a `DeviceAllow` list without
-`PrivateDevices`, or reading LVM in the helper unit as SMART is) and is not
-made here.
+open the PVs, which `PrivateDevices=yes` hides. The web service is not given
+them. LVM is read in `diskyard-smart.service`, the unit that already reads
+SMART ("Disk health through a helper unit"): the same unit and command, so
+an install updates one unit file and enables nothing.
+
+**The reader.** `diskyard storage health` runs lsblk with the tree's
+arguments, SMART, then the LVM read with the same decision and the same
+fixed `vgs`/`pvs`/`lvs` argument lists as a direct read (`--devices` limited
+to what lsblk marks `LVM2_member`; nothing while a PV's disk is asleep, by
+its own SMART read). Before the reports it opens each PV `O_RDONLY` and
+closes it; a PV its sandbox refuses (a loop or network block device) is not
+read, and the error names it ("diskyard-smart.service can't open /dev/loop0:
+operation not permitted") instead of vgs calling the PV missing and raising
+a false degraded group. It writes `<state dir>/lvm.json` (mode 0600,
+atomically), then `smart.json`, so a new disk health report means the LVM
+report of the same run is already there.
+
+The report (`storage.LVMFile`) holds lvm2's rows, not pools, so the web
+service builds the pools, volumes, mount points, member disks and problems
+with its own lsblk tree and `/proc/mounts`, exactly as a direct read:
+
+```json
+{"version": 1, "readAt": "RFC3339 (when the read finished)",
+ "devices": ["/dev/sdj1"], "note": "", "error": "",
+ "vgs": [{"vg_name": "vg0", ...}] | null, "pvs": [...] | null, "lvs": [...] | null}
+```
+
+Each row maps the fixed columns to lvm2's text. `vgs` is null when the
+groups were not read; `note` (a PV's disk asleep) or `error` (lsblk failed,
+a PV could not be opened, vgs failed) then says why, as the source's note or
+error.
+
+**Reading it** (input to a root daemon, as `smart.json`): `O_NOFOLLOW`, a
+regular file owned by the daemon's user that group and others cannot write,
+at most 4 MiB (three outputs of at most 1 MiB); one JSON object with no
+unknown field and nothing after it; `version` 1; `readAt` set and not more
+than 5 minutes ahead; at most 256 devices matching the device pattern, none
+twice; note and error at most 2000 bytes; at most 4096 rows per report,
+only that report's columns, every value at most 2000 bytes of UTF-8 without
+control characters; `vg_name` and `lv_name` as lvm2 allows them
+(`^[A-Za-z0-9+_.][A-Za-z0-9+_.-]{0,126}$`); `vgs` null only with a note or
+error, and then no rows. The rows are used only when `devices` is exactly
+the PV list this process's own lsblk gives; otherwise the note says "The
+physical volumes changed since the last LVM report. They show after the
+next one."
+
+**When it is used.** At every storage read, when any PV's device node is
+absent from this process's `/dev` (the test as for disks); a process that
+sees them all (a terminal, `sudo diskyard storage`, a container, the fake
+host) reads LVM itself as before. The start, the wait and the freshness are
+SMART's: one `systemctl start --no-block` per storage read, shared with the
+disk health path (whichever needs it first starts it); a bounded wait for a
+report finished at or after that start, skipped while a late watch runs; a
+late watch (one at a time, whichever path started it) that reads the
+storage again when the report lands; fresh while younger than 15 minutes.
+No report to use leaves the `lvm` source available with no pools and says
+why, never an empty list as if there were no groups:
+
+| Case | `lvm` source |
+|---|---|
+| Report fresh, same devices | the groups; the reader's own note or error |
+| Unit could not be started | note "LVM isn't shown: couldn't start diskyard-smart.service. Check "journalctl -u diskyard-smart.service"." |
+| No report, or an older one, within 2 minutes of this process first starting the reader for LVM | note "Waiting for the first LVM report from diskyard-smart.service." |
+| No report, or an older one, after that | note "LVM isn't shown: diskyard-smart.service hasn't reported since 2026-12-08 14:03. Check ..." (or "since it was started at", or "hasn't reported") |
+| The report could not be read | error "couldn't read the LVM report of diskyard-smart.service: <why>" |
+
+These are notes, not problems of their own: the reader's own problems
+(not installed, stale) are raised once by the disk health path, which runs
+whenever the PVs' disks are hidden too, as in the packaged service. A bad
+report is an error, so the storage source is "could not be read" and the
+alerts keep the groups' earlier problems.
+
+**The reader's sandbox for LVM**, on top of SMART's (the unit's comments say
+the same, line by line):
+
+- `DeviceAllow=block-md r` (a PV on an mdadm array) and
+  `block-device-mapper r` (a PV on LUKS, multipath or another logical
+  volume); partitions are already in `block-sd`, `block-blkext` and
+  `block-virtblk`, which name the disk's major. Read-only: a report opens
+  each PV `O_RDONLY` (lvm2 opens read-write only to write metadata). A
+  class grants every device of that class, so the reader can also read
+  (never write) other md arrays and logical volumes; it opens only the PVs.
+- `DeviceAllow=/dev/mapper/control rw`: activity, RAID health and thin
+  figures are device-mapper ioctls on the control node, which lvm2 opens
+  read-write and the kernel allows only with `CAP_SYS_ADMIN`, which the unit
+  already has for NVMe. This is the one widening that reaches beyond
+  reading: the same node and capability would let a program load, suspend
+  or remove a device-mapper table or message a thin pool. The reports send
+  only the version, list, info and status queries, and the reader runs no
+  LVM command but vgs, pvs and lvs, with fixed argument lists. A
+  host without device-mapper has no node; systemd notes it and starts the
+  unit.
+- `/etc/lvm` is readable under `ProtectSystem=strict`; `--nolocking` and
+  `--nohints` keep lvm2 off `/run/lock/lvm` and `/run/lvm`, which stay
+  read-only. No capability, address family or system call is added.
+
+On the fake host, `fake/hidden-devices.txt` lists device paths to treat as
+missing from `/dev`, so dev mode shows these states; there the wait for a
+report is 1 second and there is no 2-minute grace, as no reader writes one.
 
 ### Shares
 
@@ -1985,7 +2083,9 @@ backup configured>, "audit": true}`, in demo mode too.
   what the HTTP API returns. Both take `--config` and `--dev DIR`.
 - `diskyard storage health`: what `diskyard-smart.service` runs (see "Disk
   health through a helper unit"); root only, no `--dev`. Its summary counts
-  the disks by health, `unsupported` among them.
+  the disks by health, `unsupported` among them, and names both reports; a
+  line `lvm: ...` gives the LVM read's error or note, or how many volume
+  groups it read.
 - `diskyard status` gains a row: `problems  storage: 1; backups: not checked
   by this command; run "diskyard backups"` (or `none`, a count, or `none
   configured`).

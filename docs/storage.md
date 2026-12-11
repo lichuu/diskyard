@@ -25,12 +25,14 @@ A share's page names the pool its folder is on.
 
 ### When LVM is not shown
 
-LVM is skipped in two cases, with a note under the pools:
+The packaged service can't open the disks, so `diskyard-smart.service` reads
+LVM for it, along with disk health. LVM is skipped, with a note under the
+pools, when:
 
 - **A disk is asleep.** Reading LVM would wake it, so it waits.
-- **The service can't see the disks.** The packaged service runs in a sandbox
-  without them. Run `sudo diskyard storage` in a terminal to see the volume
-  groups.
+- **The reader hasn't reported lately.** Check
+  `journalctl -u diskyard-smart.service`. `sudo diskyard storage` in a
+  terminal reads LVM directly.
 
 ### Thin pools
 

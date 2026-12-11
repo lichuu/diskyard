@@ -2,19 +2,14 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"diskyard/internal/fileutil"
 	"diskyard/internal/storage"
 )
 
@@ -27,6 +22,7 @@ import (
 // directory; the storage read waits a bounded time for a new report and
 // takes those disks' health from it. A process that can see the nodes (a
 // terminal, a container, an unsandboxed unit) reads them itself, as before.
+// The same unit reads LVM too (reader.go).
 
 const (
 	// SmartUnit is the disk health reader's unit.
@@ -51,16 +47,34 @@ const (
 // smartState is App's share of the disk health reader.
 type smartState struct {
 	mu sync.Mutex
-	// waitingSince is when this process started the reader with no new
-	// report landing since; zero once one lands.
-	waitingSince time.Time
+	// waitingSince is when this process started the reader for the disks
+	// with no new health report landing since; zero once one lands.
+	// lvmWaitingSince is the same for the LVM report.
+	waitingSince    time.Time
+	lvmWaitingSince time.Time
 	// late is set while a goroutine watches for a report that did not land
 	// in time.
 	late bool
-	// hidden, poll and maxWait are replaced by tests.
+	// hidden, poll, maxWait and canOpen are replaced by tests.
 	hidden  func(path string) bool
 	poll    time.Duration
 	maxWait time.Duration
+	canOpen func(path string) error
+}
+
+// readerRun is one storage read's use of the reader: the first of the disk
+// health and LVM paths that needs it starts it, and the other uses that
+// start rather than starting it again.
+type readerRun struct {
+	// start says whether this read may start the reader.
+	start bool
+	tried bool
+	begun time.Time
+	err   error
+	// healthLanded is set when the disk health path saw a new report land
+	// in this read. The reader writes the LVM report first, so the LVM path
+	// then has nothing to wait for.
+	healthLanded bool
 }
 
 func (a *App) smartPath() string { return filepath.Join(a.stateDir(), smartFile) }
@@ -72,27 +86,119 @@ func (a *App) smartPoll() time.Duration {
 	return 250 * time.Millisecond
 }
 
-// storageOptions decides, per disk, whether this process reads it or the
-// disk health reader does; start says whether this read may start the
-// reader (every storage read but the one that picks up a late report).
-func (a *App) storageOptions(start bool) storage.Options {
-	return storage.Options{Hidden: a.nodeHidden, Elsewhere: func(ctx context.Context, disks []*storage.Disk) storage.Elsewhere {
-		return a.smartElsewhere(ctx, disks, start)
-	}}
+// readerWait is the longest a storage read waits for a new report; the fake
+// host, where no reader writes one, waits a second.
+func (a *App) readerWait() time.Duration {
+	switch {
+	case a.smart.maxWait > 0:
+		return a.smart.maxWait
+	case a.Sys.Root != "":
+		return time.Second
+	}
+	return smartMaxWait
 }
 
+// readerGrace is smartGrace, or none on the fake host, so its pages show
+// at once what a reader that never reports looks like.
+func (a *App) readerGrace() time.Duration {
+	if a.Sys.Root != "" {
+		return 0
+	}
+	return smartGrace
+}
+
+// storageOptions decides, per disk and for LVM, whether this process reads
+// it or the disk health reader does; start says whether this read may start
+// the reader (every storage read but the one that picks up a late report).
+func (a *App) storageOptions(start bool) storage.Options {
+	run := &readerRun{start: start}
+	return storage.Options{Hidden: a.nodeHidden,
+		Elsewhere: func(ctx context.Context, disks []*storage.Disk) storage.Elsewhere {
+			return a.smartElsewhere(ctx, disks, run)
+		},
+		LVM: func(ctx context.Context, devs []string) (*storage.LVMFile, string, error) {
+			return a.lvmElsewhere(ctx, run)
+		}}
+}
+
+// fakeHiddenFile lists, on the fake host, the device paths (one a line) to
+// treat as missing from this process's /dev, as the packaged service's
+// private /dev would, so dev mode can show the readings that go through
+// the reader.
+const fakeHiddenFile = "fake/hidden-devices.txt"
+
 // nodeHidden reports whether the device node at path is missing from this
-// process's /dev. The fake host never hides one: its runner answers for
-// its fake disks.
+// process's /dev. The fake host hides only what fakeHiddenFile lists: its
+// runner answers for its fake disks.
 func (a *App) nodeHidden(path string) bool {
 	if a.smart.hidden != nil {
 		return a.smart.hidden(path)
 	}
 	if a.Sys.Root != "" {
+		data, err := os.ReadFile(filepath.Join(a.Sys.Root, fakeHiddenFile))
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == path {
+				return true
+			}
+		}
 		return false
 	}
 	_, err := os.Stat(path)
 	return errors.Is(err, fs.ErrNotExist)
+}
+
+// startReader starts the reader once in a storage read, when the read may:
+// the first caller starts it, later ones get the same answer. begun is when
+// it was started (zero when it was not).
+func (a *App) startReader(ctx context.Context, run *readerRun) (begun time.Time, err error) {
+	if !run.start {
+		return time.Time{}, nil
+	}
+	if !run.tried {
+		run.tried = true
+		run.begun = a.now()
+		run.err = a.systemctlStart(ctx, SmartUnit)
+	}
+	if run.err != nil {
+		return time.Time{}, run.err
+	}
+	return run.begun, nil
+}
+
+// awaitReport waits a bounded time for landed, re-reading the report with
+// reread, as a storage read that started the reader does. While an earlier
+// start's report is still being watched for it does not wait again: a
+// reader that is slow, or broken, holds up at most one storage read per
+// watch, and the watch reads again when it lands. When nothing lands in
+// time it starts that watch, with check reading the report afresh.
+func (a *App) awaitReport(ctx context.Context, landed func() bool, reread func(), check func() bool) {
+	a.smart.mu.Lock()
+	watching := a.smart.late
+	a.smart.mu.Unlock()
+	if watching {
+		return
+	}
+	until := time.Now().Add(a.readerWait())
+	if dl, ok := ctx.Deadline(); ok && dl.Add(-time.Second).Before(until) {
+		until = dl.Add(-time.Second)
+	}
+	t := time.NewTicker(a.smartPoll())
+wait:
+	for !landed() && time.Now().Before(until) {
+		select {
+		case <-ctx.Done():
+			break wait
+		case <-t.C:
+			reread()
+		}
+	}
+	t.Stop()
+	if !landed() {
+		a.watchLate(check)
+	}
 }
 
 // The problems of the disk health reader. Each is once, not per disk.
@@ -109,15 +215,16 @@ const (
 // smartElsewhere fills in the health of the disks this process cannot open
 // from the reader's report, starting the reader first when start is set and
 // waiting a bounded time for its new report.
-func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start bool) storage.Elsewhere {
+func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, run *readerRun) storage.Elsewhere {
 	unknown := func(msg string) {
 		for _, d := range disks {
 			d.Health = &storage.Health{Status: "unknown", Error: msg}
 		}
 	}
 	begun := a.now()
-	if start {
-		if err := a.systemctlStart(ctx, SmartUnit); err != nil {
+	if run.start {
+		started, err := a.startReader(ctx, run)
+		if err != nil {
 			unknown("Not read: couldn't start " + SmartUnit + ".")
 			var se *unitStartError
 			if errors.As(err, &se) && se.notInstalled {
@@ -127,6 +234,7 @@ func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start b
 			return storage.Elsewhere{Alerts: []storage.Alert{{Key: smartKeyStartFailed,
 				Text: smartLead + strings.TrimSuffix(a.Sys.Scrub(err.Error()), ".") + "." + smartCheck}}}
 		}
+		begun = started
 		a.smart.mu.Lock()
 		if a.smart.waitingSince.IsZero() {
 			a.smart.waitingSince = begun
@@ -136,35 +244,12 @@ func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start b
 
 	f, err := a.readSmartFile()
 	landed := func() bool { return err == nil && f != nil && !f.ReadAt.Before(begun) }
-	// While an earlier start's report is still being watched for, this read
-	// does not wait again: a reader that is slow, or broken, holds up at most
-	// one storage read per watch, and the watch reads again when it lands.
-	a.smart.mu.Lock()
-	watching := a.smart.late
-	a.smart.mu.Unlock()
-	if start && !watching {
-		wait := smartMaxWait
-		if a.smart.maxWait > 0 {
-			wait = a.smart.maxWait
-		}
-		until := time.Now().Add(wait)
-		if dl, ok := ctx.Deadline(); ok && dl.Add(-time.Second).Before(until) {
-			until = dl.Add(-time.Second)
-		}
-		t := time.NewTicker(a.smartPoll())
-	wait:
-		for !landed() && time.Now().Before(until) {
-			select {
-			case <-ctx.Done():
-				break wait
-			case <-t.C:
-				f, err = a.readSmartFile()
-			}
-		}
-		t.Stop()
-		if !landed() {
-			a.watchLateSmart(begun)
-		}
+	if run.start {
+		a.awaitReport(ctx, landed, func() { f, err = a.readSmartFile() }, func() bool {
+			f, err := a.readSmartFile()
+			return err == nil && f != nil && !f.ReadAt.Before(begun)
+		})
+		run.healthLanded = landed()
 	}
 	// A report read after the reader was first started ends the wait.
 	a.smart.mu.Lock()
@@ -183,7 +268,7 @@ func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start b
 		a.smart.mu.Lock()
 		since := a.smart.waitingSince
 		a.smart.mu.Unlock()
-		if !since.IsZero() && now.Sub(since) < smartGrace {
+		if !since.IsZero() && now.Sub(since) < a.readerGrace() {
 			// Just started, and the first report takes a while: the disks
 			// are not read yet, which is not a fault.
 			return storage.Elsewhere{Notes: []string{"waiting for the first report from " + SmartUnit}}
@@ -219,95 +304,3 @@ func (a *App) smartElsewhere(ctx context.Context, disks []*storage.Disk, start b
 
 // localMinute is a time as the problems show it.
 func localMinute(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
-
-// readSmartFile reads the reader's report: nil and no error when there is
-// none. The file must be a regular file of this process's user that group
-// and others cannot write, of at most storage.MaxHealthFile bytes.
-func (a *App) readSmartFile() (*storage.HealthFile, error) {
-	path := a.smartPath()
-	fh, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = fh.Close() }() // read-only; nothing to lose on close
-	fi, err := fh.Stat()
-	if err != nil {
-		return nil, err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	switch {
-	case !fi.Mode().IsRegular():
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	case fi.Mode().Perm()&0o022 != 0:
-		return nil, fmt.Errorf("%s may be written by group or others (mode %04o)", path, fi.Mode().Perm())
-	case !ok || int(st.Uid) != os.Geteuid():
-		return nil, fmt.Errorf("%s belongs to another user", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(fh, storage.MaxHealthFile+1))
-	if err != nil {
-		return nil, err
-	}
-	f, err := storage.ParseHealthFile(data, a.now())
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return &f, nil
-}
-
-// watchLateSmart watches, in the background, for the report of a reader
-// started at begun that did not land within the storage read, and reads the
-// storage again with it once it does (publishing a storage event when that
-// changes the report). One watch at a time.
-func (a *App) watchLateSmart(begun time.Time) {
-	a.smart.mu.Lock()
-	if a.smart.late {
-		a.smart.mu.Unlock()
-		return
-	}
-	a.smart.late = true
-	a.smart.mu.Unlock()
-	go func() {
-		defer func() {
-			a.smart.mu.Lock()
-			a.smart.late = false
-			a.smart.mu.Unlock()
-		}()
-		poll := 2 * time.Second
-		if a.smart.poll > 0 {
-			poll = a.smart.poll
-		}
-		for end := time.Now().Add(smartLate); time.Now().Before(end); {
-			time.Sleep(poll)
-			f, err := a.readSmartFile()
-			if err == nil && f != nil && !f.ReadAt.Before(begun) {
-				a.rereadStorage(false)
-				return
-			}
-		}
-	}()
-}
-
-// WriteDiskHealth is the disk health reader ("diskyard storage health", run
-// by diskyard-smart.service): it lists the disks and reads each one's SMART
-// health as a storage read does, on the same deadline, and replaces the
-// report (mode 0600) atomically. It returns the report and where it went.
-func (a *App) WriteDiskHealth(ctx context.Context) (storage.HealthFile, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, storageDeadline)
-	defer cancel()
-	f := storage.ReadHealth(ctx, a.Sys.Runner, func() time.Time { return a.now() })
-	data, err := json.Marshal(f)
-	if err != nil {
-		return f, "", err
-	}
-	path := a.smartPath()
-	if len(data) > storage.MaxHealthFile {
-		return f, path, fmt.Errorf("the report is larger than %d KiB", storage.MaxHealthFile>>10)
-	}
-	if err := fileutil.WriteAtomic(path, append(data, '\n'), 0o600); err != nil {
-		return f, path, fmt.Errorf("couldn't write %s: %w", path, err)
-	}
-	return f, path, nil
-}

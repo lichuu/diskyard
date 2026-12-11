@@ -273,9 +273,9 @@ type Source struct {
 	// Error is "" when the backend was read without trouble.
 	Error string `json:"error"`
 	// Note says why a backend that is present was not read this time
-	// although nothing failed (LVM on a disk that is asleep, or a sandbox
-	// that hides the disks); omitted when empty. A noted backend adds no
-	// pools.
+	// although nothing failed (LVM on a disk that is asleep, or no recent
+	// LVM report from diskyard-smart.service); omitted when empty. A noted
+	// backend adds no pools.
 	Note string `json:"note,omitempty"`
 }
 
@@ -428,7 +428,7 @@ func probe(ctx context.Context, r system.Runner, fsys FS, opt Options, now time.
 			asleep[d.Name] = true
 		}
 	}
-	lvPools, lvSrc := probeLVM(ctx, r, tree, asleep, mounts, opt.Hidden)
+	lvPools, lvSrc := probeLVM(ctx, r, tree, asleep, mounts, opt)
 
 	poolsCut := false
 	for _, group := range [][]Pool{zfsPools, mdPools, srPools, mfPools, btPools, lvPools} {

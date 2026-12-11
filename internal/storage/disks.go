@@ -11,9 +11,6 @@ import (
 	"diskyard/internal/system"
 )
 
-// lsblkArgs lists whole disks only (--nodeps), sizes in bytes.
-var lsblkArgs = []string{"--json", "--bytes", "--nodeps", "-o", "NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN"}
-
 // smartctlArgs reads identity, the overall health verdict and the attributes
 // of one disk. --nocheck=standby makes smartctl leave a disk in standby or
 // sleep alone (it then exits with bit 1 set); nothing here starts a test or
@@ -27,7 +24,7 @@ func smartctlArgs(path string) []string {
 // devices.
 var virtualPrefixes = []string{"loop", "ram", "zram", "zd", "nbd"}
 
-// listDisks runs lsblk with args (lsblkArgs or lsblkTreeArgs) and returns
+// listDisks runs lsblk with args (lsblkTreeArgs) and returns
 // the whole disks and lsblk's output, for the tree.
 func listDisks(ctx context.Context, r system.Runner, args []string) ([]Disk, string, Source) {
 	src := Source{Name: "lsblk"}
@@ -379,8 +376,8 @@ func parseSmartMsgs(stdout, stderr string, code int) (h Health, msgs []string) {
 
 const smartMissing = "smartctl isn't installed. Install smartmontools to see disk health."
 
-// Options change how Probe reads the disks' SMART health. The zero value
-// reads every disk here, as Probe does.
+// Options change how Probe reads the disks' SMART health and LVM. The zero
+// value reads every disk here, as Probe does.
 type Options struct {
 	// Hidden reports that the device node at path is not in this process's
 	// /dev (the sandboxed web service has a private /dev), so smartctl
@@ -390,6 +387,12 @@ type Options struct {
 	// the report diskyard-smart.service writes. Both must be set for either
 	// to be used.
 	Elsewhere func(ctx context.Context, hidden []*Disk) Elsewhere
+	// LVM gives the LVM report diskyard-smart.service wrote, for when Hidden
+	// hides a physical volume's device node; devs are the physical volumes
+	// lsblk lists here. It gives either the report, or a note for the lvm
+	// source saying why there is none to use (the reader has not reported
+	// yet, or not lately), or an error (the report could not be read).
+	LVM func(ctx context.Context, devs []string) (f *LVMFile, note string, err error)
 }
 
 // Elsewhere is what Options.Elsewhere adds to the report: notes for the

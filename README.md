@@ -203,13 +203,6 @@ This project is written with heavy AI assistance: one model designs and
 reviews, another implements, and a person directs and checks. The design is
 kept small enough for one person to read.
 
-## Roadmap
-
-Not built yet, roughly in this order:
-
-1. Reading LVM from the service itself. Its sandbox hides the disks LVM
-   needs, so for now the page points to `sudo diskyard storage`.
-
 ## Licence
 
 Apache-2.0. See `LICENSE`.

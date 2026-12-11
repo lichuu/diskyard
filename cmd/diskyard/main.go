@@ -115,7 +115,7 @@ commands:
   oauth list [--json]     list apps connected with OAuth
   oauth revoke ID         revoke a connected app
   storage [--json]        show disks, pools and problems
-  storage health          read SMART health for the web service (diskyard-smart.service; as root)
+  storage health          read SMART health and LVM for the web service (diskyard-smart.service; as root)
   storage replace POOL MEMBER [DISK]
                           print the steps to replace a pool member; runs nothing
                           (POOL may be KIND:NAME, e.g. zfs:tank)

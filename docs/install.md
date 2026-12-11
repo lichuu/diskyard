@@ -356,7 +356,7 @@ Only enable `diskyard.service`. It starts the others when needed.
 | Unit | What it does |
 | --- | --- |
 | `diskyard.service` | The page and the API. |
-| `diskyard-smart.service` | Reads SMART health, which the sandboxed service can't. Without it, disk health shows as unknown and Storage says the unit is missing. |
+| `diskyard-smart.service` | Reads SMART health and LVM, which the sandboxed service can't. Without it, disk health shows as unknown, LVM isn't shown, and Storage says the unit is missing. |
 | `diskyard-maintenance@.service` | Runs pool scrubs, checks and syncs. |
 | `diskyard-volume@.service` | Creates ZFS datasets and Btrfs subvolumes, sets their limits, and takes or deletes manual snapshots. |
 | `diskyard-snapshot@.service` | Takes scheduled snapshots and prunes old ones. |
@@ -376,8 +376,11 @@ systemd sandboxes `diskyard.service`:
 - **It can only write where shares live**: `/mnt`, `/srv`, or the
   `share_roots` you added.
 - **It can't open the disks.** `diskyard-smart.service` reads SMART health
-  with read-only disk access, the two capabilities SMART needs, and no
-  network. It writes `/var/lib/diskyard/smart.json` for the service.
+  and LVM with read-only access to the disks and the devices LVM sits on
+  (partitions, mdadm arrays, LUKS), the two capabilities they need, and no
+  network. It writes `/var/lib/diskyard/smart.json` and
+  `/var/lib/diskyard/lvm.json` for the service. LVM on a loop or network
+  block device isn't read; Storage names the device.
 - **Both units keep state in `/var/lib/diskyard`.** If you move
   `state_file`, give both units the new directory.
 - **It can read certificates anywhere except home folders**, such as

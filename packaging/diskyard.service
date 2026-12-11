@@ -49,8 +49,8 @@ PrivateDevices=yes
 # opens it so; the leading - skips it on a host without ZFS (systemd then
 # notes that it cannot find /dev/zfs for DeviceAllow and starts anyway).
 # Both are settled when the service starts: a ZFS module loaded later needs
-# a restart of diskyard. No disk is reachable here: SMART health is read by
-# diskyard-smart.service, which diskyard starts when it needs it.
+# a restart of diskyard. No disk is reachable here: SMART health and LVM are
+# read by diskyard-smart.service, which diskyard starts when it needs it.
 BindPaths=-/dev/zfs
 DeviceAllow=/dev/zfs rw
 ProtectKernelModules=yes

@@ -16,9 +16,10 @@ import (
 // /dev/disk/by-id names. Neither opens a disk: lsblk reads /sys and udev's
 // database, udev's database is a file.
 
-// lsblkTreeArgs is lsblkArgs without --nodeps (so partitions, md arrays and
-// device-mapper devices are listed under their disks) and with the columns
-// the tree needs. The health reader keeps lsblkArgs: it needs only the disks.
+// lsblkTreeArgs lists every block device, sizes in bytes, without --nodeps
+// (so partitions, md arrays and device-mapper devices are listed under their
+// disks) and with the columns the tree needs. The health reader runs the
+// same: it reads LVM too, which needs the tree.
 var lsblkTreeArgs = []string{"--json", "--bytes", "-o", "NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE"}
 
 // udevDataDir is where udev keeps what it knows of each device.

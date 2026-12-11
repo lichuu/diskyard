@@ -14,7 +14,7 @@ import (
 // strictly, and fills in the same health a direct probe reads.
 func TestReadHealthRoundTrip(t *testing.T) {
 	r, fsys := fullHost(t)
-	f := ReadHealth(context.Background(), r, func() time.Time { return testNow })
+	f, lf := ReadHealth(context.Background(), r, nil, func() time.Time { return testNow })
 	data, err := json.Marshal(f)
 	if err != nil {
 		t.Fatal(err)
@@ -26,10 +26,15 @@ func TestReadHealthRoundTrip(t *testing.T) {
 	if got.Version != 1 || !got.ReadAt.Equal(testNow) || !got.SmartctlInstalled || got.SmartctlError != "" || len(got.Disks) != 4 {
 		t.Fatalf("%+v", got)
 	}
-	// The reader runs exactly lsblk and smartctl per disk, as Probe does.
-	want := []string{cmdLsblkDisks, cmdSmart("/dev/sda"), cmdSmart("/dev/sdb"), cmdSmart("/dev/sdc"), cmdSmart("/dev/nvme0n1")}
+	// The reader runs exactly lsblk and smartctl per disk, as Probe does;
+	// this host has no physical volume, so no LVM command runs and the LVM
+	// report says there are no volume groups.
+	want := []string{cmdLsblk, cmdSmart("/dev/sda"), cmdSmart("/dev/sdb"), cmdSmart("/dev/sdc"), cmdSmart("/dev/nvme0n1")}
 	if !slices.Equal(r.calls, want) {
 		t.Errorf("calls %q", r.calls)
+	}
+	if lf.Version != 1 || !lf.ReadAt.Equal(testNow) || lf.VGs == nil || len(lf.VGs) != 0 || lf.Error != "" || len(lf.Devices) != 0 {
+		t.Errorf("lvm report %+v", lf)
 	}
 
 	direct := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
