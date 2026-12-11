@@ -1038,7 +1038,7 @@ LVM and disk replacement"). No command gets input on stdin.
 | `lsblk --json --bytes -o NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TYPE,TRAN,FSTYPE,UUID,MOUNTPOINT,MAJ:MIN,PTTYPE` | always; the device tree (partitions, md arrays, LVM volumes under the disks). The health reader runs the same |
 | `zpool list -H -p -o name,size,alloc,free,health` | zpool installed and the ZFS module loaded |
 | `zpool status -p` | as above, after `zpool list` succeeded |
-| `btrfs --format json device stats MOUNTPOINT` | btrfs installed; once per mounted Btrfs filesystem |
+| `btrfs --format json device stats MOUNTPOINT` | btrfs installed; once per mounted Btrfs filesystem, and only when the kernel could not be asked which device has which id |
 | `smartctl --json=c --nocheck=standby --info --health --attributes PATH` | once per disk, one at a time, after the pools above; for a disk whose device node the process cannot see, in `diskyard-smart.service` instead (see "Disk health through a helper unit") |
 | `vgs`, `pvs`, `lvs` with `--reportformat json --units b --nosuffix --nolocking --nohints --config log/report_command_log=0 --devices PV,... -o COLUMNS` | last; vgs, pvs and lvs installed, lsblk lists an `LVM2_member`, none of its disks asleep; when a PV's node is not visible, in `diskyard-smart.service` instead (see "Btrfs, LVM and disk replacement", "Sandbox") |
 
@@ -1046,6 +1046,7 @@ LVM and disk replacement"). No command gets input on stdin.
 |---|---|
 | `/proc/mdstat` | mdadm arrays (mdadm itself is never run) |
 | `/proc/mounts` | mergerfs mounts; where a ZFS pool, md array, Btrfs filesystem or logical volume is mounted |
+| the kernel, by system call (`storage.Kernel`) | Btrfs device names (the DEV_INFO ioctl on the mount point), a mergerfs pool's branches (the `user.mergerfs.branches` attribute of `MOUNT/.mergerfs`) and size (statfs), and whether a SnapRAID disk is mounted (stat). None needs a capability or a device node. Not asked on the fake host |
 | `/etc/snapraid.conf` | SnapRAID data and parity disks |
 | `/sys/module/zfs/version` | only whether the ZFS module is loaded |
 | `/sys/fs/btrfs/<fsid>/` | mounted Btrfs filesystems: label, devices, missing devices, error counters, profiles, sizes |
@@ -1145,7 +1146,7 @@ LVM and disk replacement"). No command gets input on stdin.
   then Btrfs filesystems, then LVM volume groups.
   `state` is `healthy`, `degraded`, `failed` or `unknown`; `summary` is one
   sentence a person can act on. Sizes are null where the tool gives none (md
-  gives only the size; SnapRAID and mergerfs none).
+  gives only the size; SnapRAID none; mergerfs's are statfs of its mount).
 - `members[].role` is `data`, `parity`, `spare`, `cache`, `log` or `branch`
   (ZFS special and dedup devices are `data`); `state` is `healthy`,
   `degraded`, `rebuilding`, `failed`, `missing`, `offline`, `spare` (an idle
@@ -1162,10 +1163,27 @@ LVM and disk replacement"). No command gets input on stdin.
   raid10: counted as one) is `failed`. During a recovery, a member whose slot
   number is at or past the member count is shown as `rebuilding`; mdstat does
   not say this directly.
-- mergerfs: branches are the mount's source field split at colons, as
-  written. mergerfs may show globs there, and by default it drops the
-  branches' common prefix (`disk1:disk2` for `/mnt/disk1:/mnt/disk2`), so a
-  branch is not always a path. State is `unknown`.
+- mergerfs: branches are the directories in the `user.mergerfs.branches`
+  attribute of the mount's `.mergerfs` control file (`/mnt/disk1=RW:...`,
+  the mode dropped); `name` and `path` are both the directory, and the
+  member's disk is the one mounted there. Where the attribute cannot be read
+  or is not a list of absolute paths, they are the mount's source field
+  split at colons, as written, with no `path`: mergerfs may show globs or
+  an `fsname` there, and by default it drops the branches' common prefix
+  (`1:2` for `/mnt/disk1:/mnt/disk2`). Size, used and free are statfs of
+  the mount. State is `unknown`.
+- SnapRAID: a data disk's directory, or a parity file's directory, that is
+  on the root filesystem or is not there is a disk that is not mounted (the
+  walk the sync guard makes, see "Pool maintenance"). The member is
+  `missing`, the array `degraded` with the summary "Not mounted: data disk
+  d1 (/mnt/disk1)." and the problem `pool:snapraid:snapraid:unmounted`:
+  "SnapRAID data disk d1 (/mnt/disk1) isn't mounted. Mount it before the
+  next sync." The run records do not change that state (see "Storage status
+  changes").
+- A SnapRAID or mergerfs member's disk is the device mounted at the longest
+  mount point holding its directory, never the root filesystem's device: a
+  directory with nothing mounted on it is on no disk of the array, also
+  where the sandbox shows the share roots as mounts of their own.
 - `problems`: the disk health reader not installed, not starting, not
   reporting or with an unreadable report (see "Disk health through a helper
   unit"; listed first); a failing disk; pending or reallocated sectors; NVMe media
@@ -1362,12 +1380,15 @@ and super error counts, summed as `btrfs scrub status` sums them. A record
 neither finished nor canceled is running when it moved in the last 2
 minutes, otherwise interrupted (its process ended). No file means never
 scrubbed. None
-of that needs a capability or a device node. One command runs per mounted
-filesystem, `btrfs --format json device stats MOUNTPOINT`, only to learn
-which device has which devid (sysfs has no link between them); it uses the
-FS_INFO, DEV_INFO and GET_DEV_STATS ioctls, none of which needs
-CAP_SYS_ADMIN when it does not reset the counters (kernel
-`fs/btrfs/ioctl.c`). `btrfs filesystem show` and `usage` are not run: inside
+of that needs a capability or a device node. Which device has which devid
+is the one thing sysfs does not say. diskyard asks the kernel, with the
+DEV_INFO ioctl on the mount point, once per device id; the kernel asks for
+no capability (`fs/btrfs/ioctl.c`, `btrfs_ioctl_dev_info`). Only where
+that fails does one command run per mounted filesystem, `btrfs --format
+json device stats MOUNTPOINT`. That works for root in a terminal; in the
+packaged service's sandbox btrfs-progs 6.14 fails it with "Operation not
+permitted" (the array trial), which is why the ioctl comes first.
+`btrfs filesystem show` and `usage` are not run: inside
 the sandbox `show` calls every device missing (it opens the nodes) and
 `usage` needs CAP_SYS_ADMIN.
 
@@ -5535,7 +5556,8 @@ A record (`maint.Record`, the same in files, API and MCP):
 - A SnapRAID pool's `lastCheck` is the last sync diskyard made, and its
   state is `healthy` after an ok sync, `degraded` when the last sync or scrub
   found errors, else `unknown`. Its summary says what diskyard knows and that
-  runs started outside diskyard aren't shown.
+  runs started outside diskyard aren't shown. An array with a disk that is
+  not mounted keeps the storage report's `degraded` and its summary.
 - An md array's `lastCheck` is the last check diskyard made.
 - A ZFS pool's `scrub-overdue` problem and alert, when no scrub of it is
   scheduled, end with " To scrub it monthly, add a scrub of
@@ -5694,8 +5716,8 @@ joins the tool allowlist. Once a minute it also looks at `/sys/block` and
 - **Space and clients** come from what diskyard already holds
   (`shared.peek` of the storage and clients reports the monitor reads), if
   read in the last 15 minutes. The history never starts a probe of its own.
-  A pool without both a size and a used figure (Linux RAID, SnapRAID,
-  mergerfs) has no line. Nor has an LVM volume group: its used figure is
+  A pool without both a size and a used figure (Linux RAID, SnapRAID)
+  has no line. Nor has an LVM volume group: its used figure is
   the space handed to its volumes, and a group that is fully handed out
   is normal, not a pool about to fill.
 - Caps: 32 disks, 16 interfaces, 16 pools. Past a cap the subject is not

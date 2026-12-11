@@ -65,8 +65,8 @@ or changing too unevenly. One large copy can change it.
 Recording starts when diskyard starts. A new install says how long ago that
 was, and the charts fill in from there.
 
-ZFS pools and Btrfs filesystems report used space. Linux RAID, SnapRAID and
-mergerfs don't, so they have no line on the Space used chart. Neither does an
+ZFS pools, Btrfs filesystems and mergerfs pools report used space. Linux RAID
+and SnapRAID don't, so they have no line on the Space used chart. Neither does an
 LVM volume group: its used space is the space given to its volumes, which is
 usually all of it.
 

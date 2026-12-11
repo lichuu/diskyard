@@ -165,7 +165,7 @@
       readout={(i) => said(i, [['processor', val(cpu, i)], ['memory', pct(memPct[i])], ['load', val(load1, i)]])} />
     <PerfChart title="Space used" view={v} unit="%" fixedMax={100} bind:cursor
       empty="No space data"
-      foot={pools.length ? '' : 'Linux RAID, SnapRAID and mergerfs pools don’t report space used.'}
+      foot={pools.length ? '' : 'Linux RAID and SnapRAID arrays don’t report space used.'}
       lines={drawn.map((s, k) => ({ label: s.subject, values: percentOf(s.mean, s.capacity), slot: (k + 1) as 1 | 2 | 3 }))}
       rows={pools.map((s, k) => ({ label: s.subject, slot: k < 3 ? ((k + 1) as 1 | 2 | 3) : null, now: poolPct(s, s.now), average: poolPct(s, s.average), peak: poolPct(s, s.max) }))}
       readout={(i) => said(i, drawn.map((s) => [s.subject, poolPct(s, s.mean[i])] as [string, string]))} />

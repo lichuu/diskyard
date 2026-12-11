@@ -711,6 +711,13 @@ func (a *App) patchSnapraid(p *storage.Pool, st poolState) {
 	if sync != nil && (sync.Outcome == maint.OutcomeRunning || done(sync)) {
 		p.LastCheck = recordCheck("sync", sync)
 	}
+	// A disk that is not mounted is what the report already says: the last
+	// run, however good, was before that.
+	for _, m := range p.Members {
+		if m.State == "missing" {
+			return
+		}
+	}
 	when := func(r *maint.Record) string { return r.Finished.Local().Format("2006-01-02 15:04") }
 	switch {
 	case done(sync) && sync.Outcome == maint.OutcomeErrors, done(scrub) && scrub.Outcome == maint.OutcomeErrors:

@@ -24,7 +24,7 @@ func parseAll(s string) {
 		_ = a.pool()
 	}
 	_, _ = parseSnapraidConf(s)
-	_, _ = probeMergerfs(parseMounts(s), nil)
+	_, _ = probeMergerfs(MapFS{}, parseMounts(s), nil)
 	_ = unescapeMount(s)
 	tr := parseLsblkTree(s)
 	for name := range tr.nodes {

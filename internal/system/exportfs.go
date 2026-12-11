@@ -291,6 +291,12 @@ func (s *System) applyExports(ctx context.Context, st *model.State) (warnings []
 	refused := func(err error) error {
 		var refusal *exportfsRefusal
 		if errors.As(err, &refusal) {
+			// "exportfs: /mnt/pool/media requires fsid= for NFS export":
+			// the folder is on a filesystem with no device of its own
+			// (mergerfs and other FUSE filesystems).
+			if strings.Contains(refusal.msg, "requires fsid= for NFS export") {
+				return &InputError{"NFS needs a filesystem id to export this folder, because it's on mergerfs or a similar filesystem. Set one under Filesystem id."}
+			}
 			return fmt.Errorf("the NFS server rejected the exports: %s", refusal.msg)
 		}
 		return fmt.Errorf("couldn't reload NFS exports: %w", err)

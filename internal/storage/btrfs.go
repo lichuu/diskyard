@@ -20,16 +20,19 @@ import (
 // counters and block group profiles), and from the scrub record btrfs-progs
 // keeps in /var/lib/btrfs/scrub.status.<fsid>. None of that needs a
 // capability or a device node, so it works in the packaged service's
-// sandbox. One command is run per mounted filesystem, only to learn which
-// device has which device id (sysfs has no link between the two):
+// sandbox. Which device has which device id is the one thing sysfs does not
+// say. The kernel is asked, with the DEV_INFO ioctl on the mount point
+// (Kernel.BtrfsDevices), which needs no capability and opens no device.
+// Where that is not possible, one command is run per mounted filesystem:
 //
 //	btrfs --format json device stats MOUNTPOINT
 //
-// It uses the FS_INFO, DEV_INFO and GET_DEV_STATS ioctls, none of which
-// needs CAP_SYS_ADMIN or opens a device (btrfs-progs cmds/device.c,
-// cmd_device_stats; kernel fs/btrfs/ioctl.c). btrfs filesystem show and
-// usage are not run: inside the sandbox show calls every device MISSING
-// (it opens each /dev node) and usage needs CAP_SYS_ADMIN for its detail.
+// It works for root in a terminal. In the packaged service's sandbox
+// btrfs-progs 6.14 fails it with "Operation not permitted" (the array
+// trial, Debian 13), which is why the ioctl comes first. btrfs filesystem
+// show and usage are not run: inside the sandbox show calls every device
+// MISSING (it opens each /dev node) and usage needs CAP_SYS_ADMIN for its
+// detail.
 // A filesystem that is not mounted has no record in /sys; lsblk names its
 // devices and it is listed as not mounted, without guessing its state.
 // See DESIGN.md "Btrfs, LVM and disk replacement".
@@ -399,8 +402,18 @@ func probeBtrfs(ctx context.Context, r system.Runner, fsys FS, t *blockTree, mou
 		names := map[int64]string{}
 		// A mount point diskyard cannot find or cannot put on a command line
 		// is not a failed read: the devices are then named by their id.
+		asked := false
+		if k, ok := fsys.(Kernel); ok && f.mountpoint != "" {
+			ids := make([]int64, 0, len(f.devs))
+			for _, d := range f.devs {
+				ids = append(ids, d.devid)
+			}
+			if got, err := k.BtrfsDevices(f.mountpoint, ids); err == nil {
+				names, asked = got, true
+			}
+		}
 		switch {
-		case f.mountpoint == "", !SafeMountpoint(f.mountpoint):
+		case asked, f.mountpoint == "", !SafeMountpoint(f.mountpoint):
 		case ctx.Err() != nil:
 			f.statsErr = "timed out before naming the devices"
 		default:

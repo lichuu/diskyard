@@ -21,6 +21,10 @@ shows at the top of the page and can send an alert.
   health and sync progress. A thin pool shows how full its data and metadata
   are.
 
+- **SnapRAID**: the data and parity disks from `/etc/snapraid.conf`, and the
+  last sync and scrub diskyard ran. A disk that isn't mounted is a problem.
+- **mergerfs**: the pool's size and the folders it joins, each with its disk.
+
 A share's page names the pool its folder is on.
 
 ### When LVM is not shown
@@ -33,6 +37,19 @@ pools, when:
 - **The reader hasn't reported lately.** Check
   `journalctl -u diskyard-smart.service`. `sudo diskyard storage` in a
   terminal reads LVM directly.
+
+### SnapRAID and mergerfs
+
+diskyard reads these arrays and runs their syncs and scrubs. It doesn't create
+them: you write `/etc/snapraid.conf` and the line that mounts the pool.
+
+- **Sharing a pool folder over NFS** needs a filesystem id, a number of your
+  choice that no other share uses. Set it in the share's NFS settings, under
+  Filesystem id. A folder on one of the disks doesn't need one.
+- **Snapshots and size limits** don't work on a pool folder. They need ZFS
+  or a Btrfs subvolume.
+- **A disk that isn't mounted** leaves an empty folder where it should be.
+  The page reports it and syncs are refused until it's mounted again.
 
 ### Thin pools
 

@@ -10,6 +10,10 @@ qm create $id --name $name --memory ${DISKYARD_TRIAL_MEMORY:-1024} --cores 2 --c
 qm importdisk $id $img local-lvm >/dev/null 2>&1 || { echo "import failed"; exit 1; }
 qm set $id --scsi0 local-lvm:vm-$id-disk-0,discard=on --ide2 local-lvm:cloudinit --boot order=scsi0 --ipconfig0 ip=dhcp --ciuser root --sshkeys /root/.ssh/id_rsa.pub --cicustom vendor=local:snippets/diskyard-trial.yaml >/dev/null || exit 1
 qm resize $id scsi0 +4G >/dev/null
+# DISKYARD_TRIAL_DISKS empty 1 GB disks, for the trials that build arrays.
+for n in $(seq 1 ${DISKYARD_TRIAL_DISKS:-0}); do
+  qm set $id --scsi$n local-lvm:1,serial=DYTRIAL$n,discard=on >/dev/null || exit 1
+done
 qm start $id || exit 1
 ip=""
 for i in $(seq 90); do

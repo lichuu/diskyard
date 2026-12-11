@@ -1,6 +1,7 @@
 package system
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -279,6 +280,26 @@ func TestApplyUnattributedProblemFromBefore(t *testing.T) {
 	ps := s.Status(ctx, st).ExportsProblems
 	if len(ps) != 1 || ps[0].File != "" || ps[0].Problem != "Invalid prefix `33' for 192.0.2.0/33" {
 		t.Fatalf("status %+v", ps)
+	}
+}
+
+// A folder on mergerfs with no fsid: the person's to fix, said in words.
+func TestApplyExportNeedsFSID(t *testing.T) {
+	s, r, dir := newSys(t)
+	writeFile(t, s.Cfg.NFSExports, "# old exports\n")
+	s.Runner = &hookRunner{DevRunner: r, hook: func(n int, tool string) (Result, bool) {
+		if tool == "exportfs" && n == 1 {
+			return Result{Code: 1, Stderr: "exportfs: /mnt/pool/media requires fsid= for NFS export\n"}, true
+		}
+		return Result{}, false
+	}}
+	_, err := s.Apply(ctx, bothState(dir))
+	var in *InputError
+	if !errors.As(err, &in) || !strings.Contains(in.Msg, "Set one under Filesystem id.") {
+		t.Fatalf("got %v", err)
+	}
+	if readFile(t, s.Cfg.NFSExports) != "# old exports\n" {
+		t.Fatal("the old exports file was not put back")
 	}
 }
 

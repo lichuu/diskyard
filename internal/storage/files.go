@@ -57,11 +57,41 @@ func unescapeMount(s string) string {
 	return b.String()
 }
 
-// probeMergerfs lists fuse.mergerfs mounts. The branches are the mount's
-// source field split at colons, as written: mergerfs may show globs, and by
-// default it shortens the list by dropping the branches' common prefix, so
-// they are not always paths. Sizes are left to the caller.
-func probeMergerfs(mounts []mountEntry, mountsErr error) ([]Pool, Source) {
+// mergerfsBranchesAttr is where mergerfs says its branches: an extended
+// attribute of the control file .mergerfs at the top of the mount, as
+// "/mnt/disk1=RW:/mnt/disk2=RW" (mergerfs's runtime interface).
+const (
+	mergerfsControl      = "/.mergerfs"
+	mergerfsBranchesAttr = "user.mergerfs.branches"
+)
+
+// parseMergerfsBranches reads the branches attribute: directories joined by
+// colons, each with "=MODE" or "=MODE,MINFREESPACE" after it. nil when any
+// branch is not an absolute path.
+func parseMergerfsBranches(s string) []string {
+	var out []string
+	for _, b := range strings.Split(strings.TrimRight(s, "\x00\n"), ":") {
+		if i := strings.LastIndex(b, "="); i > 0 {
+			b = b[:i]
+		}
+		if b == "" {
+			continue
+		}
+		if !strings.HasPrefix(b, "/") {
+			return nil
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// probeMergerfs lists fuse.mergerfs mounts. The branches and the pool's
+// size come from the kernel where fsys can ask it (Kernel). Otherwise the
+// branches are the mount's source field split at colons, as written:
+// mergerfs may show globs or a name given with fsname there, and by default
+// it shortens the list by dropping the branches' common prefix, so they are
+// not always paths.
+func probeMergerfs(fsys FS, mounts []mountEntry, mountsErr error) ([]Pool, Source) {
 	src := Source{Name: "mergerfs"}
 	pools := []Pool{}
 	if mountsErr != nil {
@@ -80,7 +110,18 @@ func probeMergerfs(mounts []mountEntry, mountsErr error) ([]Pool, Source) {
 			Name: m.mountpoint, Kind: "mergerfs", State: "unknown", Members: []Member{}, Mountpoint: m.mountpoint,
 			Summary: "Branches aren't checked. See each branch's disk above.",
 		}
-		for _, b := range strings.Split(m.source, ":") {
+		branches, paths := strings.Split(m.source, ":"), false
+		if k, ok := fsys.(Kernel); ok {
+			if v, err := k.Xattr(strings.TrimSuffix(m.mountpoint, "/")+mergerfsControl, mergerfsBranchesAttr); err == nil {
+				if b := parseMergerfsBranches(v); len(b) > 0 {
+					branches, paths = b, true
+				}
+			}
+			if size, used, free, err := k.Space(m.mountpoint); err == nil && size > 0 {
+				p.SizeBytes, p.UsedBytes, p.FreeBytes = &size, &used, &free
+			}
+		}
+		for _, b := range branches {
 			if b == "" {
 				continue
 			}
@@ -88,7 +129,11 @@ func probeMergerfs(mounts []mountEntry, mountsErr error) ([]Pool, Source) {
 				src.Error = joinErr(src.Error, "mergerfs mount "+m.mountpoint+" has more than 256 branches. Only the first 256 are shown.")
 				break
 			}
-			p.Members = append(p.Members, Member{Name: b, Role: "branch", State: "unknown"})
+			mem := Member{Name: b, Role: "branch", State: "unknown"}
+			if paths {
+				mem.Path = b
+			}
+			p.Members = append(p.Members, mem)
 		}
 		pools = append(pools, p)
 	}
@@ -118,11 +163,58 @@ func probeSnapraid(fsys FS) ([]Pool, Source) {
 	if membersCut {
 		src.Error = joinErr(src.Error, "the SnapRAID configuration lists more than 256 disks. Only the first 256 are shown.")
 	}
-	pools = append(pools, Pool{
+	p := Pool{
 		Name: "snapraid", Kind: "snapraid", State: "unknown", Members: members,
 		Summary: "Sync and scrub state isn't shown. Run snapraid status on the server to see it.",
-	})
+	}
+	if k, ok := fsys.(Kernel); ok {
+		snapraidUnmounted(&p, k)
+	}
+	pools = append(pools, p)
 	return pools, src
+}
+
+// snapraidUnmounted marks the disks that are not mounted: a data disk's
+// directory, or the directory of a parity file, that is on the root
+// filesystem or is not there at all. Such a member is "missing", and the
+// array degraded with the problem pool:snapraid:snapraid:unmounted: a sync
+// would be refused (internal/maint), and anything written there meanwhile
+// lands on the system disk.
+func snapraidUnmounted(p *Pool, k Kernel) {
+	var gone []string
+	for i := range p.Members {
+		m := &p.Members[i]
+		dir := strings.TrimSuffix(m.Path, "/")
+		if m.Role == "parity" {
+			dir = parentDir(dir)
+		}
+		if !strings.HasPrefix(dir, "/") {
+			continue
+		}
+		what := "data disk"
+		if m.Role == "parity" {
+			what = "parity disk"
+		}
+		if _, err := k.Device(dir); errors.Is(err, fs.ErrNotExist) {
+			m.State = "missing"
+			gone = append(gone, fmt.Sprintf("%s %s (%s)", what, m.Name, dir))
+			continue
+		}
+		if onRoot, known := onRootFilesystem(k, dir); known && onRoot {
+			m.State = "missing"
+			gone = append(gone, fmt.Sprintf("%s %s (%s)", what, m.Name, dir))
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	is := "isn't"
+	if len(gone) > 1 {
+		is = "aren't"
+	}
+	p.State = "degraded"
+	p.Summary = "Not mounted: " + strings.Join(gone, ", ") + "."
+	p.addProblem("unmounted", "SnapRAID "+strings.Join(gone, " and ")+" "+is+" mounted. Mount "+plural(len(gone), "it", "them")+" before the next sync.")
 }
 
 var parityKeyRe = regexp.MustCompile(`^(?:[2-6]-)?parity$|^z-parity$`)

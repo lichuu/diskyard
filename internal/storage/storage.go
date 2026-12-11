@@ -348,6 +348,13 @@ func (OSFS) ReadFile(name string) ([]byte, error) {
 type MapFS struct {
 	Files map[string]string
 	Errs  map[string]error
+	// What the kernel would answer (see Kernel): device names by mount
+	// point and device id, extended attributes by "PATH NAME", size, used
+	// and free bytes by path, and filesystem ids by path.
+	BtrfsDevs map[string]map[int64]string
+	Xattrs    map[string]string
+	Spaces    map[string][3]int64
+	Devices   map[string]uint64
 }
 
 func (m MapFS) ReadFile(name string) ([]byte, error) {
@@ -413,7 +420,7 @@ func probe(ctx context.Context, r system.Runner, fsys FS, opt Options, now time.
 	zfsPools, zfsSrc := probeZFS(ctx, r, fsys, mounts, now, loc)
 	mdPools, mdSrc := probeMD(fsys, mounts)
 	srPools, srSrc := probeSnapraid(fsys)
-	mfPools, mfSrc := probeMergerfs(mounts, mountsErr)
+	mfPools, mfSrc := probeMergerfs(fsys, mounts, mountsErr)
 	btPools, btSrc := probeBtrfs(ctx, r, fsys, tree, mounts, now)
 
 	// SMART after the pools that only ask the kernel: it is the slow part,
@@ -535,6 +542,12 @@ func mountSourceOf(mounts []mountEntry, path, name string) string {
 	if !strings.HasPrefix(path, "/") {
 		return ""
 	}
+	root := ""
+	for _, m := range mounts {
+		if m.mountpoint == "/" {
+			root = m.source
+		}
+	}
 	best, src := -1, ""
 	for _, m := range mounts {
 		mp := strings.TrimSuffix(m.mountpoint, "/")
@@ -544,7 +557,9 @@ func mountSourceOf(mounts []mountEntry, path, name string) string {
 			best, src = len(mp), m.source
 		}
 	}
-	if !strings.HasPrefix(src, "/dev/") {
+	// Nor a part of the root filesystem mounted over itself, which is how
+	// the packaged service's sandbox shows the share roots.
+	if !strings.HasPrefix(src, "/dev/") || src == root {
 		return ""
 	}
 	return src

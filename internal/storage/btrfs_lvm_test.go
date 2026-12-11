@@ -251,6 +251,29 @@ func TestBtrfsOddMountpointNotRun(t *testing.T) {
 	}
 }
 
+// The kernel says which device has which id; the command is then not run,
+// whatever the mount point is called.
+func TestBtrfsNamedByKernel(t *testing.T) {
+	r, fsys := stackHost(t)
+	fsys.Files[mountsPath] = "/dev/sdh /srv/my\\040data btrfs rw 0 0\n"
+	fsys.BtrfsDevs = map[string]map[int64]string{"/srv/my data": {1: "/dev/sdh", 2: "/dev/sdi"}}
+	rep := probe(context.Background(), r, fsys, Options{}, testNow, time.UTC)
+	for _, c := range r.calls {
+		if strings.HasPrefix(c, "btrfs") {
+			t.Errorf("ran %q", c)
+		}
+	}
+	p := findPool(t, rep, "btrfs", "srv")
+	if len(p.Members) != 2 || p.Members[0].Name != "sdh" || p.Members[0].Disk != "sdh" || p.Members[1].Path != "/dev/sdi" {
+		t.Errorf("members %+v", p.Members)
+	}
+	for _, s := range rep.Sources {
+		if s.Name == "btrfs" && s.Error != "" {
+			t.Errorf("source %+v", s)
+		}
+	}
+}
+
 func TestSafeMountpoint(t *testing.T) {
 	for p, want := range map[string]bool{
 		"/srv": true, "/mnt/pool-1/a_b.c": true, "/": true,

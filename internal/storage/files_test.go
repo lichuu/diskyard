@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -197,7 +198,7 @@ func TestSnapraid(t *testing.T) {
 
 func TestMergerfs(t *testing.T) {
 	mounts := parseMounts(fixture(t, "mounts.txt"))
-	pools, src := probeMergerfs(mounts, nil)
+	pools, src := probeMergerfs(MapFS{}, mounts, nil)
 	if !src.Available || src.Error != "" || len(pools) != 2 {
 		t.Fatalf("pools %v source %+v", pools, src)
 	}
@@ -215,9 +216,87 @@ func TestMergerfs(t *testing.T) {
 		t.Errorf("second branches = %q", got)
 	}
 
-	pools, src = probeMergerfs(parseMounts("proc /proc proc rw 0 0\n"), nil)
+	pools, src = probeMergerfs(MapFS{}, parseMounts("proc /proc proc rw 0 0\n"), nil)
 	if len(pools) != 0 || src.Available {
 		t.Errorf("no mergerfs: %v %+v", pools, src)
+	}
+}
+
+// The mount table shortens the branches or shows a name; mergerfs's own
+// control file says the directories, and statfs the size.
+func TestMergerfsFromKernel(t *testing.T) {
+	mounts := parseMounts("1:2:3 /mnt/pool fuse.mergerfs rw 0 0\ntank /mnt/tank fuse.mergerfs rw 0 0\n/dev/sda1 / ext4 rw 0 0\n/dev/sda1 /mnt ext4 rw 0 0\n/dev/sdb1 /mnt/disk1 btrfs rw 0 0\n")
+	fsys := MapFS{
+		Xattrs: map[string]string{
+			"/mnt/pool/.mergerfs user.mergerfs.branches": "/mnt/disk1=RW:/mnt/disk2=RW,20M:/mnt/disk3=NC",
+			"/mnt/tank/.mergerfs user.mergerfs.branches": "disk1:disk2",
+		},
+		Spaces: map[string][3]int64{"/mnt/pool": {3000, 1000, 1900}},
+	}
+	pools, src := probeMergerfs(fsys, mounts, nil)
+	if src.Error != "" || len(pools) != 2 {
+		t.Fatalf("pools %v source %+v", pools, src)
+	}
+	p := pools[0]
+	if got := mdMembers(p.Members); !slices.Equal(got, []string{"/mnt/disk1 /mnt/disk1 branch unknown", "/mnt/disk2 /mnt/disk2 branch unknown", "/mnt/disk3 /mnt/disk3 branch unknown"}) {
+		t.Errorf("branches = %q", got)
+	}
+	if p.SizeBytes == nil || *p.SizeBytes != 3000 || *p.UsedBytes != 1000 || *p.FreeBytes != 1900 {
+		t.Errorf("sizes %v %v %v", p.SizeBytes, p.UsedBytes, p.FreeBytes)
+	}
+	// An attribute that is not a list of directories is not believed.
+	if got := mdMembers(pools[1].Members); !slices.Equal(got, []string{"tank  branch unknown"}) || pools[1].SizeBytes != nil {
+		t.Errorf("second = %q %v", got, pools[1].SizeBytes)
+	}
+	// A mounted branch is on its disk; one that is only a directory of the
+	// root filesystem (seen through the sandbox's own mount of /mnt) is on none.
+	if got := mountSourceOf(mounts, "/mnt/disk1", ""); got != "/dev/sdb1" {
+		t.Errorf("disk1 on %q", got)
+	}
+	if got := mountSourceOf(mounts, "/mnt/disk2", ""); got != "" {
+		t.Errorf("disk2 on %q", got)
+	}
+}
+
+// A data or parity disk that is not mounted is a directory on the root
+// filesystem, or not there at all.
+func TestSnapraidUnmounted(t *testing.T) {
+	fsys := MapFS{
+		Files: map[string]string{snapraidConf: fixture(t, "snapraid.conf")},
+		Devices: map[string]uint64{
+			"/": 1, "/mnt": 1, "/mnt/disk1": 1, "/mnt/disk2": 22, "/mnt/disk3": 23, "/mnt/parity1": 31,
+		},
+		Errs: map[string]error{"/mnt/parity2": fs.ErrNotExist},
+	}
+	pools, src := probeSnapraid(fsys)
+	if src.Error != "" || len(pools) != 1 {
+		t.Fatalf("pools %v source %+v", pools, src)
+	}
+	p := pools[0]
+	want := []string{
+		"parity /mnt/parity1/snapraid.parity parity unknown",
+		"2-parity /mnt/parity2/snapraid.2-parity parity missing",
+		"d1 /mnt/disk1/ data missing",
+		"d2 /mnt/disk2/ data unknown",
+		"d3 /mnt/disk3/ data unknown",
+	}
+	if got := mdMembers(p.Members); !slices.Equal(got, want) {
+		t.Errorf("members:\n%s", strings.Join(got, "\n"))
+	}
+	if p.State != "degraded" || p.Summary != "Not mounted: parity disk 2-parity (/mnt/parity2), data disk d1 (/mnt/disk1)." {
+		t.Errorf("state %q summary %q", p.State, p.Summary)
+	}
+	if len(p.alerts) != 1 || p.alerts[0].Key != "pool:snapraid:snapraid:unmounted" ||
+		p.alerts[0].Text != "SnapRAID parity disk 2-parity (/mnt/parity2) and data disk d1 (/mnt/disk1) aren't mounted. Mount them before the next sync." {
+		t.Errorf("alerts %+v", p.alerts)
+	}
+
+	// Every disk mounted: nothing said.
+	fsys.Devices["/mnt/disk1"], fsys.Devices["/mnt/parity2"] = 21, 32
+	delete(fsys.Errs, "/mnt/parity2")
+	pools, _ = probeSnapraid(fsys)
+	if p := pools[0]; p.State != "unknown" || len(p.alerts) != 0 {
+		t.Errorf("all mounted: %+v %+v", p, p.alerts)
 	}
 }
 

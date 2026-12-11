@@ -253,7 +253,7 @@ if [ "$SNAPRAID" = yes ]; then
 	umount /srv/disk1
 	check "a sync is accepted" start snapraid sync
 	wait_unit snapraid-sync-snapraid
-	check "the sync is refused before snapraid runs" pv snapraid sync 'r.get("outcome") == "refused" and "not mounted" in r.get("result", "")'
+	check "the sync is refused before snapraid runs" pv snapraid sync 'r.get("outcome") == "refused" and "isn\x27t mounted" in r.get("result", "")'
 	mount -o loop /srv/disk1.img /srv/disk1
 	SR1DEV=$(findmnt -n -o SOURCE /srv/disk1)
 

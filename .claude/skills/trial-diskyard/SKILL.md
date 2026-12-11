@@ -112,6 +112,28 @@ Run it after changing `internal/snap`, `internal/system/volume*.go`,
 `internal/app/volumes.go`, the shadow_copy2 or crossmnt rendering, or either
 unit. About six minutes per system; it ends with "N passed, M failed".
 
+## SnapRAID and mergerfs
+
+`test/array-trial.sh` needs five empty extra disks, which
+`DISKYARD_TRIAL_DISKS=5` adds to the VM (1 GB each, serial numbers
+`DYTRIAL1` to `5`). It makes three Btrfs data disks and two parity disks,
+pools the data disks with mergerfs, and checks the storage report as root
+and through the sandboxed service (Btrfs devices named, the pool's branches,
+disks and size, a data disk that is not mounted), a share of the pool over
+SMB and NFS v3 and v4 (refused without a filesystem id), a share of one
+disk's folder, a sync and a scrub through `diskyard-maintenance@.service`,
+and `snapraid fix` onto a wiped data disk, compared byte for byte. It
+starts by mounting the data disks read-only with the block devices set
+read-only and checks the superblock did not change:
+
+    DISKYARD_TRIAL_SCRIPT=array-trial.sh DISKYARD_TRIAL_DISKS=5 DISKYARD_TRIAL_MEMORY=2048 \
+    DISKYARD_TRIAL_PVE=root@your-pve-host ./test/proxmox-trial.sh debian
+
+Run it after changing `internal/storage` (files, btrfs, kernel), the
+exports refusals in `internal/system/exportfs.go` or either unit. About
+four minutes. Arch is skipped: SnapRAID and mergerfs are AUR-only there.
+Passed on Debian 13 (87 checks); not yet run on Ubuntu.
+
 ## Btrfs, LVM and disk guidance
 
 `test/storage-trial.sh` makes five RAM-backed SCSI disks (`scsi_debug`; loop

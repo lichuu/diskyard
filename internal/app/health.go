@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,37 @@ type hostFS struct{ sys *system.System }
 func (h hostFS) ReadFile(name string) ([]byte, error) { return h.sys.ReadLimited(name, 1<<20) }
 
 func (h hostFS) ReadDir(name string) ([]string, error) { return h.sys.ReadDirNames(name) }
+
+// hostFS is a storage.Kernel on a real host only: the fake host's folders
+// are on the developer's own disk, which says nothing about the pools.
+
+func (h hostFS) BtrfsDevices(mountpoint string, devids []int64) (map[int64]string, error) {
+	if h.sys.Root != "" {
+		return nil, errors.ErrUnsupported
+	}
+	return storage.OSFS{}.BtrfsDevices(mountpoint, devids)
+}
+
+func (h hostFS) Xattr(path, name string) (string, error) {
+	if h.sys.Root != "" {
+		return "", errors.ErrUnsupported
+	}
+	return storage.OSFS{}.Xattr(path, name)
+}
+
+func (h hostFS) Space(path string) (size, used, free int64, err error) {
+	if h.sys.Root != "" {
+		return 0, 0, 0, errors.ErrUnsupported
+	}
+	return storage.OSFS{}.Space(path)
+}
+
+func (h hostFS) Device(path string) (uint64, error) {
+	if h.sys.Root != "" {
+		return 0, errors.ErrUnsupported
+	}
+	return storage.OSFS{}.Device(path)
+}
 
 // runProbe reads the disks and pools. Disks whose device node this process
 // cannot see are read through the disk health reader (smart.go), which this
