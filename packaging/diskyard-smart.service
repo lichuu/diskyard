@@ -1,21 +1,25 @@
 [Unit]
-Description=diskyard: read the disks' SMART health
+Description=diskyard: read the disks' SMART health and LVM
 
 [Service]
 Type=oneshot
 # The diskyard web service cannot open the disks: its sandbox has a private
-# /dev and neither capability that SMART needs. When it reads the storage
-# status (every 5 minutes, and on "Check again") and finds a disk's device
-# node missing, it starts this unit (systemctl start --no-block
-# diskyard-smart.service) and reads what it writes. This unit runs lsblk and
-# "smartctl --nocheck=standby" (a sleeping disk is left asleep) with the same
-# fixed arguments as the web service, and writes each disk's health to
-# /var/lib/diskyard/smart.json (mode 0600). Nothing needs enabling.
+# /dev and none of the capabilities SMART and LVM need. When it reads the
+# storage status (every 5 minutes, and on "Check again") and finds a disk's
+# or an LVM physical volume's device node missing, it starts this unit
+# (systemctl start --no-block diskyard-smart.service) and reads what it
+# writes. This unit runs lsblk, "smartctl --nocheck=standby" (a sleeping
+# disk is left asleep) and vgs, pvs and lvs (not while a physical volume's
+# disk is asleep) with the same fixed arguments as the web service, and
+# writes /var/lib/diskyard/lvm.json, then /var/lib/diskyard/smart.json
+# (both mode 0600). Nothing needs enabling.
 ExecStart=/usr/local/bin/diskyard storage health --config /etc/diskyard/config.json
-# One smartctl per disk, each with a 30 s limit, inside a 45 s deadline.
+# One smartctl per disk, each with a 30 s limit, then the three LVM reports,
+# all inside a 45 s deadline.
 TimeoutStartSec=2min
 
-# The sandbox: the disks, read-only, and the two capabilities SMART needs;
+# The sandbox: the disks and the devices LVM sits on, read-only, the
+# device-mapper control node, and the two capabilities SMART and LVM need;
 # nothing else.
 #
 # ATA and SCSI commands (SATA, SAS, and USB bridges, all /dev/sdX) go through
@@ -24,18 +28,44 @@ TimeoutStartSec=2min
 # on /dev/nvmeXnY), which needs CAP_SYS_ADMIN. With either capability the
 # kernel accepts the command on a descriptor opened read-only, and smartctl
 # opens every device read-only (O_RDONLY|O_NONBLOCK), so "r" is enough below.
+#
+# vgs, pvs and lvs read the LVM label and metadata from the physical volumes
+# lsblk marks LVM2_member, and only those (--devices); a report opens each
+# read-only (lvm2's label scan uses O_RDWR only to write metadata, which a
+# report never does), so "r" is enough for them too. They also ask the
+# kernel which volumes are active, how their RAID copies are and how full
+# their thin pools are: device-mapper ioctls on /dev/mapper/control, which
+# the kernel allows only with CAP_SYS_ADMIN (already here for NVMe) and
+# which lvm2 opens read-write. The reports send only the ioctls that list
+# and query (version, list, info, status, table status); nothing that loads,
+# suspends, removes or messages a device is run, as the argument lists are
+# fixed and none of them changes anything.
 CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN
 NoNewPrivileges=yes
 # Not PrivateDevices=yes: it would hide the disks and drop CAP_SYS_RAWIO. The
-# device cgroup lets in only whole disks, read-only: sd (SATA, SAS, USB),
-# blkext (NVMe namespaces, nvme0n1), virtblk (virtio disks, so a VM gets
-# smartctl's own answer rather than a refusal). The usual pseudo devices
-# (/dev/null and the like) stay open, as DevicePolicy=closed allows.
+# device cgroup lets in only these, read-only: sd (SATA, SAS, USB disks and
+# their partitions), blkext (NVMe namespaces, nvme0n1, and every NVMe
+# partition), virtblk (virtio disks and their partitions, so a VM gets
+# smartctl's own answer rather than a refusal), md (a physical volume on an
+# mdadm array) and device-mapper (one on LUKS, multipath or another logical
+# volume). A physical volume on anything else (a loop or network block
+# device) is not opened: the reader tries each read-only first and says
+# which one it can't open, rather than vgs calling it missing. The control
+# node is the one device let in read-write, for the queries above. The
+# usual pseudo devices (/dev/null and the like) stay open, as
+# DevicePolicy=closed allows. A host without device-mapper has no
+# /dev/mapper/control; systemd notes that and starts the unit anyway.
 DevicePolicy=closed
 DeviceAllow=block-sd r
 DeviceAllow=block-blkext r
 DeviceAllow=block-virtblk r
+DeviceAllow=block-md r
+DeviceAllow=block-device-mapper r
+DeviceAllow=/dev/mapper/control rw
 # Read-only everywhere but our state directory, which the web service shares.
+# lvm2 reads /etc/lvm/lvm.conf, which stays readable. It writes nothing under
+# /run: --nolocking takes no lock in /run/lock/lvm and --nohints keeps off
+# /run/lvm/hints.
 ProtectSystem=strict
 StateDirectory=diskyard
 StateDirectoryMode=0700

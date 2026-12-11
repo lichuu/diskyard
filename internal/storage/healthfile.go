@@ -60,12 +60,14 @@ type HealthFileDisk struct {
 	Health *Health `json:"health"`
 }
 
-// ReadHealth lists the disks and reads each one's SMART health, exactly as
-// Probe does (the same commands, arguments, limits and path check), for the
-// disk health reader. It finishes within ctx's deadline as far as the tools
+// ReadHealth lists the disks and reads each one's SMART health, then LVM,
+// exactly as Probe does (the same commands, arguments, limits and path
+// check, and no LVM while a physical volume's disk is asleep), for the disk
+// health reader. It finishes within ctx's deadline as far as the tools
 // allow; disks not reached keep a null Health and SmartctlError says so.
-func ReadHealth(ctx context.Context, r system.Runner, now func() time.Time) HealthFile {
-	disks, _, lsblkSrc := listDisks(ctx, r, lsblkArgs)
+// canOpen, when set, tries to open a device read-only (readLVMForFile).
+func ReadHealth(ctx context.Context, r system.Runner, canOpen func(string) error, now func() time.Time) (HealthFile, LVMFile) {
+	disks, lsblkOut, lsblkSrc := listDisks(ctx, r, lsblkTreeArgs)
 	f := HealthFile{Version: HealthFileVersion, LsblkError: lsblkSrc.Error}
 	if r.Has("smartctl") {
 		f.SmartctlInstalled = true
@@ -80,11 +82,22 @@ func ReadHealth(ctx context.Context, r system.Runner, now func() time.Time) Heal
 	if disks != nil {
 		f.Disks = make([]HealthFileDisk, 0, len(disks))
 	}
+	asleep := map[string]bool{}
 	for _, d := range disks {
 		f.Disks = append(f.Disks, HealthFileDisk{Name: d.Name, Path: d.Path, Serial: d.Serial, Health: d.Health})
+		if d.Health != nil && d.Health.Status == "asleep" {
+			asleep[d.Name] = true
+		}
+	}
+	var lf LVMFile
+	if disks == nil {
+		lf = LVMFile{Version: LVMFileVersion, Error: "the reader couldn't list the disks: " + lsblkSrc.Error}
+	} else {
+		lf = readLVMForFile(ctx, r, parseLsblkTree(lsblkOut), asleep, canOpen)
 	}
 	f.ReadAt = now().UTC()
-	return f
+	lf.ReadAt = f.ReadAt
+	return f, lf
 }
 
 // ParseHealthFile reads a health report strictly; now is the time it is

@@ -547,12 +547,14 @@ are.</li>
 </ul>
 <p>A share&#39;s page names the pool its folder is on.</p>
 <h3 id="help-when-lvm-is-not-shown">When LVM is not shown</h3>
-<p>LVM is skipped in two cases, with a note under the pools:</p>
+<p>The packaged service can&#39;t open the disks, so <code class="keep">diskyard-smart.service</code> reads
+LVM for it, along with disk health. LVM is skipped, with a note under the
+pools, when:</p>
 <ul>
 <li><strong>A disk is asleep.</strong> Reading LVM would wake it, so it waits.</li>
-<li><strong>The service can&#39;t see the disks.</strong> The packaged service runs in a sandbox
-without them. Run <code class="keep">sudo diskyard storage</code> in a terminal to see the volume
-groups.</li>
+<li><strong>The reader hasn&#39;t reported lately.</strong> Check
+<code>journalctl -u diskyard-smart.service</code>. <code class="keep">sudo diskyard storage</code> in a
+terminal reads LVM directly.</li>
 </ul>
 <h3 id="help-thin-pools">Thin pools</h3>
 <p>A full thin pool stops or fails writes to every volume in it. The page raises
@@ -2129,7 +2131,7 @@ source) shows the settings of a default install.</p>
 </tr>
 <tr>
 <td><code class="keep">diskyard-smart.service</code></td>
-<td>Reads SMART health, which the sandboxed service can&#39;t. Without it, disk health shows as unknown and Storage says the unit is missing.</td>
+<td>Reads SMART health and LVM, which the sandboxed service can&#39;t. Without it, disk health shows as unknown, LVM isn&#39;t shown, and Storage says the unit is missing.</td>
 </tr>
 <tr>
 <td><code class="keep">diskyard-maintenance@.service</code></td>
@@ -2172,8 +2174,11 @@ source) shows the settings of a default install.</p>
 <li><strong>It can only write where shares live</strong>: <code class="keep">/mnt</code>, <code class="keep">/srv</code>, or the
 <code class="keep">share_roots</code> you added.</li>
 <li><strong>It can&#39;t open the disks.</strong> <code class="keep">diskyard-smart.service</code> reads SMART health
-with read-only disk access, the two capabilities SMART needs, and no
-network. It writes <code class="keep">/var/lib/diskyard/smart.json</code> for the service.</li>
+and LVM with read-only access to the disks and the devices LVM sits on
+(partitions, mdadm arrays, LUKS), the two capabilities they need, and no
+network. It writes <code class="keep">/var/lib/diskyard/smart.json</code> and
+<code class="keep">/var/lib/diskyard/lvm.json</code> for the service. LVM on a loop or network
+block device isn&#39;t read; Storage names the device.</li>
 <li><strong>Both units keep state in <code class="keep">/var/lib/diskyard</code>.</strong> If you move
 <code class="keep">state_file</code>, give both units the new directory.</li>
 <li><strong>It can read certificates anywhere except home folders</strong>, such as

@@ -35,5 +35,5 @@ Preconditions:
 - The disk choices are labelled by the disk's name alone (`toggle=sdk`), not by the long line of size, model and serial beside them.
 - The tank member's name is its by-id name; the dialog title is "Replace a disk in tank" and the member is named in the body, so a long name does not wrap the title on a phone.
 - On a phone the Help tables stack and hide their header row: `see=` a cell's text, not a column heading.
-- The demo's LVM is read directly (dev mode sees every device). On a packaged install the service's sandbox hides the disks, and the page shows the note that LVM was not read instead; that cannot be driven here.
+- The demo's LVM is read directly (dev mode sees every device). On a packaged install the service's sandbox hides the disks and the groups come from the report of `diskyard-smart.service`; that path is driven in [storage-lvm-reader.md](./storage-lvm-reader.md).
 - Nothing here changes anything, so there is no state to check: `steps.log` lists no API call but the sign-in `POST /api/login`.

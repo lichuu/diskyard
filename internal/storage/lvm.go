@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,8 +23,9 @@ import (
 //     volume is on a disk that SMART found asleep: reading the label would
 //     wake it;
 //   - they are not run when this process cannot see a physical volume's
-//     device node (the packaged service's private /dev): there is nothing
-//     they could open, and the source says so instead of reporting LVM gone.
+//     device node (the packaged service's private /dev): the rows then come
+//     from diskyard-smart.service, which runs these same commands outside
+//     that /dev and writes them to a file (lvmfile.go).
 //
 // Locking (lvm2 2.03.16 in Debian 12 and Ubuntu 24.04, 2.03.4x in Arch):
 // --readonly is not used, because it also turns off every question to the
@@ -91,32 +93,103 @@ func pvDevices(t *blockTree) (devs []string, disks []string) {
 	return devs, disks
 }
 
+// lvmRows are the rows of the three reports.
+type lvmRows struct {
+	vgs, pvs, lvs []map[string]json.RawMessage
+}
+
+// lvmTargets decides what an LVM read covers: installed is whether vgs, pvs
+// and lvs are all there, devs the physical volumes lsblk found, and note
+// why they are not read now (a physical volume's disk is asleep).
+func lvmTargets(r system.Runner, t *blockTree, asleep map[string]bool) (installed bool, devs []string, note string) {
+	if !r.Has("vgs") || !r.Has("pvs") || !r.Has("lvs") {
+		return false, nil, ""
+	}
+	devs, disks := pvDevices(t)
+	for _, d := range disks {
+		if asleep[d] {
+			return true, devs, fmt.Sprintf("LVM isn't read while %s is asleep.", d)
+		}
+	}
+	return true, devs, ""
+}
+
+// sandboxNote is the lvm source's note when a physical volume's device node
+// is hidden and there is no other way to read LVM (Options.LVM unset).
+const sandboxNote = "LVM can't be read inside the service sandbox. Run \"sudo diskyard storage\" to see volume groups."
+
+// lvmChangedNote: the reader's report covers other physical volumes than
+// lsblk lists now (a disk came or went since).
+const lvmChangedNote = "The physical volumes changed since the last LVM report. They show after the next one."
+
 // probeLVM reads the volume groups on the physical volumes lsblk found.
-// asleep names the disks SMART found asleep in this probe; hidden (nil for
-// none) reports a device node this process cannot see (Options.Hidden).
-func probeLVM(ctx context.Context, r system.Runner, t *blockTree, asleep map[string]bool, mounts []mountEntry, hidden func(string) bool) ([]Pool, Source) {
+// asleep names the disks SMART found asleep in this probe. When this
+// process cannot see a physical volume's device node (opt.Hidden), the rows
+// come from opt.LVM, the report diskyard-smart.service writes, and are made
+// into pools here exactly as a direct read's are.
+func probeLVM(ctx context.Context, r system.Runner, t *blockTree, asleep map[string]bool, mounts []mountEntry, opt Options) ([]Pool, Source) {
 	src := Source{Name: "lvm"}
 	pools := []Pool{}
-	if !r.Has("vgs") || !r.Has("pvs") || !r.Has("lvs") {
+	installed, devs, note := lvmTargets(r, t, asleep)
+	if !installed {
 		return pools, src
 	}
 	src.Available = true
-	devs, disks := pvDevices(t)
 	if len(devs) == 0 {
 		return pools, src
 	}
-	for _, d := range disks {
-		if asleep[d] {
-			src.Note = fmt.Sprintf("LVM isn't read while %s is asleep.", d)
-			return pools, src
-		}
+	if note != "" {
+		src.Note = note
+		return pools, src
 	}
+	hidden := false
 	for _, d := range devs {
-		if hidden != nil && hidden(d) {
-			src.Note = "LVM can't be read inside the service sandbox. Run \"sudo diskyard storage\" to see volume groups."
+		hidden = hidden || opt.Hidden != nil && opt.Hidden(d)
+	}
+	var rows lvmRows
+	if hidden {
+		if opt.LVM == nil {
+			src.Note = sandboxNote
+			return pools, src
+		}
+		f, note, err := opt.LVM(ctx, devs)
+		switch {
+		case err != nil:
+			src.Error = err.Error()
+			return pools, src
+		case f == nil:
+			src.Note = note
+			return pools, src
+		}
+		src.Note, src.Error = f.Note, f.Error
+		if f.VGs == nil {
+			// The reader did not read the volume groups; its note or error
+			// says why.
+			return pools, src
+		}
+		if !slices.Equal(f.Devices, devs) {
+			src.Note, src.Error = lvmChangedNote, ""
+			return pools, src
+		}
+		rows = f.rows()
+	} else {
+		var vgFailed bool
+		rows, src.Error, vgFailed = readLVM(ctx, r, devs)
+		if vgFailed {
 			return pools, src
 		}
 	}
+	pools = lvmPools(rows.vgs, rows.pvs, rows.lvs, t, mounts)
+	if len(pools) > maxItems {
+		pools = pools[:maxItems]
+		src.Error = joinErr(src.Error, "only the first 256 volume groups are shown")
+	}
+	return pools, src
+}
+
+// readLVM runs vgs, pvs and lvs over devs. errText is the source's error;
+// vgFailed is set when vgs failed, so there are no pools to show.
+func readLVM(ctx context.Context, r system.Runner, devs []string) (rows lvmRows, errText string, vgFailed bool) {
 	run := func(tool, columns, key string) ([]map[string]json.RawMessage, string) {
 		if ctx.Err() != nil {
 			return nil, "timed out"
@@ -140,23 +213,16 @@ func probeLVM(ctx context.Context, r system.Runner, t *blockTree, asleep map[str
 		}
 		return rows, ""
 	}
-	vgs, e1 := run("vgs", vgColumns, "vg")
-	pvs, e2 := run("pvs", pvColumns, "pv")
-	lvs, e3 := run("lvs", lvColumns, "lv")
+	var e1, e2, e3 string
+	rows.vgs, e1 = run("vgs", vgColumns, "vg")
+	rows.pvs, e2 = run("pvs", pvColumns, "pv")
+	rows.lvs, e3 = run("lvs", lvColumns, "lv")
 	for _, e := range []string{e1, e2, e3} {
 		if e != "" {
-			src.Error = joinErr(src.Error, e)
+			errText = joinErr(errText, e)
 		}
 	}
-	if e1 != "" {
-		return pools, src
-	}
-	pools = lvmPools(vgs, pvs, lvs, t, mounts)
-	if len(pools) > maxItems {
-		pools = pools[:maxItems]
-		src.Error = joinErr(src.Error, "only the first 256 volume groups are shown")
-	}
-	return pools, src
+	return rows, errText, e1 != ""
 }
 
 // parseLVMReport reads `--reportformat json`: {"report": [{"vg": [...]}]}.

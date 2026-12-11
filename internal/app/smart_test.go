@@ -147,7 +147,7 @@ func TestSmartReaderRoundTrip(t *testing.T) {
 	f, h := smartFixture(t)
 	h.onStart = func() {
 		reader := New(&system.System{Cfg: f.app.Sys.Cfg, Runner: f.runner}, f.app.Store)
-		if _, _, err := reader.WriteDiskHealth(ctx); err != nil {
+		if _, _, _, err := reader.WriteDiskHealth(ctx); err != nil {
 			t.Error(err)
 		}
 	}
@@ -372,7 +372,7 @@ func TestSmartReaderLateReport(t *testing.T) {
 		go func() {
 			time.Sleep(200 * time.Millisecond)
 			reader := New(&system.System{Cfg: f.app.Sys.Cfg, Runner: f.runner}, f.app.Store)
-			if _, _, err := reader.WriteDiskHealth(context.Background()); err != nil {
+			if _, _, _, err := reader.WriteDiskHealth(context.Background()); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -422,7 +422,7 @@ func TestSmartReaderUnsupported(t *testing.T) {
 	}
 	h.onStart = func() {
 		reader := New(&system.System{Cfg: f.app.Sys.Cfg, Runner: f.runner}, f.app.Store)
-		if _, _, err := reader.WriteDiskHealth(ctx); err != nil {
+		if _, _, _, err := reader.WriteDiskHealth(ctx); err != nil {
 			t.Error(err)
 		}
 	}
