@@ -194,11 +194,21 @@ func (m *MockHost) DeleteUser(_ context.Context, name string) error {
 }
 
 func (m *MockHost) ListFolders(_ context.Context, roots []string, path string) ([]domain.FolderEntry, error) {
+	// Like the Linux host: one level only (the roots' children without a
+	// path, the path's children with one) and an error outside the roots.
+	if path != "" {
+		if err := ensureInsideOrEqualRoots(roots, path); err != nil {
+			return nil, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]domain.FolderEntry, 0)
 	for p, fp := range m.folders {
 		if !inRoots(roots, p) {
+			continue
+		}
+		if path == "" && !slicesContainsClean(roots, filepath.Dir(p)) {
 			continue
 		}
 		if path != "" && filepath.Dir(p) != filepath.Clean(path) {

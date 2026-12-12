@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import { clearDirty, trackDirty } from '../lib/dirty.svelte';
   import { sshHostError, type ResticRepoSuggestion } from '../lib/helpers';
   import {
     buildJobUpdatePayload,
@@ -314,6 +315,7 @@
       return;
     }
 
+    clearDirty('job-edit');
     onSaved(res.data, built.reviewCleared);
   }
 </script>
@@ -372,7 +374,7 @@
     <div class="notice bad" style="margin: 0;">{formErr}</div>
   {/if}
 
-  <form class="stack" onsubmit={submitEdit}>
+  <form class="stack" onsubmit={submitEdit} use:trackDirty={{ id: 'job-edit', label: 'the job editor' }}>
     <fieldset class="edit-fieldset stack" disabled={readOnly || saving}>
       <div class="grid-2">
         <label class="field">Name

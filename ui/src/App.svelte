@@ -14,6 +14,15 @@
     isReadOnlySession,
     type SessionLike,
   } from './lib/access';
+  import { clearAllDirty, confirmDiscard, installBeforeUnloadGuard, setDirty } from './lib/dirty.svelte';
+  import {
+    formatHash,
+    makeRoute,
+    parseHash,
+    routesEqual,
+    type AppRoute,
+    type Section,
+  } from './lib/router';
   import { dismissToast, resolveConfirm, toast, uiState } from './lib/ui.svelte';
   import Overview from './views/Overview.svelte';
   import Shares from './views/Shares.svelte';
@@ -24,8 +33,6 @@
   import Toasts from './components/Toasts.svelte';
   import Palette, { type PaletteAction } from './components/Palette.svelte';
 
-  type Section = 'overview' | 'shares' | 'storage' | 'protection' | 'system';
-
   const nav: { id: Section; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'shares', label: 'Shares' },
@@ -35,7 +42,9 @@
   ];
 
   let session = $state<SessionLike | null>(null);
-  let section = $state<Section>('overview');
+  let route = $state<AppRoute>({ section: 'overview', tab: null });
+  const section = $derived(route.section);
+  const isAdmin = $derived(Boolean(session?.authenticated && !isReadOnlySession(session)));
   let setupCode = $state('');
   let accountName = $state('');
   let password = $state('');
@@ -59,6 +68,46 @@
   let memberPass = $state('');
   let memberPassConfirm = $state('');
   let memberSaving = $state(false);
+  $effect(() => {
+    setDirty('member-password', Boolean(memberPass || memberPassConfirm), 'your share password');
+  });
+
+  // The page and tab live in the URL hash (#/shares/users), so Back, Forward,
+  // reload and shared links work. Every change asks before dropping unsaved edits.
+  function writeHash(next: AppRoute, replace: boolean) {
+    const hash = formatHash(next);
+    if (window.location.hash === hash) return;
+    if (replace) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${hash}`);
+    else window.location.hash = hash;
+  }
+
+  function routeFromHash(signedInSession: SessionLike) {
+    route = parseHash(window.location.hash, { isAdmin: !isReadOnlySession(signedInSession) });
+    writeHash(route, true);
+  }
+
+  async function navigateTo(nextSection: Section, nextTab?: string | null): Promise<boolean> {
+    const target = makeRoute(nextSection, nextTab, isAdmin);
+    if (routesEqual(route, target)) return true;
+    if (!(await confirmDiscard())) return false;
+    route = target;
+    writeHash(target, false);
+    return true;
+  }
+
+  // Back, Forward, or a typed or pasted address.
+  async function onHashChange() {
+    if (!session?.authenticated || isMemberSelfService(session)) return;
+    const target = parseHash(window.location.hash, { isAdmin });
+    if (!routesEqual(route, target)) {
+      if (!(await confirmDiscard())) {
+        writeHash(route, true);
+        return;
+      }
+      route = target;
+    }
+    writeHash(route, true);
+  }
 
   const paletteItems: PaletteAction[] = [
     {
@@ -66,14 +115,14 @@
       label: 'Overview',
       description: 'Host status, live metrics, services, and connected clients',
       keywords: ['home', 'dashboard', 'status', 'metrics', 'clients'],
-      run: () => { section = 'overview'; },
+      run: () => { void navigateTo('overview'); },
     },
     {
       id: 'nav-shares',
       label: 'Shares',
       description: 'Manage SMB & NFS shares, share users, and folder ACLs',
       keywords: ['smb', 'nfs', 'samba', 'exports', 'users', 'acl', 'folders'],
-      run: () => { section = 'shares'; },
+      run: () => { void navigateTo('shares'); },
     },
     {
       id: 'action-new-share',
@@ -82,8 +131,9 @@
       shortcut: 'Create',
       keywords: ['create', 'add', 'share', 'smb', 'nfs'],
       run: () => {
-        section = 'shares';
-        pendingNewShare = true;
+        void navigateTo('shares', 'shares').then((ok) => {
+          if (ok) pendingNewShare = true;
+        });
       },
     },
     {
@@ -91,21 +141,21 @@
       label: 'Storage',
       description: 'Inspect disks, ZFS/Btrfs/mdadm/LVM/SnapRAID/mergerfs pools, and remote mounts',
       keywords: ['disks', 'pools', 'zfs', 'btrfs', 'snapraid', 'mergerfs', 'mdadm', 'lvm', 'mounts'],
-      run: () => { section = 'storage'; },
+      run: () => { void navigateTo('storage'); },
     },
     {
       id: 'nav-protection',
       label: 'Protection',
       description: 'Scheduled jobs, ZFS/Btrfs snapshots, cloud remotes, and restic restore',
       keywords: ['jobs', 'backup', 'restic', 'restore', 'snapshots', 'rclone', 'cloud', 'scrub'],
-      run: () => { section = 'protection'; },
+      run: () => { void navigateTo('protection'); },
     },
     {
       id: 'nav-system',
       label: 'System',
       description: 'Server settings, OIDC, alerts, API keys & MCP, and audit log',
       keywords: ['config', 'settings', 'oidc', 'alerts', 'keys', 'mcp', 'audit'],
-      run: () => { section = 'system'; },
+      run: () => { void navigateTo('system'); },
     },
   ];
 
@@ -149,14 +199,16 @@
   }
 
   async function checkSession() {
+    const wasAuthenticated = Boolean(session?.authenticated);
     const res = await api.GET('/api/v1/session');
     if (res.data) {
       session = res.data;
-      if (!session.authenticated) resetSessionUI();
+      if (!session.authenticated) resetSessionUI(wasAuthenticated);
       else {
         if (isMemberSelfService(session)) {
           await loadMemberAccount();
         } else {
+          routeFromHash(session);
           connectSSE();
         }
       }
@@ -222,11 +274,12 @@
     if (isMemberSelfService(session)) {
       await loadMemberAccount();
     } else {
+      routeFromHash(session);
       connectSSE();
     }
   }
 
-  function resetSessionUI() {
+  function resetSessionUI(clearHash = false) {
     es?.close();
     es = null;
     sseConnected = false;
@@ -241,14 +294,20 @@
     memberMsg = '';
     memberPass = '';
     memberPassConfirm = '';
-    section = 'overview';
+    route = { section: 'overview', tab: null };
     pendingNewShare = false;
+    clearAllDirty();
     resolveConfirm(false);
     for (const item of uiState.toasts) dismissToast(item.id);
+    if (clearHash && window.location.hash) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
   }
 
   async function signOut() {
+    if (!(await confirmDiscard())) return;
     await api.POST('/api/v1/auth/logout');
+    resetSessionUI(true);
     await checkSession();
   }
 
@@ -277,8 +336,14 @@
   }
 
   onMount(() => {
+    const uninstallBeforeUnload = installBeforeUnloadGuard();
+    window.addEventListener('hashchange', onHashChange);
     checkSession();
-    return () => es?.close();
+    return () => {
+      es?.close();
+      window.removeEventListener('hashchange', onHashChange);
+      uninstallBeforeUnload();
+    };
   });
 </script>
 
@@ -476,7 +541,7 @@
         <kbd class="kbd">⌘K</kbd>
       </button>
       {#each nav as item}
-        <button class="nav-btn {section === item.id ? 'active' : ''}" onclick={() => (section = item.id)}>
+        <button class="nav-btn {section === item.id ? 'active' : ''}" onclick={() => void navigateTo(item.id)}>
           {item.label}
         </button>
       {/each}
@@ -522,20 +587,42 @@
 
     <main class="main">
       {#if section === 'overview'}
-        <Overview {liveTick} />
+        <Overview {liveTick} readOnly={isReadOnlySession(session)} />
       {:else if section === 'shares'}
         <Shares
           {liveTick}
           {liveTopic}
+          readOnly={isReadOnlySession(session)}
+          tab={route.section === 'shares' ? route.tab : 'shares'}
+          onSelectTab={(t) => navigateTo('shares', t)}
           openNewShareRequest={pendingNewShare}
           onConsumedNewShare={() => { pendingNewShare = false; }}
         />
       {:else if section === 'storage'}
-        <Storage {liveTick} {liveTopic} />
+        <Storage
+          {liveTick}
+          {liveTopic}
+          readOnly={isReadOnlySession(session)}
+          tab={route.section === 'storage' ? route.tab : 'pools'}
+          onSelectTab={(t) => navigateTo('storage', t)}
+        />
       {:else if section === 'protection'}
-        <Protection {liveTick} {liveTopic} />
+        <Protection
+          {liveTick}
+          {liveTopic}
+          readOnly={isReadOnlySession(session)}
+          tab={route.section === 'protection' ? route.tab : 'jobs'}
+          onSelectTab={(t) => navigateTo('protection', t)}
+        />
       {:else}
-        <System {liveTick} {liveTopic} {session} refreshSession={checkSession} />
+        <System
+          {liveTick}
+          {liveTopic}
+          {session}
+          tab={route.section === 'system' ? route.tab : (isAdmin ? 'config' : 'access')}
+          onSelectTab={(t) => navigateTo('system', t)}
+          refreshSession={checkSession}
+        />
       {/if}
     </main>
   </div>
