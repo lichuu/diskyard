@@ -162,6 +162,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateOAuthMCP(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateAccess(ctx); err != nil {
+		return err
+	}
 	return s.ensureMetricSamples(ctx)
 }
 
@@ -439,15 +442,15 @@ func (s *Store) CreateAPIKey(ctx context.Context, key domain.APIKey, keyHash []b
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO api_keys(id, name, prefix, key_hash, scopes_json, created_at) VALUES(?, ?, ?, ?, ?, ?)`,
-		key.ID, key.Name, key.Prefix, keyHash, string(scopesRaw), nowUTC(),
+		`INSERT INTO api_keys(id, name, prefix, key_hash, scopes_json, created_at, expires_at, grant_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		key.ID, key.Name, key.Prefix, keyHash, string(scopesRaw), nowUTC(), key.ExpiresAt, key.GrantID,
 	)
 	return err
 }
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]domain.APIKey, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, prefix, scopes_json, created_at, COALESCE(last_used_at, '') FROM api_keys ORDER BY created_at DESC`)
+		`SELECT id, name, prefix, scopes_json, created_at, COALESCE(last_used_at, ''), expires_at FROM api_keys WHERE grant_id = '' ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +459,7 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]domain.APIKey, error) {
 	for rows.Next() {
 		var k domain.APIKey
 		var scopesRaw string
-		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &scopesRaw, &k.CreatedAt, &k.LastUsedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &scopesRaw, &k.CreatedAt, &k.LastUsedAt, &k.ExpiresAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(scopesRaw), &k.Scopes)
@@ -469,13 +472,19 @@ func (s *Store) LookupAPIKey(ctx context.Context, keyHash []byte) (domain.APIKey
 	var k domain.APIKey
 	var scopesRaw string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, prefix, scopes_json, created_at, COALESCE(last_used_at, '') FROM api_keys WHERE key_hash = ?`, keyHash,
-	).Scan(&k.ID, &k.Name, &k.Prefix, &scopesRaw, &k.CreatedAt, &k.LastUsedAt)
+		`SELECT id, name, prefix, scopes_json, created_at, COALESCE(last_used_at, ''), expires_at, grant_id FROM api_keys WHERE key_hash = ?`, keyHash,
+	).Scan(&k.ID, &k.Name, &k.Prefix, &scopesRaw, &k.CreatedAt, &k.LastUsedAt, &k.ExpiresAt, &k.GrantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.APIKey{}, ErrNotFound
 	}
 	if err != nil {
 		return domain.APIKey{}, err
+	}
+	if k.ExpiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339Nano, k.ExpiresAt); err != nil || !time.Now().Before(exp) {
+			_, _ = s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, k.ID)
+			return domain.APIKey{}, ErrNotFound
+		}
 	}
 	_ = json.Unmarshal([]byte(scopesRaw), &k.Scopes)
 	_, _ = s.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, nowUTC(), k.ID)

@@ -25,16 +25,16 @@ func TestArgon2AndPerIPRateLimit(t *testing.T) {
 
 	// Exhaust attempts from attacker IP
 	for i := 0; i < 5; i++ {
-		if _, err := mgr.LoginPassword(ctx, "198.51.100.99", "wrong-password"); err == nil {
+		if _, _, err := mgr.LoginPassword(ctx, "198.51.100.99", "admin", "wrong-password"); err == nil {
 			t.Fatal("expected failure on wrong password")
 		}
 	}
 	// Attacker IP is now throttled
-	if _, err := mgr.LoginPassword(ctx, "198.51.100.99", "correct-horse-battery"); err == nil {
+	if _, _, err := mgr.LoginPassword(ctx, "198.51.100.99", "admin", "correct-horse-battery"); err == nil {
 		t.Fatal("expected attacker IP to be throttled")
 	}
 	// Legitimate admin from another IP is NOT locked out (fixes v1 global lockout / loginMu)
-	tok, err := mgr.LoginPassword(ctx, "192.0.2.10", "correct-horse-battery")
+	tok, _, err := mgr.LoginPassword(ctx, "192.0.2.10", "admin", "correct-horse-battery")
 	if err != nil || tok == "" {
 		t.Fatalf("expected legitimate IP login to succeed, got err=%v", err)
 	}

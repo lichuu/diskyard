@@ -24,7 +24,8 @@ func TestWebPushSubscribeRequiresReadScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewerTok, err := authMgr.IssueSession(ctx, "viewer@example.com", "viewer", "oidc")
+	// A member holds no scope at all (a viewer now reads everything).
+	viewerTok, err := authMgr.IssueSession(ctx, "member@example.com", "member", "oidc")
 	if err != nil {
 		t.Fatal(err)
 	}

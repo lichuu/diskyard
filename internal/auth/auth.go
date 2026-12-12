@@ -4,14 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
@@ -23,36 +27,101 @@ import (
 const (
 	CookieName      = "diskyard_session"
 	SessionLifetime = 12 * time.Hour
+	// AdminHashSecret held the single admin password hash before local
+	// accounts; the store folds it into the account "admin".
 	AdminHashSecret = "admin_password_hash"
 	OIDCSecretName  = "oidc_client_secret"
+	// DefaultAdmin is the account the first-run setup and `diskyard passwd`
+	// create when no name is given.
+	DefaultAdmin = "admin"
+
+	setupCodeSecret = "setup_code"
+	// SetupCodeLifetime is how long a printed setup code can be used.
+	SetupCodeLifetime = time.Hour
+
+	// OAuthAccessLifetime, OAuthRefreshIdle and OAuthGrantLifetime bound a
+	// connected assistant: access tokens last an hour, a refresh token lapses
+	// after 90 unused days, and every approval ends after a year (as in V1).
+	OAuthAccessLifetime = time.Hour
+	OAuthRefreshIdle    = 90 * 24 * time.Hour
+	OAuthGrantLifetime  = 365 * 24 * time.Hour
+	// OAuthRefreshPrefix marks refresh tokens; V1's "dyr_" tokens are
+	// accepted for grants carried over by the migration.
+	OAuthRefreshPrefix   = "dkr_"
+	V1OAuthRefreshPrefix = "dyr_"
+)
+
+var (
+	// ErrOIDCRefused is an account at the provider that matches no rule.
+	ErrOIDCRefused = errors.New("your account is not allowed to sign in here")
+	// ErrPasswordDisabled is password sign-in while single sign-on is the
+	// only way in.
+	ErrPasswordDisabled = errors.New("password sign-in is turned off; sign in with single sign-on")
+	// ErrBadCredentials is a wrong name or password.
+	ErrBadCredentials = errors.New("invalid name or password")
+	// ErrThrottled is too many failures from one address.
+	ErrThrottled = errors.New("too many failed login attempts; wait a minute")
+	// ErrSetupDone is a setup attempt once an admin exists.
+	ErrSetupDone = errors.New("an admin account already exists")
+	// ErrBadSetupCode is a missing, wrong or expired setup code.
+	ErrBadSetupCode = errors.New("the setup code is wrong or has expired: run 'sudo diskyard setup-code' on the server for a new one")
 )
 
 // Principal is the authenticated caller attached to a request context.
 type Principal struct {
 	Actor      string
 	Role       string // admin | viewer | member
-	AuthMethod string // password | oidc | apikey
+	AuthMethod string // password | oidc | apikey | oauth | stdio
 	Scopes     []string
+	// SessionHash is the SHA-256 of the session token, for "every session but
+	// this one" revocations.
+	SessionHash []byte
+	// GrantID is the connected-app grant of an assistant access token.
+	GrantID string
 }
 
+// Can reports whether the principal holds scope. An admin session (no
+// scopes) and the admin scope hold everything; read implies monitor.
 func (p Principal) Can(scope string) bool {
-	if p.Role == "admin" && len(p.Scopes) == 0 {
+	if scope == "" {
+		return true
+	}
+	if p.Role == domain.RoleAdmin && len(p.Scopes) == 0 {
 		return true
 	}
 	if slices.Contains(p.Scopes, "admin") {
 		return true
 	}
+	if scope == "monitor" && slices.Contains(p.Scopes, "read") {
+		return true
+	}
 	return slices.Contains(p.Scopes, scope)
 }
 
-// Manager handles Argon2id local auth, SQLite sessions, scoped API keys, and
-// external OIDC SSO (using coreos/go-oidc/v3 — no hand-rolled JWT/JWKS or OAuth AS).
+// scopesForRole are the scopes of a signed-in person: an admin may do
+// anything, a viewer may read everything, a member holds no scope and reaches
+// only its own share account.
+func scopesForRole(role string) []string {
+	switch role {
+	case domain.RoleAdmin:
+		return nil
+	case domain.RoleViewer:
+		return []string{"read"}
+	}
+	return []string{}
+}
+
+// Manager handles Argon2id local accounts, SQLite sessions, scoped API keys,
+// connected assistants, and external OIDC SSO (coreos/go-oidc/v3).
 type Manager struct {
 	Store   *store.Store
 	Limiter *RateLimiter
 
 	oidcMu     sync.Mutex
 	oidcStates map[string]oidcPending
+
+	dummyOnce sync.Once
+	dummyHash string
 }
 
 type oidcPending struct {
@@ -69,38 +138,268 @@ func NewManager(st *store.Store) *Manager {
 	}
 }
 
-func (m *Manager) HasAdminPassword(ctx context.Context) bool {
-	ok, err := m.Store.HasSecret(ctx, AdminHashSecret)
-	return err == nil && ok
+func hashToken(tok string) []byte {
+	sum := sha256.Sum256([]byte(tok))
+	return sum[:]
 }
 
+// --- Local accounts ---
+
+// HasLocalAdmin reports whether a local admin account exists.
+func (m *Manager) HasLocalAdmin(ctx context.Context) bool {
+	n, err := m.Store.CountAdmins(ctx)
+	return err == nil && n > 0
+}
+
+// HasAdminPassword is HasLocalAdmin, under its older name.
+func (m *Manager) HasAdminPassword(ctx context.Context) bool { return m.HasLocalAdmin(ctx) }
+
+// SetAdminPassword sets the password of the account "admin", creating it as
+// an admin if needed, and signs that account out everywhere (`diskyard
+// passwd`, dev seeding).
 func (m *Manager) SetAdminPassword(ctx context.Context, password string) error {
+	return m.SetAccountPassword(ctx, DefaultAdmin, password, true, nil)
+}
+
+// SetAccountPassword sets name's password and revokes its sessions (but
+// keep, the caller's own) and the assistants it connected. create makes a
+// missing account as an admin.
+func (m *Manager) SetAccountPassword(ctx context.Context, name, password string, create bool, keep []byte) error {
+	if err := domain.ValidateAccount(name, domain.RoleAdmin); err != nil {
+		return err
+	}
 	hash, err := HashPassword(password)
 	if err != nil {
 		return err
 	}
-	return m.Store.PutSecret(ctx, AdminHashSecret, []byte(hash))
+	if create {
+		err = m.Store.UpsertAccountPassword(ctx, name, domain.RoleAdmin, hash)
+	} else {
+		err = m.Store.SetAccountPassword(ctx, name, hash)
+	}
+	if err != nil {
+		return err
+	}
+	return m.RevokeAccount(ctx, name, keep)
 }
 
-// LoginPassword authenticates with the admin password and issues a session token.
-func (m *Manager) LoginPassword(ctx context.Context, clientIP, password string) (string, error) {
+// ChangeOwnPassword lets a signed-in account change its password after
+// proving the current one. Its other sessions and its assistants are
+// revoked; the session keep (the caller's) stays.
+func (m *Manager) ChangeOwnPassword(ctx context.Context, clientIP, name, current, next string, keep []byte) error {
 	if !m.Limiter.Allow(clientIP) {
-		return "", errors.New("too many failed login attempts; wait a minute")
+		return ErrThrottled
 	}
-	rawHash, err := m.Store.GetSecret(ctx, AdminHashSecret)
+	acct, err := m.Store.GetAccount(ctx, name)
 	if err != nil {
-		return "", errors.New("admin password is not set yet")
+		return ErrBadCredentials
 	}
-	release := m.Limiter.AcquireSlot()
-	ok, err := VerifyPassword(string(rawHash), password)
-	release()
-	if err != nil || !ok {
+	if !m.verify(acct.PasswordHash, current) {
 		m.Limiter.RecordFailure(clientIP)
-		return "", errors.New("invalid password")
+		return errors.New("the current password is wrong")
+	}
+	hash, err := HashPassword(next)
+	if err != nil {
+		return err
+	}
+	if err := m.Store.SetAccountPassword(ctx, name, hash); err != nil {
+		return err
+	}
+	return m.RevokeAccount(ctx, name, keep)
+}
+
+// RevokeAccount signs name out of every password session except keep and
+// disconnects the assistants it approved.
+func (m *Manager) RevokeAccount(ctx context.Context, name string, keep []byte) error {
+	if err := m.Store.DeleteSessions(ctx, name, "password", keep); err != nil {
+		return err
+	}
+	_, err := m.Store.DeleteOAuthGrantsByActor(ctx, name)
+	return err
+}
+
+// CreateAccount adds a local admin or viewer.
+func (m *Manager) CreateAccount(ctx context.Context, name, role, password string) (domain.Account, error) {
+	if err := domain.ValidateAccount(name, role); err != nil {
+		return domain.Account{}, err
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return domain.Account{}, err
+	}
+	if err := m.Store.CreateAccount(ctx, name, role, hash); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return domain.Account{}, fmt.Errorf("an account named %q already exists", name)
+		}
+		return domain.Account{}, err
+	}
+	a, err := m.Store.GetAccount(ctx, name)
+	return a.Account, err
+}
+
+// keepAdmin reports whether the last local admin must stay: unless a single
+// sign-on rule can make someone admin, it is the only way in.
+func (m *Manager) keepAdmin(ctx context.Context) bool {
+	cfg, err := m.Store.GetConfig(ctx)
+	if err != nil {
+		return true
+	}
+	return cfg.OIDC == nil || !cfg.OIDC.Enabled || !cfg.OIDC.HasAdminRule()
+}
+
+// SetAccountRole changes a local account's role. The new role applies to its
+// open sessions at once.
+func (m *Manager) SetAccountRole(ctx context.Context, name, role string) error {
+	if err := domain.ValidateAccount(name, role); err != nil {
+		return err
+	}
+	return m.Store.SetAccountRole(ctx, name, role, m.keepAdmin(ctx))
+}
+
+// DeleteAccount removes a local account, its sessions and its assistants.
+func (m *Manager) DeleteAccount(ctx context.Context, name string) error {
+	if err := m.Store.DeleteAccount(ctx, name, m.keepAdmin(ctx)); err != nil {
+		return err
+	}
+	return m.RevokeAccount(ctx, name, nil)
+}
+
+func (m *Manager) verify(hash, password string) bool {
+	release := m.Limiter.AcquireSlot()
+	defer release()
+	ok, err := VerifyPassword(hash, password)
+	return err == nil && ok
+}
+
+// burn spends the time of one verification, so an unknown account name
+// answers as slowly as a wrong password.
+func (m *Manager) burn(password string) {
+	m.dummyOnce.Do(func() { m.dummyHash, _ = HashPassword("diskyard-no-such-account") })
+	m.verify(m.dummyHash, password)
+}
+
+func (m *Manager) passwordDisabled(ctx context.Context) bool {
+	cfg, err := m.Store.GetConfig(ctx)
+	return err == nil && cfg.OIDC != nil && cfg.OIDC.Enabled && cfg.OIDC.DisablePassword
+}
+
+// PasswordDisabled reports whether single sign-on is the only way in.
+func (m *Manager) PasswordDisabled(ctx context.Context) bool { return m.passwordDisabled(ctx) }
+
+// LoginPassword authenticates a local account and issues a session token.
+// An empty name is "admin", as before accounts had names.
+func (m *Manager) LoginPassword(ctx context.Context, clientIP, name, password string) (string, Principal, error) {
+	if name == "" {
+		name = DefaultAdmin
+	}
+	if m.passwordDisabled(ctx) {
+		return "", Principal{}, ErrPasswordDisabled
+	}
+	if !m.Limiter.Allow(clientIP) {
+		return "", Principal{}, ErrThrottled
+	}
+	acct, err := m.Store.GetAccount(ctx, name)
+	if err != nil {
+		m.burn(password)
+		m.Limiter.RecordFailure(clientIP)
+		if !m.HasLocalAdmin(ctx) {
+			return "", Principal{}, errors.New("no admin account exists yet: finish the first-run setup")
+		}
+		return "", Principal{}, ErrBadCredentials
+	}
+	if !m.verify(acct.PasswordHash, password) {
+		m.Limiter.RecordFailure(clientIP)
+		return "", Principal{}, ErrBadCredentials
 	}
 	m.Limiter.Reset(clientIP)
-	return m.IssueSession(ctx, "admin", "admin", "password")
+	tok, err := m.IssueSession(ctx, acct.Name, acct.Role, "password")
+	if err != nil {
+		return "", Principal{}, err
+	}
+	return tok, Principal{Actor: acct.Name, Role: acct.Role, AuthMethod: "password", Scopes: scopesForRole(acct.Role), SessionHash: hashToken(tok)}, nil
 }
+
+// --- First-run setup ---
+
+type setupCodeRecord struct {
+	Hash      string `json:"hash"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+// NewSetupCode makes a one-time code that lets the first admin account be
+// created from the web page, replacing any earlier code. Only someone who can
+// run `sudo diskyard setup-code` on the server can read it.
+func (m *Manager) NewSetupCode(ctx context.Context) (string, error) {
+	if m.HasLocalAdmin(ctx) {
+		return "", ErrSetupDone
+	}
+	raw := make([]byte, 15)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	enc := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
+	code := enc[0:6] + "-" + enc[6:12] + "-" + enc[12:18] + "-" + enc[18:24]
+	rec, _ := json.Marshal(setupCodeRecord{
+		Hash:      hex.EncodeToString(hashToken(normalizeSetupCode(code))),
+		ExpiresAt: time.Now().UTC().Add(SetupCodeLifetime).Format(time.RFC3339),
+	})
+	if err := m.Store.PutSecret(ctx, setupCodeSecret, rec); err != nil {
+		return "", err
+	}
+	return code, nil
+}
+
+func normalizeSetupCode(code string) string {
+	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(strings.TrimSpace(code)))
+}
+
+// ClaimSetup creates the first admin account with password, if code is the
+// current setup code. The code is spent either way once an admin exists.
+func (m *Manager) ClaimSetup(ctx context.Context, clientIP, code, name, password string) (string, Principal, error) {
+	if name == "" {
+		name = DefaultAdmin
+	}
+	if m.HasLocalAdmin(ctx) {
+		return "", Principal{}, ErrSetupDone
+	}
+	if !m.Limiter.Allow(clientIP) {
+		return "", Principal{}, ErrThrottled
+	}
+	raw, err := m.Store.GetSecret(ctx, setupCodeSecret)
+	var rec setupCodeRecord
+	if err != nil || json.Unmarshal(raw, &rec) != nil {
+		m.Limiter.RecordFailure(clientIP)
+		return "", Principal{}, ErrBadSetupCode
+	}
+	exp, err := time.Parse(time.RFC3339, rec.ExpiresAt)
+	got := hex.EncodeToString(hashToken(normalizeSetupCode(code)))
+	if err != nil || !time.Now().Before(exp) || subtle.ConstantTimeCompare([]byte(got), []byte(rec.Hash)) != 1 {
+		m.Limiter.RecordFailure(clientIP)
+		return "", Principal{}, ErrBadSetupCode
+	}
+	if err := domain.ValidateAccount(name, domain.RoleAdmin); err != nil {
+		return "", Principal{}, err
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	if err := m.Store.CreateFirstAdmin(ctx, name, hash); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return "", Principal{}, ErrSetupDone
+		}
+		return "", Principal{}, err
+	}
+	_ = m.Store.DeleteSecret(ctx, setupCodeSecret)
+	m.Limiter.Reset(clientIP)
+	tok, err := m.IssueSession(ctx, name, domain.RoleAdmin, "password")
+	if err != nil {
+		return "", Principal{}, err
+	}
+	return tok, Principal{Actor: name, Role: domain.RoleAdmin, AuthMethod: "password", SessionHash: hashToken(tok)}, nil
+}
+
+// --- Sessions ---
 
 func (m *Manager) IssueSession(ctx context.Context, actor, role, method string) (string, error) {
 	raw := make([]byte, 32)
@@ -108,9 +407,8 @@ func (m *Manager) IssueSession(ctx context.Context, actor, role, method string) 
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(token))
 	err := m.Store.CreateSession(ctx, store.Session{
-		TokenHash:  sum[:],
+		TokenHash:  hashToken(token),
 		Actor:      actor,
 		Role:       role,
 		AuthMethod: method,
@@ -119,49 +417,70 @@ func (m *Manager) IssueSession(ctx context.Context, actor, role, method string) 
 	return token, err
 }
 
+// AuthenticateCookie resolves a session. A password session follows its
+// account: a removed account is signed out and a changed role applies at
+// once.
 func (m *Manager) AuthenticateCookie(ctx context.Context, token string) (Principal, error) {
 	if token == "" {
 		return Principal{}, store.ErrNotFound
 	}
-	sum := sha256.Sum256([]byte(token))
-	sess, err := m.Store.GetSession(ctx, sum[:])
+	h := hashToken(token)
+	sess, err := m.Store.GetSession(ctx, h)
 	if err != nil {
 		return Principal{}, err
 	}
-	return Principal{Actor: sess.Actor, Role: sess.Role, AuthMethod: sess.AuthMethod}, nil
+	role := sess.Role
+	if sess.AuthMethod == "password" {
+		acct, err := m.Store.GetAccount(ctx, sess.Actor)
+		if err != nil {
+			_ = m.Store.DeleteSession(ctx, h)
+			return Principal{}, store.ErrNotFound
+		}
+		role = acct.Role
+	}
+	return Principal{Actor: sess.Actor, Role: role, AuthMethod: sess.AuthMethod, Scopes: scopesForRole(role), SessionHash: h}, nil
 }
 
 func (m *Manager) RevokeCookie(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
 	}
-	sum := sha256.Sum256([]byte(token))
-	return m.Store.DeleteSession(ctx, sum[:])
+	return m.Store.DeleteSession(ctx, hashToken(token))
 }
 
-// CreateAPIKey mints a new scoped bearer token (`dky_<random>`) and stores only its SHA-256 hash.
+// --- API keys ---
+
+func newKeyToken() (id, token string) {
+	idBytes := make([]byte, 8)
+	secretBytes := make([]byte, 24)
+	_, _ = rand.Read(idBytes)
+	_, _ = rand.Read(secretBytes)
+	return hex.EncodeToString(idBytes), "dky_" + base64.RawURLEncoding.EncodeToString(secretBytes)
+}
+
+// CreateAPIKey mints a new scoped bearer token (`dky_<random>`) and stores
+// only its SHA-256 hash. Scopes must be from domain.APIScopes.
 func (m *Manager) CreateAPIKey(ctx context.Context, name string, scopes []string) (domain.APIKey, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 64 {
 		return domain.APIKey{}, "", errors.New("key name must be 1-64 characters")
 	}
-	if len(scopes) == 0 {
-		scopes = []string{"read"}
+	if strings.HasPrefix(strings.ToLower(name), "oauth:") {
+		return domain.APIKey{}, "", errors.New("key names starting with oauth: are kept for connected assistants")
 	}
-	idBytes := make([]byte, 8)
-	secretBytes := make([]byte, 24)
-	_, _ = rand.Read(idBytes)
-	_, _ = rand.Read(secretBytes)
-	token := "dky_" + base64.RawURLEncoding.EncodeToString(secretBytes)
-	sum := sha256.Sum256([]byte(token))
-	key := domain.APIKey{
-		ID:        hex.EncodeToString(idBytes),
-		Name:      name,
-		Prefix:    token[:12],
-		Scopes:    scopes,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	scopes, err := domain.NormalizeAPIScopes(scopes)
+	if err != nil {
+		return domain.APIKey{}, "", err
 	}
-	if err := m.Store.CreateAPIKey(ctx, key, sum[:]); err != nil {
+	return m.createKey(ctx, domain.APIKey{Name: name, Scopes: scopes})
+}
+
+func (m *Manager) createKey(ctx context.Context, key domain.APIKey) (domain.APIKey, string, error) {
+	id, token := newKeyToken()
+	key.ID = id
+	key.Prefix = token[:12]
+	key.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := m.Store.CreateAPIKey(ctx, key, hashToken(token)); err != nil {
 		return domain.APIKey{}, "", err
 	}
 	return key, token, nil
@@ -171,31 +490,150 @@ func (m *Manager) AuthenticateBearer(ctx context.Context, token string) (Princip
 	if !strings.HasPrefix(token, "dky_") {
 		return Principal{}, store.ErrNotFound
 	}
-	sum := sha256.Sum256([]byte(token))
-	k, err := m.Store.LookupAPIKey(ctx, sum[:])
+	k, err := m.Store.LookupAPIKey(ctx, hashToken(token))
 	if err != nil {
 		return Principal{}, err
 	}
-	role := "viewer"
+	role := domain.RoleViewer
 	if slices.Contains(k.Scopes, "admin") {
-		role = "admin"
+		role = domain.RoleAdmin
 	}
-	return Principal{
-		Actor:      "key:" + k.Name,
-		Role:       role,
-		AuthMethod: "apikey",
-		Scopes:     k.Scopes,
-	}, nil
+	p := Principal{Actor: "key:" + k.Name, Role: role, AuthMethod: "apikey", Scopes: k.Scopes}
+	if k.GrantID != "" {
+		p.AuthMethod = "oauth"
+		p.GrantID = k.GrantID
+		m.Store.TouchOAuthGrant(ctx, k.GrantID)
+	}
+	return p, nil
+}
+
+// --- Connected assistants (OAuth grants) ---
+
+// OAuthTokens is what the token endpoint returns.
+type OAuthTokens struct {
+	AccessToken  string
+	RefreshToken string
+	ExpiresIn    int
+	Scopes       []string
+	KeyName      string
+}
+
+func newRefreshToken() (string, string) {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	tok := OAuthRefreshPrefix + base64.RawURLEncoding.EncodeToString(b)
+	return tok, hex.EncodeToString(hashToken(tok))
+}
+
+// ConnectAssistant records an approved assistant and issues its first
+// tokens: an access token valid for an hour on MCP only, and a refresh
+// token.
+func (m *Manager) ConnectAssistant(ctx context.Context, clientID, clientName, actor string, scopes []string) (OAuthTokens, string, error) {
+	now := time.Now().UTC()
+	idb := make([]byte, 8)
+	_, _ = rand.Read(idb)
+	refresh, refreshHash := newRefreshToken()
+	g := store.OAuthGrant{
+		ID:               "grt_" + hex.EncodeToString(idb),
+		ClientID:         clientID,
+		ClientName:       clientName,
+		Actor:            actor,
+		Scopes:           scopes,
+		CreatedAt:        store.OAuthTime(now),
+		ExpiresAt:        store.OAuthTime(now.Add(OAuthGrantLifetime)),
+		RefreshExpiresAt: store.OAuthTime(now.Add(OAuthRefreshIdle)),
+	}
+	if err := m.Store.CreateOAuthGrant(ctx, g, refreshHash); err != nil {
+		return OAuthTokens{}, "", err
+	}
+	t, err := m.issueAccess(ctx, g)
+	if err != nil {
+		_ = m.Store.DeleteOAuthGrant(ctx, g.ID)
+		return OAuthTokens{}, "", err
+	}
+	t.RefreshToken = refresh
+	return t, g.ID, nil
+}
+
+// grantKeyName names a grant's access token: "oauth:<client> [<grant>]",
+// unique per grant (a grant holds one access token at a time), with the
+// client name cut to fit the 64 bytes key names allow.
+func grantKeyName(clientName, grantID string) string {
+	suffix := " [" + grantID + "]"
+	name := "oauth:" + clientName
+	for len(name)+len(suffix) > 64 {
+		_, size := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-size]
+	}
+	return strings.TrimSpace(name) + suffix
+}
+
+func (m *Manager) issueAccess(ctx context.Context, g store.OAuthGrant) (OAuthTokens, error) {
+	life := OAuthAccessLifetime
+	if end, err := time.Parse(store.OAuthTimeLayout, g.ExpiresAt); err == nil && time.Until(end) < life {
+		life = time.Until(end)
+	}
+	key, token, err := m.createKey(ctx, domain.APIKey{
+		Name:      grantKeyName(g.ClientName, g.ID),
+		Scopes:    g.Scopes,
+		ExpiresAt: time.Now().UTC().Add(life).Format(time.RFC3339Nano),
+		GrantID:   g.ID,
+	})
+	if err != nil {
+		return OAuthTokens{}, err
+	}
+	return OAuthTokens{AccessToken: token, ExpiresIn: int(life.Seconds()), Scopes: key.Scopes, KeyName: key.Name}, nil
+}
+
+// RefreshAssistant exchanges a refresh token for new tokens (rotation: the
+// old refresh token is spent, and presenting it again revokes the grant).
+func (m *Manager) RefreshAssistant(ctx context.Context, clientID, refreshToken string) (OAuthTokens, store.OAuthGrant, error) {
+	if (!strings.HasPrefix(refreshToken, OAuthRefreshPrefix) && !strings.HasPrefix(refreshToken, V1OAuthRefreshPrefix)) || len(refreshToken) > 200 {
+		return OAuthTokens{}, store.OAuthGrant{}, store.ErrNotFound
+	}
+	next, nextHash := newRefreshToken()
+	g, err := m.Store.RotateOAuthRefresh(ctx, hex.EncodeToString(hashToken(refreshToken)), nextHash, time.Now().Add(OAuthRefreshIdle))
+	if err != nil {
+		return OAuthTokens{}, store.OAuthGrant{}, err
+	}
+	if g.ClientID != clientID {
+		// A token presented by another client is treated as stolen.
+		_ = m.Store.DeleteOAuthGrant(ctx, g.ID)
+		return OAuthTokens{}, store.OAuthGrant{}, store.ErrOAuthRefreshReused
+	}
+	t, err := m.issueAccess(ctx, g)
+	if err != nil {
+		return OAuthTokens{}, store.OAuthGrant{}, err
+	}
+	t.RefreshToken = next
+	return t, g, nil
 }
 
 // --- External OIDC SSO (coreos/go-oidc/v3) ---
 
+// CheckOIDC refuses a configuration under which single sign-on would let
+// nobody administer the server, at startup and whenever it is saved.
+func (m *Manager) CheckOIDC(ctx context.Context, cfg *domain.OIDCConfig) error {
+	return cfg.Validate(m.HasLocalAdmin(ctx))
+}
+
+// CheckStartup is CheckOIDC on the stored configuration.
+func (m *Manager) CheckStartup(ctx context.Context) error {
+	cfg, err := m.Store.GetConfig(ctx)
+	if err != nil {
+		return err
+	}
+	if err := m.CheckOIDC(ctx, cfg.OIDC); err != nil {
+		return fmt.Errorf("single sign-on configuration: %w", err)
+	}
+	return nil
+}
+
 func (m *Manager) StartOIDC(ctx context.Context) (string, error) {
-	cfg, oauthCfg, _, err := m.loadOIDC(ctx)
+	_, oauthCfg, _, err := m.loadOIDC(ctx)
 	if err != nil {
 		return "", err
 	}
-	_ = cfg
 	state := randomToken(18)
 	nonce := randomToken(18)
 	verifier := oauth2.GenerateVerifier()
@@ -218,76 +656,124 @@ func (m *Manager) StartOIDC(ctx context.Context) (string, error) {
 	return authURL, nil
 }
 
-func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (string, string, error) {
+// flexBool reads a claim providers send as true or "true".
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	switch t := v.(type) {
+	case bool:
+		*b = flexBool(t)
+	case string:
+		*b = flexBool(strings.EqualFold(t, "true"))
+	}
+	return nil
+}
+
+// flexStrings reads a claim providers send as a list or a single string.
+type flexStrings []string
+
+func (s *flexStrings) UnmarshalJSON(data []byte) error {
+	var list []string
+	if err := json.Unmarshal(data, &list); err == nil {
+		*s = list
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil && one != "" {
+		*s = []string{one}
+	}
+	return nil
+}
+
+type rawClaims struct {
+	Sub           string      `json:"sub"`
+	Email         string      `json:"email"`
+	EmailVerified flexBool    `json:"email_verified"`
+	Groups        flexStrings `json:"groups"`
+}
+
+// OIDCResult is a finished sign-in: the session, or why there is none.
+type OIDCResult struct {
+	Token string
+	Actor string
+	Role  string
+}
+
+// oidcActor names a provider account: its verified email, which share
+// accounts can be linked to, or else its subject.
+func oidcActor(c domain.OIDCClaims) string {
+	if e := c.VerifiedEmail(); e != "" {
+		return strings.ToLower(e)
+	}
+	return "sub:" + c.Subject
+}
+
+// CompleteOIDC verifies the provider's answer and applies the configured
+// rules. An account matching no rule gets ErrOIDCRefused and no session; the
+// returned actor still names it for the audit log.
+func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCResult, error) {
 	m.oidcMu.Lock()
 	pending, ok := m.oidcStates[state]
 	delete(m.oidcStates, state)
 	m.oidcMu.Unlock()
 	if !ok || time.Since(pending.createdAt) > 10*time.Minute {
-		return "", "", errors.New("invalid or expired OIDC state")
+		return OIDCResult{}, errors.New("invalid or expired OIDC state")
 	}
 	cfg, oauthCfg, provider, err := m.loadOIDC(ctx)
 	if err != nil {
-		return "", "", err
+		return OIDCResult{}, err
 	}
 	tok, err := oauthCfg.Exchange(ctx, code, oauth2.VerifierOption(pending.verifier))
 	if err != nil {
-		return "", "", fmt.Errorf("oidc token exchange: %w", err)
+		return OIDCResult{}, fmt.Errorf("oidc token exchange: %w", err)
 	}
 	rawID, ok := tok.Extra("id_token").(string)
 	if !ok || rawID == "" {
-		return "", "", errors.New("oidc provider returned no id_token")
+		return OIDCResult{}, errors.New("oidc provider returned no id_token")
 	}
 	verifier := provider.Verifier(&gooidc.Config{ClientID: cfg.ClientID})
 	idToken, err := verifier.Verify(ctx, rawID)
 	if err != nil {
-		return "", "", fmt.Errorf("verify id_token: %w", err)
+		return OIDCResult{}, fmt.Errorf("verify id_token: %w", err)
 	}
 	if idToken.Nonce != pending.nonce {
-		return "", "", errors.New("oidc nonce mismatch")
+		return OIDCResult{}, errors.New("oidc nonce mismatch")
 	}
-	var claims struct {
-		Email  string   `json:"email"`
-		Sub    string   `json:"sub"`
-		Groups []string `json:"groups"`
+	var rc rawClaims
+	if err := idToken.Claims(&rc); err != nil {
+		return OIDCResult{}, err
 	}
-	if err := idToken.Claims(&claims); err != nil {
-		return "", "", err
-	}
-	// Fallback to userinfo if groups/email absent in ID token.
+	claims := domain.OIDCClaims{Subject: idToken.Subject, Email: rc.Email, EmailVerified: bool(rc.EmailVerified), Groups: rc.Groups}
+	// Fill email or groups from userinfo when the ID token lacks them. Its
+	// answer counts only for the same subject (OIDC Core 5.3.2).
 	if claims.Email == "" || len(claims.Groups) == 0 {
-		if ui, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(tok)); err == nil {
-			var uiClaims struct {
-				Email  string   `json:"email"`
-				Groups []string `json:"groups"`
-			}
-			if ui.Claims(&uiClaims) == nil {
+		if ui, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(tok)); err == nil && ui.Subject == idToken.Subject {
+			var uc rawClaims
+			if ui.Claims(&uc) == nil {
 				if claims.Email == "" {
-					claims.Email = uiClaims.Email
+					claims.Email = uc.Email
+					claims.EmailVerified = bool(uc.EmailVerified)
 				}
 				if len(claims.Groups) == 0 {
-					claims.Groups = uiClaims.Groups
+					claims.Groups = uc.Groups
 				}
 			}
 		}
 	}
-	actor := claims.Email
-	if actor == "" {
-		actor = claims.Sub
-	}
-	role := "viewer"
-	if len(cfg.AdminGroups) == 0 {
-		role = "admin"
-	} else {
-		for _, g := range claims.Groups {
-			if slices.Contains(cfg.AdminGroups, g) {
-				role = "admin"
-				break
-			}
-		}
+	actor := oidcActor(claims)
+	role := cfg.RoleFor(claims)
+	if role == "" {
+		return OIDCResult{Actor: actor}, ErrOIDCRefused
 	}
 	sessionToken, err := m.IssueSession(ctx, actor, role, "oidc")
-	return sessionToken, actor, err
+	if err != nil {
+		return OIDCResult{}, err
+	}
+	return OIDCResult{Token: sessionToken, Actor: actor, Role: role}, nil
 }
 
 func (m *Manager) loadOIDC(ctx context.Context) (*domain.OIDCConfig, *oauth2.Config, *gooidc.Provider, error) {

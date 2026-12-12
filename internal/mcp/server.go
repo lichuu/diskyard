@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -9,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 
 	"diskyard/internal/alerts"
@@ -997,14 +994,9 @@ func (s *Server) tools() []toolDef {
 func (s *Server) Handle(ctx context.Context, p auth.Principal, req rpcReq) rpcResp {
 	switch req.Method {
 	case "initialize":
-		return rpcResp{
-			JSONRPC: "2.0", ID: req.ID,
-			Result: map[string]any{
-				"protocolVersion": "2024-11-05",
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "diskyard", "version": s.Version},
-			},
-		}
+		return rpcResp{JSONRPC: "2.0", ID: req.ID, Result: s.initializeResult(req.Params)}
+	case "ping":
+		return rpcResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
 	case "tools/list":
 		allowed := make([]toolDef, 0)
 		for _, t := range s.tools() {
@@ -1065,53 +1057,6 @@ func (s *Server) recordAudit(ctx context.Context, p auth.Principal, action, targ
 		Outcome: outcome,
 		Detail:  detail,
 	})
-}
-
-// ServeHTTP handles POST /api/v1/mcp using the authenticated Principal from the bearer key.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request, p auth.Principal) {
-	var req rpcReq
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
-		http.Error(w, "invalid json-rpc request", http.StatusBadRequest)
-		return
-	}
-	resp := s.Handle(r.Context(), p, req)
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-// ServeStdio runs MCP over stdin/stdout (`diskyard mcp [--allow-changes]`).
-func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer, allowChanges bool) error {
-	scopes := []string{"read"}
-	role := "viewer"
-	if allowChanges {
-		scopes = []string{"admin"}
-		role = "admin"
-	}
-	p := auth.Principal{Actor: "mcp-stdio", Role: role, AuthMethod: "stdio", Scopes: scopes}
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	enc := json.NewEncoder(out)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		var req rpcReq
-		if err := json.Unmarshal(line, &req); err != nil {
-			_ = enc.Encode(rpcResp{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
-			continue
-		}
-		if req.ID == nil && req.Method == "notifications/initialized" {
-			continue
-		}
-		if err := enc.Encode(s.Handle(ctx, p, req)); err != nil {
-			return err
-		}
-	}
-	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
-		return err
-	}
-	return nil
 }
 
 func (s *Server) ToolNames() []string {

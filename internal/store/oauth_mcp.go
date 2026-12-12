@@ -16,9 +16,8 @@ import (
 )
 
 // OAuth 2.0 + PKCE persistence for remote MCP assistants: registered public
-// clients and single-use authorization codes. The access token a client ends
-// up with is an ordinary scoped API key (api_keys), so it is listed and
-// revoked in System → API Keys like any other.
+// clients and single-use authorization codes. A redeemed code becomes a grant
+// (access.go) whose access tokens are short-lived API keys tied to it.
 
 const (
 	// OAuthCodeTTL is how long an approved authorization code can be redeemed.
@@ -227,7 +226,7 @@ func (s *Store) ConsumeOAuthCode(ctx context.Context, code string) (OAuthCode, e
 			// revoked by BindOAuthCodeKey instead.
 			_, _ = s.db.ExecContext(ctx, `UPDATE oauth_codes SET used = 2 WHERE code_hash = ?`, h)
 			if keyID != "" {
-				_, _ = s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, keyID)
+				s.revokeIssued(ctx, keyID)
 			}
 			return OAuthCode{}, ErrOAuthCodeUsed
 		}
@@ -254,6 +253,13 @@ func (s *Store) BindOAuthCodeKey(ctx context.Context, code, apiKeyID string) err
 	if n, _ := res.RowsAffected(); n == 1 {
 		return nil
 	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, apiKeyID)
+	s.revokeIssued(ctx, apiKeyID)
 	return ErrOAuthCodeUsed
+}
+
+// revokeIssued revokes what a code was exchanged for: a connected-app grant
+// (with its tokens), or an API key from before grants existed.
+func (s *Store) revokeIssued(ctx context.Context, id string) {
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ?`, id)
+	_ = s.DeleteOAuthGrant(ctx, id)
 }

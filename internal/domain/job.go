@@ -18,14 +18,31 @@ type SystemConfig struct {
 
 // OIDCConfig configures external OIDC SSO (delegating auth to Pocket ID,
 // Authentik, Authelia, Keycloak, etc. — no custom OAuth 2.1 AS).
+//
+// Access is deny by default: a provider account signs in only if it matches
+// one of the rule lists. The admin lists make it an admin, else the viewer
+// lists a viewer (sees everything, changes nothing), else the member lists a
+// member (manages only its own share account's password). An email counts
+// only when the provider says it is verified. See (*OIDCConfig).RoleFor.
 type OIDCConfig struct {
-	Enabled     bool     `json:"enabled"`
-	Name        string   `json:"name"`
-	Issuer      string   `json:"issuer"`
-	ClientID    string   `json:"clientId"`
-	RedirectURL string   `json:"redirectUrl"`
-	AdminGroups []string `json:"adminGroups,omitempty"`
-	HasSecret   bool     `json:"hasSecret"`
+	Enabled        bool     `json:"enabled"`
+	Name           string   `json:"name"`
+	Issuer         string   `json:"issuer"`
+	ClientID       string   `json:"clientId"`
+	RedirectURL    string   `json:"redirectUrl"`
+	AdminGroups    []string `json:"adminGroups,omitempty"`
+	AdminEmails    []string `json:"adminEmails,omitempty"`
+	AdminSubjects  []string `json:"adminSubjects,omitempty"`
+	ViewerGroups   []string `json:"viewerGroups,omitempty"`
+	ViewerEmails   []string `json:"viewerEmails,omitempty"`
+	ViewerSubjects []string `json:"viewerSubjects,omitempty"`
+	MemberGroups   []string `json:"memberGroups,omitempty"`
+	MemberEmails   []string `json:"memberEmails,omitempty"`
+	MemberSubjects []string `json:"memberSubjects,omitempty"`
+	// DisablePassword turns local password sign-in off, leaving the provider
+	// as the only way in.
+	DisablePassword bool `json:"disablePassword,omitempty"`
+	HasSecret       bool `json:"hasSecret"`
 }
 
 // DefaultConfig returns sensible Linux defaults.
@@ -110,9 +127,13 @@ type APIKey struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name"`
 	Prefix     string   `json:"prefix"`
-	Scopes     []string `json:"scopes"` // read | shares:write | users:write | storage:write | jobs:run | admin
+	Scopes     []string `json:"scopes"` // see APIScopes
 	CreatedAt  string   `json:"createdAt"`
 	LastUsedAt string   `json:"lastUsedAt,omitempty"`
+	// ExpiresAt (RFC 3339) is set on assistant access tokens only.
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	// GrantID ties an assistant access token to its connected-app grant.
+	GrantID string `json:"-"`
 }
 
 // SessionInfo describes the authenticated user for the UI.
@@ -123,7 +144,9 @@ type SessionInfo struct {
 	AuthMethod    string `json:"authMethod,omitempty"`
 	OIDCEnabled   bool   `json:"oidcEnabled"`
 	OIDCName      string `json:"oidcName,omitempty"`
-	SetupRequired bool   `json:"setupRequired"`
+	// PasswordDisabled: single sign-on is the only way in.
+	PasswordDisabled bool `json:"passwordDisabled,omitempty"`
+	SetupRequired    bool `json:"setupRequired"`
 	Mode          string `json:"mode"` // linux | mock
 	Version       string `json:"version"`
 }

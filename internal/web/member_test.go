@@ -49,7 +49,7 @@ func TestMemberUserLinkingAndSelfService(t *testing.T) {
 	}
 
 	// Setup admin session.
-	setup := doJSON(h, http.MethodPost, "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	setup := doJSON(h, http.MethodPost, "/api/v1/auth/setup", setupBody(t, srv), nil, "")
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup admin: %d %s", setup.Code, setup.Body.String())
 	}

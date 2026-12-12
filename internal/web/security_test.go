@@ -171,15 +171,16 @@ func TestSecurityHeadersCSPAndHSTS(t *testing.T) {
 		}
 	})
 
-	t.Run("https_emits_hsts_and_secure_cookie", func(t *testing.T) {
+	t.Run("secure_cookies_over_plain_http_without_hsts", func(t *testing.T) {
+		// Behind a TLS-terminating proxy the server sees plain HTTP: the
+		// cookie is still Secure, but HSTS is the proxy's to send.
 		srv, _ := newTestServer(t, true)
-		rec := doJSON(srv.Handler(), http.MethodPost, "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+		rec := doJSON(srv.Handler(), http.MethodPost, "/api/v1/auth/setup", setupBody(t, srv), nil, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
 		}
-		const wantHSTS = "max-age=31536000; includeSubDomains"
-		if got := rec.Header().Get("Strict-Transport-Security"); got != wantHSTS {
-			t.Errorf("HSTS = %q, want %q", got, wantHSTS)
+		if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+			t.Errorf("HSTS over plain HTTP = %q, want none", got)
 		}
 		if got := rec.Header().Get("Content-Security-Policy"); got != wantCSP {
 			t.Errorf("CSP mismatch:\ngot:  %q\nwant: %q", got, wantCSP)
@@ -187,6 +188,16 @@ func TestSecurityHeadersCSPAndHSTS(t *testing.T) {
 		cookies := rec.Result().Cookies()
 		if len(cookies) == 0 || !cookies[0].Secure || !cookies[0].HttpOnly {
 			t.Fatalf("expected Secure HttpOnly session cookie, got %+v", cookies)
+		}
+	})
+
+	t.Run("https_emits_hsts", func(t *testing.T) {
+		srv, _ := newTestServer(t, true)
+		req := httptest.NewRequest(http.MethodGet, "https://nas.example/api/v1/session", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if got := rec.Header().Get("Strict-Transport-Security"); got != "max-age=31536000" {
+			t.Errorf("HSTS over TLS = %q, want max-age=31536000", got)
 		}
 	})
 }
@@ -216,7 +227,11 @@ func TestAPIMaxBodySizeMiddleware(t *testing.T) {
 	}
 
 	// Normal-sized chunked payload succeeds.
-	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", io.NopCloser(strings.NewReader(`{"password":"admin-password-123"}`)))
+	code, err := srv.Auth.NewSetupCode(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", io.NopCloser(strings.NewReader(`{"setupCode":"`+code+`","password":"admin-password-123"}`)))
 	okReq.ContentLength = -1
 	okReq.Header.Set("Content-Type", "application/json")
 	okRec := httptest.NewRecorder()
@@ -230,7 +245,7 @@ func TestCSRFHardeningAndBearerFallbackBlocked(t *testing.T) {
 	srv, authMgr := newTestServer(t, false)
 	h := srv.Handler()
 
-	setup := doJSON(h, http.MethodPost, "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	setup := doJSON(h, http.MethodPost, "/api/v1/auth/setup", setupBody(t, srv), nil, "")
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup: %d", setup.Code)
 	}

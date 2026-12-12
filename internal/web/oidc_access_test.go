@@ -1,0 +1,182 @@
+package web_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/web"
+)
+
+// oidcServer is a test server with an admin session and single sign-on
+// pointed at a fake provider, with rules set by configure.
+func oidcServer(t *testing.T, configure func(*domain.OIDCConfig)) (*web.Server, *fakeIdP, *http.Cookie) {
+	t.Helper()
+	srv, _ := newTestServer(t, false)
+	admin := setupAdmin(t, srv)
+	idp := newFakeIdP(t, "diskyard-test")
+	cfg, err := srv.Store.GetConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oc := &domain.OIDCConfig{
+		Enabled:     true,
+		Name:        "Test IdP",
+		Issuer:      idp.URL(),
+		ClientID:    "diskyard-test",
+		RedirectURL: "http://127.0.0.1/api/v1/auth/oidc/callback",
+	}
+	if configure != nil {
+		configure(oc)
+	}
+	cfg.OIDC = oc
+	// Stored directly, as a migrated or older database would hold it: the
+	// sign-in itself must enforce the rules, not only the settings form.
+	if err := srv.Store.SaveConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	return srv, idp, admin
+}
+
+func sessionRole(t *testing.T, h http.Handler, c *http.Cookie) (string, string) {
+	t.Helper()
+	rec := doJSON(h, http.MethodGet, "/api/v1/session", nil, c, "")
+	var out domain.SessionInfo
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return out.Role, out.Actor
+}
+
+func TestOIDCDeniesEveryoneWhenNoRuleIsConfigured(t *testing.T) {
+	srv, idp, _ := oidcServer(t, nil)
+	rec, cookie := oidcSignIn(t, srv.Handler(), idp, map[string]any{
+		"sub": "stranger-1", "email": "stranger@example.com", "email_verified": true,
+	})
+	if cookie != nil {
+		role, _ := sessionRole(t, srv.Handler(), cookie)
+		t.Fatalf("an account matching no rule got a %q session (callback %d)", role, rec.Code)
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("callback for an unknown account: %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOIDCRefusesAccountOutsideTheRules(t *testing.T) {
+	srv, idp, _ := oidcServer(t, func(o *domain.OIDCConfig) { o.AdminGroups = []string{"nas-admins"} })
+	rec, cookie := oidcSignIn(t, srv.Handler(), idp, map[string]any{
+		"sub": "u-family", "email": "kid@example.com", "email_verified": true, "groups": []string{"family"},
+	})
+	if cookie != nil {
+		role, _ := sessionRole(t, srv.Handler(), cookie)
+		t.Fatalf("an account in no allowed group got a %q session", role)
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("callback: %d, want 403", rec.Code)
+	}
+	_, cookie = oidcSignIn(t, srv.Handler(), idp, map[string]any{
+		"sub": "u-admin", "email": "boss@example.com", "email_verified": true, "groups": []string{"nas-admins"},
+	})
+	if role, _ := sessionRole(t, srv.Handler(), cookie); role != "admin" {
+		t.Fatalf("admin group member got role %q", role)
+	}
+}
+
+func TestOIDCEmailRulesRequireAVerifiedEmail(t *testing.T) {
+	srv, idp, _ := oidcServer(t, func(o *domain.OIDCConfig) { o.AdminEmails = []string{"boss@example.com"} })
+	_, cookie := oidcSignIn(t, srv.Handler(), idp, map[string]any{
+		"sub": "attacker", "email": "boss@example.com", "email_verified": false,
+	})
+	if cookie != nil {
+		role, _ := sessionRole(t, srv.Handler(), cookie)
+		t.Fatalf("an unverified copy of the admin's email got a %q session", role)
+	}
+	_, cookie = oidcSignIn(t, srv.Handler(), idp, map[string]any{
+		"sub": "boss", "email": "Boss@Example.com", "email_verified": true,
+	})
+	if role, _ := sessionRole(t, srv.Handler(), cookie); role != "admin" {
+		t.Fatalf("verified admin email got role %q", role)
+	}
+}
+
+func TestOIDCRulesGiveAdminViewerAndMemberRoles(t *testing.T) {
+	srv, idp, _ := oidcServer(t, func(o *domain.OIDCConfig) {
+		o.AdminSubjects = []string{"sub-owner"}
+		o.ViewerGroups = []string{"auditors"}
+		o.MemberEmails = []string{"kid@example.com"}
+	})
+	h := srv.Handler()
+	_, owner := oidcSignIn(t, h, idp, map[string]any{"sub": "sub-owner"})
+	if role, _ := sessionRole(t, h, owner); role != "admin" {
+		t.Fatalf("admin subject got role %q", role)
+	}
+	_, viewer := oidcSignIn(t, h, idp, map[string]any{"sub": "sub-aud", "groups": []string{"auditors"}})
+	if role, _ := sessionRole(t, h, viewer); role != "viewer" {
+		t.Fatalf("viewer group got role %q", role)
+	}
+	if r := doJSON(h, http.MethodGet, "/api/v1/shares", nil, viewer, ""); r.Code != http.StatusOK {
+		t.Fatalf("viewer cannot read shares: %d %s", r.Code, r.Body.String())
+	}
+	if r := doJSON(h, http.MethodDelete, "/api/v1/shares/media", nil, viewer, ""); r.Code != http.StatusForbidden {
+		t.Fatalf("viewer deleted a share: %d %s", r.Code, r.Body.String())
+	}
+	_, member := oidcSignIn(t, h, idp, map[string]any{"sub": "sub-kid", "email": "kid@example.com", "email_verified": true})
+	if role, _ := sessionRole(t, h, member); role != "member" {
+		t.Fatalf("member email got role %q", role)
+	}
+	if r := doJSON(h, http.MethodGet, "/api/v1/shares", nil, member, ""); r.Code != http.StatusForbidden {
+		t.Fatalf("member read shares: %d", r.Code)
+	}
+}
+
+func TestOIDCUnverifiedEmailCannotTakeOverALinkedShareUser(t *testing.T) {
+	srv, idp, admin := oidcServer(t, func(o *domain.OIDCConfig) { o.MemberSubjects = []string{"sub-attacker", "sub-alice"} })
+	h := srv.Handler()
+	if r := doJSON(h, http.MethodPut, "/api/v1/users/alice/link", map[string]string{"email": "alice@example.com"}, admin, ""); r.Code != http.StatusOK {
+		t.Fatalf("link alice: %d %s", r.Code, r.Body.String())
+	}
+	_, attacker := oidcSignIn(t, h, idp, map[string]any{"sub": "sub-attacker", "email": "alice@example.com", "email_verified": false})
+	if attacker == nil {
+		t.Fatal("member subject was refused")
+	}
+	acct := doJSON(h, http.MethodGet, "/api/v1/me/share-account", nil, attacker, "")
+	if strings.Contains(acct.Body.String(), `"linked":true`) {
+		t.Fatalf("an unverified email was matched to a linked share user: %s", acct.Body.String())
+	}
+	if r := doJSON(h, http.MethodPut, "/api/v1/me/share-account/password", map[string]string{"password": "taken-over-123"}, attacker, ""); r.Code == http.StatusOK {
+		t.Fatalf("an unverified email changed alice's Samba password: %s", r.Body.String())
+	}
+	_, alice := oidcSignIn(t, h, idp, map[string]any{"sub": "sub-alice", "email": "alice@example.com", "email_verified": true})
+	if r := doJSON(h, http.MethodPut, "/api/v1/me/share-account/password", map[string]string{"password": "alice-new-123"}, alice, ""); r.Code != http.StatusOK {
+		t.Fatalf("verified alice could not set her password: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestEnablingOIDCWithoutAnyoneInChargeIsRefused(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h := srv.Handler()
+	admin := setupAdmin(t, srv)
+	idp := newFakeIdP(t, "diskyard-test")
+	put := func(o map[string]any) int {
+		t.Helper()
+		cur := doJSON(h, http.MethodGet, "/api/v1/config", nil, admin, "")
+		var cfg map[string]any
+		_ = json.Unmarshal(cur.Body.Bytes(), &cfg)
+		base := map[string]any{"enabled": true, "name": "IdP", "issuer": idp.URL(), "clientId": "c", "redirectUrl": "http://127.0.0.1/api/v1/auth/oidc/callback", "hasSecret": false}
+		for k, v := range o {
+			base[k] = v
+		}
+		cfg["oidc"] = base
+		return doJSON(h, http.MethodPut, "/api/v1/config", map[string]any{"config": cfg}, admin, "").Code
+	}
+	if code := put(nil); code != http.StatusBadRequest {
+		t.Fatalf("enabling OIDC with no rule at all: %d, want 400", code)
+	}
+	if code := put(map[string]any{"viewerGroups": []string{"family"}, "disablePassword": true}); code != http.StatusBadRequest {
+		t.Fatalf("password off and no admin rule: %d, want 400", code)
+	}
+	if code := put(map[string]any{"viewerGroups": []string{"family"}}); code != http.StatusOK {
+		t.Fatalf("viewer rule with a local admin still able to sign in: %d, want 200", code)
+	}
+}

@@ -183,7 +183,7 @@ func TestConcurrentShareEditsNeverSplitDatabaseAndHost(t *testing.T) {
 	h := srv.Handler()
 
 	bg := context.Background()
-	rec := sendJSON(bg, h, "POST", "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	rec := sendJSON(bg, h, "POST", "/api/v1/auth/setup", setupBody(t, srv), nil, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
 	}

@@ -15,7 +15,7 @@ import (
 func TestCSRFCoversEveryMutatingRoute(t *testing.T) {
 	srv, _ := newTestServer(t, false)
 	h := srv.Handler()
-	setup := doJSON(h, http.MethodPost, "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	setup := doJSON(h, http.MethodPost, "/api/v1/auth/setup", setupBody(t, srv), nil, "")
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup: %d", setup.Code)
 	}

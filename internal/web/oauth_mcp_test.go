@@ -231,7 +231,7 @@ func TestOAuthMCPDiscoveryMetadata(t *testing.T) {
 	}
 	lists := map[string]string{
 		"response_types_supported":              `["code"]`,
-		"grant_types_supported":                 `["authorization_code"]`,
+		"grant_types_supported":                 `["authorization_code","refresh_token"]`,
 		"code_challenge_methods_supported":      `["S256"]`,
 		"token_endpoint_auth_methods_supported": `["none"]`,
 		"scopes_supported":                      `["read","admin"]`,
@@ -395,22 +395,13 @@ func TestOAuthMCPFullConsentPKCEAndMCPCall(t *testing.T) {
 		t.Fatalf("mcp tools/list result: %v %s", err, rec.Body.String())
 	}
 
-	// It is listed (and so revocable) under System → API Keys.
-	keys, err := e.st.ListAPIKeys(ctx)
+	// It is listed (and so revocable) under System → Connected apps.
+	apps, err := e.st.ListOAuthGrants(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var keyID string
-	for _, k := range keys {
-		if k.Name == "oauth:Test Assistant" {
-			keyID = k.ID
-			if len(k.Scopes) != 1 || k.Scopes[0] != "read" {
-				t.Fatalf("key scopes: %v", k.Scopes)
-			}
-		}
-	}
-	if keyID == "" {
-		t.Fatalf("no oauth:Test Assistant key in %+v", keys)
+	if len(apps) != 1 || apps[0].ClientName != "Test Assistant" || len(apps[0].Scopes) != 1 || apps[0].Scopes[0] != "read" {
+		t.Fatalf("connected apps: %+v", apps)
 	}
 
 	// Both steps are audited.
@@ -459,13 +450,10 @@ func TestOAuthMCPFullConsentPKCEAndMCPCall(t *testing.T) {
 	if rec := e.token(tokenParams(code, clientID, oauthTestRedirect, oauthTestVerifier)); rec.Code != http.StatusOK {
 		t.Fatalf("reconnect token: %d %s", rec.Code, rec.Body.String())
 	}
-	keys, _ = e.st.ListAPIKeys(ctx)
-	names := map[string]bool{}
-	for _, k := range keys {
-		names[k.Name] = true
-	}
-	if !names["oauth:Test Assistant (2)"] || !names["oauth:Test Assistant (3)"] {
-		t.Fatalf("reconnect key names: %v", names)
+	// Each connection is a grant of its own (the replayed one was revoked).
+	apps, _ = e.st.ListOAuthGrants(ctx)
+	if len(apps) != 3 {
+		t.Fatalf("connected apps after reconnecting: %+v", apps)
 	}
 }
 
@@ -758,15 +746,9 @@ func TestOAuthMCPConsentEscapesClientName(t *testing.T) {
 	if rec := e.token(tokenParams(code, clientID, oauthTestRedirect, oauthTestVerifier)); rec.Code != http.StatusOK {
 		t.Fatalf("token: %d %s", rec.Code, rec.Body.String())
 	}
-	keys, _ := e.st.ListAPIKeys(context.Background())
-	found := false
-	for _, k := range keys {
-		if strings.HasPrefix(k.Name, "oauth:<script>") && len(k.Name) <= 64 {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("no bounded oauth key: %+v", keys)
+	apps, _ := e.st.ListOAuthGrants(context.Background())
+	if len(apps) != 1 || !strings.HasPrefix(apps[0].ClientName, "<script>") {
+		t.Fatalf("connected app for the escaped name: %+v", apps)
 	}
 }
 
