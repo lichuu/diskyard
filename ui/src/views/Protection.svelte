@@ -86,7 +86,7 @@
   let restoreRepo = $state('');
   let restoreRepoTouched = $state(false);
   let restoreTarget = $state('');
-  let restoreTargetTouched = $state(false);
+  let restoring = $state('');
 
   let scrubbablePools = $derived(
     pools.filter((p) => ['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(p.kind)),
@@ -191,9 +191,6 @@
         if (!jShare || !shares.some((x) => x.name === jShare)) {
           jShare = shares[0].name;
           if (!jDestPath) jDestPath = shares[0].name;
-        }
-        if (!restoreTargetTouched && !restoreTarget) {
-          restoreTarget = shares[0].path;
         }
       }
     }
@@ -469,7 +466,8 @@
   }
 
   async function restoreSnap(snapshotId: string) {
-    const repo = restoreRepo.trim();
+    if (restoring || loadingBackupSnaps || restoreRepo.trim() !== bSnapsRepoLoaded) return;
+    const repo = bSnapsRepoLoaded;
     const targetDir = restoreTarget.trim();
     if (!repo || !targetDir) {
       err = 'Both repository and restore destination folder are required.';
@@ -478,22 +476,28 @@
     }
     const ok = await confirmAction({
       title: `Restore snapshot ${snapshotId}?`,
-      message: `Files from "${repo}" will be restored into a new timestamped folder inside ${targetDir} (existing files will never be overwritten).`,
+      message: `Diskyard will create a new folder inside ${targetDir} for this copy. Existing files stay in place.\n\nRepository: ${repo}`,
       confirmLabel: 'Restore Snapshot',
       danger: false,
     });
     if (!ok) return;
     err = '';
-    const res = await api.POST('/api/v1/backups/restore', {
-      body: { repo, snapshotId, targetDir },
-    });
-    if (res.error) {
-      err = apiErr(res.error);
-      toast.err(err);
-    } else {
-      msg = res.data.summary;
-      toast.ok(msg);
-      restoreLog = res.data.log;
+    restoring = snapshotId;
+    restoreLog = '';
+    try {
+      const res = await api.POST('/api/v1/backups/restore', {
+        body: { repo, snapshotId, targetDir },
+      });
+      if (res.error) {
+        err = apiErr(res.error);
+        toast.err(err);
+      } else {
+        msg = res.data.summary;
+        toast.ok(msg);
+        restoreLog = res.data.log;
+      }
+    } finally {
+      restoring = '';
     }
   }
 
@@ -572,8 +576,14 @@
                       <button class="btn warn sm" onclick={() => cancelJob(j)}>
                         Cancel Run
                       </button>
+                    {:else if j.kind === 'backup.restic' && !j.enabled}
+                      {@const repo = extractResticRepos([j])[0]?.repo}
+                      <button class="btn primary sm" disabled={!repo || loadingBackupSnaps || !!restoring} onclick={() => {
+                        subtab = 'restore';
+                        loadBackupSnapshots(repo);
+                      }}>Browse backups</button>
                     {:else}
-                      <button class="btn primary sm" disabled={j.kind === 'backup.restic' && !j.enabled} onclick={() => trigger(j)}>
+                      <button class="btn primary sm" onclick={() => trigger(j)}>
                         Run now
                       </button>
                     {/if}
@@ -872,7 +882,7 @@
     <div class="between">
       <div>
         <h2 style="margin: 0 0 4px;">Side-by-Side Backup Restore</h2>
-        <p class="muted" style="margin: 0;">Restores always write into a fresh timestamped folder — never overwriting live files.</p>
+        <p class="muted" style="margin: 0;">Choose a destination to restore a copy. Diskyard creates a separate folder for each restore.</p>
       </div>
     </div>
 
@@ -883,6 +893,7 @@
           <button
             type="button"
             class="chip-btn {restoreRepo.trim() === item.repo ? 'active' : ''}"
+            disabled={loadingBackupSnaps || !!restoring}
             onclick={() => loadBackupSnapshots(item.repo)}
             title={`Used by: ${item.jobNames.join(', ')}`}
           >
@@ -904,6 +915,7 @@
           type="text"
           list="restic-repo-suggestions"
           bind:value={restoreRepo}
+          disabled={loadingBackupSnaps || !!restoring}
           oninput={() => { restoreRepoTouched = true; }}
           placeholder="s3:https://... or /mnt/backup-repo"
           required
@@ -919,9 +931,8 @@
           type="text"
           list="restore-target-suggestions"
           bind:value={restoreTarget}
-          oninput={() => { restoreTargetTouched = true; }}
-          placeholder="/srv/backups"
-          required
+          placeholder="Choose a destination"
+          disabled={!!restoring}
         />
         <datalist id="restore-target-suggestions">
           {#each shares as sh}
@@ -933,17 +944,19 @@
         <button
           class="btn primary"
           type="submit"
-          disabled={!restoreRepo.trim() || loadingBackupSnaps}
+          disabled={!restoreRepo.trim() || loadingBackupSnaps || !!restoring}
         >
           {loadingBackupSnaps ? 'Loading Snapshots…' : 'Load Snapshots'}
         </button>
-        {#if bSnapsRepoLoaded}
+        {#if bSnapsRepoLoaded && restoreRepo.trim() === bSnapsRepoLoaded}
           <span class="muted" style="font-size: 12px;">Showing snapshots for <code>{bSnapsRepoLoaded}</code></span>
         {/if}
       </div>
     </form>
 
-    {#if !bSnapsRepoLoaded}
+    {#if loadingBackupSnaps}
+      <p role="status">Loading snapshots…</p>
+    {:else if !bSnapsRepoLoaded || restoreRepo.trim() !== bSnapsRepoLoaded}
       <p class="muted" style="margin: 0;">
         {repoSuggestions.length > 0
           ? 'Select a configured repository above or enter any restic repository URL, then click Load Snapshots.'
@@ -961,7 +974,11 @@
               <td data-label="Time">{b.time.slice(0, 19).replace('T', ' ')}</td>
               <td data-label="Paths"><code>{(b.paths ?? []).join(', ')}</code></td>
               <td data-label="Size">{fmtBytes(b.sizeBytes ?? 0)}</td>
-              <td class="actions"><button class="btn primary sm" onclick={() => restoreSnap(b.id)}>Restore</button></td>
+              <td class="actions">
+                <button class="btn primary sm" disabled={!restoreTarget.trim() || !!restoring} onclick={() => restoreSnap(b.id)}>
+                  {restoring === b.id ? 'Restoring…' : 'Restore'}
+                </button>
+              </td>
             </tr>
           {/each}
         </tbody>

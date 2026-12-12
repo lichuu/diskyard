@@ -432,23 +432,35 @@ export function backupSource(spec: unknown, shares: ReadonlyArray<{ id?: string;
   return 'Source unavailable';
 }
 
-export function shareRemovalMessage(share: { id: string; name: string; path: string }, jobs: readonly JobLike[]): string {
-  const disabled: string[] = [];
-  const removed: string[] = [];
+export function shareChangeMessage(
+  share: { id: string; name: string; path: string },
+  jobs: readonly JobLike[],
+  nextPath?: string,
+): string {
+  const backups: string[] = [];
+  const linked: string[] = [];
   const fixed: string[] = [];
   for (const { name, kind, spec } of jobs) {
     if (!spec || typeof spec !== 'object') continue;
     if (kind === 'backup.restic') {
-      if ('shareId' in spec && spec.shareId === share.id) disabled.push(name);
+      if ('shareId' in spec && spec.shareId === share.id) backups.push(name);
       else if ('paths' in spec && Array.isArray(spec.paths) && spec.paths.includes(share.path)) fixed.push(name);
     } else if ('shareName' in spec && typeof spec.shareName === 'string' && spec.shareName.toLowerCase() === share.name.toLowerCase()) {
-      removed.push(name);
+      linked.push(name);
     }
+  }
+  if (nextPath) {
+    const following = [...backups, ...linked];
+    return [
+      `Share ${nextPath} instead of ${share.path}. Files will not be moved.`,
+      following.length && `Jobs that will use the new folder: ${following.join(', ')}.`,
+      fixed.length && `Backups that will keep using ${share.path}: ${fixed.join(', ')}.`,
+    ].filter(Boolean).join('\n\n');
   }
   return [
     `Sharing stops for ${share.path}. Files and existing backups stay in place.`,
-    disabled.length && `Backups that will stop: ${disabled.join(', ')}. You can still restore them.`,
-    removed.length && `Jobs that will be removed: ${removed.join(', ')}.`,
+    backups.length && `Backups that will stop: ${backups.join(', ')}. You can still restore them.`,
+    linked.length && `Jobs that will be removed: ${linked.join(', ')}.`,
     fixed.length && `Fixed-path backups that will continue: ${fixed.join(', ')}.`,
-  ].filter(Boolean).join(' ');
+  ].filter(Boolean).join('\n\n');
 }

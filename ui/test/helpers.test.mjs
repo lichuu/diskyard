@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   backupSource,
-  shareRemovalMessage,
+  shareChangeMessage,
   buildDraftShare,
   buildJobSpec,
   extractResticRepos,
@@ -181,12 +181,16 @@ test('share backups follow the selected ID across path changes and reject missin
     shares[0].path = '/mnt/photos';
     assert.equal(backupSource(okRes.spec, shares), 'Follows photos · /mnt/photos');
     assert.equal(backupSource(okRes.spec, []), 'Source share unavailable');
-    const message = shareRemovalMessage(shares[0], [
+    const jobs = [
       { kind: 'backup.restic', name: 'Nightly', spec: okRes.spec },
       { kind: 'backup.restic', name: 'Archive', spec: { paths: ['/mnt/photos'] } },
       { kind: 'snap.create', name: 'Hourly', spec: { shareName: 'photos' } },
       { kind: 'mirror.rclone', name: 'Other', spec: { shareName: 'docs' } },
-    ]);
+    ];
+    const moved = shareChangeMessage(shares[0], jobs, '/srv/new');
+    assert.match(moved, /new folder: Nightly, Hourly/);
+    assert.match(moved, /keep using \/mnt\/photos: Archive/);
+    const message = shareChangeMessage(shares[0], jobs);
     assert.match(message, /will stop: Nightly/);
     assert.match(message, /removed: Hourly/);
     assert.match(message, /continue: Archive/);

@@ -5,7 +5,7 @@
     buildDraftShare,
     isShareAccessUserScoped,
     shareToEditorState,
-    shareRemovalMessage,
+    shareChangeMessage,
   } from '../lib/helpers';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
@@ -226,6 +226,7 @@
     msg = '';
     warnings = [];
     const body = currentDraftShare();
+    if (editingBase && editingBase.path !== body.path && !(await confirmShareChange(editingBase, body.path))) return;
     const res = editingExisting
       ? await api.PUT('/api/v1/shares/{name}', { params: { path: { name: body.name } }, body })
       : await api.POST('/api/v1/shares', { body });
@@ -246,23 +247,26 @@
     await loadAll();
   }
 
-  async function removeShare(sh: Share) {
+  async function confirmShareChange(sh: Share, nextPath?: string) {
     if (!sh.id || !sh.revision) {
-      toast.err("Refresh shares before deleting this share.");
-      return;
+      toast.err('Refresh shares before changing this share.');
+      return false;
     }
     const jobs = await api.GET('/api/v1/jobs');
     if (!jobs.data) {
       toast.err('Could not check affected jobs. Refresh and try again.');
-      return;
+      return false;
     }
-    const ok = await confirmAction({
-      title: `Remove share "${sh.name}"?`,
-      message: shareRemovalMessage({ id: sh.id, name: sh.name, path: sh.path }, jobs.data.jobs ?? []),
-      confirmLabel: 'Remove Share',
+    return confirmAction({
+      title: nextPath ? `Change folder for "${sh.name}"?` : `Remove share "${sh.name}"?`,
+      message: shareChangeMessage({ id: sh.id, name: sh.name, path: sh.path }, jobs.data.jobs ?? [], nextPath),
+      confirmLabel: nextPath ? 'Change folder' : 'Remove Share',
       danger: true,
     });
-    if (!ok) return;
+  }
+
+  async function removeShare(sh: Share) {
+    if (!(await confirmShareChange(sh)) || !sh.id || !sh.revision) return;
     const res = await api.DELETE('/api/v1/shares/{name}', {
       params: { path: { name: sh.name }, query: { revision: sh.revision, id: sh.id } },
     });

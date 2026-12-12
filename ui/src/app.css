@@ -155,7 +155,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 900;
+  z-index: 1100;
   background: rgba(8, 10, 14, 0.62);
   backdrop-filter: blur(2px);
   display: grid;
@@ -163,6 +163,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 20px;
 }
 .modal-card {
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  min-width: 0;
   width: 100%;
   max-width: 440px;
   background: var(--surface);
@@ -171,6 +175,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 20px 22px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
 }
+
+#confirm-dialog-message { white-space: pre-line; }
 
 .palette-backdrop {
   align-items: start;
