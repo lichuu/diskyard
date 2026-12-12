@@ -335,6 +335,9 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 	if len(rep.Shares) != 1 || rep.Shares[0].Name != "photos" {
 		t.Fatalf("unexpected shares: %+v", rep.Shares)
 	}
+	if smb := rep.Shares[0].SMB; !smb.PreviousVersions || smb.PreviousVersionsBackend != "zfs" {
+		t.Fatalf("lost Previous Versions settings: %+v", smb)
+	}
 	if _, hasBlocked := rep.Shares[0].SMB.Extra["include"]; hasBlocked {
 		t.Fatal("blocked Samba extra 'include' should have been stripped")
 	}

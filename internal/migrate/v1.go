@@ -1549,7 +1549,9 @@ func convertV1Share(v1 v1Share) (domain.Share, []string, error) {
 		}
 	}
 	if v1.SMB.PreviousVersions {
-		notes = append(notes, fmt.Sprintf("Share %q had V1 Windows Previous Versions (%s) enabled; verify shadow_copy2 configuration after upgrade.", v1.Name, v1.SMB.PreviousVersionsFrom))
+		sh.SMB.PreviousVersions = true
+		sh.SMB.PreviousVersionsBackend = v1.SMB.PreviousVersionsFrom
+		notes = append(notes, fmt.Sprintf("Share %q keeps Windows Previous Versions. V1 snapshot names use a different date format and will not appear in Windows. Existing snapshots are left in place.", v1.Name))
 	}
 	if v1.NFS.BrowseSnapshots {
 		notes = append(notes, fmt.Sprintf("Share %q had V1 NFS browseSnapshots (%s) enabled; verify snapshot visibility over NFS after upgrade.", v1.Name, v1.NFS.SnapshotsFrom))
