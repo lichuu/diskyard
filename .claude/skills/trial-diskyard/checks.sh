@@ -261,6 +261,16 @@ check "all six extra disks are listed" bash -c 'api GET /api/v1/storage | jq -e 
 note "disk health as reported: $(api GET /api/v1/storage | jq -c '[.disks[] | {(.name): .health}] | add')"
 D1=$(dev 1); D2=$(dev 2); D3=$(dev 3); D4=$(dev 4); D5=$(dev 5); D6=$(dev 6)
 export D1 D2 D3 D4 D5 D6
+# The whole disk / is on, whatever lies between (partition, LVM, RAID).
+OSDISK=/dev/$(lsblk -rsno NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2 == "disk" { print $1; exit }')
+export OSDISK
+note "disk usage as reported: $(api GET /api/v1/storage | jq -c '[.disks[] | {(.name): (.inUseBy // "unused")}] | add')"
+check "the OS disk is in use by the operating system and not offered" bash -c 'api GET /api/v1/storage | jq -e --arg p "$OSDISK" ".disks[] | select(.path == \$p) | .available == false and (.inUseBy | startswith(\"the operating system\"))"'
+refuse "the OS disk can't be planned for a wipe" api POST /api/v1/storage/plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$OSDISK\"]}"
+check "the six empty disks are offered, each with its by-id path" bash -c 'api GET /api/v1/storage | jq -e "[.disks[] | select((.serial // \"\") | startswith(\"DYTRIAL\")) | select(.available and (.inUseBy // \"\") == \"\" and (.byId | startswith(\"/dev/disk/by-id/\")) and (.byId as \$l | \$l | test(\"-part\") | not))] | length == 6"'
+check "each by-id path leads to its disk" bash -c 'api GET /api/v1/storage | jq -r ".disks[] | \"\(.byId) \(.path)\"" | while read l p; do test "$(readlink -f "$l")" = "$p" || { echo "$l -> $(readlink -f "$l"), not $p"; exit 1; }; done'
+check "CD drives, zram and loop devices are not listed as disks" bash -c 'api GET /api/v1/storage | jq -e "[.disks[].name | select(test(\"^(sr|zram|loop|dm-|md)\"))] | length == 0"'
+check "every listed disk is a whole disk lsblk knows" bash -c 'for p in $(api GET /api/v1/storage | jq -r ".disks[].path"); do test "$(lsblk -dno TYPE "$p")" = disk || exit 1; done'
 
 section "disk health"
 # QEMU's SCSI disks have no SMART; the two NVMe drives do, and one of them
@@ -278,6 +288,9 @@ fi
 if [ -n "$NVOK" ] && smart "$NVOK" | jq -e '.smart_status.passed == true and .temperature.current > 0' >/dev/null; then
   check "a healthy NVMe drive is ok" disk "$NVOK" '.health == "ok"'
   check "its temperature is the drive's own reading" disk "$NVOK" ".tempC == $(smart "$NVOK" | jq .temperature.current)"
+  nvlog=$(smart "$NVOK" | jq -c '.nvme_smart_health_information_log')
+  check "its wear, spare, media errors and power-on hours are the drive's own" disk "$NVOK" ".percentageUsed == $(echo "$nvlog" | jq .percentage_used) and .availableSpare == $(echo "$nvlog" | jq .available_spare) and .mediaErrors == $(echo "$nvlog" | jq .media_errors) and .powerHours == $(echo "$nvlog" | jq .power_on_hours)"
+  check "it has a serial and a by-id path" disk "$NVOK" '.serial == "DYNVME8" and (.byId | startswith("/dev/disk/by-id/nvme-"))'
 else
   echo "SKIP  healthy NVMe drive: no NVMe drive with SMART data in this machine"
 fi
@@ -293,10 +306,13 @@ section "Linux RAID"
 check "create a mirror" plan "{\"action\":\"create_pool\",\"kind\":\"mdadm\",\"pool\":\"md100\",\"layout\":\"raid1\",\"devices\":[\"$D1\",\"$D2\"]}"
 check "the array exists" bash -c 'grep -q "^md100 : active raid1" /proc/mdstat'
 check "it is on the Storage page" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"mdadm\" and .name == \"md100\" and (.members | length) == 2)"'
+check "its disks are in use by it and no longer offered" wait_for 10 bash -c 'for d in "$D1" "$D2"; do disk "$d" ".available == false and (.inUseBy | test(\"mdadm array md100\"))" >/dev/null || exit 1; done'
 mdadm --stop /dev/md100 >/dev/null 2>&1
+check "a stopped array's disks still carry its signature and are not offered" wait_for 10 disk "$D1" '.available == false and (.inUseBy | test("mdadm array"))'
 check "wipe the first disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
 check "wipe the second disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D2\"]}"
 check "the disks are blank" blank "$D1" "$D2"
+check "the wiped disks are offered again" wait_for 10 bash -c 'disk "$D1" ".available" && disk "$D2" ".available"'
 
 section "ZFS"
 if ! command -v zpool >/dev/null || ! [ -e /sys/module/zfs ]; then
@@ -414,6 +430,8 @@ check "it is mounted" mountpoint -q /mnt/tbtr
 check "it is on the Storage page with both disks" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"btrfs\" and .name == \"tbtr\" and (.members | length) == 2)"'
 check "scrub it" plan '{"action":"scrub_pool","kind":"btrfs","pool":"tbtr","mountpoint":"/mnt/tbtr"}'
 check "the scrub finished without errors" bash -c 'btrfs scrub status /mnt/tbtr | grep -q "Status: *finished" && btrfs scrub status /mnt/tbtr | grep -q "no errors found"'
+check "the Storage page shows the scrub, the raid1 profile and one disk's worth of space" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tbtr\") | .mountpoint == \"/mnt/tbtr\" and .layout == \"raid1\" and (.lastScrub | test(\"no errors found\")) and .sizeBytes > 500000000 and .sizeBytes < 1100000000 and .freeBytes > 0 and all(.members[]; .readErr == 0 and .writeErr == 0 and .cksumErr == 0)"'
+check "its disks are in use by it" wait_for 10 bash -c 'disk "$D1" ".available == false and (.inUseBy | test(\"Btrfs filesystem tbtr\"))"'
 btrfs subvolume create /mnt/tbtr/snapshare >/dev/null 2>&1; echo v1 > /mnt/tbtr/snapshare/a.txt
 check "share a Btrfs folder" api POST /api/v1/shares '{"name":"snapshare","path":"/mnt/tbtr/snapshare","smb":{"enabled":true,"browseable":true,"access":"public","recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":false}}'
 check "take a snapshot" api POST /api/v1/shares/snapshare/snapshots '{"snapName":"t1"}'
@@ -445,6 +463,18 @@ section "LVM"
 check "create a volume group" plan "{\"action\":\"create_pool\",\"kind\":\"lvm\",\"pool\":\"tvg\",\"devices\":[\"$D6\"]}"
 check "the volume group exists" vgs tvg
 check "it is on the Storage page" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"lvm\" and .name == \"tvg\")"'
+check "it is online with its physical volume" bash -c 'api GET /api/v1/storage | jq -e --arg d "$D6" ".pools[] | select(.name == \"tvg\") | .state == \"online\" and [.members[].path] == [\$d]"'
+# A volume group that loses a disk is partial: take a second physical volume
+# offline at the SCSI layer, as a pulled cable would.
+vgextend -q tvg "$D3" >/dev/null 2>&1
+D3DEV=/sys/block/$(basename "$D3")/device/state
+check "a second physical volume joins the group" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | (.members | length) == 2"'
+echo offline > "$D3DEV"
+check "a volume group missing a disk is degraded, not online" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"degraded\" and any(.members[]; .state == \"faulted\")"'
+check "the missing disk is listed as a problem and alerted" bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tvg\"))" && api GET /api/v1/alerts | jq -e ".active | any(.key == \"pool:lvm:tvg:state\")"'
+echo running > "$D3DEV"
+check "online again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"online\""'
+vgreduce -q tvg "$D3" >/dev/null 2>&1; pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1
 
 section "SnapRAID and mergerfs"
 if ! command -v snapraid >/dev/null || ! command -v mergerfs >/dev/null; then
@@ -463,6 +493,8 @@ else
   check "sync the array" plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
   check "parity is written and nothing is left to sync" bash -c 'test -s /mnt/parity1/snapraid.parity && snapraid diff >/dev/null'
   check "scrub the array" plan '{"action":"scrub_pool","kind":"snapraid","pool":"snapraid"}'
+  check "the Storage page shows SnapRAID's own status after the scrub" wait_for 60 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\") | (.lastScrub // \"\") | test(\"scrubbed|not scrubbed\")"'
+  check "its disks are in use by the array and the pool" wait_for 10 disk "$D3" '.available == false and (.inUseBy | test("SnapRAID array")) and (.inUseBy | test("mergerfs pool"))'
   POOL='"path":"/mnt/pool/media","smb":{"enabled":true,"browseable":true,"access":"private","users":{"alice":"rw"},"recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false}'
   chown alice /mnt/disk1/media /mnt/disk2/media
   refuse "NFS on the pool without a filesystem id is refused" api POST /api/v1/shares "{\"name\":\"media\",$POOL,\"nfs\":{\"enabled\":true,\"clients\":[{\"host\":\"127.0.0.1\",\"readOnly\":true,\"squash\":\"root\",\"async\":false}]}}"
