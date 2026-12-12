@@ -2,18 +2,24 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"diskyard/internal/alerts"
 	"diskyard/internal/auth"
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/jobs"
+	"diskyard/internal/metrics"
+	"diskyard/internal/render"
 	"diskyard/internal/store"
 )
 
@@ -24,6 +30,7 @@ type Server struct {
 	Host    driver.Host
 	Jobs    *jobs.Engine
 	Alerts  *alerts.Engine
+	Metrics *metrics.Collector
 	Version string
 }
 
@@ -56,25 +63,35 @@ type toolDef struct {
 
 func (s *Server) tools() []toolDef {
 	empty := map[string]any{"type": "object", "properties": map[string]any{}}
+	shareProps := map[string]any{
+		"id":      map[string]any{"type": "string"},
+		"name":    map[string]any{"type": "string"},
+		"path":    map[string]any{"type": "string"},
+		"comment": map[string]any{"type": "string"},
+		"smb":     map[string]any{"type": "object"},
+		"nfs":     map[string]any{"type": "object"},
+	}
+	updateShareProps := map[string]any{
+		"id":       map[string]any{"type": "string"},
+		"name":     map[string]any{"type": "string"},
+		"path":     map[string]any{"type": "string"},
+		"comment":  map[string]any{"type": "string"},
+		"smb":      map[string]any{"type": "object"},
+		"nfs":      map[string]any{"type": "object"},
+		"revision": map[string]any{"type": "integer"},
+	}
+
 	return []toolDef{
+		// --- Shares ---
 		{
-			Name: "get_status", Description: "Get server status, services, and sync state.", Scope: "read", InputSchema: empty,
+			Name: "list_shares", Description: "List all configured SMB and NFS shares.", Scope: "read", InputSchema: empty,
 			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
-				cfg, _ := s.Store.GetConfig(ctx)
-				shares, _ := s.Store.ListShares(ctx)
-				return s.Host.Status(ctx, cfg, shares)
+				return s.Store.ListShares(ctx)
 			},
 		},
 		{
-			Name: "list_shares", Description: "List all configured SMB and NFS shares.", Scope: "read", InputSchema: empty,
-			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Store.ListShares(ctx) },
-		},
-		{
 			Name: "create_share", Description: "Create and apply a new SMB/NFS share.", Scope: "shares:write",
-			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path"}, "properties": map[string]any{
-				"name": map[string]any{"type": "string"}, "path": map[string]any{"type": "string"}, "comment": map[string]any{"type": "string"},
-				"smb": map[string]any{"type": "object"}, "nfs": map[string]any{"type": "object"},
-			}},
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path"}, "properties": shareProps},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var sh domain.Share
 				if err := json.Unmarshal(args, &sh); err != nil {
@@ -86,8 +103,19 @@ func (s *Server) tools() []toolDef {
 				if err := sh.Validate(); err != nil {
 					return nil, err
 				}
-				cfg, _ := s.Store.GetConfig(ctx)
-				cur, _ := s.Store.ListShares(ctx)
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				cur, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				for _, existing := range cur {
+					if strings.EqualFold(existing.Name, sh.Name) {
+						return nil, fmt.Errorf("share %q already exists", sh.Name)
+					}
+				}
 				if _, err := s.Host.ApplyShares(ctx, cfg, append(cur, sh)); err != nil {
 					return nil, err
 				}
@@ -95,8 +123,234 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "list_users", Description: "List Samba share users.", Scope: "read", InputSchema: empty,
-			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Host.ListUsers(ctx) },
+			Name: "update_share", Description: "Update an existing SMB/NFS share with optimistic revision and share ID enforcement.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path", "revision"}, "properties": updateShareProps},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var sh domain.Share
+				if err := json.Unmarshal(args, &sh); err != nil {
+					return nil, err
+				}
+				if err := sh.Validate(); err != nil {
+					return nil, err
+				}
+				existing, err := s.Store.GetShare(ctx, sh.Name)
+				if errors.Is(err, store.ErrNotFound) {
+					return nil, fmt.Errorf("share %q not found", sh.Name)
+				}
+				if err != nil {
+					return nil, err
+				}
+				if sh.Revision != existing.Revision || (sh.ID != "" && existing.ID != "" && sh.ID != existing.ID) {
+					return nil, errors.New("share was modified or replaced since you loaded it; reload and retry")
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				cur, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				for i := range cur {
+					if strings.EqualFold(cur[i].Name, sh.Name) {
+						cur[i] = sh
+					}
+				}
+				if _, err := s.Host.ApplyShares(ctx, cfg, cur); err != nil {
+					return nil, err
+				}
+				rev := existing.Revision
+				return s.Store.UpsertShare(ctx, sh, &rev)
+			},
+		},
+		{
+			Name: "delete_share", Description: "Delete a share and apply updated SMB/NFS configs.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Name string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				cur, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				next := make([]domain.Share, 0, len(cur))
+				found := false
+				for _, sh := range cur {
+					if strings.EqualFold(sh.Name, p.Name) {
+						found = true
+						continue
+					}
+					next = append(next, sh)
+				}
+				if !found {
+					return nil, fmt.Errorf("share %q not found", p.Name)
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				res, err := s.Host.ApplyShares(ctx, cfg, next)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.Store.DeleteShare(ctx, p.Name); err != nil {
+					return nil, err
+				}
+				if s.Jobs != nil {
+					_ = s.Jobs.Reload(ctx)
+				}
+				return res, nil
+			},
+		},
+		{
+			Name: "preview_share", Description: "Validate a share and preview generated Samba and NFS configuration text.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path"}, "properties": shareProps},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var sh domain.Share
+				if err := json.Unmarshal(args, &sh); err != nil {
+					return nil, err
+				}
+				if err := sh.Validate(); err != nil {
+					return nil, err
+				}
+				list, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				replaced := false
+				for i := range list {
+					if strings.EqualFold(list[i].Name, sh.Name) {
+						list[i] = sh
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					list = append(list, sh)
+				}
+				return map[string]string{
+					"smbText": render.Samba(list),
+					"nfsText": render.Exports(list),
+				}, nil
+			},
+		},
+		{
+			Name: "apply_shares", Description: "Re-render and apply Samba and NFS configuration files from SQLite state.", Scope: "shares:write", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				shares, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return s.Host.ApplyShares(ctx, cfg, shares)
+			},
+		},
+		{
+			Name: "preview_import_shares", Description: "Inspect hand-written shares in smb.conf and /etc/exports available to import.", Scope: "shares:write", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				cur, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return s.Host.InspectImportableShares(ctx, cfg, cur)
+			},
+		},
+		{
+			Name: "import_shares", Description: "Import selected hand-written shares from smb.conf or /etc/exports into diskyard.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Names []string `json:"names"`
+				}
+				if len(args) > 0 {
+					if err := json.Unmarshal(args, &p); err != nil {
+						return nil, err
+					}
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				existing, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				avail, err := s.Host.InspectImportableShares(ctx, cfg, existing)
+				if err != nil {
+					return nil, err
+				}
+				want := make(map[string]bool, len(p.Names))
+				for _, n := range p.Names {
+					want[n] = true
+				}
+				next := append([]domain.Share(nil), existing...)
+				var added []domain.Share
+				for _, imp := range avail {
+					if len(want) > 0 && !want[imp.Share.Name] {
+						continue
+					}
+					if err := imp.Share.Validate(); err != nil {
+						continue
+					}
+					next = append(next, imp.Share)
+					added = append(added, imp.Share)
+				}
+				if len(added) == 0 {
+					return nil, errors.New("no valid shares matched for import")
+				}
+				if _, err := s.Host.ApplyShares(ctx, cfg, next); err != nil {
+					return nil, err
+				}
+				names := make([]string, 0, len(added))
+				for _, sh := range added {
+					if _, err := s.Store.UpsertShare(ctx, sh, nil); err == nil {
+						names = append(names, sh.Name)
+					}
+				}
+				return map[string]any{"imported": names}, nil
+			},
+		},
+		{
+			Name: "disconnect_share_clients", Description: "Disconnect active SMB clients on a share.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"share"}, "properties": map[string]any{
+				"share": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Share string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, s.Host.DisconnectShareClients(ctx, p.Share)
+			},
+		},
+
+		// --- Users ---
+		{
+			Name: "list_users", Description: "List Samba share users and linked SSO emails.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				users, err := s.Host.ListUsers(ctx)
+				if err != nil {
+					return nil, err
+				}
+				links, _ := s.Store.ListUserLinks(ctx)
+				for i := range users {
+					users[i].LinkedEmail = links[users[i].Name]
+				}
+				return users, nil
+			},
 		},
 		{
 			Name: "create_user", Description: "Create a new Samba share user (full admin parity over MCP).", Scope: "users:write",
@@ -112,15 +366,153 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "inspect_storage", Description: "Inspect physical disks, SMART health, and ZFS/Btrfs/mdadm/LVM pools.", Scope: "read", InputSchema: empty,
-			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Host.InspectStorage(ctx) },
+			Name: "set_user_password", Description: "Change a Samba share user's password.", Scope: "users:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "password"}, "properties": map[string]any{
+				"name": map[string]any{"type": "string"}, "password": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Name, Password string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, s.Host.SetUserPassword(ctx, p.Name, p.Password)
+			},
 		},
 		{
-			Name: "plan_storage_op", Description: "Generate a dry-run StoragePlan for create_pool, add_disk, replace_disk, wipe_disk, or scrub_pool.", Scope: "storage:write",
+			Name: "delete_user", Description: "Delete a Samba share user (refuses if still referenced by a share).", Scope: "users:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Name string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				shares, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				for _, sh := range shares {
+					if _, used := sh.SMB.Users[p.Name]; used || sh.SMB.ForceUser == p.Name {
+						return nil, fmt.Errorf("user %q is still referenced by share %q", p.Name, sh.Name)
+					}
+				}
+				if err := s.Host.DeleteUser(ctx, p.Name); err != nil {
+					return nil, err
+				}
+				_ = s.Store.DeleteUserLink(ctx, p.Name)
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+
+		// --- Folders ---
+		{
+			Name: "list_folders", Description: "List folders inside configured share roots.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"path": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Path string }
+				if len(args) > 0 {
+					if err := json.Unmarshal(args, &p); err != nil {
+						return nil, err
+					}
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				list, err := s.Host.ListFolders(ctx, cfg.ShareRoots, p.Path)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"roots": cfg.ShareRoots, "folders": list}, nil
+			},
+		},
+		{
+			Name: "create_folder", Description: "Create a directory inside an allowed share root.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"path"}, "properties": map[string]any{
+				"path":  map[string]any{"type": "string"},
+				"owner": map[string]any{"type": "string"},
+				"group": map[string]any{"type": "string"},
+				"mode":  map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Path, Owner, Group, Mode string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.Host.CreateFolder(ctx, cfg.ShareRoots, p.Path, p.Owner, p.Group, p.Mode); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+		{
+			Name: "get_folder_perms", Description: "Read owner, group, mode, and POSIX ACLs of a folder.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "required": []string{"path"}, "properties": map[string]any{
+				"path": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Path string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return s.Host.GetFolderPerms(ctx, cfg.ShareRoots, p.Path)
+			},
+		},
+		{
+			Name: "set_folder_perms", Description: "Update owner, group, mode, and POSIX ACLs of a folder.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"path"}, "properties": map[string]any{
+				"path":       map[string]any{"type": "string"},
+				"owner":      map[string]any{"type": "string"},
+				"group":      map[string]any{"type": "string"},
+				"mode":       map[string]any{"type": "string"},
+				"acl":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				"defaultAcl": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				"recursive":  map[string]any{"type": "boolean"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var req domain.SetFolderPermsRequest
+				if err := json.Unmarshal(args, &req); err != nil {
+					return nil, err
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.Host.SetFolderPerms(ctx, cfg.ShareRoots, req); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+
+		// --- Storage ---
+		{
+			Name: "inspect_storage", Description: "Inspect physical disks, SMART health, and ZFS/Btrfs/mdadm/LVM/SnapRAID/mergerfs pools.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return s.Host.InspectStorage(ctx)
+			},
+		},
+		{
+			Name: "plan_storage_op", Description: "Generate a dry-run StoragePlan for create_pool, add_disk, replace_disk, wipe_disk, scrub_pool, or sync_array.", Scope: "storage:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"action", "kind"}, "properties": map[string]any{
-				"action": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string"},
-				"pool": map[string]any{"type": "string"}, "layout": map[string]any{"type": "string"},
-				"targetMember": map[string]any{"type": "string"}, "devices": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"action":       map[string]any{"type": "string"},
+				"kind":         map[string]any{"type": "string"},
+				"pool":         map[string]any{"type": "string"},
+				"layout":       map[string]any{"type": "string"},
+				"targetMember": map[string]any{"type": "string"},
+				"devices":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"mountpoint":   map[string]any{"type": "string"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var req domain.StorageOpRequest
@@ -131,18 +523,483 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "list_jobs", Description: "List all unified protection and maintenance jobs.", Scope: "read", InputSchema: empty,
-			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Store.ListJobs(ctx) },
+			Name: "execute_storage_plan", Description: "Execute a previously planned storage operation with mandatory confirmPhrase verification.", Scope: "storage:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"planId", "confirmPhrase"}, "properties": map[string]any{
+				"planId":        map[string]any{"type": "string"},
+				"confirmPhrase": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var req domain.ExecutePlanRequest
+				if err := json.Unmarshal(args, &req); err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(req.PlanID) == "" || strings.TrimSpace(req.ConfirmPhrase) == "" {
+					return nil, errors.New("planId and confirmPhrase are required")
+				}
+				var buf bytes.Buffer
+				if err := s.Host.ExecuteStoragePlan(ctx, req, &buf); err != nil {
+					return nil, err
+				}
+				return map[string]any{"ok": true, "log": buf.String()}, nil
+			},
 		},
 		{
-			Name: "trigger_job", Description: "Trigger a job immediately by ID.", Scope: "jobs:run",
-			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{"id": map[string]any{"type": "string"}}},
+			Name: "list_remote_mounts", Description: "List remote SMB and NFS mounts from other servers.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				list, err := s.Store.ListRemoteMounts(ctx)
+				if err != nil {
+					return nil, err
+				}
+				for i := range list {
+					list[i].Mounted = s.Host.IsMounted(ctx, list[i].Mountpoint)
+					if list[i].Mounted {
+						list[i].Status = "mounted"
+					} else {
+						list[i].Status = "disconnected"
+					}
+				}
+				return list, nil
+			},
+		},
+		{
+			Name: "create_remote_mount", Description: "Add and mount a remote SMB share or NFS export.", Scope: "storage:write",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"mount":      map[string]any{"type": "object"},
+				"name":       map[string]any{"type": "string"},
+				"protocol":   map[string]any{"type": "string"},
+				"source":     map[string]any{"type": "string"},
+				"mountpoint": map[string]any{"type": "string"},
+				"username":   map[string]any{"type": "string"},
+				"options":    map[string]any{"type": "string"},
+				"password":   map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Mount      *domain.RemoteMount `json:"mount"`
+					ID         string              `json:"id"`
+					Name       string              `json:"name"`
+					Protocol   string              `json:"protocol"`
+					Source     string              `json:"source"`
+					Mountpoint string              `json:"mountpoint"`
+					Username   string              `json:"username"`
+					Options    string              `json:"options"`
+					Password   string              `json:"password"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				var m domain.RemoteMount
+				if p.Mount != nil {
+					m = *p.Mount
+				} else {
+					m = domain.RemoteMount{
+						ID:         p.ID,
+						Name:       p.Name,
+						Protocol:   p.Protocol,
+						Source:     p.Source,
+						Mountpoint: p.Mountpoint,
+						Username:   p.Username,
+						Options:    p.Options,
+					}
+				}
+				if m.ID == "" {
+					b := make([]byte, 8)
+					_, _ = rand.Read(b)
+					m.ID = hex.EncodeToString(b)
+				}
+				if err := m.Validate(); err != nil {
+					return nil, err
+				}
+				if err := s.Host.MountRemote(ctx, m, p.Password); err != nil {
+					return nil, err
+				}
+				if err := s.Store.UpsertRemoteMount(ctx, m); err != nil {
+					return nil, err
+				}
+				if p.Password != "" {
+					_ = s.Store.PutSecret(ctx, "remote_mount:"+m.ID, []byte(p.Password))
+				}
+				m.Mounted = true
+				m.Status = "mounted"
+				return m, nil
+			},
+		},
+		{
+			Name: "delete_remote_mount", Description: "Unmount and remove a remote SMB/NFS mount by ID.", Scope: "storage:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var p struct{ ID string }
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
 				}
+				list, _ := s.Store.ListRemoteMounts(ctx)
+				for _, m := range list {
+					if m.ID == p.ID {
+						_ = s.Host.UnmountRemote(ctx, m.Mountpoint)
+						break
+					}
+				}
+				if err := s.Store.DeleteRemoteMount(ctx, p.ID); err != nil {
+					return nil, err
+				}
+				_ = s.Store.DeleteSecret(ctx, "remote_mount:"+p.ID)
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+
+		// --- Protection & Jobs ---
+		{
+			Name: "list_snapshots", Description: "List ZFS/Btrfs snapshots for a share.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "required": []string{"share"}, "properties": map[string]any{
+				"share": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Share string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				sh, err := s.Store.GetShare(ctx, p.Share)
+				if err != nil {
+					return nil, err
+				}
+				return s.Host.ListSnapshots(ctx, sh.Name, sh.Path)
+			},
+		},
+		{
+			Name: "create_snapshot", Description: "Take an immediate ZFS/Btrfs snapshot of a share.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"share", "name"}, "properties": map[string]any{
+				"share": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Share    string `json:"share"`
+					Name     string `json:"name"`
+					SnapName string `json:"snapName"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				snapName := p.Name
+				if snapName == "" {
+					snapName = p.SnapName
+				}
+				sh, err := s.Store.GetShare(ctx, p.Share)
+				if err != nil {
+					return nil, err
+				}
+				return s.Host.CreateSnapshot(ctx, sh.Name, sh.Path, snapName)
+			},
+		},
+		{
+			Name: "delete_snapshot", Description: "Delete a ZFS/Btrfs snapshot of a share.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"share", "name"}, "properties": map[string]any{
+				"share": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Share    string `json:"share"`
+					Name     string `json:"name"`
+					SnapName string `json:"snapName"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				snapName := p.Name
+				if snapName == "" {
+					snapName = p.SnapName
+				}
+				sh, err := s.Store.GetShare(ctx, p.Share)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.Host.DeleteSnapshot(ctx, sh.Name, sh.Path, snapName); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+		{
+			Name: "list_cloud_remotes", Description: "List configured rclone cloud remotes.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return s.Host.ListCloudRemotes(ctx)
+			},
+		},
+		{
+			Name: "save_cloud_remote", Description: "Create or update an rclone cloud remote.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"remote":   map[string]any{"type": "object"},
+				"name":     map[string]any{"type": "string"},
+				"provider": map[string]any{"type": "string"},
+				"endpoint": map[string]any{"type": "string"},
+				"bucket":   map[string]any{"type": "string"},
+				"region":   map[string]any{"type": "string"},
+				"options":  map[string]any{"type": "object"},
+				"secret":   map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Remote   *domain.CloudRemote `json:"remote"`
+					Name     string              `json:"name"`
+					Provider string              `json:"provider"`
+					Endpoint string              `json:"endpoint"`
+					Bucket   string              `json:"bucket"`
+					Region   string              `json:"region"`
+					Options  map[string]string   `json:"options"`
+					Secret   string              `json:"secret"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				var r domain.CloudRemote
+				if p.Remote != nil {
+					r = *p.Remote
+				} else {
+					r = domain.CloudRemote{
+						Name:     p.Name,
+						Provider: p.Provider,
+						Endpoint: p.Endpoint,
+						Bucket:   p.Bucket,
+						Region:   p.Region,
+						Options:  p.Options,
+					}
+				}
+				if err := s.Host.SaveCloudRemote(ctx, r, p.Secret); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+		{
+			Name: "delete_cloud_remote", Description: "Delete an rclone cloud remote by name.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Name string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if err := s.Host.DeleteCloudRemote(ctx, p.Name); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+		{
+			Name: "list_backup_snapshots", Description: "List restic backup snapshots for a repository.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "required": []string{"repo"}, "properties": map[string]any{
+				"repo": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Repo string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				pw := ""
+				if b, err := s.Store.GetSecret(ctx, "restic:"+p.Repo); err == nil {
+					pw = string(b)
+				}
+				return s.Host.ListBackupSnapshots(ctx, p.Repo, pw)
+			},
+		},
+		{
+			Name: "restore_backup", Description: "Restore files from a restic backup snapshot side-by-side (non-destructive).", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"repo", "snapshotId", "targetDir"}, "properties": map[string]any{
+				"repo":       map[string]any{"type": "string"},
+				"snapshotId": map[string]any{"type": "string"},
+				"include":    map[string]any{"type": "string"},
+				"targetDir":  map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var req domain.BackupRestoreRequest
+				if err := json.Unmarshal(args, &req); err != nil {
+					return nil, err
+				}
+				pw := ""
+				if b, err := s.Store.GetSecret(ctx, "restic:"+req.Repo); err == nil {
+					pw = string(b)
+				}
+				var buf bytes.Buffer
+				sum, err := s.Host.RestoreBackup(ctx, req, pw, &buf)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]string{"summary": sum, "log": buf.String()}, nil
+			},
+		},
+		{
+			Name: "list_jobs", Description: "List all unified protection and maintenance jobs.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return s.Store.ListJobs(ctx)
+			},
+		},
+		{
+			Name: "create_job", Description: "Create a unified protection or maintenance job.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "kind", "spec"}, "properties": map[string]any{
+				"name":     map[string]any{"type": "string"},
+				"kind":     map[string]any{"type": "string"},
+				"schedule": map[string]any{"type": "string"},
+				"enabled":  map[string]any{"type": "boolean"},
+				"spec":     map[string]any{"type": "object"},
+				"secret":   map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Name     string          `json:"name"`
+					Kind     string          `json:"kind"`
+					Schedule string          `json:"schedule"`
+					Enabled  bool            `json:"enabled"`
+					Spec     json.RawMessage `json:"spec"`
+					Secret   string          `json:"secret"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(p.Name) == "" {
+					return nil, errors.New("job name required")
+				}
+				idBytes := make([]byte, 8)
+				_, _ = rand.Read(idBytes)
+				jobID := hex.EncodeToString(idBytes)
+				specBytes := p.Spec
+				if len(specBytes) == 0 {
+					specBytes = json.RawMessage(`{}`)
+				}
+				if p.Secret != "" {
+					secretKey := "job:" + jobID + ":secret"
+					if err := s.Store.PutSecret(ctx, secretKey, []byte(p.Secret)); err != nil {
+						return nil, err
+					}
+					var m map[string]any
+					if json.Unmarshal(specBytes, &m) == nil && m != nil {
+						m["secretName"] = secretKey
+						if b, err := json.Marshal(m); err == nil {
+							specBytes = b
+						}
+					}
+				}
+				j := domain.Job{
+					ID:       jobID,
+					Name:     strings.TrimSpace(p.Name),
+					Kind:     p.Kind,
+					Schedule: strings.TrimSpace(p.Schedule),
+					Enabled:  p.Enabled,
+					Spec:     specBytes,
+				}
+				if s.Jobs != nil {
+					if err := s.Jobs.ValidateJob(j); err != nil {
+						return nil, err
+					}
+				}
+				if err := s.Store.UpsertJob(ctx, j); err != nil {
+					return nil, err
+				}
+				if s.Jobs != nil {
+					_ = s.Jobs.Reload(ctx)
+				}
+				return s.Store.GetJob(ctx, j.ID)
+			},
+		},
+		{
+			Name: "trigger_job", Description: "Trigger a job immediately by ID.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ ID string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if s.Jobs == nil {
+					return nil, errors.New("job engine not configured")
+				}
 				return s.Jobs.Trigger(ctx, p.ID, "mcp")
+			},
+		},
+		{
+			Name: "cancel_job", Description: "Cancel a currently running job by ID.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ ID string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if s.Jobs == nil {
+					return nil, errors.New("job engine not configured")
+				}
+				return map[string]bool{"canceled": s.Jobs.Cancel(p.ID)}, nil
+			},
+		},
+		{
+			Name: "get_job_run_log", Description: "Read captured log output for a specific job run ID.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "required": []string{"runId"}, "properties": map[string]any{
+				"runId": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					RunID string `json:"runId"`
+					ID    string `json:"id"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				runID := p.RunID
+				if runID == "" {
+					runID = p.ID
+				}
+				logText, err := s.Store.GetJobRunLog(ctx, runID)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]string{"runId": runID, "log": logText}, nil
+			},
+		},
+		{
+			Name: "delete_job", Description: "Cancel if running and delete a job by ID.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ ID string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if s.Jobs != nil {
+					_ = s.Jobs.Cancel(p.ID)
+				}
+				if err := s.Store.DeleteJob(ctx, p.ID); err != nil {
+					return nil, err
+				}
+				if s.Jobs != nil {
+					_ = s.Jobs.Reload(ctx)
+				}
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+
+		// --- Observability & System ---
+		{
+			Name: "get_status", Description: "Get server status, services, and sync state.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				shares, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return s.Host.Status(ctx, cfg, shares)
+			},
+		},
+		{
+			Name: "list_clients", Description: "List active SMB and NFS connected clients.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return s.Host.ListClients(ctx)
 			},
 		},
 		{
@@ -155,43 +1012,82 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "list_clients", Description: "List active SMB and NFS connected clients.", Scope: "read", InputSchema: empty,
-			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Host.ListClients(ctx) },
-		},
-		{
-			Name: "disconnect_share_clients", Description: "Disconnect active SMB clients on a share.", Scope: "shares:write",
-			InputSchema: map[string]any{"type": "object", "required": []string{"share"}, "properties": map[string]any{"share": map[string]any{"type": "string"}}},
-			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var p struct{ Share string }
-				if err := json.Unmarshal(args, &p); err != nil {
-					return nil, err
-				}
-				return map[string]bool{"ok": true}, s.Host.DisconnectShareClients(ctx, p.Share)
-			},
-		},
-		{
-			Name: "preview_import_shares", Description: "Inspect hand-written shares in smb.conf and /etc/exports available to import.", Scope: "shares:write", InputSchema: empty,
-			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
-				cfg, _ := s.Store.GetConfig(ctx)
-				cur, _ := s.Store.ListShares(ctx)
-				return s.Host.InspectImportableShares(ctx, cfg, cur)
-			},
-		},
-		{
-			Name: "create_snapshot", Description: "Take an immediate ZFS/Btrfs snapshot of a share.", Scope: "jobs:run",
-			InputSchema: map[string]any{"type": "object", "required": []string{"share", "name"}, "properties": map[string]any{
-				"share": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"},
+			Name: "get_metrics_history", Description: "Query SQLite downsampled CPU, memory, disk, and network metrics (1h, 24h, 7d, 30d).", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"range": map[string]any{"type": "string", "enum": []string{"1h", "24h", "7d", "30d"}},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var p struct{ Share, Name string }
-				if err := json.Unmarshal(args, &p); err != nil {
-					return nil, err
+				var p struct {
+					Range string `json:"range"`
 				}
-				sh, err := s.Store.GetShare(ctx, p.Share)
+				if len(args) > 0 {
+					if err := json.Unmarshal(args, &p); err != nil {
+						return nil, err
+					}
+				}
+				if s.Metrics != nil {
+					return s.Metrics.Query(ctx, p.Range)
+				}
+				return metrics.NewCollector(s.Store, s.Host, false).Query(ctx, p.Range)
+			},
+		},
+		{
+			Name: "list_audit", Description: "Query recent entries from the SQLite audit log.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"limit": map[string]any{"type": "integer"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Limit int `json:"limit"`
+				}
+				if len(args) > 0 {
+					if err := json.Unmarshal(args, &p); err != nil {
+						return nil, err
+					}
+				}
+				return s.Store.ListAudit(ctx, p.Limit)
+			},
+		},
+		{
+			Name: "get_config", Description: "Get unified system configuration.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return s.Store.GetConfig(ctx)
+			},
+		},
+		{
+			Name: "update_config", Description: "Update unified system configuration (admin scope required).", Scope: "admin",
+			InputSchema: map[string]any{"type": "object", "required": []string{"shareRoots"}, "properties": map[string]any{
+				"shareRoots":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"shareHost":    map[string]any{"type": "string"},
+				"publicUrl":    map[string]any{"type": "string"},
+				"sambaMain":    map[string]any{"type": "string"},
+				"sambaInclude": map[string]any{"type": "string"},
+				"nfsExports":   map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				cur, err := s.Store.GetConfig(ctx)
 				if err != nil {
 					return nil, err
 				}
-				return s.Host.CreateSnapshot(ctx, sh.Name, sh.Path, p.Name)
+				if cur.Declarative {
+					return nil, errors.New("server is running in --declarative mode")
+				}
+				cfg := cur
+				if err := json.Unmarshal(args, &cfg); err != nil {
+					return nil, err
+				}
+				if len(cfg.ShareRoots) == 0 {
+					return nil, errors.New("shareRoots cannot be empty")
+				}
+				for _, r := range cfg.ShareRoots {
+					if err := domain.ValidateAbsPath(r); err != nil {
+						return nil, fmt.Errorf("invalid shareRoot: %w", err)
+					}
+				}
+				if err := s.Store.SaveConfig(ctx, cfg); err != nil {
+					return nil, err
+				}
+				return s.Store.GetConfig(ctx)
 			},
 		},
 	}
@@ -229,14 +1125,21 @@ func (s *Server) Handle(ctx context.Context, p auth.Principal, req rpcReq) rpcRe
 				continue
 			}
 			if !p.Can(t.Scope) {
+				s.recordAudit(ctx, p, "mcp."+t.Name, "", "denied", "missing scope: "+t.Scope)
 				return rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32003, Message: "missing scope: " + t.Scope}}
 			}
 			val, err := t.Call(ctx, callParams.Arguments)
 			if err != nil {
+				if t.Scope != "read" {
+					s.recordAudit(ctx, p, "mcp."+t.Name, "", "error", err.Error())
+				}
 				return rpcResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
 					"isError": true,
 					"content": []map[string]any{{"type": "text", "text": err.Error()}},
 				}}
+			}
+			if t.Scope != "read" {
+				s.recordAudit(ctx, p, "mcp."+t.Name, "", "ok", "")
 			}
 			pretty, _ := json.MarshalIndent(val, "", "  ")
 			return rpcResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
@@ -247,6 +1150,20 @@ func (s *Server) Handle(ctx context.Context, p auth.Principal, req rpcReq) rpcRe
 	default:
 		return rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32601, Message: "method not found: " + req.Method}}
 	}
+}
+
+func (s *Server) recordAudit(ctx context.Context, p auth.Principal, action, target, outcome, detail string) {
+	if s.Store == nil {
+		return
+	}
+	_ = s.Store.AppendAudit(ctx, domain.AuditEntry{
+		Actor:   p.Actor,
+		Role:    p.Role,
+		Action:  action,
+		Target:  target,
+		Outcome: outcome,
+		Detail:  detail,
+	})
 }
 
 // ServeHTTP handles POST /api/v1/mcp using the authenticated Principal from the bearer key.

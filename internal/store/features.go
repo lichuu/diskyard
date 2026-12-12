@@ -86,12 +86,18 @@ func (s *Store) ListAlertRoutes(ctx context.Context) ([]domain.AlertRoute, error
 		}
 		r.Enabled = enabled != 0
 		_ = json.Unmarshal([]byte(cfgRaw), &r.Config)
-		if s.box != nil {
-			r.HasSecret, _ = s.HasSecret(ctx, "alert_route:"+r.ID)
-		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
+	if s.box != nil {
+		for i := range out {
+			out[i].HasSecret, _ = s.HasSecret(ctx, "alert_route:"+out[i].ID)
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) UpsertAlertRoute(ctx context.Context, r domain.AlertRoute, secret string) error {
@@ -170,6 +176,10 @@ func (s *Store) ResolveMissingAlerts(ctx context.Context, activeKeys map[string]
 			resolved = append(resolved, a)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
 	now := nowUTC()
 	for i := range resolved {
 		resolved[i].ResolvedAt = now
