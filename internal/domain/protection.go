@@ -164,11 +164,48 @@ type ConnectedClient struct {
 	OpenFiles int    `json:"openFiles,omitempty"`
 }
 
-// ImportableShare is a hand-written share discovered in smb.conf or /etc/exports.
+// ImportableShare is a hand-written share discovered in smb.conf (and the
+// files it includes), /etc/exports or /etc/exports.d, mapped to a diskyard
+// share that is never more open than the original.
 type ImportableShare struct {
-	Share    Share    `json:"share"`
-	Source   string   `json:"source"` // smb.conf | /etc/exports
+	Share Share `json:"share"`
+	// Source names the files the share was read from.
+	Source string `json:"source"`
+	// Warnings list settings that were changed or not carried over in a way
+	// that leaves the share no more open than before (someone may lose
+	// access, a convenience setting is gone).
 	Warnings []string `json:"warnings,omitempty"`
+	// Restrictions list access limits of the original that the imported
+	// share would not enforce. Such a share is imported only when the
+	// request acknowledges it by name.
+	Restrictions []string `json:"restrictions,omitempty"`
+	// Unsupported, when set, says why the share cannot be imported at all.
+	Unsupported string `json:"unsupported,omitempty"`
+	// RemoveFrom lists the hand-written definitions to delete once the share
+	// is imported, so that it is not defined twice.
+	RemoveFrom []string `json:"removeFrom,omitempty"`
+}
+
+// ImportSharesRequest selects hand-written shares to import. With no Names
+// and no All nothing is imported: callers preview instead.
+type ImportSharesRequest struct {
+	Names []string `json:"names,omitempty"`
+	All   bool     `json:"all,omitempty"`
+	// Acknowledge names shares whose Restrictions the caller accepts losing;
+	// "*" acknowledges every selected share.
+	Acknowledge []string `json:"acknowledge,omitempty"`
+}
+
+// ImportSharesResult reports an import.
+type ImportSharesResult struct {
+	Imported []string `json:"imported"`
+	// Skipped lists shares an "all" import left out, with the reason.
+	Skipped []string `json:"skipped,omitempty"`
+	// Warnings repeat each imported share's warnings, prefixed by its name.
+	Warnings []string `json:"warnings,omitempty"`
+	// RemoveFrom lists the hand-written definitions now duplicated by the
+	// imported shares; delete them and reload Samba and NFS.
+	RemoveFrom []string `json:"removeFrom,omitempty"`
 }
 
 func (m *RemoteMount) Validate() error {

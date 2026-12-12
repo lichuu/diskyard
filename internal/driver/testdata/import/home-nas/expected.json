@@ -1,0 +1,497 @@
+[
+  {
+    "share": {
+      "name": "defaults",
+      "path": "/srv/defaults",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": true,
+        "clients": [
+          {
+            "host": "10.1.0.0/16",
+            "readOnly": false,
+            "squash": "root",
+            "async": true
+          },
+          {
+            "host": "10.2.0.0/16",
+            "readOnly": true,
+            "squash": "root",
+            "async": true
+          }
+        ]
+      }
+    },
+    "source": "/etc/exports",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "removeFrom": [
+      "the /srv/defaults line in /etc/exports"
+    ]
+  },
+  {
+    "share": {
+      "name": "homes",
+      "path": "",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/smb.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "unsupported": "[homes] is Samba's share of each user's home folder; diskyard shares fixed folders. It stays in smb.conf."
+  },
+  {
+    "share": {
+      "name": "krb",
+      "path": "/srv/krb",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": true,
+        "clients": [
+          {
+            "host": "*.example.com",
+            "readOnly": false,
+            "squash": "root",
+            "async": false
+          }
+        ]
+      }
+    },
+    "source": "/etc/exports",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read",
+      "client gss/krb5 is not carried over (diskyard accepts *, an address, a network or a host name; netgroups are not supported): it loses access"
+    ],
+    "restrictions": [
+      "sec=krb5p requires Kerberos for *.example.com; diskyard exports with the default sec=sys, which trusts the client's user ids"
+    ],
+    "removeFrom": [
+      "the /srv/krb line in /etc/exports"
+    ]
+  },
+  {
+    "share": {
+      "name": "media",
+      "path": "/srv/media",
+      "comment": "Films and      music",
+      "smb": {
+        "enabled": true,
+        "browseable": false,
+        "access": "secure",
+        "users": {
+          "alice": "rw"
+        },
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": true,
+        "clients": [
+          {
+            "host": "192.168.1.0/24",
+            "readOnly": false,
+            "squash": "all",
+            "anonUid": 1000,
+            "anonGid": 100,
+            "async": false
+          },
+          {
+            "host": "10.0.0.0/8",
+            "readOnly": true,
+            "squash": "none",
+            "async": true
+          }
+        ],
+        "fsid": 7
+      }
+    },
+    "source": "/etc/samba/smb.conf + /etc/exports",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read",
+      "insecure is dropped: 192.168.1.0/24 must now connect from a privileged port"
+    ],
+    "restrictions": [
+      "veto files = /*.tmp/ hides and blocks those files; without it they would be reachable"
+    ],
+    "removeFrom": [
+      "the [media] section in /etc/samba/smb.conf",
+      "the /srv/media line in /etc/exports"
+    ]
+  },
+  {
+    "share": {
+      "name": "peruser",
+      "path": "",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/smb.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "unsupported": "its path \"/srv/users/%U\" changes with who connects (Samba substitution); diskyard shares one folder"
+  },
+  {
+    "share": {
+      "name": "photos",
+      "path": "/srv/photos",
+      "smb": {
+        "enabled": true,
+        "browseable": true,
+        "access": "private",
+        "users": {
+          "erin": "rw",
+          "frank": "rw"
+        },
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/shares.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "restrictions": [
+      "the share is switched off (available = no); importing it turns it on"
+    ],
+    "removeFrom": [
+      "the [photos] section in /etc/samba/shares.conf"
+    ]
+  },
+  {
+    "share": {
+      "name": "photos-nfs",
+      "path": "/srv/photos-nfs",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": true,
+        "clients": [
+          {
+            "host": "10.0.0.0/24",
+            "readOnly": false,
+            "squash": "root",
+            "async": false
+          }
+        ]
+      }
+    },
+    "source": "/etc/exports.d/extra.exports",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "restrictions": [
+      "subtree_check stops clients of 10.0.0.0/24 from reaching files outside the exported folder on the same filesystem; diskyard exports with no_subtree_check"
+    ],
+    "removeFrom": [
+      "the /srv/photos-nfs line in /etc/exports.d/extra.exports"
+    ]
+  },
+  {
+    "share": {
+      "name": "plain",
+      "path": "/srv/plain",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": true,
+        "clients": [
+          {
+            "host": "10.0.0.1",
+            "readOnly": true,
+            "squash": "root",
+            "async": false
+          }
+        ]
+      }
+    },
+    "source": "/etc/exports",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "removeFrom": [
+      "the /srv/plain line in /etc/exports"
+    ]
+  },
+  {
+    "share": {
+      "name": "printers",
+      "path": "",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/smb.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "unsupported": "printer shares are not managed by diskyard; it stays in smb.conf"
+  },
+  {
+    "share": {
+      "name": "public",
+      "path": "/srv/public",
+      "smb": {
+        "enabled": true,
+        "browseable": true,
+        "access": "public",
+        "recycleBin": true,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/smb.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read",
+      "the recycle bin uses diskyard's own settings (.recycle/\u003cuser\u003e, keeping folders and versions); any recycle: options of the original are replaced"
+    ],
+    "removeFrom": [
+      "the [public] section in /etc/samba/smb.conf"
+    ]
+  },
+  {
+    "share": {
+      "name": "scans",
+      "path": "/srv/scans",
+      "smb": {
+        "enabled": true,
+        "browseable": true,
+        "access": "public",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/smb.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "restrictions": [
+      "hosts allow = 192.168.1.50 limits which computers may connect; diskyard has no such setting, so any computer could connect",
+      "invalid users = bob shuts those users out; diskyard's public access lets everyone in"
+    ],
+    "removeFrom": [
+      "the [scans] section in /etc/samba/smb.conf"
+    ]
+  },
+  {
+    "share": {
+      "name": "staff",
+      "path": "/srv/staff",
+      "smb": {
+        "enabled": true,
+        "browseable": true,
+        "access": "private",
+        "users": {
+          "alice": "ro"
+        },
+        "forceGroup": "staff",
+        "createMask": "0660",
+        "directoryMask": "0770",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/smb.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read",
+      "write list names @staff, which diskyard cannot list: its members only get the access listed for them one by one"
+    ],
+    "restrictions": [
+      "valid users names @staff, which diskyard cannot list (only single accounts): members not listed one by one would lose access"
+    ],
+    "removeFrom": [
+      "the [staff] section in /etc/samba/smb.conf"
+    ]
+  },
+  {
+    "share": {
+      "name": "team",
+      "path": "/srv/team",
+      "smb": {
+        "enabled": true,
+        "browseable": true,
+        "access": "private",
+        "users": {
+          "alice": "rw",
+          "bob": "rw",
+          "carol": "rw",
+          "dave": "rw",
+          "erin": "rw"
+        },
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false,
+        "extra": {
+          "inherit permissions": "yes",
+          "wide links": "no"
+        }
+      },
+      "nfs": {
+        "enabled": true,
+        "clients": [
+          {
+            "host": "10.0.0.0/24",
+            "readOnly": false,
+            "squash": "root",
+            "async": false
+          }
+        ]
+      }
+    },
+    "source": "/etc/samba/smb.conf + /etc/exports",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read",
+      "any signed-in user could connect; diskyard lists the Samba accounts that exist now (alice bob carol dave erin), so accounts added later will need to be added to the share"
+    ],
+    "removeFrom": [
+      "the [team] section in /etc/samba/smb.conf",
+      "the /srv/team line in /etc/exports"
+    ]
+  },
+  {
+    "share": {
+      "name": "timemachine",
+      "path": "/srv/tm",
+      "smb": {
+        "enabled": true,
+        "browseable": true,
+        "access": "private",
+        "users": {
+          "carol": "rw"
+        },
+        "recycleBin": false,
+        "timeMachine": true,
+        "timeMachineMaxGb": 1024,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": false
+      }
+    },
+    "source": "/etc/samba/smb.conf",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "removeFrom": [
+      "the [timemachine] section in /etc/samba/smb.conf"
+    ]
+  },
+  {
+    "share": {
+      "name": "with-space",
+      "path": "/srv/with space",
+      "smb": {
+        "enabled": false,
+        "browseable": false,
+        "access": "",
+        "recycleBin": false,
+        "timeMachine": false,
+        "windowsAcls": false,
+        "audit": false
+      },
+      "nfs": {
+        "enabled": true,
+        "clients": [
+          {
+            "host": "*",
+            "readOnly": true,
+            "squash": "root",
+            "async": false
+          }
+        ]
+      }
+    },
+    "source": "/etc/exports",
+    "warnings": [
+      "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read"
+    ],
+    "removeFrom": [
+      "the /srv/with space line in /etc/exports"
+    ]
+  }
+]

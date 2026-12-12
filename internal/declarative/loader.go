@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 
@@ -29,6 +30,9 @@ type DeclarativeFile struct {
 	Jobs         []domain.Job         `json:"jobs,omitempty"`
 	AlertRoutes  []domain.AlertRoute  `json:"alertRoutes,omitempty"`
 	RemoteMounts []domain.RemoteMount `json:"remoteMounts,omitempty"`
+	// Source is the file the configuration was read from (DecodeFile sets
+	// it). Refusals to edit a managed object name it.
+	Source string `json:"-"`
 }
 
 // Summary reports what Apply changed when reconciling SQLite and host state.
@@ -77,6 +81,10 @@ func DecodeFile(path string) (DeclarativeFile, error) {
 	if err != nil {
 		return DeclarativeFile{}, fmt.Errorf("declarative config %q: %w", path, err)
 	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	decl.Source = path
 	return decl, nil
 }
 
@@ -301,6 +309,8 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		return Summary{}, errors.New("share host cannot be nil")
 	}
 	var summary Summary
+	// Apply is the one writer allowed to change the objects it manages.
+	ctx = store.WithDeclarativeApply(ctx)
 
 	// Validate everything against the configuration this apply produces
 	// before the database or the host is touched.
@@ -324,6 +334,12 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 			return summary, fmt.Errorf("refusing to replace the host's shares: %w; or set \"prune\": true to make this file replace them", err)
 		}
 		return summary, err
+	}
+
+	// Record what the file manages, so the web API, MCP and the CLI refuse to
+	// change those objects (the next start would undo the change).
+	if err := st.SetDeclarativeLock(ctx, decl.lock()); err != nil {
+		return summary, fmt.Errorf("record declarative lock: %w", err)
 	}
 
 	// 1. Reconcile unified system config and enforce Declarative = true lock.
@@ -602,4 +618,26 @@ func normalizeShareForCompare(s domain.Share) domain.Share {
 		out.NFS.Clients = nil
 	}
 	return out
+}
+
+// lock lists what the file manages.
+func (d *DeclarativeFile) lock() *store.DeclarativeLock {
+	src := d.Source
+	if src == "" {
+		src = "(declarative config)"
+	}
+	l := &store.DeclarativeLock{Source: src, Prune: d.Prune}
+	for _, sh := range d.Shares {
+		l.Shares = append(l.Shares, sh.Name)
+	}
+	for _, j := range d.Jobs {
+		l.Jobs = append(l.Jobs, j.ID)
+	}
+	for _, r := range d.AlertRoutes {
+		l.AlertRoutes = append(l.AlertRoutes, r.ID)
+	}
+	for _, m := range d.RemoteMounts {
+		l.RemoteMounts = append(l.RemoteMounts, m.ID)
+	}
+	return l
 }

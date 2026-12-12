@@ -47,6 +47,9 @@ func (s *Store) ListRemoteMounts(ctx context.Context) ([]domain.RemoteMount, err
 }
 
 func (s *Store) UpsertRemoteMount(ctx context.Context, m domain.RemoteMount) error {
+	if err := s.CheckDeclarative(ctx, DeclRemoteMount, m.ID); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO remote_mounts(id, name, protocol, source, mountpoint, username, options, updated_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
@@ -67,6 +70,9 @@ func (s *Store) TryMountOperation(id string) (release func(), ok bool) {
 }
 
 func (s *Store) DeleteRemoteMount(ctx context.Context, id string, unmount func(context.Context, string) error) error {
+	if err := s.CheckDeclarative(ctx, DeclRemoteMount, id); err != nil {
+		return err
+	}
 	release, ok := s.TryMountOperation(id)
 	if !ok {
 		return errors.New("mount operation in progress; retry shortly")
@@ -142,6 +148,9 @@ func (s *Store) ListAlertRoutes(ctx context.Context) ([]domain.AlertRoute, error
 }
 
 func (s *Store) UpsertAlertRoute(ctx context.Context, r domain.AlertRoute, secret string) error {
+	if err := s.CheckDeclarative(ctx, DeclAlertRoute, r.ID); err != nil {
+		return err
+	}
 	cfgRaw, _ := json.Marshal(r.Config)
 	enabled := 0
 	if r.Enabled {
@@ -164,6 +173,9 @@ func (s *Store) UpsertAlertRoute(ctx context.Context, r domain.AlertRoute, secre
 }
 
 func (s *Store) DeleteAlertRoute(ctx context.Context, id string) error {
+	if err := s.CheckDeclarative(ctx, DeclAlertRoute, id); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM alert_routes WHERE id = ?`, id)
 	if err != nil {
 		return err

@@ -32,6 +32,10 @@ type Server struct {
 	Alerts  *alerts.Engine
 	Metrics *metrics.Collector
 	Version string
+	// API, when set, serves the HTTP API in-process as the given principal
+	// (web.Server.LocalHandler). Tools whose logic lives in an HTTP route call
+	// that route through it, so scopes, validation and audit are the same.
+	API func(auth.Principal) http.Handler
 }
 
 type rpcReq struct {
@@ -61,7 +65,7 @@ type toolDef struct {
 	Call        func(ctx context.Context, args json.RawMessage) (any, error) `json:"-"`
 }
 
-func (s *Server) tools() []toolDef {
+func (s *Server) baseTools() []toolDef {
 	empty := map[string]any{"type": "object", "properties": map[string]any{}}
 	shareProps := map[string]any{
 		"id":      map[string]any{"type": "string"},
@@ -105,21 +109,28 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "update_share", Description: "Update an existing SMB/NFS share with optimistic revision and share ID enforcement.", Scope: "shares:write",
-			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path", "id", "revision"}, "properties": updateShareProps},
+			Name: "update_share", Description: "Update an existing SMB/NFS share with optimistic revision and share ID enforcement. disconnect: true closes the share's SMB sessions after saving, so the change applies to everyone at once (Samba applies it only to new connections).", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path", "id", "revision"}, "properties": withDisconnect(updateShareProps)},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var sh domain.Share
 				if err := json.Unmarshal(args, &sh); err != nil {
 					return nil, err
 				}
 				saved, _, err := s.Store.SaveShare(ctx, s.Host, sh, false)
-				return saved, err
+				if err != nil {
+					return nil, err
+				}
+				if err := s.disconnectIfAsked(ctx, args, saved.Name); err != nil {
+					return nil, err
+				}
+				return saved, nil
 			},
 		},
 		{
-			Name: "delete_share", Description: "Delete a share and apply updated SMB/NFS configs.", Scope: "shares:write",
+			Name: "delete_share", Description: "Delete a share and apply updated SMB/NFS configs. disconnect: true closes the share's SMB sessions afterwards.", Scope: "shares:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "id", "revision"}, "properties": map[string]any{
 				"name": updateShareProps["name"], "id": updateShareProps["id"], "revision": updateShareProps["revision"],
+				"disconnect": map[string]any{"type": "boolean"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var sh domain.Share
@@ -128,6 +139,9 @@ func (s *Server) tools() []toolDef {
 				}
 				res, err := s.Store.DeleteShare(ctx, s.Host, sh)
 				if err != nil {
+					return nil, err
+				}
+				if err := s.disconnectIfAsked(ctx, args, sh.Name); err != nil {
 					return nil, err
 				}
 				if s.Jobs != nil {
@@ -191,24 +205,20 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "import_shares", Description: "Import selected hand-written shares from smb.conf or /etc/exports into diskyard.", Scope: "shares:write",
+			Name: "import_shares", Description: "Import the named hand-written shares from smb.conf or /etc/exports (or all with all: true). Names nothing: imports nothing. A share whose restrictions (access limits diskyard cannot keep) are listed by preview_import_shares is imported only when named in acknowledge.", Scope: "shares:write",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-				"names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"names":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"all":         map[string]any{"type": "boolean"},
+				"acknowledge": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var p struct {
-					Names []string `json:"names"`
-				}
+				var req domain.ImportSharesRequest
 				if len(args) > 0 {
-					if err := json.Unmarshal(args, &p); err != nil {
+					if err := json.Unmarshal(args, &req); err != nil {
 						return nil, err
 					}
 				}
-				names, err := s.Store.ImportShares(ctx, s.Host, p.Names)
-				if err != nil {
-					return nil, err
-				}
-				return map[string]any{"imported": names}, nil
+				return s.Store.ImportShares(ctx, s.Host, req)
 			},
 		},
 		{
@@ -1012,7 +1022,7 @@ func (s *Server) Handle(ctx context.Context, p auth.Principal, req rpcReq) rpcRe
 				s.recordAudit(ctx, p, "mcp."+t.Name, "", "denied", "missing scope: "+t.Scope)
 				return rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32003, Message: "missing scope: " + t.Scope}}
 			}
-			val, err := t.Call(ctx, callParams.Arguments)
+			val, err := t.Call(withPrincipal(ctx, p), callParams.Arguments)
 			if err != nil {
 				if t.Scope != "read" {
 					s.recordAudit(ctx, p, "mcp."+t.Name, "", "error", err.Error())

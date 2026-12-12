@@ -26,7 +26,6 @@ import (
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/jobs"
-	"diskyard/internal/mcp"
 	"diskyard/internal/metrics"
 	"diskyard/internal/store"
 	"diskyard/internal/web"
@@ -150,16 +149,11 @@ func main() {
 				return err
 			}
 			defer st.Close()
+			// Built through the web server so tools that wrap an HTTP route
+			// reach it in-process (same scopes, validation and audit).
 			ev := web.NewEventBroker()
-			srv := &mcp.Server{
-				Store:   st,
-				Host:    host,
-				Jobs:    jobs.NewEngine(st, host, ev.Publish),
-				Alerts:  alerts.NewEngine(st, host, ev.Publish),
-				Metrics: metrics.NewCollector(st, host, false),
-				Version: version,
-			}
-			return srv.ServeStdio(cmd.Context(), os.Stdin, os.Stdout, allowChanges)
+			srv := web.NewServer(st, host, auth.NewManager(st), jobs.NewEngine(st, host, ev.Publish), alerts.NewEngine(st, host, ev.Publish), metrics.NewCollector(st, host, false), ev, version, "linux", false)
+			return srv.MCP.ServeStdio(cmd.Context(), os.Stdin, os.Stdout, allowChanges)
 		},
 	}
 	mcpCmd.Flags().BoolVar(&allowChanges, "allow-changes", false, "Allow mutating MCP tools (default read-only)")
@@ -396,6 +390,9 @@ func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost)
 // unlocks config edits again instead of leaving them locked for good.
 func applyDeclarativeStartup(ctx context.Context, st *store.Store, host store.ShareHost, path string, lock bool) error {
 	if path == "" {
+		if err := st.SetDeclarativeLock(ctx, nil); err != nil {
+			return fmt.Errorf("clear declarative lock: %w", err)
+		}
 		cfg, err := st.GetConfig(ctx)
 		if err != nil {
 			return fmt.Errorf("read config: %w", err)

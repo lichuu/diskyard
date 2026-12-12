@@ -1,0 +1,1 @@
+/srv/photos-nfs 10.0.0.0/24(rw,subtree_check)

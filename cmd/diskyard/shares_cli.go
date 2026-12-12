@@ -18,10 +18,10 @@ import (
 
 	"diskyard/internal/agent"
 	"diskyard/internal/domain"
-	"diskyard/internal/render"
 	"diskyard/internal/store"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 const defaultAPIURL = "http://127.0.0.1:8480"
@@ -31,10 +31,10 @@ type cliClientOpts struct {
 	baseURL string
 	token   string
 	asJSON  bool
-	// local, when set, serves share mutations straight from the database and
-	// the host agent (like the operational `share list`/`rm` commands) unless
-	// --url, --token, DISKYARD_URL or DISKYARD_TOKEN asks for the API.
-	local shareBackend
+	// local, when set, serves requests in this process through the API's
+	// own routes (see localTransport) unless --url, --token, DISKYARD_URL or
+	// DISKYARD_TOKEN asks for a running server.
+	local *localTransport
 }
 
 // shareBackend is where share create/edit/delete/preview go: the HTTP API or
@@ -47,9 +47,6 @@ type shareBackend interface {
 }
 
 func (o *cliClientOpts) backend(cmd *cobra.Command) shareBackend {
-	if o.local != nil && !o.hasExplicitAPI(cmd) {
-		return o.local
-	}
 	return o.resolve(cmd)
 }
 
@@ -70,88 +67,6 @@ func (c *apiClient) deleteShare(ctx context.Context, sh domain.Share) (domain.Ap
 	return res, err
 }
 
-// localShares runs share changes through the same store calls the API uses
-// (validation, optimistic revision check, host apply with rollback).
-type localShares struct{ op cliOpener }
-
-func (l localShares) findShare(ctx context.Context, name string) (domain.Share, error) {
-	st, err := l.op.openStore()
-	if err != nil {
-		return domain.Share{}, err
-	}
-	defer st.Close()
-	sh, err := st.GetShare(ctx, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return domain.Share{}, fmt.Errorf("share %q not found", name)
-	}
-	return sh, err
-}
-
-func (l localShares) previewShare(ctx context.Context, sh domain.Share) (sharePreviewResponse, error) {
-	if err := sh.Validate(); err != nil {
-		return sharePreviewResponse{}, err
-	}
-	st, err := l.op.openStore()
-	if err != nil {
-		return sharePreviewResponse{}, err
-	}
-	defer st.Close()
-	list, err := st.ListShares(ctx)
-	if err != nil {
-		return sharePreviewResponse{}, err
-	}
-	replaced := false
-	for i := range list {
-		if strings.EqualFold(list[i].Name, sh.Name) {
-			list[i] = sh
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		list = append(list, sh)
-	}
-	return sharePreviewResponse{SMBText: render.Samba(list), NFSText: render.Exports(list)}, nil
-}
-
-func (l localShares) saveShare(ctx context.Context, sh domain.Share, create bool) (shareMutationResponse, error) {
-	st, host, err := l.op.openAll()
-	if err != nil {
-		return shareMutationResponse{}, err
-	}
-	defer st.Close()
-	saved, res, err := st.SaveShare(ctx, host, sh, create)
-	if err != nil {
-		return shareMutationResponse{}, localShareError(err)
-	}
-	return shareMutationResponse{Share: saved, Warnings: res.Warnings}, nil
-}
-
-func (l localShares) deleteShare(ctx context.Context, sh domain.Share) (domain.ApplyResult, error) {
-	st, host, err := l.op.openAll()
-	if err != nil {
-		return domain.ApplyResult{}, err
-	}
-	defer st.Close()
-	res, err := st.DeleteShare(ctx, host, sh)
-	return res, localShareError(err)
-}
-
-func localShareError(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, store.ErrNotFound):
-		return errors.New("share not found")
-	case errors.Is(err, store.ErrConflict):
-		return errors.New("share already exists")
-	case errors.Is(err, store.ErrStale):
-		return errors.New("share was modified or replaced; reload and retry")
-	default:
-		return err
-	}
-}
-
 func bindClientFlags(cmd *cobra.Command, opts *cliClientOpts) {
 	cmd.PersistentFlags().StringVar(&opts.baseURL, "url", "", "Diskyard API base URL (overrides DISKYARD_URL, default http://127.0.0.1:8480)")
 	cmd.PersistentFlags().StringVar(&opts.token, "token", "", "Diskyard API bearer token (overrides DISKYARD_TOKEN)")
@@ -159,6 +74,9 @@ func bindClientFlags(cmd *cobra.Command, opts *cliClientOpts) {
 }
 
 func (o *cliClientOpts) resolve(cmd *cobra.Command) *apiClient {
+	if o.local != nil && !o.hasExplicitAPI(cmd) {
+		return o.local.client()
+	}
 	baseURL := strings.TrimSpace(o.baseURL)
 	if baseURL == "" && cmd != nil {
 		if f := cmd.Flags().Lookup("url"); f != nil && f.Value.String() != "" {
@@ -223,6 +141,9 @@ type apiClient struct {
 	baseURL string
 	token   string
 	http    *http.Client
+	// local is set when the requests are served in this process; errors then
+	// read as the command's own, not as a failed HTTP request.
+	local bool
 }
 
 type apiError struct {
@@ -270,6 +191,9 @@ func (c *apiClient) doJSON(ctx context.Context, method, path string, reqBody, re
 	}
 	if resp.StatusCode >= 400 {
 		detail := parseAPIErrorDetail(raw)
+		if c.local && detail != "" {
+			return errors.New(detail)
+		}
 		return &apiError{Status: resp.StatusCode, Detail: detail}
 	}
 	if respOut != nil && len(bytes.TrimSpace(raw)) > 0 {
@@ -442,9 +366,21 @@ type shareFlagValues struct {
 	audit            bool
 	forceUser        string
 	forceGroup       string
-	nfsEnabled       bool
 	nfsClients       []string
 	dryRun           bool
+	// V1 flags (see applyV1ExtraFlags).
+	nfsV1            []string
+	noNFS            bool
+	noSMB            bool
+	nfsSnapshots     bool
+	hidden           bool
+	createMask       string
+	directoryMask    string
+	previousVersions bool
+	options          []string
+	noOptions        []string
+	disconnect       bool
+	fromJSON         string
 }
 
 func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate bool) {
@@ -466,11 +402,27 @@ func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate boo
 	cmd.Flags().BoolVar(&v.audit, "audit", false, "Enable Samba full_audit logging")
 	cmd.Flags().StringVar(&v.forceUser, "force-user", "", "Force SMB operations to run as this Unix user")
 	cmd.Flags().StringVar(&v.forceGroup, "force-group", "", "Force SMB operations to run as this Unix group")
-	cmd.Flags().BoolVar(&v.nfsEnabled, "nfs", false, "Enable NFS export")
+	cmd.Flags().StringArrayVar(&v.nfsV1, "nfs", nil, "Export over NFS to CLIENT[,ro][,squash=all|root|none][,async][,anonuid=N][,anongid=N] (repeatable; on edit, replaces the client list)")
 	cmd.Flags().StringSliceVar(&v.nfsClients, "nfs-client", nil, "NFS client spec <host>[:ro|rw[:root|none|all]] (repeatable)")
 	cmd.Flags().BoolVar(&v.dryRun, "dry-run", false, "Preview rendered Samba and NFS config without applying changes")
-	if isCreate {
-		_ = cmd.MarkFlagRequired("path")
+	cmd.Flags().BoolVar(&v.noSMB, "no-smb", false, "Do not share over SMB")
+	cmd.Flags().BoolVar(&v.nfsSnapshots, "nfs-snapshots", false, "Let NFS clients browse snapshots (not available in diskyard 2)")
+	cmd.Flags().BoolVar(&v.hidden, "hidden", false, "Hide from network browsing (--hidden=false shows it)")
+	cmd.Flags().StringVar(&v.createMask, "create-mask", "", "Mode for new files, e.g. 0664 (\"\" clears)")
+	cmd.Flags().StringVar(&v.directoryMask, "directory-mask", "", "Mode for new folders, e.g. 0775 (\"\" clears)")
+	cmd.Flags().BoolVar(&v.previousVersions, "previous-versions", false, "Show snapshots as Windows Previous Versions")
+	cmd.Flags().StringArrayVar(&v.options, "option", nil, "Extra Samba option NAME=VALUE (repeatable; adds or replaces)")
+	cmd.Flags().StringVar(&v.fromJSON, "from-json", "", "The whole share as API JSON (- for stdin); not with other flags")
+	cmd.Flags().SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		if name == "recycle-bin" { // V1 spelling
+			name = "recycle"
+		}
+		return pflag.NormalizedName(name)
+	})
+	if !isCreate {
+		cmd.Flags().BoolVar(&v.noNFS, "no-nfs", false, "Stop exporting over NFS")
+		cmd.Flags().StringArrayVar(&v.noOptions, "no-option", nil, "Remove an extra Samba option (repeatable)")
+		cmd.Flags().BoolVar(&v.disconnect, "disconnect", false, "Close the share's SMB sessions after saving, so the change applies to everyone now")
 	}
 }
 
@@ -537,6 +489,16 @@ func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 		Short:   "Create an SMB/NFS share (supports --dry-run preview)",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if v.fromJSON != "" {
+				sh, err := readShareJSON(cmd, v.fromJSON, args[0])
+				if err != nil {
+					return err
+				}
+				return createShare(cmd, opts, v, sh)
+			}
+			if v.path == "" {
+				return errors.New(`required flag "path" not set`)
+			}
 			if err := applyV1ShareFlags(cmd, v, true); err != nil {
 				return err
 			}
@@ -548,10 +510,7 @@ func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			nfsEnabled := v.nfsEnabled
-			if len(nfsClients) > 0 && !cmd.Flags().Changed("nfs") {
-				nfsEnabled = true
-			}
+			nfsEnabled := len(nfsClients) > 0
 
 			sh := domain.Share{
 				Name:    args[0],
@@ -576,35 +535,40 @@ func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 					Clients: nfsClients,
 				},
 			}
-			if err := sh.Validate(); err != nil {
+			if err := applyV1ExtraFlags(cmd, v, &sh); err != nil {
 				return err
 			}
-
-			backend := opts.backend(cmd)
-			if v.dryRun {
-				preview, err := backend.previewShare(cmd.Context(), sh)
-				if err != nil {
-					return err
-				}
-				return printSharePreview(cmd.OutOrStdout(), preview, opts.wantJSON(cmd))
-			}
-
-			res, err := backend.saveShare(cmd.Context(), sh, true)
-			if err != nil {
-				return err
-			}
-			if opts.wantJSON(cmd) {
-				return writeJSONOut(cmd.OutOrStdout(), res)
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created share %s (%s) [id=%s revision=%d]\n", res.Share.Name, res.Share.Path, res.Share.ID, res.Share.Revision)
-			for _, w := range res.Warnings {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", w)
-			}
-			return err
+			return createShare(cmd, opts, v, sh)
 		},
 	}
 	bindShareMutationFlags(cmd, v, true)
 	return cmd
+}
+
+func createShare(cmd *cobra.Command, opts *cliClientOpts, v *shareFlagValues, sh domain.Share) error {
+	if err := sh.Validate(); err != nil {
+		return err
+	}
+	backend := opts.backend(cmd)
+	if v.dryRun {
+		preview, err := backend.previewShare(cmd.Context(), sh)
+		if err != nil {
+			return err
+		}
+		return printSharePreview(cmd.OutOrStdout(), preview, opts.wantJSON(cmd))
+	}
+	res, err := backend.saveShare(cmd.Context(), sh, true)
+	if err != nil {
+		return err
+	}
+	if opts.wantJSON(cmd) {
+		return writeJSONOut(cmd.OutOrStdout(), res)
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created share %s (%s) [id=%s revision=%d]\n", res.Share.Name, res.Share.Path, res.Share.ID, res.Share.Revision)
+	for _, w := range res.Warnings {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", w)
+	}
+	return err
 }
 
 func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
@@ -684,8 +648,16 @@ func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 					sh.NFS.Enabled = len(nfsClients) > 0
 				}
 			}
-			if f.Changed("nfs") {
-				sh.NFS.Enabled = v.nfsEnabled
+			if err := applyV1ExtraFlags(cmd, v, &sh); err != nil {
+				return err
+			}
+			if v.fromJSON != "" {
+				whole, err := readShareJSON(cmd, v.fromJSON, sh.Name)
+				if err != nil {
+					return err
+				}
+				whole.ID, whole.Name, whole.Revision = sh.ID, sh.Name, sh.Revision
+				sh = whole
 			}
 
 			if err := sh.Validate(); err != nil {
@@ -704,6 +676,11 @@ func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if v.disconnect {
+				if err := opts.resolve(cmd).disconnectShare(cmd.Context(), res.Share.Name); err != nil {
+					return fmt.Errorf("share saved, but closing its SMB sessions failed: %w", err)
+				}
+			}
 			if opts.wantJSON(cmd) {
 				return writeJSONOut(cmd.OutOrStdout(), res)
 			}
@@ -719,19 +696,37 @@ func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 }
 
 func newShareDeleteCmd(opts *cliClientOpts) *cobra.Command {
-	return &cobra.Command{
-		Use:   "delete <name>",
-		Short: "Delete a share (fetches current id and revision automatically)",
-		Args:  cobra.ExactArgs(1),
+	var (
+		disconnect bool
+		wantID     string
+		wantRev    int64
+	)
+	cmd := &cobra.Command{
+		Use:     "delete <name>",
+		Aliases: []string{"rm"},
+		Short:   "Delete a share (fetches current id and revision automatically)",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			backend := opts.backend(cmd)
 			sh, err := backend.findShare(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
+			// --id/--revision pin the version being deleted, as before.
+			if cmd.Flags().Changed("id") {
+				sh.ID = wantID
+			}
+			if cmd.Flags().Changed("revision") {
+				sh.Revision = wantRev
+			}
 			res, err := backend.deleteShare(cmd.Context(), sh)
 			if err != nil {
 				return err
+			}
+			if disconnect {
+				if err := opts.resolve(cmd).disconnectShare(cmd.Context(), sh.Name); err != nil {
+					return fmt.Errorf("share deleted, but closing its SMB sessions failed: %w", err)
+				}
 			}
 			if opts.wantJSON(cmd) {
 				return writeJSONOut(cmd.OutOrStdout(), res)
@@ -743,6 +738,10 @@ func newShareDeleteCmd(opts *cliClientOpts) *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&disconnect, "disconnect", false, "Close the share's SMB sessions after deleting it")
+	cmd.Flags().StringVar(&wantID, "id", "", "Delete only if the share still has this ID")
+	cmd.Flags().Int64Var(&wantRev, "revision", 0, "Delete only if the share is still at this revision")
+	return cmd
 }
 
 func printSharePreview(w io.Writer, preview sharePreviewResponse, asJSON bool) error {
@@ -953,7 +952,7 @@ func attachShareCompat(root *cobra.Command, op *cliOpener) {
 	ensureAlias(existing, "shares")
 	opts := &cliClientOpts{}
 	if op != nil {
-		opts.local = localShares{op: *op}
+		opts.local = newLocalTransport(*op)
 	}
 	bindMissingClientFlags(existing, opts)
 
@@ -1004,28 +1003,11 @@ func attachSnapshotCompat(root *cobra.Command) {
 		existing.AddCommand(newSnapshotListCmd(opts))
 	}
 	if findSubcommand(existing, "create") == nil {
-		existing.AddCommand(withLocalFallback(newSnapshotCreateCmd(opts), findSubcommand(existing, "take"), opts))
+		existing.AddCommand(newSnapshotCreateCmd(opts))
 	}
 	if findSubcommand(existing, "delete") == nil {
-		existing.AddCommand(withLocalFallback(newSnapshotDeleteCmd(opts), findSubcommand(existing, "rm"), opts))
+		existing.AddCommand(newSnapshotDeleteCmd(opts))
 	}
-}
-
-// withLocalFallback makes an API-backed compat command run the local
-// operational command it mirrors unless the API was asked for explicitly.
-func withLocalFallback(apiCmd, localCmd *cobra.Command, opts *cliClientOpts) *cobra.Command {
-	if localCmd == nil || localCmd.RunE == nil {
-		return apiCmd
-	}
-	httpRun := apiCmd.RunE
-	localRun := localCmd.RunE
-	apiCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if opts.hasExplicitAPI(cmd) {
-			return httpRun(cmd, args)
-		}
-		return localRun(cmd, args)
-	}
-	return apiCmd
 }
 
 // NewSnapshotCompatCommand returns the V1-compatible `snapshot` command tree

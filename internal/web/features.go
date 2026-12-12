@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
@@ -580,37 +581,30 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		OperationID: "importShares",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/shares/import",
-		Summary:     "Import selected hand-written shares into diskyard",
+		Summary:     "Import the named hand-written shares (or all with all: true); a share whose access limits diskyard cannot keep must be acknowledged by name",
 		Tags:        []string{"Shares"},
 	}, func(ctx context.Context, in *struct {
-		Body struct {
-			Names []string `json:"names"`
-		}
+		Body domain.ImportSharesRequest
 	}) (*struct {
-		Body struct {
-			Imported []string `json:"imported"`
-		}
+		Body domain.ImportSharesResult
 	}, error) {
 		p, err := requireScope(ctx, "shares:write")
 		if err != nil {
 			return nil, err
 		}
-		names, err := s.Store.ImportShares(ctx, s.Host, in.Body.Names)
+		res, err := s.Store.ImportShares(ctx, s.Host, in.Body)
 		if err != nil {
-			if errors.Is(err, store.ErrMigrationRequired) {
+			s.audit(ctx, p, "share.import", strings.Join(in.Body.Names, ","), "error", err.Error())
+			if errors.Is(err, store.ErrMigrationRequired) || errors.Is(err, store.ErrDeclarative) {
 				return nil, huma.Error409Conflict(err.Error())
 			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		s.audit(ctx, p, "share.import", "", "ok", "")
+		s.audit(ctx, p, "share.import", strings.Join(res.Imported, ","), "ok", strings.Join(res.Warnings, "; "))
 		s.Events.Publish("shares")
-		out := &struct {
-			Body struct {
-				Imported []string `json:"imported"`
-			}
-		}{}
-		out.Body.Imported = names
-		return out, nil
+		return &struct {
+			Body domain.ImportSharesResult
+		}{Body: res}, nil
 	})
 
 	// --- SQLite Time-Series Metrics History ---

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -111,6 +110,9 @@ func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, 
 			sh.Name = cur.Name
 			warn = warn && !cur.SMB.TimeMachine
 		}
+		if err := s.declarativeAllowsTx(ctx, tx, sh.Name); err != nil {
+			return err
+		}
 		if err := s.writeShare(ctx, tx, &sh, create); err != nil {
 			return err
 		}
@@ -175,6 +177,9 @@ func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share
 		if err != nil {
 			return err
 		}
+		if err := s.declarativeAllowsTx(ctx, tx, cur.Name); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name=?`, sh.Name); err != nil {
 			return err
 		}
@@ -189,32 +194,3 @@ func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share
 	})
 }
 
-func (s *Store) ImportShares(ctx context.Context, host ShareHost, names []string) ([]string, error) {
-	var imported []string
-	_, err := s.changeShares(ctx, host, func(tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
-		avail, err := host.InspectImportableShares(ctx, cfg, shares)
-		if err != nil {
-			return err
-		}
-		for _, imp := range avail {
-			if len(names) > 0 && !slices.Contains(names, imp.Share.Name) {
-				continue
-			}
-			if err := s.writeShare(ctx, tx, &imp.Share, true); err != nil {
-				return err
-			}
-			if err := s.recordShareHistoryTx(ctx, tx, imp.Share, "import", actorFromContext(ctx)); err != nil {
-				return err
-			}
-			imported = append(imported, imp.Share.Name)
-		}
-		if len(imported) == 0 {
-			return errors.New("no valid shares matched for import")
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return imported, nil
-}
