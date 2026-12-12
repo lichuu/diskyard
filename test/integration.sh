@@ -93,6 +93,8 @@ export RESTIC_REPOSITORY=/srv/backups/repo
 export RESTIC_PASSWORD=restic-test-pw
 restic init >/dev/null
 echo "hello docs" > /srv/docs/a.txt
+mkdir -p "/srv/docs/sub dir"
+head -c 300000 /dev/urandom > "/srv/docs/sub dir/odd [1]*.bin"
 echo "hello media" > /srv/media/b.txt
 
 J1=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
@@ -116,16 +118,54 @@ test "$SNAP_J2" = "1"
 test "$SNAP_J1" = "1"
 echo "✓ Real end-to-end restic backup via API + per-job tag retention isolation verified (J1=$SNAP_J1, J2=$SNAP_J2)"
 
-# 10a. REAL end-to-end recovery THROUGH Diskyard's HTTP API (list snapshots + side-by-side restore + byte-for-byte cmp!)
-SNAP_ID=$(curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/backups/snapshots?repo=/srv/backups/repo" | jq -r '.snapshots[] | select(.paths | index("/srv/docs")) | .id' | head -n1)
+# 10a. REAL end-to-end recovery THROUGH Diskyard's HTTP API: list the job's
+#      snapshots, browse one folder at a time, restore single files in the
+#      background (as runs of the job), byte-for-byte; in place only when confirmed.
+wait_run() { # job run -> final status
+  local status i
+  for i in $(seq 1 300); do
+    status=$(curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$1/runs" | jq -r --arg id "$2" '.runs[] | select(.id==$id) | .status')
+    [[ "$status" != running && -n "$status" ]] && break
+    sleep 0.1
+  done
+  echo "$status"
+}
+SNAP_ID=$(curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups" | jq -r '.snapshots[] | select(.paths | index("/srv/docs")) | .id' | head -n1)
 test -n "$SNAP_ID"
-RESTORE_OUT=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
-  -d "{\"repo\":\"/srv/backups/repo\",\"snapshotId\":\"$SNAP_ID\",\"targetDir\":\"/srv/backups\"}" \
-  http://127.0.0.1:8480/api/v1/backups/restore)
-RESTORED_FILE=$(find /srv/backups/diskyard-restore-* -name a.txt | head -n1)
-test -f "$RESTORED_FILE"
-cmp -s /srv/docs/a.txt "$RESTORED_FILE"
-echo "✓ Real end-to-end Diskyard backup recovery (list + side-by-side restore + byte-for-byte match) verified"
+curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups" | grep -vq restic-test-pw
+curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups/$SNAP_ID/files?path=/srv/docs" \
+  | jq -e '[.files[] | .name] == ["sub dir", "a.txt"] and (.files[0].isDir) and (.files[1].sizeBytes > 0)' >/dev/null
+curl -sf -b /tmp/c.txt -G "http://127.0.0.1:8480/api/v1/jobs/$J1/backups/$SNAP_ID/files" --data-urlencode "path=/srv/docs/sub dir" \
+  | jq -e '.files | length == 1 and .[0].name == "odd [1]*.bin" and .[0].sizeBytes == 300000' >/dev/null
+restore() { # JSON body -> run id
+  curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' -d "$1" \
+    "http://127.0.0.1:8480/api/v1/jobs/$J1/backups/$SNAP_ID/restore" | jq -er .run.id
+}
+RUN=$(restore '{"path":"/srv/docs/a.txt"}')
+test "$(wait_run "$J1" "$RUN")" = ok
+RESTORED=$(ls -d /srv/docs/diskyard-restore-*/a.txt)
+cmp /srv/docs/a.txt "$RESTORED"
+test "$(ls "$(dirname "$RESTORED")")" = a.txt
+RUN=$(restore '{"path":"/srv/docs/sub dir/odd [1]*.bin","targetDir":"/srv/backups"}')
+test "$(wait_run "$J1" "$RUN")" = ok
+cmp "/srv/docs/sub dir/odd [1]*.bin" /srv/backups/diskyard-restore-*/"odd [1]*.bin"
+curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/runs/$RUN/log" | jq -r .log | grep -q "Restoring /srv/docs/sub dir/odd"
+curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -e --arg j "$J1" '.jobs[] | select(.id==$j) | .lastRun.kind == "backup.restic"' >/dev/null
+# Over the original: refused unless confirmed; then the backup's copy is back
+# and the damaged version is kept beside it.
+cp /srv/docs/a.txt /tmp/a.good
+echo "encrypted by ransomware" > /srv/docs/a.txt
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"path":"/srv/docs/a.txt","inPlace":true}' "http://127.0.0.1:8480/api/v1/jobs/$J1/backups/$SNAP_ID/restore")
+test "$CODE" = 400
+grep -q ransomware /srv/docs/a.txt
+RUN=$(restore '{"path":"/srv/docs/a.txt","inPlace":true,"confirmOverwrite":true}')
+test "$(wait_run "$J1" "$RUN")" = ok
+cmp /tmp/a.good /srv/docs/a.txt
+grep -q ransomware /srv/docs/a.txt.before-restore-*
+test -z "$(ls -A /srv/docs | grep '^\.diskyard-restore-' || true)"
+rm -rf /srv/docs/diskyard-restore-* /srv/docs/a.txt.before-restore-* /srv/backups/diskyard-restore-*
+echo "✓ Real restic browse + background restore of single files (beside, elsewhere, in place when confirmed) byte-for-byte via Diskyard's API"
 
 # 10a2. A source that held data and is now empty (a disk that did not mount
 #       leaves an empty folder) is refused: the run fails and restic's

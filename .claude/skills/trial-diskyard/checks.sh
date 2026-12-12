@@ -57,6 +57,19 @@ run_job() {
   api GET /api/v1/jobs | jq -r --arg j "$1" '.jobs[] | select(.id == $j) | .lastRun | "\(.status): \(.summary)"'
   [ "$st" = ok ]
 }
+# restore_from JOB SNAPSHOT JSON: starts a restore from a backup job and waits
+# for its run; prints its summary, fails unless it ended ok.
+restore_from() {
+  local run st="" i
+  run=$(api POST "/api/v1/jobs/$1/backups/$2/restore" "$3" | jq -er .run.id) || return 1
+  for i in $(seq 120); do
+    st=$(api GET "/api/v1/jobs/$1/runs" | jq -r --arg r "$run" '.runs[] | select(.id == $r) | .status')
+    [ "$st" = running ] || break
+    sleep 1
+  done
+  api GET "/api/v1/jobs/$1/runs" | jq -r --arg r "$run" '.runs[] | select(.id == $r) | "\(.status) \(.kind): \(.summary)"'
+  [ "$st" = ok ]
+}
 # job NAME ID: a check that runs a job; its summary is left in $summary.
 job() { if summary=$(run_job "$2"); then ok "$1"; else bad "$1" "$summary"; fi; }
 # blank DISK...: no signatures on the disk, nor 1 MiB in, where a first partition starts.
@@ -245,14 +258,25 @@ check "change backup share folder" api PUT /api/v1/shares/docs "$(jq '.path="/sr
 # exclusive lock, and restic refuses to list or restore while that is held.
 job "run a backup after changing the shared folder" "$backup_job"
 check "restic has the snapshot" wait_for 30 bash -c 'test "$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic snapshots --json | jq length)" = 1'
-snap=$(api GET '/api/v1/backups/snapshots?repo=/srv/backups/repo' | jq -r '.snapshots[0].id')
-check "restore beside the original" api POST /api/v1/backups/restore "{\"repo\":\"/srv/backups/repo\",\"snapshotId\":\"$snap\",\"targetDir\":\"/srv/backups\"}"
-check "the restored file is identical" bash -c 'cmp /srv/moved/keep.txt "$(find /srv/backups/diskyard-restore-* -name keep.txt | head -1)"'
+snap=$(api GET "/api/v1/jobs/$backup_job/backups" | jq -r '.snapshots[0].id')
+check "the job lists its snapshot" test -n "$snap"
+check "browse the backed-up folder" bash -c "api GET '/api/v1/jobs/$backup_job/backups/$snap/files?path=/srv/moved' | jq -e '.files | map(.name) | index(\"keep.txt\")'"
+refuse "browsing is admin only" curl -sf -H "Authorization: Bearer $(api POST /api/v1/keys '{"name":"trial-viewer","scopes":["read"]}' | jq -r .token)" "$B/api/v1/jobs/$backup_job/backups"
+check "restore one file beside the original, in the background" restore_from "$backup_job" "$snap" '{"path":"/srv/moved/keep.txt"}'
+check "the restored file is identical" bash -c 'cmp /srv/moved/keep.txt /srv/moved/diskyard-restore-*/keep.txt'
+rm -rf /srv/moved/diskyard-restore-*
+echo "damaged" >/srv/moved/keep.txt
+refuse "replacing the original needs confirmation" api POST "/api/v1/jobs/$backup_job/backups/$snap/restore" '{"path":"/srv/moved/keep.txt","inPlace":true}'
+check "replace the original when confirmed" restore_from "$backup_job" "$snap" '{"path":"/srv/moved/keep.txt","inPlace":true,"confirmOverwrite":true}'
+check "the original is back and the damaged copy kept" bash -c 'grep -qx "new folder" /srv/moved/keep.txt && grep -qx damaged /srv/moved/keep.txt.before-restore-*'
+rm -f /srv/moved/keep.txt.before-restore-*
+check "restore the whole snapshot into another folder" restore_from "$backup_job" "$snap" '{"targetDir":"/srv/backups"}'
+check "the whole-snapshot copy is identical" bash -c 'cmp /srv/moved/keep.txt "$(find /srv/backups/diskyard-restore-* -name keep.txt | head -1)"'
 
 check "remove the backup source" del_share docs
 backup_disabled() { api GET /api/v1/jobs | jq -e --arg id "$backup_job" '.jobs[] | select(.id==$id) | (.enabled==false and .lastRun.status=="ok")'; }
 check "the backup is disabled and history retained" backup_disabled
-check "restore is still available after removing the share" api POST /api/v1/backups/restore "{\"repo\":\"/srv/backups/repo\",\"snapshotId\":\"$snap\",\"targetDir\":\"/srv/backups\"}"
+check "restore is still available after removing the share" restore_from "$backup_job" "$snap" '{"targetDir":"/srv/backups"}'
 check "both restore folders survive" bash -c 'test "$(find /srv/backups/diskyard-restore-* -name keep.txt | wc -l)" = 2'
 check "reuse the original share name" api POST /api/v1/shares "$DOCS"
 refuse "the old backup cannot run against the replacement" run_job "$backup_job"
