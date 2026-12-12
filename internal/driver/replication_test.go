@@ -177,10 +177,11 @@ func mustReplicate(t *testing.T, jobID, target string, wantIncremental bool) {
 	}
 }
 
-// Incremental replication needs one snapshot: the newest that both sides
-// have. After every run that is all a job leaves behind of its own, and it
-// touches nothing that is not its own.
-func TestReplicationKeepsOnlyTheSnapshotTheNextRunNeeds(t *testing.T) {
+// Incremental replication needs one snapshot on the share: the newest that
+// both sides have. The copy keeps a history of the job's snapshots, so that a
+// deletion or ransomware on the share, which the next run carries over, can
+// be rolled back on the copy. Nothing that is not the job's own is touched.
+func TestReplicationKeepsHistoryOnTheCopy(t *testing.T) {
 	z := newFakeZFS(t, replSource, replPath)
 	// Not this job's: taken by hand, by a snapshot job, by another
 	// replication job, and by a version that did not name the job.
@@ -189,15 +190,20 @@ func TestReplicationKeepsOnlyTheSnapshotTheNextRunNeeds(t *testing.T) {
 		z.snapshot(replSource, name)
 	}
 
+	var sent []string
 	for run := 1; run <= 4; run++ {
 		mustReplicate(t, "aaaa000011112222", "tank/copy", run > 1)
 		src := without(z.snaps(replSource), func(n string) bool { return slices.Contains(others, n) })
 		dst := z.snaps("tank/copy")
-		if len(src) != 1 || len(dst) != 1 || src[0] != dst[0] {
-			t.Fatalf("after run %d each side should hold the one snapshot both have\n source: %v\n copy:   %v", run, src, dst)
+		if len(src) != 1 {
+			t.Fatalf("after run %d the share should hold only the snapshot the next run starts from: %v", run, src)
 		}
 		if !domain.SnapNameRe.MatchString(src[0]) || !strings.HasPrefix(src[0], "repl-aaaa000011112222-") {
 			t.Fatalf("after run %d the snapshot is not named after the job: %q", run, src[0])
+		}
+		sent = append(sent, src[0])
+		if strings.Join(dst, " ") != strings.Join(sent, " ") {
+			t.Fatalf("after run %d the copy should hold every snapshot sent so far (the default keeps %d)\n copy: %v\n sent: %v", run, domain.DefaultReplicationKeepOnCopy, dst, sent)
 		}
 		if kept := without(z.snaps(replSource), func(n string) bool { return n == src[0] }); strings.Join(kept, " ") != strings.Join(others, " ") {
 			t.Fatalf("after run %d snapshots that are not this job's changed\n have: %v\n want: %v", run, kept, others)
@@ -205,9 +211,42 @@ func TestReplicationKeepsOnlyTheSnapshotTheNextRunNeeds(t *testing.T) {
 	}
 }
 
+// The copy keeps the job's newest keepOnCopy snapshots and removes older ones
+// of its own only.
+func TestReplicationKeepsAsManyOnTheCopyAsTheJobSays(t *testing.T) {
+	z := newFakeZFS(t, replSource, replPath)
+	mustReplicate(t, "aaaa000011112222", "tank/copy", false)
+	// A snapshot older than anything the job sent, made on the copy by hand.
+	first, _ := os.ReadFile(filepath.Join(z.state, "tank_copy"))
+	z.write("tank_copy", "made-on-the-copy 999\n"+string(first))
+	sent := z.snaps(replSource)[:1]
+	for run := 1; run <= 4; run++ {
+		nextSecond()
+		sum, err := runReplicationKeeping(NewLinux(), "aaaa000011112222", replPath, "tank/copy", 2)
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		if !strings.Contains(sum, "incrementally") {
+			t.Fatalf("run %d was not incremental: %s", run, sum)
+		}
+		src := replSnaps(z.snaps(replSource))
+		sent = append(sent, src[0])
+		want := sent
+		if len(want) > 2 {
+			want = want[len(want)-2:]
+		}
+		if got := replSnaps(z.snaps("tank/copy")); strings.Join(got, " ") != strings.Join(want, " ") || len(src) != 1 {
+			t.Fatalf("after run %d with keepOnCopy 2\n copy:  %v\n want:  %v\n share: %v", run, got, want, src)
+		}
+		if !slices.Contains(z.snaps("tank/copy"), "made-on-the-copy") {
+			t.Fatalf("after run %d a snapshot that is not the job's was removed from the copy", run)
+		}
+	}
+}
+
 // A run that fails must leave the snapshot both sides share, so that the
-// next run is still incremental. What the failed run left behind goes once a
-// later run has succeeded.
+// next run is still incremental. What the failed run left behind on the
+// share goes once a later run has succeeded.
 func TestAFailedReplicationKeepsTheSnapshotBothSidesShare(t *testing.T) {
 	z := newFakeZFS(t, replSource, replPath)
 	mustReplicate(t, "aaaa000011112222", "tank/copy", false)
@@ -225,8 +264,10 @@ func TestAFailedReplicationKeepsTheSnapshotBothSidesShare(t *testing.T) {
 	z.remove("refuse-receive")
 
 	mustReplicate(t, "aaaa000011112222", "tank/copy", true)
-	if src, dst := z.snaps(replSource), z.snaps("tank/copy"); len(src) != 1 || len(dst) != 1 || src[0] != dst[0] || src[0] == common[0] {
-		t.Fatalf("after the run that worked each side should hold the one new snapshot both have\n source: %v\n copy:   %v", src, dst)
+	// The failed runs' snapshots are gone from the share, which keeps only
+	// the new one; the copy keeps the old common one in its history.
+	if src, dst := z.snaps(replSource), z.snaps("tank/copy"); len(src) != 1 || len(dst) != 2 || dst[0] != common[0] || dst[1] != src[0] || src[0] == common[0] {
+		t.Fatalf("after the run that worked the share should hold the one new snapshot, the copy that one after the old\n source: %v\n copy:   %v", src, dst)
 	}
 }
 
@@ -247,13 +288,14 @@ func TestReplicationKeepsTheBaseUntilTheNewSnapshotIsOnTheCopy(t *testing.T) {
 	z.remove("lose-receive")
 
 	mustReplicate(t, "aaaa000011112222", "tank/copy", true)
-	if src, dst := z.snaps(replSource), z.snaps("tank/copy"); len(src) != 1 || len(dst) != 1 || src[0] != dst[0] {
-		t.Fatalf("after the run that worked each side should hold the one snapshot both have\n source: %v\n copy:   %v", src, dst)
+	if src, dst := z.snaps(replSource), z.snaps("tank/copy"); len(src) != 1 || len(dst) != 2 || dst[0] != common[0] || dst[1] != src[0] {
+		t.Fatalf("after the run that worked the share should hold the newest snapshot, the copy that one after the old\n source: %v\n copy:   %v", src, dst)
 	}
 }
 
-// Two replication jobs on one dataset each keep their own snapshot and never
-// remove the other's, also when they run within the same second.
+// Two replication jobs on one dataset each keep their own snapshot on the
+// share and never remove the other's, also when they run within the same
+// second.
 func TestTwoReplicationJobsOnOneDatasetLeaveEachOtherAlone(t *testing.T) {
 	z := newFakeZFS(t, replSource, replPath)
 	h := NewLinux()
@@ -269,13 +311,23 @@ func TestTwoReplicationJobsOnOneDatasetLeaveEachOtherAlone(t *testing.T) {
 			}
 		}
 		a, b, src := z.snaps("tank/copy-a"), z.snaps("tank/copy-b"), replSnaps(z.snaps(replSource))
-		if len(a) != 1 || len(b) != 1 || len(src) != 2 || !slices.Contains(src, a[0]) || !slices.Contains(src, b[0]) || a[0] == b[0] {
-			t.Fatalf("after run %d the source should hold one snapshot for each job, each copy its own\n source: %v\n copy a: %v\n copy b: %v", run, src, a, b)
+		newestA, newestB := a[len(a)-1], b[len(b)-1]
+		if len(a) != run || len(b) != run || len(src) != 2 || !slices.Contains(src, newestA) || !slices.Contains(src, newestB) || newestA == newestB {
+			t.Fatalf("after run %d the source should hold one snapshot for each job, each copy its own history\n source: %v\n copy a: %v\n copy b: %v", run, src, a, b)
+		}
+		for _, n := range a {
+			if !strings.HasPrefix(n, "repl-aaaa000011112222-") {
+				t.Fatalf("copy a holds a snapshot of the other job: %v", a)
+			}
 		}
 	}
 }
 
 // runReplicationForJob is the call under test.
 func runReplicationForJob(h *LinuxHost, jobID, sharePath, target string) (string, error) {
-	return h.RunReplication(context.Background(), jobID, sharePath, target, "", nil)
+	return runReplicationKeeping(h, jobID, sharePath, target, 0)
+}
+
+func runReplicationKeeping(h *LinuxHost, jobID, sharePath, target string, keepOnCopy int) (string, error) {
+	return h.RunReplication(context.Background(), jobID, sharePath, target, "", keepOnCopy, nil)
 }

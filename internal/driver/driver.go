@@ -48,7 +48,12 @@ type Host interface {
 	ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote, error)
 	SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error
 	DeleteCloudRemote(ctx context.Context, name string) error
-	RunCloudMirror(ctx context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error)
+	RunCloudMirror(ctx context.Context, req domain.CloudMirrorRequest, logOut io.Writer) (string, error)
+
+	// InspectSource reports whether a folder a job reads or fills is really
+	// there: it exists, holds something, and the filesystem it should be on
+	// is mounted. It changes nothing.
+	InspectSource(ctx context.Context, path string) (domain.SourceState, error)
 
 	// Phase 2: Backups & Side-by-Side Restore (restic)
 	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
@@ -69,7 +74,9 @@ type Host interface {
 
 	// Phase 2: Snapshot Replication (ZFS / Btrfs send|recv)
 	// jobID names the job's own repl-<jobID>-<time> snapshots, the only ones it removes.
-	RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error)
+	// keepOnCopy is how many of them the copy keeps (0: the default); the
+	// share keeps only the newest, which the next run starts from.
+	RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, keepOnCopy int, logOut io.Writer) (string, error)
 
 	// Phase 3: Remote Mounts (SMB / NFS from other servers)
 	MountRemote(ctx context.Context, m domain.RemoteMount, password string) error

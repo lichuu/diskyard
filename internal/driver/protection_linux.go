@@ -1166,33 +1166,48 @@ func (h *LinuxHost) DeleteCloudRemote(ctx context.Context, name string) error {
 	return nil
 }
 
-func (h *LinuxHost) RunCloudMirror(ctx context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error) {
+// RunCloudMirror copies the share to the remote. Copy mode (the default)
+// runs rclone copy, which never deletes at the destination. Sync mode runs
+// rclone sync, which deletes at the destination what is gone from the
+// share, at most MaxDelete files a run. The job checks the share is really
+// there (internal/jobs source guard) before it calls this.
+func (h *LinuxHost) RunCloudMirror(ctx context.Context, req domain.CloudMirrorRequest, logOut io.Writer) (string, error) {
+	srcPath, remoteName, destPath := req.SrcPath, req.RemoteName, req.DestPath
 	if !domain.RemoteNameRe.MatchString(remoteName) {
 		return "", fmt.Errorf("invalid remote %q", remoteName)
 	}
 	if err := domain.ValidateAbsPath(srcPath); err != nil {
 		return "", err
 	}
+	mode := req.Mode
+	if mode == "" {
+		mode = domain.MirrorModeCopy
+	}
+	if mode != domain.MirrorModeCopy && mode != domain.MirrorModeSync {
+		return "", fmt.Errorf("unknown mirror mode %q", req.Mode)
+	}
+	if req.MaxDelete < 0 {
+		return "", errors.New("maxDelete cannot be negative")
+	}
 	p := findTool("rclone")
 	if p == "" {
 		return "", errors.New("rclone is not installed")
 	}
-	args := []string{"sync", "--config", rcloneConfigPath, "--stats-one-line", "--stats=10s"}
-	if maxDelete < 0 {
-		return "", errors.New("maxDelete cannot be negative")
+	args := []string{mode, "--config", rcloneConfigPath, "--stats-one-line", "--stats=10s"}
+	if mode == domain.MirrorModeSync {
+		// Omitting the flag means unlimited deletions, even when the user chose zero.
+		args = append(args, "--max-delete", strconv.Itoa(req.MaxDelete))
 	}
-	// Omitting the flag means unlimited deletions, even when the user chose zero.
-	args = append(args, "--max-delete", strconv.Itoa(maxDelete))
-	if dryRun {
+	if req.DryRun {
 		args = append(args, "--dry-run")
 	}
 	args = append(args, srcPath, remoteName+":"+strings.TrimPrefix(destPath, "/"))
 	cmd := exec.CommandContext(ctx, p, args...)
 	cmd.Stdout, cmd.Stderr = logOut, logOut
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("rclone sync failed: %w", err)
+		return "", fmt.Errorf("rclone %s failed: %w", mode, err)
 	}
-	return fmt.Sprintf("Mirrored %s -> %s:%s", srcPath, remoteName, destPath), nil
+	return fmt.Sprintf("Mirrored %s -> %s:%s (%s)", srcPath, remoteName, destPath, mode), nil
 }
 
 // --- Phase 2: Restic Backups & Side-by-Side Restore ---
@@ -1370,19 +1385,50 @@ func zfsSnapshotGUID(snaps []zfsSnapshot, name string) string {
 	return ""
 }
 
+// replKeepOnCopy is how many of a job's snapshots the copy keeps.
+func replKeepOnCopy(n int) int {
+	switch {
+	case n <= 0:
+		return domain.DefaultReplicationKeepOnCopy
+	case n > domain.MaxReplicationKeepOnCopy:
+		return domain.MaxReplicationKeepOnCopy
+	}
+	return n
+}
+
+// replSnapshotsToRemove returns the snapshots named with stem, from names
+// listed oldest first, that are not among the newest keepN of them and are
+// not newest, the one just sent.
+func replSnapshotsToRemove(names []string, stem, newest string, keepN int) []string {
+	var owned []string
+	for _, n := range names {
+		if domain.OwnsSnapshot(stem, n) {
+			owned = append(owned, n)
+		}
+	}
+	if keepN < 1 {
+		keepN = 1
+	}
+	var out []string
+	for i, n := range owned {
+		if n == newest || i >= len(owned)-keepN {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
 // pruneReplSnapshots removes, on one side, the snapshots named with stem
-// other than keep. One that can't be removed is logged and left for the next
-// run, which looks again.
-func pruneReplSnapshots(ctx context.Context, sshHost, ds, stem, keep string, snaps []zfsSnapshot, logOut io.Writer) {
-	for _, s := range snaps {
-		if s.name == keep || !domain.OwnsSnapshot(stem, s.name) {
+// other than newest and the keepN newest. One that can't be removed is
+// logged and left for the next run, which looks again.
+func pruneReplSnapshots(ctx context.Context, sshHost, ds, stem, newest string, keepN int, snaps []zfsSnapshot, logOut io.Writer) {
+	for _, name := range replSnapshotsToRemove(zfsSnapshotNames(snaps), stem, newest, keepN) {
+		if _, stderr, code, err := zfsOn(ctx, sshHost, "destroy", ds+"@"+name); err != nil || code != 0 {
+			_, _ = fmt.Fprintf(logOut, "Could not remove old replication snapshot %s@%s: %s %v\n", ds, name, strings.TrimSpace(stderr), err)
 			continue
 		}
-		if _, stderr, code, err := zfsOn(ctx, sshHost, "destroy", ds+"@"+s.name); err != nil || code != 0 {
-			_, _ = fmt.Fprintf(logOut, "Could not remove old replication snapshot %s@%s: %s %v\n", ds, s.name, strings.TrimSpace(stderr), err)
-			continue
-		}
-		_, _ = fmt.Fprintf(logOut, "Removed old replication snapshot %s@%s\n", ds, s.name)
+		_, _ = fmt.Fprintf(logOut, "Removed old replication snapshot %s@%s\n", ds, name)
 	}
 }
 
@@ -1551,11 +1597,10 @@ func listTargetBtrfsSnapshots(ctx context.Context, sshHost, targetDir string) ([
 	return out, true
 }
 
+// pruneLocalBtrfsReplSnapshots removes the job's snapshots on the share
+// except keep, the newest, which the next run sends against.
 func pruneLocalBtrfsReplSnapshots(ctx context.Context, snapDir, stem, keep string, snaps []string, logOut io.Writer) {
-	for _, name := range snaps {
-		if name == keep || !domain.OwnsSnapshot(stem, name) {
-			continue
-		}
+	for _, name := range replSnapshotsToRemove(snaps, stem, keep, 1) {
 		full := filepath.Join(snapDir, name)
 		if _, stderr, code, err := runTool(ctx, "btrfs", []string{"subvolume", "delete", full}, ""); err != nil || code != 0 {
 			_, _ = fmt.Fprintf(logOut, "Could not remove old Btrfs replication snapshot %s: %s %v\n", full, strings.TrimSpace(stderr), err)
@@ -1566,30 +1611,39 @@ func pruneLocalBtrfsReplSnapshots(ctx context.Context, snapDir, stem, keep strin
 }
 
 // pruneTargetBtrfsReplSnapshots removes the job's older snapshots from the
-// copy, keeping keep: the newest one both sides hold, which the next run sends
-// against. Names are checked against SnapNameRe and the job's stem, and
-// targetDir against ValidateBtrfsTargetDir, so the ssh command line carries no
-// shell metacharacters.
-func pruneTargetBtrfsReplSnapshots(ctx context.Context, sshHost, targetDir, stem, keep string, snaps []string, logOut io.Writer) {
-	for _, name := range snaps {
-		if name == keep || !domain.SnapNameRe.MatchString(name) || !domain.OwnsSnapshot(stem, name) {
-			continue
-		}
-		full := path.Join(targetDir, name)
-		var stderr string
-		var code int
-		var err error
-		if sshHost != "" {
-			_, stderr, code, err = runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", sshHost, "btrfs", "subvolume", "delete", full}, "")
-		} else {
-			_, stderr, code, err = runTool(ctx, "btrfs", []string{"subvolume", "delete", full}, "")
-		}
-		if err != nil || code != 0 {
-			_, _ = fmt.Fprintf(logOut, "Could not remove old Btrfs replication snapshot %s on the copy: %s %v\n", full, strings.TrimSpace(stderr), err)
-			continue
-		}
-		_, _ = fmt.Fprintf(logOut, "Removed old Btrfs replication snapshot %s on the copy\n", full)
+// copy, keeping the keepN newest and always newest, the one just sent, which
+// the next run sends against. The names carry the time, so sorted they are
+// oldest first.
+func pruneTargetBtrfsReplSnapshots(ctx context.Context, sshHost, targetDir, stem, newest string, keepN int, snaps []string, logOut io.Writer) {
+	sorted := slices.Clone(snaps)
+	slices.Sort(sorted)
+	for _, name := range replSnapshotsToRemove(sorted, stem, newest, keepN) {
+		deleteTargetBtrfsSubvolume(ctx, sshHost, targetDir, name, logOut)
 	}
+}
+
+// deleteTargetBtrfsSubvolume removes one of the job's subvolumes on the copy.
+// Names are checked against SnapNameRe, and targetDir against
+// ValidateBtrfsTargetDir, so the ssh command line carries no shell
+// metacharacters.
+func deleteTargetBtrfsSubvolume(ctx context.Context, sshHost, targetDir, name string, logOut io.Writer) {
+	if !domain.SnapNameRe.MatchString(name) {
+		return
+	}
+	full := path.Join(targetDir, name)
+	var stderr string
+	var code int
+	var err error
+	if sshHost != "" {
+		_, stderr, code, err = runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", sshHost, "btrfs", "subvolume", "delete", full}, "")
+	} else {
+		_, stderr, code, err = runTool(ctx, "btrfs", []string{"subvolume", "delete", full}, "")
+	}
+	if err != nil || code != 0 {
+		_, _ = fmt.Fprintf(logOut, "Could not remove Btrfs replication snapshot %s on the copy: %s %v\n", full, strings.TrimSpace(stderr), err)
+		return
+	}
+	_, _ = fmt.Fprintf(logOut, "Removed Btrfs replication snapshot %s on the copy\n", full)
 }
 
 // btrfsSnapDir returns <sharePath>/.snapshots, creating it when create is set.
@@ -1613,7 +1667,7 @@ func btrfsSnapDir(sharePath string, create bool) (string, error) {
 	return snapDir, nil
 }
 
-func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, targetDir, sshHost string, logOut io.Writer) (string, error) {
+func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, targetDir, sshHost string, keepOnCopy int, logOut io.Writer) (string, error) {
 	if err := ValidateBtrfsTargetDir(targetDir); err != nil {
 		return "", err
 	}
@@ -1640,12 +1694,23 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	// A snapshot that did not reach the copy must not stay behind: the target
 	// may hold a partly received subvolume of the same name, and the next run
 	// would pick that pair as the common parent and fail for good.
+	// The copy keeps a history of the job's snapshots, so a partly received
+	// one must go too, or it would stay among them. Its name is this run's
+	// own; it is removed only if the copy did not have it before the run.
 	succeeded := false
+	remoteListedBefore := false
+	var remoteBefore []string
 	defer func() {
 		if succeeded {
 			return
 		}
-		if _, stderr, code, err := runTool(context.WithoutCancel(ctx), "btrfs", []string{"subvolume", "delete", snapPath}, ""); err != nil || code != 0 {
+		cleanupCtx := context.WithoutCancel(ctx)
+		if remoteListedBefore && !slices.Contains(remoteBefore, snapName) {
+			if after, ok := listTargetBtrfsSnapshots(cleanupCtx, sshHost, targetDir); ok && slices.Contains(after, snapName) {
+				deleteTargetBtrfsSubvolume(cleanupCtx, sshHost, targetDir, snapName, logOut)
+			}
+		}
+		if _, stderr, code, err := runTool(cleanupCtx, "btrfs", []string{"subvolume", "delete", snapPath}, ""); err != nil || code != 0 {
 			_, _ = fmt.Fprintf(logOut, "Could not remove unsent Btrfs snapshot %s: %s %v\n", snapPath, strings.TrimSpace(stderr), err)
 			return
 		}
@@ -1660,6 +1725,7 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 
 	localSnaps := listLocalBtrfsSnapshots(ctx, snapDir)
 	remoteSnaps, remoteOK := listTargetBtrfsSnapshots(ctx, sshHost, targetDir)
+	remoteBefore, remoteListedBefore = remoteSnaps, remoteOK
 	parentSnap := ""
 	if remoteOK {
 		parentSnap = selectBtrfsParentSnapshot(localSnaps, remoteSnaps, snapName)
@@ -1720,7 +1786,7 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	if jobID != "" {
 		if postRemote, ok := listTargetBtrfsSnapshots(ctx, sshHost, targetDir); ok && slices.Contains(postRemote, snapName) {
 			pruneLocalBtrfsReplSnapshots(ctx, snapDir, stem, snapName, listLocalBtrfsSnapshots(ctx, snapDir), logOut)
-			pruneTargetBtrfsReplSnapshots(ctx, sshHost, targetDir, stem, snapName, postRemote, logOut)
+			pruneTargetBtrfsReplSnapshots(ctx, sshHost, targetDir, stem, snapName, replKeepOnCopy(keepOnCopy), postRemote, logOut)
 		}
 	}
 
@@ -1733,7 +1799,7 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 // RunReplication sends the dataset or Btrfs subvolume mounted at sharePath to
 // target using zfs send|receive (preferred when a ZFS dataset is mounted) or
 // incremental btrfs send [-p parent]|receive (when Btrfs is mounted).
-func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, keepOnCopy int, logOut io.Writer) (string, error) {
 	if sshHost != "" {
 		if err := ValidateSSHHost(sshHost); err != nil {
 			return "", err
@@ -1751,7 +1817,7 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	}
 	if ds == "" {
 		if findTool("btrfs") != "" && isBtrfsSubvolume(ctx, sharePath) {
-			return h.runBtrfsReplication(ctx, jobID, sharePath, target, sshHost, logOut)
+			return h.runBtrfsReplication(ctx, jobID, sharePath, target, sshHost, keepOnCopy, logOut)
 		}
 		if err := ValidateZFSDataset(target); err != nil {
 			return "", err
@@ -1841,8 +1907,9 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	}
 
 	// The new snapshot is what the next run starts from, so the job's older
-	// ones can go, but only once the new one is seen on the copy: until then
-	// the previous one is the only snapshot both sides share.
+	// ones can go from the share, and from the copy those beyond keepOnCopy,
+	// but only once the new one is seen on the copy: until then the previous
+	// one is the only snapshot both sides share.
 	localSnaps, localOK = listZFSSnapshots(ctx, "", ds)
 	remoteSnaps, remoteOK = listZFSSnapshots(ctx, sshHost, target)
 	if !localOK || !remoteOK {
@@ -1850,8 +1917,10 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	} else if guid := zfsSnapshotGUID(localSnaps, snapName); guid == "" || guid != zfsSnapshotGUID(remoteSnaps, snapName) {
 		return "", fmt.Errorf("zfs receive reported no error, but %s@%s is not on %s; the older replication snapshots were kept", ds, snapName, target)
 	} else {
-		pruneReplSnapshots(ctx, "", ds, stem, snapName, localSnaps, logOut)
-		pruneReplSnapshots(ctx, sshHost, target, stem, snapName, remoteSnaps, logOut)
+		// The share keeps only what the next run starts from; the copy keeps
+		// a history to roll back to.
+		pruneReplSnapshots(ctx, "", ds, stem, snapName, 1, localSnaps, logOut)
+		pruneReplSnapshots(ctx, sshHost, target, stem, snapName, replKeepOnCopy(keepOnCopy), remoteSnaps, logOut)
 	}
 	if baseSnap != "" {
 		return fmt.Sprintf("Replicated incrementally %s@%s..%s -> %s", ds, baseSnap, snapName, target), nil

@@ -586,7 +586,7 @@ exit 1
 	var buf bytes.Buffer
 
 	// Run 1: initial full Btrfs send
-	sum1, err := h.RunReplication(context.Background(), "btrfsjob1", sharePath, targetDir, "", &buf)
+	sum1, err := h.RunReplication(context.Background(), "btrfsjob1", sharePath, targetDir, "", 0, &buf)
 	if err != nil {
 		t.Fatalf("first Btrfs replication failed: %v", err)
 	}
@@ -598,7 +598,7 @@ exit 1
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 15*time.Millisecond)))
 
 	// Run 2: incremental Btrfs send using -p <first snap>
-	sum2, err := h.RunReplication(context.Background(), "btrfsjob1", sharePath, targetDir, "", &buf)
+	sum2, err := h.RunReplication(context.Background(), "btrfsjob1", sharePath, targetDir, "", 0, &buf)
 	if err != nil {
 		t.Fatalf("second Btrfs replication failed: %v", err)
 	}
@@ -617,18 +617,31 @@ exit 1
 	if _, err := os.Stat(filepath.Join(sharePath, ".snapshots", "manual-keep")); err != nil {
 		t.Fatalf("non-job snapshot manual-keep was deleted: %v", err)
 	}
-	// Both sides keep only the job's newest snapshot, the next run's parent.
-	for _, dir := range []string{filepath.Join(sharePath, ".snapshots"), targetDir} {
-		var owned []string
+	owned := func(dir string) []string {
+		var out []string
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			if domain.OwnsSnapshot(replSnapshotStem("btrfsjob1"), e.Name()) {
-				owned = append(owned, e.Name())
+				out = append(out, e.Name())
 			}
 		}
-		if len(owned) != 1 {
-			t.Errorf("%s: want exactly the newest job snapshot kept, got %v", dir, owned)
-		}
+		return out
+	}
+	// The share keeps only the job's newest snapshot, the next run's parent;
+	// the copy keeps both runs' as history.
+	src, dst := owned(filepath.Join(sharePath, ".snapshots")), owned(targetDir)
+	if len(src) != 1 || len(dst) != 2 || dst[1] != src[0] {
+		t.Fatalf("want the newest snapshot on the share and both on the copy\n share: %v\n copy:  %v", src, dst)
+	}
+
+	// Run 3 keeping two on the copy: the oldest goes from the copy.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 15*time.Millisecond)))
+	if _, err := h.RunReplication(context.Background(), "btrfsjob1", sharePath, targetDir, "", 2, &buf); err != nil {
+		t.Fatalf("third Btrfs replication failed: %v", err)
+	}
+	src3, dst3 := owned(filepath.Join(sharePath, ".snapshots")), owned(targetDir)
+	if len(src3) != 1 || len(dst3) != 2 || dst3[0] != dst[1] || dst3[1] != src3[0] {
+		t.Fatalf("with keepOnCopy 2 the copy should hold the two newest\n share: %v\n copy before: %v\n copy now: %v", src3, dst, dst3)
 	}
 }
 
@@ -689,7 +702,7 @@ func TestBtrfsReplicationFailureDropsUnsentSnapshot(t *testing.T) {
 	h := NewLinux()
 
 	var buf bytes.Buffer
-	if _, err := h.RunReplication(context.Background(), "job2", sharePath, targetDir, "", &buf); err == nil || !strings.Contains(err.Error(), "btrfs receive") {
+	if _, err := h.RunReplication(context.Background(), "job2", sharePath, targetDir, "", 0, &buf); err == nil || !strings.Contains(err.Error(), "btrfs receive") {
 		t.Fatalf("expected btrfs receive failure, got %v", err)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(sharePath, ".snapshots")); len(entries) != 0 {
@@ -700,7 +713,7 @@ func TestBtrfsReplicationFailureDropsUnsentSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 15*time.Millisecond)))
-	sum, err := h.RunReplication(context.Background(), "job2", sharePath, targetDir, "", &buf)
+	sum, err := h.RunReplication(context.Background(), "job2", sharePath, targetDir, "", 0, &buf)
 	if err != nil {
 		t.Fatalf("replication after a failed run: %v\n%s", err, buf.String())
 	}
@@ -743,7 +756,7 @@ func TestBtrfsSnapshotDirSymlinkRefused(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(elsewhere, "victim")); err != nil {
 		t.Fatalf("subvolume outside the share was deleted: %v", err)
 	}
-	if _, err := h.RunReplication(context.Background(), "job3", sharePath, filepath.Join(base, "copy"), "", io.Discard); err == nil {
+	if _, err := h.RunReplication(context.Background(), "job3", sharePath, filepath.Join(base, "copy"), "", 0, io.Discard); err == nil {
 		t.Fatal("RunReplication followed a symlinked .snapshots")
 	}
 	if entries, _ := os.ReadDir(elsewhere); len(entries) != 1 {

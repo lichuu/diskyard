@@ -126,6 +126,29 @@ test -f "$RESTORED_FILE"
 cmp -s /srv/docs/a.txt "$RESTORED_FILE"
 echo "✓ Real end-to-end Diskyard backup recovery (list + side-by-side restore + byte-for-byte match) verified"
 
+# 10a2. A source that held data and is now empty (a disk that did not mount
+#       leaves an empty folder) is refused: the run fails and restic's
+#       retention never sees an empty snapshot.
+run_job() {
+  local run status i
+  run=$(curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$1/trigger" | jq -er .id)
+  for i in $(seq 1 300); do
+    status=$(curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -r --arg id "$run" '.runs[] | select(.id==$id) | .status')
+    [[ "$status" == failed || "$status" == ok ]] && break
+    sleep 0.1
+  done
+  echo "$status"
+}
+job_summary() { curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -r --arg j "$1" '.jobs[] | select(.id==$j) | .lastRun.summary'; }
+BEFORE=$(restic snapshots --json --tag "diskyard-job:$J2" | jq -r '.[].id')
+mkdir -p /tmp/aside && mv /srv/media/b.txt /tmp/aside/
+test "$(run_job "$J2")" = failed
+job_summary "$J2" | grep -q "is empty, but it held data"
+test "$(restic snapshots --json --tag "diskyard-job:$J2" | jq -r '.[].id')" = "$BEFORE"
+mv /tmp/aside/b.txt /srv/media/
+test "$(run_job "$J2")" = ok
+echo "✓ An emptied backup source is refused with the repository unchanged, and backed up again once it holds data"
+
 # 10b. Real SnapRAID missing-disk detection (must report degraded + refuse sync_array!)
 cat >/etc/snapraid.conf <<'SCONF'
 parity /mnt/missing-parity/snapraid.parity
@@ -162,7 +185,7 @@ test -f /etc/diskyard/rclone.conf
 # A local rclone remote resolves relative paths from the agent's working directory (/).
 echo protected >/srv/rclone-dest/only-on-destination
 mirror=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
-  -d '{"name":"Mirror","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"docs","remoteName":"local-vault","destPath":"srv/rclone-dest","maxDelete":0}}' \
+  -d '{"name":"Mirror","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"docs","remoteName":"local-vault","destPath":"srv/rclone-dest","mode":"sync","maxDelete":0}}' \
   http://127.0.0.1:8480/api/v1/jobs | jq -er .id)
 run=$(curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$mirror/trigger" | jq -er .id)
 for i in $(seq 1 100); do
@@ -174,6 +197,34 @@ test "$status" = failed
 cmp /srv/docs/a.txt /srv/rclone-dest/a.txt
 grep -qx protected /srv/rclone-dest/only-on-destination
 echo "✓ Real rclone copied the source and stopped before deleting a destination-only file"
+
+# 11b. Copy mode never deletes at the destination: a file deleted from the
+#      share stays on the remote, and the run succeeds.
+copy=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"name":"Copy","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"docs","remoteName":"local-vault","destPath":"srv/rclone-copy","mode":"copy"}}' \
+  http://127.0.0.1:8480/api/v1/jobs | jq -er .id)
+echo "short-lived" >/srv/docs/gone.txt
+test "$(run_job "$copy")" = ok
+grep -qx short-lived /srv/rclone-copy/gone.txt
+rm /srv/docs/gone.txt
+test "$(run_job "$copy")" = ok
+grep -qx short-lived /srv/rclone-copy/gone.txt
+job_summary "$copy" | grep -q "(copy)"
+echo "✓ Copy mode ran rclone copy and kept a file deleted from the share at the destination"
+
+# 11c. A sync mirror of an empty share is refused before rclone runs, so the
+#      destination keeps every file.
+sync=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"name":"Sync media","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"rolegacy","remoteName":"local-vault","destPath":"srv/rclone-media","mode":"sync","maxDelete":50}}' \
+  http://127.0.0.1:8480/api/v1/jobs | jq -er .id)
+test "$(run_job "$sync")" = ok
+cmp /srv/media/b.txt /srv/rclone-media/b.txt
+mv /srv/media/b.txt /tmp/aside/
+test "$(run_job "$sync")" = failed
+job_summary "$sync" | grep -q "is empty"
+cmp /tmp/aside/b.txt /srv/rclone-media/b.txt
+mv /tmp/aside/b.txt /srv/media/
+echo "✓ A sync mirror of an emptied share was refused and the destination kept its files"
 
 # 12. Scoped API key -> real Prometheus /metrics + HTTP MCP (44 tools!)
 KEY=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \

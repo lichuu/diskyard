@@ -1896,15 +1896,17 @@ func migrateMirrors(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			notes = append(notes, fmt.Sprintf("Source %s did not match an exact V1 share path; mapped to shareName %q.", cleanSrc, shareName))
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Mirror %q: source %s did not match a share path exactly; verify shareName %q after migration.", m.Name, cleanSrc, shareName))
 		}
-		maxDelete := 0
+		// V1 copy (its default) never deleted at the destination: V2 copy
+		// mode runs the same rclone copy. V1 mirror mode is a V2 sync with
+		// V1's delete limit, 1,000 when none was set.
+		mode, maxDelete := domain.MirrorModeCopy, 0
 		if m.Mode == "mirror" {
+			mode = domain.MirrorModeSync
 			if m.MaxDelete != nil {
 				maxDelete = *m.MaxDelete
 			} else {
 				maxDelete = 1000
 			}
-		} else {
-			notes = append(notes, "V1 mode=copy mapped to maxDelete=0 (no deletions at destination).")
 		}
 		if len(m.Excludes) > 0 || m.LimitUploadKiB > 0 {
 			notes = append(notes, "V1 mirror excludes/bwlimit are not set on V2 mirror.rclone specs; review after upgrade.")
@@ -1913,6 +1915,7 @@ func migrateMirrors(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			"shareName":  shareName,
 			"remoteName": remoteName,
 			"destPath":   strings.TrimPrefix(destPath, "/"),
+			"mode":       mode,
 			"maxDelete":  maxDelete,
 		})
 		j := domain.Job{
@@ -1980,6 +1983,20 @@ func migrateReplications(rep *MigrationReport, plan *migrationPlan, cfgList, pag
 			if r.Target.Port != 0 && r.Target.Port != 22 {
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Replication for share %q used custom SSH port %d; configure SSH port in ~/.ssh/config for %s.", r.Share, r.Target.Port, sshHost))
 			}
+		}
+		// V1 kept every snapshot it sent on the copy, or as many per tier as
+		// keep said. V2 keeps a count of the job's newest snapshots there.
+		if r.Keep == nil {
+			specMap["keepOnCopy"] = domain.DefaultReplicationKeepOnCopy
+			notes = append(notes, fmt.Sprintf("V1 kept every snapshot it sent on the copy; V2 keeps the newest %d replication snapshots there.", domain.DefaultReplicationKeepOnCopy))
+		} else {
+			n := r.Keep.Frequent + r.Keep.Hourly + r.Keep.Daily + r.Keep.Weekly + r.Keep.Monthly
+			if n < 1 {
+				n = domain.DefaultReplicationKeepOnCopy
+			}
+			n = min(n, domain.MaxReplicationKeepOnCopy)
+			specMap["keepOnCopy"] = n
+			notes = append(notes, fmt.Sprintf("V1 kept snapshots on the copy per tier; V2 keeps the newest %d replication snapshots there, as many as V1 kept in all.", n))
 		}
 		sched := "0 3 * * *"
 		if r.Schedule != nil {

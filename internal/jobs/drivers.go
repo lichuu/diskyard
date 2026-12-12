@@ -92,6 +92,12 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 	if err != nil {
 		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
 	}
+	guard, err := checkSources(ctx, d.store, d.host, jobID, []string{sh.Path}, guardOptions{
+		role: "share", nothingDone: "No snapshot was taken and none was removed.",
+	}, logOut)
+	if err != nil {
+		return "", err
+	}
 	stem := jobSnapshotStem(s.Prefix, jobID)
 	snap, err := d.host.CreateSnapshot(ctx, sh.Name, sh.Path, stem+time.Now().UTC().Format(domain.SnapTimeLayout))
 	if err != nil {
@@ -121,6 +127,7 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 			_, _ = fmt.Fprintf(logOut, "Pruned old snapshot %s\n", old.Name)
 		}
 	}
+	guard.succeeded(ctx, logOut)
 	return fmt.Sprintf("Created %s (pruned %d)", snap.Name, pruned), nil
 }
 
@@ -192,7 +199,18 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			pw = string(b)
 		}
 	}
-	return d.host.RunResticBackup(ctx, jobID, s.Repo, pw, s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
+	guard, err := checkSources(ctx, d.store, d.host, jobID, s.Paths, guardOptions{
+		role: "source", nothingDone: "Nothing was backed up and the repository was not changed.",
+	}, logOut)
+	if err != nil {
+		return "", err
+	}
+	sum, err := d.host.RunResticBackup(ctx, jobID, s.Repo, pw, s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
+	if err != nil {
+		return "", err
+	}
+	guard.succeeded(ctx, logOut)
+	return sum, nil
 }
 
 // --- mirror.rclone: Scheduled Cloud Mirror with Max-Delete Guard ---
@@ -201,8 +219,11 @@ type cloudMirrorSpec struct {
 	ShareName  string `json:"shareName"`
 	RemoteName string `json:"remoteName"`
 	DestPath   string `json:"destPath"`
-	MaxDelete  int    `json:"maxDelete,omitempty"`
-	DryRun     bool   `json:"dryRun,omitempty"`
+	// Mode is "copy" (never deletes at the destination; the default) or
+	// "sync" (deletes what is gone from the share, at most MaxDelete files).
+	Mode      string `json:"mode,omitempty"`
+	MaxDelete int    `json:"maxDelete,omitempty"`
+	DryRun    bool   `json:"dryRun,omitempty"`
 }
 
 type cloudMirrorDriver struct {
@@ -220,13 +241,16 @@ func (d *cloudMirrorDriver) Validate(spec json.RawMessage) error {
 	if s.MaxDelete < 0 {
 		return errors.New("maxDelete cannot be negative")
 	}
+	if s.Mode != "" && s.Mode != domain.MirrorModeCopy && s.Mode != domain.MirrorModeSync {
+		return errors.New(`mirror.rclone mode must be "copy" or "sync"`)
+	}
 	if s.ShareName == "" || !domain.RemoteNameRe.MatchString(s.RemoteName) {
 		return errors.New("mirror.rclone requires shareName and valid remoteName")
 	}
 	return nil
 }
 
-func (d *cloudMirrorDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *cloudMirrorDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s cloudMirrorSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
@@ -235,7 +259,23 @@ func (d *cloudMirrorDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	if err != nil {
 		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
 	}
-	return d.host.RunCloudMirror(ctx, sh.Path, s.RemoteName, s.DestPath, s.MaxDelete, s.DryRun, logOut)
+	opt := guardOptions{role: "share", nothingDone: "Nothing was copied and nothing was deleted at the destination."}
+	if s.Mode == domain.MirrorModeSync {
+		opt.emptyAlwaysRefused = "syncing it would delete everything at the destination"
+	}
+	guard, err := checkSources(ctx, d.store, d.host, jobID, []string{sh.Path}, opt, logOut)
+	if err != nil {
+		return "", err
+	}
+	sum, err := d.host.RunCloudMirror(ctx, domain.CloudMirrorRequest{
+		SrcPath: sh.Path, RemoteName: s.RemoteName, DestPath: s.DestPath,
+		Mode: s.Mode, MaxDelete: s.MaxDelete, DryRun: s.DryRun,
+	}, logOut)
+	if err != nil {
+		return "", err
+	}
+	guard.succeeded(ctx, logOut)
+	return sum, nil
 }
 
 // --- repl.send: Scheduled ZFS/Btrfs Snapshot Replication ---
@@ -244,6 +284,10 @@ type replSendSpec struct {
 	ShareName string `json:"shareName"`
 	Target    string `json:"target"`
 	SSHHost   string `json:"sshHost,omitempty"`
+	// KeepOnCopy is how many of the job's snapshots the copy keeps, so it
+	// can be rolled back past a deletion that reached it; 0 means
+	// domain.DefaultReplicationKeepOnCopy.
+	KeepOnCopy int `json:"keepOnCopy,omitempty"`
 }
 
 type replicationDriver struct {
@@ -261,6 +305,9 @@ func (d *replicationDriver) Validate(spec json.RawMessage) error {
 	if s.ShareName == "" || s.Target == "" {
 		return errors.New("repl.send requires shareName and target")
 	}
+	if s.KeepOnCopy < 0 || s.KeepOnCopy > domain.MaxReplicationKeepOnCopy {
+		return fmt.Errorf("repl.send keepOnCopy must be 1 to %d (0 for the default, %d)", domain.MaxReplicationKeepOnCopy, domain.DefaultReplicationKeepOnCopy)
+	}
 	return nil
 }
 
@@ -273,5 +320,16 @@ func (d *replicationDriver) Run(ctx context.Context, jobID string, spec json.Raw
 	if err != nil {
 		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
 	}
-	return d.host.RunReplication(ctx, jobID, sh.Path, s.Target, s.SSHHost, logOut)
+	guard, err := checkSources(ctx, d.store, d.host, jobID, []string{sh.Path}, guardOptions{
+		role: "share", nothingDone: "Nothing was sent and no snapshot was removed.",
+	}, logOut)
+	if err != nil {
+		return "", err
+	}
+	sum, err := d.host.RunReplication(ctx, jobID, sh.Path, s.Target, s.SSHHost, s.KeepOnCopy, logOut)
+	if err != nil {
+		return "", err
+	}
+	guard.succeeded(ctx, logOut)
+	return sum, nil
 }

@@ -55,7 +55,7 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 	e.Register(&replicationDriver{store: st, host: host})
 	e.Register(&backupWatchDriver{store: st, host: host})
 	e.Register(&backupVerifyDriver{store: st, host: host})
-	e.Register(NewPullSSHDriver(st))
+	e.Register(NewPullSSHDriver(st, host))
 	return e
 }
 

@@ -17,6 +17,7 @@ type mockExtra struct {
 	mounts  map[string]bool
 	bSnaps  []domain.BackupSnapshot
 	clients []domain.ConnectedClient
+	sources map[string]domain.SourceState
 }
 
 func (m *MockHost) ensureExtra() *mockExtra {
@@ -113,7 +114,12 @@ func (m *MockHost) DeleteCloudRemote(_ context.Context, name string) error {
 	return nil
 }
 
-func (m *MockHost) RunCloudMirror(_ context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error) {
+func (m *MockHost) RunCloudMirror(_ context.Context, req domain.CloudMirrorRequest, logOut io.Writer) (string, error) {
+	srcPath, remoteName, destPath, maxDelete, dryRun := req.SrcPath, req.RemoteName, req.DestPath, req.MaxDelete, req.DryRun
+	mode := req.Mode
+	if mode == "" {
+		mode = domain.MirrorModeCopy
+	}
 	m.mu.Lock()
 	_, ok := m.ensureExtra().remotes[remoteName]
 	m.mu.Unlock()
@@ -121,9 +127,36 @@ func (m *MockHost) RunCloudMirror(_ context.Context, srcPath, remoteName, destPa
 		return "", fmt.Errorf("cloud remote %q not configured", remoteName)
 	}
 	if logOut != nil {
-		_, _ = fmt.Fprintf(logOut, "rclone sync %s -> %s:%s (max-delete=%d, dry-run=%v)\nTransferred: 142.3 MiB, Checks: 418, Deleted: 0\n", srcPath, remoteName, destPath, maxDelete, dryRun)
+		_, _ = fmt.Fprintf(logOut, "rclone %s %s -> %s:%s (max-delete=%d, dry-run=%v)\nTransferred: 142.3 MiB, Checks: 418, Deleted: 0\n", mode, srcPath, remoteName, destPath, maxDelete, dryRun)
 	}
 	return fmt.Sprintf("Mirrored %s to %s:%s (142.3 MiB)", srcPath, remoteName, destPath), nil
+}
+
+// InspectSource reports every folder as a non-empty directory on / unless a
+// test said otherwise with SetSourceState.
+func (m *MockHost) InspectSource(_ context.Context, path string) (domain.SourceState, error) {
+	if err := domain.ValidateAbsPath(path); err != nil {
+		return domain.SourceState{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if st, ok := m.ensureExtra().sources[path]; ok {
+		st.Path = path
+		return st, nil
+	}
+	return domain.SourceState{Path: path, Exists: true, IsDir: true, MountPoint: "/", FSType: "ext4", MountSource: "/dev/sda1"}, nil
+}
+
+// SetSourceState makes InspectSource report st for path, as if a disk had
+// been unmounted or a folder emptied.
+func (m *MockHost) SetSourceState(path string, st domain.SourceState) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	if ex.sources == nil {
+		ex.sources = map[string]domain.SourceState{}
+	}
+	ex.sources[path] = st
 }
 
 func (m *MockHost) RunResticBackup(_ context.Context, jobID, repo, _ string, paths []string, keepDaily, _ int, logOut io.Writer) (string, error) {
@@ -181,7 +214,7 @@ func (m *MockHost) RestoreBackup(_ context.Context, req domain.BackupRestoreRequ
 	return "Restored snapshot " + req.SnapshotID + " into " + dest, nil
 }
 
-func (m *MockHost) RunReplication(_ context.Context, _, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+func (m *MockHost) RunReplication(_ context.Context, _, sharePath, target, sshHost string, _ int, logOut io.Writer) (string, error) {
 	dest := target
 	if sshHost != "" {
 		dest = sshHost + ":" + target

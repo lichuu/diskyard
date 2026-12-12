@@ -375,7 +375,7 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 				Spec: json.RawMessage(`{"shareName":"media","remoteName":"b2-offsite","destPath":"media-mirror","maxDelete":25,"dryRun":true}`),
 			},
 			wantSummary: "Mirrored /srv/media to b2-offsite:media-mirror",
-			wantLog:     "rclone sync /srv/media -> b2-offsite:media-mirror (max-delete=25, dry-run=true)",
+			wantLog:     "rclone copy /srv/media -> b2-offsite:media-mirror (max-delete=25, dry-run=true)",
 		},
 		{
 			job: domain.Job{
@@ -657,11 +657,11 @@ type replicationRecorder struct {
 	jobIDs []string
 }
 
-func (h *replicationRecorder) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+func (h *replicationRecorder) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, keepOnCopy int, logOut io.Writer) (string, error) {
 	h.mu.Lock()
 	h.jobIDs = append(h.jobIDs, jobID)
 	h.mu.Unlock()
-	return h.MockHost.RunReplication(ctx, jobID, sharePath, target, sshHost, logOut)
+	return h.MockHost.RunReplication(ctx, jobID, sharePath, target, sshHost, keepOnCopy, logOut)
 }
 
 // Replication removes its own old snapshots and tells them apart by the job's

@@ -82,10 +82,12 @@
   let jPruneDays = $state(30);
   let jRemoteName = $state('');
   let jDestPath = $state('');
+  let jMirrorMode = $state<'copy' | 'sync'>('copy');
   let jMaxDelete = $state(50);
   let jDryRun = $state(false);
   let jReplTarget = $state('');
   let jReplSshHost = $state('');
+  let jReplKeepOnCopy = $state(14);
   let jVerifyReadDataSubset = $state('');
   let jVerifyRandomFile = $state(true);
   let jVerifyMaxSampleMB = $state(50);
@@ -497,10 +499,12 @@
         pruneOlderThanDays: jPruneDays,
         remoteName: jRemoteName,
         destPath: jDestPath || jShare,
+        mirrorMode: jMirrorMode,
         maxDelete: jMaxDelete,
         dryRun: jDryRun,
         replTarget: jReplTarget,
         replSshHost: jReplSshHost,
+        replKeepOnCopy: jReplKeepOnCopy,
         verifyReadDataSubset: jVerifyReadDataSubset,
         verifyRandomFile: jVerifyRandomFile,
         verifyMaxSampleMB: jVerifyRandomFile ? jVerifyMaxSampleMB : undefined,
@@ -1058,10 +1062,18 @@
             <label class="field">Destination Path on Remote
               <input type="text" bind:value={jDestPath} placeholder={jShare || 'backups'} required />
             </label>
+            <label class="field">Mode
+              <select bind:value={jMirrorMode}>
+                <option value="copy">Copy: never delete at the destination</option>
+                <option value="sync">Sync: also delete what is gone from the share</option>
+              </select>
+            </label>
+          </div>
+          {#if jMirrorMode === 'sync'}
             <label class="field">Maximum deletions per run (0 prevents deletions)
               <input type="number" bind:value={jMaxDelete} min="0" required />
             </label>
-          </div>
+          {/if}
           <label class="check"><input type="checkbox" bind:checked={jDryRun} /> Dry-run only (no remote writes)</label>
         {:else if jKind === 'repl.send'}
           <label class="field">Destination Dataset / Pool
@@ -1069,6 +1081,9 @@
           </label>
           <label class="field">Remote SSH Host (optional)
             <input type="text" bind:value={jReplSshHost} placeholder="root@nas2.local" />
+          </label>
+          <label class="field">Snapshots to keep on the copy (to roll it back after a deletion reaches it)
+            <input type="number" bind:value={jReplKeepOnCopy} min="1" max="1000" required />
           </label>
         {:else if jKind === 'backup.pull.ssh'}
           <div class="grid-2">

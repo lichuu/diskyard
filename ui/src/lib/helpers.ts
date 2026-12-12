@@ -118,10 +118,12 @@ export interface JobSpecInput {
   pruneOlderThanDays?: number;
   remoteName?: string;
   destPath?: string;
+  mirrorMode?: 'copy' | 'sync';
   maxDelete?: number;
   dryRun?: boolean;
   replTarget?: string;
   replSshHost?: string;
+  replKeepOnCopy?: number;
   verifyReadDataSubset?: string;
   verifyRandomFile?: boolean;
   verifyMaxSampleMB?: number;
@@ -429,17 +431,11 @@ export function buildJobSpec(
         return { ok: false, error: 'Select a configured cloud remote before creating a mirror job.' };
       }
       const destPath = (input.destPath ?? shareName).trim() || shareName;
-      const maxDelete = Math.max(0, Number(input.maxDelete ?? 50) || 0);
-      return {
-        ok: true,
-        spec: {
-          shareName,
-          remoteName,
-          destPath,
-          maxDelete,
-          dryRun: Boolean(input.dryRun),
-        },
-      };
+      // Copy never deletes at the destination; sync deletes at most maxDelete files a run.
+      const mode = input.mirrorMode === 'sync' ? 'sync' : 'copy';
+      const spec: Record<string, unknown> = { shareName, remoteName, destPath, mode, dryRun: Boolean(input.dryRun) };
+      if (mode === 'sync') spec.maxDelete = Math.max(0, Number(input.maxDelete ?? 50) || 0);
+      return { ok: true, spec };
     }
 
     case 'backup.restic': {
@@ -478,7 +474,11 @@ export function buildJobSpec(
         return { ok: false, error: 'Destination dataset / pool is required for replication.' };
       }
       const sshHost = (input.replSshHost ?? '').trim();
-      const spec: Record<string, unknown> = { shareName, target };
+      const keepOnCopy = Math.floor(Number(input.replKeepOnCopy ?? 14));
+      if (!Number.isFinite(keepOnCopy) || keepOnCopy < 1 || keepOnCopy > 1000) {
+        return { ok: false, error: 'Snapshots to keep on the copy must be 1 to 1000.' };
+      }
+      const spec: Record<string, unknown> = { shareName, target, keepOnCopy };
       if (sshHost) spec.sshHost = sshHost;
       return { ok: true, spec };
     }

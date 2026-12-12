@@ -75,7 +75,7 @@ section "install"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null 2>&1
 apt-get install -y -qq samba smbclient cifs-utils nfs-kernel-server nfs-common acl attr jq curl \
-  restic btrfs-progs mdadm lvm2 smartmontools >/tmp/apt.log 2>&1 || { echo "FAIL  packages"; tail -5 /tmp/apt.log; exit 1; }
+  restic rclone btrfs-progs mdadm lvm2 smartmontools >/tmp/apt.log 2>&1 || { echo "FAIL  packages"; tail -5 /tmp/apt.log; exit 1; }
 apt-get install -y -qq samba-vfs-modules >/dev/null 2>&1
 apt-get install -y -qq snapraid mergerfs >/dev/null 2>&1
 # ZFS only where the system ships it with a kernel module already built.
@@ -325,19 +325,30 @@ else
   job "run a snapshot job three times, keeping two" "$zsnap"
   newest=$(echo "$summary" | grep -o 'auto-[0-9a-f_-]*')
   check "the two newest snapshots are the ones kept" bash -c 'test "$(zfs list -H -t snapshot -o name -S createtxg tzfs/docs | head -1)" = "tzfs/docs@$0" && test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 2' "$newest"
+  # An unmounted dataset leaves an empty folder at its mountpoint; a job on
+  # the share must fail, not take or prune snapshots.
+  zsnaps=$(zfs list -H -t snapshot -o name tzfs/docs)
+  check "unmount the share's dataset" zfs unmount tzfs/docs
+  refuse "the snapshot job fails while the dataset is not mounted" run_job "$zsnap"
+  check "it says the dataset is not mounted" bash -c 'api GET /api/v1/jobs | jq -r --arg j "$0" ".jobs[] | select(.id == \$j) | .lastRun.summary" | grep -q "ZFS dataset tzfs/docs .* which is not mounted"' "$zsnap"
+  check "no snapshot was taken or removed" test "$(zfs list -H -t snapshot -o name tzfs/docs)" = "$zsnaps"
+  check "mount it again" zfs mount tzfs/docs
 
-  # Replication keeps one snapshot of its own on each side: the newest that
-  # both have, which the next incremental run starts from.
+  # Replication keeps one snapshot of its own on the share: the newest that
+  # both sides have, which the next incremental run starts from. The copy
+  # keeps the job's newest keepOnCopy (3 here), to roll back to when a
+  # deletion on the share has reached it.
   repl_snaps() { zfs list -H -t snapshot -o name -s createtxg "$1" | sed -n 's/.*@\(repl-.*\)/\1/p'; }
-  one_each() { test "$(repl_snaps tzfs/docs | wc -l)" = 1 && test "$(zfs list -H -t snapshot -o name tzfs/copy | wc -l)" = 1 && test "$(repl_snaps tzfs/docs)" = "$(repl_snaps tzfs/copy)"; }
-  export -f repl_snaps one_each
-  zrepl=$(api POST /api/v1/jobs '{"name":"ZFS copy","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/copy"}}' | jq -r .id)
+  # on_copy N: the share holds one replication snapshot, the newest of the N on the copy.
+  on_copy() { test "$(repl_snaps tzfs/docs | wc -l)" = 1 && test "$(zfs list -H -t snapshot -o name tzfs/copy | wc -l)" = "$1" && test "$(repl_snaps tzfs/docs)" = "$(repl_snaps tzfs/copy | tail -1)"; }
+  export -f repl_snaps on_copy
+  zrepl=$(api POST /api/v1/jobs '{"name":"ZFS copy","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/copy","keepOnCopy":3}}' | jq -r .id)
   job "replicate the dataset to another dataset" "$zrepl"
   check "the copy has the files" bash -c 'cmp /mnt/tzfs/docs/a.txt /mnt/tzfs/copy/a.txt && cmp /etc/hostname /mnt/tzfs/copy/h.txt'
   echo later > /mnt/tzfs/docs/later.txt; sleep 1
   job "replicate again" "$zrepl"
   check "the second run was incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q later /mnt/tzfs/copy/later.txt' "$summary"
-  check "the first run's snapshot is gone from both sides, the second's is on both" bash -c 'one_each && echo "$0" | grep -q "\.\.$(repl_snaps tzfs/copy) "' "$summary"
+  check "the first run's snapshot is gone from the share but kept on the copy, the second's is on both" bash -c 'on_copy 2 && echo "$0" | grep -q "\.\.$(repl_snaps tzfs/copy | tail -1) "' "$summary"
 
   # Retention deletes only what the snapshot job made itself: not a snapshot
   # taken by hand, not replication's (the next incremental run needs it),
@@ -358,22 +369,35 @@ else
   echo after > /mnt/tzfs/docs/after.txt
   job "replicate after retention has run" "$zrepl"
   check "replication is still incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q after /mnt/tzfs/copy/after.txt' "$summary"
-  check "after three runs each side holds one replication snapshot, the newest" bash -c 'one_each && echo "$0" | grep -q "\.\.$(repl_snaps tzfs/copy) "' "$summary"
+  check "after three runs the share holds the newest replication snapshot, the copy all three" bash -c 'on_copy 3 && echo "$0" | grep -q "\.\.$(repl_snaps tzfs/copy | tail -1) "' "$summary"
   check "replication removed nothing that was not its own" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 5 && zfs list tzfs/docs@by-hand'
+  oldest=$(repl_snaps tzfs/copy | head -1)
   echo fourth > /mnt/tzfs/docs/fourth.txt; sleep 1
   job "replicate a fourth time" "$zrepl"
-  check "the fourth run is still incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q fourth /mnt/tzfs/copy/fourth.txt && one_each' "$summary"
+  check "the fourth run is still incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q fourth /mnt/tzfs/copy/fourth.txt' "$summary"
+  check "the copy keeps three: its oldest went" bash -c 'on_copy 3 && ! zfs list "tzfs/copy@$0" 2>/dev/null' "$oldest"
+  # A file changed, then deleted on the share: the copy's newest follows the
+  # share, and its older snapshots still have the earlier versions.
+  echo old > /mnt/tzfs/docs/ver.txt; sleep 1
+  job "replicate with ver.txt old" "$zrepl"
+  echo new > /mnt/tzfs/docs/ver.txt; sleep 1
+  job "replicate with ver.txt new" "$zrepl"
+  rm /mnt/tzfs/docs/ver.txt; sleep 1
+  job "replicate after ver.txt was deleted on the share" "$zrepl"
+  check "the copy keeps three snapshots" on_copy 3
+  check "ver.txt is gone from the copy's files" test ! -e /mnt/tzfs/copy/ver.txt
+  check "the copy's older snapshots have both earlier versions" bash -c 'set -- $(repl_snaps tzfs/copy); grep -qx old "/mnt/tzfs/copy/.zfs/snapshot/$1/ver.txt" && grep -qx new "/mnt/tzfs/copy/.zfs/snapshot/$2/ver.txt" && ! test -e "/mnt/tzfs/copy/.zfs/snapshot/$3/ver.txt"'
 
   # A run that fails must not cost the snapshot both sides share. Here the
   # target is swapped for an unrelated dataset, which can't take the stream.
-  common=$(repl_snaps tzfs/copy)
+  common=$(repl_snaps tzfs/docs)
   zfs rename tzfs/copy tzfs/copy-aside; zfs create tzfs/copy; sleep 1
   refuse "a run whose target can't take the stream fails" run_job "$zrepl"
   check "the failed run left the snapshot both sides share" bash -c 'zfs list "tzfs/docs@$0" && zfs list "tzfs/copy-aside@$0"' "$common"
   zfs destroy tzfs/copy; zfs rename tzfs/copy-aside tzfs/copy
   echo recovered > /mnt/tzfs/docs/recovered.txt; sleep 1
   job "replicate once the target is back" "$zrepl"
-  check "that run is incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q recovered /mnt/tzfs/copy/recovered.txt && one_each' "$summary"
+  check "that run is incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q recovered /mnt/tzfs/copy/recovered.txt && on_copy 3' "$summary"
 
   # Two replication jobs on one dataset: each keeps its own snapshot and
   # never removes the other's.
@@ -387,7 +411,7 @@ else
   sleep 1
   job "the second job runs again" "$zrepl2"
   check "it is incremental too and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q both /mnt/tzfs/copy2/both.txt' "$summary"
-  check "the dataset holds one replication snapshot for each job, each copy its own" bash -c 'a=$(repl_snaps tzfs/copy); b=$(repl_snaps tzfs/copy2); test "$(echo "$a" | wc -l)" = 1 && test "$(echo "$b" | wc -l)" = 1 && test -n "$a" && test -n "$b" && test "$a" != "$b" && test "$(repl_snaps tzfs/docs | sort)" = "$(printf "%s\n%s\n" "$a" "$b" | sort)"'
+  check "the dataset holds one replication snapshot for each job, each copy its own history" bash -c 'a=$(repl_snaps tzfs/copy); b=$(repl_snaps tzfs/copy2); test "$(echo "$a" | wc -l)" = 3 && test "$(echo "$b" | wc -l)" = 2 && test -z "$(echo "$a" | grep -Fx "$b")" && test "$(repl_snaps tzfs/docs | sort)" = "$(printf "%s\n%s\n" "$(echo "$a" | tail -1)" "$(echo "$b" | tail -1)" | sort)"'
 
   zpool offline tzfs "$D2"
   check "a pool with a disk offline shows as degraded" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .state == \"degraded\" and any(.members[]; .state == \"offline\")"'
@@ -440,6 +464,22 @@ check "it pruned its own old snapshots" bash -c 'echo "$0" | grep -q "pruned 1"'
 check "each job keeps its own newest: two and one" bash -c 'cd /mnt/tbtr/snapshare/.snapshots && test "$(ls | grep -c "^auto-$1_")" = 2 && test "$(ls | grep -c "^auto-$2_")" = 1 && test -d "$0"' "$newest" "$bsnap" "$bsnap1"
 check "the snapshot taken by hand survived retention, with its file" grep -q v2 /mnt/tbtr/snapshare/.snapshots/by-hand/a.txt
 check "nothing else was deleted or left behind" bash -c 'test "$(ls /mnt/tbtr/snapshare/.snapshots | wc -l)" = 4'
+# Btrfs replication: the share keeps the newest of its replication
+# snapshots, the copy the job's newest keepOnCopy (2 here), with the older
+# versions of a changed or deleted file in them.
+mkdir -p /mnt/tbtr/copy
+brepl=$(api POST /api/v1/jobs '{"name":"Btrfs copy","kind":"repl.send","enabled":true,"spec":{"shareName":"snapshare","target":"/mnt/tbtr/copy","keepOnCopy":2}}' | jq -r .id)
+echo one > /mnt/tbtr/snapshare/ver.txt
+job "replicate the subvolume to another folder" "$brepl"
+check "the copy has the files" cmp /mnt/tbtr/snapshare/ver.txt "/mnt/tbtr/copy/$(ls /mnt/tbtr/copy | tail -1)/ver.txt"
+echo two > /mnt/tbtr/snapshare/ver.txt; sleep 1
+job "replicate again" "$brepl"
+check "the second run was incremental" bash -c 'echo "$0" | grep -q incrementally' "$summary"
+rm /mnt/tbtr/snapshare/ver.txt; sleep 1
+job "replicate after ver.txt was deleted on the share" "$brepl"
+check "the copy keeps two replication snapshots, the share one, the newest" bash -c 'test "$(ls /mnt/tbtr/copy | grep -c "^repl-$0-")" = 2 && test "$(ls /mnt/tbtr/snapshare/.snapshots | grep "^repl-$0-")" = "$(ls /mnt/tbtr/copy | tail -1)"' "$brepl"
+check "ver.txt is gone from the newest copy, the older one still has version two" bash -c 'set -- $(ls /mnt/tbtr/copy); ! test -e "/mnt/tbtr/copy/$2/ver.txt" && grep -qx two "/mnt/tbtr/copy/$1/ver.txt"'
+check "the other snapshots on the share were left alone" bash -c 'test "$(ls /mnt/tbtr/snapshare/.snapshots | grep -vc "^repl-")" = 4'
 
 section "LVM"
 check "create a volume group" plan "{\"action\":\"create_pool\",\"kind\":\"lvm\",\"pool\":\"tvg\",\"devices\":[\"$D6\"]}"
@@ -477,6 +517,63 @@ else
   check "nothing was written into the empty mount point" test -z "$(ls -A /mnt/disk1)"
   mount "$D3" /mnt/disk1
   check "healthy again once it is mounted" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\")"'
+
+  # A share whose disk is not mounted is an empty folder on the root
+  # filesystem. Backing it up would let retention age out the real backups,
+  # and syncing it would delete the mirror. Every job on it must fail and
+  # leave its destination as it was.
+  section "jobs on a share whose disk is not mounted"
+  G=/srv/backups/guard-repo
+  RESTIC_REPOSITORY=$G RESTIC_PASSWORD=$PW restic init >/dev/null 2>&1
+  snapcount() { RESTIC_REPOSITORY=$G RESTIC_PASSWORD=$PW restic snapshots --json | jq length; }
+  latest() { RESTIC_REPOSITORY=$G RESTIC_PASSWORD=$PW restic ls --json latest | jq -r 'select(.struct_type == "node") | .path' | sort | sha256sum; }
+  export G; export -f snapcount latest
+  check "share a disk at its mount point" api POST /api/v1/shares '{"name":"disk2","path":"/mnt/disk2","smb":{"enabled":true,"browseable":true,"access":"private","users":{"alice":"rw"},"recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":false}}'
+  d2id=$(api GET /api/v1/shares | jq -r '.shares[] | select(.name == "disk2") | .id')
+  gb=$(api POST /api/v1/jobs "{\"name\":\"Disk 2 backup\",\"kind\":\"backup.restic\",\"enabled\":true,\"spec\":{\"repo\":\"$G\",\"shareId\":\"$d2id\",\"keepDaily\":7,\"keepWeekly\":4},\"secret\":\"$PW\"}" | jq -r .id)
+  check "add an rclone remote on this machine" api POST /api/v1/cloud/remotes '{"remote":{"name":"vault","provider":"local"}}'
+  gsync=$(api POST /api/v1/jobs '{"name":"Disk 2 sync","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"disk2","remoteName":"vault","destPath":"srv/mirror-sync","mode":"sync","maxDelete":50}}' | jq -r .id)
+  gcopy=$(api POST /api/v1/jobs '{"name":"Disk 2 copy","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"disk2","remoteName":"vault","destPath":"srv/mirror-copy"}}' | jq -r .id)
+  for i in $(seq 1 60); do echo "file $i" > "/mnt/disk2/media/f$i.txt"; done
+  job "back up the share" "$gb"
+  job "mirror it in sync mode" "$gsync"
+  job "mirror it in copy mode, the default" "$gcopy"
+  check "the copy mirror ran rclone copy" bash -c 'echo "$0" | grep -q "(copy)"' "$summary"
+  check "both mirrors have the files" bash -c 'cmp /mnt/disk2/media/two.bin /srv/mirror-sync/media/two.bin && cmp /mnt/disk2/media/two.bin /srv/mirror-copy/media/two.bin'
+  rm /mnt/disk2/media/f60.txt
+  job "copy mode: run after a file was deleted on the share" "$gcopy"
+  check "the deleted file stays at the copy's destination" test -f /srv/mirror-copy/media/f60.txt
+  job "sync mode: run after a file was deleted on the share" "$gsync"
+  check "the sync deleted it at its destination" test ! -e /srv/mirror-sync/media/f60.txt
+  job "back up the share again" "$gb"
+  n=$(snapcount); files=$(latest); mirrored=$(cd /srv/mirror-sync && find . -type f | sort | xargs sha256sum | sha256sum)
+  note "repository: $n snapshot(s); sync destination: $(find /srv/mirror-sync -type f | wc -l) files"
+  check "unmount the share's disk" umount /mnt/disk2
+  check "its mount point is an empty folder now" test -z "$(ls -A /mnt/disk2)"
+  refuse "the backup fails" run_job "$gb"
+  check "it says the disk is not mounted" bash -c 'api GET /api/v1/jobs | jq -r --arg j "$0" ".jobs[] | select(.id == \$j) | .lastRun.summary" | grep -q "/mnt/disk2 is not mounted"' "$gb"
+  check "the repository has the same snapshots" test "$(snapcount)" = "$n"
+  check "its latest snapshot has the same files" test "$(latest)" = "$files"
+  refuse "the sync mirror fails" run_job "$gsync"
+  check "the sync destination is untouched" bash -c 'test "$(cd /srv/mirror-sync && find . -type f | sort | xargs sha256sum | sha256sum)" = "$0"' "$mirrored"
+  refuse "the copy mirror fails" run_job "$gcopy"
+  echo "written while the disk was away" > /mnt/disk2/stray.txt
+  refuse "with a file written into the bare folder the backup still fails" run_job "$gb"
+  check "the repository still has the same snapshots" test "$(snapcount)" = "$n"
+  rm /mnt/disk2/stray.txt
+  # /etc/fstab says what should be mounted, so even a job that never ran
+  # before is refused.
+  echo "UUID=$(blkid -s UUID -o value "$D4") /mnt/disk2 ext4 noauto,nofail 0 0" >> /etc/fstab
+  gb2=$(api POST /api/v1/jobs "{\"name\":\"Disk 2 new backup\",\"kind\":\"backup.restic\",\"enabled\":true,\"spec\":{\"repo\":\"$G\",\"shareId\":\"$d2id\",\"keepDaily\":7},\"secret\":\"$PW\"}" | jq -r .id)
+  refuse "a new backup of a disk in /etc/fstab that is not mounted fails at its first run" run_job "$gb2"
+  check "it names /etc/fstab" bash -c 'api GET /api/v1/jobs | jq -r --arg j "$0" ".jobs[] | select(.id == \$j) | .lastRun.summary" | grep -q "mount point in /etc/fstab"' "$gb2"
+  check "the repository still has the same snapshots" test "$(snapcount)" = "$n"
+  sed -i '\|/mnt/disk2 ext4 noauto|d' /etc/fstab
+  mount "$D4" /mnt/disk2
+  job "with the disk mounted again the backup runs" "$gb"
+  check "the repository has the share's files again in its latest snapshot" test "$(latest)" = "$files"
+  for id in $gb $gb2 $gsync $gcopy; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
+  check "remove the disk's share" del_share disk2
 fi
 
 section "no shares left"

@@ -691,3 +691,69 @@ func TestRollbackManifestRecordsOwner(t *testing.T) {
 		}
 	}
 }
+
+// V1 copy mirrors never deleted at the destination. They must become V2 copy
+// mirrors, not syncs with a delete limit of 0, which fail at every run once
+// any file is deleted from the share. V1 mirror-mode mirrors become syncs
+// with their delete limit.
+func TestV1MirrorModesMigrate(t *testing.T) {
+	rep := &MigrationReport{}
+	plan := &migrationPlan{usedIDs: map[string]bool{}, validator: jobs.NewEngine(nil, nil, nil)}
+	five := 5
+	migrateMirrors(rep, plan, []v1MirrorConfig{
+		{Name: "photos-copy", Source: "/srv/photos", Destination: "b2:bucket/photos", Mode: "copy"},
+		{Name: "photos-default", Source: "/srv/photos", Destination: "b2:bucket/photos2"},
+		{Name: "docs-mirror", Source: "/srv/docs", Destination: "b2:bucket/docs", Mode: "mirror", MaxDelete: &five},
+		{Name: "docs-mirror-nolimit", Source: "/srv/docs", Destination: "b2:bucket/docs2", Mode: "mirror"},
+	}, nil, map[string]string{"/srv/photos": "photos", "/srv/docs": "docs"})
+	want := map[string]struct {
+		mode      string
+		maxDelete float64
+	}{
+		"Cloud Mirror photos-copy":         {"copy", 0},
+		"Cloud Mirror photos-default":      {"copy", 0},
+		"Cloud Mirror docs-mirror":         {"sync", 5},
+		"Cloud Mirror docs-mirror-nolimit": {"sync", 1000},
+	}
+	if len(rep.Jobs) != len(want) {
+		t.Fatalf("expected %d mirror jobs, got %d: %v", len(want), len(rep.Jobs), rep.Warnings)
+	}
+	for _, jm := range rep.Jobs {
+		var spec map[string]any
+		if err := json.Unmarshal(jm.Job.Spec, &spec); err != nil {
+			t.Fatal(err)
+		}
+		w, ok := want[jm.Job.Name]
+		if !ok {
+			t.Fatalf("unexpected job %q", jm.Job.Name)
+		}
+		got, _ := spec["maxDelete"].(float64)
+		if spec["mode"] != w.mode || got != w.maxDelete {
+			t.Fatalf("%s: mode %v maxDelete %v, want %s %v (spec %s)", jm.Job.Name, spec["mode"], spec["maxDelete"], w.mode, w.maxDelete, jm.Job.Spec)
+		}
+	}
+}
+
+// V1 kept the snapshots it sent on the copy, all of them or as many per tier
+// as the replication said. V2 keeps a count; it must not drop to one.
+func TestV1ReplicationKeepsHistoryOnTheCopy(t *testing.T) {
+	rep := &MigrationReport{}
+	plan := &migrationPlan{usedIDs: map[string]bool{}, validator: jobs.NewEngine(nil, nil, nil)}
+	migrateReplications(rep, plan, []v1ReplicationConfig{
+		{Share: "photos", Target: v1ReplicationTarget{Dataset: "backup/photos"}},
+		{Share: "docs", Target: v1ReplicationTarget{Dataset: "backup/docs"}, Keep: &v1SnapshotKeep{Hourly: 24, Daily: 7, Weekly: 4, Monthly: 6}},
+	}, nil)
+	want := map[string]float64{"Replicate photos": domain.DefaultReplicationKeepOnCopy, "Replicate docs": 41}
+	if len(rep.Jobs) != 2 {
+		t.Fatalf("expected 2 replication jobs, got %d: %v", len(rep.Jobs), rep.Warnings)
+	}
+	for _, jm := range rep.Jobs {
+		var spec map[string]any
+		if err := json.Unmarshal(jm.Job.Spec, &spec); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := spec["keepOnCopy"].(float64); got != want[jm.Job.Name] {
+			t.Fatalf("%s: keepOnCopy %v, want %v (spec %s)", jm.Job.Name, spec["keepOnCopy"], want[jm.Job.Name], jm.Job.Spec)
+		}
+	}
+}

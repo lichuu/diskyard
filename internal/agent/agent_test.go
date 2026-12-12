@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,6 +132,20 @@ func TestAgentEnforcesRootOwnedPolicyOverCallerParams(t *testing.T) {
 	}
 	if _, err := cli.RunResticBackup(ctx, "j1", "/srv/backups/repo", "pw", []string{"/etc/shadow"}, 1, 0, nil); err == nil {
 		t.Fatal("expected RunResticBackup on /etc/shadow to be rejected")
+	}
+
+	// 5. The source check answers inside the share roots only, and carries
+	// the host's answer and the mirror mode across the socket.
+	if _, err := cli.InspectSource(ctx, "/etc/ssh"); err == nil {
+		t.Fatal("expected InspectSource outside policy roots to be rejected")
+	}
+	spy.SetSourceState("/srv/media", domain.SourceState{Exists: true, IsDir: true, Empty: true, MountPoint: "/", Problem: "not mounted"})
+	if st, err := cli.InspectSource(ctx, "/srv/media"); err != nil || !st.Empty || st.MountPoint != "/" || st.Problem != "not mounted" || st.Path != "/srv/media" {
+		t.Fatalf("InspectSource over the socket: %+v %v", st, err)
+	}
+	var log strings.Builder
+	if _, err := cli.RunCloudMirror(ctx, domain.CloudMirrorRequest{SrcPath: "/srv/media", RemoteName: "b2-offsite", DestPath: "m", Mode: domain.MirrorModeSync, MaxDelete: 3}, &log); err != nil || !strings.Contains(log.String(), "rclone sync") {
+		t.Fatalf("mirror mode lost over the socket: %v %s", err, log.String())
 	}
 }
 

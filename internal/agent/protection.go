@@ -18,6 +18,7 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/cloud/remotes/save", s.handleSaveCloudRemote)
 	mux.HandleFunc("POST /rpc/cloud/remotes/delete", s.handleDeleteCloudRemote)
 	mux.HandleFunc("POST /rpc/cloud/mirror", s.handleRunCloudMirror)
+	mux.HandleFunc("POST /rpc/source/inspect", s.handleInspectSource)
 	mux.HandleFunc("POST /rpc/backup/run", s.handleRunResticBackup)
 	mux.HandleFunc("POST /rpc/backup/snapshots", s.handleListBackupSnapshots)
 	mux.HandleFunc("POST /rpc/backup/restore", s.handleRestoreBackup)
@@ -45,13 +46,6 @@ type saveRemoteReq struct {
 type nameOnlyReq struct {
 	Name string `json:"name"`
 }
-type mirrorRunReq struct {
-	SrcPath    string `json:"srcPath"`
-	RemoteName string `json:"remoteName"`
-	DestPath   string `json:"destPath"`
-	MaxDelete  int    `json:"maxDelete"`
-	DryRun     bool   `json:"dryRun"`
-}
 type resticBackupReq struct {
 	JobID      string   `json:"jobId,omitempty"`
 	Repo       string   `json:"repo"`
@@ -65,10 +59,11 @@ type resticRestoreReq struct {
 	Password string                      `json:"password"`
 }
 type replRunReq struct {
-	JobID     string `json:"jobId"`
-	SharePath string `json:"sharePath"`
-	Target    string `json:"target"`
-	SSHHost   string `json:"sshHost,omitempty"`
+	JobID      string `json:"jobId"`
+	SharePath  string `json:"sharePath"`
+	Target     string `json:"target"`
+	SSHHost    string `json:"sshHost,omitempty"`
+	KeepOnCopy int    `json:"keepOnCopy,omitempty"`
 }
 type mountReq struct {
 	Mount    domain.RemoteMount `json:"mount"`
@@ -142,7 +137,7 @@ func (s *Server) handleDeleteCloudRemote(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleRunCloudMirror(w http.ResponseWriter, r *http.Request) {
-	var req mirrorRunReq
+	var req domain.CloudMirrorRequest
 	if !decodeReq(w, r, &req) {
 		return
 	}
@@ -151,8 +146,21 @@ func (s *Server) handleRunCloudMirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	sum, err := s.Host.RunCloudMirror(r.Context(), req.SrcPath, req.RemoteName, req.DestPath, req.MaxDelete, req.DryRun, &buf)
+	sum, err := s.Host.RunCloudMirror(r.Context(), req, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+}
+
+func (s *Server) handleInspectSource(w http.ResponseWriter, r *http.Request) {
+	var req pathOnlyReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkPathInsidePolicy(req.Path); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
+	res, err := s.Host.InspectSource(r.Context(), req.Path)
+	writeRPCResp(w, res, err)
 }
 
 func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +212,7 @@ func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	sum, err := s.Host.RunReplication(r.Context(), req.JobID, req.SharePath, req.Target, req.SSHHost, &buf)
+	sum, err := s.Host.RunReplication(r.Context(), req.JobID, req.SharePath, req.Target, req.SSHHost, req.KeepOnCopy, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
 }
 
@@ -291,9 +299,14 @@ func (c *Client) DeleteCloudRemote(ctx context.Context, name string) error {
 	return c.call(ctx, "/rpc/cloud/remotes/delete", nameOnlyReq{Name: name}, nil)
 }
 
-func (c *Client) RunCloudMirror(ctx context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error) {
+func (c *Client) InspectSource(ctx context.Context, path string) (domain.SourceState, error) {
+	var out domain.SourceState
+	return out, c.call(ctx, "/rpc/source/inspect", pathOnlyReq{Path: path}, &out)
+}
+
+func (c *Client) RunCloudMirror(ctx context.Context, req domain.CloudMirrorRequest, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/cloud/mirror", mirrorRunReq{SrcPath: srcPath, RemoteName: remoteName, DestPath: destPath, MaxDelete: maxDelete, DryRun: dryRun}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/cloud/mirror", req, &out); err != nil {
 		return "", err
 	}
 	if logOut != nil && out.Log != "" {
@@ -329,9 +342,9 @@ func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequ
 	return out.Summary, nil
 }
 
-func (c *Client) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+func (c *Client) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, keepOnCopy int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/replication/run", replRunReq{JobID: jobID, SharePath: sharePath, Target: target, SSHHost: sshHost}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/replication/run", replRunReq{JobID: jobID, SharePath: sharePath, Target: target, SSHHost: sshHost, KeepOnCopy: keepOnCopy}, &out); err != nil {
 		return "", err
 	}
 	if logOut != nil && out.Log != "" {

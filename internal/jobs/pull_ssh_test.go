@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
 
@@ -52,7 +53,7 @@ func mustSpecJSON(t *testing.T, v any) json.RawMessage {
 func TestPullSSHDriverValidate(t *testing.T) {
 	root := t.TempDir()
 	st := openPullTestStore(t, []string{root})
-	drv := NewPullSSHDriver(st)
+	drv := NewPullSSHDriver(st, nil)
 	if drv.Kind() != "backup.pull.ssh" {
 		t.Fatalf("unexpected kind %q", drv.Kind())
 	}
@@ -388,7 +389,7 @@ func TestTestSSHConnection(t *testing.T) {
 
 func TestPullSSHValidateRejectsForeignSecretName(t *testing.T) {
 	root := t.TempDir()
-	drv := NewPullSSHDriver(openPullTestStore(t, []string{root}))
+	drv := NewPullSSHDriver(openPullTestStore(t, []string{root}), nil)
 	base := PullSSHSpec{SSHHost: "backup@nas.local", RemotePath: "/srv/data", DestPath: filepath.Join(root, "d")}
 	for _, name := range []string{"job:abc:secret", "ssh:nas"} {
 		s := base
@@ -732,5 +733,56 @@ func TestSSHCommandsPinHostKeys(t *testing.T) {
 	t.Setenv(KnownHostsEnv, "/tmp/bad path")
 	if _, err := ResolveKnownHostsPath(); err == nil {
 		t.Fatal("unsafe known_hosts override accepted")
+	}
+}
+
+// A pull backup fills a folder on this machine. When the disk that holds it
+// is not mounted, the folder is an empty directory on the root filesystem:
+// the run must be refused, not copy the whole remote onto the root disk.
+// And with delete on, an empty remote folder would remove every file pulled
+// so far.
+func TestPullSSHRefusesAMissingDestinationDiskOrAnEmptyRemote(t *testing.T) {
+	root := t.TempDir()
+	st := openPullTestStore(t, []string{root})
+	dest := filepath.Join(root, "nas")
+	host := driver.NewMock()
+	var rsyncRuns int
+	remoteListing := "drwxr-xr-x          4,096 2026/12/12 10:00:00 .\n-rw-r--r--             12 2026/12/12 10:00:00 a.txt\n"
+	d := &pullSSHDriver{store: st, host: host, mkdirAll: os.MkdirAll, runCmd: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+		if slices.Contains(args, "--list-only") {
+			return []byte(remoteListing), nil, nil
+		}
+		rsyncRuns++
+		return []byte("Number of regular files transferred: 1\n"), nil, nil
+	}}
+	spec := mustSpecJSON(t, PullSSHSpec{SSHHost: "nas.local", RemotePath: "/srv/data", DestPath: dest, Delete: true})
+	ctx := context.Background()
+
+	onDisk := domain.SourceState{Exists: true, IsDir: true, MountPoint: root, FSType: "ext4"}
+	host.SetSourceState(dest, domain.SourceState{Exists: true, IsDir: true, Empty: true, MountPoint: root, FSType: "ext4"})
+	if _, err := d.Run(ctx, "j1", spec, &bytes.Buffer{}); err != nil {
+		t.Fatalf("first pull into an empty folder: %v", err)
+	}
+	host.SetSourceState(dest, onDisk)
+	if _, err := d.Run(ctx, "j1", spec, &bytes.Buffer{}); err != nil {
+		t.Fatalf("second pull: %v", err)
+	}
+	runs := rsyncRuns
+
+	host.SetSourceState(dest, domain.SourceState{Exists: true, IsDir: true, Empty: true, MountPoint: "/", FSType: "ext4"})
+	if _, err := d.Run(ctx, "j1", spec, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "is not mounted") {
+		t.Fatalf("a pull into a folder whose disk is gone must be refused, got %v", err)
+	}
+	if rsyncRuns != runs {
+		t.Fatal("rsync ran into a folder whose disk is gone")
+	}
+
+	host.SetSourceState(dest, onDisk)
+	remoteListing = "drwxr-xr-x          4,096 2026/12/12 10:00:00 .\n"
+	if _, err := d.Run(ctx, "j1", spec, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "remote folder") {
+		t.Fatalf("a pull with delete from an empty remote folder must be refused, got %v", err)
+	}
+	if rsyncRuns != runs {
+		t.Fatal("rsync --delete ran from an empty remote folder")
 	}
 }

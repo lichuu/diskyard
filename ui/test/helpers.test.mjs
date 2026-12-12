@@ -231,17 +231,29 @@ test('buildJobSpec covers all 7 job drivers with real shares, pools, and validat
   const mirrorFail = buildJobSpec({ kind: 'mirror.rclone', shareName: 'media', remoteName: '' }, shares);
   assert.equal(mirrorFail.ok, false);
 
+  // A mirror copies unless sync is chosen; only sync carries a delete limit.
   const mirrorOk = buildJobSpec(
     { kind: 'mirror.rclone', shareName: 'media', remoteName: 'b2-vault', destPath: 'nas/media', maxDelete: 25, dryRun: true },
     shares,
   );
   assert.deepEqual(mirrorOk, {
     ok: true,
-    spec: { shareName: 'media', remoteName: 'b2-vault', destPath: 'nas/media', maxDelete: 25, dryRun: true },
+    spec: { shareName: 'media', remoteName: 'b2-vault', destPath: 'nas/media', mode: 'copy', dryRun: true },
+  });
+  const mirrorSync = buildJobSpec(
+    { kind: 'mirror.rclone', shareName: 'media', remoteName: 'b2-vault', destPath: 'nas/media', mirrorMode: 'sync', maxDelete: 25 },
+    shares,
+  );
+  assert.deepEqual(mirrorSync, {
+    ok: true,
+    spec: { shareName: 'media', remoteName: 'b2-vault', destPath: 'nas/media', mode: 'sync', maxDelete: 25, dryRun: false },
   });
 
   const repl = buildJobSpec({ kind: 'repl.send', shareName: 'media', replTarget: 'backup/media', replSshHost: 'root@nas2' }, shares);
-  assert.deepEqual(repl, { ok: true, spec: { shareName: 'media', target: 'backup/media', sshHost: 'root@nas2' } });
+  assert.deepEqual(repl, { ok: true, spec: { shareName: 'media', target: 'backup/media', keepOnCopy: 14, sshHost: 'root@nas2' } });
+  const replKeep = buildJobSpec({ kind: 'repl.send', shareName: 'media', replTarget: 'backup/media', replKeepOnCopy: 30 }, shares);
+  assert.deepEqual(replKeep, { ok: true, spec: { shareName: 'media', target: 'backup/media', keepOnCopy: 30 } });
+  assert.equal(buildJobSpec({ kind: 'repl.send', shareName: 'media', replTarget: 'backup/media', replKeepOnCopy: 0 }, shares).ok, false);
 
   const snapraid = buildJobSpec({ kind: 'maint.snapraid.sync' }, shares, pools);
   assert.deepEqual(snapraid, { ok: true, spec: {} });

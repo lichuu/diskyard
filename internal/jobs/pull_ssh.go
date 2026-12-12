@@ -29,6 +29,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
 
@@ -86,15 +87,19 @@ type SSHTestResult struct {
 type pullCmdFunc func(ctx context.Context, binary string, args []string) (stdout, stderr []byte, err error)
 
 type pullSSHDriver struct {
-	store    *store.Store
+	store *store.Store
+	// host inspects the destination folder as root before a run; nil skips
+	// that look (tests only).
+	host     driver.Host
 	runCmd   pullCmdFunc
 	mkdirAll func(path string, perm os.FileMode) error
 }
 
 // NewPullSSHDriver constructs the backup.pull.ssh job driver.
-func NewPullSSHDriver(st *store.Store) Driver {
+func NewPullSSHDriver(st *store.Store, host driver.Host) Driver {
 	return &pullSSHDriver{
 		store:    st,
+		host:     host,
 		runCmd:   execPullTool,
 		mkdirAll: os.MkdirAll,
 	}
@@ -166,6 +171,20 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 	if err != nil {
 		return "", err
 	}
+	// The destination must be on the disk it was on before: an unmounted
+	// disk leaves an empty folder on the root filesystem, which rsync would
+	// fill with a whole new copy.
+	var guard *sourceGuard
+	destHoldsData := false
+	if d.host != nil {
+		guard, err = checkSources(ctx, d.store, d.host, jobID, []string{resolvedDest}, guardOptions{
+			role: "destination", mayNotExist: true, nothingDone: "Nothing was pulled.",
+		}, logOut)
+		if err != nil {
+			return "", err
+		}
+		destHoldsData = guard.states[0].Exists && !guard.states[0].Empty
+	}
 	if d.mkdirAll != nil {
 		if err := d.mkdirAll(resolvedDest, 0o755); err != nil {
 			return "", fmt.Errorf("create destination directory: %w", err)
@@ -221,14 +240,26 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 	remoteSrc := formatRsyncRemote(s.SSHHost, s.RemotePath)
 	args = append(args, "--", remoteSrc, resolvedDest)
 
-	if logOut != nil {
-		_, _ = fmt.Fprintf(logOut, "Pulling %s -> %s (port=%d, delete=%t)\n", remoteSrc, resolvedDest, s.Port, s.Delete)
-	}
-
 	runner := d.runCmd
 	if runner == nil {
 		runner = execPullTool
 	}
+	// With delete on, an empty remote folder (its disk not mounted over
+	// there) would remove every file pulled so far.
+	if s.Delete && destHoldsData {
+		empty, err := remoteFolderEmpty(ctx, runner, sshOpts, remoteSrc, keyFile)
+		if err != nil {
+			return "", err
+		}
+		if empty {
+			return "", fmt.Errorf("the remote folder %s is empty, and pulling it with delete on would remove everything in %s. If its disk is not mounted over there, mount it. Nothing was pulled", remoteSrc, resolvedDest)
+		}
+	}
+
+	if logOut != nil {
+		_, _ = fmt.Fprintf(logOut, "Pulling %s -> %s (port=%d, delete=%t)\n", remoteSrc, resolvedDest, s.Port, s.Delete)
+	}
+
 	stdout, stderr, err := runner(ctx, "rsync", args)
 	if logOut != nil {
 		writeSanitizedLog(logOut, stdout, keyFile)
@@ -257,7 +288,31 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 		return "", fmt.Errorf("rsync pull failed: %w", err)
 	}
 
+	guard.succeeded(ctx, logOut)
 	return summarizeRsyncStats(stdout, remoteSrc, resolvedDest), nil
+}
+
+// remoteFolderEmpty lists the remote folder, one level, with rsync over the
+// job's own ssh transport.
+func remoteFolderEmpty(ctx context.Context, runner pullCmdFunc, sshOpts, remoteSrc, keyFile string) (bool, error) {
+	stdout, stderr, err := runner(ctx, "rsync", []string{"--list-only", "-e", sshOpts, "--", strings.TrimSuffix(remoteSrc, "/") + "/"})
+	if err != nil {
+		detail := strings.TrimSpace(string(stderr))
+		if keyFile != "" {
+			detail = strings.ReplaceAll(detail, keyFile, "<ssh-key>")
+		}
+		if len(detail) > 400 {
+			detail = detail[:400] + "..."
+		}
+		return false, fmt.Errorf("cannot list the remote folder %s before pulling with delete on: %w (%s). Nothing was pulled", remoteSrc, err, detail)
+	}
+	for _, line := range strings.Split(string(stdout), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 5 && strings.Join(f[4:], " ") != "." {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (d *pullSSHDriver) lookupSSHKey(ctx context.Context, jobID, secretName string) string {
