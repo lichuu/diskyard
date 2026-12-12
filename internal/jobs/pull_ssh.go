@@ -701,6 +701,10 @@ func execPullTool(ctx context.Context, binary string, args []string) ([]byte, []
 	}
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Stdin = nil
+	// A stopped run (canceled, or the service stopping) asks rsync to stop
+	// as on Ctrl-C, so it removes its partial file, before killing it.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 20 * time.Second
 	env := []string{
 		"LC_ALL=C",
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",

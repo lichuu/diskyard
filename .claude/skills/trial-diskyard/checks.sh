@@ -298,6 +298,45 @@ rm -f /srv/moved/keep.txt.before-restore-*
 check "restore the whole snapshot into another folder" restore_from "$backup_job" "$snap" '{"targetDir":"/srv/backups"}'
 check "the whole-snapshot copy is identical" bash -c 'cmp /srv/moved/keep.txt "$(find /srv/backups/diskyard-restore-* -name keep.txt | head -1)"'
 
+# Jobs run inside diskyard-web; restic runs in diskyardd for it. Restarting
+# the web service (an upgrade does) in the middle of a backup must stop
+# restic cleanly, record the run as interrupted, and leave the repository
+# good for the next run.
+section "jobs across restarts"
+head -c 3G /dev/urandom >/srv/moved/big.bin 2>/dev/null
+long_run=$(api POST "/api/v1/jobs/$backup_job/trigger" | jq -r .id)
+export long_run backup_job
+check "restic is running the backup" wait_for 30 pgrep -x restic
+run_log() { api GET "/api/v1/jobs/runs/$long_run/log" | jq -r .log; }
+export -f run_log
+check "the backup's output shows while it runs" wait_for 20 bash -c 'run_log | grep -q "repository"'
+check "restart diskyard-web in the middle of the backup" systemctl restart diskyard-web
+check "the web console answers again" wait_for 20 curl -sf $B/api/v1/session
+run_state() { api GET "/api/v1/jobs/$backup_job/runs" | jq -r --arg r "$long_run" '.runs[] | select(.id == $r) | "\(.status) \(.summary)"'; }
+export -f run_state
+check "the run is recorded as interrupted" bash -c 'run_state | grep -q "^failed Interrupted:"'
+check "its output so far is kept" bash -c 'run_log | grep -q "repository"'
+check "restic stopped with it" wait_for 30 bash -c '! pgrep -x restic'
+check "restic left no lock behind" bash -c 'test -z "$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic list locks --no-lock)"'
+check "the repository is intact" bash -c 'RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic check >/dev/null'
+check "the job is not left running" bash -c 'api GET /api/v1/jobs | jq -e --arg j "$backup_job" ".jobs[] | select(.id == \$j) | .lastRun.status != \"running\""'
+rm -f /srv/moved/big.bin
+job "the next backup runs normally" "$backup_job"
+# A scheduled time missed while the web service was down runs once when it
+# is back (as systemd's Persistent=true did for V1's timers).
+at=$(date -d '+2 min' '+%M %H')
+catchup=$(api POST /api/v1/jobs "{\"name\":\"Missed bin emptying\",\"kind\":\"recycle.prune\",\"schedule\":\"$at * * *\",\"enabled\":true,\"spec\":{\"shareName\":\"docs\",\"olderThanDays\":14}}" | jq -r .id)
+export catchup
+check "stop diskyard-web over the job's scheduled time" systemctl stop diskyard-web
+sleep $(( $(date -d "$(date -d '+2 min' '+%H:%M')" +%s) + 75 - $(date +%s) ))
+check "start diskyard-web again" systemctl start diskyard-web
+check "the web console answers" wait_for 20 curl -sf $B/api/v1/session
+caught_up() { api GET "/api/v1/jobs/$catchup/runs" | jq -e '[.runs[] | select(.trigger == "catch-up")] | length == 1'; }
+export -f caught_up
+check "the missed run ran once after the start" wait_for 20 caught_up
+check "and only once" bash -c 'sleep 5; test "$(api GET "/api/v1/jobs/$catchup/runs" | jq ".runs | length")" = 1'
+api DELETE "/api/v1/jobs/$catchup" >/dev/null 2>&1
+
 check "remove the backup source" del_share docs
 backup_disabled() { api GET /api/v1/jobs | jq -e --arg id "$backup_job" '.jobs[] | select(.id==$id) | (.enabled==false and .lastRun.status=="ok")'; }
 check "the backup is disabled and history retained" backup_disabled

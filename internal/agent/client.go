@@ -39,11 +39,25 @@ func NewClient(socketPath string) *Client {
 }
 
 func (c *Client) call(ctx context.Context, path string, in, out any) error {
+	resp, err := c.post(ctx, path, in)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+// post sends an RPC and returns its answer when the agent accepted it. A
+// refusal is returned as an error.
+func (c *Client) post(ctx context.Context, path string, in any) (*http.Response, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	} else {
@@ -51,28 +65,25 @@ func (c *Client) call(ctx context.Context, path string, in, out any) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://diskyardd"+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
 		var errBody struct {
 			Error string `json:"error"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&errBody)
 		if errBody.Error != "" {
-			return errors.New(errBody.Error)
+			return nil, errors.New(errBody.Error)
 		}
-		return errors.New(resp.Status)
+		return nil, errors.New(resp.Status)
 	}
-	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
-	}
-	return nil
+	return resp, nil
 }
 
 func (c *Client) Status(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.HostStatus, error) {
@@ -141,14 +152,7 @@ func (c *Client) PlanStorageOp(ctx context.Context, req domain.StorageOpRequest)
 }
 
 func (c *Client) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {
-	var out executeResp
-	if err := c.call(ctx, "/rpc/storage/execute", req, &out); err != nil {
-		return err
-	}
-	if logOut != nil && out.Log != "" {
-		_, _ = io.WriteString(logOut, out.Log)
-	}
-	return nil
+	return c.callStream(ctx, "/rpc/storage/execute", req, nil, logOut)
 }
 
 func (c *Client) PruneRecycleBin(ctx context.Context, roots []string, sharePath string, olderThanDays int) (int, error) {

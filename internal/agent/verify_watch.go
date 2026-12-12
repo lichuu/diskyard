@@ -43,13 +43,15 @@ func (s *Server) handleVerifyResticBackup(w http.ResponseWriter, r *http.Request
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	var buf bytes.Buffer
-	sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Creds, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, &buf)
-	if err != nil && buf.Len() > 0 {
-		// Keep the tool's own output with the failure: it is the diagnosis.
-		err = fmt.Errorf("%w\n%s", err, strings.TrimSpace(buf.String()))
-	}
-	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+	s.streamRun(w, r, "", func(logOut io.Writer) (any, error) {
+		var buf bytes.Buffer
+		sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Creds, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, io.MultiWriter(logOut, &buf))
+		if err != nil && buf.Len() > 0 {
+			// Keep the tool's own output with the failure: it is the diagnosis.
+			err = fmt.Errorf("%w\n%s", err, strings.TrimSpace(buf.String()))
+		}
+		return runSummaryResp{Summary: sum}, err
+	})
 }
 
 func (s *Server) handleWatchExternalBackup(w http.ResponseWriter, r *http.Request) {
@@ -161,14 +163,11 @@ func backupRepoLocalPath(tool, repo string) (string, bool, error) {
 
 func (c *Client) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/backup/verify", verifyBackupReq{
+	if err := c.callStream(ctx, "/rpc/backup/verify", verifyBackupReq{
 		Repo: repo, Creds: creds, ReadDataSubset: readDataSubset,
 		VerifyRandomFile: verifyRandomFile, MaxSampleMB: maxSampleMB,
-	}, &out); err != nil {
+	}, &out, logOut); err != nil {
 		return "", err
-	}
-	if logOut != nil && out.Log != "" {
-		_, _ = io.WriteString(logOut, out.Log)
 	}
 	return out.Summary, nil
 }

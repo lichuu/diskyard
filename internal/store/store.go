@@ -168,6 +168,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureAlertSchema(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureJobRunOwner(ctx); err != nil {
+		return err
+	}
 	return s.ensureMetricSamples(ctx)
 }
 

@@ -26,6 +26,7 @@
   let err = $state('');
   let loadedJobId = $state('');
   let seenTick = -1;
+  let now = $state(Date.now());
 
   async function loadRuns(silent = false) {
     if (!silent) {
@@ -41,6 +42,24 @@
       return;
     }
     runs = res.data?.runs ?? [];
+    now = Date.now();
+  }
+
+  // While a run is going, read the history again every few seconds so its
+  // time so far (and its end) show without a click.
+  $effect(() => {
+    if (!runs.some((r) => r.status === 'running')) return;
+    const timer = setInterval(() => {
+      now = Date.now();
+      void loadRuns(true);
+    }, 5000);
+    return () => clearInterval(timer);
+  });
+
+  function duration(r: JobRun): string {
+    if (r.status !== 'running') return `${r.durationMs}ms`;
+    const s = Math.max(0, Math.round((now - Date.parse(r.startedAt)) / 1000));
+    return `running ${Math.floor(s / 60)}m ${s % 60}s`;
   }
 
   function showMore() {
@@ -112,7 +131,7 @@
                 </span>
               </td>
               <td data-label="Trigger"><code>{r.trigger}</code></td>
-              <td data-label="Duration">{r.durationMs}ms</td>
+              <td data-label="Duration">{duration(r)}</td>
               <td data-label="Summary" class="long">
                 <span class="muted cell-note">{r.summary || (r.status === 'running' ? 'In progress…' : '—')}</span>
               </td>
