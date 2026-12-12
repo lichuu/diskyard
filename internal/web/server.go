@@ -66,7 +66,7 @@ func NewServer(st *store.Store, host driver.Host, authMgr *auth.Manager, jobEng 
 		Jobs:          jobEng,
 		Alerts:        alertEng,
 		Metrics:       metricsCol,
-		MCP:           &mcp.Server{Store: st, Host: host, Jobs: jobEng, Alerts: alertEng, Version: version},
+		MCP:           &mcp.Server{Store: st, Host: host, Jobs: jobEng, Alerts: alertEng, Metrics: metricsCol, Version: version},
 		Events:        events,
 		Version:       version,
 		Mode:          mode,
@@ -1323,6 +1323,25 @@ func (s *Server) registerJobOps(api huma.API) {
 		}
 		s.audit(ctx, p, "job.trigger", in.ID, "ok", run.ID)
 		return &struct{ Body domain.JobRun }{Body: run}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "cancelJob",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/jobs/{id}/cancel",
+		Summary:     "Cancel a currently running job without deleting its schedule",
+		Tags:        []string{"Jobs"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct{ Body map[string]bool }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		canceled := s.Jobs.Cancel(in.ID)
+		s.audit(ctx, p, "job.cancel", in.ID, "ok", "")
+		s.Events.Publish("jobs")
+		return &struct{ Body map[string]bool }{Body: map[string]bool{"canceled": canceled}}, nil
 	})
 
 	huma.Register(api, huma.Operation{

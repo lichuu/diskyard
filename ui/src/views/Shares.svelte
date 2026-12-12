@@ -245,20 +245,22 @@
     await loadAll();
   }
 
-  async function removeShare(name: string) {
+  async function removeShare(sh: Share) {
     const ok = await confirmAction({
-      title: `Remove share "${name}"?`,
-      message: `Folder files on disk are untouched; SMB/NFS exports and schedules for "${name}" will be removed.`,
+      title: `Remove share "${sh.name}"?`,
+      message: `Folder files on disk are untouched; SMB/NFS exports and schedules for "${sh.name}" will be removed.`,
       confirmLabel: 'Remove Share',
       danger: true,
     });
     if (!ok) return;
-    const res = await api.DELETE('/api/v1/shares/{name}', { params: { path: { name } } });
+    const res = await api.DELETE('/api/v1/shares/{name}', {
+      params: { path: { name: sh.name }, query: { revision: sh.revision, id: sh.id } },
+    });
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      msg = `Share "${name}" removed.`;
+      msg = `Share "${sh.name}" removed.`;
       toast.ok(msg);
       await loadAll();
     }
@@ -573,7 +575,7 @@
             </td>
             <td class="row" style="justify-content: flex-end;">
               <button class="btn sm" onclick={() => openEditShare(sh)}>Edit</button>
-              <button class="btn danger sm" onclick={() => removeShare(sh.name)}>Delete</button>
+              <button class="btn danger sm" onclick={() => removeShare(sh)}>Delete</button>
             </td>
           </tr>
         {/each}

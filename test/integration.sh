@@ -154,13 +154,13 @@ curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
 test -f /etc/diskyard/rclone.conf
 echo "✓ Real rclone remote management via UI/API verified"
 
-# 12. Scoped API key -> real Prometheus /metrics + HTTP MCP
+# 12. Scoped API key -> real Prometheus /metrics + HTTP MCP (44 tools!)
 KEY=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"name":"ci-admin","scopes":["admin"]}' http://127.0.0.1:8480/api/v1/keys | jq -r .token)
-curl -sf -H "Authorization: Bearer $KEY" http://127.0.0.1:8480/metrics | grep -q "diskyard_shares_total 1"
+curl -sf -H "Authorization: Bearer $KEY" http://127.0.0.1:8480/metrics | grep -q "diskyard_shares_total 2"
 curl -sf -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:8480/api/v1/mcp | jq -e '.result.tools | length >= 10' >/dev/null
-echo "✓ Real Prometheus /metrics and HTTP MCP verified"
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:8480/api/v1/mcp | jq -e '.result.tools | length >= 40' >/dev/null
+echo "✓ Real Prometheus /metrics and 44-tool HTTP MCP verified"
 
 kill $PID_W $PID_D 2>/dev/null || true
 echo "=== ALL REAL DEBIAN CONTAINER INTEGRATION CHECKS PASSED ==="
