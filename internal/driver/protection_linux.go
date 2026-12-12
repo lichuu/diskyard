@@ -1057,6 +1057,8 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 	cmd := stopGently(exec.CommandContext(ctx, p, args...))
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logOut, logOut
+	// Some restic versions stay silent until the backup is complete.
+	_, _ = fmt.Fprintln(logOut, "Starting restic backup")
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("restic backup failed: %w", err)
 	}

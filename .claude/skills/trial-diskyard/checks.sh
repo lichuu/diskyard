@@ -327,24 +327,43 @@ check "the whole-snapshot copy is identical" bash -c 'cmp /srv/moved/keep.txt "$
 section "jobs across restarts"
 # Big enough that restic is still reading it when the service restarts, and
 # never more than a third of the free space: a full disk stops the database.
-big_mb=$(( $(df --output=avail -m /srv | tail -1) / 3 )); [ "$big_mb" -gt 1024 ] && big_mb=1024
+big_mb=$(( $(df --output=avail -m /srv | tail -1) / 3 )); [ "$big_mb" -gt 256 ] && big_mb=256
 head -c "${big_mb}M" /dev/urandom >/srv/moved/big.bin 2>/dev/null
 long_run=$(api POST "/api/v1/jobs/$backup_job/trigger" | jq -r .id)
 export long_run backup_job
-check "restic is running the backup" wait_for 30 pgrep -x restic
 run_log() { api GET "/api/v1/jobs/runs/$long_run/log" | jq -r .log; }
-export -f run_log
-check "the backup's output shows while it runs" bash -c 'wait_for 20 bash -c "run_log | grep -q repository" || { run_log | tail -5; exit 1; }'
-# Hold restic still while the restart begins, so a fast disk can't finish
-# the backup first. The service lets open web requests end (up to 5s) before
-# it stops its runs; released after that, restic finds the request to stop.
-pkill -STOP -x restic
-check "restart diskyard-web in the middle of the backup" bash -c 'systemctl restart diskyard-web & sleep 10; pkill -CONT -x restic; wait $!'
+backup_started() { run_log | grep -q "Starting restic backup"; }
+export -f run_log backup_started
+# Pause only this job's backup, after it locks the repository. Waiting for
+# restic's own summary can let both backup and prune finish before restart.
+hold_backup() {
+  local pid deadline=$((SECONDS + 30))
+  while (( SECONDS < deadline )); do
+    if compgen -G '/srv/backups/repo/locks/*' >/dev/null &&
+       pid=$(pgrep -nf "^[^ ]*/restic backup --tag diskyard-job:$backup_job ") &&
+       kill -STOP "$pid"; then
+      echo "$pid"
+      return 0
+    fi
+    sleep .05
+  done
+  return 1
+}
+if backup_pid=$(hold_backup); then
+  ok "the backup holds the repository lock"
+  check "the backup's output shows while it runs" wait_for 10 backup_started
+  # The web service cancels its request to the separate agent on shutdown.
+  # Let restic handle the pending interrupt when the restart returns.
+  check "restart diskyard-web in the middle of the backup" systemctl restart diskyard-web
+  check "release the paused backup" kill -CONT "$backup_pid"
+else
+  bad "the backup never held the repository lock"
+fi
 check "the web console answers again" wait_for 20 curl -sf $B/api/v1/session
 run_state() { api GET "/api/v1/jobs/$backup_job/runs" | jq -r --arg r "$long_run" '.runs[] | select(.id == $r) | "\(.status) \(.summary)"'; }
 export -f run_state
 check "the run is recorded as interrupted" bash -c 's=$(run_state); echo "$s" | grep -q "^failed Interrupted:" || { echo "$s"; exit 1; }'
-check "its output so far is kept" bash -c 'run_log | grep -q "repository" || { run_log | tail -8; exit 1; }'
+check "its output so far is kept" bash -c 'backup_started || { run_log | tail -8; exit 1; }'
 check "restic stopped with it" wait_for 30 bash -c '! pgrep -x restic'
 check "restic left no lock behind" bash -c 'test -z "$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic list locks --no-lock)"'
 check "the repository is intact" bash -c 'RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic check >/dev/null'

@@ -21,10 +21,18 @@ func TestStoppedToolsAreInterruptedNotKilled(t *testing.T) {
 	saved := toolDirs
 	toolDirs = []string{dir}
 	t.Cleanup(func() { toolDirs = saved })
-	script := "#!/bin/sh\n" +
-		"trap 'echo interrupted > " + dir + "/$(basename $0).stopped; exit 130' INT\n" +
-		"touch " + dir + "/$(basename $0).started\n" +
-		"while :; do sleep 0.05; done\n"
+	// restic unlocks the repository before it backs up: the fake lets that
+	// pass, so the command stopped below is the backup itself.
+	script := `#!/bin/sh
+case "$(basename "$0") $1" in
+"restic unlock") exit 0 ;;
+"restic backup" | rclone\ *) ;;
+*) exit 1 ;;
+esac
+trap 'echo interrupted >"$0.stopped"; exit 130' INT
+touch "$0.started"
+while :; do sleep 0.05; done
+`
 	for _, tool := range []string{"rclone", "restic"} {
 		if err := os.WriteFile(filepath.Join(dir, tool), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
