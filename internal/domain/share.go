@@ -33,14 +33,16 @@ var (
 
 // Share represents a managed SMB and/or NFS share.
 type Share struct {
-	ID        string    `json:"id,omitempty"`
-	Name      string    `json:"name"`
-	Path      string    `json:"path"`
-	Comment   string    `json:"comment,omitempty"`
-	SMB       SMBConfig `json:"smb"`
-	NFS       NFSConfig `json:"nfs"`
-	Revision  int64     `json:"revision,omitempty"`
-	UpdatedAt string    `json:"updatedAt,omitempty"`
+	ID             string    `json:"id,omitempty"`
+	Name           string    `json:"name"`
+	Path           string    `json:"path"`
+	Comment        string    `json:"comment,omitempty"`
+	QuotaGB        int       `json:"quotaGb,omitempty"`
+	DatasetBackend string    `json:"datasetBackend,omitempty"` // "" | "zfs" | "btrfs"
+	SMB            SMBConfig `json:"smb"`
+	NFS            NFSConfig `json:"nfs"`
+	Revision       int64     `json:"revision,omitempty"`
+	UpdatedAt      string    `json:"updatedAt,omitempty"`
 }
 
 // SMBConfig configures the Samba export for a share.
@@ -59,6 +61,7 @@ type SMBConfig struct {
 	TimeMachineMaxGB     int               `json:"timeMachineMaxGb,omitempty"`
 	WindowsACLs          bool              `json:"windowsAcls"`
 	Audit                bool              `json:"audit"`
+	PreviousVersions     bool              `json:"previousVersions,omitempty"`
 	Extra                map[string]string `json:"extra,omitempty"`
 }
 
@@ -145,6 +148,14 @@ func (s *Share) Validate() error {
 	}
 	if !isSafeSambaValue(s.Comment) || len(s.Comment) > 200 {
 		return errors.New("comment must be <= 200 chars without control characters, quotes, %, or backslashes")
+	}
+	if s.QuotaGB < 0 || s.QuotaGB > 1_000_000 {
+		return errors.New("quotaGb must be between 0 and 1000000")
+	}
+	switch s.DatasetBackend {
+	case "", "zfs", "btrfs":
+	default:
+		return fmt.Errorf("invalid dataset backend %q (want zfs or btrfs)", s.DatasetBackend)
 	}
 	if !s.SMB.Enabled && !s.NFS.Enabled {
 		return errors.New("share must enable at least SMB or NFS")

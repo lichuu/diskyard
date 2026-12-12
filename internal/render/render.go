@@ -96,6 +96,16 @@ func Samba(shares []domain.Share) string {
 				b.WriteString(fmt.Sprintf("    fruit:time machine max size = %dG\n", sh.SMB.TimeMachineMaxGB))
 			}
 		}
+		if sh.SMB.PreviousVersions {
+			vfs = append(vfs, "shadow_copy2")
+			snapdir := ".zfs/snapshot"
+			if sh.DatasetBackend == "btrfs" {
+				snapdir = ".snapshots"
+			}
+			b.WriteString("    shadow:snapdir = " + snapdir + "\n")
+			b.WriteString("    shadow:sort = desc\n")
+			b.WriteString("    shadow:format = %Y-%m-%d-%H%M%S\n")
+		}
 		if sh.SMB.RecycleBin {
 			vfs = append(vfs, "recycle")
 			b.WriteString("    recycle:repository = .recycle/%U\n")

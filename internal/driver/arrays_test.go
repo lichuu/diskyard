@@ -744,3 +744,106 @@ func TestLinuxHostPlanStorageOpSnapRAIDRefusesWhenUnavailable(t *testing.T) {
 		t.Fatal("expected PlanStorageOp(sync_array) to refuse when snapraid or config/disks are unavailable")
 	}
 }
+
+func TestInspectImportableSharesPathCollisionNeverMerges(t *testing.T) {
+	t.Parallel()
+
+	smbConf := `
+[photos]
+    path = /srv/photos
+    guest ok = yes
+    read only = yes
+
+[media]
+    path = /srv/media/
+    guest ok = yes
+    read only = no
+`
+	exports := `
+# Different path with same basename as SMB [photos]: MUST NOT MERGE
+/mnt/photos 10.0.0.0/24(rw,sync,no_subtree_check)
+# Second different path with same basename: MUST disambiguate to photos-nfs-2
+/data/photos 10.0.0.5(ro,sync,no_subtree_check)
+# Exact same cleaned path as SMB [media]: MUST merge cleanly
+/srv/media 10.0.0.0/24(ro,sync,no_subtree_check)
+# Already managed path: skip
+/srv/docs 10.0.0.0/24(rw,sync)
+# Same basename as managed share docs, but different path: keep separate as docs-nfs
+/mnt/docs 10.0.0.0/24(ro,sync)
+`
+	existing := []domain.Share{
+		{Name: "docs", Path: "/srv/docs"},
+	}
+
+	got := parseAndMergeImportableShares(smbConf, exports, existing)
+	byName := make(map[string]domain.ImportableShare, len(got))
+	for _, imp := range got {
+		byName[imp.Share.Name] = imp
+	}
+
+	// 1. SMB /srv/photos MUST NOT have NFS merged into it.
+	smbPhotos, ok := byName["photos"]
+	if !ok {
+		t.Fatalf("missing SMB share 'photos' in %+v", got)
+	}
+	if smbPhotos.Share.Path != "/srv/photos" {
+		t.Fatalf("photos path = %q, want /srv/photos", smbPhotos.Share.Path)
+	}
+	if !smbPhotos.Share.SMB.Enabled || smbPhotos.Share.NFS.Enabled {
+		t.Fatalf("P0 BUG: SMB /srv/photos must not merge NFS from /mnt/photos: %+v", smbPhotos)
+	}
+	if smbPhotos.Source != "smb.conf" {
+		t.Errorf("photos source = %q, want smb.conf", smbPhotos.Source)
+	}
+
+	// 2. NFS /mnt/photos kept separate as photos-nfs with a clear warning.
+	nfsPhotos, ok := byName["photos-nfs"]
+	if !ok {
+		t.Fatalf("expected separate disambiguated 'photos-nfs' entry, got: %+v", got)
+	}
+	if nfsPhotos.Share.Path != "/mnt/photos" || nfsPhotos.Share.SMB.Enabled || !nfsPhotos.Share.NFS.Enabled {
+		t.Fatalf("unexpected photos-nfs share: %+v", nfsPhotos)
+	}
+	if nfsPhotos.Source != "/etc/exports" {
+		t.Errorf("photos-nfs source = %q, want /etc/exports", nfsPhotos.Source)
+	}
+	if len(nfsPhotos.Warnings) == 0 || !strings.Contains(nfsPhotos.Warnings[0], "/mnt/photos") || !strings.Contains(nfsPhotos.Warnings[0], "/srv/photos") {
+		t.Errorf("expected clear collision warning on photos-nfs, got: %v", nfsPhotos.Warnings)
+	}
+
+	// 3. Second colliding NFS export /data/photos gets photos-nfs-2 with a warning.
+	nfsPhotos2, ok := byName["photos-nfs-2"]
+	if !ok {
+		t.Fatalf("expected separate disambiguated 'photos-nfs-2' entry, got: %+v", got)
+	}
+	if nfsPhotos2.Share.Path != "/data/photos" || !nfsPhotos2.Share.NFS.Enabled {
+		t.Fatalf("unexpected photos-nfs-2 share: %+v", nfsPhotos2)
+	}
+	if len(nfsPhotos2.Warnings) == 0 {
+		t.Errorf("expected warning on photos-nfs-2, got none")
+	}
+
+	// 4. Matching cleaned path (/srv/media/ == /srv/media) merges SMB + NFS cleanly.
+	media, ok := byName["media"]
+	if !ok {
+		t.Fatalf("missing merged 'media' share in %+v", got)
+	}
+	if media.Share.Path != "/srv/media" || !media.Share.SMB.Enabled || !media.Share.NFS.Enabled {
+		t.Fatalf("expected SMB+NFS merged for matching path /srv/media, got: %+v", media)
+	}
+	if media.Source != "smb.conf + /etc/exports" {
+		t.Errorf("media source = %q, want 'smb.conf + /etc/exports'", media.Source)
+	}
+	if len(media.Warnings) != 0 {
+		t.Errorf("expected no warnings for matching-path merge, got: %v", media.Warnings)
+	}
+
+	// 5. Managed /srv/docs is skipped, while /mnt/docs is disambiguated to docs-nfs.
+	if _, exists := byName["docs"]; exists {
+		t.Errorf("already managed 'docs' should not be imported")
+	}
+	nfsDocs, ok := byName["docs-nfs"]
+	if !ok || nfsDocs.Share.Path != "/mnt/docs" || len(nfsDocs.Warnings) == 0 {
+		t.Fatalf("expected disambiguated docs-nfs for /mnt/docs with warning, got: %+v", nfsDocs)
+	}
+}

@@ -254,6 +254,60 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 			t.Fatalf("unexpected vfs objects line:\n%s", got)
 		}
 	})
+
+	t.Run("previous_versions_zfs_default", func(t *testing.T) {
+		got := render.Samba([]domain.Share{{
+			Name: "docs",
+			Path: "/mnt/tank/docs",
+			SMB: domain.SMBConfig{
+				Enabled:          true,
+				Browseable:       true,
+				Access:           domain.AccessPrivate,
+				Users:            map[string]string{"alice": domain.PermRW},
+				PreviousVersions: true,
+			},
+		}})
+		wantLines := []string{
+			"    shadow:snapdir = .zfs/snapshot",
+			"    shadow:sort = desc",
+			"    shadow:format = %Y-%m-%d-%H%M%S",
+			"    vfs objects = shadow_copy2",
+		}
+		for _, line := range wantLines {
+			if !strings.Contains(got, line+"\n") {
+				t.Errorf("missing expected line %q in:\n%s", line, got)
+			}
+		}
+	})
+
+	t.Run("previous_versions_btrfs_with_acls_recycle_audit", func(t *testing.T) {
+		got := render.Samba([]domain.Share{{
+			Name:           "photos",
+			Path:           "/srv/photos",
+			DatasetBackend: "btrfs",
+			SMB: domain.SMBConfig{
+				Enabled:          true,
+				Browseable:       true,
+				Access:           domain.AccessPrivate,
+				Users:            map[string]string{"alice": domain.PermRW},
+				WindowsACLs:      true,
+				PreviousVersions: true,
+				RecycleBin:       true,
+				Audit:            true,
+			},
+		}})
+		wantLines := []string{
+			"    shadow:snapdir = .snapshots",
+			"    shadow:sort = desc",
+			"    shadow:format = %Y-%m-%d-%H%M%S",
+			"    vfs objects = acl_xattr shadow_copy2 recycle full_audit",
+		}
+		for _, line := range wantLines {
+			if !strings.Contains(got, line+"\n") {
+				t.Errorf("missing expected line %q in:\n%s", line, got)
+			}
+		}
+	})
 }
 
 func TestExportsOctalEscaping(t *testing.T) {

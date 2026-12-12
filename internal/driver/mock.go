@@ -405,6 +405,107 @@ func (m *MockHost) PruneRecycleBin(_ context.Context, roots []string, sharePath 
 	return 3, nil
 }
 
+func (m *MockHost) EnsureShareDataset(_ context.Context, roots []string, path, backend string, quotaGB int) error {
+	if err := domain.ValidateAbsPath(path); err != nil {
+		return err
+	}
+	if !inRoots(roots, path) {
+		return fmt.Errorf("%s is outside allowed share roots", path)
+	}
+	if quotaGB < 0 || quotaGB > 1_000_000 {
+		return errors.New("quotaGb must be between 0 and 1000000")
+	}
+	switch backend {
+	case "", "zfs", "btrfs":
+	default:
+		return fmt.Errorf("unsupported dataset backend %q (want zfs or btrfs)", backend)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.folders[path]; !exists {
+		m.folders[path] = domain.FolderPerms{
+			Path: path, Owner: "root", Group: "users", Mode: "2775",
+			SetGID: true, ACLSupport: true,
+			ACL: []domain.ACLEntry{}, DefaultACL: []domain.ACLEntry{},
+		}
+	}
+	return nil
+}
+
+func (m *MockHost) ListSnapshotFiles(_ context.Context, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error) {
+	if err := domain.ValidateAbsPath(sharePath); err != nil {
+		return nil, err
+	}
+	if !domain.SnapNameRe.MatchString(snapName) {
+		return nil, fmt.Errorf("invalid snapshot name %q", snapName)
+	}
+	cleanRel, err := validateSnapshotRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	switch cleanRel {
+	case "":
+		return []domain.SnapshotFile{
+			{Name: "Photos", Path: "Photos", IsDir: true, SizeBytes: 0, ModTime: now},
+			{Name: "notes.txt", Path: "notes.txt", IsDir: false, SizeBytes: 2048, ModTime: now},
+		}, nil
+	case "Photos":
+		return []domain.SnapshotFile{
+			{Name: "vacation.jpg", Path: "Photos/vacation.jpg", IsDir: false, SizeBytes: 4_194_304, ModTime: now},
+		}, nil
+	default:
+		return []domain.SnapshotFile{}, nil
+	}
+}
+
+func (m *MockHost) RestoreSnapshotFile(_ context.Context, sharePath, snapName, relPath, destDir string) (string, error) {
+	if err := domain.ValidateAbsPath(sharePath); err != nil {
+		return "", err
+	}
+	if !domain.SnapNameRe.MatchString(snapName) {
+		return "", fmt.Errorf("invalid snapshot name %q", snapName)
+	}
+	cleanRel, err := validateSnapshotRelPath(relPath, true)
+	if err != nil {
+		return "", err
+	}
+	if destDir == "" {
+		destDir = sharePath
+	}
+	if err := domain.ValidateAbsPath(destDir); err != nil {
+		return "", err
+	}
+	safeDir := filepath.Join(destDir, "diskyard-snap-restore-"+time.Now().UTC().Format("20060102-150405"))
+	return filepath.Join(safeDir, filepath.Base(cleanRel)), nil
+}
+
+func (m *MockHost) CheckSharePermConflicts(_ context.Context, roots []string, sh domain.Share) ([]domain.PermissionWarning, error) {
+	if err := domain.ValidateAbsPath(sh.Path); err != nil {
+		return nil, err
+	}
+	if !inRoots(roots, sh.Path) {
+		return nil, fmt.Errorf("%s is outside allowed share roots", sh.Path)
+	}
+	m.mu.Lock()
+	fp, ok := m.folders[sh.Path]
+	m.mu.Unlock()
+	if !ok {
+		return []domain.PermissionWarning{{
+			Share:    sh.Name,
+			Path:     sh.Path,
+			Severity: "error",
+			Message:  fmt.Sprintf("Share directory %s does not exist on disk", sh.Path),
+		}}, nil
+	}
+	mockGroups := map[string]map[string]bool{
+		"alice":   {"users": true},
+		"bob":     {"users": true},
+		"scanner": {"users": true},
+	}
+	return evaluateSharePermConflicts(sh, fp, mockGroups), nil
+}
+
 // BuildStoragePlan constructs a validated, deterministic Plan-Preview-Execute
 // sequence for ZFS, Btrfs, mdadm, LVM, and disk wipe operations.
 func BuildStoragePlan(req domain.StorageOpRequest) (domain.StoragePlan, error) {
