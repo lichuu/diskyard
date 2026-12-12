@@ -1,0 +1,453 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/store"
+)
+
+func TestBackupWatchValidate(t *testing.T) {
+	drv := &backupWatchDriver{}
+	eng := NewEngine(nil, driver.NewMock(), nil)
+
+	cases := []struct {
+		name    string
+		spec    string
+		wantErr bool
+	}{
+		{
+			name:    "valid_borg",
+			spec:    `{"tool":"borg","repo":"ssh://backup@nas2/./repo","maxAgeHours":48,"secretName":"job:1:secret"}`,
+			wantErr: false,
+		},
+		{
+			name:    "valid_kopia_default_max_age",
+			spec:    `{"tool":"kopia","repo":"/etc/kopia/repository.config"}`,
+			wantErr: false,
+		},
+		{
+			name:    "valid_pbs",
+			spec:    `{"tool":"pbs","repo":"backup@pbs!watcher@pbs.local:8007:nas-store","maxAgeHours":24}`,
+			wantErr: false,
+		},
+		{
+			name:    "unsupported_tool_restic",
+			spec:    `{"tool":"restic","repo":"s3:bucket"}`,
+			wantErr: true,
+		},
+		{
+			name:    "unsupported_tool_shell_injection",
+			spec:    `{"tool":"borg;id","repo":"/mnt/borg"}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty_tool",
+			spec:    `{"tool":"","repo":"/mnt/borg"}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty_repo",
+			spec:    `{"tool":"borg","repo":""}`,
+			wantErr: true,
+		},
+		{
+			name:    "whitespace_repo",
+			spec:    `{"tool":"kopia","repo":"   "}`,
+			wantErr: true,
+		},
+		{
+			name:    "leading_dash_repo_option_injection",
+			spec:    `{"tool":"borg","repo":"--rsh=sh"}`,
+			wantErr: true,
+		},
+		{
+			name:    "control_char_in_repo",
+			spec:    `{"tool":"pbs","repo":"user@pbs:store\n--extra"}`,
+			wantErr: true,
+		},
+		{
+			name:    "negative_max_age",
+			spec:    `{"tool":"borg","repo":"/mnt/borg","maxAgeHours":-5}`,
+			wantErr: true,
+		},
+		{
+			name:    "malformed_json",
+			spec:    `{"tool":"borg"`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := drv.Validate(json.RawMessage(tc.spec))
+			if tc.wantErr && err == nil {
+				t.Fatalf("Validate(%s): expected error, got nil", tc.spec)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate(%s): unexpected error: %v", tc.spec, err)
+			}
+			// Verify engine registration matches driver validation.
+			engErr := eng.ValidateJob(domain.Job{
+				Name:     "watch-" + tc.name,
+				Kind:     "backup.watch",
+				Schedule: "0 */6 * * *",
+				Spec:     json.RawMessage(tc.spec),
+			})
+			if tc.wantErr && engErr == nil {
+				t.Fatalf("Engine.ValidateJob(%s): expected error, got nil", tc.spec)
+			}
+			if !tc.wantErr && engErr != nil {
+				t.Fatalf("Engine.ValidateJob(%s): unexpected error: %v", tc.spec, engErr)
+			}
+		})
+	}
+}
+
+func TestParseBorgListJSON(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("fresh", func(t *testing.T) {
+		raw := []byte(`{
+			"archives": [
+				{"name": "nas-2026-06-13", "time": "2026-06-13T02:00:00.000000"},
+				{"name": "nas-2026-06-15", "time": "2026-06-15T06:00:00.000000"},
+				{"name": "nas-2026-06-14", "start": "2026-06-14T02:00:00+00:00"}
+			],
+			"repository": {"id": "abc123"}
+		}`)
+		newest, count, err := parseBorgListJSON(raw)
+		if err != nil {
+			t.Fatalf("parseBorgListJSON: %v", err)
+		}
+		want := time.Date(2026, 6, 15, 6, 0, 0, 0, time.UTC)
+		if count != 3 || !newest.Equal(want) {
+			t.Fatalf("got count=%d newest=%v, want count=3 newest=%v", count, newest, want)
+		}
+		sum, err := evaluateWatchFreshness("borg", "/mnt/borg", newest, count, 48, now)
+		if err != nil {
+			t.Fatalf("expected fresh borg repo, got err: %v", err)
+		}
+		if !strings.Contains(sum, "borg OK: 3 snapshot(s)") {
+			t.Fatalf("unexpected summary: %q", sum)
+		}
+	})
+
+	t.Run("stale_overdue", func(t *testing.T) {
+		raw := []byte(`{"archives": [{"name": "old", "time": "2026-06-10T00:00:00.000000"}]}`)
+		newest, count, err := parseBorgListJSON(raw)
+		if err != nil {
+			t.Fatalf("parseBorgListJSON: %v", err)
+		}
+		_, err = evaluateWatchFreshness("borg", "/mnt/borg", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "overdue") {
+			t.Fatalf("expected overdue error, got %v", err)
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		newest, count, err := parseBorgListJSON([]byte(`{"archives": []}`))
+		if err != nil {
+			t.Fatalf("parseBorgListJSON empty: %v", err)
+		}
+		if count != 0 || !newest.IsZero() {
+			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
+		}
+		_, err = evaluateWatchFreshness("borg", "/mnt/borg", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
+			t.Fatalf("expected no snapshots error, got %v", err)
+		}
+	})
+
+	t.Run("malformed", func(t *testing.T) {
+		for _, bad := range []string{
+			`not json`,
+			`{}`,
+			`{"archives": [{"name": "no-time"}]}`,
+			`{"archives": [{"name": "bad-time", "time": "yesterday"}]}`,
+		} {
+			if _, _, err := parseBorgListJSON([]byte(bad)); err == nil {
+				t.Fatalf("expected error for malformed borg JSON %s", bad)
+			}
+		}
+	})
+}
+
+func TestParseKopiaSnapshotsJSON(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("fresh", func(t *testing.T) {
+		raw := []byte(`[
+			{"id": "k1", "startTime": "2026-06-14T01:00:00Z", "endTime": "2026-06-14T01:05:00Z"},
+			{"id": "k2", "startTime": "2026-06-15T10:00:00.500Z"},
+			{"id": "k3", "startTime": "2026-06-15T08:00:00Z", "endTime": "2026-06-15T08:15:00Z"}
+		]`)
+		newest, count, err := parseKopiaSnapshotsJSON(raw)
+		if err != nil {
+			t.Fatalf("parseKopiaSnapshotsJSON: %v", err)
+		}
+		want := time.Date(2026, 6, 15, 10, 0, 0, 500_000_000, time.UTC)
+		if count != 3 || !newest.Equal(want) {
+			t.Fatalf("got count=%d newest=%v, want count=3 newest=%v", count, newest, want)
+		}
+		sum, err := evaluateWatchFreshness("kopia", "/etc/kopia/repo.config", newest, count, 24, now)
+		if err != nil {
+			t.Fatalf("expected fresh kopia repo, got err: %v", err)
+		}
+		if !strings.Contains(sum, "kopia OK: 3 snapshot(s)") {
+			t.Fatalf("unexpected summary: %q", sum)
+		}
+	})
+
+	t.Run("stale_overdue", func(t *testing.T) {
+		raw := []byte(`[{"id": "k1", "startTime": "2026-06-12T00:00:00Z", "endTime": "2026-06-12T00:10:00Z"}]`)
+		newest, count, err := parseKopiaSnapshotsJSON(raw)
+		if err != nil {
+			t.Fatalf("parseKopiaSnapshotsJSON: %v", err)
+		}
+		_, err = evaluateWatchFreshness("kopia", "/etc/kopia/repo.config", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "overdue") {
+			t.Fatalf("expected overdue error, got %v", err)
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		newest, count, err := parseKopiaSnapshotsJSON([]byte(`[]`))
+		if err != nil {
+			t.Fatalf("parseKopiaSnapshotsJSON empty: %v", err)
+		}
+		if count != 0 || !newest.IsZero() {
+			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
+		}
+		_, err = evaluateWatchFreshness("kopia", "/etc/kopia/repo.config", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
+			t.Fatalf("expected no snapshots error, got %v", err)
+		}
+	})
+
+	t.Run("malformed", func(t *testing.T) {
+		for _, bad := range []string{
+			`not json`,
+			`null`,
+			`{"snapshots": []}`,
+			`[{"id": "k1"}]`,
+			`[{"id": "k1", "endTime": "invalid-date"}]`,
+		} {
+			if _, _, err := parseKopiaSnapshotsJSON([]byte(bad)); err == nil {
+				t.Fatalf("expected error for malformed kopia JSON %s", bad)
+			}
+		}
+	})
+}
+
+func TestParsePBSSnapshotsJSON(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	tsFresh := now.Add(-3 * time.Hour).Unix()
+	tsOlder := now.Add(-30 * time.Hour).Unix()
+	tsStale := now.Add(-72 * time.Hour).Unix()
+
+	t.Run("fresh", func(t *testing.T) {
+		raw, _ := json.Marshal([]map[string]any{
+			{"backup-type": "host", "backup-id": "nas01", "backup-time": tsOlder},
+			{"backup-type": "host", "backup-id": "nas01", "backup-time": tsFresh},
+		})
+		newest, count, err := parsePBSSnapshotsJSON(raw)
+		if err != nil {
+			t.Fatalf("parsePBSSnapshotsJSON: %v", err)
+		}
+		want := time.Unix(tsFresh, 0).UTC()
+		if count != 2 || !newest.Equal(want) {
+			t.Fatalf("got count=%d newest=%v, want count=2 newest=%v", count, newest, want)
+		}
+		sum, err := evaluateWatchFreshness("pbs", "user@pbs@host:store", newest, count, 24, now)
+		if err != nil {
+			t.Fatalf("expected fresh PBS repo, got err: %v", err)
+		}
+		if !strings.Contains(sum, "pbs OK: 2 snapshot(s)") {
+			t.Fatalf("unexpected summary: %q", sum)
+		}
+	})
+
+	t.Run("stale_overdue", func(t *testing.T) {
+		raw, _ := json.Marshal([]map[string]any{
+			{"backup-type": "vm", "backup-id": "100", "backup-time": tsStale},
+		})
+		newest, count, err := parsePBSSnapshotsJSON(raw)
+		if err != nil {
+			t.Fatalf("parsePBSSnapshotsJSON: %v", err)
+		}
+		_, err = evaluateWatchFreshness("pbs", "user@pbs@host:store", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "overdue") {
+			t.Fatalf("expected overdue error, got %v", err)
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		newest, count, err := parsePBSSnapshotsJSON([]byte(`[]`))
+		if err != nil {
+			t.Fatalf("parsePBSSnapshotsJSON empty: %v", err)
+		}
+		if count != 0 || !newest.IsZero() {
+			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
+		}
+		_, err = evaluateWatchFreshness("pbs", "user@pbs@host:store", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
+			t.Fatalf("expected no snapshots error, got %v", err)
+		}
+	})
+
+	t.Run("malformed", func(t *testing.T) {
+		for _, bad := range []string{
+			`not json`,
+			`null`,
+			`{"data": []}`,
+			`[{"backup-type": "host", "backup-id": "nas01"}]`,
+			`[{"backup-type": "host", "backup-id": "nas01", "backup-time": 0}]`,
+			`[{"backup-type": "host", "backup-id": "nas01", "backup-time": -10}]`,
+			`[{"backup-type": "host", "backup-id": "nas01", "backup-time": "not-a-time"}]`,
+		} {
+			if _, _, err := parsePBSSnapshotsJSON([]byte(bad)); err == nil {
+				t.Fatalf("expected error for malformed PBS JSON %s", bad)
+			}
+		}
+	})
+}
+
+func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	const secretVal = "super-secret-watch-token"
+	if err := st.PutSecret(ctx, "job:watch1:secret", []byte(secretVal)); err != nil {
+		t.Fatalf("put secret: %v", err)
+	}
+
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("borg_fresh_passes_secret_in_env_not_logs", func(t *testing.T) {
+		var gotBin string
+		var gotArgs, gotEnv []string
+		drv := &backupWatchDriver{
+			store: st,
+			now:   func() time.Time { return now },
+			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
+				gotBin, gotArgs, gotEnv = binary, args, extraEnv
+				return []byte(`{"archives":[{"name":"a1","time":"2026-06-15T09:00:00.000000"}]}`), nil
+			},
+		}
+		var logBuf bytes.Buffer
+		sum, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"borg","repo":"/srv/borg","maxAgeHours":24,"secretName":"job:watch1:secret"}`), &logBuf)
+		if err != nil {
+			t.Fatalf("Run borg fresh: %v", err)
+		}
+		if !strings.Contains(sum, "borg OK: 1 snapshot(s)") {
+			t.Fatalf("unexpected summary: %q", sum)
+		}
+		if gotBin != "borg" || !slices.Equal(gotArgs, []string{"list", "--json", "--", "/srv/borg"}) {
+			t.Fatalf("unexpected command: %s %v", gotBin, gotArgs)
+		}
+		if !slices.Contains(gotEnv, "BORG_PASSPHRASE="+secretVal) {
+			t.Fatalf("expected BORG_PASSPHRASE in env, got %v", gotEnv)
+		}
+		if strings.Contains(logBuf.String(), secretVal) {
+			t.Fatalf("secret leaked into job log: %s", logBuf.String())
+		}
+	})
+
+	t.Run("kopia_fresh_command_and_env", func(t *testing.T) {
+		var gotBin string
+		var gotArgs, gotEnv []string
+		drv := &backupWatchDriver{
+			store: st,
+			now:   func() time.Time { return now },
+			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
+				gotBin, gotArgs, gotEnv = binary, args, extraEnv
+				return []byte(`[{"id":"k1","endTime":"2026-06-15T11:30:00Z"}]`), nil
+			},
+		}
+		var logBuf bytes.Buffer
+		sum, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"kopia","repo":"/etc/kopia/repo.config","maxAgeHours":12,"secretName":"job:watch1:secret"}`), &logBuf)
+		if err != nil {
+			t.Fatalf("Run kopia fresh: %v", err)
+		}
+		if !strings.Contains(sum, "kopia OK: 1 snapshot(s)") {
+			t.Fatalf("unexpected summary: %q", sum)
+		}
+		if gotBin != "kopia" || !slices.Equal(gotArgs, []string{"snapshot", "list", "--all", "--json", "--config-file=/etc/kopia/repo.config"}) {
+			t.Fatalf("unexpected command: %s %v", gotBin, gotArgs)
+		}
+		if !slices.Contains(gotEnv, "KOPIA_PASSWORD="+secretVal) {
+			t.Fatalf("expected KOPIA_PASSWORD in env, got %v", gotEnv)
+		}
+	})
+
+	t.Run("pbs_stale_fails_job_run_in_engine", func(t *testing.T) {
+		eng := NewEngine(st, driver.NewMock(), nil)
+		// Override the registered backup.watch driver with a deterministic stub for PBS.
+		var gotBin string
+		var gotArgs, gotEnv []string
+		eng.Register(&backupWatchDriver{
+			store: st,
+			now:   func() time.Time { return now },
+			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
+				gotBin, gotArgs, gotEnv = binary, args, extraEnv
+				staleTS := now.Add(-60 * time.Hour).Unix()
+				return json.Marshal([]map[string]any{
+					{"backup-type": "host", "backup-id": "nas", "backup-time": staleTS},
+				})
+			},
+		})
+		job := domain.Job{
+			ID:       "pbs-watch-stale",
+			Name:     "PBS Offsite Watch",
+			Kind:     "backup.watch",
+			Schedule: "0 */6 * * *",
+			Enabled:  true,
+			Spec:     json.RawMessage(`{"tool":"pbs","repo":"watcher@pbs@pbs.local:8007:nas","maxAgeHours":48,"secretName":"job:watch1:secret"}`),
+		}
+		if err := st.UpsertJob(ctx, job); err != nil {
+			t.Fatalf("UpsertJob: %v", err)
+		}
+		run, err := eng.Trigger(ctx, job.ID, "manual")
+		if err != nil {
+			t.Fatalf("Trigger: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		var fin domain.JobRun
+		for time.Now().Before(deadline) {
+			runs, _ := st.ListJobRuns(ctx, job.ID, 5)
+			for _, r := range runs {
+				if r.ID == run.ID && r.Status != "running" {
+					fin = r
+					break
+				}
+			}
+			if fin.ID != "" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if fin.Status != "failed" || !strings.Contains(fin.Summary, "pbs backup overdue") {
+			t.Fatalf("expected failed overdue job run, got %+v", fin)
+		}
+		if gotBin != "proxmox-backup-client" || !slices.Equal(gotArgs, []string{"snapshot", "list", "--output-format=json", "--repository=watcher@pbs@pbs.local:8007:nas"}) {
+			t.Fatalf("unexpected PBS command: %s %v", gotBin, gotArgs)
+		}
+		if !slices.Contains(gotEnv, "PBS_PASSWORD="+secretVal) {
+			t.Fatalf("expected PBS_PASSWORD in env, got %v", gotEnv)
+		}
+	})
+}
