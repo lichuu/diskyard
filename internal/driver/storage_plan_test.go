@@ -213,6 +213,7 @@ zpool create -o ashift=12 -O compression=lz4 -O acltype=posixacl -O xattr=sa -m 
 
 	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "create_pool", Kind: "btrfs", Pool: "media", Layout: "raid1", Devices: []string{"/dev/sdb", "/dev/sdc"}, Mountpoint: "/srv/media"}), `
 mkfs.btrfs -L media -U 11111111-1111-4111-8111-111111111111 -d raid1 -m raid1 /dev/disk/by-id/ata-NEW_sdb /dev/disk/by-id/ata-NEW_sdc
+udevadm trigger --action=change --settle /dev/disk/by-id/ata-NEW_sdb /dev/disk/by-id/ata-NEW_sdc
 mkdir /srv/media:
 append /etc/fstab: UUID=11111111-1111-4111-8111-111111111111 /srv/media btrfs defaults,nofail 0 0
 systemctl daemon-reload
@@ -222,6 +223,7 @@ systemctl start srv-media.mount`)
 mdadm --create /dev/md100 --metadata=1.2 --bitmap=internal --level=1 --raid-devices=2 --uuid=11111111:11114111:81111111:11111111 /dev/disk/by-id/ata-NEW_sdb /dev/disk/by-id/ata-NEW_sdc
 wipefs -a /dev/md100
 mkfs.ext4 -q -U 22222222-2222-4222-8222-222222222222 /dev/md100
+udevadm trigger --action=change --settle /dev/md100
 append /etc/mdadm/mdadm.conf: ARRAY /dev/md100 metadata=1.2 UUID=11111111:11114111:81111111:11111111
 update-initramfs -u
 mkdir /mnt/md100:
@@ -409,8 +411,11 @@ func TestMixedDiskArray(t *testing.T) {
 	p := mustPlan(t, env, domain.StorageOpRequest{Action: "create_pool", Kind: "snapraid", Pool: "pool", Devices: []string{"/dev/sdb", "/dev/sdc"}, ParityDevices: []string{"/dev/sdz"}})
 	wantScript(t, p, `
 mkfs.ext4 -q -U 11111111-1111-4111-8111-111111111111 /dev/disk/by-id/ata-NEW_sdb
+udevadm trigger --action=change --settle /dev/disk/by-id/ata-NEW_sdb
 mkfs.ext4 -q -U 22222222-2222-4222-8222-222222222222 /dev/disk/by-id/ata-NEW_sdc
+udevadm trigger --action=change --settle /dev/disk/by-id/ata-NEW_sdc
 mkfs.ext4 -q -U 33333333-3333-4333-8333-333333333333 -m 0 -T largefile4 /dev/disk/by-id/ata-BIG_sdz
+udevadm trigger --action=change --settle /dev/disk/by-id/ata-BIG_sdz
 mkdir /mnt/disk2:
 mkdir /mnt/disk3:
 mkdir /mnt/parity1:
@@ -450,6 +455,7 @@ systemctl start srv-pool.mount`)
 
 	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "add_disk", Kind: "snapraid", Pool: "snapraid", Devices: []string{"/dev/sdd"}}), `
 mkfs.ext4 -q -U 11111111-1111-4111-8111-111111111111 /dev/disk/by-id/ata-NEW_sdd
+udevadm trigger --action=change --settle /dev/disk/by-id/ata-NEW_sdd
 mkdir /mnt/disk4:
 append /etc/fstab: UUID=11111111-1111-4111-8111-111111111111 /mnt/disk4 ext4 defaults,nofail 0 2
 systemctl daemon-reload
@@ -463,6 +469,7 @@ replace /etc/fstab: /mnt/disk2:/mnt/disk3 /srv/pool fuse.mergerfs allow_other,fs
 	p = mustPlan(t, env, domain.StorageOpRequest{Action: "replace_disk", Kind: "snapraid", Pool: "snapraid", TargetMember: "d2", Devices: []string{"/dev/sde"}})
 	wantScript(t, p, `
 mkfs.ext4 -q -U 11111111-1111-4111-8111-111111111111 /dev/disk/by-id/ata-NEW_sde
+udevadm trigger --action=change --settle /dev/disk/by-id/ata-NEW_sde
 replace /etc/fstab: UUID=0ld0d2 /mnt/disk2 ext4 defaults,nofail 0 2 => UUID=11111111-1111-4111-8111-111111111111 /mnt/disk2 ext4 defaults,nofail 0 2
 systemctl daemon-reload
 systemctl start mnt-disk2.mount

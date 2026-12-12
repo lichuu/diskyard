@@ -562,6 +562,7 @@ func (b *planBuilder) forget(mp string) {
 func (b *planBuilder) mkfs(dev, fs, uuid, mp string, parity bool) string {
 	if fs == "xfs" {
 		b.run("Make an XFS filesystem on "+dev, "mkfs.xfs", "-q", "-m", "uuid="+uuid, dev)
+		b.publish(dev)
 		return fmt.Sprintf("UUID=%s %s xfs defaults,nofail 0 2", uuid, mp)
 	}
 	args := []string{"-q", "-U", uuid}
@@ -570,7 +571,18 @@ func (b *planBuilder) mkfs(dev, fs, uuid, mp string, parity bool) string {
 		args = append(args, "-m", "0", "-T", "largefile4")
 	}
 	b.run("Make an ext4 filesystem on "+dev, "mkfs.ext4", append(args, dev)...)
+	b.publish(dev)
 	return fmt.Sprintf("UUID=%s %s ext4 defaults,nofail 0 2", uuid, mp)
+}
+
+// publish makes udev read the new filesystem on devs again and waits for
+// it. Systemd mounts by UUID and fails the mount ("a dependency job
+// failed") while udev still describes the device as it was before the
+// format.
+func (b *planBuilder) publish(devs ...string) {
+	if b.env.Systemd() {
+		b.run("Publish the new filesystem UUID", "udevadm", append([]string{"trigger", "--action=change", "--settle"}, devs...)...)
+	}
 }
 
 func (b *planBuilder) mountpoint(def string) (string, error) {
@@ -708,6 +720,7 @@ func (b *planBuilder) createBtrfs() error {
 		args = append(args, "-m", r.Layout)
 	}
 	b.run("Format the Btrfs filesystem", "mkfs.btrfs", append(args, stablePaths(disks)...)...)
+	b.publish(stablePaths(disks)...)
 	b.persistMounts([]string{fmt.Sprintf("UUID=%s %s btrfs defaults,nofail 0 0", uuid, mp)}, []string{mp})
 	if r.Layout == "single" {
 		b.warn("The single profile keeps one copy of your data: a failed disk loses files.")
@@ -809,11 +822,6 @@ func (b *planBuilder) createLVM() error {
 	b.run("Create one logical volume over all of it", "lvcreate", "--wipesignatures", "n", "-l", "100%FREE", "-n", "data", r.Pool)
 	b.run("Erase anything left inside the new volume", "wipefs", "-a", lv)
 	line := b.mkfs(lv, r.Filesystem, b.ids.uuid(), mp, false)
-	// Device mapper may still advertise the pre-format volume. Systemd
-	// waits for the new filesystem UUID before starting the mount.
-	if b.env.Systemd() {
-		b.run("Publish the new filesystem UUID", "udevadm", "trigger", "--action=change", "--settle", lv)
-	}
 	b.persistMounts([]string{line}, []string{mp})
 	if len(disks) > 1 {
 		b.warn("A linear volume group keeps one copy of your data: a failed disk loses the volume.")

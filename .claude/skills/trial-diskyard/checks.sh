@@ -212,7 +212,7 @@ section "agent policy"
 refuse "a share outside the share roots is refused" api POST /api/v1/shares '{"name":"etc","path":"/etc","smb":{"enabled":true,"browseable":true,"access":"public","recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":false}}'
 refuse "permissions outside the share roots are refused" api PUT /api/v1/folders/perms '{"path":"/etc","mode":"0777","recursive":false}'
 check "/etc is untouched" test "$(stat -c %a /etc)" = 755
-check "the refusal names the file that sets the share roots" bash -c 'api POST /api/v1/shares "{\"name\":\"etc\",\"path\":\"/etc\",\"smb\":{\"enabled\":true,\"access\":\"public\"},\"nfs\":{\"enabled\":false}}" | grep -q /etc/diskyard/agent.json'
+check "the refusal names the file that sets the share roots" bash -c 'api POST /api/v1/shares "{\"name\":\"etc\",\"path\":\"/etc\",\"smb\":{\"enabled\":true,\"browseable\":true,\"access\":\"public\",\"recycleBin\":false,\"timeMachine\":false,\"windowsAcls\":false,\"audit\":false},\"nfs\":{\"enabled\":false}}" | grep -q /etc/diskyard/agent.json'
 refuse "a group-writable agent policy stops diskyardd" bash -c 'chmod 664 /etc/diskyard/agent.json; systemctl restart diskyardd; r=$?; chmod 644 /etc/diskyard/agent.json; systemctl reset-failed diskyardd; systemctl restart diskyardd diskyard-web; exit $r'
 check "the web console answers after the agent policy is fixed" wait_for 20 curl -sf $B/api/v1/session
 cfg=$(api GET /api/v1/config)
