@@ -398,7 +398,7 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 				ID: "drv-scrub", Name: "ZFS Scrub Tank", Kind: "maint.scrub", Schedule: "0 4 * * 0", Enabled: true,
 				Spec: json.RawMessage(`{"kind":"zfs","pool":"tank"}`),
 			},
-			wantSummary: "Scrub started on zfs pool tank",
+			wantSummary: "Scrubbed zfs pool tank: no errors found",
 			wantLog:     "zpool scrub tank",
 		},
 		{

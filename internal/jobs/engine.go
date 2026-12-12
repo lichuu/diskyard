@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -321,13 +322,43 @@ func (d *scrubDriver) Run(ctx context.Context, _ string, spec json.RawMessage, l
 	if err != nil {
 		return "", err
 	}
+	res := &resultLines{w: logOut}
 	if err := d.host.ExecuteStoragePlan(ctx, domain.ExecutePlanRequest{
 		PlanID:        plan.PlanID,
 		ConfirmPhrase: plan.ConfirmPhrase,
-	}, logOut); err != nil {
+	}, res); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Scrub started on %s pool %s", s.Kind, s.Pool), nil
+	if res.last == "" {
+		return fmt.Sprintf("Scrubbed %s pool %s", s.Kind, s.Pool), nil
+	}
+	return fmt.Sprintf("Scrubbed %s pool %s: %s", s.Kind, s.Pool, res.last), nil
+}
+
+// resultLines passes a storage run's log through and keeps its last
+// "Result: " line, which says what a scrub or check found.
+type resultLines struct {
+	w    io.Writer
+	buf  []byte
+	last string
+}
+
+func (r *resultLines) Write(p []byte) (int, error) {
+	r.buf = append(r.buf, p...)
+	for {
+		i := bytes.IndexByte(r.buf, '\n')
+		if i < 0 {
+			break
+		}
+		if v, ok := strings.CutPrefix(string(r.buf[:i]), "Result: "); ok {
+			r.last = v
+		}
+		r.buf = r.buf[i+1:]
+	}
+	if r.w == nil {
+		return len(p), nil
+	}
+	return r.w.Write(p)
 }
 
 type snapraidSyncDriver struct {

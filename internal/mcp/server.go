@@ -392,22 +392,39 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "plan_storage_op", Description: "Generate a dry-run StoragePlan for create_pool, add_disk, replace_disk, wipe_disk, scrub_pool, or sync_array.", Scope: "storage:write",
+			Name: "plan_storage_op", Description: "Generate a dry-run StoragePlan for create_pool, add_disk, attach_disk, replace_disk, readd_disk, remove_disk, wipe_disk, scrub_pool, sync_array, fix_array, destroy_pool, export_pool or import_pool. The plan is refused when a disk is in use or not blank; it expires after 10 minutes.", Scope: "storage:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"action", "kind"}, "properties": map[string]any{
-				"action":       map[string]any{"type": "string"},
-				"kind":         map[string]any{"type": "string"},
-				"pool":         map[string]any{"type": "string"},
-				"layout":       map[string]any{"type": "string"},
-				"targetMember": map[string]any{"type": "string"},
-				"devices":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"mountpoint":   map[string]any{"type": "string"},
+				"action":        map[string]any{"type": "string"},
+				"kind":          map[string]any{"type": "string", "enum": []string{"zfs", "btrfs", "mdadm", "lvm", "snapraid", "mergerfs", "disk"}},
+				"pool":          map[string]any{"type": "string"},
+				"layout":        map[string]any{"type": "string"},
+				"targetMember":  map[string]any{"type": "string"},
+				"devices":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"parityDevices": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"filesystem":    map[string]any{"type": "string", "enum": []string{"ext4", "xfs"}},
+				"mountpoint":    map[string]any{"type": "string"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var req domain.StorageOpRequest
 				if err := json.Unmarshal(args, &req); err != nil {
 					return nil, err
 				}
-				return s.Host.PlanStorageOp(ctx, req)
+				plan, err := s.Host.PlanStorageOp(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				cfg, err := s.Store.GetConfig(ctx)
+				if err != nil {
+					return nil, err
+				}
+				shares, err := s.Store.ListShares(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if err := domain.CheckStoragePlanAgainstShares(plan, cfg.ShareRoots, shares); err != nil {
+					return nil, err
+				}
+				return plan, nil
 			},
 		},
 		{

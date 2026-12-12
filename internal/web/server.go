@@ -1100,6 +1100,9 @@ func (s *Server) registerStorageOps(api huma.API) {
 			return nil, err
 		}
 		plan, err := s.Host.PlanStorageOp(ctx, in.Body)
+		if err == nil {
+			err = s.checkStoragePlan(ctx, plan)
+		}
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
