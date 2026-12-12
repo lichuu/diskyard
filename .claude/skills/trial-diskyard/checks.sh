@@ -606,6 +606,15 @@ else
   refuse "with a file written into the bare folder the backup still fails" run_job "$gb"
   check "the repository still has the same snapshots" test "$(snapcount)" = "$n"
   rm /mnt/disk2/stray.txt
+  # Same path and filesystem type, different nonempty disk.
+  check "put another disk at the same path" mount --bind /mnt/disk1 /mnt/disk2
+  check "the replacement has data" test -s /mnt/disk2/media/one.bin
+  refuse "a substituted disk cannot feed the backup" run_job "$gb"
+  check "the backup identifies a changed filesystem" bash -c 'api GET /api/v1/jobs | jq -r --arg j "$0" ".jobs[] | select(.id == \$j) | .lastRun.summary" | grep -qi "different filesystem"' "$gb"
+  refuse "a substituted disk cannot feed a sync" run_job "$gsync"
+  check "no snapshot was added or pruned after substitution" test "$(snapcount)" = "$n"
+  check "the mirror still has its original contents" bash -c 'test "$(cd /srv/mirror-sync && find . -type f | sort | xargs sha256sum | sha256sum)" = "$0"' "$mirrored"
+  check "remove the substitute" umount /mnt/disk2
   # /etc/fstab says what should be mounted, so even a job that never ran
   # before is refused.
   echo "UUID=$(blkid -s UUID -o value "$D4") /mnt/disk2 ext4 noauto,nofail 0 0" >> /etc/fstab
