@@ -325,8 +325,18 @@ else
   check "create a ZFS mirror" plan "{\"action\":\"create_pool\",\"kind\":\"zfs\",\"pool\":\"tzfs\",\"layout\":\"mirror\",\"devices\":[\"$D1\",\"$D2\"]}"
   check "the pool exists, mirrored and healthy" bash -c 'zpool status tzfs | grep -q "state: ONLINE" && zpool status tzfs | grep -q "mirror-0 *ONLINE"'
   check "it is mounted, visible outside the agent" bash -c 'mountpoint -q /mnt/tzfs && test "$(zfs get -Ho value mountpoint tzfs)" = /mnt/tzfs'
-  check "it is on the Storage page with both disks" bash -c 'api GET /api/v1/storage | jq -e --arg a "$D1" --arg b "$D2" ".pools[] | select(.kind == \"zfs\" and .name == \"tzfs\") | .state == \"online\" and .layout == \"mirror\" and (.members | length) == 2 and all(.members[]; .state == \"online\") and any(.members[]; .path | startswith(\$a)) and any(.members[]; .path | startswith(\$b))"'
-  check "its size is one disk's worth" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .sizeBytes > 900000000 and .sizeBytes <= 1073741824 and .freeBytes > 0 and .usedBytes + .freeBytes == .sizeBytes"'
+  # ZFS stores the by-id names passed at creation, including partition suffixes.
+  zfs_member() {
+    local path
+    while read -r path; do
+      if [ "$(readlink -f "$path")" = "$1"1 ]; then echo "$path"; return 0; fi
+    done < <(zpool status -P tzfs | awk '$1 ~ /^\/dev\// {print $1}')
+    return 1
+  }
+  Z1=$(zfs_member "$D1"); Z2=$(zfs_member "$D2")
+  check "it is on the Storage page with both disks" bash -c 'api GET /api/v1/storage | jq -e --arg a "$1" --arg b "$2" ".pools[] | select(.kind == \"zfs\" and .name == \"tzfs\") | .state == \"online\" and .layout == \"mirror\" and all(.members[]; .state == \"online\") and ([.members[].path] | sort) == ([\$a,\$b] | sort)"' _ "$Z1" "$Z2"
+  usable=$(zfs list -Hp -o used,avail tzfs | awk '{printf "%.0f", $1+$2}')
+  check "its size matches usable ZFS space" bash -c 'api GET /api/v1/storage | jq -e --argjson bytes "$1" ".pools[] | select(.name == \"tzfs\") | .sizeBytes == \$bytes and .freeBytes > 0 and .usedBytes + .freeBytes == .sizeBytes"' _ "$usable"
   check "scrub it" plan '{"action":"scrub_pool","kind":"zfs","pool":"tzfs"}'
   check "the scrub finished without errors" wait_for 30 bash -c 'zpool status tzfs | grep -q "scrub repaired 0B .* with 0 errors"'
   check "the Storage page shows the scrub" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .lastScrub | test(\"with 0 errors\")"'
@@ -433,16 +443,16 @@ else
   check "it is incremental too and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q both /mnt/tzfs/copy2/both.txt' "$summary"
   check "the dataset holds one replication snapshot for each job, each copy its own history" bash -c 'a=$(repl_snaps tzfs/copy); b=$(repl_snaps tzfs/copy2); test "$(echo "$a" | wc -l)" = 3 && test "$(echo "$b" | wc -l)" = 2 && test -z "$(echo "$a" | grep -Fx "$b")" && test "$(repl_snaps tzfs/docs | sort)" = "$(printf "%s\n%s\n" "$(echo "$a" | tail -1)" "$(echo "$b" | tail -1)" | sort)"'
 
-  zpool offline tzfs "$D2"
+  check "take the second member offline" zpool offline tzfs "$Z2"
   check "a pool with a disk offline shows as degraded" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .state == \"degraded\" and any(.members[]; .state == \"offline\")"'
   check "the degraded pool is listed as a problem" bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tzfs\"))" && api GET /api/v1/status | jq -e ".problems | any(test(\"tzfs\"))"'
   check "the share still works on the degraded pool" bash -c 'smb zdocs "alice%$PW" "put /etc/hostname degraded.txt" && test -s /mnt/tzfs/docs/degraded.txt'
-  zpool online tzfs "$D2"
+  check "bring the second member online" zpool online tzfs "$Z2"
   check "healthy again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e "(.pools[] | select(.name == \"tzfs\") | .state == \"online\") and (.problems | any(test(\"tzfs\")) | not)"'
 
   for id in $zsnap $zsnap1 $zrepl $zrepl2; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
   check "remove the dataset's share" del_share zdocs
-  # Diskyard has no "destroy pool"; wiping the disks afterwards is its job.
+  # Destroy outside Diskyard to test wiping residual ZFS labels.
   zpool destroy tzfs
   check "wipe the first ZFS disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
   check "wipe the second ZFS disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D2\"]}"
@@ -453,7 +463,6 @@ fi
 section "Btrfs"
 check "create a Btrfs mirror" plan "{\"action\":\"create_pool\",\"kind\":\"btrfs\",\"pool\":\"tbtr\",\"layout\":\"raid1\",\"devices\":[\"$D1\",\"$D2\"]}"
 check "the filesystem exists" bash -c 'btrfs filesystem show tbtr | grep -q "Total devices 2"'
-mkdir -p /mnt/tbtr; mountpoint -q /mnt/tbtr || mount LABEL=tbtr /mnt/tbtr 2>/dev/null
 check "it is mounted" mountpoint -q /mnt/tbtr
 check "it is on the Storage page with both disks" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"btrfs\" and .name == \"tbtr\" and (.members | length) == 2)"'
 check "scrub it" plan '{"action":"scrub_pool","kind":"btrfs","pool":"tbtr","mountpoint":"/mnt/tbtr"}'

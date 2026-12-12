@@ -1,6 +1,8 @@
 package driver
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -496,5 +498,21 @@ func TestAssignBtrfsMountpoints(t *testing.T) {
 	}
 	if pools[2].Mountpoint != "" {
 		t.Errorf("non-btrfs pool touched: %q", pools[2].Mountpoint)
+	}
+}
+
+func TestBtrfsMountByDeviceLink(t *testing.T) {
+	dir := t.TempDir()
+	dev, link := filepath.Join(dir, "sdb"), filepath.Join(dir, "by-id")
+	if err := os.WriteFile(dev, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dev, link); err != nil {
+		t.Fatal(err)
+	}
+	pools := []domain.Pool{{Kind: "btrfs", Members: []domain.PoolMember{{Path: dev}}}}
+	assignBtrfsMountpoints(pools, link+"[/@] /mnt/data")
+	if pools[0].Mountpoint != "/mnt/data" {
+		t.Fatalf("mount by device link: %+v", pools)
 	}
 }

@@ -480,6 +480,15 @@ func parseBtrfsShow(out string) ([]domain.Pool, []string) {
 // ("/dev/sdb" or "/dev/sdb[/subvol]") to a pool member. Btrfs device add and
 // replace operate on a mounted path, so planning must not guess /mnt/<label>.
 func assignBtrfsMountpoints(pools []domain.Pool, findmntOut string) {
+	// findmnt can report a by-id link while btrfs reports its kernel path.
+	devicePath := func(path string) string {
+		if filepath.IsAbs(path) {
+			if real, err := filepath.EvalSymlinks(path); err == nil {
+				return real
+			}
+		}
+		return path
+	}
 	byDev := map[string]string{}
 	for _, line := range strings.Split(findmntOut, "\n") {
 		f := strings.Fields(line)
@@ -490,6 +499,7 @@ func assignBtrfsMountpoints(pools []domain.Pool, findmntOut string) {
 		if i := strings.IndexByte(src, '['); i > 0 {
 			src = src[:i]
 		}
+		src = devicePath(unescapeFindmnt(src))
 		// Prefer the shortest mount path (the top-level mount over nested
 		// subvolume mounts) when a device is mounted more than once.
 		if cur, ok := byDev[src]; !ok || len(target) < len(cur) {
@@ -501,7 +511,7 @@ func assignBtrfsMountpoints(pools []domain.Pool, findmntOut string) {
 			continue
 		}
 		for _, m := range pools[i].Members {
-			if mp, ok := byDev[m.Path]; ok && m.Path != "" {
+			if mp, ok := byDev[devicePath(m.Path)]; ok && m.Path != "" {
 				pools[i].Mountpoint = mp
 				break
 			}
