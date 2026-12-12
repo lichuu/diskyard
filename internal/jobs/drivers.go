@@ -39,7 +39,7 @@ func (d *snapshotDriver) Validate(spec json.RawMessage) error {
 	return nil
 }
 
-func (d *snapshotDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *snapshotDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s snapCreateSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
@@ -106,7 +106,7 @@ func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
 	return nil
 }
 
-func (d *resticBackupDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s resticBackupSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
@@ -117,7 +117,7 @@ func (d *resticBackupDriver) Run(ctx context.Context, spec json.RawMessage, logO
 			pw = string(b)
 		}
 	}
-	return d.host.RunResticBackup(ctx, s.Repo, pw, s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
+	return d.host.RunResticBackup(ctx, jobID, s.Repo, pw, s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
 }
 
 // --- mirror.rclone: Scheduled Cloud Mirror with Max-Delete Guard ---
@@ -148,7 +148,7 @@ func (d *cloudMirrorDriver) Validate(spec json.RawMessage) error {
 	return nil
 }
 
-func (d *cloudMirrorDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *cloudMirrorDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s cloudMirrorSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
@@ -186,7 +186,7 @@ func (d *replicationDriver) Validate(spec json.RawMessage) error {
 	return nil
 }
 
-func (d *replicationDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *replicationDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s replSendSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err

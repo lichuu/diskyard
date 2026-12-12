@@ -14,7 +14,9 @@
   let smbText = $state('');
   let nfsText = $state('');
   let msg = $state('');
+  let warnings = $state<string[]>([]);
   let err = $state('');
+  let previewText = $state('');
 
   // New share form
   let showAdd = $state(false);
@@ -55,6 +57,7 @@
     e.preventDefault();
     err = '';
     msg = '';
+    warnings = [];
     const body: Share = {
       name: newName.trim(),
       path: newPath.trim(),
@@ -78,12 +81,15 @@
     };
     const res = await api.POST('/api/v1/shares', { body });
     if (res.error) {
+      previewText = ''; // Never leave a stale preview after validation failure
       err = apiErr(res.error);
       return;
     }
+    warnings = res.data.warnings ?? [];
     msg = `Share "${body.name}" created and applied.`;
     showAdd = false;
     newName = '';
+    previewText = '';
     await loadAll();
   }
 
@@ -153,6 +159,8 @@
 
 {#if err}<div class="notice bad">{err}</div>{/if}
 {#if msg}<div class="notice ok">{msg}</div>{/if}
+{#each warnings as w}<div class="notice" style="border-color: var(--warn); color: var(--warn);">{w}</div>{/each}
+{#if previewText}<pre style="margin-bottom: 14px;">{previewText}</pre>{/if}
 
 {#if subtab === 'shares'}
   {#if showAdd}

@@ -629,11 +629,15 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
+		warnings := append([]string(nil), res.Warnings...)
+		if saved.SMB.Enabled && saved.SMB.TimeMachine {
+			warnings = append(warnings, "Time Machine enabled: restart smbd/avahi-daemon so Macs discover this share.")
+		}
 		s.audit(ctx, p, "share.create", saved.Name, "ok", saved.Path)
 		s.Events.Publish("shares")
 		out := &ShareOut{}
 		out.Body.Share = saved
-		out.Body.Warnings = res.Warnings
+		out.Body.Warnings = warnings
 		return out, nil
 	})
 
@@ -662,7 +666,9 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		if in.Body.Revision > 0 && in.Body.Revision != existing.Revision {
+		// Strict optimistic concurrency: callers MUST supply the current revision
+		// so an outdated share editor can never silently overwrite a private share back to public.
+		if in.Body.Revision != existing.Revision {
 			return nil, huma.Error409Conflict("share was modified by another session; reload and retry")
 		}
 		cfg, _ := s.Store.GetConfig(ctx)
@@ -682,11 +688,15 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error409Conflict(err.Error())
 		}
+		warnings := append([]string(nil), res.Warnings...)
+		if saved.SMB.Enabled && saved.SMB.TimeMachine && !existing.SMB.TimeMachine {
+			warnings = append(warnings, "Time Machine enabled: restart smbd/avahi-daemon so Macs discover this share.")
+		}
 		s.audit(ctx, p, "share.update", saved.Name, "ok", saved.Path)
 		s.Events.Publish("shares")
 		out := &ShareOut{}
 		out.Body.Share = saved
-		out.Body.Warnings = res.Warnings
+		out.Body.Warnings = warnings
 		return out, nil
 	})
 
@@ -724,8 +734,10 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err := s.Store.DeleteShare(ctx, in.Name); err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
+		_ = s.Jobs.Reload(ctx)
 		s.audit(ctx, p, "share.delete", in.Name, "ok", "")
 		s.Events.Publish("shares")
+		s.Events.Publish("jobs")
 		return &struct{ Body domain.ApplyResult }{Body: res}, nil
 	})
 

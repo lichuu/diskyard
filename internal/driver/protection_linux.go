@@ -367,13 +367,21 @@ func (h *LinuxHost) RunCloudMirror(ctx context.Context, srcPath, remoteName, des
 
 // --- Phase 2: Restic Backups & Side-by-Side Restore ---
 
-func (h *LinuxHost) RunResticBackup(ctx context.Context, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+func resticJobTag(jobID string) string {
+	if jobID == "" {
+		return "diskyard-job:default"
+	}
+	return "diskyard-job:" + jobID
+}
+
+func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
 	p := findTool("restic")
 	if p == "" {
 		return "", errors.New("restic is not installed")
 	}
+	tag := resticJobTag(jobID)
 	env := []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "RESTIC_REPOSITORY=" + repo, "RESTIC_PASSWORD=" + password}
-	args := append([]string{"backup"}, paths...)
+	args := append([]string{"backup", "--tag", tag}, paths...)
 	cmd := exec.CommandContext(ctx, p, args...)
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logOut, logOut
@@ -381,7 +389,8 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, repo, password string, 
 		return "", fmt.Errorf("restic backup failed: %w", err)
 	}
 	if keepDaily > 0 || keepWeekly > 0 {
-		fargs := []string{"forget", "--prune"}
+		// Strictly scope retention to THIS job's tag so snapshots from other jobs or tools are never deleted.
+		fargs := []string{"forget", "--prune", "--tag", tag, "--group-by", "host,tags"}
 		if keepDaily > 0 {
 			fargs = append(fargs, "--keep-daily", strconv.Itoa(keepDaily))
 		}
@@ -391,9 +400,11 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, repo, password string, 
 		fcmd := exec.CommandContext(ctx, p, fargs...)
 		fcmd.Env = env
 		fcmd.Stdout, fcmd.Stderr = logOut, logOut
-		_ = fcmd.Run()
+		if err := fcmd.Run(); err != nil {
+			return "", fmt.Errorf("restic forget failed: %w", err)
+		}
 	}
-	return fmt.Sprintf("Backed up %d path(s) to %s", len(paths), repo), nil
+	return fmt.Sprintf("Backed up %d path(s) to %s (tag %s)", len(paths), repo, tag), nil
 }
 
 func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error) {

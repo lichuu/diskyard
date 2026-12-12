@@ -39,7 +39,7 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 	}
 	dsn := dbPath
 	if dbPath != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", dbPath)
+		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)", dbPath)
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -51,6 +51,13 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 		if _, err := db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
 			_ = db.Close()
 			return nil, err
+		}
+	} else {
+		// Fail closed on incomplete or corrupted database files instead of risking silent data loss.
+		var check string
+		if err := db.QueryRow(`PRAGMA quick_check(1)`).Scan(&check); err != nil || check != "ok" {
+			_ = db.Close()
+			return nil, fmt.Errorf("database integrity check failed (%s): %v", check, err)
 		}
 	}
 
@@ -202,8 +209,17 @@ func (s *Store) UpsertShare(ctx context.Context, sh domain.Share, expectedRev *i
 	return sh, nil
 }
 
+// DeleteShare atomically removes the share AND any jobs (snapshot schedules,
+// replications, mirrors, recycle pruning) bound to that shareName in one SQLite
+// transaction, so a later recreated share can never inherit stale schedules/targets.
 func (s *Store) DeleteShare(ctx context.Context, name string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM shares WHERE name = ?`, name)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name = ?`, name)
 	if err != nil {
 		return err
 	}
@@ -211,7 +227,11 @@ func (s *Store) DeleteShare(ctx context.Context, name string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM jobs WHERE lower(json_extract(spec_json, '$.shareName')) = lower(?)`, name); err != nil {
+		return fmt.Errorf("cleanup share jobs: %w", err)
+	}
+	return tx.Commit()
 }
 
 type scanner interface{ Scan(dest ...any) error }

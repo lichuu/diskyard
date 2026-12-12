@@ -1,0 +1,222 @@
+package web_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"diskyard/internal/alerts"
+	"diskyard/internal/auth"
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/jobs"
+	"diskyard/internal/metrics"
+	"diskyard/internal/store"
+	"diskyard/internal/web"
+)
+
+// TestV1BugRegressions explicitly verifies all 7 security/correctness bugs
+// found in v1 cannot happen in v2.
+func TestV1BugRegressions(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "diskyard.db")
+	keyPath := filepath.Join(dir, "master.key")
+	st, err := store.Open(dbPath, keyPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	host := driver.NewMock()
+	ev := web.NewEventBroker()
+	authMgr := auth.NewManager(st)
+	jobEng := jobs.NewEngine(st, host, ev.Publish)
+	_ = jobEng.Start(context.Background())
+	defer jobEng.Stop()
+	alertEng := alerts.NewEngine(st, host, ev.Publish)
+	metricsCol := metrics.NewCollector(st, host, true)
+
+	srv := web.NewServer(st, host, authMgr, jobEng, alertEng, metricsCol, ev, "2.0.0-test", "mock", false)
+	h := srv.Handler()
+
+	rec := doJSON(h, "POST", "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup: %d", rec.Code)
+	}
+	cookie := rec.Result().Cookies()[0]
+
+	// Bug 1 (Critical): Backup retention must NEVER delete snapshots belonging to another backup job.
+	t.Run("restic_retention_isolated_per_job", func(t *testing.T) {
+		r1 := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+			"name": "Backup Docs", "kind": "backup.restic", "schedule": "0 2 * * *", "enabled": true,
+			"spec": map[string]any{"repo": "s3:shared-repo", "paths": []string{"/srv/documents"}, "keepDaily": 1},
+		}, cookie, "")
+		r2 := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+			"name": "Backup Media", "kind": "backup.restic", "schedule": "0 3 * * *", "enabled": true,
+			"spec": map[string]any{"repo": "s3:shared-repo", "paths": []string{"/srv/media"}, "keepDaily": 1},
+		}, cookie, "")
+		var j1, j2 domain.Job
+		_ = json.Unmarshal(r1.Body.Bytes(), &j1)
+		_ = json.Unmarshal(r2.Body.Bytes(), &j2)
+
+		// Run job 2 once, then run job 1 twice (triggering keepDaily=1 pruning on job 1)
+		doJSON(h, "POST", "/api/v1/jobs/"+j2.ID+"/trigger", nil, cookie, "")
+		time.Sleep(40 * time.Millisecond)
+		doJSON(h, "POST", "/api/v1/jobs/"+j1.ID+"/trigger", nil, cookie, "")
+		time.Sleep(40 * time.Millisecond)
+		doJSON(h, "POST", "/api/v1/jobs/"+j1.ID+"/trigger", nil, cookie, "")
+		time.Sleep(40 * time.Millisecond)
+
+		snaps, err := host.ListBackupSnapshots(context.Background(), "s3:shared-repo", "")
+		if err != nil {
+			t.Fatalf("list snapshots: %v", err)
+		}
+		j1Count, j2Count := 0, 0
+		for _, sn := range snaps {
+			for _, tag := range sn.Tags {
+				if tag == "diskyard-job:"+j1.ID {
+					j1Count++
+				}
+				if tag == "diskyard-job:"+j2.ID {
+					j2Count++
+				}
+			}
+		}
+		if j1Count != 1 {
+			t.Fatalf("expected job 1 pruned to 1 snapshot, got %d", j1Count)
+		}
+		if j2Count != 1 {
+			t.Fatalf("CRITICAL REGRESSION: job 1 retention deleted job 2's snapshot (j2Count=%d)", j2Count)
+		}
+	})
+
+	// Bug 2 (High): A scheduled backup job that has never run must NOT appear healthy.
+	t.Run("never_run_backup_job_alerts", func(t *testing.T) {
+		r := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+			"name": "Unrun Nightly Backup", "kind": "backup.restic", "schedule": "0 1 * * *", "enabled": true,
+			"spec": map[string]any{"repo": "s3:never-ran", "paths": []string{"/srv/documents"}},
+		}, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("create job: %d %s", r.Code, r.Body.String())
+		}
+		alRes := doJSON(h, "GET", "/api/v1/alerts", nil, cookie, "")
+		if alRes.Code != http.StatusOK || !strings.Contains(alRes.Body.String(), "has never completed a run") {
+			t.Fatalf("expected never-run warning alert, got %d %s", alRes.Code, alRes.Body.String())
+		}
+	})
+
+	// Bug 3 (High): Outdated share editor must NEVER silently restore public write access.
+	t.Run("stale_share_editor_cannot_restore_public_access", func(t *testing.T) {
+		// Create public share (rev 1)
+		r := doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: "docs", Path: "/srv/documents",
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("create share: %d %s", r.Code, r.Body.String())
+		}
+		// Admin hardens it to private (rev 1 -> rev 2)
+		r = doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
+			Name: "docs", Path: "/srv/documents", Revision: 1,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRW}},
+		}, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("harden share: %d %s", r.Code, r.Body.String())
+		}
+		// Stale editor with revision=1 tries to save public access -> MUST be 409 Conflict
+		if stale := doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
+			Name: "docs", Path: "/srv/documents", Revision: 1,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, cookie, ""); stale.Code != http.StatusConflict {
+			t.Fatalf("expected 409 for stale rev 1, got %d", stale.Code)
+		}
+		// Stale/malformed editor omitting revision (0) -> MUST ALSO be 409 Conflict
+		if zeroRev := doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
+			Name: "docs", Path: "/srv/documents", Revision: 0,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, cookie, ""); zeroRev.Code != http.StatusConflict {
+			t.Fatalf("expected 409 for omitted rev 0, got %d", zeroRev.Code)
+		}
+		sh, _ := st.GetShare(context.Background(), "docs")
+		if sh.SMB.Access != domain.AccessPrivate {
+			t.Fatalf("share access was overwritten to %q", sh.SMB.Access)
+		}
+	})
+
+	// Bug 4 (High): Recreated share must NOT inherit old replication target or snapshot schedule.
+	t.Run("deleted_share_atomically_cleans_jobs", func(t *testing.T) {
+		doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: "ephemeral", Path: "/srv/media",
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, cookie, "")
+		doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+			"name": "Ephemeral Snap", "kind": "snap.create", "schedule": "0 * * * *", "enabled": true,
+			"spec": map[string]any{"shareName": "ephemeral", "keepCount": 5},
+		}, cookie, "")
+		doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+			"name": "Ephemeral Repl", "kind": "repl.send", "schedule": "0 4 * * *", "enabled": true,
+			"spec": map[string]any{"shareName": "ephemeral", "target": "offsite/ephemeral"},
+		}, cookie, "")
+
+		if del := doJSON(h, "DELETE", "/api/v1/shares/ephemeral", nil, cookie, ""); del.Code != http.StatusOK {
+			t.Fatalf("delete share: %d %s", del.Code, del.Body.String())
+		}
+		jobsAfter, _ := st.ListJobs(context.Background())
+		for _, j := range jobsAfter {
+			if strings.Contains(string(j.Spec), `"ephemeral"`) {
+				t.Fatalf("orphaned job %q survived share deletion", j.Name)
+			}
+		}
+	})
+
+	// Bug 5 (High): Incomplete/corrupted state file fails closed instead of losing shares.
+	t.Run("corrupted_db_fails_closed", func(t *testing.T) {
+		badPath := filepath.Join(t.TempDir(), "corrupt.db")
+		if err := os.WriteFile(badPath, []byte("not a valid sqlite file truncated"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Open(badPath, keyPath); err == nil {
+			t.Fatal("expected corrupted/incomplete sqlite db to fail closed on Open")
+		}
+	})
+
+	// Bug 6 (Medium): Invalid share does not create folder or return stale preview.
+	t.Run("invalid_share_creates_no_folder_and_refuses_preview", func(t *testing.T) {
+		badShare := domain.Share{
+			Name: "badshare", Path: "/srv/does-not-exist",
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPrivate}, // invalid: no users
+		}
+		if r := doJSON(h, "POST", "/api/v1/shares", badShare, cookie, ""); r.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 creating invalid share, got %d", r.Code)
+		}
+		if r := doJSON(h, "POST", "/api/v1/shares/preview", badShare, cookie, ""); r.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 previewing invalid share, got %d", r.Code)
+		}
+		if _, err := host.GetFolderPerms(context.Background(), []string{"/srv"}, "/srv/does-not-exist"); err == nil {
+			t.Fatal("invalid share must never create missing folder as side effect")
+		}
+	})
+
+	// Bug 7 (Low): Enabling Time Machine on an existing share returns the restart warning.
+	t.Run("enabling_timemachine_on_existing_share_warns_restart", func(t *testing.T) {
+		// docs is currently private at revision 2 without Time Machine
+		r := doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
+			Name: "docs", Path: "/srv/documents", Revision: 2,
+			SMB: domain.SMBConfig{
+				Enabled: true, Browseable: true, Access: domain.AccessPrivate,
+				Users: map[string]string{"alice": domain.PermRW}, TimeMachine: true, TimeMachineMaxGB: 500,
+			},
+		}, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("enable time machine: %d %s", r.Code, r.Body.String())
+		}
+		if !strings.Contains(r.Body.String(), "restart smbd") {
+			t.Fatalf("expected Time Machine restart warning in response, got %s", r.Body.String())
+		}
+	})
+}

@@ -53,6 +53,7 @@ type BackupSnapshot struct {
 	Time      string   `json:"time"`
 	Hostname  string   `json:"hostname,omitempty"`
 	Paths     []string `json:"paths"`
+	Tags      []string `json:"tags,omitempty"`
 	SizeBytes int64    `json:"sizeBytes,omitempty"`
 }
 

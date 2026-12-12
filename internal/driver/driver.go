@@ -51,7 +51,8 @@ type Host interface {
 	RunCloudMirror(ctx context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error)
 
 	// Phase 2: Backups & Side-by-Side Restore (restic)
-	RunResticBackup(ctx context.Context, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
+	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
+	RunResticBackup(ctx context.Context, jobID, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
 	ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error)
 	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error)
 

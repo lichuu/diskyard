@@ -47,6 +47,7 @@ type mirrorRunReq struct {
 	DryRun     bool   `json:"dryRun"`
 }
 type resticBackupReq struct {
+	JobID      string   `json:"jobId,omitempty"`
 	Repo       string   `json:"repo"`
 	Password   string   `json:"password"`
 	Paths      []string `json:"paths"`
@@ -137,7 +138,7 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	sum, err := s.Host.RunResticBackup(r.Context(), req.Repo, req.Password, req.Paths, req.KeepDaily, req.KeepWeekly, &buf)
+	sum, err := s.Host.RunResticBackup(r.Context(), req.JobID, req.Repo, req.Password, req.Paths, req.KeepDaily, req.KeepWeekly, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
 }
 
@@ -234,9 +235,9 @@ func (c *Client) RunCloudMirror(ctx context.Context, srcPath, remoteName, destPa
 	return out.Summary, nil
 }
 
-func (c *Client) RunResticBackup(ctx context.Context, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+func (c *Client) RunResticBackup(ctx context.Context, jobID, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/backup/run", resticBackupReq{Repo: repo, Password: password, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/backup/run", resticBackupReq{JobID: jobID, Repo: repo, Password: password, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out); err != nil {
 		return "", err
 	}
 	if logOut != nil && out.Log != "" {

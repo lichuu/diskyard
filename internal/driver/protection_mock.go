@@ -125,18 +125,42 @@ func (m *MockHost) RunCloudMirror(_ context.Context, srcPath, remoteName, destPa
 	return fmt.Sprintf("Mirrored %s to %s:%s (142.3 MiB)", srcPath, remoteName, destPath), nil
 }
 
-func (m *MockHost) RunResticBackup(_ context.Context, repo, _ string, paths []string, _, _ int, logOut io.Writer) (string, error) {
+func (m *MockHost) RunResticBackup(_ context.Context, jobID, repo, _ string, paths []string, keepDaily, _ int, logOut io.Writer) (string, error) {
 	m.mu.Lock()
 	ex := m.ensureExtra()
+	tag := resticJobTag(jobID)
 	id := fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
 	ex.bSnaps = append([]domain.BackupSnapshot{{
-		ID: id, Time: time.Now().UTC().Format(time.RFC3339), Hostname: m.hostname, Paths: paths, SizeBytes: 1_850_000_000,
+		ID: id, Time: time.Now().UTC().Format(time.RFC3339), Hostname: m.hostname, Paths: paths, Tags: []string{tag}, SizeBytes: 1_850_000_000,
 	}}, ex.bSnaps...)
+	// Enforce retention ONLY for snapshots carrying this job's tag — never touch another job's snapshots.
+	if keepDaily > 0 {
+		kept := make([]domain.BackupSnapshot, 0, len(ex.bSnaps))
+		ownCount := 0
+		for _, sn := range ex.bSnaps {
+			isOwn := false
+			for _, t := range sn.Tags {
+				if t == tag {
+					isOwn = true
+					break
+				}
+			}
+			if !isOwn {
+				kept = append(kept, sn)
+				continue
+			}
+			ownCount++
+			if ownCount <= keepDaily {
+				kept = append(kept, sn)
+			}
+		}
+		ex.bSnaps = kept
+	}
 	m.mu.Unlock()
 	if logOut != nil {
-		_, _ = fmt.Fprintf(logOut, "restic backup %v -> %s\nsnapshot %s saved\n", paths, repo, id)
+		_, _ = fmt.Fprintf(logOut, "restic backup --tag %s %v -> %s\nsnapshot %s saved\n", tag, paths, repo, id)
 	}
-	return fmt.Sprintf("Saved restic snapshot %s", id), nil
+	return fmt.Sprintf("Saved restic snapshot %s (tag %s)", id, tag), nil
 }
 
 func (m *MockHost) ListBackupSnapshots(_ context.Context, _, _ string) ([]domain.BackupSnapshot, error) {

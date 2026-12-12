@@ -24,7 +24,7 @@ import (
 type Driver interface {
 	Kind() string
 	Validate(spec json.RawMessage) error
-	Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (summary string, err error)
+	Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (summary string, err error)
 }
 
 // Engine schedules, runs, tracks, and cancels all background jobs in diskyard v2.
@@ -186,7 +186,7 @@ func (e *Engine) Trigger(ctx context.Context, jobID, trigger string) (domain.Job
 		}()
 		var logBuf bytes.Buffer
 		_, _ = fmt.Fprintf(&logBuf, "[%s] Starting job %q (%s, trigger=%s)\n", started.Format(time.RFC3339), j.Name, j.Kind, trigger)
-		summary, runErr := d.Run(runCtx, j.Spec, &logBuf)
+		summary, runErr := d.Run(runCtx, j.ID, j.Spec, &logBuf)
 		durMs := time.Since(started).Milliseconds()
 		status := "ok"
 		if runErr != nil {
@@ -249,7 +249,7 @@ func (d *recyclePruneDriver) Validate(spec json.RawMessage) error {
 	return nil
 }
 
-func (d *recyclePruneDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *recyclePruneDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s recyclePruneSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
@@ -293,7 +293,7 @@ func (d *scrubDriver) Validate(spec json.RawMessage) error {
 	return nil
 }
 
-func (d *scrubDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *scrubDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s scrubSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err

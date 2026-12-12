@@ -59,7 +59,18 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 
 	if jobsList, err := e.store.ListJobs(ctx); err == nil {
 		for _, j := range jobsList {
-			if j.LastRun != nil && j.LastRun.Status == "failed" {
+			if j.LastRun == nil {
+				// Never treat an enabled scheduled backup/protection job that has never run as healthy.
+				if j.Enabled && j.Schedule != "" {
+					k := "job:" + j.ID + ":never-ran"
+					found[k] = domain.ActiveAlert{
+						Key: k, Source: "jobs", Level: "warning",
+						Message: fmt.Sprintf("Job %q (%s) has never completed a run", j.Name, j.Kind),
+					}
+				}
+				continue
+			}
+			if j.LastRun.Status == "failed" {
 				k := "job:" + j.ID + ":failed"
 				found[k] = domain.ActiveAlert{Key: k, Source: "jobs", Level: "warning", Message: fmt.Sprintf("Job %q failed: %s", j.Name, j.LastRun.Summary)}
 			}
