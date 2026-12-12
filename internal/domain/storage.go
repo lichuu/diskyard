@@ -21,17 +21,119 @@ type StorageReport struct {
 type Disk struct {
 	Name       string `json:"name"`
 	Path       string `json:"path"`
-	ByID       string `json:"byId,omitempty"`
+	ByID       string `json:"byId,omitempty"` // stable /dev/disk/by-id path for the whole disk
 	Model      string `json:"model,omitempty"`
 	Serial     string `json:"serial,omitempty"`
-	Transport  string `json:"transport,omitempty"` // sata | nvme | sas | usb
+	Transport  string `json:"transport,omitempty"` // sata | nvme | sas | usb | ...
 	SizeBytes  int64  `json:"sizeBytes"`
 	Rotational bool   `json:"rotational"`
 	TempC      *int   `json:"tempC,omitempty"`
 	PowerHours *int   `json:"powerHours,omitempty"`
 	Health     string `json:"health"` // ok | warning | failing | asleep | unknown
-	InUseBy    string `json:"inUseBy,omitempty"`
-	Available  bool   `json:"available"`
+	// HealthNote says in plain words why Health is not ok (or why it could
+	// not be read).
+	HealthNote string `json:"healthNote,omitempty"`
+	// LastHealth is the health read the last time the disk was awake; set
+	// only while Health is "asleep".
+	LastHealth string `json:"lastHealth,omitempty"`
+
+	// SMART early warnings. Nil means the drive does not report the value.
+	ReallocatedSectors      *int64 `json:"reallocatedSectors,omitempty"`   // ATA 5 or the SCSI grown defect list
+	PendingSectors          *int64 `json:"pendingSectors,omitempty"`       // ATA 197
+	OfflineUncorrectable    *int64 `json:"offlineUncorrectable,omitempty"` // ATA 198
+	MediaErrors             *int64 `json:"mediaErrors,omitempty"`          // NVMe media and data integrity errors
+	PercentageUsed          *int   `json:"percentageUsed,omitempty"`       // NVMe share of rated endurance used
+	AvailableSpare          *int   `json:"availableSpare,omitempty"`       // NVMe spare capacity left, percent
+	AvailableSpareThreshold *int   `json:"availableSpareThreshold,omitempty"`
+	// LastSelfTest is the result of the most recent SMART self-test in
+	// smartctl's words, for example "Completed without error".
+	LastSelfTest       string `json:"lastSelfTest,omitempty"`
+	LastSelfTestPassed *bool  `json:"lastSelfTestPassed,omitempty"`
+
+	// InUseBy names what uses the disk when it is not free: "the operating
+	// system", "ZFS pool tank", "swap", "mounted at /srv/x", ...
+	InUseBy string `json:"inUseBy,omitempty"`
+	// Available is true only for a whole disk that nothing uses (no
+	// partitions, filesystem or other signature, no pool, mount or swap),
+	// that is writable and not failing. Only such a disk is offered for a
+	// new pool, an added or replacement disk, or a wipe.
+	Available bool `json:"available"`
+}
+
+// SMART verdicts passed to JudgeDiskHealth.
+const (
+	SMARTPassed  = "passed"
+	SMARTFailed  = "failed"
+	SMARTUnknown = ""
+)
+
+// NVMePercentageUsedWarn is the share of rated write endurance from which an
+// NVMe drive is reported as a warning.
+const NVMePercentageUsedWarn = 90
+
+// JudgeDiskHealth sets d.Health and d.HealthNote from the drive's overall
+// SMART verdict and the early-warning counters already on d:
+//
+//   - failing: the drive says it is failing, or (NVMe) its spare capacity is
+//     below the drive's own threshold;
+//   - warning: reallocated, pending or offline-uncorrectable sectors, media
+//     errors, endurance at NVMePercentageUsedWarn % or more, or a failed
+//     last self-test. These come long before the overall verdict fails;
+//   - ok: the drive answered a health check and shows none of the above;
+//   - unknown: no verdict and no warning sign.
+//
+// It never sets "asleep"; the caller does when the drive was not read.
+func JudgeDiskHealth(d *Disk, verdict string) {
+	var failing, warns []string
+	if verdict == SMARTFailed {
+		failing = append(failing, "the drive reports it is failing its SMART health check")
+	}
+	if d.AvailableSpare != nil && d.AvailableSpareThreshold != nil && *d.AvailableSpareThreshold > 0 && *d.AvailableSpare < *d.AvailableSpareThreshold {
+		failing = append(failing, fmt.Sprintf("spare capacity is %d%%, below the drive's threshold of %d%%", *d.AvailableSpare, *d.AvailableSpareThreshold))
+	}
+	count := func(p *int64, one, many string) {
+		if p != nil && *p > 0 {
+			w := many
+			if *p == 1 {
+				w = one
+			}
+			warns = append(warns, fmt.Sprintf("%d %s", *p, w))
+		}
+	}
+	count(d.ReallocatedSectors, "reallocated sector", "reallocated sectors")
+	count(d.PendingSectors, "pending sector", "pending sectors")
+	count(d.OfflineUncorrectable, "uncorrectable sector", "uncorrectable sectors")
+	count(d.MediaErrors, "media error", "media errors")
+	if d.PercentageUsed != nil && *d.PercentageUsed >= NVMePercentageUsedWarn {
+		warns = append(warns, fmt.Sprintf("%d%% of its rated write endurance used", *d.PercentageUsed))
+	}
+	if d.LastSelfTestPassed != nil && !*d.LastSelfTestPassed {
+		warns = append(warns, "last self-test failed ("+d.LastSelfTest+")")
+	}
+	switch {
+	case len(failing) > 0:
+		d.Health = "failing"
+		d.HealthNote = sentence(append(failing, warns...))
+	case len(warns) > 0:
+		d.Health = "warning"
+		d.HealthNote = sentence(warns)
+	case verdict == SMARTPassed:
+		d.Health = "ok"
+		d.HealthNote = ""
+	default:
+		d.Health = "unknown"
+		if d.HealthNote == "" {
+			d.HealthNote = "SMART health could not be read"
+		}
+	}
+}
+
+func sentence(parts []string) string {
+	s := strings.Join(parts, "; ")
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // Pool describes a ZFS pool, Btrfs filesystem, mdadm array, LVM VG, SnapRAID array, or mergerfs pool.

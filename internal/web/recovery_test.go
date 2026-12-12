@@ -31,7 +31,8 @@ func newRecoveryTestServer(t *testing.T) (*web.Server, *store.Store, *driver.Moc
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	host := driver.NewMock()
+	mock := driver.NewMock()
+	host := healthyDisksHost{mock}
 	ev := web.NewEventBroker()
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, host, ev.Publish)
@@ -49,7 +50,20 @@ func newRecoveryTestServer(t *testing.T) (*web.Server, *store.Store, *driver.Moc
 	if rec.Code != http.StatusOK {
 		t.Fatalf("setup admin: %d %s", rec.Code, rec.Body.String())
 	}
-	return srv, st, host, authMgr, rec.Result().Cookies()[0]
+	return srv, st, mock, authMgr, rec.Result().Cookies()[0]
+}
+
+// healthyDisksHost is the mock with every disk healthy: the demo data has a
+// disk with SMART warnings, which would make every readiness "warning".
+type healthyDisksHost struct{ *driver.MockHost }
+
+func (h healthyDisksHost) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
+	rep, err := h.MockHost.InspectStorage(ctx)
+	for i := range rep.Disks {
+		rep.Disks[i] = domain.Disk{Name: rep.Disks[i].Name, Path: rep.Disks[i].Path, Health: "ok"}
+	}
+	rep.Problems = []string{}
+	return rep, err
 }
 
 func TestRecoveryEndpointsAndScopes(t *testing.T) {

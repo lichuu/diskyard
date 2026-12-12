@@ -59,12 +59,19 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 	healthUnknownDisks := map[string]bool{}
 	if stor, err := e.host.InspectStorage(ctx); err == nil {
 		for _, d := range stor.Disks {
-			if d.Health != "ok" && d.Health != "failing" {
+			if d.Health != "ok" && d.Health != "warning" && d.Health != "failing" {
 				healthUnknownDisks[d.Name] = true
 			}
-			if d.Health == "failing" {
+			switch d.Health {
+			case "failing":
 				k := "disk:" + d.Name + ":failing"
-				found[k] = domain.ActiveAlert{Key: k, Source: "storage", Level: "critical", Message: fmt.Sprintf("Disk %s failed SMART health check", d.Name)}
+				found[k] = domain.ActiveAlert{Key: k, Source: "storage", Level: "critical", Message: diskAlertMessage(d, "is failing")}
+			case "warning":
+				// Reallocated or pending sectors, media errors, worn-out
+				// flash: the drive still passes its own check, but these
+				// come first.
+				k := "disk:" + d.Name + ":warning"
+				found[k] = domain.ActiveAlert{Key: k, Source: "storage", Level: "warning", Message: diskAlertMessage(d, "shows early signs of failure")}
 			}
 			if d.TempC != nil && *d.TempC >= 55 {
 				k := "disk:" + d.Name + ":temp"
@@ -75,6 +82,10 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 			if p.State != "online" && p.State != "scrubbing" {
 				k := "pool:" + p.Kind + ":" + p.Name + ":state"
 				found[k] = domain.ActiveAlert{Key: k, Source: "storage", Level: "critical", Message: fmt.Sprintf("Pool %s (%s) is %s", p.Name, p.Kind, p.State)}
+			}
+			if errs := poolMemberErrors(p); errs != "" {
+				k := "pool:" + p.Kind + ":" + p.Name + ":errors"
+				found[k] = domain.ActiveAlert{Key: k, Source: "storage", Level: "warning", Message: fmt.Sprintf("Pool %s (%s) has device errors: %s", p.Name, p.Kind, errs)}
 			}
 		}
 	} else {
@@ -185,6 +196,32 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 		_ = e.PingHeartbeats(ctx, false, strings.Join(critMsgs, "; "))
 	}
 	return active, nil
+}
+
+// diskAlertMessage names the disk (with its serial, to find it in the case)
+// and says why.
+func diskAlertMessage(d domain.Disk, what string) string {
+	name := d.Name
+	if d.Serial != "" {
+		name += " (serial " + d.Serial + ")"
+	}
+	msg := fmt.Sprintf("Disk %s %s", name, what)
+	if d.HealthNote != "" {
+		msg += ": " + d.HealthNote
+	}
+	return msg
+}
+
+// poolMemberErrors lists the pool members with read, write or checksum
+// errors, or "" when there are none.
+func poolMemberErrors(p domain.Pool) string {
+	var parts []string
+	for _, m := range p.Members {
+		if m.ReadErr+m.WriteErr+m.CksumErr > 0 {
+			parts = append(parts, fmt.Sprintf("%s (read %d, write %d, checksum %d)", m.Name, m.ReadErr, m.WriteErr, m.CksumErr))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // diskNameFromAlertKey returns the disk name of a "disk:<name>:<kind>" key.

@@ -26,8 +26,18 @@ type errStorageHost struct {
 
 func newErrStorageHost() *errStorageHost {
 	m := driver.NewMock()
+	return &errStorageHost{MockHost: m, report: healthyMockReport(m)}
+}
+
+// healthyMockReport is the mock's storage with every disk healthy: the demo
+// data has a disk with SMART warnings, which tests about other alerts must
+// not count.
+func healthyMockReport(m *driver.MockHost) domain.StorageReport {
 	rep, _ := m.InspectStorage(context.Background())
-	return &errStorageHost{MockHost: m, report: rep}
+	for i := range rep.Disks {
+		rep.Disks[i] = domain.Disk{Name: rep.Disks[i].Name, Path: rep.Disks[i].Path, Health: "ok"}
+	}
+	return rep
 }
 
 func (h *errStorageHost) SetState(rep domain.StorageReport, err error) {
@@ -531,7 +541,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		if _, err := hbEng.Evaluate(ctx); err != nil {
 			t.Fatalf("Evaluate critical: %v", err)
 		}
-		if reqs := hcSrv.snapshot(); len(reqs) != 1 || reqs[0].Method != http.MethodPost || reqs[0].Path != "/ping/abc-123/fail" || !strings.Contains(reqs[0].Body, "Disk sda failed SMART") {
+		if reqs := hcSrv.snapshot(); len(reqs) != 1 || reqs[0].Method != http.MethodPost || reqs[0].Path != "/ping/abc-123/fail" || !strings.Contains(reqs[0].Body, "Disk sda is failing") {
 			t.Fatalf("Healthchecks fail ping unexpected: %+v", reqs)
 		}
 		if reqs := kumaSrv.snapshot(); len(reqs) != 0 {
@@ -619,5 +629,53 @@ func TestAsleepOrUnknownDiskKeepsDiskAlerts(t *testing.T) {
 	}
 	if len(active) != 0 {
 		t.Fatalf("expected all alerts resolved once SMART reads ok, got %+v", active)
+	}
+}
+
+func TestWarningDiskRaisesAlertAndAsleepKeepsIt(t *testing.T) {
+	st := openTestStore(t)
+	host := newErrStorageHost()
+	eng := alerts.NewEngine(st, host, nil)
+	ctx := context.Background()
+
+	realloc := int64(8)
+	host.SetState(domain.StorageReport{
+		Disks: []domain.Disk{{Name: "sdb", Serial: "VDG102", Health: "warning", HealthNote: "8 reallocated sectors", ReallocatedSectors: &realloc}},
+		Pools: []domain.Pool{{Kind: "btrfs", Name: "data", State: "online", Members: []domain.PoolMember{{Name: "sdc", Path: "/dev/sdc", CksumErr: 7}}}},
+	}, nil)
+	active, err := eng.Evaluate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]domain.ActiveAlert{}
+	for _, a := range active {
+		keys[a.Key] = a
+	}
+	w, ok := keys["disk:sdb:warning"]
+	if !ok || w.Level != "warning" || !strings.Contains(w.Message, "sdb (serial VDG102)") || !strings.Contains(w.Message, "8 reallocated sectors") {
+		t.Fatalf("warning disk alert missing or wrong: %+v", active)
+	}
+	if e, ok := keys["pool:btrfs:data:errors"]; !ok || !strings.Contains(e.Message, "checksum 7") {
+		t.Fatalf("pool member errors alert missing: %+v", active)
+	}
+
+	// The disk goes to sleep: its warning is not resolved.
+	host.SetState(domain.StorageReport{Disks: []domain.Disk{{Name: "sdb", Health: "asleep", LastHealth: "warning"}}}, nil)
+	active, err = eng.Evaluate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range active {
+		found = found || a.Key == "disk:sdb:warning"
+	}
+	if !found {
+		t.Fatalf("a sleeping disk's warning must stay active: %+v", active)
+	}
+
+	// Back awake and clean: resolved.
+	host.SetState(domain.StorageReport{Disks: []domain.Disk{{Name: "sdb", Health: "ok"}}}, nil)
+	if active, err = eng.Evaluate(ctx); err != nil || len(active) != 0 {
+		t.Fatalf("expected all resolved, got %+v (%v)", active, err)
 	}
 }

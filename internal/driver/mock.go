@@ -27,7 +27,9 @@ type MockHost struct {
 	hostname     string
 	users        map[string]domain.ShareUser
 	folders      map[string]domain.FolderPerms
-	disks        []domain.Disk
+	tree         []blockDev
+	byID         map[string]string
+	smart        map[string]mockSMART
 	pools        []domain.Pool
 	plans        map[string]domain.StoragePlan
 	lastSMB      string
@@ -38,8 +40,7 @@ type MockHost struct {
 
 // NewMock creates a realistic pre-seeded in-memory Linux file server.
 func NewMock() *MockHost {
-	temp34, temp37, temp41 := 34, 37, 41
-	hrs12k, hrs18k, hrs4k := 12450, 18210, 4120
+	tree, byID, smart := mockBlockTree()
 	return &MockHost{
 		hostname:     "nas-dev.local",
 		includeAdded: true,
@@ -70,13 +71,9 @@ func NewMock() *MockHost {
 				DefaultACL: []domain.ACLEntry{},
 			},
 		},
-		disks: []domain.Disk{
-			{Name: "nvme0n1", Path: "/dev/nvme0n1", ByID: "/dev/disk/by-id/nvme-Samsung_990_PRO_2TB_S6Z2001", Model: "Samsung 990 PRO 2TB", Serial: "S6Z2001", Transport: "nvme", SizeBytes: 2_000_398_934_016, Rotational: false, TempC: &temp41, PowerHours: &hrs4k, Health: "ok", InUseBy: "zfs:fast", Available: false},
-			{Name: "sda", Path: "/dev/sda", ByID: "/dev/disk/by-id/ata-WDC_WD80EFBX_VDG101", Model: "WD Red Plus 8TB", Serial: "VDG101", Transport: "sata", SizeBytes: 8_001_563_222_016, Rotational: true, TempC: &temp34, PowerHours: &hrs12k, Health: "ok", InUseBy: "zfs:tank", Available: false},
-			{Name: "sdb", Path: "/dev/sdb", ByID: "/dev/disk/by-id/ata-WDC_WD80EFBX_VDG102", Model: "WD Red Plus 8TB", Serial: "VDG102", Transport: "sata", SizeBytes: 8_001_563_222_016, Rotational: true, TempC: &temp37, PowerHours: &hrs18k, Health: "ok", InUseBy: "zfs:tank", Available: false},
-			{Name: "sdc", Path: "/dev/sdc", ByID: "/dev/disk/by-id/ata-Seagate_IronWolf_8TB_ST8003", Model: "Seagate IronWolf 8TB", Serial: "ST8003", Transport: "sata", SizeBytes: 8_001_563_222_016, Rotational: true, TempC: &temp34, PowerHours: &hrs4k, Health: "ok", InUseBy: "", Available: true},
-			{Name: "sdd", Path: "/dev/sdd", ByID: "/dev/disk/by-id/ata-Seagate_IronWolf_8TB_ST8004", Model: "Seagate IronWolf 8TB", Serial: "ST8004", Transport: "sata", SizeBytes: 8_001_563_222_016, Rotational: true, TempC: &temp34, PowerHours: &hrs4k, Health: "ok", InUseBy: "", Available: true},
-		},
+		tree:  tree,
+		byID:  byID,
+		smart: smart,
 		pools: []domain.Pool{
 			{
 				Kind: "zfs", Name: "tank", State: "online", Mountpoint: "/mnt/tank",
@@ -90,7 +87,7 @@ func NewMock() *MockHost {
 			},
 			{
 				Kind: "mergerfs", Name: "storage", State: "online", Mountpoint: "/srv/storage",
-				SizeBytes: 16_000_000_000_000, UsedBytes: 6_400_000_000_000, FreeBytes: 9_600_000_000_000,
+				SizeBytes: 7_870_000_000_000, UsedBytes: 3_150_000_000_000, FreeBytes: 4_720_000_000_000,
 				Layout: "union (2 branches)",
 				Members: []domain.PoolMember{
 					{Name: "disk1", Path: "/mnt/disk1", State: "online"},
@@ -314,10 +311,11 @@ func (m *MockHost) SetFolderPerms(_ context.Context, roots []string, req domain.
 func (m *MockHost) InspectStorage(_ context.Context) (domain.StorageReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	disks, problems := mockDisks(m.tree, m.byID, m.smart, m.pools)
 	return domain.StorageReport{
-		Disks:     append([]domain.Disk(nil), m.disks...),
+		Disks:     disks,
 		Pools:     append([]domain.Pool(nil), m.pools...),
-		Problems:  []string{},
+		Problems:  append([]string{}, problems...),
 		CheckedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
@@ -363,14 +361,14 @@ func (m *MockHost) ExecuteStoragePlan(_ context.Context, req domain.ExecutePlanR
 			name = strings.TrimPrefix(name, "create ")
 			var members []domain.PoolMember
 			var total int64
-			for i := range m.disks {
+			disks, _ := mockDisks(m.tree, m.byID, m.smart, m.pools)
+			for _, d := range disks {
 				for _, step := range plan.Steps {
 					for _, a := range step.Args {
-						if a == m.disks[i].Path || a == m.disks[i].ByID {
-							m.disks[i].Available = false
-							m.disks[i].InUseBy = plan.Kind + ":" + name
-							members = append(members, domain.PoolMember{Name: m.disks[i].Name, Path: m.disks[i].Path, State: "online"})
-							total += m.disks[i].SizeBytes
+						if a == d.Path || a == d.ByID {
+							// Pool membership is what marks the disk in use.
+							members = append(members, domain.PoolMember{Name: d.Name, Path: d.Path, State: "online"})
+							total += d.SizeBytes
 						}
 					}
 				}

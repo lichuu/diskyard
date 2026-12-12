@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,8 +38,10 @@ const managedUserComment = "diskyard share user"
 
 // LinuxHost executes privileged operations inside diskyardd (root host agent).
 type LinuxHost struct {
-	mu    sync.Mutex
-	plans map[string]domain.StoragePlan
+	mu       sync.Mutex
+	plans    map[string]domain.StoragePlan
+	inv      inventoryCache
+	snapraid snapRAIDStatusCache
 }
 
 func NewLinux() *LinuxHost {
@@ -586,66 +587,7 @@ func (h *LinuxHost) SetFolderPerms(_ context.Context, roots []string, req domain
 // --- Storage Inspection & Plan-Preview-Execute ---
 
 func (h *LinuxHost) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
-	rep := domain.StorageReport{
-		Disks:     []domain.Disk{},
-		Pools:     []domain.Pool{},
-		Problems:  []string{},
-		CheckedAt: time.Now().UTC().Format(time.RFC3339),
-	}
-	if out, _, code, err := runTool(ctx, "lsblk", []string{"-J", "-b", "-d", "-o", "NAME,PATH,SIZE,MODEL,SERIAL,ROTA,TRAN"}, ""); err == nil && code == 0 {
-		var parsed struct {
-			Blockdevices []struct {
-				Name   string `json:"name"`
-				Path   string `json:"path"`
-				Size   int64  `json:"size"`
-				Model  string `json:"model"`
-				Serial string `json:"serial"`
-				Rota   bool   `json:"rota"`
-				Tran   string `json:"tran"`
-			} `json:"blockdevices"`
-		}
-		if json.Unmarshal([]byte(out), &parsed) == nil {
-			for _, d := range parsed.Blockdevices {
-				if strings.HasPrefix(d.Name, "loop") || strings.HasPrefix(d.Name, "ram") {
-					continue
-				}
-				rep.Disks = append(rep.Disks, domain.Disk{
-					Name:       d.Name,
-					Path:       d.Path,
-					Model:      strings.TrimSpace(d.Model),
-					Serial:     strings.TrimSpace(d.Serial),
-					Transport:  d.Tran,
-					SizeBytes:  d.Size,
-					Rotational: d.Rota,
-					Health:     "unknown",
-				})
-			}
-		}
-	}
-	if out, _, code, err := runTool(ctx, "zpool", []string{"list", "-Hp", "-o", "name,size,alloc,free,health"}, ""); err == nil && code == 0 {
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			f := strings.Split(line, "\t")
-			if len(f) < 5 {
-				continue
-			}
-			sz, _ := strconv.ParseInt(f[1], 10, 64)
-			used, _ := strconv.ParseInt(f[2], 10, 64)
-			free, _ := strconv.ParseInt(f[3], 10, 64)
-			rep.Pools = append(rep.Pools, domain.Pool{
-				Kind:      "zfs",
-				Name:      f[0],
-				SizeBytes: sz,
-				UsedBytes: used,
-				FreeBytes: free,
-				State:     strings.ToLower(f[4]),
-				CanScrub:  true,
-				CanModify: true,
-				Members:   []domain.PoolMember{},
-			})
-		}
-	}
-	h.inspectExtraStorage(ctx, &rep)
-	return rep, nil
+	return h.inv.inspect(ctx, linuxStorageProbe(), h.inspectSnapRAIDAndMergerFS), nil
 }
 
 func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
@@ -712,6 +654,9 @@ func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePl
 	}
 	delete(h.plans, req.PlanID)
 	h.mu.Unlock()
+	if plan.Kind == "snapraid" {
+		defer h.snapraid.invalidate()
+	}
 
 	for _, step := range plan.Steps {
 		if step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {

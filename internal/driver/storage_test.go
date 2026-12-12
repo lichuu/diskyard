@@ -470,12 +470,14 @@ func TestParseSmartctl(t *testing.T) {
 			out:        `{"smart_status":{"passed":true},"temperature":{"current":34},"power_on_time":{"hours":12000}}`,
 			wantHealth: "ok", wantTemp: 34, wantHours: 12000,
 		},
-		{name: "asleep", out: `{}`, code: 2, wantHealth: "asleep"},
+		{name: "asleep", out: `{"smartctl":{"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}}`, code: 2, wantHealth: "asleep"},
 		{name: "not JSON", out: `smartctl: cannot open device`, code: 1, wantHealth: "unknown"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			health, temp, hours := parseSmartctl(tc.out, tc.code)
+			d := domain.Disk{Name: "sdx", Path: "/dev/sdx"}
+			parseSmartctl(&d, tc.out, "", tc.code)
+			health, temp, hours := d.Health, d.TempC, d.PowerHours
 			if health != tc.wantHealth {
 				t.Errorf("health = %q, want %q", health, tc.wantHealth)
 			}
