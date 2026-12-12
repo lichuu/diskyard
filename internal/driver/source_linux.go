@@ -350,12 +350,19 @@ func zfsDatasetGUID(dataset, zfsList string) string {
 	return ""
 }
 
-// lookupBlockUUID returns the filesystem UUID for a /dev/... mount source,
-// trying /dev/disk/by-uuid first and falling back to lsblk (for example on
-// multi-device Btrfs where /dev/disk/by-uuid only links one member device).
+// lookupBlockUUID returns the filesystem UUID for a /dev/... mount source.
+// It reads the superblock first (blkid -p, which bypasses the blkid cache and
+// udev): /dev/disk/by-uuid and lsblk show what udev recorded, and udev can
+// miss the event of a disk that was just reformatted, leaving no UUID or the
+// old one. Only when the probe has no answer does it fall back to
+// /dev/disk/by-uuid, then lsblk (for example on multi-device Btrfs where
+// /dev/disk/by-uuid only links one member device).
 func lookupBlockUUID(ctx context.Context, dev string) string {
 	if !strings.HasPrefix(dev, "/dev/") {
 		return ""
+	}
+	if u := probeBlockUUID(ctx, dev); u != "" {
+		return u
 	}
 	if u := blockUUIDFromByUUID(sourceByUUIDDir, dev); u != "" {
 		return u
@@ -367,6 +374,24 @@ func lookupBlockUUID(ctx context.Context, dev string) string {
 					return u
 				}
 			}
+		}
+	}
+	return ""
+}
+
+// probeBlockUUID reads the filesystem UUID from dev's superblock. It returns
+// "" when blkid is missing, finds no filesystem or finds more than one.
+func probeBlockUUID(ctx context.Context, dev string) string {
+	if findTool("blkid") == "" {
+		return ""
+	}
+	out, _, code, err := runTool(ctx, "blkid", []string{"-p", "-s", "UUID", "-o", "value", dev}, "")
+	if err != nil || code != 0 {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if u := strings.TrimSpace(line); u != "" {
+			return u
 		}
 	}
 	return ""

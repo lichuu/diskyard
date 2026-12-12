@@ -258,3 +258,66 @@ func TestInspectSourceFallsBackToLsblkForBlockUUID(t *testing.T) {
 		t.Fatalf("MountIdentity = %q, want uuid:9999-aaaa-bbbb", st.MountIdentity)
 	}
 }
+
+// A disk reformatted while udev missed the event has no /dev/disk/by-uuid
+// link, or still has its old one, and lsblk reports udev's stale record. The
+// superblock is read first, so the mount still gets the UUID it has now.
+func TestInspectSourceReadsBlockUUIDFromSuperblockBeforeUdev(t *testing.T) {
+	cases := []struct {
+		name, blkid, wantID string
+		staleLink           bool
+	}{
+		{"no udev link", "#!/bin/sh\n[ \"$1 $2 $3 $4 $5\" = \"-p -s UUID -o value\" ] || exit 9\necho new-uuid\n", "uuid:new-uuid", false},
+		{"stale udev link", "#!/bin/sh\necho new-uuid\n", "uuid:new-uuid", true},
+		{"probe finds nothing", "#!/bin/sh\nexit 2\n", "uuid:old-uuid", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			share := filepath.Join(base, "media")
+			if err := os.MkdirAll(share, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The mount source has to be under /dev and exist for the
+			// by-uuid link to resolve to it; /dev/null stands in for the disk.
+			const dev = "/dev/null"
+			byUUID := filepath.Join(base, "by-uuid")
+			if err := os.MkdirAll(byUUID, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if c.staleLink {
+				if err := os.Symlink(dev, filepath.Join(byUUID, "old-uuid")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mi := filepath.Join(base, "mountinfo")
+			if err := os.WriteFile(mi, []byte("40 22 8:16 / "+share+" rw - ext4 "+dev+" rw\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fstab := filepath.Join(base, "fstab")
+			if err := os.WriteFile(fstab, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base, "blkid"), []byte(c.blkid), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// udev's record has no UUID for the reformatted disk.
+			if err := os.WriteFile(filepath.Join(base, "lsblk"), []byte("#!/bin/sh\necho\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			savedMI, savedFstab, savedByUUID, savedTools := sourceMountinfoPath, sourceFstabPath, sourceByUUIDDir, toolDirs
+			sourceMountinfoPath, sourceFstabPath, sourceByUUIDDir, toolDirs = mi, fstab, byUUID, []string{base}
+			t.Cleanup(func() {
+				sourceMountinfoPath, sourceFstabPath, sourceByUUIDDir, toolDirs = savedMI, savedFstab, savedByUUID, savedTools
+			})
+
+			st, err := NewLinux().InspectSource(context.Background(), share)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.MountIdentity != c.wantID {
+				t.Fatalf("MountIdentity = %q, want %q", st.MountIdentity, c.wantID)
+			}
+		})
+	}
+}

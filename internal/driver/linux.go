@@ -27,7 +27,7 @@ var toolDirs = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
 var allowedTools = map[string]bool{
 	"testparm": true, "smbcontrol": true, "pdbedit": true, "smbpasswd": true,
 	"exportfs": true, "useradd": true, "userdel": true, "systemctl": true,
-	"lsblk": true, "smartctl": true, "zpool": true, "zfs": true,
+	"lsblk": true, "blkid": true, "smartctl": true, "zpool": true, "zfs": true,
 	"btrfs": true, "mkfs.btrfs": true, "wipefs": true,
 	"vgs": true, "pvs": true, "lvs": true,
 }
