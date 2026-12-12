@@ -342,4 +342,19 @@ func assertNeedsReview(t *testing.T, st *store.Store, j domain.Job) {
 	if _, err := engine.SetEnabled(t.Context(), j.ID, true); err == nil || !strings.Contains(err.Error(), "migrationReview") {
 		t.Fatalf("resume of %s: %v", j.ID, err)
 	}
+
+	change := jobs.JobChange{Name: j.Name, Schedule: j.Schedule, Enabled: true, Spec: j.Spec}
+	if _, err := engine.UpdateJob(t.Context(), j.ID, change); err == nil || !strings.Contains(err.Error(), "migrationReview") {
+		t.Fatalf("unreviewed edit of %s: %v", j.ID, err)
+	}
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(j.Spec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	delete(spec, "migrationReview")
+	change.Spec, _ = json.Marshal(spec)
+	got, err := engine.UpdateJob(t.Context(), j.ID, change)
+	if err != nil || !got.Enabled || got.ID != j.ID {
+		t.Fatalf("reviewed edit of %s: %+v, %v", j.ID, got, err)
+	}
 }

@@ -68,6 +68,8 @@ Removing or purging the Debian package stops and disables the services but retai
 
 4. Check that `includeActive` and `inSync` are true for a Samba installation. Test read and write access from a client, re-enter the credentials listed in the report, replace V1 API keys and verify job schedules. Restore a sample file before relying on a backup. V1 snapshot names use a different timestamp format and won't appear in Windows Previous Versions under V2.
 
+**Jobs marked for review cannot run, even manually.** V2 skips mirrors with no matching share path. Check exclusions before copying files and retention before pruning snapshots. If the proposed behavior is safe, submit the reviewed job settings through `PUT /api/v1/jobs/{id}` with `migrationReview` removed from the spec. Otherwise leave the job disabled.
+
 ### Roll back
 
 Stop V2 and use its binary to restore the saved files **before** reinstalling V1. Replace the example path with the exact directory printed during migration.

@@ -801,6 +801,7 @@
                 {@const displayRun = activeRun || j.lastRun}
                 <tr>
                   <td><strong>{j.name}</strong>
+                    {#if review}<span class="muted cell-note">{review}</span>{/if}
                     {#if j.kind === 'backup.restic'}<span class="muted cell-note">{backupSource(j.spec, shares)}</span>{/if}
                   </td>
                   <td data-label="Type"><code>{j.kind}</code></td>
@@ -832,7 +833,7 @@
                         loadBackupSnapshots(repo);
                       }}>Browse backups</button>
                     {:else if review}
-                      <span class="badge warn" title={review}>Review V1 settings</span>
+                      <span class="badge warn">Review V1 settings</span>
                     {:else}
                       <button class="btn primary sm" onclick={() => trigger(j)}>
                         Run now
