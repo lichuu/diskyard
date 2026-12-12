@@ -69,6 +69,9 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
 tr:last-child td { border-bottom: none; }
+/* An action cell must stay a table cell: as a flex box it loses the row's height and its border no longer lines up. */
+td.row { display: table-cell; text-align: right; white-space: nowrap; }
+td.row > * + * { margin-left: 8px; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 .btn { cursor: pointer; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); padding: 7px 13px; border-radius: 7px; font-weight: 500; }
@@ -284,8 +287,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .chip-btn.active { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
 
 @media (max-width: 780px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 10px; }
+  /* The nav row keeps its own height; the main area takes the rest of a short page. */
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .sidebar { flex-direction: row; align-items: center; gap: 2px; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 10px 6px; }
+  /* All five sections fit a 360px phone without scrolling the bar. */
+  .nav-btn { flex: 1 0 auto; justify-content: center; padding: 9px 6px; }
   .brand, .sidebar-foot, .palette-trigger { display: none; }
   .main { padding: 18px 14px; }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }

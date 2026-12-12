@@ -804,7 +804,7 @@
       {#if snaps.length === 0}
         <p class="muted" style="margin: 0;">No snapshots found for {selectedShare || 'selected share'}.</p>
       {:else}
-        <table>
+        <div class="table-wrap"><table>
           <thead><tr><th>Name</th><th>Backend</th><th>Used</th><th></th></tr></thead>
           <tbody>
             {#each snaps as sn}
@@ -816,7 +816,7 @@
               </tr>
             {/each}
           </tbody>
-        </table>
+        </table></div>
       {/if}
     </div>
     <form class="card stack" onsubmit={takeSnap}>
@@ -833,7 +833,7 @@
       {#if remotes.length === 0}
         <p class="muted" style="margin: 0;">No cloud remotes configured yet.</p>
       {:else}
-        <table>
+        <div class="table-wrap"><table>
           <thead><tr><th>Name</th><th>Provider</th><th>Credentials</th><th></th></tr></thead>
           <tbody>
             {#each remotes as r}
@@ -845,7 +845,7 @@
               </tr>
             {/each}
           </tbody>
-        </table>
+        </table></div>
       {/if}
     </div>
     <form class="card stack" onsubmit={saveRemote}>
@@ -949,7 +949,7 @@
     {:else if bSnaps.length === 0}
       <p class="muted" style="margin: 0;">No restic snapshots found in <code>{bSnapsRepoLoaded}</code>.</p>
     {:else}
-      <table>
+      <div class="table-wrap"><table>
         <thead><tr><th>Snapshot ID</th><th>Time</th><th>Paths</th><th>Size</th><th></th></tr></thead>
         <tbody>
           {#each bSnaps as b}
@@ -962,7 +962,7 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+      </table></div>
     {/if}
 
     {#if restoreLog}

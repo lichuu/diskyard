@@ -291,7 +291,7 @@
     <div class="grid-2">
       <div class="card">
         <h2>Notification Destinations</h2>
-        <table>
+        <div class="table-wrap"><table>
           <thead><tr><th>Name</th><th>Kind</th><th></th></tr></thead>
           <tbody>
             {#each alertRoutes as r}
@@ -305,7 +305,7 @@
               </tr>
             {/each}
           </tbody>
-        </table>
+        </table></div>
       </div>
       <form class="card stack" onsubmit={saveAlertRoute}>
         <h2>Add Alert Destination</h2>
@@ -337,7 +337,7 @@
   <div class="grid-2">
     <div class="card stack">
       <h2>Scoped API Keys & MCP</h2>
-      <table>
+      <div class="table-wrap"><table>
         <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th></th></tr></thead>
         <tbody>
           {#each keys as k}
@@ -349,7 +349,7 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+      </table></div>
       <div class="muted" style="font-size: 12px;">
         Connect AI assistants via HTTP MCP at <code>POST /api/v1/mcp</code> with <code>Authorization: Bearer dky_...</code>, or via SSH stdio using <code>diskyard mcp [--allow-changes]</code>.
       </div>
