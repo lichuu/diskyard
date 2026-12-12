@@ -1091,32 +1091,72 @@ func parseImportableSMBConf(raw string, managed map[string]bool) map[string]*dom
 	return found
 }
 
-func (h *LinuxHost) InspectImportableShares(_ context.Context, cfg domain.SystemConfig, existing []domain.Share) ([]domain.ImportableShare, error) {
-	managed := make(map[string]bool, len(existing))
+func disambiguateImportName(base string, used, managed map[string]bool) string {
+	fit := func(stem, suffix string) string {
+		maxStem := 63 - len(suffix)
+		if maxStem < 1 {
+			maxStem = 1
+		}
+		if len(stem) > maxStem {
+			stem = stem[:maxStem]
+		}
+		return stem + suffix
+	}
+	for n := 1; n < 1000; n++ {
+		suffix := "-nfs"
+		if n > 1 {
+			suffix = fmt.Sprintf("-nfs-%d", n)
+		}
+		cand := fit(base, suffix)
+		key := strings.ToLower(cand)
+		if !used[key] && !managed[key] && domain.ShareNameRe.MatchString(cand) {
+			return cand
+		}
+	}
+	return fit(base, "-nfs-extra")
+}
+
+// parseAndMergeImportableShares parses hand-written smb.conf and /etc/exports
+// text and merges SMB + NFS ONLY when their cleaned paths match exactly. When
+// an NFS export collides on basename with an SMB share or another export at a
+// different path, it is kept as a separate ImportableShare with a disambiguated
+// name and a clear warning.
+func parseAndMergeImportableShares(smbRaw, exportsRaw string, existing []domain.Share) []domain.ImportableShare {
+	managedNames := make(map[string]bool, len(existing))
+	managedPaths := make(map[string]bool, len(existing))
 	for _, s := range existing {
-		managed[strings.ToLower(s.Name)] = true
+		managedNames[strings.ToLower(s.Name)] = true
+		if s.Path != "" {
+			managedPaths[filepath.Clean(s.Path)] = true
+		}
 	}
+
 	found := make(map[string]*domain.ImportableShare)
-
-	// 1. Parse hand-written sections from smb.conf
-	if raw, err := os.ReadFile(cfg.SambaMain); err == nil {
-		found = parseImportableSMBConf(string(raw), managed)
+	if smbRaw != "" {
+		found = parseImportableSMBConf(smbRaw, managedNames)
 	}
 
-	// 2. Parse /etc/exports
-	if raw, err := os.ReadFile("/etc/exports"); err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			l := strings.TrimSpace(line)
+	usedKeys := make(map[string]bool, len(found))
+	for k := range found {
+		usedKeys[k] = true
+	}
+
+	if exportsRaw != "" {
+		for _, line := range strings.Split(exportsRaw, "\n") {
+			l := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 			if l == "" || strings.HasPrefix(l, "#") {
 				continue
 			}
 			fields := strings.Fields(l)
-			if len(fields) < 2 || !filepath.IsAbs(fields[0]) {
+			if len(fields) < 2 {
 				continue
 			}
-			p := filepath.Clean(fields[0])
-			name := filepath.Base(p)
-			if managed[strings.ToLower(name)] || !domain.ShareNameRe.MatchString(name) {
+			rawPath := unescapeMountPath(fields[0])
+			if !filepath.IsAbs(rawPath) {
+				continue
+			}
+			p := filepath.Clean(rawPath)
+			if managedPaths[p] {
 				continue
 			}
 			var clients []domain.NFSClient
@@ -1145,14 +1185,61 @@ func (h *LinuxHost) InspectImportableShares(_ context.Context, cfg domain.System
 			if len(clients) == 0 {
 				continue
 			}
-			if imp, ok := found[strings.ToLower(name)]; ok {
-				imp.Share.NFS = domain.NFSConfig{Enabled: true, Clients: clients}
-				imp.Source = "smb.conf + /etc/exports"
-			} else {
-				found[strings.ToLower(name)] = &domain.ImportableShare{
-					Share:  domain.Share{Name: name, Path: p, NFS: domain.NFSConfig{Enabled: true, Clients: clients}},
-					Source: "/etc/exports",
+
+			// Only merge SMB + NFS when filepath.Clean(imp.Share.Path) == filepath.Clean(p).
+			var matched *domain.ImportableShare
+			keys := make([]string, 0, len(found))
+			for k := range found {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				imp := found[k]
+				if filepath.Clean(imp.Share.Path) == p {
+					matched = imp
+					break
 				}
+			}
+			if matched != nil {
+				matched.Share.NFS = domain.NFSConfig{Enabled: true, Clients: clients}
+				if matched.Source == "smb.conf" {
+					matched.Source = "smb.conf + /etc/exports"
+				}
+				continue
+			}
+
+			baseName := filepath.Base(p)
+			if !domain.ShareNameRe.MatchString(baseName) {
+				continue
+			}
+			lowerBase := strings.ToLower(baseName)
+			finalName := baseName
+			var warnings []string
+
+			if existingImp, collides := found[lowerBase]; collides {
+				finalName = disambiguateImportName(baseName, usedKeys, managedNames)
+				warnings = append(warnings, fmt.Sprintf(
+					"NFS export %s shares basename %q with %s share %q (%s); kept separate as %q instead of merging differing paths",
+					p, baseName, existingImp.Source, existingImp.Share.Name, existingImp.Share.Path, finalName,
+				))
+			} else if managedNames[lowerBase] {
+				finalName = disambiguateImportName(baseName, usedKeys, managedNames)
+				warnings = append(warnings, fmt.Sprintf(
+					"NFS export %s shares basename %q with an already managed share at a different path; kept separate as %q",
+					p, baseName, finalName,
+				))
+			}
+
+			key := strings.ToLower(finalName)
+			usedKeys[key] = true
+			found[key] = &domain.ImportableShare{
+				Share: domain.Share{
+					Name: finalName,
+					Path: p,
+					NFS:  domain.NFSConfig{Enabled: true, Clients: clients},
+				},
+				Source:   "/etc/exports",
+				Warnings: warnings,
 			}
 		}
 	}
@@ -1161,5 +1248,23 @@ func (h *LinuxHost) InspectImportableShares(_ context.Context, cfg domain.System
 	for _, v := range found {
 		out = append(out, *v)
 	}
-	return out, nil
+	slices.SortFunc(out, func(a, b domain.ImportableShare) int {
+		la, lb := strings.ToLower(a.Share.Name), strings.ToLower(b.Share.Name)
+		if la != lb {
+			return strings.Compare(la, lb)
+		}
+		return strings.Compare(a.Share.Name, b.Share.Name)
+	})
+	return out
+}
+
+func (h *LinuxHost) InspectImportableShares(_ context.Context, cfg domain.SystemConfig, existing []domain.Share) ([]domain.ImportableShare, error) {
+	var smbRaw, exportsRaw string
+	if raw, err := os.ReadFile(cfg.SambaMain); err == nil {
+		smbRaw = string(raw)
+	}
+	if raw, err := os.ReadFile("/etc/exports"); err == nil {
+		exportsRaw = string(raw)
+	}
+	return parseAndMergeImportableShares(smbRaw, exportsRaw, existing), nil
 }

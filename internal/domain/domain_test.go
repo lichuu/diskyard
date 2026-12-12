@@ -317,6 +317,33 @@ func TestSMBConfigInvariants(t *testing.T) {
 			t.Fatal("expected TimeMachine on public share to fail")
 		}
 	})
+
+	t.Run("previous_versions_rules", func(t *testing.T) {
+		sh := validSMBShare()
+		sh.SMB.PreviousVersions = true
+		sh.SMB.RecycleBin = true
+		sh.SMB.WindowsACLs = true
+		sh.SMB.Audit = true
+		if err := sh.Validate(); err != nil {
+			t.Fatalf("Previous Versions with recycle bin, ACLs and audit should be valid: %v", err)
+		}
+		sh.SMB.RecycleBin = false
+		sh.SMB.TimeMachine = true
+		if err := sh.Validate(); err == nil {
+			t.Fatal("expected TimeMachine + Previous Versions to fail")
+		}
+		sh.SMB.TimeMachine = false
+		for _, backend := range []string{"", "zfs", "btrfs"} {
+			sh.SMB.PreviousVersionsBackend = backend
+			if err := sh.Validate(); err != nil {
+				t.Fatalf("backend %q should be valid: %v", backend, err)
+			}
+		}
+		sh.SMB.PreviousVersionsBackend = "ext4"
+		if err := sh.Validate(); err == nil {
+			t.Fatal("expected unknown Previous Versions backend to fail")
+		}
+	})
 }
 
 func TestValidateNFSHostAndConfig(t *testing.T) {

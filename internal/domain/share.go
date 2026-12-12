@@ -59,7 +59,12 @@ type SMBConfig struct {
 	TimeMachineMaxGB     int               `json:"timeMachineMaxGb,omitempty"`
 	WindowsACLs          bool              `json:"windowsAcls"`
 	Audit                bool              `json:"audit"`
-	Extra                map[string]string `json:"extra,omitempty"`
+	PreviousVersions     bool              `json:"previousVersions,omitempty"`
+	// PreviousVersionsBackend says where the share's snapshots live for
+	// Windows Previous Versions: "zfs" (the default) reads .zfs/snapshot,
+	// "btrfs" reads .snapshots.
+	PreviousVersionsBackend string            `json:"previousVersionsBackend,omitempty"`
+	Extra                   map[string]string `json:"extra,omitempty"`
 }
 
 // NFSConfig configures the kernel NFS export for a share.
@@ -224,6 +229,14 @@ func (c *SMBConfig) Validate() error {
 		if c.RecycleBin {
 			return errors.New("Time Machine cannot be combined with recycle bin")
 		}
+		if c.PreviousVersions {
+			return errors.New("Time Machine cannot be combined with Previous Versions")
+		}
+	}
+	switch c.PreviousVersionsBackend {
+	case "", "zfs", "btrfs":
+	default:
+		return fmt.Errorf("invalid Previous Versions backend %q (want zfs or btrfs)", c.PreviousVersionsBackend)
 	}
 	if c.TimeMachineMaxGB < 0 || c.TimeMachineMaxGB > 1_000_000 {
 		return errors.New("timeMachineMaxGb out of range")
