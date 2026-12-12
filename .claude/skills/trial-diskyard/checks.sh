@@ -365,7 +365,10 @@ export -f run_state
 check "the run is recorded as interrupted" bash -c 's=$(run_state); echo "$s" | grep -q "^failed Interrupted:" || { echo "$s"; exit 1; }'
 check "its output so far is kept" bash -c 'backup_started || { run_log | tail -8; exit 1; }'
 check "restic stopped with it" wait_for 30 bash -c '! pgrep -x restic'
-check "restic left no lock behind" bash -c 'test -z "$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic list locks --no-lock)"'
+# Paused as soon as its lock file appears, restic before 0.17 (Ubuntu's 0.16)
+# exits on the interrupt without removing it; diskyard then clears the stale
+# lock with restic unlock, within 10s, before the run ends.
+check "restic left no lock behind" wait_for 15 bash -c 'l=$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic list locks --no-lock); test -z "$l" || { echo "$l"; exit 1; }'
 check "the repository is intact" bash -c 'RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic check >/dev/null'
 check "the job is not left running" bash -c 'api GET /api/v1/jobs | jq -e --arg j "$backup_job" ".jobs[] | select(.id == \$j) | .lastRun.status != \"running\""'
 rm -f /srv/moved/big.bin

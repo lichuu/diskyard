@@ -25,7 +25,7 @@ func TestStoppedToolsAreInterruptedNotKilled(t *testing.T) {
 	// pass, so the command stopped below is the backup itself.
 	script := `#!/bin/sh
 case "$(basename "$0") $1" in
-"restic unlock") exit 0 ;;
+"restic unlock") echo unlock >>"$0.unlocks"; exit 0 ;;
 "restic backup" | rclone\ *) ;;
 *) exit 1 ;;
 esac
@@ -77,6 +77,60 @@ while :; do sleep 0.05; done
 			if err != nil || !strings.Contains(string(b), "interrupted") {
 				t.Fatalf("%s was killed instead of interrupted (%v)", tool, err)
 			}
+			if tool == "restic" {
+				// Before 0.17, restic stopped while taking its lock leaves
+				// it behind: the stale lock is cleared before the run ends.
+				b, _ := os.ReadFile(filepath.Join(dir, "restic.unlocks"))
+				if n := strings.Count(string(b), "unlock"); n != 2 {
+					t.Fatalf("restic unlock ran %d times, want before the backup and after it stopped", n)
+				}
+			}
 		})
+	}
+}
+
+// The unlock after a stopped backup runs after the run's own context has
+// ended, so it has its own limit: a stuck repository cannot hold the run
+// (and the service stopping it) open.
+func TestUnlockAfterStoppedBackupIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	saved, savedLimit := toolDirs, resticUnlockAfterStop
+	toolDirs, resticUnlockAfterStop = []string{dir}, 300*time.Millisecond
+	t.Cleanup(func() { toolDirs, resticUnlockAfterStop = saved, savedLimit })
+	// The first unlock passes; the one after the stop never returns.
+	script := `#!/bin/sh
+case "$1" in
+unlock) [ -e "$0.stopped" ] && exec sleep 60; exit 0 ;;
+backup) trap 'touch "$0.stopped"; exit 130' INT; touch "$0.started"; while :; do sleep 0.05; done ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "restic"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewLinux().RunResticBackup(ctx, "job", "/repo", domain.RepoCredentials{Password: "pw"}, []string{t.TempDir()}, 0, 0, io.Discard)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "restic.started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("restic never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a stopped backup reported success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the unlock after the stop held the run open")
 	}
 }

@@ -10,6 +10,10 @@ import (
 // is killed. It is well inside systemd's TimeoutStopSec for diskyardd.
 const toolStopGrace = 20 * time.Second
 
+// resticUnlockAfterStop bounds the restic unlock that follows a stopped
+// backup, so the run still ends well inside TimeoutStopSec.
+var resticUnlockAfterStop = 10 * time.Second
+
 // stopGently makes cmd, when its context ends (the run is canceled, the
 // service stops, the requester went away), stop as on Ctrl-C: restic
 // removes its repository lock, rclone and rsync remove their partial files,

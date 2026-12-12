@@ -1048,11 +1048,33 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 	// the repository, and every later forget would be refused. restic
 	// unlock removes only locks whose process is gone or that are stale;
 	// a lock held by a live restic stays, and so does the refusal.
-	ucmd := stopGently(exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), "unlock")...))
-	ucmd.Env = env
-	if out, err := ucmd.CombinedOutput(); err != nil {
-		_, _ = fmt.Fprintf(logOut, "restic unlock: %v: %s\n", err, strings.TrimSpace(string(out)))
+	unlockCmd := func(ctx context.Context) *exec.Cmd {
+		ucmd := exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), "unlock")...)
+		ucmd.Env = env
+		return ucmd
 	}
+	unlock := func(ucmd *exec.Cmd) {
+		if out, err := ucmd.CombinedOutput(); err != nil {
+			_, _ = fmt.Fprintf(logOut, "restic unlock: %v: %s\n", err, strings.TrimSpace(string(out)))
+		}
+	}
+	// restic before 0.17 (Ubuntu 24.04 ships 0.16) writes its lock file,
+	// waits 200ms, and only then registers the lock for removal on Ctrl-C:
+	// interrupted in between, it exits and leaves the lock. Once a stopped
+	// restic is gone its lock is stale, so clear it before the run ends,
+	// within a fixed time even though the run's own context is over (it
+	// only deletes files, so killing it at the limit is harmless).
+	unlockAfterStop := func() {
+		if ctx.Err() == nil {
+			return
+		}
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resticUnlockAfterStop)
+		defer cancel()
+		ucmd := unlockCmd(uctx)
+		ucmd.WaitDelay = time.Second
+		unlock(ucmd)
+	}
+	unlock(stopGently(unlockCmd(ctx)))
 	args := append(append(append([]string{}, sess.args...), "backup", "--tag", tag), paths...)
 	cmd := stopGently(exec.CommandContext(ctx, p, args...))
 	cmd.Env = env
@@ -1060,6 +1082,7 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 	// Some restic versions stay silent until the backup is complete.
 	_, _ = fmt.Fprintln(logOut, "Starting restic backup")
 	if err := cmd.Run(); err != nil {
+		unlockAfterStop()
 		return "", fmt.Errorf("restic backup failed: %w", err)
 	}
 	if keepDaily > 0 || keepWeekly > 0 {
@@ -1075,6 +1098,7 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 		fcmd.Env = env
 		fcmd.Stdout, fcmd.Stderr = logOut, logOut
 		if err := fcmd.Run(); err != nil {
+			unlockAfterStop()
 			return "", fmt.Errorf("restic forget failed: %w", err)
 		}
 	}
