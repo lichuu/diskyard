@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -756,21 +757,30 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 			if oidcName == "" {
 				oidcName = "SSO"
 			}
+			// Every V1 rule is carried: V1 admitted only accounts on these lists,
+			// and V2 does the same (deny by default, email only when verified).
+			o := cfg.OIDC
 			sysCfg.OIDC = &domain.OIDCConfig{
-				Enabled:     true,
-				Name:        oidcName,
-				Issuer:      cfg.OIDC.Issuer,
-				ClientID:    cfg.OIDC.ClientID,
-				RedirectURL: redirectURL,
-				AdminGroups: append([]string(nil), cfg.OIDC.AllowedGroups...),
+				Enabled:         true,
+				Name:            oidcName,
+				Issuer:          o.Issuer,
+				ClientID:        o.ClientID,
+				RedirectURL:     redirectURL,
+				AdminGroups:     slices.Clone(o.AllowedGroups),
+				AdminEmails:     slices.Clone(o.AllowedEmails),
+				AdminSubjects:   slices.Clone(o.AllowedSubjects),
+				ViewerGroups:    slices.Clone(o.ViewerGroups),
+				ViewerEmails:    slices.Clone(o.ViewerEmails),
+				ViewerSubjects:  slices.Clone(o.ViewerSubjects),
+				MemberGroups:    slices.Clone(o.MemberGroups),
+				MemberEmails:    slices.Clone(o.MemberEmails),
+				MemberSubjects:  slices.Clone(o.MemberSubjects),
+				DisablePassword: o.DisablePassword,
 			}
-			if len(cfg.OIDC.AllowedSubjects) > 0 || len(cfg.OIDC.AllowedEmails) > 0 ||
-				len(cfg.OIDC.ViewerSubjects) > 0 || len(cfg.OIDC.ViewerEmails) > 0 || len(cfg.OIDC.ViewerGroups) > 0 ||
-				len(cfg.OIDC.MemberSubjects) > 0 || len(cfg.OIDC.MemberEmails) > 0 || len(cfg.OIDC.MemberGroups) > 0 {
-				rep.Warnings = append(rep.Warnings, "OIDC subject/email/viewer/member lists from V1 should be reviewed; V2 uses adminGroups for admin elevation.")
-			}
-			if cfg.OIDC.DisablePassword {
-				rep.CompatNotes = append(rep.CompatNotes, "V1 oidc.disable_password=true has no direct flag in V2; avoid setting a local password or restrict access via proxy/OIDC.")
+			// The V1 admin password cannot be carried (see admin_password), so
+			// after the upgrade only an admin rule can let an admin in.
+			if err := sysCfg.OIDC.Validate(false); err != nil {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Single sign-on: %v. diskyard-web refuses to start like this: set a local admin password with 'sudo diskyard passwd' before starting it, or add an admin rule.", err))
 			}
 			if cfg.OIDC.ClientSecretFile != "" {
 				sec, err := readSecretFile(cfg.OIDC.ClientSecretFile)

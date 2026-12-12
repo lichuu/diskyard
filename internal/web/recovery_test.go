@@ -45,7 +45,7 @@ func newRecoveryTestServer(t *testing.T) (*web.Server, *store.Store, *driver.Moc
 
 	srv := web.NewServer(st, host, authMgr, jobEng, alertEng, metricsCol, ev, "2.0.0-test", "mock", false)
 
-	rec := doJSON(srv.Handler(), "POST", "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	rec := doJSON(srv.Handler(), "POST", "/api/v1/auth/setup", setupBody(t, srv), nil, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("setup admin: %d %s", rec.Code, rec.Body.String())
 	}

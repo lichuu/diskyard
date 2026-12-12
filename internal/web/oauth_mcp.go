@@ -7,9 +7,12 @@ package web
 // sends a Diskyard administrator's browser to /oauth/authorize. The admin,
 // signed in to the web console with their normal session, approves or denies
 // on a consent page. The assistant redeems the single-use code with its PKCE
-// verifier at /oauth/token and receives a real scoped Diskyard API key, so the
-// token works natively with /api/v1/mcp and can be revoked in System → API
-// Keys. Clients and codes are in SQLite (internal/store/oauth_mcp.go).
+// verifier at /oauth/token and receives an access token valid for an hour on
+// the MCP endpoint only, plus a rotating refresh token. Each approval is a
+// grant listed under System → Connected apps, where it can be revoked; it ends
+// after a year, when the approving account's password changes, or when the
+// account is removed. Clients, codes and grants are in SQLite
+// (internal/store/oauth_mcp.go, internal/store/access.go).
 
 import (
 	"context"
@@ -183,8 +186,12 @@ func oauthJSONErr(w http.ResponseWriter, status int, code, desc string) {
 func (s *Server) handleOAuthProtectedResource(w http.ResponseWriter, r *http.Request) {
 	oauthCORS(w)
 	iss := s.oauthIssuer(r)
+	resource := iss + oauthMCPPath
+	if strings.HasSuffix(r.URL.Path, "/oauth-protected-resource"+v1MCPPath) {
+		resource = iss + v1MCPPath
+	}
 	writeOAuthJSON(w, http.StatusOK, map[string]any{
-		"resource":                 iss + oauthMCPPath,
+		"resource":                 resource,
 		"authorization_servers":    []string{iss},
 		"bearer_methods_supported": []string{"header"},
 		"scopes_supported":         oauthScopes,
@@ -202,7 +209,7 @@ func (s *Server) handleOAuthServerMetadata(w http.ResponseWriter, r *http.Reques
 		"registration_endpoint":                          iss + "/oauth/register",
 		"response_types_supported":                       []string{"code"},
 		"response_modes_supported":                       []string{"query"},
-		"grant_types_supported":                          []string{"authorization_code"},
+		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"none"},
 		"scopes_supported":                               oauthScopes,
@@ -693,6 +700,7 @@ type oauthTokenRequest struct {
 	ClientID     string `json:"client_id"`
 	RedirectURI  string `json:"redirect_uri"`
 	CodeVerifier string `json:"code_verifier"`
+	RefreshToken string `json:"refresh_token"`
 }
 
 func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
@@ -714,14 +722,18 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		f := r.PostForm
 		in = oauthTokenRequest{
 			GrantType: f.Get("grant_type"), Code: f.Get("code"), ClientID: f.Get("client_id"),
-			RedirectURI: f.Get("redirect_uri"), CodeVerifier: f.Get("code_verifier"),
+			RedirectURI: f.Get("redirect_uri"), CodeVerifier: f.Get("code_verifier"), RefreshToken: f.Get("refresh_token"),
 		}
 	default:
 		oauthJSONErr(w, http.StatusBadRequest, "invalid_request", "Send the token request as application/x-www-form-urlencoded.")
 		return
 	}
+	if in.GrantType == "refresh_token" {
+		s.handleOAuthRefresh(w, r, in)
+		return
+	}
 	if in.GrantType != "authorization_code" {
-		oauthJSONErr(w, http.StatusBadRequest, "unsupported_grant_type", "Only grant_type=authorization_code is supported.")
+		oauthJSONErr(w, http.StatusBadRequest, "unsupported_grant_type", "Only grant_type=authorization_code and refresh_token are supported.")
 		return
 	}
 	if in.Code == "" || len(in.Code) > 200 || in.ClientID == "" || in.RedirectURI == "" {
@@ -767,63 +779,59 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	if c, err := s.Store.GetOAuthClient(ctx, grant.ClientID); err == nil {
 		clientName = c.ClientName
 	}
-	name, err := s.freeOAuthKeyName(ctx, clientName)
+	tokens, grantID, err := s.Auth.ConnectAssistant(ctx, grant.ClientID, clientName, grant.Actor, grant.Scopes)
 	if err != nil {
 		oauthJSONErr(w, http.StatusInternalServerError, "server_error", "Could not issue the access token.")
 		return
 	}
-	key, token, err := s.Auth.CreateAPIKey(ctx, name, grant.Scopes)
-	if err != nil {
-		oauthJSONErr(w, http.StatusInternalServerError, "server_error", "Could not issue the access token.")
-		return
-	}
-	if err := s.Store.BindOAuthCodeKey(ctx, in.Code, key.ID); err != nil {
+	// A replay of the code from here on revokes the whole grant.
+	if err := s.Store.BindOAuthCodeKey(ctx, in.Code, grantID); err != nil {
 		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "The authorization code was already used.")
 		return
 	}
-	_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: grant.Actor, Role: "admin", Action: "oauth.token", Target: key.Name, Outcome: "ok",
-		Detail: fmt.Sprintf("client_id=%s key=%s scopes=%s", grant.ClientID, key.Prefix, strings.Join(key.Scopes, ","))})
+	_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: grant.Actor, Role: "admin", Action: "oauth.token", Target: tokens.KeyName, Outcome: "ok",
+		Detail: fmt.Sprintf("client_id=%s grant=%s scopes=%s", grant.ClientID, grantID, strings.Join(tokens.Scopes, ","))})
+	writeOAuthTokens(w, tokens)
+}
+
+func writeOAuthTokens(w http.ResponseWriter, t auth.OAuthTokens) {
 	writeOAuthJSON(w, http.StatusOK, map[string]any{
-		"access_token": token,
-		"token_type":   "Bearer",
-		"scope":        strings.Join(key.Scopes, " "),
+		"access_token":  t.AccessToken,
+		"token_type":    "Bearer",
+		"expires_in":    t.ExpiresIn,
+		"refresh_token": t.RefreshToken,
+		"scope":         strings.Join(t.Scopes, " "),
 	})
 }
 
-// oauthKeyName is the API key's name, "oauth:<client name>" plus suffix,
-// with the client name cut so the whole fits the 64 bytes API key names
-// allow, without splitting a character.
-func oauthKeyName(clientName, suffix string) string {
-	name := "oauth:" + clientName
-	for len(name)+len(suffix) > 64 {
-		_, size := utf8.DecodeLastRuneInString(name)
-		name = name[:len(name)-size]
+// handleOAuthRefresh exchanges a refresh token. Each one works once: the
+// answer carries the next, and a spent one presented again revokes the
+// connection, since only a copy could be presented twice.
+func (s *Server) handleOAuthRefresh(w http.ResponseWriter, r *http.Request, in oauthTokenRequest) {
+	ctx := r.Context()
+	if in.RefreshToken == "" || in.ClientID == "" {
+		oauthJSONErr(w, http.StatusBadRequest, "invalid_request", "refresh_token and client_id are required.")
+		return
 	}
-	return strings.TrimSpace(name) + suffix
-}
-
-// freeOAuthKeyName picks the first API key name not yet taken (names are
-// unique, case-insensitively): "oauth:Claude", then "oauth:Claude (2)", ...
-// so connecting the same assistant again gets a key of its own.
-func (s *Server) freeOAuthKeyName(ctx context.Context, clientName string) (string, error) {
-	keys, err := s.Store.ListAPIKeys(ctx)
-	if err != nil {
-		return "", err
+	tokens, grant, err := s.Auth.RefreshAssistant(ctx, in.ClientID, in.RefreshToken)
+	switch {
+	case errors.Is(err, store.ErrOAuthRefreshReused):
+		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "oauth", Role: "anonymous", Action: "oauth.refresh", Target: in.ClientID, Outcome: "denied",
+			Detail: "refresh token replayed or presented by another client; the connection was revoked; from " + clientIPFrom(ctx)})
+		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "This refresh token was already used, so the connection was revoked. Connect the assistant again.")
+		return
+	case errors.Is(err, store.ErrOAuthGrantExpired):
+		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "This connection has expired. Connect the assistant again.")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "The refresh token is invalid or was revoked.")
+		return
+	case err != nil:
+		oauthJSONErr(w, http.StatusInternalServerError, "server_error", "Could not refresh the access token.")
+		return
 	}
-	taken := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		taken[strings.ToLower(k.Name)] = true
-	}
-	for n := 1; n <= len(keys)+1; n++ {
-		suffix := ""
-		if n > 1 {
-			suffix = fmt.Sprintf(" (%d)", n)
-		}
-		if name := oauthKeyName(clientName, suffix); !taken[strings.ToLower(name)] {
-			return name, nil
-		}
-	}
-	return "", errors.New("no free API key name")
+	_ = grant
+	writeOAuthTokens(w, tokens)
 }
 
 // --- pages ---
@@ -878,7 +886,7 @@ button.primary,a.primary{background:#2457d6;border-color:#2457d6;color:#fff}
 <p>It will be allowed to:</p>
 <ul>{{range .Scopes}}<li><strong>{{.Name}}</strong> — {{.Desc}}</li>{{end}}</ul>
 {{if .Admin}}<div class="warn">Admin access lets this assistant change your storage and shares. Approve only assistants you trust.</div>{{end}}
-<p class="muted">After you decide you will be sent back to <code>{{.RedirectHost}}</code>. The access appears in System → API Keys, where you can revoke it at any time.</p>
+<p class="muted">After you decide you will be sent back to <code>{{.RedirectHost}}</code>. The assistant appears in System → Connected apps, where you can disconnect it at any time. The approval lasts a year at most and ends if your password changes.</p>
 <p class="muted">Signed in as {{.Actor}} · client <code>{{.ClientID}}</code></p>
 <form method="post" action="/oauth/authorize">
 {{range .Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">

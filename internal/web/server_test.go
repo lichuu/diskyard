@@ -66,7 +66,7 @@ func TestEndToEndAllPhases(t *testing.T) {
 	}
 
 	// 2. First-run admin setup + session cookie
-	rec := doJSON(h, "POST", "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	rec := doJSON(h, "POST", "/api/v1/auth/setup", setupBody(t, srv), nil, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("setup failed: %d %s", rec.Code, rec.Body.String())
 	}

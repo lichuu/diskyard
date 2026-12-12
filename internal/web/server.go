@@ -90,6 +90,7 @@ func (s *Server) buildRouter() {
 	r.Use(maxBodySizeMiddleware(maxAPIBodyBytes))
 	r.Use(csrfMiddleware)
 	r.Use(s.attachPrincipalMiddleware)
+	r.Use(readOnlyGuard)
 
 	cfg := huma.DefaultConfig("diskyard", s.Version)
 	cfg.Info.Description = "Diskyard v2 — privilege-separated Linux file server & storage console API."
@@ -110,8 +111,8 @@ func (s *Server) buildRouter() {
 	r.Get("/api/v1/auth/oidc/callback", s.handleOIDCCallback)
 	r.Get("/metrics", func(w http.ResponseWriter, req *http.Request) {
 		p, ok := principalFrom(req.Context())
-		if !ok || !p.Can("read") {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if !ok || !p.Can("monitor") {
+			s.monitorChallenge(w, req, ok)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -119,19 +120,13 @@ func (s *Server) buildRouter() {
 			_, _ = w.Write([]byte(s.Metrics.RenderPrometheus(req.Context())))
 		}
 	})
-	r.Post("/api/v1/mcp", func(w http.ResponseWriter, req *http.Request) {
-		p, ok := principalFrom(req.Context())
-		if !ok {
-			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.oauthIssuer(req)+`/.well-known/oauth-protected-resource`+oauthMCPPath+`"`)
-			http.Error(w, "bearer token required for MCP", http.StatusUnauthorized)
-			return
-		}
-		s.MCP.ServeHTTP(w, req, p)
-	})
+	r.Get("/api/health", s.handleHealth)
+	s.registerMCPRoutes(r)
 	s.registerOAuthMCPRoutes(r)
 
 	// OpenAPI 3.1 typed operations (generate TS client + types automatically)
 	s.registerAuthOps(api)
+	s.registerAccessOps(api)
 	s.registerStatusAndConfigOps(api)
 	s.registerShareOps(api)
 	s.registerUserOps(api)
@@ -159,8 +154,8 @@ func (s *Server) mountSPA(r chi.Router) {
 	}
 	fileSrv := http.FileServer(http.FS(sub))
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
-		if strings.HasPrefix(req.URL.Path, "/api/") {
-			http.NotFound(w, req)
+		if isAPIPath(req.URL.Path) {
+			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
 		p := strings.TrimPrefix(req.URL.Path, "/")
@@ -192,8 +187,11 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		if s.SecureCookies {
-			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		// Only over a connection this server encrypted itself: HSTS sent over
+		// plain HTTP is ignored by browsers, and behind a proxy the proxy
+		// owns the policy for its name and subdomains.
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -352,7 +350,8 @@ func (s *Server) attachPrincipalMiddleware(next http.Handler) http.Handler {
 		ctx := r.Context()
 		if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
 			tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
-			if p, err := s.Auth.AuthenticateBearer(ctx, tok); err == nil {
+			// An assistant's OAuth token is for MCP only, as its consent said.
+			if p, err := s.Auth.AuthenticateBearer(ctx, tok); err == nil && (p.GrantID == "" || isMCPPath(r.URL.Path)) {
 				next.ServeHTTP(w, r.WithContext(context.WithValue(store.WithActor(ctx, p.Actor), principalKey{}, p)))
 				return
 			}
@@ -409,14 +408,22 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	tok, actor, err := s.Auth.CompleteOIDC(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+	ctx := r.Context()
+	from := "from " + clientIPFrom(ctx)
+	res, err := s.Auth.CompleteOIDC(ctx, r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+	if errors.Is(err, auth.ErrOIDCRefused) {
+		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: res.Actor, Role: "oidc", Action: "auth.login", Outcome: "denied", Detail: from + ": matches no single sign-on rule"})
+		http.Error(w, "Your account at the identity provider is not allowed to sign in here. Ask the administrator to add you.", http.StatusForbidden)
+		return
+	}
 	if err != nil {
+		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "oidc", Role: "oidc", Action: "auth.login", Outcome: "denied", Detail: from + ": " + err.Error()})
 		http.Error(w, "SSO login failed: "+err.Error(), http.StatusUnauthorized)
 		return
 	}
-	http.SetCookie(w, s.sessionCookie(tok, int(auth.SessionLifetime.Seconds())))
-	_ = s.Store.AppendAudit(r.Context(), domain.AuditEntry{
-		Actor: actor, Role: "oidc", Action: "login", Outcome: "ok", Detail: "oidc",
+	http.SetCookie(w, s.sessionCookie(res.Token, int(auth.SessionLifetime.Seconds())))
+	_ = s.Store.AppendAudit(ctx, domain.AuditEntry{
+		Actor: res.Actor, Role: res.Role, Action: "auth.login", Outcome: "ok", Detail: from + " via single sign-on",
 	})
 	http.Redirect(w, r, "/", http.StatusFound)
 }
@@ -439,9 +446,11 @@ type SessionOut struct {
 	Body domain.SessionInfo
 }
 
-type PasswordIn struct {
+type SetupIn struct {
 	Body struct {
-		Password string `json:"password" minLength:"8" maxLength:"256"`
+		SetupCode string `json:"setupCode" doc:"One-time code printed by 'sudo diskyard setup-code' on the server" maxLength:"64"`
+		Name      string `json:"name,omitempty" doc:"Account name for the first admin; admin when empty" maxLength:"32"`
+		Password  string `json:"password" minLength:"8" maxLength:"256"`
 	}
 }
 
@@ -465,23 +474,24 @@ func (s *Server) registerAuthOps(api huma.API) {
 		OperationID: "setupAdmin",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/setup",
-		Summary:     "Set initial admin password on first run",
+		Summary:     "Create the first admin account with the one-time code from `sudo diskyard setup-code`",
 		Tags:        []string{"Auth"},
-	}, func(ctx context.Context, in *PasswordIn) (*AuthCookieOut, error) {
-		if s.Auth.HasAdminPassword(ctx) {
-			return nil, huma.Error409Conflict("admin password is already configured")
-		}
-		if err := s.Auth.SetAdminPassword(ctx, in.Body.Password); err != nil {
+	}, func(ctx context.Context, in *SetupIn) (*AuthCookieOut, error) {
+		from := "from " + clientIPFrom(ctx)
+		tok, p, err := s.Auth.ClaimSetup(ctx, clientIPFrom(ctx), in.Body.SetupCode, in.Body.Name, in.Body.Password)
+		switch {
+		case errors.Is(err, auth.ErrSetupDone):
+			return nil, huma.Error409Conflict("an admin account already exists; sign in instead")
+		case errors.Is(err, auth.ErrBadSetupCode), errors.Is(err, auth.ErrThrottled):
+			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "anonymous", Action: "auth.setup", Outcome: "denied", Detail: from + ": " + err.Error()})
+			return nil, huma.Error403Forbidden(err.Error())
+		case err != nil:
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		tok, err := s.Auth.IssueSession(ctx, "admin", "admin", "password")
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "admin", Role: "admin", Action: "auth.setup", Outcome: "ok"})
+		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: p.Actor, Role: p.Role, Action: "auth.setup", Outcome: "ok", Detail: from})
 		return &AuthCookieOut{
 			SetCookie: *s.sessionCookie(tok, int(auth.SessionLifetime.Seconds())),
-			Body:      s.sessionInfoFor(ctx, auth.Principal{Actor: "admin", Role: "admin", AuthMethod: "password"}),
+			Body:      s.sessionInfoFor(ctx, p),
 		}, nil
 	})
 
@@ -489,23 +499,28 @@ func (s *Server) registerAuthOps(api huma.API) {
 		OperationID: "login",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/login",
-		Summary:     "Sign in with admin password (Argon2id)",
+		Summary:     "Sign in with a local account name and password (Argon2id)",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *struct {
 		Body struct {
-			Password string `json:"password" minLength:"1"`
+			Name     string `json:"name,omitempty" doc:"Account name; admin when empty" maxLength:"32"`
+			Password string `json:"password" minLength:"1" maxLength:"256"`
 		}
 	}) (*AuthCookieOut, error) {
 		ip := clientIPFrom(ctx)
-		tok, err := s.Auth.LoginPassword(ctx, ip, in.Body.Password)
+		name := in.Body.Name
+		if name == "" {
+			name = auth.DefaultAdmin
+		}
+		tok, p, err := s.Auth.LoginPassword(ctx, ip, name, in.Body.Password)
 		if err != nil {
-			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "admin", Role: "admin", Action: "auth.login", Outcome: "denied", Detail: err.Error()})
+			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: name, Action: "auth.login", Outcome: "denied", Detail: "from " + ip + ": " + err.Error()})
 			return nil, huma.Error401Unauthorized(err.Error())
 		}
-		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "admin", Role: "admin", Action: "auth.login", Outcome: "ok"})
+		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: p.Actor, Role: p.Role, Action: "auth.login", Outcome: "ok", Detail: "from " + ip})
 		return &AuthCookieOut{
 			SetCookie: *s.sessionCookie(tok, int(auth.SessionLifetime.Seconds())),
-			Body:      s.sessionInfoFor(ctx, auth.Principal{Actor: "admin", Role: "admin", AuthMethod: "password"}),
+			Body:      s.sessionInfoFor(ctx, p),
 		}, nil
 	})
 
@@ -518,6 +533,9 @@ func (s *Server) registerAuthOps(api huma.API) {
 	}, func(ctx context.Context, in *struct {
 		Cookie http.Cookie `cookie:"diskyard_session"`
 	}) (*AuthCookieOut, error) {
+		if p, ok := principalFrom(ctx); ok && p.SessionHash != nil {
+			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: p.Actor, Role: p.Role, Action: "auth.logout", Outcome: "ok", Detail: "from " + clientIPFrom(ctx)})
+		}
 		_ = s.Auth.RevokeCookie(ctx, in.Cookie.Value)
 		return &AuthCookieOut{
 			SetCookie: *s.sessionCookie("", -1),
@@ -548,6 +566,7 @@ func (s *Server) sessionInfoFor(ctx context.Context, p auth.Principal) domain.Se
 	if cfg.OIDC != nil && cfg.OIDC.Enabled {
 		info.OIDCEnabled = true
 		info.OIDCName = cfg.OIDC.Name
+		info.PasswordDisabled = cfg.OIDC.DisablePassword
 	}
 	return info
 }
@@ -654,6 +673,9 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 				return nil, huma.Error400BadRequest("invalid shareRoot: " + err.Error())
 			}
 		}
+		if err := s.Auth.CheckOIDC(ctx, in.Body.Config.OIDC); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if in.Body.OIDCClientSecret != "" {
 			if err := s.Store.PutSecret(ctx, auth.OIDCSecretName, []byte(in.Body.OIDCClientSecret)); err != nil {
 				return nil, huma.Error500InternalServerError(err.Error())
@@ -661,6 +683,11 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		}
 		if err := s.Store.SaveConfig(ctx, in.Body.Config); err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		// Sessions follow the rules in force: whoever signed in under the
+		// old single sign-on settings signs in again under the new ones.
+		if !sameOIDC(cur.OIDC, in.Body.Config.OIDC) {
+			_ = s.Store.DeleteSessionsByMethod(ctx, "oidc")
 		}
 		s.audit(ctx, p, "config.update", "system", "ok", "")
 		s.Events.Publish("config")

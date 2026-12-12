@@ -153,7 +153,8 @@ func TestStdioJSONRPC(t *testing.T) {
 		}
 	}
 
-	if r1.Error != nil || r1.Result.ProtocolVersion != "2024-11-05" || r1.Result.ServerInfo.Name != "diskyard" {
+	// No version requested: the newest this server speaks.
+	if r1.Error != nil || r1.Result.ProtocolVersion != "2025-11-25" || r1.Result.ServerInfo.Name != "diskyard" {
 		t.Fatalf("unexpected initialize response: %+v", r1)
 	}
 	if r2.Error != nil || len(r2.Result.Tools) == 0 {
