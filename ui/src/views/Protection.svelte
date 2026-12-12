@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import {
     backupSource,
@@ -8,6 +9,7 @@
     resolveSharePath,
     sshHostError,
   } from '../lib/helpers';
+  import { canQuickRunOrResume, getMigrationReview } from '../lib/jobEdit';
   import {
     listSnapshotFiles,
     restoreSnapshotFile,
@@ -19,6 +21,8 @@
     type SnapshotFile,
   } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import JobEditPanel from '../components/JobEditPanel.svelte';
+  import JobRunHistory from '../components/JobRunHistory.svelte';
   import type { components } from '../lib/api.gen';
 
   type Job = components['schemas']['Job'];
@@ -29,7 +33,14 @@
   type CloudRemote = components['schemas']['CloudRemote'];
   type BackupSnapshot = components['schemas']['BackupSnapshot'];
 
-  let { liveTick = 0, liveTopic = '' }: { liveTick?: number; liveTopic?: string } = $props();
+  let {
+    liveTick = 0,
+    liveTopic = '',
+    readOnly = false,
+  }: { liveTick?: number; liveTopic?: string; readOnly?: boolean } = $props();
+
+  let session = $state<SessionLike | null>(null);
+  let isReadOnly = $derived(readOnly || isReadOnlySession(session));
 
   const defaultJobNames: Record<string, string> = {
     'snap.create': 'Daily Snapshot',
@@ -56,9 +67,12 @@
   let bSnapsRepoLoaded = $state('');
   let loadingBackupSnaps = $state(false);
 
-  // Live Log Viewer state
+  // Live Log Viewer, Job Editor, and Run History state
   let selectedRun = $state<JobRun | null>(null);
   let selectedLog = $state('');
+  let editingJobId = $state('');
+  let historyJobId = $state('');
+  let togglingJobId = $state('');
   let restoreLog = $state('');
   let err = $state('');
   let msg = $state('');
@@ -166,6 +180,9 @@
   let snapraidPools = $derived(pools.filter((p) => p.kind === 'snapraid'));
   let repoSuggestions = $derived(extractResticRepos(jobs));
   let resolvedJobPath = $derived(resolveSharePath(shares, jShare));
+  let editingJob = $derived(jobs.find((j) => j.id === editingJobId) ?? null);
+  let historyJob = $derived(jobs.find((j) => j.id === historyJobId) ?? null);
+  let reviewPendingJobs = $derived(jobs.filter((j) => Boolean(getMigrationReview(j))));
 
   async function scanPullHostKey() {
     const hostErr = sshHostError(jPullHost);
@@ -307,12 +324,17 @@
 
   async function load(silent = false) {
     if (!silent) err = '';
-    const [jRes, sRes, cRes, stRes] = await Promise.all([
+    const [jRes, sRes, cRes, stRes, sessRes] = await Promise.all([
       api.GET('/api/v1/jobs'),
       api.GET('/api/v1/shares'),
       api.GET('/api/v1/cloud/remotes'),
       api.GET('/api/v1/storage'),
+      session && silent ? Promise.resolve(null) : api.GET('/api/v1/session'),
     ]);
+
+    if (sessRes && sessRes.data) {
+      session = sessRes.data;
+    }
 
     if (jRes.error && !silent) err = apiErr(jRes.error);
     if (jRes.data) {
@@ -321,6 +343,12 @@
       if (selectedRun) {
         const updated = runs.find((r) => r.id === selectedRun!.id);
         if (updated) selectedRun = updated;
+      }
+      if (editingJobId && !jobs.some((j) => j.id === editingJobId)) {
+        editingJobId = '';
+      }
+      if (historyJobId && !jobs.some((j) => j.id === historyJobId)) {
+        historyJobId = '';
       }
     }
 
@@ -561,6 +589,12 @@
   }
 
   async function trigger(job: Job) {
+    if (isReadOnly) return;
+    if (!canQuickRunOrResume(job)) {
+      editingJobId = job.id;
+      toast.warn(`Review "${job.name}" before running it.`);
+      return;
+    }
     err = '';
     const res = await api.POST('/api/v1/jobs/{id}/trigger', { params: { path: { id: job.id } } });
     if (res.error) {
@@ -573,6 +607,60 @@
       selectedLog = `Run ${res.data.id} started… waiting for output.`;
       await load(true);
     }
+  }
+
+  async function pauseJob(job: Job) {
+    if (isReadOnly || togglingJobId) return;
+    err = '';
+    togglingJobId = job.id;
+    const res = await api.POST('/api/v1/jobs/{id}/pause', { params: { path: { id: job.id } } });
+    togglingJobId = '';
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      msg = `Paused "${job.name}".`;
+      toast.ok(msg);
+      await load(true);
+    }
+  }
+
+  async function resumeJob(job: Job) {
+    if (isReadOnly || togglingJobId) return;
+    if (!canQuickRunOrResume(job)) {
+      editingJobId = job.id;
+      toast.warn(`Review "${job.name}" before resuming it.`);
+      return;
+    }
+    err = '';
+    togglingJobId = job.id;
+    const res = await api.POST('/api/v1/jobs/{id}/resume', { params: { path: { id: job.id } } });
+    togglingJobId = '';
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      msg = `Resumed "${job.name}".`;
+      toast.ok(msg);
+      await load(true);
+    }
+  }
+
+  function openEditJob(job: Job) {
+    editingJobId = editingJobId === job.id ? '' : job.id;
+  }
+
+  function openJobHistory(job: Job) {
+    historyJobId = historyJobId === job.id ? '' : job.id;
+  }
+
+  async function onJobSaved(updated: Job, reviewCleared: boolean) {
+    editingJobId = '';
+    msg = reviewCleared
+      ? `Reviewed and saved "${updated.name}" (${updated.enabled ? 'schedule enabled' : 'kept paused'}).`
+      : `Saved changes to "${updated.name}".`;
+    toast.ok(msg);
+    await load(true);
   }
 
   async function cancelJob(job: Job) {
@@ -780,32 +868,57 @@
   <button class="subtab {subtab === 'restore' ? 'active' : ''}" onclick={() => (subtab = 'restore')}>Backup Restore ({bSnaps.length})</button>
 </div>
 
+{#if isReadOnly}
+  <div class="notice">Read-only viewer: you can inspect jobs, run history, logs, and snapshots, but changes are disabled.</div>
+{/if}
 {#if err}<div class="notice bad">{err}</div>{/if}
 {#if msg}<div class="notice ok">{msg}</div>{/if}
 
 {#if subtab === 'jobs'}
   <div class="stack">
+    {#if reviewPendingJobs.length > 0}
+      <div class="notice warn-notice" style="margin: 0;">
+        <strong>{reviewPendingJobs.length} migrated {reviewPendingJobs.length === 1 ? 'job needs' : 'jobs need'} review</strong>
+        before {reviewPendingJobs.length === 1 ? 'it' : 'they'} can run or be scheduled.
+        {isReadOnly
+          ? 'Inspect each flagged job to see which V1 settings were affected.'
+          : 'Click "Review & Edit" on each flagged job to inspect affected settings and approve.'}
+      </div>
+    {/if}
+
     <div class="card">
       <h2>Scheduled Jobs</h2>
       {#if jobs.length === 0}
-        <p class="muted" style="margin: 0;">No jobs configured yet. Create one below.</p>
+        <p class="muted" style="margin: 0;">No jobs configured yet.{isReadOnly ? '' : ' Create one below.'}</p>
       {:else}
         <div class="table-wrap">
           <table class="cards">
             <thead><tr><th>Name</th><th>Type</th><th>Schedule</th><th>Last Run</th><th></th></tr></thead>
             <tbody>
-              {#each jobs as j}
+              {#each jobs as j (j.id)}
                 {@const activeRun = activeRunForJob(j)}
                 {@const running = Boolean(activeRun)}
-                {@const review = (j.spec as { migrationReview?: string } | null)?.migrationReview}
+                {@const review = getMigrationReview(j)}
                 {@const displayRun = activeRun || j.lastRun}
+                {@const resticRepo = j.kind === 'backup.restic' ? extractResticRepos([j])[0]?.repo : undefined}
                 <tr>
-                  <td><strong>{j.name}</strong>
+                  <td>
+                    <strong>{j.name}</strong>
                     {#if review}<span class="muted cell-note">{review}</span>{/if}
                     {#if j.kind === 'backup.restic'}<span class="muted cell-note">{backupSource(j.spec, shares)}</span>{/if}
                   </td>
                   <td data-label="Type"><code>{j.kind}</code></td>
-                  <td data-label="Schedule" title={j.schedule || 'Manual only'}>{j.enabled ? formatSchedule(j.schedule) : 'Disabled'}</td>
+                  <td data-label="Schedule" title={j.schedule || 'Manual only'}>
+                    {#if review}
+                      <span class="badge warn">Needs review</span>
+                      {#if j.schedule}<span class="muted cell-note">{formatSchedule(j.schedule)}</span>{/if}
+                    {:else if !j.enabled}
+                      <span class="badge">Paused</span>
+                      {#if j.schedule}<span class="muted cell-note">{formatSchedule(j.schedule)}</span>{/if}
+                    {:else}
+                      {formatSchedule(j.schedule)}
+                    {/if}
+                  </td>
                   <td data-label="Last run" class="long">
                     {#if displayRun}
                       <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' || displayRun.status === 'canceled' ? 'warn' : 'bad'}">
@@ -816,32 +929,82 @@
                       <span class="muted">Never run</span>
                     {/if}
                   </td>
-                  <td class="row actions">
-                    {#if displayRun}
-                      <button class="btn sm" onclick={() => viewLog(displayRun)}>
-                        {running ? 'Live Log' : 'Log'}
+                  <td class="actions">
+                    <div class="row job-actions">
+                      {#if displayRun}
+                        <button class="btn sm" type="button" onclick={() => viewLog(displayRun)}>
+                          {running ? 'Live Log' : 'Log'}
+                        </button>
+                      {/if}
+                      <button class="btn sm" type="button" onclick={() => openJobHistory(j)}>
+                        {historyJobId === j.id ? 'Hide History' : 'History'}
                       </button>
-                    {/if}
-                    {#if running}
-                      <button class="btn warn sm" onclick={() => cancelJob(j)}>
-                        Cancel Run
-                      </button>
-                    {:else if j.kind === 'backup.restic' && !j.enabled}
-                      {@const repo = extractResticRepos([j])[0]?.repo}
-                      <button class="btn primary sm" disabled={!repo || loadingBackupSnaps || !!restoring} onclick={() => {
-                        subtab = 'restore';
-                        loadBackupSnapshots(repo);
-                      }}>Browse backups</button>
-                    {:else if review}
-                      <span class="badge warn">Review V1 settings</span>
-                    {:else}
-                      <button class="btn primary sm" onclick={() => trigger(j)}>
-                        Run now
-                      </button>
-                    {/if}
-                    <button class="btn danger sm" onclick={() => deleteJob(j)}>
-                      Delete
-                    </button>
+
+                      {#if isReadOnly}
+                        <button class="btn sm" type="button" onclick={() => openEditJob(j)}>
+                          {editingJobId === j.id ? 'Close' : 'Inspect'}
+                        </button>
+                        {#if j.kind === 'backup.restic' && !j.enabled && resticRepo}
+                          <button class="btn sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
+                            subtab = 'restore';
+                            loadBackupSnapshots(resticRepo);
+                          }}>Browse backups</button>
+                        {/if}
+                      {:else if review}
+                        <button class="btn warn sm" type="button" onclick={() => openEditJob(j)}>
+                          {editingJobId === j.id ? 'Close Review' : 'Review & Edit'}
+                        </button>
+                        {#if j.kind === 'backup.restic' && resticRepo}
+                          <button class="btn sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
+                            subtab = 'restore';
+                            loadBackupSnapshots(resticRepo);
+                          }}>Browse backups</button>
+                        {/if}
+                        <button class="btn danger sm" type="button" onclick={() => deleteJob(j)}>
+                          Delete
+                        </button>
+                      {:else}
+                        <button class="btn sm" type="button" onclick={() => openEditJob(j)}>
+                          {editingJobId === j.id ? 'Close Edit' : 'Edit'}
+                        </button>
+                        {#if j.enabled}
+                          <button
+                            class="btn sm"
+                            type="button"
+                            disabled={togglingJobId === j.id}
+                            onclick={() => pauseJob(j)}
+                          >
+                            {togglingJobId === j.id ? 'Pausing…' : 'Pause'}
+                          </button>
+                        {:else}
+                          <button
+                            class="btn sm"
+                            type="button"
+                            disabled={togglingJobId === j.id}
+                            onclick={() => resumeJob(j)}
+                          >
+                            {togglingJobId === j.id ? 'Resuming…' : 'Resume'}
+                          </button>
+                        {/if}
+                        {#if running}
+                          <button class="btn warn sm" type="button" onclick={() => cancelJob(j)}>
+                            Cancel Run
+                          </button>
+                        {:else if j.kind === 'backup.restic' && !j.enabled && resticRepo}
+                          <button class="btn primary sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
+                            subtab = 'restore';
+                            loadBackupSnapshots(resticRepo);
+                          }}>Browse backups</button>
+                        {:else}
+                          <button class="btn primary sm" type="button" onclick={() => trigger(j)}>
+                            Run now
+                          </button>
+                        {/if}
+                        <button class="btn danger sm" type="button" onclick={() => deleteJob(j)}>
+                          Delete
+                        </button>
+                      {/if}
+                    </div>
                   </td>
                 </tr>
               {/each}
@@ -850,6 +1013,30 @@
         </div>
       {/if}
     </div>
+
+    {#if editingJob}
+      <JobEditPanel
+        job={editingJob}
+        {shares}
+        {pools}
+        {remotes}
+        {repoSuggestions}
+        running={isJobRunning(editingJob)}
+        readOnly={isReadOnly}
+        onSaved={onJobSaved}
+        onClose={() => { editingJobId = ''; }}
+      />
+    {/if}
+
+    {#if historyJob}
+      <JobRunHistory
+        job={historyJob}
+        {liveTick}
+        selectedRunId={selectedRun?.id ?? ''}
+        onViewLog={viewLog}
+        onClose={() => { historyJobId = ''; }}
+      />
+    {/if}
 
     {#if selectedRun}
       <div class="card stack" style="border-color: var(--accent);">
@@ -864,7 +1051,7 @@
             </span>
           </div>
           <div class="row">
-            {#if selectedRun.status === 'running'}
+            {#if selectedRun.status === 'running' && !isReadOnly}
               {@const activeJob = jobs.find((item) => item.id === selectedRun?.jobId)}
               {#if activeJob}
                 <button class="btn warn sm" type="button" onclick={() => cancelJob(activeJob)}>Cancel Run</button>
@@ -878,7 +1065,8 @@
       </div>
     {/if}
 
-    <div class="grid-2">
+    <div class={isReadOnly ? 'stack' : 'grid-2'}>
+      {#if !isReadOnly}
       <form class="card stack" onsubmit={createJob}>
         <h2>New Scheduled Job</h2>
         <label class="field">Name
@@ -1186,6 +1374,7 @@
         </label>
         <div><button class="btn primary" type="submit">Create Job</button></div>
       </form>
+      {/if}
 
       <div class="card">
         <h2>Recent Runs</h2>
@@ -1261,6 +1450,7 @@
             {/if}
           </div>
 
+          {#if !isReadOnly}
           <label class="row" style="font-size: 12.5px;">
             <span class="muted">Restore folder:</span>
             <input
@@ -1277,6 +1467,7 @@
               {/each}
             </datalist>
           </label>
+          {/if}
         </div>
 
         {#if browseErr}<div class="notice bad" style="margin: 0;">{browseErr}</div>{/if}
@@ -1315,14 +1506,16 @@
                       {#if f.isDir}
                         <button class="btn sm" type="button" onclick={() => loadSnapFiles(browseSnap, f.path)}>Open</button>
                       {/if}
-                      <button
-                        class="btn primary sm"
-                        type="button"
-                        disabled={!!snapRestoringPath}
-                        onclick={() => restoreFromSnapshot(f)}
-                      >
-                        {snapRestoringPath === f.path ? 'Restoring…' : 'Restore File'}
-                      </button>
+                      {#if !isReadOnly}
+                        <button
+                          class="btn primary sm"
+                          type="button"
+                          disabled={!!snapRestoringPath}
+                          onclick={() => restoreFromSnapshot(f)}
+                        >
+                          {snapRestoringPath === f.path ? 'Restoring…' : 'Restore File'}
+                        </button>
+                      {/if}
                     </td>
                   </tr>
                 {/each}
@@ -1333,7 +1526,7 @@
       </div>
     {/if}
 
-    <div class="grid-2">
+    <div class={isReadOnly ? 'stack' : 'grid-2'}>
       <div class="card">
         <div class="between" style="margin-bottom: 10px;">
           <h2 style="margin: 0;">Share Snapshots</h2>
@@ -1356,7 +1549,9 @@
                     <button class="btn sm" onclick={() => openSnapshotBrowser(sn.name)}>
                       {browseSnap === sn.name ? 'Browsing' : 'Browse Files'}
                     </button>
-                    <button class="btn danger sm" onclick={() => deleteSnap(sn.name)}>Delete</button>
+                    {#if !isReadOnly}
+                      <button class="btn danger sm" onclick={() => deleteSnap(sn.name)}>Delete</button>
+                    {/if}
                   </td>
                 </tr>
               {/each}
@@ -1364,16 +1559,18 @@
           </table></div>
         {/if}
       </div>
+      {#if !isReadOnly}
       <form class="card stack" onsubmit={takeSnap}>
         <h2>Take Snapshot Now</h2>
         <label class="field">Share<input type="text" value={selectedShare} disabled /></label>
         <label class="field">Snapshot Name<input type="text" bind:value={newSnapName} required /></label>
         <div><button class="btn primary" type="submit" disabled={!selectedShare}>Take Snapshot</button></div>
       </form>
+      {/if}
     </div>
   </div>
 {:else if subtab === 'cloud'}
-  <div class="grid-2">
+  <div class={isReadOnly ? 'stack' : 'grid-2'}>
     <div class="card">
       <h2>rclone Cloud Remotes</h2>
       {#if remotes.length === 0}
@@ -1387,13 +1584,18 @@
                 <td><strong>{r.name}</strong><div class="muted" style="font-size:12px;">{r.endpoint || r.bucket || ''}</div></td>
                 <td data-label="Provider"><code>{r.provider}</code></td>
                 <td data-label="Credentials"><span class="badge {r.hasSecret ? 'ok' : ''}">{r.hasSecret ? 'Stored' : 'None'}</span></td>
-                <td class="actions"><button class="btn danger sm" onclick={() => deleteRemote(r.name)}>Delete</button></td>
+                <td class="actions">
+                  {#if !isReadOnly}
+                    <button class="btn danger sm" onclick={() => deleteRemote(r.name)}>Delete</button>
+                  {/if}
+                </td>
               </tr>
             {/each}
           </tbody>
         </table></div>
       {/if}
     </div>
+    {#if !isReadOnly}
     <form class="card stack" onsubmit={saveRemote}>
       <h2>Add Cloud Remote (No SSH Needed)</h2>
       <label class="field">Remote Name<input type="text" bind:value={crName} required /></label>
@@ -1409,6 +1611,7 @@
       <label class="field">Access Secret / Key<input type="password" bind:value={crSecret} /></label>
       <div><button class="btn primary" type="submit">Save Remote</button></div>
     </form>
+    {/if}
   </div>
 {:else}
   <div class="card stack">
@@ -1508,9 +1711,11 @@
               <td data-label="Paths"><code>{(b.paths ?? []).join(', ')}</code></td>
               <td data-label="Size">{fmtBytes(b.sizeBytes ?? 0)}</td>
               <td class="actions">
-                <button class="btn primary sm" disabled={!restoreTarget.trim() || !!restoring} onclick={() => restoreSnap(b.id)}>
-                  {restoring === b.id ? 'Restoring…' : 'Restore'}
-                </button>
+                {#if !isReadOnly}
+                  <button class="btn primary sm" disabled={!restoreTarget.trim() || !!restoring} onclick={() => restoreSnap(b.id)}>
+                    {restoring === b.id ? 'Restoring…' : 'Restore'}
+                  </button>
+                {/if}
               </td>
             </tr>
           {/each}
@@ -1535,6 +1740,20 @@
     background: color-mix(in srgb, var(--warn) 18%, transparent);
     border-color: var(--warn);
     color: var(--warn);
+  }
+  .warn-notice {
+    border-color: var(--warn);
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
+  }
+  .job-actions {
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  @media (max-width: 960px) {
+    .job-actions {
+      justify-content: flex-start;
+    }
   }
   .pull-ssh-tools {
     gap: 8px;
