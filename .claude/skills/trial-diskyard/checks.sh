@@ -101,6 +101,7 @@ refuse "no key, no access" curl -sf $B/api/v1/shares
 check "first-run password gives a session cookie" bash -c 'curl -sS -D - -o /dev/null -H "Content-Type: application/json" -d "{\"password\":\"trial-admin-pw1\"}" $B/api/v1/auth/setup | grep -qi "^set-cookie:.*HttpOnly"'
 refuse "the password can't be set twice" curl -sf -H 'Content-Type: application/json' -d '{"password":"another-pw-123"}' $B/api/v1/auth/setup
 check "status sees Samba and the include" bash -c 'api GET /api/v1/status | jq -e ".host.smb.active and .host.includeActive"'
+check "with no shares and nothing generated yet, the host is in sync" bash -c '! test -e /etc/samba/diskyard.conf && api GET /api/v1/status | jq -e ".host.inSync"'
 
 section "users and SMB"
 check "create a user" api POST /api/v1/users "{\"name\":\"alice\",\"password\":\"$PW\"}"
@@ -116,6 +117,20 @@ check "the user writes a file over SMB" bash -c 'smb docs "alice%$PW" "put /etc/
 refuse "a wrong password is refused" smb docs "alice%wrong-password" "ls"
 refuse "a guest is refused" smbclient //127.0.0.1/docs -N -c ls
 check "a deleted file goes to the recycle bin" bash -c 'smb docs "alice%$PW" "del h.txt" && find /srv/docs/.recycle -name h.txt | grep -q .'
+# The bin keeps a file for 14 days from the day it was deleted, however long
+# ago it was last changed. Samba stamps the file when it moves it to the bin;
+# the job that empties the bin must read that stamp.
+check "write a file that was last changed years ago" bash -c 'smb docs "alice%$PW" "put /etc/hostname old.txt" && touch -d "2020-01-01 00:00:00" /srv/docs/old.txt'
+check "delete it over SMB" bash -c 'smb docs "alice%$PW" "del old.txt" && ! test -e /srv/docs/old.txt && find /srv/docs/.recycle -name old.txt | grep -q .'
+note "in the bin: $(find /srv/docs/.recycle -name old.txt -exec stat -c 'changed %y, read %x' {} +)"
+prune=$(api POST /api/v1/jobs '{"name":"Empty the docs bin","kind":"recycle.prune","enabled":true,"spec":{"shareName":"docs","olderThanDays":14}}' | jq -r .id)
+job "run the job that empties the bin" "$prune"
+check "a file deleted today is still in the bin" bash -c 'find /srv/docs/.recycle -name old.txt | grep -q .'
+check "the job removed nothing" bash -c 'echo "$0" | grep -q "Removed 0 "' "$summary"
+find /srv/docs/.recycle -name old.txt -exec touch -d "15 days ago" {} +
+job "run it again, as if 15 days had passed for that file" "$prune"
+check "the file deleted 15 days ago is gone, the one deleted today is not" bash -c '! find /srv/docs/.recycle -name old.txt | grep -q . && find /srv/docs/.recycle -name h.txt | grep -q . && echo "$0" | grep -q "Removed 1 "' "$summary"
+api DELETE "/api/v1/jobs/$prune" >/dev/null 2>&1
 check "an old revision is refused" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "{\"name\":\"docs\",\"path\":\"/srv/docs\",\"revision\":0,\"smb\":{\"enabled\":true,\"browseable\":true,\"access\":\"public\",\"recycleBin\":false,\"timeMachine\":false,\"windowsAcls\":false,\"audit\":false},\"nfs\":{\"enabled\":false}}" $B/api/v1/shares/docs)" = 409'
 (sleep 8 | smbclient //127.0.0.1/docs -U "alice%$PW" >/dev/null 2>&1 &)
 clients() { api GET /api/v1/clients | jq -e '[.. | objects | select(.protocol? == "smb" and .share? == "docs" and .username? == "alice")] | length > 0'; }
@@ -189,6 +204,24 @@ check "the NFS mount is visible outside the agent" bash -c 'mountpoint -q /mnt/r
 check "mount another server's SMB share" api POST /api/v1/remotes "{\"mount\":{\"name\":\"rsmb\",\"protocol\":\"smb\",\"source\":\"//127.0.0.1/docs\",\"mountpoint\":\"/mnt/rsmb\",\"username\":\"alice\"},\"password\":\"$PW\"}"
 check "the SMB mount is visible outside the agent" mountpoint -q /mnt/rsmb
 check "both are listed as mounted" bash -c 'api GET /api/v1/remotes | jq -e "[.. | objects | select(.mountpoint? != null and .mounted == true)] | length == 2"'
+# A remote server can be down when diskyard-web starts. Its folder must be
+# mounted once the server answers again, without holding up the console or
+# the other mounts in the meantime, and without filling the journal.
+umount /mnt/rnfs /mnt/rsmb
+systemctl stop smbd
+since=$(date '+%Y-%m-%d %H:%M:%S')
+check "restart diskyard-web while one remote server is down" systemctl restart diskyard-web
+check "the web console answers meanwhile" wait_for 20 curl -sf $B/api/v1/session
+check "the reachable server's folder is mounted again" wait_for 20 mountpoint -q /mnt/rnfs
+refuse "the unreachable server's folder is not" mountpoint -q /mnt/rsmb
+sleep 20
+refuse "20 seconds on it is still not mounted" mountpoint -q /mnt/rsmb
+check "the journal names the folder that could not be mounted" bash -c 'journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -q "warn:.*rsmb"' "$since"
+systemctl start smbd
+check "it is mounted once its server is back" wait_for 90 mountpoint -q /mnt/rsmb
+check "the journal says so" wait_for 10 bash -c 'journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -v "warn:" | grep -q "rsmb"' "$since"
+check "the failure was logged once, not at every try" bash -c 'test "$(journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -c "warn:.*rsmb")" = 1' "$since"
+check "both are listed as mounted again" bash -c 'api GET /api/v1/remotes | jq -e "[.. | objects | select(.mountpoint? != null and .mounted == true)] | length == 2"'
 for id in $(api GET /api/v1/remotes | jq -r '.. | objects | select(.mountpoint? != null) | .id'); do api DELETE "/api/v1/remotes/$id" >/dev/null 2>&1; done
 check "removing them unmounts them" bash -c '! mountpoint -q /mnt/rnfs && ! mountpoint -q /mnt/rsmb'
 
@@ -196,7 +229,9 @@ section "backup and restore"
 mkdir -p /srv/backups; echo "keep me" > /srv/docs/keep.txt
 RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic init >/dev/null 2>&1
 job=$(api POST /api/v1/jobs "{\"name\":\"Docs backup\",\"kind\":\"backup.restic\",\"enabled\":true,\"spec\":{\"repo\":\"/srv/backups/repo\",\"paths\":[\"/srv/docs\"],\"keepDaily\":1},\"secret\":\"$PW\"}" | jq -r .id)
-check "run a backup job" api POST "/api/v1/jobs/$job/trigger"
+# Wait for the job to end: its last step prunes the repository under an
+# exclusive lock, and restic refuses to list or restore while that is held.
+job "run a backup job" "$job"
 check "restic has the snapshot" wait_for 30 bash -c 'test "$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic snapshots --json | jq length)" = 1'
 snap=$(api GET '/api/v1/backups/snapshots?repo=/srv/backups/repo' | jq -r '.snapshots[0].id')
 check "restore beside the original" api POST /api/v1/backups/restore "{\"repo\":\"/srv/backups/repo\",\"snapshotId\":\"$snap\",\"targetDir\":\"/srv/backups\"}"
@@ -272,15 +307,21 @@ else
   newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
   check "the two newest snapshots are the ones kept" bash -c 'test "$(zfs list -H -t snapshot -o name -S createtxg tzfs/docs | head -1)" = "tzfs/docs@$0" && test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 2' "$newest"
 
+  # Replication keeps one snapshot of its own on each side: the newest that
+  # both have, which the next incremental run starts from.
+  repl_snaps() { zfs list -H -t snapshot -o name -s createtxg "$1" | sed -n 's/.*@\(repl-.*\)/\1/p'; }
+  one_each() { test "$(repl_snaps tzfs/docs | wc -l)" = 1 && test "$(zfs list -H -t snapshot -o name tzfs/copy | wc -l)" = 1 && test "$(repl_snaps tzfs/docs)" = "$(repl_snaps tzfs/copy)"; }
+  export -f repl_snaps one_each
   zrepl=$(api POST /api/v1/jobs '{"name":"ZFS copy","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/copy"}}' | jq -r .id)
   job "replicate the dataset to another dataset" "$zrepl"
   check "the copy has the files" bash -c 'cmp /mnt/tzfs/docs/a.txt /mnt/tzfs/copy/a.txt && cmp /etc/hostname /mnt/tzfs/copy/h.txt'
-  echo later > /mnt/tzfs/docs/later.txt
+  echo later > /mnt/tzfs/docs/later.txt; sleep 1
   job "replicate again" "$zrepl"
   check "the second run was incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q later /mnt/tzfs/copy/later.txt' "$summary"
+  check "the first run's snapshot is gone from both sides, the second's is on both" bash -c 'one_each && echo "$0" | grep -q "\.\.$(repl_snaps tzfs/copy) "' "$summary"
 
   # Retention deletes only what the snapshot job made itself: not a snapshot
-  # taken by hand, not replication's (the next incremental run needs them),
+  # taken by hand, not replication's (the next incremental run needs it),
   # and not those of another snapshot job on the same share.
   check "take a snapshot by hand" api POST /api/v1/shares/zdocs/snapshots '{"snapName":"by-hand"}'
   zsnap1=$(api POST /api/v1/jobs '{"name":"ZFS snapshots, keep one","kind":"snap.create","enabled":true,"spec":{"shareName":"zdocs","prefix":"auto","keepCount":1}}' | jq -r .id)
@@ -293,11 +334,41 @@ else
   check "it pruned its own old snapshots" bash -c 'echo "$0" | grep -q "pruned 1"' "$summary"
   check "each job keeps its own newest: two and one" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$1-")" = 2 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$2-")" = 1 && zfs list "tzfs/docs@$0"' "$newest" "$zsnap" "$zsnap1"
   check "the snapshot taken by hand survived retention" zfs list tzfs/docs@by-hand
-  check "both replication snapshots survived retention" bash -c 'test "$0" = 2 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@repl-")" = 2' "$repls"
-  check "nothing else was deleted or left behind" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 6'
+  check "the replication snapshot survived retention" bash -c 'test "$0" = 1 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@repl-")" = 1' "$repls"
+  check "nothing else was deleted or left behind" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 5'
   echo after > /mnt/tzfs/docs/after.txt
   job "replicate after retention has run" "$zrepl"
   check "replication is still incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q after /mnt/tzfs/copy/after.txt' "$summary"
+  check "after three runs each side holds one replication snapshot, the newest" bash -c 'one_each && echo "$0" | grep -q "\.\.$(repl_snaps tzfs/copy) "' "$summary"
+  check "replication removed nothing that was not its own" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 5 && zfs list tzfs/docs@by-hand'
+  echo fourth > /mnt/tzfs/docs/fourth.txt; sleep 1
+  job "replicate a fourth time" "$zrepl"
+  check "the fourth run is still incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q fourth /mnt/tzfs/copy/fourth.txt && one_each' "$summary"
+
+  # A run that fails must not cost the snapshot both sides share. Here the
+  # target is swapped for an unrelated dataset, which can't take the stream.
+  common=$(repl_snaps tzfs/copy)
+  zfs rename tzfs/copy tzfs/copy-aside; zfs create tzfs/copy; sleep 1
+  refuse "a run whose target can't take the stream fails" run_job "$zrepl"
+  check "the failed run left the snapshot both sides share" bash -c 'zfs list "tzfs/docs@$0" && zfs list "tzfs/copy-aside@$0"' "$common"
+  zfs destroy tzfs/copy; zfs rename tzfs/copy-aside tzfs/copy
+  echo recovered > /mnt/tzfs/docs/recovered.txt; sleep 1
+  job "replicate once the target is back" "$zrepl"
+  check "that run is incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q recovered /mnt/tzfs/copy/recovered.txt && one_each' "$summary"
+
+  # Two replication jobs on one dataset: each keeps its own snapshot and
+  # never removes the other's.
+  zrepl2=$(api POST /api/v1/jobs '{"name":"ZFS second copy","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/copy2"}}' | jq -r .id)
+  sleep 1
+  job "a second replication job copies the same dataset elsewhere" "$zrepl2"
+  check "the second copy has the files" cmp /mnt/tzfs/docs/a.txt /mnt/tzfs/copy2/a.txt
+  echo both > /mnt/tzfs/docs/both.txt; sleep 1
+  job "the first job runs again" "$zrepl"
+  check "it is incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q both /mnt/tzfs/copy/both.txt' "$summary"
+  sleep 1
+  job "the second job runs again" "$zrepl2"
+  check "it is incremental too and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q both /mnt/tzfs/copy2/both.txt' "$summary"
+  check "the dataset holds one replication snapshot for each job, each copy its own" bash -c 'a=$(repl_snaps tzfs/copy); b=$(repl_snaps tzfs/copy2); test "$(echo "$a" | wc -l)" = 1 && test "$(echo "$b" | wc -l)" = 1 && test -n "$a" && test -n "$b" && test "$a" != "$b" && test "$(repl_snaps tzfs/docs | sort)" = "$(printf "%s\n%s\n" "$a" "$b" | sort)"'
 
   zpool offline tzfs "$D2"
   check "a pool with a disk offline shows as degraded" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .state == \"degraded\" and any(.members[]; .state == \"offline\")"'
@@ -306,7 +377,7 @@ else
   zpool online tzfs "$D2"
   check "healthy again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e "(.pools[] | select(.name == \"tzfs\") | .state == \"online\") and (.problems | any(test(\"tzfs\")) | not)"'
 
-  for id in $zsnap $zsnap1 $zrepl; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
+  for id in $zsnap $zsnap1 $zrepl $zrepl2; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
   check "remove the dataset's share" del_share zdocs
   # Diskyard has no "destroy pool"; wiping the disks afterwards is its job.
   zpool destroy tzfs
@@ -388,6 +459,30 @@ else
   mount "$D3" /mnt/disk1
   check "healthy again once it is mounted" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\")"'
 fi
+
+section "no shares left"
+# "In sync" means Diskyard's own files on the host are what the database
+# would write, also when the database has no share of that kind left.
+synced() { api GET /api/v1/status | jq -e ".host.inSync"; }
+export -f synced
+check "delete the last SMB shares" bash -c 'for s in $(api GET /api/v1/shares | jq -r ".shares[] | select(.smb.enabled) | .name"); do del_share "$s" || exit 1; done; api GET /api/v1/shares | jq -e "[.shares[] | select(.smb.enabled)] | length == 0"'
+check "the generated Samba file has no share left" bash -c 'test -e /etc/samba/diskyard.conf && ! grep -q "^\[" /etc/samba/diskyard.conf'
+check "status calls the host in sync" synced
+printf '\n[ghost]\n    path = /srv/nfs\n    guest ok = yes\n    read only = no\n' >> /etc/samba/diskyard.conf
+smbcontrol all reload-config >/dev/null 2>&1
+check "tampered with: Samba serves a share though the database has none" wait_for 10 smbclient //127.0.0.1/ghost -N -c ls
+refuse "status no longer calls the host in sync" synced
+check "applying the shares takes it away" bash -c 'api POST /api/v1/shares/apply && ! grep -q "^\[" /etc/samba/diskyard.conf'
+check "it is no longer served" wait_for 10 bash -c '! smbclient //127.0.0.1/ghost -N -c ls'
+check "status calls the host in sync again" synced
+check "delete the last NFS share" bash -c 'for s in $(api GET /api/v1/shares | jq -r ".shares[] | select(.nfs.enabled) | .name"); do del_share "$s" || exit 1; done; api GET /api/v1/shares | jq -e ".shares | length == 0"'
+check "nothing is exported any more" bash -c 'test -e /etc/exports.d/diskyard.exports && ! grep -q "^/" /etc/exports.d/diskyard.exports && ! exportfs -v | grep -q "^/srv/"'
+check "status calls the host in sync with no shares at all" synced
+echo '/srv/docs 127.0.0.1(rw,no_subtree_check)' >> /etc/exports.d/diskyard.exports; exportfs -ra
+check "tampered with: the kernel exports a folder though the database has no share" bash -c 'exportfs -v | grep -q "^/srv/docs"'
+refuse "status no longer calls the host in sync" synced
+check "applying the shares takes the export away" bash -c 'api POST /api/v1/shares/apply && ! exportfs -v | grep -q "^/srv/docs"'
+check "status calls the host in sync again" synced
 
 section "logs"
 journalctl -u diskyardd -u diskyard-web --no-pager -o cat 2>/dev/null | tail -30 | sed 's/^/      /'
