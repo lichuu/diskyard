@@ -115,12 +115,17 @@ type BackupSnapshot struct {
 	SizeBytes int64    `json:"sizeBytes,omitempty"`
 }
 
-// BackupRestoreRequest restores files from a backup snapshot into a side-by-side target path (never overwriting live files).
+// BackupRestoreRequest is one restore a driver runs (see ResolveBackupRestore).
+// Without InPlace, a new folder is created inside TargetDir and Path (or
+// the whole snapshot) is restored into it, so nothing there is overwritten.
+// With InPlace, TargetDir is Path's own folder and the backup's copy is
+// written over the original.
 type BackupRestoreRequest struct {
 	Repo       string `json:"repo"`
 	SnapshotID string `json:"snapshotId"`
-	Include    string `json:"include,omitempty"`
+	Path       string `json:"path,omitempty"`
 	TargetDir  string `json:"targetDir"`
+	InPlace    bool   `json:"inPlace,omitempty"`
 }
 
 // AlertRoute is a configured notification channel (ntfy, discord, slack, gotify, telegram, webhook, smtp, pushover, apprise, heartbeat).
