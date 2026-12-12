@@ -574,6 +574,29 @@
           </label>
         </div>
 
+        <div class="field-group">
+          <span class="field-caption">Run as root</span>
+          <label class="field">LVM volumes (one per line)
+            <textarea rows="2" bind:value={draft.backupLvmText} placeholder="vg0/vm-101-disk-0" spellcheck="false"></textarea>
+          </label>
+          <div class="muted" style="font-size: 12px;">
+            A thin volume as <code>group/volume</code>, backed up through a read-only snapshot that is removed afterwards, also when the backup fails.
+            Optionally add the folder to mount it on and mount options: <code>vg0/db /mnt/snap/db ro,nouuid,norecovery</code>.
+          </div>
+          <label class="field">Commands before the backup (one per line)
+            <textarea rows="2" bind:value={draft.backupBeforeText} placeholder="/usr/bin/systemctl stop app.service" spellcheck="false"></textarea>
+          </label>
+          <label class="field">Commands after the backup (one per line)
+            <textarea rows="2" bind:value={draft.backupAfterText} placeholder="/usr/bin/systemctl start app.service" spellcheck="false"></textarea>
+          </label>
+          <div class="muted" style="font-size: 12px;">
+            Each starts with the program's full path. There is no shell: put quotes around an argument with spaces.
+            If a command before fails, nothing is backed up. The commands after run whenever the commands before ran, also after a failure.
+            Only an admin can change these, and the server's owner must allow them in <code>/etc/diskyard/agent.json</code>
+            (<code>allowLVMSnapshots</code>, <code>allowBackupHooks</code>).
+          </div>
+        </div>
+
       {:else if draft.kind === 'backup.verify'}
         <label class="field">Restic Repository
           <input
