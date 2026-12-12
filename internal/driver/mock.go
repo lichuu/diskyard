@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -694,4 +695,84 @@ func inRoots(roots []string, p string) bool {
 		}
 	}
 	return false
+}
+
+// VerifyResticBackup simulates a clean `restic check` plus a random-file
+// test restore from the newest in-memory backup snapshot.
+func (m *MockHost) VerifyResticBackup(_ context.Context, repo, _, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+	if strings.TrimSpace(repo) == "" || strings.HasPrefix(repo, "-") {
+		return "", errors.New("repository must be non-empty and cannot start with '-'")
+	}
+	if maxSampleMB < 0 {
+		return "", errors.New("maxSampleMB cannot be negative")
+	}
+	if logOut == nil {
+		logOut = io.Discard
+	}
+	m.mu.Lock()
+	snaps := m.ensureExtra().bSnaps
+	samplePath := "/srv/documents/report.pdf"
+	if len(snaps) > 0 && len(snaps[0].Paths) > 0 {
+		samplePath = snaps[0].Paths[0] + "/report.pdf"
+	}
+	m.mu.Unlock()
+	_, _ = fmt.Fprintf(logOut, "using temporary cache in /tmp/restic-check-cache-mock\nload indexes\ncheck all packs\ncheck snapshots, trees and blobs\n")
+	if readDataSubset != "" {
+		_, _ = fmt.Fprintf(logOut, "read %s of data packs\n", readDataSubset)
+	}
+	_, _ = fmt.Fprintln(logOut, "no errors were found")
+	if !verifyRandomFile {
+		if readDataSubset != "" {
+			return fmt.Sprintf("Verified repo integrity (subset %s)", readDataSubset), nil
+		}
+		return "Verified repo integrity", nil
+	}
+	const sampleSize = 182_044
+	_, _ = fmt.Fprintf(logOut, "Test-restoring sample file %s (%d bytes) from latest snapshot\nrestoring <Snapshot of [%s]> to /tmp/diskyard-verify-mock\nverifying files in /tmp/diskyard-verify-mock\nfinished verifying 1 files\n", samplePath, sampleSize, filepath.Dir(samplePath))
+	return fmt.Sprintf("Verified repo integrity + test-restored %s (%d bytes, sha256:9f2c4e61ab07)", samplePath, sampleSize), nil
+}
+
+// WatchExternalBackup returns snapshot listings shaped exactly like each
+// tool's JSON output, with a recent newest snapshot.
+func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo, _ string) (string, error) {
+	if strings.TrimSpace(repo) == "" || strings.HasPrefix(repo, "-") {
+		return "", errors.New("repository must be non-empty and cannot start with '-'")
+	}
+	now := time.Now().UTC()
+	newest, older := now.Add(-6*time.Hour), now.Add(-30*time.Hour)
+	var doc any
+	switch tool {
+	case "restic":
+		m.mu.Lock()
+		snaps := append([]domain.BackupSnapshot(nil), m.ensureExtra().bSnaps...)
+		host := m.hostname
+		m.mu.Unlock()
+		list := make([]map[string]any, 0, len(snaps))
+		for _, sn := range snaps {
+			list = append(list, map[string]any{"id": sn.ID + "00000000", "short_id": sn.ID, "time": sn.Time, "hostname": host, "paths": sn.Paths, "tags": sn.Tags})
+		}
+		doc = list
+	case "borg":
+		doc = map[string]any{
+			"repository": map[string]any{"location": repo},
+			"archives": []map[string]any{
+				{"name": "nas-" + older.Format("2006-01-02T15:04"), "time": older.Format("2006-01-02T15:04:05.000000"), "start": older.Format("2006-01-02T15:04:05.000000")},
+				{"name": "nas-" + newest.Format("2006-01-02T15:04"), "time": newest.Format("2006-01-02T15:04:05.000000"), "start": newest.Format("2006-01-02T15:04:05.000000")},
+			},
+		}
+	case "kopia":
+		doc = []map[string]any{
+			{"id": "k7a1e3", "source": map[string]any{"host": m.hostname, "userName": "root", "path": "/srv/documents"}, "startTime": older.Format(time.RFC3339Nano), "endTime": older.Add(3 * time.Minute).Format(time.RFC3339Nano)},
+			{"id": "k9b2f4", "source": map[string]any{"host": m.hostname, "userName": "root", "path": "/srv/documents"}, "startTime": newest.Format(time.RFC3339Nano), "endTime": newest.Add(2 * time.Minute).Format(time.RFC3339Nano)},
+		}
+	case "pbs":
+		doc = []map[string]any{
+			{"backup-type": "host", "backup-id": "nas-dev", "backup-time": older.Unix(), "size": 1_790_000_000},
+			{"backup-type": "host", "backup-id": "nas-dev", "backup-time": newest.Unix(), "size": 1_820_000_000},
+		}
+	default:
+		return "", fmt.Errorf("unsupported backup watch tool %q (want restic, borg, kopia, or pbs)", tool)
+	}
+	b, err := json.Marshal(doc)
+	return string(b), err
 }

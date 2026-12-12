@@ -1,0 +1,267 @@
+package driver
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeTools points the tool allowlist at dir and writes executable shell
+// scripts there. "@DIR@" in a script is replaced with dir, which is where
+// scripts record their arguments and environment (they get no inherited env).
+func fakeTools(t *testing.T, scripts map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	saved := toolDirs
+	toolDirs = []string{dir}
+	t.Cleanup(func() { toolDirs = saved })
+	for name, body := range scripts {
+		body = strings.ReplaceAll(body, "@DIR@", dir)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+const fakeRestic = `echo "$*" >> "@DIR@/args"
+echo "repo=$RESTIC_REPOSITORY pw=$RESTIC_PASSWORD" >> "@DIR@/env"
+case "$1" in
+check) echo "no errors were found" ;;
+ls)
+  echo '{"struct_type":"snapshot","id":"abc"}'
+  echo '{"type":"dir","path":"/srv"}'
+  echo '{"type":"file","path":"/srv/a[1]*.txt","size":12}'
+  echo '{"type":"file","path":"/srv/../etc/shadow","size":5}'
+  echo '{"type":"file","path":"/srv/huge.bin","size":999999999}'
+  ;;
+restore)
+  mkdir -p "$4/srv"
+  printf 'hello world\n' > "$4/srv/a[1]*.txt"
+  echo "$4" > "@DIR@/target"
+  ;;
+esac
+`
+
+func TestVerifyResticBackupChecksAndTestRestoresSample(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"restic": fakeRestic})
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	savedRand := verifyRandIntn
+	verifyRandIntn = func(int) int { return 0 }
+	t.Cleanup(func() { verifyRandIntn = savedRand })
+
+	const pw = "s3cr3t-pw"
+	var logBuf bytes.Buffer
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/backups/repo", pw, "10%", true, 1, &logBuf)
+	if err != nil {
+		t.Fatalf("VerifyResticBackup: %v", err)
+	}
+	digest := sha256.Sum256([]byte("hello world\n"))
+	want := "Verified repo integrity + test-restored /srv/a[1]*.txt (12 bytes, sha256:" + hex.EncodeToString(digest[:])[:12] + ")"
+	if sum != want {
+		t.Fatalf("summary = %q, want %q", sum, want)
+	}
+
+	args := readLines(t, filepath.Join(dir, "args"))
+	if len(args) != 3 || args[0] != "check --read-data-subset=10%" || args[1] != "ls --json latest" {
+		t.Fatalf("unexpected restic calls: %q", args)
+	}
+	target := strings.TrimSpace(readLines(t, filepath.Join(dir, "target"))[0])
+	if args[2] != "restore latest --target "+target+" --verify --include /srv/a\\[1\\]\\*.txt" {
+		t.Fatalf("restore must use --verify and a glob-escaped include: %q", args[2])
+	}
+	for _, line := range append(args, logBuf.String()) {
+		if strings.Contains(line, pw) {
+			t.Fatalf("password leaked into arguments or log: %q", line)
+		}
+	}
+	for _, line := range readLines(t, filepath.Join(dir, "env")) {
+		if line != "repo=/srv/backups/repo pw="+pw {
+			t.Fatalf("password must reach restic only via RESTIC_PASSWORD: %q", line)
+		}
+	}
+	if !strings.HasPrefix(target, tmp+"/diskyard-verify-") {
+		t.Fatalf("restore target %q is not a private temp dir under %s", target, tmp)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("temp restore dir %s not removed (err=%v)", target, err)
+	}
+}
+
+func TestVerifyResticBackupSizeMismatchAndNoSample(t *testing.T) {
+	fakeTools(t, map[string]string{"restic": strings.Replace(fakeRestic, `"size":12`, `"size":5`, 1)})
+	t.Setenv("TMPDIR", t.TempDir())
+	savedRand := verifyRandIntn
+	verifyRandIntn = func(int) int { return 0 }
+	t.Cleanup(func() { verifyRandIntn = savedRand })
+
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", "pw", "", true, 1, nil)
+	if err == nil || !strings.Contains(err.Error(), "size mismatch") {
+		t.Fatalf("want size mismatch, got %v", err)
+	}
+
+	fakeTools(t, map[string]string{"restic": strings.Replace(fakeRestic, `"size":12`, `"size":99999999`, 1)})
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", "pw", "", true, 1, nil)
+	if err != nil || sum != "Verified repo integrity (no sample file <= 1 MB in latest snapshot)" {
+		t.Fatalf("want no-sample summary, got %q, %v", sum, err)
+	}
+}
+
+func TestVerifyResticBackupCheckOnly(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"restic": fakeRestic})
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "s3:host/bucket", "pw", "", false, 0, nil)
+	if err != nil || sum != "Verified repo integrity" {
+		t.Fatalf("got %q, %v", sum, err)
+	}
+	if args := readLines(t, filepath.Join(dir, "args")); len(args) != 1 || args[0] != "check" {
+		t.Fatalf("verifyRandomFile=false must only run check: %q", args)
+	}
+}
+
+func TestVerifyResticBackupRejectsBadInput(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"restic": fakeRestic})
+	h := NewLinux()
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"dash repo":     func() error { _, err := h.VerifyResticBackup(ctx, "-o=evil", "", "", false, 0, nil); return err },
+		"control char":  func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r\nx", "", "", false, 0, nil); return err },
+		"bad subset":    func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", "", "--x", false, 0, nil); return err },
+		"negative size": func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", "", "", true, -1, nil); return err },
+	} {
+		if call() == nil {
+			t.Fatalf("%s: expected rejection", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "args")); !os.IsNotExist(err) {
+		t.Fatal("restic must not run for rejected input")
+	}
+}
+
+func TestVerifyResticBackupMasksPasswordInErrors(t *testing.T) {
+	fakeTools(t, map[string]string{"restic": `echo "Fatal: wrong password $RESTIC_PASSWORD for rest:https://bob:hunter2@backup.local/" >&2
+exit 1
+`})
+	const pw = "s3cr3t-pw"
+	var logBuf bytes.Buffer
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", pw, "", true, 0, &logBuf)
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+	msg := err.Error() + logBuf.String()
+	if strings.Contains(msg, pw) || strings.Contains(msg, "hunter2") {
+		t.Fatalf("secret leaked: %s", msg)
+	}
+	if !strings.Contains(msg, "[REDACTED]") || !strings.Contains(msg, "restic check failed") {
+		t.Fatalf("expected a masked restic check error, got %s", msg)
+	}
+}
+
+func TestVerifyResticBackupFollowsCallerContextOnly(t *testing.T) {
+	fakeTools(t, map[string]string{"restic": "exec sleep 30\n"})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := NewLinux().VerifyResticBackup(ctx, "/srv/repo", "pw", "", false, 0, nil)
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("want caller deadline error, got %v", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("restic was not stopped when the caller's context ended")
+	}
+}
+
+func TestWatchExternalBackupRunsEachToolWithoutShell(t *testing.T) {
+	record := `echo "$*" > "@DIR@/args"
+env | grep -E '^(RESTIC_|BORG_|KOPIA_|PBS_)' | sort > "@DIR@/env"
+echo '[]'
+`
+	dir := fakeTools(t, map[string]string{
+		"restic": record, "borg": record, "kopia": record, "proxmox-backup-client": record,
+	})
+	cases := []struct {
+		tool, repo string
+		args       string
+		env        []string
+	}{
+		{"restic", "s3:host/bucket", "snapshots --json", []string{"RESTIC_PASSWORD=pw", "RESTIC_REPOSITORY=s3:host/bucket"}},
+		{"borg", "/srv/borg", "list --json -- /srv/borg", []string{"BORG_PASSPHRASE=pw"}},
+		{"kopia", "/srv/kopia.config", "snapshot list --all --json --config-file=/srv/kopia.config", []string{"KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=pw"}},
+		{"kopia", "default", "snapshot list --all --json", []string{"KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=pw"}},
+		{"pbs", "backup@pbs@pbs.local:8007:nas", "snapshot list --output-format=json --repository=backup@pbs@pbs.local:8007:nas", []string{"PBS_PASSWORD=pw"}},
+	}
+	for _, c := range cases {
+		out, err := NewLinux().WatchExternalBackup(context.Background(), c.tool, c.repo, "pw")
+		if err != nil || strings.TrimSpace(out) != "[]" {
+			t.Fatalf("%s: got %q, %v", c.tool, out, err)
+		}
+		if got := readLines(t, filepath.Join(dir, "args"))[0]; got != c.args {
+			t.Fatalf("%s args = %q, want %q", c.tool, got, c.args)
+		}
+		if got := readLines(t, filepath.Join(dir, "env")); strings.Join(got, ",") != strings.Join(c.env, ",") {
+			t.Fatalf("%s env = %q, want %q", c.tool, got, c.env)
+		}
+	}
+}
+
+func TestWatchExternalBackupAllowlist(t *testing.T) {
+	fakeTools(t, map[string]string{"sh": "echo pwned\n", "restic": "echo '[]'\n"})
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "sh", "/srv/x", ""); err == nil {
+		t.Fatal("unsupported tool must be rejected")
+	}
+	if findTool("sh") != "" {
+		t.Fatal("sh must not be on the tool allowlist")
+	}
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "-r/etc", ""); err == nil {
+		t.Fatal("repository starting with '-' must be rejected")
+	}
+}
+
+func TestWatchExternalBackupReturnsRawOutputAndMaskedErrors(t *testing.T) {
+	listing := `[{"id":"r1","time":"2026-06-15T10:00:00Z"}]`
+	fakeTools(t, map[string]string{"restic": "echo '" + listing + "'\n"})
+	out, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "/srv/r", "pw")
+	if err != nil || strings.TrimSpace(out) != listing || !json.Valid([]byte(out)) {
+		t.Fatalf("got %q, %v", out, err)
+	}
+
+	fakeTools(t, map[string]string{"borg": "echo \"passphrase $BORG_PASSPHRASE rejected\" >&2\nexit 2\n"})
+	_, err = NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/b", "topsecret")
+	if err == nil || strings.Contains(err.Error(), "topsecret") || !strings.Contains(err.Error(), "borg list failed") {
+		t.Fatalf("want masked borg error, got %v", err)
+	}
+}
+
+func TestMockVerifyAndWatch(t *testing.T) {
+	m := NewMock()
+	ctx := context.Background()
+	sum, err := m.VerifyResticBackup(ctx, "/srv/backups/restic", "pw", "5%", true, 50, nil)
+	if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored ") {
+		t.Fatalf("mock verify: %q, %v", sum, err)
+	}
+	for _, tool := range []string{"restic", "borg", "kopia", "pbs"} {
+		out, err := m.WatchExternalBackup(ctx, tool, "/srv/backups/"+tool, "")
+		if err != nil || !json.Valid([]byte(out)) {
+			t.Fatalf("mock watch %s: %q, %v", tool, out, err)
+		}
+	}
+	if _, err := m.WatchExternalBackup(ctx, "tar", "/srv/x", ""); err == nil {
+		t.Fatal("mock must reject unsupported tools")
+	}
+}

@@ -56,6 +56,17 @@ type Host interface {
 	ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error)
 	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error)
 
+	// Backup verification & external backup freshness (run as root so
+	// root-owned 0700 local repositories are readable).
+	// VerifyResticBackup runs `restic check` (optionally --read-data-subset)
+	// and, when verifyRandomFile is set, test-restores one random file of at
+	// most maxSampleMB from the latest snapshot into a private temp directory
+	// and checks its size and SHA-256. Bounded only by ctx.
+	VerifyResticBackup(ctx context.Context, repo, password, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
+	// WatchExternalBackup lists snapshots of an external restic, borg, kopia
+	// or pbs repository and returns the tool's raw JSON output.
+	WatchExternalBackup(ctx context.Context, tool, repo, password string) (string, error)
+
 	// Phase 2: Snapshot Replication (ZFS / Btrfs send|recv)
 	// jobID names the job's own repl-<jobID>-<time> snapshots, the only ones it removes.
 	RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error)

@@ -21,6 +21,8 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/backup/run", s.handleRunResticBackup)
 	mux.HandleFunc("POST /rpc/backup/snapshots", s.handleListBackupSnapshots)
 	mux.HandleFunc("POST /rpc/backup/restore", s.handleRestoreBackup)
+	mux.HandleFunc("POST /rpc/backup/verify", s.handleVerifyResticBackup)
+	mux.HandleFunc("POST /rpc/backup/watch", s.handleWatchExternalBackup)
 	mux.HandleFunc("POST /rpc/replication/run", s.handleRunReplication)
 	mux.HandleFunc("POST /rpc/remotes/mount", s.handleMountRemote)
 	mux.HandleFunc("POST /rpc/remotes/unmount", s.handleUnmountRemote)

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
 
@@ -87,8 +88,13 @@ type verifyFileEntry struct {
 // backupVerifyDriver executes `restic check` (optionally with `--read-data-subset`)
 // and optionally test-restores a randomly selected file from the latest snapshot
 // into a private temporary directory, verifying its SHA-256 digest before cleanup.
+//
+// With a host the check and test restore run in the root agent, which can
+// read root-owned local repositories; secret lookup, redaction and the ping
+// stay here. Without one (tests) restic runs in this process.
 type backupVerifyDriver struct {
 	store      *store.Store
+	host       driver.Host
 	runCmd     func(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error)
 	randFn     func(int) int
 	httpClient *http.Client
@@ -179,6 +185,28 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 		}
 	}()
 
+	_, _ = fmt.Fprintf(logOut, "Running restic integrity check on %s", redactRepo(repo))
+	if subset != "" {
+		_, _ = fmt.Fprintf(logOut, " (read-data-subset=%s)", subset)
+	}
+	_, _ = fmt.Fprintln(logOut)
+
+	if d.host != nil {
+		var hostLog bytes.Buffer
+		sum, err := d.host.VerifyResticBackup(ctx, repo, pw, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
+		if text := strings.TrimSpace(clean(hostLog.String())); text != "" {
+			_, _ = fmt.Fprintln(logOut, text)
+		}
+		if err != nil {
+			cleanErr := clean(err.Error())
+			_, _ = fmt.Fprintf(logOut, "Restic verification failed: %s\n", cleanErr)
+			return "", fmt.Errorf("restic verification failed: %s", cleanErr)
+		}
+		summary = clean(sum)
+		_, _ = fmt.Fprintf(logOut, "%s\n", summary)
+		return summary, nil
+	}
+
 	extraEnv := []string{"RESTIC_REPOSITORY=" + repo}
 	if pw != "" {
 		extraEnv = append(extraEnv, "RESTIC_PASSWORD="+pw)
@@ -193,12 +221,6 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	if subset != "" {
 		checkArgs = append(checkArgs, "--read-data-subset="+subset)
 	}
-	_, _ = fmt.Fprintf(logOut, "Running restic integrity check on %s", redactRepo(repo))
-	if subset != "" {
-		_, _ = fmt.Fprintf(logOut, " (read-data-subset=%s)", subset)
-	}
-	_, _ = fmt.Fprintln(logOut)
-
 	checkOut, err := runner(ctx, "restic", checkArgs, extraEnv)
 	if len(checkOut) > 0 {
 		_, _ = fmt.Fprintf(logOut, "%s\n", strings.TrimSpace(clean(string(checkOut))))
