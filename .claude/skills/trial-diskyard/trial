@@ -1,0 +1,54 @@
+#!/bin/sh
+# Runs checks.sh in throwaway VMs on a Proxmox VE host, one system at a time.
+# Each VM is made from a cloud image and destroyed when its run ends.
+#
+#   DISKYARD_TRIAL_PVE=root@your-pve-host .claude/skills/trial-diskyard/trial [debian|ubuntu]...
+#
+# Optional: DISKYARD_TRIAL_MEMORY (MB, default 2048), DISKYARD_TRIAL_KEEP=1
+# (leave the VM running after the checks, to look around; destroy it yourself).
+#
+# Needs on the host: ssh as root, a root ssh key (/root/.ssh/id_rsa.pub),
+# storage "local" with snippets, "local-lvm" for disks, bridge vmbr0 with
+# DHCP, and VM ids 9101-9102 free. Images are cached in /root/diskyard-trial.
+# Nothing is installed on the host.
+set -eu
+: "${DISKYARD_TRIAL_PVE:?set DISKYARD_TRIAL_PVE=root@your-pve-host}"
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/../../.."
+[ -x bin/diskyard ] && [ -x bin/diskyardd ] || { echo "build first: make build" >&2; exit 1; }
+[ $# -gt 0 ] || set -- debian
+host=$DISKYARD_TRIAL_PVE
+dir=/root/diskyard-trial
+
+ssh -o BatchMode=yes "$host" "mkdir -p $dir/v2 /var/lib/vz/snippets
+cat > /var/lib/vz/snippets/diskyard-trial.yaml <<'YAML'
+#cloud-config
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+YAML
+cd $dir
+get() { [ -s \"\$1\" ] || wget -q -O \"\$1\" \"\$2\"; }
+get debian.qcow2 https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+get ubuntu.img https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+scp -q bin/diskyard bin/diskyardd packaging/diskyardd.service packaging/diskyard-web.service \
+	packaging/deb/postinst "$here/checks.sh" "$here/vm.sh" "$host:$dir/v2/"
+
+mkdir -p .dev
+failed=0
+for os in "$@"; do
+	case "$os" in
+	debian) id=9101 img=debian.qcow2 ;;
+	ubuntu) id=9102 img=ubuntu.img ;;
+	*) echo "unknown system $os (debian or ubuntu)" >&2; exit 2 ;;
+	esac
+	echo "##### $os"
+	ssh -o BatchMode=yes "$host" "DISKYARD_TRIAL_MEMORY=${DISKYARD_TRIAL_MEMORY:-2048} DISKYARD_TRIAL_KEEP=${DISKYARD_TRIAL_KEEP:-0} bash $dir/v2/vm.sh $id diskyard-trial-$os $dir/$img" 2>&1 |
+		tee ".dev/trial-$os.log" |
+		grep -E '^===|^FAIL|^SKIP|^      |^trial exit|^vm [0-9]|no guest agent|import failed' || true
+	ssh -o BatchMode=yes "$host" "cat $dir/v2/last-exit" | grep -qx 0 || failed=1
+	echo "full log: .dev/trial-$os.log"
+done
+[ "$failed" -eq 0 ] && echo "##### every system passed" || { echo "##### FAILED"; exit 1; }
