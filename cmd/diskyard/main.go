@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -55,13 +58,17 @@ func main() {
 	}
 
 	// serve: unprivileged web plane talking to diskyardd over Unix socket
-	var listenAddr, tlsCert, tlsKey string
+	var listenAddr, tlsCert, tlsKey, trustedProxiesRaw string
 	var secureCookies bool
 	var declarative bool
 	serveCmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the unprivileged web console & API (connects to diskyardd)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			trustedProxies, err := parseTrustedProxies(trustedProxiesRaw)
+			if err != nil {
+				return err
+			}
 			st, host, err := openAll()
 			if err != nil {
 				return err
@@ -72,7 +79,7 @@ func main() {
 				cfg.Declarative = true
 				_ = st.SaveConfig(cmd.Context(), cfg)
 			}
-			return runServer(cmd.Context(), st, host, listenAddr, tlsCert, tlsKey, "linux", secureCookies || (tlsCert != "" && tlsKey != ""))
+			return runServer(cmd.Context(), st, host, listenAddr, tlsCert, tlsKey, "linux", secureCookies || (tlsCert != "" && tlsKey != ""), trustedProxies)
 		},
 	}
 	serveCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8480", "HTTP/HTTPS listen address")
@@ -80,6 +87,7 @@ func main() {
 	serveCmd.Flags().StringVar(&tlsKey, "tls-key", "", "Optional TLS private key PEM file for direct HTTPS")
 	serveCmd.Flags().BoolVar(&secureCookies, "secure-cookies", true, "Set Secure flag on session cookies")
 	serveCmd.Flags().BoolVar(&declarative, "declarative", false, "Lock UI config edits (GitOps declarative mode)")
+	serveCmd.Flags().StringVar(&trustedProxiesRaw, "trusted-proxies", "", "Comma-separated trusted reverse proxy IPs or CIDRs (e.g. 127.0.0.1/32,::1/128,10.0.0.0/8)")
 
 	// dev: single-process in-memory mock host + local SQLite DB in .dev/v2
 	var devDir, devListen, devPassword string
@@ -100,7 +108,7 @@ func main() {
 				return err
 			}
 			log.Printf("dev mode ready — password: %q | OpenAPI docs: http://%s/api/docs", devPassword, devListen)
-			return runServer(cmd.Context(), st, host, devListen, "", "", "mock", false)
+			return runServer(cmd.Context(), st, host, devListen, "", "", "mock", false, nil)
 		},
 	}
 	devCmd.Flags().StringVar(&devDir, "dir", ".dev/v2", "Directory for local dev SQLite DB and master key")
@@ -224,7 +232,68 @@ func main() {
 	}
 }
 
-func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool) error {
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			pfx, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted proxy %q: %w", entry, err)
+			}
+			out = append(out, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy %q: %w", entry, err)
+		}
+		if addr.Zone() != "" {
+			return nil, fmt.Errorf("invalid trusted proxy %q: IPv6 zone is not supported", entry)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
+}
+
+func reconcileRemoteMounts(ctx context.Context, st *store.Store, host driver.Host) {
+	mounts, err := st.ListRemoteMounts(ctx)
+	if err != nil {
+		log.Printf("warn: reconcile remote mounts: list failed: %v", err)
+		return
+	}
+	for _, m := range mounts {
+		if host.IsMounted(ctx, m.Mountpoint) {
+			continue
+		}
+		var pw string
+		secret, err := st.GetSecret(ctx, "remote_mount:"+m.ID)
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				log.Printf("warn: reconcile remote mount %q (%s): read secret: %v", m.Name, m.Mountpoint, err)
+			}
+		} else {
+			pw = string(secret)
+		}
+		if err := host.MountRemote(ctx, m, pw); err != nil {
+			log.Printf("warn: reconcile remote mount %q (%s): %v", m.Name, m.Mountpoint, err)
+			continue
+		}
+		log.Printf("reconciled remote mount %q -> %s", m.Name, m.Mountpoint)
+	}
+}
+
+func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool, trustedProxies []netip.Prefix) error {
+	reconcileRemoteMounts(ctx, st, host)
+
 	events := web.NewEventBroker()
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, host, events.Publish)
@@ -257,6 +326,7 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 	}()
 
 	srv := web.NewServer(st, host, authMgr, jobEng, alertEng, metricsCol, events, version, mode, secureCookies)
+	srv.TrustedProxies = trustedProxies
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
