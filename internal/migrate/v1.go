@@ -17,10 +17,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"diskyard/internal/auth"
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 )
 
@@ -188,6 +191,11 @@ type RollbackFileEntry struct {
 	Existed       bool        `json:"existed"`
 	SHA256        string      `json:"sha256,omitempty"`
 	Size          int64       `json:"size,omitempty"`
+	// UID and GID are the original owner. The database belongs to the
+	// unprivileged web user while migrate runs as root, so a restore must hand
+	// files back to their owner rather than leave them owned by root.
+	UID *int `json:"uid,omitempty"`
+	GID *int `json:"gid,omitempty"`
 }
 
 // RollbackResult reports what Rollback restored and verified.
@@ -207,6 +215,10 @@ type migrationPlan struct {
 	remoteMounts []plannedRemoteMount
 	userLinks    []UserLinkMigration
 	oidcSecret   string
+	// extraSecrets are stored as-is, e.g. restic:<repo> for a repository
+	// that V2 can browse but has no job for.
+	extraSecrets map[string]string
+	validator    *jobs.Engine
 }
 
 type plannedJob struct {
@@ -687,7 +699,11 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 		Ready:        true,
 	}
 	plan := &migrationPlan{
-		sysConfig: domain.DefaultConfig(),
+		sysConfig:    domain.DefaultConfig(),
+		extraSecrets: map[string]string{},
+		// The engine is used only to validate: its drivers' Validate never
+		// touch the store or host.
+		validator: jobs.NewEngine(nil, nil, nil),
 	}
 	rep.plan = plan
 
@@ -900,6 +916,9 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Skipping invalid V1 share %q: %v", v1sh.Name, err))
 				continue
 			}
+			if !insideRoots(sysCfg.ShareRoots, converted.Path) {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Share %q path %s is outside the share roots (%s); V2 will refuse to serve it until the path or the share roots are changed.", converted.Name, converted.Path, strings.Join(sysCfg.ShareRoots, ", ")))
+			}
 			rep.Shares = append(rep.Shares, converted)
 			plan.shares = append(plan.shares, converted)
 			sharesByPath[filepath.Clean(converted.Path)] = converted.Name
@@ -941,9 +960,9 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 	}
 
 	if cfg.Heartbeat != nil {
-		migrateHeartbeat(rep, plan, cfg.Heartbeat, "config.json")
+		migrateHeartbeat(rep, cfg.Heartbeat, "config.json")
 	} else if settings.Heartbeat != nil {
-		migrateHeartbeat(rep, plan, settings.Heartbeat, "settings.json")
+		migrateHeartbeat(rep, settings.Heartbeat, "settings.json")
 	}
 
 	// 10. Parse V1 people.json (SSO user links)
@@ -1038,87 +1057,8 @@ func ApplyV1WithOptions(ctx context.Context, opts ApplyOptions) (*ApplyResult, e
 		Report:       report,
 	}
 
-	plan := report.plan
-
-	// 2. Save unified V2 system config & OIDC secret
-	if err := opts.Store.SaveConfig(ctx, plan.sysConfig); err != nil {
-		return nil, fmt.Errorf("save V2 config: %w", err)
-	}
-	if plan.oidcSecret != "" {
-		if err := opts.Store.PutSecret(ctx, auth.OIDCSecretName, []byte(plan.oidcSecret)); err != nil {
-			return nil, fmt.Errorf("store OIDC client secret: %w", err)
-		}
-		res.SecretsCopied++
-	}
-
-	// 3. Upsert shares directly into V2 SQLite (also marks shares_initialized = "1")
-	for _, sh := range plan.shares {
-		if _, err := opts.Store.UpsertShareDirect(ctx, sh); err != nil {
-			return nil, fmt.Errorf("migrate share %q: %w", sh.Name, err)
-		}
-		res.SharesMigrated++
-	}
-
-	// 4. Upsert scheduled jobs & job secrets
-	for _, pj := range plan.jobs {
-		if err := opts.Store.UpsertJob(ctx, pj.job); err != nil {
-			return nil, fmt.Errorf("migrate job %q: %w", pj.job.Name, err)
-		}
-		if pj.secretKey != "" && pj.secretVal != "" {
-			if err := opts.Store.PutSecret(ctx, pj.secretKey, []byte(pj.secretVal)); err != nil {
-				return nil, fmt.Errorf("store secret for job %q: %w", pj.job.Name, err)
-			}
-			if pj.resticRepo != "" {
-				_ = opts.Store.PutSecret(ctx, "restic:"+pj.resticRepo, []byte(pj.secretVal))
-			}
-			res.SecretsCopied++
-		}
-		res.JobsMigrated++
-	}
-
-	// 5. Upsert alert routes & secrets
-	for _, pa := range plan.alertRoutes {
-		if err := opts.Store.UpsertAlertRoute(ctx, pa.route, pa.secret); err != nil {
-			return nil, fmt.Errorf("migrate alert route %q: %w", pa.route.Name, err)
-		}
-		if pa.secret != "" {
-			res.SecretsCopied++
-		}
-		res.AlertRoutesMigrated++
-	}
-
-	// 6. Upsert remote mounts & secrets
-	for _, pm := range plan.remoteMounts {
-		if err := opts.Store.UpsertRemoteMount(ctx, pm.mount); err != nil {
-			return nil, fmt.Errorf("migrate remote mount %q: %w", pm.mount.Name, err)
-		}
-		if pm.password != "" {
-			if err := opts.Store.PutSecret(ctx, "remote_mount:"+pm.mount.ID, []byte(pm.password)); err != nil {
-				return nil, fmt.Errorf("store secret for remote mount %q: %w", pm.mount.Name, err)
-			}
-			res.SecretsCopied++
-		}
-		res.RemoteMountsAdded++
-	}
-
-	// 7. Upsert SSO user-email links
-	for _, ul := range plan.userLinks {
-		if err := opts.Store.SetUserLink(ctx, ul.ShareUser, ul.Email); err != nil {
-			return nil, fmt.Errorf("migrate user link %q -> %q: %w", ul.ShareUser, ul.Email, err)
-		}
-		res.UserLinksMigrated++
-	}
-
-	// 8. Ensure shares_initialized = "1" even if V1 had 0 shares
-	if err := opts.Store.MarkSharesInitialized(ctx); err != nil {
-		return nil, fmt.Errorf("mark shares initialized: %w", err)
-	}
-	res.SharesInitialized = true
-
-	for _, c := range report.Credentials {
-		if c.Status == "reentry_required" {
-			res.CredentialsReentry++
-		}
+	if err := applyPlan(ctx, opts.Store, report, res); err != nil {
+		return nil, fmt.Errorf("%w (V2 database may be partly migrated; undo with: diskyard migrate --rollback %s)", err, archiveDir)
 	}
 
 	_ = opts.Store.AppendAudit(ctx, domain.AuditEntry{
@@ -1131,6 +1071,119 @@ func ApplyV1WithOptions(ctx context.Context, opts ApplyOptions) (*ApplyResult, e
 	})
 
 	return res, nil
+}
+
+// applyPlan writes the analyzed V1 installation into the V2 store.
+func applyPlan(ctx context.Context, st *store.Store, report *MigrationReport, res *ApplyResult) error {
+	plan := report.plan
+	existing, err := st.ListShares(ctx)
+	if err != nil {
+		return fmt.Errorf("list V2 shares: %w", err)
+	}
+	for _, sh := range plan.shares {
+		for _, e := range existing {
+			if strings.EqualFold(e.Name, sh.Name) {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("V2 share %q already existed and was replaced by the V1 share of that name.", e.Name))
+			}
+		}
+	}
+
+	// 2. Save unified V2 system config & OIDC secret
+	if err := st.SaveConfig(ctx, plan.sysConfig); err != nil {
+		return fmt.Errorf("save V2 config: %w", err)
+	}
+	if plan.oidcSecret != "" {
+		if err := st.PutSecret(ctx, auth.OIDCSecretName, []byte(plan.oidcSecret)); err != nil {
+			return fmt.Errorf("store OIDC client secret: %w", err)
+		}
+		res.SecretsCopied++
+	}
+
+	// 3. Upsert shares directly into V2 SQLite (also marks shares_initialized = "1")
+	for _, sh := range plan.shares {
+		if _, err := st.UpsertShareDirect(ctx, sh); err != nil {
+			return fmt.Errorf("migrate share %q: %w", sh.Name, err)
+		}
+		res.SharesMigrated++
+	}
+
+	extraNames := make([]string, 0, len(plan.extraSecrets))
+	for name := range plan.extraSecrets {
+		extraNames = append(extraNames, name)
+	}
+	sort.Strings(extraNames)
+	for _, name := range extraNames {
+		if err := st.PutSecret(ctx, name, []byte(plan.extraSecrets[name])); err != nil {
+			return fmt.Errorf("store secret %q: %w", name, err)
+		}
+		res.SecretsCopied++
+	}
+
+	// 4. Upsert scheduled jobs & job secrets
+	for _, pj := range plan.jobs {
+		if err := st.UpsertJob(ctx, pj.job); err != nil {
+			return fmt.Errorf("migrate job %q: %w", pj.job.Name, err)
+		}
+		if pj.secretKey != "" && pj.secretVal != "" {
+			if err := st.PutSecret(ctx, pj.secretKey, []byte(pj.secretVal)); err != nil {
+				return fmt.Errorf("store secret for job %q: %w", pj.job.Name, err)
+			}
+			if pj.resticRepo != "" {
+				if err := st.PutSecret(ctx, "restic:"+pj.resticRepo, []byte(pj.secretVal)); err != nil {
+					return fmt.Errorf("store repository secret for job %q: %w", pj.job.Name, err)
+				}
+			}
+			res.SecretsCopied++
+		}
+		res.JobsMigrated++
+	}
+
+	// 5. Upsert alert routes & secrets
+	for _, pa := range plan.alertRoutes {
+		if err := st.UpsertAlertRoute(ctx, pa.route, pa.secret); err != nil {
+			return fmt.Errorf("migrate alert route %q: %w", pa.route.Name, err)
+		}
+		if pa.secret != "" {
+			res.SecretsCopied++
+		}
+		res.AlertRoutesMigrated++
+	}
+
+	// 6. Upsert remote mounts & secrets
+	for _, pm := range plan.remoteMounts {
+		if err := st.UpsertRemoteMount(ctx, pm.mount); err != nil {
+			return fmt.Errorf("migrate remote mount %q: %w", pm.mount.Name, err)
+		}
+		if pm.password != "" {
+			if err := st.PutSecret(ctx, "remote_mount:"+pm.mount.ID, []byte(pm.password)); err != nil {
+				return fmt.Errorf("store secret for remote mount %q: %w", pm.mount.Name, err)
+			}
+			res.SecretsCopied++
+		}
+		res.RemoteMountsAdded++
+	}
+
+	// 7. Upsert SSO user-email links
+	for _, ul := range plan.userLinks {
+		if err := st.SetUserLink(ctx, ul.ShareUser, ul.Email); err != nil {
+			return fmt.Errorf("migrate user link %q -> %q: %w", ul.ShareUser, ul.Email, err)
+		}
+		res.UserLinksMigrated++
+	}
+
+	// 8. Ensure shares_initialized = "1" even if V1 had 0 shares
+	if err := st.MarkSharesInitialized(ctx); err != nil {
+		return fmt.Errorf("mark shares initialized: %w", err)
+	}
+	res.SharesInitialized = true
+
+	for _, c := range report.Credentials {
+		if c.Status == "reentry_required" {
+			res.CredentialsReentry++
+		}
+	}
+
+	return nil
 }
 
 // Rollback restores all V1 state files, host Samba/NFS configs, and V2 DB
@@ -1207,6 +1260,12 @@ func Rollback(backupDir string) (*RollbackResult, error) {
 		if err := writeAtomic(entry.OriginalPath, data, mode); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", entry.OriginalPath, err)
 		}
+		// Only root can give a file away; anyone else restores their own files.
+		if entry.UID != nil && entry.GID != nil {
+			if err := os.Chown(entry.OriginalPath, *entry.UID, *entry.GID); err != nil && os.Geteuid() == 0 {
+				return nil, fmt.Errorf("restore owner of %s: %w", entry.OriginalPath, err)
+			}
+		}
 		// Verify restored bytes on disk.
 		got, err := os.ReadFile(entry.OriginalPath)
 		if err != nil {
@@ -1279,6 +1338,7 @@ func createRollbackArchive(ctx context.Context, rep *MigrationReport, opts Apply
 		if err := writeAtomic(dst, data, 0o600); err != nil {
 			return fmt.Errorf("write backup copy %s: %w", dst, err)
 		}
+		uid, gid := fileOwner(fi)
 		manifest.Files = append(manifest.Files, RollbackFileEntry{
 			Kind:          kind,
 			OriginalPath:  clean,
@@ -1287,6 +1347,8 @@ func createRollbackArchive(ctx context.Context, rep *MigrationReport, opts Apply
 			Existed:       true,
 			SHA256:        sha256Hex(data),
 			Size:          int64(len(data)),
+			UID:           uid,
+			GID:           gid,
 		})
 		return nil
 	}
@@ -1352,8 +1414,10 @@ func createRollbackArchive(ctx context.Context, rep *MigrationReport, opts Apply
 					return "", "", err
 				}
 				mode := os.FileMode(0o600)
+				var uid, gid *int
 				if fi, err := os.Stat(cleanDB); err == nil {
 					mode = fi.Mode().Perm()
+					uid, gid = fileOwner(fi)
 				}
 				manifest.Files = append(manifest.Files, RollbackFileEntry{
 					Kind:          "v2_db",
@@ -1363,6 +1427,8 @@ func createRollbackArchive(ctx context.Context, rep *MigrationReport, opts Apply
 					Existed:       true,
 					SHA256:        sha256Hex(data),
 					Size:          int64(len(data)),
+					UID:           uid,
+					GID:           gid,
 				})
 			}
 		} else {
@@ -1516,10 +1582,34 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 
 	for _, item := range merged {
 		b := item.cfg
-		var envVars map[string]string
-		var envErr error
-		if b.EnvFile != "" {
-			envVars, envErr = parseEnvFile(b.EnvFile)
+		envKey := map[string]string{
+			"restic": "RESTIC_PASSWORD",
+			"borg":   "BORG_PASSPHRASE",
+			"kopia":  "KOPIA_PASSWORD",
+			"pbs":    "PBS_PASSWORD",
+		}[b.Kind]
+		credName := "backup:" + b.Name
+		password := ""
+		if b.EnvFile != "" && envKey != "" {
+			pw, err := envPassword(b.EnvFile, envKey)
+			switch {
+			case err != nil:
+				rep.Credentials = append(rep.Credentials, CredentialReport{
+					Name: credName, Category: "backup", Status: "reentry_required", SourceFile: b.EnvFile,
+					Reason: fmt.Sprintf("could not read %s from env_file: %v", envKey, err),
+				})
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: %s could not be read from %s; re-enter the repository password in V2.", b.Name, envKey, b.EnvFile))
+			case pw == "":
+				rep.Credentials = append(rep.Credentials, CredentialReport{
+					Name: credName, Category: "backup", Status: "reentry_required", SourceFile: b.EnvFile,
+					Reason: fmt.Sprintf("%s (or %s_FILE) was not found in env_file; re-enter the repository password in V2.", envKey, envKey),
+				})
+			default:
+				password = pw
+			}
+			if extra := extraEnvKeys(b.EnvFile, envKey); len(extra) > 0 {
+				rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("Backup %q env_file also defines %s; V2 does not pass these to the backup tool, so set them in the diskyardd environment.", b.Name, strings.Join(extra, ", ")))
+			}
 		}
 
 		if b.Kind == "restic" && b.Job != nil {
@@ -1542,7 +1632,11 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 before/after hooks are not automatically migrated into V2 jobs.", b.Name))
 			}
 			if b.Job.ExcludeFile != "" || len(b.Job.Excludes) > 0 {
-				notes = append(notes, "V1 backup exclude patterns should be reviewed after migration.")
+				notes = append(notes, "V1 backup exclude patterns are not applied by V2 backup.restic.")
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 exclude patterns are not applied by V2; review what the backup now includes.", b.Name))
+			}
+			if b.Job.Verify != nil {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 scheduled verify has no V2 job kind and was not migrated; check the repository from V2 Backups instead.", b.Name))
 			}
 			if len(paths) == 0 {
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q has no direct host path sources; skipping backup.restic job creation.", b.Name))
@@ -1553,60 +1647,24 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				"repo":  b.Repository,
 				"paths": paths,
 			}
-			if b.Job.Retention != nil {
-				if b.Job.Retention.KeepDaily > 0 {
-					specMap["keepDaily"] = b.Job.Retention.KeepDaily
+			if r := b.Job.Retention; r != nil {
+				if r.KeepDaily > 0 {
+					specMap["keepDaily"] = r.KeepDaily
 				}
-				if b.Job.Retention.KeepWeekly > 0 {
-					specMap["keepWeekly"] = b.Job.Retention.KeepWeekly
+				if r.KeepWeekly > 0 {
+					specMap["keepWeekly"] = r.KeepWeekly
+				}
+				if r.KeepLast > 0 || r.KeepMonthly > 0 || r.KeepYearly > 0 {
+					notes = append(notes, "V2 backup.restic keeps only daily and weekly snapshots; V1 keep_last/keep_monthly/keep_yearly were dropped.")
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V2 keeps only daily and weekly restic snapshots; V1 keep_last/keep_monthly/keep_yearly were not migrated.", b.Name))
 				}
 			}
 
 			secretKey := ""
-			secretVal := ""
-			if b.EnvFile != "" {
-				if envErr != nil {
-					rep.Credentials = append(rep.Credentials, CredentialReport{
-						Name:       "backup:" + b.Name,
-						Category:   "backup",
-						Status:     "reentry_required",
-						SourceFile: b.EnvFile,
-						Reason:     fmt.Sprintf("could not read backup env_file: %v", envErr),
-					})
-					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: env_file %s could not be read; re-enter repository password in V2.", b.Name, b.EnvFile))
-				} else if pw := envVars["RESTIC_PASSWORD"]; pw != "" {
-					secretKey = "job:" + jobID + ":secret"
-					secretVal = pw
-					specMap["secretName"] = secretKey
-					rep.Credentials = append(rep.Credentials, CredentialReport{
-						Name:       "backup:" + b.Name,
-						Category:   "backup",
-						Status:     "will_copy",
-						SourceFile: b.EnvFile,
-						Reason:     "RESTIC_PASSWORD will be encrypted into V2 SQLite secrets.",
-					})
-					// Check for extra cloud env vars (AWS_ACCESS_KEY_ID, B2_*, etc.)
-					var extraKeys []string
-					for k := range envVars {
-						if k != "RESTIC_PASSWORD" && k != "RESTIC_REPOSITORY" {
-							extraKeys = append(extraKeys, k)
-						}
-					}
-					if len(extraKeys) > 0 {
-						sort.Strings(extraKeys)
-						rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("Backup %q env_file also defines %s; verify cloud backend credentials in diskyardd environment.", b.Name, strings.Join(extraKeys, ", ")))
-					}
-				} else {
-					rep.Credentials = append(rep.Credentials, CredentialReport{
-						Name:       "backup:" + b.Name,
-						Category:   "backup",
-						Status:     "reentry_required",
-						SourceFile: b.EnvFile,
-						Reason:     "RESTIC_PASSWORD was not found in env_file; re-enter repository password in V2.",
-					})
-				}
+			if password != "" {
+				secretKey = "job:" + jobID + ":secret"
+				specMap["secretName"] = secretKey
 			}
-
 			specRaw, _ := json.Marshal(specMap)
 			j := domain.Job{
 				ID:       jobID,
@@ -1616,61 +1674,28 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				Enabled:  true,
 				Spec:     specRaw,
 			}
-			rep.Jobs = append(rep.Jobs, JobMigration{
-				Source:    item.source,
-				V1Kind:    "backup",
-				Job:       j,
-				HasSecret: secretVal != "",
-				Notes:     notes,
-			})
-			plan.jobs = append(plan.jobs, plannedJob{
-				job:        j,
-				secretKey:  secretKey,
-				secretVal:  secretVal,
-				resticRepo: b.Repository,
-			})
-
-			// Migrate scheduled verify sub-job if configured
-			if b.Job.Verify != nil {
-				vID := "v1-verify-" + slugify(b.Name)
-				vSpec := map[string]any{
-					"repo":             b.Repository,
-					"verifyRandomFile": b.Job.Verify.RestoreSample,
-				}
-				if b.Job.Verify.ReadDataSubset != "" {
-					vSpec["readDataSubset"] = b.Job.Verify.ReadDataSubset
-				}
-				vSecretKey := ""
-				if secretVal != "" {
-					vSecretKey = "job:" + vID + ":secret"
-					vSpec["secretName"] = vSecretKey
-				}
-				vSpecRaw, _ := json.Marshal(vSpec)
-				vj := domain.Job{
-					ID:       vID,
-					Name:     fmt.Sprintf("Verify %s (restic)", b.Name),
-					Kind:     "backup.verify",
-					Schedule: v1ScheduleToCron(b.Job.Verify.Schedule),
-					Enabled:  true,
-					Spec:     vSpecRaw,
-				}
-				rep.Jobs = append(rep.Jobs, JobMigration{
-					Source:    item.source,
-					V1Kind:    "backup.verify",
-					Job:       vj,
-					HasSecret: secretVal != "",
-				})
-				plan.jobs = append(plan.jobs, plannedJob{
-					job:        vj,
-					secretKey:  vSecretKey,
-					secretVal:  secretVal,
-					resticRepo: b.Repository,
-				})
+			if addJob(rep, plan,
+				JobMigration{Source: item.source, V1Kind: "backup", Job: j, HasSecret: password != "", Notes: notes},
+				plannedJob{job: j, secretKey: secretKey, secretVal: password, resticRepo: b.Repository},
+			) && password != "" {
+				recordSecretCopy(rep, credName, "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets.")
 			}
 			continue
 		}
 
-		// External watched backup (borg, kopia, pbs, or restic without job)
+		if b.Kind == "restic" {
+			// V1 watched this repository's freshness. V2's backup.watch has no
+			// restic tool, but the Backups page can still browse the repository
+			// with its password stored under restic:<repo>.
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 watched restic repository %s; V2 has no restic freshness check, so no job was created (browse it from V2 Backups).", b.Name, b.Repository))
+			if password != "" && b.Repository != "" {
+				plan.extraSecrets["restic:"+b.Repository] = password
+				recordSecretCopy(rep, credName, "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets for browsing the repository.")
+			}
+			continue
+		}
+
+		// External watched backup (borg, kopia, pbs)
 		jobID := "v1-watch-" + slugify(b.Name)
 		maxAge := b.MaxAgeHours
 		if maxAge <= 0 {
@@ -1682,35 +1707,9 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			"maxAgeHours": maxAge,
 		}
 		secretKey := ""
-		secretVal := ""
-		envKey := map[string]string{
-			"restic": "RESTIC_PASSWORD",
-			"borg":   "BORG_PASSPHRASE",
-			"kopia":  "KOPIA_PASSWORD",
-			"pbs":    "PBS_PASSWORD",
-		}[b.Kind]
-
-		if b.EnvFile != "" && envKey != "" {
-			if envErr != nil {
-				rep.Credentials = append(rep.Credentials, CredentialReport{
-					Name:       "backup_watch:" + b.Name,
-					Category:   "backup",
-					Status:     "reentry_required",
-					SourceFile: b.EnvFile,
-					Reason:     fmt.Sprintf("could not read backup env_file: %v", envErr),
-				})
-			} else if pw := envVars[envKey]; pw != "" {
-				secretKey = "job:" + jobID + ":secret"
-				secretVal = pw
-				specMap["secretName"] = secretKey
-				rep.Credentials = append(rep.Credentials, CredentialReport{
-					Name:       "backup_watch:" + b.Name,
-					Category:   "backup",
-					Status:     "will_copy",
-					SourceFile: b.EnvFile,
-					Reason:     fmt.Sprintf("%s will be encrypted into V2 SQLite secrets.", envKey),
-				})
-			}
+		if password != "" {
+			secretKey = "job:" + jobID + ":secret"
+			specMap["secretName"] = secretKey
 		}
 		specRaw, _ := json.Marshal(specMap)
 		j := domain.Job{
@@ -1721,18 +1720,62 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			Enabled:  true,
 			Spec:     specRaw,
 		}
-		rep.Jobs = append(rep.Jobs, JobMigration{
-			Source:    item.source,
-			V1Kind:    "backup",
-			Job:       j,
-			HasSecret: secretVal != "",
-		})
-		plan.jobs = append(plan.jobs, plannedJob{
-			job:       j,
-			secretKey: secretKey,
-			secretVal: secretVal,
-		})
+		if addJob(rep, plan,
+			JobMigration{Source: item.source, V1Kind: "backup", Job: j, HasSecret: password != ""},
+			plannedJob{job: j, secretKey: secretKey, secretVal: password},
+		) && password != "" {
+			recordSecretCopy(rep, credName, "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets.")
+		}
 	}
+}
+
+// addJob records a V1 task as a V2 job only if V2 would accept it: a known
+// kind, a spec its driver validates, and a schedule cron parses. Anything else
+// becomes a warning, so apply never stores a job that fails on every run.
+// It reports whether the job was kept.
+func addJob(rep *MigrationReport, plan *migrationPlan, jm JobMigration, pj plannedJob) bool {
+	if err := plan.validator.ValidateJob(jm.Job); err != nil {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s task %q cannot run in V2 (%v); not migrated, recreate it in V2.", jm.V1Kind, jm.Job.Name, err))
+		return false
+	}
+	rep.Jobs = append(rep.Jobs, jm)
+	plan.jobs = append(plan.jobs, pj)
+	return true
+}
+
+// envPassword reads key from a V1 env_file, following key_FILE (as restic's
+// RESTIC_PASSWORD_FILE) when key itself is absent. It returns "" without an
+// error when neither is set.
+func envPassword(envFile, key string) (string, error) {
+	vars, err := parseEnvFile(envFile)
+	if err != nil {
+		return "", err
+	}
+	if v := vars[key]; v != "" {
+		return v, nil
+	}
+	if f := vars[key+"_FILE"]; f != "" {
+		return readSecretFile(f)
+	}
+	return "", nil
+}
+
+// extraEnvKeys lists env_file variables other than the password and repository.
+func extraEnvKeys(envFile, passwordKey string) []string {
+	vars, err := parseEnvFile(envFile)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for k := range vars {
+		switch k {
+		case passwordKey, passwordKey + "_FILE", "RESTIC_REPOSITORY", "BORG_REPO":
+			continue
+		}
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func migrateSnapshots(rep *MigrationReport, plan *migrationPlan, cfgList, pageList []v1SnapshotConfig) {
@@ -1801,12 +1844,11 @@ func migrateSnapshots(rep *MigrationReport, plan *migrationPlan, cfgList, pageLi
 				Enabled:  true,
 				Spec:     specRaw,
 			}
-			rep.Jobs = append(rep.Jobs, JobMigration{
+			addJob(rep, plan, JobMigration{
 				Source: item.source,
 				V1Kind: "snapshot",
 				Job:    j,
-			})
-			plan.jobs = append(plan.jobs, plannedJob{job: j})
+			}, plannedJob{job: j})
 		}
 	}
 }
@@ -1877,13 +1919,12 @@ func migrateMirrors(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			Enabled:  true,
 			Spec:     specRaw,
 		}
-		rep.Jobs = append(rep.Jobs, JobMigration{
+		addJob(rep, plan, JobMigration{
 			Source: item.source,
 			V1Kind: "mirror",
 			Job:    j,
 			Notes:  notes,
-		})
-		plan.jobs = append(plan.jobs, plannedJob{job: j})
+		}, plannedJob{job: j})
 	}
 }
 
@@ -1951,13 +1992,12 @@ func migrateReplications(rep *MigrationReport, plan *migrationPlan, cfgList, pag
 			Enabled:  true,
 			Spec:     specRaw,
 		}
-		rep.Jobs = append(rep.Jobs, JobMigration{
+		addJob(rep, plan, JobMigration{
 			Source: item.source,
 			V1Kind: "replication",
 			Job:    j,
 			Notes:  notes,
-		})
-		plan.jobs = append(plan.jobs, plannedJob{job: j})
+		}, plannedJob{job: j})
 	}
 }
 
@@ -1973,12 +2013,11 @@ func migrateMaintenance(rep *MigrationReport, plan *migrationPlan, list []v1Main
 				Enabled:  true,
 				Spec:     json.RawMessage(`{}`),
 			}
-			rep.Jobs = append(rep.Jobs, JobMigration{
+			addJob(rep, plan, JobMigration{
 				Source: "config.json",
 				V1Kind: "maintenance",
 				Job:    j,
-			})
-			plan.jobs = append(plan.jobs, plannedJob{job: j})
+			}, plannedJob{job: j})
 			continue
 		}
 		poolKind := "zfs"
@@ -1999,12 +2038,11 @@ func migrateMaintenance(rep *MigrationReport, plan *migrationPlan, list []v1Main
 			Enabled:  true,
 			Spec:     specRaw,
 		}
-		rep.Jobs = append(rep.Jobs, JobMigration{
+		addJob(rep, plan, JobMigration{
 			Source: "config.json",
 			V1Kind: "maintenance",
 			Job:    j,
-		})
-		plan.jobs = append(plan.jobs, plannedJob{job: j})
+		}, plannedJob{job: j})
 	}
 }
 
@@ -2037,6 +2075,17 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 				route.Endpoint = val
 				redactedEndpoint = redactURL(val)
 				recordSecretCopy(rep, "alert:"+w.Name+":url", "alert", w.URLFile, "Webhook URL will be migrated into V2 alert route.")
+			}
+			// V2 sends the route secret as a bearer token for ntfy and webhooks.
+			if w.TokenFile != "" && (kind == "ntfy" || kind == "webhook") {
+				tok, err := readSecretFile(w.TokenFile)
+				if err != nil {
+					needsReentry = true
+					recordSecretReentry(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, err)
+				} else {
+					secret = tok
+					recordSecretCopy(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, "Bearer token will be encrypted into V2 SQLite secrets.")
+				}
 			}
 
 		case "gotify":
@@ -2073,48 +2122,9 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 				recordSecretCopy(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, "Telegram bot token will be migrated into V2 alert route.")
 			}
 
-		case "pushover":
-			tok, err := readSecretFile(w.TokenFile)
-			if err != nil {
-				needsReentry = true
-				recordSecretReentry(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, err)
-			} else {
-				secret = tok
-				recordSecretCopy(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, "Pushover API token will be encrypted into V2 SQLite secrets.")
-			}
-			usr, err := readSecretFile(w.UserFile)
-			if err != nil {
-				needsReentry = true
-				recordSecretReentry(rep, "alert:"+w.Name+":user", "alert", w.UserFile, err)
-			} else {
-				route.Endpoint = usr
-				route.Config["user"] = usr
-				redactedEndpoint = "<pushover-user-redacted>"
-				recordSecretCopy(rep, "alert:"+w.Name+":user", "alert", w.UserFile, "Pushover user key will be migrated into V2 alert route.")
-			}
-
-		case "apprise":
-			if w.Key != "" {
-				route.Config["key"] = w.Key
-			}
-			if w.Tag != "" {
-				route.Config["tag"] = w.Tag
-			}
-			val, err := readSecretFile(w.URLFile)
-			if err != nil {
-				needsReentry = true
-				recordSecretReentry(rep, "alert:"+w.Name+":url", "alert", w.URLFile, err)
-			} else {
-				ep := strings.TrimRight(val, "/")
-				if w.Key != "" {
-					ep += "/notify/" + w.Key
-				} else if !strings.Contains(ep, "/notify") {
-					ep += "/notify"
-				}
-				route.Endpoint = ep
-				redactedEndpoint = redactURL(ep)
-				recordSecretCopy(rep, "alert:"+w.Name+":url", "alert", w.URLFile, "Apprise endpoint URL will be migrated into V2 alert route.")
-			}
+		case "pushover", "apprise":
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Alert webhook %q uses %s, which V2 cannot deliver to; not migrated, add an ntfy, Gotify, Telegram, Slack, Discord, webhook or email route in V2.", w.Name, kind))
+			continue
 
 		default:
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Alert webhook %q uses unsupported format %q; skipped.", w.Name, w.Format))
@@ -2135,10 +2145,12 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 			HasSecret:        secret != "",
 			NeedsReentry:     needsReentry,
 		})
-		if route.Endpoint != "" {
-			plan.alertRoutes = append(plan.alertRoutes, plannedAlertRoute{route: route, secret: secret})
-		} else {
+		if route.Endpoint == "" {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Alert route %q (%s) could not be populated because its secret/URL file is unreadable; reconfigure in V2.", w.Name, kind))
+		} else if err := route.Validate(); err != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Alert route %q (%s) is not valid in V2 (%v); not migrated.", w.Name, kind, err))
+		} else {
+			plan.alertRoutes = append(plan.alertRoutes, plannedAlertRoute{route: route, secret: secret})
 		}
 	}
 
@@ -2191,70 +2203,20 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 			HasSecret:        secret != "",
 			NeedsReentry:     needsReentry,
 		})
-		plan.alertRoutes = append(plan.alertRoutes, plannedAlertRoute{route: route, secret: secret})
+		if e.Host == "" || len(e.To) == 0 {
+			rep.Warnings = append(rep.Warnings, "V1 email alerts have no SMTP host or recipient; not migrated.")
+		} else if err := route.Validate(); err != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 email alerts are not valid in V2 (%v); not migrated.", err))
+		} else {
+			plan.alertRoutes = append(plan.alertRoutes, plannedAlertRoute{route: route, secret: secret})
+		}
 	}
 }
 
-func migrateHeartbeat(rep *MigrationReport, plan *migrationPlan, hb *v1HeartbeatConfig, source string) {
-	route := domain.AlertRoute{
-		ID:       "v1-heartbeat",
-		Name:     fmt.Sprintf("Heartbeat (%s)", hb.Kind),
-		Kind:     "heartbeat",
-		Enabled:  true,
-		MinLevel: "warning",
-		Config: map[string]string{
-			"kind": hb.Kind,
-		},
-	}
-	if hb.Endpoint != "" {
-		route.Config["endpoint"] = hb.Endpoint
-	}
-	if hb.IntervalMinutes > 0 {
-		route.Config["intervalMinutes"] = strconv.Itoa(hb.IntervalMinutes)
-	}
-	if hb.FailOnDegraded {
-		route.Config["failOnDegraded"] = "true"
-	}
-	var secret string
-	needsReentry := false
-	redactedEndpoint := "<missing>"
-	if hb.URLFile != "" {
-		u, err := readSecretFile(hb.URLFile)
-		if err != nil {
-			needsReentry = true
-			recordSecretReentry(rep, "heartbeat:url", "heartbeat", hb.URLFile, err)
-		} else {
-			route.Endpoint = u
-			redactedEndpoint = redactURL(u)
-			recordSecretCopy(rep, "heartbeat:url", "heartbeat", hb.URLFile, "Heartbeat push URL will be migrated into V2.")
-		}
-	}
-	if hb.TokenFile != "" {
-		tok, err := readSecretFile(hb.TokenFile)
-		if err != nil {
-			needsReentry = true
-			recordSecretReentry(rep, "heartbeat:token", "heartbeat", hb.TokenFile, err)
-		} else {
-			secret = tok
-			recordSecretCopy(rep, "heartbeat:token", "heartbeat", hb.TokenFile, "Heartbeat token will be encrypted into V2 SQLite secrets.")
-		}
-	}
-	rep.AlertRoutes = append(rep.AlertRoutes, AlertRouteMigration{
-		Source:           source,
-		ID:               route.ID,
-		Name:             route.Name,
-		Kind:             route.Kind,
-		RedactedEndpoint: redactedEndpoint,
-		MinLevel:         route.MinLevel,
-		Config:           route.Config,
-		HasSecret:        secret != "",
-		NeedsReentry:     needsReentry,
-	})
-	if route.Endpoint != "" {
-		plan.alertRoutes = append(plan.alertRoutes, plannedAlertRoute{route: route, secret: secret})
-	} else {
-		rep.Warnings = append(rep.Warnings, "Heartbeat route could not be populated because url_file is unreadable; reconfigure in V2.")
-	}
+// migrateHeartbeat reports a V1 heartbeat. V2 has no outgoing heartbeat, so
+// nothing is migrated; the push URL and token stay in the V1 files.
+func migrateHeartbeat(rep *MigrationReport, hb *v1HeartbeatConfig, source string) {
+	rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s heartbeat (%s) has no V2 equivalent and was not migrated; point the monitor at V2's /metrics or alert routes instead.", hb.Kind, source))
 }
 
 func migrateRemoteMounts(rep *MigrationReport, plan *migrationPlan, path string) {
@@ -2309,6 +2271,16 @@ func migrateRemoteMounts(rep *MigrationReport, plan *migrationPlan, path string)
 			optParts = append(optParts, "gid="+r.Group)
 		}
 
+		// V2 mounts only with options on its allowlist (uid/gid must be
+		// numeric, for one); keep the ones it accepts.
+		var opts []string
+		for _, o := range optParts {
+			if _, err := driver.ValidateMountOptions(r.Protocol, o); err != nil {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Remote mount %s: dropped mount option %q that V2 does not accept (%v).", r.MountPoint, o, err))
+				continue
+			}
+			opts = append(opts, o)
+		}
 		m := domain.RemoteMount{
 			ID:         "v1-remote-" + name,
 			Name:       name,
@@ -2316,7 +2288,7 @@ func migrateRemoteMounts(rep *MigrationReport, plan *migrationPlan, path string)
 			Source:     src,
 			Mountpoint: filepath.Clean(r.MountPoint),
 			Username:   r.User,
-			Options:    strings.Join(optParts, ","),
+			Options:    strings.Join(opts, ","),
 		}
 		if err := m.Validate(); err != nil {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Skipping invalid V1 remote mount %q: %v", r.MountPoint, err))
@@ -2625,6 +2597,27 @@ func dirExists(path string) bool {
 	}
 	fi, err := os.Stat(path)
 	return err == nil && fi.IsDir()
+}
+
+// fileOwner returns the numeric owner of fi, or nils where the platform has none.
+func fileOwner(fi os.FileInfo) (*int, *int) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, nil
+	}
+	uid, gid := int(st.Uid), int(st.Gid)
+	return &uid, &gid
+}
+
+// insideRoots reports whether path is one of roots or below one.
+func insideRoots(roots []string, path string) bool {
+	for _, r := range roots {
+		rel, err := filepath.Rel(filepath.Clean(r), filepath.Clean(path))
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			return true
+		}
+	}
+	return false
 }
 
 func sha256Hex(b []byte) string {

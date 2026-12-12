@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 
 	"diskyard/internal/agent"
 	"diskyard/internal/migrate"
@@ -44,8 +49,12 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				reloads := reloadShareServices(cmd.Context())
 				if asJSON {
-					return printJSON(res)
+					return printJSON(struct {
+						*migrate.RollbackResult
+						Reloads []string `json:"reloads,omitempty"`
+					}{res, reloads})
 				}
 				fmt.Printf("Rollback verified from %s\n", res.BackupDir)
 				fmt.Printf("  Restored files: %d\n", len(res.RestoredFiles))
@@ -58,6 +67,10 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 						fmt.Printf("    - %s\n", p)
 					}
 				}
+				for _, r := range reloads {
+					fmt.Printf("  %s\n", r)
+				}
+				fmt.Printf("Restart diskyard-web so it reopens the restored database.\n")
 				return nil
 			}
 
@@ -86,7 +99,15 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("open v2 store: %w", err)
 			}
-			defer st.Close()
+			defer func() {
+				_ = st.Close()
+				// Run as root, migrate may have created the database, its WAL
+				// or the master key; diskyard-web runs as the owner of their
+				// directory and must still be able to open them.
+				for _, p := range []string{*dbPath, *dbPath + "-wal", *dbPath + "-shm", *keyPath} {
+					matchDirOwner(p)
+				}
+			}()
 
 			res, err := migrate.ApplyV1WithOptions(cmd.Context(), migrate.ApplyOptions{
 				Options:   opts,
@@ -146,7 +167,8 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 					fmt.Printf("  ! %s\n", w)
 				}
 			}
-			fmt.Printf("\nTo roll back: diskyard migrate --rollback %s\n", res.BackupDir)
+			fmt.Printf("\nRestart diskyard-web so its scheduler picks up the migrated jobs.\n")
+			fmt.Printf("To roll back: diskyard migrate --rollback %s\n", res.BackupDir)
 			return nil
 		},
 	}
@@ -160,4 +182,44 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit machine-readable JSON output")
 
 	return cmd
+}
+
+// matchDirOwner gives path to the owner of its directory when run as root.
+// A missing file is left alone.
+func matchDirOwner(path string) {
+	if os.Geteuid() != 0 || path == "" {
+		return
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	dir, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	f, ok1 := fi.Sys().(*syscall.Stat_t)
+	d, ok2 := dir.Sys().(*syscall.Stat_t)
+	if !ok1 || !ok2 || (f.Uid == d.Uid && f.Gid == d.Gid) {
+		return
+	}
+	_ = os.Chown(path, int(d.Uid), int(d.Gid))
+}
+
+// reloadShareServices asks Samba and the NFS server to reread the share
+// files a rollback restored. Either may be absent; each outcome is returned
+// as a line for the user.
+func reloadShareServices(ctx context.Context) []string {
+	var out []string
+	for _, c := range [][]string{{"smbcontrol", "all", "reload-config"}, {"exportfs", "-ra"}} {
+		if _, err := exec.LookPath(c[0]); err != nil {
+			continue
+		}
+		if b, err := exec.CommandContext(ctx, c[0], c[1:]...).CombinedOutput(); err != nil {
+			out = append(out, fmt.Sprintf("%s failed: %v %s", strings.Join(c, " "), err, strings.TrimSpace(string(b))))
+		} else {
+			out = append(out, "Reloaded: "+strings.Join(c, " "))
+		}
+	}
+	return out
 }

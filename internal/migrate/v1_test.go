@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"diskyard/internal/auth"
-	"diskyard/internal/domain"
+	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 )
 
@@ -341,13 +341,14 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 		t.Fatalf("safe Samba extra 'veto files' was lost: %+v", rep.Shares[0].SMB.Extra)
 	}
 
-	// Jobs: offsite restic + verify + local-borg watch + pbs-page watch + 3 photos snaps + 1 documents snap + 1 mirror + 1 repl + 2 maint = 12
-	if len(rep.Jobs) != 12 {
+	// Jobs: offsite restic + local-borg watch + pbs-page watch + 3 photos snaps + 1 documents snap + 1 mirror + 1 repl + 2 maint = 11
+	// (V2 has no scheduled verify job, so the offsite verify becomes a warning.)
+	if len(rep.Jobs) != 11 {
 		var names []string
 		for _, j := range rep.Jobs {
 			names = append(names, j.Job.ID+":"+j.Job.Kind)
 		}
-		t.Fatalf("expected 12 jobs, got %d: %v", len(rep.Jobs), names)
+		t.Fatalf("expected 11 jobs, got %d: %v", len(rep.Jobs), names)
 	}
 
 	// Ensure config.json shadowed settings.json for "offsite" backup and alerts
@@ -356,9 +357,17 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 			t.Fatal("settings.json alerts should have been shadowed by config.json alerts")
 		}
 	}
-	// Alerts: 6 webhooks (including 1 missing) + 1 SMTP + 1 heartbeat = 8
-	if len(rep.AlertRoutes) != 8 {
-		t.Fatalf("expected 8 alert routes (incl heartbeat), got %d", len(rep.AlertRoutes))
+	// Alerts: ntfy, gotify, telegram, the missing slack webhook and SMTP. V2
+	// cannot deliver to pushover or apprise and has no heartbeat, so those
+	// are warnings instead.
+	if len(rep.AlertRoutes) != 5 {
+		t.Fatalf("expected 5 alert routes, got %d: %+v", len(rep.AlertRoutes), rep.AlertRoutes)
+	}
+	for _, a := range rep.AlertRoutes {
+		switch a.Kind {
+		case "pushover", "apprise", "heartbeat":
+			t.Fatalf("alert route of kind %q V2 cannot deliver was reported as migrated", a.Kind)
+		}
 	}
 
 	// Ensure NO raw secrets leak into serialized JSON report or formatted text!
@@ -390,7 +399,8 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 
 	// Verify expected warnings/compat notes are present
 	joinedWarnings := strings.Join(rep.Warnings, "\n")
-	for _, want := range []string{"PBKDF2-SHA256", "/api/v1/auth/oidc/callback", "LVM snapshot", "keys.json"} {
+	for _, want := range []string{"PBKDF2-SHA256", "/api/v1/auth/oidc/callback", "LVM snapshot", "keys.json",
+		"scheduled verify", `"po" uses pushover`, `"apprise" uses apprise`, "heartbeat"} {
 		if !strings.Contains(joinedWarnings, want) {
 			t.Fatalf("expected warning mentioning %q, got:\n%s", want, joinedWarnings)
 		}
@@ -439,12 +449,36 @@ func TestApplyV1AndRollbackRoundTrip(t *testing.T) {
 	if res.SharesMigrated != 1 {
 		t.Fatalf("SharesMigrated = %d, want 1", res.SharesMigrated)
 	}
-	if res.JobsMigrated != 12 {
-		t.Fatalf("JobsMigrated = %d, want 12", res.JobsMigrated)
+	if res.JobsMigrated != 11 {
+		t.Fatalf("JobsMigrated = %d, want 11", res.JobsMigrated)
 	}
-	// 7 valid alert routes migrated (the 1 with missing url_file is skipped)
-	if res.AlertRoutesMigrated != 7 {
-		t.Fatalf("AlertRoutesMigrated = %d, want 7", res.AlertRoutesMigrated)
+	// ntfy, gotify, telegram and SMTP (the slack route's url_file is missing)
+	if res.AlertRoutesMigrated != 4 {
+		t.Fatalf("AlertRoutesMigrated = %d, want 4", res.AlertRoutesMigrated)
+	}
+	// Everything stored must be something V2 accepts and can run.
+	engine := jobs.NewEngine(nil, nil, nil)
+	storedJobs, err := st.ListJobs(ctx)
+	if err != nil || len(storedJobs) != 11 {
+		t.Fatalf("stored jobs = %d err=%v, want 11", len(storedJobs), err)
+	}
+	for _, j := range storedJobs {
+		if err := engine.ValidateJob(j); err != nil {
+			t.Fatalf("migrated job %s does not validate in V2: %v", j.ID, err)
+		}
+	}
+	routes, err := st.ListAlertRoutes(ctx)
+	if err != nil || len(routes) != 4 {
+		t.Fatalf("stored alert routes = %d err=%v, want 4", len(routes), err)
+	}
+	for _, r := range routes {
+		if err := r.Validate(); err != nil {
+			t.Fatalf("migrated alert route %s does not validate in V2: %v", r.ID, err)
+		}
+	}
+	gotifyTok, err := st.GetSecret(ctx, "alert_route:v1-alert-gotify")
+	if err != nil || string(gotifyTok) != "gotify-app-token" {
+		t.Fatalf("gotify token = %q err=%v", gotifyTok, err)
 	}
 	if res.RemoteMountsAdded != 1 || res.UserLinksMigrated != 1 {
 		t.Fatalf("unexpected mounts=%d links=%d", res.RemoteMountsAdded, res.UserLinksMigrated)
@@ -623,6 +657,54 @@ func TestV1ScheduleToCron(t *testing.T) {
 	for _, tc := range tests {
 		if got := v1ScheduleToCron(tc.in); got != tc.want {
 			t.Errorf("v1ScheduleToCron(%+v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestEnvPasswordFollowsPasswordFile(t *testing.T) {
+	dir := t.TempDir()
+	pwFile := filepath.Join(dir, "restic.pw")
+	writeTestFile(t, pwFile, "from-file\n", 0o600)
+	env := filepath.Join(dir, "restic.env")
+	writeTestFile(t, env, "RESTIC_PASSWORD_FILE="+pwFile+"\nB2_ACCOUNT_ID=x\n", 0o600)
+	if pw, err := envPassword(env, "RESTIC_PASSWORD"); err != nil || pw != "from-file" {
+		t.Fatalf("envPassword = %q, %v; want from-file", pw, err)
+	}
+	if got := extraEnvKeys(env, "RESTIC_PASSWORD"); len(got) != 1 || got[0] != "B2_ACCOUNT_ID" {
+		t.Fatalf("extraEnvKeys = %v, want [B2_ACCOUNT_ID]", got)
+	}
+}
+
+func TestRollbackManifestRecordsOwner(t *testing.T) {
+	ctx := context.Background()
+	v1Dir, sambaConf, nfsExports := buildPopulatedV1Fixture(t)
+	dbDir := t.TempDir()
+	dbPath := filepath.Join(dbDir, "diskyard.db")
+	st, err := store.Open(dbPath, filepath.Join(dbDir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	res, err := ApplyV1WithOptions(ctx, ApplyOptions{
+		Options:   Options{V1Dir: v1Dir, SambaInclude: sambaConf, NFSExports: nfsExports},
+		Store:     st,
+		BackupDir: filepath.Join(dbDir, "backups"),
+		DBPath:    dbPath,
+	})
+	if err != nil {
+		t.Fatalf("ApplyV1: %v", err)
+	}
+	raw, err := os.ReadFile(res.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m RollbackManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range m.Files {
+		if f.Existed && (f.UID == nil || *f.UID != os.Getuid()) {
+			t.Fatalf("manifest entry %s has owner %v, want %d", f.OriginalPath, f.UID, os.Getuid())
 		}
 	}
 }
