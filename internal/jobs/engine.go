@@ -264,6 +264,11 @@ func (d *recyclePruneDriver) Run(ctx context.Context, _ string, spec json.RawMes
 	if err != nil {
 		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
 	}
+	// .recycle is Samba's recycle bin only where Diskyard turned one on. On any
+	// other share a folder of that name is the user's own data.
+	if !sh.SMB.Enabled || !sh.SMB.RecycleBin {
+		return "", fmt.Errorf("share %q has no recycle bin; not deleting anything from %s/.recycle", sh.Name, sh.Path)
+	}
 	n, err := d.host.PruneRecycleBin(ctx, cfg.ShareRoots, sh.Path, s.OlderThanDays)
 	if err != nil {
 		return "", err

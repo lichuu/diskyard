@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strings"
 	"time"
 
 	"diskyard/internal/domain"
@@ -28,6 +30,36 @@ type snapshotDriver struct {
 
 func (d *snapshotDriver) Kind() string { return "snap.create" }
 
+// A snapshot job owns exactly the snapshots it named itself:
+//
+//	<prefix>-<job id>-<UTC time>     e.g. auto-3f9a1c2b4d5e6f70-20261211-020000
+//
+// Retention looks at nothing else. Snapshots taken by hand, replication's
+// repl-* snapshots (the next incremental send needs them) and the snapshots of
+// another job on the same share, even one with the same prefix, are never
+// counted and never deleted.
+const snapTimeLayout = "20060102-150405"
+
+var snapPrefixRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
+
+func jobSnapshotStem(prefix, jobID string) string {
+	if prefix == "" {
+		prefix = "auto"
+	}
+	return prefix + "-" + jobID + "-"
+}
+
+// ownsSnapshot reports whether name is stem followed by a timestamp and
+// nothing more.
+func ownsSnapshot(stem, name string) bool {
+	stamp, ok := strings.CutPrefix(name, stem)
+	if !ok {
+		return false
+	}
+	_, err := time.Parse(snapTimeLayout, stamp)
+	return err == nil
+}
+
 func (d *snapshotDriver) Validate(spec json.RawMessage) error {
 	var s snapCreateSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
@@ -36,10 +68,16 @@ func (d *snapshotDriver) Validate(spec json.RawMessage) error {
 	if s.ShareName == "" {
 		return errors.New("snap.create requires shareName")
 	}
+	if s.Prefix != "" && !snapPrefixRe.MatchString(s.Prefix) {
+		return errors.New("snap.create prefix must be 1-32 letters, digits, '.', '_' or '-', starting with a letter or digit")
+	}
+	if s.KeepCount < 0 {
+		return errors.New("snap.create keepCount must not be negative")
+	}
 	return nil
 }
 
-func (d *snapshotDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s snapCreateSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
@@ -48,26 +86,33 @@ func (d *snapshotDriver) Run(ctx context.Context, _ string, spec json.RawMessage
 	if err != nil {
 		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
 	}
-	prefix := s.Prefix
-	if prefix == "" {
-		prefix = "auto"
-	}
-	name := prefix + "-" + time.Now().UTC().Format("20060102-150405")
-	snap, err := d.host.CreateSnapshot(ctx, sh.Name, sh.Path, name)
+	stem := jobSnapshotStem(s.Prefix, jobID)
+	snap, err := d.host.CreateSnapshot(ctx, sh.Name, sh.Path, stem+time.Now().UTC().Format(snapTimeLayout))
 	if err != nil {
 		return "", err
 	}
 	_, _ = fmt.Fprintf(logOut, "Created %s snapshot %s for share %s\n", snap.Backend, snap.Name, sh.Name)
 	pruned := 0
 	if s.KeepCount > 0 {
-		list, err := d.host.ListSnapshots(ctx, sh.Name, sh.Path)
-		if err == nil && len(list) > s.KeepCount {
-			for _, old := range list[s.KeepCount:] {
-				if d.host.DeleteSnapshot(ctx, sh.Name, sh.Path, old.Name) == nil {
-					pruned++
-					_, _ = fmt.Fprintf(logOut, "Pruned old snapshot %s\n", old.Name)
-				}
+		list, err := d.host.ListSnapshots(ctx, sh.Name, sh.Path) // newest first
+		if err != nil {
+			return "", fmt.Errorf("created %s, but could not list snapshots to prune old ones: %w", snap.Name, err)
+		}
+		kept := 0
+		for _, old := range list {
+			if !ownsSnapshot(stem, old.Name) {
+				continue
 			}
+			if kept < s.KeepCount {
+				kept++
+				continue
+			}
+			if err := d.host.DeleteSnapshot(ctx, sh.Name, sh.Path, old.Name); err != nil {
+				_, _ = fmt.Fprintf(logOut, "Could not prune old snapshot %s: %v\n", old.Name, err)
+				continue
+			}
+			pruned++
+			_, _ = fmt.Fprintf(logOut, "Pruned old snapshot %s\n", old.Name)
 		}
 	}
 	return fmt.Sprintf("Created %s (pruned %d)", snap.Name, pruned), nil

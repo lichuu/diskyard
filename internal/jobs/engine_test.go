@@ -48,7 +48,7 @@ func newTestJobsEnv(t *testing.T) (*jobs.Engine, *store.Store, *driver.MockHost,
 	_, _, err = st.SaveShare(context.Background(), host, domain.Share{
 		Name: "media",
 		Path: "/srv/media",
-		SMB:  domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		SMB:  domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic, RecycleBin: true},
 	}, true)
 	if err != nil {
 		t.Fatalf("seed media share: %v", err)
@@ -342,9 +342,9 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 		t.Fatalf("put secret: %v", err)
 	}
 
-	// Pre-create extra snapshots on media so snap.create's keepCount=2 actually prunes!
-	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "extra-old-1")
-	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "extra-old-2")
+	// Old snapshots of the job itself, so that keepCount=2 has something to prune.
+	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "hourly-drv-snap-20260101-000000")
+	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "hourly-drv-snap-20260101-010000")
 
 	testJobs := []struct {
 		job         domain.Job
@@ -356,7 +356,7 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 				ID: "drv-snap", Name: "Snap Media", Kind: "snap.create", Schedule: "0 2 * * *", Enabled: true,
 				Spec: json.RawMessage(`{"shareName":"media","prefix":"hourly","keepCount":2}`),
 			},
-			wantSummary: "Created hourly-",
+			wantSummary: "Created hourly-drv-snap-",
 			wantLog:     "Pruned old snapshot",
 		},
 		{
@@ -439,12 +439,166 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 		})
 	}
 
-	// Verify snap.create actually enforced KeepCount=2 on mock host
-	snaps, err := host.ListSnapshots(ctx, "media", "/srv/media")
+	// keepCount=2 left the job two of its own snapshots, beside the two the
+	// mock host started with.
+	own := 0
+	for name := range snapshotNames(t, host) {
+		if strings.HasPrefix(name, "hourly-drv-snap-") {
+			own++
+		}
+	}
+	if own != 2 {
+		t.Fatalf("expected snap.create keepCount=2 to leave 2 of its snapshots, got %d", own)
+	}
+	if all := snapshotNames(t, host); len(all) != 4 {
+		t.Fatalf("expected the mock host's two daily snapshots to be left alone, have %v", all)
+	}
+}
+
+// runJobOK triggers a job, waits for it and returns the name of the snapshot
+// its summary says it created.
+func runJobOK(t *testing.T, eng *jobs.Engine, st *store.Store, jobID string) string {
+	t.Helper()
+	run, err := eng.Trigger(context.Background(), jobID, "manual")
+	if err != nil {
+		t.Fatalf("trigger %s: %v", jobID, err)
+	}
+	fin := waitForRunFinish(t, st, jobID, run.ID)
+	if fin.Status != "ok" {
+		t.Fatalf("job %s finished %s: %s", jobID, fin.Status, fin.Summary)
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(fin.Summary, "Created "), " ")
+	return name
+}
+
+func snapshotNames(t *testing.T, host *driver.MockHost) map[string]bool {
+	t.Helper()
+	list, err := host.ListSnapshots(context.Background(), "media", "/srv/media")
 	if err != nil {
 		t.Fatalf("ListSnapshots: %v", err)
 	}
-	if len(snaps) != 2 {
-		t.Fatalf("expected snap.create keepCount=2 to leave 2 snapshots, got %d", len(snaps))
+	names := make(map[string]bool, len(list))
+	for _, s := range list {
+		names[s.Name] = true
+	}
+	return names
+}
+
+// A snapshot job's retention deletes only snapshots that job made. Snapshots
+// taken by hand, replication's repl-* snapshots (the next incremental send
+// needs them) and another snapshot job's snapshots all outlive it.
+func TestSnapshotRetentionOnlyPrunesItsOwnSnapshots(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	ctx := context.Background()
+
+	// Not made by any snapshot job. The mock host also starts with two
+	// "daily-<date>" snapshots of media.
+	foreign := []string{"before-upgrade", "repl-20260101-000000", "auto-by-hand", "auto-20260101-000000"}
+	for _, n := range foreign {
+		if _, err := host.CreateSnapshot(ctx, "media", "/srv/media", n); err != nil {
+			t.Fatalf("create %s: %v", n, err)
+		}
+	}
+	for n := range snapshotNames(t, host) {
+		if !slicesContains(foreign, n) {
+			foreign = append(foreign, n)
+		}
+	}
+	if len(foreign) != 6 {
+		t.Fatalf("expected 6 snapshots before any job ran, got %v", foreign)
+	}
+
+	// Two jobs on the same share with the same prefix, as the console makes
+	// them by default, and different retention.
+	for id, keep := range map[string]int{"keep-one": 1, "keep-three": 3} {
+		job := domain.Job{ID: id, Name: id, Kind: "snap.create", Enabled: true,
+			Spec: json.RawMessage(fmt.Sprintf(`{"shareName":"media","prefix":"auto","keepCount":%d}`, keep))}
+		if err := eng.ValidateJob(job); err != nil {
+			t.Fatalf("validate %s: %v", id, err)
+		}
+		if err := st.UpsertJob(ctx, job); err != nil {
+			t.Fatalf("upsert %s: %v", id, err)
+		}
+	}
+
+	requireForeign := func(when string) {
+		t.Helper()
+		have := snapshotNames(t, host)
+		for _, n := range foreign {
+			if !have[n] {
+				t.Fatalf("%s: retention deleted %q, which no snapshot job made (left: %v)", when, n, have)
+			}
+		}
+	}
+
+	first := runJobOK(t, eng, st, "keep-one")
+	requireForeign("after keep-one's first run")
+	other := runJobOK(t, eng, st, "keep-three")
+	requireForeign("after keep-three's first run")
+	if first == other {
+		t.Fatalf("two jobs gave their snapshots the same name %q", first)
+	}
+
+	// Snapshot names carry a one-second timestamp.
+	time.Sleep(1100 * time.Millisecond)
+	second := runJobOK(t, eng, st, "keep-one")
+	requireForeign("after keep-one's second run")
+	have := snapshotNames(t, host)
+	if have[first] || !have[second] {
+		t.Fatalf("keep-one keeps 1: expected %q pruned and %q kept, have %v", first, second, have)
+	}
+	if !have[other] {
+		t.Fatalf("keep-one pruned %q, which belongs to keep-three (have %v)", other, have)
+	}
+	if len(have) != len(foreign)+2 {
+		t.Fatalf("expected %d snapshots, have %v", len(foreign)+2, have)
+	}
+}
+
+func slicesContains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSnapshotJobRejectsAPrefixThatCannotNameASnapshot(t *testing.T) {
+	eng, _, _, _ := newTestJobsEnv(t)
+	for _, prefix := range []string{"has space", "a/b", "-dash-first", "a@b", strings.Repeat("x", 40)} {
+		spec, _ := json.Marshal(map[string]any{"shareName": "media", "prefix": prefix})
+		if err := eng.ValidateJob(domain.Job{Name: "s", Kind: "snap.create", Spec: spec}); err == nil {
+			t.Errorf("prefix %q was accepted", prefix)
+		}
+	}
+}
+
+// The recycle job empties Samba's recycle bin. On a share that has no
+// recycle bin, a .recycle folder is the user's own data.
+func TestRecyclePruneRefusesAShareWithoutARecycleBin(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	ctx := context.Background()
+	if err := host.CreateFolder(ctx, []string{"/srv"}, "/srv/plain", "root", "users", "0775"); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+	if _, _, err := st.SaveShare(ctx, host, domain.Share{
+		Name: "plain", Path: "/srv/plain",
+		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+	}, true); err != nil {
+		t.Fatalf("save share: %v", err)
+	}
+	job := domain.Job{ID: "prune-plain", Name: "prune", Kind: "recycle.prune", Enabled: true,
+		Spec: json.RawMessage(`{"shareName":"plain","olderThanDays":14}`)}
+	if err := st.UpsertJob(ctx, job); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	run, err := eng.Trigger(ctx, job.ID, "manual")
+	if err != nil {
+		t.Fatalf("trigger: %v", err)
+	}
+	fin := waitForRunFinish(t, st, job.ID, run.ID)
+	if fin.Status != "failed" || !strings.Contains(fin.Summary, "no recycle bin") {
+		t.Fatalf("expected the job to refuse a share without a recycle bin, got %s: %s", fin.Status, fin.Summary)
 	}
 }
