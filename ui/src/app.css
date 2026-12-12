@@ -256,8 +256,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   width: calc(100vw - 36px);
   pointer-events: none;
 }
+/* On a phone the bottom of the screen is where the buttons are: a message
+   there blocks the next tap. Show it at the top instead. */
+@media (max-width: 959px) {
+  .toast-region { top: 12px; bottom: auto; right: 12px; width: calc(100vw - 24px); }
+}
 .toast {
   pointer-events: auto;
+  cursor: pointer;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
