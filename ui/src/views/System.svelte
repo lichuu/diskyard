@@ -1,8 +1,15 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
-  import { buildAlertRouteConfig } from '../lib/helpers';
-  import { exportConfigBundle, importConfigBundle } from '../lib/recovery';
+  import { buildAlertRouteConfig, urlBase64ToUint8Array } from '../lib/helpers';
+  import {
+    deletePushSubscription,
+    exportConfigBundle,
+    getVapidPublicKey,
+    importConfigBundle,
+    savePushSubscription,
+    sendTestPush,
+  } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
@@ -54,6 +61,127 @@
   let importFileName = $state('');
   let importFileText = $state('');
   let redactedSecretsNote = $state<string[]>([]);
+
+  // Browser & phone Web Push for this device
+  const pushSupported =
+    typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  let pushPermission = $state<NotificationPermission>(pushSupported ? Notification.permission : 'default');
+  let pushSubscribed = $state(false);
+  let pushBusy = $state('');
+  let pushNote = $state('');
+
+  async function pushRegistration(): Promise<ServiceWorkerRegistration | undefined> {
+    return navigator.serviceWorker.getRegistration('/');
+  }
+
+  async function refreshPushState() {
+    if (!pushSupported) return;
+    pushPermission = Notification.permission;
+    try {
+      const reg = await pushRegistration();
+      pushSubscribed = Boolean(await reg?.pushManager.getSubscription());
+    } catch {
+      pushSubscribed = false;
+    }
+  }
+
+  function sameKey(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+    if (!a || a.byteLength !== b.byteLength) return false;
+    const av = new Uint8Array(a);
+    return av.every((v, i) => v === b[i]);
+  }
+
+  async function enablePush() {
+    if (!pushSupported) return;
+    if (!window.isSecureContext) {
+      toast.err('Push notifications need the console to be served over HTTPS (or localhost).');
+      return;
+    }
+    pushBusy = 'enable';
+    pushNote = '';
+    try {
+      const permission = await Notification.requestPermission();
+      pushPermission = permission;
+      if (permission !== 'granted') {
+        throw new Error('Notifications are blocked for this site. Allow them in your browser settings and try again.');
+      }
+      const keyRes = await getVapidPublicKey();
+      if (keyRes.error || !keyRes.data?.publicKey) {
+        throw new Error(keyRes.error ?? 'Server did not return a VAPID public key.');
+      }
+      const applicationServerKey = urlBase64ToUint8Array(keyRes.data.publicKey);
+      await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      // A subscription made with an older server key can never be delivered to.
+      if (sub && !sameKey(sub.options.applicationServerKey, applicationServerKey)) {
+        await sub.unsubscribe();
+        sub = null;
+      }
+      sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+      const saveRes = await savePushSubscription(sub.toJSON());
+      if (saveRes.error) {
+        await sub.unsubscribe().catch(() => false);
+        throw new Error(saveRes.error);
+      }
+      pushSubscribed = true;
+      toast.ok('Push notifications enabled on this device.');
+    } catch (e) {
+      const text = e instanceof Error ? e.message : String(e);
+      pushNote = text;
+      toast.err(text);
+      await refreshPushState();
+    } finally {
+      pushBusy = '';
+    }
+  }
+
+  async function disablePush() {
+    if (!pushSupported) return;
+    pushBusy = 'disable';
+    pushNote = '';
+    try {
+      const reg = await pushRegistration();
+      const sub = await reg?.pushManager.getSubscription();
+      if (sub) {
+        const endpoint = sub.endpoint;
+        await sub.unsubscribe();
+        const res = await deletePushSubscription(endpoint);
+        if (res.error) throw new Error(`Unsubscribed locally, but the server could not forget this device: ${res.error}`);
+      }
+      pushSubscribed = false;
+      toast.ok('Push notifications disabled on this device.');
+    } catch (e) {
+      const text = e instanceof Error ? e.message : String(e);
+      pushNote = text;
+      toast.err(text);
+      await refreshPushState();
+    } finally {
+      pushBusy = '';
+    }
+  }
+
+  async function testPush() {
+    pushBusy = 'test';
+    pushNote = '';
+    const res = await sendTestPush();
+    pushBusy = '';
+    if (res.error || !res.data) {
+      pushNote = res.error ?? 'Test push failed.';
+      toast.err(pushNote);
+      return;
+    }
+    const { sent, pruned, failed, detail } = res.data;
+    if (sent + pruned + failed === 0) {
+      pushNote = 'No devices are subscribed for your account yet. Enable push on this device first.';
+      toast.info(pushNote);
+      return;
+    }
+    const summary = `Test push: ${sent} sent${pruned ? `, ${pruned} expired removed` : ''}${failed ? `, ${failed} failed` : ''}.`;
+    pushNote = failed && detail ? `${summary} ${detail}` : summary;
+    if (failed) toast.err(summary);
+    else toast.ok(summary);
+  }
 
   let arEndpointMeta = $derived.by(() => {
     switch (arKind) {
@@ -369,7 +497,10 @@
     const topic = liveTopic;
     if (seenTick === -1) {
       seenTick = tick;
-      untrack(() => void load(false));
+      untrack(() => {
+        void load(false);
+        void refreshPushState();
+      });
       return;
     }
     if (tick !== seenTick) {
@@ -493,6 +624,49 @@
             {/each}
           </tbody>
         </table>
+      {/if}
+    </div>
+    <div class="card stack push-card">
+      <div class="between">
+        <h2 style="margin: 0;">Browser &amp; Phone Push Notifications</h2>
+        {#if !pushSupported}
+          <span class="badge">Not supported</span>
+        {:else if pushPermission === 'denied'}
+          <span class="badge bad">Blocked</span>
+        {:else if pushSubscribed}
+          <span class="badge ok">On for this device</span>
+        {:else}
+          <span class="badge">Off</span>
+        {/if}
+      </div>
+      {#if !pushSupported}
+        <p class="muted" style="margin: 0;">
+          This browser cannot receive Web Push. On iPhone and iPad, add diskyard to the Home Screen first, then open it from there.
+        </p>
+      {:else}
+        <p class="muted" style="margin: 0;">
+          Get alerts on this browser or phone even when the console is closed. Each device you enable receives every alert.
+        </p>
+        {#if pushPermission === 'denied'}
+          <p class="muted" style="margin: 0;">Notifications are blocked for this site; allow them in your browser's site settings.</p>
+        {/if}
+        <div class="row">
+          {#if pushSubscribed}
+            <button class="btn sm" onclick={disablePush} disabled={pushBusy !== ''}>
+              {pushBusy === 'disable' ? 'Disabling…' : 'Disable Push'}
+            </button>
+          {:else}
+            <button class="btn primary sm" onclick={enablePush} disabled={pushBusy !== '' || pushPermission === 'denied'}>
+              {pushBusy === 'enable' ? 'Enabling…' : 'Enable Push on This Device'}
+            </button>
+          {/if}
+          <button class="btn sm" onclick={testPush} disabled={pushBusy !== ''}>
+            {pushBusy === 'test' ? 'Sending…' : 'Send Test Push'}
+          </button>
+        </div>
+      {/if}
+      {#if pushNote}
+        <div class="muted" style="font-size: 12.5px;">{pushNote}</div>
       {/if}
     </div>
     <div class="grid-2">

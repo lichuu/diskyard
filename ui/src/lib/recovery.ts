@@ -262,3 +262,109 @@ export function setMyShareAccountPassword(password: string): Promise<ApiResult<S
     body: JSON.stringify({ password }),
   });
 }
+
+// --- Browser & phone Web Push ---
+
+export interface PushSubscriptionRecord {
+  id: string;
+  actor: string;
+  endpoint: string;
+  userAgent?: string;
+  createdAt?: string;
+}
+
+export interface PushTestReport {
+  sent: number;
+  pruned: number;
+  failed: number;
+  detail?: string;
+}
+
+export function getVapidPublicKey(): Promise<ApiResult<{ publicKey: string }>> {
+  return requestJson<{ publicKey: string }>('/api/v1/push/vapid-public-key', { method: 'GET' });
+}
+
+export function savePushSubscription(sub: PushSubscriptionJSON): Promise<ApiResult<PushSubscriptionRecord>> {
+  return requestJson<PushSubscriptionRecord>('/api/v1/push/subscribe', {
+    method: 'POST',
+    body: JSON.stringify({
+      endpoint: sub.endpoint,
+      keys: { p256dh: sub.keys?.p256dh ?? '', auth: sub.keys?.auth ?? '' },
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
+    }),
+  });
+}
+
+export function deletePushSubscription(endpoint: string): Promise<ApiResult<{ ok: boolean; removed: boolean }>> {
+  return requestJson<{ ok: boolean; removed: boolean }>('/api/v1/push/subscribe', {
+    method: 'DELETE',
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
+export function sendTestPush(): Promise<ApiResult<PushTestReport>> {
+  return requestJson<PushTestReport>('/api/v1/push/test', { method: 'POST' });
+}
+
+// --- SSH pull backups: host key pinning and connection test ---
+
+export interface SSHHostKeyEntry {
+  host: string;
+  port: number;
+  keyType: string;
+  publicKey: string;
+  fingerprint: string;
+  line: string;
+  trusted: boolean;
+}
+
+export interface SSHHostKeyScanResponse {
+  host: string;
+  port: number;
+  knownHostsPath?: string;
+  keys: SSHHostKeyEntry[];
+}
+
+export interface SSHHostKeyTrustResponse {
+  ok: boolean;
+  knownHostsPath: string;
+  key: SSHHostKeyEntry;
+}
+
+export interface SSHTestResult {
+  ok: boolean;
+  latencyMs: number;
+  remoteReadable: boolean;
+  detail: string;
+}
+
+export function scanSSHHostKey(sshHost: string, port: number): Promise<ApiResult<SSHHostKeyScanResponse>> {
+  return requestJson<SSHHostKeyScanResponse>('/api/v1/backups/ssh/hostkey/scan', {
+    method: 'POST',
+    body: JSON.stringify({ sshHost, port }),
+  });
+}
+
+export function trustSSHHostKey(
+  sshHost: string,
+  port: number,
+  keyLine: string,
+  fingerprint: string,
+): Promise<ApiResult<SSHHostKeyTrustResponse>> {
+  return requestJson<SSHHostKeyTrustResponse>('/api/v1/backups/ssh/hostkey/trust', {
+    method: 'POST',
+    body: JSON.stringify({ sshHost, port, keyLine, fingerprint }),
+  });
+}
+
+export function testSSHConnection(body: {
+  sshHost: string;
+  port: number;
+  remotePath: string;
+  privateKeyPem?: string;
+}): Promise<ApiResult<SSHTestResult>> {
+  return requestJson<SSHTestResult>('/api/v1/backups/ssh/test', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}

@@ -130,6 +130,13 @@ export interface JobSpecInput {
   watchRepo?: string;
   watchMaxAgeHours?: number;
   watchSecretName?: string;
+  pullSshHost?: string;
+  pullPort?: number;
+  pullRemotePath?: string;
+  pullDestSubdir?: string;
+  pullExcludes?: string;
+  pullBandwidthKbps?: number;
+  pullDelete?: boolean;
 }
 
 export type JobSpecResult =
@@ -311,8 +318,51 @@ export function extractResticRepos(jobs: ReadonlyArray<JobLike>): ResticRepoSugg
   return Array.from(byRepo.entries()).map(([repo, jobNames]) => ({ repo, jobNames }));
 }
 
+/** Client-side mirror of the server's `[user@]host` check for SSH pulls. */
+export function sshHostError(raw: string): string {
+  const host = raw.trim();
+  if (!host) return 'SSH host is required (e.g. backup@nas.local).';
+  if (host.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(host)) {
+    return 'SSH host cannot start with "-" or contain spaces.';
+  }
+  const at = host.split('@');
+  if (at.length > 2 || at.some((p) => !p)) return 'SSH host must look like user@host.';
+  const name = at[at.length - 1];
+  if (at.length === 2 && !/^[A-Za-z_][A-Za-z0-9._-]{0,63}$/.test(at[0])) return 'Invalid SSH username.';
+  if (!/^(\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*|[A-Za-z0-9.-]+)$/.test(name) || name.startsWith('-')) {
+    return 'Invalid SSH host name or address.';
+  }
+  return '';
+}
+
+function remotePathError(p: string): string {
+  if (!p.startsWith('/')) return 'Remote path must be absolute (start with "/").';
+  if (/[\s\x00-\x1f\x7f;&|`$(){}\[\]<>*?!~#\\'"%]/.test(p)) {
+    return 'Remote path cannot contain spaces or shell characters.';
+  }
+  if (p.replace(/\/+$/, '').split('/').slice(1).some((seg) => !seg || seg === '.' || seg === '..')) {
+    return 'Remote path must be a clean absolute path.';
+  }
+  return '';
+}
+
 /**
- * Build and validate the job `spec` payload for all 7 diskyard v2 job drivers.
+ * Decode a base64url VAPID public key into the bytes
+ * `pushManager.subscribe({ applicationServerKey })` expects.
+ */
+export function urlBase64ToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
+  const clean = base64Url.trim();
+  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+  const b64 = padded.replace(/-/g, '+').replace(/_/g, '/');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) throw new Error('VAPID key is not valid base64url.');
+  const bin = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Build and validate the job `spec` payload for the diskyard v2 job drivers.
  */
 export function buildJobSpec(
   input: JobSpecInput,
@@ -482,6 +532,52 @@ export function buildJobSpec(
       };
       const secretName = (input.watchSecretName ?? '').trim();
       if (secretName) spec.secretName = secretName;
+      return { ok: true, spec };
+    }
+
+    case 'backup.pull.ssh': {
+      const sshHost = (input.pullSshHost ?? '').trim();
+      const hostErr = sshHostError(sshHost);
+      if (hostErr) return { ok: false, error: hostErr };
+      const port = Number(input.pullPort ?? 22);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return { ok: false, error: 'SSH port must be a whole number between 1 and 65535.' };
+      }
+      const remotePath = (input.pullRemotePath ?? '').trim();
+      const remoteErr = remotePathError(remotePath);
+      if (remoteErr) return { ok: false, error: remoteErr };
+      const shareName = (input.shareName ?? '').trim();
+      const sharePath = resolveSharePath(shares, shareName).replace(/\/+$/, '');
+      if (!sharePath) {
+        return { ok: false, error: 'Select the share that receives the pulled files.' };
+      }
+      const subdir = (input.pullDestSubdir ?? '').trim().replace(/^\/+|\/+$/g, '');
+      if (subdir && subdir.split('/').some((seg) => !seg || seg === '.' || seg === '..')) {
+        return { ok: false, error: 'Destination folder must be a plain path inside the share (no "..").' };
+      }
+      if (/[\x00-\x1f\x7f]/.test(subdir)) {
+        return { ok: false, error: 'Destination folder cannot contain control characters.' };
+      }
+      const excludes = (input.pullExcludes ?? '')
+        .split(/[\n,]/)
+        .map((e) => e.trim())
+        .filter(Boolean);
+      if (excludes.some((e) => e.startsWith('-'))) {
+        return { ok: false, error: 'Exclude patterns cannot start with "-".' };
+      }
+      const bandwidth = Number(input.pullBandwidthKbps ?? 0);
+      if (!Number.isFinite(bandwidth) || bandwidth < 0) {
+        return { ok: false, error: 'Bandwidth limit must be 0 (unlimited) or more KB/s.' };
+      }
+      const spec: Record<string, unknown> = {
+        sshHost,
+        port,
+        remotePath,
+        destPath: subdir ? `${sharePath}/${subdir}` : sharePath,
+      };
+      if (input.pullDelete) spec.delete = true;
+      if (bandwidth > 0) spec.bandwidthKbps = Math.floor(bandwidth);
+      if (excludes.length > 0) spec.excludes = excludes;
       return { ok: true, spec };
     }
 
