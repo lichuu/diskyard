@@ -83,6 +83,10 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkPathInsidePolicy(req.SharePath); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	res, err := s.Host.ListSnapshots(r.Context(), req.ShareName, req.SharePath)
 	writeRPCResp(w, res, err)
 }
@@ -92,6 +96,10 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkPathInsidePolicy(req.SharePath); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	res, err := s.Host.CreateSnapshot(r.Context(), req.ShareName, req.SharePath, req.SnapName)
 	writeRPCResp(w, res, err)
 }
@@ -99,6 +107,10 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	var req snapReq
 	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkPathInsidePolicy(req.SharePath); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
 	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.DeleteSnapshot(r.Context(), req.ShareName, req.SharePath, req.SnapName))
@@ -130,6 +142,10 @@ func (s *Server) handleRunCloudMirror(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkPathInsidePolicy(req.SrcPath); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	var buf bytes.Buffer
 	sum, err := s.Host.RunCloudMirror(r.Context(), req.SrcPath, req.RemoteName, req.DestPath, req.MaxDelete, req.DryRun, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
@@ -139,6 +155,12 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 	var req resticBackupReq
 	if !decodeReq(w, r, &req) {
 		return
+	}
+	for _, p := range req.Paths {
+		if err := s.checkPathInsidePolicy(p); err != nil {
+			writeRPCErr(w, http.StatusForbidden, err)
+			return
+		}
 	}
 	var buf bytes.Buffer
 	sum, err := s.Host.RunResticBackup(r.Context(), req.JobID, req.Repo, req.Password, req.Paths, req.KeepDaily, req.KeepWeekly, &buf)
@@ -159,6 +181,10 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkPathInsidePolicy(req.Req.TargetDir); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	var buf bytes.Buffer
 	sum, err := s.Host.RestoreBackup(r.Context(), req.Req, req.Password, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
@@ -167,6 +193,10 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
 	var req replRunReq
 	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkPathInsidePolicy(req.SharePath); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
 	var buf bytes.Buffer
@@ -179,12 +209,20 @@ func (s *Server) handleMountRemote(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkMountInsidePolicy(req.Mount.Mountpoint); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.MountRemote(r.Context(), req.Mount, req.Password))
 }
 
 func (s *Server) handleUnmountRemote(w http.ResponseWriter, r *http.Request) {
 	var req pathOnlyReq
 	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkMountInsidePolicy(req.Path); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
 	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.UnmountRemote(r.Context(), req.Path))
@@ -216,7 +254,7 @@ func (s *Server) handleInspectImport(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	res, err := s.Host.InspectImportableShares(r.Context(), req.Config, req.Shares)
+	res, err := s.Host.InspectImportableShares(r.Context(), s.enforceConfig(req.Config), req.Shares)
 	writeRPCResp(w, res, err)
 }
 

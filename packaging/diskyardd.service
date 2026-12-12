@@ -1,21 +1,24 @@
 [Unit]
 Description=diskyardd: privileged Linux host agent (Unix socket only)
-After=local-fs.target zfs.target
+After=local-fs.target network-online.target zfs.target
 Before=diskyard-web.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/diskyardd --socket /run/diskyard/agent.sock --allow-user _diskyard
+ExecStart=/usr/local/bin/diskyardd --socket /run/diskyard/agent.sock --allow-user _diskyard --policy /etc/diskyard/agent.json
 Restart=on-failure
 RuntimeDirectory=diskyard
 RuntimeDirectoryMode=0750
 
-# No HTTP listener, no internet access, no browser/MCP input parsing.
-# Communicates solely over /run/diskyard/agent.sock with SO_PEERCRED UID verification.
-PrivateNetwork=yes
-RestrictAddressFamilies=AF_UNIX
+# No HTTP listener and no untrusted browser input parsing.
+# Communicates solely over /run/diskyard/agent.sock with SO_PEERCRED UID verification,
+# enforcing its own root-owned policy (/etc/diskyard/agent.json).
+#
+# Intentionally NO PrivateNetwork (needed for restic to S3/B2, rclone, SSH replication,
+# and SMB/NFS remote mounts) and NO PrivateTmp / mount namespace (ZFS datasets and
+# remote mounts must be visible in the host mount namespace for Samba and NFS).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 NoNewPrivileges=yes
-PrivateTmp=yes
 ProtectHome=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes

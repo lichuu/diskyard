@@ -64,6 +64,7 @@ h2 { font-size: 15px; margin: 0 0 12px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; }
 .stat-val { font-size: 26px; font-weight: 700; margin-top: 4px; }
 
+.table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
@@ -286,4 +287,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .sidebar { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 10px; }
   .brand, .sidebar-foot, .palette-trigger { display: none; }
   .main { padding: 18px 14px; }
+  .grid-2 { grid-template-columns: 1fr; }
+  .table-wrap table { min-width: 560px; }
 }

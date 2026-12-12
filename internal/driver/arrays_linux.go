@@ -840,8 +840,10 @@ func inspectSnapRAIDPool(ctx context.Context, conf snapRAIDConf, env snapRAIDEnv
 	return pool, problems, true
 }
 
-// inspectSnapRAIDAndMergerFS reads real SnapRAID (/etc/snapraid.conf + snapraid status)
-// and mergerfs (/proc/mounts + /etc/fstab fuse.mergerfs + unix.Statfs) arrays on Linux.
+// inspectSnapRAIDAndMergerFS reads SnapRAID (/etc/snapraid.conf + stat/mount
+// checks, deliberately NOT running `snapraid status` during storage reads so
+// multi-GB content files are never loaded on UI polls) and mergerfs
+// (/proc/mounts + /etc/fstab fuse.mergerfs + unix.Statfs) arrays on Linux.
 func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.StorageReport) {
 	// 1. SnapRAID (/etc/snapraid.conf)
 	if raw, err := os.ReadFile(snapRAIDConfPath); err == nil {
@@ -851,10 +853,6 @@ func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.
 			stat:         os.Stat,
 			checkMounted: isSeparateMount,
 			hasTool:      hasSnapRAID,
-			runStatus: func(ctx context.Context) (string, int, error) {
-				out, _, code, err := runTool(ctx, "snapraid", []string{"status"}, "")
-				return out, code, err
-			},
 		})
 		if ok {
 			rep.Pools = append(rep.Pools, pool)

@@ -332,3 +332,96 @@ func TestBuildStoragePlan(t *testing.T) {
 		}
 	})
 }
+
+func TestSecurityInputValidation(t *testing.T) {
+	t.Parallel()
+
+	// 1. SSH host validation blocks option injection (-oProxyCommand=...)
+	for _, bad := range []string{
+		"", "-oProxyCommand=id", "root@-oProxyCommand=id", "host;id",
+		"host name", "user@host\nfoo", "a@b@c", "-v", "host/path",
+	} {
+		if err := ValidateSSHHost(bad); err == nil {
+			t.Errorf("ValidateSSHHost(%q) should fail", bad)
+		}
+	}
+	for _, good := range []string{
+		"nas2.local", "root@nas2.example.com", "backup@192.0.2.10", "10.0.0.5", "backup@[2001:db8::1]",
+	} {
+		if err := ValidateSSHHost(good); err != nil {
+			t.Errorf("ValidateSSHHost(%q) unexpected error: %v", good, err)
+		}
+	}
+
+	// 2. ZFS dataset validation blocks flags and traversal
+	for _, bad := range []string{"", "-F", "tank/../etc", "/tank/ds", "tank/ds@snap", "tank;id"} {
+		if err := ValidateZFSDataset(bad); err == nil {
+			t.Errorf("ValidateZFSDataset(%q) should fail", bad)
+		}
+	}
+	for _, good := range []string{"tank/backups", "pool0/media/photos_2026", "rpool"} {
+		if err := ValidateZFSDataset(good); err != nil {
+			t.Errorf("ValidateZFSDataset(%q) unexpected error: %v", good, err)
+		}
+	}
+
+	// 3. Mount options allowlist blocks credentials=/etc/shadow, suid, arbitrary flags
+	for _, bad := range []string{
+		"credentials=/etc/shadow", "suid", "dev", "ro,credentials=/root/.pw",
+		"vers=1.0", "file_mode=07777", "foo=bar", "-o", "ro\nrw",
+	} {
+		if _, err := ValidateMountOptions("smb", bad); err == nil {
+			t.Errorf("ValidateMountOptions(smb, %q) should fail", bad)
+		}
+	}
+	if opts, err := ValidateMountOptions("smb", "ro,vers=3.11,uid=1000,gid=100,file_mode=0640,dir_mode=0750"); err != nil || len(opts) != 6 {
+		t.Errorf("valid SMB mount options rejected: opts=%v err=%v", opts, err)
+	}
+	if opts, err := ValidateMountOptions("nfs", "ro,soft,noatime,vers=4.2,rsize=1048576"); err != nil || len(opts) != 5 {
+		t.Errorf("valid NFS mount options rejected: opts=%v err=%v", opts, err)
+	}
+
+	// 4. Mount source validation
+	if err := ValidateMountSource("smb", "//nas2.local/media"); err != nil {
+		t.Errorf("valid SMB source rejected: %v", err)
+	}
+	if err := ValidateMountSource("smb", "-o"); err == nil {
+		t.Error("expected flag-like SMB source to fail")
+	}
+	if err := ValidateMountSource("nfs", "192.0.2.50:/srv/archive"); err != nil {
+		t.Errorf("valid NFS source rejected: %v", err)
+	}
+	if err := ValidateMountSource("nfs", "192.0.2.50:/srv/../etc"); err == nil {
+		t.Error("expected path traversal NFS source to fail")
+	}
+
+	// 5. Cloud remote validation blocks disallowed providers and command-execution keys
+	if err := ValidateCloudRemote(domain.CloudRemote{
+		Name: "b2main", Provider: "b2", Options: map[string]string{"account": "12345"},
+	}); err != nil {
+		t.Errorf("valid B2 cloud remote rejected: %v", err)
+	}
+	if err := ValidateCloudRemote(domain.CloudRemote{
+		Name: "evil", Provider: "sftp", Options: map[string]string{"ssh": "sh -c id"},
+	}); err == nil {
+		t.Error("expected disallowed rclone option 'ssh' to be rejected")
+	}
+	if err := ValidateCloudRemote(domain.CloudRemote{
+		Name: "evil2", Provider: "alias",
+	}); err == nil {
+		t.Error("expected disallowed cloud provider 'alias' to be rejected")
+	}
+}
+
+func TestFindLatestCommonSnapshot(t *testing.T) {
+	t.Parallel()
+
+	local := []string{"repl-1", "repl-2", "repl-3", "repl-4"}
+	remote := []string{"repl-1", "repl-2"}
+	if got := findLatestCommonSnapshot(local, remote, "repl-4"); got != "repl-2" {
+		t.Fatalf("got %q, want repl-2", got)
+	}
+	if got := findLatestCommonSnapshot(local, []string{"other"}, "repl-4"); got != "" {
+		t.Fatalf("got %q, want empty", got)
+	}
+}

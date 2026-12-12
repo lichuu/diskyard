@@ -68,14 +68,14 @@
     {
       id: 'nav-protection',
       label: 'Protection',
-      description: 'Unified jobs, ZFS/Btrfs snapshots, cloud remotes, and restic restore',
+      description: 'Scheduled jobs, ZFS/Btrfs snapshots, cloud remotes, and restic restore',
       keywords: ['jobs', 'backup', 'restic', 'restore', 'snapshots', 'rclone', 'cloud', 'scrub'],
       run: () => { section = 'protection'; },
     },
     {
       id: 'nav-system',
       label: 'System',
-      description: 'Unified config, OIDC, alerts, API keys & MCP, and audit log',
+      description: 'Server settings, OIDC, alerts, API keys & MCP, and audit log',
       keywords: ['config', 'settings', 'oidc', 'alerts', 'keys', 'mcp', 'audit'],
       run: () => { section = 'system'; },
     },

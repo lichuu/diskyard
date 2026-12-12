@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -752,9 +753,208 @@ func (h *LinuxHost) ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote,
 	return res, nil
 }
 
-func (h *LinuxHost) SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error {
+var (
+	sshUserRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
+	sshHostLabelRe  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+	zfsDatasetRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
+	smbSourceRe     = regexp.MustCompile(`^//[A-Za-z0-9._:\[\]-]+/[^\s\x00-\x1f]+$`)
+	nfsSourceRe     = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]+:/[^\s\x00-\x1f]*$`)
+	mountVersRe     = regexp.MustCompile(`^(2\.0|2\.1|3|3\.0|3\.11|4|4\.0|4\.1|4\.2)$`)
+	mountDigitsRe   = regexp.MustCompile(`^[0-9]{1,9}$`)
+	mountIDRe       = regexp.MustCompile(`^[0-9]{1,7}$`)
+	mountModeRe     = regexp.MustCompile(`^0[0-7]{3}$`)
+	mountDomainRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
+	cloudOptionKeys = map[string]bool{
+		"provider":            true,
+		"access_key_id":       true,
+		"account":             true,
+		"endpoint":            true,
+		"region":              true,
+		"acl":                 true,
+		"storage_class":       true,
+		"location_constraint": true,
+		"force_path_style":    true,
+		"host":                true,
+		"port":                true,
+		"user":                true,
+		"url":                 true,
+		"vendor":              true,
+		"bearer_token":        true,
+		"bucket":              true,
+		"hard_delete":         true,
+		"chunk_size":          true,
+		"upload_cutoff":       true,
+		"no_check_bucket":     true,
+	}
+	cloudProviders = map[string]bool{
+		"s3":     true,
+		"b2":     true,
+		"sftp":   true,
+		"webdav": true,
+		"local":  true,
+	}
+	safeMountFlags = map[string]bool{
+		"ro": true, "rw": true, "soft": true, "hard": true,
+		"noatime": true, "nodiratime": true, "relatime": true,
+		"_netdev": true, "nofail": true, "nosuid": true, "nodev": true,
+		"noexec": true, "intr": true, "nolock": true, "tcp": true,
+		"udp": true, "nobrl": true, "mfsymlinks": true, "defaults": true,
+	}
+)
+
+// ValidateSSHHost ensures an SSH replication target is strictly [user@]hostname
+// or [user@]IP, never starting with '-' (blocking ssh -oProxyCommand=... injection).
+func ValidateSSHHost(raw string) error {
+	if raw == "" || strings.HasPrefix(raw, "-") || strings.ContainsAny(raw, " \t\r\n\x00;/\\|&$`'\"<>") {
+		return fmt.Errorf("invalid ssh host %q", raw)
+	}
+	hostPart := raw
+	if user, h, hasAt := strings.Cut(raw, "@"); hasAt {
+		if !sshUserRe.MatchString(user) || h == "" || strings.Contains(h, "@") {
+			return fmt.Errorf("invalid ssh user/host %q", raw)
+		}
+		hostPart = h
+	}
+	if strings.HasPrefix(hostPart, "-") {
+		return fmt.Errorf("invalid ssh host %q", raw)
+	}
+	ipCand := strings.TrimSuffix(strings.TrimPrefix(hostPart, "["), "]")
+	if _, err := netip.ParseAddr(ipCand); err == nil {
+		return nil
+	}
+	if !sshHostLabelRe.MatchString(hostPart) {
+		return fmt.Errorf("invalid ssh hostname %q", raw)
+	}
+	return nil
+}
+
+// ValidateZFSDataset ensures a ZFS dataset name is safe to pass to local or remote zfs.
+func ValidateZFSDataset(ds string) error {
+	if ds == "" || strings.HasPrefix(ds, "-") || strings.HasPrefix(ds, "/") || strings.HasSuffix(ds, "/") ||
+		strings.Contains(ds, "..") || strings.Contains(ds, "//") || !zfsDatasetRe.MatchString(ds) {
+		return fmt.Errorf("invalid ZFS dataset %q", ds)
+	}
+	return nil
+}
+
+// ValidateCloudRemote validates rclone remote provider and option keys/values
+// against a strict allowlist to block arbitrary rclone flags or command execution.
+func ValidateCloudRemote(remote domain.CloudRemote) error {
 	if !domain.RemoteNameRe.MatchString(remote.Name) {
 		return fmt.Errorf("invalid remote name %q", remote.Name)
+	}
+	if !cloudProviders[remote.Provider] {
+		return fmt.Errorf("unsupported cloud provider %q", remote.Provider)
+	}
+	for label, val := range map[string]string{"endpoint": remote.Endpoint, "region": remote.Region, "bucket": remote.Bucket} {
+		if val == "" {
+			continue
+		}
+		if strings.HasPrefix(val, "-") || strings.ContainsAny(val, "\x00\r\n") {
+			return fmt.Errorf("invalid cloud remote %s %q", label, val)
+		}
+	}
+	for k, v := range remote.Options {
+		if !cloudOptionKeys[k] {
+			return fmt.Errorf("disallowed cloud remote option %q", k)
+		}
+		if strings.HasPrefix(v, "-") || strings.ContainsAny(v, "\x00\r\n") {
+			return fmt.Errorf("invalid value for cloud remote option %q", k)
+		}
+	}
+	return nil
+}
+
+// ValidateMountSource checks that a remote mount source matches safe SMB or NFS syntax.
+func ValidateMountSource(proto, source string) error {
+	if source == "" || strings.HasPrefix(source, "-") || strings.Contains(source, "..") || strings.ContainsAny(source, " \t\r\n\x00") {
+		return fmt.Errorf("invalid remote mount source %q", source)
+	}
+	switch proto {
+	case "smb":
+		if !smbSourceRe.MatchString(source) {
+			return fmt.Errorf("invalid SMB source %q (expected //host/share)", source)
+		}
+	case "nfs":
+		if !nfsSourceRe.MatchString(source) {
+			return fmt.Errorf("invalid NFS source %q (expected host:/export)", source)
+		}
+	default:
+		return fmt.Errorf("unsupported protocol %q", proto)
+	}
+	return nil
+}
+
+// ValidateMountOptions filters comma-separated mount options against a strict
+// allowlist (blocking credentials=/etc/shadow, suid, dev, and arbitrary flags).
+func ValidateMountOptions(proto, raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.ContainsAny(raw, " \t\r\n\x00") {
+		return nil, errors.New("mount options must not contain whitespace or control characters")
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, tok := range parts {
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			return nil, fmt.Errorf("invalid mount option %q", tok)
+		}
+		if safeMountFlags[tok] {
+			out = append(out, tok)
+			continue
+		}
+		k, v, hasEq := strings.Cut(tok, "=")
+		if !hasEq || v == "" {
+			return nil, fmt.Errorf("disallowed mount option %q", tok)
+		}
+		switch k {
+		case "vers":
+			if !mountVersRe.MatchString(v) {
+				return nil, fmt.Errorf("invalid mount vers %q", v)
+			}
+		case "uid", "gid":
+			if !mountIDRe.MatchString(v) {
+				return nil, fmt.Errorf("invalid mount %s %q", k, v)
+			}
+		case "file_mode", "dir_mode":
+			if proto != "smb" || !mountModeRe.MatchString(v) {
+				return nil, fmt.Errorf("invalid mount %s %q", k, v)
+			}
+		case "rsize", "wsize", "timeo", "retrans", "actimeo":
+			if !mountDigitsRe.MatchString(v) {
+				return nil, fmt.Errorf("invalid mount %s %q", k, v)
+			}
+		case "iocharset":
+			if v != "utf8" && v != "ascii" {
+				return nil, fmt.Errorf("invalid mount iocharset %q", v)
+			}
+		case "cache":
+			if proto != "smb" || (v != "strict" && v != "none") {
+				return nil, fmt.Errorf("invalid mount cache %q", v)
+			}
+		case "domain", "workgroup":
+			if proto != "smb" || !mountDomainRe.MatchString(v) {
+				return nil, fmt.Errorf("invalid mount %s %q", k, v)
+			}
+		default:
+			return nil, fmt.Errorf("disallowed mount option %q", tok)
+		}
+		out = append(out, k+"="+v)
+	}
+	return out, nil
+}
+
+func (h *LinuxHost) SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error {
+	if err := ValidateCloudRemote(remote); err != nil {
+		return err
+	}
+	if strings.ContainsAny(secret, "\x00\r\n") {
+		return errors.New("cloud remote secret must not contain control characters")
 	}
 	if findTool("rclone") == "" {
 		return errors.New("rclone is not installed")
@@ -931,27 +1131,91 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 
 // --- Phase 2: Snapshot Replication ---
 
+func parseZFSSnapshotNames(out string) []string {
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if _, snap, ok := strings.Cut(line, "@"); ok && snap != "" {
+			names = append(names, snap)
+		}
+	}
+	return names
+}
+
+// findLatestCommonSnapshot returns the newest snapshot name (ordered oldest->newest
+// in localSnaps) that also exists in remoteSnaps, excluding currentSnap.
+func findLatestCommonSnapshot(localSnaps, remoteSnaps []string, currentSnap string) string {
+	remoteSet := make(map[string]bool, len(remoteSnaps))
+	for _, s := range remoteSnaps {
+		remoteSet[s] = true
+	}
+	for i := len(localSnaps) - 1; i >= 0; i-- {
+		s := localSnaps[i]
+		if s == currentSnap {
+			continue
+		}
+		if remoteSet[s] {
+			return s
+		}
+	}
+	return ""
+}
+
 func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+	if err := ValidateZFSDataset(target); err != nil {
+		return "", err
+	}
+	if sshHost != "" {
+		if err := ValidateSSHHost(sshHost); err != nil {
+			return "", err
+		}
+	}
 	ds, err := zfsDatasetForPath(ctx, sharePath)
 	if err != nil || ds == "" {
 		return "", fmt.Errorf("no ZFS dataset mounted at %s", sharePath)
+	}
+	if err := ValidateZFSDataset(ds); err != nil {
+		return "", err
 	}
 	snapName := "repl-" + time.Now().UTC().Format("20060102-150405")
 	if _, err := h.CreateSnapshot(ctx, filepath.Base(sharePath), sharePath, snapName); err != nil {
 		return "", err
 	}
 	_, _ = fmt.Fprintf(logOut, "Created snapshot %s@%s for replication to %s\n", ds, snapName, target)
+
+	// Discover latest common snapshot on local + destination for incremental send.
+	localOut, _, localCode, _ := runTool(ctx, "zfs", []string{"list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", "-s", "creation", ds}, "")
+	var remoteOut string
+	var remoteCode int
+	if sshHost != "" {
+		remoteOut, _, remoteCode, _ = runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", sshHost, "zfs", "list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", "-s", "creation", target}, "")
+	} else {
+		remoteOut, _, remoteCode, _ = runTool(ctx, "zfs", []string{"list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", "-s", "creation", target}, "")
+	}
+	baseSnap := ""
+	if localCode == 0 && remoteCode == 0 {
+		baseSnap = findLatestCommonSnapshot(parseZFSSnapshotNames(localOut), parseZFSSnapshotNames(remoteOut), snapName)
+	}
+
 	zfsBin := findTool("zfs")
-	sendCmd := exec.CommandContext(ctx, zfsBin, "send", ds+"@"+snapName)
+	var sendCmd *exec.Cmd
+	if baseSnap != "" {
+		_, _ = fmt.Fprintf(logOut, "Sending incremental stream from %s@%s to %s@%s\n", ds, baseSnap, ds, snapName)
+		sendCmd = exec.CommandContext(ctx, zfsBin, "send", "-i", ds+"@"+baseSnap, ds+"@"+snapName)
+	} else {
+		_, _ = fmt.Fprintf(logOut, "No common snapshot on %s; sending initial full stream %s@%s\n", target, ds, snapName)
+		sendCmd = exec.CommandContext(ctx, zfsBin, "send", ds+"@"+snapName)
+	}
+
 	var recvCmd *exec.Cmd
 	if sshHost != "" {
 		sshBin := findTool("ssh")
 		if sshBin == "" {
 			return "", errors.New("ssh is not installed")
 		}
-		recvCmd = exec.CommandContext(ctx, sshBin, "-o", "BatchMode=yes", sshHost, "zfs", "receive", "-F", target)
+		recvCmd = exec.CommandContext(ctx, sshBin, "-o", "BatchMode=yes", "--", sshHost, "zfs", "receive", target)
 	} else {
-		recvCmd = exec.CommandContext(ctx, zfsBin, "receive", "-F", target)
+		recvCmd = exec.CommandContext(ctx, zfsBin, "receive", target)
 	}
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -983,7 +1247,10 @@ func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHo
 	if recvErr != nil {
 		return "", fmt.Errorf("zfs receive: %w", recvErr)
 	}
-	return fmt.Sprintf("Replicated %s@%s -> %s", ds, snapName, target), nil
+	if baseSnap != "" {
+		return fmt.Sprintf("Replicated incrementally %s@%s..%s -> %s", ds, baseSnap, snapName, target), nil
+	}
+	return fmt.Sprintf("Replicated full %s@%s -> %s", ds, snapName, target), nil
 }
 
 // --- Phase 3: Remote Mounts (SMB / NFS) ---
@@ -992,30 +1259,40 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 	if err := m.Validate(); err != nil {
 		return err
 	}
+	if err := ValidateMountSource(m.Protocol, m.Source); err != nil {
+		return err
+	}
+	extraOpts, err := ValidateMountOptions(m.Protocol, m.Options)
+	if err != nil {
+		return err
+	}
+	if strings.ContainsAny(m.Username, "\x00\r\n") || strings.ContainsAny(password, "\x00\r\n") {
+		return errors.New("mount credentials must not contain control characters")
+	}
 	if err := os.MkdirAll(m.Mountpoint, 0o755); err != nil {
 		return err
 	}
-	args := []string{}
+	var args []string
 	if m.Protocol == "smb" {
-		opts := []string{"vers=3.0"}
+		opts := []string{"vers=3.0", "nosuid", "nodev"}
 		if m.Username != "" {
 			credPath := filepath.Join("/run/diskyard", "cred-"+m.ID)
 			_ = os.MkdirAll("/run/diskyard", 0o750)
-			_ = writeAtomic(credPath, []byte(fmt.Sprintf("username=%s\npassword=%s\n", m.Username, password)), 0o600)
+			if err := writeAtomic(credPath, []byte(fmt.Sprintf("username=%s\npassword=%s\n", m.Username, password)), 0o600); err != nil {
+				return fmt.Errorf("write smb credentials: %w", err)
+			}
 			opts = append(opts, "credentials="+credPath)
 		} else {
 			opts = append(opts, "guest")
 		}
-		if m.Options != "" {
-			opts = append(opts, m.Options)
-		}
-		args = []string{"-t", "cifs", "-o", strings.Join(opts, ","), m.Source, m.Mountpoint}
+		opts = append(opts, extraOpts...)
+		args = []string{"-t", "cifs", "-o", strings.Join(opts, ","), "--", m.Source, m.Mountpoint}
 	} else {
-		opts := "defaults,_netdev"
-		if m.Options != "" {
-			opts = m.Options
+		opts := []string{"_netdev", "nosuid", "nodev"}
+		if len(extraOpts) > 0 {
+			opts = append(opts, extraOpts...)
 		}
-		args = []string{"-t", "nfs", "-o", opts, m.Source, m.Mountpoint}
+		args = []string{"-t", "nfs", "-o", strings.Join(opts, ","), "--", m.Source, m.Mountpoint}
 	}
 	_, stderr, code, err := runTool(ctx, "mount", args, "")
 	if err != nil || code != 0 {

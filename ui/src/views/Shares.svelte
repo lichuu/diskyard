@@ -456,19 +456,21 @@
       {#if importable.length === 0}
         <p class="muted" style="margin: 0;">No unmanaged shares found in smb.conf or /etc/exports.</p>
       {:else}
-        <table>
-          <thead><tr><th>Name</th><th>Path</th><th>Source</th><th></th></tr></thead>
-          <tbody>
-            {#each importable as imp}
-              <tr>
-                <td><strong>{imp.share.name}</strong></td>
-                <td><code>{imp.share.path}</code></td>
-                <td><code>{imp.source}</code></td>
-                <td style="text-align:right;"><button class="btn primary sm" onclick={() => doImport([imp.share.name])}>Import</button></td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Name</th><th>Path</th><th>Source</th><th></th></tr></thead>
+            <tbody>
+              {#each importable as imp}
+                <tr>
+                  <td><strong>{imp.share.name}</strong></td>
+                  <td><code>{imp.share.path}</code></td>
+                  <td><code>{imp.source}</code></td>
+                  <td style="text-align:right;"><button class="btn primary sm" onclick={() => doImport([imp.share.name])}>Import</button></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {/if}
     </div>
   {/if}
@@ -556,31 +558,33 @@
   {/if}
 
   <div class="card" style="margin-bottom: 16px;">
-    <table>
-      <thead>
-        <tr><th>Name</th><th>Path</th><th>SMB</th><th>NFS</th><th>Features</th><th></th></tr>
-      </thead>
-      <tbody>
-        {#each shares as sh}
-          <tr>
-            <td><strong>{sh.name}</strong><div class="muted" style="font-size:12px;">{sh.comment || ''}</div></td>
-            <td><code>{sh.path}</code></td>
-            <td>{sh.smb.enabled ? sh.smb.access : 'off'}</td>
-            <td>{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
-            <td class="row">
-              {#if sh.smb.recycleBin}<span class="badge">recycle {sh.smb.recycleRetentionDays ? `${sh.smb.recycleRetentionDays}d` : ''}</span>{/if}
-              {#if sh.smb.timeMachine}<span class="badge">Time Machine</span>{/if}
-              {#if sh.smb.windowsAcls}<span class="badge">ACLs</span>{/if}
-              {#if sh.smb.audit}<span class="badge">audit</span>{/if}
-            </td>
-            <td class="row" style="justify-content: flex-end;">
-              <button class="btn sm" onclick={() => openEditShare(sh)}>Edit</button>
-              <button class="btn danger sm" onclick={() => removeShare(sh)}>Delete</button>
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Name</th><th>Path</th><th>SMB</th><th>NFS</th><th>Features</th><th></th></tr>
+        </thead>
+        <tbody>
+          {#each shares as sh}
+            <tr>
+              <td><strong>{sh.name}</strong><div class="muted" style="font-size:12px;">{sh.comment || ''}</div></td>
+              <td><code>{sh.path}</code></td>
+              <td>{sh.smb.enabled ? sh.smb.access : 'off'}</td>
+              <td>{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
+              <td class="row">
+                {#if sh.smb.recycleBin}<span class="badge">recycle {sh.smb.recycleRetentionDays ? `${sh.smb.recycleRetentionDays}d` : ''}</span>{/if}
+                {#if sh.smb.timeMachine}<span class="badge">Time Machine</span>{/if}
+                {#if sh.smb.windowsAcls}<span class="badge">ACLs</span>{/if}
+                {#if sh.smb.audit}<span class="badge">audit</span>{/if}
+              </td>
+              <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+                <button class="btn sm" onclick={() => openEditShare(sh)}>Edit</button>
+                <button class="btn danger sm" onclick={() => removeShare(sh)}>Delete</button>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <div class="grid-2">
@@ -597,22 +601,24 @@
   <div class="grid-2">
     <div class="card stack">
       <h2>Share Users</h2>
-      <table>
-        <thead><tr><th>User</th><th>UID</th><th>Managed</th><th></th></tr></thead>
-        <tbody>
-          {#each users as u}
-            <tr>
-              <td><strong>{u.name}</strong></td>
-              <td>{u.uid}</td>
-              <td><span class="badge">{u.managed ? 'diskyard' : 'system'}</span></td>
-              <td class="row" style="justify-content: flex-end;">
-                <button class="btn sm" onclick={() => { resetTarget = u.name; resetPass = ''; }}>Password</button>
-                <button class="btn danger sm" onclick={() => removeUser(u.name)}>Remove</button>
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>User</th><th>UID</th><th>Managed</th><th></th></tr></thead>
+          <tbody>
+            {#each users as u}
+              <tr>
+                <td><strong>{u.name}</strong></td>
+                <td>{u.uid}</td>
+                <td><span class="badge">{u.managed ? 'diskyard' : 'system'}</span></td>
+                <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+                  <button class="btn sm" onclick={() => { resetTarget = u.name; resetPass = ''; }}>Password</button>
+                  <button class="btn danger sm" onclick={() => removeUser(u.name)}>Remove</button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
       {#if resetTarget}
         <form class="row" style="padding-top: 8px; border-top: 1px solid var(--border);" onsubmit={resetUserPassword}>
           <input type="password" style="max-width: 220px;" bind:value={resetPass} minlength="8" placeholder={`New password for ${resetTarget}`} required />
@@ -663,20 +669,22 @@
   <div class="grid-2">
     <div class="card">
       <h2>Managed Root Folders</h2>
-      <table>
-        <thead><tr><th>Path</th><th>Owner:Group</th><th>Mode</th><th>ACLs</th><th></th></tr></thead>
-        <tbody>
-          {#each folders as f}
-            <tr>
-              <td><code>{f.path}</code></td>
-              <td>{f.owner}:{f.group}</td>
-              <td><code>{f.mode}</code></td>
-              <td><span class="badge {f.hasAcls ? 'ok' : ''}">{f.hasAcls ? 'POSIX ACL' : 'Mode only'}</span></td>
-              <td style="text-align:right;"><button class="btn sm" onclick={() => openPerms(f.path)}>Edit ACLs</button></td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Path</th><th>Owner:Group</th><th>Mode</th><th>ACLs</th><th></th></tr></thead>
+          <tbody>
+            {#each folders as f}
+              <tr>
+                <td><code>{f.path}</code></td>
+                <td>{f.owner}:{f.group}</td>
+                <td><code>{f.mode}</code></td>
+                <td><span class="badge {f.hasAcls ? 'ok' : ''}">{f.hasAcls ? 'POSIX ACL' : 'Mode only'}</span></td>
+                <td style="text-align:right;"><button class="btn sm" onclick={() => openPerms(f.path)}>Edit ACLs</button></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     </div>
     <form class="card stack" onsubmit={createFolder}>
       <h2>Create Folder</h2>

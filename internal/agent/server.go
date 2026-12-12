@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"diskyard/internal/domain"
@@ -17,11 +18,141 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Policy is the root-owned host policy enforced by diskyardd independently of
+// diskyard-web. Even if the unprivileged web process is compromised, it cannot
+// widen ShareRoots or redirect Samba/NFS generated file paths.
+type Policy struct {
+	ShareRoots   []string `json:"shareRoots"`
+	SambaMain    string   `json:"sambaMain"`
+	SambaInclude string   `json:"sambaInclude"`
+	NFSExports   string   `json:"nfsExports"`
+}
+
+func DefaultPolicy() Policy {
+	d := domain.DefaultConfig()
+	return Policy{
+		ShareRoots:   d.ShareRoots,
+		SambaMain:    d.SambaMain,
+		SambaInclude: d.SambaInclude,
+		NFSExports:   d.NFSExports,
+	}
+}
+
+// LoadPolicy loads root-owned agent policy from path; returns DefaultPolicy if
+// the file does not exist yet. Rejects non-absolute or malformed paths.
+func LoadPolicy(path string) (Policy, error) {
+	p := DefaultPolicy()
+	if path == "" {
+		return p, nil
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return p, nil
+	}
+	if err != nil {
+		return p, fmt.Errorf("read agent policy %s: %w", path, err)
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, fmt.Errorf("parse agent policy %s: %w", path, err)
+	}
+	if len(p.ShareRoots) == 0 {
+		p.ShareRoots = DefaultPolicy().ShareRoots
+	}
+	for _, r := range p.ShareRoots {
+		if err := domain.ValidateAbsPath(r); err != nil || r == "/" {
+			return p, fmt.Errorf("invalid agent policy shareRoot %q", r)
+		}
+	}
+	for label, f := range map[string]string{"sambaMain": p.SambaMain, "sambaInclude": p.SambaInclude, "nfsExports": p.NFSExports} {
+		if err := domain.ValidateAbsPath(f); err != nil {
+			return p, fmt.Errorf("invalid agent policy %s %q: %w", label, f, err)
+		}
+	}
+	return p, nil
+}
+
 // Server exposes driver.Host strictly over a Unix domain socket, authenticating
 // every connecting peer via Linux SO_PEERCRED before handling any request.
 type Server struct {
 	Host        driver.Host
 	AllowedUIDs map[uint32]bool // e.g. {0: true, _diskyardUID: true}
+	Policy      Policy          // Root-owned policy; overrides caller-supplied paths/roots.
+}
+
+func (s *Server) activePolicy() Policy {
+	p := s.Policy
+	def := DefaultPolicy()
+	if len(p.ShareRoots) == 0 {
+		p.ShareRoots = def.ShareRoots
+	}
+	if p.SambaMain == "" {
+		p.SambaMain = def.SambaMain
+	}
+	if p.SambaInclude == "" {
+		p.SambaInclude = def.SambaInclude
+	}
+	if p.NFSExports == "" {
+		p.NFSExports = def.NFSExports
+	}
+	return p
+}
+
+// enforceConfig replaces caller-supplied file paths and share roots with the
+// root agent's own Policy so a compromised web process cannot redirect writes.
+func (s *Server) enforceConfig(in domain.SystemConfig) domain.SystemConfig {
+	p := s.activePolicy()
+	in.ShareRoots = append([]string(nil), p.ShareRoots...)
+	in.SambaMain = p.SambaMain
+	in.SambaInclude = p.SambaInclude
+	in.NFSExports = p.NFSExports
+	return in
+}
+
+// enforceRoots restricts any caller-supplied roots list strictly to the agent's
+// own root-owned ShareRoots policy.
+func (s *Server) enforceRoots(_ []string) []string {
+	p := s.activePolicy()
+	return append([]string(nil), p.ShareRoots...)
+}
+
+func (s *Server) checkPathInsidePolicy(path string) error {
+	if err := domain.ValidateAbsPath(path); err != nil {
+		return err
+	}
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+		clean = filepath.Join(resolved, filepath.Base(clean))
+	}
+	for _, r := range s.activePolicy().ShareRoots {
+		rc := filepath.Clean(r)
+		if resolved, err := filepath.EvalSymlinks(rc); err == nil {
+			rc = resolved
+		}
+		if clean == rc || strings.HasPrefix(clean, rc+"/") {
+			return nil
+		}
+	}
+	return fmt.Errorf("path %q is outside agent policy shareRoots", path)
+}
+
+func (s *Server) checkMountInsidePolicy(mountpoint string) error {
+	if err := domain.ValidateAbsPath(mountpoint); err != nil {
+		return err
+	}
+	clean := filepath.Clean(mountpoint)
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+		clean = filepath.Join(resolved, filepath.Base(clean))
+	}
+	for _, r := range s.activePolicy().ShareRoots {
+		rc := filepath.Clean(r)
+		if resolved, err := filepath.EvalSymlinks(rc); err == nil {
+			rc = resolved
+		}
+		if clean != rc && strings.HasPrefix(clean, rc+"/") {
+			return nil
+		}
+	}
+	return fmt.Errorf("mountpoint %q is outside agent policy shareRoots", mountpoint)
 }
 
 type peerUIDKey struct{}
@@ -171,7 +302,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	res, err := s.Host.Status(r.Context(), req.Config, req.Shares)
+	res, err := s.Host.Status(r.Context(), s.enforceConfig(req.Config), req.Shares)
 	writeRPCResp(w, res, err)
 }
 
@@ -180,7 +311,7 @@ func (s *Server) handleApplyShares(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	res, err := s.Host.ApplyShares(r.Context(), req.Config, req.Shares)
+	res, err := s.Host.ApplyShares(r.Context(), s.enforceConfig(req.Config), req.Shares)
 	writeRPCResp(w, res, err)
 }
 
@@ -189,7 +320,7 @@ func (s *Server) handleSetupSamba(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &cfg) {
 		return
 	}
-	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SetupSambaInclude(r.Context(), cfg))
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SetupSambaInclude(r.Context(), s.enforceConfig(cfg)))
 }
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +357,7 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	res, err := s.Host.ListFolders(r.Context(), req.Roots, req.Path)
+	res, err := s.Host.ListFolders(r.Context(), s.enforceRoots(req.Roots), req.Path)
 	writeRPCResp(w, res, err)
 }
 
@@ -235,7 +366,7 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.CreateFolder(r.Context(), req.Roots, req.Path, req.Owner, req.Group, req.Mode))
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.CreateFolder(r.Context(), s.enforceRoots(req.Roots), req.Path, req.Owner, req.Group, req.Mode))
 }
 
 func (s *Server) handleGetFolderPerms(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +374,7 @@ func (s *Server) handleGetFolderPerms(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	res, err := s.Host.GetFolderPerms(r.Context(), req.Roots, req.Path)
+	res, err := s.Host.GetFolderPerms(r.Context(), s.enforceRoots(req.Roots), req.Path)
 	writeRPCResp(w, res, err)
 }
 
@@ -252,7 +383,7 @@ func (s *Server) handleSetFolderPerms(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SetFolderPerms(r.Context(), req.Roots, req.Req))
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SetFolderPerms(r.Context(), s.enforceRoots(req.Roots), req.Req))
 }
 
 func (s *Server) handleInspectStorage(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +415,7 @@ func (s *Server) handlePruneRecycle(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	n, err := s.Host.PruneRecycleBin(r.Context(), req.Roots, req.SharePath, req.OlderThanDays)
+	n, err := s.Host.PruneRecycleBin(r.Context(), s.enforceRoots(req.Roots), req.SharePath, req.OlderThanDays)
 	writeRPCResp(w, pruneResp{Removed: n}, err)
 }
 

@@ -105,7 +105,7 @@
     } else {
       oidcSecret = '';
       configDirty = false;
-      msg = 'Unified SQLite configuration saved (no restart required).';
+      msg = 'Configuration saved.';
       toast.ok(msg);
       await load();
     }
@@ -224,7 +224,7 @@
 </div>
 
 <div class="subtabs">
-  <button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => (subtab = 'config')}>Unified Config</button>
+  <button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => (subtab = 'config')}>General</button>
   <button class="subtab {subtab === 'alerts' ? 'active' : ''}" onclick={() => (subtab = 'alerts')}>Alerts ({activeAlerts.length})</button>
   <button class="subtab {subtab === 'keys' ? 'active' : ''}" onclick={() => (subtab = 'keys')}>API Keys & MCP ({keys.length})</button>
   <button class="subtab {subtab === 'audit' ? 'active' : ''}" onclick={() => (subtab = 'audit')}>Audit Log ({audit.length})</button>
@@ -241,10 +241,9 @@
     onchange={() => { configDirty = true; }}
   >
     <div class="between">
-      <h2 style="margin: 0;">Unified SQLite Configuration</h2>
+      <h2 style="margin: 0;">Server Settings</h2>
       {#if configDirty}<span class="badge warn">Unsaved changes</span>{/if}
     </div>
-    <p class="muted" style="margin: 0;">Single source of truth — no split between <code>config.json</code> and <code>settings.json</code>.</p>
     <div class="grid-2">
       <label class="field">Allowed Share Roots (comma-separated)<input type="text" bind:value={shareRootsText} /></label>
       <label class="field">Share Hostname<input type="text" bind:value={cfg.shareHost} placeholder="nas.example.com" /></label>
@@ -370,19 +369,21 @@
 {:else}
   <div class="card">
     <h2>Audit Log</h2>
-    <table>
-      <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Outcome</th></tr></thead>
-      <tbody>
-        {#each audit as a}
-          <tr>
-            <td class="muted" style="font-size:12px;">{a.timestamp.slice(0, 19).replace('T', ' ')}</td>
-            <td>{a.actor}</td>
-            <td><code>{a.action}</code></td>
-            <td>{a.target || '—'}</td>
-            <td><span class="badge {a.outcome === 'ok' ? 'ok' : 'bad'}">{a.outcome}</span></td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Outcome</th></tr></thead>
+        <tbody>
+          {#each audit as a}
+            <tr>
+              <td class="muted" style="font-size:12px;">{a.timestamp.slice(0, 19).replace('T', ' ')}</td>
+              <td>{a.actor}</td>
+              <td><code>{a.action}</code></td>
+              <td>{a.target || '—'}</td>
+              <td><span class="badge {a.outcome === 'ok' ? 'ok' : 'bad'}">{a.outcome}</span></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
   </div>
 {/if}

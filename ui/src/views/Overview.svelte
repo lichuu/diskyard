@@ -104,13 +104,13 @@
     </div>
     <div class="card">
       <div class="muted">Storage</div>
-      <div class="stat-val">{data.poolCount} pools</div>
-      <span class="muted">{data.diskCount} disks</span>
+      <div class="stat-val">{data.poolCount} {data.poolCount === 1 ? 'pool' : 'pools'}</div>
+      <span class="muted">{data.diskCount} {data.diskCount === 1 ? 'disk' : 'disks'}</span>
     </div>
     <div class="card">
       <div class="muted">Scheduled Jobs</div>
       <div class="stat-val">{data.jobCount}</div>
-      <span class="muted">{data.userCount} share users</span>
+      <span class="muted">{data.userCount} {data.userCount === 1 ? 'share user' : 'share users'}</span>
     </div>
   </div>
 
@@ -156,7 +156,7 @@
     </div>
 
     <div class="card">
-      <h2>Health & Architecture</h2>
+      <h2>System Health</h2>
       {#if (data.problems ?? []).length === 0}
         <p class="muted" style="margin-top: 0;">No active storage or service problems.</p>
       {:else}
@@ -167,7 +167,7 @@
         </ul>
       {/if}
       <div class="muted" style="font-size: 12.5px;">
-        2-process privilege separation (<code>diskyard-web</code> + <code>SO_PEERCRED</code> <code>diskyardd</code>) · SQLite WAL metrics · <a href="/metrics" target="_blank">Prometheus /metrics</a>
+        <a href="/metrics" target="_blank">Prometheus /metrics</a>
       </div>
     </div>
   </div>
@@ -177,24 +177,26 @@
     {#if clients.length === 0}
       <p class="muted" style="margin: 0;">No active SMB or NFS client connections.</p>
     {:else}
-      <table>
-        <thead><tr><th>Protocol</th><th>User</th><th>Address</th><th>Share</th><th></th></tr></thead>
-        <tbody>
-          {#each clients as cl}
-            <tr>
-              <td><span class="badge">{cl.protocol.toUpperCase()}</span></td>
-              <td>{cl.username || '—'}</td>
-              <td><code>{cl.address}</code></td>
-              <td><strong>{cl.share || '—'}</strong></td>
-              <td style="text-align:right;">
-                {#if cl.protocol === 'smb' && cl.share}
-                  <button class="btn danger sm" onclick={() => disconnectShare(cl.share!)}>Disconnect Share</button>
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Protocol</th><th>User</th><th>Address</th><th>Share</th><th></th></tr></thead>
+          <tbody>
+            {#each clients as cl}
+              <tr>
+                <td><span class="badge">{cl.protocol.toUpperCase()}</span></td>
+                <td>{cl.username || '—'}</td>
+                <td><code>{cl.address}</code></td>
+                <td><strong>{cl.share || '—'}</strong></td>
+                <td style="text-align:right;">
+                  {#if cl.protocol === 'smb' && cl.share}
+                    <button class="btn danger sm" onclick={() => disconnectShare(cl.share!)}>Disconnect Share</button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
   </div>
 {/if}

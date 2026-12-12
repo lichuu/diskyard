@@ -84,6 +84,34 @@ func runTool(ctx context.Context, tool string, args []string, stdin string) (str
 	return out.String(), errb.String(), code, err
 }
 
+// runLongTool runs an allowlisted system tool without a hardcoded 30s timeout
+// (bounded solely by ctx) for long-running storage operations such as btrfs
+// scrub/replace, snapraid diff/sync/scrub, and pool creation. When logOut is
+// non-nil, stdout and stderr are streamed live in addition to being captured.
+func runLongTool(ctx context.Context, tool string, args []string, logOut io.Writer) (string, string, int, error) {
+	p := findTool(tool)
+	if p == "" {
+		return "", "", -1, fmt.Errorf("%s is not installed", tool)
+	}
+	cmd := exec.CommandContext(ctx, p, args...)
+	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	var out, errb bytes.Buffer
+	if logOut != nil {
+		cmd.Stdout = io.MultiWriter(&out, logOut)
+		cmd.Stderr = io.MultiWriter(&errb, logOut)
+	} else {
+		cmd.Stdout, cmd.Stderr = &out, &errb
+	}
+	err := cmd.Run()
+	code := 0
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		code = exitErr.ExitCode()
+		err = nil
+	}
+	return out.String(), errb.String(), code, err
+}
+
 func writeAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -655,7 +683,7 @@ func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePl
 				DefaultSnapRAIDMaxDeleted,
 				isSeparateMount,
 				func(ctx context.Context) (string, string, int, error) {
-					return runTool(ctx, "snapraid", []string{"diff"}, "")
+					return runLongTool(ctx, "snapraid", []string{"diff"}, nil)
 				},
 				logOut,
 			)
@@ -672,14 +700,8 @@ func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePl
 		if logOut != nil {
 			_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
 		}
-		stdout, stderr, code, err := runTool(ctx, step.Program, step.Args, "")
-		if logOut != nil && stdout != "" {
-			_, _ = fmt.Fprintln(logOut, stdout)
-		}
+		_, stderr, code, err := runLongTool(ctx, step.Program, step.Args, logOut)
 		if err != nil || code != 0 {
-			if logOut != nil && stderr != "" {
-				_, _ = fmt.Fprintln(logOut, stderr)
-			}
 			return fmt.Errorf("%s failed (exit %d): %s %v", step.Program, code, strings.TrimSpace(stderr), err)
 		}
 	}

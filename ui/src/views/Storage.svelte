@@ -190,37 +190,39 @@
   {#if report}
     <div class="stack">
       <div class="card">
-        <h2>Pools & Arrays (ZFS, Btrfs, mdadm, LVM, SnapRAID, mergerfs)</h2>
-        <table>
-          <thead><tr><th>Pool</th><th>Kind</th><th>Layout</th><th>Usage</th><th>State</th><th></th></tr></thead>
-          <tbody>
-            {#each report.pools ?? [] as p}
-              <tr>
-                <td><strong>{p.name}</strong><div class="muted" style="font-size:12px;"><code>{p.mountpoint || ''}</code> · {(p.members ?? []).map((m) => m.name).join(', ')}</div></td>
-                <td>{p.kind.toUpperCase()}</td>
-                <td>{p.layout || '—'}</td>
-                <td>{fmtBytes(p.usedBytes)} / {fmtBytes(p.sizeBytes)}</td>
-                <td><span class="badge {p.state === 'online' ? 'ok' : 'bad'}">{p.state}</span></td>
-                <td class="row" style="justify-content: flex-end;">
-                  {#if p.canSync}
-                    <button class="btn primary sm" onclick={() => requestPlan('sync_array', p.kind, p.name, [])}>Sync</button>
-                  {/if}
-                  {#if p.canScrub}
-                    <button class="btn sm" onclick={() => requestPlan('scrub_pool', p.kind, p.name, [])}>Scrub</button>
-                  {/if}
-                  {#if selectedDevs.length > 0 && p.canModify}
-                    <button class="btn sm" onclick={() => requestPlan('add_disk', p.kind, p.name, selectedDevs)}>Add ({selectedDevs.length})</button>
-                  {/if}
-                  {#if selectedDevs.length === 1 && (p.members ?? []).length > 0}
-                    <button class="btn danger sm" onclick={() => requestPlan('replace_disk', p.kind, p.name, selectedDevs, p.members![0].path || p.members![0].name)}>
-                      Replace {p.members![0].name}
-                    </button>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        <h2>Pools & Arrays</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Pool</th><th>Kind</th><th>Layout</th><th>Usage</th><th>State</th><th></th></tr></thead>
+            <tbody>
+              {#each report.pools ?? [] as p}
+                <tr>
+                  <td><strong>{p.name}</strong><div class="muted" style="font-size:12px;"><code>{p.mountpoint || ''}</code> · {(p.members ?? []).map((m) => m.name).join(', ')}</div></td>
+                  <td>{p.kind.toUpperCase()}</td>
+                  <td>{p.layout || '—'}</td>
+                  <td>{fmtBytes(p.usedBytes)} / {fmtBytes(p.sizeBytes)}</td>
+                  <td><span class="badge {p.state === 'online' ? 'ok' : 'bad'}">{p.state}</span></td>
+                  <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+                    {#if p.canSync}
+                      <button class="btn primary sm" onclick={() => requestPlan('sync_array', p.kind, p.name, [])}>Sync</button>
+                    {/if}
+                    {#if p.canScrub}
+                      <button class="btn sm" onclick={() => requestPlan('scrub_pool', p.kind, p.name, [])}>Scrub</button>
+                    {/if}
+                    {#if selectedDevs.length > 0 && p.canModify}
+                      <button class="btn sm" onclick={() => requestPlan('add_disk', p.kind, p.name, selectedDevs)}>Add ({selectedDevs.length})</button>
+                    {/if}
+                    {#if selectedDevs.length === 1 && (p.members ?? []).length > 0}
+                      <button class="btn danger sm" onclick={() => requestPlan('replace_disk', p.kind, p.name, selectedDevs, p.members![0].path || p.members![0].name)}>
+                        Replace {p.members![0].name}
+                      </button>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card">
@@ -245,31 +247,33 @@
             </button>
           </div>
         </div>
-        <table>
-          <thead><tr><th></th><th>Device</th><th>Model</th><th>Size</th><th>Temp</th><th>Health</th><th>Usage</th><th></th></tr></thead>
-          <tbody>
-            {#each report.disks ?? [] as d}
-              <tr>
-                <td>
-                  {#if d.available}
-                    <input type="checkbox" checked={selectedDevs.includes(d.path)} onchange={() => toggleDev(d.path)} />
-                  {/if}
-                </td>
-                <td><strong>{d.name}</strong><div class="muted" style="font-size:12px;"><code>{d.path}</code></div></td>
-                <td>{d.model || '—'}</td>
-                <td>{fmtBytes(d.sizeBytes)}</td>
-                <td>{d.tempC != null ? `${d.tempC}°C` : '—'}</td>
-                <td><span class="badge {d.health === 'ok' ? 'ok' : 'warn'}">{d.health}</span></td>
-                <td>{d.inUseBy || 'Available'}</td>
-                <td style="text-align:right;">
-                  {#if d.available}
-                    <button class="btn danger sm" onclick={() => requestPlan('wipe_disk', 'disk', '', [d.path])}>Wipe</button>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th></th><th>Device</th><th>Model</th><th>Size</th><th>Temp</th><th>Health</th><th>Usage</th><th></th></tr></thead>
+            <tbody>
+              {#each report.disks ?? [] as d}
+                <tr>
+                  <td>
+                    {#if d.available}
+                      <input type="checkbox" checked={selectedDevs.includes(d.path)} onchange={() => toggleDev(d.path)} />
+                    {/if}
+                  </td>
+                  <td><strong>{d.name}</strong><div class="muted" style="font-size:12px;"><code>{d.path}</code></div></td>
+                  <td>{d.model || '—'}</td>
+                  <td>{fmtBytes(d.sizeBytes)}</td>
+                  <td>{d.tempC != null ? `${d.tempC}°C` : '—'}</td>
+                  <td><span class="badge {d.health === 'ok' ? 'ok' : 'warn'}">{d.health}</span></td>
+                  <td>{d.inUseBy || 'Available'}</td>
+                  <td style="text-align:right;">
+                    {#if d.available}
+                      <button class="btn danger sm" onclick={() => requestPlan('wipe_disk', 'disk', '', [d.path])}>Wipe</button>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   {/if}
@@ -277,20 +281,22 @@
   <div class="grid-2">
     <div class="card">
       <h2>Mounted Remote Folders</h2>
-      <table>
-        <thead><tr><th>Name</th><th>Source</th><th>Mountpoint</th><th>Status</th><th></th></tr></thead>
-        <tbody>
-          {#each mounts as m}
-            <tr>
-              <td><strong>{m.name}</strong></td>
-              <td><code>{m.source}</code></td>
-              <td><code>{m.mountpoint}</code></td>
-              <td><span class="badge {m.mounted ? 'ok' : 'bad'}">{m.status || (m.mounted ? 'mounted' : 'disconnected')}</span></td>
-              <td style="text-align:right;"><button class="btn danger sm" onclick={() => deleteRemoteMount(m)}>Remove</button></td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th>Source</th><th>Mountpoint</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            {#each mounts as m}
+              <tr>
+                <td><strong>{m.name}</strong></td>
+                <td><code>{m.source}</code></td>
+                <td><code>{m.mountpoint}</code></td>
+                <td><span class="badge {m.mounted ? 'ok' : 'bad'}">{m.status || (m.mounted ? 'mounted' : 'disconnected')}</span></td>
+                <td style="text-align:right;"><button class="btn danger sm" onclick={() => deleteRemoteMount(m)}>Remove</button></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     </div>
     <form class="card stack" onsubmit={addRemoteMount}>
       <h2>Mount SMB / NFS Folder</h2>
