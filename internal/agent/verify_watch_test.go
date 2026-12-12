@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 )
 
@@ -26,20 +27,20 @@ type backupSpyHost struct {
 	lastMax int
 }
 
-func (h *backupSpyHost) VerifyResticBackup(ctx context.Context, repo, password, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
+func (h *backupSpyHost) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
 	h.mu.Lock()
 	h.verify = append(h.verify, repo)
-	h.lastPW, h.lastMax = password, maxMB
+	h.lastPW, h.lastMax = creds.Password, maxMB
 	h.mu.Unlock()
-	return h.MockHost.VerifyResticBackup(ctx, repo, password, subset, random, maxMB, logOut)
+	return h.MockHost.VerifyResticBackup(ctx, repo, creds, subset, random, maxMB, logOut)
 }
 
-func (h *backupSpyHost) WatchExternalBackup(ctx context.Context, tool, repo, password string) (string, error) {
+func (h *backupSpyHost) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
 	h.mu.Lock()
 	h.watch = append(h.watch, tool+" "+repo)
-	h.lastPW = password
+	h.lastPW = creds.Password
 	h.mu.Unlock()
-	return h.MockHost.WatchExternalBackup(ctx, tool, repo, password)
+	return h.MockHost.WatchExternalBackup(ctx, tool, repo, creds, namespace)
 }
 
 func (h *backupSpyHost) snapshot() (verify, watch []string, pw string, maxMB int) {
@@ -84,7 +85,7 @@ func TestVerifyAndWatchOverPeerCredSocket(t *testing.T) {
 	repo := filepath.Join(root, "backups", "restic")
 
 	var logBuf bytes.Buffer
-	sum, err := cli.VerifyResticBackup(ctx, repo, "pw-1", "5%", true, 25, &logBuf)
+	sum, err := cli.VerifyResticBackup(ctx, repo, domain.RepoCredentials{Password: "pw-1"}, "5%", true, 25, &logBuf)
 	if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored ") {
 		t.Fatalf("verify over socket: %q, %v", sum, err)
 	}
@@ -100,7 +101,7 @@ func TestVerifyAndWatchOverPeerCredSocket(t *testing.T) {
 		if tool == "pbs" {
 			repo = "backup@pbs@pbs.local:8007:nas"
 		}
-		out, err := cli.WatchExternalBackup(ctx, tool, repo, "pw-2")
+		out, err := cli.WatchExternalBackup(ctx, tool, repo, domain.RepoCredentials{Password: "pw-2"}, "")
 		if err != nil || !json.Valid([]byte(out)) {
 			t.Fatalf("watch %s over socket: %q, %v", tool, out, err)
 		}
@@ -133,7 +134,7 @@ func TestVerifyAndWatchRejectLocalReposOutsideShareRoots(t *testing.T) {
 		"rclone:local:/etc",
 	}
 	for _, repo := range verifyDenied {
-		if _, err := cli.VerifyResticBackup(ctx, repo, "pw", "", true, 0, nil); err == nil {
+		if _, err := cli.VerifyResticBackup(ctx, repo, domain.RepoCredentials{Password: "pw"}, "", true, 0, nil); err == nil {
 			t.Fatalf("verify of %q must be rejected", repo)
 		}
 	}
@@ -146,7 +147,7 @@ func TestVerifyAndWatchRejectLocalReposOutsideShareRoots(t *testing.T) {
 	}
 	for tool, repos := range watchDenied {
 		for _, repo := range repos {
-			if _, err := cli.WatchExternalBackup(ctx, tool, repo, "pw"); err == nil {
+			if _, err := cli.WatchExternalBackup(ctx, tool, repo, domain.RepoCredentials{Password: "pw"}, ""); err == nil {
 				t.Fatalf("watch %s of %q must be rejected", tool, repo)
 			}
 		}

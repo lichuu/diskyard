@@ -653,9 +653,6 @@ func TestEnvPasswordFollowsPasswordFile(t *testing.T) {
 	if pw, err := envPassword(env, "RESTIC_PASSWORD"); err != nil || pw != "from-file" {
 		t.Fatalf("envPassword = %q, %v; want from-file", pw, err)
 	}
-	if got := extraEnvKeys(env, "RESTIC_PASSWORD"); len(got) != 1 || got[0] != "B2_ACCOUNT_ID" {
-		t.Fatalf("extraEnvKeys = %v, want [B2_ACCOUNT_ID]", got)
-	}
 }
 
 func TestRollbackManifestRecordsOwner(t *testing.T) {

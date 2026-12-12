@@ -1,0 +1,263 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/store"
+)
+
+// InvalidJobError is a job change Diskyard refuses because of what was
+// asked for, not because something broke.
+type InvalidJobError struct{ Msg string }
+
+func (e *InvalidJobError) Error() string { return e.Msg }
+
+func invalidf(format string, args ...any) error {
+	return &InvalidJobError{Msg: fmt.Sprintf(format, args...)}
+}
+
+// JobChange is an edit of an existing job. The job keeps its ID, so a
+// snapshot job keeps owning (and pruning) the snapshots it took and a
+// backup job keeps its restic tag.
+type JobChange struct {
+	Name     string
+	Kind     string // optional; must match the job's kind
+	Schedule string
+	Enabled  bool
+	Spec     json.RawMessage
+	// Secret replaces the job's password or key; empty keeps the stored one.
+	Secret      string
+	ClearSecret bool
+	// RepoCredentials sets storage credentials of the job's repository
+	// (S3 keys, ...); a key left empty keeps the stored value.
+	RepoCredentials      map[string]string
+	ClearRepoCredentials []string
+}
+
+// JobSecretName is where a job's own password or key is kept.
+func JobSecretName(jobID string) string { return "job:" + jobID + ":secret" }
+
+// JobRepo names the repository a job opens and the tool it opens it with,
+// or "" for a job that opens none.
+func JobRepo(kind string, spec json.RawMessage) (tool, repo string) {
+	var s struct {
+		Repo string `json:"repo"`
+		Tool string `json:"tool"`
+	}
+	if json.Unmarshal(spec, &s) != nil || strings.TrimSpace(s.Repo) == "" {
+		return "", ""
+	}
+	switch kind {
+	case "backup.restic", "backup.verify":
+		return "restic", strings.TrimSpace(s.Repo)
+	case "backup.watch":
+		return s.Tool, strings.TrimSpace(s.Repo)
+	}
+	return "", ""
+}
+
+// SaveJobSecrets stores a job's typed secret (pointing the spec's
+// secretName at it) and its repository's storage credentials. It returns
+// the spec to save.
+func SaveJobSecrets(ctx context.Context, st *store.Store, j domain.Job, secret string, creds map[string]string, clearCreds []string) (json.RawMessage, error) {
+	spec := j.Spec
+	tool, repo := JobRepo(j.Kind, spec)
+	if len(creds) > 0 || len(clearCreds) > 0 {
+		if repo == "" {
+			return nil, invalidf("%s jobs have no repository to store credentials for", j.Kind)
+		}
+		if err := SaveRepoCredentials(ctx, st, tool, repo, creds, clearCreds); err != nil {
+			return nil, &InvalidJobError{Msg: err.Error()}
+		}
+	}
+	if secret == "" {
+		return spec, nil
+	}
+	key := JobSecretName(j.ID)
+	if err := st.PutSecret(ctx, key, []byte(secret)); err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if json.Unmarshal(spec, &m) != nil || m == nil {
+		return spec, nil
+	}
+	m["secretName"] = key
+	if tool == "restic" && repo != "" {
+		// Indexed by repository too, so the restore page and verify jobs
+		// of the same repository find the password.
+		if err := st.PutSecret(ctx, "restic:"+repo, []byte(secret)); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(m)
+}
+
+func specField(spec json.RawMessage, key string) string {
+	var m map[string]any
+	if json.Unmarshal(spec, &m) != nil {
+		return ""
+	}
+	v, _ := m[key].(string)
+	return v
+}
+
+func canonicalJSON(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return string(raw)
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// UpdateJob applies ch to the job id and reloads the schedule.
+//
+// A change to what a run does (its spec, secret or credentials) waits for
+// no run and is refused while one is in progress; the name, schedule and
+// pause state can change at any time, since a run never reads them.
+func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain.Job, error) {
+	cur, err := e.store.GetJob(ctx, id)
+	if err != nil {
+		return domain.Job{}, err
+	}
+	if ch.ClearSecret && ch.Secret != "" {
+		return domain.Job{}, invalidf("give a new secret or clear it, not both")
+	}
+	if ch.Kind != "" && ch.Kind != cur.Kind {
+		return domain.Job{}, invalidf("a job's kind cannot change (%s to %s); create a new job instead", cur.Kind, ch.Kind)
+	}
+	next := cur
+	next.Name = strings.TrimSpace(ch.Name)
+	next.Schedule = strings.TrimSpace(ch.Schedule)
+	next.Enabled = ch.Enabled
+	if next.Name == "" {
+		return domain.Job{}, invalidf("job name required")
+	}
+	if len(bytes.TrimSpace(ch.Spec)) > 0 {
+		next.Spec = ch.Spec
+	}
+	next.Spec, err = keepSecretName(cur.Spec, next.Spec, ch.ClearSecret)
+	if err != nil {
+		return domain.Job{}, err
+	}
+	if cur.Kind == "snap.create" {
+		// A snapshot job prunes only the snapshots named after its share,
+		// prefix and ID: changing either would leave the old ones forever.
+		for _, k := range []string{"shareName", "prefix"} {
+			old, nw := specField(cur.Spec, k), specField(next.Spec, k)
+			if k == "prefix" && old == "" {
+				old = "auto"
+			}
+			if k == "prefix" && nw == "" {
+				nw = "auto"
+			}
+			if old != nw {
+				return domain.Job{}, invalidf("a snapshot job's %s cannot change: it identifies the snapshots the job keeps and removes. Create a new job instead", k)
+			}
+		}
+	}
+	if err := e.ValidateJob(next); err != nil {
+		return domain.Job{}, &InvalidJobError{Msg: err.Error()}
+	}
+	runChange := canonicalJSON(cur.Spec) != canonicalJSON(next.Spec) || ch.Secret != "" || ch.ClearSecret ||
+		len(ch.RepoCredentials) > 0 || len(ch.ClearRepoCredentials) > 0
+	save := func() error {
+		spec, err := SaveJobSecrets(ctx, e.store, next, ch.Secret, ch.RepoCredentials, ch.ClearRepoCredentials)
+		if err != nil {
+			return err
+		}
+		next.Spec = spec
+		if err := e.store.UpsertJob(ctx, next); err != nil {
+			return &InvalidJobError{Msg: err.Error()}
+		}
+		if ch.ClearSecret {
+			return e.store.DeleteSecret(ctx, JobSecretName(id))
+		}
+		return nil
+	}
+	if runChange {
+		err = e.WhileIdle(id, save)
+	} else {
+		err = save()
+	}
+	if err != nil {
+		return domain.Job{}, err
+	}
+	if err := e.Reload(context.WithoutCancel(ctx)); err != nil {
+		return domain.Job{}, fmt.Errorf("change saved but schedules could not be refreshed: %w", err)
+	}
+	return e.store.GetJob(ctx, id)
+}
+
+// keepSecretName carries the stored secretName into an edited spec that
+// does not name one (a form never shows it), unless the secret is cleared.
+func keepSecretName(cur, next json.RawMessage, clear bool) (json.RawMessage, error) {
+	var m map[string]any
+	if err := json.Unmarshal(next, &m); err != nil || m == nil {
+		return nil, invalidf("spec must be a JSON object")
+	}
+	if clear {
+		delete(m, "secretName")
+	} else if _, has := m["secretName"]; !has {
+		if old := specField(cur, "secretName"); old != "" {
+			m["secretName"] = old
+		}
+	}
+	return json.Marshal(m)
+}
+
+// SetEnabled pauses or resumes a job's schedule. Pausing does not stop a
+// run in progress.
+func (e *Engine) SetEnabled(ctx context.Context, id string, enabled bool) (domain.Job, error) {
+	j, err := e.store.GetJob(ctx, id)
+	if err != nil {
+		return domain.Job{}, err
+	}
+	if j.Enabled != enabled {
+		j.Enabled = enabled
+		if err := e.store.UpsertJob(ctx, j); err != nil {
+			return domain.Job{}, &InvalidJobError{Msg: err.Error()}
+		}
+		if err := e.Reload(context.WithoutCancel(ctx)); err != nil {
+			return domain.Job{}, fmt.Errorf("change saved but schedules could not be refreshed: %w", err)
+		}
+	}
+	return e.store.GetJob(ctx, id)
+}
+
+// IsInvalid reports whether err is a refused change rather than a failure.
+func IsInvalid(err error) bool {
+	var ie *InvalidJobError
+	return errors.As(err, &ie)
+}
+
+// RemoteUsers names the jobs that use an rclone remote: mirrors to it and
+// restic repositories stored in it. A remote in use is not removed.
+func RemoteUsers(ctx context.Context, st *store.Store, name string) ([]string, error) {
+	list, err := st.ListJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var users []string
+	for _, j := range list {
+		var spec struct {
+			RemoteName string `json:"remoteName"`
+			Repo       string `json:"repo"`
+		}
+		if json.Unmarshal(j.Spec, &spec) != nil {
+			continue
+		}
+		if (j.Kind == "mirror.rclone" && spec.RemoteName == name) || strings.HasPrefix(spec.Repo, "rclone:"+name+":") {
+			users = append(users, j.Name)
+		}
+	}
+	sort.Strings(users)
+	return users, nil
+}

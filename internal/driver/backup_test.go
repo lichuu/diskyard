@@ -20,7 +20,7 @@ func TestRestoreReservesSeparateDirectories(t *testing.T) {
 	}
 	target := filepath.Join(dir, "out")
 	for i := 0; i < 3; i++ {
-		if _, err := NewLinux().RestoreBackup(context.Background(), domain.BackupRestoreRequest{TargetDir: target, SnapshotID: "latest"}, "pw", io.Discard); err != nil {
+		if _, err := NewLinux().RestoreBackup(context.Background(), domain.BackupRestoreRequest{TargetDir: target, SnapshotID: "latest"}, domain.RepoCredentials{Password: "pw"}, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 	}

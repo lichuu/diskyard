@@ -116,7 +116,7 @@ func TestEndToEndAllPhases(t *testing.T) {
 		t.Fatalf("create snapshot: %d %s", r.Code, r.Body.String())
 	}
 	if r := doJSON(h, "POST", "/api/v1/cloud/remotes", map[string]any{
-		"remote": map[string]any{"name": "s3-archive", "provider": "s3", "endpoint": "https://s3.example.com"},
+		"remote": map[string]any{"name": "s3-archive", "provider": "s3", "endpoint": "https://s3.example.com", "options": map[string]string{"provider": "Other", "access_key_id": "AKIA"}},
 		"secret": "my-secret-key",
 	}, cookie, ""); r.Code != http.StatusOK {
 		t.Fatalf("save cloud remote: %d %s", r.Code, r.Body.String())

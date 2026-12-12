@@ -192,7 +192,7 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			pw = string(b)
 		}
 	}
-	return d.host.RunResticBackup(ctx, jobID, s.Repo, pw, s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
+	return d.host.RunResticBackup(ctx, jobID, s.Repo, RepoCredentials(ctx, d.store, "restic", s.Repo, pw), s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
 }
 
 // --- mirror.rclone: Scheduled Cloud Mirror with Max-Delete Guard ---

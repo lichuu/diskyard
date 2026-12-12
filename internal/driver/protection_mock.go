@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"diskyard/internal/domain"
@@ -30,7 +31,7 @@ func (m *MockHost) ensureExtra() *mockExtra {
 				},
 			},
 			remotes: map[string]domain.CloudRemote{
-				"b2-offsite": {Name: "b2-offsite", Provider: "b2", Bucket: "nas-offsite-mirror", HasSecret: true},
+				"b2-offsite": {Name: "b2-offsite", Provider: "b2", Options: map[string]string{"account": "0012ab34cd56ef7000000001"}, SecretsSet: []string{"key"}, HasSecret: true, Managed: true},
 			},
 			mounts: map[string]bool{},
 			bSnaps: []domain.BackupSnapshot{
@@ -92,25 +93,114 @@ func (m *MockHost) ListCloudRemotes(_ context.Context) ([]domain.CloudRemote, er
 	return out, nil
 }
 
-func (m *MockHost) SaveCloudRemote(_ context.Context, remote domain.CloudRemote, secret string) error {
-	if !domain.RemoteNameRe.MatchString(remote.Name) {
-		return fmt.Errorf("invalid remote name %q", remote.Name)
-	}
+func (m *MockHost) SaveCloudRemote(_ context.Context, remote domain.CloudRemote, secrets map[string]string) error {
+	remote = domain.NormalizeCloudRemote(remote)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ex := m.ensureExtra()
-	if secret != "" {
-		remote.HasSecret = true
+	old, exists := ex.remotes[remote.Name]
+	var stored []string
+	if exists {
+		if old.Provider != remote.Provider {
+			return fmt.Errorf("remote %q already exists as a %s remote; choose another name or remove it first", remote.Name, old.Provider)
+		}
+		stored = old.SecretsSet
 	}
-	ex.remotes[remote.Name] = remote
+	if err := domain.ValidateCloudRemote(remote, secrets, stored); err != nil {
+		return err
+	}
+	set := map[string]bool{}
+	for _, k := range stored {
+		set[k] = true
+	}
+	for k, v := range secrets {
+		if v != "" {
+			set[k] = true
+		}
+	}
+	saved := domain.CloudRemote{Name: remote.Name, Provider: remote.Provider, Options: remote.Options, Managed: true}
+	for _, f := range domain.CloudProviderFields[remote.Provider] {
+		if f.Secret && set[f.Key] {
+			saved.SecretsSet = append(saved.SecretsSet, f.Key)
+		}
+	}
+	saved.HasSecret = len(saved.SecretsSet) > 0
+	saved.Endpoint, saved.Region = saved.Options["endpoint"], saved.Options["region"]
+	ex.remotes[remote.Name] = saved
 	return nil
 }
 
 func (m *MockHost) DeleteCloudRemote(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, ok := m.ensureExtra().remotes[name]; !ok {
+		return fmt.Errorf("remote %q not found", name)
+	}
 	delete(m.ensureExtra().remotes, name)
 	return nil
+}
+
+// TestCloudRemote cannot reach any cloud in the demo; it says so rather
+// than pretending the credentials work.
+func (m *MockHost) TestCloudRemote(_ context.Context, name string) (string, error) {
+	m.mu.Lock()
+	_, ok := m.ensureExtra().remotes[name]
+	m.mu.Unlock()
+	if !ok {
+		return "", fmt.Errorf("remote %q not found", name)
+	}
+	return "", fmt.Errorf("demo mode: %s was not contacted; on a real server this runs rclone lsd %s:", name, name)
+}
+
+// mockRootRemotes stands in for remotes made with `rclone config` as root.
+var mockRootRemotes = []domain.CloudRemote{
+	{Name: "gdrive", Provider: "drive", Options: map[string]string{"scope": "drive"}, SecretsSet: []string{"token"}, HasSecret: true},
+	{Name: "gdrive-crypt", Provider: "crypt", Options: map[string]string{"remote": "gdrive:backup"}, SecretsSet: []string{"password"}, HasSecret: true},
+}
+
+func (m *MockHost) ListImportableRemotes(_ context.Context) ([]domain.CloudRemote, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []domain.CloudRemote{}
+	for _, r := range mockRootRemotes {
+		if _, ok := m.ensureExtra().remotes[r.Name]; !ok {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (m *MockHost) ImportCloudRemotes(_ context.Context, names []string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	var copied []string
+	var visit func(name string, requested bool) error
+	visit = func(name string, requested bool) error {
+		if _, ok := ex.remotes[name]; ok {
+			if requested {
+				return fmt.Errorf("Diskyard already has a remote named %q", name)
+			}
+			return nil
+		}
+		for _, r := range mockRootRemotes {
+			if r.Name == name {
+				ex.remotes[name] = r
+				copied = append(copied, name)
+				if ref, _, ok := strings.Cut(r.Options["remote"], ":"); ok {
+					return visit(ref, false)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("remote %q is not in root's rclone config", name)
+	}
+	for _, n := range names {
+		if err := visit(n, true); err != nil {
+			return nil, err
+		}
+	}
+	return copied, nil
 }
 
 func (m *MockHost) RunCloudMirror(_ context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error) {
@@ -126,7 +216,10 @@ func (m *MockHost) RunCloudMirror(_ context.Context, srcPath, remoteName, destPa
 	return fmt.Sprintf("Mirrored %s to %s:%s (142.3 MiB)", srcPath, remoteName, destPath), nil
 }
 
-func (m *MockHost) RunResticBackup(_ context.Context, jobID, repo, _ string, paths []string, keepDaily, _ int, logOut io.Writer) (string, error) {
+func (m *MockHost) RunResticBackup(_ context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, _ int, logOut io.Writer) (string, error) {
+	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
+		return "", err
+	}
 	m.mu.Lock()
 	ex := m.ensureExtra()
 	tag := resticJobTag(jobID)
@@ -164,14 +257,20 @@ func (m *MockHost) RunResticBackup(_ context.Context, jobID, repo, _ string, pat
 	return fmt.Sprintf("Saved restic snapshot %s (tag %s)", id, tag), nil
 }
 
-func (m *MockHost) ListBackupSnapshots(_ context.Context, _, _ string) ([]domain.BackupSnapshot, error) {
+func (m *MockHost) ListBackupSnapshots(_ context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
+	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]domain.BackupSnapshot(nil), m.ensureExtra().bSnaps...), nil
 }
 
-func (m *MockHost) RestoreBackup(_ context.Context, req domain.BackupRestoreRequest, _ string, logOut io.Writer) (string, error) {
+func (m *MockHost) RestoreBackup(_ context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
 	if err := domain.ValidateAbsPath(req.TargetDir); err != nil {
+		return "", err
+	}
+	if err := domain.ValidateRepoCredentials("restic", req.Repo, creds.Env); err != nil {
 		return "", err
 	}
 	dest := filepath.Join(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405.000000000"))

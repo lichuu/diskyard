@@ -77,6 +77,8 @@ type Job struct {
 	CreatedAt string          `json:"createdAt"`
 	UpdatedAt string          `json:"updatedAt"`
 	LastRun   *JobRun         `json:"lastRun,omitempty"`
+	// LastSuccess is the newest run that finished ok.
+	LastSuccess *JobRun `json:"lastSuccess,omitempty"`
 }
 
 // JobRun records one execution of a Job.

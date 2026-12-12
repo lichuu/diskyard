@@ -396,19 +396,19 @@ func TestSecurityInputValidation(t *testing.T) {
 	}
 
 	// 5. Cloud remote validation blocks disallowed providers and command-execution keys
-	if err := ValidateCloudRemote(domain.CloudRemote{
+	if err := domain.ValidateCloudRemote(domain.CloudRemote{
 		Name: "b2main", Provider: "b2", Options: map[string]string{"account": "12345"},
-	}); err != nil {
+	}, map[string]string{"key": "app-key"}, nil); err != nil {
 		t.Errorf("valid B2 cloud remote rejected: %v", err)
 	}
-	if err := ValidateCloudRemote(domain.CloudRemote{
-		Name: "evil", Provider: "sftp", Options: map[string]string{"ssh": "sh -c id"},
-	}); err == nil {
+	if err := domain.ValidateCloudRemote(domain.CloudRemote{
+		Name: "evil", Provider: "sftp", Options: map[string]string{"host": "h", "user": "u", "ssh": "sh -c id"},
+	}, map[string]string{"pass": "x"}, nil); err == nil {
 		t.Error("expected disallowed rclone option 'ssh' to be rejected")
 	}
-	if err := ValidateCloudRemote(domain.CloudRemote{
+	if err := domain.ValidateCloudRemote(domain.CloudRemote{
 		Name: "evil2", Provider: "alias",
-	}); err == nil {
+	}, nil, nil); err == nil {
 		t.Error("expected disallowed cloud provider 'alias' to be rejected")
 	}
 }

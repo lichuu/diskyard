@@ -40,6 +40,10 @@ type Options struct {
 	ConfigPath   string
 	SambaInclude string
 	NFSExports   string
+	// RcloneSource is V1's rclone config (default: V1's rclone_config, or
+	// root's own); RcloneTarget is V2's (default /etc/diskyard/rclone.conf).
+	RcloneSource string
+	RcloneTarget string
 }
 
 // ApplyOptions configures applying a V1 migration into a V2 store with rollback backup.
@@ -67,6 +71,7 @@ type MigrationReport struct {
 	Credentials    []CredentialReport     `json:"credentials"`
 	Warnings       []string               `json:"warnings"`
 	CompatNotes    []string               `json:"compatNotes"`
+	CloudRemotes   []CloudRemoteMigration `json:"cloudRemotes"`
 	Ready          bool                   `json:"ready"`
 	BlockingErrors []string               `json:"blockingErrors,omitempty"`
 
@@ -169,6 +174,7 @@ type ApplyResult struct {
 	SecretsCopied       int              `json:"secretsCopied"`
 	CredentialsReentry  int              `json:"credentialsReentry"`
 	SharesInitialized   bool             `json:"sharesInitialized"`
+	CloudRemotesAdded   int              `json:"cloudRemotesAdded"`
 	Report              *MigrationReport `json:"report"`
 }
 
@@ -219,6 +225,9 @@ type migrationPlan struct {
 	// that V2 can browse but has no job for.
 	extraSecrets map[string]string
 	validator    *jobs.Engine
+	// cloud is written outside the database: rclone remotes and backup
+	// storage credentials.
+	cloud *plannedCloud
 	// usedIDs holds every job and alert route ID handed out, so two V1
 	// names that slugify alike ("off site", "off-site") never share an ID
 	// and silently overwrite each other on apply.
@@ -741,9 +750,6 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 		if cfg.MCPAllowChanges {
 			rep.CompatNotes = append(rep.CompatNotes, "V1 mcp_allow_changes=true maps to scoped API keys (scopes: shares:write, storage:write, jobs:run, admin) in V2.")
 		}
-		if cfg.RcloneConfig != "" {
-			rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("V1 rclone_config (%s): V2 stores managed cloud remotes in /etc/diskyard/rclone.conf; verify mirror remotes after upgrade.", cfg.RcloneConfig))
-		}
 		if cfg.OIDC != nil {
 			rep.Settings.OIDCConfigured = true
 			rep.Settings.OIDCRedirectV1 = cfg.OIDC.RedirectURL
@@ -839,9 +845,6 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 		if err := json.Unmarshal(raw, &settings); err != nil {
 			return nil, fmt.Errorf("parse V1 settings %s: %w", rep.Discovered.SettingsPath, err)
 		}
-		if len(settings.MirrorRemotes) > 0 {
-			rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("V1 settings.json contains %d page-defined mirror_remotes; recreate or verify cloud remotes in V2 Protection -> Cloud Remotes.", len(settings.MirrorRemotes)))
-		}
 	}
 
 	// 8. Merge & migrate scheduled jobs (config.json wins by name over settings.json)
@@ -850,6 +853,7 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 	migrateMirrors(rep, plan, cfg.Mirrors, settings.Mirrors, sharesByPath)
 	migrateReplications(rep, plan, cfg.Replications, settings.Replications)
 	migrateMaintenance(rep, plan, cfg.Maintenance)
+	migrateCloudRemotes(rep, plan, opts, cfg, settings)
 
 	// 9. Merge & migrate alert routes & heartbeat (config.json wins whole block)
 	if cfg.Alerts != nil {
@@ -1073,7 +1077,12 @@ func applyPlan(ctx context.Context, st *store.Store, report *MigrationReport, re
 		res.UserLinksMigrated++
 	}
 
-	// 8. Ensure shares_initialized = "1" even if V1 had 0 shares
+	// 8. rclone remotes V1 jobs use, and backup storage credentials
+	if err := applyCloud(ctx, st, plan.cloud, res); err != nil {
+		return err
+	}
+
+	// 9. Ensure shares_initialized = "1" even if V1 had 0 shares
 	if err := st.MarkSharesInitialized(ctx); err != nil {
 		return fmt.Errorf("mark shares initialized: %w", err)
 	}
@@ -1309,6 +1318,11 @@ func createRollbackArchive(ctx context.Context, rep *MigrationReport, opts Apply
 	if err := addFile("host_nfs", rep.HostConfigs.NFSExports, true); err != nil {
 		return "", "", err
 	}
+	if pc := rep.plan.cloud; pc.writesRclone() {
+		if err := addFile("host_rclone", pc.target, true); err != nil {
+			return "", "", err
+		}
+	}
 
 	// Backup V2 SQLite DB if path is known and on disk
 	if opts.DBPath != "" && opts.DBPath != ":memory:" {
@@ -1523,9 +1537,7 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			default:
 				password = pw
 			}
-			if extra := extraEnvKeys(b.EnvFile, envKey); len(extra) > 0 {
-				rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("Backup %q env_file also defines %s; V2 does not pass these to the backup tool, so set them in the diskyardd environment.", b.Name, strings.Join(extra, ", ")))
-			}
+			migrateBackupCredentials(rep, plan, b, envKey)
 		}
 
 		if b.Kind == "restic" && b.Job != nil {
@@ -1761,23 +1773,6 @@ func envPassword(envFile, key string) (string, error) {
 	return "", nil
 }
 
-// extraEnvKeys lists env_file variables other than the password and repository.
-func extraEnvKeys(envFile, passwordKey string) []string {
-	vars, err := parseEnvFile(envFile)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for k := range vars {
-		switch k {
-		case passwordKey, passwordKey + "_FILE", "RESTIC_REPOSITORY", "BORG_REPO":
-			continue
-		}
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
 
 func migrateSnapshots(rep *MigrationReport, plan *migrationPlan, cfgList, pageList []v1SnapshotConfig) {
 	type sourced struct {

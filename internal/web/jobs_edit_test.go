@@ -1,0 +1,204 @@
+package web_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"diskyard/internal/domain"
+)
+
+func setupCookie(t *testing.T, h http.Handler) *http.Cookie {
+	t.Helper()
+	rec := doJSON(h, "POST", "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	return rec.Result().Cookies()[0]
+}
+
+// A job edited, paused and resumed over the API keeps its id, password,
+// storage credentials and runs; the API never returns a credential.
+func TestJobEditAPI(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h := srv.Handler()
+	c := setupCookie(t, h)
+	const repo = "s3:http://minio:9000/bucket"
+
+	rec := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+		"name": "Offsite", "kind": "backup.restic", "schedule": "0 2 * * *", "enabled": true,
+		"spec":            map[string]any{"repo": repo, "paths": []string{"/srv/media"}, "keepDaily": 7},
+		"secret":          "repo-password",
+		"repoCredentials": map[string]string{"AWS_ACCESS_KEY_ID": "minio-id", "AWS_SECRET_ACCESS_KEY": "minio-secret"},
+	}, c, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	var job domain.Job
+	_ = json.Unmarshal(rec.Body.Bytes(), &job)
+
+	rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+"/trigger", nil, c, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trigger: %d %s", rec.Code, rec.Body.String())
+	}
+	var runs struct{ Runs []domain.JobRun }
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rec = doJSON(h, "GET", "/api/v1/jobs/"+job.ID+"/runs", nil, c, "")
+		_ = json.Unmarshal(rec.Body.Bytes(), &runs)
+		if len(runs.Runs) == 1 && runs.Runs[0].Status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not finish: %s", rec.Body.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if runs.Runs[0].Status != "ok" {
+		t.Fatalf("run = %+v", runs.Runs[0])
+	}
+
+	// Edit every field; the form sends no secret and no credentials.
+	rec = doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, map[string]any{
+		"name": "Offsite weekly", "schedule": "30 3 * * 0", "enabled": true,
+		"spec": map[string]any{"repo": repo, "paths": []string{"/srv/media", "/srv/docs"}, "keepDaily": 3, "keepWeekly": 4},
+	}, c, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
+	}
+	var edited domain.Job
+	_ = json.Unmarshal(rec.Body.Bytes(), &edited)
+	if edited.ID != job.ID || edited.Name != "Offsite weekly" || edited.Schedule != "30 3 * * 0" || edited.LastSuccess == nil {
+		t.Fatalf("edited = %+v", edited)
+	}
+	if !strings.Contains(string(edited.Spec), `"secretName"`) {
+		t.Fatalf("edit lost the password: %s", edited.Spec)
+	}
+
+	for _, path := range []string{"/pause", "/resume"} {
+		rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+path, nil, c, "")
+		var j domain.Job
+		_ = json.Unmarshal(rec.Body.Bytes(), &j)
+		if rec.Code != http.StatusOK || j.ID != job.ID || j.Enabled != (path == "/resume") {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	rec = doJSON(h, "GET", "/api/v1/jobs/"+job.ID+"/runs", nil, c, "")
+	_ = json.Unmarshal(rec.Body.Bytes(), &runs)
+	if len(runs.Runs) != 1 {
+		t.Fatalf("history after edit/pause/resume = %d runs", len(runs.Runs))
+	}
+
+	// Credentials: status only, never values.
+	rec = doJSON(h, "GET", "/api/v1/backups/credentials?tool=restic&repo="+repo, nil, c, "")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(body, "minio-secret") || strings.Contains(body, "repo-password") {
+		t.Fatalf("credentials view: %d %s", rec.Code, body)
+	}
+	var view struct {
+		PasswordSet bool `json:"passwordSet"`
+		Fields      []struct {
+			Key   string `json:"key"`
+			Set   bool   `json:"set"`
+			Value string `json:"value"`
+		} `json:"fields"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &view)
+	set := map[string]bool{}
+	for _, f := range view.Fields {
+		set[f.Key] = f.Set
+		if f.Key == "AWS_SECRET_ACCESS_KEY" && f.Value != "" {
+			t.Fatalf("secret value returned: %+v", f)
+		}
+	}
+	if !view.PasswordSet || !set["AWS_ACCESS_KEY_ID"] || !set["AWS_SECRET_ACCESS_KEY"] || set["AWS_DEFAULT_REGION"] {
+		t.Fatalf("credential status = %s", body)
+	}
+	rec = doJSON(h, "PUT", "/api/v1/backups/credentials", map[string]any{"tool": "restic", "repo": repo, "credentials": map[string]string{"LD_PRELOAD": "/x"}}, c, "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown variable: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Invalid edits are refused with the reason.
+	for _, bad := range []map[string]any{
+		{"name": "x", "schedule": "61 * * * *", "spec": map[string]any{"repo": repo, "paths": []string{"/srv"}}},
+		{"name": "x", "kind": "mirror.rclone", "spec": map[string]any{"repo": repo, "paths": []string{"/srv"}}},
+	} {
+		if rec := doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, bad, c, ""); rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad edit %v: %d %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doJSON(h, "PUT", "/api/v1/jobs/missing", map[string]any{"name": "x", "spec": map[string]any{}}, c, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing job: %d", rec.Code)
+	}
+}
+
+func TestSchedulePreviewAPI(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h := srv.Handler()
+	c := setupCookie(t, h)
+	var p struct {
+		Valid bool     `json:"valid"`
+		Error string   `json:"error"`
+		Next  []string `json:"next"`
+	}
+	rec := doJSON(h, "POST", "/api/v1/schedule/preview", map[string]any{"schedule": "15 4 * * *"}, c, "")
+	_ = json.Unmarshal(rec.Body.Bytes(), &p)
+	if !p.Valid || len(p.Next) != 3 {
+		t.Fatalf("preview: %s", rec.Body.String())
+	}
+	for _, n := range p.Next {
+		ts, err := time.Parse(time.RFC3339, n)
+		if err != nil || ts.Hour() != 4 || ts.Minute() != 15 {
+			t.Fatalf("next run %q", n)
+		}
+	}
+	rec = doJSON(h, "POST", "/api/v1/schedule/preview", map[string]any{"schedule": "15 4 * *"}, c, "")
+	p = struct {
+		Valid bool     `json:"valid"`
+		Error string   `json:"error"`
+		Next  []string `json:"next"`
+	}{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &p)
+	if p.Valid || !strings.Contains(p.Error, "5 fields") {
+		t.Fatalf("invalid preview: %s", rec.Body.String())
+	}
+}
+
+// A remote a job uses cannot be removed; one nothing uses can.
+func TestCloudRemoteDeleteRefusedWhileInUse(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h := srv.Handler()
+	c := setupCookie(t, h)
+	rec := doJSON(h, "POST", "/api/v1/cloud/remotes", map[string]any{
+		"remote":  map[string]any{"name": "minio", "provider": "s3", "options": map[string]string{"provider": "Minio", "access_key_id": "id", "endpoint": "http://minio:9000"}},
+		"secrets": map[string]string{"secret_access_key": "s3-secret-value"},
+	}, c, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save remote: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "s3-secret-value") {
+		t.Fatalf("secret echoed: %s", rec.Body.String())
+	}
+	rec = doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+		"name": "To minio", "kind": "backup.restic", "enabled": true,
+		"spec": map[string]any{"repo": "rclone:minio:bucket/restic", "paths": []string{"/srv/media"}},
+	}, c, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create job: %d %s", rec.Code, rec.Body.String())
+	}
+	var job domain.Job
+	_ = json.Unmarshal(rec.Body.Bytes(), &job)
+	rec = doJSON(h, "DELETE", "/api/v1/cloud/remotes/minio", nil, c, "")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "To minio") {
+		t.Fatalf("delete in use: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(h, "DELETE", "/api/v1/jobs/"+job.ID, nil, c, ""); rec.Code >= 300 {
+		t.Fatalf("delete job: %d", rec.Code)
+	}
+	if rec := doJSON(h, "DELETE", "/api/v1/cloud/remotes/minio", nil, c, ""); rec.Code >= 300 {
+		t.Fatalf("delete unused remote: %d %s", rec.Code, rec.Body.String())
+	}
+}

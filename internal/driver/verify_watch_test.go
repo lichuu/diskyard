@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"diskyard/internal/domain"
 )
 
 // fakeTools points the tool allowlist at dir and writes executable shell
@@ -69,7 +71,7 @@ func TestVerifyResticBackupChecksAndTestRestoresSample(t *testing.T) {
 
 	const pw = "s3cr3t-pw"
 	var logBuf bytes.Buffer
-	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/backups/repo", pw, "10%", true, 1, &logBuf)
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/backups/repo", domain.RepoCredentials{Password: pw}, "10%", true, 1, &logBuf)
 	if err != nil {
 		t.Fatalf("VerifyResticBackup: %v", err)
 	}
@@ -112,13 +114,13 @@ func TestVerifyResticBackupSizeMismatchAndNoSample(t *testing.T) {
 	verifyRandIntn = func(int) int { return 0 }
 	t.Cleanup(func() { verifyRandIntn = savedRand })
 
-	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", "pw", "", true, 1, nil)
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", true, 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "size mismatch") {
 		t.Fatalf("want size mismatch, got %v", err)
 	}
 
 	fakeTools(t, map[string]string{"restic": strings.Replace(fakeRestic, `"size":12`, `"size":99999999`, 1)})
-	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", "pw", "", true, 1, nil)
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", true, 1, nil)
 	if err != nil || sum != "Verified repo integrity (no sample file <= 1 MB in latest snapshot)" {
 		t.Fatalf("want no-sample summary, got %q, %v", sum, err)
 	}
@@ -126,7 +128,7 @@ func TestVerifyResticBackupSizeMismatchAndNoSample(t *testing.T) {
 
 func TestVerifyResticBackupCheckOnly(t *testing.T) {
 	dir := fakeTools(t, map[string]string{"restic": fakeRestic})
-	sum, err := NewLinux().VerifyResticBackup(context.Background(), "s3:host/bucket", "pw", "", false, 0, nil)
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "s3:host/bucket", domain.RepoCredentials{Password: "pw"}, "", false, 0, nil)
 	if err != nil || sum != "Verified repo integrity" {
 		t.Fatalf("got %q, %v", sum, err)
 	}
@@ -140,10 +142,10 @@ func TestVerifyResticBackupRejectsBadInput(t *testing.T) {
 	h := NewLinux()
 	ctx := context.Background()
 	for name, call := range map[string]func() error{
-		"dash repo":     func() error { _, err := h.VerifyResticBackup(ctx, "-o=evil", "", "", false, 0, nil); return err },
-		"control char":  func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r\nx", "", "", false, 0, nil); return err },
-		"bad subset":    func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", "", "--x", false, 0, nil); return err },
-		"negative size": func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", "", "", true, -1, nil); return err },
+		"dash repo":     func() error { _, err := h.VerifyResticBackup(ctx, "-o=evil", domain.RepoCredentials{Password: ""}, "", false, 0, nil); return err },
+		"control char":  func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r\nx", domain.RepoCredentials{Password: ""}, "", false, 0, nil); return err },
+		"bad subset":    func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "--x", false, 0, nil); return err },
+		"negative size": func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "", true, -1, nil); return err },
 	} {
 		if call() == nil {
 			t.Fatalf("%s: expected rejection", name)
@@ -160,7 +162,7 @@ exit 1
 `})
 	const pw = "s3cr3t-pw"
 	var logBuf bytes.Buffer
-	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", pw, "", true, 0, &logBuf)
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: pw}, "", true, 0, &logBuf)
 	if err == nil {
 		t.Fatal("expected failure")
 	}
@@ -178,7 +180,7 @@ func TestVerifyResticBackupFollowsCallerContextOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := NewLinux().VerifyResticBackup(ctx, "/srv/repo", "pw", "", false, 0, nil)
+	_, err := NewLinux().VerifyResticBackup(ctx, "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", false, 0, nil)
 	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("want caller deadline error, got %v", err)
 	}
@@ -207,7 +209,7 @@ echo '[]'
 		{"pbs", "backup@pbs@pbs.local:8007:nas", "snapshot list --output-format=json --repository=backup@pbs@pbs.local:8007:nas", []string{"PBS_PASSWORD=pw"}},
 	}
 	for _, c := range cases {
-		out, err := NewLinux().WatchExternalBackup(context.Background(), c.tool, c.repo, "pw")
+		out, err := NewLinux().WatchExternalBackup(context.Background(), c.tool, c.repo, domain.RepoCredentials{Password: "pw"}, "")
 		if err != nil || strings.TrimSpace(out) != "[]" {
 			t.Fatalf("%s: got %q, %v", c.tool, out, err)
 		}
@@ -222,13 +224,13 @@ echo '[]'
 
 func TestWatchExternalBackupAllowlist(t *testing.T) {
 	fakeTools(t, map[string]string{"sh": "echo pwned\n", "restic": "echo '[]'\n"})
-	if _, err := NewLinux().WatchExternalBackup(context.Background(), "sh", "/srv/x", ""); err == nil {
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "sh", "/srv/x", domain.RepoCredentials{Password: ""}, ""); err == nil {
 		t.Fatal("unsupported tool must be rejected")
 	}
 	if findTool("sh") != "" {
 		t.Fatal("sh must not be on the tool allowlist")
 	}
-	if _, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "-r/etc", ""); err == nil {
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "-r/etc", domain.RepoCredentials{Password: ""}, ""); err == nil {
 		t.Fatal("repository starting with '-' must be rejected")
 	}
 }
@@ -236,13 +238,13 @@ func TestWatchExternalBackupAllowlist(t *testing.T) {
 func TestWatchExternalBackupReturnsRawOutputAndMaskedErrors(t *testing.T) {
 	listing := `[{"id":"r1","time":"2026-06-15T10:00:00Z"}]`
 	fakeTools(t, map[string]string{"restic": "echo '" + listing + "'\n"})
-	out, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "/srv/r", "pw")
+	out, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "/srv/r", domain.RepoCredentials{Password: "pw"}, "")
 	if err != nil || strings.TrimSpace(out) != listing || !json.Valid([]byte(out)) {
 		t.Fatalf("got %q, %v", out, err)
 	}
 
 	fakeTools(t, map[string]string{"borg": "echo \"passphrase $BORG_PASSPHRASE rejected\" >&2\nexit 2\n"})
-	_, err = NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/b", "topsecret")
+	_, err = NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/b", domain.RepoCredentials{Password: "topsecret"}, "")
 	if err == nil || strings.Contains(err.Error(), "topsecret") || !strings.Contains(err.Error(), "borg list failed") {
 		t.Fatalf("want masked borg error, got %v", err)
 	}
@@ -251,17 +253,17 @@ func TestWatchExternalBackupReturnsRawOutputAndMaskedErrors(t *testing.T) {
 func TestMockVerifyAndWatch(t *testing.T) {
 	m := NewMock()
 	ctx := context.Background()
-	sum, err := m.VerifyResticBackup(ctx, "/srv/backups/restic", "pw", "5%", true, 50, nil)
+	sum, err := m.VerifyResticBackup(ctx, "/srv/backups/restic", domain.RepoCredentials{Password: "pw"}, "5%", true, 50, nil)
 	if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored ") {
 		t.Fatalf("mock verify: %q, %v", sum, err)
 	}
 	for _, tool := range []string{"restic", "borg", "kopia", "pbs"} {
-		out, err := m.WatchExternalBackup(ctx, tool, "/srv/backups/"+tool, "")
+		out, err := m.WatchExternalBackup(ctx, tool, "/srv/backups/"+tool, domain.RepoCredentials{Password: ""}, "")
 		if err != nil || !json.Valid([]byte(out)) {
 			t.Fatalf("mock watch %s: %q, %v", tool, out, err)
 		}
 	}
-	if _, err := m.WatchExternalBackup(ctx, "tar", "/srv/x", ""); err == nil {
+	if _, err := m.WatchExternalBackup(ctx, "tar", "/srv/x", domain.RepoCredentials{Password: ""}, ""); err == nil {
 		t.Fatal("mock must reject unsupported tools")
 	}
 }

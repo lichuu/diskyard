@@ -11,6 +11,7 @@ import (
 	"net/url"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -171,15 +172,20 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		Tags:        []string{"Protection"},
 	}, func(ctx context.Context, in *struct {
 		Body struct {
-			Remote domain.CloudRemote `json:"remote"`
-			Secret string             `json:"secret,omitempty"`
+			Remote  domain.CloudRemote `json:"remote"`
+			Secrets map[string]string  `json:"secrets,omitempty" doc:"Secret fields by rclone key; a field left out keeps its stored value"`
+			Secret  string             `json:"secret,omitempty" doc:"Deprecated: the provider's main secret (S3 secret key, B2 application key, password)"`
 		}
 	}) (*struct{ Body map[string]bool }, error) {
 		p, err := requireScope(ctx, "jobs:run")
 		if err != nil {
 			return nil, err
 		}
-		if err := s.Host.SaveCloudRemote(ctx, in.Body.Remote, in.Body.Secret); err != nil {
+		secrets := in.Body.Secrets
+		if secrets == nil {
+			secrets = domain.LegacyRemoteSecret(in.Body.Remote.Provider, in.Body.Secret)
+		}
+		if err := s.Host.SaveCloudRemote(ctx, in.Body.Remote, secrets); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "cloud.remote.save", in.Body.Remote.Name, "ok", in.Body.Remote.Provider)
@@ -198,6 +204,13 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		p, err := requireScope(ctx, "jobs:run")
 		if err != nil {
 			return nil, err
+		}
+		users, err := jobs.RemoteUsers(ctx, s.Store, in.Name)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		if len(users) > 0 {
+			return nil, remoteInUseError(in.Name, users)
 		}
 		if err := s.Host.DeleteCloudRemote(ctx, in.Name); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -223,8 +236,8 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		pw := s.resticPasswordForRepo(ctx, in.Repo)
-		list, err := s.Host.ListBackupSnapshots(ctx, in.Repo, pw)
+		creds := jobs.RepoCredentials(ctx, s.Store, "restic", in.Repo, s.resticPasswordForRepo(ctx, in.Repo))
+		list, err := s.Host.ListBackupSnapshots(ctx, in.Repo, creds)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -253,9 +266,9 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		pw := s.resticPasswordForRepo(ctx, in.Body.Repo)
+		creds := jobs.RepoCredentials(ctx, s.Store, "restic", in.Body.Repo, s.resticPasswordForRepo(ctx, in.Body.Repo))
 		var buf bytes.Buffer
-		sum, err := s.Host.RestoreBackup(ctx, in.Body, pw, &buf)
+		sum, err := s.Host.RestoreBackup(ctx, in.Body, creds, &buf)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

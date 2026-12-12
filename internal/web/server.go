@@ -139,6 +139,8 @@ func (s *Server) buildRouter() {
 	s.registerFolderOps(api)
 	s.registerStorageOps(api)
 	s.registerJobOps(api)
+	s.registerJobEditOps(api)
+	s.registerCloudRemoteOps(api)
 	s.registerSystemOps(api)
 	s.registerFeatureOps(api)
 	s.registerRecoveryOps(api)
@@ -1189,6 +1191,8 @@ func (s *Server) registerJobOps(api huma.API) {
 			Enabled  bool            `json:"enabled"`
 			Spec     json.RawMessage `json:"spec"`
 			Secret   string          `json:"secret,omitempty"`
+			// Storage credentials of the job's repository (S3 keys, ...).
+			RepoCredentials map[string]string `json:"repoCredentials,omitempty"`
 		}
 	}) (*struct{ Body domain.Job }, error) {
 		p, err := requireScope(ctx, "jobs:run")
@@ -1198,37 +1202,22 @@ func (s *Server) registerJobOps(api huma.API) {
 		idBytes := make([]byte, 8)
 		_, _ = rand.Read(idBytes)
 		jobID := hex.EncodeToString(idBytes)
-		specBytes := in.Body.Spec
-		if in.Body.Secret != "" {
-			secretKey := "job:" + jobID + ":secret"
-			if err := s.Store.PutSecret(ctx, secretKey, []byte(in.Body.Secret)); err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
-			}
-			var m map[string]any
-			if json.Unmarshal(specBytes, &m) == nil && m != nil {
-				m["secretName"] = secretKey
-				if repo, ok := m["repo"].(string); ok && repo != "" {
-					// Also index by repository so GET /api/v1/backups/snapshots and POST /api/v1/backups/restore find the password.
-					_ = s.Store.PutSecret(ctx, "restic:"+repo, []byte(in.Body.Secret))
-				}
-				if b, err := json.Marshal(m); err == nil {
-					specBytes = b
-				}
-			}
-		}
 		j := domain.Job{
 			ID:       jobID,
 			Name:     strings.TrimSpace(in.Body.Name),
 			Kind:     in.Body.Kind,
 			Schedule: strings.TrimSpace(in.Body.Schedule),
 			Enabled:  in.Body.Enabled,
-			Spec:     specBytes,
+			Spec:     in.Body.Spec,
 		}
 		if j.Name == "" {
 			return nil, huma.Error400BadRequest("job name required")
 		}
 		if err := s.Jobs.ValidateJob(j); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if j.Spec, err = jobs.SaveJobSecrets(ctx, s.Store, j, in.Body.Secret, in.Body.RepoCredentials, nil); err != nil {
+			return nil, jobErr(err)
 		}
 		if err := s.Store.UpsertJob(ctx, j); err != nil {
 			return nil, huma.Error409Conflict(err.Error())
@@ -1323,9 +1312,12 @@ func (s *Server) registerJobOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		text, err := s.Store.GetJobRunLog(ctx, in.RunID)
-		if err != nil {
-			return nil, huma.Error404NotFound("run not found")
+		text, live := s.Jobs.LiveLog(in.RunID)
+		if !live {
+			var err error
+			if text, err = s.Store.GetJobRunLog(ctx, in.RunID); err != nil {
+				return nil, huma.Error404NotFound("run not found")
+			}
 		}
 		out := &struct {
 			Body struct {
