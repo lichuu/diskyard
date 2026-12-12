@@ -736,6 +736,31 @@ func (s *Server) registerShareOps(api huma.API) {
 		return out, nil
 	})
 
+	shareError := func(err error) error {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return huma.Error404NotFound("share not found")
+		case errors.Is(err, store.ErrConflict):
+			return huma.Error409Conflict("share already exists")
+		case errors.Is(err, store.ErrStale):
+			return huma.Error409Conflict("share was modified or replaced; reload and retry")
+		default:
+			return huma.Error400BadRequest(err.Error())
+		}
+	}
+	save := func(ctx context.Context, p auth.Principal, sh domain.Share, create bool, action string) (*ShareOut, error) {
+		saved, res, err := s.Store.SaveShare(ctx, s.Host, sh, create)
+		if err != nil {
+			s.audit(ctx, p, action, sh.Name, "error", err.Error())
+			return nil, shareError(err)
+		}
+		s.audit(ctx, p, action, saved.Name, "ok", saved.Path)
+		s.Events.Publish("shares")
+		out := &ShareOut{}
+		out.Body.Share = saved
+		out.Body.Warnings = res.Warnings
+		return out, nil
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "createShare",
 		Method:      http.MethodPost,
@@ -747,39 +772,7 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		if err := in.Body.Validate(); err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		cfg, _ := s.Store.GetConfig(ctx)
-		cur, err := s.Store.ListShares(ctx)
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		for _, sh := range cur {
-			if strings.EqualFold(sh.Name, in.Body.Name) {
-				return nil, huma.Error409Conflict("share already exists")
-			}
-		}
-		next := append(cur, in.Body)
-		res, err := s.Host.ApplyShares(ctx, cfg, next)
-		if err != nil {
-			s.audit(ctx, p, "share.create", in.Body.Name, "error", err.Error())
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		saved, err := s.Store.UpsertShare(ctx, in.Body, nil)
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		warnings := append([]string(nil), res.Warnings...)
-		if saved.SMB.Enabled && saved.SMB.TimeMachine {
-			warnings = append(warnings, "Time Machine enabled: restart smbd/avahi-daemon so Macs discover this share.")
-		}
-		s.audit(ctx, p, "share.create", saved.Name, "ok", saved.Path)
-		s.Events.Publish("shares")
-		out := &ShareOut{}
-		out.Body.Share = saved
-		out.Body.Warnings = warnings
-		return out, nil
+		return save(ctx, p, in.Body, true, "share.create")
 	})
 
 	huma.Register(api, huma.Operation{
@@ -797,49 +790,7 @@ func (s *Server) registerShareOps(api huma.API) {
 			return nil, err
 		}
 		in.Body.Name = in.Name
-		if err := in.Body.Validate(); err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		existing, err := s.Store.GetShare(ctx, in.Name)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, huma.Error404NotFound("share not found")
-		}
-		if err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
-		}
-		// Strict optimistic concurrency: callers MUST supply the current revision
-		// AND (if provided) the immutable share ID so an outdated editor from a
-		// deleted share can never overwrite a recreated replacement share.
-		if in.Body.Revision != existing.Revision || (in.Body.ID != "" && existing.ID != "" && in.Body.ID != existing.ID) {
-			return nil, huma.Error409Conflict("share was modified or replaced since you loaded it; reload and retry")
-		}
-		cfg, _ := s.Store.GetConfig(ctx)
-		cur, _ := s.Store.ListShares(ctx)
-		for i := range cur {
-			if strings.EqualFold(cur[i].Name, in.Name) {
-				cur[i] = in.Body
-			}
-		}
-		res, err := s.Host.ApplyShares(ctx, cfg, cur)
-		if err != nil {
-			s.audit(ctx, p, "share.update", in.Name, "error", err.Error())
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		rev := existing.Revision
-		saved, err := s.Store.UpsertShare(ctx, in.Body, &rev)
-		if err != nil {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		warnings := append([]string(nil), res.Warnings...)
-		if saved.SMB.Enabled && saved.SMB.TimeMachine && !existing.SMB.TimeMachine {
-			warnings = append(warnings, "Time Machine enabled: restart smbd/avahi-daemon so Macs discover this share.")
-		}
-		s.audit(ctx, p, "share.update", saved.Name, "ok", saved.Path)
-		s.Events.Publish("shares")
-		out := &ShareOut{}
-		out.Body.Share = saved
-		out.Body.Warnings = warnings
-		return out, nil
+		return save(ctx, p, in.Body, false, "share.update")
 	})
 
 	huma.Register(api, huma.Operation{
@@ -850,47 +801,16 @@ func (s *Server) registerShareOps(api huma.API) {
 		Tags:        []string{"Shares"},
 	}, func(ctx context.Context, in *struct {
 		Name     string `path:"name"`
-		Revision int64  `query:"revision"`
-		ID       string `query:"id"`
+		Revision int64  `query:"revision" required:"true" minimum:"1"`
+		ID       string `query:"id" required:"true" minLength:"1"`
 	}) (*struct{ Body domain.ApplyResult }, error) {
 		p, err := requireScope(ctx, "shares:write")
 		if err != nil {
 			return nil, err
 		}
-		cur, _ := s.Store.ListShares(ctx)
-		next := make([]domain.Share, 0, len(cur))
-		var target *domain.Share
-		for i := range cur {
-			if strings.EqualFold(cur[i].Name, in.Name) {
-				target = &cur[i]
-				continue
-			}
-			next = append(next, cur[i])
-		}
-		if target == nil {
-			return nil, huma.Error404NotFound("share not found")
-		}
-		var expectedRev *int64
-		if in.Revision > 0 {
-			r := in.Revision
-			expectedRev = &r
-			if target.Revision != r {
-				return nil, huma.Error409Conflict("share was modified or replaced; reload before deleting")
-			}
-		}
-		if in.ID != "" && target.ID != in.ID {
-			return nil, huma.Error409Conflict("share was replaced by a newer share with the same name; reload before deleting")
-		}
-		cfg, _ := s.Store.GetConfig(ctx)
-		res, err := s.Host.ApplyShares(ctx, cfg, next)
+		res, err := s.Store.DeleteShare(ctx, s.Host, domain.Share{Name: in.Name, ID: in.ID, Revision: in.Revision})
 		if err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		if err := s.Store.DeleteShareChecked(ctx, in.Name, expectedRev, in.ID); err != nil {
-			if errors.Is(err, store.ErrStale) {
-				return nil, huma.Error409Conflict("share was modified or replaced; reload before deleting")
-			}
-			return nil, huma.Error500InternalServerError(err.Error())
+			return nil, shareError(err)
 		}
 		_ = s.Jobs.Reload(ctx)
 		s.audit(ctx, p, "share.delete", in.Name, "ok", "")
@@ -910,9 +830,7 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		cfg, _ := s.Store.GetConfig(ctx)
-		shares, _ := s.Store.ListShares(ctx)
-		res, err := s.Host.ApplyShares(ctx, cfg, shares)
+		res, err := s.Store.ApplyShares(ctx, s.Host)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

@@ -390,11 +390,11 @@ func seedDevState(ctx context.Context, st *store.Store, host driver.Host, pw str
 				NFS: domain.NFSConfig{Enabled: false},
 			},
 		}
-		cfg, _ := st.GetConfig(ctx)
 		for _, sh := range seedShares {
-			_, _ = st.UpsertShare(ctx, sh, nil)
+			if _, _, err := st.SaveShare(ctx, host, sh, true); err != nil {
+				return err
+			}
 		}
-		_, _ = host.ApplyShares(ctx, cfg, seedShares)
 	}
 	existingJobs, _ := st.ListJobs(ctx)
 	if len(existingJobs) == 0 {

@@ -45,11 +45,11 @@ func newTestJobsEnv(t *testing.T) (*jobs.Engine, *store.Store, *driver.MockHost,
 	t.Cleanup(eng.Stop)
 
 	// Seed a share used by share-bound drivers
-	_, err = st.UpsertShare(context.Background(), domain.Share{
+	_, _, err = st.SaveShare(context.Background(), host, domain.Share{
 		Name: "media",
 		Path: "/srv/media",
 		SMB:  domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
-	}, nil)
+	}, true)
 	if err != nil {
 		t.Fatalf("seed media share: %v", err)
 	}

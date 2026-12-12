@@ -100,104 +100,34 @@ func (s *Server) tools() []toolDef {
 				if !sh.SMB.Enabled && !sh.NFS.Enabled {
 					sh.SMB = domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic}
 				}
-				if err := sh.Validate(); err != nil {
-					return nil, err
-				}
-				cfg, err := s.Store.GetConfig(ctx)
-				if err != nil {
-					return nil, err
-				}
-				cur, err := s.Store.ListShares(ctx)
-				if err != nil {
-					return nil, err
-				}
-				for _, existing := range cur {
-					if strings.EqualFold(existing.Name, sh.Name) {
-						return nil, fmt.Errorf("share %q already exists", sh.Name)
-					}
-				}
-				if _, err := s.Host.ApplyShares(ctx, cfg, append(cur, sh)); err != nil {
-					return nil, err
-				}
-				return s.Store.UpsertShare(ctx, sh, nil)
+				saved, _, err := s.Store.SaveShare(ctx, s.Host, sh, true)
+				return saved, err
 			},
 		},
 		{
 			Name: "update_share", Description: "Update an existing SMB/NFS share with optimistic revision and share ID enforcement.", Scope: "shares:write",
-			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path", "revision"}, "properties": updateShareProps},
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path", "id", "revision"}, "properties": updateShareProps},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var sh domain.Share
 				if err := json.Unmarshal(args, &sh); err != nil {
 					return nil, err
 				}
-				if err := sh.Validate(); err != nil {
-					return nil, err
-				}
-				existing, err := s.Store.GetShare(ctx, sh.Name)
-				if errors.Is(err, store.ErrNotFound) {
-					return nil, fmt.Errorf("share %q not found", sh.Name)
-				}
-				if err != nil {
-					return nil, err
-				}
-				if sh.Revision != existing.Revision || (sh.ID != "" && existing.ID != "" && sh.ID != existing.ID) {
-					return nil, errors.New("share was modified or replaced since you loaded it; reload and retry")
-				}
-				cfg, err := s.Store.GetConfig(ctx)
-				if err != nil {
-					return nil, err
-				}
-				cur, err := s.Store.ListShares(ctx)
-				if err != nil {
-					return nil, err
-				}
-				for i := range cur {
-					if strings.EqualFold(cur[i].Name, sh.Name) {
-						cur[i] = sh
-					}
-				}
-				if _, err := s.Host.ApplyShares(ctx, cfg, cur); err != nil {
-					return nil, err
-				}
-				rev := existing.Revision
-				return s.Store.UpsertShare(ctx, sh, &rev)
+				saved, _, err := s.Store.SaveShare(ctx, s.Host, sh, false)
+				return saved, err
 			},
 		},
 		{
 			Name: "delete_share", Description: "Delete a share and apply updated SMB/NFS configs.", Scope: "shares:write",
-			InputSchema: map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
-				"name": map[string]any{"type": "string"},
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "id", "revision"}, "properties": map[string]any{
+				"name": updateShareProps["name"], "id": updateShareProps["id"], "revision": updateShareProps["revision"],
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var p struct{ Name string }
-				if err := json.Unmarshal(args, &p); err != nil {
+				var sh domain.Share
+				if err := json.Unmarshal(args, &sh); err != nil {
 					return nil, err
 				}
-				cur, err := s.Store.ListShares(ctx)
+				res, err := s.Store.DeleteShare(ctx, s.Host, sh)
 				if err != nil {
-					return nil, err
-				}
-				next := make([]domain.Share, 0, len(cur))
-				found := false
-				for _, sh := range cur {
-					if strings.EqualFold(sh.Name, p.Name) {
-						found = true
-						continue
-					}
-					next = append(next, sh)
-				}
-				if !found {
-					return nil, fmt.Errorf("share %q not found", p.Name)
-				}
-				cfg, err := s.Store.GetConfig(ctx)
-				if err != nil {
-					return nil, err
-				}
-				res, err := s.Host.ApplyShares(ctx, cfg, next)
-				if err != nil {
-					return nil, err
-				}
-				if err := s.Store.DeleteShare(ctx, p.Name); err != nil {
 					return nil, err
 				}
 				if s.Jobs != nil {
@@ -241,15 +171,7 @@ func (s *Server) tools() []toolDef {
 		{
 			Name: "apply_shares", Description: "Re-render and apply Samba and NFS configuration files from SQLite state.", Scope: "shares:write", InputSchema: empty,
 			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
-				cfg, err := s.Store.GetConfig(ctx)
-				if err != nil {
-					return nil, err
-				}
-				shares, err := s.Store.ListShares(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return s.Host.ApplyShares(ctx, cfg, shares)
+				return s.Store.ApplyShares(ctx, s.Host)
 			},
 		},
 		{
@@ -280,45 +202,9 @@ func (s *Server) tools() []toolDef {
 						return nil, err
 					}
 				}
-				cfg, err := s.Store.GetConfig(ctx)
+				names, err := s.Store.ImportShares(ctx, s.Host, p.Names)
 				if err != nil {
 					return nil, err
-				}
-				existing, err := s.Store.ListShares(ctx)
-				if err != nil {
-					return nil, err
-				}
-				avail, err := s.Host.InspectImportableShares(ctx, cfg, existing)
-				if err != nil {
-					return nil, err
-				}
-				want := make(map[string]bool, len(p.Names))
-				for _, n := range p.Names {
-					want[n] = true
-				}
-				next := append([]domain.Share(nil), existing...)
-				var added []domain.Share
-				for _, imp := range avail {
-					if len(want) > 0 && !want[imp.Share.Name] {
-						continue
-					}
-					if err := imp.Share.Validate(); err != nil {
-						continue
-					}
-					next = append(next, imp.Share)
-					added = append(added, imp.Share)
-				}
-				if len(added) == 0 {
-					return nil, errors.New("no valid shares matched for import")
-				}
-				if _, err := s.Host.ApplyShares(ctx, cfg, next); err != nil {
-					return nil, err
-				}
-				names := make([]string, 0, len(added))
-				for _, sh := range added {
-					if _, err := s.Store.UpsertShare(ctx, sh, nil); err == nil {
-						names = append(names, sh.Name)
-					}
 				}
 				return map[string]any{"imported": names}, nil
 			},

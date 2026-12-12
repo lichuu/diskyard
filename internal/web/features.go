@@ -578,39 +578,9 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		cfg, _ := s.Store.GetConfig(ctx)
-		existing, _ := s.Store.ListShares(ctx)
-		avail, err := s.Host.InspectImportableShares(ctx, cfg, existing)
+		names, err := s.Store.ImportShares(ctx, s.Host, in.Body.Names)
 		if err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
-		}
-		want := map[string]bool{}
-		for _, n := range in.Body.Names {
-			want[n] = true
-		}
-		next := append([]domain.Share(nil), existing...)
-		var added []domain.Share
-		for _, imp := range avail {
-			if len(want) > 0 && !want[imp.Share.Name] {
-				continue
-			}
-			if err := imp.Share.Validate(); err != nil {
-				continue
-			}
-			next = append(next, imp.Share)
-			added = append(added, imp.Share)
-		}
-		if len(added) == 0 {
-			return nil, huma.Error400BadRequest("no valid shares matched for import")
-		}
-		if _, err := s.Host.ApplyShares(ctx, cfg, next); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
-		}
-		names := make([]string, 0, len(added))
-		for _, sh := range added {
-			if _, err := s.Store.UpsertShare(ctx, sh, nil); err == nil {
-				names = append(names, sh.Name)
-			}
 		}
 		s.audit(ctx, p, "share.import", "", "ok", "")
 		s.Events.Publish("shares")

@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,8 +21,10 @@ import (
 	"diskyard/internal/web"
 )
 
-// TestV1BugRegressions explicitly verifies all 7 security/correctness bugs
-// found in v1 cannot happen in v2.
+func deleteURL(sh domain.Share) string {
+	return fmt.Sprintf("/api/v1/shares/%s?id=%s&revision=%d", sh.Name, sh.ID, sh.Revision)
+}
+
 func TestV1BugRegressions(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "diskyard.db")
@@ -164,7 +167,8 @@ func TestV1BugRegressions(t *testing.T) {
 			"spec": map[string]any{"shareName": "ephemeral", "target": "offsite/ephemeral"},
 		}, cookie, "")
 
-		if del := doJSON(h, "DELETE", "/api/v1/shares/ephemeral", nil, cookie, ""); del.Code != http.StatusOK {
+		ephemeral, _ := st.GetShare(context.Background(), "ephemeral")
+		if del := doJSON(h, "DELETE", deleteURL(ephemeral), nil, cookie, ""); del.Code != http.StatusOK {
 			t.Fatalf("delete share: %d %s", del.Code, del.Body.String())
 		}
 		jobsAfter, _ := st.ListJobs(context.Background())
@@ -233,7 +237,7 @@ func TestV1BugRegressions(t *testing.T) {
 		first, _ := st.GetShare(context.Background(), "reused")
 
 		// Delete and recreate with a DIFFERENT folder
-		doJSON(h, "DELETE", "/api/v1/shares/reused", nil, cookie, "")
+		doJSON(h, "DELETE", deleteURL(first), nil, cookie, "")
 		r = doJSON(h, "POST", "/api/v1/shares", domain.Share{
 			Name: "reused", Path: "/srv/backups",
 			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRW}},
@@ -255,9 +259,15 @@ func TestV1BugRegressions(t *testing.T) {
 			t.Fatalf("REGRESSION Bug C: old edit overwrote replacement share (status=%d)", oldSave.Code)
 		}
 		// Outdated DELETE carrying old share's ID/revision -> MUST ALSO fail with 409 Conflict!
-		oldDel := doJSON(h, "DELETE", "/api/v1/shares/reused?id="+first.ID, nil, cookie, "")
+		oldDel := doJSON(h, "DELETE", deleteURL(first), nil, cookie, "")
 		if oldDel.Code != http.StatusConflict {
 			t.Fatalf("REGRESSION Finding 5a: outdated delete removed replacement share (status=%d)", oldDel.Code)
+		}
+		for _, query := range []string{"", "?id=" + second.ID, fmt.Sprintf("?revision=%d", second.Revision)} {
+			r := doJSON(h, "DELETE", "/api/v1/shares/reused"+query, nil, cookie, "")
+			if r.Code < 400 || r.Code >= 500 {
+				t.Fatalf("incomplete delete %q returned %d", query, r.Code)
+			}
 		}
 		after, _ := st.GetShare(context.Background(), "reused")
 		if after.Path != "/srv/backups" {

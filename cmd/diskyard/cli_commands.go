@@ -77,8 +77,9 @@ func newShareCmd(op cliOpener) *cobra.Command {
 		},
 	})
 
-	cmd.AddCommand(&cobra.Command{
-		Use:   "rm <name>",
+	var target domain.Share
+	remove := &cobra.Command{
+		Use:   "rm <name> --id ID --revision REV",
 		Short: "Remove a share and apply updated SMB/NFS configs",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -88,36 +89,19 @@ func newShareCmd(op cliOpener) *cobra.Command {
 			}
 			defer st.Close()
 			ctx := cmd.Context()
-			cur, err := st.ListShares(ctx)
+			target.Name = args[0]
+			res, err := st.DeleteShare(ctx, host, target)
 			if err != nil {
-				return err
-			}
-			next := make([]domain.Share, 0, len(cur))
-			var matchedName string
-			for _, sh := range cur {
-				if strings.EqualFold(sh.Name, args[0]) {
-					matchedName = sh.Name
-					continue
-				}
-				next = append(next, sh)
-			}
-			if matchedName == "" {
-				return fmt.Errorf("share %q not found", args[0])
-			}
-			cfg, err := st.GetConfig(ctx)
-			if err != nil {
-				return err
-			}
-			res, err := host.ApplyShares(ctx, cfg, next)
-			if err != nil {
-				return err
-			}
-			if err := st.DeleteShare(ctx, matchedName); err != nil {
 				return err
 			}
 			return printJSON(res)
 		},
-	})
+	}
+	remove.Flags().StringVar(&target.ID, "id", "", "Share ID from share list")
+	remove.Flags().Int64Var(&target.Revision, "revision", 0, "Revision from share list")
+	_ = remove.MarkFlagRequired("id")
+	_ = remove.MarkFlagRequired("revision")
+	cmd.AddCommand(remove)
 
 	cmd.AddCommand(&cobra.Command{
 		Use:   "apply",
@@ -129,15 +113,7 @@ func newShareCmd(op cliOpener) *cobra.Command {
 			}
 			defer st.Close()
 			ctx := cmd.Context()
-			cfg, err := st.GetConfig(ctx)
-			if err != nil {
-				return err
-			}
-			shares, err := st.ListShares(ctx)
-			if err != nil {
-				return err
-			}
-			res, err := host.ApplyShares(ctx, cfg, shares)
+			res, err := st.ApplyShares(ctx, host)
 			if err != nil {
 				return err
 			}
@@ -173,6 +149,13 @@ func newShareCmd(op cliOpener) *cobra.Command {
 			}
 			defer st.Close()
 			ctx := cmd.Context()
+			if !importPreview {
+				imported, err := st.ImportShares(ctx, host, args)
+				if err != nil {
+					return err
+				}
+				return printJSON(map[string]any{"imported": imported})
+			}
 			cfg, err := st.GetConfig(ctx)
 			if err != nil {
 				return err
@@ -185,38 +168,7 @@ func newShareCmd(op cliOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if importPreview {
-				return printJSON(avail)
-			}
-			want := make(map[string]bool, len(args))
-			for _, n := range args {
-				want[n] = true
-			}
-			next := append([]domain.Share(nil), existing...)
-			var added []domain.Share
-			for _, imp := range avail {
-				if len(want) > 0 && !want[imp.Share.Name] {
-					continue
-				}
-				if err := imp.Share.Validate(); err != nil {
-					continue
-				}
-				next = append(next, imp.Share)
-				added = append(added, imp.Share)
-			}
-			if len(added) == 0 {
-				return errors.New("no valid shares matched for import")
-			}
-			if _, err := host.ApplyShares(ctx, cfg, next); err != nil {
-				return err
-			}
-			imported := make([]string, 0, len(added))
-			for _, sh := range added {
-				if _, err := st.UpsertShare(ctx, sh, nil); err == nil {
-					imported = append(imported, sh.Name)
-				}
-			}
-			return printJSON(map[string]any{"imported": imported})
+			return printJSON(avail)
 		},
 	}
 	importCmd.Flags().BoolVar(&importPreview, "preview", false, "Preview importable shares without applying changes")

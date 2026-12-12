@@ -180,10 +180,10 @@ func TestCollectorRollupsAndPrometheusExposition(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed 1 share and 1 active alert so Prometheus gauges reflect live SQLite counts
-	_, err := st.UpsertShare(ctx, domain.Share{
+	_, _, err := st.SaveShare(ctx, host, domain.Share{
 		Name: "media", Path: "/srv/media",
 		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
-	}, nil)
+	}, true)
 	if err != nil {
 		t.Fatalf("seed share: %v", err)
 	}

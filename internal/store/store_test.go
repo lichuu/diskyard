@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
 
@@ -49,17 +50,19 @@ func TestStoreCoreAndSecrets(t *testing.T) {
 		Path: "/srv/media",
 		SMB:  domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
 	}
-	saved, err := st.UpsertShare(ctx, sh, nil)
+	host := driver.NewMock()
+	saved, _, err := st.SaveShare(ctx, host, sh, true)
 	if err != nil || saved.Revision != 1 {
 		t.Fatalf("create share: %+v err=%v", saved, err)
 	}
-	badRev := int64(99)
-	if _, err := st.UpsertShare(ctx, sh, &badRev); !errors.Is(err, store.ErrStale) {
+	sh = saved
+	sh.Revision = 99
+	if _, _, err := st.SaveShare(ctx, host, sh, false); !errors.Is(err, store.ErrStale) {
 		t.Fatalf("expected ErrStale, got %v", err)
 	}
-	rev1 := int64(1)
+
 	saved.Comment = "Updated"
-	saved2, err := st.UpsertShare(ctx, saved, &rev1)
+	saved2, _, err := st.SaveShare(ctx, host, saved, false)
 	if err != nil || saved2.Revision != 2 {
 		t.Fatalf("update share: %+v err=%v", saved2, err)
 	}
@@ -95,7 +98,8 @@ func TestUpgradePreV3DatabaseBackfillsShareIDsAndSequence(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	sh := domain.Share{Name: "legacy", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}
-	saved, err := st1.UpsertShare(ctx, sh, nil)
+	host := driver.NewMock()
+	saved, _, err := st1.SaveShare(ctx, host, sh, true)
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -125,8 +129,8 @@ func TestUpgradePreV3DatabaseBackfillsShareIDsAndSequence(t *testing.T) {
 		t.Fatal("upgraded share still has empty ID")
 	}
 	// Updating legacy share must advance strictly past revision 7.
-	rev7 := int64(7)
-	updated, err := st2.UpsertShare(ctx, upgraded, &rev7)
+
+	updated, _, err := st2.SaveShare(ctx, host, upgraded, false)
 	if err != nil || updated.Revision <= 7 {
 		t.Fatalf("expected revision > 7 after upgrade, got %+v err=%v", updated, err)
 	}

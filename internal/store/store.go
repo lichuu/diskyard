@@ -41,7 +41,7 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 	}
 	dsn := dbPath
 	if dbPath != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)", dbPath)
+		dsn = fmt.Sprintf("file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)", dbPath)
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -202,7 +202,13 @@ func (s *Store) SaveConfig(ctx context.Context, cfg domain.SystemConfig) error {
 // --- Shares ---
 
 func (s *Store) ListShares(ctx context.Context) ([]domain.Share, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return listShares(ctx, s.db)
+}
+
+func listShares(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) ([]domain.Share, error) {
+	rows, err := db.QueryContext(ctx,
 		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at FROM shares ORDER BY lower(name)`)
 	if err != nil {
 		return nil, err
@@ -227,121 +233,6 @@ func (s *Store) GetShare(ctx context.Context, name string) (domain.Share, error)
 		return domain.Share{}, ErrNotFound
 	}
 	return sh, err
-}
-
-func (s *Store) UpsertShare(ctx context.Context, sh domain.Share, expectedRev *int64) (domain.Share, error) {
-	smbRaw, err := json.Marshal(sh.SMB)
-	if err != nil {
-		return domain.Share{}, err
-	}
-	nfsRaw, err := json.Marshal(sh.NFS)
-	if err != nil {
-		return domain.Share{}, err
-	}
-	now := nowUTC()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return domain.Share{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	nextRev, err := s.nextShareRevTx(ctx, tx)
-	if err != nil {
-		return domain.Share{}, err
-	}
-
-	if expectedRev == nil {
-		idBytes := make([]byte, 8)
-		_, _ = rand.Read(idBytes)
-		sh.ID = "sh_" + hex.EncodeToString(idBytes)
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO shares(id, name, path, comment, smb_json, nfs_json, revision, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-			sh.ID, sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), nextRev, now,
-		)
-		if err != nil {
-			return domain.Share{}, ErrConflict
-		}
-		if err := tx.Commit(); err != nil {
-			return domain.Share{}, err
-		}
-		sh.Revision = nextRev
-		sh.UpdatedAt = now
-		return sh, nil
-	}
-
-	// Verify both expectedRev AND (if supplied) immutable share ID match.
-	var curID string
-	var curRev int64
-	if err := tx.QueryRowContext(ctx, `SELECT id, revision FROM shares WHERE name = ?`, sh.Name).Scan(&curID, &curRev); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return domain.Share{}, ErrNotFound
-		}
-		return domain.Share{}, err
-	}
-	if curRev != *expectedRev || (sh.ID != "" && curID != "" && sh.ID != curID) {
-		return domain.Share{}, ErrStale
-	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE shares SET path=?, comment=?, smb_json=?, nfs_json=?, revision=?, updated_at=?
-		 WHERE name=? AND revision=?`,
-		sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), nextRev, now, sh.Name, *expectedRev,
-	)
-	if err != nil {
-		return domain.Share{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return domain.Share{}, ErrStale
-	}
-	if err := tx.Commit(); err != nil {
-		return domain.Share{}, err
-	}
-	sh.ID = curID
-	sh.Revision = nextRev
-	sh.UpdatedAt = now
-	return sh, nil
-}
-
-// DeleteShare atomically removes the share, bumps the global revision sequence,
-// AND removes any jobs bound to that shareName in one SQLite transaction.
-func (s *Store) DeleteShare(ctx context.Context, name string) error {
-	return s.DeleteShareChecked(ctx, name, nil, "")
-}
-
-// DeleteShareChecked enforces optimistic concurrency (expectedRev and/or expectedID)
-// so an outdated delete request can NEVER delete a recreated replacement share.
-func (s *Store) DeleteShareChecked(ctx context.Context, name string, expectedRev *int64, expectedID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var curID string
-	var curRev int64
-	if err := tx.QueryRowContext(ctx, `SELECT id, revision FROM shares WHERE name = ?`, name).Scan(&curID, &curRev); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	}
-	if expectedRev != nil && curRev != *expectedRev {
-		return ErrStale
-	}
-	if expectedID != "" && curID != expectedID {
-		return ErrStale
-	}
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name = ?`, name); err != nil {
-		return err
-	}
-	if _, err := s.nextShareRevTx(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM jobs WHERE lower(json_extract(spec_json, '$.shareName')) = lower(?)`, name); err != nil {
-		return fmt.Errorf("cleanup share jobs: %w", err)
-	}
-	return tx.Commit()
 }
 
 type scanner interface{ Scan(dest ...any) error }

@@ -332,7 +332,12 @@ func TestShareRevisionAndIDEnforcementViaMCP(t *testing.T) {
 	}
 
 	// Delete and recreate share with same name: old ID (even with current revision) must be refused
-	del := callToolHTTP(t, srv, admin, "delete_share", map[string]string{"name": "docs"})
+	for _, args := range []any{map[string]string{"name": "docs"}, created} {
+		if r := callToolHTTP(t, srv, admin, "delete_share", args); !r.Result.IsError {
+			t.Fatalf("unsafe delete succeeded: %+v", args)
+		}
+	}
+	del := callToolHTTP(t, srv, admin, "delete_share", updated)
 	if del.Error != nil || del.Result.IsError {
 		t.Fatalf("delete_share failed: %+v", del)
 	}
