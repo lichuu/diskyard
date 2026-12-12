@@ -690,6 +690,14 @@
     }
   }
 
+  // A running run's output grows between job events: read it again every
+  // few seconds while it runs.
+  $effect(() => {
+    if (selectedRun?.status !== 'running') return;
+    const timer = setInterval(() => void refreshSelectedLog(true), 3000);
+    return () => clearInterval(timer);
+  });
+
   async function takeSnap(e: SubmitEvent) {
     e.preventDefault();
     if (!selectedShare) return;
@@ -991,6 +999,9 @@
             <button class="btn sm" type="button" onclick={() => { selectedRun = null; selectedLog = ''; }}>Close</button>
           </div>
         </div>
+        {#if selectedRun.status === 'running'}
+          <p class="muted" style="margin: 0;" role="status">Still running; the output below updates every few seconds.</p>
+        {/if}
         <pre>{selectedLog || '(waiting for log output…)'}</pre>
       </div>
     {/if}
