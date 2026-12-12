@@ -45,6 +45,11 @@ type Options struct {
 	// root's own); RcloneTarget is V2's (default /etc/diskyard/rclone.conf).
 	RcloneSource string
 	RcloneTarget string
+	// EnvTarget is the V2 systemd EnvironmentFile (e.g. /etc/diskyard/diskyard.env).
+	// AgentPolicyTarget is the V2 root agent policy file (e.g. /etc/diskyard/agent.json).
+	// Left empty, migrate --apply does not write them to /etc/diskyard.
+	EnvTarget         string
+	AgentPolicyTarget string
 }
 
 // ApplyOptions configures applying a V1 migration into a V2 store with rollback backup.
@@ -177,6 +182,8 @@ type ApplyResult struct {
 	CredentialsReentry  int              `json:"credentialsReentry"`
 	SharesInitialized   bool             `json:"sharesInitialized"`
 	CloudRemotesAdded   int              `json:"cloudRemotesAdded"`
+	EnvWritten          string           `json:"envWritten,omitempty"`
+	AgentPolicyWritten  string           `json:"agentPolicyWritten,omitempty"`
 	Report              *MigrationReport `json:"report"`
 }
 
@@ -231,6 +238,8 @@ type migrationPlan struct {
 	// cloud is written outside the database: rclone remotes and backup
 	// storage credentials.
 	cloud *plannedCloud
+	// hostSettings holds diskyard.env and agent.json writes outside SQLite.
+	hostSettings *plannedHostSettings
 	// usedIDs holds every job and alert route ID handed out, so two V1
 	// names that slugify alike ("off site", "off-site") never share an ID
 	// and silently overwrite each other on apply.
@@ -740,19 +749,7 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 			})
 			rep.Warnings = append(rep.Warnings, "Admin password cannot be imported from V1 (PBKDF2-SHA256 -> Argon2id); run 'diskyard passwd' after migration.")
 		}
-		if len(cfg.TrustedProxies) > 0 {
-			rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("V1 trusted_proxies (%s) must be passed to V2 via CLI flag: --trusted-proxies=%s",
-				strings.Join(cfg.TrustedProxies, ", "), strings.Join(cfg.TrustedProxies, ",")))
-		}
-		if cfg.Listen != "" && cfg.Listen != "127.0.0.1:8480" {
-			rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("V1 listen address %q must be passed to V2 via: diskyard serve --listen %s", cfg.Listen, cfg.Listen))
-		}
-		if cfg.TLSCert != "" || cfg.TLSKey != "" {
-			rep.CompatNotes = append(rep.CompatNotes, fmt.Sprintf("V1 direct TLS (%s / %s) must be passed via: diskyard serve --tls-cert %s --tls-key %s", cfg.TLSCert, cfg.TLSKey, cfg.TLSCert, cfg.TLSKey))
-		}
-		if cfg.SecureCookies != nil && !*cfg.SecureCookies {
-			rep.CompatNotes = append(rep.CompatNotes, "V1 secure_cookies=false must be passed via: diskyard serve --secure-cookies=false")
-		}
+		planHostSettings(rep, plan, opts, cfg, sysCfg)
 		if cfg.MCPAllowChanges {
 			rep.CompatNotes = append(rep.CompatNotes, "V1 mcp_allow_changes=true maps to scoped API keys (scopes: shares:write, storage:write, jobs:run, admin) in V2.")
 		}
@@ -1105,6 +1102,11 @@ func applyPlan(ctx context.Context, st *store.Store, report *MigrationReport, re
 		return err
 	}
 
+	// 8b. Write migrated diskyard.env and agent.json when needed
+	if err := applyHostSettings(plan, res); err != nil {
+		return err
+	}
+
 	// 9. Ensure shares_initialized = "1" even if V1 had 0 shares
 	if err := st.MarkSharesInitialized(ctx); err != nil {
 		return fmt.Errorf("mark shares initialized: %w", err)
@@ -1343,6 +1345,16 @@ func createRollbackArchive(ctx context.Context, rep *MigrationReport, opts Apply
 	}
 	if pc := rep.plan.cloud; pc.writesRclone() {
 		if err := addFile("host_rclone", pc.target, true); err != nil {
+			return "", "", err
+		}
+	}
+	if ps := rep.plan.hostSettings; ps.writesEnv() {
+		if err := addFile("host_env", ps.envTarget, true); err != nil {
+			return "", "", err
+		}
+	}
+	if ps := rep.plan.hostSettings; ps.writesAgentPolicy() {
+		if err := addFile("host_agent_policy", ps.agentPolicyTarget, true); err != nil {
 			return "", "", err
 		}
 	}
