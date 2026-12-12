@@ -1,0 +1,1274 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"diskyard/internal/agent"
+	"diskyard/internal/domain"
+	"diskyard/internal/store"
+
+	"github.com/spf13/cobra"
+)
+
+const defaultAPIURL = "http://127.0.0.1:8480"
+
+// cliClientOpts holds HTTP connection and output options shared across API-backed CLI commands.
+type cliClientOpts struct {
+	baseURL string
+	token   string
+	asJSON  bool
+}
+
+func bindClientFlags(cmd *cobra.Command, opts *cliClientOpts) {
+	cmd.PersistentFlags().StringVar(&opts.baseURL, "url", "", "Diskyard API base URL (overrides DISKYARD_URL, default http://127.0.0.1:8480)")
+	cmd.PersistentFlags().StringVar(&opts.token, "token", "", "Diskyard API bearer token (overrides DISKYARD_TOKEN)")
+	cmd.PersistentFlags().BoolVar(&opts.asJSON, "json", false, "Output machine-readable JSON")
+}
+
+func (o *cliClientOpts) resolve(cmd *cobra.Command) *apiClient {
+	baseURL := strings.TrimSpace(o.baseURL)
+	if baseURL == "" && cmd != nil {
+		if f := cmd.Flags().Lookup("url"); f != nil && f.Value.String() != "" {
+			baseURL = strings.TrimSpace(f.Value.String())
+		}
+	}
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("DISKYARD_URL"))
+	}
+	if baseURL == "" {
+		baseURL = defaultAPIURL
+	}
+
+	token := strings.TrimSpace(o.token)
+	if token == "" && cmd != nil {
+		if f := cmd.Flags().Lookup("token"); f != nil && f.Value.String() != "" {
+			token = strings.TrimSpace(f.Value.String())
+		}
+	}
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("DISKYARD_TOKEN"))
+	}
+
+	return &apiClient{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   token,
+		http:    &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+func (o *cliClientOpts) wantJSON(cmd *cobra.Command) bool {
+	if o.asJSON {
+		return true
+	}
+	if cmd != nil {
+		if f := cmd.Flags().Lookup("json"); f != nil {
+			v, err := strconv.ParseBool(f.Value.String())
+			if err == nil && v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (o *cliClientOpts) hasExplicitAPI(cmd *cobra.Command) bool {
+	if strings.TrimSpace(o.baseURL) != "" || strings.TrimSpace(o.token) != "" {
+		return true
+	}
+	if cmd != nil {
+		if f := cmd.Flags().Lookup("url"); f != nil && f.Changed && strings.TrimSpace(f.Value.String()) != "" {
+			return true
+		}
+		if f := cmd.Flags().Lookup("token"); f != nil && f.Changed && strings.TrimSpace(f.Value.String()) != "" {
+			return true
+		}
+	}
+	return strings.TrimSpace(os.Getenv("DISKYARD_URL")) != "" || strings.TrimSpace(os.Getenv("DISKYARD_TOKEN")) != ""
+}
+
+type apiClient struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+type apiError struct {
+	Status int
+	Detail string
+}
+
+func (e *apiError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("API request failed (HTTP %d): %s", e.Status, e.Detail)
+	}
+	return fmt.Sprintf("API request failed (HTTP %d)", e.Status)
+}
+
+func (c *apiClient) doJSON(ctx context.Context, method, path string, reqBody, respOut any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		data, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("encode request: %w", err)
+		}
+		bodyReader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("contact %s: %w", c.baseURL, err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return fmt.Errorf("read response: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		detail := parseAPIErrorDetail(raw)
+		return &apiError{Status: resp.StatusCode, Detail: detail}
+	}
+	if respOut != nil && len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, respOut); err != nil {
+			return fmt.Errorf("decode response: %w", err)
+		}
+	}
+	return nil
+}
+
+func parseAPIErrorDetail(raw []byte) string {
+	var problem struct {
+		Title  string `json:"title"`
+		Detail string `json:"detail"`
+		Error  string `json:"error"`
+		Errors []struct {
+			Location string `json:"location"`
+			Message  string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(raw, &problem) == nil {
+		if len(problem.Errors) > 0 && problem.Errors[0].Message != "" {
+			if problem.Detail != "" {
+				return problem.Detail + ": " + problem.Errors[0].Message
+			}
+			return problem.Errors[0].Message
+		}
+		if problem.Detail != "" {
+			return problem.Detail
+		}
+		if problem.Error != "" {
+			return problem.Error
+		}
+		if problem.Title != "" {
+			return problem.Title
+		}
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func writeJSONOut(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+type shareListResponse struct {
+	Shares  []domain.Share `json:"shares"`
+	SMBText string         `json:"smbText"`
+	NFSText string         `json:"nfsText"`
+}
+
+type shareMutationResponse struct {
+	Share    domain.Share `json:"share"`
+	Warnings []string     `json:"warnings"`
+}
+
+type sharePreviewResponse struct {
+	SMBText string `json:"smbText"`
+	NFSText string `json:"nfsText"`
+}
+
+func (c *apiClient) listShares(ctx context.Context) (shareListResponse, error) {
+	var out shareListResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/shares", nil, &out)
+	if out.Shares == nil {
+		out.Shares = []domain.Share{}
+	}
+	return out, err
+}
+
+func (c *apiClient) findShare(ctx context.Context, name string) (domain.Share, error) {
+	list, err := c.listShares(ctx)
+	if err != nil {
+		return domain.Share{}, err
+	}
+	for _, sh := range list.Shares {
+		if strings.EqualFold(sh.Name, name) {
+			return sh, nil
+		}
+	}
+	return domain.Share{}, fmt.Errorf("share %q not found", name)
+}
+
+func (c *apiClient) previewShare(ctx context.Context, sh domain.Share) (sharePreviewResponse, error) {
+	var out sharePreviewResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/shares/preview", sh, &out)
+	return out, err
+}
+
+// NewShareCommand returns the HTTP-backed `share` (alias `shares`) command tree
+// supporting list, create, edit (partial flag updates preserving untouched fields),
+// delete (with automatic id+revision fetch), and --dry-run preview.
+func NewShareCommand() *cobra.Command {
+	opts := &cliClientOpts{}
+	cmd := &cobra.Command{
+		Use:     "share",
+		Aliases: []string{"shares"},
+		Short:   "Manage SMB/NFS shares via the Diskyard API",
+	}
+	bindClientFlags(cmd, opts)
+	cmd.AddCommand(
+		newShareListCmd(opts),
+		newShareCreateCmd(opts),
+		newShareEditCmd(opts),
+		newShareDeleteCmd(opts),
+	)
+	return cmd
+}
+
+func newShareListCmd(opts *cliClientOpts) *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List configured SMB/NFS shares",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client := opts.resolve(cmd)
+			res, err := client.listShares(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), res.Shares)
+			}
+			return renderSharesTable(cmd.OutOrStdout(), res.Shares)
+		},
+	}
+}
+
+func renderSharesTable(w io.Writer, shares []domain.Share) error {
+	if len(shares) == 0 {
+		_, err := fmt.Fprintln(w, "No shares configured.")
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "NAME\tPATH\tSMB\tNFS\tCOMMENT")
+	for _, sh := range shares {
+		smb := "off"
+		if sh.SMB.Enabled {
+			smb = sh.SMB.Access
+			if len(sh.SMB.Users) > 0 {
+				smb += fmt.Sprintf(" (%d users)", len(sh.SMB.Users))
+			}
+		}
+		nfs := "off"
+		if sh.NFS.Enabled {
+			nfs = fmt.Sprintf("%d client(s)", len(sh.NFS.Clients))
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", sh.Name, sh.Path, smb, nfs, sh.Comment)
+	}
+	return tw.Flush()
+}
+
+type shareFlagValues struct {
+	path             string
+	comment          string
+	access           string
+	users            []string
+	smbEnabled       bool
+	browseable       bool
+	recycle          bool
+	recycleDays      int
+	timeMachine      bool
+	timeMachineMaxGB int
+	windowsACLs      bool
+	audit            bool
+	forceUser        string
+	forceGroup       string
+	nfsEnabled       bool
+	nfsClients       []string
+	dryRun           bool
+}
+
+func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate bool) {
+	cmd.Flags().StringVar(&v.path, "path", "", "Absolute directory path on the host")
+	cmd.Flags().StringVar(&v.comment, "comment", "", "Share description")
+	cmd.Flags().StringVar(&v.access, "access", domain.AccessPublic, "SMB access mode (public|readonly|secure|private)")
+	cmd.Flags().StringSliceVar(&v.users, "users", nil, "Per-user SMB permissions (e.g. alice:rw,bob:ro)")
+	cmd.Flags().BoolVar(&v.smbEnabled, "smb", true, "Enable SMB (Samba) export")
+	cmd.Flags().BoolVar(&v.browseable, "browseable", true, "Show share in SMB browse lists")
+	cmd.Flags().BoolVar(&v.recycle, "recycle", false, "Enable Samba recycle bin")
+	cmd.Flags().IntVar(&v.recycleDays, "recycle-days", 0, "Recycle bin retention in days (0 = keep indefinitely)")
+	cmd.Flags().BoolVar(&v.timeMachine, "time-machine", false, "Enable Apple Time Machine support")
+	cmd.Flags().IntVar(&v.timeMachineMaxGB, "time-machine-max-gb", 0, "Optional Time Machine quota in GB")
+	cmd.Flags().BoolVar(&v.windowsACLs, "windows-acls", false, "Enable Windows NT ACL mapping")
+	cmd.Flags().BoolVar(&v.audit, "audit", false, "Enable Samba full_audit logging")
+	cmd.Flags().StringVar(&v.forceUser, "force-user", "", "Force SMB operations to run as this Unix user")
+	cmd.Flags().StringVar(&v.forceGroup, "force-group", "", "Force SMB operations to run as this Unix group")
+	cmd.Flags().BoolVar(&v.nfsEnabled, "nfs", false, "Enable NFS export")
+	cmd.Flags().StringSliceVar(&v.nfsClients, "nfs-client", nil, "NFS client spec <host>[:ro|rw[:root|none|all]] (repeatable)")
+	cmd.Flags().BoolVar(&v.dryRun, "dry-run", false, "Preview rendered Samba and NFS config without applying changes")
+	if isCreate {
+		_ = cmd.MarkFlagRequired("path")
+	}
+}
+
+func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
+	v := &shareFlagValues{}
+	cmd := &cobra.Command{
+		Use:   "create <name>",
+		Short: "Create an SMB/NFS share (supports --dry-run preview)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			users, err := parseUsersSpec(v.users)
+			if err != nil {
+				return err
+			}
+			nfsClients, err := parseNFSClients(v.nfsClients)
+			if err != nil {
+				return err
+			}
+			nfsEnabled := v.nfsEnabled
+			if len(nfsClients) > 0 && !cmd.Flags().Changed("nfs") {
+				nfsEnabled = true
+			}
+
+			sh := domain.Share{
+				Name:    args[0],
+				Path:    v.path,
+				Comment: v.comment,
+				SMB: domain.SMBConfig{
+					Enabled:              v.smbEnabled,
+					Browseable:           v.browseable,
+					Access:               v.access,
+					Users:                users,
+					ForceUser:            v.forceUser,
+					ForceGroup:           v.forceGroup,
+					RecycleBin:           v.recycle,
+					RecycleRetentionDays: v.recycleDays,
+					TimeMachine:          v.timeMachine,
+					TimeMachineMaxGB:     v.timeMachineMaxGB,
+					WindowsACLs:          v.windowsACLs,
+					Audit:                v.audit,
+				},
+				NFS: domain.NFSConfig{
+					Enabled: nfsEnabled,
+					Clients: nfsClients,
+				},
+			}
+			if err := sh.Validate(); err != nil {
+				return err
+			}
+
+			client := opts.resolve(cmd)
+			if v.dryRun {
+				preview, err := client.previewShare(cmd.Context(), sh)
+				if err != nil {
+					return err
+				}
+				return printSharePreview(cmd.OutOrStdout(), preview, opts.wantJSON(cmd))
+			}
+
+			var res shareMutationResponse
+			if err := client.doJSON(cmd.Context(), http.MethodPost, "/api/v1/shares", sh, &res); err != nil {
+				return err
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), res)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created share %s (%s) [id=%s revision=%d]\n", res.Share.Name, res.Share.Path, res.Share.ID, res.Share.Revision)
+			for _, w := range res.Warnings {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", w)
+			}
+			return err
+		},
+	}
+	bindShareMutationFlags(cmd, v, true)
+	return cmd
+}
+
+func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
+	v := &shareFlagValues{}
+	cmd := &cobra.Command{
+		Use:   "edit <name>",
+		Short: "Edit an existing share (only explicitly changed flags are updated)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := opts.resolve(cmd)
+			sh, err := client.findShare(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+
+			f := cmd.Flags()
+			if f.Changed("path") {
+				sh.Path = v.path
+			}
+			if f.Changed("comment") {
+				sh.Comment = v.comment
+			}
+			if f.Changed("smb") {
+				sh.SMB.Enabled = v.smbEnabled
+			}
+			if f.Changed("browseable") {
+				sh.SMB.Browseable = v.browseable
+			}
+			if f.Changed("access") {
+				sh.SMB.Access = v.access
+				if (v.access == domain.AccessPublic || v.access == domain.AccessReadOnly) && !f.Changed("users") {
+					sh.SMB.Users = nil
+				}
+			}
+			if f.Changed("users") {
+				users, err := parseUsersSpec(v.users)
+				if err != nil {
+					return err
+				}
+				sh.SMB.Users = users
+			}
+			if f.Changed("recycle") {
+				sh.SMB.RecycleBin = v.recycle
+			}
+			if f.Changed("recycle-days") {
+				sh.SMB.RecycleRetentionDays = v.recycleDays
+			}
+			if f.Changed("time-machine") {
+				sh.SMB.TimeMachine = v.timeMachine
+			}
+			if f.Changed("time-machine-max-gb") {
+				sh.SMB.TimeMachineMaxGB = v.timeMachineMaxGB
+			}
+			if f.Changed("windows-acls") {
+				sh.SMB.WindowsACLs = v.windowsACLs
+			}
+			if f.Changed("audit") {
+				sh.SMB.Audit = v.audit
+			}
+			if f.Changed("force-user") {
+				sh.SMB.ForceUser = v.forceUser
+			}
+			if f.Changed("force-group") {
+				sh.SMB.ForceGroup = v.forceGroup
+			}
+			if f.Changed("nfs-client") {
+				nfsClients, err := parseNFSClients(v.nfsClients)
+				if err != nil {
+					return err
+				}
+				sh.NFS.Clients = nfsClients
+				if !f.Changed("nfs") {
+					sh.NFS.Enabled = len(nfsClients) > 0
+				}
+			}
+			if f.Changed("nfs") {
+				sh.NFS.Enabled = v.nfsEnabled
+			}
+
+			if err := sh.Validate(); err != nil {
+				return err
+			}
+
+			if v.dryRun {
+				preview, err := client.previewShare(cmd.Context(), sh)
+				if err != nil {
+					return err
+				}
+				return printSharePreview(cmd.OutOrStdout(), preview, opts.wantJSON(cmd))
+			}
+
+			var res shareMutationResponse
+			endpoint := "/api/v1/shares/" + url.PathEscape(sh.Name)
+			if err := client.doJSON(cmd.Context(), http.MethodPut, endpoint, sh, &res); err != nil {
+				return err
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), res)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Updated share %s (%s) [id=%s revision=%d]\n", res.Share.Name, res.Share.Path, res.Share.ID, res.Share.Revision)
+			for _, w := range res.Warnings {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", w)
+			}
+			return err
+		},
+	}
+	bindShareMutationFlags(cmd, v, false)
+	return cmd
+}
+
+func newShareDeleteCmd(opts *cliClientOpts) *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete <name>",
+		Short: "Delete a share (fetches current id and revision automatically)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := opts.resolve(cmd)
+			sh, err := client.findShare(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			q.Set("revision", strconv.FormatInt(sh.Revision, 10))
+			q.Set("id", sh.ID)
+			endpoint := "/api/v1/shares/" + url.PathEscape(sh.Name) + "?" + q.Encode()
+
+			var res domain.ApplyResult
+			if err := client.doJSON(cmd.Context(), http.MethodDelete, endpoint, nil, &res); err != nil {
+				return err
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), res)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Deleted share %s\n", sh.Name)
+			for _, w := range res.Warnings {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", w)
+			}
+			return err
+		},
+	}
+}
+
+func printSharePreview(w io.Writer, preview sharePreviewResponse, asJSON bool) error {
+	if asJSON {
+		return writeJSONOut(w, preview)
+	}
+	_, _ = fmt.Fprintln(w, "# Dry-run preview (no changes applied)")
+	if strings.TrimSpace(preview.SMBText) != "" {
+		_, _ = fmt.Fprintln(w, "# --- Samba ---")
+		_, _ = fmt.Fprint(w, preview.SMBText)
+		if !strings.HasSuffix(preview.SMBText, "\n") {
+			_, _ = fmt.Fprintln(w)
+		}
+	}
+	if strings.TrimSpace(preview.NFSText) != "" {
+		_, _ = fmt.Fprintln(w, "# --- NFS ---")
+		_, _ = fmt.Fprint(w, preview.NFSText)
+		if !strings.HasSuffix(preview.NFSText, "\n") {
+			_, _ = fmt.Fprintln(w)
+		}
+	}
+	return nil
+}
+
+func parseUsersSpec(entries []string) (map[string]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(entries))
+	for _, raw := range entries {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		user, perm, ok := strings.Cut(item, ":")
+		if !ok {
+			return nil, fmt.Errorf("invalid --users entry %q: expected <user>:<rw|ro>", item)
+		}
+		user = strings.TrimSpace(user)
+		perm = strings.ToLower(strings.TrimSpace(perm))
+		if !domain.UserNameRe.MatchString(user) {
+			return nil, fmt.Errorf("invalid share user %q", user)
+		}
+		if perm != domain.PermRW && perm != domain.PermRO {
+			return nil, fmt.Errorf("invalid permission %q for user %q (want rw or ro)", perm, user)
+		}
+		out[user] = perm
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// parseNFSClients parses specs of the form <host>[:ro|rw[:root|none|all]].
+// IPv6 literals/CIDRs may be bracketed (e.g. [fd00::/8]:ro:root) or unbracketed.
+func parseNFSClients(entries []string) ([]domain.NFSClient, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make([]domain.NFSClient, 0, len(entries))
+	for _, raw := range entries {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		cl, err := parseOneNFSClient(item)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cl)
+	}
+	return out, nil
+}
+
+func parseOneNFSClient(spec string) (domain.NFSClient, error) {
+	var host, modeStr, squashStr string
+	if strings.HasPrefix(spec, "[") {
+		end := strings.Index(spec, "]")
+		if end < 0 {
+			return domain.NFSClient{}, fmt.Errorf("invalid --nfs-client %q: missing closing ']'", spec)
+		}
+		host = spec[1:end]
+		rest := spec[end+1:]
+		if rest != "" {
+			if !strings.HasPrefix(rest, ":") {
+				return domain.NFSClient{}, fmt.Errorf("invalid --nfs-client %q", spec)
+			}
+			parts := strings.Split(rest[1:], ":")
+			if len(parts) > 2 {
+				return domain.NFSClient{}, fmt.Errorf("invalid --nfs-client %q: expected [host]:ro|rw[:root|none|all]", spec)
+			}
+			modeStr = parts[0]
+			if len(parts) == 2 {
+				squashStr = parts[1]
+			}
+		}
+	} else {
+		// Split from the right so IPv6 hosts with colons work cleanly, while still
+		// validating malformed mode/squash values on IPv4/hostname specs.
+		parts := strings.Split(spec, ":")
+		switch {
+		case len(parts) == 1:
+			host = parts[0]
+		case len(parts) == 2:
+			host = parts[0]
+			modeStr = parts[1]
+		case len(parts) == 3 && !strings.Contains(spec, "::"):
+			host = parts[0]
+			modeStr = parts[1]
+			squashStr = parts[2]
+		default:
+			// Likely an unbracketed IPv6 address/CIDR with optional :ro|rw[:squash] suffix.
+			last := strings.ToLower(parts[len(parts)-1])
+			prev := strings.ToLower(parts[len(parts)-2])
+			if isValidSquash(last) && (prev == "ro" || prev == "rw") && len(parts) >= 3 {
+				host = strings.Join(parts[:len(parts)-2], ":")
+				modeStr = prev
+				squashStr = last
+			} else if last == "ro" || last == "rw" {
+				host = strings.Join(parts[:len(parts)-1], ":")
+				modeStr = last
+			} else {
+				host = spec
+			}
+		}
+	}
+
+	host = strings.TrimSpace(host)
+	if err := domain.ValidateNFSHost(host); err != nil {
+		return domain.NFSClient{}, fmt.Errorf("invalid --nfs-client %q: %w", spec, err)
+	}
+
+	readOnly := false
+	if modeStr != "" {
+		switch strings.ToLower(strings.TrimSpace(modeStr)) {
+		case "ro":
+			readOnly = true
+		case "rw":
+			readOnly = false
+		default:
+			return domain.NFSClient{}, fmt.Errorf("invalid --nfs-client %q: mode must be ro or rw, got %q", spec, modeStr)
+		}
+	}
+
+	squash := domain.SquashRoot
+	if squashStr != "" {
+		s := strings.ToLower(strings.TrimSpace(squashStr))
+		if !isValidSquash(s) {
+			return domain.NFSClient{}, fmt.Errorf("invalid --nfs-client %q: squash must be root, none, or all, got %q", spec, squashStr)
+		}
+		squash = s
+	}
+
+	return domain.NFSClient{
+		Host:     host,
+		ReadOnly: readOnly,
+		Squash:   squash,
+	}, nil
+}
+
+func isValidSquash(s string) bool {
+	return s == domain.SquashRoot || s == domain.SquashNone || s == domain.SquashAll
+}
+
+// --- V1 Script Compatibility Commands & Aliases ---
+
+// RegisterV1Aliases is an alias for RegisterCompatCommands.
+func RegisterV1Aliases(root *cobra.Command) {
+	RegisterCompatCommands(root)
+}
+
+// RegisterCompatCommands registers V1-compatible subcommand ergonomics on root:
+//   - share / shares (list, create, edit, delete with --dry-run and --json)
+//   - snapshot / snapshots (list, create, delete)
+//   - backup / backups (list, run)
+//   - doctor (local agent/samba/nfs/db or API health diagnostics)
+//
+// If root already contains operational `share` or `snapshot` commands from
+// registerOperationalCommands, their existing subcommands are preserved while
+// adding the V1 aliases, flags, and API-backed subcommands without collisions.
+func RegisterCompatCommands(root *cobra.Command) {
+	attachShareCompat(root)
+	attachSnapshotCompat(root)
+	if findSubcommand(root, "backup") == nil {
+		root.AddCommand(NewBackupCompatCommand())
+	}
+	if findSubcommand(root, "doctor") == nil {
+		root.AddCommand(NewDoctorCommand())
+	}
+}
+
+func attachShareCompat(root *cobra.Command) {
+	existing := findSubcommand(root, "share")
+	if existing == nil {
+		root.AddCommand(NewShareCommand())
+		return
+	}
+	ensureAlias(existing, "shares")
+	opts := &cliClientOpts{}
+	bindMissingClientFlags(existing, opts)
+
+	if listCmd := findSubcommand(existing, "list"); listCmd != nil {
+		origRunE := listCmd.RunE
+		httpList := newShareListCmd(opts)
+		listCmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if opts.hasExplicitAPI(cmd) || origRunE == nil {
+				return httpList.RunE(cmd, args)
+			}
+			return origRunE(cmd, args)
+		}
+	} else {
+		existing.AddCommand(newShareListCmd(opts))
+	}
+	if findSubcommand(existing, "create") == nil {
+		existing.AddCommand(newShareCreateCmd(opts))
+	}
+	if findSubcommand(existing, "edit") == nil {
+		existing.AddCommand(newShareEditCmd(opts))
+	}
+	if findSubcommand(existing, "delete") == nil {
+		existing.AddCommand(newShareDeleteCmd(opts))
+	}
+}
+
+func attachSnapshotCompat(root *cobra.Command) {
+	existing := findSubcommand(root, "snapshot")
+	if existing == nil {
+		root.AddCommand(NewSnapshotCompatCommand())
+		return
+	}
+	ensureAlias(existing, "snapshots")
+	ensureAlias(existing, "snap")
+	opts := &cliClientOpts{}
+	bindMissingClientFlags(existing, opts)
+
+	if listCmd := findSubcommand(existing, "list"); listCmd != nil {
+		origRunE := listCmd.RunE
+		httpList := newSnapshotListCmd(opts)
+		listCmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if opts.hasExplicitAPI(cmd) || origRunE == nil {
+				return httpList.RunE(cmd, args)
+			}
+			return origRunE(cmd, args)
+		}
+	} else {
+		existing.AddCommand(newSnapshotListCmd(opts))
+	}
+	if findSubcommand(existing, "create") == nil {
+		existing.AddCommand(newSnapshotCreateCmd(opts))
+	}
+	if findSubcommand(existing, "delete") == nil {
+		existing.AddCommand(newSnapshotDeleteCmd(opts))
+	}
+}
+
+// NewSnapshotCompatCommand returns the V1-compatible `snapshot` command tree
+// (`list`, `create`, `delete`).
+func NewSnapshotCompatCommand() *cobra.Command {
+	opts := &cliClientOpts{}
+	cmd := &cobra.Command{
+		Use:     "snapshot",
+		Aliases: []string{"snapshots", "snap"},
+		Short:   "Manage ZFS/Btrfs share snapshots via the Diskyard API",
+	}
+	bindClientFlags(cmd, opts)
+	createCmd := newSnapshotCreateCmd(opts)
+	createCmd.Aliases = []string{"take"}
+	deleteCmd := newSnapshotDeleteCmd(opts)
+	deleteCmd.Aliases = []string{"rm"}
+	cmd.AddCommand(newSnapshotListCmd(opts), createCmd, deleteCmd)
+	return cmd
+}
+
+func newSnapshotListCmd(opts *cliClientOpts) *cobra.Command {
+	return &cobra.Command{
+		Use:   "list <share>",
+		Short: "List ZFS/Btrfs snapshots for a share",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := opts.resolve(cmd)
+			var resp struct {
+				Snapshots []domain.Snapshot `json:"snapshots"`
+			}
+			endpoint := "/api/v1/shares/" + url.PathEscape(args[0]) + "/snapshots"
+			if err := client.doJSON(cmd.Context(), http.MethodGet, endpoint, nil, &resp); err != nil {
+				return err
+			}
+			if resp.Snapshots == nil {
+				resp.Snapshots = []domain.Snapshot{}
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), resp.Snapshots)
+			}
+			if len(resp.Snapshots) == 0 {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "No snapshots for share %s.\n", args[0])
+				return err
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
+			_, _ = fmt.Fprintln(tw, "NAME\tBACKEND\tCREATED\tUSED_BYTES")
+			for _, sn := range resp.Snapshots {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", sn.Name, sn.Backend, sn.CreatedAt, sn.UsedBytes)
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+func newSnapshotCreateCmd(opts *cliClientOpts) *cobra.Command {
+	return &cobra.Command{
+		Use:   "create <share> <name>",
+		Short: "Create a ZFS/Btrfs snapshot of a share",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := opts.resolve(cmd)
+			var snap domain.Snapshot
+			endpoint := "/api/v1/shares/" + url.PathEscape(args[0]) + "/snapshots"
+			body := map[string]string{"snapName": args[1]}
+			if err := client.doJSON(cmd.Context(), http.MethodPost, endpoint, body, &snap); err != nil {
+				return err
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), snap)
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Created snapshot %s@%s (%s)\n", snap.Share, snap.Name, snap.Backend)
+			return err
+		},
+	}
+}
+
+func newSnapshotDeleteCmd(opts *cliClientOpts) *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete <share> <name>",
+		Short: "Delete a ZFS/Btrfs snapshot of a share",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := opts.resolve(cmd)
+			var resp map[string]bool
+			endpoint := "/api/v1/shares/" + url.PathEscape(args[0]) + "/snapshots/" + url.PathEscape(args[1])
+			if err := client.doJSON(cmd.Context(), http.MethodDelete, endpoint, nil, &resp); err != nil {
+				return err
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), map[string]any{"ok": true, "share": args[0], "name": args[1]})
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Deleted snapshot %s@%s\n", args[0], args[1])
+			return err
+		},
+	}
+}
+
+// NewBackupCompatCommand returns the V1-compatible `backup` command (`list`, `run`).
+func NewBackupCompatCommand() *cobra.Command {
+	opts := &cliClientOpts{}
+	cmd := &cobra.Command{
+		Use:     "backup",
+		Aliases: []string{"backups"},
+		Short:   "List and trigger backup jobs (V1-compatible)",
+	}
+	bindClientFlags(cmd, opts)
+
+	var repo string
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List backup jobs (or snapshots inside a --repo)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client := opts.resolve(cmd)
+			if strings.TrimSpace(repo) != "" {
+				var resp struct {
+					Snapshots []domain.BackupSnapshot `json:"snapshots"`
+				}
+				endpoint := "/api/v1/backups/snapshots?repo=" + url.QueryEscape(strings.TrimSpace(repo))
+				if err := client.doJSON(cmd.Context(), http.MethodGet, endpoint, nil, &resp); err != nil {
+					return err
+				}
+				if resp.Snapshots == nil {
+					resp.Snapshots = []domain.BackupSnapshot{}
+				}
+				if opts.wantJSON(cmd) {
+					return writeJSONOut(cmd.OutOrStdout(), resp.Snapshots)
+				}
+				if len(resp.Snapshots) == 0 {
+					_, err := fmt.Fprintln(cmd.OutOrStdout(), "No backup snapshots found.")
+					return err
+				}
+				tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
+				_, _ = fmt.Fprintln(tw, "ID\tTIME\tPATHS")
+				for _, sn := range resp.Snapshots {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", sn.ID, sn.Time, strings.Join(sn.Paths, ","))
+				}
+				return tw.Flush()
+			}
+
+			var resp struct {
+				Jobs []domain.Job `json:"jobs"`
+			}
+			if err := client.doJSON(cmd.Context(), http.MethodGet, "/api/v1/jobs", nil, &resp); err != nil {
+				return err
+			}
+			backups := make([]domain.Job, 0)
+			for _, j := range resp.Jobs {
+				if strings.HasPrefix(j.Kind, "backup.") {
+					backups = append(backups, j)
+				}
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), backups)
+			}
+			if len(backups) == 0 {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "No backup jobs configured.")
+				return err
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
+			_, _ = fmt.Fprintln(tw, "ID\tNAME\tKIND\tSCHEDULE\tENABLED\tLAST_STATUS")
+			for _, j := range backups {
+				last := "-"
+				if j.LastRun != nil {
+					last = j.LastRun.Status
+				}
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%s\n", j.ID, j.Name, j.Kind, j.Schedule, j.Enabled, last)
+			}
+			return tw.Flush()
+		},
+	}
+	listCmd.Flags().StringVar(&repo, "repo", "", "Optional backup repository URL/path to list snapshots from")
+
+	runCmd := &cobra.Command{
+		Use:   "run <job-id-or-name>",
+		Short: "Trigger a backup job immediately",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client := opts.resolve(cmd)
+			target := args[0]
+			jobID := target
+
+			var listResp struct {
+				Jobs []domain.Job `json:"jobs"`
+			}
+			if err := client.doJSON(cmd.Context(), http.MethodGet, "/api/v1/jobs", nil, &listResp); err == nil {
+				for _, j := range listResp.Jobs {
+					if j.ID == target || strings.EqualFold(j.Name, target) {
+						jobID = j.ID
+						break
+					}
+				}
+			}
+
+			var run domain.JobRun
+			endpoint := "/api/v1/jobs/" + url.PathEscape(jobID) + "/trigger"
+			if err := client.doJSON(cmd.Context(), http.MethodPost, endpoint, nil, &run); err != nil {
+				return err
+			}
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), run)
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Triggered backup job %s (run=%s status=%s)\n", run.JobID, run.ID, run.Status)
+			return err
+		},
+	}
+
+	cmd.AddCommand(listCmd, runCmd)
+	return cmd
+}
+
+// DoctorCheck represents one diagnostic check reported by `diskyard doctor`.
+type DoctorCheck struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"` // ok | warn | fail
+	Message string `json:"message,omitempty"`
+}
+
+// DoctorReport is the JSON and human-readable output of `diskyard doctor`.
+type DoctorReport struct {
+	Healthy bool          `json:"healthy"`
+	Checks  []DoctorCheck `json:"checks"`
+}
+
+// NewDoctorCommand returns the `doctor` command checking local agent, Samba, NFS, and DB health.
+func NewDoctorCommand() *cobra.Command {
+	opts := &cliClientOpts{}
+	var localDB, localSocket string
+	cmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Check Diskyard agent, Samba, NFS, and SQLite database health",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var report DoctorReport
+			if opts.hasExplicitAPI(cmd) {
+				report = runDoctorAPI(cmd.Context(), opts.resolve(cmd))
+			} else {
+				dbPath := localDB
+				if dbPath == "" {
+					if f := cmd.InheritedFlags().Lookup("db"); f != nil && f.Value.String() != "" {
+						dbPath = f.Value.String()
+					} else {
+						dbPath = "/var/lib/diskyard/diskyard.db"
+					}
+				}
+				sockPath := localSocket
+				if sockPath == "" {
+					if f := cmd.InheritedFlags().Lookup("agent-socket"); f != nil && f.Value.String() != "" {
+						sockPath = f.Value.String()
+					} else {
+						sockPath = "/run/diskyard/agent.sock"
+					}
+				}
+				report = runDoctorLocal(cmd.Context(), dbPath, sockPath)
+			}
+
+			if opts.wantJSON(cmd) {
+				if err := writeJSONOut(cmd.OutOrStdout(), report); err != nil {
+					return err
+				}
+			} else {
+				for _, ch := range report.Checks {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s: %s\n", strings.ToUpper(ch.Status), ch.Name, ch.Message)
+				}
+			}
+			if !report.Healthy {
+				return errors.New("doctor found one or more failing health checks")
+			}
+			return nil
+		},
+	}
+	bindClientFlags(cmd, opts)
+	cmd.Flags().StringVar(&localDB, "doctor-db", "", "Override SQLite DB path for local doctor check")
+	cmd.Flags().StringVar(&localSocket, "doctor-socket", "", "Override diskyardd Unix socket path for local doctor check")
+	return cmd
+}
+
+func runDoctorAPI(ctx context.Context, client *apiClient) DoctorReport {
+	report := DoctorReport{Healthy: true}
+	var status struct {
+		Host       domain.HostStatus `json:"host"`
+		ShareCount int               `json:"shareCount"`
+		Problems   []string          `json:"problems"`
+	}
+	if err := client.doJSON(ctx, http.MethodGet, "/api/v1/status", nil, &status); err != nil {
+		report.Healthy = false
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "api",
+			Status:  "fail",
+			Message: err.Error(),
+		})
+		return report
+	}
+	report.Checks = append(report.Checks, DoctorCheck{
+		Name:    "api",
+		Status:  "ok",
+		Message: fmt.Sprintf("reachable (%s mode, %d shares)", status.Host.Mode, status.ShareCount),
+	})
+	appendHostStatusChecks(&report, status.Host)
+	for _, prob := range status.Problems {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "storage",
+			Status:  "warn",
+			Message: prob,
+		})
+	}
+	return report
+}
+
+func runDoctorLocal(ctx context.Context, dbPath, sockPath string) DoctorReport {
+	report := DoctorReport{Healthy: true}
+
+	// 1. SQLite database check
+	var (
+		cfg    domain.SystemConfig
+		shares []domain.Share
+	)
+	if _, err := os.Stat(dbPath); err != nil {
+		report.Healthy = false
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "db",
+			Status:  "fail",
+			Message: fmt.Sprintf("database unavailable at %s: %v", dbPath, err),
+		})
+	} else if st, err := store.Open(dbPath, ""); err != nil {
+		report.Healthy = false
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "db",
+			Status:  "fail",
+			Message: fmt.Sprintf("failed to open SQLite database %s: %v", dbPath, err),
+		})
+	} else {
+		cfg, _ = st.GetConfig(ctx)
+		shares, _ = st.ListShares(ctx)
+		_ = st.Close()
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "db",
+			Status:  "ok",
+			Message: fmt.Sprintf("SQLite OK (%s, %d shares)", dbPath, len(shares)),
+		})
+	}
+
+	// 2. Privileged agent socket check
+	if _, err := os.Stat(sockPath); err != nil {
+		report.Healthy = false
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "agent",
+			Status:  "fail",
+			Message: fmt.Sprintf("diskyardd socket missing at %s: %v", sockPath, err),
+		})
+		appendLocalBinaryChecks(&report)
+		return report
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	hs, err := agent.NewClient(sockPath).Status(checkCtx, cfg, shares)
+	if err != nil {
+		report.Healthy = false
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:    "agent",
+			Status:  "fail",
+			Message: fmt.Sprintf("diskyardd unreachable at %s: %v", sockPath, err),
+		})
+		appendLocalBinaryChecks(&report)
+		return report
+	}
+	report.Checks = append(report.Checks, DoctorCheck{
+		Name:    "agent",
+		Status:  "ok",
+		Message: fmt.Sprintf("diskyardd responding on %s (%s)", sockPath, hs.Hostname),
+	})
+	appendHostStatusChecks(&report, hs)
+	return report
+}
+
+func appendHostStatusChecks(report *DoctorReport, hs domain.HostStatus) {
+	// Samba check
+	switch {
+	case hs.SMB.Active:
+		report.Checks = append(report.Checks, DoctorCheck{Name: "samba", Status: "ok", Message: "smbd active"})
+	case hs.SMB.Installed:
+		report.Checks = append(report.Checks, DoctorCheck{Name: "samba", Status: "warn", Message: nonEmpty(hs.SMB.Message, "smbd installed but not active")})
+	default:
+		report.Healthy = false
+		report.Checks = append(report.Checks, DoctorCheck{Name: "samba", Status: "fail", Message: nonEmpty(hs.SMB.Message, "Samba not installed")})
+	}
+
+	// NFS check
+	switch {
+	case hs.NFS.Active:
+		report.Checks = append(report.Checks, DoctorCheck{Name: "nfs", Status: "ok", Message: "nfs-server active"})
+	case hs.NFS.Installed:
+		report.Checks = append(report.Checks, DoctorCheck{Name: "nfs", Status: "warn", Message: nonEmpty(hs.NFS.Message, "NFS installed but not active")})
+	default:
+		report.Checks = append(report.Checks, DoctorCheck{Name: "nfs", Status: "warn", Message: nonEmpty(hs.NFS.Message, "NFS server not installed")})
+	}
+
+	// Config sync check
+	if hs.IncludeActive && hs.InSync {
+		report.Checks = append(report.Checks, DoctorCheck{Name: "sync", Status: "ok", Message: "Samba include active and shares in sync"})
+	} else {
+		msg := "shares or Samba include out of sync"
+		if len(hs.Warnings) > 0 {
+			msg = strings.Join(hs.Warnings, "; ")
+		}
+		report.Checks = append(report.Checks, DoctorCheck{Name: "sync", Status: "warn", Message: msg})
+	}
+}
+
+func appendLocalBinaryChecks(report *DoctorReport) {
+	if p, err := exec.LookPath("smbd"); err == nil {
+		report.Checks = append(report.Checks, DoctorCheck{Name: "samba", Status: "ok", Message: "smbd found at " + p})
+	} else {
+		report.Checks = append(report.Checks, DoctorCheck{Name: "samba", Status: "warn", Message: "smbd not found in PATH"})
+	}
+	if p, err := exec.LookPath("exportfs"); err == nil {
+		report.Checks = append(report.Checks, DoctorCheck{Name: "nfs", Status: "ok", Message: "exportfs found at " + p})
+	} else {
+		report.Checks = append(report.Checks, DoctorCheck{Name: "nfs", Status: "warn", Message: "exportfs not found in PATH"})
+	}
+}
+
+func nonEmpty(s, fallback string) string {
+	if strings.TrimSpace(s) != "" {
+		return s
+	}
+	return fallback
+}
+
+func findSubcommand(parent *cobra.Command, name string) *cobra.Command {
+	for _, c := range parent.Commands() {
+		if c.Name() == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func ensureAlias(cmd *cobra.Command, alias string) {
+	for _, a := range cmd.Aliases {
+		if a == alias {
+			return
+		}
+	}
+	cmd.Aliases = append(cmd.Aliases, alias)
+}
+
+func bindMissingClientFlags(cmd *cobra.Command, opts *cliClientOpts) {
+	pf := cmd.PersistentFlags()
+	if pf.Lookup("url") == nil {
+		pf.StringVar(&opts.baseURL, "url", "", "Diskyard API base URL (overrides DISKYARD_URL, default http://127.0.0.1:8480)")
+	}
+	if pf.Lookup("token") == nil {
+		pf.StringVar(&opts.token, "token", "", "Diskyard API bearer token (overrides DISKYARD_TOKEN)")
+	}
+	if pf.Lookup("json") == nil {
+		pf.BoolVar(&opts.asJSON, "json", false, "Output machine-readable JSON")
+	}
+}

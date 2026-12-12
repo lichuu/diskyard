@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,18 +25,38 @@ type Collector struct {
 	host  driver.Host
 	mock  bool
 
-	mu       sync.Mutex
-	prevCPU  cpuCounters
-	hasCPU   bool
-	lastSnap map[string]float64
-	stopCh   chan struct{}
-	doneCh   chan struct{}
+	readDiskstatsFn func() (string, error)
+	readNetDevFn    func() (string, error)
+
+	mu             sync.Mutex
+	prevCPU        cpuCounters
+	hasCPU         bool
+	prevDisk       diskCounters
+	hasDisk        bool
+	prevNet        netCounters
+	hasNet         bool
+	lastPoolSample time.Time
+	lastSnap       map[string]float64
+	stopCh         chan struct{}
+	doneCh         chan struct{}
 }
 
 type cpuCounters struct {
 	total uint64
 	idle  uint64
 }
+
+type diskCounters struct {
+	sectors uint64
+	at      time.Time
+}
+
+type netCounters struct {
+	bytes uint64
+	at    time.Time
+}
+
+var wholeDiskRe = regexp.MustCompile(`^(?:sd[a-z]+|vd[a-z]+|nvme\d+n\d+|hd[a-z]+|md\d+|dm-\d+)$`)
 
 func NewCollector(st *store.Store, host driver.Host, mock bool) *Collector {
 	return &Collector{
@@ -127,11 +148,56 @@ func (c *Collector) sampleOnce(ctx context.Context, now time.Time) {
 	} else {
 		cpu = c.readCPUPct()
 		mem = readMemPct()
+		diskMB = c.readDiskMBps(now)
+		netMB = c.readNetMBps(now)
 	}
 	c.writePoint(ctx, now, "cpu_pct", cpu)
 	c.writePoint(ctx, now, "mem_pct", mem)
 	c.writePoint(ctx, now, "disk_mbps", diskMB)
 	c.writePoint(ctx, now, "net_mbps", netMB)
+	c.samplePoolsIfDue(ctx, now)
+}
+
+func (c *Collector) samplePoolsIfDue(ctx context.Context, now time.Time) {
+	if c.host == nil {
+		return
+	}
+	c.mu.Lock()
+	if !c.lastPoolSample.IsZero() && now.Sub(c.lastPoolSample) < 5*time.Minute {
+		c.mu.Unlock()
+		return
+	}
+	c.lastPoolSample = now
+	c.mu.Unlock()
+
+	stor, err := c.host.InspectStorage(ctx)
+	if err != nil {
+		return
+	}
+	var totalSize, totalUsed int64
+	for _, p := range stor.Pools {
+		if p.SizeBytes <= 0 {
+			continue
+		}
+		pct := clampPct(100.0 * float64(p.UsedBytes) / float64(p.SizeBytes))
+		c.writePoint(ctx, now, fmt.Sprintf("pool_used_pct:%s:%s", p.Kind, p.Name), pct)
+		totalSize += p.SizeBytes
+		totalUsed += p.UsedBytes
+	}
+	if totalSize > 0 {
+		aggPct := clampPct(100.0 * float64(totalUsed) / float64(totalSize))
+		c.writePoint(ctx, now, "storage_used_pct", aggPct)
+	}
+}
+
+func clampPct(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
 }
 
 func (c *Collector) writePoint(ctx context.Context, now time.Time, series string, val float64) {
@@ -160,6 +226,15 @@ func (c *Collector) Query(ctx context.Context, rangeKey string) (domain.MetricsH
 	case "30d":
 		tier = "daily"
 		since = now.Add(-30 * 24 * time.Hour)
+	case "90d":
+		tier = "daily"
+		since = now.Add(-90 * 24 * time.Hour)
+	case "1y":
+		tier = "daily"
+		since = now.Add(-365 * 24 * time.Hour)
+	case "2y":
+		tier = "daily"
+		since = now.Add(-730 * 24 * time.Hour)
 	default:
 		rangeKey = "1h"
 	}
@@ -182,6 +257,9 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 	}
 	c.mu.Unlock()
 	for k, v := range snap {
+		if strings.HasPrefix(k, "pool_used_pct:") {
+			continue
+		}
 		fmt.Fprintf(&b, "# TYPE diskyard_%s gauge\ndiskyard_%s %.2f\n", k, k, v)
 	}
 
@@ -202,6 +280,9 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 			fmt.Fprintf(&b, "diskyard_pool_healthy{kind=%q,pool=%q} %d\n", p.Kind, p.Name, healthy)
 			fmt.Fprintf(&b, "diskyard_pool_used_bytes{kind=%q,pool=%q} %d\n", p.Kind, p.Name, p.UsedBytes)
 			fmt.Fprintf(&b, "diskyard_pool_size_bytes{kind=%q,pool=%q} %d\n", p.Kind, p.Name, p.SizeBytes)
+			if p.SizeBytes > 0 {
+				fmt.Fprintf(&b, "diskyard_pool_used_pct{kind=%q,pool=%q} %.2f\n", p.Kind, p.Name, clampPct(100.0*float64(p.UsedBytes)/float64(p.SizeBytes)))
+			}
 		}
 		for _, d := range stor.Disks {
 			if d.TempC != nil {
@@ -275,4 +356,118 @@ func readMemPct() float64 {
 		return 0
 	}
 	return 100.0 * (total - avail) / total
+}
+
+func (c *Collector) readDiskMBps(now time.Time) float64 {
+	var (
+		raw string
+		err error
+	)
+	if c.readDiskstatsFn != nil {
+		raw, err = c.readDiskstatsFn()
+	} else {
+		var b []byte
+		b, err = os.ReadFile("/proc/diskstats")
+		raw = string(b)
+	}
+	if err != nil {
+		return 0
+	}
+	sectors := parseProcDiskstats(raw)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.hasDisk {
+		c.prevDisk = diskCounters{sectors: sectors, at: now}
+		c.hasDisk = true
+		return 0
+	}
+	dt := now.Sub(c.prevDisk.at).Seconds()
+	prev := c.prevDisk.sectors
+	c.prevDisk = diskCounters{sectors: sectors, at: now}
+	if dt <= 0 || sectors < prev {
+		return 0
+	}
+	return float64(sectors-prev) * 512.0 / dt / 1e6
+}
+
+func (c *Collector) readNetMBps(now time.Time) float64 {
+	var (
+		raw string
+		err error
+	)
+	if c.readNetDevFn != nil {
+		raw, err = c.readNetDevFn()
+	} else {
+		var b []byte
+		b, err = os.ReadFile("/proc/net/dev")
+		raw = string(b)
+	}
+	if err != nil {
+		return 0
+	}
+	totalBytes := parseProcNetDev(raw)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.hasNet {
+		c.prevNet = netCounters{bytes: totalBytes, at: now}
+		c.hasNet = true
+		return 0
+	}
+	dt := now.Sub(c.prevNet.at).Seconds()
+	prev := c.prevNet.bytes
+	c.prevNet = netCounters{bytes: totalBytes, at: now}
+	if dt <= 0 || totalBytes < prev {
+		return 0
+	}
+	return float64(totalBytes-prev) / dt / 1e6
+}
+
+// parseProcDiskstats sums read and written sectors across whole-disk block devices
+// from /proc/diskstats, ignoring partitions so I/O is not double-counted.
+func parseProcDiskstats(raw string) uint64 {
+	var total uint64
+	sc := bufio.NewScanner(strings.NewReader(raw))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 10 {
+			continue
+		}
+		if !wholeDiskRe.MatchString(fields[2]) {
+			continue
+		}
+		readSectors, err1 := strconv.ParseUint(fields[5], 10, 64)
+		writeSectors, err2 := strconv.ParseUint(fields[9], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		total += readSectors + writeSectors
+	}
+	return total
+}
+
+// parseProcNetDev sums RX and TX bytes across all non-loopback interfaces from /proc/net/dev.
+func parseProcNetDev(raw string) uint64 {
+	var total uint64
+	sc := bufio.NewScanner(strings.NewReader(raw))
+	for sc.Scan() {
+		iface, rest, ok := strings.Cut(sc.Text(), ":")
+		if !ok {
+			continue
+		}
+		iface = strings.TrimSpace(iface)
+		if iface == "" || iface == "lo" {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) < 9 {
+			continue
+		}
+		rxBytes, err1 := strconv.ParseUint(fields[0], 10, 64)
+		txBytes, err2 := strconv.ParseUint(fields[8], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		total += rxBytes + txBytes
+	}
+	return total
 }

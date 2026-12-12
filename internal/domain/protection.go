@@ -82,11 +82,11 @@ type BackupRestoreRequest struct {
 	TargetDir  string `json:"targetDir"`
 }
 
-// AlertRoute is a configured notification channel (ntfy, discord, slack, gotify, telegram, webhook, smtp).
+// AlertRoute is a configured notification channel (ntfy, discord, slack, gotify, telegram, webhook, smtp, pushover, apprise, heartbeat).
 type AlertRoute struct {
 	ID        string            `json:"id,omitempty"`
 	Name      string            `json:"name"`
-	Kind      string            `json:"kind"` // ntfy | discord | slack | gotify | telegram | webhook | smtp
+	Kind      string            `json:"kind"` // ntfy | discord | slack | gotify | telegram | webhook | smtp | pushover | apprise | heartbeat
 	Enabled   bool              `json:"enabled"`
 	Endpoint  string            `json:"endpoint"`
 	MinLevel  string            `json:"minLevel,omitempty"` // warning | critical
@@ -115,7 +115,7 @@ type MetricPoint struct {
 
 // MetricsHistory bundles series for the Overview performance charts.
 type MetricsHistory struct {
-	Range  string                   `json:"range"` // 1h | 24h | 7d | 30d
+	Range  string                   `json:"range"` // 1h | 24h | 7d | 30d | 90d | 1y | 2y
 	Series map[string][]MetricPoint `json:"series"`
 }
 
@@ -156,7 +156,7 @@ func (r *AlertRoute) Validate() error {
 		return errors.New("alert route name required")
 	}
 	switch r.Kind {
-	case "ntfy", "discord", "slack", "gotify", "telegram", "webhook", "smtp":
+	case "ntfy", "discord", "slack", "gotify", "telegram", "webhook", "smtp", "pushover", "apprise", "heartbeat":
 	default:
 		return fmt.Errorf("unsupported alert route kind %q", r.Kind)
 	}

@@ -4,24 +4,32 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/smtp"
+	"net/url"
 	"strings"
 	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
+
+	"github.com/robfig/cron/v3"
 )
 
+const pushoverAPIURL = "https://api.pushover.net/1/messages.json"
+
 // Engine evaluates system health into SQLite active_alerts and dispatches
-// notifications to ntfy, Discord, Slack, Gotify, Telegram, Webhook, or SMTP.
+// notifications to ntfy, Discord, Slack, Gotify, Telegram, Webhook, SMTP,
+// Pushover, Apprise, and outbound Heartbeat monitors.
 type Engine struct {
 	store   *store.Store
 	host    driver.Host
 	client  *http.Client
 	onEvent func(topic string)
+	now     func() time.Time
 }
 
 func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *Engine {
@@ -30,6 +38,7 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 		host:    host,
 		client:  &http.Client{Timeout: 10 * time.Second},
 		onEvent: onEvent,
+		now:     func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -37,7 +46,12 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 // and notifying configured routes for newly fired or resolved alerts.
 func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 	found := make(map[string]domain.ActiveAlert)
+	now := time.Now().UTC()
+	if e.now != nil {
+		now = e.now()
+	}
 
+	storageFailed := false
 	if stor, err := e.host.InspectStorage(ctx); err == nil {
 		for _, d := range stor.Disks {
 			if d.Health == "failing" {
@@ -55,8 +69,18 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 				found[k] = domain.ActiveAlert{Key: k, Source: "storage", Level: "critical", Message: fmt.Sprintf("Pool %s (%s) is %s", p.Name, p.Kind, p.State)}
 			}
 		}
+	} else {
+		storageFailed = true
+		k := "storage:inspection-failed"
+		found[k] = domain.ActiveAlert{
+			Key:     k,
+			Source:  "storage",
+			Level:   "warning",
+			Message: fmt.Sprintf("Storage health is currently unknown: inspection failed (%v)", err),
+		}
 	}
 
+	jobsFailed := false
 	if jobsList, err := e.store.ListJobs(ctx); err == nil {
 		for _, j := range jobsList {
 			if j.LastRun == nil {
@@ -74,7 +98,18 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 				k := "job:" + j.ID + ":failed"
 				found[k] = domain.ActiveAlert{Key: k, Source: "jobs", Level: "warning", Message: fmt.Sprintf("Job %q failed: %s", j.Name, j.LastRun.Summary)}
 			}
+			if overdue, elapsed := checkJobOverdue(j, now); overdue {
+				k := "job:" + j.ID + ":overdue"
+				found[k] = domain.ActiveAlert{
+					Key:     k,
+					Source:  "jobs",
+					Level:   "warning",
+					Message: fmt.Sprintf("Job %q (%s) is overdue (last succeeded %s ago)", j.Name, j.Kind, elapsed.Round(time.Minute)),
+				}
+			}
 		}
+	} else {
+		jobsFailed = true
 	}
 
 	activeKeys := make(map[string]bool, len(found))
@@ -86,7 +121,25 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 			newlyFired = append(newlyFired, a)
 		}
 	}
-	resolved, _ := e.store.ResolveMissingAlerts(ctx, activeKeys)
+
+	canResolve := true
+	if storageFailed || jobsFailed {
+		existing, err := e.store.ListAlerts(ctx, false)
+		if err != nil {
+			canResolve = false
+		} else {
+			for _, a := range existing {
+				if (storageFailed && a.Source == "storage") || (jobsFailed && a.Source == "jobs") {
+					activeKeys[a.Key] = true
+				}
+			}
+		}
+	}
+
+	var resolved []domain.ActiveAlert
+	if canResolve {
+		resolved, _ = e.store.ResolveMissingAlerts(ctx, activeKeys)
+	}
 
 	if len(newlyFired) > 0 || len(resolved) > 0 {
 		routes, _ := e.store.ListAlertRoutes(ctx)
@@ -100,7 +153,62 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 			e.onEvent("alerts")
 		}
 	}
-	return e.store.ListAlerts(ctx, false)
+
+	active, err := e.store.ListAlerts(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	var critMsgs []string
+	for _, a := range active {
+		if a.Level == "critical" {
+			critMsgs = append(critMsgs, a.Message)
+		}
+	}
+	if len(critMsgs) == 0 {
+		_ = e.PingHeartbeats(ctx, true, "ok")
+	} else {
+		_ = e.PingHeartbeats(ctx, false, strings.Join(critMsgs, "; "))
+	}
+	return active, nil
+}
+
+func checkJobOverdue(j domain.Job, now time.Time) (bool, time.Duration) {
+	if !j.Enabled || j.Schedule == "" || j.LastRun == nil || j.LastRun.Status != "ok" {
+		return false, 0
+	}
+	tsRaw := strings.TrimSpace(j.LastRun.FinishedAt)
+	if tsRaw == "" {
+		tsRaw = strings.TrimSpace(j.LastRun.StartedAt)
+	}
+	if tsRaw == "" {
+		return false, 0
+	}
+	finishedAt, err := time.Parse(time.RFC3339Nano, tsRaw)
+	if err != nil {
+		return false, 0
+	}
+	sched, err := cron.ParseStandard(j.Schedule)
+	if err != nil {
+		return false, 0
+	}
+	next1 := sched.Next(finishedAt)
+	if next1.IsZero() {
+		return false, 0
+	}
+	next2 := sched.Next(next1)
+	if next2.IsZero() {
+		return false, 0
+	}
+	interval := next2.Sub(next1)
+	if interval <= 0 {
+		return false, 0
+	}
+	threshold := 2 * interval
+	if threshold < 2*time.Hour {
+		threshold = 2 * time.Hour
+	}
+	elapsed := now.Sub(finishedAt)
+	return elapsed > threshold, elapsed
 }
 
 // SendTest sends a test notification to a single route and returns any delivery error.
@@ -114,7 +222,7 @@ func (e *Engine) SendTest(ctx context.Context, route domain.AlertRoute) error {
 
 func (e *Engine) dispatchAll(ctx context.Context, routes []domain.AlertRoute, level, text string) {
 	for _, r := range routes {
-		if !r.Enabled {
+		if !r.Enabled || r.Kind == "heartbeat" {
 			continue
 		}
 		if r.MinLevel == "critical" && level != "critical" {
@@ -126,6 +234,31 @@ func (e *Engine) dispatchAll(ctx context.Context, routes []domain.AlertRoute, le
 		}
 		_ = e.deliver(ctx, r, secret, text)
 	}
+}
+
+// PingHeartbeats sends outbound heartbeat pings (Gatus, Uptime Kuma, Healthchecks.io)
+// for every enabled heartbeat route. When ok is true it pings the healthy endpoint;
+// when ok is false it pings the fail endpoint when supported (Healthchecks /fail or
+// explicit failEndpoint) or skips the healthy ping so a dead-man's switch triggers.
+func (e *Engine) PingHeartbeats(ctx context.Context, ok bool, message string) error {
+	routes, err := e.store.ListAlertRoutes(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, r := range routes {
+		if !r.Enabled || r.Kind != "heartbeat" {
+			continue
+		}
+		secret := ""
+		if b, err := e.store.GetSecret(ctx, "alert_route:"+r.ID); err == nil {
+			secret = string(b)
+		}
+		if err := e.pingHeartbeat(ctx, r, secret, ok, message); err != nil {
+			errs = append(errs, fmt.Errorf("heartbeat %q: %w", r.Name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (e *Engine) deliver(ctx context.Context, r domain.AlertRoute, secret, text string) error {
@@ -179,9 +312,152 @@ func (e *Engine) deliver(ctx context.Context, r domain.AlertRoute, secret, text 
 		msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: diskyard alert\r\n\r\n%s\r\n", from, to, text)
 		return smtp.SendMail(r.Endpoint, auth, from, []string{to}, []byte(msg))
 
+	case "pushover":
+		apiURL := pushoverAPIURL
+		user := strings.TrimSpace(r.Config["user"])
+		endpoint := strings.TrimSpace(r.Endpoint)
+		if strings.HasPrefix(endpoint, "http://") || strings.HasPrefix(endpoint, "https://") {
+			apiURL = endpoint
+		} else if endpoint != "" && user == "" {
+			user = endpoint
+		}
+		if customURL := strings.TrimSpace(r.Config["apiUrl"]); customURL != "" {
+			apiURL = customURL
+		}
+		token := strings.TrimSpace(secret)
+		if token == "" {
+			token = strings.TrimSpace(r.Config["token"])
+		}
+		if token == "" || user == "" {
+			return errors.New("pushover requires app token (secret) and user key")
+		}
+		form := url.Values{}
+		form.Set("token", token)
+		form.Set("user", user)
+		form.Set("title", "diskyard")
+		form.Set("message", text)
+		if dev := strings.TrimSpace(r.Config["device"]); dev != "" {
+			form.Set("device", dev)
+		}
+		if prio := strings.TrimSpace(r.Config["priority"]); prio != "" {
+			form.Set("priority", prio)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, strings.NewReader(form.Encode()))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return e.doHTTP(req)
+
+	case "apprise":
+		notifyType := "info"
+		switch {
+		case strings.Contains(text, "[diskyard CRITICAL]"):
+			notifyType = "failure"
+		case strings.Contains(text, "[diskyard RESOLVED]"):
+			notifyType = "success"
+		case strings.Contains(text, "[diskyard WARNING]"):
+			notifyType = "warning"
+		}
+		payload := map[string]any{
+			"title": "diskyard",
+			"body":  text,
+			"type":  notifyType,
+		}
+		if urls := strings.TrimSpace(r.Config["urls"]); urls != "" {
+			payload["urls"] = urls
+		}
+		if tag := strings.TrimSpace(r.Config["tag"]); tag != "" {
+			payload["tag"] = tag
+		}
+		return e.postJSON(ctx, r.Endpoint, payload, secret)
+
+	case "heartbeat":
+		return e.pingHeartbeat(ctx, r, secret, true, text)
+
 	default:
 		return fmt.Errorf("unsupported alert kind %q", r.Kind)
 	}
+}
+
+func (e *Engine) pingHeartbeat(ctx context.Context, r domain.AlertRoute, secret string, ok bool, message string) error {
+	endpoint := strings.TrimSpace(r.Endpoint)
+	if endpoint == "" {
+		return errors.New("heartbeat endpoint required")
+	}
+	if !ok {
+		failURL := strings.TrimSpace(r.Config["failEndpoint"])
+		if failURL == "" && supportsHealthchecksFail(r) {
+			var err error
+			failURL, err = appendFailPath(endpoint)
+			if err != nil {
+				return err
+			}
+		}
+		if failURL == "" {
+			return nil
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, failURL, strings.NewReader(message))
+		if err != nil {
+			return err
+		}
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		return e.doHTTP(req)
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(r.Config["method"]))
+	if method == "" {
+		if strings.EqualFold(r.Config["provider"], "gatus") || strings.Contains(endpoint, "/external") {
+			method = http.MethodPost
+		} else {
+			method = http.MethodGet
+		}
+	}
+	var (
+		req *http.Request
+		err error
+	)
+	if method == http.MethodPost {
+		req, err = http.NewRequestWithContext(ctx, method, endpoint, strings.NewReader(message))
+	} else {
+		req, err = http.NewRequestWithContext(ctx, method, endpoint, nil)
+	}
+	if err != nil {
+		return err
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	return e.doHTTP(req)
+}
+
+func supportsHealthchecksFail(r domain.AlertRoute) bool {
+	if strings.EqualFold(strings.TrimSpace(r.Config["provider"]), "healthchecks") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Config["failPing"]), "true") {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(r.Endpoint))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "hc-ping.com" || strings.HasSuffix(host, ".hc-ping.com") || host == "hchk.io" || strings.HasSuffix(host, ".hchk.io") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(u.Path), "/ping/")
+}
+
+func appendFailPath(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "", err
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/fail"
+	return u.String(), nil
 }
 
 func (e *Engine) postJSON(ctx context.Context, url string, payload any, bearer string) error {
