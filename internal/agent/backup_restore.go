@@ -1,0 +1,30 @@
+package agent
+
+import (
+	"context"
+	"net/http"
+
+	"diskyard/internal/domain"
+)
+
+type backupFilesReq struct {
+	Repo       string                 `json:"repo"`
+	Creds      domain.RepoCredentials `json:"creds"`
+	SnapshotID string                 `json:"snapshotId"`
+	Dir        string                 `json:"dir"`
+}
+
+func (s *Server) handleListBackupFiles(w http.ResponseWriter, r *http.Request) {
+	var req backupFilesReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	res, err := s.Host.ListBackupFiles(r.Context(), req.Repo, req.Creds, req.SnapshotID, req.Dir)
+	writeRPCResp(w, res, err)
+}
+
+func (c *Client) ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, snapshotID, dir string) (domain.BackupFilesResponse, error) {
+	var out domain.BackupFilesResponse
+	err := c.call(ctx, "/rpc/backup/files", backupFilesReq{Repo: repo, Creds: creds, SnapshotID: snapshotID, Dir: dir}, &out)
+	return out, err
+}

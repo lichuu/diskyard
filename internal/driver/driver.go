@@ -77,6 +77,11 @@ type Host interface {
 	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
 	RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
 	ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error)
+	// ListBackupFiles lists one folder of a snapshot (restic ls), at most
+	// domain.MaxBackupFiles entries.
+	ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, snapshotID, dir string) (domain.BackupFilesResponse, error)
+	// RestoreBackup restores a file, folder or whole snapshot into a new
+	// folder, or with req.InPlace over the original (see backup_restore_linux.go).
 	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error)
 
 	// Backup verification & external backup freshness (run as root so

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -298,20 +297,6 @@ func (m *MockHost) ListBackupSnapshots(_ context.Context, repo string, creds dom
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]domain.BackupSnapshot(nil), m.ensureExtra().bSnaps...), nil
-}
-
-func (m *MockHost) RestoreBackup(_ context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
-	if err := domain.ValidateAbsPath(req.TargetDir); err != nil {
-		return "", err
-	}
-	if err := domain.ValidateRepoCredentials("restic", req.Repo, creds.Env); err != nil {
-		return "", err
-	}
-	dest := filepath.Join(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405.000000000"))
-	if logOut != nil {
-		_, _ = fmt.Fprintf(logOut, "restic restore %s -> %s (side-by-side, non-destructive)\nRestored 12 files cleanly.\n", req.SnapshotID, dest)
-	}
-	return "Restored snapshot " + req.SnapshotID + " into " + dest, nil
 }
 
 func (m *MockHost) RunReplication(_ context.Context, _, sharePath, target, sshHost string, _ int, logOut io.Writer) (string, error) {
