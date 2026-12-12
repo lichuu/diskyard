@@ -148,6 +148,7 @@ func TestV1ExcludesDisableMirrorsAndBackups(t *testing.T) {
 					"retention": map[string]any{
 						"keep_daily":  7,
 						"keep_weekly": 4,
+						"prune_on":    "daily",
 					},
 				},
 			},
@@ -339,6 +340,9 @@ func assertNeedsReview(t *testing.T, st *store.Store, j domain.Job) {
 	if _, err := engine.Trigger(t.Context(), j.ID, "manual"); err == nil || !strings.Contains(err.Error(), "migrationReview") {
 		t.Fatalf("manual run of %s: %v", j.ID, err)
 	}
+	if _, err := engine.Trigger(t.Context(), j.ID, "schedule"); err == nil || !strings.Contains(err.Error(), "migrationReview") {
+		t.Fatalf("scheduled run of %s: %v", j.ID, err)
+	}
 	if _, err := engine.SetEnabled(t.Context(), j.ID, true); err == nil || !strings.Contains(err.Error(), "migrationReview") {
 		t.Fatalf("resume of %s: %v", j.ID, err)
 	}
@@ -356,5 +360,336 @@ func assertNeedsReview(t *testing.T, st *store.Store, j domain.Job) {
 	got, err := engine.UpdateJob(t.Context(), j.ID, change)
 	if err != nil || !got.Enabled || got.ID != j.ID {
 		t.Fatalf("reviewed edit of %s: %+v, %v", j.ID, got, err)
+	}
+}
+
+func jobMigrationReview(t *testing.T, j domain.Job) string {
+	t.Helper()
+	var spec map[string]any
+	if err := json.Unmarshal(j.Spec, &spec); err != nil {
+		t.Fatalf("unmarshal spec for %s: %v", j.ID, err)
+	}
+	s, _ := spec["migrationReview"].(string)
+	return s
+}
+
+// Mixed local + SSH pull, mixed local + LVM, hooks, require_content, lossy
+// pruning, and missing/malformed inputs must never leave a partial or altered
+// backup job enabled. Pure non-runnable jobs must be skipped, faithful jobs
+// must stay enabled, and imported hooks must never be executed.
+func TestV1BackupSourceHooksPruningAndMissingInputSafety(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	hookSentinel := filepath.Join(tmp, "hook-ran")
+	emptyEnv := filepath.Join(tmp, "empty.env")
+	writeTestFile(t, emptyEnv, "B2_ACCOUNT_ID=abc\n", 0o600)
+
+	v1Dir := writeV1Config(t, map[string]any{
+		"backups": []map[string]any{
+			// 1. Confirmed bug: mixed local + SSH pull source -> disabled with migrationReview.
+			{
+				"name":       "mixed-pull",
+				"kind":       "restic",
+				"repository": "/mnt/repo-mixed-pull",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:00"},
+					"sources": []map[string]any{
+						{"path": "/srv/photos"},
+						{"pull": "root@app.example:/var/lib/app", "into": "/var/lib/diskyard/pull/app"},
+					},
+				},
+			},
+			// 2. Mixed local + LVM snapshot -> disabled with migrationReview.
+			{
+				"name":       "mixed-lvm",
+				"kind":       "restic",
+				"repository": "/mnt/repo-mixed-lvm",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:05"},
+					"sources": []map[string]any{
+						{"path": "/srv/photos"},
+						{"lvm_snapshot": "vg0/vm-101"},
+					},
+				},
+			},
+			// 3. Before & after hooks -> disabled with migrationReview, NEVER executed.
+			{
+				"name":       "with-hooks",
+				"kind":       "restic",
+				"repository": "/mnt/repo-hooks",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:10"},
+					"sources":  []map[string]any{{"path": "/srv/photos"}},
+					"before":   [][]string{{"/bin/sh", "-c", "touch " + hookSentinel}},
+					"after":    [][]string{{"/bin/sh", "-c", "touch " + hookSentinel}},
+				},
+			},
+			// 4. require_content on local path -> disabled with migrationReview.
+			{
+				"name":       "require-content",
+				"kind":       "restic",
+				"repository": "/mnt/repo-req",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:15"},
+					"sources":  []map[string]any{{"path": "/mnt/external", "require_content": true}},
+				},
+			},
+			// 5. Pruning: retention without prune_on (V1 never freed space) -> stays enabled.
+			{
+				"name":       "prune-never",
+				"kind":       "restic",
+				"repository": "/mnt/repo-prune-never",
+				"job": map[string]any{
+					"schedule":  map[string]any{"at": "02:20"},
+					"sources":   []map[string]any{{"path": "/srv/photos"}},
+					"retention": map[string]any{"keep_daily": 7, "keep_weekly": 4},
+				},
+			},
+			// 6. Pruning: weekday-only prune_on -> stays enabled.
+			{
+				"name":       "prune-weekly",
+				"kind":       "restic",
+				"repository": "/mnt/repo-prune-weekly",
+				"job": map[string]any{
+					"schedule":  map[string]any{"at": "02:25"},
+					"sources":   []map[string]any{{"path": "/srv/photos"}},
+					"retention": map[string]any{"keep_daily": 7, "prune_on": "sun"},
+				},
+			},
+			// 7. Pruning: daily prune_on with custom max_unused -> stays enabled.
+			{
+				"name":       "prune-max-unused",
+				"kind":       "restic",
+				"repository": "/mnt/repo-prune-unused",
+				"job": map[string]any{
+					"schedule":  map[string]any{"at": "02:30"},
+					"sources":   []map[string]any{{"path": "/srv/photos"}},
+					"retention": map[string]any{"keep_daily": 7, "prune_on": "daily", "max_unused": "50%"},
+				},
+			},
+			// 8. Missing/malformed source entries mixed with valid path -> disabled.
+			{
+				"name":       "mixed-bad-sources",
+				"kind":       "restic",
+				"repository": "/mnt/repo-bad-src",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:35"},
+					"sources": []map[string]any{
+						{"path": "/srv/photos"},
+						{},
+						{"path": "/srv/docs", "pull": "root@app:/docs"},
+						{"path": "relative/dir"},
+					},
+				},
+			},
+			// 9. Missing password in configured env_file -> both backup & verify disabled.
+			{
+				"name":       "missing-pw",
+				"kind":       "restic",
+				"repository": "/mnt/repo-missing-pw",
+				"env_file":   emptyEnv,
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:40"},
+					"sources":  []map[string]any{{"path": "/srv/photos"}},
+					"verify":   map[string]any{"schedule": map[string]any{"at": "05:00"}},
+				},
+			},
+			// 10. Pure SSH pull -> skipped (no runnable sources).
+			{
+				"name":       "only-pull",
+				"kind":       "restic",
+				"repository": "/mnt/repo-only-pull",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:45"},
+					"sources":  []map[string]any{{"pull": "root@app:/var/backups"}},
+				},
+			},
+			// 11. Pure LVM + SSH pull -> skipped (no runnable sources).
+			{
+				"name":       "only-lvm-pull",
+				"kind":       "restic",
+				"repository": "/mnt/repo-only-lvm",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:50"},
+					"sources": []map[string]any{
+						{"lvm_snapshot": "vg0/vm-102"},
+						{"pull": "root@app:/etc"},
+					},
+				},
+			},
+			// 12. Empty sources / ambiguous-only / relative-only -> skipped.
+			{
+				"name":       "no-sources",
+				"kind":       "restic",
+				"repository": "/mnt/repo-empty",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:55"},
+					"sources":  []map[string]any{},
+				},
+			},
+			{
+				"name":       "only-ambiguous",
+				"kind":       "restic",
+				"repository": "/mnt/repo-ambig",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "02:56"},
+					"sources":  []map[string]any{{"path": "/srv/photos", "pull": "root@app:/photos"}},
+				},
+			},
+			// 13. Faithful jobs that CAN run identically -> stay enabled!
+			{
+				"name":       "faithful-plain",
+				"kind":       "restic",
+				"repository": "/mnt/repo-faithful-plain",
+				"job": map[string]any{
+					"schedule": map[string]any{"at": "03:00"},
+					"sources":  []map[string]any{{"path": "/srv/photos"}},
+				},
+			},
+			{
+				"name":       "faithful-daily-prune",
+				"kind":       "restic",
+				"repository": "/mnt/repo-faithful-prune",
+				"job": map[string]any{
+					"schedule":  map[string]any{"at": "03:15"},
+					"sources":   []map[string]any{{"path": "/srv/photos"}},
+					"retention": map[string]any{"keep_daily": 7, "keep_weekly": 4, "prune_on": "daily"},
+				},
+			},
+		},
+	})
+
+	// Phase 1: Dry-run analysis
+	rep := analyze(t, v1Dir)
+	if fileExists(hookSentinel) {
+		t.Fatal("AnalyzeV1 executed an imported V1 hook!")
+	}
+
+	wantDisabled := map[string][]string{
+		"v1-backup-mixed-pull":        {"root@app.example:/var/lib/app", "backup.pull.ssh"},
+		"v1-backup-mixed-lvm":         {"vg0/vm-101", "LVM"},
+		"v1-backup-with-hooks":        {"before", "after", "hook"},
+		"v1-backup-require-content":   {"require_content", "/mnt/external"},
+		"v1-backup-mixed-bad-sources": {"empty source", "ambiguous source", "relative/dir"},
+		"v1-backup-missing-pw":        {"RESTIC_PASSWORD", emptyEnv},
+		"v1-verify-missing-pw":        {"RESTIC_PASSWORD", emptyEnv},
+	}
+	for id, wantSubstrs := range wantDisabled {
+		jm, ok := reportJob(rep, id)
+		if !ok {
+			t.Fatalf("expected disabled job %s in dry-run report; warnings=%v", id, rep.Warnings)
+		}
+		if jm.Job.Enabled {
+			t.Fatalf("job %s must be disabled in dry-run report", id)
+		}
+		review := jobMigrationReview(t, jm.Job)
+		if review == "" {
+			t.Fatalf("job %s missing migrationReview in dry-run report spec: %s", id, jm.Job.Spec)
+		}
+		for _, sub := range wantSubstrs {
+			if !strings.Contains(review, sub) {
+				t.Fatalf("job %s migrationReview = %q, want substring %q", id, review, sub)
+			}
+		}
+	}
+
+	wantSkipped := []string{
+		"v1-backup-only-pull",
+		"v1-backup-only-lvm-pull",
+		"v1-backup-no-sources",
+		"v1-backup-only-ambiguous",
+	}
+	for _, id := range wantSkipped {
+		if _, ok := reportJob(rep, id); ok {
+			t.Fatalf("non-runnable job %s should be skipped from dry-run report", id)
+		}
+		for _, pj := range rep.plan.jobs {
+			if pj.job.ID == id {
+				t.Fatalf("non-runnable job %s entered migration plan", id)
+			}
+		}
+	}
+
+	wantEnabled := []string{
+		"v1-backup-faithful-plain",
+		"v1-backup-faithful-daily-prune",
+		// Prune timing only decides when space is reclaimed, never which
+		// snapshots survive, so it must not stop a migrated backup.
+		"v1-backup-prune-never",
+		"v1-backup-prune-weekly",
+		"v1-backup-prune-max-unused",
+	}
+	for _, id := range wantEnabled {
+		jm, ok := reportJob(rep, id)
+		if !ok || !jm.Job.Enabled {
+			t.Fatalf("faithful job %s should stay enabled in dry-run report: ok=%v job=%+v", id, ok, jm.Job)
+		}
+		if review := jobMigrationReview(t, jm.Job); review != "" {
+			t.Fatalf("faithful job %s must not carry migrationReview, got %q", id, review)
+		}
+	}
+
+	formatted := FormatReport(rep)
+	if !strings.Contains(formatted, "[disabled - review required]") {
+		t.Fatalf("FormatReport did not mark disabled jobs:\n%s", formatted)
+	}
+
+	// Phase 2: Persisted SQLite state + manual/schedule safeguards
+	dbDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dbDir, "diskyard.db"), filepath.Join(dbDir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	root := t.TempDir()
+	if _, err := ApplyV1WithOptions(ctx, ApplyOptions{
+		Options:   Options{V1Dir: v1Dir, SambaInclude: filepath.Join(root, "s.conf"), NFSExports: filepath.Join(root, "e")},
+		Store:     st,
+		BackupDir: filepath.Join(dbDir, "backups"),
+		DBPath:    filepath.Join(dbDir, "diskyard.db"),
+	}); err != nil {
+		t.Fatalf("ApplyV1WithOptions: %v", err)
+	}
+	if fileExists(hookSentinel) {
+		t.Fatal("ApplyV1WithOptions executed an imported V1 hook!")
+	}
+
+	stored, err := st.ListJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]domain.Job, len(stored))
+	for _, j := range stored {
+		byID[j.ID] = j
+	}
+	for _, id := range wantSkipped {
+		if _, ok := byID[id]; ok {
+			t.Fatalf("skipped job %s was persisted to SQLite", id)
+		}
+	}
+	for id, wantSubstrs := range wantDisabled {
+		j, ok := byID[id]
+		if !ok {
+			t.Fatalf("expected persisted job %s in SQLite", id)
+		}
+		if j.Enabled {
+			t.Fatalf("persisted job %s must be disabled in SQLite", id)
+		}
+		review := jobMigrationReview(t, j)
+		for _, sub := range wantSubstrs {
+			if !strings.Contains(review, sub) {
+				t.Fatalf("persisted job %s migrationReview = %q, want substring %q", id, review, sub)
+			}
+		}
+		assertNeedsReview(t, st, j)
+	}
+	for _, id := range wantEnabled {
+		j, ok := byID[id]
+		if !ok || !j.Enabled {
+			t.Fatalf("persisted faithful job %s should remain enabled: ok=%v job=%+v", id, ok, j)
+		}
+		if review := jobMigrationReview(t, j); review != "" {
+			t.Fatalf("persisted faithful job %s must not carry migrationReview, got %q", id, review)
+		}
 	}
 }

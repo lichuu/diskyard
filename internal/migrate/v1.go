@@ -412,7 +412,10 @@ type v1JobSchedule struct {
 type v1JobSource struct {
 	Path           string `json:"path"`
 	LVMSnapshot    string `json:"lvm_snapshot"`
+	Mount          string `json:"mount"`
+	MountOptions   string `json:"mount_options"`
 	Pull           string `json:"pull"`
+	Pick           string `json:"pick"`
 	Into           string `json:"into"`
 	RequireContent bool   `json:"require_content"`
 }
@@ -1552,20 +1555,24 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 		}[b.Kind]
 		credName := "backup:" + b.Name
 		password := ""
+		passwordMissing := false
 		if b.EnvFile != "" && envKey != "" {
 			pw, err := envPassword(b.EnvFile, envKey)
 			switch {
 			case err != nil:
+				passwordMissing = true
 				rep.Credentials = append(rep.Credentials, CredentialReport{
 					Name: credName, Category: "backup", Status: "reentry_required", SourceFile: b.EnvFile,
 					Reason: fmt.Sprintf("could not read %s from env_file: %v", envKey, err),
 				})
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: %s could not be read from %s; re-enter the repository password in V2.", b.Name, envKey, b.EnvFile))
 			case pw == "":
+				passwordMissing = true
 				rep.Credentials = append(rep.Credentials, CredentialReport{
 					Name: credName, Category: "backup", Status: "reentry_required", SourceFile: b.EnvFile,
 					Reason: fmt.Sprintf("%s (or %s_FILE) was not found in env_file; re-enter the repository password in V2.", envKey, envKey),
 				})
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: %s (or %s_FILE) was not found in %s; re-enter the repository password in V2.", b.Name, envKey, envKey, b.EnvFile))
 			default:
 				password = pw
 			}
@@ -1574,7 +1581,7 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 
 		if b.Kind == "restic" && b.Job != nil {
 			if b.Job.Verify != nil {
-				migrateVerify(rep, plan, item.source, b, password, envKey)
+				migrateVerify(rep, plan, item.source, b, password, envKey, passwordMissing)
 			}
 			if h := b.Job.Heartbeat; h != nil {
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 per-run %s heartbeat is not sent by V2 backup.restic; a failed or overdue run raises a V2 alert instead, so point the monitor at V2's heartbeat route.", b.Name, h.Kind))
@@ -1582,30 +1589,106 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			jobID := plan.uniqueID("v1-backup-" + slugify(b.Name))
 			var paths []string
 			var notes []string
-			for _, src := range b.Job.Sources {
+			var reviewReasons []string
+			var droppedPulls []string
+			var droppedLVMs []string
+			var requireContentPaths []string
+			var invalidSources []string
+			for idx, src := range b.Job.Sources {
+				rawPath := strings.TrimSpace(src.Path)
+				rawLVM := strings.TrimSpace(src.LVMSnapshot)
+				rawPull := strings.TrimSpace(src.Pull)
+				kinds := 0
+				if rawPath != "" {
+					kinds++
+				}
+				if rawLVM != "" {
+					kinds++
+				}
+				if rawPull != "" {
+					kinds++
+				}
 				switch {
-				case src.Path != "":
-					paths = append(paths, filepath.Clean(src.Path))
-				case src.LVMSnapshot != "":
-					notes = append(notes, fmt.Sprintf("V1 LVM snapshot source %q is not automatically executed by V2 backup.restic.", src.LVMSnapshot))
-					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 LVM snapshot source %q requires manual handling in V2.", b.Name, src.LVMSnapshot))
-				case src.Pull != "":
-					notes = append(notes, fmt.Sprintf("V1 SSH pull source %q is not run before V2 backup.restic.", src.Pull))
-					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 SSH pull source %q is not migrated; create a V2 SSH pull backup job (backup.pull.ssh) into a folder under the share roots and add that folder to this backup.", b.Name, src.Pull))
+				case kinds == 0:
+					invalidSources = append(invalidSources, fmt.Sprintf("sources[%d] (empty source)", idx))
+					notes = append(notes, fmt.Sprintf("V1 source entry #%d has no path, lvm_snapshot, or pull target and was skipped.", idx+1))
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 source entry #%d is empty (missing path, lvm_snapshot, or pull) and was skipped.", b.Name, idx+1))
+				case kinds > 1:
+					invalidSources = append(invalidSources, fmt.Sprintf("sources[%d] (ambiguous source)", idx))
+					notes = append(notes, fmt.Sprintf("V1 source entry #%d specifies multiple source kinds (path/lvm_snapshot/pull) and was skipped.", idx+1))
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 source entry #%d specifies multiple source kinds and was skipped.", b.Name, idx+1))
+				case rawPath != "":
+					clean := filepath.Clean(rawPath)
+					if err := domain.ValidateAbsPath(clean); err != nil {
+						invalidSources = append(invalidSources, fmt.Sprintf("%q (%v)", rawPath, err))
+						notes = append(notes, fmt.Sprintf("V1 path source %q is not a valid absolute path (%v) and was skipped.", rawPath, err))
+						rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 path source %q is not a valid absolute path (%v) and was skipped.", b.Name, rawPath, err))
+						continue
+					}
+					paths = append(paths, clean)
+					if src.RequireContent {
+						requireContentPaths = append(requireContentPaths, clean)
+					}
+				case rawLVM != "":
+					droppedLVMs = append(droppedLVMs, rawLVM)
+					notes = append(notes, fmt.Sprintf("V1 LVM snapshot source %q is not automatically executed by V2 backup.restic.", rawLVM))
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 LVM snapshot source %q requires manual handling in V2.", b.Name, rawLVM))
+				case rawPull != "":
+					droppedPulls = append(droppedPulls, rawPull)
+					notes = append(notes, fmt.Sprintf("V1 SSH pull source %q is not run before V2 backup.restic.", rawPull))
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 SSH pull source %q is not migrated; create a V2 SSH pull backup job (backup.pull.ssh) into a folder under the share roots and add that folder to this backup.", b.Name, rawPull))
 				}
 			}
-			if len(b.Job.Before) > 0 || len(b.Job.After) > 0 {
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 before/after hooks are not automatically migrated into V2 jobs.", b.Name))
+			if len(paths) == 0 {
+				if len(b.Job.Before) > 0 || len(b.Job.After) > 0 {
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 before/after hooks are not automatically migrated into V2 jobs.", b.Name))
+				}
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q has no runnable direct host path sources; skipping backup.restic job creation.", b.Name))
+				continue
 			}
-			enabled := true
+
+			if len(droppedPulls) > 0 {
+				reason := fmt.Sprintf("V1 SSH pull source(s) %s were omitted because V2 backup.restic does not run SSH pulls; create a V2 backup.pull.ssh job into a share folder and add that folder to this backup.", strings.Join(droppedPulls, ", "))
+				reviewReasons = append(reviewReasons, reason)
+				notes = append(notes, "Left disabled: "+reason)
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+			}
+			if len(droppedLVMs) > 0 {
+				reason := fmt.Sprintf("V1 LVM snapshot source(s) %s were omitted because V2 backup.restic does not create or mount LVM snapshots.", strings.Join(droppedLVMs, ", "))
+				reviewReasons = append(reviewReasons, reason)
+				notes = append(notes, "Left disabled: "+reason)
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+			}
+			if len(invalidSources) > 0 {
+				reason := fmt.Sprintf("V1 source(s) %s could not be migrated and were omitted; verify the backup paths before enabling.", strings.Join(invalidSources, ", "))
+				reviewReasons = append(reviewReasons, reason)
+				notes = append(notes, "Left disabled: "+reason)
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+			}
+			if len(requireContentPaths) > 0 {
+				reason := fmt.Sprintf("V1 require_content on %s is not unconditionally enforced on V2's first run (V2's source guard refuses an empty folder only after a successful V2 run has seen data in it); verify each source is mounted and non-empty before enabling.", strings.Join(requireContentPaths, ", "))
+				reviewReasons = append(reviewReasons, reason)
+				notes = append(notes, "Left disabled: "+reason)
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+			}
+			if len(b.Job.Before) > 0 || len(b.Job.After) > 0 {
+				var hookKinds []string
+				if len(b.Job.Before) > 0 {
+					hookKinds = append(hookKinds, fmt.Sprintf("%d before", len(b.Job.Before)))
+				}
+				if len(b.Job.After) > 0 {
+					hookKinds = append(hookKinds, fmt.Sprintf("%d after", len(b.Job.After)))
+				}
+				reason := fmt.Sprintf("V1 %s hook(s) are not migrated or executed by V2 backup.restic; handle required pre/post actions outside V2 before enabling.", strings.Join(hookKinds, " and "))
+				reviewReasons = append(reviewReasons, reason)
+				notes = append(notes, "Left disabled: "+reason)
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+			}
 			if b.Job.ExcludeFile != "" || len(b.Job.Excludes) > 0 {
-				enabled = false
+				reason := "V1 backup exclude patterns/exclude_file are not applied by V2 backup.restic; running it as-is would back up excluded files."
+				reviewReasons = append(reviewReasons, reason)
 				notes = append(notes, "Left disabled: V1 backup exclude patterns/exclude_file are not applied by V2 backup.restic; review before enabling.")
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because V1 exclude patterns/exclude_file are not applied by V2 backup.restic; running it as-is would back up excluded files. Review before enabling.", b.Name))
-			}
-			if len(paths) == 0 {
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q has no direct host path sources; skipping backup.restic job creation.", b.Name))
-				continue
 			}
 
 			specMap := map[string]any{
@@ -1620,10 +1703,32 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 					specMap["keepWeekly"] = r.KeepWeekly
 				}
 				if r.KeepLast > 0 || r.KeepMonthly > 0 || r.KeepYearly > 0 {
-					enabled = false
+					reason := "V2 backup.restic keeps only daily and weekly snapshots; V1 keep_last/keep_monthly/keep_yearly were dropped and pruning could delete snapshots."
+					reviewReasons = append(reviewReasons, reason)
 					notes = append(notes, "Left disabled: V2 backup.restic keeps only daily and weekly snapshots; V1 keep_last/keep_monthly/keep_yearly were dropped. Review retention before enabling.")
 					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because V2 keeps only daily and weekly restic snapshots (V1 keep_last/keep_monthly/keep_yearly were dropped and pruning could delete snapshots); review retention before enabling.", b.Name))
 				}
+				pruneOn := strings.TrimSpace(r.PruneOn)
+				maxUnused := strings.TrimSpace(r.MaxUnused)
+				if r.KeepDaily > 0 || r.KeepWeekly > 0 {
+					// V1 forgot snapshots after every backup and only reclaimed
+					// space on prune_on. V2 reclaims space on every run. The same
+					// snapshots survive either way, so the job stays enabled.
+					if !strings.EqualFold(pruneOn, "daily") || maxUnused != "" {
+						notes = append(notes, "V2 frees repository space after every backup; V1's prune_on and max_unused are not used. The same snapshots are kept.")
+					}
+				} else if r.KeepLast == 0 && r.KeepMonthly == 0 && r.KeepYearly == 0 {
+					reason := "V1 retention block has no keep counts; review retention settings before enabling."
+					reviewReasons = append(reviewReasons, reason)
+					notes = append(notes, "Left disabled: "+reason)
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+				}
+			}
+			if passwordMissing {
+				reason := fmt.Sprintf("V1 repository password (%s) could not be read from env_file %s; re-enter the repository password in V2 before enabling.", envKey, b.EnvFile)
+				reviewReasons = append(reviewReasons, reason)
+				notes = append(notes, "Left disabled: "+reason)
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
 			}
 
 			secretKey := ""
@@ -1631,8 +1736,9 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				secretKey = "job:" + jobID + ":secret"
 				specMap["secretName"] = secretKey
 			}
+			enabled := len(reviewReasons) == 0
 			if !enabled {
-				specMap["migrationReview"] = "Review the V1 backup exclusions and retention settings that V2 cannot preserve."
+				specMap["migrationReview"] = strings.Join(reviewReasons, " ")
 			}
 			specRaw, _ := json.Marshal(specMap)
 			j := domain.Job{
@@ -1669,6 +1775,24 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			"repo":        b.Repository,
 			"maxAgeHours": maxAge,
 		}
+		if b.Host != "" {
+			specMap["host"] = b.Host
+		}
+		if b.Namespace != "" {
+			specMap["namespace"] = b.Namespace
+		}
+		if b.BackupID != "" {
+			specMap["backupId"] = b.BackupID
+		}
+		var watchNotes []string
+		watchEnabled := true
+		if passwordMissing {
+			watchEnabled = false
+			reason := fmt.Sprintf("V1 repository password (%s) could not be read from env_file %s; re-enter the repository password in V2 before enabling.", envKey, b.EnvFile)
+			specMap["migrationReview"] = reason
+			watchNotes = append(watchNotes, "Left disabled: "+reason)
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+		}
 		secretKey := ""
 		if password != "" {
 			secretKey = "job:" + jobID + ":secret"
@@ -1680,7 +1804,7 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			Name:     fmt.Sprintf("Watch %s (%s)", b.Name, b.Kind),
 			Kind:     "backup.watch",
 			Schedule: "0 */6 * * *",
-			Enabled:  true,
+			Enabled:  watchEnabled,
 			Spec:     specRaw,
 		}
 		resticRepo := ""
@@ -1689,7 +1813,7 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			resticRepo = b.Repository
 		}
 		if addJob(rep, plan,
-			JobMigration{Source: item.source, V1Kind: "backup", Job: j, HasSecret: password != ""},
+			JobMigration{Source: item.source, V1Kind: "backup", Job: j, HasSecret: password != "", Notes: watchNotes},
 			plannedJob{job: j, secretKey: secretKey, secretVal: password, resticRepo: resticRepo},
 		) && password != "" {
 			recordSecretCopy(rep, credName, "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets.")
@@ -1727,7 +1851,7 @@ func addJob(rep *MigrationReport, plan *migrationPlan, jm JobMigration, pj plann
 // migrateVerify maps a V1 restic job's scheduled verify (restic check, an
 // optional --read-data-subset and a test restore of a random file) onto a
 // V2 backup.verify job for the same repository.
-func migrateVerify(rep *MigrationReport, plan *migrationPlan, source string, b v1BackupConfig, password, envKey string) {
+func migrateVerify(rep *MigrationReport, plan *migrationPlan, source string, b v1BackupConfig, password, envKey string, passwordMissing bool) {
 	v := b.Job.Verify
 	jobID := plan.uniqueID("v1-verify-" + slugify(b.Name))
 	restore := v.RestoreSample
@@ -1737,6 +1861,14 @@ func migrateVerify(rep *MigrationReport, plan *migrationPlan, source string, b v
 	}
 	reportSpec := map[string]any{}
 	var notes []string
+	enabled := true
+	if passwordMissing {
+		enabled = false
+		reason := fmt.Sprintf("V1 repository password (%s) could not be read from env_file %s; re-enter the repository password in V2 before enabling.", envKey, b.EnvFile)
+		specMap["migrationReview"] = reason
+		notes = append(notes, "Left disabled: "+reason)
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q verify: left disabled because %s", b.Name, reason))
+	}
 	if subset := strings.TrimSpace(v.ReadDataSubset); subset != "" {
 		probe, _ := json.Marshal(map[string]any{"repo": "probe", "readDataSubset": subset})
 		if err := plan.validator.ValidateJob(domain.Job{Kind: "backup.verify", Spec: probe}); err != nil {
@@ -1776,7 +1908,7 @@ func migrateVerify(rep *MigrationReport, plan *migrationPlan, source string, b v
 		Name:     fmt.Sprintf("Verify %s (restic)", b.Name),
 		Kind:     "backup.verify",
 		Schedule: v1ScheduleToCron(v.Schedule),
-		Enabled:  true,
+		Enabled:  enabled,
 		Spec:     specRaw,
 	}
 	shown := j
