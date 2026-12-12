@@ -74,6 +74,7 @@ func NewServer(st *store.Store, host driver.Host, authMgr *auth.Manager, jobEng 
 		SecureCookies: secureCookies,
 	}
 	s.buildRouter()
+	s.MCP.API = s.LocalHandler
 	return s
 }
 
@@ -789,7 +790,7 @@ func (s *Server) registerShareOps(api huma.API) {
 			return huma.Error409Conflict("share already exists")
 		case errors.Is(err, store.ErrStale):
 			return huma.Error409Conflict("share was modified or replaced; reload and retry")
-		case errors.Is(err, store.ErrMigrationRequired):
+		case errors.Is(err, store.ErrMigrationRequired), errors.Is(err, store.ErrDeclarative):
 			return huma.Error409Conflict(err.Error())
 		default:
 			return huma.Error400BadRequest(err.Error())

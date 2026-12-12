@@ -214,6 +214,9 @@ func (s *Store) RollbackShare(ctx context.Context, host ShareHost, shareName str
 		if create {
 			target.Name = entry.ShareName
 		}
+		if err := s.declarativeAllowsTx(ctx, tx, target.Name); err != nil {
+			return err
+		}
 		if err := s.writeShare(ctx, tx, &target, create); err != nil {
 			return err
 		}

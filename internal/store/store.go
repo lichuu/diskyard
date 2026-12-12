@@ -556,6 +556,9 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 }
 
 func (s *Store) UpsertJob(ctx context.Context, j domain.Job) error {
+	if err := s.CheckDeclarative(ctx, DeclJob, j.ID); err != nil {
+		return err
+	}
 	now := nowUTC()
 	if j.CreatedAt == "" {
 		j.CreatedAt = now
@@ -590,6 +593,9 @@ func (s *Store) UpsertJob(ctx context.Context, j domain.Job) error {
 }
 
 func (s *Store) DeleteJob(ctx context.Context, id string) error {
+	if err := s.CheckDeclarative(ctx, DeclJob, id); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
 	if err != nil {
 		return err

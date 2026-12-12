@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"time"
@@ -281,19 +282,49 @@ func (m *MockHost) DisconnectShareClients(_ context.Context, shareName string) e
 	return nil
 }
 
-func (m *MockHost) InspectImportableShares(_ context.Context, _ domain.SystemConfig, existing []domain.Share) ([]domain.ImportableShare, error) {
-	for _, s := range existing {
-		if s.Name == "legacy-archive" {
-			return []domain.ImportableShare{}, nil
-		}
+// mockSMBConf and mockExports are the demo's hand-written shares. They go
+// through the same import mapping as a real host's files.
+const mockSMBConf = `[global]
+   workgroup = WORKGROUP
+   map to guest = bad user
+
+[homes]
+   browseable = no
+   read only = no
+
+[legacy-archive]
+   comment = Imported from hand-written smb.conf
+   path = /srv/backups
+   valid users = alice
+   read only = no
+   force group = users
+   create mask = 664
+
+[scans]
+   path = /srv/backups
+   guest ok = yes
+   read only = no
+   hosts allow = 192.168.1.
+`
+
+const mockExports = `# hand-written: no options means read-only (exports(5))
+/srv/backups 192.168.1.0/24
+`
+
+func (m *MockHost) InspectImportableShares(ctx context.Context, _ domain.SystemConfig, existing []domain.Share) ([]domain.ImportableShare, error) {
+	users, _ := m.ListUsers(ctx)
+	names := make([]string, 0, len(users))
+	for _, u := range users {
+		names = append(names, u.Name)
 	}
-	return []domain.ImportableShare{
-		{
-			Source: "smb.conf",
-			Share: domain.Share{
-				Name: "legacy-archive", Path: "/srv/backups", Comment: "Imported from hand-written smb.conf",
-				SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRW}},
-			},
-		},
-	}, nil
+	files := map[string]string{"/etc/samba/smb.conf": mockSMBConf, "/etc/exports": mockExports}
+	read := func(p string) ([]byte, error) {
+		if t, ok := files[p]; ok {
+			return []byte(t), nil
+		}
+		return nil, fs.ErrNotExist
+	}
+	noGlob := func(string) ([]string, error) { return nil, nil }
+	cfg := domain.SystemConfig{SambaMain: "/etc/samba/smb.conf"}
+	return buildImportableShares(readImportSources(cfg, read, noGlob, names), existing), nil
 }

@@ -1,0 +1,8 @@
+# /etc/exports: the access control list for filesystems which may be exported
+/srv/plain 10.0.0.1
+/srv/media 192.168.1.0/24(rw,all_squash,anonuid=1000,anongid=100,fsid=7,insecure) \
+    10.0.0.0/8(no_root_squash,async)
+"/srv/with space" *(ro)
+/srv/krb gss/krb5(rw) *.example.com(rw,sec=krb5p)
+/srv/defaults -rw,async 10.1.0.0/16 10.2.0.0/16(ro)
+/srv/team 10.0.0.0/24(rw,no_subtree_check)
