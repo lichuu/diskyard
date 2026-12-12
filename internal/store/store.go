@@ -283,6 +283,15 @@ func (s *Store) GetShare(ctx context.Context, name string) (domain.Share, error)
 	return sh, err
 }
 
+func (s *Store) SharePathByID(ctx context.Context, id string) (string, error) {
+	var path string
+	err := s.db.QueryRowContext(ctx, "SELECT path FROM shares WHERE id=?", id).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return path, err
+}
+
 type scanner interface{ Scan(dest ...any) error }
 
 func scanShare(sc scanner) (domain.Share, error) {
@@ -510,13 +519,24 @@ func (s *Store) UpsertJob(ctx context.Context, j domain.Job) error {
 	if spec == "" {
 		spec = "{}"
 	}
-	_, err := s.db.ExecContext(ctx,
+	// Check the reference in the same statement as the insert so a concurrent
+	// share deletion cannot leave an enabled backup with no source.
+	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO jobs(id, name, kind, schedule, enabled, spec_json, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?
+		 WHERE ?3 != 'backup.restic' OR json_extract(?6, '$.shareId') IS NULL
+		    OR EXISTS(SELECT 1 FROM shares WHERE id=json_extract(?6, '$.shareId'))
 		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, schedule=excluded.schedule,
 		 enabled=excluded.enabled, spec_json=excluded.spec_json, updated_at=excluded.updated_at`,
 		j.ID, j.Name, j.Kind, j.Schedule, enabled, spec, j.CreatedAt, now,
 	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return errors.New("backup source share no longer exists")
+	}
 	return err
 }
 

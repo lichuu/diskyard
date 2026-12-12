@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import {
+    backupSource,
     buildJobSpec,
     extractResticRepos,
     resolveSharePath,
@@ -546,9 +547,11 @@
                 {@const running = Boolean(activeRun)}
                 {@const displayRun = activeRun || j.lastRun}
                 <tr>
-                  <td><strong>{j.name}</strong></td>
+                  <td><strong>{j.name}</strong>
+                    {#if j.kind === 'backup.restic'}<span class="muted cell-note">{backupSource(j.spec, shares)}</span>{/if}
+                  </td>
                   <td data-label="Type"><code>{j.kind}</code></td>
-                  <td data-label="Schedule" title={j.schedule || 'Manual only'}>{formatSchedule(j.schedule)}</td>
+                  <td data-label="Schedule" title={j.schedule || 'Manual only'}>{j.enabled ? formatSchedule(j.schedule) : 'Disabled'}</td>
                   <td data-label="Last run" class="long">
                     {#if displayRun}
                       <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' || displayRun.status === 'canceled' ? 'warn' : 'bad'}">
@@ -570,7 +573,7 @@
                         Cancel Run
                       </button>
                     {:else}
-                      <button class="btn primary sm" onclick={() => trigger(j)}>
+                      <button class="btn primary sm" disabled={j.kind === 'backup.restic' && !j.enabled} onclick={() => trigger(j)}>
                         Run now
                       </button>
                     {/if}
@@ -713,7 +716,7 @@
           </label>
         {:else if jKind === 'backup.restic'}
           <div class="muted" style="font-size: 12px;">
-            Source folder to back up: <code>{resolvedJobPath || 'select a share'}</code>
+            Backups follow this share when its folder changes. Current folder: <code>{resolvedJobPath || 'select a share'}</code>
           </div>
           <label class="field">Restic Repository
             <input type="text" bind:value={jBackupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />

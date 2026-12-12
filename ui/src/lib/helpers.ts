@@ -287,7 +287,7 @@ export function extractResticRepos(jobs: ReadonlyArray<JobLike>): ResticRepoSugg
  */
 export function buildJobSpec(
   input: JobSpecInput,
-  shares: ReadonlyArray<{ name: string; path: string }>,
+  shares: ReadonlyArray<{ id?: string; name: string; path: string }>,
   pools: ReadonlyArray<PoolLike> = [],
 ): JobSpecResult {
   switch (input.kind) {
@@ -365,11 +365,11 @@ export function buildJobSpec(
 
     case 'backup.restic': {
       const shareName = (input.shareName ?? '').trim();
-      const actualPath = resolveSharePath(shares, shareName);
-      if (!actualPath) {
+      const share = shares.find((s) => s.name === shareName);
+      if (!share?.id || !share.path) {
         return {
           ok: false,
-          error: 'Select a valid share so its real folder path is backed up (not a guessed path).',
+          error: 'Refresh the share list and select a backup source.',
         };
       }
       const repo = (input.backupRepo ?? '').trim();
@@ -382,7 +382,7 @@ export function buildJobSpec(
         ok: true,
         spec: {
           repo,
-          paths: [actualPath],
+          shareId: share.id,
           keepDaily,
           keepWeekly,
         },
@@ -420,4 +420,35 @@ export function filterPaletteItems<
       .toLowerCase();
     return q.split(/\s+/).every((term) => haystack.includes(term));
   });
+}
+
+export function backupSource(spec: unknown, shares: ReadonlyArray<{ id?: string; name: string; path: string }>): string {
+  if (!spec || typeof spec !== 'object') return 'Source unavailable';
+  if ('shareId' in spec && spec.shareId) {
+    const share = shares.find((s) => s.id === spec.shareId);
+    return share ? `Follows ${share.name} · ${share.path}` : 'Source share unavailable';
+  }
+  if ('paths' in spec && Array.isArray(spec.paths)) return `Fixed path · ${spec.paths.join(', ')}`;
+  return 'Source unavailable';
+}
+
+export function shareRemovalMessage(share: { id: string; name: string; path: string }, jobs: readonly JobLike[]): string {
+  const disabled: string[] = [];
+  const removed: string[] = [];
+  const fixed: string[] = [];
+  for (const { name, kind, spec } of jobs) {
+    if (!spec || typeof spec !== 'object') continue;
+    if (kind === 'backup.restic') {
+      if ('shareId' in spec && spec.shareId === share.id) disabled.push(name);
+      else if ('paths' in spec && Array.isArray(spec.paths) && spec.paths.includes(share.path)) fixed.push(name);
+    } else if ('shareName' in spec && typeof spec.shareName === 'string' && spec.shareName.toLowerCase() === share.name.toLowerCase()) {
+      removed.push(name);
+    }
+  }
+  return [
+    `Sharing stops for ${share.path}. Files and existing backups stay in place.`,
+    disabled.length && `Backups that will stop: ${disabled.join(', ')}. You can still restore them.`,
+    removed.length && `Jobs that will be removed: ${removed.join(', ')}.`,
+    fixed.length && `Fixed-path backups that will continue: ${fixed.join(', ')}.`,
+  ].filter(Boolean).join(' ');
 }

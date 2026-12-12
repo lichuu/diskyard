@@ -161,7 +161,11 @@ func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share
 		if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name=?`, sh.Name); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE lower(json_extract(spec_json, '$.shareName'))=lower(?)`, sh.Name)
+		// Keep backup history and repository credentials available for restores.
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,updated_at=? WHERE kind='backup.restic' AND json_extract(spec_json,'$.shareId')=?`, nowUTC(), sh.ID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE kind!='backup.restic' AND lower(json_extract(spec_json, '$.shareName'))=lower(?)`, sh.Name)
 		return err
 	})
 }

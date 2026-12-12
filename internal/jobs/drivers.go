@@ -110,7 +110,8 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 type resticBackupSpec struct {
 	Repo       string   `json:"repo"`
 	SecretName string   `json:"secretName,omitempty"`
-	Paths      []string `json:"paths"`
+	ShareID    string   `json:"shareId,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
 	KeepDaily  int      `json:"keepDaily,omitempty"`
 	KeepWeekly int      `json:"keepWeekly,omitempty"`
 }
@@ -127,8 +128,9 @@ func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return err
 	}
-	if s.Repo == "" || len(s.Paths) == 0 {
-		return errors.New("backup.restic requires repo and at least one path")
+	hasShare, hasPaths := s.ShareID != "", len(s.Paths) > 0
+	if s.Repo == "" || hasShare == hasPaths {
+		return errors.New("backup.restic requires a repo and exactly one source: shareId or paths")
 	}
 	for _, p := range s.Paths {
 		if err := domain.ValidateAbsPath(p); err != nil {
@@ -142,6 +144,13 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	var s resticBackupSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
+	}
+	if s.ShareID != "" {
+		path, err := d.store.SharePathByID(ctx, s.ShareID)
+		if err != nil {
+			return "", fmt.Errorf("cannot resolve backup share %q: %w", s.ShareID, err)
+		}
+		s.Paths = []string{path}
 	}
 	pw := ""
 	if s.SecretName != "" {

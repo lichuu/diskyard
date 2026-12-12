@@ -646,3 +646,54 @@ func TestReplicationJobsRunUnderTheirOwnID(t *testing.T) {
 		t.Fatalf("expected each replication to run under its job's id, got %q", host.jobIDs)
 	}
 }
+
+func TestResticShareFollowsMoveAndStopsAtDeletion(t *testing.T) {
+	ctx := context.Background()
+	eng, st, host, _ := newTestJobsEnv(t)
+	sh, err := st.GetShare(ctx, "media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := domain.Job{ID: "bound", Name: "share", Kind: "backup.restic", Enabled: true, Spec: json.RawMessage(fmt.Sprintf(`{"repo":"vault","shareId":%q}`, sh.ID))}
+	if err := eng.ValidateJob(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	fixed := domain.Job{ID: "fixed", Name: "folder", Kind: "backup.restic", Enabled: true, Spec: json.RawMessage(`{"repo":"vault","paths":["/srv/media"]}`)}
+	if err := st.UpsertJob(ctx, fixed); err != nil {
+		t.Fatal(err)
+	}
+	sh.Path = "/srv/backups"
+	sh, _, err = st.SaveShare(ctx, host, sh, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runJobOK(t, eng, st, job.ID)
+	snaps, err := host.ListBackupSnapshots(ctx, "vault", "")
+	if err != nil || len(snaps) == 0 || len(snaps[0].Tags) != 1 || snaps[0].Tags[0] != "diskyard-job:bound" || len(snaps[0].Paths) != 1 || snaps[0].Paths[0] != "/srv/backups" {
+		t.Fatalf("wrong backup after move: %+v %v", snaps, err)
+	}
+	if _, err := st.DeleteShare(ctx, host, sh); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveShare(ctx, host, sh, true); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.GetJob(ctx, job.ID)
+	if err != nil || saved.Enabled || saved.LastRun == nil {
+		t.Fatalf("expected disabled job with restore history, got %+v %v", saved, err)
+	}
+	run, err := eng.Trigger(ctx, job.ID, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fin := waitForRunFinish(t, st, job.ID, run.ID); fin.Status != "failed" {
+		t.Fatalf("backed up replacement share: %+v", fin)
+	}
+	if err := st.UpsertJob(ctx, job); err == nil {
+		t.Fatal("accepted a backup for a deleted share ID")
+	}
+	runJobOK(t, eng, st, fixed.ID)
+}

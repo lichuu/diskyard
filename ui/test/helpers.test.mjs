@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  backupSource,
+  shareRemovalMessage,
   buildDraftShare,
   buildJobSpec,
   extractResticRepos,
@@ -147,9 +149,9 @@ test('Time Machine disables recycle bin and zeros retention', () => {
   });
 });
 
-test('Bug B regression: backup.restic ALWAYS uses share actual path (never /srv/<name>) and rejects empty repo', () => {
+test('share backups follow the selected ID across path changes and reject missing sources', () => {
   const shares = [
-    { name: 'photos', path: '/srv/backups' },
+    { id: 'sh_photo', name: 'photos', path: '/srv/backups' },
     { name: 'docs', path: '/mnt/tank/documents' },
   ];
 
@@ -172,11 +174,23 @@ test('Bug B regression: backup.restic ALWAYS uses share actual path (never /srv/
   if (okRes.ok) {
     assert.deepEqual(okRes.spec, {
       repo: 's3:https://s3.example.com/nas-vault',
-      paths: ['/srv/backups'],
+      shareId: 'sh_photo',
       keepDaily: 10,
       keepWeekly: 6,
     });
-    assert.notDeepEqual(okRes.spec.paths, ['/srv/photos']);
+    shares[0].path = '/mnt/photos';
+    assert.equal(backupSource(okRes.spec, shares), 'Follows photos · /mnt/photos');
+    assert.equal(backupSource(okRes.spec, []), 'Source share unavailable');
+    const message = shareRemovalMessage(shares[0], [
+      { kind: 'backup.restic', name: 'Nightly', spec: okRes.spec },
+      { kind: 'backup.restic', name: 'Archive', spec: { paths: ['/mnt/photos'] } },
+      { kind: 'snap.create', name: 'Hourly', spec: { shareName: 'photos' } },
+      { kind: 'mirror.rclone', name: 'Other', spec: { shareName: 'docs' } },
+    ]);
+    assert.match(message, /will stop: Nightly/);
+    assert.match(message, /removed: Hourly/);
+    assert.match(message, /continue: Archive/);
+    assert.doesNotMatch(message, /Other/);
   }
 
   // Rejects empty or whitespace-only repository URLs

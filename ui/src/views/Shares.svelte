@@ -5,6 +5,7 @@
     buildDraftShare,
     isShareAccessUserScoped,
     shareToEditorState,
+    shareRemovalMessage,
   } from '../lib/helpers';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
@@ -250,9 +251,14 @@
       toast.err("Refresh shares before deleting this share.");
       return;
     }
+    const jobs = await api.GET('/api/v1/jobs');
+    if (!jobs.data) {
+      toast.err('Could not check affected jobs. Refresh and try again.');
+      return;
+    }
     const ok = await confirmAction({
       title: `Remove share "${sh.name}"?`,
-      message: `Folder files on disk are untouched; SMB/NFS exports and schedules for "${sh.name}" will be removed.`,
+      message: shareRemovalMessage({ id: sh.id, name: sh.name, path: sh.path }, jobs.data.jobs ?? []),
       confirmLabel: 'Remove Share',
       danger: true,
     });

@@ -228,14 +228,26 @@ check "removing them unmounts them" bash -c '! mountpoint -q /mnt/rnfs && ! moun
 section "backup and restore"
 mkdir -p /srv/backups; echo "keep me" > /srv/docs/keep.txt
 RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic init >/dev/null 2>&1
-job=$(api POST /api/v1/jobs "{\"name\":\"Docs backup\",\"kind\":\"backup.restic\",\"enabled\":true,\"spec\":{\"repo\":\"/srv/backups/repo\",\"paths\":[\"/srv/docs\"],\"keepDaily\":1},\"secret\":\"$PW\"}" | jq -r .id)
+doc=$(api GET /api/v1/shares | jq -c '.shares[] | select(.name=="docs")')
+backup_job=$(api POST /api/v1/jobs "{\"name\":\"Docs backup\",\"kind\":\"backup.restic\",\"enabled\":true,\"spec\":{\"repo\":\"/srv/backups/repo\",\"shareId\":\"$(jq -r .id <<<"$doc")\",\"keepDaily\":1},\"secret\":\"$PW\"}" | jq -r .id)
+mkdir -p /srv/moved
+echo "new folder" >/srv/moved/keep.txt
+check "change backup share folder" api PUT /api/v1/shares/docs "$(jq '.path="/srv/moved"' <<<"$doc")"
 # Wait for the job to end: its last step prunes the repository under an
 # exclusive lock, and restic refuses to list or restore while that is held.
-job "run a backup job" "$job"
+job "run a backup after changing the shared folder" "$backup_job"
 check "restic has the snapshot" wait_for 30 bash -c 'test "$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic snapshots --json | jq length)" = 1'
 snap=$(api GET '/api/v1/backups/snapshots?repo=/srv/backups/repo' | jq -r '.snapshots[0].id')
 check "restore beside the original" api POST /api/v1/backups/restore "{\"repo\":\"/srv/backups/repo\",\"snapshotId\":\"$snap\",\"targetDir\":\"/srv/backups\"}"
-check "the restored file is identical" bash -c 'cmp /srv/docs/keep.txt "$(find /srv/backups/diskyard-restore-* -name keep.txt | head -1)"'
+check "the restored file is identical" bash -c 'cmp /srv/moved/keep.txt "$(find /srv/backups/diskyard-restore-* -name keep.txt | head -1)"'
+
+check "remove the backup source" del_share docs
+backup_disabled() { api GET /api/v1/jobs | jq -e --arg id "$backup_job" '.jobs[] | select(.id==$id) | (.enabled==false and .lastRun.status=="ok")'; }
+check "the backup is disabled and history retained" backup_disabled
+check "restore is still available after removing the share" api POST /api/v1/backups/restore "{\"repo\":\"/srv/backups/repo\",\"snapshotId\":\"$snap\",\"targetDir\":\"/srv/backups\"}"
+check "both restore folders survive" bash -c 'test "$(find /srv/backups/diskyard-restore-* -name keep.txt | wc -l)" = 2'
+check "reuse the original share name" api POST /api/v1/shares "$DOCS"
+refuse "the old backup cannot run against the replacement" run_job "$backup_job"
 
 section "disks"
 check "all six extra disks are listed" bash -c 'api GET /api/v1/storage | jq -e "[.disks[] | select((.serial // \"\") | startswith(\"DYTRIAL\"))] | length == 6"'
