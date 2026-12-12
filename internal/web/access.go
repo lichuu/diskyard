@@ -61,16 +61,16 @@ func readOnly(p auth.Principal) bool {
 // make: signing in again or out, previewing generated config, its own passwords, its own
 // browser's alert subscription and test notification, and MCP (whose tools check scopes one by one).
 var readOnlyMutations = map[string]bool{
-	"POST /api/v1/auth/login":                  true,
-	"POST /api/v1/auth/setup":                  true,
-	"POST /api/v1/auth/logout":                 true,
-	"POST /api/v1/shares/preview":              true,
-	"PUT /api/v1/me/password":                  true,
-	"PUT /api/v1/me/share-account/password":    true,
-	"POST /api/v1/push/subscribe":              true,
-	"DELETE /api/v1/push/subscribe":            true,
-	"POST /api/v1/push/test":                   true,
-	"POST " + oauthMCPPath:                     true,
+	"POST /api/v1/auth/login":               true,
+	"POST /api/v1/auth/setup":               true,
+	"POST /api/v1/auth/logout":              true,
+	"POST /api/v1/shares/preview":           true,
+	"PUT /api/v1/me/password":               true,
+	"PUT /api/v1/me/share-account/password": true,
+	"POST /api/v1/push/subscribe":           true,
+	"DELETE /api/v1/push/subscribe":         true,
+	"POST /api/v1/push/test":                true,
+	"POST " + oauthMCPPath:                  true,
 }
 
 // readOnlyGuard refuses every other change by a read-only principal before

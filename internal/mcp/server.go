@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -756,12 +757,12 @@ func (s *Server) baseTools() []toolDef {
 		{
 			Name: "create_job", Description: "Create a unified protection or maintenance job.", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "kind", "spec"}, "properties": map[string]any{
-				"name":     map[string]any{"type": "string"},
-				"kind":     map[string]any{"type": "string"},
-				"schedule": map[string]any{"type": "string"},
-				"enabled":  map[string]any{"type": "boolean"},
-				"spec":     map[string]any{"type": "object"},
-				"secret":   map[string]any{"type": "string"},
+				"name":            map[string]any{"type": "string"},
+				"kind":            map[string]any{"type": "string"},
+				"schedule":        map[string]any{"type": "string"},
+				"enabled":         map[string]any{"type": "boolean"},
+				"spec":            map[string]any{"type": "object"},
+				"secret":          map[string]any{"type": "string"},
 				"repoCredentials": map[string]any{"type": "object", "description": "Storage credentials of the job's repository by variable name (AWS_ACCESS_KEY_ID, B2_ACCOUNT_ID, ...)"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {

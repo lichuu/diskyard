@@ -64,7 +64,7 @@ var (
 	// ErrSetupDone is a setup attempt once an admin exists.
 	ErrSetupDone = errors.New("an admin account already exists")
 	// ErrBadSetupCode is a missing, wrong or expired setup code.
-	ErrBadSetupCode = errors.New("the setup code is wrong or has expired: run 'sudo diskyard setup-code' on the server for a new one")
+	ErrBadSetupCode = errors.New("the setup code is wrong or has expired: run 'sudo -u _diskyard diskyard setup-code' on the server for a new one")
 )
 
 // Principal is the authenticated caller attached to a request context.
@@ -328,7 +328,7 @@ type setupCodeRecord struct {
 
 // NewSetupCode makes a one-time code that lets the first admin account be
 // created from the web page, replacing any earlier code. Only someone who can
-// run `sudo diskyard setup-code` on the server can read it.
+// run `sudo -u _diskyard diskyard setup-code` on the server can read it.
 func (m *Manager) NewSetupCode(ctx context.Context) (string, error) {
 	if m.HasLocalAdmin(ctx) {
 		return "", ErrSetupDone

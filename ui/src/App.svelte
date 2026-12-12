@@ -6,9 +6,15 @@
     setMyShareAccountPassword,
     type ShareAccountInfo,
   } from './lib/recovery';
-  import { isSelfServiceSession } from './lib/helpers';
+  import {
+    buildLoginPayload,
+    buildSetupPayload,
+    isMemberSelfService,
+    isPasswordLoginDisabled,
+    isReadOnlySession,
+    type SessionLike,
+  } from './lib/access';
   import { toast } from './lib/ui.svelte';
-  import type { components } from './lib/api.gen';
   import Overview from './views/Overview.svelte';
   import Shares from './views/Shares.svelte';
   import Storage from './views/Storage.svelte';
@@ -18,7 +24,6 @@
   import Toasts from './components/Toasts.svelte';
   import Palette, { type PaletteAction } from './components/Palette.svelte';
 
-  type Session = components['schemas']['SessionInfo'];
   type Section = 'overview' | 'shares' | 'storage' | 'protection' | 'system';
 
   const nav: { id: Section; label: string }[] = [
@@ -29,10 +34,13 @@
     { id: 'system', label: 'System' },
   ];
 
-  let session = $state<Session | null>(null);
+  let session = $state<SessionLike | null>(null);
   let section = $state<Section>('overview');
+  let setupCode = $state('');
+  let accountName = $state('');
   let password = $state('');
   let authErr = $state('');
+  let authBusy = $state(false);
   let liveTick = $state(0);
   let liveTopic = $state('');
   let sseConnected = $state(false);
@@ -145,7 +153,7 @@
     if (res.data) {
       session = res.data;
       if (session.authenticated) {
-        if (isSelfServiceSession(session)) {
+        if (isMemberSelfService(session)) {
           await loadMemberAccount();
         } else {
           connectSSE();
@@ -171,17 +179,50 @@
   async function submitAuth(e: SubmitEvent) {
     e.preventDefault();
     authErr = '';
-    const isSetup = session?.setupRequired;
-    const res = isSetup
-      ? await api.POST('/api/v1/auth/setup', { body: { password } })
-      : await api.POST('/api/v1/auth/login', { body: { password } });
-    if (res.error) {
-      authErr = apiErr(res.error);
-      return;
+    const isSetup = Boolean(session?.setupRequired);
+    if (isSetup) {
+      const built = buildSetupPayload({ setupCode, name: accountName, password });
+      if (!built.ok) {
+        authErr = built.error;
+        return;
+      }
+      authBusy = true;
+      const res = await api.POST('/api/v1/auth/setup', { body: built.body });
+      authBusy = false;
+      if (res.error) {
+        authErr = apiErr(res.error);
+        return;
+      }
+      setupCode = '';
+      accountName = '';
+      password = '';
+      session = res.data;
+    } else {
+      if (isPasswordLoginDisabled(session)) {
+        authErr = 'Local password sign-in is disabled on this server. Sign in with single sign-on.';
+        return;
+      }
+      const built = buildLoginPayload({ name: accountName, password });
+      if (!built.ok) {
+        authErr = built.error;
+        return;
+      }
+      authBusy = true;
+      const res = await api.POST('/api/v1/auth/login', { body: built.body });
+      authBusy = false;
+      if (res.error) {
+        authErr = apiErr(res.error);
+        return;
+      }
+      accountName = '';
+      password = '';
+      session = res.data;
     }
-    password = '';
-    session = res.data;
-    connectSSE();
+    if (isMemberSelfService(session)) {
+      await loadMemberAccount();
+    } else {
+      connectSSE();
+    }
   }
 
   async function signOut() {
@@ -190,6 +231,10 @@
     sseConnected = false;
     paletteOpen = false;
     menuOpen = false;
+    setupCode = '';
+    accountName = '';
+    password = '';
+    authErr = '';
     memberAccount = null;
     memberErr = '';
     memberMsg = '';
@@ -200,7 +245,7 @@
   }
 
   function onGlobalKeydown(e: KeyboardEvent) {
-    if (!session?.authenticated || isSelfServiceSession(session) || e.isComposing) return;
+    if (!session?.authenticated || isMemberSelfService(session) || e.isComposing) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       menuOpen = false;
@@ -239,23 +284,114 @@
       <div>
         <h1 style="margin: 0 0 4px;">diskyard <span class="badge">v2</span></h1>
         <p class="muted" style="margin: 0;">
-          {session.setupRequired ? 'Set an admin password to initialize this server.' : 'Sign in to manage shares and storage.'}
+          {session.setupRequired
+            ? 'Initialize the first admin account with a one-time setup code from this server.'
+            : 'Sign in to manage shares and storage.'}
         </p>
       </div>
       {#if authErr}<div class="notice bad" style="margin: 0;">{authErr}</div>{/if}
-      <label class="field">
-        Admin Password
-        <input type="password" bind:value={password} minlength={session.setupRequired ? 8 : 1} required />
-      </label>
-      <button class="btn primary" type="submit">{session.setupRequired ? 'Initialize Admin Account' : 'Sign In'}</button>
-      {#if session.oidcEnabled}
-        <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
-          Sign in with {session.oidcName || 'SSO'}
-        </a>
+      {#if session.setupRequired}
+        <div class="notice" style="margin: 0; font-size: 12.5px;">
+          Run <code>sudo -u _diskyard diskyard setup-code</code> on the server to print a one-time setup code (valid for 1 hour).
+        </div>
+        <label class="field">
+          One-Time Setup Code
+          <input
+            type="text"
+            bind:value={setupCode}
+            placeholder="XXXXXX-XXXXXX-XXXXXX-XXXXXX"
+            maxlength="64"
+            autocomplete="one-time-code"
+            spellcheck="false"
+            required
+            disabled={authBusy}
+          />
+        </label>
+        <label class="field">
+          Admin Account Name (optional, defaults to admin)
+          <input
+            type="text"
+            bind:value={accountName}
+            placeholder="admin"
+            maxlength="32"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            disabled={authBusy}
+          />
+        </label>
+        <label class="field">
+          Admin Password (8+ characters)
+          <input
+            type="password"
+            bind:value={password}
+            minlength="8"
+            maxlength="256"
+            autocomplete="new-password"
+            required
+            disabled={authBusy}
+          />
+        </label>
+        <button class="btn primary" type="submit" disabled={authBusy}>
+          {authBusy ? 'Initializing…' : 'Initialize Admin Account'}
+        </button>
+        {#if session.oidcEnabled}
+          <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
+            Sign in with {session.oidcName || 'SSO'}
+          </a>
+        {/if}
+      {:else if isPasswordLoginDisabled(session)}
+        <div class="notice" style="margin: 0; font-size: 12.5px;">
+          Local password sign-in is turned off on this server.
+          {#if session.oidcEnabled}
+            Continue with single sign-on below.
+          {:else}
+            Restore local access from the server CLI with <code>sudo diskyard passwd</code>.
+          {/if}
+        </div>
+        {#if session.oidcEnabled}
+          <a class="btn primary" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
+            Sign in with {session.oidcName || 'SSO'}
+          </a>
+        {/if}
+      {:else}
+        <label class="field">
+          Account Name
+          <input
+            type="text"
+            bind:value={accountName}
+            placeholder="admin"
+            maxlength="32"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            disabled={authBusy}
+          />
+        </label>
+        <label class="field">
+          Password
+          <input
+            type="password"
+            bind:value={password}
+            minlength="1"
+            maxlength="256"
+            autocomplete="current-password"
+            required
+            disabled={authBusy}
+          />
+        </label>
+        <button class="btn primary" type="submit" disabled={authBusy}>
+          {authBusy ? 'Signing In…' : 'Sign In'}
+        </button>
+        {#if session.oidcEnabled}
+          <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
+            Sign in with {session.oidcName || 'SSO'}
+          </a>
+        {/if}
       {/if}
     </form>
   </div>
-{:else if isSelfServiceSession(session)}
+{:else if isMemberSelfService(session)}
   <div class="auth-wrap">
     <div class="card stack" style="width: 100%; max-width: 480px;">
       <div class="between">
@@ -354,6 +490,7 @@
         <div>
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
           Signed in as <strong>{session.actor}</strong>
+          {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">viewer</span>{/if}
         </div>
         <div class="row">
           <a class="muted" href="/api/docs" target="_blank">OpenAPI</a>
@@ -367,6 +504,7 @@
         <div class="nav-menu-who">
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
           Signed in as <strong>{session.actor}</strong>
+          {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">viewer</span>{/if}
         </div>
         <button type="button" role="menuitem" class="menu-item" onclick={openPaletteFromMenu}>Jump to…</button>
         <a role="menuitem" class="menu-item" href="/api/docs" target="_blank" onclick={() => (menuOpen = false)}>OpenAPI</a>

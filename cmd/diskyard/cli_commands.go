@@ -71,8 +71,6 @@ func newStorageCmd(op cliOpener) *cobra.Command {
 	}
 }
 
-
-
 // --- client list ---
 
 func newClientCmd(op cliOpener) *cobra.Command {
@@ -145,7 +143,6 @@ func newAlertCmd(op cliOpener) *cobra.Command {
 	})
 	return cmd
 }
-
 
 // --- audit ---
 

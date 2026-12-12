@@ -26,7 +26,7 @@ func setupAdmin(t *testing.T, srv *web.Server) *http.Cookie {
 }
 
 // setupBody is a first-run setup request with a valid one-time code, as an
-// admin would copy it from `sudo diskyard setup-code`.
+// admin would copy it from `sudo -u _diskyard diskyard setup-code`.
 func setupBody(t *testing.T, srv *web.Server) map[string]string {
 	t.Helper()
 	code, err := srv.Auth.NewSetupCode(context.Background())

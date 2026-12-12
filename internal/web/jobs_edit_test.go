@@ -10,21 +10,12 @@ import (
 	"diskyard/internal/domain"
 )
 
-func setupCookie(t *testing.T, h http.Handler) *http.Cookie {
-	t.Helper()
-	rec := doJSON(h, "POST", "/api/v1/auth/setup", map[string]string{"password": "admin-password-123"}, nil, "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
-	}
-	return rec.Result().Cookies()[0]
-}
-
 // A job edited, paused and resumed over the API keeps its id, password,
 // storage credentials and runs; the API never returns a credential.
 func TestJobEditAPI(t *testing.T) {
 	srv, _ := newTestServer(t, false)
 	h := srv.Handler()
-	c := setupCookie(t, h)
+	c := setupAdmin(t, srv)
 	const repo = "s3:http://minio:9000/bucket"
 
 	rec := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
@@ -138,7 +129,7 @@ func TestJobEditAPI(t *testing.T) {
 func TestSchedulePreviewAPI(t *testing.T) {
 	srv, _ := newTestServer(t, false)
 	h := srv.Handler()
-	c := setupCookie(t, h)
+	c := setupAdmin(t, srv)
 	var p struct {
 		Valid bool     `json:"valid"`
 		Error string   `json:"error"`
@@ -171,7 +162,7 @@ func TestSchedulePreviewAPI(t *testing.T) {
 func TestCloudRemoteDeleteRefusedWhileInUse(t *testing.T) {
 	srv, _ := newTestServer(t, false)
 	h := srv.Handler()
-	c := setupCookie(t, h)
+	c := setupAdmin(t, srv)
 	rec := doJSON(h, "POST", "/api/v1/cloud/remotes", map[string]any{
 		"remote":  map[string]any{"name": "minio", "provider": "s3", "options": map[string]string{"provider": "Minio", "access_key_id": "id", "endpoint": "http://minio:9000"}},
 		"secrets": map[string]string{"secret_access_key": "s3-secret-value"},

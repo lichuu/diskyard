@@ -52,7 +52,11 @@ func (s *Store) migrateAccess(ctx context.Context) error {
 		return fmt.Errorf("apply 007_access.sql: %w", err)
 	}
 	for _, col := range []string{"expires_at", "grant_id"} {
-		if !s.hasColumn(ctx, "api_keys", col) {
+		has, err := s.hasColumn(ctx, "api_keys", col)
+		if err != nil {
+			return err
+		}
+		if !has {
 			if _, err := s.db.ExecContext(ctx, `ALTER TABLE api_keys ADD COLUMN `+col+` TEXT NOT NULL DEFAULT ''`); err != nil {
 				return err
 			}
@@ -82,21 +86,6 @@ func (s *Store) migrateAccess(ctx context.Context) error {
 	// in API keys, as before.
 	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(7, ?)`, nowUTC())
 	return err
-}
-
-func (s *Store) hasColumn(ctx context.Context, table, col string) bool {
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
-	if err != nil {
-		return false
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if rows.Scan(&name) == nil && name == col {
-			return true
-		}
-	}
-	return false
 }
 
 // --- Accounts ---

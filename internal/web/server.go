@@ -453,7 +453,7 @@ type SessionOut struct {
 
 type SetupIn struct {
 	Body struct {
-		SetupCode string `json:"setupCode" doc:"One-time code printed by 'sudo diskyard setup-code' on the server" maxLength:"64"`
+		SetupCode string `json:"setupCode" doc:"One-time code printed by 'sudo -u _diskyard diskyard setup-code' on the server" maxLength:"64"`
 		Name      string `json:"name,omitempty" doc:"Account name for the first admin; admin when empty" maxLength:"32"`
 		Password  string `json:"password" minLength:"8" maxLength:"256"`
 	}
@@ -479,7 +479,7 @@ func (s *Server) registerAuthOps(api huma.API) {
 		OperationID: "setupAdmin",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/setup",
-		Summary:     "Create the first admin account with the one-time code from `sudo diskyard setup-code`",
+		Summary:     "Create the first admin account with the one-time code from `sudo -u _diskyard diskyard setup-code`",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *SetupIn) (*AuthCookieOut, error) {
 		from := "from " + clientIPFrom(ctx)

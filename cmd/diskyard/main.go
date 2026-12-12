@@ -159,6 +159,24 @@ func main() {
 	mcpCmd.Flags().BoolVar(&allowChanges, "allow-changes", false, "Allow mutating MCP tools (default read-only)")
 
 	// passwd / setup / status
+	setupCodeCmd := &cobra.Command{
+		Use:   "setup-code",
+		Short: "Print a one-time code to create the first admin in the web console",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			st, err := store.Open(dbPath, keyPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			code, err := auth.NewManager(st).NewSetupCode(cmd.Context())
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), code)
+			return nil
+		},
+	}
 	passwdCmd := &cobra.Command{
 		Use:   "passwd",
 		Short: "Set the admin password (Argon2id)",
@@ -218,7 +236,7 @@ func main() {
 		},
 	}
 
-	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCmd, statusCmd, newMigrateCmd(&dbPath, &keyPath, &socketPath))
+	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCodeCmd, setupCmd, statusCmd, newMigrateCmd(&dbPath, &keyPath, &socketPath))
 	localOps := cliOpener{
 		openStore: func() (*store.Store, error) { return store.Open(dbPath, keyPath) },
 		openAll:   openAll,

@@ -49,8 +49,9 @@ for i in $(seq 1 30); do curl -sf http://127.0.0.1:8480/api/v1/session >/dev/nul
 echo "✓ 2-process SO_PEERCRED startup verified"
 
 # 5. Setup admin password (Argon2id) & authenticate
+code=$(runuser -u _diskyard -- /opt/diskyard/diskyard setup-code)
 curl -sf -c /tmp/c.txt -H 'Content-Type: application/json' \
-  -d '{"password":"integration-admin-pw"}' http://127.0.0.1:8480/api/v1/auth/setup >/dev/null
+  -d '{"setupCode":"'"$code"'","password":"integration-admin-pw"}' http://127.0.0.1:8480/api/v1/auth/setup >/dev/null
 
 # 6. Create real Samba user (useradd + smbpasswd -a) & verify pdbedit -L
 curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \

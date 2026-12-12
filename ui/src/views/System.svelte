@@ -1,6 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import {
+    buildOIDCConfig,
+    countOIDCRules,
+    defaultOIDCFormState,
+    oidcConfigToFormState,
+    validateOIDCConfig,
+    type OIDCFormState,
+  } from '../lib/access';
   import { buildAlertRouteConfig, urlBase64ToUint8Array } from '../lib/helpers';
   import {
     deletePushSubscription,
@@ -25,13 +33,9 @@
   let cfg = $state<Config | null>(null);
   let configDirty = $state(false);
   let shareRootsText = $state('');
-  let oidcEnabled = $state(false);
-  let oidcName = $state('Pocket ID');
-  let oidcIssuer = $state('');
-  let oidcClientId = $state('');
-  let oidcRedirectUrl = $state('');
-  let oidcGroupsText = $state('');
+  let oidcForm = $state<OIDCFormState>(defaultOIDCFormState());
   let oidcSecret = $state('');
+  let oidcRuleCounts = $derived(countOIDCRules(buildOIDCConfig(oidcForm, cfg?.oidc)));
   let keys = $state<APIKey[]>([]);
   let audit = $state<AuditEntry[]>([]);
   let activeAlerts = $state<ActiveAlert[]>([]);
@@ -227,14 +231,7 @@
   function hydrateConfig(data: Config) {
     cfg = data;
     shareRootsText = (data.shareRoots ?? []).join(', ');
-    if (data.oidc) {
-      oidcEnabled = data.oidc.enabled;
-      oidcName = data.oidc.name || 'SSO';
-      oidcIssuer = data.oidc.issuer || '';
-      oidcClientId = data.oidc.clientId || '';
-      oidcRedirectUrl = data.oidc.redirectUrl || '';
-      oidcGroupsText = (data.oidc.adminGroups ?? []).join(', ');
-    }
+    oidcForm = oidcConfigToFormState(data.oidc);
     configDirty = false;
   }
 
@@ -264,21 +261,19 @@
     if (!cfg) return;
     err = '';
     const roots = shareRootsText.split(',').map((s) => s.trim()).filter(Boolean);
-    const adminGroups = oidcGroupsText.split(',').map((s) => s.trim()).filter(Boolean);
+    const nextOidc = buildOIDCConfig(oidcForm, cfg.oidc);
+    const oidcErr = validateOIDCConfig(nextOidc);
+    if (oidcErr) {
+      err = oidcErr;
+      toast.err(oidcErr);
+      return;
+    }
     const res = await api.PUT('/api/v1/config', {
       body: {
         config: {
           ...cfg,
           shareRoots: roots,
-          oidc: {
-            enabled: oidcEnabled,
-            name: oidcName.trim(),
-            issuer: oidcIssuer.trim(),
-            clientId: oidcClientId.trim(),
-            redirectUrl: oidcRedirectUrl.trim(),
-            adminGroups,
-            hasSecret: cfg.oidc?.hasSecret ?? false,
-          },
+          oidc: nextOidc,
         },
         oidcClientSecret: oidcSecret || undefined,
       },
@@ -548,16 +543,75 @@
       <hr style="border: none; border-top: 1px solid var(--border); margin: 4px 0;" />
       <div class="between">
         <h2 style="margin: 0;">Single Sign-On (External OIDC)</h2>
-        <label class="check"><input type="checkbox" bind:checked={oidcEnabled} /> Enable OIDC</label>
+        <label class="check"><input type="checkbox" bind:checked={oidcForm.enabled} /> Enable OIDC</label>
       </div>
-      {#if oidcEnabled}
+      {#if !oidcForm.enabled && oidcRuleCounts.total > 0}
+        <p class="muted" style="margin: 0; font-size: 12.5px;">
+          OIDC is currently off. {oidcRuleCounts.total} saved access {oidcRuleCounts.total === 1 ? 'rule' : 'rules'}
+          ({oidcRuleCounts.admin} admin, {oidcRuleCounts.viewer} viewer, {oidcRuleCounts.member} member) will be preserved when saving other settings.
+        </p>
+      {/if}
+      {#if oidcForm.enabled}
         <div class="grid-2">
-          <label class="field">Provider Label<input type="text" bind:value={oidcName} placeholder="Pocket ID" /></label>
-          <label class="field">Issuer URL<input type="text" bind:value={oidcIssuer} placeholder="https://id.example.com" /></label>
-          <label class="field">Client ID<input type="text" bind:value={oidcClientId} /></label>
-          <label class="field">Redirect URL<input type="text" bind:value={oidcRedirectUrl} placeholder="https://nas.example.com/api/v1/auth/oidc/callback" /></label>
-          <label class="field">Admin Groups (comma-separated)<input type="text" bind:value={oidcGroupsText} placeholder="admins, storage-ops" /></label>
+          <label class="field">Provider Label<input type="text" bind:value={oidcForm.name} placeholder="Pocket ID" /></label>
+          <label class="field">Issuer URL<input type="text" bind:value={oidcForm.issuer} placeholder="https://id.example.com" /></label>
+          <label class="field">Client ID<input type="text" bind:value={oidcForm.clientId} /></label>
+          <label class="field">Redirect URL<input type="text" bind:value={oidcForm.redirectUrl} placeholder="https://nas.example.com/api/v1/auth/oidc/callback" /></label>
           <label class="field">Client Secret ({cfg.oidc?.hasSecret ? 'stored encrypted — leave blank to keep' : 'optional for PKCE public client'})<input type="password" bind:value={oidcSecret} /></label>
+          <div class="field" style="justify-content: center;">
+            <label class="check">
+              <input type="checkbox" bind:checked={oidcForm.disablePassword} />
+              Disable local password sign-in (SSO only)
+            </label>
+            <span class="muted" style="font-size: 12px;">
+              Requires at least one Admin rule below so administrators cannot be locked out.
+            </span>
+          </div>
+        </div>
+
+        <div class="notice" style="margin: 0; font-size: 12.5px;">
+          <strong>Deny by default:</strong> Only provider accounts matching at least one rule below can sign in.
+          Empty fields grant no access. Emails match only when verified by the provider.
+          Precedence: <strong>Admin</strong> → <strong>Viewer</strong> (read-only console) → <strong>Member</strong> (SMB password self-service).
+          Saving OIDC changes signs out active SSO sessions.
+        </div>
+
+        <div class="stack" style="gap: 12px;">
+          <div class="stack" style="gap: 8px;">
+            <div class="between">
+              <strong style="font-size: 13px;">Admin Access</strong>
+              <span class="muted" style="font-size: 12px;">Full console &amp; server administration ({oidcRuleCounts.admin} {oidcRuleCounts.admin === 1 ? 'rule' : 'rules'})</span>
+            </div>
+            <div class="grid-2">
+              <label class="field">Admin Groups (comma-separated)<input type="text" bind:value={oidcForm.adminGroupsText} placeholder="admins, storage-ops" /></label>
+              <label class="field">Admin Emails (verified, comma-separated)<input type="text" bind:value={oidcForm.adminEmailsText} placeholder="alice@example.com" /></label>
+              <label class="field">Admin Subjects (<code>sub</code> claim, comma-separated)<input type="text" bind:value={oidcForm.adminSubjectsText} placeholder="oidc-subject-id" /></label>
+            </div>
+          </div>
+
+          <div class="stack" style="gap: 8px;">
+            <div class="between">
+              <strong style="font-size: 13px;">Viewer Access</strong>
+              <span class="muted" style="font-size: 12px;">Read-only console access ({oidcRuleCounts.viewer} {oidcRuleCounts.viewer === 1 ? 'rule' : 'rules'})</span>
+            </div>
+            <div class="grid-2">
+              <label class="field">Viewer Groups (comma-separated)<input type="text" bind:value={oidcForm.viewerGroupsText} placeholder="auditors, ops-ro" /></label>
+              <label class="field">Viewer Emails (verified, comma-separated)<input type="text" bind:value={oidcForm.viewerEmailsText} placeholder="bob@example.com" /></label>
+              <label class="field">Viewer Subjects (<code>sub</code> claim, comma-separated)<input type="text" bind:value={oidcForm.viewerSubjectsText} placeholder="oidc-subject-id" /></label>
+            </div>
+          </div>
+
+          <div class="stack" style="gap: 8px;">
+            <div class="between">
+              <strong style="font-size: 13px;">Member Access</strong>
+              <span class="muted" style="font-size: 12px;">Self-service SMB password only ({oidcRuleCounts.member} {oidcRuleCounts.member === 1 ? 'rule' : 'rules'})</span>
+            </div>
+            <div class="grid-2">
+              <label class="field">Member Groups (comma-separated)<input type="text" bind:value={oidcForm.memberGroupsText} placeholder="family, staff" /></label>
+              <label class="field">Member Emails (verified, comma-separated)<input type="text" bind:value={oidcForm.memberEmailsText} placeholder="carol@example.com" /></label>
+              <label class="field">Member Subjects (<code>sub</code> claim, comma-separated)<input type="text" bind:value={oidcForm.memberSubjectsText} placeholder="oidc-subject-id" /></label>
+            </div>
+          </div>
         </div>
       {/if}
       <div><button class="btn primary" type="submit" disabled={cfg.declarative}>Save Configuration</button></div>

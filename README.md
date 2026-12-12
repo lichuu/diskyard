@@ -29,6 +29,8 @@ sudo systemctl enable --now diskyard-web
 sudo -u _diskyard /usr/local/bin/diskyard status
 ```
 
+To choose the first password in the browser, skip the `passwd` command and run `sudo -u _diskyard diskyard setup-code` after starting the web service. Enter the code in the console within one hour.
+
 `setup` adds an include to Samba's configuration. Check that the password command succeeds before starting the web service. The console listens on the server's loopback address. For remote access, run `ssh -L 8480:127.0.0.1:8480 user@server` on your workstation and open [localhost](http://127.0.0.1:8480).
 
 The privileged agent accepts requests over a local Unix socket and uses the network for remote operations. Its default share roots are `/srv` and `/mnt`. For custom paths, set `shareRoots`, `sambaMain`, `sambaInclude` or `nfsExports` in root-owned `/etc/diskyard/agent.json` before starting the agent. Match those paths to the server's configuration.
