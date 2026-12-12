@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -14,7 +15,7 @@ import (
 	"time"
 
 	"diskyard/internal/domain"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 //go:embed migrations/*.sql
@@ -43,10 +44,7 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		dsn = fmt.Sprintf("file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)", dbPath)
 	}
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
-	}
+	db := sql.OpenDB(uncancelled{dsn})
 	// Single writer pool avoids SQLITE_BUSY contention while allowing WAL reads.
 	db.SetMaxOpenConns(1)
 	if dbPath == ":memory:" {
@@ -65,6 +63,7 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 
 	var box *SecretBox
 	if masterKeyPath != "" {
+		var err error
 		box, err = OpenSecretBox(masterKeyPath)
 		if err != nil {
 			_ = db.Close()
@@ -81,6 +80,55 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// uncancelled opens SQLite connections that never see a request being
+// cancelled; database/sql still stops waiting and closes the rows itself.
+// modernc.org/sqlite v1.37 keeps the statement open when a query is cancelled
+// after its first row. That pins the connection to an old snapshot: once
+// another process commits, this one reads stale shares and refuses every write.
+type uncancelled struct{ dsn string }
+
+func (u uncancelled) Driver() driver.Driver { return &sqlite.Driver{} }
+
+func (u uncancelled) Connect(context.Context) (driver.Conn, error) {
+	c, err := u.Driver().Open(u.dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	return uncancelledConn{c}, nil
+}
+
+type uncancelledConn struct{ driver.Conn }
+
+func (c uncancelledConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(context.WithoutCancel(ctx), opts)
+}
+
+func (c uncancelledConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	return c.Conn.(driver.ExecerContext).ExecContext(context.WithoutCancel(ctx), query, args)
+}
+
+func (c uncancelledConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	return c.Conn.(driver.QueryerContext).QueryContext(context.WithoutCancel(ctx), query, args)
+}
+
+func (c uncancelledConn) Prepare(query string) (driver.Stmt, error) {
+	st, err := c.Conn.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	return uncancelledStmt{st}, nil
+}
+
+type uncancelledStmt struct{ driver.Stmt }
+
+func (s uncancelledStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	return s.Stmt.(driver.StmtExecContext).ExecContext(context.WithoutCancel(ctx), args)
+}
+
+func (s uncancelledStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	return s.Stmt.(driver.StmtQueryContext).QueryContext(context.WithoutCancel(ctx), args)
+}
 
 // OpenRawForTest exposes a raw *sql.DB handle for migration upgrade tests.
 func OpenRawForTest(dbPath string) (*sql.DB, error) { return sql.Open("sqlite", dbPath) }
