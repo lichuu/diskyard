@@ -4,7 +4,10 @@ After=local-fs.target network-online.target zfs.target
 Before=diskyard-web.service
 
 [Service]
-Type=simple
+# The agent reports ready once its socket takes connections, so diskyard-web,
+# ordered after this unit, never starts against a socket that is not there.
+Type=notify
+NotifyAccess=main
 ExecStart=/usr/local/bin/diskyardd --socket /run/diskyard/agent.sock --allow-user _diskyard --policy /etc/diskyard/agent.json
 Restart=on-failure
 RuntimeDirectory=diskyard

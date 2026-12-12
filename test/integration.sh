@@ -169,6 +169,26 @@ curl -sf -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:8480/api/v1/mcp | jq -e '.result.tools | length >= 40' >/dev/null
 echo "✓ Real Prometheus /metrics and 44-tool HTTP MCP verified"
 
+# 13. The host disagrees with the database (as after a crash between the host apply and
+#     the commit): a restart of diskyard-web must put the database's shares back.
+grep -q "guest ok = no" /etc/samba/diskyard.conf
+sed -i 's/guest ok = no/guest ok = yes/; s/^ *valid users = .*//' /etc/samba/diskyard.conf
+printf '\n[ghost]\n    path = /srv/media\n    guest ok = yes\n    read only = no\n' >>/etc/samba/diskyard.conf
+cp /etc/samba/smb.conf /tmp/smb.conf.before
+kill $PID_W; wait $PID_W 2>/dev/null || true
+su -s /bin/sh _diskyard -c "/opt/diskyard/diskyard serve --listen 127.0.0.1:8480 --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock --secure-cookies=false" >>/tmp/web.log 2>&1 &
+PID_W=$!
+for i in $(seq 1 50); do grep -q "valid users = alice" /etc/samba/diskyard.conf && ! grep -q '^\[ghost\]' /etc/samba/diskyard.conf && break; sleep 0.1; done
+if ! grep -q "valid users = alice" /etc/samba/diskyard.conf || grep -q '^\[ghost\]' /etc/samba/diskyard.conf; then
+  echo "diskyard-web did not bring /etc/samba/diskyard.conf back in line with the database" >&2
+  cat /etc/samba/diskyard.conf /tmp/web.log >&2
+  exit 1
+fi
+awk '/^\[docs\]/{f=1} f && /^\[/ && !/^\[docs\]/{f=0} f' /etc/samba/diskyard.conf | grep -q "guest ok = no"
+cmp /etc/samba/smb.conf /tmp/smb.conf.before
+grep -q "in line with the database" /tmp/web.log
+echo "✓ Startup reconciliation: tampered Samba include restored from the database, smb.conf untouched"
+
 kill $PID_W $PID_D 2>/dev/null || true
 echo "=== ALL REAL DEBIAN CONTAINER INTEGRATION CHECKS PASSED ==="
 EOF

@@ -131,6 +131,45 @@ check "mount it over NFS v4 and read" bash -c 'mount -t nfs4 127.0.0.1:/srv/nfs 
 check "write over NFS" bash -c 'echo w > /mnt/t-nfs/w.txt && test -s /srv/nfs/w.txt'
 umount /mnt/t-nfs 2>/dev/null
 
+section "the database wins at startup"
+# A share change is applied to the host and then committed. A crash in between
+# leaves the host with shares the database never recorded. Here the host is
+# made to disagree by hand: the private share opened to guests, a share and an
+# export the database doesn't have. Starting diskyard-web must undo all of it.
+check "the host starts out in line with the database" bash -c 'api GET /api/v1/status | jq -e ".host.inSync"'
+smbsum=$(sha256sum < /etc/samba/diskyard.conf); nfssum=$(sha256sum < /etc/exports.d/diskyard.exports); mainsum=$(sha256sum < /etc/samba/smb.conf)
+sed -i '/^\[docs\]/,/^\[/{s/guest ok = no/guest ok = yes\n    force user = alice/;/valid users/d}' /etc/samba/diskyard.conf
+printf '\n[ghost]\n    path = /srv/nfs\n    guest ok = yes\n    read only = no\n' >> /etc/samba/diskyard.conf
+echo '/srv/docs 127.0.0.1(rw,no_subtree_check)' >> /etc/exports.d/diskyard.exports
+smbcontrol all reload-config >/dev/null 2>&1; exportfs -ra
+check "tampered with: a guest now gets into the private share" wait_for 10 smbclient //127.0.0.1/docs -N -c ls
+check "tampered with: a share the database doesn't have is served" wait_for 10 smbclient //127.0.0.1/ghost -N -c ls
+check "tampered with: the kernel exports a folder the database doesn't" bash -c 'exportfs -v | grep -q "^/srv/docs"'
+refuse "status no longer calls the host in sync" bash -c 'api GET /api/v1/status | jq -e ".host.inSync"'
+since=$(date '+%Y-%m-%d %H:%M:%S')
+check "restart diskyard-web" systemctl restart diskyard-web
+check "the web console answers again" wait_for 20 curl -sf $B/api/v1/session
+check "the Samba file is the database's again" wait_for 20 bash -c 'test "$(sha256sum < /etc/samba/diskyard.conf)" = "$0"' "$smbsum"
+check "the exports file is the database's again" wait_for 20 bash -c 'test "$(sha256sum < /etc/exports.d/diskyard.exports)" = "$0"' "$nfssum"
+check "status calls the host in sync" bash -c 'api GET /api/v1/status | jq -e ".host.inSync"'
+check "Samba accepts the file" testparm -s /etc/samba/diskyard.conf
+check "a guest is refused again" wait_for 10 bash -c '! smbclient //127.0.0.1/docs -N -c ls'
+check "the share the database doesn't have is gone" wait_for 10 bash -c '! smbclient //127.0.0.1/ghost -N -c ls'
+check "the user still gets in" smb docs "alice%$PW" ls
+check "the extra export is gone, the real one is still there" bash -c '! exportfs -v | grep -q "^/srv/docs" && exportfs -v | grep -q "^/srv/nfs"'
+check "smb.conf itself was not touched" test "$(sha256sum < /etc/samba/smb.conf)" = "$mainsum"
+check "the journal says the shares were brought in line" bash -c 'journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -q "in line with the database"' "$since"
+# The agent tells systemd when its socket is ready, so the web service, which
+# is ordered after it, reaches it at the first try even when both restart.
+check "the agent's socket is there as soon as systemd has started it" bash -c 'systemctl restart diskyardd && test -S /run/diskyard/agent.sock'
+sleep 1
+since=$(date '+%Y-%m-%d %H:%M:%S')
+check "restart both services at once" systemctl restart diskyardd diskyard-web
+check "the web service reached the agent at its first try" wait_for 20 bash -c 'journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -q "in line with the database (attempt 1)"' "$since"
+refuse "it never had to wait for the agent" bash -c 'journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -q "not yet in line"' "$since"
+check "the web console answers after both restarted" wait_for 20 curl -sf $B/api/v1/session
+check "the shares are unchanged by the restarts" bash -c 'test "$(sha256sum < /etc/samba/diskyard.conf)" = "$0" && test "$(sha256sum < /etc/exports.d/diskyard.exports)" = "$1"' "$smbsum" "$nfssum"
+
 section "agent policy"
 refuse "a share outside the share roots is refused" api POST /api/v1/shares '{"name":"etc","path":"/etc","smb":{"enabled":true,"browseable":true,"access":"public","recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":false}}'
 refuse "permissions outside the share roots are refused" api PUT /api/v1/folders/perms '{"path":"/etc","mode":"0777","recursive":false}'
@@ -230,7 +269,7 @@ else
   zsnap=$(api POST /api/v1/jobs '{"name":"ZFS snapshots","kind":"snap.create","enabled":true,"spec":{"shareName":"zdocs","prefix":"auto","keepCount":2}}' | jq -r .id)
   for i in 1 2; do run_job "$zsnap" >/dev/null; sleep 1; done
   job "run a snapshot job three times, keeping two" "$zsnap"
-  newest=$(echo "$summary" | grep -o 'auto-[0-9-]*')
+  newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
   check "the two newest snapshots are the ones kept" bash -c 'test "$(zfs list -H -t snapshot -o name -S createtxg tzfs/docs | head -1)" = "tzfs/docs@$0" && test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 2' "$newest"
 
   zrepl=$(api POST /api/v1/jobs '{"name":"ZFS copy","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/copy"}}' | jq -r .id)
@@ -240,6 +279,26 @@ else
   job "replicate again" "$zrepl"
   check "the second run was incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q later /mnt/tzfs/copy/later.txt' "$summary"
 
+  # Retention deletes only what the snapshot job made itself: not a snapshot
+  # taken by hand, not replication's (the next incremental run needs them),
+  # and not those of another snapshot job on the same share.
+  check "take a snapshot by hand" api POST /api/v1/shares/zdocs/snapshots '{"snapName":"by-hand"}'
+  zsnap1=$(api POST /api/v1/jobs '{"name":"ZFS snapshots, keep one","kind":"snap.create","enabled":true,"spec":{"shareName":"zdocs","prefix":"auto","keepCount":1}}' | jq -r .id)
+  sleep 1; run_job "$zsnap1" >/dev/null; sleep 1
+  job "a second snapshot job on the same share, keeping one" "$zsnap1"
+  repls=$(zfs list -H -t snapshot -o name tzfs/docs | grep -c '@repl-')
+  for i in 1 2; do sleep 1; run_job "$zsnap" >/dev/null; done; sleep 1
+  job "run the first snapshot job three more times" "$zsnap"
+  newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
+  check "it pruned its own old snapshots" bash -c 'echo "$0" | grep -q "pruned 1"' "$summary"
+  check "each job keeps its own newest: two and one" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$1-")" = 2 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$2-")" = 1 && zfs list "tzfs/docs@$0"' "$newest" "$zsnap" "$zsnap1"
+  check "the snapshot taken by hand survived retention" zfs list tzfs/docs@by-hand
+  check "both replication snapshots survived retention" bash -c 'test "$0" = 2 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@repl-")" = 2' "$repls"
+  check "nothing else was deleted or left behind" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 6'
+  echo after > /mnt/tzfs/docs/after.txt
+  job "replicate after retention has run" "$zrepl"
+  check "replication is still incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q after /mnt/tzfs/copy/after.txt' "$summary"
+
   zpool offline tzfs "$D2"
   check "a pool with a disk offline shows as degraded" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .state == \"degraded\" and any(.members[]; .state == \"offline\")"'
   check "the degraded pool is listed as a problem" bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tzfs\"))" && api GET /api/v1/status | jq -e ".problems | any(test(\"tzfs\"))"'
@@ -247,7 +306,7 @@ else
   zpool online tzfs "$D2"
   check "healthy again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e "(.pools[] | select(.name == \"tzfs\") | .state == \"online\") and (.problems | any(test(\"tzfs\")) | not)"'
 
-  for id in $zsnap $zrepl; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
+  for id in $zsnap $zsnap1 $zrepl; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
   check "remove the dataset's share" del_share zdocs
   # Diskyard has no "destroy pool"; wiping the disks afterwards is its job.
   zpool destroy tzfs
@@ -275,8 +334,22 @@ check "delete the snapshot" bash -c 'api DELETE /api/v1/shares/snapshare/snapsho
 bsnap=$(api POST /api/v1/jobs '{"name":"Btrfs snapshots","kind":"snap.create","enabled":true,"spec":{"shareName":"snapshare","prefix":"auto","keepCount":2}}' | jq -r .id)
 for i in 1 2; do run_job "$bsnap" >/dev/null; sleep 1; done
 job "run a snapshot job three times, keeping two" "$bsnap"
-newest=$(echo "$summary" | grep -o 'auto-[0-9-]*')
+newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
 check "the two newest snapshots are the ones kept" bash -c 'test "$(ls /mnt/tbtr/snapshare/.snapshots | sort | tail -1)" = "$0" && test "$(ls /mnt/tbtr/snapshare/.snapshots | wc -l)" = 2' "$newest"
+# Retention deletes only what the snapshot job made itself: not a snapshot
+# taken by hand, and not those of another snapshot job on the same share.
+check "take a snapshot by hand" api POST /api/v1/shares/snapshare/snapshots '{"snapName":"by-hand"}'
+echo v3 > /mnt/tbtr/snapshare/a.txt
+bsnap1=$(api POST /api/v1/jobs '{"name":"Btrfs snapshots, keep one","kind":"snap.create","enabled":true,"spec":{"shareName":"snapshare","prefix":"auto","keepCount":1}}' | jq -r .id)
+sleep 1; run_job "$bsnap1" >/dev/null; sleep 1
+job "a second snapshot job on the same share, keeping one" "$bsnap1"
+for i in 1 2; do sleep 1; run_job "$bsnap" >/dev/null; done; sleep 1
+job "run the first snapshot job three more times" "$bsnap"
+newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
+check "it pruned its own old snapshots" bash -c 'echo "$0" | grep -q "pruned 1"' "$summary"
+check "each job keeps its own newest: two and one" bash -c 'cd /mnt/tbtr/snapshare/.snapshots && test "$(ls | grep -c "^auto-$1-")" = 2 && test "$(ls | grep -c "^auto-$2-")" = 1 && test -d "$0"' "$newest" "$bsnap" "$bsnap1"
+check "the snapshot taken by hand survived retention, with its file" grep -q v2 /mnt/tbtr/snapshare/.snapshots/by-hand/a.txt
+check "nothing else was deleted or left behind" bash -c 'test "$(ls /mnt/tbtr/snapshare/.snapshots | wc -l)" = 4'
 
 section "LVM"
 check "create a volume group" plan "{\"action\":\"create_pool\",\"kind\":\"lvm\",\"pool\":\"tvg\",\"devices\":[\"$D6\"]}"

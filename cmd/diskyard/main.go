@@ -291,8 +291,62 @@ func reconcileRemoteMounts(ctx context.Context, st *store.Store, host driver.Hos
 	}
 }
 
+// reconcileShares makes the host serve the shares the database holds. A share
+// change is applied to the host first and committed second, so a process that
+// died in between left the host with a share list the database never
+// recorded: a share the database calls private could be open to guests. The
+// database is the source of truth, and every start ends that window here.
+//
+// It goes through Store.ApplyShares, so it takes the same writer lock as a
+// share edit and applies whatever is committed at that moment. The host only
+// rewrites Diskyard's own Samba include and exports file, and with no shares
+// and neither file present it writes nothing.
+//
+// The agent may not be up yet, or may be restarting. A failed attempt is
+// logged and tried again, after 1s, 2s, 4s and so on up to a minute apart,
+// until one works or the server stops.
+func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost) {
+	wait := time.Second
+	for attempt := 1; ; attempt++ {
+		res, err := st.ApplyShares(ctx, host)
+		if err == nil {
+			log.Printf("shares on the host are in line with the database (attempt %d)", attempt)
+			for _, w := range res.Warnings {
+				log.Printf("warn: applying shares at startup: %s", w)
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("warn: the host's shares are not yet in line with the database (attempt %d): %v; trying again in %s", attempt, err, wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, time.Minute)
+	}
+}
+
 func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool, trustedProxies []netip.Prefix) error {
 	reconcileRemoteMounts(ctx, st, host)
+
+	// In the background: the console must come up even while the agent is down.
+	reconcileCtx, stopReconcile := context.WithCancel(ctx)
+	reconciled := make(chan struct{})
+	go func() {
+		defer close(reconciled)
+		reconcileShares(reconcileCtx, st, host)
+	}()
+	defer func() {
+		stopReconcile()
+		// Let an apply that is under way finish before the store closes.
+		select {
+		case <-reconciled:
+		case <-time.After(5 * time.Second):
+		}
+	}()
 
 	events := web.NewEventBroker()
 	authMgr := auth.NewManager(st)

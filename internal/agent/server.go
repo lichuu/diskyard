@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -185,6 +186,9 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 	if err := os.Chmod(socketPath, 0o660); err != nil {
 		return err
 	}
+	// The socket takes connections from here on. The unit is Type=notify, so
+	// units ordered after it (diskyard-web) start only once this is sent.
+	notifySystemdReady()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /rpc/status", s.handleStatus)
@@ -227,6 +231,24 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 		return nil
 	}
 	return err
+}
+
+// notifySystemdReady sends READY=1 to the socket systemd names in
+// NOTIFY_SOCKET. Without systemd there is no such socket and nothing happens.
+func notifySystemdReady() {
+	name := os.Getenv("NOTIFY_SOCKET")
+	if name == "" {
+		return
+	}
+	conn, err := net.Dial("unixgram", name)
+	if err != nil {
+		log.Printf("warn: could not tell systemd the agent is ready: %v", err)
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("READY=1")); err != nil {
+		log.Printf("warn: could not tell systemd the agent is ready: %v", err)
+	}
 }
 
 func peerUID(c net.Conn) (uint32, error) {
