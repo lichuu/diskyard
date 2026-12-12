@@ -57,6 +57,7 @@ type storageOperations struct {
 	now   func() time.Time
 
 	startMu sync.Mutex // one start at a time, so two can't both pass the conflict check
+	saveMu  sync.Mutex // one save at a time, so an older record can't overwrite a newer one
 	mu      sync.Mutex
 	ops     []*opState
 }
@@ -401,6 +402,8 @@ func (s *storageOperations) save() {
 	if s.file == "" {
 		return
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	// Forget the oldest finished operations beyond storageOpsKept.
 	finished := 0

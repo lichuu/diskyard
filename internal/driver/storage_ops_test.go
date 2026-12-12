@@ -205,6 +205,21 @@ func TestStorageOperationsCarryOnAfterARestart(t *testing.T) {
 	if ran != "Wait for the check to finish|Grow the filesystem" {
 		t.Fatalf("after the restart it must carry on from the wait, not start over: %s", ran)
 	}
+	// The status turns ok in memory before it is written: wait for the
+	// operation to end, record included.
+	s2.mu.Lock()
+	var ended chan struct{}
+	for _, o := range s2.ops {
+		if o.op.ID == op.ID {
+			ended = o.done
+		}
+	}
+	s2.mu.Unlock()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the operation never ended")
+	}
 	// The record lasts: a third start sees both as they ended.
 	s3 := newStorageOperations(k2.hooks(), file)
 	if l := s3.list(); len(l) != 2 || l[0].Status != "interrupted" || l[1].Status != "ok" {
