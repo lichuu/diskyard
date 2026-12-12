@@ -60,7 +60,9 @@ type ServiceStatus struct {
 	Name      string `json:"name"`
 	Installed bool   `json:"installed"`
 	Active    bool   `json:"active"`
-	Message   string `json:"message,omitempty"`
+	// BootEnabled reports whether the unit starts at boot; nil when unknown.
+	BootEnabled *bool  `json:"bootEnabled,omitempty"`
+	Message     string `json:"message,omitempty"`
 }
 
 // HostStatus is returned by the privileged host agent.

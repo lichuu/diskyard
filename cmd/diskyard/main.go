@@ -464,22 +464,11 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 	metricsCol.Start(ctx)
 	defer metricsCol.Stop()
 
-	// Background alert evaluation loop (every 60s)
+	// Alert evaluation (every minute), delivery and heartbeats run in the
+	// background, independently of each other and of requests.
 	alertCtx, stopAlerts := context.WithCancel(ctx)
 	defer stopAlerts()
-	go func() {
-		_, _ = alertEng.Evaluate(alertCtx)
-		t := time.NewTicker(time.Minute)
-		defer t.Stop()
-		for {
-			select {
-			case <-alertCtx.Done():
-				return
-			case <-t.C:
-				_, _ = alertEng.Evaluate(alertCtx)
-			}
-		}
-	}()
+	alertEng.Start(alertCtx)
 
 	srv := web.NewServer(st, host, authMgr, jobEng, alertEng, metricsCol, events, version, mode, secureCookies)
 	srv.TrustedProxies = trustedProxies

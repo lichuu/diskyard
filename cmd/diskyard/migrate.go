@@ -152,6 +152,9 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 			fmt.Printf("  Shares migrated:       %d\n", res.SharesMigrated)
 			fmt.Printf("  Scheduled jobs:        %d\n", res.JobsMigrated)
 			fmt.Printf("  Alert routes:          %d\n", res.AlertRoutesMigrated)
+			if ex := res.Report.AlertExtras; ex != nil && ex.PushSubscriptions > 0 {
+				fmt.Printf("  Push subscriptions:    %d\n", ex.PushSubscriptions)
+			}
 			fmt.Printf("  Remote mounts:         %d\n", res.RemoteMountsAdded)
 			fmt.Printf("  SSO user links:        %d\n", res.UserLinksMigrated)
 			fmt.Printf("  Secrets copied:        %d\n", res.SecretsCopied)

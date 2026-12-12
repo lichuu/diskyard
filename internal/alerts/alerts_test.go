@@ -61,6 +61,22 @@ func (h *errStorageHost) InspectStorage(_ context.Context) (domain.StorageReport
 	}, nil
 }
 
+// evalFlush evaluates, then delivers what was queued and reports to heartbeat
+// monitors, as the background loops would.
+func evalFlush(ctx context.Context, e *alerts.Engine) ([]domain.ActiveAlert, error) {
+	active, err := e.Evaluate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e.Flush(ctx)
+	_ = e.HeartbeatNow(ctx)
+	return active, nil
+}
+
+// longAgo is a creation time old enough that a daily job that never ran is
+// overdue.
+var longAgo = time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339Nano)
+
 func TestAlertRouteValidateNewKinds(t *testing.T) {
 	for _, kind := range []string{"pushover", "apprise", "heartbeat"} {
 		r := domain.AlertRoute{
@@ -95,6 +111,7 @@ func TestUnknownStorageHealthPreservesActiveAlerts(t *testing.T) {
 	st := openTestStore(t)
 	host := newErrStorageHost()
 	eng := alerts.NewEngine(st, host, nil)
+	eng.Confirm = 1
 	ctx := context.Background()
 
 	wh := newCaptureServer(t, http.StatusOK)
@@ -106,7 +123,7 @@ func TestUnknownStorageHealthPreservesActiveAlerts(t *testing.T) {
 
 	// Seed a scheduled job that hasn't run yet alongside failing disk + degraded pool.
 	if err := st.UpsertJob(ctx, domain.Job{
-		ID: "j1", Name: "Nightly", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: true, Spec: json.RawMessage(`{}`),
+		ID: "j1", Name: "Nightly", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: true, Spec: json.RawMessage(`{}`), CreatedAt: longAgo,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +132,7 @@ func TestUnknownStorageHealthPreservesActiveAlerts(t *testing.T) {
 		Pools: []domain.Pool{{Kind: "zfs", Name: "tank", State: "degraded"}},
 	}, nil)
 
-	active, err := eng.Evaluate(ctx)
+	active, err := evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate 1: %v", err)
 	}
@@ -136,7 +153,7 @@ func TestUnknownStorageHealthPreservesActiveAlerts(t *testing.T) {
 	}
 	host.SetState(domain.StorageReport{}, errors.New("zpool status timed out"))
 
-	active, err = eng.Evaluate(ctx)
+	active, err = evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate 2 (inspection error): %v", err)
 	}
@@ -164,7 +181,7 @@ func TestUnknownStorageHealthPreservesActiveAlerts(t *testing.T) {
 
 	// Repeated inspection failure is idempotent (no duplicate notifications, alerts stay preserved).
 	wh.reset()
-	active, err = eng.Evaluate(ctx)
+	active, err = evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate 3 (repeated inspection error): %v", err)
 	}
@@ -181,7 +198,7 @@ func TestUnknownStorageHealthPreservesActiveAlerts(t *testing.T) {
 		Disks: []domain.Disk{{Name: "sda", Health: "ok"}},
 		Pools: []domain.Pool{{Kind: "zfs", Name: "tank", State: "online"}},
 	}, nil)
-	active, err = eng.Evaluate(ctx)
+	active, err = evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate 4 (recovery): %v", err)
 	}
@@ -197,6 +214,7 @@ func TestOverdueScheduledJobAlerts(t *testing.T) {
 	st := openTestStore(t)
 	host := newErrStorageHost()
 	eng := alerts.NewEngine(st, host, nil)
+	eng.Confirm = 1
 	ctx := context.Background()
 	now := time.Now().UTC()
 
@@ -268,7 +286,7 @@ func TestOverdueScheduledJobAlerts(t *testing.T) {
 		}
 	}
 
-	active, err := eng.Evaluate(ctx)
+	active, err := evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
@@ -308,7 +326,7 @@ func TestOverdueScheduledJobAlerts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	active, err = eng.Evaluate(ctx)
+	active, err = evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate after fresh run: %v", err)
 	}
@@ -323,6 +341,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 	st := openTestStore(t)
 	host := newErrStorageHost()
 	eng := alerts.NewEngine(st, host, nil)
+	eng.Confirm = 1
 	ctx := context.Background()
 
 	t.Run("pushover_endpoint_url_and_config_user", func(t *testing.T) {
@@ -356,7 +375,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse form: %v", err)
 		}
-		if vals.Get("token") != "aAppToken456" || vals.Get("user") != "uKey123" || vals.Get("title") != "diskyard" ||
+		if vals.Get("token") != "aAppToken456" || vals.Get("user") != "uKey123" || !strings.HasPrefix(vals.Get("title"), "diskyard") ||
 			vals.Get("device") != "phone" || vals.Get("priority") != "1" || !strings.Contains(vals.Get("message"), "Test alert") {
 			t.Fatalf("unexpected pushover form values: %v", vals)
 		}
@@ -401,6 +420,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		appriseStore := openTestStore(t)
 		appriseHost := newErrStorageHost()
 		appriseEng := alerts.NewEngine(appriseStore, appriseHost, nil)
+		appriseEng.Confirm = 1
 		srv := newCaptureServer(t, http.StatusOK)
 
 		route := domain.AlertRoute{
@@ -434,7 +454,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		if err := json.Unmarshal([]byte(reqs[0].Body), &body); err != nil {
 			t.Fatalf("apprise json: %v", err)
 		}
-		if body.Title != "diskyard" || body.Type != "info" || body.Tag != "ops" || !strings.Contains(body.Body, "Test alert") {
+		if !strings.HasPrefix(body.Title, "diskyard") || body.Type != "info" || body.Tag != "ops" || !strings.Contains(body.Body, "Test alert") {
 			t.Fatalf("unexpected apprise payload: %+v", body)
 		}
 
@@ -443,7 +463,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		appriseHost.SetState(domain.StorageReport{
 			Disks: []domain.Disk{{Name: "sda", Health: "failing"}},
 		}, nil)
-		if _, err := appriseEng.Evaluate(ctx); err != nil {
+		if _, err := evalFlush(ctx, appriseEng); err != nil {
 			t.Fatal(err)
 		}
 		reqs = srv.snapshot()
@@ -461,7 +481,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		appriseHost.SetState(domain.StorageReport{
 			Disks: []domain.Disk{{Name: "sda", Health: "ok"}},
 		}, nil)
-		if _, err := appriseEng.Evaluate(ctx); err != nil {
+		if _, err := evalFlush(ctx, appriseEng); err != nil {
 			t.Fatal(err)
 		}
 		reqs = srv.snapshot()
@@ -480,6 +500,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		hbStore := openTestStore(t)
 		hbHost := newErrStorageHost()
 		hbEng := alerts.NewEngine(hbStore, hbHost, nil)
+		hbEng.Confirm = 1
 
 		hcSrv := newCaptureServer(t, http.StatusOK)
 		kumaSrv := newCaptureServer(t, http.StatusOK)
@@ -516,7 +537,7 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 			Disks: []domain.Disk{{Name: "sda", Health: "ok", TempC: &hot}},
 			Pools: []domain.Pool{{Kind: "zfs", Name: "tank", State: "online"}},
 		}, nil)
-		if _, err := hbEng.Evaluate(ctx); err != nil {
+		if _, err := evalFlush(ctx, hbEng); err != nil {
 			t.Fatalf("Evaluate healthy: %v", err)
 		}
 		if reqs := hcSrv.snapshot(); len(reqs) != 1 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/ping/abc-123" {
@@ -538,10 +559,10 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 			Disks: []domain.Disk{{Name: "sda", Health: "failing"}},
 			Pools: []domain.Pool{{Kind: "zfs", Name: "tank", State: "online"}},
 		}, nil)
-		if _, err := hbEng.Evaluate(ctx); err != nil {
+		if _, err := evalFlush(ctx, hbEng); err != nil {
 			t.Fatalf("Evaluate critical: %v", err)
 		}
-		if reqs := hcSrv.snapshot(); len(reqs) != 1 || reqs[0].Method != http.MethodPost || reqs[0].Path != "/ping/abc-123/fail" || !strings.Contains(reqs[0].Body, "Disk sda is failing") {
+		if reqs := hcSrv.snapshot(); len(reqs) != 1 || reqs[0].Method != http.MethodPost || reqs[0].Path != "/ping/abc-123/fail" || !strings.Contains(reqs[0].Body, "Disk sda failed its SMART") {
 			t.Fatalf("Healthchecks fail ping unexpected: %+v", reqs)
 		}
 		if reqs := kumaSrv.snapshot(); len(reqs) != 0 {
@@ -579,6 +600,7 @@ func TestAsleepOrUnknownDiskKeepsDiskAlerts(t *testing.T) {
 	st := openTestStore(t)
 	host := newErrStorageHost()
 	eng := alerts.NewEngine(st, host, nil)
+	eng.Confirm = 1
 	ctx := context.Background()
 	wh := newCaptureServer(t, http.StatusOK)
 	if err := st.UpsertAlertRoute(ctx, domain.AlertRoute{
@@ -591,7 +613,7 @@ func TestAsleepOrUnknownDiskKeepsDiskAlerts(t *testing.T) {
 		{Name: "sda", Health: "failing", TempC: &hot},
 		{Name: "sdb", Health: "failing"},
 	}}, nil)
-	if _, err := eng.Evaluate(ctx); err != nil {
+	if _, err := evalFlush(ctx, eng); err != nil {
 		t.Fatal(err)
 	}
 
@@ -601,7 +623,7 @@ func TestAsleepOrUnknownDiskKeepsDiskAlerts(t *testing.T) {
 			{Name: "sda", Health: health},
 			{Name: "sdb", Health: "ok"},
 		}}, nil)
-		active, err := eng.Evaluate(ctx)
+		active, err := evalFlush(ctx, eng)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -623,7 +645,7 @@ func TestAsleepOrUnknownDiskKeepsDiskAlerts(t *testing.T) {
 	}
 
 	host.SetState(domain.StorageReport{Disks: []domain.Disk{{Name: "sda", Health: "ok"}}}, nil)
-	active, err := eng.Evaluate(ctx)
+	active, err := evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatal(err)
 	}

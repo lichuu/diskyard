@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"diskyard/internal/domain"
@@ -397,121 +396,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
 	})
 
-	// --- Alerts & Routes ---
-	huma.Register(api, huma.Operation{
-		OperationID: "listAlerts",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/alerts",
-		Summary:     "Get active alerts and configured alert notification routes",
-		Tags:        []string{"System"},
-	}, func(ctx context.Context, _ *struct{}) (*struct {
-		Body struct {
-			Active []domain.ActiveAlert `json:"active"`
-			Routes []domain.AlertRoute  `json:"routes"`
-		}
-	}, error) {
-		p, err := requireScope(ctx, "read")
-		if err != nil {
-			return nil, err
-		}
-		var active []domain.ActiveAlert
-		if s.Alerts != nil {
-			active, _ = s.Alerts.Evaluate(ctx)
-		} else {
-			active, _ = s.Store.ListAlerts(ctx, false)
-		}
-		routes, _ := s.Store.ListAlertRoutes(ctx)
-		out := &struct {
-			Body struct {
-				Active []domain.ActiveAlert `json:"active"`
-				Routes []domain.AlertRoute  `json:"routes"`
-			}
-		}{}
-		out.Body.Active = active
-		if !p.Can("admin") {
-			for i := range routes {
-				routes[i] = redactAlertRoute(routes[i])
-			}
-		}
-		out.Body.Routes = routes
-		return out, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "saveAlertRoute",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/alerts/routes",
-		Summary:     "Add or update an alert destination (ntfy, discord, slack, gotify, telegram, webhook, smtp)",
-		Tags:        []string{"System"},
-	}, func(ctx context.Context, in *struct {
-		Body struct {
-			Route  domain.AlertRoute `json:"route"`
-			Secret string            `json:"secret,omitempty"`
-		}
-	}) (*struct{ Body domain.AlertRoute }, error) {
-		p, err := requireScope(ctx, "admin")
-		if err != nil {
-			return nil, err
-		}
-		r := in.Body.Route
-		if r.ID == "" {
-			b := make([]byte, 8)
-			_, _ = rand.Read(b)
-			r.ID = hex.EncodeToString(b)
-		}
-		if err := r.Validate(); err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		if err := s.Store.UpsertAlertRoute(ctx, r, in.Body.Secret); err != nil {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		s.audit(ctx, p, "alert.route.save", r.Name, "ok", r.Kind)
-		return &struct{ Body domain.AlertRoute }{Body: r}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "deleteAlertRoute",
-		Method:      http.MethodDelete,
-		Path:        "/api/v1/alerts/routes/{id}",
-		Summary:     "Delete an alert route",
-		Tags:        []string{"System"},
-	}, func(ctx context.Context, in *struct {
-		ID string `path:"id"`
-	}) (*struct{ Body map[string]bool }, error) {
-		p, err := requireScope(ctx, "admin")
-		if err != nil {
-			return nil, err
-		}
-		if err := s.Store.DeleteAlertRoute(ctx, in.ID); err != nil {
-			return nil, huma.Error404NotFound("alert route not found")
-		}
-		s.audit(ctx, p, "alert.route.delete", in.ID, "ok", "")
-		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "testAlertRoute",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/alerts/routes/{id}/test",
-		Summary:     "Send a test notification to an alert route",
-		Tags:        []string{"System"},
-	}, func(ctx context.Context, in *struct {
-		ID string `path:"id"`
-	}) (*struct{ Body map[string]bool }, error) {
-		if _, err := requireScope(ctx, "admin"); err != nil {
-			return nil, err
-		}
-		routes, _ := s.Store.ListAlertRoutes(ctx)
-		for _, r := range routes {
-			if r.ID == in.ID {
-				if err := s.Alerts.SendTest(ctx, r); err != nil {
-					return nil, huma.Error502BadGateway(err.Error())
-				}
-				return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
-			}
-		}
-		return nil, huma.Error404NotFound("alert route not found")
-	})
+	s.registerAlertOps(api)
 
 	// --- Connected Clients & Existing Share Import ---
 	huma.Register(api, huma.Operation{
@@ -642,21 +527,4 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		}
 		return &struct{ Body domain.MetricsHistory }{Body: hist}, nil
 	})
-}
-
-// redactAlertRoute hides what read-only callers must not see. For Discord,
-// Slack, Telegram, Healthchecks and Apprise the URL path or query is the
-// credential, and route config can carry user keys or mail addresses, so only
-// the scheme and host of the endpoint are kept.
-func redactAlertRoute(r domain.AlertRoute) domain.AlertRoute {
-	switch u, err := url.Parse(r.Endpoint); {
-	case err == nil && u.Scheme != "" && u.Host != "":
-		r.Endpoint = u.Scheme + "://" + u.Host + "/…"
-	case r.Kind == "smtp":
-		// host:port carries no credential.
-	default:
-		r.Endpoint = "(hidden)"
-	}
-	r.Config = nil
-	return r
 }

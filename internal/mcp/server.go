@@ -1118,11 +1118,8 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "list_alerts", Description: "Evaluate and return active system alerts.", Scope: "read", InputSchema: empty,
+			Name: "list_alerts", Description: "Return the active system alerts (checked every minute in the background).", Scope: "read", InputSchema: empty,
 			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
-				if s.Alerts != nil {
-					return s.Alerts.Evaluate(ctx)
-				}
 				return s.Store.ListAlerts(ctx, false)
 			},
 		},

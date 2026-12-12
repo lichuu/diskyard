@@ -55,15 +55,18 @@ type ShareHistoryEntry struct {
 // secret ciphertexts/plaintexts. RedactedSecrets lists which secret keys exist
 // so operators know which credentials must be re-entered on a fresh host.
 type ConfigBundle struct {
-	Version         int                  `json:"version"`
-	ExportedAt      string               `json:"exportedAt"`
-	Config          domain.SystemConfig  `json:"config"`
-	Shares          []domain.Share       `json:"shares"`
-	Jobs            []domain.Job         `json:"jobs"`
-	AlertRoutes     []domain.AlertRoute  `json:"alertRoutes"`
-	RemoteMounts    []domain.RemoteMount `json:"remoteMounts"`
-	UserLinks       map[string]string    `json:"userLinks"`
-	RedactedSecrets []string             `json:"redactedSecrets"`
+	Version     int                 `json:"version"`
+	ExportedAt  string              `json:"exportedAt"`
+	Config      domain.SystemConfig `json:"config"`
+	Shares      []domain.Share      `json:"shares"`
+	Jobs        []domain.Job        `json:"jobs"`
+	AlertRoutes []domain.AlertRoute `json:"alertRoutes"`
+	// AlertSettings is absent from bundles made before it existed; the
+	// current settings are then kept.
+	AlertSettings   *domain.AlertSettings `json:"alertSettings,omitempty"`
+	RemoteMounts    []domain.RemoteMount  `json:"remoteMounts"`
+	UserLinks       map[string]string     `json:"userLinks"`
+	RedactedSecrets []string              `json:"redactedSecrets"`
 }
 
 // ImportBundleSummary reports the counts restored by ImportConfigBundle.
@@ -254,6 +257,14 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 	if err != nil {
 		return ConfigBundle{}, err
 	}
+	for i := range routes {
+		// Delivery status belongs to this host, not to the configuration.
+		routes[i].LastOKAt, routes[i].LastError, routes[i].LastErrorAt, routes[i].Queued = "", "", "", 0
+	}
+	alertSettings, err := s.GetAlertSettings(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
 	mounts, err := s.ListRemoteMounts(ctx)
 	if err != nil {
 		return ConfigBundle{}, err
@@ -295,6 +306,7 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 		Shares:          shares,
 		Jobs:            jobs,
 		AlertRoutes:     routes,
+		AlertSettings:   &alertSettings,
 		RemoteMounts:    mounts,
 		UserLinks:       links,
 		RedactedSecrets: secretNames,
@@ -360,6 +372,11 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 			return fmt.Errorf("duplicate alert route %q in bundle", r.Name)
 		}
 		routeNames[key] = true
+	}
+	if bundle.AlertSettings != nil {
+		if err := bundle.AlertSettings.Validate(); err != nil {
+			return fmt.Errorf("alert settings: %w", err)
+		}
 	}
 	mountNames := make(map[string]bool, len(bundle.RemoteMounts))
 	mountPaths := make(map[string]bool, len(bundle.RemoteMounts))
@@ -586,6 +603,12 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 			r.ID, r.Name, r.Kind, enabled, r.Endpoint, r.MinLevel, string(routeCfgRaw), now,
 		); err != nil {
 			return ImportBundleSummary{}, fmt.Errorf("import alert route %q: %w", r.Name, err)
+		}
+	}
+
+	if bundle.AlertSettings != nil {
+		if err := saveAlertSettings(ctx, tx, *bundle.AlertSettings); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import alert settings: %w", err)
 		}
 	}
 

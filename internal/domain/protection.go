@@ -134,6 +134,15 @@ type AlertRoute struct {
 	Config    map[string]string `json:"config,omitempty"`
 	HasSecret bool              `json:"hasSecret,omitempty"`
 	UpdatedAt string            `json:"updatedAt,omitempty"`
+
+	// Delivery status, filled in by the server and ignored on save.
+	// SecretFields names the fields that are stored but never returned
+	// ("endpoint" or a config key); a blank value on save keeps them.
+	SecretFields []string `json:"secretFields,omitempty"`
+	LastOKAt     string   `json:"lastOkAt,omitempty"`
+	LastError    string   `json:"lastError,omitempty"`
+	LastErrorAt  string   `json:"lastErrorAt,omitempty"`
+	Queued       int      `json:"queued,omitempty"`
 }
 
 // ActiveAlert is a currently firing or recently resolved system alert.
@@ -266,8 +275,8 @@ func (r *AlertRoute) validateKindFields() error {
 		if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "" {
 			return errors.New("smtp endpoint must be host:port")
 		}
-		if strings.TrimSpace(r.Config["from"]) == "" || strings.TrimSpace(r.Config["to"]) == "" {
-			return errors.New("smtp route requires config.from and config.to")
+		if err := validateSMTPConfig(r.Config); err != nil {
+			return err
 		}
 	case "pushover":
 		// The endpoint is the user key, or the API URL with config.user.
@@ -281,6 +290,11 @@ func (r *AlertRoute) validateKindFields() error {
 		}
 	default:
 		if err := validateHTTPURL(r.Kind+" endpoint", endpoint); err != nil {
+			return err
+		}
+	}
+	if r.Kind == "heartbeat" {
+		if err := validateHeartbeatConfig(r.Config); err != nil {
 			return err
 		}
 	}

@@ -368,8 +368,9 @@ func TestMigrateHealthchecksHeartbeat(t *testing.T) {
 	if strings.Contains(string(raw), "secret-uuid") {
 		t.Fatal("heartbeat URL leaked into report")
 	}
-	if !strings.Contains(string(raw), "fail_on_degraded") {
-		t.Fatal("fail_on_degraded difference not noted")
+	// fail_on_degraded and V1's default 5-minute interval are carried.
+	if pr.route.Config["failOnWarning"] != "true" || pr.route.Config["intervalMinutes"] != "5" {
+		t.Fatalf("heartbeat options not carried: %+v", pr.route.Config)
 	}
 }
 
