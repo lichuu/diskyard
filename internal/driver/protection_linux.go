@@ -1044,6 +1044,15 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 	logOut = &maskingWriter{w: logOut, mask: sess.mask}
 	tag := resticJobTag(jobID)
 	env := sess.env
+	// A run that was killed (power cut, out of memory) leaves its lock in
+	// the repository, and every later forget would be refused. restic
+	// unlock removes only locks whose process is gone or that are stale;
+	// a lock held by a live restic stays, and so does the refusal.
+	ucmd := stopGently(exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), "unlock")...))
+	ucmd.Env = env
+	if out, err := ucmd.CombinedOutput(); err != nil {
+		_, _ = fmt.Fprintf(logOut, "restic unlock: %v: %s\n", err, strings.TrimSpace(string(out)))
+	}
 	args := append(append(append([]string{}, sess.args...), "backup", "--tag", tag), paths...)
 	cmd := stopGently(exec.CommandContext(ctx, p, args...))
 	cmd.Env = env

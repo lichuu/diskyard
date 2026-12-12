@@ -34,10 +34,11 @@ start_plan() {
   local p r
   p=$(api POST /api/v1/storage/plan "$1") || { echo "$p"; return 1; }
   r=$(api POST /api/v1/storage/execute "$(echo "$p" | jq '{planId, confirmPhrase}')") || { echo "$r"; return 1; }
-  echo "$r" | jq -re '.operation | select(.status == "running") | .id'
+  # A short plan may have ended already; plan checks how it ended.
+  echo "$r" | jq -re '.operation.id'
 }
-# op ID [JQ]: the storage operation, or JQ applied to it.
-op() { api GET "/api/v1/storage/operations/$1" | jq -e "${2:-.}"; }
+# op ID [JQ ARGS...]: the storage operation, or jq with these arguments applied to it.
+op() { local id=$1; shift; [ $# -gt 0 ] || set -- .; api GET "/api/v1/storage/operations/$id" | jq -e "$@"; }
 # plan JSON: plans a storage operation, confirms it and waits for it to end;
 # prints its result and output, fails unless it ended ok.
 plan() {
@@ -48,7 +49,7 @@ plan() {
     [ "$st" = running ] || break
     sleep 1
   done
-  op "$id" -r '"\(.status): \(.result // "")\n\(.log // "")"'
+  op "$id" -r '"\(.log // "")\n\(.status): \(.result // "")"'
   [ "$st" = ok ]
 }
 # dev N: the device path of the Nth extra disk.
