@@ -43,6 +43,7 @@ dev: .dev/gocache
 integration: build
 	bash test/v1_upgrade_test.sh
 	bash test/integration.sh
+	bash test/package_removal.sh
 
 package: ui build
 	rm -rf dist/deb

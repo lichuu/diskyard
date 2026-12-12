@@ -46,3 +46,4 @@ jobs:
         run: |
           bash test/v1_upgrade_test.sh
           bash test/integration.sh
+          bash test/package_removal.sh

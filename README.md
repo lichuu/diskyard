@@ -33,6 +33,8 @@ sudo -u _diskyard /usr/local/bin/diskyard status
 
 The privileged agent accepts requests over a local Unix socket and uses the network for remote operations. Its default share roots are `/srv` and `/mnt`. For custom paths, set `shareRoots`, `sambaMain`, `sambaInclude` or `nfsExports` in root-owned `/etc/diskyard/agent.json` before starting the agent. Match those paths to the server's configuration.
 
+Removing or purging the Debian package stops and disables the services but retains `/var/lib/diskyard` (state, keys and migration rollback archives) and `/etc/diskyard` configuration. Delete those directories manually if you want to wipe a host.
+
 ## Upgrade from V1
 
 1. Keep a copy of the V1 installer, service files and configuration. Back up the server's data separately. Build V2 with `make package`, then preview from the build directory on the V1 server.
