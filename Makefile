@@ -33,7 +33,7 @@ openapi: .dev/gocache
 	$(GO) run ./cmd/diskyard openapi > ui/openapi.json
 
 ui: openapi
-	cd ui && npm install --no-audit --no-fund && npm run gen && npm run check && npm run build
+	cd ui && npm install --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build
 
 dev: .dev/gocache
 	mkdir -p .dev/v2
@@ -41,6 +41,7 @@ dev: .dev/gocache
 		go run ./cmd/diskyard dev --dir /src/.dev/v2 --listen 0.0.0.0:8480
 
 integration: build
+	bash test/v1_upgrade_test.sh
 	bash test/integration.sh
 
 package: ui build
