@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,32 @@ import (
 
 const defaultVerifyMaxSampleMB = 50
 
-var readDataSubsetRe = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?%|[0-9]+/[0-9]+|[0-9]+[bBkKmMgGtT]?|unlimited)$`)
+var (
+	readDataSubsetPctRe   = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?)%$`)
+	readDataSubsetGroupRe = regexp.MustCompile(`^([0-9]+)/([0-9]+)$`)
+	readDataSubsetSizeRe  = regexp.MustCompile(`^[1-9][0-9]*[kKmMgGtT]?$`)
+	repoUserinfoRe        = regexp.MustCompile(`(://)[^/@\s]+@`)
+)
+
+// validReadDataSubset accepts the forms restic understands: "n/t" with
+// 1 <= n <= t, "x%" with 0 < x <= 100, or a size such as "500M".
+func validReadDataSubset(v string) bool {
+	if m := readDataSubsetPctRe.FindStringSubmatch(v); m != nil {
+		pct, err := strconv.ParseFloat(m[1], 64)
+		return err == nil && pct > 0 && pct <= 100
+	}
+	if m := readDataSubsetGroupRe.FindStringSubmatch(v); m != nil {
+		n, err1 := strconv.Atoi(m[1])
+		t, err2 := strconv.Atoi(m[2])
+		return err1 == nil && err2 == nil && n >= 1 && n <= t
+	}
+	return readDataSubsetSizeRe.MatchString(v)
+}
+
+// redactRepo hides URL credentials (rest:https://user:pass@host/) in repository strings.
+func redactRepo(repo string) string {
+	return repoUserinfoRe.ReplaceAllString(repo, "${1}***@")
+}
 
 // backupVerifySpec configures scheduled restic repository integrity checks and
 // automatic random-file test restores.
@@ -89,11 +115,14 @@ func (d *backupVerifyDriver) Validate(spec json.RawMessage) error {
 		return errors.New("backup.verify repo cannot start with '-'")
 	}
 	subset := strings.TrimSpace(s.ReadDataSubset)
-	if subset != "" && !readDataSubsetRe.MatchString(subset) {
+	if subset != "" && !validReadDataSubset(subset) {
 		return fmt.Errorf("backup.verify invalid readDataSubset %q", s.ReadDataSubset)
 	}
-	if s.MaxSampleMB < 0 {
-		return errors.New("backup.verify maxSampleMB cannot be negative")
+	if s.MaxSampleMB < 0 || s.MaxSampleMB > 1<<20 {
+		return errors.New("backup.verify maxSampleMB must be between 0 and 1048576")
+	}
+	if s.SecretName != "" && !strings.HasPrefix(s.SecretName, "job:") && !strings.HasPrefix(s.SecretName, "restic:") {
+		return errors.New("backup.verify secretName must reference a job or restic repository secret")
 	}
 	if err := validatePingURL(s.PingURL); err != nil {
 		return err
@@ -133,7 +162,8 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	repo := strings.TrimSpace(s.Repo)
 	subset := strings.TrimSpace(s.ReadDataSubset)
 	pingURL := strings.TrimSpace(s.PingURL)
-	pw := d.resolveResticPassword(ctx, jobID, repo, s.SecretName)
+	pw := resticRepoPassword(ctx, d.store, jobID, repo, s.SecretName)
+	clean := func(text string) string { return redactRepo(sanitizeSecret(text, pw)) }
 
 	defer func() {
 		if pingURL == "" {
@@ -142,7 +172,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 		ok := runErr == nil
 		msg := summary
 		if !ok {
-			msg = sanitizeSecret(runErr.Error(), pw)
+			msg = clean(runErr.Error())
 		}
 		if pingErr := d.sendVerifyPing(ctx, pingURL, ok, msg); pingErr != nil {
 			_, _ = fmt.Fprintf(logOut, "Ping notification warning: %v\n", pingErr)
@@ -163,7 +193,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	if subset != "" {
 		checkArgs = append(checkArgs, "--read-data-subset="+subset)
 	}
-	_, _ = fmt.Fprintf(logOut, "Running restic integrity check on %s", repo)
+	_, _ = fmt.Fprintf(logOut, "Running restic integrity check on %s", redactRepo(repo))
 	if subset != "" {
 		_, _ = fmt.Fprintf(logOut, " (read-data-subset=%s)", subset)
 	}
@@ -171,10 +201,10 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 
 	checkOut, err := runner(ctx, "restic", checkArgs, extraEnv)
 	if len(checkOut) > 0 {
-		_, _ = fmt.Fprintf(logOut, "%s\n", strings.TrimSpace(sanitizeSecret(string(checkOut), pw)))
+		_, _ = fmt.Fprintf(logOut, "%s\n", strings.TrimSpace(clean(string(checkOut))))
 	}
 	if err != nil {
-		cleanErr := sanitizeSecret(err.Error(), pw)
+		cleanErr := clean(err.Error())
 		_, _ = fmt.Fprintf(logOut, "Restic check failed: %s\n", cleanErr)
 		return "", fmt.Errorf("restic check failed: %s", cleanErr)
 	}
@@ -193,7 +223,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 
 	lsOut, err := runner(ctx, "restic", []string{"ls", "--json", "latest"}, extraEnv)
 	if err != nil {
-		cleanErr := sanitizeSecret(err.Error(), pw)
+		cleanErr := clean(err.Error())
 		_, _ = fmt.Fprintf(logOut, "Restic ls latest failed: %s\n", cleanErr)
 		return "", fmt.Errorf("restic ls latest failed: %s", cleanErr)
 	}
@@ -222,9 +252,12 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	defer os.RemoveAll(tmpDir)
 
 	_, _ = fmt.Fprintf(logOut, "Test-restoring sample file %s (%d bytes) from latest snapshot\n", picked.Path, picked.Size)
-	restoreArgs := []string{"restore", "latest", "--target", tmpDir, "--include", picked.Path}
+	// --verify makes restic re-read the restored file and check it against the
+	// snapshot's SHA-256 content hashes; the include pattern is glob-escaped so
+	// names containing *, ? or [ select exactly the sampled file.
+	restoreArgs := []string{"restore", "latest", "--target", tmpDir, "--verify", "--include", escapeResticPattern(picked.Path)}
 	if _, err := runner(ctx, "restic", restoreArgs, extraEnv); err != nil {
-		cleanErr := sanitizeSecret(err.Error(), pw)
+		cleanErr := clean(err.Error())
 		_, _ = fmt.Fprintf(logOut, "Restic test restore failed: %s\n", cleanErr)
 		return "", fmt.Errorf("restic test restore failed: %s", cleanErr)
 	}
@@ -254,7 +287,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	if closeErr != nil {
 		return "", fmt.Errorf("close test-restored file %s: %w", picked.Path, closeErr)
 	}
-	if picked.Size > 0 && nBytes != picked.Size {
+	if nBytes != picked.Size {
 		return "", fmt.Errorf("test-restored file %s size mismatch: got %d bytes, expected %d", picked.Path, nBytes, picked.Size)
 	}
 
@@ -264,44 +297,64 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	return summary, nil
 }
 
-func (d *backupVerifyDriver) resolveResticPassword(ctx context.Context, jobID, repo, secretName string) string {
-	if d.store == nil {
+// resticRepoPassword resolves a restic repository password from, in order: the
+// job's explicit secretName, the job's own "job:<id>:secret", the repository
+// index "restic:<repo>", or the secret of a backup.restic job writing to repo.
+func resticRepoPassword(ctx context.Context, st *store.Store, jobID, repo, secretName string) string {
+	if st == nil {
 		return ""
 	}
-	candidates := make([]string, 0, 5)
+	candidates := make([]string, 0, 3)
 	if secretName != "" {
 		candidates = append(candidates, secretName)
 	}
 	if jobID != "" {
-		candidates = append(candidates, "job:"+jobID, "job:"+jobID+":secret")
+		candidates = append(candidates, "job:"+jobID+":secret")
 	}
 	if repo != "" {
-		candidates = append(candidates, "backup_repo:"+repo, "restic:"+repo)
+		candidates = append(candidates, "restic:"+repo)
 	}
 	for _, key := range candidates {
-		if b, err := d.store.GetSecret(ctx, key); err == nil && len(b) > 0 {
+		if b, err := st.GetSecret(ctx, key); err == nil && len(b) > 0 {
 			return string(b)
 		}
 	}
-	if repo != "" {
-		if list, err := d.store.ListJobs(ctx); err == nil {
-			for _, j := range list {
-				if j.Kind != "backup.restic" {
-					continue
-				}
-				var spec struct {
-					Repo       string `json:"repo"`
-					SecretName string `json:"secretName"`
-				}
-				if json.Unmarshal(j.Spec, &spec) == nil && spec.Repo == repo && spec.SecretName != "" {
-					if b, err := d.store.GetSecret(ctx, spec.SecretName); err == nil && len(b) > 0 {
-						return string(b)
-					}
-				}
+	if repo == "" {
+		return ""
+	}
+	list, err := st.ListJobs(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, j := range list {
+		if j.Kind != "backup.restic" {
+			continue
+		}
+		var spec struct {
+			Repo       string `json:"repo"`
+			SecretName string `json:"secretName"`
+		}
+		if json.Unmarshal(j.Spec, &spec) == nil && spec.Repo == repo && spec.SecretName != "" {
+			if b, err := st.GetSecret(ctx, spec.SecretName); err == nil && len(b) > 0 {
+				return string(b)
 			}
 		}
 	}
 	return ""
+}
+
+// escapeResticPattern escapes glob metacharacters so restic's --include
+// matches the literal snapshot path.
+func escapeResticPattern(p string) string {
+	var b strings.Builder
+	for _, r := range p {
+		switch r {
+		case '\\', '*', '?', '[', ']':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string, ok bool, message string) error {
@@ -314,7 +367,8 @@ func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string,
 		u.Path = strings.TrimRight(u.Path, "/") + "/fail"
 		targetURL = u.String()
 	}
-	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// Report failures even when the run itself was canceled or timed out.
+	pingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(pingCtx, http.MethodPost, targetURL, strings.NewReader(message))
 	if err != nil {

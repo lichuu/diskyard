@@ -53,9 +53,39 @@ func TestBackupVerifyValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "valid_unlimited_subset",
+			name:    "invalid_unlimited_subset",
 			spec:    `{"repo":"/mnt/repo","readDataSubset":"unlimited"}`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid_zero_group_subset",
+			spec:    `{"repo":"/mnt/repo","readDataSubset":"0/5"}`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid_group_exceeds_total_subset",
+			spec:    `{"repo":"/mnt/repo","readDataSubset":"6/5"}`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid_percent_over_100_subset",
+			spec:    `{"repo":"/mnt/repo","readDataSubset":"150%"}`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid_zero_percent_subset",
+			spec:    `{"repo":"/mnt/repo","readDataSubset":"0%"}`,
+			wantErr: true,
+		},
+		{
+			name:    "valid_job_secret_name",
+			spec:    `{"repo":"/mnt/repo","secretName":"job:abc:secret"}`,
 			wantErr: false,
+		},
+		{
+			name:    "foreign_secret_name_rejected",
+			spec:    `{"repo":"/mnt/repo","secretName":"oidc_client_secret"}`,
+			wantErr: true,
 		},
 		{
 			name:    "empty_repo",
@@ -192,12 +222,12 @@ func TestBackupVerifyDriverRun(t *testing.T) {
 
 	ctx := context.Background()
 	const repoSecret = "ultra-secret-restic-passphrase-99"
-	if err := st.PutSecret(ctx, "job:verify1", []byte(repoSecret)); err != nil {
+	if err := st.PutSecret(ctx, "job:verify1:secret", []byte(repoSecret)); err != nil {
 		t.Fatalf("put job secret: %v", err)
 	}
 	const backupRepoSecret = "repo-fallback-secret-42"
-	if err := st.PutSecret(ctx, "backup_repo:/mnt/backup-repo", []byte(backupRepoSecret)); err != nil {
-		t.Fatalf("put backup_repo secret: %v", err)
+	if err := st.PutSecret(ctx, "restic:/mnt/backup-repo", []byte(backupRepoSecret)); err != nil {
+		t.Fatalf("put restic repo secret: %v", err)
 	}
 
 	var pingMu sync.Mutex
@@ -301,7 +331,7 @@ func TestBackupVerifyDriverRun(t *testing.T) {
 		if !slices.Equal(calls[1], []string{"ls", "--json", "latest"}) {
 			t.Fatalf("unexpected ls args: %v", calls[1])
 		}
-		if calls[2][0] != "restore" || calls[2][1] != "latest" || !slices.Contains(calls[2], "--include") || !slices.Contains(calls[2], "/srv/photos/family.txt") {
+		if calls[2][0] != "restore" || calls[2][1] != "latest" || !slices.Contains(calls[2], "--verify") || !slices.Contains(calls[2], "--include") || !slices.Contains(calls[2], "/srv/photos/family.txt") {
 			t.Fatalf("unexpected restore args: %v", calls[2])
 		}
 
@@ -345,7 +375,7 @@ func TestBackupVerifyDriverRun(t *testing.T) {
 			httpClient: pingSrv.Client(),
 			runCmd: func(_ context.Context, _ string, args []string, extraEnv []string) ([]byte, error) {
 				if !slices.Contains(extraEnv, "RESTIC_PASSWORD="+backupRepoSecret) {
-					t.Fatalf("expected backup_repo fallback secret in env, got %v", extraEnv)
+					t.Fatalf("expected restic:<repo> fallback secret in env, got %v", extraEnv)
 				}
 				return []byte("pack damaged (" + backupRepoSecret + ")"), errors.New("exit status 1: " + backupRepoSecret)
 			},
@@ -483,4 +513,57 @@ func TestBackupVerifyDriverRun(t *testing.T) {
 func jsonInt(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestEscapeResticPattern(t *testing.T) {
+	cases := map[string]string{
+		"/srv/photos/family.txt": "/srv/photos/family.txt",
+		"/srv/a[1].txt":          `/srv/a\[1\].txt`,
+		"/srv/what?*.md":         `/srv/what\?\*.md`,
+		`/srv/back\slash`:        `/srv/back\\slash`,
+	}
+	for in, want := range cases {
+		if got := escapeResticPattern(in); got != want {
+			t.Fatalf("escapeResticPattern(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRedactRepo(t *testing.T) {
+	cases := map[string]string{
+		"rest:https://alice:hunter2@backup.local:8000/nas": "rest:https://***@backup.local:8000/nas",
+		"s3:s3.amazonaws.com/bucket":                       "s3:s3.amazonaws.com/bucket",
+		"/mnt/repo":                                        "/mnt/repo",
+	}
+	for in, want := range cases {
+		if got := redactRepo(in); got != want {
+			t.Fatalf("redactRepo(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBackupVerifyRestoreSizeMismatchFails(t *testing.T) {
+	drv := &backupVerifyDriver{
+		randFn: func(int) int { return 0 },
+		runCmd: func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+			switch args[0] {
+			case "check":
+				return nil, nil
+			case "ls":
+				return []byte(`{"type":"file","path":"/srv/empty.txt","size":0}` + "\n"), nil
+			case "restore":
+				target := args[slices.Index(args, "--target")+1]
+				dest := filepath.Join(target, "srv", "empty.txt")
+				if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+					return nil, err
+				}
+				return nil, os.WriteFile(dest, []byte("unexpected"), 0o600)
+			}
+			return nil, errors.New("unexpected cmd")
+		},
+	}
+	_, err := drv.Run(context.Background(), "", json.RawMessage(`{"repo":"/mnt/repo"}`), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "size mismatch") {
+		t.Fatalf("expected size mismatch for zero-byte sample, got %v", err)
+	}
 }

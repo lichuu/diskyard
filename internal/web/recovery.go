@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"diskyard/internal/domain"
@@ -79,7 +80,7 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		Tags:        []string{"Shares"},
 	}, func(ctx context.Context, in *struct {
 		Name  string `path:"name"`
-		Limit int    `query:"limit" default:"50"`
+		Limit int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
 	}) (*struct {
 		Body struct {
 			Entries []store.ShareHistoryEntry `json:"entries"`
@@ -160,13 +161,23 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		}, nil
 	})
 
+	// The body is decoded only after authorization so unauthenticated callers
+	// get 401 rather than schema validation details.
+	bundleSchema := api.OpenAPI().Components.Schemas.Schema(reflect.TypeOf(store.ConfigBundle{}), true, "ConfigBundle")
 	huma.Register(api, huma.Operation{
 		OperationID: "importConfigBundle",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/config/import",
 		Summary:     "Validate and restore a Diskyard configuration bundle JSON and apply shares",
 		Tags:        []string{"System"},
-	}, func(ctx context.Context, in *struct{ Body store.ConfigBundle }) (*configImportOut, error) {
+		RequestBody: &huma.RequestBody{
+			Required: true,
+			Content:  map[string]*huma.MediaType{"application/json": {Schema: bundleSchema}},
+		},
+		SkipValidateBody: true,
+	}, func(ctx context.Context, in *struct {
+		RawBody []byte
+	}) (*configImportOut, error) {
 		p, err := requireScope(ctx, "admin")
 		if err != nil {
 			return nil, err
@@ -174,15 +185,25 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		if curCfg, err := s.Store.GetConfig(ctx); err == nil && curCfg.Declarative {
 			return nil, huma.Error409Conflict("server is running in --declarative mode")
 		}
-		summary, err := s.Store.ImportConfigBundle(ctx, in.Body, p.Actor)
+		var bundle store.ConfigBundle
+		if err := json.Unmarshal(in.RawBody, &bundle); err != nil {
+			return nil, huma.Error400BadRequest("invalid config bundle JSON: " + err.Error())
+		}
+		if s.Jobs != nil {
+			for _, j := range bundle.Jobs {
+				if len(j.Spec) == 0 {
+					j.Spec = json.RawMessage("{}")
+				}
+				if err := s.Jobs.ValidateJob(j); err != nil {
+					s.audit(ctx, p, "config.import", "system", "error", err.Error())
+					return nil, huma.Error400BadRequest(fmt.Sprintf("job %q: %v", j.Name, err))
+				}
+			}
+		}
+		summary, err := s.Store.ImportConfigBundle(ctx, s.Host, bundle, p.Actor)
 		if err != nil {
 			s.audit(ctx, p, "config.import", "system", "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
-		}
-		applyRes, err := s.Store.ApplyShares(ctx, s.Host)
-		if err != nil {
-			s.audit(ctx, p, "config.import", "system", "error", "apply shares: "+err.Error())
-			return nil, huma.Error400BadRequest("config imported, but applying shares failed: " + err.Error())
 		}
 		if s.Jobs != nil {
 			if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
@@ -202,7 +223,10 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		out.Body.Summary = fmt.Sprintf("Restored %d share(s), %d job(s), %d alert route(s), %d remote mount(s), %d user link(s)",
 			summary.Shares, summary.Jobs, summary.AlertRoutes, summary.RemoteMounts, summary.UserLinks)
 		out.Body.Counts = summary
-		out.Body.Warnings = applyRes.Warnings
+		if len(summary.RedactedSecrets) > 0 {
+			out.Body.Warnings = append(out.Body.Warnings,
+				fmt.Sprintf("%d secret(s) were not included in the bundle; re-enter any that do not already exist on this host", len(summary.RedactedSecrets)))
+		}
 		return out, nil
 	})
 }

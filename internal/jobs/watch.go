@@ -85,13 +85,8 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 			secret = string(b)
 		}
 	}
-	if secret == "" && s.Tool == "restic" && d.store != nil {
-		for _, key := range []string{"backup_repo:" + repo, "restic:" + repo} {
-			if b, err := d.store.GetSecret(ctx, key); err == nil {
-				secret = string(b)
-				break
-			}
-		}
+	if secret == "" && s.Tool == "restic" {
+		secret = resticRepoPassword(ctx, d.store, "", repo, "")
 	}
 
 	var (
@@ -138,7 +133,8 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 		return "", fmt.Errorf("unsupported backup watch tool %q", s.Tool)
 	}
 
-	_, _ = fmt.Fprintf(logOut, "Watching %s repository %s (maxAgeHours=%d)\n", s.Tool, repo, maxAgeHours)
+	displayRepo := redactRepo(repo)
+	_, _ = fmt.Fprintf(logOut, "Watching %s repository %s (maxAgeHours=%d)\n", s.Tool, displayRepo, maxAgeHours)
 
 	runner := d.runCmd
 	if runner == nil {
@@ -146,6 +142,7 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	}
 	raw, err := runner(ctx, binary, args, extraEnv)
 	if err != nil {
+		err = errors.New(redactRepo(sanitizeSecret(err.Error(), secret)))
 		_, _ = fmt.Fprintf(logOut, "Command %s failed: %v\n", binary, err)
 		return "", err
 	}
@@ -160,7 +157,7 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	summary, err := evaluateWatchFreshness(s.Tool, repo, newest, count, maxAgeHours, nowFn().UTC())
+	summary, err := evaluateWatchFreshness(s.Tool, displayRepo, newest, count, maxAgeHours, nowFn().UTC())
 	if err != nil {
 		_, _ = fmt.Fprintf(logOut, "Freshness check failed: %v\n", err)
 		return "", err

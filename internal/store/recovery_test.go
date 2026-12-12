@@ -257,7 +257,7 @@ func TestConfigBundleExportAndImportRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("unmarshal bundle: %v", err)
 	}
-	summary, err := st2.ImportConfigBundle(ctx, decoded, "recovery-admin")
+	summary, err := st2.ImportConfigBundle(ctx, host, decoded, "recovery-admin")
 	if err != nil {
 		t.Fatalf("ImportConfigBundle: %v", err)
 	}
@@ -304,13 +304,18 @@ func TestConfigBundleExportAndImportRoundTrip(t *testing.T) {
 	// Invalid bundle must be rejected without mutating existing state.
 	badBundle := decoded
 	badBundle.Version = 99
-	if _, err := st2.ImportConfigBundle(ctx, badBundle, "admin"); err == nil {
+	if _, err := st2.ImportConfigBundle(ctx, host, badBundle, "admin"); err == nil {
 		t.Fatal("expected error for unsupported bundle version")
 	}
 	badShareBundle := decoded
 	badShareBundle.Shares = []domain.Share{{Name: "global", Path: "/srv/bad"}}
-	if _, err := st2.ImportConfigBundle(ctx, badShareBundle, "admin"); err == nil {
+	if _, err := st2.ImportConfigBundle(ctx, host, badShareBundle, "admin"); err == nil {
 		t.Fatal("expected error for invalid reserved share name in bundle")
+	}
+	outsideRoots := decoded
+	outsideRoots.Shares = []domain.Share{{Name: "etc", Path: "/etc", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}}
+	if _, err := st2.ImportConfigBundle(ctx, host, outsideRoots, "admin"); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("expected share outside shareRoots to be rejected, got %v", err)
 	}
 	stillShares, _ := st2.ListShares(ctx)
 	if len(stillShares) != 1 || stillShares[0].Name != "media" {
@@ -324,5 +329,117 @@ func TestConfigBundleExportAndImportRoundTrip(t *testing.T) {
 	_ = st2.AppendAudit(ctx, domain.AuditEntry{Actor: "admin", Role: "admin", Action: "config.export", Outcome: "ok"})
 	if !st2.HasConfigBackup(ctx) {
 		t.Fatal("expected HasConfigBackup=true after config.export audit")
+	}
+}
+
+func TestConfigBundleImportKeepsHostLocalPathsAndRollsBackOnApplyFailure(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "diskyard.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	host := &failingApplyHost{MockHost: driver.NewMock()}
+
+	if _, _, err := st.SaveShare(ctx, host, domain.Share{
+		Name: "keep", Path: "/srv/backups",
+		SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic},
+	}, true); err != nil {
+		t.Fatalf("SaveShare: %v", err)
+	}
+	for _, j := range []domain.Job{
+		{ID: "ja", Name: "Alpha", Kind: "snap", Spec: json.RawMessage(`{}`)},
+		{ID: "jb", Name: "Beta", Kind: "snap", Spec: json.RawMessage(`{}`)},
+	} {
+		if err := st.UpsertJob(ctx, j); err != nil {
+			t.Fatalf("UpsertJob: %v", err)
+		}
+	}
+
+	bundle, err := st.ExportConfigBundle(ctx)
+	if err != nil {
+		t.Fatalf("ExportConfigBundle: %v", err)
+	}
+	// A hostile bundle tries to redirect root-written files and disable the UI.
+	bundle.Config.SambaInclude = "/etc/shadow"
+	bundle.Config.NFSExports = "/root/.ssh/authorized_keys"
+	bundle.Config.SambaMain = "/etc/passwd"
+	bundle.Config.Declarative = true
+	bundle.Shares[0].Comment = "imported"
+	// Swap job names between existing IDs.
+	for i := range bundle.Jobs {
+		switch bundle.Jobs[i].ID {
+		case "ja":
+			bundle.Jobs[i].Name = "Beta"
+		case "jb":
+			bundle.Jobs[i].Name = "Alpha"
+		}
+	}
+
+	// Host rejection must leave the DB untouched.
+	host.failApply = true
+	if _, err := st.ImportConfigBundle(ctx, host, bundle, "admin"); err == nil {
+		t.Fatal("expected import to fail when host apply fails")
+	}
+	host.failApply = false
+	got, _ := st.GetShare(ctx, "keep")
+	if got.Comment == "imported" {
+		t.Fatal("failed import committed share changes")
+	}
+
+	if _, err := st.ImportConfigBundle(ctx, host, bundle, "admin"); err != nil {
+		t.Fatalf("ImportConfigBundle: %v", err)
+	}
+	cfg, _ := st.GetConfig(ctx)
+	def := domain.DefaultConfig()
+	if cfg.SambaInclude != def.SambaInclude || cfg.NFSExports != def.NFSExports || cfg.SambaMain != def.SambaMain || cfg.Declarative {
+		t.Fatalf("import overrode host-local config: %+v", cfg)
+	}
+	got, _ = st.GetShare(ctx, "keep")
+	if got.Comment != "imported" {
+		t.Fatalf("import did not restore share: %+v", got)
+	}
+	ja, err := st.GetJob(ctx, "ja")
+	if err != nil || ja.Name != "Beta" {
+		t.Fatalf("job name swap failed: %+v err=%v", ja, err)
+	}
+	if _, err := st.ImportConfigBundle(ctx, nil, bundle, "admin"); err == nil {
+		t.Fatal("expected nil host to be rejected")
+	}
+}
+
+func TestShareHistoryIsPruned(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "diskyard.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	sh := domain.Share{Name: "busy", Path: "/srv/busy", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}
+	for i := 0; i < 210; i++ {
+		if err := st.RecordShareHistory(ctx, sh, "update", "admin"); err != nil {
+			t.Fatalf("RecordShareHistory: %v", err)
+		}
+	}
+	hist, err := st.ListShareHistory(ctx, "busy", 500)
+	if err != nil {
+		t.Fatalf("ListShareHistory: %v", err)
+	}
+	if len(hist) != 200 {
+		t.Fatalf("expected limit clamped to 200 entries, got %d", len(hist))
+	}
+	var n int
+	db, err := store.OpenRawForTest(filepath.Join(dir, "diskyard.db"))
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	defer db.Close()
+	if err := db.QueryRow(`SELECT COUNT(*) FROM share_history WHERE share_name = 'busy'`).Scan(&n); err != nil {
+		t.Fatalf("count history: %v", err)
+	}
+	if n != 200 {
+		t.Fatalf("expected history pruned to 200 entries, got %d", n)
 	}
 }

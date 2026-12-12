@@ -25,9 +25,6 @@ type ShareHost interface {
 // the host. A disconnected client must not unlock the DB during an apply.
 func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*sql.Tx, domain.SystemConfig, []domain.Share) error) (domain.ApplyResult, error) {
 	var empty domain.ApplyResult
-	if err := s.migrateV4(ctx); err != nil {
-		return empty, err
-	}
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return empty, err

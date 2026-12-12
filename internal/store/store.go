@@ -153,7 +153,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateV2(ctx); err != nil {
 		return err
 	}
-	return s.migrateV3(ctx)
+	if err := s.migrateV3(ctx); err != nil {
+		return err
+	}
+	return s.migrateV4(ctx)
 }
 
 func (s *Store) migrateV3(ctx context.Context) error {

@@ -8,13 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"diskyard/internal/domain"
 )
 
 const ConfigBundleVersion = 1
+
+// maxShareHistoryPerShare bounds share_history growth; older revisions are pruned.
+const maxShareHistoryPerShare = 200
 
 type actorCtxKey struct{}
 
@@ -75,7 +80,7 @@ type sqlExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-// migrateV4 idempotently applies 004_share_history.sql.
+// migrateV4 idempotently applies 004_share_history.sql; called from migrate.
 func (s *Store) migrateV4(ctx context.Context) error {
 	var applied int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 4`).Scan(&applied); err == nil && applied > 0 {
@@ -97,9 +102,6 @@ func (s *Store) migrateV4(ctx context.Context) error {
 
 // RecordShareHistory persists a share revision snapshot to share_history.
 func (s *Store) RecordShareHistory(ctx context.Context, share domain.Share, action, actor string) error {
-	if err := s.migrateV4(ctx); err != nil {
-		return err
-	}
 	return s.recordShareHistoryTx(ctx, s.db, share, action, actor)
 }
 
@@ -124,16 +126,24 @@ func (s *Store) recordShareHistoryTx(ctx context.Context, exec sqlExecer, share 
 		 VALUES(?, ?, ?, ?, ?, ?)`,
 		share.Name, share.Revision, action, actor, string(snapBytes), nowUTC(),
 	)
+	if err != nil {
+		return err
+	}
+	_, err = exec.ExecContext(ctx,
+		`DELETE FROM share_history WHERE share_name = ? AND id NOT IN (
+		   SELECT id FROM share_history WHERE share_name = ? ORDER BY id DESC LIMIT ?)`,
+		share.Name, share.Name, maxShareHistoryPerShare,
+	)
 	return err
 }
 
 // ListShareHistory returns recent share history entries for shareName, newest first.
 func (s *Store) ListShareHistory(ctx context.Context, shareName string, limit int) ([]ShareHistoryEntry, error) {
-	if err := s.migrateV4(ctx); err != nil {
-		return nil, err
-	}
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 50
+	}
+	if limit > maxShareHistoryPerShare {
+		limit = maxShareHistoryPerShare
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, share_name, revision, action, actor, snapshot_json, created_at
@@ -161,9 +171,6 @@ func (s *Store) ListShareHistory(ctx context.Context, shareName string, limit in
 
 // GetShareHistoryEntry fetches a single share history record by ID.
 func (s *Store) GetShareHistoryEntry(ctx context.Context, id int64) (ShareHistoryEntry, error) {
-	if err := s.migrateV4(ctx); err != nil {
-		return ShareHistoryEntry{}, err
-	}
 	var e ShareHistoryEntry
 	var snapRaw string
 	err := s.db.QueryRowContext(ctx,
@@ -310,6 +317,9 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 		if err := sh.Validate(); err != nil {
 			return fmt.Errorf("share %q: %w", sh.Name, err)
 		}
+		if !pathInsideRoots(bundle.Config.ShareRoots, sh.Path) {
+			return fmt.Errorf("share %q path %q is outside the bundle's shareRoots", sh.Name, sh.Path)
+		}
 		key := strings.ToLower(sh.Name)
 		if shareNames[key] {
 			return fmt.Errorf("duplicate share %q in bundle", sh.Name)
@@ -323,6 +333,9 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 		}
 		if strings.TrimSpace(j.Kind) == "" {
 			return fmt.Errorf("job %q missing kind", j.Name)
+		}
+		if !domain.ShareNameRe.MatchString(j.ID) && strings.TrimSpace(j.ID) != "" {
+			return fmt.Errorf("job %q has invalid id %q", j.Name, j.ID)
 		}
 		if len(j.Spec) > 0 && !json.Valid(j.Spec) {
 			return fmt.Errorf("job %q has invalid JSON spec", j.Name)
@@ -381,28 +394,37 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 }
 
 // ImportConfigBundle validates and restores config, shares, jobs, alert routes,
-// remote mounts, and user links inside a single atomic SQLite transaction.
-func (s *Store) ImportConfigBundle(ctx context.Context, bundle ConfigBundle, actor string) (ImportBundleSummary, error) {
-	if err := ValidateConfigBundle(bundle); err != nil {
-		return ImportBundleSummary{}, err
+// remote mounts, and user links inside a single SQLite transaction, applying the
+// restored shares to host before committing. If the host rejects the shares the
+// prior host state is restored and nothing is committed.
+//
+// Host-local settings (generated Samba/NFS file paths and declarative mode) are
+// kept from the running system: a bundle must never redirect where root writes
+// configuration files.
+func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle ConfigBundle, actor string) (ImportBundleSummary, error) {
+	if host == nil {
+		return ImportBundleSummary{}, errors.New("config import requires a share host")
 	}
-	if err := s.migrateV4(ctx); err != nil {
+	if err := ValidateConfigBundle(bundle); err != nil {
 		return ImportBundleSummary{}, err
 	}
 	if strings.TrimSpace(actor) == "" {
 		actor = "system"
 	}
 
-	def := domain.DefaultConfig()
+	curCfg, err := s.GetConfig(ctx)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
 	cfg := bundle.Config
-	if cfg.SambaMain == "" {
-		cfg.SambaMain = def.SambaMain
-	}
-	if cfg.SambaInclude == "" {
-		cfg.SambaInclude = def.SambaInclude
-	}
-	if cfg.NFSExports == "" {
-		cfg.NFSExports = def.NFSExports
+	cfg.SambaMain = curCfg.SambaMain
+	cfg.SambaInclude = curCfg.SambaInclude
+	cfg.NFSExports = curCfg.NFSExports
+	cfg.Declarative = curCfg.Declarative
+	if cfg.OIDC != nil {
+		oidc := *cfg.OIDC
+		oidc.HasSecret = false
+		cfg.OIDC = &oidc
 	}
 	cfgRaw, err := json.Marshal(cfg)
 	if err != nil {
@@ -414,6 +436,11 @@ func (s *Store) ImportConfigBundle(ctx context.Context, bundle ConfigBundle, act
 		return ImportBundleSummary{}, err
 	}
 	defer tx.Rollback()
+
+	before, err := listShares(ctx, tx)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
 
 	now := nowUTC()
 
@@ -480,7 +507,8 @@ func (s *Store) ImportConfigBundle(ctx context.Context, bundle ConfigBundle, act
 		return ImportBundleSummary{}, err
 	}
 
-	// Pre-assign IDs and remove obsolete jobs first to avoid UNIQUE(name) collisions.
+	// Pre-assign IDs, remove obsolete jobs, and park surviving names so renames
+	// that swap names between jobs cannot trip UNIQUE(name).
 	preparedJobs := make([]domain.Job, len(bundle.Jobs))
 	for i, j := range bundle.Jobs {
 		if strings.TrimSpace(j.ID) == "" {
@@ -501,6 +529,9 @@ func (s *Store) ImportConfigBundle(ctx context.Context, bundle ConfigBundle, act
 				return ImportBundleSummary{}, fmt.Errorf("prune job %q: %w", oldID, err)
 			}
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET name = '__diskyard_import__:' || id`); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("stage job names: %w", err)
 	}
 	for _, j := range preparedJobs {
 		enabled := 0
@@ -576,8 +607,27 @@ func (s *Store) ImportConfigBundle(ctx context.Context, bundle ConfigBundle, act
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return ImportBundleSummary{}, err
+	}
+	next, err := listShares(ctx, tx)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
+	applyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if _, err := host.ApplyShares(applyCtx, cfg, next); err != nil {
+		restoreCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer stop()
+		if _, restoreErr := host.ApplyShares(restoreCtx, curCfg, before); restoreErr != nil {
+			return ImportBundleSummary{}, fmt.Errorf("apply imported shares: %w (restoring prior shares failed: %v)", err, restoreErr)
+		}
+		return ImportBundleSummary{}, fmt.Errorf("apply imported shares: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		_, repairErr := s.ApplyShares(context.WithoutCancel(ctx), host)
+		return ImportBundleSummary{}, errors.Join(err, repairErr)
 	}
 
 	return ImportBundleSummary{
@@ -593,14 +643,19 @@ func (s *Store) ImportConfigBundle(ctx context.Context, bundle ConfigBundle, act
 // HasConfigBackup reports whether a Diskyard config export has been performed.
 func (s *Store) HasConfigBackup(ctx context.Context) bool {
 	var count int
-	if err := s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM audit_log WHERE action = 'config.export' AND outcome = 'ok'`,
-	).Scan(&count); err == nil && count > 0 {
-		return true
-	}
-	var dummy string
-	if err := s.db.QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = 'last_config_export'`).Scan(&dummy); err == nil && dummy != "" {
-		return true
+	).Scan(&count)
+	return err == nil && count > 0
+}
+
+func pathInsideRoots(roots []string, p string) bool {
+	clean := filepath.Clean(p)
+	for _, r := range roots {
+		root := filepath.Clean(r)
+		if root == "/" || clean == root || strings.HasPrefix(clean, root+"/") {
+			return true
+		}
 	}
 	return false
 }

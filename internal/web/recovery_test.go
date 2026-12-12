@@ -159,6 +159,11 @@ func TestRecoveryEndpointsAndScopes(t *testing.T) {
 	if len(histOut.Entries) != 2 || histOut.Entries[0].Action != "update" || histOut.Entries[1].Action != "create" {
 		t.Fatalf("unexpected share history entries: %+v", histOut.Entries)
 	}
+	for _, e := range histOut.Entries {
+		if e.Actor == "" || e.Actor == "system" {
+			t.Fatalf("share history not attributed to the signed-in admin: %+v", e)
+		}
+	}
 
 	// Roll back to v1 using shares:write token.
 	v1ID := histOut.Entries[1].ID
@@ -354,6 +359,16 @@ func TestConfigExportImportHTTP(t *testing.T) {
 	cfg.ShareHost = "changed.example.org"
 	_ = st.SaveConfig(ctx, cfg)
 	_ = st.DeleteUserLink(ctx, "alice")
+
+	// A bundle with a job the engine rejects must fail before touching state.
+	badJobs := bundle
+	badJobs.Jobs = []domain.Job{{ID: "badjob", Name: "Bad", Kind: "backup.verify", Spec: json.RawMessage(`{"repo":"--evil"}`)}}
+	if r := doJSON(h, "POST", "/api/v1/config/import", badJobs, adminCookie, ""); r.Code != http.StatusBadRequest {
+		t.Fatalf("import with invalid job spec: got %d, want 400: %s", r.Code, r.Body.String())
+	}
+	if _, err := st.GetShare(ctx, "documents"); err == nil {
+		t.Fatal("rejected import must not restore shares")
+	}
 
 	// Import exported bundle -> restores everything and applies shares cleanly.
 	impRec := doJSON(h, "POST", "/api/v1/config/import", bundle, adminCookie, "")
