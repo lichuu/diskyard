@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"diskyard/internal/domain"
@@ -27,6 +28,14 @@ type Policy struct {
 	SambaMain    string   `json:"sambaMain"`
 	SambaInclude string   `json:"sambaInclude"`
 	NFSExports   string   `json:"nfsExports"`
+	// AllowBackupHooks lets backup jobs run commands before and after a
+	// backup, as root. Off unless root turns it on here: whoever could
+	// change a job could otherwise run anything as root.
+	AllowBackupHooks bool `json:"allowBackupHooks,omitempty"`
+	// AllowLVMSnapshots lets backup jobs snapshot any LVM volume and back
+	// it up, which reaches files outside shareRoots. Off unless root turns
+	// it on here.
+	AllowLVMSnapshots bool `json:"allowLVMSnapshots,omitempty"`
 }
 
 func DefaultPolicy() Policy {
@@ -78,6 +87,14 @@ type Server struct {
 	Host        driver.Host
 	AllowedUIDs map[uint32]bool // e.g. {0: true, _diskyardUID: true}
 	Policy      Policy          // Root-owned policy; overrides caller-supplied paths/roots.
+	// PolicyPath, when set, is read again for each backup that runs
+	// commands or snapshots LVM volumes, so turning those on or off in it
+	// needs no restart.
+	PolicyPath string
+	// snapMounts are the LVM snapshot mount folders this agent mounted and
+	// has not released: a backup may read them although they are outside
+	// shareRoots.
+	snapMounts sync.Map
 }
 
 func (s *Server) activePolicy() Policy {

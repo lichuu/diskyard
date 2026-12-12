@@ -20,6 +20,8 @@ type mockExtra struct {
 	bSnaps  []domain.BackupSnapshot
 	clients []domain.ConnectedClient
 	sources map[string]domain.SourceState
+	// backupHooks: commands before/after backups and LVM snapshots.
+	backupHooks *mockBackupHooks
 }
 
 func (m *MockHost) ensureExtra() *mockExtra {

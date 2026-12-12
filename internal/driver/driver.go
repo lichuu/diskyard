@@ -78,6 +78,18 @@ type Host interface {
 	RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
 	ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error)
 	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error)
+	// RunBackupHooks runs a backup job's commands before or after the
+	// backup, as root, one after another; the first that fails stops it.
+	RunBackupHooks(ctx context.Context, req domain.BackupHooksRequest, logOut io.Writer) error
+	// MountLVMSnapshots snapshots each volume, mounts the snapshot read-only
+	// and returns the folders to back up, in order. On an error some may be
+	// mounted: ReleaseLVMSnapshots removes them.
+	MountLVMSnapshots(ctx context.Context, jobID string, srcs []domain.LVMSnapshotSource, logOut io.Writer) ([]string, error)
+	// ReleaseLVMSnapshots unmounts and removes the job's snapshots of srcs,
+	// whether this run or a crashed one took them. A volume of that name that
+	// Diskyard did not take, or another mount on the folder, is reported and
+	// left alone.
+	ReleaseLVMSnapshots(ctx context.Context, jobID string, srcs []domain.LVMSnapshotSource, logOut io.Writer) error
 
 	// Backup verification & external backup freshness (run as root so
 	// root-owned 0700 local repositories are readable).

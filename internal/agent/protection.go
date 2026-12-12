@@ -35,6 +35,7 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/clients/disconnect", s.handleDisconnectClients)
 	mux.HandleFunc("POST /rpc/shares/import/inspect", s.handleInspectImport)
 	s.registerStorageRecoveryRPCs(mux)
+	s.registerBackupHookRPCs(mux)
 }
 
 type snapReq struct {
@@ -198,6 +199,9 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, p := range req.Paths {
+		if s.isSnapshotMount(p) {
+			continue
+		}
 		if err := s.checkPathInsidePolicy(p); err != nil {
 			writeRPCErr(w, http.StatusForbidden, err)
 			return
