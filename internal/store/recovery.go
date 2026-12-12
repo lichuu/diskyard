@@ -1,0 +1,612 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"diskyard/internal/domain"
+)
+
+const ConfigBundleVersion = 1
+
+type actorCtxKey struct{}
+
+// WithActor attaches the acting username/principal to ctx so automatic share
+// history recording in SaveShare/DeleteShare/ImportShares attributes changes.
+func WithActor(ctx context.Context, actor string) context.Context {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, actorCtxKey{}, actor)
+}
+
+func actorFromContext(ctx context.Context) string {
+	if a, ok := ctx.Value(actorCtxKey{}).(string); ok && a != "" {
+		return a
+	}
+	return "system"
+}
+
+// ShareHistoryEntry records one immutable version of a share configuration.
+type ShareHistoryEntry struct {
+	ID        int64        `json:"id"`
+	ShareName string       `json:"shareName"`
+	Revision  int64        `json:"revision"`
+	Action    string       `json:"action"` // create | update | delete | rollback | import
+	Actor     string       `json:"actor"`
+	Snapshot  domain.Share `json:"snapshot"`
+	CreatedAt string       `json:"createdAt"`
+}
+
+// ConfigBundle is a portable JSON backup of Diskyard configuration excluding
+// secret ciphertexts/plaintexts. RedactedSecrets lists which secret keys exist
+// so operators know which credentials must be re-entered on a fresh host.
+type ConfigBundle struct {
+	Version         int                  `json:"version"`
+	ExportedAt      string               `json:"exportedAt"`
+	Config          domain.SystemConfig  `json:"config"`
+	Shares          []domain.Share       `json:"shares"`
+	Jobs            []domain.Job         `json:"jobs"`
+	AlertRoutes     []domain.AlertRoute  `json:"alertRoutes"`
+	RemoteMounts    []domain.RemoteMount `json:"remoteMounts"`
+	UserLinks       map[string]string    `json:"userLinks"`
+	RedactedSecrets []string             `json:"redactedSecrets"`
+}
+
+// ImportBundleSummary reports the counts restored by ImportConfigBundle.
+type ImportBundleSummary struct {
+	Shares          int      `json:"shares"`
+	Jobs            int      `json:"jobs"`
+	AlertRoutes     int      `json:"alertRoutes"`
+	RemoteMounts    int      `json:"remoteMounts"`
+	UserLinks       int      `json:"userLinks"`
+	RedactedSecrets []string `json:"redactedSecrets,omitempty"`
+}
+
+type sqlExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+// migrateV4 idempotently applies 004_share_history.sql.
+func (s *Store) migrateV4(ctx context.Context) error {
+	var applied int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 4`).Scan(&applied); err == nil && applied > 0 {
+		return nil
+	}
+	sqlBytes, err := migrationsFS.ReadFile("migrations/004_share_history.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+		return fmt.Errorf("apply 004_share_history.sql: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(4, ?)`,
+		nowUTC(),
+	)
+	return err
+}
+
+// RecordShareHistory persists a share revision snapshot to share_history.
+func (s *Store) RecordShareHistory(ctx context.Context, share domain.Share, action, actor string) error {
+	if err := s.migrateV4(ctx); err != nil {
+		return err
+	}
+	return s.recordShareHistoryTx(ctx, s.db, share, action, actor)
+}
+
+func (s *Store) recordShareHistoryTx(ctx context.Context, exec sqlExecer, share domain.Share, action, actor string) error {
+	if strings.TrimSpace(share.Name) == "" {
+		return errors.New("share history requires share name")
+	}
+	action = strings.TrimSpace(action)
+	if action == "" {
+		action = "update"
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "system"
+	}
+	snapBytes, err := json.Marshal(share)
+	if err != nil {
+		return fmt.Errorf("marshal share history snapshot: %w", err)
+	}
+	_, err = exec.ExecContext(ctx,
+		`INSERT INTO share_history(share_name, revision, action, actor, snapshot_json, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?)`,
+		share.Name, share.Revision, action, actor, string(snapBytes), nowUTC(),
+	)
+	return err
+}
+
+// ListShareHistory returns recent share history entries for shareName, newest first.
+func (s *Store) ListShareHistory(ctx context.Context, shareName string, limit int) ([]ShareHistoryEntry, error) {
+	if err := s.migrateV4(ctx); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, share_name, revision, action, actor, snapshot_json, created_at
+		 FROM share_history WHERE share_name = ? ORDER BY id DESC LIMIT ?`,
+		shareName, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ShareHistoryEntry, 0)
+	for rows.Next() {
+		var e ShareHistoryEntry
+		var snapRaw string
+		if err := rows.Scan(&e.ID, &e.ShareName, &e.Revision, &e.Action, &e.Actor, &snapRaw, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(snapRaw), &e.Snapshot); err != nil {
+			return nil, fmt.Errorf("decode share history %d: %w", e.ID, err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// GetShareHistoryEntry fetches a single share history record by ID.
+func (s *Store) GetShareHistoryEntry(ctx context.Context, id int64) (ShareHistoryEntry, error) {
+	if err := s.migrateV4(ctx); err != nil {
+		return ShareHistoryEntry{}, err
+	}
+	var e ShareHistoryEntry
+	var snapRaw string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, share_name, revision, action, actor, snapshot_json, created_at
+		 FROM share_history WHERE id = ?`, id,
+	).Scan(&e.ID, &e.ShareName, &e.Revision, &e.Action, &e.Actor, &snapRaw, &e.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ShareHistoryEntry{}, ErrNotFound
+	}
+	if err != nil {
+		return ShareHistoryEntry{}, err
+	}
+	if err := json.Unmarshal([]byte(snapRaw), &e.Snapshot); err != nil {
+		return ShareHistoryEntry{}, fmt.Errorf("decode share history %d: %w", e.ID, err)
+	}
+	return e, nil
+}
+
+// RollbackShare restores a share to the definition stored in historyID, applies
+// the updated share set to host, and records a "rollback" entry in share_history.
+func (s *Store) RollbackShare(ctx context.Context, host ShareHost, shareName string, historyID int64, actor string) (domain.Share, domain.ApplyResult, error) {
+	entry, err := s.GetShareHistoryEntry(ctx, historyID)
+	if err != nil {
+		return domain.Share{}, domain.ApplyResult{}, err
+	}
+	if !strings.EqualFold(entry.ShareName, shareName) {
+		return domain.Share{}, domain.ApplyResult{}, ErrNotFound
+	}
+	var restored domain.Share
+	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
+		target := entry.Snapshot
+		create := true
+		for _, cur := range shares {
+			if strings.EqualFold(cur.Name, entry.ShareName) {
+				target.Name = cur.Name
+				target.ID = cur.ID
+				create = false
+				break
+			}
+		}
+		if create {
+			target.Name = entry.ShareName
+		}
+		if err := s.writeShare(ctx, tx, &target, create); err != nil {
+			return err
+		}
+		if err := s.recordShareHistoryTx(ctx, tx, target, "rollback", actor); err != nil {
+			return err
+		}
+		restored = target
+		return nil
+	})
+	if err != nil {
+		return domain.Share{}, res, err
+	}
+	return restored, res, nil
+}
+
+// ExportConfigBundle builds a portable JSON backup of system config, shares,
+// jobs, alert routes, remote mounts, and user links without exposing raw secrets.
+func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
+	cfg, err := s.GetConfig(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	shares, err := s.ListShares(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	jobs, err := s.ListJobs(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	for i := range jobs {
+		jobs[i].LastRun = nil
+	}
+	routes, err := s.ListAlertRoutes(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	mounts, err := s.ListRemoteMounts(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	for i := range mounts {
+		mounts[i].Mounted = false
+		mounts[i].Status = ""
+	}
+	links, err := s.ListUserLinks(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	if links == nil {
+		links = map[string]string{}
+	}
+
+	secretNames := make([]string, 0)
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM secrets ORDER BY name`)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return ConfigBundle{}, err
+		}
+		secretNames = append(secretNames, name)
+	}
+	if err := rows.Err(); err != nil {
+		return ConfigBundle{}, err
+	}
+	sort.Strings(secretNames)
+
+	return ConfigBundle{
+		Version:         ConfigBundleVersion,
+		ExportedAt:      nowUTC(),
+		Config:          cfg,
+		Shares:          shares,
+		Jobs:            jobs,
+		AlertRoutes:     routes,
+		RemoteMounts:    mounts,
+		UserLinks:       links,
+		RedactedSecrets: secretNames,
+	}, nil
+}
+
+// ValidateConfigBundle checks structural and domain validity before importing.
+func ValidateConfigBundle(bundle ConfigBundle) error {
+	if bundle.Version != ConfigBundleVersion {
+		return fmt.Errorf("unsupported config bundle version %d (want %d)", bundle.Version, ConfigBundleVersion)
+	}
+	if len(bundle.Config.ShareRoots) == 0 {
+		return errors.New("config bundle shareRoots cannot be empty")
+	}
+	for _, r := range bundle.Config.ShareRoots {
+		if err := domain.ValidateAbsPath(r); err != nil {
+			return fmt.Errorf("invalid shareRoot %q: %w", r, err)
+		}
+	}
+	shareNames := make(map[string]bool, len(bundle.Shares))
+	for i := range bundle.Shares {
+		sh := bundle.Shares[i]
+		if err := sh.Validate(); err != nil {
+			return fmt.Errorf("share %q: %w", sh.Name, err)
+		}
+		key := strings.ToLower(sh.Name)
+		if shareNames[key] {
+			return fmt.Errorf("duplicate share %q in bundle", sh.Name)
+		}
+		shareNames[key] = true
+	}
+	jobNames := make(map[string]bool, len(bundle.Jobs))
+	for _, j := range bundle.Jobs {
+		if strings.TrimSpace(j.Name) == "" {
+			return errors.New("job name required in bundle")
+		}
+		if strings.TrimSpace(j.Kind) == "" {
+			return fmt.Errorf("job %q missing kind", j.Name)
+		}
+		if len(j.Spec) > 0 && !json.Valid(j.Spec) {
+			return fmt.Errorf("job %q has invalid JSON spec", j.Name)
+		}
+		key := strings.ToLower(strings.TrimSpace(j.Name))
+		if jobNames[key] {
+			return fmt.Errorf("duplicate job %q in bundle", j.Name)
+		}
+		jobNames[key] = true
+	}
+	routeNames := make(map[string]bool, len(bundle.AlertRoutes))
+	for i := range bundle.AlertRoutes {
+		r := bundle.AlertRoutes[i]
+		if err := r.Validate(); err != nil {
+			return fmt.Errorf("alert route %q: %w", r.Name, err)
+		}
+		key := strings.ToLower(strings.TrimSpace(r.Name))
+		if routeNames[key] {
+			return fmt.Errorf("duplicate alert route %q in bundle", r.Name)
+		}
+		routeNames[key] = true
+	}
+	mountNames := make(map[string]bool, len(bundle.RemoteMounts))
+	mountPaths := make(map[string]bool, len(bundle.RemoteMounts))
+	for i := range bundle.RemoteMounts {
+		m := bundle.RemoteMounts[i]
+		if err := m.Validate(); err != nil {
+			return fmt.Errorf("remote mount %q: %w", m.Name, err)
+		}
+		nameKey := strings.ToLower(strings.TrimSpace(m.Name))
+		if mountNames[nameKey] {
+			return fmt.Errorf("duplicate remote mount %q in bundle", m.Name)
+		}
+		mountNames[nameKey] = true
+		if mountPaths[m.Mountpoint] {
+			return fmt.Errorf("duplicate remote mountpoint %q in bundle", m.Mountpoint)
+		}
+		mountPaths[m.Mountpoint] = true
+	}
+	seenEmails := make(map[string]bool, len(bundle.UserLinks))
+	for user, email := range bundle.UserLinks {
+		if !domain.UserNameRe.MatchString(user) {
+			return fmt.Errorf("invalid linked share user %q", user)
+		}
+		trimmedEmail := strings.TrimSpace(email)
+		if trimmedEmail == "" {
+			return fmt.Errorf("empty email for linked user %q", user)
+		}
+		emailKey := strings.ToLower(trimmedEmail)
+		if seenEmails[emailKey] {
+			return fmt.Errorf("duplicate linked email %q in bundle", trimmedEmail)
+		}
+		seenEmails[emailKey] = true
+	}
+	return nil
+}
+
+// ImportConfigBundle validates and restores config, shares, jobs, alert routes,
+// remote mounts, and user links inside a single atomic SQLite transaction.
+func (s *Store) ImportConfigBundle(ctx context.Context, bundle ConfigBundle, actor string) (ImportBundleSummary, error) {
+	if err := ValidateConfigBundle(bundle); err != nil {
+		return ImportBundleSummary{}, err
+	}
+	if err := s.migrateV4(ctx); err != nil {
+		return ImportBundleSummary{}, err
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "system"
+	}
+
+	def := domain.DefaultConfig()
+	cfg := bundle.Config
+	if cfg.SambaMain == "" {
+		cfg.SambaMain = def.SambaMain
+	}
+	if cfg.SambaInclude == "" {
+		cfg.SambaInclude = def.SambaInclude
+	}
+	if cfg.NFSExports == "" {
+		cfg.NFSExports = def.NFSExports
+	}
+	cfgRaw, err := json.Marshal(cfg)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
+
+	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
+	defer tx.Rollback()
+
+	now := nowUTC()
+
+	// 1. System config
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO config(key, value_json, revision, updated_at) VALUES('system', ?, 1, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, revision=revision+1, updated_at=excluded.updated_at`,
+		string(cfgRaw), now,
+	); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("import config: %w", err)
+	}
+
+	// 2. Shares (atomic replace + monotonic revisions + history entries)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM shares`); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("clear shares: %w", err)
+	}
+	for _, sh := range bundle.Shares {
+		smbRaw, err := json.Marshal(sh.SMB)
+		if err != nil {
+			return ImportBundleSummary{}, err
+		}
+		nfsRaw, err := json.Marshal(sh.NFS)
+		if err != nil {
+			return ImportBundleSummary{}, err
+		}
+		if strings.TrimSpace(sh.ID) == "" {
+			sh.ID = "sh_" + randHex8()
+		}
+		rev, err := s.nextShareRevTx(ctx, tx)
+		if err != nil {
+			return ImportBundleSummary{}, err
+		}
+		sh.Revision = rev
+		sh.UpdatedAt = now
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO shares(id, name, path, comment, smb_json, nfs_json, revision, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			sh.ID, sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), sh.Revision, sh.UpdatedAt,
+		); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import share %q: %w", sh.Name, err)
+		}
+		if err := s.recordShareHistoryTx(ctx, tx, sh, "import", actor); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("record history for share %q: %w", sh.Name, err)
+		}
+	}
+
+	// 3. Jobs (preserve job_runs for surviving IDs; remove jobs absent from bundle)
+	keepJobIDs := make(map[string]bool, len(bundle.Jobs))
+	existingRows, err := tx.QueryContext(ctx, `SELECT id FROM jobs`)
+	if err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("list existing jobs: %w", err)
+	}
+	var existingJobIDs []string
+	for existingRows.Next() {
+		var id string
+		if err := existingRows.Scan(&id); err != nil {
+			existingRows.Close()
+			return ImportBundleSummary{}, err
+		}
+		existingJobIDs = append(existingJobIDs, id)
+	}
+	existingRows.Close()
+	if err := existingRows.Err(); err != nil {
+		return ImportBundleSummary{}, err
+	}
+
+	// Pre-assign IDs and remove obsolete jobs first to avoid UNIQUE(name) collisions.
+	preparedJobs := make([]domain.Job, len(bundle.Jobs))
+	for i, j := range bundle.Jobs {
+		if strings.TrimSpace(j.ID) == "" {
+			j.ID = randHex8()
+		}
+		if j.CreatedAt == "" {
+			j.CreatedAt = now
+		}
+		if len(j.Spec) == 0 {
+			j.Spec = json.RawMessage("{}")
+		}
+		keepJobIDs[j.ID] = true
+		preparedJobs[i] = j
+	}
+	for _, oldID := range existingJobIDs {
+		if !keepJobIDs[oldID] {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, oldID); err != nil {
+				return ImportBundleSummary{}, fmt.Errorf("prune job %q: %w", oldID, err)
+			}
+		}
+	}
+	for _, j := range preparedJobs {
+		enabled := 0
+		if j.Enabled {
+			enabled = 1
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO jobs(id, name, kind, schedule, enabled, spec_json, created_at, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, schedule=excluded.schedule,
+			 enabled=excluded.enabled, spec_json=excluded.spec_json, updated_at=excluded.updated_at`,
+			j.ID, j.Name, j.Kind, j.Schedule, enabled, string(j.Spec), j.CreatedAt, now,
+		); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import job %q: %w", j.Name, err)
+		}
+	}
+
+	// 4. Alert routes
+	if _, err := tx.ExecContext(ctx, `DELETE FROM alert_routes`); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("clear alert routes: %w", err)
+	}
+	for _, r := range bundle.AlertRoutes {
+		if strings.TrimSpace(r.ID) == "" {
+			r.ID = randHex8()
+		}
+		if r.MinLevel == "" {
+			r.MinLevel = "warning"
+		}
+		enabled := 0
+		if r.Enabled {
+			enabled = 1
+		}
+		routeCfgRaw, _ := json.Marshal(r.Config)
+		if string(routeCfgRaw) == "null" || len(routeCfgRaw) == 0 {
+			routeCfgRaw = []byte("{}")
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO alert_routes(id, name, kind, enabled, endpoint, min_level, config_json, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.Name, r.Kind, enabled, r.Endpoint, r.MinLevel, string(routeCfgRaw), now,
+		); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import alert route %q: %w", r.Name, err)
+		}
+	}
+
+	// 5. Remote mounts
+	if _, err := tx.ExecContext(ctx, `DELETE FROM remote_mounts`); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("clear remote mounts: %w", err)
+	}
+	for _, m := range bundle.RemoteMounts {
+		if strings.TrimSpace(m.ID) == "" {
+			m.ID = randHex8()
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO remote_mounts(id, name, protocol, source, mountpoint, username, options, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			m.ID, m.Name, m.Protocol, m.Source, m.Mountpoint, m.Username, m.Options, now,
+		); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import remote mount %q: %w", m.Name, err)
+		}
+	}
+
+	// 6. User links
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_links`); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("clear user links: %w", err)
+	}
+	for user, email := range bundle.UserLinks {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO user_links(share_user, email, created_at) VALUES(?, ?, ?)`,
+			user, strings.TrimSpace(email), now,
+		); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import user link %q: %w", user, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return ImportBundleSummary{}, err
+	}
+
+	return ImportBundleSummary{
+		Shares:          len(bundle.Shares),
+		Jobs:            len(bundle.Jobs),
+		AlertRoutes:     len(bundle.AlertRoutes),
+		RemoteMounts:    len(bundle.RemoteMounts),
+		UserLinks:       len(bundle.UserLinks),
+		RedactedSecrets: bundle.RedactedSecrets,
+	}, nil
+}
+
+// HasConfigBackup reports whether a Diskyard config export has been performed.
+func (s *Store) HasConfigBackup(ctx context.Context) bool {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_log WHERE action = 'config.export' AND outcome = 'ok'`,
+	).Scan(&count); err == nil && count > 0 {
+		return true
+	}
+	var dummy string
+	if err := s.db.QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = 'last_config_export'`).Scan(&dummy); err == nil && dummy != "" {
+		return true
+	}
+	return false
+}
+
+func randHex8() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

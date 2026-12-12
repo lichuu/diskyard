@@ -25,6 +25,9 @@ type ShareHost interface {
 // the host. A disconnected client must not unlock the DB during an apply.
 func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*sql.Tx, domain.SystemConfig, []domain.Share) error) (domain.ApplyResult, error) {
 	var empty domain.ApplyResult
+	if err := s.migrateV4(ctx); err != nil {
+		return empty, err
+	}
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return empty, err
@@ -102,7 +105,14 @@ func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, 
 			sh.Name = cur.Name
 			warn = warn && !cur.SMB.TimeMachine
 		}
-		return s.writeShare(ctx, tx, &sh, create)
+		if err := s.writeShare(ctx, tx, &sh, create); err != nil {
+			return err
+		}
+		action := "update"
+		if create {
+			action = "create"
+		}
+		return s.recordShareHistoryTx(ctx, tx, sh, action, actorFromContext(ctx))
 	})
 	if err != nil {
 		return domain.Share{}, res, err
@@ -155,7 +165,8 @@ func (s *Store) writeShare(ctx context.Context, tx *sql.Tx, sh *domain.Share, cr
 
 func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share) (domain.ApplyResult, error) {
 	return s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
-		if _, err := currentShare(shares, sh); err != nil {
+		cur, err := currentShare(shares, sh)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name=?`, sh.Name); err != nil {
@@ -165,8 +176,10 @@ func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share
 		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,updated_at=? WHERE kind='backup.restic' AND json_extract(spec_json,'$.shareId')=?`, nowUTC(), sh.ID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE kind!='backup.restic' AND lower(json_extract(spec_json, '$.shareName'))=lower(?)`, sh.Name)
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE kind!='backup.restic' AND lower(json_extract(spec_json, '$.shareName'))=lower(?)`, sh.Name); err != nil {
+			return err
+		}
+		return s.recordShareHistoryTx(ctx, tx, cur, "delete", actorFromContext(ctx))
 	})
 }
 
@@ -182,6 +195,9 @@ func (s *Store) ImportShares(ctx context.Context, host ShareHost, names []string
 				continue
 			}
 			if err := s.writeShare(ctx, tx, &imp.Share, true); err != nil {
+				return err
+			}
+			if err := s.recordShareHistoryTx(ctx, tx, imp.Share, "import", actorFromContext(ctx)); err != nil {
 				return err
 			}
 			imported = append(imported, imp.Share.Name)
