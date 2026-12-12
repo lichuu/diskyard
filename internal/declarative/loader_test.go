@@ -1,0 +1,410 @@
+package declarative
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/store"
+)
+
+func openTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "diskyard.db"), filepath.Join(tmp, "master.key"))
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func sampleDeclarativeJSON(prune bool) string {
+	doc := DeclarativeFile{
+		Version: 1,
+		Prune:   prune,
+		Config: &domain.SystemConfig{
+			ShareRoots:   []string{"/srv", "/mnt/pool"},
+			ShareHost:    "nas.example.local",
+			PublicURL:    "https://nas.example.local",
+			SambaMain:    "/etc/samba/smb.conf",
+			SambaInclude: "/etc/samba/diskyard.conf",
+			NFSExports:   "/etc/exports.d/diskyard.exports",
+		},
+		Shares: []domain.Share{
+			{
+				Name:    "media",
+				Path:    "/srv/media",
+				Comment: "Movies and music",
+				SMB: domain.SMBConfig{
+					Enabled:              true,
+					Browseable:           true,
+					Access:               domain.AccessSecure,
+					Users:                map[string]string{"alice": domain.PermRW},
+					RecycleBin:           true,
+					RecycleRetentionDays: 30,
+				},
+				NFS: domain.NFSConfig{
+					Enabled: true,
+					Clients: []domain.NFSClient{{Host: "192.0.2.0/24", ReadOnly: true, Squash: domain.SquashRoot}},
+				},
+			},
+			{
+				Name:    "documents",
+				Path:    "/srv/documents",
+				Comment: "Household documents",
+				SMB: domain.SMBConfig{
+					Enabled:    true,
+					Browseable: true,
+					Access:     domain.AccessPrivate,
+					Users:      map[string]string{"alice": domain.PermRW, "bob": domain.PermRO},
+				},
+			},
+		},
+		Jobs: []domain.Job{
+			{
+				ID:       "job-snap-media",
+				Name:     "Daily Media Snapshot",
+				Kind:     "snap.create",
+				Schedule: "0 2 * * *",
+				Enabled:  true,
+				Spec:     json.RawMessage(`{"shareName":"media","prefix":"daily","keepCount":14}`),
+			},
+		},
+		AlertRoutes: []domain.AlertRoute{
+			{
+				ID:       "route-ntfy",
+				Name:     "Homelab Ntfy",
+				Kind:     "ntfy",
+				Enabled:  true,
+				Endpoint: "https://ntfy.sh/diskyard-test",
+				MinLevel: "warning",
+			},
+		},
+		RemoteMounts: []domain.RemoteMount{
+			{
+				ID:         "rm-archive",
+				Name:       "archive-nas",
+				Protocol:   "nfs",
+				Source:     "192.0.2.50:/srv/archive",
+				Mountpoint: "/mnt/remote/archive",
+			},
+		},
+	}
+	raw, _ := json.MarshalIndent(doc, "", "  ")
+	return string(raw)
+}
+
+func TestLoadFileValidationErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{
+			name:    "unsupported_version",
+			body:    `{"version": 2}`,
+			wantErr: "unsupported declarative version",
+		},
+		{
+			name:    "unknown_top_level_field",
+			body:    `{"version": 1, "bogus": true}`,
+			wantErr: "unknown field",
+		},
+		{
+			name:    "trailing_garbage",
+			body:    `{"version": 1} {"extra": true}`,
+			wantErr: "trailing",
+		},
+		{
+			name:    "invalid_config_share_root",
+			body:    `{"version": 1, "config": {"shareRoots": ["relative/path"]}}`,
+			wantErr: "shareRoots[0]",
+		},
+		{
+			name:    "empty_config_share_roots",
+			body:    `{"version": 1, "config": {"shareRoots": []}}`,
+			wantErr: "shareRoots cannot be empty",
+		},
+		{
+			name:    "invalid_public_url",
+			body:    `{"version": 1, "config": {"publicUrl": "ftp://nas.local"}}`,
+			wantErr: "publicUrl",
+		},
+		{
+			name:    "invalid_share_path",
+			body:    `{"version": 1, "shares": [{"name":"media","path":"relative","smb":{"enabled":true,"access":"public"}}]}`,
+			wantErr: "shares[0]",
+		},
+		{
+			name:    "duplicate_share_name_case_insensitive",
+			body:    `{"version": 1, "shares": [{"name":"Media","path":"/srv/a","smb":{"enabled":true,"access":"public"}},{"name":"media","path":"/srv/b","smb":{"enabled":true,"access":"public"}}]}`,
+			wantErr: "duplicate share name",
+		},
+		{
+			name:    "invalid_job_kind",
+			body:    `{"version": 1, "jobs": [{"id":"j1","name":"Bad","kind":"nope.kind","spec":{}}]}`,
+			wantErr: "unknown job kind",
+		},
+		{
+			name:    "invalid_job_cron",
+			body:    `{"version": 1, "jobs": [{"id":"j1","name":"BadCron","kind":"snap.create","schedule":"not-a-cron","spec":{"shareName":"media"}}]}`,
+			wantErr: "invalid cron",
+		},
+		{
+			name:    "job_missing_id",
+			body:    `{"version": 1, "jobs": [{"name":"NoID","kind":"snap.create","spec":{"shareName":"media"}}]}`,
+			wantErr: "id is required",
+		},
+		{
+			name:    "invalid_alert_route",
+			body:    `{"version": 1, "alertRoutes": [{"id":"r1","name":"Bad","kind":"pigeon","endpoint":"https://x"}]}`,
+			wantErr: "unsupported alert route kind",
+		},
+		{
+			name:    "invalid_remote_mount",
+			body:    `{"version": 1, "remoteMounts": [{"id":"m1","name":"bad","protocol":"ftp","source":"x","mountpoint":"/mnt/x"}]}`,
+			wantErr: "protocol must be smb or nfs",
+		},
+		{
+			name:    "duplicate_remote_mountpoint",
+			body:    `{"version": 1, "remoteMounts": [{"id":"m1","name":"a","protocol":"nfs","source":"h:/a","mountpoint":"/mnt/same"},{"id":"m2","name":"b","protocol":"nfs","source":"h:/b","mountpoint":"/mnt/same"}]}`,
+			wantErr: "duplicate mountpoint",
+		},
+	}
+
+	tmp := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(tmp, tc.name+".json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write file: %v", err)
+			}
+			_, err := LoadFile(p)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestApplyIdempotentAndDeclarativeLock(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	host := driver.NewMock()
+
+	declPath := filepath.Join(t.TempDir(), "diskyard.json")
+	if err := os.WriteFile(declPath, []byte(sampleDeclarativeJSON(false)), 0o600); err != nil {
+		t.Fatalf("write declarative file: %v", err)
+	}
+
+	// First Apply via ApplyDeclarativeFlag
+	sum1, err := ApplyDeclarativeFlag(ctx, declPath, st, host)
+	if err != nil {
+		t.Fatalf("ApplyDeclarativeFlag failed: %v", err)
+	}
+	if !sum1.ConfigUpdated || sum1.SharesCreated != 2 || sum1.SharesUpdated != 0 || sum1.SharesUnchanged != 0 {
+		t.Fatalf("unexpected first apply summary: %+v", sum1)
+	}
+	if sum1.JobsUpserted != 1 || sum1.AlertRoutesUpserted != 1 || sum1.RemoteMountsUpserted != 1 {
+		t.Fatalf("unexpected secondary upserts: %+v", sum1)
+	}
+
+	// Verify cfg.Declarative = true lock and merged config fields
+	cfg, err := st.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if !cfg.Declarative {
+		t.Fatalf("expected cfg.Declarative = true after Apply")
+	}
+	if cfg.ShareHost != "nas.example.local" || len(cfg.ShareRoots) != 2 {
+		t.Fatalf("unexpected applied config: %+v", cfg)
+	}
+
+	sharesBefore, err := st.ListShares(ctx)
+	if err != nil || len(sharesBefore) != 2 {
+		t.Fatalf("expected 2 shares, got %d (err=%v)", len(sharesBefore), err)
+	}
+
+	// Second Apply with identical file MUST be completely idempotent (no revision bumps, 0 created/updated).
+	sum2, err := ApplyDeclarativeFlag(ctx, declPath, st, host)
+	if err != nil {
+		t.Fatalf("second ApplyDeclarativeFlag failed: %v", err)
+	}
+	if sum2.ConfigUpdated {
+		t.Fatalf("expected ConfigUpdated=false on idempotent re-apply")
+	}
+	if sum2.SharesCreated != 0 || sum2.SharesUpdated != 0 || sum2.SharesUnchanged != 2 {
+		t.Fatalf("expected 2 unchanged shares on re-apply, got %+v", sum2)
+	}
+
+	sharesAfter, err := st.ListShares(ctx)
+	if err != nil {
+		t.Fatalf("ListShares: %v", err)
+	}
+	for i := range sharesBefore {
+		if sharesBefore[i].ID != sharesAfter[i].ID || sharesBefore[i].Revision != sharesAfter[i].Revision {
+			t.Fatalf("share %s changed on idempotent apply: before=%+v after=%+v", sharesBefore[i].Name, sharesBefore[i], sharesAfter[i])
+		}
+	}
+
+	// Modify one share and re-apply: only that share updates, preserving ID and incrementing revision.
+	decl, err := LoadFile(declPath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	decl.Shares[0].Comment = "Updated media description"
+	sum3, err := Apply(ctx, st, host, decl)
+	if err != nil {
+		t.Fatalf("third Apply failed: %v", err)
+	}
+	if sum3.SharesUpdated != 1 || sum3.SharesUnchanged != 1 || sum3.SharesCreated != 0 {
+		t.Fatalf("expected 1 updated and 1 unchanged share, got %+v", sum3)
+	}
+	media, err := st.GetShare(ctx, "media")
+	if err != nil {
+		t.Fatalf("GetShare(media): %v", err)
+	}
+	if media.Comment != "Updated media description" {
+		t.Fatalf("expected updated comment, got %q", media.Comment)
+	}
+}
+
+func TestApplyPruningAndNonPruning(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	host := driver.NewMock()
+
+	// Seed pre-existing undeclared share, job, alert route, and remote mount.
+	extraShare := domain.Share{
+		Name: "legacy",
+		Path: "/srv/backups",
+		SMB:  domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+	}
+	if _, _, err := st.SaveShare(ctx, host, extraShare, true); err != nil {
+		t.Fatalf("seed legacy share: %v", err)
+	}
+	if err := st.UpsertJob(ctx, domain.Job{
+		ID:       "job-legacy",
+		Name:     "Legacy Scrub",
+		Kind:     "maint.scrub",
+		Schedule: "0 5 * * 0",
+		Enabled:  true,
+		Spec:     json.RawMessage(`{"kind":"zfs","pool":"tank"}`),
+	}); err != nil {
+		t.Fatalf("seed legacy job: %v", err)
+	}
+	if err := st.UpsertAlertRoute(ctx, domain.AlertRoute{
+		ID:       "route-legacy",
+		Name:     "Legacy Webhook",
+		Kind:     "webhook",
+		Enabled:  true,
+		Endpoint: "https://example.com/hook",
+		MinLevel: "warning",
+	}, ""); err != nil {
+		t.Fatalf("seed legacy route: %v", err)
+	}
+	if err := st.UpsertRemoteMount(ctx, domain.RemoteMount{
+		ID:         "rm-legacy",
+		Name:       "legacy-mount",
+		Protocol:   "nfs",
+		Source:     "192.0.2.9:/srv/old",
+		Mountpoint: "/mnt/remote/legacy",
+	}); err != nil {
+		t.Fatalf("seed legacy mount: %v", err)
+	}
+
+	// 1. Apply with prune: false keeps all pre-existing resources.
+	declNoPrune, err := Parse([]byte(sampleDeclarativeJSON(false)))
+	if err != nil {
+		t.Fatalf("Parse(prune=false): %v", err)
+	}
+	sumNoPrune, err := Apply(ctx, st, host, declNoPrune)
+	if err != nil {
+		t.Fatalf("Apply(prune=false): %v", err)
+	}
+	if sumNoPrune.SharesPruned != 0 || sumNoPrune.JobsPruned != 0 || sumNoPrune.AlertRoutesPruned != 0 {
+		t.Fatalf("expected 0 pruned when prune=false, got %+v", sumNoPrune)
+	}
+	shares, _ := st.ListShares(ctx)
+	if len(shares) != 3 {
+		t.Fatalf("expected 3 shares (2 declared + 1 legacy), got %d", len(shares))
+	}
+
+	// 2. Apply with prune: true removes undeclared share, job, alert route, and remote mount.
+	declPrune, err := Parse([]byte(sampleDeclarativeJSON(true)))
+	if err != nil {
+		t.Fatalf("Parse(prune=true): %v", err)
+	}
+	sumPrune, err := Apply(ctx, st, host, declPrune)
+	if err != nil {
+		t.Fatalf("Apply(prune=true): %v", err)
+	}
+	if sumPrune.SharesPruned != 1 || sumPrune.JobsPruned != 1 || sumPrune.AlertRoutesPruned != 1 || sumPrune.RemoteMountsPruned != 1 {
+		t.Fatalf("expected 1 pruned of each resource type, got %+v", sumPrune)
+	}
+	shares, _ = st.ListShares(ctx)
+	if len(shares) != 2 {
+		t.Fatalf("expected 2 shares after prune, got %d", len(shares))
+	}
+	if _, err := st.GetShare(ctx, "legacy"); err != store.ErrNotFound {
+		t.Fatalf("expected legacy share to be pruned, got err=%v", err)
+	}
+	jobsList, _ := st.ListJobs(ctx)
+	if len(jobsList) != 1 || jobsList[0].ID != "job-snap-media" {
+		t.Fatalf("expected only declared job after prune, got %+v", jobsList)
+	}
+	routes, _ := st.ListAlertRoutes(ctx)
+	if len(routes) != 1 || routes[0].ID != "route-ntfy" {
+		t.Fatalf("expected only declared alert route after prune, got %+v", routes)
+	}
+	mounts, _ := st.ListRemoteMounts(ctx)
+	if len(mounts) != 1 || mounts[0].ID != "rm-archive" {
+		t.Fatalf("expected only declared remote mount after prune, got %+v", mounts)
+	}
+}
+
+func TestApplyDeclarativeFlagEmptyPathNoOpAndInvalidDoesNotTouchStore(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	host := driver.NewMock()
+
+	// Empty path is a clean no-op and does NOT lock Declarative=true.
+	sum, err := ApplyDeclarativeFlag(ctx, "", st, host)
+	if err != nil {
+		t.Fatalf("empty path should be no-op, got %v", err)
+	}
+	if sum.ConfigUpdated || sum.SharesCreated != 0 {
+		t.Fatalf("expected zero summary for empty path, got %+v", sum)
+	}
+	cfg, _ := st.GetConfig(ctx)
+	if cfg.Declarative {
+		t.Fatalf("empty path must not set Declarative=true")
+	}
+
+	// Invalid file fails before touching SQLite.
+	badPath := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(badPath, []byte(`{"version":1,"shares":[{"name":"ok","path":"/srv/ok","smb":{"enabled":true,"access":"public"}},{"name":"bad","path":"not-abs","smb":{"enabled":true,"access":"public"}}]}`), 0o600); err != nil {
+		t.Fatalf("write bad file: %v", err)
+	}
+	if _, err := ApplyDeclarativeFlag(ctx, badPath, st, host); err == nil {
+		t.Fatalf("expected validation error for bad declarative file")
+	}
+	shares, _ := st.ListShares(ctx)
+	if len(shares) != 0 {
+		t.Fatalf("invalid declarative file must not touch SQLite; found %d shares", len(shares))
+	}
+	cfg, _ = st.GetConfig(ctx)
+	if cfg.Declarative {
+		t.Fatalf("invalid declarative file must not flip Declarative=true")
+	}
+}
