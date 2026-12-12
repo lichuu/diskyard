@@ -1110,6 +1110,7 @@ func (c *inventoryCache) inspect(ctx context.Context, p storageProbe, extra func
 				}
 				if sout, _, scode, serr := p.run(ctx, "zpool", "status", "-P", pool.Name); serr == nil && scode == 0 {
 					rep.Problems = append(rep.Problems, parseZPoolStatus(&pool, sout)...)
+					pool.Activity = zpoolActivity(sout)
 				}
 				rep.Pools = append(rep.Pools, pool)
 			}
@@ -1127,6 +1128,10 @@ func (c *inventoryCache) inspect(ctx context.Context, p storageProbe, extra func
 					md.SizeBytes, md.UsedBytes, md.FreeBytes = size, used, free
 				}
 			}
+			md.Activity = mdActivity(func(f string) string {
+				b, _ := p.readFile("/sys/block/" + md.Name + "/md/" + f)
+				return string(b)
+			})
 			if md.LastScrub == "" {
 				action, _ := p.readFile("/sys/block/" + md.Name + "/md/last_sync_action")
 				mism, _ := p.readFile("/sys/block/" + md.Name + "/md/mismatch_cnt")
@@ -1197,6 +1202,17 @@ func (c *inventoryCache) inspect(ctx context.Context, p storageProbe, extra func
 				}
 				if sout, _, scode, serr := p.run(ctx, "btrfs", "scrub", "status", bp.Mountpoint); serr == nil && scode == 0 {
 					probs = append(probs, applyBtrfsScrubStatus(bp, sout, now)...)
+					bp.Activity = btrfsScrubActivity(sout)
+				}
+				if bp.Activity == nil {
+					if rout, _, _, rerr := p.run(ctx, "btrfs", "replace", "status", "-1", bp.Mountpoint); rerr == nil {
+						bp.Activity = btrfsReplaceActivity(rout)
+					}
+				}
+				if bp.Activity == nil {
+					if bout, _, _, berr := p.run(ctx, "btrfs", "balance", "status", bp.Mountpoint); berr == nil {
+						bp.Activity = btrfsBalanceActivity(bout)
+					}
 				}
 			}
 			c.mu.Lock()

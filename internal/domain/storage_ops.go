@@ -1,0 +1,138 @@
+package domain
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// StorageOperation is a confirmed storage plan that diskyardd carries out in
+// its own time, not inside the request that confirmed it: a closed browser,
+// a proxy timeout or a restart of the web service does not stop it.
+type StorageOperation struct {
+	ID      string `json:"id"`
+	Action  string `json:"action"`
+	Kind    string `json:"kind"`
+	Pool    string `json:"pool,omitempty"`
+	Summary string `json:"summary"`
+	// Devices are the disks the operation writes to or takes from a pool.
+	Devices []string `json:"devices,omitempty"`
+	// Status: running | ok | failed | stopped | interrupted.
+	Status     string `json:"status"`
+	StartedAt  string `json:"startedAt"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+	// Step is what the running step does; StepIndex counts from 1.
+	Step      string `json:"step,omitempty"`
+	StepIndex int    `json:"stepIndex,omitempty"`
+	StepCount int    `json:"stepCount"`
+	// Progress of the running step, as the tool or the kernel reports it.
+	Progress *Progress `json:"progress,omitempty"`
+	// Result says what the operation found or why it failed.
+	Result string `json:"result,omitempty"`
+	// Log is the operation's output (the end of it when it is long); only
+	// filled when one operation is read.
+	Log string `json:"log,omitempty"`
+	// Steps are the plan's steps, for diskyardd to carry on after it restarts.
+	Steps []StorageStep `json:"steps,omitempty"`
+}
+
+// Progress is how far a long storage task has got.
+type Progress struct {
+	// Percent done, 0 to 100; nil when the tool does not say.
+	Percent *float64 `json:"percent,omitempty"`
+	// ETA is the time left in the tool's words ("1h 12m").
+	ETA string `json:"eta,omitempty"`
+	// Detail is a short line in plain words ("12.3 GiB of 40 GiB checked").
+	Detail string `json:"detail,omitempty"`
+}
+
+// PoolActivity is work the kernel or the pool's tool is doing on a pool now:
+// a scrub, a resilver, an md resync, recovery, check or reshape, a Btrfs
+// balance or device replace. It is read from the machine every time, so it is
+// right after Diskyard restarts.
+type PoolActivity struct {
+	// What: scrub | resilver | resync | recovery | check | repair | reshape |
+	// balance | replace.
+	What string `json:"what"`
+	Progress
+}
+
+// Label is the activity in plain words with its progress, e.g.
+// "Scrub: 45.6% done, 1h 2m left".
+func (a PoolActivity) Label() string {
+	names := map[string]string{"scrub": "Scrub", "resilver": "Resilver", "resync": "Resync", "recovery": "Rebuild",
+		"check": "Check", "repair": "Repair", "reshape": "Reshape", "balance": "Balance", "replace": "Disk replace"}
+	s := names[a.What]
+	if s == "" {
+		s = a.What
+	}
+	var parts []string
+	if a.Percent != nil {
+		parts = append(parts, fmt.Sprintf("%.1f%% done", *a.Percent))
+	}
+	if a.ETA != "" {
+		parts = append(parts, a.ETA+" left")
+	}
+	if len(parts) == 0 {
+		return s + " running"
+	}
+	return s + ": " + strings.Join(parts, ", ")
+}
+
+// StorageOpTarget names the pool and disks a plan works on, for refusing a
+// second operation on them while one runs.
+func StorageOpTarget(req StorageOpRequest) (pool string, devices []string) {
+	devices = append(append([]string(nil), req.Devices...), req.ParityDevices...)
+	if req.Action != "remove_disk" && strings.HasPrefix(req.TargetMember, "/dev/") {
+		devices = append(devices, req.TargetMember)
+	}
+	return poolKey(req.Kind, req.Pool), devices
+}
+
+// poolKey: one key per pool. A SnapRAID array and the mergerfs pools over its
+// disks share disks and /etc/snapraid.conf, so they count as one.
+func poolKey(kind, pool string) string {
+	switch kind {
+	case "snapraid", "mergerfs":
+		return "array"
+	case "disk", "":
+		return ""
+	}
+	return kind + ":" + pool
+}
+
+// StorageOpConflict returns, in plain words, why op can't start while the
+// running operations run: they work on the same pool or the same disk.
+// devName maps a device path to the disk's kernel name, so a by-id path and
+// /dev/sdb are the same disk.
+func StorageOpConflict(running []StorageOperation, req StorageOpRequest, devName func(string) string) string {
+	pool, devs := StorageOpTarget(req)
+	if devName == nil {
+		devName = filepath.Base
+	}
+	mine := map[string]bool{}
+	for _, d := range devs {
+		mine[devName(d)] = true
+	}
+	for _, o := range running {
+		if o.Status != "running" {
+			continue
+		}
+		busy := ""
+		if p := poolKey(o.Kind, o.Pool); pool != "" && p == pool {
+			busy = "pool " + o.Pool
+			if o.Pool == "" || p == "array" {
+				busy = "the SnapRAID array"
+			}
+		}
+		for _, d := range o.Devices {
+			if busy == "" && mine[devName(d)] {
+				busy = "disk " + d
+			}
+		}
+		if busy != "" {
+			return fmt.Sprintf("%s is busy: %q is running (started %s). Wait for it to finish or stop it first.", busy, o.Summary, o.StartedAt)
+		}
+	}
+	return ""
+}

@@ -265,6 +265,7 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 	mux.HandleFunc("POST /rpc/storage/inspect", s.handleInspectStorage)
 	mux.HandleFunc("POST /rpc/storage/plan", s.handlePlanStorage)
 	mux.HandleFunc("POST /rpc/storage/execute", s.handleExecuteStorage)
+	s.registerStorageOpRPCs(mux)
 	mux.HandleFunc("POST /rpc/recycle/prune", s.handlePruneRecycle)
 	s.registerProtectionRPCs(mux)
 

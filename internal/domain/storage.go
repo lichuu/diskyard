@@ -140,19 +140,22 @@ func sentence(parts []string) string {
 
 // Pool describes a ZFS pool, Btrfs filesystem, mdadm array, LVM VG, SnapRAID array, or mergerfs pool.
 type Pool struct {
-	Kind       string       `json:"kind"` // zfs | btrfs | mdadm | lvm | snapraid | mergerfs
-	Name       string       `json:"name"`
-	State      string       `json:"state"` // online | degraded | faulted | scrubbing
-	Mountpoint string       `json:"mountpoint,omitempty"`
-	SizeBytes  int64        `json:"sizeBytes"`
-	UsedBytes  int64        `json:"usedBytes"`
-	FreeBytes  int64        `json:"freeBytes"`
-	Layout     string       `json:"layout,omitempty"` // mirror | raidz1 | raidz2 | raid1 | linear | parity | union
-	LastScrub  string       `json:"lastScrub,omitempty"`
-	Members    []PoolMember `json:"members"`
-	CanScrub   bool         `json:"canScrub"`
-	CanSync    bool         `json:"canSync,omitempty"`
-	CanModify  bool         `json:"canModify"`
+	Kind       string `json:"kind"` // zfs | btrfs | mdadm | lvm | snapraid | mergerfs
+	Name       string `json:"name"`
+	State      string `json:"state"` // online | degraded | faulted | scrubbing
+	Mountpoint string `json:"mountpoint,omitempty"`
+	SizeBytes  int64  `json:"sizeBytes"`
+	UsedBytes  int64  `json:"usedBytes"`
+	FreeBytes  int64  `json:"freeBytes"`
+	Layout     string `json:"layout,omitempty"` // mirror | raidz1 | raidz2 | raid1 | linear | parity | union
+	LastScrub  string `json:"lastScrub,omitempty"`
+	// Activity is a scrub, resilver, resync or similar running now, read
+	// from the machine.
+	Activity  *PoolActivity `json:"activity,omitempty"`
+	Members   []PoolMember  `json:"members"`
+	CanScrub  bool          `json:"canScrub"`
+	CanSync   bool          `json:"canSync,omitempty"`
+	CanModify bool          `json:"canModify"`
 }
 
 // PoolMember is one disk/vdev inside a pool.

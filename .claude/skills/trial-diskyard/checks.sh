@@ -28,11 +28,28 @@ api() {
     curl -sS --fail-with-body -X "$m" -H "Authorization: Bearer $KEY" "$B$p"
   fi
 }
-# plan JSON: plans a storage operation, confirms it and runs it.
-plan() {
-  local p
+# start_plan JSON: plans a storage operation, confirms it and prints the id
+# of the operation it started on the server.
+start_plan() {
+  local p r
   p=$(api POST /api/v1/storage/plan "$1") || { echo "$p"; return 1; }
-  api POST /api/v1/storage/execute "$(echo "$p" | jq '{planId, confirmPhrase}')"
+  r=$(api POST /api/v1/storage/execute "$(echo "$p" | jq '{planId, confirmPhrase}')") || { echo "$r"; return 1; }
+  echo "$r" | jq -re '.operation | select(.status == "running") | .id'
+}
+# op ID [JQ]: the storage operation, or JQ applied to it.
+op() { api GET "/api/v1/storage/operations/$1" | jq -e "${2:-.}"; }
+# plan JSON: plans a storage operation, confirms it and waits for it to end;
+# prints its result and output, fails unless it ended ok.
+plan() {
+  local id st="" i
+  id=$(start_plan "$1") || { echo "$id"; return 1; }
+  for i in $(seq 3600); do
+    st=$(op "$id" -r .status) || return 1
+    [ "$st" = running ] || break
+    sleep 1
+  done
+  op "$id" -r '"\(.status): \(.result // "")\n\(.log // "")"'
+  [ "$st" = ok ]
 }
 # dev N: the device path of the Nth extra disk.
 dev() { lsblk -dno PATH,SERIAL | awk -v s="DYTRIAL$1" '$2 == s { print $1 }'; }
@@ -82,7 +99,7 @@ blank() {
     [ -z "$out" ] || { echo "$d still has signatures where its first partition was:"; echo "$out" | head -4; return 1; }
   done
 }
-export -f api plan dev wait_for smb del_share run_job blank
+export -f api start_plan op plan dev wait_for smb del_share run_job blank
 
 section "install"
 export DEBIAN_FRONTEND=noninteractive
@@ -162,14 +179,15 @@ check "a deleted file goes to the recycle bin" bash -c 'smb docs "alice%$PW" "de
 check "write a file that was last changed years ago" bash -c 'smb docs "alice%$PW" "put /etc/hostname old.txt" && touch -d "2020-01-01 00:00:00" /srv/docs/old.txt'
 check "delete it over SMB" bash -c 'smb docs "alice%$PW" "del old.txt" && ! test -e /srv/docs/old.txt && find /srv/docs/.recycle -name old.txt | grep -q .'
 note "in the bin: $(find /srv/docs/.recycle -name old.txt -exec stat -c 'changed %y, read %x' {} +)"
-prune=$(api POST /api/v1/jobs '{"name":"Empty the docs bin","kind":"recycle.prune","enabled":true,"spec":{"shareName":"docs","olderThanDays":14}}' | jq -r .id)
+# Turning on the bin with 14 days to keep made the job that empties it.
+prune=$(api GET /api/v1/jobs | jq -r '.jobs[] | select(.kind == "recycle.prune" and (.id | startswith("recycle-bin-")) and .spec.shareName == "docs") | .id')
+check "the share's bin got its own scheduled job, keeping 14 days" bash -c 'api GET /api/v1/jobs | jq -e --arg j "$0" ".jobs[] | select(.id == \$j) | .enabled and .schedule != \"\" and .spec.olderThanDays == 14"' "$prune"
 job "run the job that empties the bin" "$prune"
 check "a file deleted today is still in the bin" bash -c 'find /srv/docs/.recycle -name old.txt | grep -q .'
 check "the job removed nothing" bash -c 'echo "$0" | grep -q "Removed 0 "' "$summary"
 find /srv/docs/.recycle -name old.txt -exec touch -d "15 days ago" {} +
 job "run it again, as if 15 days had passed for that file" "$prune"
 check "the file deleted 15 days ago is gone, the one deleted today is not" bash -c '! find /srv/docs/.recycle -name old.txt | grep -q . && find /srv/docs/.recycle -name h.txt | grep -q . && echo "$0" | grep -q "Removed 1 "' "$summary"
-api DELETE "/api/v1/jobs/$prune" >/dev/null 2>&1
 check "an old revision is refused" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "{\"name\":\"docs\",\"path\":\"/srv/docs\",\"revision\":0,\"smb\":{\"enabled\":true,\"browseable\":true,\"access\":\"public\",\"recycleBin\":false,\"timeMachine\":false,\"windowsAcls\":false,\"audit\":false},\"nfs\":{\"enabled\":false}}" $B/api/v1/shares/docs)" = 409'
 (sleep 8 | smbclient //127.0.0.1/docs -U "alice%$PW" >/dev/null 2>&1 &)
 clients() { api GET /api/v1/clients | jq -e '[.. | objects | select(.protocol? == "smb" and .share? == "docs" and .username? == "alice")] | length > 0'; }
@@ -407,6 +425,34 @@ check "the array exists" bash -c 'grep -q "^md100 : active raid1" /proc/mdstat'
 check "it is on the Storage page" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"mdadm\" and .name == \"md100\" and (.members | length) == 2)"'
 check "its disks are in use by it and no longer offered" wait_for 10 bash -c 'for d in "$D1" "$D2"; do disk "$d" ".available == false and (.inUseBy | test(\"mdadm array md100\"))" >/dev/null || exit 1; done'
 check "the new array is mounted" mountpoint -q /mnt/md100
+check "the finished create is listed with its result" bash -c 'api GET /api/v1/storage/operations | jq -e ".operations[] | select(.pool == \"md100\" and .action == \"create_pool\") | .status == \"ok\" and .finishedAt != null"'
+# Long operations run on the server, outside the request, and the kernel's
+# own work (resync, check) is read back from the kernel. Slowed down so the
+# checks see it running.
+md_speed() { echo "$1" > /sys/block/md100/md/sync_speed_max; }
+md_idle() { test "$(cat /sys/block/md100/md/sync_action)" = idle; }
+export -f md_idle
+md_speed 2000
+if ! md_idle; then
+  check "the Storage page shows the resync with its progress" wait_for 15 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"md100\") | .activity.what == \"resync\" and .activity.percent >= 0"'
+  refuse "a scrub is refused while the array resyncs" api POST /api/v1/storage/plan '{"action":"scrub_pool","kind":"mdadm","pool":"md100"}'
+  check "restart diskyard-web and diskyardd during the resync" systemctl restart diskyardd diskyard-web
+  check "the resync is still shown, read from the kernel" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"md100\") | .activity.what == \"resync\""'
+else
+  note "the resync ended before it could be watched"
+fi
+md_speed system
+check "the resync finishes" wait_for 900 md_idle
+md_speed 2000
+chk=$(start_plan '{"action":"scrub_pool","kind":"mdadm","pool":"md100"}')
+check "a check starts and returns while it runs" test -n "$chk"
+check "the running check is listed with its progress" wait_for 20 op "$chk" '.status == "running" and .progress.percent >= 0'
+refuse "a second check on the same array is refused" api POST /api/v1/storage/plan '{"action":"scrub_pool","kind":"mdadm","pool":"md100"}'
+check "restart diskyardd during the check" systemctl restart diskyardd
+check "the check is still followed after the restart" wait_for 20 op "$chk" '.status == "running" and .progress.percent >= 0'
+check "stopping it ends it as stopped" bash -c 'api POST "/api/v1/storage/operations/$0/stop" | jq -e ".status == \"stopped\""' "$chk"
+check "the kernel stopped checking" wait_for 10 md_idle
+md_speed system
 refuse "a mounted array member cannot be wiped" api POST /api/v1/storage/plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
 check "unmount the array before stopping it" umount /mnt/md100
 check "stop the array" mdadm --stop /dev/md100

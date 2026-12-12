@@ -12,6 +12,10 @@ ExecStart=/usr/local/bin/diskyardd --socket /run/diskyard/agent.sock --allow-use
 Restart=on-failure
 RuntimeDirectory=diskyard
 RuntimeDirectoryMode=0750
+# The record of storage operations (scrubs, syncs, rebuilds) that runs on
+# after diskyard-web restarts: /var/lib/diskyardd.
+StateDirectory=diskyardd
+StateDirectoryMode=0700
 
 # No HTTP listener and no untrusted browser input parsing.
 # Communicates solely over /run/diskyard/agent.sock with SO_PEERCRED UID verification,

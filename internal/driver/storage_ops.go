@@ -1,0 +1,474 @@
+package driver
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"diskyard/internal/domain"
+)
+
+// A confirmed storage plan runs here, in diskyardd, not in the request that
+// confirmed it. The record of each operation (what runs, how far it got, its
+// result and output) is kept in memory and, on a real machine, in a file, so
+// it outlives the web service and is still there after diskyardd restarts.
+// Only one operation at a time may work on a pool or a disk.
+
+// storageOpLogMax bounds the output kept per operation: its last part.
+const storageOpLogMax = 64 << 10
+
+// storageOpsKept is how many finished operations are remembered.
+const storageOpsKept = 30
+
+// ErrStorageOpNotFound: no operation has that id.
+var ErrStorageOpNotFound = errors.New("no such storage operation")
+
+// opHooks is how a host carries out and watches the steps of an operation.
+type opHooks struct {
+	// run carries out one step; it returns when the step is done or ctx is
+	// cancelled.
+	run func(ctx context.Context, op opRef, step domain.StorageStep, log io.Writer) error
+	// stop undoes what a cancelled step set going (step.Cancel).
+	stop func(op opRef, step domain.StorageStep, log io.Writer)
+	// progress reads how far a running step has got; log is its output so far.
+	progress func(ctx context.Context, op opRef, step domain.StorageStep, log string) *domain.Progress
+	// resumable reports whether a step that was running when diskyardd
+	// stopped can be watched again: one that waits for work the kernel goes
+	// on doing by itself.
+	resumable func(step domain.StorageStep) bool
+	// finished is called once an operation ends.
+	finished func(op domain.StorageOperation, ref opRef, err error)
+	// devName maps a device path to the disk's kernel name.
+	devName func(string) string
+}
+
+type storageOperations struct {
+	hooks opHooks
+	file  string // "" keeps the records in memory only
+	poll  time.Duration
+	now   func() time.Time
+
+	startMu sync.Mutex // one start at a time, so two can't both pass the conflict check
+	mu      sync.Mutex
+	ops     []*opState
+}
+
+// opRef is what hooks get to know about the operation a step belongs to.
+type opRef struct {
+	ID   string
+	Req  domain.StorageOpRequest
+	Plan domain.StoragePlan
+}
+
+type opState struct {
+	op     domain.StorageOperation
+	req    domain.StorageOpRequest
+	plan   domain.StoragePlan
+	log    tailLog
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (o *opState) ref() opRef { return opRef{ID: o.op.ID, Req: o.req, Plan: o.plan} }
+
+// tailLog keeps the last storageOpLogMax bytes written to it.
+type tailLog struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (l *tailLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf = append(l.buf, p...)
+	if over := len(l.buf) - storageOpLogMax; over > 0 {
+		l.buf = append([]byte(nil), l.buf[over:]...)
+	}
+	return len(p), nil
+}
+
+func (l *tailLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return string(l.buf)
+}
+
+func newStorageOperations(hooks opHooks, file string) *storageOperations {
+	s := &storageOperations{hooks: hooks, file: file, poll: 2 * time.Second, now: time.Now}
+	s.load()
+	return s
+}
+
+func (s *storageOperations) stamp() string { return s.now().UTC().Format(time.RFC3339) }
+
+// running lists the operations in progress.
+func (s *storageOperations) running() []domain.StorageOperation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []domain.StorageOperation
+	for _, o := range s.ops {
+		if o.op.Status == "running" {
+			out = append(out, o.op)
+		}
+	}
+	return out
+}
+
+// conflict says why a request can't start now, "" when it can.
+func (s *storageOperations) conflict(req domain.StorageOpRequest) string {
+	return domain.StorageOpConflict(s.running(), req, s.hooks.devName)
+}
+
+// start begins a confirmed plan. take hands out the plan (once); it is called
+// only after the request was checked against the operations that run, so a
+// refused request leaves the plan to be confirmed again later.
+func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), take func() (domain.StoragePlan, domain.StorageOpRequest, error)) (domain.StorageOperation, error) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	req, err := peek()
+	if err != nil {
+		return domain.StorageOperation{}, err
+	}
+	if why := s.conflict(req); why != "" {
+		return domain.StorageOperation{}, errors.New(why)
+	}
+	plan, req, err := take()
+	if err != nil {
+		return domain.StorageOperation{}, err
+	}
+	_, devs := domain.StorageOpTarget(req)
+	idb := make([]byte, 8)
+	_, _ = rand.Read(idb)
+	o := &opState{
+		op: domain.StorageOperation{
+			ID: hex.EncodeToString(idb), Action: plan.Action, Kind: plan.Kind, Pool: plan.Pool, Summary: plan.Summary,
+			Devices: devs, Status: "running", StartedAt: s.stamp(), StepCount: len(plan.Steps), Steps: plan.Steps,
+		},
+		req: req, plan: plan,
+	}
+	s.mu.Lock()
+	s.ops = append(s.ops, o)
+	s.mu.Unlock()
+	s.launch(o, 0)
+	return s.view(o, false), nil
+}
+
+// launch runs the operation's steps from step from on.
+func (s *storageOperations) launch(o *opState, from int) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	o.cancel = cancel
+	o.done = make(chan struct{})
+	s.mu.Unlock()
+	s.save()
+	go func() {
+		defer close(o.done)
+		defer cancel()
+		err := s.runSteps(ctx, o, from)
+		s.mu.Lock()
+		o.op.FinishedAt = s.stamp()
+		o.op.Progress = nil
+		switch {
+		case err == nil:
+			o.op.Status = "ok"
+			if o.op.Result == "" {
+				o.op.Result = "Done"
+			}
+		case ctx.Err() != nil:
+			o.op.Status = "stopped"
+			o.op.Result = "Stopped at step " + fmt.Sprint(o.op.StepIndex) + ": " + o.op.Step
+		default:
+			o.op.Status = "failed"
+			o.op.Result = err.Error()
+		}
+		_, _ = fmt.Fprintf(&o.log, "[%s] %s: %s\n", o.op.FinishedAt, o.op.Status, o.op.Result)
+		op := o.op
+		s.mu.Unlock()
+		s.save()
+		if s.hooks.finished != nil {
+			s.hooks.finished(op, o.ref(), err)
+		}
+	}()
+}
+
+func (s *storageOperations) runSteps(ctx context.Context, o *opState, from int) error {
+	res := &resultWriter{w: &o.log}
+	for i := from; i < len(o.op.Steps); i++ {
+		step := o.op.Steps[i]
+		s.mu.Lock()
+		o.op.Step, o.op.StepIndex, o.op.Progress = step.Description, i+1, nil
+		id := o.ref()
+		s.mu.Unlock()
+		s.save()
+		stopWatch := s.watch(ctx, o, step)
+		err := s.hooks.run(ctx, id, step, res)
+		stopWatch()
+		if r := res.last(); r != "" {
+			s.mu.Lock()
+			o.op.Result = r
+			s.mu.Unlock()
+		}
+		if err != nil && ctx.Err() != nil && len(step.Cancel) > 0 && s.hooks.stop != nil {
+			s.hooks.stop(id, step, &o.log)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("stopped: %w", ctx.Err())
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// watch updates the operation's progress while a step runs, and saves the
+// record now and then so its output survives a restart.
+func (s *storageOperations) watch(ctx context.Context, o *opState, step domain.StorageStep) func() {
+	if s.hooks.progress == nil {
+		return func() {}
+	}
+	wctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(s.poll)
+		defer t.Stop()
+		saved := s.now()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case <-t.C:
+			}
+			p := s.hooks.progress(wctx, o.ref(), step, o.log.String())
+			if wctx.Err() != nil {
+				return
+			}
+			s.mu.Lock()
+			if p != nil {
+				o.op.Progress = p
+			}
+			s.mu.Unlock()
+			if s.now().Sub(saved) > 30*time.Second {
+				s.save()
+				saved = s.now()
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+// resultWriter passes output through and keeps its last "Result: " line,
+// which says what a scrub or check found.
+type resultWriter struct {
+	w       io.Writer
+	mu      sync.Mutex
+	partial []byte
+	result  string
+}
+
+func (r *resultWriter) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	r.partial = append(r.partial, p...)
+	for {
+		i := strings.IndexAny(string(r.partial), "\r\n")
+		if i < 0 {
+			break
+		}
+		if v, ok := strings.CutPrefix(string(r.partial[:i]), "Result: "); ok {
+			r.result = v
+		}
+		r.partial = r.partial[i+1:]
+	}
+	if len(r.partial) > 4096 {
+		r.partial = r.partial[len(r.partial)-4096:]
+	}
+	r.mu.Unlock()
+	return r.w.Write(p)
+}
+
+func (r *resultWriter) last() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.result
+}
+
+func (s *storageOperations) find(id string) *opState {
+	for _, o := range s.ops {
+		if o.op.ID == id {
+			return o
+		}
+	}
+	return nil
+}
+
+// view copies an operation for a caller, with its output when full.
+func (s *storageOperations) view(o *opState, full bool) domain.StorageOperation {
+	s.mu.Lock()
+	op := o.op
+	s.mu.Unlock()
+	if p := op.Progress; p != nil {
+		cp := *p
+		op.Progress = &cp
+	}
+	op.Devices = append([]string(nil), op.Devices...)
+	if full {
+		op.Log = o.log.String()
+		op.Steps = append([]domain.StorageStep(nil), op.Steps...)
+	} else {
+		op.Steps = nil
+	}
+	return op
+}
+
+// list returns the operations, newest first, without their output.
+func (s *storageOperations) list() []domain.StorageOperation {
+	s.mu.Lock()
+	ops := append([]*opState(nil), s.ops...)
+	s.mu.Unlock()
+	out := make([]domain.StorageOperation, 0, len(ops))
+	for i := len(ops) - 1; i >= 0; i-- {
+		out = append(out, s.view(ops[i], false))
+	}
+	return out
+}
+
+func (s *storageOperations) get(id string) (domain.StorageOperation, error) {
+	s.mu.Lock()
+	o := s.find(id)
+	s.mu.Unlock()
+	if o == nil {
+		return domain.StorageOperation{}, ErrStorageOpNotFound
+	}
+	return s.view(o, true), nil
+}
+
+// stop stops a running operation and waits (up to a minute) for it to end.
+func (s *storageOperations) stop(id string) (domain.StorageOperation, error) {
+	s.mu.Lock()
+	o := s.find(id)
+	if o == nil {
+		s.mu.Unlock()
+		return domain.StorageOperation{}, ErrStorageOpNotFound
+	}
+	if o.op.Status != "running" || o.cancel == nil {
+		s.mu.Unlock()
+		return s.view(o, true), fmt.Errorf("%q is not running", o.op.Summary)
+	}
+	cancel, done := o.cancel, o.done
+	s.mu.Unlock()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+	}
+	return s.view(o, true), nil
+}
+
+// wait blocks until the operation ends or ctx is done; when ctx is done
+// first, it stops the operation.
+func (s *storageOperations) wait(ctx context.Context, id string) (domain.StorageOperation, error) {
+	s.mu.Lock()
+	o := s.find(id)
+	s.mu.Unlock()
+	if o == nil {
+		return domain.StorageOperation{}, ErrStorageOpNotFound
+	}
+	select {
+	case <-o.done:
+	case <-ctx.Done():
+		_, _ = s.stop(id)
+	}
+	return s.view(o, true), nil
+}
+
+// --- the record on disk ---
+
+type savedOp struct {
+	domain.StorageOperation
+	Req domain.StorageOpRequest `json:"req"`
+}
+
+func (s *storageOperations) save() {
+	if s.file == "" {
+		return
+	}
+	s.mu.Lock()
+	// Forget the oldest finished operations beyond storageOpsKept.
+	finished := 0
+	for i := len(s.ops) - 1; i >= 0; i-- {
+		if s.ops[i].op.Status == "running" {
+			continue
+		}
+		finished++
+		if finished > storageOpsKept {
+			s.ops = append(s.ops[:i], s.ops[i+1:]...)
+		}
+	}
+	recs := make([]savedOp, 0, len(s.ops))
+	for _, o := range s.ops {
+		op := o.op
+		op.Log = o.log.String()
+		recs = append(recs, savedOp{StorageOperation: op, Req: o.req})
+	}
+	s.mu.Unlock()
+	raw, err := json.Marshal(recs)
+	if err == nil {
+		_ = writeAtomic(s.file, raw, 0o600)
+	}
+}
+
+// load reads the record left by the last run of diskyardd. An operation that
+// was running then is watched again when its step only waits for the kernel
+// (a scrub, check, resync or reshape goes on by itself); any other was cut
+// short and is marked interrupted.
+func (s *storageOperations) load() {
+	if s.file == "" {
+		return
+	}
+	raw, err := os.ReadFile(s.file)
+	if err != nil {
+		return
+	}
+	var recs []savedOp
+	if json.Unmarshal(raw, &recs) != nil {
+		return
+	}
+	var resume []*opState
+	for _, r := range recs {
+		o := &opState{op: r.StorageOperation, req: r.Req, done: make(chan struct{})}
+		_, _ = o.log.Write([]byte(o.op.Log))
+		o.op.Log = ""
+		if o.op.Status == "running" {
+			i := o.op.StepIndex - 1
+			if i >= 0 && i < len(o.op.Steps) && s.hooks.resumable != nil && s.hooks.resumable(o.op.Steps[i]) {
+				_, _ = fmt.Fprintf(&o.log, "[%s] diskyardd restarted; watching %q again\n", s.stamp(), o.op.Step)
+				resume = append(resume, o)
+			} else {
+				o.op.Status = "interrupted"
+				o.op.FinishedAt = s.stamp()
+				o.op.Progress = nil
+				o.op.Result = fmt.Sprintf("diskyardd stopped during step %d (%s). Check the pool, then plan the operation again if it is still needed.", o.op.StepIndex, o.op.Step)
+				_, _ = fmt.Fprintf(&o.log, "[%s] interrupted: %s\n", o.op.FinishedAt, o.op.Result)
+				close(o.done)
+			}
+		} else {
+			close(o.done)
+		}
+		s.ops = append(s.ops, o)
+	}
+	for _, o := range resume {
+		s.launch(o, o.op.StepIndex-1)
+	}
+	if len(resume) == 0 {
+		s.save()
+	}
+}

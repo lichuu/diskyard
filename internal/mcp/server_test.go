@@ -458,8 +458,22 @@ func TestExecuteStoragePlanConfirmPhraseEnforcement(t *testing.T) {
 		"planId":        plan.PlanID,
 		"confirmPhrase": plan.ConfirmPhrase,
 	})
-	if okExec.Error != nil || okExec.Result.IsError || !strings.Contains(okExec.Result.Content[0].Text, "Storage plan completed") {
-		t.Fatalf("expected execute_storage_plan success, got %+v", okExec)
+	if okExec.Error != nil || okExec.Result.IsError || !strings.Contains(okExec.Result.Content[0].Text, `"status": "running"`) {
+		t.Fatalf("expected execute_storage_plan to start the operation, got %+v", okExec)
+	}
+	// The operation runs in the background; it is listed until it ends.
+	for i := 0; ; i++ {
+		ops := callToolHTTP(t, srv, stor, "get_storage_operations", nil)
+		if ops.Error != nil || ops.Result.IsError {
+			t.Fatalf("get_storage_operations: %+v", ops)
+		}
+		if strings.Contains(ops.Result.Content[0].Text, `"status": "ok"`) {
+			break
+		}
+		if i > 100 {
+			t.Fatalf("the operation did not finish: %s", ops.Result.Content[0].Text)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	// Verify pool now exists via inspect_storage

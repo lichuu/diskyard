@@ -402,29 +402,6 @@ func (e linuxStorageEnv) SnapRAIDSyncReady() error {
 // check or reshape.
 var storagePollInterval = 5 * time.Second
 
-// runStoragePlan carries out a plan's steps in order, stopping at the first
-// that fails. When ctx is cancelled it stops what the running step set going
-// (a scrub, a check) before it returns.
-func runStoragePlan(ctx context.Context, plan domain.StoragePlan, logOut io.Writer) error {
-	if logOut == nil {
-		logOut = io.Discard
-	}
-	for _, step := range plan.Steps {
-		err := runStorageStep(ctx, step, logOut)
-		if err != nil && ctx.Err() != nil && len(step.Cancel) > 0 {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			_, stderr, code, serr := runTool(stopCtx, step.Cancel[0], step.Cancel[1:], "")
-			cancel()
-			_, _ = fmt.Fprintf(logOut, "Cancelled: $ %s (exit %d) %s %v\n", strings.Join(step.Cancel, " "), code, strings.TrimSpace(stderr), serr)
-			return fmt.Errorf("cancelled: %w", ctx.Err())
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writer) error {
 	if step.Op == "" {
 		if step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {

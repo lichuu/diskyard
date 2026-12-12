@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,12 +18,16 @@ type mockStorage struct {
 	plans    *storagePlans
 	files    map[string]string
 	exported []domain.Pool
+	ops      *storageOperations
+	kernel   map[string]*mockWork // work running on a pool, by kind:pool
+	opTime   time.Duration        // how long one long task takes
 }
 
 func (m *MockHost) ensureStorage() *mockStorage {
 	if m.storage == nil {
 		m.storage = &mockStorage{
-			plans: newStoragePlans(),
+			opTime: mockStorageOpTime,
+			plans:  newStoragePlans(),
 			files: map[string]string{
 				fstabPath: "UUID=8d1f0c2e-5b7a-4c1e-9f3d-2a6b4c8e0f11 /mnt/disk1 ext4 defaults,nofail 0 2\n" +
 					"UUID=3e9a7b5c-1d2f-4a6e-8b0c-9f1e2d3c4b5a /mnt/disk2 ext4 defaults,nofail 0 2\n" +
@@ -47,6 +50,7 @@ type mockStorageEnv struct {
 	files    map[string]string
 	folders  map[string]bool
 	exported []domain.Pool
+	activity map[string]*domain.PoolActivity
 }
 
 func cloneBlockTree(src []blockDev) []blockDev {
@@ -73,6 +77,12 @@ func (m *MockHost) storageEnv() mockStorageEnv {
 		files:    map[string]string{},
 		folders:  map[string]bool{},
 		exported: slices.Clone(st.exported),
+		activity: map[string]*domain.PoolActivity{},
+	}
+	for _, p := range m.pools {
+		if a := m.activityLocked(p.Kind, p.Name); a != nil {
+			e.activity[p.Kind+":"+p.Name] = a
+		}
 	}
 	for k, v := range m.byID {
 		e.byID[k] = v
@@ -319,41 +329,6 @@ func (m *MockHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest)
 	st := m.ensureStorage()
 	m.mu.Unlock()
 	return st.plans.make(env, req)
-}
-
-func (m *MockHost) ExecuteStoragePlan(_ context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	st := m.ensureStorage()
-	sp, err := st.plans.takeStored(m.storageEnv(), req)
-	if err != nil {
-		return err
-	}
-	if logOut == nil {
-		logOut = io.Discard
-	}
-	for _, step := range sp.plan.Steps {
-		if step.Op == "" {
-			_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
-			continue
-		}
-		_, _ = fmt.Fprintf(logOut, "→ %s\n", step.Description)
-		switch step.Op {
-		case "append", "remove", "replace":
-			text, err := editText(st.files[step.File], step)
-			if err != nil {
-				return err
-			}
-			st.files[step.File] = text
-		case "mkdir":
-			m.folders[step.File] = domain.FolderPerms{Path: step.File, Owner: "root", Group: "root", Mode: "0755", ACLSupport: true, ACL: []domain.ACLEntry{}, DefaultACL: []domain.ACLEntry{}}
-		case "await", "result":
-			_, _ = fmt.Fprintln(logOut, "Result: no errors found")
-		}
-	}
-	m.applyStoragePlan(sp.req, sp.plan)
-	_, _ = fmt.Fprintln(logOut, "✓ Storage plan completed successfully.")
-	return nil
 }
 
 func (m *MockHost) treeIndex(path string) int {

@@ -807,6 +807,10 @@ func (s *Server) registerShareOps(api huma.API) {
 		}
 		s.audit(ctx, p, action, saved.Name, "ok", saved.Path)
 		s.Events.Publish("shares")
+		// The job that empties the share's recycle bin follows its setting.
+		if s.Jobs != nil && s.Jobs.SyncRecycleJobs(context.WithoutCancel(ctx)) == nil {
+			s.Events.Publish("jobs")
+		}
 		out := &ShareOut{}
 		out.Body.Share = saved
 		out.Body.Warnings = res.Warnings
@@ -875,6 +879,7 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, shareError(err)
 		}
+		_ = s.Jobs.SyncRecycleJobs(context.WithoutCancel(ctx))
 		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
 			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
 		}
@@ -1164,35 +1169,37 @@ func (s *Server) registerStorageOps(api huma.API) {
 		OperationID: "executeStoragePlan",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/storage/execute",
-		Summary:     "Execute a previously generated storage plan after typed confirmation",
+		Summary:     "Start a previously generated storage plan after typed confirmation; it runs in the background",
 		Tags:        []string{"Storage"},
 	}, func(ctx context.Context, in *struct{ Body domain.ExecutePlanRequest }) (*struct {
 		Body struct {
-			OK  bool   `json:"ok"`
-			Log string `json:"log"`
+			OK        bool                    `json:"ok"`
+			Operation domain.StorageOperation `json:"operation"`
 		}
 	}, error) {
 		p, err := requireScope(ctx, "storage:write")
 		if err != nil {
 			return nil, err
 		}
-		var buf bytes.Buffer
-		if err := s.Host.ExecuteStoragePlan(ctx, in.Body, &buf); err != nil {
+		op, err := s.Host.StartStoragePlan(ctx, in.Body)
+		if err != nil {
 			s.audit(ctx, p, "storage.execute", in.Body.PlanID, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		s.audit(ctx, p, "storage.execute", in.Body.PlanID, "ok", in.Body.ConfirmPhrase)
+		s.audit(ctx, p, "storage.execute", in.Body.PlanID, "ok", in.Body.ConfirmPhrase+": started "+op.ID)
 		s.Events.Publish("storage")
 		out := &struct {
 			Body struct {
-				OK  bool   `json:"ok"`
-				Log string `json:"log"`
+				OK        bool                    `json:"ok"`
+				Operation domain.StorageOperation `json:"operation"`
 			}
 		}{}
 		out.Body.OK = true
-		out.Body.Log = buf.String()
+		out.Body.Operation = op
 		return out, nil
 	})
+
+	s.registerStorageOperationOps(api)
 }
 
 // --- Unified Job Engine ---

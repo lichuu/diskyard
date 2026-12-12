@@ -53,8 +53,16 @@ func TestStoragePlanAPIRefusesUnsafePlans(t *testing.T) {
 	if !fstab || plan.ExpiresAt == "" {
 		t.Fatalf("plan does not persist the mount or never expires: %+v", plan)
 	}
-	if rec := doJSON(h, "POST", "/api/v1/storage/execute", domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: plan.ConfirmPhrase}, nil, tok); rec.Code != http.StatusOK {
+	rec = doJSON(h, "POST", "/api/v1/storage/execute", domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: plan.ConfirmPhrase}, nil, tok)
+	if rec.Code != http.StatusOK {
 		t.Fatalf("execute: %d %s", rec.Code, rec.Body.String())
+	}
+	var started struct {
+		Operation domain.StorageOperation `json:"operation"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &started)
+	if op := waitOp(t, h, tok, started.Operation.ID); op.Status != "ok" {
+		t.Fatalf("create: %+v", op)
 	}
 	rec = doJSON(h, "GET", "/api/v1/storage", nil, nil, tok)
 	var rep domain.StorageReport

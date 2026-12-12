@@ -504,6 +504,8 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 		return fmt.Errorf("start job engine: %w", err)
 	}
 	defer jobEng.Stop()
+	// A share's recycle bin with a retention is emptied by a job kept for it.
+	go jobEng.KeepRecycleJobs(ctx, time.Minute)
 
 	metricsCol.Start(ctx)
 	defer metricsCol.Stop()

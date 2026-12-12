@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"diskyard/internal/domain"
@@ -39,6 +39,9 @@ type LinuxHost struct {
 	plans    *storagePlans
 	inv      inventoryCache
 	snapraid snapRAIDStatusCache
+	opsFile  string
+	opsOnce  sync.Once
+	ops      *storageOperations
 }
 
 func NewLinux() *LinuxHost {
@@ -496,20 +499,6 @@ func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpReque
 	return h.plans.make(linuxStorageEnv{ctx: ctx}, req)
 }
 
-// ExecuteStoragePlan runs a confirmed plan, after checking that it is still
-// what the machine would be planned to do now. It returns when the work is
-// done (a scrub or check included) or ctx is cancelled, which stops it.
-func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {
-	plan, err := h.plans.take(linuxStorageEnv{ctx: ctx}, req)
-	if err != nil {
-		return err
-	}
-	if plan.Kind == "snapraid" {
-		defer h.snapraid.invalidate()
-	}
-	return runStoragePlan(ctx, plan, logOut)
-}
-
 // PruneRecycleBin removes files that have been inside <sharePath>/.recycle
 // for more than olderThanDays. A file's time in the bin counts from its
 // modification time, which Samba sets when it moves the file there
@@ -521,28 +510,7 @@ func (h *LinuxHost) PruneRecycleBin(_ context.Context, roots []string, sharePath
 	if olderThanDays <= 0 {
 		return 0, nil
 	}
-	recycleDir := filepath.Join(sharePath, ".recycle")
-	if !fileExists(recycleDir) {
-		return 0, nil
-	}
-	cutoff := time.Now().Add(-time.Duration(olderThanDays) * 24 * time.Hour)
-	removed := 0
-	err := filepath.WalkDir(recycleDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		if info.ModTime().Before(cutoff) {
-			if os.Remove(p) == nil {
-				removed++
-			}
-		}
-		return nil
-	})
-	return removed, err
+	return pruneRecycleBin(roots, sharePath, time.Now().Add(-time.Duration(olderThanDays)*24*time.Hour))
 }
 
 // --- Helpers ---
