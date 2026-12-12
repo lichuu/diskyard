@@ -13,8 +13,34 @@ permissions:
   contents: read
 
 jobs:
+  govulncheck:
+    name: Go vulnerability scan (govulncheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Known vulnerabilities in reachable Go code
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  npm-audit:
+    name: npm vulnerability scan (npm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Known vulnerabilities in npm dependencies
+        working-directory: ui
+        run: npm audit --audit-level=moderate
+
   verify:
     runs-on: ubuntu-latest
+    env:
+      VERSION: 2.0.0-dev
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,26 +55,32 @@ jobs:
           go vet ./...
           test -z "$(gofmt -l cmd internal)"
           go test -race -count=1 ./...
-      - name: Known vulnerabilities in reachable Go code
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Export OpenAPI 3.1, generate TS client, check, test & build UI
         run: |
           go run ./cmd/diskyard openapi > ui/openapi.json
           cd ui && npm ci --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build
-      - name: Known vulnerabilities in npm dependencies
-        run: cd ui && npm audit --audit-level=moderate
-      - name: Build static binaries
+      - name: Build static amd64 binaries
         run: |
           mkdir -p bin
-          CGO_ENABLED=0 go build -trimpath -o bin/diskyard ./cmd/diskyard
-          CGO_ENABLED=0 go build -trimpath -o bin/diskyardd ./cmd/diskyardd
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o bin/diskyard ./cmd/diskyard
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o bin/diskyardd ./cmd/diskyardd
+      - name: Build amd64 Debian package
+        run: bash packaging/deb/build.sh --version "${VERSION}" --arch amd64 --bin-dir bin --out-dir dist
       - name: Browser regression tests against the built console
         working-directory: ui
         run: |
           npx playwright install --with-deps chromium
           npm run test:browser
-      - name: Real Debian container integration test (Samba, restic, rclone, SO_PEERCRED)
+      - name: Real Debian container tests (clean .deb install, V1 upgrade, integration, removal)
         run: |
+          bash test/deb_clean_install.sh "dist/diskyard_${VERSION}_amd64.deb"
           bash test/v1_upgrade_test.sh
           bash test/integration.sh
           bash test/package_removal.sh
+      - name: Upload verified amd64 Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: diskyard-amd64-deb
+          path: dist/diskyard_${{ env.VERSION }}_amd64.deb
+          if-no-files-found: error
+          retention-days: 14

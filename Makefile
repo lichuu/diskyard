@@ -9,7 +9,7 @@ GO     := $(DOCKER) $(IMAGE) go
 VERSION ?= 2.0.0-dev
 ARCH    ?= amd64
 
-.PHONY: tidy build test vet vuln openapi ui dev integration package package-arch check
+.PHONY: tidy build test vet vuln openapi ui dev integration package package-test package-arch check
 
 .dev/gocache:
 	mkdir -p .dev/gocache .dev/gomodcache
@@ -46,18 +46,11 @@ integration: build
 	bash test/package_removal.sh
 
 package: ui build
-	rm -rf dist/deb
-	mkdir -p dist/deb/DEBIAN dist/deb/usr/local/bin dist/deb/lib/systemd/system dist/deb/etc/diskyard
-	sed -e 's/^Architecture:.*/Architecture: $(ARCH)/' -e 's/^Version:.*/Version: $(VERSION)/' packaging/deb/control > dist/deb/DEBIAN/control
-	cp packaging/deb/conffiles dist/deb/DEBIAN/conffiles
-	cp packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm dist/deb/DEBIAN/
-	chmod 0755 dist/deb/DEBIAN/postinst dist/deb/DEBIAN/prerm dist/deb/DEBIAN/postrm
-	cp bin/diskyard bin/diskyardd dist/deb/usr/local/bin/
-	cp packaging/diskyardd.service packaging/diskyard-web.service dist/deb/lib/systemd/system/
-	cp packaging/diskyard.env packaging/agent.json dist/deb/etc/diskyard/
-	chmod 0644 dist/deb/etc/diskyard/diskyard.env dist/deb/etc/diskyard/agent.json
-	$(DOCKER) $(IMAGE) dpkg-deb --root-owner-group --build dist/deb dist/diskyard_$(VERSION)_$(ARCH).deb
-	rm -rf dist/deb
+	mkdir -p dist
+	$(DOCKER) $(IMAGE) bash packaging/deb/build.sh --version "$(VERSION)" --arch "$(ARCH)" --bin-dir bin --out-dir dist
+
+package-test: package
+	bash test/deb_clean_install.sh "dist/diskyard_$(VERSION)_$(ARCH).deb"
 
 # Build an Arch Linux package (.pkg.tar.*) via packaging/arch/PKGBUILD.
 # Requires `makepkg` on an Arch Linux host or container; pass ARCH=arm64 on aarch64.
