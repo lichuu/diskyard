@@ -1524,7 +1524,15 @@ func (h *LinuxHost) UnmountRemote(ctx context.Context, mountpoint string) error 
 	if err := domain.ValidateAbsPath(mountpoint); err != nil {
 		return err
 	}
-	_, stderr, code, err := runTool(ctx, "umount", []string{mountpoint}, "")
+	// Only an explicit "not a mountpoint" is safe to treat as already detached.
+	_, stderr, code, err := runTool(ctx, "mountpoint", []string{"-q", "--", mountpoint}, "")
+	if err == nil && code == 32 {
+		return nil
+	}
+	if err != nil || code != 0 {
+		return fmt.Errorf("cannot verify mountpoint: %s %v", strings.TrimSpace(stderr), err)
+	}
+	_, stderr, code, err = runTool(ctx, "umount", []string{mountpoint}, "")
 	if err != nil || code != 0 {
 		return fmt.Errorf("umount failed: %s %v", strings.TrimSpace(stderr), err)
 	}

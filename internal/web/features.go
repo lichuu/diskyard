@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/store"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -357,17 +359,13 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		list, _ := s.Store.ListRemoteMounts(ctx)
-		for _, m := range list {
-			if m.ID == in.ID {
-				_ = s.Host.UnmountRemote(ctx, m.Mountpoint)
-				break
+		if err := s.Store.DeleteRemoteMount(ctx, in.ID, s.Host.UnmountRemote); err != nil {
+			s.audit(ctx, p, "remote.delete", in.ID, "error", err.Error())
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, huma.Error404NotFound("remote mount not found")
 			}
+			return nil, huma.Error409Conflict(err.Error())
 		}
-		if err := s.Store.DeleteRemoteMount(ctx, in.ID); err != nil {
-			return nil, huma.Error404NotFound("remote mount not found")
-		}
-		_ = s.Store.DeleteSecret(ctx, "remote_mount:"+in.ID)
 		s.audit(ctx, p, "remote.delete", in.ID, "ok", "")
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
 	})

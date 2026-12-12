@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"diskyard/internal/domain"
@@ -29,8 +30,9 @@ var (
 
 // Store wraps the single WAL-mode SQLite database for diskyard v2.
 type Store struct {
-	db  *sql.DB
-	box *SecretBox
+	db       *sql.DB
+	box      *SecretBox
+	mountOps sync.Map // mount IDs being reconciled or removed
 }
 
 // Open opens (or creates) the SQLite DB at dbPath in WAL mode and runs migrations.

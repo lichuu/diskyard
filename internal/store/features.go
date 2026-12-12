@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"diskyard/internal/domain"
@@ -56,15 +57,55 @@ func (s *Store) UpsertRemoteMount(ctx context.Context, m domain.RemoteMount) err
 	return err
 }
 
-func (s *Store) DeleteRemoteMount(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM remote_mounts WHERE id = ?`, id)
+// TryMountOperation prevents a startup retry from remounting a folder
+// during removal. Other folders and database operations remain independent.
+func (s *Store) TryMountOperation(id string) (release func(), ok bool) {
+	if _, busy := s.mountOps.LoadOrStore(id, true); busy {
+		return nil, false
+	}
+	return func() { s.mountOps.Delete(id) }, true
+}
+
+func (s *Store) DeleteRemoteMount(ctx context.Context, id string, unmount func(context.Context, string) error) error {
+	release, ok := s.TryMountOperation(id)
+	if !ok {
+		return errors.New("mount operation in progress; retry shortly")
+	}
+	defer release()
+	var path string
+	err := s.db.QueryRowContext(ctx, "SELECT mountpoint FROM remote_mounts WHERE id=?", id).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if err := unmount(ctx, path); err != nil {
+		return fmt.Errorf("could not unmount %s; configuration kept: %w", path, err)
 	}
-	return nil
+
+	// Finish bookkeeping even if the browser disconnects after unmount.
+	ctx = context.WithoutCancel(ctx)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, "DELETE FROM remote_mounts WHERE id=? AND mountpoint=?", id, path)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrStale
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM secrets WHERE name=?", "remote_mount:"+id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- Alert Routes & Active Alerts ---

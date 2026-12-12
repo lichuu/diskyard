@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -21,6 +22,18 @@ import (
 	"diskyard/internal/web"
 )
 
+type busyMountHost struct {
+	*driver.MockHost
+	busy bool
+}
+
+func (h *busyMountHost) UnmountRemote(ctx context.Context, path string) error {
+	if h.busy {
+		return errors.New("target is busy")
+	}
+	return h.MockHost.UnmountRemote(ctx, path)
+}
+
 func TestEndToEndAllPhases(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
@@ -29,7 +42,7 @@ func TestEndToEndAllPhases(t *testing.T) {
 	}
 	defer st.Close()
 
-	host := driver.NewMock()
+	host := &busyMountHost{driver.NewMock(), true}
 	ev := web.NewEventBroker()
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, host, ev.Publish)
@@ -116,11 +129,27 @@ func TestEndToEndAllPhases(t *testing.T) {
 
 	// 7. Phase 3 Remote Mounts
 	if r := doJSON(h, "POST", "/api/v1/remotes", map[string]any{
-		"mount": map[string]any{"name": "nas2-media", "protocol": "nfs", "source": "192.0.2.50:/srv/media", "mountpoint": "/mnt/nas2"},
+		"password": "mount-pass", "mount": map[string]any{"id": "remote1", "name": "nas2-media", "protocol": "nfs", "source": "192.0.2.50:/srv/media", "mountpoint": "/mnt/nas2"},
 	}, cookie, ""); r.Code != http.StatusOK {
 		t.Fatalf("create remote mount: %d %s", r.Code, r.Body.String())
 	}
 
+	ctx := context.Background()
+	if r := doJSON(h, "DELETE", "/api/v1/remotes/remote1", nil, cookie, ""); r.Code != 409 || !strings.Contains(r.Body.String(), "busy") {
+		t.Fatalf("busy mount: %d %s", r.Code, r.Body.String())
+	}
+	mounts, err := st.ListRemoteMounts(ctx)
+	pw, pwErr := st.GetSecret(ctx, "remote_mount:remote1")
+	if err != nil || len(mounts) != 1 || !host.IsMounted(ctx, "/mnt/nas2") || string(pw) != "mount-pass" || pwErr != nil {
+		t.Fatalf("lost mount or password after failed unmount: %v %v %v", mounts, err, pwErr)
+	}
+	host.busy = false
+	if r := doJSON(h, "DELETE", "/api/v1/remotes/remote1", nil, cookie, ""); r.Code != 200 {
+		t.Fatalf("retry: %d %s", r.Code, r.Body.String())
+	}
+	if has, err := st.HasSecret(ctx, "remote_mount:remote1"); err != nil || has || host.IsMounted(ctx, "/mnt/nas2") {
+		t.Fatal("mount or secret survived successful retry")
+	}
 	// 8. Phase 2 Unified Job Engine (snap.create + mirror.rclone)
 	rec = doJSON(h, "POST", "/api/v1/jobs", map[string]any{
 		"name": "Mirror media", "kind": "mirror.rclone", "enabled": true,

@@ -522,17 +522,9 @@ func (s *Server) tools() []toolDef {
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
 				}
-				list, _ := s.Store.ListRemoteMounts(ctx)
-				for _, m := range list {
-					if m.ID == p.ID {
-						_ = s.Host.UnmountRemote(ctx, m.Mountpoint)
-						break
-					}
-				}
-				if err := s.Store.DeleteRemoteMount(ctx, p.ID); err != nil {
+				if err := s.Store.DeleteRemoteMount(ctx, p.ID, s.Host.UnmountRemote); err != nil {
 					return nil, err
 				}
-				_ = s.Store.DeleteSecret(ctx, "remote_mount:"+p.ID)
 				return map[string]bool{"ok": true}, nil
 			},
 		},

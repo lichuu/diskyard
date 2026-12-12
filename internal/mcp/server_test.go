@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -664,4 +665,24 @@ func TestFullMCPToolParityAndConcurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+type busyMountHost struct{ *driver.MockHost }
+
+func (*busyMountHost) UnmountRemote(context.Context, string) error { return errors.New("target busy") }
+
+func TestMCPBusyMountRemainsManaged(t *testing.T) {
+	srv, st, host, _, _ := newTestMCPServer(t)
+	srv.Host = &busyMountHost{host}
+	admin := auth.Principal{Actor: "key:admin", Role: "admin", AuthMethod: "apikey", Scopes: []string{"admin"}}
+	ctx := context.Background()
+	m := domain.RemoteMount{ID: "r1", Name: "nas", Protocol: "nfs", Source: "192.0.2.50:/srv/media", Mountpoint: "/mnt/nas"}
+	if err := st.UpsertRemoteMount(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	r := callToolHTTP(t, srv, admin, "delete_remote_mount", map[string]string{"id": m.ID})
+	mounts, err := st.ListRemoteMounts(ctx)
+	if !r.Result.IsError || err != nil || len(mounts) != 1 || mounts[0].ID != m.ID {
+		t.Fatalf("busy mount: %+v, remaining %v (%v)", r, mounts, err)
+	}
 }

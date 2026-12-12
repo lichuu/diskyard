@@ -320,6 +320,11 @@ func reconcileRemoteMounts(ctx context.Context, st *store.Store, host driver.Hos
 // now. A folder that is mounted already, or no longer in the database, is
 // left alone.
 func reconcileRemoteMount(ctx context.Context, st *store.Store, host driver.Host, id string) error {
+	release, ok := st.TryMountOperation(id)
+	if !ok {
+		return errors.New("mount operation in progress")
+	}
+	defer release()
 	mounts, err := st.ListRemoteMounts(ctx)
 	if err != nil {
 		return fmt.Errorf("list remote mounts: %w", err)

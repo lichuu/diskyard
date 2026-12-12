@@ -222,6 +222,13 @@ check "it is mounted once its server is back" wait_for 90 mountpoint -q /mnt/rsm
 check "the journal says so" wait_for 10 bash -c 'journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -v "warn:" | grep -q "rsmb"' "$since"
 check "the failure was logged once, not at every try" bash -c 'test "$(journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -c "warn:.*rsmb")" = 1' "$since"
 check "both are listed as mounted again" bash -c 'api GET /api/v1/remotes | jq -e "[.. | objects | select(.mountpoint? != null and .mounted == true)] | length == 2"'
+# Keep a file descriptor open so a real unmount must return EBUSY.
+busy_id=$(api GET /api/v1/remotes | jq -r '.mounts[] | select(.name=="rsmb") | .id')
+exec 8</mnt/rsmb
+refuse "cannot remove a busy remote folder" api DELETE "/api/v1/remotes/$busy_id"
+exec 8<&-
+still_mounted() { api GET /api/v1/remotes | jq -e --arg id "$busy_id" '.mounts[] | select(.id==$id and .mounted==true)'; }
+check "the busy mount stays managed" still_mounted
 for id in $(api GET /api/v1/remotes | jq -r '.. | objects | select(.mountpoint? != null) | .id'); do api DELETE "/api/v1/remotes/$id" >/dev/null 2>&1; done
 check "removing them unmounts them" bash -c '! mountpoint -q /mnt/rnfs && ! mountpoint -q /mnt/rsmb'
 
