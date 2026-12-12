@@ -4,6 +4,7 @@
   import {
     buildDraftShare,
     isShareAccessUserScoped,
+    quotaToApply,
     shareToEditorState,
     shareChangeMessage,
   } from '../lib/helpers';
@@ -64,7 +65,7 @@
   let eName = $state('');
   let ePath = $state('/srv/media');
   let eComment = $state('');
-  let eQuotaGb = $state(0);
+  let eQuotaGb = $state<number | null>(null);
   let eSmbEnabled = $state(true);
   let eBrowseable = $state(true);
   let eAccess = $state('public');
@@ -156,7 +157,7 @@
     eName = '';
     ePath = folders[0]?.path || '/srv/media';
     eComment = '';
-    eQuotaGb = 0;
+    eQuotaGb = null;
     eSmbEnabled = true;
     eBrowseable = true;
     eAccess = 'public';
@@ -185,7 +186,7 @@
     eName = state.name;
     ePath = state.path;
     eComment = state.comment;
-    eQuotaGb = state.quotaGb ?? 0;
+    eQuotaGb = null;
     eSmbEnabled = state.smbEnabled;
     eBrowseable = state.browseable;
     eAccess = state.access;
@@ -271,7 +272,7 @@
         name: eName,
         path: ePath,
         comment: eComment,
-        quotaGb: eQuotaGb,
+        quotaGb: eQuotaGb ?? undefined,
         smbEnabled: eSmbEnabled,
         browseable: eBrowseable,
         access: eAccess,
@@ -319,15 +320,15 @@
       return;
     }
     warnings = res.data.warnings ?? [];
-    if (Number.isFinite(Number(eQuotaGb)) && Number(eQuotaGb) > 0) {
-      const qRes = await fetch(`/api/v1/shares/${encodeURIComponent(body.name)}/quota`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quotaGb: Math.floor(Number(eQuotaGb)) }),
+    const quota = quotaToApply(eQuotaGb, editingExisting);
+    if (quota !== null) {
+      const qRes = await api.POST('/api/v1/shares/{name}/quota', {
+        params: { path: { name: body.name } },
+        body: { quotaGb: quota },
       });
-      if (!qRes.ok) {
-        warnings = [...warnings, `Share saved, but quota (${Math.floor(Number(eQuotaGb))} GB) could not be applied on this filesystem.`];
+      if (qRes.error) {
+        const label = quota === 0 ? 'clearing the quota' : `quota (${quota} GB)`;
+        warnings = [...warnings, `Share saved, but ${label} failed: ${apiErr(qRes.error)}`];
       }
     }
     msg = editingExisting
@@ -640,7 +641,7 @@
           </select>
         </label>
         <label class="field">Comment<input type="text" bind:value={eComment} placeholder="Optional description" /></label>
-        <label class="field">Quota (GB, 0 = unlimited)<input type="number" bind:value={eQuotaGb} min="0" placeholder="0" /></label>
+        <label class="field">Quota (GB; empty = unchanged, 0 = unlimited)<input type="number" bind:value={eQuotaGb} min="0" step="1" placeholder={editingExisting ? 'unchanged' : 'none'} /></label>
         <div class="row" style="align-self: end; padding-bottom: 6px;">
           <label class="check"><input type="checkbox" bind:checked={eSmbEnabled} /> Enable SMB</label>
           <label class="check"><input type="checkbox" bind:checked={eNfs} onchange={() => { if (eNfs && eNfsClients.length === 0) addNfsClient(); }} /> Enable NFS</label>

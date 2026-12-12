@@ -590,3 +590,98 @@ func TestParseNFSClientsAndUsersSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveBackupJobIDOnlyStartsBackups(t *testing.T) {
+	jobs := []domain.Job{
+		{ID: "job-b1", Name: "Nightly", Kind: "backup.restic"},
+		{ID: "job-s1", Name: "Scrub Pool", Kind: "maint.scrub"},
+		{ID: "job-b2", Name: "Twin", Kind: "backup.restic"},
+		{ID: "job-b3", Name: "twin", Kind: "backup.pull.ssh"},
+		{ID: "Nightly", Name: "Other", Kind: "backup.restic"},
+	}
+	cases := []struct {
+		target, want, errPart string
+	}{
+		{"job-b1", "job-b1", ""},
+		{"Nightly", "Nightly", ""}, // exact id wins over a name
+		{"nightly", "job-b1", ""},
+		{"job-s1", "", "not a backup job"},
+		{"Scrub Pool", "", "not a backup job"},
+		{"twin", "", "pass the job id"},
+		{"missing", "", "no backup job"},
+	}
+	for _, c := range cases {
+		got, err := resolveBackupJobID(jobs, c.target)
+		if c.errPart != "" {
+			if err == nil || !strings.Contains(err.Error(), c.errPart) {
+				t.Errorf("%q: expected error containing %q, got id=%q err=%v", c.target, c.errPart, got, err)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%q: got %q err=%v, want %q", c.target, got, err, c.want)
+		}
+	}
+}
+
+// On the real command tree, share create/edit/delete without --url/--token
+// work against the local database and host agent like `share list`/`rm`,
+// instead of calling an API they hold no token for.
+func TestCompatShareMutationsRunLocallyWithoutAPIFlags(t *testing.T) {
+	t.Setenv("DISKYARD_URL", "")
+	t.Setenv("DISKYARD_TOKEN", "")
+	dbPath := filepath.Join(t.TempDir(), "diskyard.db")
+	host := driver.NewMock()
+	newRoot := func() *cobra.Command {
+		r := &cobra.Command{Use: "diskyard", SilenceUsage: true, SilenceErrors: true}
+		op := cliOpener{
+			openStore: func() (*store.Store, error) { return store.Open(dbPath, "") },
+			openAll: func() (*store.Store, driver.Host, error) {
+				st, err := store.Open(dbPath, "")
+				return st, host, err
+			},
+		}
+		registerOperationalCommands(r, op)
+		RegisterCompatCommands(r, op)
+		return r
+	}
+	shares := func() []domain.Share {
+		st, err := store.Open(dbPath, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		list, err := st.ListShares(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+
+	out, err := runRootCmd(t, newRoot(), "share", "create", "media", "--path", "/srv/media", "--dry-run")
+	if err != nil || !strings.Contains(out, "[media]") {
+		t.Fatalf("local dry-run: out=%q err=%v", out, err)
+	}
+	if len(shares()) != 0 {
+		t.Fatalf("dry-run stored a share")
+	}
+	if _, err := runRootCmd(t, newRoot(), "share", "create", "media", "--path", "/srv/media", "--comment", "Films"); err != nil {
+		t.Fatalf("local create: %v", err)
+	}
+	if _, err := runRootCmd(t, newRoot(), "share", "edit", "media", "--recycle"); err != nil {
+		t.Fatalf("local edit: %v", err)
+	}
+	list := shares()
+	if len(list) != 1 || !list[0].SMB.RecycleBin || list[0].Comment != "Films" {
+		t.Fatalf("edit did not apply or lost untouched fields: %+v", list)
+	}
+	if _, err := runRootCmd(t, newRoot(), "share", "create", "media", "--path", "/srv/media"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected duplicate create refused, got %v", err)
+	}
+	if _, err := runRootCmd(t, newRoot(), "share", "delete", "media"); err != nil {
+		t.Fatalf("local delete: %v", err)
+	}
+	if len(shares()) != 0 {
+		t.Fatalf("share not deleted")
+	}
+}

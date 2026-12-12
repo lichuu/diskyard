@@ -27,6 +27,8 @@ type Collector struct {
 
 	readDiskstatsFn func() (string, error)
 	readNetDevFn    func() (string, error)
+	readCPUStatFn   func() (string, error)
+	physicalIfaceFn func(name string) bool
 
 	mu             sync.Mutex
 	prevCPU        cpuCounters
@@ -46,17 +48,24 @@ type cpuCounters struct {
 	idle  uint64
 }
 
+// diskCounters and netCounters keep per-device counters so a device that
+// appears (hotplug), disappears, or resets/wraps its counter only drops its
+// own delta for one sample instead of zeroing or spiking the whole host.
 type diskCounters struct {
-	sectors uint64
+	sectors map[string]uint64
 	at      time.Time
 }
 
 type netCounters struct {
-	bytes uint64
+	bytes map[string]uint64
 	at    time.Time
 }
 
-var wholeDiskRe = regexp.MustCompile(`^(?:sd[a-z]+|vd[a-z]+|nvme\d+n\d+|hd[a-z]+|md\d+|dm-\d+)$`)
+// wholeDiskRe matches physical whole-disk block devices only. Stacked virtual
+// devices (md RAID, device-mapper/LVM/LUKS, loop, zram) are excluded: their
+// I/O is also accounted on the member disks, so counting them would double
+// (md on sd) or triple (dm on md on sd) the reported throughput.
+var wholeDiskRe = regexp.MustCompile(`^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+)$`)
 
 func NewCollector(st *store.Store, host driver.Host, mock bool) *Collector {
 	return &Collector{
@@ -269,6 +278,9 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 	if alerts, err := c.store.ListAlerts(ctx, false); err == nil {
 		fmt.Fprintf(&b, "# TYPE diskyard_alerts_active gauge\ndiskyard_alerts_active %d\n", len(alerts))
 	}
+	if c.host == nil {
+		return b.String()
+	}
 	if stor, err := c.host.InspectStorage(ctx); err == nil {
 		fmt.Fprintf(&b, "# TYPE diskyard_disks_total gauge\ndiskyard_disks_total %d\n", len(stor.Disks))
 		fmt.Fprintf(&b, "# TYPE diskyard_pools_total gauge\ndiskyard_pools_total %d\n", len(stor.Pools))
@@ -294,26 +306,22 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 }
 
 func (c *Collector) readCPUPct() float64 {
-	f, err := os.Open("/proc/stat")
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	if !sc.Scan() {
-		return 0
-	}
-	fields := strings.Fields(sc.Text())
-	if len(fields) < 5 || fields[0] != "cpu" {
-		return 0
-	}
-	var total, idle uint64
-	for i, s := range fields[1:] {
-		v, _ := strconv.ParseUint(s, 10, 64)
-		total += v
-		if i == 3 || i == 4 {
-			idle += v
+	var raw string
+	if c.readCPUStatFn != nil {
+		var err error
+		if raw, err = c.readCPUStatFn(); err != nil {
+			return 0
 		}
+	} else {
+		b, err := os.ReadFile("/proc/stat")
+		if err != nil {
+			return 0
+		}
+		raw = string(b)
+	}
+	total, idle, ok := parseProcStatCPU(raw)
+	if !ok {
+		return 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -322,13 +330,48 @@ func (c *Collector) readCPUPct() float64 {
 		c.hasCPU = true
 		return 0
 	}
-	dt := total - c.prevCPU.total
-	di := idle - c.prevCPU.idle
+	prev := c.prevCPU
 	c.prevCPU = cpuCounters{total: total, idle: idle}
-	if dt == 0 {
+	// iowait is not monotonic on some kernels (it can go backwards on
+	// NO_HZ systems), so guard every subtraction against unsigned underflow.
+	if total <= prev.total {
 		return 0
 	}
-	return 100.0 * float64(dt-di) / float64(dt)
+	dt := total - prev.total
+	var di uint64
+	if idle > prev.idle {
+		di = idle - prev.idle
+	}
+	if di > dt {
+		di = dt
+	}
+	return clampPct(100.0 * float64(dt-di) / float64(dt))
+}
+
+// parseProcStatCPU returns the aggregate busy+idle jiffies and the idle
+// (idle+iowait) jiffies from the first line of /proc/stat. Only user..steal
+// are summed: guest and guest_nice are already included in user and nice.
+func parseProcStatCPU(raw string) (total, idle uint64, ok bool) {
+	line, _, _ := strings.Cut(raw, "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return 0, 0, false
+	}
+	vals := fields[1:]
+	if len(vals) > 8 {
+		vals = vals[:8]
+	}
+	for i, s := range vals {
+		v, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return 0, 0, false
+		}
+		total += v
+		if i == 3 || i == 4 {
+			idle += v
+		}
+	}
+	return total, idle, true
 }
 
 func readMemPct() float64 {
@@ -373,7 +416,7 @@ func (c *Collector) readDiskMBps(now time.Time) float64 {
 	if err != nil {
 		return 0
 	}
-	sectors := parseProcDiskstats(raw)
+	sectors := parseProcDiskstatsDevices(raw)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.hasDisk {
@@ -384,10 +427,10 @@ func (c *Collector) readDiskMBps(now time.Time) float64 {
 	dt := now.Sub(c.prevDisk.at).Seconds()
 	prev := c.prevDisk.sectors
 	c.prevDisk = diskCounters{sectors: sectors, at: now}
-	if dt <= 0 || sectors < prev {
+	if dt <= 0 {
 		return 0
 	}
-	return float64(sectors-prev) * 512.0 / dt / 1e6
+	return float64(sumCounterDeltas(prev, sectors)) * 512.0 / dt / 1e6
 }
 
 func (c *Collector) readNetMBps(now time.Time) float64 {
@@ -405,27 +448,47 @@ func (c *Collector) readNetMBps(now time.Time) float64 {
 	if err != nil {
 		return 0
 	}
-	totalBytes := parseProcNetDev(raw)
+	isPhysical := c.physicalIfaceFn
+	if isPhysical == nil {
+		isPhysical = sysfsPhysicalIface
+	}
+	counters := selectNetIfaces(parseProcNetDevIfaces(raw), isPhysical)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.hasNet {
-		c.prevNet = netCounters{bytes: totalBytes, at: now}
+		c.prevNet = netCounters{bytes: counters, at: now}
 		c.hasNet = true
 		return 0
 	}
 	dt := now.Sub(c.prevNet.at).Seconds()
 	prev := c.prevNet.bytes
-	c.prevNet = netCounters{bytes: totalBytes, at: now}
-	if dt <= 0 || totalBytes < prev {
+	c.prevNet = netCounters{bytes: counters, at: now}
+	if dt <= 0 {
 		return 0
 	}
-	return float64(totalBytes-prev) / dt / 1e6
+	return float64(sumCounterDeltas(prev, counters)) / dt / 1e6
 }
 
-// parseProcDiskstats sums read and written sectors across whole-disk block devices
-// from /proc/diskstats, ignoring partitions so I/O is not double-counted.
-func parseProcDiskstats(raw string) uint64 {
+// sumCounterDeltas adds each device's increase since prev. A device that is
+// new (no baseline yet) or whose counter went backwards (reset on re-plug or a
+// 32-bit wrap) contributes nothing for this sample rather than its whole
+// lifetime total or an unsigned-underflow spike.
+func sumCounterDeltas(prev, cur map[string]uint64) uint64 {
 	var total uint64
+	for dev, v := range cur {
+		p, ok := prev[dev]
+		if !ok || v < p {
+			continue
+		}
+		total += v - p
+	}
+	return total
+}
+
+// parseProcDiskstatsDevices returns read+written sectors per physical
+// whole-disk block device from /proc/diskstats (see wholeDiskRe).
+func parseProcDiskstatsDevices(raw string) map[string]uint64 {
+	out := make(map[string]uint64)
 	sc := bufio.NewScanner(strings.NewReader(raw))
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
@@ -440,14 +503,26 @@ func parseProcDiskstats(raw string) uint64 {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		total += readSectors + writeSectors
+		out[fields[2]] = readSectors + writeSectors
+	}
+	return out
+}
+
+// parseProcDiskstats sums read and written sectors across physical whole-disk
+// block devices, ignoring partitions and stacked md/dm devices so I/O is not
+// double-counted.
+func parseProcDiskstats(raw string) uint64 {
+	var total uint64
+	for _, v := range parseProcDiskstatsDevices(raw) {
+		total += v
 	}
 	return total
 }
 
-// parseProcNetDev sums RX and TX bytes across all non-loopback interfaces from /proc/net/dev.
-func parseProcNetDev(raw string) uint64 {
-	var total uint64
+// parseProcNetDevIfaces returns RX+TX bytes per non-loopback interface from
+// /proc/net/dev.
+func parseProcNetDevIfaces(raw string) map[string]uint64 {
+	out := make(map[string]uint64)
 	sc := bufio.NewScanner(strings.NewReader(raw))
 	for sc.Scan() {
 		iface, rest, ok := strings.Cut(sc.Text(), ":")
@@ -467,7 +542,68 @@ func parseProcNetDev(raw string) uint64 {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		total += rxBytes + txBytes
+		out[iface] = rxBytes + txBytes
+	}
+	return out
+}
+
+// virtualIfacePrefixes name interfaces whose traffic is also carried by a
+// physical NIC (bridges, veth pairs, tunnels), so counting them double-counts.
+var virtualIfacePrefixes = []string{
+	"veth", "docker", "br-", "virbr", "vnet", "tap", "tun", "wg", "tailscale", "zt",
+	"cni", "flannel", "cali", "vxlan", "kube", "podman", "lxcbr", "ifb", "dummy",
+}
+
+func isVirtualIfaceName(name string) bool {
+	if name == "lo" {
+		return true
+	}
+	for _, p := range virtualIfacePrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// sysfsPhysicalIface reports whether /sys/class/net/<name> is backed by a
+// hardware (or virtio) device. Bridges, bonds, VLANs, veth and tunnels have no
+// "device" link.
+func sysfsPhysicalIface(name string) bool {
+	if name == "" || strings.ContainsAny(name, "/\x00") || name == "." || name == ".." {
+		return false
+	}
+	_, err := os.Stat("/sys/class/net/" + name + "/device")
+	return err == nil
+}
+
+// selectNetIfaces keeps physical NICs only. When none is identifiable (for
+// example inside a container where eth0 is a veth), it falls back to every
+// interface whose name is not a well-known virtual one.
+func selectNetIfaces(all map[string]uint64, isPhysical func(string) bool) map[string]uint64 {
+	out := make(map[string]uint64)
+	for name, v := range all {
+		if isPhysical(name) {
+			out[name] = v
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for name, v := range all {
+		if !isVirtualIfaceName(name) {
+			out[name] = v
+		}
+	}
+	return out
+}
+
+// parseProcNetDev sums RX and TX bytes across non-loopback, non-virtual
+// interfaces from /proc/net/dev.
+func parseProcNetDev(raw string) uint64 {
+	var total uint64
+	for _, v := range selectNetIfaces(parseProcNetDevIfaces(raw), func(string) bool { return false }) {
+		total += v
 	}
 	return total
 }

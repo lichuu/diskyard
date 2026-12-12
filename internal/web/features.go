@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
@@ -327,6 +328,18 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			b := make([]byte, 8)
 			_, _ = rand.Read(b)
 			m.ID = hex.EncodeToString(b)
+		} else {
+			// This route only adds mounts. Reusing an ID would overwrite the
+			// saved row while the old mount stays up at a path nothing tracks.
+			existing, err := s.Store.ListRemoteMounts(ctx)
+			if err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+			for _, e := range existing {
+				if e.ID == m.ID {
+					return nil, huma.Error409Conflict("remote mount " + m.ID + " already exists; remove it before adding it again")
+				}
+			}
 		}
 		if err := m.Validate(); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -383,7 +396,8 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			Routes []domain.AlertRoute  `json:"routes"`
 		}
 	}, error) {
-		if _, err := requireScope(ctx, "read"); err != nil {
+		p, err := requireScope(ctx, "read")
+		if err != nil {
 			return nil, err
 		}
 		var active []domain.ActiveAlert
@@ -400,6 +414,11 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			}
 		}{}
 		out.Body.Active = active
+		if !p.Can("admin") {
+			for i := range routes {
+				routes[i] = redactAlertRoute(routes[i])
+			}
+		}
 		out.Body.Routes = routes
 		return out, nil
 	})
@@ -599,7 +618,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		Summary:     "Query SQLite downsampled CPU, memory, disk, and network metrics",
 		Tags:        []string{"Overview"},
 	}, func(ctx context.Context, in *struct {
-		Range string `query:"range" default:"1h"`
+		Range string `query:"range" default:"1h" enum:"1h,24h,7d,30d,90d,1y,2y"`
 	}) (*struct{ Body domain.MetricsHistory }, error) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
@@ -613,4 +632,21 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		}
 		return &struct{ Body domain.MetricsHistory }{Body: hist}, nil
 	})
+}
+
+// redactAlertRoute hides what read-only callers must not see. For Discord,
+// Slack, Telegram, Healthchecks and Apprise the URL path or query is the
+// credential, and route config can carry user keys or mail addresses, so only
+// the scheme and host of the endpoint are kept.
+func redactAlertRoute(r domain.AlertRoute) domain.AlertRoute {
+	switch u, err := url.Parse(r.Endpoint); {
+	case err == nil && u.Scheme != "" && u.Host != "":
+		r.Endpoint = u.Scheme + "://" + u.Host + "/…"
+	case r.Kind == "smtp":
+		// host:port carries no credential.
+	default:
+		r.Endpoint = "(hidden)"
+	}
+	r.Config = nil
+	return r
 }

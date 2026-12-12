@@ -575,3 +575,75 @@ export function shareChangeMessage(
     fixed.length && `Fixed-path backups that will continue: ${fixed.join(', ')}.`,
   ].filter(Boolean).join('\n\n');
 }
+
+/**
+ * True when a signed-in browser session has no admin console access and should
+ * only see the member self-service page. Non-admin SSO logins are issued the
+ * "viewer" role with no scopes (internal/auth CompleteOIDC), so every console
+ * API call would 403; "member" is accepted too for forward compatibility.
+ */
+export function isSelfServiceSession(
+  session: { authenticated?: boolean; role?: string } | null | undefined,
+): boolean {
+  return Boolean(session?.authenticated) && (session?.role ?? '') !== 'admin';
+}
+
+/**
+ * Decide which quota (GiB) the share editor should send to
+ * POST /api/v1/shares/{name}/quota after saving, or null to leave it alone.
+ * The share API does not report the current quota, so an empty field means
+ * "unchanged". On an existing share an explicit 0 clears the quota; on a new
+ * share 0 means "no quota" and needs no call.
+ */
+export function quotaToApply(raw: unknown, editingExisting: boolean): number | null {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const gb = Math.floor(n);
+  if (gb === 0 && !editingExisting) return null;
+  return gb;
+}
+
+export interface AlertRouteFields {
+  chatId?: string;
+  smtpFrom?: string;
+  smtpTo?: string;
+  smtpUsername?: string;
+  failEndpoint?: string;
+  appriseTag?: string;
+}
+
+export type AlertRouteConfigResult =
+  | { ok: true; config: Record<string, string> | undefined }
+  | { ok: false; error: string };
+
+/**
+ * Build the `config` map an alert route kind needs to deliver
+ * (internal/alerts deliver; checked by AlertRoute.Validate).
+ */
+export function buildAlertRouteConfig(kind: string, f: AlertRouteFields): AlertRouteConfigResult {
+  const config: Record<string, string> = {};
+  const t = (v?: string) => (v ?? '').trim();
+  switch (kind) {
+    case 'telegram':
+      if (!t(f.chatId)) return { ok: false, error: 'Telegram needs a chat ID.' };
+      config.chatId = t(f.chatId);
+      break;
+    case 'smtp':
+      if (!t(f.smtpFrom) || !t(f.smtpTo)) return { ok: false, error: 'SMTP needs From and To addresses.' };
+      config.from = t(f.smtpFrom);
+      config.to = t(f.smtpTo);
+      if (t(f.smtpUsername)) config.username = t(f.smtpUsername);
+      break;
+    case 'heartbeat':
+      if (t(f.failEndpoint)) {
+        if (!/^https?:\/\//i.test(t(f.failEndpoint))) return { ok: false, error: 'Failure URL must start with http:// or https://.' };
+        config.failEndpoint = t(f.failEndpoint);
+      }
+      break;
+    case 'apprise':
+      if (t(f.appriseTag)) config.tag = t(f.appriseTag);
+      break;
+  }
+  return { ok: true, config: Object.keys(config).length > 0 ? config : undefined };
+}

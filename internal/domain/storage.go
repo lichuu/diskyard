@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 var PoolNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,62}$`)
@@ -119,6 +120,13 @@ func (r *StorageOpRequest) Validate() error {
 			return fmt.Errorf("invalid device path %q", dev)
 		}
 	}
+	if r.Action == "replace_disk" {
+		if err := validateTargetMember(r.TargetMember); err != nil {
+			return err
+		}
+	} else if r.TargetMember != "" {
+		return errors.New("targetMember is only valid for replace_disk")
+	}
 	if r.Action == "create_pool" && len(r.Devices) == 0 {
 		return errors.New("create_pool requires at least one device")
 	}
@@ -128,6 +136,30 @@ func (r *StorageOpRequest) Validate() error {
 	if r.Mountpoint != "" {
 		if err := ValidateAbsPath(r.Mountpoint); err != nil {
 			return fmt.Errorf("mountpoint: %w", err)
+		}
+	}
+	return nil
+}
+
+// TargetMemberRe matches the pool member names the storage tools accept as the
+// disk to replace: a device path (/dev/...), a bare vdev or device name (sdb,
+// ata-WDC_...), a ZFS vdev GUID or a Btrfs devid. It never starts with "-", so
+// it cannot be read as an option by zpool, btrfs or mdadm.
+var TargetMemberRe = regexp.MustCompile(`^[A-Za-z0-9_/][A-Za-z0-9._:/+-]{0,254}$`)
+
+func validateTargetMember(m string) error {
+	if m == "" {
+		return errors.New("replace_disk requires targetMember")
+	}
+	if !TargetMemberRe.MatchString(m) {
+		return fmt.Errorf("invalid targetMember %q", m)
+	}
+	if strings.HasPrefix(m, "/") && !DevPathRe.MatchString(m) {
+		return fmt.Errorf("targetMember %q must be a /dev path", m)
+	}
+	for _, part := range strings.Split(m, "/") {
+		if part == ".." {
+			return fmt.Errorf("invalid targetMember %q", m)
 		}
 	}
 	return nil

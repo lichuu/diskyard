@@ -3,15 +3,18 @@ import assert from 'node:assert/strict';
 
 import {
   backupSource,
+  buildAlertRouteConfig,
   shareChangeMessage,
   buildDraftShare,
   buildJobSpec,
   extractResticRepos,
   filterPaletteItems,
   fmtBytes,
+  isSelfServiceSession,
   isShareAccessUserScoped,
   latestMetricVal,
   parseUsersText,
+  quotaToApply,
   resolveSharePath,
   shareToEditorState,
   sortReplacementCandidates,
@@ -489,4 +492,36 @@ test('shareToEditorState and buildDraftShare preserve previousVersions and previ
   editor.previousVersions = false;
   const cleared = buildDraftShare(editor, original);
   assert.equal(cleared.smb.previousVersions, false);
+});
+
+test('isSelfServiceSession routes non-admin SSO sessions to the member page', () => {
+  // internal/auth CompleteOIDC issues role "viewer" (no scopes) to non-admin SSO users.
+  assert.equal(isSelfServiceSession({ authenticated: true, role: 'viewer' }), true);
+  assert.equal(isSelfServiceSession({ authenticated: true, role: 'member' }), true);
+  assert.equal(isSelfServiceSession({ authenticated: true, role: 'admin' }), false);
+  assert.equal(isSelfServiceSession({ authenticated: false, role: 'viewer' }), false);
+  assert.equal(isSelfServiceSession(null), false);
+});
+
+test('quotaToApply leaves quota alone when empty and lets 0 clear an existing quota', () => {
+  assert.equal(quotaToApply(null, true), null);
+  assert.equal(quotaToApply(undefined, false), null);
+  assert.equal(quotaToApply('', true), null);
+  assert.equal(quotaToApply(0, true), 0);
+  assert.equal(quotaToApply(0, false), null);
+  assert.equal(quotaToApply(12.7, false), 12);
+  assert.equal(quotaToApply(-1, true), null);
+  assert.equal(quotaToApply('abc', true), null);
+});
+
+test('buildAlertRouteConfig sends the config each alert kind needs to deliver', () => {
+  assert.deepEqual(buildAlertRouteConfig('telegram', { chatId: ' -100 ' }), { ok: true, config: { chatId: '-100' } });
+  assert.equal(buildAlertRouteConfig('telegram', {}).ok, false);
+  assert.deepEqual(buildAlertRouteConfig('smtp', { smtpFrom: 'a@x', smtpTo: 'b@x' }), {
+    ok: true,
+    config: { from: 'a@x', to: 'b@x' },
+  });
+  assert.equal(buildAlertRouteConfig('smtp', { smtpFrom: 'a@x' }).ok, false);
+  assert.equal(buildAlertRouteConfig('heartbeat', { failEndpoint: 'ftp://x' }).ok, false);
+  assert.deepEqual(buildAlertRouteConfig('ntfy', {}), { ok: true, config: undefined });
 });

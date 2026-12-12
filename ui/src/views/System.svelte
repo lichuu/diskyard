@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import { buildAlertRouteConfig } from '../lib/helpers';
   import { exportConfigBundle, importConfigBundle } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
@@ -34,6 +35,12 @@
   let arKind = $state('ntfy');
   let arEndpoint = $state('https://ntfy.sh/my-diskyard');
   let arSecret = $state('');
+  let arChatId = $state('');
+  let arSmtpFrom = $state('');
+  let arSmtpTo = $state('');
+  let arSmtpUser = $state('');
+  let arFailEndpoint = $state('');
+  let arAppriseTag = $state('');
 
   let newKeyName = $state('');
   let newKeyScope = $state('read');
@@ -67,6 +74,18 @@
           endpointLabel: 'Heartbeat Ping URL (Gatus / Uptime Kuma / Healthchecks)',
           endpointPlaceholder: 'https://hc-ping.com/00000000-0000-0000-0000-000000000000',
           secretLabel: 'Bearer Token (optional, encrypted at rest)',
+        };
+      case 'telegram':
+        return {
+          endpointLabel: 'Bot API sendMessage URL',
+          endpointPlaceholder: 'https://api.telegram.org/bot<token>/sendMessage',
+          secretLabel: 'Not used for Telegram',
+        };
+      case 'smtp':
+        return {
+          endpointLabel: 'SMTP Server (host:port)',
+          endpointPlaceholder: 'mail.example.com:587',
+          secretLabel: 'SMTP Password (encrypted at rest)',
         };
       default:
         return {
@@ -228,6 +247,8 @@
     form?.reset();
     msg = res.data?.summary || 'Configuration restored and applied.';
     toast.ok(msg);
+    redactedSecretsNote = res.data?.counts?.redactedSecrets ?? [];
+    for (const w of res.data?.warnings ?? []) toast.warn(w);
     await load();
   }
 
@@ -235,9 +256,31 @@
     e.preventDefault();
     err = '';
     const name = arName.trim();
+    const cfgRes = buildAlertRouteConfig(arKind, {
+      chatId: arChatId,
+      smtpFrom: arSmtpFrom,
+      smtpTo: arSmtpTo,
+      smtpUsername: arSmtpUser,
+      failEndpoint: arFailEndpoint,
+      appriseTag: arAppriseTag,
+    });
+    if (!cfgRes.ok) {
+      err = cfgRes.error;
+      toast.err(err);
+      return;
+    }
     const res = await api.POST('/api/v1/alerts/routes', {
       body: {
-        route: { id: '', name, kind: arKind, enabled: true, endpoint: arEndpoint.trim(), minLevel: 'warning', hasSecret: false },
+        route: {
+          id: '',
+          name,
+          kind: arKind,
+          enabled: true,
+          endpoint: arEndpoint.trim(),
+          minLevel: 'warning',
+          hasSecret: false,
+          config: cfgRes.config,
+        },
         secret: arSecret || undefined,
       },
     });
@@ -489,7 +532,20 @@
           </select>
         </label>
         <label class="field">{arEndpointMeta.endpointLabel}<input type="text" bind:value={arEndpoint} placeholder={arEndpointMeta.endpointPlaceholder} required /></label>
-        <label class="field">{arEndpointMeta.secretLabel}<input type="password" bind:value={arSecret} /></label>
+        {#if arKind === 'telegram'}
+          <label class="field">Chat ID<input type="text" bind:value={arChatId} placeholder="-1001234567890" required /></label>
+        {:else if arKind === 'smtp'}
+          <label class="field">From<input type="email" bind:value={arSmtpFrom} placeholder="nas@example.com" required /></label>
+          <label class="field">To<input type="email" bind:value={arSmtpTo} placeholder="ops@example.com" required /></label>
+          <label class="field">Username (optional)<input type="text" bind:value={arSmtpUser} autocomplete="off" /></label>
+        {:else if arKind === 'heartbeat'}
+          <label class="field">Failure URL (optional)<input type="text" bind:value={arFailEndpoint} placeholder="https://hc-ping.com/…/fail" /></label>
+        {:else if arKind === 'apprise'}
+          <label class="field">Tag (optional)<input type="text" bind:value={arAppriseTag} /></label>
+        {/if}
+        {#if arKind !== 'telegram'}
+          <label class="field">{arEndpointMeta.secretLabel}<input type="password" bind:value={arSecret} /></label>
+        {/if}
         <div><button class="btn primary" type="submit">Save Destination</button></div>
       </form>
     </div>

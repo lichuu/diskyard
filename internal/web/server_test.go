@@ -134,6 +134,13 @@ func TestEndToEndAllPhases(t *testing.T) {
 		t.Fatalf("create remote mount: %d %s", r.Code, r.Body.String())
 	}
 
+	// Re-adding with the same ID must not overwrite the row of a live mount.
+	if r := doJSON(h, "POST", "/api/v1/remotes", map[string]any{
+		"mount": map[string]any{"id": "remote1", "name": "other", "protocol": "nfs", "source": "192.0.2.51:/srv/x", "mountpoint": "/mnt/other"},
+	}, cookie, ""); r.Code != http.StatusConflict {
+		t.Fatalf("reused remote mount id: want 409, got %d %s", r.Code, r.Body.String())
+	}
+
 	ctx := context.Background()
 	if r := doJSON(h, "DELETE", "/api/v1/remotes/remote1", nil, cookie, ""); r.Code != 409 || !strings.Contains(r.Body.String(), "busy") {
 		t.Fatalf("busy mount: %d %s", r.Code, r.Body.String())

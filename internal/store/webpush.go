@@ -16,6 +16,9 @@ import (
 	"sync"
 )
 
+// MaxPushSubscriptionsPerActor bounds the devices one actor can register.
+const MaxPushSubscriptionsPerActor = 20
+
 // vapidSecretName is the encrypted secrets row holding the PKCS#8 VAPID key.
 const vapidSecretName = "webpush:vapid_private_key"
 
@@ -85,6 +88,17 @@ func (s *Store) SavePushSubscription(ctx context.Context, sub PushSubscription) 
 	}
 	if len(sub.UserAgent) > 256 {
 		sub.UserAgent = sub.UserAgent[:256]
+	}
+	// Every alert is pushed to every subscription sequentially, so an actor
+	// registering endless endpoints would stall alert evaluation. Browsers
+	// rotate endpoints and leave stale rows behind, so evict the actor's
+	// oldest subscriptions rather than refusing the new one.
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM push_subscriptions WHERE id IN (
+		   SELECT id FROM push_subscriptions WHERE actor = ? AND endpoint <> ?
+		   ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?)`,
+		sub.Actor, sub.Endpoint, MaxPushSubscriptionsPerActor-1); err != nil {
+		return PushSubscription{}, err
 	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO push_subscriptions(id, actor, endpoint, p256dh, auth, user_agent, created_at)

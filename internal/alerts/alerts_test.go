@@ -59,6 +59,10 @@ func TestAlertRouteValidateNewKinds(t *testing.T) {
 			Enabled:  true,
 			Endpoint: "https://example.invalid/hook",
 		}
+		if kind == "pushover" {
+			// An API URL endpoint needs the user key in config (deliver refuses it otherwise).
+			r.Config = map[string]string{"user": "uKey123"}
+		}
 		if err := r.Validate(); err != nil {
 			t.Fatalf("expected kind %q to validate, got error: %v", kind, err)
 		}
@@ -198,10 +202,11 @@ func TestOverdueScheduledJobAlerts(t *testing.T) {
 			finishedAt: now.Add(-49 * time.Hour),
 		},
 		{
-			// Daily (threshold=48h), finished 30h ago -> OK
+			// Daily, finished 20h ago: the next 02:00 run is at most 20h
+			// in the past, so a full interval has not passed since it -> OK
 			job:        domain.Job{ID: "j-daily-ok", Name: "Daily OK", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: true, Spec: json.RawMessage(`{}`)},
 			status:     "ok",
-			finishedAt: now.Add(-30 * time.Hour),
+			finishedAt: now.Add(-20 * time.Hour),
 		},
 		{
 			// Every 15m (interval=15m, threshold=max(30m, 2h)=2h), finished 45m ago -> OK
@@ -555,4 +560,64 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 			t.Fatalf("SendTest(heartbeat) unexpected: %+v", reqs)
 		}
 	})
+}
+
+// A failing disk that spins down (smartctl --nocheck=standby reports it
+// asleep) or whose SMART read fails must keep its alert instead of sending a
+// false RESOLVED and re-firing when it wakes.
+func TestAsleepOrUnknownDiskKeepsDiskAlerts(t *testing.T) {
+	st := openTestStore(t)
+	host := newErrStorageHost()
+	eng := alerts.NewEngine(st, host, nil)
+	ctx := context.Background()
+	wh := newCaptureServer(t, http.StatusOK)
+	if err := st.UpsertAlertRoute(ctx, domain.AlertRoute{
+		ID: "r-wh", Name: "Webhook", Kind: "webhook", Enabled: true, Endpoint: wh.srv.URL, MinLevel: "warning",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	hot := 60
+	host.SetState(domain.StorageReport{Disks: []domain.Disk{
+		{Name: "sda", Health: "failing", TempC: &hot},
+		{Name: "sdb", Health: "failing"},
+	}}, nil)
+	if _, err := eng.Evaluate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, health := range []string{"asleep", "unknown"} {
+		wh.reset()
+		host.SetState(domain.StorageReport{Disks: []domain.Disk{
+			{Name: "sda", Health: health},
+			{Name: "sdb", Health: "ok"},
+		}}, nil)
+		active, err := eng.Evaluate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := map[string]bool{}
+		for _, a := range active {
+			keys[a.Key] = true
+		}
+		if !keys["disk:sda:failing"] || !keys["disk:sda:temp"] {
+			t.Fatalf("health=%s: sda alerts resolved while SMART state unknown: %+v", health, active)
+		}
+		if keys["disk:sdb:failing"] {
+			t.Fatalf("health=%s: sdb reported ok but alert not resolved", health)
+		}
+		for _, req := range wh.snapshot() {
+			if strings.Contains(req.Body, "RESOLVED") && strings.Contains(req.Body, "sda") {
+				t.Fatalf("health=%s: false RESOLVED for sleeping disk: %s", health, req.Body)
+			}
+		}
+	}
+
+	host.SetState(domain.StorageReport{Disks: []domain.Disk{{Name: "sda", Health: "ok"}}}, nil)
+	active, err := eng.Evaluate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 0 {
+		t.Fatalf("expected all alerts resolved once SMART reads ok, got %+v", active)
+	}
 }

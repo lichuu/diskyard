@@ -156,7 +156,34 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateV3(ctx); err != nil {
 		return err
 	}
-	return s.migrateV4(ctx)
+	if err := s.migrateV4(ctx); err != nil {
+		return err
+	}
+	return s.ensureMetricSamples(ctx)
+}
+
+// ensureMetricSamples adds metrics.samples so hourly and daily rollups keep a
+// true running mean; folding each sample in as (mean+new)/2 weighted the last
+// few samples of a bucket and ignored the rest. Existing rows count as one
+// sample.
+func (s *Store) ensureMetricSamples(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM pragma_table_info('metrics')`)
+	if err != nil {
+		return err
+	}
+	has := false
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil && name == "samples" {
+			has = true
+		}
+	}
+	rows.Close()
+	if has {
+		return nil
+	}
+	_, err = s.db.ExecContext(ctx, `ALTER TABLE metrics ADD COLUMN samples INTEGER NOT NULL DEFAULT 1`)
+	return err
 }
 
 func (s *Store) migrateV3(ctx context.Context) error {

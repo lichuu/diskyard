@@ -62,7 +62,7 @@ func (d *backupWatchDriver) Validate(spec json.RawMessage) error {
 	if s.MaxAgeHours < 0 {
 		return errors.New("backup.watch maxAgeHours cannot be negative")
 	}
-	return nil
+	return validateRepoSecretName("backup.watch", s.SecretName)
 }
 
 func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {

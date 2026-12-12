@@ -67,7 +67,8 @@ cat >/etc/diskyard/config.json <<'JSON'
     "webhooks": [
       {"name": "phone", "format": "ntfy", "url_file": "/var/lib/diskyard/secrets/ntfy.url"}
     ]
-  }
+  },
+  "heartbeat": {"kind": "healthchecks", "url_file": "/var/lib/diskyard/secrets/heartbeat.url", "interval_minutes": 5}
 }
 JSON
 
@@ -98,7 +99,8 @@ cat >/var/lib/diskyard/settings.json <<'JSON'
       "job": {
         "schedule": {"at": "02:30", "days": ["mon", "thu"]},
         "sources": [{"path": "/srv/photos"}],
-        "retention": {"keep_daily": 7, "keep_weekly": 4}
+        "retention": {"keep_daily": 7, "keep_weekly": 4},
+        "verify": {"schedule": {"at": "04:00", "day_of_month": 1}, "read_data_subset": "5%", "restore_sample": true}
       }
     }
   ]
@@ -106,6 +108,7 @@ cat >/var/lib/diskyard/settings.json <<'JSON'
 JSON
 echo "https://ntfy.sh/v1-upgrade-secret-topic" >/var/lib/diskyard/secrets/ntfy.url
 echo "RESTIC_PASSWORD=v1-restic-secret" >/var/lib/diskyard/secrets/offsite.env
+echo "https://hc.example.invalid/ping/v1-upgrade-heartbeat-uuid" >/var/lib/diskyard/secrets/heartbeat.url
 
 # What V1 rendered for that share.
 cat >"$SMB_INC" <<'SMB'
@@ -191,15 +194,15 @@ grep -q "Share host:    nas.home.arpa" /tmp/dry.txt || fail "dry run did not rep
 grep -q "Backup offsite (restic) .*schedule=\"30 2 \* \* 1,4\"" /tmp/dry.txt || fail "dry run did not report the backup schedule"
 grep -q "Snapshot photos (daily)" /tmp/dry.txt || fail "dry run did not report the snapshot schedule"
 grep -q "Dry run complete" /tmp/dry.txt || fail "dry run did not finish"
-! grep -q "v1-restic-secret\|v1-upgrade-secret-topic" /tmp/dry.txt || fail "dry run printed a secret"
+! grep -q "v1-restic-secret\|v1-upgrade-secret-topic\|v1-upgrade-heartbeat-uuid" /tmp/dry.txt || fail "dry run printed a secret"
 /opt/diskyard/diskyard migrate --dry-run --json $FLAGS >/tmp/dry.json
 jq -e '
   (.shares | length == 1) and .shares[0].name == "photos" and .shares[0].smb.enabled and .shares[0].nfs.enabled
   and .settings.systemConfig.shareHost == "nas.home.arpa"
   and .settings.systemConfig.shareRoots == ["/srv"]
-  and ([.jobs[].job.kind] | sort == ["backup.restic", "snap.create", "snap.create"])
-  and (.alertRoutes | length == 1)
-  and ([.credentials[] | select(.status == "will_copy")] | length == 2)
+  and ([.jobs[].job.kind] | sort == ["backup.restic", "backup.verify", "snap.create", "snap.create"])
+  and ([.alertRoutes[].kind] | sort == ["heartbeat", "ntfy"])
+  and ([.credentials[] | select(.status == "will_copy")] | length == 4)
   and ([.credentials[] | select(.name == "admin_password")][0].status == "reentry_required")
 ' /tmp/dry.json >/dev/null || { cat /tmp/dry.json; fail "dry run JSON report is wrong"; }
 snapshot >/tmp/v1.after-dry
@@ -210,8 +213,8 @@ echo "✓ migrate --dry-run reported shares, settings, schedules and credentials
 # --- 4. Apply (with diskyard-web still running, as an admin would) ----------
 /opt/diskyard/diskyard migrate --apply --json $FLAGS >/tmp/apply.json || { cat /tmp/apply.json; fail "migrate --apply failed"; }
 jq -e '
-  .sharesMigrated == 1 and .jobsMigrated == 3 and .alertRoutesMigrated == 1
-  and .secretsCopied == 1 and .sharesInitialized and .hostSynced
+  .sharesMigrated == 1 and .jobsMigrated == 4 and .alertRoutesMigrated == 2
+  and .secretsCopied == 2 and .sharesInitialized and .hostSynced
 ' /tmp/apply.json >/dev/null || { cat /tmp/apply.json; fail "migrate --apply result is wrong"; }
 BACKUP=$(jq -r .backupDir /tmp/apply.json)
 test -f "$BACKUP/manifest.json"
@@ -243,7 +246,11 @@ curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/config | jq -e '
 curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -e '
   ([.jobs[] | select(.kind == "backup.restic" and .schedule == "30 2 * * 1,4" and .enabled)] | length == 1)
   and ([.jobs[] | select(.kind == "snap.create")] | length == 2)
+  and ([.jobs[] | select(.kind == "backup.verify" and .schedule == "0 4 1 * *" and .enabled)] | length == 1)
 ' >/dev/null || fail "V2 did not take V1's scheduled jobs"
+curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/alerts | jq -e '
+  [.routes[] | select(.kind == "heartbeat" and .endpoint == "https://hc.example.invalid/ping/v1-upgrade-heartbeat-uuid" and .enabled)] | length == 1
+' >/dev/null || fail "V2 did not take V1's heartbeat"
 echo "✓ migrate --apply brought shares, settings, schedules, alert route and secrets into V2, which serves them"
 
 # --- 5. Roll back --------------------------------------------------------------

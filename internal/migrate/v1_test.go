@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"diskyard/internal/auth"
+	"diskyard/internal/domain"
 	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 )
@@ -341,14 +342,13 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 		t.Fatalf("safe Samba extra 'veto files' was lost: %+v", rep.Shares[0].SMB.Extra)
 	}
 
-	// Jobs: offsite restic + local-borg watch + pbs-page watch + 3 photos snaps + 1 documents snap + 1 mirror + 1 repl + 2 maint = 11
-	// (V2 has no scheduled verify job, so the offsite verify becomes a warning.)
-	if len(rep.Jobs) != 11 {
+	// Jobs: offsite restic + offsite verify + local-borg watch + pbs-page watch + 3 photos snaps + 1 documents snap + 1 mirror + 1 repl + 2 maint = 12
+	if len(rep.Jobs) != 12 {
 		var names []string
 		for _, j := range rep.Jobs {
 			names = append(names, j.Job.ID+":"+j.Job.Kind)
 		}
-		t.Fatalf("expected 11 jobs, got %d: %v", len(rep.Jobs), names)
+		t.Fatalf("expected 12 jobs, got %d: %v", len(rep.Jobs), names)
 	}
 
 	// Ensure config.json shadowed settings.json for "offsite" backup and alerts
@@ -357,17 +357,10 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 			t.Fatal("settings.json alerts should have been shadowed by config.json alerts")
 		}
 	}
-	// Alerts: ntfy, gotify, telegram, the missing slack webhook and SMTP. V2
-	// cannot deliver to pushover or apprise and has no heartbeat, so those
-	// are warnings instead.
-	if len(rep.AlertRoutes) != 5 {
-		t.Fatalf("expected 5 alert routes, got %d: %+v", len(rep.AlertRoutes), rep.AlertRoutes)
-	}
-	for _, a := range rep.AlertRoutes {
-		switch a.Kind {
-		case "pushover", "apprise", "heartbeat":
-			t.Fatalf("alert route of kind %q V2 cannot deliver was reported as migrated", a.Kind)
-		}
+	// Alerts: ntfy, gotify, telegram, pushover, apprise, the missing slack
+	// webhook, SMTP and the uptime-kuma heartbeat.
+	if len(rep.AlertRoutes) != 8 {
+		t.Fatalf("expected 8 alert routes, got %d: %+v", len(rep.AlertRoutes), rep.AlertRoutes)
 	}
 
 	// Ensure NO raw secrets leak into serialized JSON report or formatted text!
@@ -387,6 +380,7 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 		"pushover-user-key",
 		"smtp-secret-pw",
 		"remote-smb-pass",
+		"api/push/abcdef",
 	}
 	for _, sec := range leakedSecrets {
 		if strings.Contains(string(reportJSON), sec) {
@@ -399,10 +393,15 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 
 	// Verify expected warnings/compat notes are present
 	joinedWarnings := strings.Join(rep.Warnings, "\n")
-	for _, want := range []string{"PBKDF2-SHA256", "/api/v1/auth/oidc/callback", "LVM snapshot", "keys.json",
-		"scheduled verify", `"po" uses pushover`, `"apprise" uses apprise`, "heartbeat"} {
+	for _, want := range []string{"PBKDF2-SHA256", "/api/v1/auth/oidc/callback", "LVM snapshot", "keys.json"} {
 		if !strings.Contains(joinedWarnings, want) {
 			t.Fatalf("expected warning mentioning %q, got:\n%s", want, joinedWarnings)
+		}
+	}
+	// Everything V2 now runs must not be reported as unsupported.
+	for _, stale := range []string{"no V2 job kind", "cannot deliver", "no V2 equivalent", "no restic freshness"} {
+		if strings.Contains(joinedWarnings, stale) {
+			t.Fatalf("stale unsupported-feature warning %q present:\n%s", stale, joinedWarnings)
 		}
 	}
 	joinedNotes := strings.Join(rep.CompatNotes, "\n")
@@ -449,18 +448,19 @@ func TestApplyV1AndRollbackRoundTrip(t *testing.T) {
 	if res.SharesMigrated != 1 {
 		t.Fatalf("SharesMigrated = %d, want 1", res.SharesMigrated)
 	}
-	if res.JobsMigrated != 11 {
-		t.Fatalf("JobsMigrated = %d, want 11", res.JobsMigrated)
+	if res.JobsMigrated != 12 {
+		t.Fatalf("JobsMigrated = %d, want 12", res.JobsMigrated)
 	}
-	// ntfy, gotify, telegram and SMTP (the slack route's url_file is missing)
-	if res.AlertRoutesMigrated != 4 {
-		t.Fatalf("AlertRoutesMigrated = %d, want 4", res.AlertRoutesMigrated)
+	// ntfy, gotify, telegram, pushover, apprise, SMTP and the heartbeat
+	// (the slack route's url_file is missing)
+	if res.AlertRoutesMigrated != 7 {
+		t.Fatalf("AlertRoutesMigrated = %d, want 7", res.AlertRoutesMigrated)
 	}
 	// Everything stored must be something V2 accepts and can run.
 	engine := jobs.NewEngine(nil, nil, nil)
 	storedJobs, err := st.ListJobs(ctx)
-	if err != nil || len(storedJobs) != 11 {
-		t.Fatalf("stored jobs = %d err=%v, want 11", len(storedJobs), err)
+	if err != nil || len(storedJobs) != 12 {
+		t.Fatalf("stored jobs = %d err=%v, want 12", len(storedJobs), err)
 	}
 	for _, j := range storedJobs {
 		if err := engine.ValidateJob(j); err != nil {
@@ -468,13 +468,33 @@ func TestApplyV1AndRollbackRoundTrip(t *testing.T) {
 		}
 	}
 	routes, err := st.ListAlertRoutes(ctx)
-	if err != nil || len(routes) != 4 {
-		t.Fatalf("stored alert routes = %d err=%v, want 4", len(routes), err)
+	if err != nil || len(routes) != 7 {
+		t.Fatalf("stored alert routes = %d err=%v, want 7", len(routes), err)
 	}
+	byID := map[string]domain.AlertRoute{}
 	for _, r := range routes {
 		if err := r.Validate(); err != nil {
 			t.Fatalf("migrated alert route %s does not validate in V2: %v", r.ID, err)
 		}
+		byID[r.ID] = r
+	}
+	if po := byID["v1-alert-po"]; po.Kind != "pushover" || po.Endpoint != "https://api.pushover.net/1/messages.json" || po.Config["user"] != "pushover-user-key" {
+		t.Fatalf("pushover route = %+v", po)
+	}
+	if tok, err := st.GetSecret(ctx, "alert_route:v1-alert-po"); err != nil || string(tok) != "pushover-api-token" {
+		t.Fatalf("pushover token = %q err=%v", tok, err)
+	}
+	if ap := byID["v1-alert-apprise"]; ap.Kind != "apprise" || ap.Endpoint != "https://apprise.example.com/notify/nas" || ap.Config["tag"] != "admin" {
+		t.Fatalf("apprise route = %+v", ap)
+	}
+	if g := byID["v1-alert-gotify"]; g.Endpoint != "https://gotify.example.com/message" {
+		t.Fatalf("gotify endpoint = %q, want one /message", g.Endpoint)
+	}
+	if hb := byID["v1-heartbeat"]; hb.Kind != "heartbeat" || hb.Endpoint != "https://kuma.example.com/api/push/abcdef?msg=OK&status=up" {
+		t.Fatalf("heartbeat route = %+v", hb)
+	}
+	if pw, err := st.GetSecret(ctx, "job:v1-verify-offsite:secret"); err != nil || string(pw) != "restic-super-secret" {
+		t.Fatalf("verify job secret = %q err=%v", pw, err)
 	}
 	gotifyTok, err := st.GetSecret(ctx, "alert_route:v1-alert-gotify")
 	if err != nil || string(gotifyTok) != "gotify-app-token" {

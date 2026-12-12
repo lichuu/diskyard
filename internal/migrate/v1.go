@@ -219,6 +219,26 @@ type migrationPlan struct {
 	// that V2 can browse but has no job for.
 	extraSecrets map[string]string
 	validator    *jobs.Engine
+	// usedIDs holds every job and alert route ID handed out, so two V1
+	// names that slugify alike ("off site", "off-site") never share an ID
+	// and silently overwrite each other on apply.
+	usedIDs map[string]bool
+}
+
+// uniqueID returns base, or base-2, base-3, ... when base is taken, and
+// claims it. The result is deterministic for the same V1 input, so a
+// repeated apply upserts the same rows.
+func (p *migrationPlan) uniqueID(base string) string {
+	if p.usedIDs == nil {
+		p.usedIDs = map[string]bool{}
+	}
+	base = strings.TrimRight(base, "-")
+	id := base
+	for n := 2; p.usedIDs[id]; n++ {
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+	p.usedIDs[id] = true
+	return id
 }
 
 type plannedJob struct {
@@ -701,6 +721,7 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 	plan := &migrationPlan{
 		sysConfig:    domain.DefaultConfig(),
 		extraSecrets: map[string]string{},
+		usedIDs:      map[string]bool{},
 		// The engine is used only to validate: its drivers' Validate never
 		// touch the store or host.
 		validator: jobs.NewEngine(nil, nil, nil),
@@ -960,9 +981,9 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 	}
 
 	if cfg.Heartbeat != nil {
-		migrateHeartbeat(rep, cfg.Heartbeat, "config.json")
+		migrateHeartbeat(rep, plan, cfg.Heartbeat, "config.json")
 	} else if settings.Heartbeat != nil {
-		migrateHeartbeat(rep, settings.Heartbeat, "settings.json")
+		migrateHeartbeat(rep, plan, settings.Heartbeat, "settings.json")
 	}
 
 	// 10. Parse V1 people.json (SSO user links)
@@ -1207,13 +1228,25 @@ func Rollback(backupDir string) (*RollbackResult, error) {
 	}
 
 	// Phase 1: Verify every backed-up artifact in the archive BEFORE touching live files.
+	// Rollback runs as root and writes or deletes every OriginalPath, so an
+	// entry must name a clean absolute path, read its copy from inside the
+	// archive, and carry the checksum Apply always records.
 	payloads := make(map[string][]byte, len(manifest.Files))
 	for _, entry := range manifest.Files {
+		if !filepath.IsAbs(entry.OriginalPath) || filepath.Clean(entry.OriginalPath) != entry.OriginalPath {
+			return nil, fmt.Errorf("manifest entry has invalid original path %q", entry.OriginalPath)
+		}
 		if !entry.Existed {
 			continue
 		}
 		if entry.BackupRelPath == "" {
 			return nil, fmt.Errorf("manifest entry for %s missing backupRelPath", entry.OriginalPath)
+		}
+		if !filepath.IsLocal(filepath.FromSlash(entry.BackupRelPath)) {
+			return nil, fmt.Errorf("manifest entry for %s has backupRelPath %q outside the archive", entry.OriginalPath, entry.BackupRelPath)
+		}
+		if entry.SHA256 == "" {
+			return nil, fmt.Errorf("manifest entry for %s has no checksum", entry.OriginalPath)
 		}
 		src := filepath.Join(backupDir, filepath.FromSlash(entry.BackupRelPath))
 		data, err := os.ReadFile(src)
@@ -1613,7 +1646,13 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 		}
 
 		if b.Kind == "restic" && b.Job != nil {
-			jobID := "v1-backup-" + slugify(b.Name)
+			if b.Job.Verify != nil {
+				migrateVerify(rep, plan, item.source, b, password, envKey)
+			}
+			if h := b.Job.Heartbeat; h != nil {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 per-run %s heartbeat is not sent by V2 backup.restic; a failed or overdue run raises a V2 alert instead, so point the monitor at V2's heartbeat route.", b.Name, h.Kind))
+			}
+			jobID := plan.uniqueID("v1-backup-" + slugify(b.Name))
 			var paths []string
 			var notes []string
 			for _, src := range b.Job.Sources {
@@ -1624,8 +1663,8 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 					notes = append(notes, fmt.Sprintf("V1 LVM snapshot source %q is not automatically executed by V2 backup.restic.", src.LVMSnapshot))
 					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 LVM snapshot source %q requires manual handling in V2.", b.Name, src.LVMSnapshot))
 				case src.Pull != "":
-					notes = append(notes, fmt.Sprintf("V1 SSH pull source %q is not automatically executed by V2 backup.restic.", src.Pull))
-					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 SSH pull source %q requires manual handling in V2.", b.Name, src.Pull))
+					notes = append(notes, fmt.Sprintf("V1 SSH pull source %q is not run before V2 backup.restic.", src.Pull))
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 SSH pull source %q is not migrated; create a V2 SSH pull backup job (backup.pull.ssh) into a folder under the share roots and add that folder to this backup.", b.Name, src.Pull))
 				}
 			}
 			if len(b.Job.Before) > 0 || len(b.Job.After) > 0 {
@@ -1634,9 +1673,6 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			if b.Job.ExcludeFile != "" || len(b.Job.Excludes) > 0 {
 				notes = append(notes, "V1 backup exclude patterns are not applied by V2 backup.restic.")
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 exclude patterns are not applied by V2; review what the backup now includes.", b.Name))
-			}
-			if b.Job.Verify != nil {
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 scheduled verify has no V2 job kind and was not migrated; check the repository from V2 Backups instead.", b.Name))
 			}
 			if len(paths) == 0 {
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q has no direct host path sources; skipping backup.restic job creation.", b.Name))
@@ -1683,20 +1719,14 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			continue
 		}
 
-		if b.Kind == "restic" {
-			// V1 watched this repository's freshness. V2's backup.watch has no
-			// restic tool, but the Backups page can still browse the repository
-			// with its password stored under restic:<repo>.
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 watched restic repository %s; V2 has no restic freshness check, so no job was created (browse it from V2 Backups).", b.Name, b.Repository))
-			if password != "" && b.Repository != "" {
-				plan.extraSecrets["restic:"+b.Repository] = password
-				recordSecretCopy(rep, credName, "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets for browsing the repository.")
-			}
+		if envKey == "" {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q uses unsupported kind %q; not migrated.", b.Name, b.Kind))
 			continue
 		}
 
-		// External watched backup (borg, kopia, pbs)
-		jobID := "v1-watch-" + slugify(b.Name)
+		// Watched backup (restic, borg, kopia, pbs): V1 only checked that the
+		// newest snapshot is fresh, which is what V2 backup.watch does.
+		jobID := plan.uniqueID("v1-watch-" + slugify(b.Name))
 		maxAge := b.MaxAgeHours
 		if maxAge <= 0 {
 			maxAge = 36
@@ -1720,9 +1750,14 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			Enabled:  true,
 			Spec:     specRaw,
 		}
+		resticRepo := ""
+		if b.Kind == "restic" {
+			// Also stored as restic:<repo> so V2 Backups can browse it.
+			resticRepo = b.Repository
+		}
 		if addJob(rep, plan,
 			JobMigration{Source: item.source, V1Kind: "backup", Job: j, HasSecret: password != ""},
-			plannedJob{job: j, secretKey: secretKey, secretVal: password},
+			plannedJob{job: j, secretKey: secretKey, secretVal: password, resticRepo: resticRepo},
 		) && password != "" {
 			recordSecretCopy(rep, credName, "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets.")
 		}
@@ -1733,14 +1768,97 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 // kind, a spec its driver validates, and a schedule cron parses. Anything else
 // becomes a warning, so apply never stores a job that fails on every run.
 // It reports whether the job was kept.
+//
+// The real job is pj.job; jm.Job is what the report shows, which may hold a
+// redacted spec (a secret ping URL).
 func addJob(rep *MigrationReport, plan *migrationPlan, jm JobMigration, pj plannedJob) bool {
-	if err := plan.validator.ValidateJob(jm.Job); err != nil {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s task %q cannot run in V2 (%v); not migrated, recreate it in V2.", jm.V1Kind, jm.Job.Name, err))
+	if err := plan.validator.ValidateJob(pj.job); err != nil {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s task %q cannot run in V2 (%v); not migrated, recreate it in V2.", jm.V1Kind, pj.job.Name, err))
 		return false
+	}
+	for _, other := range plan.jobs {
+		if other.job.ID == pj.job.ID {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s task %q maps to V2 job ID %s, which another V1 task already uses; not migrated, recreate it in V2.", jm.V1Kind, pj.job.Name, pj.job.ID))
+			return false
+		}
 	}
 	rep.Jobs = append(rep.Jobs, jm)
 	plan.jobs = append(plan.jobs, pj)
 	return true
+}
+
+// migrateVerify maps a V1 restic job's scheduled verify (restic check, an
+// optional --read-data-subset and a test restore of a random file) onto a
+// V2 backup.verify job for the same repository.
+func migrateVerify(rep *MigrationReport, plan *migrationPlan, source string, b v1BackupConfig, password, envKey string) {
+	v := b.Job.Verify
+	jobID := plan.uniqueID("v1-verify-" + slugify(b.Name))
+	restore := v.RestoreSample
+	specMap := map[string]any{
+		"repo":             b.Repository,
+		"verifyRandomFile": restore,
+	}
+	reportSpec := map[string]any{}
+	var notes []string
+	if subset := strings.TrimSpace(v.ReadDataSubset); subset != "" {
+		probe, _ := json.Marshal(map[string]any{"repo": "probe", "readDataSubset": subset})
+		if err := plan.validator.ValidateJob(domain.Job{Kind: "backup.verify", Spec: probe}); err != nil {
+			notes = append(notes, fmt.Sprintf("V1 read_data_subset %q is not accepted by V2 and was dropped; the check reads no pack data.", subset))
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 verify read_data_subset %q is not valid in V2; the V2 verify runs a plain restic check.", b.Name, subset))
+		} else {
+			specMap["readDataSubset"] = subset
+		}
+	}
+	if restore && len(v.SampleUnder) > 0 {
+		notes = append(notes, "V2 picks the sample file from the whole latest snapshot; V1 sample_under was dropped.")
+	}
+	if h := b.Job.Heartbeat; h != nil && h.VerifyURLEnv != "" {
+		if h.Kind == "healthchecks" && b.EnvFile != "" {
+			// V2 posts to pingUrl and to pingUrl/fail, which is the
+			// Healthchecks.io protocol V1 used for this kind.
+			vars, err := parseEnvFile(b.EnvFile)
+			if u := vars[h.VerifyURLEnv]; err == nil && u != "" {
+				specMap["pingUrl"] = u
+				reportSpec["pingUrl"] = redactURL(u)
+				recordSecretCopy(rep, "backup:"+b.Name+":verify-heartbeat", "heartbeat", b.EnvFile, h.VerifyURLEnv+" will be stored as the V2 verify job's ping URL.")
+			} else {
+				recordSecretReentry(rep, "backup:"+b.Name+":verify-heartbeat", "heartbeat", b.EnvFile, fmt.Errorf("%s is not set in env_file", h.VerifyURLEnv))
+			}
+		} else {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 %s verify heartbeat is not migrated; V2 backup.verify pings only Healthchecks-style URLs (set pingUrl on the verify job).", b.Name, h.Kind))
+		}
+	}
+	secretKey := ""
+	if password != "" {
+		secretKey = "job:" + jobID + ":secret"
+		specMap["secretName"] = secretKey
+	}
+	specRaw, _ := json.Marshal(specMap)
+	j := domain.Job{
+		ID:       jobID,
+		Name:     fmt.Sprintf("Verify %s (restic)", b.Name),
+		Kind:     "backup.verify",
+		Schedule: v1ScheduleToCron(v.Schedule),
+		Enabled:  true,
+		Spec:     specRaw,
+	}
+	shown := j
+	if len(reportSpec) > 0 {
+		redacted := map[string]any{}
+		for k, val := range specMap {
+			redacted[k] = val
+		}
+		for k, val := range reportSpec {
+			redacted[k] = val
+		}
+		shown.Spec, _ = json.Marshal(redacted)
+	}
+	if addJob(rep, plan,
+		JobMigration{Source: source, V1Kind: "backup.verify", Job: shown, HasSecret: password != "", Notes: notes},
+		plannedJob{job: j, secretKey: secretKey, secretVal: password},
+	) && password != "" {
+		recordSecretCopy(rep, "backup:"+b.Name+":verify", "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets for the verify job.")
+	}
 }
 
 // envPassword reads key from a V1 env_file, following key_FILE (as restic's
@@ -1879,6 +1997,9 @@ func migrateMirrors(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 
 	for _, item := range merged {
 		m := item.cfg
+		if m.Heartbeat != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Mirror %q: V1 per-run %s heartbeat is not sent by V2 mirror.rclone; a failed or overdue run raises a V2 alert instead.", m.Name, m.Heartbeat.Kind))
+		}
 		remoteName, destPath, ok := strings.Cut(m.Destination, ":")
 		if !ok || remoteName == "" {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Mirror %q: invalid destination %q (expected REMOTE:path); skipped.", m.Name, m.Destination))
@@ -1912,7 +2033,7 @@ func migrateMirrors(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			"maxDelete":  maxDelete,
 		})
 		j := domain.Job{
-			ID:       "v1-mirror-" + slugify(m.Name),
+			ID:       plan.uniqueID("v1-mirror-" + slugify(m.Name)),
 			Name:     fmt.Sprintf("Cloud Mirror %s", m.Name),
 			Kind:     "mirror.rclone",
 			Schedule: v1ScheduleToCron(m.Schedule),
@@ -2048,7 +2169,7 @@ func migrateMaintenance(rep *MigrationReport, plan *migrationPlan, list []v1Main
 
 func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig, source string) {
 	for _, w := range ac.Webhooks {
-		routeID := "v1-alert-" + slugify(w.Name)
+		routeID := plan.uniqueID("v1-alert-" + slugify(w.Name))
 		kind := w.Format
 		if kind == "json" {
 			kind = "webhook"
@@ -2093,9 +2214,13 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 			if err != nil {
 				needsReentry = true
 				recordSecretReentry(rep, "alert:"+w.Name+":url", "alert", w.URLFile, err)
+			} else if ep, err := appendURLPath(val, "message"); err != nil {
+				needsReentry = true
+				recordSecretReentry(rep, "alert:"+w.Name+":url", "alert", w.URLFile, errors.New("the Gotify URL is not a valid URL"))
 			} else {
-				route.Endpoint = val
-				redactedEndpoint = redactURL(val)
+				// V1 posted to <server>/message; V2 posts to the endpoint as is.
+				route.Endpoint = ep
+				redactedEndpoint = redactURL(ep)
 				recordSecretCopy(rep, "alert:"+w.Name+":url", "alert", w.URLFile, "Gotify URL will be migrated into V2 alert route.")
 			}
 			if w.TokenFile != "" {
@@ -2122,9 +2247,56 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 				recordSecretCopy(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, "Telegram bot token will be migrated into V2 alert route.")
 			}
 
-		case "pushover", "apprise":
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Alert webhook %q uses %s, which V2 cannot deliver to; not migrated, add an ntfy, Gotify, Telegram, Slack, Discord, webhook or email route in V2.", w.Name, kind))
-			continue
+		case "pushover":
+			// V1 posted to Pushover's fixed API with token_file as the
+			// application token and user_file as the user or group key.
+			route.Endpoint = pushoverAPIURL
+			redactedEndpoint = pushoverAPIURL
+			tok, err := readSecretFile(w.TokenFile)
+			if err != nil {
+				needsReentry = true
+				recordSecretReentry(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, err)
+			} else {
+				secret = tok
+				recordSecretCopy(rep, "alert:"+w.Name+":token", "alert", w.TokenFile, "Pushover API token will be encrypted into V2 SQLite secrets.")
+			}
+			user, err := readSecretFile(w.UserFile)
+			if err != nil {
+				needsReentry = true
+				recordSecretReentry(rep, "alert:"+w.Name+":user", "alert", w.UserFile, err)
+			} else {
+				route.Config["user"] = user
+				recordSecretCopy(rep, "alert:"+w.Name+":user", "alert", w.UserFile, "Pushover user key will be migrated into V2 alert route.")
+			}
+			if secret == "" || route.Config["user"] == "" {
+				// V2 cannot deliver without both; leave it for re-entry.
+				route.Endpoint = ""
+			}
+
+		case "apprise":
+			// V1 posted to <url>/notify/<key>, or <url>/notify without a key.
+			val, err := readSecretFile(w.URLFile)
+			if err != nil {
+				needsReentry = true
+				recordSecretReentry(rep, "alert:"+w.Name+":url", "alert", w.URLFile, err)
+				break
+			}
+			elems := []string{"notify"}
+			if w.Key != "" {
+				elems = append(elems, w.Key)
+			}
+			ep, err := appendURLPath(val, elems...)
+			if err != nil {
+				needsReentry = true
+				recordSecretReentry(rep, "alert:"+w.Name+":url", "alert", w.URLFile, errors.New("the Apprise URL is not a valid URL"))
+				break
+			}
+			route.Endpoint = ep
+			redactedEndpoint = redactURL(ep)
+			if w.Tag != "" {
+				route.Config["tag"] = w.Tag
+			}
+			recordSecretCopy(rep, "alert:"+w.Name+":url", "alert", w.URLFile, "Apprise API URL will be migrated into V2 alert route.")
 
 		default:
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Alert webhook %q uses unsupported format %q; skipped.", w.Name, w.Format))
@@ -2167,7 +2339,7 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 			}
 		}
 		route := domain.AlertRoute{
-			ID:       "v1-alert-smtp",
+			ID:       plan.uniqueID("v1-alert-smtp"),
 			Name:     "Email (SMTP)",
 			Kind:     "smtp",
 			Enabled:  true,
@@ -2213,10 +2385,130 @@ func migrateAlerts(rep *MigrationReport, plan *migrationPlan, ac *v1AlertConfig,
 	}
 }
 
-// migrateHeartbeat reports a V1 heartbeat. V2 has no outgoing heartbeat, so
-// nothing is migrated; the push URL and token stay in the V1 files.
-func migrateHeartbeat(rep *MigrationReport, hb *v1HeartbeatConfig, source string) {
-	rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s heartbeat (%s) has no V2 equivalent and was not migrated; point the monitor at V2's /metrics or alert routes instead.", hb.Kind, source))
+// migrateHeartbeat maps V1's own health heartbeat onto a V2 heartbeat alert
+// route. V2 pings it after every alert evaluation (each minute): the healthy
+// endpoint while no critical alert is active, otherwise the fail endpoint, or
+// nothing, so the monitor's missed-heartbeat timer fires.
+func migrateHeartbeat(rep *MigrationReport, plan *migrationPlan, hb *v1HeartbeatConfig, source string) {
+	route := domain.AlertRoute{
+		ID:       plan.uniqueID("v1-heartbeat"),
+		Name:     fmt.Sprintf("Heartbeat (%s)", hb.Kind),
+		Kind:     "heartbeat",
+		Enabled:  true,
+		MinLevel: "warning",
+		Config:   map[string]string{"provider": hb.Kind},
+	}
+	var notes []string
+	var secret string
+	needsReentry := false
+	switch hb.Kind {
+	case "gatus", "healthchecks", "uptime-kuma":
+	default:
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s heartbeat (%s) uses an unknown kind; not migrated, add a heartbeat alert route in V2.", hb.Kind, source))
+		return
+	}
+
+	raw, err := readSecretFile(hb.URLFile)
+	var base *url.URL
+	if err == nil {
+		base, err = url.Parse(raw)
+		if err == nil && ((base.Scheme != "http" && base.Scheme != "https") || base.Host == "") {
+			err = errors.New("the heartbeat URL must be an http or https URL")
+		}
+	}
+	if err != nil {
+		needsReentry = true
+		recordSecretReentry(rep, "heartbeat:url", "heartbeat", hb.URLFile, err)
+	} else {
+		switch hb.Kind {
+		case "gatus":
+			// V1 posted to <base>/api/v1/endpoints/<key>/external?success=...
+			// with the token as a bearer.
+			if !gatusEndpointRe.MatchString(hb.Endpoint) {
+				needsReentry = true
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 gatus heartbeat endpoint key %q is not valid; set it on the V2 heartbeat route.", hb.Endpoint))
+				break
+			}
+			ext := *base
+			ext.Path = strings.TrimSuffix(base.Path, "/") + "/api/v1/endpoints/" + hb.Endpoint + "/external"
+			ext.RawPath = ""
+			okURL, failURL := ext, ext
+			okURL.RawQuery = url.Values{"success": {"true"}}.Encode()
+			failURL.RawQuery = url.Values{"success": {"false"}, "error": {"diskyard has a critical alert"}}.Encode()
+			route.Endpoint = okURL.String()
+			route.Config["method"] = "POST"
+			route.Config["failEndpoint"] = failURL.String()
+			tok, terr := readSecretFile(hb.TokenFile)
+			if terr != nil {
+				needsReentry = true
+				recordSecretReentry(rep, "heartbeat:token", "heartbeat", hb.TokenFile, terr)
+			} else {
+				secret = tok
+				recordSecretCopy(rep, "heartbeat:token", "heartbeat", hb.TokenFile, "Gatus endpoint token will be encrypted into V2 SQLite secrets.")
+			}
+		case "healthchecks":
+			// V1 posted to the ping URL, and to <url>/fail on failure.
+			route.Endpoint = strings.TrimSuffix(raw, "/")
+			route.Config["method"] = "POST"
+		case "uptime-kuma":
+			// V1 replaced the push URL's query with status/msg/ping.
+			push := *base
+			push.RawQuery = url.Values{"status": {"up"}, "msg": {"OK"}}.Encode()
+			route.Endpoint = push.String()
+			notes = append(notes, "V2 reports a problem to Uptime Kuma by withholding the push, so the monitor goes down after its heartbeat interval.")
+		}
+		if route.Endpoint != "" {
+			recordSecretCopy(rep, "heartbeat:url", "heartbeat", hb.URLFile, "Heartbeat URL will be migrated into a V2 heartbeat alert route.")
+		}
+	}
+	if hb.IntervalMinutes > 1 {
+		notes = append(notes, fmt.Sprintf("V2 pings every minute instead of every %d minutes.", hb.IntervalMinutes))
+	}
+	if hb.FailOnDegraded {
+		notes = append(notes, "V1 fail_on_degraded is not supported: V2 reports a failure only while a critical alert is active.")
+	}
+	redacted := "<missing>"
+	if route.Endpoint != "" {
+		redacted = redactURL(route.Endpoint)
+	}
+	rep.AlertRoutes = append(rep.AlertRoutes, AlertRouteMigration{
+		Source:           source,
+		ID:               route.ID,
+		Name:             route.Name,
+		Kind:             route.Kind,
+		RedactedEndpoint: redacted,
+		MinLevel:         route.MinLevel,
+		Config:           redactAlertConfig(route.Config),
+		HasSecret:        secret != "",
+		NeedsReentry:     needsReentry,
+		Notes:            notes,
+	})
+	switch {
+	case route.Endpoint == "" || (hb.Kind == "gatus" && secret == ""):
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s heartbeat (%s) could not be migrated because its URL or token file is unreadable; add a heartbeat alert route in V2.", hb.Kind, source))
+	default:
+		if err := route.Validate(); err != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s heartbeat (%s) is not valid in V2 (%v); not migrated.", hb.Kind, source, err))
+			return
+		}
+		plan.alertRoutes = append(plan.alertRoutes, plannedAlertRoute{route: route, secret: secret})
+	}
+}
+
+// appendURLPath returns raw with elems added to its path, keeping its query
+// (V1's withPath). A path that already ends in elems is left as it is.
+func appendURLPath(raw string, elems ...string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", errors.New("not an http or https URL")
+	}
+	suffix := "/" + strings.Join(elems, "/")
+	if strings.HasSuffix(strings.TrimRight(u.Path, "/"), suffix) {
+		return raw, nil
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + suffix
+	u.RawPath = ""
+	return u.String(), nil
 }
 
 func migrateRemoteMounts(rep *MigrationReport, plan *migrationPlan, path string) {
@@ -2528,6 +2820,12 @@ func parseEnvFile(path string) (map[string]string, error) {
 	return out, sc.Err()
 }
 
+// gatusEndpointRe is V1's rule for a Gatus external endpoint key.
+var gatusEndpointRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+// pushoverAPIURL is Pushover's message API, where V1 always posted.
+const pushoverAPIURL = "https://api.pushover.net/1/messages.json"
+
 func redactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -2542,9 +2840,12 @@ func redactAlertConfig(cfg map[string]string) map[string]string {
 	}
 	out := make(map[string]string, len(cfg))
 	for k, v := range cfg {
-		if k == "user" {
+		switch k {
+		case "user", "token", "urls":
 			out[k] = "<redacted>"
-		} else {
+		case "failEndpoint", "apiUrl":
+			out[k] = redactURL(v)
+		default:
 			out[k] = v
 		}
 	}

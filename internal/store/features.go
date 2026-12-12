@@ -255,8 +255,11 @@ func (s *Store) ListAlerts(ctx context.Context, includeResolved bool) ([]domain.
 
 func (s *Store) InsertMetric(ctx context.Context, ts int64, tier, series string, mean, maxVal float64) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO metrics(ts, tier, series, mean, max) VALUES(?, ?, ?, ?, ?)
-		 ON CONFLICT(tier, series, ts) DO UPDATE SET mean=(mean+excluded.mean)/2.0, max=MAX(max, excluded.max)`,
+		`INSERT INTO metrics(ts, tier, series, mean, max, samples) VALUES(?, ?, ?, ?, ?, 1)
+		 ON CONFLICT(tier, series, ts) DO UPDATE SET
+		   mean=(mean*samples + excluded.mean)/(samples + 1),
+		   samples=samples + 1,
+		   max=MAX(max, excluded.max)`,
 		ts, tier, series, mean, maxVal,
 	)
 	return err

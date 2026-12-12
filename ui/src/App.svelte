@@ -6,6 +6,7 @@
     setMyShareAccountPassword,
     type ShareAccountInfo,
   } from './lib/recovery';
+  import { isSelfServiceSession } from './lib/helpers';
   import { toast } from './lib/ui.svelte';
   import type { components } from './lib/api.gen';
   import Overview from './views/Overview.svelte';
@@ -144,7 +145,7 @@
     if (res.data) {
       session = res.data;
       if (session.authenticated) {
-        if (session.role === 'member') {
+        if (isSelfServiceSession(session)) {
           await loadMemberAccount();
         } else {
           connectSSE();
@@ -199,7 +200,7 @@
   }
 
   function onGlobalKeydown(e: KeyboardEvent) {
-    if (!session?.authenticated || session.role === 'member' || e.isComposing) return;
+    if (!session?.authenticated || isSelfServiceSession(session) || e.isComposing) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       menuOpen = false;
@@ -254,7 +255,7 @@
       {/if}
     </form>
   </div>
-{:else if session.role === 'member'}
+{:else if isSelfServiceSession(session)}
   <div class="auth-wrap">
     <div class="card stack" style="width: 100%; max-width: 480px;">
       <div class="between">

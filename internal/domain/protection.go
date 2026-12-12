@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -163,11 +165,63 @@ func (r *AlertRoute) Validate() error {
 	if strings.TrimSpace(r.Endpoint) == "" {
 		return errors.New("endpoint required")
 	}
+	if err := r.validateKindFields(); err != nil {
+		return err
+	}
 	if r.MinLevel == "" {
 		r.MinLevel = "warning"
 	}
 	if r.MinLevel != "warning" && r.MinLevel != "critical" {
 		return fmt.Errorf("invalid minLevel %q", r.MinLevel)
+	}
+	return nil
+}
+
+// validateKindFields checks what each route kind needs to deliver at all, so
+// a destination saved through the API or a config import cannot be accepted
+// and then fail on every alert.
+func (r *AlertRoute) validateKindFields() error {
+	endpoint := strings.TrimSpace(r.Endpoint)
+	switch r.Kind {
+	case "smtp":
+		if host, port, err := net.SplitHostPort(endpoint); err != nil || host == "" || port == "" {
+			return errors.New("smtp endpoint must be host:port")
+		}
+		if strings.TrimSpace(r.Config["from"]) == "" || strings.TrimSpace(r.Config["to"]) == "" {
+			return errors.New("smtp route requires config.from and config.to")
+		}
+	case "pushover":
+		// The endpoint is the user key, or the API URL with config.user.
+		if strings.Contains(endpoint, "://") {
+			if err := validateHTTPURL("pushover endpoint", endpoint); err != nil {
+				return err
+			}
+			if strings.TrimSpace(r.Config["user"]) == "" {
+				return errors.New("pushover route with an API URL endpoint requires config.user")
+			}
+		}
+	default:
+		if err := validateHTTPURL(r.Kind+" endpoint", endpoint); err != nil {
+			return err
+		}
+	}
+	if r.Kind == "telegram" && strings.TrimSpace(r.Config["chatId"]) == "" {
+		return errors.New("telegram route requires config.chatId")
+	}
+	for _, key := range []string{"failEndpoint", "apiUrl"} {
+		if v := strings.TrimSpace(r.Config[key]); v != "" {
+			if err := validateHTTPURL("config."+key, v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateHTTPURL(field, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be an http(s) URL", field)
 	}
 	return nil
 }

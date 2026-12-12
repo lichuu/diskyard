@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"time"
 
 	"diskyard/internal/domain"
@@ -137,7 +138,19 @@ func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
 			return err
 		}
 	}
-	return nil
+	return validateRepoSecretName("backup.restic", s.SecretName)
+}
+
+// validateRepoSecretName limits the secret a repository job may load to the
+// ones minted for jobs ("job:<id>:secret") or repositories ("restic:<repo>").
+// Without it, anyone who can create jobs (jobs:run) could hand the admin
+// password hash, the OIDC client secret or an alert token to a backup tool
+// that sends it to a server they control (PBS_PASSWORD, for one).
+func validateRepoSecretName(kind, name string) error {
+	if name == "" || strings.HasPrefix(name, "job:") || strings.HasPrefix(name, "restic:") {
+		return nil
+	}
+	return fmt.Errorf("%s secretName must reference a job or restic repository secret", kind)
 }
 
 func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
@@ -151,6 +164,9 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			return "", fmt.Errorf("cannot resolve backup share %q: %w", s.ShareID, err)
 		}
 		s.Paths = []string{path}
+	}
+	if err := validateRepoSecretName("backup.restic", s.SecretName); err != nil {
+		return "", err
 	}
 	pw := ""
 	if s.SecretName != "" {

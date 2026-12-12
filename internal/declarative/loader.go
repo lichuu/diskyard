@@ -50,6 +50,22 @@ type Summary struct {
 // LoadFile reads, parses, and strictly validates a declarative JSON file
 // before any database or host state is touched.
 func LoadFile(path string) (DeclarativeFile, error) {
+	decl, err := DecodeFile(path)
+	if err != nil {
+		return DeclarativeFile{}, err
+	}
+	if err := decl.Validate(); err != nil {
+		return DeclarativeFile{}, fmt.Errorf("declarative config %q: %w", path, err)
+	}
+	return decl, nil
+}
+
+// DecodeFile reads and strictly decodes a declarative JSON file without
+// running the cross-checks that depend on the live configuration. Apply runs
+// those against the configuration it is about to produce (for example, the
+// share roots a database already holds when the file declares none), before
+// it touches the database or the host.
+func DecodeFile(path string) (DeclarativeFile, error) {
 	if strings.TrimSpace(path) == "" {
 		return DeclarativeFile{}, errors.New("declarative config path is required")
 	}
@@ -57,7 +73,7 @@ func LoadFile(path string) (DeclarativeFile, error) {
 	if err != nil {
 		return DeclarativeFile{}, fmt.Errorf("read declarative config %q: %w", path, err)
 	}
-	decl, err := Parse(raw)
+	decl, err := decode(raw)
 	if err != nil {
 		return DeclarativeFile{}, fmt.Errorf("declarative config %q: %w", path, err)
 	}
@@ -66,6 +82,17 @@ func LoadFile(path string) (DeclarativeFile, error) {
 
 // Parse decodes and strictly validates declarative JSON bytes.
 func Parse(raw []byte) (DeclarativeFile, error) {
+	decl, err := decode(raw)
+	if err != nil {
+		return DeclarativeFile{}, err
+	}
+	if err := decl.Validate(); err != nil {
+		return DeclarativeFile{}, err
+	}
+	return decl, nil
+}
+
+func decode(raw []byte) (DeclarativeFile, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
@@ -78,14 +105,39 @@ func Parse(raw []byte) (DeclarativeFile, error) {
 	if err := dec.Decode(&trailing); err != io.EOF {
 		return DeclarativeFile{}, errors.New("unexpected trailing data after JSON object")
 	}
-	if err := decl.Validate(); err != nil {
-		return DeclarativeFile{}, err
-	}
 	return decl, nil
 }
 
 // Validate strictly verifies every section of a DeclarativeFile before touching SQLite.
+// Jobs whose specs depend on share roots are checked against the roots the
+// file declares, or the default roots when it declares none.
 func (d *DeclarativeFile) Validate() error {
+	roots := domain.DefaultConfig().ShareRoots
+	if d.Config != nil && len(d.Config.ShareRoots) > 0 {
+		roots = d.Config.ShareRoots
+	}
+	return d.validate(roots)
+}
+
+// newJobValidator returns a job engine whose drivers see roots as the share
+// roots, backed by a throwaway in-memory store.
+func newJobValidator(roots []string) (*jobs.Engine, func(), error) {
+	st, err := store.Open(":memory:", "")
+	if err != nil {
+		return nil, nil, fmt.Errorf("open validation store: %w", err)
+	}
+	cfg := domain.DefaultConfig()
+	if len(roots) > 0 {
+		cfg.ShareRoots = append([]string(nil), roots...)
+	}
+	if err := st.SaveConfig(context.Background(), cfg); err != nil {
+		_ = st.Close()
+		return nil, nil, fmt.Errorf("seed validation store: %w", err)
+	}
+	return jobs.NewEngine(st, nil, nil), func() { _ = st.Close() }, nil
+}
+
+func (d *DeclarativeFile) validate(shareRoots []string) error {
 	if d.Version != SupportedVersion {
 		return fmt.Errorf("unsupported declarative version %d (expected %d)", d.Version, SupportedVersion)
 	}
@@ -109,7 +161,11 @@ func (d *DeclarativeFile) Validate() error {
 		seenShares[key] = true
 	}
 
-	jobEng := jobs.NewEngine(nil, nil, nil)
+	jobEng, closeJobEng, err := newJobValidator(shareRoots)
+	if err != nil {
+		return err
+	}
+	defer closeJobEng()
 	seenJobIDs := make(map[string]bool, len(d.Jobs))
 	seenJobNames := make(map[string]bool, len(d.Jobs))
 	for i := range d.Jobs {
@@ -244,19 +300,21 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 	if host == nil {
 		return Summary{}, errors.New("share host cannot be nil")
 	}
-	if err := decl.Validate(); err != nil {
-		return Summary{}, err
-	}
-
 	var summary Summary
 
-	// 1. Reconcile unified system config and enforce Declarative = true lock.
+	// Validate everything against the configuration this apply produces
+	// before the database or the host is touched.
 	curCfg, err := st.GetConfig(ctx)
 	if err != nil {
 		return summary, fmt.Errorf("read current config: %w", err)
 	}
 	nextCfg := mergeSystemConfig(curCfg, decl.Config)
 	nextCfg.Declarative = true
+	if err := decl.validate(nextCfg.ShareRoots); err != nil {
+		return summary, err
+	}
+
+	// 1. Reconcile unified system config and enforce Declarative = true lock.
 	if !reflect.DeepEqual(curCfg, nextCfg) {
 		if err := st.SaveConfig(ctx, nextCfg); err != nil {
 			return summary, fmt.Errorf("save declarative config: %w", err)
@@ -383,31 +441,51 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		summary.AlertRoutesUpserted++
 	}
 
-	// 5. Reconcile remote mounts.
+	// 5. Reconcile remote mounts. The startup reconciler only mounts what is
+	// not mounted at its mountpoint, so a mount whose source, options or
+	// mountpoint changed is unmounted here first; otherwise the old mount
+	// would keep serving (or stay mounted at a path nothing tracks).
+	unmounter, canUnmount := host.(interface {
+		UnmountRemote(context.Context, string) error
+	})
 	declaredMountIDs := make(map[string]bool, len(decl.RemoteMounts))
 	for _, m := range decl.RemoteMounts {
 		declaredMountIDs[m.ID] = true
 	}
-	if decl.Prune {
-		if unmounter, ok := host.(interface {
-			UnmountRemote(context.Context, string) error
-		}); ok {
-			existingMounts, err := st.ListRemoteMounts(ctx)
-			if err != nil {
-				return summary, fmt.Errorf("list remote mounts: %w", err)
-			}
-			for _, em := range existingMounts {
-				if declaredMountIDs[em.ID] {
-					continue
-				}
-				if err := st.DeleteRemoteMount(ctx, em.ID, unmounter.UnmountRemote); err != nil && !errors.Is(err, store.ErrNotFound) {
-					return summary, fmt.Errorf("prune remote mount %q: %w", em.ID, err)
-				}
-				summary.RemoteMountsPruned++
+	existingMounts, err := st.ListRemoteMounts(ctx)
+	if err != nil {
+		return summary, fmt.Errorf("list remote mounts: %w", err)
+	}
+	existingMountByID := make(map[string]domain.RemoteMount, len(existingMounts))
+	for _, em := range existingMounts {
+		existingMountByID[em.ID] = em
+	}
+	if decl.Prune && !canUnmount {
+		for _, em := range existingMounts {
+			if !declaredMountIDs[em.ID] {
+				summary.Warnings = append(summary.Warnings, fmt.Sprintf("remote mount %q was not pruned: this host cannot unmount", em.Name))
 			}
 		}
 	}
+	if decl.Prune && canUnmount {
+		for _, em := range existingMounts {
+			if declaredMountIDs[em.ID] {
+				continue
+			}
+			if err := st.DeleteRemoteMount(ctx, em.ID, unmounter.UnmountRemote); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return summary, fmt.Errorf("prune remote mount %q: %w", em.ID, err)
+			}
+			summary.RemoteMountsPruned++
+		}
+	}
 	for _, m := range decl.RemoteMounts {
+		if cur, ok := existingMountByID[m.ID]; ok && remoteMountChanged(cur, m) {
+			if !canUnmount {
+				summary.Warnings = append(summary.Warnings, fmt.Sprintf("remote mount %q changed but this host cannot unmount the old one at %s", m.Name, cur.Mountpoint))
+			} else if err := remountPrep(ctx, st, host, unmounter.UnmountRemote, cur); err != nil {
+				return summary, fmt.Errorf("unmount changed remote mount %q at %s: %w", m.Name, cur.Mountpoint, err)
+			}
+		}
 		if err := st.UpsertRemoteMount(ctx, m); err != nil {
 			return summary, fmt.Errorf("upsert remote mount %q: %w", m.ID, err)
 		}
@@ -417,13 +495,36 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 	return summary, nil
 }
 
+// remoteMountChanged reports whether a stored mount must be unmounted before
+// the declared one can take effect.
+func remoteMountChanged(cur, want domain.RemoteMount) bool {
+	return cur.Mountpoint != want.Mountpoint || cur.Source != want.Source || cur.Protocol != want.Protocol ||
+		cur.Options != want.Options || cur.Username != want.Username
+}
+
+// remountPrep unmounts the stored mount, holding its mount-operation lock so a
+// concurrent reconciler cannot remount it in between.
+func remountPrep(ctx context.Context, st *store.Store, host store.ShareHost, unmount func(context.Context, string) error, cur domain.RemoteMount) error {
+	release, ok := st.TryMountOperation(cur.ID)
+	if !ok {
+		return errors.New("mount operation in progress; retry shortly")
+	}
+	defer release()
+	if m, ok := host.(interface {
+		IsMounted(context.Context, string) bool
+	}); ok && !m.IsMounted(ctx, cur.Mountpoint) {
+		return nil
+	}
+	return unmount(ctx, cur.Mountpoint)
+}
+
 // ApplyDeclarativeFlag loads and applies the declarative config file at path when non-empty.
 // Intended to be wired into `diskyard serve --declarative <path>` in one line.
 func ApplyDeclarativeFlag(ctx context.Context, path string, st *store.Store, host store.ShareHost) (Summary, error) {
 	if strings.TrimSpace(path) == "" {
 		return Summary{}, nil
 	}
-	decl, err := LoadFile(path)
+	decl, err := DecodeFile(path)
 	if err != nil {
 		return Summary{}, err
 	}

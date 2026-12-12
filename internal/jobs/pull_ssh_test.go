@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -376,5 +377,85 @@ func TestTestSSHConnection(t *testing.T) {
 
 	if q := shellSingleQuote("/tmp/a'b"); q != `'/tmp/a'\''b'` {
 		t.Fatalf("unexpected single-quote escaping: %q", q)
+	}
+}
+
+func TestPullSSHValidateRejectsForeignSecretName(t *testing.T) {
+	root := t.TempDir()
+	drv := NewPullSSHDriver(openPullTestStore(t, []string{root}))
+	base := PullSSHSpec{SSHHost: "backup@nas.local", RemotePath: "/srv/data", DestPath: filepath.Join(root, "d")}
+	for _, name := range []string{"job:abc:secret", "ssh:nas"} {
+		s := base
+		s.SecretName = name
+		if err := drv.Validate(mustSpecJSON(t, s)); err != nil {
+			t.Fatalf("secretName %q rejected: %v", name, err)
+		}
+	}
+	for _, name := range []string{"admin_password_hash", "oidc_client_secret", "webpush:vapid_private_key", "alert_route:x", "remote_mount:x"} {
+		s := base
+		s.SecretName = name
+		if err := drv.Validate(mustSpecJSON(t, s)); err == nil {
+			t.Fatalf("secretName %q accepted; non-job secrets must not be materialised as SSH keys", name)
+		}
+	}
+}
+
+type fakeExitErr int
+
+func (e fakeExitErr) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+func (e fakeExitErr) ExitCode() int { return int(e) }
+
+func TestPullSSHRunHardeningFlagsAndExitCodes(t *testing.T) {
+	root := t.TempDir()
+	st := openPullTestStore(t, []string{root})
+	var gotArgs []string
+	var runErr error
+	d := &pullSSHDriver{
+		store:    st,
+		mkdirAll: os.MkdirAll,
+		runCmd: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+			gotArgs = append([]string(nil), args...)
+			return nil, []byte("file has vanished: \"/srv/data/x\""), runErr
+		},
+	}
+	spec := mustSpecJSON(t, PullSSHSpec{SSHHost: "backup@nas.local", RemotePath: "/srv/data", DestPath: filepath.Join(root, "d")})
+
+	runErr = fakeExitErr(rsyncExitVanished)
+	var logBuf bytes.Buffer
+	if _, err := d.Run(context.Background(), "j1", spec, &logBuf); err != nil {
+		t.Fatalf("exit 24 (vanished files) must not fail the backup: %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "vanished") {
+		t.Fatalf("expected vanished warning in log: %s", logBuf.String())
+	}
+	dashDash := slices.Index(gotArgs, "--")
+	for _, want := range []string{"--no-devices", "--no-specials", "--chmod=ug-s"} {
+		i := slices.Index(gotArgs, want)
+		if i < 0 || i > dashDash {
+			t.Fatalf("missing hardening flag %q before '--' in %v", want, gotArgs)
+		}
+	}
+	if e := gotArgs[slices.Index(gotArgs, "-e")+1]; !strings.Contains(e, "-o ServerAliveInterval=30") {
+		t.Fatalf("ssh transport lacks keepalive: %q", e)
+	}
+
+	runErr = fakeExitErr(23)
+	if _, err := d.Run(context.Background(), "j1", spec, &bytes.Buffer{}); err == nil {
+		t.Fatal("exit 23 (partial transfer) must fail the backup")
+	}
+}
+
+func TestWriteTransientSSHKeyNormalizesCRLF(t *testing.T) {
+	p, cleanup, err := writeTransientSSHKey("-----BEGIN OPENSSH PRIVATE KEY-----\r\nabc\r\n-----END OPENSSH PRIVATE KEY-----\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "\r") || !strings.HasSuffix(string(b), "-----END OPENSSH PRIVATE KEY-----\n") {
+		t.Fatalf("key not normalised to LF: %q", b)
 	}
 }

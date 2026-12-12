@@ -408,3 +408,101 @@ func TestApplyDeclarativeFlagEmptyPathNoOpAndInvalidDoesNotTouchStore(t *testing
 		t.Fatalf("invalid declarative file must not flip Declarative=true")
 	}
 }
+
+// A pull job inside the share roots the database already holds must be
+// accepted when the file declares no roots of its own, and one inside the
+// roots the file declares must be accepted too: the check follows the config
+// this apply produces, not the built-in defaults.
+func TestApplyValidatesJobsAgainstEffectiveShareRoots(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	host := driver.NewMock()
+
+	cfg := domain.DefaultConfig()
+	cfg.ShareRoots = []string{"/data"}
+	if err := st.SaveConfig(ctx, cfg); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+	pull := domain.Job{
+		ID:      "job-pull",
+		Name:    "Pull laptop",
+		Kind:    "backup.pull.ssh",
+		Enabled: true,
+		Spec:    json.RawMessage(`{"sshHost":"backup@192.0.2.9","remotePath":"/home/me","destPath":"/data/pulled"}`),
+	}
+	raw, _ := json.Marshal(DeclarativeFile{Version: 1, Jobs: []domain.Job{pull}})
+	path := filepath.Join(t.TempDir(), "decl.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := ApplyDeclarativeFlag(ctx, path, st, host)
+	if err != nil {
+		t.Fatalf("apply with database roots /data: %v", err)
+	}
+	if sum.JobsUpserted != 1 {
+		t.Fatalf("expected the pull job upserted, got %+v", sum)
+	}
+
+	// Outside every effective root: still refused, and nothing is written.
+	bad := pull
+	bad.ID = "job-pull-2"
+	bad.Name = "Pull elsewhere"
+	bad.Spec = json.RawMessage(`{"sshHost":"backup@192.0.2.9","remotePath":"/home/me","destPath":"/srv/pulled"}`)
+	if _, err := Apply(ctx, st, host, DeclarativeFile{Version: 1, Jobs: []domain.Job{bad}}); err == nil || !strings.Contains(err.Error(), "outside allowed share roots") {
+		t.Fatalf("expected destPath outside /data refused, got %v", err)
+	}
+	if _, err := st.GetJob(ctx, "job-pull-2"); err == nil {
+		t.Fatalf("refused job was written")
+	}
+
+	// Roots declared in the file win over the database's.
+	declared := DeclarativeFile{
+		Version: 1,
+		Config:  &domain.SystemConfig{ShareRoots: []string{"/tank"}},
+		Jobs:    []domain.Job{{ID: "job-pull", Name: "Pull laptop", Kind: "backup.pull.ssh", Enabled: true, Spec: json.RawMessage(`{"sshHost":"backup@192.0.2.9","remotePath":"/home/me","destPath":"/tank/pulled"}`)}},
+	}
+	if err := declared.Validate(); err != nil {
+		t.Fatalf("Validate with declared roots /tank: %v", err)
+	}
+	if _, err := Apply(ctx, st, host, declared); err != nil {
+		t.Fatalf("apply with declared roots /tank: %v", err)
+	}
+}
+
+// Changing a remote mount's mountpoint or source must take the old mount
+// down; the startup reconciler only mounts what is not mounted at the new
+// mountpoint, so the old one would otherwise stay mounted and untracked.
+func TestApplyUnmountsChangedRemoteMount(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	host := driver.NewMock()
+
+	old := domain.RemoteMount{ID: "rm-a", Name: "archive", Protocol: "nfs", Source: "192.0.2.50:/srv/a", Mountpoint: "/mnt/remote/a"}
+	if _, err := Apply(ctx, st, host, DeclarativeFile{Version: 1, RemoteMounts: []domain.RemoteMount{old}}); err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	if err := host.MountRemote(ctx, old, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unchanged: left mounted.
+	if _, err := Apply(ctx, st, host, DeclarativeFile{Version: 1, RemoteMounts: []domain.RemoteMount{old}}); err != nil {
+		t.Fatalf("unchanged apply: %v", err)
+	}
+	if !host.IsMounted(ctx, old.Mountpoint) {
+		t.Fatalf("unchanged mount was unmounted")
+	}
+
+	moved := old
+	moved.Mountpoint = "/mnt/remote/b"
+	if _, err := Apply(ctx, st, host, DeclarativeFile{Version: 1, RemoteMounts: []domain.RemoteMount{moved}}); err != nil {
+		t.Fatalf("moved apply: %v", err)
+	}
+	if host.IsMounted(ctx, old.Mountpoint) {
+		t.Fatalf("old mountpoint %s still mounted after the mount moved", old.Mountpoint)
+	}
+	mounts, err := st.ListRemoteMounts(ctx)
+	if err != nil || len(mounts) != 1 || mounts[0].Mountpoint != moved.Mountpoint {
+		t.Fatalf("expected the stored mount moved to %s, got %+v (err=%v)", moved.Mountpoint, mounts, err)
+	}
+}

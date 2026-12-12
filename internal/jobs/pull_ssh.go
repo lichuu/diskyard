@@ -28,6 +28,8 @@ const (
 	defaultSSHPort       = 22
 	sshConnectTimeoutSec = 15
 	sshTestTimeoutSec    = 10
+	rsyncExitVanished    = 24
+	sshTestDeadline      = 45 * time.Second
 )
 
 var (
@@ -112,6 +114,11 @@ func (d *pullSSHDriver) parseAndValidate(ctx context.Context, spec json.RawMessa
 			return PullSSHSpec{}, err
 		}
 	}
+	// The secret is materialised as an SSH identity file, so only job-owned or
+	// dedicated SSH secrets may be referenced, never auth/OIDC/VAPID rows.
+	if s.SecretName != "" && !strings.HasPrefix(s.SecretName, "job:") && !strings.HasPrefix(s.SecretName, "ssh:") {
+		return PullSSHSpec{}, errors.New("secretName must reference a job or ssh secret")
+	}
 	return s, nil
 }
 
@@ -150,7 +157,8 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 		keyFile = path
 	}
 
-	sshOpts := fmt.Sprintf("ssh -o BatchMode=yes -o ConnectTimeout=%d -p %d", sshConnectTimeoutSec, s.Port)
+	// ServerAlive* makes a dead peer fail the job instead of hanging it forever.
+	sshOpts := fmt.Sprintf("ssh -o BatchMode=yes -o ConnectTimeout=%d -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -p %d", sshConnectTimeoutSec, s.Port)
 	if keyFile != "" {
 		sshOpts += fmt.Sprintf(" -i %s -o IdentitiesOnly=yes", keyFile)
 	}
@@ -158,6 +166,12 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 	args := []string{
 		"-aH",
 		"--numeric-ids",
+		// The remote is a data source, not a trusted peer: never let it plant
+		// device nodes, FIFOs/sockets, or setuid/setgid binaries in a share
+		// that is re-exported over SMB/NFS while rsync runs as root.
+		"--no-devices",
+		"--no-specials",
+		"--chmod=ug-s",
 		"--stats",
 		"-e", sshOpts,
 	}
@@ -186,6 +200,15 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 	if logOut != nil {
 		writeSanitizedLog(logOut, stdout, keyFile)
 		writeSanitizedLog(logOut, stderr, keyFile)
+	}
+	// Exit 24 ("some source files vanished") is routine when pulling from a
+	// live system; everything else that existed was transferred.
+	var exitErr interface{ ExitCode() int }
+	if err != nil && ctx.Err() == nil && errors.As(err, &exitErr) && exitErr.ExitCode() == rsyncExitVanished {
+		if logOut != nil {
+			_, _ = io.WriteString(logOut, "warning: some source files vanished during transfer\n")
+		}
+		err = nil
 	}
 	if err != nil {
 		detail := strings.TrimSpace(string(stderr))
@@ -271,6 +294,10 @@ func testSSHConnectionWithRunner(ctx context.Context, runner pullCmdFunc, sshHos
 	if runner == nil {
 		runner = execPullTool
 	}
+	// Bound the probe: ConnectTimeout only covers the TCP connect, not a peer
+	// that accepts and then stalls the HTTP request indefinitely.
+	ctx, cancel := context.WithTimeout(ctx, sshTestDeadline)
+	defer cancel()
 	start := time.Now()
 	stdout, stderr, err := runner(ctx, "ssh", args)
 	latencyMs := time.Since(start).Milliseconds()
@@ -492,7 +519,9 @@ func ensureDestInsideRoots(roots []string, destPath string) (string, error) {
 }
 
 func writeTransientSSHKey(pem string) (string, func(), error) {
-	normalized := strings.TrimSpace(pem)
+	// OpenSSH rejects CRLF-encoded keys ("invalid format"), common when a key
+	// is pasted from a Windows clipboard.
+	normalized := strings.TrimSpace(strings.ReplaceAll(pem, "\r\n", "\n"))
 	if normalized == "" {
 		return "", nil, errors.New("empty SSH private key")
 	}

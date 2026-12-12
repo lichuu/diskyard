@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -653,12 +654,20 @@ func BuildStoragePlan(req domain.StorageOpRequest) (domain.StoragePlan, error) {
 		case "zfs":
 			plan.Steps = []domain.StorageStep{{Description: "Replace ZFS pool member", Program: "zpool", Args: []string{"replace", "-f", req.Pool, req.TargetMember, req.Devices[0]}}}
 		case "btrfs":
+			// btrfs replace takes the source as a device path or, for a
+			// device that is gone, its numeric devid.
+			if !strings.HasPrefix(req.TargetMember, "/dev/") && !btrfsDevidNumRe.MatchString(req.TargetMember) {
+				return domain.StoragePlan{}, fmt.Errorf("btrfs replace needs the old device path or its devid, not %q", req.TargetMember)
+			}
 			mp := req.Mountpoint
 			if mp == "" {
 				mp = "/mnt/" + req.Pool
 			}
 			plan.Steps = []domain.StorageStep{{Description: "Replace Btrfs device", Program: "btrfs", Args: []string{"replace", "start", "-B", "-f", req.TargetMember, req.Devices[0], mp}}}
 		case "mdadm":
+			if !strings.HasPrefix(req.TargetMember, "/dev/") {
+				return domain.StoragePlan{}, fmt.Errorf("mdadm replace needs the old member's /dev path, not %q", req.TargetMember)
+			}
 			arr := "/dev/" + req.Pool
 			plan.Steps = []domain.StorageStep{
 				{Description: "Fail old member in mdadm array", Program: "mdadm", Args: []string{arr, "--fail", req.TargetMember}},
@@ -673,6 +682,8 @@ func BuildStoragePlan(req domain.StorageOpRequest) (domain.StoragePlan, error) {
 	}
 	return plan, nil
 }
+
+var btrfsDevidNumRe = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
 func inRoots(roots []string, p string) bool {
 	clean := filepath.Clean(p)

@@ -557,3 +557,91 @@ func TestZFSReceiveArgs(t *testing.T) {
 		t.Errorf("full = %q; a full stream must never overwrite an existing dataset", got)
 	}
 }
+
+func TestParseBtrfsShowMissingDevidIsReplaceTarget(t *testing.T) {
+	t.Parallel()
+	out := `Label: 'data'  uuid: 12345678-1234-1234-1234-123456789abc
+	Total devices 3 FS bytes used 1.50TiB
+	devid    1 size 3.64TiB used 1.51TiB path /dev/sda1
+	devid    2 size 0 used 0 path <missing disk> MISSING
+	devid    3 size 3.64TiB used 1.51TiB path /dev/sdc1 MISSING
+`
+	pools, problems := parseBtrfsShow(out)
+	if len(pools) != 1 {
+		t.Fatalf("pools = %+v", pools)
+	}
+	p := pools[0]
+	if p.State != "degraded" || len(p.Members) != 3 {
+		t.Fatalf("want degraded pool with 3 members (no extra placeholder), got %+v", p)
+	}
+	if p.Members[1].Path != "2" || p.Members[1].State != "faulted" {
+		t.Errorf("missing devid 2 must be addressable by devid: %+v", p.Members[1])
+	}
+	if p.Members[2].Path != "3" || p.Members[2].State != "faulted" {
+		t.Errorf("'/dev/sdc1 MISSING' must be faulted and addressed by devid: %+v", p.Members[2])
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "1 of 3 present") {
+		t.Errorf("problems = %v", problems)
+	}
+	// The member id the UI sends must produce a valid replace plan.
+	req := domain.StorageOpRequest{Action: "replace_disk", Kind: "btrfs", Pool: "data", TargetMember: p.Members[1].Path, Devices: []string{"/dev/sdd"}, Mountpoint: "/srv/data"}
+	if err := req.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildStoragePlan(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(plan.Steps[0].Args, " "); got != "replace start -B -f 2 /dev/sdd /srv/data" {
+		t.Errorf("args = %q", got)
+	}
+}
+
+func TestReplaceDiskTargetMemberValidation(t *testing.T) {
+	t.Parallel()
+	base := domain.StorageOpRequest{Action: "replace_disk", Kind: "zfs", Pool: "tank", Devices: []string{"/dev/sde"}}
+	for _, bad := range []string{"", "-f", "--zero-superblock", "/dev/../etc/shadow", "/etc/passwd", "sdb;rm", "sdb c"} {
+		r := base
+		r.TargetMember = bad
+		if err := r.Validate(); err == nil {
+			t.Errorf("targetMember %q accepted", bad)
+		}
+	}
+	for _, good := range []string{"sdb", "/dev/disk/by-id/ata-WDC_WD80EFBX_VDG101", "1234567890123456789", "ata-ST4000:part1"} {
+		r := base
+		r.TargetMember = good
+		if err := r.Validate(); err != nil {
+			t.Errorf("targetMember %q rejected: %v", good, err)
+		}
+	}
+	scrub := domain.StorageOpRequest{Action: "scrub_pool", Kind: "zfs", Pool: "tank", TargetMember: "-x"}
+	if err := scrub.Validate(); err == nil {
+		t.Error("targetMember on non-replace action accepted")
+	}
+	if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "replace_disk", Kind: "btrfs", Pool: "data", TargetMember: "missing", Devices: []string{"/dev/sdd"}}); err == nil {
+		t.Error("btrfs replace with a non-devid, non-path target accepted")
+	}
+	if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "replace_disk", Kind: "mdadm", Pool: "md0", TargetMember: "sdb1", Devices: []string{"/dev/sdd"}}); err == nil {
+		t.Error("mdadm replace with a bare member name accepted")
+	}
+}
+
+func TestAssignBtrfsMountpoints(t *testing.T) {
+	t.Parallel()
+	pools := []domain.Pool{
+		{Kind: "btrfs", Name: "data", Members: []domain.PoolMember{{Name: "missing (devid 1)", Path: "1", State: "faulted"}, {Name: "sdb", Path: "/dev/sdb"}}},
+		{Kind: "btrfs", Name: "btrfs-abcdef12", Members: []domain.PoolMember{{Name: "sdc", Path: "/dev/sdc"}}},
+		{Kind: "zfs", Name: "tank", Members: []domain.PoolMember{{Name: "sdb", Path: "/dev/sdb"}}},
+	}
+	out := "/dev/sdb[/@media] /srv/my\\x20media/sub\n/dev/sdb /srv/my\\x20media\n/dev/sdd /mnt/other\n"
+	assignBtrfsMountpoints(pools, out)
+	if pools[0].Mountpoint != "/srv/my media" {
+		t.Errorf("data mountpoint = %q", pools[0].Mountpoint)
+	}
+	if pools[1].Mountpoint != "" {
+		t.Errorf("unmounted pool got mountpoint %q", pools[1].Mountpoint)
+	}
+	if pools[2].Mountpoint != "" {
+		t.Errorf("non-btrfs pool touched: %q", pools[2].Mountpoint)
+	}
+}

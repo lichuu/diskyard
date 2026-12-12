@@ -78,17 +78,8 @@ func main() {
 				return err
 			}
 			defer st.Close()
-			if declarativeConfigPath != "" {
-				sum, err := declarative.ApplyDeclarativeFlag(cmd.Context(), declarativeConfigPath, st, host)
-				if err != nil {
-					return fmt.Errorf("apply declarative config %s: %w", declarativeConfigPath, err)
-				}
-				log.Printf("applied declarative config %s (created=%d updated=%d unchanged=%d pruned=%d)",
-					declarativeConfigPath, sum.SharesCreated, sum.SharesUpdated, sum.SharesUnchanged, sum.SharesPruned)
-			} else if declarativeMode {
-				cfg, _ := st.GetConfig(cmd.Context())
-				cfg.Declarative = true
-				_ = st.SaveConfig(cmd.Context(), cfg)
+			if err := applyDeclarativeStartup(cmd.Context(), st, host, declarativeConfigPath, declarativeMode); err != nil {
+				return err
 			}
 			return runServer(cmd.Context(), st, host, listenAddr, tlsCert, tlsKey, "linux", secureCookies || (tlsCert != "" && tlsKey != ""), trustedProxies)
 		},
@@ -235,11 +226,12 @@ func main() {
 	}
 
 	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCmd, statusCmd, newMigrateCmd(&dbPath, &keyPath, &socketPath))
-	registerOperationalCommands(root, cliOpener{
+	localOps := cliOpener{
 		openStore: func() (*store.Store, error) { return store.Open(dbPath, keyPath) },
 		openAll:   openAll,
-	})
-	RegisterCompatCommands(root)
+	}
+	registerOperationalCommands(root, localOps)
+	RegisterCompatCommands(root, localOps)
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -404,6 +396,54 @@ func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost)
 		}
 		return false
 	})
+}
+
+// applyDeclarativeStartup runs the declarative part of `serve`. With a
+// config file it reconciles the database and the host to the file; like the
+// startup share reconciler it refuses to write over shares the host already
+// serves from a database that has never held any (an unmigrated V1 install),
+// unless the file sets "prune": true and so claims to be the whole truth.
+// Without a file the UI lock follows --declarative, so dropping the flag
+// unlocks config edits again instead of leaving them locked for good.
+func applyDeclarativeStartup(ctx context.Context, st *store.Store, host store.ShareHost, path string, lock bool) error {
+	if path == "" {
+		cfg, err := st.GetConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("read config: %w", err)
+		}
+		if cfg.Declarative == lock {
+			return nil
+		}
+		cfg.Declarative = lock
+		if err := st.SaveConfig(ctx, cfg); err != nil {
+			return fmt.Errorf("save declarative lock: %w", err)
+		}
+		return nil
+	}
+	decl, err := declarative.DecodeFile(path)
+	if err != nil {
+		return err
+	}
+	blocked, reason, err := firstStartupBlocked(ctx, st, host)
+	if err != nil {
+		return fmt.Errorf("apply declarative config %s: cannot tell whether the host's shares are safe to replace: %w", path, err)
+	}
+	if blocked && !decl.Prune {
+		return fmt.Errorf("apply declarative config %s: refusing to replace the host's shares: the database has never held shares, but %s. Run 'diskyard migrate --apply' first, or set \"prune\": true to make this file replace them", path, reason)
+	}
+	sum, err := declarative.Apply(ctx, st, host, decl)
+	if err != nil {
+		return fmt.Errorf("apply declarative config %s: %w", path, err)
+	}
+	if err := st.MarkSharesInitialized(ctx); err != nil {
+		log.Printf("warn: mark shares initialized: %v", err)
+	}
+	log.Printf("applied declarative config %s (created=%d updated=%d unchanged=%d pruned=%d)",
+		path, sum.SharesCreated, sum.SharesUpdated, sum.SharesUnchanged, sum.SharesPruned)
+	for _, w := range sum.Warnings {
+		log.Printf("warn: declarative config: %s", w)
+	}
+	return nil
 }
 
 // shareStatusHost is the part of the host agent that reports whether the

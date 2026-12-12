@@ -18,6 +18,7 @@ import (
 
 	"diskyard/internal/agent"
 	"diskyard/internal/domain"
+	"diskyard/internal/render"
 	"diskyard/internal/store"
 
 	"github.com/spf13/cobra"
@@ -30,6 +31,125 @@ type cliClientOpts struct {
 	baseURL string
 	token   string
 	asJSON  bool
+	// local, when set, serves share mutations straight from the database and
+	// the host agent (like the operational `share list`/`rm` commands) unless
+	// --url, --token, DISKYARD_URL or DISKYARD_TOKEN asks for the API.
+	local shareBackend
+}
+
+// shareBackend is where share create/edit/delete/preview go: the HTTP API or
+// the local database and host agent.
+type shareBackend interface {
+	findShare(ctx context.Context, name string) (domain.Share, error)
+	previewShare(ctx context.Context, sh domain.Share) (sharePreviewResponse, error)
+	saveShare(ctx context.Context, sh domain.Share, create bool) (shareMutationResponse, error)
+	deleteShare(ctx context.Context, sh domain.Share) (domain.ApplyResult, error)
+}
+
+func (o *cliClientOpts) backend(cmd *cobra.Command) shareBackend {
+	if o.local != nil && !o.hasExplicitAPI(cmd) {
+		return o.local
+	}
+	return o.resolve(cmd)
+}
+
+func (c *apiClient) saveShare(ctx context.Context, sh domain.Share, create bool) (shareMutationResponse, error) {
+	var res shareMutationResponse
+	if create {
+		return res, c.doJSON(ctx, http.MethodPost, "/api/v1/shares", sh, &res)
+	}
+	return res, c.doJSON(ctx, http.MethodPut, "/api/v1/shares/"+url.PathEscape(sh.Name), sh, &res)
+}
+
+func (c *apiClient) deleteShare(ctx context.Context, sh domain.Share) (domain.ApplyResult, error) {
+	q := url.Values{}
+	q.Set("revision", strconv.FormatInt(sh.Revision, 10))
+	q.Set("id", sh.ID)
+	var res domain.ApplyResult
+	err := c.doJSON(ctx, http.MethodDelete, "/api/v1/shares/"+url.PathEscape(sh.Name)+"?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// localShares runs share changes through the same store calls the API uses
+// (validation, optimistic revision check, host apply with rollback).
+type localShares struct{ op cliOpener }
+
+func (l localShares) findShare(ctx context.Context, name string) (domain.Share, error) {
+	st, err := l.op.openStore()
+	if err != nil {
+		return domain.Share{}, err
+	}
+	defer st.Close()
+	sh, err := st.GetShare(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.Share{}, fmt.Errorf("share %q not found", name)
+	}
+	return sh, err
+}
+
+func (l localShares) previewShare(ctx context.Context, sh domain.Share) (sharePreviewResponse, error) {
+	if err := sh.Validate(); err != nil {
+		return sharePreviewResponse{}, err
+	}
+	st, err := l.op.openStore()
+	if err != nil {
+		return sharePreviewResponse{}, err
+	}
+	defer st.Close()
+	list, err := st.ListShares(ctx)
+	if err != nil {
+		return sharePreviewResponse{}, err
+	}
+	replaced := false
+	for i := range list {
+		if strings.EqualFold(list[i].Name, sh.Name) {
+			list[i] = sh
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		list = append(list, sh)
+	}
+	return sharePreviewResponse{SMBText: render.Samba(list), NFSText: render.Exports(list)}, nil
+}
+
+func (l localShares) saveShare(ctx context.Context, sh domain.Share, create bool) (shareMutationResponse, error) {
+	st, host, err := l.op.openAll()
+	if err != nil {
+		return shareMutationResponse{}, err
+	}
+	defer st.Close()
+	saved, res, err := st.SaveShare(ctx, host, sh, create)
+	if err != nil {
+		return shareMutationResponse{}, localShareError(err)
+	}
+	return shareMutationResponse{Share: saved, Warnings: res.Warnings}, nil
+}
+
+func (l localShares) deleteShare(ctx context.Context, sh domain.Share) (domain.ApplyResult, error) {
+	st, host, err := l.op.openAll()
+	if err != nil {
+		return domain.ApplyResult{}, err
+	}
+	defer st.Close()
+	res, err := st.DeleteShare(ctx, host, sh)
+	return res, localShareError(err)
+}
+
+func localShareError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrNotFound):
+		return errors.New("share not found")
+	case errors.Is(err, store.ErrConflict):
+		return errors.New("share already exists")
+	case errors.Is(err, store.ErrStale):
+		return errors.New("share was modified or replaced; reload and retry")
+	default:
+		return err
+	}
 }
 
 func bindClientFlags(cmd *cobra.Command, opts *cliClientOpts) {
@@ -393,17 +513,17 @@ func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 				return err
 			}
 
-			client := opts.resolve(cmd)
+			backend := opts.backend(cmd)
 			if v.dryRun {
-				preview, err := client.previewShare(cmd.Context(), sh)
+				preview, err := backend.previewShare(cmd.Context(), sh)
 				if err != nil {
 					return err
 				}
 				return printSharePreview(cmd.OutOrStdout(), preview, opts.wantJSON(cmd))
 			}
 
-			var res shareMutationResponse
-			if err := client.doJSON(cmd.Context(), http.MethodPost, "/api/v1/shares", sh, &res); err != nil {
+			res, err := backend.saveShare(cmd.Context(), sh, true)
+			if err != nil {
 				return err
 			}
 			if opts.wantJSON(cmd) {
@@ -427,8 +547,8 @@ func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 		Short: "Edit an existing share (only explicitly changed flags are updated)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client := opts.resolve(cmd)
-			sh, err := client.findShare(cmd.Context(), args[0])
+			backend := opts.backend(cmd)
+			sh, err := backend.findShare(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -502,16 +622,15 @@ func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 			}
 
 			if v.dryRun {
-				preview, err := client.previewShare(cmd.Context(), sh)
+				preview, err := backend.previewShare(cmd.Context(), sh)
 				if err != nil {
 					return err
 				}
 				return printSharePreview(cmd.OutOrStdout(), preview, opts.wantJSON(cmd))
 			}
 
-			var res shareMutationResponse
-			endpoint := "/api/v1/shares/" + url.PathEscape(sh.Name)
-			if err := client.doJSON(cmd.Context(), http.MethodPut, endpoint, sh, &res); err != nil {
+			res, err := backend.saveShare(cmd.Context(), sh, false)
+			if err != nil {
 				return err
 			}
 			if opts.wantJSON(cmd) {
@@ -534,18 +653,13 @@ func newShareDeleteCmd(opts *cliClientOpts) *cobra.Command {
 		Short: "Delete a share (fetches current id and revision automatically)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client := opts.resolve(cmd)
-			sh, err := client.findShare(cmd.Context(), args[0])
+			backend := opts.backend(cmd)
+			sh, err := backend.findShare(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
-			q := url.Values{}
-			q.Set("revision", strconv.FormatInt(sh.Revision, 10))
-			q.Set("id", sh.ID)
-			endpoint := "/api/v1/shares/" + url.PathEscape(sh.Name) + "?" + q.Encode()
-
-			var res domain.ApplyResult
-			if err := client.doJSON(cmd.Context(), http.MethodDelete, endpoint, nil, &res); err != nil {
+			res, err := backend.deleteShare(cmd.Context(), sh)
+			if err != nil {
 				return err
 			}
 			if opts.wantJSON(cmd) {
@@ -726,8 +840,8 @@ func isValidSquash(s string) bool {
 // --- V1 Script Compatibility Commands & Aliases ---
 
 // RegisterV1Aliases is an alias for RegisterCompatCommands.
-func RegisterV1Aliases(root *cobra.Command) {
-	RegisterCompatCommands(root)
+func RegisterV1Aliases(root *cobra.Command, local ...cliOpener) {
+	RegisterCompatCommands(root, local...)
 }
 
 // RegisterCompatCommands registers V1-compatible subcommand ergonomics on root:
@@ -739,8 +853,17 @@ func RegisterV1Aliases(root *cobra.Command) {
 // If root already contains operational `share` or `snapshot` commands from
 // registerOperationalCommands, their existing subcommands are preserved while
 // adding the V1 aliases, flags, and API-backed subcommands without collisions.
-func RegisterCompatCommands(root *cobra.Command) {
-	attachShareCompat(root)
+//
+// With a local opener, share create/edit/delete and snapshot create/delete
+// work against the local database and host agent by default, like the
+// operational commands they sit next to; --url/--token (or DISKYARD_URL /
+// DISKYARD_TOKEN) send them to the API instead.
+func RegisterCompatCommands(root *cobra.Command, local ...cliOpener) {
+	var op *cliOpener
+	if len(local) > 0 {
+		op = &local[0]
+	}
+	attachShareCompat(root, op)
 	attachSnapshotCompat(root)
 	if findSubcommand(root, "backup") == nil {
 		root.AddCommand(NewBackupCompatCommand())
@@ -750,7 +873,7 @@ func RegisterCompatCommands(root *cobra.Command) {
 	}
 }
 
-func attachShareCompat(root *cobra.Command) {
+func attachShareCompat(root *cobra.Command, op *cliOpener) {
 	existing := findSubcommand(root, "share")
 	if existing == nil {
 		root.AddCommand(NewShareCommand())
@@ -758,6 +881,9 @@ func attachShareCompat(root *cobra.Command) {
 	}
 	ensureAlias(existing, "shares")
 	opts := &cliClientOpts{}
+	if op != nil {
+		opts.local = localShares{op: *op}
+	}
 	bindMissingClientFlags(existing, opts)
 
 	if listCmd := findSubcommand(existing, "list"); listCmd != nil {
@@ -807,11 +933,28 @@ func attachSnapshotCompat(root *cobra.Command) {
 		existing.AddCommand(newSnapshotListCmd(opts))
 	}
 	if findSubcommand(existing, "create") == nil {
-		existing.AddCommand(newSnapshotCreateCmd(opts))
+		existing.AddCommand(withLocalFallback(newSnapshotCreateCmd(opts), findSubcommand(existing, "take"), opts))
 	}
 	if findSubcommand(existing, "delete") == nil {
-		existing.AddCommand(newSnapshotDeleteCmd(opts))
+		existing.AddCommand(withLocalFallback(newSnapshotDeleteCmd(opts), findSubcommand(existing, "rm"), opts))
 	}
+}
+
+// withLocalFallback makes an API-backed compat command run the local
+// operational command it mirrors unless the API was asked for explicitly.
+func withLocalFallback(apiCmd, localCmd *cobra.Command, opts *cliClientOpts) *cobra.Command {
+	if localCmd == nil || localCmd.RunE == nil {
+		return apiCmd
+	}
+	httpRun := apiCmd.RunE
+	localRun := localCmd.RunE
+	apiCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if opts.hasExplicitAPI(cmd) {
+			return httpRun(cmd, args)
+		}
+		return localRun(cmd, args)
+	}
+	return apiCmd
 }
 
 // NewSnapshotCompatCommand returns the V1-compatible `snapshot` command tree
@@ -991,19 +1134,15 @@ func NewBackupCompatCommand() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := opts.resolve(cmd)
-			target := args[0]
-			jobID := target
-
 			var listResp struct {
 				Jobs []domain.Job `json:"jobs"`
 			}
-			if err := client.doJSON(cmd.Context(), http.MethodGet, "/api/v1/jobs", nil, &listResp); err == nil {
-				for _, j := range listResp.Jobs {
-					if j.ID == target || strings.EqualFold(j.Name, target) {
-						jobID = j.ID
-						break
-					}
-				}
+			if err := client.doJSON(cmd.Context(), http.MethodGet, "/api/v1/jobs", nil, &listResp); err != nil {
+				return err
+			}
+			jobID, err := resolveBackupJobID(listResp.Jobs, args[0])
+			if err != nil {
+				return err
 			}
 
 			var run domain.JobRun
@@ -1014,13 +1153,51 @@ func NewBackupCompatCommand() *cobra.Command {
 			if opts.wantJSON(cmd) {
 				return writeJSONOut(cmd.OutOrStdout(), run)
 			}
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Triggered backup job %s (run=%s status=%s)\n", run.JobID, run.ID, run.Status)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Triggered backup job %s (run=%s status=%s)\n", run.JobID, run.ID, run.Status)
 			return err
 		},
 	}
 
 	cmd.AddCommand(listCmd, runCmd)
 	return cmd
+}
+
+// resolveBackupJobID finds the backup job a `backup run` argument names. An
+// exact ID wins over a name; only backup.* jobs qualify, so `backup run`
+// can never start a scrub, prune or other job, and an unknown argument is an
+// error rather than being sent on as a guessed ID.
+func resolveBackupJobID(jobs []domain.Job, target string) (string, error) {
+	isBackup := func(j domain.Job) bool { return strings.HasPrefix(j.Kind, "backup.") }
+	for _, j := range jobs {
+		if j.ID == target {
+			if !isBackup(j) {
+				return "", fmt.Errorf("job %q is a %s job, not a backup job", target, j.Kind)
+			}
+			return j.ID, nil
+		}
+	}
+	var byName []domain.Job
+	other := ""
+	for _, j := range jobs {
+		if !strings.EqualFold(j.Name, target) {
+			continue
+		}
+		if isBackup(j) {
+			byName = append(byName, j)
+		} else {
+			other = j.Kind
+		}
+	}
+	switch {
+	case len(byName) == 1:
+		return byName[0].ID, nil
+	case len(byName) > 1:
+		return "", fmt.Errorf("%d backup jobs are named %q; pass the job id instead", len(byName), target)
+	case other != "":
+		return "", fmt.Errorf("job %q is a %s job, not a backup job", target, other)
+	default:
+		return "", fmt.Errorf("no backup job with id or name %q", target)
+	}
 }
 
 // DoctorCheck represents one diagnostic check reported by `diskyard doctor`.

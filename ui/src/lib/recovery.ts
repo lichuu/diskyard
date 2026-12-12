@@ -84,10 +84,20 @@ export interface ConfigExportBundle {
   [key: string]: unknown;
 }
 
+export interface ConfigImportCounts {
+  shares: number;
+  jobs: number;
+  alertRoutes: number;
+  remoteMounts: number;
+  userLinks: number;
+  redactedSecrets?: string[];
+}
+
 export interface ConfigImportResponse {
-  ok?: boolean;
-  summary?: string;
-  [key: string]: unknown;
+  ok: boolean;
+  summary: string;
+  counts?: ConfigImportCounts;
+  warnings?: string[];
 }
 
 export interface UserLinkResponse {

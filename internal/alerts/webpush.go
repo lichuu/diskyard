@@ -193,7 +193,7 @@ func SendWebPush(ctx context.Context, client *http.Client, sub store.PushSubscri
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("push delivery: %w", err)
+		return fmt.Errorf("push delivery: %w", redactURLError(err))
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -242,14 +242,48 @@ func checkPushDialAddr(address string) error {
 
 func isPublicAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	return addr.IsValid() && !(addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() ||
-		cgnat.Contains(addr))
+	if !addr.IsValid() {
+		return false
+	}
+	// NAT64 and 6to4 addresses embed an IPv4 address the gateway will
+	// connect to; judge them by that address.
+	if addr.Is6() {
+		b := addr.As16()
+		switch {
+		case nat64.Contains(addr):
+			return isPublicAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+		case sixToFour.Contains(addr):
+			return isPublicAddr(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}))
+		}
+	}
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() {
+		return false
+	}
+	for _, p := range nonPublicPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
 
-// cgnat is RFC 6598 shared address space (also used by Tailscale), which
-// netip does not classify as private.
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	nat64     = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour = netip.MustParsePrefix("2002::/16")
+	// nonPublicPrefixes are special-purpose ranges netip does not classify as
+	// private or loopback but that never host a public push service.
+	nonPublicPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),      // "this network"; 0.x.y.z reaches localhost on Linux
+		netip.MustParsePrefix("100.64.0.0/10"),  // RFC 6598 CGNAT / Tailscale
+		netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
+		netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking
+		netip.MustParsePrefix("240.0.0.0/4"),    // reserved + broadcast
+		netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64
+		netip.MustParsePrefix("100::/64"),       // discard-only
+		netip.MustParsePrefix("2001:db8::/32"),  // documentation
+	}
+)
 
 func vapidPublicKey(priv *ecdsa.PrivateKey) (string, error) {
 	pub, err := priv.PublicKey.ECDH()

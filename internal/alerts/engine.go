@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -52,8 +53,15 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 	}
 
 	storageFailed := false
+	// Disks that are present but whose SMART state could not be read this
+	// time (spun down with --nocheck=standby, or smartctl failed) keep their
+	// existing disk alerts: a failing disk going to sleep is not a recovery.
+	healthUnknownDisks := map[string]bool{}
 	if stor, err := e.host.InspectStorage(ctx); err == nil {
 		for _, d := range stor.Disks {
+			if d.Health != "ok" && d.Health != "failing" {
+				healthUnknownDisks[d.Name] = true
+			}
 			if d.Health == "failing" {
 				k := "disk:" + d.Name + ":failing"
 				found[k] = domain.ActiveAlert{Key: k, Source: "storage", Level: "critical", Message: fmt.Sprintf("Disk %s failed SMART health check", d.Name)}
@@ -123,13 +131,16 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 	}
 
 	canResolve := true
-	if storageFailed || jobsFailed {
+	if storageFailed || jobsFailed || len(healthUnknownDisks) > 0 {
 		existing, err := e.store.ListAlerts(ctx, false)
 		if err != nil {
 			canResolve = false
 		} else {
 			for _, a := range existing {
 				if (storageFailed && a.Source == "storage") || (jobsFailed && a.Source == "jobs") {
+					activeKeys[a.Key] = true
+				}
+				if a.Source == "storage" && healthUnknownDisks[diskNameFromAlertKey(a.Key)] {
 					activeKeys[a.Key] = true
 				}
 			}
@@ -176,6 +187,24 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 	return active, nil
 }
 
+// diskNameFromAlertKey returns the disk name of a "disk:<name>:<kind>" key.
+func diskNameFromAlertKey(key string) string {
+	rest, ok := strings.CutPrefix(key, "disk:")
+	if !ok {
+		return ""
+	}
+	i := strings.LastIndex(rest, ":")
+	if i <= 0 {
+		return ""
+	}
+	return rest[:i]
+}
+
+// checkJobOverdue reports a scheduled job whose last successful run is older
+// than its first missed scheduled run plus one more schedule interval (and at
+// least two hours). Measuring from the next scheduled time rather than
+// multiplying one interval keeps irregular schedules (weekdays only, first of
+// the month) from firing over a weekend or a long month.
 func checkJobOverdue(j domain.Job, now time.Time) (bool, time.Duration) {
 	if !j.Enabled || j.Schedule == "" || j.LastRun == nil || j.LastRun.Status != "ok" {
 		return false, 0
@@ -195,7 +224,9 @@ func checkJobOverdue(j domain.Job, now time.Time) (bool, time.Duration) {
 	if err != nil {
 		return false, 0
 	}
-	next1 := sched.Next(finishedAt)
+	// The job engine's cron runs in the host's local time zone; evaluate the
+	// schedule in the same zone or "0 2 * * 1-5" lands on the wrong day.
+	next1 := sched.Next(finishedAt.In(time.Local))
 	if next1.IsZero() {
 		return false, 0
 	}
@@ -207,12 +238,11 @@ func checkJobOverdue(j domain.Job, now time.Time) (bool, time.Duration) {
 	if interval <= 0 {
 		return false, 0
 	}
-	threshold := 2 * interval
-	if threshold < 2*time.Hour {
-		threshold = 2 * time.Hour
-	}
 	elapsed := now.Sub(finishedAt)
-	return elapsed > threshold, elapsed
+	if elapsed <= 2*time.Hour {
+		return false, elapsed
+	}
+	return now.After(next1.Add(interval)), elapsed
 }
 
 // SendTest sends a test notification to a single route and returns any delivery error.
@@ -328,10 +358,9 @@ func (e *Engine) deliver(ctx context.Context, r domain.AlertRoute, secret, text 
 		if customURL := strings.TrimSpace(r.Config["apiUrl"]); customURL != "" {
 			apiURL = customURL
 		}
+		// The app token only ever comes from the encrypted secret: route
+		// Config is returned in plain text by GET /api/v1/alerts.
 		token := strings.TrimSpace(secret)
-		if token == "" {
-			token = strings.TrimSpace(r.Config["token"])
-		}
 		if token == "" || user == "" {
 			return errors.New("pushover requires app token (secret) and user key")
 		}
@@ -479,13 +508,30 @@ func (e *Engine) postJSON(ctx context.Context, url string, payload any, bearer s
 func (e *Engine) doHTTP(req *http.Request) error {
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return err
+		return redactURLError(err)
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("alert endpoint returned HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// redactURLError strips the request URL from a client error. Alert and push
+// URLs are often credentials themselves (Discord/Slack webhook tokens, the
+// Telegram bot token, Healthchecks UUIDs, push capability URLs), and these
+// errors reach API responses and logs.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	host := "endpoint"
+	if u, perr := url.Parse(ue.URL); perr == nil && u.Host != "" {
+		host = u.Scheme + "://" + u.Host
+	}
+	return fmt.Errorf("%s %s: %w", ue.Op, host, ue.Err)
 }
 
 func mustJSON(v any) *bytes.Reader {

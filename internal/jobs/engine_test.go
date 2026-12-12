@@ -338,7 +338,7 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 	ctx := context.Background()
 
 	// Store a secret for backup.restic driver to look up
-	if err := st.PutSecret(ctx, "restic-test-secret", []byte("super-secret-repo-pass")); err != nil {
+	if err := st.PutSecret(ctx, "restic:s3:backups.example.com/nas", []byte("super-secret-repo-pass")); err != nil {
 		t.Fatalf("put secret: %v", err)
 	}
 
@@ -362,7 +362,7 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 		{
 			job: domain.Job{
 				ID: "drv-restic", Name: "Restic Backup", Kind: "backup.restic", Schedule: "30 2 * * *", Enabled: true,
-				Spec: json.RawMessage(`{"repo":"s3:backups.example.com/nas","secretName":"restic-test-secret","paths":["/srv/media"],"keepDaily":3,"keepWeekly":2}`),
+				Spec: json.RawMessage(`{"repo":"s3:backups.example.com/nas","secretName":"restic:s3:backups.example.com/nas","paths":["/srv/media"],"keepDaily":3,"keepWeekly":2}`),
 			},
 			wantSummary: "diskyard-job:drv-restic",
 			wantLog:     "restic backup --tag diskyard-job:drv-restic",

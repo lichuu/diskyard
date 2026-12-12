@@ -3,6 +3,7 @@ package metrics_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -268,17 +269,21 @@ func TestParseProcDiskstats(t *testing.T) {
 		" 253       1 vda1 10 0 500 1 10 0 500 1 0 0 0",          // virtio partition -> ignored
 		"   3       0 hda 1 0 100 1 1 0 200 1 0 0 0",             // ide whole disk -> included
 		"   3       1 hda1 1 0 100 1 1 0 200 1 0 0 0",            // ide partition -> ignored
-		"   9       0 md0 5 0 400 1 5 0 600 1 0 0 0",             // mdadm -> included
+		"   9       0 md0 5 0 400 1 5 0 600 1 0 0 0",             // mdadm (stacked on sd*) -> ignored
 		"   9       1 md0p1 5 0 400 1 5 0 600 1 0 0 0",           // mdadm partition -> ignored
-		" 254       0 dm-0 5 0 250 1 5 0 750 1 0 0 0",            // dm -> included
+		" 254       0 dm-0 5 0 250 1 5 0 750 1 0 0 0",            // device-mapper (stacked) -> ignored
+		" 202       0 xvda 1 0 50 1 1 0 50 1 0 0 0",              // xen whole disk -> included
+		" 179       0 mmcblk0 1 0 25 1 1 0 25 1 0 0 0",           // eMMC/SD whole disk -> included
+		" 179       1 mmcblk0p1 1 0 25 1 1 0 25 1 0 0 0",         // eMMC partition -> ignored
+		" 252       0 zram0 1 0 777 1 1 0 777 1 0 0 0",           // zram -> ignored
 		"   7       0 loop0 5 0 9999 1 5 0 9999 1 0 0 0",         // loop -> ignored
 		"  11       0 sr0 1 0 500 1 0 0 0 0 0 0 0",               // optical -> ignored
 		"malformed short line",
 	}, "\n")
 
-	// sda(6000) + sdaa(1000) + nvme0n1(3000) + vda(1000) + hda(300) + md0(1000) + dm-0(1000) = 13300
+	// sda(6000) + sdaa(1000) + nvme0n1(3000) + vda(1000) + hda(300) + xvda(100) + mmcblk0(50) = 11450
 	got := metrics.ParseProcDiskstats(raw)
-	const want uint64 = 13300
+	const want uint64 = 11450
 	if got != want {
 		t.Fatalf("ParseProcDiskstats() = %d, want %d", got, want)
 	}
@@ -306,6 +311,7 @@ func TestRealThroughputBaselineAndDelta(t *testing.T) {
 	st := openTestStore(t)
 	host := driver.NewMock()
 	col := metrics.NewCollector(st, host, false)
+	col.SetPhysicalIfaceForTest(func(string) bool { return true })
 	ctx := context.Background()
 
 	var (
@@ -495,5 +501,138 @@ func TestHistoricalPoolUtilizationAndLongQueryRanges(t *testing.T) {
 		if !sawWant || sawForbid {
 			t.Fatalf("Query(%s) sawWant=%v sawForbid=%v pts=%+v", tc.rng, sawWant, sawForbid, pts)
 		}
+	}
+}
+
+// A RAID1 write lands on md0 and on both members; counting md0 (or a dm
+// device on top of it) would triple the reported throughput.
+func TestDiskThroughputIgnoresStackedDevices(t *testing.T) {
+	st := openTestStore(t)
+	col := metrics.NewCollector(st, driver.NewMock(), false)
+	ctx := context.Background()
+	var diskRaw string
+	col.SetProcReadersForTest(
+		func() (string, error) { return diskRaw, nil },
+		func() (string, error) { return "", nil },
+	)
+	stack := func(sectors int) string {
+		return fmt.Sprintf("   8 0 sda 1 0 0 1 1 0 %d 1 0 0 0\n   8 16 sdb 1 0 0 1 1 0 %d 1 0 0 0\n   9 0 md0 1 0 0 1 1 0 %d 1 0 0 0\n 253 0 dm-0 1 0 0 1 1 0 %d 1 0 0 0\n",
+			sectors, sectors, sectors, sectors)
+	}
+	t0 := time.Now().UTC().Add(-time.Minute).Truncate(15 * time.Second)
+	diskRaw = stack(0)
+	col.SampleOnceForTest(ctx, t0)
+	// 10 s of RAID1 writes: 9765 sectors (~5 MB) per member disk.
+	diskRaw = stack(9765)
+	col.SampleOnceForTest(ctx, t0.Add(15*time.Second))
+	pts, err := st.QueryMetrics(ctx, "raw", t0.Unix()-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pts["disk_mbps"][len(pts["disk_mbps"])-1].Mean
+	want := 2 * 9765 * 512.0 / 15 / 1e6
+	if math.Abs(got-want) > 1e-9 {
+		t.Fatalf("disk_mbps = %v, want %v (members only, md/dm excluded)", got, want)
+	}
+}
+
+// A disk or NIC that appears between samples must not contribute its whole
+// lifetime counter, and one device resetting must not zero the others.
+func TestThroughputPerDeviceHotplugAndReset(t *testing.T) {
+	st := openTestStore(t)
+	col := metrics.NewCollector(st, driver.NewMock(), false)
+	col.SetPhysicalIfaceForTest(func(name string) bool { return strings.HasPrefix(name, "eth") })
+	ctx := context.Background()
+	var diskRaw, netRaw string
+	col.SetProcReadersForTest(
+		func() (string, error) { return diskRaw, nil },
+		func() (string, error) { return netRaw, nil },
+	)
+	t0 := time.Now().UTC().Add(-2 * time.Minute).Truncate(15 * time.Second)
+	diskRaw = "   8 0 sda 1 0 1000 1 1 0 0 1 0 0 0\n"
+	netRaw = "  eth0: 1000 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n"
+	col.SampleOnceForTest(ctx, t0)
+
+	// sdb is hot-plugged with a huge lifetime counter; eth1 appears too.
+	diskRaw = "   8 0 sda 1 0 31000 1 1 0 0 1 0 0 0\n   8 16 sdb 1 0 900000000 1 1 0 0 1 0 0 0\n"
+	netRaw = "  eth0: 30001000 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n  eth1: 99999999999 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n"
+	col.SampleOnceForTest(ctx, t0.Add(15*time.Second))
+
+	// sdb resets (re-plugged) while sda keeps going; eth1 resets, eth0 keeps going.
+	diskRaw = "   8 0 sda 1 0 61000 1 1 0 0 1 0 0 0\n   8 16 sdb 1 0 10 1 1 0 0 1 0 0 0\n"
+	netRaw = "  eth0: 60001000 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n  eth1: 5 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0\n"
+	col.SampleOnceForTest(ctx, t0.Add(30*time.Second))
+
+	pts, err := st.QueryMetrics(ctx, "raw", t0.Unix()-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDisk := 30000 * 512.0 / 15 / 1e6
+	wantNet := 30000000.0 / 15 / 1e6
+	for i := 1; i <= 2; i++ {
+		if d := pts["disk_mbps"][i].Mean; math.Abs(d-wantDisk) > 1e-9 {
+			t.Fatalf("sample %d disk_mbps = %v, want %v", i, d, wantDisk)
+		}
+		if n := pts["net_mbps"][i].Mean; math.Abs(n-wantNet) > 1e-9 {
+			t.Fatalf("sample %d net_mbps = %v, want %v", i, n, wantNet)
+		}
+	}
+}
+
+func TestNetThroughputCountsPhysicalNICsOnly(t *testing.T) {
+	raw := strings.Join([]string{
+		"  eth0: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0",
+		"   br0: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0",
+		"vethab: 500 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0",
+		"docker0: 500 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0",
+		"bond0: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0",
+	}, "\n")
+	all := metrics.ParseNetDevIfaces(raw)
+	phys := metrics.SelectNetIfaces(all, func(n string) bool { return n == "eth0" })
+	if len(phys) != 1 || phys["eth0"] != 3000 {
+		t.Fatalf("physical selection = %v, want only eth0", phys)
+	}
+	// No physical NIC identifiable (container): fall back to non-virtual names.
+	fb := metrics.SelectNetIfaces(all, func(string) bool { return false })
+	if _, ok := fb["vethab"]; ok {
+		t.Fatalf("fallback kept veth: %v", fb)
+	}
+	if _, ok := fb["docker0"]; ok {
+		t.Fatalf("fallback kept docker0: %v", fb)
+	}
+	if _, ok := fb["eth0"]; !ok {
+		t.Fatalf("fallback dropped eth0: %v", fb)
+	}
+}
+
+func TestCPUPctNoUnderflowAndIgnoresGuest(t *testing.T) {
+	total, idle, ok := metrics.ParseProcStatCPU("cpu  100 0 100 700 100 0 0 0 999 999\ncpu0 1 2 3 4 5\n")
+	if !ok || total != 1000 || idle != 800 {
+		t.Fatalf("ParseProcStatCPU = (%d, %d, %v), want (1000, 800, true): guest must not be added to total", total, idle, ok)
+	}
+
+	col := metrics.NewCollector(openTestStore(t), driver.NewMock(), false)
+	var stat string
+	col.SetCPUStatReaderForTest(func() (string, error) { return stat, nil })
+	stat = "cpu 100 0 100 700 100 0 0 0\n"
+	if v := col.ReadCPUPctForTest(); v != 0 {
+		t.Fatalf("baseline = %v, want 0", v)
+	}
+	// iowait went backwards by more than total advanced: must not underflow.
+	stat = "cpu 150 0 100 702 50 0 0 0\n"
+	if v := col.ReadCPUPctForTest(); v < 0 || v > 100 {
+		t.Fatalf("cpu pct out of range after iowait went backwards: %v", v)
+	}
+	// Normal progress: 50 busy, 50 idle -> 50%.
+	stat = "cpu 200 0 100 752 50 0 0 0\n"
+	if v := col.ReadCPUPctForTest(); math.Abs(v-50) > 1e-9 {
+		t.Fatalf("cpu pct = %v, want 50", v)
+	}
+}
+
+func TestRenderPrometheusWithoutHost(t *testing.T) {
+	col := metrics.NewCollector(openTestStore(t), nil, false)
+	if out := col.RenderPrometheus(context.Background()); !strings.Contains(out, "diskyard_up 1") {
+		t.Fatalf("unexpected exposition: %q", out)
 	}
 }

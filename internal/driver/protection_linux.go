@@ -24,7 +24,7 @@ import (
 
 func init() {
 	// Extend allowlist for Phase 2 & 3 tools (still strictly fixed directories, no shell).
-	for _, t := range []string{"restic", "rclone", "ssh", "mdadm", "pvcreate", "vgcreate", "vgextend", "lvcreate", "mount", "umount", "mountpoint"} {
+	for _, t := range []string{"restic", "rclone", "ssh", "mdadm", "pvcreate", "vgcreate", "vgextend", "lvcreate", "mount", "umount", "mountpoint", "findmnt"} {
 		allowedTools[t] = true
 	}
 }
@@ -115,6 +115,9 @@ func (h *LinuxHost) inspectExtraStorage(ctx context.Context, rep *domain.Storage
 	if findTool("btrfs") != "" {
 		if out, _, code, err := runTool(ctx, "btrfs", []string{"filesystem", "show"}, ""); err == nil && code == 0 {
 			pools, probs := parseBtrfsShow(out)
+			if fm, _, fcode, ferr := runTool(ctx, "findmnt", []string{"-rn", "-t", "btrfs", "-o", "SOURCE,TARGET"}, ""); ferr == nil && fcode == 0 {
+				assignBtrfsMountpoints(pools, fm)
+			}
 			rep.Pools = append(rep.Pools, pools...)
 			rep.Problems = append(rep.Problems, probs...)
 		}
@@ -182,7 +185,7 @@ var (
 	mdUpMapRe    = regexp.MustCompile(`\[([U_]+)\]`)
 	mdProgressRe = regexp.MustCompile(`\b(recovery|resync|check|repair|reshape)\s*=\s*([0-9]+(?:\.[0-9]+)?)%`)
 	btrfsTotalRe = regexp.MustCompile(`Total devices\s+(\d+)\s+FS bytes used\s+(\S+)`)
-	btrfsDevidRe = regexp.MustCompile(`^devid\s+\d+\s+size\s+(\S+)\s+used\s+(\S+)\s+path\s+(.+)$`)
+	btrfsDevidRe = regexp.MustCompile(`^devid\s+(\d+)\s+size\s+(\S+)\s+used\s+(\S+)\s+path\s+(.+)$`)
 	btrfsUUIDRe  = regexp.MustCompile(`uuid:\s*([0-9a-fA-F-]+)`)
 	humanBytesRe = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]*)$`)
 )
@@ -510,14 +513,24 @@ func parseBtrfsShow(out string) ([]domain.Pool, []string) {
 		if cur == nil {
 			return
 		}
-		present := len(cur.Members)
+		listed := len(cur.Members)
+		present, listedMissing := 0, 0
+		for _, m := range cur.Members {
+			if m.State == "faulted" {
+				listedMissing++
+			} else {
+				present++
+			}
+		}
 		if curMissingFlag || (curTotal > 0 && present < curTotal) {
 			cur.State = "degraded"
-			missing := curTotal - present
-			if missing < 1 {
-				missing = 1
+			// Devices the output never listed get a placeholder; ones printed
+			// with a MISSING marker are already members.
+			unlisted := curTotal - listed
+			if unlisted < 1 && listedMissing == 0 {
+				unlisted = 1
 			}
-			for i := 0; i < missing; i++ {
+			for i := 0; i < unlisted; i++ {
 				cur.Members = append(cur.Members, domain.PoolMember{
 					Name:  "missing",
 					State: "faulted",
@@ -581,14 +594,18 @@ func parseBtrfsShow(out string) ([]domain.Pool, []string) {
 			continue
 		}
 		if m := btrfsDevidRe.FindStringSubmatch(t); m != nil {
-			devSize := parseHumanBytes(m[1])
-			devPath := strings.TrimSpace(m[3])
+			devSize := parseHumanBytes(m[2])
+			devPath := strings.TrimSpace(m[4])
 			cur.SizeBytes += devSize
 			mState := "online"
 			mName := filepath.Base(devPath)
-			if strings.EqualFold(devPath, "MISSING") {
+			// btrfs-progs prints a gone device as "path <missing disk> MISSING"
+			// or "path /dev/sdX MISSING". btrfs replace can only name such a
+			// device by its devid, so that becomes the member's path.
+			if strings.EqualFold(devPath, "MISSING") || strings.HasSuffix(strings.ToUpper(devPath), " MISSING") || strings.HasPrefix(devPath, "<missing") {
 				mState = "faulted"
-				mName = "missing"
+				mName = "missing (devid " + m[1] + ")"
+				devPath = m[1]
 				curMissingFlag = true
 			}
 			cur.Members = append(cur.Members, domain.PoolMember{
@@ -604,6 +621,60 @@ func parseBtrfsShow(out string) ([]domain.Pool, []string) {
 	}
 	flush()
 	return pools, problems
+}
+
+// assignBtrfsMountpoints fills in each Btrfs pool's mountpoint from
+// `findmnt -rn -t btrfs -o SOURCE,TARGET`, matching a mount's source device
+// ("/dev/sdb" or "/dev/sdb[/subvol]") to a pool member. Btrfs device add and
+// replace operate on a mounted path, so planning must not guess /mnt/<label>.
+func assignBtrfsMountpoints(pools []domain.Pool, findmntOut string) {
+	byDev := map[string]string{}
+	for _, line := range strings.Split(findmntOut, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		src, target := f[0], unescapeFindmnt(f[1])
+		if i := strings.IndexByte(src, '['); i > 0 {
+			src = src[:i]
+		}
+		// Prefer the shortest mount path (the top-level mount over nested
+		// subvolume mounts) when a device is mounted more than once.
+		if cur, ok := byDev[src]; !ok || len(target) < len(cur) {
+			byDev[src] = target
+		}
+	}
+	for i := range pools {
+		if pools[i].Kind != "btrfs" || pools[i].Mountpoint != "" {
+			continue
+		}
+		for _, m := range pools[i].Members {
+			if mp, ok := byDev[m.Path]; ok && m.Path != "" {
+				pools[i].Mountpoint = mp
+				break
+			}
+		}
+	}
+}
+
+// unescapeFindmnt decodes the \xNN escapes findmnt -r uses for spaces and
+// other special characters in paths.
+func unescapeFindmnt(s string) string {
+	if !strings.Contains(s, `\x`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) && s[i+1] == 'x' {
+			if v, err := strconv.ParseUint(s[i+2:i+4], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func parseHumanBytes(s string) int64 {

@@ -543,3 +543,33 @@ func TestStorageOpRequestDevicePathInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertRouteValidateKindFields(t *testing.T) {
+	ok := []domain.AlertRoute{
+		{Name: "n", Kind: "ntfy", Endpoint: "https://ntfy.sh/x"},
+		{Name: "p", Kind: "pushover", Endpoint: "uQiRzpo4DXghDmr9QzzfQu27cmVRsG"},
+		{Name: "p2", Kind: "pushover", Endpoint: "https://api.pushover.net/1/messages.json", Config: map[string]string{"user": "u1"}},
+		{Name: "t", Kind: "telegram", Endpoint: "https://api.telegram.org/botX/sendMessage", Config: map[string]string{"chatId": "-1"}},
+		{Name: "s", Kind: "smtp", Endpoint: "mail.example.com:587", Config: map[string]string{"from": "a@x", "to": "b@x"}},
+		{Name: "h", Kind: "heartbeat", Endpoint: "https://hc-ping.com/uuid", Config: map[string]string{"failEndpoint": "https://hc-ping.com/uuid/fail"}},
+	}
+	for _, r := range ok {
+		if err := r.Validate(); err != nil {
+			t.Errorf("%s rejected: %v", r.Kind, err)
+		}
+	}
+	bad := []domain.AlertRoute{
+		{Name: "n", Kind: "ntfy", Endpoint: "ntfy.sh/x"},
+		{Name: "w", Kind: "webhook", Endpoint: "file:///etc/passwd"},
+		{Name: "t", Kind: "telegram", Endpoint: "https://api.telegram.org/botX/sendMessage"},
+		{Name: "s", Kind: "smtp", Endpoint: "mail.example.com", Config: map[string]string{"from": "a@x", "to": "b@x"}},
+		{Name: "s2", Kind: "smtp", Endpoint: "mail.example.com:25"},
+		{Name: "p", Kind: "pushover", Endpoint: "https://api.pushover.net/1/messages.json"},
+		{Name: "h", Kind: "heartbeat", Endpoint: "https://hc-ping.com/uuid", Config: map[string]string{"failEndpoint": "gopher://x"}},
+	}
+	for _, r := range bad {
+		if err := r.Validate(); err == nil {
+			t.Errorf("%s route %+v accepted", r.Kind, r)
+		}
+	}
+}

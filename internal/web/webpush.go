@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"diskyard/internal/alerts"
@@ -24,7 +25,7 @@ func (s *Server) RegisterWebPushOps(api huma.API) {
 			PublicKey string `json:"publicKey"`
 		}
 	}, error) {
-		if _, err := requireScope(ctx, ""); err != nil {
+		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
 		if s == nil || s.Store == nil {
@@ -62,7 +63,10 @@ func (s *Server) RegisterWebPushOps(api huma.API) {
 			} `json:"keys,omitempty"`
 		}
 	}) (*struct{ Body store.PushSubscription }, error) {
-		p, err := requireScope(ctx, "")
+		// Every subscription receives every alert, so subscribing needs the
+		// same "read" scope as GET /api/v1/alerts: an OIDC viewer or a key
+		// scoped only to shares:write must not get alerts pushed to it.
+		p, err := requireScope(ctx, "read")
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +140,8 @@ func (s *Server) RegisterWebPushOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		s.audit(ctx, p, "push.unsubscribe", endpoint, "ok", "")
+		// The endpoint is a capability URL; audit only its push service.
+		s.audit(ctx, p, "push.unsubscribe", pushServiceHost(endpoint), "ok", "")
 		out := &struct {
 			Body struct {
 				OK      bool `json:"ok"`
@@ -147,4 +152,13 @@ func (s *Server) RegisterWebPushOps(api huma.API) {
 		out.Body.Removed = removed
 		return out, nil
 	})
+}
+
+// pushServiceHost returns the scheme://host of a push endpoint for logs.
+func pushServiceHost(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return "(invalid endpoint)"
+	}
+	return u.Scheme + "://" + u.Host
 }

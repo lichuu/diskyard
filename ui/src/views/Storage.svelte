@@ -66,7 +66,7 @@
       toast.err(err);
       return;
     }
-    const ok = await requestPlan('replace_disk', replacePool.kind, replacePool.name, [replaceNewDev], replaceTargetMember);
+    const ok = await requestPlan('replace_disk', replacePool.kind, replacePool.name, [replaceNewDev], replaceTargetMember, replacePool.mountpoint ?? '');
     if (ok) {
       replacePool = null;
     }
@@ -105,12 +105,27 @@
     else selectedDevs = [...selectedDevs, path];
   }
 
-  async function requestPlan(action: string, kind: string, pool: string, devices: string[], targetMember = ''): Promise<boolean> {
+  async function requestPlan(
+    action: string,
+    kind: string,
+    pool: string,
+    devices: string[],
+    targetMember = '',
+    mountpoint = '',
+  ): Promise<boolean> {
     err = '';
     execLog = '';
     confirmInput = '';
     const res = await api.POST('/api/v1/storage/plan', {
-      body: { action, kind, pool, layout: poolLayout, devices, targetMember: targetMember || undefined },
+      body: {
+        action,
+        kind,
+        pool,
+        layout: poolLayout,
+        devices,
+        targetMember: targetMember || undefined,
+        mountpoint: mountpoint || undefined,
+      },
     });
     if (res.error) {
       err = apiErr(res.error);
@@ -337,9 +352,9 @@
                       <button class="btn sm" onclick={() => requestPlan('scrub_pool', p.kind, p.name, [])}>Scrub</button>
                     {/if}
                     {#if selectedDevs.length > 0 && p.canModify}
-                      <button class="btn sm" onclick={() => requestPlan('add_disk', p.kind, p.name, selectedDevs)}>Add ({selectedDevs.length})</button>
+                      <button class="btn sm" onclick={() => requestPlan('add_disk', p.kind, p.name, selectedDevs, '', p.mountpoint ?? '')}>Add ({selectedDevs.length})</button>
                     {/if}
-                    {#if (p.members ?? []).length > 0}
+                    {#if (p.members ?? []).length > 0 && ['zfs', 'btrfs', 'mdadm'].includes(p.kind)}
                       <button class="btn danger sm" onclick={() => openReplacePicker(p)}>
                         Replace Disk
                       </button>

@@ -26,7 +26,7 @@ func RegisterPullSSHOps(api huma.API) {
 			Secret        string `json:"secret,omitempty"`
 		}
 	}) (*struct{ Body jobs.SSHTestResult }, error) {
-		if _, err := requireScope(ctx, "jobs:write"); err != nil {
+		if _, err := requireScope(ctx, "jobs:run"); err != nil {
 			return nil, err
 		}
 		keyPEM := in.Body.PrivateKeyPEM
