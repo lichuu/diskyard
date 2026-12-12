@@ -1,0 +1,450 @@
+package jobs_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/jobs"
+	"diskyard/internal/store"
+)
+
+func newTestJobsEnv(t *testing.T) (*jobs.Engine, *store.Store, *driver.MockHost, *atomic.Int32) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "diskyard.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	host := driver.NewMock()
+	var events atomic.Int32
+	eng := jobs.NewEngine(st, host, func(topic string) {
+		if topic == "jobs" {
+			events.Add(1)
+		}
+	})
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("start engine: %v", err)
+	}
+	// Idempotent second Start
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	t.Cleanup(eng.Stop)
+
+	// Seed a share used by share-bound drivers
+	_, err = st.UpsertShare(context.Background(), domain.Share{
+		Name: "media",
+		Path: "/srv/media",
+		SMB:  domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+	}, nil)
+	if err != nil {
+		t.Fatalf("seed media share: %v", err)
+	}
+
+	return eng, st, host, &events
+}
+
+func waitForRunFinish(t *testing.T, st *store.Store, jobID, runID string) domain.JobRun {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runs, err := st.ListJobRuns(context.Background(), jobID, 20)
+		if err == nil {
+			for _, r := range runs {
+				if r.ID == runID && r.Status != "running" {
+					return r
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for run %s of job %s to finish", runID, jobID)
+	return domain.JobRun{}
+}
+
+func TestCronAndDriverValidation(t *testing.T) {
+	eng, _, _, _ := newTestJobsEnv(t)
+
+	cases := []struct {
+		name    string
+		job     domain.Job
+		wantErr bool
+	}{
+		{
+			name:    "valid_cron_snap_create",
+			job:     domain.Job{Name: "snap", Kind: "snap.create", Schedule: "0 2 * * *", Spec: json.RawMessage(`{"shareName":"media","keepCount":7}`)},
+			wantErr: false,
+		},
+		{
+			name:    "manual_empty_schedule",
+			job:     domain.Job{Name: "sync", Kind: "maint.snapraid.sync", Schedule: "", Spec: json.RawMessage(`{}`)},
+			wantErr: false,
+		},
+		{
+			name:    "invalid_cron_syntax",
+			job:     domain.Job{Name: "badcron", Kind: "snap.create", Schedule: "not a cron", Spec: json.RawMessage(`{"shareName":"media"}`)},
+			wantErr: true,
+		},
+		{
+			name:    "invalid_cron_too_many_fields",
+			job:     domain.Job{Name: "badcron6", Kind: "snap.create", Schedule: "* * * * * *", Spec: json.RawMessage(`{"shareName":"media"}`)},
+			wantErr: true,
+		},
+		{
+			name:    "unknown_driver_kind",
+			job:     domain.Job{Name: "unknown", Kind: "does.not.exist", Schedule: "0 * * * *", Spec: json.RawMessage(`{}`)},
+			wantErr: true,
+		},
+		{
+			name:    "snap_missing_share",
+			job:     domain.Job{Name: "snap-bad", Kind: "snap.create", Spec: json.RawMessage(`{}`)},
+			wantErr: true,
+		},
+		{
+			name:    "restic_missing_paths",
+			job:     domain.Job{Name: "restic-bad", Kind: "backup.restic", Spec: json.RawMessage(`{"repo":"s3:bkt","paths":[]}`)},
+			wantErr: true,
+		},
+		{
+			name:    "restic_relative_path",
+			job:     domain.Job{Name: "restic-rel", Kind: "backup.restic", Spec: json.RawMessage(`{"repo":"s3:bkt","paths":["relative/path"]}`)},
+			wantErr: true,
+		},
+		{
+			name:    "mirror_invalid_remote",
+			job:     domain.Job{Name: "mirror-bad", Kind: "mirror.rclone", Spec: json.RawMessage(`{"shareName":"media","remoteName":"bad remote!"}`)},
+			wantErr: true,
+		},
+		{
+			name:    "repl_missing_target",
+			job:     domain.Job{Name: "repl-bad", Kind: "repl.send", Spec: json.RawMessage(`{"shareName":"media"}`)},
+			wantErr: true,
+		},
+		{
+			name:    "scrub_invalid_kind",
+			job:     domain.Job{Name: "scrub-bad", Kind: "maint.scrub", Spec: json.RawMessage(`{"kind":"ext4","pool":"tank"}`)},
+			wantErr: true,
+		},
+		{
+			name:    "scrub_valid_btrfs",
+			job:     domain.Job{Name: "scrub-btrfs", Kind: "maint.scrub", Spec: json.RawMessage(`{"kind":"btrfs","pool":"data"}`)},
+			wantErr: false,
+		},
+		{
+			name:    "recycle_zero_days",
+			job:     domain.Job{Name: "prune-bad", Kind: "recycle.prune", Spec: json.RawMessage(`{"shareName":"media","olderThanDays":0}`)},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := eng.ValidateJob(tc.job)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for %s: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+type controllableDriver struct {
+	kind    string
+	started chan struct{}
+	release chan struct{}
+	failErr error
+}
+
+func (d *controllableDriver) Kind() string                   { return d.kind }
+func (d *controllableDriver) Validate(json.RawMessage) error { return nil }
+func (d *controllableDriver) Run(ctx context.Context, jobID string, _ json.RawMessage, logOut io.Writer) (string, error) {
+	_, _ = fmt.Fprintf(logOut, "driver %s running for job %s\n", d.kind, jobID)
+	if d.started != nil {
+		select {
+		case <-d.started:
+		default:
+			close(d.started)
+		}
+	}
+	if d.release != nil {
+		select {
+		case <-ctx.Done():
+			_, _ = io.WriteString(logOut, "context canceled inside driver\n")
+			return "", ctx.Err()
+		case <-d.release:
+		}
+	}
+	if d.failErr != nil {
+		_, _ = fmt.Fprintf(logOut, "driver error: %v\n", d.failErr)
+		return "", d.failErr
+	}
+	_, _ = io.WriteString(logOut, "driver work finished cleanly\n")
+	return "all good", nil
+}
+
+func TestConcurrentDuplicateTriggerRejection(t *testing.T) {
+	eng, st, _, _ := newTestJobsEnv(t)
+
+	drv := &controllableDriver{
+		kind:    "test.concurrent",
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	eng.Register(drv)
+
+	job := domain.Job{
+		ID:      "job-dup-1",
+		Name:    "Duplicate Test",
+		Kind:    "test.concurrent",
+		Enabled: true,
+		Spec:    json.RawMessage(`{}`),
+	}
+	if err := st.UpsertJob(context.Background(), job); err != nil {
+		t.Fatalf("upsert job: %v", err)
+	}
+
+	const workers = 10
+	var (
+		wg        sync.WaitGroup
+		succeeded atomic.Int32
+		rejected  atomic.Int32
+		runIDCh   = make(chan string, workers)
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			run, err := eng.Trigger(context.Background(), job.ID, "manual")
+			if err == nil {
+				succeeded.Add(1)
+				runIDCh <- run.ID
+			} else if strings.Contains(err.Error(), "already running") {
+				rejected.Add(1)
+			} else {
+				t.Errorf("unexpected trigger error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(runIDCh)
+
+	if succeeded.Load() != 1 || rejected.Load() != workers-1 {
+		t.Fatalf("expected 1 success and %d rejections, got success=%d rejected=%d", workers-1, succeeded.Load(), rejected.Load())
+	}
+
+	<-drv.started
+	close(drv.release)
+
+	runID := <-runIDCh
+	fin := waitForRunFinish(t, st, job.ID, runID)
+	if fin.Status != "ok" || fin.Summary != "all good" {
+		t.Fatalf("unexpected finished run: %+v", fin)
+	}
+}
+
+func TestJobCancellationAndLogCapture(t *testing.T) {
+	eng, st, _, events := newTestJobsEnv(t)
+
+	// Cancel on non-running job returns false
+	if eng.Cancel("nonexistent") {
+		t.Fatal("expected Cancel on unknown job to return false")
+	}
+
+	cancelDrv := &controllableDriver{
+		kind:    "test.cancel",
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	failDrv := &controllableDriver{
+		kind:    "test.fail",
+		failErr: errors.New("simulated disk I/O failure"),
+	}
+	eng.Register(cancelDrv)
+	eng.Register(failDrv)
+
+	jCancel := domain.Job{ID: "job-cancel", Name: "Cancelable Job", Kind: "test.cancel", Schedule: "0 3 * * *", Enabled: true, Spec: json.RawMessage(`{}`)}
+	jFail := domain.Job{ID: "job-fail", Name: "Failing Job", Kind: "test.fail", Enabled: true, Spec: json.RawMessage(`{}`)}
+	if err := st.UpsertJob(context.Background(), jCancel); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertJob(context.Background(), jFail); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Reload(context.Background()); err != nil {
+		t.Fatalf("reload cron: %v", err)
+	}
+
+	// Trigger and cancel
+	run, err := eng.Trigger(context.Background(), jCancel.ID, "manual")
+	if err != nil {
+		t.Fatalf("trigger cancel job: %v", err)
+	}
+	<-cancelDrv.started
+	if !eng.Cancel(jCancel.ID) {
+		t.Fatal("expected Cancel to return true for running job")
+	}
+	fin := waitForRunFinish(t, st, jCancel.ID, run.ID)
+	if fin.Status != "canceled" || fin.Summary != "Canceled by user" {
+		t.Fatalf("expected canceled run, got %+v", fin)
+	}
+	logText, err := st.GetJobRunLog(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("get canceled log: %v", err)
+	}
+	for _, want := range []string{"Starting job", "driver test.cancel running", "context canceled inside driver", "status=canceled"} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("canceled log missing %q:\n%s", want, logText)
+		}
+	}
+
+	// Trigger failing job and verify failed status + log capture
+	failRun, err := eng.Trigger(context.Background(), jFail.ID, "api")
+	if err != nil {
+		t.Fatalf("trigger fail job: %v", err)
+	}
+	failFin := waitForRunFinish(t, st, jFail.ID, failRun.ID)
+	if failFin.Status != "failed" || !strings.Contains(failFin.Summary, "simulated disk I/O failure") {
+		t.Fatalf("expected failed run, got %+v", failFin)
+	}
+	failLog, err := st.GetJobRunLog(context.Background(), failRun.ID)
+	if err != nil {
+		t.Fatalf("get failed log: %v", err)
+	}
+	if !strings.Contains(failLog, "status=failed") || !strings.Contains(failLog, "simulated disk I/O failure") {
+		t.Fatalf("failed log incomplete:\n%s", failLog)
+	}
+	if events.Load() < 4 {
+		t.Fatalf("expected job start/finish events, got %d", events.Load())
+	}
+}
+
+func TestAllSevenBuiltInDrivers(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	ctx := context.Background()
+
+	// Store a secret for backup.restic driver to look up
+	if err := st.PutSecret(ctx, "restic-test-secret", []byte("super-secret-repo-pass")); err != nil {
+		t.Fatalf("put secret: %v", err)
+	}
+
+	// Pre-create extra snapshots on media so snap.create's keepCount=2 actually prunes!
+	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "extra-old-1")
+	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "extra-old-2")
+
+	testJobs := []struct {
+		job         domain.Job
+		wantSummary string
+		wantLog     string
+	}{
+		{
+			job: domain.Job{
+				ID: "drv-snap", Name: "Snap Media", Kind: "snap.create", Schedule: "0 2 * * *", Enabled: true,
+				Spec: json.RawMessage(`{"shareName":"media","prefix":"hourly","keepCount":2}`),
+			},
+			wantSummary: "Created hourly-",
+			wantLog:     "Pruned old snapshot",
+		},
+		{
+			job: domain.Job{
+				ID: "drv-restic", Name: "Restic Backup", Kind: "backup.restic", Schedule: "30 2 * * *", Enabled: true,
+				Spec: json.RawMessage(`{"repo":"s3:backups.example.com/nas","secretName":"restic-test-secret","paths":["/srv/media"],"keepDaily":3,"keepWeekly":2}`),
+			},
+			wantSummary: "diskyard-job:drv-restic",
+			wantLog:     "restic backup --tag diskyard-job:drv-restic",
+		},
+		{
+			job: domain.Job{
+				ID: "drv-mirror", Name: "Rclone Mirror", Kind: "mirror.rclone", Schedule: "0 3 * * 6", Enabled: true,
+				Spec: json.RawMessage(`{"shareName":"media","remoteName":"b2-offsite","destPath":"media-mirror","maxDelete":25,"dryRun":true}`),
+			},
+			wantSummary: "Mirrored /srv/media to b2-offsite:media-mirror",
+			wantLog:     "rclone sync /srv/media -> b2-offsite:media-mirror (max-delete=25, dry-run=true)",
+		},
+		{
+			job: domain.Job{
+				ID: "drv-repl", Name: "ZFS Replication", Kind: "repl.send", Schedule: "0 4 * * *", Enabled: true,
+				Spec: json.RawMessage(`{"shareName":"media","target":"backup/media","sshHost":"nas2.local"}`),
+			},
+			wantSummary: "Replicated /srv/media -> nas2.local:backup/media",
+			wantLog:     "zfs send incremental /srv/media -> nas2.local:backup/media",
+		},
+		{
+			job: domain.Job{
+				ID: "drv-snapraid", Name: "SnapRAID Sync", Kind: "maint.snapraid.sync", Schedule: "0 5 * * *", Enabled: true,
+				Spec: json.RawMessage(`{}`),
+			},
+			wantSummary: "SnapRAID parity sync completed",
+			wantLog:     "snapraid sync",
+		},
+		{
+			job: domain.Job{
+				ID: "drv-scrub", Name: "ZFS Scrub Tank", Kind: "maint.scrub", Schedule: "0 4 * * 0", Enabled: true,
+				Spec: json.RawMessage(`{"kind":"zfs","pool":"tank"}`),
+			},
+			wantSummary: "Scrub started on zfs pool tank",
+			wantLog:     "zpool scrub tank",
+		},
+		{
+			job: domain.Job{
+				ID: "drv-recycle", Name: "Recycle Prune", Kind: "recycle.prune", Schedule: "30 4 * * *", Enabled: true,
+				Spec: json.RawMessage(`{"shareName":"media","olderThanDays":14}`),
+			},
+			wantSummary: "Removed 3 expired files",
+			wantLog:     "Pruned 3 expired file(s) from /srv/media/.recycle (older than 14 days)",
+		},
+	}
+
+	for _, tc := range testJobs {
+		t.Run(tc.job.Kind, func(t *testing.T) {
+			if err := eng.ValidateJob(tc.job); err != nil {
+				t.Fatalf("ValidateJob(%s): %v", tc.job.Kind, err)
+			}
+			if err := st.UpsertJob(ctx, tc.job); err != nil {
+				t.Fatalf("UpsertJob(%s): %v", tc.job.Kind, err)
+			}
+			run, err := eng.Trigger(ctx, tc.job.ID, "manual")
+			if err != nil {
+				t.Fatalf("Trigger(%s): %v", tc.job.Kind, err)
+			}
+			fin := waitForRunFinish(t, st, tc.job.ID, run.ID)
+			if fin.Status != "ok" {
+				logText, _ := st.GetJobRunLog(ctx, run.ID)
+				t.Fatalf("driver %s finished with status=%s summary=%q\nlog:\n%s", tc.job.Kind, fin.Status, fin.Summary, logText)
+			}
+			if !strings.Contains(fin.Summary, tc.wantSummary) {
+				t.Fatalf("driver %s summary %q does not contain %q", tc.job.Kind, fin.Summary, tc.wantSummary)
+			}
+			logText, err := st.GetJobRunLog(ctx, run.ID)
+			if err != nil {
+				t.Fatalf("GetJobRunLog(%s): %v", tc.job.Kind, err)
+			}
+			if !strings.Contains(logText, tc.wantLog) {
+				t.Fatalf("driver %s log missing %q:\n%s", tc.job.Kind, tc.wantLog, logText)
+			}
+		})
+	}
+
+	// Verify snap.create actually enforced KeepCount=2 on mock host
+	snaps, err := host.ListSnapshots(ctx, "media", "/srv/media")
+	if err != nil {
+		t.Fatalf("ListSnapshots: %v", err)
+	}
+	if len(snaps) != 2 {
+		t.Fatalf("expected snap.create keepCount=2 to leave 2 snapshots, got %d", len(snaps))
+	}
+}

@@ -1,6 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import {
+    buildDraftShare,
+    isShareAccessUserScoped,
+    shareToEditorState,
+  } from '../lib/helpers';
+  import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
   type Share = components['schemas']['Share'];
@@ -10,6 +16,18 @@
   type FolderPerms = components['schemas']['FolderPerms'];
   type ACLEntry = components['schemas']['ACLEntry'];
   type ImportableShare = components['schemas']['ImportableShare'];
+
+  let {
+    liveTick = 0,
+    liveTopic = '',
+    openNewShareRequest = false,
+    onConsumedNewShare,
+  }: {
+    liveTick?: number;
+    liveTopic?: string;
+    openNewShareRequest?: boolean;
+    onConsumedNewShare?: () => void;
+  } = $props();
 
   let subtab = $state<'shares' | 'users' | 'folders'>('shares');
   let shares = $state<Share[]>([]);
@@ -61,8 +79,8 @@
   let newAclName = $state('');
   let newAclPerm = $state('rwx');
 
-  async function loadAll() {
-    err = '';
+  async function loadAll(silent = false) {
+    if (!silent) err = '';
     const [sRes, uRes, fRes] = await Promise.all([
       api.GET('/api/v1/shares'),
       api.GET('/api/v1/users'),
@@ -72,6 +90,8 @@
       shares = sRes.data.shares ?? [];
       smbText = sRes.data.smbText;
       nfsText = sRes.data.nfsText;
+    } else if (sRes.error && !silent) {
+      err = apiErr(sRes.error);
     }
     if (uRes.data) users = uRes.data.users ?? [];
     if (fRes.data) folders = fRes.data.folders ?? [];
@@ -80,8 +100,10 @@
   async function openImport() {
     err = '';
     const res = await api.GET('/api/v1/shares/import/preview');
-    if (res.error) err = apiErr(res.error);
-    else {
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       importable = res.data.importable ?? [];
       showImport = true;
     }
@@ -90,9 +112,12 @@
   async function doImport(names: string[]) {
     err = '';
     const res = await api.POST('/api/v1/shares/import', { body: { names } });
-    if (res.error) err = apiErr(res.error);
-    else {
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       msg = `Imported: ${(res.data.imported ?? []).join(', ')}`;
+      toast.ok(msg);
       showImport = false;
       await loadAll();
     }
@@ -123,25 +148,27 @@
   }
 
   function openEditShare(sh: Share) {
+    const snap = $state.snapshot(sh);
     editingExisting = true;
-    editingBase = structuredClone(sh);
-    eId = sh.id ?? '';
-    editRev = sh.revision ?? 0;
-    eName = sh.name;
-    ePath = sh.path;
-    eComment = sh.comment || '';
-    eSmbEnabled = sh.smb.enabled;
-    eBrowseable = sh.smb.browseable;
-    eAccess = sh.smb.access || 'public';
-    eUsersText = Object.entries(sh.smb.users ?? {}).map(([u, p]) => `${u}:${p}`).join(', ');
-    eRecycle = sh.smb.recycleBin;
-    eRetention = sh.smb.recycleRetentionDays ?? 0;
-    eTimeMachine = sh.smb.timeMachine;
-    eTmMaxGB = sh.smb.timeMachineMaxGb ?? 0;
-    eWinACLs = sh.smb.windowsAcls;
-    eAudit = sh.smb.audit;
-    eNfs = sh.nfs.enabled;
-    eNfsClients = (sh.nfs.clients ?? []).map((c) => ({ ...c }));
+    editingBase = snap;
+    const state = shareToEditorState(snap);
+    eId = state.id;
+    editRev = state.revision;
+    eName = state.name;
+    ePath = state.path;
+    eComment = state.comment;
+    eSmbEnabled = state.smbEnabled;
+    eBrowseable = state.browseable;
+    eAccess = state.access;
+    eUsersText = state.usersText;
+    eRecycle = state.recycleBin;
+    eRetention = state.recycleRetentionDays;
+    eTimeMachine = state.timeMachine;
+    eTmMaxGB = state.timeMachineMaxGb;
+    eWinACLs = state.windowsAcls;
+    eAudit = state.audit;
+    eNfs = state.nfsEnabled;
+    eNfsClients = state.nfsClients;
     previewText = '';
     editorOpen = true;
   }
@@ -154,54 +181,39 @@
     eNfsClients = eNfsClients.filter((_, i) => i !== idx);
   }
 
-  function buildDraftShare(): Share {
-    let parsedUsers: Record<string, string> | undefined;
-    if (eSmbEnabled && eAccess !== 'public') {
-      parsedUsers = {};
-      for (const pair of eUsersText.split(',').map((s) => s.trim()).filter(Boolean)) {
-        const [u, perm = 'rw'] = pair.split(':').map((s) => s.trim());
-        if (u) parsedUsers[u] = perm;
-      }
-    }
-    const baseSmb = editingBase?.smb;
-    const baseNfs = editingBase?.nfs;
-    return {
-      id: eId || undefined,
-      name: eName.trim(),
-      path: ePath.trim(),
-      comment: eComment.trim(),
-      revision: editRev,
-      smb: {
-        enabled: eSmbEnabled,
+  function currentDraftShare(): Share {
+    const base = editingBase ? $state.snapshot(editingBase) : null;
+    return buildDraftShare(
+      {
+        id: eId,
+        revision: editRev,
+        name: eName,
+        path: ePath,
+        comment: eComment,
+        smbEnabled: eSmbEnabled,
         browseable: eBrowseable,
         access: eAccess,
-        users: parsedUsers,
-        forceUser: baseSmb?.forceUser,
-        forceGroup: baseSmb?.forceGroup,
-        createMask: baseSmb?.createMask,
-        directoryMask: baseSmb?.directoryMask,
-        extra: baseSmb?.extra,
-        recycleBin: eRecycle && !eTimeMachine,
-        recycleRetentionDays: eRecycle && !eTimeMachine ? Number(eRetention) : 0,
+        usersText: eUsersText,
+        recycleBin: eRecycle,
+        recycleRetentionDays: eRetention,
         timeMachine: eTimeMachine,
-        timeMachineMaxGb: eTimeMachine ? Number(eTmMaxGB) : 0,
+        timeMachineMaxGb: eTmMaxGB,
         windowsAcls: eWinACLs,
         audit: eAudit,
+        nfsEnabled: eNfs,
+        nfsClients: $state.snapshot(eNfsClients),
       },
-      nfs: {
-        enabled: eNfs,
-        fsid: baseNfs?.fsid,
-        clients: eNfs ? eNfsClients.map((c) => ({ ...c, host: c.host.trim() })) : undefined,
-      },
-    };
+      base,
+    );
   }
 
   async function previewDraft() {
     err = '';
-    const res = await api.POST('/api/v1/shares/preview', { body: buildDraftShare() });
+    const res = await api.POST('/api/v1/shares/preview', { body: currentDraftShare() });
     if (res.error) {
       previewText = '';
       err = apiErr(res.error);
+      toast.err(err);
       return;
     }
     previewText = `# Samba\n${res.data.smbText}\n# NFS\n${res.data.nfsText}`;
@@ -212,28 +224,42 @@
     err = '';
     msg = '';
     warnings = [];
-    const body = buildDraftShare();
+    const body = currentDraftShare();
     const res = editingExisting
       ? await api.PUT('/api/v1/shares/{name}', { params: { path: { name: body.name } }, body })
       : await api.POST('/api/v1/shares', { body });
     if (res.error) {
       previewText = '';
       err = apiErr(res.error);
+      toast.err(err);
       return;
     }
     warnings = res.data.warnings ?? [];
-    msg = editingExisting ? `Share "${body.name}" updated (rev ${res.data.share.revision}).` : `Share "${body.name}" created and applied.`;
+    msg = editingExisting
+      ? `Share "${body.name}" updated (rev ${res.data.share.revision}).`
+      : `Share "${body.name}" created and applied.`;
+    toast.ok(msg);
+    if (warnings.length > 0) toast.warn(warnings[0]);
     editorOpen = false;
     previewText = '';
     await loadAll();
   }
 
   async function removeShare(name: string) {
-    if (!confirm(`Remove share "${name}"? Folder files are untouched; schedules for this share will be cleaned up.`)) return;
+    const ok = await confirmAction({
+      title: `Remove share "${name}"?`,
+      message: `Folder files on disk are untouched; SMB/NFS exports and schedules for "${name}" will be removed.`,
+      confirmLabel: 'Remove Share',
+      danger: true,
+    });
+    if (!ok) return;
     const res = await api.DELETE('/api/v1/shares/{name}', { params: { path: { name } } });
-    if (res.error) err = apiErr(res.error);
-    else {
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       msg = `Share "${name}" removed.`;
+      toast.ok(msg);
       await loadAll();
     }
   }
@@ -243,9 +269,12 @@
     err = '';
     msg = '';
     const res = await api.POST('/api/v1/users', { body: { name: uName.trim(), password: uPass } });
-    if (res.error) err = apiErr(res.error);
-    else {
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       msg = `User "${uName.trim()}" created.`;
+      toast.ok(msg);
       uName = '';
       uPass = '';
       await loadAll();
@@ -256,23 +285,37 @@
     e.preventDefault();
     if (!resetTarget) return;
     err = '';
+    const target = resetTarget;
     const res = await api.PUT('/api/v1/users/{name}/password', {
-      params: { path: { name: resetTarget } },
+      params: { path: { name: target } },
       body: { password: resetPass },
     });
-    if (res.error) err = apiErr(res.error);
-    else {
-      msg = `Password updated for "${resetTarget}".`;
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      msg = `Password updated for "${target}".`;
+      toast.ok(msg);
       resetTarget = '';
       resetPass = '';
     }
   }
 
   async function removeUser(name: string) {
+    const ok = await confirmAction({
+      title: `Delete share user "${name}"?`,
+      message: `This removes Samba authentication for "${name}". Users still referenced by a share cannot be deleted.`,
+      confirmLabel: 'Delete User',
+      danger: true,
+    });
+    if (!ok) return;
     const res = await api.DELETE('/api/v1/users/{name}', { params: { path: { name } } });
-    if (res.error) err = apiErr(res.error);
-    else {
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       msg = `User "${name}" deleted.`;
+      toast.ok(msg);
       await loadAll();
     }
   }
@@ -281,10 +324,14 @@
     e.preventDefault();
     err = '';
     msg = '';
-    const res = await api.POST('/api/v1/folders', { body: { path: fPath.trim(), mode: fMode.trim(), group: 'users' } });
-    if (res.error) err = apiErr(res.error);
-    else {
-      msg = `Folder "${fPath.trim()}" created.`;
+    const path = fPath.trim();
+    const res = await api.POST('/api/v1/folders', { body: { path, mode: fMode.trim(), group: 'users' } });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      msg = `Folder "${path}" created.`;
+      toast.ok(msg);
       await loadAll();
     }
   }
@@ -293,8 +340,16 @@
     err = '';
     permsRecursive = false;
     const res = await api.GET('/api/v1/folders/perms', { params: { query: { path } } });
-    if (res.error) err = apiErr(res.error);
-    else permsTarget = { ...res.data, acl: [...(res.data.acl ?? [])], defaultAcl: [...(res.data.defaultAcl ?? [])] };
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      permsTarget = {
+        ...res.data,
+        acl: [...(res.data.acl ?? [])],
+        defaultAcl: [...(res.data.defaultAcl ?? [])],
+      };
+    }
   }
 
   function addAclRow() {
@@ -313,9 +368,10 @@
     e.preventDefault();
     if (!permsTarget) return;
     err = '';
+    const targetPath = permsTarget.path;
     const res = await api.PUT('/api/v1/folders/perms', {
       body: {
-        path: permsTarget.path,
+        path: targetPath,
         owner: permsTarget.owner,
         group: permsTarget.group,
         mode: permsTarget.mode,
@@ -324,15 +380,45 @@
         recursive: permsRecursive,
       },
     });
-    if (res.error) err = apiErr(res.error);
-    else {
-      msg = `Permissions & POSIX ACLs updated on ${permsTarget.path}.`;
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      msg = `Permissions & POSIX ACLs updated on ${targetPath}.`;
+      toast.ok(msg);
       permsTarget = null;
       await loadAll();
     }
   }
 
-  onMount(loadAll);
+  // Non-destructive live refresh: silently updates lists without closing or clobbering open editors/forms.
+  let seenTick = -1;
+  $effect(() => {
+    const tick = liveTick;
+    const topic = liveTopic;
+    if (seenTick === -1) {
+      seenTick = tick;
+      untrack(() => void loadAll(false));
+      return;
+    }
+    if (tick !== seenTick) {
+      seenTick = tick;
+      if (!topic || topic === 'shares' || topic === 'users' || topic === 'config') {
+        untrack(() => void loadAll(true));
+      }
+    }
+  });
+
+  // Handle "New Share" command triggered from the Cmd+K Command Palette.
+  $effect(() => {
+    if (openNewShareRequest) {
+      untrack(() => {
+        subtab = 'shares';
+        openNewShare();
+        onConsumedNewShare?.();
+      });
+    }
+  });
 </script>
 
 <div class="between" style="margin-bottom: 12px;">
@@ -344,7 +430,7 @@
         {editorOpen ? 'Close editor' : 'New share'}
       </button>
     {/if}
-    <button class="btn sm" onclick={loadAll}>Refresh</button>
+    <button class="btn sm" onclick={() => loadAll(false)}>Refresh</button>
   </div>
 </div>
 
@@ -411,11 +497,12 @@
           <label class="field">SMB Access
             <select bind:value={eAccess}>
               <option value="public">Public (everyone RW)</option>
+              <option value="readonly">Public read-only (everyone RO)</option>
               <option value="secure">Secure (read-only + chosen writers)</option>
               <option value="private">Private (chosen users only)</option>
             </select>
           </label>
-          {#if eAccess !== 'public'}
+          {#if isShareAccessUserScoped(eAccess)}
             <label class="field">Users (comma-separated, e.g. <code>alice:rw, bob:ro</code>)
               <input type="text" bind:value={eUsersText} placeholder="alice:rw, bob:ro" required />
             </label>

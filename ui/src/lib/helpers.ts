@@ -1,0 +1,423 @@
+// Pure UI helpers — zero runtime dependencies so Node unit tests can import directly.
+
+export interface NFSClientLike {
+  host: string;
+  readOnly: boolean;
+  squash: string;
+  async: boolean;
+  anonUid?: number;
+  anonGid?: number;
+}
+
+export interface SMBConfigLike {
+  enabled: boolean;
+  browseable: boolean;
+  access: string;
+  users?: Record<string, string>;
+  forceUser?: string;
+  forceGroup?: string;
+  createMask?: string;
+  directoryMask?: string;
+  extra?: Record<string, string>;
+  recycleBin: boolean;
+  recycleRetentionDays?: number;
+  timeMachine: boolean;
+  timeMachineMaxGb?: number;
+  windowsAcls: boolean;
+  audit: boolean;
+}
+
+export interface NFSConfigLike {
+  enabled: boolean;
+  fsid?: number;
+  clients?: NFSClientLike[] | null;
+}
+
+export interface ShareLike {
+  id?: string;
+  name: string;
+  path: string;
+  comment?: string;
+  revision?: number;
+  updatedAt?: string;
+  smb: SMBConfigLike;
+  nfs: NFSConfigLike;
+}
+
+export interface ShareEditorState {
+  id: string;
+  revision: number;
+  name: string;
+  path: string;
+  comment: string;
+  smbEnabled: boolean;
+  browseable: boolean;
+  access: string;
+  usersText: string;
+  recycleBin: boolean;
+  recycleRetentionDays: number;
+  timeMachine: boolean;
+  timeMachineMaxGb: number;
+  windowsAcls: boolean;
+  audit: boolean;
+  nfsEnabled: boolean;
+  nfsClients: NFSClientLike[];
+}
+
+export interface MetricPointLike {
+  ts: number;
+  mean: number;
+  max: number;
+}
+
+export interface PoolLike {
+  name: string;
+  kind: string;
+  mountpoint?: string;
+  state?: string;
+  canScrub?: boolean;
+  canSync?: boolean;
+}
+
+export interface JobLike {
+  id: string;
+  name: string;
+  kind: string;
+  spec: unknown;
+}
+
+export interface ResticRepoSuggestion {
+  repo: string;
+  jobNames: string[];
+}
+
+export interface JobSpecInput {
+  kind: string;
+  shareName?: string;
+  poolKind?: string;
+  poolName?: string;
+  poolMountpoint?: string;
+  backupRepo?: string;
+  keepDaily?: number;
+  keepWeekly?: number;
+  snapPrefix?: string;
+  snapKeepCount?: number;
+  pruneOlderThanDays?: number;
+  remoteName?: string;
+  destPath?: string;
+  maxDelete?: number;
+  dryRun?: boolean;
+  replTarget?: string;
+  replSshHost?: string;
+}
+
+export type JobSpecResult =
+  | { ok: true; spec: Record<string, unknown> }
+  | { ok: false; error: string };
+
+export function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let i = 0;
+  let n = bytes;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n.toFixed(n >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+export function svgPoints(
+  pts: ReadonlyArray<MetricPointLike> | null | undefined,
+  width = 260,
+  height = 64,
+  topMargin = 8,
+): string {
+  if (!pts || pts.length < 2) return '';
+  const maxV = Math.max(1, ...pts.map((p) => p.max || p.mean || 0));
+  const usableHeight = Math.max(1, height - topMargin);
+  return pts
+    .map((p, i) => {
+      const x = (i / (pts.length - 1)) * width;
+      const clamped = Math.max(0, p.mean || 0);
+      const y = height - (clamped / maxV) * usableHeight;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
+export function latestMetricVal(
+  pts: ReadonlyArray<MetricPointLike> | null | undefined,
+  unit: string,
+): string {
+  if (!pts || pts.length === 0) return '—';
+  return `${pts[pts.length - 1].mean.toFixed(1)} ${unit}`;
+}
+
+export function parseUsersText(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const pair of text.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const [u, perm = 'rw'] = pair.split(':').map((s) => s.trim());
+    if (u) out[u] = perm || 'rw';
+  }
+  return out;
+}
+
+export function shareToEditorState(sh: ShareLike): ShareEditorState {
+  return {
+    id: sh.id ?? '',
+    revision: sh.revision ?? 0,
+    name: sh.name,
+    path: sh.path,
+    comment: sh.comment || '',
+    smbEnabled: sh.smb.enabled,
+    browseable: sh.smb.browseable,
+    access: sh.smb.access || 'public',
+    usersText: Object.entries(sh.smb.users ?? {})
+      .map(([u, p]) => `${u}:${p}`)
+      .join(', '),
+    recycleBin: sh.smb.recycleBin,
+    recycleRetentionDays: sh.smb.recycleRetentionDays ?? 0,
+    timeMachine: sh.smb.timeMachine,
+    timeMachineMaxGb: sh.smb.timeMachineMaxGb ?? 0,
+    windowsAcls: sh.smb.windowsAcls,
+    audit: sh.smb.audit,
+    nfsEnabled: sh.nfs.enabled,
+    nfsClients: (sh.nfs.clients ?? []).map((c) => ({ ...c })),
+  };
+}
+
+export function isShareAccessUserScoped(access: string): boolean {
+  return access !== 'public' && access !== 'readonly';
+}
+
+/**
+ * Build a Share payload from editor state while preserving ALL untouched SMB fields
+ * (forceUser, forceGroup, createMask, directoryMask, extra), share identity/revision,
+ * and ALL NFS fields/clients (fsid, multiple clients, readOnly, squash, async, anonUid/anonGid).
+ */
+export function buildDraftShare(
+  draft: ShareEditorState,
+  base?: ShareLike | null,
+): ShareLike {
+  let parsedUsers: Record<string, string> | undefined;
+  if (draft.smbEnabled && isShareAccessUserScoped(draft.access)) {
+    parsedUsers = parseUsersText(draft.usersText);
+  }
+  const baseSmb = base?.smb;
+  const baseNfs = base?.nfs;
+  const preservedExtra = baseSmb?.extra ? { ...baseSmb.extra } : undefined;
+  const recycleEnabled = draft.recycleBin && !draft.timeMachine;
+
+  return {
+    id: draft.id || base?.id || undefined,
+    name: draft.name.trim(),
+    path: draft.path.trim(),
+    comment: draft.comment.trim(),
+    revision: draft.revision,
+    smb: {
+      enabled: draft.smbEnabled,
+      browseable: draft.browseable,
+      access: draft.access,
+      users: parsedUsers,
+      forceUser: baseSmb?.forceUser,
+      forceGroup: baseSmb?.forceGroup,
+      createMask: baseSmb?.createMask,
+      directoryMask: baseSmb?.directoryMask,
+      extra: preservedExtra,
+      recycleBin: recycleEnabled,
+      recycleRetentionDays: recycleEnabled ? Number(draft.recycleRetentionDays) : 0,
+      timeMachine: draft.timeMachine,
+      timeMachineMaxGb: draft.timeMachine ? Number(draft.timeMachineMaxGb) : 0,
+      windowsAcls: draft.windowsAcls,
+      audit: draft.audit,
+    },
+    nfs: {
+      enabled: draft.nfsEnabled,
+      fsid: baseNfs?.fsid,
+      clients: draft.nfsEnabled
+        ? draft.nfsClients.map((c) => ({ ...c, host: c.host.trim() }))
+        : undefined,
+    },
+  };
+}
+
+/**
+ * Always resolves the share's actual configured path from the share catalog.
+ * Returns '' if not found — NEVER fabricates `/srv/<name>`.
+ */
+export function resolveSharePath(
+  shares: ReadonlyArray<{ name: string; path: string }>,
+  shareName: string,
+): string {
+  const match = shares.find((s) => s.name === shareName);
+  return match?.path?.trim() ?? '';
+}
+
+/**
+ * Extract unique configured restic repository URLs/paths from existing `backup.restic` jobs.
+ * Never returns a fake/default repository.
+ */
+export function extractResticRepos(jobs: ReadonlyArray<JobLike>): ResticRepoSuggestion[] {
+  const byRepo = new Map<string, string[]>();
+  for (const job of jobs) {
+    if (job.kind !== 'backup.restic') continue;
+    let specObj: Record<string, unknown> | null = null;
+    if (typeof job.spec === 'string') {
+      try {
+        const parsed = JSON.parse(job.spec);
+        if (parsed && typeof parsed === 'object') specObj = parsed as Record<string, unknown>;
+      } catch {
+        specObj = null;
+      }
+    } else if (job.spec && typeof job.spec === 'object') {
+      specObj = job.spec as Record<string, unknown>;
+    }
+    const repo = typeof specObj?.repo === 'string' ? specObj.repo.trim() : '';
+    if (!repo) continue;
+    const names = byRepo.get(repo) ?? [];
+    if (job.name && !names.includes(job.name)) names.push(job.name);
+    byRepo.set(repo, names);
+  }
+  return Array.from(byRepo.entries()).map(([repo, jobNames]) => ({ repo, jobNames }));
+}
+
+/**
+ * Build and validate the job `spec` payload for all 7 diskyard v2 job drivers.
+ */
+export function buildJobSpec(
+  input: JobSpecInput,
+  shares: ReadonlyArray<{ name: string; path: string }>,
+  pools: ReadonlyArray<PoolLike> = [],
+): JobSpecResult {
+  switch (input.kind) {
+    case 'maint.snapraid.sync':
+      return { ok: true, spec: {} };
+
+    case 'maint.scrub': {
+      const poolName = (input.poolName ?? '').trim();
+      const matchedPool = pools.find(
+        (p) => p.name === poolName && (!input.poolKind || p.kind === input.poolKind),
+      );
+      const kind = (matchedPool?.kind || input.poolKind || '').trim();
+      if (!['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(kind)) {
+        return { ok: false, error: 'Select a valid pool kind (zfs, btrfs, mdadm, or snapraid).' };
+      }
+      if (!poolName) {
+        return { ok: false, error: 'Pool or array name is required for scrub jobs.' };
+      }
+      const mountpoint = (input.poolMountpoint ?? matchedPool?.mountpoint ?? '').trim();
+      const spec: Record<string, unknown> = { kind, pool: poolName };
+      if (mountpoint) spec.mountpoint = mountpoint;
+      return { ok: true, spec };
+    }
+
+    case 'snap.create': {
+      const shareName = (input.shareName ?? '').trim();
+      if (!resolveSharePath(shares, shareName)) {
+        return { ok: false, error: 'Select a valid share to snapshot.' };
+      }
+      const keepCount = Math.max(0, Number(input.snapKeepCount ?? 14) || 0);
+      return {
+        ok: true,
+        spec: {
+          shareName,
+          prefix: (input.snapPrefix ?? 'auto').trim() || 'auto',
+          keepCount,
+        },
+      };
+    }
+
+    case 'recycle.prune': {
+      const shareName = (input.shareName ?? '').trim();
+      if (!resolveSharePath(shares, shareName)) {
+        return { ok: false, error: 'Select a valid share for recycle bin pruning.' };
+      }
+      const olderThanDays = Number(input.pruneOlderThanDays ?? 30);
+      if (!Number.isFinite(olderThanDays) || olderThanDays <= 0) {
+        return { ok: false, error: 'Retention days must be greater than 0.' };
+      }
+      return { ok: true, spec: { shareName, olderThanDays } };
+    }
+
+    case 'mirror.rclone': {
+      const shareName = (input.shareName ?? '').trim();
+      if (!resolveSharePath(shares, shareName)) {
+        return { ok: false, error: 'Select a valid share to mirror.' };
+      }
+      const remoteName = (input.remoteName ?? '').trim();
+      if (!remoteName) {
+        return { ok: false, error: 'Select a configured cloud remote before creating a mirror job.' };
+      }
+      const destPath = (input.destPath ?? shareName).trim() || shareName;
+      const maxDelete = Math.max(0, Number(input.maxDelete ?? 50) || 0);
+      return {
+        ok: true,
+        spec: {
+          shareName,
+          remoteName,
+          destPath,
+          maxDelete,
+          dryRun: Boolean(input.dryRun),
+        },
+      };
+    }
+
+    case 'backup.restic': {
+      const shareName = (input.shareName ?? '').trim();
+      const actualPath = resolveSharePath(shares, shareName);
+      if (!actualPath) {
+        return {
+          ok: false,
+          error: 'Select a valid share so its real folder path is backed up (not a guessed path).',
+        };
+      }
+      const repo = (input.backupRepo ?? '').trim();
+      if (!repo) {
+        return { ok: false, error: 'Repository URL or path is required for restic backups.' };
+      }
+      const keepDaily = Math.max(0, Number(input.keepDaily ?? 7) || 0);
+      const keepWeekly = Math.max(0, Number(input.keepWeekly ?? 4) || 0);
+      return {
+        ok: true,
+        spec: {
+          repo,
+          paths: [actualPath],
+          keepDaily,
+          keepWeekly,
+        },
+      };
+    }
+
+    case 'repl.send': {
+      const shareName = (input.shareName ?? '').trim();
+      if (!resolveSharePath(shares, shareName)) {
+        return { ok: false, error: 'Select a valid share for snapshot replication.' };
+      }
+      const target = (input.replTarget ?? '').trim();
+      if (!target) {
+        return { ok: false, error: 'Destination dataset / pool is required for replication.' };
+      }
+      const sshHost = (input.replSshHost ?? '').trim();
+      const spec: Record<string, unknown> = { shareName, target };
+      if (sshHost) spec.sshHost = sshHost;
+      return { ok: true, spec };
+    }
+
+    default:
+      return { ok: false, error: `Unsupported job driver "${input.kind}".` };
+  }
+}
+
+export function filterPaletteItems<
+  T extends { label: string; description?: string; keywords?: readonly string[] },
+>(items: readonly T[], query: string): T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...items];
+  return items.filter((item) => {
+    const haystack = [item.label, item.description ?? '', ...(item.keywords ?? [])]
+      .join(' ')
+      .toLowerCase();
+    return q.split(/\s+/).every((term) => haystack.includes(term));
+  });
+}

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
   type Config = components['schemas']['SystemConfig'];
@@ -9,8 +10,11 @@
   type ActiveAlert = components['schemas']['ActiveAlert'];
   type AlertRoute = components['schemas']['AlertRoute'];
 
+  let { liveTick = 0, liveTopic = '' }: { liveTick?: number; liveTopic?: string } = $props();
+
   let subtab = $state<'config' | 'alerts' | 'keys' | 'audit'>('config');
   let cfg = $state<Config | null>(null);
+  let configDirty = $state(false);
   let shareRootsText = $state('');
   let oidcEnabled = $state(false);
   let oidcName = $state('Pocket ID');
@@ -36,25 +40,32 @@
   let msg = $state('');
   let err = $state('');
 
-  async function load() {
-    err = '';
+  function hydrateConfig(data: Config) {
+    cfg = data;
+    shareRootsText = (data.shareRoots ?? []).join(', ');
+    if (data.oidc) {
+      oidcEnabled = data.oidc.enabled;
+      oidcName = data.oidc.name || 'SSO';
+      oidcIssuer = data.oidc.issuer || '';
+      oidcClientId = data.oidc.clientId || '';
+      oidcRedirectUrl = data.oidc.redirectUrl || '';
+      oidcGroupsText = (data.oidc.adminGroups ?? []).join(', ');
+    }
+    configDirty = false;
+  }
+
+  async function load(silent = false) {
+    if (!silent) err = '';
     const [cRes, alRes, kRes, aRes] = await Promise.all([
       api.GET('/api/v1/config'),
       api.GET('/api/v1/alerts'),
       api.GET('/api/v1/keys'),
       api.GET('/api/v1/audit', { params: { query: { limit: 100 } } }),
     ]);
-    if (cRes.data) {
-      cfg = cRes.data;
-      shareRootsText = (cRes.data.shareRoots ?? []).join(', ');
-      if (cRes.data.oidc) {
-        oidcEnabled = cRes.data.oidc.enabled;
-        oidcName = cRes.data.oidc.name || 'SSO';
-        oidcIssuer = cRes.data.oidc.issuer || '';
-        oidcClientId = cRes.data.oidc.clientId || '';
-        oidcRedirectUrl = cRes.data.oidc.redirectUrl || '';
-        oidcGroupsText = (cRes.data.oidc.adminGroups ?? []).join(', ');
-      }
+    if (cRes.data && (!silent || !configDirty)) {
+      hydrateConfig(cRes.data);
+    } else if (cRes.error && !silent) {
+      err = apiErr(cRes.error);
     }
     if (alRes.data) {
       activeAlerts = alRes.data.active ?? [];
@@ -88,10 +99,14 @@
         oidcClientSecret: oidcSecret || undefined,
       },
     });
-    if (res.error) err = apiErr(res.error);
-    else {
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       oidcSecret = '';
+      configDirty = false;
       msg = 'Unified SQLite configuration saved (no restart required).';
+      toast.ok(msg);
       await load();
     }
   }
@@ -99,15 +114,19 @@
   async function saveAlertRoute(e: SubmitEvent) {
     e.preventDefault();
     err = '';
+    const name = arName.trim();
     const res = await api.POST('/api/v1/alerts/routes', {
       body: {
-        route: { id: '', name: arName.trim(), kind: arKind, enabled: true, endpoint: arEndpoint.trim(), minLevel: 'warning', hasSecret: false },
+        route: { id: '', name, kind: arKind, enabled: true, endpoint: arEndpoint.trim(), minLevel: 'warning', hasSecret: false },
         secret: arSecret || undefined,
       },
     });
-    if (res.error) err = apiErr(res.error);
-    else {
-      msg = `Alert destination "${arName}" saved.`;
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      msg = `Alert destination "${name}" saved.`;
+      toast.ok(msg);
       arSecret = '';
       await load();
     }
@@ -116,40 +135,93 @@
   async function testAlertRoute(id: string) {
     err = '';
     const res = await api.POST('/api/v1/alerts/routes/{id}/test', { params: { path: { id } } });
-    if (res.error) err = apiErr(res.error);
-    else msg = 'Test notification sent successfully.';
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      msg = 'Test notification sent successfully.';
+      toast.ok(msg);
+    }
   }
 
-  async function deleteAlertRoute(id: string) {
-    const res = await api.DELETE('/api/v1/alerts/routes/{id}', { params: { path: { id } } });
-    if (res.error) err = apiErr(res.error);
-    else await load();
+  async function deleteAlertRoute(r: AlertRoute) {
+    if (!r.id) return;
+    const ok = await confirmAction({
+      title: `Delete alert destination "${r.name}"?`,
+      message: `Stop sending ${r.kind} notifications to ${r.endpoint}?`,
+      confirmLabel: 'Delete Destination',
+      danger: true,
+    });
+    if (!ok) return;
+    const res = await api.DELETE('/api/v1/alerts/routes/{id}', { params: { path: { id: r.id } } });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      toast.ok(`Deleted alert destination "${r.name}".`);
+      await load();
+    }
   }
 
   async function createKey(e: SubmitEvent) {
     e.preventDefault();
     err = '';
     mintedToken = '';
+    const name = newKeyName.trim();
     const scopes = newKeyScope === 'admin' ? ['admin'] : ['read'];
-    const res = await api.POST('/api/v1/keys', { body: { name: newKeyName.trim(), scopes } });
-    if (res.error) err = apiErr(res.error);
-    else {
+    const res = await api.POST('/api/v1/keys', { body: { name, scopes } });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       mintedToken = res.data.token;
       newKeyName = '';
+      toast.ok(`API key "${name}" created — copy the token shown once.`);
       await load();
     }
   }
 
-  async function revokeKey(id: string) {
-    const res = await api.DELETE('/api/v1/keys/{id}', { params: { path: { id } } });
-    if (res.error) err = apiErr(res.error);
-    else await load();
+  async function revokeKey(k: APIKey) {
+    const ok = await confirmAction({
+      title: `Revoke API key "${k.name}"?`,
+      message: `Clients and MCP integrations using prefix "${k.prefix}…" will immediately lose access.`,
+      confirmLabel: 'Revoke Key',
+      danger: true,
+    });
+    if (!ok) return;
+    const res = await api.DELETE('/api/v1/keys/{id}', { params: { path: { id: k.id } } });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      toast.ok(`Revoked API key "${k.name}".`);
+      await load();
+    }
   }
 
-  onMount(load);
+  // Non-destructive SSE live refresh: preserves unsaved config edits and form inputs.
+  let seenTick = -1;
+  $effect(() => {
+    const tick = liveTick;
+    const topic = liveTopic;
+    if (seenTick === -1) {
+      seenTick = tick;
+      untrack(() => void load(false));
+      return;
+    }
+    if (tick !== seenTick) {
+      seenTick = tick;
+      if (!topic || topic === 'config' || topic === 'jobs' || topic === 'storage') {
+        untrack(() => void load(true));
+      }
+    }
+  });
 </script>
 
-<h1>System</h1>
+<div class="between" style="margin-bottom: 12px;">
+  <h1 style="margin: 0;">System</h1>
+  <button class="btn sm" onclick={() => load(false)}>Refresh</button>
+</div>
 
 <div class="subtabs">
   <button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => (subtab = 'config')}>Unified Config</button>
@@ -162,8 +234,16 @@
 {#if msg}<div class="notice ok">{msg}</div>{/if}
 
 {#if subtab === 'config' && cfg}
-  <form class="card stack" onsubmit={saveConfig}>
-    <h2>Unified SQLite Configuration</h2>
+  <form
+    class="card stack"
+    onsubmit={saveConfig}
+    oninput={() => { configDirty = true; }}
+    onchange={() => { configDirty = true; }}
+  >
+    <div class="between">
+      <h2 style="margin: 0;">Unified SQLite Configuration</h2>
+      {#if configDirty}<span class="badge warn">Unsaved changes</span>{/if}
+    </div>
     <p class="muted" style="margin: 0;">Single source of truth — no split between <code>config.json</code> and <code>settings.json</code>.</p>
     <div class="grid-2">
       <label class="field">Allowed Share Roots (comma-separated)<input type="text" bind:value={shareRootsText} /></label>
@@ -221,7 +301,7 @@
                 <td><code>{r.kind}</code></td>
                 <td class="row" style="justify-content: flex-end;">
                   <button class="btn sm" onclick={() => r.id && testAlertRoute(r.id)}>Test</button>
-                  <button class="btn danger sm" onclick={() => r.id && deleteAlertRoute(r.id)}>Delete</button>
+                  <button class="btn danger sm" onclick={() => deleteAlertRoute(r)}>Delete</button>
                 </td>
               </tr>
             {/each}
@@ -266,7 +346,7 @@
               <td><strong>{k.name}</strong></td>
               <td><code>{k.prefix}…</code></td>
               <td>{(k.scopes ?? []).join(', ')}</td>
-              <td style="text-align:right;"><button class="btn danger sm" onclick={() => revokeKey(k.id)}>Revoke</button></td>
+              <td style="text-align:right;"><button class="btn danger sm" onclick={() => revokeKey(k)}>Revoke</button></td>
             </tr>
           {/each}
         </tbody>

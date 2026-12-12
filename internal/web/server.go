@@ -8,9 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 
 	"diskyard/internal/alerts"
@@ -32,20 +35,24 @@ import (
 var embeddedStatic embed.FS
 
 type principalKey struct{}
+type clientIPKey struct{}
+
+const maxAPIBodyBytes int64 = 256 << 10 // 256 KiB
 
 // Server is the unprivileged web & OpenAPI 3.1 control plane (diskyard-web).
 type Server struct {
-	Store         *store.Store
-	Host          driver.Host
-	Auth          *auth.Manager
-	Jobs          *jobs.Engine
-	Alerts        *alerts.Engine
-	Metrics       *metrics.Collector
-	MCP           *mcp.Server
-	Events        *EventBroker
-	Version       string
-	Mode          string // "linux" | "mock"
-	SecureCookies bool
+	Store          *store.Store
+	Host           driver.Host
+	Auth           *auth.Manager
+	Jobs           *jobs.Engine
+	Alerts         *alerts.Engine
+	Metrics        *metrics.Collector
+	MCP            *mcp.Server
+	Events         *EventBroker
+	Version        string
+	Mode           string // "linux" | "mock"
+	SecureCookies  bool
+	TrustedProxies []netip.Prefix
 
 	api    huma.API
 	router chi.Router
@@ -78,7 +85,9 @@ func (s *Server) OpenAPIJSON() ([]byte, error) {
 
 func (s *Server) buildRouter() {
 	r := chi.NewRouter()
-	r.Use(securityHeadersMiddleware)
+	r.Use(s.securityHeadersMiddleware)
+	r.Use(s.clientIPMiddleware)
+	r.Use(maxBodySizeMiddleware(maxAPIBodyBytes))
 	r.Use(csrfMiddleware)
 	r.Use(s.attachPrincipalMiddleware)
 
@@ -166,13 +175,133 @@ func (s *Server) mountSPA(r chi.Router) {
 
 // --- Middleware ---
 
-func securityHeadersMiddleware(next http.Handler) http.Handler {
+const contentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if s.SecureCookies {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func maxBodySizeMiddleware(limit int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				if r.ContentLength > limit {
+					http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+					return
+				}
+				if r.Body != nil {
+					if r.ContentLength < 0 && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+						data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+						if err != nil {
+							http.Error(w, "failed to read request body", http.StatusBadRequest)
+							return
+						}
+						if int64(len(data)) > limit {
+							http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+							return
+						}
+						_ = r.Body.Close()
+						r.Body = io.NopCloser(bytes.NewReader(data))
+						r.ContentLength = int64(len(data))
+					}
+					r.Body = http.MaxBytesReader(w, r.Body, limit)
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (s *Server) clientIPMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := s.extractClientIP(r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ip)))
+	})
+}
+
+func (s *Server) extractClientIP(r *http.Request) string {
+	peerAddr, ok := parseIP(r.RemoteAddr)
+	if !ok {
+		return "local"
+	}
+	if !s.isTrustedProxy(peerAddr) {
+		return peerAddr.String()
+	}
+	// Peer is an explicitly trusted proxy: walk X-Forwarded-For from right to left
+	// so attacker-prepended headers cannot spoof the client IP behind a reverse proxy.
+	headers := r.Header.Values("X-Forwarded-For")
+	if len(headers) == 0 {
+		return peerAddr.String()
+	}
+	var hops []string
+	for _, h := range headers {
+		for _, part := range strings.Split(h, ",") {
+			hops = append(hops, strings.TrimSpace(part))
+		}
+	}
+	var lastTrusted netip.Addr
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, valid := parseIP(hops[i])
+		if !valid {
+			if lastTrusted.IsValid() {
+				return lastTrusted.String()
+			}
+			return peerAddr.String()
+		}
+		if !s.isTrustedProxy(addr) {
+			return addr.String()
+		}
+		lastTrusted = addr
+	}
+	if lastTrusted.IsValid() {
+		return lastTrusted.String()
+	}
+	return peerAddr.String()
+}
+
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	if !addr.IsValid() || len(s.TrustedProxies) == 0 {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, pfx := range s.TrustedProxies {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseIP(raw string) (netip.Addr, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func clientIPFrom(ctx context.Context) string {
+	if ip, ok := ctx.Value(clientIPKey{}).(string); ok && ip != "" {
+		return ip
+	}
+	return "local"
 }
 
 func csrfMiddleware(next http.Handler) http.Handler {
@@ -181,7 +310,8 @@ func csrfMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Bearer tokens are immune to CSRF.
+		// Bearer tokens are immune to CSRF (and attachPrincipalMiddleware refuses
+		// cookie fallback whenever an Authorization: Bearer header is present).
 		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			next.ServeHTTP(w, r)
 			return
@@ -190,6 +320,14 @@ func csrfMiddleware(next http.Handler) http.Handler {
 		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
 			http.Error(w, "cross-origin mutation refused", http.StatusForbidden)
 			return
+		}
+		// Fallback Origin check for browsers/clients without Fetch Metadata.
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+				http.Error(w, "cross-origin mutation refused", http.StatusForbidden)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -204,6 +342,9 @@ func (s *Server) attachPrincipalMiddleware(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, principalKey{}, p)))
 				return
 			}
+			// Never fall back to cookie auth if an explicit Bearer header failed.
+			next.ServeHTTP(w, r)
+			return
 		}
 		if c, err := r.Cookie(auth.CookieName); err == nil && c.Value != "" {
 			if p, err := s.Auth.AuthenticateCookie(ctx, c.Value); err == nil {
@@ -337,12 +478,11 @@ func (s *Server) registerAuthOps(api huma.API) {
 		Summary:     "Sign in with admin password (Argon2id)",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *struct {
-		RemoteAddr string `header:"X-Forwarded-For"`
-		Body       struct {
+		Body struct {
 			Password string `json:"password" minLength:"1"`
 		}
 	}) (*AuthCookieOut, error) {
-		ip := firstIP(in.RemoteAddr)
+		ip := clientIPFrom(ctx)
 		tok, err := s.Auth.LoginPassword(ctx, ip, in.Body.Password)
 		if err != nil {
 			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "admin", Role: "admin", Action: "auth.login", Outcome: "denied", Detail: err.Error()})
@@ -1353,16 +1493,4 @@ func (s *Server) registerSystemOps(api huma.API) {
 		s.audit(ctx, p, "key.delete", in.ID, "ok", "")
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
 	})
-}
-
-func firstIP(xff string) string {
-	if xff == "" {
-		return "local"
-	}
-	part, _, _ := strings.Cut(xff, ",")
-	part = strings.TrimSpace(part)
-	if host, _, err := net.SplitHostPort(part); err == nil {
-		return host
-	}
-	return part
 }

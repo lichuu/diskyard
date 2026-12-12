@@ -1,0 +1,307 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildDraftShare,
+  buildJobSpec,
+  extractResticRepos,
+  filterPaletteItems,
+  fmtBytes,
+  isShareAccessUserScoped,
+  latestMetricVal,
+  parseUsersText,
+  resolveSharePath,
+  shareToEditorState,
+  svgPoints,
+} from '../src/lib/helpers.ts';
+
+test('Bug A regression: editing only share comment preserves all NFS clients and all untouched SMB/meta fields', () => {
+  const original = {
+    id: 'shr_01JABCXYZ',
+    name: 'media',
+    path: '/srv/pool/media',
+    comment: 'Old description',
+    revision: 7,
+    updatedAt: '2026-12-11T19:00:00Z',
+    smb: {
+      enabled: true,
+      browseable: true,
+      access: 'private',
+      users: { alice: 'rw', bob: 'ro' },
+      forceUser: 'media',
+      forceGroup: 'storage',
+      createMask: '0664',
+      directoryMask: '2775',
+      extra: { 'veto files': '/.DS_Store/', 'fruit:aapl': 'yes' },
+      recycleBin: true,
+      recycleRetentionDays: 14,
+      timeMachine: false,
+      timeMachineMaxGb: 0,
+      windowsAcls: true,
+      audit: true,
+    },
+    nfs: {
+      enabled: true,
+      fsid: 42,
+      clients: [
+        { host: '10.0.0.0/24', readOnly: false, squash: 'root', async: false },
+        { host: '192.168.10.5', readOnly: true, squash: 'all', async: true, anonUid: 1000, anonGid: 100 },
+        { host: 'k8s-node-1.lan', readOnly: false, squash: 'none', async: true },
+      ],
+    },
+  };
+
+  const editor = shareToEditorState(original);
+  editor.comment = 'Updated family media archive';
+
+  const updated = buildDraftShare(editor, original);
+
+  // Comment changed, identity & optimistic revision preserved
+  assert.equal(updated.comment, 'Updated family media archive');
+  assert.equal(updated.id, 'shr_01JABCXYZ');
+  assert.equal(updated.revision, 7);
+  assert.equal(updated.name, 'media');
+  assert.equal(updated.path, '/srv/pool/media');
+
+  // Untouched SMB advanced fields preserved verbatim
+  assert.equal(updated.smb.forceUser, 'media');
+  assert.equal(updated.smb.forceGroup, 'storage');
+  assert.equal(updated.smb.createMask, '0664');
+  assert.equal(updated.smb.directoryMask, '2775');
+  assert.deepEqual(updated.smb.extra, { 'veto files': '/.DS_Store/', 'fruit:aapl': 'yes' });
+  assert.notEqual(updated.smb.extra, original.smb.extra);
+  assert.deepEqual(updated.smb.users, { alice: 'rw', bob: 'ro' });
+  assert.equal(updated.smb.recycleBin, true);
+  assert.equal(updated.smb.recycleRetentionDays, 14);
+  assert.equal(updated.smb.windowsAcls, true);
+  assert.equal(updated.smb.audit, true);
+
+  // ALL NFS clients and fsid preserved verbatim
+  assert.equal(updated.nfs.enabled, true);
+  assert.equal(updated.nfs.fsid, 42);
+  assert.equal(updated.nfs.clients?.length, 3);
+  assert.deepEqual(updated.nfs.clients, original.nfs.clients);
+});
+
+test('Readonly SMB share stays read-only with no users map on edit', () => {
+  const roShare = {
+    id: 'shr_ro',
+    name: 'iso-archive',
+    path: '/srv/iso',
+    comment: 'Imported RO',
+    revision: 2,
+    smb: {
+      enabled: true,
+      browseable: true,
+      access: 'readonly',
+      recycleBin: false,
+      timeMachine: false,
+      windowsAcls: false,
+      audit: false,
+    },
+    nfs: { enabled: false },
+  };
+
+  assert.equal(isShareAccessUserScoped('readonly'), false);
+  assert.equal(isShareAccessUserScoped('public'), false);
+  assert.equal(isShareAccessUserScoped('secure'), true);
+  assert.equal(isShareAccessUserScoped('private'), true);
+
+  const editor = shareToEditorState(roShare);
+  editor.comment = 'Still read-only';
+  const updated = buildDraftShare(editor, roShare);
+
+  assert.equal(updated.smb.access, 'readonly');
+  assert.equal(updated.smb.users, undefined);
+});
+
+test('Time Machine disables recycle bin and zeros retention', () => {
+  const draft = {
+    id: '',
+    revision: 0,
+    name: 'tm',
+    path: '/srv/tm',
+    comment: '',
+    smbEnabled: true,
+    browseable: true,
+    access: 'private',
+    usersText: 'alice:rw',
+    recycleBin: true,
+    recycleRetentionDays: 30,
+    timeMachine: true,
+    timeMachineMaxGb: 500,
+    windowsAcls: false,
+    audit: false,
+    nfsEnabled: false,
+    nfsClients: [],
+  };
+  const built = buildDraftShare(draft, null);
+  assert.equal(built.smb.timeMachine, true);
+  assert.equal(built.smb.timeMachineMaxGb, 500);
+  assert.equal(built.smb.recycleBin, false);
+  assert.equal(built.smb.recycleRetentionDays, 0);
+  assert.deepEqual(parseUsersText(' alice : rw , bob:ro, charlie '), {
+    alice: 'rw',
+    bob: 'ro',
+    charlie: 'rw',
+  });
+});
+
+test('Bug B regression: backup.restic ALWAYS uses share actual path (never /srv/<name>) and rejects empty repo', () => {
+  const shares = [
+    { name: 'photos', path: '/srv/backups' },
+    { name: 'docs', path: '/mnt/tank/documents' },
+  ];
+
+  // Resolves exact configured path, never /srv/photos
+  assert.equal(resolveSharePath(shares, 'photos'), '/srv/backups');
+  assert.equal(resolveSharePath(shares, 'docs'), '/mnt/tank/documents');
+  assert.equal(resolveSharePath(shares, 'nonexistent'), '');
+
+  const okRes = buildJobSpec(
+    {
+      kind: 'backup.restic',
+      shareName: 'photos',
+      backupRepo: '  s3:https://s3.example.com/nas-vault  ',
+      keepDaily: 10,
+      keepWeekly: 6,
+    },
+    shares,
+  );
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.deepEqual(okRes.spec, {
+      repo: 's3:https://s3.example.com/nas-vault',
+      paths: ['/srv/backups'],
+      keepDaily: 10,
+      keepWeekly: 6,
+    });
+    assert.notDeepEqual(okRes.spec.paths, ['/srv/photos']);
+  }
+
+  // Rejects empty or whitespace-only repository URLs
+  const emptyRepo = buildJobSpec(
+    { kind: 'backup.restic', shareName: 'photos', backupRepo: '   ' },
+    shares,
+  );
+  assert.equal(emptyRepo.ok, false);
+
+  // Rejects unknown share (never fabricates /srv/ghost)
+  const badShare = buildJobSpec(
+    { kind: 'backup.restic', shareName: 'ghost', backupRepo: '/mnt/repo' },
+    shares,
+  );
+  assert.equal(badShare.ok, false);
+});
+
+test('buildJobSpec covers all 7 job drivers with real shares, pools, and validation', () => {
+  const shares = [{ name: 'media', path: '/mnt/pool/media' }];
+  const pools = [
+    { name: 'btrfs-data', kind: 'btrfs', mountpoint: '/mnt/pool' },
+    { name: 'tank', kind: 'zfs', mountpoint: '/tank' },
+  ];
+
+  const snap = buildJobSpec({ kind: 'snap.create', shareName: 'media', snapPrefix: 'hourly', snapKeepCount: 24 }, shares);
+  assert.deepEqual(snap, { ok: true, spec: { shareName: 'media', prefix: 'hourly', keepCount: 24 } });
+
+  const mirrorFail = buildJobSpec({ kind: 'mirror.rclone', shareName: 'media', remoteName: '' }, shares);
+  assert.equal(mirrorFail.ok, false);
+
+  const mirrorOk = buildJobSpec(
+    { kind: 'mirror.rclone', shareName: 'media', remoteName: 'b2-vault', destPath: 'nas/media', maxDelete: 25, dryRun: true },
+    shares,
+  );
+  assert.deepEqual(mirrorOk, {
+    ok: true,
+    spec: { shareName: 'media', remoteName: 'b2-vault', destPath: 'nas/media', maxDelete: 25, dryRun: true },
+  });
+
+  const repl = buildJobSpec({ kind: 'repl.send', shareName: 'media', replTarget: 'backup/media', replSshHost: 'root@nas2' }, shares);
+  assert.deepEqual(repl, { ok: true, spec: { shareName: 'media', target: 'backup/media', sshHost: 'root@nas2' } });
+
+  const snapraid = buildJobSpec({ kind: 'maint.snapraid.sync' }, shares, pools);
+  assert.deepEqual(snapraid, { ok: true, spec: {} });
+
+  const scrub = buildJobSpec({ kind: 'maint.scrub', poolKind: 'btrfs', poolName: 'btrfs-data' }, shares, pools);
+  assert.deepEqual(scrub, { ok: true, spec: { kind: 'btrfs', pool: 'btrfs-data', mountpoint: '/mnt/pool' } });
+
+  const prune = buildJobSpec({ kind: 'recycle.prune', shareName: 'media', pruneOlderThanDays: 14 }, shares);
+  assert.deepEqual(prune, { ok: true, spec: { shareName: 'media', olderThanDays: 14 } });
+
+  const pruneBad = buildJobSpec({ kind: 'recycle.prune', shareName: 'media', pruneOlderThanDays: 0 }, shares);
+  assert.equal(pruneBad.ok, false);
+});
+
+test('extractResticRepos populates suggestions strictly from configured backup.restic jobs', () => {
+  assert.deepEqual(extractResticRepos([]), []);
+
+  const jobs = [
+    { id: '1', name: 'Snap Media', kind: 'snap.create', spec: { shareName: 'media' } },
+    { id: '2', name: 'Photos S3', kind: 'backup.restic', spec: { repo: 's3:https://s3.example.com/photos', paths: ['/srv/backups'] } },
+    { id: '3', name: 'Docs S3', kind: 'backup.restic', spec: JSON.stringify({ repo: ' s3:https://s3.example.com/photos ', paths: ['/srv/docs'] }) },
+    { id: '4', name: 'Local USB', kind: 'backup.restic', spec: { repo: '/mnt/usb-restic', paths: ['/srv/media'] } },
+    { id: '5', name: 'Broken Empty', kind: 'backup.restic', spec: { repo: '   ' } },
+  ];
+
+  assert.deepEqual(extractResticRepos(jobs), [
+    { repo: 's3:https://s3.example.com/photos', jobNames: ['Photos S3', 'Docs S3'] },
+    { repo: '/mnt/usb-restic', jobNames: ['Local USB'] },
+  ]);
+});
+
+test('fmtBytes formats zero, edge cases, and binary units cleanly', () => {
+  assert.equal(fmtBytes(0), '0 B');
+  assert.equal(fmtBytes(-50), '0 B');
+  assert.equal(fmtBytes(Number.NaN), '0 B');
+  assert.equal(fmtBytes(512), '512 B');
+  assert.equal(fmtBytes(1024), '1.0 KB');
+  assert.equal(fmtBytes(1536), '1.5 KB');
+  assert.equal(fmtBytes(10 * 1024), '10 KB');
+  assert.equal(fmtBytes(2.5 * 1024 * 1024), '2.5 MB');
+  assert.equal(fmtBytes(4 * 1024 ** 3), '4.0 GB');
+  assert.equal(fmtBytes(12 * 1024 ** 4), '12 TB');
+  assert.equal(fmtBytes(1.2 * 1024 ** 5), '1.2 PB');
+});
+
+test('svgPoints and latestMetricVal calculate accurate SVG polyline coordinates', () => {
+  assert.equal(svgPoints(null), '');
+  assert.equal(svgPoints([]), '');
+  assert.equal(svgPoints([{ ts: 1, mean: 10, max: 10 }]), '');
+  assert.equal(latestMetricVal([], '%'), '—');
+
+  // 3 points scaled against maxV = 100 across default width=260, height=64, topMargin=8 (usable=56)
+  const pts = [
+    { ts: 1, mean: 0, max: 50 },
+    { ts: 2, mean: 50, max: 100 },
+    { ts: 3, mean: 100, max: 100 },
+  ];
+  assert.equal(svgPoints(pts), '0.0,64.0 130.0,36.0 260.0,8.0');
+  assert.equal(latestMetricVal(pts, '%'), '100.0 %');
+
+  // Flat zero series stays on baseline without NaN
+  const zeros = [
+    { ts: 1, mean: 0, max: 0 },
+    { ts: 2, mean: 0, max: 0 },
+  ];
+  assert.equal(svgPoints(zeros), '0.0,64.0 260.0,64.0');
+  assert.equal(latestMetricVal(zeros, 'MB/s'), '0.0 MB/s');
+});
+
+test('filterPaletteItems matches labels, descriptions, and keywords case-insensitively', () => {
+  const items = [
+    { label: 'Overview', description: 'Host status and metrics', keywords: ['dashboard'] },
+    { label: 'New Share', description: 'Create SMB/NFS share', keywords: ['add', 'samba'] },
+    { label: 'Protection', description: 'Restic backups and jobs', keywords: ['restore'] },
+  ];
+
+  assert.equal(filterPaletteItems(items, '').length, 3);
+  assert.deepEqual(
+    filterPaletteItems(items, 'new samba').map((i) => i.label),
+    ['New Share'],
+  );
+  assert.deepEqual(
+    filterPaletteItems(items, 'RESTORE').map((i) => i.label),
+    ['Protection'],
+  );
+  assert.deepEqual(filterPaletteItems(items, 'nonexistent'), []);
+});

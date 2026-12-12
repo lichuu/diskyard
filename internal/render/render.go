@@ -15,7 +15,11 @@ func Samba(shares []domain.Share) string {
 
 	sorted := append([]domain.Share(nil), shares...)
 	sort.Slice(sorted, func(i, j int) bool {
-		return strings.ToLower(sorted[i].Name) < strings.ToLower(sorted[j].Name)
+		li, lj := strings.ToLower(sorted[i].Name), strings.ToLower(sorted[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return sorted[i].Name < sorted[j].Name
 	})
 
 	for _, sh := range sorted {
@@ -35,10 +39,18 @@ func Samba(shares []domain.Share) string {
 		case domain.AccessPublic:
 			b.WriteString("    guest ok = yes\n")
 			b.WriteString("    read only = no\n")
+		case domain.AccessReadOnly:
+			b.WriteString("    guest ok = yes\n")
+			b.WriteString("    read only = yes\n")
 		case domain.AccessSecure:
 			b.WriteString("    guest ok = yes\n")
 			b.WriteString("    read only = yes\n")
-			writers := sortedKeys(sh.SMB.Users)
+			var writers []string
+			for _, u := range sortedKeys(sh.SMB.Users) {
+				if sh.SMB.Users[u] == domain.PermRW {
+					writers = append(writers, u)
+				}
+			}
 			if len(writers) > 0 {
 				b.WriteString("    write list = " + strings.Join(writers, " ") + "\n")
 			}
@@ -116,7 +128,11 @@ func Exports(shares []domain.Share) string {
 
 	sorted := append([]domain.Share(nil), shares...)
 	sort.Slice(sorted, func(i, j int) bool {
-		return strings.ToLower(sorted[i].Name) < strings.ToLower(sorted[j].Name)
+		li, lj := strings.ToLower(sorted[i].Name), strings.ToLower(sorted[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return sorted[i].Name < sorted[j].Name
 	})
 
 	for _, sh := range sorted {
@@ -142,6 +158,8 @@ func Exports(shares []domain.Share) string {
 				opts = append(opts, "no_root_squash")
 			case domain.SquashAll:
 				opts = append(opts, "all_squash")
+			default:
+				opts = append(opts, "root_squash")
 			}
 			if cl.AnonUID != nil {
 				opts = append(opts, fmt.Sprintf("anonuid=%d", *cl.AnonUID))
@@ -163,7 +181,7 @@ func escapeExportsPath(p string) string {
 	var b strings.Builder
 	for i := 0; i < len(p); i++ {
 		c := p[i]
-		if c == ' ' || c == '\t' || c == '#' || c == '"' || c == '\\' {
+		if c < 0x20 || c == 0x7f || c == ' ' || c == '#' || c == '"' || c == '\\' {
 			b.WriteString(fmt.Sprintf("\\%03o", c))
 		} else {
 			b.WriteByte(c)

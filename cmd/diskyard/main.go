@@ -146,6 +146,7 @@ func main() {
 				Host:    host,
 				Jobs:    jobs.NewEngine(st, host, ev.Publish),
 				Alerts:  alerts.NewEngine(st, host, ev.Publish),
+				Metrics: metrics.NewCollector(st, host, false),
 				Version: version,
 			}
 			return srv.ServeStdio(cmd.Context(), os.Stdin, os.Stdout, allowChanges)
@@ -213,75 +214,11 @@ func main() {
 		},
 	}
 
-	// share / user / storage / job subcommands
-	shareCmd := &cobra.Command{Use: "share", Short: "Manage SMB/NFS shares"}
-	shareCmd.AddCommand(&cobra.Command{
-		Use: "list", Short: "List shares",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, err := store.Open(dbPath, keyPath)
-			if err != nil {
-				return err
-			}
-			defer st.Close()
-			list, err := st.ListShares(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return printJSON(list)
-		},
+	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCmd, statusCmd)
+	registerOperationalCommands(root, cliOpener{
+		openStore: func() (*store.Store, error) { return store.Open(dbPath, keyPath) },
+		openAll:   openAll,
 	})
-
-	userCmd := &cobra.Command{Use: "user", Short: "Manage Samba share users"}
-	userCmd.AddCommand(&cobra.Command{
-		Use: "list", Short: "List share users",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, host, err := openAll()
-			if err != nil {
-				return err
-			}
-			defer st.Close()
-			users, err := host.ListUsers(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return printJSON(users)
-		},
-	})
-
-	storageCmd := &cobra.Command{
-		Use: "storage", Short: "Inspect disks, SMART health, and storage pools",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, host, err := openAll()
-			if err != nil {
-				return err
-			}
-			defer st.Close()
-			rep, err := host.InspectStorage(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return printJSON(rep)
-		},
-	}
-
-	jobCmd := &cobra.Command{Use: "job", Short: "List or trigger unified protection/maintenance jobs"}
-	jobCmd.AddCommand(&cobra.Command{
-		Use: "list", Short: "List jobs",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, err := store.Open(dbPath, keyPath)
-			if err != nil {
-				return err
-			}
-			defer st.Close()
-			list, err := st.ListJobs(cmd.Context())
-			if err != nil {
-				return err
-			}
-			return printJSON(list)
-		},
-	})
-
-	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCmd, statusCmd, shareCmd, userCmd, storageCmd, jobCmd)
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}

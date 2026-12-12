@@ -615,6 +615,11 @@ func (h *LinuxHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest
 	if err := req.Validate(); err != nil {
 		return domain.StoragePlan{}, err
 	}
+	if req.Action == "sync_array" && req.Kind == "snapraid" {
+		if err := preflightSnapRAIDSync(snapRAIDConfPath, findTool("snapraid") != "", isSeparateMount); err != nil {
+			return domain.StoragePlan{}, err
+		}
+	}
 	plan, err := BuildStoragePlan(req)
 	if err != nil {
 		return domain.StoragePlan{}, err
@@ -640,6 +645,30 @@ func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePl
 	h.mu.Unlock()
 
 	for _, step := range plan.Steps {
+		if step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {
+			if findTool("snapraid") == "" {
+				return errors.New("snapraid sync refused: snapraid is not installed")
+			}
+			shouldSync, err := runSnapRAIDSyncGuard(
+				ctx,
+				snapRAIDConfPath,
+				DefaultSnapRAIDMaxDeleted,
+				isSeparateMount,
+				func(ctx context.Context) (string, string, int, error) {
+					return runTool(ctx, "snapraid", []string{"diff"}, "")
+				},
+				logOut,
+			)
+			if err != nil {
+				return err
+			}
+			if !shouldSync {
+				if logOut != nil {
+					_, _ = fmt.Fprintln(logOut, "No differences detected; skipping snapraid sync.")
+				}
+				continue
+			}
+		}
 		if logOut != nil {
 			_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
 		}
@@ -714,6 +743,17 @@ func openDirNoFollow(path string) (int, error) {
 	return fd, nil
 }
 
+const (
+	posixACLVersion uint32 = 2
+	aclTagUserObj   uint16 = 0x01
+	aclTagUser      uint16 = 0x02
+	aclTagGroupObj  uint16 = 0x04
+	aclTagGroup     uint16 = 0x08
+	aclTagMask      uint16 = 0x10
+	aclTagOther     uint16 = 0x20
+	aclUndefinedID  uint32 = 0xffffffff
+)
+
 func readPOSIXACL(fd int, attr string, uids, gids map[int]string) ([]domain.ACLEntry, bool) {
 	sz, err := unix.Fgetxattr(fd, attr, nil)
 	if errors.Is(err, unix.ENODATA) {
@@ -724,12 +764,28 @@ func readPOSIXACL(fd int, attr string, uids, gids map[int]string) ([]domain.ACLE
 	}
 	buf := make([]byte, sz)
 	n, err := unix.Fgetxattr(fd, attr, buf)
-	if err != nil || n < 4 {
+	if err != nil {
 		return []domain.ACLEntry{}, false
 	}
-	buf = buf[:n]
-	if binary.LittleEndian.Uint32(buf[0:4]) != 2 {
-		return []domain.ACLEntry{}, true
+	entries, err := decodePOSIXACL(buf[:n], uids, gids)
+	if err != nil {
+		return []domain.ACLEntry{}, false
+	}
+	return entries, true
+}
+
+// decodePOSIXACL decodes a Linux system.posix_acl_* xattr binary payload
+// (version 2) into named user/group ACL entries.
+func decodePOSIXACL(buf []byte, uids, gids map[int]string) ([]domain.ACLEntry, error) {
+	if len(buf) < 4 {
+		return nil, fmt.Errorf("posix acl buffer too short (%d bytes)", len(buf))
+	}
+	ver := binary.LittleEndian.Uint32(buf[0:4])
+	if ver != posixACLVersion {
+		return nil, fmt.Errorf("unsupported posix acl version %d", ver)
+	}
+	if (len(buf)-4)%8 != 0 {
+		return nil, fmt.Errorf("malformed posix acl payload length %d", len(buf))
 	}
 	out := make([]domain.ACLEntry, 0)
 	for off := 4; off+8 <= len(buf); off += 8 {
@@ -737,13 +793,17 @@ func readPOSIXACL(fd int, attr string, uids, gids map[int]string) ([]domain.ACLE
 		perm := binary.LittleEndian.Uint16(buf[off+2 : off+4])
 		id := int(binary.LittleEndian.Uint32(buf[off+4 : off+8]))
 		switch tag {
-		case 0x02: // ACL_USER
+		case aclTagUserObj, aclTagGroupObj, aclTagMask, aclTagOther:
+			// Base/mask entries are reflected via mode bits and computed on encode.
+		case aclTagUser:
 			out = append(out, domain.ACLEntry{Kind: "user", Name: nameOrID(uids, id), Perm: fmtPerm(perm)})
-		case 0x08: // ACL_GROUP
+		case aclTagGroup:
 			out = append(out, domain.ACLEntry{Kind: "group", Name: nameOrID(gids, id), Perm: fmtPerm(perm)})
+		default:
+			return nil, fmt.Errorf("unknown posix acl tag 0x%04x", tag)
 		}
 	}
-	return out, true
+	return out, nil
 }
 
 // encodePOSIXACL encodes Linux system.posix_acl_* xattr binary format (version 2)
@@ -754,37 +814,58 @@ func encodePOSIXACL(mode uint32, entries []domain.ACLEntry, uids, gids map[strin
 		perm uint16
 		id   uint32
 	}
-	const undefID = 0xffffffff
 	ownerPerm := uint16((mode >> 6) & 7)
 	groupPerm := uint16((mode >> 3) & 7)
 	otherPerm := uint16(mode & 7)
 
 	var users, groups []rawEntry
+	seenUsers := make(map[uint32]bool)
+	seenGroups := make(map[uint32]bool)
 	maskPerm := groupPerm
+
 	for _, e := range entries {
-		p := parsePerm(e.Perm)
+		p, err := parsePermStrict(e.Perm)
+		if err != nil {
+			return nil, err
+		}
 		switch e.Kind {
 		case "user":
 			id, ok := uids[e.Name]
 			if !ok {
-				if n, err := strconv.Atoi(e.Name); err == nil {
-					id = n
-				} else {
+				n, err := strconv.Atoi(e.Name)
+				if err != nil || n < 0 {
 					return nil, fmt.Errorf("unknown ACL user %q", e.Name)
 				}
+				id = n
 			}
-			users = append(users, rawEntry{tag: 0x02, perm: p, id: uint32(id)})
+			if id < 0 {
+				return nil, fmt.Errorf("invalid negative UID %d for ACL user %q", id, e.Name)
+			}
+			uid := uint32(id)
+			if seenUsers[uid] {
+				return nil, fmt.Errorf("duplicate ACL entry for user %q (uid %d)", e.Name, uid)
+			}
+			seenUsers[uid] = true
+			users = append(users, rawEntry{tag: aclTagUser, perm: p, id: uid})
 			maskPerm |= p
 		case "group":
 			id, ok := gids[e.Name]
 			if !ok {
-				if n, err := strconv.Atoi(e.Name); err == nil {
-					id = n
-				} else {
+				n, err := strconv.Atoi(e.Name)
+				if err != nil || n < 0 {
 					return nil, fmt.Errorf("unknown ACL group %q", e.Name)
 				}
+				id = n
 			}
-			groups = append(groups, rawEntry{tag: 0x08, perm: p, id: uint32(id)})
+			if id < 0 {
+				return nil, fmt.Errorf("invalid negative GID %d for ACL group %q", id, e.Name)
+			}
+			gid := uint32(id)
+			if seenGroups[gid] {
+				return nil, fmt.Errorf("duplicate ACL entry for group %q (gid %d)", e.Name, gid)
+			}
+			seenGroups[gid] = true
+			groups = append(groups, rawEntry{tag: aclTagGroup, perm: p, id: gid})
 			maskPerm |= p
 		default:
 			return nil, fmt.Errorf("invalid ACL kind %q", e.Kind)
@@ -794,17 +875,17 @@ func encodePOSIXACL(mode uint32, entries []domain.ACLEntry, uids, gids map[strin
 	sort.Slice(groups, func(i, j int) bool { return groups[i].id < groups[j].id })
 
 	ordered := make([]rawEntry, 0, 4+len(users)+len(groups))
-	ordered = append(ordered, rawEntry{tag: 0x01, perm: ownerPerm, id: undefID})
+	ordered = append(ordered, rawEntry{tag: aclTagUserObj, perm: ownerPerm, id: aclUndefinedID})
 	ordered = append(ordered, users...)
-	ordered = append(ordered, rawEntry{tag: 0x04, perm: groupPerm, id: undefID})
+	ordered = append(ordered, rawEntry{tag: aclTagGroupObj, perm: groupPerm, id: aclUndefinedID})
 	ordered = append(ordered, groups...)
 	if len(users) > 0 || len(groups) > 0 {
-		ordered = append(ordered, rawEntry{tag: 0x10, perm: maskPerm, id: undefID})
+		ordered = append(ordered, rawEntry{tag: aclTagMask, perm: maskPerm, id: aclUndefinedID})
 	}
-	ordered = append(ordered, rawEntry{tag: 0x20, perm: otherPerm, id: undefID})
+	ordered = append(ordered, rawEntry{tag: aclTagOther, perm: otherPerm, id: aclUndefinedID})
 
 	buf := make([]byte, 4+8*len(ordered))
-	binary.LittleEndian.PutUint32(buf[0:4], 2)
+	binary.LittleEndian.PutUint32(buf[0:4], posixACLVersion)
 	for i, re := range ordered {
 		off := 4 + 8*i
 		binary.LittleEndian.PutUint16(buf[off:off+2], re.tag)
@@ -814,18 +895,22 @@ func encodePOSIXACL(mode uint32, entries []domain.ACLEntry, uids, gids map[strin
 	return buf, nil
 }
 
-func parsePerm(s string) uint16 {
+func parsePermStrict(s string) (uint16, error) {
 	var p uint16
-	if strings.ContainsRune(s, 'r') {
-		p |= 4
+	for _, r := range s {
+		switch r {
+		case 'r':
+			p |= 4
+		case 'w':
+			p |= 2
+		case 'x':
+			p |= 1
+		case '-':
+		default:
+			return 0, fmt.Errorf("invalid ACL permission string %q", s)
+		}
 	}
-	if strings.ContainsRune(s, 'w') {
-		p |= 2
-	}
-	if strings.ContainsRune(s, 'x') {
-		p |= 1
-	}
-	return p
+	return p, nil
 }
 
 func fmtPerm(p uint16) string {
