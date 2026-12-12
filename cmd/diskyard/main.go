@@ -13,7 +13,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -264,31 +266,83 @@ func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// keepTrying calls try until it reports success or ctx is done, with waits of
+// 1s, 2s, 4s and so on, up to a minute, between the tries. try is told which
+// attempt this is and how long the wait after it will be if it fails.
+func keepTrying(ctx context.Context, try func(attempt int, retryIn time.Duration) bool) {
+	wait := time.Second
+	for attempt := 1; ; attempt++ {
+		if try(attempt, wait) || ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, time.Minute)
+	}
+}
+
+// reconcileRemoteMounts mounts the remote folders the database holds that are
+// not mounted. The other server, or the agent, may not answer yet when
+// diskyard-web starts, so each folder is tried again (see keepTrying) until
+// it is mounted, it is removed from the database, or the server stops. Every
+// folder is tried on its own: one whose server hangs does not hold up the
+// others. A failure is logged when it first happens and again only when the
+// reason changes, not at every try.
 func reconcileRemoteMounts(ctx context.Context, st *store.Store, host driver.Host) {
 	mounts, err := st.ListRemoteMounts(ctx)
 	if err != nil {
 		log.Printf("warn: reconcile remote mounts: list failed: %v", err)
 		return
 	}
+	var wg sync.WaitGroup
 	for _, m := range mounts {
-		if host.IsMounted(ctx, m.Mountpoint) {
-			continue
-		}
-		var pw string
-		secret, err := st.GetSecret(ctx, "remote_mount:"+m.ID)
-		if err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				log.Printf("warn: reconcile remote mount %q (%s): read secret: %v", m.Name, m.Mountpoint, err)
-			}
-		} else {
-			pw = string(secret)
-		}
-		if err := host.MountRemote(ctx, m, pw); err != nil {
-			log.Printf("warn: reconcile remote mount %q (%s): %v", m.Name, m.Mountpoint, err)
-			continue
-		}
-		log.Printf("reconciled remote mount %q -> %s", m.Name, m.Mountpoint)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lastErr := ""
+			keepTrying(ctx, func(_ int, _ time.Duration) bool {
+				err := reconcileRemoteMount(ctx, st, host, m.ID)
+				if err != nil && ctx.Err() == nil && err.Error() != lastErr {
+					lastErr = err.Error()
+					log.Printf("warn: remote mount %q (%s) is not mounted, will keep trying: %v", m.Name, m.Mountpoint, err)
+				}
+				return err == nil
+			})
+		}()
 	}
+	wg.Wait()
+}
+
+// reconcileRemoteMount mounts one remote folder as the database holds it
+// now. A folder that is mounted already, or no longer in the database, is
+// left alone.
+func reconcileRemoteMount(ctx context.Context, st *store.Store, host driver.Host, id string) error {
+	mounts, err := st.ListRemoteMounts(ctx)
+	if err != nil {
+		return fmt.Errorf("list remote mounts: %w", err)
+	}
+	i := slices.IndexFunc(mounts, func(m domain.RemoteMount) bool { return m.ID == id })
+	if i < 0 || host.IsMounted(ctx, mounts[i].Mountpoint) {
+		return nil
+	}
+	m := mounts[i]
+	var pw string
+	secret, err := st.GetSecret(ctx, "remote_mount:"+m.ID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read secret: %w", err)
+		}
+	} else {
+		pw = string(secret)
+	}
+	if err := host.MountRemote(ctx, m, pw); err != nil {
+		return err
+	}
+	log.Printf("reconciled remote mount %q -> %s: mounted", m.Name, m.Mountpoint)
+	return nil
 }
 
 // reconcileShares makes the host serve the shares the database holds. A share
@@ -303,45 +357,47 @@ func reconcileRemoteMounts(ctx context.Context, st *store.Store, host driver.Hos
 // and neither file present it writes nothing.
 //
 // The agent may not be up yet, or may be restarting. A failed attempt is
-// logged and tried again, after 1s, 2s, 4s and so on up to a minute apart,
-// until one works or the server stops.
+// logged and tried again (see keepTrying) until one works or the server
+// stops.
 func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost) {
-	wait := time.Second
-	for attempt := 1; ; attempt++ {
+	keepTrying(ctx, func(attempt int, retryIn time.Duration) bool {
 		res, err := st.ApplyShares(ctx, host)
 		if err == nil {
 			log.Printf("shares on the host are in line with the database (attempt %d)", attempt)
 			for _, w := range res.Warnings {
 				log.Printf("warn: applying shares at startup: %s", w)
 			}
-			return
+			return true
 		}
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() == nil {
+			log.Printf("warn: the host's shares are not yet in line with the database (attempt %d): %v; trying again in %s", attempt, err, retryIn)
 		}
-		log.Printf("warn: the host's shares are not yet in line with the database (attempt %d): %v; trying again in %s", attempt, err, wait)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-		wait = min(2*wait, time.Minute)
-	}
+		return false
+	})
 }
 
 func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool, trustedProxies []netip.Prefix) error {
-	reconcileRemoteMounts(ctx, st, host)
-
-	// In the background: the console must come up even while the agent is down.
+	// In the background: the console must come up even while the agent is
+	// down or a remote server does not answer.
 	reconcileCtx, stopReconcile := context.WithCancel(ctx)
-	reconciled := make(chan struct{})
+	var reconciling sync.WaitGroup
+	reconciling.Add(2)
 	go func() {
-		defer close(reconciled)
+		defer reconciling.Done()
 		reconcileShares(reconcileCtx, st, host)
+	}()
+	go func() {
+		defer reconciling.Done()
+		reconcileRemoteMounts(reconcileCtx, st, host)
 	}()
 	defer func() {
 		stopReconcile()
-		// Let an apply that is under way finish before the store closes.
+		// Let an apply or a mount that is under way finish before the store closes.
+		reconciled := make(chan struct{})
+		go func() {
+			defer close(reconciled)
+			reconciling.Wait()
+		}()
 		select {
 		case <-reconciled:
 		case <-time.After(5 * time.Second):
