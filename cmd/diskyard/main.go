@@ -22,6 +22,7 @@ import (
 	"diskyard/internal/agent"
 	"diskyard/internal/alerts"
 	"diskyard/internal/auth"
+	"diskyard/internal/declarative"
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/jobs"
@@ -61,9 +62,9 @@ func main() {
 	}
 
 	// serve: unprivileged web plane talking to diskyardd over Unix socket
-	var listenAddr, tlsCert, tlsKey, trustedProxiesRaw string
+	var listenAddr, tlsCert, tlsKey, trustedProxiesRaw, declarativeConfigPath string
 	var secureCookies bool
-	var declarative bool
+	var declarativeMode bool
 	serveCmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the unprivileged web console & API (connects to diskyardd)",
@@ -77,7 +78,14 @@ func main() {
 				return err
 			}
 			defer st.Close()
-			if declarative {
+			if declarativeConfigPath != "" {
+				sum, err := declarative.ApplyDeclarativeFlag(cmd.Context(), declarativeConfigPath, st, host)
+				if err != nil {
+					return fmt.Errorf("apply declarative config %s: %w", declarativeConfigPath, err)
+				}
+				log.Printf("applied declarative config %s (created=%d updated=%d unchanged=%d pruned=%d)",
+					declarativeConfigPath, sum.SharesCreated, sum.SharesUpdated, sum.SharesUnchanged, sum.SharesPruned)
+			} else if declarativeMode {
 				cfg, _ := st.GetConfig(cmd.Context())
 				cfg.Declarative = true
 				_ = st.SaveConfig(cmd.Context(), cfg)
@@ -89,7 +97,8 @@ func main() {
 	serveCmd.Flags().StringVar(&tlsCert, "tls-cert", "", "Optional TLS certificate PEM file for direct HTTPS")
 	serveCmd.Flags().StringVar(&tlsKey, "tls-key", "", "Optional TLS private key PEM file for direct HTTPS")
 	serveCmd.Flags().BoolVar(&secureCookies, "secure-cookies", true, "Set Secure flag on session cookies")
-	serveCmd.Flags().BoolVar(&declarative, "declarative", false, "Lock UI config edits (GitOps declarative mode)")
+	serveCmd.Flags().BoolVar(&declarativeMode, "declarative", false, "Lock UI config edits (GitOps declarative mode)")
+	serveCmd.Flags().StringVar(&declarativeConfigPath, "config", "", "Optional declarative JSON config file to reconcile on startup (enables declarative mode)")
 	serveCmd.Flags().StringVar(&trustedProxiesRaw, "trusted-proxies", "", "Comma-separated trusted reverse proxy IPs or CIDRs (e.g. 127.0.0.1/32,::1/128,10.0.0.0/8)")
 
 	// dev: single-process in-memory mock host + local SQLite DB in .dev/v2
@@ -230,6 +239,7 @@ func main() {
 		openStore: func() (*store.Store, error) { return store.Open(dbPath, keyPath) },
 		openAll:   openAll,
 	})
+	RegisterCompatCommands(root)
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}

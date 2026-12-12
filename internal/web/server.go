@@ -140,6 +140,9 @@ func (s *Server) buildRouter() {
 	s.registerSystemOps(api)
 	s.registerFeatureOps(api)
 	s.registerRecoveryOps(api)
+	s.registerSnapshotFileOps(api)
+	RegisterPullSSHOps(api)
+	s.RegisterWebPushOps(api)
 
 	// Static SPA fallback
 	s.mountSPA(r)

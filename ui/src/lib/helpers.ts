@@ -26,6 +26,7 @@ export interface SMBConfigLike {
   windowsAcls: boolean;
   audit: boolean;
   previousVersions?: boolean;
+  previousVersionsBackend?: string;
 }
 
 export interface NFSConfigLike {
@@ -39,8 +40,6 @@ export interface ShareLike {
   name: string;
   path: string;
   comment?: string;
-  quotaGb?: number;
-  datasetBackend?: string;
   revision?: number;
   updatedAt?: string;
   smb: SMBConfigLike;
@@ -192,7 +191,7 @@ export function shareToEditorState(sh: ShareLike): ShareEditorState {
     name: sh.name,
     path: sh.path,
     comment: sh.comment || '',
-    quotaGb: sh.quotaGb ?? 0,
+    quotaGb: 0,
     smbEnabled: sh.smb.enabled,
     browseable: sh.smb.browseable,
     access: sh.smb.access || 'public',
@@ -232,20 +231,16 @@ export function buildDraftShare(
   const baseNfs = base?.nfs;
   const preservedExtra = baseSmb?.extra ? { ...baseSmb.extra } : undefined;
   const recycleEnabled = draft.recycleBin && !draft.timeMachine;
-  const rawQuota = draft.quotaGb !== undefined ? Number(draft.quotaGb) : (base?.quotaGb ?? 0);
-  const quotaGb = Number.isFinite(rawQuota) && rawQuota > 0 ? Math.floor(rawQuota) : undefined;
   const previousVersions =
-    draft.previousVersions !== undefined
+    (draft.previousVersions !== undefined
       ? Boolean(draft.previousVersions)
-      : baseSmb?.previousVersions;
+      : Boolean(baseSmb?.previousVersions)) && !draft.timeMachine;
 
   return {
     id: draft.id || base?.id || undefined,
     name: draft.name.trim(),
     path: draft.path.trim(),
     comment: draft.comment.trim(),
-    quotaGb,
-    datasetBackend: base?.datasetBackend,
     revision: draft.revision,
     smb: {
       enabled: draft.smbEnabled,
@@ -264,6 +259,7 @@ export function buildDraftShare(
       windowsAcls: draft.windowsAcls,
       audit: draft.audit,
       previousVersions,
+      previousVersionsBackend: baseSmb?.previousVersionsBackend,
     },
     nfs: {
       enabled: draft.nfsEnabled,

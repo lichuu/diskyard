@@ -21,9 +21,7 @@
 
   type BaseShare = components['schemas']['Share'];
   type Share = BaseShare & {
-    quotaGb?: number;
-    datasetBackend?: string;
-    smb: BaseShare['smb'] & { previousVersions?: boolean };
+    smb: BaseShare['smb'] & { previousVersions?: boolean; previousVersionsBackend?: string };
   };
   type NFSClient = components['schemas']['NFSClient'];
   type ShareUser = components['schemas']['ShareUser'];
@@ -321,6 +319,17 @@
       return;
     }
     warnings = res.data.warnings ?? [];
+    if (Number.isFinite(Number(eQuotaGb)) && Number(eQuotaGb) > 0) {
+      const qRes = await fetch(`/api/v1/shares/${encodeURIComponent(body.name)}/quota`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quotaGb: Math.floor(Number(eQuotaGb)) }),
+      });
+      if (!qRes.ok) {
+        warnings = [...warnings, `Share saved, but quota (${Math.floor(Number(eQuotaGb))} GB) could not be applied on this filesystem.`];
+      }
+    }
     msg = editingExisting
       ? `Share "${body.name}" updated (rev ${res.data.share.revision}).`
       : `Share "${body.name}" created and applied.`;
@@ -673,7 +682,7 @@
             <label class="row" style="font-size: 12.5px;">Max GB <input type="number" bind:value={eTmMaxGB} style="width: 78px;" min="0" /></label>
           {/if}
           <label class="check"><input type="checkbox" bind:checked={eWinACLs} /> Windows ACLs</label>
-          <label class="check"><input type="checkbox" bind:checked={ePrevVersions} /> Windows Previous Versions</label>
+          <label class="check"><input type="checkbox" bind:checked={ePrevVersions} disabled={eTimeMachine} /> Windows Previous Versions</label>
           <label class="check"><input type="checkbox" bind:checked={eAudit} /> SMB Audit</label>
         </div>
       {/if}
@@ -769,7 +778,6 @@
               <td data-label="SMB">{sh.smb.enabled ? sh.smb.access : 'off'}</td>
               <td data-label="NFS">{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
               <td><div class="row">
-                {#if sh.quotaGb && sh.quotaGb > 0}<span class="badge">quota {sh.quotaGb} GB</span>{/if}
                 {#if sh.smb.recycleBin}<span class="badge">recycle {sh.smb.recycleRetentionDays ? `${sh.smb.recycleRetentionDays}d` : ''}</span>{/if}
                 {#if sh.smb.timeMachine}<span class="badge">Time Machine</span>{/if}
                 {#if sh.smb.windowsAcls}<span class="badge">ACLs</span>{/if}

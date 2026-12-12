@@ -144,10 +144,14 @@ func (e *Engine) Evaluate(ctx context.Context) ([]domain.ActiveAlert, error) {
 	if len(newlyFired) > 0 || len(resolved) > 0 {
 		routes, _ := e.store.ListAlertRoutes(ctx)
 		for _, a := range newlyFired {
-			e.dispatchAll(ctx, routes, a.Level, fmt.Sprintf("[diskyard %s] %s", strings.ToUpper(a.Level), a.Message))
+			msg := fmt.Sprintf("[diskyard %s] %s", strings.ToUpper(a.Level), a.Message)
+			e.dispatchAll(ctx, routes, a.Level, msg)
+			_, _ = e.SendWebPushAll(ctx, DefaultVAPIDSubject, a.Level, msg)
 		}
 		for _, a := range resolved {
-			e.dispatchAll(ctx, routes, "warning", fmt.Sprintf("[diskyard RESOLVED] %s", a.Message))
+			msg := fmt.Sprintf("[diskyard RESOLVED] %s", a.Message)
+			e.dispatchAll(ctx, routes, "warning", msg)
+			_, _ = e.SendWebPushAll(ctx, DefaultVAPIDSubject, "warning", msg)
 		}
 		if e.onEvent != nil {
 			e.onEvent("alerts")

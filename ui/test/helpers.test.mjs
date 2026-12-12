@@ -448,14 +448,12 @@ test('sortReplacementCandidates orders faulted, degraded, and offline disks ahea
   );
 });
 
-test('shareToEditorState and buildDraftShare preserve quotaGb, datasetBackend, and previousVersions', () => {
+test('shareToEditorState and buildDraftShare preserve previousVersions and previousVersionsBackend cleanly', () => {
   const original = {
-    id: 'shr_quota',
+    id: 'shr_pv',
     name: 'docs',
     path: '/tank/docs',
     comment: 'Work docs',
-    quotaGb: 250,
-    datasetBackend: 'zfs',
     revision: 3,
     smb: {
       enabled: true,
@@ -468,24 +466,27 @@ test('shareToEditorState and buildDraftShare preserve quotaGb, datasetBackend, a
       windowsAcls: false,
       audit: false,
       previousVersions: true,
+      previousVersionsBackend: 'btrfs',
     },
     nfs: { enabled: false },
   };
 
   const editor = shareToEditorState(original);
-  assert.equal(editor.quotaGb, 250);
   assert.equal(editor.previousVersions, true);
 
   editor.comment = 'Updated work docs';
   const updated = buildDraftShare(editor, original);
-  assert.equal(updated.quotaGb, 250);
-  assert.equal(updated.datasetBackend, 'zfs');
   assert.equal(updated.smb.previousVersions, true);
+  assert.equal(updated.smb.previousVersionsBackend, 'btrfs');
 
-  // Clearing quota to 0 omits quotaGb and unchecking previousVersions sets false
-  editor.quotaGb = 0;
+  // Enabling Time Machine disables previousVersions (mutually exclusive with fruit VFS)
+  editor.timeMachine = true;
+  const withTM = buildDraftShare(editor, original);
+  assert.equal(withTM.smb.previousVersions, false);
+
+  // Unchecking previousVersions sets false
+  editor.timeMachine = false;
   editor.previousVersions = false;
   const cleared = buildDraftShare(editor, original);
-  assert.equal(cleared.quotaGb, undefined);
   assert.equal(cleared.smb.previousVersions, false);
 });

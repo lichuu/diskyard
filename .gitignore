@@ -10,3 +10,4 @@ ui/src/lib/api.gen.ts
 ui/openapi.json
 internal/web/static/assets/
 internal/web/static/index.html
+internal/web/static/manifest.webmanifest
