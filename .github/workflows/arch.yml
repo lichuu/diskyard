@@ -1,0 +1,46 @@
+name: Arch Linux Package
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  arch-package:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: 2.0.0-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Export OpenAPI and build bundled UI
+        run: |
+          go run ./cmd/diskyard openapi > ui/openapi.json
+          cd ui && npm ci --no-audit --no-fund && npm run gen && npm run build
+      - name: Build static x86_64 binaries
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o bin/diskyard ./cmd/diskyard
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o bin/diskyardd ./cmd/diskyardd
+      - name: Build x86_64 Arch Linux package
+        run: |
+          pkg_path="$(bash packaging/arch/build.sh --version "${VERSION}" --bin-dir bin --out-dir dist)"
+          echo "ARCH_PKG=${pkg_path}" >> "$GITHUB_ENV"
+      - name: Clean-install Arch Linux container test
+        run: bash test/arch_clean_install.sh "${ARCH_PKG}"
+      - name: Upload verified x86_64 Arch Linux package
+        uses: actions/upload-artifact@v4
+        with:
+          name: diskyard-x86_64-arch
+          path: ${{ env.ARCH_PKG }}
+          if-no-files-found: error
+          retention-days: 14

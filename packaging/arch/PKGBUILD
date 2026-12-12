@@ -1,9 +1,9 @@
 pkgname=diskyard
-pkgver=2.0.0
+pkgver=2.0.0dev
 pkgrel=1
 pkgdesc='Privilege-separated Linux file server & storage console (web, CLI, MCP)'
 arch=('x86_64' 'aarch64')
-url='https://github.com/example/diskyard'
+url='https://github.com/lichuu/diskyard'
 license=('Apache-2.0')
 depends=('samba')
 optdepends=(
@@ -13,12 +13,37 @@ optdepends=(
   'rclone: cloud mirrors'
 )
 install=diskyard.install
+options=('!strip' '!debug')
 backup=(
   'etc/diskyard/diskyard.env'
   'etc/diskyard/agent.json'
 )
 
 package() {
+  local bin_cli="${startdir}/../../bin/diskyard"
+  if [[ -x "$bin_cli" ]]; then
+    local cli_out=""
+    if cli_out="$("$bin_cli" --version 2>/dev/null)"; then
+      local cli_ver="${cli_out#diskyard version }"
+      local expected_pkgver="${cli_ver//-}"
+      if [[ "$cli_ver" == "$cli_out" || -z "$expected_pkgver" ]]; then
+        echo "error: unexpected diskyard --version output: $cli_out" >&2
+        return 1
+      fi
+      if [[ "$pkgver" != "$expected_pkgver" ]]; then
+        echo "error: PKGBUILD pkgver (${pkgver}) does not match binary version (${cli_ver}; expected Arch pkgver ${expected_pkgver})" >&2
+        return 1
+      fi
+      if [[ "$cli_ver" == *-* ]]; then
+        local stable_base="${cli_ver%%-*}"
+        if [[ "$(vercmp "${pkgver}-${pkgrel}" "${stable_base}-1")" != "-1" ]]; then
+          echo "error: prerelease Arch version ${pkgver}-${pkgrel} does not sort before ${stable_base}-1" >&2
+          return 1
+        fi
+      fi
+    fi
+  fi
+
   install -Dm755 "${startdir}/../../bin/diskyard"  "${pkgdir}/usr/local/bin/diskyard"
   install -Dm755 "${startdir}/../../bin/diskyardd" "${pkgdir}/usr/local/bin/diskyardd"
   install -Dm644 "${startdir}/../diskyardd.service"    "${pkgdir}/usr/lib/systemd/system/diskyardd.service"
