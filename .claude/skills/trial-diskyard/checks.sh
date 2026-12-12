@@ -336,9 +336,10 @@ run_log() { api GET "/api/v1/jobs/runs/$long_run/log" | jq -r .log; }
 export -f run_log
 check "the backup's output shows while it runs" bash -c 'wait_for 20 bash -c "run_log | grep -q repository" || { run_log | tail -5; exit 1; }'
 # Hold restic still while the restart begins, so a fast disk can't finish
-# the backup first; released, it finds the request to stop waiting for it.
+# the backup first. The service lets open web requests end (up to 5s) before
+# it stops its runs; released after that, restic finds the request to stop.
 pkill -STOP -x restic
-check "restart diskyard-web in the middle of the backup" bash -c 'systemctl restart diskyard-web & sleep 3; pkill -CONT -x restic; wait $!'
+check "restart diskyard-web in the middle of the backup" bash -c 'systemctl restart diskyard-web & sleep 10; pkill -CONT -x restic; wait $!'
 check "the web console answers again" wait_for 20 curl -sf $B/api/v1/session
 run_state() { api GET "/api/v1/jobs/$backup_job/runs" | jq -r --arg r "$long_run" '.runs[] | select(.id == $r) | "\(.status) \(.summary)"'; }
 export -f run_state
