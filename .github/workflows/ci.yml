@@ -42,6 +42,11 @@ jobs:
           mkdir -p bin
           CGO_ENABLED=0 go build -trimpath -o bin/diskyard ./cmd/diskyard
           CGO_ENABLED=0 go build -trimpath -o bin/diskyardd ./cmd/diskyardd
+      - name: Browser regression tests against the built console
+        working-directory: ui
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
       - name: Real Debian container integration test (Samba, restic, rclone, SO_PEERCRED)
         run: |
           bash test/v1_upgrade_test.sh

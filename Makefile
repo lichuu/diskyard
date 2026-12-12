@@ -69,4 +69,8 @@ vuln: .dev/gocache
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
 	cd ui && npm audit --audit-level=moderate
 
-check: vet test vuln ui build integration
+.PHONY: browser
+browser: build
+	cd ui && npm run test:browser
+
+check: vet test vuln ui build integration browser
