@@ -573,3 +573,64 @@ func TestAlertRouteValidateKindFields(t *testing.T) {
 		}
 	}
 }
+
+// Previous Versions lists <label>_<UTC time>: Samba cuts the name at the
+// first '_', matches the label against shadow:snapprefix and reads the rest
+// with shadow:format.
+func TestInPreviousVersions(t *testing.T) {
+	listed := []string{
+		"auto-3f9a1c2b4d5e6f70_20261212-003000",
+		"manual_20261212-003000",
+		"hourly-v1-snap-media-hourly_20261212-003000",
+		"before.upgrade:1_20261212-003000",
+	}
+	for _, name := range listed {
+		if !domain.InPreviousVersions(name) {
+			t.Errorf("%q is not listed", name)
+		}
+	}
+	skipped := []string{
+		"20261212-003000",                       // no label
+		"_20261212-003000",                      // empty label
+		"auto-3f9a1c2b4d5e6f70-20261212-003000", // the old job naming
+		"my_snaps-job_20261212-003000",          // '_' inside the label
+		"manual_2026-12-12",                     // not the time layout
+		"manual_20261312-003000",                // month 13
+		"-dash_20261212-003000",
+		"manual-2026-12-12",
+		"repl-job-20261212-003000",
+	}
+	for _, name := range skipped {
+		if domain.InPreviousVersions(name) {
+			t.Errorf("%q is listed", name)
+		}
+	}
+	if domain.ShadowFormat != domain.SnapDelimiter+"%Y%m%d-%H%M%S" {
+		t.Errorf("shadow:format %q must be the delimiter followed by domain.SnapTimeLayout in strptime form", domain.ShadowFormat)
+	}
+	if got := domain.VersionsLabel("my_snaps-a_b"); got != "my-snaps-a-b" {
+		t.Errorf("VersionsLabel = %q", got)
+	}
+}
+
+// OwnsSnapshot takes exactly stem + time, whichever character ends the stem.
+func TestOwnsSnapshot(t *testing.T) {
+	cases := []struct {
+		stem, name string
+		want       bool
+	}{
+		{"auto-job1_", "auto-job1_20261212-003000", true},
+		{"auto-job1-", "auto-job1-20261212-003000", true},
+		{"auto-job1_", "auto-job1-20261212-003000", false},
+		{"auto-job1-", "auto-job1_20261212-003000", false},
+		{"auto-job1_", "auto-job1_20261212-003000-x", false},
+		{"auto-job1_", "auto-job10_20261212-003000", false},
+		{"auto-job1_", "auto-job1_by-hand", false},
+		{"repl-job1-", "repl-job1-20261212-003000", true},
+	}
+	for _, c := range cases {
+		if got := domain.OwnsSnapshot(c.stem, c.name); got != c.want {
+			t.Errorf("OwnsSnapshot(%q, %q) = %v, want %v", c.stem, c.name, got, c.want)
+		}
+	}
+}

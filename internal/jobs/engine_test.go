@@ -342,7 +342,9 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 		t.Fatalf("put secret: %v", err)
 	}
 
-	// Old snapshots of the job itself, so that keepCount=2 has something to prune.
+	// Old snapshots of the job itself, named as jobs named them before
+	// Previous Versions could list them, so that keepCount=2 has something
+	// to prune.
 	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "hourly-drv-snap-20260101-000000")
 	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "hourly-drv-snap-20260101-010000")
 
@@ -356,7 +358,7 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 				ID: "drv-snap", Name: "Snap Media", Kind: "snap.create", Schedule: "0 2 * * *", Enabled: true,
 				Spec: json.RawMessage(`{"shareName":"media","prefix":"hourly","keepCount":2}`),
 			},
-			wantSummary: "Created hourly-drv-snap-",
+			wantSummary: "Created hourly-drv-snap_",
 			wantLog:     "Pruned old snapshot",
 		},
 		{
@@ -439,18 +441,24 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 		})
 	}
 
-	// keepCount=2 left the job two of its own snapshots, beside the two the
-	// mock host started with.
-	own := 0
-	for name := range snapshotNames(t, host) {
-		if strings.HasPrefix(name, "hourly-drv-snap-") {
-			own++
+	// keepCount=2 left the job its new snapshot and the newer of its two old
+	// ones, beside the two the mock host started with.
+	all := snapshotNames(t, host)
+	var own []string
+	for name := range all {
+		if strings.HasPrefix(name, "hourly-drv-snap") {
+			own = append(own, name)
 		}
 	}
-	if own != 2 {
-		t.Fatalf("expected snap.create keepCount=2 to leave 2 of its snapshots, got %d", own)
+	if len(own) != 2 || !all["hourly-drv-snap-20260101-010000"] || all["hourly-drv-snap-20260101-000000"] {
+		t.Fatalf("expected snap.create keepCount=2 to keep its new snapshot and hourly-drv-snap-20260101-010000, have %v", own)
 	}
-	if all := snapshotNames(t, host); len(all) != 4 {
+	for _, name := range own {
+		if strings.HasPrefix(name, "hourly-drv-snap_") && !domain.InPreviousVersions(name) {
+			t.Fatalf("Windows Previous Versions would not list the job's snapshot %q", name)
+		}
+	}
+	if len(all) != 4 {
 		t.Fatalf("expected the mock host's two daily snapshots to be left alone, have %v", all)
 	}
 }
@@ -493,7 +501,8 @@ func TestSnapshotRetentionOnlyPrunesItsOwnSnapshots(t *testing.T) {
 
 	// Not made by any snapshot job. The mock host also starts with two
 	// "daily-<date>" snapshots of media.
-	foreign := []string{"before-upgrade", "repl-20260101-000000", "auto-by-hand", "auto-20260101-000000"}
+	foreign := []string{"before-upgrade", "repl-20260101-000000", "auto-by-hand", "auto-20260101-000000",
+		"manual_20260101-000000", "auto_20260101-000000", "auto-keep-one_by-hand"}
 	for _, n := range foreign {
 		if _, err := host.CreateSnapshot(ctx, "media", "/srv/media", n); err != nil {
 			t.Fatalf("create %s: %v", n, err)
@@ -504,8 +513,13 @@ func TestSnapshotRetentionOnlyPrunesItsOwnSnapshots(t *testing.T) {
 			foreign = append(foreign, n)
 		}
 	}
-	if len(foreign) != 6 {
-		t.Fatalf("expected 6 snapshots before any job ran, got %v", foreign)
+	if len(foreign) != 9 {
+		t.Fatalf("expected 9 snapshots before any job ran, got %v", foreign)
+	}
+	// One keep-one took before its snapshots were named for Previous Versions.
+	const legacy = "auto-keep-one-20260101-000000"
+	if _, err := host.CreateSnapshot(ctx, "media", "/srv/media", legacy); err != nil {
+		t.Fatalf("create %s: %v", legacy, err)
 	}
 
 	// Two jobs on the same share with the same prefix, as the console makes
@@ -533,6 +547,12 @@ func TestSnapshotRetentionOnlyPrunesItsOwnSnapshots(t *testing.T) {
 
 	first := runJobOK(t, eng, st, "keep-one")
 	requireForeign("after keep-one's first run")
+	if !domain.InPreviousVersions(first) {
+		t.Fatalf("Windows Previous Versions would not list %q", first)
+	}
+	if snapshotNames(t, host)[legacy] {
+		t.Fatalf("keep-one keeps 1: expected its old-style snapshot %q pruned", legacy)
+	}
 	other := runJobOK(t, eng, st, "keep-three")
 	requireForeign("after keep-three's first run")
 	if first == other {
@@ -562,6 +582,32 @@ func slicesContains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// Samba cuts a name at its first '_', so a '_' in the prefix or the job id is
+// written as '-'; the job still owns, and prunes, what it named the old way.
+func TestSnapshotJobNamesWithUnderscoresStayInPreviousVersions(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	ctx := context.Background()
+	const legacy = "my_snaps-my_job-20260101-000000"
+	if _, err := host.CreateSnapshot(ctx, "media", "/srv/media", legacy); err != nil {
+		t.Fatalf("create %s: %v", legacy, err)
+	}
+	job := domain.Job{ID: "my_job", Name: "underscores", Kind: "snap.create", Enabled: true,
+		Spec: json.RawMessage(`{"shareName":"media","prefix":"my_snaps","keepCount":1}`)}
+	if err := eng.ValidateJob(job); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if err := st.UpsertJob(ctx, job); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	name := runJobOK(t, eng, st, "my_job")
+	if !strings.HasPrefix(name, "my-snaps-my-job_") || !domain.InPreviousVersions(name) {
+		t.Fatalf("snapshot %q is not listed by Windows Previous Versions", name)
+	}
+	if have := snapshotNames(t, host); have[legacy] || !have[name] {
+		t.Fatalf("keep 1: expected %q pruned and %q kept, have %v", legacy, name, have)
+	}
 }
 
 func TestSnapshotJobRejectsAPrefixThatCannotNameASnapshot(t *testing.T) {

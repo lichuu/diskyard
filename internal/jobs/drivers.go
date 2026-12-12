@@ -32,7 +32,13 @@ func (d *snapshotDriver) Kind() string { return "snap.create" }
 
 // A snapshot job owns exactly the snapshots it named itself:
 //
-//	<prefix>-<job id>-<UTC time>     e.g. auto-3f9a1c2b4d5e6f70-20261211-020000
+//	<prefix>-<job id>_<UTC time>     e.g. auto-3f9a1c2b4d5e6f70_20261211-020000
+//
+// The '_' before the time is what Windows Previous Versions splits the name
+// at (domain.SnapDelimiter), so any '_' in the prefix or the job id is
+// written as '-'. Before Previous Versions could list them, jobs named their
+// snapshots <prefix>-<job id>-<UTC time>; a job still owns those, and
+// retention removes them as they age out.
 //
 // Retention looks at nothing else. Snapshots taken by hand, replication's
 // repl-* snapshots (the next incremental send needs one, and replication
@@ -45,7 +51,19 @@ func jobSnapshotStem(prefix, jobID string) string {
 	if prefix == "" {
 		prefix = "auto"
 	}
+	return domain.VersionsLabel(prefix+"-"+jobID) + domain.SnapDelimiter
+}
+
+func legacyJobSnapshotStem(prefix, jobID string) string {
+	if prefix == "" {
+		prefix = "auto"
+	}
 	return prefix + "-" + jobID + "-"
+}
+
+func jobOwnsSnapshot(prefix, jobID, name string) bool {
+	return domain.OwnsSnapshot(jobSnapshotStem(prefix, jobID), name) ||
+		domain.OwnsSnapshot(legacyJobSnapshotStem(prefix, jobID), name)
 }
 
 func (d *snapshotDriver) Validate(spec json.RawMessage) error {
@@ -88,7 +106,7 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 		}
 		kept := 0
 		for _, old := range list {
-			if !domain.OwnsSnapshot(stem, old.Name) {
+			if !jobOwnsSnapshot(s.Prefix, jobID, old.Name) {
 				continue
 			}
 			if kept < s.KeepCount {

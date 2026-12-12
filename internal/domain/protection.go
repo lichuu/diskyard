@@ -19,6 +19,40 @@ var (
 // a job takes.
 const SnapTimeLayout = "20060102-150405"
 
+// Windows Previous Versions (Samba's vfs_shadow_copy2) lists the snapshots
+// named <label>_<UTC time in SnapTimeLayout>, such as
+// auto-3f9a1c2b4d5e6f70_20261211-020000 or manual_20261211-020000. Samba
+// cuts a name at its first SnapDelimiter, matches what comes before against
+// ShadowSnapPrefix (a POSIX basic regular expression: regcomp with no flags)
+// and reads the rest, the delimiter included, with strptime and
+// ShadowFormat. A name with no label, or a SnapDelimiter in its label, is
+// not listed.
+const (
+	SnapDelimiter    = "_"
+	ShadowSnapPrefix = `^[A-Za-z0-9][A-Za-z0-9.:-]*$`
+	ShadowFormat     = SnapDelimiter + "%Y%m%d-%H%M%S"
+)
+
+var shadowSnapPrefixRe = regexp.MustCompile(ShadowSnapPrefix)
+
+// VersionsLabel turns s into a label Previous Versions can list a snapshot
+// under: every SnapDelimiter in it becomes '-'.
+func VersionsLabel(s string) string {
+	return strings.ReplaceAll(s, SnapDelimiter, "-")
+}
+
+// InPreviousVersions reports whether Samba, configured with ShadowSnapPrefix,
+// SnapDelimiter and ShadowFormat, lists the snapshot name as a Previous
+// Version.
+func InPreviousVersions(name string) bool {
+	label, rest, ok := strings.Cut(name, SnapDelimiter)
+	if !ok || !shadowSnapPrefixRe.MatchString(label) || len(rest) < len(SnapTimeLayout) {
+		return false
+	}
+	_, err := time.Parse(SnapTimeLayout, rest[:len(SnapTimeLayout)])
+	return err == nil
+}
+
 // OwnsSnapshot reports whether name is stem followed by a time in
 // SnapTimeLayout and nothing more. A job owns the snapshots named with its
 // own stem, which carries its id, and removes no others.

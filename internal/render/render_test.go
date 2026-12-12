@@ -270,7 +270,9 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 		wantLines := []string{
 			"    shadow:snapdir = .zfs/snapshot",
 			"    shadow:sort = desc",
-			"    shadow:format = %Y%m%d-%H%M%S",
+			"    shadow:snapprefix = ^[A-Za-z0-9][A-Za-z0-9.:-]*$",
+			"    shadow:delimiter = _",
+			"    shadow:format = _%Y%m%d-%H%M%S",
 			"    shadow:localtime = no",
 			"    vfs objects = shadow_copy2",
 		}
@@ -300,7 +302,9 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 		wantLines := []string{
 			"    shadow:snapdir = .snapshots",
 			"    shadow:sort = desc",
-			"    shadow:format = %Y%m%d-%H%M%S",
+			"    shadow:snapprefix = ^[A-Za-z0-9][A-Za-z0-9.:-]*$",
+			"    shadow:delimiter = _",
+			"    shadow:format = _%Y%m%d-%H%M%S",
 			"    shadow:localtime = no",
 			"    vfs objects = acl_xattr shadow_copy2 recycle full_audit",
 		}
