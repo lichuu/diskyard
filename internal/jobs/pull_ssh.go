@@ -53,6 +53,11 @@ const (
 
 var (
 	pullToolDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+	pullToolPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+	// extraToolDirs may be set at build time via -ldflags (e.g. Nix packaging)
+	// to a colon-separated list of trusted absolute directories appended to
+	// watchToolDirs, pullToolDirs, and pullToolPath. Never read from runtime env.
+	extraToolDirs string
 	// KnownHostsPath, when non-empty, takes precedence over KnownHostsEnv and
 	// DefaultKnownHostsPath.
 	KnownHostsPath string
@@ -63,6 +68,40 @@ var (
 	sshUserRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,63}$`)
 	sshHostRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
+
+func init() {
+	if extraToolDirs == "" {
+		return
+	}
+	watchToolDirs = appendExtraToolDirs(watchToolDirs, extraToolDirs)
+	pullToolDirs = appendExtraToolDirs(pullToolDirs, extraToolDirs)
+	pullToolPath = strings.Join(pullToolDirs, ":")
+}
+
+func appendExtraToolDirs(base []string, extra string) []string {
+	if extra == "" {
+		return base
+	}
+	seen := make(map[string]bool, len(base))
+	out := make([]string, 0, len(base)+2)
+	for _, d := range base {
+		out = append(out, d)
+		seen[d] = true
+	}
+	for _, raw := range strings.Split(extra, ":") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		d := filepath.Clean(raw)
+		if d == "/" || !filepath.IsAbs(d) || seen[d] {
+			continue
+		}
+		out = append(out, d)
+		seen[d] = true
+	}
+	return out
+}
 
 // PullSSHSpec configures a pull-based backup over SSH using rsync.
 type PullSSHSpec struct {
@@ -707,7 +746,7 @@ func execPullTool(ctx context.Context, binary string, args []string) ([]byte, []
 	cmd.WaitDelay = 20 * time.Second
 	env := []string{
 		"LC_ALL=C",
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+		"PATH=" + pullToolPath,
 	}
 	for _, key := range []string{"HOME", "SSH_AUTH_SOCK"} {
 		if val := os.Getenv(key); val != "" {

@@ -1,0 +1,35 @@
+name: NixOS
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix-verify:
+    name: Build, NixOS module eval & service smoke (x86_64-linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Inspect flake outputs
+        run: nix flake show
+
+      - name: Build reproducible Diskyard package (embedded UI + Go binaries)
+        run: |
+          nix build .#diskyard -L
+          test -x ./result/bin/diskyard
+          test -x ./result/bin/diskyardd
+          ./result/bin/diskyard --version
+
+      - name: Run NixOS module evaluation and service smoke checks
+        run: nix flake check -L

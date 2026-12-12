@@ -1,0 +1,203 @@
+{
+  lib,
+  buildGoModule,
+  buildNpmPackage,
+  fetchNpmDeps,
+  nodejs_22,
+  nfs-utils,
+  openssh,
+  rsync,
+  runCommand,
+  samba,
+  smartmontools,
+  symlinkJoin,
+  util-linux,
+  src,
+  version ? "2.0.0-dev",
+}:
+
+let
+  # Shared Go module vendor hash (used by both the OpenAPI generator bootstrap
+  # and the final binary build). Computed from go.mod + go.sum.
+  goVendorHash = "sha256-21L1HGeKNarsGfBlxVYqf1H9GojqEdLELKVn/dvl4Fo=";
+
+  # Hash of the complete npm dependency cache built directly from
+  # ui/package.json + ui/package-lock.json.
+  uiNpmDepsHash = "sha256-G7ywIU5y1qSQU3KS55p3oPnw+oO4Qdnesnnhzc1jnuU=";
+
+  # Fixed, immutable Nix store tool directory compiled into the Nix-built
+  # diskyard and diskyardd binaries as a fallback after /run/current-system/sw/bin.
+  # Keeps tool resolution strictly on trusted root-owned absolute paths without
+  # inheriting $PATH or adding a private mount namespace to diskyardd.
+  runtimeTools = symlinkJoin {
+    name = "diskyard-runtime-tools-${version}";
+    paths = [
+      samba
+      util-linux
+      smartmontools
+      nfs-utils
+      rsync
+      openssh
+    ];
+  };
+
+  # Search NixOS's root-managed system profile first (so host-matching packages
+  # like systemd, ZFS, Samba, NFS, btrfs, restic, rclone, etc. take precedence),
+  # then fall back to Diskyard's immutable Nix store tool bundle.
+  compiledToolDirs = lib.concatStringsSep ":" [
+    "/run/current-system/sw/bin"
+    "${runtimeTools}/bin"
+    "${runtimeTools}/sbin"
+  ];
+
+  goSrc = lib.fileset.toSource {
+    root = src;
+    fileset = lib.fileset.difference
+      (lib.fileset.unions [
+        (src + "/go.mod")
+        (src + "/go.sum")
+        (src + "/cmd")
+        (src + "/internal")
+      ])
+      (lib.fileset.difference
+        (lib.fileset.maybeMissing (src + "/internal/web/static"))
+        (src + "/internal/web/static/placeholder.txt"));
+  };
+
+  uiLockSrc = lib.fileset.toSource {
+    root = src + "/ui";
+    fileset = lib.fileset.unions [
+      (src + "/ui/package.json")
+      (src + "/ui/package-lock.json")
+    ];
+  };
+
+  uiSrc = lib.fileset.toSource {
+    root = src + "/ui";
+    fileset = lib.fileset.difference
+      (lib.fileset.unions [
+        (src + "/ui/package.json")
+        (src + "/ui/package-lock.json")
+        (src + "/ui/index.html")
+        (src + "/ui/vite.config.ts")
+        (src + "/ui/svelte.config.js")
+        (src + "/ui/tsconfig.json")
+        (src + "/ui/public")
+        (src + "/ui/src")
+        (src + "/ui/test")
+      ])
+      (lib.fileset.maybeMissing (src + "/ui/src/lib/api.gen.ts"));
+  };
+
+  # Stage 1: Build a minimal cmd/diskyard binary (with placeholder.txt) solely
+  # to emit the exact OpenAPI 3.1 schema for TypeScript client generation.
+  diskyardOpenapiBin = buildGoModule {
+    pname = "diskyard-openapi-generator";
+    inherit version;
+    src = goSrc;
+    vendorHash = goVendorHash;
+    subPackages = [ "cmd/diskyard" ];
+    env.CGO_ENABLED = 0;
+    ldflags = [
+      "-s"
+      "-w"
+      "-X main.version=${version}"
+    ];
+    doCheck = false;
+  };
+
+  openapiJson = runCommand "diskyard-openapi.json" { } ''
+    ${diskyardOpenapiBin}/bin/diskyard openapi > "$out"
+  '';
+
+  # Stage 2: Build the Svelte/Vite console offline with `npm ci` (via
+  # buildNpmPackage + fetchNpmDeps), generating the typed API client,
+  # type-checking, running UI unit tests, and emitting static assets.
+  diskyard-ui = buildNpmPackage {
+    pname = "diskyard-ui";
+    inherit version;
+    src = uiSrc;
+    nodejs = nodejs_22;
+
+    npmDeps = fetchNpmDeps {
+      name = "diskyard-ui-${version}-npm-deps";
+      src = uiLockSrc;
+      hash = uiNpmDepsHash;
+    };
+
+    makeCacheWritable = true;
+    env = {
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+    };
+
+    postPatch = ''
+      cp ${openapiJson} openapi.json
+    '';
+
+    buildPhase = ''
+      runHook preBuild
+      npm run gen
+      npm run check
+      npm test
+      npx vite build --outDir "$PWD/dist-static" --emptyOutDir
+      runHook postBuild
+    '';
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      cp -r "$PWD/dist-static/." "$out/"
+      runHook postInstall
+    '';
+  };
+
+  # Stage 3: Build static Go binaries with the compiled UI embedded into
+  # internal/web/static via //go:embed all:static and trusted NixOS/Nix-store
+  # tool search paths compiled in via -ldflags.
+  diskyard = buildGoModule {
+    pname = "diskyard";
+    inherit version;
+    src = goSrc;
+    vendorHash = goVendorHash;
+
+    subPackages = [
+      "cmd/diskyard"
+      "cmd/diskyardd"
+    ];
+
+    env.CGO_ENABLED = 0;
+
+    ldflags = [
+      "-s"
+      "-w"
+      "-X main.version=${version}"
+      "-X diskyard/internal/driver.extraToolDirs=${compiledToolDirs}"
+      "-X diskyard/internal/jobs.extraToolDirs=${compiledToolDirs}"
+    ];
+
+    preBuild = ''
+      rm -rf internal/web/static/*
+      cp -r ${diskyard-ui}/. internal/web/static/
+    '';
+
+    # Go tests include host/integration assumptions exercised by upstream CI;
+    # Nix verification runs build + NixOS module eval + service smoke checks.
+    doCheck = false;
+
+    passthru = {
+      ui = diskyard-ui;
+      openapi = openapiJson;
+      tools = runtimeTools;
+    };
+
+    meta = with lib; {
+      description = "Privilege-separated Linux file server & storage console (web, CLI, MCP)";
+      license = licenses.asl20;
+      platforms = [ "x86_64-linux" ];
+      mainProgram = "diskyard";
+    };
+  };
+in
+{
+  inherit diskyard diskyard-ui;
+}

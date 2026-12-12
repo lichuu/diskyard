@@ -40,7 +40,7 @@ var (
 )
 
 func hookEnv(jobName string) []string {
-	return []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "DISKYARD_BACKUP=" + jobName}
+	return []string{"LC_ALL=C", "PATH=" + toolPath, "HOME=/root", "DISKYARD_BACKUP=" + jobName}
 }
 
 var plainArgRe = regexp.MustCompile(`^[A-Za-z0-9._/:=,%+@-]+$`)

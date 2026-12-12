@@ -231,7 +231,7 @@ func runBackupTool(ctx context.Context, tool string, args []string, sess *toolSe
 // repository settings: nothing is inherited from the agent. HOME is set
 // because kopia (and borg's cache/security dirs) resolve config from it.
 func backupToolBaseEnv() []string {
-	env := []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	env := []string{"LC_ALL=C", "PATH=" + toolPath}
 	home := os.Getenv("HOME")
 	if home == "" {
 		if u, err := user.Current(); err == nil {

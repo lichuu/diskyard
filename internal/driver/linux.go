@@ -22,7 +22,47 @@ import (
 )
 
 // Fixed system tool directories and strict allowlist — never uses shell or $PATH.
-var toolDirs = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+// extraToolDirs may be set at build time via -ldflags (e.g. Nix packaging) to
+// a colon-separated list of trusted absolute directories appended to toolDirs
+// and toolPath. It is never read from runtime environment variables.
+var (
+	toolDirs      = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+	toolPath      = "/usr/sbin:/usr/bin:/sbin:/bin"
+	extraToolDirs string
+)
+
+func init() {
+	if extraToolDirs == "" {
+		return
+	}
+	toolDirs = appendExtraToolDirs(toolDirs, extraToolDirs)
+	toolPath = strings.Join(toolDirs, ":")
+}
+
+func appendExtraToolDirs(base []string, extra string) []string {
+	if extra == "" {
+		return base
+	}
+	seen := make(map[string]bool, len(base))
+	out := make([]string, 0, len(base)+2)
+	for _, d := range base {
+		out = append(out, d)
+		seen[d] = true
+	}
+	for _, raw := range strings.Split(extra, ":") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		d := filepath.Clean(raw)
+		if d == "/" || !filepath.IsAbs(d) || seen[d] {
+			continue
+		}
+		out = append(out, d)
+		seen[d] = true
+	}
+	return out
+}
 
 var allowedTools = map[string]bool{
 	"testparm": true, "smbcontrol": true, "pdbedit": true, "smbpasswd": true,
@@ -69,7 +109,7 @@ func runTool(ctx context.Context, tool string, args []string, stdin string) (str
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p, args...)
-	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	cmd.Env = []string{"LC_ALL=C", "PATH=" + toolPath}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -95,7 +135,7 @@ func runLongTool(ctx context.Context, tool string, args []string, logOut io.Writ
 		return "", "", -1, fmt.Errorf("%s is not installed", tool)
 	}
 	cmd := exec.CommandContext(ctx, p, args...)
-	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	cmd.Env = []string{"LC_ALL=C", "PATH=" + toolPath}
 	// Ask a cancelled tool to stop as it would on Ctrl-C (snapraid saves its
 	// progress, btrfs and zpool leave a clean state) before killing it.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
@@ -230,7 +270,7 @@ func (h *LinuxHost) ApplyShares(ctx context.Context, cfg domain.SystemConfig, sh
 		}
 		defer func() { _ = os.Remove(tmpSMB) }()
 		if findTool("testparm") != "" {
-			_, stderr, code, err := runTool(ctx, "testparm", []string{"-s", tmpSMB}, "")
+			_, stderr, code, err := runTool(ctx, "testparm", testparmArgs(tmpSMB), "")
 			if err != nil {
 				return domain.ApplyResult{}, fmt.Errorf("testparm: %w", err)
 			}
@@ -651,6 +691,29 @@ func hasNFS(shares []domain.Share) bool {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+func dirExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
+// testparmArgs builds the argv for `testparm` syntax validation of a staged
+// share include file. On NixOS (before services.samba creates /var/lib/samba
+// and /var/cache/samba) or in isolated sandboxes, Samba's default state/cache
+// directory check fails even when the share config is valid; point missing
+// directories at the staged file's existing parent directory so syntax checks
+// still run without altering host paths.
+func testparmArgs(confPath string) []string {
+	args := []string{"-s"}
+	dir := filepath.Dir(confPath)
+	if !dirExists("/var/lib/samba") {
+		args = append(args, "--option=state directory="+dir)
+	}
+	if !dirExists("/var/cache/samba") {
+		args = append(args, "--option=cache directory="+dir)
+	}
+	return append(args, confPath)
 }
 
 func readFileIfExists(p string) ([]byte, bool) {
