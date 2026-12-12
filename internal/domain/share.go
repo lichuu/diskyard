@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	AccessPublic  = "public"
-	AccessSecure  = "secure"
-	AccessPrivate = "private"
+	AccessPublic   = "public"
+	AccessReadOnly = "readonly"
+	AccessSecure   = "secure"
+	AccessPrivate  = "private"
 
 	PermRW = "rw"
 	PermRO = "ro"
@@ -27,7 +28,7 @@ var (
 	UserNameRe  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	MaskRe      = regexp.MustCompile(`^0[0-7]{3}$`)
 	HostnameRe  = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
-	DevPathRe   = regexp.MustCompile(`^/dev/[A-Za-z0-9/_.-]+$`)
+	DevPathRe   = regexp.MustCompile(`^/dev/[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`)
 )
 
 // Share represents a managed SMB and/or NFS share.
@@ -46,7 +47,7 @@ type Share struct {
 type SMBConfig struct {
 	Enabled              bool              `json:"enabled"`
 	Browseable           bool              `json:"browseable"`
-	Access               string            `json:"access"` // public | secure | private
+	Access               string            `json:"access"` // public | readonly | secure | private
 	Users                map[string]string `json:"users,omitempty"`
 	ForceUser            string            `json:"forceUser,omitempty"`
 	ForceGroup           string            `json:"forceGroup,omitempty"`
@@ -139,6 +140,9 @@ func (s *Share) Validate() error {
 	if err := ValidateAbsPath(s.Path); err != nil {
 		return fmt.Errorf("share path: %w", err)
 	}
+	if s.SMB.Enabled && !isSafeSambaValue(s.Path) {
+		return errors.New("share path cannot contain %, quotes, backslashes, or control characters when SMB is enabled")
+	}
 	if !isSafeSambaValue(s.Comment) || len(s.Comment) > 200 {
 		return errors.New("comment must be <= 200 chars without control characters, quotes, %, or backslashes")
 	}
@@ -165,6 +169,10 @@ func (c *SMBConfig) Validate() error {
 		if len(c.Users) > 0 {
 			return errors.New("public share cannot list per-user permissions")
 		}
+	case AccessReadOnly:
+		if len(c.Users) > 0 {
+			return errors.New("readonly share cannot list per-user permissions")
+		}
 	case AccessSecure:
 		if len(c.Users) == 0 {
 			return errors.New("secure share requires at least one writer")
@@ -190,10 +198,12 @@ func (c *SMBConfig) Validate() error {
 			}
 		}
 	default:
-		return fmt.Errorf("invalid access mode %q (want public, secure, or private)", c.Access)
+		return fmt.Errorf("invalid access mode %q (want public, readonly, secure, or private)", c.Access)
 	}
-	if c.ForceUser != "" && !UserNameRe.MatchString(c.ForceUser) {
-		return fmt.Errorf("invalid force user %q", c.ForceUser)
+	if c.ForceUser != "" {
+		if !UserNameRe.MatchString(c.ForceUser) || c.ForceUser == "root" {
+			return fmt.Errorf("invalid force user %q", c.ForceUser)
+		}
 	}
 	if c.ForceGroup != "" && !UserNameRe.MatchString(c.ForceGroup) {
 		return fmt.Errorf("invalid force group %q", c.ForceGroup)
@@ -277,10 +287,10 @@ func ValidateNFSHost(h string) error {
 	if h == "*" {
 		return nil
 	}
-	if _, err := netip.ParseAddr(h); err == nil {
+	if addr, err := netip.ParseAddr(h); err == nil && addr.Zone() == "" {
 		return nil
 	}
-	if _, err := netip.ParsePrefix(h); err == nil {
+	if pfx, err := netip.ParsePrefix(h); err == nil && pfx.Addr().Zone() == "" {
 		return nil
 	}
 	if len(h) <= 253 && HostnameRe.MatchString(h) {
@@ -311,14 +321,58 @@ func isSafeSambaValue(s string) bool {
 	return true
 }
 
+var blockedSambaExtraKeys = map[string]bool{
+	"include":        true,
+	"config file":    true,
+	"panic action":   true,
+	"magic output":   true,
+	"passwd program": true,
+	"admin users":    true,
+	"path":           true,
+	"directory":      true,
+	"copy":           true,
+	"guest ok":       true,
+	"public":         true,
+	"read only":      true,
+	"writeable":      true,
+	"writable":       true,
+	"valid users":    true,
+	"invalid users":  true,
+	"write list":     true,
+	"read list":      true,
+	"force user":     true,
+	"force group":    true,
+	"vfs objects":    true,
+	"vfs object":     true,
+}
+
 func isSafeSambaKey(s string) bool {
-	if s == "" || len(s) > 64 {
+	if s == "" || len(s) > 64 || strings.TrimSpace(s) != s {
 		return false
 	}
+	if s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	prevSpace := false
 	for _, r := range s {
 		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == ' ' || r == '_' || r == ':' || r == '-') {
 			return false
 		}
+		if r == ' ' {
+			if prevSpace {
+				return false
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
+		}
+	}
+	norm := strings.Join(strings.Fields(s), " ")
+	if blockedSambaExtraKeys[norm] {
+		return false
+	}
+	if strings.Contains(norm, "exec") || strings.Contains(norm, "command") || strings.Contains(norm, "script") {
+		return false
 	}
 	return true
 }
