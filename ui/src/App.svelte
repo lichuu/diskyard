@@ -30,6 +30,10 @@
   let liveTopic = $state('');
   let sseConnected = $state(false);
   let paletteOpen = $state(false);
+  // Phone only: the sidebar footer and the palette trigger live behind one button at the end of the nav bar.
+  let menuOpen = $state(false);
+  let menuBtn = $state<HTMLButtonElement | null>(null);
+  let menuPop = $state<HTMLDivElement | null>(null);
   let pendingNewShare = $state(false);
 
   const paletteItems: PaletteAction[] = [
@@ -124,6 +128,7 @@
     es = null;
     sseConnected = false;
     paletteOpen = false;
+    menuOpen = false;
     await api.POST('/api/v1/auth/logout');
     await checkSession();
   }
@@ -132,8 +137,24 @@
     if (!session?.authenticated || e.isComposing) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
+      menuOpen = false;
       paletteOpen = !paletteOpen;
+    } else if (e.key === 'Escape' && menuOpen) {
+      e.preventDefault();
+      menuOpen = false;
+      menuBtn?.focus();
     }
+  }
+
+  function onGlobalPointerdown(e: PointerEvent) {
+    if (!menuOpen || !(e.target instanceof Node)) return;
+    if (menuBtn?.contains(e.target) || menuPop?.contains(e.target)) return;
+    menuOpen = false;
+  }
+
+  function openPaletteFromMenu() {
+    menuOpen = false;
+    paletteOpen = true;
   }
 
   onMount(() => {
@@ -142,7 +163,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onGlobalKeydown} />
+<svelte:window onkeydown={onGlobalKeydown} onpointerdown={onGlobalPointerdown} />
 
 {#if !session}
   <div class="auth-wrap"><div class="muted">Connecting to diskyard…</div></div>
@@ -189,6 +210,20 @@
           {item.label}
         </button>
       {/each}
+      <button
+        type="button"
+        class="nav-btn menu-btn {menuOpen ? 'active' : ''}"
+        bind:this={menuBtn}
+        aria-label="Menu"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-controls="nav-menu"
+        onclick={() => (menuOpen = !menuOpen)}
+      >
+        <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
+        </svg>
+      </button>
       <div class="sidebar-foot">
         <div>
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
@@ -200,6 +235,18 @@
         </div>
       </div>
     </aside>
+
+    {#if menuOpen}
+      <div id="nav-menu" class="nav-menu" role="menu" aria-label="Menu" bind:this={menuPop}>
+        <div class="nav-menu-who">
+          <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
+          Signed in as <strong>{session.actor}</strong>
+        </div>
+        <button type="button" role="menuitem" class="menu-item" onclick={openPaletteFromMenu}>Jump to…</button>
+        <a role="menuitem" class="menu-item" href="/api/docs" target="_blank" onclick={() => (menuOpen = false)}>OpenAPI</a>
+        <button type="button" role="menuitem" class="menu-item" onclick={signOut}>Sign out</button>
+      </div>
+    {/if}
 
     <main class="main">
       {#if section === 'overview'}

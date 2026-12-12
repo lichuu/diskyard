@@ -461,15 +461,15 @@
         <p class="muted" style="margin: 0;">No unmanaged shares found in smb.conf or /etc/exports.</p>
       {:else}
         <div class="table-wrap">
-          <table>
+          <table class="cards">
             <thead><tr><th>Name</th><th>Path</th><th>Source</th><th></th></tr></thead>
             <tbody>
               {#each importable as imp}
                 <tr>
                   <td><strong>{imp.share.name}</strong></td>
-                  <td><code>{imp.share.path}</code></td>
-                  <td><code>{imp.source}</code></td>
-                  <td style="text-align:right;"><button class="btn primary sm" onclick={() => doImport([imp.share.name])}>Import</button></td>
+                  <td data-label="Path"><code>{imp.share.path}</code></td>
+                  <td data-label="Source"><code>{imp.source}</code></td>
+                  <td class="actions"><button class="btn primary sm" onclick={() => doImport([imp.share.name])}>Import</button></td>
                 </tr>
               {/each}
             </tbody>
@@ -563,7 +563,7 @@
 
   <div class="card" style="margin-bottom: 16px;">
     <div class="table-wrap">
-      <table class="share-list">
+      <table class="cards">
         <thead>
           <tr><th>Name</th><th>Path</th><th>SMB</th><th>NFS</th><th>Features</th><th></th></tr>
         </thead>
@@ -571,7 +571,7 @@
           {#each shares as sh}
             <tr>
               <td><strong>{sh.name}</strong><div class="muted" style="font-size:12px;">{sh.comment || ''}</div></td>
-              <td><code>{sh.path}</code></td>
+              <td data-label="Path"><code>{sh.path}</code></td>
               <td data-label="SMB">{sh.smb.enabled ? sh.smb.access : 'off'}</td>
               <td data-label="NFS">{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
               <td><div class="row">
@@ -580,7 +580,7 @@
                 {#if sh.smb.windowsAcls}<span class="badge">ACLs</span>{/if}
                 {#if sh.smb.audit}<span class="badge">audit</span>{/if}
               </div></td>
-              <td><div class="row share-actions">
+              <td class="actions"><div class="row share-actions">
                 <button class="btn sm" onclick={() => openEditShare(sh)}>Edit</button>
                 <button class="btn danger sm" onclick={() => removeShare(sh)}>Delete</button>
               </div></td>
@@ -606,15 +606,15 @@
     <div class="card stack">
       <h2>Share Users</h2>
       <div class="table-wrap">
-        <table>
+        <table class="cards">
           <thead><tr><th>User</th><th>UID</th><th>Managed</th><th></th></tr></thead>
           <tbody>
             {#each users as u}
               <tr>
                 <td><strong>{u.name}</strong></td>
-                <td>{u.uid}</td>
-                <td><span class="badge">{u.managed ? 'diskyard' : 'system'}</span></td>
-                <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+                <td data-label="UID">{u.uid}</td>
+                <td data-label="Managed"><span class="badge">{u.managed ? 'diskyard' : 'system'}</span></td>
+                <td class="row actions">
                   <button class="btn sm" onclick={() => { resetTarget = u.name; resetPass = ''; }}>Password</button>
                   <button class="btn danger sm" onclick={() => removeUser(u.name)}>Remove</button>
                 </td>
@@ -674,16 +674,16 @@
     <div class="card">
       <h2>Managed Root Folders</h2>
       <div class="table-wrap">
-        <table>
+        <table class="cards">
           <thead><tr><th>Path</th><th>Owner:Group</th><th>Mode</th><th>ACLs</th><th></th></tr></thead>
           <tbody>
             {#each folders as f}
               <tr>
                 <td><code>{f.path}</code></td>
-                <td>{f.owner}:{f.group}</td>
-                <td><code>{f.mode}</code></td>
-                <td><span class="badge {f.hasAcls ? 'ok' : ''}">{f.hasAcls ? 'POSIX ACL' : 'Mode only'}</span></td>
-                <td style="text-align:right;"><button class="btn sm" onclick={() => openPerms(f.path)}>Edit ACLs</button></td>
+                <td data-label="Owner:Group">{f.owner}:{f.group}</td>
+                <td data-label="Mode"><code>{f.mode}</code></td>
+                <td data-label="ACLs"><span class="badge {f.hasAcls ? 'ok' : ''}">{f.hasAcls ? 'POSIX ACL' : 'Mode only'}</span></td>
+                <td class="actions"><button class="btn sm" onclick={() => openPerms(f.path)}>Edit ACLs</button></td>
               </tr>
             {/each}
           </tbody>
@@ -701,15 +701,4 @@
 
 <style>
   .share-actions { justify-content: flex-end; flex-wrap: nowrap; }
-  @media (max-width: 960px) {
-    .share-list { display: block; min-width: 0; }
-    .share-list thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-    .share-list tbody { display: block; }
-    .share-list tr { display: grid; gap: 4px; overflow-wrap: anywhere; }
-    .share-list tr + tr { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
-    .share-list td { display: block; padding: 0; border: 0; }
-    .share-list [data-label]::before { content: attr(data-label); color: var(--muted); display: inline-block; width: 44px; }
-    .share-actions { margin-top: 6px; justify-content: flex-start; }
-    .share-actions button { min-height: 40px; }
-  }
 </style>

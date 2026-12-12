@@ -192,17 +192,17 @@
       <div class="card">
         <h2>Pools & Arrays</h2>
         <div class="table-wrap">
-          <table>
+          <table class="cards">
             <thead><tr><th>Pool</th><th>Kind</th><th>Layout</th><th>Usage</th><th>State</th><th></th></tr></thead>
             <tbody>
               {#each report.pools ?? [] as p}
                 <tr>
                   <td><strong>{p.name}</strong><div class="muted" style="font-size:12px;"><code>{p.mountpoint || ''}</code> · {(p.members ?? []).map((m) => m.name).join(', ')}</div></td>
-                  <td>{p.kind.toUpperCase()}</td>
-                  <td>{p.layout || '—'}</td>
-                  <td>{fmtBytes(p.usedBytes)} / {fmtBytes(p.sizeBytes)}</td>
-                  <td><span class="badge {p.state === 'online' ? 'ok' : 'bad'}">{p.state}</span></td>
-                  <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+                  <td data-label="Kind">{p.kind.toUpperCase()}</td>
+                  <td data-label="Layout">{p.layout || '—'}</td>
+                  <td data-label="Usage">{fmtBytes(p.usedBytes)} / {fmtBytes(p.sizeBytes)}</td>
+                  <td data-label="State"><span class="badge {p.state === 'online' ? 'ok' : 'bad'}">{p.state}</span></td>
+                  <td class="row actions">
                     {#if p.canSync}
                       <button class="btn primary sm" onclick={() => requestPlan('sync_array', p.kind, p.name, [])}>Sync</button>
                     {/if}
@@ -248,23 +248,23 @@
           </div>
         </div>
         <div class="table-wrap">
-          <table>
+          <table class="cards">
             <thead><tr><th></th><th>Device</th><th>Model</th><th>Size</th><th>Temp</th><th>Health</th><th>Usage</th><th></th></tr></thead>
             <tbody>
               {#each report.disks ?? [] as d}
                 <tr>
-                  <td>
+                  <td class="pick">
                     {#if d.available}
-                      <input type="checkbox" checked={selectedDevs.includes(d.path)} onchange={() => toggleDev(d.path)} />
+                      <input type="checkbox" aria-label={`Select ${d.name}`} checked={selectedDevs.includes(d.path)} onchange={() => toggleDev(d.path)} />
                     {/if}
                   </td>
                   <td><strong>{d.name}</strong><div class="muted" style="font-size:12px;"><code>{d.path}</code></div></td>
-                  <td>{d.model || '—'}</td>
-                  <td>{fmtBytes(d.sizeBytes)}</td>
-                  <td>{d.tempC != null ? `${d.tempC}°C` : '—'}</td>
-                  <td><span class="badge {d.health === 'ok' ? 'ok' : 'warn'}">{d.health}</span></td>
-                  <td>{d.inUseBy || 'Available'}</td>
-                  <td style="text-align:right;">
+                  <td data-label="Model">{d.model || '—'}</td>
+                  <td data-label="Size">{fmtBytes(d.sizeBytes)}</td>
+                  <td data-label="Temp">{d.tempC != null ? `${d.tempC}°C` : '—'}</td>
+                  <td data-label="Health"><span class="badge {d.health === 'ok' ? 'ok' : 'warn'}">{d.health}</span></td>
+                  <td data-label="Usage">{d.inUseBy || 'Available'}</td>
+                  <td class="actions">
                     {#if d.available}
                       <button class="btn danger sm" onclick={() => requestPlan('wipe_disk', 'disk', '', [d.path])}>Wipe</button>
                     {/if}
@@ -282,16 +282,16 @@
     <div class="card">
       <h2>Mounted Remote Folders</h2>
       <div class="table-wrap">
-        <table>
+        <table class="cards">
           <thead><tr><th>Name</th><th>Source</th><th>Mountpoint</th><th>Status</th><th></th></tr></thead>
           <tbody>
             {#each mounts as m}
               <tr>
                 <td><strong>{m.name}</strong></td>
-                <td><code>{m.source}</code></td>
-                <td><code>{m.mountpoint}</code></td>
-                <td><span class="badge {m.mounted ? 'ok' : 'bad'}">{m.status || (m.mounted ? 'mounted' : 'disconnected')}</span></td>
-                <td style="text-align:right;"><button class="btn danger sm" onclick={() => deleteRemoteMount(m)}>Remove</button></td>
+                <td data-label="Source"><code>{m.source}</code></td>
+                <td data-label="Mountpoint"><code>{m.mountpoint}</code></td>
+                <td data-label="Status"><span class="badge {m.mounted ? 'ok' : 'bad'}">{m.status || (m.mounted ? 'mounted' : 'disconnected')}</span></td>
+                <td class="actions"><button class="btn danger sm" onclick={() => deleteRemoteMount(m)}>Remove</button></td>
               </tr>
             {/each}
           </tbody>

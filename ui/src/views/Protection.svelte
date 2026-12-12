@@ -538,7 +538,7 @@
         <p class="muted" style="margin: 0;">No jobs configured yet. Create one below.</p>
       {:else}
         <div class="table-wrap">
-          <table>
+          <table class="cards">
             <thead><tr><th>Name</th><th>Type</th><th>Schedule</th><th>Last Run</th><th></th></tr></thead>
             <tbody>
               {#each jobs as j}
@@ -547,19 +547,19 @@
                 {@const displayRun = activeRun || j.lastRun}
                 <tr>
                   <td><strong>{j.name}</strong></td>
-                  <td><code>{j.kind}</code></td>
-                  <td title={j.schedule || 'Manual only'}>{formatSchedule(j.schedule)}</td>
-                  <td>
+                  <td data-label="Type"><code>{j.kind}</code></td>
+                  <td data-label="Schedule" title={j.schedule || 'Manual only'}>{formatSchedule(j.schedule)}</td>
+                  <td data-label="Last run" class="long">
                     {#if displayRun}
                       <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' || displayRun.status === 'canceled' ? 'warn' : 'bad'}">
                         {displayRun.status}
                       </span>
-                      <span class="muted" style="margin-left: 6px;">{displayRun.summary || (running ? 'In progress…' : '')}</span>
+                      <span class="muted cell-note">{displayRun.summary || (running ? 'In progress…' : '')}</span>
                     {:else}
                       <span class="muted">Never run</span>
                     {/if}
                   </td>
-                  <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+                  <td class="row actions">
                     {#if displayRun}
                       <button class="btn sm" onclick={() => viewLog(displayRun)}>
                         {running ? 'Live Log' : 'Log'}
@@ -767,7 +767,7 @@
           <p class="muted" style="margin: 0;">No job runs recorded yet.</p>
         {:else}
           <div class="table-wrap">
-            <table>
+            <table class="cards">
               <thead><tr><th>Job</th><th>Status</th><th>Duration</th><th></th></tr></thead>
               <tbody>
                 {#each runs as r}
@@ -776,9 +776,9 @@
                       <strong>{r.jobName || r.jobId}</strong>
                       <div class="muted" style="font-size: 11.5px;">{r.startedAt.slice(0, 19).replace('T', ' ')}</div>
                     </td>
-                    <td><span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' || r.status === 'canceled' ? 'warn' : 'bad'}">{r.status}</span></td>
-                    <td>{r.durationMs}ms</td>
-                    <td style="text-align:right;">
+                    <td data-label="Status"><span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' || r.status === 'canceled' ? 'warn' : 'bad'}">{r.status}</span></td>
+                    <td data-label="Duration">{r.durationMs}ms</td>
+                    <td class="actions">
                       <button class="btn sm" onclick={() => viewLog(r)}>
                         {selectedRun?.id === r.id ? 'Viewing' : 'Log'}
                       </button>
@@ -804,15 +804,15 @@
       {#if snaps.length === 0}
         <p class="muted" style="margin: 0;">No snapshots found for {selectedShare || 'selected share'}.</p>
       {:else}
-        <div class="table-wrap"><table>
+        <div class="table-wrap"><table class="cards">
           <thead><tr><th>Name</th><th>Backend</th><th>Used</th><th></th></tr></thead>
           <tbody>
             {#each snaps as sn}
               <tr>
                 <td><strong>{sn.name}</strong><div class="muted" style="font-size:12px;">{sn.createdAt.slice(0, 19).replace('T', ' ')}</div></td>
-                <td><code>{sn.backend}</code></td>
-                <td>{fmtBytes(sn.usedBytes)}</td>
-                <td style="text-align:right;"><button class="btn danger sm" onclick={() => deleteSnap(sn.name)}>Delete</button></td>
+                <td data-label="Backend"><code>{sn.backend}</code></td>
+                <td data-label="Used">{fmtBytes(sn.usedBytes)}</td>
+                <td class="actions"><button class="btn danger sm" onclick={() => deleteSnap(sn.name)}>Delete</button></td>
               </tr>
             {/each}
           </tbody>
@@ -833,15 +833,15 @@
       {#if remotes.length === 0}
         <p class="muted" style="margin: 0;">No cloud remotes configured yet.</p>
       {:else}
-        <div class="table-wrap"><table>
+        <div class="table-wrap"><table class="cards">
           <thead><tr><th>Name</th><th>Provider</th><th>Credentials</th><th></th></tr></thead>
           <tbody>
             {#each remotes as r}
               <tr>
                 <td><strong>{r.name}</strong><div class="muted" style="font-size:12px;">{r.endpoint || r.bucket || ''}</div></td>
-                <td><code>{r.provider}</code></td>
-                <td><span class="badge {r.hasSecret ? 'ok' : ''}">{r.hasSecret ? 'Stored' : 'None'}</span></td>
-                <td style="text-align:right;"><button class="btn danger sm" onclick={() => deleteRemote(r.name)}>Delete</button></td>
+                <td data-label="Provider"><code>{r.provider}</code></td>
+                <td data-label="Credentials"><span class="badge {r.hasSecret ? 'ok' : ''}">{r.hasSecret ? 'Stored' : 'None'}</span></td>
+                <td class="actions"><button class="btn danger sm" onclick={() => deleteRemote(r.name)}>Delete</button></td>
               </tr>
             {/each}
           </tbody>
@@ -949,16 +949,16 @@
     {:else if bSnaps.length === 0}
       <p class="muted" style="margin: 0;">No restic snapshots found in <code>{bSnapsRepoLoaded}</code>.</p>
     {:else}
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="cards">
         <thead><tr><th>Snapshot ID</th><th>Time</th><th>Paths</th><th>Size</th><th></th></tr></thead>
         <tbody>
           {#each bSnaps as b}
             <tr>
               <td><code>{b.id}</code></td>
-              <td>{b.time.slice(0, 19).replace('T', ' ')}</td>
-              <td><code>{(b.paths ?? []).join(', ')}</code></td>
-              <td>{fmtBytes(b.sizeBytes ?? 0)}</td>
-              <td style="text-align:right;"><button class="btn primary sm" onclick={() => restoreSnap(b.id)}>Restore</button></td>
+              <td data-label="Time">{b.time.slice(0, 19).replace('T', ' ')}</td>
+              <td data-label="Paths"><code>{(b.paths ?? []).join(', ')}</code></td>
+              <td data-label="Size">{fmtBytes(b.sizeBytes ?? 0)}</td>
+              <td class="actions"><button class="btn primary sm" onclick={() => restoreSnap(b.id)}>Restore</button></td>
             </tr>
           {/each}
         </tbody>

@@ -94,6 +94,7 @@
           placeholder="Jump to view or run action…"
           aria-label="Search commands"
           aria-controls="palette-results"
+          oninput={() => (activeIndex = 0)}
           onkeydown={onInputKeydown}
         />
         <kbd class="kbd">Esc</kbd>

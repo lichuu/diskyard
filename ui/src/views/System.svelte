@@ -291,14 +291,14 @@
     <div class="grid-2">
       <div class="card">
         <h2>Notification Destinations</h2>
-        <div class="table-wrap"><table>
+        <div class="table-wrap"><table class="cards">
           <thead><tr><th>Name</th><th>Kind</th><th></th></tr></thead>
           <tbody>
             {#each alertRoutes as r}
               <tr>
                 <td><strong>{r.name}</strong><div class="muted" style="font-size:12px;"><code>{r.endpoint}</code></div></td>
-                <td><code>{r.kind}</code></td>
-                <td class="row" style="justify-content: flex-end;">
+                <td data-label="Kind"><code>{r.kind}</code></td>
+                <td class="row actions">
                   <button class="btn sm" onclick={() => r.id && testAlertRoute(r.id)}>Test</button>
                   <button class="btn danger sm" onclick={() => deleteAlertRoute(r)}>Delete</button>
                 </td>
@@ -337,15 +337,15 @@
   <div class="grid-2">
     <div class="card stack">
       <h2>Scoped API Keys & MCP</h2>
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="cards">
         <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th></th></tr></thead>
         <tbody>
           {#each keys as k}
             <tr>
               <td><strong>{k.name}</strong></td>
-              <td><code>{k.prefix}…</code></td>
-              <td>{(k.scopes ?? []).join(', ')}</td>
-              <td style="text-align:right;"><button class="btn danger sm" onclick={() => revokeKey(k)}>Revoke</button></td>
+              <td data-label="Prefix"><code>{k.prefix}…</code></td>
+              <td data-label="Scopes">{(k.scopes ?? []).join(', ')}</td>
+              <td class="actions"><button class="btn danger sm" onclick={() => revokeKey(k)}>Revoke</button></td>
             </tr>
           {/each}
         </tbody>

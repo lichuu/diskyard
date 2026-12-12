@@ -178,16 +178,16 @@
       <p class="muted" style="margin: 0;">No active SMB or NFS client connections.</p>
     {:else}
       <div class="table-wrap">
-        <table>
+        <table class="cards">
           <thead><tr><th>Protocol</th><th>User</th><th>Address</th><th>Share</th><th></th></tr></thead>
           <tbody>
             {#each clients as cl}
               <tr>
                 <td><span class="badge">{cl.protocol.toUpperCase()}</span></td>
-                <td>{cl.username || '—'}</td>
-                <td><code>{cl.address}</code></td>
-                <td><strong>{cl.share || '—'}</strong></td>
-                <td style="text-align:right;">
+                <td data-label="User">{cl.username || '—'}</td>
+                <td data-label="Address"><code>{cl.address}</code></td>
+                <td data-label="Share"><strong>{cl.share || '—'}</strong></td>
+                <td class="actions">
                   {#if cl.protocol === 'smb' && cl.share}
                     <button class="btn danger sm" onclick={() => disconnectShare(cl.share!)}>Disconnect Share</button>
                   {/if}
