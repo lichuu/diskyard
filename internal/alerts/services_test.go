@@ -21,6 +21,13 @@ type statusHost struct {
 	status  domain.HostStatus
 	err     error
 	mounted map[string]bool
+	report  domain.StorageReport
+}
+
+func (h *statusHost) InspectStorage(_ context.Context) (domain.StorageReport, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.report, nil
 }
 
 func (h *statusHost) Status(_ context.Context, _ domain.SystemConfig, _ []domain.Share) (domain.HostStatus, error) {
@@ -50,7 +57,8 @@ func TestServiceAndFileConditions(t *testing.T) {
 		NFS:           domain.ServiceStatus{Name: "nfs-server", Installed: true, Active: true, BootEnabled: &on},
 		IncludeActive: true, InSync: true,
 	}
-	host := &statusHost{MockHost: driver.NewMock(), status: healthy, mounted: map[string]bool{"/mnt/media": true}}
+	m := driver.NewMock()
+	host := &statusHost{MockHost: m, status: healthy, mounted: map[string]bool{"/mnt/media": true}, report: healthyMockReport(m)}
 	eng := alerts.NewEngine(st, host, nil)
 	wh := newCaptureServer(t, http.StatusOK)
 	_ = st.UpsertAlertRoute(ctx, domain.AlertRoute{ID: "w", Name: "w", Kind: "webhook", Enabled: true, Endpoint: wh.srv.URL, MinLevel: "warning"}, "")

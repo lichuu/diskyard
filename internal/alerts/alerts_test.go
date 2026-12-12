@@ -665,7 +665,15 @@ func TestWarningDiskRaisesAlertAndAsleepKeepsIt(t *testing.T) {
 		Disks: []domain.Disk{{Name: "sdb", Serial: "VDG102", Health: "warning", HealthNote: "8 reallocated sectors", ReallocatedSectors: &realloc}},
 		Pools: []domain.Pool{{Kind: "btrfs", Name: "data", State: "online", Members: []domain.PoolMember{{Name: "sdc", Path: "/dev/sdc", CksumErr: 7}}}},
 	}, nil)
+	// First sighting is debounced; the second confirms and raises the alerts.
 	active, err := eng.Evaluate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 0 {
+		t.Fatalf("first sighting must be debounced, got %+v", active)
+	}
+	active, err = eng.Evaluate(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,15 +685,17 @@ func TestWarningDiskRaisesAlertAndAsleepKeepsIt(t *testing.T) {
 	if !ok || w.Level != "warning" || !strings.Contains(w.Message, "sdb (serial VDG102)") || !strings.Contains(w.Message, "8 reallocated sectors") {
 		t.Fatalf("warning disk alert missing or wrong: %+v", active)
 	}
-	if e, ok := keys["pool:btrfs:data:errors"]; !ok || !strings.Contains(e.Message, "checksum 7") {
-		t.Fatalf("pool member errors alert missing: %+v", active)
+	if e, ok := keys["pool:btrfs:data:device-errors"]; !ok || e.Level != "warning" || !strings.Contains(e.Message, "sdc") || !strings.Contains(e.Message, "7 checksum") {
+		t.Fatalf("pool member errors alert missing or wrong: %+v", active)
 	}
 
-	// The disk goes to sleep: its warning is not resolved.
+	// The disk goes to sleep: its warning is not resolved even across two evaluations.
 	host.SetState(domain.StorageReport{Disks: []domain.Disk{{Name: "sdb", Health: "asleep", LastHealth: "warning"}}}, nil)
-	active, err = eng.Evaluate(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for range 2 {
+		active, err = eng.Evaluate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	found := false
 	for _, a := range active {
@@ -695,8 +705,11 @@ func TestWarningDiskRaisesAlertAndAsleepKeepsIt(t *testing.T) {
 		t.Fatalf("a sleeping disk's warning must stay active: %+v", active)
 	}
 
-	// Back awake and clean: resolved.
+	// Back awake and clean: one clean reading is debounced, the second resolves.
 	host.SetState(domain.StorageReport{Disks: []domain.Disk{{Name: "sdb", Health: "ok"}}}, nil)
+	if active, err = eng.Evaluate(ctx); err != nil || len(active) != 1 || active[0].Key != "disk:sdb:warning" {
+		t.Fatalf("first clean reading must be debounced, got %+v (%v)", active, err)
+	}
 	if active, err = eng.Evaluate(ctx); err != nil || len(active) != 0 {
 		t.Fatalf("expected all resolved, got %+v (%v)", active, err)
 	}

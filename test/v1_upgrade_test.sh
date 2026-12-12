@@ -46,6 +46,7 @@ NFS_EXP=/etc/exports.d/diskyard.exports
 # --- 1. A populated V1 install ------------------------------------------------
 # V1 ran as root: its config, state and secrets are root-only files.
 useradd -M -s /usr/sbin/nologin alice
+printf "%s\n" trial-alice trial-alice | smbpasswd -s -a alice >/dev/null
 mkdir -p /srv/photos /srv/backups /etc/diskyard /etc/exports.d /var/lib/diskyard/secrets
 echo "holiday" >/srv/photos/beach.jpg
 
@@ -187,8 +188,9 @@ echo "✓ V2 started before migration: Samba include, NFS exports and V1 state u
 
 # First login must not make a fresh database authoritative over V1.
 api=http://127.0.0.1:8480/api/v1
+code=$(runuser -u _diskyard -- /opt/diskyard/diskyard setup-code)
 curl -sf -c /tmp/c.txt -H 'Content-Type: application/json' \
-  -d '{"password":"upgrade-admin-pw"}' "$api/auth/setup" >/dev/null
+  -d '{"setupCode":"'"$code"'","password":"upgrade-admin-pw"}' "$api/auth/setup" >/dev/null
 mkdir -p /srv/new
 expect_blocked() {
   local code
@@ -274,7 +276,7 @@ curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -e '
   and ([.jobs[] | select(.kind == "backup.verify" and .schedule == "0 4 1 * *" and .enabled)] | length == 1)
 ' >/dev/null || fail "V2 did not take V1's scheduled jobs"
 curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/alerts | jq -e '
-  [.routes[] | select(.kind == "heartbeat" and .endpoint == "https://hc.example.invalid/ping/v1-upgrade-heartbeat-uuid" and .enabled)] | length == 1
+  [.routes[] | select(.kind == "heartbeat" and .endpoint == "https://hc.example.invalid/…" and (.secretFields | index("endpoint")) and .enabled)] | length == 1
 ' >/dev/null || fail "V2 did not take V1's heartbeat"
 echo "✓ migrate --apply brought shares, settings, schedules, alert route and secrets into V2, which serves them"
 

@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ import (
 // AlertExtrasMigration reports the V1 alert state that is not a destination:
 // the reminder interval, browser and phone push, and open problems.
 type AlertExtrasMigration struct {
-	RemindHours *int `json:"remindHours,omitempty"`
+	RemindHours *int   `json:"remindHours,omitempty"`
 	PushContact string `json:"pushContact,omitempty"`
 	// PushSubscriptions is how many V1 browser/phone subscriptions will be
 	// carried; they keep working because the V1 push key is carried too.
@@ -111,6 +112,10 @@ func migrateAlertExtras(rep *MigrationReport, plan *migrationPlan, ac *v1AlertCo
 		}
 	}
 	for _, s := range subs {
+		if !v1PushEndpoint(s.Endpoint) {
+			ex.Notes = append(ex.Notes, fmt.Sprintf("Push subscription %q skipped: unsupported V1 push service", s.Label))
+			continue
+		}
 		if err := alerts.ValidatePushSubscription(s.Endpoint, s.P256DH, s.Auth); err != nil {
 			ex.Notes = append(ex.Notes, fmt.Sprintf("Push subscription %q skipped: %v", s.Label, err))
 			continue
@@ -194,4 +199,15 @@ func applyAlertExtras(ctx context.Context, st *store.Store, plan *migrationPlan)
 		}
 	}
 	return nil
+}
+
+// Preserve the provider restrictions used when V1 accepted subscriptions.
+func v1PushEndpoint(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "fcm.googleapis.com" || host == "updates.push.services.mozilla.com" ||
+		strings.HasSuffix(host, ".push.apple.com") || strings.HasSuffix(host, ".notify.windows.com")
 }

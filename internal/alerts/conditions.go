@@ -78,9 +78,17 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 		prefix := "disk:" + d.Name + ":"
 		switch d.Health {
 		case "failing":
-			g.add(prefix+"failing", "storage", "critical", fmt.Sprintf("Disk %s failed its SMART health check. Replace it.", diskLabel(d)))
+			if note := strings.TrimSuffix(strings.TrimSpace(d.HealthNote), "."); note != "" {
+				g.add(prefix+"failing", "storage", "critical", fmt.Sprintf("Disk %s failed its SMART health check: %s. Replace it.", diskLabel(d), note))
+			} else {
+				g.add(prefix+"failing", "storage", "critical", fmt.Sprintf("Disk %s failed its SMART health check. Replace it.", diskLabel(d)))
+			}
 		case "warning":
-			g.add(prefix+"warning", "storage", "warning", fmt.Sprintf("Disk %s shows early signs of failure in SMART (reallocated or pending sectors, media errors or wear). Plan to replace it.", diskLabel(d)))
+			if note := strings.TrimSuffix(strings.TrimSpace(d.HealthNote), "."); note != "" {
+				g.add(prefix+"warning", "storage", "warning", fmt.Sprintf("Disk %s shows early signs of failure in SMART: %s. Plan to replace it.", diskLabel(d), note))
+			} else {
+				g.add(prefix+"warning", "storage", "warning", fmt.Sprintf("Disk %s shows early signs of failure in SMART (reallocated or pending sectors, media errors or wear). Plan to replace it.", diskLabel(d)))
+			}
 		case "ok":
 		default:
 			// Asleep, or SMART could not be read: what was known stays.
@@ -96,10 +104,16 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 }
 
 func diskLabel(d domain.Disk) string {
-	if d.Model != "" {
+	switch {
+	case d.Model != "" && d.Serial != "":
+		return fmt.Sprintf("%s (%s, serial %s)", d.Name, d.Model, d.Serial)
+	case d.Model != "":
 		return d.Name + " (" + d.Model + ")"
+	case d.Serial != "":
+		return d.Name + " (serial " + d.Serial + ")"
+	default:
+		return d.Name
 	}
-	return d.Name
 }
 
 var (

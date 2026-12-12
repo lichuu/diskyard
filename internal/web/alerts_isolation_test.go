@@ -106,15 +106,19 @@ func TestBlackHoleDestinationDoesNotBlockOthers(t *testing.T) {
 	start := time.Now()
 	eng.Start(ctx)
 
-	select {
-	case <-hookHits.ch:
-	case <-time.After(time.Second):
-		t.Fatalf("healthy webhook got nothing within a second while the mail server hangs (accepted mail connections: %d)", accepted())
+	// Mock storage already has a warning disk (sdb) in addition to the
+	// unmounted remote folder, so the healthy webhook receives both alerts.
+	for range 2 {
+		select {
+		case <-hookHits.ch:
+		case <-time.After(time.Second):
+			t.Fatalf("healthy webhook got nothing within a second while the mail server hangs (accepted mail connections: %d)", accepted())
+		}
 	}
 	hookHits.mu.Lock()
 	body := strings.Join(hookHits.paths, ",")
 	hookHits.mu.Unlock()
-	if body != "/hook" {
+	if body != "/hook,/hook" {
 		t.Fatalf("webhook hits %q", body)
 	}
 	select {
@@ -172,8 +176,13 @@ func TestFailedDeliveryRecordedAndRetried(t *testing.T) {
 	}
 	eng := srv.Alerts
 	eng.Confirm = 1
-	if _, err := eng.Evaluate(ctx); err != nil {
+	active, err := eng.Evaluate(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// Mock storage has the warning disk (disk:sdb:warning) plus remote:m1:down.
+	if len(active) != 2 {
+		t.Fatalf("expected mock warning disk and remote mount alerts, got %+v", active)
 	}
 	eng.Flush(ctx)
 
@@ -182,8 +191,8 @@ func TestFailedDeliveryRecordedAndRetried(t *testing.T) {
 	}
 	rec = doJSON(h, http.MethodGet, "/api/v1/alerts", nil, nil, tok)
 	_ = json.Unmarshal(rec.Body.Bytes(), &list)
-	if len(list.Routes) != 1 || !strings.Contains(list.Routes[0].LastError, "HTTP 503") || list.Routes[0].Queued != 1 {
-		t.Fatalf("destination should show the error and one queued alert: %+v", list.Routes)
+	if len(list.Routes) != 1 || !strings.Contains(list.Routes[0].LastError, "HTTP 503") || list.Routes[0].Queued != len(active) {
+		t.Fatalf("destination should show the error and %d queued alerts: %+v", len(active), list.Routes)
 	}
 
 	// The retry is not due yet: nothing is sent again right away.
