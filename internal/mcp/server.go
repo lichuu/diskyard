@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"diskyard/internal/alerts"
 	"diskyard/internal/auth"
@@ -639,8 +640,9 @@ func (s *Server) baseTools() []toolDef {
 				"endpoint": map[string]any{"type": "string"},
 				"bucket":   map[string]any{"type": "string"},
 				"region":   map[string]any{"type": "string"},
-				"options":  map[string]any{"type": "object"},
-				"secret":   map[string]any{"type": "string"},
+				"options":  map[string]any{"type": "object", "description": "Non-secret rclone settings of the provider (see GET /api/v1/cloud/providers)"},
+				"secret":   map[string]any{"type": "string", "description": "Deprecated: the provider's main secret"},
+				"secrets":  map[string]any{"type": "object", "description": "Secret settings by rclone key; one left out keeps its stored value"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var p struct {
@@ -652,6 +654,7 @@ func (s *Server) baseTools() []toolDef {
 					Region   string              `json:"region"`
 					Options  map[string]string   `json:"options"`
 					Secret   string              `json:"secret"`
+					Secrets  map[string]string   `json:"secrets"`
 				}
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
@@ -669,7 +672,11 @@ func (s *Server) baseTools() []toolDef {
 						Options:  p.Options,
 					}
 				}
-				if err := s.Host.SaveCloudRemote(ctx, r, p.Secret); err != nil {
+				secrets := p.Secrets
+				if secrets == nil {
+					secrets = domain.LegacyRemoteSecret(r.Provider, p.Secret)
+				}
+				if err := s.Host.SaveCloudRemote(ctx, r, secrets); err != nil {
 					return nil, err
 				}
 				return map[string]bool{"ok": true}, nil
@@ -684,6 +691,13 @@ func (s *Server) baseTools() []toolDef {
 				var p struct{ Name string }
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
+				}
+				users, err := jobs.RemoteUsers(ctx, s.Store, p.Name)
+				if err != nil {
+					return nil, err
+				}
+				if len(users) > 0 {
+					return nil, fmt.Errorf("remote %q is used by %s; change or delete those jobs first", p.Name, strings.Join(users, ", "))
 				}
 				if err := s.Host.DeleteCloudRemote(ctx, p.Name); err != nil {
 					return nil, err
@@ -705,7 +719,7 @@ func (s *Server) baseTools() []toolDef {
 				if b, err := s.Store.GetSecret(ctx, "restic:"+p.Repo); err == nil {
 					pw = string(b)
 				}
-				return s.Host.ListBackupSnapshots(ctx, p.Repo, pw)
+				return s.Host.ListBackupSnapshots(ctx, p.Repo, jobs.RepoCredentials(ctx, s.Store, "restic", p.Repo, pw))
 			},
 		},
 		{
@@ -726,7 +740,7 @@ func (s *Server) baseTools() []toolDef {
 					pw = string(b)
 				}
 				var buf bytes.Buffer
-				sum, err := s.Host.RestoreBackup(ctx, req, pw, &buf)
+				sum, err := s.Host.RestoreBackup(ctx, req, jobs.RepoCredentials(ctx, s.Store, "restic", req.Repo, pw), &buf)
 				if err != nil {
 					return nil, err
 				}
@@ -748,15 +762,17 @@ func (s *Server) baseTools() []toolDef {
 				"enabled":  map[string]any{"type": "boolean"},
 				"spec":     map[string]any{"type": "object"},
 				"secret":   map[string]any{"type": "string"},
+				"repoCredentials": map[string]any{"type": "object", "description": "Storage credentials of the job's repository by variable name (AWS_ACCESS_KEY_ID, B2_ACCOUNT_ID, ...)"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var p struct {
-					Name     string          `json:"name"`
-					Kind     string          `json:"kind"`
-					Schedule string          `json:"schedule"`
-					Enabled  bool            `json:"enabled"`
-					Spec     json.RawMessage `json:"spec"`
-					Secret   string          `json:"secret"`
+					Name            string            `json:"name"`
+					Kind            string            `json:"kind"`
+					Schedule        string            `json:"schedule"`
+					Enabled         bool              `json:"enabled"`
+					Spec            json.RawMessage   `json:"spec"`
+					Secret          string            `json:"secret"`
+					RepoCredentials map[string]string `json:"repoCredentials"`
 				}
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
@@ -771,19 +787,6 @@ func (s *Server) baseTools() []toolDef {
 				if len(specBytes) == 0 {
 					specBytes = json.RawMessage(`{}`)
 				}
-				if p.Secret != "" {
-					secretKey := "job:" + jobID + ":secret"
-					if err := s.Store.PutSecret(ctx, secretKey, []byte(p.Secret)); err != nil {
-						return nil, err
-					}
-					var m map[string]any
-					if json.Unmarshal(specBytes, &m) == nil && m != nil {
-						m["secretName"] = secretKey
-						if b, err := json.Marshal(m); err == nil {
-							specBytes = b
-						}
-					}
-				}
 				j := domain.Job{
 					ID:       jobID,
 					Name:     strings.TrimSpace(p.Name),
@@ -796,6 +799,10 @@ func (s *Server) baseTools() []toolDef {
 					if err := s.Jobs.ValidateJob(j); err != nil {
 						return nil, err
 					}
+				}
+				var err error
+				if j.Spec, err = jobs.SaveJobSecrets(ctx, s.Store, j, p.Secret, p.RepoCredentials, nil); err != nil {
+					return nil, err
 				}
 				if err := s.Store.UpsertJob(ctx, j); err != nil {
 					return nil, err
@@ -857,9 +864,15 @@ func (s *Server) baseTools() []toolDef {
 				if runID == "" {
 					runID = p.ID
 				}
-				logText, err := s.Store.GetJobRunLog(ctx, runID)
-				if err != nil {
-					return nil, err
+				logText, live := "", false
+				if s.Jobs != nil {
+					logText, live = s.Jobs.LiveLog(runID)
+				}
+				if !live {
+					var err error
+					if logText, err = s.Store.GetJobRunLog(ctx, runID); err != nil {
+						return nil, err
+					}
 				}
 				return map[string]string{"runId": runID, "log": logText}, nil
 			},
@@ -886,6 +899,200 @@ func (s *Server) baseTools() []toolDef {
 					}
 				}
 				return map[string]bool{"ok": true}, nil
+			},
+		},
+		{
+			Name: "update_job", Description: "Edit a job by ID: name, schedule, enabled and every spec field; the job keeps its ID. Omit secret to keep the stored one. Refused while the job runs if the spec, secret or credentials change.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id", "name", "spec"}, "properties": map[string]any{
+				"id":                   map[string]any{"type": "string"},
+				"name":                 map[string]any{"type": "string"},
+				"schedule":             map[string]any{"type": "string", "description": "5-field cron, or empty for manual only"},
+				"enabled":              map[string]any{"type": "boolean"},
+				"spec":                 map[string]any{"type": "object"},
+				"secret":               map[string]any{"type": "string"},
+				"clearSecret":          map[string]any{"type": "boolean"},
+				"repoCredentials":      map[string]any{"type": "object"},
+				"clearRepoCredentials": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					ID                   string            `json:"id"`
+					Name                 string            `json:"name"`
+					Schedule             string            `json:"schedule"`
+					Enabled              *bool             `json:"enabled"`
+					Spec                 json.RawMessage   `json:"spec"`
+					Secret               string            `json:"secret"`
+					ClearSecret          bool              `json:"clearSecret"`
+					RepoCredentials      map[string]string `json:"repoCredentials"`
+					ClearRepoCredentials []string          `json:"clearRepoCredentials"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if s.Jobs == nil {
+					return nil, errors.New("job engine not configured")
+				}
+				enabled := true
+				if p.Enabled != nil {
+					enabled = *p.Enabled
+				} else if cur, err := s.Store.GetJob(ctx, p.ID); err == nil {
+					enabled = cur.Enabled
+				}
+				return s.Jobs.UpdateJob(ctx, p.ID, jobs.JobChange{
+					Name: p.Name, Schedule: p.Schedule, Enabled: enabled, Spec: p.Spec,
+					Secret: p.Secret, ClearSecret: p.ClearSecret,
+					RepoCredentials: p.RepoCredentials, ClearRepoCredentials: p.ClearRepoCredentials,
+				})
+			},
+		},
+		{
+			Name: "pause_job", Description: "Pause a job's schedule by ID (a run in progress continues).", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ ID string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if s.Jobs == nil {
+					return nil, errors.New("job engine not configured")
+				}
+				return s.Jobs.SetEnabled(ctx, p.ID, false)
+			},
+		},
+		{
+			Name: "resume_job", Description: "Resume a paused job's schedule by ID.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ ID string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if s.Jobs == nil {
+					return nil, errors.New("job engine not configured")
+				}
+				return s.Jobs.SetEnabled(ctx, p.ID, true)
+			},
+		},
+		{
+			Name: "list_job_runs", Description: "A job's own run history by job ID, newest first.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id":    map[string]any{"type": "string"},
+				"limit": map[string]any{"type": "integer"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					ID    string `json:"id"`
+					Limit int    `json:"limit"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if _, err := s.Store.GetJob(ctx, p.ID); err != nil {
+					return nil, err
+				}
+				if p.Limit <= 0 {
+					p.Limit = 20
+				}
+				return s.Store.ListJobRuns(ctx, p.ID, p.Limit)
+			},
+		},
+		{
+			Name: "preview_schedule", Description: "Check a 5-field cron schedule and list its next run times (server time zone).", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "required": []string{"schedule"}, "properties": map[string]any{
+				"schedule": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Schedule string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				times, err := jobs.NextRuns(p.Schedule, time.Now(), 3)
+				if err != nil {
+					return nil, err
+				}
+				out := []string{}
+				for _, t := range times {
+					out = append(out, t.Format(time.RFC3339))
+				}
+				return map[string]any{"next": out}, nil
+			},
+		},
+		{
+			Name: "set_backup_credentials", Description: "Store a backup repository's storage credentials (by variable name, e.g. AWS_ACCESS_KEY_ID) and, for restic, its password. Values are never returned.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"repo"}, "properties": map[string]any{
+				"tool":        map[string]any{"type": "string", "enum": []string{"restic", "borg", "kopia", "pbs"}},
+				"repo":        map[string]any{"type": "string"},
+				"password":    map[string]any{"type": "string"},
+				"credentials": map[string]any{"type": "object"},
+				"clear":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct {
+					Tool        string            `json:"tool"`
+					Repo        string            `json:"repo"`
+					Password    string            `json:"password"`
+					Credentials map[string]string `json:"credentials"`
+					Clear       []string          `json:"clear"`
+				}
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if p.Tool == "" {
+					p.Tool = "restic"
+				}
+				if p.Password != "" {
+					if p.Tool != "restic" {
+						return nil, fmt.Errorf("set the password of a %s repository on its job", p.Tool)
+					}
+					if err := s.Store.PutSecret(ctx, "restic:"+p.Repo, []byte(p.Password)); err != nil {
+						return nil, err
+					}
+				}
+				if err := jobs.SaveRepoCredentials(ctx, s.Store, p.Tool, p.Repo, p.Credentials, p.Clear); err != nil {
+					return nil, err
+				}
+				return jobs.RepoCredentialStatus(ctx, s.Store, p.Tool, p.Repo)
+			},
+		},
+		{
+			Name: "test_cloud_remote", Description: "Test a saved rclone cloud remote with a real rclone lsd call.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name"}, "properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Name string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				msg, err := s.Host.TestCloudRemote(ctx, p.Name)
+				if err != nil {
+					return map[string]any{"ok": false, "message": err.Error()}, nil
+				}
+				return map[string]any{"ok": true, "message": msg}, nil
+			},
+		},
+		{
+			Name: "import_cloud_remotes", Description: "Copy remotes made with `rclone config` (root's config) into Diskyard's rclone config. With no names, lists the ones that can be imported.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"names": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Names []string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				if len(p.Names) == 0 {
+					return s.Host.ListImportableRemotes(ctx)
+				}
+				names, err := s.Host.ImportCloudRemotes(ctx, p.Names)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"imported": names}, nil
 			},
 		},
 

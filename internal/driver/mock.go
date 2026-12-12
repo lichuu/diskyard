@@ -417,9 +417,12 @@ func inRoots(roots []string, p string) bool {
 
 // VerifyResticBackup simulates a clean `restic check` plus a random-file
 // test restore from the newest in-memory backup snapshot.
-func (m *MockHost) VerifyResticBackup(_ context.Context, repo, _, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (m *MockHost) VerifyResticBackup(_ context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	if strings.TrimSpace(repo) == "" || strings.HasPrefix(repo, "-") {
 		return "", errors.New("repository must be non-empty and cannot start with '-'")
+	}
+	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
+		return "", err
 	}
 	if maxSampleMB < 0 {
 		return "", errors.New("maxSampleMB cannot be negative")
@@ -452,9 +455,15 @@ func (m *MockHost) VerifyResticBackup(_ context.Context, repo, _, readDataSubset
 
 // WatchExternalBackup returns snapshot listings shaped exactly like each
 // tool's JSON output, with a recent newest snapshot.
-func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo, _ string) (string, error) {
+func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
 	if strings.TrimSpace(repo) == "" || strings.HasPrefix(repo, "-") {
 		return "", errors.New("repository must be non-empty and cannot start with '-'")
+	}
+	if namespace != "" && (tool != "pbs" || !domain.PBSNamespaceRe.MatchString(namespace)) {
+		return "", fmt.Errorf("invalid namespace %q", namespace)
+	}
+	if err := domain.ValidateRepoCredentials(tool, repo, creds.Env); err != nil {
+		return "", err
 	}
 	now := time.Now().UTC()
 	newest, older := now.Add(-6*time.Hour), now.Add(-30*time.Hour)

@@ -17,6 +17,9 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/cloud/remotes/list", s.handleListCloudRemotes)
 	mux.HandleFunc("POST /rpc/cloud/remotes/save", s.handleSaveCloudRemote)
 	mux.HandleFunc("POST /rpc/cloud/remotes/delete", s.handleDeleteCloudRemote)
+	mux.HandleFunc("POST /rpc/cloud/remotes/test", s.handleTestCloudRemote)
+	mux.HandleFunc("POST /rpc/cloud/remotes/importable", s.handleListImportableRemotes)
+	mux.HandleFunc("POST /rpc/cloud/remotes/import", s.handleImportCloudRemotes)
 	mux.HandleFunc("POST /rpc/cloud/mirror", s.handleRunCloudMirror)
 	mux.HandleFunc("POST /rpc/source/inspect", s.handleInspectSource)
 	mux.HandleFunc("POST /rpc/backup/run", s.handleRunResticBackup)
@@ -40,23 +43,26 @@ type snapReq struct {
 	SnapName  string `json:"snapName,omitempty"`
 }
 type saveRemoteReq struct {
-	Remote domain.CloudRemote `json:"remote"`
-	Secret string             `json:"secret,omitempty"`
+	Remote  domain.CloudRemote `json:"remote"`
+	Secrets map[string]string  `json:"secrets,omitempty"`
+}
+type namesReq struct {
+	Names []string `json:"names"`
 }
 type nameOnlyReq struct {
 	Name string `json:"name"`
 }
 type resticBackupReq struct {
 	JobID      string   `json:"jobId,omitempty"`
-	Repo       string   `json:"repo"`
-	Password   string   `json:"password"`
-	Paths      []string `json:"paths"`
+	Repo       string                 `json:"repo"`
+	Creds      domain.RepoCredentials `json:"creds"`
+	Paths      []string               `json:"paths"`
 	KeepDaily  int      `json:"keepDaily"`
 	KeepWeekly int      `json:"keepWeekly"`
 }
 type resticRestoreReq struct {
-	Req      domain.BackupRestoreRequest `json:"req"`
-	Password string                      `json:"password"`
+	Req   domain.BackupRestoreRequest `json:"req"`
+	Creds domain.RepoCredentials      `json:"creds"`
 }
 type replRunReq struct {
 	JobID      string `json:"jobId"`
@@ -125,7 +131,30 @@ func (s *Server) handleSaveCloudRemote(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SaveCloudRemote(r.Context(), req.Remote, req.Secret))
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SaveCloudRemote(r.Context(), req.Remote, req.Secrets))
+}
+
+func (s *Server) handleTestCloudRemote(w http.ResponseWriter, r *http.Request) {
+	var req nameOnlyReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	sum, err := s.Host.TestCloudRemote(r.Context(), req.Name)
+	writeRPCResp(w, runSummaryResp{Summary: sum}, err)
+}
+
+func (s *Server) handleListImportableRemotes(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Host.ListImportableRemotes(r.Context())
+	writeRPCResp(w, res, err)
+}
+
+func (s *Server) handleImportCloudRemotes(w http.ResponseWriter, r *http.Request) {
+	var req namesReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	res, err := s.Host.ImportCloudRemotes(r.Context(), req.Names)
+	writeRPCResp(w, namesReq{Names: res}, err)
 }
 
 func (s *Server) handleDeleteCloudRemote(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +204,7 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var buf bytes.Buffer
-	sum, err := s.Host.RunResticBackup(r.Context(), req.JobID, req.Repo, req.Password, req.Paths, req.KeepDaily, req.KeepWeekly, &buf)
+	sum, err := s.Host.RunResticBackup(r.Context(), req.JobID, req.Repo, req.Creds, req.Paths, req.KeepDaily, req.KeepWeekly, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
 }
 
@@ -184,7 +213,7 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	res, err := s.Host.ListBackupSnapshots(r.Context(), req.Repo, req.Password)
+	res, err := s.Host.ListBackupSnapshots(r.Context(), req.Repo, req.Creds)
 	writeRPCResp(w, res, err)
 }
 
@@ -198,7 +227,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	sum, err := s.Host.RestoreBackup(r.Context(), req.Req, req.Password, &buf)
+	sum, err := s.Host.RestoreBackup(r.Context(), req.Req, req.Creds, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
 }
 
@@ -291,8 +320,29 @@ func (c *Client) ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote, er
 	return out, c.call(ctx, "/rpc/cloud/remotes/list", nil, &out)
 }
 
-func (c *Client) SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error {
-	return c.call(ctx, "/rpc/cloud/remotes/save", saveRemoteReq{Remote: remote, Secret: secret}, nil)
+func (c *Client) SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secrets map[string]string) error {
+	return c.call(ctx, "/rpc/cloud/remotes/save", saveRemoteReq{Remote: remote, Secrets: secrets}, nil)
+}
+
+func (c *Client) TestCloudRemote(ctx context.Context, name string) (string, error) {
+	var out runSummaryResp
+	if err := c.call(ctx, "/rpc/cloud/remotes/test", nameOnlyReq{Name: name}, &out); err != nil {
+		return "", err
+	}
+	return out.Summary, nil
+}
+
+func (c *Client) ListImportableRemotes(ctx context.Context) ([]domain.CloudRemote, error) {
+	var out []domain.CloudRemote
+	return out, c.call(ctx, "/rpc/cloud/remotes/importable", nil, &out)
+}
+
+func (c *Client) ImportCloudRemotes(ctx context.Context, names []string) ([]string, error) {
+	var out namesReq
+	if err := c.call(ctx, "/rpc/cloud/remotes/import", namesReq{Names: names}, &out); err != nil {
+		return nil, err
+	}
+	return out.Names, nil
 }
 
 func (c *Client) DeleteCloudRemote(ctx context.Context, name string) error {
@@ -315,9 +365,9 @@ func (c *Client) RunCloudMirror(ctx context.Context, req domain.CloudMirrorReque
 	return out.Summary, nil
 }
 
-func (c *Client) RunResticBackup(ctx context.Context, jobID, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+func (c *Client) RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/backup/run", resticBackupReq{JobID: jobID, Repo: repo, Password: password, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/backup/run", resticBackupReq{JobID: jobID, Repo: repo, Creds: creds, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out); err != nil {
 		return "", err
 	}
 	if logOut != nil && out.Log != "" {
@@ -326,14 +376,14 @@ func (c *Client) RunResticBackup(ctx context.Context, jobID, repo, password stri
 	return out.Summary, nil
 }
 
-func (c *Client) ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error) {
+func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
 	var out []domain.BackupSnapshot
-	return out, c.call(ctx, "/rpc/backup/snapshots", resticBackupReq{Repo: repo, Password: password}, &out)
+	return out, c.call(ctx, "/rpc/backup/snapshots", resticBackupReq{Repo: repo, Creds: creds}, &out)
 }
 
-func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error) {
+func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/backup/restore", resticRestoreReq{Req: req, Password: password}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/backup/restore", resticRestoreReq{Req: req, Creds: creds}, &out); err != nil {
 		return "", err
 	}
 	if logOut != nil && out.Log != "" {

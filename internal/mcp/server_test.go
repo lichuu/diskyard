@@ -566,7 +566,7 @@ func TestFullMCPToolParityAndConcurrency(t *testing.T) {
 	}
 
 	// Cloud remotes: save, list, delete
-	if r := callToolHTTP(t, srv, admin, "save_cloud_remote", map[string]any{"name": "s3-mcp", "provider": "s3", "bucket": "bkt", "secret": "sec"}); r.Result.IsError {
+	if r := callToolHTTP(t, srv, admin, "save_cloud_remote", map[string]any{"name": "s3-mcp", "provider": "s3", "options": map[string]string{"provider": "Minio", "access_key_id": "AKIA", "endpoint": "http://minio:9000"}, "secret": "sec"}); r.Result.IsError {
 		t.Fatalf("save_cloud_remote: %+v", r)
 	}
 	if r := callToolHTTP(t, srv, admin, "list_cloud_remotes", nil); r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "s3-mcp") {

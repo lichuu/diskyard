@@ -169,7 +169,14 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	subset := strings.TrimSpace(s.ReadDataSubset)
 	pingURL := strings.TrimSpace(s.PingURL)
 	pw := resticRepoPassword(ctx, d.store, jobID, repo, s.SecretName)
-	clean := func(text string) string { return redactRepo(sanitizeSecret(text, pw)) }
+	creds := RepoCredentials(ctx, d.store, "restic", repo, pw)
+	secrets := credentialSecrets(creds, "restic", repo)
+	clean := func(text string) string {
+		for _, v := range secrets {
+			text = sanitizeSecret(text, v)
+		}
+		return redactRepo(text)
+	}
 
 	defer func() {
 		if pingURL == "" {
@@ -193,7 +200,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 
 	if d.host != nil {
 		var hostLog bytes.Buffer
-		sum, err := d.host.VerifyResticBackup(ctx, repo, pw, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
+		sum, err := d.host.VerifyResticBackup(ctx, repo, creds, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
 		if text := strings.TrimSpace(clean(hostLog.String())); text != "" {
 			_, _ = fmt.Fprintln(logOut, text)
 		}
@@ -211,6 +218,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	if pw != "" {
 		extraEnv = append(extraEnv, "RESTIC_PASSWORD="+pw)
 	}
+	extraEnv = append(extraEnv, plainCredentialEnv(creds)...)
 
 	runner := d.runCmd
 	if runner == nil {

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"diskyard/internal/domain"
 )
 
 func init() {
@@ -61,7 +63,7 @@ var (
 // VerifyResticBackup runs `restic check` and optionally a random-file test
 // restore. The password travels only in RESTIC_PASSWORD and is masked in
 // every log line and error.
-func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo, password, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}
@@ -78,17 +80,18 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo, password, read
 	if maxSampleMB == 0 {
 		maxSampleMB = defaultVerifySampleMB
 	}
-	env := []string{"RESTIC_REPOSITORY=" + repo}
-	if password != "" {
-		env = append(env, "RESTIC_PASSWORD="+password)
+	sess, err := newToolSession("restic", repo, creds)
+	if err != nil {
+		return "", err
 	}
-	mask := func(s string) string { return maskBackupSecret(s, password) }
+	defer sess.close()
+	mask := sess.mask
 
 	checkArgs := []string{"check"}
 	if subset != "" {
 		checkArgs = append(checkArgs, "--read-data-subset="+subset)
 	}
-	out, err := runBackupTool(ctx, "restic", checkArgs, env, password)
+	out, err := runBackupTool(ctx, "restic", checkArgs, sess)
 	if text := strings.TrimSpace(mask(string(out))); text != "" {
 		_, _ = fmt.Fprintln(logOut, text)
 	}
@@ -103,7 +106,7 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo, password, read
 		return "Verified repo integrity", nil
 	}
 
-	lsOut, err := runBackupTool(ctx, "restic", []string{"ls", "--json", "latest"}, env, password)
+	lsOut, err := runBackupTool(ctx, "restic", []string{"ls", "--json", "latest"}, sess)
 	if err != nil {
 		return "", err
 	}
@@ -126,7 +129,7 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo, password, read
 	// content hashes; the include pattern is glob-escaped so names containing
 	// *, ? or [ select exactly the sampled file.
 	restoreArgs := []string{"restore", "latest", "--target", tmpDir, "--verify", "--include", escapeResticInclude(picked.path)}
-	restoreOut, err := runBackupTool(ctx, "restic", restoreArgs, env, password)
+	restoreOut, err := runBackupTool(ctx, "restic", restoreArgs, sess)
 	if text := strings.TrimSpace(mask(string(restoreOut))); text != "" {
 		_, _ = fmt.Fprintln(logOut, text)
 	}
@@ -146,49 +149,48 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo, password, read
 
 // WatchExternalBackup returns the raw JSON snapshot listing of an external
 // backup repository; parsing and freshness rules stay with the caller.
-func (h *LinuxHost) WatchExternalBackup(ctx context.Context, tool, repo, password string) (string, error) {
+func (h *LinuxHost) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
 	if err := validateBackupRepo(repo); err != nil {
 		return "", err
+	}
+	if namespace != "" && (tool != "pbs" || !domain.PBSNamespaceRe.MatchString(namespace)) {
+		return "", fmt.Errorf("invalid namespace %q", namespace)
 	}
 	var (
 		bin  string
 		args []string
-		env  []string
 	)
 	switch tool {
 	case "restic":
 		bin = "restic"
 		args = []string{"snapshots", "--json"}
-		env = append(env, "RESTIC_REPOSITORY="+repo)
-		if password != "" {
-			env = append(env, "RESTIC_PASSWORD="+password)
-		}
 	case "borg":
 		bin = "borg"
 		args = []string{"list", "--json", "--", repo}
-		if password != "" {
-			env = append(env, "BORG_PASSPHRASE="+password)
-		}
 	case "kopia":
 		bin = "kopia"
 		args = []string{"snapshot", "list", "--all", "--json"}
 		if repo != "default" {
 			args = append(args, "--config-file="+repo)
 		}
-		env = append(env, "KOPIA_CHECK_FOR_UPDATES=false")
-		if password != "" {
-			env = append(env, "KOPIA_PASSWORD="+password)
-		}
 	case "pbs":
 		bin = "proxmox-backup-client"
 		args = []string{"snapshot", "list", "--output-format=json", "--repository=" + repo}
-		if password != "" {
-			env = append(env, "PBS_PASSWORD="+password)
+		if namespace != "" {
+			args = append(args, "--ns", namespace)
 		}
 	default:
 		return "", fmt.Errorf("unsupported backup watch tool %q (want restic, borg, kopia, or pbs)", tool)
 	}
-	out, err := runBackupTool(ctx, bin, args, env, password)
+	sess, err := newToolSession(tool, repo, creds)
+	if err != nil {
+		return "", err
+	}
+	defer sess.close()
+	if tool == "kopia" {
+		sess.env = append(sess.env, "KOPIA_CHECK_FOR_UPDATES=false")
+	}
+	out, err := runBackupTool(ctx, bin, args, sess)
 	if err != nil {
 		return "", err
 	}
@@ -198,13 +200,13 @@ func (h *LinuxHost) WatchExternalBackup(ctx context.Context, tool, repo, passwor
 // runBackupTool runs an allowlisted backup tool with a minimal environment,
 // no stdin, and no timeout of its own (a repository check can take hours).
 // Errors carry a masked tail of stderr.
-func runBackupTool(ctx context.Context, tool string, args, extraEnv []string, secret string) ([]byte, error) {
+func runBackupTool(ctx context.Context, tool string, args []string, sess *toolSession) ([]byte, error) {
 	p := findTool(tool)
 	if p == "" {
 		return nil, fmt.Errorf("%s is not installed", tool)
 	}
-	cmd := exec.CommandContext(ctx, p, args...)
-	cmd.Env = append(backupToolBaseEnv(), extraEnv...)
+	cmd := exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), args...)...)
+	cmd.Env = sess.env
 	cmd.Stdin = nil
 	// After ctx ends and the tool is killed, don't wait on pipes a child it
 	// spawned (borg's ssh, say) may still hold open.
@@ -224,7 +226,7 @@ func runBackupTool(ctx context.Context, tool string, args, extraEnv []string, se
 		if tail := stderr.String(); tail != "" {
 			msg += ": " + tail
 		}
-		return stdout.Bytes(), errors.New(maskBackupSecret(msg, secret))
+		return stdout.Bytes(), errors.New(sess.mask(msg))
 	}
 	return stdout.Bytes(), nil
 }
@@ -272,14 +274,6 @@ func validVerifySubset(v string) bool {
 		return err1 == nil && err2 == nil && n >= 1 && n <= t
 	}
 	return verifySubsetSizeRe.MatchString(v)
-}
-
-// maskBackupSecret hides the repository password and URL credentials.
-func maskBackupSecret(text, secret string) string {
-	if secret != "" {
-		text = strings.ReplaceAll(text, secret, "[REDACTED]")
-	}
-	return repoCredentialsRe.ReplaceAllString(text, "${1}***@")
 }
 
 type verifySample struct {

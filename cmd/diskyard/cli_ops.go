@@ -632,6 +632,7 @@ func newJobCmd(op cliOpener) *cobra.Command {
 			return printRunLog(cmd, opts, args[0])
 		},
 	})
+	addJobEditCommands(cmd, op)
 	return cmd
 }
 

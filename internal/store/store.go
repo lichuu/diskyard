@@ -530,6 +530,9 @@ func (s *Store) ListJobs(ctx context.Context) ([]domain.Job, error) {
 		if run, err := s.LatestJobRun(ctx, out[i].ID); err == nil {
 			out[i].LastRun = &run
 		}
+		if run, err := s.latestJobRunWithStatus(ctx, out[i].ID, "ok"); err == nil {
+			out[i].LastSuccess = &run
+		}
 	}
 	return out, nil
 }
@@ -552,7 +555,45 @@ func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
 	if run, err := s.LatestJobRun(ctx, j.ID); err == nil {
 		j.LastRun = &run
 	}
+	if run, err := s.latestJobRunWithStatus(ctx, j.ID, "ok"); err == nil {
+		j.LastSuccess = &run
+	}
 	return j, nil
+}
+
+// JobsFingerprint changes whenever a job is added, changed or removed.
+func (s *Store) JobsFingerprint(ctx context.Context) (string, error) {
+	var n int
+	var latest string
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM jobs`).Scan(&n, &latest)
+	return fmt.Sprintf("%d/%s", n, latest), err
+}
+
+// PruneJobRuns keeps the newest keep finished runs of a job and every run
+// still in progress.
+func (s *Store) PruneJobRuns(ctx context.Context, jobID string, keep int) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM job_runs WHERE job_id = ? AND status != 'running' AND id NOT IN (
+		   SELECT id FROM job_runs WHERE job_id = ? ORDER BY started_at DESC LIMIT ?)`,
+		jobID, jobID, keep)
+	return err
+}
+
+func (s *Store) latestJobRunWithStatus(ctx context.Context, jobID, status string) (domain.JobRun, error) {
+	var r domain.JobRun
+	var fin sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, job_id, kind, trigger, status, summary, started_at, finished_at, duration_ms
+		 FROM job_runs WHERE job_id = ? AND status = ? ORDER BY started_at DESC LIMIT 1`, jobID, status,
+	).Scan(&r.ID, &r.JobID, &r.Kind, &r.Trigger, &r.Status, &r.Summary, &r.StartedAt, &fin, &r.DurationMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.JobRun{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.JobRun{}, err
+	}
+	r.FinishedAt = fin.String
+	return r, nil
 }
 
 func (s *Store) UpsertJob(ctx context.Context, j domain.Job) error {

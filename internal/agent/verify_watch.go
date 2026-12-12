@@ -10,20 +10,23 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"diskyard/internal/domain"
 )
 
 type verifyBackupReq struct {
-	Repo             string `json:"repo"`
-	Password         string `json:"password,omitempty"`
-	ReadDataSubset   string `json:"readDataSubset,omitempty"`
-	VerifyRandomFile bool   `json:"verifyRandomFile"`
-	MaxSampleMB      int    `json:"maxSampleMB"`
+	Repo             string                 `json:"repo"`
+	Creds            domain.RepoCredentials `json:"creds"`
+	ReadDataSubset   string                 `json:"readDataSubset,omitempty"`
+	VerifyRandomFile bool                   `json:"verifyRandomFile"`
+	MaxSampleMB      int                    `json:"maxSampleMB"`
 }
 
 type watchBackupReq struct {
-	Tool     string `json:"tool"`
-	Repo     string `json:"repo"`
-	Password string `json:"password,omitempty"`
+	Tool      string                 `json:"tool"`
+	Repo      string                 `json:"repo"`
+	Creds     domain.RepoCredentials `json:"creds"`
+	Namespace string                 `json:"namespace,omitempty"`
 }
 
 // Output is []byte so the listing crosses the socket byte-for-byte.
@@ -41,7 +44,7 @@ func (s *Server) handleVerifyResticBackup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var buf bytes.Buffer
-	sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Password, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, &buf)
+	sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Creds, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, &buf)
 	if err != nil && buf.Len() > 0 {
 		// Keep the tool's own output with the failure: it is the diagnosis.
 		err = fmt.Errorf("%w\n%s", err, strings.TrimSpace(buf.String()))
@@ -58,7 +61,7 @@ func (s *Server) handleWatchExternalBackup(w http.ResponseWriter, r *http.Reques
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	out, err := s.Host.WatchExternalBackup(r.Context(), req.Tool, req.Repo, req.Password)
+	out, err := s.Host.WatchExternalBackup(r.Context(), req.Tool, req.Repo, req.Creds, req.Namespace)
 	writeRPCResp(w, watchBackupResp{Output: []byte(out)}, err)
 }
 
@@ -156,10 +159,10 @@ func backupRepoLocalPath(tool, repo string) (string, bool, error) {
 
 // --- Client methods implementing driver.Host ---
 
-func (c *Client) VerifyResticBackup(ctx context.Context, repo, password, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (c *Client) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
 	if err := c.call(ctx, "/rpc/backup/verify", verifyBackupReq{
-		Repo: repo, Password: password, ReadDataSubset: readDataSubset,
+		Repo: repo, Creds: creds, ReadDataSubset: readDataSubset,
 		VerifyRandomFile: verifyRandomFile, MaxSampleMB: maxSampleMB,
 	}, &out); err != nil {
 		return "", err
@@ -170,9 +173,9 @@ func (c *Client) VerifyResticBackup(ctx context.Context, repo, password, readDat
 	return out.Summary, nil
 }
 
-func (c *Client) WatchExternalBackup(ctx context.Context, tool, repo, password string) (string, error) {
+func (c *Client) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
 	var out watchBackupResp
-	if err := c.call(ctx, "/rpc/backup/watch", watchBackupReq{Tool: tool, Repo: repo, Password: password}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/backup/watch", watchBackupReq{Tool: tool, Repo: repo, Creds: creds, Namespace: namespace}, &out); err != nil {
 		return "", err
 	}
 	return string(out.Output), nil

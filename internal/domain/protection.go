@@ -84,6 +84,11 @@ type CloudRemote struct {
 	Region    string            `json:"region,omitempty"`
 	HasSecret bool              `json:"hasSecret,omitempty"`
 	Options   map[string]string `json:"options,omitempty"`
+	// SecretsSet names the stored secret fields (never their values).
+	SecretsSet []string `json:"secretsSet,omitempty"`
+	// Managed is true for the remote types the page can edit; others came
+	// from `rclone config` and can only be tested, used and removed.
+	Managed bool `json:"managed,omitempty"`
 }
 
 // RemoteMount is an SMB share or NFS export from another server mounted locally.

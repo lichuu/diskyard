@@ -1,0 +1,293 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/jobs"
+	"diskyard/internal/store"
+)
+
+// jobUpdateBody is an edit of a job. Leaving secret empty keeps the stored
+// one; repoCredentials left empty keep theirs.
+type jobUpdateBody struct {
+	Name                 string            `json:"name"`
+	Kind                 string            `json:"kind,omitempty" doc:"Optional; must equal the job's kind"`
+	Schedule             string            `json:"schedule,omitempty"`
+	Enabled              *bool             `json:"enabled,omitempty" doc:"Omit to keep the job's current state"`
+	Spec                 json.RawMessage   `json:"spec"`
+	Secret               string            `json:"secret,omitempty" doc:"New password or key; empty keeps the stored one"`
+	ClearSecret          bool              `json:"clearSecret,omitempty"`
+	RepoCredentials      map[string]string `json:"repoCredentials,omitempty" doc:"Storage credentials of the job's repository by variable name; an empty value keeps the stored one"`
+	ClearRepoCredentials []string          `json:"clearRepoCredentials,omitempty"`
+}
+
+func jobErr(err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return huma.Error404NotFound("job not found")
+	case errors.Is(err, jobs.ErrJobRunning):
+		return huma.Error409Conflict(err.Error())
+	case jobs.IsInvalid(err):
+		return huma.Error400BadRequest(err.Error())
+	}
+	return huma.Error500InternalServerError(err.Error())
+}
+
+type schedulePreview struct {
+	Valid    bool     `json:"valid"`
+	Error    string   `json:"error,omitempty"`
+	Next     []string `json:"next" doc:"The next run times, RFC 3339 in the server's time zone"`
+	TimeZone string   `json:"timeZone"`
+}
+
+type repoCredentialsView struct {
+	Tool        string                    `json:"tool"`
+	Repo        string                    `json:"repo"`
+	Backend     string                    `json:"backend"`
+	PasswordSet bool                      `json:"passwordSet"`
+	Fields      []domain.CredentialStatus `json:"fields"`
+}
+
+func (s *Server) repoCredentialsView(ctx context.Context, tool, repo string) (repoCredentialsView, error) {
+	fields, err := jobs.RepoCredentialStatus(ctx, s.Store, tool, repo)
+	if err != nil {
+		return repoCredentialsView{}, err
+	}
+	v := repoCredentialsView{Tool: tool, Repo: repo, Backend: domain.RepoBackend(tool, repo), Fields: fields}
+	if tool == "restic" {
+		v.PasswordSet = s.resticPasswordForRepo(ctx, repo) != ""
+	}
+	return v, nil
+}
+
+func (s *Server) registerJobEditOps(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "updateJob",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/jobs/{id}",
+		Summary:     "Edit a job: every setting, the schedule, and separately its secret. The job keeps its ID.",
+		Description: "A change to what a run does (spec, secret, credentials) is refused with 409 while the job runs; name, schedule and enabled can change at any time.",
+		Tags:        []string{"Jobs"},
+	}, func(ctx context.Context, in *struct {
+		ID   string `path:"id"`
+		Body jobUpdateBody
+	}) (*struct{ Body domain.Job }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		b := in.Body
+		cur, err := s.Store.GetJob(ctx, in.ID)
+		if err != nil {
+			return nil, jobErr(err)
+		}
+		enabled := cur.Enabled
+		if b.Enabled != nil {
+			enabled = *b.Enabled
+		}
+		j, err := s.Jobs.UpdateJob(ctx, in.ID, jobs.JobChange{
+			Name: b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: enabled, Spec: b.Spec,
+			Secret: b.Secret, ClearSecret: b.ClearSecret,
+			RepoCredentials: b.RepoCredentials, ClearRepoCredentials: b.ClearRepoCredentials,
+		})
+		if err != nil {
+			s.audit(ctx, p, "job.update", in.ID, "error", err.Error())
+			return nil, jobErr(err)
+		}
+		s.audit(ctx, p, "job.update", j.Name, "ok", j.Kind)
+		s.Events.Publish("jobs")
+		return &struct{ Body domain.Job }{Body: j}, nil
+	})
+
+	for _, op := range []struct {
+		path, id, summary string
+		enabled           bool
+	}{
+		{"/api/v1/jobs/{id}/pause", "pauseJob", "Pause a job's schedule (a run in progress continues)", false},
+		{"/api/v1/jobs/{id}/resume", "resumeJob", "Resume a paused job's schedule", true},
+	} {
+		huma.Register(api, huma.Operation{
+			OperationID: op.id,
+			Method:      http.MethodPost,
+			Path:        op.path,
+			Summary:     op.summary,
+			Tags:        []string{"Jobs"},
+		}, func(ctx context.Context, in *struct {
+			ID string `path:"id"`
+		}) (*struct{ Body domain.Job }, error) {
+			p, err := requireScope(ctx, "jobs:run")
+			if err != nil {
+				return nil, err
+			}
+			j, err := s.Jobs.SetEnabled(ctx, in.ID, op.enabled)
+			if err != nil {
+				return nil, jobErr(err)
+			}
+			action := "job.pause"
+			if op.enabled {
+				action = "job.resume"
+			}
+			s.audit(ctx, p, action, j.Name, "ok", "")
+			s.Events.Publish("jobs")
+			return &struct{ Body domain.Job }{Body: j}, nil
+		})
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listJobRuns",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/jobs/{id}/runs",
+		Summary:     "A job's own run history, newest first",
+		Tags:        []string{"Jobs"},
+	}, func(ctx context.Context, in *struct {
+		ID    string `path:"id"`
+		Limit int    `query:"limit" default:"20" minimum:"1" maximum:"100"`
+	}) (*struct {
+		Body struct {
+			Runs []domain.JobRun `json:"runs"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		if _, err := s.Store.GetJob(ctx, in.ID); err != nil {
+			return nil, jobErr(err)
+		}
+		runs, err := s.Store.ListJobRuns(ctx, in.ID, in.Limit)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				Runs []domain.JobRun `json:"runs"`
+			}
+		}{}
+		if runs == nil {
+			runs = []domain.JobRun{}
+		}
+		out.Body.Runs = runs
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "previewSchedule",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/schedule/preview",
+		Summary:     "Check a cron schedule and list its next run times",
+		Tags:        []string{"Jobs"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Schedule string `json:"schedule"`
+			Count    int    `json:"count,omitempty" minimum:"0" maximum:"10"`
+		}
+	}) (*struct{ Body schedulePreview }, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		n := in.Body.Count
+		if n == 0 {
+			n = 3
+		}
+		now := time.Now()
+		zone, _ := now.Zone()
+		out := schedulePreview{Valid: true, Next: []string{}, TimeZone: zone}
+		times, err := jobs.NextRuns(in.Body.Schedule, now, n)
+		if err != nil {
+			out.Valid = false
+			out.Error = strings.TrimPrefix(err.Error(), "expected exactly 5 fields, found ")
+			if out.Error != err.Error() {
+				out.Error = "A schedule has 5 fields (minute hour day-of-month month day-of-week); found " + out.Error
+			}
+		}
+		for _, t := range times {
+			out.Next = append(out.Next, t.Format(time.RFC3339))
+		}
+		return &struct{ Body schedulePreview }{Body: out}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "getRepoCredentials",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/backups/credentials",
+		Summary:     "Which storage credentials a backup repository takes and which are stored (never their values)",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Tool string `query:"tool" default:"restic" enum:"restic,borg,kopia,pbs"`
+		Repo string `query:"repo" required:"true"`
+	}) (*struct{ Body repoCredentialsView }, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		v, err := s.repoCredentialsView(ctx, in.Tool, strings.TrimSpace(in.Repo))
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return &struct{ Body repoCredentialsView }{Body: v}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "setRepoCredentials",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/backups/credentials",
+		Summary:     "Store a backup repository's password and storage credentials",
+		Description: "A credential left empty keeps its stored value; list a key in clear to remove it. Values are encrypted at rest and only ever given to the backup tool run for this repository.",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Tool        string            `json:"tool,omitempty" enum:"restic,borg,kopia,pbs"`
+			Repo        string            `json:"repo"`
+			Password    string            `json:"password,omitempty" doc:"restic only: the repository password"`
+			Credentials map[string]string `json:"credentials,omitempty"`
+			Clear       []string          `json:"clear,omitempty"`
+		}
+	}) (*struct{ Body repoCredentialsView }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		tool := in.Body.Tool
+		if tool == "" {
+			tool = "restic"
+		}
+		repo := strings.TrimSpace(in.Body.Repo)
+		if repo == "" {
+			return nil, huma.Error400BadRequest("repository is required")
+		}
+		if in.Body.Password != "" {
+			if tool != "restic" {
+				return nil, huma.Error400BadRequest("set the password of a " + tool + " repository on its job")
+			}
+			if err := s.Store.PutSecret(ctx, "restic:"+repo, []byte(in.Body.Password)); err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+		}
+		if err := jobs.SaveRepoCredentials(ctx, s.Store, tool, repo, in.Body.Credentials, in.Body.Clear); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "backup.credentials", redactRepoForAudit(repo), "ok", tool)
+		v, err := s.repoCredentialsView(ctx, tool, repo)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return &struct{ Body repoCredentialsView }{Body: v}, nil
+	})
+}
+
+// redactRepoForAudit drops user:password@ from a repository URL.
+func redactRepoForAudit(repo string) string {
+	if i := strings.Index(repo, "://"); i >= 0 {
+		rest := repo[i+3:]
+		if at := strings.Index(rest, "@"); at >= 0 && !strings.Contains(rest[:at], "/") {
+			return repo[:i+3] + "***@" + rest[at+1:]
+		}
+	}
+	return repo
+}

@@ -409,6 +409,9 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 	if err := st.PutSecret(ctx, "job:watch1:secret", []byte(secretVal)); err != nil {
 		t.Fatalf("put secret: %v", err)
 	}
+	if err := SaveRepoCredentials(ctx, st, "restic", "s3:backups.example.com/nas", map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "aws-secret-key"}, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 
@@ -440,8 +443,28 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 		if !slices.Contains(gotEnv, "RESTIC_PASSWORD="+secretVal) {
 			t.Fatalf("expected RESTIC_PASSWORD in env, got %v", gotEnv)
 		}
+		if !slices.Contains(gotEnv, "AWS_SECRET_ACCESS_KEY=aws-secret-key") {
+			t.Fatalf("expected the stored S3 key in env, got %v", gotEnv)
+		}
 		if strings.Contains(logBuf.String(), secretVal) {
 			t.Fatalf("secret leaked into job log: %s", logBuf.String())
+		}
+	})
+
+	t.Run("missing_inputs_are_named", func(t *testing.T) {
+		drv := &backupWatchDriver{store: st, now: func() time.Time { return now },
+			runCmd: func(context.Context, string, []string, []string) ([]byte, error) {
+				t.Fatal("the tool ran without its inputs")
+				return nil, nil
+			}}
+		for spec, want := range map[string]string{
+			`{"tool":"restic","repo":"/mnt/no-password"}`:                                           "repository password not set",
+			`{"tool":"restic","repo":"b2:bucket:nas","secretName":"job:watch1:secret"}`:            "Application key ID (keyID), Application key not set",
+			`{"tool":"restic","repo":"s3:other.example.com/x","secretName":"job:watch1:secret"}`:   "Access key ID, Secret access key not set",
+		} {
+			if _, err := drv.Run(ctx, "watch1", json.RawMessage(spec), io.Discard); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: err=%v, want %q", spec, err, want)
+			}
 		}
 	})
 
@@ -454,7 +477,7 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 			},
 		}
 		var logBuf bytes.Buffer
-		_, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"restic","repo":"/mnt/restic","maxAgeHours":24}`), &logBuf)
+		_, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"restic","repo":"/mnt/restic","maxAgeHours":24,"secretName":"job:watch1:secret"}`), &logBuf)
 		if err == nil || !strings.Contains(err.Error(), "restic backup overdue") {
 			t.Fatalf("expected restic overdue error, got %v", err)
 		}
@@ -585,7 +608,8 @@ type watchHostSpy struct {
 	calls               int
 }
 
-func (h *watchHostSpy) WatchExternalBackup(_ context.Context, tool, repo, password string) (string, error) {
+func (h *watchHostSpy) WatchExternalBackup(_ context.Context, tool, repo string, creds domain.RepoCredentials, _ string) (string, error) {
+	password := creds.Password
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.calls++
@@ -652,7 +676,7 @@ func TestBackupWatchDelegatesToHost(t *testing.T) {
 		host := &watchHostSpy{MockHost: driver.NewMock(), out: `[{"id":"r1","time":"` + time.Now().UTC().Add(-time.Hour).Format(time.RFC3339) + `"}]`}
 		eng := NewEngine(st, host, nil)
 		job := domain.Job{ID: "hw-eng", Name: "watch via agent", Kind: "backup.watch", Enabled: true,
-			Spec: json.RawMessage(`{"tool":"restic","repo":"/srv/backups/restic"}`)}
+			Spec: json.RawMessage(`{"tool":"restic","repo":"/srv/backups/restic","secretName":"job:hw1:secret"}`)}
 		if err := st.UpsertJob(ctx, job); err != nil {
 			t.Fatal(err)
 		}

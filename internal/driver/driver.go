@@ -51,7 +51,10 @@ type Host interface {
 
 	// Phase 2: Cloud Remotes & Mirrors (rclone — full UI remote management)
 	ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote, error)
-	SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error
+	// SaveCloudRemote creates or edits a remote of a type the page manages
+	// (domain.CloudProviderFields). A secret field absent from secrets keeps
+	// its stored value.
+	SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secrets map[string]string) error
 	DeleteCloudRemote(ctx context.Context, name string) error
 	RunCloudMirror(ctx context.Context, req domain.CloudMirrorRequest, logOut io.Writer) (string, error)
 
@@ -59,12 +62,22 @@ type Host interface {
 	// there: it exists, holds something, and the filesystem it should be on
 	// is mounted. It changes nothing.
 	InspectSource(ctx context.Context, path string) (domain.SourceState, error)
+	// TestCloudRemote runs a cheap real call (rclone lsd) against a saved
+	// remote and returns rclone's error when it fails.
+	TestCloudRemote(ctx context.Context, name string) (string, error)
+	// ListImportableRemotes lists the remotes in root's own rclone config
+	// (made with `rclone config`, e.g. OAuth providers), without secrets.
+	ListImportableRemotes(ctx context.Context) ([]domain.CloudRemote, error)
+	// ImportCloudRemotes copies the named remotes, and the remotes they wrap,
+	// from root's rclone config into Diskyard's; it never replaces one
+	// Diskyard already has. It returns the names copied.
+	ImportCloudRemotes(ctx context.Context, names []string) ([]string, error)
 
 	// Phase 2: Backups & Side-by-Side Restore (restic)
 	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
-	RunResticBackup(ctx context.Context, jobID, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
-	ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error)
-	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error)
+	RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
+	ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error)
+	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error)
 
 	// Backup verification & external backup freshness (run as root so
 	// root-owned 0700 local repositories are readable).
@@ -72,10 +85,11 @@ type Host interface {
 	// and, when verifyRandomFile is set, test-restores one random file of at
 	// most maxSampleMB from the latest snapshot into a private temp directory
 	// and checks its size and SHA-256. Bounded only by ctx.
-	VerifyResticBackup(ctx context.Context, repo, password, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
+	VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
 	// WatchExternalBackup lists snapshots of an external restic, borg, kopia
-	// or pbs repository and returns the tool's raw JSON output.
-	WatchExternalBackup(ctx context.Context, tool, repo, password string) (string, error)
+	// or pbs repository and returns the tool's raw JSON output. namespace is
+	// a Proxmox Backup Server namespace ("" for the root namespace).
+	WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error)
 
 	// Phase 2: Snapshot Replication (ZFS / Btrfs send|recv)
 	// jobID names the job's own repl-<jobID>-<time> snapshots, the only ones it removes.

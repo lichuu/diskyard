@@ -205,7 +205,7 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	if err != nil {
 		return "", err
 	}
-	sum, err := d.host.RunResticBackup(ctx, jobID, s.Repo, pw, s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
+	sum, err := d.host.RunResticBackup(ctx, jobID, s.Repo, RepoCredentials(ctx, d.store, "restic", s.Repo, pw), s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
 	if err != nil {
 		return "", err
 	}

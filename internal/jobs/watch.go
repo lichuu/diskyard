@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
@@ -26,6 +27,13 @@ type backupWatchSpec struct {
 	Repo        string `json:"repo"`
 	MaxAgeHours int    `json:"maxAgeHours,omitempty"`
 	SecretName  string `json:"secretName,omitempty"`
+	// Host counts only snapshots made on this host (restic, Kopia), for a
+	// repository several machines share.
+	Host string `json:"host,omitempty"`
+	// Namespace is the Proxmox Backup Server namespace to look in.
+	Namespace string `json:"namespace,omitempty"`
+	// BackupID counts only one PBS backup group, as type/id (host/nas, vm/101).
+	BackupID string `json:"backupId,omitempty"`
 }
 
 // backupWatchDriver executes read-only snapshot freshness checks against
@@ -67,6 +75,15 @@ func (d *backupWatchDriver) Validate(spec json.RawMessage) error {
 	if s.MaxAgeHours < 0 {
 		return errors.New("backup.watch maxAgeHours cannot be negative")
 	}
+	if s.Host != "" && (s.Tool != "restic" && s.Tool != "kopia" || !domain.WatchHostRe.MatchString(s.Host)) {
+		return errors.New("backup.watch host filter applies to restic and kopia and must be a host name")
+	}
+	if s.Namespace != "" && (s.Tool != "pbs" || !domain.PBSNamespaceRe.MatchString(s.Namespace)) {
+		return errors.New("backup.watch namespace applies to pbs and must be names separated by '/'")
+	}
+	if s.BackupID != "" && (s.Tool != "pbs" || !domain.PBSBackupIDRe.MatchString(s.BackupID)) {
+		return errors.New("backup.watch backupId applies to pbs and must be type/id, such as host/nas or vm/101")
+	}
 	return validateRepoSecretName("backup.watch", s.SecretName)
 }
 
@@ -92,6 +109,17 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	}
 	if secret == "" && s.Tool == "restic" {
 		secret = resticRepoPassword(ctx, d.store, "", repo, "")
+	}
+	creds := RepoCredentials(ctx, d.store, s.Tool, repo, secret)
+	if err := missingWatchInputs(s.Tool, repo, creds); err != nil {
+		return "", err
+	}
+	secrets := credentialSecrets(creds, s.Tool, repo)
+	clean := func(text string) string {
+		for _, v := range secrets {
+			text = sanitizeSecret(text, v)
+		}
+		return redactRepo(text)
 	}
 
 	var (
@@ -145,19 +173,29 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	var err error
 	if d.host != nil {
 		var out string
-		out, err = d.host.WatchExternalBackup(ctx, s.Tool, repo, secret)
+		out, err = d.host.WatchExternalBackup(ctx, s.Tool, repo, creds, s.Namespace)
 		raw = []byte(out)
 	} else {
 		runner := d.runCmd
 		if runner == nil {
 			runner = execWatchTool
 		}
-		raw, err = runner(ctx, binary, args, extraEnv)
+		if s.Namespace != "" {
+			args = append(args, "--ns", s.Namespace)
+		}
+		raw, err = runner(ctx, binary, args, append(extraEnv, plainCredentialEnv(creds)...))
 	}
 	if err != nil {
-		err = errors.New(redactRepo(sanitizeSecret(err.Error(), secret)))
+		err = errors.New(clean(err.Error()))
 		_, _ = fmt.Fprintf(logOut, "Command %s failed: %v\n", binary, err)
 		return "", err
+	}
+	if s.Host != "" || s.BackupID != "" {
+		if raw, err = filterWatchSnapshots(s.Tool, raw, s.Host, s.BackupID); err != nil {
+			_, _ = fmt.Fprintf(logOut, "Failed to parse %s output: %v\n", s.Tool, err)
+			return "", err
+		}
+		_, _ = fmt.Fprintf(logOut, "Counting only snapshots of %s\n", strings.TrimSpace(s.Host+" "+s.BackupID))
 	}
 
 	newest, count, err := parseFn(raw)
@@ -411,4 +449,48 @@ func execWatchTool(ctx context.Context, binary string, args []string, extraEnv [
 		return nil, fmt.Errorf("%s exited with error: %w", binary, err)
 	}
 	return stdout.Bytes(), nil
+}
+
+// filterWatchSnapshots keeps the snapshots of one host (restic, Kopia) or
+// one PBS backup group, so a repository shared by several machines is
+// judged by this one's backups only.
+func filterWatchSnapshots(tool string, raw []byte, host, backupID string) ([]byte, error) {
+	var list []map[string]any
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("parse %s snapshots JSON: %w", tool, err)
+	}
+	str := func(v any) string { s, _ := v.(string); return s }
+	kept := make([]map[string]any, 0, len(list))
+	for _, sn := range list {
+		ok := true
+		switch tool {
+		case "restic":
+			ok = host == "" || strings.EqualFold(str(sn["hostname"]), host)
+		case "kopia":
+			src, _ := sn["source"].(map[string]any)
+			ok = host == "" || strings.EqualFold(str(src["host"]), host)
+		case "pbs":
+			ok = backupID == "" || str(sn["backup-type"])+"/"+str(sn["backup-id"]) == backupID
+		}
+		if ok {
+			kept = append(kept, sn)
+		}
+	}
+	return json.Marshal(kept)
+}
+
+// missingWatchInputs names what a watch needs and does not have, instead
+// of letting the tool fail with its own message (or prompt for input).
+// Borg and Kopia repositories can be unencrypted or keep their password
+// in their own config, so only restic's password is always required.
+func missingWatchInputs(tool, repo string, creds domain.RepoCredentials) error {
+	var missing []string
+	if tool == "restic" && creds.Password == "" {
+		missing = append(missing, "repository password")
+	}
+	missing = append(missing, domain.MissingRequiredCredentials(tool, repo, creds.Env)...)
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("cannot check %s repository %s: %s not set (Protection -> the job's Edit, or Backups -> Storage credentials)", tool, redactRepo(repo), strings.Join(missing, ", "))
 }

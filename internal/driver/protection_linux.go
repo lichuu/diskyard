@@ -742,31 +742,10 @@ func zfsDatasetForPath(ctx context.Context, path string) (string, error) {
 
 // --- Phase 2: Cloud Remotes & Mirrors (rclone managed cleanly via diskyard) ---
 
-const rcloneConfigPath = "/etc/diskyard/rclone.conf"
+const rcloneConfigPath = RcloneConfigPath
 
 func (h *LinuxHost) ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote, error) {
-	if findTool("rclone") == "" || !fileExists(rcloneConfigPath) {
-		return []domain.CloudRemote{}, nil
-	}
-	out, _, code, err := runTool(ctx, "rclone", []string{"config", "dump", "--config", rcloneConfigPath}, "")
-	if err != nil || code != 0 {
-		return []domain.CloudRemote{}, nil
-	}
-	var dump map[string]map[string]string
-	if err := json.Unmarshal([]byte(out), &dump); err != nil {
-		return nil, err
-	}
-	res := make([]domain.CloudRemote, 0, len(dump))
-	for name, kv := range dump {
-		res = append(res, domain.CloudRemote{
-			Name:      name,
-			Provider:  kv["type"],
-			Endpoint:  kv["endpoint"],
-			Region:    kv["region"],
-			HasSecret: kv["secret_access_key"] != "" || kv["key"] != "" || kv["pass"] != "",
-		})
-	}
-	return res, nil
+	return ReadRcloneRemotes(rcloneConfigPath)
 }
 
 var (
@@ -780,35 +759,6 @@ var (
 	mountIDRe       = regexp.MustCompile(`^[0-9]{1,7}$`)
 	mountModeRe     = regexp.MustCompile(`^0[0-7]{3}$`)
 	mountDomainRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
-	cloudOptionKeys = map[string]bool{
-		"provider":            true,
-		"access_key_id":       true,
-		"account":             true,
-		"endpoint":            true,
-		"region":              true,
-		"acl":                 true,
-		"storage_class":       true,
-		"location_constraint": true,
-		"force_path_style":    true,
-		"host":                true,
-		"port":                true,
-		"user":                true,
-		"url":                 true,
-		"vendor":              true,
-		"bearer_token":        true,
-		"bucket":              true,
-		"hard_delete":         true,
-		"chunk_size":          true,
-		"upload_cutoff":       true,
-		"no_check_bucket":     true,
-	}
-	cloudProviders = map[string]bool{
-		"s3":     true,
-		"b2":     true,
-		"sftp":   true,
-		"webdav": true,
-		"local":  true,
-	}
 	safeMountFlags = map[string]bool{
 		"ro": true, "rw": true, "soft": true, "hard": true,
 		"noatime": true, "nodiratime": true, "relatime": true,
@@ -849,34 +799,6 @@ func ValidateZFSDataset(ds string) error {
 	if ds == "" || strings.HasPrefix(ds, "-") || strings.HasPrefix(ds, "/") || strings.HasSuffix(ds, "/") ||
 		strings.Contains(ds, "..") || strings.Contains(ds, "//") || !zfsDatasetRe.MatchString(ds) {
 		return fmt.Errorf("invalid ZFS dataset %q", ds)
-	}
-	return nil
-}
-
-// ValidateCloudRemote validates rclone remote provider and option keys/values
-// against a strict allowlist to block arbitrary rclone flags or command execution.
-func ValidateCloudRemote(remote domain.CloudRemote) error {
-	if !domain.RemoteNameRe.MatchString(remote.Name) {
-		return fmt.Errorf("invalid remote name %q", remote.Name)
-	}
-	if !cloudProviders[remote.Provider] {
-		return fmt.Errorf("unsupported cloud provider %q", remote.Provider)
-	}
-	for label, val := range map[string]string{"endpoint": remote.Endpoint, "region": remote.Region, "bucket": remote.Bucket} {
-		if val == "" {
-			continue
-		}
-		if strings.HasPrefix(val, "-") || strings.ContainsAny(val, "\x00\r\n") {
-			return fmt.Errorf("invalid cloud remote %s %q", label, val)
-		}
-	}
-	for k, v := range remote.Options {
-		if !cloudOptionKeys[k] {
-			return fmt.Errorf("disallowed cloud remote option %q", k)
-		}
-		if strings.HasPrefix(v, "-") || strings.ContainsAny(v, "\x00\r\n") {
-			return fmt.Errorf("invalid value for cloud remote option %q", k)
-		}
 	}
 	return nil
 }
@@ -965,57 +887,82 @@ func ValidateMountOptions(proto, raw string) ([]string, error) {
 	return out, nil
 }
 
-func (h *LinuxHost) SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error {
-	if err := ValidateCloudRemote(remote); err != nil {
-		return err
-	}
-	if strings.ContainsAny(secret, "\x00\r\n") {
-		return errors.New("cloud remote secret must not contain control characters")
-	}
-	if findTool("rclone") == "" {
-		return errors.New("rclone is not installed")
-	}
-	_ = os.MkdirAll(filepath.Dir(rcloneConfigPath), 0o700)
-	args := []string{"config", "create", "--config", rcloneConfigPath, remote.Name, remote.Provider}
-	if remote.Endpoint != "" {
-		args = append(args, "endpoint="+remote.Endpoint)
-	}
-	if remote.Region != "" {
-		args = append(args, "region="+remote.Region)
-	}
-	for k, v := range remote.Options {
-		args = append(args, k+"="+v)
-	}
-	if secret != "" {
-		switch remote.Provider {
-		case "s3":
-			args = append(args, "secret_access_key="+secret)
-		case "b2":
-			args = append(args, "key="+secret)
-		default:
-			args = append(args, "pass="+secret)
-		}
-	}
-	_, stderr, code, err := runTool(ctx, "rclone", args, "")
-	if err != nil || code != 0 {
-		return fmt.Errorf("rclone config create: %s %v", strings.TrimSpace(stderr), err)
-	}
-	_ = os.Chmod(rcloneConfigPath, 0o600)
-	return nil
+func (h *LinuxHost) SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secrets map[string]string) error {
+	return saveManagedRemote(rcloneConfigPath, remote, secrets)
 }
 
 func (h *LinuxHost) DeleteCloudRemote(ctx context.Context, name string) error {
 	if !domain.RemoteNameRe.MatchString(name) {
 		return fmt.Errorf("invalid remote name %q", name)
 	}
+	return deleteRcloneRemote(rcloneConfigPath, name)
+}
+
+// TestCloudRemote lists the top level of a saved remote, the cheapest call
+// that needs working credentials, and returns rclone's own error.
+func (h *LinuxHost) TestCloudRemote(ctx context.Context, name string) (string, error) {
+	if !domain.RemoteNameRe.MatchString(name) {
+		return "", fmt.Errorf("invalid remote name %q", name)
+	}
 	if findTool("rclone") == "" {
-		return errors.New("rclone is not installed")
+		return "", errors.New("rclone is not installed")
 	}
-	_, stderr, code, err := runTool(ctx, "rclone", []string{"config", "delete", "--config", rcloneConfigPath, name}, "")
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	args := []string{"lsd", "--config", rcloneConfigPath, "--max-depth", "1",
+		"--contimeout", "20s", "--timeout", "40s", "--retries", "1", "--low-level-retries", "2", name + ":"}
+	out, stderr, code, err := runTool(ctx, "rclone", args, "")
 	if err != nil || code != 0 {
-		return fmt.Errorf("rclone config delete: %s %v", strings.TrimSpace(stderr), err)
+		msg := strings.TrimSpace(stderr)
+		if msg == "" && err != nil {
+			msg = err.Error()
+		}
+		if len(msg) > 2000 {
+			msg = msg[len(msg)-2000:]
+		}
+		return "", fmt.Errorf("rclone could not reach %s: %s", name, msg)
 	}
-	return nil
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return fmt.Sprintf("Connected to %s: %d folder(s) or bucket(s) at the top level.", name, n), nil
+}
+
+func (h *LinuxHost) ListImportableRemotes(ctx context.Context) ([]domain.CloudRemote, error) {
+	src := rootRcloneConfig()
+	if src == "" {
+		return []domain.CloudRemote{}, nil
+	}
+	all, err := ReadRcloneRemotes(src)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", src, err)
+	}
+	have, err := ReadRcloneRemotes(rcloneConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	taken := map[string]bool{}
+	for _, r := range have {
+		taken[r.Name] = true
+	}
+	out := make([]domain.CloudRemote, 0, len(all))
+	for _, r := range all {
+		if !taken[r.Name] {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (h *LinuxHost) ImportCloudRemotes(ctx context.Context, names []string) ([]string, error) {
+	src := rootRcloneConfig()
+	if src == "" {
+		return nil, fmt.Errorf("root has no rclone config (looked in %s)", strings.Join(RootRcloneConfigPaths, ", "))
+	}
+	return ImportRcloneRemotes(src, rcloneConfigPath, names)
 }
 
 // RunCloudMirror copies the share to the remote. Copy mode (the default)
@@ -1071,14 +1018,23 @@ func resticJobTag(jobID string) string {
 	return "diskyard-job:" + jobID
 }
 
-func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
 	p := findTool("restic")
 	if p == "" {
 		return "", errors.New("restic is not installed")
 	}
+	sess, err := newToolSession("restic", repo, creds)
+	if err != nil {
+		return "", err
+	}
+	defer sess.close()
+	if logOut == nil {
+		logOut = io.Discard
+	}
+	logOut = &maskingWriter{w: logOut, mask: sess.mask}
 	tag := resticJobTag(jobID)
-	env := []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "RESTIC_REPOSITORY=" + repo, "RESTIC_PASSWORD=" + password}
-	args := append([]string{"backup", "--tag", tag}, paths...)
+	env := sess.env
+	args := append(append(append([]string{}, sess.args...), "backup", "--tag", tag), paths...)
 	cmd := exec.CommandContext(ctx, p, args...)
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logOut, logOut
@@ -1087,7 +1043,7 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo, password s
 	}
 	if keepDaily > 0 || keepWeekly > 0 {
 		// Strictly scope retention to THIS job's tag so snapshots from other jobs or tools are never deleted.
-		fargs := []string{"forget", "--prune", "--tag", tag, "--group-by", "host,tags"}
+		fargs := append(append([]string{}, sess.args...), "forget", "--prune", "--tag", tag, "--group-by", "host,tags")
 		if keepDaily > 0 {
 			fargs = append(fargs, "--keep-daily", strconv.Itoa(keepDaily))
 		}
@@ -1104,16 +1060,23 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo, password s
 	return fmt.Sprintf("Backed up %d path(s) to %s (tag %s)", len(paths), repo, tag), nil
 }
 
-func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error) {
+func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
 	p := findTool("restic")
 	if p == "" {
 		return []domain.BackupSnapshot{}, nil
 	}
-	cmd := exec.CommandContext(ctx, p, "snapshots", "--json")
-	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "RESTIC_REPOSITORY=" + repo, "RESTIC_PASSWORD=" + password}
+	sess, err := newToolSession("restic", repo, creds)
+	if err != nil {
+		return nil, err
+	}
+	defer sess.close()
+	cmd := exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), "snapshots", "--json")...)
+	cmd.Env = sess.env
+	var stderr tailBuffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("restic snapshots: %w", err)
+		return nil, fmt.Errorf("restic snapshots: %w: %s", err, sess.mask(stderr.String()))
 	}
 	var raw []struct {
 		ShortID  string   `json:"short_id"`
@@ -1136,7 +1099,7 @@ func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo, password stri
 	return res, nil
 }
 
-func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error) {
+func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
 	if err := domain.ValidateAbsPath(req.TargetDir); err != nil {
 		return "", err
 	}
@@ -1144,6 +1107,11 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if p == "" {
 		return "", errors.New("restic is not installed")
 	}
+	sess, err := newToolSession("restic", req.Repo, creds)
+	if err != nil {
+		return "", err
+	}
+	defer sess.close()
 	if err := os.MkdirAll(req.TargetDir, 0o755); err != nil {
 		return "", err
 	}
@@ -1152,20 +1120,20 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if err != nil {
 		return "", err
 	}
-	args := []string{"restore", req.SnapshotID, "--target", safeTarget}
+	args := append(append([]string{}, sess.args...), "restore", req.SnapshotID, "--target", safeTarget)
 	if req.Include != "" {
 		args = append(args, "--include", req.Include)
 	}
 	cmd := exec.CommandContext(ctx, p, args...)
-	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "RESTIC_REPOSITORY=" + req.Repo, "RESTIC_PASSWORD=" + password}
+	cmd.Env = sess.env
 	var tail tailBuffer
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	out := io.MultiWriter(logOut, &tail)
+	out := &maskingWriter{w: io.MultiWriter(logOut, &tail), mask: sess.mask}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("restic restore failed: %w: %s", err, tail.String())
+		return "", fmt.Errorf("restic restore failed: %w: %s", err, sess.mask(tail.String()))
 	}
 	return "Restored snapshot " + req.SnapshotID + " into " + safeTarget, nil
 }
