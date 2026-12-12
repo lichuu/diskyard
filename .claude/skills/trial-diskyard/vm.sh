@@ -4,16 +4,23 @@
 # checks.sh in it as root, and destroys the VM.
 set -u
 id=$1; name=$2; img=$3; dir=/root/diskyard-trial/v2
-echo 1 > $dir/last-exit
+echo 1 > $dir/last-exit-$id
 cleanup() {
-  if [ "${DISKYARD_TRIAL_KEEP:-0}" = 1 ]; then echo "vm $id kept; destroy it with: qm stop $id; qm destroy $id --purge 1 --destroy-unreferenced-disks 1"; return; fi
-  qm stop $id --skiplock 1 >/dev/null 2>&1; qm destroy $id --purge 1 --destroy-unreferenced-disks 1 >/dev/null 2>&1
+  if [ "${DISKYARD_TRIAL_KEEP:-0}" = 1 ]; then echo "${rc:-1}" > "$dir/last-exit-$id"; echo "vm $id kept; destroy it with: qm stop $id; qm destroy $id --purge 1 --destroy-unreferenced-disks 1"; return; fi
+  if ! qm config "$id" | grep -Fxq "name: $name"; then echo "VM $id identity changed; refusing cleanup"; exit 1; fi
+  qm stop "$id" >/dev/null 2>&1
+  qm destroy "$id" --purge 1 --destroy-unreferenced-disks 1 || exit 1
   # The NVMe volumes aren't in the VM's config, so make sure they went too.
   for n in 8 9; do pvesm free local-lvm:vm-$id-disk-$n >/dev/null 2>&1; done
+  remaining=$(pvesm list local-lvm --vmid "$id") || exit 1
+  if grep -q "vm-$id-" <<<"$remaining"; then echo "VM $id disks remain"; exit 1; fi
   echo "vm $id destroyed"
+  echo "${rc:-1}" > "$dir/last-exit-$id"
 }
-trap cleanup EXIT
+volumes=$(pvesm list local-lvm --vmid "$id") || exit 1
+if grep -q "vm-$id-" <<<"$volumes"; then echo "VM $id has existing disks; refusing trial"; exit 1; fi
 qm create $id --name $name --memory ${DISKYARD_TRIAL_MEMORY:-2048} --cores 2 --cpu host --net0 virtio,bridge=vmbr0 --scsihw virtio-scsi-single --serial0 socket --vga serial0 --agent 1 --ostype l26 >/dev/null || exit 1
+trap cleanup EXIT
 qm importdisk $id $img local-lvm >/dev/null 2>&1 || { echo "import failed"; exit 1; }
 qm set $id --scsi0 local-lvm:vm-$id-disk-0,discard=on --ide2 local-lvm:cloudinit --boot order=scsi0 --ipconfig0 ip=dhcp --ciuser root --sshkeys /root/.ssh/id_rsa.pub --cicustom vendor=local:snippets/diskyard-trial.yaml >/dev/null || exit 1
 qm resize $id scsi0 +4G >/dev/null
@@ -46,5 +53,4 @@ scp $S -q $dir/diskyard $dir/diskyardd $dir/diskyardd.service $dir/diskyard-web.
 ssh $S root@$ip "bash /root/t/checks.sh"
 rc=$?
 echo "trial exit $rc"
-echo $rc > $dir/last-exit
 exit $rc

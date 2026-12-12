@@ -48,7 +48,7 @@ for os in "$@"; do
 	ssh -o BatchMode=yes "$host" "DISKYARD_TRIAL_MEMORY=${DISKYARD_TRIAL_MEMORY:-2048} DISKYARD_TRIAL_KEEP=${DISKYARD_TRIAL_KEEP:-0} bash $dir/v2/vm.sh $id diskyard-trial-$os $dir/$img" 2>&1 |
 		tee ".dev/trial-$os.log" |
 		grep -E '^===|^FAIL|^SKIP|^      |^trial exit|^vm [0-9]|no guest agent|import failed' || true
-	ssh -o BatchMode=yes "$host" "cat $dir/v2/last-exit" | grep -qx 0 || failed=1
+	ssh -o BatchMode=yes "$host" "cat $dir/v2/last-exit-$id" | grep -qx 0 || failed=1
 	echo "full log: .dev/trial-$os.log"
 done
 [ "$failed" -eq 0 ] && echo "##### every system passed" || { echo "##### FAILED"; exit 1; }
