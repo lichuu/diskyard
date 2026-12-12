@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"diskyard/internal/domain"
@@ -38,6 +39,9 @@ type LinuxHost struct {
 	plans    *storagePlans
 	inv      inventoryCache
 	snapraid snapRAIDStatusCache
+	opsFile  string
+	opsOnce  sync.Once
+	ops      *storageOperations
 }
 
 func NewLinux() *LinuxHost {
@@ -493,20 +497,6 @@ func (h *LinuxHost) InspectStorage(ctx context.Context) (domain.StorageReport, e
 
 func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
 	return h.plans.make(linuxStorageEnv{ctx: ctx}, req)
-}
-
-// ExecuteStoragePlan runs a confirmed plan, after checking that it is still
-// what the machine would be planned to do now. It returns when the work is
-// done (a scrub or check included) or ctx is cancelled, which stops it.
-func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {
-	plan, err := h.plans.take(linuxStorageEnv{ctx: ctx}, req)
-	if err != nil {
-		return err
-	}
-	if plan.Kind == "snapraid" {
-		defer h.snapraid.invalidate()
-	}
-	return runStoragePlan(ctx, plan, logOut)
 }
 
 // PruneRecycleBin removes files that have been inside <sharePath>/.recycle

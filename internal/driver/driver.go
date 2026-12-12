@@ -42,7 +42,21 @@ type Host interface {
 	// Real Storage Inspection + Plan-Preview-Execute (ZFS, Btrfs, mdadm, LVM, SMART)
 	InspectStorage(ctx context.Context) (domain.StorageReport, error)
 	PlanStorageOp(ctx context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error)
+	// ExecuteStoragePlan runs a confirmed plan and waits for it to end;
+	// cancelling ctx stops it. Jobs (scheduled scrubs and syncs) use it.
 	ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error
+	// StartStoragePlan starts a confirmed plan and returns at once: the
+	// operation runs in diskyardd, whatever happens to the caller. It is
+	// refused while another operation works on the same pool or disk.
+	StartStoragePlan(ctx context.Context, req domain.ExecutePlanRequest) (domain.StorageOperation, error)
+	// ListStorageOperations lists running and recent operations, newest
+	// first, without their output.
+	ListStorageOperations(ctx context.Context) ([]domain.StorageOperation, error)
+	// GetStorageOperation returns one operation with its output.
+	GetStorageOperation(ctx context.Context, id string) (domain.StorageOperation, error)
+	// StopStorageOperation stops a running operation (and what its step set
+	// going, such as a scrub) and returns it as it ended.
+	StopStorageOperation(ctx context.Context, id string) (domain.StorageOperation, error)
 
 	// Phase 2: Snapshots (ZFS & Btrfs)
 	ListSnapshots(ctx context.Context, shareName, sharePath string) ([]domain.Snapshot, error)

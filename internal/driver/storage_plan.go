@@ -98,6 +98,9 @@ type storageEnv interface {
 	Systemd() bool
 	MdadmConfPath() string
 	SnapRAIDSyncReady() error
+	// Activity is the scrub, resilver, resync or similar the pool is busy
+	// with now, nil when it is idle.
+	Activity(kind, pool string) *domain.PoolActivity
 }
 
 const (
@@ -195,6 +198,21 @@ func (s *storagePlans) make(env storageEnv, req domain.StorageOpRequest) (domain
 func (s *storagePlans) take(env storageEnv, req domain.ExecutePlanRequest) (domain.StoragePlan, error) {
 	sp, err := s.takeStored(env, req)
 	return sp.plan, err
+}
+
+// peek returns the request a confirmed plan was made from, without taking
+// the plan.
+func (s *storagePlans) peek(req domain.ExecutePlanRequest) (domain.StorageOpRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sp, ok := s.plans[req.PlanID]
+	if !ok {
+		return domain.StorageOpRequest{}, errors.New("storage plan not found or expired: plan it again")
+	}
+	if req.ConfirmPhrase != sp.plan.ConfirmPhrase {
+		return domain.StorageOpRequest{}, fmt.Errorf("confirmation phrase mismatch: type %q to proceed", sp.plan.ConfirmPhrase)
+	}
+	return sp.req, nil
 }
 
 func (s *storagePlans) takeStored(env storageEnv, req domain.ExecutePlanRequest) (storedPlan, error) {
@@ -1491,6 +1509,9 @@ func (b *planBuilder) scrub() error {
 	r := b.req
 	b.plan.Summary = fmt.Sprintf("Scrub %s pool %s and report what it finds", r.Kind, r.Pool)
 	b.plan.ConfirmPhrase = "scrub " + r.Pool
+	if a := b.env.Activity(r.Kind, r.Pool); a != nil {
+		return fmt.Errorf("pool %s is busy (%s): wait for it to finish before you scrub it", r.Pool, a.Label())
+	}
 	switch r.Kind {
 	case "zfs":
 		if _, ok := b.env.ZFSPool(r.Pool); !ok {

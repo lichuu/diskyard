@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -437,7 +436,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "execute_storage_plan", Description: "Execute a previously planned storage operation with mandatory confirmPhrase verification.", Scope: "storage:write",
+			Name: "execute_storage_plan", Description: "Start a previously planned storage operation, with mandatory confirmPhrase verification. It runs in the background; follow it with get_storage_operations. It is refused while another operation works on the same pool or disk.", Scope: "storage:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"planId", "confirmPhrase"}, "properties": map[string]any{
 				"planId":        map[string]any{"type": "string"},
 				"confirmPhrase": map[string]any{"type": "string"},
@@ -450,11 +449,42 @@ func (s *Server) baseTools() []toolDef {
 				if strings.TrimSpace(req.PlanID) == "" || strings.TrimSpace(req.ConfirmPhrase) == "" {
 					return nil, errors.New("planId and confirmPhrase are required")
 				}
-				var buf bytes.Buffer
-				if err := s.Host.ExecuteStoragePlan(ctx, req, &buf); err != nil {
+				op, err := s.Host.StartStoragePlan(ctx, req)
+				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"ok": true, "log": buf.String()}, nil
+				return map[string]any{"ok": true, "operation": op}, nil
+			},
+		},
+		{
+			Name: "get_storage_operations", Description: "List running and recent storage operations (scrub, sync, fix, rebuild, create, wipe) with status, progress and result; with id, one operation with its output.", Scope: "read",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var in struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal(args, &in)
+				if in.ID != "" {
+					return s.Host.GetStorageOperation(ctx, in.ID)
+				}
+				return s.Host.ListStorageOperations(ctx)
+			},
+		},
+		{
+			Name: "stop_storage_operation", Description: "Stop a running storage operation by id; a scrub or check it started is stopped too.", Scope: "storage:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
+				"id": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var in struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(args, &in); err != nil || in.ID == "" {
+					return nil, errors.New("id is required")
+				}
+				return s.Host.StopStorageOperation(ctx, in.ID)
 			},
 		},
 		{

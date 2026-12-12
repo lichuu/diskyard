@@ -292,7 +292,7 @@ func (m *MockHost) InspectStorage(_ context.Context) (domain.StorageReport, erro
 	disks, problems := mockDisks(m.tree, m.byID, m.smart, m.pools)
 	return domain.StorageReport{
 		Disks:     disks,
-		Pools:     append([]domain.Pool(nil), m.pools...),
+		Pools:     m.poolsLocked(),
 		Problems:  append([]string{}, problems...),
 		CheckedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil

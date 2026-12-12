@@ -345,6 +345,8 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 	// Old snapshots of the job itself, named as jobs named them before
 	// Previous Versions could list them, so that keepCount=2 has something
 	// to prune.
+	// A scrub or sync takes time on the demo machine too; keep it short here.
+	host.SetStorageOpTime(200 * time.Millisecond)
 	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "hourly-drv-snap-20260101-000000")
 	_, _ = host.CreateSnapshot(ctx, "media", "/srv/media", "hourly-drv-snap-20260101-010000")
 
@@ -398,7 +400,7 @@ func TestAllSevenBuiltInDrivers(t *testing.T) {
 				ID: "drv-scrub", Name: "ZFS Scrub Tank", Kind: "maint.scrub", Schedule: "0 4 * * 0", Enabled: true,
 				Spec: json.RawMessage(`{"kind":"zfs","pool":"tank"}`),
 			},
-			wantSummary: "Scrubbed zfs pool tank: no errors found",
+			wantSummary: "Scrubbed zfs pool tank: scrub repaired 0B with 0 errors",
 			wantLog:     "zpool scrub tank",
 		},
 		{

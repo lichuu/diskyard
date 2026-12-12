@@ -25,6 +25,7 @@ type fakeEnv struct {
 	missing  map[string]bool // tools that are not installed
 	exported []string
 	examine  map[string]string
+	busy     map[string]*domain.PoolActivity // kind:pool
 }
 
 const tb = int64(1_000_204_886_016)
@@ -90,6 +91,9 @@ func (e *fakeEnv) HasTool(t string) bool     { return !e.missing[t] }
 func (e *fakeEnv) Systemd() bool             { return true }
 func (e *fakeEnv) MdadmConfPath() string     { return "/etc/mdadm/mdadm.conf" }
 func (e *fakeEnv) SnapRAIDSyncReady() error  { return nil }
+func (e *fakeEnv) Activity(kind, pool string) *domain.PoolActivity {
+	return e.busy[kind+":"+pool]
+}
 
 func plan(t *testing.T, env storageEnv, req domain.StorageOpRequest) (domain.StoragePlan, error) {
 	t.Helper()
