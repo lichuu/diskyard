@@ -127,6 +127,9 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, huma.Error404NotFound("share history entry not found")
 			}
+			if errors.Is(err, store.ErrMigrationRequired) {
+				return nil, huma.Error409Conflict(err.Error())
+			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "share.rollback", saved.Name, "ok", fmt.Sprintf("history:%d->rev:%d", in.ID, saved.Revision))
@@ -205,6 +208,9 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		summary, err := s.Store.ImportConfigBundle(ctx, s.Host, bundle, p.Actor)
 		if err != nil {
 			s.audit(ctx, p, "config.import", "system", "error", err.Error())
+			if errors.Is(err, store.ErrMigrationRequired) {
+				return nil, huma.Error409Conflict(err.Error())
+			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if s.Jobs != nil {
