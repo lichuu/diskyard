@@ -38,7 +38,7 @@ func principalFrom(ctx context.Context) (auth.Principal, bool) {
 
 func (s *Server) tools() []toolDef {
 	base := s.baseTools()
-	return append(base, s.v1Tools(base)...)
+	return append(append(base, s.v1Tools(base)...), s.backupRestoreTools()...)
 }
 
 // callAPI performs one API request in-process as the calling principal and

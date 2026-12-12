@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -250,39 +249,8 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		return out, nil
 	})
 
-	huma.Register(api, huma.Operation{
-		OperationID: "restoreBackup",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/backups/restore",
-		Summary:     "Restore files from a restic snapshot side-by-side (never overwrites)",
-		Tags:        []string{"Protection"},
-	}, func(ctx context.Context, in *struct{ Body domain.BackupRestoreRequest }) (*struct {
-		Body struct {
-			Summary string `json:"summary"`
-			Log     string `json:"log"`
-		}
-	}, error) {
-		p, err := requireScope(ctx, "jobs:run")
-		if err != nil {
-			return nil, err
-		}
-		creds := jobs.RepoCredentials(ctx, s.Store, "restic", in.Body.Repo, s.resticPasswordForRepo(ctx, in.Body.Repo))
-		var buf bytes.Buffer
-		sum, err := s.Host.RestoreBackup(ctx, in.Body, creds, &buf)
-		if err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		s.audit(ctx, p, "backup.restore", in.Body.SnapshotID, "ok", sum)
-		out := &struct {
-			Body struct {
-				Summary string `json:"summary"`
-				Log     string `json:"log"`
-			}
-		}{}
-		out.Body.Summary = sum
-		out.Body.Log = buf.String()
-		return out, nil
-	})
+	// Restores run in the background from a backup job: see backup_restore.go.
+	s.registerBackupRestoreOps(api)
 
 	// --- Remote Mounts (SMB/NFS from other servers) ---
 	huma.Register(api, huma.Operation{

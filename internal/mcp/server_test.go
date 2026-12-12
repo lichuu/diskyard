@@ -576,13 +576,11 @@ func TestFullMCPToolParityAndConcurrency(t *testing.T) {
 		t.Fatalf("delete_cloud_remote: %+v", r)
 	}
 
-	// Backup snapshots & restore
+	// Backup snapshots
 	if r := callToolHTTP(t, srv, admin, "list_backup_snapshots", map[string]string{"repo": "s3:backups"}); r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "a1b2c3d4") {
 		t.Fatalf("list_backup_snapshots: %+v", r)
 	}
-	if r := callToolHTTP(t, srv, admin, "restore_backup", domain.BackupRestoreRequest{Repo: "s3:backups", SnapshotID: "a1b2c3d4", TargetDir: "/srv/backups"}); r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "diskyard-restore-") {
-		t.Fatalf("restore_backup: %+v", r)
-	}
+	// restore_backup goes through the API: see tools_restore_test.go.
 
 	// Jobs: create, list, trigger, cancel, get_job_run_log, delete
 	bd := &blockingDriver{started: make(chan struct{}), release: make(chan struct{})}
