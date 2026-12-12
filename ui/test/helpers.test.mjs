@@ -18,7 +18,9 @@ import {
   resolveSharePath,
   shareToEditorState,
   sortReplacementCandidates,
+  sshHostError,
   svgPoints,
+  urlBase64ToUint8Array,
 } from '../src/lib/helpers.ts';
 
 test('Bug A regression: editing only share comment preserves all NFS clients and all untouched SMB/meta fields', () => {
@@ -524,4 +526,89 @@ test('buildAlertRouteConfig sends the config each alert kind needs to deliver', 
   assert.equal(buildAlertRouteConfig('smtp', { smtpFrom: 'a@x' }).ok, false);
   assert.equal(buildAlertRouteConfig('heartbeat', { failEndpoint: 'ftp://x' }).ok, false);
   assert.deepEqual(buildAlertRouteConfig('ntfy', {}), { ok: true, config: undefined });
+});
+
+test('buildJobSpec builds backup.pull.ssh specs into real share folders with validation', () => {
+  const shares = [
+    { id: 's1', name: 'backups', path: '/srv/backups/' },
+    { id: 's2', name: 'media', path: '/srv/media' },
+  ];
+  const minimal = buildJobSpec(
+    { kind: 'backup.pull.ssh', pullSshHost: ' backup@nas.local ', pullRemotePath: '/srv/data', shareName: 'backups' },
+    shares,
+  );
+  assert.deepEqual(minimal, {
+    ok: true,
+    spec: { sshHost: 'backup@nas.local', port: 22, remotePath: '/srv/data', destPath: '/srv/backups' },
+  });
+
+  const full = buildJobSpec(
+    {
+      kind: 'backup.pull.ssh',
+      pullSshHost: 'ops@[2001:db8::10]',
+      pullPort: 2222,
+      pullRemotePath: '/var/backups/',
+      shareName: 'media',
+      pullDestSubdir: '/nas2/daily/',
+      pullExcludes: '*.tmp\n .cache/ ,\n\nnode_modules',
+      pullBandwidthKbps: 5000.7,
+      pullDelete: true,
+    },
+    shares,
+  );
+  assert.deepEqual(full, {
+    ok: true,
+    spec: {
+      sshHost: 'ops@[2001:db8::10]',
+      port: 2222,
+      remotePath: '/var/backups/',
+      destPath: '/srv/media/nas2/daily',
+      delete: true,
+      bandwidthKbps: 5000,
+      excludes: ['*.tmp', '.cache/', 'node_modules'],
+    },
+  });
+
+  const base = { kind: 'backup.pull.ssh', pullSshHost: 'nas.local', pullRemotePath: '/srv/data', shareName: 'media' };
+  const rejects = [
+    { pullSshHost: '' },
+    { pullSshHost: '-oProxyCommand=id' },
+    { pullSshHost: 'nas.local;id' },
+    { pullSshHost: 'a@b@c' },
+    { pullSshHost: 'nas local' },
+    { pullPort: 0 },
+    { pullPort: 70000 },
+    { pullPort: 22.5 },
+    { pullRemotePath: 'srv/data' },
+    { pullRemotePath: '/srv/data;rm -rf /' },
+    { pullRemotePath: '/srv/../etc' },
+    { pullRemotePath: '/srv/my data' },
+    { shareName: 'missing' },
+    { pullDestSubdir: '../escape' },
+    { pullDestSubdir: 'a//b' },
+    { pullExcludes: '--delete-excluded' },
+    { pullBandwidthKbps: -1 },
+  ];
+  for (const override of rejects) {
+    const res = buildJobSpec({ ...base, ...override }, shares);
+    assert.equal(res.ok, false, `expected rejection for ${JSON.stringify(override)}`);
+  }
+});
+
+test('sshHostError accepts user@host, IPs, and IPv6 and rejects option injection', () => {
+  for (const ok of ['nas.local', 'backup@nas.local', '192.168.1.5', 'ops@[2001:db8::10]', '2001:db8::10']) {
+    assert.equal(sshHostError(ok), '', ok);
+  }
+  for (const bad of ['', '-oProxyCommand=id', 'user@-evil', 'host$(id)', '@host', 'user@', 'a b']) {
+    assert.notEqual(sshHostError(bad), '', bad);
+  }
+});
+
+test('urlBase64ToUint8Array decodes unpadded base64url VAPID keys', () => {
+  const bytes = new Uint8Array(65).map((_, i) => (i * 37 + 251) % 256);
+  const b64url = Buffer.from(bytes).toString('base64url');
+  assert.ok(!b64url.includes('=') && (b64url.includes('-') || b64url.includes('_')));
+  assert.deepEqual(Array.from(urlBase64ToUint8Array(b64url)), Array.from(bytes));
+  assert.deepEqual(Array.from(urlBase64ToUint8Array('AQID')), [1, 2, 3]);
+  assert.throws(() => urlBase64ToUint8Array('not base64!'));
 });

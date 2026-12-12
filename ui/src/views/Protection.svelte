@@ -6,10 +6,16 @@
     buildJobSpec,
     extractResticRepos,
     resolveSharePath,
+    sshHostError,
   } from '../lib/helpers';
   import {
     listSnapshotFiles,
     restoreSnapshotFile,
+    scanSSHHostKey,
+    testSSHConnection,
+    trustSSHHostKey,
+    type SSHHostKeyEntry,
+    type SSHTestResult,
     type SnapshotFile,
   } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
@@ -30,6 +36,7 @@
     'backup.restic': 'Nightly Restic Backup',
     'backup.verify': 'Weekly Backup Integrity Check',
     'backup.watch': 'External Backup Freshness Watch',
+    'backup.pull.ssh': 'Nightly SSH Pull Backup',
     'mirror.rclone': 'Offsite Cloud Mirror',
     'repl.send': 'Snapshot Replication',
     'maint.snapraid.sync': 'SnapRAID Parity Sync',
@@ -87,6 +94,32 @@
   let jWatchRepo = $state('');
   let jWatchMaxAgeHours = $state(48);
   let jWatchSecret = $state('');
+  let jPullHost = $state('');
+  let jPullPort = $state(22);
+  let jPullRemotePath = $state('');
+  let jPullSubdir = $state('');
+  let jPullExcludes = $state('');
+  let jPullBwKbps = $state(0);
+  let jPullDelete = $state(false);
+  let jPullKey = $state('');
+
+  // SSH pull host key pinning & connection test (results are tied to the host:port they were run for)
+  let pullScanTarget = $state('');
+  let pullScanKeys = $state<SSHHostKeyEntry[]>([]);
+  let pullScanErr = $state('');
+  let pullScanning = $state(false);
+  let pullTrusting = $state('');
+  let pullTesting = $state(false);
+  let pullTestTarget = $state('');
+  let pullTestResult = $state<SSHTestResult | null>(null);
+  let pullTestErr = $state('');
+  let pullTarget = $derived(`${jPullHost.trim()}:${Number(jPullPort) || 22}`);
+  let pullTestKey = $derived(`${pullTarget}${jPullRemotePath.trim()}`);
+  let pullDestPreview = $derived.by(() => {
+    const base = resolvedJobPath.replace(/\/+$/, '');
+    const sub = jPullSubdir.trim().replace(/^\/+|\/+$/g, '');
+    return base ? (sub ? `${base}/${sub}` : base) : '';
+  });
 
   // Snapshot form & inline Snapshot File Browser
   let newSnapName = $state('manual-' + new Date().toISOString().slice(0, 10));
@@ -127,6 +160,73 @@
   let snapraidPools = $derived(pools.filter((p) => p.kind === 'snapraid'));
   let repoSuggestions = $derived(extractResticRepos(jobs));
   let resolvedJobPath = $derived(resolveSharePath(shares, jShare));
+
+  async function scanPullHostKey() {
+    const hostErr = sshHostError(jPullHost);
+    pullScanErr = '';
+    pullScanKeys = [];
+    if (hostErr) {
+      pullScanTarget = pullTarget;
+      pullScanErr = hostErr;
+      return;
+    }
+    pullScanning = true;
+    const target = pullTarget;
+    const res = await scanSSHHostKey(jPullHost.trim(), Number(jPullPort) || 22);
+    pullScanning = false;
+    pullScanTarget = target;
+    if (res.error || !res.data) {
+      pullScanErr = res.error ?? 'Host key scan failed.';
+      return;
+    }
+    pullScanKeys = res.data.keys ?? [];
+  }
+
+  async function trustPullHostKey(key: SSHHostKeyEntry) {
+    const ok = await confirmAction({
+      title: `Trust ${key.keyType} host key?`,
+      message: `Pin ${key.fingerprint} for ${pullTarget}. Only continue if it matches the fingerprint shown on the server itself (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).`,
+      confirmLabel: 'Trust Host Key',
+    });
+    if (!ok) return;
+    pullTrusting = key.fingerprint;
+    const res = await trustSSHHostKey(jPullHost.trim(), Number(jPullPort) || 22, key.line, key.fingerprint);
+    pullTrusting = '';
+    if (res.error) {
+      toast.err(res.error);
+      return;
+    }
+    pullScanKeys = pullScanKeys.map((k) =>
+      k.keyType === key.keyType ? { ...k, trusted: k.fingerprint === key.fingerprint } : k,
+    );
+    toast.ok(`Trusted ${key.keyType} host key for ${pullTarget}.`);
+  }
+
+  async function testPullConnection() {
+    pullTestErr = '';
+    pullTestResult = null;
+    const hostErr = sshHostError(jPullHost);
+    if (hostErr || !jPullRemotePath.trim().startsWith('/')) {
+      pullTestTarget = pullTestKey;
+      pullTestErr = hostErr || 'Enter the absolute remote path to test.';
+      return;
+    }
+    pullTesting = true;
+    const key = pullTestKey;
+    const res = await testSSHConnection({
+      sshHost: jPullHost.trim(),
+      port: Number(jPullPort) || 22,
+      remotePath: jPullRemotePath.trim(),
+      privateKeyPem: jPullKey.trim() || undefined,
+    });
+    pullTesting = false;
+    pullTestTarget = key;
+    if (res.error || !res.data) {
+      pullTestErr = res.error ?? 'SSH connection test failed.';
+      return;
+    }
+    pullTestResult = res.data;
+  }
 
   function formatSchedule(expr?: string): string {
     const s = (expr ?? '').trim();
@@ -404,6 +504,13 @@
         watchTool: jWatchTool,
         watchRepo: jWatchRepo,
         watchMaxAgeHours: jWatchMaxAgeHours,
+        pullSshHost: jPullHost,
+        pullPort: jPullPort,
+        pullRemotePath: jPullRemotePath,
+        pullDestSubdir: jPullSubdir,
+        pullExcludes: jPullExcludes,
+        pullBandwidthKbps: jPullBwKbps,
+        pullDelete: jPullDelete,
       },
       shares,
       pools,
@@ -419,7 +526,9 @@
         ? jBackupPassword
         : jKind === 'backup.watch' && jWatchSecret
           ? jWatchSecret
-          : undefined;
+          : jKind === 'backup.pull.ssh' && jPullKey.trim()
+            ? jPullKey.trim()
+            : undefined;
     const res = await api.POST('/api/v1/jobs', {
       body: {
         name: jName.trim(),
@@ -438,6 +547,7 @@
       toast.ok(msg);
       jBackupPassword = '';
       jWatchSecret = '';
+      jPullKey = '';
       await load();
     }
   }
@@ -773,6 +883,7 @@
             <option value="backup.restic">Restic Encrypted Backup (backup.restic)</option>
             <option value="backup.verify">Backup Integrity &amp; Test Restore (backup.verify)</option>
             <option value="backup.watch">Monitor External Backups (backup.watch)</option>
+            <option value="backup.pull.ssh">Pull Backup over SSH (rsync) (backup.pull.ssh)</option>
             <option value="mirror.rclone">Cloud Mirror (mirror.rclone)</option>
             <option value="repl.send">Snapshot Replication (repl.send)</option>
             <option value="maint.snapraid.sync">SnapRAID Parity Sync (maint.snapraid.sync)</option>
@@ -832,7 +943,7 @@
         {:else if jKind === 'backup.verify' || jKind === 'backup.watch'}
           <!-- Repository-level backup check/watch jobs do not target a single share -->
         {:else}
-          <label class="field">Target Share
+          <label class="field">{jKind === 'backup.pull.ssh' ? 'Destination Share' : 'Target Share'}
             {#if shares.length === 0}
               <input type="text" value="" placeholder="Create a share first" disabled />
             {:else}
@@ -955,6 +1066,96 @@
           <label class="field">Remote SSH Host (optional)
             <input type="text" bind:value={jReplSshHost} placeholder="root@nas2.local" />
           </label>
+        {:else if jKind === 'backup.pull.ssh'}
+          <div class="grid-2">
+            <label class="field">SSH Host
+              <input type="text" bind:value={jPullHost} placeholder="backup@nas.local" autocomplete="off" spellcheck="false" required />
+            </label>
+            <label class="field">SSH Port
+              <input type="number" bind:value={jPullPort} min="1" max="65535" required />
+            </label>
+          </div>
+          <label class="field">Remote Path
+            <input type="text" bind:value={jPullRemotePath} placeholder="/srv/data" spellcheck="false" required />
+          </label>
+          <label class="field">Folder inside Destination Share (optional)
+            <input type="text" bind:value={jPullSubdir} placeholder="nas-backup" spellcheck="false" />
+          </label>
+          <div class="muted" style="font-size: 12px;">
+            Pulled files land in <code>{pullDestPreview || 'select a share'}</code>.
+          </div>
+          <div class="grid-2">
+            <label class="field">Bandwidth Limit (KB/s, 0 = unlimited)
+              <input type="number" bind:value={jPullBwKbps} min="0" />
+            </label>
+            <label class="field">Exclude Patterns (one per line, optional)
+              <textarea rows="2" bind:value={jPullExcludes} placeholder={'*.tmp\n.cache/'} spellcheck="false"></textarea>
+            </label>
+          </div>
+          <label class="check">
+            <input type="checkbox" bind:checked={jPullDelete} />
+            Mirror deletions (remove destination files that were deleted on the remote)
+          </label>
+          <label class="field">SSH Private Key (optional, encrypted at rest)
+            <textarea
+              rows="3"
+              bind:value={jPullKey}
+              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+              autocomplete="off"
+              spellcheck="false"
+            ></textarea>
+          </label>
+          <div class="stack pull-ssh-tools">
+            <div class="row">
+              <button type="button" class="btn sm" onclick={scanPullHostKey} disabled={pullScanning}>
+                {pullScanning ? 'Scanning…' : 'Scan Host Key'}
+              </button>
+              <button type="button" class="btn sm" onclick={testPullConnection} disabled={pullTesting}>
+                {pullTesting ? 'Testing…' : 'Test SSH Connection'}
+              </button>
+            </div>
+            {#if pullScanTarget === pullTarget}
+              {#if pullScanErr}
+                <div class="notice bad">{pullScanErr}</div>
+              {:else if pullScanKeys.length > 0}
+                <div class="muted" style="font-size: 12px;">
+                  Compare with the server's own fingerprints (<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>) before trusting.
+                </div>
+                {#each pullScanKeys as key (key.keyType + key.fingerprint)}
+                  <div class="between hostkey-row">
+                    <div>
+                      <code>{key.keyType}</code>
+                      <div class="hostkey-fp">{key.fingerprint}</div>
+                    </div>
+                    {#if key.trusted}
+                      <span class="badge ok">Trusted</span>
+                    {:else}
+                      <button
+                        type="button"
+                        class="btn sm primary"
+                        onclick={() => trustPullHostKey(key)}
+                        disabled={pullTrusting !== ''}
+                      >
+                        {pullTrusting === key.fingerprint ? 'Trusting…' : 'Trust Host Key'}
+                      </button>
+                    {/if}
+                  </div>
+                {/each}
+              {/if}
+            {/if}
+            {#if pullTestTarget === pullTestKey}
+              {#if pullTestErr}
+                <div class="notice bad">{pullTestErr}</div>
+              {:else if pullTestResult}
+                <div class="notice {pullTestResult.ok ? 'ok' : 'bad'}">
+                  {pullTestResult.ok ? 'Connected' : 'Failed'} ({pullTestResult.latencyMs} ms): {pullTestResult.detail}
+                  {#if !pullTestResult.ok && /host key/i.test(pullTestResult.detail)}
+                    <div style="font-size: 12px;">Scan and trust the host key above, then test again.</div>
+                  {/if}
+                </div>
+              {/if}
+            {/if}
+          </div>
         {/if}
 
         <label class="field">Schedule (leave blank for manual-only)
@@ -1311,5 +1512,23 @@
     background: color-mix(in srgb, var(--warn) 18%, transparent);
     border-color: var(--warn);
     color: var(--warn);
+  }
+  .pull-ssh-tools {
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+  }
+  .pull-ssh-tools .notice {
+    margin: 0;
+  }
+  .hostkey-row {
+    padding: 6px 0;
+    border-top: 1px solid var(--border);
+  }
+  .hostkey-fp {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    word-break: break-all;
   }
 </style>

@@ -3,6 +3,12 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -457,5 +463,274 @@ func TestWriteTransientSSHKeyNormalizesCRLF(t *testing.T) {
 	}
 	if strings.Contains(string(b), "\r") || !strings.HasSuffix(string(b), "-----END OPENSSH PRIVATE KEY-----\n") {
 		t.Fatalf("key not normalised to LF: %q", b)
+	}
+}
+
+// A throwaway ed25519 public key and the fingerprint `ssh-keygen -lf` prints for it.
+const (
+	vecEd25519Key = "AAAAC3NzaC1lZDI1NTE5AAAAIBveot9mkiAmDG6zUF0jNMGgkd0IjObGoljjjn/eFh3w"
+	vecEd25519FP  = "SHA256:Bdhw47Xl3wzUBP3yaysJQ7aaFUituz+eBjuNs1k6YhI"
+)
+
+// testHostKey builds a well-formed SSH public key blob of keyType.
+func testHostKey(t *testing.T, keyType string) (b64, fingerprint string) {
+	t.Helper()
+	body := make([]byte, 32)
+	if _, err := rand.Read(body); err != nil {
+		t.Fatal(err)
+	}
+	var blob []byte
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len(keyType)))
+	blob = append(blob, keyType...)
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len(body)))
+	blob = append(blob, body...)
+	sum := sha256.Sum256(blob)
+	return base64.StdEncoding.EncodeToString(blob), "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+}
+
+func hashedKnownHost(t *testing.T, pattern string) string {
+	t.Helper()
+	salt := make([]byte, 20)
+	if _, err := rand.Read(salt); err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha1.New, salt)
+	mac.Write([]byte(pattern))
+	return "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func TestSSHHostKeyFingerprintMatchesOpenSSH(t *testing.T) {
+	_, keyType, _, blob, err := parseHostKeyFields("ssh-ed25519 " + vecEd25519Key)
+	if err != nil || keyType != "ssh-ed25519" {
+		t.Fatalf("parse vector: %v %q", err, keyType)
+	}
+	if got := SSHHostKeyFingerprint(blob); got != vecEd25519FP {
+		t.Fatalf("fingerprint = %s, want %s", got, vecEd25519FP)
+	}
+}
+
+func TestScanSSHHostKey(t *testing.T) {
+	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
+	t.Setenv(KnownHostsEnv, knownHosts)
+	rsaKey, rsaFP := testHostKey(t, "ssh-rsa")
+	ecKey, _ := testHostKey(t, "ecdsa-sha2-nistp256")
+	// The RSA key is already pinned; the others are new.
+	if err := os.WriteFile(knownHosts, []byte("[nas.local]:2222 ssh-rsa "+rsaKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []struct {
+		host string
+		port int
+	}{{"-oProxyCommand=id", 22}, {"nas.local;id", 22}, {"nas.local", 70000}, {"", 22}} {
+		called := false
+		runner := func(context.Context, string, []string) ([]byte, []byte, error) {
+			called = true
+			return nil, nil, nil
+		}
+		_, err := scanSSHHostKeyWithRunner(context.Background(), runner, bad.host, bad.port)
+		if !errors.Is(err, ErrInvalidSSHHostKeyRequest) || called {
+			t.Fatalf("scan %q:%d: err=%v called=%v, want validation error before running", bad.host, bad.port, err, called)
+		}
+	}
+
+	var gotBinary string
+	var gotArgs []string
+	keyscanOut := strings.Join([]string{
+		"# nas.local:2222 SSH-2.0-OpenSSH_9.6",
+		"[nas.local]:2222 ssh-rsa " + rsaKey,
+		"[nas.local]:2222 ssh-ed25519 " + vecEd25519Key,
+		"[nas.local]:2222 ssh-ed25519 " + vecEd25519Key, // duplicate
+		"[nas.local]:2222 ecdsa-sha2-nistp256 " + ecKey,
+		"[nas.local]:2222 ssh-dss AAAAB3NzaC1kc3M=", // refused type
+		"garbage line",
+		"",
+	}, "\n")
+	runner := func(_ context.Context, binary string, args []string) ([]byte, []byte, error) {
+		gotBinary, gotArgs = binary, append([]string(nil), args...)
+		return []byte(keyscanOut), nil, nil
+	}
+	keys, err := scanSSHHostKeyWithRunner(context.Background(), runner, "backup@NAS.local", 2222)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if gotBinary != "ssh-keyscan" || !slices.Equal(gotArgs, []string{"-T", "10", "-p", "2222", "--", "nas.local"}) {
+		t.Fatalf("ran %s %v", gotBinary, gotArgs)
+	}
+	if len(keys) != 3 {
+		t.Fatalf("got %d keys, want 3: %+v", len(keys), keys)
+	}
+	if keys[0].KeyType != "ssh-ed25519" || keys[1].KeyType != "ecdsa-sha2-nistp256" || keys[2].KeyType != "ssh-rsa" {
+		t.Fatalf("keys not ordered by preference: %+v", keys)
+	}
+	ed := keys[0]
+	if ed.Host != "nas.local" || ed.Port != 2222 || ed.Fingerprint != vecEd25519FP || ed.PublicKey != vecEd25519Key ||
+		ed.Line != "[nas.local]:2222 ssh-ed25519 "+vecEd25519Key || ed.Trusted {
+		t.Fatalf("unexpected ed25519 entry: %+v", ed)
+	}
+	if !keys[2].Trusted || keys[2].Fingerprint != rsaFP {
+		t.Fatalf("pinned RSA key not reported as trusted: %+v", keys[2])
+	}
+
+	// Port 22 IPv6 hosts are written bare, as ssh looks them up.
+	keys, err = scanSSHHostKeyWithRunner(context.Background(), func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+		gotArgs = args
+		return []byte("2001:db8::5 ssh-ed25519 " + vecEd25519Key + "\n"), nil, nil
+	}, "ops@[2001:db8::5]", 0)
+	if err != nil || len(keys) != 1 || keys[0].Line != "2001:db8::5 ssh-ed25519 "+vecEd25519Key || gotArgs[len(gotArgs)-1] != "2001:db8::5" {
+		t.Fatalf("ipv6 scan: %v %+v %v", err, keys, gotArgs)
+	}
+
+	_, err = scanSSHHostKeyWithRunner(context.Background(), func(context.Context, string, []string) ([]byte, []byte, error) {
+		return nil, []byte("# nas.local:22 SSH-2.0\nnas.local: Connection refused\n"), errors.New("exit status 1")
+	}, "nas.local", 22)
+	if err == nil || !strings.Contains(err.Error(), "Connection refused") || errors.Is(err, ErrInvalidSSHHostKeyRequest) {
+		t.Fatalf("unreachable host: %v", err)
+	}
+}
+
+func TestTrustSSHHostKey(t *testing.T) {
+	dir := t.TempDir()
+	knownHosts := filepath.Join(dir, "known_hosts")
+	oldEd, _ := testHostKey(t, "ssh-ed25519")
+	rsaKey, _ := testHostKey(t, "ssh-rsa")
+	otherKey, _ := testHostKey(t, "ssh-ed25519")
+	initial := strings.Join([]string{
+		"# managed by diskyard",
+		"other.host ssh-ed25519 " + otherKey,
+		"[nas.local]:2222 ssh-ed25519 " + oldEd,
+		"[nas.local]:2222,other.host ssh-ed25519 " + oldEd,
+		hashedKnownHost(t, "[nas.local]:2222") + " ssh-ed25519 " + oldEd,
+		"[nas.local]:2222 ssh-rsa " + rsaKey,
+		"@revoked [nas.local]:2222 ssh-ed25519 " + otherKey,
+	}, "\n") + "\n"
+	if err := os.WriteFile(knownHosts, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mismatched fingerprints never touch the file.
+	_, wrongFP := testHostKey(t, "ssh-ed25519")
+	_, err := TrustSSHHostKey(knownHosts, "nas.local", 2222, "ssh-ed25519 "+vecEd25519Key, wrongFP)
+	if !errors.Is(err, ErrHostKeyFingerprintMismatch) || !errors.Is(err, ErrInvalidSSHHostKeyRequest) {
+		t.Fatalf("mismatch: %v", err)
+	}
+	if b, _ := os.ReadFile(knownHosts); string(b) != initial {
+		t.Fatal("known_hosts changed on fingerprint mismatch")
+	}
+
+	injections := []string{
+		"ssh-ed25519 " + vecEd25519Key + "\n* ssh-ed25519 " + vecEd25519Key,
+		"ssh-ed25519 " + vecEd25519Key[:10] + "\r" + vecEd25519Key[10:],
+		"@cert-authority * ssh-ed25519 " + vecEd25519Key,
+		"* ssh-ed25519 " + vecEd25519Key,
+		"nas.local,evil.host ssh-ed25519 " + vecEd25519Key,
+		"[nas.local]:2222 ssh-ed25519 " + vecEd25519Key + " comment",
+		"ssh-rsa " + vecEd25519Key, // blob is not an RSA key
+		"ssh-dss " + vecEd25519Key,
+		"ssh-ed25519 not*base64",
+		"ssh-ed25519\t" + vecEd25519Key,
+		"",
+	}
+	for _, line := range injections {
+		if _, err := TrustSSHHostKey(knownHosts, "nas.local", 2222, line, vecEd25519FP); !errors.Is(err, ErrInvalidSSHHostKeyRequest) {
+			t.Fatalf("key line %q accepted: %v", line, err)
+		}
+	}
+	for _, p := range []string{"known_hosts", "/tmp/a b", "/tmp/x'y", "/tmp/../etc/passwd"} {
+		if _, err := TrustSSHHostKey(p, "nas.local", 2222, "ssh-ed25519 "+vecEd25519Key, vecEd25519FP); !errors.Is(err, ErrInvalidSSHHostKeyRequest) {
+			t.Fatalf("known_hosts path %q accepted: %v", p, err)
+		}
+	}
+	if _, err := TrustSSHHostKey(knownHosts, "-oProxyCommand=id", 22, "ssh-ed25519 "+vecEd25519Key, vecEd25519FP); !errors.Is(err, ErrInvalidSSHHostKeyRequest) {
+		t.Fatalf("injection host accepted: %v", err)
+	}
+	if b, _ := os.ReadFile(knownHosts); string(b) != initial {
+		t.Fatal("known_hosts changed by a rejected request")
+	}
+
+	// The fingerprint may be given without its SHA256: prefix, and the line
+	// may carry the scanned host field.
+	entry, err := TrustSSHHostKey(knownHosts, "backup@NAS.local", 2222, "[nas.local]:2222 ssh-ed25519 "+vecEd25519Key, strings.TrimPrefix(vecEd25519FP, "SHA256:"))
+	if err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+	if entry.Fingerprint != vecEd25519FP || entry.Line != "[nas.local]:2222 ssh-ed25519 "+vecEd25519Key || !entry.Trusted {
+		t.Fatalf("unexpected entry: %+v", entry)
+	}
+	b, err := os.ReadFile(knownHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"# managed by diskyard",
+		"other.host ssh-ed25519 " + otherKey,
+		"other.host ssh-ed25519 " + oldEd,
+		"[nas.local]:2222 ssh-rsa " + rsaKey,
+		"@revoked [nas.local]:2222 ssh-ed25519 " + otherKey,
+		"[nas.local]:2222 ssh-ed25519 " + vecEd25519Key,
+	}, "\n") + "\n"
+	if string(b) != want {
+		t.Fatalf("known_hosts =\n%s\nwant\n%s", b, want)
+	}
+	st, err := os.Stat(knownHosts)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("known_hosts mode: %v %v", st.Mode(), err)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Fatalf("temporary files left behind: %v", ents)
+	}
+
+	// Re-trusting the same key is idempotent; a fresh file is created 0600.
+	if _, err := TrustSSHHostKey(knownHosts, "nas.local", 2222, "ssh-ed25519 "+vecEd25519Key, vecEd25519FP); err != nil {
+		t.Fatal(err)
+	}
+	if b2, _ := os.ReadFile(knownHosts); string(b2) != want {
+		t.Fatalf("re-trust changed file:\n%s", b2)
+	}
+	fresh := filepath.Join(dir, "sub", "known_hosts")
+	if _, err := TrustSSHHostKey(fresh, "10.0.0.5", 22, "ssh-ed25519 "+vecEd25519Key, vecEd25519FP); err != nil {
+		t.Fatal(err)
+	}
+	if b3, _ := os.ReadFile(fresh); string(b3) != "10.0.0.5 ssh-ed25519 "+vecEd25519Key+"\n" {
+		t.Fatalf("fresh known_hosts = %q", b3)
+	}
+}
+
+func TestSSHCommandsPinHostKeys(t *testing.T) {
+	root := t.TempDir()
+	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
+	t.Setenv(KnownHostsEnv, knownHosts)
+	st := openPullTestStore(t, []string{root})
+
+	var transport string
+	d := &pullSSHDriver{store: st, mkdirAll: os.MkdirAll, runCmd: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+		transport = args[slices.Index(args, "-e")+1]
+		return nil, nil, nil
+	}}
+	spec := mustSpecJSON(t, PullSSHSpec{SSHHost: "nas.local", RemotePath: "/srv", DestPath: filepath.Join(root, "nas")})
+	if _, err := d.Run(context.Background(), "j1", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-o StrictHostKeyChecking=yes", "-o 'UserKnownHostsFile=" + knownHosts + " ~/.ssh/known_hosts'"} {
+		if !strings.Contains(transport, want) {
+			t.Fatalf("rsync transport %q missing %q", transport, want)
+		}
+	}
+
+	var sshArgs []string
+	_, err := testSSHConnectionWithRunner(context.Background(), func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+		sshArgs = args
+		return []byte("OK\n"), nil, nil
+	}, "nas.local", 22, "/srv", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(sshArgs, "StrictHostKeyChecking=yes") || !slices.Contains(sshArgs, "UserKnownHostsFile="+knownHosts+" ~/.ssh/known_hosts") {
+		t.Fatalf("ssh test args do not pin host keys: %v", sshArgs)
+	}
+
+	t.Setenv(KnownHostsEnv, "/tmp/bad path")
+	if _, err := ResolveKnownHostsPath(); err == nil {
+		t.Fatal("unsafe known_hosts override accepted")
 	}
 }

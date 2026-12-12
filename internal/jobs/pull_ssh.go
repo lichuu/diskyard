@@ -3,7 +3,12 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,10 +19,14 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
+
+	"golang.org/x/sys/unix"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
@@ -30,12 +39,28 @@ const (
 	sshTestTimeoutSec    = 10
 	rsyncExitVanished    = 24
 	sshTestDeadline      = 45 * time.Second
+	sshKeyscanTimeoutSec = 10
+	sshKeyscanDeadline   = 30 * time.Second
+
+	// DefaultKnownHostsPath is the diskyard-managed known_hosts file that
+	// pinned SSH host keys are written to and that every ssh/rsync invocation
+	// checks, so pinning works without editing /root/.ssh.
+	DefaultKnownHostsPath = "/var/lib/diskyard/known_hosts"
+	// KnownHostsEnv overrides the managed known_hosts location.
+	KnownHostsEnv = "DISKYARD_KNOWN_HOSTS"
 )
 
 var (
 	pullToolDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
-	sshUserRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,63}$`)
-	sshHostRe    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+	// KnownHostsPath, when non-empty, takes precedence over KnownHostsEnv and
+	// DefaultKnownHostsPath.
+	KnownHostsPath string
+
+	knownHostsPathRe = regexp.MustCompile(`^/[A-Za-z0-9._/+@-]+$`)
+	knownHostsMu     sync.Mutex
+
+	sshUserRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,63}$`)
+	sshHostRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
 // PullSSHSpec configures a pull-based backup over SSH using rsync.
@@ -159,6 +184,14 @@ func (d *pullSSHDriver) Run(ctx context.Context, jobID string, spec json.RawMess
 
 	// ServerAlive* makes a dead peer fail the job instead of hanging it forever.
 	sshOpts := fmt.Sprintf("ssh -o BatchMode=yes -o ConnectTimeout=%d -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -p %d", sshConnectTimeoutSec, s.Port)
+	// rsync splits -e on spaces but honours quotes; the path charset is
+	// restricted so it cannot break out of the single-quoted value.
+	for _, opt := range sshHostKeyOptions() {
+		if strings.ContainsRune(opt, ' ') {
+			opt = "'" + opt + "'"
+		}
+		sshOpts += " -o " + opt
+	}
 	if keyFile != "" {
 		sshOpts += fmt.Sprintf(" -i %s -o IdentitiesOnly=yes", keyFile)
 	}
@@ -286,6 +319,9 @@ func testSSHConnectionWithRunner(ctx context.Context, runner pullCmdFunc, sshHos
 		"-o", fmt.Sprintf("ConnectTimeout=%d", sshTestTimeoutSec),
 		"-p", strconv.Itoa(port),
 	}
+	for _, opt := range sshHostKeyOptions() {
+		args = append(args, "-o", opt)
+	}
 	if keyFile != "" {
 		args = append(args, "-i", keyFile, "-o", "IdentitiesOnly=yes")
 	}
@@ -302,7 +338,7 @@ func testSSHConnectionWithRunner(ctx context.Context, runner pullCmdFunc, sshHos
 	stdout, stderr, err := runner(ctx, "ssh", args)
 	latencyMs := time.Since(start).Milliseconds()
 
-	if errors.Is(err, errBinaryNotFound) {
+	if errors.Is(err, ErrPullToolNotFound) {
 		return SSHTestResult{OK: false, LatencyMs: latencyMs, Detail: err.Error()}, err
 	}
 
@@ -585,11 +621,12 @@ func shredAndRemove(path string) {
 	_ = os.Remove(path)
 }
 
-var errBinaryNotFound = errors.New("required binary not found in standard system paths")
+// ErrPullToolNotFound means rsync, ssh, or ssh-keyscan is not installed.
+var ErrPullToolNotFound = errors.New("required binary not found in standard system paths")
 
 func findPullBinary(name string) string {
 	switch name {
-	case "rsync", "ssh":
+	case "rsync", "ssh", "ssh-keyscan":
 	default:
 		return ""
 	}
@@ -605,7 +642,7 @@ func findPullBinary(name string) string {
 func execPullTool(ctx context.Context, binary string, args []string) ([]byte, []byte, error) {
 	binPath := findPullBinary(binary)
 	if binPath == "" {
-		return nil, nil, fmt.Errorf("%w: %s", errBinaryNotFound, binary)
+		return nil, nil, fmt.Errorf("%w: %s", ErrPullToolNotFound, binary)
 	}
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Stdin = nil
@@ -662,4 +699,401 @@ func nonEmpty(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+// --- SSH host key scanning and pinning ---
+
+// SSHHostKeyEntry is one host key offered by an SSH server, in the form
+// diskyard pins it in its managed known_hosts file.
+type SSHHostKeyEntry struct {
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	KeyType     string `json:"keyType"`
+	PublicKey   string `json:"publicKey"`
+	Fingerprint string `json:"fingerprint"`
+	Line        string `json:"line"`
+	Trusted     bool   `json:"trusted"`
+}
+
+var (
+	// ErrInvalidSSHHostKeyRequest marks errors caused by caller input
+	// (bad host, port, key line, or known_hosts path) rather than the network.
+	ErrInvalidSSHHostKeyRequest = errors.New("invalid SSH host key request")
+	// ErrHostKeyFingerprintMismatch means the key line does not hash to the
+	// fingerprint the operator confirmed.
+	ErrHostKeyFingerprintMismatch = errors.New("host key fingerprint does not match")
+)
+
+type invalidHostKeyRequest struct{ err error }
+
+func (e invalidHostKeyRequest) Error() string        { return e.err.Error() }
+func (e invalidHostKeyRequest) Unwrap() error        { return e.err }
+func (e invalidHostKeyRequest) Is(target error) bool { return target == ErrInvalidSSHHostKeyRequest }
+
+func invalidHostKey(err error) error { return invalidHostKeyRequest{err} }
+
+const maxHostKeyLineLen = 16 << 10
+
+// Host key algorithms pinned by diskyard; certificates and DSA are refused.
+var sshHostKeyTypes = map[string]int{
+	"ssh-ed25519":                        0,
+	"sk-ssh-ed25519@openssh.com":         1,
+	"ecdsa-sha2-nistp256":                2,
+	"ecdsa-sha2-nistp384":                3,
+	"ecdsa-sha2-nistp521":                4,
+	"sk-ecdsa-sha2-nistp256@openssh.com": 5,
+	"ssh-rsa":                            6,
+}
+
+// ResolveKnownHostsPath returns the managed known_hosts file: KnownHostsPath,
+// then $DISKYARD_KNOWN_HOSTS, then DefaultKnownHostsPath when its directory is
+// writable, then a per-user config path for unprivileged dev runs.
+func ResolveKnownHostsPath() (string, error) {
+	for _, p := range []string{KnownHostsPath, os.Getenv(KnownHostsEnv)} {
+		if p = strings.TrimSpace(p); p != "" {
+			if err := validateKnownHostsPath(p); err != nil {
+				return "", err
+			}
+			return p, nil
+		}
+	}
+	dir := filepath.Dir(DefaultKnownHostsPath)
+	if st, err := os.Stat(dir); err == nil && st.IsDir() && unix.Access(dir, unix.W_OK) == nil {
+		return DefaultKnownHostsPath, nil
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil {
+		p := filepath.Join(cfgDir, "diskyard", "known_hosts")
+		if validateKnownHostsPath(p) == nil {
+			return p, nil
+		}
+	}
+	return "", errors.New("no writable location for the diskyard known_hosts file; set " + KnownHostsEnv)
+}
+
+func validateKnownHostsPath(p string) error {
+	if !knownHostsPathRe.MatchString(p) || filepath.Clean(p) != p || len(p) > 1024 {
+		return invalidHostKey(fmt.Errorf("unsafe known_hosts path %q", p))
+	}
+	return nil
+}
+
+// sshHostKeyOptions returns the ssh -o values that enforce pinned host keys:
+// unknown or changed keys fail, and the managed file is consulted before the
+// running user's own ~/.ssh/known_hosts (so existing pins keep working).
+func sshHostKeyOptions() []string {
+	opts := []string{"StrictHostKeyChecking=yes"}
+	if p, err := ResolveKnownHostsPath(); err == nil {
+		opts = append(opts, "UserKnownHostsFile="+p+" ~/.ssh/known_hosts")
+	}
+	return opts
+}
+
+// knownHostsPattern returns how ssh names host:port in known_hosts.
+func knownHostsPattern(host string, port int) string {
+	host = strings.ToLower(host)
+	if port == defaultSSHPort {
+		return host
+	}
+	return "[" + host + "]:" + strconv.Itoa(port)
+}
+
+// normalizeHostKeyTarget validates [user@]host and port and returns the bare
+// host (user stripped, IPv6 unbracketed) and the effective port.
+func normalizeHostKeyTarget(sshHost string, port int) (string, int, error) {
+	target, _, err := parseSSHHost(strings.TrimSpace(sshHost))
+	if err != nil {
+		return "", 0, invalidHostKey(err)
+	}
+	if _, h, ok := strings.Cut(target, "@"); ok {
+		target = h
+	}
+	if port == 0 {
+		port = defaultSSHPort
+	}
+	if port < 1 || port > 65535 {
+		return "", 0, invalidHostKey(fmt.Errorf("port must be between 1 and 65535, got %d", port))
+	}
+	return strings.ToLower(target), port, nil
+}
+
+// SSHHostKeyFingerprint returns the OpenSSH SHA256 fingerprint of a raw key blob.
+func SSHHostKeyFingerprint(blob []byte) string {
+	sum := sha256.Sum256(blob)
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+}
+
+// parseHostKeyFields validates "[hostfield] keytype base64" and returns its
+// parts. Only printable ASCII is accepted, so no newline, marker, or option
+// can ride along into known_hosts.
+func parseHostKeyFields(line string) (hostField, keyType, b64 string, blob []byte, err error) {
+	if len(line) == 0 || len(line) > maxHostKeyLineLen {
+		return "", "", "", nil, errors.New("host key line must be 1-16384 bytes")
+	}
+	for i := 0; i < len(line); i++ {
+		if c := line[i]; c < 0x20 || c > 0x7e || c == '\t' {
+			return "", "", "", nil, errors.New("host key line contains control or non-ASCII characters")
+		}
+	}
+	fields := strings.Fields(line)
+	switch len(fields) {
+	case 2:
+		keyType, b64 = fields[0], fields[1]
+	case 3:
+		hostField, keyType, b64 = fields[0], fields[1], fields[2]
+	default:
+		return "", "", "", nil, errors.New("host key line must be \"[host] keytype base64-key\"")
+	}
+	if strings.HasPrefix(hostField, "@") || strings.HasPrefix(hostField, "#") {
+		return "", "", "", nil, errors.New("host key line cannot carry known_hosts markers or comments")
+	}
+	if _, ok := sshHostKeyTypes[keyType]; !ok {
+		return "", "", "", nil, fmt.Errorf("unsupported host key type %q", keyType)
+	}
+	blob, err = base64.StdEncoding.Strict().DecodeString(b64)
+	if err != nil || len(blob) < 4 {
+		return "", "", "", nil, errors.New("host key is not valid base64")
+	}
+	n := binary.BigEndian.Uint32(blob)
+	if uint64(n)+4 > uint64(len(blob)) || string(blob[4:4+n]) != keyType {
+		return "", "", "", nil, fmt.Errorf("host key blob does not encode a %s key", keyType)
+	}
+	return hostField, keyType, b64, blob, nil
+}
+
+// ScanSSHHostKey asks sshHost:port for its host keys with ssh-keyscan and
+// returns each key with its SHA256 fingerprint and the known_hosts line that
+// would pin it. Fingerprints are computed in Go, so ssh-keygen is not needed.
+func ScanSSHHostKey(ctx context.Context, sshHost string, port int) ([]SSHHostKeyEntry, error) {
+	return scanSSHHostKeyWithRunner(ctx, execPullTool, sshHost, port)
+}
+
+func scanSSHHostKeyWithRunner(ctx context.Context, runner pullCmdFunc, sshHost string, port int) ([]SSHHostKeyEntry, error) {
+	host, port, err := normalizeHostKeyTarget(sshHost, port)
+	if err != nil {
+		return nil, err
+	}
+	if runner == nil {
+		runner = execPullTool
+	}
+	ctx, cancel := context.WithTimeout(ctx, sshKeyscanDeadline)
+	defer cancel()
+	args := []string{"-T", strconv.Itoa(sshKeyscanTimeoutSec), "-p", strconv.Itoa(port), "--", host}
+	stdout, stderr, runErr := runner(ctx, "ssh-keyscan", args)
+	if errors.Is(runErr, ErrPullToolNotFound) {
+		return nil, runErr
+	}
+
+	pattern := knownHostsPattern(host, port)
+	pinned := map[string]bool{}
+	if p, perr := ResolveKnownHostsPath(); perr == nil {
+		pinned = pinnedHostKeys(p, pattern)
+	}
+	var entries []SSHHostKeyEntry
+	seen := map[string]bool{}
+	for _, raw := range strings.Split(string(stdout), "\n") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || strings.HasPrefix(raw, "#") {
+			continue
+		}
+		_, keyType, b64, blob, perr := parseHostKeyFields(raw)
+		if perr != nil || seen[keyType+" "+b64] {
+			continue
+		}
+		seen[keyType+" "+b64] = true
+		entries = append(entries, SSHHostKeyEntry{
+			Host:        host,
+			Port:        port,
+			KeyType:     keyType,
+			PublicKey:   b64,
+			Fingerprint: SSHHostKeyFingerprint(blob),
+			Line:        pattern + " " + keyType + " " + b64,
+			Trusted:     pinned[keyType+" "+b64],
+		})
+	}
+	if len(entries) == 0 {
+		detail := strings.TrimSpace(string(stderr))
+		var kept []string
+		for _, l := range strings.Split(detail, "\n") {
+			if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+				kept = append(kept, l)
+			}
+		}
+		detail = strings.Join(kept, "; ")
+		if detail == "" && runErr != nil {
+			detail = runErr.Error()
+		}
+		if detail == "" {
+			detail = "host unreachable or not running SSH"
+		}
+		if len(detail) > 400 {
+			detail = detail[:400] + "..."
+		}
+		return nil, fmt.Errorf("no SSH host keys received from %s: %s", pattern, detail)
+	}
+	slices.SortStableFunc(entries, func(a, b SSHHostKeyEntry) int {
+		return sshHostKeyTypes[a.KeyType] - sshHostKeyTypes[b.KeyType]
+	})
+	return entries, nil
+}
+
+// TrustSSHHostKey pins keyLine for sshHost:port in knownHostsPath after
+// checking that the key hashes to expectedFingerprint (the value the operator
+// confirmed). Any older key of the same type for the same host:port is
+// replaced; the file is rewritten atomically with mode 0600.
+func TrustSSHHostKey(knownHostsPath, sshHost string, port int, keyLine, expectedFingerprint string) (SSHHostKeyEntry, error) {
+	host, port, err := normalizeHostKeyTarget(sshHost, port)
+	if err != nil {
+		return SSHHostKeyEntry{}, err
+	}
+	if err := validateKnownHostsPath(knownHostsPath); err != nil {
+		return SSHHostKeyEntry{}, err
+	}
+	pattern := knownHostsPattern(host, port)
+	hostField, keyType, b64, blob, err := parseHostKeyFields(strings.TrimSpace(keyLine))
+	if err != nil {
+		return SSHHostKeyEntry{}, invalidHostKey(err)
+	}
+	if hostField != "" && !strings.EqualFold(hostField, pattern) {
+		return SSHHostKeyEntry{}, invalidHostKey(fmt.Errorf("host key line is for %q, not %q", hostField, pattern))
+	}
+	want := strings.TrimSpace(expectedFingerprint)
+	if want == "" {
+		return SSHHostKeyEntry{}, invalidHostKey(errors.New("expected fingerprint is required"))
+	}
+	if !strings.HasPrefix(want, "SHA256:") {
+		want = "SHA256:" + want
+	}
+	got := SSHHostKeyFingerprint(blob)
+	if strings.TrimRight(want, "=") != got {
+		return SSHHostKeyEntry{}, invalidHostKey(fmt.Errorf("%w: key is %s, expected %s", ErrHostKeyFingerprintMismatch, got, want))
+	}
+	line := pattern + " " + keyType + " " + b64
+
+	knownHostsMu.Lock()
+	defer knownHostsMu.Unlock()
+	existing, err := os.ReadFile(knownHostsPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return SSHHostKeyEntry{}, fmt.Errorf("read known_hosts: %w", err)
+	}
+	var out []string
+	for _, l := range strings.Split(string(existing), "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if kept, ok := dropStaleHostKey(l, pattern, keyType); ok {
+			out = append(out, kept)
+		}
+	}
+	out = append(out, line)
+	if err := writeFileAtomic(knownHostsPath, []byte(strings.Join(out, "\n")+"\n"), 0o600); err != nil {
+		return SSHHostKeyEntry{}, fmt.Errorf("write known_hosts: %w", err)
+	}
+	return SSHHostKeyEntry{
+		Host: host, Port: port, KeyType: keyType, PublicKey: b64,
+		Fingerprint: got, Line: line, Trusted: true,
+	}, nil
+}
+
+// dropStaleHostKey removes pattern from a known_hosts line holding a keyType
+// key. It returns the line to keep (possibly with fewer hosts) and false when
+// nothing of the line remains.
+func dropStaleHostKey(line, pattern, keyType string) (string, bool) {
+	fields := strings.Fields(line)
+	if len(fields) < 3 || strings.HasPrefix(fields[0], "#") || strings.HasPrefix(fields[0], "@") || fields[1] != keyType {
+		return line, true
+	}
+	var hosts []string
+	removed := false
+	for _, h := range strings.Split(fields[0], ",") {
+		if strings.EqualFold(h, pattern) || hashedHostMatches(h, pattern) {
+			removed = true
+			continue
+		}
+		hosts = append(hosts, h)
+	}
+	if !removed {
+		return line, true
+	}
+	if len(hosts) == 0 {
+		return "", false
+	}
+	return strings.Join(append([]string{strings.Join(hosts, ",")}, fields[1:]...), " "), true
+}
+
+// hashedHostMatches checks an OpenSSH HashKnownHosts entry (|1|salt|hmac).
+func hashedHostMatches(entry, pattern string) bool {
+	rest, ok := strings.CutPrefix(entry, "|1|")
+	if !ok {
+		return false
+	}
+	saltB64, hashB64, ok := strings.Cut(rest, "|")
+	if !ok {
+		return false
+	}
+	salt, err1 := base64.StdEncoding.DecodeString(saltB64)
+	want, err2 := base64.StdEncoding.DecodeString(hashB64)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	mac := hmac.New(sha1.New, salt)
+	mac.Write([]byte(pattern))
+	return hmac.Equal(mac.Sum(nil), want)
+}
+
+// pinnedHostKeys returns "keytype base64" for each key pinned to pattern.
+func pinnedHostKeys(knownHostsPath, pattern string) map[string]bool {
+	out := map[string]bool{}
+	data, err := os.ReadFile(knownHostsPath)
+	if err != nil {
+		return out
+	}
+	for _, l := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(l)
+		if len(fields) < 3 || strings.HasPrefix(fields[0], "@") {
+			continue
+		}
+		for _, h := range strings.Split(fields[0], ",") {
+			if strings.EqualFold(h, pattern) || hashedHostMatches(h, pattern) {
+				out[fields[1]+" "+fields[2]] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }

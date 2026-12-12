@@ -2,9 +2,11 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"diskyard/internal/alerts"
 	"diskyard/internal/store"
@@ -152,6 +154,74 @@ func (s *Server) RegisterWebPushOps(api huma.API) {
 		out.Body.Removed = removed
 		return out, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "testWebPush",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/push/test",
+		Summary:     "Send a test notification to the current user's own browser/phone push subscriptions",
+		Tags:        []string{"Alerts"},
+	}, func(ctx context.Context, _ *struct{}) (*pushTestOutput, error) {
+		p, err := requireScope(ctx, "read")
+		if err != nil {
+			return nil, err
+		}
+		if s == nil || s.Store == nil {
+			return nil, huma.Error503ServiceUnavailable("push store unavailable")
+		}
+		// PushToSubscribers treats an empty actor as "everyone"; a test must
+		// only ever reach the caller's own devices.
+		if strings.TrimSpace(p.Actor) == "" {
+			return nil, huma.Error403Forbidden("push test requires an identified user")
+		}
+		payload, err := alerts.EncodeWebPushMessage(alerts.WebPushMessage{
+			Title: "diskyard test notification",
+			Body:  "Push notifications are working on this device.",
+			Level: "info",
+			URL:   "/",
+			Tag:   "diskyard-test",
+		})
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, pushTestTimeout)
+		defer cancel()
+		rep, err := alerts.PushToSubscribers(sendCtx, s.Store, nil, p.Actor, "", payload)
+		out := &pushTestOutput{}
+		out.Body.Sent, out.Body.Pruned, out.Body.Failed = rep.Sent, rep.Pruned, rep.Failed
+		outcome := "ok"
+		if err != nil {
+			if rep.Sent+rep.Pruned+rep.Failed == 0 {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+			outcome = "error"
+			out.Body.Detail = truncateDetail(err.Error(), 400)
+		}
+		s.audit(ctx, p, "push.test", p.Actor, outcome, fmt.Sprintf("sent=%d pruned=%d failed=%d", rep.Sent, rep.Pruned, rep.Failed))
+		return out, nil
+	})
+
+	// server.go registers RegisterPullSSHOps as a free function, but host key
+	// pinning audits through the Server, so it is registered from here.
+	s.registerSSHHostKeyOps(api)
+}
+
+const pushTestTimeout = 30 * time.Second
+
+type pushTestOutput struct {
+	Body struct {
+		Sent   int    `json:"sent"`
+		Pruned int    `json:"pruned"`
+		Failed int    `json:"failed"`
+		Detail string `json:"detail,omitempty"`
+	}
+}
+
+func truncateDetail(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
 }
 
 // pushServiceHost returns the scheme://host of a push endpoint for logs.
