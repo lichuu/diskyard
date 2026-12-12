@@ -26,6 +26,7 @@
     type StorageOpInput,
   } from '../lib/storage';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import StoragePlanModal from '../components/StoragePlanModal.svelte';
   import type { components } from '../lib/api.gen';
 
@@ -48,9 +49,31 @@
     liveTick = 0,
     liveTopic = '',
     readOnly = false,
-  }: { liveTick?: number; liveTopic?: string; readOnly?: boolean } = $props();
+    tab,
+    onSelectTab,
+  }: {
+    liveTick?: number;
+    liveTopic?: string;
+    readOnly?: boolean;
+    tab?: StorageTab;
+    onSelectTab?: (tab: StorageTab) => unknown;
+  } = $props();
 
-  let subtab = $state<'pools' | 'remotes'>('pools');
+  type StorageTab = 'pools' | 'remotes';
+  let localSubtab = $state<StorageTab>('pools');
+  const subtab = $derived(tab ?? localSubtab);
+  async function selectSubtab(next: StorageTab) {
+    if (next === subtab) return;
+    if (onSelectTab) await onSelectTab(next);
+    else if (await confirmDiscard()) localSubtab = next;
+  }
+
+  // Closing the pool action panel or opening another one resets its fields.
+  async function closePoolAction(): Promise<boolean> {
+    if (!(await confirmDiscard(['storage-pool-action']))) return false;
+    activePoolAction = null;
+    return true;
+  }
   let session = $state<SessionLike | null>(null);
   let report = $state<Report | null>(null);
   let mounts = $state<RemoteMount[]>([]);
@@ -267,8 +290,8 @@
     }
   }
 
-  function openPoolAction(action: PoolPanelAction, pool: Pool) {
-    if (isReadOnly) return;
+  async function openPoolAction(action: PoolPanelAction, pool: Pool) {
+    if (isReadOnly || !(await closePoolAction())) return;
     err = '';
     msg = '';
     importOpen = false;
@@ -510,6 +533,7 @@
         msg = `Mounted ${rmSource.trim()} at ${rmPoint.trim()}.`;
         toast.ok(msg);
         rmPass = '';
+        clearDirty('storage-remote-mount');
         await load(false);
       }
     } finally {
@@ -580,7 +604,7 @@
     role="tab"
     aria-selected={subtab === 'pools'}
     class="subtab {subtab === 'pools' ? 'active' : ''}"
-    onclick={() => (subtab = 'pools')}
+    onclick={() => selectSubtab('pools')}
   >
     Disks & Pools
   </button>
@@ -589,7 +613,7 @@
     role="tab"
     aria-selected={subtab === 'remotes'}
     class="subtab {subtab === 'remotes' ? 'active' : ''}"
-    onclick={() => (subtab = 'remotes')}
+    onclick={() => selectSubtab('remotes')}
   >
     Remote Mounts ({mounts.length})
   </button>
@@ -621,7 +645,7 @@
   {/if}
 
   {#if !isReadOnly && importOpen}
-    <form class="card stack action-panel" onsubmit={submitImportPool}>
+    <form class="card stack action-panel" onsubmit={submitImportPool} use:trackDirty={{ id: 'storage-import-pool', label: 'the pool import' }}>
       <div class="between">
         <div>
           <h2 style="margin: 0 0 2px;">Import ZFS Pool</h2>
@@ -656,7 +680,7 @@
 
   {#if !isReadOnly && activePoolAction}
     {@const { action, pool } = activePoolAction}
-    <form class="card stack action-panel" onsubmit={submitPoolAction}>
+    <form class="card stack action-panel" onsubmit={submitPoolAction} use:trackDirty={{ id: 'storage-pool-action', label: 'the pool action', onDiscard: () => { activePoolAction = null; } }}>
       <div class="between">
         <div>
           <h2 style="margin: 0 0 2px;">
@@ -698,7 +722,7 @@
             {/if}
           </div>
         </div>
-        <button class="btn sm" type="button" onclick={() => (activePoolAction = null)}>Close</button>
+        <button class="btn sm" type="button" onclick={closePoolAction}>Close</button>
       </div>
 
       {#if action === 'add_disk'}
@@ -1021,7 +1045,7 @@
         >
           {planningBusy ? 'Generating Plan…' : 'Preview Plan'}
         </button>
-        <button class="btn" type="button" disabled={planningBusy} onclick={() => (activePoolAction = null)}>
+        <button class="btn" type="button" disabled={planningBusy} onclick={closePoolAction}>
           Cancel
         </button>
       </div>
@@ -1038,9 +1062,8 @@
               class="btn sm"
               type="button"
               disabled={planningBusy}
-              onclick={() => {
-                activePoolAction = null;
-                importOpen = !importOpen;
+              onclick={async () => {
+                if (await closePoolAction()) importOpen = !importOpen;
               }}
             >
               {importOpen ? 'Close Import' : 'Import ZFS Pool'}
@@ -1232,7 +1255,7 @@
         </div>
 
         {#if !isReadOnly && createOpen}
-          <form class="create-panel stack" onsubmit={submitCreatePool}>
+          <form class="create-panel stack" onsubmit={submitCreatePool} use:trackDirty={{ id: 'storage-create-pool', label: 'the new pool' }}>
             <div class="grid-create">
               <label class="field">
                 Pool / Array Name
@@ -1489,7 +1512,7 @@
       </div>
     </div>
     {#if !isReadOnly}
-      <form class="card stack" onsubmit={addRemoteMount}>
+      <form class="card stack" onsubmit={addRemoteMount} use:trackDirty={{ id: 'storage-remote-mount', label: 'the remote mount' }}>
         <h2>Mount SMB / NFS Folder</h2>
         <label class="field">Name<input type="text" bind:value={rmName} required disabled={remoteSaving} /></label>
         <label class="field">

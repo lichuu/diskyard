@@ -5,6 +5,7 @@
     canChangeOwnPassword,
     type SessionInfo,
   } from '../lib/accounts';
+  import { clearDirty, setDirty } from '../lib/dirty.svelte';
   import { toast } from '../lib/ui.svelte';
 
   let {
@@ -23,6 +24,15 @@
   let msg = $state('');
 
   let passwordEligible = $derived(canChangeOwnPassword(session));
+
+  $effect(() => {
+    setDirty(
+      'own-password',
+      currentPassword.length > 0 || newPassword.length > 0 || confirmPassword.length > 0,
+      'your password',
+    );
+    return () => clearDirty('own-password');
+  });
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();

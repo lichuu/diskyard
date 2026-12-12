@@ -12,6 +12,7 @@
     type AccountRole,
     type SessionInfo,
   } from '../lib/accounts';
+  import { clearDirty, confirmDiscard, setDirty } from '../lib/dirty.svelte';
   import { confirmAction, toast } from '../lib/ui.svelte';
 
   let {
@@ -43,19 +44,38 @@
   let resetErr = $state('');
   let busyAccount = $state<string | null>(null);
 
-  function openReset(name: string) {
+  async function openReset(name: string) {
+    if (resetTarget && resetTarget !== name && !(await confirmDiscard(['account-reset-password']))) return;
     resetTarget = name;
     resetPassword = '';
     resetPasswordConfirm = '';
     resetErr = '';
   }
 
-  function closeReset() {
+  async function closeReset(force = false) {
+    if (!force && !(await confirmDiscard(['account-reset-password']))) return;
     resetTarget = null;
     resetPassword = '';
     resetPasswordConfirm = '';
     resetErr = '';
   }
+
+  $effect(() => {
+    setDirty(
+      'account-create',
+      newName.trim().length > 0 || newPassword.length > 0 || newPasswordConfirm.length > 0,
+      'the new local account',
+    );
+    setDirty(
+      'account-reset-password',
+      Boolean(resetTarget) && (resetPassword.length > 0 || resetPasswordConfirm.length > 0),
+      'the account password reset',
+    );
+    return () => {
+      clearDirty('account-create');
+      clearDirty('account-reset-password');
+    };
+  });
 
   async function createAccount(e: SubmitEvent) {
     e.preventDefault();
@@ -157,7 +177,7 @@
       toast.err(resetErr);
       return;
     }
-    closeReset();
+    void closeReset(true);
     toast.ok(`Password reset for "${account.name}".`);
     await onChanged?.();
   }
@@ -183,7 +203,7 @@
       toast.err(apiErr(res.error));
       return;
     }
-    if (resetTarget === account.name) closeReset();
+    if (resetTarget === account.name) void closeReset(true);
     toast.ok(`Deleted local account "${account.name}".`);
     await onChanged?.();
   }
@@ -287,7 +307,7 @@
           >
             <div class="between">
               <strong style="font-size: 13px;">Reset Password for <code>{targetAcc.name}</code></strong>
-              <button type="button" class="btn sm" onclick={closeReset} disabled={busyAccount === targetAcc.name}>
+              <button type="button" class="btn sm" onclick={() => void closeReset(false)} disabled={busyAccount === targetAcc.name}>
                 Cancel
               </button>
             </div>

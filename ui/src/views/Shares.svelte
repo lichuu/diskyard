@@ -29,6 +29,12 @@
     type ShareUser,
   } from '../lib/shares';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import { clearDirty, confirmDiscard, setDirty, trackDirty } from '../lib/dirty.svelte';
+  import { folderBreadcrumbs, parentFolderPath } from '../lib/folderBrowser';
+  import { copyText, shareConnectAddresses } from '../lib/shareConnect';
+  import FolderPicker from '../components/FolderPicker.svelte';
+
+  type SharesTab = 'shares' | 'users' | 'folders';
 
   let {
     liveTick = 0,
@@ -36,18 +42,32 @@
     openNewShareRequest = false,
     onConsumedNewShare,
     readOnly,
+    tab,
+    onSelectTab,
   }: {
     liveTick?: number;
     liveTopic?: string;
     openNewShareRequest?: boolean;
     onConsumedNewShare?: () => void;
     readOnly?: boolean;
+    tab?: SharesTab;
+    onSelectTab?: (tab: SharesTab) => unknown;
   } = $props();
 
   let session = $state<SessionLike | null>(null);
   const isReadOnly = $derived(readOnly ?? isReadOnlySession(session));
 
-  let subtab = $state<'shares' | 'users' | 'folders'>('shares');
+  let localSubtab = $state<SharesTab>('shares');
+  const subtab = $derived(tab ?? localSubtab);
+  async function selectSubtab(next: SharesTab) {
+    if (next === subtab) return;
+    if (onSelectTab) await onSelectTab(next);
+    else if (await confirmDiscard()) localSubtab = next;
+  }
+  // Clients connect to System > Share Hostname when it is set, else to the
+  // host name this console was reached on.
+  let shareHost = $state('');
+  const connectHost = $derived(shareHost.trim() || window.location.hostname);
   let shares = $state<Share[]>([]);
   let users = $state<ShareUser[]>([]);
   let folders = $state<FolderEntry[]>([]);
@@ -86,6 +106,8 @@
   let eNfs = $state(false);
   let eNfsClients = $state<NFSClient[]>([]);
   let permWarnings = $state<PermissionWarning[]>([]);
+  let pickingFolder = $state(false);
+  let editorBaseline = $state('');
 
   const preservedSettings = $derived(summarizePreservedShareSettings(editingBase));
   const importableReady = $derived(importable.filter(isShareImportable));
@@ -105,7 +127,9 @@
   let linkTarget = $state('');
   let linkEmail = $state('');
 
-  // Folders & POSIX ACL editor
+  // Folders & POSIX ACL editor; the list shows one level, browsePath's children
+  let folderBrowsePath = $state('');
+  const folderCrumbs = $derived(folderBreadcrumbs(folderBrowsePath, folderRoots));
   let fPath = $state('/srv/new-share');
   let fPathTouched = $state(false);
   let fOwner = $state('');
@@ -126,12 +150,14 @@
 
   async function loadAll(silent = false) {
     if (!silent) err = '';
-    const [sessRes, sRes, uRes, fRes] = await Promise.all([
+    const [sessRes, sRes, uRes, fRes, cRes] = await Promise.all([
       api.GET('/api/v1/session'),
       api.GET('/api/v1/shares'),
       api.GET('/api/v1/users'),
-      api.GET('/api/v1/folders'),
+      api.GET('/api/v1/folders', folderBrowsePath ? { params: { query: { path: folderBrowsePath } } } : {}),
+      api.GET('/api/v1/config'),
     ]);
+    if (cRes.data) shareHost = cRes.data.shareHost ?? '';
     if (sessRes.data) {
       session = sessRes.data;
     }
@@ -147,9 +173,18 @@
       folders = fRes.data.folders ?? [];
       folderRoots = fRes.data.roots ?? [];
       if (!fPathTouched) {
-        fPath = defaultNewFolderPath(folderRoots);
+        fPath = folderBrowsePath ? `${folderBrowsePath}/new-folder` : defaultNewFolderPath(folderRoots);
       }
+    } else if (fRes.error && folderBrowsePath) {
+      // The folder being browsed went away: back to the share roots.
+      folderBrowsePath = '';
+      if (!silent) err = apiErr(fRes.error);
     }
+  }
+
+  async function browseFolders(path: string) {
+    folderBrowsePath = path;
+    await loadAll(true);
   }
 
   async function openImport() {
@@ -197,8 +232,23 @@
     }
   }
 
-  function openNewShare() {
-    if (isReadOnly) return;
+  // Everything the editor holds, to tell whether it has unsaved edits.
+  function editorSnapshot(): string {
+    return JSON.stringify([editorFields(), eQuotaGb]);
+  }
+
+  function markEditorClean() {
+    editorBaseline = editorSnapshot();
+  }
+
+  async function closeEditor() {
+    if (!(await confirmDiscard(['share-editor']))) return;
+    editorOpen = false;
+    pickingFolder = false;
+  }
+
+  async function openNewShare() {
+    if (isReadOnly || !(await confirmDiscard(['share-editor']))) return;
     editingExisting = false;
     editingBase = null;
     eId = '';
@@ -222,11 +272,13 @@
     eNfsClients = [];
     permWarnings = [];
     previewText = '';
+    pickingFolder = false;
     editorOpen = true;
+    markEditorClean();
   }
 
-  function openEditShare(sh: Share) {
-    if (isReadOnly) return;
+  async function openEditShare(sh: Share) {
+    if (isReadOnly || !(await confirmDiscard(['share-editor']))) return;
     const snap = $state.snapshot(sh);
     editingExisting = true;
     editingBase = snap;
@@ -252,7 +304,9 @@
     eNfsClients = state.nfsClients;
     permWarnings = [];
     previewText = '';
+    pickingFolder = false;
     editorOpen = true;
+    markEditorClean();
     void loadPermWarnings(snap.name);
   }
 
@@ -320,10 +374,8 @@
     eNfsClients = eNfsClients.filter((_, i) => i !== idx);
   }
 
-  function currentDraftShare(): Share {
-    const base = editingBase ? $state.snapshot(editingBase) : null;
-    return buildDraftShare(
-      {
+  function editorFields() {
+    return {
         id: eId,
         revision: editRev,
         name: eName,
@@ -343,9 +395,12 @@
         previousVersions: ePrevVersions,
         nfsEnabled: eNfs,
         nfsClients: $state.snapshot(eNfsClients),
-      },
-      base,
-    );
+    };
+  }
+
+  function currentDraftShare(): Share {
+    const base = editingBase ? $state.snapshot(editingBase) : null;
+    return buildDraftShare(editorFields(), base);
   }
 
   async function previewDraft() {
@@ -394,6 +449,7 @@
       : `Share "${body.name}" created and applied.`;
     toast.ok(msg);
     if (warnings.length > 0) toast.warn(warnings[0]);
+    clearDirty('share-editor');
     editorOpen = false;
     previewText = '';
     await loadAll();
@@ -415,6 +471,11 @@
       confirmLabel: nextPath ? 'Change folder' : 'Remove Share',
       danger: true,
     });
+  }
+
+  async function copyAddress(address: string) {
+    if (await copyText(address)) toast.ok(`Copied ${address}`);
+    else toast.err('Could not copy. Select the address and copy it by hand.');
   }
 
   async function removeShare(sh: Share) {
@@ -447,6 +508,7 @@
       toast.ok(msg);
       uName = '';
       uPass = '';
+      clearDirty('share-user-create');
       await loadAll();
     }
   }
@@ -558,6 +620,8 @@
     } else {
       msg = `Folder "${body.path}" created.`;
       toast.ok(msg);
+      clearDirty('folder-create');
+      fPathTouched = false;
       await loadAll();
     }
   }
@@ -571,7 +635,20 @@
     };
   }
 
+  function permsSnapshot(): string {
+    return JSON.stringify([permsTarget, permsRecursive, permsIncludeHardLinks]);
+  }
+  let permsBaseline = $state('');
+
+  async function closePerms() {
+    if (!(await confirmDiscard(['folder-perms']))) return;
+    permsTarget = null;
+    permsInitial = null;
+    permsReport = null;
+  }
+
   async function openPerms(path: string) {
+    if (!(await confirmDiscard(['folder-perms']))) return;
     err = '';
     permsRecursive = false;
     permsIncludeHardLinks = false;
@@ -583,6 +660,7 @@
     } else {
       permsInitial = cloneFolderPerms(res.data);
       permsTarget = cloneFolderPerms(res.data);
+      permsBaseline = permsSnapshot();
     }
   }
 
@@ -662,6 +740,7 @@
             if (refreshed.data) {
               permsInitial = cloneFolderPerms(refreshed.data);
               permsTarget = cloneFolderPerms(refreshed.data);
+              permsBaseline = permsSnapshot();
             }
           }
         }
@@ -694,15 +773,31 @@
     }
   });
 
+  // Unsaved edits: the editors count as dirty while they differ from what they opened with.
+  $effect(() => {
+    setDirty('share-editor', editorOpen && editorSnapshot() !== editorBaseline, 'the share editor', () => {
+      editorOpen = false;
+    });
+  });
+  $effect(() => {
+    setDirty('folder-perms', permsTarget !== null && permsSnapshot() !== permsBaseline, 'folder permissions', () => {
+      permsTarget = null;
+      permsInitial = null;
+      permsReport = null;
+    });
+  });
+  $effect(() => () => {
+    clearDirty('share-editor');
+    clearDirty('folder-perms');
+  });
+
   // Handle "New Share" command triggered from the Cmd+K Command Palette.
   $effect(() => {
     if (openNewShareRequest) {
       untrack(() => {
-        subtab = 'shares';
-        if (!isReadOnly) {
-          openNewShare();
-        }
+        if (!tab) localSubtab = 'shares';
         onConsumedNewShare?.();
+        if (!isReadOnly) void openNewShare();
       });
     }
   });
@@ -713,7 +808,7 @@
   <div class="row">
     {#if subtab === 'shares' && !isReadOnly}
       <button class="btn sm" onclick={openImport}>Import Existing</button>
-      <button class="btn primary sm" onclick={() => (editorOpen ? (editorOpen = false) : openNewShare())}>
+      <button class="btn primary sm" onclick={() => (editorOpen ? closeEditor() : openNewShare())}>
         {editorOpen ? 'Close editor' : 'New share'}
       </button>
     {/if}
@@ -722,9 +817,9 @@
 </div>
 
 <div class="subtabs">
-  <button class="subtab {subtab === 'shares' ? 'active' : ''}" onclick={() => (subtab = 'shares')}>Shares ({shares.length})</button>
-  <button class="subtab {subtab === 'users' ? 'active' : ''}" onclick={() => (subtab = 'users')}>Share Users ({users.length})</button>
-  <button class="subtab {subtab === 'folders' ? 'active' : ''}" onclick={() => (subtab = 'folders')}>Folders & ACLs ({folders.length})</button>
+  <button class="subtab {subtab === 'shares' ? 'active' : ''}" onclick={() => selectSubtab('shares')}>Shares ({shares.length})</button>
+  <button class="subtab {subtab === 'users' ? 'active' : ''}" onclick={() => selectSubtab('users')}>Share Users ({users.length})</button>
+  <button class="subtab {subtab === 'folders' ? 'active' : ''}" onclick={() => selectSubtab('folders')}>Folders & ACLs</button>
 </div>
 
 {#if isReadOnly}
@@ -813,11 +908,21 @@
       <div class="grid-2">
         <label class="field">Name<input type="text" bind:value={eName} disabled={editingExisting} placeholder="projects" required /></label>
         <label class="field">Folder Path
-          <select bind:value={ePath}>
-            {#each folders as f}<option value={f.path}>{f.path}</option>{/each}
-            {#if !folders.some((f) => f.path === ePath)}<option value={ePath}>{ePath}</option>{/if}
-          </select>
+          <span class="path-row">
+            <input type="text" bind:value={ePath} placeholder="/mnt/tank/family" required />
+            <button type="button" class="btn sm" aria-expanded={pickingFolder} onclick={() => (pickingFolder = !pickingFolder)}>Browse</button>
+          </span>
         </label>
+        {#if pickingFolder}
+          <div style="grid-column: 1 / -1;">
+            <FolderPicker
+              roots={folderRoots}
+              currentPath={ePath}
+              onSelect={(p) => { ePath = p; pickingFolder = false; }}
+              onClose={() => (pickingFolder = false)}
+            />
+          </div>
+        {/if}
         <label class="field">Comment<input type="text" bind:value={eComment} placeholder="Optional description" /></label>
         <label class="field">Quota (GB; empty = unchanged, 0 = unlimited)<input type="number" bind:value={eQuotaGb} min="0" step="1" placeholder={editingExisting ? 'unchanged' : 'none'} /></label>
         <div class="row" style="align-self: end; padding-bottom: 6px;">
@@ -897,7 +1002,7 @@
       {#if previewText}<pre>{previewText}</pre>{/if}
       <div class="row">
         <button class="btn primary" type="submit">{editingExisting ? 'Save Changes' : 'Validate & Apply Share'}</button>
-        <button class="btn" type="button" onclick={() => (editorOpen = false)}>Cancel</button>
+        <button class="btn" type="button" onclick={closeEditor}>Cancel</button>
       </div>
     </form>
   {/if}
@@ -963,7 +1068,18 @@
           {#each shares as sh}
             <tr>
               <td><strong>{sh.name}</strong><div class="muted" style="font-size:12px;">{sh.comment || ''}</div></td>
-              <td data-label="Path"><code>{sh.path}</code></td>
+              <td data-label="Path">
+                <code>{sh.path}</code>
+                {#if sh.smb.enabled || sh.nfs.enabled}
+                  <div class="connect" aria-label="Connect to {sh.name}">
+                    {#each shareConnectAddresses(sh, connectHost) as a (a.id)}
+                      <span class="muted">{a.label}</span>
+                      <code>{a.address}</code>
+                      <button class="btn sm" type="button" aria-label="Copy {a.label} address for {sh.name}" onclick={() => copyAddress(a.address)}>Copy</button>
+                    {/each}
+                  </div>
+                {/if}
+              </td>
               <td data-label="SMB">{sh.smb.enabled ? sh.smb.access : 'off'}</td>
               <td data-label="NFS">{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
               <td><div class="row">
@@ -1043,14 +1159,14 @@
         </table>
       </div>
       {#if !isReadOnly && linkTarget}
-        <form class="row" style="padding-top: 8px; border-top: 1px solid var(--border);" onsubmit={saveUserLink}>
+        <form class="row" style="padding-top: 8px; border-top: 1px solid var(--border);" onsubmit={saveUserLink} use:trackDirty={{ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } }}>
           <input type="text" style="max-width: 240px;" bind:value={linkEmail} placeholder={`SSO email for ${linkTarget} (e.g. alice@example.com)`} required />
           <button class="btn primary sm" type="submit">Save Link</button>
           <button class="btn sm" type="button" onclick={() => { linkTarget = ''; linkEmail = ''; }}>Cancel</button>
         </form>
       {/if}
       {#if !isReadOnly && resetTarget}
-        <form class="row" style="padding-top: 8px; border-top: 1px solid var(--border);" onsubmit={resetUserPassword}>
+        <form class="row" style="padding-top: 8px; border-top: 1px solid var(--border);" onsubmit={resetUserPassword} use:trackDirty={{ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } }}>
           <input type="password" style="max-width: 220px;" bind:value={resetPass} minlength="8" placeholder={`New password for ${resetTarget}`} required />
           <button class="btn primary sm" type="submit">Update</button>
           <button class="btn sm" type="button" onclick={() => (resetTarget = '')}>Cancel</button>
@@ -1058,7 +1174,7 @@
       {/if}
     </div>
     {#if !isReadOnly}
-      <form class="card stack" onsubmit={createUser}>
+      <form class="card stack" onsubmit={createUser} use:trackDirty={{ id: 'share-user-create', label: 'the new share user' }}>
         <h2>Add Share User</h2>
         <label class="field">Username<input type="text" bind:value={uName} placeholder="scanner" required /></label>
         <label class="field">Samba Password (8+ chars)<input type="password" bind:value={uPass} minlength="8" required /></label>
@@ -1071,7 +1187,7 @@
     <form class="card stack" style="margin-bottom: 16px; border-color: var(--accent);" onsubmit={savePerms}>
       <div class="between">
         <h2 style="margin: 0;">Permissions & POSIX ACLs — <code>{permsTarget.path}</code></h2>
-        <button class="btn sm" type="button" onclick={() => { permsTarget = null; permsInitial = null; permsReport = null; }}>Close</button>
+        <button class="btn sm" type="button" onclick={closePerms}>Close</button>
       </div>
       <div class="grid-4" style="margin-bottom: 0;">
         <label class="field">Owner<input type="text" bind:value={permsTarget.owner} disabled={isReadOnly || permsBusy} /></label>
@@ -1187,7 +1303,19 @@
 
   <div class={isReadOnly ? '' : 'grid-2'}>
     <div class="card">
-      <h2>Managed Root Folders</h2>
+      <h2>Folders</h2>
+      <nav class="row" style="gap: 4px; margin-bottom: 10px;" aria-label="Folder path">
+        {#each folderCrumbs as c, idx}
+          {#if idx > 0}<span class="muted">/</span>{/if}
+          <button type="button" class="btn sm" style="overflow-wrap: anywhere;" disabled={c.path === folderBrowsePath} onclick={() => browseFolders(c.path)}>{c.label}</button>
+        {/each}
+        {#if folderBrowsePath}
+          <button type="button" class="btn sm" onclick={() => browseFolders(parentFolderPath(folderBrowsePath, folderRoots))}>Up</button>
+        {/if}
+      </nav>
+      {#if folders.length === 0}
+        <p class="muted" style="margin: 0;">{folderBrowsePath ? `No folders inside ${folderBrowsePath}.` : 'No folders under the share roots.'}</p>
+      {:else}
       <div class="table-wrap">
         <table class="cards">
           <thead><tr><th>Path</th><th>Owner:Group</th><th>Mode</th><th>ACLs</th><th></th></tr></thead>
@@ -1198,15 +1326,19 @@
                 <td data-label="Owner:Group">{f.owner}:{f.group}</td>
                 <td data-label="Mode"><code>{f.mode}</code></td>
                 <td data-label="ACLs"><span class="badge {f.hasAcls ? 'ok' : ''}">{f.hasAcls ? 'POSIX ACL' : 'Mode only'}</span></td>
-                <td class="actions"><button class="btn sm" onclick={() => openPerms(f.path)}>{isReadOnly ? 'View ACLs' : 'Edit ACLs'}</button></td>
+                <td class="actions"><div class="row share-actions">
+                  <button class="btn sm" onclick={() => browseFolders(f.path)}>Open</button>
+                  <button class="btn sm" onclick={() => openPerms(f.path)}>{isReadOnly ? 'View ACLs' : 'Edit ACLs'}</button>
+                </div></td>
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
+      {/if}
     </div>
     {#if !isReadOnly}
-      <form class="card stack" onsubmit={createFolder}>
+      <form class="card stack" onsubmit={createFolder} use:trackDirty={{ id: 'folder-create', label: 'the new folder' }}>
         <h2>Create Folder</h2>
         {#if folderRoots.length > 0}
           <div class="muted" style="font-size: 12px;">Allowed share roots: <code>{folderRoots.join(', ')}</code></div>
@@ -1227,4 +1359,13 @@
 
 <style>
   .share-actions { justify-content: flex-end; flex-wrap: nowrap; }
+  .path-row { display: flex; gap: 8px; align-items: center; }
+  .path-row input { flex: 1 1 auto; min-width: 0; }
+  /* Label, address and Copy line up in columns; on a phone the label sits above its address. */
+  .connect { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; gap: 4px 10px; margin-top: 6px; font-size: 12px; }
+  .connect code { overflow-wrap: anywhere; user-select: all; }
+  @media (max-width: 960px) {
+    .connect { grid-template-columns: minmax(0, 1fr) max-content; row-gap: 2px; }
+    .connect .muted { grid-column: 1 / -1; margin-top: 4px; }
+  }
 </style>

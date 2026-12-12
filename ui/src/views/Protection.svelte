@@ -21,6 +21,7 @@
     type SnapshotFile,
   } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import JobEditPanel from '../components/JobEditPanel.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
   import type { components } from '../lib/api.gen';
@@ -37,7 +38,15 @@
     liveTick = 0,
     liveTopic = '',
     readOnly = false,
-  }: { liveTick?: number; liveTopic?: string; readOnly?: boolean } = $props();
+    tab,
+    onSelectTab,
+  }: {
+    liveTick?: number;
+    liveTopic?: string;
+    readOnly?: boolean;
+    tab?: ProtectionTab;
+    onSelectTab?: (tab: ProtectionTab) => Promise<boolean>;
+  } = $props();
 
   let session = $state<SessionLike | null>(null);
   let isReadOnly = $derived(readOnly || isReadOnlySession(session));
@@ -55,7 +64,16 @@
     'recycle.prune': 'Recycle Bin Prune',
   };
 
-  let subtab = $state<'jobs' | 'snapshots' | 'cloud' | 'restore'>('jobs');
+  type ProtectionTab = 'jobs' | 'snapshots' | 'cloud' | 'restore';
+  let localSubtab = $state<ProtectionTab>('jobs');
+  const subtab = $derived(tab ?? localSubtab);
+  async function selectSubtab(next: ProtectionTab): Promise<boolean> {
+    if (next === subtab) return true;
+    if (onSelectTab) return onSelectTab(next);
+    if (!(await confirmDiscard())) return false;
+    localSubtab = next;
+    return true;
+  }
   let jobs = $state<Job[]>([]);
   let runs = $state<JobRun[]>([]);
   let shares = $state<Share[]>([]);
@@ -581,6 +599,7 @@
     } else {
       msg = `Job "${jName.trim()}" created.`;
       toast.ok(msg);
+      clearDirty('job-create');
       jBackupPassword = '';
       jWatchSecret = '';
       jPullKey = '';
@@ -646,7 +665,8 @@
     }
   }
 
-  function openEditJob(job: Job) {
+  async function openEditJob(job: Job) {
+    if (!(await confirmDiscard(['job-edit']))) return;
     editingJobId = editingJobId === job.id ? '' : job.id;
   }
 
@@ -738,6 +758,7 @@
     } else {
       msg = `Snapshot ${res.data.name} created.`;
       toast.ok(msg);
+      clearDirty('snapshot-create');
       await loadSnaps();
     }
   }
@@ -778,6 +799,7 @@
     } else {
       msg = `Cloud remote "${name}" saved directly in diskyard.`;
       toast.ok(msg);
+      clearDirty('cloud-remote');
       crSecret = '';
       await load();
     }
@@ -862,10 +884,10 @@
 </div>
 
 <div class="subtabs">
-  <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => (subtab = 'jobs')}>Scheduled Jobs ({jobs.length})</button>
-  <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => (subtab = 'snapshots')}>Snapshots ({snaps.length})</button>
-  <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => (subtab = 'cloud')}>Cloud Remotes ({remotes.length})</button>
-  <button class="subtab {subtab === 'restore' ? 'active' : ''}" onclick={() => (subtab = 'restore')}>Backup Restore ({bSnaps.length})</button>
+  <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => selectSubtab('jobs')}>Scheduled Jobs ({jobs.length})</button>
+  <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => selectSubtab('snapshots')}>Snapshots ({snaps.length})</button>
+  <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => selectSubtab('cloud')}>Cloud Remotes ({remotes.length})</button>
+  <button class="subtab {subtab === 'restore' ? 'active' : ''}" onclick={() => selectSubtab('restore')}>Backup Restore ({bSnaps.length})</button>
 </div>
 
 {#if isReadOnly}
@@ -946,8 +968,7 @@
                         </button>
                         {#if j.kind === 'backup.restic' && !j.enabled && resticRepo}
                           <button class="btn sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
-                            subtab = 'restore';
-                            loadBackupSnapshots(resticRepo);
+                            void selectSubtab('restore').then((ok) => { if (ok) void loadBackupSnapshots(resticRepo); });
                           }}>Browse backups</button>
                         {/if}
                       {:else if review}
@@ -956,8 +977,7 @@
                         </button>
                         {#if j.kind === 'backup.restic' && resticRepo}
                           <button class="btn sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
-                            subtab = 'restore';
-                            loadBackupSnapshots(resticRepo);
+                            void selectSubtab('restore').then((ok) => { if (ok) void loadBackupSnapshots(resticRepo); });
                           }}>Browse backups</button>
                         {/if}
                         <button class="btn danger sm" type="button" onclick={() => deleteJob(j)}>
@@ -992,8 +1012,7 @@
                           </button>
                         {:else if j.kind === 'backup.restic' && !j.enabled && resticRepo}
                           <button class="btn primary sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
-                            subtab = 'restore';
-                            loadBackupSnapshots(resticRepo);
+                            void selectSubtab('restore').then((ok) => { if (ok) void loadBackupSnapshots(resticRepo); });
                           }}>Browse backups</button>
                         {:else}
                           <button class="btn primary sm" type="button" onclick={() => trigger(j)}>
@@ -1024,7 +1043,7 @@
         running={isJobRunning(editingJob)}
         readOnly={isReadOnly}
         onSaved={onJobSaved}
-        onClose={() => { editingJobId = ''; }}
+        onClose={async () => { if (await confirmDiscard(['job-edit'])) editingJobId = ''; }}
       />
     {/if}
 
@@ -1067,7 +1086,7 @@
 
     <div class={isReadOnly ? 'stack' : 'grid-2'}>
       {#if !isReadOnly}
-      <form class="card stack" onsubmit={createJob}>
+      <form class="card stack" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job' }}>
         <h2>New Scheduled Job</h2>
         <label class="field">Name
           <input
@@ -1560,7 +1579,7 @@
         {/if}
       </div>
       {#if !isReadOnly}
-      <form class="card stack" onsubmit={takeSnap}>
+      <form class="card stack" onsubmit={takeSnap} use:trackDirty={{ id: 'snapshot-create', label: 'the new snapshot' }}>
         <h2>Take Snapshot Now</h2>
         <label class="field">Share<input type="text" value={selectedShare} disabled /></label>
         <label class="field">Snapshot Name<input type="text" bind:value={newSnapName} required /></label>
@@ -1596,7 +1615,7 @@
       {/if}
     </div>
     {#if !isReadOnly}
-    <form class="card stack" onsubmit={saveRemote}>
+    <form class="card stack" onsubmit={saveRemote} use:trackDirty={{ id: 'cloud-remote', label: 'the new cloud remote' }}>
       <h2>Add Cloud Remote (No SSH Needed)</h2>
       <label class="field">Remote Name<input type="text" bind:value={crName} required /></label>
       <label class="field">Provider

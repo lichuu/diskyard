@@ -19,6 +19,7 @@
     sendTestPush,
   } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import { clearDirty, confirmDiscard, setDirty, trackDirty } from '../lib/dirty.svelte';
   import AccountsAccessPanel from '../components/AccountsAccessPanel.svelte';
   import type { components } from '../lib/api.gen';
 
@@ -29,15 +30,24 @@
   type AlertRoute = components['schemas']['AlertRoute'];
   type SessionInfo = components['schemas']['SessionInfo'];
 
-  let { liveTick, liveTopic, session, refreshSession }: {
+  type SystemTab = 'config' | 'access' | 'alerts' | 'keys' | 'audit';
+  let { liveTick, liveTopic, session, refreshSession, tab, onSelectTab }: {
     liveTick: number;
     liveTopic: string;
     session: SessionInfo;
     refreshSession: () => Promise<void>;
+    tab?: SystemTab;
+    onSelectTab?: (tab: SystemTab) => unknown;
   } = $props();
   const admin = $derived(session.role === 'admin');
 
-  let subtab = $state<'config' | 'access' | 'alerts' | 'keys' | 'audit'>(untrack(() => admin ? 'config' : 'access'));
+  let localSubtab = $state<SystemTab>(untrack(() => admin ? 'config' : 'access'));
+  const subtab = $derived(tab ?? localSubtab);
+  async function selectSubtab(next: SystemTab) {
+    if (next === subtab) return;
+    if (onSelectTab) await onSelectTab(next);
+    else if (await confirmDiscard()) localSubtab = next;
+  }
   let accessRefreshSignal = $state(0);
   let cfg = $state<Config | null>(null);
   let configDirty = $state(false);
@@ -423,6 +433,7 @@
     } else {
       msg = `Alert destination "${name}" saved.`;
       toast.ok(msg);
+      clearDirty('alert-route');
       arSecret = '';
       await load();
     }
@@ -472,6 +483,7 @@
     } else {
       mintedToken = res.data.token;
       newKeyName = '';
+      clearDirty('api-key');
       toast.ok(`API key "${name}" created — copy the token shown once.`);
       await load();
     }
@@ -494,6 +506,15 @@
       await load();
     }
   }
+
+  // Discarding unsaved server settings reloads them from the server.
+  $effect(() => {
+    setDirty('system-config', configDirty, 'the server settings', () => {
+      configDirty = false;
+      void load();
+    });
+  });
+  $effect(() => () => clearDirty('system-config'));
 
   // Non-destructive SSE live refresh: preserves unsaved config edits and form inputs.
   let seenTick = -1;
@@ -523,11 +544,11 @@
 </div>
 
 <div class="subtabs">
-  {#if admin}<button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => (subtab = 'config')}>General</button>{/if}
-  <button class="subtab {subtab === 'access' ? 'active' : ''}" onclick={() => (subtab = 'access')}>Access</button>
-  <button class="subtab {subtab === 'alerts' ? 'active' : ''}" onclick={() => (subtab = 'alerts')}>Alerts ({activeAlerts.length})</button>
-  {#if admin}<button class="subtab {subtab === 'keys' ? 'active' : ''}" onclick={() => (subtab = 'keys')}>API Keys & MCP ({keys.length})</button>{/if}
-  <button class="subtab {subtab === 'audit' ? 'active' : ''}" onclick={() => (subtab = 'audit')}>Audit Log ({audit.length})</button>
+  {#if admin}<button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => selectSubtab('config')}>General</button>{/if}
+  <button class="subtab {subtab === 'access' ? 'active' : ''}" onclick={() => selectSubtab('access')}>Access</button>
+  <button class="subtab {subtab === 'alerts' ? 'active' : ''}" onclick={() => selectSubtab('alerts')}>Alerts ({activeAlerts.length})</button>
+  {#if admin}<button class="subtab {subtab === 'keys' ? 'active' : ''}" onclick={() => selectSubtab('keys')}>API Keys & MCP ({keys.length})</button>{/if}
+  <button class="subtab {subtab === 'audit' ? 'active' : ''}" onclick={() => selectSubtab('audit')}>Audit Log ({audit.length})</button>
 </div>
 
 {#if err}<div class="notice bad">{err}</div>{/if}
@@ -761,7 +782,7 @@
           </tbody>
         </table></div>
       </div>
-      <form class="card stack" onsubmit={saveAlertRoute}>
+      <form class="card stack" onsubmit={saveAlertRoute} use:trackDirty={{ id: 'alert-route', label: 'the new alert destination' }}>
         <h2>Add Alert Destination</h2>
         <label class="field">Name<input type="text" bind:value={arName} required /></label>
         <label class="field">Channel
@@ -825,7 +846,7 @@
         Connect AI assistants via HTTP MCP at <code>POST /api/v1/mcp</code> with <code>Authorization: Bearer dky_...</code>, or via SSH stdio using <code>diskyard mcp [--allow-changes]</code>.
       </div>
     </div>
-    <form class="card stack" onsubmit={createKey}>
+    <form class="card stack" onsubmit={createKey} use:trackDirty={{ id: 'api-key', label: 'the new API key' }}>
       <h2>New API Key</h2>
       <label class="field">Name<input type="text" bind:value={newKeyName} placeholder="mcp-assistant" required /></label>
       <label class="field">Scope
