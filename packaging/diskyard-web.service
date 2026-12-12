@@ -7,14 +7,29 @@ Wants=diskyardd.service
 Type=simple
 User=_diskyard
 Group=_diskyard
-ExecStart=/usr/local/bin/diskyard serve --listen 127.0.0.1:8480 --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock
+# Listen address, HTTPS certificate and key, secure cookies and trusted
+# proxies: edit /etc/diskyard/diskyard.env (upgrades keep your edits), then
+# systemctl restart diskyard-web. A flag added to ExecStart in a drop-in
+# still wins over the file.
+EnvironmentFile=-/etc/diskyard/diskyard.env
+# Direct HTTPS: certificate keys are usually readable by root only. The +
+# runs this one step as root: it checks the files named in diskyard.env and
+# copies them into /run/diskyard-web, readable by _diskyard only. A bad
+# setting stops the start here, with the reason in the journal. A renewed
+# certificate is picked up on restart.
+RuntimeDirectory=diskyard-web
+RuntimeDirectoryMode=0700
+ExecStartPre=+/usr/local/bin/diskyard serve copy-tls
+ExecStart=/usr/local/bin/diskyard serve --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock
 Restart=on-failure
 StateDirectory=diskyard
 StateDirectoryMode=0700
 
-# TRUE privilege separation: zero root, zero capabilities, zero /etc write access.
-CapabilityBoundingSet=
-AmbientCapabilities=
+# Privilege separation: not root, no /etc write access, and one capability:
+# binding a port below 1024, so DISKYARD_LISTEN=0.0.0.0:443 works as it did
+# in V1.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

@@ -13,10 +13,16 @@ optdepends=(
   'rclone: cloud mirrors'
 )
 install=diskyard.install
+backup=(
+  'etc/diskyard/diskyard.env'
+  'etc/diskyard/agent.json'
+)
 
 package() {
   install -Dm755 "${startdir}/../../bin/diskyard"  "${pkgdir}/usr/local/bin/diskyard"
   install -Dm755 "${startdir}/../../bin/diskyardd" "${pkgdir}/usr/local/bin/diskyardd"
   install -Dm644 "${startdir}/../diskyardd.service"    "${pkgdir}/usr/lib/systemd/system/diskyardd.service"
   install -Dm644 "${startdir}/../diskyard-web.service" "${pkgdir}/usr/lib/systemd/system/diskyard-web.service"
+  install -Dm644 "${startdir}/../diskyard.env"         "${pkgdir}/etc/diskyard/diskyard.env"
+  install -Dm644 "${startdir}/../agent.json"           "${pkgdir}/etc/diskyard/agent.json"
 }

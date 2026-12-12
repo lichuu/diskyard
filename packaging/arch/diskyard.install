@@ -3,7 +3,9 @@ post_install() {
   getent passwd _diskyard >/dev/null || useradd -r -g _diskyard -d /var/lib/diskyard -s /usr/bin/nologin _diskyard
   install -d -m 0700 -o _diskyard -g _diskyard /var/lib/diskyard
   systemctl daemon-reload >/dev/null 2>&1 || true
-  echo "Enable services: systemctl enable --now diskyardd diskyard-web"
+  echo "Settings: /etc/diskyard/diskyard.env (web: listen address, HTTPS, proxies)"
+  echo "          /etc/diskyard/agent.json (folders shares and pools may use)"
+  echo "Then: systemctl enable --now diskyardd diskyard-web"
 }
 
 post_upgrade() {
