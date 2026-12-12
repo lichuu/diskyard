@@ -587,7 +587,7 @@
 
     <main class="main">
       {#if section === 'overview'}
-        <Overview {liveTick} />
+        <Overview {liveTick} readOnly={isReadOnlySession(session)} />
       {:else if section === 'shares'}
         <Shares
           {liveTick}

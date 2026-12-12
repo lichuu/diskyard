@@ -1,6 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import {
+    driftConfirmOptions,
+    driftExplanation,
+    formatApplySharesOutcome,
+  } from '../lib/drift';
   import { svgPoints, latestMetricVal } from '../lib/helpers';
   import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
@@ -11,7 +16,7 @@
   type ConnectedClient = components['schemas']['ConnectedClient'];
   type MetricRange = '1h' | '24h' | '7d' | '30d' | '90d' | '1y' | '2y';
 
-  let { liveTick = 0 }: { liveTick?: number } = $props();
+  let { liveTick = 0, readOnly = false }: { liveTick?: number; readOnly?: boolean } = $props();
 
   let data = $state<Overview | null>(null);
   let metrics = $state<MetricsHistory | null>(null);
@@ -23,6 +28,8 @@
   let latestLoad = 0;
   let range = $state<MetricRange>('1h');
   let error = $state('');
+  let applyBusy = $state(false);
+  let applyResult = $state<{ ok: boolean; summary: string; warnings: string[] } | null>(null);
 
   const charts = [
     { key: 'cpu_pct', label: 'CPU Usage', unit: '%', color: '#4c9aff' },
@@ -76,6 +83,25 @@
     }
     if (mRes.data) metrics = mRes.data;
     if (cRes.data) clients = cRes.data.clients ?? [];
+  }
+
+  async function reapplyShares() {
+    if (readOnly || applyBusy) return;
+    const ok = await confirmAction(driftConfirmOptions(data?.shareCount ?? 0));
+    if (!ok) return;
+    applyBusy = true;
+    applyResult = null;
+    try {
+      const res = await api.POST('/api/v1/shares/apply');
+      if (res.error) {
+        applyResult = { ok: false, summary: `The shares were not applied: ${apiErr(res.error)}`, warnings: [] };
+        return;
+      }
+      await load(false);
+      applyResult = formatApplySharesOutcome(res.data, Boolean(data?.host.inSync));
+    } finally {
+      applyBusy = false;
+    }
   }
 
   async function disconnectShare(share: string) {
@@ -154,6 +180,28 @@
       <span class="muted">{data.userCount} {data.userCount === 1 ? 'share user' : 'share users'}</span>
     </div>
   </div>
+
+  {#if !data.host.inSync || applyResult}
+    <div class="drift {data.host.inSync ? '' : 'card warn'}" role="status" aria-label="Share drift">
+      {#if !data.host.inSync}
+        <div class="drift-text">
+          <strong>Samba and NFS differ from the saved shares</strong>
+          <p>{driftExplanation(!readOnly)}</p>
+        </div>
+        {#if !readOnly}
+          <button class="btn primary sm" type="button" disabled={applyBusy} onclick={reapplyShares}>
+            {applyBusy ? 'Re-applying…' : 'Re-apply Shares'}
+          </button>
+        {/if}
+      {/if}
+      {#if applyResult}
+        <div class="notice {applyResult.ok ? 'ok' : 'bad'} drift-result">
+          {applyResult.summary}
+          {#each applyResult.warnings as w}<div>{w}</div>{/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   {#if readiness}
     <div class="card stack" style="margin-bottom: 20px;">
@@ -342,3 +390,11 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .drift { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 20px; }
+  .drift.warn { border-color: var(--warn); }
+  .drift-text { flex: 1 1 320px; min-width: 0; }
+  .drift-text p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+  .drift-result { flex: 1 1 100%; margin: 0; }
+</style>
