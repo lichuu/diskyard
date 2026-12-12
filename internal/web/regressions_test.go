@@ -254,6 +254,11 @@ func TestV1BugRegressions(t *testing.T) {
 		if oldSave.Code != http.StatusConflict {
 			t.Fatalf("REGRESSION Bug C: old edit overwrote replacement share (status=%d)", oldSave.Code)
 		}
+		// Outdated DELETE carrying old share's ID/revision -> MUST ALSO fail with 409 Conflict!
+		oldDel := doJSON(h, "DELETE", "/api/v1/shares/reused?id="+first.ID, nil, cookie, "")
+		if oldDel.Code != http.StatusConflict {
+			t.Fatalf("REGRESSION Finding 5a: outdated delete removed replacement share (status=%d)", oldDel.Code)
+		}
 		after, _ := st.GetShare(context.Background(), "reused")
 		if after.Path != "/srv/backups" {
 			t.Fatalf("replacement share path was clobbered to %q", after.Path)

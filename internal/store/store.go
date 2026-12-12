@@ -82,6 +82,9 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// OpenRawForTest exposes a raw *sql.DB handle for migration upgrade tests.
+func OpenRawForTest(dbPath string) (*sql.DB, error) { return sql.Open("sqlite", dbPath) }
+
 func (s *Store) migrate(ctx context.Context) error {
 	sqlBytes, err := migrationsFS.ReadFile("migrations/001_init.sql")
 	if err != nil {
@@ -105,17 +108,43 @@ func (s *Store) migrate(ctx context.Context) error {
 
 func (s *Store) migrateV3(ctx context.Context) error {
 	var applied int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 3`).Scan(&applied); err == nil && applied > 0 {
-		return nil
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 3`).Scan(&applied); err != nil || applied == 0 {
+		sqlBytes, err := migrationsFS.ReadFile("migrations/003_share_ids.sql")
+		if err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+			return fmt.Errorf("apply 003_share_ids.sql: %w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?)`, nowUTC()); err != nil {
+			return err
+		}
 	}
-	sqlBytes, err := migrationsFS.ReadFile("migrations/003_share_ids.sql")
-	if err != nil {
-		return err
+	// Backfill immutable IDs for any existing shares from pre-v3 databases,
+	// and ensure share_seq >= MAX(shares.revision) so upgrades never reset revisions.
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM shares WHERE id = ''`)
+	if err == nil {
+		var missing []string
+		for rows.Next() {
+			var n string
+			if rows.Scan(&n) == nil {
+				missing = append(missing, n)
+			}
+		}
+		rows.Close()
+		for _, n := range missing {
+			b := make([]byte, 8)
+			_, _ = rand.Read(b)
+			_, _ = s.db.ExecContext(ctx, `UPDATE shares SET id = ? WHERE name = ? AND id = ''`, "sh_"+hex.EncodeToString(b), n)
+		}
 	}
-	if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
-		return fmt.Errorf("apply 003_share_ids.sql: %w", err)
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?)`, nowUTC())
+	var maxRev int64
+	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM shares`).Scan(&maxRev)
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO config(key, value_json, revision, updated_at) VALUES('share_seq', '0', ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET revision = MAX(revision, excluded.revision)`,
+		maxRev, nowUTC(),
+	)
 	return err
 }
 
@@ -275,19 +304,35 @@ func (s *Store) UpsertShare(ctx context.Context, sh domain.Share, expectedRev *i
 // DeleteShare atomically removes the share, bumps the global revision sequence,
 // AND removes any jobs bound to that shareName in one SQLite transaction.
 func (s *Store) DeleteShare(ctx context.Context, name string) error {
+	return s.DeleteShareChecked(ctx, name, nil, "")
+}
+
+// DeleteShareChecked enforces optimistic concurrency (expectedRev and/or expectedID)
+// so an outdated delete request can NEVER delete a recreated replacement share.
+func (s *Store) DeleteShareChecked(ctx context.Context, name string, expectedRev *int64, expectedID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name = ?`, name)
-	if err != nil {
+	var curID string
+	var curRev int64
+	if err := tx.QueryRowContext(ctx, `SELECT id, revision FROM shares WHERE name = ?`, name).Scan(&curID, &curRev); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
+	if expectedRev != nil && curRev != *expectedRev {
+		return ErrStale
+	}
+	if expectedID != "" && curID != expectedID {
+		return ErrStale
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name = ?`, name); err != nil {
+		return err
 	}
 	if _, err := s.nextShareRevTx(ctx, tx); err != nil {
 		return err

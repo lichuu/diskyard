@@ -108,24 +108,44 @@ test "$SNAP_J2" = "1"
 test "$SNAP_J1" = "1"
 echo "✓ Real end-to-end restic backup via API + per-job tag retention isolation verified (J1=$SNAP_J1, J2=$SNAP_J2)"
 
-# 10b. Real SnapRAID config inspection + Share Import preview
-cat >/etc/snapraid.conf <<'SCONF'
-parity /srv/backups/snapraid.parity
-data d1 /srv/docs
-data d2 /srv/media
-SCONF
-curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/storage | jq -e '.pools[] | select(.kind == "snapraid")' >/dev/null
-echo "✓ Real SnapRAID /etc/snapraid.conf inspection verified"
+# 10a. REAL end-to-end recovery THROUGH Diskyard's HTTP API (list snapshots + side-by-side restore + byte-for-byte cmp!)
+SNAP_ID=$(curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/backups/snapshots?repo=/srv/backups/repo" | jq -r '.snapshots[] | select(.paths | index("/srv/docs")) | .id' | head -n1)
+test -n "$SNAP_ID"
+RESTORE_OUT=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d "{\"repo\":\"/srv/backups/repo\",\"snapshotId\":\"$SNAP_ID\",\"targetDir\":\"/srv/backups\"}" \
+  http://127.0.0.1:8480/api/v1/backups/restore)
+RESTORED_FILE=$(find /srv/backups/diskyard-restore-* -name a.txt | head -n1)
+test -f "$RESTORED_FILE"
+cmp -s /srv/docs/a.txt "$RESTORED_FILE"
+echo "✓ Real end-to-end Diskyard backup recovery (list + side-by-side restore + byte-for-byte match) verified"
 
+# 10b. Real SnapRAID missing-disk detection (must report degraded + refuse sync_array!)
+cat >/etc/snapraid.conf <<'SCONF'
+parity /mnt/missing-parity/snapraid.parity
+data d1 /mnt/missing-d1
+data d2 /mnt/missing-d2
+SCONF
+curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/storage | jq -e '(.pools[] | select(.kind == "snapraid") | .state == "degraded" and (.canSync | not)) and (.problems | length > 0)' >/dev/null
+SYNC_CODE=$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}' http://127.0.0.1:8480/api/v1/storage/plan)
+test "$SYNC_CODE" = "400"
+echo "✓ Real SnapRAID missing-disk degraded reporting + sync refusal verified"
+
+# 10c. Real smb.conf read-only share import MUST preserve read only = yes (NEVER escalate to writable!)
 cat >>/etc/samba/smb.conf <<'SMBEOF'
 
-[legacy]
+[rolegacy]
     path = /srv/media
     browseable = yes
     guest ok = yes
+    read only = yes
 SMBEOF
-curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/shares/import/preview | jq -e '.importable[] | select(.share.name == "legacy")' >/dev/null
-echo "✓ Real smb.conf existing share import preview verified"
+curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/shares/import/preview | jq -e '.importable[] | select(.share.name == "rolegacy")' >/dev/null
+curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"names":["rolegacy"]}' http://127.0.0.1:8480/api/v1/shares/import >/dev/null
+awk '/^\[rolegacy\]/{f=1} f && /^\[/ && !/^\[rolegacy\]/{f=0} f' /etc/samba/diskyard.conf | grep -q "read only = yes"
+! awk '/^\[rolegacy\]/{f=1} f && /^\[/ && !/^\[rolegacy\]/{f=0} f' /etc/samba/diskyard.conf | grep -q "read only = no"
+echo "✓ Real smb.conf read-only share import preservation verified (never escalated to writable)"
 
 # 11. Real rclone local remote config created via API + sync
 curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \

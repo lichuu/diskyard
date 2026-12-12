@@ -708,7 +708,9 @@ func (s *Server) registerShareOps(api huma.API) {
 		Summary:     "Remove a share and apply updated SMB/NFS configs",
 		Tags:        []string{"Shares"},
 	}, func(ctx context.Context, in *struct {
-		Name string `path:"name"`
+		Name     string `path:"name"`
+		Revision int64  `query:"revision"`
+		ID       string `query:"id"`
 	}) (*struct{ Body domain.ApplyResult }, error) {
 		p, err := requireScope(ctx, "shares:write")
 		if err != nil {
@@ -716,23 +718,37 @@ func (s *Server) registerShareOps(api huma.API) {
 		}
 		cur, _ := s.Store.ListShares(ctx)
 		next := make([]domain.Share, 0, len(cur))
-		found := false
-		for _, sh := range cur {
-			if strings.EqualFold(sh.Name, in.Name) {
-				found = true
+		var target *domain.Share
+		for i := range cur {
+			if strings.EqualFold(cur[i].Name, in.Name) {
+				target = &cur[i]
 				continue
 			}
-			next = append(next, sh)
+			next = append(next, cur[i])
 		}
-		if !found {
+		if target == nil {
 			return nil, huma.Error404NotFound("share not found")
+		}
+		var expectedRev *int64
+		if in.Revision > 0 {
+			r := in.Revision
+			expectedRev = &r
+			if target.Revision != r {
+				return nil, huma.Error409Conflict("share was modified or replaced; reload before deleting")
+			}
+		}
+		if in.ID != "" && target.ID != in.ID {
+			return nil, huma.Error409Conflict("share was replaced by a newer share with the same name; reload before deleting")
 		}
 		cfg, _ := s.Store.GetConfig(ctx)
 		res, err := s.Host.ApplyShares(ctx, cfg, next)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		if err := s.Store.DeleteShare(ctx, in.Name); err != nil {
+		if err := s.Store.DeleteShareChecked(ctx, in.Name, expectedRev, in.ID); err != nil {
+			if errors.Is(err, store.ErrStale) {
+				return nil, huma.Error409Conflict("share was modified or replaced; reload before deleting")
+			}
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		_ = s.Jobs.Reload(ctx)
@@ -1115,6 +1131,10 @@ func (s *Server) registerJobOps(api huma.API) {
 			var m map[string]any
 			if json.Unmarshal(specBytes, &m) == nil && m != nil {
 				m["secretName"] = secretKey
+				if repo, ok := m["repo"].(string); ok && repo != "" {
+					// Also index by repository so GET /api/v1/backups/snapshots and POST /api/v1/backups/restore find the password.
+					_ = s.Store.PutSecret(ctx, "restic:"+repo, []byte(in.Body.Secret))
+				}
 				if b, err := json.Marshal(m); err == nil {
 					specBytes = b
 				}

@@ -82,3 +82,52 @@ func TestStoreCoreAndSecrets(t *testing.T) {
 		t.Fatalf("get log: %q err=%v", logText, err)
 	}
 }
+
+func TestUpgradePreV3DatabaseBackfillsShareIDsAndSequence(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "upgrade.db")
+	keyPath := filepath.Join(dir, "master.key")
+
+	// Simulate an existing pre-v3 SQLite database with a share at revision=5 and NO id column.
+	st1, err := store.Open(dbPath, keyPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	sh := domain.Share{Name: "legacy", Path: "/srv/media", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}
+	saved, err := st1.UpsertShare(ctx, sh, nil)
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	_ = st1.Close()
+
+	// Manually blank out id and reset share_seq to 0 (simulating the pre-fix v3 migration bug).
+	rawDB, err := store.OpenRawForTest(dbPath)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	_, _ = rawDB.Exec(`UPDATE shares SET id = '', revision = 7 WHERE name = ?`, saved.Name)
+	_, _ = rawDB.Exec(`UPDATE config SET revision = 0 WHERE key = 'share_seq'`)
+	_ = rawDB.Close()
+
+	// Re-open through store.Open -> MUST backfill sh_... ID and bump share_seq >= 7!
+	st2, err := store.Open(dbPath, keyPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+
+	upgraded, err := st2.GetShare(ctx, "legacy")
+	if err != nil {
+		t.Fatalf("get upgraded: %v", err)
+	}
+	if upgraded.ID == "" {
+		t.Fatal("upgraded share still has empty ID")
+	}
+	// Updating legacy share must advance strictly past revision 7.
+	rev7 := int64(7)
+	updated, err := st2.UpsertShare(ctx, upgraded, &rev7)
+	if err != nil || updated.Revision <= 7 {
+		t.Fatalf("expected revision > 7 after upgrade, got %+v err=%v", updated, err)
+	}
+}

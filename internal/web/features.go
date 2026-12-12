@@ -5,12 +5,41 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 
 	"diskyard/internal/domain"
 
 	"github.com/danielgtaylor/huma/v2"
 )
+
+// resticPasswordForRepo looks up the repository password stored either directly
+// under "restic:<repo>" or on any configured backup.restic job matching repo.
+func (s *Server) resticPasswordForRepo(ctx context.Context, repo string) string {
+	if repo == "" {
+		return ""
+	}
+	if b, err := s.Store.GetSecret(ctx, "restic:"+repo); err == nil {
+		return string(b)
+	}
+	if list, err := s.Store.ListJobs(ctx); err == nil {
+		for _, j := range list {
+			if j.Kind != "backup.restic" {
+				continue
+			}
+			var spec struct {
+				Repo       string `json:"repo"`
+				SecretName string `json:"secretName"`
+			}
+			if json.Unmarshal(j.Spec, &spec) == nil && spec.Repo == repo && spec.SecretName != "" {
+				if b, err := s.Store.GetSecret(ctx, spec.SecretName); err == nil {
+					return string(b)
+				}
+			}
+		}
+	}
+	return ""
+}
 
 // registerFeatureOps wires Phase 2, 3, and 4 OpenAPI 3.1 endpoints:
 // snapshots, cloud remotes (rclone), backup restore, remote mounts, alerts, and SQLite metrics.
@@ -191,10 +220,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		pw := ""
-		if b, err := s.Store.GetSecret(ctx, "restic:"+in.Repo); err == nil {
-			pw = string(b)
-		}
+		pw := s.resticPasswordForRepo(ctx, in.Repo)
 		list, err := s.Host.ListBackupSnapshots(ctx, in.Repo, pw)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
@@ -224,10 +250,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		pw := ""
-		if b, err := s.Store.GetSecret(ctx, "restic:"+in.Body.Repo); err == nil {
-			pw = string(b)
-		}
+		pw := s.resticPasswordForRepo(ctx, in.Body.Repo)
 		var buf bytes.Buffer
 		sum, err := s.Host.RestoreBackup(ctx, in.Body, pw, &buf)
 		if err != nil {
