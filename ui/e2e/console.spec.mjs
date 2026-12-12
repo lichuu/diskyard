@@ -79,3 +79,178 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await expect(page.getByText('media', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: /new share/i })).toHaveCount(0);
 });
+
+const hash = page => page.evaluate(() => window.location.hash);
+
+async function noOverflow(page, width, what) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth), what).toBeLessThanOrEqual(width);
+}
+
+for (const width of [375, 1440]) {
+  test(`the address keeps the page and tab at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await signIn(page);
+    expect(await hash(page)).toBe('#/overview');
+    await visit(page, 'Shares');
+    await page.getByRole('button', { name: /^Share Users/ }).click();
+    expect(await hash(page)).toBe('#/shares/users');
+    await visit(page, 'Storage');
+    expect(await hash(page)).toBe('#/storage');
+
+    await page.goBack();
+    await expect(page.locator('main h1')).toContainText('Shares');
+    await expect(page.getByRole('button', { name: /^Share Users/ })).toHaveClass(/active/);
+    await page.goBack();
+    await expect(page.getByRole('button', { name: /^Shares \(/ })).toHaveClass(/active/);
+    await page.goForward();
+    await page.goForward();
+    await expect(page.locator('main h1')).toContainText('Storage');
+
+    await page.goto('/#/protection/snapshots');
+    await expect(page.locator('main h1')).toContainText('Protection');
+    await page.reload();
+    await expect(page.getByRole('button', { name: /^Snapshots/ })).toHaveClass(/active/);
+    await noOverflow(page, width, 'protection snapshots');
+
+    await page.goto('/#/no/such/page');
+    await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+    expect(await hash(page)).toBe('#/overview');
+  });
+
+  test(`unsaved edits ask before they are lost at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await signIn(page);
+    await visit(page, 'Shares');
+    await page.getByRole('button', { name: 'New share' }).click();
+    const name = page.getByPlaceholder('projects');
+    await name.fill('draft-share');
+    await noOverflow(page, width, 'share editor');
+    const dialog = page.getByRole('alertdialog');
+
+    // Another page: keep editing, then discard.
+    await page.getByRole('button', { name: 'Storage', exact: true }).click();
+    await expect(dialog).toContainText('Discard unsaved changes?');
+    await expect(dialog).toContainText('the share editor');
+    await dialog.getByRole('button', { name: 'Keep Editing' }).click();
+    await expect(page.locator('main h1')).toContainText('Shares');
+    await expect(name).toHaveValue('draft-share');
+
+    // Another tab, then the browser's Back button.
+    await page.getByRole('button', { name: /^Share Users/ }).click();
+    await dialog.getByRole('button', { name: 'Keep Editing' }).click();
+    await expect(name).toHaveValue('draft-share');
+    await page.goBack();
+    await dialog.getByRole('button', { name: 'Keep Editing' }).click();
+    expect(await hash(page)).toBe('#/shares');
+    await expect(name).toHaveValue('draft-share');
+
+    // The editor's own Cancel.
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Keep Editing' }).click();
+    await expect(name).toHaveValue('draft-share');
+
+    // A live refresh (another admin adds a share user) leaves the form alone.
+    const before = await page.getByRole('button', { name: /^Share Users/ }).textContent();
+    const created = await page.request.post('/api/v1/users', { data: { name: `probe${width}`, password: 'probe-password-1' } });
+    expect(created.ok()).toBe(true);
+    await expect(page.getByRole('button', { name: /^Share Users/ })).not.toHaveText(before);
+    await expect(name).toHaveValue('draft-share');
+
+    // Closing the browser tab asks too.
+    let unload = '';
+    page.once('dialog', d => { unload = d.type(); void d.dismiss(); });
+    await page.close({ runBeforeUnload: true });
+    await expect.poll(() => unload).toBe('beforeunload');
+  });
+
+  test(`folders can be browsed below the first level and shares show their address at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await signIn(page);
+    await page.goto('/#/shares/folders');
+    const create = page.locator('form').filter({ hasText: 'Create Folder' });
+    for (const p of [`/mnt/tank/family${width}`, `/mnt/tank/family${width}/photos`]) {
+      await create.getByLabel(/^Absolute Path/).fill(p);
+      await create.getByRole('button', { name: 'Create Folder' }).click();
+      await expect(page.locator('.toast').last()).toContainText('created');
+    }
+    const row = name => page.getByRole('row').filter({ hasText: name });
+    await row('/mnt/tank').getByRole('button', { name: 'Open' }).click();
+    await row(`/mnt/tank/family${width}`).getByRole('button', { name: 'Open' }).click();
+    await expect(row(`/mnt/tank/family${width}/photos`)).toBeVisible();
+    await noOverflow(page, width, 'folders');
+
+    await page.getByRole('button', { name: /^Shares \(/ }).click();
+    await page.getByRole('button', { name: 'New share' }).click();
+    await page.getByPlaceholder('projects').fill(`photos${width}`);
+    await page.getByRole('button', { name: 'Browse' }).click();
+    const picker = page.locator('.folder-picker');
+    await picker.getByRole('button', { name: 'Share roots' }).click();
+    await picker.getByRole('button', { name: 'tank/' }).click();
+    await picker.getByRole('button', { name: `family${width}/` }).click();
+    await picker.getByRole('listitem').filter({ hasText: 'photos/' }).getByRole('button', { name: 'Use' }).click();
+    await expect(page.getByLabel('Folder Path')).toHaveValue(`/mnt/tank/family${width}/photos`);
+    await noOverflow(page, width, 'share editor with picker');
+    await page.getByRole('button', { name: 'Validate & Apply Share' }).click();
+    const shareRow = row(`photos${width}`).filter({ hasText: '/photos' });
+    await expect(shareRow).toContainText(`\\\\127.0.0.1\\photos${width}`);
+    await expect(shareRow).toContainText(`smb://127.0.0.1/photos${width}`);
+    await noOverflow(page, width, 'shares with addresses');
+  });
+
+  test(`drift can be fixed from the overview at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    const drifted = async route => {
+      const res = await route.fetch();
+      const body = await res.json();
+      body.host.inSync = false;
+      await route.fulfill({ response: res, json: body });
+    };
+    await page.route('**/api/v1/status', drifted);
+    await signIn(page);
+    const card = page.getByRole('status', { name: 'Share drift' });
+    await expect(card).toContainText('Samba and NFS differ from the saved shares');
+    await noOverflow(page, width, 'drift card');
+    await card.getByRole('button', { name: 'Re-apply Shares' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('Edits made by hand to those two files are replaced');
+    await page.unroute('**/api/v1/status', drifted);
+    const applied = page.waitForResponse(r => r.url().endsWith('/api/v1/shares/apply'));
+    await dialog.getByRole('button', { name: 'Re-apply Shares' }).click();
+    expect((await applied).status()).toBe(200);
+    await expect(card).toContainText('Shares re-applied. Samba and NFS now match the saved shares.');
+    await expect(card.getByRole('button', { name: 'Re-apply Shares' })).toHaveCount(0);
+    await expect(page.getByText('In sync', { exact: true })).toBeVisible();
+  });
+}
+
+test('a viewer sees drift without the fix and lands on an allowed tab', async ({ page }) => {
+  await signIn(page);
+  const viewer = { name: 'route_viewer', password: 'route-viewer-pass', role: 'viewer' };
+  const made = await page.request.post('/api/v1/accounts', { data: viewer });
+  expect(made.ok()).toBe(true);
+  await page.goto('/#/system/keys');
+  await expect(page.getByRole('button', { name: /^API Keys/ })).toHaveClass(/active/);
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
+  expect(await hash(page)).toBe('');
+
+  // A shared link to an admin-only tab.
+  await page.goto('/#/system/keys');
+  await page.route('**/api/v1/status', async route => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.host.inSync = false;
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.getByLabel('Account Name').fill(viewer.name);
+  await page.getByLabel('Password', { exact: true }).fill(viewer.password);
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'My Password' })).toBeVisible();
+  expect(await hash(page)).toBe('#/system/access');
+  await expect(page.getByRole('button', { name: /API Keys/ })).toHaveCount(0);
+
+  await visit(page, 'Overview');
+  const card = page.getByRole('status', { name: 'Share drift' });
+  await expect(card).toContainText('An administrator can re-apply the saved shares');
+  await expect(card.getByRole('button')).toHaveCount(0);
+});
