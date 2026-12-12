@@ -19,7 +19,6 @@ RuntimeDirectoryMode=0750
 # remote mounts must be visible in the host mount namespace for Samba and NFS).
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 NoNewPrivileges=yes
-ProtectHome=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native

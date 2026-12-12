@@ -162,6 +162,14 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
 		return err
 	}
+	// The agent keeps root's own group: with any other group, FUSE mounts made
+	// without allow_other (mergerfs) refuse it. So it opens its directory to the
+	// web service's group itself instead of systemd doing it through Group=.
+	if groupID >= 0 {
+		if err := os.Chown(filepath.Dir(socketPath), 0, groupID); err != nil {
+			return err
+		}
+	}
 	_ = os.Remove(socketPath)
 	ln, err := net.Listen("unix", socketPath)
 	if err != nil {

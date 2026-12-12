@@ -12,6 +12,7 @@ fi
 
 docker run --rm -i \
   -v "$ROOT/bin:/opt/diskyard:ro" \
+  -v "$ROOT/packaging/diskyardd.service:/opt/diskyardd.service:ro" \
   debian:bookworm bash -euo pipefail <<'EOF'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -21,13 +22,19 @@ apt-get install -y -qq samba restic rclone curl jq acl >/dev/null
 addgroup --system _diskyard >/dev/null
 adduser --system --ingroup _diskyard --home /var/lib/diskyard --no-create-home --shell /usr/sbin/nologin _diskyard >/dev/null
 install -d -m 0700 -o _diskyard -g _diskyard /var/lib/diskyard
-install -d -m 0750 -o root -g _diskyard /run/diskyard
+# Mirror systemd's ownership and mode instead of granting access in the test.
+unit=/opt/diskyardd.service
+group=$(sed -n 's/^Group=//p' "$unit")
+mode=$(sed -n 's/^RuntimeDirectoryMode=//p' "$unit")
+dir=$(sed -n 's/^RuntimeDirectory=//p' "$unit")
+install -d -m "$mode" -o root -g "${group:-root}" "/run/$dir"
 mkdir -p /srv/media /srv/docs /srv/backups /srv/rclone-dest
 
 # 2. Start privileged host agent as root (SO_PEERCRED allows ONLY root + _diskyard)
 /opt/diskyard/diskyardd --socket /run/diskyard/agent.sock --allow-user _diskyard >/tmp/diskyardd.log 2>&1 &
 PID_D=$!
 for i in $(seq 1 30); do [ -S /run/diskyard/agent.sock ] && break; sleep 0.1; done
+su -s /bin/sh _diskyard -c 'test -x /run/diskyard && ! test -w /run/diskyard'
 
 # 3. Run diskyard setup (adds include line to real /etc/samba/smb.conf)
 /opt/diskyard/diskyard setup --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock
