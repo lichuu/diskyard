@@ -162,14 +162,15 @@ check "a deleted file goes to the recycle bin" bash -c 'smb docs "alice%$PW" "de
 check "write a file that was last changed years ago" bash -c 'smb docs "alice%$PW" "put /etc/hostname old.txt" && touch -d "2020-01-01 00:00:00" /srv/docs/old.txt'
 check "delete it over SMB" bash -c 'smb docs "alice%$PW" "del old.txt" && ! test -e /srv/docs/old.txt && find /srv/docs/.recycle -name old.txt | grep -q .'
 note "in the bin: $(find /srv/docs/.recycle -name old.txt -exec stat -c 'changed %y, read %x' {} +)"
-prune=$(api POST /api/v1/jobs '{"name":"Empty the docs bin","kind":"recycle.prune","enabled":true,"spec":{"shareName":"docs","olderThanDays":14}}' | jq -r .id)
+# Turning on the bin with 14 days to keep made the job that empties it.
+prune=$(api GET /api/v1/jobs | jq -r '.jobs[] | select(.kind == "recycle.prune" and (.id | startswith("recycle-bin-")) and .spec.shareName == "docs") | .id')
+check "the share's bin got its own scheduled job, keeping 14 days" bash -c 'api GET /api/v1/jobs | jq -e --arg j "$0" ".jobs[] | select(.id == \$j) | .enabled and .schedule != \"\" and .spec.olderThanDays == 14"' "$prune"
 job "run the job that empties the bin" "$prune"
 check "a file deleted today is still in the bin" bash -c 'find /srv/docs/.recycle -name old.txt | grep -q .'
 check "the job removed nothing" bash -c 'echo "$0" | grep -q "Removed 0 "' "$summary"
 find /srv/docs/.recycle -name old.txt -exec touch -d "15 days ago" {} +
 job "run it again, as if 15 days had passed for that file" "$prune"
 check "the file deleted 15 days ago is gone, the one deleted today is not" bash -c '! find /srv/docs/.recycle -name old.txt | grep -q . && find /srv/docs/.recycle -name h.txt | grep -q . && echo "$0" | grep -q "Removed 1 "' "$summary"
-api DELETE "/api/v1/jobs/$prune" >/dev/null 2>&1
 check "an old revision is refused" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "{\"name\":\"docs\",\"path\":\"/srv/docs\",\"revision\":0,\"smb\":{\"enabled\":true,\"browseable\":true,\"access\":\"public\",\"recycleBin\":false,\"timeMachine\":false,\"windowsAcls\":false,\"audit\":false},\"nfs\":{\"enabled\":false}}" $B/api/v1/shares/docs)" = 409'
 (sleep 8 | smbclient //127.0.0.1/docs -U "alice%$PW" >/dev/null 2>&1 &)
 clients() { api GET /api/v1/clients | jq -e '[.. | objects | select(.protocol? == "smb" and .share? == "docs" and .username? == "alice")] | length > 0'; }

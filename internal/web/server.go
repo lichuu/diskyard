@@ -807,6 +807,10 @@ func (s *Server) registerShareOps(api huma.API) {
 		}
 		s.audit(ctx, p, action, saved.Name, "ok", saved.Path)
 		s.Events.Publish("shares")
+		// The job that empties the share's recycle bin follows its setting.
+		if s.Jobs != nil && s.Jobs.SyncRecycleJobs(context.WithoutCancel(ctx)) == nil {
+			s.Events.Publish("jobs")
+		}
 		out := &ShareOut{}
 		out.Body.Share = saved
 		out.Body.Warnings = res.Warnings
@@ -875,6 +879,7 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, shareError(err)
 		}
+		_ = s.Jobs.SyncRecycleJobs(context.WithoutCancel(ctx))
 		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
 			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
 		}
