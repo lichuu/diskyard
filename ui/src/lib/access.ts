@@ -101,11 +101,11 @@ export function buildLoginPayload(input: {
   return { ok: true, body };
 }
 
-/** Parse a comma- or newline-separated OIDC rule list, trimming and deduplicating. */
+/** Commas can be part of a directory group or provider subject. */
 export function parseRuleList(raw: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const part of raw.split(/[,\n]/)) {
+  for (const part of raw.split('\n')) {
     const item = part.trim();
     if (!item || seen.has(item)) continue;
     seen.add(item);
@@ -116,7 +116,7 @@ export function parseRuleList(raw: string): string[] {
 
 /** Format an OIDC rule list for display in a form input. */
 export function formatRuleList(list: readonly string[] | null | undefined): string {
-  return (list ?? []).join(', ');
+  return (list ?? []).join('\n');
 }
 
 export function defaultOIDCFormState(): OIDCFormState {

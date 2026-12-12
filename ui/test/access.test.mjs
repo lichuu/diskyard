@@ -82,9 +82,9 @@ test('buildLoginPayload handles optional account name and required password', ()
   });
 });
 
-test('parseRuleList trims, splits on commas/newlines, removes empties and duplicates', () => {
+test('parseRuleList trims, preserves commas, removes empties and duplicates', () => {
   assert.deepEqual(
-    parseRuleList(' admins, storage-ops , , admins\nauditors \n '),
+    parseRuleList(' admins\n storage-ops \n \n admins\nauditors \n '),
     ['admins', 'storage-ops', 'auditors'],
   );
 });
@@ -96,9 +96,9 @@ test('OIDC hydrate and build round-trip preserves all V1/V2 role restrictions an
     issuer: 'https://id.example.com',
     clientId: 'diskyard-client',
     redirectUrl: 'https://nas.example.com/api/v1/auth/oidc/callback',
-    adminGroups: ['admins'],
+    adminGroups: ['CN=admins,OU=Storage,DC=home'],
     adminEmails: ['alice@example.com'],
-    adminSubjects: ['sub-admin-1'],
+    adminSubjects: ['provider,account'],
     viewerGroups: ['ops-ro'],
     viewerEmails: ['bob@example.com'],
     viewerSubjects: ['sub-viewer-1'],

@@ -571,7 +571,7 @@
 
         <div class="notice" style="margin: 0; font-size: 12.5px;">
           <strong>Deny by default:</strong> Only provider accounts matching at least one rule below can sign in.
-          Empty fields grant no access. Emails match only when verified by the provider.
+          Enter one rule per line. Empty fields grant no access. Emails match only when verified by the provider.
           Precedence: <strong>Admin</strong> → <strong>Viewer</strong> (read-only console) → <strong>Member</strong> (SMB password self-service).
           Saving OIDC changes signs out active SSO sessions.
         </div>
@@ -583,9 +583,9 @@
               <span class="muted" style="font-size: 12px;">Full console &amp; server administration ({oidcRuleCounts.admin} {oidcRuleCounts.admin === 1 ? 'rule' : 'rules'})</span>
             </div>
             <div class="grid-2">
-              <label class="field">Admin Groups (comma-separated)<input type="text" bind:value={oidcForm.adminGroupsText} placeholder="admins, storage-ops" /></label>
-              <label class="field">Admin Emails (verified, comma-separated)<input type="text" bind:value={oidcForm.adminEmailsText} placeholder="alice@example.com" /></label>
-              <label class="field">Admin Subjects (<code>sub</code> claim, comma-separated)<input type="text" bind:value={oidcForm.adminSubjectsText} placeholder="oidc-subject-id" /></label>
+              <label class="field">Admin Groups<textarea rows="2" bind:value={oidcForm.adminGroupsText} placeholder="admins"></textarea></label>
+              <label class="field">Admin Emails (verified)<textarea rows="2" bind:value={oidcForm.adminEmailsText} placeholder="alice@example.com"></textarea></label>
+              <label class="field">Admin Subjects (<code>sub</code> claim)<textarea rows="2" bind:value={oidcForm.adminSubjectsText} placeholder="oidc-subject-id"></textarea></label>
             </div>
           </div>
 
@@ -595,9 +595,9 @@
               <span class="muted" style="font-size: 12px;">Read-only console access ({oidcRuleCounts.viewer} {oidcRuleCounts.viewer === 1 ? 'rule' : 'rules'})</span>
             </div>
             <div class="grid-2">
-              <label class="field">Viewer Groups (comma-separated)<input type="text" bind:value={oidcForm.viewerGroupsText} placeholder="auditors, ops-ro" /></label>
-              <label class="field">Viewer Emails (verified, comma-separated)<input type="text" bind:value={oidcForm.viewerEmailsText} placeholder="bob@example.com" /></label>
-              <label class="field">Viewer Subjects (<code>sub</code> claim, comma-separated)<input type="text" bind:value={oidcForm.viewerSubjectsText} placeholder="oidc-subject-id" /></label>
+              <label class="field">Viewer Groups<textarea rows="2" bind:value={oidcForm.viewerGroupsText} placeholder="auditors"></textarea></label>
+              <label class="field">Viewer Emails (verified)<textarea rows="2" bind:value={oidcForm.viewerEmailsText} placeholder="bob@example.com"></textarea></label>
+              <label class="field">Viewer Subjects (<code>sub</code> claim)<textarea rows="2" bind:value={oidcForm.viewerSubjectsText} placeholder="oidc-subject-id"></textarea></label>
             </div>
           </div>
 
@@ -607,9 +607,9 @@
               <span class="muted" style="font-size: 12px;">Self-service SMB password only ({oidcRuleCounts.member} {oidcRuleCounts.member === 1 ? 'rule' : 'rules'})</span>
             </div>
             <div class="grid-2">
-              <label class="field">Member Groups (comma-separated)<input type="text" bind:value={oidcForm.memberGroupsText} placeholder="family, staff" /></label>
-              <label class="field">Member Emails (verified, comma-separated)<input type="text" bind:value={oidcForm.memberEmailsText} placeholder="carol@example.com" /></label>
-              <label class="field">Member Subjects (<code>sub</code> claim, comma-separated)<input type="text" bind:value={oidcForm.memberSubjectsText} placeholder="oidc-subject-id" /></label>
+              <label class="field">Member Groups<textarea rows="2" bind:value={oidcForm.memberGroupsText} placeholder="family"></textarea></label>
+              <label class="field">Member Emails (verified)<textarea rows="2" bind:value={oidcForm.memberEmailsText} placeholder="carol@example.com"></textarea></label>
+              <label class="field">Member Subjects (<code>sub</code> claim)<textarea rows="2" bind:value={oidcForm.memberSubjectsText} placeholder="oidc-subject-id"></textarea></label>
             </div>
           </div>
         </div>
