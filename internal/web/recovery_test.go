@@ -622,3 +622,265 @@ func TestRecoveryReadinessRequiresCorrelatedFreshEvidence(t *testing.T) {
 	}
 	_ = other
 }
+
+func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
+	srv, st, mock, _, adminCookie := newRecoveryTestServer(t)
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Base time well after job/share creation, with exact whole-second base
+	// for testing RFC3339Nano text ordering vs real time ordering.
+	base := time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
+	now := base.Add(2 * time.Hour)
+	defer web.SetRecoveryClock(func() time.Time { return now })()
+
+	createShare := func(name string) domain.Share {
+		t.Helper()
+		_ = mock.CreateFolder(ctx, []string{"/srv"}, "/srv/"+name, "", "", "")
+		rec := doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: name, Path: "/srv/" + name,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, adminCookie, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create share %s: %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Share domain.Share `json:"share"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Share
+	}
+	upsert := func(id, kind, schedule string, enabled bool, spec string) {
+		t.Helper()
+		if err := st.UpsertJob(ctx, domain.Job{
+			ID: id, Name: id, Kind: kind, Schedule: schedule, Enabled: enabled, Spec: json.RawMessage(spec),
+		}); err != nil {
+			t.Fatalf("UpsertJob %s: %v", id, err)
+		}
+	}
+	runSeq := 0
+	insertRun := func(jobID, kind, status, summary, startedAt, finishedAt string) {
+		t.Helper()
+		runSeq++
+		id := fmt.Sprintf("fp-run-%d", runSeq)
+		if err := st.InsertJobRun(ctx, domain.JobRun{
+			ID: id, JobID: jobID, Kind: kind, Trigger: "schedule",
+			Status: status, Summary: summary, StartedAt: startedAt, FinishedAt: finishedAt,
+		}); err != nil {
+			t.Fatalf("InsertJobRun %s: %v", id, err)
+		}
+	}
+	shareStatus := func(name string) web.ShareRecoveryReadiness {
+		t.Helper()
+		rec := doJSON(h, "GET", "/api/v1/recovery/readiness", nil, adminCookie, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get readiness: %d %s", rec.Code, rec.Body.String())
+		}
+		var out web.RecoveryReadiness
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode readiness: %v", err)
+		}
+		for _, sh := range out.Shares {
+			if sh.Name == name {
+				return sh
+			}
+		}
+		t.Fatalf("share %s missing from readiness %+v", name, out)
+		return web.ShareRecoveryReadiness{}
+	}
+
+	// 1. Backup edit via HTTP immediately stales both backup and verification evidence.
+	docs := createShare("documents")
+	upsert("j-b-docs", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/docs","shareId":"`+docs.ID+`"}`)
+	upsert("j-v-docs", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/docs"}`)
+	bStart := runStamp()
+	bFin := runStamp()
+	vStart := runStamp()
+	vFin := runStamp()
+	insertRun("j-b-docs", "backup.restic", "ok", "backed up docs", bStart, bFin)
+	insertRun("j-v-docs", "backup.verify", "ok", "verified docs", vStart, vFin)
+	if got := shareStatus("documents"); got.Status != "protected" || got.LastVerifiedSummary != "verified docs" {
+		t.Fatalf("expected documents protected before HTTP edit, got %+v", got)
+	}
+	time.Sleep(2 * time.Millisecond)
+	editRec := doJSON(h, "PUT", "/api/v1/jobs/j-b-docs", map[string]any{
+		"name":     "j-b-docs",
+		"schedule": "0 2 * * *",
+		"enabled":  true,
+		"spec":     map[string]any{"repo": "s3:bkt/docs", "shareId": docs.ID, "keepDaily": 14},
+	}, adminCookie, "")
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("PUT edit backup job: %d %s", editRec.Code, editRec.Body.String())
+	}
+	if got := shareStatus("documents"); got.Status != "warning" || got.LastBackupStatus != "stale" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
+		t.Fatalf("editing backup job must immediately stale both backup and prior verify, got %+v", got)
+	}
+
+	// 2. Pending migrationReview on backup or verify must never claim protected.
+	migShare := createShare("migrated")
+	upsert("j-b-mig", "backup.restic", "0 2 * * *", true,
+		`{"repo":"s3:bkt/mig","shareId":"`+migShare.ID+`","migrationReview":"Review V1 exclusions"}`)
+	upsert("j-v-mig", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/mig"}`)
+	insertRun("j-b-mig", "backup.restic", "ok", "old run",
+		base.Add(10*time.Second).Format(time.RFC3339Nano),
+		base.Add(20*time.Second).Format(time.RFC3339Nano))
+	insertRun("j-v-mig", "backup.verify", "ok", "verified mig",
+		base.Add(30*time.Second).Format(time.RFC3339Nano),
+		base.Add(40*time.Second).Format(time.RFC3339Nano))
+	if got := shareStatus("migrated"); got.Status != "at_risk" || got.LastBackupStatus != "stale" {
+		t.Fatalf("backup with pending migrationReview must not protect or mask at_risk, got %+v", got)
+	}
+
+	// Clearing migrationReview on backup, but setting it on verify -> warning, not protected.
+	upsert("j-b-mig", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/mig","shareId":"`+migShare.ID+`"}`)
+	upsert("j-v-mig", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/mig","migrationReview":"Review V1 verify"}`)
+	insertRun("j-b-mig", "backup.restic", "ok", "reviewed backup",
+		base.Add(50*time.Second).Format(time.RFC3339Nano),
+		base.Add(60*time.Second).Format(time.RFC3339Nano))
+	insertRun("j-v-mig", "backup.verify", "ok", "unreviewed verify",
+		base.Add(70*time.Second).Format(time.RFC3339Nano),
+		base.Add(80*time.Second).Format(time.RFC3339Nano))
+	if got := shareStatus("migrated"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
+		t.Fatalf("verify with pending migrationReview must not protect share, got %+v", got)
+	}
+
+	// 3. Missing / partial evidence must never claim protected.
+	partial := createShare("partial")
+	upsert("j-b-partial", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/partial","shareId":"`+partial.ID+`"}`)
+	upsert("j-v-partial", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/partial"}`)
+
+	// Verify ran ok, but backup has never run -> at_risk and verify marked stale.
+	insertRun("j-v-partial", "backup.verify", "ok", "verified empty repo",
+		base.Add(10*time.Second).Format(time.RFC3339Nano),
+		base.Add(20*time.Second).Format(time.RFC3339Nano))
+	if got := shareStatus("partial"); got.Status != "at_risk" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
+		t.Fatalf("verify without any backup run must not appear cleanly verified, got %+v", got)
+	}
+
+	// Valid backup, but verify ok has missing finished_at -> warning, not protected.
+	insertRun("j-b-partial", "backup.restic", "ok", "backed up partial",
+		base.Add(30*time.Second).Format(time.RFC3339Nano),
+		base.Add(40*time.Second).Format(time.RFC3339Nano))
+	insertRun("j-v-partial", "backup.verify", "ok", "verify missing finish",
+		base.Add(50*time.Second).Format(time.RFC3339Nano),
+		"")
+	if got := shareStatus("partial"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
+		t.Fatalf("verify missing finished_at must not protect share, got %+v", got)
+	}
+
+	// Verify ok has finished_at before started_at -> warning, not protected.
+	insertRun("j-v-partial", "backup.verify", "ok", "verify backwards finish",
+		base.Add(70*time.Second).Format(time.RFC3339Nano),
+		base.Add(60*time.Second).Format(time.RFC3339Nano))
+	if got := shareStatus("partial"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
+		t.Fatalf("verify with finished_at < started_at must not protect share, got %+v", got)
+	}
+
+	// Backup ok has finished_at in the future -> not protected.
+	insertRun("j-b-partial", "backup.restic", "ok", "future finish",
+		base.Add(80*time.Second).Format(time.RFC3339Nano),
+		now.Add(10*time.Minute).Format(time.RFC3339Nano))
+	insertRun("j-v-partial", "backup.verify", "ok", "valid verify",
+		base.Add(90*time.Second).Format(time.RFC3339Nano),
+		base.Add(95*time.Second).Format(time.RFC3339Nano))
+	if got := shareStatus("partial"); got.Status == "protected" || got.LastBackupStatus != "stale" {
+		t.Fatalf("backup with future finished_at must not protect share, got %+v", got)
+	}
+
+	// 4a. Verified-before-latest-backup with RFC3339Nano whole-second ordering:
+	// "T0Z" sorts AFTER "T0.5Z" in SQLite text order because 'Z' > '.'.
+	orderShare := createShare("ordering")
+	upsert("j-b-ord", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/ord","shareId":"`+orderShare.ID+`"}`)
+	upsert("j-v-ord", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/ord"}`)
+	wholeSec := base.Add(100 * time.Second).Truncate(time.Second)
+	insertRun("j-b-ord", "backup.restic", "ok", "backup 1",
+		wholeSec.Format(time.RFC3339Nano),
+		wholeSec.Add(100*time.Millisecond).Format(time.RFC3339Nano))
+	insertRun("j-v-ord", "backup.verify", "ok", "verify after backup 1",
+		wholeSec.Add(200*time.Millisecond).Format(time.RFC3339Nano),
+		wholeSec.Add(300*time.Millisecond).Format(time.RFC3339Nano))
+	insertRun("j-b-ord", "backup.restic", "ok", "backup 2 after verify",
+		wholeSec.Add(500*time.Millisecond).Format(time.RFC3339Nano),
+		wholeSec.Add(600*time.Millisecond).Format(time.RFC3339Nano))
+	if got := shareStatus("ordering"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
+		t.Fatalf("newer sub-second backup after whole-second backup must invalidate prior verify, got %+v", got)
+	}
+	// A failed sub-second run after a whole-second ok run must report at_risk.
+	insertRun("j-b-ord", "backup.restic", "failed", "backup 3 failed",
+		wholeSec.Add(700*time.Millisecond).Format(time.RFC3339Nano),
+		wholeSec.Add(800*time.Millisecond).Format(time.RFC3339Nano))
+	if got := shareStatus("ordering"); got.Status != "at_risk" || got.LastBackupStatus != "failed" {
+		t.Fatalf("newer sub-second failed backup must not be hidden by whole-second ok run, got %+v", got)
+	}
+
+	// 4b. Two covering backup jobs writing to the same repo: if the second backup
+	// finishes after the last verify, the share is no longer protected.
+	multi := createShare("multi")
+	upsert("j-b-multi-1", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/multi","shareId":"`+multi.ID+`"}`)
+	upsert("j-b-multi-2", "backup.restic", "0 3 * * *", true, `{"repo":"s3:bkt/multi","paths":["/srv/multi"]}`)
+	upsert("j-v-multi", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/multi"}`)
+	insertRun("j-b-multi-1", "backup.restic", "ok", "multi 1",
+		base.Add(10*time.Second).Format(time.RFC3339Nano),
+		base.Add(20*time.Second).Format(time.RFC3339Nano))
+	insertRun("j-v-multi", "backup.verify", "ok", "verified multi 1",
+		base.Add(30*time.Second).Format(time.RFC3339Nano),
+		base.Add(40*time.Second).Format(time.RFC3339Nano))
+	insertRun("j-b-multi-2", "backup.restic", "ok", "multi 2 after verify",
+		base.Add(50*time.Second).Format(time.RFC3339Nano),
+		base.Add(60*time.Second).Format(time.RFC3339Nano))
+	if got := shareStatus("multi"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
+		t.Fatalf("second covering backup to same repo after verify must invalidate protection, got %+v", got)
+	}
+	insertRun("j-v-multi", "backup.verify", "ok", "verified multi 2",
+		base.Add(70*time.Second).Format(time.RFC3339Nano),
+		base.Add(80*time.Second).Format(time.RFC3339Nano))
+	if got := shareStatus("multi"); got.Status != "protected" {
+		t.Fatalf("verify after latest covering backup to same repo should protect, got %+v", got)
+	}
+
+	// 5. Unrelated repo paths, shareId+paths mismatch, traversal and sub/sibling paths.
+	createShare("target")
+	unrelated := createShare("unrelated")
+
+	// Backup job with shareId=unrelated AND paths=["/srv/target"] only backs up unrelated.
+	upsert("j-b-both", "backup.restic", "0 2 * * *", true,
+		`{"repo":"/mnt/repos/both","shareId":"`+unrelated.ID+`","paths":["/srv/target"]}`)
+	upsert("j-v-both", "backup.verify", "0 4 * * 0", true, `{"repo":"/mnt/repos/both"}`)
+	insertRun("j-b-both", "backup.restic", "ok", "backed up unrelated",
+		base.Add(10*time.Second).Format(time.RFC3339Nano),
+		base.Add(20*time.Second).Format(time.RFC3339Nano))
+	insertRun("j-v-both", "backup.verify", "ok", "verified both",
+		base.Add(30*time.Second).Format(time.RFC3339Nano),
+		base.Add(40*time.Second).Format(time.RFC3339Nano))
+
+	// Backup job with traversal / relative / subdir / sibling paths must not cover /srv/target.
+	upsert("j-b-tricky", "backup.restic", "0 2 * * *", true,
+		`{"repo":"/mnt/repos/tricky","paths":["/srv/unrelated/..","srv/target","","/srv/target/sub","/srv/target2"]}`)
+	upsert("j-v-tricky", "backup.verify", "0 4 * * 0", true, `{"repo":"/mnt/repos/tricky"}`)
+	insertRun("j-b-tricky", "backup.restic", "ok", "backed up tricky",
+		base.Add(10*time.Second).Format(time.RFC3339Nano),
+		base.Add(20*time.Second).Format(time.RFC3339Nano))
+	insertRun("j-v-tricky", "backup.verify", "ok", "verified tricky",
+		base.Add(30*time.Second).Format(time.RFC3339Nano),
+		base.Add(40*time.Second).Format(time.RFC3339Nano))
+
+	if got := shareStatus("target"); got.Status != "at_risk" || got.LastBackupAt != "" || got.LastVerifiedAt != "" {
+		t.Fatalf("unrelated/ambiguous/traversal paths must not cover target share, got %+v", got)
+	}
+
+	// Backup of target to /mnt/repos/target, verified only on parent/child/sibling repo paths.
+	upsert("j-b-target", "backup.restic", "0 2 * * *", true, `{"repo":"/mnt/repos/target","paths":["/srv/target"]}`)
+	insertRun("j-b-target", "backup.restic", "ok", "backed up target",
+		base.Add(10*time.Second).Format(time.RFC3339Nano),
+		base.Add(20*time.Second).Format(time.RFC3339Nano))
+	for i, badRepo := range []string{"/mnt/repos", "/mnt/repos/target/sub", "/mnt/repos/target2"} {
+		vid := fmt.Sprintf("j-v-bad-%d", i)
+		upsert(vid, "backup.verify", "0 4 * * 0", true, `{"repo":"`+badRepo+`"}`)
+		insertRun(vid, "backup.verify", "ok", "verified "+badRepo,
+			base.Add(30*time.Second).Format(time.RFC3339Nano),
+			base.Add(40*time.Second).Format(time.RFC3339Nano))
+	}
+	if got := shareStatus("target"); got.Status != "warning" || got.LastBackupStatus != "ok" || got.LastVerifiedAt != "" {
+		t.Fatalf("verify of unrelated parent/child/sibling repo paths must not protect target, got %+v", got)
+	}
+}

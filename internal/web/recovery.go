@@ -252,6 +252,7 @@ var recoveryNow = time.Now
 
 type parsedBackupJob struct {
 	job     domain.Job
+	tool    string
 	repo    string
 	shareID string
 	paths   []string
@@ -291,6 +292,28 @@ func parseRunTime(v string) (time.Time, bool) {
 	return t, err == nil
 }
 
+func newerTimestamp(a, b string) bool {
+	if a == "" {
+		return false
+	}
+	if b == "" {
+		return true
+	}
+	ta, oka := parseRunTime(a)
+	tb, okb := parseRunTime(b)
+	if oka && okb {
+		return ta.After(tb)
+	}
+	return a > b
+}
+
+func hasMigrationReview(spec json.RawMessage) bool {
+	var s struct {
+		MigrationReview string `json:"migrationReview"`
+	}
+	return json.Unmarshal(spec, &s) == nil && s.MigrationReview != ""
+}
+
 // freshUntil is when a successful run started at ranAt stops counting: the
 // next scheduled run plus a grace of half the schedule's period (1h to 24h).
 // Jobs without a usable schedule get fallback from ranAt.
@@ -314,41 +337,72 @@ func freshUntil(schedule string, ranAt time.Time, fallback time.Duration) time.T
 // jobEvidence judges a job from its recent runs. A run that started before
 // notBefore, or before the job was last changed, says nothing about the job
 // as it is configured now and makes the evidence stale.
-func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore time.Time, fallback time.Duration) runEvidence {
+func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore time.Time, fallback time.Duration) (runEvidence, error) {
 	ev := runEvidence{status: "never"}
 	runs, err := s.Store.ListJobRuns(ctx, j.ID, recentRunsConsidered)
-	if err == nil {
-		for i := range runs {
-			if runs[i].Status == "running" {
-				continue
-			}
+	if err != nil {
+		return runEvidence{}, err
+	}
+	var bestStarted time.Time
+	bestValid := false
+	for i := range runs {
+		if runs[i].Status == "running" {
+			continue
+		}
+		t, ok := parseRunTime(runs[i].StartedAt)
+		if ev.run == nil {
 			r := runs[i]
 			ev.run = &r
-			break
+			bestStarted, bestValid = t, ok
+			continue
 		}
+		if ok && bestValid && t.After(bestStarted) {
+			r := runs[i]
+			ev.run = &r
+			bestStarted = t
+		}
+	}
+	if hasMigrationReview(j.Spec) {
+		if !j.Enabled {
+			ev.status = "disabled"
+		} else {
+			ev.status = "stale"
+		}
+		return ev, nil
 	}
 	if ev.run != nil {
 		ev.succeed = ev.run.Status == "ok"
 	}
 	if !j.Enabled {
 		ev.status = "disabled"
-		return ev
+		return ev, nil
 	}
 	if ev.run == nil {
-		return ev
+		return ev, nil
 	}
 	started, ok := parseRunTime(ev.run.StartedAt)
 	if !ok || started.After(now) {
 		ev.status = "stale"
-		return ev
+		ev.succeed = false
+		return ev, nil
 	}
-	updated, _ := parseRunTime(j.UpdatedAt)
-	if started.Before(updated) || (ev.succeed && started.Before(notBefore)) {
+	updated, okUpdated := parseRunTime(j.UpdatedAt)
+	if !okUpdated || started.Before(updated) {
 		ev.status = "stale"
-		return ev
+		return ev, nil
 	}
 	switch ev.run.Status {
 	case "ok":
+		finished, okFinished := parseRunTime(ev.run.FinishedAt)
+		if !okFinished || finished.Before(started) || finished.After(now) {
+			ev.status = "stale"
+			ev.succeed = false
+			return ev, nil
+		}
+		if !notBefore.IsZero() && started.Before(notBefore) {
+			ev.status = "stale"
+			return ev, nil
+		}
 		if now.After(freshUntil(j.Schedule, started, fallback)) {
 			ev.status = "overdue"
 		} else {
@@ -359,12 +413,13 @@ func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore t
 	default:
 		ev.status = "stale"
 	}
-	return ev
+	return ev, nil
 }
 
 func parseBackupJobs(jobsList []domain.Job) (restic, watch, verify []parsedBackupJob) {
 	for _, j := range jobsList {
 		var spec struct {
+			Tool    string   `json:"tool"`
 			Repo    string   `json:"repo"`
 			ShareID string   `json:"shareId"`
 			Paths   []string `json:"paths"`
@@ -372,7 +427,7 @@ func parseBackupJobs(jobsList []domain.Job) (restic, watch, verify []parsedBacku
 		if json.Unmarshal(j.Spec, &spec) != nil {
 			continue
 		}
-		pj := parsedBackupJob{job: j, repo: normalizeRepo(spec.Repo)}
+		pj := parsedBackupJob{job: j, tool: spec.Tool, repo: normalizeRepo(spec.Repo)}
 		switch j.Kind {
 		case "backup.restic":
 			pj.shareID, pj.paths = spec.ShareID, spec.Paths
@@ -415,13 +470,16 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 		if snaps, err := s.Host.ListSnapshots(ctx, sh.Name, sh.Path); err == nil {
 			item.SnapshotCount = len(snaps)
 			for _, sn := range snaps {
-				if sn.CreatedAt > item.LastSnapshotAt {
+				if newerTimestamp(sn.CreatedAt, item.LastSnapshotAt) {
 					item.LastSnapshotAt = sn.CreatedAt
 				}
 			}
 		}
 
-		status := s.shareBackupReadiness(ctx, sh, resticJobs, watchJobs, verifyJobs, now, &item)
+		status, err := s.shareBackupReadiness(ctx, sh, resticJobs, watchJobs, verifyJobs, now, &item)
+		if err != nil {
+			return RecoveryReadiness{}, err
+		}
 		if status == "" {
 			if item.SnapshotCount > 0 {
 				status = "warning"
@@ -465,25 +523,46 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 // to: an unrelated external repository never vouches for this share. A share
 // is protected when one covering backup is current and succeeded, and a
 // verification of that same repository started after the backup finished.
-func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, resticJobs, watchJobs, verifyJobs []parsedBackupJob, now time.Time, item *ShareRecoveryReadiness) string {
+func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, resticJobs, watchJobs, verifyJobs []parsedBackupJob, now time.Time, item *ShareRecoveryReadiness) (string, error) {
 	type coveringBackup struct {
+		job      domain.Job
 		repo     string
+		shareID  string
 		evidence runEvidence
 	}
 	var backups []coveringBackup
+	latestRepoFinish := make(map[string]time.Time)
 	for _, rj := range resticJobs {
-		if resticJobMatchesShare(rj, sh) {
-			// A share ID follows a change of folder. Runs record no resolved
-			// path, so only trust runs since the current share revision.
-			var since time.Time
-			if rj.shareID != "" {
-				since, _ = parseRunTime(sh.UpdatedAt)
-			}
-			backups = append(backups, coveringBackup{rj.repo, s.jobEvidence(ctx, rj.job, now, since, unscheduledBackupMaxAge)})
+		if !resticJobMatchesShare(rj, sh) {
+			continue
 		}
+		// A share ID follows a change of folder. Runs record no resolved
+		// path, so only trust runs since the current share revision.
+		var since time.Time
+		missingShareUpdated := false
+		if rj.shareID != "" {
+			var ok bool
+			since, ok = parseRunTime(sh.UpdatedAt)
+			if !ok {
+				missingShareUpdated = true
+			}
+		}
+		ev, err := s.jobEvidence(ctx, rj.job, now, since, unscheduledBackupMaxAge)
+		if err != nil {
+			return "", err
+		}
+		if missingShareUpdated && ev.status == "ok" {
+			ev.status = "stale"
+		}
+		if rj.repo != "" && ev.run != nil && ev.run.Status == "ok" {
+			if fin, ok := parseRunTime(ev.run.FinishedAt); ok && fin.After(latestRepoFinish[rj.repo]) {
+				latestRepoFinish[rj.repo] = fin
+			}
+		}
+		backups = append(backups, coveringBackup{job: rj.job, repo: rj.repo, shareID: rj.shareID, evidence: ev})
 	}
 	if len(backups) == 0 {
-		return ""
+		return "", nil
 	}
 
 	failed := false
@@ -497,7 +576,7 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			}
 			return cur
 		}
-		if cur == nil || cur.run == nil || (cur.status != "failed" && (cand.status == "failed" || cand.at() > cur.at())) {
+		if cur == nil || cur.run == nil || (cur.status != "failed" && (cand.status == "failed" || newerTimestamp(cand.at(), cur.at()))) {
 			return &cand
 		}
 		return cur
@@ -512,10 +591,31 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		if repo == "" {
 			continue
 		}
-		finished, validFinish := parseRunTime(b.at())
+		var verifyNotBefore time.Time
+		hasBackupFinish := false
+		if b.run != nil && b.run.FinishedAt != "" {
+			if fin, ok := parseRunTime(b.run.FinishedAt); ok {
+				verifyNotBefore = fin
+				hasBackupFinish = true
+			}
+		}
+		if latest, ok := latestRepoFinish[repo]; ok && latest.After(verifyNotBefore) {
+			verifyNotBefore = latest
+		}
+		if updated, ok := parseRunTime(cb.job.UpdatedAt); ok && updated.After(verifyNotBefore) {
+			verifyNotBefore = updated
+		}
+		if cb.shareID != "" {
+			if shUpdated, ok := parseRunTime(sh.UpdatedAt); ok && shUpdated.After(verifyNotBefore) {
+				verifyNotBefore = shUpdated
+			}
+		}
 		for _, wj := range watchJobs {
-			if wj.repo == repo {
-				w := s.jobEvidence(ctx, wj.job, now, time.Time{}, unscheduledBackupMaxAge)
+			if (wj.tool == "" || wj.tool == "restic") && wj.repo == repo {
+				w, err := s.jobEvidence(ctx, wj.job, now, time.Time{}, unscheduledBackupMaxAge)
+				if err != nil {
+					return "", err
+				}
 				failed = failed || w.status == "failed"
 			}
 		}
@@ -524,12 +624,18 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			if vj.repo != repo {
 				continue
 			}
-			v := s.jobEvidence(ctx, vj.job, now, finished, unscheduledVerifyMaxAge)
+			v, err := s.jobEvidence(ctx, vj.job, now, verifyNotBefore, unscheduledVerifyMaxAge)
+			if err != nil {
+				return "", err
+			}
+			if !hasBackupFinish && v.status == "ok" {
+				v.status = "stale"
+			}
 			failed = failed || v.status == "failed"
 			repoVerified = repoVerified || v.status == "ok"
 			shownVerify = pick(shownVerify, v)
 		}
-		if b.status == "ok" && validFinish && b.run.FinishedAt != "" && repoVerified {
+		if b.status == "ok" && hasBackupFinish && repoVerified {
 			protected = true
 		}
 	}
@@ -537,8 +643,8 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 	if shownBackup != nil && shownBackup.run != nil {
 		item.LastBackupAt = shownBackup.at()
 		item.LastBackupStatus = shownBackup.status
-	} else if shownBackup != nil && shownBackup.status == "disabled" {
-		item.LastBackupStatus = "disabled"
+	} else if shownBackup != nil && (shownBackup.status == "disabled" || shownBackup.status == "stale") {
+		item.LastBackupStatus = shownBackup.status
 	}
 	if shownVerify != nil && shownVerify.run != nil {
 		item.LastVerifiedAt = shownVerify.at()
@@ -550,13 +656,13 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 
 	switch {
 	case failed:
-		return "at_risk"
+		return "at_risk", nil
 	case protected:
-		return "protected"
+		return "protected", nil
 	case anySucceeded || item.SnapshotCount > 0:
-		return "warning"
+		return "warning", nil
 	default:
-		return "at_risk"
+		return "at_risk", nil
 	}
 }
 
@@ -597,12 +703,11 @@ func summarizePoolHealth(rep domain.StorageReport, inspectErr error) (summary st
 }
 
 func resticJobMatchesShare(rj parsedBackupJob, sh domain.Share) bool {
-	if rj.shareID != "" && sh.ID != "" && rj.shareID == sh.ID {
-		return true
+	if rj.shareID != "" {
+		return sh.ID != "" && rj.shareID == sh.ID
 	}
-	cleanShare := filepath.Clean(sh.Path)
 	for _, p := range rj.paths {
-		if pathCovers(p, cleanShare) {
+		if pathCovers(p, sh.Path) {
 			return true
 		}
 	}
@@ -610,6 +715,9 @@ func resticJobMatchesShare(rj parsedBackupJob, sh domain.Share) bool {
 }
 
 func pathCovers(parent, target string) bool {
+	if !isSafeAbsPath(parent) || !isSafeAbsPath(target) {
+		return false
+	}
 	p := filepath.Clean(parent)
 	t := filepath.Clean(target)
 	if p == t {
@@ -619,6 +727,18 @@ func pathCovers(parent, target string) bool {
 		return strings.HasPrefix(t, "/")
 	}
 	return strings.HasPrefix(t, p+"/")
+}
+
+func isSafeAbsPath(p string) bool {
+	if p == "" || !filepath.IsAbs(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func jobRunTimestamp(r domain.JobRun) string {
