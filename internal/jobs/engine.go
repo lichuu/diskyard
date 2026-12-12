@@ -3,8 +3,6 @@ package jobs
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,11 +32,13 @@ type Engine struct {
 	drivers map[string]Driver
 	onEvent func(topic string)
 
-	mu      sync.Mutex
-	cron    *cron.Cron
-	running map[string]context.CancelFunc // jobID -> cancel
-	live    map[string]*liveLog           // runID -> output so far
-	started bool
+	mu       sync.Mutex
+	cron     *cron.Cron
+	running  map[string]context.CancelCauseFunc // jobID -> cancel
+	live     map[string]*liveLog                // runID -> output so far
+	runs     sync.WaitGroup                     // runs in progress
+	started  bool
+	stopping bool
 	// loaded identifies the job list the schedule was built from, so a
 	// change made by another process (the CLI, a config restore) is picked up.
 	loaded    string
@@ -52,32 +52,14 @@ const RunsKeptPerJob = 100
 
 // ErrJobRunning is returned for a change that cannot be made while a run of
 // the job is in progress.
-var ErrJobRunning = errors.New("the job is running; wait for the run to finish or cancel it first")
-
-// liveLog is a run's output while it runs, readable from other goroutines.
-type liveLog struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *liveLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *liveLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
-}
+var ErrJobRunning = errors.New("the job is already running; wait for the run to finish or cancel it first")
 
 func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *Engine {
 	e := &Engine{
 		store:   st,
 		drivers: make(map[string]Driver),
 		onEvent: onEvent,
-		running: make(map[string]context.CancelFunc),
+		running: make(map[string]context.CancelCauseFunc),
 		live:    make(map[string]*liveLog),
 	}
 	e.Register(&recyclePruneDriver{store: st, host: host})
@@ -97,25 +79,35 @@ func (e *Engine) Register(d Driver) {
 	e.drivers[d.Kind()] = d
 }
 
-// Start loads enabled scheduled jobs from SQLite into robfig/cron.
+// Start loads enabled scheduled jobs from SQLite into robfig/cron, closes
+// the runs a previous process left unfinished as interrupted, and runs once
+// each job whose scheduled time passed while Diskyard was not running.
 func (e *Engine) Start(ctx context.Context) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.started {
+		e.mu.Unlock()
 		return nil
 	}
 	if err := e.reloadLocked(ctx); err != nil {
+		e.mu.Unlock()
 		return err
 	}
 	e.started = true
-	e.stopWatch = make(chan struct{})
-	go e.watchStore(e.stopWatch)
+	e.stopping = false
+	stop := make(chan struct{})
+	e.stopWatch = stop
+	e.mu.Unlock()
+	e.closeAbandoned(ctx, "")
+	e.catchUp(ctx)
+	go e.watchStore(stop)
 	return nil
 }
 
 // watchStore reloads the schedule when the jobs table changed behind the
 // engine's back, so a job paused or edited from the CLI takes effect
-// without restarting the web server.
+// without restarting the web server. It also closes runs whose process went
+// away (a command line that was killed) and runs a scheduled time that was
+// missed (the machine was asleep, or the job was still running then).
 func (e *Engine) watchStore(stop <-chan struct{}) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -124,27 +116,32 @@ func (e *Engine) watchStore(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
-			fp, err := e.store.JobsFingerprint(context.Background())
-			if err != nil {
-				continue
+			ctx := context.Background()
+			if fp, err := e.store.JobsFingerprint(ctx); err == nil {
+				e.mu.Lock()
+				if e.started && fp != e.loaded {
+					_ = e.reloadLocked(ctx)
+				}
+				e.mu.Unlock()
 			}
-			e.mu.Lock()
-			if e.started && fp != e.loaded {
-				_ = e.reloadLocked(context.Background())
-			}
-			e.mu.Unlock()
+			e.closeAbandoned(ctx, "")
+			e.catchUp(ctx)
 		}
 	}
 }
 
+// Stop stops the schedule and every run in progress, and returns once the
+// runs are recorded as interrupted (or after stopWait), so the store can be
+// closed after it.
 func (e *Engine) Stop() {
 	e.mu.Lock()
 	c := e.cron
-	cancels := make([]context.CancelFunc, 0, len(e.running))
+	cancels := make([]context.CancelCauseFunc, 0, len(e.running))
 	for _, fn := range e.running {
 		cancels = append(cancels, fn)
 	}
 	e.started = false
+	e.stopping = true
 	if e.stopWatch != nil {
 		close(e.stopWatch)
 		e.stopWatch = nil
@@ -154,7 +151,17 @@ func (e *Engine) Stop() {
 		<-c.Stop().Done()
 	}
 	for _, fn := range cancels {
-		fn()
+		fn(errShutdown)
+	}
+	done := make(chan struct{})
+	go func() {
+		e.runs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(stopWait):
+		e.interruptStuck()
 	}
 }
 
@@ -208,6 +215,15 @@ func (e *Engine) WhileIdle(jobID string, fn func() error) error {
 	defer e.mu.Unlock()
 	if _, busy := e.running[jobID]; busy {
 		return ErrJobRunning
+	}
+	// A run in another process (the command line) holds the job too.
+	if list, err := e.store.RunningJobRuns(context.Background(), jobID); err == nil {
+		now := time.Now()
+		for _, r := range list {
+			if !abandoned(r, now) {
+				return ErrJobRunning
+			}
+		}
 	}
 	return fn()
 }
@@ -283,94 +299,26 @@ func (e *Engine) ValidateJob(j domain.Job) error {
 
 // Trigger launches a job asynchronously, returning the created JobRun immediately.
 func (e *Engine) Trigger(ctx context.Context, jobID, trigger string) (domain.JobRun, error) {
-	// Claim the job before reading it, so an edit (WhileIdle) either
-	// finishes first or waits for this run.
-	e.mu.Lock()
-	if _, busy := e.running[jobID]; busy {
-		e.mu.Unlock()
-		return domain.JobRun{}, errors.New("job is already running")
-	}
-	runCtx, cancel := context.WithCancel(context.Background())
-	e.running[jobID] = cancel
-	e.mu.Unlock()
-	release := func() {
-		cancel()
-		e.mu.Lock()
-		delete(e.running, jobID)
-		e.mu.Unlock()
-	}
+	return e.trigger(ctx, jobID, trigger, "")
+}
 
-	j, err := e.store.GetJob(ctx, jobID)
-	if err != nil {
-		release()
-		return domain.JobRun{}, err
-	}
-	if err := checkMigrationReview(j); err != nil {
-		release()
-		return domain.JobRun{}, err
-	}
-	if trigger == "schedule" && !j.Enabled {
-		// Paused after the schedule was built (by another process).
-		release()
-		return domain.JobRun{}, errors.New("job is paused")
-	}
-	d, ok := e.drivers[j.Kind]
-	if !ok {
-		release()
-		return domain.JobRun{}, fmt.Errorf("no driver registered for kind %q", j.Kind)
-	}
-
-	idBytes := make([]byte, 8)
-	_, _ = rand.Read(idBytes)
-	started := time.Now().UTC()
-	run := domain.JobRun{
-		ID:        hex.EncodeToString(idBytes),
-		JobID:     j.ID,
-		JobName:   j.Name,
-		Kind:      j.Kind,
-		Trigger:   trigger,
-		Status:    "running",
-		StartedAt: started.Format(time.RFC3339Nano),
-	}
-	if err := e.store.InsertJobRun(ctx, run); err != nil {
-		release()
-		return domain.JobRun{}, err
-	}
-	logBuf := &liveLog{}
-	e.mu.Lock()
-	e.live[run.ID] = logBuf
-	e.mu.Unlock()
-	e.notify("jobs")
-
-	go func() {
-		defer func() {
-			e.mu.Lock()
-			delete(e.live, run.ID)
-			e.mu.Unlock()
-			release()
-			e.notify("jobs")
-		}()
-		_, _ = fmt.Fprintf(logBuf, "[%s] Starting job %q (%s, trigger=%s)\n", started.Format(time.RFC3339), j.Name, j.Kind, trigger)
-		summary, runErr := d.Run(runCtx, j.ID, j.Spec, logBuf)
-		durMs := time.Since(started).Milliseconds()
-		status := "ok"
-		if runErr != nil {
-			if errors.Is(runCtx.Err(), context.Canceled) {
-				status = "canceled"
-				summary = "Canceled by user"
-			} else {
-				status = "failed"
-				summary = runErr.Error()
-			}
-			_, _ = fmt.Fprintf(logBuf, "[%s] Finished with status=%s: %s\n", time.Now().UTC().Format(time.RFC3339), status, summary)
-		} else {
-			_, _ = fmt.Fprintf(logBuf, "[%s] Completed: %s\n", time.Now().UTC().Format(time.RFC3339), summary)
+func (e *Engine) trigger(ctx context.Context, jobID, trigger, note string) (domain.JobRun, error) {
+	return e.start(ctx, jobID, trigger, note, func(j domain.Job) (string, runFunc, error) {
+		if err := checkMigrationReview(j); err != nil {
+			return "", nil, err
 		}
-		_ = e.store.FinishJobRun(context.Background(), run.ID, status, summary, logBuf.String(), durMs)
-		_ = e.store.PruneJobRuns(context.Background(), j.ID, RunsKeptPerJob)
-	}()
-
-	return run, nil
+		if (trigger == "schedule" || trigger == "catch-up") && !j.Enabled {
+			// Paused after the schedule was built (by another process).
+			return "", nil, errors.New("job is paused")
+		}
+		d, ok := e.drivers[j.Kind]
+		if !ok {
+			return "", nil, fmt.Errorf("no driver registered for kind %q", j.Kind)
+		}
+		return j.Kind, func(ctx context.Context, logOut io.Writer) (string, error) {
+			return d.Run(ctx, j.ID, j.Spec, logOut)
+		}, nil
+	})
 }
 
 // Cancel stops a currently running job.
@@ -379,7 +327,7 @@ func (e *Engine) Cancel(jobID string) bool {
 	cancel, ok := e.running[jobID]
 	e.mu.Unlock()
 	if ok {
-		cancel()
+		cancel(context.Canceled)
 	}
 	return ok
 }

@@ -2,14 +2,11 @@ package jobs
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
-	"time"
 
 	"diskyard/internal/domain"
 )
@@ -128,17 +125,19 @@ func (e *Engine) StartRestore(ctx context.Context, jobID, snapshotID string, opt
 			return domain.JobRun{}, err
 		}
 	}
-	return e.startRun(ctx, jobID, domain.RunKindBackupRestore, "restore", func(runCtx context.Context, logOut io.Writer) (string, error) {
-		// Read the job again: it may have been edited since the check.
-		d, spec, creds, err := e.resticJob(runCtx, jobID)
-		if err != nil {
-			return "", err
-		}
-		if spec.Repo != req.Repo {
-			return "", errors.New("the job's repository changed since the restore was asked for; start it again")
-		}
-		_, _ = fmt.Fprintf(logOut, "Snapshot %s, %s, %s\n", req.SnapshotID, restoreWhat(req), restoreWhere(req))
-		return d.host.RestoreBackup(runCtx, req, creds, logOut)
+	return e.start(ctx, jobID, "restore", "", func(domain.Job) (string, runFunc, error) {
+		return domain.RunKindBackupRestore, func(runCtx context.Context, logOut io.Writer) (string, error) {
+			// Read the job again: it may have been edited since the check.
+			d, spec, creds, err := e.resticJob(runCtx, jobID)
+			if err != nil {
+				return "", err
+			}
+			if spec.Repo != req.Repo {
+				return "", errors.New("the job's repository changed since the restore was asked for; start it again")
+			}
+			_, _ = fmt.Fprintf(logOut, "Snapshot %s, %s, %s\n", req.SnapshotID, restoreWhat(req), restoreWhere(req))
+			return d.host.RestoreBackup(runCtx, req, creds, logOut)
+		}, nil
 	})
 }
 
@@ -154,68 +153,4 @@ func restoreWhere(r domain.BackupRestoreRequest) string {
 		return "over the original (the current version is kept beside it)"
 	}
 	return "into a new folder in " + r.TargetDir
-}
-
-// startRun runs fn as a run of the job: claimed like Trigger claims a job,
-// recorded with kind and trigger, its output live while it runs, and
-// canceled by Cancel(jobID).
-func (e *Engine) startRun(ctx context.Context, jobID, kind, trigger string, fn func(context.Context, io.Writer) (string, error)) (domain.JobRun, error) {
-	e.mu.Lock()
-	if _, busy := e.running[jobID]; busy {
-		e.mu.Unlock()
-		return domain.JobRun{}, ErrJobRunning
-	}
-	runCtx, cancel := context.WithCancel(context.Background())
-	e.running[jobID] = cancel
-	e.mu.Unlock()
-	release := func() {
-		cancel()
-		e.mu.Lock()
-		delete(e.running, jobID)
-		e.mu.Unlock()
-	}
-	j, err := e.store.GetJob(ctx, jobID)
-	if err != nil {
-		release()
-		return domain.JobRun{}, err
-	}
-	idBytes := make([]byte, 8)
-	_, _ = rand.Read(idBytes)
-	started := time.Now().UTC()
-	run := domain.JobRun{
-		ID: hex.EncodeToString(idBytes), JobID: j.ID, JobName: j.Name, Kind: kind,
-		Trigger: trigger, Status: "running", StartedAt: started.Format(time.RFC3339Nano),
-	}
-	if err := e.store.InsertJobRun(ctx, run); err != nil {
-		release()
-		return domain.JobRun{}, err
-	}
-	logBuf := &liveLog{}
-	e.mu.Lock()
-	e.live[run.ID] = logBuf
-	e.mu.Unlock()
-	e.notify("jobs")
-
-	go func() {
-		defer func() {
-			e.mu.Lock()
-			delete(e.live, run.ID)
-			e.mu.Unlock()
-			release()
-			e.notify("jobs")
-		}()
-		_, _ = fmt.Fprintf(logBuf, "[%s] Starting %s of job %q (trigger=%s)\n", started.Format(time.RFC3339), kind, j.Name, trigger)
-		summary, runErr := fn(runCtx, logBuf)
-		status := "ok"
-		switch {
-		case runErr != nil && errors.Is(runCtx.Err(), context.Canceled):
-			status, summary = "canceled", "Canceled by user"
-		case runErr != nil:
-			status, summary = "failed", runErr.Error()
-		}
-		_, _ = fmt.Fprintf(logBuf, "[%s] Finished with status=%s: %s\n", time.Now().UTC().Format(time.RFC3339), status, summary)
-		_ = e.store.FinishJobRun(context.Background(), run.ID, status, summary, logBuf.String(), time.Since(started).Milliseconds())
-		_ = e.store.PruneJobRuns(context.Background(), j.ID, RunsKeptPerJob)
-	}()
-	return run, nil
 }
