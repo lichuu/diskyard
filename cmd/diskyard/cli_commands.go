@@ -577,27 +577,18 @@ func newClientCmd(op cliOpener) *cobra.Command {
 // --- alert list ---
 
 func newAlertCmd(op cliOpener) *cobra.Command {
-	cmd := &cobra.Command{Use: "alert", Short: "Inspect active and historical system alerts"}
+	cmd := &cobra.Command{Use: "alert", Aliases: []string{"alerts"}, Short: "Inspect alerts and test alert destinations"}
 	var includeResolved bool
 	listCmd := &cobra.Command{
 		Use:   "list",
-		Short: "Evaluate and list system alerts",
+		Short: "List system alerts (checked every minute by diskyard-web)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, host, err := op.openAll()
+			st, _, err := op.openAll()
 			if err != nil {
 				return err
 			}
 			defer st.Close()
-			ctx := cmd.Context()
-			if includeResolved {
-				list, err := st.ListAlerts(ctx, true)
-				if err != nil {
-					return err
-				}
-				return printJSON(list)
-			}
-			eng := alerts.NewEngine(st, host, nil)
-			list, err := eng.Evaluate(ctx)
+			list, err := st.ListAlerts(cmd.Context(), includeResolved)
 			if err != nil {
 				return err
 			}
@@ -606,6 +597,30 @@ func newAlertCmd(op cliOpener) *cobra.Command {
 	}
 	listCmd.Flags().BoolVar(&includeResolved, "all", false, "Include resolved alerts from history")
 	cmd.AddCommand(listCmd)
+	cmd.AddCommand(&cobra.Command{
+		Use:   "test",
+		Short: "Send a test notification to every enabled destination",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			st, host, err := op.openAll()
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			res, err := alerts.NewEngine(st, host, nil).TestAll(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if err := printJSON(res); err != nil {
+				return err
+			}
+			for _, r := range res {
+				if !r.OK {
+					return fmt.Errorf("%s: %s", r.Name, r.Error)
+				}
+			}
+			return nil
+		},
+	})
 	return cmd
 }
 

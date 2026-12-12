@@ -98,7 +98,8 @@ func TestV1BugRegressions(t *testing.T) {
 		}
 	})
 
-	// Bug 2 (High): A scheduled backup job that has never run must NOT appear healthy.
+	// Bug 2 (High): A scheduled backup job that has never run must NOT appear
+	// healthy, but a job created a minute ago has not missed anything yet.
 	t.Run("never_run_backup_job_alerts", func(t *testing.T) {
 		r := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
 			"name": "Unrun Nightly Backup", "kind": "backup.restic", "schedule": "0 1 * * *", "enabled": true,
@@ -107,7 +108,31 @@ func TestV1BugRegressions(t *testing.T) {
 		if r.Code != http.StatusOK {
 			t.Fatalf("create job: %d %s", r.Code, r.Body.String())
 		}
+		var created domain.Job
+		_ = json.Unmarshal(r.Body.Bytes(), &created)
+		for i := 0; i < 3; i++ {
+			if _, err := alertEng.Evaluate(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
 		alRes := doJSON(h, "GET", "/api/v1/alerts", nil, cookie, "")
+		if alRes.Code != http.StatusOK || strings.Contains(alRes.Body.String(), "has never completed a run") {
+			t.Fatalf("a job created just now must not raise never-ran: %d %s", alRes.Code, alRes.Body.String())
+		}
+
+		// A job like it created three days ago has missed its first runs.
+		old := created
+		old.ID, old.Name = created.ID+"-old", "Old Unrun Backup"
+		old.CreatedAt = time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339Nano)
+		if err := st.UpsertJob(context.Background(), old); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if _, err := alertEng.Evaluate(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		alRes = doJSON(h, "GET", "/api/v1/alerts", nil, cookie, "")
 		if alRes.Code != http.StatusOK || !strings.Contains(alRes.Body.String(), "has never completed a run") {
 			t.Fatalf("expected never-run warning alert, got %d %s", alRes.Code, alRes.Body.String())
 		}

@@ -1,0 +1,396 @@
+package alerts
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/store"
+
+	"github.com/robfig/cron/v3"
+)
+
+// problem is one thing that needs attention, as a source sees it now.
+type problem struct {
+	Key, Source, Level, Message string
+}
+
+// gathered is everything the sources reported in one evaluation.
+type gathered struct {
+	problems []problem
+	// failed names the sources that could not be read: their earlier
+	// problems are held, never resolved, until they can be read again.
+	failed map[string]bool
+	// heldPrefixes holds problems whose keys start with one of these (a disk
+	// whose health could not be read this time).
+	heldPrefixes []string
+}
+
+func (g gathered) held(s store.AlertState) bool {
+	if g.failed[s.Source] {
+		return true
+	}
+	for _, p := range g.heldPrefixes {
+		if strings.HasPrefix(s.Key, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *gathered) add(key, source, level, msg string) {
+	g.problems = append(g.problems, problem{Key: key, Source: source, Level: level, Message: cleanText(msg, key)})
+}
+
+// Thresholds.
+const (
+	diskHotC          = 55
+	poolFullWarnPct   = 90
+	poolFullCritPct   = 95
+	scrubStaleAfter   = 35 * 24 * time.Hour
+	maxQueuedPerRoute = 200
+)
+
+// gather asks every source for its problems now.
+func (e *Engine) gather(ctx context.Context, now time.Time) gathered {
+	g := gathered{failed: map[string]bool{}}
+	e.storageProblems(ctx, now, &g)
+	e.jobProblems(ctx, now, &g)
+	e.serviceProblems(ctx, &g)
+	return g
+}
+
+func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered) {
+	rep, err := e.host.InspectStorage(ctx)
+	if err != nil {
+		g.failed["storage"] = true
+		g.add("storage:inspection-failed", "storage", "warning",
+			fmt.Sprintf("Storage health is currently unknown: inspection failed (%v)", err))
+		return
+	}
+	for _, d := range rep.Disks {
+		prefix := "disk:" + d.Name + ":"
+		switch d.Health {
+		case "failing":
+			g.add(prefix+"failing", "storage", "critical", fmt.Sprintf("Disk %s failed its SMART health check. Replace it.", diskLabel(d)))
+		case "warning":
+			g.add(prefix+"warning", "storage", "warning", fmt.Sprintf("Disk %s shows early signs of failure in SMART (reallocated or pending sectors, media errors or wear). Plan to replace it.", diskLabel(d)))
+		case "ok":
+		default:
+			// Asleep, or SMART could not be read: what was known stays.
+			g.heldPrefixes = append(g.heldPrefixes, prefix)
+		}
+		if d.TempC != nil && *d.TempC >= diskHotC {
+			g.add(prefix+"temp", "storage", "warning", fmt.Sprintf("Disk %s temperature is %d°C", diskLabel(d), *d.TempC))
+		}
+	}
+	for _, p := range rep.Pools {
+		poolProblems(p, now, g)
+	}
+}
+
+func diskLabel(d domain.Disk) string {
+	if d.Model != "" {
+		return d.Name + " (" + d.Model + ")"
+	}
+	return d.Name
+}
+
+var (
+	scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
+	// zpool status: "... on Sun Dec  8 00:24:01 2024".
+	zfsDateRe = regexp.MustCompile(`on (\w{3} \w{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})`)
+)
+
+func poolProblems(p domain.Pool, now time.Time, g *gathered) {
+	prefix := "pool:" + p.Kind + ":" + p.Name + ":"
+	label := fmt.Sprintf("Pool %s (%s)", p.Name, p.Kind)
+	if p.State != "online" && p.State != "scrubbing" {
+		g.add(prefix+"state", "storage", "critical", fmt.Sprintf("%s is %s", label, p.State))
+	}
+
+	var withErrors []string
+	for _, m := range p.Members {
+		if n := m.ReadErr + m.WriteErr + m.CksumErr; n > 0 {
+			withErrors = append(withErrors, fmt.Sprintf("%s (%d read, %d write, %d checksum)", m.Name, m.ReadErr, m.WriteErr, m.CksumErr))
+		}
+	}
+	if len(withErrors) > 0 {
+		g.add(prefix+"device-errors", "storage", "warning", fmt.Sprintf("%s has I/O or checksum errors on %s. Check cables and SMART data.", label, strings.Join(withErrors, ", ")))
+	}
+
+	scrub := strings.TrimSpace(p.LastScrub)
+	lower := strings.ToLower(scrub)
+	switch {
+	case p.State == "scrubbing" || strings.Contains(lower, "in progress"):
+	case scrub == "":
+		// Only ZFS reports "none requested"; other kinds may not report a
+		// scrub at all, which is not the same as never having had one.
+		if p.Kind == "zfs" && p.CanScrub {
+			g.add(prefix+"scrub-never", "storage", "warning", label+" has never been scrubbed. Start a scrub.")
+		}
+	case strings.Contains(lower, "cancel"):
+		g.add(prefix+"scrub-canceled", "storage", "warning", "The last scrub of "+label+" was canceled. Start a new one.")
+	default:
+		if m := scrubErrorsRe.FindStringSubmatch(scrub); m != nil {
+			if n, _ := strconv.Atoi(m[1]); n > 0 {
+				g.add(prefix+"scrub-errors", "storage", "warning", fmt.Sprintf("The last scrub of %s found %d errors.", label, n))
+			}
+		}
+		if finished, ok := scrubFinished(scrub); ok && now.Sub(finished) > scrubStaleAfter {
+			g.add(prefix+"scrub-overdue", "storage", "warning", fmt.Sprintf("%s hasn't been scrubbed since %s. Start a scrub.", label, finished.Local().Format("2 Jan 2006")))
+		}
+	}
+
+	// Free space. LVM volume groups and mdadm arrays report no filesystem
+	// use: free extents in a volume group are normal.
+	if p.Kind != "lvm" && p.Kind != "mdadm" && p.SizeBytes > 0 && p.UsedBytes > 0 {
+		pct := float64(p.UsedBytes) * 100 / float64(p.SizeBytes)
+		level := ""
+		switch {
+		case pct >= poolFullCritPct:
+			level = "critical"
+		case pct >= poolFullWarnPct:
+			level = "warning"
+		}
+		if level != "" {
+			g.add(prefix+"space", "storage", level, fmt.Sprintf("%s is %.0f%% full (%s free).", label, pct, humanBytes(p.FreeBytes)))
+		}
+	}
+}
+
+// scrubFinished reads when a scrub finished from the driver's scrub text: an
+// RFC 3339 time, or zpool's "on Sun Dec  8 00:24:01 2024".
+func scrubFinished(s string) (time.Time, bool) {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	if m := zfsDateRe.FindStringSubmatch(s); m != nil {
+		f := strings.Join(strings.Fields(m[1]), " ")
+		if t, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", f, time.Local); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func (e *Engine) jobProblems(ctx context.Context, now time.Time, g *gathered) {
+	list, err := e.store.ListJobs(ctx)
+	if err != nil {
+		g.failed["jobs"] = true
+		return
+	}
+	for _, j := range list {
+		prefix := "job:" + j.ID + ":"
+		if j.LastRun == nil {
+			if firstRunOverdue(j, now) {
+				g.add(prefix+"never-ran", "jobs", "warning", fmt.Sprintf("Job %q (%s) has never completed a run", j.Name, j.Kind))
+			}
+			continue
+		}
+		if j.LastRun.Status == "failed" {
+			g.add(prefix+"failed", "jobs", "warning", fmt.Sprintf("Job %q failed: %s", j.Name, j.LastRun.Summary))
+		}
+		if overdue, elapsed := checkJobOverdue(j, now); overdue {
+			g.add(prefix+"overdue", "jobs", "warning",
+				fmt.Sprintf("Job %q (%s) is overdue (last succeeded %s ago)", j.Name, j.Kind, elapsed.Round(time.Minute)))
+		}
+	}
+}
+
+// firstRunOverdue reports an enabled scheduled job that has never run although
+// its first scheduled run after it was created is more than one schedule
+// interval (and at least two hours) in the past. A job created a minute ago
+// is not a problem.
+func firstRunOverdue(j domain.Job, now time.Time) bool {
+	if !j.Enabled || j.Schedule == "" {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(j.CreatedAt))
+	if err != nil {
+		return false
+	}
+	return scheduledRunMissed(j.Schedule, created, now)
+}
+
+// scheduledRunMissed reports whether the first scheduled time after since,
+// plus one more interval of grace (at least two hours), has passed.
+func scheduledRunMissed(schedule string, since, now time.Time) bool {
+	sched, err := cron.ParseStandard(schedule)
+	if err != nil {
+		return false
+	}
+	// The job engine's cron runs in the host's local time zone.
+	next1 := sched.Next(since.In(time.Local))
+	if next1.IsZero() {
+		return false
+	}
+	next2 := sched.Next(next1)
+	if next2.IsZero() {
+		return false
+	}
+	grace := max(next2.Sub(next1), 2*time.Hour)
+	return now.After(next1.Add(grace))
+}
+
+// checkJobOverdue reports a scheduled job whose last successful run is older
+// than its first missed scheduled run plus one more schedule interval (and at
+// least two hours). Measuring from the next scheduled time rather than
+// multiplying one interval keeps irregular schedules (weekdays only, first of
+// the month) from firing over a weekend or a long month.
+func checkJobOverdue(j domain.Job, now time.Time) (bool, time.Duration) {
+	if !j.Enabled || j.Schedule == "" || j.LastRun == nil || j.LastRun.Status != "ok" {
+		return false, 0
+	}
+	tsRaw := strings.TrimSpace(j.LastRun.FinishedAt)
+	if tsRaw == "" {
+		tsRaw = strings.TrimSpace(j.LastRun.StartedAt)
+	}
+	if tsRaw == "" {
+		return false, 0
+	}
+	finishedAt, err := time.Parse(time.RFC3339Nano, tsRaw)
+	if err != nil {
+		return false, 0
+	}
+	sched, err := cron.ParseStandard(j.Schedule)
+	if err != nil {
+		return false, 0
+	}
+	next1 := sched.Next(finishedAt.In(time.Local))
+	if next1.IsZero() {
+		return false, 0
+	}
+	next2 := sched.Next(next1)
+	if next2.IsZero() {
+		return false, 0
+	}
+	interval := next2.Sub(next1)
+	if interval <= 0 {
+		return false, 0
+	}
+	elapsed := now.Sub(finishedAt)
+	if elapsed <= 2*time.Hour {
+		return false, elapsed
+	}
+	return now.After(next1.Add(interval)), elapsed
+}
+
+// serviceProblems checks Samba and NFS, Diskyard's generated files and the
+// folders mounted from other servers. They all come from the root agent: if
+// it cannot be asked, nothing it reported before is resolved.
+func (e *Engine) serviceProblems(ctx context.Context, g *gathered) {
+	cfg, err := e.store.GetConfig(ctx)
+	if err != nil {
+		g.failed["services"], g.failed["remotes"] = true, true
+		return
+	}
+	shares, err := e.store.ListShares(ctx)
+	if err != nil {
+		g.failed["services"], g.failed["remotes"] = true, true
+		return
+	}
+	st, err := e.host.Status(ctx, cfg, shares)
+	if err != nil {
+		g.failed["services"], g.failed["remotes"] = true, true
+		return
+	}
+	smb, nfs := 0, 0
+	for _, sh := range shares {
+		if sh.SMB.Enabled {
+			smb++
+		}
+		if sh.NFS.Enabled {
+			nfs++
+		}
+	}
+	for _, svc := range []struct {
+		key, name, proto string
+		s                domain.ServiceStatus
+		shares           int
+	}{
+		{"service:samba:", "Samba", "SMB", st.SMB, smb},
+		{"service:nfs:", "The NFS server", "NFS", st.NFS, nfs},
+	} {
+		if svc.shares == 0 {
+			continue
+		}
+		unit := svc.s.Name
+		switch {
+		case !svc.s.Installed:
+			g.add(svc.key+"missing", "services", "critical", fmt.Sprintf("%s is not installed, so %s over %s can't be reached.", svc.name, plural(svc.shares, "share", "shares"), svc.proto))
+		case !svc.s.Active:
+			g.add(svc.key+"stopped", "services", "critical", fmt.Sprintf("%s (%s) is stopped, so %s over %s can't be reached. Start it with systemctl enable --now %s.", svc.name, unit, plural(svc.shares, "share", "shares"), svc.proto, unit))
+		case svc.s.BootEnabled != nil && !*svc.s.BootEnabled:
+			g.add(svc.key+"disabled", "services", "warning", fmt.Sprintf("%s (%s) is running but doesn't start at boot, so %s over %s will be unreachable after a restart. Run systemctl enable %s.", svc.name, unit, plural(svc.shares, "share", "shares"), svc.proto, unit))
+		}
+	}
+	if smb > 0 && !st.IncludeActive {
+		g.add("samba:include-missing", "services", "critical", fmt.Sprintf("%s doesn't include %s, so Samba ignores every share. Run diskyard setup or reapply the shares.", cfg.SambaMain, cfg.SambaInclude))
+	}
+	if !st.InSync {
+		g.add("files:drift", "services", "warning", fmt.Sprintf("The Samba or NFS files (%s, %s) don't match the stored shares. Apply the shares to write them again.", cfg.SambaInclude, cfg.NFSExports))
+	}
+
+	mounts, err := e.store.ListRemoteMounts(ctx)
+	if err != nil {
+		g.failed["remotes"] = true
+		return
+	}
+	for _, m := range mounts {
+		if !e.host.IsMounted(ctx, m.Mountpoint) {
+			g.add("remote:"+m.ID+":down", "remotes", "warning", fmt.Sprintf("Remote folder %s (%s) is not mounted at %s.", m.Name, m.Source, m.Mountpoint))
+		}
+	}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// cleanText makes a message safe for every destination: valid UTF-8, one
+// line, trimmed, at most 500 characters. Empty text becomes fallback.
+func cleanText(text, fallback string) string {
+	s := clean(text)
+	if s == "" {
+		s = clean(fallback)
+	}
+	return s
+}
+
+func clean(s string) string {
+	s = strings.ToValidUTF8(s, "�")
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == ' ' || r == ' ' || r == '\u0085' {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > 500 {
+		s = string([]rune(s)[:499]) + "…"
+	}
+	return s
+}

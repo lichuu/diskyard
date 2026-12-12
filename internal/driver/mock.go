@@ -118,11 +118,12 @@ func (m *MockHost) Status(_ context.Context, _ domain.SystemConfig, shares []dom
 	smb := render.Samba(shares)
 	nfs := render.Exports(shares)
 	inSync := (m.lastSMB == "" && m.lastNFS == "") || (m.lastSMB == smb && m.lastNFS == nfs)
+	bootEnabled := true
 	return domain.HostStatus{
 		Hostname:      m.hostname,
 		Mode:          "mock",
-		SMB:           domain.ServiceStatus{Name: "smbd", Installed: true, Active: true},
-		NFS:           domain.ServiceStatus{Name: "nfs-server", Installed: true, Active: true},
+		SMB:           domain.ServiceStatus{Name: "smbd", Installed: true, Active: true, BootEnabled: &bootEnabled},
+		NFS:           domain.ServiceStatus{Name: "nfs-server", Installed: true, Active: true, BootEnabled: &bootEnabled},
 		IncludeActive: m.includeAdded,
 		InSync:        inSync,
 		Warnings:      []string{},

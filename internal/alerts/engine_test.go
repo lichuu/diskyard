@@ -108,6 +108,7 @@ func TestAlertDeliveryFormatsAndHeaders(t *testing.T) {
 	st := openTestStore(t)
 	host := newMutableHost()
 	eng := alerts.NewEngine(st, host, nil)
+	eng.Confirm = 1
 	ctx := context.Background()
 
 	cs := newCaptureServer(t, http.StatusOK)
@@ -127,13 +128,13 @@ func TestAlertDeliveryFormatsAndHeaders(t *testing.T) {
 				if req.Method != http.MethodPost || req.Path != "/ntfy-topic" {
 					t.Fatalf("ntfy unexpected request: %s %s", req.Method, req.Path)
 				}
-				if got := req.Headers.Get("Title"); got != "diskyard" {
+				if got := req.Headers.Get("Title"); !strings.HasPrefix(got, "diskyard") {
 					t.Fatalf("ntfy Title header = %q, want diskyard", got)
 				}
 				if got := req.Headers.Get("Authorization"); got != "Bearer ntfy-token-123" {
 					t.Fatalf("ntfy Authorization header = %q", got)
 				}
-				if !strings.Contains(req.Body, "Test alert from diskyard v2") {
+				if !strings.Contains(req.Body, "Test alert from diskyard") {
 					t.Fatalf("ntfy body = %q", req.Body)
 				}
 			},
@@ -151,7 +152,7 @@ func TestAlertDeliveryFormatsAndHeaders(t *testing.T) {
 				if err := json.Unmarshal([]byte(req.Body), &payload); err != nil {
 					t.Fatalf("discord body json: %v", err)
 				}
-				if !strings.Contains(payload["content"], "Test alert from diskyard v2") {
+				if !strings.Contains(payload["content"], "Test alert from diskyard") {
 					t.Fatalf("discord content = %q", payload["content"])
 				}
 			},
@@ -169,7 +170,7 @@ func TestAlertDeliveryFormatsAndHeaders(t *testing.T) {
 				if err := json.Unmarshal([]byte(req.Body), &payload); err != nil {
 					t.Fatalf("slack body json: %v", err)
 				}
-				if !strings.Contains(payload["text"], "Test alert from diskyard v2") {
+				if !strings.Contains(payload["text"], "Test alert from diskyard") {
 					t.Fatalf("slack text = %q", payload["text"])
 				}
 			},
@@ -195,7 +196,7 @@ func TestAlertDeliveryFormatsAndHeaders(t *testing.T) {
 				if err := json.Unmarshal([]byte(req.Body), &payload); err != nil {
 					t.Fatalf("gotify body json: %v", err)
 				}
-				if payload.Title != "diskyard" || payload.Priority != 7 || !strings.Contains(payload.Message, "Test alert from diskyard v2") {
+				if !strings.HasPrefix(payload.Title, "diskyard") || payload.Priority != 5 || !strings.Contains(payload.Message, "Test alert from diskyard") {
 					t.Fatalf("gotify payload = %+v", payload)
 				}
 			},
@@ -214,7 +215,7 @@ func TestAlertDeliveryFormatsAndHeaders(t *testing.T) {
 				if err := json.Unmarshal([]byte(req.Body), &payload); err != nil {
 					t.Fatalf("telegram body json: %v", err)
 				}
-				if payload.ChatID != "-100987654321" || !strings.Contains(payload.Text, "Test alert from diskyard v2") {
+				if payload.ChatID != "-100987654321" || !strings.Contains(payload.Text, "Test alert from diskyard") {
 					t.Fatalf("telegram payload = %+v", payload)
 				}
 			},
@@ -237,7 +238,7 @@ func TestAlertDeliveryFormatsAndHeaders(t *testing.T) {
 				if err := json.Unmarshal([]byte(req.Body), &payload); err != nil {
 					t.Fatalf("webhook body json: %v", err)
 				}
-				if payload.Source != "diskyard" || payload.Timestamp == "" || !strings.Contains(payload.Message, "Test alert from diskyard v2") {
+				if payload.Source != "diskyard" || payload.Timestamp == "" || !strings.Contains(payload.Message, "Test alert from diskyard") {
 					t.Fatalf("webhook payload = %+v", payload)
 				}
 				if _, err := time.Parse(time.RFC3339, payload.Timestamp); err != nil {
@@ -288,6 +289,7 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 			alertEvents.Add(1)
 		}
 	})
+	eng.Confirm = 1
 	ctx := context.Background()
 
 	warnSrv := newCaptureServer(t, http.StatusOK)
@@ -311,11 +313,13 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 	}
 
 	// 1. Add three jobs:
-	// - enabled + scheduled (never ran -> MUST fire warning alert)
+	// - enabled + scheduled, created 3 days ago (never ran -> MUST fire warning alert)
+	// - enabled + scheduled, created now (first run not due yet -> MUST NOT fire)
 	// - disabled + scheduled (MUST NOT fire)
 	// - enabled + manual (empty schedule -> MUST NOT fire)
 	for _, j := range []domain.Job{
-		{ID: "j-sched", Name: "Nightly Backup", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: true, Spec: json.RawMessage(`{}`)},
+		{ID: "j-sched", Name: "Nightly Backup", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: true, Spec: json.RawMessage(`{}`), CreatedAt: time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339Nano)},
+		{ID: "j-new", Name: "New Backup", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: true, Spec: json.RawMessage(`{}`)},
 		{ID: "j-disabled", Name: "Disabled Backup", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: false, Spec: json.RawMessage(`{}`)},
 		{ID: "j-manual", Name: "Manual Scrub", Kind: "maint.scrub", Schedule: "", Enabled: true, Spec: json.RawMessage(`{}`)},
 	} {
@@ -324,7 +328,7 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 		}
 	}
 
-	active, err := eng.Evaluate(ctx)
+	active, err := evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate 1: %v", err)
 	}
@@ -344,7 +348,7 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 	// 2. Re-evaluate with unchanged state -> idempotent (no duplicate notifications)
 	warnSrv.reset()
 	critSrv.reset()
-	if _, err := eng.Evaluate(ctx); err != nil {
+	if _, err := evalFlush(ctx, eng); err != nil {
 		t.Fatalf("Evaluate 2: %v", err)
 	}
 	if len(warnSrv.snapshot()) != 0 || len(critSrv.snapshot()) != 0 {
@@ -361,7 +365,7 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 			{Kind: "zfs", Name: "tank", State: "degraded"},
 		},
 	})
-	active, err = eng.Evaluate(ctx)
+	active, err = evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate 3: %v", err)
 	}
@@ -397,7 +401,7 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 		Pools: []domain.Pool{{Kind: "zfs", Name: "tank", State: "online"}},
 	})
 
-	active, err = eng.Evaluate(ctx)
+	active, err = evalFlush(ctx, eng)
 	if err != nil {
 		t.Fatalf("Evaluate 4 (resolve): %v", err)
 	}
@@ -413,9 +417,10 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 			t.Fatalf("expected [diskyard RESOLVED] payload, got %s", r.Body)
 		}
 	}
-	// Resolved alerts are dispatched at warning level, so critical-only route stays quiet
-	if len(critSrv.snapshot()) != 0 {
-		t.Fatalf("expected critical-only route to ignore warning-level resolution notices, got %d", len(critSrv.snapshot()))
+	// Resolutions keep the alert's level: the critical-only route hears that
+	// its two critical alerts are fixed, and nothing about the warnings.
+	if got := len(critSrv.snapshot()); got != 2 {
+		t.Fatalf("expected critical-only route to get the 2 critical resolutions, got %d", got)
 	}
 	// Verify historical alerts are marked resolved in SQLite
 	allAlerts, err := st.ListAlerts(ctx, true)

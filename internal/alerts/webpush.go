@@ -456,14 +456,3 @@ func EncodeWebPushMessage(msg WebPushMessage) ([]byte, error) {
 		msg.Body = msg.Body[:cut] + "…"
 	}
 }
-
-// SendWebPushAll notifies every subscribed browser/phone about an alert.
-func (e *Engine) SendWebPushAll(ctx context.Context, subject, level, text string) (PushReport, error) {
-	payload, err := EncodeWebPushMessage(WebPushMessage{
-		Title: "diskyard", Body: text, Level: level, URL: "/alerts", Tag: "diskyard-alert",
-	})
-	if err != nil {
-		return PushReport{}, err
-	}
-	return PushToSubscribers(ctx, e.store, nil, "", subject, payload)
-}

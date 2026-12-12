@@ -180,13 +180,33 @@ func checkService(ctx context.Context, names ...string) domain.ServiceStatus {
 	for _, n := range names {
 		out, _, code, err := runTool(ctx, "systemctl", []string{"is-active", n}, "")
 		if err == nil && code == 0 {
-			return domain.ServiceStatus{Name: n, Installed: true, Active: true}
+			return domain.ServiceStatus{Name: n, Installed: true, Active: true, BootEnabled: unitBootEnabled(ctx, n)}
 		}
 		if strings.TrimSpace(out) == "inactive" || strings.TrimSpace(out) == "failed" {
-			return domain.ServiceStatus{Name: n, Installed: true, Active: false, Message: strings.TrimSpace(out)}
+			return domain.ServiceStatus{Name: n, Installed: true, Active: false, BootEnabled: unitBootEnabled(ctx, n), Message: strings.TrimSpace(out)}
 		}
 	}
 	return domain.ServiceStatus{Name: names[0], Installed: false, Active: false}
+}
+
+// unitBootEnabled asks systemd whether a unit starts at boot. Units that are
+// started some other way (static, indirect, generated, alias) count as
+// enabled; nil means systemd could not say.
+func unitBootEnabled(ctx context.Context, unit string) *bool {
+	out, _, _, err := runTool(ctx, "systemctl", []string{"is-enabled", unit}, "")
+	if err != nil {
+		return nil
+	}
+	var on bool
+	switch strings.TrimSpace(out) {
+	case "enabled", "enabled-runtime", "static", "indirect", "generated", "alias", "linked", "linked-runtime":
+		on = true
+	case "disabled", "masked", "masked-runtime":
+		on = false
+	default:
+		return nil
+	}
+	return &on
 }
 
 func (h *LinuxHost) ApplyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error) {

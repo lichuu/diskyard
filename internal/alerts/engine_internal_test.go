@@ -59,20 +59,6 @@ func TestCheckJobOverdueDailyAndMinimum(t *testing.T) {
 	}
 }
 
-func TestDiskNameFromAlertKey(t *testing.T) {
-	for key, want := range map[string]string{
-		"disk:sda:failing":     "sda",
-		"disk:nvme0n1:temp":    "nvme0n1",
-		"pool:zfs:tank:state":  "",
-		"disk:":                "",
-		"storage:inspection-x": "",
-	} {
-		if got := diskNameFromAlertKey(key); got != want {
-			t.Errorf("diskNameFromAlertKey(%q) = %q, want %q", key, got, want)
-		}
-	}
-}
-
 type failingTransport struct{}
 
 func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
@@ -84,7 +70,7 @@ func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 func TestDeliveryErrorsRedactCredentialURLs(t *testing.T) {
 	e := &Engine{client: &http.Client{Transport: failingTransport{}}}
 	const secretPath = "/bot123456:AAH-SECRET-TOKEN/sendMessage"
-	err := e.deliver(t.Context(), domain.AlertRoute{Kind: "telegram", Endpoint: "https://api.telegram.org" + secretPath}, "", "x")
+	err := e.deliver(t.Context(), domain.AlertRoute{Kind: "telegram", Endpoint: "https://api.telegram.org" + secretPath}, "", notification{Text: "x"})
 	if err == nil {
 		t.Fatal("expected delivery error")
 	}
@@ -102,7 +88,7 @@ func TestPushoverIgnoresPlaintextConfigToken(t *testing.T) {
 	e := &Engine{client: &http.Client{Transport: failingTransport{}}}
 	err := e.deliver(t.Context(), domain.AlertRoute{
 		Kind: "pushover", Endpoint: "uUserKey", Config: map[string]string{"token": "plaintext"},
-	}, "", "x")
+	}, "", notification{Text: "x"})
 	if err == nil || !strings.Contains(err.Error(), "requires app token") {
 		t.Fatalf("expected missing-token error, got %v", err)
 	}

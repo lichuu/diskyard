@@ -138,6 +138,9 @@ func (s *Store) ListAlertRoutes(ctx context.Context) ([]domain.AlertRoute, error
 			out[i].HasSecret, _ = s.HasSecret(ctx, "alert_route:"+out[i].ID)
 		}
 	}
+	if err := s.loadAlertRouteStatus(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -172,6 +175,7 @@ func (s *Store) DeleteAlertRoute(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	_ = s.DeleteSecret(ctx, "alert_route:"+id)
+	_ = s.DropAlertDeliveries(ctx, id)
 	return nil
 }
 
@@ -200,39 +204,12 @@ func (s *Store) UpsertActiveAlert(ctx context.Context, a domain.ActiveAlert) (is
 	return false, err
 }
 
-func (s *Store) ResolveMissingAlerts(ctx context.Context, activeKeys map[string]bool) ([]domain.ActiveAlert, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT key, source, level, message, first_seen, last_seen FROM active_alerts WHERE resolved_at IS NULL`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var resolved []domain.ActiveAlert
-	for rows.Next() {
-		var a domain.ActiveAlert
-		if err := rows.Scan(&a.Key, &a.Source, &a.Level, &a.Message, &a.FirstSeen, &a.LastSeen); err != nil {
-			return nil, err
-		}
-		if !activeKeys[a.Key] {
-			resolved = append(resolved, a)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	_ = rows.Close()
-	now := nowUTC()
-	for i := range resolved {
-		resolved[i].ResolvedAt = now
-		_, _ = s.db.ExecContext(ctx, `UPDATE active_alerts SET resolved_at = ? WHERE key = ?`, now, resolved[i].Key)
-	}
-	return resolved, nil
-}
-
 func (s *Store) ListAlerts(ctx context.Context, includeResolved bool) ([]domain.ActiveAlert, error) {
 	q := `SELECT key, source, level, message, first_seen, last_seen, COALESCE(resolved_at,'') FROM active_alerts`
-	if !includeResolved {
-		q += ` WHERE resolved_at IS NULL`
+	if includeResolved {
+		q += ` WHERE raised = 1`
+	} else {
+		q += ` WHERE raised = 1 AND resolved_at IS NULL`
 	}
 	q += ` ORDER BY last_seen DESC LIMIT 100`
 	rows, err := s.db.QueryContext(ctx, q)
