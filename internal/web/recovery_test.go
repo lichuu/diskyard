@@ -536,7 +536,16 @@ func TestRecoveryReadinessRequiresCorrelatedFreshEvidence(t *testing.T) {
 	if got := shareStatus("media"); got.Status != "protected" {
 		t.Fatalf("running backup should keep last finished result, got %+v", got)
 	}
-	_ = st.FinishJobRun(ctx, "run-live", "ok", "backed up media", "", 10)
+	if err := st.FinishJobRun(ctx, "run-live", "ok", "backed up media", "", 10); err != nil {
+		t.Fatal(err)
+	}
+	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "ok" {
+		t.Fatalf("a verification cannot cover a backup finished later: %+v", got)
+	}
+	run("j-verify-media", "backup.verify", "ok", "verified latest backup")
+	if got := shareStatus("media"); got.Status != "protected" {
+		t.Fatalf("fresh verification should cover the latest backup: %+v", got)
+	}
 
 	// Changing the backup job's spec makes its earlier runs, and the
 	// verification made before the change, stale.
@@ -573,6 +582,20 @@ func TestRecoveryReadinessRequiresCorrelatedFreshEvidence(t *testing.T) {
 	run("j-watch-media", "backup.watch", "ok", "newest snapshot 1h old")
 	if got := shareStatus("media"); got.Status != "protected" {
 		t.Fatalf("recovered watch should leave media protected, got %+v", got)
+	}
+
+	// A job follows the share ID, but its previous backup still has the old path.
+	media.Path = "/mnt/tank"
+	if rec := doJSON(h, "PUT", "/api/v1/shares/media", media, adminCookie, ""); rec.Code != http.StatusOK {
+		t.Fatalf("move share: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "stale" {
+		t.Fatalf("previous folder's backup must not protect a new path: %+v", got)
+	}
+	run("j-backup-media", "backup.restic", "ok", "backed up moved media")
+	run("j-verify-media", "backup.verify", "ok", "verified moved media")
+	if got := shareStatus("media"); got.Status != "protected" {
+		t.Fatalf("new path should be protected after backup and verification: %+v", got)
 	}
 
 	// A disabled backup job no longer protects the share.

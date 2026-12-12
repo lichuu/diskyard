@@ -261,7 +261,6 @@ type parsedBackupJob struct {
 // now. Status is ok only for an enabled job whose newest finished run
 // succeeded under its current spec and is not yet overdue for its schedule.
 type runEvidence struct {
-	job     domain.Job
 	run     *domain.JobRun // newest finished run, if any
 	status  string         // ok | failed | canceled | overdue | stale | disabled | never
 	succeed bool           // newest finished run succeeded, however old
@@ -316,7 +315,7 @@ func freshUntil(schedule string, ranAt time.Time, fallback time.Duration) time.T
 // notBefore, or before the job was last changed, says nothing about the job
 // as it is configured now and makes the evidence stale.
 func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore time.Time, fallback time.Duration) runEvidence {
-	ev := runEvidence{job: j, status: "never"}
+	ev := runEvidence{status: "never"}
 	runs, err := s.Store.ListJobRuns(ctx, j.ID, recentRunsConsidered)
 	if err == nil {
 		for i := range runs {
@@ -339,14 +338,12 @@ func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore t
 		return ev
 	}
 	started, ok := parseRunTime(ev.run.StartedAt)
-	if !ok {
+	if !ok || started.After(now) {
 		ev.status = "stale"
 		return ev
 	}
-	if updated, ok := parseRunTime(j.UpdatedAt); ok && updated.After(notBefore) {
-		notBefore = updated
-	}
-	if started.Before(notBefore) {
+	updated, _ := parseRunTime(j.UpdatedAt)
+	if started.Before(updated) || (ev.succeed && started.Before(notBefore)) {
 		ev.status = "stale"
 		return ev
 	}
@@ -467,8 +464,7 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 // data in it, so they count only for a repository a covering backup writes
 // to: an unrelated external repository never vouches for this share. A share
 // is protected when one covering backup is current and succeeded, and a
-// verification of that same repository, run since that backup job was last
-// changed, is current and succeeded too.
+// verification of that same repository started after the backup finished.
 func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, resticJobs, watchJobs, verifyJobs []parsedBackupJob, now time.Time, item *ShareRecoveryReadiness) string {
 	type coveringBackup struct {
 		repo     string
@@ -477,7 +473,13 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 	var backups []coveringBackup
 	for _, rj := range resticJobs {
 		if resticJobMatchesShare(rj, sh) {
-			backups = append(backups, coveringBackup{rj.repo, s.jobEvidence(ctx, rj.job, now, time.Time{}, unscheduledBackupMaxAge)})
+			// A share ID follows a change of folder. Runs record no resolved
+			// path, so only trust runs since the current share revision.
+			var since time.Time
+			if rj.shareID != "" {
+				since, _ = parseRunTime(sh.UpdatedAt)
+			}
+			backups = append(backups, coveringBackup{rj.repo, s.jobEvidence(ctx, rj.job, now, since, unscheduledBackupMaxAge)})
 		}
 	}
 	if len(backups) == 0 {
@@ -510,7 +512,7 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		if repo == "" {
 			continue
 		}
-		jobChanged, _ := parseRunTime(b.job.UpdatedAt)
+		finished, validFinish := parseRunTime(b.at())
 		for _, wj := range watchJobs {
 			if wj.repo == repo {
 				w := s.jobEvidence(ctx, wj.job, now, time.Time{}, unscheduledBackupMaxAge)
@@ -522,12 +524,12 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			if vj.repo != repo {
 				continue
 			}
-			v := s.jobEvidence(ctx, vj.job, now, jobChanged, unscheduledVerifyMaxAge)
+			v := s.jobEvidence(ctx, vj.job, now, finished, unscheduledVerifyMaxAge)
 			failed = failed || v.status == "failed"
 			repoVerified = repoVerified || v.status == "ok"
 			shownVerify = pick(shownVerify, v)
 		}
-		if b.status == "ok" && repoVerified {
+		if b.status == "ok" && validFinish && b.run.FinishedAt != "" && repoVerified {
 			protected = true
 		}
 	}
