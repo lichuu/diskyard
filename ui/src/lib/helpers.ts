@@ -25,6 +25,7 @@ export interface SMBConfigLike {
   timeMachineMaxGb?: number;
   windowsAcls: boolean;
   audit: boolean;
+  previousVersions?: boolean;
 }
 
 export interface NFSConfigLike {
@@ -38,6 +39,8 @@ export interface ShareLike {
   name: string;
   path: string;
   comment?: string;
+  quotaGb?: number;
+  datasetBackend?: string;
   revision?: number;
   updatedAt?: string;
   smb: SMBConfigLike;
@@ -50,6 +53,7 @@ export interface ShareEditorState {
   name: string;
   path: string;
   comment: string;
+  quotaGb?: number;
   smbEnabled: boolean;
   browseable: boolean;
   access: string;
@@ -60,6 +64,7 @@ export interface ShareEditorState {
   timeMachineMaxGb: number;
   windowsAcls: boolean;
   audit: boolean;
+  previousVersions?: boolean;
   nfsEnabled: boolean;
   nfsClients: NFSClientLike[];
 }
@@ -68,6 +73,15 @@ export interface MetricPointLike {
   ts: number;
   mean: number;
   max: number;
+}
+
+export interface PoolMemberLike {
+  name: string;
+  path?: string;
+  state: string;
+  readErr?: number;
+  writeErr?: number;
+  cksumErr?: number;
 }
 
 export interface PoolLike {
@@ -109,6 +123,14 @@ export interface JobSpecInput {
   dryRun?: boolean;
   replTarget?: string;
   replSshHost?: string;
+  verifyReadDataSubset?: string;
+  verifyRandomFile?: boolean;
+  verifyMaxSampleMB?: number;
+  verifyPingUrl?: string;
+  watchTool?: string;
+  watchRepo?: string;
+  watchMaxAgeHours?: number;
+  watchSecretName?: string;
 }
 
 export type JobSpecResult =
@@ -170,6 +192,7 @@ export function shareToEditorState(sh: ShareLike): ShareEditorState {
     name: sh.name,
     path: sh.path,
     comment: sh.comment || '',
+    quotaGb: sh.quotaGb ?? 0,
     smbEnabled: sh.smb.enabled,
     browseable: sh.smb.browseable,
     access: sh.smb.access || 'public',
@@ -182,6 +205,7 @@ export function shareToEditorState(sh: ShareLike): ShareEditorState {
     timeMachineMaxGb: sh.smb.timeMachineMaxGb ?? 0,
     windowsAcls: sh.smb.windowsAcls,
     audit: sh.smb.audit,
+    previousVersions: Boolean(sh.smb.previousVersions),
     nfsEnabled: sh.nfs.enabled,
     nfsClients: (sh.nfs.clients ?? []).map((c) => ({ ...c })),
   };
@@ -208,12 +232,20 @@ export function buildDraftShare(
   const baseNfs = base?.nfs;
   const preservedExtra = baseSmb?.extra ? { ...baseSmb.extra } : undefined;
   const recycleEnabled = draft.recycleBin && !draft.timeMachine;
+  const rawQuota = draft.quotaGb !== undefined ? Number(draft.quotaGb) : (base?.quotaGb ?? 0);
+  const quotaGb = Number.isFinite(rawQuota) && rawQuota > 0 ? Math.floor(rawQuota) : undefined;
+  const previousVersions =
+    draft.previousVersions !== undefined
+      ? Boolean(draft.previousVersions)
+      : baseSmb?.previousVersions;
 
   return {
     id: draft.id || base?.id || undefined,
     name: draft.name.trim(),
     path: draft.path.trim(),
     comment: draft.comment.trim(),
+    quotaGb,
+    datasetBackend: base?.datasetBackend,
     revision: draft.revision,
     smb: {
       enabled: draft.smbEnabled,
@@ -231,6 +263,7 @@ export function buildDraftShare(
       timeMachineMaxGb: draft.timeMachine ? Number(draft.timeMachineMaxGb) : 0,
       windowsAcls: draft.windowsAcls,
       audit: draft.audit,
+      previousVersions,
     },
     nfs: {
       enabled: draft.nfsEnabled,
@@ -404,9 +437,91 @@ export function buildJobSpec(
       return { ok: true, spec };
     }
 
+    case 'backup.verify': {
+      const repo = (input.backupRepo ?? '').trim();
+      if (!repo) {
+        return { ok: false, error: 'Repository URL or path is required for backup verification.' };
+      }
+      const verifyRandomFile = input.verifyRandomFile ?? true;
+      const spec: Record<string, unknown> = { repo, verifyRandomFile };
+      const readDataSubset = (input.verifyReadDataSubset ?? '').trim();
+      if (readDataSubset) spec.readDataSubset = readDataSubset;
+      if (input.verifyMaxSampleMB !== undefined) {
+        const maxSampleMB = Number(input.verifyMaxSampleMB);
+        if (!Number.isFinite(maxSampleMB) || maxSampleMB <= 0) {
+          return { ok: false, error: 'Max sample size (MB) must be greater than 0.' };
+        }
+        spec.maxSampleMB = Math.floor(maxSampleMB);
+      }
+      const pingUrl = (input.verifyPingUrl ?? '').trim();
+      if (pingUrl) {
+        if (!/^https?:\/\//i.test(pingUrl)) {
+          return { ok: false, error: 'Ping URL must start with http:// or https://.' };
+        }
+        spec.pingUrl = pingUrl;
+      }
+      return { ok: true, spec };
+    }
+
+    case 'backup.watch': {
+      const tool = (input.watchTool ?? '').trim().toLowerCase();
+      if (!['restic', 'borg', 'kopia', 'pbs'].includes(tool)) {
+        return { ok: false, error: 'Select a valid backup tool (restic, borg, kopia, or pbs).' };
+      }
+      const repo = (input.watchRepo ?? input.backupRepo ?? '').trim();
+      if (!repo) {
+        return { ok: false, error: 'Repository URL or path is required for external backup monitoring.' };
+      }
+      if (repo.startsWith('-')) {
+        return { ok: false, error: 'Repository URL or path cannot start with "-".' };
+      }
+      const maxAgeHours = Number(input.watchMaxAgeHours ?? 48);
+      if (!Number.isFinite(maxAgeHours) || maxAgeHours <= 0) {
+        return { ok: false, error: 'Max age (hours) must be greater than 0.' };
+      }
+      const spec: Record<string, unknown> = {
+        tool,
+        repo,
+        maxAgeHours: Math.floor(maxAgeHours),
+      };
+      const secretName = (input.watchSecretName ?? '').trim();
+      if (secretName) spec.secretName = secretName;
+      return { ok: true, spec };
+    }
+
     default:
       return { ok: false, error: `Unsupported job driver "${input.kind}".` };
   }
+}
+
+function memberReplacementRank(m: PoolMemberLike): number {
+  const s = (m.state || '').trim().toLowerCase();
+  if (s === 'faulted') return 0;
+  if (s === 'degraded') return 1;
+  if (s === 'offline') return 2;
+  if (s !== 'online' && s !== 'spare') return 3;
+  const errs = (m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0);
+  if (s === 'online' && errs > 0) return 4;
+  if (s === 'online') return 5;
+  return 6; // spare
+}
+
+/**
+ * Sorts pool members for the explicit disk replacement picker so faulted,
+ * degraded, and offline disks always appear first (and are never guessed blindly).
+ */
+export function sortReplacementCandidates<T extends PoolMemberLike>(
+  members: ReadonlyArray<T> | null | undefined,
+): T[] {
+  if (!members || members.length === 0) return [];
+  return [...members].sort((a, b) => {
+    const rankDiff = memberReplacementRank(a) - memberReplacementRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const errA = (a.readErr ?? 0) + (a.writeErr ?? 0) + (a.cksumErr ?? 0);
+    const errB = (b.readErr ?? 0) + (b.writeErr ?? 0) + (b.cksumErr ?? 0);
+    if (errA !== errB) return errB - errA;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 export function filterPaletteItems<

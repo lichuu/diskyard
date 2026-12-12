@@ -1,0 +1,10 @@
+{
+  "name": "Diskyard",
+  "short_name": "Diskyard",
+  "description": "Linux file server and storage console",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0f1115",
+  "background_color": "#0f1115"
+}

@@ -7,6 +7,11 @@
     extractResticRepos,
     resolveSharePath,
   } from '../lib/helpers';
+  import {
+    listSnapshotFiles,
+    restoreSnapshotFile,
+    type SnapshotFile,
+  } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
@@ -23,6 +28,8 @@
   const defaultJobNames: Record<string, string> = {
     'snap.create': 'Daily Snapshot',
     'backup.restic': 'Nightly Restic Backup',
+    'backup.verify': 'Weekly Backup Integrity Check',
+    'backup.watch': 'External Backup Freshness Watch',
     'mirror.rclone': 'Offsite Cloud Mirror',
     'repl.send': 'Snapshot Replication',
     'maint.snapraid.sync': 'SnapRAID Parity Sync',
@@ -72,9 +79,35 @@
   let jDryRun = $state(false);
   let jReplTarget = $state('');
   let jReplSshHost = $state('');
+  let jVerifyReadDataSubset = $state('');
+  let jVerifyRandomFile = $state(true);
+  let jVerifyMaxSampleMB = $state(50);
+  let jVerifyPingUrl = $state('');
+  let jWatchTool = $state<'restic' | 'borg' | 'kopia' | 'pbs'>('restic');
+  let jWatchRepo = $state('');
+  let jWatchMaxAgeHours = $state(48);
+  let jWatchSecret = $state('');
 
-  // Snapshot form
+  // Snapshot form & inline Snapshot File Browser
   let newSnapName = $state('manual-' + new Date().toISOString().slice(0, 10));
+  let browseSnap = $state('');
+  let browsePath = $state('');
+  let browseFiles = $state<SnapshotFile[]>([]);
+  let browseLoading = $state(false);
+  let browseErr = $state('');
+  let snapRestoreDest = $state('');
+  let snapRestoringPath = $state('');
+  let snapRestoreResult = $state('');
+
+  let browseBreadcrumbs = $derived.by(() => {
+    const clean = browsePath.replace(/^\/+|\/+$/g, '');
+    if (!clean) return [] as { label: string; path: string }[];
+    const parts = clean.split('/');
+    return parts.map((label, idx) => ({
+      label,
+      path: parts.slice(0, idx + 1).join('/'),
+    }));
+  });
 
   // Cloud remote form
   let crName = $state('b2-vault');
@@ -145,6 +178,9 @@
     }
     if (jKind === 'mirror.rclone' && !jDestPath && jShare) {
       jDestPath = jShare;
+    }
+    if (jKind === 'backup.verify' && !jBackupRepo && repoSuggestions.length > 0) {
+      jBackupRepo = repoSuggestions[0].repo;
     }
   }
 
@@ -224,13 +260,94 @@
     if (selectedRun) await refreshSelectedLog(true);
   }
 
-  async function loadSnaps() {
+  async function loadSnaps(resetBrowser = false) {
+    if (resetBrowser) {
+      browseSnap = '';
+      browsePath = '';
+      browseFiles = [];
+      browseErr = '';
+      snapRestoreDest = '';
+      snapRestoreResult = '';
+    }
     if (!selectedShare) {
       snaps = [];
       return;
     }
     const res = await api.GET('/api/v1/shares/{name}/snapshots', { params: { path: { name: selectedShare } } });
-    if (res.data) snaps = res.data.snapshots ?? [];
+    if (res.data) {
+      snaps = res.data.snapshots ?? [];
+      if (browseSnap && !snaps.some((s) => s.name === browseSnap)) {
+        browseSnap = '';
+        browseFiles = [];
+      }
+    }
+  }
+
+  async function loadSnapFiles(snapName: string, relPath = '') {
+    if (!selectedShare || !snapName) return;
+    browseLoading = true;
+    browseErr = '';
+    const res = await listSnapshotFiles(selectedShare, snapName, relPath);
+    browseLoading = false;
+    if (res.error) {
+      browseErr = res.error;
+      browseFiles = [];
+      toast.err(res.error);
+      return;
+    }
+    const entries = [...(res.data?.files ?? [])].sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    browseSnap = snapName;
+    browsePath = relPath;
+    browseFiles = entries;
+  }
+
+  function openSnapshotBrowser(snapName: string) {
+    snapRestoreResult = '';
+    if (!snapRestoreDest) {
+      snapRestoreDest = resolveSharePath(shares, selectedShare);
+    }
+    void loadSnapFiles(snapName, '');
+  }
+
+  function browseUp() {
+    const clean = browsePath.replace(/^\/+|\/+$/g, '');
+    if (!clean) return;
+    const parts = clean.split('/');
+    parts.pop();
+    void loadSnapFiles(browseSnap, parts.join('/'));
+  }
+
+  async function restoreFromSnapshot(entry: SnapshotFile) {
+    if (!selectedShare || !browseSnap || snapRestoringPath) return;
+    const targetDir = snapRestoreDest.trim();
+    const ok = await confirmAction({
+      title: `Restore "${entry.name}" from snapshot?`,
+      message: `Diskyard will copy "${entry.path}" from snapshot "${browseSnap}" side-by-side into ${targetDir || 'a safe restore folder on the share'}. Existing live files will not be overwritten.`,
+      confirmLabel: 'Restore File',
+      danger: false,
+    });
+    if (!ok) return;
+    browseErr = '';
+    snapRestoreResult = '';
+    snapRestoringPath = entry.path;
+    try {
+      const res = await restoreSnapshotFile(selectedShare, browseSnap, {
+        path: entry.path,
+        targetDir: targetDir || undefined,
+      });
+      if (res.error) {
+        browseErr = res.error;
+        toast.err(res.error);
+      } else if (res.data) {
+        snapRestoreResult = res.data.summary || `Restored to ${res.data.restoredPath}`;
+        toast.ok(snapRestoreResult);
+      }
+    } finally {
+      snapRestoringPath = '';
+    }
   }
 
   async function loadBackupSnapshots(repoOverride?: string) {
@@ -280,6 +397,13 @@
         dryRun: jDryRun,
         replTarget: jReplTarget,
         replSshHost: jReplSshHost,
+        verifyReadDataSubset: jVerifyReadDataSubset,
+        verifyRandomFile: jVerifyRandomFile,
+        verifyMaxSampleMB: jVerifyRandomFile ? jVerifyMaxSampleMB : undefined,
+        verifyPingUrl: jVerifyPingUrl,
+        watchTool: jWatchTool,
+        watchRepo: jWatchRepo,
+        watchMaxAgeHours: jWatchMaxAgeHours,
       },
       shares,
       pools,
@@ -290,7 +414,12 @@
       return;
     }
 
-    const secret = jKind === 'backup.restic' && jBackupPassword ? jBackupPassword : undefined;
+    const secret =
+      (jKind === 'backup.restic' || jKind === 'backup.verify') && jBackupPassword
+        ? jBackupPassword
+        : jKind === 'backup.watch' && jWatchSecret
+          ? jWatchSecret
+          : undefined;
     const res = await api.POST('/api/v1/jobs', {
       body: {
         name: jName.trim(),
@@ -308,6 +437,7 @@
       msg = `Job "${jName.trim()}" created.`;
       toast.ok(msg);
       jBackupPassword = '';
+      jWatchSecret = '';
       await load();
     }
   }
@@ -641,6 +771,8 @@
           <select bind:value={jKind} onchange={onKindChange}>
             <option value="snap.create">ZFS / Btrfs Snapshot (snap.create)</option>
             <option value="backup.restic">Restic Encrypted Backup (backup.restic)</option>
+            <option value="backup.verify">Backup Integrity &amp; Test Restore (backup.verify)</option>
+            <option value="backup.watch">Monitor External Backups (backup.watch)</option>
             <option value="mirror.rclone">Cloud Mirror (mirror.rclone)</option>
             <option value="repl.send">Snapshot Replication (repl.send)</option>
             <option value="maint.snapraid.sync">SnapRAID Parity Sync (maint.snapraid.sync)</option>
@@ -697,6 +829,8 @@
               Selected target: <code>{jPoolKind}</code> pool <code>{jPoolName}</code>{jPoolMountpoint ? ` at ${jPoolMountpoint}` : ''}.
             </div>
           {/if}
+        {:else if jKind === 'backup.verify' || jKind === 'backup.watch'}
+          <!-- Repository-level backup check/watch jobs do not target a single share -->
         {:else}
           <label class="field">Target Share
             {#if shares.length === 0}
@@ -737,6 +871,61 @@
           <div class="grid-2">
             <label class="field">Keep Daily<input type="number" bind:value={jKeepDaily} min="0" /></label>
             <label class="field">Keep Weekly<input type="number" bind:value={jKeepWeekly} min="0" /></label>
+          </div>
+        {:else if jKind === 'backup.verify'}
+          <label class="field">Restic Repository
+            <input
+              type="text"
+              list="verify-repo-suggestions"
+              bind:value={jBackupRepo}
+              placeholder="s3:https://... or /mnt/backup-repo"
+              required
+            />
+            <datalist id="verify-repo-suggestions">
+              {#each repoSuggestions as item}
+                <option value={item.repo}>{item.jobNames.join(', ')}</option>
+              {/each}
+            </datalist>
+          </label>
+          <label class="field">Repository Password (optional if already saved for repo)
+            <input type="password" bind:value={jBackupPassword} placeholder="restic repo password" />
+          </label>
+          <div class="grid-2">
+            <label class="field">Read Data Subset (optional)
+              <input type="text" bind:value={jVerifyReadDataSubset} placeholder="e.g. 5% or 500M" />
+            </label>
+            {#if jVerifyRandomFile}
+              <label class="field">Max Sample File Size (MB)
+                <input type="number" bind:value={jVerifyMaxSampleMB} min="1" />
+              </label>
+            {/if}
+          </div>
+          <label class="check">
+            <input type="checkbox" bind:checked={jVerifyRandomFile} />
+            Test-restore a random file and verify SHA-256 checksum
+          </label>
+          <label class="field">Heartbeat / Ping URL (optional)
+            <input type="text" bind:value={jVerifyPingUrl} placeholder="https://hc-ping.com/..." />
+          </label>
+        {:else if jKind === 'backup.watch'}
+          <label class="field">Backup Tool
+            <select bind:value={jWatchTool}>
+              <option value="restic">Restic</option>
+              <option value="borg">BorgBackup</option>
+              <option value="kopia">Kopia</option>
+              <option value="pbs">Proxmox Backup Server (PBS)</option>
+            </select>
+          </label>
+          <label class="field">Repository URL / Path
+            <input type="text" bind:value={jWatchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
+          </label>
+          <div class="grid-2">
+            <label class="field">Max Backup Age (hours)
+              <input type="number" bind:value={jWatchMaxAgeHours} min="1" required />
+            </label>
+            <label class="field">Repository Secret / Passphrase (optional)
+              <input type="password" bind:value={jWatchSecret} placeholder="encrypted at rest" />
+            </label>
           </div>
         {:else if jKind === 'mirror.rclone'}
           <label class="field">Cloud Remote
@@ -806,38 +995,158 @@
     </div>
   </div>
 {:else if subtab === 'snapshots'}
-  <div class="grid-2">
-    <div class="card">
-      <div class="between" style="margin-bottom: 10px;">
-        <h2 style="margin: 0;">Share Snapshots</h2>
-        <select style="width: 170px;" bind:value={selectedShare} onchange={loadSnaps}>
-          {#each shares as sh}<option value={sh.name}>{sh.name}</option>{/each}
-        </select>
-      </div>
-      {#if snaps.length === 0}
-        <p class="muted" style="margin: 0;">No snapshots found for {selectedShare || 'selected share'}.</p>
-      {:else}
-        <div class="table-wrap"><table class="cards">
-          <thead><tr><th>Name</th><th>Backend</th><th>Used</th><th></th></tr></thead>
-          <tbody>
-            {#each snaps as sn}
-              <tr>
-                <td><strong>{sn.name}</strong><div class="muted" style="font-size:12px;">{sn.createdAt.slice(0, 19).replace('T', ' ')}</div></td>
-                <td data-label="Backend"><code>{sn.backend}</code></td>
-                <td data-label="Used">{fmtBytes(sn.usedBytes)}</td>
-                <td class="actions"><button class="btn danger sm" onclick={() => deleteSnap(sn.name)}>Delete</button></td>
-              </tr>
+  <div class="stack">
+    {#if browseSnap}
+      <div class="card stack" style="border-color: var(--accent);">
+        <div class="between">
+          <div>
+            <h2 style="margin: 0 0 2px;">Snapshot File Browser — <code>{selectedShare}@{browseSnap}</code></h2>
+            <div class="muted" style="font-size: 12px;">
+              Browse read-only snapshot files and restore individual items side-by-side without overwriting live data.
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn sm" type="button" onclick={() => loadSnapFiles(browseSnap, browsePath)} disabled={browseLoading}>Refresh</button>
+            <button class="btn sm" type="button" onclick={() => { browseSnap = ''; browsePath = ''; browseFiles = []; browseErr = ''; snapRestoreResult = ''; }}>Close</button>
+          </div>
+        </div>
+
+        <div class="between">
+          <div class="row" style="gap: 6px; font-size: 13px;">
+            <button
+              type="button"
+              class="chip-btn {browsePath === '' ? 'active' : ''}"
+              onclick={() => loadSnapFiles(browseSnap, '')}
+              disabled={browseLoading}
+            >
+              /
+            </button>
+            {#each browseBreadcrumbs as crumb, idx}
+              <span class="muted">/</span>
+              <button
+                type="button"
+                class="chip-btn {idx === browseBreadcrumbs.length - 1 ? 'active' : ''}"
+                onclick={() => loadSnapFiles(browseSnap, crumb.path)}
+                disabled={browseLoading}
+              >
+                {crumb.label}
+              </button>
             {/each}
-          </tbody>
-        </table></div>
-      {/if}
+            {#if browsePath}
+              <button class="btn sm" type="button" onclick={browseUp} disabled={browseLoading}>Up</button>
+            {/if}
+          </div>
+
+          <label class="row" style="font-size: 12.5px;">
+            <span class="muted">Restore folder:</span>
+            <input
+              type="text"
+              style="width: 220px;"
+              list="snap-restore-dest-suggestions"
+              bind:value={snapRestoreDest}
+              placeholder="Default side-by-side folder"
+              disabled={!!snapRestoringPath}
+            />
+            <datalist id="snap-restore-dest-suggestions">
+              {#each shares as sh}
+                <option value={sh.path}>{sh.name}</option>
+              {/each}
+            </datalist>
+          </label>
+        </div>
+
+        {#if browseErr}<div class="notice bad" style="margin: 0;">{browseErr}</div>{/if}
+        {#if snapRestoreResult}<div class="notice ok" style="margin: 0;">{snapRestoreResult}</div>{/if}
+
+        {#if browseLoading}
+          <p class="muted" style="margin: 0;" role="status">Loading snapshot directory…</p>
+        {:else if browseFiles.length === 0}
+          <p class="muted" style="margin: 0;">Directory is empty.</p>
+        {:else}
+          <div class="table-wrap">
+            <table class="cards">
+              <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+              <tbody>
+                {#each browseFiles as f}
+                  <tr>
+                    <td>
+                      {#if f.isDir}
+                        <button
+                          type="button"
+                          class="btn sm"
+                          onclick={() => loadSnapFiles(browseSnap, f.path)}
+                        >
+                          {f.name}/
+                        </button>
+                      {:else}
+                        <strong>{f.name}</strong>
+                      {/if}
+                    </td>
+                    <td data-label="Type"><span class="badge">{f.isDir ? 'dir' : 'file'}</span></td>
+                    <td data-label="Size">{f.isDir ? '—' : fmtBytes(f.sizeBytes)}</td>
+                    <td data-label="Modified" class="muted" style="font-size: 12px;">
+                      {f.modTime ? f.modTime.slice(0, 19).replace('T', ' ') : '—'}
+                    </td>
+                    <td class="row actions">
+                      {#if f.isDir}
+                        <button class="btn sm" type="button" onclick={() => loadSnapFiles(browseSnap, f.path)}>Open</button>
+                      {/if}
+                      <button
+                        class="btn primary sm"
+                        type="button"
+                        disabled={!!snapRestoringPath}
+                        onclick={() => restoreFromSnapshot(f)}
+                      >
+                        {snapRestoringPath === f.path ? 'Restoring…' : 'Restore File'}
+                      </button>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="between" style="margin-bottom: 10px;">
+          <h2 style="margin: 0;">Share Snapshots</h2>
+          <select style="width: 170px;" bind:value={selectedShare} onchange={() => loadSnaps(true)}>
+            {#each shares as sh}<option value={sh.name}>{sh.name}</option>{/each}
+          </select>
+        </div>
+        {#if snaps.length === 0}
+          <p class="muted" style="margin: 0;">No snapshots found for {selectedShare || 'selected share'}.</p>
+        {:else}
+          <div class="table-wrap"><table class="cards">
+            <thead><tr><th>Name</th><th>Backend</th><th>Used</th><th></th></tr></thead>
+            <tbody>
+              {#each snaps as sn}
+                <tr>
+                  <td><strong>{sn.name}</strong><div class="muted" style="font-size:12px;">{sn.createdAt.slice(0, 19).replace('T', ' ')}</div></td>
+                  <td data-label="Backend"><code>{sn.backend}</code></td>
+                  <td data-label="Used">{fmtBytes(sn.usedBytes)}</td>
+                  <td class="row actions">
+                    <button class="btn sm" onclick={() => openSnapshotBrowser(sn.name)}>
+                      {browseSnap === sn.name ? 'Browsing' : 'Browse Files'}
+                    </button>
+                    <button class="btn danger sm" onclick={() => deleteSnap(sn.name)}>Delete</button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table></div>
+        {/if}
+      </div>
+      <form class="card stack" onsubmit={takeSnap}>
+        <h2>Take Snapshot Now</h2>
+        <label class="field">Share<input type="text" value={selectedShare} disabled /></label>
+        <label class="field">Snapshot Name<input type="text" bind:value={newSnapName} required /></label>
+        <div><button class="btn primary" type="submit" disabled={!selectedShare}>Take Snapshot</button></div>
+      </form>
     </div>
-    <form class="card stack" onsubmit={takeSnap}>
-      <h2>Take Snapshot Now</h2>
-      <label class="field">Share<input type="text" value={selectedShare} disabled /></label>
-      <label class="field">Snapshot Name<input type="text" bind:value={newSnapName} required /></label>
-      <div><button class="btn primary" type="submit" disabled={!selectedShare}>Take Snapshot</button></div>
-    </form>
   </div>
 {:else if subtab === 'cloud'}
   <div class="grid-2">

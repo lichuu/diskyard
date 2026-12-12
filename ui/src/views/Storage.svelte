@@ -1,10 +1,13 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr, fmtBytes } from '../lib/client';
+  import { sortReplacementCandidates } from '../lib/helpers';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
   type Report = components['schemas']['StorageReport'];
+  type Pool = components['schemas']['Pool'];
+  type PoolMember = components['schemas']['PoolMember'];
   type Plan = components['schemas']['StoragePlan'];
   type RemoteMount = components['schemas']['RemoteMount'];
 
@@ -18,6 +21,56 @@
   let execLog = $state('');
   let err = $state('');
   let msg = $state('');
+
+  // Explicit disk replacement picker state
+  let replacePool = $state<Pool | null>(null);
+  let replaceTargetMember = $state('');
+  let replaceNewDev = $state('');
+
+  let availableDisks = $derived((report?.disks ?? []).filter((d) => d.available));
+  let replaceCandidates = $derived(replacePool ? sortReplacementCandidates(replacePool.members) : []);
+
+  function memberId(m: PoolMember): string {
+    return m.path || m.name;
+  }
+
+  function memberBadgeClass(state: string): string {
+    const s = (state || '').toLowerCase();
+    if (s === 'faulted' || s === 'offline' || s === 'unavail' || s === 'removed') return 'bad';
+    if (s === 'degraded') return 'warn';
+    if (s === 'online') return 'ok';
+    return '';
+  }
+
+  function openReplacePicker(p: Pool) {
+    err = '';
+    replacePool = p;
+    const sorted = sortReplacementCandidates(p.members);
+    replaceTargetMember = sorted.length > 0 ? memberId(sorted[0]) : '';
+    const preselected = selectedDevs.length === 1 && availableDisks.some((d) => d.path === selectedDevs[0])
+      ? selectedDevs[0]
+      : (availableDisks[0]?.path ?? '');
+    replaceNewDev = preselected;
+  }
+
+  async function submitReplacePlan(e: SubmitEvent) {
+    e.preventDefault();
+    if (!replacePool) return;
+    if (!replaceTargetMember) {
+      err = 'Select the pool member disk you want to replace.';
+      toast.err(err);
+      return;
+    }
+    if (!replaceNewDev) {
+      err = 'Select an available replacement disk.';
+      toast.err(err);
+      return;
+    }
+    const ok = await requestPlan('replace_disk', replacePool.kind, replacePool.name, [replaceNewDev], replaceTargetMember);
+    if (ok) {
+      replacePool = null;
+    }
+  }
 
   // Create Pool form
   let poolName = $state('archive');
@@ -52,7 +105,7 @@
     else selectedDevs = [...selectedDevs, path];
   }
 
-  async function requestPlan(action: string, kind: string, pool: string, devices: string[], targetMember = '') {
+  async function requestPlan(action: string, kind: string, pool: string, devices: string[], targetMember = ''): Promise<boolean> {
     err = '';
     execLog = '';
     confirmInput = '';
@@ -62,9 +115,10 @@
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
-    } else {
-      plan = res.data;
+      return false;
     }
+    plan = res.data;
+    return true;
   }
 
   async function executePlan() {
@@ -81,6 +135,7 @@
     }
     execLog = res.data.log;
     plan = null;
+    replacePool = null;
     selectedDevs = [];
     toast.ok(`Executed storage plan: ${summary}`);
     await load();
@@ -169,6 +224,78 @@
     </div>
   {/if}
 
+  {#if replacePool}
+    <form class="card stack" style="margin-bottom: 16px; border-color: var(--warn);" onsubmit={submitReplacePlan}>
+      <div class="between">
+        <div>
+          <h2 style="margin: 0 0 2px;">Replace Disk — {replacePool.name}</h2>
+          <div class="muted" style="font-size: 12.5px;">
+            Choose the exact {replacePool.kind.toUpperCase()} member to replace (unhealthy members listed first) and the new replacement disk.
+          </div>
+        </div>
+        <button class="btn sm" type="button" onclick={() => (replacePool = null)}>Close</button>
+      </div>
+
+      <div class="stack" style="gap: 8px;">
+        <div class="muted" style="font-size: 12.5px; font-weight: 600;">1. Member to Replace</div>
+        {#each replaceCandidates as m}
+          {@const id = memberId(m)}
+          {@const totalErrs = (m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0)}
+          <label
+            class="row"
+            style="padding: 8px 10px; border: 1px solid {replaceTargetMember === id ? 'var(--accent)' : 'var(--border)'}; border-radius: 8px; cursor: pointer; background: {replaceTargetMember === id ? 'var(--accent-bg)' : 'var(--bg)'};"
+          >
+            <input
+              type="radio"
+              name="replace-target-member"
+              value={id}
+              bind:group={replaceTargetMember}
+              required
+            />
+            <strong>{m.name}</strong>
+            {#if m.path && m.path !== m.name}
+              <code class="muted">{m.path}</code>
+            {/if}
+            <span class="badge {memberBadgeClass(m.state)}">{m.state || 'unknown'}</span>
+            {#if totalErrs > 0}
+              <span class="badge bad">R:{m.readErr} W:{m.writeErr} C:{m.cksumErr}</span>
+            {/if}
+          </label>
+        {/each}
+      </div>
+
+      <div class="stack" style="gap: 8px;">
+        <div class="muted" style="font-size: 12.5px; font-weight: 600;">2. Replacement Physical Disk</div>
+        {#if availableDisks.length === 0}
+          <div class="notice bad" style="margin: 0;">
+            No unused physical disks available. Attach a spare disk or wipe an unused disk before planning a replacement.
+          </div>
+        {:else}
+          <label class="field">Available Disk
+            <select bind:value={replaceNewDev} required>
+              {#each availableDisks as d}
+                <option value={d.path}>
+                  {d.name} ({d.path}) — {fmtBytes(d.sizeBytes)}{d.model ? ` · ${d.model}` : ''} [{d.health}]
+                </option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+      </div>
+
+      <div class="row">
+        <button
+          class="btn danger"
+          type="submit"
+          disabled={!replaceTargetMember || !replaceNewDev || availableDisks.length === 0}
+        >
+          Plan Disk Replacement
+        </button>
+        <button class="btn" type="button" onclick={() => (replacePool = null)}>Cancel</button>
+      </div>
+    </form>
+  {/if}
+
   {#if plan}
     <div class="card stack" style="margin-bottom: 16px; border-color: var(--warn);">
       <div class="between">
@@ -212,9 +339,9 @@
                     {#if selectedDevs.length > 0 && p.canModify}
                       <button class="btn sm" onclick={() => requestPlan('add_disk', p.kind, p.name, selectedDevs)}>Add ({selectedDevs.length})</button>
                     {/if}
-                    {#if selectedDevs.length === 1 && (p.members ?? []).length > 0}
-                      <button class="btn danger sm" onclick={() => requestPlan('replace_disk', p.kind, p.name, selectedDevs, p.members![0].path || p.members![0].name)}>
-                        Replace {p.members![0].name}
+                    {#if (p.members ?? []).length > 0}
+                      <button class="btn danger sm" onclick={() => openReplacePicker(p)}>
+                        Replace Disk
                       </button>
                     {/if}
                   </td>

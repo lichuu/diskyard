@@ -14,6 +14,7 @@ import {
   parseUsersText,
   resolveSharePath,
   shareToEditorState,
+  sortReplacementCandidates,
   svgPoints,
 } from '../src/lib/helpers.ts';
 
@@ -322,4 +323,169 @@ test('filterPaletteItems matches labels, descriptions, and keywords case-insensi
     ['Protection'],
   );
   assert.deepEqual(filterPaletteItems(items, 'nonexistent'), []);
+});
+
+test('buildJobSpec supports backup.verify with defaults, optional fields, and validation', () => {
+  const shares = [{ id: 'sh_1', name: 'photos', path: '/srv/photos' }];
+
+  const minimal = buildJobSpec(
+    { kind: 'backup.verify', backupRepo: '  s3:https://s3.example.com/vault  ' },
+    shares,
+  );
+  assert.deepEqual(minimal, {
+    ok: true,
+    spec: {
+      repo: 's3:https://s3.example.com/vault',
+      verifyRandomFile: true,
+    },
+  });
+
+  const full = buildJobSpec(
+    {
+      kind: 'backup.verify',
+      backupRepo: '/mnt/restic-repo',
+      verifyReadDataSubset: ' 5% ',
+      verifyRandomFile: false,
+      verifyMaxSampleMB: 25,
+      verifyPingUrl: 'https://hc-ping.com/abc-123',
+    },
+    shares,
+  );
+  assert.deepEqual(full, {
+    ok: true,
+    spec: {
+      repo: '/mnt/restic-repo',
+      verifyRandomFile: false,
+      readDataSubset: '5%',
+      maxSampleMB: 25,
+      pingUrl: 'https://hc-ping.com/abc-123',
+    },
+  });
+
+  assert.equal(buildJobSpec({ kind: 'backup.verify', backupRepo: '   ' }, shares).ok, false);
+  assert.equal(
+    buildJobSpec({ kind: 'backup.verify', backupRepo: '/mnt/repo', verifyPingUrl: 'ftp://bad' }, shares).ok,
+    false,
+  );
+  assert.equal(
+    buildJobSpec({ kind: 'backup.verify', backupRepo: '/mnt/repo', verifyMaxSampleMB: 0 }, shares).ok,
+    false,
+  );
+});
+
+test('buildJobSpec supports backup.watch for restic, borg, kopia, and pbs with validation', () => {
+  const shares = [];
+
+  for (const tool of ['restic', 'borg', 'kopia', 'pbs']) {
+    const res = buildJobSpec(
+      { kind: 'backup.watch', watchTool: tool, watchRepo: `/mnt/${tool}-repo` },
+      shares,
+    );
+    assert.deepEqual(res, {
+      ok: true,
+      spec: {
+        tool,
+        repo: `/mnt/${tool}-repo`,
+        maxAgeHours: 48,
+      },
+    });
+  }
+
+  const custom = buildJobSpec(
+    {
+      kind: 'backup.watch',
+      watchTool: 'restic',
+      watchRepo: '  s3:https://b2.example.com/nas  ',
+      watchMaxAgeHours: 24,
+      watchSecretName: 'job:123:secret',
+    },
+    shares,
+  );
+  assert.deepEqual(custom, {
+    ok: true,
+    spec: {
+      tool: 'restic',
+      repo: 's3:https://b2.example.com/nas',
+      maxAgeHours: 24,
+      secretName: 'job:123:secret',
+    },
+  });
+
+  assert.equal(buildJobSpec({ kind: 'backup.watch', watchTool: 'tar', watchRepo: '/mnt/repo' }, shares).ok, false);
+  assert.equal(buildJobSpec({ kind: 'backup.watch', watchTool: 'borg', watchRepo: '   ' }, shares).ok, false);
+  assert.equal(buildJobSpec({ kind: 'backup.watch', watchTool: 'borg', watchRepo: '--bad-flag' }, shares).ok, false);
+  assert.equal(
+    buildJobSpec({ kind: 'backup.watch', watchTool: 'kopia', watchRepo: 'default', watchMaxAgeHours: 0 }, shares).ok,
+    false,
+  );
+});
+
+test('sortReplacementCandidates orders faulted, degraded, and offline disks ahead of healthy members', () => {
+  assert.deepEqual(sortReplacementCandidates(null), []);
+  assert.deepEqual(sortReplacementCandidates([]), []);
+
+  const members = [
+    { name: 'sde', path: '/dev/sde', state: 'spare', readErr: 0, writeErr: 0, cksumErr: 0 },
+    { name: 'sda', path: '/dev/sda', state: 'online', readErr: 0, writeErr: 0, cksumErr: 0 },
+    { name: 'sdb', path: '/dev/sdb', state: 'offline', readErr: 0, writeErr: 0, cksumErr: 0 },
+    { name: 'sdc', path: '/dev/sdc', state: 'online', readErr: 2, writeErr: 0, cksumErr: 5 },
+    { name: 'sdd', path: '/dev/sdd', state: 'faulted', readErr: 10, writeErr: 4, cksumErr: 0 },
+    { name: 'sdf', path: '/dev/sdf', state: 'degraded', readErr: 1, writeErr: 0, cksumErr: 0 },
+  ];
+  const originalOrder = members.map((m) => m.name);
+
+  const sorted = sortReplacementCandidates(members);
+
+  // Faulted first, then degraded, then offline, then online with errors, then clean online, then spare
+  assert.deepEqual(
+    sorted.map((m) => m.name),
+    ['sdd', 'sdf', 'sdb', 'sdc', 'sda', 'sde'],
+  );
+  // Original array is never mutated
+  assert.deepEqual(
+    members.map((m) => m.name),
+    originalOrder,
+  );
+});
+
+test('shareToEditorState and buildDraftShare preserve quotaGb, datasetBackend, and previousVersions', () => {
+  const original = {
+    id: 'shr_quota',
+    name: 'docs',
+    path: '/tank/docs',
+    comment: 'Work docs',
+    quotaGb: 250,
+    datasetBackend: 'zfs',
+    revision: 3,
+    smb: {
+      enabled: true,
+      browseable: true,
+      access: 'private',
+      users: { alice: 'rw' },
+      recycleBin: true,
+      recycleRetentionDays: 30,
+      timeMachine: false,
+      windowsAcls: false,
+      audit: false,
+      previousVersions: true,
+    },
+    nfs: { enabled: false },
+  };
+
+  const editor = shareToEditorState(original);
+  assert.equal(editor.quotaGb, 250);
+  assert.equal(editor.previousVersions, true);
+
+  editor.comment = 'Updated work docs';
+  const updated = buildDraftShare(editor, original);
+  assert.equal(updated.quotaGb, 250);
+  assert.equal(updated.datasetBackend, 'zfs');
+  assert.equal(updated.smb.previousVersions, true);
+
+  // Clearing quota to 0 omits quotaGb and unchecking previousVersions sets false
+  editor.quotaGb = 0;
+  editor.previousVersions = false;
+  const cleared = buildDraftShare(editor, original);
+  assert.equal(cleared.quotaGb, undefined);
+  assert.equal(cleared.smb.previousVersions, false);
 });

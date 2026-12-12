@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, apiErr } from './lib/client';
+  import {
+    getMyShareAccount,
+    setMyShareAccountPassword,
+    type ShareAccountInfo,
+  } from './lib/recovery';
+  import { toast } from './lib/ui.svelte';
   import type { components } from './lib/api.gen';
   import Overview from './views/Overview.svelte';
   import Shares from './views/Shares.svelte';
@@ -35,6 +41,15 @@
   let menuBtn = $state<HTMLButtonElement | null>(null);
   let menuPop = $state<HTMLDivElement | null>(null);
   let pendingNewShare = $state(false);
+
+  // Non-admin SSO member self-service state
+  let memberAccount = $state<ShareAccountInfo | null>(null);
+  let memberLoading = $state(false);
+  let memberErr = $state('');
+  let memberMsg = $state('');
+  let memberPass = $state('');
+  let memberPassConfirm = $state('');
+  let memberSaving = $state(false);
 
   const paletteItems: PaletteAction[] = [
     {
@@ -85,11 +100,56 @@
     },
   ];
 
+  async function loadMemberAccount() {
+    memberLoading = true;
+    memberErr = '';
+    const res = await getMyShareAccount();
+    memberLoading = false;
+    if (res.error) {
+      memberErr = res.error;
+      memberAccount = null;
+    } else {
+      memberAccount = res.data ?? { linked: false };
+    }
+  }
+
+  async function submitMemberPassword(e: SubmitEvent) {
+    e.preventDefault();
+    memberErr = '';
+    memberMsg = '';
+    if (memberPass.length < 8) {
+      memberErr = 'Password must be at least 8 characters.';
+      return;
+    }
+    if (memberPass !== memberPassConfirm) {
+      memberErr = 'Passwords do not match.';
+      return;
+    }
+    memberSaving = true;
+    const res = await setMyShareAccountPassword(memberPass);
+    memberSaving = false;
+    if (res.error) {
+      memberErr = res.error;
+      toast.err(res.error);
+      return;
+    }
+    memberPass = '';
+    memberPassConfirm = '';
+    memberMsg = `SMB password updated for "${res.data?.shareUser || memberAccount?.shareUser || 'your share account'}".`;
+    toast.ok(memberMsg);
+  }
+
   async function checkSession() {
     const res = await api.GET('/api/v1/session');
     if (res.data) {
       session = res.data;
-      if (session.authenticated) connectSSE();
+      if (session.authenticated) {
+        if (session.role === 'member') {
+          await loadMemberAccount();
+        } else {
+          connectSSE();
+        }
+      }
     }
   }
 
@@ -129,12 +189,17 @@
     sseConnected = false;
     paletteOpen = false;
     menuOpen = false;
+    memberAccount = null;
+    memberErr = '';
+    memberMsg = '';
+    memberPass = '';
+    memberPassConfirm = '';
     await api.POST('/api/v1/auth/logout');
     await checkSession();
   }
 
   function onGlobalKeydown(e: KeyboardEvent) {
-    if (!session?.authenticated || e.isComposing) return;
+    if (!session?.authenticated || session.role === 'member' || e.isComposing) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       menuOpen = false;
@@ -189,6 +254,66 @@
       {/if}
     </form>
   </div>
+{:else if session.role === 'member'}
+  <div class="auth-wrap">
+    <div class="card stack" style="width: 100%; max-width: 480px;">
+      <div class="between">
+        <div>
+          <h1 style="margin: 0 0 2px;">My Share Account <span class="badge">v2</span></h1>
+          <div class="muted" style="font-size: 12.5px;">
+            Signed in via SSO as <strong>{session.actor}</strong>
+          </div>
+        </div>
+        <button class="btn sm" type="button" onclick={signOut}>Sign out</button>
+      </div>
+
+      {#if memberErr}<div class="notice bad" style="margin: 0;">{memberErr}</div>{/if}
+      {#if memberMsg}<div class="notice ok" style="margin: 0;">{memberMsg}</div>{/if}
+
+      {#if memberLoading}
+        <p class="muted" style="margin: 0;" role="status">Loading your linked share account…</p>
+      {:else if memberAccount?.linked}
+        <div class="card stack" style="background: var(--bg); gap: 8px;">
+          <div class="between">
+            <span class="muted" style="font-size: 12.5px;">Samba Share Username</span>
+            <strong><code>{memberAccount.shareUser}</code></strong>
+          </div>
+          <div class="between">
+            <span class="muted" style="font-size: 12.5px;">Linked SSO Email</span>
+            <code>{memberAccount.email || session.actor}</code>
+          </div>
+        </div>
+
+        <form class="stack" onsubmit={submitMemberPassword}>
+          <h2 style="margin: 0;">Set or Reset SMB Password</h2>
+          <p class="muted" style="margin: 0; font-size: 12.5px;">
+            Use this password with username <code>{memberAccount.shareUser}</code> when connecting to SMB shares from your devices.
+          </p>
+          <label class="field">New SMB Password (8+ characters)
+            <input type="password" bind:value={memberPass} minlength="8" autocomplete="new-password" required disabled={memberSaving} />
+          </label>
+          <label class="field">Confirm SMB Password
+            <input type="password" bind:value={memberPassConfirm} minlength="8" autocomplete="new-password" required disabled={memberSaving} />
+          </label>
+          <div class="row">
+            <button class="btn primary" type="submit" disabled={memberSaving}>
+              {memberSaving ? 'Updating Password…' : 'Update SMB Password'}
+            </button>
+            <button class="btn sm" type="button" onclick={loadMemberAccount} disabled={memberLoading || memberSaving}>Refresh</button>
+          </div>
+        </form>
+      {:else}
+        <div class="notice" style="margin: 0;">
+          No Samba share user is linked to <code>{memberAccount?.email || session.actor}</code> yet.
+          Ask your administrator to link your SSO email in <strong>Shares → Share Users</strong>.
+        </div>
+        <div>
+          <button class="btn sm" type="button" onclick={loadMemberAccount} disabled={memberLoading}>Check Again</button>
+        </div>
+      {/if}
+    </div>
+  </div>
+  <Toasts />
 {:else}
   <div class="shell">
     <aside class="sidebar">

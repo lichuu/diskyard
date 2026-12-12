@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import { exportConfigBundle, importConfigBundle } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
@@ -39,6 +40,42 @@
   let mintedToken = $state('');
   let msg = $state('');
   let err = $state('');
+
+  // Configuration Backup & Recovery
+  let exportingConfig = $state(false);
+  let importingConfig = $state(false);
+  let importFileName = $state('');
+  let importFileText = $state('');
+  let redactedSecretsNote = $state<string[]>([]);
+
+  let arEndpointMeta = $derived.by(() => {
+    switch (arKind) {
+      case 'pushover':
+        return {
+          endpointLabel: 'Pushover User / Group Key',
+          endpointPlaceholder: 'uQiRzpo4DXghDmr9QzzfQu27cmVRsG',
+          secretLabel: 'Pushover Application API Token (encrypted at rest)',
+        };
+      case 'apprise':
+        return {
+          endpointLabel: 'Apprise Notify Endpoint URL',
+          endpointPlaceholder: 'https://apprise.example.com/notify/diskyard',
+          secretLabel: 'Token / Basic Auth (optional, encrypted at rest)',
+        };
+      case 'heartbeat':
+        return {
+          endpointLabel: 'Heartbeat Ping URL (Gatus / Uptime Kuma / Healthchecks)',
+          endpointPlaceholder: 'https://hc-ping.com/00000000-0000-0000-0000-000000000000',
+          secretLabel: 'Bearer Token (optional, encrypted at rest)',
+        };
+      default:
+        return {
+          endpointLabel: 'Endpoint / URL',
+          endpointPlaceholder: 'https://ntfy.sh/my-diskyard',
+          secretLabel: 'Token / Password (encrypted at rest)',
+        };
+    }
+  });
 
   function hydrateConfig(data: Config) {
     cfg = data;
@@ -109,6 +146,89 @@
       toast.ok(msg);
       await load();
     }
+  }
+
+  async function downloadConfigBackup() {
+    err = '';
+    msg = '';
+    redactedSecretsNote = [];
+    exportingConfig = true;
+    const res = await exportConfigBundle();
+    exportingConfig = false;
+    if (res.error || !res.data) {
+      err = res.error || 'Failed to export configuration bundle.';
+      toast.err(err);
+      return;
+    }
+    const json = JSON.stringify(res.data, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `diskyard-config-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    if (Array.isArray(res.data.redactedSecrets) && res.data.redactedSecrets.length > 0) {
+      redactedSecretsNote = res.data.redactedSecrets;
+    }
+    msg = `Downloaded configuration backup diskyard-config-${stamp}.json.`;
+    toast.ok(msg);
+  }
+
+  async function onImportFileChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) {
+      importFileName = '';
+      importFileText = '';
+      return;
+    }
+    importFileName = file.name;
+    importFileText = await file.text();
+  }
+
+  async function restoreConfigBackup(e: SubmitEvent) {
+    e.preventDefault();
+    const form = e.currentTarget as HTMLFormElement | null;
+    err = '';
+    msg = '';
+    if (!importFileText.trim()) {
+      err = 'Choose a Diskyard JSON configuration backup file first.';
+      toast.err(err);
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(importFileText);
+    } catch {
+      err = 'Selected file is not valid JSON.';
+      toast.err(err);
+      return;
+    }
+    const ok = await confirmAction({
+      title: `Restore configuration from "${importFileName || 'backup.json'}"?`,
+      message: 'This restores system settings, shares, scheduled jobs, alert destinations, remote mounts, and user links from the backup and re-applies SMB/NFS configs.',
+      confirmLabel: 'Restore Configuration',
+      danger: true,
+    });
+    if (!ok) return;
+    importingConfig = true;
+    const res = await importConfigBundle(parsed);
+    importingConfig = false;
+    if (res.error) {
+      err = res.error;
+      toast.err(err);
+      return;
+    }
+    importFileName = '';
+    importFileText = '';
+    form?.reset();
+    msg = res.data?.summary || 'Configuration restored and applied.';
+    toast.ok(msg);
+    await load();
   }
 
   async function saveAlertRoute(e: SubmitEvent) {
@@ -234,39 +354,83 @@
 {#if msg}<div class="notice ok">{msg}</div>{/if}
 
 {#if subtab === 'config' && cfg}
-  <form
-    class="card stack"
-    onsubmit={saveConfig}
-    oninput={() => { configDirty = true; }}
-    onchange={() => { configDirty = true; }}
-  >
-    <div class="between">
-      <h2 style="margin: 0;">Server Settings</h2>
-      {#if configDirty}<span class="badge warn">Unsaved changes</span>{/if}
-    </div>
-    <div class="grid-2">
-      <label class="field">Allowed Share Roots (comma-separated)<input type="text" bind:value={shareRootsText} /></label>
-      <label class="field">Share Hostname<input type="text" bind:value={cfg.shareHost} placeholder="nas.example.com" /></label>
-      <label class="field">Samba Include Path<input type="text" bind:value={cfg.sambaInclude} /></label>
-      <label class="field">NFS Exports Path<input type="text" bind:value={cfg.nfsExports} /></label>
-    </div>
-    <hr style="border: none; border-top: 1px solid var(--border); margin: 4px 0;" />
-    <div class="between">
-      <h2 style="margin: 0;">Single Sign-On (External OIDC)</h2>
-      <label class="check"><input type="checkbox" bind:checked={oidcEnabled} /> Enable OIDC</label>
-    </div>
-    {#if oidcEnabled}
-      <div class="grid-2">
-        <label class="field">Provider Label<input type="text" bind:value={oidcName} placeholder="Pocket ID" /></label>
-        <label class="field">Issuer URL<input type="text" bind:value={oidcIssuer} placeholder="https://id.example.com" /></label>
-        <label class="field">Client ID<input type="text" bind:value={oidcClientId} /></label>
-        <label class="field">Redirect URL<input type="text" bind:value={oidcRedirectUrl} placeholder="https://nas.example.com/api/v1/auth/oidc/callback" /></label>
-        <label class="field">Admin Groups (comma-separated)<input type="text" bind:value={oidcGroupsText} placeholder="admins, storage-ops" /></label>
-        <label class="field">Client Secret ({cfg.oidc?.hasSecret ? 'stored encrypted — leave blank to keep' : 'optional for PKCE public client'})<input type="password" bind:value={oidcSecret} /></label>
+  <div class="stack">
+    <form
+      class="card stack"
+      onsubmit={saveConfig}
+      oninput={() => { configDirty = true; }}
+      onchange={() => { configDirty = true; }}
+    >
+      <div class="between">
+        <h2 style="margin: 0;">Server Settings</h2>
+        {#if configDirty}<span class="badge warn">Unsaved changes</span>{/if}
       </div>
-    {/if}
-    <div><button class="btn primary" type="submit" disabled={cfg.declarative}>Save Configuration</button></div>
-  </form>
+      <div class="grid-2">
+        <label class="field">Allowed Share Roots (comma-separated)<input type="text" bind:value={shareRootsText} /></label>
+        <label class="field">Share Hostname<input type="text" bind:value={cfg.shareHost} placeholder="nas.example.com" /></label>
+        <label class="field">Samba Include Path<input type="text" bind:value={cfg.sambaInclude} /></label>
+        <label class="field">NFS Exports Path<input type="text" bind:value={cfg.nfsExports} /></label>
+      </div>
+      <hr style="border: none; border-top: 1px solid var(--border); margin: 4px 0;" />
+      <div class="between">
+        <h2 style="margin: 0;">Single Sign-On (External OIDC)</h2>
+        <label class="check"><input type="checkbox" bind:checked={oidcEnabled} /> Enable OIDC</label>
+      </div>
+      {#if oidcEnabled}
+        <div class="grid-2">
+          <label class="field">Provider Label<input type="text" bind:value={oidcName} placeholder="Pocket ID" /></label>
+          <label class="field">Issuer URL<input type="text" bind:value={oidcIssuer} placeholder="https://id.example.com" /></label>
+          <label class="field">Client ID<input type="text" bind:value={oidcClientId} /></label>
+          <label class="field">Redirect URL<input type="text" bind:value={oidcRedirectUrl} placeholder="https://nas.example.com/api/v1/auth/oidc/callback" /></label>
+          <label class="field">Admin Groups (comma-separated)<input type="text" bind:value={oidcGroupsText} placeholder="admins, storage-ops" /></label>
+          <label class="field">Client Secret ({cfg.oidc?.hasSecret ? 'stored encrypted — leave blank to keep' : 'optional for PKCE public client'})<input type="password" bind:value={oidcSecret} /></label>
+        </div>
+      {/if}
+      <div><button class="btn primary" type="submit" disabled={cfg.declarative}>Save Configuration</button></div>
+    </form>
+
+    <div class="card stack">
+      <div>
+        <h2 style="margin: 0 0 4px;">Configuration Backup &amp; Recovery</h2>
+        <p class="muted" style="margin: 0; font-size: 12.5px;">
+          Export a portable JSON bundle of settings, shares, jobs, alert routes, remote mounts, and user links (secrets are redacted for safety), or restore a saved bundle onto this host.
+        </p>
+      </div>
+
+      {#if redactedSecretsNote.length > 0}
+        <div class="notice" style="margin: 0; border-color: var(--warn); color: var(--warn);">
+          Exported bundle excludes encrypted secrets ({redactedSecretsNote.join(', ')}). Re-enter those credentials after restoring on a fresh host.
+        </div>
+      {/if}
+
+      <div class="grid-2">
+        <div class="stack" style="gap: 8px;">
+          <strong style="font-size: 13px;">Export Backup</strong>
+          <span class="muted" style="font-size: 12.5px;">Download the current Diskyard configuration as a JSON file.</span>
+          <div>
+            <button class="btn primary sm" type="button" disabled={exportingConfig} onclick={downloadConfigBackup}>
+              {exportingConfig ? 'Exporting…' : 'Download JSON Backup'}
+            </button>
+          </div>
+        </div>
+
+        <form class="stack" style="gap: 8px;" onsubmit={restoreConfigBackup}>
+          <strong style="font-size: 13px;">Restore Backup</strong>
+          <label class="field">Configuration JSON File
+            <input type="file" accept=".json,application/json" onchange={onImportFileChange} disabled={cfg.declarative || importingConfig} />
+          </label>
+          <div class="row">
+            <button class="btn danger sm" type="submit" disabled={cfg.declarative || importingConfig || !importFileText}>
+              {importingConfig ? 'Restoring…' : 'Restore Configuration'}
+            </button>
+            {#if importFileName}
+              <span class="muted" style="font-size: 12px;">Selected: <code>{importFileName}</code></span>
+            {/if}
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
 {:else if subtab === 'alerts'}
   <div class="stack">
     <div class="card">
@@ -313,6 +477,9 @@
         <label class="field">Channel
           <select bind:value={arKind}>
             <option value="ntfy">ntfy</option>
+            <option value="pushover">Pushover</option>
+            <option value="apprise">Apprise</option>
+            <option value="heartbeat">Heartbeat (Gatus / Uptime Kuma / Healthchecks)</option>
             <option value="discord">Discord Webhook</option>
             <option value="slack">Slack Webhook</option>
             <option value="gotify">Gotify</option>
@@ -321,8 +488,8 @@
             <option value="smtp">SMTP Email</option>
           </select>
         </label>
-        <label class="field">Endpoint / URL<input type="text" bind:value={arEndpoint} required /></label>
-        <label class="field">Token / Password (encrypted at rest)<input type="password" bind:value={arSecret} /></label>
+        <label class="field">{arEndpointMeta.endpointLabel}<input type="text" bind:value={arEndpoint} placeholder={arEndpointMeta.endpointPlaceholder} required /></label>
+        <label class="field">{arEndpointMeta.secretLabel}<input type="password" bind:value={arSecret} /></label>
         <div><button class="btn primary" type="submit">Save Destination</button></div>
       </form>
     </div>

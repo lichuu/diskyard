@@ -7,10 +7,24 @@
     shareToEditorState,
     shareChangeMessage,
   } from '../lib/helpers';
+  import {
+    getShareHistory,
+    getSharePermWarnings,
+    linkUserEmail,
+    rollbackShareHistory,
+    unlinkUserEmail,
+    type PermissionWarning,
+    type ShareHistoryEntry,
+  } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
-  type Share = components['schemas']['Share'];
+  type BaseShare = components['schemas']['Share'];
+  type Share = BaseShare & {
+    quotaGb?: number;
+    datasetBackend?: string;
+    smb: BaseShare['smb'] & { previousVersions?: boolean };
+  };
   type NFSClient = components['schemas']['NFSClient'];
   type ShareUser = components['schemas']['ShareUser'];
   type FolderEntry = components['schemas']['FolderEntry'];
@@ -52,6 +66,7 @@
   let eName = $state('');
   let ePath = $state('/srv/media');
   let eComment = $state('');
+  let eQuotaGb = $state(0);
   let eSmbEnabled = $state(true);
   let eBrowseable = $state(true);
   let eAccess = $state('public');
@@ -62,14 +77,25 @@
   let eTmMaxGB = $state(0);
   let eWinACLs = $state(false);
   let eAudit = $state(false);
+  let ePrevVersions = $state(false);
   let eNfs = $state(false);
   let eNfsClients = $state<NFSClient[]>([]);
+  let permWarnings = $state<PermissionWarning[]>([]);
+
+  // Share Change History & Rollback
+  let historyShare = $state('');
+  let historyEntries = $state<ShareHistoryEntry[]>([]);
+  let historyLoading = $state(false);
+  let historyErr = $state('');
+  let rollingBackId = $state<number | null>(null);
 
   // Users
   let uName = $state('');
   let uPass = $state('');
   let resetTarget = $state('');
   let resetPass = $state('');
+  let linkTarget = $state('');
+  let linkEmail = $state('');
 
   // Folders & POSIX ACL editor
   let fPath = $state('/srv/new-share');
@@ -132,6 +158,7 @@
     eName = '';
     ePath = folders[0]?.path || '/srv/media';
     eComment = '';
+    eQuotaGb = 0;
     eSmbEnabled = true;
     eBrowseable = true;
     eAccess = 'public';
@@ -142,8 +169,10 @@
     eTmMaxGB = 0;
     eWinACLs = false;
     eAudit = false;
+    ePrevVersions = false;
     eNfs = false;
     eNfsClients = [];
+    permWarnings = [];
     previewText = '';
     editorOpen = true;
   }
@@ -158,6 +187,7 @@
     eName = state.name;
     ePath = state.path;
     eComment = state.comment;
+    eQuotaGb = state.quotaGb ?? 0;
     eSmbEnabled = state.smbEnabled;
     eBrowseable = state.browseable;
     eAccess = state.access;
@@ -168,10 +198,62 @@
     eTmMaxGB = state.timeMachineMaxGb;
     eWinACLs = state.windowsAcls;
     eAudit = state.audit;
+    ePrevVersions = Boolean(state.previousVersions);
     eNfs = state.nfsEnabled;
     eNfsClients = state.nfsClients;
+    permWarnings = [];
     previewText = '';
     editorOpen = true;
+    void loadPermWarnings(snap.name);
+  }
+
+  async function loadPermWarnings(shareName: string) {
+    const res = await getSharePermWarnings(shareName);
+    if (res.data && eName === shareName) {
+      permWarnings = res.data.warnings ?? [];
+    }
+  }
+
+  async function openHistory(shareName: string) {
+    historyShare = shareName;
+    historyLoading = true;
+    historyErr = '';
+    const res = await getShareHistory(shareName);
+    historyLoading = false;
+    if (res.error) {
+      historyErr = res.error;
+      historyEntries = [];
+      toast.err(res.error);
+    } else {
+      historyEntries = res.data?.entries ?? [];
+    }
+  }
+
+  async function rollbackEntry(entry: ShareHistoryEntry) {
+    if (!historyShare || rollingBackId !== null) return;
+    const ok = await confirmAction({
+      title: `Rollback "${historyShare}" to revision ${entry.revision}?`,
+      message: `Restore the share configuration saved by ${entry.actor || 'admin'} (${entry.action}) at ${entry.createdAt.slice(0, 19).replace('T', ' ')} and re-apply SMB/NFS configs?`,
+      confirmLabel: 'Rollback Share',
+      danger: true,
+    });
+    if (!ok) return;
+    rollingBackId = entry.id;
+    historyErr = '';
+    try {
+      const res = await rollbackShareHistory(historyShare, entry.id);
+      if (res.error) {
+        historyErr = res.error;
+        toast.err(res.error);
+      } else {
+        msg = `Rolled back share "${historyShare}" to revision ${entry.revision}.`;
+        toast.ok(msg);
+        await loadAll();
+        await openHistory(historyShare);
+      }
+    } finally {
+      rollingBackId = null;
+    }
   }
 
   function addNfsClient() {
@@ -191,6 +273,7 @@
         name: eName,
         path: ePath,
         comment: eComment,
+        quotaGb: eQuotaGb,
         smbEnabled: eSmbEnabled,
         browseable: eBrowseable,
         access: eAccess,
@@ -201,6 +284,7 @@
         timeMachineMaxGb: eTmMaxGB,
         windowsAcls: eWinACLs,
         audit: eAudit,
+        previousVersions: ePrevVersions,
         nfsEnabled: eNfs,
         nfsClients: $state.snapshot(eNfsClients),
       },
@@ -332,6 +416,49 @@
     } else {
       msg = `User "${name}" deleted.`;
       toast.ok(msg);
+      await loadAll();
+    }
+  }
+
+  async function saveUserLink(e: SubmitEvent) {
+    e.preventDefault();
+    if (!linkTarget) return;
+    err = '';
+    const target = linkTarget;
+    const email = linkEmail.trim();
+    const res = await linkUserEmail(target, email);
+    if (res.error) {
+      err = res.error;
+      toast.err(err);
+    } else {
+      msg = `Linked "${target}" to ${res.data?.email || email}.`;
+      toast.ok(msg);
+      linkTarget = '';
+      linkEmail = '';
+      await loadAll();
+    }
+  }
+
+  async function unlinkUser(name: string, currentEmail?: string) {
+    const ok = await confirmAction({
+      title: `Unlink SSO email from "${name}"?`,
+      message: `Remove the SSO link (${currentEmail || 'email'}) from share user "${name}"? The user will no longer be able to reset this SMB password via self-service.`,
+      confirmLabel: 'Unlink Email',
+      danger: true,
+    });
+    if (!ok) return;
+    err = '';
+    const res = await unlinkUserEmail(name);
+    if (res.error) {
+      err = res.error;
+      toast.err(err);
+    } else {
+      msg = `Unlinked SSO email from "${name}".`;
+      toast.ok(msg);
+      if (linkTarget === name) {
+        linkTarget = '';
+        linkEmail = '';
+      }
       await loadAll();
     }
   }
@@ -504,11 +631,20 @@
           </select>
         </label>
         <label class="field">Comment<input type="text" bind:value={eComment} placeholder="Optional description" /></label>
+        <label class="field">Quota (GB, 0 = unlimited)<input type="number" bind:value={eQuotaGb} min="0" placeholder="0" /></label>
         <div class="row" style="align-self: end; padding-bottom: 6px;">
           <label class="check"><input type="checkbox" bind:checked={eSmbEnabled} /> Enable SMB</label>
           <label class="check"><input type="checkbox" bind:checked={eNfs} onchange={() => { if (eNfs && eNfsClients.length === 0) addNfsClient(); }} /> Enable NFS</label>
         </div>
       </div>
+
+      {#if permWarnings.length > 0}
+        {#each permWarnings as pw}
+          <div class="notice" style="margin: 0; border-color: var(--warn); color: var(--warn);">
+            <strong>Permission warning ({pw.severity}):</strong> {pw.message}
+          </div>
+        {/each}
+      {/if}
 
       {#if eSmbEnabled}
         <div class="grid-2">
@@ -537,6 +673,7 @@
             <label class="row" style="font-size: 12.5px;">Max GB <input type="number" bind:value={eTmMaxGB} style="width: 78px;" min="0" /></label>
           {/if}
           <label class="check"><input type="checkbox" bind:checked={eWinACLs} /> Windows ACLs</label>
+          <label class="check"><input type="checkbox" bind:checked={ePrevVersions} /> Windows Previous Versions</label>
           <label class="check"><input type="checkbox" bind:checked={eAudit} /> SMB Audit</label>
         </div>
       {/if}
@@ -571,6 +708,53 @@
     </form>
   {/if}
 
+  {#if historyShare}
+    <div class="card stack" style="margin-bottom: 16px; border-color: var(--accent);">
+      <div class="between">
+        <div>
+          <h2 style="margin: 0 0 2px;">Change History — "{historyShare}"</h2>
+          <div class="muted" style="font-size: 12.5px;">Review past revisions and roll back to a previous configuration.</div>
+        </div>
+        <div class="row">
+          <button class="btn sm" type="button" onclick={() => openHistory(historyShare)} disabled={historyLoading}>Refresh</button>
+          <button class="btn sm" type="button" onclick={() => { historyShare = ''; historyEntries = []; historyErr = ''; }}>Close</button>
+        </div>
+      </div>
+      {#if historyErr}<div class="notice bad" style="margin: 0;">{historyErr}</div>{/if}
+      {#if historyLoading}
+        <p class="muted" style="margin: 0;" role="status">Loading change history…</p>
+      {:else if historyEntries.length === 0}
+        <p class="muted" style="margin: 0;">No revision history recorded yet for "{historyShare}".</p>
+      {:else}
+        <div class="table-wrap">
+          <table class="cards">
+            <thead><tr><th>Revision</th><th>Action</th><th>Actor</th><th>Time</th><th></th></tr></thead>
+            <tbody>
+              {#each historyEntries as entry}
+                <tr>
+                  <td><strong>rev {entry.revision}</strong></td>
+                  <td data-label="Action"><code>{entry.action}</code></td>
+                  <td data-label="Actor">{entry.actor || '—'}</td>
+                  <td data-label="Time" class="muted" style="font-size: 12px;">{entry.createdAt.slice(0, 19).replace('T', ' ')}</td>
+                  <td class="actions">
+                    <button
+                      class="btn warn sm"
+                      type="button"
+                      disabled={rollingBackId !== null}
+                      onclick={() => rollbackEntry(entry)}
+                    >
+                      {rollingBackId === entry.id ? 'Rolling back…' : 'Rollback'}
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   <div class="card" style="margin-bottom: 16px;">
     <div class="table-wrap">
       <table class="cards">
@@ -585,12 +769,15 @@
               <td data-label="SMB">{sh.smb.enabled ? sh.smb.access : 'off'}</td>
               <td data-label="NFS">{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
               <td><div class="row">
+                {#if sh.quotaGb && sh.quotaGb > 0}<span class="badge">quota {sh.quotaGb} GB</span>{/if}
                 {#if sh.smb.recycleBin}<span class="badge">recycle {sh.smb.recycleRetentionDays ? `${sh.smb.recycleRetentionDays}d` : ''}</span>{/if}
                 {#if sh.smb.timeMachine}<span class="badge">Time Machine</span>{/if}
                 {#if sh.smb.windowsAcls}<span class="badge">ACLs</span>{/if}
+                {#if sh.smb.previousVersions}<span class="badge">Prev Versions</span>{/if}
                 {#if sh.smb.audit}<span class="badge">audit</span>{/if}
               </div></td>
               <td class="actions"><div class="row share-actions">
+                <button class="btn sm" onclick={() => openHistory(sh.name)}>History</button>
                 <button class="btn sm" onclick={() => openEditShare(sh)}>Edit</button>
                 <button class="btn danger sm" onclick={() => removeShare(sh)}>Delete</button>
               </div></td>
@@ -617,15 +804,35 @@
       <h2>Share Users</h2>
       <div class="table-wrap">
         <table class="cards">
-          <thead><tr><th>User</th><th>UID</th><th>Managed</th><th></th></tr></thead>
+          <thead><tr><th>User</th><th>UID</th><th>Managed</th><th>Linked SSO Email</th><th></th></tr></thead>
           <tbody>
             {#each users as u}
               <tr>
                 <td><strong>{u.name}</strong></td>
                 <td data-label="UID">{u.uid}</td>
                 <td data-label="Managed"><span class="badge">{u.managed ? 'diskyard' : 'system'}</span></td>
+                <td data-label="SSO Email">
+                  {#if u.linkedEmail}
+                    <code>{u.linkedEmail}</code>
+                  {:else}
+                    <span class="muted">—</span>
+                  {/if}
+                </td>
                 <td class="row actions">
-                  <button class="btn sm" onclick={() => { resetTarget = u.name; resetPass = ''; }}>Password</button>
+                  <button
+                    class="btn sm"
+                    onclick={() => {
+                      resetTarget = '';
+                      linkTarget = u.name;
+                      linkEmail = u.linkedEmail || '';
+                    }}
+                  >
+                    {u.linkedEmail ? 'Edit Link' : 'Link Email'}
+                  </button>
+                  {#if u.linkedEmail}
+                    <button class="btn sm" onclick={() => unlinkUser(u.name, u.linkedEmail)}>Unlink</button>
+                  {/if}
+                  <button class="btn sm" onclick={() => { linkTarget = ''; resetTarget = u.name; resetPass = ''; }}>Password</button>
                   <button class="btn danger sm" onclick={() => removeUser(u.name)}>Remove</button>
                 </td>
               </tr>
@@ -633,6 +840,13 @@
           </tbody>
         </table>
       </div>
+      {#if linkTarget}
+        <form class="row" style="padding-top: 8px; border-top: 1px solid var(--border);" onsubmit={saveUserLink}>
+          <input type="text" style="max-width: 240px;" bind:value={linkEmail} placeholder={`SSO email for ${linkTarget} (e.g. alice@example.com)`} required />
+          <button class="btn primary sm" type="submit">Save Link</button>
+          <button class="btn sm" type="button" onclick={() => { linkTarget = ''; linkEmail = ''; }}>Cancel</button>
+        </form>
+      {/if}
       {#if resetTarget}
         <form class="row" style="padding-top: 8px; border-top: 1px solid var(--border);" onsubmit={resetUserPassword}>
           <input type="password" style="max-width: 220px;" bind:value={resetPass} minlength="8" placeholder={`New password for ${resetTarget}`} required />

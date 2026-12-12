@@ -2,19 +2,22 @@
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
   import { svgPoints, latestMetricVal } from '../lib/helpers';
+  import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
   type Overview = components['schemas']['OverviewOutBody'];
   type MetricsHistory = components['schemas']['MetricsHistory'];
   type ConnectedClient = components['schemas']['ConnectedClient'];
+  type MetricRange = '1h' | '24h' | '7d' | '30d' | '90d' | '1y' | '2y';
 
   let { liveTick = 0 }: { liveTick?: number } = $props();
 
   let data = $state<Overview | null>(null);
   let metrics = $state<MetricsHistory | null>(null);
   let clients = $state<ConnectedClient[]>([]);
-  let range = $state<'1h' | '24h' | '7d' | '30d'>('1h');
+  let readiness = $state<RecoveryReadiness | null>(null);
+  let range = $state<MetricRange>('1h');
   let error = $state('');
 
   const charts = [
@@ -24,12 +27,34 @@
     { key: 'net_mbps', label: 'Network Throughput', unit: 'MB/s', color: '#a78bfa' },
   ];
 
+  function readinessBadgeClass(status?: string): string {
+    const s = (status || '').toLowerCase();
+    if (s === 'protected' || s === 'ok' || s === 'healthy') return 'ok';
+    if (s === 'warning' || s === 'degraded' || s === 'partial') return 'warn';
+    if (s === 'at_risk' || s === 'bad' || s === 'critical' || s === 'error' || s === 'failed') return 'bad';
+    return '';
+  }
+
+  function readinessLabel(status?: string): string {
+    const s = (status || '').toLowerCase();
+    if (s === 'protected') return 'Protected';
+    if (s === 'warning') return 'Needs Attention';
+    if (s === 'at_risk') return 'At Risk';
+    return status || 'Unknown';
+  }
+
+  function fmtTime(iso?: string): string {
+    if (!iso) return 'Never';
+    return iso.slice(0, 19).replace('T', ' ');
+  }
+
   export async function load(silent = false) {
     if (!silent) error = '';
-    const [stRes, mRes, cRes] = await Promise.all([
+    const [stRes, mRes, cRes, rRes] = await Promise.all([
       api.GET('/api/v1/status'),
       api.GET('/api/v1/metrics/history', { params: { query: { range } } }),
       api.GET('/api/v1/clients'),
+      getRecoveryReadiness(),
     ]);
     if (stRes.error) {
       if (!silent) error = apiErr(stRes.error);
@@ -38,6 +63,7 @@
     }
     if (mRes.data) metrics = mRes.data;
     if (cRes.data) clients = cRes.data.clients ?? [];
+    if (rRes.data) readiness = rRes.data;
   }
 
   async function disconnectShare(share: string) {
@@ -76,11 +102,14 @@
 <div class="between" style="margin-bottom: 16px;">
   <h1 style="margin: 0;">Overview</h1>
   <div class="row">
-    <select style="width: 90px;" bind:value={range} onchange={() => load(false)}>
+    <select style="width: 96px;" aria-label="Metrics time range" bind:value={range} onchange={() => load(false)}>
       <option value="1h">1h</option>
       <option value="24h">24h</option>
       <option value="7d">7d</option>
       <option value="30d">30d</option>
+      <option value="90d">90d</option>
+      <option value="1y">1y</option>
+      <option value="2y">2y</option>
     </select>
     <button class="btn sm" onclick={() => load(false)}>Refresh</button>
   </div>
@@ -114,6 +143,81 @@
     </div>
   </div>
 
+  {#if readiness}
+    <div class="card stack" style="margin-bottom: 20px;">
+      <div class="between">
+        <div>
+          <h2 style="margin: 0 0 2px;">Recovery Readiness</h2>
+          <div class="muted" style="font-size: 12.5px;">
+            Is my data safe right now? {readiness.poolHealthSummary || 'Pool health summary unavailable.'}
+          </div>
+        </div>
+        <span class="badge {readinessBadgeClass(readiness.overallStatus)}">
+          {readinessLabel(readiness.overallStatus)}
+        </span>
+      </div>
+
+      {#if (readiness.shares ?? []).length === 0}
+        <p class="muted" style="margin: 0;">No shares configured yet.</p>
+      {:else}
+        <div class="table-wrap">
+          <table class="cards">
+            <thead>
+              <tr>
+                <th>Share</th>
+                <th>Last Snapshot</th>
+                <th>Last Backup</th>
+                <th>Last Verified Restore</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each readiness.shares ?? [] as sh}
+                <tr>
+                  <td>
+                    <strong>{sh.name}</strong>
+                    <div class="muted" style="font-size: 12px;"><code>{sh.path}</code></div>
+                  </td>
+                  <td data-label="Snapshot">
+                    {#if sh.lastSnapshotAt}
+                      <span>{fmtTime(sh.lastSnapshotAt)}</span>
+                      <span class="muted cell-note">({sh.snapshotCount})</span>
+                    {:else}
+                      <span class="muted">None ({sh.snapshotCount})</span>
+                    {/if}
+                  </td>
+                  <td data-label="Backup">
+                    {#if sh.lastBackupAt}
+                      <span>{fmtTime(sh.lastBackupAt)}</span>
+                      {#if sh.lastBackupStatus}
+                        <span class="badge {readinessBadgeClass(sh.lastBackupStatus)}" style="margin-left: 6px;">{sh.lastBackupStatus}</span>
+                      {/if}
+                    {:else}
+                      <span class="muted">No backup</span>
+                    {/if}
+                  </td>
+                  <td data-label="Verified" class="long">
+                    {#if sh.lastVerifiedAt}
+                      <span>{fmtTime(sh.lastVerifiedAt)}</span>
+                      {#if sh.lastVerifiedSummary}
+                        <span class="muted cell-note" style="font-size: 12px;">{sh.lastVerifiedSummary}</span>
+                      {/if}
+                    {:else}
+                      <span class="muted">Not verified yet</span>
+                    {/if}
+                  </td>
+                  <td data-label="Status">
+                    <span class="badge {readinessBadgeClass(sh.status)}">{readinessLabel(sh.status)}</span>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   {#if metrics}
     <div class="grid-4" style="margin-bottom: 20px;">
       {#each charts as ch}
@@ -131,6 +235,21 @@
           </svg>
         </div>
       {/each}
+      {#if (metrics.series?.['storage_used_pct']?.length ?? 0) > 0}
+        {@const pts = metrics.series?.['storage_used_pct']}
+        {@const poly = svgPoints(pts)}
+        <div class="card">
+          <div class="between" style="margin-bottom: 6px;">
+            <span class="muted" style="font-size: 12px;">Pool Utilization</span>
+            <strong>{latestMetricVal(pts, '%')}</strong>
+          </div>
+          <svg viewBox="0 0 260 68" style="width: 100%; height: 68px; display: block;">
+            {#if poly}
+              <polyline fill="none" stroke="#f472b6" stroke-width="2" points={poly} />
+            {/if}
+          </svg>
+        </div>
+      {/if}
     </div>
   {/if}
 
