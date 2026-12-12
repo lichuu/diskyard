@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path/filepath"
 	"strings"
@@ -247,7 +248,252 @@ func TestCollectorRollupsAndPrometheusExposition(t *testing.T) {
 			_, _ = col.Query(ctx, "1h")
 			_, _ = col.Query(ctx, "7d")
 			_, _ = col.Query(ctx, "30d")
+			_, _ = col.Query(ctx, "90d")
+			_, _ = col.Query(ctx, "1y")
+			_, _ = col.Query(ctx, "2y")
 		}()
 	}
 	wg.Wait()
+}
+
+func TestParseProcDiskstats(t *testing.T) {
+	raw := strings.Join([]string{
+		"   8       0 sda 100 0 2000 50 200 0 4000 80 0 0 0",
+		"   8       1 sda1 90 0 1800 40 190 0 3800 70 0 0 0",     // partition -> ignored
+		"   8      16 sdaa 10 0 300 5 20 0 700 10 0 0 0",         // multi-letter sd -> included
+		"   8      17 sdaa1 10 0 300 5 20 0 700 10 0 0 0",        // partition -> ignored
+		" 259       0 nvme0n1 50 0 1000 10 60 0 2000 20 0 0 0",   // whole nvme -> included
+		" 259       1 nvme0n1p1 50 0 1000 10 60 0 2000 20 0 0 0", // nvme partition -> ignored
+		" 253       0 vda 10 0 500 1 10 0 500 1 0 0 0",           // virtio whole disk -> included
+		" 253       1 vda1 10 0 500 1 10 0 500 1 0 0 0",          // virtio partition -> ignored
+		"   3       0 hda 1 0 100 1 1 0 200 1 0 0 0",             // ide whole disk -> included
+		"   3       1 hda1 1 0 100 1 1 0 200 1 0 0 0",            // ide partition -> ignored
+		"   9       0 md0 5 0 400 1 5 0 600 1 0 0 0",             // mdadm -> included
+		"   9       1 md0p1 5 0 400 1 5 0 600 1 0 0 0",           // mdadm partition -> ignored
+		" 254       0 dm-0 5 0 250 1 5 0 750 1 0 0 0",            // dm -> included
+		"   7       0 loop0 5 0 9999 1 5 0 9999 1 0 0 0",         // loop -> ignored
+		"  11       0 sr0 1 0 500 1 0 0 0 0 0 0 0",               // optical -> ignored
+		"malformed short line",
+	}, "\n")
+
+	// sda(6000) + sdaa(1000) + nvme0n1(3000) + vda(1000) + hda(300) + md0(1000) + dm-0(1000) = 13300
+	got := metrics.ParseProcDiskstats(raw)
+	const want uint64 = 13300
+	if got != want {
+		t.Fatalf("ParseProcDiskstats() = %d, want %d", got, want)
+	}
+}
+
+func TestParseProcNetDev(t *testing.T) {
+	raw := strings.Join([]string{
+		"Inter-|   Receive                                                |  Transmit",
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed",
+		"    lo: 9999999   1000    0    0    0     0          0         0  9999999   1000    0    0    0     0       0          0",
+		"  eth0: 1000000    500    0    0    0     0          0         0  2500000    600    0    0    0     0       0          0",
+		"enp3s0:5000000 100 0 0 0 0 0 0 1500000 200 0 0 0 0 0 0", // no space after colon
+		"badline: notenoughfields 123",
+	}, "\n")
+
+	// eth0 (1000000 + 2500000) + enp3s0 (5000000 + 1500000) = 10000000 (lo skipped)
+	got := metrics.ParseProcNetDev(raw)
+	const want uint64 = 10000000
+	if got != want {
+		t.Fatalf("ParseProcNetDev() = %d, want %d", got, want)
+	}
+}
+
+func TestRealThroughputBaselineAndDelta(t *testing.T) {
+	st := openTestStore(t)
+	host := driver.NewMock()
+	col := metrics.NewCollector(st, host, false)
+	ctx := context.Background()
+
+	var (
+		diskRaw string
+		netRaw  string
+	)
+	col.SetProcReadersForTest(
+		func() (string, error) { return diskRaw, nil },
+		func() (string, error) { return netRaw, nil },
+	)
+
+	t0 := time.Now().UTC().Add(-2 * time.Minute).Truncate(15 * time.Second)
+	// Sample 1: baseline initialization -> records 0
+	diskRaw = "   8       0 sda 10 0 1000 1 10 0 1000 1 0 0 0\n"
+	netRaw = "  eth0: 1000000 1 0 0 0 0 0 0 2000000 1 0 0 0 0 0 0\n"
+	col.SampleOnceForTest(ctx, t0)
+
+	// Sample 2 (+10s): +20000 read sectors + 19062.5? Use exact integer sectors:
+	// +20000 sectors (10000 read + 10000 write) * 512 / 10s / 1e6 = 1.024 MB/s
+	// +15000000 bytes (10MB rx + 5MB tx) / 10s / 1e6 = 1.5 MB/s
+	t1 := t0.Add(15 * time.Second)
+	// Use dt = 15s so both samples land in distinct 15s raw buckets!
+	// disk: delta = 30000 sectors -> 30000 * 512 / 15 / 1e6 = 1.024 MB/s
+	// net:  delta = 30000000 bytes -> 30000000 / 15 / 1e6 = 2.0 MB/s
+	diskRaw = "   8       0 sda 20 0 16000 2 20 0 16000 2 0 0 0\n"
+	netRaw = "  eth0: 21000000 2 0 0 0 0 0 0 12000000 2 0 0 0 0 0 0\n"
+	col.SampleOnceForTest(ctx, t1)
+
+	series, err := st.QueryMetrics(ctx, "raw", t0.Unix()-1)
+	if err != nil {
+		t.Fatalf("QueryMetrics: %v", err)
+	}
+	diskPts := series["disk_mbps"]
+	netPts := series["net_mbps"]
+	if len(diskPts) != 2 || len(netPts) != 2 {
+		t.Fatalf("expected 2 disk/net points, got disk=%d net=%d", len(diskPts), len(netPts))
+	}
+	if diskPts[0].Mean != 0 || netPts[0].Mean != 0 {
+		t.Fatalf("expected baseline sample to record 0, got disk=%v net=%v", diskPts[0].Mean, netPts[0].Mean)
+	}
+	if math.Abs(diskPts[1].Mean-1.024) > 1e-6 {
+		t.Fatalf("disk_mbps = %v, want 1.024", diskPts[1].Mean)
+	}
+	if math.Abs(netPts[1].Mean-2.0) > 1e-6 {
+		t.Fatalf("net_mbps = %v, want 2.0", netPts[1].Mean)
+	}
+
+	// Sample 3 (+15s): counter reset (smaller than previous) -> safely records 0 (no underflow)
+	t2 := t1.Add(15 * time.Second)
+	diskRaw = "   8       0 sda 1 0 100 1 1 0 100 1 0 0 0\n"
+	netRaw = "  eth0: 500 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0\n"
+	col.SampleOnceForTest(ctx, t2)
+
+	series, err = st.QueryMetrics(ctx, "raw", t0.Unix()-1)
+	if err != nil {
+		t.Fatalf("QueryMetrics after reset: %v", err)
+	}
+	if len(series["disk_mbps"]) != 3 || series["disk_mbps"][2].Mean != 0 {
+		t.Fatalf("expected 0 on disk counter reset, got %+v", series["disk_mbps"])
+	}
+	if len(series["net_mbps"]) != 3 || series["net_mbps"][2].Mean != 0 {
+		t.Fatalf("expected 0 on net counter reset, got %+v", series["net_mbps"])
+	}
+}
+
+type stubStorageHost struct {
+	*driver.MockHost
+	mu     sync.Mutex
+	report domain.StorageReport
+	err    error
+	calls  int
+}
+
+func (s *stubStorageHost) InspectStorage(_ context.Context) (domain.StorageReport, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if s.err != nil {
+		return domain.StorageReport{}, s.err
+	}
+	return s.report, nil
+}
+
+func TestHistoricalPoolUtilizationAndLongQueryRanges(t *testing.T) {
+	st := openTestStore(t)
+	host := &stubStorageHost{
+		MockHost: driver.NewMock(),
+		report: domain.StorageReport{
+			Pools: []domain.Pool{
+				{Kind: "zfs", Name: "tank", State: "online", SizeBytes: 1000, UsedBytes: 400},
+				{Kind: "btrfs", Name: "media-pool", State: "online", SizeBytes: 3000, UsedBytes: 1200},
+			},
+		},
+	}
+	col := metrics.NewCollector(st, host, true)
+	ctx := context.Background()
+
+	t0 := time.Now().UTC().Add(-10 * time.Minute).Truncate(15 * time.Second)
+	// First sample records storage_used_pct and per-pool utilization
+	col.SampleOnceForTest(ctx, t0)
+	// Second sample 15s later skips InspectStorage (throttled to 5 minutes)
+	col.SampleOnceForTest(ctx, t0.Add(15*time.Second))
+	if host.calls != 1 {
+		t.Fatalf("expected 1 InspectStorage call within 5m window, got %d", host.calls)
+	}
+
+	// Verify recorded utilization: tank=40%, media-pool=40%, aggregate=(400+1200)/(1000+3000)=40%
+	rawSeries, err := st.QueryMetrics(ctx, "raw", t0.Unix()-1)
+	if err != nil {
+		t.Fatalf("QueryMetrics: %v", err)
+	}
+	for _, key := range []string{"storage_used_pct", "pool_used_pct:zfs:tank", "pool_used_pct:btrfs:media-pool"} {
+		pts := rawSeries[key]
+		if len(pts) != 1 || math.Abs(pts[0].Mean-40.0) > 1e-6 {
+			t.Fatalf("series %s = %+v, want 1 point at 40.0", key, pts)
+		}
+	}
+
+	// RenderPrometheus must not emit invalid metric names with dashes for pool_used_pct:*
+	prom := col.RenderPrometheus(ctx)
+	if strings.Contains(prom, "diskyard_pool_used_pct:btrfs:media-pool") {
+		t.Fatalf("Prometheus output leaked invalid unlabelled metric name:\n%s", prom)
+	}
+	if !strings.Contains(prom, `diskyard_pool_used_pct{kind="btrfs",pool="media-pool"} 40.00`) {
+		t.Fatalf("Prometheus output missing labelled pool_used_pct:\n%s", prom)
+	}
+	if !strings.Contains(prom, "diskyard_storage_used_pct 40.00") {
+		t.Fatalf("Prometheus output missing storage_used_pct:\n%s", prom)
+	}
+
+	// Inspection error after 5 minutes must not fail sampleOnce
+	host.mu.Lock()
+	callsBefore := host.calls
+	host.err = errors.New("zfs binary unavailable")
+	host.mu.Unlock()
+	col.SampleOnceForTest(ctx, t0.Add(6*time.Minute))
+	host.mu.Lock()
+	callsAfter := host.calls
+	host.mu.Unlock()
+	if callsAfter != callsBefore+1 {
+		t.Fatalf("expected InspectStorage call after 5m, got before=%d after=%d", callsBefore, callsAfter)
+	}
+
+	// Test 90d, 1y, 2y query ranges against daily tier
+	now := time.Now().UTC()
+	d20 := now.Add(-20 * 24 * time.Hour).Truncate(24 * time.Hour).Unix()
+	d60 := now.Add(-60 * 24 * time.Hour).Truncate(24 * time.Hour).Unix()
+	d200 := now.Add(-200 * 24 * time.Hour).Truncate(24 * time.Hour).Unix()
+	d500 := now.Add(-500 * 24 * time.Hour).Truncate(24 * time.Hour).Unix()
+	d800 := now.Add(-800 * 24 * time.Hour).Truncate(24 * time.Hour).Unix()
+	for _, ts := range []int64{d20, d60, d200, d500, d800} {
+		if err := st.InsertMetric(ctx, ts, "daily", "storage_used_pct", 55.0, 55.0); err != nil {
+			t.Fatalf("insert daily: %v", err)
+		}
+	}
+
+	for _, tc := range []struct {
+		rng      string
+		wantMin  int
+		wantTS   int64
+		forbidTS int64
+	}{
+		{"90d", 2, d60, d200},
+		{"1y", 3, d200, d500},
+		{"2y", 4, d500, d800},
+	} {
+		h, err := col.Query(ctx, tc.rng)
+		if err != nil {
+			t.Fatalf("Query(%s): %v", tc.rng, err)
+		}
+		if h.Range != tc.rng {
+			t.Fatalf("Query(%s).Range = %q", tc.rng, h.Range)
+		}
+		pts := h.Series["storage_used_pct"]
+		if len(pts) < tc.wantMin {
+			t.Fatalf("Query(%s) got %d points, want >= %d", tc.rng, len(pts), tc.wantMin)
+		}
+		var sawWant, sawForbid bool
+		for _, pt := range pts {
+			if pt.TS == tc.wantTS {
+				sawWant = true
+			}
+			if pt.TS == tc.forbidTS {
+				sawForbid = true
+			}
+		}
+		if !sawWant || sawForbid {
+			t.Fatalf("Query(%s) sawWant=%v sawForbid=%v pts=%+v", tc.rng, sawWant, sawForbid, pts)
+		}
+	}
 }
