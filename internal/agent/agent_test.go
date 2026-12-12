@@ -112,6 +112,8 @@ func TestAgentEnforcesRootOwnedPolicyOverCallerParams(t *testing.T) {
 	if err := cli.CreateFolder(ctx, []string{"/"}, "/etc/pwn", "root", "root", "0777"); err == nil {
 		t.Fatal("expected CreateFolder outside policy roots to fail")
 	}
+	// Inside them, the driver still gets the policy's roots, not the caller's.
+	_ = cli.CreateFolder(ctx, []string{"/"}, "/srv/new", "root", "root", "0777")
 	if len(spy.lastRoots) != 2 || spy.lastRoots[0] != "/srv" {
 		t.Fatalf("agent failed to enforce roots on CreateFolder: %+v", spy.lastRoots)
 	}

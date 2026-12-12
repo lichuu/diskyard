@@ -27,7 +27,13 @@ type Policy struct {
 	SambaMain    string   `json:"sambaMain"`
 	SambaInclude string   `json:"sambaInclude"`
 	NFSExports   string   `json:"nfsExports"`
+	// Source is the file the policy was read from, or would be: errors
+	// name it as the file to change.
+	Source string `json:"-"`
 }
+
+// DefaultPolicyPath is where the packaged diskyardd.service reads its policy.
+const DefaultPolicyPath = "/etc/diskyard/agent.json"
 
 func DefaultPolicy() Policy {
 	d := domain.DefaultConfig()
@@ -40,21 +46,37 @@ func DefaultPolicy() Policy {
 }
 
 // LoadPolicy loads root-owned agent policy from path; returns DefaultPolicy if
-// the file does not exist yet. Rejects non-absolute or malformed paths.
+// the file does not exist yet. It refuses a file that someone other than its
+// reader's own user (root, for diskyardd) owns or that group or others may
+// write, since whoever can write it decides where root may create shares.
+// Unknown keys are refused too, so a misspelt key such as V1's
+// "share_roots" is not silently ignored. Rejects non-absolute paths.
 func LoadPolicy(path string) (Policy, error) {
 	p := DefaultPolicy()
+	p.Source = path
 	if path == "" {
 		return p, nil
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return p, nil
 	}
 	if err != nil {
 		return p, fmt.Errorf("read agent policy %s: %w", path, err)
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return p, fmt.Errorf("parse agent policy %s: %w", path, err)
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil {
+		if st, ok := fi.Sys().(*unix.Stat_t); ok && st.Uid != 0 && int(st.Uid) != os.Geteuid() {
+			return p, fmt.Errorf("agent policy %s must be owned by root (it is owned by uid %d): chown root:root %s", path, st.Uid, path)
+		}
+		if fi.Mode().Perm()&0o022 != 0 {
+			return p, fmt.Errorf("agent policy %s must not be writable by group or others (mode %04o): chmod 644 %s", path, fi.Mode().Perm(), path)
+		}
+	}
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return p, fmt.Errorf("parse agent policy %s (keys: shareRoots, sambaMain, sambaInclude, nfsExports): %w", path, err)
 	}
 	if len(p.ShareRoots) == 0 {
 		p.ShareRoots = DefaultPolicy().ShareRoots
@@ -133,14 +155,19 @@ func (s *Server) checkPathInsidePolicy(path string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("path %q is outside agent policy shareRoots", path)
+	return s.outsideRoots("path", path)
 }
 
 func (s *Server) checkMountInsidePolicy(mountpoint string) error {
-	if err := domain.ValidateAbsPath(mountpoint); err != nil {
+	return s.checkBelowRoots("mountpoint", mountpoint)
+}
+
+// checkBelowRoots wants path strictly inside one of the share roots.
+func (s *Server) checkBelowRoots(what, p string) error {
+	if err := domain.ValidateAbsPath(p); err != nil {
 		return err
 	}
-	clean := filepath.Clean(mountpoint)
+	clean := filepath.Clean(p)
 	if resolved, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
 		clean = filepath.Join(resolved, filepath.Base(clean))
 	}
@@ -153,7 +180,20 @@ func (s *Server) checkMountInsidePolicy(mountpoint string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("mountpoint %q is outside agent policy shareRoots", mountpoint)
+	return s.outsideRoots(what, p)
+}
+
+// outsideRoots is the error for a path outside the share roots. Those come
+// from the agent's own policy file, not from the web console's settings,
+// so it names that file as the one to change.
+func (s *Server) outsideRoots(what, path string) error {
+	p := s.activePolicy()
+	file := p.Source
+	if file == "" {
+		file = DefaultPolicyPath
+	}
+	return fmt.Errorf("%s %s is outside the folders shares and pools may use (%s). To allow it, add its parent folder to \"shareRoots\" in %s and restart diskyardd",
+		what, path, strings.Join(p.ShareRoots, ", "), file)
 }
 
 type peerUIDKey struct{}
@@ -342,6 +382,12 @@ func (s *Server) handleApplyShares(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	for _, sh := range req.Shares {
+		if err := s.checkBelowRoots("the folder", sh.Path); err != nil {
+			writeRPCResp(w, nil, fmt.Errorf("share %q: %w", sh.Name, err))
+			return
+		}
+	}
 	res, err := s.Host.ApplyShares(r.Context(), s.enforceConfig(req.Config), req.Shares)
 	writeRPCResp(w, res, err)
 }
@@ -395,6 +441,10 @@ func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 	var req folderCreateReq
 	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkBelowRoots("folder", req.Path); err != nil {
+		writeRPCResp(w, nil, err)
 		return
 	}
 	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.CreateFolder(r.Context(), s.enforceRoots(req.Roots), req.Path, req.Owner, req.Group, req.Mode))
