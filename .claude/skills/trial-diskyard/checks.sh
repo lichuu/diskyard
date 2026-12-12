@@ -323,7 +323,7 @@ else
   zsnap=$(api POST /api/v1/jobs '{"name":"ZFS snapshots","kind":"snap.create","enabled":true,"spec":{"shareName":"zdocs","prefix":"auto","keepCount":2}}' | jq -r .id)
   for i in 1 2; do run_job "$zsnap" >/dev/null; sleep 1; done
   job "run a snapshot job three times, keeping two" "$zsnap"
-  newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
+  newest=$(echo "$summary" | grep -o 'auto-[0-9a-f_-]*')
   check "the two newest snapshots are the ones kept" bash -c 'test "$(zfs list -H -t snapshot -o name -S createtxg tzfs/docs | head -1)" = "tzfs/docs@$0" && test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 2' "$newest"
 
   # Replication keeps one snapshot of its own on each side: the newest that
@@ -349,9 +349,9 @@ else
   repls=$(zfs list -H -t snapshot -o name tzfs/docs | grep -c '@repl-')
   for i in 1 2; do sleep 1; run_job "$zsnap" >/dev/null; done; sleep 1
   job "run the first snapshot job three more times" "$zsnap"
-  newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
+  newest=$(echo "$summary" | grep -o 'auto-[0-9a-f_-]*')
   check "it pruned its own old snapshots" bash -c 'echo "$0" | grep -q "pruned 1"' "$summary"
-  check "each job keeps its own newest: two and one" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$1-")" = 2 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$2-")" = 1 && zfs list "tzfs/docs@$0"' "$newest" "$zsnap" "$zsnap1"
+  check "each job keeps its own newest: two and one" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$1_")" = 2 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@auto-$2_")" = 1 && zfs list "tzfs/docs@$0"' "$newest" "$zsnap" "$zsnap1"
   check "the snapshot taken by hand survived retention" zfs list tzfs/docs@by-hand
   check "the replication snapshot survived retention" bash -c 'test "$0" = 1 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@repl-")" = 1' "$repls"
   check "nothing else was deleted or left behind" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 5'
@@ -424,7 +424,7 @@ check "delete the snapshot" bash -c 'api DELETE /api/v1/shares/snapshare/snapsho
 bsnap=$(api POST /api/v1/jobs '{"name":"Btrfs snapshots","kind":"snap.create","enabled":true,"spec":{"shareName":"snapshare","prefix":"auto","keepCount":2}}' | jq -r .id)
 for i in 1 2; do run_job "$bsnap" >/dev/null; sleep 1; done
 job "run a snapshot job three times, keeping two" "$bsnap"
-newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
+newest=$(echo "$summary" | grep -o 'auto-[0-9a-f_-]*')
 check "the two newest snapshots are the ones kept" bash -c 'test "$(ls /mnt/tbtr/snapshare/.snapshots | sort | tail -1)" = "$0" && test "$(ls /mnt/tbtr/snapshare/.snapshots | wc -l)" = 2' "$newest"
 # Retention deletes only what the snapshot job made itself: not a snapshot
 # taken by hand, and not those of another snapshot job on the same share.
@@ -435,9 +435,9 @@ sleep 1; run_job "$bsnap1" >/dev/null; sleep 1
 job "a second snapshot job on the same share, keeping one" "$bsnap1"
 for i in 1 2; do sleep 1; run_job "$bsnap" >/dev/null; done; sleep 1
 job "run the first snapshot job three more times" "$bsnap"
-newest=$(echo "$summary" | grep -o 'auto-[0-9a-f-]*')
+newest=$(echo "$summary" | grep -o 'auto-[0-9a-f_-]*')
 check "it pruned its own old snapshots" bash -c 'echo "$0" | grep -q "pruned 1"' "$summary"
-check "each job keeps its own newest: two and one" bash -c 'cd /mnt/tbtr/snapshare/.snapshots && test "$(ls | grep -c "^auto-$1-")" = 2 && test "$(ls | grep -c "^auto-$2-")" = 1 && test -d "$0"' "$newest" "$bsnap" "$bsnap1"
+check "each job keeps its own newest: two and one" bash -c 'cd /mnt/tbtr/snapshare/.snapshots && test "$(ls | grep -c "^auto-$1_")" = 2 && test "$(ls | grep -c "^auto-$2_")" = 1 && test -d "$0"' "$newest" "$bsnap" "$bsnap1"
 check "the snapshot taken by hand survived retention, with its file" grep -q v2 /mnt/tbtr/snapshare/.snapshots/by-hand/a.txt
 check "nothing else was deleted or left behind" bash -c 'test "$(ls /mnt/tbtr/snapshare/.snapshots | wc -l)" = 4'
 
