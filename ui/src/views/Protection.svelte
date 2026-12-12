@@ -121,8 +121,12 @@
     return base ? (sub ? `${base}/${sub}` : base) : '';
   });
 
-  // Snapshot form & inline Snapshot File Browser
-  let newSnapName = $state('manual-' + new Date().toISOString().slice(0, 10));
+  // Snapshot form & inline Snapshot File Browser (manual_YYYYMMDD-HHMMSS matches Samba shadow_copy2)
+  function defaultManualSnapName(): string {
+    const iso = new Date().toISOString();
+    return 'manual_' + iso.slice(0, 10).replaceAll('-', '') + '-' + iso.slice(11, 19).replaceAll(':', '');
+  }
+  let newSnapName = $state(defaultManualSnapName());
   let browseSnap = $state('');
   let browsePath = $state('');
   let browseFiles = $state<SnapshotFile[]>([]);

@@ -159,6 +159,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateV4(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateOAuthMCP(ctx); err != nil {
+		return err
+	}
 	return s.ensureMetricSamples(ctx)
 }
 

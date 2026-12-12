@@ -200,10 +200,6 @@ func (s *Server) RegisterWebPushOps(api huma.API) {
 		s.audit(ctx, p, "push.test", p.Actor, outcome, fmt.Sprintf("sent=%d pruned=%d failed=%d", rep.Sent, rep.Pruned, rep.Failed))
 		return out, nil
 	})
-
-	// server.go registers RegisterPullSSHOps as a free function, but host key
-	// pinning audits through the Server, so it is registered from here.
-	s.registerSSHHostKeyOps(api)
 }
 
 const pushTestTimeout = 30 * time.Second

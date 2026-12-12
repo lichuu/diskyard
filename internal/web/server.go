@@ -122,11 +122,13 @@ func (s *Server) buildRouter() {
 	r.Post("/api/v1/mcp", func(w http.ResponseWriter, req *http.Request) {
 		p, ok := principalFrom(req.Context())
 		if !ok {
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.oauthIssuer(req)+`/.well-known/oauth-protected-resource`+oauthMCPPath+`"`)
 			http.Error(w, "bearer token required for MCP", http.StatusUnauthorized)
 			return
 		}
 		s.MCP.ServeHTTP(w, req, p)
 	})
+	s.registerOAuthMCPRoutes(r)
 
 	// OpenAPI 3.1 typed operations (generate TS client + types automatically)
 	s.registerAuthOps(api)
@@ -142,6 +144,7 @@ func (s *Server) buildRouter() {
 	s.registerRecoveryOps(api)
 	s.registerSnapshotFileOps(api)
 	RegisterPullSSHOps(api)
+	s.registerSSHHostKeyOps(api)
 	s.RegisterWebPushOps(api)
 
 	// Static SPA fallback
@@ -318,6 +321,12 @@ func csrfMiddleware(next http.Handler) http.Handler {
 		// Bearer tokens are immune to CSRF (and attachPrincipalMiddleware refuses
 		// cookie fallback whenever an Authorization: Bearer header is present).
 		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// OAuth 2.0 dynamic registration and PKCE token exchange do not use
+		// session cookies and must be callable cross-origin by browser MCP clients.
+		if r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/register" {
 			next.ServeHTTP(w, r)
 			return
 		}
