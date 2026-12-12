@@ -797,6 +797,7 @@
               {#each jobs as j}
                 {@const activeRun = activeRunForJob(j)}
                 {@const running = Boolean(activeRun)}
+                {@const review = (j.spec as { migrationReview?: string } | null)?.migrationReview}
                 {@const displayRun = activeRun || j.lastRun}
                 <tr>
                   <td><strong>{j.name}</strong>
@@ -830,6 +831,8 @@
                         subtab = 'restore';
                         loadBackupSnapshots(repo);
                       }}>Browse backups</button>
+                    {:else if review}
+                      <span class="badge warn" title={review}>Review V1 settings</span>
                     {:else}
                       <button class="btn primary sm" onclick={() => trigger(j)}>
                         Run now

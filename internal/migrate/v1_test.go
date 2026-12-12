@@ -732,7 +732,9 @@ func TestV1MirrorModesMigrate(t *testing.T) {
 }
 
 // V1 kept the snapshots it sent on the copy, all of them or as many per tier
-// as the replication said. V2 keeps a count; it must not drop to one.
+// as the replication said. V2 keeps a flat count and prunes older ones, so
+// converted replication schedules must carry keepOnCopy, stay disabled pending
+// review, and emit actionable warnings.
 func TestV1ReplicationKeepsHistoryOnTheCopy(t *testing.T) {
 	rep := &MigrationReport{}
 	plan := &migrationPlan{usedIDs: map[string]bool{}, validator: jobs.NewEngine(nil, nil, nil)}
@@ -741,16 +743,25 @@ func TestV1ReplicationKeepsHistoryOnTheCopy(t *testing.T) {
 		{Share: "docs", Target: v1ReplicationTarget{Dataset: "backup/docs"}, Keep: &v1SnapshotKeep{Hourly: 24, Daily: 7, Weekly: 4, Monthly: 6}},
 	}, nil)
 	want := map[string]float64{"Replicate photos": domain.DefaultReplicationKeepOnCopy, "Replicate docs": 41}
-	if len(rep.Jobs) != 2 {
-		t.Fatalf("expected 2 replication jobs, got %d: %v", len(rep.Jobs), rep.Warnings)
+	if len(rep.Jobs) != 2 || len(plan.jobs) != 2 {
+		t.Fatalf("expected 2 replication jobs, got report=%d plan=%d warnings=%v", len(rep.Jobs), len(plan.jobs), rep.Warnings)
 	}
-	for _, jm := range rep.Jobs {
+	for i, jm := range rep.Jobs {
+		if jm.Job.Enabled || plan.jobs[i].job.Enabled {
+			t.Fatalf("%s must be left disabled pending retention review (report=%v plan=%v)", jm.Job.Name, jm.Job.Enabled, plan.jobs[i].job.Enabled)
+		}
 		var spec map[string]any
 		if err := json.Unmarshal(jm.Job.Spec, &spec); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := spec["keepOnCopy"].(float64); got != want[jm.Job.Name] {
 			t.Fatalf("%s: keepOnCopy %v, want %v (spec %s)", jm.Job.Name, spec["keepOnCopy"], want[jm.Job.Name], jm.Job.Spec)
+		}
+	}
+	joined := strings.Join(rep.Warnings, "\n")
+	for _, wantWarn := range []string{`Replication for share "photos"`, `Replication for share "docs"`, "left disabled"} {
+		if !strings.Contains(joined, wantWarn) {
+			t.Fatalf("expected replication warning mentioning %q, got:\n%s", wantWarn, joined)
 		}
 	}
 }

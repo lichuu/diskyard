@@ -1597,9 +1597,11 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			if len(b.Job.Before) > 0 || len(b.Job.After) > 0 {
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 before/after hooks are not automatically migrated into V2 jobs.", b.Name))
 			}
+			enabled := true
 			if b.Job.ExcludeFile != "" || len(b.Job.Excludes) > 0 {
-				notes = append(notes, "V1 backup exclude patterns are not applied by V2 backup.restic.")
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 exclude patterns are not applied by V2; review what the backup now includes.", b.Name))
+				enabled = false
+				notes = append(notes, "Left disabled: V1 backup exclude patterns/exclude_file are not applied by V2 backup.restic; review before enabling.")
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because V1 exclude patterns/exclude_file are not applied by V2 backup.restic; running it as-is would back up excluded files. Review before enabling.", b.Name))
 			}
 			if len(paths) == 0 {
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q has no direct host path sources; skipping backup.restic job creation.", b.Name))
@@ -1618,8 +1620,9 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 					specMap["keepWeekly"] = r.KeepWeekly
 				}
 				if r.KeepLast > 0 || r.KeepMonthly > 0 || r.KeepYearly > 0 {
-					notes = append(notes, "V2 backup.restic keeps only daily and weekly snapshots; V1 keep_last/keep_monthly/keep_yearly were dropped.")
-					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V2 keeps only daily and weekly restic snapshots; V1 keep_last/keep_monthly/keep_yearly were not migrated.", b.Name))
+					enabled = false
+					notes = append(notes, "Left disabled: V2 backup.restic keeps only daily and weekly snapshots; V1 keep_last/keep_monthly/keep_yearly were dropped. Review retention before enabling.")
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because V2 keeps only daily and weekly restic snapshots (V1 keep_last/keep_monthly/keep_yearly were dropped and pruning could delete snapshots); review retention before enabling.", b.Name))
 				}
 			}
 
@@ -1628,13 +1631,16 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				secretKey = "job:" + jobID + ":secret"
 				specMap["secretName"] = secretKey
 			}
+			if !enabled {
+				specMap["migrationReview"] = "Review the V1 backup exclusions and retention settings that V2 cannot preserve."
+			}
 			specRaw, _ := json.Marshal(specMap)
 			j := domain.Job{
 				ID:       jobID,
 				Name:     fmt.Sprintf("Backup %s (restic)", b.Name),
 				Kind:     "backup.restic",
 				Schedule: v1ScheduleToCron(b.Job.Schedule),
-				Enabled:  true,
+				Enabled:  enabled,
 				Spec:     specRaw,
 			}
 			if addJob(rep, plan,
@@ -1708,6 +1714,10 @@ func addJob(rep *MigrationReport, plan *migrationPlan, jm JobMigration, pj plann
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("V1 %s task %q maps to V2 job ID %s, which another V1 task already uses; not migrated, recreate it in V2.", jm.V1Kind, pj.job.Name, pj.job.ID))
 			return false
 		}
+	}
+	if !jm.Job.Enabled || !pj.job.Enabled {
+		jm.Job.Enabled = false
+		pj.job.Enabled = false
 	}
 	rep.Jobs = append(rep.Jobs, jm)
 	plan.jobs = append(plan.jobs, pj)
@@ -1804,7 +1814,6 @@ func envPassword(envFile, key string) (string, error) {
 	}
 	return "", nil
 }
-
 
 func migrateSnapshots(rep *MigrationReport, plan *migrationPlan, cfgList, pageList []v1SnapshotConfig) {
 	type sourced struct {
@@ -1917,12 +1926,11 @@ func migrateMirrors(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 		}
 		cleanSrc := filepath.Clean(m.Source)
 		shareName := sharesByPath[cleanSrc]
-		var notes []string
-		if shareName == "" {
-			shareName = filepath.Base(cleanSrc)
-			notes = append(notes, fmt.Sprintf("Source %s did not match an exact V1 share path; mapped to shareName %q.", cleanSrc, shareName))
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Mirror %q: source %s did not match a share path exactly; verify shareName %q after migration.", m.Name, cleanSrc, shareName))
+		if strings.TrimSpace(m.Source) == "" || shareName == "" {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Mirror %q: source %q does not match any V1 share path; skipped rather than guessing a share by basename. Create a V2 share for that path and recreate the mirror in V2.", m.Name, m.Source))
+			continue
 		}
+		var notes []string
 		// V1 copy (its default) never deleted at the destination: V2 copy
 		// mode runs the same rclone copy. V1 mirror mode is a V2 sync with
 		// V1's delete limit, 1,000 when none was set.
@@ -1935,22 +1943,32 @@ func migrateMirrors(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				maxDelete = 1000
 			}
 		}
-		if len(m.Excludes) > 0 || m.LimitUploadKiB > 0 {
-			notes = append(notes, "V1 mirror excludes/bwlimit are not set on V2 mirror.rclone specs; review after upgrade.")
+		enabled := true
+		if len(m.Excludes) > 0 {
+			enabled = false
+			notes = append(notes, fmt.Sprintf("Left disabled: V1 mirror exclude patterns (%s) are not supported by V2 mirror.rclone; review before enabling.", strings.Join(m.Excludes, ", ")))
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("Mirror %q: left disabled because V1 exclude patterns (%s) are not supported by V2 mirror.rclone; running it as-is would upload excluded files. Review before enabling.", m.Name, strings.Join(m.Excludes, ", ")))
 		}
-		specRaw, _ := json.Marshal(map[string]any{
+		if m.LimitUploadKiB > 0 {
+			notes = append(notes, fmt.Sprintf("V1 mirror upload bandwidth limit (%d KiB/s) is not set on V2 mirror.rclone specs; review after upgrade.", m.LimitUploadKiB))
+		}
+		spec := map[string]any{
 			"shareName":  shareName,
 			"remoteName": remoteName,
 			"destPath":   strings.TrimPrefix(destPath, "/"),
 			"mode":       mode,
 			"maxDelete":  maxDelete,
-		})
+		}
+		if !enabled {
+			spec["migrationReview"] = "Running this mirror would include files excluded in V1."
+		}
+		specRaw, _ := json.Marshal(spec)
 		j := domain.Job{
 			ID:       plan.uniqueID("v1-mirror-" + slugify(m.Name)),
 			Name:     fmt.Sprintf("Cloud Mirror %s", m.Name),
 			Kind:     "mirror.rclone",
 			Schedule: v1ScheduleToCron(m.Schedule),
-			Enabled:  true,
+			Enabled:  enabled,
 			Spec:     specRaw,
 		}
 		addJob(rep, plan, JobMigration{
@@ -2012,19 +2030,24 @@ func migrateReplications(rep *MigrationReport, plan *migrationPlan, cfgList, pag
 			}
 		}
 		// V1 kept every snapshot it sent on the copy, or as many per tier as
-		// keep said. V2 keeps a count of the job's newest snapshots there.
-		if r.Keep == nil {
-			specMap["keepOnCopy"] = domain.DefaultReplicationKeepOnCopy
-			notes = append(notes, fmt.Sprintf("V1 kept every snapshot it sent on the copy; V2 keeps the newest %d replication snapshots there.", domain.DefaultReplicationKeepOnCopy))
-		} else {
-			n := r.Keep.Frequent + r.Keep.Hourly + r.Keep.Daily + r.Keep.Weekly + r.Keep.Monthly
-			if n < 1 {
-				n = domain.DefaultReplicationKeepOnCopy
-			}
-			n = min(n, domain.MaxReplicationKeepOnCopy)
-			specMap["keepOnCopy"] = n
-			notes = append(notes, fmt.Sprintf("V1 kept snapshots on the copy per tier; V2 keeps the newest %d replication snapshots there, as many as V1 kept in all.", n))
+		// keep said. V2 keeps a flat count of the job's newest snapshots there
+		// and prunes older ones, so leave the converted schedule disabled until
+		// the admin reviews keepOnCopy before pruning starts.
+		n := 0
+		if k := r.Keep; k != nil {
+			n = k.Frequent + k.Hourly + k.Daily + k.Weekly + k.Monthly
 		}
+		policy := "tiered retention"
+		if n < 1 {
+			policy = "keep all snapshots"
+			n = domain.DefaultReplicationKeepOnCopy
+		}
+		n = min(n, domain.MaxReplicationKeepOnCopy)
+		specMap["keepOnCopy"] = n
+		review := fmt.Sprintf("V1 used %s. V2 would prune the copy to the newest %d snapshots (keepOnCopy=%d).", policy, n, n)
+		specMap["migrationReview"] = review
+		notes = append(notes, review)
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Replication for share %q: left disabled. %s", r.Share, review))
 		sched := "0 3 * * *"
 		if r.Schedule != nil {
 			sched = v1ScheduleToCron(*r.Schedule)
@@ -2033,11 +2056,11 @@ func migrateReplications(rep *MigrationReport, plan *migrationPlan, cfgList, pag
 		}
 		specRaw, _ := json.Marshal(specMap)
 		j := domain.Job{
-			ID:       "v1-repl-" + slugify(r.Share),
+			ID:       plan.uniqueID("v1-repl-" + slugify(r.Share)),
 			Name:     fmt.Sprintf("Replicate %s", r.Share),
 			Kind:     "repl.send",
 			Schedule: sched,
-			Enabled:  true,
+			Enabled:  false,
 			Spec:     specRaw,
 		}
 		addJob(rep, plan, JobMigration{
@@ -2594,7 +2617,14 @@ func FormatReport(r *MigrationReport) string {
 
 	fmt.Fprintf(&b, "\nScheduled jobs (%d):\n", len(r.Jobs))
 	for _, j := range r.Jobs {
-		fmt.Fprintf(&b, "  - %-28s kind=%-18s schedule=%q (from %s)\n", j.Job.Name, j.Job.Kind, j.Job.Schedule, j.Source)
+		status := ""
+		if !j.Job.Enabled {
+			status = " [disabled - review required]"
+		}
+		fmt.Fprintf(&b, "  - %-28s kind=%-18s schedule=%q (from %s)%s\n", j.Job.Name, j.Job.Kind, j.Job.Schedule, j.Source, status)
+		for _, note := range j.Notes {
+			fmt.Fprintf(&b, "      note: %s\n", note)
+		}
 	}
 
 	if len(r.AlertRoutes) > 0 {
