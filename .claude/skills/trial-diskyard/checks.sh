@@ -306,19 +306,22 @@ check "the whole-snapshot copy is identical" bash -c 'cmp /srv/moved/keep.txt "$
 # restic cleanly, record the run as interrupted, and leave the repository
 # good for the next run.
 section "jobs across restarts"
-head -c 3G /dev/urandom >/srv/moved/big.bin 2>/dev/null
+# Big enough that restic is still reading it when the service restarts, and
+# never more than a third of the free space: a full disk stops the database.
+big_mb=$(( $(df --output=avail -m /srv | tail -1) / 3 )); [ "$big_mb" -gt 1024 ] && big_mb=1024
+head -c "${big_mb}M" /dev/urandom >/srv/moved/big.bin 2>/dev/null
 long_run=$(api POST "/api/v1/jobs/$backup_job/trigger" | jq -r .id)
 export long_run backup_job
 check "restic is running the backup" wait_for 30 pgrep -x restic
 run_log() { api GET "/api/v1/jobs/runs/$long_run/log" | jq -r .log; }
 export -f run_log
-check "the backup's output shows while it runs" wait_for 20 bash -c 'run_log | grep -q "repository"'
+check "the backup's output shows while it runs" bash -c 'wait_for 20 bash -c "run_log | grep -q repository" || { run_log | tail -5; exit 1; }'
 check "restart diskyard-web in the middle of the backup" systemctl restart diskyard-web
 check "the web console answers again" wait_for 20 curl -sf $B/api/v1/session
 run_state() { api GET "/api/v1/jobs/$backup_job/runs" | jq -r --arg r "$long_run" '.runs[] | select(.id == $r) | "\(.status) \(.summary)"'; }
 export -f run_state
-check "the run is recorded as interrupted" bash -c 'run_state | grep -q "^failed Interrupted:"'
-check "its output so far is kept" bash -c 'run_log | grep -q "repository"'
+check "the run is recorded as interrupted" bash -c 's=$(run_state); echo "$s" | grep -q "^failed Interrupted:" || { echo "$s"; exit 1; }'
+check "its output so far is kept" bash -c 'run_log | grep -q "repository" || { run_log | tail -8; exit 1; }'
 check "restic stopped with it" wait_for 30 bash -c '! pgrep -x restic'
 check "restic left no lock behind" bash -c 'test -z "$(RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic list locks --no-lock)"'
 check "the repository is intact" bash -c 'RESTIC_REPOSITORY=/srv/backups/repo RESTIC_PASSWORD=$PW restic check >/dev/null'
@@ -343,6 +346,8 @@ api DELETE "/api/v1/jobs/$catchup" >/dev/null 2>&1
 check "remove the backup source" del_share docs
 backup_disabled() { api GET /api/v1/jobs | jq -e --arg id "$backup_job" '.jobs[] | select(.id==$id) | (.enabled==false and .lastRun.status=="ok")'; }
 check "the backup is disabled and history retained" backup_disabled
+# The backups since then may have forgotten the snapshot picked earlier.
+snap=$(api GET "/api/v1/jobs/$backup_job/backups" | jq -r '.snapshots[0].id')
 check "restore is still available after removing the share" restore_from "$backup_job" "$snap" '{"targetDir":"/srv/backups"}'
 check "both restore folders survive" bash -c 'test "$(find /srv/backups/diskyard-restore-* -name keep.txt | wc -l)" = 2'
 check "reuse the original share name" api POST /api/v1/shares "$DOCS"
@@ -738,7 +743,7 @@ else
   check "put another disk at the same path" mount --bind /mnt/disk1 /mnt/disk2
   check "the replacement has data" test -s /mnt/disk2/media/one.bin
   refuse "a substituted disk cannot feed the backup" run_job "$gb"
-  check "the backup identifies a changed filesystem" bash -c 'api GET /api/v1/jobs | jq -r --arg j "$0" ".jobs[] | select(.id == \$j) | .lastRun.summary" | grep -qi "different filesystem"' "$gb"
+  check "the backup identifies a changed filesystem" bash -c 'api GET /api/v1/jobs | jq -r --arg j "$0" ".jobs[] | select(.id == \$j) | .lastRun | \"\(.trigger) \(.status): \(.summary)\"" | tee /dev/stderr | grep -qi "different filesystem"' "$gb"
   refuse "a substituted disk cannot feed a sync" run_job "$gsync"
   check "no snapshot was added or pruned after substitution" test "$(snapcount)" = "$n"
   check "the mirror still has its original contents" bash -c 'test "$(cd /srv/mirror-sync && find . -type f | sort | xargs sha256sum | sha256sum)" = "$0"' "$mirrored"
