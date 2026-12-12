@@ -39,6 +39,9 @@ type JobChange struct {
 	// (S3 keys, ...); a key left empty keeps the stored value.
 	RepoCredentials      map[string]string
 	ClearRepoCredentials []string
+	// Admin is set when an admin makes the change: only an admin may set
+	// or change what a run does as root (CheckRootFields).
+	Admin bool
 }
 
 // JobSecretName is where a job's own password or key is kept.
@@ -162,6 +165,9 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 				return domain.Job{}, invalidf("a snapshot job's %s cannot change: it identifies the snapshots the job keeps and removes. Create a new job instead", k)
 			}
 		}
+	}
+	if err := CheckRootFields(cur.Kind, cur.Spec, next.Spec, ch.Admin); err != nil {
+		return domain.Job{}, err
 	}
 	if err := e.ValidateJob(next); err != nil {
 		return domain.Job{}, &InvalidJobError{Msg: err.Error()}

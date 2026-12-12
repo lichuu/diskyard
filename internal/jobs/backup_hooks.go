@@ -1,0 +1,159 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"time"
+
+	"diskyard/internal/domain"
+)
+
+// A restic backup's commands before and after, and its LVM snapshot
+// sources, run in V1's order (domain/backup_hooks.go):
+//
+//	cleanup of what a crashed run left, commands before, snapshots,
+//	source guard, backup and retention, commands after, cleanup.
+//
+// Both run as root, so only an admin may set or change them; whoever may
+// run jobs can still edit the rest of such a job, which keeps them as they
+// are.
+
+// cleanupBudget bounds the commands after and the cleanup once a run is
+// stopped, as in V1.
+const cleanupBudget = 3 * time.Minute
+
+// rootSpecFields returns the parts of a restic backup spec that run as root.
+func rootSpecFields(kind string, spec json.RawMessage) (before, after [][]string, lvm []domain.LVMSnapshotSource) {
+	if kind != "backup.restic" || len(spec) == 0 {
+		return nil, nil, nil
+	}
+	var s resticBackupSpec
+	if json.Unmarshal(spec, &s) != nil {
+		return nil, nil, nil
+	}
+	return s.Before, s.After, s.LVMSnapshots
+}
+
+// AdminOnlyError is a change only an admin may make.
+type AdminOnlyError struct{ Msg string }
+
+func (e *AdminOnlyError) Error() string { return e.Msg }
+
+// IsAdminOnly reports an AdminOnlyError.
+func IsAdminOnly(err error) bool {
+	var a *AdminOnlyError
+	return errors.As(err, &a)
+}
+
+// CheckRootFields refuses a job change by someone who is not an admin when
+// it sets, changes or removes commands run before or after a backup, or
+// LVM snapshot sources. cur is the stored spec (nil for a new job).
+func CheckRootFields(kind string, cur, next json.RawMessage, admin bool) error {
+	if admin {
+		return nil
+	}
+	cb, ca, cl := rootSpecFields(kind, cur)
+	nb, na, nl := rootSpecFields(kind, next)
+	if !sameHooks(cb, nb) || !sameHooks(ca, na) {
+		return &AdminOnlyError{Msg: "only an admin can set or change the commands run before and after a backup: they run as root"}
+	}
+	if !reflect.DeepEqual(normLVM(cl), normLVM(nl)) {
+		return &AdminOnlyError{Msg: "only an admin can set or change LVM snapshot sources: they are taken and mounted as root"}
+	}
+	return nil
+}
+
+func sameHooks(a, b [][]string) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func normLVM(l []domain.LVMSnapshotSource) []domain.LVMSnapshotSource {
+	if len(l) == 0 {
+		return nil
+	}
+	return l
+}
+
+// cleanupContext is the context for the commands after and the cleanup: the
+// run's, or after a stop a fresh one with a short deadline, so a stop still
+// starts what was stopped and removes the snapshots.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Err() != nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
+	}
+	return context.WithCancel(ctx)
+}
+
+// runResticSteps runs backup between the commands before and after and the
+// LVM snapshots. backup gets the snapshots' mount folders.
+func (d *resticBackupDriver) runResticSteps(ctx context.Context, jobID string, s resticBackupSpec, logOut io.Writer, backup func(context.Context, []string) (string, error)) (string, error) {
+	if logOut == nil {
+		logOut = io.Discard
+	}
+	lvm := s.LVMSnapshots
+	if len(lvm) > 0 {
+		_, _ = fmt.Fprintln(logOut, "== Cleaning up what an earlier run may have left")
+		if err := d.host.ReleaseLVMSnapshots(ctx, jobID, lvm, logOut); err != nil {
+			return "", fmt.Errorf("couldn't clean up after an earlier run: %w. Nothing was backed up", err)
+		}
+	}
+	name := jobID
+	if d.store != nil {
+		if j, err := d.store.GetJob(ctx, jobID); err == nil && j.Name != "" {
+			name = j.Name
+		}
+	}
+	var runErr error
+	if len(s.Before) > 0 {
+		_, _ = fmt.Fprintln(logOut, "== Commands before the backup")
+		if err := d.host.RunBackupHooks(ctx, domain.BackupHooksRequest{JobID: jobID, JobName: name, Commands: s.Before}, logOut); err != nil {
+			runErr = fmt.Errorf("a command before the backup failed: %w. Nothing was backed up", err)
+		}
+	}
+	var dirs []string
+	if runErr == nil && len(lvm) > 0 {
+		_, _ = fmt.Fprintln(logOut, "== LVM snapshots")
+		var err error
+		if dirs, err = d.host.MountLVMSnapshots(ctx, jobID, lvm, logOut); err != nil {
+			runErr = fmt.Errorf("couldn't snapshot and mount an LVM volume: %w. Nothing was backed up", err)
+		}
+	}
+	sum := ""
+	if runErr == nil {
+		sum, runErr = backup(ctx, dirs)
+	}
+	cctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	if len(s.After) > 0 {
+		_, _ = fmt.Fprintln(logOut, "== Commands after the backup")
+		if err := d.host.RunBackupHooks(cctx, domain.BackupHooksRequest{JobID: jobID, JobName: name, Commands: s.After}, logOut); err != nil {
+			if runErr != nil {
+				runErr = fmt.Errorf("%w. The commands after the backup also failed: %v", runErr, err)
+			} else {
+				runErr = fmt.Errorf("a command after the backup failed: %w", err)
+			}
+		}
+	}
+	if len(lvm) > 0 {
+		_, _ = fmt.Fprintln(logOut, "== Removing the LVM snapshots")
+		if err := d.host.ReleaseLVMSnapshots(cctx, jobID, lvm, logOut); err != nil {
+			msg := fmt.Errorf("couldn't remove the LVM snapshots: %v. Remove them by hand, or the next run will try again", err)
+			if runErr != nil {
+				runErr = fmt.Errorf("%w. Also %v", runErr, msg)
+			} else {
+				runErr = msg
+			}
+		}
+	}
+	if runErr != nil {
+		return "", runErr
+	}
+	return sum, nil
+}

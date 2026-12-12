@@ -140,6 +140,12 @@ type resticBackupSpec struct {
 	Paths      []string `json:"paths,omitempty"`
 	KeepDaily  int      `json:"keepDaily,omitempty"`
 	KeepWeekly int      `json:"keepWeekly,omitempty"`
+	// Before and After are commands run as root before and after the
+	// backup; LVMSnapshots are thin LVM volumes backed up through a
+	// read-only snapshot (backup_hooks.go). Only an admin may set them.
+	Before       [][]string                 `json:"before,omitempty"`
+	After        [][]string                 `json:"after,omitempty"`
+	LVMSnapshots []domain.LVMSnapshotSource `json:"lvmSnapshots,omitempty"`
 }
 
 type resticBackupDriver struct {
@@ -155,13 +161,19 @@ func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
 		return err
 	}
 	hasShare, hasPaths := s.ShareID != "", len(s.Paths) > 0
-	if s.Repo == "" || hasShare == hasPaths {
-		return errors.New("backup.restic requires a repo and exactly one source: shareId or paths")
+	if s.Repo == "" || hasShare && hasPaths || !hasShare && !hasPaths && len(s.LVMSnapshots) == 0 {
+		return errors.New("backup.restic requires a repo and a source: shareId or paths, and/or lvmSnapshots")
 	}
 	for _, p := range s.Paths {
 		if err := domain.ValidateAbsPath(p); err != nil {
 			return err
 		}
+	}
+	if err := domain.ValidateBackupHooks(s.Before, s.After); err != nil {
+		return fmt.Errorf("backup.restic: %w", err)
+	}
+	if err := domain.ValidateLVMSnapshotSources(s.LVMSnapshots, s.Paths); err != nil {
+		return fmt.Errorf("backup.restic: %w", err)
 	}
 	return validateRepoSecretName("backup.restic", s.SecretName)
 }
@@ -199,18 +211,26 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			pw = string(b)
 		}
 	}
-	guard, err := checkSources(ctx, d.store, d.host, jobID, s.Paths, guardOptions{
-		role: "source", nothingDone: "Nothing was backed up and the repository was not changed.",
-	}, logOut)
-	if err != nil {
+	if err := domain.ValidateLVMSnapshotSources(s.LVMSnapshots, s.Paths); err != nil {
 		return "", err
 	}
-	sum, err := d.host.RunResticBackup(ctx, jobID, s.Repo, RepoCredentials(ctx, d.store, "restic", s.Repo, pw), s.Paths, s.KeepDaily, s.KeepWeekly, logOut)
-	if err != nil {
-		return "", err
-	}
-	guard.succeeded(ctx, logOut)
-	return sum, nil
+	return d.runResticSteps(ctx, jobID, s, logOut, func(ctx context.Context, snapDirs []string) (string, error) {
+		// The snapshots were just mounted by this run: only the folders
+		// are guarded.
+		guard, err := checkSources(ctx, d.store, d.host, jobID, s.Paths, guardOptions{
+			role: "source", nothingDone: "Nothing was backed up and the repository was not changed.",
+		}, logOut)
+		if err != nil {
+			return "", err
+		}
+		paths := append(append([]string(nil), s.Paths...), snapDirs...)
+		sum, err := d.host.RunResticBackup(ctx, jobID, s.Repo, RepoCredentials(ctx, d.store, "restic", s.Repo, pw), paths, s.KeepDaily, s.KeepWeekly, logOut)
+		if err != nil {
+			return "", err
+		}
+		guard.succeeded(ctx, logOut)
+		return sum, nil
+	})
 }
 
 // --- mirror.rclone: Scheduled Cloud Mirror with Max-Delete Guard ---

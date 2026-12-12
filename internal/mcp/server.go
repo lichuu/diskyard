@@ -796,6 +796,10 @@ func (s *Server) baseTools() []toolDef {
 					Enabled:  p.Enabled,
 					Spec:     specBytes,
 				}
+				caller, _ := principalFrom(ctx)
+				if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, caller.Can("admin")); err != nil {
+					return nil, err
+				}
 				if s.Jobs != nil {
 					if err := s.Jobs.ValidateJob(j); err != nil {
 						return nil, err
@@ -939,10 +943,12 @@ func (s *Server) baseTools() []toolDef {
 				} else if cur, err := s.Store.GetJob(ctx, p.ID); err == nil {
 					enabled = cur.Enabled
 				}
+				caller, _ := principalFrom(ctx)
 				return s.Jobs.UpdateJob(ctx, p.ID, jobs.JobChange{
 					Name: p.Name, Schedule: p.Schedule, Enabled: enabled, Spec: p.Spec,
 					Secret: p.Secret, ClearSecret: p.ClearSecret,
 					RepoCredentials: p.RepoCredentials, ClearRepoCredentials: p.ClearRepoCredentials,
+					Admin: caller.Can("admin"),
 				})
 			},
 		},
