@@ -17,7 +17,7 @@ Open [the console](http://127.0.0.1:8480) with password `dev-password`. The demo
 
 ## Install on a new Debian or Ubuntu server
 
-These commands build the default amd64 package. It creates the `_diskyard` account and installs two systemd units. Run the setup commands on the server.
+Build the amd64 package, install it on the server, then start the agent and set an admin password.
 
 ```bash
 make package
@@ -29,13 +29,50 @@ sudo systemctl enable --now diskyard-web
 sudo -u _diskyard /usr/local/bin/diskyard status
 ```
 
-To choose the first password in the browser, skip the `passwd` command and run `sudo -u _diskyard diskyard setup-code` after starting the web service. Enter the code in the console within one hour.
+`setup` adds an include line to Samba's `smb.conf`. The package creates the `_diskyard` account the web console runs as. It also installs two settings files, and upgrades keep your edits to them:
 
-`setup` adds an include to Samba's configuration. Check that the password command succeeds before starting the web service. The console listens on the server's loopback address. For remote access, run `ssh -L 8480:127.0.0.1:8480 user@server` on your workstation and open [localhost](http://127.0.0.1:8480).
+| File | What it sets | Apply a change with |
+| --- | --- | --- |
+| `/etc/diskyard/diskyard.env` | The console's listen address, HTTPS certificate and key, secure cookies and trusted proxies | `sudo systemctl restart diskyard-web` |
+| `/etc/diskyard/agent.json` | The folders shares and new pools may use (`shareRoots`, default `/srv` and `/mnt`) and the Samba and NFS files | `sudo systemctl restart diskyardd` |
 
-The privileged agent accepts requests over a local Unix socket and uses the network for remote operations. Its default share roots are `/srv` and `/mnt`. For custom paths, set `shareRoots`, `sambaMain`, `sambaInclude` or `nfsExports` in root-owned `/etc/diskyard/agent.json` before starting the agent. Match those paths to the server's configuration.
+`agent.json` must stay owned by root and writable by root only. Creating a share outside `shareRoots` fails with an error that names this file. If a setting is wrong, the service doesn't start, and `journalctl -u diskyard-web` (or `-u diskyardd`) names the setting and the file. A `--listen`, `--tls-cert`, `--tls-key`, `--secure-cookies` or `--trusted-proxies` flag added to `ExecStart` in a drop-in overrides the file.
 
-Removing or purging the Debian package stops and disables the services but retains `/var/lib/diskyard` (state, keys and migration rollback archives) and `/etc/diskyard` configuration. Delete those directories manually if you want to wipe a host.
+### First sign-in
+
+By default the console listens on `127.0.0.1:8480`, so only the server itself can reach it. From your workstation, run `ssh -L 8480:127.0.0.1:8480 you@server` and open <http://127.0.0.1:8480>. Sign in with the password you set with `passwd`.
+
+To choose the password in the browser, skip `passwd`. After starting the web service, run `sudo -u _diskyard diskyard setup-code` and enter the code within one hour.
+
+### HTTPS
+
+To serve HTTPS directly, for example with certbot's certificate on port 443, set these lines in `diskyard.env` and restart `diskyard-web`:
+
+```
+DISKYARD_LISTEN=0.0.0.0:443
+DISKYARD_TLS_CERT=/etc/letsencrypt/live/nas.example.com/fullchain.pem
+DISKYARD_TLS_KEY=/etc/letsencrypt/live/nas.example.com/privkey.pem
+```
+
+A key that only root can read is fine. Before the console starts, the unit copies the certificate and key, as root, to a folder only `_diskyard` can read. Sign-in cookies are always HTTPS-only. The console reads the certificate when it starts, so restart it after each renewal, for example with `certbot renew --deploy-hook "systemctl restart diskyard-web"`.
+
+The console never listens on every interface unless you name `0.0.0.0` or `[::]`. A listen address with no host, such as `:8480`, is refused.
+
+### Reverse proxy
+
+Leave the console on `127.0.0.1:8480` and point the proxy there, passing the `Host` header through. With Caddy:
+
+```
+nas.example.com {
+    reverse_proxy 127.0.0.1:8480
+}
+```
+
+Set `DISKYARD_TRUSTED_PROXIES=127.0.0.1,::1` so Diskyard takes the browser's address from `X-Forwarded-For`, and sign-in limits count each browser, not the proxy. It trusts that header only from the addresses listed. Caddy and Traefik set it by default; nginx needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+
+### Remove
+
+Removing the package stops and disables the services. `/var/lib/diskyard` (database, key and migration rollback archives) stays. `/etc/diskyard` stays too, but purging deletes the two settings files the package installed.
 
 ## Upgrade from V1
 
@@ -45,7 +82,9 @@ Removing or purging the Debian package stops and disables the services but retai
    sudo ./bin/diskyard migrate --dry-run
    ```
 
-   Compare the report against your shares, access rules, schedules and credentials. Resolve blockers and review skipped settings before continuing. For nonstandard locations, pass the same `--from` and `--config` options to both migration commands. Match any custom paths in the agent policy above.
+   Compare the report against your shares, access rules, schedules and credentials. Resolve blockers and review skipped settings before continuing. For nonstandard locations, pass the same `--from` and `--config` options to both migration commands.
+
+   The report also lists what goes outside the database. V1's `listen`, `tls_cert`, `tls_key`, `secure_cookies` and `trusted_proxies` go to `/etc/diskyard/diskyard.env`, so the console answers at V1's address. V1's `listen` of `:8480` becomes `0.0.0.0:8480`. V1's `share_roots` and Samba and NFS file paths go to `/etc/diskyard/agent.json`. Both files are written only when V1 differs from V2's defaults, and the rollback restores them.
 
 2. Wait for running jobs to finish. Stop V1 and any separately scheduled V1 tasks. Keep the web console offline during migration.
 
@@ -56,7 +95,7 @@ Removing or purging the Debian package stops and disables the services but retai
    sudo /usr/local/bin/diskyard migrate --apply
    ```
 
-   **Save the rollback directory printed by the command.** It contains sensitive files. This step can change live shares immediately. Check the host sync result separately from the database migration result. Stop here if the host failed to apply the configuration.
+   **Save the rollback directory printed by the command.** It contains sensitive files. This step can change live shares immediately. Check the host sync result separately from the database migration result. Stop here if the host failed to apply the configuration. If the migration wrote `agent.json`, it leaves the shares alone: run `sudo systemctl restart diskyardd`, and `diskyard-web` applies them when it starts in step 3.
 
 3. Set a new admin password because the V1 password hash cannot be reused. Check the Samba include and host state before opening the console.
 
@@ -81,8 +120,20 @@ sudo /usr/local/bin/diskyard migrate --rollback /path/to/v1-backup-directory
 
 Check the restored files and reload results. Reinstall the saved V1 package or binary and units, then re-enable `diskyard.service` and any tasks you stopped. Rollback restores configuration, not changes to user files or disks.
 
-## Recovery and testing
+## Back up Diskyard's own configuration
 
-The configuration export includes shares, schedules, routes, mounts and account links. It excludes stored secrets and file contents. Keep the export private, store credentials separately and maintain independent backups of your data.
+Diskyard keeps its state in `/var/lib/diskyard`. `diskyard.db` holds shares, jobs, accounts and alert routes. `master.key` decrypts the secrets stored in the database, so keep it with the database and as private. Your settings are in `/etc/diskyard`. Stop the console for a consistent copy:
+
+```bash
+sudo systemctl stop diskyard-web
+sudo tar -czf diskyard-backup.tgz /var/lib/diskyard/diskyard.db* /var/lib/diskyard/master.key /etc/diskyard
+sudo systemctl start diskyard-web
+```
+
+To restore, stop both services, put the files back with the same owners (`_diskyard` for `/var/lib/diskyard`, root for `/etc/diskyard`), and start them again.
+
+**Export Backup** on the System page (Configuration Backup & Recovery) downloads the shares, schedules, alert routes, mounts and account links as JSON, without stored secrets. Keep both private, and keep separate backups of your data.
+
+## Testing
 
 Run `make check` for the Go, UI and disposable Debian integration checks. The API reference is at `/api/docs` on a running server. Use `diskyard --help` for commands and `diskyard share create --help` for share previews.
