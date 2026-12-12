@@ -72,8 +72,7 @@ type mutableStorageHost struct {
 
 func newMutableHost() *mutableStorageHost {
 	m := driver.NewMock()
-	rep, _ := m.InspectStorage(context.Background())
-	return &mutableStorageHost{MockHost: m, report: rep}
+	return &mutableStorageHost{MockHost: m, report: healthyMockReport(m)}
 }
 
 func (h *mutableStorageHost) SetReport(rep domain.StorageReport) {

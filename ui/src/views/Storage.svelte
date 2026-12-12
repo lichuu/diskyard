@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import { sortReplacementCandidates } from '../lib/helpers';
+  import { diskHealthClass, diskHealthLabel, diskUsageLabel, fmtLastScrub, fmtPowerOn } from '../lib/disks';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
@@ -290,7 +291,7 @@
             <select bind:value={replaceNewDev} required>
               {#each availableDisks as d}
                 <option value={d.path}>
-                  {d.name} ({d.path}) — {fmtBytes(d.sizeBytes)}{d.model ? ` · ${d.model}` : ''} [{d.health}]
+                  {d.name} ({d.path}) — {fmtBytes(d.sizeBytes)}{d.model ? ` · ${d.model}` : ''}{d.serial ? ` · S/N ${d.serial}` : ''} [{diskHealthLabel(d)}]
                 </option>
               {/each}
             </select>
@@ -335,7 +336,7 @@
         <h2>Pools & Arrays</h2>
         <div class="table-wrap">
           <table class="cards">
-            <thead><tr><th>Pool</th><th>Kind</th><th>Layout</th><th>Usage</th><th>State</th><th></th></tr></thead>
+            <thead><tr><th>Pool</th><th>Kind</th><th>Layout</th><th>Usage</th><th>State</th><th>Last scrub</th><th></th></tr></thead>
             <tbody>
               {#each report.pools ?? [] as p}
                 <tr>
@@ -344,6 +345,7 @@
                   <td data-label="Layout">{p.layout || '—'}</td>
                   <td data-label="Usage">{fmtBytes(p.usedBytes)} / {fmtBytes(p.sizeBytes)}</td>
                   <td data-label="State"><span class="badge {p.state === 'online' ? 'ok' : 'bad'}">{p.state}</span></td>
+                  <td data-label="Last scrub" style="font-size: 12.5px;">{fmtLastScrub(p.lastScrub)}</td>
                   <td class="row actions">
                     {#if p.canSync}
                       <button class="btn primary sm" onclick={() => requestPlan('sync_array', p.kind, p.name, [])}>Sync</button>
@@ -391,7 +393,7 @@
         </div>
         <div class="table-wrap">
           <table class="cards">
-            <thead><tr><th></th><th>Device</th><th>Model</th><th>Size</th><th>Temp</th><th>Health</th><th>Usage</th><th></th></tr></thead>
+            <thead><tr><th></th><th>Device</th><th>Model</th><th>Size</th><th>Temp</th><th>Powered on</th><th>Health</th><th>Usage</th><th></th></tr></thead>
             <tbody>
               {#each report.disks ?? [] as d}
                 <tr>
@@ -400,12 +402,24 @@
                       <input type="checkbox" aria-label={`Select ${d.name}`} checked={selectedDevs.includes(d.path)} onchange={() => toggleDev(d.path)} />
                     {/if}
                   </td>
-                  <td><strong>{d.name}</strong><div class="muted" style="font-size:12px;"><code>{d.path}</code></div></td>
-                  <td data-label="Model">{d.model || '—'}</td>
+                  <td>
+                    <strong>{d.name}</strong>
+                    <div class="muted" style="font-size:12px;"><code>{d.path}</code></div>
+                    {#if d.byId}<div class="muted" style="font-size:12px; overflow-wrap:anywhere;"><code>{d.byId}</code></div>{/if}
+                  </td>
+                  <td data-label="Model">
+                    {d.model || '—'}
+                    {#if d.serial}<div class="muted" style="font-size:12px;">S/N {d.serial}</div>{/if}
+                  </td>
                   <td data-label="Size">{fmtBytes(d.sizeBytes)}</td>
                   <td data-label="Temp">{d.tempC != null ? `${d.tempC}°C` : '—'}</td>
-                  <td data-label="Health"><span class="badge {d.health === 'ok' ? 'ok' : 'warn'}">{d.health}</span></td>
-                  <td data-label="Usage">{d.inUseBy || 'Available'}</td>
+                  <td data-label="Powered on">{fmtPowerOn(d.powerHours)}</td>
+                  <td data-label="Health">
+                    <span class="badge {diskHealthClass(d.health)}">{diskHealthLabel(d)}</span>
+                    {#if d.healthNote}<div class="muted" style="font-size:12px;">{d.healthNote}</div>{/if}
+                    {#if d.lastSelfTest}<div class="muted" style="font-size:12px;">Last self-test: {d.lastSelfTest}</div>{/if}
+                  </td>
+                  <td data-label="Usage">{diskUsageLabel(d)}</td>
                   <td class="actions">
                     {#if d.available}
                       <button class="btn danger sm" onclick={() => requestPlan('wipe_disk', 'disk', '', [d.path])}>Wipe</button>

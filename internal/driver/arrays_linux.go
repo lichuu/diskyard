@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"diskyard/internal/domain"
 	"golang.org/x/sys/unix"
@@ -849,10 +850,12 @@ func inspectSnapRAIDPool(ctx context.Context, conf snapRAIDConf, env snapRAIDEnv
 }
 
 // inspectSnapRAIDAndMergerFS reads SnapRAID (/etc/snapraid.conf + stat/mount
-// checks, deliberately NOT running `snapraid status` during storage reads so
-// multi-GB content files are never loaded on UI polls) and mergerfs
-// (/proc/mounts + /etc/fstab fuse.mergerfs + unix.Statfs) arrays on Linux.
-func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.StorageReport) {
+// checks, plus the last `snapraid status` reading, which is refreshed in the
+// background at most every snapRAIDStatusMaxAge and never while a disk is
+// asleep, so multi-GB content files are never loaded on UI polls) and
+// mergerfs (/proc/mounts + /etc/fstab fuse.mergerfs + unix.Statfs) arrays on
+// Linux.
+func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.StorageReport, anyAsleep bool) {
 	// 1. SnapRAID (/etc/snapraid.conf)
 	if raw, err := os.ReadFile(snapRAIDConfPath); err == nil {
 		conf := parseSnapRAIDConf(string(raw))
@@ -861,6 +864,18 @@ func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.
 			stat:         os.Stat,
 			checkMounted: isSeparateMount,
 			hasTool:      hasSnapRAID,
+			runStatus: func(context.Context) (string, int, error) {
+				out, code, have := h.snapraid.status(time.Now(), !anyAsleep, func() (string, int, error) {
+					rctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+					defer cancel()
+					out, _, code, err := runLongTool(rctx, "snapraid", []string{"status"}, nil)
+					return out, code, err
+				}, nil)
+				if !have {
+					return "", 0, errors.New("no snapraid status reading yet")
+				}
+				return out, code, nil
+			},
 		})
 		if ok {
 			rep.Pools = append(rep.Pools, pool)
