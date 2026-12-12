@@ -28,6 +28,8 @@
   import { confirmAction, toast } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import StoragePlanModal from '../components/StoragePlanModal.svelte';
+  import StorageOperations from '../components/StorageOperations.svelte';
+  import { activityLabel } from '../lib/storageOps';
   import type { components } from '../lib/api.gen';
 
   type Report = components['schemas']['StorageReport'];
@@ -36,6 +38,7 @@
   type PoolMember = components['schemas']['PoolMember'];
   type Plan = components['schemas']['StoragePlan'];
   type RemoteMount = components['schemas']['RemoteMount'];
+  type StorageOp = components['schemas']['StorageOperation'];
 
   type PoolPanelAction =
     | 'add_disk'
@@ -79,7 +82,11 @@
   let mounts = $state<RemoteMount[]>([]);
   let plan = $state<Plan | null>(null);
   let planErr = $state('');
-  let execLog = $state('');
+  // Operations run in diskyardd; the page follows them while any runs.
+  let operations = $state<StorageOp[]>([]);
+  let planOp = $state<StorageOp | null>(null);
+  let planOpStopping = $state(false);
+  let anyRunning = $derived(operations.some((o) => o.status === 'running') || planOp?.status === 'running');
   let err = $state('');
   let msg = $state('');
 
@@ -233,8 +240,9 @@
     loading = true;
     if (!silent) err = '';
     try {
-      const [stRes, rmRes, sessRes] = await Promise.all([
+      const [stRes, , rmRes, sessRes] = await Promise.all([
         api.GET('/api/v1/storage'),
+        loadOperations(),
         api.GET('/api/v1/remotes'),
         session ? Promise.resolve({ data: session, error: undefined }) : api.GET('/api/v1/session'),
       ]);
@@ -248,6 +256,40 @@
       if (rmRes.data) mounts = rmRes.data.mounts ?? [];
     } finally {
       loading = false;
+    }
+  }
+
+  async function loadOperations() {
+    const res = await api.GET('/api/v1/storage/operations');
+    if (!res.data) return;
+    const before = new Map(operations.map((o) => [o.id, o.status]));
+    operations = res.data.operations ?? [];
+    if (planOp) {
+      const one = await api.GET('/api/v1/storage/operations/{id}', { params: { path: { id: planOp.id } } });
+      if (one.data && planOp && one.data.id === planOp.id) planOp = one.data;
+    }
+    // An operation that just ended changed the disks or pools.
+    if (operations.some((o) => before.get(o.id) === 'running' && o.status !== 'running')) {
+      void load(true);
+    }
+  }
+
+  $effect(() => {
+    if (!anyRunning) return;
+    const timer = setInterval(() => void loadOperations(), 2000);
+    return () => clearInterval(timer);
+  });
+
+  async function stopPlanOp() {
+    if (!planOp || planOpStopping) return;
+    planOpStopping = true;
+    try {
+      const res = await api.POST('/api/v1/storage/operations/{id}/stop', { params: { path: { id: planOp.id } } });
+      if (res.error) toast.err(apiErr(res.error));
+      else planOp = res.data;
+      await loadOperations();
+    } finally {
+      planOpStopping = false;
     }
   }
 
@@ -492,13 +534,14 @@
         toast.err(message);
         return;
       }
-      execLog = res.data.log;
-      plan = null;
+      // The dialog stays open and follows the operation; it runs on the
+      // server whatever happens to this page.
+      planOp = res.data.operation;
       activePoolAction = null;
       selectedDevs = [];
       createParityDevs = [];
       importPoolName = '';
-      toast.ok(`Executed storage plan: ${currentPlan.summary}`);
+      toast.ok(`Started: ${currentPlan.summary}`);
       await load(false);
     } finally {
       executingBusy = false;
@@ -634,15 +677,7 @@
     </div>
   {/if}
 
-  {#if execLog}
-    <div class="card" style="margin-bottom: 16px;">
-      <div class="between" style="margin-bottom: 8px;">
-        <h2 style="margin: 0;">Execution Log</h2>
-        <button class="btn sm" type="button" onclick={() => (execLog = '')}>Dismiss</button>
-      </div>
-      <pre class="exec-log">{execLog}</pre>
-    </div>
-  {/if}
+  <StorageOperations {operations} readOnly={isReadOnly} onChanged={() => void loadOperations()} />
 
   {#if !isReadOnly && importOpen}
     <form class="card stack action-panel" onsubmit={submitImportPool} use:trackDirty={{ id: 'storage-import-pool', label: 'the pool import' }}>
@@ -1100,6 +1135,9 @@
                     <span class="badge {p.state === 'online' ? 'ok' : p.state === 'degraded' || p.state === 'scrubbing' ? 'warn' : 'bad'}">
                       {p.state}
                     </span>
+                    {#if p.activity}
+                      <div class="pool-activity">{activityLabel(p.activity)}</div>
+                    {/if}
                   </td>
                   <td data-label="Last scrub" style="font-size: 12.5px;">{fmtLastScrub(p.lastScrub)}</td>
                   {#if !isReadOnly}
@@ -1543,9 +1581,13 @@
   busy={executingBusy}
   error={planErr}
   onExecute={executePlan}
+  operation={planOp}
+  onStop={stopPlanOp}
+  stopping={planOpStopping}
   onClose={() => {
     if (!executingBusy) {
       plan = null;
+      planOp = null;
       planErr = '';
     }
   }}
@@ -1602,8 +1644,10 @@
     margin: 6px 0 0;
     padding-left: 18px;
   }
-  .exec-log {
-    white-space: pre-wrap;
+  .pool-activity {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--warn);
     overflow-wrap: anywhere;
   }
   @media (max-width: 960px) {

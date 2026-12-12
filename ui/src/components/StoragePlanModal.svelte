@@ -7,6 +7,8 @@
     planRequiresTypedPhrase,
     type StoragePlanLike,
   } from '../lib/storage';
+  import type { StorageOperationLike } from '../lib/storageOps';
+  import StorageOperationView from './StorageOperationView.svelte';
 
   interface Props {
     plan: StoragePlanLike | null;
@@ -14,6 +16,10 @@
     error?: string;
     onExecute: (confirmPhrase: string) => void | Promise<void>;
     onClose: () => void;
+    /** The operation the confirmed plan started: the dialog then follows it. */
+    operation?: (StorageOperationLike & { log?: string | null }) | null;
+    onStop?: () => void | Promise<void>;
+    stopping?: boolean;
   }
 
   let {
@@ -22,6 +28,9 @@
     error = '',
     onExecute,
     onClose,
+    operation = null,
+    onStop,
+    stopping = false,
   }: Props = $props();
 
   let confirmInput = $state('');
@@ -78,7 +87,7 @@
   });
 
   function onKeydown(e: KeyboardEvent) {
-    if (!plan || busy) return;
+    if (!plan || (busy && !operation)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
@@ -99,8 +108,34 @@
   <div
     class="modal-backdrop"
     role="presentation"
-    onclick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
+    onclick={(e) => { if (e.target === e.currentTarget && (!busy || operation)) onClose(); }}
   >
+    {#if operation}
+      <div
+        class="modal-card storage-plan-modal stack"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="storage-op-title"
+      >
+        <h2 id="storage-op-title" style="margin: 0;">
+          {operation.status === 'running' ? 'Running on the server' : 'Storage operation ended'}
+        </h2>
+        <StorageOperationView op={operation} showLog={true} />
+        {#if operation.status === 'running'}
+          <div class="muted" style="font-size: 12.5px;">
+            You can close this dialog or the browser: the operation goes on, and the Storage page shows how far it has got.
+          </div>
+        {/if}
+        <div class="row plan-actions">
+          {#if operation.status === 'running' && onStop}
+            <button type="button" class="btn danger" disabled={stopping} onclick={() => onStop?.()}>
+              {stopping ? 'Stopping…' : 'Stop'}
+            </button>
+          {/if}
+          <button bind:this={cancelBtn} type="button" class="btn primary" onclick={onClose}>Close</button>
+        </div>
+      </div>
+    {:else}
     <form
       class="modal-card storage-plan-modal stack"
       role={plan.destructive ? 'alertdialog' : 'dialog'}
@@ -227,6 +262,7 @@
         </button>
       </div>
     </form>
+    {/if}
   </div>
 {/if}
 
