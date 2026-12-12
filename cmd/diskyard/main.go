@@ -27,6 +27,7 @@ import (
 	"diskyard/internal/jobs"
 	"diskyard/internal/mcp"
 	"diskyard/internal/metrics"
+	"diskyard/internal/migrate"
 	"diskyard/internal/store"
 	"diskyard/internal/web"
 
@@ -224,7 +225,7 @@ func main() {
 		},
 	}
 
-	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCmd, statusCmd)
+	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCmd, statusCmd, newMigrateCmd(&dbPath, &keyPath, &socketPath))
 	registerOperationalCommands(root, cliOpener{
 		openStore: func() (*store.Store, error) { return store.Open(dbPath, keyPath) },
 		openAll:   openAll,
@@ -364,10 +365,65 @@ func reconcileRemoteMount(ctx context.Context, st *store.Store, host driver.Host
 // The agent may not be up yet, or may be restarting. A failed attempt is
 // logged and tried again (see keepTrying) until one works or the server
 // stops.
+type shareStatusHost interface {
+	Status(context.Context, domain.SystemConfig, []domain.Share) (domain.HostStatus, error)
+}
+
 func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost) {
+	// Guard safe first startup: if the V2 database has 0 shares and has never
+	// been initialized, refuse to overwrite pre-existing Samba/NFS configs or
+	// unmigrated V1 state files on the host.
+	shares, listErr := st.ListShares(ctx)
+	initialized, initErr := st.IsSharesInitialized(ctx)
+	if listErr == nil && initErr == nil && len(shares) == 0 && !initialized {
+		cfg, cfgErr := st.GetConfig(ctx)
+		if cfgErr != nil {
+			log.Printf("warn: skipping startup share reconciliation on uninitialized database: read config: %v", cfgErr)
+			return
+		}
+		if hasExisting, found := migrate.HasExistingHostShares(
+			cfg.SambaInclude,
+			cfg.NFSExports,
+			filepath.Join(migrate.DefaultV1Dir, "state.json"),
+			filepath.Join(migrate.DefaultV1Dir, "settings.json"),
+			filepath.Join(migrate.DefaultV1Dir, "config.json"),
+			migrate.DefaultV1ConfigPath,
+		); hasExisting {
+			log.Printf("warn: refusing to overwrite existing host share/V1 configuration on uninitialized database (found: %s); run 'diskyard migrate --dry-run' and 'diskyard migrate --apply' or import existing shares first", strings.Join(found, "; "))
+			return
+		}
+	}
+
 	keepTrying(ctx, func(attempt int, retryIn time.Duration) bool {
+		// Re-check uninitialized empty DB against privileged host status before applying.
+		if sh, ok := host.(shareStatusHost); ok {
+			curShares, sErr := st.ListShares(ctx)
+			curInit, iErr := st.IsSharesInitialized(ctx)
+			if sErr == nil && iErr == nil && len(curShares) == 0 && !curInit {
+				cfg, cErr := st.GetConfig(ctx)
+				if cErr != nil {
+					log.Printf("warn: skipping startup share reconciliation on uninitialized database: read config: %v", cErr)
+					return true
+				}
+				hs, stErr := sh.Status(ctx, cfg, nil)
+				if stErr != nil {
+					if ctx.Err() == nil {
+						log.Printf("warn: waiting for host agent before initial share reconciliation (attempt %d): %v; trying again in %s", attempt, stErr, retryIn)
+					}
+					return false
+				}
+				if !hs.InSync {
+					log.Printf("warn: refusing to overwrite existing host Samba/NFS share configuration on uninitialized database; run 'diskyard migrate --dry-run' and 'diskyard migrate --apply' or import existing shares first")
+					return true
+				}
+			}
+		}
+
 		res, err := st.ApplyShares(ctx, host)
 		if err == nil {
+			if err := st.MarkSharesInitialized(ctx); err != nil {
+				log.Printf("warn: mark shares initialized: %v", err)
+			}
 			log.Printf("shares on the host are in line with the database (attempt %d)", attempt)
 			for _, w := range res.Warnings {
 				log.Printf("warn: applying shares at startup: %s", w)
