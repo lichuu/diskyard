@@ -111,6 +111,9 @@ check "create a folder" api POST /api/v1/folders '{"path":"/srv/docs","owner":"a
 check "folder owner and mode" test "$(stat -c '%U %a' /srv/docs)" = "alice 2770"
 check "set an ACL" api PUT /api/v1/folders/perms '{"path":"/srv/docs","acl":[{"kind":"user","name":"alice","perm":"rwx"}],"recursive":false}'
 check "the ACL is on disk" bash -c 'getfacl -p /srv/docs | grep -q "^user:alice:rwx"'
+check "create a folder below the first level" api POST /api/v1/folders '{"path":"/srv/docs/scans","owner":"alice","mode":"2770"}'
+check "the folder list shows one level and browses deeper" bash -c 'api GET /api/v1/folders | jq -e "[.folders[].path] | index(\"/srv/docs\") and (index(\"/srv/docs/scans\") | not)" && api GET "/api/v1/folders?path=/srv/docs" | jq -e "[.folders[].path] == [\"/srv/docs/scans\"]"'
+refuse "browsing outside the share roots is refused" api GET "/api/v1/folders?path=/etc"
 DOCS='{"name":"docs","path":"/srv/docs","smb":{"enabled":true,"browseable":true,"access":"private","users":{"alice":"rw"},"recycleBin":true,"recycleRetentionDays":14,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":false}}'
 check "create a private share" api POST /api/v1/shares "$DOCS"
 check "Samba accepts the generated file" testparm -s /etc/samba/diskyard.conf
