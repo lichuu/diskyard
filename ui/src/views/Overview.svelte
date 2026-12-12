@@ -1,12 +1,15 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import { svgPoints, latestMetricVal } from '../lib/helpers';
+  import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
   type Overview = components['schemas']['OverviewOutBody'];
   type MetricsHistory = components['schemas']['MetricsHistory'];
-  type MetricPoint = components['schemas']['MetricPoint'];
   type ConnectedClient = components['schemas']['ConnectedClient'];
+
+  let { liveTick = 0 }: { liveTick?: number } = $props();
 
   let data = $state<Overview | null>(null);
   let metrics = $state<MetricsHistory | null>(null);
@@ -21,55 +24,65 @@
     { key: 'net_mbps', label: 'Network Throughput', unit: 'MB/s', color: '#a78bfa' },
   ];
 
-  export async function load() {
-    error = '';
+  export async function load(silent = false) {
+    if (!silent) error = '';
     const [stRes, mRes, cRes] = await Promise.all([
       api.GET('/api/v1/status'),
       api.GET('/api/v1/metrics/history', { params: { query: { range } } }),
       api.GET('/api/v1/clients'),
     ]);
-    if (stRes.error) error = apiErr(stRes.error);
-    else data = stRes.data;
+    if (stRes.error) {
+      if (!silent) error = apiErr(stRes.error);
+    } else {
+      data = stRes.data;
+    }
     if (mRes.data) metrics = mRes.data;
     if (cRes.data) clients = cRes.data.clients ?? [];
   }
 
   async function disconnectShare(share: string) {
+    const ok = await confirmAction({
+      title: `Disconnect clients on "${share}"?`,
+      message: `Active SMB sessions connected to "${share}" will be closed immediately.`,
+      confirmLabel: 'Disconnect',
+      danger: true,
+    });
+    if (!ok) return;
     const res = await api.POST('/api/v1/shares/{name}/disconnect', { params: { path: { name: share } } });
-    if (res.error) error = apiErr(res.error);
-    else await load();
+    if (res.error) {
+      error = apiErr(res.error);
+      toast.err(error);
+    } else {
+      toast.ok(`Disconnected SMB clients from "${share}".`);
+      await load();
+    }
   }
 
-  function svgPoints(pts: MetricPoint[] | null | undefined): string {
-    if (!pts || pts.length < 2) return '';
-    const maxV = Math.max(1, ...pts.map((p) => p.max || p.mean));
-    return pts
-      .map((p, i) => {
-        const x = (i / (pts.length - 1)) * 260;
-        const y = 64 - (p.mean / maxV) * 56;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-  }
-
-  function latestVal(pts: MetricPoint[] | null | undefined, unit: string): string {
-    if (!pts || pts.length === 0) return '—';
-    return `${pts[pts.length - 1].mean.toFixed(1)} ${unit}`;
-  }
-
-  onMount(load);
+  let seenTick = -1;
+  $effect(() => {
+    const tick = liveTick;
+    if (seenTick === -1) {
+      seenTick = tick;
+      untrack(() => void load(false));
+      return;
+    }
+    if (tick !== seenTick) {
+      seenTick = tick;
+      untrack(() => void load(true));
+    }
+  });
 </script>
 
 <div class="between" style="margin-bottom: 16px;">
   <h1 style="margin: 0;">Overview</h1>
   <div class="row">
-    <select style="width: 90px;" bind:value={range} onchange={load}>
+    <select style="width: 90px;" bind:value={range} onchange={() => load(false)}>
       <option value="1h">1h</option>
       <option value="24h">24h</option>
       <option value="7d">7d</option>
       <option value="30d">30d</option>
     </select>
-    <button class="btn sm" onclick={load}>Refresh</button>
+    <button class="btn sm" onclick={() => load(false)}>Refresh</button>
   </div>
 </div>
 
@@ -105,14 +118,15 @@
     <div class="grid-4" style="margin-bottom: 20px;">
       {#each charts as ch}
         {@const pts = metrics.series?.[ch.key]}
+        {@const poly = svgPoints(pts)}
         <div class="card">
           <div class="between" style="margin-bottom: 6px;">
             <span class="muted" style="font-size: 12px;">{ch.label}</span>
-            <strong>{latestVal(pts, ch.unit)}</strong>
+            <strong>{latestMetricVal(pts, ch.unit)}</strong>
           </div>
           <svg viewBox="0 0 260 68" style="width: 100%; height: 68px; display: block;">
-            {#if svgPoints(pts)}
-              <polyline fill="none" stroke={ch.color} stroke-width="2" points={svgPoints(pts)} />
+            {#if poly}
+              <polyline fill="none" stroke={ch.color} stroke-width="2" points={poly} />
             {/if}
           </svg>
         </div>

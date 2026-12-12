@@ -7,7 +7,8 @@
     "gen": "openapi-typescript openapi.json -o src/lib/api.gen.ts",
     "dev": "vite",
     "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json"
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "openapi-fetch": "^0.13.8"

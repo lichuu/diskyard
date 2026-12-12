@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { api, apiErr, fmtBytes } from '../lib/client';
+  import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
 
   type Report = components['schemas']['StorageReport'];
   type Plan = components['schemas']['StoragePlan'];
   type RemoteMount = components['schemas']['RemoteMount'];
+
+  let { liveTick = 0, liveTopic = '' }: { liveTick?: number; liveTopic?: string } = $props();
 
   let subtab = $state<'pools' | 'remotes'>('pools');
   let report = $state<Report | null>(null);
@@ -30,14 +33,17 @@
   let rmUser = $state('');
   let rmPass = $state('');
 
-  async function load() {
-    err = '';
+  async function load(silent = false) {
+    if (!silent) err = '';
     const [stRes, rmRes] = await Promise.all([
       api.GET('/api/v1/storage'),
       api.GET('/api/v1/remotes'),
     ]);
-    if (stRes.error) err = apiErr(stRes.error);
-    else report = stRes.data;
+    if (stRes.error) {
+      if (!silent) err = apiErr(stRes.error);
+    } else {
+      report = stRes.data;
+    }
     if (rmRes.data) mounts = rmRes.data.mounts ?? [];
   }
 
@@ -53,23 +59,30 @@
     const res = await api.POST('/api/v1/storage/plan', {
       body: { action, kind, pool, layout: poolLayout, devices, targetMember: targetMember || undefined },
     });
-    if (res.error) err = apiErr(res.error);
-    else plan = res.data;
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      plan = res.data;
+    }
   }
 
   async function executePlan() {
     if (!plan) return;
     err = '';
+    const summary = plan.summary;
     const res = await api.POST('/api/v1/storage/execute', {
       body: { planId: plan.planId, confirmPhrase: confirmInput.trim() },
     });
     if (res.error) {
       err = apiErr(res.error);
+      toast.err(err);
       return;
     }
     execLog = res.data.log;
     plan = null;
     selectedDevs = [];
+    toast.ok(`Executed storage plan: ${summary}`);
     await load();
   }
 
@@ -83,26 +96,58 @@
         password: rmPass || undefined,
       },
     });
-    if (res.error) err = apiErr(res.error);
-    else {
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
       msg = `Mounted ${rmSource} at ${rmPoint}.`;
+      toast.ok(msg);
       rmPass = '';
       await load();
     }
   }
 
-  async function deleteRemoteMount(id: string) {
-    const res = await api.DELETE('/api/v1/remotes/{id}', { params: { path: { id } } });
-    if (res.error) err = apiErr(res.error);
-    else await load();
+  async function deleteRemoteMount(m: RemoteMount) {
+    if (!m.id) return;
+    const ok = await confirmAction({
+      title: `Remove remote mount "${m.name}"?`,
+      message: `Unmount ${m.mountpoint} (${m.source}) and remove its saved configuration?`,
+      confirmLabel: 'Remove Mount',
+      danger: true,
+    });
+    if (!ok) return;
+    const res = await api.DELETE('/api/v1/remotes/{id}', { params: { path: { id: m.id } } });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else {
+      toast.ok(`Removed remote mount "${m.name}".`);
+      await load();
+    }
   }
 
-  onMount(load);
+  // Non-destructive live refresh: never clobbers open Storage Plan modal, confirmInput, or form fields.
+  let seenTick = -1;
+  $effect(() => {
+    const tick = liveTick;
+    const topic = liveTopic;
+    if (seenTick === -1) {
+      seenTick = tick;
+      untrack(() => void load(false));
+      return;
+    }
+    if (tick !== seenTick) {
+      seenTick = tick;
+      if (!topic || topic === 'storage' || topic === 'config') {
+        untrack(() => void load(true));
+      }
+    }
+  });
 </script>
 
 <div class="between" style="margin-bottom: 12px;">
   <h1 style="margin: 0;">Storage & Mounts</h1>
-  <button class="btn sm" onclick={load}>Rescan</button>
+  <button class="btn sm" onclick={() => load(false)}>Rescan</button>
 </div>
 
 <div class="subtabs">
@@ -116,7 +161,10 @@
 {#if subtab === 'pools'}
   {#if execLog}
     <div class="card" style="margin-bottom: 16px;">
-      <h2>Execution Log</h2>
+      <div class="between" style="margin-bottom: 8px;">
+        <h2 style="margin: 0;">Execution Log</h2>
+        <button class="btn sm" type="button" onclick={() => (execLog = '')}>Dismiss</button>
+      </div>
       <pre>{execLog}</pre>
     </div>
   {/if}
@@ -238,7 +286,7 @@
               <td><code>{m.source}</code></td>
               <td><code>{m.mountpoint}</code></td>
               <td><span class="badge {m.mounted ? 'ok' : 'bad'}">{m.status || (m.mounted ? 'mounted' : 'disconnected')}</span></td>
-              <td style="text-align:right;"><button class="btn danger sm" onclick={() => m.id && deleteRemoteMount(m.id)}>Remove</button></td>
+              <td style="text-align:right;"><button class="btn danger sm" onclick={() => deleteRemoteMount(m)}>Remove</button></td>
             </tr>
           {/each}
         </tbody>
