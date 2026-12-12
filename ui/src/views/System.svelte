@@ -19,6 +19,7 @@
     sendTestPush,
   } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import AccountsAccessPanel from '../components/AccountsAccessPanel.svelte';
   import type { components } from '../lib/api.gen';
 
   type Config = components['schemas']['SystemConfig'];
@@ -26,10 +27,18 @@
   type AuditEntry = components['schemas']['AuditEntry'];
   type ActiveAlert = components['schemas']['ActiveAlert'];
   type AlertRoute = components['schemas']['AlertRoute'];
+  type SessionInfo = components['schemas']['SessionInfo'];
 
-  let { liveTick = 0, liveTopic = '' }: { liveTick?: number; liveTopic?: string } = $props();
+  let { liveTick, liveTopic, session, refreshSession }: {
+    liveTick: number;
+    liveTopic: string;
+    session: SessionInfo;
+    refreshSession: () => Promise<void>;
+  } = $props();
+  const admin = $derived(session.role === 'admin');
 
-  let subtab = $state<'config' | 'alerts' | 'keys' | 'audit'>('config');
+  let subtab = $state<'config' | 'access' | 'alerts' | 'keys' | 'audit'>(untrack(() => admin ? 'config' : 'access'));
+  let accessRefreshSignal = $state(0);
   let cfg = $state<Config | null>(null);
   let configDirty = $state(false);
   let shareRootsText = $state('');
@@ -240,7 +249,7 @@
     const [cRes, alRes, kRes, aRes] = await Promise.all([
       api.GET('/api/v1/config'),
       api.GET('/api/v1/alerts'),
-      api.GET('/api/v1/keys'),
+      admin ? api.GET('/api/v1/keys') : null,
       api.GET('/api/v1/audit', { params: { query: { limit: 100 } } }),
     ]);
     if (cRes.data && (!silent || !configDirty)) {
@@ -252,8 +261,9 @@
       activeAlerts = alRes.data.active ?? [];
       alertRoutes = alRes.data.routes ?? [];
     }
-    if (kRes.data) keys = kRes.data.keys ?? [];
+    if (kRes?.data) keys = kRes.data.keys ?? [];
     if (aRes.data) audit = aRes.data.entries ?? [];
+    if (!silent) accessRefreshSignal += 1;
   }
 
   async function saveConfig(e: SubmitEvent) {
@@ -513,9 +523,10 @@
 </div>
 
 <div class="subtabs">
-  <button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => (subtab = 'config')}>General</button>
+  {#if admin}<button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => (subtab = 'config')}>General</button>{/if}
+  <button class="subtab {subtab === 'access' ? 'active' : ''}" onclick={() => (subtab = 'access')}>Access</button>
   <button class="subtab {subtab === 'alerts' ? 'active' : ''}" onclick={() => (subtab = 'alerts')}>Alerts ({activeAlerts.length})</button>
-  <button class="subtab {subtab === 'keys' ? 'active' : ''}" onclick={() => (subtab = 'keys')}>API Keys & MCP ({keys.length})</button>
+  {#if admin}<button class="subtab {subtab === 'keys' ? 'active' : ''}" onclick={() => (subtab = 'keys')}>API Keys & MCP ({keys.length})</button>{/if}
   <button class="subtab {subtab === 'audit' ? 'active' : ''}" onclick={() => (subtab = 'audit')}>Audit Log ({audit.length})</button>
 </div>
 
@@ -659,6 +670,13 @@
       </div>
     </div>
   </div>
+{:else if subtab === 'access'}
+  <AccountsAccessPanel
+    {session}
+    hasSSOAdminRule={Boolean(cfg?.oidc?.enabled && oidcRuleCounts.admin > 0)}
+    refreshSignal={accessRefreshSignal}
+    onSessionMayHaveChanged={refreshSession}
+  />
 {:else if subtab === 'alerts'}
   <div class="stack">
     <div class="card">
@@ -723,6 +741,7 @@
         <div class="muted" style="font-size: 12.5px;">{pushNote}</div>
       {/if}
     </div>
+    {#if admin}
     <div class="grid-2">
       <div class="card">
         <h2>Notification Destinations</h2>
@@ -777,6 +796,7 @@
         <div><button class="btn primary" type="submit">Save Destination</button></div>
       </form>
     </div>
+    {/if}
   </div>
 {:else if subtab === 'keys'}
   {#if mintedToken}

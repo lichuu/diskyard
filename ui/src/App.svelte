@@ -14,7 +14,7 @@
     isReadOnlySession,
     type SessionLike,
   } from './lib/access';
-  import { toast } from './lib/ui.svelte';
+  import { dismissToast, resolveConfirm, toast, uiState } from './lib/ui.svelte';
   import Overview from './views/Overview.svelte';
   import Shares from './views/Shares.svelte';
   import Storage from './views/Storage.svelte';
@@ -152,7 +152,8 @@
     const res = await api.GET('/api/v1/session');
     if (res.data) {
       session = res.data;
-      if (session.authenticated) {
+      if (!session.authenticated) resetSessionUI();
+      else {
         if (isMemberSelfService(session)) {
           await loadMemberAccount();
         } else {
@@ -225,7 +226,7 @@
     }
   }
 
-  async function signOut() {
+  function resetSessionUI() {
     es?.close();
     es = null;
     sseConnected = false;
@@ -240,6 +241,13 @@
     memberMsg = '';
     memberPass = '';
     memberPassConfirm = '';
+    section = 'overview';
+    pendingNewShare = false;
+    resolveConfirm(false);
+    for (const item of uiState.toasts) dismissToast(item.id);
+  }
+
+  async function signOut() {
     await api.POST('/api/v1/auth/logout');
     await checkSession();
   }
@@ -527,12 +535,12 @@
       {:else if section === 'protection'}
         <Protection {liveTick} {liveTopic} />
       {:else}
-        <System {liveTick} {liveTopic} />
+        <System {liveTick} {liveTopic} {session} refreshSession={checkSession} />
       {/if}
     </main>
   </div>
 
-  <Palette bind:open={paletteOpen} items={paletteItems} />
+  <Palette bind:open={paletteOpen} items={isReadOnlySession(session) ? paletteItems.filter(item => item.id !== 'action-new-share') : paletteItems} />
   <ConfirmDialog />
   <Toasts />
 {/if}
