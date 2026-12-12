@@ -602,7 +602,6 @@ tank /mnt/pool fuse.mergerfs rw,relatime,allow_other 0 0
 	}
 }
 
-
 func TestLinuxHostPlanStorageOpSnapRAIDRefusesWhenUnavailable(t *testing.T) {
 	t.Parallel()
 
@@ -618,4 +617,3 @@ func TestLinuxHostPlanStorageOpSnapRAIDRefusesWhenUnavailable(t *testing.T) {
 		t.Fatal("expected PlanStorageOp(sync_array) to refuse when snapraid or config/disks are unavailable")
 	}
 }
-

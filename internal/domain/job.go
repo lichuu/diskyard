@@ -149,8 +149,8 @@ type SessionInfo struct {
 	OIDCEnabled   bool   `json:"oidcEnabled"`
 	OIDCName      string `json:"oidcName,omitempty"`
 	// PasswordDisabled: single sign-on is the only way in.
-	PasswordDisabled bool `json:"passwordDisabled,omitempty"`
-	SetupRequired    bool `json:"setupRequired"`
-	Mode          string `json:"mode"` // linux | mock
-	Version       string `json:"version"`
+	PasswordDisabled bool   `json:"passwordDisabled,omitempty"`
+	SetupRequired    bool   `json:"setupRequired"`
+	Mode             string `json:"mode"` // linux | mock
+	Version          string `json:"version"`
 }

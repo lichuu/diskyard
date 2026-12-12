@@ -53,12 +53,12 @@ type nameOnlyReq struct {
 	Name string `json:"name"`
 }
 type resticBackupReq struct {
-	JobID      string   `json:"jobId,omitempty"`
+	JobID      string                 `json:"jobId,omitempty"`
 	Repo       string                 `json:"repo"`
 	Creds      domain.RepoCredentials `json:"creds"`
 	Paths      []string               `json:"paths"`
-	KeepDaily  int      `json:"keepDaily"`
-	KeepWeekly int      `json:"keepWeekly"`
+	KeepDaily  int                    `json:"keepDaily"`
+	KeepWeekly int                    `json:"keepWeekly"`
 }
 type resticRestoreReq struct {
 	Req   domain.BackupRestoreRequest `json:"req"`

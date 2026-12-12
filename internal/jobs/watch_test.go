@@ -458,9 +458,9 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 				return nil, nil
 			}}
 		for spec, want := range map[string]string{
-			`{"tool":"restic","repo":"/mnt/no-password"}`:                                           "repository password not set",
-			`{"tool":"restic","repo":"b2:bucket:nas","secretName":"job:watch1:secret"}`:            "Application key ID (keyID), Application key not set",
-			`{"tool":"restic","repo":"s3:other.example.com/x","secretName":"job:watch1:secret"}`:   "Access key ID, Secret access key not set",
+			`{"tool":"restic","repo":"/mnt/no-password"}`:                                        "repository password not set",
+			`{"tool":"restic","repo":"b2:bucket:nas","secretName":"job:watch1:secret"}`:          "Application key ID (keyID), Application key not set",
+			`{"tool":"restic","repo":"s3:other.example.com/x","secretName":"job:watch1:secret"}`: "Access key ID, Secret access key not set",
 		} {
 			if _, err := drv.Run(ctx, "watch1", json.RawMessage(spec), io.Discard); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s: err=%v, want %q", spec, err, want)

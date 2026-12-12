@@ -337,4 +337,3 @@ ORDER BY h.id DESC`)
 	}
 	return out, rows.Err()
 }
-

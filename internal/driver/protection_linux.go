@@ -749,16 +749,16 @@ func (h *LinuxHost) ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote,
 }
 
 var (
-	sshUserRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
-	sshHostLabelRe  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
-	zfsDatasetRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
-	smbSourceRe     = regexp.MustCompile(`^//[A-Za-z0-9._:\[\]-]+/[^\s\x00-\x1f]+$`)
-	nfsSourceRe     = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]+:/[^\s\x00-\x1f]*$`)
-	mountVersRe     = regexp.MustCompile(`^(2\.0|2\.1|3|3\.0|3\.11|4|4\.0|4\.1|4\.2)$`)
-	mountDigitsRe   = regexp.MustCompile(`^[0-9]{1,9}$`)
-	mountIDRe       = regexp.MustCompile(`^[0-9]{1,7}$`)
-	mountModeRe     = regexp.MustCompile(`^0[0-7]{3}$`)
-	mountDomainRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
+	sshUserRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
+	sshHostLabelRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+	zfsDatasetRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
+	smbSourceRe    = regexp.MustCompile(`^//[A-Za-z0-9._:\[\]-]+/[^\s\x00-\x1f]+$`)
+	nfsSourceRe    = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]+:/[^\s\x00-\x1f]*$`)
+	mountVersRe    = regexp.MustCompile(`^(2\.0|2\.1|3|3\.0|3\.11|4|4\.0|4\.1|4\.2)$`)
+	mountDigitsRe  = regexp.MustCompile(`^[0-9]{1,9}$`)
+	mountIDRe      = regexp.MustCompile(`^[0-9]{1,7}$`)
+	mountModeRe    = regexp.MustCompile(`^0[0-7]{3}$`)
+	mountDomainRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
 	safeMountFlags = map[string]bool{
 		"ro": true, "rw": true, "soft": true, "hard": true,
 		"noatime": true, "nodiratime": true, "relatime": true,

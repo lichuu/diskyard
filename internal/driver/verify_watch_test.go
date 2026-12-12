@@ -142,10 +142,22 @@ func TestVerifyResticBackupRejectsBadInput(t *testing.T) {
 	h := NewLinux()
 	ctx := context.Background()
 	for name, call := range map[string]func() error{
-		"dash repo":     func() error { _, err := h.VerifyResticBackup(ctx, "-o=evil", domain.RepoCredentials{Password: ""}, "", false, 0, nil); return err },
-		"control char":  func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r\nx", domain.RepoCredentials{Password: ""}, "", false, 0, nil); return err },
-		"bad subset":    func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "--x", false, 0, nil); return err },
-		"negative size": func() error { _, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "", true, -1, nil); return err },
+		"dash repo": func() error {
+			_, err := h.VerifyResticBackup(ctx, "-o=evil", domain.RepoCredentials{Password: ""}, "", false, 0, nil)
+			return err
+		},
+		"control char": func() error {
+			_, err := h.VerifyResticBackup(ctx, "/srv/r\nx", domain.RepoCredentials{Password: ""}, "", false, 0, nil)
+			return err
+		},
+		"bad subset": func() error {
+			_, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "--x", false, 0, nil)
+			return err
+		},
+		"negative size": func() error {
+			_, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "", true, -1, nil)
+			return err
+		},
 	} {
 		if call() == nil {
 			t.Fatalf("%s: expected rejection", name)

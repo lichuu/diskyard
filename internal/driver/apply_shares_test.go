@@ -77,8 +77,14 @@ func TestApplySharesWithNoSharesEmptiesOnlyItsOwnInclude(t *testing.T) {
 // "In sync" means Diskyard's own files on the host are what the database
 // would write. A missing file serves nothing, like one with no shares in it.
 func TestStatusInSyncComparesTheGeneratedFilesWithTheDatabase(t *testing.T) {
-	smbShare := domain.Share{Name: "docs", Path: "/srv/docs", SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}
-	nfsShare := domain.Share{Name: "data", Path: "/srv/data", NFS: domain.NFSConfig{Enabled: true, Clients: []domain.NFSClient{{Host: "192.0.2.7", Squash: domain.SquashRoot}}}}
+	root := t.TempDir()
+	for _, name := range []string{"docs", "data"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	smbShare := domain.Share{Name: "docs", Path: filepath.Join(root, "docs"), SMB: domain.SMBConfig{Enabled: true, Access: domain.AccessPublic}}
+	nfsShare := domain.Share{Name: "data", Path: filepath.Join(root, "data"), NFS: domain.NFSConfig{Enabled: true, Clients: []domain.NFSClient{{Host: "192.0.2.7", Squash: domain.SquashRoot}}}}
 	leftoverSMB := "[leftover]\n    path = /srv/leftover\n    guest ok = yes\n"
 	leftoverNFS := "/srv/leftover 192.0.2.0/24(rw,no_subtree_check)\n"
 
@@ -103,7 +109,7 @@ func TestStatusInSyncComparesTheGeneratedFilesWithTheDatabase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := domain.SystemConfig{
-				ShareRoots:   []string{"/srv"},
+				ShareRoots:   []string{root},
 				SambaMain:    filepath.Join(dir, "smb.conf"),
 				SambaInclude: filepath.Join(dir, "diskyard.conf"),
 				NFSExports:   filepath.Join(dir, "diskyard.exports"),

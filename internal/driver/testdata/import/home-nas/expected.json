@@ -406,8 +406,7 @@
         "windowsAcls": false,
         "audit": false,
         "extra": {
-          "inherit permissions": "yes",
-          "wide links": "no"
+          "inherit permissions": "yes"
         }
       },
       "nfs": {
@@ -425,7 +424,8 @@
     "source": "/etc/samba/smb.conf + /etc/exports",
     "warnings": [
       "/etc/samba/smb.conf includes \"/etc/samba/smb.conf.%m\", which depends on who connects; its settings are not read",
-      "any signed-in user could connect; diskyard lists the Samba accounts that exist now (alice bob carol dave erin), so accounts added later will need to be added to the share"
+      "any signed-in user could connect; diskyard lists the Samba accounts that exist now (alice bob carol dave erin), so accounts added later will need to be added to the share",
+      "wide links = no is not carried over (diskyard does not accept it as an extra option)"
     ],
     "removeFrom": [
       "the [team] section in /etc/samba/smb.conf",

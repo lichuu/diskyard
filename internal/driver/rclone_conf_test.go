@@ -15,7 +15,7 @@ func TestRcloneObscureRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p != "" && strings.Contains(ob, p) {
+		if ob == p || (len(p) > 1 && strings.Contains(ob, p)) {
 			t.Fatalf("obscured %q contains the password", ob)
 		}
 		got, err := rcloneReveal(ob)

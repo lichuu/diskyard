@@ -58,8 +58,8 @@ func TestShareWritesRefuseUnmigratedHostShares(t *testing.T) {
 	}
 
 	writes := map[string]func() error{
-		"save":   func() error { _, _, err := st.SaveShare(ctx, host, guardShare, true); return err },
-		"apply":  func() error { _, err := st.ApplyShares(ctx, host); return err },
+		"save":  func() error { _, _, err := st.SaveShare(ctx, host, guardShare, true); return err },
+		"apply": func() error { _, err := st.ApplyShares(ctx, host); return err },
 		"import": func() error {
 			_, err := st.ImportShares(ctx, host, domain.ImportSharesRequest{All: true})
 			return err
