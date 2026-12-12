@@ -1265,6 +1265,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		if j.Name == "" {
 			return nil, huma.Error400BadRequest("job name required")
 		}
+		if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, p.Can("admin")); err != nil {
+			return nil, huma.Error403Forbidden(err.Error())
+		}
 		if err := s.Jobs.ValidateJob(j); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

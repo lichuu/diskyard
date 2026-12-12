@@ -5,7 +5,11 @@ import {
   asSpecObject,
   buildJobUpdatePayload,
   canQuickRunOrResume,
+  formatCommand,
   getMigrationReview,
+  parseCommand,
+  parseCommandLines,
+  parseLvmLines,
   jobRepoInfo,
   jobToEditorState,
   migrationReviewSummary,
@@ -205,6 +209,88 @@ test('backup.restic edit preserves hidden fields, secretName, fixed paths, and I
   assert.equal(switched.body.spec.shareId, 'sh-media');
   assert.equal('paths' in switched.body.spec, false);
   assert.equal(switched.body.spec.secretName, 'job:job-restic-fixed:secret');
+});
+
+test('backup.restic commands before/after and LVM volumes are editable and keep their exact arguments', () => {
+  const job = {
+    id: 'v1-backup-vms',
+    name: 'Backup vms (restic)',
+    kind: 'backup.restic',
+    schedule: '30 1 * * *',
+    enabled: true,
+    spec: {
+      repo: '/mnt/repo',
+      paths: ['/srv/photos'],
+      keepDaily: 7,
+      keepWeekly: 0,
+      before: [['/usr/bin/env', 'DISKYARD_BACKUP=vms', '/usr/bin/systemctl', 'stop', 'app.service']],
+      after: [['/usr/local/bin/notify', "it's done", '']],
+      lvmSnapshots: [{ volume: 'vg0/vm-101-disk-0' }, { volume: 'vg0/db', mount: '/mnt/snap/db', mountOptions: 'ro,nouuid' }],
+    },
+  };
+  const draft = jobToEditorState(job, sampleShares, samplePools);
+  assert.equal(draft.backupBeforeText, '/usr/bin/env DISKYARD_BACKUP=vms /usr/bin/systemctl stop app.service');
+  assert.equal(draft.backupAfterText, `/usr/local/bin/notify 'it'\\''s done' ''`);
+  assert.equal(draft.backupLvmText, 'vg0/vm-101-disk-0\nvg0/db /mnt/snap/db ro,nouuid');
+
+  // Untouched, every argument comes back exactly: nothing changes.
+  const same = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(same.ok, true);
+  if (!same.ok) return;
+  assert.equal(same.runChange, false);
+  assert.deepEqual(same.body.spec.before, job.spec.before);
+  assert.deepEqual(same.body.spec.after, job.spec.after);
+  assert.deepEqual(same.body.spec.lvmSnapshots, job.spec.lvmSnapshots);
+
+  // Edited: quotes group words, a cleared box removes the field.
+  draft.backupBeforeText = '/usr/bin/docker stop "my db"\n\n/usr/bin/sync';
+  draft.backupAfterText = '';
+  draft.backupLvmText = 'vg0/vm-102 noload';
+  const edited = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  assert.equal(edited.runChange, true);
+  assert.deepEqual(edited.body.spec.before, [['/usr/bin/docker', 'stop', 'my db'], ['/usr/bin/sync']]);
+  assert.equal('after' in edited.body.spec, false);
+  assert.deepEqual(edited.body.spec.lvmSnapshots, [{ volume: 'vg0/vm-102', mountOptions: 'noload' }]);
+
+  // LVM volumes alone are a source.
+  draft.backupPathsText = '';
+  const lvmOnly = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(lvmOnly.ok, true);
+  if (!lvmOnly.ok) return;
+  assert.equal('paths' in lvmOnly.body.spec, false);
+  draft.backupLvmText = '';
+  assert.equal(buildJobUpdatePayload(draft, sampleShares, samplePools).ok, false);
+
+  // Plain-word errors for what the server would refuse.
+  for (const [field, text, want] of [
+    ['backupBeforeText', 'systemctl stop app', "full path"],
+    ['backupAfterText', '/bin/echo "open', 'quote is not closed'],
+    ['backupLvmText', 'vm-101', 'group/volume'],
+    ['backupLvmText', 'vg0/a relative/dir opts extra', 'separated by spaces'],
+  ]) {
+    const bad = jobToEditorState(job, sampleShares, samplePools);
+    bad[field] = text;
+    const res = buildJobUpdatePayload(bad, sampleShares, samplePools);
+    assert.equal(res.ok, false, text);
+    if (!res.ok) assert.match(res.error, new RegExp(want), text);
+  }
+});
+
+test('commands round-trip through one line each', () => {
+  for (const argv of [
+    ['/usr/bin/systemctl', 'stop', 'app.service'],
+    ['/bin/sh', '-c', 'pg_dump db > "/srv/dump $(date).sql"'],
+    ['/usr/bin/printf', "a'b", '', 'tab\there', 'back\\slash'],
+  ]) {
+    assert.deepEqual(parseCommand(formatCommand(argv)).argv, argv);
+  }
+  assert.deepEqual(parseCommandLines('  /a b  \n\n/c').commands, [['/a', 'b'], ['/c']]);
+  assert.deepEqual(parseLvmLines('vg/a /mnt/x ro\nvg/b').sources, [
+    { volume: 'vg/a', mount: '/mnt/x', mountOptions: 'ro' },
+    { volume: 'vg/b' },
+  ]);
 });
 
 test('secret and repository credential handling preserves untouched values and rejects conflicts', () => {

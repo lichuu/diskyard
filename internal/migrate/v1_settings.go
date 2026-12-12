@@ -91,12 +91,12 @@ func planHostSettings(rep *MigrationReport, plan *migrationPlan, opts Options, c
 		rep.Ready = false
 		return
 	}
-	want := agent.Policy{
-		ShareRoots:   append([]string(nil), sysCfg.ShareRoots...),
-		SambaMain:    sysCfg.SambaMain,
-		SambaInclude: sysCfg.SambaInclude,
-		NFSExports:   sysCfg.NFSExports,
-	}
+	// Start from the current policy so what root turned on there stays on.
+	want := current
+	want.ShareRoots = append([]string(nil), sysCfg.ShareRoots...)
+	want.SambaMain = sysCfg.SambaMain
+	want.SambaInclude = sysCfg.SambaInclude
+	want.NFSExports = sysCfg.NFSExports
 	sameRoots := slices.Equal(slices.Sorted(slices.Values(want.ShareRoots)), slices.Sorted(slices.Values(current.ShareRoots)))
 	if !sameRoots || want.SambaMain != current.SambaMain || want.SambaInclude != current.SambaInclude || want.NFSExports != current.NFSExports {
 		ps.agentPolicy = &want

@@ -81,6 +81,10 @@ export interface JobEditorState {
   backupRepo: string;
   keepDaily: number;
   keepWeekly: number;
+  // Run as root; one per line (see parseCommandLines, parseLvmLines).
+  backupBeforeText: string;
+  backupAfterText: string;
+  backupLvmText: string;
 
   // backup.verify
   verifyReadDataSubset: string;
@@ -504,6 +508,9 @@ export function jobToEditorState(
     backupRepo: specStr(spec, 'repo'),
     keepDaily: specNum(spec, 'keepDaily', 7),
     keepWeekly: specNum(spec, 'keepWeekly', 4),
+    backupBeforeText: formatCommandLines(spec.before),
+    backupAfterText: formatCommandLines(spec.after),
+    backupLvmText: formatLvmLines(spec.lvmSnapshots),
 
     verifyReadDataSubset: specStr(spec, 'readDataSubset'),
     verifyRandomFile: specBool(spec, 'verifyRandomFile', true),
@@ -624,19 +631,31 @@ export function buildJobUpdatePayload(
     spec.keepDaily = keepDaily;
     spec.keepWeekly = keepWeekly;
 
+    const lvm = parseLvmLines(state.backupLvmText);
+    if (lvm.error) return { ok: false, error: lvm.error };
+    const before = parseCommandLines(state.backupBeforeText);
+    if (before.error) return { ok: false, error: `Commands before the backup: ${before.error}` };
+    const after = parseCommandLines(state.backupAfterText);
+    if (after.error) return { ok: false, error: `Commands after the backup: ${after.error}` };
+    for (const [key, list] of [['lvmSnapshots', lvm.sources], ['before', before.commands], ['after', after.commands]] as const) {
+      if (list.length > 0) spec[key] = list;
+      else delete spec[key];
+    }
+
     if (state.backupSourceMode === 'paths') {
       const paths = state.backupPathsText
         .split('\n')
         .map((p) => p.trim())
         .filter(Boolean);
-      if (paths.length === 0) {
-        return { ok: false, error: 'Enter at least one absolute path to back up.' };
+      if (paths.length === 0 && lvm.sources.length === 0) {
+        return { ok: false, error: 'Enter at least one absolute path or LVM volume to back up.' };
       }
       for (const p of paths) {
         const pathErr = validateAbsPath(p);
         if (pathErr) return { ok: false, error: pathErr };
       }
-      spec.paths = paths;
+      if (paths.length > 0) spec.paths = paths;
+      else delete spec.paths;
       delete spec.shareId;
     } else {
       const selectedShare = shares.find((s) => s.name === state.shareName.trim());
@@ -923,4 +942,118 @@ export function pullDestPreviewForState(
   const base = lookupSharePath(shares, state.shareName).replace(/\/+$/, '');
   const sub = state.pullDestSubdir.trim().replace(/^\/+|\/+$/g, '');
   return base ? (sub ? `${base}/${sub}` : base) : '';
+}
+
+// --- backup.restic: commands before/after and LVM snapshot sources ---
+// Each command is an argument list with the program's full path first; there
+// is no shell. In the editor it is one line, words split at spaces, with
+// 'single' or "double" quotes around a word that holds spaces.
+
+export interface LvmSnapshotSourceLike {
+  volume: string;
+  mount?: string;
+  mountOptions?: string;
+}
+
+const plainArg = /^[A-Za-z0-9._/:=,%+@-]+$/;
+
+/** Show an argument list as one line a person would type. */
+export function formatCommand(argv: ReadonlyArray<string>): string {
+  return argv.map((a) => (plainArg.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
+}
+
+/** Split one line into words: spaces separate, quotes group, backslash escapes. */
+export function parseCommand(line: string): { argv: string[]; error?: string } {
+  const argv: string[] = [];
+  let cur = '';
+  let inWord = false;
+  let quote: '' | "'" | '"' = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote === "'") {
+      if (c === "'") quote = '';
+      else cur += c;
+    } else if (quote === '"') {
+      if (c === '"') quote = '';
+      else if (c === '\\' && (line[i + 1] === '"' || line[i + 1] === '\\')) cur += line[++i];
+      else cur += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      inWord = true;
+    } else if (c === '\\' && i + 1 < line.length) {
+      cur += line[++i];
+      inWord = true;
+    } else if (c === ' ' || c === '\t') {
+      if (inWord) argv.push(cur);
+      cur = '';
+      inWord = false;
+    } else {
+      cur += c;
+      inWord = true;
+    }
+  }
+  if (quote) return { argv: [], error: `a ${quote === "'" ? 'single' : 'double'} quote is not closed` };
+  if (inWord) argv.push(cur);
+  return { argv };
+}
+
+function formatCommandLines(raw: unknown): string {
+  if (!Array.isArray(raw)) return '';
+  return raw
+    .filter((c): c is string[] => Array.isArray(c) && c.every((a) => typeof a === 'string'))
+    .map(formatCommand)
+    .join('\n');
+}
+
+/** Parse one command per line; blank lines are skipped. */
+export function parseCommandLines(text: string): { commands: string[][]; error?: string } {
+  const commands: string[][] = [];
+  for (const [i, line] of text.split('\n').entries()) {
+    if (!line.trim()) continue;
+    const { argv, error } = parseCommand(line.trim());
+    if (error) return { commands: [], error: `line ${i + 1}: ${error}.` };
+    if (!argv[0]?.startsWith('/')) {
+      return { commands: [], error: `line ${i + 1}: start with the program's full path, such as /usr/bin/systemctl.` };
+    }
+    commands.push(argv);
+  }
+  if (commands.length > 16) return { commands: [], error: 'at most 16 commands.' };
+  return { commands };
+}
+
+function formatLvmLines(raw: unknown): string {
+  if (!Array.isArray(raw)) return '';
+  return raw
+    .filter((s): s is LvmSnapshotSourceLike => !!s && typeof s === 'object' && typeof (s as LvmSnapshotSourceLike).volume === 'string')
+    .map((s) => [s.volume, s.mount || '', s.mountOptions || ''].filter(Boolean).join(' '))
+    .join('\n');
+}
+
+/**
+ * Parse LVM volumes, one per line: "group/volume", then optionally the
+ * folder to mount its snapshot on (starting with /) and mount options.
+ */
+export function parseLvmLines(text: string): { sources: LvmSnapshotSourceLike[]; error?: string } {
+  const sources: LvmSnapshotSourceLike[] = [];
+  for (const [i, line] of text.split('\n').entries()) {
+    const words = line.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const where = `LVM volumes, line ${i + 1}`;
+    const [volume, ...rest] = words;
+    if (!/^[A-Za-z0-9+_.][A-Za-z0-9+_.-]*\/[A-Za-z0-9+_.][A-Za-z0-9+_.-]*$/.test(volume)) {
+      return { sources: [], error: `${where}: write the volume as group/volume, such as vg0/vm-101-disk-0.` };
+    }
+    const src: LvmSnapshotSourceLike = { volume };
+    if (rest[0]?.startsWith('/')) src.mount = rest.shift();
+    if (rest.length > 0) src.mountOptions = rest.shift();
+    if (rest.length > 0) {
+      return { sources: [], error: `${where}: give the volume, then optionally a folder and mount options, separated by spaces.` };
+    }
+    if (src.mount) {
+      const err = validateAbsPath(src.mount);
+      if (err) return { sources: [], error: `${where}: ${err}` };
+    }
+    sources.push(src);
+  }
+  return { sources };
 }

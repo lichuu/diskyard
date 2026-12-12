@@ -19,7 +19,7 @@ var version = "2.0.0-dev"
 func main() {
 	socketPath := flag.String("socket", "/run/diskyard/agent.sock", "Unix domain socket path")
 	allowUser := flag.String("allow-user", "_diskyard", "Unprivileged user allowed to connect via SO_PEERCRED (root is always allowed)")
-	policyPath := flag.String("policy", "/etc/diskyard/agent.json", "Root-owned agent policy JSON (shareRoots, sambaMain, sambaInclude, nfsExports)")
+	policyPath := flag.String("policy", "/etc/diskyard/agent.json", "Root-owned agent policy JSON (shareRoots, sambaMain, sambaInclude, nfsExports, allowBackupHooks, allowLVMSnapshots)")
 	mockMode := flag.Bool("mock", false, "Use in-memory mock driver (testing only)")
 	flag.Parse()
 
@@ -54,7 +54,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	srv := &agent.Server{Host: host, AllowedUIDs: allowed, Policy: policy}
+	srv := &agent.Server{Host: host, AllowedUIDs: allowed, Policy: policy, PolicyPath: *policyPath}
 	log.Printf("diskyardd %s listening on unix://%s (SO_PEERCRED enforced)", version, *socketPath)
 	if err := srv.Serve(ctx, *socketPath, groupID); err != nil {
 		log.Fatalf("diskyardd: %v", err)

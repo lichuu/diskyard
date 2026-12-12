@@ -35,6 +35,8 @@ func jobErr(err error) error {
 		return huma.Error404NotFound("job not found")
 	case errors.Is(err, jobs.ErrJobRunning):
 		return huma.Error409Conflict(err.Error())
+	case jobs.IsAdminOnly(err):
+		return huma.Error403Forbidden(err.Error())
 	case jobs.IsInvalid(err):
 		return huma.Error400BadRequest(err.Error())
 	}
@@ -97,6 +99,7 @@ func (s *Server) registerJobEditOps(api huma.API) {
 			Name: b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: enabled, Spec: b.Spec,
 			Secret: b.Secret, ClearSecret: b.ClearSecret,
 			RepoCredentials: b.RepoCredentials, ClearRepoCredentials: b.ClearRepoCredentials,
+			Admin: p.Can("admin"),
 		})
 		if err != nil {
 			s.audit(ctx, p, "job.update", in.ID, "error", err.Error())
