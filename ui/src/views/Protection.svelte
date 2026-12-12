@@ -299,14 +299,37 @@
     }
   }
 
-  async function cancelOrDeleteJob(job: Job) {
+  async function cancelJob(job: Job) {
+    const ok = await confirmAction({
+      title: `Cancel running job "${job.name}"?`,
+      message: `Stop the active run of "${job.name}"? The job and its schedule (${job.schedule || 'manual'}) will be preserved.`,
+      confirmLabel: 'Cancel Run',
+      danger: true,
+    });
+    if (!ok) return;
+    err = '';
+    const res = await api.POST('/api/v1/jobs/{id}/cancel', { params: { path: { id: job.id } } });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+    } else if (res.data?.canceled) {
+      msg = `Canceled active run of "${job.name}".`;
+      toast.ok(msg);
+      await load(true);
+    } else {
+      toast.info(`No active run to cancel for "${job.name}".`);
+      await load(true);
+    }
+  }
+
+  async function deleteJob(job: Job) {
     const running = isJobRunning(job);
     const ok = await confirmAction({
-      title: running ? `Cancel & remove running job "${job.name}"?` : `Delete job "${job.name}"?`,
+      title: `Delete job "${job.name}"?`,
       message: running
-        ? `This immediately cancels the active run of "${job.name}" and removes the job from the schedule.`
-        : `Remove scheduled job "${job.name}" (${job.kind})? Past snapshots and backups remain untouched.`,
-      confirmLabel: running ? 'Cancel & Remove' : 'Delete Job',
+        ? `This cancels the active run of "${job.name}" and permanently removes the job from the schedule. Past snapshots and backups remain untouched.`
+        : `Permanently remove scheduled job "${job.name}" (${job.kind})? Past snapshots and backups remain untouched.`,
+      confirmLabel: 'Delete Job',
       danger: true,
     });
     if (!ok) return;
@@ -316,7 +339,7 @@
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      toast.ok(running ? `Canceled and removed job "${job.name}".` : `Deleted job "${job.name}".`);
+      toast.ok(`Deleted job "${job.name}".`);
       await load(true);
     }
   }
@@ -497,7 +520,7 @@
                 <td><code>{j.schedule || 'manual'}</code></td>
                 <td>
                   {#if displayRun}
-                    <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' ? 'warn' : 'bad'}">
+                    <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' || displayRun.status === 'canceled' ? 'warn' : 'bad'}">
                       {displayRun.status}
                     </span>
                     <span class="muted" style="margin-left: 6px;">{displayRun.summary || (running ? 'In progress…' : '')}</span>
@@ -511,11 +534,17 @@
                       {running ? 'Live Log' : 'Log'}
                     </button>
                   {/if}
-                  <button class="btn primary sm" disabled={running} onclick={() => trigger(j)}>
-                    {running ? 'Running…' : 'Run now'}
-                  </button>
-                  <button class="btn danger sm" onclick={() => cancelOrDeleteJob(j)}>
-                    {running ? 'Cancel' : 'Delete'}
+                  {#if running}
+                    <button class="btn warn sm" onclick={() => cancelJob(j)}>
+                      Cancel Run
+                    </button>
+                  {:else}
+                    <button class="btn primary sm" onclick={() => trigger(j)}>
+                      Run now
+                    </button>
+                  {/if}
+                  <button class="btn danger sm" onclick={() => deleteJob(j)}>
+                    Delete
                   </button>
                 </td>
               </tr>
@@ -530,7 +559,7 @@
         <div class="between">
           <div class="row">
             <h2 style="margin: 0;">Run Log — {selectedRun.jobName || selectedRun.jobId}</h2>
-            <span class="badge {selectedRun.status === 'ok' ? 'ok' : selectedRun.status === 'running' ? 'warn' : 'bad'}">
+            <span class="badge {selectedRun.status === 'ok' ? 'ok' : selectedRun.status === 'running' || selectedRun.status === 'canceled' ? 'warn' : 'bad'}">
               {selectedRun.status}
             </span>
             <span class="muted" style="font-size: 12px;">
@@ -538,6 +567,12 @@
             </span>
           </div>
           <div class="row">
+            {#if selectedRun.status === 'running'}
+              {@const activeJob = jobs.find((item) => item.id === selectedRun?.jobId)}
+              {#if activeJob}
+                <button class="btn warn sm" type="button" onclick={() => cancelJob(activeJob)}>Cancel Run</button>
+              {/if}
+            {/if}
             <button class="btn sm" type="button" onclick={() => refreshSelectedLog(false)}>Refresh Log</button>
             <button class="btn sm" type="button" onclick={() => { selectedRun = null; selectedLog = ''; }}>Close</button>
           </div>
@@ -708,7 +743,7 @@
                     <strong>{r.jobName || r.jobId}</strong>
                     <div class="muted" style="font-size: 11.5px;">{r.startedAt.slice(0, 19).replace('T', ' ')}</div>
                   </td>
-                  <td><span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' ? 'warn' : 'bad'}">{r.status}</span></td>
+                  <td><span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' || r.status === 'canceled' ? 'warn' : 'bad'}">{r.status}</span></td>
                   <td>{r.durationMs}ms</td>
                   <td style="text-align:right;">
                     <button class="btn sm" onclick={() => viewLog(r)}>
@@ -907,3 +942,11 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .btn.warn {
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
+    border-color: var(--warn);
+    color: var(--warn);
+  }
+</style>
