@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"diskyard/internal/domain"
@@ -22,6 +23,7 @@ import (
 var (
 	sourceMountinfoPath = "/proc/self/mountinfo"
 	sourceFstabPath     = "/etc/fstab"
+	sourceByUUIDDir     = "/dev/disk/by-uuid"
 	// sourceAnswerWait is how long a folder has to answer before it counts
 	// as a hung network mount.
 	sourceAnswerWait = 30 * time.Second
@@ -84,7 +86,9 @@ func (h *LinuxHost) InspectSource(ctx context.Context, path string) (domain.Sour
 		// zfs fails when its kernel module is not loaded: then no dataset is
 		// mounted and none can hold the folder, and the job's own history
 		// (internal/jobs) still catches a folder that fell off its disk.
-		if out, _, code, err := runTool(ctx, "zfs", []string{"list", "-H", "-t", "filesystem", "-o", "name,mountpoint,mounted,canmount"}, ""); err == nil && code == 0 {
+		if out, _, code, err := runTool(ctx, "zfs", []string{"list", "-H", "-t", "filesystem", "-o", "name,mountpoint,mounted,canmount,guid"}, ""); err == nil && code == 0 {
+			zfsList = out
+		} else if out, _, code, err := runTool(ctx, "zfs", []string{"list", "-H", "-t", "filesystem", "-o", "name,mountpoint,mounted,canmount"}, ""); err == nil && code == 0 {
 			zfsList = out
 		}
 	}
@@ -92,7 +96,9 @@ func (h *LinuxHost) InspectSource(ctx context.Context, path string) (domain.Sour
 	if look.resolved != "" {
 		where = look.resolved
 	}
-	sourceMountFacts(&st, where, string(mountinfo), string(fstab), zfsList)
+	sourceMountFacts(&st, where, string(mountinfo), string(fstab), zfsList, func(dev string) string {
+		return lookupBlockUUID(ctx, dev)
+	})
 	return st, nil
 }
 
@@ -138,7 +144,7 @@ func lookAtFolder(path string) (folderLook, error) {
 	}
 }
 
-type mountEntry struct{ point, fsType, source string }
+type mountEntry struct{ root, point, fsType, source string }
 
 // parseMountinfo reads /proc/self/mountinfo in mount order.
 func parseMountinfo(raw string) []mountEntry {
@@ -155,7 +161,10 @@ func parseMountinfo(raw string) []mountEntry {
 				break
 			}
 		}
-		e := mountEntry{point: unescapeMountPath(f[4])}
+		e := mountEntry{
+			root:  unescapeMountPath(f[3]),
+			point: unescapeMountPath(f[4]),
+		}
 		if sep > 0 && sep+2 < len(f) {
 			e.fsType, e.source = f[sep+1], unescapeMountPath(f[sep+2])
 		}
@@ -169,10 +178,10 @@ func pathUnder(p, dir string) bool {
 	return dir == "/" || p == dir || strings.HasPrefix(p, dir+"/")
 }
 
-// sourceMountFacts fills in which mount holds where, and a Problem when
-// /etc/fstab or ZFS says something should be mounted at or above it that is
-// not.
-func sourceMountFacts(st *domain.SourceState, where, mountinfo, fstab, zfsList string) {
+// sourceMountFacts fills in which mount holds where, its stable identity when
+// known, and a Problem when /etc/fstab or ZFS says something should be mounted
+// at or above it that is not.
+func sourceMountFacts(st *domain.SourceState, where, mountinfo, fstab, zfsList string, blockUUID func(string) string) {
 	mounts := parseMountinfo(mountinfo)
 	mounted := make(map[string]bool, len(mounts))
 	best := -1
@@ -184,7 +193,9 @@ func sourceMountFacts(st *domain.SourceState, where, mountinfo, fstab, zfsList s
 		}
 	}
 	if best >= 0 {
-		st.MountPoint, st.FSType, st.MountSource = mounts[best].point, mounts[best].fsType, mounts[best].source
+		m := mounts[best]
+		st.MountPoint, st.FSType, st.MountSource = m.point, m.fsType, m.source
+		st.MountIdentity = mountIdentity(m, zfsList, blockUUID)
 	}
 	if mp := unmountedFstabMount(where, fstab, mounted); mp != "" {
 		if where == mp {
@@ -254,4 +265,152 @@ func unmountedZFSDataset(where, zfsList string) (string, string) {
 		return "", ""
 	}
 	return bestDS, bestMP
+}
+
+// mountIdentity derives a reboot-stable identifier for m, including any
+// non-root mount subtree (such as a Btrfs subvolume or bind mount). Volatile
+// kernel device paths like /dev/sdb1 return "" when no filesystem UUID can be
+// resolved, so a device renumbering on reboot does not cause a false alarm.
+func mountIdentity(m mountEntry, zfsList string, blockUUID func(string) string) string {
+	base := mountIdentityBase(m, zfsList, blockUUID)
+	if base == "" {
+		return ""
+	}
+	root := filepath.Clean(m.root)
+	if root != "" && root != "/" && root != "." {
+		return base + "#" + root
+	}
+	return base
+}
+
+func mountIdentityBase(m mountEntry, zfsList string, blockUUID func(string) string) string {
+	switch {
+	case m.fsType == "zfs":
+		if m.source == "" {
+			return ""
+		}
+		if guid := zfsDatasetGUID(m.source, zfsList); guid != "" {
+			return "zfs:" + m.source + ":" + guid
+		}
+		return "zfs:" + m.source
+	case strings.HasPrefix(m.source, "/dev/"):
+		if blockUUID != nil {
+			if u := strings.TrimSpace(blockUUID(m.source)); u != "" {
+				return "uuid:" + u
+			}
+		}
+		if u, ok := strings.CutPrefix(m.source, "/dev/disk/by-uuid/"); ok && u != "" && !strings.Contains(u, "/") {
+			return "uuid:" + u
+		}
+		if isStableDevPath(m.source) {
+			return "dev:" + m.source
+		}
+		return ""
+	default:
+		if m.source == "" || m.source == "none" || m.source == m.fsType {
+			return ""
+		}
+		if m.fsType != "" {
+			return m.fsType + ":" + m.source
+		}
+		return m.source
+	}
+}
+
+func isStableDevPath(dev string) bool {
+	for _, prefix := range []string{
+		"/dev/disk/by-uuid/",
+		"/dev/disk/by-partuuid/",
+		"/dev/disk/by-id/",
+		"/dev/disk/by-label/",
+		"/dev/mapper/",
+		"/dev/zvol/",
+	} {
+		if strings.HasPrefix(dev, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func zfsDatasetGUID(dataset, zfsList string) string {
+	if dataset == "" || zfsList == "" {
+		return ""
+	}
+	for _, line := range strings.Split(zfsList, "\n") {
+		f := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(f) < 5 || f[0] != dataset {
+			continue
+		}
+		guid := strings.TrimSpace(f[4])
+		if guid != "" && guid != "-" {
+			return guid
+		}
+	}
+	return ""
+}
+
+// lookupBlockUUID returns the filesystem UUID for a /dev/... mount source,
+// trying /dev/disk/by-uuid first and falling back to lsblk (for example on
+// multi-device Btrfs where /dev/disk/by-uuid only links one member device).
+func lookupBlockUUID(ctx context.Context, dev string) string {
+	if !strings.HasPrefix(dev, "/dev/") {
+		return ""
+	}
+	if u := blockUUIDFromByUUID(sourceByUUIDDir, dev); u != "" {
+		return u
+	}
+	if findTool("lsblk") != "" {
+		if out, _, code, err := runTool(ctx, "lsblk", []string{"-dn", "-o", "UUID", dev}, ""); err == nil && code == 0 {
+			for _, line := range strings.Split(out, "\n") {
+				if u := strings.TrimSpace(line); u != "" {
+					return u
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func blockUUIDFromByUUID(byUUIDDir, dev string) string {
+	if byUUIDDir == "" || dev == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(byUUIDDir)
+	if err != nil {
+		return ""
+	}
+	devResolved, err := filepath.EvalSymlinks(dev)
+	if err != nil {
+		devResolved = filepath.Clean(dev)
+	}
+	devRdev, hasRdev := blockDeviceRdev(devResolved)
+	for _, ent := range entries {
+		linkPath := filepath.Join(byUUIDDir, ent.Name())
+		target, err := filepath.EvalSymlinks(linkPath)
+		if err != nil {
+			continue
+		}
+		if target == devResolved {
+			return ent.Name()
+		}
+		if hasRdev {
+			if rdev, ok := blockDeviceRdev(target); ok && rdev == devRdev {
+				return ent.Name()
+			}
+		}
+	}
+	return ""
+}
+
+func blockDeviceRdev(path string) (uint64, bool) {
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode()&os.ModeDevice == 0 || fi.Mode()&os.ModeCharDevice != 0 {
+		return 0, false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(st.Rdev), true
 }

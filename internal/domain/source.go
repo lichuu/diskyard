@@ -17,6 +17,11 @@ type SourceState struct {
 	MountPoint  string `json:"mountPoint,omitempty"`
 	FSType      string `json:"fsType,omitempty"`
 	MountSource string `json:"mountSource,omitempty"`
+	// MountIdentity identifies the mounted filesystem stably across reboots
+	// when the host can tell (for example a block filesystem UUID, a ZFS
+	// dataset, or a network/FUSE mount source), including any non-root mount
+	// subtree. Volatile kernel device names like /dev/sdb1 are not used here.
+	MountIdentity string `json:"mountIdentity,omitempty"`
 	// Problem says why the folder is not where it should be, whatever its
 	// history: it is under a mount point /etc/fstab names that nothing is
 	// mounted on, its ZFS dataset is not mounted, or it did not answer.

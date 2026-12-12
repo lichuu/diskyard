@@ -72,7 +72,7 @@ func addJob(t *testing.T, st *store.Store, eng *jobs.Engine, id, kind, spec stri
 
 func resticSnaps(t *testing.T, host *driver.MockHost, jobID string) int {
 	t.Helper()
-	snaps, err := host.ListBackupSnapshots(context.Background(), "vault", "")
+	snaps, err := host.ListBackupSnapshots(context.Background(), "vault", domain.RepoCredentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,4 +237,168 @@ func TestSnapshotAndReplicationJobsRefuseAnUnmountedShare(t *testing.T) {
 	if len(after) != len(snaps) || after[0].Name != snaps[0].Name {
 		t.Fatalf("a refused snapshot job changed the snapshots:\n before %v\n after  %v", snaps, after)
 	}
+}
+
+func TestBackupRefusesDifferentNonEmptyDiskAtSameMountPoint(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	mediaBackup(t, eng, st, "docs")
+
+	diskA := domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1", MountIdentity: "uuid:disk-a",
+	}
+	diskB := domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1", MountIdentity: "uuid:disk-b",
+	}
+	unidentified := domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1",
+	}
+
+	host.SetSourceState("/srv/media", diskA)
+	mustRunOK(t, eng, st, "docs")
+	before := resticSnaps(t, host, "docs")
+
+	// A different non-empty disk mounted at the exact same path must be refused.
+	host.SetSourceState("/srv/media", diskB)
+	fin := mustRefuse(t, eng, st, "docs", "different filesystem is mounted at /srv/media")
+	if !strings.Contains(fin.Summary, "Nothing was backed up") {
+		t.Fatalf("refusal should say nothing was backed up: %s", fin.Summary)
+	}
+
+	// An unidentifiable mount replacing a previously identified disk must also be refused.
+	host.SetSourceState("/srv/media", unidentified)
+	mustRefuse(t, eng, st, "docs", "Cannot confirm the same filesystem is mounted at /srv/media")
+
+	if got := resticSnaps(t, host, "docs"); got != before {
+		t.Fatalf("refused runs changed the repository: %d snapshots, had %d", got, before)
+	}
+
+	// Mounting the expected disk back lets the job run again.
+	host.SetSourceState("/srv/media", diskA)
+	mustRunOK(t, eng, st, "docs")
+}
+
+func TestBackupRefusesDifferentFSTypeAtSameMountPointWithoutIdentity(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	mediaBackup(t, eng, st, "docs")
+
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media", FSType: "ext4", MountSource: "/dev/sdb1",
+	})
+	mustRunOK(t, eng, st, "docs")
+
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media", FSType: "xfs", MountSource: "/dev/sdb1",
+	})
+	mustRefuse(t, eng, st, "docs", "different filesystem is mounted at /srv/media")
+}
+
+func TestBackupAllowsDeviceRenameOnReboot(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	mediaBackup(t, eng, st, "docs")
+	mediaBackup(t, eng, st, "noid")
+
+	// With stable identity: /dev/sdb1 -> /dev/sdc1 after reboot succeeds.
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1", MountIdentity: "uuid:disk-a",
+	})
+	mustRunOK(t, eng, st, "docs")
+
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdc1", MountIdentity: "uuid:disk-a",
+	})
+	mustRunOK(t, eng, st, "docs")
+
+	// Without stable identity: /dev/sdb1 -> /dev/sdc1 after reboot still does not false-alarm.
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1",
+	})
+	mustRunOK(t, eng, st, "noid")
+
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdc1",
+	})
+	mustRunOK(t, eng, st, "noid")
+}
+
+func TestExistingSourceRecordUpgradesAndEnforcesMountIdentity(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	mediaBackup(t, eng, st, "docs")
+
+	// Simulate a pre-upgrade record that only stored mountPoint and hadData.
+	legacy := `{"/srv/media":{"mountPoint":"/srv/media","hadData":true}}`
+	if err := st.SetMetaFlag(context.Background(), "source-guard:docs", legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	diskA := domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1", MountIdentity: "uuid:disk-a",
+	}
+	diskB := domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdc1", MountIdentity: "uuid:disk-b",
+	}
+
+	// First run after upgrade succeeds without false alarm and persists MountIdentity.
+	host.SetSourceState("/srv/media", diskA)
+	mustRunOK(t, eng, st, "docs")
+
+	// Subsequent swap to a different non-empty disk is refused.
+	host.SetSourceState("/srv/media", diskB)
+	mustRefuse(t, eng, st, "docs", "different filesystem is mounted at /srv/media")
+}
+
+func TestMirrorAndSnapshotRefuseDifferentNonEmptyDiskAtSameMountPoint(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	addJob(t, st, eng, "sync", "mirror.rclone", `{"shareName":"media","remoteName":"b2-offsite","destPath":"media","mode":"sync","maxDelete":50}`)
+	addJob(t, st, eng, "snaps", "snap.create", `{"shareName":"media","keepCount":1}`)
+
+	diskA := domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1", MountIdentity: "uuid:disk-a",
+	}
+	diskB := domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media",
+		FSType: "ext4", MountSource: "/dev/sdb1", MountIdentity: "uuid:disk-b",
+	}
+
+	host.SetSourceState("/srv/media", diskA)
+	mustRunOK(t, eng, st, "sync")
+	mustRunOK(t, eng, st, "snaps")
+	snapsBefore, _ := host.ListSnapshots(context.Background(), "media", "/srv/media")
+
+	host.SetSourceState("/srv/media", diskB)
+	fin, log := runJob(t, eng, st, "sync")
+	if fin.Status != "failed" || !strings.Contains(fin.Summary, "different filesystem is mounted at /srv/media") || ranRclone(log) {
+		t.Fatalf("sync mirror on a swapped disk must be refused before rclone runs: %s: %s\n%s", fin.Status, fin.Summary, log)
+	}
+	mustRefuse(t, eng, st, "snaps", "different filesystem is mounted at /srv/media")
+	snapsAfter, _ := host.ListSnapshots(context.Background(), "media", "/srv/media")
+	if len(snapsAfter) != len(snapsBefore) {
+		t.Fatalf("a refused snapshot job changed snapshots: had %d, got %d", len(snapsBefore), len(snapsAfter))
+	}
+}
+
+func TestBackupRefusesDifferentMountCoveringExistingData(t *testing.T) {
+	eng, st, host, _ := newTestJobsEnv(t)
+	mediaBackup(t, eng, st, "docs")
+
+	// Folder already held data directly on /.
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/", FSType: "ext4", MountSource: "/dev/sda1", MountIdentity: "uuid:root",
+	})
+	mustRunOK(t, eng, st, "docs")
+
+	// Mounting a different disk over /srv/media hides the previous data and must be refused.
+	host.SetSourceState("/srv/media", domain.SourceState{
+		Exists: true, IsDir: true, MountPoint: "/srv/media", FSType: "ext4", MountSource: "/dev/sdb1", MountIdentity: "uuid:disk-b",
+	})
+	mustRefuse(t, eng, st, "docs", "different filesystem is mounted")
 }

@@ -27,8 +27,10 @@ import (
 //  2. it does not exist (a pull destination may not exist before its first
 //     successful run: rsync makes it);
 //  3. at the job's last successful run it was on a filesystem mounted at M,
-//     and now M is not mounted, so the folder has fallen through to the
-//     filesystem below (whether or not something has written into it since);
+//     and now M is not mounted (the folder has fallen through to the
+//     filesystem below, whether or not something has written into it since),
+//     or a different filesystem is mounted at M (or over a folder that
+//     already held data);
 //  4. it is empty, and the job has seen data in it before: its last
 //     successful run did, or the job ran successfully before the guard kept
 //     a record. A sync mirror refuses an empty folder always, since all it
@@ -45,8 +47,10 @@ import (
 const sourceGuardKeyPrefix = "source-guard:"
 
 type sourceRecord struct {
-	MountPoint string `json:"mountPoint"`
-	HadData    bool   `json:"hadData"`
+	MountPoint    string `json:"mountPoint"`
+	FSType        string `json:"fsType,omitempty"`
+	MountIdentity string `json:"mountIdentity,omitempty"`
+	HadData       bool   `json:"hadData"`
 }
 
 type sourceRecords map[string]sourceRecord
@@ -152,7 +156,11 @@ func judgeSources(ctx context.Context, st *store.Store, jobID string, states []d
 			} else if s.Empty {
 				what = "is empty"
 			}
-			_, _ = fmt.Fprintf(logOut, "Checked %s %s: %s, on %s (%s %s)\n", opt.role, s.Path, what, s.MountPoint, s.FSType, s.MountSource)
+			if s.MountIdentity != "" {
+				_, _ = fmt.Fprintf(logOut, "Checked %s %s: %s, on %s (%s %s, %s)\n", opt.role, s.Path, what, s.MountPoint, s.FSType, s.MountSource, s.MountIdentity)
+			} else {
+				_, _ = fmt.Fprintf(logOut, "Checked %s %s: %s, on %s (%s %s)\n", opt.role, s.Path, what, s.MountPoint, s.FSType, s.MountSource)
+			}
 		}
 	}
 	return &sourceGuard{store: st, jobID: jobID, states: states}, nil
@@ -175,9 +183,33 @@ func judgeSource(s domain.SourceState, recs sourceRecords, hadData func(string) 
 	if !s.IsDir {
 		return refuse("The %s %s is not a folder", opt.role, s.Path)
 	}
-	if known && rec.MountPoint != "" && s.MountPoint != rec.MountPoint && pathWithin(rec.MountPoint, s.MountPoint) {
-		return refuse("%s is not mounted: at this job's last successful run the %s folder %s was on the filesystem mounted there, and now it is on %s. Mount %s, then run the job again",
-			rec.MountPoint, opt.role, s.Path, s.MountPoint, rec.MountPoint)
+	if known && rec.MountPoint != "" {
+		if s.MountPoint != rec.MountPoint {
+			if pathWithin(rec.MountPoint, s.MountPoint) {
+				return refuse("%s is not mounted: at this job's last successful run the %s folder %s was on the filesystem mounted there, and now it is on %s. Mount %s, then run the job again",
+					rec.MountPoint, opt.role, s.Path, s.MountPoint, rec.MountPoint)
+			}
+			// A new empty folder on an ancestor mount (e.g. /) is allowed to
+			// gain its disk mount below it. Once it has held data, or if it
+			// moved to an unrelated mount, refuse the mount change.
+			if rec.HadData || !pathWithin(s.MountPoint, rec.MountPoint) {
+				return refuse("A different filesystem is mounted for the %s folder %s: at this job's last successful run it was on %s, and now it is on %s. Mount the expected filesystem, then run the job again",
+					opt.role, s.Path, rec.MountPoint, s.MountPoint)
+			}
+		} else {
+			if rec.MountIdentity != "" && s.MountIdentity != rec.MountIdentity {
+				if s.MountIdentity == "" {
+					return refuse("Cannot confirm the same filesystem is mounted at %s for the %s folder %s: at this job's last successful run it was %s, and the current mount has no stable identity. Mount the expected filesystem, then run the job again",
+						s.MountPoint, opt.role, s.Path, rec.MountIdentity)
+				}
+				return refuse("A different filesystem is mounted at %s for the %s folder %s: at this job's last successful run it was %s, and now it is %s. Mount the expected filesystem, then run the job again",
+					s.MountPoint, opt.role, s.Path, rec.MountIdentity, s.MountIdentity)
+			}
+			if rec.FSType != "" && s.FSType != "" && s.FSType != rec.FSType {
+				return refuse("A different filesystem is mounted at %s for the %s folder %s: at this job's last successful run it was %s, and now it is %s. Mount the expected filesystem, then run the job again",
+					s.MountPoint, opt.role, s.Path, rec.FSType, s.FSType)
+			}
+		}
 	}
 	if s.Empty {
 		if opt.emptyAlwaysRefused != "" {
@@ -209,7 +241,21 @@ func (g *sourceGuard) succeeded(ctx context.Context, logOut io.Writer) {
 		if !s.Exists {
 			continue
 		}
-		recs[s.Path] = sourceRecord{MountPoint: s.MountPoint, HadData: !s.Empty || recs[s.Path].HadData}
+		prev := recs[s.Path]
+		fsType := s.FSType
+		if fsType == "" {
+			fsType = prev.FSType
+		}
+		mountID := s.MountIdentity
+		if mountID == "" && s.MountPoint == prev.MountPoint {
+			mountID = prev.MountIdentity
+		}
+		recs[s.Path] = sourceRecord{
+			MountPoint:    s.MountPoint,
+			FSType:        fsType,
+			MountIdentity: mountID,
+			HadData:       !s.Empty || prev.HadData,
+		}
 	}
 	raw, _ := json.Marshal(recs)
 	if err := g.store.SetMetaFlag(ctx, sourceGuardKeyPrefix+g.jobID, string(raw)); err != nil && logOut != nil {

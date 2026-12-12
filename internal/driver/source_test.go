@@ -51,13 +51,73 @@ UUID=4 none swap sw 0 0
 		{"/srv/my media/a", "/srv/my media", "xfs", ""},
 	} {
 		st := domain.SourceState{Path: tc.path}
-		sourceMountFacts(&st, tc.path, testMountinfo, fstab, zfs)
+		sourceMountFacts(&st, tc.path, testMountinfo, fstab, zfs, nil)
 		if st.MountPoint != tc.mount || st.FSType != tc.fsType {
 			t.Errorf("%s: on %s (%s), want %s (%s)", tc.path, st.MountPoint, st.FSType, tc.mount, tc.fsType)
 		}
 		if (tc.problem == "") != (st.Problem == "") || !strings.Contains(st.Problem, tc.problem) {
 			t.Errorf("%s: problem %q, want one with %q", tc.path, st.Problem, tc.problem)
 		}
+	}
+}
+
+func TestSourceMountIdentity(t *testing.T) {
+	mountinfo := `22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+40 22 8:17 / /srv/disk1 rw,relatime shared:20 - ext4 /dev/sdb1 rw
+41 22 0:50 / /mnt/tank/docs rw,relatime shared:21 - zfs tank/docs rw
+42 22 0:51 /@media /srv/btrfs rw,relatime shared:22 - btrfs /dev/sdd1 rw
+43 22 0:52 / /srv/nfs rw,relatime shared:23 - nfs4 10.0.0.5:/export/media rw
+44 22 0:53 / /srv/pool rw,relatime shared:24 - fuse.mergerfs /srv/disk1:/srv/disk2 rw
+45 22 253:0 / /srv/lvm rw,relatime shared:25 - ext4 /dev/mapper/vg0-media rw
+46 22 0:54 / /srv/tmp rw,relatime shared:26 - tmpfs tmpfs rw
+`
+	zfs := "tank/docs\t/mnt/tank/docs\tyes\ton\t1234567890\n"
+	uuids := map[string]string{
+		"/dev/sdb1": "1111-aaaa",
+		"/dev/sdd1": "2222-bbbb",
+	}
+	lookup := func(dev string) string { return uuids[dev] }
+
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		// Volatile /dev/sda1 with no UUID resolved must not produce a device-name identity.
+		{"/srv/docs", ""},
+		{"/srv/disk1/photos", "uuid:1111-aaaa"},
+		{"/mnt/tank/docs/a", "zfs:tank/docs:1234567890"},
+		{"/srv/btrfs/x", "uuid:2222-bbbb#/@media"},
+		{"/srv/nfs/x", "nfs4:10.0.0.5:/export/media"},
+		{"/srv/pool/x", "fuse.mergerfs:/srv/disk1:/srv/disk2"},
+		// Stable /dev/mapper path falls back to dev: when UUID is unavailable.
+		{"/srv/lvm/x", "dev:/dev/mapper/vg0-media"},
+		// Generic tmpfs has no unique identity.
+		{"/srv/tmp/x", ""},
+	} {
+		st := domain.SourceState{Path: tc.path}
+		sourceMountFacts(&st, tc.path, mountinfo, "", zfs, lookup)
+		if st.MountIdentity != tc.want {
+			t.Errorf("%s: MountIdentity = %q, want %q", tc.path, st.MountIdentity, tc.want)
+		}
+	}
+
+	// Same disk renumbered from /dev/sdb1 to /dev/sdc1 across a reboot keeps the same identity.
+	rebooted := strings.Replace(mountinfo, "/dev/sdb1", "/dev/sdc1", 1)
+	uuids["/dev/sdc1"] = "1111-aaaa"
+	var before, after domain.SourceState
+	sourceMountFacts(&before, "/srv/disk1/photos", mountinfo, "", zfs, lookup)
+	sourceMountFacts(&after, "/srv/disk1/photos", rebooted, "", zfs, lookup)
+	if before.MountIdentity != after.MountIdentity || before.MountIdentity != "uuid:1111-aaaa" {
+		t.Fatalf("device rename changed identity: before=%q after=%q", before.MountIdentity, after.MountIdentity)
+	}
+
+	// Different Btrfs subvolume on the same disk produces a different identity.
+	otherSubvol := strings.Replace(mountinfo, "/@media", "/@other", 1)
+	var subA, subB domain.SourceState
+	sourceMountFacts(&subA, "/srv/btrfs/x", mountinfo, "", zfs, lookup)
+	sourceMountFacts(&subB, "/srv/btrfs/x", otherSubvol, "", zfs, lookup)
+	if subA.MountIdentity == subB.MountIdentity {
+		t.Fatalf("different Btrfs subvolumes had the same identity %q", subA.MountIdentity)
 	}
 }
 
@@ -126,5 +186,75 @@ func TestInspectSourceFindsAnUnmountedDisk(t *testing.T) {
 	}
 	if _, err := NewLinux().InspectSource(context.Background(), "relative/path"); err == nil {
 		t.Fatal("a relative path was inspected")
+	}
+}
+
+func TestBlockUUIDFromByUUID(t *testing.T) {
+	base := t.TempDir()
+	devDir := filepath.Join(base, "dev")
+	byUUID := filepath.Join(devDir, "disk", "by-uuid")
+	if err := os.MkdirAll(byUUID, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sdb1 := filepath.Join(devDir, "sdb1")
+	if err := os.WriteFile(sdb1, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../sdb1", filepath.Join(byUUID, "1111-2222-3333")); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(devDir, "disk-alias")
+	if err := os.Symlink(sdb1, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := blockUUIDFromByUUID(byUUID, sdb1); got != "1111-2222-3333" {
+		t.Fatalf("direct device: got %q, want 1111-2222-3333", got)
+	}
+	if got := blockUUIDFromByUUID(byUUID, alias); got != "1111-2222-3333" {
+		t.Fatalf("symlink alias: got %q, want 1111-2222-3333", got)
+	}
+	if got := blockUUIDFromByUUID(byUUID, filepath.Join(devDir, "sdc1")); got != "" {
+		t.Fatalf("unknown device: got %q, want empty", got)
+	}
+}
+
+func TestInspectSourceFallsBackToLsblkForBlockUUID(t *testing.T) {
+	base := t.TempDir()
+	share := filepath.Join(base, "media")
+	if err := os.MkdirAll(share, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(share, "photo.jpg"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mi := filepath.Join(base, "mountinfo")
+	fstab := filepath.Join(base, "fstab")
+	emptyByUUID := filepath.Join(base, "by-uuid")
+	if err := os.MkdirAll(emptyByUUID, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mi, []byte("40 22 8:17 / "+share+" rw - btrfs /dev/sdb1 rw\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fstab, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeLsblk := filepath.Join(base, "lsblk")
+	if err := os.WriteFile(fakeLsblk, []byte("#!/bin/sh\necho 9999-aaaa-bbbb\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	savedMI, savedFstab, savedByUUID, savedTools := sourceMountinfoPath, sourceFstabPath, sourceByUUIDDir, toolDirs
+	sourceMountinfoPath, sourceFstabPath, sourceByUUIDDir, toolDirs = mi, fstab, emptyByUUID, []string{base}
+	t.Cleanup(func() {
+		sourceMountinfoPath, sourceFstabPath, sourceByUUIDDir, toolDirs = savedMI, savedFstab, savedByUUID, savedTools
+	})
+
+	st, err := NewLinux().InspectSource(context.Background(), share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.MountIdentity != "uuid:9999-aaaa-bbbb" {
+		t.Fatalf("MountIdentity = %q, want uuid:9999-aaaa-bbbb", st.MountIdentity)
 	}
 }
