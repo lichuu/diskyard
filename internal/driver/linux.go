@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -521,28 +520,7 @@ func (h *LinuxHost) PruneRecycleBin(_ context.Context, roots []string, sharePath
 	if olderThanDays <= 0 {
 		return 0, nil
 	}
-	recycleDir := filepath.Join(sharePath, ".recycle")
-	if !fileExists(recycleDir) {
-		return 0, nil
-	}
-	cutoff := time.Now().Add(-time.Duration(olderThanDays) * 24 * time.Hour)
-	removed := 0
-	err := filepath.WalkDir(recycleDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		if info.ModTime().Before(cutoff) {
-			if os.Remove(p) == nil {
-				removed++
-			}
-		}
-		return nil
-	})
-	return removed, err
+	return pruneRecycleBin(roots, sharePath, time.Now().Add(-time.Duration(olderThanDays)*24*time.Hour))
 }
 
 // --- Helpers ---
