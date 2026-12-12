@@ -1011,7 +1011,7 @@ func (h *LinuxHost) RunCloudMirror(ctx context.Context, req domain.CloudMirrorRe
 		args = append(args, "--dry-run")
 	}
 	args = append(args, srcPath, remoteName+":"+strings.TrimPrefix(destPath, "/"))
-	cmd := exec.CommandContext(ctx, p, args...)
+	cmd := stopGently(exec.CommandContext(ctx, p, args...))
 	cmd.Stdout, cmd.Stderr = logOut, logOut
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("rclone %s failed: %w", mode, err)
@@ -1045,7 +1045,7 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 	tag := resticJobTag(jobID)
 	env := sess.env
 	args := append(append(append([]string{}, sess.args...), "backup", "--tag", tag), paths...)
-	cmd := exec.CommandContext(ctx, p, args...)
+	cmd := stopGently(exec.CommandContext(ctx, p, args...))
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logOut, logOut
 	if err := cmd.Run(); err != nil {
@@ -1060,7 +1060,7 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 		if keepWeekly > 0 {
 			fargs = append(fargs, "--keep-weekly", strconv.Itoa(keepWeekly))
 		}
-		fcmd := exec.CommandContext(ctx, p, fargs...)
+		fcmd := stopGently(exec.CommandContext(ctx, p, fargs...))
 		fcmd.Env = env
 		fcmd.Stdout, fcmd.Stderr = logOut, logOut
 		if err := fcmd.Run(); err != nil {
@@ -1542,13 +1542,13 @@ func (h *LinuxHost) runBtrfsReplication(ctx context.Context, jobID, sharePath, t
 	} else {
 		_, _ = fmt.Fprintf(logOut, "No common Btrfs snapshot on %s; sending initial full stream %s\n", targetDir, snapName)
 	}
-	sendCmd := exec.CommandContext(ctx, btrfsBin, sendArgs...)
+	sendCmd := stopGently(exec.CommandContext(ctx, btrfsBin, sendArgs...))
 
 	recvProg, recvArgs, err := buildBtrfsReceiveCommand(btrfsBin, findTool("ssh"), targetDir, sshHost)
 	if err != nil {
 		return "", err
 	}
-	recvCmd := exec.CommandContext(ctx, recvProg, recvArgs...)
+	recvCmd := stopGently(exec.CommandContext(ctx, recvProg, recvArgs...))
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -1657,10 +1657,10 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	var sendCmd *exec.Cmd
 	if baseSnap != "" {
 		_, _ = fmt.Fprintf(logOut, "Sending incremental stream from %s@%s to %s@%s\n", ds, baseSnap, ds, snapName)
-		sendCmd = exec.CommandContext(ctx, zfsBin, "send", "-i", ds+"@"+baseSnap, ds+"@"+snapName)
+		sendCmd = stopGently(exec.CommandContext(ctx, zfsBin, "send", "-i", ds+"@"+baseSnap, ds+"@"+snapName))
 	} else {
 		_, _ = fmt.Fprintf(logOut, "No common snapshot on %s; sending initial full stream %s@%s\n", target, ds, snapName)
-		sendCmd = exec.CommandContext(ctx, zfsBin, "send", ds+"@"+snapName)
+		sendCmd = stopGently(exec.CommandContext(ctx, zfsBin, "send", ds+"@"+snapName))
 	}
 
 	var recvCmd *exec.Cmd
@@ -1669,9 +1669,9 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 		if sshBin == "" {
 			return "", errors.New("ssh is not installed")
 		}
-		recvCmd = exec.CommandContext(ctx, sshBin, append([]string{"-o", "BatchMode=yes", "--", sshHost, "zfs"}, zfsReceiveArgs(target, baseSnap != "")...)...)
+		recvCmd = stopGently(exec.CommandContext(ctx, sshBin, append([]string{"-o", "BatchMode=yes", "--", sshHost, "zfs"}, zfsReceiveArgs(target, baseSnap != "")...)...))
 	} else {
-		recvCmd = exec.CommandContext(ctx, zfsBin, zfsReceiveArgs(target, baseSnap != "")...)
+		recvCmd = stopGently(exec.CommandContext(ctx, zfsBin, zfsReceiveArgs(target, baseSnap != "")...))
 	}
 	pr, pw, err := os.Pipe()
 	if err != nil {

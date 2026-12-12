@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -81,7 +80,6 @@ type pathOnlyReq struct {
 }
 type runSummaryResp struct {
 	Summary string `json:"summary"`
-	Log     string `json:"log"`
 }
 
 func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
@@ -175,9 +173,10 @@ func (s *Server) handleRunCloudMirror(w http.ResponseWriter, r *http.Request) {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	var buf bytes.Buffer
-	sum, err := s.Host.RunCloudMirror(r.Context(), req, &buf)
-	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+	s.streamRun(w, r, "rclone "+req.RemoteName+":"+req.DestPath, func(logOut io.Writer) (any, error) {
+		sum, err := s.Host.RunCloudMirror(r.Context(), req, logOut)
+		return runSummaryResp{Summary: sum}, err
+	})
 }
 
 func (s *Server) handleInspectSource(w http.ResponseWriter, r *http.Request) {
@@ -204,9 +203,10 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var buf bytes.Buffer
-	sum, err := s.Host.RunResticBackup(r.Context(), req.JobID, req.Repo, req.Creds, req.Paths, req.KeepDaily, req.KeepWeekly, &buf)
-	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+	s.streamRun(w, r, "restic repository "+req.Repo, func(logOut io.Writer) (any, error) {
+		sum, err := s.Host.RunResticBackup(r.Context(), req.JobID, req.Repo, req.Creds, req.Paths, req.KeepDaily, req.KeepWeekly, logOut)
+		return runSummaryResp{Summary: sum}, err
+	})
 }
 
 func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Request) {
@@ -227,9 +227,10 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	var buf bytes.Buffer
-	sum, err := s.Host.RestoreBackup(r.Context(), req.Req, req.Creds, &buf)
-	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+	s.streamRun(w, r, "restore folder "+req.Req.TargetDir, func(logOut io.Writer) (any, error) {
+		sum, err := s.Host.RestoreBackup(r.Context(), req.Req, req.Creds, logOut)
+		return runSummaryResp{Summary: sum}, err
+	})
 }
 
 func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
@@ -241,9 +242,10 @@ func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	var buf bytes.Buffer
-	sum, err := s.Host.RunReplication(r.Context(), req.JobID, req.SharePath, req.Target, req.SSHHost, req.KeepOnCopy, &buf)
-	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+	s.streamRun(w, r, "replica "+req.SSHHost+":"+req.Target, func(logOut io.Writer) (any, error) {
+		sum, err := s.Host.RunReplication(r.Context(), req.JobID, req.SharePath, req.Target, req.SSHHost, req.KeepOnCopy, logOut)
+		return runSummaryResp{Summary: sum}, err
+	})
 }
 
 func (s *Server) handleMountRemote(w http.ResponseWriter, r *http.Request) {
@@ -357,22 +359,16 @@ func (c *Client) InspectSource(ctx context.Context, path string) (domain.SourceS
 
 func (c *Client) RunCloudMirror(ctx context.Context, req domain.CloudMirrorRequest, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/cloud/mirror", req, &out); err != nil {
+	if err := c.callStream(ctx, "/rpc/cloud/mirror", req, &out, logOut); err != nil {
 		return "", err
-	}
-	if logOut != nil && out.Log != "" {
-		_, _ = io.WriteString(logOut, out.Log)
 	}
 	return out.Summary, nil
 }
 
 func (c *Client) RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/backup/run", resticBackupReq{JobID: jobID, Repo: repo, Creds: creds, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out); err != nil {
+	if err := c.callStream(ctx, "/rpc/backup/run", resticBackupReq{JobID: jobID, Repo: repo, Creds: creds, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out, logOut); err != nil {
 		return "", err
-	}
-	if logOut != nil && out.Log != "" {
-		_, _ = io.WriteString(logOut, out.Log)
 	}
 	return out.Summary, nil
 }
@@ -384,22 +380,16 @@ func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds dom
 
 func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/backup/restore", resticRestoreReq{Req: req, Creds: creds}, &out); err != nil {
+	if err := c.callStream(ctx, "/rpc/backup/restore", resticRestoreReq{Req: req, Creds: creds}, &out, logOut); err != nil {
 		return "", err
-	}
-	if logOut != nil && out.Log != "" {
-		_, _ = io.WriteString(logOut, out.Log)
 	}
 	return out.Summary, nil
 }
 
 func (c *Client) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, keepOnCopy int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/replication/run", replRunReq{JobID: jobID, SharePath: sharePath, Target: target, SSHHost: sshHost, KeepOnCopy: keepOnCopy}, &out); err != nil {
+	if err := c.callStream(ctx, "/rpc/replication/run", replRunReq{JobID: jobID, SharePath: sharePath, Target: target, SSHHost: sshHost, KeepOnCopy: keepOnCopy}, &out, logOut); err != nil {
 		return "", err
-	}
-	if logOut != nil && out.Log != "" {
-		_, _ = io.WriteString(logOut, out.Log)
 	}
 	return out.Summary, nil
 }

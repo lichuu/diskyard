@@ -19,7 +19,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -205,12 +204,9 @@ func runBackupTool(ctx context.Context, tool string, args []string, sess *toolSe
 	if p == "" {
 		return nil, fmt.Errorf("%s is not installed", tool)
 	}
-	cmd := exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), args...)...)
+	cmd := stopGently(exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), args...)...))
 	cmd.Env = sess.env
 	cmd.Stdin = nil
-	// After ctx ends and the tool is killed, don't wait on pipes a child it
-	// spawned (borg's ssh, say) may still hold open.
-	cmd.WaitDelay = 5 * time.Second
 	stdout := &cappedBuffer{max: maxBackupToolOutput}
 	var stderr tailBuffer
 	cmd.Stdout, cmd.Stderr = stdout, &stderr

@@ -233,7 +233,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		args = append(args, "--include", escapeResticInclude(req.Path))
 	}
 	_, _ = fmt.Fprintf(logOut, "Restoring %s from snapshot %s\n", orWhole(req.Path), req.SnapshotID)
-	cmd := exec.CommandContext(ctx, p, args...)
+	cmd := stopGently(exec.CommandContext(ctx, p, args...))
 	cmd.Env = sess.env
 	var tail tailBuffer
 	out := &maskingWriter{w: io.MultiWriter(logOut, &tail), mask: sess.mask}

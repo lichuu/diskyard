@@ -1,11 +1,11 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -100,6 +100,8 @@ type Server struct {
 	Host        driver.Host
 	AllowedUIDs map[uint32]bool // e.g. {0: true, _diskyardUID: true}
 	Policy      Policy          // Root-owned policy; overrides caller-supplied paths/roots.
+
+	dests destLocks
 }
 
 func (s *Server) activePolicy() Policy {
@@ -361,9 +363,6 @@ type pruneRecycleReq struct {
 	SharePath     string   `json:"sharePath"`
 	OlderThanDays int      `json:"olderThanDays"`
 }
-type executeResp struct {
-	Log string `json:"log"`
-}
 type pruneResp struct {
 	Removed int `json:"removed"`
 }
@@ -503,9 +502,9 @@ func (s *Server) handleExecuteStorage(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	var buf bytes.Buffer
-	err := s.Host.ExecuteStoragePlan(r.Context(), req, &buf)
-	writeRPCResp(w, executeResp{Log: buf.String()}, err)
+	s.streamRun(w, r, "", func(logOut io.Writer) (any, error) {
+		return nil, s.Host.ExecuteStoragePlan(r.Context(), req, logOut)
+	})
 }
 
 func (s *Server) handlePruneRecycle(w http.ResponseWriter, r *http.Request) {
