@@ -1,0 +1,150 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"diskyard/internal/alerts"
+	"diskyard/internal/store"
+
+	"github.com/danielgtaylor/huma/v2"
+)
+
+// RegisterWebPushOps registers browser and phone Web Push (VAPID) endpoints.
+func (s *Server) RegisterWebPushOps(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "getVAPIDPublicKey",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/push/vapid-public-key",
+		Summary:     "Get the server's VAPID public key for browser Web Push subscription",
+		Tags:        []string{"Alerts"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			PublicKey string `json:"publicKey"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, ""); err != nil {
+			return nil, err
+		}
+		if s == nil || s.Store == nil {
+			return nil, huma.Error503ServiceUnavailable("push store unavailable")
+		}
+		keys, err := s.Store.EnsureVAPIDKeys(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				PublicKey string `json:"publicKey"`
+			}
+		}{}
+		out.Body.PublicKey = keys.PublicKey
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "subscribeWebPush",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/push/subscribe",
+		Summary:     "Register or update a browser/phone Web Push subscription",
+		Tags:        []string{"Alerts"},
+	}, func(ctx context.Context, in *struct {
+		UserAgent string `header:"User-Agent"`
+		Body      struct {
+			Endpoint  string `json:"endpoint"`
+			P256DH    string `json:"p256dh,omitempty"`
+			Auth      string `json:"auth,omitempty"`
+			UserAgent string `json:"userAgent,omitempty"`
+			Keys      *struct {
+				P256DH string `json:"p256dh"`
+				Auth   string `json:"auth"`
+			} `json:"keys,omitempty"`
+		}
+	}) (*struct{ Body store.PushSubscription }, error) {
+		p, err := requireScope(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		if s == nil || s.Store == nil {
+			return nil, huma.Error503ServiceUnavailable("push store unavailable")
+		}
+		endpoint := strings.TrimSpace(in.Body.Endpoint)
+		p256dh := strings.TrimSpace(in.Body.P256DH)
+		authKey := strings.TrimSpace(in.Body.Auth)
+		if in.Body.Keys != nil {
+			if p256dh == "" {
+				p256dh = strings.TrimSpace(in.Body.Keys.P256DH)
+			}
+			if authKey == "" {
+				authKey = strings.TrimSpace(in.Body.Keys.Auth)
+			}
+		}
+		if err := alerts.ValidatePushSubscription(endpoint, p256dh, authKey); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		ua := strings.TrimSpace(in.Body.UserAgent)
+		if ua == "" {
+			ua = strings.TrimSpace(in.UserAgent)
+		}
+		saved, err := s.Store.SavePushSubscription(ctx, store.PushSubscription{
+			Actor:     p.Actor,
+			Endpoint:  endpoint,
+			P256DH:    p256dh,
+			Auth:      authKey,
+			UserAgent: ua,
+		})
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		s.audit(ctx, p, "push.subscribe", saved.ID, "ok", "")
+		return &struct{ Body store.PushSubscription }{Body: saved}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "unsubscribeWebPush",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/push/subscribe",
+		Summary:     "Remove a browser/phone Web Push subscription for the current user",
+		Tags:        []string{"Alerts"},
+	}, func(ctx context.Context, in *struct {
+		Endpoint string `query:"endpoint"`
+		Body     *struct {
+			Endpoint string `json:"endpoint,omitempty"`
+		}
+	}) (*struct {
+		Body struct {
+			OK      bool `json:"ok"`
+			Removed bool `json:"removed"`
+		}
+	}, error) {
+		p, err := requireScope(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		if s == nil || s.Store == nil {
+			return nil, huma.Error503ServiceUnavailable("push store unavailable")
+		}
+		endpoint := strings.TrimSpace(in.Endpoint)
+		if endpoint == "" && in.Body != nil {
+			endpoint = strings.TrimSpace(in.Body.Endpoint)
+		}
+		if endpoint == "" {
+			return nil, huma.Error400BadRequest("endpoint is required")
+		}
+		removed, err := s.Store.DeletePushSubscription(ctx, endpoint, p.Actor)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		s.audit(ctx, p, "push.unsubscribe", endpoint, "ok", "")
+		out := &struct {
+			Body struct {
+				OK      bool `json:"ok"`
+				Removed bool `json:"removed"`
+			}
+		}{}
+		out.Body.OK = true
+		out.Body.Removed = removed
+		return out, nil
+	})
+}
