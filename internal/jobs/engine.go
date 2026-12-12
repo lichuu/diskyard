@@ -68,11 +68,9 @@ func (e *Engine) Start(ctx context.Context) error {
 	if e.started {
 		return nil
 	}
-	e.cron = cron.New()
 	if err := e.reloadLocked(ctx); err != nil {
 		return err
 	}
-	e.cron.Start()
 	e.started = true
 	return nil
 }
@@ -104,9 +102,9 @@ func (e *Engine) Reload(ctx context.Context) error {
 }
 
 func (e *Engine) reloadLocked(ctx context.Context) error {
-	for _, entry := range e.cron.Entries() {
-		e.cron.Remove(entry.ID)
-	}
+	// Build the replacement before touching the running scheduler. A failed
+	// read or invalid schedule must leave every existing trigger intact.
+	next := cron.New()
 	list, err := e.store.ListJobs(ctx)
 	if err != nil {
 		return err
@@ -116,10 +114,17 @@ func (e *Engine) reloadLocked(ctx context.Context) error {
 			continue
 		}
 		jobID := j.ID
-		_, _ = e.cron.AddFunc(j.Schedule, func() {
+		if _, err := next.AddFunc(j.Schedule, func() {
 			_, _ = e.Trigger(context.Background(), jobID, "schedule")
-		})
+		}); err != nil {
+			return fmt.Errorf("job %q: %w", j.Name, err)
+		}
 	}
+	if e.cron != nil {
+		e.cron.Stop()
+	}
+	e.cron = next
+	next.Start()
 	return nil
 }
 

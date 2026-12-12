@@ -131,7 +131,9 @@ func (s *Server) tools() []toolDef {
 					return nil, err
 				}
 				if s.Jobs != nil {
-					_ = s.Jobs.Reload(ctx)
+					if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
+						return nil, fmt.Errorf("change saved but schedules could not be refreshed: %w", err)
+					}
 				}
 				return res, nil
 			},
@@ -783,7 +785,9 @@ func (s *Server) tools() []toolDef {
 					return nil, err
 				}
 				if s.Jobs != nil {
-					_ = s.Jobs.Reload(ctx)
+					if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
+						return nil, fmt.Errorf("change saved but schedules could not be refreshed: %w", err)
+					}
 				}
 				return s.Store.GetJob(ctx, j.ID)
 			},
@@ -861,7 +865,9 @@ func (s *Server) tools() []toolDef {
 					return nil, err
 				}
 				if s.Jobs != nil {
-					_ = s.Jobs.Reload(ctx)
+					if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
+						return nil, fmt.Errorf("change saved but schedules could not be refreshed: %w", err)
+					}
 				}
 				return map[string]bool{"ok": true}, nil
 			},

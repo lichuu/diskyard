@@ -812,7 +812,9 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, shareError(err)
 		}
-		_ = s.Jobs.Reload(ctx)
+		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
+			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
+		}
 		s.audit(ctx, p, "share.delete", in.Name, "ok", "")
 		s.Events.Publish("shares")
 		s.Events.Publish("jobs")
@@ -1216,7 +1218,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := s.Store.UpsertJob(ctx, j); err != nil {
 			return nil, huma.Error409Conflict(err.Error())
 		}
-		_ = s.Jobs.Reload(ctx)
+		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
+			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
+		}
 		s.audit(ctx, p, "job.create", j.Name, "ok", j.Kind)
 		s.Events.Publish("jobs")
 		saved, _ := s.Store.GetJob(ctx, j.ID)
@@ -1280,7 +1284,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := s.Store.DeleteJob(ctx, in.ID); err != nil {
 			return nil, huma.Error404NotFound("job not found")
 		}
-		_ = s.Jobs.Reload(ctx)
+		if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
+			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
+		}
 		s.audit(ctx, p, "job.delete", in.ID, "ok", "")
 		s.Events.Publish("jobs")
 		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
