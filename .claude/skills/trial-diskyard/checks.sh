@@ -584,34 +584,36 @@ vgreduce -q tvg "$D3" >/dev/null 2>&1; pvremove -q -y "$D3" >/dev/null 2>&1; wip
 section "backup commands and LVM snapshots"
 # A backup can run commands as root before and after it, and back up a thin
 # LVM volume from a read-only snapshot. Both are off until the agent policy
-# turns them on, and only an admin may set them.
-lvcreate -q -y -L 256M -T tvg/tpool >/dev/null 2>&1 && lvcreate -q -y -V 128M -T tvg/tpool -n data >/dev/null 2>&1 && mkfs.ext4 -q /dev/tvg/data >/dev/null 2>&1
-mkdir -p /mnt/tdata && mount /dev/tvg/data /mnt/tdata && echo "from lvm" > /mnt/tdata/lvm.txt
+# turns them on, and only an admin may set them. The thin volume lives in its
+# own volume group so the one Diskyard made above is left alone.
+vgcreate -q tsn "$D3" >/dev/null 2>&1
+lvcreate -q -y -L 256M -T tsn/tpool >/dev/null 2>&1 && lvcreate -q -y -V 128M -T tsn/tpool -n data >/dev/null 2>&1 && mkfs.ext4 -q /dev/tsn/data >/dev/null 2>&1
+mkdir -p /mnt/tdata && mount /dev/tsn/data /mnt/tdata && echo "from lvm" > /mnt/tdata/lvm.txt
 RESTIC_REPOSITORY=/srv/backups/lvmrepo RESTIC_PASSWORD=$PW restic init >/dev/null 2>&1
-LVMSPEC='{"repo":"/srv/backups/lvmrepo","lvmSnapshots":[{"volume":"tvg/data"}],"before":[["/usr/bin/touch","/run/dy-before"]],"after":[["/usr/bin/touch","/run/dy-after"]],"keepDaily":1}'
+LVMSPEC='{"repo":"/srv/backups/lvmrepo","lvmSnapshots":[{"volume":"tsn/data"}],"before":[["/usr/bin/touch","/run/dy-before"]],"after":[["/usr/bin/touch","/run/dy-after"]],"keepDaily":1}'
 JOBKEY=$(runuser -u _diskyard -- diskyard key add trial-jobs --scopes read,jobs:run | jq -r .token)
 check "a key that is not admin can't create a backup that runs commands" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $0" -H "Content-Type: application/json" -d "{\"name\":\"no\",\"kind\":\"backup.restic\",\"enabled\":true,\"spec\":$1,\"secret\":\"x\"}" $B/api/v1/jobs)" = 403' "$JOBKEY" "$LVMSPEC"
 lvm_job=$(api POST /api/v1/jobs "{\"name\":\"LVM backup\",\"kind\":\"backup.restic\",\"enabled\":true,\"spec\":$LVMSPEC,\"secret\":\"$PW\"}" | jq -r .id)
 check "an admin creates it" test -n "$lvm_job"
 rm -f /run/dy-before /run/dy-after
 refuse "it does not run while the agent policy has it off" run_job "$lvm_job"
-check "no command ran and no snapshot was left" bash -c '! test -e /run/dy-before && test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tvg)"'
+check "no command ran and no snapshot was left" bash -c '! test -e /run/dy-before && test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tsn)"'
 cp /etc/diskyard/agent.json /tmp/agent.json.keep 2>/dev/null || rm -f /tmp/agent.json.keep
 jq -n '(input? // {}) + {allowBackupHooks: true, allowLVMSnapshots: true}' /tmp/agent.json.keep > /tmp/agent.json.new 2>/dev/null || jq -n '{allowBackupHooks: true, allowLVMSnapshots: true}' > /tmp/agent.json.new
 install -m 0644 /tmp/agent.json.new /etc/diskyard/agent.json
 job "with the policy on, the backup runs" "$lvm_job"
 check "the commands before and after ran" test -e /run/dy-before -a -e /run/dy-after
-check "the snapshot was removed and unmounted" bash -c 'test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tvg)" && ! grep -q diskyard-lvm /proc/mounts'
+check "the snapshot was removed and unmounted" bash -c 'test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tsn)" && ! grep -q diskyard-lvm /proc/mounts'
 check "restic has the file from the volume" wait_for 30 bash -c 'RESTIC_REPOSITORY=/srv/backups/lvmrepo RESTIC_PASSWORD=$PW restic ls latest | grep -q "/lvm.txt$"'
 check "the live volume is still mounted and writable" bash -c 'echo more >> /mnt/tdata/lvm.txt'
 # A run that crashed leaves its snapshot behind; the next run removes it first.
-lvcreate -q -s -n "diskyard-$(printf %s "$lvm_job" | sha256sum | cut -c1-10)-data" --addtag diskyard_backup tvg/data >/dev/null 2>&1
+lvcreate -q -s -n "diskyard-$(printf %s "$lvm_job" | sha256sum | cut -c1-10)-data" --addtag diskyard_backup tsn/data >/dev/null 2>&1
 job "a snapshot left by an earlier run is cleaned up first" "$lvm_job"
-check "no snapshot is left" bash -c 'test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tvg)"'
+check "no snapshot is left" bash -c 'test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tsn)"'
 check "a key that is not admin can't change the commands" bash -c 'body=$(curl -sf -H "Authorization: Bearer $0" $B/api/v1/jobs | jq -c --arg id "$1" ".jobs[] | select(.id==\$id) | {name, spec: (.spec + {before: [[\"/usr/bin/id\"]]})}") && test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $0" -H "Content-Type: application/json" -d "$body" $B/api/v1/jobs/$1)" = 403' "$JOBKEY" "$lvm_job"
 if [ -e /tmp/agent.json.keep ]; then cp /tmp/agent.json.keep /etc/diskyard/agent.json; else rm -f /etc/diskyard/agent.json; fi
 api DELETE "/api/v1/jobs/$lvm_job" >/dev/null 2>&1
-umount /mnt/tdata; lvremove -q -y tvg/data tvg/tpool >/dev/null 2>&1
+umount /mnt/tdata; vgremove -q -y tsn >/dev/null 2>&1; pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1
 
 section "SnapRAID and mergerfs"
 if ! command -v snapraid >/dev/null || ! command -v mergerfs >/dev/null; then
