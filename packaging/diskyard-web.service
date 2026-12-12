@@ -22,6 +22,15 @@ RuntimeDirectoryMode=0700
 ExecStartPre=+/usr/local/bin/diskyard serve copy-tls
 ExecStart=/usr/local/bin/diskyard serve --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock
 Restart=on-failure
+# Jobs run in this service. A stop (or an upgrade) sends SIGTERM to
+# diskyard only (KillMode=mixed): it asks each running tool to stop as on
+# Ctrl-C (rsync here; restic, rclone and zfs send in diskyardd, which stops
+# a run once this service's request for it is gone), records the runs as
+# interrupted, then exits. SIGKILL follows after TimeoutStopSec. Runs
+# whose scheduled time passed while the service was down run once when it
+# is back.
+KillMode=mixed
+TimeoutStopSec=90
 StateDirectory=diskyard
 StateDirectoryMode=0700
 
