@@ -62,6 +62,7 @@ type MigrationReport struct {
 	Shares         []domain.Share         `json:"shares"`
 	Jobs           []JobMigration         `json:"jobs"`
 	AlertRoutes    []AlertRouteMigration  `json:"alertRoutes"`
+	AlertExtras    *AlertExtrasMigration  `json:"alertExtras,omitempty"`
 	RemoteMounts   []RemoteMountMigration `json:"remoteMounts"`
 	UserLinks      []UserLinkMigration    `json:"userLinks"`
 	Credentials    []CredentialReport     `json:"credentials"`
@@ -212,6 +213,7 @@ type migrationPlan struct {
 	shares       []domain.Share
 	jobs         []plannedJob
 	alertRoutes  []plannedAlertRoute
+	alertExtras  alertExtrasPlan
 	remoteMounts []plannedRemoteMount
 	userLinks    []UserLinkMigration
 	oidcSecret   string
@@ -860,6 +862,11 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 	} else if settings.Alerts != nil {
 		migrateAlerts(rep, plan, settings.Alerts, "settings.json")
 	}
+	if cfg.Alerts != nil {
+		migrateAlertExtras(rep, plan, cfg.Alerts)
+	} else {
+		migrateAlertExtras(rep, plan, settings.Alerts)
+	}
 
 	if cfg.Heartbeat != nil {
 		migrateHeartbeat(rep, plan, cfg.Heartbeat, "config.json")
@@ -1049,6 +1056,9 @@ func applyPlan(ctx context.Context, st *store.Store, report *MigrationReport, re
 			res.SecretsCopied++
 		}
 		res.AlertRoutesMigrated++
+	}
+	if err := applyAlertExtras(ctx, st, plan); err != nil {
+		return err
 	}
 
 	// 6. Upsert remote mounts & secrets
@@ -2344,11 +2354,15 @@ func migrateHeartbeat(rep *MigrationReport, plan *migrationPlan, hb *v1Heartbeat
 			recordSecretCopy(rep, "heartbeat:url", "heartbeat", hb.URLFile, "Heartbeat URL will be migrated into a V2 heartbeat alert route.")
 		}
 	}
-	if hb.IntervalMinutes > 1 {
-		notes = append(notes, fmt.Sprintf("V2 pings every minute instead of every %d minutes.", hb.IntervalMinutes))
+	// V1 reported every interval_minutes (default 5); fail_on_degraded also
+	// reported warnings as down.
+	interval := hb.IntervalMinutes
+	if interval <= 0 {
+		interval = 5
 	}
+	route.Config["intervalMinutes"] = strconv.Itoa(min(interval, 1440))
 	if hb.FailOnDegraded {
-		notes = append(notes, "V1 fail_on_degraded is not supported: V2 reports a failure only while a critical alert is active.")
+		route.Config["failOnWarning"] = "true"
 	}
 	redacted := "<missing>"
 	if route.Endpoint != "" {
