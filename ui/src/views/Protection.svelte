@@ -94,6 +94,36 @@
   let repoSuggestions = $derived(extractResticRepos(jobs));
   let resolvedJobPath = $derived(resolveSharePath(shares, jShare));
 
+  function formatSchedule(expr?: string): string {
+    const s = (expr ?? '').trim();
+    if (!s) return 'Manual only';
+    const presets: Record<string, string> = {
+      '@hourly': 'Every hour',
+      '0 * * * *': 'Every hour',
+      '@daily': 'Daily at 00:00',
+      '0 0 * * *': 'Daily at 00:00',
+      '0 2 * * *': 'Daily at 02:00',
+      '0 3 * * *': 'Daily at 03:00',
+      '0 4 * * *': 'Daily at 04:00',
+      '@weekly': 'Weekly (Sun 00:00)',
+      '0 3 * * 0': 'Weekly (Sun 03:00)',
+      '0 4 1 * *': 'Monthly (1st 04:00)',
+    };
+    if (presets[s]) return presets[s];
+    const parts = s.split(/\s+/);
+    if (parts.length === 5) {
+      const [min, hr, dom, mon, dow] = parts;
+      const pad = (v: string) => v.padStart(2, '0');
+      if (/^\d+$/.test(min) && /^\d+$/.test(hr) && dom === '*' && mon === '*' && dow === '*') {
+        return `Daily at ${pad(hr)}:${pad(min)}`;
+      }
+      if (/^\d+$/.test(min) && hr === '*' && dom === '*' && mon === '*' && dow === '*') {
+        return `Hourly at :${pad(min)}`;
+      }
+    }
+    return s;
+  }
+
   function activeRunForJob(job: Job): JobRun | undefined {
     const runningRun = runs.find((r) => r.jobId === job.id && r.status === 'running');
     if (runningRun) return runningRun;
@@ -491,7 +521,7 @@
 </div>
 
 <div class="subtabs">
-  <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => (subtab = 'jobs')}>Unified Jobs ({jobs.length})</button>
+  <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => (subtab = 'jobs')}>Scheduled Jobs ({jobs.length})</button>
   <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => (subtab = 'snapshots')}>Snapshots ({snaps.length})</button>
   <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => (subtab = 'cloud')}>Cloud Remotes ({remotes.length})</button>
   <button class="subtab {subtab === 'restore' ? 'active' : ''}" onclick={() => (subtab = 'restore')}>Backup Restore ({bSnaps.length})</button>
@@ -503,54 +533,56 @@
 {#if subtab === 'jobs'}
   <div class="stack">
     <div class="card">
-      <h2>All Scheduled & Manual Jobs</h2>
+      <h2>Scheduled Jobs</h2>
       {#if jobs.length === 0}
         <p class="muted" style="margin: 0;">No jobs configured yet. Create one below.</p>
       {:else}
-        <table>
-          <thead><tr><th>Name</th><th>Driver</th><th>Cron</th><th>Last Run</th><th></th></tr></thead>
-          <tbody>
-            {#each jobs as j}
-              {@const activeRun = activeRunForJob(j)}
-              {@const running = Boolean(activeRun)}
-              {@const displayRun = activeRun || j.lastRun}
-              <tr>
-                <td><strong>{j.name}</strong></td>
-                <td><code>{j.kind}</code></td>
-                <td><code>{j.schedule || 'manual'}</code></td>
-                <td>
-                  {#if displayRun}
-                    <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' || displayRun.status === 'canceled' ? 'warn' : 'bad'}">
-                      {displayRun.status}
-                    </span>
-                    <span class="muted" style="margin-left: 6px;">{displayRun.summary || (running ? 'In progress…' : '')}</span>
-                  {:else}
-                    <span class="muted">Never run</span>
-                  {/if}
-                </td>
-                <td class="row" style="justify-content: flex-end;">
-                  {#if displayRun}
-                    <button class="btn sm" onclick={() => viewLog(displayRun)}>
-                      {running ? 'Live Log' : 'Log'}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Name</th><th>Type</th><th>Schedule</th><th>Last Run</th><th></th></tr></thead>
+            <tbody>
+              {#each jobs as j}
+                {@const activeRun = activeRunForJob(j)}
+                {@const running = Boolean(activeRun)}
+                {@const displayRun = activeRun || j.lastRun}
+                <tr>
+                  <td><strong>{j.name}</strong></td>
+                  <td><code>{j.kind}</code></td>
+                  <td title={j.schedule || 'Manual only'}>{formatSchedule(j.schedule)}</td>
+                  <td>
+                    {#if displayRun}
+                      <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' || displayRun.status === 'canceled' ? 'warn' : 'bad'}">
+                        {displayRun.status}
+                      </span>
+                      <span class="muted" style="margin-left: 6px;">{displayRun.summary || (running ? 'In progress…' : '')}</span>
+                    {:else}
+                      <span class="muted">Never run</span>
+                    {/if}
+                  </td>
+                  <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+                    {#if displayRun}
+                      <button class="btn sm" onclick={() => viewLog(displayRun)}>
+                        {running ? 'Live Log' : 'Log'}
+                      </button>
+                    {/if}
+                    {#if running}
+                      <button class="btn warn sm" onclick={() => cancelJob(j)}>
+                        Cancel Run
+                      </button>
+                    {:else}
+                      <button class="btn primary sm" onclick={() => trigger(j)}>
+                        Run now
+                      </button>
+                    {/if}
+                    <button class="btn danger sm" onclick={() => deleteJob(j)}>
+                      Delete
                     </button>
-                  {/if}
-                  {#if running}
-                    <button class="btn warn sm" onclick={() => cancelJob(j)}>
-                      Cancel Run
-                    </button>
-                  {:else}
-                    <button class="btn primary sm" onclick={() => trigger(j)}>
-                      Run now
-                    </button>
-                  {/if}
-                  <button class="btn danger sm" onclick={() => deleteJob(j)}>
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {/if}
     </div>
 
@@ -583,7 +615,7 @@
 
     <div class="grid-2">
       <form class="card stack" onsubmit={createJob}>
-        <h2>Add Unified Job</h2>
+        <h2>New Scheduled Job</h2>
         <label class="field">Name
           <input
             type="text"
@@ -723,8 +755,8 @@
           </label>
         {/if}
 
-        <label class="field">Cron Schedule (leave blank for manual-only)
-          <input type="text" bind:value={jSchedule} placeholder="0 2 * * *" />
+        <label class="field">Schedule (leave blank for manual-only)
+          <input type="text" bind:value={jSchedule} placeholder="0 2 * * * (Daily at 02:00)" />
         </label>
         <div><button class="btn primary" type="submit">Create Job</button></div>
       </form>
@@ -734,26 +766,28 @@
         {#if runs.length === 0}
           <p class="muted" style="margin: 0;">No job runs recorded yet.</p>
         {:else}
-          <table>
-            <thead><tr><th>Job</th><th>Status</th><th>Duration</th><th></th></tr></thead>
-            <tbody>
-              {#each runs as r}
-                <tr>
-                  <td>
-                    <strong>{r.jobName || r.jobId}</strong>
-                    <div class="muted" style="font-size: 11.5px;">{r.startedAt.slice(0, 19).replace('T', ' ')}</div>
-                  </td>
-                  <td><span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' || r.status === 'canceled' ? 'warn' : 'bad'}">{r.status}</span></td>
-                  <td>{r.durationMs}ms</td>
-                  <td style="text-align:right;">
-                    <button class="btn sm" onclick={() => viewLog(r)}>
-                      {selectedRun?.id === r.id ? 'Viewing' : 'Log'}
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Job</th><th>Status</th><th>Duration</th><th></th></tr></thead>
+              <tbody>
+                {#each runs as r}
+                  <tr>
+                    <td>
+                      <strong>{r.jobName || r.jobId}</strong>
+                      <div class="muted" style="font-size: 11.5px;">{r.startedAt.slice(0, 19).replace('T', ' ')}</div>
+                    </td>
+                    <td><span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' || r.status === 'canceled' ? 'warn' : 'bad'}">{r.status}</span></td>
+                    <td>{r.durationMs}ms</td>
+                    <td style="text-align:right;">
+                      <button class="btn sm" onclick={() => viewLog(r)}>
+                        {selectedRun?.id === r.id ? 'Viewing' : 'Log'}
+                      </button>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
         {/if}
       </div>
     </div>
