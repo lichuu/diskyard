@@ -174,7 +174,7 @@ func (m *MockHost) RestoreBackup(_ context.Context, req domain.BackupRestoreRequ
 	if err := domain.ValidateAbsPath(req.TargetDir); err != nil {
 		return "", err
 	}
-	dest := filepath.Join(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405"))
+	dest := filepath.Join(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405.000000000"))
 	if logOut != nil {
 		_, _ = fmt.Fprintf(logOut, "restic restore %s -> %s (side-by-side, non-destructive)\nRestored 12 files cleanly.\n", req.SnapshotID, dest)
 	}

@@ -1199,9 +1199,12 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if p == "" {
 		return "", errors.New("restic is not installed")
 	}
-	// Always restore into a new timestamped side-by-side directory, never overwriting live files.
-	safeTarget := filepath.Join(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405"))
-	if err := os.MkdirAll(safeTarget, 0o755); err != nil {
+	if err := os.MkdirAll(req.TargetDir, 0o755); err != nil {
+		return "", err
+	}
+	// Reserve a private directory even for simultaneous restores to the same parent.
+	safeTarget, err := os.MkdirTemp(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405")+"-")
+	if err != nil {
 		return "", err
 	}
 	args := []string{"restore", req.SnapshotID, "--target", safeTarget}
