@@ -45,6 +45,10 @@ type Options struct {
 	// root's own); RcloneTarget is V2's (default /etc/diskyard/rclone.conf).
 	RcloneSource string
 	RcloneTarget string
+	// AgentPolicy is diskyardd's policy file (default
+	// /etc/diskyard/agent.json), where apply turns on commands before and
+	// after backups and LVM snapshots when V1 jobs use them.
+	AgentPolicy string
 }
 
 // ApplyOptions configures applying a V1 migration into a V2 store with rollback backup.
@@ -177,6 +181,7 @@ type ApplyResult struct {
 	CredentialsReentry  int              `json:"credentialsReentry"`
 	SharesInitialized   bool             `json:"sharesInitialized"`
 	CloudRemotesAdded   int              `json:"cloudRemotesAdded"`
+	AgentPolicyChanged  bool             `json:"agentPolicyChanged"` // backup commands or LVM snapshots turned on in diskyardd's policy
 	Report              *MigrationReport `json:"report"`
 }
 
@@ -231,6 +236,8 @@ type migrationPlan struct {
 	// cloud is written outside the database: rclone remotes and backup
 	// storage credentials.
 	cloud *plannedCloud
+	// agentPolicy is what apply turns on in diskyardd's policy.
+	agentPolicy *plannedAgentPolicy
 	// usedIDs holds every job and alert route ID handed out, so two V1
 	// names that slugify alike ("off site", "off-site") never share an ID
 	// and silently overwrite each other on apply.
@@ -620,7 +627,11 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 		usedIDs:      map[string]bool{},
 		// The engine is used only to validate: its drivers' Validate never
 		// touch the store or host.
-		validator: jobs.NewEngine(nil, nil, nil),
+		validator:   jobs.NewEngine(nil, nil, nil),
+		agentPolicy: &plannedAgentPolicy{target: opts.AgentPolicy},
+	}
+	if plan.agentPolicy.target == "" {
+		plan.agentPolicy.target = defaultAgentPolicyPath
 	}
 	rep.plan = plan
 
@@ -937,6 +948,7 @@ func AnalyzeV1WithOptions(opts Options) (*MigrationReport, error) {
 			}
 		}
 	}
+	noteAgentPolicy(rep, plan.agentPolicy)
 
 	return rep, nil
 }
@@ -1102,6 +1114,9 @@ func applyPlan(ctx context.Context, st *store.Store, report *MigrationReport, re
 
 	// 8. rclone remotes V1 jobs use, and backup storage credentials
 	if err := applyCloud(ctx, st, plan.cloud, res); err != nil {
+		return err
+	}
+	if err := applyAgentPolicy(plan.agentPolicy, res); err != nil {
 		return err
 	}
 
@@ -1343,6 +1358,11 @@ func createRollbackArchive(ctx context.Context, rep *MigrationReport, opts Apply
 	}
 	if pc := rep.plan.cloud; pc.writesRclone() {
 		if err := addFile("host_rclone", pc.target, true); err != nil {
+			return "", "", err
+		}
+	}
+	if ap := rep.plan.agentPolicy; ap.writes() {
+		if err := addFile("host_agent_policy", ap.target, true); err != nil {
 			return "", "", err
 		}
 	}
@@ -1591,7 +1611,7 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			var notes []string
 			var reviewReasons []string
 			var droppedPulls []string
-			var droppedLVMs []string
+			var lvmSources []domain.LVMSnapshotSource
 			var requireContentPaths []string
 			var invalidSources []string
 			for idx, src := range b.Job.Sources {
@@ -1630,31 +1650,45 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 						requireContentPaths = append(requireContentPaths, clean)
 					}
 				case rawLVM != "":
-					droppedLVMs = append(droppedLVMs, rawLVM)
-					notes = append(notes, fmt.Sprintf("V1 LVM snapshot source %q is not automatically executed by V2 backup.restic.", rawLVM))
-					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 LVM snapshot source %q requires manual handling in V2.", b.Name, rawLVM))
+					ls := v1LVMSource(src)
+					if err := domain.ValidateLVMSnapshotSources([]domain.LVMSnapshotSource{ls}, nil); err != nil {
+						invalidSources = append(invalidSources, fmt.Sprintf("%q (%v)", rawLVM, err))
+						notes = append(notes, fmt.Sprintf("V1 LVM snapshot source %q cannot be taken over (%v) and was skipped.", rawLVM, err))
+						rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 LVM snapshot source %q cannot be taken over (%v) and was skipped.", b.Name, rawLVM, err))
+						continue
+					}
+					lvmSources = append(lvmSources, ls)
+					if ls.Mount == "" {
+						notes = append(notes, fmt.Sprintf("The snapshot of %s is now mounted on %s, a folder only root can change, instead of V1's folder below its state directory; the first V2 run reads the volume in full (nothing already in the repository is uploaded again).", rawLVM, domain.LVMSnapshotMountDir(jobID, ls)))
+					}
+					if src.RequireContent {
+						requireContentPaths = append(requireContentPaths, rawLVM)
+					}
 				case rawPull != "":
 					droppedPulls = append(droppedPulls, rawPull)
 					notes = append(notes, fmt.Sprintf("V1 SSH pull source %q is not run before V2 backup.restic.", rawPull))
 					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 SSH pull source %q is not migrated; create a V2 SSH pull backup job (backup.pull.ssh) into a folder under the share roots and add that folder to this backup.", b.Name, rawPull))
 				}
 			}
-			if len(paths) == 0 {
+			if len(lvmSources) > 0 {
+				if err := domain.ValidateLVMSnapshotSources(lvmSources, paths); err != nil {
+					reason := fmt.Sprintf("V1 LVM snapshot sources cannot be taken over together (%v) and were omitted; fix them before enabling.", err)
+					reviewReasons = append(reviewReasons, reason)
+					notes = append(notes, "Left disabled: "+reason)
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+					lvmSources = nil
+				}
+			}
+			if len(paths) == 0 && len(lvmSources) == 0 {
 				if len(b.Job.Before) > 0 || len(b.Job.After) > 0 {
 					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: V1 before/after hooks are not automatically migrated into V2 jobs.", b.Name))
 				}
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q has no runnable direct host path sources; skipping backup.restic job creation.", b.Name))
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q has no runnable host path or LVM sources; skipping backup.restic job creation.", b.Name))
 				continue
 			}
 
 			if len(droppedPulls) > 0 {
 				reason := fmt.Sprintf("V1 SSH pull source(s) %s were omitted because V2 backup.restic does not run SSH pulls; create a V2 backup.pull.ssh job into a share folder and add that folder to this backup.", strings.Join(droppedPulls, ", "))
-				reviewReasons = append(reviewReasons, reason)
-				notes = append(notes, "Left disabled: "+reason)
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
-			}
-			if len(droppedLVMs) > 0 {
-				reason := fmt.Sprintf("V1 LVM snapshot source(s) %s were omitted because V2 backup.restic does not create or mount LVM snapshots.", strings.Join(droppedLVMs, ", "))
 				reviewReasons = append(reviewReasons, reason)
 				notes = append(notes, "Left disabled: "+reason)
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
@@ -1671,18 +1705,17 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				notes = append(notes, "Left disabled: "+reason)
 				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
 			}
+			var before, after [][]string
 			if len(b.Job.Before) > 0 || len(b.Job.After) > 0 {
-				var hookKinds []string
-				if len(b.Job.Before) > 0 {
-					hookKinds = append(hookKinds, fmt.Sprintf("%d before", len(b.Job.Before)))
+				if err := domain.ValidateBackupHooks(b.Job.Before, b.Job.After); err != nil {
+					reason := fmt.Sprintf("V1 before/after commands cannot be taken over (%v) and were omitted; set them again before enabling.", err)
+					reviewReasons = append(reviewReasons, reason)
+					notes = append(notes, "Left disabled: "+reason)
+					rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
+				} else {
+					before, after = v1Hooks(b.Name, b.Job.Before), v1Hooks(b.Name, b.Job.After)
+					notes = append(notes, fmt.Sprintf("Commands before and after the backup run as root as in V1, each started through /usr/bin/env with DISKYARD_BACKUP=%s.", b.Name))
 				}
-				if len(b.Job.After) > 0 {
-					hookKinds = append(hookKinds, fmt.Sprintf("%d after", len(b.Job.After)))
-				}
-				reason := fmt.Sprintf("V1 %s hook(s) are not migrated or executed by V2 backup.restic; handle required pre/post actions outside V2 before enabling.", strings.Join(hookKinds, " and "))
-				reviewReasons = append(reviewReasons, reason)
-				notes = append(notes, "Left disabled: "+reason)
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("Backup %q: left disabled because %s", b.Name, reason))
 			}
 			if b.Job.ExcludeFile != "" || len(b.Job.Excludes) > 0 {
 				reason := "V1 backup exclude patterns/exclude_file are not applied by V2 backup.restic; running it as-is would back up excluded files."
@@ -1692,8 +1725,19 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 			}
 
 			specMap := map[string]any{
-				"repo":  b.Repository,
-				"paths": paths,
+				"repo": b.Repository,
+			}
+			if len(paths) > 0 {
+				specMap["paths"] = paths
+			}
+			if len(lvmSources) > 0 {
+				specMap["lvmSnapshots"] = lvmSources
+			}
+			if len(before) > 0 {
+				specMap["before"] = before
+			}
+			if len(after) > 0 {
+				specMap["after"] = after
 			}
 			if r := b.Job.Retention; r != nil {
 				if r.KeepDaily > 0 {
@@ -1749,11 +1793,20 @@ func migrateBackups(rep *MigrationReport, plan *migrationPlan, cfgList, pageList
 				Enabled:  enabled,
 				Spec:     specRaw,
 			}
-			if addJob(rep, plan,
+			kept := addJob(rep, plan,
 				JobMigration{Source: item.source, V1Kind: "backup", Job: j, HasSecret: password != "", Notes: notes},
 				plannedJob{job: j, secretKey: secretKey, secretVal: password, resticRepo: b.Repository},
-			) && password != "" {
+			)
+			if kept && password != "" {
 				recordSecretCopy(rep, credName, "backup", b.EnvFile, envKey+" will be encrypted into V2 SQLite secrets.")
+			}
+			if kept && len(before)+len(after) > 0 {
+				plan.agentPolicy.hooks = true
+				plan.agentPolicy.hookJobs = append(plan.agentPolicy.hookJobs, j.Name)
+			}
+			if kept && len(lvmSources) > 0 {
+				plan.agentPolicy.lvm = true
+				plan.agentPolicy.lvmJobs = append(plan.agentPolicy.lvmJobs, j.Name)
 			}
 			continue
 		}

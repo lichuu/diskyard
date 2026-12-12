@@ -399,7 +399,7 @@ func TestV1BackupSourceHooksPruningAndMissingInputSafety(t *testing.T) {
 					},
 				},
 			},
-			// 2. Mixed local + LVM snapshot -> disabled with migrationReview.
+			// 2. Mixed local + LVM snapshot -> carried over, stays enabled.
 			{
 				"name":       "mixed-lvm",
 				"kind":       "restic",
@@ -412,7 +412,7 @@ func TestV1BackupSourceHooksPruningAndMissingInputSafety(t *testing.T) {
 					},
 				},
 			},
-			// 3. Before & after hooks -> disabled with migrationReview, NEVER executed.
+			// 3. Before & after hooks -> carried over and enabled, NEVER executed by the migration.
 			{
 				"name":       "with-hooks",
 				"kind":       "restic",
@@ -504,7 +504,7 @@ func TestV1BackupSourceHooksPruningAndMissingInputSafety(t *testing.T) {
 					"sources":  []map[string]any{{"pull": "root@app:/var/backups"}},
 				},
 			},
-			// 11. Pure LVM + SSH pull -> skipped (no runnable sources).
+			// 11. Pure LVM + SSH pull -> the LVM volume is backed up, held for the pull.
 			{
 				"name":       "only-lvm-pull",
 				"kind":       "restic",
@@ -567,8 +567,7 @@ func TestV1BackupSourceHooksPruningAndMissingInputSafety(t *testing.T) {
 
 	wantDisabled := map[string][]string{
 		"v1-backup-mixed-pull":        {"root@app.example:/var/lib/app", "backup.pull.ssh"},
-		"v1-backup-mixed-lvm":         {"vg0/vm-101", "LVM"},
-		"v1-backup-with-hooks":        {"before", "after", "hook"},
+		"v1-backup-only-lvm-pull":     {"root@app:/etc", "backup.pull.ssh"},
 		"v1-backup-require-content":   {"require_content", "/mnt/external"},
 		"v1-backup-mixed-bad-sources": {"empty source", "ambiguous source", "relative/dir"},
 		"v1-backup-missing-pw":        {"RESTIC_PASSWORD", emptyEnv},
@@ -595,7 +594,6 @@ func TestV1BackupSourceHooksPruningAndMissingInputSafety(t *testing.T) {
 
 	wantSkipped := []string{
 		"v1-backup-only-pull",
-		"v1-backup-only-lvm-pull",
 		"v1-backup-no-sources",
 		"v1-backup-only-ambiguous",
 	}
@@ -611,6 +609,8 @@ func TestV1BackupSourceHooksPruningAndMissingInputSafety(t *testing.T) {
 	}
 
 	wantEnabled := []string{
+		"v1-backup-mixed-lvm",
+		"v1-backup-with-hooks",
 		"v1-backup-faithful-plain",
 		"v1-backup-faithful-daily-prune",
 		// Prune timing only decides when space is reclaimed, never which

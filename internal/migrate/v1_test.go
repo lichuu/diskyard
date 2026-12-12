@@ -396,7 +396,7 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 
 	// Verify expected warnings/compat notes are present
 	joinedWarnings := strings.Join(rep.Warnings, "\n")
-	for _, want := range []string{"PBKDF2-SHA256", "/api/v1/auth/oidc/callback", "LVM snapshot", "keys.json"} {
+	for _, want := range []string{"PBKDF2-SHA256", "/api/v1/auth/oidc/callback", "keys.json"} {
 		if !strings.Contains(joinedWarnings, want) {
 			t.Fatalf("expected warning mentioning %q, got:\n%s", want, joinedWarnings)
 		}
@@ -408,6 +408,9 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 		}
 	}
 	joinedNotes := strings.Join(rep.CompatNotes, "\n")
+	if !strings.Contains(joinedNotes, "allowBackupHooks") || !strings.Contains(joinedNotes, "allowLVMSnapshots") {
+		t.Fatalf("expected a note that apply turns on V1's commands and LVM snapshots in diskyardd's policy, got:\n%s", joinedNotes)
+	}
 	if !strings.Contains(joinedNotes, "--trusted-proxies=127.0.0.1,10.0.0.0/8") {
 		t.Fatalf("expected trusted_proxies compat note, got:\n%s", joinedNotes)
 	}
