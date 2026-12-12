@@ -639,7 +639,7 @@ func (h *LinuxHost) InspectStorage(ctx context.Context) (domain.StorageReport, e
 	return rep, nil
 }
 
-func (h *LinuxHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
+func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
 	if err := req.Validate(); err != nil {
 		return domain.StoragePlan{}, err
 	}
@@ -652,10 +652,42 @@ func (h *LinuxHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest
 	if err != nil {
 		return domain.StoragePlan{}, err
 	}
+	if req.Action == "wipe_disk" {
+		if out, _, code, err := runTool(ctx, "lsblk", []string{"-lnpo", "PATH,TYPE", req.Devices[0]}, ""); err == nil && code == 0 {
+			plan.Steps = withPartitionWipe(plan.Steps, lsblkPartitions(out))
+		}
+	}
 	h.mu.Lock()
 	h.plans[plan.PlanID] = plan
 	h.mu.Unlock()
 	return plan, nil
+}
+
+// lsblkPartitions returns the partition paths in `lsblk -lnpo PATH,TYPE` output.
+func lsblkPartitions(out string) []string {
+	var parts []string
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == "part" && domain.DevPathRe.MatchString(f[0]) {
+			parts = append(parts, f[0])
+		}
+	}
+	return parts
+}
+
+// withPartitionWipe puts a step that erases the signatures inside each
+// partition ahead of a disk wipe. Erasing only the partition table leaves the
+// old ZFS labels, RAID superblocks and filesystems in place, and they come
+// back as soon as a partition is made at the same offset again.
+func withPartitionWipe(steps []domain.StorageStep, parts []string) []domain.StorageStep {
+	if len(parts) == 0 {
+		return steps
+	}
+	first := domain.StorageStep{
+		Description: "Erase signatures inside each partition",
+		Program:     "wipefs",
+		Args:        append([]string{"-a"}, parts...),
+	}
+	return append([]domain.StorageStep{first}, steps...)
 }
 
 func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {

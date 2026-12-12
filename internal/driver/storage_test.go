@@ -425,3 +425,135 @@ func TestFindLatestCommonSnapshot(t *testing.T) {
 		t.Fatalf("got %q, want empty", got)
 	}
 }
+
+func TestParseSmartctl(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		out        string
+		code       int
+		wantHealth string
+		wantTemp   int
+		wantHours  int
+	}{
+		{
+			name:       "NVMe drive that passed",
+			out:        `{"smart_support":{"available":true,"enabled":true},"smart_status":{"passed":true,"nvme":{"value":0}},"temperature":{"current":50},"power_on_time":{"hours":1234}}`,
+			wantHealth: "ok", wantTemp: 50, wantHours: 1234,
+		},
+		{
+			name:       "NVMe drive with a critical warning",
+			out:        `{"smart_support":{"available":true,"enabled":true},"smart_status":{"passed":false,"nvme":{"value":1,"spare_below_threshold":true}},"temperature":{"current":50},"power_on_time":{"hours":0}}`,
+			code:       8,
+			wantHealth: "failing", wantTemp: 50,
+		},
+		{
+			// What smartctl -j -i -H -A prints for a QEMU SCSI disk, exit 0.
+			name:       "disk without SMART is unknown, not ok",
+			out:        `{"device":{"name":"/dev/sdb","type":"scsi","protocol":"SCSI"},"smart_support":{"available":false},"temperature":{"current":0,"drive_trip":0}}`,
+			wantHealth: "unknown",
+		},
+		{
+			// Without -i smartctl claims "passed" for the same disk; an
+			// explicit "no SMART" still wins.
+			name:       "unsupported beats a passed status",
+			out:        `{"smart_support":{"available":false},"smart_status":{"passed":true}}`,
+			wantHealth: "unknown",
+		},
+		{
+			name:       "no health status at all",
+			out:        `{"device":{"name":"/dev/sdc","type":"scsi"},"temperature":{"current":31}}`,
+			wantHealth: "unknown", wantTemp: 31,
+		},
+		{
+			name:       "older smartctl without smart_support",
+			out:        `{"smart_status":{"passed":true},"temperature":{"current":34},"power_on_time":{"hours":12000}}`,
+			wantHealth: "ok", wantTemp: 34, wantHours: 12000,
+		},
+		{name: "asleep", out: `{}`, code: 2, wantHealth: "asleep"},
+		{name: "not JSON", out: `smartctl: cannot open device`, code: 1, wantHealth: "unknown"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			health, temp, hours := parseSmartctl(tc.out, tc.code)
+			if health != tc.wantHealth {
+				t.Errorf("health = %q, want %q", health, tc.wantHealth)
+			}
+			if got := derefInt(temp); got != tc.wantTemp {
+				t.Errorf("temperature = %d, want %d", got, tc.wantTemp)
+			}
+			if got := derefInt(hours); got != tc.wantHours {
+				t.Errorf("power-on hours = %d, want %d", got, tc.wantHours)
+			}
+		})
+	}
+}
+
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func TestParseZFSSnapshotListIsNewestFirst(t *testing.T) {
+	t.Parallel()
+	// zfs list -s createtxg: oldest first, two taken in the same second.
+	out := "tank/docs@t1\t1797042251\t57344\n" +
+		"tank/docs@auto-1\t1797042255\t0\n" +
+		"tank/docs@auto-2\t1797042255\t0\n" +
+		"malformed line\n"
+	snaps := parseZFSSnapshotList(out, "docs", "tank/docs")
+	var names []string
+	for _, s := range snaps {
+		names = append(names, s.Name)
+	}
+	if got := strings.Join(names, ","); got != "auto-2,auto-1,t1" {
+		t.Fatalf("order = %s, want auto-2,auto-1,t1", got)
+	}
+	if snaps[2].UsedBytes != 57344 || snaps[2].CreatedAt != "2026-12-12T02:24:11Z" || snaps[2].Dataset != "tank/docs" || snaps[2].Backend != "zfs" {
+		t.Fatalf("unexpected snapshot %+v", snaps[2])
+	}
+	if got := parseZFSSnapshotList("", "docs", "tank/docs"); got == nil || len(got) != 0 {
+		t.Fatalf("no snapshots should be an empty list, got %#v", got)
+	}
+}
+
+func TestParseBtrfsCreationTime(t *testing.T) {
+	t.Parallel()
+	out := "snapshare/.snapshots/t1\n\tName: \t\t\tt1\n\tUUID: \t\t\t0a1b\n\tCreation time: \t\t2026-12-12 02:24:11 +0100\n\tFlags: \t\t\treadonly\n"
+	got, ok := parseBtrfsCreationTime(out)
+	if !ok || got.UTC().Format("2006-01-02T15:04:05Z") != "2026-12-12T01:24:11Z" {
+		t.Fatalf("got %v %v", got, ok)
+	}
+	if _, ok := parseBtrfsCreationTime("Name: t1\n"); ok {
+		t.Fatal("expected no creation time")
+	}
+}
+
+func TestWipeDiskAlsoWipesPartitions(t *testing.T) {
+	t.Parallel()
+	// lsblk -lnpo PATH,TYPE /dev/sde, after a ZFS pool used the disk.
+	parts := lsblkPartitions("/dev/sde  disk\n/dev/sde1 part\n/dev/sde9 part\n/dev/mapper/x lvm\n")
+	if strings.Join(parts, " ") != "/dev/sde1 /dev/sde9" {
+		t.Fatalf("partitions = %v", parts)
+	}
+	disk := []domain.StorageStep{{Description: "Erase filesystem and partition signatures", Program: "wipefs", Args: []string{"-a", "/dev/sde"}}}
+	steps := withPartitionWipe(disk, parts)
+	if len(steps) != 2 || steps[0].Program != "wipefs" || strings.Join(steps[0].Args, " ") != "-a /dev/sde1 /dev/sde9" || strings.Join(steps[1].Args, " ") != "-a /dev/sde" {
+		t.Fatalf("steps = %+v", steps)
+	}
+	if got := withPartitionWipe(disk, lsblkPartitions("/dev/sde disk\n")); len(got) != 1 {
+		t.Fatalf("a disk without partitions needs no extra step, got %+v", got)
+	}
+}
+
+func TestZFSReceiveArgs(t *testing.T) {
+	t.Parallel()
+	if got := strings.Join(zfsReceiveArgs("tank/copy", true), " "); got != "receive -F tank/copy" {
+		t.Errorf("incremental = %q; the copy must be rolled back to the common snapshot", got)
+	}
+	if got := strings.Join(zfsReceiveArgs("tank/copy", false), " "); got != "receive tank/copy" {
+		t.Errorf("full = %q; a full stream must never overwrite an existing dataset", got)
+	}
+}

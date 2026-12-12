@@ -25,8 +25,8 @@ func (m *MockHost) ensureExtra() *mockExtra {
 		m.extra = &mockExtra{
 			snaps: map[string][]domain.Snapshot{
 				"media": {
-					{Name: "daily-" + now.Add(-48*time.Hour).Format("20060102"), Share: "media", Backend: "zfs", Dataset: "tank/media", CreatedAt: now.Add(-48 * time.Hour).Format(time.RFC3339), UsedBytes: 128 << 20},
 					{Name: "daily-" + now.Add(-24*time.Hour).Format("20060102"), Share: "media", Backend: "zfs", Dataset: "tank/media", CreatedAt: now.Add(-24 * time.Hour).Format(time.RFC3339), UsedBytes: 64 << 20},
+					{Name: "daily-" + now.Add(-48*time.Hour).Format("20060102"), Share: "media", Backend: "zfs", Dataset: "tank/media", CreatedAt: now.Add(-48 * time.Hour).Format(time.RFC3339), UsedBytes: 128 << 20},
 				},
 			},
 			remotes: map[string]domain.CloudRemote{

@@ -39,7 +39,37 @@ dev() { lsblk -dno PATH,SERIAL | awk -v s="DYTRIAL$1" '$2 == s { print $1 }'; }
 # wait_for SECONDS CMD...: retries until the command succeeds.
 wait_for() { local n=$1 i; shift; for i in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; "$@"; }
 smb() { smbclient "//127.0.0.1/$1" -U "$2" -c "$3"; }
-export -f api plan dev wait_for smb
+# del_share NAME: deletes a share the way the console does, by id and revision.
+del_share() {
+  local q
+  q=$(api GET /api/v1/shares | jq -r --arg n "$1" '.shares[] | select(.name == $n) | "id=\(.id)&revision=\(.revision)"')
+  [ -n "$q" ] && api DELETE "/api/v1/shares/$1?$q"
+}
+# run_job ID: starts a job and waits for it; prints its summary, fails unless it ended ok.
+run_job() {
+  local run st="" i
+  run=$(api POST "/api/v1/jobs/$1/trigger" | jq -r .id) || return 1
+  for i in $(seq 60); do
+    st=$(api GET /api/v1/jobs | jq -r --arg j "$1" --arg r "$run" '.jobs[] | select(.id == $j) | .lastRun | select(.id == $r) | .status')
+    [ "$st" = running ] || [ -z "$st" ] || break
+    sleep 1
+  done
+  api GET /api/v1/jobs | jq -r --arg j "$1" '.jobs[] | select(.id == $j) | .lastRun | "\(.status): \(.summary)"'
+  [ "$st" = ok ]
+}
+# job NAME ID: a check that runs a job; its summary is left in $summary.
+job() { if summary=$(run_job "$2"); then ok "$1"; else bad "$1" "$summary"; fi; }
+# blank DISK...: no signatures on the disk, nor 1 MiB in, where a first partition starts.
+blank() {
+  local d l out
+  for d in "$@"; do
+    [ -z "$(wipefs -n "$d")" ] || { wipefs -n "$d"; return 1; }
+    l=$(losetup -f --show -r -o 1048576 "$d") || return 1
+    out=$(wipefs -n "$l"); losetup -d "$l"
+    [ -z "$out" ] || { echo "$d still has signatures where its first partition was:"; echo "$out" | head -4; return 1; }
+  done
+}
+export -f api plan dev wait_for smb del_share run_job blank
 
 section "install"
 export DEBIAN_FRONTEND=noninteractive
@@ -48,6 +78,8 @@ apt-get install -y -qq samba smbclient cifs-utils nfs-kernel-server nfs-common a
   restic btrfs-progs mdadm lvm2 smartmontools >/tmp/apt.log 2>&1 || { echo "FAIL  packages"; tail -5 /tmp/apt.log; exit 1; }
 apt-get install -y -qq samba-vfs-modules >/dev/null 2>&1
 apt-get install -y -qq snapraid mergerfs >/dev/null 2>&1
+# ZFS only where the system ships it with a kernel module already built.
+apt-get install -y -qq zfsutils-linux >/dev/null 2>&1 && modprobe zfs 2>/dev/null
 install -m 0755 $T/diskyard $T/diskyardd /usr/local/bin/
 install -m 0644 $T/diskyardd.service $T/diskyard-web.service /etc/systemd/system/
 sh $T/postinst configure >/dev/null
@@ -137,6 +169,33 @@ note "disk health as reported: $(api GET /api/v1/storage | jq -c '[.disks[] | {(
 D1=$(dev 1); D2=$(dev 2); D3=$(dev 3); D4=$(dev 4); D5=$(dev 5); D6=$(dev 6)
 export D1 D2 D3 D4 D5 D6
 
+section "disk health"
+# QEMU's SCSI disks have no SMART; the two NVMe drives do, and one of them
+# reports a critical warning. Each check first asks smartctl what is true.
+smart() { smartctl -j -i -H -A "$1"; }
+disk() { api GET /api/v1/storage | jq -e --arg p "$1" ".disks[] | select(.path == \$p) | $2"; }
+export -f smart disk
+NVOK=$(lsblk -dno PATH,SERIAL | awk '$2 == "DYNVME8" { print $1 }'); NVBAD=$(lsblk -dno PATH,SERIAL | awk '$2 == "DYNVME9" { print $1 }')
+export NVOK NVBAD
+if smart "$D1" | jq -e '.smart_support.available == false' >/dev/null; then
+  check "disks without SMART are unknown, not ok" bash -c 'api GET /api/v1/storage | jq -e "[.disks[] | select((.serial // \"\") | startswith(\"DYTRIAL\")) | .health] | length == 6 and all(. == \"unknown\")"'
+else
+  echo "SKIP  disks without SMART: smartctl finds SMART on $D1"
+fi
+if [ -n "$NVOK" ] && smart "$NVOK" | jq -e '.smart_status.passed == true and .temperature.current > 0' >/dev/null; then
+  check "a healthy NVMe drive is ok" disk "$NVOK" '.health == "ok"'
+  check "its temperature is the drive's own reading" disk "$NVOK" ".tempC == $(smart "$NVOK" | jq .temperature.current)"
+else
+  echo "SKIP  healthy NVMe drive: no NVMe drive with SMART data in this machine"
+fi
+if [ -n "$NVBAD" ] && smart "$NVBAD" | jq -e '.smart_status.passed == false' >/dev/null; then
+  check "an NVMe drive with a critical warning is failing" disk "$NVBAD" '.health == "failing"'
+  check "the failing drive is listed as a problem" bash -c 'api GET /api/v1/storage | jq -e --arg n "$(basename $NVBAD)" ".problems | any(test(\$n))"'
+  check "the overview shows the problem too" bash -c 'api GET /api/v1/status | jq -e --arg n "$(basename $NVBAD)" ".problems | any(test(\$n))"'
+else
+  echo "SKIP  failing NVMe drive: no NVMe drive that reports a critical warning in this machine"
+fi
+
 section "Linux RAID"
 check "create a mirror" plan "{\"action\":\"create_pool\",\"kind\":\"mdadm\",\"pool\":\"md100\",\"layout\":\"raid1\",\"devices\":[\"$D1\",\"$D2\"]}"
 check "the array exists" bash -c 'grep -q "^md100 : active raid1" /proc/mdstat'
@@ -144,7 +203,59 @@ check "it is on the Storage page" bash -c 'api GET /api/v1/storage | jq -e ".poo
 mdadm --stop /dev/md100 >/dev/null 2>&1
 check "wipe the first disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
 check "wipe the second disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D2\"]}"
-check "the disks are blank" bash -c 'test -z "$(wipefs -n $D1 $D2)"'
+check "the disks are blank" blank "$D1" "$D2"
+
+section "ZFS"
+if ! command -v zpool >/dev/null || ! [ -e /sys/module/zfs ]; then
+  echo "SKIP  ZFS: this system has no packaged zpool with a built kernel module"
+else
+  check "create a ZFS mirror" plan "{\"action\":\"create_pool\",\"kind\":\"zfs\",\"pool\":\"tzfs\",\"layout\":\"mirror\",\"devices\":[\"$D1\",\"$D2\"]}"
+  check "the pool exists, mirrored and healthy" bash -c 'zpool status tzfs | grep -q "state: ONLINE" && zpool status tzfs | grep -q "mirror-0 *ONLINE"'
+  check "it is mounted, visible outside the agent" bash -c 'mountpoint -q /mnt/tzfs && test "$(zfs get -Ho value mountpoint tzfs)" = /mnt/tzfs'
+  check "it is on the Storage page with both disks" bash -c 'api GET /api/v1/storage | jq -e --arg a "$D1" --arg b "$D2" ".pools[] | select(.kind == \"zfs\" and .name == \"tzfs\") | .state == \"online\" and .layout == \"mirror\" and (.members | length) == 2 and all(.members[]; .state == \"online\") and any(.members[]; .path | startswith(\$a)) and any(.members[]; .path | startswith(\$b))"'
+  check "its size is one disk's worth" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .sizeBytes > 900000000 and .sizeBytes <= 1073741824 and .freeBytes > 0 and .usedBytes + .freeBytes == .sizeBytes"'
+  check "scrub it" plan '{"action":"scrub_pool","kind":"zfs","pool":"tzfs"}'
+  check "the scrub finished without errors" wait_for 30 bash -c 'zpool status tzfs | grep -q "scrub repaired 0B .* with 0 errors"'
+  check "the Storage page shows the scrub" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .lastScrub | test(\"with 0 errors\")"'
+
+  zfs create tzfs/docs; chown alice /mnt/tzfs/docs; echo v1 > /mnt/tzfs/docs/a.txt
+  check "share a dataset" api POST /api/v1/shares '{"name":"zdocs","path":"/mnt/tzfs/docs","smb":{"enabled":true,"browseable":true,"access":"private","users":{"alice":"rw"},"recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":false}}'
+  check "write and read the dataset over SMB" bash -c 'cd /tmp && smb zdocs "alice%$PW" "put /etc/hostname h.txt; get a.txt za.txt" && cmp /etc/hostname /mnt/tzfs/docs/h.txt && grep -q v1 /tmp/za.txt'
+  check "take a snapshot" api POST /api/v1/shares/zdocs/snapshots '{"snapName":"t1"}'
+  echo v2 > /mnt/tzfs/docs/a.txt
+  check "the snapshot keeps the old file" grep -q v1 /mnt/tzfs/docs/.zfs/snapshot/t1/a.txt
+  check "the snapshot is listed as a ZFS snapshot" bash -c 'api GET /api/v1/shares/zdocs/snapshots | jq -e ".snapshots[] | select(.name == \"t1\" and .backend == \"zfs\" and .dataset == \"tzfs/docs\")"'
+  check "delete the snapshot" bash -c 'api DELETE /api/v1/shares/zdocs/snapshots/t1 && ! zfs list tzfs/docs@t1'
+
+  zsnap=$(api POST /api/v1/jobs '{"name":"ZFS snapshots","kind":"snap.create","enabled":true,"spec":{"shareName":"zdocs","prefix":"auto","keepCount":2}}' | jq -r .id)
+  for i in 1 2; do run_job "$zsnap" >/dev/null; sleep 1; done
+  job "run a snapshot job three times, keeping two" "$zsnap"
+  newest=$(echo "$summary" | grep -o 'auto-[0-9-]*')
+  check "the two newest snapshots are the ones kept" bash -c 'test "$(zfs list -H -t snapshot -o name -S createtxg tzfs/docs | head -1)" = "tzfs/docs@$0" && test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 2' "$newest"
+
+  zrepl=$(api POST /api/v1/jobs '{"name":"ZFS copy","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/copy"}}' | jq -r .id)
+  job "replicate the dataset to another dataset" "$zrepl"
+  check "the copy has the files" bash -c 'cmp /mnt/tzfs/docs/a.txt /mnt/tzfs/copy/a.txt && cmp /etc/hostname /mnt/tzfs/copy/h.txt'
+  echo later > /mnt/tzfs/docs/later.txt
+  job "replicate again" "$zrepl"
+  check "the second run was incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q later /mnt/tzfs/copy/later.txt' "$summary"
+
+  zpool offline tzfs "$D2"
+  check "a pool with a disk offline shows as degraded" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .state == \"degraded\" and any(.members[]; .state == \"offline\")"'
+  check "the degraded pool is listed as a problem" bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tzfs\"))" && api GET /api/v1/status | jq -e ".problems | any(test(\"tzfs\"))"'
+  check "the share still works on the degraded pool" bash -c 'smb zdocs "alice%$PW" "put /etc/hostname degraded.txt" && test -s /mnt/tzfs/docs/degraded.txt'
+  zpool online tzfs "$D2"
+  check "healthy again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e "(.pools[] | select(.name == \"tzfs\") | .state == \"online\") and (.problems | any(test(\"tzfs\")) | not)"'
+
+  for id in $zsnap $zrepl; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
+  check "remove the dataset's share" del_share zdocs
+  # Diskyard has no "destroy pool"; wiping the disks afterwards is its job.
+  zpool destroy tzfs
+  check "wipe the first ZFS disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
+  check "wipe the second ZFS disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D2\"]}"
+  check "the disks are blank, the old pool's labels included" blank "$D1" "$D2"
+  check "the pool is gone from the Storage page" bash -c 'api GET /api/v1/storage | jq -e "[.pools[] | select(.kind == \"zfs\")] | length == 0"'
+fi
 
 section "Btrfs"
 check "create a Btrfs mirror" plan "{\"action\":\"create_pool\",\"kind\":\"btrfs\",\"pool\":\"tbtr\",\"layout\":\"raid1\",\"devices\":[\"$D1\",\"$D2\"]}"
@@ -161,6 +272,11 @@ echo v2 > /mnt/tbtr/snapshare/a.txt
 check "the snapshot keeps the old file" grep -q v1 /mnt/tbtr/snapshare/.snapshots/t1/a.txt
 check "the snapshot is listed" bash -c 'api GET /api/v1/shares/snapshare/snapshots | jq -e ".. | objects | select(.name? == \"t1\")"'
 check "delete the snapshot" bash -c 'api DELETE /api/v1/shares/snapshare/snapshots/t1 && ! test -e /mnt/tbtr/snapshare/.snapshots/t1'
+bsnap=$(api POST /api/v1/jobs '{"name":"Btrfs snapshots","kind":"snap.create","enabled":true,"spec":{"shareName":"snapshare","prefix":"auto","keepCount":2}}' | jq -r .id)
+for i in 1 2; do run_job "$bsnap" >/dev/null; sleep 1; done
+job "run a snapshot job three times, keeping two" "$bsnap"
+newest=$(echo "$summary" | grep -o 'auto-[0-9-]*')
+check "the two newest snapshots are the ones kept" bash -c 'test "$(ls /mnt/tbtr/snapshare/.snapshots | sort | tail -1)" = "$0" && test "$(ls /mnt/tbtr/snapshare/.snapshots | wc -l)" = 2' "$newest"
 
 section "LVM"
 check "create a volume group" plan "{\"action\":\"create_pool\",\"kind\":\"lvm\",\"pool\":\"tvg\",\"devices\":[\"$D6\"]}"
@@ -191,7 +307,7 @@ else
   check "write to the pool over SMB" bash -c 'smb media "alice%$PW" "put /etc/hostname new.txt" && ls /mnt/disk?/media/new.txt'
   check "read the pool over NFS" bash -c 'mount -t nfs4 127.0.0.1:/mnt/pool/media /mnt/t-nfs && cmp /mnt/t-nfs/one.bin /mnt/disk1/media/one.bin'
   umount /mnt/t-nfs 2>/dev/null
-  api DELETE /api/v1/shares/media >/dev/null 2>&1
+  check "remove the pool's share" del_share media
   umount /mnt/pool 2>/dev/null; umount /mnt/disk1 2>/dev/null
   check "an unmounted disk shows as a problem" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state != \"online\")"'
   refuse "sync is refused while a disk is unmounted" plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'

@@ -11,8 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"diskyard/internal/domain"
@@ -35,44 +38,24 @@ func (h *LinuxHost) inspectExtraStorage(ctx context.Context, rep *domain.Storage
 			if !domain.DevPathRe.MatchString(d.Path) {
 				continue
 			}
-			out, _, code, err := runTool(ctx, "smartctl", []string{"--nocheck=standby", "-j", "-H", "-A", d.Path}, "")
+			// -i is what makes smartctl say whether the device has SMART at all.
+			out, _, code, err := runTool(ctx, "smartctl", []string{"--nocheck=standby", "-j", "-i", "-H", "-A", d.Path}, "")
 			if err != nil {
 				continue
 			}
-			// smartctl exit bit 1 (code 2) indicates standby mode
-			if code == 2 {
-				d.Health = "asleep"
-				continue
+			var temp, hours *int
+			d.Health, temp, hours = parseSmartctl(out, code)
+			if d.Health == "failing" {
+				rep.Problems = append(rep.Problems, fmt.Sprintf("Disk %s failed SMART health check", d.Name))
 			}
-			var sc struct {
-				SmartStatus struct {
-					Passed bool `json:"passed"`
-				} `json:"smart_status"`
-				Temperature struct {
-					Current int `json:"current"`
-				} `json:"temperature"`
-				PowerOnTime struct {
-					Hours int `json:"hours"`
-				} `json:"power_on_time"`
+			if temp != nil {
+				d.TempC = temp
+				if *temp >= 55 {
+					rep.Problems = append(rep.Problems, fmt.Sprintf("Disk %s temperature is high (%d°C)", d.Name, *temp))
+				}
 			}
-			if json.Unmarshal([]byte(out), &sc) == nil {
-				if sc.SmartStatus.Passed {
-					d.Health = "ok"
-				} else if code != 0 {
-					d.Health = "failing"
-					rep.Problems = append(rep.Problems, fmt.Sprintf("Disk %s failed SMART health check", d.Name))
-				}
-				if sc.Temperature.Current > 0 {
-					t := sc.Temperature.Current
-					d.TempC = &t
-					if t >= 55 {
-						rep.Problems = append(rep.Problems, fmt.Sprintf("Disk %s temperature is high (%d°C)", d.Name, t))
-					}
-				}
-				if sc.PowerOnTime.Hours > 0 {
-					hr := sc.PowerOnTime.Hours
-					d.PowerHours = &hr
-				}
+			if hours != nil {
+				d.PowerHours = hours
 			}
 		}
 	}
@@ -138,6 +121,56 @@ func (h *LinuxHost) inspectExtraStorage(ctx context.Context, rep *domain.Storage
 
 	// 6. SnapRAID & mergerfs mixed-disk arrays
 	h.inspectSnapRAIDAndMergerFS(ctx, rep)
+}
+
+// parseSmartctl turns `smartctl -j -i -H -A` output into a disk health
+// (ok | failing | asleep | unknown), temperature and power-on hours.
+//
+// Health is "ok" only when the device itself answered a health check. Virtual
+// disks, USB bridges and RAID controllers often have no SMART at all, and
+// smartctl still exits 0 for them (without -i it even prints "passed": true
+// for a SCSI device that lacks SMART), so a missing or unsupported status is
+// "unknown", never "ok".
+func parseSmartctl(out string, code int) (health string, tempC, powerHours *int) {
+	// smartctl exit status 2 with --nocheck=standby: the disk is asleep.
+	if code == 2 {
+		return "asleep", nil, nil
+	}
+	var sc struct {
+		SmartSupport *struct {
+			Available bool `json:"available"`
+		} `json:"smart_support"`
+		SmartStatus *struct {
+			Passed *bool `json:"passed"`
+		} `json:"smart_status"`
+		Temperature struct {
+			Current int `json:"current"`
+		} `json:"temperature"`
+		PowerOnTime struct {
+			Hours int `json:"hours"`
+		} `json:"power_on_time"`
+	}
+	if json.Unmarshal([]byte(out), &sc) != nil {
+		return "unknown", nil, nil
+	}
+	health = "unknown"
+	supported := sc.SmartSupport == nil || sc.SmartSupport.Available
+	if supported && sc.SmartStatus != nil && sc.SmartStatus.Passed != nil {
+		if *sc.SmartStatus.Passed {
+			health = "ok"
+		} else {
+			health = "failing"
+		}
+	}
+	if sc.Temperature.Current > 0 {
+		t := sc.Temperature.Current
+		tempC = &t
+	}
+	if sc.PowerOnTime.Hours > 0 {
+		h := sc.PowerOnTime.Hours
+		powerHours = &h
+	}
+	return health, tempC, powerHours
 }
 
 var (
@@ -612,29 +645,17 @@ func parseHumanBytes(s string) int64 {
 
 // --- Phase 2: Snapshots (ZFS & Btrfs) ---
 
+// ListSnapshots returns a share's snapshots newest first. Scheduled retention
+// keeps the first keepCount entries and deletes the rest, so the order is part
+// of the contract: oldest first would delete each new snapshot and keep the
+// stale ones.
 func (h *LinuxHost) ListSnapshots(ctx context.Context, shareName, sharePath string) ([]domain.Snapshot, error) {
 	if findTool("zfs") != "" {
 		if ds, err := zfsDatasetForPath(ctx, sharePath); err == nil && ds != "" {
-			out, _, code, err := runTool(ctx, "zfs", []string{"list", "-Hp", "-t", "snapshot", "-d", "1", "-o", "name,creation,used", "-s", "creation", ds}, "")
+			// createtxg, not creation: creation has one-second resolution.
+			out, _, code, err := runTool(ctx, "zfs", []string{"list", "-Hp", "-t", "snapshot", "-d", "1", "-o", "name,creation,used", "-s", "createtxg", ds}, "")
 			if err == nil && code == 0 {
-				var snaps []domain.Snapshot
-				for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-					f := strings.Split(line, "\t")
-					if len(f) < 3 {
-						continue
-					}
-					_, snapName, ok := strings.Cut(f[0], "@")
-					if !ok {
-						continue
-					}
-					sec, _ := strconv.ParseInt(f[1], 10, 64)
-					used, _ := strconv.ParseInt(f[2], 10, 64)
-					snaps = append(snaps, domain.Snapshot{
-						Name: snapName, Share: shareName, Backend: "zfs", Dataset: ds,
-						CreatedAt: time.Unix(sec, 0).UTC().Format(time.RFC3339), UsedBytes: used,
-					})
-				}
-				return snaps, nil
+				return parseZFSSnapshotList(out, shareName, ds), nil
 			}
 		}
 	}
@@ -644,19 +665,84 @@ func (h *LinuxHost) ListSnapshots(ctx context.Context, shareName, sharePath stri
 	if err != nil {
 		return []domain.Snapshot{}, nil
 	}
-	out := make([]domain.Snapshot, 0, len(entries))
+	type dated struct {
+		snap domain.Snapshot
+		at   time.Time
+	}
+	list := make([]dated, 0, len(entries))
+	haveBtrfs := findTool("btrfs") != ""
 	for _, de := range entries {
 		if !de.IsDir() {
 			continue
 		}
-		info, _ := de.Info()
-		ts := ""
-		if info != nil {
-			ts = info.ModTime().UTC().Format(time.RFC3339)
+		// A snapshot's directory mtime is the share's mtime when it was taken,
+		// so ask Btrfs for the real creation time and only fall back to mtime.
+		var at time.Time
+		if haveBtrfs {
+			if out, _, code, err := runTool(ctx, "btrfs", []string{"subvolume", "show", filepath.Join(snapDir, de.Name())}, ""); err == nil && code == 0 {
+				at, _ = parseBtrfsCreationTime(out)
+			}
 		}
-		out = append(out, domain.Snapshot{Name: de.Name(), Share: shareName, Backend: "btrfs", CreatedAt: ts})
+		if at.IsZero() {
+			if info, _ := de.Info(); info != nil {
+				at = info.ModTime()
+			}
+		}
+		ts := ""
+		if !at.IsZero() {
+			ts = at.UTC().Format(time.RFC3339)
+		}
+		list = append(list, dated{domain.Snapshot{Name: de.Name(), Share: shareName, Backend: "btrfs", CreatedAt: ts}, at})
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if !list[i].at.Equal(list[j].at) {
+			return list[i].at.After(list[j].at)
+		}
+		return list[i].snap.Name > list[j].snap.Name
+	})
+	out := make([]domain.Snapshot, 0, len(list))
+	for _, d := range list {
+		out = append(out, d.snap)
 	}
 	return out, nil
+}
+
+// parseZFSSnapshotList reads `zfs list -Hp -t snapshot -o name,creation,used`
+// output that is sorted oldest first and returns the snapshots newest first.
+func parseZFSSnapshotList(out, shareName, ds string) []domain.Snapshot {
+	snaps := []domain.Snapshot{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) < 3 {
+			continue
+		}
+		_, snapName, ok := strings.Cut(f[0], "@")
+		if !ok {
+			continue
+		}
+		sec, _ := strconv.ParseInt(f[1], 10, 64)
+		used, _ := strconv.ParseInt(f[2], 10, 64)
+		snaps = append(snaps, domain.Snapshot{
+			Name: snapName, Share: shareName, Backend: "zfs", Dataset: ds,
+			CreatedAt: time.Unix(sec, 0).UTC().Format(time.RFC3339), UsedBytes: used,
+		})
+	}
+	slices.Reverse(snaps)
+	return snaps
+}
+
+// parseBtrfsCreationTime finds "Creation time:" in `btrfs subvolume show`.
+func parseBtrfsCreationTime(out string) (time.Time, bool) {
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || strings.TrimSpace(k) != "Creation time" {
+			continue
+		}
+		if t, err := time.Parse("2006-01-02 15:04:05 -0700", strings.TrimSpace(v)); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func (h *LinuxHost) CreateSnapshot(ctx context.Context, shareName, sharePath, snapName string) (domain.Snapshot, error) {
@@ -1166,6 +1252,31 @@ func findLatestCommonSnapshot(localSnaps, remoteSnaps []string, currentSnap stri
 	return ""
 }
 
+// zfsReceiveArgs builds the `zfs receive` command line. An incremental stream
+// is received with -F: the copy shares a snapshot with the source, and merely
+// reading a file in it (atime) counts as "modified since most recent
+// snapshot", which makes a plain receive refuse every later run. -F rolls the
+// copy back to that snapshot first. A full stream never gets -F, so a target
+// that names an existing dataset is refused, not overwritten.
+func zfsReceiveArgs(target string, incremental bool) []string {
+	if incremental {
+		return []string{"receive", "-F", target}
+	}
+	return []string{"receive", target}
+}
+
+// lockedWriter lets two running commands share one log.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
 func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
 	if err := ValidateZFSDataset(target); err != nil {
 		return "", err
@@ -1174,6 +1285,9 @@ func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHo
 		if err := ValidateSSHHost(sshHost); err != nil {
 			return "", err
 		}
+	}
+	if logOut == nil {
+		logOut = io.Discard
 	}
 	ds, err := zfsDatasetForPath(ctx, sharePath)
 	if err != nil || ds == "" {
@@ -1218,19 +1332,24 @@ func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHo
 		if sshBin == "" {
 			return "", errors.New("ssh is not installed")
 		}
-		recvCmd = exec.CommandContext(ctx, sshBin, "-o", "BatchMode=yes", "--", sshHost, "zfs", "receive", target)
+		recvCmd = exec.CommandContext(ctx, sshBin, append([]string{"-o", "BatchMode=yes", "--", sshHost, "zfs"}, zfsReceiveArgs(target, baseSnap != "")...)...)
 	} else {
-		recvCmd = exec.CommandContext(ctx, zfsBin, "receive", target)
+		recvCmd = exec.CommandContext(ctx, zfsBin, zfsReceiveArgs(target, baseSnap != "")...)
 	}
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return "", err
 	}
+	// Both commands write to the log at once, and each keeps its own last
+	// words for the error message.
+	log := &lockedWriter{w: logOut}
+	var sendTail, recvTail tailBuffer
+	recvOut := io.MultiWriter(log, &recvTail)
 	sendCmd.Stdout = pw
-	sendCmd.Stderr = logOut
+	sendCmd.Stderr = io.MultiWriter(log, &sendTail)
 	recvCmd.Stdin = pr
-	recvCmd.Stdout = logOut
-	recvCmd.Stderr = logOut
+	recvCmd.Stdout = recvOut
+	recvCmd.Stderr = recvOut
 
 	if err := recvCmd.Start(); err != nil {
 		_ = pr.Close()
@@ -1246,11 +1365,13 @@ func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHo
 	_ = pr.Close()
 	sendErr := sendCmd.Wait()
 	recvErr := recvCmd.Wait()
-	if sendErr != nil {
-		return "", fmt.Errorf("zfs send: %w", sendErr)
-	}
+	// A receive that stops early kills the send with a broken pipe, so the
+	// receive's error is the one that says what went wrong.
 	if recvErr != nil {
-		return "", fmt.Errorf("zfs receive: %w", recvErr)
+		return "", fmt.Errorf("zfs receive: %w: %s", recvErr, recvTail.String())
+	}
+	if sendErr != nil {
+		return "", fmt.Errorf("zfs send: %w: %s", sendErr, sendTail.String())
 	}
 	if baseSnap != "" {
 		return fmt.Sprintf("Replicated incrementally %s@%s..%s -> %s", ds, baseSnap, snapName, target), nil
