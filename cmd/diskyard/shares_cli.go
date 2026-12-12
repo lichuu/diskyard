@@ -477,8 +477,7 @@ func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate boo
 // applyV1ShareFlags folds the V1 forms --public, --private, --rw and --ro into
 // --access and --users (marking them changed), so create and edit handle one
 // spelling. Contradictory combinations are refused before any request.
-// impliedPrivate makes --rw/--ro alone select private access, as V1 add did.
-func applyV1ShareFlags(cmd *cobra.Command, v *shareFlagValues, impliedPrivate bool) error {
+func applyV1ShareFlags(cmd *cobra.Command, v *shareFlagValues, creating bool) error {
 	f := cmd.Flags()
 	public, private := f.Changed("public"), f.Changed("private")
 	hasRWRO := f.Changed("rw") || f.Changed("ro")
@@ -519,7 +518,9 @@ func applyV1ShareFlags(cmd *cobra.Command, v *shareFlagValues, impliedPrivate bo
 	switch {
 	case public:
 		mode = domain.AccessPublic
-	case private, hasRWRO && impliedPrivate && !f.Changed("access"):
+	// V1 add defaulted to private even when the caller forgot the user list.
+	// Keep that validation failure instead of falling back to V2's public default.
+	case private, creating && (cmd.CalledAs() == "add" || hasRWRO) && !f.Changed("access"):
 		mode = domain.AccessPrivate
 	}
 	if mode != "" {

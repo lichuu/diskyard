@@ -130,6 +130,8 @@ func TestV1ShareSetPublicClearsUsersAndRWReplacesThem(t *testing.T) {
 // Contradictory V1 flags are refused before anything reaches the server.
 func TestV1ShareFlagConflicts(t *testing.T) {
 	cases := [][]string{
+		// V1 defaults to private and requires a user. Never silently publish it.
+		{"add", "x", "--path", "/srv/x"},
 		{"add", "x", "--path", "/srv/x", "--public", "--private"},
 		{"add", "x", "--path", "/srv/x", "--public", "--rw", "alice"},
 		{"add", "x", "--path", "/srv/x", "--public", "--ro", "alice"},
