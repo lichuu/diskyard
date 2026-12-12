@@ -34,6 +34,7 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/clients/list", s.handleListClients)
 	mux.HandleFunc("POST /rpc/clients/disconnect", s.handleDisconnectClients)
 	mux.HandleFunc("POST /rpc/shares/import/inspect", s.handleInspectImport)
+	mux.HandleFunc("POST /rpc/backup/files", s.handleListBackupFiles)
 	s.registerStorageRecoveryRPCs(mux)
 }
 

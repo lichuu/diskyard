@@ -121,11 +121,7 @@ func TestEndToEndAllPhases(t *testing.T) {
 	}, cookie, ""); r.Code != http.StatusOK {
 		t.Fatalf("save cloud remote: %d %s", r.Code, r.Body.String())
 	}
-	if r := doJSON(h, "POST", "/api/v1/backups/restore", domain.BackupRestoreRequest{
-		Repo: "s3:backups.example.com/nas", SnapshotID: "a1b2c3d4", TargetDir: "/srv/backups",
-	}, cookie, ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "diskyard-restore-") {
-		t.Fatalf("restore backup: %d %s", r.Code, r.Body.String())
-	}
+	// Restoring from a backup job: see backup_restore_test.go.
 
 	// 7. Phase 3 Remote Mounts
 	if r := doJSON(h, "POST", "/api/v1/remotes", map[string]any{

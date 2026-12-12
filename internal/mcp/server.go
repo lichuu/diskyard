@@ -724,31 +724,6 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "restore_backup", Description: "Restore files from a restic backup snapshot side-by-side (non-destructive).", Scope: "jobs:run",
-			InputSchema: map[string]any{"type": "object", "required": []string{"repo", "snapshotId", "targetDir"}, "properties": map[string]any{
-				"repo":       map[string]any{"type": "string"},
-				"snapshotId": map[string]any{"type": "string"},
-				"include":    map[string]any{"type": "string"},
-				"targetDir":  map[string]any{"type": "string"},
-			}},
-			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var req domain.BackupRestoreRequest
-				if err := json.Unmarshal(args, &req); err != nil {
-					return nil, err
-				}
-				pw := ""
-				if b, err := s.Store.GetSecret(ctx, "restic:"+req.Repo); err == nil {
-					pw = string(b)
-				}
-				var buf bytes.Buffer
-				sum, err := s.Host.RestoreBackup(ctx, req, jobs.RepoCredentials(ctx, s.Store, "restic", req.Repo, pw), &buf)
-				if err != nil {
-					return nil, err
-				}
-				return map[string]string{"summary": sum, "log": buf.String()}, nil
-			},
-		},
-		{
 			Name: "list_jobs", Description: "List all unified protection and maintenance jobs.", Scope: "read", InputSchema: empty,
 			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
 				return s.Store.ListJobs(ctx)

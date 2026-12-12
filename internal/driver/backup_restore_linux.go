@@ -1,0 +1,356 @@
+package driver
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"diskyard/internal/domain"
+)
+
+// Browsing and restoring a restic snapshot.
+//
+// Every restore, beside the original or over it, first restores into a
+// fresh folder Diskyard creates itself (root-owned, mode 0700) in the
+// destination, so restic never writes through a folder a share user could
+// have swapped for a symlink. The result is then moved into place with
+// rename, which never follows a symlink either:
+//
+//   - beside the original: <dest>/diskyard-restore-<time>-<rand>/<name>
+//   - over the original: the current <name> is renamed to
+//     "<name>.before-restore-<time>" and kept, and the backup's copy takes
+//     its place. Nothing is deleted.
+//
+// A failed or canceled restore removes the fresh folder, and so leaves no
+// half-restored copy behind.
+
+// resticNode is one line of `restic ls --json`.
+type resticNode struct {
+	StructType  string `json:"struct_type"`
+	MessageType string `json:"message_type"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Path        string `json:"path"`
+	Size        int64  `json:"size"`
+	Mtime       string `json:"mtime"`
+}
+
+func (n resticNode) file() domain.SnapshotFile {
+	mod := n.Mtime
+	if t, err := time.Parse(time.RFC3339Nano, n.Mtime); err == nil {
+		mod = t.UTC().Format(time.RFC3339)
+	}
+	return domain.SnapshotFile{Name: n.Name, Path: n.Path, IsDir: n.Type == "dir", SizeBytes: n.Size, ModTime: mod}
+}
+
+// resticLs streams `restic ls --json snap dir`: dir's own node, then its
+// children. visit returning false stops restic early, so a folder of
+// millions of files costs no more than the part read.
+func resticLs(ctx context.Context, sess *toolSession, tool, snap, dir string, visit func(resticNode) bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tool, append(append([]string{}, sess.args...), "ls", "--json", snap, dir)...)
+	cmd.Env = sess.env
+	var stderr tailBuffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	stopped := false
+	for sc.Scan() {
+		var n resticNode
+		if json.Unmarshal(sc.Bytes(), &n) != nil || (n.StructType != "node" && n.MessageType != "node") {
+			continue
+		}
+		if !visit(n) {
+			stopped = true
+			cancel()
+			break
+		}
+	}
+	scanErr := sc.Err()
+	waitErr := cmd.Wait()
+	if stopped {
+		return nil
+	}
+	if waitErr != nil {
+		return fmt.Errorf("restic ls: %w: %s", waitErr, sess.mask(stderr.String()))
+	}
+	return scanErr
+}
+
+func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, snapshotID, dir string) (domain.BackupFilesResponse, error) {
+	res := domain.BackupFilesResponse{Path: dir, Files: []domain.SnapshotFile{}}
+	if err := domain.ValidateBackupSnapshotID(snapshotID); err != nil {
+		return res, err
+	}
+	if err := domain.ValidateBackupPath(dir); err != nil {
+		return res, err
+	}
+	p := findTool("restic")
+	if p == "" {
+		return res, errors.New("restic is not installed")
+	}
+	sess, err := newToolSession("restic", repo, creds)
+	if err != nil {
+		return res, err
+	}
+	defer sess.close()
+	found, isDir := dir == "/", true
+	err = resticLs(ctx, sess, p, snapshotID, dir, func(n resticNode) bool {
+		if n.Path == dir {
+			found, isDir = true, n.Type == "dir"
+			return isDir
+		}
+		if path.Dir(n.Path) != dir {
+			return true
+		}
+		if len(res.Files) >= domain.MaxBackupFiles {
+			res.Truncated = true
+			return false
+		}
+		res.Files = append(res.Files, n.file())
+		return true
+	})
+	if err != nil {
+		return res, err
+	}
+	if !found {
+		return res, fmt.Errorf("%s is not in snapshot %s", dir, snapshotID)
+	}
+	if !isDir {
+		return res, fmt.Errorf("%s is a file, not a folder", dir)
+	}
+	domain.SortSnapshotFiles(res.Files)
+	return res, nil
+}
+
+// backupNodeExists reports whether p is in the snapshot.
+func backupNodeExists(ctx context.Context, sess *toolSession, tool, snap, p string) (bool, error) {
+	found := false
+	err := resticLs(ctx, sess, tool, snap, p, func(n resticNode) bool {
+		if n.Path == p {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found, err
+}
+
+// checkRestoreDest refuses a destination that is missing, not a folder, or
+// a symlink. The agent has already checked that it is inside the share
+// roots once its parent folders are resolved.
+func checkRestoreDest(dir string) (os.FileInfo, error) {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the destination folder %s does not exist", dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("the destination %s is a symlink; choose the folder it points to", dir)
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("the destination %s is not a folder", dir)
+	}
+	return fi, nil
+}
+
+func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
+	if err := req.Validate(); err != nil {
+		return "", err
+	}
+	destInfo, err := checkRestoreDest(req.TargetDir)
+	if err != nil {
+		return "", err
+	}
+	p := findTool("restic")
+	if p == "" {
+		return "", errors.New("restic is not installed")
+	}
+	sess, err := newToolSession("restic", req.Repo, creds)
+	if err != nil {
+		return "", err
+	}
+	defer sess.close()
+	if logOut == nil {
+		logOut = io.Discard
+	}
+	logOut = &maskingWriter{w: logOut, mask: sess.mask}
+
+	if req.Path != "" {
+		ok, err := backupNodeExists(ctx, sess, p, req.SnapshotID, req.Path)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fmt.Errorf("%s is not in snapshot %s", req.Path, req.SnapshotID)
+		}
+	}
+	if req.InPlace {
+		// rename cannot move a mount point; its contents can be restored one by one.
+		if cur, err := os.Lstat(req.Path); err == nil && cur.IsDir() && !sameDevice(cur, destInfo) {
+			return "", fmt.Errorf("%s is a separate filesystem (a mount point), so it cannot be swapped as a whole; restore the folders and files inside it instead, or restore it into a new folder", req.Path)
+		}
+	}
+
+	stamp := time.Now().UTC().Format("20060102-150405")
+	prefix := "diskyard-restore-" + stamp + "-"
+	if req.InPlace {
+		prefix = ".diskyard-restore-" + stamp + "-"
+	}
+	work, err := os.MkdirTemp(req.TargetDir, prefix)
+	if err != nil {
+		return "", err
+	}
+	done := false
+	defer func() {
+		if !done {
+			_ = os.RemoveAll(work)
+			_, _ = fmt.Fprintf(logOut, "Removed the unfinished restore folder %s\n", work)
+		}
+	}()
+
+	args := append(append([]string{}, sess.args...), "restore", req.SnapshotID, "--target", work)
+	if req.Path != "" {
+		args = append(args, "--include", escapeResticInclude(req.Path))
+	}
+	_, _ = fmt.Fprintf(logOut, "Restoring %s from snapshot %s\n", orWhole(req.Path), req.SnapshotID)
+	cmd := exec.CommandContext(ctx, p, args...)
+	cmd.Env = sess.env
+	var tail tailBuffer
+	out := &maskingWriter{w: io.MultiWriter(logOut, &tail), mask: sess.mask}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("restore stopped: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("restic restore failed: %w: %s", err, sess.mask(tail.String()))
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
+	if req.Path == "" {
+		if err := matchFolder(work, destInfo); err != nil {
+			return "", err
+		}
+		done = true
+		return fmt.Sprintf("Restored snapshot %s into %s", req.SnapshotID, work), nil
+	}
+	restored := filepath.Join(work, req.Path)
+	if _, err := os.Lstat(restored); err != nil {
+		return "", fmt.Errorf("restic restored nothing for %s", req.Path)
+	}
+	name := filepath.Base(req.Path)
+
+	if !req.InPlace {
+		final := filepath.Join(work, name)
+		if err := hoist(work, restored, final); err != nil {
+			return "", err
+		}
+		if err := matchFolder(work, destInfo); err != nil {
+			return "", err
+		}
+		done = true
+		return fmt.Sprintf("Restored %s from snapshot %s into %s", req.Path, req.SnapshotID, final), nil
+	}
+
+	// Over the original: keep the current version beside it, then swap.
+	kept := ""
+	if _, err := os.Lstat(req.Path); err == nil {
+		kept, err = freeName(filepath.Join(req.TargetDir, name+".before-restore-"+stamp))
+		if err != nil {
+			return "", err
+		}
+		if err := os.Rename(req.Path, kept); err != nil {
+			return "", fmt.Errorf("could not move the current %s aside: %w", req.Path, err)
+		}
+		_, _ = fmt.Fprintf(logOut, "Moved the current %s to %s\n", req.Path, kept)
+	}
+	if err := os.Rename(restored, req.Path); err != nil {
+		if kept != "" {
+			_ = os.Rename(kept, req.Path)
+		}
+		return "", fmt.Errorf("could not put the restored copy in place: %w", err)
+	}
+	done = true
+	_ = os.RemoveAll(work) // only the empty folders restic made on the way remain
+	if kept != "" {
+		return fmt.Sprintf("Restored %s from snapshot %s over the original; the previous version is kept as %s", req.Path, req.SnapshotID, kept), nil
+	}
+	return fmt.Sprintf("Restored %s from snapshot %s to its original place", req.Path, req.SnapshotID), nil
+}
+
+func orWhole(p string) string {
+	if p == "" {
+		return "the whole snapshot"
+	}
+	return p
+}
+
+// hoist moves restored (work/<full path>) to final (work/<name>) and removes
+// the empty folders restic created on the way.
+func hoist(work, restored, final string) error {
+	if restored == final {
+		return nil
+	}
+	tmp := filepath.Join(work, ".diskyard-move")
+	if err := os.Rename(restored, tmp); err != nil {
+		return err
+	}
+	for d := filepath.Dir(restored); d != work && len(d) > len(work); d = filepath.Dir(d) {
+		if err := os.Remove(d); err != nil {
+			return fmt.Errorf("tidying the restore folder: %w", err)
+		}
+	}
+	return os.Rename(tmp, final)
+}
+
+// matchFolder gives the new restore folder the owner, group and mode of the
+// folder it sits in, so whoever can open that folder can open the restore.
+func matchFolder(dir string, like os.FileInfo) error {
+	if st, ok := like.Sys().(*syscall.Stat_t); ok {
+		if err := os.Lchown(dir, int(st.Uid), int(st.Gid)); err != nil {
+			return err
+		}
+	}
+	return os.Chmod(dir, like.Mode()&(os.ModePerm|os.ModeSetgid|os.ModeSticky))
+}
+
+func sameDevice(a, b os.FileInfo) bool {
+	sa, okA := a.Sys().(*syscall.Stat_t)
+	sb, okB := b.Sys().(*syscall.Stat_t)
+	return !okA || !okB || sa.Dev == sb.Dev
+}
+
+// freeName returns p, or p-2, p-3, ... whichever does not exist yet.
+func freeName(p string) (string, error) {
+	for i := 1; i < 100; i++ {
+		c := p
+		if i > 1 {
+			c = fmt.Sprintf("%s-%d", p, i)
+		}
+		if _, err := os.Lstat(c); errors.Is(err, os.ErrNotExist) {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("no free name next to %s", p)
+}

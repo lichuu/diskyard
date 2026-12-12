@@ -1088,12 +1088,22 @@ func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds 
 	if err != nil {
 		return nil, fmt.Errorf("restic snapshots: %w: %s", err, sess.mask(stderr.String()))
 	}
+	return parseResticSnapshots(out)
+}
+
+// parseResticSnapshots reads `restic snapshots --json`. The size is the
+// bytes the backup read, which restic records from 0.17 on.
+func parseResticSnapshots(out []byte) ([]domain.BackupSnapshot, error) {
 	var raw []struct {
 		ShortID  string   `json:"short_id"`
 		ID       string   `json:"id"`
 		Time     string   `json:"time"`
 		Hostname string   `json:"hostname"`
 		Paths    []string `json:"paths"`
+		Tags     []string `json:"tags"`
+		Summary  *struct {
+			TotalBytes int64 `json:"total_bytes_processed"`
+		} `json:"summary"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, err
@@ -1104,48 +1114,13 @@ func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds 
 		if id == "" {
 			id = r.ID
 		}
-		res = append(res, domain.BackupSnapshot{ID: id, Time: r.Time, Hostname: r.Hostname, Paths: r.Paths})
+		sn := domain.BackupSnapshot{ID: id, Time: r.Time, Hostname: r.Hostname, Paths: r.Paths, Tags: r.Tags}
+		if r.Summary != nil {
+			sn.SizeBytes = r.Summary.TotalBytes
+		}
+		res = append(res, sn)
 	}
 	return res, nil
-}
-
-func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
-	if err := domain.ValidateAbsPath(req.TargetDir); err != nil {
-		return "", err
-	}
-	p := findTool("restic")
-	if p == "" {
-		return "", errors.New("restic is not installed")
-	}
-	sess, err := newToolSession("restic", req.Repo, creds)
-	if err != nil {
-		return "", err
-	}
-	defer sess.close()
-	if err := os.MkdirAll(req.TargetDir, 0o755); err != nil {
-		return "", err
-	}
-	// Reserve a private directory even for simultaneous restores to the same parent.
-	safeTarget, err := os.MkdirTemp(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405")+"-")
-	if err != nil {
-		return "", err
-	}
-	args := append(append([]string{}, sess.args...), "restore", req.SnapshotID, "--target", safeTarget)
-	if req.Include != "" {
-		args = append(args, "--include", req.Include)
-	}
-	cmd := exec.CommandContext(ctx, p, args...)
-	cmd.Env = sess.env
-	var tail tailBuffer
-	if logOut == nil {
-		logOut = io.Discard
-	}
-	out := &maskingWriter{w: io.MultiWriter(logOut, &tail), mask: sess.mask}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("restic restore failed: %w: %s", err, sess.mask(tail.String()))
-	}
-	return "Restored snapshot " + req.SnapshotID + " into " + safeTarget, nil
 }
 
 // --- Phase 2: Snapshot Replication ---

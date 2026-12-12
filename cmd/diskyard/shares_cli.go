@@ -917,7 +917,7 @@ func RegisterV1Aliases(root *cobra.Command, local ...cliOpener) {
 // RegisterCompatCommands registers V1-compatible subcommand ergonomics on root:
 //   - share / shares (list, create, edit, delete with --dry-run and --json)
 //   - snapshot / snapshots (list, create, delete)
-//   - backup / backups (list, run)
+//   - backup / backups (list, run, snapshots, ls, restore)
 //   - doctor (local agent/samba/nfs/db or API health diagnostics)
 //
 // If root already contains operational `share` or `snapshot` commands from
@@ -938,6 +938,7 @@ func RegisterCompatCommands(root *cobra.Command, local ...cliOpener) {
 	if findSubcommand(root, "backup") == nil {
 		root.AddCommand(NewBackupCompatCommand())
 	}
+	attachBackupRestoreCmds(findSubcommand(root, "backup"), op)
 	if findSubcommand(root, "doctor") == nil {
 		root.AddCommand(NewDoctorCommand())
 	}
@@ -1111,7 +1112,7 @@ func NewBackupCompatCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "backup",
 		Aliases: []string{"backups"},
-		Short:   "List and trigger backup jobs (V1-compatible)",
+		Short:   "List, run and restore from backup jobs",
 	}
 	bindClientFlags(cmd, opts)
 

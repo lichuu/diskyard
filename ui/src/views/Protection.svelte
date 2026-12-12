@@ -23,6 +23,7 @@
   import { confirmAction, toast } from '../lib/ui.svelte';
   import JobEditPanel from '../components/JobEditPanel.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
+  import BackupRestore from '../components/BackupRestore.svelte';
   import type { components } from '../lib/api.gen';
 
   type Job = components['schemas']['Job'];
@@ -31,7 +32,6 @@
   type Pool = components['schemas']['Pool'];
   type Snapshot = components['schemas']['Snapshot'];
   type CloudRemote = components['schemas']['CloudRemote'];
-  type BackupSnapshot = components['schemas']['BackupSnapshot'];
 
   let {
     liveTick = 0,
@@ -55,7 +55,7 @@
     'recycle.prune': 'Recycle Bin Prune',
   };
 
-  let subtab = $state<'jobs' | 'snapshots' | 'cloud' | 'restore'>('jobs');
+  let subtab = $state<'jobs' | 'snapshots' | 'cloud'>('jobs');
   let jobs = $state<Job[]>([]);
   let runs = $state<JobRun[]>([]);
   let shares = $state<Share[]>([]);
@@ -63,9 +63,6 @@
   let selectedShare = $state('');
   let snaps = $state<Snapshot[]>([]);
   let remotes = $state<CloudRemote[]>([]);
-  let bSnaps = $state<BackupSnapshot[]>([]);
-  let bSnapsRepoLoaded = $state('');
-  let loadingBackupSnaps = $state(false);
 
   // Live Log Viewer, Job Editor, and Run History state
   let selectedRun = $state<JobRun | null>(null);
@@ -73,7 +70,7 @@
   let editingJobId = $state('');
   let historyJobId = $state('');
   let togglingJobId = $state('');
-  let restoreLog = $state('');
+  let restoreJobId = $state('');
   let err = $state('');
   let msg = $state('');
 
@@ -168,12 +165,6 @@
   let crEndpoint = $state('');
   let crSecret = $state('');
 
-  // Backup restore — populated from configured backup.restic jobs + free-text input
-  let restoreRepo = $state('');
-  let restoreRepoTouched = $state(false);
-  let restoreTarget = $state('');
-  let restoring = $state('');
-
   let scrubbablePools = $derived(
     pools.filter((p) => ['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(p.kind)),
   );
@@ -182,6 +173,7 @@
   let resolvedJobPath = $derived(resolveSharePath(shares, jShare));
   let editingJob = $derived(jobs.find((j) => j.id === editingJobId) ?? null);
   let historyJob = $derived(jobs.find((j) => j.id === historyJobId) ?? null);
+  let restoreJob = $derived(jobs.find((j) => j.id === restoreJobId) ?? null);
   let reviewPendingJobs = $derived(jobs.filter((j) => Boolean(getMigrationReview(j))));
 
   async function scanPullHostKey() {
@@ -384,12 +376,6 @@
       }
     }
 
-    // Auto-suggest first real configured restic repo (never a fake/empty repo).
-    const configuredRepos = extractResticRepos(jobs);
-    if (!restoreRepoTouched && !restoreRepo && configuredRepos.length > 0) {
-      restoreRepo = configuredRepos[0].repo;
-    }
-
     if (selectedShare) await loadSnaps();
     if (selectedRun) await refreshSelectedLog(true);
   }
@@ -482,30 +468,6 @@
     } finally {
       snapRestoringPath = '';
     }
-  }
-
-  async function loadBackupSnapshots(repoOverride?: string) {
-    const repo = (repoOverride ?? restoreRepo).trim();
-    if (!repo) {
-      err = 'Enter a restic repository URL or select one from a configured backup.restic job.';
-      toast.warn(err);
-      return;
-    }
-    restoreRepo = repo;
-    err = '';
-    loadingBackupSnaps = true;
-    const res = await api.GET('/api/v1/backups/snapshots', { params: { query: { repo } } });
-    loadingBackupSnaps = false;
-    if (res.error) {
-      bSnaps = [];
-      bSnapsRepoLoaded = '';
-      err = apiErr(res.error);
-      toast.err(err);
-      return;
-    }
-    bSnaps = res.data.snapshots ?? [];
-    bSnapsRepoLoaded = repo;
-    toast.info(`Loaded ${bSnaps.length} backup snapshot${bSnaps.length === 1 ? '' : 's'} from ${repo}.`);
   }
 
   async function createJob(e: SubmitEvent) {
@@ -652,6 +614,10 @@
 
   function openJobHistory(job: Job) {
     historyJobId = historyJobId === job.id ? '' : job.id;
+  }
+
+  function openRestore(job: Job) {
+    restoreJobId = restoreJobId === job.id ? '' : job.id;
   }
 
   async function onJobSaved(updated: Job, reviewCleared: boolean) {
@@ -801,42 +767,6 @@
     }
   }
 
-  async function restoreSnap(snapshotId: string) {
-    if (restoring || loadingBackupSnaps || restoreRepo.trim() !== bSnapsRepoLoaded) return;
-    const repo = bSnapsRepoLoaded;
-    const targetDir = restoreTarget.trim();
-    if (!repo || !targetDir) {
-      err = 'Both repository and restore destination folder are required.';
-      toast.err(err);
-      return;
-    }
-    const ok = await confirmAction({
-      title: `Restore snapshot ${snapshotId}?`,
-      message: `Diskyard will create a new folder inside ${targetDir} for this copy. Existing files stay in place.\n\nRepository: ${repo}`,
-      confirmLabel: 'Restore Snapshot',
-      danger: false,
-    });
-    if (!ok) return;
-    err = '';
-    restoring = snapshotId;
-    restoreLog = '';
-    try {
-      const res = await api.POST('/api/v1/backups/restore', {
-        body: { repo, snapshotId, targetDir },
-      });
-      if (res.error) {
-        err = apiErr(res.error);
-        toast.err(err);
-      } else {
-        msg = res.data.summary;
-        toast.ok(msg);
-        restoreLog = res.data.log;
-      }
-    } finally {
-      restoring = '';
-    }
-  }
-
   // Non-destructive SSE live refresh: silently refreshes jobs, runs, logs, shares, pools without clobbering forms.
   let seenTick = -1;
   $effect(() => {
@@ -865,7 +795,6 @@
   <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => (subtab = 'jobs')}>Scheduled Jobs ({jobs.length})</button>
   <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => (subtab = 'snapshots')}>Snapshots ({snaps.length})</button>
   <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => (subtab = 'cloud')}>Cloud Remotes ({remotes.length})</button>
-  <button class="subtab {subtab === 'restore' ? 'active' : ''}" onclick={() => (subtab = 'restore')}>Backup Restore ({bSnaps.length})</button>
 </div>
 
 {#if isReadOnly}
@@ -900,7 +829,6 @@
                 {@const running = Boolean(activeRun)}
                 {@const review = getMigrationReview(j)}
                 {@const displayRun = activeRun || j.lastRun}
-                {@const resticRepo = j.kind === 'backup.restic' ? extractResticRepos([j])[0]?.repo : undefined}
                 <tr>
                   <td>
                     <strong>{j.name}</strong>
@@ -944,21 +872,14 @@
                         <button class="btn sm" type="button" onclick={() => openEditJob(j)}>
                           {editingJobId === j.id ? 'Close' : 'Inspect'}
                         </button>
-                        {#if j.kind === 'backup.restic' && !j.enabled && resticRepo}
-                          <button class="btn sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
-                            subtab = 'restore';
-                            loadBackupSnapshots(resticRepo);
-                          }}>Browse backups</button>
-                        {/if}
                       {:else if review}
                         <button class="btn warn sm" type="button" onclick={() => openEditJob(j)}>
                           {editingJobId === j.id ? 'Close Review' : 'Review & Edit'}
                         </button>
-                        {#if j.kind === 'backup.restic' && resticRepo}
-                          <button class="btn sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
-                            subtab = 'restore';
-                            loadBackupSnapshots(resticRepo);
-                          }}>Browse backups</button>
+                        {#if j.kind === 'backup.restic'}
+                          <button class="btn sm" type="button" onclick={() => openRestore(j)}>
+                            {restoreJobId === j.id ? 'Close Restore' : 'Restore'}
+                          </button>
                         {/if}
                         <button class="btn danger sm" type="button" onclick={() => deleteJob(j)}>
                           Delete
@@ -967,6 +888,11 @@
                         <button class="btn sm" type="button" onclick={() => openEditJob(j)}>
                           {editingJobId === j.id ? 'Close Edit' : 'Edit'}
                         </button>
+                        {#if j.kind === 'backup.restic'}
+                          <button class="btn sm" type="button" onclick={() => openRestore(j)}>
+                            {restoreJobId === j.id ? 'Close Restore' : 'Restore'}
+                          </button>
+                        {/if}
                         {#if j.enabled}
                           <button
                             class="btn sm"
@@ -990,11 +916,6 @@
                           <button class="btn warn sm" type="button" onclick={() => cancelJob(j)}>
                             Cancel Run
                           </button>
-                        {:else if j.kind === 'backup.restic' && !j.enabled && resticRepo}
-                          <button class="btn primary sm" type="button" disabled={loadingBackupSnaps || !!restoring} onclick={() => {
-                            subtab = 'restore';
-                            loadBackupSnapshots(resticRepo);
-                          }}>Browse backups</button>
                         {:else}
                           <button class="btn primary sm" type="button" onclick={() => trigger(j)}>
                             Run now
@@ -1025,6 +946,15 @@
         readOnly={isReadOnly}
         onSaved={onJobSaved}
         onClose={() => { editingJobId = ''; }}
+      />
+    {/if}
+
+    {#if restoreJob && !isReadOnly}
+      <BackupRestore
+        job={restoreJob}
+        {shares}
+        onStarted={(run) => { restoreJobId = ''; viewLog(run); void load(true); }}
+        onClose={() => { restoreJobId = ''; }}
       />
     {/if}
 
@@ -1611,126 +1541,6 @@
       <label class="field">Access Secret / Key<input type="password" bind:value={crSecret} /></label>
       <div><button class="btn primary" type="submit">Save Remote</button></div>
     </form>
-    {/if}
-  </div>
-{:else}
-  <div class="card stack">
-    <div class="between">
-      <div>
-        <h2 style="margin: 0 0 4px;">Side-by-Side Backup Restore</h2>
-        <p class="muted" style="margin: 0;">Choose a destination to restore a copy. Diskyard creates a separate folder for each restore.</p>
-      </div>
-    </div>
-
-    {#if repoSuggestions.length > 0}
-      <div class="row" style="gap: 6px;">
-        <span class="muted" style="font-size: 12px;">Configured backup repos:</span>
-        {#each repoSuggestions as item}
-          <button
-            type="button"
-            class="chip-btn {restoreRepo.trim() === item.repo ? 'active' : ''}"
-            disabled={loadingBackupSnaps || !!restoring}
-            onclick={() => loadBackupSnapshots(item.repo)}
-            title={`Used by: ${item.jobNames.join(', ')}`}
-          >
-            <code>{item.repo}</code>
-            {#if item.jobNames.length > 0}
-              <span class="muted"> ({item.jobNames[0]})</span>
-            {/if}
-          </button>
-        {/each}
-      </div>
-    {/if}
-
-    <form
-      class="grid-2"
-      onsubmit={(e) => { e.preventDefault(); loadBackupSnapshots(); }}
-    >
-      <label class="field">Restic Repository URL or Path
-        <input
-          type="text"
-          list="restic-repo-suggestions"
-          bind:value={restoreRepo}
-          disabled={loadingBackupSnaps || !!restoring}
-          oninput={() => { restoreRepoTouched = true; }}
-          placeholder="s3:https://... or /mnt/backup-repo"
-          required
-        />
-        <datalist id="restic-repo-suggestions">
-          {#each repoSuggestions as item}
-            <option value={item.repo}>{item.jobNames.join(', ')}</option>
-          {/each}
-        </datalist>
-      </label>
-      <label class="field">Restore Destination Folder
-        <input
-          type="text"
-          list="restore-target-suggestions"
-          bind:value={restoreTarget}
-          placeholder="Choose a destination"
-          disabled={!!restoring}
-        />
-        <datalist id="restore-target-suggestions">
-          {#each shares as sh}
-            <option value={sh.path}>{sh.name}</option>
-          {/each}
-        </datalist>
-      </label>
-      <div class="row">
-        <button
-          class="btn primary"
-          type="submit"
-          disabled={!restoreRepo.trim() || loadingBackupSnaps || !!restoring}
-        >
-          {loadingBackupSnaps ? 'Loading Snapshots…' : 'Load Snapshots'}
-        </button>
-        {#if bSnapsRepoLoaded && restoreRepo.trim() === bSnapsRepoLoaded}
-          <span class="muted" style="font-size: 12px;">Showing snapshots for <code>{bSnapsRepoLoaded}</code></span>
-        {/if}
-      </div>
-    </form>
-
-    {#if loadingBackupSnaps}
-      <p role="status">Loading snapshots…</p>
-    {:else if !bSnapsRepoLoaded || restoreRepo.trim() !== bSnapsRepoLoaded}
-      <p class="muted" style="margin: 0;">
-        {repoSuggestions.length > 0
-          ? 'Select a configured repository above or enter any restic repository URL, then click Load Snapshots.'
-          : 'No backup.restic jobs configured yet. Enter a restic repository URL or path above and click Load Snapshots.'}
-      </p>
-    {:else if bSnaps.length === 0}
-      <p class="muted" style="margin: 0;">No restic snapshots found in <code>{bSnapsRepoLoaded}</code>.</p>
-    {:else}
-      <div class="table-wrap"><table class="cards">
-        <thead><tr><th>Snapshot ID</th><th>Time</th><th>Paths</th><th>Size</th><th></th></tr></thead>
-        <tbody>
-          {#each bSnaps as b}
-            <tr>
-              <td><code>{b.id}</code></td>
-              <td data-label="Time">{b.time.slice(0, 19).replace('T', ' ')}</td>
-              <td data-label="Paths"><code>{(b.paths ?? []).join(', ')}</code></td>
-              <td data-label="Size">{fmtBytes(b.sizeBytes ?? 0)}</td>
-              <td class="actions">
-                {#if !isReadOnly}
-                  <button class="btn primary sm" disabled={!restoreTarget.trim() || !!restoring} onclick={() => restoreSnap(b.id)}>
-                    {restoring === b.id ? 'Restoring…' : 'Restore'}
-                  </button>
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table></div>
-    {/if}
-
-    {#if restoreLog}
-      <div class="stack" style="gap: 8px;">
-        <div class="between">
-          <strong style="font-size: 13px;">Restore Output</strong>
-          <button class="btn sm" type="button" onclick={() => (restoreLog = '')}>Dismiss</button>
-        </div>
-        <pre>{restoreLog}</pre>
-      </div>
     {/if}
   </div>
 {/if}

@@ -587,7 +587,7 @@ func (s *Store) latestJobRunWithStatus(ctx context.Context, jobID, status string
 	var fin sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, job_id, kind, trigger, status, summary, started_at, finished_at, duration_ms
-		 FROM job_runs WHERE job_id = ? AND status = ? ORDER BY started_at DESC LIMIT 1`, jobID, status,
+		 FROM job_runs WHERE job_id = ? AND status = ? AND kind != ? ORDER BY started_at DESC LIMIT 1`, jobID, status, domain.RunKindBackupRestore,
 	).Scan(&r.ID, &r.JobID, &r.Kind, &r.Trigger, &r.Status, &r.Summary, &r.StartedAt, &fin, &r.DurationMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.JobRun{}, ErrNotFound
@@ -667,12 +667,15 @@ func (s *Store) FinishJobRun(ctx context.Context, id, status, summary, logText s
 	return err
 }
 
+// LatestJobRun is the job's own latest run. A restore from a backup job is
+// in its run history but is not a run of the job: it neither fails nor
+// refreshes the backup.
 func (s *Store) LatestJobRun(ctx context.Context, jobID string) (domain.JobRun, error) {
 	var r domain.JobRun
 	var fin sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, job_id, kind, trigger, status, summary, started_at, finished_at, duration_ms
-		 FROM job_runs WHERE job_id = ? ORDER BY started_at DESC LIMIT 1`, jobID,
+		 FROM job_runs WHERE job_id = ? AND kind != ? ORDER BY started_at DESC LIMIT 1`, jobID, domain.RunKindBackupRestore,
 	).Scan(&r.ID, &r.JobID, &r.Kind, &r.Trigger, &r.Status, &r.Summary, &r.StartedAt, &fin, &r.DurationMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.JobRun{}, ErrNotFound
