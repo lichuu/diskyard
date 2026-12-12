@@ -484,7 +484,9 @@ func BuildStoragePlan(req domain.StorageOpRequest) (domain.StoragePlan, error) {
 			} else if layout == "raid6" || layout == "raidz2" {
 				level = "6"
 			}
-			args := []string{"--create", "/dev/" + req.Pool, "--level=" + level, fmt.Sprintf("--raid-devices=%d", len(req.Devices))}
+			// mdadm asks two questions on a terminal-less run and aborts; the user
+			// already confirmed the plan, so answer both here.
+			args := []string{"--create", "/dev/" + req.Pool, "--run", "--bitmap=internal", "--level=" + level, fmt.Sprintf("--raid-devices=%d", len(req.Devices))}
 			args = append(args, req.Devices...)
 			plan.Steps = []domain.StorageStep{{Description: "Create mdadm RAID array", Program: "mdadm", Args: args}}
 		case "lvm":

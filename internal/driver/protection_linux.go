@@ -1122,9 +1122,14 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	}
 	cmd := exec.CommandContext(ctx, p, args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "RESTIC_REPOSITORY=" + req.Repo, "RESTIC_PASSWORD=" + password}
-	cmd.Stdout, cmd.Stderr = logOut, logOut
+	var tail tailBuffer
+	if logOut == nil {
+		logOut = io.Discard
+	}
+	out := io.MultiWriter(logOut, &tail)
+	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("restic restore failed: %w", err)
+		return "", fmt.Errorf("restic restore failed: %w: %s", err, tail.String())
 	}
 	return "Restored snapshot " + req.SnapshotID + " into " + safeTarget, nil
 }
@@ -1319,3 +1324,16 @@ func (h *LinuxHost) IsMounted(ctx context.Context, mountpoint string) bool {
 	_, _, code, err := runTool(ctx, "mountpoint", []string{"-q", mountpoint}, "")
 	return err == nil && code == 0
 }
+
+// tailBuffer keeps the last part of a command's output for its error message.
+type tailBuffer struct{ b []byte }
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > 600 {
+		t.b = t.b[len(t.b)-600:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return strings.TrimSpace(string(t.b)) }

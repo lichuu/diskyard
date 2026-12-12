@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -76,6 +77,9 @@ type mergerFSMount struct {
 	Source     string
 	Branches   []string
 	Mounted    bool
+	// OwnerOnly: mounted without allow_other, so only root can open it and
+	// Samba's per-user access is denied.
+	OwnerOnly bool
 }
 
 type mergerFSEnv struct {
@@ -547,6 +551,7 @@ func parseMergerFSMounts(procMounts, fstab string) []mergerFSMount {
 			Source:     src,
 			Branches:   parseMergerFSBranches(src),
 			Mounted:    true,
+			OwnerOnly:  len(fields) > 3 && !slices.Contains(strings.Split(fields[3], ","), "allow_other"),
 		}
 		if idx, exists := byMP[mp]; exists {
 			out[idx] = m
@@ -682,6 +687,9 @@ func buildMergerFSPools(mounts []mergerFSMount, env mergerFSEnv) ([]domain.Pool,
 			}
 			if hasFault || len(members) == 0 {
 				state = "degraded"
+			}
+			if m.OwnerOnly {
+				problems = append(problems, fmt.Sprintf("mergerfs pool %s (%s) is mounted without allow_other: only root can open it, so shares on it will be denied", m.Name, m.Mountpoint))
 			}
 		}
 

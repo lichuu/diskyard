@@ -594,6 +594,9 @@ tank /mnt/pool fuse.mergerfs rw,relatime,allow_other 0 0
 	if !strings.Contains(joinedProbs, "/srv/archive") || !strings.Contains(joinedProbs, "not mounted") {
 		t.Errorf("expected unmounted fstab problem, got: %v", problems)
 	}
+	if n := strings.Count(joinedProbs, "without allow_other"); n != 1 || !strings.Contains(joinedProbs, "(/srv/my media) is mounted without allow_other") {
+		t.Errorf("expected only /srv/my media flagged as owner-only, got: %v", problems)
+	}
 	if !strings.Contains(joinedProbs, "/mnt/data b") {
 		t.Errorf("expected missing branch problem for /mnt/data b, got: %v", problems)
 	}
