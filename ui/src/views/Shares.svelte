@@ -246,6 +246,10 @@
   }
 
   async function removeShare(sh: Share) {
+    if (!sh.id || !sh.revision) {
+      toast.err("Refresh shares before deleting this share.");
+      return;
+    }
     const ok = await confirmAction({
       title: `Remove share "${sh.name}"?`,
       message: `Folder files on disk are untouched; SMB/NFS exports and schedules for "${sh.name}" will be removed.`,
@@ -559,7 +563,7 @@
 
   <div class="card" style="margin-bottom: 16px;">
     <div class="table-wrap">
-      <table>
+      <table class="share-list">
         <thead>
           <tr><th>Name</th><th>Path</th><th>SMB</th><th>NFS</th><th>Features</th><th></th></tr>
         </thead>
@@ -568,18 +572,18 @@
             <tr>
               <td><strong>{sh.name}</strong><div class="muted" style="font-size:12px;">{sh.comment || ''}</div></td>
               <td><code>{sh.path}</code></td>
-              <td>{sh.smb.enabled ? sh.smb.access : 'off'}</td>
-              <td>{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
-              <td class="row">
+              <td data-label="SMB">{sh.smb.enabled ? sh.smb.access : 'off'}</td>
+              <td data-label="NFS">{sh.nfs.enabled ? (sh.nfs.clients ?? []).map((c) => `${c.host}(${c.readOnly ? 'ro' : 'rw'})`).join(', ') : 'off'}</td>
+              <td><div class="row">
                 {#if sh.smb.recycleBin}<span class="badge">recycle {sh.smb.recycleRetentionDays ? `${sh.smb.recycleRetentionDays}d` : ''}</span>{/if}
                 {#if sh.smb.timeMachine}<span class="badge">Time Machine</span>{/if}
                 {#if sh.smb.windowsAcls}<span class="badge">ACLs</span>{/if}
                 {#if sh.smb.audit}<span class="badge">audit</span>{/if}
-              </td>
-              <td class="row" style="justify-content: flex-end; flex-wrap: nowrap;">
+              </div></td>
+              <td><div class="row share-actions">
                 <button class="btn sm" onclick={() => openEditShare(sh)}>Edit</button>
                 <button class="btn danger sm" onclick={() => removeShare(sh)}>Delete</button>
-              </td>
+              </div></td>
             </tr>
           {/each}
         </tbody>
@@ -694,3 +698,18 @@
     </form>
   </div>
 {/if}
+
+<style>
+  .share-actions { justify-content: flex-end; flex-wrap: nowrap; }
+  @media (max-width: 960px) {
+    .share-list { display: block; min-width: 0; }
+    .share-list thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    .share-list tbody { display: block; }
+    .share-list tr { display: grid; gap: 4px; overflow-wrap: anywhere; }
+    .share-list tr + tr { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
+    .share-list td { display: block; padding: 0; border: 0; }
+    .share-list [data-label]::before { content: attr(data-label); color: var(--muted); display: inline-block; width: 44px; }
+    .share-actions { margin-top: 6px; justify-content: flex-start; }
+    .share-actions button { min-height: 40px; }
+  }
+</style>
