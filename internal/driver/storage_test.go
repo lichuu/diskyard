@@ -1,0 +1,334 @@
+package driver
+
+import (
+	"strings"
+	"testing"
+
+	"diskyard/internal/domain"
+)
+
+func TestParseZPoolStatus(t *testing.T) {
+	t.Parallel()
+
+	t.Run("degraded raidz1 with faulted member, errors, and hot spare", func(t *testing.T) {
+		out := `  pool: tank
+ state: DEGRADED
+status: One or more devices could not be used because the label is missing or
+	invalid.  Sufficient replicas exist for the pool to continue
+	functioning in a degraded state.
+  scan: scrub repaired 0B in 02:14:11 with 0 errors on Sun Dec  6 02:14:11 2026
+config:
+
+	NAME                                            STATE     READ WRITE CKSUM
+	tank                                            DEGRADED     0     0     0
+	  raidz1-0                                      DEGRADED     0     0     0
+	    /dev/disk/by-id/ata-WDC_WD80EFBX_VDG101     ONLINE       0     0     0
+	    /dev/disk/by-id/ata-WDC_WD80EFBX_VDG102     FAULTED      3     1    1.5K  too many errors
+	    /dev/disk/by-id/ata-WDC_WD80EFBX_VDG103     ONLINE       0     0     0
+	spares
+	  /dev/disk/by-id/ata-WDC_WD80EFBX_VDG104       AVAIL
+
+errors: 2 data errors, use '-v' for a list
+`
+		pool := domain.Pool{Kind: "zfs", Name: "tank", State: "online", Members: []domain.PoolMember{}}
+		problems := parseZPoolStatus(&pool, out)
+
+		if pool.State != "degraded" {
+			t.Errorf("pool.State = %q, want degraded", pool.State)
+		}
+		if pool.Layout != "raidz1" {
+			t.Errorf("pool.Layout = %q, want raidz1", pool.Layout)
+		}
+		if !strings.Contains(pool.LastScrub, "scrub repaired 0B") {
+			t.Errorf("unexpected LastScrub: %q", pool.LastScrub)
+		}
+		if len(pool.Members) != 4 {
+			t.Fatalf("expected 4 members (3 data + 1 spare), got %d: %+v", len(pool.Members), pool.Members)
+		}
+		faulted := pool.Members[1]
+		if faulted.State != "faulted" || faulted.ReadErr != 3 || faulted.WriteErr != 1 || faulted.CksumErr != 1500 {
+			t.Errorf("unexpected faulted member: %+v", faulted)
+		}
+		spare := pool.Members[3]
+		if spare.State != "spare" || spare.Name != "ata-WDC_WD80EFBX_VDG104" {
+			t.Errorf("unexpected spare member: %+v", spare)
+		}
+		if len(problems) != 2 {
+			t.Fatalf("expected 2 problems (faulted member + pool errors), got %d: %v", len(problems), problems)
+		}
+	})
+
+	t.Run("healthy mirror pool with checksum error escalates to degraded", func(t *testing.T) {
+		out := `  pool: fast
+ state: ONLINE
+  scan: scrub repaired 4K in 00:08:10 with 0 errors on Fri Dec 11 03:00:00 2026
+config:
+
+	NAME          STATE     READ WRITE CKSUM
+	fast          ONLINE       0     0     0
+	  mirror-0    ONLINE       0     0     0
+	    /dev/nvme0n1 ONLINE    0     0     2
+	    /dev/nvme1n1 ONLINE    0     0     0
+
+errors: No known data errors
+`
+		pool := domain.Pool{Kind: "zfs", Name: "fast", State: "online", Members: []domain.PoolMember{}}
+		problems := parseZPoolStatus(&pool, out)
+
+		if pool.State != "degraded" {
+			t.Errorf("expected pool with member checksum errors to escalate to degraded, got %q", pool.State)
+		}
+		if pool.Layout != "mirror" {
+			t.Errorf("pool.Layout = %q, want mirror", pool.Layout)
+		}
+		if len(problems) != 1 || !strings.Contains(problems[0], "C:2") {
+			t.Errorf("expected checksum error problem, got %v", problems)
+		}
+	})
+}
+
+func TestParseBtrfsShow(t *testing.T) {
+	t.Parallel()
+
+	out := `Label: 'data'  uuid: 12345678-1234-1234-1234-123456789abc
+	Total devices 2 FS bytes used 1.50TiB
+	devid    1 size 3.64TiB used 1.51TiB path /dev/sda1
+	devid    2 size 3.64TiB used 1.51TiB path /dev/sdb1
+
+Label: none  uuid: abcdef12-1234-1234-1234-123456789def
+	Total devices 2 FS bytes used 512.00GiB
+	devid    1 size 1.82TiB used 513.00GiB path /dev/sdc1
+	*** Some devices missing
+`
+	pools, problems := parseBtrfsShow(out)
+	if len(pools) != 2 {
+		t.Fatalf("expected 2 btrfs pools, got %d: %+v", len(pools), pools)
+	}
+
+	p0 := pools[0]
+	if p0.Name != "data" || p0.State != "online" || p0.Layout != "multi-device (2)" {
+		t.Errorf("unexpected healthy btrfs pool: %+v", p0)
+	}
+	if len(p0.Members) != 2 || p0.Members[0].Path != "/dev/sda1" || p0.Members[1].Path != "/dev/sdb1" {
+		t.Errorf("unexpected p0 members: %+v", p0.Members)
+	}
+	if p0.UsedBytes == 0 || p0.SizeBytes == 0 || p0.FreeBytes == 0 {
+		t.Errorf("expected non-zero size/used/free bytes: %+v", p0)
+	}
+
+	p1 := pools[1]
+	if p1.Name != "btrfs-abcdef12" || p1.State != "degraded" {
+		t.Errorf("unexpected degraded btrfs pool: %+v", p1)
+	}
+	if len(p1.Members) != 2 || p1.Members[0].State != "online" || p1.Members[1].State != "faulted" {
+		t.Errorf("expected 1 online + 1 missing faulted member, got %+v", p1.Members)
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "missing devices (1 of 2 present)") {
+		t.Errorf("unexpected btrfs problems: %v", problems)
+	}
+}
+
+func TestParseMDStat(t *testing.T) {
+	t.Parallel()
+
+	mdstat := `Personalities : [raid1] [raid5] [raid6]
+md0 : active (auto-read-only) raid1 sdb1[1] sda1[0] sdc1[2](S)
+      1953382400 blocks super 1.2 [2/2] [UU]
+
+md1 : active raid5 sdd1[0] sde1[1] sdf1[3](F)
+      7813529600 blocks super 1.2 level 5, 512k chunk, algorithm 2 [3/2] [UU_]
+      [========>............]  recovery = 42.5% (1660374528/3906764800) finish=120.1min speed=311000K/sec
+
+md2 : inactive sdg1[0](S) sdh1[1](S)
+      3906764800 blocks super 1.2
+
+unused devices: <none>
+`
+	pools, problems := parseMDStat(mdstat)
+	if len(pools) != 3 {
+		t.Fatalf("expected 3 mdadm pools, got %d: %+v", len(pools), pools)
+	}
+
+	// md0: healthy active (auto-read-only) raid1 with 1 spare
+	md0 := pools[0]
+	if md0.Name != "md0" || md0.State != "online" || md0.Layout != "raid1" {
+		t.Errorf("unexpected md0: %+v", md0)
+	}
+	if md0.SizeBytes != 1953382400*1024 {
+		t.Errorf("md0.SizeBytes = %d, want %d", md0.SizeBytes, 1953382400*1024)
+	}
+	if len(md0.Members) != 3 || md0.Members[2].State != "spare" {
+		t.Errorf("unexpected md0 members: %+v", md0.Members)
+	}
+
+	// md1: degraded raid5 with faulted member and recovery progress
+	md1 := pools[1]
+	if md1.Name != "md1" || md1.State != "degraded" || md1.Layout != "raid5" {
+		t.Errorf("unexpected md1: %+v", md1)
+	}
+	if md1.LastScrub != "recovery 42.5%" {
+		t.Errorf("md1.LastScrub = %q, want 'recovery 42.5%%'", md1.LastScrub)
+	}
+	if len(md1.Members) != 3 || md1.Members[2].State != "faulted" {
+		t.Errorf("unexpected md1 members: %+v", md1.Members)
+	}
+
+	// md2: inactive -> faulted
+	md2 := pools[2]
+	if md2.Name != "md2" || md2.State != "faulted" {
+		t.Errorf("unexpected md2: %+v", md2)
+	}
+	if len(md2.Members) != 2 || md2.Members[0].State != "offline" {
+		t.Errorf("unexpected md2 members: %+v", md2.Members)
+	}
+
+	if len(problems) != 2 {
+		t.Fatalf("expected 2 mdadm problems (md1 degraded + md2 inactive), got %v", problems)
+	}
+
+	// Failed raid5 (2 missing disks exceeds raid5 tolerance of 1)
+	failedMD := `md9 : active raid5 sda1[0]
+      1000000 blocks super 1.2 [3/1] [U__]
+`
+	fPools, _ := parseMDStat(failedMD)
+	if len(fPools) != 1 || fPools[0].State != "faulted" {
+		t.Errorf("expected raid5 with 2 missing disks to be faulted, got %+v", fPools)
+	}
+}
+
+func TestBuildStoragePlan(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		req         domain.StorageOpRequest
+		wantProg    string
+		wantSteps   int
+		wantPhrase  string
+		wantDestr   bool
+		wantArgSubs []string
+	}{
+		{
+			name: "create ZFS mirror",
+			req: domain.StorageOpRequest{
+				Action: "create_pool", Kind: "zfs", Pool: "tank", Layout: "mirror",
+				Devices: []string{"/dev/sda", "/dev/sdb"}, Mountpoint: "/mnt/tank",
+			},
+			wantProg: "zpool", wantSteps: 1, wantPhrase: "create tank", wantDestr: true,
+			wantArgSubs: []string{"create", "ashift=12", "acltype=posixacl", "/mnt/tank", "tank", "mirror", "/dev/sda", "/dev/sdb"},
+		},
+		{
+			name: "create Btrfs raid1",
+			req: domain.StorageOpRequest{
+				Action: "create_pool", Kind: "btrfs", Pool: "media", Layout: "raid1",
+				Devices: []string{"/dev/sdc", "/dev/sdd"},
+			},
+			wantProg: "mkfs.btrfs", wantSteps: 1, wantPhrase: "create media", wantDestr: true,
+			wantArgSubs: []string{"-L", "media", "-d", "raid1", "/dev/sdc", "/dev/sdd"},
+		},
+		{
+			name: "create mdadm raid5",
+			req: domain.StorageOpRequest{
+				Action: "create_pool", Kind: "mdadm", Pool: "md0", Layout: "raid5",
+				Devices: []string{"/dev/sda", "/dev/sdb", "/dev/sdc"},
+			},
+			wantProg: "mdadm", wantSteps: 1, wantPhrase: "create md0", wantDestr: true,
+			wantArgSubs: []string{"--create", "/dev/md0", "--level=5", "--raid-devices=3"},
+		},
+		{
+			name: "create LVM volume group",
+			req: domain.StorageOpRequest{
+				Action: "create_pool", Kind: "lvm", Pool: "vgdata",
+				Devices: []string{"/dev/sda", "/dev/sdb"},
+			},
+			wantProg: "pvcreate", wantSteps: 3, wantPhrase: "create vgdata", wantDestr: true,
+			wantArgSubs: []string{"-ff", "-y", "/dev/sda"},
+		},
+		{
+			name: "scrub SnapRAID",
+			req: domain.StorageOpRequest{
+				Action: "scrub_pool", Kind: "snapraid", Pool: "snapraid",
+			},
+			wantProg: "snapraid", wantSteps: 1, wantPhrase: "scrub snapraid", wantDestr: false,
+			wantArgSubs: []string{"scrub", "-p", "10", "-o", "10"},
+		},
+		{
+			name: "sync SnapRAID",
+			req: domain.StorageOpRequest{
+				Action: "sync_array", Kind: "snapraid", Pool: "snapraid",
+			},
+			wantProg: "snapraid", wantSteps: 1, wantPhrase: "sync snapraid", wantDestr: false,
+			wantArgSubs: []string{"sync"},
+		},
+		{
+			name: "wipe disk",
+			req: domain.StorageOpRequest{
+				Action: "wipe_disk", Kind: "disk", Devices: []string{"/dev/sde"},
+			},
+			wantProg: "wipefs", wantSteps: 1, wantPhrase: "wipe sde", wantDestr: true,
+			wantArgSubs: []string{"-a", "/dev/sde"},
+		},
+		{
+			name: "replace mdadm member",
+			req: domain.StorageOpRequest{
+				Action: "replace_disk", Kind: "mdadm", Pool: "md0",
+				TargetMember: "/dev/sdb1", Devices: []string{"/dev/sde1"},
+			},
+			wantProg: "mdadm", wantSteps: 3, wantPhrase: "replace /dev/sdb1", wantDestr: true,
+			wantArgSubs: []string{"/dev/md0", "--fail", "/dev/sdb1"},
+		},
+		{
+			name: "add disk to LVM",
+			req: domain.StorageOpRequest{
+				Action: "add_disk", Kind: "lvm", Pool: "vgdata", Devices: []string{"/dev/sdc"},
+			},
+			wantProg: "pvcreate", wantSteps: 2, wantPhrase: "add to vgdata", wantDestr: true,
+			wantArgSubs: []string{"/dev/sdc"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.req.Validate(); err != nil {
+				t.Fatalf("req.Validate() failed: %v", err)
+			}
+			plan, err := BuildStoragePlan(tc.req)
+			if err != nil {
+				t.Fatalf("BuildStoragePlan failed: %v", err)
+			}
+			if plan.PlanID == "" {
+				t.Error("expected non-empty PlanID")
+			}
+			if plan.Destructive != tc.wantDestr {
+				t.Errorf("Destructive = %v, want %v", plan.Destructive, tc.wantDestr)
+			}
+			if plan.ConfirmPhrase != tc.wantPhrase {
+				t.Errorf("ConfirmPhrase = %q, want %q", plan.ConfirmPhrase, tc.wantPhrase)
+			}
+			if len(plan.Steps) != tc.wantSteps {
+				t.Fatalf("len(Steps) = %d, want %d: %+v", len(plan.Steps), tc.wantSteps, plan.Steps)
+			}
+			if plan.Steps[0].Program != tc.wantProg {
+				t.Errorf("Steps[0].Program = %q, want %q", plan.Steps[0].Program, tc.wantProg)
+			}
+			joinedArgs := strings.Join(plan.Steps[0].Args, " ")
+			for _, sub := range tc.wantArgSubs {
+				if !strings.Contains(joinedArgs, sub) {
+					t.Errorf("Steps[0].Args %q missing %q", joinedArgs, sub)
+				}
+			}
+		})
+	}
+
+	t.Run("unsupported operations return errors", func(t *testing.T) {
+		if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "scrub_pool", Kind: "lvm", Pool: "vg0"}); err == nil {
+			t.Error("expected error for scrub on lvm")
+		}
+		if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "replace_disk", Kind: "zfs", Pool: "tank"}); err == nil {
+			t.Error("expected error for replace_disk without targetMember/device")
+		}
+		if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "unknown", Kind: "zfs", Pool: "tank"}); err == nil {
+			t.Error("expected error for unknown action")
+		}
+	})
+}

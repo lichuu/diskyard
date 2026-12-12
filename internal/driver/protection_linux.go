@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -77,43 +78,9 @@ func (h *LinuxHost) inspectExtraStorage(ctx context.Context, rep *domain.Storage
 
 	// 2. mdadm arrays from /proc/mdstat
 	if raw, err := os.ReadFile("/proc/mdstat"); err == nil {
-		lines := strings.Split(string(raw), "\n")
-		for i := 0; i < len(lines); i++ {
-			line := strings.TrimSpace(lines[i])
-			if !strings.HasPrefix(line, "md") || !strings.Contains(line, ":") {
-				continue
-			}
-			fields := strings.Fields(line)
-			if len(fields) < 4 {
-				continue
-			}
-			name := strings.TrimSuffix(fields[0], ":")
-			state := "online"
-			if fields[2] != "active" {
-				state = "degraded"
-			}
-			layout := fields[3]
-			var members []domain.PoolMember
-			for _, f := range fields[4:] {
-				dev := strings.SplitN(f, "[", 2)[0]
-				mState := "online"
-				if strings.Contains(f, "(F)") {
-					mState = "faulted"
-					state = "degraded"
-				}
-				members = append(members, domain.PoolMember{Name: dev, Path: "/dev/" + dev, State: mState})
-			}
-			if i+1 < len(lines) && strings.Contains(lines[i+1], "_") {
-				state = "degraded"
-			}
-			if state != "online" {
-				rep.Problems = append(rep.Problems, fmt.Sprintf("mdadm array %s is %s", name, state))
-			}
-			rep.Pools = append(rep.Pools, domain.Pool{
-				Kind: "mdadm", Name: name, State: state, Layout: layout,
-				Members: members, CanScrub: true, CanModify: true,
-			})
-		}
+		pools, probs := parseMDStat(string(raw))
+		rep.Pools = append(rep.Pools, pools...)
+		rep.Problems = append(rep.Problems, probs...)
 	}
 
 	// 3. LVM volume groups via vgs --reportformat json
@@ -154,81 +121,492 @@ func (h *LinuxHost) inspectExtraStorage(ctx context.Context, rep *domain.Storage
 			if err != nil || code != 0 {
 				continue
 			}
-			inConfig := false
-			for _, line := range strings.Split(out, "\n") {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "scan:") && strings.Contains(trimmed, "scrub") {
-					rep.Pools[i].LastScrub = strings.TrimSpace(strings.TrimPrefix(trimmed, "scan:"))
-				}
-				if strings.HasPrefix(trimmed, "NAME") && strings.Contains(trimmed, "READ") {
-					inConfig = true
-					continue
-				}
-				if !inConfig || trimmed == "" || strings.HasPrefix(trimmed, "errors:") {
-					if strings.HasPrefix(trimmed, "errors:") {
-						inConfig = false
-					}
-					continue
-				}
-				f := strings.Fields(trimmed)
-				if len(f) < 5 || f[0] == rep.Pools[i].Name {
-					continue
-				}
-				if strings.HasPrefix(f[0], "mirror-") || strings.HasPrefix(f[0], "raidz") || f[0] == "logs" || f[0] == "cache" || f[0] == "spares" {
-					if rep.Pools[i].Layout == "" {
-						rep.Pools[i].Layout = strings.SplitN(f[0], "-", 2)[0]
-					}
-					continue
-				}
-				rErr, _ := strconv.ParseInt(f[2], 10, 64)
-				wErr, _ := strconv.ParseInt(f[3], 10, 64)
-				cErr, _ := strconv.ParseInt(f[4], 10, 64)
-				mState := strings.ToLower(f[1])
-				rep.Pools[i].Members = append(rep.Pools[i].Members, domain.PoolMember{
-					Name: filepath.Base(f[0]), Path: f[0], State: mState,
-					ReadErr: rErr, WriteErr: wErr, CksumErr: cErr,
-				})
-				if mState != "online" || rErr+wErr+cErr > 0 {
-					rep.Problems = append(rep.Problems, fmt.Sprintf("ZFS member %s in pool %s is %s (R:%d W:%d C:%d)", filepath.Base(f[0]), rep.Pools[i].Name, mState, rErr, wErr, cErr))
-				}
-			}
+			probs := parseZPoolStatus(&rep.Pools[i], out)
+			rep.Problems = append(rep.Problems, probs...)
 		}
 	}
 
 	// 5. Btrfs filesystems via `btrfs filesystem show`
 	if findTool("btrfs") != "" {
 		if out, _, code, err := runTool(ctx, "btrfs", []string{"filesystem", "show"}, ""); err == nil && code == 0 {
-			var cur *domain.Pool
-			for _, line := range strings.Split(out, "\n") {
-				t := strings.TrimSpace(line)
-				if strings.HasPrefix(t, "Label:") {
-					if cur != nil {
-						rep.Pools = append(rep.Pools, *cur)
-					}
-					label := "btrfs"
-					if idx := strings.Index(t, "'"); idx >= 0 {
-						rest := t[idx+1:]
-						if end := strings.Index(rest, "'"); end > 0 {
-							label = rest[:end]
-						}
-					}
-					cur = &domain.Pool{Kind: "btrfs", Name: label, State: "online", CanScrub: true, CanModify: true, Members: []domain.PoolMember{}}
-				} else if cur != nil && strings.HasPrefix(t, "devid") {
-					f := strings.Fields(t)
-					if len(f) >= 8 {
-						devPath := f[len(f)-1]
-						cur.Members = append(cur.Members, domain.PoolMember{Name: filepath.Base(devPath), Path: devPath, State: "online"})
-					}
-				}
-			}
-			if cur != nil {
-				rep.Pools = append(rep.Pools, *cur)
-			}
+			pools, probs := parseBtrfsShow(out)
+			rep.Pools = append(rep.Pools, pools...)
+			rep.Problems = append(rep.Problems, probs...)
 		}
 	}
 
 	// 6. SnapRAID & mergerfs mixed-disk arrays
 	h.inspectSnapRAIDAndMergerFS(ctx, rep)
+}
+
+var (
+	mdHeadRe     = regexp.MustCompile(`^(md[A-Za-z0-9_]*)\s*:\s*(.*)$`)
+	mdMemberRe   = regexp.MustCompile(`^([^\[\]\s]+)\[([0-9]+)\]((?:\([A-Z]\))*)$`)
+	mdBlocksRe   = regexp.MustCompile(`^([0-9]+)\s+blocks`)
+	mdCountRe    = regexp.MustCompile(`\[([0-9]+)/([0-9]+)\]`)
+	mdUpMapRe    = regexp.MustCompile(`\[([U_]+)\]`)
+	mdProgressRe = regexp.MustCompile(`\b(recovery|resync|check|repair|reshape)\s*=\s*([0-9]+(?:\.[0-9]+)?)%`)
+	btrfsTotalRe = regexp.MustCompile(`Total devices\s+(\d+)\s+FS bytes used\s+(\S+)`)
+	btrfsDevidRe = regexp.MustCompile(`^devid\s+\d+\s+size\s+(\S+)\s+used\s+(\S+)\s+path\s+(.+)$`)
+	btrfsUUIDRe  = regexp.MustCompile(`uuid:\s*([0-9a-fA-F-]+)`)
+	humanBytesRe = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]*)$`)
+)
+
+// parseMDStat parses /proc/mdstat into mdadm domain.Pool entries and problems.
+// Handles active, inactive, (auto-read-only), faulted (F), hot spares (S),
+// missing slots ([n/m] / [U_]), blocks size, and recovery/resync/check progress.
+func parseMDStat(raw string) ([]domain.Pool, []string) {
+	type mdEntry struct {
+		name     string
+		active   bool
+		layout   string
+		members  []domain.PoolMember
+		blocks   int64
+		total    int
+		up       int
+		hasDown  bool
+		hasFault bool
+		progress string
+		progPct  string
+	}
+
+	var entries []*mdEntry
+	var cur *mdEntry
+
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if m := mdHeadRe.FindStringSubmatch(line); m != nil {
+			cur = &mdEntry{name: m[1]}
+			entries = append(entries, cur)
+			tokens := strings.Fields(m[2])
+			for idx, tok := range tokens {
+				switch {
+				case idx == 0:
+					cur.active = tok == "active"
+				case strings.HasPrefix(tok, "(") && strings.HasSuffix(tok, ")"):
+					// Skip "(auto-read-only)" / "(read-only)" modifiers.
+				case cur.layout == "" && cur.active && !strings.Contains(tok, "["):
+					cur.layout = tok
+				default:
+					if mm := mdMemberRe.FindStringSubmatch(tok); mm != nil {
+						dev := mm[1]
+						flags := mm[3]
+						mState := "online"
+						switch {
+						case strings.Contains(flags, "(F)"):
+							mState = "faulted"
+							cur.hasFault = true
+						case strings.Contains(flags, "(S)"):
+							if cur.active {
+								mState = "spare"
+							} else {
+								mState = "offline"
+							}
+						case !cur.active:
+							mState = "offline"
+						}
+						cur.members = append(cur.members, domain.PoolMember{
+							Name:  dev,
+							Path:  "/dev/" + dev,
+							State: mState,
+						})
+					}
+				}
+			}
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			cur = nil
+			continue
+		}
+		if cur == nil || (line[0] != ' ' && line[0] != '\t') {
+			continue
+		}
+		t := strings.TrimSpace(line)
+		if m := mdBlocksRe.FindStringSubmatch(t); m != nil {
+			if b, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				cur.blocks = b
+			}
+		}
+		if m := mdCountRe.FindStringSubmatch(t); m != nil {
+			tot, err1 := strconv.Atoi(m[1])
+			up, err2 := strconv.Atoi(m[2])
+			if err1 == nil && err2 == nil && tot > 0 && up >= 0 && up <= tot {
+				cur.total = tot
+				cur.up = up
+			}
+		}
+		if m := mdUpMapRe.FindStringSubmatch(t); m != nil {
+			if strings.Contains(m[1], "_") {
+				cur.hasDown = true
+			}
+		}
+		if m := mdProgressRe.FindStringSubmatch(t); m != nil {
+			cur.progress = m[1]
+			cur.progPct = m[2]
+		}
+	}
+
+	pools := make([]domain.Pool, 0, len(entries))
+	var problems []string
+	for _, e := range entries {
+		state := "online"
+		missing := 0
+		if e.total > 0 && e.up < e.total {
+			missing = e.total - e.up
+		}
+		if !e.active {
+			state = "faulted"
+			problems = append(problems, fmt.Sprintf("mdadm array %s is inactive", e.name))
+		} else if missing > 0 || e.hasDown || e.hasFault {
+			tol := mdTolerance(e.layout, e.total)
+			if (tol >= 0 && missing > tol) || (e.total == 0 && e.hasFault) {
+				state = "faulted"
+			} else {
+				state = "degraded"
+			}
+			if e.total > 0 && missing > 0 {
+				problems = append(problems, fmt.Sprintf("mdadm array %s is %s (%d/%d devices up)", e.name, state, e.up, e.total))
+			} else {
+				problems = append(problems, fmt.Sprintf("mdadm array %s is %s", e.name, state))
+			}
+		}
+
+		members := e.members
+		if members == nil {
+			members = []domain.PoolMember{}
+		}
+		lastScrub := ""
+		if e.progress != "" {
+			lastScrub = fmt.Sprintf("%s %s%%", e.progress, e.progPct)
+		}
+		var sizeBytes int64
+		if e.active && e.blocks > 0 {
+			sizeBytes = e.blocks * 1024
+		}
+		pools = append(pools, domain.Pool{
+			Kind:      "mdadm",
+			Name:      e.name,
+			State:     state,
+			SizeBytes: sizeBytes,
+			Layout:    e.layout,
+			LastScrub: lastScrub,
+			Members:   members,
+			CanScrub:  true,
+			CanModify: true,
+		})
+	}
+	return pools, problems
+}
+
+func mdTolerance(layout string, total int) int {
+	switch layout {
+	case "raid0", "linear":
+		return 0
+	case "raid1":
+		if total > 0 {
+			return total - 1
+		}
+		return 1
+	case "raid4", "raid5", "raid10":
+		return 1
+	case "raid6":
+		return 2
+	default:
+		return -1
+	}
+}
+
+// parseZPoolStatus enriches a ZFS domain.Pool with layout, scrub summary,
+// member states, and read/write/checksum error counts from `zpool status -P`.
+func parseZPoolStatus(pool *domain.Pool, out string) []string {
+	var problems []string
+	inConfig := false
+	inSpares := false
+
+	for _, rawLine := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if strings.HasPrefix(trimmed, "state:") {
+			st := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "state:")))
+			if st != "" {
+				pool.State = st
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "scan:") {
+			scan := strings.TrimSpace(strings.TrimPrefix(trimmed, "scan:"))
+			if strings.Contains(strings.ToLower(scan), "scrub") || strings.Contains(strings.ToLower(scan), "resilver") {
+				pool.LastScrub = scan
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "NAME") && strings.Contains(trimmed, "READ") {
+			inConfig = true
+			inSpares = false
+			continue
+		}
+		if strings.HasPrefix(trimmed, "errors:") {
+			inConfig = false
+			inSpares = false
+			if !strings.Contains(strings.ToLower(trimmed), "no known data errors") {
+				problems = append(problems, fmt.Sprintf("ZFS pool %s: %s", pool.Name, trimmed))
+				if pool.State == "online" {
+					pool.State = "degraded"
+				}
+			}
+			continue
+		}
+		if !inConfig || trimmed == "" {
+			continue
+		}
+		f := strings.Fields(trimmed)
+		if len(f) == 0 || f[0] == pool.Name {
+			continue
+		}
+		switch {
+		case f[0] == "spares":
+			inSpares = true
+			continue
+		case f[0] == "logs" || f[0] == "cache" || f[0] == "special" || f[0] == "dedup":
+			inSpares = false
+			continue
+		case strings.HasPrefix(f[0], "mirror-") || strings.HasPrefix(f[0], "raidz") || strings.HasPrefix(f[0], "draid"):
+			inSpares = false
+			if pool.Layout == "" {
+				pool.Layout = strings.SplitN(f[0], "-", 2)[0]
+			}
+			continue
+		case strings.HasPrefix(f[0], "replacing-") || strings.HasPrefix(f[0], "spare-"):
+			continue
+		}
+
+		if inSpares && len(f) >= 2 {
+			spState := normalizeZFSMemberState(f[1])
+			pool.Members = append(pool.Members, domain.PoolMember{
+				Name:  filepath.Base(f[0]),
+				Path:  f[0],
+				State: spState,
+			})
+			if spState != "spare" && spState != "online" {
+				problems = append(problems, fmt.Sprintf("ZFS spare %s in pool %s is %s", filepath.Base(f[0]), pool.Name, spState))
+			}
+			continue
+		}
+
+		if len(f) < 5 {
+			continue
+		}
+		rErr := parseZFSCount(f[2])
+		wErr := parseZFSCount(f[3])
+		cErr := parseZFSCount(f[4])
+		mState := normalizeZFSMemberState(f[1])
+		pool.Members = append(pool.Members, domain.PoolMember{
+			Name:     filepath.Base(f[0]),
+			Path:     f[0],
+			State:    mState,
+			ReadErr:  rErr,
+			WriteErr: wErr,
+			CksumErr: cErr,
+		})
+		if mState != "online" || rErr+wErr+cErr > 0 {
+			problems = append(problems, fmt.Sprintf("ZFS member %s in pool %s is %s (R:%d W:%d C:%d)",
+				filepath.Base(f[0]), pool.Name, mState, rErr, wErr, cErr))
+			if pool.State == "online" {
+				pool.State = "degraded"
+			}
+		}
+	}
+	return problems
+}
+
+func normalizeZFSMemberState(raw string) string {
+	switch strings.ToUpper(raw) {
+	case "ONLINE":
+		return "online"
+	case "DEGRADED":
+		return "degraded"
+	case "FAULTED", "UNAVAIL", "REMOVED":
+		return "faulted"
+	case "OFFLINE":
+		return "offline"
+	case "AVAIL":
+		return "spare"
+	default:
+		return strings.ToLower(raw)
+	}
+}
+
+func parseZFSCount(s string) int64 {
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n
+	}
+	if len(s) < 2 {
+		return 0
+	}
+	mult := float64(1)
+	switch s[len(s)-1] {
+	case 'K', 'k':
+		mult = 1_000
+	case 'M', 'm':
+		mult = 1_000_000
+	case 'G', 'g':
+		mult = 1_000_000_000
+	default:
+		return 0
+	}
+	v, err := strconv.ParseFloat(s[:len(s)-1], 64)
+	if err != nil {
+		return 0
+	}
+	return int64(v * mult)
+}
+
+// parseBtrfsShow parses `btrfs filesystem show` output into Btrfs domain.Pool
+// entries and problems, including multi-device layouts, size/used accounting,
+// and missing-device degradation detection.
+func parseBtrfsShow(out string) ([]domain.Pool, []string) {
+	var pools []domain.Pool
+	var problems []string
+	var cur *domain.Pool
+	var curTotal int
+	var curMissingFlag bool
+
+	flush := func() {
+		if cur == nil {
+			return
+		}
+		present := len(cur.Members)
+		if curMissingFlag || (curTotal > 0 && present < curTotal) {
+			cur.State = "degraded"
+			missing := curTotal - present
+			if missing < 1 {
+				missing = 1
+			}
+			for i := 0; i < missing; i++ {
+				cur.Members = append(cur.Members, domain.PoolMember{
+					Name:  "missing",
+					State: "faulted",
+				})
+			}
+			if curTotal > 0 {
+				problems = append(problems, fmt.Sprintf("Btrfs filesystem %s has missing devices (%d of %d present)", cur.Name, present, curTotal))
+			} else {
+				problems = append(problems, fmt.Sprintf("Btrfs filesystem %s has missing devices", cur.Name))
+			}
+		}
+		devCount := curTotal
+		if len(cur.Members) > devCount {
+			devCount = len(cur.Members)
+		}
+		if devCount > 1 {
+			cur.Layout = fmt.Sprintf("multi-device (%d)", devCount)
+		} else {
+			cur.Layout = "single"
+		}
+		if cur.SizeBytes > cur.UsedBytes {
+			cur.FreeBytes = cur.SizeBytes - cur.UsedBytes
+		}
+		pools = append(pools, *cur)
+		cur = nil
+		curTotal = 0
+		curMissingFlag = false
+	}
+
+	for _, rawLine := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if strings.HasPrefix(t, "Label:") {
+			flush()
+			label := "btrfs"
+			if idx := strings.Index(t, "'"); idx >= 0 {
+				rest := t[idx+1:]
+				if end := strings.Index(rest, "'"); end > 0 {
+					label = rest[:end]
+				}
+			} else if m := btrfsUUIDRe.FindStringSubmatch(t); m != nil && len(m[1]) >= 8 {
+				label = "btrfs-" + m[1][:8]
+			}
+			cur = &domain.Pool{
+				Kind:      "btrfs",
+				Name:      label,
+				State:     "online",
+				CanScrub:  true,
+				CanModify: true,
+				Members:   []domain.PoolMember{},
+			}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if m := btrfsTotalRe.FindStringSubmatch(t); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				curTotal = n
+			}
+			cur.UsedBytes = parseHumanBytes(m[2])
+			continue
+		}
+		if m := btrfsDevidRe.FindStringSubmatch(t); m != nil {
+			devSize := parseHumanBytes(m[1])
+			devPath := strings.TrimSpace(m[3])
+			cur.SizeBytes += devSize
+			mState := "online"
+			mName := filepath.Base(devPath)
+			if strings.EqualFold(devPath, "MISSING") {
+				mState = "faulted"
+				mName = "missing"
+				curMissingFlag = true
+			}
+			cur.Members = append(cur.Members, domain.PoolMember{
+				Name:  mName,
+				Path:  devPath,
+				State: mState,
+			})
+			continue
+		}
+		if strings.Contains(t, "Some devices missing") {
+			curMissingFlag = true
+		}
+	}
+	flush()
+	return pools, problems
+}
+
+func parseHumanBytes(s string) int64 {
+	m := humanBytesRe.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0
+	}
+	val, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || val < 0 {
+		return 0
+	}
+	unit := strings.ToLower(m[2])
+	var mult float64 = 1
+	switch unit {
+	case "", "b":
+		mult = 1
+	case "kib":
+		mult = 1024
+	case "kb":
+		mult = 1000
+	case "mib":
+		mult = 1024 * 1024
+	case "mb":
+		mult = 1000 * 1000
+	case "gib":
+		mult = 1024 * 1024 * 1024
+	case "gb":
+		mult = 1000 * 1000 * 1000
+	case "tib":
+		mult = 1024 * 1024 * 1024 * 1024
+	case "tb":
+		mult = 1000 * 1000 * 1000 * 1000
+	case "pib":
+		mult = 1024 * 1024 * 1024 * 1024 * 1024
+	case "pb":
+		mult = 1000 * 1000 * 1000 * 1000 * 1000
+	}
+	return int64(val * mult)
 }
 
 // --- Phase 2: Snapshots (ZFS & Btrfs) ---
