@@ -4,6 +4,13 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+  # Weekly, so a newly published vulnerability fails the build even when
+  # nothing was pushed.
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -12,7 +19,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
+          check-latest: true
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -21,14 +29,20 @@ jobs:
           go vet ./...
           test -z "$(gofmt -l cmd internal)"
           go test -race -count=1 ./...
-      - name: Export OpenAPI 3.1, generate TS client, check & build UI
+      - name: Known vulnerabilities in reachable Go code
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Export OpenAPI 3.1, generate TS client, check, test & build UI
         run: |
           go run ./cmd/diskyard openapi > ui/openapi.json
-          cd ui && npm ci --no-audit --no-fund && npm run gen && npm run check && npm run build
+          cd ui && npm ci --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build
+      - name: Known vulnerabilities in npm dependencies
+        run: cd ui && npm audit --audit-level=moderate
       - name: Build static binaries
         run: |
           mkdir -p bin
           CGO_ENABLED=0 go build -trimpath -o bin/diskyard ./cmd/diskyard
           CGO_ENABLED=0 go build -trimpath -o bin/diskyardd ./cmd/diskyardd
       - name: Real Debian container integration test (Samba, restic, rclone, SO_PEERCRED)
-        run: bash test/integration.sh
+        run: |
+          bash test/v1_upgrade_test.sh
+          bash test/integration.sh

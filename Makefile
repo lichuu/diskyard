@@ -1,4 +1,4 @@
-IMAGE ?= golang:1.24-bookworm
+IMAGE ?= golang:1.27-bookworm
 UID   := $(shell id -u)
 GID   := $(shell id -g)
 DOCKER := docker run --rm --user "$(UID):$(GID)" -e HOME=/tmp \
@@ -9,7 +9,7 @@ GO     := $(DOCKER) $(IMAGE) go
 VERSION ?= 2.0.0-dev
 ARCH    ?= amd64
 
-.PHONY: tidy build test vet openapi ui dev integration package package-arch check
+.PHONY: tidy build test vet vuln openapi ui dev integration package package-arch check
 
 .dev/gocache:
 	mkdir -p .dev/gocache .dev/gomodcache
@@ -33,7 +33,7 @@ openapi: .dev/gocache
 	$(GO) run ./cmd/diskyard openapi > ui/openapi.json
 
 ui: openapi
-	cd ui && npm install --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build
+	cd ui && npm ci --no-audit --no-fund && npm run gen && npm run check && npm test && npm run build
 
 dev: .dev/gocache
 	mkdir -p .dev/v2
@@ -62,4 +62,10 @@ package-arch: ui build
 	mkdir -p dist
 	cd packaging/arch && PKGDEST="$(CURDIR)/dist" makepkg -fc --noconfirm
 
-check: vet test ui build integration
+# Known vulnerabilities in the Go code that is actually reached (govulncheck)
+# and in the UI's npm dependencies. Fails when either finds one.
+vuln: .dev/gocache
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	cd ui && npm audit --audit-level=moderate
+
+check: vet test vuln ui build integration
