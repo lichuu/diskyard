@@ -208,6 +208,7 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 			"    recycle:keeptree = yes",
 			"    recycle:versions = yes",
 			"    recycle:touch = yes",
+			"    recycle:touch_mtime = yes",
 			"    full_audit:prefix = %u|%I|%S",
 			"    full_audit:success = mkdirat renameat unlinkat",
 			"    full_audit:failure = none",

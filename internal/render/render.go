@@ -101,7 +101,12 @@ func Samba(shares []domain.Share) string {
 			b.WriteString("    recycle:repository = .recycle/%U\n")
 			b.WriteString("    recycle:keeptree = yes\n")
 			b.WriteString("    recycle:versions = yes\n")
+			// Samba stamps a file when it moves it to the bin: touch sets the
+			// access time, touch_mtime the modification time as well. The bin
+			// is emptied by modification time (PruneRecycleBin), so that a
+			// file's days in the bin count from when it was deleted.
 			b.WriteString("    recycle:touch = yes\n")
+			b.WriteString("    recycle:touch_mtime = yes\n")
 		}
 		if sh.SMB.Audit {
 			vfs = append(vfs, "full_audit")
