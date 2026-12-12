@@ -105,22 +105,6 @@ J2=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
   http://127.0.0.1:8480/api/v1/jobs | jq -r .id)
 
 # Trigger real restic backups through diskyard-web -> SO_PEERCRED -> diskyardd!
-curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J2/trigger" >/dev/null
-sleep 2
-curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/trigger" >/dev/null
-sleep 2
-echo "v2" >> /srv/docs/a.txt
-curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/trigger" >/dev/null
-sleep 2
-SNAP_J2=$(restic snapshots --json --tag "diskyard-job:$J2" | jq length)
-SNAP_J1=$(restic snapshots --json --tag "diskyard-job:$J1" | jq length)
-test "$SNAP_J2" = "1"
-test "$SNAP_J1" = "1"
-echo "✓ Real end-to-end restic backup via API + per-job tag retention isolation verified (J1=$SNAP_J1, J2=$SNAP_J2)"
-
-# 10a. REAL end-to-end recovery THROUGH Diskyard's HTTP API: list the job's
-#      snapshots, browse one folder at a time, restore single files in the
-#      background (as runs of the job), byte-for-byte; in place only when confirmed.
 wait_run() { # job run -> final status
   local status i
   for i in $(seq 1 300); do
@@ -130,6 +114,24 @@ wait_run() { # job run -> final status
   done
   echo "$status"
 }
+run_job() {
+  local run
+  run=$(curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$1/trigger" | jq -er .id) || return 1
+  wait_run "$1" "$run"
+}
+test "$(run_job "$J2")" = ok
+test "$(run_job "$J1")" = ok
+echo "v2" >> /srv/docs/a.txt
+test "$(run_job "$J1")" = ok
+SNAP_J2=$(restic snapshots --json --tag "diskyard-job:$J2" | jq length)
+SNAP_J1=$(restic snapshots --json --tag "diskyard-job:$J1" | jq length)
+test "$SNAP_J2" = "1"
+test "$SNAP_J1" = "1"
+echo "✓ Real end-to-end restic backup via API + per-job tag retention isolation verified (J1=$SNAP_J1, J2=$SNAP_J2)"
+
+# 10a. REAL end-to-end recovery THROUGH Diskyard's HTTP API: list the job's
+#      snapshots, browse one folder at a time, restore single files in the
+#      background (as runs of the job), byte-for-byte; in place only when confirmed.
 SNAP_ID=$(curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups" | jq -r '.snapshots[] | select(.paths | index("/srv/docs")) | .id' | head -n1)
 test -n "$SNAP_ID"
 curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups" | grep -vq restic-test-pw
@@ -170,16 +172,6 @@ echo "✓ Real restic browse + background restore of single files (beside, elsew
 # 10a2. A source that held data and is now empty (a disk that did not mount
 #       leaves an empty folder) is refused: the run fails and restic's
 #       retention never sees an empty snapshot.
-run_job() {
-  local run status i
-  run=$(curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$1/trigger" | jq -er .id)
-  for i in $(seq 1 300); do
-    status=$(curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -r --arg id "$run" '.runs[] | select(.id==$id) | .status')
-    [[ "$status" == failed || "$status" == ok ]] && break
-    sleep 0.1
-  done
-  echo "$status"
-}
 job_summary() { curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -r --arg j "$1" '.jobs[] | select(.id==$j) | .lastRun.summary'; }
 BEFORE=$(restic snapshots --json --tag "diskyard-job:$J2" | jq -r '.[].id')
 mkdir -p /tmp/aside && mv /srv/media/b.txt /tmp/aside/
@@ -228,13 +220,7 @@ echo protected >/srv/rclone-dest/only-on-destination
 mirror=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"name":"Mirror","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"docs","remoteName":"local-vault","destPath":"srv/rclone-dest","mode":"sync","maxDelete":0}}' \
   http://127.0.0.1:8480/api/v1/jobs | jq -er .id)
-run=$(curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$mirror/trigger" | jq -er .id)
-for i in $(seq 1 100); do
-  status=$(curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -r --arg id "$run" '.runs[] | select(.id==$id) | .status')
-  [[ "$status" == failed || "$status" == ok ]] && break
-  sleep 0.1
-done
-test "$status" = failed
+test "$(run_job "$mirror")" = failed
 cmp /srv/docs/a.txt /srv/rclone-dest/a.txt
 grep -qx protected /srv/rclone-dest/only-on-destination
 echo "✓ Real rclone copied the source and stopped before deleting a destination-only file"
