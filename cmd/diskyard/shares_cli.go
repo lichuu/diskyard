@@ -428,6 +428,10 @@ type shareFlagValues struct {
 	comment          string
 	access           string
 	users            []string
+	public           bool
+	private          bool
+	rwUsers          []string
+	roUsers          []string
 	smbEnabled       bool
 	browseable       bool
 	recycle          bool
@@ -448,6 +452,10 @@ func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate boo
 	cmd.Flags().StringVar(&v.comment, "comment", "", "Share description")
 	cmd.Flags().StringVar(&v.access, "access", domain.AccessPublic, "SMB access mode (public|readonly|secure|private)")
 	cmd.Flags().StringSliceVar(&v.users, "users", nil, "Per-user SMB permissions (e.g. alice:rw,bob:ro)")
+	cmd.Flags().BoolVar(&v.public, "public", false, "Guest SMB access (V1 form of --access public)")
+	cmd.Flags().BoolVar(&v.private, "private", false, "SMB access for listed users only (V1 form of --access private)")
+	cmd.Flags().StringSliceVar(&v.rwUsers, "rw", nil, "User with read-write SMB access (V1 form, repeatable)")
+	cmd.Flags().StringSliceVar(&v.roUsers, "ro", nil, "User with read-only SMB access (V1 form, repeatable)")
 	cmd.Flags().BoolVar(&v.smbEnabled, "smb", true, "Enable SMB (Samba) export")
 	cmd.Flags().BoolVar(&v.browseable, "browseable", true, "Show share in SMB browse lists")
 	cmd.Flags().BoolVar(&v.recycle, "recycle", false, "Enable Samba recycle bin")
@@ -466,13 +474,71 @@ func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate boo
 	}
 }
 
+// applyV1ShareFlags folds the V1 forms --public, --private, --rw and --ro into
+// --access and --users (marking them changed), so create and edit handle one
+// spelling. Contradictory combinations are refused before any request.
+// impliedPrivate makes --rw/--ro alone select private access, as V1 add did.
+func applyV1ShareFlags(cmd *cobra.Command, v *shareFlagValues, impliedPrivate bool) error {
+	f := cmd.Flags()
+	public, private := f.Changed("public"), f.Changed("private")
+	hasRWRO := f.Changed("rw") || f.Changed("ro")
+	if (public && !v.public) || (private && !v.private) {
+		return errors.New("--public and --private take no value; use --access to choose a mode")
+	}
+	switch {
+	case public && private:
+		return errors.New("cannot combine --public and --private")
+	case f.Changed("access") && (public || private):
+		return errors.New("cannot combine --access with --public or --private")
+	case f.Changed("users") && hasRWRO:
+		return errors.New("cannot combine --users with --rw or --ro")
+	case public && hasRWRO:
+		return errors.New("--public cannot be combined with --rw or --ro")
+	}
+	if hasRWRO {
+		seen := map[string]bool{}
+		var spec []string
+		for _, l := range []struct {
+			perm  string
+			names []string
+		}{{domain.PermRW, v.rwUsers}, {domain.PermRO, v.roUsers}} {
+			for _, u := range l.names {
+				u = strings.TrimSpace(u)
+				if seen[u] {
+					return fmt.Errorf("user %q given more than once in --rw/--ro", u)
+				}
+				seen[u] = true
+				spec = append(spec, u+":"+l.perm)
+			}
+		}
+		if err := f.Set("users", strings.Join(spec, ",")); err != nil {
+			return err
+		}
+	}
+	mode := ""
+	switch {
+	case public:
+		mode = domain.AccessPublic
+	case private, hasRWRO && impliedPrivate && !f.Changed("access"):
+		mode = domain.AccessPrivate
+	}
+	if mode != "" {
+		return f.Set("access", mode)
+	}
+	return nil
+}
+
 func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 	v := &shareFlagValues{}
 	cmd := &cobra.Command{
-		Use:   "create <name>",
-		Short: "Create an SMB/NFS share (supports --dry-run preview)",
-		Args:  cobra.ExactArgs(1),
+		Use:     "create <name>",
+		Aliases: []string{"add"},
+		Short:   "Create an SMB/NFS share (supports --dry-run preview)",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := applyV1ShareFlags(cmd, v, true); err != nil {
+				return err
+			}
 			users, err := parseUsersSpec(v.users)
 			if err != nil {
 				return err
@@ -543,10 +609,14 @@ func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 	v := &shareFlagValues{}
 	cmd := &cobra.Command{
-		Use:   "edit <name>",
-		Short: "Edit an existing share (only explicitly changed flags are updated)",
-		Args:  cobra.ExactArgs(1),
+		Use:     "edit <name>",
+		Aliases: []string{"set"},
+		Short:   "Edit an existing share (only explicitly changed flags are updated)",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := applyV1ShareFlags(cmd, v, false); err != nil {
+				return err
+			}
 			backend := opts.backend(cmd)
 			sh, err := backend.findShare(cmd.Context(), args[0])
 			if err != nil {
