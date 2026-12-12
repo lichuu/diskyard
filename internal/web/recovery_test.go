@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/alerts"
 	"diskyard/internal/auth"
@@ -256,7 +257,7 @@ func TestRecoveryReadinessAggregation(t *testing.T) {
 		t.Fatalf("UpsertJob restic: %v", err)
 	}
 	_ = st.InsertJobRun(ctx, domain.JobRun{
-		ID: "run-b1", JobID: "j-restic", Kind: "backup.restic", Trigger: "schedule", Status: "running", StartedAt: "2026-06-15T02:00:00Z",
+		ID: "run-b1", JobID: "j-restic", Kind: "backup.restic", Trigger: "schedule", Status: "running", StartedAt: runStamp(),
 	})
 	_ = st.FinishJobRun(ctx, "run-b1", "ok", "Backed up 120 files", "", 500)
 
@@ -267,7 +268,7 @@ func TestRecoveryReadinessAggregation(t *testing.T) {
 		t.Fatalf("UpsertJob verify: %v", err)
 	}
 	_ = st.InsertJobRun(ctx, domain.JobRun{
-		ID: "run-v1", JobID: "j-verify", Kind: "backup.verify", Trigger: "schedule", Status: "running", StartedAt: "2026-06-15T04:00:00Z",
+		ID: "run-v1", JobID: "j-verify", Kind: "backup.verify", Trigger: "schedule", Status: "running", StartedAt: runStamp(),
 	})
 	_ = st.FinishJobRun(ctx, "run-v1", "ok", "Verified repo integrity + test-restored /srv/backups/a.txt (12 bytes, sha256:abcdef012345)", "", 300)
 
@@ -287,7 +288,7 @@ func TestRecoveryReadinessAggregation(t *testing.T) {
 
 	// Step 4: Failed verify run degrades share and overall status to at_risk.
 	_ = st.InsertJobRun(ctx, domain.JobRun{
-		ID: "run-v2", JobID: "j-verify", Kind: "backup.verify", Trigger: "schedule", Status: "running", StartedAt: "2026-06-16T04:00:00Z",
+		ID: "run-v2", JobID: "j-verify", Kind: "backup.verify", Trigger: "schedule", Status: "running", StartedAt: runStamp(),
 	})
 	_ = st.FinishJobRun(ctx, "run-v2", "failed", "restic check failed: pack damaged", "", 200)
 
@@ -410,4 +411,177 @@ func TestConfigExportImportHTTP(t *testing.T) {
 	if !foundImportAudit {
 		t.Fatalf("expected config.import audit entry, got %+v", auditEntries)
 	}
+}
+
+// runStamp is a job-run start time after every job change made so far, in a
+// fixed-width form so SQLite's text ordering matches time order.
+func runStamp() string {
+	time.Sleep(2 * time.Millisecond)
+	return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
+func TestRecoveryReadinessRequiresCorrelatedFreshEvidence(t *testing.T) {
+	srv, st, _, _, adminCookie := newRecoveryTestServer(t)
+	h := srv.Handler()
+	ctx := context.Background()
+
+	clockOffset := 2 * time.Hour
+	defer web.SetRecoveryClock(func() time.Time { return time.Now().Add(clockOffset) })()
+
+	createShare := func(name string) domain.Share {
+		t.Helper()
+		rec := doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: name, Path: "/srv/" + name,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, adminCookie, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create share %s: %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Share domain.Share `json:"share"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Share
+	}
+	upsert := func(id, kind, schedule, spec string) {
+		t.Helper()
+		if err := st.UpsertJob(ctx, domain.Job{ID: id, Name: id, Kind: kind, Schedule: schedule, Enabled: true, Spec: json.RawMessage(spec)}); err != nil {
+			t.Fatalf("UpsertJob %s: %v", id, err)
+		}
+	}
+	n := 0
+	run := func(jobID, kind, status, summary string) {
+		t.Helper()
+		n++
+		id := fmt.Sprintf("run-%d", n)
+		if err := st.InsertJobRun(ctx, domain.JobRun{ID: id, JobID: jobID, Kind: kind, Trigger: "schedule", Status: "running", StartedAt: runStamp()}); err != nil {
+			t.Fatalf("InsertJobRun: %v", err)
+		}
+		if err := st.FinishJobRun(ctx, id, status, summary, "", 10); err != nil {
+			t.Fatalf("FinishJobRun: %v", err)
+		}
+	}
+	shareStatus := func(name string) web.ShareRecoveryReadiness {
+		t.Helper()
+		rec := doJSON(h, "GET", "/api/v1/recovery/readiness", nil, adminCookie, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get readiness: %d %s", rec.Code, rec.Body.String())
+		}
+		var out web.RecoveryReadiness
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode readiness: %v", err)
+		}
+		for _, sh := range out.Shares {
+			if sh.Name == name {
+				return sh
+			}
+		}
+		t.Fatalf("share %s missing from readiness %+v", name, out)
+		return web.ShareRecoveryReadiness{}
+	}
+
+	media := createShare("media")
+	other := createShare("backups")
+	createShare("documents")
+
+	// Unrelated evidence: an external repository that is watched and verified,
+	// and a backup of another share with its own verification. None of it
+	// covers media.
+	upsert("j-watch-ext", "backup.watch", "0 */6 * * *", `{"tool":"borg","repo":"/mnt/ext/borg"}`)
+	upsert("j-verify-ext", "backup.verify", "0 4 * * 0", `{"repo":"/mnt/ext/borg"}`)
+	upsert("j-backup-other", "backup.restic", "0 2 * * *", `{"repo":"s3:bkt/other","paths":["/srv/backups"]}`)
+	upsert("j-verify-other", "backup.verify", "0 4 * * 0", `{"repo":"s3:bkt/other"}`)
+	run("j-watch-ext", "backup.watch", "ok", "newest snapshot 1h old")
+	run("j-verify-ext", "backup.verify", "ok", "verified external")
+	run("j-backup-other", "backup.restic", "ok", "backed up other")
+	run("j-verify-other", "backup.verify", "ok", "verified other")
+
+	// The mock seeds media with snapshots, so it is a warning without backups.
+	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupAt != "" || got.LastVerifiedAt != "" {
+		t.Fatalf("unrelated watch/verify/backup must not protect media, got %+v", got)
+	}
+	// documents has no snapshots: with only unrelated evidence it is at risk.
+	if got := shareStatus("documents"); got.Status != "at_risk" || got.LastBackupAt != "" || got.LastVerifiedAt != "" {
+		t.Fatalf("unrelated external watch+verify must not protect documents, got %+v", got)
+	}
+	if got := shareStatus("backups"); got.Status != "protected" {
+		t.Fatalf("other share with its own backup and verify should be protected, got %+v", got)
+	}
+
+	// A current backup of media is not enough without verifying its repository.
+	upsert("j-backup-media", "backup.restic", "0 2 * * *", `{"repo":"s3:bkt/media/","shareId":"`+media.ID+`"}`)
+	run("j-backup-media", "backup.restic", "ok", "backed up media")
+	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "ok" || got.LastVerifiedAt != "" {
+		t.Fatalf("unverified backup should be a warning, got %+v", got)
+	}
+
+	// Verifying the same repository (trailing slash aside) protects it.
+	upsert("j-verify-media", "backup.verify", "0 4 * * 0", `{"repo":"s3:bkt/media"}`)
+	run("j-verify-media", "backup.verify", "ok", "verified media")
+	if got := shareStatus("media"); got.Status != "protected" || got.LastVerifiedSummary != "verified media" {
+		t.Fatalf("verified current backup should be protected, got %+v", got)
+	}
+
+	// Three days on, the daily backup is overdue even though it succeeded.
+	clockOffset = 72 * time.Hour
+	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "overdue" {
+		t.Fatalf("overdue backup must not stay protected, got %+v", got)
+	}
+	clockOffset = 2 * time.Hour
+
+	// A run still in progress does not hide the last finished one.
+	if err := st.InsertJobRun(ctx, domain.JobRun{ID: "run-live", JobID: "j-backup-media", Kind: "backup.restic", Trigger: "schedule", Status: "running", StartedAt: runStamp()}); err != nil {
+		t.Fatalf("InsertJobRun running: %v", err)
+	}
+	if got := shareStatus("media"); got.Status != "protected" {
+		t.Fatalf("running backup should keep last finished result, got %+v", got)
+	}
+	_ = st.FinishJobRun(ctx, "run-live", "ok", "backed up media", "", 10)
+
+	// Changing the backup job's spec makes its earlier runs, and the
+	// verification made before the change, stale.
+	time.Sleep(2 * time.Millisecond)
+	upsert("j-backup-media", "backup.restic", "0 2 * * *", `{"repo":"s3:bkt/media","shareId":"`+media.ID+`","exclude":["*.tmp"]}`)
+	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "stale" {
+		t.Fatalf("changed backup job must not stay protected on old runs, got %+v", got)
+	}
+	run("j-backup-media", "backup.restic", "ok", "backed up media")
+	if got := shareStatus("media"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale") {
+		t.Fatalf("verification from before the backup change must not count, got %+v", got)
+	}
+	run("j-verify-media", "backup.verify", "ok", "verified media again")
+	if got := shareStatus("media"); got.Status != "protected" {
+		t.Fatalf("fresh backup and verify after change should protect, got %+v", got)
+	}
+
+	// Moving the verify job to another repository drops the correlation.
+	time.Sleep(2 * time.Millisecond)
+	upsert("j-verify-media", "backup.verify", "0 4 * * 0", `{"repo":"s3:bkt/elsewhere"}`)
+	run("j-verify-media", "backup.verify", "ok", "verified elsewhere")
+	if got := shareStatus("media"); got.Status != "warning" {
+		t.Fatalf("verify of another repository must not protect media, got %+v", got)
+	}
+	upsert("j-verify-media", "backup.verify", "0 4 * * 0", `{"repo":"s3:bkt/media"}`)
+	run("j-verify-media", "backup.verify", "ok", "verified media")
+
+	// A failing watch of the same repository puts the share at risk.
+	upsert("j-watch-media", "backup.watch", "0 */6 * * *", `{"tool":"restic","repo":"s3:bkt/media"}`)
+	run("j-watch-media", "backup.watch", "failed", "newest snapshot 80h old")
+	if got := shareStatus("media"); got.Status != "at_risk" {
+		t.Fatalf("failing watch of the backup repository should be at_risk, got %+v", got)
+	}
+	run("j-watch-media", "backup.watch", "ok", "newest snapshot 1h old")
+	if got := shareStatus("media"); got.Status != "protected" {
+		t.Fatalf("recovered watch should leave media protected, got %+v", got)
+	}
+
+	// A disabled backup job no longer protects the share.
+	if err := st.UpsertJob(ctx, domain.Job{ID: "j-backup-media", Name: "j-backup-media", Kind: "backup.restic", Schedule: "0 2 * * *", Enabled: false,
+		Spec: json.RawMessage(`{"repo":"s3:bkt/media","shareId":"` + media.ID + `","exclude":["*.tmp"]}`)}); err != nil {
+		t.Fatalf("disable backup: %v", err)
+	}
+	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "disabled" {
+		t.Fatalf("disabled backup must not protect media, got %+v", got)
+	}
+	_ = other
 }

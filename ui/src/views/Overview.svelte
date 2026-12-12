@@ -30,7 +30,7 @@
   function readinessBadgeClass(status?: string): string {
     const s = (status || '').toLowerCase();
     if (s === 'protected' || s === 'ok' || s === 'healthy') return 'ok';
-    if (s === 'warning' || s === 'degraded' || s === 'partial') return 'warn';
+    if (s === 'warning' || s === 'degraded' || s === 'partial' || s === 'overdue' || s === 'stale' || s === 'disabled' || s === 'canceled') return 'warn';
     if (s === 'at_risk' || s === 'bad' || s === 'critical' || s === 'error' || s === 'failed') return 'bad';
     return '';
   }

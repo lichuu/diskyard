@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/robfig/cron/v3"
 )
 
 // RecoveryReadiness summarizes overall data protection and per-share recoverability.
@@ -231,11 +233,154 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 	})
 }
 
+// Readiness never trusts a backup or verification run without a schedule to
+// measure it against for longer than these.
+const (
+	unscheduledBackupMaxAge = 48 * time.Hour
+	unscheduledVerifyMaxAge = 8 * 24 * time.Hour
+	recentRunsConsidered    = 10
+)
+
+// recoveryNow is the clock readiness measures run age against.
+var recoveryNow = time.Now
+
 type parsedBackupJob struct {
 	job     domain.Job
 	repo    string
 	shareID string
 	paths   []string
+}
+
+// runEvidence is what one job's history says about the protection it gives
+// now. Status is ok only for an enabled job whose newest finished run
+// succeeded under its current spec and is not yet overdue for its schedule.
+type runEvidence struct {
+	job     domain.Job
+	run     *domain.JobRun // newest finished run, if any
+	status  string         // ok | failed | canceled | overdue | stale | disabled | never
+	succeed bool           // newest finished run succeeded, however old
+}
+
+func (e runEvidence) at() string {
+	if e.run == nil {
+		return ""
+	}
+	return jobRunTimestamp(*e.run)
+}
+
+// normalizeRepo compares repositories the way a user would: surrounding
+// space and a trailing slash do not make a different repository.
+func normalizeRepo(repo string) string {
+	r := strings.TrimSpace(repo)
+	if len(r) > 1 {
+		r = strings.TrimRight(r, "/")
+	}
+	return r
+}
+
+func parseRunTime(v string) (time.Time, bool) {
+	if v == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	return t, err == nil
+}
+
+// freshUntil is when a successful run started at ranAt stops counting: the
+// next scheduled run plus a grace of half the schedule's period (1h to 24h).
+// Jobs without a usable schedule get fallback from ranAt.
+func freshUntil(schedule string, ranAt time.Time, fallback time.Duration) time.Time {
+	if strings.TrimSpace(schedule) == "" {
+		return ranAt.Add(fallback)
+	}
+	sched, err := cron.ParseStandard(schedule)
+	if err != nil {
+		return ranAt.Add(fallback)
+	}
+	next := sched.Next(ranAt.In(time.Local))
+	if next.IsZero() {
+		return ranAt.Add(fallback)
+	}
+	grace := sched.Next(next).Sub(next) / 2
+	grace = min(max(grace, time.Hour), 24*time.Hour)
+	return next.Add(grace)
+}
+
+// jobEvidence judges a job from its recent runs. A run that started before
+// notBefore, or before the job was last changed, says nothing about the job
+// as it is configured now and makes the evidence stale.
+func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore time.Time, fallback time.Duration) runEvidence {
+	ev := runEvidence{job: j, status: "never"}
+	runs, err := s.Store.ListJobRuns(ctx, j.ID, recentRunsConsidered)
+	if err == nil {
+		for i := range runs {
+			if runs[i].Status == "running" {
+				continue
+			}
+			r := runs[i]
+			ev.run = &r
+			break
+		}
+	}
+	if ev.run != nil {
+		ev.succeed = ev.run.Status == "ok"
+	}
+	if !j.Enabled {
+		ev.status = "disabled"
+		return ev
+	}
+	if ev.run == nil {
+		return ev
+	}
+	started, ok := parseRunTime(ev.run.StartedAt)
+	if !ok {
+		ev.status = "stale"
+		return ev
+	}
+	if updated, ok := parseRunTime(j.UpdatedAt); ok && updated.After(notBefore) {
+		notBefore = updated
+	}
+	if started.Before(notBefore) {
+		ev.status = "stale"
+		return ev
+	}
+	switch ev.run.Status {
+	case "ok":
+		if now.After(freshUntil(j.Schedule, started, fallback)) {
+			ev.status = "overdue"
+		} else {
+			ev.status = "ok"
+		}
+	case "failed", "canceled":
+		ev.status = ev.run.Status
+	default:
+		ev.status = "stale"
+	}
+	return ev
+}
+
+func parseBackupJobs(jobsList []domain.Job) (restic, watch, verify []parsedBackupJob) {
+	for _, j := range jobsList {
+		var spec struct {
+			Repo    string   `json:"repo"`
+			ShareID string   `json:"shareId"`
+			Paths   []string `json:"paths"`
+		}
+		if json.Unmarshal(j.Spec, &spec) != nil {
+			continue
+		}
+		pj := parsedBackupJob{job: j, repo: normalizeRepo(spec.Repo)}
+		switch j.Kind {
+		case "backup.restic":
+			pj.shareID, pj.paths = spec.ShareID, spec.Paths
+			restic = append(restic, pj)
+		case "backup.watch":
+			watch = append(watch, pj)
+		case "backup.verify":
+			verify = append(verify, pj)
+		}
+	}
+	return restic, watch, verify
 }
 
 func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadiness, error) {
@@ -251,44 +396,8 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 	hasConfigBackup := s.Store.HasConfigBackup(ctx)
 
 	poolSummary, poolsDegraded, poolsFaulted := summarizePoolHealth(stor, storErr)
-
-	var resticJobs []parsedBackupJob
-	var watchJobs []parsedBackupJob
-	var verifyJobs []parsedBackupJob
-
-	for _, j := range jobsList {
-		switch j.Kind {
-		case "backup.restic":
-			var spec struct {
-				Repo    string   `json:"repo"`
-				ShareID string   `json:"shareId"`
-				Paths   []string `json:"paths"`
-			}
-			if json.Unmarshal(j.Spec, &spec) == nil {
-				resticJobs = append(resticJobs, parsedBackupJob{
-					job: j, repo: strings.TrimSpace(spec.Repo), shareID: spec.ShareID, paths: spec.Paths,
-				})
-			}
-		case "backup.watch":
-			var spec struct {
-				Repo string `json:"repo"`
-			}
-			if json.Unmarshal(j.Spec, &spec) == nil {
-				watchJobs = append(watchJobs, parsedBackupJob{
-					job: j, repo: strings.TrimSpace(spec.Repo),
-				})
-			}
-		case "backup.verify":
-			var spec struct {
-				Repo string `json:"repo"`
-			}
-			if json.Unmarshal(j.Spec, &spec) == nil {
-				verifyJobs = append(verifyJobs, parsedBackupJob{
-					job: j, repo: strings.TrimSpace(spec.Repo),
-				})
-			}
-		}
-	}
+	resticJobs, watchJobs, verifyJobs := parseBackupJobs(jobsList)
+	now := recoveryNow()
 
 	shareStatuses := make([]ShareRecoveryReadiness, 0, len(shares))
 	anyShareAtRisk := false
@@ -309,66 +418,21 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 			}
 		}
 
-		matchedRepos := make(map[string]bool)
-		var bestBackup *domain.JobRun
-		matchedRestic := false
-
-		for _, rj := range resticJobs {
-			if resticJobMatchesShare(rj, sh) {
-				matchedRestic = true
-				if rj.repo != "" {
-					matchedRepos[rj.repo] = true
-				}
-				bestBackup = newerJobRun(bestBackup, rj.job.LastRun)
+		status := s.shareBackupReadiness(ctx, sh, resticJobs, watchJobs, verifyJobs, now, &item)
+		if status == "" {
+			if item.SnapshotCount > 0 {
+				status = "warning"
+			} else {
+				status = "at_risk"
 			}
 		}
-
-		// External backup.watch jobs apply to matching repos, or as external backup
-		// coverage for shares without a dedicated Diskyard backup.restic job.
-		for _, wj := range watchJobs {
-			if (wj.repo != "" && matchedRepos[wj.repo]) || !matchedRestic {
-				if wj.repo != "" {
-					matchedRepos[wj.repo] = true
-				}
-				bestBackup = newerJobRun(bestBackup, wj.job.LastRun)
-			}
-		}
-
-		if bestBackup != nil {
-			item.LastBackupAt = jobRunTimestamp(*bestBackup)
-			item.LastBackupStatus = bestBackup.Status
-		}
-
-		var bestVerify *domain.JobRun
-		for _, vj := range verifyJobs {
-			if vj.repo != "" && matchedRepos[vj.repo] {
-				bestVerify = newerJobRun(bestVerify, vj.job.LastRun)
-			}
-		}
-		if bestVerify != nil {
-			item.LastVerifiedAt = jobRunTimestamp(*bestVerify)
-			item.LastVerifiedSummary = bestVerify.Summary
-		}
-
-		backupOK := bestBackup != nil && bestBackup.Status == "ok"
-		backupFailed := bestBackup != nil && bestBackup.Status == "failed"
-		verifyOK := bestVerify != nil && bestVerify.Status == "ok"
-		verifyFailed := bestVerify != nil && bestVerify.Status == "failed"
-
-		switch {
-		case backupFailed || verifyFailed:
-			item.Status = "at_risk"
+		item.Status = status
+		switch status {
+		case "at_risk":
 			anyShareAtRisk = true
-		case backupOK && verifyOK:
-			item.Status = "protected"
-		case backupOK || item.SnapshotCount > 0:
-			item.Status = "warning"
+		case "warning":
 			anyShareWarning = true
-		default:
-			item.Status = "at_risk"
-			anyShareAtRisk = true
 		}
-
 		shareStatuses = append(shareStatuses, item)
 	}
 
@@ -386,6 +450,106 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 		HasConfigBackup:   hasConfigBackup,
 		Shares:            shareStatuses,
 	}, nil
+}
+
+// shareBackupReadiness fills item's backup and verification fields and
+// returns protected, warning or at_risk, or "" when no backup job covers the
+// share at all.
+//
+// Only a backup.restic job whose share or paths include the share counts as
+// coverage. backup.watch and backup.verify jobs name a repository, not the
+// data in it, so they count only for a repository a covering backup writes
+// to: an unrelated external repository never vouches for this share. A share
+// is protected when one covering backup is current and succeeded, and a
+// verification of that same repository, run since that backup job was last
+// changed, is current and succeeded too.
+func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, resticJobs, watchJobs, verifyJobs []parsedBackupJob, now time.Time, item *ShareRecoveryReadiness) string {
+	type coveringBackup struct {
+		repo     string
+		evidence runEvidence
+	}
+	var backups []coveringBackup
+	for _, rj := range resticJobs {
+		if resticJobMatchesShare(rj, sh) {
+			backups = append(backups, coveringBackup{rj.repo, s.jobEvidence(ctx, rj.job, now, time.Time{}, unscheduledBackupMaxAge)})
+		}
+	}
+	if len(backups) == 0 {
+		return ""
+	}
+
+	failed := false
+	anySucceeded := false
+	protected := false
+	var shownBackup, shownVerify *runEvidence
+	pick := func(cur *runEvidence, cand runEvidence) *runEvidence {
+		if cand.run == nil {
+			if cur == nil {
+				return &cand
+			}
+			return cur
+		}
+		if cur == nil || cur.run == nil || (cur.status != "failed" && (cand.status == "failed" || cand.at() > cur.at())) {
+			return &cand
+		}
+		return cur
+	}
+
+	for _, cb := range backups {
+		b, repo := cb.evidence, cb.repo
+		failed = failed || b.status == "failed"
+		anySucceeded = anySucceeded || b.succeed
+		shownBackup = pick(shownBackup, b)
+
+		if repo == "" {
+			continue
+		}
+		jobChanged, _ := parseRunTime(b.job.UpdatedAt)
+		for _, wj := range watchJobs {
+			if wj.repo == repo {
+				w := s.jobEvidence(ctx, wj.job, now, time.Time{}, unscheduledBackupMaxAge)
+				failed = failed || w.status == "failed"
+			}
+		}
+		repoVerified := false
+		for _, vj := range verifyJobs {
+			if vj.repo != repo {
+				continue
+			}
+			v := s.jobEvidence(ctx, vj.job, now, jobChanged, unscheduledVerifyMaxAge)
+			failed = failed || v.status == "failed"
+			repoVerified = repoVerified || v.status == "ok"
+			shownVerify = pick(shownVerify, v)
+		}
+		if b.status == "ok" && repoVerified {
+			protected = true
+		}
+	}
+
+	if shownBackup != nil && shownBackup.run != nil {
+		item.LastBackupAt = shownBackup.at()
+		item.LastBackupStatus = shownBackup.status
+	} else if shownBackup != nil && shownBackup.status == "disabled" {
+		item.LastBackupStatus = "disabled"
+	}
+	if shownVerify != nil && shownVerify.run != nil {
+		item.LastVerifiedAt = shownVerify.at()
+		item.LastVerifiedSummary = shownVerify.run.Summary
+		if shownVerify.status != "ok" {
+			item.LastVerifiedSummary = strings.TrimSpace(shownVerify.status + ": " + shownVerify.run.Summary)
+		}
+	}
+
+	switch {
+	case failed:
+		return "at_risk"
+	case protected:
+		return "protected"
+	case anySucceeded || item.SnapshotCount > 0:
+		return "warning"
+	default:
+		return "at_risk"
+	}
 }
 
 func summarizePoolHealth(rep domain.StorageReport, inspectErr error) (summary string, degraded bool, faulted bool) {
@@ -454,19 +618,4 @@ func jobRunTimestamp(r domain.JobRun) string {
 		return r.FinishedAt
 	}
 	return r.StartedAt
-}
-
-func newerJobRun(cur, cand *domain.JobRun) *domain.JobRun {
-	if cand == nil {
-		return cur
-	}
-	if cur == nil {
-		c := *cand
-		return &c
-	}
-	if jobRunTimestamp(*cand) > jobRunTimestamp(*cur) {
-		c := *cand
-		return &c
-	}
-	return cur
 }
