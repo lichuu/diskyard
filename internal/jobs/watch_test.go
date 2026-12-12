@@ -40,8 +40,13 @@ func TestBackupWatchValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "unsupported_tool_restic",
-			spec:    `{"tool":"restic","repo":"s3:bucket"}`,
+			name:    "valid_restic",
+			spec:    `{"tool":"restic","repo":"s3:bucket/nas","maxAgeHours":24,"secretName":"job:1:secret"}`,
+			wantErr: false,
+		},
+		{
+			name:    "unsupported_tool_tar",
+			spec:    `{"tool":"tar","repo":"/mnt/backup"}`,
 			wantErr: true,
 		},
 		{
@@ -110,6 +115,73 @@ func TestBackupWatchValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseResticSnapshotsJSON(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("fresh", func(t *testing.T) {
+		raw := []byte(`[
+			{"id": "aaa111", "time": "2026-06-14T02:00:00Z", "hostname": "nas", "paths": ["/srv/media"]},
+			{"id": "bbb222", "time": "2026-06-15T09:30:00.123456789Z", "hostname": "nas", "paths": ["/srv/media"]},
+			{"id": "ccc333", "time": "2026-06-15T04:00:00+00:00", "hostname": "nas", "paths": ["/srv/media"]}
+		]`)
+		newest, count, err := parseResticSnapshotsJSON(raw)
+		if err != nil {
+			t.Fatalf("parseResticSnapshotsJSON: %v", err)
+		}
+		want := time.Date(2026, 6, 15, 9, 30, 0, 123_456_789, time.UTC)
+		if count != 3 || !newest.Equal(want) {
+			t.Fatalf("got count=%d newest=%v, want count=3 newest=%v", count, newest, want)
+		}
+		sum, err := evaluateWatchFreshness("restic", "s3:bucket/nas", newest, count, 24, now)
+		if err != nil {
+			t.Fatalf("expected fresh restic repo, got err: %v", err)
+		}
+		if !strings.Contains(sum, "restic OK: 3 snapshot(s)") {
+			t.Fatalf("unexpected summary: %q", sum)
+		}
+	})
+
+	t.Run("stale_overdue", func(t *testing.T) {
+		raw := []byte(`[{"id": "old1", "time": "2026-06-10T00:00:00Z"}]`)
+		newest, count, err := parseResticSnapshotsJSON(raw)
+		if err != nil {
+			t.Fatalf("parseResticSnapshotsJSON: %v", err)
+		}
+		_, err = evaluateWatchFreshness("restic", "s3:bucket/nas", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "overdue") {
+			t.Fatalf("expected overdue error, got %v", err)
+		}
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		newest, count, err := parseResticSnapshotsJSON([]byte(`[]`))
+		if err != nil {
+			t.Fatalf("parseResticSnapshotsJSON empty: %v", err)
+		}
+		if count != 0 || !newest.IsZero() {
+			t.Fatalf("expected 0 snapshots, got count=%d newest=%v", count, newest)
+		}
+		_, err = evaluateWatchFreshness("restic", "s3:bucket/nas", newest, count, 48, now)
+		if err == nil || !strings.Contains(err.Error(), "no snapshots") {
+			t.Fatalf("expected no snapshots error, got %v", err)
+		}
+	})
+
+	t.Run("malformed", func(t *testing.T) {
+		for _, bad := range []string{
+			`not json`,
+			`null`,
+			`{"snapshots": []}`,
+			`[{"id": "r1"}]`,
+			`[{"id": "r1", "time": "not-a-timestamp"}]`,
+		} {
+			if _, _, err := parseResticSnapshotsJSON([]byte(bad)); err == nil {
+				t.Fatalf("expected error for malformed restic JSON %s", bad)
+			}
+		}
+	})
 }
 
 func TestParseBorgListJSON(t *testing.T) {
@@ -336,6 +408,54 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 	}
 
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("restic_fresh_passes_repo_and_password_in_env_not_logs", func(t *testing.T) {
+		var gotBin string
+		var gotArgs, gotEnv []string
+		drv := &backupWatchDriver{
+			store: st,
+			now:   func() time.Time { return now },
+			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
+				gotBin, gotArgs, gotEnv = binary, args, extraEnv
+				return []byte(`[{"id":"r1","time":"2026-06-15T10:00:00Z"}]`), nil
+			},
+		}
+		var logBuf bytes.Buffer
+		sum, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"restic","repo":"s3:backups.example.com/nas","maxAgeHours":24,"secretName":"job:watch1:secret"}`), &logBuf)
+		if err != nil {
+			t.Fatalf("Run restic fresh: %v", err)
+		}
+		if !strings.Contains(sum, "restic OK: 1 snapshot(s)") {
+			t.Fatalf("unexpected summary: %q", sum)
+		}
+		if gotBin != "restic" || !slices.Equal(gotArgs, []string{"snapshots", "--json"}) {
+			t.Fatalf("unexpected command: %s %v", gotBin, gotArgs)
+		}
+		if !slices.Contains(gotEnv, "RESTIC_REPOSITORY=s3:backups.example.com/nas") {
+			t.Fatalf("expected RESTIC_REPOSITORY in env, got %v", gotEnv)
+		}
+		if !slices.Contains(gotEnv, "RESTIC_PASSWORD="+secretVal) {
+			t.Fatalf("expected RESTIC_PASSWORD in env, got %v", gotEnv)
+		}
+		if strings.Contains(logBuf.String(), secretVal) {
+			t.Fatalf("secret leaked into job log: %s", logBuf.String())
+		}
+	})
+
+	t.Run("restic_overdue_fails", func(t *testing.T) {
+		drv := &backupWatchDriver{
+			store: st,
+			now:   func() time.Time { return now },
+			runCmd: func(_ context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+				return []byte(`[{"id":"old","time":"2026-06-10T10:00:00Z"}]`), nil
+			},
+		}
+		var logBuf bytes.Buffer
+		_, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"restic","repo":"/mnt/restic","maxAgeHours":24}`), &logBuf)
+		if err == nil || !strings.Contains(err.Error(), "restic backup overdue") {
+			t.Fatalf("expected restic overdue error, got %v", err)
+		}
+	})
 
 	t.Run("borg_fresh_passes_secret_in_env_not_logs", func(t *testing.T) {
 		var gotBin string

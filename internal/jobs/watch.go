@@ -21,14 +21,14 @@ const defaultWatchMaxAgeHours = 48
 
 // backupWatchSpec configures a read-only external backup freshness check.
 type backupWatchSpec struct {
-	Tool        string `json:"tool"` // "borg" | "kopia" | "pbs"
+	Tool        string `json:"tool"` // "restic" | "borg" | "kopia" | "pbs"
 	Repo        string `json:"repo"`
 	MaxAgeHours int    `json:"maxAgeHours,omitempty"`
 	SecretName  string `json:"secretName,omitempty"`
 }
 
 // backupWatchDriver executes read-only snapshot freshness checks against
-// external Borg, Kopia, or Proxmox Backup Server repositories.
+// external Restic, Borg, Kopia, or Proxmox Backup Server repositories.
 type backupWatchDriver struct {
 	store  *store.Store
 	runCmd func(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error)
@@ -43,9 +43,9 @@ func (d *backupWatchDriver) Validate(spec json.RawMessage) error {
 		return err
 	}
 	switch s.Tool {
-	case "borg", "kopia", "pbs":
+	case "restic", "borg", "kopia", "pbs":
 	default:
-		return fmt.Errorf("backup.watch unsupported tool %q (want borg, kopia, or pbs)", s.Tool)
+		return fmt.Errorf("backup.watch unsupported tool %q (want restic, borg, kopia, or pbs)", s.Tool)
 	}
 	for _, r := range s.Repo {
 		if r < 0x20 || r == 0x7f {
@@ -85,6 +85,9 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 			secret = string(b)
 		}
 	}
+	if secret == "" && s.Tool == "restic" {
+		secret = resticRepoPassword(ctx, d.store, "", repo, "")
+	}
 
 	var (
 		binary   string
@@ -93,6 +96,14 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 		parseFn  func([]byte) (time.Time, int, error)
 	)
 	switch s.Tool {
+	case "restic":
+		binary = "restic"
+		args = []string{"snapshots", "--json"}
+		extraEnv = append(extraEnv, "RESTIC_REPOSITORY="+repo)
+		if secret != "" {
+			extraEnv = append(extraEnv, "RESTIC_PASSWORD="+secret)
+		}
+		parseFn = parseResticSnapshotsJSON
 	case "borg":
 		binary = "borg"
 		args = []string{"list", "--json", "--", repo}
@@ -122,7 +133,8 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 		return "", fmt.Errorf("unsupported backup watch tool %q", s.Tool)
 	}
 
-	_, _ = fmt.Fprintf(logOut, "Watching %s repository %s (maxAgeHours=%d)\n", s.Tool, repo, maxAgeHours)
+	displayRepo := redactRepo(repo)
+	_, _ = fmt.Fprintf(logOut, "Watching %s repository %s (maxAgeHours=%d)\n", s.Tool, displayRepo, maxAgeHours)
 
 	runner := d.runCmd
 	if runner == nil {
@@ -130,6 +142,7 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	}
 	raw, err := runner(ctx, binary, args, extraEnv)
 	if err != nil {
+		err = errors.New(redactRepo(sanitizeSecret(err.Error(), secret)))
 		_, _ = fmt.Fprintf(logOut, "Command %s failed: %v\n", binary, err)
 		return "", err
 	}
@@ -144,7 +157,7 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	summary, err := evaluateWatchFreshness(s.Tool, repo, newest, count, maxAgeHours, nowFn().UTC())
+	summary, err := evaluateWatchFreshness(s.Tool, displayRepo, newest, count, maxAgeHours, nowFn().UTC())
 	if err != nil {
 		_, _ = fmt.Fprintf(logOut, "Freshness check failed: %v\n", err)
 		return "", err
@@ -173,6 +186,34 @@ func evaluateWatchFreshness(tool, repo string, newest time.Time, count int, maxA
 	}
 	return fmt.Sprintf("%s OK: %d snapshot(s), newest %.1fh ago (%s)",
 		tool, count, age.Hours(), newest.UTC().Format(time.RFC3339)), nil
+}
+
+// parseResticSnapshotsJSON parses the JSON output of `restic snapshots --json`.
+func parseResticSnapshotsJSON(raw []byte) (newest time.Time, count int, err error) {
+	var snaps []struct {
+		ID   string `json:"id"`
+		Time string `json:"time"`
+	}
+	if err := json.Unmarshal(raw, &snaps); err != nil {
+		return time.Time{}, 0, fmt.Errorf("parse restic snapshots JSON: %w", err)
+	}
+	if snaps == nil {
+		return time.Time{}, 0, errors.New("invalid restic snapshots JSON: expected array")
+	}
+	for i, sn := range snaps {
+		tsStr := strings.TrimSpace(sn.Time)
+		if tsStr == "" {
+			return time.Time{}, 0, fmt.Errorf("restic snapshot %d missing time", i)
+		}
+		t, err := parseBackupTimestamp(tsStr)
+		if err != nil {
+			return time.Time{}, 0, fmt.Errorf("restic snapshot %d time %q: %w", i, tsStr, err)
+		}
+		if t.After(newest) {
+			newest = t
+		}
+	}
+	return newest, len(snaps), nil
 }
 
 // parseBorgListJSON parses the JSON output of `borg list --json <repo>`.
@@ -320,7 +361,7 @@ var watchToolDirs = []string{
 
 func findWatchBinary(name string) string {
 	switch name {
-	case "borg", "kopia", "proxmox-backup-client":
+	case "restic", "borg", "kopia", "proxmox-backup-client":
 	default:
 		return ""
 	}

@@ -139,6 +139,7 @@ func (s *Server) buildRouter() {
 	s.registerJobOps(api)
 	s.registerSystemOps(api)
 	s.registerFeatureOps(api)
+	s.registerRecoveryOps(api)
 
 	// Static SPA fallback
 	s.mountSPA(r)
@@ -340,7 +341,7 @@ func (s *Server) attachPrincipalMiddleware(next http.Handler) http.Handler {
 		if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
 			tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
 			if p, err := s.Auth.AuthenticateBearer(ctx, tok); err == nil {
-				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, principalKey{}, p)))
+				next.ServeHTTP(w, r.WithContext(context.WithValue(store.WithActor(ctx, p.Actor), principalKey{}, p)))
 				return
 			}
 			// Never fall back to cookie auth if an explicit Bearer header failed.
@@ -349,7 +350,7 @@ func (s *Server) attachPrincipalMiddleware(next http.Handler) http.Handler {
 		}
 		if c, err := r.Cookie(auth.CookieName); err == nil && c.Value != "" {
 			if p, err := s.Auth.AuthenticateCookie(ctx, c.Value); err == nil {
-				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, principalKey{}, p)))
+				next.ServeHTTP(w, r.WithContext(context.WithValue(store.WithActor(ctx, p.Actor), principalKey{}, p)))
 				return
 			}
 		}
