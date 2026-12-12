@@ -75,13 +75,14 @@ section "install"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null 2>&1
 apt-get install -y -qq samba smbclient cifs-utils nfs-kernel-server nfs-common acl attr jq curl \
-  restic rclone btrfs-progs mdadm lvm2 smartmontools >/tmp/apt.log 2>&1 || { echo "FAIL  packages"; tail -5 /tmp/apt.log; exit 1; }
+  restic rclone btrfs-progs mdadm lvm2 smartmontools openssl >/tmp/apt.log 2>&1 || { echo "FAIL  packages"; tail -5 /tmp/apt.log; exit 1; }
 apt-get install -y -qq samba-vfs-modules >/dev/null 2>&1
 apt-get install -y -qq snapraid mergerfs >/dev/null 2>&1
 # ZFS only where the system ships it with a kernel module already built.
 apt-get install -y -qq zfsutils-linux >/dev/null 2>&1 && modprobe zfs 2>/dev/null
 install -m 0755 $T/diskyard $T/diskyardd /usr/local/bin/
 install -m 0644 $T/diskyardd.service $T/diskyard-web.service /etc/systemd/system/
+install -d /etc/diskyard && install -m 0644 $T/diskyard.env $T/agent.json /etc/diskyard/
 sh $T/postinst configure >/dev/null
 systemctl daemon-reload
 systemctl enable --now diskyardd diskyard-web >/dev/null 2>&1
@@ -90,7 +91,7 @@ check "diskyard-web is running" systemctl is-active diskyard-web
 check "the web console answers" wait_for 20 curl -sf $B/api/v1/session
 webpid=$(systemctl show -p MainPID --value diskyard-web)
 check "the web process runs as _diskyard" test "$(stat -c %U /proc/$webpid)" = _diskyard
-check "the web process has no capabilities" grep -q 'CapEff:\s*0000000000000000' /proc/$webpid/status
+check "the web process can only bind a low port" grep -q 'CapEff:\s*0000000000000400' /proc/$webpid/status
 check "the agent socket is root:_diskyard 660" test "$(stat -c '%U:%G %a' /run/diskyard/agent.sock)" = "root:_diskyard 660"
 refuse "another user can't reach the agent" runuser -u nobody -- curl -sf --unix-socket /run/diskyard/agent.sock -X POST http://agent/rpc/users/list
 check "setup adds the include line" bash -c 'runuser -u _diskyard -- diskyard setup && grep -q "include = /etc/samba/diskyard.conf" /etc/samba/smb.conf'
@@ -103,6 +104,27 @@ check "first-run password gives a session cookie" bash -c 'curl -sS -D - -o /dev
 refuse "the password can't be set twice" curl -sf -H 'Content-Type: application/json' -d '{"password":"another-pw-123"}' $B/api/v1/auth/setup
 check "status sees Samba and the include" bash -c 'api GET /api/v1/status | jq -e ".host.smb.active and .host.includeActive"'
 check "with no shares and nothing generated yet, the host is in sync" bash -c '! test -e /etc/samba/diskyard.conf && api GET /api/v1/status | jq -e ".host.inSync"'
+
+section "web settings"
+# /etc/diskyard/diskyard.env: HTTPS on 443 with a key only root can read,
+# as certbot leaves it, then a bad value, then back to the packaged file.
+cp /etc/diskyard/diskyard.env /root/diskyard.env.orig
+mkdir -p /etc/ssl/trial && chmod 0700 /etc/ssl/trial
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=trial \
+  -keyout /etc/ssl/trial/key.pem -out /etc/ssl/trial/cert.pem 2>/dev/null && chmod 0600 /etc/ssl/trial/key.pem
+sed -i -e 's|^DISKYARD_LISTEN=.*|DISKYARD_LISTEN=0.0.0.0:443|' -e 's|^# DISKYARD_TLS_CERT=.*|DISKYARD_TLS_CERT=/etc/ssl/trial/cert.pem|' \
+  -e 's|^# DISKYARD_TLS_KEY=.*|DISKYARD_TLS_KEY=/etc/ssl/trial/key.pem|' /etc/diskyard/diskyard.env
+check "HTTPS on 443 from diskyard.env starts" systemctl restart diskyard-web
+check "the console answers on https://:443" wait_for 20 curl -skf https://127.0.0.1/api/v1/session
+refuse "nothing answers on the old address" curl -sf $B/api/v1/session
+refuse "the web user still can't read the key itself" runuser -u _diskyard -- cat /etc/ssl/trial/key.pem
+sed -i 's|^DISKYARD_LISTEN=.*|DISKYARD_LISTEN=:8480|' /etc/diskyard/diskyard.env
+since=$(date '+%Y-%m-%d %H:%M:%S')
+refuse "a listen address without a host stops the start" systemctl restart diskyard-web
+check "the journal names the setting and the file" bash -c 'journalctl -u diskyard-web --since "$0" --no-pager -o cat | grep -q "DISKYARD_LISTEN in /etc/diskyard/diskyard.env"' "$since"
+cp /root/diskyard.env.orig /etc/diskyard/diskyard.env
+systemctl reset-failed diskyard-web; systemctl restart diskyard-web
+check "back on the packaged settings, the console answers" wait_for 20 curl -sf $B/api/v1/session
 
 section "users and SMB"
 check "create a user" api POST /api/v1/users "{\"name\":\"alice\",\"password\":\"$PW\"}"
@@ -190,6 +212,9 @@ section "agent policy"
 refuse "a share outside the share roots is refused" api POST /api/v1/shares '{"name":"etc","path":"/etc","smb":{"enabled":true,"browseable":true,"access":"public","recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":false}}'
 refuse "permissions outside the share roots are refused" api PUT /api/v1/folders/perms '{"path":"/etc","mode":"0777","recursive":false}'
 check "/etc is untouched" test "$(stat -c %a /etc)" = 755
+check "the refusal names the file that sets the share roots" bash -c 'api POST /api/v1/shares "{\"name\":\"etc\",\"path\":\"/etc\",\"smb\":{\"enabled\":true,\"access\":\"public\"},\"nfs\":{\"enabled\":false}}" | grep -q /etc/diskyard/agent.json'
+refuse "a group-writable agent policy stops diskyardd" bash -c 'chmod 664 /etc/diskyard/agent.json; systemctl restart diskyardd; r=$?; chmod 644 /etc/diskyard/agent.json; systemctl reset-failed diskyardd; systemctl restart diskyardd diskyard-web; exit $r'
+check "the web console answers after the agent policy is fixed" wait_for 20 curl -sf $B/api/v1/session
 cfg=$(api GET /api/v1/config)
 api PUT /api/v1/config "$(echo "$cfg" | jq '{config: (. + {sambaInclude: "/root/evil.conf", shareRoots: ["/srv", "/mnt", "/root"]})}')" >/dev/null 2>&1
 api POST /api/v1/shares/apply >/dev/null 2>&1
@@ -292,6 +317,7 @@ if [ -n "$NVOK" ] && smart "$NVOK" | jq -e '.smart_status.passed == true and .te
   nvlog=$(smart "$NVOK" | jq -c '.nvme_smart_health_information_log')
   check "its wear, spare, media errors and power-on hours are the drive's own" disk "$NVOK" ".percentageUsed == $(echo "$nvlog" | jq .percentage_used) and .availableSpare == $(echo "$nvlog" | jq .available_spare) and .mediaErrors == $(echo "$nvlog" | jq .media_errors) and .powerHours == $(echo "$nvlog" | jq .power_on_hours)"
   check "it has a serial and a by-id path" disk "$NVOK" '.serial == "DYNVME8" and (.byId | startswith("/dev/disk/by-id/nvme-"))'
+  check "/metrics says it is healthy, with its power-on hours" bash -c 'm=$(api GET /metrics) && n=$(basename "$NVOK") && echo "$m" | grep -q "^diskyard_disk_healthy{.*device=\"$n\".*} 1$" && echo "$m" | grep -q "^diskyard_disk_power_on_hours{.*device=\"$n\".*} [0-9]"'
 else
   echo "SKIP  healthy NVMe drive: no NVMe drive with SMART data in this machine"
 fi
@@ -299,6 +325,7 @@ if [ -n "$NVBAD" ] && smart "$NVBAD" | jq -e '.smart_status.passed == false' >/d
   check "an NVMe drive with a critical warning is failing" disk "$NVBAD" '.health == "failing"'
   check "the failing drive is listed as a problem" bash -c 'api GET /api/v1/storage | jq -e --arg n "$(basename $NVBAD)" ".problems | any(test(\$n))"'
   check "the overview shows the problem too" bash -c 'api GET /api/v1/status | jq -e --arg n "$(basename $NVBAD)" ".problems | any(test(\$n))"'
+  check "/metrics says it is failing" bash -c 'api GET /metrics | grep -q "^diskyard_disk_healthy{.*device=\"$(basename $NVBAD)\".*} 0$"'
 else
   echo "SKIP  failing NVMe drive: no NVMe drive that reports a critical warning in this machine"
 fi
@@ -396,6 +423,7 @@ else
   check "the snapshot taken by hand survived retention" zfs list tzfs/docs@by-hand
   check "the replication snapshot survived retention" bash -c 'test "$0" = 1 && test "$(zfs list -H -t snapshot -o name tzfs/docs | grep -c "@repl-")" = 1' "$repls"
   check "nothing else was deleted or left behind" bash -c 'test "$(zfs list -H -t snapshot -o name tzfs/docs | wc -l)" = 5'
+  check "/metrics has the job's last run, the share's last snapshot run and the pool's scrub" bash -c 'm=$(api GET /metrics) && echo "$m" | grep -qx "diskyard_job_last_run_success{name=\"ZFS snapshots\",kind=\"snap.create\"} 1" && echo "$m" | grep -qx "diskyard_snapshot_last_run_success{share=\"zdocs\"} 1" && echo "$m" | grep -q "^diskyard_pool_last_scrub_timestamp_seconds{.*name=\"tzfs\".*} [0-9]"'
   echo after > /mnt/tzfs/docs/after.txt
   job "replicate after retention has run" "$zrepl"
   check "replication is still incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q after /mnt/tzfs/copy/after.txt' "$summary"

@@ -49,7 +49,7 @@ echo "vm $id up at $ip"
 S="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10"
 for i in $(seq 20); do ssh $S root@$ip true 2>/dev/null && break; sleep 3; done
 ssh $S root@$ip "cloud-init status --wait >/dev/null 2>&1; mkdir -p /root/t"
-scp $S -q $dir/diskyard $dir/diskyardd $dir/diskyardd.service $dir/diskyard-web.service $dir/postinst $dir/checks.sh root@$ip:/root/t/ || exit 1
+scp $S -q $dir/diskyard $dir/diskyardd $dir/diskyardd.service $dir/diskyard-web.service $dir/diskyard.env $dir/agent.json $dir/postinst $dir/checks.sh root@$ip:/root/t/ || exit 1
 ssh $S root@$ip "bash /root/t/checks.sh"
 rc=$?
 echo "trial exit $rc"
