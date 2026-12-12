@@ -40,9 +40,25 @@ func (r realRig) ok(cmd string) bool {
 	return exec.Command("sh", "-c", cmd).Run() == nil
 }
 
+// udev fills in what lsblk shows as FSTYPE. A container runs no udev (one
+// there would act on the host's devices too), so the rig writes the same
+// records from blkid before each plan (and MDADM_NO_UDEV=1 stops mdadm
+// waiting for a udev that is not there to make /dev/mdN).
+func (r realRig) udev() {
+	if _, err := os.Stat("/run/udev/control"); err == nil {
+		return
+	}
+	r.sh(`mkdir -p /run/udev/data; for d in ` + strings.Join(r.loops, " ") + ` /dev/md[0-9]*; do
+	  [ -b "$d" ] || continue
+	  mm=$(lsblk -dno MAJ:MIN "$d" | tr -d ' ')
+	  blkid -p -o udev "$d" 2>/dev/null | sed 's/^/E:/' > /run/udev/data/b$mm || true
+	done`)
+}
+
 func (r realRig) run(req domain.StorageOpRequest) domain.StoragePlan {
 	r.t.Helper()
 	ctx := context.Background()
+	r.udev()
 	p, err := r.h.PlanStorageOp(ctx, req)
 	if err != nil {
 		r.t.Fatalf("plan %+v: %v", req, err)
@@ -57,6 +73,7 @@ func (r realRig) run(req domain.StorageOpRequest) domain.StoragePlan {
 
 func (r realRig) refuse(req domain.StorageOpRequest, want string) {
 	r.t.Helper()
+	r.udev()
 	if _, err := r.h.PlanStorageOp(context.Background(), req); err == nil || !strings.Contains(err.Error(), want) {
 		r.t.Fatalf("plan %+v: err = %v, want %q", req, err, want)
 	}
@@ -90,13 +107,15 @@ func TestRealTools(t *testing.T) {
 		r.sh("grep -E '^UUID=[0-9a-f-]{36} /srv/md ext4 defaults,nofail 0 2$' /etc/fstab")
 		r.sh("grep -E '^ARRAY /dev/md100 metadata=1.2 UUID=' " + r.h.mdConf())
 		r.refuse(domain.StorageOpRequest{Action: "wipe_disk", Kind: "disk", Devices: L[:1]}, "md100 is mounted at /srv/md")
-		r.refuse(domain.StorageOpRequest{Action: "create_pool", Kind: "btrfs", Pool: "x", Layout: "single", Devices: L[:1]}, "in use")
+		r.refuse(domain.StorageOpRequest{Action: "create_pool", Kind: "btrfs", Pool: "x", Layout: "single", Devices: L[:1]}, "can't be used")
 
 		// After a restart the array is assembled under its name from
 		// mdadm.conf and mounted from fstab.
 		r.sh("umount /srv/md && mdadm --stop /dev/md100 && mdadm --assemble --scan && mount -a")
 		r.sh("grep -q '^md100 : active raid1' /proc/mdstat && grep -q kept /srv/md/file")
 
+		// A new mirror resyncs first; a scrub is refused until it ends.
+		r.wait("test \"$(cat /sys/block/md100/md/sync_action)\" = idle")
 		r.run(domain.StorageOpRequest{Action: "scrub_pool", Kind: "mdadm", Pool: "md100"})
 
 		// A dead member: the array runs degraded; a new disk rebuilds it.
@@ -118,7 +137,7 @@ func TestRealTools(t *testing.T) {
 		r.wait("grep -A2 '^md100' /proc/mdstat | grep -q '\\[UUU\\]'")
 
 		r.run(domain.StorageOpRequest{Action: "destroy_pool", Kind: "mdadm", Pool: "md100"})
-		r.sh("! findmnt /srv/md && ! grep -q /srv/md /etc/fstab && ! grep -q md100 " + r.h.mdConf() + " && ! test -e /dev/md100")
+		r.sh("! findmnt /srv/md && ! grep -q /srv/md /etc/fstab && ! grep -q md100 " + r.h.mdConf() + " && ! test -e /sys/block/md100")
 		for _, d := range []string{L[0], L[2], L[3]} {
 			r.sh("test -z \"$(wipefs -n " + d + ")\"")
 		}
@@ -148,7 +167,9 @@ func TestRealTools(t *testing.T) {
 		r.sh("umount /srv/btr && mount -a && grep -q kept /srv/btr/file")
 		r.run(domain.StorageOpRequest{Action: "scrub_pool", Kind: "btrfs", Pool: "tbtr", Mountpoint: "/mnt/wrong"})
 		r.run(domain.StorageOpRequest{Action: "replace_disk", Kind: "btrfs", Pool: "tbtr", TargetMember: L[1], Devices: L[2:3]})
-		r.sh("btrfs filesystem show /srv/btr | grep -q " + L[2])
+		// Asks the mounted filesystem (filesystem show scans for devices, which
+		// needs udev).
+		r.sh("btrfs device stats /srv/btr | grep -q " + L[2])
 		r.run(domain.StorageOpRequest{Action: "add_disk", Kind: "btrfs", Pool: "tbtr", Devices: L[1:2]})
 		r.run(domain.StorageOpRequest{Action: "destroy_pool", Kind: "btrfs", Pool: "tbtr"})
 		r.sh("! findmnt /srv/btr && ! grep -q /srv/btr /etc/fstab")
