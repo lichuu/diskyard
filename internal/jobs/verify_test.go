@@ -567,3 +567,148 @@ func TestBackupVerifyRestoreSizeMismatchFails(t *testing.T) {
 		t.Fatalf("expected size mismatch for zero-byte sample, got %v", err)
 	}
 }
+
+// verifyHostSpy is the mock host plus a record of the verification the
+// root agent was asked to run.
+type verifyHostSpy struct {
+	*driver.MockHost
+	mu               sync.Mutex
+	repo, pw, subset string
+	random           bool
+	maxMB, calls     int
+	log, summary     string
+	err              error
+}
+
+func (h *verifyHostSpy) VerifyResticBackup(_ context.Context, repo, password, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	h.repo, h.pw, h.subset, h.random, h.maxMB = repo, password, subset, random, maxMB
+	_, _ = io.WriteString(logOut, h.log)
+	return h.summary, h.err
+}
+
+func TestBackupVerifyDelegatesToHost(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	const secret = "host-verify-secret-77"
+	if err := st.PutSecret(ctx, "job:hv1:secret", []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	var pingMu sync.Mutex
+	var pings, bodies []string
+	pingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		pingMu.Lock()
+		pings, bodies = append(pings, r.URL.Path), append(bodies, string(body))
+		pingMu.Unlock()
+	}))
+	defer pingSrv.Close()
+
+	t.Run("success_runs_on_host_not_locally", func(t *testing.T) {
+		host := &verifyHostSpy{MockHost: driver.NewMock(), log: "no errors were found\n",
+			summary: "Verified repo integrity + test-restored /srv/a.txt (3 bytes, sha256:abcdefabcdef)"}
+		drv := &backupVerifyDriver{store: st, host: host, httpClient: pingSrv.Client(),
+			runCmd: func(context.Context, string, []string, []string) ([]byte, error) {
+				t.Fatal("restic must not run inside the web process when a host is set")
+				return nil, nil
+			}}
+		var logBuf bytes.Buffer
+		sum, err := drv.Run(ctx, "hv1", json.RawMessage(`{"repo":"/srv/backups/restic","readDataSubset":"2/7","maxSampleMB":7,"pingUrl":"`+pingSrv.URL+`/ok"}`), &logBuf)
+		if err != nil || sum != host.summary {
+			t.Fatalf("Run = %q, %v", sum, err)
+		}
+		if host.calls != 1 || host.repo != "/srv/backups/restic" || host.pw != secret || host.subset != "2/7" || !host.random || host.maxMB != 7 {
+			t.Fatalf("host got %+v", host)
+		}
+		if !strings.Contains(logBuf.String(), "no errors were found") {
+			t.Fatalf("host log missing from job log: %s", logBuf.String())
+		}
+		pingMu.Lock()
+		defer pingMu.Unlock()
+		if !slices.Equal(pings, []string{"/ok"}) || bodies[0] != host.summary {
+			t.Fatalf("pings=%v bodies=%v", pings, bodies)
+		}
+	})
+
+	t.Run("defaults_reach_host", func(t *testing.T) {
+		host := &verifyHostSpy{MockHost: driver.NewMock(), summary: "Verified repo integrity"}
+		drv := &backupVerifyDriver{store: st, host: host}
+		if _, err := drv.Run(ctx, "hv1", json.RawMessage(`{"repo":"s3:h/b","verifyRandomFile":false}`), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if host.random || host.maxMB != defaultVerifyMaxSampleMB {
+			t.Fatalf("host got random=%v maxMB=%d", host.random, host.maxMB)
+		}
+	})
+
+	t.Run("failure_redacts_and_pings_fail", func(t *testing.T) {
+		pingMu.Lock()
+		pings, bodies = nil, nil
+		pingMu.Unlock()
+		host := &verifyHostSpy{MockHost: driver.NewMock(),
+			log: "Fatal: wrong password " + secret + " for rest:https://bob:hunter2@b.local/\n",
+			err: errors.New("restic check failed: exit status 1: " + secret + " rest:https://bob:hunter2@b.local/")}
+		drv := &backupVerifyDriver{store: st, host: host, httpClient: pingSrv.Client()}
+		var logBuf bytes.Buffer
+		_, err := drv.Run(ctx, "hv1", json.RawMessage(`{"repo":"rest:https://bob:hunter2@b.local/","pingUrl":"`+pingSrv.URL+`/hc"}`), &logBuf)
+		if err == nil || !strings.Contains(err.Error(), "restic verification failed") {
+			t.Fatalf("want failure, got %v", err)
+		}
+		pingMu.Lock()
+		defer pingMu.Unlock()
+		for _, text := range append([]string{err.Error(), logBuf.String()}, bodies...) {
+			if strings.Contains(text, secret) || strings.Contains(text, "hunter2") {
+				t.Fatalf("secret leaked: %s", text)
+			}
+		}
+		if !slices.Equal(pings, []string{"/hc/fail"}) {
+			t.Fatalf("want fail ping, got %v", pings)
+		}
+	})
+
+	t.Run("engine_wires_host_into_verify", func(t *testing.T) {
+		host := &verifyHostSpy{MockHost: driver.NewMock(), summary: "Verified repo integrity"}
+		eng := NewEngine(st, host, nil)
+		job := domain.Job{ID: "hv-eng", Name: "verify via agent", Kind: "backup.verify", Enabled: true,
+			Spec: json.RawMessage(`{"repo":"/srv/backups/restic","verifyRandomFile":false}`)}
+		if err := st.UpsertJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		run, err := eng.Trigger(ctx, job.ID, "manual")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fin := waitJobRun(t, st, job.ID, run.ID)
+		if fin.Status != "ok" || fin.Summary != "Verified repo integrity" {
+			t.Fatalf("run = %+v", fin)
+		}
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		if host.calls != 1 {
+			t.Fatalf("engine's backup.verify did not go through the host (calls=%d)", host.calls)
+		}
+	})
+}
+
+func waitJobRun(t *testing.T, st *store.Store, jobID, runID string) domain.JobRun {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runs, _ := st.ListJobRuns(context.Background(), jobID, 5)
+		for _, r := range runs {
+			if r.ID == runID && r.Status != "running" {
+				return r
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("job run %s did not finish", runID)
+	return domain.JobRun{}
+}

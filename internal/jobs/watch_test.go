@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -568,6 +571,103 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 		}
 		if !slices.Contains(gotEnv, "PBS_PASSWORD="+secretVal) {
 			t.Fatalf("expected PBS_PASSWORD in env, got %v", gotEnv)
+		}
+	})
+}
+
+// watchHostSpy is the mock host returning a fixed listing and recording the
+// listing the root agent was asked for.
+type watchHostSpy struct {
+	*driver.MockHost
+	mu                  sync.Mutex
+	tool, repo, pw, out string
+	err                 error
+	calls               int
+}
+
+func (h *watchHostSpy) WatchExternalBackup(_ context.Context, tool, repo, password string) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	h.tool, h.repo, h.pw = tool, repo, password
+	return h.out, h.err
+}
+
+func TestBackupWatchDelegatesToHost(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	const secret = "host-watch-secret-55"
+	if err := st.PutSecret(ctx, "job:hw1:secret", []byte(secret)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	noLocal := func(context.Context, string, []string, []string) ([]byte, error) {
+		t.Fatal("backup tools must not run inside the web process when a host is set")
+		return nil, nil
+	}
+
+	cases := []struct {
+		tool, repo, out, wantSum, wantErr string
+	}{
+		{"restic", "/srv/backups/restic", `[{"id":"r1","time":"2026-06-15T10:00:00Z"},{"id":"r0","time":"2026-06-14T10:00:00Z"}]`, "restic OK: 2 snapshot(s)", ""},
+		{"borg", "/srv/borg", `{"archives":[{"name":"a1","time":"2026-06-15T09:00:00.000000"}]}`, "borg OK: 1 snapshot(s)", ""},
+		{"kopia", "default", `[{"id":"k1","endTime":"2026-06-15T11:30:00Z"}]`, "kopia OK: 1 snapshot(s)", ""},
+		{"pbs", "backup@pbs@pbs.local:8007:nas", `[{"backup-type":"host","backup-id":"nas","backup-time":` + jsonInt(int(now.Add(-60*time.Hour).Unix())) + `}]`, "", "pbs backup overdue"},
+		{"restic", "/srv/empty", `[]`, "", "has no snapshots"},
+	}
+	for _, c := range cases {
+		host := &watchHostSpy{MockHost: driver.NewMock(), out: c.out}
+		drv := &backupWatchDriver{store: st, host: host, now: func() time.Time { return now }, runCmd: noLocal}
+		spec := `{"tool":"` + c.tool + `","repo":"` + c.repo + `","maxAgeHours":24,"secretName":"job:hw1:secret"}`
+		sum, err := drv.Run(ctx, "hw1", json.RawMessage(spec), io.Discard)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Fatalf("%s %s: want %q error, got %q, %v", c.tool, c.repo, c.wantErr, sum, err)
+			}
+		} else if err != nil || !strings.Contains(sum, c.wantSum) {
+			t.Fatalf("%s %s: got %q, %v", c.tool, c.repo, sum, err)
+		}
+		if host.calls != 1 || host.tool != c.tool || host.repo != c.repo || host.pw != secret {
+			t.Fatalf("%s: host got tool=%q repo=%q pw=%q calls=%d", c.tool, host.tool, host.repo, host.pw, host.calls)
+		}
+	}
+
+	t.Run("host_error_is_redacted", func(t *testing.T) {
+		host := &watchHostSpy{MockHost: driver.NewMock(),
+			err: errors.New("borg list failed: passphrase " + secret + " rejected for ssh://u:pw@h/repo")}
+		drv := &backupWatchDriver{store: st, host: host, runCmd: noLocal}
+		var logBuf bytes.Buffer
+		_, err := drv.Run(ctx, "hw1", json.RawMessage(`{"tool":"borg","repo":"ssh://h/repo","secretName":"job:hw1:secret"}`), &logBuf)
+		if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(logBuf.String(), secret) || strings.Contains(err.Error(), "u:pw@") {
+			t.Fatalf("want redacted error, got %v / %s", err, logBuf.String())
+		}
+	})
+
+	t.Run("engine_wires_host_into_watch", func(t *testing.T) {
+		host := &watchHostSpy{MockHost: driver.NewMock(), out: `[{"id":"r1","time":"` + time.Now().UTC().Add(-time.Hour).Format(time.RFC3339) + `"}]`}
+		eng := NewEngine(st, host, nil)
+		job := domain.Job{ID: "hw-eng", Name: "watch via agent", Kind: "backup.watch", Enabled: true,
+			Spec: json.RawMessage(`{"tool":"restic","repo":"/srv/backups/restic"}`)}
+		if err := st.UpsertJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		run, err := eng.Trigger(ctx, job.ID, "manual")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fin := waitJobRun(t, st, job.ID, run.ID)
+		if fin.Status != "ok" || !strings.Contains(fin.Summary, "restic OK: 1 snapshot(s)") {
+			t.Fatalf("run = %+v", fin)
+		}
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		if host.calls != 1 {
+			t.Fatalf("engine's backup.watch did not go through the host (calls=%d)", host.calls)
 		}
 	})
 }

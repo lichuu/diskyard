@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
 
@@ -29,8 +30,12 @@ type backupWatchSpec struct {
 
 // backupWatchDriver executes read-only snapshot freshness checks against
 // external Restic, Borg, Kopia, or Proxmox Backup Server repositories.
+//
+// With a host the listing runs in the root agent (root-owned local
+// repositories stay readable); parsing and the freshness rule stay here.
 type backupWatchDriver struct {
 	store  *store.Store
+	host   driver.Host
 	runCmd func(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error)
 	now    func() time.Time
 }
@@ -136,11 +141,19 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	displayRepo := redactRepo(repo)
 	_, _ = fmt.Fprintf(logOut, "Watching %s repository %s (maxAgeHours=%d)\n", s.Tool, displayRepo, maxAgeHours)
 
-	runner := d.runCmd
-	if runner == nil {
-		runner = execWatchTool
+	var raw []byte
+	var err error
+	if d.host != nil {
+		var out string
+		out, err = d.host.WatchExternalBackup(ctx, s.Tool, repo, secret)
+		raw = []byte(out)
+	} else {
+		runner := d.runCmd
+		if runner == nil {
+			runner = execWatchTool
+		}
+		raw, err = runner(ctx, binary, args, extraEnv)
 	}
-	raw, err := runner(ctx, binary, args, extraEnv)
 	if err != nil {
 		err = errors.New(redactRepo(sanitizeSecret(err.Error(), secret)))
 		_, _ = fmt.Fprintf(logOut, "Command %s failed: %v\n", binary, err)
