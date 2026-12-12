@@ -36,8 +36,8 @@ const managedUserComment = "diskyard share user"
 
 // LinuxHost executes privileged operations inside diskyardd (root host agent).
 type LinuxHost struct {
-	plans *storagePlans
-	inv inventoryCache
+	plans    *storagePlans
+	inv      inventoryCache
 	snapraid snapRAIDStatusCache
 }
 

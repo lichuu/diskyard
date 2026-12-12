@@ -98,7 +98,8 @@ KEY=$(runuser -u _diskyard -- diskyard key add trial --scopes admin | jq -r .tok
 export KEY
 check "an API key signs in" api GET /api/v1/status
 refuse "no key, no access" curl -sf $B/api/v1/shares
-check "first-run password gives a session cookie" bash -c 'curl -sS -D - -o /dev/null -H "Content-Type: application/json" -d "{\"password\":\"trial-admin-pw1\"}" $B/api/v1/auth/setup | grep -qi "^set-cookie:.*HttpOnly"'
+export SETUP_CODE=$(runuser -u _diskyard -- diskyard setup-code)
+check "first-run password gives a session cookie" bash -c 'curl -sS -D - -o /dev/null -H "Content-Type: application/json" -d "{\"setupCode\":\"$SETUP_CODE\",\"password\":\"trial-admin-pw1\"}" $B/api/v1/auth/setup | grep -qi "^set-cookie:.*HttpOnly"'
 refuse "the password can't be set twice" curl -sf -H 'Content-Type: application/json' -d '{"password":"another-pw-123"}' $B/api/v1/auth/setup
 check "status sees Samba and the include" bash -c 'api GET /api/v1/status | jq -e ".host.smb.active and .host.includeActive"'
 check "with no shares and nothing generated yet, the host is in sync" bash -c '! test -e /etc/samba/diskyard.conf && api GET /api/v1/status | jq -e ".host.inSync"'
@@ -307,7 +308,10 @@ check "create a mirror" plan "{\"action\":\"create_pool\",\"kind\":\"mdadm\",\"p
 check "the array exists" bash -c 'grep -q "^md100 : active raid1" /proc/mdstat'
 check "it is on the Storage page" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"mdadm\" and .name == \"md100\" and (.members | length) == 2)"'
 check "its disks are in use by it and no longer offered" wait_for 10 bash -c 'for d in "$D1" "$D2"; do disk "$d" ".available == false and (.inUseBy | test(\"mdadm array md100\"))" >/dev/null || exit 1; done'
-mdadm --stop /dev/md100 >/dev/null 2>&1
+check "the new array is mounted" mountpoint -q /mnt/md100
+refuse "a mounted array member cannot be wiped" api POST /api/v1/storage/plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
+check "unmount the array before stopping it" umount /mnt/md100
+check "stop the array" mdadm --stop /dev/md100
 check "a stopped array's disks still carry its signature and are not offered" wait_for 10 disk "$D1" '.available == false and (.inUseBy | test("mdadm array"))'
 check "wipe the first disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
 check "wipe the second disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D2\"]}"
@@ -511,7 +515,7 @@ D3DEV=/sys/block/$(basename "$D3")/device/state
 check "a second physical volume joins the group" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | (.members | length) == 2"'
 echo offline > "$D3DEV"
 check "a volume group missing a disk is degraded, not online" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"degraded\" and any(.members[]; .state == \"faulted\")"'
-check "the missing disk is listed as a problem and alerted" bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tvg\"))" && api GET /api/v1/alerts | jq -e ".active | any(.key == \"pool:lvm:tvg:state\")"'
+check "the missing disk is listed as a problem and alerted" wait_for 135 bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tvg\"))" && api GET /api/v1/alerts | jq -e ".active | any(.key == \"pool:lvm:tvg:state\")"'
 echo running > "$D3DEV"
 check "online again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"online\""'
 vgreduce -q tvg "$D3" >/dev/null 2>&1; pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1

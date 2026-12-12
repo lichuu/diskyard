@@ -40,6 +40,8 @@ func (m *MockHost) ensureStorage() *mockStorage {
 
 // mockStorageEnv answers planning questions from a copy of the mock's state.
 type mockStorageEnv struct {
+	tree     []blockDev
+	byID     map[string]string
 	disks    []domain.Disk
 	pools    []domain.Pool
 	files    map[string]string
@@ -47,14 +49,33 @@ type mockStorageEnv struct {
 	exported []domain.Pool
 }
 
+func cloneBlockTree(src []blockDev) []blockDev {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]blockDev, len(src))
+	for i, n := range src {
+		n.Mountpoints = slices.Clone(n.Mountpoints)
+		n.Children = cloneBlockTree(n.Children)
+		out[i] = n
+	}
+	return out
+}
+
 func (m *MockHost) storageEnv() mockStorageEnv {
 	st := m.ensureStorage()
+	disks, _ := mockDisks(m.tree, m.byID, m.smart, m.pools)
 	e := mockStorageEnv{
-		disks:    slices.Clone(m.disks),
+		tree:     cloneBlockTree(m.tree),
+		byID:     map[string]string{},
+		disks:    disks,
 		pools:    slices.Clone(m.pools),
 		files:    map[string]string{},
 		folders:  map[string]bool{},
 		exported: slices.Clone(st.exported),
+	}
+	for k, v := range m.byID {
+		e.byID[k] = v
 	}
 	for k, v := range st.files {
 		e.files[k] = v
@@ -74,59 +95,85 @@ func (e mockStorageEnv) pool(kind, name string) (domain.Pool, bool) {
 	return domain.Pool{}, false
 }
 
-func (e mockStorageEnv) Disk(path string) (blockDevice, error) {
+func findMockBlockDev(nodes []blockDev, path string) (blockDev, bool) {
+	for _, n := range nodes {
+		if n.Path == path {
+			return n, true
+		}
+		if found, ok := findMockBlockDev(n.Children, path); ok {
+			return found, true
+		}
+	}
+	return blockDev{}, false
+}
+
+func (e mockStorageEnv) Disk(path string) (blockDev, error) {
 	for _, p := range e.pools {
 		if p.Kind == "mdadm" && "/dev/"+p.Name == path {
-			return blockDevice{Path: path, Name: p.Name, Type: "raid1", Size: p.SizeBytes, FSType: "ext4", Mountpoints: []string{p.Mountpoint}}, nil
+			return blockDev{Path: path, Name: p.Name, Type: "raid1", Size: p.SizeBytes, FSType: "ext4", Mountpoints: []string{p.Mountpoint}}, nil
 		}
 		if p.Kind == "lvm" && "/dev/"+p.Name+"/data" == path {
-			return blockDevice{Path: path, Name: "dm-0", Type: "lvm", Size: p.SizeBytes, FSType: "ext4", Mountpoints: []string{p.Mountpoint}}, nil
+			return blockDev{Path: path, Name: "dm-0", Type: "lvm", Size: p.SizeBytes, FSType: "ext4", Mountpoints: []string{p.Mountpoint}}, nil
 		}
 	}
-	for _, d := range e.disks {
-		if d.Path != path && d.ByID != path {
-			continue
-		}
-		bd := blockDevice{Path: d.Path, Name: d.Name, Type: "disk", Size: d.SizeBytes, Serial: d.Serial, ByID: d.ByID}
-		kind, pool, _ := strings.Cut(d.InUseBy, ":")
-		switch kind {
-		case "":
-		case "zfs":
-			bd.Children = []blockDevice{{Path: d.Path + "1", Name: d.Name + "1", Type: "part", FSType: "zfs_member"}}
-		case "btrfs":
-			bd.FSType = "btrfs"
-			if p, ok := e.pool(kind, pool); ok {
-				bd.Mountpoints = []string{p.Mountpoint}
-			}
-		case "mdadm":
-			bd.FSType = "linux_raid_member"
-			bd.Children = []blockDevice{{Path: "/dev/" + pool, Name: pool, Type: "raid1"}}
-		case "lvm":
-			bd.FSType = "LVM2_member"
-			bd.Children = []blockDevice{{Path: "/dev/mapper/" + pool + "-data", Name: "dm-0", Type: "lvm"}}
-		default:
-			mp := "/mnt/" + pool
-			for _, p := range e.pools {
-				for _, mem := range p.Members {
-					if mem.Name == pool && strings.HasPrefix(mem.Path, "/") {
-						mp = mem.Path
-					}
-				}
-			}
-			bd.FSType = "ext4"
-			bd.Mountpoints = []string{mp}
-		}
-		return bd, nil
+	resolved := path
+	if target, ok := e.byID[path]; ok {
+		resolved = target
 	}
-	return blockDevice{}, errors.New("no such device")
+	if n, ok := findMockBlockDev(e.tree, resolved); ok {
+		n.ByID = pickByID(n.Path, e.byID)
+		return n, nil
+	}
+	return blockDev{}, errors.New("no such device")
+}
+
+func treeContainsPath(n blockDev, path string) bool {
+	if n.Path == path {
+		return true
+	}
+	for _, c := range n.Children {
+		if treeContainsPath(c, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func recordTreeNames(n blockDev, pool string, out map[string]string) {
+	if n.Name != "" {
+		out[n.Name] = pool
+	}
+	for _, c := range n.Children {
+		recordTreeNames(c, pool, out)
+	}
 }
 
 func (e mockStorageEnv) ZFSMembers() map[string]string {
 	out := map[string]string{}
-	for _, d := range e.disks {
-		if pool, ok := strings.CutPrefix(d.InUseBy, "zfs:"); ok {
-			out[d.Name] = pool
-			out[d.Name+"1"] = pool
+	for _, p := range e.pools {
+		if p.Kind != "zfs" {
+			continue
+		}
+		for _, mem := range p.Members {
+			resolved := mem.Path
+			if target, ok := e.byID[mem.Path]; ok {
+				resolved = target
+			}
+			matched := false
+			for _, n := range e.tree {
+				if treeContainsPath(n, resolved) || (mem.Name != "" && n.Name == mem.Name) {
+					recordTreeNames(n, p.Name, out)
+					matched = true
+				}
+			}
+			if !matched {
+				if mem.Name != "" {
+					out[mem.Name] = p.Name
+				}
+				if strings.HasPrefix(resolved, "/dev/") {
+					out[filepath.Base(resolved)] = p.Name
+				}
+			}
 		}
 	}
 	return out
@@ -165,7 +212,7 @@ func (e mockStorageEnv) MDArray(name string) (mdArrayInfo, bool) {
 		}
 		a.Members = append(a.Members, mdMember{Dev: mem.Path, State: st})
 		for _, d := range e.disks {
-			if d.Path == mem.Path && (a.ComponentSize == 0 || d.SizeBytes < a.ComponentSize) {
+			if (d.Path == mem.Path || d.ByID == mem.Path) && (a.ComponentSize == 0 || d.SizeBytes < a.ComponentSize) {
 				a.ComponentSize = d.SizeBytes
 			}
 		}
@@ -216,8 +263,20 @@ func (e mockStorageEnv) MergerFS() []mergerFSMount {
 
 func (e mockStorageEnv) ReadFile(path string) string { return e.files[path] }
 
+func treeHasMount(nodes []blockDev, path string) bool {
+	for _, n := range nodes {
+		if slices.Contains(n.Mountpoints, path) {
+			return true
+		}
+		if treeHasMount(n.Children, path) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e mockStorageEnv) Dir(path string) dirState {
-	mounted := false
+	mounted := treeHasMount(e.tree, path)
 	for _, p := range e.pools {
 		if p.Mountpoint == path {
 			mounted = true
@@ -231,7 +290,7 @@ func (e mockStorageEnv) Dir(path string) dirState {
 	if mounted {
 		return dirState{Exists: true, IsDir: true, Mounted: true}
 	}
-	if path == snapRAIDContentDir || e.folders[path] {
+	if path == snapRAIDContentDir || e.folders[path] || (path == "/dev/disk/by-id" && len(e.byID) > 0) {
 		return dirState{Exists: true, IsDir: true}
 	}
 	if path == snapRAIDContentDir+"/snapraid.content" {
@@ -240,9 +299,9 @@ func (e mockStorageEnv) Dir(path string) dirState {
 	return dirState{}
 }
 
-func (e mockStorageEnv) HasTool(string) bool    { return true }
-func (e mockStorageEnv) Systemd() bool          { return true }
-func (e mockStorageEnv) MdadmConfPath() string  { return "/etc/mdadm/mdadm.conf" }
+func (e mockStorageEnv) HasTool(string) bool   { return true }
+func (e mockStorageEnv) Systemd() bool         { return true }
+func (e mockStorageEnv) MdadmConfPath() string { return "/etc/mdadm/mdadm.conf" }
 func (e mockStorageEnv) SnapRAIDSyncReady() error {
 	p, ok := e.pool("snapraid", "snapraid")
 	if !ok {
@@ -297,33 +356,96 @@ func (m *MockHost) ExecuteStoragePlan(_ context.Context, req domain.ExecutePlanR
 	return nil
 }
 
-func (m *MockHost) diskIndex(path string) int {
-	return slices.IndexFunc(m.disks, func(d domain.Disk) bool { return d.Path == path || d.ByID == path })
+func (m *MockHost) treeIndex(path string) int {
+	resolved := path
+	if target, ok := m.byID[path]; ok {
+		resolved = target
+	}
+	return slices.IndexFunc(m.tree, func(n blockDev) bool { return treeContainsPath(n, resolved) })
 }
 
 func (m *MockHost) poolIndex(kind, name string) int {
 	return slices.IndexFunc(m.pools, func(p domain.Pool) bool { return p.Kind == kind && p.Name == name })
 }
 
-// useDisk marks a disk part of a pool and returns it as a member.
-func (m *MockHost) useDisk(path, kind, pool string) domain.PoolMember {
-	i := m.diskIndex(path)
+// useDisk updates the mock block tree for a disk joining a pool and returns it
+// as a pool member.
+func (m *MockHost) useDisk(path, kind, pool, mp, fs string) domain.PoolMember {
+	i := m.treeIndex(path)
 	if i < 0 {
 		return domain.PoolMember{Name: filepath.Base(path), Path: path, State: "online"}
 	}
-	m.disks[i].Available = false
-	m.disks[i].InUseBy = kind + ":" + pool
-	p := m.disks[i].Path
-	if kind == "zfs" && m.disks[i].ByID != "" {
-		p = m.disks[i].ByID
+	d := &m.tree[i]
+	d.FSType = ""
+	d.Label = ""
+	d.Mountpoints = nil
+	d.Children = nil
+	if fs == "" {
+		fs = "ext4"
 	}
-	return domain.PoolMember{Name: m.disks[i].Name, Path: p, State: "online"}
+	switch kind {
+	case "zfs":
+		d.Children = []blockDev{
+			{Name: d.Name + "1", Path: d.Path + "1", Type: "part", FSType: "zfs_member", Label: pool},
+			{Name: d.Name + "9", Path: d.Path + "9", Type: "part"},
+		}
+		p := pickByID(d.Path, m.byID)
+		if p == "" {
+			p = d.Path
+		}
+		return domain.PoolMember{Name: d.Name, Path: p, State: "online"}
+	case "btrfs":
+		d.FSType = "btrfs"
+		d.Label = pool
+		if mp != "" {
+			d.Mountpoints = []string{mp}
+		}
+		return domain.PoolMember{Name: d.Name, Path: d.Path, State: "online"}
+	case "mdadm":
+		d.FSType = "linux_raid_member"
+		d.Label = pool
+		child := blockDev{Name: pool, Path: "/dev/" + pool, Type: "raid1", FSType: fs}
+		if mp != "" {
+			child.Mountpoints = []string{mp}
+		}
+		d.Children = []blockDev{child}
+		return domain.PoolMember{Name: d.Name, Path: d.Path, State: "online"}
+	case "lvm":
+		d.FSType = "LVM2_member"
+		child := blockDev{Name: "dm-0", Path: "/dev/mapper/" + pool + "-data", Type: "lvm", FSType: fs}
+		if mp != "" {
+			child.Mountpoints = []string{mp}
+		}
+		d.Children = []blockDev{child}
+		return domain.PoolMember{Name: d.Name, Path: d.Path, State: "online"}
+	default:
+		d.FSType = fs
+		if mp != "" {
+			d.Label = filepath.Base(mp)
+			d.Mountpoints = []string{mp}
+			return domain.PoolMember{Name: filepath.Base(mp), Path: mp, State: "online"}
+		}
+		return domain.PoolMember{Name: d.Name, Path: d.Path, State: "online"}
+	}
 }
 
 func (m *MockHost) freeDisk(path string) {
-	if i := m.diskIndex(path); i >= 0 {
-		m.disks[i].Available = true
-		m.disks[i].InUseBy = ""
+	if i := m.treeIndex(path); i >= 0 {
+		m.tree[i].FSType = ""
+		m.tree[i].Label = ""
+		m.tree[i].Mountpoints = nil
+		m.tree[i].Children = nil
+	}
+}
+
+func (m *MockHost) freeDiskAtMount(mp string) {
+	for i := range m.tree {
+		if treeHasMount([]blockDev{m.tree[i]}, mp) {
+			m.tree[i].FSType = ""
+			m.tree[i].Label = ""
+			m.tree[i].Mountpoints = nil
+			m.tree[i].Children = nil
+		}
 	}
 }
 
@@ -331,55 +453,138 @@ func (m *MockHost) freeDisk(path string) {
 // machine.
 func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.StoragePlan) {
 	pi := m.poolIndex(req.Kind, req.Pool)
+	fs := req.Filesystem
+	if fs == "" {
+		fs = "ext4"
+	}
 	switch req.Action {
 	case "wipe_disk":
 		m.freeDisk(req.Devices[0])
 	case "create_pool":
 		layout := req.Layout
 		if layout == "" {
-			layout = domain.StorageLayouts(req.Action, req.Kind)[0]
+			if l := domain.StorageLayouts(req.Action, req.Kind); len(l) > 0 {
+				layout = l[0]
+			}
 		}
 		var mp string
 		if n := len(plan.Mountpoints); n > 0 {
 			mp = plan.Mountpoints[n-1]
 		}
-		pool := domain.Pool{Kind: req.Kind, Name: req.Pool, State: "online", Mountpoint: mp, Layout: layout, CanScrub: req.Kind != "lvm", CanModify: true}
 		if req.Kind == "snapraid" {
-			pool.Kind, pool.Layout, pool.CanScrub = "mergerfs", fmt.Sprintf("union (%d branches)", len(req.Devices)), false
-		}
-		for _, d := range req.Devices {
-			if i := m.diskIndex(d); i >= 0 {
-				pool.SizeBytes += m.disks[i].SizeBytes
+			mfs := domain.Pool{
+				Kind: "mergerfs", Name: req.Pool, State: "online", Mountpoint: mp,
+				Layout: fmt.Sprintf("union (%d branches)", len(req.Devices)), CanModify: true,
 			}
-			pool.Members = append(pool.Members, m.useDisk(d, req.Kind, req.Pool))
+			sr := domain.Pool{
+				Kind: "snapraid", Name: "snapraid", State: "online",
+				Layout:   fmt.Sprintf("%d-data / %d-parity", len(req.Devices), len(req.ParityDevices)),
+				CanScrub: true, CanSync: true,
+			}
+			for i, d := range req.Devices {
+				var dmp string
+				if i < len(plan.Mountpoints) {
+					dmp = plan.Mountpoints[i]
+				}
+				if idx := m.treeIndex(d); idx >= 0 {
+					mfs.SizeBytes += m.tree[idx].Size
+				}
+				mem := m.useDisk(d, "snapraid", req.Pool, dmp, fs)
+				mfs.Members = append(mfs.Members, mem)
+				sr.Members = append(sr.Members, domain.PoolMember{Name: fmt.Sprintf("d%d", i+1), Path: dmp, State: "online"})
+			}
+			for j, d := range req.ParityDevices {
+				var pmp string
+				if idx := len(req.Devices) + j; idx < len(plan.Mountpoints) {
+					pmp = plan.Mountpoints[idx]
+				}
+				m.useDisk(d, "snapraid", req.Pool, pmp, fs)
+				key := "parity"
+				if j > 0 {
+					key = fmt.Sprintf("%d-parity", j+1)
+				}
+				sr.Members = append(sr.Members, domain.PoolMember{Name: key, Path: pmp + "/snapraid." + key, State: "online"})
+			}
+			mfs.FreeBytes = mfs.SizeBytes
+			m.pools = append(m.pools, mfs, sr)
+			return
 		}
-		for _, d := range req.ParityDevices {
-			m.useDisk(d, req.Kind, req.Pool)
+		pool := domain.Pool{Kind: req.Kind, Name: req.Pool, State: "online", Mountpoint: mp, Layout: layout, CanScrub: req.Kind != "lvm", CanModify: true}
+		for _, d := range req.Devices {
+			if i := m.treeIndex(d); i >= 0 {
+				pool.SizeBytes += m.tree[i].Size
+			}
+			pool.Members = append(pool.Members, m.useDisk(d, req.Kind, req.Pool, mp, fs))
 		}
 		pool.FreeBytes = pool.SizeBytes
 		m.pools = append(m.pools, pool)
 	case "add_disk", "attach_disk":
+		if req.Kind == "snapraid" || req.Kind == "mergerfs" {
+			var mp string
+			if len(plan.Mountpoints) > 0 {
+				mp = plan.Mountpoints[0]
+			}
+			var addedSize int64
+			if idx := m.treeIndex(req.Devices[0]); idx >= 0 {
+				addedSize = m.tree[idx].Size
+			}
+			mem := m.useDisk(req.Devices[0], req.Kind, req.Pool, mp, fs)
+			if req.Kind == "snapraid" {
+				if pi >= 0 {
+					m.pools[pi].Members = append(m.pools[pi].Members, domain.PoolMember{Name: filepath.Base(mp), Path: mp, State: "online"})
+				}
+				for i := range m.pools {
+					if m.pools[i].Kind == "mergerfs" {
+						m.pools[i].Members = append(m.pools[i].Members, mem)
+						m.pools[i].SizeBytes += addedSize
+						m.pools[i].FreeBytes += addedSize
+						m.pools[i].Layout = fmt.Sprintf("union (%d branches)", len(m.pools[i].Members))
+					}
+				}
+				return
+			}
+			if pi >= 0 {
+				m.pools[pi].Members = append(m.pools[pi].Members, mem)
+				m.pools[pi].SizeBytes += addedSize
+				m.pools[pi].FreeBytes += addedSize
+				m.pools[pi].Layout = fmt.Sprintf("union (%d branches)", len(m.pools[pi].Members))
+			}
+			return
+		}
 		if pi >= 0 {
 			for _, d := range req.Devices {
-				m.pools[pi].Members = append(m.pools[pi].Members, m.useDisk(d, req.Kind, req.Pool))
-				if i := m.diskIndex(d); i >= 0 {
-					m.pools[pi].SizeBytes += m.disks[i].SizeBytes
-					m.pools[pi].FreeBytes += m.disks[i].SizeBytes
+				var addedSize int64
+				if i := m.treeIndex(d); i >= 0 {
+					addedSize = m.tree[i].Size
 				}
+				m.pools[pi].Members = append(m.pools[pi].Members, m.useDisk(d, req.Kind, req.Pool, m.pools[pi].Mountpoint, fs))
+				m.pools[pi].SizeBytes += addedSize
+				m.pools[pi].FreeBytes += addedSize
 			}
 		}
 	case "replace_disk":
+		if req.Kind == "snapraid" {
+			if len(plan.Mountpoints) > 0 {
+				mp := plan.Mountpoints[0]
+				m.freeDiskAtMount(mp)
+				m.useDisk(req.Devices[0], req.Kind, req.Pool, mp, fs)
+			}
+			return
+		}
 		if pi >= 0 {
 			for j, mem := range m.pools[pi].Members {
 				if mem.Path == req.TargetMember || mem.Name == req.TargetMember {
 					m.freeDisk(mem.Path)
-					m.pools[pi].Members[j] = m.useDisk(req.Devices[0], req.Kind, req.Pool)
+					m.pools[pi].Members[j] = m.useDisk(req.Devices[0], req.Kind, req.Pool, m.pools[pi].Mountpoint, fs)
 				}
 			}
 		}
 	case "remove_disk":
 		if pi >= 0 {
 			m.pools[pi].Members = slices.DeleteFunc(m.pools[pi].Members, func(p domain.PoolMember) bool { return p.Path == req.TargetMember })
+			if m.pools[pi].Kind == "mergerfs" {
+				m.pools[pi].Layout = fmt.Sprintf("union (%d branches)", len(m.pools[pi].Members))
+			}
 		}
 	case "destroy_pool", "export_pool":
 		if pi < 0 {
@@ -391,8 +596,10 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 			m.storage.exported = append(m.storage.exported, p)
 			return
 		}
-		for _, mem := range p.Members {
-			m.freeDisk(mem.Path)
+		if p.Kind != "mergerfs" {
+			for _, mem := range p.Members {
+				m.freeDisk(mem.Path)
+			}
 		}
 	case "import_pool":
 		for i, p := range m.storage.exported {

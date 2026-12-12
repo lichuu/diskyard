@@ -13,7 +13,7 @@ import (
 // fakeEnv is a machine for planning tests: blank 1 TB disks sdb..sdf (and a
 // 2 TB sdz), a system disk sda, and disks in various kinds of use.
 type fakeEnv struct {
-	disks    map[string]blockDevice
+	disks    map[string]blockDev
 	zfsMem   map[string]string
 	zfs      map[string]zfsPoolInfo
 	md       map[string]mdArrayInfo
@@ -31,38 +31,38 @@ const tb = int64(1_000_204_886_016)
 
 func newFakeEnv() *fakeEnv {
 	e := &fakeEnv{
-		disks: map[string]blockDevice{}, zfsMem: map[string]string{}, zfs: map[string]zfsPoolInfo{},
+		disks: map[string]blockDev{}, zfsMem: map[string]string{}, zfs: map[string]zfsPoolInfo{},
 		md: map[string]mdArrayInfo{}, btrfs: map[string]btrfsInfo{}, vgs: map[string]vgInfo{},
 		files: map[string]string{}, dirs: map[string]dirState{}, missing: map[string]bool{}, examine: map[string]string{},
 	}
 	for _, n := range []string{"sdb", "sdc", "sdd", "sde", "sdf"} {
-		e.disks[n] = blockDevice{Path: "/dev/" + n, Name: n, Type: "disk", Size: tb, ByID: "/dev/disk/by-id/ata-NEW_" + n}
+		e.disks[n] = blockDev{Path: "/dev/" + n, Name: n, Type: "disk", Size: tb, ByID: "/dev/disk/by-id/ata-NEW_" + n}
 	}
-	e.disks["sdz"] = blockDevice{Path: "/dev/sdz", Name: "sdz", Type: "disk", Size: 2 * tb, ByID: "/dev/disk/by-id/ata-BIG_sdz"}
-	e.disks["sda"] = blockDevice{Path: "/dev/sda", Name: "sda", Type: "disk", Size: tb, Children: []blockDevice{
+	e.disks["sdz"] = blockDev{Path: "/dev/sdz", Name: "sdz", Type: "disk", Size: 2 * tb, ByID: "/dev/disk/by-id/ata-BIG_sdz"}
+	e.disks["sda"] = blockDev{Path: "/dev/sda", Name: "sda", Type: "disk", Size: tb, Children: []blockDev{
 		{Path: "/dev/sda1", Name: "sda1", Type: "part", FSType: "vfat", Mountpoints: []string{"/boot/efi"}},
 		{Path: "/dev/sda2", Name: "sda2", Type: "part", FSType: "ext4", Mountpoints: []string{"/"}},
 		{Path: "/dev/sda3", Name: "sda3", Type: "part", FSType: "swap", Mountpoints: []string{"[SWAP]"}},
 	}}
-	e.disks["sdg"] = blockDevice{Path: "/dev/sdg", Name: "sdg", Type: "disk", Size: tb, FSType: "ext4"}
-	e.disks["sdh"] = blockDevice{Path: "/dev/sdh", Name: "sdh", Type: "disk", Size: tb, Children: []blockDevice{{Path: "/dev/sdh1", Name: "sdh1", Type: "part", FSType: "zfs_member"}}}
+	e.disks["sdg"] = blockDev{Path: "/dev/sdg", Name: "sdg", Type: "disk", Size: tb, FSType: "ext4"}
+	e.disks["sdh"] = blockDev{Path: "/dev/sdh", Name: "sdh", Type: "disk", Size: tb, Children: []blockDev{{Path: "/dev/sdh1", Name: "sdh1", Type: "part", FSType: "zfs_member"}}}
 	e.zfsMem["sdh1"] = "tank"
-	e.disks["sdi"] = blockDevice{Path: "/dev/sdi", Name: "sdi", Type: "disk", Size: tb, FSType: "ext4", Mountpoints: []string{"/mnt/usb"}}
-	e.disks["sdk"] = blockDevice{Path: "/dev/sdk", Name: "sdk", Type: "disk", Size: tb, FSType: "linux_raid_member", Children: []blockDevice{{Path: "/dev/md0", Name: "md0", Type: "raid1"}}}
-	e.disks["sdm"] = blockDevice{Path: "/dev/sdm", Name: "sdm", Type: "disk", Size: tb, Children: []blockDevice{{Path: "/dev/sdm1", Name: "sdm1", Type: "part", FSType: "linux_raid_member"}}}
-	e.disks["sdm1"] = blockDevice{Path: "/dev/sdm1", Name: "sdm1", Type: "part", Size: tb, FSType: "linux_raid_member"}
-	e.disks["zram0"] = blockDevice{Path: "/dev/zram0", Name: "zram0", Type: "disk", Size: tb}
-	e.disks["sdb1"] = blockDevice{Path: "/dev/sdb1", Name: "sdb1", Type: "part", Size: tb}
+	e.disks["sdi"] = blockDev{Path: "/dev/sdi", Name: "sdi", Type: "disk", Size: tb, FSType: "ext4", Mountpoints: []string{"/mnt/usb"}}
+	e.disks["sdk"] = blockDev{Path: "/dev/sdk", Name: "sdk", Type: "disk", Size: tb, FSType: "linux_raid_member", Children: []blockDev{{Path: "/dev/md0", Name: "md0", Type: "raid1"}}}
+	e.disks["sdm"] = blockDev{Path: "/dev/sdm", Name: "sdm", Type: "disk", Size: tb, Children: []blockDev{{Path: "/dev/sdm1", Name: "sdm1", Type: "part", FSType: "linux_raid_member"}}}
+	e.disks["sdm1"] = blockDev{Path: "/dev/sdm1", Name: "sdm1", Type: "part", Size: tb, FSType: "linux_raid_member"}
+	e.disks["zram0"] = blockDev{Path: "/dev/zram0", Name: "zram0", Type: "disk", Size: tb}
+	e.disks["sdb1"] = blockDev{Path: "/dev/sdb1", Name: "sdb1", Type: "part", Size: tb}
 	return e
 }
 
-func (e *fakeEnv) Disk(path string) (blockDevice, error) {
+func (e *fakeEnv) Disk(path string) (blockDev, error) {
 	for _, d := range e.disks {
 		if d.Path == path || (d.ByID != "" && d.ByID == path) {
 			return d, nil
 		}
 	}
-	return blockDevice{}, errors.New("no such device")
+	return blockDev{}, errors.New("no such device")
 }
 func (e *fakeEnv) ZFSMembers() map[string]string { return e.zfsMem }
 func (e *fakeEnv) ZFSPool(n string) (zfsPoolInfo, bool) {
@@ -83,13 +83,13 @@ func (e *fakeEnv) VG(n string) (vgInfo, bool) {
 	v, ok := e.vgs[n]
 	return v, ok
 }
-func (e *fakeEnv) MergerFS() []mergerFSMount   { return e.mergerfs }
-func (e *fakeEnv) ReadFile(p string) string     { return e.files[p] }
-func (e *fakeEnv) Dir(p string) dirState        { return e.dirs[p] }
-func (e *fakeEnv) HasTool(t string) bool        { return !e.missing[t] }
-func (e *fakeEnv) Systemd() bool                { return true }
-func (e *fakeEnv) MdadmConfPath() string        { return "/etc/mdadm/mdadm.conf" }
-func (e *fakeEnv) SnapRAIDSyncReady() error     { return nil }
+func (e *fakeEnv) MergerFS() []mergerFSMount { return e.mergerfs }
+func (e *fakeEnv) ReadFile(p string) string  { return e.files[p] }
+func (e *fakeEnv) Dir(p string) dirState     { return e.dirs[p] }
+func (e *fakeEnv) HasTool(t string) bool     { return !e.missing[t] }
+func (e *fakeEnv) Systemd() bool             { return true }
+func (e *fakeEnv) MdadmConfPath() string     { return "/etc/mdadm/mdadm.conf" }
+func (e *fakeEnv) SnapRAIDSyncReady() error  { return nil }
 
 func plan(t *testing.T, env storageEnv, req domain.StorageOpRequest) (domain.StoragePlan, error) {
 	t.Helper()
@@ -235,6 +235,7 @@ vgcreate vg1 /dev/disk/by-id/ata-NEW_sdb
 lvcreate --wipesignatures n -l 100%FREE -n data vg1
 wipefs -a /dev/vg1/data
 mkfs.xfs -q -m uuid=11111111-1111-4111-8111-111111111111 /dev/vg1/data
+udevadm trigger --action=change --settle /dev/vg1/data
 mkdir /mnt/vg1:
 append /etc/fstab: UUID=11111111-1111-4111-8111-111111111111 /mnt/vg1 xfs defaults,nofail 0 2
 systemctl daemon-reload
@@ -335,7 +336,7 @@ func TestStoragePlansExpireAndAreCheckedAgain(t *testing.T) {
 func TestWipeDiskAlsoWipesPartitions(t *testing.T) {
 	t.Parallel()
 	env := newFakeEnv()
-	env.disks["sdm"] = blockDevice{Path: "/dev/sdm", Name: "sdm", Type: "disk", Size: tb, ByID: "/dev/disk/by-id/ata-OLD", Children: []blockDevice{
+	env.disks["sdm"] = blockDev{Path: "/dev/sdm", Name: "sdm", Type: "disk", Size: tb, ByID: "/dev/disk/by-id/ata-OLD", Children: []blockDev{
 		{Path: "/dev/sdm1", Name: "sdm1", Type: "part", FSType: "zfs_member"}, {Path: "/dev/sdm9", Name: "sdm9", Type: "part"}}}
 	p := mustPlan(t, env, domain.StorageOpRequest{Action: "wipe_disk", Kind: "disk", Devices: []string{"/dev/sdm"}})
 	wantScript(t, p, `
@@ -352,7 +353,7 @@ func TestAddAttachReplaceActions(t *testing.T) {
 	env.zfs["tank"] = zfsPoolInfo{Mountpoint: "/mnt/tank", Members: []domain.PoolMember{{Name: "ata-OLD-part1", Path: "/dev/disk/by-id/ata-OLD-part1", State: "online"}}}
 	env.md["md0"] = mdArrayInfo{Dev: "/dev/md0", Level: "raid5", RaidDisks: 3, ComponentSize: tb / 2, UUID: "aa:bb:cc:dd",
 		Members: []mdMember{{Dev: "/dev/sdq", State: "in_sync"}, {Dev: "/dev/sdr", State: "in_sync"}, {Dev: "/dev/sds", State: "faulty"}}}
-	env.disks["md0"] = blockDevice{Path: "/dev/md0", Name: "md0", Type: "raid5", FSType: "ext4", Mountpoints: []string{"/srv/md"}}
+	env.disks["md0"] = blockDev{Path: "/dev/md0", Name: "md0", Type: "raid5", FSType: "ext4", Mountpoints: []string{"/srv/md"}}
 
 	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "attach_disk", Kind: "zfs", Pool: "tank", TargetMember: "ata-OLD-part1", Devices: []string{"/dev/sdb"}}),
 		`zpool attach tank /dev/disk/by-id/ata-OLD-part1 /dev/disk/by-id/ata-NEW_sdb`)
@@ -445,7 +446,7 @@ systemctl start srv-pool.mount`)
 	for _, d := range []string{"/mnt/disk2", "/mnt/disk3", "/mnt/parity1"} {
 		env.dirs[d] = dirState{Exists: true, IsDir: true, Mounted: true}
 	}
-	env.disks["sdb"] = blockDevice{Path: "/dev/sdb", Name: "sdb", Type: "disk", Size: tb, FSType: "ext4", Mountpoints: []string{"/mnt/disk2"}}
+	env.disks["sdb"] = blockDev{Path: "/dev/sdb", Name: "sdb", Type: "disk", Size: tb, FSType: "ext4", Mountpoints: []string{"/mnt/disk2"}}
 
 	wantScript(t, mustPlan(t, env, domain.StorageOpRequest{Action: "add_disk", Kind: "snapraid", Pool: "snapraid", Devices: []string{"/dev/sdd"}}), `
 mkfs.ext4 -q -U 11111111-1111-4111-8111-111111111111 /dev/disk/by-id/ata-NEW_sdd
@@ -529,7 +530,7 @@ func TestDestroyExportImport(t *testing.T) {
 	env.files[fstabPath] = "UUID=f1 /srv/md ext4 defaults,nofail 0 2\nUUID=f2 /srv/data btrfs defaults,nofail 0 0\n"
 	env.files["/etc/mdadm/mdadm.conf"] = "HOMEHOST <system>\nARRAY /dev/md0 metadata=1.2 UUID=aa:bb:cc:dd\n"
 	env.md["md0"] = mdArrayInfo{Dev: "/dev/md0", Level: "raid1", UUID: "aa:bb:cc:dd", Members: []mdMember{{Dev: "/dev/sdq", State: "in_sync"}, {Dev: "/dev/sdr", State: "in_sync"}}}
-	env.disks["md0"] = blockDevice{Path: "/dev/md0", Name: "md0", Type: "raid1", FSType: "ext4", UUID: "f1", Mountpoints: []string{"/srv/md"}}
+	env.disks["md0"] = blockDev{Path: "/dev/md0", Name: "md0", Type: "raid1", FSType: "ext4", UUID: "f1", Mountpoints: []string{"/srv/md"}}
 	p := mustPlan(t, env, domain.StorageOpRequest{Action: "destroy_pool", Kind: "mdadm", Pool: "md0"})
 	wantScript(t, p, `
 systemctl stop srv-md.mount

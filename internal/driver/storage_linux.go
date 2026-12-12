@@ -2,7 +2,6 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +19,7 @@ import (
 )
 
 func init() {
-	for _, t := range []string{"mkfs.ext4", "mkfs.xfs", "update-initramfs", "lvextend", "vgremove", "pvremove", "resize2fs", "xfs_growfs"} {
+	for _, t := range []string{"udevadm", "mkfs.ext4", "mkfs.xfs", "update-initramfs", "lvextend", "vgremove", "pvremove", "resize2fs", "xfs_growfs"} {
 		allowedTools[t] = true
 	}
 }
@@ -30,39 +29,32 @@ type linuxStorageEnv struct {
 	ctx context.Context
 }
 
-func (e linuxStorageEnv) Disk(path string) (blockDevice, error) {
+func (e linuxStorageEnv) Disk(path string) (blockDev, error) {
 	if !domain.DevPathRe.MatchString(path) {
-		return blockDevice{}, fmt.Errorf("invalid device path %q", path)
+		return blockDev{}, fmt.Errorf("invalid device path %q", path)
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return blockDevice{}, errors.New("no such device")
+		return blockDev{}, errors.New("no such device")
 	}
 	if !strings.HasPrefix(real, "/dev/") {
-		return blockDevice{}, errors.New("not a device")
+		return blockDev{}, errors.New("not a device")
 	}
-	out, stderr, code, err := runTool(e.ctx, "lsblk", []string{"-J", "-b", "-o", "PATH,NAME,TYPE,SIZE,FSTYPE,UUID,MOUNTPOINTS,SERIAL", real}, "")
+	out, stderr, code, err := runTool(e.ctx, "lsblk", []string{"-J", "-b", "-o", "PATH,NAME,TYPE,SIZE,RO,FSTYPE,UUID,MOUNTPOINTS,SERIAL", real}, "")
 	if err != nil || code != 0 {
-		return blockDevice{}, fmt.Errorf("lsblk: %s %v", strings.TrimSpace(stderr), err)
+		outOld, _, codeOld, errOld := runTool(e.ctx, "lsblk", []string{"-J", "-b", "-o", "PATH,NAME,TYPE,SIZE,RO,FSTYPE,UUID,MOUNTPOINT,SERIAL", real}, "")
+		if errOld != nil || codeOld != 0 {
+			return blockDev{}, fmt.Errorf("lsblk: %s %v", strings.TrimSpace(stderr), err)
+		}
+		out = outOld
 	}
 	devs, err := parseLsblkTree(out)
 	if err != nil || len(devs) != 1 {
-		return blockDevice{}, fmt.Errorf("lsblk gave no single device for %s", real)
+		return blockDev{}, fmt.Errorf("lsblk gave no single device for %s", real)
 	}
 	d := devs[0]
 	d.ByID = diskByID(d.Path)
 	return d, nil
-}
-
-// parseLsblkTree reads `lsblk -J -b` output.
-func parseLsblkTree(out string) ([]blockDevice, error) {
-	var parsed struct {
-		Blockdevices []blockDevice `json:"blockdevices"`
-	}
-	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
-		return nil, err
-	}
-	return parsed.Blockdevices, nil
 }
 
 // diskByIDRank orders /dev/disk/by-id names: those that carry the model and

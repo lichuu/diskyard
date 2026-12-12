@@ -21,25 +21,9 @@ import (
 // storageEnv and refuses anything unsafe. LinuxHost reads the real machine;
 // MockHost answers from its in-memory inventory.
 
-// blockDevice is one node of `lsblk -J -b`: a disk with everything stacked on
-// it (partitions, md arrays, LVM volumes, ...) as Children.
-type blockDevice struct {
-	Path        string        `json:"path"`
-	Name        string        `json:"name"`
-	Type        string        `json:"type"`
-	Size        int64         `json:"size"`
-	FSType      string        `json:"fstype"`
-	UUID        string        `json:"uuid"`
-	Mountpoints []string      `json:"mountpoints"`
-	Serial      string        `json:"serial"`
-	Children    []blockDevice `json:"children"`
-	// ByID is the /dev/disk/by-id link of the disk, "" when there is none.
-	ByID string `json:"-"`
-}
-
 // stablePath is the name a plan gives the disk: its /dev/disk/by-id link,
 // which stays the same when the kernel names disks in another order.
-func (d blockDevice) stablePath() string {
+func (d blockDev) stablePath() string {
 	if d.ByID != "" {
 		return d.ByID
 	}
@@ -92,7 +76,7 @@ type dirState struct {
 type storageEnv interface {
 	// Disk returns the block device at path (symlinks resolved) with
 	// everything built on it. It fails when there is no such device.
-	Disk(path string) (blockDevice, error)
+	Disk(path string) (blockDev, error)
 	// ZFSMembers names every disk and partition (kernel names) in an
 	// imported ZFS pool, with the pool.
 	ZFSMembers() map[string]string
@@ -325,11 +309,11 @@ func (b *planBuilder) need(tools ...string) error {
 // inUse says why a disk can't be touched at all: it, or something built on
 // it, is mounted, swap, part of a running array or volume group, or in an
 // imported ZFS pool. "" when nothing uses it.
-func (b *planBuilder) inUse(d blockDevice) string {
+func (b *planBuilder) inUse(d blockDev) string {
 	zfs := b.env.ZFSMembers()
 	var why string
-	var walk func(n blockDevice, top bool)
-	walk = func(n blockDevice, top bool) {
+	var walk func(n blockDev, top bool)
+	walk = func(n blockDev, top bool) {
 		if why != "" {
 			return
 		}
@@ -365,17 +349,23 @@ func (b *planBuilder) inUse(d blockDevice) string {
 
 // disk looks up a device the request names, and refuses anything that is
 // not a whole physical disk or that this plan already uses.
-func (b *planBuilder) disk(path string) (blockDevice, error) {
+func (b *planBuilder) disk(path string) (blockDev, error) {
 	d, err := b.env.Disk(path)
 	if err != nil {
-		return blockDevice{}, fmt.Errorf("%s: %w", path, err)
+		return blockDev{}, fmt.Errorf("%s: %w", path, err)
 	}
 	whole := d.Type == "disk" || (loopDisksAllowed && d.Type == "loop")
 	if !whole || (virtualDiskRe.MatchString(d.Name) && !(loopDisksAllowed && d.Type == "loop")) {
-		return blockDevice{}, fmt.Errorf("%s is not a whole physical disk (%s %s)", path, d.Type, d.Name)
+		return blockDev{}, fmt.Errorf("%s is not a whole physical disk (%s %s)", path, d.Type, d.Name)
+	}
+	if d.Size <= 0 {
+		return blockDev{}, fmt.Errorf("%s has no media (size 0)", path)
+	}
+	if d.RO {
+		return blockDev{}, fmt.Errorf("%s is read-only", path)
 	}
 	if slices.Contains(b.claimed, d.Name) {
-		return blockDevice{}, fmt.Errorf("%s is named twice", path)
+		return blockDev{}, fmt.Errorf("%s is named twice", path)
 	}
 	b.claimed = append(b.claimed, d.Name)
 	return d, nil
@@ -384,7 +374,7 @@ func (b *planBuilder) disk(path string) (blockDevice, error) {
 // newDisk is a disk that may join a pool: whole, used by nothing and blank.
 // Diskyard never forces a tool past its own check that a disk holds data: a
 // disk with old signatures must be wiped first, with its own plan.
-func (b *planBuilder) newDisk(path string) (blockDevice, error) {
+func (b *planBuilder) newDisk(path string) (blockDev, error) {
 	d, err := b.disk(path)
 	if err != nil {
 		return d, err
@@ -401,8 +391,8 @@ func (b *planBuilder) newDisk(path string) (blockDevice, error) {
 	return d, nil
 }
 
-func (b *planBuilder) newDisks(paths []string) ([]blockDevice, error) {
-	out := make([]blockDevice, 0, len(paths))
+func (b *planBuilder) newDisks(paths []string) ([]blockDev, error) {
+	out := make([]blockDev, 0, len(paths))
 	for _, p := range paths {
 		d, err := b.newDisk(p)
 		if err != nil {
@@ -413,7 +403,7 @@ func (b *planBuilder) newDisks(paths []string) ([]blockDevice, error) {
 	return out, nil
 }
 
-func stablePaths(ds []blockDevice) []string {
+func stablePaths(ds []blockDev) []string {
 	out := make([]string, len(ds))
 	for i, d := range ds {
 		out[i] = d.stablePath()
@@ -682,7 +672,7 @@ func (b *planBuilder) createZFS() error {
 	return nil
 }
 
-func (b *planBuilder) byIDWarning(disks []blockDevice) {
+func (b *planBuilder) byIDWarning(disks []blockDev) {
 	for _, d := range disks {
 		if d.ByID == "" {
 			b.warn("%s has no /dev/disk/by-id name; it is used by its kernel name, which can change between boots.", d.Path)
@@ -791,6 +781,11 @@ func mdConfLine(conf, dev, uuid string) string {
 }
 
 func (b *planBuilder) createLVM() error {
+	if b.env.Systemd() {
+		if err := b.need("udevadm"); err != nil {
+			return err
+		}
+	}
 	r := b.req
 	if err := b.need("pvcreate", "vgcreate", "lvcreate", "mkfs."+r.Filesystem, "mount"); err != nil {
 		return err
@@ -814,6 +809,11 @@ func (b *planBuilder) createLVM() error {
 	b.run("Create one logical volume over all of it", "lvcreate", "--wipesignatures", "n", "-l", "100%FREE", "-n", "data", r.Pool)
 	b.run("Erase anything left inside the new volume", "wipefs", "-a", lv)
 	line := b.mkfs(lv, r.Filesystem, b.ids.uuid(), mp, false)
+	// Device mapper may still advertise the pre-format volume. Systemd
+	// waits for the new filesystem UUID before starting the mount.
+	if b.env.Systemd() {
+		b.run("Publish the new filesystem UUID", "udevadm", "trigger", "--action=change", "--settle", lv)
+	}
 	b.persistMounts([]string{line}, []string{mp})
 	if len(disks) > 1 {
 		b.warn("A linear volume group keeps one copy of your data: a failed disk loses the volume.")
@@ -1058,7 +1058,7 @@ func (b *planBuilder) addMD() error {
 	return nil
 }
 
-func firstMount(d blockDevice) string {
+func firstMount(d blockDev) string {
 	for _, mp := range d.Mountpoints {
 		if strings.HasPrefix(mp, "/") {
 			return mp
@@ -1198,7 +1198,7 @@ func (b *planBuilder) attach() error {
 		b.plan.Summary = fmt.Sprintf("Mirror %s in ZFS pool %s onto %s", target, r.Pool, d.stablePath())
 	}
 	b.run("Attach the disk", "zpool", "attach", r.Pool, target, d.stablePath())
-	b.byIDWarning([]blockDevice{d})
+	b.byIDWarning([]blockDev{d})
 	return nil
 }
 
@@ -1248,7 +1248,7 @@ func (b *planBuilder) replace() error {
 		b.plan.Summary = fmt.Sprintf("Replace %s in ZFS pool %s with %s", target, r.Pool, d.stablePath())
 		b.warn("Replacement disk %s will be overwritten with resilvered data.", d.Path)
 		b.run("Replace the member; ZFS resilvers onto the new disk", "zpool", "replace", r.Pool, target, d.stablePath())
-		b.byIDWarning([]blockDevice{d})
+		b.byIDWarning([]blockDev{d})
 		return nil
 	case "btrfs":
 		return b.replaceBtrfs()
@@ -1437,6 +1437,9 @@ func (b *planBuilder) readd() error {
 	}
 	if d.Type != "disk" && d.Type != "part" && !(loopDisksAllowed && d.Type == "loop") {
 		return fmt.Errorf("%s is not a disk or partition", d.Path)
+	}
+	if d.RO {
+		return fmt.Errorf("%s is read-only", d.Path)
 	}
 	if why := b.inUse(d); why != "" {
 		return fmt.Errorf("%s can't be used: %s", d.Path, why)
@@ -1698,8 +1701,8 @@ func (b *planBuilder) inUseOther(dev, ownMount string) string {
 	if err != nil {
 		return ""
 	}
-	var walk func(n *blockDevice)
-	walk = func(n *blockDevice) {
+	var walk func(n *blockDev)
+	walk = func(n *blockDev) {
 		n.Mountpoints = slices.DeleteFunc(slices.Clone(n.Mountpoints), func(mp string) bool { return mp == ownMount })
 		for i := range n.Children {
 			walk(&n.Children[i])

@@ -24,6 +24,8 @@ import (
 // partitions and the devices built on them (RAID arrays, LVM volumes,
 // encrypted volumes).
 type blockDev struct {
+	UUID        string
+	ByID        string
 	Name        string
 	Path        string
 	Type        string // disk | part | raid1 | lvm | crypt | rom | loop | ...
@@ -74,6 +76,7 @@ func parseLsblkNodes(raws []json.RawMessage, depth int) []blockDev {
 			continue
 		}
 		d := blockDev{
+			UUID:   jsonText(f["uuid"]),
 			Name:   jsonText(f["name"]),
 			Path:   jsonText(f["path"]),
 			Type:   jsonText(f["type"]),
