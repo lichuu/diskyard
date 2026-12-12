@@ -116,11 +116,7 @@ func diskLabel(d domain.Disk) string {
 	}
 }
 
-var (
-	scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
-	// zpool status: "... on Sun Dec  8 00:24:01 2024".
-	zfsDateRe = regexp.MustCompile(`on (\w{3} \w{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})`)
-)
+var scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
 
 func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 	prefix := "pool:" + p.Kind + ":" + p.Name + ":"
@@ -157,7 +153,7 @@ func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 				g.add(prefix+"scrub-errors", "storage", "warning", fmt.Sprintf("The last scrub of %s found %d errors.", label, n))
 			}
 		}
-		if finished, ok := scrubFinished(scrub); ok && now.Sub(finished) > scrubStaleAfter {
+		if finished, ok := domain.ScrubFinished(scrub); ok && now.Sub(finished) > scrubStaleAfter {
 			g.add(prefix+"scrub-overdue", "storage", "warning", fmt.Sprintf("%s hasn't been scrubbed since %s. Start a scrub.", label, finished.Local().Format("2 Jan 2006")))
 		}
 	}
@@ -177,21 +173,6 @@ func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 			g.add(prefix+"space", "storage", level, fmt.Sprintf("%s is %.0f%% full (%s free).", label, pct, humanBytes(p.FreeBytes)))
 		}
 	}
-}
-
-// scrubFinished reads when a scrub finished from the driver's scrub text: an
-// RFC 3339 time, or zpool's "on Sun Dec  8 00:24:01 2024".
-func scrubFinished(s string) (time.Time, bool) {
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, true
-	}
-	if m := zfsDateRe.FindStringSubmatch(s); m != nil {
-		f := strings.Join(strings.Fields(m[1]), " ")
-		if t, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", f, time.Local); err == nil {
-			return t, true
-		}
-	}
-	return time.Time{}, false
 }
 
 func humanBytes(n int64) string {

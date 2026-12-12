@@ -14,6 +14,7 @@ import (
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
+	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 )
 
@@ -24,6 +25,10 @@ type Collector struct {
 	store *store.Store
 	host  driver.Host
 	mock  bool
+
+	// version and jobs are set by Attach; /metrics reports them.
+	version string
+	jobs    *jobs.Engine
 
 	readDiskstatsFn func() (string, error)
 	readNetDevFn    func() (string, error)
@@ -252,57 +257,6 @@ func (c *Collector) Query(ctx context.Context, rangeKey string) (domain.MetricsH
 		return domain.MetricsHistory{}, err
 	}
 	return domain.MetricsHistory{Range: rangeKey, Series: series}, nil
-}
-
-// RenderPrometheus renders standard Prometheus text exposition metrics for GET /metrics.
-func (c *Collector) RenderPrometheus(ctx context.Context) string {
-	var b strings.Builder
-	b.WriteString("# HELP diskyard_up Diskyard server availability.\n# TYPE diskyard_up gauge\ndiskyard_up 1\n")
-
-	c.mu.Lock()
-	snap := make(map[string]float64, len(c.lastSnap))
-	for k, v := range c.lastSnap {
-		snap[k] = v
-	}
-	c.mu.Unlock()
-	for k, v := range snap {
-		if strings.HasPrefix(k, "pool_used_pct:") {
-			continue
-		}
-		fmt.Fprintf(&b, "# TYPE diskyard_%s gauge\ndiskyard_%s %.2f\n", k, k, v)
-	}
-
-	if shares, err := c.store.ListShares(ctx); err == nil {
-		fmt.Fprintf(&b, "# TYPE diskyard_shares_total gauge\ndiskyard_shares_total %d\n", len(shares))
-	}
-	if alerts, err := c.store.ListAlerts(ctx, false); err == nil {
-		fmt.Fprintf(&b, "# TYPE diskyard_alerts_active gauge\ndiskyard_alerts_active %d\n", len(alerts))
-	}
-	if c.host == nil {
-		return b.String()
-	}
-	if stor, err := c.host.InspectStorage(ctx); err == nil {
-		fmt.Fprintf(&b, "# TYPE diskyard_disks_total gauge\ndiskyard_disks_total %d\n", len(stor.Disks))
-		fmt.Fprintf(&b, "# TYPE diskyard_pools_total gauge\ndiskyard_pools_total %d\n", len(stor.Pools))
-		for _, p := range stor.Pools {
-			healthy := 0
-			if p.State == "online" {
-				healthy = 1
-			}
-			fmt.Fprintf(&b, "diskyard_pool_healthy{kind=%q,pool=%q} %d\n", p.Kind, p.Name, healthy)
-			fmt.Fprintf(&b, "diskyard_pool_used_bytes{kind=%q,pool=%q} %d\n", p.Kind, p.Name, p.UsedBytes)
-			fmt.Fprintf(&b, "diskyard_pool_size_bytes{kind=%q,pool=%q} %d\n", p.Kind, p.Name, p.SizeBytes)
-			if p.SizeBytes > 0 {
-				fmt.Fprintf(&b, "diskyard_pool_used_pct{kind=%q,pool=%q} %.2f\n", p.Kind, p.Name, clampPct(100.0*float64(p.UsedBytes)/float64(p.SizeBytes)))
-			}
-		}
-		for _, d := range stor.Disks {
-			if d.TempC != nil {
-				fmt.Fprintf(&b, "diskyard_disk_temperature_celsius{disk=%q} %d\n", d.Name, *d.TempC)
-			}
-		}
-	}
-	return b.String()
 }
 
 func (c *Collector) readCPUPct() float64 {

@@ -73,6 +73,7 @@ func NewServer(st *store.Store, host driver.Host, authMgr *auth.Manager, jobEng 
 		Mode:          mode,
 		SecureCookies: secureCookies,
 	}
+	metricsCol.Attach(version, jobEng)
 	s.buildRouter()
 	s.MCP.API = s.LocalHandler
 	return s
