@@ -427,6 +427,13 @@ func (s *Server) handlePlanStorage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.Host.PlanStorageOp(r.Context(), req)
+	if err == nil && req.Action == "create_pool" && len(res.Mountpoints) > 0 {
+		// A new pool is mounted only where shares may be, by the agent's own
+		// policy, whatever the web process asked for.
+		if perr := s.checkMountInsidePolicy(res.Mountpoints[len(res.Mountpoints)-1]); perr != nil {
+			res, err = domain.StoragePlan{}, perr
+		}
+	}
 	writeRPCResp(w, res, err)
 }
 

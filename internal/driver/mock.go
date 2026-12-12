@@ -2,14 +2,11 @@ package driver
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -31,11 +28,11 @@ type MockHost struct {
 	byID         map[string]string
 	smart        map[string]mockSMART
 	pools        []domain.Pool
-	plans        map[string]domain.StoragePlan
 	lastSMB      string
 	lastNFS      string
 	includeAdded bool
 	extra        *mockExtra
+	storage      *mockStorage
 }
 
 // NewMock creates a realistic pre-seeded in-memory Linux file server.
@@ -105,7 +102,6 @@ func NewMock() *MockHost {
 				},
 			},
 		},
-		plans: make(map[string]domain.StoragePlan),
 	}
 }
 
@@ -320,84 +316,6 @@ func (m *MockHost) InspectStorage(_ context.Context) (domain.StorageReport, erro
 	}, nil
 }
 
-func (m *MockHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
-	if err := req.Validate(); err != nil {
-		return domain.StoragePlan{}, err
-	}
-	plan, err := BuildStoragePlan(req)
-	if err != nil {
-		return domain.StoragePlan{}, err
-	}
-	m.mu.Lock()
-	m.plans[plan.PlanID] = plan
-	m.mu.Unlock()
-	return plan, nil
-}
-
-func (m *MockHost) ExecuteStoragePlan(_ context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {
-	m.mu.Lock()
-	plan, ok := m.plans[req.PlanID]
-	if !ok {
-		m.mu.Unlock()
-		return errors.New("storage plan not found or expired")
-	}
-	if req.ConfirmPhrase != plan.ConfirmPhrase {
-		m.mu.Unlock()
-		return fmt.Errorf("confirmation phrase mismatch: type %q to proceed", plan.ConfirmPhrase)
-	}
-	delete(m.plans, req.PlanID)
-
-	for _, step := range plan.Steps {
-		if logOut != nil {
-			_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
-		}
-	}
-
-	// Reflect state change in mock inventory
-	switch plan.Action {
-	case "create_pool":
-		if len(plan.Steps) > 0 {
-			name := req.ConfirmPhrase
-			name = strings.TrimPrefix(name, "create ")
-			var members []domain.PoolMember
-			var total int64
-			disks, _ := mockDisks(m.tree, m.byID, m.smart, m.pools)
-			for _, d := range disks {
-				for _, step := range plan.Steps {
-					for _, a := range step.Args {
-						if a == d.Path || a == d.ByID {
-							// Pool membership is what marks the disk in use.
-							members = append(members, domain.PoolMember{Name: d.Name, Path: d.Path, State: "online"})
-							total += d.SizeBytes
-						}
-					}
-				}
-			}
-			m.pools = append(m.pools, domain.Pool{
-				Kind: plan.Kind, Name: name, State: "online", Mountpoint: "/mnt/" + name,
-				SizeBytes: total, FreeBytes: total, Layout: "mirror",
-				CanScrub: true, CanModify: true, Members: members,
-			})
-			m.folders["/mnt/"+name] = domain.FolderPerms{
-				Path: "/mnt/" + name, Owner: "root", Group: "users", Mode: "0755", ACLSupport: true,
-				ACL: []domain.ACLEntry{}, DefaultACL: []domain.ACLEntry{},
-			}
-		}
-	case "scrub_pool":
-		now := time.Now().UTC().Format(time.RFC3339)
-		for i := range m.pools {
-			if "scrub "+m.pools[i].Name == plan.ConfirmPhrase {
-				m.pools[i].LastScrub = now
-			}
-		}
-	}
-	m.mu.Unlock()
-	if logOut != nil {
-		_, _ = fmt.Fprintln(logOut, "✓ Storage plan completed successfully.")
-	}
-	return nil
-}
-
 func (m *MockHost) PruneRecycleBin(_ context.Context, roots []string, sharePath string, _ int) (int, error) {
 	if !inRoots(roots, sharePath) {
 		return 0, fmt.Errorf("%s is outside allowed share roots", sharePath)
@@ -514,175 +432,6 @@ func (m *MockHost) CheckSharePermConflicts(_ context.Context, roots []string, sh
 	}
 	return evaluateSharePermConflicts(sh, fp, mockGroups), nil
 }
-
-// BuildStoragePlan constructs a validated, deterministic Plan-Preview-Execute
-// sequence for ZFS, Btrfs, mdadm, LVM, and disk wipe operations.
-func BuildStoragePlan(req domain.StorageOpRequest) (domain.StoragePlan, error) {
-	idBytes := make([]byte, 8)
-	_, _ = rand.Read(idBytes)
-	plan := domain.StoragePlan{
-		PlanID:   hex.EncodeToString(idBytes),
-		Action:   req.Action,
-		Kind:     req.Kind,
-		Warnings: []string{},
-	}
-
-	switch req.Action {
-	case "wipe_disk":
-		dev := req.Devices[0]
-		plan.Destructive = true
-		plan.Summary = fmt.Sprintf("Wipe all filesystem and partition signatures on %s", dev)
-		plan.ConfirmPhrase = "wipe " + filepath.Base(dev)
-		plan.Warnings = append(plan.Warnings, "All existing data and partition tables on "+dev+" will be permanently destroyed.")
-		plan.Steps = []domain.StorageStep{
-			{Description: "Erase filesystem and partition signatures", Program: "wipefs", Args: []string{"-a", dev}},
-		}
-	case "scrub_pool":
-		plan.Destructive = false
-		plan.Summary = fmt.Sprintf("Start data integrity scrub on %s pool %s", req.Kind, req.Pool)
-		plan.ConfirmPhrase = "scrub " + req.Pool
-		switch req.Kind {
-		case "zfs":
-			plan.Steps = []domain.StorageStep{{Description: "Start ZFS scrub", Program: "zpool", Args: []string{"scrub", req.Pool}}}
-		case "btrfs":
-			mp := req.Mountpoint
-			if mp == "" {
-				mp = "/mnt/" + req.Pool
-			}
-			plan.Steps = []domain.StorageStep{{Description: "Start Btrfs scrub", Program: "btrfs", Args: []string{"scrub", "start", "-B", mp}}}
-		case "mdadm":
-			plan.Steps = []domain.StorageStep{{Description: "Trigger mdadm array check", Program: "mdadm", Args: []string{"--action=check", "/dev/" + req.Pool}}}
-		case "snapraid":
-			plan.Steps = []domain.StorageStep{{Description: "Scrub 10% of oldest SnapRAID blocks", Program: "snapraid", Args: []string{"scrub", "-p", "10", "-o", "10"}}}
-		default:
-			return domain.StoragePlan{}, fmt.Errorf("scrub not supported for %s", req.Kind)
-		}
-	case "sync_array":
-		plan.Destructive = false
-		plan.Summary = fmt.Sprintf("Sync SnapRAID parity for %s", req.Pool)
-		plan.ConfirmPhrase = "sync " + req.Pool
-		plan.Steps = []domain.StorageStep{{Description: "Synchronize SnapRAID parity with data disks", Program: "snapraid", Args: []string{"sync"}}}
-	case "create_pool":
-		plan.Destructive = true
-		plan.ConfirmPhrase = "create " + req.Pool
-		layout := req.Layout
-		if layout == "" {
-			layout = "mirror"
-		}
-		plan.Summary = fmt.Sprintf("Create %s pool %q (%s) across %d disk(s)", req.Kind, req.Pool, layout, len(req.Devices))
-		plan.Warnings = append(plan.Warnings, "Target disks will be formatted and all existing data on them erased.")
-		switch req.Kind {
-		case "zfs":
-			mp := req.Mountpoint
-			if mp == "" {
-				mp = "/mnt/" + req.Pool
-			}
-			args := []string{"create", "-o", "ashift=12", "-O", "compression=lz4", "-O", "acltype=posixacl", "-O", "xattr=sa", "-m", mp, req.Pool}
-			if layout != "single" {
-				args = append(args, layout)
-			}
-			args = append(args, req.Devices...)
-			plan.Steps = []domain.StorageStep{{Description: "Create ZFS pool with ashift=12, lz4, posixacl", Program: "zpool", Args: args}}
-		case "btrfs":
-			args := []string{"-f", "-L", req.Pool, "-d", layout, "-m", layout}
-			args = append(args, req.Devices...)
-			plan.Steps = []domain.StorageStep{{Description: "Format Btrfs filesystem", Program: "mkfs.btrfs", Args: args}}
-		case "mdadm":
-			level := "1"
-			if layout == "raid5" || layout == "raidz1" {
-				level = "5"
-			} else if layout == "raid6" || layout == "raidz2" {
-				level = "6"
-			}
-			// mdadm asks two questions on a terminal-less run and aborts; the user
-			// already confirmed the plan, so answer both here.
-			args := []string{"--create", "/dev/" + req.Pool, "--run", "--bitmap=internal", "--level=" + level, fmt.Sprintf("--raid-devices=%d", len(req.Devices))}
-			args = append(args, req.Devices...)
-			plan.Steps = []domain.StorageStep{{Description: "Create mdadm RAID array", Program: "mdadm", Args: args}}
-		case "lvm":
-			for _, dev := range req.Devices {
-				plan.Steps = append(plan.Steps, domain.StorageStep{Description: "Initialize LVM PV on " + dev, Program: "pvcreate", Args: []string{"-ff", "-y", dev}})
-			}
-			args := append([]string{req.Pool}, req.Devices...)
-			plan.Steps = append(plan.Steps, domain.StorageStep{Description: "Create LVM volume group", Program: "vgcreate", Args: args})
-		default:
-			return domain.StoragePlan{}, fmt.Errorf("create_pool unsupported for %s", req.Kind)
-		}
-	case "add_disk":
-		if len(req.Devices) == 0 {
-			return domain.StoragePlan{}, errors.New("add_disk requires at least one device")
-		}
-		plan.Destructive = true
-		plan.ConfirmPhrase = "add to " + req.Pool
-		plan.Summary = fmt.Sprintf("Add %d disk(s) to %s pool %s", len(req.Devices), req.Kind, req.Pool)
-		plan.Warnings = append(plan.Warnings, "Added disk(s) will be formatted and joined into "+req.Pool+".")
-		switch req.Kind {
-		case "zfs":
-			args := []string{"add", req.Pool}
-			if req.Layout != "" && req.Layout != "single" {
-				args = append(args, req.Layout)
-			}
-			args = append(args, req.Devices...)
-			plan.Steps = []domain.StorageStep{{Description: "Add vdev/disk to ZFS pool", Program: "zpool", Args: args}}
-		case "btrfs":
-			mp := req.Mountpoint
-			if mp == "" {
-				mp = "/mnt/" + req.Pool
-			}
-			args := append([]string{"device", "add", "-f"}, req.Devices...)
-			args = append(args, mp)
-			plan.Steps = []domain.StorageStep{{Description: "Add device to Btrfs filesystem", Program: "btrfs", Args: args}}
-		case "lvm":
-			for _, dev := range req.Devices {
-				plan.Steps = append(plan.Steps, domain.StorageStep{Description: "Initialize LVM PV on " + dev, Program: "pvcreate", Args: []string{"-ff", "-y", dev}})
-			}
-			args := append([]string{req.Pool}, req.Devices...)
-			plan.Steps = append(plan.Steps, domain.StorageStep{Description: "Extend LVM volume group", Program: "vgextend", Args: args})
-		default:
-			return domain.StoragePlan{}, fmt.Errorf("add_disk unsupported for %s", req.Kind)
-		}
-	case "replace_disk":
-		if req.TargetMember == "" || len(req.Devices) != 1 {
-			return domain.StoragePlan{}, errors.New("replace_disk requires targetMember and 1 replacement device")
-		}
-		plan.Destructive = true
-		plan.ConfirmPhrase = "replace " + req.TargetMember
-		plan.Summary = fmt.Sprintf("Replace member %s in %s pool %s with %s", req.TargetMember, req.Kind, req.Pool, req.Devices[0])
-		plan.Warnings = append(plan.Warnings, "Replacement disk "+req.Devices[0]+" will be overwritten with resilvered data.")
-		switch req.Kind {
-		case "zfs":
-			plan.Steps = []domain.StorageStep{{Description: "Replace ZFS pool member", Program: "zpool", Args: []string{"replace", "-f", req.Pool, req.TargetMember, req.Devices[0]}}}
-		case "btrfs":
-			// btrfs replace takes the source as a device path or, for a
-			// device that is gone, its numeric devid.
-			if !strings.HasPrefix(req.TargetMember, "/dev/") && !btrfsDevidNumRe.MatchString(req.TargetMember) {
-				return domain.StoragePlan{}, fmt.Errorf("btrfs replace needs the old device path or its devid, not %q", req.TargetMember)
-			}
-			mp := req.Mountpoint
-			if mp == "" {
-				mp = "/mnt/" + req.Pool
-			}
-			plan.Steps = []domain.StorageStep{{Description: "Replace Btrfs device", Program: "btrfs", Args: []string{"replace", "start", "-B", "-f", req.TargetMember, req.Devices[0], mp}}}
-		case "mdadm":
-			if !strings.HasPrefix(req.TargetMember, "/dev/") {
-				return domain.StoragePlan{}, fmt.Errorf("mdadm replace needs the old member's /dev path, not %q", req.TargetMember)
-			}
-			arr := "/dev/" + req.Pool
-			plan.Steps = []domain.StorageStep{
-				{Description: "Fail old member in mdadm array", Program: "mdadm", Args: []string{arr, "--fail", req.TargetMember}},
-				{Description: "Remove old member from mdadm array", Program: "mdadm", Args: []string{arr, "--remove", req.TargetMember}},
-				{Description: "Add replacement disk to mdadm array", Program: "mdadm", Args: []string{arr, "--add", req.Devices[0]}},
-			}
-		default:
-			return domain.StoragePlan{}, fmt.Errorf("replace_disk unsupported for %s", req.Kind)
-		}
-	default:
-		return domain.StoragePlan{}, fmt.Errorf("unsupported storage plan action %q", req.Action)
-	}
-	return plan, nil
-}
-
-var btrfsDevidNumRe = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
 func inRoots(roots []string, p string) bool {
 	clean := filepath.Clean(p)

@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"diskyard/internal/domain"
@@ -38,14 +37,13 @@ const managedUserComment = "diskyard share user"
 
 // LinuxHost executes privileged operations inside diskyardd (root host agent).
 type LinuxHost struct {
-	mu       sync.Mutex
-	plans    map[string]domain.StoragePlan
-	inv      inventoryCache
+	plans *storagePlans
+	inv inventoryCache
 	snapraid snapRAIDStatusCache
 }
 
 func NewLinux() *LinuxHost {
-	return &LinuxHost{plans: make(map[string]domain.StoragePlan)}
+	return &LinuxHost{plans: newStoragePlans()}
 }
 
 func findTool(name string) string {
@@ -96,6 +94,10 @@ func runLongTool(ctx context.Context, tool string, args []string, logOut io.Writ
 	}
 	cmd := exec.CommandContext(ctx, p, args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	// Ask a cancelled tool to stop as it would on Ctrl-C (snapraid saves its
+	// progress, btrfs and zpool leave a clean state) before killing it.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 30 * time.Second
 	var out, errb bytes.Buffer
 	if logOut != nil {
 		cmd.Stdout = io.MultiWriter(&out, logOut)
@@ -591,107 +593,21 @@ func (h *LinuxHost) InspectStorage(ctx context.Context) (domain.StorageReport, e
 }
 
 func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
-	if err := req.Validate(); err != nil {
-		return domain.StoragePlan{}, err
-	}
-	if req.Action == "sync_array" && req.Kind == "snapraid" {
-		if err := preflightSnapRAIDSync(snapRAIDConfPath, findTool("snapraid") != "", isSeparateMount); err != nil {
-			return domain.StoragePlan{}, err
-		}
-	}
-	plan, err := BuildStoragePlan(req)
-	if err != nil {
-		return domain.StoragePlan{}, err
-	}
-	if req.Action == "wipe_disk" {
-		if out, _, code, err := runTool(ctx, "lsblk", []string{"-lnpo", "PATH,TYPE", req.Devices[0]}, ""); err == nil && code == 0 {
-			plan.Steps = withPartitionWipe(plan.Steps, lsblkPartitions(out))
-		}
-	}
-	h.mu.Lock()
-	h.plans[plan.PlanID] = plan
-	h.mu.Unlock()
-	return plan, nil
+	return h.plans.make(linuxStorageEnv{ctx: ctx}, req)
 }
 
-// lsblkPartitions returns the partition paths in `lsblk -lnpo PATH,TYPE` output.
-func lsblkPartitions(out string) []string {
-	var parts []string
-	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[1] == "part" && domain.DevPathRe.MatchString(f[0]) {
-			parts = append(parts, f[0])
-		}
-	}
-	return parts
-}
-
-// withPartitionWipe puts a step that erases the signatures inside each
-// partition ahead of a disk wipe. Erasing only the partition table leaves the
-// old ZFS labels, RAID superblocks and filesystems in place, and they come
-// back as soon as a partition is made at the same offset again.
-func withPartitionWipe(steps []domain.StorageStep, parts []string) []domain.StorageStep {
-	if len(parts) == 0 {
-		return steps
-	}
-	first := domain.StorageStep{
-		Description: "Erase signatures inside each partition",
-		Program:     "wipefs",
-		Args:        append([]string{"-a"}, parts...),
-	}
-	return append([]domain.StorageStep{first}, steps...)
-}
-
+// ExecuteStoragePlan runs a confirmed plan, after checking that it is still
+// what the machine would be planned to do now. It returns when the work is
+// done (a scrub or check included) or ctx is cancelled, which stops it.
 func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {
-	h.mu.Lock()
-	plan, ok := h.plans[req.PlanID]
-	if !ok {
-		h.mu.Unlock()
-		return errors.New("storage plan not found or expired")
+	plan, err := h.plans.take(linuxStorageEnv{ctx: ctx}, req)
+	if err != nil {
+		return err
 	}
-	if req.ConfirmPhrase != plan.ConfirmPhrase {
-		h.mu.Unlock()
-		return fmt.Errorf("confirmation phrase mismatch: expected %q", plan.ConfirmPhrase)
-	}
-	delete(h.plans, req.PlanID)
-	h.mu.Unlock()
 	if plan.Kind == "snapraid" {
 		defer h.snapraid.invalidate()
 	}
-
-	for _, step := range plan.Steps {
-		if step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {
-			if findTool("snapraid") == "" {
-				return errors.New("snapraid sync refused: snapraid is not installed")
-			}
-			shouldSync, err := runSnapRAIDSyncGuard(
-				ctx,
-				snapRAIDConfPath,
-				DefaultSnapRAIDMaxDeleted,
-				isSeparateMount,
-				func(ctx context.Context) (string, string, int, error) {
-					return runLongTool(ctx, "snapraid", []string{"diff"}, nil)
-				},
-				logOut,
-			)
-			if err != nil {
-				return err
-			}
-			if !shouldSync {
-				if logOut != nil {
-					_, _ = fmt.Fprintln(logOut, "No differences detected; skipping snapraid sync.")
-				}
-				continue
-			}
-		}
-		if logOut != nil {
-			_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
-		}
-		_, stderr, code, err := runLongTool(ctx, step.Program, step.Args, logOut)
-		if err != nil || code != 0 {
-			return fmt.Errorf("%s failed (exit %d): %s %v", step.Program, code, strings.TrimSpace(stderr), err)
-		}
-	}
-	return nil
+	return runStoragePlan(ctx, plan, logOut)
 }
 
 // PruneRecycleBin removes files that have been inside <sharePath>/.recycle

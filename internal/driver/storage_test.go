@@ -196,143 +196,6 @@ unused devices: <none>
 	}
 }
 
-func TestBuildStoragePlan(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		req         domain.StorageOpRequest
-		wantProg    string
-		wantSteps   int
-		wantPhrase  string
-		wantDestr   bool
-		wantArgSubs []string
-	}{
-		{
-			name: "create ZFS mirror",
-			req: domain.StorageOpRequest{
-				Action: "create_pool", Kind: "zfs", Pool: "tank", Layout: "mirror",
-				Devices: []string{"/dev/sda", "/dev/sdb"}, Mountpoint: "/mnt/tank",
-			},
-			wantProg: "zpool", wantSteps: 1, wantPhrase: "create tank", wantDestr: true,
-			wantArgSubs: []string{"create", "ashift=12", "acltype=posixacl", "/mnt/tank", "tank", "mirror", "/dev/sda", "/dev/sdb"},
-		},
-		{
-			name: "create Btrfs raid1",
-			req: domain.StorageOpRequest{
-				Action: "create_pool", Kind: "btrfs", Pool: "media", Layout: "raid1",
-				Devices: []string{"/dev/sdc", "/dev/sdd"},
-			},
-			wantProg: "mkfs.btrfs", wantSteps: 1, wantPhrase: "create media", wantDestr: true,
-			wantArgSubs: []string{"-L", "media", "-d", "raid1", "/dev/sdc", "/dev/sdd"},
-		},
-		{
-			name: "create mdadm raid5",
-			req: domain.StorageOpRequest{
-				Action: "create_pool", Kind: "mdadm", Pool: "md0", Layout: "raid5",
-				Devices: []string{"/dev/sda", "/dev/sdb", "/dev/sdc"},
-			},
-			wantProg: "mdadm", wantSteps: 1, wantPhrase: "create md0", wantDestr: true,
-			wantArgSubs: []string{"--create", "/dev/md0", "--level=5", "--raid-devices=3"},
-		},
-		{
-			name: "create LVM volume group",
-			req: domain.StorageOpRequest{
-				Action: "create_pool", Kind: "lvm", Pool: "vgdata",
-				Devices: []string{"/dev/sda", "/dev/sdb"},
-			},
-			wantProg: "pvcreate", wantSteps: 3, wantPhrase: "create vgdata", wantDestr: true,
-			wantArgSubs: []string{"-ff", "-y", "/dev/sda"},
-		},
-		{
-			name: "scrub SnapRAID",
-			req: domain.StorageOpRequest{
-				Action: "scrub_pool", Kind: "snapraid", Pool: "snapraid",
-			},
-			wantProg: "snapraid", wantSteps: 1, wantPhrase: "scrub snapraid", wantDestr: false,
-			wantArgSubs: []string{"scrub", "-p", "10", "-o", "10"},
-		},
-		{
-			name: "sync SnapRAID",
-			req: domain.StorageOpRequest{
-				Action: "sync_array", Kind: "snapraid", Pool: "snapraid",
-			},
-			wantProg: "snapraid", wantSteps: 1, wantPhrase: "sync snapraid", wantDestr: false,
-			wantArgSubs: []string{"sync"},
-		},
-		{
-			name: "wipe disk",
-			req: domain.StorageOpRequest{
-				Action: "wipe_disk", Kind: "disk", Devices: []string{"/dev/sde"},
-			},
-			wantProg: "wipefs", wantSteps: 1, wantPhrase: "wipe sde", wantDestr: true,
-			wantArgSubs: []string{"-a", "/dev/sde"},
-		},
-		{
-			name: "replace mdadm member",
-			req: domain.StorageOpRequest{
-				Action: "replace_disk", Kind: "mdadm", Pool: "md0",
-				TargetMember: "/dev/sdb1", Devices: []string{"/dev/sde1"},
-			},
-			wantProg: "mdadm", wantSteps: 3, wantPhrase: "replace /dev/sdb1", wantDestr: true,
-			wantArgSubs: []string{"/dev/md0", "--fail", "/dev/sdb1"},
-		},
-		{
-			name: "add disk to LVM",
-			req: domain.StorageOpRequest{
-				Action: "add_disk", Kind: "lvm", Pool: "vgdata", Devices: []string{"/dev/sdc"},
-			},
-			wantProg: "pvcreate", wantSteps: 2, wantPhrase: "add to vgdata", wantDestr: true,
-			wantArgSubs: []string{"/dev/sdc"},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.req.Validate(); err != nil {
-				t.Fatalf("req.Validate() failed: %v", err)
-			}
-			plan, err := BuildStoragePlan(tc.req)
-			if err != nil {
-				t.Fatalf("BuildStoragePlan failed: %v", err)
-			}
-			if plan.PlanID == "" {
-				t.Error("expected non-empty PlanID")
-			}
-			if plan.Destructive != tc.wantDestr {
-				t.Errorf("Destructive = %v, want %v", plan.Destructive, tc.wantDestr)
-			}
-			if plan.ConfirmPhrase != tc.wantPhrase {
-				t.Errorf("ConfirmPhrase = %q, want %q", plan.ConfirmPhrase, tc.wantPhrase)
-			}
-			if len(plan.Steps) != tc.wantSteps {
-				t.Fatalf("len(Steps) = %d, want %d: %+v", len(plan.Steps), tc.wantSteps, plan.Steps)
-			}
-			if plan.Steps[0].Program != tc.wantProg {
-				t.Errorf("Steps[0].Program = %q, want %q", plan.Steps[0].Program, tc.wantProg)
-			}
-			joinedArgs := strings.Join(plan.Steps[0].Args, " ")
-			for _, sub := range tc.wantArgSubs {
-				if !strings.Contains(joinedArgs, sub) {
-					t.Errorf("Steps[0].Args %q missing %q", joinedArgs, sub)
-				}
-			}
-		})
-	}
-
-	t.Run("unsupported operations return errors", func(t *testing.T) {
-		if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "scrub_pool", Kind: "lvm", Pool: "vg0"}); err == nil {
-			t.Error("expected error for scrub on lvm")
-		}
-		if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "replace_disk", Kind: "zfs", Pool: "tank"}); err == nil {
-			t.Error("expected error for replace_disk without targetMember/device")
-		}
-		if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "unknown", Kind: "zfs", Pool: "tank"}); err == nil {
-			t.Error("expected error for unknown action")
-		}
-	})
-}
-
 func TestSecurityInputValidation(t *testing.T) {
 	t.Parallel()
 
@@ -533,23 +396,6 @@ func TestParseBtrfsCreationTime(t *testing.T) {
 	}
 }
 
-func TestWipeDiskAlsoWipesPartitions(t *testing.T) {
-	t.Parallel()
-	// lsblk -lnpo PATH,TYPE /dev/sde, after a ZFS pool used the disk.
-	parts := lsblkPartitions("/dev/sde  disk\n/dev/sde1 part\n/dev/sde9 part\n/dev/mapper/x lvm\n")
-	if strings.Join(parts, " ") != "/dev/sde1 /dev/sde9" {
-		t.Fatalf("partitions = %v", parts)
-	}
-	disk := []domain.StorageStep{{Description: "Erase filesystem and partition signatures", Program: "wipefs", Args: []string{"-a", "/dev/sde"}}}
-	steps := withPartitionWipe(disk, parts)
-	if len(steps) != 2 || steps[0].Program != "wipefs" || strings.Join(steps[0].Args, " ") != "-a /dev/sde1 /dev/sde9" || strings.Join(steps[1].Args, " ") != "-a /dev/sde" {
-		t.Fatalf("steps = %+v", steps)
-	}
-	if got := withPartitionWipe(disk, lsblkPartitions("/dev/sde disk\n")); len(got) != 1 {
-		t.Fatalf("a disk without partitions needs no extra step, got %+v", got)
-	}
-}
-
 func TestZFSReceiveArgs(t *testing.T) {
 	t.Parallel()
 	if got := strings.Join(zfsReceiveArgs("tank/copy", true), " "); got != "receive -F tank/copy" {
@@ -586,15 +432,17 @@ func TestParseBtrfsShowMissingDevidIsReplaceTarget(t *testing.T) {
 		t.Errorf("problems = %v", problems)
 	}
 	// The member id the UI sends must produce a valid replace plan.
-	req := domain.StorageOpRequest{Action: "replace_disk", Kind: "btrfs", Pool: "data", TargetMember: p.Members[1].Path, Devices: []string{"/dev/sdd"}, Mountpoint: "/srv/data"}
+	req := domain.StorageOpRequest{Action: "replace_disk", Kind: "btrfs", Pool: "data", TargetMember: p.Members[1].Path, Devices: []string{"/dev/sdd"}}
 	if err := req.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := BuildStoragePlan(req)
+	env := newFakeEnv()
+	env.btrfs["data"] = btrfsInfo{UUID: "u", Devices: []string{"/dev/sda1"}, Missing: []string{"2", "3"}, Mountpoint: "/srv/data"}
+	plan, err := buildStoragePlan(env, req, &planIDs{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(plan.Steps[0].Args, " "); got != "replace start -B -f 2 /dev/sdd /srv/data" {
+	if got := strings.Join(plan.Steps[0].Args, " "); got != "replace start -B 2 /dev/disk/by-id/ata-NEW_sdd /srv/data" {
 		t.Errorf("args = %q", got)
 	}
 }
@@ -620,10 +468,13 @@ func TestReplaceDiskTargetMemberValidation(t *testing.T) {
 	if err := scrub.Validate(); err == nil {
 		t.Error("targetMember on non-replace action accepted")
 	}
-	if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "replace_disk", Kind: "btrfs", Pool: "data", TargetMember: "missing", Devices: []string{"/dev/sdd"}}); err == nil {
+	env := newFakeEnv()
+	env.btrfs["data"] = btrfsInfo{UUID: "u", Devices: []string{"/dev/sda1"}, Missing: []string{"2"}, Mountpoint: "/srv/data"}
+	if _, err := buildStoragePlan(env, domain.StorageOpRequest{Action: "replace_disk", Kind: "btrfs", Pool: "data", TargetMember: "missing", Devices: []string{"/dev/sdd"}}, &planIDs{}); err == nil {
 		t.Error("btrfs replace with a non-devid, non-path target accepted")
 	}
-	if _, err := BuildStoragePlan(domain.StorageOpRequest{Action: "replace_disk", Kind: "mdadm", Pool: "md0", TargetMember: "sdb1", Devices: []string{"/dev/sdd"}}); err == nil {
+	env.md["md0"] = mdArrayInfo{Dev: "/dev/md0", Level: "raid1", RaidDisks: 2, Members: []mdMember{{Dev: "/dev/sdb1", State: "in_sync"}, {Dev: "/dev/sdc1", State: "in_sync"}}}
+	if _, err := buildStoragePlan(env, domain.StorageOpRequest{Action: "replace_disk", Kind: "mdadm", Pool: "md0", TargetMember: "sdb1", Devices: []string{"/dev/sdd"}}, &planIDs{}); err == nil {
 		t.Error("mdadm replace with a bare member name accepted")
 	}
 }

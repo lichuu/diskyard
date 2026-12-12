@@ -3,7 +3,9 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -166,13 +168,22 @@ type PoolMember struct {
 // StorageOpRequest asks the privileged agent to plan (and optionally execute)
 // a real storage operation instead of printing copy-paste bash commands.
 type StorageOpRequest struct {
-	Action       string   `json:"action"` // create_pool | add_disk | replace_disk | wipe_disk | scrub_pool
-	Kind         string   `json:"kind"`   // zfs | btrfs | mdadm | lvm | disk
-	Pool         string   `json:"pool,omitempty"`
-	Layout       string   `json:"layout,omitempty"` // mirror | raidz1 | raidz2 | raid1 | single
+	// create_pool | add_disk | attach_disk | replace_disk | readd_disk |
+	// remove_disk | wipe_disk | scrub_pool | sync_array | fix_array |
+	// destroy_pool | export_pool | import_pool
+	Action string `json:"action"`
+	Kind   string `json:"kind"` // zfs | btrfs | mdadm | lvm | snapraid | mergerfs | disk
+	Pool   string `json:"pool,omitempty"`
+	// Layout is one of StorageLayouts(action, kind); empty picks the first.
+	Layout       string   `json:"layout,omitempty"`
 	TargetMember string   `json:"targetMember,omitempty"`
 	Devices      []string `json:"devices,omitempty"`
-	Mountpoint   string   `json:"mountpoint,omitempty"`
+	// ParityDevices are the parity disks of a new SnapRAID array.
+	ParityDevices []string `json:"parityDevices,omitempty"`
+	// Filesystem made on a new mdadm array, LVM volume or SnapRAID/mergerfs
+	// disk: ext4 (default) or xfs.
+	Filesystem string `json:"filesystem,omitempty"`
+	Mountpoint string `json:"mountpoint,omitempty"`
 }
 
 // StoragePlan is an exact, inspectable execution plan with typed confirmation.
@@ -180,18 +191,41 @@ type StoragePlan struct {
 	PlanID        string        `json:"planId"`
 	Action        string        `json:"action"`
 	Kind          string        `json:"kind"`
+	Pool          string        `json:"pool,omitempty"`
 	Summary       string        `json:"summary"`
 	Destructive   bool          `json:"destructive"`
 	ConfirmPhrase string        `json:"confirmPhrase"`
 	Warnings      []string      `json:"warnings"`
 	Steps         []StorageStep `json:"steps"`
+	// Mountpoints are the folders this plan creates, mounts, unmounts or
+	// removes; the console refuses a plan that takes away a share's folder.
+	Mountpoints []string `json:"mountpoints,omitempty"`
+	// ExpiresAt is when the plan can no longer be executed (RFC 3339).
+	ExpiresAt string `json:"expiresAt"`
 }
 
-// StorageStep is one concrete command in a StoragePlan.
+// StorageStep is one concrete step in a StoragePlan: a program run with Args,
+// or (Op set) a change diskyardd makes itself:
+//
+//	append   add the line(s) Text to File, each unless already there
+//	remove   remove the line Text from File
+//	replace  replace the line Text in File with NewText
+//	mkdir    create File as an empty directory (refused if it holds anything)
+//	copy     copy the file Text to File
+//	branches change the branches of the mergerfs pool mounted at File (Text: "+>/path" or "-/path")
+//	await    wait for the scrub, resilver, check or rebuild of pool Text (Program: zpool | mdadm) to end and report what it found
+//	result   report what the Btrfs scrub of File found
 type StorageStep struct {
 	Description string   `json:"description"`
-	Program     string   `json:"program"`
-	Args        []string `json:"args"`
+	Program     string   `json:"program,omitempty"`
+	Args        []string `json:"args,omitempty"`
+	Op          string   `json:"op,omitempty"`
+	File        string   `json:"file,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	NewText     string   `json:"newText,omitempty"`
+	// Cancel is the command (program first) that stops what this step set
+	// going when the run is cancelled.
+	Cancel []string `json:"cancel,omitempty"`
 }
 
 // ExecutePlanRequest executes a previously generated StoragePlan after user confirmation.
@@ -200,44 +234,166 @@ type ExecutePlanRequest struct {
 	ConfirmPhrase string `json:"confirmPhrase"`
 }
 
-// Validate checks a StorageOpRequest before planning.
+// storageOp says what one action takes for one kind of pool.
+type storageOp struct {
+	layouts  []string // allowed layouts; the first is the default. nil: no layout.
+	min, max int      // number of Devices (max 0: no limit)
+	target   bool     // TargetMember required
+	optTgt   bool     // TargetMember (a SnapRAID data disk name) allowed
+	branch   bool     // TargetMember is a mergerfs branch folder
+	parity   bool     // ParityDevices required
+	fs       bool     // Filesystem allowed
+	mount    bool     // Mountpoint allowed
+	noPool   bool     // no Pool name
+}
+
+var storageOps = map[string]map[string]storageOp{
+	"create_pool": {
+		"zfs":      {layouts: []string{"mirror", "single", "raidz1", "raidz2", "raidz3"}, min: 1, mount: true},
+		"btrfs":    {layouts: []string{"raid1", "single", "raid1c3", "raid1c4", "raid10"}, min: 1, mount: true},
+		"mdadm":    {layouts: []string{"raid1", "raid5", "raid6", "raid10"}, min: 2, fs: true, mount: true},
+		"lvm":      {layouts: []string{"linear"}, min: 1, fs: true, mount: true},
+		"snapraid": {min: 1, parity: true, fs: true, mount: true},
+	},
+	"add_disk": {
+		"zfs":      {layouts: []string{"mirror", "single", "raidz1", "raidz2", "raidz3"}, min: 1},
+		"btrfs":    {min: 1},
+		"mdadm":    {layouts: []string{"grow", "spare"}, min: 1, max: 1},
+		"lvm":      {min: 1},
+		"snapraid": {min: 1, max: 1, fs: true},
+		"mergerfs": {min: 1, max: 1, fs: true},
+	},
+	"attach_disk":  {"zfs": {min: 1, max: 1, target: true}},
+	"replace_disk": {"zfs": {min: 1, max: 1, target: true}, "btrfs": {min: 1, max: 1, target: true}, "mdadm": {min: 1, max: 1, target: true}, "snapraid": {min: 1, max: 1, target: true, fs: true}},
+	"readd_disk":   {"mdadm": {min: 1, max: 1}},
+	"remove_disk":  {"mergerfs": {branch: true}},
+	"wipe_disk":    {"disk": {min: 1, max: 1, noPool: true}},
+	"scrub_pool":   {"zfs": {}, "btrfs": {mount: true}, "mdadm": {}, "snapraid": {}},
+	"sync_array":   {"snapraid": {}},
+	"fix_array":    {"snapraid": {optTgt: true}},
+	"destroy_pool": {"zfs": {}, "btrfs": {}, "mdadm": {}, "lvm": {}, "mergerfs": {}},
+	"export_pool":  {"zfs": {}},
+	"import_pool":  {"zfs": {}},
+}
+
+// StorageLayouts lists the layouts an action accepts for a kind of pool, the
+// default first; nil when the action takes no layout.
+func StorageLayouts(action, kind string) []string {
+	return append([]string(nil), storageOps[action][kind].layouts...)
+}
+
+var (
+	// MDArrayNameRe: Diskyard names md arrays by their kernel name, the name
+	// /proc/mdstat shows, so the name a job or plan uses never changes.
+	MDArrayNameRe = regexp.MustCompile(`^md[0-9]{1,4}$`)
+	// SnapRAIDDiskNameRe: a SnapRAID data disk name.
+	SnapRAIDDiskNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
+	zfsReservedNameRe  = regexp.MustCompile(`^(mirror|raidz|draid|spare|log|cache|special|dedup)|^c[0-9]`)
+)
+
+// Validate checks a StorageOpRequest before planning: every field against an
+// allow-list for its action and kind, so nothing a caller sends can reach a
+// storage tool as an option.
 func (r *StorageOpRequest) Validate() error {
-	switch r.Action {
-	case "create_pool", "add_disk", "replace_disk", "wipe_disk", "scrub_pool", "sync_array":
-	default:
+	kinds, ok := storageOps[r.Action]
+	if !ok {
 		return fmt.Errorf("unsupported storage action %q", r.Action)
 	}
-	switch r.Kind {
-	case "zfs", "btrfs", "mdadm", "lvm", "snapraid", "mergerfs", "disk":
-	default:
+	op, ok := kinds[r.Kind]
+	if !ok {
+		switch r.Kind {
+		case "zfs", "btrfs", "mdadm", "lvm", "snapraid", "mergerfs", "disk":
+			return fmt.Errorf("%s is not supported for %s", r.Action, r.Kind)
+		}
 		return fmt.Errorf("unsupported storage kind %q", r.Kind)
 	}
-	if r.Action != "wipe_disk" {
-		if !PoolNameRe.MatchString(r.Pool) {
-			return fmt.Errorf("invalid pool name %q", r.Pool)
+	if op.noPool {
+		if r.Pool != "" {
+			return fmt.Errorf("%s takes no pool", r.Action)
 		}
+	} else if err := validatePoolName(r.Kind, r.Pool); err != nil {
+		return err
 	}
-	for _, dev := range r.Devices {
+	if op.layouts == nil {
+		if r.Layout != "" {
+			return fmt.Errorf("%s %s takes no layout", r.Action, r.Kind)
+		}
+	} else if r.Layout != "" && !slices.Contains(op.layouts, r.Layout) {
+		return fmt.Errorf("layout %q is not one of %s for %s %s", r.Layout, strings.Join(op.layouts, ", "), r.Action, r.Kind)
+	}
+	if len(r.Devices) < op.min {
+		return fmt.Errorf("%s %s needs at least %d device(s)", r.Action, r.Kind, op.min)
+	}
+	if (op.max > 0 && len(r.Devices) > op.max) || (op.min == 0 && len(r.Devices) > 0) {
+		return fmt.Errorf("%s %s takes at most %d device(s)", r.Action, r.Kind, max(op.max, 0))
+	}
+	if op.parity {
+		if len(r.ParityDevices) < 1 || len(r.ParityDevices) > 6 {
+			return errors.New("a SnapRAID array needs 1 to 6 parity devices")
+		}
+	} else if len(r.ParityDevices) > 0 {
+		return fmt.Errorf("parityDevices is only valid for create_pool snapraid")
+	}
+	seen := map[string]bool{}
+	for _, dev := range append(append([]string(nil), r.Devices...), r.ParityDevices...) {
 		if !DevPathRe.MatchString(dev) {
 			return fmt.Errorf("invalid device path %q", dev)
 		}
+		if seen[dev] {
+			return fmt.Errorf("device %s is named twice", dev)
+		}
+		seen[dev] = true
 	}
-	if r.Action == "replace_disk" {
+	switch {
+	case op.branch:
+		if err := ValidateAbsPath(r.TargetMember); err != nil || r.TargetMember == "/" || strings.ContainsAny(r.TargetMember, " \t\n\\#:,=") {
+			return fmt.Errorf("invalid branch %q", r.TargetMember)
+		}
+	case op.target:
 		if err := validateTargetMember(r.TargetMember); err != nil {
 			return err
 		}
-	} else if r.TargetMember != "" {
-		return errors.New("targetMember is only valid for replace_disk")
+	case op.optTgt && r.TargetMember != "":
+		if !SnapRAIDDiskNameRe.MatchString(r.TargetMember) {
+			return fmt.Errorf("invalid data disk name %q", r.TargetMember)
+		}
+	case r.TargetMember != "":
+		return fmt.Errorf("targetMember is not valid for %s", r.Action)
 	}
-	if r.Action == "create_pool" && len(r.Devices) == 0 {
-		return errors.New("create_pool requires at least one device")
-	}
-	if r.Action == "wipe_disk" && len(r.Devices) != 1 {
-		return errors.New("wipe_disk requires exactly one device")
+	if r.Filesystem != "" {
+		if !op.fs {
+			return fmt.Errorf("filesystem is not valid for %s %s", r.Action, r.Kind)
+		}
+		if r.Filesystem != "ext4" && r.Filesystem != "xfs" {
+			return fmt.Errorf("filesystem must be ext4 or xfs, not %q", r.Filesystem)
+		}
 	}
 	if r.Mountpoint != "" {
+		if !op.mount {
+			return fmt.Errorf("mountpoint is not valid for %s %s", r.Action, r.Kind)
+		}
 		if err := ValidateAbsPath(r.Mountpoint); err != nil {
 			return fmt.Errorf("mountpoint: %w", err)
+		}
+		if r.Mountpoint == "/" || strings.ContainsAny(r.Mountpoint, " \t\n\\#\"'") {
+			return fmt.Errorf("mountpoint %q cannot be used", r.Mountpoint)
+		}
+	}
+	return nil
+}
+
+func validatePoolName(kind, name string) error {
+	if !PoolNameRe.MatchString(name) {
+		return fmt.Errorf("invalid pool name %q", name)
+	}
+	switch kind {
+	case "mdadm":
+		if !MDArrayNameRe.MatchString(name) {
+			return fmt.Errorf("an mdadm array is named md and a number (md0 to md9999), not %q", name)
+		}
+	case "zfs":
+		if zfsReservedNameRe.MatchString(name) {
+			return fmt.Errorf("%q is a name ZFS reserves", name)
 		}
 	}
 	return nil
@@ -262,6 +418,37 @@ func validateTargetMember(m string) error {
 	for _, part := range strings.Split(m, "/") {
 		if part == ".." {
 			return fmt.Errorf("invalid targetMember %q", m)
+		}
+	}
+	return nil
+}
+
+// CheckStoragePlanAgainstShares refuses a plan that would mount a new pool
+// outside the share roots, or destroy or export the pool a share is on.
+func CheckStoragePlanAgainstShares(plan StoragePlan, roots []string, shares []Share) error {
+	if len(plan.Mountpoints) == 0 {
+		return nil
+	}
+	under := func(dir, p string) bool {
+		dir, p = filepath.Clean(dir), filepath.Clean(p)
+		return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+	}
+	switch plan.Action {
+	case "create_pool":
+		mp := plan.Mountpoints[len(plan.Mountpoints)-1]
+		for _, r := range roots {
+			if under(r, mp) && filepath.Clean(r) != filepath.Clean(mp) {
+				return nil
+			}
+		}
+		return fmt.Errorf("mountpoint %s is outside the share roots (%s)", mp, strings.Join(roots, ", "))
+	case "destroy_pool", "export_pool":
+		for _, mp := range plan.Mountpoints {
+			for _, sh := range shares {
+				if under(mp, sh.Path) {
+					return fmt.Errorf("share %q is on %s: remove the share first", sh.Name, mp)
+				}
+			}
 		}
 	}
 	return nil
