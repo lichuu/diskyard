@@ -151,11 +151,8 @@ func (h *LinuxHost) Status(ctx context.Context, cfg domain.SystemConfig, shares 
 	if raw, err := os.ReadFile(cfg.SambaMain); err == nil {
 		incActive = strings.Contains(string(raw), "include = "+cfg.SambaInclude)
 	}
-	wantSMB := render.Samba(shares)
-	wantNFS := render.Exports(shares)
-	gotSMB, _ := os.ReadFile(cfg.SambaInclude)
-	gotNFS, _ := os.ReadFile(cfg.NFSExports)
-	inSync := (string(gotSMB) == wantSMB || !hasSMB(shares)) && (string(gotNFS) == wantNFS || !hasNFS(shares))
+	inSync := generatedFileIs(cfg.SambaInclude, render.Samba(shares), render.Samba(nil)) &&
+		generatedFileIs(cfg.NFSExports, render.Exports(shares), render.Exports(nil))
 	return domain.HostStatus{
 		Hostname:      hostname,
 		Mode:          "linux",
@@ -165,6 +162,18 @@ func (h *LinuxHost) Status(ctx context.Context, cfg domain.SystemConfig, shares 
 		InSync:        inSync,
 		Warnings:      []string{},
 	}, nil
+}
+
+// generatedFileIs reports whether one of Diskyard's generated files on the
+// host holds what the database would write. A file that does not exist serves
+// nothing, so it stands for the file with no shares in it (empty): ApplyShares
+// does not create a file it has nothing to put in.
+func generatedFileIs(path, want, empty string) bool {
+	got, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return want == empty
+	}
+	return err == nil && string(got) == want
 }
 
 func checkService(ctx context.Context, names ...string) domain.ServiceStatus {
@@ -740,7 +749,10 @@ func (h *LinuxHost) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePl
 	return nil
 }
 
-// PruneRecycleBin removes files inside <sharePath>/.recycle older than olderThanDays.
+// PruneRecycleBin removes files that have been inside <sharePath>/.recycle
+// for more than olderThanDays. A file's time in the bin counts from its
+// modification time, which Samba sets when it moves the file there
+// (recycle:touch_mtime in the generated share section).
 func (h *LinuxHost) PruneRecycleBin(_ context.Context, roots []string, sharePath string, olderThanDays int) (int, error) {
 	if err := ensureInsideRoots(roots, sharePath); err != nil {
 		return 0, err
