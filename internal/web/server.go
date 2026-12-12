@@ -133,6 +133,7 @@ func (s *Server) buildRouter() {
 	s.registerStatusAndConfigOps(api)
 	s.registerShareOps(api)
 	s.registerUserOps(api)
+	s.registerMemberOps(api)
 	s.registerFolderOps(api)
 	s.registerStorageOps(api)
 	s.registerJobOps(api)
