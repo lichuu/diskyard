@@ -45,7 +45,11 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error404NotFound("share not found")
 		}
-		files, err := s.Host.ListSnapshotFiles(ctx, sh.Path, in.Snap, in.Path)
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		files, err := s.Host.ListSnapshotFiles(ctx, cfg.ShareRoots, sh.Path, in.Snap, in.Path)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -88,6 +92,10 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error404NotFound("share not found")
 		}
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		destDir := strings.TrimSpace(in.Body.TargetDir)
 		if destDir == "" {
 			destDir = sh.Path
@@ -95,16 +103,13 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 			if err := domain.ValidateAbsPath(destDir); err != nil {
 				return nil, huma.Error400BadRequest(err.Error())
 			}
-			cfg, err := s.Store.GetConfig(ctx)
-			if err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
-			}
 			if !pathInsideShareRoots(cfg.ShareRoots, destDir) {
 				return nil, huma.Error400BadRequest("targetDir is outside allowed share roots")
 			}
 		}
-		restoredPath, err := s.Host.RestoreSnapshotFile(ctx, sh.Path, in.Snap, in.Body.Path, destDir)
+		restoredPath, err := s.Host.RestoreSnapshotFile(ctx, cfg.ShareRoots, sh.Path, in.Snap, in.Body.Path, destDir)
 		if err != nil {
+			s.audit(ctx, p, "snapshot.restore", sh.Name+"@"+in.Snap, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		summary := fmt.Sprintf("Restored %s from %s@%s into %s", in.Body.Path, sh.Name, in.Snap, restoredPath)
@@ -169,8 +174,8 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 	}, func(ctx context.Context, in *struct {
 		Name string `path:"name"`
 		Body struct {
-			Backend string `json:"backend,omitempty"`
-			QuotaGB int    `json:"quotaGb"`
+			Backend string `json:"backend,omitempty" doc:"zfs or btrfs; empty detects it from the share path"`
+			QuotaGB int    `json:"quotaGb" doc:"Quota in GiB, 0 to 1000000; 0 clears the quota"`
 		}
 	}) (*struct{ Body map[string]bool }, error) {
 		p, err := requireScope(ctx, "shares:write")
@@ -186,10 +191,8 @@ func (s *Server) registerSnapshotFileOps(api huma.API) {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		backend := strings.TrimSpace(in.Body.Backend)
-		if backend == "" {
-			backend = sh.DatasetBackend
-		}
 		if err := s.Host.EnsureShareDataset(ctx, cfg.ShareRoots, sh.Path, backend, in.Body.QuotaGB); err != nil {
+			s.audit(ctx, p, "share.quota", sh.Name, "error", err.Error())
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "share.quota", sh.Name, "ok", fmt.Sprintf("backend=%s quotaGb=%d", backend, in.Body.QuotaGB))

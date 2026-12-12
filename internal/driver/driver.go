@@ -75,7 +75,7 @@ type Host interface {
 
 	// Datasets, Quotas, Local Snapshot File Recovery & Permission Conflict Checks
 	EnsureShareDataset(ctx context.Context, roots []string, path, backend string, quotaGB int) error
-	ListSnapshotFiles(ctx context.Context, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error)
-	RestoreSnapshotFile(ctx context.Context, sharePath, snapName, relPath, destDir string) (string, error)
+	ListSnapshotFiles(ctx context.Context, roots []string, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error)
+	RestoreSnapshotFile(ctx context.Context, roots []string, sharePath, snapName, relPath, destDir string) (string, error)
 	CheckSharePermConflicts(ctx context.Context, roots []string, sh domain.Share) ([]domain.PermissionWarning, error)
 }

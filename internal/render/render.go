@@ -96,15 +96,21 @@ func Samba(shares []domain.Share) string {
 				b.WriteString(fmt.Sprintf("    fruit:time machine max size = %dG\n", sh.SMB.TimeMachineMaxGB))
 			}
 		}
-		if sh.SMB.PreviousVersions {
+		// Previous Versions shows the snapshots named exactly with a UTC time
+		// in domain.SnapTimeLayout (20060102-150405): Samba parses the name
+		// with shadow:format and rebuilds it from the time to open one, so
+		// other names are skipped. Time Machine is refused alongside it by SMBConfig.Validate,
+		// so fruit and shadow_copy2 never share a stack.
+		if sh.SMB.PreviousVersions && !sh.SMB.TimeMachine {
 			vfs = append(vfs, "shadow_copy2")
 			snapdir := ".zfs/snapshot"
-			if sh.DatasetBackend == "btrfs" {
+			if sh.SMB.PreviousVersionsBackend == "btrfs" {
 				snapdir = ".snapshots"
 			}
 			b.WriteString("    shadow:snapdir = " + snapdir + "\n")
 			b.WriteString("    shadow:sort = desc\n")
-			b.WriteString("    shadow:format = %Y-%m-%d-%H%M%S\n")
+			b.WriteString("    shadow:format = %Y%m%d-%H%M%S\n")
+			b.WriteString("    shadow:localtime = no\n")
 		}
 		if sh.SMB.RecycleBin {
 			vfs = append(vfs, "recycle")

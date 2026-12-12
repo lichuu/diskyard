@@ -270,7 +270,8 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 		wantLines := []string{
 			"    shadow:snapdir = .zfs/snapshot",
 			"    shadow:sort = desc",
-			"    shadow:format = %Y-%m-%d-%H%M%S",
+			"    shadow:format = %Y%m%d-%H%M%S",
+			"    shadow:localtime = no",
 			"    vfs objects = shadow_copy2",
 		}
 		for _, line := range wantLines {
@@ -282,24 +283,25 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 
 	t.Run("previous_versions_btrfs_with_acls_recycle_audit", func(t *testing.T) {
 		got := render.Samba([]domain.Share{{
-			Name:           "photos",
-			Path:           "/srv/photos",
-			DatasetBackend: "btrfs",
+			Name: "photos",
+			Path: "/srv/photos",
 			SMB: domain.SMBConfig{
-				Enabled:          true,
-				Browseable:       true,
-				Access:           domain.AccessPrivate,
-				Users:            map[string]string{"alice": domain.PermRW},
-				WindowsACLs:      true,
-				PreviousVersions: true,
-				RecycleBin:       true,
-				Audit:            true,
+				Enabled:                 true,
+				Browseable:              true,
+				Access:                  domain.AccessPrivate,
+				Users:                   map[string]string{"alice": domain.PermRW},
+				WindowsACLs:             true,
+				PreviousVersions:        true,
+				PreviousVersionsBackend: "btrfs",
+				RecycleBin:              true,
+				Audit:                   true,
 			},
 		}})
 		wantLines := []string{
 			"    shadow:snapdir = .snapshots",
 			"    shadow:sort = desc",
-			"    shadow:format = %Y-%m-%d-%H%M%S",
+			"    shadow:format = %Y%m%d-%H%M%S",
+			"    shadow:localtime = no",
 			"    vfs objects = acl_xattr shadow_copy2 recycle full_audit",
 		}
 		for _, line := range wantLines {

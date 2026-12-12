@@ -240,11 +240,11 @@ func TestAgentStorageRecoveryRPCsAndPolicyEnforcement(t *testing.T) {
 	if err := cli.EnsureShareDataset(ctx, []string{"/srv"}, "/srv/newds", "zfs", 25); err != nil {
 		t.Fatalf("EnsureShareDataset over agent: %v", err)
 	}
-	files, err := cli.ListSnapshotFiles(ctx, "/srv/media", "daily-1", "")
+	files, err := cli.ListSnapshotFiles(ctx, nil, "/srv/media", "daily-1", "")
 	if err != nil || len(files) != 2 {
 		t.Fatalf("ListSnapshotFiles over agent: %+v err=%v", files, err)
 	}
-	restored, err := cli.RestoreSnapshotFile(ctx, "/srv/media", "daily-1", "notes.txt", "/srv/media")
+	restored, err := cli.RestoreSnapshotFile(ctx, nil, "/srv/media", "daily-1", "notes.txt", "/srv/media")
 	if err != nil || !strings.HasPrefix(restored, "/srv/media/diskyard-snap-restore-") {
 		t.Fatalf("RestoreSnapshotFile over agent: %q err=%v", restored, err)
 	}
@@ -260,10 +260,10 @@ func TestAgentStorageRecoveryRPCsAndPolicyEnforcement(t *testing.T) {
 	if err := cli.EnsureShareDataset(ctx, []string{"/"}, "/etc/pwn", "zfs", 10); err == nil {
 		t.Error("expected agent to reject EnsureShareDataset outside policy roots")
 	}
-	if _, err := cli.ListSnapshotFiles(ctx, "/etc", "snap1", ""); err == nil {
+	if _, err := cli.ListSnapshotFiles(ctx, nil, "/etc", "snap1", ""); err == nil {
 		t.Error("expected agent to reject ListSnapshotFiles outside policy roots")
 	}
-	if _, err := cli.RestoreSnapshotFile(ctx, "/srv/media", "snap1", "notes.txt", "/etc/cron.d"); err == nil {
+	if _, err := cli.RestoreSnapshotFile(ctx, nil, "/srv/media", "snap1", "notes.txt", "/etc/cron.d"); err == nil {
 		t.Error("expected agent to reject RestoreSnapshotFile with destDir outside policy roots")
 	}
 	if _, err := cli.CheckSharePermConflicts(ctx, []string{"/"}, domain.Share{Name: "evil", Path: "/etc"}); err == nil {

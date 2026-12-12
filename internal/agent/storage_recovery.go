@@ -25,10 +25,11 @@ type ensureDatasetReq struct {
 }
 
 type snapFilesReq struct {
-	SharePath string `json:"sharePath"`
-	SnapName  string `json:"snapName"`
-	RelPath   string `json:"relPath,omitempty"`
-	DestDir   string `json:"destDir,omitempty"`
+	Roots     []string `json:"roots"`
+	SharePath string   `json:"sharePath"`
+	SnapName  string   `json:"snapName"`
+	RelPath   string   `json:"relPath,omitempty"`
+	DestDir   string   `json:"destDir,omitempty"`
 }
 
 type restoreSnapFileResp struct {
@@ -61,7 +62,7 @@ func (s *Server) handleListSnapshotFiles(w http.ResponseWriter, r *http.Request)
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	res, err := s.Host.ListSnapshotFiles(r.Context(), req.SharePath, req.SnapName, req.RelPath)
+	res, err := s.Host.ListSnapshotFiles(r.Context(), s.enforceRoots(req.Roots), req.SharePath, req.SnapName, req.RelPath)
 	writeRPCResp(w, res, err)
 }
 
@@ -80,7 +81,7 @@ func (s *Server) handleRestoreSnapshotFile(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	restoredPath, err := s.Host.RestoreSnapshotFile(r.Context(), req.SharePath, req.SnapName, req.RelPath, req.DestDir)
+	restoredPath, err := s.Host.RestoreSnapshotFile(r.Context(), s.enforceRoots(req.Roots), req.SharePath, req.SnapName, req.RelPath, req.DestDir)
 	writeRPCResp(w, restoreSnapFileResp{RestoredPath: restoredPath}, err)
 }
 
@@ -108,18 +109,20 @@ func (c *Client) EnsureShareDataset(ctx context.Context, roots []string, path, b
 	}, nil)
 }
 
-func (c *Client) ListSnapshotFiles(ctx context.Context, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error) {
+func (c *Client) ListSnapshotFiles(ctx context.Context, roots []string, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error) {
 	var out []domain.SnapshotFile
 	return out, c.call(ctx, "/rpc/snapshots/files/list", snapFilesReq{
+		Roots:     roots,
 		SharePath: sharePath,
 		SnapName:  snapName,
 		RelPath:   relPath,
 	}, &out)
 }
 
-func (c *Client) RestoreSnapshotFile(ctx context.Context, sharePath, snapName, relPath, destDir string) (string, error) {
+func (c *Client) RestoreSnapshotFile(ctx context.Context, roots []string, sharePath, snapName, relPath, destDir string) (string, error) {
 	var out restoreSnapFileResp
 	if err := c.call(ctx, "/rpc/snapshots/files/restore", snapFilesReq{
+		Roots:     roots,
 		SharePath: sharePath,
 		SnapName:  snapName,
 		RelPath:   relPath,

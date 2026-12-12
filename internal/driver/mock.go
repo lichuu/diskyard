@@ -432,9 +432,12 @@ func (m *MockHost) EnsureShareDataset(_ context.Context, roots []string, path, b
 	return nil
 }
 
-func (m *MockHost) ListSnapshotFiles(_ context.Context, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error) {
+func (m *MockHost) ListSnapshotFiles(_ context.Context, roots []string, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error) {
 	if err := domain.ValidateAbsPath(sharePath); err != nil {
 		return nil, err
+	}
+	if !inRoots(roots, sharePath) {
+		return nil, fmt.Errorf("%s is outside allowed share roots", sharePath)
 	}
 	if !domain.SnapNameRe.MatchString(snapName) {
 		return nil, fmt.Errorf("invalid snapshot name %q", snapName)
@@ -459,9 +462,12 @@ func (m *MockHost) ListSnapshotFiles(_ context.Context, sharePath, snapName, rel
 	}
 }
 
-func (m *MockHost) RestoreSnapshotFile(_ context.Context, sharePath, snapName, relPath, destDir string) (string, error) {
+func (m *MockHost) RestoreSnapshotFile(_ context.Context, roots []string, sharePath, snapName, relPath, destDir string) (string, error) {
 	if err := domain.ValidateAbsPath(sharePath); err != nil {
 		return "", err
+	}
+	if !inRoots(roots, sharePath) {
+		return "", fmt.Errorf("%s is outside allowed share roots", sharePath)
 	}
 	if !domain.SnapNameRe.MatchString(snapName) {
 		return "", fmt.Errorf("invalid snapshot name %q", snapName)
@@ -476,7 +482,10 @@ func (m *MockHost) RestoreSnapshotFile(_ context.Context, sharePath, snapName, r
 	if err := domain.ValidateAbsPath(destDir); err != nil {
 		return "", err
 	}
-	safeDir := filepath.Join(destDir, "diskyard-snap-restore-"+time.Now().UTC().Format("20060102-150405"))
+	if !inRoots(roots, destDir) {
+		return "", fmt.Errorf("%s is outside allowed share roots", destDir)
+	}
+	safeDir := filepath.Join(destDir, "diskyard-snap-restore-"+time.Now().UTC().Format(domain.SnapTimeLayout))
 	return filepath.Join(safeDir, filepath.Base(cleanRel)), nil
 }
 

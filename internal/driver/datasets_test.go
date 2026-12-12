@@ -3,10 +3,12 @@ package driver
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -128,6 +130,23 @@ esac
 				t.Errorf("expected zfs call %q in log:\n%s", want, logText)
 			}
 		}
+
+		// A plain directory that already holds files must not disappear
+		// under a freshly mounted dataset.
+		busy := filepath.Join(root, "busy")
+		if err := os.MkdirAll(busy, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(busy, "keep.txt"), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err = h.EnsureShareDataset(context.Background(), []string{root}, busy, "zfs", 0)
+		if err == nil || !strings.Contains(err.Error(), "already contains files") {
+			t.Fatalf("expected refusal to mount a dataset over a non-empty directory, got %v", err)
+		}
+		if rawLog, _ := os.ReadFile(logFile); strings.Contains(string(rawLog), "create -p tank/busy") {
+			t.Fatalf("zfs create ran over a non-empty directory:\n%s", rawLog)
+		}
 	})
 
 	t.Run("btrfs subvolume create and qgroup limit via fake btrfs binary", func(t *testing.T) {
@@ -234,9 +253,10 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 
 	h := NewLinux()
 	ctx := context.Background()
+	roots := []string{base}
 
 	// Root listing: dirs first, symlink escapes filtered out.
-	files, err := h.ListSnapshotFiles(ctx, zfsShare, "daily-20261211", "")
+	files, err := h.ListSnapshotFiles(ctx, roots, zfsShare, "daily-20261211", "")
 	if err != nil {
 		t.Fatalf("ListSnapshotFiles root: %v", err)
 	}
@@ -248,7 +268,7 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 	}
 
 	// Subdirectory listing
-	sub, err := h.ListSnapshotFiles(ctx, zfsShare, "daily-20261211", "docs/nested")
+	sub, err := h.ListSnapshotFiles(ctx, roots, zfsShare, "daily-20261211", "docs/nested")
 	if err != nil || len(sub) != 1 || sub[0].Path != "docs/nested/plan.md" {
 		t.Fatalf("unexpected nested listing: %+v err=%v", sub, err)
 	}
@@ -264,16 +284,16 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 		"escape-dir/passwd",
 	}
 	for _, bp := range badPaths {
-		if _, err := h.ListSnapshotFiles(ctx, zfsShare, "daily-20261211", bp); err == nil {
+		if _, err := h.ListSnapshotFiles(ctx, roots, zfsShare, "daily-20261211", bp); err == nil {
 			t.Errorf("ListSnapshotFiles should have rejected %q", bp)
 		}
 	}
-	if _, err := h.ListSnapshotFiles(ctx, zfsShare, "../evil", ""); err == nil {
+	if _, err := h.ListSnapshotFiles(ctx, roots, zfsShare, "../evil", ""); err == nil {
 		t.Error("ListSnapshotFiles should have rejected invalid snapshot name")
 	}
 
 	// Restore single file side-by-side: live file remains untouched!
-	restoredPath, err := h.RestoreSnapshotFile(ctx, zfsShare, "daily-20261211", "report.txt", zfsShare)
+	restoredPath, err := h.RestoreSnapshotFile(ctx, roots, zfsShare, "daily-20261211", "report.txt", zfsShare)
 	if err != nil {
 		t.Fatalf("RestoreSnapshotFile(file): %v", err)
 	}
@@ -290,7 +310,7 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 	}
 
 	// Restore directory side-by-side: regular nested files copied, escaping symlink skipped.
-	restoredDir, err := h.RestoreSnapshotFile(ctx, zfsShare, "daily-20261211", "docs", zfsShare)
+	restoredDir, err := h.RestoreSnapshotFile(ctx, roots, zfsShare, "daily-20261211", "docs", zfsShare)
 	if err != nil {
 		t.Fatalf("RestoreSnapshotFile(dir): %v", err)
 	}
@@ -304,7 +324,7 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 
 	// Restore escape attempts MUST fail.
 	for _, bp := range []string{"", ".", "..", "../secret.txt", "/etc/passwd", "escape-file", "escape-dir/passwd"} {
-		if _, err := h.RestoreSnapshotFile(ctx, zfsShare, "daily-20261211", bp, zfsShare); err == nil {
+		if _, err := h.RestoreSnapshotFile(ctx, roots, zfsShare, "daily-20261211", bp, zfsShare); err == nil {
 			t.Errorf("RestoreSnapshotFile should have rejected %q", bp)
 		}
 	}
@@ -318,7 +338,7 @@ func TestListAndRestoreSnapshotFilesAndEscapeProtection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(btrfsSnap, "photo.jpg"), []byte("JPEGDATA"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	bFiles, err := h.ListSnapshotFiles(ctx, btrfsShare, "hourly-20261211", "")
+	bFiles, err := h.ListSnapshotFiles(ctx, roots, btrfsShare, "hourly-20261211", "")
 	if err != nil || len(bFiles) != 1 || bFiles[0].Name != "photo.jpg" {
 		t.Fatalf("Btrfs snapshot listing failed: %+v err=%v", bFiles, err)
 	}
@@ -596,5 +616,275 @@ exit 1
 	// Manual snapshot must remain untouched.
 	if _, err := os.Stat(filepath.Join(sharePath, ".snapshots", "manual-keep")); err != nil {
 		t.Fatalf("non-job snapshot manual-keep was deleted: %v", err)
+	}
+	// Both sides keep only the job's newest snapshot, the next run's parent.
+	for _, dir := range []string{filepath.Join(sharePath, ".snapshots"), targetDir} {
+		var owned []string
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if domain.OwnsSnapshot(replSnapshotStem("btrfsjob1"), e.Name()) {
+				owned = append(owned, e.Name())
+			}
+		}
+		if len(owned) != 1 {
+			t.Errorf("%s: want exactly the newest job snapshot kept, got %v", dir, owned)
+		}
+	}
+}
+
+// fakeBtrfs installs a btrfs stand-in whose receive fails while failFile
+// exists, and returns the path of its call log.
+func fakeBtrfs(t *testing.T, failFile string) string {
+	t.Helper()
+	binDir := t.TempDir()
+	logFile := filepath.Join(binDir, "btrfs.log")
+	script := `#!/bin/sh
+echo "$*" >> "` + logFile + `"
+case "$1" in
+subvolume)
+  case "$2" in
+  show) [ -d "$3" ] && exit 0; exit 1 ;;
+  snapshot) mkdir -p "$5"; exit 0 ;;
+  delete) rm -rf "$3"; exit 0 ;;
+  esac
+  ;;
+send)
+  if [ "$2" = "-p" ]; then echo "$(basename "$4") $(basename "$3")"; else echo "$(basename "$2") -"; fi
+  exit 0
+  ;;
+receive)
+  read -r snap parent
+  mkdir -p "$2/$snap"
+  if [ -e "` + failFile + `" ]; then echo "ERROR: short stream" >&2; exit 1; fi
+  exit 0
+  ;;
+esac
+echo "unexpected btrfs args: $*" >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(binDir, "btrfs"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := toolDirs
+	toolDirs = []string{binDir}
+	t.Cleanup(func() { toolDirs = saved })
+	return logFile
+}
+
+// A failed transfer can leave a partly received subvolume on the copy under
+// the new snapshot's name. If the local snapshot stayed too, the next run
+// would pick that pair as its parent and fail every time after.
+func TestBtrfsReplicationFailureDropsUnsentSnapshot(t *testing.T) {
+	base := t.TempDir()
+	sharePath := filepath.Join(base, "photos")
+	targetDir := filepath.Join(base, "copy")
+	if err := os.MkdirAll(sharePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failFile := filepath.Join(base, "fail")
+	if err := os.WriteFile(failFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logFile := fakeBtrfs(t, failFile)
+	h := NewLinux()
+
+	var buf bytes.Buffer
+	if _, err := h.RunReplication(context.Background(), "job2", sharePath, targetDir, "", &buf); err == nil || !strings.Contains(err.Error(), "btrfs receive") {
+		t.Fatalf("expected btrfs receive failure, got %v", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(sharePath, ".snapshots")); len(entries) != 0 {
+		t.Fatalf("unsent snapshot left behind: %v\n%s", entries, buf.String())
+	}
+
+	if err := os.Remove(failFile); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 15*time.Millisecond)))
+	sum, err := h.RunReplication(context.Background(), "job2", sharePath, targetDir, "", &buf)
+	if err != nil {
+		t.Fatalf("replication after a failed run: %v\n%s", err, buf.String())
+	}
+	if !strings.Contains(sum, "Replicated full (btrfs)") {
+		t.Fatalf("run after a failure must send in full, not against the partial copy: %q", sum)
+	}
+	rawLog, _ := os.ReadFile(logFile)
+	if strings.Contains(string(rawLog), "send -p") {
+		t.Fatalf("incremental send against a snapshot that never arrived:\n%s", rawLog)
+	}
+	// The partial copy from the failed run is the job's and is pruned.
+	entries, _ := os.ReadDir(targetDir)
+	if len(entries) != 1 {
+		t.Fatalf("copy should hold only the newest snapshot, got %v", entries)
+	}
+}
+
+// A share user can replace .snapshots with a symlink; btrfs run as root must
+// not then create or delete subvolumes wherever it points.
+func TestBtrfsSnapshotDirSymlinkRefused(t *testing.T) {
+	base := t.TempDir()
+	sharePath := filepath.Join(base, "share")
+	elsewhere := filepath.Join(base, "elsewhere")
+	for _, d := range []string{sharePath, filepath.Join(elsewhere, "victim")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(sharePath, ".snapshots")); err != nil {
+		t.Fatal(err)
+	}
+	fakeBtrfs(t, filepath.Join(base, "never"))
+	h := NewLinux()
+	if _, err := h.CreateSnapshot(context.Background(), "share", sharePath, "snap1"); err == nil {
+		t.Fatal("CreateSnapshot followed a symlinked .snapshots")
+	}
+	if err := h.DeleteSnapshot(context.Background(), "share", sharePath, "victim"); err == nil {
+		t.Fatal("DeleteSnapshot followed a symlinked .snapshots")
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "victim")); err != nil {
+		t.Fatalf("subvolume outside the share was deleted: %v", err)
+	}
+	if _, err := h.RunReplication(context.Background(), "job3", sharePath, filepath.Join(base, "copy"), "", io.Discard); err == nil {
+		t.Fatal("RunReplication followed a symlinked .snapshots")
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 1 {
+		t.Fatalf("snapshot created outside the share: %v", entries)
+	}
+}
+
+// A share user who can write the share root can plant .snapshots or .zfs as a
+// symlink to anywhere. The root agent must not list or copy what it points at.
+func TestSnapshotBrowseRefusesPlantedSymlinks(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	share := filepath.Join(base, "share")
+	host := filepath.Join(base, "host")
+	if err := os.MkdirAll(filepath.Join(host, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(host, "etc", "shadow"), []byte("root:hash"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(share, ".zfs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(host, filepath.Join(share, ".snapshots")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(host, filepath.Join(share, ".zfs", "snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	h := NewLinux()
+	ctx := context.Background()
+	roots := []string{base}
+	if files, err := h.ListSnapshotFiles(ctx, roots, share, "etc", ""); err == nil {
+		t.Fatalf("listed a directory outside the share through a planted symlink: %+v", files)
+	}
+	if p, err := h.RestoreSnapshotFile(ctx, roots, share, "etc", "shadow", share); err == nil {
+		t.Fatalf("restored a file from outside the share through a planted symlink: %s", p)
+	}
+	if entries, _ := os.ReadDir(share); len(entries) != 2 {
+		t.Fatalf("restore left something in the share: %v", entries)
+	}
+}
+
+func TestRestoreSnapshotDestinationConfinement(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	root := filepath.Join(base, "srv")
+	share := filepath.Join(root, "share")
+	outside := filepath.Join(base, "outside")
+	snap := filepath.Join(share, ".zfs", "snapshot", "s1")
+	for _, d := range []string{snap, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(snap, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The last path component is the symlink, which a check of the parent
+	// directory alone lets through.
+	link := filepath.Join(share, "out")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	h := NewLinux()
+	ctx := context.Background()
+	roots := []string{root}
+	if p, err := h.RestoreSnapshotFile(ctx, roots, share, "s1", "a.txt", link); err == nil {
+		t.Fatalf("restored through a destination symlink leading out of the roots: %s", p)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("restore wrote outside the roots: %v", entries)
+	}
+	if _, err := h.RestoreSnapshotFile(ctx, roots, share, "s1", "a.txt", "/tmp"); err == nil {
+		t.Fatal("restored to a destination outside the roots")
+	}
+	if _, err := h.ListSnapshotFiles(ctx, []string{outside}, share, "s1", ""); err == nil {
+		t.Fatal("listed a snapshot of a share outside the roots")
+	}
+}
+
+func TestRestoreSnapshotTreeKeepsModesAndSkipsSpecialFiles(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	share := filepath.Join(base, "share")
+	snap := filepath.Join(share, ".snapshots", "s1")
+	ro := filepath.Join(snap, "docs", "frozen")
+	if err := os.MkdirAll(ro, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ro, "f.txt"), []byte("frozen"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(snap, "docs", "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(snap, "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(ro, "f.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	// Read-only in the snapshot: the copy must still be filled.
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
+
+	h := NewLinux()
+	ctx := context.Background()
+	roots := []string{base}
+
+	// A FIFO named directly is refused rather than opened (which would block).
+	if _, err := h.RestoreSnapshotFile(ctx, roots, share, "s1", "pipe", share); err == nil {
+		t.Fatal("restored a FIFO")
+	}
+
+	got, err := h.RestoreSnapshotFile(ctx, roots, share, "s1", "docs", share)
+	if err != nil {
+		t.Fatalf("restore docs: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(got, "frozen"), 0o755) })
+	data, err := os.ReadFile(filepath.Join(got, "frozen", "f.txt"))
+	if err != nil || string(data) != "frozen" {
+		t.Fatalf("restored file = %q, %v", data, err)
+	}
+	fi, err := os.Stat(filepath.Join(got, "frozen", "f.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o640 || !fi.ModTime().Equal(old) {
+		t.Errorf("restored file mode %v mtime %v, want 0640 %v", fi.Mode().Perm(), fi.ModTime(), old)
+	}
+	if di, err := os.Stat(filepath.Join(got, "frozen")); err != nil || di.Mode().Perm() != 0o555 {
+		t.Errorf("restored read-only dir mode = %v, %v; want 0555", di, err)
+	}
+	if _, err := os.Lstat(filepath.Join(got, "pipe")); !os.IsNotExist(err) {
+		t.Errorf("FIFO inside a restored directory was recreated: %v", err)
+	}
+	if ci, err := os.Stat(filepath.Dir(got)); err != nil || ci.Mode().Perm() != 0o755 {
+		t.Errorf("restore directory mode = %v, %v; want 0755", ci, err)
 	}
 }

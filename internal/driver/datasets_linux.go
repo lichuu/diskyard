@@ -3,6 +3,8 @@ package driver
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,9 +15,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"diskyard/internal/domain"
+
+	"golang.org/x/sys/unix"
 )
 
 // --- Share Datasets & Per-Share Quotas (ZFS & Btrfs) ---
@@ -133,6 +138,11 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 			return err
 		}
 		if !exists {
+			// A new dataset is mounted over targetPath; anything already in
+			// that directory would vanish from view under the mount.
+			if err := refuseNonEmptyDir(targetPath); err != nil {
+				return err
+			}
 			if _, stderr, code, err := runTool(ctx, "zfs", []string{"create", "-p", ds}, ""); err != nil || code != 0 {
 				return fmt.Errorf("zfs create %s: %s %v", ds, strings.TrimSpace(stderr), err)
 			}
@@ -183,7 +193,34 @@ func (h *LinuxHost) EnsureShareDataset(ctx context.Context, roots []string, targ
 	return nil
 }
 
+// refuseNonEmptyDir fails when dir exists and is not an empty directory.
+func refuseNonEmptyDir(dir string) error {
+	f, err := os.Open(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s: %w", dir, err)
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("%s already contains files; a new ZFS dataset mounted there would hide them, so move them out first", dir)
+	}
+	return nil
+}
+
 // --- Local Snapshot File Browsing & Single-File Side-by-Side Restore ---
+//
+// The agent runs these as root on paths that share users can write to. A share
+// user can plant .snapshots (or anything below it) as a symlink to /, or swap
+// a directory for a symlink between a check and a use. Every read therefore
+// goes through an os.Root opened on the snapshot and every write through an
+// os.Root opened on the destination: the kernel resolves each path beneath
+// that root and refuses any symlink that leads out of it.
 
 // validateSnapshotRelPath strictly rejects absolute paths, NUL/control bytes,
 // and any ".." traversal component before returning a clean POSIX relative path.
@@ -219,104 +256,130 @@ func validateSnapshotRelPath(relPath string, requireNonEmpty bool) (string, erro
 	return clean, nil
 }
 
-func isWithinDir(baseReal, targetReal string) bool {
-	if targetReal == baseReal {
-		return true
-	}
-	prefix := baseReal
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
-	}
-	return strings.HasPrefix(targetReal, prefix)
-}
-
-// resolveSnapshotRoot locates the snapshot directory under either
-// <sharePath>/.zfs/snapshot/<snapName> or <sharePath>/.snapshots/<snapName>
-// and returns its symlink-resolved real path.
-func resolveSnapshotRoot(sharePath, snapName string) (string, error) {
-	if err := domain.ValidateAbsPath(sharePath); err != nil {
-		return "", err
-	}
-	if !domain.SnapNameRe.MatchString(snapName) {
-		return "", fmt.Errorf("invalid snapshot name %q", snapName)
-	}
-	candidates := []string{
-		filepath.Join(sharePath, ".zfs", "snapshot", snapName),
-		filepath.Join(sharePath, ".snapshots", snapName),
-	}
-	for _, cand := range candidates {
-		fi, err := os.Stat(cand)
-		if err == nil && fi.IsDir() {
-			realRoot, err := filepath.EvalSymlinks(cand)
-			if err != nil {
-				return "", fmt.Errorf("resolve snapshot root: %w", err)
-			}
-			return realRoot, nil
+// insideRealRoots reports whether realPath, already free of symlinks, lies
+// strictly below one of roots. Roots are resolved too, so a root that is
+// itself a symlink (/srv -> /data/srv) still matches.
+func insideRealRoots(roots []string, realPath string) bool {
+	for _, r := range roots {
+		rc := filepath.Clean(r)
+		if resolved, err := filepath.EvalSymlinks(rc); err == nil {
+			rc = resolved
+		}
+		if realPath != rc && strings.HasPrefix(realPath, strings.TrimSuffix(rc, "/")+"/") {
+			return true
 		}
 	}
-	return "", fmt.Errorf("snapshot %q not found for %s", snapName, sharePath)
+	return false
 }
 
-func resolveInsideSnapshot(snapRootReal, cleanRel string) (string, error) {
-	if cleanRel == "" {
-		return snapRootReal, nil
+// resolveDirInsideRoots resolves every symlink in dir, including the last
+// component, and requires the result to be a directory inside roots.
+func resolveDirInsideRoots(roots []string, dir string) (string, error) {
+	if err := domain.ValidateAbsPath(dir); err != nil {
+		return "", err
 	}
-	cand := filepath.Join(snapRootReal, filepath.FromSlash(cleanRel))
-	realPath, err := filepath.EvalSymlinks(cand)
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	if !insideRealRoots(roots, real) {
+		return "", fmt.Errorf("%s is outside allowed share roots", dir)
+	}
+	fi, err := os.Stat(real)
 	if err != nil {
 		return "", err
 	}
-	if !isWithinDir(snapRootReal, realPath) {
-		return "", fmt.Errorf("path %q escapes snapshot root", cleanRel)
+	if !fi.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", dir)
 	}
-	return realPath, nil
+	return real, nil
+}
+
+// openSnapshotRoot opens <sharePath>/.zfs/snapshot/<snapName> (ZFS) or
+// <sharePath>/.snapshots/<snapName> (Btrfs) as an os.Root. The snapshot is
+// looked up through a root on the share itself, so a planted symlink that
+// points out of the share is refused rather than followed.
+func openSnapshotRoot(roots []string, sharePath, snapName string) (*os.Root, error) {
+	if !domain.SnapNameRe.MatchString(snapName) {
+		return nil, fmt.Errorf("invalid snapshot name %q", snapName)
+	}
+	shareReal, err := resolveDirInsideRoots(roots, sharePath)
+	if err != nil {
+		return nil, err
+	}
+	share, err := os.OpenRoot(shareReal)
+	if err != nil {
+		return nil, err
+	}
+	defer share.Close()
+	for _, rel := range []string{".zfs/snapshot/" + snapName, ".snapshots/" + snapName} {
+		fi, err := share.Stat(rel)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		snap, err := share.OpenRoot(rel)
+		if err != nil {
+			return nil, fmt.Errorf("open snapshot %q: %w", snapName, err)
+		}
+		return snap, nil
+	}
+	return nil, fmt.Errorf("snapshot %q not found for %s", snapName, sharePath)
+}
+
+func statOwner(fi os.FileInfo) (uid, gid int, ok bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, false
+	}
+	return int(st.Uid), int(st.Gid), true
 }
 
 // ListSnapshotFiles lists files and subdirectories inside a local ZFS
-// (.zfs/snapshot/<snap>) or Btrfs (<sharePath>/.snapshots/<snap>) snapshot,
-// strictly blocking "..", absolute paths, and symlink escapes.
-func (h *LinuxHost) ListSnapshotFiles(_ context.Context, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error) {
+// (.zfs/snapshot/<snap>) or Btrfs (<sharePath>/.snapshots/<snap>) snapshot.
+// Entries whose symlinks lead out of the snapshot are left out.
+func (h *LinuxHost) ListSnapshotFiles(_ context.Context, roots []string, sharePath, snapName, relPath string) ([]domain.SnapshotFile, error) {
 	cleanRel, err := validateSnapshotRelPath(relPath, false)
 	if err != nil {
 		return nil, err
 	}
-	snapRootReal, err := resolveSnapshotRoot(sharePath, snapName)
+	snap, err := openSnapshotRoot(roots, sharePath, snapName)
 	if err != nil {
 		return nil, err
 	}
-	targetReal, err := resolveInsideSnapshot(snapRootReal, cleanRel)
+	defer snap.Close()
+
+	dirName := cleanRel
+	if dirName == "" {
+		dirName = "."
+	}
+	d, err := snap.Open(dirName)
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(targetReal)
+	defer d.Close()
+	fi, err := d.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("%q is not a directory", cleanRel)
 	}
-	entries, err := os.ReadDir(targetReal)
+	entries, err := d.ReadDir(-1)
 	if err != nil {
 		return nil, err
 	}
 
 	out := make([]domain.SnapshotFile, 0, len(entries))
 	for _, de := range entries {
-		entryPath := filepath.Join(targetReal, de.Name())
-		// Never expose symlinks that resolve outside the snapshot root.
-		if de.Type()&os.ModeSymlink != 0 {
-			resolved, rerr := filepath.EvalSymlinks(entryPath)
-			if rerr != nil || !isWithinDir(snapRootReal, resolved) {
-				continue
-			}
-		}
-		info, serr := os.Stat(entryPath)
-		if serr != nil {
-			continue
-		}
 		entryRel := de.Name()
 		if cleanRel != "" {
 			entryRel = path.Join(cleanRel, de.Name())
+		}
+		// Stat through the root: a symlink that leads out of the snapshot
+		// fails here and the entry is skipped.
+		info, serr := snap.Stat(entryRel)
+		if serr != nil {
+			continue
 		}
 		var sz int64
 		if !info.IsDir() {
@@ -345,8 +408,10 @@ func (h *LinuxHost) ListSnapshotFiles(_ context.Context, sharePath, snapName, re
 
 // RestoreSnapshotFile restores a single file or directory from a local ZFS or
 // Btrfs snapshot side-by-side into a freshly created timestamped directory
-// under destDir, never overwriting live files.
-func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, sharePath, snapName, relPath, destDir string) (string, error) {
+// under destDir (the share itself when empty), never overwriting live files.
+// Restored files keep their owner, group, mode and modification time; the new
+// directory belongs to destDir's owner so share users can tidy it away.
+func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, roots []string, sharePath, snapName, relPath, destDir string) (string, error) {
 	cleanRel, err := validateSnapshotRelPath(relPath, true)
 	if err != nil {
 		return "", err
@@ -354,21 +419,16 @@ func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, sharePath, snapName, 
 	if destDir == "" {
 		destDir = sharePath
 	}
-	if err := domain.ValidateAbsPath(destDir); err != nil {
-		return "", err
-	}
-	snapRootReal, err := resolveSnapshotRoot(sharePath, snapName)
+	destReal, err := resolveDirInsideRoots(roots, destDir)
 	if err != nil {
 		return "", err
 	}
-	srcReal, err := resolveInsideSnapshot(snapRootReal, cleanRel)
+	snap, err := openSnapshotRoot(roots, sharePath, snapName)
 	if err != nil {
 		return "", err
 	}
-	if srcReal == snapRootReal {
-		return "", errors.New("cannot restore snapshot root directly; specify a file or subdirectory")
-	}
-	srcInfo, err := os.Stat(srcReal)
+	defer snap.Close()
+	srcInfo, err := snap.Stat(cleanRel)
 	if err != nil {
 		return "", err
 	}
@@ -376,50 +436,65 @@ func (h *LinuxHost) RestoreSnapshotFile(_ context.Context, sharePath, snapName, 
 		return "", fmt.Errorf("cannot restore special file %q", cleanRel)
 	}
 
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return "", err
-	}
-	destDirReal, err := filepath.EvalSymlinks(destDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve destination dir: %w", err)
-	}
-	safeDir, err := os.MkdirTemp(destDirReal, "diskyard-snap-restore-"+time.Now().UTC().Format("20060102-150405")+"-")
+	dest, err := os.OpenRoot(destReal)
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(safeDir, 0o755); err != nil {
-		_ = os.RemoveAll(safeDir)
+	defer dest.Close()
+	var rnd [4]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
 		return "", err
 	}
-	restoredPath := filepath.Join(safeDir, filepath.Base(srcReal))
-	if !isWithinDir(safeDir, restoredPath) || restoredPath == safeDir {
-		_ = os.RemoveAll(safeDir)
-		return "", errors.New("invalid restore target filename")
+	dirName := "diskyard-snap-restore-" + time.Now().UTC().Format(domain.SnapTimeLayout) + "-" + hex.EncodeToString(rnd[:])
+	if err := dest.Mkdir(dirName, 0o700); err != nil {
+		return "", err
 	}
+	cleanup := func() { _ = os.RemoveAll(filepath.Join(destReal, dirName)) }
+	out, err := dest.OpenRoot(dirName)
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	defer out.Close()
 
+	base := path.Base(cleanRel)
 	if srcInfo.IsDir() {
-		err = copyDirSafe(srcReal, restoredPath, snapRootReal)
+		err = copyTreeBetweenRoots(snap, cleanRel, out, base)
 	} else {
-		err = copyFileSafe(srcReal, restoredPath, srcInfo)
+		err = copyFileBetweenRoots(snap, cleanRel, out, base)
+	}
+	if err == nil {
+		// The restore directory takes the owner of the directory it sits in.
+		var destInfo os.FileInfo
+		if destInfo, err = dest.Stat("."); err == nil {
+			err = setDirAttrs(dest, dirName, 0o755, destInfo, false)
+		}
 	}
 	if err != nil {
-		_ = os.RemoveAll(safeDir)
+		cleanup()
 		return "", err
 	}
-	return restoredPath, nil
+	return filepath.Join(destReal, dirName, base), nil
 }
 
-func copyFileSafe(src, dst string, srcInfo os.FileInfo) error {
-	in, err := os.Open(src)
+// copyFileBetweenRoots copies the regular file srcName in src to the new file
+// dstName in dst. The source is opened non-blocking and checked on the open
+// descriptor, so a FIFO or device swapped in after the Stat is refused
+// instead of hanging the agent or reading a device.
+func copyFileBetweenRoots(src *os.Root, srcName string, dst *os.Root, dstName string) error {
+	in, err := src.OpenFile(srcName, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	perm := srcInfo.Mode().Perm()
-	if perm == 0 {
-		perm = 0o644
+	fi, err := in.Stat()
+	if err != nil {
+		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("cannot restore special file %q", srcName)
+	}
+	out, err := dst.OpenFile(dstName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -427,56 +502,88 @@ func copyFileSafe(src, dst string, srcInfo os.FileInfo) error {
 		_ = out.Close()
 		return err
 	}
-	if err := out.Close(); err != nil {
+	if err := applyAttrs(out, fi.Mode().Perm(), fi, true); err != nil {
+		_ = out.Close()
 		return err
 	}
-	_ = os.Chtimes(dst, time.Now(), srcInfo.ModTime())
+	return out.Close()
+}
+
+// applyAttrs sets owner, mode and times on an open file. Chown is best
+// effort: it only succeeds as root, which is how the agent runs.
+func applyAttrs(f *os.File, perm os.FileMode, from os.FileInfo, keepTimes bool) error {
+	if uid, gid, ok := statOwner(from); ok {
+		_ = f.Chown(uid, gid)
+	}
+	if err := f.Chmod(perm); err != nil {
+		return err
+	}
+	if keepTimes {
+		mt := unix.NsecToTimeval(from.ModTime().UnixNano())
+		_ = unix.Futimes(int(f.Fd()), []unix.Timeval{mt, mt})
+	}
 	return nil
 }
 
-func copyDirSafe(srcDir, dstDir, snapRootReal string) error {
-	return filepath.WalkDir(srcDir, func(cur string, d fs.DirEntry, walkErr error) error {
+func setDirAttrs(r *os.Root, name string, perm os.FileMode, from os.FileInfo, keepTimes bool) error {
+	d, err := r.Open(name)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return applyAttrs(d, perm, from, keepTimes)
+}
+
+// copyTreeBetweenRoots copies the directory srcDir in src to dstDir in dst.
+// Symlinks and special files are skipped. Directories are created private
+// and given their real mode last, so a read-only directory in the snapshot
+// can still be filled.
+func copyTreeBetweenRoots(src *os.Root, srcDir string, dst *os.Root, dstDir string) error {
+	type dirAttr struct {
+		name string
+		info os.FileInfo
+	}
+	var dirs []dirAttr
+	err := fs.WalkDir(src.FS(), srcDir, func(cur string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		// Never follow symlinks when restoring a directory tree.
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		rel, err := filepath.Rel(srcDir, cur)
-		if err != nil {
-			return err
-		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return errors.New("path escaped source directory during restore")
-		}
-		realCur, err := filepath.EvalSymlinks(cur)
-		if err != nil || !isWithinDir(snapRootReal, realCur) {
-			return nil
-		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(cur, srcDir), "/")
 		target := dstDir
-		if rel != "." {
-			target = filepath.Join(dstDir, rel)
+		if rel != "" {
+			target = path.Join(dstDir, rel)
 		}
-		if !isWithinDir(dstDir, target) {
-			return errors.New("path escaped destination directory during restore")
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			perm := info.Mode().Perm()
-			if perm&0o700 == 0 {
-				perm |= 0o755
+		switch {
+		case d.IsDir():
+			info, err := d.Info()
+			if err != nil {
+				return err
 			}
-			return os.MkdirAll(target, perm)
-		}
-		if !info.Mode().IsRegular() {
+			if err := dst.Mkdir(target, 0o700); err != nil {
+				return err
+			}
+			dirs = append(dirs, dirAttr{name: target, info: info})
+			return nil
+		case d.Type().IsRegular():
+			return copyFileBetweenRoots(src, cur, dst, target)
+		default:
+			// Symlinks, sockets, FIFOs and devices are not restored.
 			return nil
 		}
-		return copyFileSafe(cur, target, info)
 	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		perm := dirs[i].info.Mode().Perm()
+		if perm&0o700 == 0 {
+			perm |= 0o700
+		}
+		if err := setDirAttrs(dst, dirs[i].name, perm, dirs[i].info, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- Filesystem vs. Share Permission Conflict Warnings ---
