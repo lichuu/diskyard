@@ -741,8 +741,8 @@
             <label class="field">Destination Path on Remote
               <input type="text" bind:value={jDestPath} placeholder={jShare || 'backups'} required />
             </label>
-            <label class="field">Max Delete Guard
-              <input type="number" bind:value={jMaxDelete} min="0" />
+            <label class="field">Maximum deletions per run (0 prevents deletions)
+              <input type="number" bind:value={jMaxDelete} min="0" required />
             </label>
           </div>
           <label class="check"><input type="checkbox" bind:checked={jDryRun} /> Dry-run only (no remote writes)</label>

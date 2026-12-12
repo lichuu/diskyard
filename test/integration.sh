@@ -159,7 +159,21 @@ curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"remote":{"name":"local-vault","provider":"local"}}' \
   http://127.0.0.1:8480/api/v1/cloud/remotes >/dev/null
 test -f /etc/diskyard/rclone.conf
-echo "✓ Real rclone remote management via UI/API verified"
+# A local rclone remote resolves relative paths from the agent's working directory (/).
+echo protected >/srv/rclone-dest/only-on-destination
+mirror=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"name":"Mirror","kind":"mirror.rclone","enabled":true,"spec":{"shareName":"docs","remoteName":"local-vault","destPath":"srv/rclone-dest","maxDelete":0}}' \
+  http://127.0.0.1:8480/api/v1/jobs | jq -er .id)
+run=$(curl -sf -X POST -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$mirror/trigger" | jq -er .id)
+for i in $(seq 1 100); do
+  status=$(curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -r --arg id "$run" '.runs[] | select(.id==$id) | .status')
+  [[ "$status" == failed || "$status" == ok ]] && break
+  sleep 0.1
+done
+test "$status" = failed
+cmp /srv/docs/a.txt /srv/rclone-dest/a.txt
+grep -qx protected /srv/rclone-dest/only-on-destination
+echo "✓ Real rclone copied the source and stopped before deleting a destination-only file"
 
 # 12. Scoped API key -> real Prometheus /metrics + HTTP MCP (44 tools!)
 KEY=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \

@@ -1100,9 +1100,11 @@ func (h *LinuxHost) RunCloudMirror(ctx context.Context, srcPath, remoteName, des
 		return "", errors.New("rclone is not installed")
 	}
 	args := []string{"sync", "--config", rcloneConfigPath, "--stats-one-line", "--stats=10s"}
-	if maxDelete > 0 {
-		args = append(args, "--max-delete", strconv.Itoa(maxDelete))
+	if maxDelete < 0 {
+		return "", errors.New("maxDelete cannot be negative")
 	}
+	// Omitting the flag means unlimited deletions, even when the user chose zero.
+	args = append(args, "--max-delete", strconv.Itoa(maxDelete))
 	if dryRun {
 		args = append(args, "--dry-run")
 	}

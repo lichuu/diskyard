@@ -174,6 +174,9 @@ func (d *cloudMirrorDriver) Validate(spec json.RawMessage) error {
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return err
 	}
+	if s.MaxDelete < 0 {
+		return errors.New("maxDelete cannot be negative")
+	}
 	if s.ShareName == "" || !domain.RemoteNameRe.MatchString(s.RemoteName) {
 		return errors.New("mirror.rclone requires shareName and valid remoteName")
 	}
