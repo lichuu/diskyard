@@ -70,78 +70,126 @@ func Samba(shares []domain.Share) string {
 			}
 		}
 
-		if sh.SMB.ForceUser != "" {
-			b.WriteString("    force user = " + sh.SMB.ForceUser + "\n")
+		kv := func(k, v string) {
+			if v != "" {
+				b.WriteString("    " + k + " = " + v + "\n")
+			}
 		}
-		if sh.SMB.ForceGroup != "" {
-			b.WriteString("    force group = " + sh.SMB.ForceGroup + "\n")
+		kv("force user", sh.SMB.ForceUser)
+		kv("force group", sh.SMB.ForceGroup)
+		kv("create mask", sh.SMB.CreateMask)
+		kv("directory mask", sh.SMB.DirectoryMask)
+		kv("force create mode", sh.SMB.ForceCreateMode)
+		kv("force directory mode", sh.SMB.ForceDirectoryMode)
+		kv("invalid users", strings.Join(sh.SMB.InvalidUsers, " "))
+		kv("hosts allow", strings.Join(sh.SMB.HostsAllow, " "))
+		kv("hosts deny", strings.Join(sh.SMB.HostsDeny, " "))
+		if len(sh.SMB.VetoFiles) > 0 {
+			kv("veto files", "/"+strings.Join(sh.SMB.VetoFiles, "/")+"/")
 		}
-		if sh.SMB.CreateMask != "" {
-			b.WriteString("    create mask = " + sh.SMB.CreateMask + "\n")
-		}
-		if sh.SMB.DirectoryMask != "" {
-			b.WriteString("    directory mask = " + sh.SMB.DirectoryMask + "\n")
+		if sh.SMB.ShowDotFiles {
+			kv("hide dot files", "no")
 		}
 
-		var vfs []string
-		if sh.SMB.WindowsACLs {
-			vfs = append(vfs, "acl_xattr")
-			b.WriteString("    map acl inherit = yes\n")
-			b.WriteString("    store dos attributes = yes\n")
-		}
-		if sh.SMB.TimeMachine {
-			vfs = append(vfs, "catia", "fruit", "streams_xattr")
-			b.WriteString("    fruit:time machine = yes\n")
-			if sh.SMB.TimeMachineMaxGB > 0 {
-				b.WriteString(fmt.Sprintf("    fruit:time machine max size = %dG\n", sh.SMB.TimeMachineMaxGB))
-			}
-		}
-		// Previous Versions shows the snapshots named <label>_<UTC time>,
-		// which is how snapshot jobs name theirs (see domain.SnapDelimiter
-		// for how Samba reads a name); other names are skipped. Time Machine
-		// is refused alongside it by SMBConfig.Validate, so fruit and
-		// shadow_copy2 never share a stack.
-		if sh.SMB.PreviousVersions && !sh.SMB.TimeMachine {
-			vfs = append(vfs, "shadow_copy2")
-			snapdir := ".zfs/snapshot"
-			if sh.SMB.PreviousVersionsBackend == "btrfs" {
-				snapdir = ".snapshots"
-			}
-			b.WriteString("    shadow:snapdir = " + snapdir + "\n")
-			b.WriteString("    shadow:sort = desc\n")
-			b.WriteString("    shadow:snapprefix = " + domain.ShadowSnapPrefix + "\n")
-			b.WriteString("    shadow:delimiter = " + domain.SnapDelimiter + "\n")
-			b.WriteString("    shadow:format = " + domain.ShadowFormat + "\n")
-			b.WriteString("    shadow:localtime = no\n")
+		if mods := VFSModules(sh.SMB); len(mods) > 0 {
+			kv("vfs objects", strings.Join(mods, " "))
 		}
 		if sh.SMB.RecycleBin {
-			vfs = append(vfs, "recycle")
-			b.WriteString("    recycle:repository = .recycle/%U\n")
-			b.WriteString("    recycle:keeptree = yes\n")
-			b.WriteString("    recycle:versions = yes\n")
+			kv("recycle:repository", ".recycle/%U")
+			kv("recycle:keeptree", "yes")
+			kv("recycle:versions", "yes")
 			// Samba stamps a file when it moves it to the bin: touch sets the
 			// access time, touch_mtime the modification time as well. The bin
 			// is emptied by modification time (PruneRecycleBin), so that a
 			// file's days in the bin count from when it was deleted.
-			b.WriteString("    recycle:touch = yes\n")
-			b.WriteString("    recycle:touch_mtime = yes\n")
+			kv("recycle:touch", "yes")
+			kv("recycle:touch_mtime", "yes")
+		}
+		if sh.SMB.TimeMachine {
+			// V1's settings, from vfs_fruit(8) and the Samba wiki ("Configure
+			// Samba to Work Better with Mac OS X"): the Mac's metadata in a
+			// stream that streams_xattr keeps, AppleDouble files and empty
+			// resource forks handled as the wiki advises, and Time Machine's
+			// FULLSYNC plus the _adisk._tcp announcement.
+			kv("fruit:metadata", "stream")
+			kv("fruit:veto_appledouble", "no")
+			kv("fruit:wipe_intentionally_left_blank_rfork", "yes")
+			kv("fruit:delete_empty_adfiles", "yes")
+			kv("fruit:time machine", "yes")
+			if sh.SMB.TimeMachineMaxGB > 0 {
+				kv("fruit:time machine max size", fmt.Sprintf("%dG", sh.SMB.TimeMachineMaxGB))
+			}
+		}
+		// Previous Versions shows the snapshots named <label>_<UTC time>,
+		// which is how snapshot jobs name theirs (see domain.SnapDelimiter
+		// for how Samba reads a name); other names are skipped. The share's
+		// folder is the dataset or subvolume (checked when the share is
+		// saved), so it is the mount point the snapshot folder is under:
+		// without shadow:mountpoint Samba looks for .snapshots at the top of
+		// the Btrfs filesystem instead of in the subvolume.
+		if sh.SMB.PreviousVersions && !sh.SMB.TimeMachine {
+			snapdir := ".zfs/snapshot"
+			if sh.SMB.PreviousVersionsBackend == "btrfs" {
+				snapdir = ".snapshots"
+			}
+			kv("shadow:mountpoint", sh.Path)
+			kv("shadow:snapdir", snapdir)
+			kv("shadow:sort", "desc")
+			kv("shadow:snapprefix", domain.ShadowSnapPrefix)
+			kv("shadow:delimiter", domain.SnapDelimiter)
+			kv("shadow:format", domain.ShadowFormat)
+			kv("shadow:localtime", "no")
+		}
+		if sh.SMB.WindowsACLs {
+			kv("map acl inherit", "yes")
+			kv("store dos attributes", "yes")
 		}
 		if sh.SMB.Audit {
-			vfs = append(vfs, "full_audit")
-			b.WriteString("    full_audit:prefix = %u|%I|%S\n")
-			b.WriteString("    full_audit:success = mkdirat renameat unlinkat\n")
-			b.WriteString("    full_audit:failure = none\n")
-			b.WriteString("    full_audit:facility = LOCAL7\n")
-			b.WriteString("    full_audit:priority = NOTICE\n")
-		}
-		if len(vfs) > 0 {
-			b.WriteString("    vfs objects = " + strings.Join(vfs, " ") + "\n")
+			kv("full_audit:prefix", "%u|%I|%S")
+			kv("full_audit:success", "mkdirat renameat unlinkat")
+			kv("full_audit:failure", "none")
+			kv("full_audit:facility", "LOCAL7")
+			kv("full_audit:priority", "NOTICE")
 		}
 		for _, k := range sortedKeys(sh.SMB.Extra) {
-			b.WriteString("    " + k + " = " + sh.SMB.Extra[k] + "\n")
+			kv(k, sh.SMB.Extra[k])
 		}
 	}
 	return b.String()
+}
+
+// VFSModules lists the vfs modules a share loads, in the order Samba stacks
+// them (the first is nearest the client), V1's order:
+//
+//   - full_audit first, so it records each request as the client made it
+//     (a delete, not the recycle bin's rename into .recycle);
+//   - shadow_copy2 next: it turns a path with an @GMT token into the path
+//     inside the snapshot, so acl_xattr below reads the ACL of the file as
+//     it was then and recycle never sees a snapshot path;
+//   - fruit streams_xattr (Time Machine), in vfs_fruit's order. catia is
+//     left out: fruit needs it only for fruit:encoding = native, which is
+//     not written, and Debian 13 ships catia.so in samba-vfs-modules rather
+//     than samba;
+//   - acl_xattr, then recycle last, nearest the filesystem, so the access
+//     check has passed before a file is moved away.
+func VFSModules(c domain.SMBConfig) []string {
+	var mods []string
+	if c.Audit {
+		mods = append(mods, "full_audit")
+	}
+	if c.PreviousVersions && !c.TimeMachine {
+		mods = append(mods, "shadow_copy2")
+	}
+	if c.TimeMachine {
+		mods = append(mods, "fruit", "streams_xattr")
+	}
+	if c.WindowsACLs {
+		mods = append(mods, "acl_xattr")
+	}
+	if c.RecycleBin {
+		mods = append(mods, "recycle")
+	}
+	return mods
 }
 
 // Exports generates the complete /etc/exports.d/diskyard.exports file.

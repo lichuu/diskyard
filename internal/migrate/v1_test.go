@@ -341,8 +341,8 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 	if _, hasBlocked := rep.Shares[0].SMB.Extra["include"]; hasBlocked {
 		t.Fatal("blocked Samba extra 'include' should have been stripped")
 	}
-	if rep.Shares[0].SMB.Extra["veto files"] != "/._*/.DS_Store/" {
-		t.Fatalf("safe Samba extra 'veto files' was lost: %+v", rep.Shares[0].SMB.Extra)
+	if got := rep.Shares[0].SMB.VetoFiles; len(got) != 2 || got[0] != "._*" || got[1] != ".DS_Store" {
+		t.Fatalf("V1 'veto files' was not carried into the share's blocked files: %+v", rep.Shares[0].SMB)
 	}
 
 	// Jobs: offsite restic + offsite verify + local-borg watch + pbs-page watch + 3 photos snaps + 1 documents snap + 1 mirror + 1 repl + 2 maint = 12
@@ -755,5 +755,53 @@ func TestV1ReplicationKeepsHistoryOnTheCopy(t *testing.T) {
 		if got, _ := spec["keepOnCopy"].(float64); got != want[jm.Job.Name] {
 			t.Fatalf("%s: keepOnCopy %v, want %v (spec %s)", jm.Job.Name, spec["keepOnCopy"], want[jm.Job.Name], jm.Job.Spec)
 		}
+	}
+}
+
+// V1 kept "invalid users" and the host lists as raw extra options. They decide
+// who gets in, so V2 carries them into share fields, and a value V2 can't keep
+// stops the share's migration instead of dropping the restriction.
+func TestV1AccessExtrasBecomeShareFields(t *testing.T) {
+	v1 := v1Share{Name: "media", Path: "/srv/media", SMB: v1SMB{
+		Enabled: true, Access: "private", Users: map[string]string{"alice": "rw"},
+		Extra: map[string]string{
+			"invalid users":   "bob @guests",
+			"hosts allow":     "192.168.1.0/24 EXCEPT 192.168.1.9",
+			"hide dot files":  "no",
+			"follow symlinks": "no",
+		},
+	}}
+	sh, notes, err := convertV1Share(v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sh.SMB.InvalidUsers; len(got) != 2 || got[0] != "bob" || got[1] != "@guests" {
+		t.Fatalf("invalid users = %v, want [bob @guests]", got)
+	}
+	if strings.Join(sh.SMB.HostsAllow, " ") != "192.168.1.0/24 EXCEPT 192.168.1.9" {
+		t.Fatalf("hosts allow = %q", sh.SMB.HostsAllow)
+	}
+	if !sh.SMB.ShowDotFiles {
+		t.Fatal("hide dot files = no should show dot files")
+	}
+	if sh.SMB.Extra["follow symlinks"] != "no" {
+		t.Fatalf("allowed extra lost: %v", sh.SMB.Extra)
+	}
+	for k := range sh.SMB.Extra {
+		if k != "follow symlinks" {
+			t.Fatalf("access option %q left in extras", k)
+		}
+	}
+	if len(notes) != 0 {
+		t.Fatalf("unexpected notes: %v", notes)
+	}
+
+	v1.SMB.Extra = map[string]string{"invalid users": "alice"}
+	if _, _, err := convertV1Share(v1); err == nil {
+		t.Fatal("a V1 invalid user who is also a share user must stop the migration, not vanish")
+	}
+	v1.SMB.Extra = map[string]string{"hosts deny": "bad;host"}
+	if _, _, err := convertV1Share(v1); err == nil {
+		t.Fatal("an unreadable V1 hosts deny must stop the migration, not vanish")
 	}
 }

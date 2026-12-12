@@ -214,7 +214,11 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 			"    full_audit:failure = none",
 			"    full_audit:facility = LOCAL7",
 			"    full_audit:priority = NOTICE",
-			"    vfs objects = acl_xattr catia fruit streams_xattr recycle full_audit",
+			"    fruit:metadata = stream",
+			"    fruit:veto_appledouble = no",
+			"    fruit:wipe_intentionally_left_blank_rfork = yes",
+			"    fruit:delete_empty_adfiles = yes",
+			"    vfs objects = full_audit fruit streams_xattr acl_xattr recycle",
 		}
 		for _, line := range wantLines {
 			if !strings.Contains(got, line+"\n") {
@@ -236,7 +240,7 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 				TimeMachine: true,
 			},
 		}})
-		if !strings.Contains(got, "    vfs objects = acl_xattr catia fruit streams_xattr\n") {
+		if !strings.Contains(got, "    vfs objects = fruit streams_xattr acl_xattr\n") || strings.Contains(got, "catia") {
 			t.Fatalf("unexpected vfs objects line:\n%s", got)
 		}
 		if strings.Contains(got, "fruit:time machine max size") {
@@ -268,6 +272,7 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 			},
 		}})
 		wantLines := []string{
+			"    shadow:mountpoint = /mnt/tank/docs",
 			"    shadow:snapdir = .zfs/snapshot",
 			"    shadow:sort = desc",
 			"    shadow:snapprefix = ^[A-Za-z0-9][A-Za-z0-9.:-]*$",
@@ -300,13 +305,14 @@ func TestSambaVFSObjectOrdering(t *testing.T) {
 			},
 		}})
 		wantLines := []string{
+			"    shadow:mountpoint = /srv/photos",
 			"    shadow:snapdir = .snapshots",
 			"    shadow:sort = desc",
 			"    shadow:snapprefix = ^[A-Za-z0-9][A-Za-z0-9.:-]*$",
 			"    shadow:delimiter = _",
 			"    shadow:format = _%Y%m%d-%H%M%S",
 			"    shadow:localtime = no",
-			"    vfs objects = acl_xattr shadow_copy2 recycle full_audit",
+			"    vfs objects = full_audit shadow_copy2 acl_xattr recycle",
 		}
 		for _, line := range wantLines {
 			if !strings.Contains(got, line+"\n") {
@@ -423,5 +429,47 @@ func TestExportsMultiClientOptionsAndSorting(t *testing.T) {
 
 	if got != want {
 		t.Fatalf("Exports output mismatch.\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+// Access settings that are share fields render as their Samba parameters,
+// before any extra option, so an extra can never come after and undo them.
+func TestSambaAccessFieldsRenderBeforeExtras(t *testing.T) {
+	got := render.Samba([]domain.Share{{
+		Name: "lan",
+		Path: "/srv/lan",
+		SMB: domain.SMBConfig{
+			Enabled: true, Browseable: true, Access: domain.AccessPrivate,
+			Users:              map[string]string{"alice": domain.PermRW, "bob": domain.PermRO},
+			InvalidUsers:       []string{"mallory", "@guests"},
+			HostsAllow:         []string{"192.168.1.0/24", "EXCEPT", "192.168.1.9"},
+			HostsDeny:          []string{"0.0.0.0/0"},
+			VetoFiles:          []string{".DS_Store", "Thumbs.db"},
+			ShowDotFiles:       true,
+			ForceCreateMode:    "0660",
+			ForceDirectoryMode: "0770",
+			Extra:              map[string]string{"oplocks": "no"},
+		},
+	}})
+	want := []string{
+		"    force create mode = 0660",
+		"    force directory mode = 0770",
+		"    invalid users = mallory @guests",
+		"    hosts allow = 192.168.1.0/24 EXCEPT 192.168.1.9",
+		"    hosts deny = 0.0.0.0/0",
+		"    veto files = /.DS_Store/Thumbs.db/",
+		"    hide dot files = no",
+		"    oplocks = no",
+	}
+	last := -1
+	for _, line := range want {
+		i := strings.Index(got, line+"\n")
+		if i < 0 {
+			t.Fatalf("missing %q in:\n%s", line, got)
+		}
+		if i < last {
+			t.Fatalf("%q is out of order in:\n%s", line, got)
+		}
+		last = i
 	}
 }

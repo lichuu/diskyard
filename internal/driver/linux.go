@@ -193,13 +193,8 @@ func checkService(ctx context.Context, names ...string) domain.ServiceStatus {
 }
 
 func (h *LinuxHost) ApplyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error) {
-	for _, sh := range shares {
-		if err := sh.Validate(); err != nil {
-			return domain.ApplyResult{}, err
-		}
-		if err := ensureInsideRoots(cfg.ShareRoots, sh.Path); err != nil {
-			return domain.ApplyResult{}, err
-		}
+	if err := checkSharesOnHost(shares, linuxShareFacts(ctx, cfg.ShareRoots)); err != nil {
+		return domain.ApplyResult{}, err
 	}
 	smbText := render.Samba(shares)
 	nfsText := render.Exports(shares)
@@ -405,11 +400,12 @@ func (h *LinuxHost) ListFolders(_ context.Context, roots []string, path string) 
 				continue
 			}
 			out = append(out, domain.FolderEntry{
-				Name:  de.Name(),
-				Path:  full,
-				Owner: nameOrID(uids, int(st.Uid)),
-				Group: nameOrID(gids, int(st.Gid)),
-				Mode:  fmt.Sprintf("%04o", st.Mode&0o7777),
+				Name:    de.Name(),
+				Path:    full,
+				Owner:   nameOrID(uids, int(st.Uid)),
+				Group:   nameOrID(gids, int(st.Gid)),
+				Mode:    fmt.Sprintf("%04o", st.Mode&0o7777),
+				HasACLs: hasACLXattr(full),
 			})
 		}
 	}
@@ -421,15 +417,11 @@ func (h *LinuxHost) CreateFolder(_ context.Context, roots []string, path, owner,
 	if err := ensureInsideRoots(roots, path); err != nil {
 		return err
 	}
-	m := uint32(0o2775)
-	if mode != "" {
-		parsed, err := strconv.ParseUint(mode, 8, 32)
-		if err != nil {
-			return fmt.Errorf("invalid mode %q", mode)
-		}
-		m = uint32(parsed)
+	uid, gid, m, err := resolveNewFolder(readPasswdUIDs(), readGroupGIDs(), owner, group, mode)
+	if err != nil {
+		return err
 	}
-	if err := os.Mkdir(path, 0o755); err != nil {
+	if err := os.Mkdir(path, 0o700); err != nil {
 		return err
 	}
 	fd, err := openDirNoFollow(path)
@@ -437,153 +429,42 @@ func (h *LinuxHost) CreateFolder(_ context.Context, roots []string, path, owner,
 		return err
 	}
 	defer unix.Close(fd)
-	uid, gid := -1, -1
-	if owner != "" {
-		if id, ok := readPasswdUIDs()[owner]; ok {
-			uid = id
-		}
-	}
-	if group != "" {
-		if id, ok := readGroupGIDs()[group]; ok {
-			gid = id
-		}
-	}
-	if uid >= 0 || gid >= 0 {
-		if err := unix.Fchown(fd, uid, gid); err != nil {
-			return err
-		}
+	if err := unix.Fchown(fd, uid, gid); err != nil {
+		return err
 	}
 	return unix.Fchmod(fd, m)
 }
 
-func (h *LinuxHost) GetFolderPerms(_ context.Context, roots []string, path string) (domain.FolderPerms, error) {
-	if err := ensureInsideRoots(roots, path); err != nil {
-		return domain.FolderPerms{}, err
+// resolveNewFolder checks a new folder's owner, group and mode before it is
+// made: an owner or group that does not exist is refused, not ignored. The
+// defaults are root, the group users and 2775, as in the mock.
+func resolveNewFolder(uids, gids map[string]int, owner, group, mode string) (int, int, uint32, error) {
+	if owner == "" {
+		owner = "root"
 	}
-	fd, err := openDirNoFollow(path)
+	if group == "" {
+		group = "users"
+	}
+	if mode == "" {
+		mode = "2775"
+	}
+	m, err := domain.ParseFolderMode(mode)
 	if err != nil {
-		return domain.FolderPerms{}, err
+		return 0, 0, 0, err
 	}
-	defer unix.Close(fd)
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return domain.FolderPerms{}, err
+	uid, ok := uids[owner]
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("unknown owner %q", owner)
 	}
-	uids := invertMap(readPasswdUIDs())
-	gids := invertMap(readGroupGIDs())
-	acl, aclOK := readPOSIXACL(fd, "system.posix_acl_access", uids, gids)
-	defACL, _ := readPOSIXACL(fd, "system.posix_acl_default", uids, gids)
-	return domain.FolderPerms{
-		Path:       path,
-		Owner:      nameOrID(uids, int(st.Uid)),
-		Group:      nameOrID(gids, int(st.Gid)),
-		Mode:       fmt.Sprintf("%04o", st.Mode&0o7777),
-		SetGID:     st.Mode&unix.S_ISGID != 0,
-		ACL:        acl,
-		DefaultACL: defACL,
-		ACLSupport: aclOK,
-	}, nil
-}
-
-func (h *LinuxHost) SetFolderPerms(_ context.Context, roots []string, req domain.SetFolderPermsRequest) error {
-	if err := ensureInsideRoots(roots, req.Path); err != nil {
-		return err
+	gid, ok := gids[group]
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("unknown group %q", group)
 	}
-	uidMap := readPasswdUIDs()
-	gidMap := readGroupGIDs()
-	uid, gid := -1, -1
-	if req.Owner != "" {
-		id, ok := uidMap[req.Owner]
-		if !ok {
-			return fmt.Errorf("unknown owner %q", req.Owner)
-		}
-		uid = id
+	next := domain.FolderOwnership{UID: uid, GID: gid, Mode: m}
+	if err := domain.CheckFolderPermsSafety(domain.FolderOwnership{UID: -1, GID: -1}, next, owner != "root", true, false); err != nil {
+		return 0, 0, 0, err
 	}
-	if req.Group != "" {
-		id, ok := gidMap[req.Group]
-		if !ok {
-			return fmt.Errorf("unknown group %q", req.Group)
-		}
-		gid = id
-	}
-	var modeVal *uint32
-	if req.Mode != "" {
-		parsed, err := strconv.ParseUint(req.Mode, 8, 32)
-		if err != nil {
-			return fmt.Errorf("invalid mode %q", req.Mode)
-		}
-		v := uint32(parsed)
-		modeVal = &v
-	}
-
-	applyFD := func(fd int, isDir bool) error {
-		if uid >= 0 || gid >= 0 {
-			if err := unix.Fchown(fd, uid, gid); err != nil {
-				return err
-			}
-		}
-		if modeVal != nil {
-			if err := unix.Fchmod(fd, *modeVal); err != nil {
-				return err
-			}
-		}
-		if req.ACL != nil {
-			var st unix.Stat_t
-			if err := unix.Fstat(fd, &st); err != nil {
-				return err
-			}
-			encoded, err := encodePOSIXACL(st.Mode, req.ACL, uidMap, gidMap)
-			if err != nil {
-				return err
-			}
-			if err := unix.Fsetxattr(fd, "system.posix_acl_access", encoded, 0); err != nil && !errors.Is(err, unix.EOPNOTSUPP) {
-				return fmt.Errorf("set posix_acl_access: %w", err)
-			}
-		}
-		if isDir && req.DefaultACL != nil {
-			if len(req.DefaultACL) == 0 {
-				_ = unix.Fremovexattr(fd, "system.posix_acl_default")
-			} else {
-				var st unix.Stat_t
-				if err := unix.Fstat(fd, &st); err != nil {
-					return err
-				}
-				encoded, err := encodePOSIXACL(st.Mode, req.DefaultACL, uidMap, gidMap)
-				if err != nil {
-					return err
-				}
-				if err := unix.Fsetxattr(fd, "system.posix_acl_default", encoded, 0); err != nil && !errors.Is(err, unix.EOPNOTSUPP) {
-					return fmt.Errorf("set posix_acl_default: %w", err)
-				}
-			}
-		}
-		return nil
-	}
-
-	fd, err := openDirNoFollow(req.Path)
-	if err != nil {
-		return err
-	}
-	err = applyFD(fd, true)
-	_ = unix.Close(fd)
-	if err != nil {
-		return err
-	}
-
-	if req.Recursive {
-		return filepath.WalkDir(req.Path, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || p == req.Path || d.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			f, oerr := unix.Open(p, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-			if oerr != nil {
-				return nil
-			}
-			defer unix.Close(f)
-			return applyFD(f, d.IsDir())
-		})
-	}
-	return nil
+	return uid, gid, m, nil
 }
 
 // --- Storage Inspection & Plan-Preview-Execute ---
@@ -668,196 +549,6 @@ func openDirNoFollow(path string) (int, error) {
 		fd = next
 	}
 	return fd, nil
-}
-
-const (
-	posixACLVersion uint32 = 2
-	aclTagUserObj   uint16 = 0x01
-	aclTagUser      uint16 = 0x02
-	aclTagGroupObj  uint16 = 0x04
-	aclTagGroup     uint16 = 0x08
-	aclTagMask      uint16 = 0x10
-	aclTagOther     uint16 = 0x20
-	aclUndefinedID  uint32 = 0xffffffff
-)
-
-func readPOSIXACL(fd int, attr string, uids, gids map[int]string) ([]domain.ACLEntry, bool) {
-	sz, err := unix.Fgetxattr(fd, attr, nil)
-	if errors.Is(err, unix.ENODATA) {
-		return []domain.ACLEntry{}, true
-	}
-	if err != nil {
-		return []domain.ACLEntry{}, false
-	}
-	buf := make([]byte, sz)
-	n, err := unix.Fgetxattr(fd, attr, buf)
-	if err != nil {
-		return []domain.ACLEntry{}, false
-	}
-	entries, err := decodePOSIXACL(buf[:n], uids, gids)
-	if err != nil {
-		return []domain.ACLEntry{}, false
-	}
-	return entries, true
-}
-
-// decodePOSIXACL decodes a Linux system.posix_acl_* xattr binary payload
-// (version 2) into named user/group ACL entries.
-func decodePOSIXACL(buf []byte, uids, gids map[int]string) ([]domain.ACLEntry, error) {
-	if len(buf) < 4 {
-		return nil, fmt.Errorf("posix acl buffer too short (%d bytes)", len(buf))
-	}
-	ver := binary.LittleEndian.Uint32(buf[0:4])
-	if ver != posixACLVersion {
-		return nil, fmt.Errorf("unsupported posix acl version %d", ver)
-	}
-	if (len(buf)-4)%8 != 0 {
-		return nil, fmt.Errorf("malformed posix acl payload length %d", len(buf))
-	}
-	out := make([]domain.ACLEntry, 0)
-	for off := 4; off+8 <= len(buf); off += 8 {
-		tag := binary.LittleEndian.Uint16(buf[off : off+2])
-		perm := binary.LittleEndian.Uint16(buf[off+2 : off+4])
-		id := int(binary.LittleEndian.Uint32(buf[off+4 : off+8]))
-		switch tag {
-		case aclTagUserObj, aclTagGroupObj, aclTagMask, aclTagOther:
-			// Base/mask entries are reflected via mode bits and computed on encode.
-		case aclTagUser:
-			out = append(out, domain.ACLEntry{Kind: "user", Name: nameOrID(uids, id), Perm: fmtPerm(perm)})
-		case aclTagGroup:
-			out = append(out, domain.ACLEntry{Kind: "group", Name: nameOrID(gids, id), Perm: fmtPerm(perm)})
-		default:
-			return nil, fmt.Errorf("unknown posix acl tag 0x%04x", tag)
-		}
-	}
-	return out, nil
-}
-
-// encodePOSIXACL encodes Linux system.posix_acl_* xattr binary format (version 2)
-// in kernel-required tag order: USER_OBJ, USER*, GROUP_OBJ, GROUP*, MASK, OTHER.
-func encodePOSIXACL(mode uint32, entries []domain.ACLEntry, uids, gids map[string]int) ([]byte, error) {
-	type rawEntry struct {
-		tag  uint16
-		perm uint16
-		id   uint32
-	}
-	ownerPerm := uint16((mode >> 6) & 7)
-	groupPerm := uint16((mode >> 3) & 7)
-	otherPerm := uint16(mode & 7)
-
-	var users, groups []rawEntry
-	seenUsers := make(map[uint32]bool)
-	seenGroups := make(map[uint32]bool)
-	maskPerm := groupPerm
-
-	for _, e := range entries {
-		p, err := parsePermStrict(e.Perm)
-		if err != nil {
-			return nil, err
-		}
-		switch e.Kind {
-		case "user":
-			id, ok := uids[e.Name]
-			if !ok {
-				n, err := strconv.Atoi(e.Name)
-				if err != nil || n < 0 {
-					return nil, fmt.Errorf("unknown ACL user %q", e.Name)
-				}
-				id = n
-			}
-			if id < 0 {
-				return nil, fmt.Errorf("invalid negative UID %d for ACL user %q", id, e.Name)
-			}
-			uid := uint32(id)
-			if seenUsers[uid] {
-				return nil, fmt.Errorf("duplicate ACL entry for user %q (uid %d)", e.Name, uid)
-			}
-			seenUsers[uid] = true
-			users = append(users, rawEntry{tag: aclTagUser, perm: p, id: uid})
-			maskPerm |= p
-		case "group":
-			id, ok := gids[e.Name]
-			if !ok {
-				n, err := strconv.Atoi(e.Name)
-				if err != nil || n < 0 {
-					return nil, fmt.Errorf("unknown ACL group %q", e.Name)
-				}
-				id = n
-			}
-			if id < 0 {
-				return nil, fmt.Errorf("invalid negative GID %d for ACL group %q", id, e.Name)
-			}
-			gid := uint32(id)
-			if seenGroups[gid] {
-				return nil, fmt.Errorf("duplicate ACL entry for group %q (gid %d)", e.Name, gid)
-			}
-			seenGroups[gid] = true
-			groups = append(groups, rawEntry{tag: aclTagGroup, perm: p, id: gid})
-			maskPerm |= p
-		default:
-			return nil, fmt.Errorf("invalid ACL kind %q", e.Kind)
-		}
-	}
-	sort.Slice(users, func(i, j int) bool { return users[i].id < users[j].id })
-	sort.Slice(groups, func(i, j int) bool { return groups[i].id < groups[j].id })
-
-	ordered := make([]rawEntry, 0, 4+len(users)+len(groups))
-	ordered = append(ordered, rawEntry{tag: aclTagUserObj, perm: ownerPerm, id: aclUndefinedID})
-	ordered = append(ordered, users...)
-	ordered = append(ordered, rawEntry{tag: aclTagGroupObj, perm: groupPerm, id: aclUndefinedID})
-	ordered = append(ordered, groups...)
-	if len(users) > 0 || len(groups) > 0 {
-		ordered = append(ordered, rawEntry{tag: aclTagMask, perm: maskPerm, id: aclUndefinedID})
-	}
-	ordered = append(ordered, rawEntry{tag: aclTagOther, perm: otherPerm, id: aclUndefinedID})
-
-	buf := make([]byte, 4+8*len(ordered))
-	binary.LittleEndian.PutUint32(buf[0:4], posixACLVersion)
-	for i, re := range ordered {
-		off := 4 + 8*i
-		binary.LittleEndian.PutUint16(buf[off:off+2], re.tag)
-		binary.LittleEndian.PutUint16(buf[off+2:off+4], re.perm)
-		binary.LittleEndian.PutUint32(buf[off+4:off+8], re.id)
-	}
-	return buf, nil
-}
-
-func parsePermStrict(s string) (uint16, error) {
-	var p uint16
-	for _, r := range s {
-		switch r {
-		case 'r':
-			p |= 4
-		case 'w':
-			p |= 2
-		case 'x':
-			p |= 1
-		case '-':
-		default:
-			return 0, fmt.Errorf("invalid ACL permission string %q", s)
-		}
-	}
-	return p, nil
-}
-
-func fmtPerm(p uint16) string {
-	var b strings.Builder
-	if p&4 != 0 {
-		b.WriteByte('r')
-	} else {
-		b.WriteByte('-')
-	}
-	if p&2 != 0 {
-		b.WriteByte('w')
-	} else {
-		b.WriteByte('-')
-	}
-	if p&1 != 0 {
-		b.WriteByte('x')
-	} else {
-		b.WriteByte('-')
-	}
-	return b.String()
 }
 
 func ensureInsideRoots(roots []string, path string) error {

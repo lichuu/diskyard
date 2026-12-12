@@ -598,6 +598,13 @@ func normalizeShareForCompare(s domain.Share) domain.Share {
 	if len(out.SMB.Extra) == 0 {
 		out.SMB.Extra = nil
 	}
+	// Set from the folder when the share is saved, not by the file.
+	out.SMB.PreviousVersionsBackend = ""
+	for _, l := range []*[]string{&out.SMB.InvalidUsers, &out.SMB.HostsAllow, &out.SMB.HostsDeny, &out.SMB.VetoFiles} {
+		if len(*l) == 0 {
+			*l = nil
+		}
+	}
 	if len(out.NFS.Clients) == 0 {
 		out.NFS.Clients = nil
 	}

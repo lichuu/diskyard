@@ -251,6 +251,12 @@ func (m *MockHost) IsMounted(_ context.Context, mountpoint string) bool {
 func (m *MockHost) ListClients(_ context.Context) ([]domain.ConnectedClient, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return append([]domain.ConnectedClient(nil), m.mockClients()...), nil
+}
+
+// mockClients returns the connected clients, seeding the demo ones the first
+// time, so disconnecting one share's clients leaves the others listed.
+func (m *MockHost) mockClients() []domain.ConnectedClient {
 	ex := m.ensureExtra()
 	if ex.clients == nil {
 		ex.clients = []domain.ConnectedClient{
@@ -258,7 +264,7 @@ func (m *MockHost) ListClients(_ context.Context) ([]domain.ConnectedClient, err
 			{Protocol: "nfs", Address: "192.0.2.15", Share: "media"},
 		}
 	}
-	return append([]domain.ConnectedClient(nil), ex.clients...), nil
+	return ex.clients
 }
 
 func (m *MockHost) DisconnectShareClients(_ context.Context, shareName string) error {
@@ -266,7 +272,7 @@ func (m *MockHost) DisconnectShareClients(_ context.Context, shareName string) e
 	defer m.mu.Unlock()
 	ex := m.ensureExtra()
 	next := make([]domain.ConnectedClient, 0)
-	for _, c := range ex.clients {
+	for _, c := range m.mockClients() {
 		if c.Share != shareName {
 			next = append(next, c)
 		}

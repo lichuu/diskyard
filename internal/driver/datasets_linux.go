@@ -670,14 +670,24 @@ func evaluateSharePermConflicts(sh domain.Share, fp domain.FolderPerms, userGrou
 	ownerBits := uint16((parsedMode >> 6) & 7)
 	groupBits := uint16((parsedMode >> 3) & 7)
 	otherBits := uint16(parsedMode & 7)
+	// With named entries the mask limits the owning group and every named
+	// entry (acl(5)); fp.Mode holds the group's own bits.
+	mask := uint16(7)
+	if fp.Mask != "" {
+		if m, err := domain.ParseACLPerm(fp.Mask); err == nil {
+			mask = m
+		}
+	}
+	groupBits &= mask
 
 	userACL := make(map[string]uint16)
 	groupACL := make(map[string]uint16)
 	for _, entry := range fp.ACL {
-		bits, perr := parsePermStrict(entry.Perm)
+		bits, perr := domain.ParseACLPerm(entry.Perm)
 		if perr != nil {
 			continue
 		}
+		bits &= mask
 		switch entry.Kind {
 		case "user":
 			userACL[entry.Name] = bits

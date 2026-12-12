@@ -32,7 +32,12 @@ type Host interface {
 	ListFolders(ctx context.Context, roots []string, path string) ([]domain.FolderEntry, error)
 	CreateFolder(ctx context.Context, roots []string, path, owner, group, mode string) error
 	GetFolderPerms(ctx context.Context, roots []string, path string) (domain.FolderPerms, error)
-	SetFolderPerms(ctx context.Context, roots []string, req domain.SetFolderPermsRequest) error
+	// SetFolderPerms changes a folder (and with req.Recursive what is inside
+	// it), or with req.DryRun only reports what it would change.
+	SetFolderPerms(ctx context.Context, roots []string, req domain.SetFolderPermsRequest) (domain.FolderPermsReport, error)
+	// InspectShareFolder says which filesystem holds a share's folder and
+	// whether the folder is a ZFS dataset or Btrfs subvolume of its own.
+	InspectShareFolder(ctx context.Context, roots []string, path string) (domain.ShareFolder, error)
 
 	// Real Storage Inspection + Plan-Preview-Execute (ZFS, Btrfs, mdadm, LVM, SMART)
 	InspectStorage(ctx context.Context) (domain.StorageReport, error)

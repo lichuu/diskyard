@@ -341,7 +341,7 @@ func newFolderCmd(op cliOpener) *cobra.Command {
 					Mode:      mode,
 					Recursive: recursive,
 				}
-				if err := host.SetFolderPerms(ctx, cfg.ShareRoots, req); err != nil {
+				if _, err := host.SetFolderPerms(ctx, cfg.ShareRoots, req); err != nil {
 					return err
 				}
 			}

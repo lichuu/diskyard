@@ -162,6 +162,9 @@ type ConnectedClient struct {
 	Address   string `json:"address"`
 	Share     string `json:"share,omitempty"`
 	OpenFiles int    `json:"openFiles,omitempty"`
+	// Error, when set, says this entry is not a client: the clients of
+	// Protocol could not be listed, so whether any are connected is unknown.
+	Error string `json:"error,omitempty"`
 }
 
 // ImportableShare is a hand-written share discovered in smb.conf or /etc/exports.

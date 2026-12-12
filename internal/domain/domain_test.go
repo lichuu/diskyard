@@ -145,10 +145,10 @@ func TestSambaValueAndExtraInjectionBoundaries(t *testing.T) {
 	// Safe extra options allowed.
 	sh := validSMBShare()
 	sh.SMB.Extra = map[string]string{
-		"veto files":     "/.DS_Store/Thumbs.db/",
-		"hide dot files": "yes",
-		"smb encrypt":    "required",
-		"fruit:aapl":     "yes",
+		"hide files":         "/desktop.ini/Thumbs.db/",
+		"follow symlinks":    "no",
+		"server smb encrypt": "required",
+		"strict sync":        "yes",
 	}
 	if err := sh.Validate(); err != nil {
 		t.Fatalf("expected safe SMB.Extra options to pass, got: %v", err)
@@ -201,6 +201,22 @@ func TestSambaValueAndExtraInjectionBoundaries(t *testing.T) {
 		"force group",
 		"vfs objects",
 		"vfs object",
+		// Access options are share fields, never extras.
+		"veto files",
+		"hide dot files",
+		"hosts allow",
+		"hosts deny",
+		"allow hosts",
+		"force create mode",
+		"force directory mode",
+		"inherit owner",
+		"dos filemode",
+		// Generated from the switches, and not on the allowlist.
+		"fruit:aapl",
+		"shadow:snapdir",
+		"recycle:repository",
+		"smb encrypt",
+		"wide links",
 	}
 	for _, k := range dangerousKeys {
 		sh := validSMBShare()
@@ -213,7 +229,7 @@ func TestSambaValueAndExtraInjectionBoundaries(t *testing.T) {
 	// Unsafe values in SMB.Extra MUST be rejected.
 	for _, v := range []string{"yes\nroot preexec = id", "yes\x00", "%u", `"yes"`, `yes\`} {
 		sh := validSMBShare()
-		sh.SMB.Extra = map[string]string{"hide dot files": v}
+		sh.SMB.Extra = map[string]string{"follow symlinks": v}
 		if err := sh.Validate(); err == nil {
 			t.Errorf("expected unsafe SMB.Extra value %q to be rejected", v)
 		}
@@ -420,10 +436,19 @@ func TestValidateNFSHostAndConfig(t *testing.T) {
 
 		highGID := domain.NFSConfig{
 			Enabled: true,
-			Clients: []domain.NFSClient{{Host: "10.0.0.1", Squash: domain.SquashAll, AnonGID: intPtr(65535)}},
+			Clients: []domain.NFSClient{{Host: "10.0.0.1", Squash: domain.SquashAll, AnonGID: intPtr(domain.MaxAnonID + 1)}},
 		}
 		if err := highGID.Validate(); err == nil {
-			t.Fatal("expected anonGid > 65534 to fail")
+			t.Fatal("expected anonGid above the largest id to fail")
+		}
+		// Ids past 65534 are ordinary on hosts with large id ranges (AD,
+		// LDAP, systemd-homed); V1 took them and V2 must too.
+		bigGID := domain.NFSConfig{
+			Enabled: true,
+			Clients: []domain.NFSClient{{Host: "10.0.0.1", Squash: domain.SquashAll, AnonUID: intPtr(100000), AnonGID: intPtr(100000)}},
+		}
+		if err := bigGID.Validate(); err != nil {
+			t.Fatalf("anon ids above 65534 must be allowed: %v", err)
 		}
 
 		negFSID := domain.NFSConfig{

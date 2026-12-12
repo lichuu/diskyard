@@ -48,12 +48,12 @@ func NewMock() *MockHost {
 		},
 		folders: map[string]domain.FolderPerms{
 			"/srv/media": {
-				Path: "/srv/media", Owner: "root", Group: "users", Mode: "2775", SetGID: true, ACLSupport: true,
+				Path: "/srv/media", Owner: "root", Group: "users", Mode: "2775", SetGID: true, ACLSupport: true, Mask: "rwx",
 				ACL:        []domain.ACLEntry{{Kind: "user", Name: "alice", Perm: "rwx"}, {Kind: "user", Name: "bob", Perm: "rx"}},
 				DefaultACL: []domain.ACLEntry{{Kind: "group", Name: "users", Perm: "rwx"}},
 			},
 			"/srv/documents": {
-				Path: "/srv/documents", Owner: "alice", Group: "users", Mode: "2770", SetGID: true, ACLSupport: true,
+				Path: "/srv/documents", Owner: "alice", Group: "users", Mode: "2770", SetGID: true, ACLSupport: true, Mask: "rwx",
 				ACL:        []domain.ACLEntry{{Kind: "user", Name: "alice", Perm: "rwx"}},
 				DefaultACL: []domain.ACLEntry{},
 			},
@@ -125,23 +125,8 @@ func (m *MockHost) Status(_ context.Context, _ domain.SystemConfig, shares []dom
 func (m *MockHost) ApplyShares(_ context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, sh := range shares {
-		if err := sh.Validate(); err != nil {
-			return domain.ApplyResult{}, err
-		}
-		if !inRoots(cfg.ShareRoots, sh.Path) {
-			return domain.ApplyResult{}, fmt.Errorf("%s is outside allowed share roots", sh.Path)
-		}
-		if _, ok := m.folders[sh.Path]; !ok {
-			return domain.ApplyResult{}, fmt.Errorf("folder %s does not exist", sh.Path)
-		}
-		if sh.SMB.Enabled {
-			for u := range sh.SMB.Users {
-				if _, ok := m.users[u]; !ok {
-					return domain.ApplyResult{}, fmt.Errorf("share user %q does not exist", u)
-				}
-			}
-		}
+	if err := checkSharesOnHost(shares, m.shareFacts(cfg.ShareRoots)); err != nil {
+		return domain.ApplyResult{}, err
 	}
 	smb := render.Samba(shares)
 	nfs := render.Exports(shares)
@@ -239,6 +224,12 @@ func (m *MockHost) CreateFolder(_ context.Context, roots []string, path, owner, 
 	if !inRoots(roots, path) {
 		return fmt.Errorf("%s is outside allowed share roots", path)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	uids, gids := m.idMaps()
+	if _, _, _, err := resolveNewFolder(uids, gids, owner, group, mode); err != nil {
+		return err
+	}
 	if owner == "" {
 		owner = "root"
 	}
@@ -248,17 +239,27 @@ func (m *MockHost) CreateFolder(_ context.Context, roots []string, path, owner, 
 	if mode == "" {
 		mode = "2775"
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if _, exists := m.folders[path]; exists {
 		return fmt.Errorf("folder %s already exists", path)
 	}
+	if _, parent := m.folders[filepath.Dir(path)]; !parent && !slicesContainsClean(roots, filepath.Dir(path)) {
+		return fmt.Errorf("folder %s does not exist", filepath.Dir(path))
+	}
 	m.folders[path] = domain.FolderPerms{
 		Path: path, Owner: owner, Group: group, Mode: mode,
-		SetGID: strings.HasPrefix(mode, "2"), ACLSupport: true,
+		SetGID: len(mode) == 4 && (mode[0]-'0')&2 != 0, ACLSupport: true,
 		ACL: []domain.ACLEntry{}, DefaultACL: []domain.ACLEntry{},
 	}
 	return nil
+}
+
+func slicesContainsClean(list []string, p string) bool {
+	for _, r := range list {
+		if filepath.Clean(r) == filepath.Clean(p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *MockHost) GetFolderPerms(_ context.Context, roots []string, path string) (domain.FolderPerms, error) {
@@ -272,36 +273,6 @@ func (m *MockHost) GetFolderPerms(_ context.Context, roots []string, path string
 		return domain.FolderPerms{}, fmt.Errorf("folder %s not found", path)
 	}
 	return fp, nil
-}
-
-func (m *MockHost) SetFolderPerms(_ context.Context, roots []string, req domain.SetFolderPermsRequest) error {
-	if !inRoots(roots, req.Path) {
-		return fmt.Errorf("%s is outside allowed share roots", req.Path)
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	fp, ok := m.folders[req.Path]
-	if !ok {
-		return fmt.Errorf("folder %s not found", req.Path)
-	}
-	if req.Owner != "" {
-		fp.Owner = req.Owner
-	}
-	if req.Group != "" {
-		fp.Group = req.Group
-	}
-	if req.Mode != "" {
-		fp.Mode = req.Mode
-		fp.SetGID = strings.HasPrefix(req.Mode, "2")
-	}
-	if req.ACL != nil {
-		fp.ACL = req.ACL
-	}
-	if req.DefaultACL != nil {
-		fp.DefaultACL = req.DefaultACL
-	}
-	m.folders[req.Path] = fp
-	return nil
 }
 
 func (m *MockHost) InspectStorage(_ context.Context) (domain.StorageReport, error) {

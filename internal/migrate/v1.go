@@ -1433,10 +1433,22 @@ func convertV1Share(v1 v1Share) (domain.Share, []string, error) {
 			FSID:    v1.NFS.FSID,
 		},
 	}
-	if len(v1.SMB.Extra) > 0 {
-		sh.SMB.Extra = make(map[string]string, len(v1.SMB.Extra))
-		for k, val := range v1.SMB.Extra {
-			sh.SMB.Extra[k] = val
+	// V1's extra options: the ones that decide who gets in (invalid users,
+	// hosts allow and deny, veto files, the force modes) are share fields in
+	// V2, the rest stay extra options. A restriction that can't be carried
+	// over stops the share's migration rather than letting someone back in.
+	extraNames := make([]string, 0, len(v1.SMB.Extra))
+	for k := range v1.SMB.Extra {
+		extraNames = append(extraNames, k)
+	}
+	sort.Strings(extraNames)
+	for _, k := range extraNames {
+		if err := sh.SMB.ApplySMBOption(k, v1.SMB.Extra[k]); err != nil {
+			switch domain.CanonicalSMBOptionName(k) {
+			case "invalid users", "hosts allow", "hosts deny", "veto files":
+				return domain.Share{}, notes, fmt.Errorf("share %q: its Samba option %q can't be carried over: %w", v1.Name, k, err)
+			}
+			notes = append(notes, fmt.Sprintf("Share %q: dropped Samba extra option %q (%v).", v1.Name, k, err))
 		}
 	}
 	if v1.SMB.PreviousVersions {
