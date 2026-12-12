@@ -1,0 +1,26 @@
+[Unit]
+Description=diskyardd: privileged Linux host agent (Unix socket only)
+After=local-fs.target zfs.target
+Before=diskyard-web.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/diskyardd --socket /run/diskyard/agent.sock --allow-user _diskyard
+Restart=on-failure
+RuntimeDirectory=diskyard
+RuntimeDirectoryMode=0750
+
+# No HTTP listener, no internet access, no browser/MCP input parsing.
+# Communicates solely over /run/diskyard/agent.sock with SO_PEERCRED UID verification.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

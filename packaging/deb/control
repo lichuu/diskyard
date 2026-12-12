@@ -1,18 +1,12 @@
 Package: diskyard
-Version: @VERSION@
-Architecture: @ARCH@
-Maintainer: diskyard maintainers <diskyard@example.com>
-Installed-Size: @SIZE@
-Depends: samba
-Recommends: nfs-kernel-server, smartmontools, samba-vfs-modules, openssh-client
-Suggests: rclone
+Version: 2.0.0
 Section: admin
 Priority: optional
-Description: web console, command line and MCP server for SMB and NFS shares
- diskyard manages SMB and NFS shares and the accounts that use them on one
- Linux host, from a web page, the command line or an MCP client. It writes
- its own Samba include file and exports file and never edits one a person
- wrote.
- .
- The package does not start anything. Run "diskyard passwd" and
- "diskyard setup", then "systemctl enable --now diskyard".
+Architecture: amd64
+Depends: samba
+Recommends: nfs-kernel-server, smartmontools, restic, rclone
+Maintainer: diskyard <diskyard@example.com>
+Description: Privilege-separated web console, CLI and MCP server for Linux file servers
+ Manages SMB/NFS shares, POSIX ACLs, disks, ZFS/Btrfs/mdadm/LVM storage pools,
+ snapshots, backups, cloud mirrors, alerts and metrics via a 2-process architecture
+ (unprivileged diskyard-web + SO_PEERCRED Unix-socket diskyardd).

@@ -1,0 +1,291 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+
+	"diskyard/internal/domain"
+)
+
+// Register Phase 2 & 3 protection/mount RPCs on the privileged Unix-socket server.
+func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
+	mux.HandleFunc("POST /rpc/snapshots/list", s.handleListSnapshots)
+	mux.HandleFunc("POST /rpc/snapshots/create", s.handleCreateSnapshot)
+	mux.HandleFunc("POST /rpc/snapshots/delete", s.handleDeleteSnapshot)
+	mux.HandleFunc("POST /rpc/cloud/remotes/list", s.handleListCloudRemotes)
+	mux.HandleFunc("POST /rpc/cloud/remotes/save", s.handleSaveCloudRemote)
+	mux.HandleFunc("POST /rpc/cloud/remotes/delete", s.handleDeleteCloudRemote)
+	mux.HandleFunc("POST /rpc/cloud/mirror", s.handleRunCloudMirror)
+	mux.HandleFunc("POST /rpc/backup/run", s.handleRunResticBackup)
+	mux.HandleFunc("POST /rpc/backup/snapshots", s.handleListBackupSnapshots)
+	mux.HandleFunc("POST /rpc/backup/restore", s.handleRestoreBackup)
+	mux.HandleFunc("POST /rpc/replication/run", s.handleRunReplication)
+	mux.HandleFunc("POST /rpc/remotes/mount", s.handleMountRemote)
+	mux.HandleFunc("POST /rpc/remotes/unmount", s.handleUnmountRemote)
+	mux.HandleFunc("POST /rpc/remotes/ismounted", s.handleIsMounted)
+}
+
+type snapReq struct {
+	ShareName string `json:"shareName"`
+	SharePath string `json:"sharePath"`
+	SnapName  string `json:"snapName,omitempty"`
+}
+type saveRemoteReq struct {
+	Remote domain.CloudRemote `json:"remote"`
+	Secret string             `json:"secret,omitempty"`
+}
+type nameOnlyReq struct {
+	Name string `json:"name"`
+}
+type mirrorRunReq struct {
+	SrcPath    string `json:"srcPath"`
+	RemoteName string `json:"remoteName"`
+	DestPath   string `json:"destPath"`
+	MaxDelete  int    `json:"maxDelete"`
+	DryRun     bool   `json:"dryRun"`
+}
+type resticBackupReq struct {
+	Repo       string   `json:"repo"`
+	Password   string   `json:"password"`
+	Paths      []string `json:"paths"`
+	KeepDaily  int      `json:"keepDaily"`
+	KeepWeekly int      `json:"keepWeekly"`
+}
+type resticRestoreReq struct {
+	Req      domain.BackupRestoreRequest `json:"req"`
+	Password string                      `json:"password"`
+}
+type replRunReq struct {
+	SharePath string `json:"sharePath"`
+	Target    string `json:"target"`
+	SSHHost   string `json:"sshHost,omitempty"`
+}
+type mountReq struct {
+	Mount    domain.RemoteMount `json:"mount"`
+	Password string             `json:"password,omitempty"`
+}
+type pathOnlyReq struct {
+	Path string `json:"path"`
+}
+type runSummaryResp struct {
+	Summary string `json:"summary"`
+	Log     string `json:"log"`
+}
+
+func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
+	var req snapReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	res, err := s.Host.ListSnapshots(r.Context(), req.ShareName, req.SharePath)
+	writeRPCResp(w, res, err)
+}
+
+func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req snapReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	res, err := s.Host.CreateSnapshot(r.Context(), req.ShareName, req.SharePath, req.SnapName)
+	writeRPCResp(w, res, err)
+}
+
+func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req snapReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.DeleteSnapshot(r.Context(), req.ShareName, req.SharePath, req.SnapName))
+}
+
+func (s *Server) handleListCloudRemotes(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Host.ListCloudRemotes(r.Context())
+	writeRPCResp(w, res, err)
+}
+
+func (s *Server) handleSaveCloudRemote(w http.ResponseWriter, r *http.Request) {
+	var req saveRemoteReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SaveCloudRemote(r.Context(), req.Remote, req.Secret))
+}
+
+func (s *Server) handleDeleteCloudRemote(w http.ResponseWriter, r *http.Request) {
+	var req nameOnlyReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.DeleteCloudRemote(r.Context(), req.Name))
+}
+
+func (s *Server) handleRunCloudMirror(w http.ResponseWriter, r *http.Request) {
+	var req mirrorRunReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	var buf bytes.Buffer
+	sum, err := s.Host.RunCloudMirror(r.Context(), req.SrcPath, req.RemoteName, req.DestPath, req.MaxDelete, req.DryRun, &buf)
+	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+}
+
+func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
+	var req resticBackupReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	var buf bytes.Buffer
+	sum, err := s.Host.RunResticBackup(r.Context(), req.Repo, req.Password, req.Paths, req.KeepDaily, req.KeepWeekly, &buf)
+	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+}
+
+func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Request) {
+	var req resticBackupReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	res, err := s.Host.ListBackupSnapshots(r.Context(), req.Repo, req.Password)
+	writeRPCResp(w, res, err)
+}
+
+func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	var req resticRestoreReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	var buf bytes.Buffer
+	sum, err := s.Host.RestoreBackup(r.Context(), req.Req, req.Password, &buf)
+	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+}
+
+func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
+	var req replRunReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	var buf bytes.Buffer
+	sum, err := s.Host.RunReplication(r.Context(), req.SharePath, req.Target, req.SSHHost, &buf)
+	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
+}
+
+func (s *Server) handleMountRemote(w http.ResponseWriter, r *http.Request) {
+	var req mountReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.MountRemote(r.Context(), req.Mount, req.Password))
+}
+
+func (s *Server) handleUnmountRemote(w http.ResponseWriter, r *http.Request) {
+	var req pathOnlyReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.UnmountRemote(r.Context(), req.Path))
+}
+
+func (s *Server) handleIsMounted(w http.ResponseWriter, r *http.Request) {
+	var req pathOnlyReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	writeRPCResp(w, map[string]bool{"mounted": s.Host.IsMounted(r.Context(), req.Path)}, nil)
+}
+
+// --- Client methods implementing driver.Host ---
+
+func (c *Client) ListSnapshots(ctx context.Context, shareName, sharePath string) ([]domain.Snapshot, error) {
+	var out []domain.Snapshot
+	return out, c.call(ctx, "/rpc/snapshots/list", snapReq{ShareName: shareName, SharePath: sharePath}, &out)
+}
+
+func (c *Client) CreateSnapshot(ctx context.Context, shareName, sharePath, snapName string) (domain.Snapshot, error) {
+	var out domain.Snapshot
+	return out, c.call(ctx, "/rpc/snapshots/create", snapReq{ShareName: shareName, SharePath: sharePath, SnapName: snapName}, &out)
+}
+
+func (c *Client) DeleteSnapshot(ctx context.Context, shareName, sharePath, snapName string) error {
+	return c.call(ctx, "/rpc/snapshots/delete", snapReq{ShareName: shareName, SharePath: sharePath, SnapName: snapName}, nil)
+}
+
+func (c *Client) ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote, error) {
+	var out []domain.CloudRemote
+	return out, c.call(ctx, "/rpc/cloud/remotes/list", nil, &out)
+}
+
+func (c *Client) SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error {
+	return c.call(ctx, "/rpc/cloud/remotes/save", saveRemoteReq{Remote: remote, Secret: secret}, nil)
+}
+
+func (c *Client) DeleteCloudRemote(ctx context.Context, name string) error {
+	return c.call(ctx, "/rpc/cloud/remotes/delete", nameOnlyReq{Name: name}, nil)
+}
+
+func (c *Client) RunCloudMirror(ctx context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error) {
+	var out runSummaryResp
+	if err := c.call(ctx, "/rpc/cloud/mirror", mirrorRunReq{SrcPath: srcPath, RemoteName: remoteName, DestPath: destPath, MaxDelete: maxDelete, DryRun: dryRun}, &out); err != nil {
+		return "", err
+	}
+	if logOut != nil && out.Log != "" {
+		_, _ = io.WriteString(logOut, out.Log)
+	}
+	return out.Summary, nil
+}
+
+func (c *Client) RunResticBackup(ctx context.Context, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+	var out runSummaryResp
+	if err := c.call(ctx, "/rpc/backup/run", resticBackupReq{Repo: repo, Password: password, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out); err != nil {
+		return "", err
+	}
+	if logOut != nil && out.Log != "" {
+		_, _ = io.WriteString(logOut, out.Log)
+	}
+	return out.Summary, nil
+}
+
+func (c *Client) ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error) {
+	var out []domain.BackupSnapshot
+	return out, c.call(ctx, "/rpc/backup/snapshots", resticBackupReq{Repo: repo, Password: password}, &out)
+}
+
+func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error) {
+	var out runSummaryResp
+	if err := c.call(ctx, "/rpc/backup/restore", resticRestoreReq{Req: req, Password: password}, &out); err != nil {
+		return "", err
+	}
+	if logOut != nil && out.Log != "" {
+		_, _ = io.WriteString(logOut, out.Log)
+	}
+	return out.Summary, nil
+}
+
+func (c *Client) RunReplication(ctx context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+	var out runSummaryResp
+	if err := c.call(ctx, "/rpc/replication/run", replRunReq{SharePath: sharePath, Target: target, SSHHost: sshHost}, &out); err != nil {
+		return "", err
+	}
+	if logOut != nil && out.Log != "" {
+		_, _ = io.WriteString(logOut, out.Log)
+	}
+	return out.Summary, nil
+}
+
+func (c *Client) MountRemote(ctx context.Context, m domain.RemoteMount, password string) error {
+	return c.call(ctx, "/rpc/remotes/mount", mountReq{Mount: m, Password: password}, nil)
+}
+
+func (c *Client) UnmountRemote(ctx context.Context, mountpoint string) error {
+	return c.call(ctx, "/rpc/remotes/unmount", pathOnlyReq{Path: mountpoint}, nil)
+}
+
+func (c *Client) IsMounted(ctx context.Context, mountpoint string) bool {
+	var out struct {
+		Mounted bool `json:"mounted"`
+	}
+	if err := c.call(ctx, "/rpc/remotes/ismounted", pathOnlyReq{Path: mountpoint}, &out); err != nil {
+		return false
+	}
+	return out.Mounted
+}

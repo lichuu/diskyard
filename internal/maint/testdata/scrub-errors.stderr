@@ -1,3 +1,0 @@
-DANGER! Unexpected data errors! The failing blocks are now marked as bad!
-Use 'snapraid status' to list the bad blocks.
-Use 'snapraid -e fix' to recover.

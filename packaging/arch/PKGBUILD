@@ -1,39 +1,22 @@
-# Packages the release tarball for Arch Linux. packaging/release/arch.sh
-# runs this with the tarballs next to it and fills in pkgver and the
-# checksums; it is not built from source here, because the tarball already
-# holds the static binary every other package ships.
 pkgname=diskyard
-pkgver=0.0.0
+pkgver=2.0.0
 pkgrel=1
-pkgdesc='Web console, command line and MCP server for SMB and NFS shares'
+pkgdesc='Privilege-separated Linux file server & storage console (web, CLI, MCP)'
 arch=('x86_64' 'aarch64')
+url='https://github.com/example/diskyard'
 license=('Apache-2.0')
 depends=('samba')
-optdepends=('nfs-utils: NFS shares'
-            'smartmontools: disk health on the Storage page'
-            'rclone: cloud mirrors'
-            'openssh: replication to another server')
+optdepends=(
+  'nfs-utils: NFS exports'
+  'smartmontools: SMART disk health'
+  'restic: encrypted backups and restore'
+  'rclone: cloud mirrors'
+)
 install=diskyard.install
-# The binary is already stripped, and static.
-options=('!strip' '!debug')
-_version=0.0.0
-source_x86_64=("diskyard_${_version}_linux_amd64.tar.gz")
-source_aarch64=("diskyard_${_version}_linux_arm64.tar.gz")
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
 
 package() {
-  local goarch=amd64
-  [[ $CARCH == aarch64 ]] && goarch=arm64
-  cd "diskyard_${_version}_linux_${goarch}"
-  install -Dm0755 diskyard "$pkgdir/usr/bin/diskyard"
-  local unit
-  for unit in systemd/*; do
-    # The units name /usr/local/bin/diskyard, where a from-source install
-    # puts it; the package puts it in /usr/bin.
-    sed 's|/usr/local/bin/diskyard|/usr/bin/diskyard|g' "$unit" > "$srcdir/${unit##*/}"
-    install -Dm0644 "$srcdir/${unit##*/}" "$pkgdir/usr/lib/systemd/system/${unit##*/}"
-  done
-  install -Dm0644 -t "$pkgdir/usr/share/doc/diskyard" examples/*.json README.md INSTALL
-  install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/diskyard/LICENSE"
+  install -Dm755 "${startdir}/../../bin/diskyard"  "${pkgdir}/usr/local/bin/diskyard"
+  install -Dm755 "${startdir}/../../bin/diskyardd" "${pkgdir}/usr/local/bin/diskyardd"
+  install -Dm644 "${startdir}/../diskyardd.service"    "${pkgdir}/usr/lib/systemd/system/diskyardd.service"
+  install -Dm644 "${startdir}/../diskyard-web.service" "${pkgdir}/usr/lib/systemd/system/diskyard-web.service"
 }

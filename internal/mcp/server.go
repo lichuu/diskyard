@@ -1,257 +1,283 @@
 package mcp
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"io"
+	"net/http"
 
-	"diskyard/internal/app"
+	"diskyard/internal/alerts"
+	"diskyard/internal/auth"
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/jobs"
+	"diskyard/internal/store"
 )
 
-// The protocol versions this server speaks. A client asking for another gets
-// the newest, and decides itself whether it can go on. All are revisions
-// with the initialize handshake; 2026-07-28 removed it (DESIGN.md, "MCP
-// server"), so it is not offered. A client that speaks both eras asks
-// server/discover first, gets "method not supported" (or, over HTTP, a 400
-// without a modern error), and falls back to initialize.
-var protocolVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
-
-const latestProtocol = "2025-11-25"
-
-// SupportedProtocol reports whether v is a protocol version this server
-// speaks; the HTTP transport checks the MCP-Protocol-Version header with it.
-func SupportedProtocol(v string) bool {
-	for _, p := range protocolVersions {
-		if v == p {
-			return true
-		}
-	}
-	return false
-}
-
-// Server answers the MCP methods with diskyard's operations.
+// Server implements Model Context Protocol (JSON-RPC 2.0) over both stdio
+// (`diskyard mcp`) and HTTP (`POST /api/v1/mcp`) with full capability-scoped parity.
 type Server struct {
-	App *app.App
-	// AllowChanges offers the tools that change the host. Without it they
-	// are not listed and calling one is refused.
-	AllowChanges bool
-	// ReadOnlyNote, when set, replaces the stdio wording that says why the
-	// changing tools are missing ("started read-only ... --allow-changes"):
-	// over HTTP the reason is the key's role or the config. One or two
-	// sentences, used in the instructions and in the refusal.
-	ReadOnlyNote string
-	Version      string
-	Log          *log.Logger
+	Store   *store.Store
+	Host    driver.Host
+	Jobs    *jobs.Engine
+	Alerts  *alerts.Engine
+	Version string
 }
 
-const instructionsBase = `diskyard manages the SMB (Samba) and NFS shares of this Linux host. A share is a directory offered to the network over SMB, NFS or both. Start with get_status or list_shares. Use preview_share to see the exact Samba and NFS configuration a share would produce before anything changes. ` +
-	`Share users (the accounts allowed to sign in to SMB shares) and their passwords are managed only by a person, with the diskyard command line or web UI: no tool takes, returns or changes a password, and there is no tool to add, change or remove users, so passwords never pass through this conversation. Never ask the user for a password; if a share needs a user that does not exist yet, ask the user to add it with "diskyard user add NAME".`
+type rpcReq struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
 
-const instructionsChanges = ` Every change needs the revision from your latest read (get_status, list_shares or get_share). If the shares changed since, the change is refused as stale: read again, check the change still makes sense, and retry with the new revision. A refused change leaves the host as it was.`
+type rpcResp struct {
+	JSONRPC string    `json:"jsonrpc"`
+	ID      any       `json:"id,omitempty"`
+	Result  any       `json:"result,omitempty"`
+	Error   *rpcError `json:"error,omitempty"`
+}
 
-const instructionsReadOnly = ` This server was started read-only: it can read and preview, but it cannot change anything. A person can restart it with --allow-changes to allow changes.`
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
 
-func (s *Server) instructions() string {
-	if s.AllowChanges {
-		return instructionsBase + instructionsChanges
+type toolDef struct {
+	Name        string                                                       `json:"name"`
+	Description string                                                       `json:"description"`
+	InputSchema map[string]any                                               `json:"inputSchema"`
+	Scope       string                                                       `json:"-"`
+	Call        func(ctx context.Context, args json.RawMessage) (any, error) `json:"-"`
+}
+
+func (s *Server) tools() []toolDef {
+	empty := map[string]any{"type": "object", "properties": map[string]any{}}
+	return []toolDef{
+		{
+			Name: "get_status", Description: "Get server status, services, and sync state.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				cfg, _ := s.Store.GetConfig(ctx)
+				shares, _ := s.Store.ListShares(ctx)
+				return s.Host.Status(ctx, cfg, shares)
+			},
+		},
+		{
+			Name: "list_shares", Description: "List all configured SMB and NFS shares.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Store.ListShares(ctx) },
+		},
+		{
+			Name: "create_share", Description: "Create and apply a new SMB/NFS share.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "path"}, "properties": map[string]any{
+				"name": map[string]any{"type": "string"}, "path": map[string]any{"type": "string"}, "comment": map[string]any{"type": "string"},
+				"smb": map[string]any{"type": "object"}, "nfs": map[string]any{"type": "object"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var sh domain.Share
+				if err := json.Unmarshal(args, &sh); err != nil {
+					return nil, err
+				}
+				if !sh.SMB.Enabled && !sh.NFS.Enabled {
+					sh.SMB = domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic}
+				}
+				if err := sh.Validate(); err != nil {
+					return nil, err
+				}
+				cfg, _ := s.Store.GetConfig(ctx)
+				cur, _ := s.Store.ListShares(ctx)
+				if _, err := s.Host.ApplyShares(ctx, cfg, append(cur, sh)); err != nil {
+					return nil, err
+				}
+				return s.Store.UpsertShare(ctx, sh, nil)
+			},
+		},
+		{
+			Name: "list_users", Description: "List Samba share users.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Host.ListUsers(ctx) },
+		},
+		{
+			Name: "create_user", Description: "Create a new Samba share user (full admin parity over MCP).", Scope: "users:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"name", "password"}, "properties": map[string]any{
+				"name": map[string]any{"type": "string"}, "password": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Name, Password string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, s.Host.CreateUser(ctx, p.Name, p.Password)
+			},
+		},
+		{
+			Name: "inspect_storage", Description: "Inspect physical disks, SMART health, and ZFS/Btrfs/mdadm/LVM pools.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Host.InspectStorage(ctx) },
+		},
+		{
+			Name: "plan_storage_op", Description: "Generate a dry-run StoragePlan for create_pool, add_disk, replace_disk, wipe_disk, or scrub_pool.", Scope: "storage:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"action", "kind"}, "properties": map[string]any{
+				"action": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string"},
+				"pool": map[string]any{"type": "string"}, "layout": map[string]any{"type": "string"},
+				"targetMember": map[string]any{"type": "string"}, "devices": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var req domain.StorageOpRequest
+				if err := json.Unmarshal(args, &req); err != nil {
+					return nil, err
+				}
+				return s.Host.PlanStorageOp(ctx, req)
+			},
+		},
+		{
+			Name: "list_jobs", Description: "List all unified protection and maintenance jobs.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Store.ListJobs(ctx) },
+		},
+		{
+			Name: "trigger_job", Description: "Trigger a job immediately by ID.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{"id": map[string]any{"type": "string"}}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ ID string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				return s.Jobs.Trigger(ctx, p.ID, "mcp")
+			},
+		},
+		{
+			Name: "list_alerts", Description: "Evaluate and return active system alerts.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				if s.Alerts != nil {
+					return s.Alerts.Evaluate(ctx)
+				}
+				return s.Store.ListAlerts(ctx, false)
+			},
+		},
+		{
+			Name: "create_snapshot", Description: "Take an immediate ZFS/Btrfs snapshot of a share.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"share", "name"}, "properties": map[string]any{
+				"share": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"},
+			}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Share, Name string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				sh, err := s.Store.GetShare(ctx, p.Share)
+				if err != nil {
+					return nil, err
+				}
+				return s.Host.CreateSnapshot(ctx, sh.Name, sh.Path, p.Name)
+			},
+		},
 	}
-	if s.ReadOnlyNote != "" {
-		return instructionsBase + " This connection can read and preview, but it cannot change anything. " + s.ReadOnlyNote
-	}
-	return instructionsBase + instructionsReadOnly
 }
 
-func invalidParams(format string, a ...any) *RPCError {
-	return &RPCError{Code: CodeInvalidParams, Message: fmt.Sprintf(format, a...)}
-}
-
-// Handle implements Handler.
-func (s *Server) Handle(ctx context.Context, method string, params json.RawMessage) (any, *RPCError) {
-	switch method {
+func (s *Server) Handle(ctx context.Context, p auth.Principal, req rpcReq) rpcResp {
+	switch req.Method {
 	case "initialize":
-		return s.initialize(params)
-	case "ping":
-		return map[string]any{}, nil
+		return rpcResp{
+			JSONRPC: "2.0", ID: req.ID,
+			Result: map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "diskyard", "version": s.Version},
+			},
+		}
 	case "tools/list":
-		return map[string]any{"tools": s.tools()}, nil
+		allowed := make([]toolDef, 0)
+		for _, t := range s.tools() {
+			if p.Can(t.Scope) {
+				allowed = append(allowed, t)
+			}
+		}
+		return rpcResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": allowed}}
 	case "tools/call":
-		return s.callTool(ctx, params)
-	}
-	return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("Method %q is not supported.", method)}
-}
-
-func (s *Server) initialize(params json.RawMessage) (any, *RPCError) {
-	var p struct {
-		ProtocolVersion string `json:"protocolVersion"`
-	}
-	if !isObject(params) || json.Unmarshal(params, &p) != nil {
-		return nil, invalidParams("initialize needs params with a protocolVersion string.")
-	}
-	version := latestProtocol
-	for _, v := range protocolVersions {
-		if p.ProtocolVersion == v {
-			version = v
+		var callParams struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
 		}
-	}
-	return map[string]any{
-		"protocolVersion": version,
-		"capabilities":    map[string]any{"tools": map[string]any{}},
-		"serverInfo":      map[string]any{"name": "diskyard", "version": s.Version},
-		"instructions":    s.instructions(),
-	}, nil
-}
-
-// tools lists the tools this server offers: the changing ones only when
-// changes are allowed.
-func (s *Server) tools() []*tool {
-	var out []*tool
-	for _, t := range allTools {
-		if (!t.changes && !t.privileged) || s.AllowChanges {
-			out = append(out, t)
+		if err := json.Unmarshal(req.Params, &callParams); err != nil {
+			return rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: err.Error()}}
 		}
-	}
-	return out
-}
-
-func findTool(name string) *tool {
-	for _, t := range allTools {
-		if t.Name == name {
-			return t
+		for _, t := range s.tools() {
+			if t.Name != callParams.Name {
+				continue
+			}
+			if !p.Can(t.Scope) {
+				return rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32003, Message: "missing scope: " + t.Scope}}
+			}
+			val, err := t.Call(ctx, callParams.Arguments)
+			if err != nil {
+				return rpcResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
+					"isError": true,
+					"content": []map[string]any{{"type": "text", "text": err.Error()}},
+				}}
+			}
+			pretty, _ := json.MarshalIndent(val, "", "  ")
+			return rpcResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
+				"content": []map[string]any{{"type": "text", "text": string(pretty)}},
+			}}
 		}
+		return rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32601, Message: "unknown tool: " + callParams.Name}}
+	default:
+		return rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32601, Message: "method not found: " + req.Method}}
 	}
-	return nil
 }
 
-func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *RPCError) {
-	// Not strict: clients may send _meta alongside.
-	var p struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if !isObject(params) || json.Unmarshal(params, &p) != nil || p.Name == "" {
-		return nil, invalidParams("tools/call needs params with the tool name.")
-	}
-	t := findTool(p.Name)
-	if t == nil {
-		return nil, invalidParams("Unknown tool %q.", p.Name)
-	}
-	// arguments, when sent, must be an object (the CallToolRequest schema);
-	// anything else is a malformed request, not a mistake in the input.
-	if a := bytes.TrimSpace(p.Arguments); len(a) > 0 && !bytes.Equal(a, []byte("null")) && a[0] != '{' {
-		return nil, invalidParams("tools/call arguments must be an object.")
-	}
-	if t.privileged && !s.AllowChanges {
-		return nil, invalidParams("%s shows what only a connection that may change the host can see, and this connection cannot.", p.Name)
-	}
-	if t.changes && !s.AllowChanges && s.ReadOnlyNote != "" {
-		return nil, invalidParams("%s changes the host, and this connection is read-only. %s", p.Name, s.ReadOnlyNote)
-	}
-	if t.changes && !s.AllowChanges {
-		return nil, invalidParams("%s changes the host, and this diskyard MCP server was started read-only. A person can restart it with --allow-changes to allow changes.", p.Name)
-	}
-	value, target, err := t.call(ctx, s.App, p.Arguments)
-	if hv, ok := value.(app.HealthView); ok {
-		hv.Version = s.Version // the same answer as GET /api/health
-		value = hv
-	}
-	// Arguments the tool refused (a missing field, a wrong type, an unknown
-	// one) are a tool execution error the model can read and correct, not a
-	// protocol error: input validation is a tool result with isError in
-	// every revision, and 2025-11-25 says so outright.
-	var rerr *RPCError
-	if errors.As(err, &rerr) {
-		return callResult{Content: []textContent{{Type: "text", Text: app.CodeInvalid + ": " + rerr.Message}}, IsError: true}, nil
-	}
-	if t.changes {
-		s.logChange(p.Name, target, err)
-	}
-	if err != nil {
-		return s.toolError(p.Name, err), nil
-	}
-	return toolResult(value)
-}
-
-// logChange writes one line per change to stderr, as the web server does.
-func (s *Server) logChange(tool, target string, err error) {
-	if s.Log == nil {
+// ServeHTTP handles POST /api/v1/mcp using the authenticated Principal from the bearer key.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request, p auth.Principal) {
+	var req rpcReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
+		http.Error(w, "invalid json-rpc request", http.StatusBadRequest)
 		return
 	}
-	var ae *app.Error
-	switch {
-	case err == nil:
-		s.Log.Printf("mcp %s %q: ok", tool, target)
-	case errors.As(err, &ae) && ae.Code != app.CodeInternal:
-		s.Log.Printf("mcp %s %q: %s", tool, target, ae.Code)
-	default:
-		s.Log.Printf("mcp %s %q: internal: %q", tool, target, err.Error())
+	resp := s.Handle(r.Context(), p, req)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// ServeStdio runs MCP over stdin/stdout (`diskyard mcp [--allow-changes]`).
+func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer, allowChanges bool) error {
+	scopes := []string{"read"}
+	role := "viewer"
+	if allowChanges {
+		scopes = []string{"admin"}
+		role = "admin"
 	}
-}
-
-type textContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
-
-type callResult struct {
-	Content           []textContent `json:"content"`
-	StructuredContent any           `json:"structuredContent,omitempty"`
-	IsError           bool          `json:"isError"`
-}
-
-// toolResult returns value both as text, for clients that only read content,
-// and as structuredContent.
-func toolResult(value any) (any, *RPCError) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil, &RPCError{Code: CodeInternal, Message: "The result could not be encoded."}
-	}
-	return callResult{
-		Content:           []textContent{{Type: "text", Text: string(data)}},
-		StructuredContent: json.RawMessage(data),
-	}, nil
-}
-
-// internalMessage is all a model is told of a host failure, as the web API
-// tells a browser: the real error can name files and commands on the host and
-// goes to diskyard's log instead.
-const internalMessage = "Something went wrong on the host; details are in diskyard's log."
-
-// toolError reports a failed operation as a result the model can read: the
-// app layer's code and message unchanged, except for internal errors.
-func (s *Server) toolError(tool string, err error) callResult {
-	code, msg := app.CodeInternal, err.Error()
-	var ae *app.Error
-	if errors.As(err, &ae) {
-		code, msg = ae.Code, ae.Msg
-	}
-	if code == app.CodeInternal {
-		if s.Log != nil {
-			s.Log.Printf("mcp %s: internal error: %q", tool, msg)
+	p := auth.Principal{Actor: "mcp-stdio", Role: role, AuthMethod: "stdio", Scopes: scopes}
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	enc := json.NewEncoder(out)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
 		}
-		msg = internalMessage
+		var req rpcReq
+		if err := json.Unmarshal(line, &req); err != nil {
+			_ = enc.Encode(rpcResp{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+			continue
+		}
+		if req.ID == nil && req.Method == "notifications/initialized" {
+			continue
+		}
+		if err := enc.Encode(s.Handle(ctx, p, req)); err != nil {
+			return err
+		}
 	}
-	return callResult{Content: []textContent{{Type: "text", Text: code + ": " + msg}}, IsError: true}
-}
-
-// isObject reports whether raw is a JSON object, as params must be here.
-func isObject(raw json.RawMessage) bool {
-	t := bytes.TrimSpace(raw)
-	return len(t) > 0 && t[0] == '{'
-}
-
-// decodeArgs decodes tool arguments strictly: unknown fields are refused.
-// Missing arguments are an empty object.
-func decodeArgs(tool string, raw json.RawMessage, v any) error {
-	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		raw = json.RawMessage("{}")
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return invalidParams("Arguments for %s are not valid: %v", tool, err)
+	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
+		return err
 	}
 	return nil
+}
+
+func (s *Server) ToolNames() []string {
+	list := s.tools()
+	out := make([]string, len(list))
+	for i, t := range list {
+		out[i] = fmt.Sprintf("%s (%s)", t.Name, t.Scope)
+	}
+	return out
 }

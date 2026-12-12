@@ -1,0 +1,150 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api, apiErr } from '../lib/client';
+  import type { components } from '../lib/api.gen';
+
+  type Overview = components['schemas']['OverviewOutBody'];
+  type MetricsHistory = components['schemas']['MetricsHistory'];
+  type MetricPoint = components['schemas']['MetricPoint'];
+
+  let data = $state<Overview | null>(null);
+  let metrics = $state<MetricsHistory | null>(null);
+  let range = $state<'1h' | '24h' | '7d' | '30d'>('1h');
+  let error = $state('');
+
+  const charts = [
+    { key: 'cpu_pct', label: 'CPU Usage', unit: '%', color: '#4c9aff' },
+    { key: 'mem_pct', label: 'Memory Usage', unit: '%', color: '#36d399' },
+    { key: 'disk_mbps', label: 'Disk Throughput', unit: 'MB/s', color: '#fbbf24' },
+    { key: 'net_mbps', label: 'Network Throughput', unit: 'MB/s', color: '#a78bfa' },
+  ];
+
+  export async function load() {
+    error = '';
+    const [stRes, mRes] = await Promise.all([
+      api.GET('/api/v1/status'),
+      api.GET('/api/v1/metrics/history', { params: { query: { range } } }),
+    ]);
+    if (stRes.error) error = apiErr(stRes.error);
+    else data = stRes.data;
+    if (mRes.data) metrics = mRes.data;
+  }
+
+  function svgPoints(pts: MetricPoint[] | null | undefined): string {
+    if (!pts || pts.length < 2) return '';
+    const maxV = Math.max(1, ...pts.map((p) => p.max || p.mean));
+    return pts
+      .map((p, i) => {
+        const x = (i / (pts.length - 1)) * 260;
+        const y = 64 - (p.mean / maxV) * 56;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+  }
+
+  function latestVal(pts: MetricPoint[] | null | undefined, unit: string): string {
+    if (!pts || pts.length === 0) return '—';
+    return `${pts[pts.length - 1].mean.toFixed(1)} ${unit}`;
+  }
+
+  onMount(load);
+</script>
+
+<div class="between" style="margin-bottom: 16px;">
+  <h1 style="margin: 0;">Overview</h1>
+  <div class="row">
+    <select style="width: 90px;" bind:value={range} onchange={load}>
+      <option value="1h">1h</option>
+      <option value="24h">24h</option>
+      <option value="7d">7d</option>
+      <option value="30d">30d</option>
+    </select>
+    <button class="btn sm" onclick={load}>Refresh</button>
+  </div>
+</div>
+
+{#if error}
+  <div class="notice bad">{error}</div>
+{/if}
+
+{#if data}
+  <div class="grid-4">
+    <div class="card">
+      <div class="muted">Host</div>
+      <div class="stat-val" style="font-size: 18px;">{data.host.hostname}</div>
+      <span class="badge">{data.host.mode} agent</span>
+    </div>
+    <div class="card">
+      <div class="muted">Shares</div>
+      <div class="stat-val">{data.shareCount}</div>
+      <span class="badge {data.host.inSync ? 'ok' : 'warn'}">{data.host.inSync ? 'In sync' : 'Drift detected'}</span>
+    </div>
+    <div class="card">
+      <div class="muted">Storage</div>
+      <div class="stat-val">{data.poolCount} pools</div>
+      <span class="muted">{data.diskCount} disks</span>
+    </div>
+    <div class="card">
+      <div class="muted">Scheduled Jobs</div>
+      <div class="stat-val">{data.jobCount}</div>
+      <span class="muted">{data.userCount} share users</span>
+    </div>
+  </div>
+
+  {#if metrics}
+    <div class="grid-4" style="margin-bottom: 20px;">
+      {#each charts as ch}
+        {@const pts = metrics.series?.[ch.key]}
+        <div class="card">
+          <div class="between" style="margin-bottom: 6px;">
+            <span class="muted" style="font-size: 12px;">{ch.label}</span>
+            <strong>{latestVal(pts, ch.unit)}</strong>
+          </div>
+          <svg viewBox="0 0 260 68" style="width: 100%; height: 68px; display: block;">
+            {#if svgPoints(pts)}
+              <polyline fill="none" stroke={ch.color} stroke-width="2" points={svgPoints(pts)} />
+            {/if}
+          </svg>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>File Services</h2>
+      <table>
+        <tbody>
+          <tr>
+            <td><strong>SMB ({data.host.smb.name})</strong></td>
+            <td><span class="badge {data.host.smb.active ? 'ok' : 'bad'}">{data.host.smb.active ? 'Active' : 'Stopped'}</span></td>
+          </tr>
+          <tr>
+            <td><strong>NFS ({data.host.nfs.name})</strong></td>
+            <td><span class="badge {data.host.nfs.active ? 'ok' : 'bad'}">{data.host.nfs.active ? 'Active' : 'Stopped'}</span></td>
+          </tr>
+          <tr>
+            <td><strong>smb.conf include</strong></td>
+            <td><span class="badge {data.host.includeActive ? 'ok' : 'warn'}">{data.host.includeActive ? 'Configured' : 'Run diskyard setup'}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Health & Architecture</h2>
+      {#if (data.problems ?? []).length === 0}
+        <p class="muted" style="margin-top: 0;">No active storage or service problems.</p>
+      {:else}
+        <ul>
+          {#each data.problems ?? [] as p}
+            <li>{p}</li>
+          {/each}
+        </ul>
+      {/if}
+      <div class="muted" style="font-size: 12.5px;">
+        2-process privilege separation (<code>diskyard-web</code> + <code>SO_PEERCRED</code> <code>diskyardd</code>) · SQLite WAL metrics · <a href="/metrics" target="_blank">Prometheus /metrics</a>
+      </div>
+    </div>
+  </div>
+{/if}

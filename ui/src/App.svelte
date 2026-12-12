@@ -1,270 +1,135 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from './lib/api';
-  import { pages as helpPages } from 'virtual:help';
-  import { asking, canChange, isMember, navigate, openHelp, resume, signedOut, start, toasts, ui, type Tab } from './lib/store.svelte';
-  import InstallApp from './components/InstallApp.svelte';
-  import Modal from './components/Modal.svelte';
-  import Palette, { type Entry } from './components/Palette.svelte';
-  import Authorize from './components/Authorize.svelte';
-  import Notices from './components/Notices.svelte';
-  import PushPrompt from './components/PushPrompt.svelte';
-  import SignIn from './components/SignIn.svelte';
-  import Shares from './components/Shares.svelte';
-  import Users from './components/Users.svelte';
-  import Files from './components/Files.svelte';
-  import Storage from './components/Storage.svelte';
-  import Performance from './components/Performance.svelte';
-  import Activity from './components/Activity.svelte';
-  import Backups from './components/Backups.svelte';
-  import Clients from './components/Clients.svelte';
-  import Alerts from './components/Alerts.svelte';
-  import Keys from './components/Keys.svelte';
-  import Help from './components/Help.svelte';
-  import Member from './components/Member.svelte';
-  import ThemeSwitch from './components/ThemeSwitch.svelte';
+  import { api, apiErr } from './lib/client';
+  import type { components } from './lib/api.gen';
+  import Overview from './views/Overview.svelte';
+  import Shares from './views/Shares.svelte';
+  import Storage from './views/Storage.svelte';
+  import Protection from './views/Protection.svelte';
+  import System from './views/System.svelte';
 
-  // On a small screen the bar at the bottom has room for a few sections; the
-  // rest sit behind More, with the theme and Sign out.
-  const allTabs: { id: Tab; label: string; short?: string; more?: boolean }[] = [
+  type Session = components['schemas']['SessionInfo'];
+  type Section = 'overview' | 'shares' | 'storage' | 'protection' | 'system';
+
+  const nav: { id: Section; label: string }[] = [
+    { id: 'overview', label: 'Overview' },
     { id: 'shares', label: 'Shares' },
-    { id: 'users', label: 'Share users', short: 'Users' },
     { id: 'storage', label: 'Storage' },
-    { id: 'performance', label: 'Performance', more: true },
-    { id: 'backups', label: 'Backups', more: true },
-    { id: 'clients', label: 'Connected', more: true },
-    { id: 'alerts', label: 'Alerts', more: true },
-    { id: 'files', label: 'Files', more: true },
-    { id: 'activity', label: 'Activity', more: true },
-    { id: 'keys', label: 'API keys', more: true },
+    { id: 'protection', label: 'Protection' },
+    { id: 'system', label: 'System' },
   ];
-  // Keys are an admin matter, and the demo has none.
-  // An admin's page of keys also lists connected apps; someone who can only
-  // look has no keys, but still sees and disconnects the apps they connected.
-  const tabs = $derived(
-    allTabs
-      .filter((t) => t.id !== 'keys' || (ui.session?.features?.keys && canChange()) || ui.session?.features?.oauth)
-      .map((t) => (t.id === 'keys' && !(ui.session?.features?.keys && canChange()) ? { ...t, label: 'Connected apps' } : t)),
-  );
-  // An address for a section this account has no tab for (API keys in the
-  // demo) shows Shares, not an empty page.
-  $effect(() => {
-    if (ui.session && ui.view !== 'help' && !tabs.some((t) => t.id === ui.view)) {
-      history.replaceState(null, '', '#/shares');
-      ui.view = 'shares';
+
+  let session = $state<Session | null>(null);
+  let section = $state<Section>('overview');
+  let password = $state('');
+  let authErr = $state('');
+  let liveTick = $state(0);
+
+  async function checkSession() {
+    const res = await api.GET('/api/v1/session');
+    if (res.data) {
+      session = res.data;
+      if (session.authenticated) connectSSE();
     }
-  });
-  // Some phones keep a tall strip at the top for their own clock and status
-  // (a folding phone held open, for one). When there is one, the name moves up
-  // into it and the sidebar keeps its whole height for the sections. CSS
-  // cannot ask how tall the strip is, so it is measured.
-  $effect(() => {
-    const probe = document.createElement('div');
-    probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:env(safe-area-inset-top);visibility:hidden';
-    document.body.append(probe);
-    const measure = () => document.documentElement.toggleAttribute('data-band', probe.offsetHeight >= 40);
-    measure();
-    addEventListener('resize', measure);
-    return () => {
-      removeEventListener('resize', measure);
-      probe.remove();
-    };
-  });
-
-  let moreOpen = $state(false);
-  // Where a pull on the More sheet's handle began; pulling it down closes the sheet.
-  let pullFrom = 0;
-  const inMore = $derived(ui.view === 'help' || tabs.some((t) => t.more && t.id === ui.view));
-
-  function go(id: Tab) {
-    if (id === 'help') openHelp();
-    else navigate(id);
-    moreOpen = false;
   }
 
-  // The Go to box: Ctrl K, or Cmd K on a Mac.
-  let paletteOpen = $state(false);
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  function setTheme(t: Theme) {
-    window.diskyardTheme?.set(t);
-    dispatchEvent(new Event('diskyard-theme'));
+  let es: EventSource | null = null;
+  function connectSSE() {
+    if (es) return;
+    es = new EventSource('/api/v1/events');
+    for (const topic of ['shares', 'users', 'storage', 'jobs', 'config']) {
+      es.addEventListener(topic, () => { liveTick += 1; });
+    }
   }
-  function entries(): Entry[] {
-    const out: Entry[] = tabs.map((t) => ({ label: t.label, kind: 'Section', run: () => navigate(t.id) }));
-    const open = (name: string) => {
-      ui.wanted = name;
-      navigate('shares');
-    };
-    if (canChange()) out.push({ label: 'New share', kind: 'Action', words: 'add create', run: () => open('') });
-    for (const s of ui.data?.shares ?? []) out.push({ label: s.name, kind: 'Share', words: `${s.path} ${s.comment}`, run: () => open(s.name) });
-    out.push({ label: 'Help', kind: 'Section', words: 'documentation docs manual guide', run: () => openHelp() });
-    for (const p of helpPages) out.push({ label: p.title, kind: 'Help', words: p.sections.map((s) => s.title).join(' '), run: () => openHelp(p.id) });
-    out.push(
-      { label: 'Light theme', kind: 'Action', words: 'appearance colours', run: () => setTheme('light') },
-      { label: 'Dark theme', kind: 'Action', words: 'appearance colours night', run: () => setTheme('dark') },
-      { label: 'System theme', kind: 'Action', words: 'appearance colours auto', run: () => setTheme('system') },
-      { label: 'Sign out', kind: 'Action', words: 'log out leave', run: signOut },
-    );
-    return out;
+
+  async function submitAuth(e: SubmitEvent) {
+    e.preventDefault();
+    authErr = '';
+    const isSetup = session?.setupRequired;
+    const res = isSetup
+      ? await api.POST('/api/v1/auth/setup', { body: { password } })
+      : await api.POST('/api/v1/auth/login', { body: { password } });
+    if (res.error) {
+      authErr = apiErr(res.error);
+      return;
+    }
+    password = '';
+    session = res.data;
+    connectSSE();
+  }
+
+  async function signOut() {
+    es?.close();
+    es = null;
+    await api.POST('/api/v1/auth/logout');
+    await checkSession();
   }
 
   onMount(() => {
-    start();
-    const keys = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      if (!ui.session?.authenticated || !ui.data) return;
-      e.preventDefault();
-      if (!document.querySelector('dialog[open]')) paletteOpen = true;
-    };
-    addEventListener('keydown', keys);
-    const seen = () => {
-      if (document.visibilityState === 'visible') resume();
-    };
-    document.addEventListener('visibilitychange', seen);
-    return () => {
-      document.removeEventListener('visibilitychange', seen);
-      removeEventListener('keydown', keys);
-    };
+    checkSession();
+    return () => es?.close();
   });
-
-  async function signOut() {
-    try {
-      await api('POST', 'logout');
-    } catch {
-      // signing out of a dead session is fine
-    }
-    signedOut();
-  }
-
-  // The notice at the top of every page says what to do about drift; the dot
-  // only shows where the detail is.
-  const drifted = $derived(!!ui.data && !ui.data.status.inSync);
-
-  function answer(ok: boolean) {
-    const q = asking.current;
-    asking.current = null;
-    q?.resolve(ok);
-  }
 </script>
 
-{#if ui.unreachable}
-  <div class="signin"><div class="card">
-    <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
-    <p class="error">Couldn’t reach diskyard: {ui.unreachable}</p>
-    <div><button class="btn" type="button" onclick={() => location.reload()}>Try again</button></div>
-  </div></div>
-{:else if !ui.session}
-  <!-- nothing until the server has said whether anyone is signed in -->
-{:else if ui.session.authenticated && isMember()}
-  <Member onsignout={signOut} />
-{:else if !ui.session.authenticated || !ui.data}
-  <SignIn />
-{:else if ui.authorize && ui.session.features?.oauth}
-  {#key ui.authorize}<Authorize id={ui.authorize} />{/key}
+{#if !session}
+  <div class="auth-wrap"><div class="muted">Connecting to diskyard…</div></div>
+{:else if !session.authenticated}
+  <div class="auth-wrap">
+    <form class="card auth-card stack" onsubmit={submitAuth}>
+      <div>
+        <h1 style="margin: 0 0 4px;">diskyard <span class="badge">v2</span></h1>
+        <p class="muted" style="margin: 0;">
+          {session.setupRequired ? 'Set an admin password to initialize this server.' : 'Sign in to manage shares and storage.'}
+        </p>
+      </div>
+      {#if authErr}<div class="notice bad" style="margin: 0;">{authErr}</div>{/if}
+      <label class="field">
+        Admin Password
+        <input type="password" bind:value={password} minlength={session.setupRequired ? 8 : 1} required />
+      </label>
+      <button class="btn primary" type="submit">{session.setupRequired ? 'Initialize Admin Account' : 'Sign In'}</button>
+      {#if session.oidcEnabled}
+        <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
+          Sign in with {session.oidcName || 'SSO'}
+        </a>
+      {/if}
+    </form>
+  </div>
 {:else}
   <div class="shell">
-    <header class="top">
-      <div class="wordmark"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect class="tile" width="32" height="32" rx="7.5"/><circle class="ring" cx="14.2" cy="19" r="6.3" fill="none" stroke-width="3.7"/><path class="ring" d="M20.5 7.2V25.3" stroke-width="3.7" stroke-linecap="round" fill="none"/><circle class="hub" cx="14.2" cy="19" r="2.29"/></svg>diskyard</div>
-      <nav class="tabs" aria-label="Sections">
-        {#each tabs as t (t.id)}
-          <button class={t.more ? 'tab extra' : 'tab'} type="button" aria-current={ui.view === t.id ? 'page' : undefined} title={t.id === 'alerts' && ui.problems ? `${ui.problems} now` : undefined} onclick={() => go(t.id)}>{#if t.short}<span class="long">{t.label}</span><span class="short" aria-hidden="true">{t.short}</span>{:else}{t.label}{/if}{#if t.id === 'files' && drifted}<span class="flag"><span class="sr">, out of sync</span></span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}</button>
-        {/each}
-        <button class="tab more" type="button" aria-current={inMore ? 'page' : undefined} aria-haspopup="dialog" title={ui.problems ? `${ui.problems} alerts now` : undefined} onclick={() => (moreOpen = true)}>More{#if ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{:else if drifted}<span class="flag"><span class="sr">, files out of sync</span></span>{/if}</button>
-      </nav>
-      <div class="status">
-        <button class="btn quiet goto" type="button" aria-haspopup="dialog" aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} onclick={() => (paletteOpen = true)}>Go to<kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl K'}</kbd></button>
-        <button class="btn quiet" type="button" aria-current={ui.view === 'help' ? 'page' : undefined} onclick={() => go('help')}>Help</button>
-        <InstallApp />
-        <ThemeSwitch />
-        <button class="btn quiet" type="button" onclick={signOut}>Sign out</button>
+    <aside class="sidebar">
+      <div class="brand">
+        <span>diskyard</span>
+        <span class="badge">v2</span>
       </div>
-    </header>
-    <div class="page">
-      {#if ui.session.demo}
-        <p class="demo" role="note">
-          <strong>Demo.</strong>
-          Changes here don’t touch a real server{ui.session.demoResetMinutes ? `. The sample data resets every ${ui.session.demoResetMinutes} minutes` : ''}.
-        </p>
-      {/if}
-      {#if ui.session.role === 'viewer'}
-        <p class="demo" role="note"><strong>Read-only.</strong> You can view everything but can’t make changes.</p>
-      {/if}
-      <main>
-        <PushPrompt />
-        <Notices data={ui.data} />
-        {#if ui.view === 'shares'}
-          <Shares data={ui.data} />
-        {:else if ui.view === 'users'}
-          <Users data={ui.data} />
-        {:else if ui.view === 'storage'}
-          <Storage />
-        {:else if ui.view === 'performance'}
-          <Performance />
-        {:else if ui.view === 'backups'}
-          <Backups />
-        {:else if ui.view === 'alerts'}
-          <Alerts />
-        {:else if ui.view === 'clients'}
-          <Clients />
-        {:else if ui.view === 'activity'}
-          <Activity />
-        {:else if ui.view === 'keys'}
-          <Keys />
-        {:else if ui.view === 'help'}
-          <Help />
-        {:else}
-          <Files data={ui.data} />
-        {/if}
-      </main>
-    </div>
-  </div>
-{/if}
-
-{#if moreOpen}
-  <Modal kind="confirm" label="More" onclose={() => (moreOpen = false)}>
-    <!-- Pulling the handle down closes the sheet; the button inside it is what a keyboard or screen reader uses. -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="more-head" ontouchstart={(e) => (pullFrom = e.touches[0].clientY)}
-      ontouchend={(e) => { if (e.changedTouches[0].clientY - pullFrom > 40) moreOpen = false; }}>
-      <h2 class="sr">More</h2>
-      <button class="handle" type="button" aria-label="Close" onclick={() => (moreOpen = false)}></button>
-    </div>
-    <nav class="more-list" aria-label="More sections">
-      {#each tabs.filter((t) => t.more) as t (t.id)}
-        <button type="button" aria-current={ui.view === t.id ? 'page' : undefined} onclick={() => go(t.id)}>
-          <span>{t.label}{#if t.id === 'files' && drifted}<span class="sr">, out of sync</span>{/if}{#if t.id === 'alerts' && ui.problems}<span class="sr">, {ui.problems} now</span>{/if}</span>
-          {#if t.id === 'files' && drifted}<span class="flag" aria-hidden="true"></span>{/if}
-          {#if t.id === 'alerts' && ui.problems}<span class="count" aria-hidden="true">{ui.problems}</span>{/if}
+      {#each nav as item}
+        <button class="nav-btn {section === item.id ? 'active' : ''}" onclick={() => (section = item.id)}>
+          {item.label}
         </button>
       {/each}
-      <button type="button" aria-current={ui.view === 'help' ? 'page' : undefined} onclick={() => go('help')}><span>Help</span></button>
-    </nav>
-    <div class="more-foot">
-      <ThemeSwitch />
-      <InstallApp />
-      <button class="btn quiet" type="button" onclick={() => { moreOpen = false; signOut(); }}>Sign out</button>
-    </div>
-  </Modal>
-{/if}
+      <div class="sidebar-foot">
+        <div>Signed in as <strong>{session.actor}</strong></div>
+        <div class="row">
+          <a class="muted" href="/api/docs" target="_blank">OpenAPI</a>
+          <button class="btn sm" onclick={signOut}>Sign out</button>
+        </div>
+      </div>
+    </aside>
 
-{#if paletteOpen}
-  <Palette entries={entries()} onclose={() => (paletteOpen = false)} />
+    <main class="main">
+      {#key liveTick}
+        {#if section === 'overview'}
+          <Overview />
+        {:else if section === 'shares'}
+          <Shares />
+        {:else if section === 'storage'}
+          <Storage />
+        {:else if section === 'protection'}
+          <Protection />
+        {:else}
+          <System />
+        {/if}
+      {/key}
+    </main>
+  </div>
 {/if}
-
-{#if asking.current}
-  {@const q = asking.current}
-  <Modal kind="confirm" label={q.title} onclose={() => answer(false)}>
-    <h2>{q.title}</h2>
-    <p>{q.detail}</p>
-    <div class="foot">
-      <button class="btn" type="button" onclick={() => answer(false)}>Cancel</button>
-      <button class="btn danger" type="button" onclick={() => answer(true)}>{q.action}</button>
-    </div>
-  </Modal>
-{/if}
-
-<div id="toasts" role="status" aria-live="polite">
-  {#each toasts as t (t.id)}
-    <div class={t.bad ? 'toast bad' : 'toast'}>{t.message}</div>
-  {/each}
-</div>

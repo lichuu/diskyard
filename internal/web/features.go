@@ -1,0 +1,484 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+
+	"diskyard/internal/domain"
+
+	"github.com/danielgtaylor/huma/v2"
+)
+
+// registerFeatureOps wires Phase 2, 3, and 4 OpenAPI 3.1 endpoints:
+// snapshots, cloud remotes (rclone), backup restore, remote mounts, alerts, and SQLite metrics.
+func (s *Server) registerFeatureOps(api huma.API) {
+	// --- Share Snapshots (ZFS / Btrfs) ---
+	huma.Register(api, huma.Operation{
+		OperationID: "listSnapshots",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/shares/{name}/snapshots",
+		Summary:     "List ZFS/Btrfs snapshots for a share",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Name string `path:"name"`
+	}) (*struct {
+		Body struct {
+			Snapshots []domain.Snapshot `json:"snapshots"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		sh, err := s.Store.GetShare(ctx, in.Name)
+		if err != nil {
+			return nil, huma.Error404NotFound("share not found")
+		}
+		snaps, err := s.Host.ListSnapshots(ctx, sh.Name, sh.Path)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				Snapshots []domain.Snapshot `json:"snapshots"`
+			}
+		}{}
+		out.Body.Snapshots = snaps
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "createSnapshot",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/shares/{name}/snapshots",
+		Summary:     "Take a ZFS/Btrfs snapshot of a share now",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Name string `path:"name"`
+		Body struct {
+			SnapName string `json:"snapName"`
+		}
+	}) (*struct{ Body domain.Snapshot }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		sh, err := s.Store.GetShare(ctx, in.Name)
+		if err != nil {
+			return nil, huma.Error404NotFound("share not found")
+		}
+		snap, err := s.Host.CreateSnapshot(ctx, sh.Name, sh.Path, in.Body.SnapName)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "snapshot.create", sh.Name+"@"+snap.Name, "ok", snap.Backend)
+		s.Events.Publish("jobs")
+		return &struct{ Body domain.Snapshot }{Body: snap}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "deleteSnapshot",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/shares/{name}/snapshots/{snap}",
+		Summary:     "Delete a ZFS/Btrfs snapshot",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Name string `path:"name"`
+		Snap string `path:"snap"`
+	}) (*struct{ Body map[string]bool }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		sh, err := s.Store.GetShare(ctx, in.Name)
+		if err != nil {
+			return nil, huma.Error404NotFound("share not found")
+		}
+		if err := s.Host.DeleteSnapshot(ctx, sh.Name, sh.Path, in.Snap); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "snapshot.delete", sh.Name+"@"+in.Snap, "ok", "")
+		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+	})
+
+	// --- Cloud Remotes (rclone — full UI setup) ---
+	huma.Register(api, huma.Operation{
+		OperationID: "listCloudRemotes",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/cloud/remotes",
+		Summary:     "List configured rclone cloud remotes",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Remotes []domain.CloudRemote `json:"remotes"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		list, err := s.Host.ListCloudRemotes(ctx)
+		if err != nil {
+			return nil, huma.Error502BadGateway(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				Remotes []domain.CloudRemote `json:"remotes"`
+			}
+		}{}
+		out.Body.Remotes = list
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "saveCloudRemote",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/cloud/remotes",
+		Summary:     "Create or update an rclone cloud remote directly from UI/API",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Remote domain.CloudRemote `json:"remote"`
+			Secret string             `json:"secret,omitempty"`
+		}
+	}) (*struct{ Body map[string]bool }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Host.SaveCloudRemote(ctx, in.Body.Remote, in.Body.Secret); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "cloud.remote.save", in.Body.Remote.Name, "ok", in.Body.Remote.Provider)
+		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "deleteCloudRemote",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/cloud/remotes/{name}",
+		Summary:     "Delete an rclone cloud remote",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Name string `path:"name"`
+	}) (*struct{ Body map[string]bool }, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Host.DeleteCloudRemote(ctx, in.Name); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "cloud.remote.delete", in.Name, "ok", "")
+		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+	})
+
+	// --- Backup Snapshots & Side-by-Side Restore ---
+	huma.Register(api, huma.Operation{
+		OperationID: "listBackupSnapshots",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/backups/snapshots",
+		Summary:     "List restic backup snapshots",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct {
+		Repo string `query:"repo"`
+	}) (*struct {
+		Body struct {
+			Snapshots []domain.BackupSnapshot `json:"snapshots"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		pw := ""
+		if b, err := s.Store.GetSecret(ctx, "restic:"+in.Repo); err == nil {
+			pw = string(b)
+		}
+		list, err := s.Host.ListBackupSnapshots(ctx, in.Repo, pw)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				Snapshots []domain.BackupSnapshot `json:"snapshots"`
+			}
+		}{}
+		out.Body.Snapshots = list
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "restoreBackup",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/backups/restore",
+		Summary:     "Restore files from a restic snapshot side-by-side (never overwrites)",
+		Tags:        []string{"Protection"},
+	}, func(ctx context.Context, in *struct{ Body domain.BackupRestoreRequest }) (*struct {
+		Body struct {
+			Summary string `json:"summary"`
+			Log     string `json:"log"`
+		}
+	}, error) {
+		p, err := requireScope(ctx, "jobs:run")
+		if err != nil {
+			return nil, err
+		}
+		pw := ""
+		if b, err := s.Store.GetSecret(ctx, "restic:"+in.Body.Repo); err == nil {
+			pw = string(b)
+		}
+		var buf bytes.Buffer
+		sum, err := s.Host.RestoreBackup(ctx, in.Body, pw, &buf)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "backup.restore", in.Body.SnapshotID, "ok", sum)
+		out := &struct {
+			Body struct {
+				Summary string `json:"summary"`
+				Log     string `json:"log"`
+			}
+		}{}
+		out.Body.Summary = sum
+		out.Body.Log = buf.String()
+		return out, nil
+	})
+
+	// --- Remote Mounts (SMB/NFS from other servers) ---
+	huma.Register(api, huma.Operation{
+		OperationID: "listRemoteMounts",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/remotes",
+		Summary:     "List SMB/NFS mounts from other servers",
+		Tags:        []string{"Storage"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Mounts []domain.RemoteMount `json:"mounts"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		list, err := s.Store.ListRemoteMounts(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		for i := range list {
+			list[i].Mounted = s.Host.IsMounted(ctx, list[i].Mountpoint)
+			if list[i].Mounted {
+				list[i].Status = "mounted"
+			} else {
+				list[i].Status = "disconnected"
+			}
+		}
+		out := &struct {
+			Body struct {
+				Mounts []domain.RemoteMount `json:"mounts"`
+			}
+		}{}
+		out.Body.Mounts = list
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "createRemoteMount",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/remotes",
+		Summary:     "Add and mount an SMB share or NFS export from another server",
+		Tags:        []string{"Storage"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Mount    domain.RemoteMount `json:"mount"`
+			Password string             `json:"password,omitempty"`
+		}
+	}) (*struct{ Body domain.RemoteMount }, error) {
+		p, err := requireScope(ctx, "storage:write")
+		if err != nil {
+			return nil, err
+		}
+		m := in.Body.Mount
+		if m.ID == "" {
+			b := make([]byte, 8)
+			_, _ = rand.Read(b)
+			m.ID = hex.EncodeToString(b)
+		}
+		if err := m.Validate(); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err := s.Host.MountRemote(ctx, m, in.Body.Password); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err := s.Store.UpsertRemoteMount(ctx, m); err != nil {
+			return nil, huma.Error409Conflict(err.Error())
+		}
+		if in.Body.Password != "" {
+			_ = s.Store.PutSecret(ctx, "remote_mount:"+m.ID, []byte(in.Body.Password))
+		}
+		m.Mounted = true
+		m.Status = "mounted"
+		s.audit(ctx, p, "remote.mount", m.Name, "ok", m.Mountpoint)
+		return &struct{ Body domain.RemoteMount }{Body: m}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "deleteRemoteMount",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/remotes/{id}",
+		Summary:     "Unmount and remove a remote SMB/NFS mount",
+		Tags:        []string{"Storage"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct{ Body map[string]bool }, error) {
+		p, err := requireScope(ctx, "storage:write")
+		if err != nil {
+			return nil, err
+		}
+		list, _ := s.Store.ListRemoteMounts(ctx)
+		for _, m := range list {
+			if m.ID == in.ID {
+				_ = s.Host.UnmountRemote(ctx, m.Mountpoint)
+				break
+			}
+		}
+		if err := s.Store.DeleteRemoteMount(ctx, in.ID); err != nil {
+			return nil, huma.Error404NotFound("remote mount not found")
+		}
+		_ = s.Store.DeleteSecret(ctx, "remote_mount:"+in.ID)
+		s.audit(ctx, p, "remote.delete", in.ID, "ok", "")
+		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+	})
+
+	// --- Alerts & Routes ---
+	huma.Register(api, huma.Operation{
+		OperationID: "listAlerts",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/alerts",
+		Summary:     "Get active alerts and configured alert notification routes",
+		Tags:        []string{"System"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Active []domain.ActiveAlert `json:"active"`
+			Routes []domain.AlertRoute  `json:"routes"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		var active []domain.ActiveAlert
+		if s.Alerts != nil {
+			active, _ = s.Alerts.Evaluate(ctx)
+		} else {
+			active, _ = s.Store.ListAlerts(ctx, false)
+		}
+		routes, _ := s.Store.ListAlertRoutes(ctx)
+		out := &struct {
+			Body struct {
+				Active []domain.ActiveAlert `json:"active"`
+				Routes []domain.AlertRoute  `json:"routes"`
+			}
+		}{}
+		out.Body.Active = active
+		out.Body.Routes = routes
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "saveAlertRoute",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/alerts/routes",
+		Summary:     "Add or update an alert destination (ntfy, discord, slack, gotify, telegram, webhook, smtp)",
+		Tags:        []string{"System"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Route  domain.AlertRoute `json:"route"`
+			Secret string            `json:"secret,omitempty"`
+		}
+	}) (*struct{ Body domain.AlertRoute }, error) {
+		p, err := requireScope(ctx, "admin")
+		if err != nil {
+			return nil, err
+		}
+		r := in.Body.Route
+		if r.ID == "" {
+			b := make([]byte, 8)
+			_, _ = rand.Read(b)
+			r.ID = hex.EncodeToString(b)
+		}
+		if err := r.Validate(); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err := s.Store.UpsertAlertRoute(ctx, r, in.Body.Secret); err != nil {
+			return nil, huma.Error409Conflict(err.Error())
+		}
+		s.audit(ctx, p, "alert.route.save", r.Name, "ok", r.Kind)
+		return &struct{ Body domain.AlertRoute }{Body: r}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "deleteAlertRoute",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/alerts/routes/{id}",
+		Summary:     "Delete an alert route",
+		Tags:        []string{"System"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct{ Body map[string]bool }, error) {
+		p, err := requireScope(ctx, "admin")
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Store.DeleteAlertRoute(ctx, in.ID); err != nil {
+			return nil, huma.Error404NotFound("alert route not found")
+		}
+		s.audit(ctx, p, "alert.route.delete", in.ID, "ok", "")
+		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "testAlertRoute",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/alerts/routes/{id}/test",
+		Summary:     "Send a test notification to an alert route",
+		Tags:        []string{"System"},
+	}, func(ctx context.Context, in *struct {
+		ID string `path:"id"`
+	}) (*struct{ Body map[string]bool }, error) {
+		if _, err := requireScope(ctx, "admin"); err != nil {
+			return nil, err
+		}
+		routes, _ := s.Store.ListAlertRoutes(ctx)
+		for _, r := range routes {
+			if r.ID == in.ID {
+				if err := s.Alerts.SendTest(ctx, r); err != nil {
+					return nil, huma.Error502BadGateway(err.Error())
+				}
+				return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+			}
+		}
+		return nil, huma.Error404NotFound("alert route not found")
+	})
+
+	// --- SQLite Time-Series Metrics History ---
+	huma.Register(api, huma.Operation{
+		OperationID: "getMetricsHistory",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/metrics/history",
+		Summary:     "Query SQLite downsampled CPU, memory, disk, and network metrics",
+		Tags:        []string{"Overview"},
+	}, func(ctx context.Context, in *struct {
+		Range string `query:"range" default:"1h"`
+	}) (*struct{ Body domain.MetricsHistory }, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		if s.Metrics == nil {
+			return &struct{ Body domain.MetricsHistory }{Body: domain.MetricsHistory{Range: in.Range, Series: map[string][]domain.MetricPoint{}}}, nil
+		}
+		hist, err := s.Metrics.Query(ctx, in.Range)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		return &struct{ Body domain.MetricsHistory }{Body: hist}, nil
+	})
+}

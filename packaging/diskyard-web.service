@@ -1,0 +1,40 @@
+[Unit]
+Description=diskyard-web: unprivileged web console, API and job scheduler
+After=network-online.target diskyardd.service
+Wants=diskyardd.service
+
+[Service]
+Type=simple
+User=_diskyard
+Group=_diskyard
+ExecStart=/usr/local/bin/diskyard serve --listen 127.0.0.1:8480 --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock
+Restart=on-failure
+StateDirectory=diskyard
+StateDirectoryMode=0700
+
+# TRUE privilege separation: zero root, zero capabilities, zero /etc write access.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

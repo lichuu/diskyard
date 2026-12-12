@@ -1,0 +1,317 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/store"
+
+	"github.com/robfig/cron/v3"
+)
+
+// Driver executes one kind of job (backup, mirror, replication, scrub, snapshot, recycle prune).
+// Replaces v1's 8 separate job/scheduler/lockfile subsystems with one unified interface.
+type Driver interface {
+	Kind() string
+	Validate(spec json.RawMessage) error
+	Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (summary string, err error)
+}
+
+// Engine schedules, runs, tracks, and cancels all background jobs in diskyard v2.
+type Engine struct {
+	store   *store.Store
+	drivers map[string]Driver
+	onEvent func(topic string)
+
+	mu      sync.Mutex
+	cron    *cron.Cron
+	running map[string]context.CancelFunc // jobID -> cancel
+	started bool
+}
+
+func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *Engine {
+	e := &Engine{
+		store:   st,
+		drivers: make(map[string]Driver),
+		onEvent: onEvent,
+		running: make(map[string]context.CancelFunc),
+	}
+	e.Register(&recyclePruneDriver{store: st, host: host})
+	e.Register(&scrubDriver{host: host})
+	e.Register(&snapshotDriver{store: st, host: host})
+	e.Register(&resticBackupDriver{store: st, host: host})
+	e.Register(&cloudMirrorDriver{store: st, host: host})
+	e.Register(&replicationDriver{store: st, host: host})
+	return e
+}
+
+func (e *Engine) Register(d Driver) {
+	e.drivers[d.Kind()] = d
+}
+
+// Start loads enabled scheduled jobs from SQLite into robfig/cron.
+func (e *Engine) Start(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.started {
+		return nil
+	}
+	e.cron = cron.New()
+	if err := e.reloadLocked(ctx); err != nil {
+		return err
+	}
+	e.cron.Start()
+	e.started = true
+	return nil
+}
+
+func (e *Engine) Stop() {
+	e.mu.Lock()
+	c := e.cron
+	cancels := make([]context.CancelFunc, 0, len(e.running))
+	for _, fn := range e.running {
+		cancels = append(cancels, fn)
+	}
+	e.started = false
+	e.mu.Unlock()
+	if c != nil {
+		<-c.Stop().Done()
+	}
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (e *Engine) Reload(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.started {
+		return nil
+	}
+	return e.reloadLocked(ctx)
+}
+
+func (e *Engine) reloadLocked(ctx context.Context) error {
+	for _, entry := range e.cron.Entries() {
+		e.cron.Remove(entry.ID)
+	}
+	list, err := e.store.ListJobs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, j := range list {
+		if !j.Enabled || j.Schedule == "" {
+			continue
+		}
+		jobID := j.ID
+		_, _ = e.cron.AddFunc(j.Schedule, func() {
+			_, _ = e.Trigger(context.Background(), jobID, "schedule")
+		})
+	}
+	return nil
+}
+
+// ValidateJob checks that the driver exists, spec is valid, and cron syntax parses.
+func (e *Engine) ValidateJob(j domain.Job) error {
+	d, ok := e.drivers[j.Kind]
+	if !ok {
+		return fmt.Errorf("unknown job kind %q", j.Kind)
+	}
+	if j.Schedule != "" {
+		if _, err := cron.ParseStandard(j.Schedule); err != nil {
+			return fmt.Errorf("invalid cron schedule %q: %w", j.Schedule, err)
+		}
+	}
+	return d.Validate(j.Spec)
+}
+
+// Trigger launches a job asynchronously, returning the created JobRun immediately.
+func (e *Engine) Trigger(ctx context.Context, jobID, trigger string) (domain.JobRun, error) {
+	j, err := e.store.GetJob(ctx, jobID)
+	if err != nil {
+		return domain.JobRun{}, err
+	}
+	d, ok := e.drivers[j.Kind]
+	if !ok {
+		return domain.JobRun{}, fmt.Errorf("no driver registered for kind %q", j.Kind)
+	}
+
+	e.mu.Lock()
+	if _, busy := e.running[j.ID]; busy {
+		e.mu.Unlock()
+		return domain.JobRun{}, errors.New("job is already running")
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	e.running[j.ID] = cancel
+	e.mu.Unlock()
+
+	idBytes := make([]byte, 8)
+	_, _ = rand.Read(idBytes)
+	started := time.Now().UTC()
+	run := domain.JobRun{
+		ID:        hex.EncodeToString(idBytes),
+		JobID:     j.ID,
+		JobName:   j.Name,
+		Kind:      j.Kind,
+		Trigger:   trigger,
+		Status:    "running",
+		StartedAt: started.Format(time.RFC3339Nano),
+	}
+	if err := e.store.InsertJobRun(ctx, run); err != nil {
+		cancel()
+		e.mu.Lock()
+		delete(e.running, j.ID)
+		e.mu.Unlock()
+		return domain.JobRun{}, err
+	}
+	e.notify("jobs")
+
+	go func() {
+		defer func() {
+			cancel()
+			e.mu.Lock()
+			delete(e.running, j.ID)
+			e.mu.Unlock()
+			e.notify("jobs")
+		}()
+		var logBuf bytes.Buffer
+		_, _ = fmt.Fprintf(&logBuf, "[%s] Starting job %q (%s, trigger=%s)\n", started.Format(time.RFC3339), j.Name, j.Kind, trigger)
+		summary, runErr := d.Run(runCtx, j.Spec, &logBuf)
+		durMs := time.Since(started).Milliseconds()
+		status := "ok"
+		if runErr != nil {
+			if errors.Is(runCtx.Err(), context.Canceled) {
+				status = "canceled"
+				summary = "Canceled by user"
+			} else {
+				status = "failed"
+				summary = runErr.Error()
+			}
+			_, _ = fmt.Fprintf(&logBuf, "[%s] Finished with status=%s: %s\n", time.Now().UTC().Format(time.RFC3339), status, summary)
+		} else {
+			_, _ = fmt.Fprintf(&logBuf, "[%s] Completed: %s\n", time.Now().UTC().Format(time.RFC3339), summary)
+		}
+		_ = e.store.FinishJobRun(context.Background(), run.ID, status, summary, logBuf.String(), durMs)
+	}()
+
+	return run, nil
+}
+
+// Cancel stops a currently running job.
+func (e *Engine) Cancel(jobID string) bool {
+	e.mu.Lock()
+	cancel, ok := e.running[jobID]
+	e.mu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
+}
+
+func (e *Engine) notify(topic string) {
+	if e.onEvent != nil {
+		e.onEvent(topic)
+	}
+}
+
+// --- Built-in Phase 1 Drivers ---
+
+type recyclePruneSpec struct {
+	ShareName     string `json:"shareName"`
+	OlderThanDays int    `json:"olderThanDays"`
+}
+
+type recyclePruneDriver struct {
+	store *store.Store
+	host  driver.Host
+}
+
+func (d *recyclePruneDriver) Kind() string { return "recycle.prune" }
+
+func (d *recyclePruneDriver) Validate(spec json.RawMessage) error {
+	var s recyclePruneSpec
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return err
+	}
+	if s.ShareName == "" || s.OlderThanDays <= 0 {
+		return errors.New("recycle.prune requires shareName and olderThanDays > 0")
+	}
+	return nil
+}
+
+func (d *recyclePruneDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+	var s recyclePruneSpec
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return "", err
+	}
+	cfg, err := d.store.GetConfig(ctx)
+	if err != nil {
+		return "", err
+	}
+	sh, err := d.store.GetShare(ctx, s.ShareName)
+	if err != nil {
+		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
+	}
+	n, err := d.host.PruneRecycleBin(ctx, cfg.ShareRoots, sh.Path, s.OlderThanDays)
+	if err != nil {
+		return "", err
+	}
+	_, _ = fmt.Fprintf(logOut, "Pruned %d expired file(s) from %s/.recycle (older than %d days)\n", n, sh.Path, s.OlderThanDays)
+	return fmt.Sprintf("Removed %d expired files", n), nil
+}
+
+type scrubSpec struct {
+	Kind       string `json:"kind"` // zfs | btrfs
+	Pool       string `json:"pool"`
+	Mountpoint string `json:"mountpoint,omitempty"`
+}
+
+type scrubDriver struct {
+	host driver.Host
+}
+
+func (d *scrubDriver) Kind() string { return "maint.scrub" }
+
+func (d *scrubDriver) Validate(spec json.RawMessage) error {
+	var s scrubSpec
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return err
+	}
+	if (s.Kind != "zfs" && s.Kind != "btrfs" && s.Kind != "mdadm") || !domain.PoolNameRe.MatchString(s.Pool) {
+		return errors.New("maint.scrub requires kind (zfs|btrfs|mdadm) and valid pool name")
+	}
+	return nil
+}
+
+func (d *scrubDriver) Run(ctx context.Context, spec json.RawMessage, logOut io.Writer) (string, error) {
+	var s scrubSpec
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return "", err
+	}
+	plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
+		Action:     "scrub_pool",
+		Kind:       s.Kind,
+		Pool:       s.Pool,
+		Mountpoint: s.Mountpoint,
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := d.host.ExecuteStoragePlan(ctx, domain.ExecutePlanRequest{
+		PlanID:        plan.PlanID,
+		ConfirmPhrase: plan.ConfirmPhrase,
+	}, logOut); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Scrub started on %s pool %s", s.Kind, s.Pool), nil
+}

@@ -1,0 +1,68 @@
+package driver
+
+import (
+	"context"
+	"io"
+
+	"diskyard/internal/domain"
+)
+
+// Host is the single clean seam between the unprivileged web/control plane
+// and privileged Linux host operations.
+//
+// In production:
+//   - diskyardd wraps *LinuxHost with agent.Server over /run/diskyard/agent.sock (SO_PEERCRED).
+//   - diskyard-web uses *agent.Client implementing Host over that Unix socket.
+//
+// In dev/demo/tests:
+//   - Both use *MockHost in memory (zero fake /proc or /sys files on disk).
+type Host interface {
+	// Status & Config Apply
+	Status(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.HostStatus, error)
+	ApplyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error)
+	SetupSambaInclude(ctx context.Context, cfg domain.SystemConfig) error
+
+	// Share Users (Samba + nologin Linux accounts)
+	ListUsers(ctx context.Context) ([]domain.ShareUser, error)
+	CreateUser(ctx context.Context, name, password string) error
+	SetUserPassword(ctx context.Context, name, password string) error
+	DeleteUser(ctx context.Context, name string) error
+
+	// Folders & POSIX ACLs (confined to cfg.ShareRoots, O_NOFOLLOW)
+	ListFolders(ctx context.Context, roots []string, path string) ([]domain.FolderEntry, error)
+	CreateFolder(ctx context.Context, roots []string, path, owner, group, mode string) error
+	GetFolderPerms(ctx context.Context, roots []string, path string) (domain.FolderPerms, error)
+	SetFolderPerms(ctx context.Context, roots []string, req domain.SetFolderPermsRequest) error
+
+	// Real Storage Inspection + Plan-Preview-Execute (ZFS, Btrfs, mdadm, LVM, SMART)
+	InspectStorage(ctx context.Context) (domain.StorageReport, error)
+	PlanStorageOp(ctx context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error)
+	ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error
+
+	// Phase 2: Snapshots (ZFS & Btrfs)
+	ListSnapshots(ctx context.Context, shareName, sharePath string) ([]domain.Snapshot, error)
+	CreateSnapshot(ctx context.Context, shareName, sharePath, snapName string) (domain.Snapshot, error)
+	DeleteSnapshot(ctx context.Context, shareName, sharePath, snapName string) error
+
+	// Phase 2: Cloud Remotes & Mirrors (rclone — full UI remote management)
+	ListCloudRemotes(ctx context.Context) ([]domain.CloudRemote, error)
+	SaveCloudRemote(ctx context.Context, remote domain.CloudRemote, secret string) error
+	DeleteCloudRemote(ctx context.Context, name string) error
+	RunCloudMirror(ctx context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error)
+
+	// Phase 2: Backups & Side-by-Side Restore (restic)
+	RunResticBackup(ctx context.Context, repo, password string, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
+	ListBackupSnapshots(ctx context.Context, repo, password string) ([]domain.BackupSnapshot, error)
+	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error)
+
+	// Phase 2: Snapshot Replication (ZFS / Btrfs send|recv)
+	RunReplication(ctx context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error)
+
+	// Phase 3: Remote Mounts (SMB / NFS from other servers)
+	MountRemote(ctx context.Context, m domain.RemoteMount, password string) error
+	UnmountRemote(ctx context.Context, mountpoint string) error
+	IsMounted(ctx context.Context, mountpoint string) bool
+
+	// Maintenance & Data Hygiene
+	PruneRecycleBin(ctx context.Context, roots []string, sharePath string, olderThanDays int) (int, error)
+}

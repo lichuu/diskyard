@@ -1,0 +1,1 @@
+placeholder so go:embed compiles before running `make ui`

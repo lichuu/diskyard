@@ -1,0 +1,148 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"time"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+)
+
+// Client implements driver.Host by talking to diskyardd over its Unix socket.
+type Client struct {
+	httpClient *http.Client
+}
+
+var _ driver.Host = (*Client)(nil)
+
+func NewClient(socketPath string) *Client {
+	return &Client{
+		httpClient: &http.Client{
+			Timeout: 2 * time.Minute,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, "unix", socketPath)
+				},
+			},
+		},
+	}
+}
+
+func (c *Client) call(ctx context.Context, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	} else {
+		body = bytes.NewReader([]byte("{}"))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://diskyardd"+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		if errBody.Error != "" {
+			return errors.New(errBody.Error)
+		}
+		return errors.New(resp.Status)
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+func (c *Client) Status(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.HostStatus, error) {
+	var out domain.HostStatus
+	return out, c.call(ctx, "/rpc/status", statusReq{Config: cfg, Shares: shares}, &out)
+}
+
+func (c *Client) ApplyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error) {
+	var out domain.ApplyResult
+	return out, c.call(ctx, "/rpc/apply-shares", statusReq{Config: cfg, Shares: shares}, &out)
+}
+
+func (c *Client) SetupSambaInclude(ctx context.Context, cfg domain.SystemConfig) error {
+	return c.call(ctx, "/rpc/setup-samba", cfg, nil)
+}
+
+func (c *Client) ListUsers(ctx context.Context) ([]domain.ShareUser, error) {
+	var out []domain.ShareUser
+	return out, c.call(ctx, "/rpc/users/list", nil, &out)
+}
+
+func (c *Client) CreateUser(ctx context.Context, name, password string) error {
+	return c.call(ctx, "/rpc/users/create", userReq{Name: name, Password: password}, nil)
+}
+
+func (c *Client) SetUserPassword(ctx context.Context, name, password string) error {
+	return c.call(ctx, "/rpc/users/password", userReq{Name: name, Password: password}, nil)
+}
+
+func (c *Client) DeleteUser(ctx context.Context, name string) error {
+	return c.call(ctx, "/rpc/users/delete", userReq{Name: name}, nil)
+}
+
+func (c *Client) ListFolders(ctx context.Context, roots []string, path string) ([]domain.FolderEntry, error) {
+	var out []domain.FolderEntry
+	return out, c.call(ctx, "/rpc/folders/list", folderListReq{Roots: roots, Path: path}, &out)
+}
+
+func (c *Client) CreateFolder(ctx context.Context, roots []string, path, owner, group, mode string) error {
+	return c.call(ctx, "/rpc/folders/create", folderCreateReq{Roots: roots, Path: path, Owner: owner, Group: group, Mode: mode}, nil)
+}
+
+func (c *Client) GetFolderPerms(ctx context.Context, roots []string, path string) (domain.FolderPerms, error) {
+	var out domain.FolderPerms
+	return out, c.call(ctx, "/rpc/folders/perms/get", folderListReq{Roots: roots, Path: path}, &out)
+}
+
+func (c *Client) SetFolderPerms(ctx context.Context, roots []string, req domain.SetFolderPermsRequest) error {
+	return c.call(ctx, "/rpc/folders/perms/set", folderPermsSetReq{Roots: roots, Req: req}, nil)
+}
+
+func (c *Client) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
+	var out domain.StorageReport
+	return out, c.call(ctx, "/rpc/storage/inspect", nil, &out)
+}
+
+func (c *Client) PlanStorageOp(ctx context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
+	var out domain.StoragePlan
+	return out, c.call(ctx, "/rpc/storage/plan", req, &out)
+}
+
+func (c *Client) ExecuteStoragePlan(ctx context.Context, req domain.ExecutePlanRequest, logOut io.Writer) error {
+	var out executeResp
+	if err := c.call(ctx, "/rpc/storage/execute", req, &out); err != nil {
+		return err
+	}
+	if logOut != nil && out.Log != "" {
+		_, _ = io.WriteString(logOut, out.Log)
+	}
+	return nil
+}
+
+func (c *Client) PruneRecycleBin(ctx context.Context, roots []string, sharePath string, olderThanDays int) (int, error) {
+	var out pruneResp
+	return out.Removed, c.call(ctx, "/rpc/recycle/prune", pruneRecycleReq{Roots: roots, SharePath: sharePath, OlderThanDays: olderThanDays}, &out)
+}

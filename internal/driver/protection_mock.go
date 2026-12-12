@@ -1,0 +1,191 @@
+package driver
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"diskyard/internal/domain"
+)
+
+type mockExtra struct {
+	snaps   map[string][]domain.Snapshot
+	remotes map[string]domain.CloudRemote
+	mounts  map[string]bool
+	bSnaps  []domain.BackupSnapshot
+}
+
+func (m *MockHost) ensureExtra() *mockExtra {
+	if m.extra == nil {
+		now := time.Now().UTC()
+		m.extra = &mockExtra{
+			snaps: map[string][]domain.Snapshot{
+				"media": {
+					{Name: "daily-" + now.Add(-48*time.Hour).Format("20060102"), Share: "media", Backend: "zfs", Dataset: "tank/media", CreatedAt: now.Add(-48 * time.Hour).Format(time.RFC3339), UsedBytes: 128 << 20},
+					{Name: "daily-" + now.Add(-24*time.Hour).Format("20060102"), Share: "media", Backend: "zfs", Dataset: "tank/media", CreatedAt: now.Add(-24 * time.Hour).Format(time.RFC3339), UsedBytes: 64 << 20},
+				},
+			},
+			remotes: map[string]domain.CloudRemote{
+				"b2-offsite": {Name: "b2-offsite", Provider: "b2", Bucket: "nas-offsite-mirror", HasSecret: true},
+			},
+			mounts: map[string]bool{},
+			bSnaps: []domain.BackupSnapshot{
+				{ID: "a1b2c3d4", Time: now.Add(-12 * time.Hour).Format(time.RFC3339), Hostname: "nas-dev.local", Paths: []string{"/srv/documents"}, SizeBytes: 1_820_000_000},
+				{ID: "e5f60718", Time: now.Add(-36 * time.Hour).Format(time.RFC3339), Hostname: "nas-dev.local", Paths: []string{"/srv/documents"}, SizeBytes: 1_790_000_000},
+			},
+		}
+	}
+	return m.extra
+}
+
+func (m *MockHost) ListSnapshots(_ context.Context, shareName, _ string) ([]domain.Snapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	list := append([]domain.Snapshot(nil), ex.snaps[shareName]...)
+	return list, nil
+}
+
+func (m *MockHost) CreateSnapshot(_ context.Context, shareName, _, snapName string) (domain.Snapshot, error) {
+	if !domain.SnapNameRe.MatchString(snapName) {
+		return domain.Snapshot{}, fmt.Errorf("invalid snapshot name %q", snapName)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	s := domain.Snapshot{
+		Name: snapName, Share: shareName, Backend: "zfs", Dataset: "tank/" + shareName,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339), UsedBytes: 16 << 20,
+	}
+	ex.snaps[shareName] = append([]domain.Snapshot{s}, ex.snaps[shareName]...)
+	return s, nil
+}
+
+func (m *MockHost) DeleteSnapshot(_ context.Context, shareName, _, snapName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	cur := ex.snaps[shareName]
+	next := make([]domain.Snapshot, 0, len(cur))
+	for _, s := range cur {
+		if s.Name != snapName {
+			next = append(next, s)
+		}
+	}
+	ex.snaps[shareName] = next
+	return nil
+}
+
+func (m *MockHost) ListCloudRemotes(_ context.Context) ([]domain.CloudRemote, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	out := make([]domain.CloudRemote, 0, len(ex.remotes))
+	for _, r := range ex.remotes {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (m *MockHost) SaveCloudRemote(_ context.Context, remote domain.CloudRemote, secret string) error {
+	if !domain.RemoteNameRe.MatchString(remote.Name) {
+		return fmt.Errorf("invalid remote name %q", remote.Name)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	if secret != "" {
+		remote.HasSecret = true
+	}
+	ex.remotes[remote.Name] = remote
+	return nil
+}
+
+func (m *MockHost) DeleteCloudRemote(_ context.Context, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.ensureExtra().remotes, name)
+	return nil
+}
+
+func (m *MockHost) RunCloudMirror(_ context.Context, srcPath, remoteName, destPath string, maxDelete int, dryRun bool, logOut io.Writer) (string, error) {
+	m.mu.Lock()
+	_, ok := m.ensureExtra().remotes[remoteName]
+	m.mu.Unlock()
+	if !ok {
+		return "", fmt.Errorf("cloud remote %q not configured", remoteName)
+	}
+	if logOut != nil {
+		_, _ = fmt.Fprintf(logOut, "rclone sync %s -> %s:%s (max-delete=%d, dry-run=%v)\nTransferred: 142.3 MiB, Checks: 418, Deleted: 0\n", srcPath, remoteName, destPath, maxDelete, dryRun)
+	}
+	return fmt.Sprintf("Mirrored %s to %s:%s (142.3 MiB)", srcPath, remoteName, destPath), nil
+}
+
+func (m *MockHost) RunResticBackup(_ context.Context, repo, _ string, paths []string, _, _ int, logOut io.Writer) (string, error) {
+	m.mu.Lock()
+	ex := m.ensureExtra()
+	id := fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
+	ex.bSnaps = append([]domain.BackupSnapshot{{
+		ID: id, Time: time.Now().UTC().Format(time.RFC3339), Hostname: m.hostname, Paths: paths, SizeBytes: 1_850_000_000,
+	}}, ex.bSnaps...)
+	m.mu.Unlock()
+	if logOut != nil {
+		_, _ = fmt.Fprintf(logOut, "restic backup %v -> %s\nsnapshot %s saved\n", paths, repo, id)
+	}
+	return fmt.Sprintf("Saved restic snapshot %s", id), nil
+}
+
+func (m *MockHost) ListBackupSnapshots(_ context.Context, _, _ string) ([]domain.BackupSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]domain.BackupSnapshot(nil), m.ensureExtra().bSnaps...), nil
+}
+
+func (m *MockHost) RestoreBackup(_ context.Context, req domain.BackupRestoreRequest, _ string, logOut io.Writer) (string, error) {
+	if err := domain.ValidateAbsPath(req.TargetDir); err != nil {
+		return "", err
+	}
+	dest := filepath.Join(req.TargetDir, "diskyard-restore-"+time.Now().UTC().Format("20060102-150405"))
+	if logOut != nil {
+		_, _ = fmt.Fprintf(logOut, "restic restore %s -> %s (side-by-side, non-destructive)\nRestored 12 files cleanly.\n", req.SnapshotID, dest)
+	}
+	return "Restored snapshot " + req.SnapshotID + " into " + dest, nil
+}
+
+func (m *MockHost) RunReplication(_ context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+	dest := target
+	if sshHost != "" {
+		dest = sshHost + ":" + target
+	}
+	if logOut != nil {
+		_, _ = fmt.Fprintf(logOut, "zfs send incremental %s -> %s\nSent 48.2 MiB in 1.1s.\n", sharePath, dest)
+	}
+	return fmt.Sprintf("Replicated %s -> %s (48.2 MiB)", sharePath, dest), nil
+}
+
+func (m *MockHost) MountRemote(_ context.Context, rm domain.RemoteMount, _ string) error {
+	if err := rm.Validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ensureExtra().mounts[rm.Mountpoint] = true
+	return nil
+}
+
+func (m *MockHost) UnmountRemote(_ context.Context, mountpoint string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.ensureExtra().mounts, mountpoint)
+	return nil
+}
+
+func (m *MockHost) IsMounted(_ context.Context, mountpoint string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ensureExtra().mounts[mountpoint]
+}
