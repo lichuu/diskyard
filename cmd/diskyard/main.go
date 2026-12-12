@@ -55,7 +55,7 @@ func main() {
 	}
 
 	// serve: unprivileged web plane talking to diskyardd over Unix socket
-	var listenAddr string
+	var listenAddr, tlsCert, tlsKey string
 	var secureCookies bool
 	var declarative bool
 	serveCmd := &cobra.Command{
@@ -72,10 +72,12 @@ func main() {
 				cfg.Declarative = true
 				_ = st.SaveConfig(cmd.Context(), cfg)
 			}
-			return runServer(cmd.Context(), st, host, listenAddr, "linux", secureCookies)
+			return runServer(cmd.Context(), st, host, listenAddr, tlsCert, tlsKey, "linux", secureCookies || (tlsCert != "" && tlsKey != ""))
 		},
 	}
-	serveCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8480", "HTTP listen address")
+	serveCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8480", "HTTP/HTTPS listen address")
+	serveCmd.Flags().StringVar(&tlsCert, "tls-cert", "", "Optional TLS certificate PEM file for direct HTTPS")
+	serveCmd.Flags().StringVar(&tlsKey, "tls-key", "", "Optional TLS private key PEM file for direct HTTPS")
 	serveCmd.Flags().BoolVar(&secureCookies, "secure-cookies", true, "Set Secure flag on session cookies")
 	serveCmd.Flags().BoolVar(&declarative, "declarative", false, "Lock UI config edits (GitOps declarative mode)")
 
@@ -98,7 +100,7 @@ func main() {
 				return err
 			}
 			log.Printf("dev mode ready — password: %q | OpenAPI docs: http://%s/api/docs", devPassword, devListen)
-			return runServer(cmd.Context(), st, host, devListen, "mock", false)
+			return runServer(cmd.Context(), st, host, devListen, "", "", "mock", false)
 		},
 	}
 	devCmd.Flags().StringVar(&devDir, "dir", ".dev/v2", "Directory for local dev SQLite DB and master key")
@@ -285,7 +287,7 @@ func main() {
 	}
 }
 
-func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, mode string, secureCookies bool) error {
+func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool) error {
 	events := web.NewEventBroker()
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, host, events.Publish)
@@ -337,6 +339,13 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, mod
 		_ = httpSrv.Shutdown(shutCtx)
 	}()
 
+	if tlsCert != "" && tlsKey != "" {
+		log.Printf("diskyard-web %s (%s) listening on https://%s", version, mode, addr)
+		if err := httpSrv.ListenAndServeTLS(tlsCert, tlsKey); err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	}
 	log.Printf("diskyard-web %s (%s) listening on http://%s", version, mode, addr)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err

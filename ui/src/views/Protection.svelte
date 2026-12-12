@@ -23,11 +23,15 @@
   let err = $state('');
   let msg = $state('');
 
-  // Quick job form
+  // Quick job form — resolves ACTUAL share path (never fabricates /srv/<name>, fixes Bug B)
   let jName = $state('Daily Snapshot');
   let jKind = $state('snap.create');
   let jSchedule = $state('0 2 * * *');
   let jTarget = $state('media');
+  let jPoolKind = $state('zfs');
+  let jBackupRepo = $state('');
+  let jBackupPassword = $state('');
+  let jReplTarget = $state('');
 
   // Snapshot form
   let newSnapName = $state('manual-' + new Date().toISOString().slice(0, 10));
@@ -39,7 +43,7 @@
   let crSecret = $state('');
 
   // Backup restore
-  let restoreRepo = $state('s3:backups.example.com/nas');
+  let restoreRepo = $state('');
   let restoreTarget = $state('/srv/backups');
 
   async function load() {
@@ -57,6 +61,9 @@
     if (sRes.data) {
       shares = sRes.data.shares ?? [];
       if (shares.length > 0 && !shares.some((x) => x.name === selectedShare)) selectedShare = shares[0].name;
+      if (shares.length > 0 && !shares.some((x) => x.name === jTarget) && jKind !== 'maint.scrub' && jKind !== 'maint.snapraid.sync') {
+        jTarget = shares[0].name;
+      }
     }
     if (cRes.data) remotes = cRes.data.remotes ?? [];
     if (bRes.data) bSnaps = bRes.data.snapshots ?? [];
@@ -69,22 +76,49 @@
     if (res.data) snaps = res.data.snapshots ?? [];
   }
 
+  function resolvedSharePath(name: string): string {
+    return shares.find((s) => s.name === name)?.path ?? '';
+  }
+
   async function createJob(e: SubmitEvent) {
     e.preventDefault();
     err = '';
-    let spec: Record<string, unknown> = { shareName: jTarget, olderThanDays: 30 };
-    if (jKind === 'maint.scrub') spec = { kind: 'zfs', pool: jTarget };
-    else if (jKind === 'snap.create') spec = { shareName: jTarget, prefix: 'auto', keepCount: 14 };
-    else if (jKind === 'mirror.rclone') spec = { shareName: jTarget, remoteName: remotes[0]?.name || 'b2-offsite', destPath: jTarget, maxDelete: 50 };
-    else if (jKind === 'backup.restic') spec = { repo: restoreRepo, paths: ['/srv/' + jTarget], keepDaily: 7, keepWeekly: 4 };
-    else if (jKind === 'repl.send') spec = { shareName: jTarget, target: 'backup/' + jTarget };
+    let spec: Record<string, unknown> = {};
+    let secret: string | undefined;
+
+    if (jKind === 'maint.scrub') {
+      spec = { kind: jPoolKind, pool: jTarget.trim() };
+    } else if (jKind === 'maint.snapraid.sync') {
+      spec = {};
+    } else if (jKind === 'snap.create') {
+      spec = { shareName: jTarget, prefix: 'auto', keepCount: 14 };
+    } else if (jKind === 'recycle.prune') {
+      spec = { shareName: jTarget, olderThanDays: 30 };
+    } else if (jKind === 'mirror.rclone') {
+      spec = { shareName: jTarget, remoteName: remotes[0]?.name || '', destPath: jTarget, maxDelete: 50 };
+    } else if (jKind === 'backup.restic') {
+      const actualPath = resolvedSharePath(jTarget);
+      if (!actualPath) {
+        err = `Select a valid share so its real folder path is backed up (not a guessed path).`;
+        return;
+      }
+      if (!jBackupRepo.trim()) {
+        err = 'Repository URL or path is required for restic backups.';
+        return;
+      }
+      spec = { repo: jBackupRepo.trim(), paths: [actualPath], keepDaily: 7, keepWeekly: 4 };
+      secret = jBackupPassword || undefined;
+    } else if (jKind === 'repl.send') {
+      spec = { shareName: jTarget, target: jReplTarget.trim() };
+    }
 
     const res = await api.POST('/api/v1/jobs', {
-      body: { name: jName.trim(), kind: jKind, schedule: jSchedule.trim(), enabled: true, spec },
+      body: { name: jName.trim(), kind: jKind, schedule: jSchedule.trim(), enabled: true, spec, secret },
     });
     if (res.error) err = apiErr(res.error);
     else {
       msg = `Job "${jName}" created.`;
+      jBackupPassword = '';
       await load();
     }
   }
@@ -216,11 +250,40 @@
             <option value="backup.restic">Restic Encrypted Backup</option>
             <option value="mirror.rclone">Cloud Mirror (rclone)</option>
             <option value="repl.send">Snapshot Replication (ZFS/SSH)</option>
-            <option value="maint.scrub">Pool Scrub (ZFS / Btrfs / mdadm)</option>
+            <option value="maint.snapraid.sync">SnapRAID Parity Sync</option>
+            <option value="maint.scrub">Pool Scrub (ZFS / Btrfs / mdadm / SnapRAID)</option>
             <option value="recycle.prune">Recycle Bin Auto-Prune</option>
           </select>
         </label>
-        <label class="field">{jKind === 'maint.scrub' ? 'Pool Name' : 'Share Name'}<input type="text" bind:value={jTarget} required /></label>
+        {#if jKind === 'maint.scrub'}
+          <div class="grid-2">
+            <label class="field">Pool Kind
+              <select bind:value={jPoolKind}>
+                <option value="zfs">ZFS</option>
+                <option value="btrfs">Btrfs</option>
+                <option value="mdadm">mdadm</option>
+                <option value="snapraid">SnapRAID</option>
+              </select>
+            </label>
+            <label class="field">Pool / Array Name<input type="text" bind:value={jTarget} required /></label>
+          </div>
+        {:else if jKind !== 'maint.snapraid.sync'}
+          <label class="field">Target Share
+            <select bind:value={jTarget} required>
+              {#each shares as sh}
+                <option value={sh.name}>{sh.name} ({sh.path})</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+        {#if jKind === 'backup.restic'}
+          <div class="muted" style="font-size: 12px;">Source folder to back up: <code>{resolvedSharePath(jTarget) || 'select a share'}</code></div>
+          <label class="field">Restic Repository<input type="text" bind:value={jBackupRepo} placeholder="s3:https://... or /mnt/backup-repo" required /></label>
+          <label class="field">Repository Password (encrypted at rest)<input type="password" bind:value={jBackupPassword} placeholder="restic repo password" /></label>
+        {/if}
+        {#if jKind === 'repl.send'}
+          <label class="field">Destination Dataset / Pool<input type="text" bind:value={jReplTarget} placeholder="backup-pool/media" required /></label>
+        {/if}
         <label class="field">Cron Schedule<input type="text" bind:value={jSchedule} placeholder="0 2 * * *" /></label>
         <div><button class="btn primary" type="submit">Create Job</button></div>
       </form>

@@ -33,19 +33,20 @@ type Disk struct {
 	Available  bool   `json:"available"`
 }
 
-// Pool describes a ZFS pool, Btrfs filesystem, mdadm array, or LVM VG.
+// Pool describes a ZFS pool, Btrfs filesystem, mdadm array, LVM VG, SnapRAID array, or mergerfs pool.
 type Pool struct {
-	Kind       string       `json:"kind"` // zfs | btrfs | mdadm | lvm
+	Kind       string       `json:"kind"` // zfs | btrfs | mdadm | lvm | snapraid | mergerfs
 	Name       string       `json:"name"`
 	State      string       `json:"state"` // online | degraded | faulted | scrubbing
 	Mountpoint string       `json:"mountpoint,omitempty"`
 	SizeBytes  int64        `json:"sizeBytes"`
 	UsedBytes  int64        `json:"usedBytes"`
 	FreeBytes  int64        `json:"freeBytes"`
-	Layout     string       `json:"layout,omitempty"` // mirror | raidz1 | raidz2 | raid1 | linear
+	Layout     string       `json:"layout,omitempty"` // mirror | raidz1 | raidz2 | raid1 | linear | parity | union
 	LastScrub  string       `json:"lastScrub,omitempty"`
 	Members    []PoolMember `json:"members"`
 	CanScrub   bool         `json:"canScrub"`
+	CanSync    bool         `json:"canSync,omitempty"`
 	CanModify  bool         `json:"canModify"`
 }
 
@@ -99,12 +100,12 @@ type ExecutePlanRequest struct {
 // Validate checks a StorageOpRequest before planning.
 func (r *StorageOpRequest) Validate() error {
 	switch r.Action {
-	case "create_pool", "add_disk", "replace_disk", "wipe_disk", "scrub_pool":
+	case "create_pool", "add_disk", "replace_disk", "wipe_disk", "scrub_pool", "sync_array":
 	default:
 		return fmt.Errorf("unsupported storage action %q", r.Action)
 	}
 	switch r.Kind {
-	case "zfs", "btrfs", "mdadm", "lvm", "disk":
+	case "zfs", "btrfs", "mdadm", "lvm", "snapraid", "mergerfs", "disk":
 	default:
 		return fmt.Errorf("unsupported storage kind %q", r.Kind)
 	}

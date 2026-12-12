@@ -32,12 +32,13 @@ var (
 
 // Share represents a managed SMB and/or NFS share.
 type Share struct {
+	ID        string    `json:"id,omitempty"`
 	Name      string    `json:"name"`
 	Path      string    `json:"path"`
 	Comment   string    `json:"comment,omitempty"`
 	SMB       SMBConfig `json:"smb"`
 	NFS       NFSConfig `json:"nfs"`
-	Revision  int64     `json:"revision"`
+	Revision  int64     `json:"revision,omitempty"`
 	UpdatedAt string    `json:"updatedAt,omitempty"`
 }
 

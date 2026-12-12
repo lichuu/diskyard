@@ -48,6 +48,7 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 	}
 	e.Register(&recyclePruneDriver{store: st, host: host})
 	e.Register(&scrubDriver{host: host})
+	e.Register(&snapraidSyncDriver{host: host})
 	e.Register(&snapshotDriver{store: st, host: host})
 	e.Register(&resticBackupDriver{store: st, host: host})
 	e.Register(&cloudMirrorDriver{store: st, host: host})
@@ -287,8 +288,8 @@ func (d *scrubDriver) Validate(spec json.RawMessage) error {
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return err
 	}
-	if (s.Kind != "zfs" && s.Kind != "btrfs" && s.Kind != "mdadm") || !domain.PoolNameRe.MatchString(s.Pool) {
-		return errors.New("maint.scrub requires kind (zfs|btrfs|mdadm) and valid pool name")
+	if (s.Kind != "zfs" && s.Kind != "btrfs" && s.Kind != "mdadm" && s.Kind != "snapraid") || !domain.PoolNameRe.MatchString(s.Pool) {
+		return errors.New("maint.scrub requires kind (zfs|btrfs|mdadm|snapraid) and valid pool name")
 	}
 	return nil
 }
@@ -314,4 +315,27 @@ func (d *scrubDriver) Run(ctx context.Context, _ string, spec json.RawMessage, l
 		return "", err
 	}
 	return fmt.Sprintf("Scrub started on %s pool %s", s.Kind, s.Pool), nil
+}
+
+type snapraidSyncDriver struct {
+	host driver.Host
+}
+
+func (d *snapraidSyncDriver) Kind() string { return "maint.snapraid.sync" }
+
+func (d *snapraidSyncDriver) Validate(_ json.RawMessage) error { return nil }
+
+func (d *snapraidSyncDriver) Run(ctx context.Context, _ string, _ json.RawMessage, logOut io.Writer) (string, error) {
+	plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
+		Action: "sync_array", Kind: "snapraid", Pool: "snapraid",
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := d.host.ExecuteStoragePlan(ctx, domain.ExecutePlanRequest{
+		PlanID: plan.PlanID, ConfirmPhrase: plan.ConfirmPhrase,
+	}, logOut); err != nil {
+		return "", err
+	}
+	return "SnapRAID parity sync completed", nil
 }

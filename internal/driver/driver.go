@@ -64,6 +64,11 @@ type Host interface {
 	UnmountRemote(ctx context.Context, mountpoint string) error
 	IsMounted(ctx context.Context, mountpoint string) bool
 
+	// Connected Clients & Existing Share Import
+	ListClients(ctx context.Context) ([]domain.ConnectedClient, error)
+	DisconnectShareClients(ctx context.Context, shareName string) error
+	InspectImportableShares(ctx context.Context, cfg domain.SystemConfig, existing []domain.Share) ([]domain.ImportableShare, error)
+
 	// Maintenance & Data Hygiene
 	PruneRecycleBin(ctx context.Context, roots []string, sharePath string, olderThanDays int) (int, error)
 }

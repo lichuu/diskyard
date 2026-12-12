@@ -6,9 +6,11 @@
   type Overview = components['schemas']['OverviewOutBody'];
   type MetricsHistory = components['schemas']['MetricsHistory'];
   type MetricPoint = components['schemas']['MetricPoint'];
+  type ConnectedClient = components['schemas']['ConnectedClient'];
 
   let data = $state<Overview | null>(null);
   let metrics = $state<MetricsHistory | null>(null);
+  let clients = $state<ConnectedClient[]>([]);
   let range = $state<'1h' | '24h' | '7d' | '30d'>('1h');
   let error = $state('');
 
@@ -21,13 +23,21 @@
 
   export async function load() {
     error = '';
-    const [stRes, mRes] = await Promise.all([
+    const [stRes, mRes, cRes] = await Promise.all([
       api.GET('/api/v1/status'),
       api.GET('/api/v1/metrics/history', { params: { query: { range } } }),
+      api.GET('/api/v1/clients'),
     ]);
     if (stRes.error) error = apiErr(stRes.error);
     else data = stRes.data;
     if (mRes.data) metrics = mRes.data;
+    if (cRes.data) clients = cRes.data.clients ?? [];
+  }
+
+  async function disconnectShare(share: string) {
+    const res = await api.POST('/api/v1/shares/{name}/disconnect', { params: { path: { name: share } } });
+    if (res.error) error = apiErr(res.error);
+    else await load();
   }
 
   function svgPoints(pts: MetricPoint[] | null | undefined): string {
@@ -146,5 +156,31 @@
         2-process privilege separation (<code>diskyard-web</code> + <code>SO_PEERCRED</code> <code>diskyardd</code>) · SQLite WAL metrics · <a href="/metrics" target="_blank">Prometheus /metrics</a>
       </div>
     </div>
+  </div>
+
+  <div class="card" style="margin-top: 16px;">
+    <h2>Connected Clients ({clients.length})</h2>
+    {#if clients.length === 0}
+      <p class="muted" style="margin: 0;">No active SMB or NFS client connections.</p>
+    {:else}
+      <table>
+        <thead><tr><th>Protocol</th><th>User</th><th>Address</th><th>Share</th><th></th></tr></thead>
+        <tbody>
+          {#each clients as cl}
+            <tr>
+              <td><span class="badge">{cl.protocol.toUpperCase()}</span></td>
+              <td>{cl.username || '—'}</td>
+              <td><code>{cl.address}</code></td>
+              <td><strong>{cl.share || '—'}</strong></td>
+              <td style="text-align:right;">
+                {#if cl.protocol === 'smb' && cl.share}
+                  <button class="btn danger sm" onclick={() => disconnectShare(cl.share!)}>Disconnect Share</button>
+                {/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
   </div>
 {/if}

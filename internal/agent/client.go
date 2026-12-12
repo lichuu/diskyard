@@ -23,13 +23,16 @@ var _ driver.Host = (*Client)(nil)
 
 func NewClient(socketPath string) *Client {
 	return &Client{
+		// No fixed http.Client.Timeout — callers govern lifetime via context so
+		// multi-hour restic backups, rclone mirrors, and ZFS replications never
+		// hit an artificial 2-minute wall while still honoring cancellation.
 		httpClient: &http.Client{
-			Timeout: 2 * time.Minute,
 			Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					var d net.Dialer
+					d := net.Dialer{Timeout: 10 * time.Second}
 					return d.DialContext(ctx, "unix", socketPath)
 				},
+				ResponseHeaderTimeout: 0,
 			},
 		},
 	}

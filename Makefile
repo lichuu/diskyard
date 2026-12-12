@@ -8,7 +8,7 @@ DOCKER := docker run --rm --user "$(UID):$(GID)" -e HOME=/tmp \
 GO     := $(DOCKER) $(IMAGE) go
 VERSION ?= 2.0.0-dev
 
-.PHONY: tidy build test vet openapi ui dev check
+.PHONY: tidy build test vet openapi ui dev integration package check
 
 .dev/gocache:
 	mkdir -p .dev/gocache .dev/gomodcache
@@ -39,4 +39,16 @@ dev: .dev/gocache
 	$(DOCKER) -it -p 127.0.0.1:8480:8480 $(IMAGE) \
 		go run ./cmd/diskyard dev --dir /src/.dev/v2 --listen 0.0.0.0:8480
 
-check: vet test ui build
+integration: build
+	bash test/integration.sh
+
+package: ui build
+	mkdir -p dist/deb/DEBIAN dist/deb/usr/local/bin dist/deb/lib/systemd/system
+	cp packaging/deb/control packaging/deb/postinst dist/deb/DEBIAN/
+	chmod 0755 dist/deb/DEBIAN/postinst
+	cp bin/diskyard bin/diskyardd dist/deb/usr/local/bin/
+	cp packaging/diskyardd.service packaging/diskyard-web.service dist/deb/lib/systemd/system/
+	$(DOCKER) $(IMAGE) dpkg-deb --build dist/deb dist/diskyard_$(VERSION)_amd64.deb
+	rm -rf dist/deb
+
+check: vet test ui build integration

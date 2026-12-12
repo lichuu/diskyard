@@ -143,6 +143,92 @@ func (h *LinuxHost) inspectExtraStorage(ctx context.Context, rep *domain.Storage
 			}
 		}
 	}
+
+	// 4. Enrich ZFS pools with per-member status and error counts via `zpool status -P`
+	if findTool("zpool") != "" {
+		for i := range rep.Pools {
+			if rep.Pools[i].Kind != "zfs" {
+				continue
+			}
+			out, _, code, err := runTool(ctx, "zpool", []string{"status", "-P", rep.Pools[i].Name}, "")
+			if err != nil || code != 0 {
+				continue
+			}
+			inConfig := false
+			for _, line := range strings.Split(out, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "scan:") && strings.Contains(trimmed, "scrub") {
+					rep.Pools[i].LastScrub = strings.TrimSpace(strings.TrimPrefix(trimmed, "scan:"))
+				}
+				if strings.HasPrefix(trimmed, "NAME") && strings.Contains(trimmed, "READ") {
+					inConfig = true
+					continue
+				}
+				if !inConfig || trimmed == "" || strings.HasPrefix(trimmed, "errors:") {
+					if strings.HasPrefix(trimmed, "errors:") {
+						inConfig = false
+					}
+					continue
+				}
+				f := strings.Fields(trimmed)
+				if len(f) < 5 || f[0] == rep.Pools[i].Name {
+					continue
+				}
+				if strings.HasPrefix(f[0], "mirror-") || strings.HasPrefix(f[0], "raidz") || f[0] == "logs" || f[0] == "cache" || f[0] == "spares" {
+					if rep.Pools[i].Layout == "" {
+						rep.Pools[i].Layout = strings.SplitN(f[0], "-", 2)[0]
+					}
+					continue
+				}
+				rErr, _ := strconv.ParseInt(f[2], 10, 64)
+				wErr, _ := strconv.ParseInt(f[3], 10, 64)
+				cErr, _ := strconv.ParseInt(f[4], 10, 64)
+				mState := strings.ToLower(f[1])
+				rep.Pools[i].Members = append(rep.Pools[i].Members, domain.PoolMember{
+					Name: filepath.Base(f[0]), Path: f[0], State: mState,
+					ReadErr: rErr, WriteErr: wErr, CksumErr: cErr,
+				})
+				if mState != "online" || rErr+wErr+cErr > 0 {
+					rep.Problems = append(rep.Problems, fmt.Sprintf("ZFS member %s in pool %s is %s (R:%d W:%d C:%d)", filepath.Base(f[0]), rep.Pools[i].Name, mState, rErr, wErr, cErr))
+				}
+			}
+		}
+	}
+
+	// 5. Btrfs filesystems via `btrfs filesystem show`
+	if findTool("btrfs") != "" {
+		if out, _, code, err := runTool(ctx, "btrfs", []string{"filesystem", "show"}, ""); err == nil && code == 0 {
+			var cur *domain.Pool
+			for _, line := range strings.Split(out, "\n") {
+				t := strings.TrimSpace(line)
+				if strings.HasPrefix(t, "Label:") {
+					if cur != nil {
+						rep.Pools = append(rep.Pools, *cur)
+					}
+					label := "btrfs"
+					if idx := strings.Index(t, "'"); idx >= 0 {
+						rest := t[idx+1:]
+						if end := strings.Index(rest, "'"); end > 0 {
+							label = rest[:end]
+						}
+					}
+					cur = &domain.Pool{Kind: "btrfs", Name: label, State: "online", CanScrub: true, CanModify: true, Members: []domain.PoolMember{}}
+				} else if cur != nil && strings.HasPrefix(t, "devid") {
+					f := strings.Fields(t)
+					if len(f) >= 8 {
+						devPath := f[len(f)-1]
+						cur.Members = append(cur.Members, domain.PoolMember{Name: filepath.Base(devPath), Path: devPath, State: "online"})
+					}
+				}
+			}
+			if cur != nil {
+				rep.Pools = append(rep.Pools, *cur)
+			}
+		}
+	}
+
+	// 6. SnapRAID & mergerfs mixed-disk arrays
+	h.inspectSnapRAIDAndMergerFS(ctx, rep)
 }
 
 // --- Phase 2: Snapshots (ZFS & Btrfs) ---

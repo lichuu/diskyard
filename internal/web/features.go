@@ -459,6 +459,147 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		return nil, huma.Error404NotFound("alert route not found")
 	})
 
+	// --- Connected Clients & Existing Share Import ---
+	huma.Register(api, huma.Operation{
+		OperationID: "listClients",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/clients",
+		Summary:     "List active SMB and NFS connected clients",
+		Tags:        []string{"Overview"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Clients []domain.ConnectedClient `json:"clients"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "read"); err != nil {
+			return nil, err
+		}
+		list, err := s.Host.ListClients(ctx)
+		if err != nil {
+			return nil, huma.Error502BadGateway(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				Clients []domain.ConnectedClient `json:"clients"`
+			}
+		}{}
+		out.Body.Clients = list
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "disconnectShareClients",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/shares/{name}/disconnect",
+		Summary:     "Disconnect active SMB clients on a share",
+		Tags:        []string{"Shares"},
+	}, func(ctx context.Context, in *struct {
+		Name string `path:"name"`
+	}) (*struct{ Body map[string]bool }, error) {
+		p, err := requireScope(ctx, "shares:write")
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Host.DisconnectShareClients(ctx, in.Name); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "share.disconnect", in.Name, "ok", "")
+		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "previewImportShares",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/shares/import/preview",
+		Summary:     "Inspect hand-written shares in smb.conf and /etc/exports available to import",
+		Tags:        []string{"Shares"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Importable []domain.ImportableShare `json:"importable"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "shares:write"); err != nil {
+			return nil, err
+		}
+		cfg, _ := s.Store.GetConfig(ctx)
+		existing, _ := s.Store.ListShares(ctx)
+		list, err := s.Host.InspectImportableShares(ctx, cfg, existing)
+		if err != nil {
+			return nil, huma.Error502BadGateway(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				Importable []domain.ImportableShare `json:"importable"`
+			}
+		}{}
+		out.Body.Importable = list
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "importShares",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/shares/import",
+		Summary:     "Import selected hand-written shares into diskyard",
+		Tags:        []string{"Shares"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Names []string `json:"names"`
+		}
+	}) (*struct {
+		Body struct {
+			Imported []string `json:"imported"`
+		}
+	}, error) {
+		p, err := requireScope(ctx, "shares:write")
+		if err != nil {
+			return nil, err
+		}
+		cfg, _ := s.Store.GetConfig(ctx)
+		existing, _ := s.Store.ListShares(ctx)
+		avail, err := s.Host.InspectImportableShares(ctx, cfg, existing)
+		if err != nil {
+			return nil, huma.Error502BadGateway(err.Error())
+		}
+		want := map[string]bool{}
+		for _, n := range in.Body.Names {
+			want[n] = true
+		}
+		next := append([]domain.Share(nil), existing...)
+		var added []domain.Share
+		for _, imp := range avail {
+			if len(want) > 0 && !want[imp.Share.Name] {
+				continue
+			}
+			if err := imp.Share.Validate(); err != nil {
+				continue
+			}
+			next = append(next, imp.Share)
+			added = append(added, imp.Share)
+		}
+		if len(added) == 0 {
+			return nil, huma.Error400BadRequest("no valid shares matched for import")
+		}
+		if _, err := s.Host.ApplyShares(ctx, cfg, next); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		names := make([]string, 0, len(added))
+		for _, sh := range added {
+			if _, err := s.Store.UpsertShare(ctx, sh, nil); err == nil {
+				names = append(names, sh.Name)
+			}
+		}
+		s.audit(ctx, p, "share.import", "", "ok", "")
+		s.Events.Publish("shares")
+		out := &struct {
+			Body struct {
+				Imported []string `json:"imported"`
+			}
+		}{}
+		out.Body.Imported = names
+		return out, nil
+	})
+
 	// --- SQLite Time-Series Metrics History ---
 	huma.Register(api, huma.Operation{
 		OperationID: "getMetricsHistory",

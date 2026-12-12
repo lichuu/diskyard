@@ -12,6 +12,13 @@
   let subtab = $state<'config' | 'alerts' | 'keys' | 'audit'>('config');
   let cfg = $state<Config | null>(null);
   let shareRootsText = $state('');
+  let oidcEnabled = $state(false);
+  let oidcName = $state('Pocket ID');
+  let oidcIssuer = $state('');
+  let oidcClientId = $state('');
+  let oidcRedirectUrl = $state('');
+  let oidcGroupsText = $state('');
+  let oidcSecret = $state('');
   let keys = $state<APIKey[]>([]);
   let audit = $state<AuditEntry[]>([]);
   let activeAlerts = $state<ActiveAlert[]>([]);
@@ -40,6 +47,14 @@
     if (cRes.data) {
       cfg = cRes.data;
       shareRootsText = (cRes.data.shareRoots ?? []).join(', ');
+      if (cRes.data.oidc) {
+        oidcEnabled = cRes.data.oidc.enabled;
+        oidcName = cRes.data.oidc.name || 'SSO';
+        oidcIssuer = cRes.data.oidc.issuer || '';
+        oidcClientId = cRes.data.oidc.clientId || '';
+        oidcRedirectUrl = cRes.data.oidc.redirectUrl || '';
+        oidcGroupsText = (cRes.data.oidc.adminGroups ?? []).join(', ');
+      }
     }
     if (alRes.data) {
       activeAlerts = alRes.data.active ?? [];
@@ -54,11 +69,28 @@
     if (!cfg) return;
     err = '';
     const roots = shareRootsText.split(',').map((s) => s.trim()).filter(Boolean);
+    const adminGroups = oidcGroupsText.split(',').map((s) => s.trim()).filter(Boolean);
     const res = await api.PUT('/api/v1/config', {
-      body: { config: { ...cfg, shareRoots: roots } },
+      body: {
+        config: {
+          ...cfg,
+          shareRoots: roots,
+          oidc: {
+            enabled: oidcEnabled,
+            name: oidcName.trim(),
+            issuer: oidcIssuer.trim(),
+            clientId: oidcClientId.trim(),
+            redirectUrl: oidcRedirectUrl.trim(),
+            adminGroups,
+            hasSecret: cfg.oidc?.hasSecret ?? false,
+          },
+        },
+        oidcClientSecret: oidcSecret || undefined,
+      },
     });
     if (res.error) err = apiErr(res.error);
     else {
+      oidcSecret = '';
       msg = 'Unified SQLite configuration saved (no restart required).';
       await load();
     }
@@ -139,6 +171,21 @@
       <label class="field">Samba Include Path<input type="text" bind:value={cfg.sambaInclude} /></label>
       <label class="field">NFS Exports Path<input type="text" bind:value={cfg.nfsExports} /></label>
     </div>
+    <hr style="border: none; border-top: 1px solid var(--border); margin: 4px 0;" />
+    <div class="between">
+      <h2 style="margin: 0;">Single Sign-On (External OIDC)</h2>
+      <label class="check"><input type="checkbox" bind:checked={oidcEnabled} /> Enable OIDC</label>
+    </div>
+    {#if oidcEnabled}
+      <div class="grid-2">
+        <label class="field">Provider Label<input type="text" bind:value={oidcName} placeholder="Pocket ID" /></label>
+        <label class="field">Issuer URL<input type="text" bind:value={oidcIssuer} placeholder="https://id.example.com" /></label>
+        <label class="field">Client ID<input type="text" bind:value={oidcClientId} /></label>
+        <label class="field">Redirect URL<input type="text" bind:value={oidcRedirectUrl} placeholder="https://nas.example.com/api/v1/auth/oidc/callback" /></label>
+        <label class="field">Admin Groups (comma-separated)<input type="text" bind:value={oidcGroupsText} placeholder="admins, storage-ops" /></label>
+        <label class="field">Client Secret ({cfg.oidc?.hasSecret ? 'stored encrypted — leave blank to keep' : 'optional for PKCE public client'})<input type="password" bind:value={oidcSecret} /></label>
+      </div>
+    {/if}
     <div><button class="btn primary" type="submit" disabled={cfg.declarative}>Save Configuration</button></div>
   </form>
 {:else if subtab === 'alerts'}

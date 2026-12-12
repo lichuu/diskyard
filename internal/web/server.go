@@ -667,9 +667,10 @@ func (s *Server) registerShareOps(api huma.API) {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		// Strict optimistic concurrency: callers MUST supply the current revision
-		// so an outdated share editor can never silently overwrite a private share back to public.
-		if in.Body.Revision != existing.Revision {
-			return nil, huma.Error409Conflict("share was modified by another session; reload and retry")
+		// AND (if provided) the immutable share ID so an outdated editor from a
+		// deleted share can never overwrite a recreated replacement share.
+		if in.Body.Revision != existing.Revision || (in.Body.ID != "" && existing.ID != "" && in.Body.ID != existing.ID) {
+			return nil, huma.Error409Conflict("share was modified or replaced since you loaded it; reload and retry")
 		}
 		cfg, _ := s.Store.GetConfig(ctx)
 		cur, _ := s.Store.ListShares(ctx)
@@ -1086,7 +1087,7 @@ func (s *Server) registerJobOps(api huma.API) {
 		OperationID: "createJob",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/jobs",
-		Summary:     "Create a unified job (scrub, recycle prune, backup, snapshot, mirror)",
+		Summary:     "Create a unified job (scrub, snapraid sync, recycle prune, backup, snapshot, mirror)",
 		Tags:        []string{"Jobs"},
 	}, func(ctx context.Context, in *struct {
 		Body struct {
@@ -1095,6 +1096,7 @@ func (s *Server) registerJobOps(api huma.API) {
 			Schedule string          `json:"schedule,omitempty"`
 			Enabled  bool            `json:"enabled"`
 			Spec     json.RawMessage `json:"spec"`
+			Secret   string          `json:"secret,omitempty"`
 		}
 	}) (*struct{ Body domain.Job }, error) {
 		p, err := requireScope(ctx, "jobs:run")
@@ -1103,13 +1105,28 @@ func (s *Server) registerJobOps(api huma.API) {
 		}
 		idBytes := make([]byte, 8)
 		_, _ = rand.Read(idBytes)
+		jobID := hex.EncodeToString(idBytes)
+		specBytes := in.Body.Spec
+		if in.Body.Secret != "" {
+			secretKey := "job:" + jobID + ":secret"
+			if err := s.Store.PutSecret(ctx, secretKey, []byte(in.Body.Secret)); err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+			var m map[string]any
+			if json.Unmarshal(specBytes, &m) == nil && m != nil {
+				m["secretName"] = secretKey
+				if b, err := json.Marshal(m); err == nil {
+					specBytes = b
+				}
+			}
+		}
 		j := domain.Job{
-			ID:       hex.EncodeToString(idBytes),
+			ID:       jobID,
 			Name:     strings.TrimSpace(in.Body.Name),
 			Kind:     in.Body.Kind,
 			Schedule: strings.TrimSpace(in.Body.Schedule),
 			Enabled:  in.Body.Enabled,
-			Spec:     in.Body.Spec,
+			Spec:     specBytes,
 		}
 		if j.Name == "" {
 			return nil, huma.Error400BadRequest("job name required")

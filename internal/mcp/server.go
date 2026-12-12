@@ -155,6 +155,29 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
+			Name: "list_clients", Description: "List active SMB and NFS connected clients.", Scope: "read", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) { return s.Host.ListClients(ctx) },
+		},
+		{
+			Name: "disconnect_share_clients", Description: "Disconnect active SMB clients on a share.", Scope: "shares:write",
+			InputSchema: map[string]any{"type": "object", "required": []string{"share"}, "properties": map[string]any{"share": map[string]any{"type": "string"}}},
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				var p struct{ Share string }
+				if err := json.Unmarshal(args, &p); err != nil {
+					return nil, err
+				}
+				return map[string]bool{"ok": true}, s.Host.DisconnectShareClients(ctx, p.Share)
+			},
+		},
+		{
+			Name: "preview_import_shares", Description: "Inspect hand-written shares in smb.conf and /etc/exports available to import.", Scope: "shares:write", InputSchema: empty,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				cfg, _ := s.Store.GetConfig(ctx)
+				cur, _ := s.Store.ListShares(ctx)
+				return s.Host.InspectImportableShares(ctx, cfg, cur)
+			},
+		},
+		{
 			Name: "create_snapshot", Description: "Take an immediate ZFS/Btrfs snapshot of a share.", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"share", "name"}, "properties": map[string]any{
 				"share": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"},

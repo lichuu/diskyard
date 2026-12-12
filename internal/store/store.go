@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +97,39 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.migrateV2(ctx)
+	if err := s.migrateV2(ctx); err != nil {
+		return err
+	}
+	return s.migrateV3(ctx)
+}
+
+func (s *Store) migrateV3(ctx context.Context) error {
+	var applied int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 3`).Scan(&applied); err == nil && applied > 0 {
+		return nil
+	}
+	sqlBytes, err := migrationsFS.ReadFile("migrations/003_share_ids.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+		return fmt.Errorf("apply 003_share_ids.sql: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?)`, nowUTC())
+	return err
+}
+
+func (s *Store) nextShareRevTx(ctx context.Context, tx *sql.Tx) (int64, error) {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO config(key, value_json, revision, updated_at) VALUES('share_seq', '0', 1, ?)
+		 ON CONFLICT(key) DO UPDATE SET revision = revision + 1, updated_at = excluded.updated_at`, nowUTC()); err != nil {
+		return 0, err
+	}
+	var seq int64
+	if err := tx.QueryRowContext(ctx, `SELECT revision FROM config WHERE key = 'share_seq'`).Scan(&seq); err != nil {
+		return 0, err
+	}
+	return seq, nil
 }
 
 // --- Unified Config ---
@@ -140,7 +174,7 @@ func (s *Store) SaveConfig(ctx context.Context, cfg domain.SystemConfig) error {
 
 func (s *Store) ListShares(ctx context.Context) ([]domain.Share, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT name, path, comment, smb_json, nfs_json, revision, updated_at FROM shares ORDER BY lower(name)`)
+		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at FROM shares ORDER BY lower(name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +192,7 @@ func (s *Store) ListShares(ctx context.Context) ([]domain.Share, error) {
 
 func (s *Store) GetShare(ctx context.Context, name string) (domain.Share, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT name, path, comment, smb_json, nfs_json, revision, updated_at FROM shares WHERE name = ?`, name)
+		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at FROM shares WHERE name = ?`, name)
 	sh, err := scanShare(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Share{}, ErrNotFound
@@ -176,42 +210,70 @@ func (s *Store) UpsertShare(ctx context.Context, sh domain.Share, expectedRev *i
 		return domain.Share{}, err
 	}
 	now := nowUTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Share{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	nextRev, err := s.nextShareRevTx(ctx, tx)
+	if err != nil {
+		return domain.Share{}, err
+	}
+
 	if expectedRev == nil {
-		// Create new share
-		_, err := s.db.ExecContext(ctx,
-			`INSERT INTO shares(name, path, comment, smb_json, nfs_json, revision, updated_at) VALUES(?, ?, ?, ?, ?, 1, ?)`,
-			sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), now,
+		idBytes := make([]byte, 8)
+		_, _ = rand.Read(idBytes)
+		sh.ID = "sh_" + hex.EncodeToString(idBytes)
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO shares(id, name, path, comment, smb_json, nfs_json, revision, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+			sh.ID, sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), nextRev, now,
 		)
 		if err != nil {
 			return domain.Share{}, ErrConflict
 		}
-		sh.Revision = 1
+		if err := tx.Commit(); err != nil {
+			return domain.Share{}, err
+		}
+		sh.Revision = nextRev
 		sh.UpdatedAt = now
 		return sh, nil
 	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE shares SET path=?, comment=?, smb_json=?, nfs_json=?, revision=revision+1, updated_at=?
+
+	// Verify both expectedRev AND (if supplied) immutable share ID match.
+	var curID string
+	var curRev int64
+	if err := tx.QueryRowContext(ctx, `SELECT id, revision FROM shares WHERE name = ?`, sh.Name).Scan(&curID, &curRev); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.Share{}, ErrNotFound
+		}
+		return domain.Share{}, err
+	}
+	if curRev != *expectedRev || (sh.ID != "" && curID != "" && sh.ID != curID) {
+		return domain.Share{}, ErrStale
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE shares SET path=?, comment=?, smb_json=?, nfs_json=?, revision=?, updated_at=?
 		 WHERE name=? AND revision=?`,
-		sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), now, sh.Name, *expectedRev,
+		sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), nextRev, now, sh.Name, *expectedRev,
 	)
 	if err != nil {
 		return domain.Share{}, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		if _, err := s.GetShare(ctx, sh.Name); errors.Is(err, ErrNotFound) {
-			return domain.Share{}, ErrNotFound
-		}
+	if n, _ := res.RowsAffected(); n == 0 {
 		return domain.Share{}, ErrStale
 	}
-	sh.Revision = *expectedRev + 1
+	if err := tx.Commit(); err != nil {
+		return domain.Share{}, err
+	}
+	sh.ID = curID
+	sh.Revision = nextRev
 	sh.UpdatedAt = now
 	return sh, nil
 }
 
-// DeleteShare atomically removes the share AND any jobs (snapshot schedules,
-// replications, mirrors, recycle pruning) bound to that shareName in one SQLite
-// transaction, so a later recreated share can never inherit stale schedules/targets.
+// DeleteShare atomically removes the share, bumps the global revision sequence,
+// AND removes any jobs bound to that shareName in one SQLite transaction.
 func (s *Store) DeleteShare(ctx context.Context, name string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -227,6 +289,9 @@ func (s *Store) DeleteShare(ctx context.Context, name string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	if _, err := s.nextShareRevTx(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM jobs WHERE lower(json_extract(spec_json, '$.shareName')) = lower(?)`, name); err != nil {
 		return fmt.Errorf("cleanup share jobs: %w", err)
@@ -239,7 +304,7 @@ type scanner interface{ Scan(dest ...any) error }
 func scanShare(sc scanner) (domain.Share, error) {
 	var sh domain.Share
 	var smbRaw, nfsRaw string
-	if err := sc.Scan(&sh.Name, &sh.Path, &sh.Comment, &smbRaw, &nfsRaw, &sh.Revision, &sh.UpdatedAt); err != nil {
+	if err := sc.Scan(&sh.ID, &sh.Name, &sh.Path, &sh.Comment, &smbRaw, &nfsRaw, &sh.Revision, &sh.UpdatedAt); err != nil {
 		return domain.Share{}, err
 	}
 	if err := json.Unmarshal([]byte(smbRaw), &sh.SMB); err != nil {

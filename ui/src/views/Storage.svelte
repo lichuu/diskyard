@@ -46,12 +46,12 @@
     else selectedDevs = [...selectedDevs, path];
   }
 
-  async function requestPlan(action: string, kind: string, pool: string, devices: string[]) {
+  async function requestPlan(action: string, kind: string, pool: string, devices: string[], targetMember = '') {
     err = '';
     execLog = '';
     confirmInput = '';
     const res = await api.POST('/api/v1/storage/plan', {
-      body: { action, kind, pool, layout: poolLayout, devices },
+      body: { action, kind, pool, layout: poolLayout, devices, targetMember: targetMember || undefined },
     });
     if (res.error) err = apiErr(res.error);
     else plan = res.data;
@@ -142,20 +142,31 @@
   {#if report}
     <div class="stack">
       <div class="card">
-        <h2>Pools (ZFS, Btrfs, mdadm, LVM)</h2>
+        <h2>Pools & Arrays (ZFS, Btrfs, mdadm, LVM, SnapRAID, mergerfs)</h2>
         <table>
           <thead><tr><th>Pool</th><th>Kind</th><th>Layout</th><th>Usage</th><th>State</th><th></th></tr></thead>
           <tbody>
             {#each report.pools ?? [] as p}
               <tr>
-                <td><strong>{p.name}</strong><div class="muted" style="font-size:12px;"><code>{p.mountpoint || ''}</code></div></td>
+                <td><strong>{p.name}</strong><div class="muted" style="font-size:12px;"><code>{p.mountpoint || ''}</code> · {(p.members ?? []).map((m) => m.name).join(', ')}</div></td>
                 <td>{p.kind.toUpperCase()}</td>
                 <td>{p.layout || '—'}</td>
                 <td>{fmtBytes(p.usedBytes)} / {fmtBytes(p.sizeBytes)}</td>
                 <td><span class="badge {p.state === 'online' ? 'ok' : 'bad'}">{p.state}</span></td>
-                <td style="text-align:right;">
+                <td class="row" style="justify-content: flex-end;">
+                  {#if p.canSync}
+                    <button class="btn primary sm" onclick={() => requestPlan('sync_array', p.kind, p.name, [])}>Sync</button>
+                  {/if}
                   {#if p.canScrub}
                     <button class="btn sm" onclick={() => requestPlan('scrub_pool', p.kind, p.name, [])}>Scrub</button>
+                  {/if}
+                  {#if selectedDevs.length > 0 && p.canModify}
+                    <button class="btn sm" onclick={() => requestPlan('add_disk', p.kind, p.name, selectedDevs)}>Add ({selectedDevs.length})</button>
+                  {/if}
+                  {#if selectedDevs.length === 1 && (p.members ?? []).length > 0}
+                    <button class="btn danger sm" onclick={() => requestPlan('replace_disk', p.kind, p.name, selectedDevs, p.members![0].path || p.members![0].name)}>
+                      Replace {p.members![0].name}
+                    </button>
                   {/if}
                 </td>
               </tr>

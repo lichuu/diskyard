@@ -86,6 +86,25 @@ func NewMock() *MockHost {
 					{Name: "sdb", Path: "/dev/disk/by-id/ata-WDC_WD80EFBX_VDG102", State: "online"},
 				},
 			},
+			{
+				Kind: "mergerfs", Name: "storage", State: "online", Mountpoint: "/srv/storage",
+				SizeBytes: 16_000_000_000_000, UsedBytes: 6_400_000_000_000, FreeBytes: 9_600_000_000_000,
+				Layout: "union (2 branches)",
+				Members: []domain.PoolMember{
+					{Name: "disk1", Path: "/mnt/disk1", State: "online"},
+					{Name: "disk2", Path: "/mnt/disk2", State: "online"},
+				},
+			},
+			{
+				Kind: "snapraid", Name: "snapraid", State: "online",
+				Layout: "2-data / 1-parity", LastScrub: "The oldest block was scrubbed 5 days ago",
+				CanScrub: true, CanSync: true,
+				Members: []domain.PoolMember{
+					{Name: "parity", Path: "/mnt/parity1/snapraid.parity", State: "online"},
+					{Name: "d1", Path: "/mnt/disk1", State: "online"},
+					{Name: "d2", Path: "/mnt/disk2", State: "online"},
+				},
+			},
 		},
 		plans: make(map[string]domain.StoragePlan),
 	}
@@ -423,9 +442,16 @@ func BuildStoragePlan(req domain.StorageOpRequest) (domain.StoragePlan, error) {
 			plan.Steps = []domain.StorageStep{{Description: "Start Btrfs scrub", Program: "btrfs", Args: []string{"scrub", "start", "-B", mp}}}
 		case "mdadm":
 			plan.Steps = []domain.StorageStep{{Description: "Trigger mdadm array check", Program: "mdadm", Args: []string{"--action=check", "/dev/" + req.Pool}}}
+		case "snapraid":
+			plan.Steps = []domain.StorageStep{{Description: "Scrub 10% of oldest SnapRAID blocks", Program: "snapraid", Args: []string{"scrub", "-p", "10", "-o", "10"}}}
 		default:
 			return domain.StoragePlan{}, fmt.Errorf("scrub not supported for %s", req.Kind)
 		}
+	case "sync_array":
+		plan.Destructive = false
+		plan.Summary = fmt.Sprintf("Sync SnapRAID parity for %s", req.Pool)
+		plan.ConfirmPhrase = "sync " + req.Pool
+		plan.Steps = []domain.StorageStep{{Description: "Synchronize SnapRAID parity with data disks", Program: "snapraid", Args: []string{"sync"}}}
 	case "create_pool":
 		plan.Destructive = true
 		plan.ConfirmPhrase = "create " + req.Pool

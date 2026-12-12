@@ -16,6 +16,7 @@ type mockExtra struct {
 	remotes map[string]domain.CloudRemote
 	mounts  map[string]bool
 	bSnaps  []domain.BackupSnapshot
+	clients []domain.ConnectedClient
 }
 
 func (m *MockHost) ensureExtra() *mockExtra {
@@ -212,4 +213,48 @@ func (m *MockHost) IsMounted(_ context.Context, mountpoint string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.ensureExtra().mounts[mountpoint]
+}
+
+func (m *MockHost) ListClients(_ context.Context) ([]domain.ConnectedClient, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	if ex.clients == nil {
+		ex.clients = []domain.ConnectedClient{
+			{Protocol: "smb", Username: "alice", Address: "192.0.2.42", Share: "media", OpenFiles: 2},
+			{Protocol: "nfs", Address: "192.0.2.15", Share: "media"},
+		}
+	}
+	return append([]domain.ConnectedClient(nil), ex.clients...), nil
+}
+
+func (m *MockHost) DisconnectShareClients(_ context.Context, shareName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ensureExtra()
+	next := make([]domain.ConnectedClient, 0)
+	for _, c := range ex.clients {
+		if c.Share != shareName {
+			next = append(next, c)
+		}
+	}
+	ex.clients = next
+	return nil
+}
+
+func (m *MockHost) InspectImportableShares(_ context.Context, _ domain.SystemConfig, existing []domain.Share) ([]domain.ImportableShare, error) {
+	for _, s := range existing {
+		if s.Name == "legacy-archive" {
+			return []domain.ImportableShare{}, nil
+		}
+	}
+	return []domain.ImportableShare{
+		{
+			Source: "smb.conf",
+			Share: domain.Share{
+				Name: "legacy-archive", Path: "/srv/backups", Comment: "Imported from hand-written smb.conf",
+				SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRW}},
+			},
+		},
+	}, nil
 }

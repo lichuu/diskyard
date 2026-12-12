@@ -102,6 +102,22 @@ type MetricsHistory struct {
 	Series map[string][]MetricPoint `json:"series"`
 }
 
+// ConnectedClient represents an active SMB or NFS client connection.
+type ConnectedClient struct {
+	Protocol  string `json:"protocol"` // smb | nfs
+	Username  string `json:"username,omitempty"`
+	Address   string `json:"address"`
+	Share     string `json:"share,omitempty"`
+	OpenFiles int    `json:"openFiles,omitempty"`
+}
+
+// ImportableShare is a hand-written share discovered in smb.conf or /etc/exports.
+type ImportableShare struct {
+	Share    Share    `json:"share"`
+	Source   string   `json:"source"` // smb.conf | /etc/exports
+	Warnings []string `json:"warnings,omitempty"`
+}
+
 func (m *RemoteMount) Validate() error {
 	if !RemoteNameRe.MatchString(m.Name) {
 		return fmt.Errorf("invalid remote mount name %q", m.Name)

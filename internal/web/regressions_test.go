@@ -112,7 +112,7 @@ func TestV1BugRegressions(t *testing.T) {
 
 	// Bug 3 (High): Outdated share editor must NEVER silently restore public write access.
 	t.Run("stale_share_editor_cannot_restore_public_access", func(t *testing.T) {
-		// Create public share (rev 1)
+		// Create public share
 		r := doJSON(h, "POST", "/api/v1/shares", domain.Share{
 			Name: "docs", Path: "/srv/documents",
 			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
@@ -120,20 +120,21 @@ func TestV1BugRegressions(t *testing.T) {
 		if r.Code != http.StatusOK {
 			t.Fatalf("create share: %d %s", r.Code, r.Body.String())
 		}
-		// Admin hardens it to private (rev 1 -> rev 2)
+		orig, _ := st.GetShare(context.Background(), "docs")
+		// Admin hardens it to private
 		r = doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
-			Name: "docs", Path: "/srv/documents", Revision: 1,
+			ID: orig.ID, Name: "docs", Path: "/srv/documents", Revision: orig.Revision,
 			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRW}},
 		}, cookie, "")
 		if r.Code != http.StatusOK {
 			t.Fatalf("harden share: %d %s", r.Code, r.Body.String())
 		}
-		// Stale editor with revision=1 tries to save public access -> MUST be 409 Conflict
+		// Stale editor with original revision tries to save public access -> MUST be 409 Conflict
 		if stale := doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
-			Name: "docs", Path: "/srv/documents", Revision: 1,
+			ID: orig.ID, Name: "docs", Path: "/srv/documents", Revision: orig.Revision,
 			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
 		}, cookie, ""); stale.Code != http.StatusConflict {
-			t.Fatalf("expected 409 for stale rev 1, got %d", stale.Code)
+			t.Fatalf("expected 409 for stale rev, got %d", stale.Code)
 		}
 		// Stale/malformed editor omitting revision (0) -> MUST ALSO be 409 Conflict
 		if zeroRev := doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
@@ -204,9 +205,9 @@ func TestV1BugRegressions(t *testing.T) {
 
 	// Bug 7 (Low): Enabling Time Machine on an existing share returns the restart warning.
 	t.Run("enabling_timemachine_on_existing_share_warns_restart", func(t *testing.T) {
-		// docs is currently private at revision 2 without Time Machine
+		cur, _ := st.GetShare(context.Background(), "docs")
 		r := doJSON(h, "PUT", "/api/v1/shares/docs", domain.Share{
-			Name: "docs", Path: "/srv/documents", Revision: 2,
+			ID: cur.ID, Name: "docs", Path: "/srv/documents", Revision: cur.Revision,
 			SMB: domain.SMBConfig{
 				Enabled: true, Browseable: true, Access: domain.AccessPrivate,
 				Users: map[string]string{"alice": domain.PermRW}, TimeMachine: true, TimeMachineMaxGB: 500,
@@ -217,6 +218,104 @@ func TestV1BugRegressions(t *testing.T) {
 		}
 		if !strings.Contains(r.Body.String(), "restart smbd") {
 			t.Fatalf("expected Time Machine restart warning in response, got %s", r.Body.String())
+		}
+	})
+
+	// Reviewer Bug C: Old edit from deleted share MUST NOT overwrite recreated share with reused name.
+	t.Run("old_edit_cannot_overwrite_recreated_share_same_name", func(t *testing.T) {
+		r := doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: "reused", Path: "/srv/media",
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("create reused v1: %d %s", r.Code, r.Body.String())
+		}
+		first, _ := st.GetShare(context.Background(), "reused")
+
+		// Delete and recreate with a DIFFERENT folder
+		doJSON(h, "DELETE", "/api/v1/shares/reused", nil, cookie, "")
+		r = doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: "reused", Path: "/srv/backups",
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPrivate, Users: map[string]string{"alice": domain.PermRW}},
+		}, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("recreate reused v2: %d %s", r.Code, r.Body.String())
+		}
+		second, _ := st.GetShare(context.Background(), "reused")
+		if second.Revision <= first.Revision || second.ID == first.ID {
+			t.Fatalf("recreated share must have strictly higher monotonic revision and new ID: first=%+v second=%+v", first, second)
+		}
+
+		// Old editor submits original share's revision/ID -> MUST fail with 409 Conflict!
+		oldSave := doJSON(h, "PUT", "/api/v1/shares/reused", domain.Share{
+			ID: first.ID, Name: "reused", Path: "/srv/media", Revision: first.Revision,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, cookie, "")
+		if oldSave.Code != http.StatusConflict {
+			t.Fatalf("REGRESSION Bug C: old edit overwrote replacement share (status=%d)", oldSave.Code)
+		}
+		after, _ := st.GetShare(context.Background(), "reused")
+		if after.Path != "/srv/backups" {
+			t.Fatalf("replacement share path was clobbered to %q", after.Path)
+		}
+	})
+
+	// Reviewer Bug A (backend preservation) + SnapRAID/mergerfs + Clients + Share Import
+	t.Run("nfs_ro_multi_client_snapraid_mergerfs_clients_import", func(t *testing.T) {
+		// Multi-client read-only NFS share
+		r := doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: "nfsmulti", Path: "/srv/media", Comment: "initial",
+			NFS: domain.NFSConfig{
+				Enabled: true,
+				Clients: []domain.NFSClient{
+					{Host: "192.0.2.0/24", ReadOnly: true, Squash: domain.SquashRoot},
+					{Host: "198.51.100.10", ReadOnly: false, Squash: domain.SquashNone},
+				},
+			},
+		}, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("create multi-client nfs: %d %s", r.Code, r.Body.String())
+		}
+		cur, _ := st.GetShare(context.Background(), "nfsmulti")
+		cur.Comment = "edited comment only"
+		r = doJSON(h, "PUT", "/api/v1/shares/nfsmulti", cur, cookie, "")
+		if r.Code != http.StatusOK {
+			t.Fatalf("update comment: %d %s", r.Code, r.Body.String())
+		}
+		after, _ := st.GetShare(context.Background(), "nfsmulti")
+		if len(after.NFS.Clients) != 2 || !after.NFS.Clients[0].ReadOnly {
+			t.Fatalf("NFS clients mutated unexpectedly: %+v", after.NFS.Clients)
+		}
+
+		// SnapRAID + mergerfs inventory & SnapRAID sync plan
+		storRes := doJSON(h, "GET", "/api/v1/storage", nil, cookie, "")
+		if !strings.Contains(storRes.Body.String(), `"snapraid"`) || !strings.Contains(storRes.Body.String(), `"mergerfs"`) {
+			t.Fatalf("expected snapraid and mergerfs in storage report: %s", storRes.Body.String())
+		}
+		syncPlan := doJSON(h, "POST", "/api/v1/storage/plan", domain.StorageOpRequest{
+			Action: "sync_array", Kind: "snapraid", Pool: "snapraid",
+		}, cookie, "")
+		if syncPlan.Code != http.StatusOK || !strings.Contains(syncPlan.Body.String(), `"snapraid"`) {
+			t.Fatalf("snapraid sync plan failed: %d %s", syncPlan.Code, syncPlan.Body.String())
+		}
+
+		// Connected clients + disconnect
+		cliRes := doJSON(h, "GET", "/api/v1/clients", nil, cookie, "")
+		if cliRes.Code != http.StatusOK || !strings.Contains(cliRes.Body.String(), `"alice"`) {
+			t.Fatalf("list clients: %d %s", cliRes.Code, cliRes.Body.String())
+		}
+		if dRes := doJSON(h, "POST", "/api/v1/shares/media/disconnect", nil, cookie, ""); dRes.Code != http.StatusOK {
+			t.Fatalf("disconnect share: %d %s", dRes.Code, dRes.Body.String())
+		}
+
+		// Existing share import preview + import
+		impPrev := doJSON(h, "GET", "/api/v1/shares/import/preview", nil, cookie, "")
+		if impPrev.Code != http.StatusOK || !strings.Contains(impPrev.Body.String(), `"legacy-archive"`) {
+			t.Fatalf("import preview: %d %s", impPrev.Code, impPrev.Body.String())
+		}
+		impRes := doJSON(h, "POST", "/api/v1/shares/import", map[string]any{"names": []string{"legacy-archive"}}, cookie, "")
+		if impRes.Code != http.StatusOK || !strings.Contains(impRes.Body.String(), `"legacy-archive"`) {
+			t.Fatalf("import shares: %d %s", impRes.Code, impRes.Body.String())
 		}
 	})
 }

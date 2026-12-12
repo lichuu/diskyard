@@ -476,7 +476,7 @@ func (h *LinuxHost) SetFolderPerms(_ context.Context, roots []string, req domain
 		modeVal = &v
 	}
 
-	applyFD := func(fd int) error {
+	applyFD := func(fd int, isDir bool) error {
 		if uid >= 0 || gid >= 0 {
 			if err := unix.Fchown(fd, uid, gid); err != nil {
 				return err
@@ -487,6 +487,36 @@ func (h *LinuxHost) SetFolderPerms(_ context.Context, roots []string, req domain
 				return err
 			}
 		}
+		if req.ACL != nil {
+			var st unix.Stat_t
+			if err := unix.Fstat(fd, &st); err != nil {
+				return err
+			}
+			encoded, err := encodePOSIXACL(st.Mode, req.ACL, uidMap, gidMap)
+			if err != nil {
+				return err
+			}
+			if err := unix.Fsetxattr(fd, "system.posix_acl_access", encoded, 0); err != nil && !errors.Is(err, unix.EOPNOTSUPP) {
+				return fmt.Errorf("set posix_acl_access: %w", err)
+			}
+		}
+		if isDir && req.DefaultACL != nil {
+			if len(req.DefaultACL) == 0 {
+				_ = unix.Fremovexattr(fd, "system.posix_acl_default")
+			} else {
+				var st unix.Stat_t
+				if err := unix.Fstat(fd, &st); err != nil {
+					return err
+				}
+				encoded, err := encodePOSIXACL(st.Mode, req.DefaultACL, uidMap, gidMap)
+				if err != nil {
+					return err
+				}
+				if err := unix.Fsetxattr(fd, "system.posix_acl_default", encoded, 0); err != nil && !errors.Is(err, unix.EOPNOTSUPP) {
+					return fmt.Errorf("set posix_acl_default: %w", err)
+				}
+			}
+		}
 		return nil
 	}
 
@@ -494,7 +524,7 @@ func (h *LinuxHost) SetFolderPerms(_ context.Context, roots []string, req domain
 	if err != nil {
 		return err
 	}
-	err = applyFD(fd)
+	err = applyFD(fd, true)
 	_ = unix.Close(fd)
 	if err != nil {
 		return err
@@ -510,7 +540,7 @@ func (h *LinuxHost) SetFolderPerms(_ context.Context, roots []string, req domain
 				return nil
 			}
 			defer unix.Close(f)
-			return applyFD(f)
+			return applyFD(f, d.IsDir())
 		})
 	}
 	return nil
@@ -714,6 +744,88 @@ func readPOSIXACL(fd int, attr string, uids, gids map[int]string) ([]domain.ACLE
 		}
 	}
 	return out, true
+}
+
+// encodePOSIXACL encodes Linux system.posix_acl_* xattr binary format (version 2)
+// in kernel-required tag order: USER_OBJ, USER*, GROUP_OBJ, GROUP*, MASK, OTHER.
+func encodePOSIXACL(mode uint32, entries []domain.ACLEntry, uids, gids map[string]int) ([]byte, error) {
+	type rawEntry struct {
+		tag  uint16
+		perm uint16
+		id   uint32
+	}
+	const undefID = 0xffffffff
+	ownerPerm := uint16((mode >> 6) & 7)
+	groupPerm := uint16((mode >> 3) & 7)
+	otherPerm := uint16(mode & 7)
+
+	var users, groups []rawEntry
+	maskPerm := groupPerm
+	for _, e := range entries {
+		p := parsePerm(e.Perm)
+		switch e.Kind {
+		case "user":
+			id, ok := uids[e.Name]
+			if !ok {
+				if n, err := strconv.Atoi(e.Name); err == nil {
+					id = n
+				} else {
+					return nil, fmt.Errorf("unknown ACL user %q", e.Name)
+				}
+			}
+			users = append(users, rawEntry{tag: 0x02, perm: p, id: uint32(id)})
+			maskPerm |= p
+		case "group":
+			id, ok := gids[e.Name]
+			if !ok {
+				if n, err := strconv.Atoi(e.Name); err == nil {
+					id = n
+				} else {
+					return nil, fmt.Errorf("unknown ACL group %q", e.Name)
+				}
+			}
+			groups = append(groups, rawEntry{tag: 0x08, perm: p, id: uint32(id)})
+			maskPerm |= p
+		default:
+			return nil, fmt.Errorf("invalid ACL kind %q", e.Kind)
+		}
+	}
+	sort.Slice(users, func(i, j int) bool { return users[i].id < users[j].id })
+	sort.Slice(groups, func(i, j int) bool { return groups[i].id < groups[j].id })
+
+	ordered := make([]rawEntry, 0, 4+len(users)+len(groups))
+	ordered = append(ordered, rawEntry{tag: 0x01, perm: ownerPerm, id: undefID})
+	ordered = append(ordered, users...)
+	ordered = append(ordered, rawEntry{tag: 0x04, perm: groupPerm, id: undefID})
+	ordered = append(ordered, groups...)
+	if len(users) > 0 || len(groups) > 0 {
+		ordered = append(ordered, rawEntry{tag: 0x10, perm: maskPerm, id: undefID})
+	}
+	ordered = append(ordered, rawEntry{tag: 0x20, perm: otherPerm, id: undefID})
+
+	buf := make([]byte, 4+8*len(ordered))
+	binary.LittleEndian.PutUint32(buf[0:4], 2)
+	for i, re := range ordered {
+		off := 4 + 8*i
+		binary.LittleEndian.PutUint16(buf[off:off+2], re.tag)
+		binary.LittleEndian.PutUint16(buf[off+2:off+4], re.perm)
+		binary.LittleEndian.PutUint32(buf[off+4:off+8], re.id)
+	}
+	return buf, nil
+}
+
+func parsePerm(s string) uint16 {
+	var p uint16
+	if strings.ContainsRune(s, 'r') {
+		p |= 4
+	}
+	if strings.ContainsRune(s, 'w') {
+		p |= 2
+	}
+	if strings.ContainsRune(s, 'x') {
+		p |= 1
+	}
+	return p
 }
 
 func fmtPerm(p uint16) string {

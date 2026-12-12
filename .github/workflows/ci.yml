@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Go vet, format, and race tests
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l cmd internal)"
+          go test -race -count=1 ./...
+      - name: Export OpenAPI 3.1, generate TS client, check & build UI
+        run: |
+          go run ./cmd/diskyard openapi > ui/openapi.json
+          cd ui && npm ci --no-audit --no-fund && npm run gen && npm run check && npm run build
+      - name: Build static binaries
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 go build -trimpath -o bin/diskyard ./cmd/diskyard
+          CGO_ENABLED=0 go build -trimpath -o bin/diskyardd ./cmd/diskyardd
+      - name: Real Debian container integration test (Samba, restic, rclone, SO_PEERCRED)
+        run: bash test/integration.sh

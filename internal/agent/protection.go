@@ -25,6 +25,9 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/remotes/mount", s.handleMountRemote)
 	mux.HandleFunc("POST /rpc/remotes/unmount", s.handleUnmountRemote)
 	mux.HandleFunc("POST /rpc/remotes/ismounted", s.handleIsMounted)
+	mux.HandleFunc("POST /rpc/clients/list", s.handleListClients)
+	mux.HandleFunc("POST /rpc/clients/disconnect", s.handleDisconnectClients)
+	mux.HandleFunc("POST /rpc/shares/import/inspect", s.handleInspectImport)
 }
 
 type snapReq struct {
@@ -195,6 +198,28 @@ func (s *Server) handleIsMounted(w http.ResponseWriter, r *http.Request) {
 	writeRPCResp(w, map[string]bool{"mounted": s.Host.IsMounted(r.Context(), req.Path)}, nil)
 }
 
+func (s *Server) handleListClients(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Host.ListClients(r.Context())
+	writeRPCResp(w, res, err)
+}
+
+func (s *Server) handleDisconnectClients(w http.ResponseWriter, r *http.Request) {
+	var req nameOnlyReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.DisconnectShareClients(r.Context(), req.Name))
+}
+
+func (s *Server) handleInspectImport(w http.ResponseWriter, r *http.Request) {
+	var req statusReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	res, err := s.Host.InspectImportableShares(r.Context(), req.Config, req.Shares)
+	writeRPCResp(w, res, err)
+}
+
 // --- Client methods implementing driver.Host ---
 
 func (c *Client) ListSnapshots(ctx context.Context, shareName, sharePath string) ([]domain.Snapshot, error) {
@@ -289,4 +314,18 @@ func (c *Client) IsMounted(ctx context.Context, mountpoint string) bool {
 		return false
 	}
 	return out.Mounted
+}
+
+func (c *Client) ListClients(ctx context.Context) ([]domain.ConnectedClient, error) {
+	var out []domain.ConnectedClient
+	return out, c.call(ctx, "/rpc/clients/list", nil, &out)
+}
+
+func (c *Client) DisconnectShareClients(ctx context.Context, shareName string) error {
+	return c.call(ctx, "/rpc/clients/disconnect", nameOnlyReq{Name: shareName}, nil)
+}
+
+func (c *Client) InspectImportableShares(ctx context.Context, cfg domain.SystemConfig, existing []domain.Share) ([]domain.ImportableShare, error) {
+	var out []domain.ImportableShare
+	return out, c.call(ctx, "/rpc/shares/import/inspect", statusReq{Config: cfg, Shares: existing}, &out)
 }
