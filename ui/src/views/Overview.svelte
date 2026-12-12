@@ -17,6 +17,7 @@
   let metrics = $state<MetricsHistory | null>(null);
   let clients = $state<ConnectedClient[]>([]);
   let readiness = $state<RecoveryReadiness | null>(null);
+  let latestLoad = 0;
   let range = $state<MetricRange>('1h');
   let error = $state('');
 
@@ -45,17 +46,26 @@
 
   function fmtTime(iso?: string): string {
     if (!iso) return 'Never';
-    return iso.slice(0, 19).replace('T', ' ');
+    return new Date(iso).toLocaleString();
   }
 
   export async function load(silent = false) {
     if (!silent) error = '';
-    const [stRes, mRes, cRes, rRes] = await Promise.all([
+    const request = ++latestLoad;
+    const results = await Promise.all([
       api.GET('/api/v1/status'),
       api.GET('/api/v1/metrics/history', { params: { query: { range } } }),
       api.GET('/api/v1/clients'),
       getRecoveryReadiness(),
-    ]);
+    ]).catch(() => null);
+    if (request !== latestLoad) return;
+    if (!results) {
+      readiness = null;
+      if (!data) error = 'Could not load the overview. Try refreshing.';
+      return;
+    }
+    const [stRes, mRes, cRes, rRes] = results;
+    readiness = rRes.data ?? null;
     if (stRes.error) {
       if (!silent) error = apiErr(stRes.error);
     } else {
@@ -63,7 +73,6 @@
     }
     if (mRes.data) metrics = mRes.data;
     if (cRes.data) clients = cRes.data.clients ?? [];
-    if (rRes.data) readiness = rRes.data;
   }
 
   async function disconnectShare(share: string) {
@@ -149,7 +158,8 @@
         <div>
           <h2 style="margin: 0 0 2px;">Recovery Readiness</h2>
           <div class="muted" style="font-size: 12.5px;">
-            Is my data safe right now? {readiness.poolHealthSummary || 'Pool health summary unavailable.'}
+            {readiness.poolHealthSummary || 'Pool health unavailable.'}
+            {#if !readiness.hasConfigBackup}No configuration export recorded.{/if}
           </div>
         </div>
         <span class="badge {readinessBadgeClass(readiness.overallStatus)}">
@@ -167,7 +177,7 @@
                 <th>Share</th>
                 <th>Last Snapshot</th>
                 <th>Last Backup</th>
-                <th>Last Verified Restore</th>
+                <th>Last Repository Check</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -196,7 +206,7 @@
                       <span class="muted">No backup</span>
                     {/if}
                   </td>
-                  <td data-label="Verified" class="long">
+                  <td data-label="Repository check" class="long">
                     {#if sh.lastVerifiedAt}
                       <span>{fmtTime(sh.lastVerifiedAt)}</span>
                       {#if sh.lastVerifiedSummary}
@@ -216,6 +226,8 @@
         </div>
       {/if}
     </div>
+  {:else}
+    <div class="notice" role="status">Recovery status unavailable. Refresh to check again.</div>
   {/if}
 
   {#if metrics}
