@@ -19,13 +19,15 @@ import (
 
 func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 	var (
-		fromDir     string
-		configPath  string
-		dryRun      bool
-		apply       bool
-		backupDir   string
-		rollbackDir string
-		asJSON      bool
+		fromDir         string
+		configPath      string
+		envPath         string
+		agentPolicyPath string
+		dryRun          bool
+		apply           bool
+		backupDir       string
+		rollbackDir     string
+		asJSON          bool
 	)
 
 	cmd := &cobra.Command{
@@ -75,8 +77,10 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 			}
 
 			opts := migrate.Options{
-				V1Dir:      fromDir,
-				ConfigPath: configPath,
+				V1Dir:             fromDir,
+				ConfigPath:        configPath,
+				EnvTarget:         envPath,
+				AgentPolicyTarget: agentPolicyPath,
 			}
 
 			// 2. Default dry-run compatibility report
@@ -122,7 +126,12 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 			// If diskyardd is reachable, immediately sync rendered Samba/NFS configs.
 			hostSynced := false
 			hostSyncNote := ""
-			if *socketPath != "" {
+			if res.AgentPolicyWritten != "" {
+				// The running agent still enforces its old policy: a V1
+				// share outside its roots would be refused. diskyard-web
+				// applies the shares when it starts, after the restart.
+				hostSyncNote = fmt.Sprintf("not applied yet: restart diskyardd so it reads %s, then start diskyard-web, which applies the shares", res.AgentPolicyWritten)
+			} else if *socketPath != "" {
 				if _, err := os.Stat(*socketPath); err == nil {
 					host := agent.NewClient(*socketPath)
 					if _, err := st.ApplyShares(cmd.Context(), host); err != nil {
@@ -159,6 +168,12 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 			fmt.Printf("  SSO user links:        %d\n", res.UserLinksMigrated)
 			fmt.Printf("  Secrets copied:        %d\n", res.SecretsCopied)
 			fmt.Printf("  Credentials re-entry:  %d\n", res.CredentialsReentry)
+			if res.EnvWritten != "" {
+				fmt.Printf("  Web settings written:  %s\n", res.EnvWritten)
+			}
+			if res.AgentPolicyWritten != "" {
+				fmt.Printf("  Agent policy written:  %s (restart diskyardd)\n", res.AgentPolicyWritten)
+			}
 			if hostSynced {
 				fmt.Printf("  Host Samba/NFS sync:   applied via diskyardd\n")
 			} else if hostSyncNote != "" {
@@ -178,6 +193,8 @@ func newMigrateCmd(dbPath, keyPath, socketPath *string) *cobra.Command {
 
 	cmd.Flags().StringVar(&fromDir, "from", migrate.DefaultV1Dir, "V1 state/config directory (also checks /etc/diskyard/config.json)")
 	cmd.Flags().StringVar(&configPath, "config", "", "Explicit path to V1 config.json (optional)")
+	cmd.Flags().StringVar(&envPath, "env-file", migrate.DefaultEnvPath, "Target V2 systemd EnvironmentFile for migrated listen/TLS/proxy settings")
+	cmd.Flags().StringVar(&agentPolicyPath, "agent-policy", migrate.DefaultAgentPolicyPath, "Target V2 root agent policy file for custom share roots and Samba/NFS paths")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", true, "Analyze V1 state and print compatibility report without modifying anything")
 	cmd.Flags().BoolVar(&apply, "apply", false, "Create rollback backup and migrate V1 configuration into V2 SQLite")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", migrate.DefaultBackupDir, "Directory for timestamped rollback backup archives")

@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -228,10 +231,10 @@ func TestCollectorRollupsAndPrometheusExposition(t *testing.T) {
 		"diskyard_alerts_active 1",
 		"diskyard_disks_total 8",
 		"diskyard_pools_total 3",
-		`diskyard_pool_healthy{kind="zfs",pool="tank"} 1`,
-		`diskyard_pool_used_bytes{kind="zfs",pool="tank"} `,
-		`diskyard_pool_size_bytes{kind="zfs",pool="tank"} `,
-		`diskyard_disk_temperature_celsius{disk="sda"} 34`,
+		`diskyard_pool_healthy{kind="zfs",pool="tank",name="tank"} 1`,
+		`diskyard_pool_used_bytes{kind="zfs",pool="tank",name="tank"} `,
+		`diskyard_pool_size_bytes{kind="zfs",pool="tank",name="tank"} `,
+		`diskyard_disk_temperature_celsius{disk="sda",device="sda",serial="VDG101"} 34`,
 	}
 	for _, want := range expectedLines {
 		if !strings.Contains(prom, want) {
@@ -635,4 +638,397 @@ func TestRenderPrometheusWithoutHost(t *testing.T) {
 	if out := col.RenderPrometheus(context.Background()); !strings.Contains(out, "diskyard_up 1") {
 		t.Fatalf("unexpected exposition: %q", out)
 	}
+}
+
+// --- Prometheus exposition: V1 families and format ---
+
+// promSeries is one parsed sample: its family name, labels and value.
+type promSeries struct {
+	name   string
+	labels map[string]string
+	value  float64
+}
+
+// parseExposition checks text against the Prometheus text format 0.0.4 and
+// returns the samples. Every family must have exactly one HELP and one TYPE
+// line before its first sample, its samples must be contiguous, no series may
+// repeat, and label values must be escaped.
+func parseExposition(t *testing.T, text string) []promSeries {
+	t.Helper()
+	if !strings.HasSuffix(text, "\n") {
+		t.Fatalf("exposition does not end in a newline")
+	}
+	nameRe := regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
+	labelNameRe := regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+	help := map[string]int{}
+	typ := map[string]int{}
+	done := map[string]bool{} // families whose samples have ended
+	seen := map[string]bool{}
+	current := ""
+	var out []promSeries
+	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		fail := func(msg string) { t.Fatalf("line %d %q: %s\n%s", i+1, line, msg, text) }
+		if strings.HasPrefix(line, "#") {
+			f := strings.SplitN(line, " ", 4)
+			if len(f) < 3 || (f[1] != "HELP" && f[1] != "TYPE") {
+				fail("unknown comment")
+			}
+			name := f[2]
+			if !nameRe.MatchString(name) {
+				fail("bad metric name")
+			}
+			if done[name] || (current == name) {
+				fail("HELP or TYPE after the family's samples")
+			}
+			if f[1] == "HELP" {
+				help[name]++
+			} else {
+				typ[name]++
+				if len(f) != 4 || (f[3] != "gauge" && f[3] != "counter") {
+					fail("bad type")
+				}
+			}
+			if help[name] > 1 || typ[name] > 1 {
+				fail("family declared twice")
+			}
+			continue
+		}
+		// name{l="v",...} value
+		j := strings.IndexAny(line, "{ ")
+		if j <= 0 {
+			fail("no name")
+		}
+		name := line[:j]
+		if !nameRe.MatchString(name) {
+			fail("bad metric name")
+		}
+		if help[name] != 1 || typ[name] != 1 {
+			fail("sample without one HELP and one TYPE before it")
+		}
+		if name != current {
+			if done[name] {
+				fail("family's samples are not contiguous")
+			}
+			if current != "" {
+				done[current] = true
+			}
+			current = name
+		}
+		rest := line[j:]
+		labels := map[string]string{}
+		var keys []string
+		if rest[0] == '{' {
+			k := 1
+			for rest[k] != '}' {
+				eq := strings.IndexByte(rest[k:], '=')
+				if eq < 0 {
+					fail("label without =")
+				}
+				ln := rest[k : k+eq]
+				if !labelNameRe.MatchString(ln) {
+					fail("bad label name " + ln)
+				}
+				k += eq + 1
+				if rest[k] != '"' {
+					fail("label value not quoted")
+				}
+				k++
+				var v strings.Builder
+				for {
+					if k >= len(rest) {
+						fail("unterminated label value")
+					}
+					c := rest[k]
+					if c == '"' {
+						k++
+						break
+					}
+					if c == '\\' {
+						switch rest[k+1] {
+						case '\\':
+							v.WriteByte('\\')
+						case '"':
+							v.WriteByte('"')
+						case 'n':
+							v.WriteByte('\n')
+						default:
+							fail("bad escape in label value")
+						}
+						k += 2
+						continue
+					}
+					v.WriteByte(c)
+					k++
+				}
+				if _, dup := labels[ln]; dup {
+					fail("label repeated")
+				}
+				labels[ln] = v.String()
+				keys = append(keys, ln+"="+v.String())
+				if rest[k] == ',' {
+					k++
+				}
+			}
+			rest = rest[k+1:]
+		}
+		if !strings.HasPrefix(rest, " ") {
+			fail("no space before the value")
+		}
+		val, err := strconv.ParseFloat(strings.TrimPrefix(rest, " "), 64)
+		if err != nil {
+			fail("bad value")
+		}
+		sort.Strings(keys)
+		id := name + "{" + strings.Join(keys, ",") + "}"
+		if seen[id] {
+			fail("series repeated")
+		}
+		seen[id] = true
+		out = append(out, promSeries{name: name, labels: labels, value: val})
+	}
+	for name := range typ {
+		if help[name] != 1 {
+			t.Fatalf("family %s has a TYPE but no HELP", name)
+		}
+	}
+	return out
+}
+
+// find returns the value of the series of name whose labels include want.
+func find(series []promSeries, name string, want map[string]string) (float64, bool) {
+	for _, s := range series {
+		if s.name != name {
+			continue
+		}
+		match := true
+		for k, v := range want {
+			if s.labels[k] != v {
+				match = false
+				break
+			}
+		}
+		if match {
+			return s.value, true
+		}
+	}
+	return 0, false
+}
+
+func mustFind(t *testing.T, series []promSeries, name string, want map[string]string) float64 {
+	t.Helper()
+	v, ok := find(series, name, want)
+	if !ok {
+		t.Fatalf("no %s%v in the exposition", name, want)
+	}
+	return v
+}
+
+func addJob(t *testing.T, st *store.Store, id, name, kind, schedule string, enabled bool, spec string) {
+	t.Helper()
+	if err := st.UpsertJob(context.Background(), domain.Job{ID: id, Name: name, Kind: kind, Schedule: schedule, Enabled: enabled, Spec: []byte(spec)}); err != nil {
+		t.Fatalf("add job %s: %v", name, err)
+	}
+}
+
+// addRun records a run started at started; status "running" leaves it open.
+func addRun(t *testing.T, st *store.Store, jobID, runID, kind, status string, started time.Time, durationMs int64) {
+	t.Helper()
+	ctx := context.Background()
+	if err := st.InsertJobRun(ctx, domain.JobRun{ID: runID, JobID: jobID, Kind: kind, Trigger: "manual", Status: "running", StartedAt: started.UTC().Format(time.RFC3339Nano)}); err != nil {
+		t.Fatalf("add run: %v", err)
+	}
+	if status != "running" {
+		if err := st.FinishJobRun(ctx, runID, status, status, "", durationMs); err != nil {
+			t.Fatalf("finish run: %v", err)
+		}
+	}
+}
+
+// TestPrometheusExpositionIsValid renders with odd pool and disk names and
+// checks the whole output against the text format: one HELP and TYPE per
+// family before its samples, contiguous families, no repeated series and
+// escaped label values.
+func TestPrometheusExpositionIsValid(t *testing.T) {
+	st := openTestStore(t)
+	temp := 40
+	host := &stubStorageHost{
+		MockHost: driver.NewMock(),
+		report: domain.StorageReport{
+			Pools: []domain.Pool{
+				{Kind: "zfs", Name: `ta"nk\x`, State: "online", SizeBytes: 1000, UsedBytes: 400},
+				{Kind: "btrfs", Name: "été", State: "degraded", SizeBytes: 3000, UsedBytes: 1200},
+			},
+			Disks: []domain.Disk{
+				{Name: "sda", Serial: "S\"1\n", TempC: &temp, Health: "ok"},
+				{Name: "sdb", TempC: &temp, Health: "failing"},
+			},
+		},
+	}
+	col := metrics.NewCollector(st, host, true)
+	ctx := context.Background()
+	col.SampleOnceForTest(ctx, time.Now().UTC())
+	// Two scrub jobs of one pool and two snapshot jobs of one share must
+	// still give one series each.
+	addJob(t, st, "s1", "scrub a", "maint.scrub", "0 3 * * 0", true, `{"kind":"zfs","pool":"tank"}`)
+	addJob(t, st, "s2", "scrub b", "maint.scrub", "0 4 * * 0", true, `{"kind":"zfs","pool":"tank"}`)
+	addJob(t, st, "p1", "snap a", "snap.create", "@hourly", true, `{"shareName":"media"}`)
+	addJob(t, st, "p2", "snap b", "snap.create", "@daily", true, `{"shareName":"media"}`)
+	now := time.Now()
+	addRun(t, st, "s1", "r1", "maint.scrub", "ok", now.Add(-2*time.Hour), 1000)
+	addRun(t, st, "s2", "r2", "maint.scrub", "ok", now.Add(-time.Hour), 1000)
+	addRun(t, st, "p1", "r3", "snap.create", "ok", now.Add(-2*time.Hour), 1000)
+	addRun(t, st, "p2", "r4", "snap.create", "failed", now.Add(-time.Hour), 1000)
+
+	out := col.RenderPrometheus(ctx)
+	series := parseExposition(t, out)
+	if v := mustFind(t, series, "diskyard_pool_healthy", map[string]string{"pool": `ta"nk\x`}); v != 1 {
+		t.Fatalf("pool with a quote in its name: healthy = %v", v)
+	}
+	if v := mustFind(t, series, "diskyard_pool_healthy", map[string]string{"pool": "été"}); v != 0 {
+		t.Fatalf("degraded pool: healthy = %v", v)
+	}
+	mustFind(t, series, "diskyard_disk_temperature_celsius", map[string]string{"disk": "sda", "serial": "S\"1\n"})
+
+	// Two renders give the same text: no map order leaks into the output.
+	for range 5 {
+		if again := col.RenderPrometheus(ctx); again != out {
+			t.Fatalf("output is not stable:\n%s\n---\n%s", out, again)
+		}
+	}
+}
+
+// TestPrometheusV1Families checks that the V1 families V2 can compute are
+// there under V1's names and label names.
+func TestPrometheusV1Families(t *testing.T) {
+	st := openTestStore(t)
+	host := driver.NewMock()
+	ctx := context.Background()
+	if _, _, err := st.SaveShare(ctx, host, domain.Share{
+		Name: "media", Path: "/srv/media",
+		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+	}, true); err != nil {
+		t.Fatalf("seed share: %v", err)
+	}
+	for _, a := range []domain.ActiveAlert{
+		{Key: "a1", Source: "storage", Level: "warning", Message: "w"},
+		{Key: "a2", Source: "storage", Level: "warning", Message: "w2"},
+		{Key: "a3", Source: "services", Level: "critical", Message: "c"},
+	} {
+		if _, err := st.UpsertActiveAlert(ctx, a); err != nil {
+			t.Fatalf("seed alert: %v", err)
+		}
+	}
+	addJob(t, st, "b1", "nightly", "backup.restic", "0 2 * * *", true, `{"repo":"/srv/repo","paths":["/srv/media"]}`)
+	addJob(t, st, "v1", "verify nightly", "backup.verify", "", true, `{}`)
+	addJob(t, st, "paused", "paused", "backup.restic", "0 2 * * *", false, `{"repo":"/srv/repo","paths":["/srv/media"]}`)
+	addJob(t, st, "sc", "scrub tank", "maint.scrub", "0 3 * * 0", true, `{"kind":"zfs","pool":"tank"}`)
+	addJob(t, st, "md", "check md0", "maint.scrub", "", true, `{"kind":"mdadm","pool":"md0"}`)
+	addJob(t, st, "sr", "parity sync", "maint.snapraid.sync", "", true, `{}`)
+	addJob(t, st, "sn", "media snapshots", "snap.create", "@hourly", true, `{"shareName":"media"}`)
+	now := time.Now()
+	addRun(t, st, "b1", "b1-1", "backup.restic", "failed", now.Add(-3*time.Hour), 500)
+	addRun(t, st, "b1", "b1-2", "backup.restic", "ok", now.Add(-2*time.Hour), 2500)
+	// An open run: the job is running, and its last finished run stays b1-2.
+	addRun(t, st, "b1", "b1-3", "backup.restic", "running", now.Add(-time.Minute), 0)
+	addRun(t, st, "v1", "v1-1", "backup.verify", "canceled", now.Add(-time.Hour), 1000)
+	addRun(t, st, "sc", "sc-1", "maint.scrub", "ok", now.Add(-time.Hour), 60000)
+	addRun(t, st, "md", "md-1", "maint.scrub", "failed", now.Add(-time.Hour), 1000)
+	addRun(t, st, "sr", "sr-1", "maint.snapraid.sync", "ok", now.Add(-time.Hour), 1000)
+	addRun(t, st, "sn", "sn-1", "snap.create", "ok", now.Add(-time.Hour), 1000)
+
+	col := metrics.NewCollector(st, host, true)
+	series := parseExposition(t, col.RenderPrometheus(ctx))
+	get := func(name string, labels ...string) float64 {
+		t.Helper()
+		want := map[string]string{}
+		for i := 0; i+1 < len(labels); i += 2 {
+			want[labels[i]] = labels[i+1]
+		}
+		return mustFind(t, series, name, want)
+	}
+	absent := func(name string, labels ...string) {
+		t.Helper()
+		want := map[string]string{}
+		for i := 0; i+1 < len(labels); i += 2 {
+			want[labels[i]] = labels[i+1]
+		}
+		if _, ok := find(series, name, want); ok {
+			t.Fatalf("%s%v should be absent", name, want)
+		}
+	}
+	eq := func(what string, got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-9 {
+			t.Fatalf("%s = %v, want %v", what, got, want)
+		}
+	}
+
+	// Health, from the active alerts, as GET /api/health.
+	eq("health_status", get("diskyard_health_status"), 2)
+	eq("problems storage", get("diskyard_problems", "source", "storage"), 2)
+	eq("problems services", get("diskyard_problems", "source", "services"), 1)
+	eq("problems jobs", get("diskyard_problems", "source", "jobs"), 0)
+
+	// Jobs.
+	eq("nightly success", get("diskyard_job_last_run_success", "name", "nightly", "kind", "backup.restic"), 1)
+	eq("nightly duration", get("diskyard_job_last_run_duration_seconds", "name", "nightly", "kind", "backup.restic"), 2.5)
+	if ts := get("diskyard_job_last_run_timestamp_seconds", "name", "nightly", "kind", "backup.restic"); ts < float64(now.Add(-time.Minute).Unix()) {
+		t.Fatalf("nightly last run ended at %v, want the finished run's end, not before %v", ts, now.Add(-time.Minute).Unix())
+	}
+	eq("nightly running", get("diskyard_job_running", "name", "nightly", "kind", "backup.restic"), 1)
+	if next := get("diskyard_job_next_run_timestamp_seconds", "name", "nightly", "kind", "backup.restic"); next <= float64(now.Unix()) || next > float64(now.Add(25*time.Hour).Unix()) {
+		t.Fatalf("nightly next run = %v, want within a day of %v", next, now.Unix())
+	}
+	absent("diskyard_job_next_run_timestamp_seconds", "name", "paused")
+	absent("diskyard_job_next_run_timestamp_seconds", "name", "verify nightly")
+	absent("diskyard_job_last_run_success", "name", "paused")
+	eq("paused running", get("diskyard_job_running", "name", "paused", "kind", "backup.restic"), 0)
+	eq("verify canceled", get("diskyard_job_last_run_success", "name", "verify nightly", "kind", "backup.verify"), 0)
+
+	// Pool maintenance, from maint.* jobs, with V1's operation words.
+	get("diskyard_maintenance_last_run_timestamp_seconds", "pool", "tank", "kind", "zfs", "operation", "scrub")
+	eq("scrub duration", get("diskyard_maintenance_last_run_duration_seconds", "pool", "tank", "kind", "zfs", "operation", "scrub"), 60)
+	eq("scrub running", get("diskyard_maintenance_running", "pool", "tank", "kind", "zfs", "operation", "scrub"), 0)
+	get("diskyard_maintenance_next_run_timestamp_seconds", "pool", "tank", "kind", "zfs", "operation", "scrub")
+	get("diskyard_maintenance_last_run_timestamp_seconds", "pool", "md0", "kind", "mdadm", "operation", "check")
+	get("diskyard_maintenance_last_run_timestamp_seconds", "pool", "snapraid", "kind", "snapraid", "operation", "sync")
+
+	// Snapshot jobs, by share.
+	eq("snapshot success", get("diskyard_snapshot_last_run_success", "share", "media"), 1)
+	get("diskyard_snapshot_last_run_timestamp_seconds", "share", "media")
+	eq("snapshot running", get("diskyard_snapshot_running", "share", "media"), 0)
+
+	// Storage, with V1's label names next to V2's.
+	eq("pool healthy", get("diskyard_pool_healthy", "name", "tank", "kind", "zfs", "pool", "tank"), 1)
+	get("diskyard_pool_size_bytes", "name", "tank", "kind", "zfs")
+	get("diskyard_pool_used_bytes", "name", "tank", "kind", "zfs")
+	get("diskyard_pool_last_scrub_timestamp_seconds", "name", "tank", "kind", "zfs")
+	absent("diskyard_pool_last_scrub_timestamp_seconds", "name", "snapraid") // its scrub text has no time
+	eq("disk healthy", get("diskyard_disk_healthy", "device", "sda"), 1)
+	eq("disk with early warnings still passes SMART", get("diskyard_disk_healthy", "device", "sdb"), 1)
+	eq("power-on hours", get("diskyard_disk_power_on_hours", "device", "sda"), 12450)
+	eq("temperature", get("diskyard_disk_temperature_celsius", "device", "sda", "disk", "sda"), 34)
+
+	// Shares and clients.
+	eq("smb shares", get("diskyard_shares", "protocol", "smb"), 1)
+	eq("nfs shares", get("diskyard_shares", "protocol", "nfs"), 0)
+	eq("smb clients", get("diskyard_clients", "protocol", "smb"), 1)
+	eq("nfs clients", get("diskyard_clients", "protocol", "nfs"), 1)
+
+	// V2's own families are still there.
+	eq("shares_total", get("diskyard_shares_total"), 1)
+	eq("alerts_active", get("diskyard_alerts_active"), 3)
+}
+
+func TestPrometheusBuildInfo(t *testing.T) {
+	col := metrics.NewCollector(openTestStore(t), nil, false)
+	series := parseExposition(t, col.RenderPrometheus(context.Background()))
+	mustFind(t, series, "diskyard_build_info", map[string]string{"version": "unknown"})
+	col.Attach("2.1.0", nil)
+	series = parseExposition(t, col.RenderPrometheus(context.Background()))
+	if v := mustFind(t, series, "diskyard_build_info", map[string]string{"version": "2.1.0"}); v != 1 {
+		t.Fatalf("build_info = %v, want 1", v)
+	}
+	var nilCol *metrics.Collector
+	nilCol.Attach("2.1.0", nil) // a server without metrics
 }

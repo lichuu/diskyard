@@ -10,7 +10,11 @@
 #   2. `diskyard migrate --dry-run` reports the shares, settings and schedules
 #      and changes nothing;
 #   3. `diskyard migrate --apply` brings them into V2, which then serves them;
-#   4. `diskyard migrate --rollback <dir>` puts every original file back,
+#   4. V1's listen address, HTTPS certificate (with a root-only key) and
+#      trusted proxies land in /etc/diskyard/diskyard.env, its share roots in
+#      the agent's /etc/diskyard/agent.json, and diskyard-web started the way
+#      its unit starts it answers where V1 did;
+#   5. `diskyard migrate --rollback <dir>` puts every original file back,
 #      owned as before, and V2 leaves them alone again.
 set -euo pipefail
 
@@ -23,10 +27,12 @@ fi
 docker run --rm -i \
   -v "$ROOT/bin:/opt/diskyard:ro" \
   -v "$ROOT/packaging/diskyardd.service:/opt/diskyardd.service:ro" \
+  -v "$ROOT/packaging/diskyard.env:/opt/diskyard.env:ro" \
+  -v "$ROOT/packaging/agent.json:/opt/agent.json:ro" \
   debian:bookworm bash -euo pipefail <<'EOF'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq samba curl jq >/dev/null
+apt-get install -y -qq samba curl jq openssl >/dev/null
 
 fail() {
   echo "FAIL: $*" >&2
@@ -50,9 +56,19 @@ printf "%s\n" trial-alice trial-alice | smbpasswd -s -a alice >/dev/null
 mkdir -p /srv/photos /srv/backups /etc/diskyard /etc/exports.d /var/lib/diskyard/secrets
 echo "holiday" >/srv/photos/beach.jpg
 
+# V1 served HTTPS itself on every interface, with a key only root can read
+# (as certbot keeps it), behind nothing but a trusted local proxy.
+mkdir -p /etc/ssl/v1
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=nas.home.arpa \
+  -keyout /etc/ssl/v1/privkey.pem -out /etc/ssl/v1/fullchain.pem 2>/dev/null
+chmod 0700 /etc/ssl/v1; chmod 0600 /etc/ssl/v1/privkey.pem
+
 cat >/etc/diskyard/config.json <<'JSON'
 {
-  "listen": "127.0.0.1:8480",
+  "listen": ":8481",
+  "tls_cert": "/etc/ssl/v1/fullchain.pem",
+  "tls_key": "/etc/ssl/v1/privkey.pem",
+  "trusted_proxies": ["127.0.0.1"],
   "share_roots": ["/srv"],
   "state_file": "/var/lib/diskyard/state.json",
   "samba_main": "/etc/samba/smb.conf",
@@ -141,6 +157,8 @@ addgroup --system _diskyard >/dev/null
 adduser --system --ingroup _diskyard --home /var/lib/diskyard --no-create-home --shell /usr/sbin/nologin _diskyard >/dev/null
 chown _diskyard:_diskyard /var/lib/diskyard
 chmod 0700 /var/lib/diskyard
+# The package's settings files, root-owned, as dpkg installs them.
+install -m 0644 /opt/diskyard.env /opt/agent.json /etc/diskyard/
 unit=/opt/diskyardd.service
 group=$(sed -n 's/^Group=//p' "$unit")
 mode=$(sed -n 's/^RuntimeDirectoryMode=//p' "$unit")
@@ -221,6 +239,9 @@ grep -q "Share host:    nas.home.arpa" /tmp/dry.txt || fail "dry run did not rep
 grep -q "Backup offsite (restic) .*schedule=\"30 2 \* \* 1,4\"" /tmp/dry.txt || fail "dry run did not report the backup schedule"
 grep -q "Snapshot photos (daily)" /tmp/dry.txt || fail "dry run did not report the snapshot schedule"
 grep -q "Dry run complete" /tmp/dry.txt || fail "dry run did not finish"
+grep -q "DISKYARD_LISTEN=0.0.0.0:8481" /tmp/dry.txt || fail "dry run did not report the listen address it will write"
+grep -q "/etc/diskyard/agent.json" /tmp/dry.txt || fail "dry run did not report the agent policy it will write"
+cmp -s /opt/diskyard.env /etc/diskyard/diskyard.env || fail "dry run changed diskyard.env"
 ! grep -q "v1-restic-secret\|v1-upgrade-secret-topic\|v1-upgrade-heartbeat-uuid" /tmp/dry.txt || fail "dry run printed a secret"
 /opt/diskyard/diskyard migrate --dry-run --json $FLAGS >/tmp/dry.json
 jq -e '
@@ -241,10 +262,23 @@ echo "✓ migrate --dry-run reported shares, settings, schedules and credentials
 /opt/diskyard/diskyard migrate --apply --json $FLAGS >/tmp/apply.json || { cat /tmp/apply.json; fail "migrate --apply failed"; }
 jq -e '
   .sharesMigrated == 1 and .jobsMigrated == 4 and .alertRoutesMigrated == 2
-  and .secretsCopied == 2 and .sharesInitialized and .hostSynced
+  and .secretsCopied == 2 and .sharesInitialized
+  and (.hostSynced | not) and (.hostSyncNote | test("restart diskyardd"))
+  and .agentPolicyWritten == "/etc/diskyard/agent.json" and .envWritten == "/etc/diskyard/diskyard.env"
 ' /tmp/apply.json >/dev/null || { cat /tmp/apply.json; fail "migrate --apply result is wrong"; }
 BACKUP=$(jq -r .backupDir /tmp/apply.json)
 test -f "$BACKUP/manifest.json"
+
+# V1's share roots changed the agent's policy, so the migration leaves the
+# host to diskyard-web, after the agent has been restarted to read it.
+kill "$PID_D"; wait "$PID_D" 2>/dev/null || true
+/opt/diskyard/diskyardd --socket "$SOCK" --allow-user _diskyard >>/tmp/diskyardd.log 2>&1 &
+PID_D=$!
+for i in $(seq 1 30); do [ -S "$SOCK" ] && break; sleep 0.1; done
+stop_web
+: >/tmp/web.log
+start_web
+wait_log "shares on the host are in line with the database"
 
 # V2 now writes the share files, and they still serve photos over SMB and NFS.
 testparm -s "$SMB_INC" >/dev/null 2>&1 || fail "testparm rejects the migrated Samba include"
@@ -257,9 +291,6 @@ for f in "$DB" "$KEY"; do
   [[ $(stat -c %U "$f") == _diskyard ]] || fail "$f is owned by $(stat -c %U "$f") after migrate --apply"
 done
 
-stop_web
-start_web
-wait_log "shares on the host are in line with the database"
 curl -sf -c /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"password":"upgrade-admin-pw"}' http://127.0.0.1:8480/api/v1/auth/login >/dev/null
 curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/shares | jq -e '
@@ -280,12 +311,52 @@ curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/alerts | jq -e '
 ' >/dev/null || fail "V2 did not take V1's heartbeat"
 echo "✓ migrate --apply brought shares, settings, schedules, alert route and secrets into V2, which serves them"
 
+# --- 4b. diskyard-web as its unit starts it, from diskyard.env ---------------
+stop_web
+env_file=/etc/diskyard/diskyard.env
+grep -q '^# Diskyard web console settings' $env_file || fail "the migration dropped the comments of diskyard.env"
+for want in DISKYARD_LISTEN=0.0.0.0:8481 DISKYARD_TLS_CERT=/etc/ssl/v1/fullchain.pem DISKYARD_TLS_KEY=/etc/ssl/v1/privkey.pem DISKYARD_TRUSTED_PROXIES=127.0.0.1; do
+  [[ $(grep -c "^${want%%=*}=" $env_file) == 1 ]] && grep -qx "$want" $env_file || { cat $env_file; fail "diskyard.env does not say $want once"; }
+done
+jq -e '.shareRoots == ["/srv"]' /etc/diskyard/agent.json >/dev/null || fail "agent.json did not get V1's share roots"
+[[ $(stat -c '%U %a' /etc/diskyard/agent.json) == "root 644" ]] || fail "agent.json is not root-owned 644"
+# What diskyard-web.service does: EnvironmentFile=, RuntimeDirectory=, then
+# ExecStartPre=+ (root) serve copy-tls, then serve as _diskyard.
+unit_env() { env $(grep -E '^DISKYARD_[A-Z_]+=' $env_file) RUNTIME_DIRECTORY=/run/diskyard-web "$@"; }
+install -d -m 0700 -o _diskyard -g _diskyard /run/diskyard-web
+if runuser -u _diskyard -- cat /etc/ssl/v1/privkey.pem >/dev/null 2>&1; then fail "test setup: the key must be root-only"; fi
+unit_env /opt/diskyard/diskyard serve copy-tls || fail "serve copy-tls failed"
+unit_env setpriv --reuid=_diskyard --regid=_diskyard --init-groups /opt/diskyard/diskyard serve $FLAGS >>/tmp/web.log 2>&1 &
+PID_U=$!
+for i in $(seq 1 50); do curl -skf https://127.0.0.1:8481/api/v1/session >/dev/null && break; sleep 0.1; done
+curl -skf https://127.0.0.1:8481/api/v1/session >/dev/null || fail "V2 does not answer at V1's address https://*:8481"
+curl -sf http://127.0.0.1:8480/api/v1/session >/dev/null 2>&1 && fail "V2 still answers on the default address too"
+grep -q "listening on https://0.0.0.0:8481" /tmp/web.log || fail "diskyard-web did not log its migrated address"
+echo "✓ V1's listen address, root-only HTTPS key and proxies work from diskyard.env"
+
+# A bad value stops the start with the setting and the file to fix.
+if env DISKYARD_LISTEN=:8482 RUNTIME_DIRECTORY=/run/diskyard-web /opt/diskyard/diskyard serve copy-tls 2>/tmp/bad.txt; then fail "a listen address without a host was accepted"; fi
+grep -q "DISKYARD_LISTEN in /etc/diskyard/diskyard.env" /tmp/bad.txt || { cat /tmp/bad.txt; fail "the error does not name the setting and file"; }
+
+# The agent enforces the migrated policy: a share outside V1's roots names it.
+curl -skf -c /tmp/c.txt -H 'Content-Type: application/json' -d '{"password":"upgrade-admin-pw"}' https://127.0.0.1:8481/api/v1/auth/login >/dev/null || fail "sign-in over migrated HTTPS failed"
+mkdir -p /mnt/outside
+code=$(curl -sk -o /tmp/error.json -w '%{http_code}' -b /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"name":"outside","path":"/mnt/outside","smb":{"enabled":true,"access":"public","browseable":true,"audit":false,"recycleBin":false,"timeMachine":false,"windowsAcls":false},"nfs":{"enabled":false,"clients":[]}}' \
+  https://127.0.0.1:8481/api/v1/shares)
+[[ $code -ge 400 ]] && grep -q '/etc/diskyard/agent.json' /tmp/error.json || { cat /tmp/error.json; fail "a share outside the roots was not refused naming agent.json (HTTP $code)"; }
+echo "✓ The agent uses V1's share roots; a share outside them is refused naming /etc/diskyard/agent.json"
+kill "$PID_U"; wait "$PID_U" 2>/dev/null || true
+start_web
+
 # --- 5. Roll back --------------------------------------------------------------
 stop_web
 /opt/diskyard/diskyard migrate --rollback "$BACKUP" $FLAGS | tee /tmp/rollback.txt
 grep -q "Rollback verified" /tmp/rollback.txt || fail "rollback did not verify"
 snapshot >/tmp/v1.after-rollback
 diff -u /tmp/v1.before /tmp/v1.after-rollback || fail "rollback did not restore V1's files byte for byte, with their owners"
+cmp -s /opt/diskyard.env /etc/diskyard/diskyard.env || fail "rollback did not restore diskyard.env"
+cmp -s /opt/agent.json /etc/diskyard/agent.json || fail "rollback did not restore agent.json"
 [[ $(stat -c %U "$DB") == _diskyard ]] || fail "rollback left the database owned by $(stat -c %U "$DB")"
 
 # The restored database is the pre-migration one: V2 must leave V1 alone again.

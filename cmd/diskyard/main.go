@@ -67,7 +67,17 @@ func main() {
 		Use:   "serve",
 		Short: "Run the unprivileged web console & API (connects to diskyardd)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			trustedProxies, err := parseTrustedProxies(trustedProxiesRaw)
+			settings, err := resolveServeSettings(cmd.Flags(), serveFlagValues{
+				ListenAddr:        listenAddr,
+				TLSCert:           tlsCert,
+				TLSKey:            tlsKey,
+				SecureCookies:     secureCookies,
+				TrustedProxiesRaw: trustedProxiesRaw,
+			}, os.LookupEnv)
+			if err != nil {
+				return err
+			}
+			certFile, keyFile, err := tlsFiles(settings, os.Getenv("RUNTIME_DIRECTORY"))
 			if err != nil {
 				return err
 			}
@@ -79,16 +89,32 @@ func main() {
 			if err := applyDeclarativeStartup(cmd.Context(), st, host, declarativeConfigPath, declarativeMode); err != nil {
 				return err
 			}
-			return runServer(cmd.Context(), st, host, listenAddr, tlsCert, tlsKey, "linux", secureCookies || (tlsCert != "" && tlsKey != ""), trustedProxies)
+			return runServer(cmd.Context(), st, host, settings.ListenAddr, certFile, keyFile, "linux", settings.SecureCookies, settings.TrustedProxies)
 		},
 	}
-	serveCmd.Flags().StringVar(&listenAddr, "listen", "127.0.0.1:8480", "HTTP/HTTPS listen address")
-	serveCmd.Flags().StringVar(&tlsCert, "tls-cert", "", "Optional TLS certificate PEM file for direct HTTPS")
-	serveCmd.Flags().StringVar(&tlsKey, "tls-key", "", "Optional TLS private key PEM file for direct HTTPS")
-	serveCmd.Flags().BoolVar(&secureCookies, "secure-cookies", true, "Set Secure flag on session cookies")
+	serveCmd.AddCommand(&cobra.Command{
+		Use:   "copy-tls",
+		Short: "Copy the DISKYARD_TLS_CERT and DISKYARD_TLS_KEY files into $RUNTIME_DIRECTORY for serve (run as root by diskyard-web.service)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			dir := os.Getenv("RUNTIME_DIRECTORY")
+			if dir == "" {
+				return errors.New("copy-tls runs from diskyard-web.service, which sets RUNTIME_DIRECTORY")
+			}
+			settings, err := resolveServeSettings(nil, serveFlagValues{}, os.LookupEnv)
+			if err != nil {
+				return err
+			}
+			return copyTLS(settings, dir)
+		},
+	})
+	serveCmd.Flags().StringVar(&listenAddr, "listen", defaultServeListen, "HTTP/HTTPS listen address (env: DISKYARD_LISTEN)")
+	serveCmd.Flags().StringVar(&tlsCert, "tls-cert", "", "Optional TLS certificate PEM file for direct HTTPS (env: DISKYARD_TLS_CERT)")
+	serveCmd.Flags().StringVar(&tlsKey, "tls-key", "", "Optional TLS private key PEM file for direct HTTPS (env: DISKYARD_TLS_KEY)")
+	serveCmd.Flags().BoolVar(&secureCookies, "secure-cookies", true, "Set Secure flag on session cookies (env: DISKYARD_SECURE_COOKIES)")
 	serveCmd.Flags().BoolVar(&declarativeMode, "declarative", false, "Lock UI config edits (GitOps declarative mode)")
 	serveCmd.Flags().StringVar(&declarativeConfigPath, "config", "", "Optional declarative JSON config file to reconcile on startup (enables declarative mode)")
-	serveCmd.Flags().StringVar(&trustedProxiesRaw, "trusted-proxies", "", "Comma-separated trusted reverse proxy IPs or CIDRs (e.g. 127.0.0.1/32,::1/128,10.0.0.0/8)")
+	serveCmd.Flags().StringVar(&trustedProxiesRaw, "trusted-proxies", "", "Comma-separated trusted reverse proxy IPs or CIDRs (env: DISKYARD_TRUSTED_PROXIES)")
 
 	// dev: single-process in-memory mock host + local SQLite DB in .dev/v2
 	var devDir, devListen, devPassword string

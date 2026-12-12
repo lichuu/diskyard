@@ -1,0 +1,6 @@
+{
+  "shareRoots": ["/srv", "/mnt"],
+  "sambaMain": "/etc/samba/smb.conf",
+  "sambaInclude": "/etc/samba/diskyard.conf",
+  "nfsExports": "/etc/exports.d/diskyard.exports"
+}

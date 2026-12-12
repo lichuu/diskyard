@@ -408,7 +408,7 @@ func TestAnalyzeV1PopulatedCompatibilityReport(t *testing.T) {
 		}
 	}
 	joinedNotes := strings.Join(rep.CompatNotes, "\n")
-	if !strings.Contains(joinedNotes, "--trusted-proxies=127.0.0.1,10.0.0.0/8") {
+	if !strings.Contains(joinedNotes, "DISKYARD_TRUSTED_PROXIES=127.0.0.1,10.0.0.0/8") {
 		t.Fatalf("expected trusted_proxies compat note, got:\n%s", joinedNotes)
 	}
 }
