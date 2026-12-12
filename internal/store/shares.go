@@ -18,6 +18,8 @@ import (
 type ShareHost interface {
 	ApplyShares(context.Context, domain.SystemConfig, []domain.Share) (domain.ApplyResult, error)
 	InspectImportableShares(context.Context, domain.SystemConfig, []domain.Share) ([]domain.ImportableShare, error)
+	InspectShareFolder(ctx context.Context, roots []string, path string) (domain.ShareFolder, error)
+	DisconnectShareClients(ctx context.Context, shareName string) error
 }
 
 // BEGIN IMMEDIATE takes the SQLite writer lock across web, CLI and MCP
@@ -100,16 +102,77 @@ func currentShare(shares []domain.Share, sh domain.Share) (domain.Share, error) 
 	return domain.Share{}, ErrNotFound
 }
 
+// currentShareByID finds the share an update is for by its ID, so a share
+// can be renamed; a stale revision, or an ID that is gone while the name is
+// back with another ID, is ErrStale.
+func currentShareByID(shares []domain.Share, sh domain.Share) (domain.Share, error) {
+	if sh.ID == "" {
+		if _, err := currentShare(shares, sh); err != nil {
+			return domain.Share{}, err
+		}
+		return domain.Share{}, ErrStale
+	}
+	for _, cur := range shares {
+		if cur.ID == sh.ID {
+			if cur.Revision != sh.Revision {
+				return domain.Share{}, ErrStale
+			}
+			return cur, nil
+		}
+	}
+	for _, cur := range shares {
+		if strings.EqualFold(cur.Name, sh.Name) {
+			return domain.Share{}, ErrStale
+		}
+	}
+	return domain.Share{}, ErrNotFound
+}
+
+// setPreviousVersionsBackend sets where Windows Previous Versions reads the
+// share's snapshots from its folder, whatever a client sent: ZFS keeps them
+// in .zfs/snapshot at a dataset's root, Btrfs in the subvolume's .snapshots.
+// A folder that is not a dataset or subvolume of its own has none there.
+func setPreviousVersionsBackend(ctx context.Context, host ShareHost, roots []string, sh *domain.Share) error {
+	if !sh.SMB.PreviousVersions {
+		sh.SMB.PreviousVersionsBackend = ""
+		return nil
+	}
+	if !sh.SMB.Enabled {
+		return nil
+	}
+	info, err := host.InspectShareFolder(ctx, roots, sh.Path)
+	if err != nil {
+		return err
+	}
+	if (info.FSType != "zfs" && info.FSType != "btrfs") || !info.OwnDataset {
+		return fmt.Errorf("Windows Previous Versions needs a folder that is its own ZFS dataset or Btrfs subvolume; %s is on %s and is not one", sh.Path, info.FSType)
+	}
+	sh.SMB.PreviousVersionsBackend = info.FSType
+	return nil
+}
+
 func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, create bool) (domain.Share, domain.ApplyResult, error) {
 	warn := sh.SMB.Enabled && sh.SMB.TimeMachine
-	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
+	var before *domain.Share
+	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, cfg domain.SystemConfig, shares []domain.Share) error {
+		if err := setPreviousVersionsBackend(ctx, host, cfg.ShareRoots, &sh); err != nil {
+			return err
+		}
 		if !create {
-			cur, err := currentShare(shares, sh)
+			cur, err := currentShareByID(shares, sh)
 			if err != nil {
 				return err
 			}
-			sh.Name = cur.Name
+			if sh.Name == "" {
+				sh.Name = cur.Name
+			}
+			if sh.Name != cur.Name {
+				if err := s.renameShareTx(ctx, tx, shares, cur, sh.Name); err != nil {
+					return err
+				}
+			}
 			warn = warn && !cur.SMB.TimeMachine
+			before = &cur
 		}
 		if err := s.writeShare(ctx, tx, &sh, create); err != nil {
 			return err
@@ -126,7 +189,45 @@ func (s *Store) SaveShare(ctx context.Context, host ShareHost, sh domain.Share, 
 	if warn {
 		res.Warnings = append(res.Warnings, "Time Machine enabled: restart smbd/avahi-daemon so Macs discover this share.")
 	}
+	if before != nil && domain.SMBAccessNarrowed(*before, sh) {
+		res.Warnings = append(res.Warnings, disconnectAfterChange(ctx, host, before.Name))
+	}
 	return sh, res, nil
+}
+
+// disconnectAfterChange closes the SMB connections to a share whose access
+// was narrowed or that is gone: Samba applies share settings only when a
+// client connects, so someone taken off a share would otherwise keep their
+// old access until they disconnect. People who still have access reconnect
+// on their own.
+func disconnectAfterChange(ctx context.Context, host ShareHost, name string) string {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := host.DisconnectShareClients(dctx, name); err != nil {
+		return fmt.Sprintf("Clients connected to %q keep their old access until they reconnect: disconnecting them failed: %v", name, err)
+	}
+	return fmt.Sprintf("Disconnected SMB clients of %q so the narrower access applies now; people who still have access reconnect on their own.", name)
+}
+
+// renameShareTx gives a share a new name and moves what refers to it by
+// name: its jobs and its change history.
+func (s *Store) renameShareTx(ctx context.Context, tx *sql.Tx, shares []domain.Share, cur domain.Share, name string) error {
+	for _, other := range shares {
+		if other.ID != cur.ID && strings.EqualFold(other.Name, name) {
+			return ErrConflict
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE shares SET name=? WHERE id=?`, name, cur.ID); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return ErrConflict
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET spec_json=json_set(spec_json,'$.shareName',?),updated_at=? WHERE lower(json_extract(spec_json,'$.shareName'))=lower(?)`, name, nowUTC(), cur.Name); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE share_history SET share_name=? WHERE share_name=?`, name, cur.Name)
+	return err
 }
 
 func (s *Store) writeShare(ctx context.Context, tx *sql.Tx, sh *domain.Share, create bool) error {
@@ -164,17 +265,19 @@ func (s *Store) writeShare(ctx context.Context, tx *sql.Tx, sh *domain.Share, cr
 		}
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE shares SET path=?,comment=?,smb_json=?,nfs_json=?,revision=?,updated_at=? WHERE name=?`,
-		sh.Path, sh.Comment, string(smb), string(nfs), sh.Revision, sh.UpdatedAt, sh.Name)
+	_, err = tx.ExecContext(ctx, `UPDATE shares SET name=?,path=?,comment=?,smb_json=?,nfs_json=?,revision=?,updated_at=? WHERE id=?`,
+		sh.Name, sh.Path, sh.Comment, string(smb), string(nfs), sh.Revision, sh.UpdatedAt, sh.ID)
 	return err
 }
 
 func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share) (domain.ApplyResult, error) {
-	return s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
+	smbOn := false
+	res, err := s.changeShares(ctx, host, func(tx *sql.Tx, _ domain.SystemConfig, shares []domain.Share) error {
 		cur, err := currentShare(shares, sh)
 		if err != nil {
 			return err
 		}
+		smbOn = cur.SMB.Enabled
 		if _, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE name=?`, sh.Name); err != nil {
 			return err
 		}
@@ -187,6 +290,47 @@ func (s *Store) DeleteShare(ctx context.Context, host ShareHost, sh domain.Share
 		}
 		return s.recordShareHistoryTx(ctx, tx, cur, "delete", actorFromContext(ctx))
 	})
+	if err == nil && smbOn {
+		res.Warnings = append(res.Warnings, disconnectAfterChange(ctx, host, sh.Name))
+	}
+	return res, err
+}
+
+// DeletedShare is a share that is gone but whose history is kept, so it can
+// be rolled back.
+type DeletedShare struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	DeletedAt string `json:"deletedAt"`
+	DeletedBy string `json:"deletedBy"`
+}
+
+// ListDeletedShares returns the shares with history but no current share,
+// newest deletion first.
+func (s *Store) ListDeletedShares(ctx context.Context) ([]DeletedShare, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT h.share_name, h.snapshot_json, h.created_at, h.actor FROM share_history h
+WHERE h.id = (SELECT max(id) FROM share_history WHERE share_name = h.share_name)
+  AND NOT EXISTS (SELECT 1 FROM shares WHERE lower(shares.name) = lower(h.share_name))
+ORDER BY h.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DeletedShare{}
+	for rows.Next() {
+		var d DeletedShare
+		var snap string
+		if err := rows.Scan(&d.Name, &snap, &d.DeletedAt, &d.DeletedBy); err != nil {
+			return nil, err
+		}
+		var sh domain.Share
+		if json.Unmarshal([]byte(snap), &sh) == nil {
+			d.Path = sh.Path
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ImportShares(ctx context.Context, host ShareHost, names []string) ([]string, error) {

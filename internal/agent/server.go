@@ -202,6 +202,7 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 	mux.HandleFunc("POST /rpc/folders/create", s.handleCreateFolder)
 	mux.HandleFunc("POST /rpc/folders/perms/get", s.handleGetFolderPerms)
 	mux.HandleFunc("POST /rpc/folders/perms/set", s.handleSetFolderPerms)
+	mux.HandleFunc("POST /rpc/folders/share-folder", s.handleInspectShareFolder)
 	mux.HandleFunc("POST /rpc/storage/inspect", s.handleInspectStorage)
 	mux.HandleFunc("POST /rpc/storage/plan", s.handlePlanStorage)
 	mux.HandleFunc("POST /rpc/storage/execute", s.handleExecuteStorage)
@@ -413,7 +414,17 @@ func (s *Server) handleSetFolderPerms(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.SetFolderPerms(r.Context(), s.enforceRoots(req.Roots), req.Req))
+	res, err := s.Host.SetFolderPerms(r.Context(), s.enforceRoots(req.Roots), req.Req)
+	writeRPCResp(w, res, err)
+}
+
+func (s *Server) handleInspectShareFolder(w http.ResponseWriter, r *http.Request) {
+	var req folderListReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	res, err := s.Host.InspectShareFolder(r.Context(), s.enforceRoots(req.Roots), req.Path)
+	writeRPCResp(w, res, err)
 }
 
 func (s *Server) handleInspectStorage(w http.ResponseWriter, r *http.Request) {

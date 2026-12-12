@@ -16,6 +16,9 @@
   let data = $state<Overview | null>(null);
   let metrics = $state<MetricsHistory | null>(null);
   let clients = $state<ConnectedClient[]>([]);
+  // An entry with an error is not a client: that protocol's list could not be read.
+  const listedClients = $derived(clients.filter((c) => !c.error));
+  const unknownClients = $derived(clients.filter((c) => c.error));
   let readiness = $state<RecoveryReadiness | null>(null);
   let latestLoad = 0;
   let range = $state<MetricRange>('1h');
@@ -304,15 +307,23 @@
   </div>
 
   <div class="card" style="margin-top: 16px;">
-    <h2>Connected Clients ({clients.length})</h2>
-    {#if clients.length === 0}
-      <p class="muted" style="margin: 0;">No active SMB or NFS client connections.</p>
+    <h2>Connected Clients ({listedClients.length}{unknownClients.length > 0 ? '+?' : ''})</h2>
+    {#each unknownClients as u}
+      <div class="notice" style="border-color: var(--warn); color: var(--warn);">
+        {u.protocol.toUpperCase()} clients: unknown. {u.error}
+      </div>
+    {/each}
+    {#if listedClients.length === 0}
+      {@const known = ['smb', 'nfs'].filter((p) => !unknownClients.some((u) => u.protocol === p))}
+      {#if known.length > 0}
+        <p class="muted" style="margin: 0;">No active {known.map((p) => p.toUpperCase()).join(' or ')} client connections.</p>
+      {/if}
     {:else}
       <div class="table-wrap">
         <table class="cards">
           <thead><tr><th>Protocol</th><th>User</th><th>Address</th><th>Share</th><th></th></tr></thead>
           <tbody>
-            {#each clients as cl}
+            {#each listedClients as cl}
               <tr>
                 <td><span class="badge">{cl.protocol.toUpperCase()}</span></td>
                 <td data-label="User">{cl.username || '—'}</td>

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -902,59 +903,104 @@ func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.
 
 // --- Connected Clients (SMB via smbstatus -j + NFS via /proc/fs/nfsd/clients) ---
 
+// ListClients lists SMB sessions (smbstatus -j) and NFS clients
+// (/proc/fs/nfsd/clients). When a list can't be read it says so with an
+// entry carrying Error, so "no clients" is never shown for "don't know".
 func (h *LinuxHost) ListClients(ctx context.Context) ([]domain.ConnectedClient, error) {
 	out := make([]domain.ConnectedClient, 0)
-	if findTool("smbstatus") != "" {
-		stdout, _, code, err := runTool(ctx, "smbstatus", []string{"-j"}, "")
-		if err == nil && code == 0 {
-			var parsed struct {
-				Sessions map[string]struct {
-					Username      string `json:"username"`
-					RemoteMachine string `json:"remote_machine"`
-				} `json:"sessions"`
-				Tcons map[string]struct {
-					Service   string `json:"service"`
-					Machine   string `json:"machine"`
-					SessionID string `json:"session_id"`
-				} `json:"tcons"`
-			}
-			if json.Unmarshal([]byte(stdout), &parsed) == nil {
-				for _, tc := range parsed.Tcons {
-					if tc.Service == "IPC$" {
-						continue
-					}
-					user := ""
-					addr := tc.Machine
-					if sess, ok := parsed.Sessions[tc.SessionID]; ok {
-						user = sess.Username
-						if sess.RemoteMachine != "" {
-							addr = sess.RemoteMachine
-						}
-					}
-					out = append(out, domain.ConnectedClient{
-						Protocol: "smb",
-						Username: user,
-						Address:  addr,
-						Share:    tc.Service,
-					})
-				}
-			}
-		}
+	smb, err := listSMBClients(ctx)
+	if err != nil {
+		out = append(out, domain.ConnectedClient{Protocol: "smb", Error: err.Error()})
 	}
-	if entries, err := os.ReadDir("/proc/fs/nfsd/clients"); err == nil {
-		for _, de := range entries {
-			infoRaw, err := os.ReadFile(filepath.Join("/proc/fs/nfsd/clients", de.Name(), "info"))
-			if err != nil {
-				continue
-			}
-			addr := de.Name()
-			for _, line := range strings.Split(string(infoRaw), "\n") {
-				if strings.HasPrefix(line, "address:") {
-					addr = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "address:")), `"`)
-				}
-			}
-			out = append(out, domain.ConnectedClient{Protocol: "nfs", Address: addr})
+	out = append(out, smb...)
+	nfs, err := listNFSClients("/proc/fs/nfsd")
+	if err != nil {
+		out = append(out, domain.ConnectedClient{Protocol: "nfs", Error: err.Error()})
+	}
+	return append(out, nfs...), nil
+}
+
+func listSMBClients(ctx context.Context) ([]domain.ConnectedClient, error) {
+	if findTool("smbstatus") == "" {
+		if findTool("testparm") == "" {
+			return nil, nil // Samba is not installed: nobody can be connected.
 		}
+		return nil, errors.New("smbstatus is not installed")
+	}
+	stdout, stderr, code, err := runTool(ctx, "smbstatus", []string{"-j"}, "")
+	if err != nil {
+		return nil, fmt.Errorf("smbstatus: %w", err)
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("smbstatus -j failed: %s", strings.TrimSpace(stderr))
+	}
+	return parseSMBStatus(stdout)
+}
+
+func parseSMBStatus(stdout string) ([]domain.ConnectedClient, error) {
+	var parsed struct {
+		Sessions map[string]struct {
+			Username      string `json:"username"`
+			RemoteMachine string `json:"remote_machine"`
+		} `json:"sessions"`
+		Tcons map[string]struct {
+			Service   string `json:"service"`
+			Machine   string `json:"machine"`
+			SessionID string `json:"session_id"`
+		} `json:"tcons"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &parsed); err != nil {
+		return nil, fmt.Errorf("smbstatus -j gave output that could not be read: %w", err)
+	}
+	out := make([]domain.ConnectedClient, 0)
+	for _, tc := range parsed.Tcons {
+		if tc.Service == "IPC$" {
+			continue
+		}
+		user := ""
+		addr := tc.Machine
+		if sess, ok := parsed.Sessions[tc.SessionID]; ok {
+			user = sess.Username
+			if sess.RemoteMachine != "" {
+				addr = sess.RemoteMachine
+			}
+		}
+		out = append(out, domain.ConnectedClient{Protocol: "smb", Username: user, Address: addr, Share: tc.Service})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Share+out[i].Address+out[i].Username < out[j].Share+out[j].Address+out[j].Username
+	})
+	return out, nil
+}
+
+// listNFSClients reads the NFS server's client list. No nfsd filesystem
+// means no NFS server is running; nfsd without a clients folder is a kernel
+// that can't list them (before 5.3).
+func listNFSClients(nfsd string) ([]domain.ConnectedClient, error) {
+	clientsDir := filepath.Join(nfsd, "clients")
+	entries, err := os.ReadDir(clientsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, serr := os.Stat(filepath.Join(nfsd, "threads")); serr == nil {
+			return nil, errors.New("this kernel does not list NFS clients")
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read NFS clients: %w", err)
+	}
+	out := make([]domain.ConnectedClient, 0)
+	for _, de := range entries {
+		infoRaw, err := os.ReadFile(filepath.Join(clientsDir, de.Name(), "info"))
+		if err != nil {
+			continue // the client went away while being listed
+		}
+		addr := de.Name()
+		for _, line := range strings.Split(string(infoRaw), "\n") {
+			if strings.HasPrefix(line, "address:") {
+				addr = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "address:")), `"`)
+			}
+		}
+		out = append(out, domain.ConnectedClient{Protocol: "nfs", Address: addr})
 	}
 	return out, nil
 }

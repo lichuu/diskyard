@@ -193,7 +193,7 @@ func TestShareEditPreservesUntouchedFieldsAndNFSClients(t *testing.T) {
 			RecycleRetentionDays: 21,
 			WindowsACLs:          true,
 			Audit:                true,
-			Extra:                map[string]string{"veto files": "/.DS_Store/"},
+			Extra:                map[string]string{"follow symlinks": "no"},
 		},
 		NFS: domain.NFSConfig{
 			Enabled: true,

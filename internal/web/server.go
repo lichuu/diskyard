@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -134,6 +135,7 @@ func (s *Server) buildRouter() {
 	s.registerAuthOps(api)
 	s.registerStatusAndConfigOps(api)
 	s.registerShareOps(api)
+	s.registerShareExtraOps(api)
 	s.registerUserOps(api)
 	s.registerMemberOps(api)
 	s.registerFolderOps(api)
@@ -743,6 +745,9 @@ func (s *Server) registerShareOps(api huma.API) {
 		if !replaced {
 			list = append(list, in.Body)
 		}
+		if err := domain.ValidateShares(list); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		out := &PreviewOut{}
 		out.Body.SMBText = render.Samba(list)
 		out.Body.NFSText = render.Exports(list)
@@ -804,7 +809,19 @@ func (s *Server) registerShareOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		in.Body.Name = in.Name
+		// The body's name may differ from the path's: that renames the
+		// share. The path names the share being edited, so it must be the
+		// one with the body's id.
+		cur, err := s.Store.GetShare(ctx, in.Name)
+		if err != nil {
+			return nil, shareError(err)
+		}
+		if cur.ID != in.Body.ID {
+			return nil, shareError(store.ErrStale)
+		}
+		if in.Body.Name == "" {
+			in.Body.Name = cur.Name
+		}
 		return save(ctx, p, in.Body, false, "share.update")
 	})
 
@@ -953,7 +970,7 @@ func (s *Server) registerUserOps(api huma.API) {
 		}
 		shares, _ := s.Store.ListShares(ctx)
 		for _, sh := range shares {
-			if _, used := sh.SMB.Users[in.Name]; used {
+			if _, used := sh.SMB.Users[in.Name]; used || sh.SMB.ForceUser == in.Name {
 				return nil, huma.Error409Conflict("user is still referenced by share " + sh.Name)
 			}
 		}
@@ -1053,19 +1070,22 @@ func (s *Server) registerFolderOps(api huma.API) {
 		OperationID: "setFolderPerms",
 		Method:      http.MethodPut,
 		Path:        "/api/v1/folders/perms",
-		Summary:     "Update owner, group, mode, and POSIX ACLs (O_NOFOLLOW)",
+		Summary:     "Update owner, group, mode, and POSIX ACLs; dryRun previews, recursive also changes what is inside",
 		Tags:        []string{"Folders"},
-	}, func(ctx context.Context, in *struct{ Body domain.SetFolderPermsRequest }) (*struct{ Body map[string]bool }, error) {
+	}, func(ctx context.Context, in *struct{ Body domain.SetFolderPermsRequest }) (*struct{ Body domain.FolderPermsReport }, error) {
 		p, err := requireScope(ctx, "shares:write")
 		if err != nil {
 			return nil, err
 		}
 		cfg, _ := s.Store.GetConfig(ctx)
-		if err := s.Host.SetFolderPerms(ctx, cfg.ShareRoots, in.Body); err != nil {
+		rep, err := s.Host.SetFolderPerms(ctx, cfg.ShareRoots, in.Body)
+		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		s.audit(ctx, p, "folder.perms", in.Body.Path, "ok", "")
-		return &struct{ Body map[string]bool }{Body: map[string]bool{"ok": true}}, nil
+		if !in.Body.DryRun {
+			s.audit(ctx, p, "folder.perms", in.Body.Path, "ok", fmt.Sprintf("changed %d folders, %d files; %d skipped, %d failed", rep.ChangedFolders, rep.ChangedFiles, rep.Skipped, rep.Failed))
+		}
+		return &struct{ Body domain.FolderPermsReport }{Body: rep}, nil
 	})
 }
 

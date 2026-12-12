@@ -358,15 +358,18 @@ func (s *Server) tools() []toolDef {
 			},
 		},
 		{
-			Name: "set_folder_perms", Description: "Update owner, group, mode, and POSIX ACLs of a folder.", Scope: "shares:write",
+			Name: "set_folder_perms", Description: "Update owner, group, mode, and POSIX ACLs of a folder. Run it with dryRun true first and show the person the report (how many folders and files change, with examples); with recursive, files keep execute only where they had it and never get set-ID bits, and links, other filesystems, snapshot folders and hard-linked files are left alone.", Scope: "shares:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"path"}, "properties": map[string]any{
-				"path":       map[string]any{"type": "string"},
-				"owner":      map[string]any{"type": "string"},
-				"group":      map[string]any{"type": "string"},
-				"mode":       map[string]any{"type": "string"},
-				"acl":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-				"defaultAcl": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-				"recursive":  map[string]any{"type": "boolean"},
+				"path":             map[string]any{"type": "string"},
+				"owner":            map[string]any{"type": "string"},
+				"group":            map[string]any{"type": "string"},
+				"mode":             map[string]any{"type": "string", "description": "octal, such as 2775; the group digit is the owning group's own permission"},
+				"mask":             map[string]any{"type": "string", "description": "ACL mask such as r-x; leave out to keep or recompute it"},
+				"acl":              map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				"defaultAcl":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				"recursive":        map[string]any{"type": "boolean"},
+				"includeHardLinks": map[string]any{"type": "boolean"},
+				"dryRun":           map[string]any{"type": "boolean", "description": "report what would change without changing it"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var req domain.SetFolderPermsRequest
@@ -377,10 +380,7 @@ func (s *Server) tools() []toolDef {
 				if err != nil {
 					return nil, err
 				}
-				if err := s.Host.SetFolderPerms(ctx, cfg.ShareRoots, req); err != nil {
-					return nil, err
-				}
-				return map[string]bool{"ok": true}, nil
+				return s.Host.SetFolderPerms(ctx, cfg.ShareRoots, req)
 			},
 		},
 

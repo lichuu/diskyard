@@ -120,8 +120,14 @@ func (c *Client) GetFolderPerms(ctx context.Context, roots []string, path string
 	return out, c.call(ctx, "/rpc/folders/perms/get", folderListReq{Roots: roots, Path: path}, &out)
 }
 
-func (c *Client) SetFolderPerms(ctx context.Context, roots []string, req domain.SetFolderPermsRequest) error {
-	return c.call(ctx, "/rpc/folders/perms/set", folderPermsSetReq{Roots: roots, Req: req}, nil)
+func (c *Client) SetFolderPerms(ctx context.Context, roots []string, req domain.SetFolderPermsRequest) (domain.FolderPermsReport, error) {
+	var out domain.FolderPermsReport
+	return out, c.call(ctx, "/rpc/folders/perms/set", folderPermsSetReq{Roots: roots, Req: req}, &out)
+}
+
+func (c *Client) InspectShareFolder(ctx context.Context, roots []string, path string) (domain.ShareFolder, error) {
+	var out domain.ShareFolder
+	return out, c.call(ctx, "/rpc/folders/share-folder", folderListReq{Roots: roots, Path: path}, &out)
 }
 
 func (c *Client) InspectStorage(ctx context.Context) (domain.StorageReport, error) {

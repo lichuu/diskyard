@@ -10,230 +10,175 @@ import (
 
 func TestPOSIXACLEncodeDecodeRoundTripAndOrdering(t *testing.T) {
 	t.Parallel()
-
-	uidMap := map[string]int{"alice": 1001, "bob": 1002, "carol": 1003}
-	gidMap := map[string]int{"users": 100, "media": 200}
-	revUID := invertMap(uidMap)
-	revGID := invertMap(gidMap)
-
-	// Intentionally supply entries unsorted by tag and ID, and test mask union:
-	// mode 02750 => owner=rwx(7), group=r-x(5), other=---(0)
-	// carol=r--(4), alice=-w-(2), users=r-x(5), media=--x(1)
-	// Expected MASK = group(5) | 4 | 2 | 5 | 1 = 7 (rwx)
-	in := []domain.ACLEntry{
-		{Kind: "group", Name: "media", Perm: "--x"},
-		{Kind: "user", Name: "carol", Perm: "r--"},
-		{Kind: "user", Name: "1050", Perm: "r-x"},
-		{Kind: "user", Name: "alice", Perm: "-w-"},
-		{Kind: "group", Name: "users", Perm: "r-x"},
-	}
-
-	raw, err := encodePOSIXACL(0o2750, in, uidMap, gidMap)
-	if err != nil {
-		t.Fatalf("encodePOSIXACL failed: %v", err)
-	}
-
-	// Expected 4 base/mask entries + 3 users + 2 groups = 9 entries => 4 + 9*8 = 76 bytes
-	if len(raw) != 4+9*8 {
-		t.Fatalf("encoded length = %d, want %d", len(raw), 4+9*8)
-	}
+	in := aclList{userObj: 7, groupObj: 5, other: 0, mask: 7, hasMask: true, named: []aclNamed{
+		{tag: aclTagGroup, id: 200, perm: 1},
+		{tag: aclTagUser, id: 1003, perm: 4},
+		{tag: aclTagUser, id: 1050, perm: 5},
+		{tag: aclTagUser, id: 1001, perm: 2},
+		{tag: aclTagGroup, id: 100, perm: 5},
+	}}
+	raw := encodeACL(in)
 	if ver := binary.LittleEndian.Uint32(raw[0:4]); ver != posixACLVersion {
-		t.Fatalf("header version = %d, want %d", ver, posixACLVersion)
+		t.Fatalf("header version = %d", ver)
 	}
-
 	type rawEntry struct {
-		tag  uint16
-		perm uint16
-		id   uint32
+		tag, perm uint16
+		id        uint32
 	}
-	var gotRaw []rawEntry
+	var got []rawEntry
 	for off := 4; off+8 <= len(raw); off += 8 {
-		gotRaw = append(gotRaw, rawEntry{
-			tag:  binary.LittleEndian.Uint16(raw[off : off+2]),
-			perm: binary.LittleEndian.Uint16(raw[off+2 : off+4]),
-			id:   binary.LittleEndian.Uint32(raw[off+4 : off+8]),
-		})
+		got = append(got, rawEntry{binary.LittleEndian.Uint16(raw[off:]), binary.LittleEndian.Uint16(raw[off+2:]), binary.LittleEndian.Uint32(raw[off+4:])})
 	}
-
-	// Verify strict Linux kernel posix_acl_valid() tag order and ascending IDs.
-	wantRaw := []rawEntry{
-		{tag: aclTagUserObj, perm: 7, id: aclUndefinedID},
-		{tag: aclTagUser, perm: 2, id: 1001}, // alice
-		{tag: aclTagUser, perm: 4, id: 1003}, // carol
-		{tag: aclTagUser, perm: 5, id: 1050}, // numeric uid 1050
-		{tag: aclTagGroupObj, perm: 5, id: aclUndefinedID},
-		{tag: aclTagGroup, perm: 5, id: 100}, // users
-		{tag: aclTagGroup, perm: 1, id: 200}, // media
-		{tag: aclTagMask, perm: 7, id: aclUndefinedID},
-		{tag: aclTagOther, perm: 0, id: aclUndefinedID},
+	// The kernel's posix_acl_valid() order with ascending ids.
+	want := []rawEntry{
+		{aclTagUserObj, 7, aclUndefinedID},
+		{aclTagUser, 2, 1001}, {aclTagUser, 4, 1003}, {aclTagUser, 5, 1050},
+		{aclTagGroupObj, 5, aclUndefinedID},
+		{aclTagGroup, 5, 100}, {aclTagGroup, 1, 200},
+		{aclTagMask, 7, aclUndefinedID},
+		{aclTagOther, 0, aclUndefinedID},
 	}
-	for i, w := range wantRaw {
-		if gotRaw[i] != w {
-			t.Errorf("entry[%d] = %+v, want %+v", i, gotRaw[i], w)
+	if len(got) != len(want) {
+		t.Fatalf("entries = %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("entry[%d] = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-
-	// Decode back and verify named/numeric resolution and canonical rwx strings.
-	decoded, err := decodePOSIXACL(raw, revUID, revGID)
+	back, err := decodeACL(raw)
 	if err != nil {
-		t.Fatalf("decodePOSIXACL failed: %v", err)
+		t.Fatal(err)
 	}
-	wantDecoded := []domain.ACLEntry{
-		{Kind: "user", Name: "alice", Perm: "-w-"},
-		{Kind: "user", Name: "carol", Perm: "r--"},
-		{Kind: "user", Name: "1050", Perm: "r-x"},
-		{Kind: "group", Name: "users", Perm: "r-x"},
-		{Kind: "group", Name: "media", Perm: "--x"},
-	}
-	if len(decoded) != len(wantDecoded) {
-		t.Fatalf("len(decoded) = %d, want %d: %+v", len(decoded), len(wantDecoded), decoded)
-	}
-	for i, w := range wantDecoded {
-		if decoded[i] != w {
-			t.Errorf("decoded[%d] = %+v, want %+v", i, decoded[i], w)
-		}
+	sortNamed(in.named)
+	if !back.equal(&in) {
+		t.Fatalf("round trip changed the list: %+v", back)
 	}
 }
 
 func TestPOSIXACLMinimalOmitsMask(t *testing.T) {
 	t.Parallel()
-
-	raw, err := encodePOSIXACL(0o0755, nil, nil, nil)
-	if err != nil {
-		t.Fatalf("encodePOSIXACL minimal failed: %v", err)
-	}
-	// Minimal ACL has exactly 3 entries: USER_OBJ, GROUP_OBJ, OTHER (no MASK).
+	raw := encodeACL(aclList{userObj: 7, groupObj: 5, other: 5})
 	if len(raw) != 4+3*8 {
 		t.Fatalf("minimal encoded length = %d, want %d", len(raw), 4+3*8)
 	}
-	tags := []uint16{
-		binary.LittleEndian.Uint16(raw[4:6]),
-		binary.LittleEndian.Uint16(raw[12:14]),
-		binary.LittleEndian.Uint16(raw[20:22]),
-	}
-	if tags[0] != aclTagUserObj || tags[1] != aclTagGroupObj || tags[2] != aclTagOther {
-		t.Errorf("unexpected minimal tags: %v", tags)
-	}
+}
 
-	decoded, err := decodePOSIXACL(raw, nil, nil)
-	if err != nil {
-		t.Fatalf("decodePOSIXACL minimal failed: %v", err)
+// The mask read back is kept apart from the owning group: a folder at
+// 0750 with bob:rwx reports group r-x and mask rwx, and re-saving that
+// changes nothing.
+func TestDesiredKeepsTheOwningGroupApartFromTheMask(t *testing.T) {
+	t.Parallel()
+	bob := []aclNamed{{tag: aclTagUser, id: 1002, perm: 7}}
+	cur := permState{uid: 1000, gid: 100, mode: 0o750, access: &aclList{userObj: 7, groupObj: 5, other: 0, named: bob, mask: 7, hasMask: true}}
+	mode := uint32(0o750)
+	same := append([]aclNamed(nil), bob...)
+	plan := permPlan{mode: &mode, named: &same}
+	if next := plan.desired(cur, true); !next.equal(cur) {
+		t.Fatalf("re-saving what was read changes the folder: %+v -> %+v", cur, next)
 	}
-	if len(decoded) != 0 {
-		t.Errorf("expected 0 named entries in minimal ACL, got %+v", decoded)
+	none := []aclNamed{}
+	plan.named = &none
+	next := plan.desired(cur, true)
+	if next.access != nil || next.mode != 0o750 {
+		t.Fatalf("removing bob must leave group r-x and no ACL, got mode %04o acl %+v", next.mode, next.access)
+	}
+	if next.diskMode() != 0o750 {
+		t.Fatalf("disk mode = %04o, want 0750", next.diskMode())
 	}
 }
 
-func TestPOSIXACLMaskUnionCalculation(t *testing.T) {
+func TestDesiredNarrowedMaskIsKeptUntilSomethingItCoversChanges(t *testing.T) {
 	t.Parallel()
-
-	// mode 00700 => group=0, user alice=r--(4), group staff=--x(1) => mask must be r-x (5).
-	raw, err := encodePOSIXACL(0o0700, []domain.ACLEntry{
-		{Kind: "user", Name: "alice", Perm: "r"},
-		{Kind: "group", Name: "staff", Perm: "x"},
-	}, map[string]int{"alice": 1001}, map[string]int{"staff": 50})
-	if err != nil {
-		t.Fatalf("encodePOSIXACL failed: %v", err)
+	alice := []aclNamed{{tag: aclTagUser, id: 1001, perm: 7}}
+	cur := permState{mode: 0o770, access: &aclList{userObj: 7, groupObj: 7, named: alice, mask: 5, hasMask: true}}
+	mode := uint32(0o770)
+	same := append([]aclNamed(nil), alice...)
+	if next := (permPlan{mode: &mode, named: &same}).desired(cur, true); next.access.mask != 5 {
+		t.Fatalf("unchanged entries must keep the narrowed mask, got %o", next.access.mask)
 	}
-
-	foundMask := false
-	for off := 4; off+8 <= len(raw); off += 8 {
-		tag := binary.LittleEndian.Uint16(raw[off : off+2])
-		perm := binary.LittleEndian.Uint16(raw[off+2 : off+4])
-		if tag == aclTagMask {
-			foundMask = true
-			if perm != 5 {
-				t.Fatalf("mask perm = %d, want 5 (r-x)", perm)
-			}
-		}
-	}
-	if !foundMask {
-		t.Fatal("expected ACL_MASK entry in extended ACL")
+	more := append(append([]aclNamed(nil), alice...), aclNamed{tag: aclTagUser, id: 1002, perm: 4})
+	if next := (permPlan{mode: &mode, named: &more}).desired(cur, true); next.access.mask != 7 {
+		t.Fatalf("a new entry recomputes the mask as setfacl does, got %o", next.access.mask)
 	}
 }
 
-func TestPOSIXACLValidationErrors(t *testing.T) {
+func TestDesiredOnFilesNeverAddsExecuteOrSetIDBits(t *testing.T) {
 	t.Parallel()
+	mode := uint32(0o2775)
+	named := []aclNamed{{tag: aclTagUser, id: 1002, perm: 7}}
+	plan := permPlan{mode: &mode, named: &named}
+	photo := plan.desired(permState{mode: 0o644}, false)
+	if photo.mode != 0o664 {
+		t.Fatalf("a 0644 file under 2775 became %04o, want 0664", photo.mode)
+	}
+	if photo.access.named[0].perm != 6 || photo.access.mask != 6 {
+		t.Fatalf("a named rwx entry on a file with no execute bit must be rw-, got %+v", photo.access)
+	}
+	script := plan.desired(permState{mode: 0o700}, false)
+	if script.mode != 0o764 {
+		t.Fatalf("an executable 0700 file under 2775 became %04o, want 0764 (x only where it was)", script.mode)
+	}
+	dir := plan.desired(permState{mode: 0o755}, true)
+	if dir.mode != 0o2775 {
+		t.Fatalf("a folder inside gets the folder mode, got %04o", dir.mode)
+	}
+	uid := uint32(1001)
+	chowned := permPlan{uid: &uid}.desired(permState{uid: 1000, mode: 0o4755}, false)
+	if chowned.mode != 0o755 {
+		t.Fatalf("a set-user-ID file changing owner must lose the bit, got %04o", chowned.mode)
+	}
+}
 
-	uids := map[string]int{"alice": 1001}
-	gids := map[string]int{"users": 100}
-
-	encodeCases := []struct {
-		name    string
+func TestResolveNamedAcceptsOnlyExistingNumericIDs(t *testing.T) {
+	t.Parallel()
+	names := idNames{uidByName: map[string]int{"alice": 1001}, gidByName: map[string]int{"users": 100}}
+	existing := &aclList{named: []aclNamed{{tag: aclTagUser, id: 1050, perm: 5}}}
+	if _, err := names.resolveNamed([]domain.ACLEntry{{Kind: "user", Name: "1050", Perm: "r-x"}}, existing); err != nil {
+		t.Fatalf("an entry the folder already has for a gone account must be kept: %v", err)
+	}
+	for _, tc := range []struct {
 		entries []domain.ACLEntry
-		wantErr string
+		want    string
 	}{
-		{
-			name:    "unknown user",
-			entries: []domain.ACLEntry{{Kind: "user", Name: "ghost", Perm: "rx"}},
-			wantErr: "unknown ACL user",
-		},
-		{
-			name:    "unknown group",
-			entries: []domain.ACLEntry{{Kind: "group", Name: "ghostgrp", Perm: "rx"}},
-			wantErr: "unknown ACL group",
-		},
-		{
-			name:    "negative numeric uid",
-			entries: []domain.ACLEntry{{Kind: "user", Name: "-1", Perm: "r"}},
-			wantErr: "unknown ACL user",
-		},
-		{
-			name: "duplicate user via name and numeric id",
-			entries: []domain.ACLEntry{
-				{Kind: "user", Name: "alice", Perm: "rwx"},
-				{Kind: "user", Name: "1001", Perm: "rx"},
-			},
-			wantErr: "duplicate ACL entry",
-		},
-		{
-			name: "duplicate group",
-			entries: []domain.ACLEntry{
-				{Kind: "group", Name: "users", Perm: "rx"},
-				{Kind: "group", Name: "users", Perm: "rwx"},
-			},
-			wantErr: "duplicate ACL entry",
-		},
-		{
-			name:    "invalid kind",
-			entries: []domain.ACLEntry{{Kind: "other", Name: "alice", Perm: "r"}},
-			wantErr: "invalid ACL kind",
-		},
-		{
-			name:    "invalid permission characters",
-			entries: []domain.ACLEntry{{Kind: "user", Name: "alice", Perm: "rwz"}},
-			wantErr: "invalid ACL permission",
-		},
+		{[]domain.ACLEntry{{Kind: "user", Name: "ghost", Perm: "rx"}}, "unknown ACL user"},
+		{[]domain.ACLEntry{{Kind: "group", Name: "ghostgrp", Perm: "rx"}}, "unknown ACL group"},
+		{[]domain.ACLEntry{{Kind: "user", Name: "4242", Perm: "r"}}, "unknown ACL user"},
+		{[]domain.ACLEntry{{Kind: "user", Name: "alice", Perm: "rwx"}, {Kind: "user", Name: "1001", Perm: "rx"}}, "unknown ACL user"},
+		{[]domain.ACLEntry{{Kind: "group", Name: "users", Perm: "rx"}, {Kind: "group", Name: "users", Perm: "rwx"}}, "duplicate ACL entry"},
+		{[]domain.ACLEntry{{Kind: "user", Name: "alice", Perm: "rwz"}}, "invalid permission"},
+	} {
+		if _, err := names.resolveNamed(tc.entries, existing); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: expected error containing %q, got %v", tc.entries, tc.want, err)
+		}
 	}
-
-	for _, tc := range encodeCases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := encodePOSIXACL(0o0755, tc.entries, uids, gids)
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("expected error containing %q, got %v", tc.wantErr, err)
-			}
-		})
+	if _, err := resolveID("owner", "1000", map[string]int{}, 1000); err != nil {
+		t.Fatalf("an owner shown as a bare number (no passwd entry) must be accepted unchanged: %v", err)
 	}
+	if _, err := resolveID("owner", "1234", map[string]int{}, 1000); err == nil {
+		t.Fatal("a typed number that is not the current owner must be refused")
+	}
+}
 
-	t.Run("decode rejects malformed buffers", func(t *testing.T) {
-		if _, err := decodePOSIXACL([]byte{2, 0}, nil, nil); err == nil {
-			t.Error("expected error for short buffer")
-		}
-		badVer := make([]byte, 4)
-		binary.LittleEndian.PutUint32(badVer, 1)
-		if _, err := decodePOSIXACL(badVer, nil, nil); err == nil {
-			t.Error("expected error for unsupported version")
-		}
-		badLen := make([]byte, 7)
-		binary.LittleEndian.PutUint32(badLen, 2)
-		if _, err := decodePOSIXACL(badLen, nil, nil); err == nil {
-			t.Error("expected error for misaligned length")
-		}
-		badTag := make([]byte, 12)
-		binary.LittleEndian.PutUint32(badTag[0:4], 2)
-		binary.LittleEndian.PutUint16(badTag[4:6], 0x99)
-		if _, err := decodePOSIXACL(badTag, nil, nil); err == nil {
-			t.Error("expected error for unknown tag")
-		}
-	})
+func TestDecodeACLRejectsMalformedBuffers(t *testing.T) {
+	t.Parallel()
+	if _, err := decodeACL([]byte{2, 0}); err == nil {
+		t.Error("expected error for short buffer")
+	}
+	badVer := make([]byte, 4)
+	binary.LittleEndian.PutUint32(badVer, 1)
+	if _, err := decodeACL(badVer); err == nil {
+		t.Error("expected error for unsupported version")
+	}
+	badLen := make([]byte, 7)
+	binary.LittleEndian.PutUint32(badLen, 2)
+	if _, err := decodeACL(badLen); err == nil {
+		t.Error("expected error for misaligned length")
+	}
+	badTag := make([]byte, 12)
+	binary.LittleEndian.PutUint32(badTag[0:4], 2)
+	binary.LittleEndian.PutUint16(badTag[4:6], 0x99)
+	if _, err := decodeACL(badTag); err == nil {
+		t.Error("expected error for unknown tag")
+	}
 }
