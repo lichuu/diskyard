@@ -28,11 +28,28 @@ api() {
     curl -sS --fail-with-body -X "$m" -H "Authorization: Bearer $KEY" "$B$p"
   fi
 }
-# plan JSON: plans a storage operation, confirms it and runs it.
-plan() {
-  local p
+# start_plan JSON: plans a storage operation, confirms it and prints the id
+# of the operation it started on the server.
+start_plan() {
+  local p r
   p=$(api POST /api/v1/storage/plan "$1") || { echo "$p"; return 1; }
-  api POST /api/v1/storage/execute "$(echo "$p" | jq '{planId, confirmPhrase}')"
+  r=$(api POST /api/v1/storage/execute "$(echo "$p" | jq '{planId, confirmPhrase}')") || { echo "$r"; return 1; }
+  echo "$r" | jq -re '.operation | select(.status == "running") | .id'
+}
+# op ID [JQ]: the storage operation, or JQ applied to it.
+op() { api GET "/api/v1/storage/operations/$1" | jq -e "${2:-.}"; }
+# plan JSON: plans a storage operation, confirms it and waits for it to end;
+# prints its result and output, fails unless it ended ok.
+plan() {
+  local id st="" i
+  id=$(start_plan "$1") || { echo "$id"; return 1; }
+  for i in $(seq 3600); do
+    st=$(op "$id" -r .status) || return 1
+    [ "$st" = running ] || break
+    sleep 1
+  done
+  op "$id" -r '"\(.status): \(.result // "")\n\(.log // "")"'
+  [ "$st" = ok ]
 }
 # dev N: the device path of the Nth extra disk.
 dev() { lsblk -dno PATH,SERIAL | awk -v s="DYTRIAL$1" '$2 == s { print $1 }'; }
@@ -82,7 +99,7 @@ blank() {
     [ -z "$out" ] || { echo "$d still has signatures where its first partition was:"; echo "$out" | head -4; return 1; }
   done
 }
-export -f api plan dev wait_for smb del_share run_job blank
+export -f api start_plan op plan dev wait_for smb del_share run_job blank
 
 section "install"
 export DEBIAN_FRONTEND=noninteractive
@@ -403,6 +420,34 @@ check "the array exists" bash -c 'grep -q "^md100 : active raid1" /proc/mdstat'
 check "it is on the Storage page" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"mdadm\" and .name == \"md100\" and (.members | length) == 2)"'
 check "its disks are in use by it and no longer offered" wait_for 10 bash -c 'for d in "$D1" "$D2"; do disk "$d" ".available == false and (.inUseBy | test(\"mdadm array md100\"))" >/dev/null || exit 1; done'
 check "the new array is mounted" mountpoint -q /mnt/md100
+check "the finished create is listed with its result" bash -c 'api GET /api/v1/storage/operations | jq -e ".operations[] | select(.pool == \"md100\" and .action == \"create_pool\") | .status == \"ok\" and .finishedAt != null"'
+# Long operations run on the server, outside the request, and the kernel's
+# own work (resync, check) is read back from the kernel. Slowed down so the
+# checks see it running.
+md_speed() { echo "$1" > /sys/block/md100/md/sync_speed_max; }
+md_idle() { test "$(cat /sys/block/md100/md/sync_action)" = idle; }
+export -f md_idle
+md_speed 2000
+if ! md_idle; then
+  check "the Storage page shows the resync with its progress" wait_for 15 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"md100\") | .activity.what == \"resync\" and .activity.percent >= 0"'
+  refuse "a scrub is refused while the array resyncs" api POST /api/v1/storage/plan '{"action":"scrub_pool","kind":"mdadm","pool":"md100"}'
+  check "restart diskyard-web and diskyardd during the resync" systemctl restart diskyardd diskyard-web
+  check "the resync is still shown, read from the kernel" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"md100\") | .activity.what == \"resync\""'
+else
+  note "the resync ended before it could be watched"
+fi
+md_speed system
+check "the resync finishes" wait_for 900 md_idle
+md_speed 2000
+chk=$(start_plan '{"action":"scrub_pool","kind":"mdadm","pool":"md100"}')
+check "a check starts and returns while it runs" test -n "$chk"
+check "the running check is listed with its progress" wait_for 20 op "$chk" '.status == "running" and .progress.percent >= 0'
+refuse "a second check on the same array is refused" api POST /api/v1/storage/plan '{"action":"scrub_pool","kind":"mdadm","pool":"md100"}'
+check "restart diskyardd during the check" systemctl restart diskyardd
+check "the check is still followed after the restart" wait_for 20 op "$chk" '.status == "running" and .progress.percent >= 0'
+check "stopping it ends it as stopped" bash -c 'api POST "/api/v1/storage/operations/$0/stop" | jq -e ".status == \"stopped\""' "$chk"
+check "the kernel stopped checking" wait_for 10 md_idle
+md_speed system
 refuse "a mounted array member cannot be wiped" api POST /api/v1/storage/plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
 check "unmount the array before stopping it" umount /mnt/md100
 check "stop the array" mdadm --stop /dev/md100
