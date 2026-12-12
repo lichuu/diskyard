@@ -602,3 +602,47 @@ func TestRecyclePruneRefusesAShareWithoutARecycleBin(t *testing.T) {
 		t.Fatalf("expected the job to refuse a share without a recycle bin, got %s: %s", fin.Status, fin.Summary)
 	}
 }
+
+// replicationRecorder is the mock host plus a record of which job each
+// replication was run for.
+type replicationRecorder struct {
+	*driver.MockHost
+	mu     sync.Mutex
+	jobIDs []string
+}
+
+func (h *replicationRecorder) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+	h.mu.Lock()
+	h.jobIDs = append(h.jobIDs, jobID)
+	h.mu.Unlock()
+	return h.MockHost.RunReplication(ctx, jobID, sharePath, target, sshHost, logOut)
+}
+
+// Replication removes its own old snapshots and tells them apart by the job's
+// id, so every replication job must hand the host its own.
+func TestReplicationJobsRunUnderTheirOwnID(t *testing.T) {
+	_, st, mock, _ := newTestJobsEnv(t)
+	ctx := context.Background()
+	host := &replicationRecorder{MockHost: mock}
+	eng := jobs.NewEngine(st, host, func(string) {})
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("start engine: %v", err)
+	}
+	t.Cleanup(eng.Stop)
+
+	for id, target := range map[string]string{"repl-one": "tank/copy-one", "repl-two": "tank/copy-two"} {
+		job := domain.Job{ID: id, Name: id, Kind: "repl.send", Enabled: true,
+			Spec: json.RawMessage(fmt.Sprintf(`{"shareName":"media","target":%q}`, target))}
+		if err := st.UpsertJob(ctx, job); err != nil {
+			t.Fatalf("upsert %s: %v", id, err)
+		}
+	}
+	runJobOK(t, eng, st, "repl-one")
+	runJobOK(t, eng, st, "repl-two")
+
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	if strings.Join(host.jobIDs, " ") != "repl-one repl-two" {
+		t.Fatalf("expected each replication to run under its job's id, got %q", host.jobIDs)
+	}
+}

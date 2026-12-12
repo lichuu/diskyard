@@ -62,6 +62,7 @@ type resticRestoreReq struct {
 	Password string                      `json:"password"`
 }
 type replRunReq struct {
+	JobID     string `json:"jobId"`
 	SharePath string `json:"sharePath"`
 	Target    string `json:"target"`
 	SSHHost   string `json:"sshHost,omitempty"`
@@ -200,7 +201,7 @@ func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	sum, err := s.Host.RunReplication(r.Context(), req.SharePath, req.Target, req.SSHHost, &buf)
+	sum, err := s.Host.RunReplication(r.Context(), req.JobID, req.SharePath, req.Target, req.SSHHost, &buf)
 	writeRPCResp(w, runSummaryResp{Summary: sum, Log: buf.String()}, err)
 }
 
@@ -325,9 +326,9 @@ func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequ
 	return out.Summary, nil
 }
 
-func (c *Client) RunReplication(ctx context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+func (c *Client) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.call(ctx, "/rpc/replication/run", replRunReq{SharePath: sharePath, Target: target, SSHHost: sshHost}, &out); err != nil {
+	if err := c.call(ctx, "/rpc/replication/run", replRunReq{JobID: jobID, SharePath: sharePath, Target: target, SSHHost: sshHost}, &out); err != nil {
 		return "", err
 	}
 	if logOut != nil && out.Log != "" {

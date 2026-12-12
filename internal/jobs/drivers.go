@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"strings"
 	"time"
 
 	"diskyard/internal/domain"
@@ -35,10 +34,9 @@ func (d *snapshotDriver) Kind() string { return "snap.create" }
 //	<prefix>-<job id>-<UTC time>     e.g. auto-3f9a1c2b4d5e6f70-20261211-020000
 //
 // Retention looks at nothing else. Snapshots taken by hand, replication's
-// repl-* snapshots (the next incremental send needs them) and the snapshots of
-// another job on the same share, even one with the same prefix, are never
-// counted and never deleted.
-const snapTimeLayout = "20060102-150405"
+// repl-* snapshots (the next incremental send needs one, and replication
+// removes the rest itself) and the snapshots of another job on the same share,
+// even one with the same prefix, are never counted and never deleted.
 
 var snapPrefixRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 
@@ -47,17 +45,6 @@ func jobSnapshotStem(prefix, jobID string) string {
 		prefix = "auto"
 	}
 	return prefix + "-" + jobID + "-"
-}
-
-// ownsSnapshot reports whether name is stem followed by a timestamp and
-// nothing more.
-func ownsSnapshot(stem, name string) bool {
-	stamp, ok := strings.CutPrefix(name, stem)
-	if !ok {
-		return false
-	}
-	_, err := time.Parse(snapTimeLayout, stamp)
-	return err == nil
 }
 
 func (d *snapshotDriver) Validate(spec json.RawMessage) error {
@@ -87,7 +74,7 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
 	}
 	stem := jobSnapshotStem(s.Prefix, jobID)
-	snap, err := d.host.CreateSnapshot(ctx, sh.Name, sh.Path, stem+time.Now().UTC().Format(snapTimeLayout))
+	snap, err := d.host.CreateSnapshot(ctx, sh.Name, sh.Path, stem+time.Now().UTC().Format(domain.SnapTimeLayout))
 	if err != nil {
 		return "", err
 	}
@@ -100,7 +87,7 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 		}
 		kept := 0
 		for _, old := range list {
-			if !ownsSnapshot(stem, old.Name) {
+			if !domain.OwnsSnapshot(stem, old.Name) {
 				continue
 			}
 			if kept < s.KeepCount {
@@ -231,7 +218,7 @@ func (d *replicationDriver) Validate(spec json.RawMessage) error {
 	return nil
 }
 
-func (d *replicationDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *replicationDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	var s replSendSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
@@ -240,5 +227,5 @@ func (d *replicationDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	if err != nil {
 		return "", fmt.Errorf("share %q: %w", s.ShareName, err)
 	}
-	return d.host.RunReplication(ctx, sh.Path, s.Target, s.SSHHost, logOut)
+	return d.host.RunReplication(ctx, jobID, sh.Path, s.Target, s.SSHHost, logOut)
 }

@@ -1222,15 +1222,85 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 
 // --- Phase 2: Snapshot Replication ---
 
-func parseZFSSnapshotNames(out string) []string {
-	var names []string
+// A replication job owns exactly the snapshots it named itself:
+//
+//	repl-<job id>-<UTC time>     e.g. repl-3f9a1c2b4d5e6f70-20261211-020000
+//
+// It removes no others: not a snapshot taken by hand or by a snapshot job,
+// not those of another replication job on the same dataset, and not the
+// repl-<UTC time> snapshots of versions that did not name the job.
+func replSnapshotStem(jobID string) string { return "repl-" + jobID + "-" }
+
+// zfsSnapshot is one snapshot of a dataset. A snapshot keeps its guid when it
+// is received, so equal guids mean the same snapshot on both sides.
+type zfsSnapshot struct{ name, guid string }
+
+// zfsOn runs zfs here, or over ssh on sshHost when one is given.
+func zfsOn(ctx context.Context, sshHost string, args ...string) (string, string, int, error) {
+	if sshHost != "" {
+		return runTool(ctx, "ssh", append([]string{"-o", "BatchMode=yes", "--", sshHost, "zfs"}, args...), "")
+	}
+	return runTool(ctx, "zfs", args, "")
+}
+
+// listZFSSnapshots returns a dataset's own snapshots, oldest first. It
+// reports false when the dataset can't be listed: it does not exist, or its
+// host does not answer.
+func listZFSSnapshots(ctx context.Context, sshHost, ds string) ([]zfsSnapshot, bool) {
+	// createtxg, not creation: creation has one-second resolution.
+	out, _, code, err := zfsOn(ctx, sshHost, "list", "-H", "-t", "snapshot", "-d", "1", "-o", "name,guid", "-s", "createtxg", ds)
+	if err != nil || code != 0 {
+		return nil, false
+	}
+	return parseZFSSnapshotGUIDs(out), true
+}
+
+// parseZFSSnapshotGUIDs reads `zfs list -H -t snapshot -o name,guid`.
+func parseZFSSnapshotGUIDs(out string) []zfsSnapshot {
+	var snaps []zfsSnapshot
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		line = strings.TrimSpace(line)
-		if _, snap, ok := strings.Cut(line, "@"); ok && snap != "" {
-			names = append(names, snap)
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		if _, snap, ok := strings.Cut(f[0], "@"); ok && snap != "" {
+			snaps = append(snaps, zfsSnapshot{name: snap, guid: f[1]})
 		}
 	}
+	return snaps
+}
+
+func zfsSnapshotNames(snaps []zfsSnapshot) []string {
+	names := make([]string, 0, len(snaps))
+	for _, s := range snaps {
+		names = append(names, s.name)
+	}
 	return names
+}
+
+func zfsSnapshotGUID(snaps []zfsSnapshot, name string) string {
+	for _, s := range snaps {
+		if s.name == name {
+			return s.guid
+		}
+	}
+	return ""
+}
+
+// pruneReplSnapshots removes, on one side, the snapshots named with stem
+// other than keep. One that can't be removed is logged and left for the next
+// run, which looks again.
+func pruneReplSnapshots(ctx context.Context, sshHost, ds, stem, keep string, snaps []zfsSnapshot, logOut io.Writer) {
+	for _, s := range snaps {
+		if s.name == keep || !domain.OwnsSnapshot(stem, s.name) {
+			continue
+		}
+		if _, stderr, code, err := zfsOn(ctx, sshHost, "destroy", ds+"@"+s.name); err != nil || code != 0 {
+			_, _ = fmt.Fprintf(logOut, "Could not remove old replication snapshot %s@%s: %s %v\n", ds, s.name, strings.TrimSpace(stderr), err)
+			continue
+		}
+		_, _ = fmt.Fprintf(logOut, "Removed old replication snapshot %s@%s\n", ds, s.name)
+	}
 }
 
 // findLatestCommonSnapshot returns the newest snapshot name (ordered oldest->newest
@@ -1277,7 +1347,13 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+// RunReplication sends the dataset mounted at sharePath to target with zfs
+// send and receive: everything on the first run, and after that only what
+// changed since the newest snapshot both sides have. Each run takes a new
+// snapshot for the job (see replSnapshotStem) and, once that is on the copy,
+// removes the job's older ones on both sides. A run that fails removes
+// nothing, so the next one still finds the snapshot both sides share.
+func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
 	if err := ValidateZFSDataset(target); err != nil {
 		return "", err
 	}
@@ -1296,24 +1372,22 @@ func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHo
 	if err := ValidateZFSDataset(ds); err != nil {
 		return "", err
 	}
-	snapName := "repl-" + time.Now().UTC().Format("20060102-150405")
+	if jobID == "" {
+		return "", errors.New("replication needs the id of its job to name its snapshots")
+	}
+	stem := replSnapshotStem(jobID)
+	snapName := stem + time.Now().UTC().Format(domain.SnapTimeLayout)
 	if _, err := h.CreateSnapshot(ctx, filepath.Base(sharePath), sharePath, snapName); err != nil {
 		return "", err
 	}
 	_, _ = fmt.Fprintf(logOut, "Created snapshot %s@%s for replication to %s\n", ds, snapName, target)
 
 	// Discover latest common snapshot on local + destination for incremental send.
-	localOut, _, localCode, _ := runTool(ctx, "zfs", []string{"list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", "-s", "creation", ds}, "")
-	var remoteOut string
-	var remoteCode int
-	if sshHost != "" {
-		remoteOut, _, remoteCode, _ = runTool(ctx, "ssh", []string{"-o", "BatchMode=yes", "--", sshHost, "zfs", "list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", "-s", "creation", target}, "")
-	} else {
-		remoteOut, _, remoteCode, _ = runTool(ctx, "zfs", []string{"list", "-H", "-t", "snapshot", "-d", "1", "-o", "name", "-s", "creation", target}, "")
-	}
+	localSnaps, localOK := listZFSSnapshots(ctx, "", ds)
+	remoteSnaps, remoteOK := listZFSSnapshots(ctx, sshHost, target)
 	baseSnap := ""
-	if localCode == 0 && remoteCode == 0 {
-		baseSnap = findLatestCommonSnapshot(parseZFSSnapshotNames(localOut), parseZFSSnapshotNames(remoteOut), snapName)
+	if localOK && remoteOK {
+		baseSnap = findLatestCommonSnapshot(zfsSnapshotNames(localSnaps), zfsSnapshotNames(remoteSnaps), snapName)
 	}
 
 	zfsBin := findTool("zfs")
@@ -1372,6 +1446,20 @@ func (h *LinuxHost) RunReplication(ctx context.Context, sharePath, target, sshHo
 	}
 	if sendErr != nil {
 		return "", fmt.Errorf("zfs send: %w: %s", sendErr, sendTail.String())
+	}
+
+	// The new snapshot is what the next run starts from, so the job's older
+	// ones can go, but only once the new one is seen on the copy: until then
+	// the previous one is the only snapshot both sides share.
+	localSnaps, localOK = listZFSSnapshots(ctx, "", ds)
+	remoteSnaps, remoteOK = listZFSSnapshots(ctx, sshHost, target)
+	if !localOK || !remoteOK {
+		_, _ = fmt.Fprintf(logOut, "Could not list the snapshots of %s and %s after the run; keeping the older replication snapshots until the next run\n", ds, target)
+	} else if guid := zfsSnapshotGUID(localSnaps, snapName); guid == "" || guid != zfsSnapshotGUID(remoteSnaps, snapName) {
+		return "", fmt.Errorf("zfs receive reported no error, but %s@%s is not on %s; the older replication snapshots were kept", ds, snapName, target)
+	} else {
+		pruneReplSnapshots(ctx, "", ds, stem, snapName, localSnaps, logOut)
+		pruneReplSnapshots(ctx, sshHost, target, stem, snapName, remoteSnaps, logOut)
 	}
 	if baseSnap != "" {
 		return fmt.Sprintf("Replicated incrementally %s@%s..%s -> %s", ds, baseSnap, snapName, target), nil

@@ -181,7 +181,7 @@ func (m *MockHost) RestoreBackup(_ context.Context, req domain.BackupRestoreRequ
 	return "Restored snapshot " + req.SnapshotID + " into " + dest, nil
 }
 
-func (m *MockHost) RunReplication(_ context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
+func (m *MockHost) RunReplication(_ context.Context, _, sharePath, target, sshHost string, logOut io.Writer) (string, error) {
 	dest := target
 	if sshHost != "" {
 		dest = sshHost + ":" + target

@@ -57,7 +57,8 @@ type Host interface {
 	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, password string, logOut io.Writer) (string, error)
 
 	// Phase 2: Snapshot Replication (ZFS / Btrfs send|recv)
-	RunReplication(ctx context.Context, sharePath, target, sshHost string, logOut io.Writer) (string, error)
+	// jobID names the job's own repl-<jobID>-<time> snapshots, the only ones it removes.
+	RunReplication(ctx context.Context, jobID, sharePath, target, sshHost string, logOut io.Writer) (string, error)
 
 	// Phase 3: Remote Mounts (SMB / NFS from other servers)
 	MountRemote(ctx context.Context, m domain.RemoteMount, password string) error

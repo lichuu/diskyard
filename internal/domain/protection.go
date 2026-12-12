@@ -5,12 +5,29 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
 	SnapNameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$`)
 	RemoteNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 )
+
+// SnapTimeLayout is the time, in UTC, at the end of the name of every snapshot
+// a job takes.
+const SnapTimeLayout = "20060102-150405"
+
+// OwnsSnapshot reports whether name is stem followed by a time in
+// SnapTimeLayout and nothing more. A job owns the snapshots named with its
+// own stem, which carries its id, and removes no others.
+func OwnsSnapshot(stem, name string) bool {
+	stamp, ok := strings.CutPrefix(name, stem)
+	if !ok {
+		return false
+	}
+	_, err := time.Parse(SnapTimeLayout, stamp)
+	return err == nil
+}
 
 // Snapshot represents one ZFS or Btrfs snapshot of a share folder.
 type Snapshot struct {
