@@ -412,9 +412,24 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 		actor = "system"
 	}
 
-	curCfg, err := s.GetConfig(ctx)
+	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return ImportBundleSummary{}, err
+	}
+	defer tx.Rollback()
+
+	curCfg, err := s.getConfig(ctx, tx)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
+	mark, err := s.ensureSharesMigrationSafe(ctx, tx, curCfg, host)
+	if err != nil {
+		return ImportBundleSummary{}, err
+	}
+	if mark {
+		if err := markSharesInitialized(ctx, tx); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("mark shares initialized: %w", err)
+		}
 	}
 	cfg := bundle.Config
 	cfg.SambaMain = curCfg.SambaMain
@@ -430,12 +445,6 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 	if err != nil {
 		return ImportBundleSummary{}, err
 	}
-
-	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
-	if err != nil {
-		return ImportBundleSummary{}, err
-	}
-	defer tx.Rollback()
 
 	before, err := listShares(ctx, tx)
 	if err != nil {
@@ -626,7 +635,7 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 	}
 
 	if err := tx.Commit(); err != nil {
-		_, repairErr := s.ApplyShares(context.WithoutCancel(ctx), host)
+		_, repairErr := s.ApplyShares(WithAllowUnmigratedOverwrite(context.WithoutCancel(ctx)), host)
 		return ImportBundleSummary{}, errors.Join(err, repairErr)
 	}
 

@@ -247,9 +247,13 @@ func (s *Store) nextShareRevTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 // --- Unified Config ---
 
 func (s *Store) GetConfig(ctx context.Context) (domain.SystemConfig, error) {
+	return s.getConfig(ctx, s.db)
+}
+
+func (s *Store) getConfig(ctx context.Context, q sqlQueryRower) (domain.SystemConfig, error) {
 	cfg := domain.DefaultConfig()
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = 'system'`).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = 'system'`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return cfg, nil
 	}
@@ -263,8 +267,9 @@ func (s *Store) GetConfig(ctx context.Context) (domain.SystemConfig, error) {
 		cfg.ShareRoots = domain.DefaultConfig().ShareRoots
 	}
 	if cfg.OIDC != nil && s.box != nil {
-		has, _ := s.HasSecret(ctx, "oidc_client_secret")
-		cfg.OIDC.HasSecret = has
+		var exists int
+		err := q.QueryRowContext(ctx, `SELECT 1 FROM secrets WHERE name = ?`, "oidc_client_secret").Scan(&exists)
+		cfg.OIDC.HasSecret = err == nil
 	}
 	return cfg, nil
 }

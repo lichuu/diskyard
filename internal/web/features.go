@@ -597,6 +597,9 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		}
 		names, err := s.Store.ImportShares(ctx, s.Host, in.Body.Names)
 		if err != nil {
+			if errors.Is(err, store.ErrMigrationRequired) {
+				return nil, huma.Error409Conflict(err.Error())
+			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "share.import", "", "ok", "")

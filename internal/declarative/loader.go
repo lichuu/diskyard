@@ -314,6 +314,18 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		return summary, err
 	}
 
+	// Refuse to replace unmigrated host shares before mutating config or shares,
+	// unless prune: true explicitly declares this file as the whole truth.
+	shareCtx := ctx
+	if decl.Prune {
+		shareCtx = store.WithAllowUnmigratedOverwrite(ctx)
+	} else if err := st.EnsureSharesMigrationSafe(ctx, host); err != nil {
+		if errors.Is(err, store.ErrMigrationRequired) {
+			return summary, fmt.Errorf("refusing to replace the host's shares: %w; or set \"prune\": true to make this file replace them", err)
+		}
+		return summary, err
+	}
+
 	// 1. Reconcile unified system config and enforce Declarative = true lock.
 	if !reflect.DeepEqual(curCfg, nextCfg) {
 		if err := st.SaveConfig(ctx, nextCfg); err != nil {
@@ -339,7 +351,7 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		declaredShares[key] = true
 		cur, exists := existingByName[key]
 		if !exists {
-			_, res, err := st.SaveShare(ctx, host, want, true)
+			_, res, err := st.SaveShare(shareCtx, host, want, true)
 			if err != nil {
 				return summary, fmt.Errorf("create share %q: %w", want.Name, err)
 			}
@@ -355,7 +367,7 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		want.ID = cur.ID
 		want.Name = cur.Name
 		want.Revision = cur.Revision
-		_, res, err := st.SaveShare(ctx, host, want, false)
+		_, res, err := st.SaveShare(shareCtx, host, want, false)
 		if err != nil {
 			return summary, fmt.Errorf("update share %q: %w", want.Name, err)
 		}
@@ -369,7 +381,7 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 			if declaredShares[strings.ToLower(cur.Name)] {
 				continue
 			}
-			res, err := st.DeleteShare(ctx, host, cur)
+			res, err := st.DeleteShare(shareCtx, host, cur)
 			if err != nil {
 				return summary, fmt.Errorf("prune share %q: %w", cur.Name, err)
 			}
@@ -380,7 +392,7 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 	}
 
 	if !shareMutated {
-		res, err := st.ApplyShares(ctx, host)
+		res, err := st.ApplyShares(shareCtx, host)
 		if err != nil {
 			return summary, fmt.Errorf("apply shares to host: %w", err)
 		}

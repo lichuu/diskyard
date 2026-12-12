@@ -247,6 +247,7 @@ func TestConfigBundleExportAndImportRoundTrip(t *testing.T) {
 		t.Fatalf("open dst store: %v", err)
 	}
 	defer st2.Close()
+	dstHost := driver.NewMock()
 
 	// Seed an existing secret on dst that must survive config import untouched.
 	if err := st2.PutSecret(ctx, "existing_dst_secret", []byte("keep-me")); err != nil {
@@ -257,7 +258,14 @@ func TestConfigBundleExportAndImportRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("unmarshal bundle: %v", err)
 	}
-	summary, err := st2.ImportConfigBundle(ctx, host, decoded, "recovery-admin")
+	// Restoring onto a populated host must not bypass the first-write guard.
+	if _, err := st2.ImportConfigBundle(ctx, host, decoded, "recovery-admin"); !errors.Is(err, store.ErrMigrationRequired) {
+		t.Fatalf("import over existing host shares: got %v, want migration required", err)
+	}
+	if initialized, err := st2.IsSharesInitialized(ctx); err != nil || initialized {
+		t.Fatalf("blocked import changed destination state: initialized=%t, err=%v", initialized, err)
+	}
+	summary, err := st2.ImportConfigBundle(ctx, dstHost, decoded, "recovery-admin")
 	if err != nil {
 		t.Fatalf("ImportConfigBundle: %v", err)
 	}

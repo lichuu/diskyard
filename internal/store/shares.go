@@ -25,15 +25,24 @@ type ShareHost interface {
 // the host. A disconnected client must not unlock the DB during an apply.
 func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*sql.Tx, domain.SystemConfig, []domain.Share) error) (domain.ApplyResult, error) {
 	var empty domain.ApplyResult
-	cfg, err := s.GetConfig(ctx)
-	if err != nil {
-		return empty, err
-	}
 	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return empty, err
 	}
 	defer tx.Rollback()
+	cfg, err := s.getConfig(ctx, tx)
+	if err != nil {
+		return empty, err
+	}
+	mark, err := s.ensureSharesMigrationSafe(ctx, tx, cfg, host)
+	if err != nil {
+		return empty, err
+	}
+	if mark {
+		if err := markSharesInitialized(ctx, tx); err != nil {
+			return empty, fmt.Errorf("mark shares initialized: %w", err)
+		}
+	}
 	before, err := listShares(ctx, tx)
 	if err != nil {
 		return empty, err
@@ -67,7 +76,7 @@ func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*s
 	if err := tx.Commit(); err != nil {
 		// Reacquire the writer lock and use the latest committed state.
 		if change != nil {
-			_, repairErr := s.ApplyShares(context.WithoutCancel(ctx), host)
+			_, repairErr := s.ApplyShares(WithAllowUnmigratedOverwrite(context.WithoutCancel(ctx)), host)
 			err = errors.Join(err, repairErr)
 		}
 		return empty, err

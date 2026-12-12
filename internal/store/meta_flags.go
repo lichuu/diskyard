@@ -19,11 +19,19 @@ const (
 	FlagSharesInitialized = "shares_initialized"
 )
 
+type sqlQueryRower interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // GetMetaFlag reads a string metadata flag from the SQLite config table.
 // Returns "", nil if the flag has not been set.
 func (s *Store) GetMetaFlag(ctx context.Context, key string) (string, error) {
+	return getMetaFlag(ctx, s.db, key)
+}
+
+func getMetaFlag(ctx context.Context, q sqlQueryRower, key string) (string, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = ?`, metaKeyPrefix+key).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT value_json FROM config WHERE key = ?`, metaKeyPrefix+key).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -39,11 +47,15 @@ func (s *Store) GetMetaFlag(ctx context.Context, key string) (string, error) {
 
 // SetMetaFlag stores a string metadata flag in the SQLite config table.
 func (s *Store) SetMetaFlag(ctx context.Context, key, value string) error {
+	return setMetaFlag(ctx, s.db, key, value)
+}
+
+func setMetaFlag(ctx context.Context, exec sqlExecer, key, value string) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
+	_, err = exec.ExecContext(ctx,
 		`INSERT INTO config(key, value_json, revision, updated_at) VALUES(?, ?, 1, ?)
 		 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, revision=revision+1, updated_at=excluded.updated_at`,
 		metaKeyPrefix+key, string(encoded), nowUTC(),
@@ -55,7 +67,11 @@ func (s *Store) SetMetaFlag(ctx context.Context, key, value string) error {
 // initialized with shares (via migration, share creation/import, or a
 // verified clean startup).
 func (s *Store) IsSharesInitialized(ctx context.Context) (bool, error) {
-	val, err := s.GetMetaFlag(ctx, FlagSharesInitialized)
+	return isSharesInitialized(ctx, s.db)
+}
+
+func isSharesInitialized(ctx context.Context, q sqlQueryRower) (bool, error) {
+	val, err := getMetaFlag(ctx, q, FlagSharesInitialized)
 	if err != nil {
 		return false, err
 	}
@@ -63,14 +79,14 @@ func (s *Store) IsSharesInitialized(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	var shareCount int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM shares`).Scan(&shareCount); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM shares`).Scan(&shareCount); err != nil {
 		return false, err
 	}
 	if shareCount > 0 {
 		return true, nil
 	}
 	var seq int64
-	err = s.db.QueryRowContext(ctx, `SELECT revision FROM config WHERE key = 'share_seq'`).Scan(&seq)
+	err = q.QueryRowContext(ctx, `SELECT revision FROM config WHERE key = 'share_seq'`).Scan(&seq)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
@@ -80,7 +96,11 @@ func (s *Store) IsSharesInitialized(ctx context.Context) (bool, error) {
 // MarkSharesInitialized records that share state in this database is
 // initialized and safe to reconcile against the host.
 func (s *Store) MarkSharesInitialized(ctx context.Context) error {
-	return s.SetMetaFlag(ctx, FlagSharesInitialized, "1")
+	return markSharesInitialized(ctx, s.db)
+}
+
+func markSharesInitialized(ctx context.Context, exec sqlExecer) error {
+	return setMetaFlag(ctx, exec, FlagSharesInitialized, "1")
 }
 
 // UpsertShareDirect validates and upserts a share directly into SQLite without

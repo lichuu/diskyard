@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	DefaultV1Dir        = "/var/lib/diskyard"
-	DefaultV1ConfigPath = "/etc/diskyard/config.json"
+	DefaultV1Dir        = store.DefaultV1Dir
+	DefaultV1ConfigPath = store.DefaultV1ConfigPath
 	DefaultBackupDir    = "/var/lib/diskyard/migration-backup"
 	ManifestFileName    = "manifest.json"
 )
@@ -561,125 +561,6 @@ type v1KeysDoc struct {
 		Role   string `json:"role"`
 		Prefix string `json:"prefix"`
 	} `json:"keys"`
-}
-
-// HasExistingHostShares inspects managed Samba/NFS config files and optional
-// V1 state/config paths to determine whether a host already has pre-existing
-// share or V1 state that must not be overwritten by an uninitialized V2 DB.
-// On permission errors it fails safe (returns true).
-func HasExistingHostShares(sambaInclude, nfsExports string, v1Paths ...string) (bool, []string) {
-	var found []string
-	if sambaInclude != "" {
-		has, reason := inspectSambaFile(sambaInclude)
-		if has {
-			found = append(found, sambaInclude+" ("+reason+")")
-		}
-	}
-	if nfsExports != "" {
-		has, reason := inspectNFSFile(nfsExports)
-		if has {
-			found = append(found, nfsExports+" ("+reason+")")
-		}
-	}
-	for _, p := range v1Paths {
-		if p == "" {
-			continue
-		}
-		fi, err := os.Stat(p)
-		if err == nil && !fi.IsDir() {
-			if filepath.Base(p) == "state.json" {
-				raw, rerr := os.ReadFile(p)
-				if rerr != nil {
-					found = append(found, p+" (unreadable V1 state file)")
-					continue
-				}
-				var st v1State
-				if json.Unmarshal(raw, &st) != nil {
-					found = append(found, p+" (V1 state file)")
-				} else if len(st.Shares) > 0 {
-					found = append(found, fmt.Sprintf("%s (%d V1 share(s))", p, len(st.Shares)))
-				}
-				continue
-			}
-			found = append(found, p+" (V1 config/state)")
-		} else if err != nil && errors.Is(err, os.ErrPermission) {
-			found = append(found, p+" (permission denied)")
-		}
-	}
-	return len(found) > 0, found
-}
-
-func inspectSambaFile(path string) (bool, string) {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, ""
-	}
-	if err != nil {
-		return true, "unreadable: " + err.Error()
-	}
-	names := parseSambaShareNames(string(raw))
-	if len(names) > 0 {
-		return true, fmt.Sprintf("%d share(s): %s", len(names), strings.Join(names, ", "))
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
-			continue
-		}
-		return true, "non-empty Samba config"
-	}
-	return false, ""
-}
-
-func inspectNFSFile(path string) (bool, string) {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, ""
-	}
-	if err != nil {
-		return true, "unreadable: " + err.Error()
-	}
-	count := countNFSExportLines(string(raw))
-	if count > 0 {
-		return true, fmt.Sprintf("%d NFS export(s)", count)
-	}
-	return false, ""
-}
-
-func parseSambaShareNames(raw string) []string {
-	var names []string
-	seen := make(map[string]bool)
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, "[") || !strings.HasSuffix(trimmed, "]") {
-			continue
-		}
-		name := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
-		if name == "" {
-			continue
-		}
-		lower := strings.ToLower(name)
-		if lower == "global" || lower == "homes" || lower == "printers" {
-			continue
-		}
-		if !seen[lower] {
-			seen[lower] = true
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-func countNFSExportLines(raw string) int {
-	n := 0
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		n++
-	}
-	return n
 }
 
 // AnalyzeV1 inspects a V1 directory (and optional host Samba/NFS config files:
@@ -1494,7 +1375,7 @@ func inspectHostConfigs(sambaInclude, nfsExports string) HostConfigStatus {
 	if sambaInclude != "" {
 		if raw, err := os.ReadFile(sambaInclude); err == nil {
 			st.SambaExists = true
-			st.SambaShareNames = parseSambaShareNames(string(raw))
+			st.SambaShareNames = store.ParseSambaShareNames(string(raw))
 			st.SambaHasShares = len(st.SambaShareNames) > 0
 		} else if !errors.Is(err, os.ErrNotExist) {
 			st.SambaExists = true
@@ -1504,7 +1385,7 @@ func inspectHostConfigs(sambaInclude, nfsExports string) HostConfigStatus {
 	if nfsExports != "" {
 		if raw, err := os.ReadFile(nfsExports); err == nil {
 			st.NFSExists = true
-			st.NFSExportCount = countNFSExportLines(string(raw))
+			st.NFSExportCount = store.CountNFSExportLines(string(raw))
 			st.NFSHasExports = st.NFSExportCount > 0
 		} else if !errors.Is(err, os.ErrNotExist) {
 			st.NFSExists = true

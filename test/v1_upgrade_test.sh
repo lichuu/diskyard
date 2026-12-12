@@ -185,6 +185,31 @@ grep -q '^/srv/photos ' "$NFS_EXP" || fail "the photos NFS export was wiped"
 grep -q "in line with the database" /tmp/web.log && fail "V2 reconciled an uninitialized database over V1's shares"
 echo "✓ V2 started before migration: Samba include, NFS exports and V1 state untouched"
 
+# First login must not make a fresh database authoritative over V1.
+api=http://127.0.0.1:8480/api/v1
+curl -sf -c /tmp/c.txt -H 'Content-Type: application/json' \
+  -d '{"password":"upgrade-admin-pw"}' "$api/auth/setup" >/dev/null
+mkdir -p /srv/new
+expect_blocked() {
+  local code
+  code=$(curl -sS -o /tmp/error.json -w '%{http_code}' -b /tmp/c.txt \
+    -X POST -H 'Content-Type: application/json' "$api/$1" "${@:2}")
+  [[ $code == 409 ]] && grep -q 'diskyard migrate' /tmp/error.json || {
+    cat /tmp/error.json
+    fail "$1 did not return a migration conflict (HTTP $code)"
+  }
+}
+expect_blocked shares -d '{"name":"new","path":"/srv/new","smb":{"enabled":true,"access":"public","browseable":true,"audit":false,"recycleBin":false,"timeMachine":false,"windowsAcls":false},"nfs":{"enabled":false,"clients":[]}}'
+expect_blocked shares/apply
+if /opt/diskyard/diskyard share apply $FLAGS >/tmp/apply.log 2>&1; then
+  fail "local CLI applied unmigrated shares"
+fi
+grep -q 'diskyard migrate' /tmp/apply.log || fail "CLI did not explain how to migrate"
+curl -sf -b /tmp/c.txt "$api/shares" | jq -e '(.shares | length) == 0' >/dev/null || fail "blocked save persisted a share"
+snapshot >/tmp/v1.after-write
+diff -u /tmp/v1.before /tmp/v1.after-write || fail "blocked writes modified V1 files"
+echo "✓ Unmigrated V1 shares survived first login, share creation and API/CLI apply attempts"
+
 # --- 3. Dry run --------------------------------------------------------------
 /opt/diskyard/diskyard migrate --dry-run $FLAGS >/tmp/dry.txt
 cat /tmp/dry.txt
@@ -234,7 +259,7 @@ stop_web
 start_web
 wait_log "shares on the host are in line with the database"
 curl -sf -c /tmp/c.txt -H 'Content-Type: application/json' \
-  -d '{"password":"upgrade-admin-pw"}' http://127.0.0.1:8480/api/v1/auth/setup >/dev/null
+  -d '{"password":"upgrade-admin-pw"}' http://127.0.0.1:8480/api/v1/auth/login >/dev/null
 curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/shares | jq -e '
   (.shares | length == 1) and .shares[0].name == "photos" and .shares[0].path == "/srv/photos"
   and .shares[0].smb.enabled and .shares[0].smb.access == "private" and .shares[0].smb.users.alice == "rw"

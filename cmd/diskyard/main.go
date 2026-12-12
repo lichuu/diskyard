@@ -28,7 +28,6 @@ import (
 	"diskyard/internal/jobs"
 	"diskyard/internal/mcp"
 	"diskyard/internal/metrics"
-	"diskyard/internal/migrate"
 	"diskyard/internal/store"
 	"diskyard/internal/web"
 
@@ -369,26 +368,16 @@ func reconcileRemoteMount(ctx context.Context, st *store.Store, host driver.Host
 // stops.
 func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost) {
 	keepTrying(ctx, func(attempt int, retryIn time.Duration) bool {
-		blocked, reason, err := firstStartupBlocked(ctx, st, host)
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("warn: cannot tell yet whether the host's shares are safe to replace (attempt %d): %v; trying again in %s", attempt, err, retryIn)
-			}
-			return false
-		}
-		if blocked {
-			log.Printf("warn: not touching the host's shares: the database has never held shares, but %s. Run 'diskyard migrate --dry-run' then 'diskyard migrate --apply' to bring them in (or import them), then restart diskyard-web", reason)
-			return true
-		}
 		res, err := st.ApplyShares(ctx, host)
 		if err == nil {
-			if err := st.MarkSharesInitialized(ctx); err != nil {
-				log.Printf("warn: mark shares initialized: %v", err)
-			}
 			log.Printf("shares on the host are in line with the database (attempt %d)", attempt)
 			for _, w := range res.Warnings {
 				log.Printf("warn: applying shares at startup: %s", w)
 			}
+			return true
+		}
+		if errors.Is(err, store.ErrMigrationRequired) {
+			log.Printf("warn: not touching the host's shares: %v, then restart diskyard-web", err)
 			return true
 		}
 		if ctx.Err() == nil {
@@ -424,19 +413,9 @@ func applyDeclarativeStartup(ctx context.Context, st *store.Store, host store.Sh
 	if err != nil {
 		return err
 	}
-	blocked, reason, err := firstStartupBlocked(ctx, st, host)
-	if err != nil {
-		return fmt.Errorf("apply declarative config %s: cannot tell whether the host's shares are safe to replace: %w", path, err)
-	}
-	if blocked && !decl.Prune {
-		return fmt.Errorf("apply declarative config %s: refusing to replace the host's shares: the database has never held shares, but %s. Run 'diskyard migrate --apply' first, or set \"prune\": true to make this file replace them", path, reason)
-	}
 	sum, err := declarative.Apply(ctx, st, host, decl)
 	if err != nil {
 		return fmt.Errorf("apply declarative config %s: %w", path, err)
-	}
-	if err := st.MarkSharesInitialized(ctx); err != nil {
-		log.Printf("warn: mark shares initialized: %v", err)
 	}
 	log.Printf("applied declarative config %s (created=%d updated=%d unchanged=%d pruned=%d)",
 		path, sum.SharesCreated, sum.SharesUpdated, sum.SharesUnchanged, sum.SharesPruned)
@@ -444,58 +423,6 @@ func applyDeclarativeStartup(ctx context.Context, st *store.Store, host store.Sh
 		log.Printf("warn: declarative config: %s", w)
 	}
 	return nil
-}
-
-// shareStatusHost is the part of the host agent that reports whether the
-// host's generated share files match a share list.
-type shareStatusHost interface {
-	Status(context.Context, domain.SystemConfig, []domain.Share) (domain.HostStatus, error)
-}
-
-// firstStartupBlocked reports whether reconcileShares must leave the host
-// alone. A database that has never held a share (a fresh install, or V2
-// started over a V1 install before 'diskyard migrate') would otherwise write
-// empty Samba and NFS files over shares people are using. It is blocked
-// while the database is in that state and the host has share files with
-// shares in them, or V1 state that has not been migrated. Any error is
-// returned rather than read as "safe".
-func firstStartupBlocked(ctx context.Context, st *store.Store, host store.ShareHost) (bool, string, error) {
-	shares, err := st.ListShares(ctx)
-	if err != nil {
-		return false, "", fmt.Errorf("list shares: %w", err)
-	}
-	initialized, err := st.IsSharesInitialized(ctx)
-	if err != nil {
-		return false, "", fmt.Errorf("read shares_initialized: %w", err)
-	}
-	if len(shares) > 0 || initialized {
-		return false, "", nil
-	}
-	cfg, err := st.GetConfig(ctx)
-	if err != nil {
-		return false, "", fmt.Errorf("read config: %w", err)
-	}
-	if found, what := migrate.HasExistingHostShares(
-		cfg.SambaInclude,
-		cfg.NFSExports,
-		filepath.Join(migrate.DefaultV1Dir, "state.json"),
-		filepath.Join(migrate.DefaultV1Dir, "settings.json"),
-		filepath.Join(migrate.DefaultV1Dir, "config.json"),
-		migrate.DefaultV1ConfigPath,
-	); found {
-		return true, "the host already has " + strings.Join(what, "; "), nil
-	}
-	// The web process may not be able to read every file; the root agent can.
-	if sh, ok := host.(shareStatusHost); ok {
-		hs, err := sh.Status(ctx, cfg, nil)
-		if err != nil {
-			return false, "", fmt.Errorf("host status: %w", err)
-		}
-		if !hs.InSync {
-			return true, fmt.Sprintf("the host agent reports shares in %s or %s", cfg.SambaInclude, cfg.NFSExports), nil
-		}
-	}
-	return false, "", nil
 }
 
 func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool, trustedProxies []netip.Prefix) error {
