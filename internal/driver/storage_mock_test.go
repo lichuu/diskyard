@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 )
@@ -279,5 +280,131 @@ func TestParseStorageLsblkTreeModernAndLegacy(t *testing.T) {
 	}
 	if devs[0].Size != 2000398934016 || !devs[0].RO || devs[0].UUID != "u-1" || len(devs[0].Mountpoints) != 1 || devs[0].Mountpoints[0] != "/mnt/old" {
 		t.Fatalf("legacy parsed unexpectedly: %+v", devs[0])
+	}
+}
+
+func reportPool(t *testing.T, rep domain.StorageReport, kind, name string) domain.Pool {
+	t.Helper()
+	for _, p := range rep.Pools {
+		if p.Kind == kind && p.Name == name {
+			return p
+		}
+	}
+	t.Fatalf("pool %s/%s not found in storage report", kind, name)
+	return domain.Pool{}
+}
+
+func TestMockHostApplyStoragePlanEmptyDevicesSafe(t *testing.T) {
+	t.Parallel()
+	m := NewMock()
+	// None of these should panic when Devices is empty.
+	for _, tc := range []struct {
+		req  domain.StorageOpRequest
+		plan domain.StoragePlan
+	}{
+		{req: domain.StorageOpRequest{Action: "wipe_disk", Kind: "disk"}},
+		{req: domain.StorageOpRequest{Action: "add_disk", Kind: "snapraid", Pool: "snapraid"}},
+		{req: domain.StorageOpRequest{Action: "add_disk", Kind: "mergerfs", Pool: "storage"}},
+		{req: domain.StorageOpRequest{Action: "replace_disk", Kind: "snapraid", Pool: "snapraid"}, plan: domain.StoragePlan{Mountpoints: []string{"/mnt/disk1"}}},
+		{req: domain.StorageOpRequest{Action: "replace_disk", Kind: "zfs", Pool: "tank", TargetMember: "sda"}},
+	} {
+		m.applyStoragePlan(tc.req, tc.plan)
+	}
+}
+
+func TestMockHostSnapRAIDReplaceDiskSingleAndDual(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Single-disk replace_disk through PlanStorageOp + ExecuteStoragePlan.
+	m := NewMock()
+	m.SetStorageOpTime(time.Millisecond)
+	execMockPlan(t, m, domain.StorageOpRequest{
+		Action: "replace_disk", Kind: "snapraid", Pool: "snapraid",
+		TargetMember: "d1", Devices: []string{"/dev/sdc"},
+	})
+	rep, err := m.InspectStorage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := reportDisk(t, rep, "sde"); !d.Available || d.InUseBy != "" {
+		t.Errorf("old d1 (sde): Available=%v InUseBy=%q, want available", d.Available, d.InUseBy)
+	}
+	if d := reportDisk(t, rep, "sdc"); d.Available || !strings.Contains(d.InUseBy, "/mnt/disk1") {
+		t.Errorf("new d1 (sdc): Available=%v InUseBy=%q, want /mnt/disk1", d.Available, d.InUseBy)
+	}
+	if d := reportDisk(t, rep, "sdf"); d.Available || !strings.Contains(d.InUseBy, "/mnt/disk2") {
+		t.Errorf("untouched d2 (sdf): Available=%v InUseBy=%q, want /mnt/disk2", d.Available, d.InUseBy)
+	}
+
+	// Dual-disk replace_disk: paired mountpoints and devices swap both disks.
+	m2 := NewMock()
+	m2.applyStoragePlan(
+		domain.StorageOpRequest{
+			Action: "replace_disk", Kind: "snapraid", Pool: "snapraid",
+			Devices: []string{"/dev/sdc", "/dev/sdd"},
+		},
+		domain.StoragePlan{Mountpoints: []string{"/mnt/disk1", "/mnt/disk2"}},
+	)
+	rep, err = m2.InspectStorage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, freed := range []string{"sde", "sdf"} {
+		if d := reportDisk(t, rep, freed); !d.Available || d.InUseBy != "" {
+			t.Errorf("dual replace freed %s: Available=%v InUseBy=%q, want available", freed, d.Available, d.InUseBy)
+		}
+	}
+	if d := reportDisk(t, rep, "sdc"); d.Available || !strings.Contains(d.InUseBy, "/mnt/disk1") {
+		t.Errorf("dual replace new d1 (sdc): Available=%v InUseBy=%q, want /mnt/disk1", d.Available, d.InUseBy)
+	}
+	if d := reportDisk(t, rep, "sdd"); d.Available || !strings.Contains(d.InUseBy, "/mnt/disk2") {
+		t.Errorf("dual replace new d2 (sdd): Available=%v InUseBy=%q, want /mnt/disk2", d.Available, d.InUseBy)
+	}
+}
+
+func TestMockHostMergerFSBranchesAndSingleDevice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// create_pool mergerfs with existing mounts (zero devices).
+	m := NewMock()
+	execMockPlan(t, m, domain.StorageOpRequest{Action: "destroy_pool", Kind: "mergerfs", Pool: "storage"})
+	execMockPlan(t, m, domain.StorageOpRequest{Action: "create_pool", Kind: "mergerfs", Pool: "media", Mountpoint: "/srv/media-union", Branches: []string{"/mnt/disk1"}})
+	execMockPlan(t, m, domain.StorageOpRequest{Action: "add_disk", Kind: "mergerfs", Pool: "media", Branches: []string{"/mnt/disk2"}})
+	rep, err := m.InspectStorage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := reportPool(t, rep, "mergerfs", "media")
+	if p.Mountpoint != "/srv/media-union" || p.Layout != "union (2 branches)" || p.CanScrub || !p.CanModify {
+		t.Errorf("created mergerfs pool: %+v", p)
+	}
+	if len(p.Members) != 2 || p.Members[0].Path != "/mnt/disk1" || p.Members[1].Path != "/mnt/disk2" {
+		t.Errorf("created mergerfs members: %+v", p.Members)
+	}
+	if want := int64(2 * 4_000_787_030_016); p.SizeBytes != want || p.FreeBytes != want {
+		t.Errorf("created mergerfs size/free = %d/%d, want %d", p.SizeBytes, p.FreeBytes, want)
+	}
+	// Existing mounts and blank disks stay untouched.
+	if d := reportDisk(t, rep, "sde"); d.Available || !strings.Contains(d.InUseBy, "/mnt/disk1") {
+		t.Errorf("existing mount sde disturbed: Available=%v InUseBy=%q", d.Available, d.InUseBy)
+	}
+	if d := reportDisk(t, rep, "sdc"); !d.Available {
+		t.Errorf("blank disk sdc unexpectedly consumed")
+	}
+
+	// Single-device mergerfs add_disk path still works end-to-end.
+	m3 := NewMock()
+	execMockPlan(t, m3, domain.StorageOpRequest{
+		Action: "add_disk", Kind: "mergerfs", Pool: "storage", Devices: []string{"/dev/sdc"},
+	})
+	rep, _ = m3.InspectStorage(ctx)
+	st3 := reportPool(t, rep, "mergerfs", "storage")
+	if st3.Layout != "union (3 branches)" || len(st3.Members) != 3 {
+		t.Errorf("after single-device mergerfs add_disk: %+v", st3)
+	}
+	if d := reportDisk(t, rep, "sdc"); d.Available {
+		t.Errorf("single-device mergerfs add_disk left sdc available")
 	}
 }

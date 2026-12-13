@@ -349,11 +349,18 @@ func (e linuxStorageEnv) Dir(path string) dirState {
 	if err != nil {
 		return dirState{}
 	}
-	st := dirState{Exists: true, IsDir: fi.IsDir()}
+	st := dirState{Exists: true, IsDir: fi.IsDir(), NonemptyFile: fi.Mode().IsRegular() && fi.Size() > 0}
 	if st.IsDir {
 		entries, err := os.ReadDir(path)
 		st.Empty = err == nil && len(entries) == 0
 		st.Mounted = isMountpoint(path)
+		if st.Mounted {
+			resolved, err := filepath.EvalSymlinks(path)
+			separate, checkErr := isSeparateMount(path)
+			var fs unix.Statfs_t
+			st.UnsafeBranch = err != nil || resolved != path || checkErr != nil || !separate || unix.Statfs(path, &fs) != nil || fs.Flags&unix.ST_RDONLY != 0
+			st.Capacity = int64(fs.Blocks) * int64(fs.Bsize)
+		}
 	}
 	return st
 }
@@ -408,16 +415,12 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 			if findTool("snapraid") == "" {
 				return errors.New("snapraid sync refused: snapraid is not installed")
 			}
-			shouldSync, err := runSnapRAIDSyncGuard(ctx, snapRAIDConfPath, DefaultSnapRAIDMaxDeleted, isSeparateMount,
+			err := runSnapRAIDSyncGuard(ctx, snapRAIDConfPath, DefaultSnapRAIDMaxDeleted, isSeparateMount,
 				func(ctx context.Context) (string, string, int, error) {
 					return runLongTool(ctx, "snapraid", []string{"diff"}, nil)
 				}, logOut)
 			if err != nil {
 				return err
-			}
-			if !shouldSync {
-				_, _ = fmt.Fprintln(logOut, "No differences detected; skipping snapraid sync.")
-				return nil
 			}
 		}
 		_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))

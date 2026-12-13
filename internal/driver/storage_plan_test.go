@@ -468,6 +468,8 @@ append /etc/snapraid.conf: data d4 /mnt/disk4/
 branches /srv/pool: +>/mnt/disk4
 replace /etc/fstab: /mnt/disk2:/mnt/disk3 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2,x-systemd.requires-mounts-for=/mnt/disk3 0 0 => /mnt/disk2:/mnt/disk3:/mnt/disk4 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2,x-systemd.requires-mounts-for=/mnt/disk3,x-systemd.requires-mounts-for=/mnt/disk4 0 0`)
 
+	env.dirs["/mnt/parity1/snapraid.parity"] = dirState{Exists: true, NonemptyFile: true}
+	env.dirs["/var/snapraid/snapraid.content"] = dirState{Exists: true, NonemptyFile: true}
 	// d2 failed: its disk is gone, the folder is an empty, unmounted mount point.
 	env.dirs["/mnt/disk2"] = dirState{Exists: true, IsDir: true, Empty: true}
 	p = mustPlan(t, env, domain.StorageOpRequest{Action: "replace_disk", Kind: "snapraid", Pool: "snapraid", TargetMember: "d2", Devices: []string{"/dev/sde"}})
@@ -479,8 +481,7 @@ systemctl daemon-reload
 systemctl start mnt-disk2.mount
 snapraid fix -d d2
 snapraid check -d d2
-copy /mnt/disk2/snapraid.content: /var/snapraid/snapraid.content
-snapraid sync`)
+copy /mnt/disk2/snapraid.content: /var/snapraid/snapraid.content`)
 	if p.ConfirmPhrase != "replace d2" {
 		t.Errorf("phrase = %q", p.ConfirmPhrase)
 	}
@@ -672,5 +673,71 @@ func TestSystemdUnitPath(t *testing.T) {
 		if got := systemdUnitPath(in); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestSnapRAIDRecoverTogether(t *testing.T) {
+	t.Parallel()
+	e := newFakeEnv()
+	e.files[snapRAIDConfPath] = "parity /mnt/p1/p\n2-parity /mnt/p2/p\ncontent /mnt/d1/c\ncontent /mnt/d2/c\ncontent /mnt/d3/c\ndata d1 /mnt/d1/\ndata d2 /mnt/d2/\ndata d3 /mnt/d3/\n"
+	for _, mp := range []string{"/mnt/p1", "/mnt/p2", "/mnt/d3"} {
+		e.dirs[mp] = dirState{Exists: true, IsDir: true, Mounted: true}
+	}
+	for _, file := range []string{"/mnt/d3/c", "/mnt/p1/p", "/mnt/p2/p"} {
+		e.dirs[file] = dirState{Exists: true, NonemptyFile: true}
+	}
+	r := domain.StorageOpRequest{Action: "replace_disk", Kind: "snapraid", Pool: "snapraid", TargetMembers: []string{"d2", "d1"}, Devices: []string{"/dev/sdc", "/dev/sdb"}}
+	p := mustPlan(t, e, r)
+	steps := script(p)
+	if strings.Join(p.Mountpoints, ",") != "/mnt/d2,/mnt/d1" || strings.Count(steps, "snapraid fix") != 1 || !strings.Contains(steps, "snapraid fix -d d2 -d d1\nsnapraid check -d d2 -d d1") || strings.Count(steps, ": /mnt/d3/c") != 2 || strings.Contains(steps, "snapraid sync") {
+		t.Fatal(steps)
+	}
+	single := r
+	single.TargetMember = "d2"
+	single.Devices = single.Devices[:1]
+	single.TargetMembers = nil
+	if _, err := plan(t, e, single); err == nil {
+		t.Fatal("ignored missing d1")
+	}
+	for _, bad := range [][]string{{"d1", "d1"}, {"d2", "parity"}, {"d1", "d2", "d3"}, {"d1"}} {
+		x := r
+		x.TargetMembers = bad
+		if _, err := plan(t, e, x); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	plans := newStoragePlans()
+	preview, err := plans.make(e, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(e.dirs, "/mnt/p2")
+	if _, err := plans.takeStored(e, domain.ExecutePlanRequest{PlanID: preview.PlanID, ConfirmPhrase: preview.ConfirmPhrase}); err == nil {
+		t.Fatal("accepted loss of parity after preview")
+	}
+}
+
+func TestMergerFSExistingMounts(t *testing.T) {
+	t.Parallel()
+	e := newFakeEnv()
+	e.files[fstabPath] = "UUID=a /mnt/a ext4 defaults 0 2\nUUID=b /mnt/b ext4 defaults 0 2\n"
+	for _, mp := range []string{"/mnt/a", "/mnt/b"} {
+		e.dirs[mp] = dirState{Exists: true, IsDir: true, Mounted: true, Capacity: tb}
+	}
+	r := domain.StorageOpRequest{Action: "create_pool", Kind: "mergerfs", Pool: "media", Mountpoint: "/srv/media", Branches: []string{"/mnt/a", "/mnt/b"}}
+	p := mustPlan(t, e, r)
+	if p.Destructive || strings.Contains(script(p), "mkfs") || !strings.Contains(script(p), "/mnt/a:/mnt/b /srv/media fuse.mergerfs") {
+		t.Fatal(script(p))
+	}
+	for _, br := range []string{"/", "/mnt/a", "/mnt/missing", "/mnt/a/child", "/srv/media", "/mnt/*", "/mnt/a:foo", "/mnt/../etc"} {
+		x := r
+		x.Branches = []string{"/mnt/a", br}
+		if _, err := plan(t, e, x); err == nil {
+			t.Errorf("accepted %s", br)
+		}
+	}
+	r.Devices = []string{"/dev/sdc"}
+	if _, err := plan(t, e, r); err == nil {
+		t.Fatal("accepted existing branches with a device")
 	}
 }

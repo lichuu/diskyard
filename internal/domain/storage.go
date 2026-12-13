@@ -154,7 +154,7 @@ type Pool struct {
 	Activity  *PoolActivity `json:"activity,omitempty"`
 	Members   []PoolMember  `json:"members"`
 	CanScrub  bool          `json:"canScrub"`
-	CanSync   bool          `json:"canSync,omitempty"`
+	CanSync   bool          `json:"canSync"`
 	CanModify bool          `json:"canModify"`
 }
 
@@ -178,9 +178,11 @@ type StorageOpRequest struct {
 	Kind   string `json:"kind"` // zfs | btrfs | mdadm | lvm | snapraid | mergerfs | disk
 	Pool   string `json:"pool,omitempty"`
 	// Layout is one of StorageLayouts(action, kind); empty picks the first.
-	Layout       string   `json:"layout,omitempty"`
-	TargetMember string   `json:"targetMember,omitempty"`
-	Devices      []string `json:"devices,omitempty"`
+	Layout        string   `json:"layout,omitempty"`
+	TargetMember  string   `json:"targetMember,omitempty"`
+	TargetMembers []string `json:"targetMembers,omitempty"` // paired in order with replacement devices
+	Branches      []string `json:"branches,omitempty"`      // mounted filesystems to pool without formatting
+	Devices       []string `json:"devices,omitempty"`
 	// ParityDevices are the parity disks of a new SnapRAID array.
 	ParityDevices []string `json:"parityDevices,omitempty"`
 	// Filesystem made on a new mdadm array, LVM volume or SnapRAID/mergerfs
@@ -256,6 +258,7 @@ var storageOps = map[string]map[string]storageOp{
 		"btrfs":    {layouts: []string{"raid1", "single", "raid1c3", "raid1c4", "raid10"}, min: 1, mount: true},
 		"mdadm":    {layouts: []string{"raid1", "raid5", "raid6", "raid10"}, min: 2, fs: true, mount: true},
 		"lvm":      {layouts: []string{"linear"}, min: 1, fs: true, mount: true},
+		"mergerfs": {mount: true},
 		"snapraid": {min: 1, parity: true, fs: true, mount: true},
 	},
 	"add_disk": {
@@ -323,6 +326,31 @@ func (r *StorageOpRequest) Validate() error {
 		}
 	} else if r.Layout != "" && !slices.Contains(op.layouts, r.Layout) {
 		return fmt.Errorf("layout %q is not one of %s for %s %s", r.Layout, strings.Join(op.layouts, ", "), r.Action, r.Kind)
+	}
+	if len(r.TargetMembers) != 0 {
+		if r.Kind != "snapraid" || r.Action != "replace_disk" || r.TargetMember != "" || len(r.TargetMembers) != 2 || r.TargetMembers[0] == r.TargetMembers[1] {
+			return errors.New("targetMembers requires two distinct SnapRAID data disks and no targetMember")
+		}
+		for _, name := range r.TargetMembers {
+			if !SnapRAIDDiskNameRe.MatchString(name) {
+				return fmt.Errorf("invalid SnapRAID disk %q", name)
+			}
+		}
+		op.min, op.max, op.target = 2, 2, false
+	}
+	if len(r.Branches) > 0 {
+		if r.Kind != "mergerfs" || (r.Action != "create_pool" && r.Action != "add_disk") || (r.Action == "add_disk" && len(r.Branches) != 1) {
+			return errors.New("branches requires mergerfs creation or adding one existing mount")
+		}
+		op.min, op.max, op.fs = 0, 0, false
+		for _, br := range r.Branches {
+			if ValidateAbsPath(br) != nil || br == "/" || filepath.Clean(br) != br || strings.ContainsAny(br, " \t\r\n\\#:,=*?[]{}'\"") {
+				return fmt.Errorf("invalid mergerfs branch %q", br)
+			}
+		}
+	}
+	if r.Kind == "mergerfs" && r.Action == "create_pool" && (len(r.Branches) == 0 || r.Mountpoint == "") {
+		return errors.New("mergerfs requires existing mounted branches and a mountpoint")
 	}
 	if len(r.Devices) < op.min {
 		return fmt.Errorf("%s %s needs at least %d device(s)", r.Action, r.Kind, op.min)

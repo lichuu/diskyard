@@ -303,8 +303,8 @@ func (e mockStorageEnv) Dir(path string) dirState {
 	if path == snapRAIDContentDir || e.folders[path] || (path == "/dev/disk/by-id" && len(e.byID) > 0) {
 		return dirState{Exists: true, IsDir: true}
 	}
-	if path == snapRAIDContentDir+"/snapraid.content" {
-		return dirState{Exists: strings.Contains(e.files[snapRAIDConfPath], "content "+path)}
+	if strings.Contains(e.files[snapRAIDConfPath], " "+path+"\n") {
+		return dirState{Exists: true, NonemptyFile: true}
 	}
 	return dirState{}
 }
@@ -424,6 +424,15 @@ func (m *MockHost) freeDiskAtMount(mp string) {
 	}
 }
 
+func (m *MockHost) mountSize(mp string) int64 {
+	for _, n := range m.tree {
+		if treeHasMount([]blockDev{n}, mp) {
+			return n.Size
+		}
+	}
+	return 0
+}
+
 // applyStoragePlan changes the demo inventory the way the plan changes a real
 // machine.
 func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.StoragePlan) {
@@ -434,7 +443,9 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 	}
 	switch req.Action {
 	case "wipe_disk":
-		m.freeDisk(req.Devices[0])
+		for _, d := range req.Devices {
+			m.freeDisk(d)
+		}
 	case "create_pool":
 		layout := req.Layout
 		if layout == "" {
@@ -484,6 +495,20 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 			m.pools = append(m.pools, mfs, sr)
 			return
 		}
+		if req.Kind == "mergerfs" {
+			if mp == "" {
+				mp = req.Mountpoint
+			}
+			pool := domain.Pool{Kind: "mergerfs", Name: req.Pool, State: "online", Mountpoint: mp, CanModify: true}
+			for _, br := range req.Branches {
+				pool.SizeBytes += m.mountSize(br)
+				pool.Members = append(pool.Members, domain.PoolMember{Name: filepath.Base(br), Path: br, State: "online"})
+			}
+			pool.Layout = fmt.Sprintf("union (%d branches)", len(pool.Members))
+			pool.FreeBytes = pool.SizeBytes
+			m.pools = append(m.pools, pool)
+			return
+		}
 		pool := domain.Pool{Kind: req.Kind, Name: req.Pool, State: "online", Mountpoint: mp, Layout: layout, CanScrub: req.Kind != "lvm", CanModify: true}
 		for _, d := range req.Devices {
 			if i := m.treeIndex(d); i >= 0 {
@@ -495,6 +520,21 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 		m.pools = append(m.pools, pool)
 	case "add_disk", "attach_disk":
 		if req.Kind == "snapraid" || req.Kind == "mergerfs" {
+			if len(req.Devices) == 0 {
+				if req.Kind == "mergerfs" && pi >= 0 {
+					for _, br := range req.Branches {
+						if slices.ContainsFunc(m.pools[pi].Members, func(mem domain.PoolMember) bool { return mem.Path == br }) {
+							continue
+						}
+						addedSize := m.mountSize(br)
+						m.pools[pi].Members = append(m.pools[pi].Members, domain.PoolMember{Name: filepath.Base(br), Path: br, State: "online"})
+						m.pools[pi].SizeBytes += addedSize
+						m.pools[pi].FreeBytes += addedSize
+					}
+					m.pools[pi].Layout = fmt.Sprintf("union (%d branches)", len(m.pools[pi].Members))
+				}
+				return
+			}
 			var mp string
 			if len(plan.Mountpoints) > 0 {
 				mp = plan.Mountpoints[0]
@@ -539,14 +579,15 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 		}
 	case "replace_disk":
 		if req.Kind == "snapraid" {
-			if len(plan.Mountpoints) > 0 {
-				mp := plan.Mountpoints[0]
+			n := min(len(plan.Mountpoints), len(req.Devices))
+			for i := range n {
+				mp := plan.Mountpoints[i]
 				m.freeDiskAtMount(mp)
-				m.useDisk(req.Devices[0], req.Kind, req.Pool, mp, fs)
+				m.useDisk(req.Devices[i], req.Kind, req.Pool, mp, fs)
 			}
 			return
 		}
-		if pi >= 0 {
+		if pi >= 0 && len(req.Devices) > 0 {
 			for j, mem := range m.pools[pi].Members {
 				if mem.Path == req.TargetMember || mem.Name == req.TargetMember {
 					m.freeDisk(mem.Path)

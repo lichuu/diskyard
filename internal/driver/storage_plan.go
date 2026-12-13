@@ -69,7 +69,9 @@ type lvInfo struct {
 }
 
 type dirState struct {
-	Exists, IsDir, Empty, Mounted bool
+	NonemptyFile                                bool
+	Exists, IsDir, Empty, Mounted, UnsafeBranch bool
+	Capacity                                    int64
 }
 
 // storageEnv is what planning needs to know about the machine.
@@ -645,6 +647,9 @@ func (b *planBuilder) wipe() error {
 }
 
 func (b *planBuilder) create() error {
+	if b.req.Kind == "mergerfs" {
+		return b.existingBranches()
+	}
 	r := b.req
 	b.plan.Destructive = true
 	b.plan.ConfirmPhrase = "create " + r.Pool
@@ -955,6 +960,9 @@ func mergerfsMinFree(smallest int64) string {
 }
 
 func (b *planBuilder) add() error {
+	if len(b.req.Branches) > 0 {
+		return b.existingBranches()
+	}
 	r := b.req
 	b.plan.Destructive = true
 	b.plan.ConfirmPhrase = "add to " + r.Pool
@@ -1190,7 +1198,7 @@ func (b *planBuilder) rewriteMergerfsLine(m mergerFSMount, edit func([]string) [
 	if dropOpt != "" {
 		opts = slices.DeleteFunc(opts, func(o string) bool { return o == dropOpt })
 	}
-	if addOpt != "" && slices.Contains(opts, "x-systemd.requires-mounts-for="+m.Branches[0]) {
+	if addOpt != "" && !slices.Contains(opts, addOpt) {
 		opts = append(opts, addOpt)
 	}
 	f[3] = strings.Join(opts, ",")
@@ -1384,67 +1392,109 @@ func (b *planBuilder) replaceMD() error {
 	return nil
 }
 
-// replaceSnapRAID puts a new disk where a SnapRAID data disk was and rebuilds
-// its files from parity.
+// Prepare all replacements before asking SnapRAID to reconstruct them together.
+// A sync would discard the recovery point. Leave it to the operator after verification.
 func (b *planBuilder) replaceSnapRAID() error {
 	r := b.req
 	if err := b.need("snapraid", "mkfs."+r.Filesystem, "mount"); err != nil {
 		return err
 	}
 	conf, _ := b.snapRAIDConf()
-	var disk *snapRAIDDisk
-	for i := range conf.Data {
-		if conf.Data[i].Name == r.TargetMember || conf.Data[i].Path == r.TargetMember {
-			disk = &conf.Data[i]
-		}
+	targets := r.TargetMembers
+	if len(targets) == 0 {
+		targets = []string{r.TargetMember}
 	}
-	if disk == nil {
-		return fmt.Errorf("%s is not a data disk of the SnapRAID array", r.TargetMember)
+	if len(targets) > len(conf.Parity) {
+		return errors.New("not enough parity disks to recover the requested members")
 	}
-	if !domain.SnapRAIDDiskNameRe.MatchString(disk.Name) || !fstabSafe(disk.Path) {
-		return fmt.Errorf("data disk %q (%s) has a name or path Diskyard can't pass to snapraid safely", disk.Name, disk.Path)
-	}
-	d, err := b.newDisk(r.Devices[0])
-	if err != nil {
-		return err
-	}
-	mp := disk.Path
-	st := b.env.Dir(mp)
-	if st.Exists && !st.Mounted && !st.Empty {
-		return fmt.Errorf("%s is not a mount point but holds files: move them away first", mp)
-	}
-	b.plan.ConfirmPhrase = "replace " + disk.Name
-	b.plan.Summary = fmt.Sprintf("Replace SnapRAID data disk %s (%s) with %s and rebuild its files from parity", disk.Name, mp, d.stablePath())
-	b.warn("%s will be formatted. Files changed on %s since the last sync can't be rebuilt.", d.Path, disk.Name)
-	if st.Mounted {
-		b.unmount(mp)
-	}
-	uuid := b.ids.uuid()
-	line := b.mkfs(d.stablePath(), r.Filesystem, uuid, mp, false)
-	if old := fstabLine(b.env.ReadFile(fstabPath), mp); old != "" {
-		b.op(domain.StorageStep{Description: "Mount the new disk at " + mp + " at every boot", Op: "replace", File: fstabPath, Text: old, NewText: line})
-	} else {
-		b.op(domain.StorageStep{Description: "Mount the new disk at " + mp + " at every boot", Op: "append", File: fstabPath, Text: line})
-	}
-	if !st.Exists {
-		b.op(domain.StorageStep{Description: "Create the mount point", Op: "mkdir", File: mp})
-	}
-	b.mountAll([]string{mp})
-	b.run("Rebuild the disk's files from parity", "snapraid", "fix", "-d", disk.Name)
-	b.run("Check the rebuilt files", "snapraid", "check", "-d", disk.Name)
-	for _, c := range conf.Content {
-		if filepath.Dir(c) != mp {
-			continue
-		}
-		for _, src := range conf.Content {
-			if filepath.Dir(src) != mp {
-				b.op(domain.StorageStep{Description: "Put a copy of SnapRAID's content file back on the new disk", Op: "copy", File: c, Text: src})
-				break
+	for _, p := range conf.Parity {
+		for _, part := range splitSnapRAIDParityPaths(p.Path) {
+			if !b.env.Dir(filepath.Dir(part)).Mounted {
+				return fmt.Errorf("parity disk %s is not mounted", p.Name)
+			}
+			if !b.env.Dir(part).NonemptyFile {
+				return fmt.Errorf("parity file %s is missing or empty", part)
 			}
 		}
 	}
-	b.run("Bring parity up to date", "snapraid", "sync")
-	b.plan.Mountpoints = []string{mp}
+	disks := make([]snapRAIDDisk, len(targets))
+	for _, d := range conf.Data {
+		i := slices.Index(targets, d.Name)
+		if i < 0 && len(targets) == 1 && targets[0] == d.Path {
+			i = 0
+		}
+		if i < 0 {
+			if !b.env.Dir(d.Path).Mounted {
+				return fmt.Errorf("missing data disk %s must be recovered together", d.Name)
+			}
+			continue
+		}
+		if disks[i].Name != "" || !domain.SnapRAIDDiskNameRe.MatchString(d.Name) || !fstabSafe(d.Path) || d.Path == "/" {
+			return fmt.Errorf("unsafe or ambiguous data disk %q", d.Name)
+		}
+		disks[i] = d
+	}
+	replacements, err := b.newDisks(r.Devices)
+	if err != nil {
+		return err
+	}
+	var names, mappings, filters []string
+	for i, d := range disks {
+		if d.Name == "" {
+			return fmt.Errorf("%s is not a SnapRAID data disk", targets[i])
+		}
+		mp := d.Path
+		if slices.Contains(b.plan.Mountpoints, mp) {
+			return fmt.Errorf("duplicate mount point %s", mp)
+		}
+		st := b.env.Dir(mp)
+		if st.Exists && (!st.IsDir || (!st.Mounted && !st.Empty)) {
+			return fmt.Errorf("%s is not an empty mount point", mp)
+		}
+		if st.Mounted {
+			b.unmount(mp)
+		}
+		device := replacements[i].stablePath()
+		names = append(names, d.Name)
+		mappings = append(mappings, d.Name+" on "+device)
+		filters = append(filters, "-d", d.Name)
+		line := b.mkfs(device, r.Filesystem, b.ids.uuid(), mp, false)
+		if old := fstabLine(b.env.ReadFile(fstabPath), mp); old != "" {
+			b.op(domain.StorageStep{Description: "Mount the replacement at " + mp + " at boot", Op: "replace", File: fstabPath, Text: old, NewText: line})
+		} else {
+			b.op(domain.StorageStep{Description: "Mount the replacement at " + mp + " at boot", Op: "append", File: fstabPath, Text: line})
+		}
+		if !st.Exists {
+			b.op(domain.StorageStep{Description: "Create the mount point", Op: "mkdir", File: mp})
+		}
+		b.plan.Mountpoints = append(b.plan.Mountpoints, mp)
+	}
+	b.plan.ConfirmPhrase = "replace " + strings.Join(names, " ")
+	b.plan.Summary = "Recover " + strings.Join(mappings, " and ") + " from SnapRAID parity"
+	b.warn("The replacement disks will be formatted. Changes since the last sync may be lost. Verify the recovered files before syncing again.")
+	b.mountAll(b.plan.Mountpoints)
+	b.run("Rebuild files from parity", "snapraid", append([]string{"fix"}, filters...)...)
+	b.run("Check rebuilt files", "snapraid", append([]string{"check"}, filters...)...)
+	var source string
+	for _, c := range conf.Content {
+		if !slices.Contains(b.plan.Mountpoints, filepath.Dir(c)) && b.env.Dir(c).NonemptyFile {
+			source = c
+			break
+		}
+	}
+	if source == "" {
+		return errors.New("no surviving SnapRAID content file found")
+	}
+	for _, c := range conf.Content {
+		if slices.Contains(b.plan.Mountpoints, filepath.Dir(c)) {
+			b.op(domain.StorageStep{Description: "Restore the SnapRAID content file", Op: "copy", File: c, Text: source})
+		}
+	}
+	for _, pool := range b.env.MergerFS() {
+		if !pool.Mounted && slices.ContainsFunc(pool.Branches, func(br string) bool { return slices.Contains(b.plan.Mountpoints, br) }) && fstabLine(b.env.ReadFile(fstabPath), pool.Mountpoint) != "" {
+			b.mountAll([]string{pool.Mountpoint})
+		}
+	}
 	return nil
 }
 

@@ -348,10 +348,9 @@ func parseSnapRAIDDiff(output string, exitCode int) snapRAIDDiff {
 	return d
 }
 
-// evaluateSnapRAIDDiff enforces the delete-threshold safety guard on a parsed
-// `snapraid diff` result. It returns shouldSync=false, err=nil when there are
-// no differences to sync, or an error when parity would be endangered.
-func evaluateSnapRAIDDiff(diff snapRAIDDiff, maxDeleted int64) (bool, error) {
+// A clean diff still needs sync to persist replacement filesystem identities.
+// Use diff only to refuse unsafe operations.
+func evaluateSnapRAIDDiff(diff snapRAIDDiff, maxDeleted int64) error {
 	if maxDeleted <= 0 {
 		maxDeleted = DefaultSnapRAIDMaxDeleted
 	}
@@ -360,21 +359,18 @@ func evaluateSnapRAIDDiff(diff snapRAIDDiff, maxDeleted int64) (bool, error) {
 		if diff.Warning != "" {
 			detail = diff.Warning
 		}
-		return false, fmt.Errorf("snapraid sync refused: %s (check that all data disks are mounted)", detail)
+		return fmt.Errorf("snapraid sync refused: %s (check that all data disks are mounted)", detail)
 	}
 	if diff.ExitCode != 0 && diff.ExitCode != 2 {
-		return false, fmt.Errorf("snapraid diff failed with exit code %d; refusing sync", diff.ExitCode)
+		return fmt.Errorf("snapraid diff failed with exit code %d; refusing sync", diff.ExitCode)
 	}
 	if !diff.Complete {
-		return false, errors.New("snapraid diff did not produce a complete summary; refusing sync")
-	}
-	if diff.ExitCode == 0 || diff.NoDifferences {
-		return false, nil
+		return errors.New("snapraid diff did not produce a complete summary; refusing sync")
 	}
 	if diff.Removed > maxDeleted {
-		return false, fmt.Errorf("snapraid sync refused: %d deleted files exceed safety threshold of %d (verify all data disks are mounted)", diff.Removed, maxDeleted)
+		return fmt.Errorf("snapraid sync refused: %d deleted files exceed safety threshold of %d (verify all data disks are mounted)", diff.Removed, maxDeleted)
 	}
-	return true, nil
+	return nil
 }
 
 // validateSnapRAIDDisks verifies that every configured SnapRAID data mountpoint
@@ -488,14 +484,14 @@ func runSnapRAIDSyncGuard(
 	checkMounted func(dir string) (bool, error),
 	runDiff func(ctx context.Context) (stdout, stderr string, code int, err error),
 	logOut io.Writer,
-) (bool, error) {
+) error {
 	raw, err := os.ReadFile(confPath)
 	if err != nil {
-		return false, fmt.Errorf("snapraid sync refused: cannot read %s: %w", confPath, err)
+		return fmt.Errorf("snapraid sync refused: cannot read %s: %w", confPath, err)
 	}
 	conf := parseSnapRAIDConf(string(raw))
 	if err := validateSnapRAIDDisks(conf, checkMounted); err != nil {
-		return false, err
+		return err
 	}
 	if logOut != nil {
 		_, _ = fmt.Fprintln(logOut, "→ Running SnapRAID pre-sync safety diff")
@@ -503,7 +499,7 @@ func runSnapRAIDSyncGuard(
 	}
 	stdout, stderr, code, err := runDiff(ctx)
 	if err != nil {
-		return false, fmt.Errorf("snapraid diff failed to run: %w", err)
+		return fmt.Errorf("snapraid diff failed to run: %w", err)
 	}
 	combined := stdout
 	if stderr != "" {

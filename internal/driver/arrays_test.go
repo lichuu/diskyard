@@ -212,7 +212,7 @@ They are from block 1024 to 1026, specifically at blocks: 1024 1025 1026
 func TestParseAndEvaluateSnapRAIDDiff(t *testing.T) {
 	t.Parallel()
 
-	t.Run("no differences skips sync cleanly", func(t *testing.T) {
+	t.Run("clean diff permits syncing replacement identities", func(t *testing.T) {
 		out := `Loading state from /var/snapraid/snapraid.content...
 Comparing...
 
@@ -229,12 +229,9 @@ No differences
 		if !diff.Complete || !diff.NoDifferences || diff.Equal != 120 {
 			t.Fatalf("unexpected diff: %+v", diff)
 		}
-		shouldSync, err := evaluateSnapRAIDDiff(diff, DefaultSnapRAIDMaxDeleted)
+		err := evaluateSnapRAIDDiff(diff, DefaultSnapRAIDMaxDeleted)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
-		}
-		if shouldSync {
-			t.Fatal("expected shouldSync=false when no differences")
 		}
 	})
 
@@ -255,12 +252,9 @@ There are differences!
 		if !diff.Complete || !diff.Differences || diff.Removed != 12 || diff.Added != 4 {
 			t.Fatalf("unexpected diff: %+v", diff)
 		}
-		shouldSync, err := evaluateSnapRAIDDiff(diff, 100)
+		err := evaluateSnapRAIDDiff(diff, 100)
 		if err != nil {
 			t.Fatalf("expected pass, got error: %v", err)
-		}
-		if !shouldSync {
-			t.Fatal("expected shouldSync=true")
 		}
 	})
 
@@ -276,12 +270,9 @@ There are differences!
 There are differences!
 `
 		diff := parseSnapRAIDDiff(out, 2)
-		shouldSync, err := evaluateSnapRAIDDiff(diff, 100)
+		err := evaluateSnapRAIDDiff(diff, 100)
 		if err == nil {
 			t.Fatal("expected refusal error when removed > threshold")
-		}
-		if shouldSync {
-			t.Fatal("expected shouldSync=false on refusal")
 		}
 		if !strings.Contains(err.Error(), "101 deleted files exceed safety threshold of 100") {
 			t.Errorf("unexpected error message: %v", err)
@@ -305,9 +296,9 @@ There are differences!
 		if !diff.AllMissing {
 			t.Fatal("expected AllMissing=true")
 		}
-		shouldSync, err := evaluateSnapRAIDDiff(diff, 100)
-		if err == nil || shouldSync {
-			t.Fatalf("expected refusal when AllMissing, got shouldSync=%v err=%v", shouldSync, err)
+		err := evaluateSnapRAIDDiff(diff, 100)
+		if err == nil {
+			t.Fatalf("expected refusal when AllMissing, got err=%v", err)
 		}
 	})
 
@@ -327,7 +318,7 @@ There are differences!
 		if diff.Removed != 250 {
 			t.Fatalf("Removed = %d, want 250", diff.Removed)
 		}
-		if _, err := evaluateSnapRAIDDiff(diff, 100); err == nil {
+		if err := evaluateSnapRAIDDiff(diff, 100); err == nil {
 			t.Fatal("expected refusal for 250 removed files")
 		}
 	})
@@ -337,7 +328,7 @@ There are differences!
 		if diff.Complete {
 			t.Fatal("expected Complete=false")
 		}
-		if _, err := evaluateSnapRAIDDiff(diff, 100); err == nil {
+		if err := evaluateSnapRAIDDiff(diff, 100); err == nil {
 			t.Fatal("expected error for incomplete diff")
 		}
 	})
@@ -358,9 +349,9 @@ There are differences!
 		if !diff.AllMissing {
 			t.Fatal("expected AllMissing=true for single-line warning")
 		}
-		shouldSync, err := evaluateSnapRAIDDiff(diff, 100)
-		if err == nil || shouldSync {
-			t.Fatalf("expected refusal when AllMissing, got shouldSync=%v err=%v", shouldSync, err)
+		err := evaluateSnapRAIDDiff(diff, 100)
+		if err == nil {
+			t.Fatalf("expected refusal when AllMissing, got err=%v", err)
 		}
 	})
 
@@ -376,15 +367,15 @@ There are differences!
 There are differences!
 `
 		diff := parseSnapRAIDDiff(out, 2)
-		shouldSync, err := evaluateSnapRAIDDiff(diff, 100)
-		if err != nil || !shouldSync {
-			t.Fatalf("expected boundary removed==maxDeleted to allow sync, got shouldSync=%v err=%v", shouldSync, err)
+		err := evaluateSnapRAIDDiff(diff, 100)
+		if err != nil {
+			t.Fatalf("expected boundary removed==maxDeleted to allow sync, got err=%v", err)
 		}
 
 		errDiff := parseSnapRAIDDiff(out, 1)
-		shouldSync, err = evaluateSnapRAIDDiff(errDiff, 100)
-		if err == nil || shouldSync {
-			t.Fatalf("expected exit code 1 to refuse sync, got shouldSync=%v err=%v", shouldSync, err)
+		err = evaluateSnapRAIDDiff(errDiff, 100)
+		if err == nil {
+			t.Fatalf("expected exit code 1 to refuse sync, got err=%v", err)
 		}
 	})
 }
@@ -461,7 +452,7 @@ func TestSnapRAIDSyncGuardAndMissingDisks(t *testing.T) {
 
 		diffCalled := false
 		var logBuf bytes.Buffer
-		_, err := runSnapRAIDSyncGuard(context.Background(), confPath, 100, nil, func(context.Context) (string, string, int, error) {
+		err := runSnapRAIDSyncGuard(context.Background(), confPath, 100, nil, func(context.Context) (string, string, int, error) {
 			diffCalled = true
 			return "", "", 0, nil
 		}, &logBuf)
@@ -533,19 +524,19 @@ func TestSnapRAIDSyncGuardAndMissingDisks(t *testing.T) {
 
 		safeDiff := "   50 equal\n    2 added\n    5 removed\n    1 updated\n    0 moved\n    0 copied\n    0 restored\nThere are differences!\n"
 		var logBuf bytes.Buffer
-		shouldSync, err := runSnapRAIDSyncGuard(context.Background(), confPath, 100, alwaysMounted, func(context.Context) (string, string, int, error) {
+		err := runSnapRAIDSyncGuard(context.Background(), confPath, 100, alwaysMounted, func(context.Context) (string, string, int, error) {
 			return safeDiff, "", 2, nil
 		}, &logBuf)
-		if err != nil || !shouldSync {
-			t.Fatalf("expected safe diff to allow sync, got shouldSync=%v err=%v", shouldSync, err)
+		if err != nil {
+			t.Fatalf("expected safe diff to allow sync, got err=%v", err)
 		}
 
 		dangerDiff := "   50 equal\n    0 added\n  150 removed\n    0 updated\n    0 moved\n    0 copied\n    0 restored\nThere are differences!\n"
-		shouldSync, err = runSnapRAIDSyncGuard(context.Background(), confPath, 100, alwaysMounted, func(context.Context) (string, string, int, error) {
+		err = runSnapRAIDSyncGuard(context.Background(), confPath, 100, alwaysMounted, func(context.Context) (string, string, int, error) {
 			return dangerDiff, "", 2, nil
 		}, &logBuf)
-		if err == nil || shouldSync {
-			t.Fatalf("expected danger diff to refuse sync, got shouldSync=%v err=%v", shouldSync, err)
+		if err == nil {
+			t.Fatalf("expected danger diff to refuse sync, got err=%v", err)
 		}
 	})
 }
@@ -589,12 +580,12 @@ func TestSnapRAIDParityMountValidationAndInventory(t *testing.T) {
 
 		diffCalled := false
 		var logBuf bytes.Buffer
-		shouldSync, err := runSnapRAIDSyncGuard(context.Background(), confPath, 100, checkMounted, func(context.Context) (string, string, int, error) {
+		err := runSnapRAIDSyncGuard(context.Background(), confPath, 100, checkMounted, func(context.Context) (string, string, int, error) {
 			diffCalled = true
 			return safeDiff, "", 2, nil
 		}, &logBuf)
-		if err == nil || shouldSync || !strings.Contains(err.Error(), "not mounted") {
-			t.Fatalf("expected sync guard refusal for unmounted parity, got shouldSync=%v err=%v", shouldSync, err)
+		if err == nil || !strings.Contains(err.Error(), "not mounted") {
+			t.Fatalf("expected sync guard refusal for unmounted parity, got err=%v", err)
 		}
 		if diffCalled {
 			t.Fatal("snapraid diff must not run when parity mount is missing")

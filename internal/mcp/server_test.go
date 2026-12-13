@@ -699,3 +699,104 @@ func TestMCPBusyMountRemainsManaged(t *testing.T) {
 		t.Fatalf("busy mount: %+v, remaining %v (%v)", r, mounts, err)
 	}
 }
+
+func TestPlanStorageOpSchemaDiscoveryAndSafety(t *testing.T) {
+	srv, _, _, _, _ := newTestMCPServer(t)
+	ro := auth.Principal{Actor: "key:ro", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read"}}
+	sharesOnly := auth.Principal{Actor: "key:shares", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read", "shares:write"}}
+	stor := auth.Principal{Actor: "key:stor", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read", "storage:write"}}
+
+	// Read-only principal must not discover or invoke plan_storage_op.
+	roList := callHTTP(t, srv, ro, "tools/list", nil)
+	if roList.Error != nil {
+		t.Fatalf("ro tools/list error: %+v", roList.Error)
+	}
+	for _, td := range roList.Result.Tools {
+		if td.Name == "plan_storage_op" {
+			t.Fatalf("read-only principal should not discover plan_storage_op")
+		}
+	}
+	for _, p := range []auth.Principal{ro, sharesOnly} {
+		denied := callToolHTTP(t, srv, p, "plan_storage_op", map[string]any{
+			"action": "create_pool",
+			"kind":   "mergerfs",
+			"pool":   "media",
+			"branches": []string{
+				"/mnt/disk1",
+				"/mnt/disk2",
+			},
+		})
+		if denied.Error == nil || denied.Error.Code != -32003 || !strings.Contains(denied.Error.Message, "storage:write") {
+			t.Fatalf("principal %s should be denied plan_storage_op: %+v", p.Actor, denied)
+		}
+	}
+
+	// storage:write principal discovers plan_storage_op with optional string arrays targetMembers and branches.
+	storList := callHTTP(t, srv, stor, "tools/list", nil)
+	if storList.Error != nil {
+		t.Fatalf("stor tools/list error: %+v", storList.Error)
+	}
+	var schema map[string]any
+	for _, td := range storList.Result.Tools {
+		if td.Name == "plan_storage_op" {
+			schema = td.InputSchema
+			break
+		}
+	}
+	if schema == nil {
+		t.Fatalf("plan_storage_op not found in storage:write tools/list")
+	}
+
+	reqRaw, ok := schema["required"].([]any)
+	if !ok {
+		t.Fatalf("unexpected required schema: %#v", schema["required"])
+	}
+	reqSet := map[string]bool{}
+	for _, item := range reqRaw {
+		if s, ok := item.(string); ok {
+			reqSet[s] = true
+		}
+	}
+	if !reqSet["action"] || !reqSet["kind"] || reqSet["targetMembers"] || reqSet["branches"] {
+		t.Fatalf("expected action and kind required and targetMembers/branches optional, got %v", reqRaw)
+	}
+
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected properties schema: %#v", schema["properties"])
+	}
+	for _, name := range []string{"action", "kind", "pool", "layout", "targetMember", "targetMembers", "devices", "parityDevices", "branches", "filesystem", "mountpoint"} {
+		if _, exists := props[name]; !exists {
+			t.Fatalf("plan_storage_op schema missing property %q", name)
+		}
+	}
+	for _, arrProp := range []string{"targetMembers", "branches"} {
+		def, ok := props[arrProp].(map[string]any)
+		if !ok {
+			t.Fatalf("property %q is not an object schema: %#v", arrProp, props[arrProp])
+		}
+		if def["type"] != "array" {
+			t.Fatalf("property %q type = %v, want array", arrProp, def["type"])
+		}
+		items, ok := def["items"].(map[string]any)
+		if !ok || items["type"] != "string" {
+			t.Fatalf("property %q items = %#v, want string items", arrProp, def["items"])
+		}
+		if desc, _ := def["description"].(string); strings.TrimSpace(desc) == "" {
+			t.Fatalf("property %q should include a description", arrProp)
+		}
+	}
+
+	// Share-root safety check remains enforced on plan_storage_op.
+	outside := callToolHTTP(t, srv, stor, "plan_storage_op", map[string]any{
+		"action":     "create_pool",
+		"kind":       "zfs",
+		"pool":       "outside",
+		"layout":     "mirror",
+		"devices":    []string{"/dev/sdc", "/dev/sdd"},
+		"mountpoint": "/tmp/outside",
+	})
+	if outside.Error != nil || !outside.Result.IsError || !strings.Contains(outside.Result.Content[0].Text, "outside the share roots") {
+		t.Fatalf("expected share-root safety refusal, got %+v", outside)
+	}
+}

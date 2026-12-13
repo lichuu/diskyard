@@ -504,6 +504,12 @@ func (s *Server) handlePlanStorage(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	for _, br := range req.Branches {
+		if err := s.checkBelowRoots("mergerfs branch", br); err != nil {
+			writeRPCResp(w, domain.StoragePlan{}, err)
+			return
+		}
+	}
 	res, err := s.Host.PlanStorageOp(r.Context(), req)
 	if err == nil && req.Action == "create_pool" && len(res.Mountpoints) > 0 {
 		// A new pool is mounted only where shares may be, by the agent's own
