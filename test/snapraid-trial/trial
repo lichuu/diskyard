@@ -22,8 +22,8 @@ set -euo pipefail
 
 : "${DISKYARD_TRIAL_PVE:?set DISKYARD_TRIAL_PVE=root@your-pve-host}"
 
-if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "debian" ]; }; then
-  echo "usage: DISKYARD_TRIAL_PVE=root@your-pve-host $0 [debian]" >&2
+if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "debian" ] && [ "$1" != "adopt-btrfs" ]; }; then
+  echo "usage: DISKYARD_TRIAL_PVE=root@your-pve-host $0 [debian|adopt-btrfs]" >&2
   exit 2
 fi
 
@@ -89,7 +89,7 @@ scp -q "$here/checks.sh" "$here/vm.sh" "$host:$rdir/"
 echo "##### running debian SnapRAID trial (vm $id)"
 set +e
 ssh -o BatchMode=yes "$host" \
-  "DISKYARD_TRIAL_MEMORY=$memory EXPECTED_DEB_SHA256=$deb_sha256 bash '$rdir/vm.sh' '$id' '$vm_name' '$dir/$img'" 2>&1 \
+  "TRIAL_MODE=${1:-debian} DISKYARD_TRIAL_MEMORY=$memory EXPECTED_DEB_SHA256=$deb_sha256 bash '$rdir/vm.sh' '$id' '$vm_name' '$dir/$img'" 2>&1 \
   | tee "$logfile" \
   | grep -E '^===|^FAIL|^SKIP|^DIAG|^      |^trial exit|^vm [0-9]|no guest agent|import failed|CLEANUP FAILED|refusing|boot_id|sha256|SHA256|detach|attach|reboot|phase'
 pipe_rcs=("${PIPESTATUS[@]}")

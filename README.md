@@ -149,6 +149,13 @@ sudo apt install snapraid mergerfs
 - **Blank disks** — Select SnapRAID and choose data and parity disks. Each parity disk must be at least as large as the largest data disk. Diskyard formats these disks, configures SnapRAID and mounts a mergerfs pool. Run **Sync** after adding files, then schedule sync and scrub jobs. Nothing is protected before the first sync.
 - **Existing filesystems** — Select mergerfs and enter the mounted paths. Each branch must be a writable data mount listed in `/etc/fstab` under an allowed share root. Diskyard joins the folders without formatting them. You can add another mounted disk later. Check for duplicate relative paths, since one file can hide another. Pooling disks alone adds no parity and does not import Unraid settings.
 
+For existing disks, configure SnapRAID separately against the individual
+mounts. Keep a content file on each data disk and another on the system
+disk. Diskyard allows an empty data disk on the first sync only if it is
+an actual mount with its own configured content copy and none of the
+configured parity or content files exist yet. If an established disk
+appears empty, stop and check the mount and its content file before syncing.
+
 ### Recover a failed data disk
 
 1. Pause scheduled sync and stop writes. Check which members are missing and confirm the parity disks are online. Changing or deleting files on surviving disks after the last sync can also affect recovery.

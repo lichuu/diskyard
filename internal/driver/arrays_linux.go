@@ -373,11 +373,29 @@ func evaluateSnapRAIDDiff(diff snapRAIDDiff, maxDeleted int64) error {
 	return nil
 }
 
-// validateSnapRAIDDisks verifies that every configured SnapRAID data mountpoint
-// exists, is non-empty, and (when checkMounted is provided) is on a mounted
-// filesystem separate from its parent/root, plus verifies parity directories
-// exist and are mounted (even if a stale parity file exists on the root
-// filesystem) and checks content directories/files.
+// A new Btrfs disk can be completely empty. Allow that only before the
+// first sync, which will put a content copy on this disk. A missing copy
+// after initialization must still block sync, even on a mounted disk.
+func snapRAIDFirstSync(conf snapRAIDConf, dir string) bool {
+	localCopy := false
+	for _, path := range conf.Content {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if filepath.Dir(path) == dir {
+			localCopy = true
+		}
+	}
+	for _, parity := range conf.Parity {
+		for _, path := range splitSnapRAIDParityPaths(parity.Path) {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+		}
+	}
+	return localCopy
+}
+
 func validateSnapRAIDDisks(conf snapRAIDConf, checkMounted func(dir string) (bool, error)) error {
 	if len(conf.Data) == 0 || len(conf.Parity) == 0 {
 		return errors.New("snapraid sync refused: snapraid.conf must configure at least one data disk and one parity file")
@@ -391,7 +409,7 @@ func validateSnapRAIDDisks(conf snapRAIDConf, checkMounted func(dir string) (boo
 		if err != nil {
 			return fmt.Errorf("snapraid sync refused: cannot read data disk %s (%s): %w", d.Name, d.Path, err)
 		}
-		if len(entries) == 0 {
+		if len(entries) == 0 && (checkMounted == nil || !isMountpoint(d.Path) || !snapRAIDFirstSync(conf, d.Path)) {
 			return fmt.Errorf("snapraid sync refused: data disk %s (%s) is empty (possible unmounted disk)", d.Name, d.Path)
 		}
 		if checkMounted != nil {

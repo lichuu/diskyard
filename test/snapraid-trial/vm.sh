@@ -382,6 +382,15 @@ scp $S -q "$deb" "$checks" "root@$ip:/root/t/" || exit 1
 # Phase 1: verify package checksum, install .deb + snapraid/mergerfs, enable services.
 run_guest_phase install
 
+if [ "${TRIAL_MODE:-}" = adopt-btrfs ]; then
+  run_guest_phase adopt-btrfs
+  reboot_and_wait || { rc=1; dump_diagnostics reboot-adoption; exit 1; }
+  run_guest_phase verify-adoption
+  rc=0
+  echo "trial exit 0"
+  exit 0
+fi
+
 # Phase 2: create_pool (3 data + 2 parity + mergerfs), write >=3000 distinct files,
 # write external SHA256 manifests, and run initial sync_array.
 run_guest_phase setup-and-sync

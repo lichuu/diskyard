@@ -321,7 +321,7 @@ check_mergerfs_after_replace() {
 export -f api op exec_plan plan_and_run wait_for dev_by_serial disk_api mount_backed_by
 
 if [ -z "$PHASE" ]; then
-  echo "usage: $0 <install|setup-and-sync|post-reboot-verify|single-disk-replace|dual-disk-replace|final-reboot-verify>" >&2
+  echo "usage: $0 <install|setup-and-sync|post-reboot-verify|single-disk-replace|dual-disk-replace|final-reboot-verify|adopt-btrfs|verify-adoption>" >&2
   exit 2
 fi
 
@@ -349,7 +349,7 @@ install)
   check "diskyard --version reports 2.0.0" test "$(/usr/local/bin/diskyard --version)" = "diskyard version 2.0.0"
   check "dpkg -V diskyard passes cleanly" dpkg -V diskyard
 
-  apt-get install -y -qq snapraid mergerfs jq curl python3 e2fsprogs >/tmp/apt-tools.log 2>&1 || die "failed installing snapraid/mergerfs/tools" "$(tail -20 /tmp/apt-tools.log)"
+  apt-get install -y -qq snapraid mergerfs jq curl python3 e2fsprogs btrfs-progs fdisk >/tmp/apt-tools.log 2>&1 || die "failed installing snapraid/mergerfs/tools" "$(tail -20 /tmp/apt-tools.log)"
   ok "installed snapraid, mergerfs, jq, curl, python3, e2fsprogs"
   check "snapraid binary is installed" command -v snapraid
   check "mergerfs binary is installed" command -v mergerfs
@@ -750,6 +750,79 @@ final-reboot-verify)
   journalctl -u diskyardd -u diskyard-web --no-pager -o cat 2>/dev/null | tail -30 | sed 's/^/      /'
   refuse "no sandbox denials in diskyardd/diskyard-web journals" bash -c 'journalctl -u diskyardd -u diskyard-web --no-pager -o cat | grep -iE "permission denied|operation not permitted|read-only file system"'
   check "both services remain active" systemctl is-active diskyardd diskyard-web
+  ;;
+
+adopt-btrfs)
+  section "phase: adopt existing Btrfs data with an empty second disk"
+  load_key
+  set -eo pipefail
+  work=$MANIFEST_DIR
+  mkdir -p "$work" /var/snapraid
+  # Match the 64-sector partition offset on the source HDDs. Only use
+  # the four blank, serial-checked virtual disks of this fresh guest.
+  for n in 1 2; do
+    dev=$(require_trial_dev "DYSRD$n")
+    printf 'label: gpt\nfirst-lba: 64\nstart=64\n' | sfdisk -q "$dev"
+    udevadm settle
+    test "$(lsblk -ndo START "${dev}1")" -eq 64
+    mkfs.btrfs -q "${dev}1"
+    mkdir "/mnt/adopt$n" "/mnt/parity$n"
+    echo "UUID=$(blkid -s UUID -o value "${dev}1") /mnt/adopt$n btrfs defaults 0 0" >>/etc/fstab
+    parity=$(require_trial_dev "DYSRP$n")
+    mkfs.ext4 -q "$parity"
+    echo "UUID=$(blkid -s UUID -o value "$parity") /mnt/parity$n ext4 defaults 0 2" >>/etc/fstab
+  done
+  systemctl daemon-reload
+  mount /mnt/adopt1
+  dd if=/dev/urandom of=/mnt/adopt1/photo bs=1M count=4 status=none
+  chown 99:100 /mnt/adopt1/photo
+  chmod 0640 /mnt/adopt1/photo
+  ln /mnt/adopt1/photo /mnt/adopt1/linked
+  (cd /mnt/adopt1 && sha256sum photo linked > "$work/files")
+  umount /mnt/adopt1
+  mount -o ro,rescue=nologreplay /mnt/adopt1
+  check "read-only preflight verifies existing files" bash -c 'cd /mnt/adopt1 && sha256sum -c "$1"' _ "$work/files"
+  refuse "read-only original rejects writes" touch /mnt/adopt1/probe
+  umount /mnt/adopt1
+  for mp in /mnt/adopt{1,2} /mnt/parity{1,2}; do
+    mount "$mp"
+    mountpoint -q "$mp"
+  done
+  (cd /mnt/adopt1 && sha256sum -c "$work/files")
+  check "second Btrfs filesystem is genuinely empty" test -z "$(ls -A /mnt/adopt2)"
+  cat >/etc/snapraid.conf <<'CONF'
+parity /mnt/parity1/adopt.parity
+2-parity /mnt/parity2/adopt.2-parity
+content /var/snapraid/adopt.content
+content /mnt/adopt1/adopt.content
+content /mnt/adopt2/adopt.content
+data d1 /mnt/adopt1/
+data d2 /mnt/adopt2/
+CONF
+  sync_req='{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
+  check "pool existing Btrfs disks without formatting" plan_and_run '{"action":"create_pool","kind":"mergerfs","pool":"adopt","mountpoint":"/srv/adopt","branches":["/mnt/adopt1","/mnt/adopt2"]}'
+  check "first sync accepts empty mounted Btrfs" plan_and_run "$sync_req"
+  check "initial sync wrote the empty branch content copy" test -s /mnt/adopt2/adopt.content
+  check "subsequent guarded sync succeeds" plan_and_run "$sync_req"
+  test -s /mnt/parity1/adopt.parity && test -s /mnt/parity2/adopt.2-parity || die "missing parity"
+  check "verify both parity files against adopted data" snapraid check
+  check "pooled hashes match the original files" bash -c 'cd /srv/adopt && sha256sum -c "$1"' _ "$work/files"
+  check "owner, group, mode and hard links preserved" test "$(stat -c '%u:%g:%a:%h' /mnt/adopt1/photo)" = 99:100:640:2
+  mv /mnt/adopt2/adopt.content "$work/saved.content"
+  if out=$(api POST /api/v1/storage/plan "$sync_req" 2>&1); then
+    die "unexpectedly empty initialized branch allowed sync"
+  fi
+  check "unexpectedly empty initialized disk blocks sync" grep -qi 'empty' <<<"$out"
+  mv "$work/saved.content" /mnt/adopt2/adopt.content
+  check "restoring the content copy leaves parity clean" snapraid diff
+  ;;
+
+verify-adoption)
+  load_key
+  check "pooled Btrfs disks remounted on reboot" mountpoint -q /srv/adopt
+  check "original files survived reboot" bash -c 'cd /srv/adopt && sha256sum -c "$1"' _ "$MANIFEST_DIR/files"
+  check "post-reboot sync accepts both disks" plan_and_run '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
+  check "post-reboot parity verification" snapraid check
   ;;
 
 *)

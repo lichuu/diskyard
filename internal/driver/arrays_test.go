@@ -914,3 +914,35 @@ func TestLinuxHostPlanStorageOpSnapRAIDRefusesWhenUnavailable(t *testing.T) {
 		t.Fatal("expected PlanStorageOp(sync_array) to refuse when snapraid or config/disks are unavailable")
 	}
 }
+
+func TestSnapRAIDEmptyDiskFirstSync(t *testing.T) {
+	base := t.TempDir()
+	data := filepath.Join(base, "new")
+	if err := os.Mkdir(data, 0755); err != nil {
+		t.Fatal(err)
+	}
+	parity := filepath.Join(base, "parity")
+	content := filepath.Join(base, "content")
+	conf := parseSnapRAIDConf("data d1 " + data + "/\nparity " + parity + "\ncontent " + content + "\n")
+	if snapRAIDFirstSync(conf, data) {
+		t.Fatal("empty disk without its own content copy accepted")
+	}
+	conf.Content = append(conf.Content, filepath.Join(data, "snapraid.content"))
+	if !snapRAIDFirstSync(conf, data) {
+		t.Fatal("new array with a local content copy rejected")
+	}
+	if err := validateSnapRAIDDisks(conf, func(string) (bool, error) { return true, nil }); err == nil {
+		t.Fatal("empty subdirectory on a mounted filesystem accepted as a disk")
+	}
+	for _, path := range []string{content, parity} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if snapRAIDFirstSync(conf, data) {
+			t.Fatalf("existing %s ignored", path)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -30,6 +30,21 @@ scrub results, reboots, and recreates the mergerfs pool from the recovered
 filesystems without formatting them. This covers synced files and offline
 disk loss. It does not simulate live removal during writes.
 
+For a separate adoption rehearsal, run
+
+```sh
+DISKYARD_TRIAL_PVE=root@your-pve-host test/snapraid-trial/trial adopt-btrfs
+```
+
+This creates two Btrfs partitions starting at sector 64 on disposable
+virtual disks, plus two parity disks. It
+checks the populated partition read-only, pools both existing mounts, and
+syncs with the second disk empty. It verifies parity, file hashes, hard
+links and ownership, then removes the second content copy to prove that
+an unexpectedly empty disk blocks sync. It reboots to verify the pool,
+files and parity again. This tests Btrfs adoption without
+requiring any physical Unraid disks.
+
 See `.dev/snapraid-trial/logs/debian.log` for the full run. Override
 `DISKYARD_TRIAL_LOGDIR` to keep separate runs. Confirm cleanup with
 
