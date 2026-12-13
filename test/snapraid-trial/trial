@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Disposable SnapRAID + mergerfs disk-loss trial runner for
+# dist/diskyard_2.0.0_amd64.deb on Proxmox VE.
+#
+# Opt-in only: creates one 2 GB Debian throwaway VM (ID 9101) using the
+# existing cached cloud image and cloud-init snippet in /root/diskyard-trial,
+# stages into its own directory (/root/diskyard-trial/snapraid-trial),
+# exercises packaged Diskyard SnapRAID 3-data + 2-parity + mergerfs creation,
+# 3,150 distinct files with external SHA256 manifests, genuine reboots, offline
+# physical single-disk and simultaneous two-disk detach/replace via qm + API,
+# sync refusal while missing, scrub, and post-reboot persistence, then always
+# destroys VM 9101 on exit.
+#
+# Invocation:
+#   DISKYARD_TRIAL_PVE=root@your-pve-host test/snapraid-trial/trial
+#
+# Optional environment variables:
+#   DISKYARD_TRIAL_DEB    (default: dist/diskyard_2.0.0_amd64.deb)
+#   DISKYARD_TRIAL_MEMORY (MB, default: 2048)
+#   DISKYARD_TRIAL_LOGDIR (default: .dev/snapraid-trial/logs)
+set -euo pipefail
+
+: "${DISKYARD_TRIAL_PVE:?set DISKYARD_TRIAL_PVE=root@your-pve-host}"
+
+if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "debian" ]; }; then
+  echo "usage: DISKYARD_TRIAL_PVE=root@your-pve-host $0 [debian]" >&2
+  exit 2
+fi
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(cd "$here/../.." && pwd)
+cd "$repo_root"
+
+deb=${DISKYARD_TRIAL_DEB:-dist/diskyard_2.0.0_amd64.deb}
+if [ ! -f "$deb" ]; then
+  echo "missing release package: $deb" >&2
+  exit 1
+fi
+deb_sha256=$(sha256sum "$deb" | awk '{print $1}')
+if [ -z "$deb_sha256" ]; then
+  echo "failed to compute sha256 for $deb" >&2
+  exit 1
+fi
+
+memory=${DISKYARD_TRIAL_MEMORY:-2048}
+if ! [[ "$memory" =~ ^[0-9]+$ ]] || [ "$memory" -lt 1024 ]; then
+  echo "invalid DISKYARD_TRIAL_MEMORY=$memory (expected integer >= 1024)" >&2
+  exit 2
+fi
+
+host=$DISKYARD_TRIAL_PVE
+id=9101
+vm_name=diskyard-snapraid-trial-debian
+img=debian.qcow2
+dir=/root/diskyard-trial
+rdir=$dir/snapraid-trial
+logdir=${DISKYARD_TRIAL_LOGDIR:-.dev/snapraid-trial/logs}
+mkdir -p "$logdir"
+logfile="$logdir/debian.log"
+
+echo "##### SnapRAID trial package: $deb (sha256: $deb_sha256)"
+echo "##### target: $host (vm $id, ${memory} MiB, staged at $rdir)"
+
+# Prepare staged directory, reset status sentinels, and reuse existing cached
+# cloud image + cloud-init snippet (creating them only if absent).
+ssh -o BatchMode=yes "$host" "set -eu
+mkdir -p '$rdir' /var/lib/vz/snippets
+echo 1 > '$rdir/last-exit-$id'
+echo not-started > '$rdir/last-cleanup-$id'
+if [ ! -s /var/lib/vz/snippets/diskyard-trial.yaml ]; then
+  cat > /var/lib/vz/snippets/diskyard-trial.yaml <<'YAML'
+#cloud-config
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+YAML
+fi
+cd '$dir'
+if [ ! -s '$img' ]; then
+  wget -q -O '$img.tmp' https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+  mv -f '$img.tmp' '$img'
+fi"
+
+scp -q "$deb" "$host:$rdir/diskyard_2.0.0_amd64.deb"
+scp -q "$here/checks.sh" "$here/vm.sh" "$host:$rdir/"
+
+echo "##### running debian SnapRAID trial (vm $id)"
+set +e
+ssh -o BatchMode=yes "$host" \
+  "DISKYARD_TRIAL_MEMORY=$memory EXPECTED_DEB_SHA256=$deb_sha256 bash '$rdir/vm.sh' '$id' '$vm_name' '$dir/$img'" 2>&1 \
+  | tee "$logfile" \
+  | grep -E '^===|^FAIL|^SKIP|^DIAG|^      |^trial exit|^vm [0-9]|no guest agent|import failed|CLEANUP FAILED|refusing|boot_id|sha256|SHA256|detach|attach|reboot|phase'
+pipe_rcs=("${PIPESTATUS[@]}")
+set -e
+vm_rc=${pipe_rcs[0]}
+tee_rc=${pipe_rcs[1]}
+
+if [ "$tee_rc" -ne 0 ]; then
+  echo "FATAL: failed writing log file $logfile (tee exit $tee_rc)" >&2
+  exit 1
+fi
+
+cleanup_state=$(ssh -o BatchMode=yes "$host" "cat '$rdir/last-cleanup-$id' 2>/dev/null || echo unknown") || cleanup_state=ssh-error
+case "$cleanup_state" in
+ok) ;;
+preflight-failed)
+  echo "FATAL: preflight failed for vm $id; stopping immediately" >&2
+  echo "full log: $logfile" >&2
+  exit 1
+  ;;
+*)
+  echo "FATAL: cleanup failed or incomplete for vm $id (state=$cleanup_state); stopping immediately" >&2
+  echo "full log: $logfile" >&2
+  exit 1
+  ;;
+esac
+
+last_exit=$(ssh -o BatchMode=yes "$host" "cat '$rdir/last-exit-$id' 2>/dev/null || echo 1") || last_exit=ssh-error
+echo "full log: $logfile"
+
+if [ "$vm_rc" -ne 0 ] || [ "$last_exit" != "0" ]; then
+  echo "##### FAILED (ssh_rc=$vm_rc, trial_exit=$last_exit)" >&2
+  exit 1
+fi
+
+echo "##### SnapRAID trial passed"

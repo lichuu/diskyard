@@ -134,6 +134,30 @@ To restore, stop both services, put the files back with the same owners (`_disky
 
 **Export Backup** on the System page (Configuration Backup & Recovery) downloads the shares, schedules, alert routes, mounts and account links as JSON, without stored secrets. Keep both private, and keep separate backups of your data.
 
+## SnapRAID and mergerfs
+
+mergerfs presents several disks as one folder. SnapRAID protects files as of the last successful sync. Keep an independent backup of important data.
+
+On Debian or Ubuntu, install the optional tools before using **Storage**. Install `xfsprogs` too if you choose XFS.
+
+```bash
+sudo apt install snapraid mergerfs
+```
+
+### Choose how to create a pool
+
+- **Blank disks** — Select SnapRAID and choose data and parity disks. Each parity disk must be at least as large as the largest data disk. Diskyard formats these disks, configures SnapRAID and mounts a mergerfs pool. Run **Sync** after adding files, then schedule sync and scrub jobs. Nothing is protected before the first sync.
+- **Existing filesystems** — Select mergerfs and enter the mounted paths. Each branch must be a writable data mount listed in `/etc/fstab` under an allowed share root. Diskyard joins the folders without formatting them. You can add another mounted disk later. Check for duplicate relative paths, since one file can hide another. Pooling disks alone adds no parity and does not import Unraid settings.
+
+### Recover a failed data disk
+
+1. Pause scheduled sync and stop writes. Check which members are missing and confirm the parity disks are online. Changing or deleting files on surviving disks after the last sync can also affect recovery.
+2. In **Storage**, choose **Replace** on the SnapRAID array. Pair each missing disk with a blank disk large enough for its files. For two failed disks, select both in one operation. This requires at least two parity disks.
+3. Review the disk identities in the plan before confirming. Diskyard formats the replacements, restores their mounts, then rebuilds and checks the selected data together.
+4. Verify the recovered files before running **Sync** and resuming schedules. Sync updates the recovery point. Files added since the previous sync need another backup.
+
+See the [SnapRAID recovery instructions](https://www.snapraid.it/manual) and the [disposable disk-loss drill](test/snapraid-trial/README.md).
+
 ## Testing
 
 Run `make check` for the Go, UI and disposable Debian integration checks. The API reference is at `/api/docs` on a running server. Use `diskyard --help` for commands and `diskyard share create --help` for share previews.
