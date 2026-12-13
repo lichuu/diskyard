@@ -102,8 +102,11 @@ func (l *tailLog) String() string {
 	return string(l.buf)
 }
 
-func newStorageOperations(hooks opHooks, file string) *storageOperations {
-	s := &storageOperations{hooks: hooks, file: file, poll: 2 * time.Second, now: time.Now}
+func newStorageOperations(hooks opHooks, file string, poll time.Duration) *storageOperations {
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	s := &storageOperations{hooks: hooks, file: file, poll: poll, now: time.Now}
 	s.load()
 	return s
 }

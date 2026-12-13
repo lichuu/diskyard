@@ -43,8 +43,7 @@ func (h *LinuxHost) operations() *storageOperations {
 				}
 			},
 			devName: kernelName,
-		}, h.opsFile)
-		h.ops.poll = storagePollInterval
+		}, h.opsFile, storagePollInterval)
 	})
 	return h.ops
 }

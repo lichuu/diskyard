@@ -87,8 +87,7 @@ func waitStatus(t *testing.T, s *storageOperations, id, want string) domain.Stor
 func TestStorageOperationsRefuseASecondOperationOnTheSamePoolOrDisk(t *testing.T) {
 	t.Parallel()
 	k := &fakeKernel{release: make(chan struct{})}
-	s := newStorageOperations(k.hooks(), "")
-	s.poll = 5 * time.Millisecond
+	s := newStorageOperations(k.hooks(), "", 5*time.Millisecond)
 	req, plan := checkPlan("md100")
 	op, err := startOp(t, s, req, plan)
 	if err != nil || op.Status != "running" {
@@ -128,8 +127,7 @@ func TestStorageOperationsRefuseASecondOperationOnTheSamePoolOrDisk(t *testing.T
 func TestStorageOperationStopRunsTheStepsStopCommand(t *testing.T) {
 	t.Parallel()
 	k := &fakeKernel{release: make(chan struct{})}
-	s := newStorageOperations(k.hooks(), "")
-	s.poll = 5 * time.Millisecond
+	s := newStorageOperations(k.hooks(), "", 5*time.Millisecond)
 	req, plan := checkPlan("md100")
 	op, _ := startOp(t, s, req, plan)
 	for i := 0; i < 200; i++ {
@@ -157,8 +155,7 @@ func TestStorageOperationsCarryOnAfterARestart(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "ops.json")
 	k := &fakeKernel{release: make(chan struct{})}
-	s := newStorageOperations(k.hooks(), file)
-	s.poll = 5 * time.Millisecond
+	s := newStorageOperations(k.hooks(), file, 5*time.Millisecond)
 	req, plan := checkPlan("md100")
 	op, _ := startOp(t, s, req, plan)
 	waitStep := func() {
@@ -181,8 +178,7 @@ func TestStorageOperationsCarryOnAfterARestart(t *testing.T) {
 
 	// "Restart": a new registry reads the record; the old one is abandoned.
 	k2 := &fakeKernel{release: make(chan struct{})}
-	s2 := newStorageOperations(k2.hooks(), file)
-	s2.poll = 5 * time.Millisecond
+	s2 := newStorageOperations(k2.hooks(), file, 5*time.Millisecond)
 	if c, _ := s2.get("cut"); c.Status != "interrupted" || !strings.Contains(c.Result, "diskyardd stopped during step 1") {
 		t.Fatalf("cut short: %+v", c)
 	}
@@ -221,7 +217,7 @@ func TestStorageOperationsCarryOnAfterARestart(t *testing.T) {
 		t.Fatal("the operation never ended")
 	}
 	// The record lasts: a third start sees both as they ended.
-	s3 := newStorageOperations(k2.hooks(), file)
+	s3 := newStorageOperations(k2.hooks(), file, 0)
 	if l := s3.list(); len(l) != 2 || l[0].Status != "interrupted" || l[1].Status != "ok" {
 		t.Fatalf("record: %+v", l)
 	}

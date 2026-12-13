@@ -109,8 +109,7 @@ func (m *MockHost) operations() *storageOperations {
 				}
 				return kernelBase(p)
 			},
-		}, "")
-		st.ops.poll = 500 * time.Millisecond
+		}, "", 500*time.Millisecond)
 	}
 	return st.ops
 }
