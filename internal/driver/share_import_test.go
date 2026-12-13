@@ -3,6 +3,7 @@ package driver
 import (
 	"encoding/json"
 	"flag"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,5 +205,106 @@ func TestImportSkipsAlreadyManagedShares(t *testing.T) {
 	}
 	if _, ok := got["plain"]; ok {
 		t.Error("export of a managed folder offered again")
+	}
+}
+
+func TestImportRelativeSambaIncludeNeverGuessesOrDropsRestrictions(t *testing.T) {
+	files := map[string]string{
+		"/etc/samba/smb.conf": strings.Join([]string{
+			"[global]",
+			"include=shares.conf",
+			"include=/etc/samba/abs.conf",
+			"include =",
+			"[data]",
+			"path = /srv/data",
+			"valid users = alice",
+			"read only = no",
+		}, "\n") + "\n",
+		// Must NOT be read even though it sits next to smb.conf.
+		"/etc/samba/shares.conf": "[unrelated]\npath = /srv/unrelated\nguest ok = yes\nread only = no\n",
+		// Absolute NixOS-style no-space include MUST be read.
+		"/etc/samba/abs.conf": "[fromabs]\npath = /srv/fromabs\nvalid users = alice\nread only = yes\n",
+		"/etc/exports":        "/srv/nfsonly 10.0.0.0/24(ro)\n",
+	}
+	read := func(p string) ([]byte, error) {
+		if text, ok := files[p]; ok {
+			return []byte(text), nil
+		}
+		return nil, fs.ErrNotExist
+	}
+	glob := func(string) ([]string, error) { return nil, nil }
+	cfg := domain.SystemConfig{
+		SambaMain:    "/etc/samba/smb.conf",
+		SambaInclude: "/etc/samba/diskyard.conf",
+		NFSExports:   "/etc/exports.d/diskyard.exports",
+	}
+
+	got := importByName(buildImportableShares(readImportSources(cfg, read, glob, []string{"alice"}), nil))
+
+	if _, ok := got["unrelated"]; ok {
+		t.Fatalf("relative include shares.conf was guessed against config parent and imported: %+v", got["unrelated"])
+	}
+	if _, ok := got["fromabs"]; !ok {
+		t.Fatalf("absolute no-space include /etc/samba/abs.conf was not loaded")
+	}
+	for _, name := range []string{"data", "fromabs"} {
+		imp, ok := got[name]
+		if !ok {
+			t.Fatalf("missing expected SMB share %q", name)
+		}
+		warns := strings.Join(imp.Warnings, "\n")
+		if !strings.Contains(warns, `"shares.conf"`) || !strings.Contains(warns, "absolute path") {
+			t.Errorf("%s: want actionable relative-include warning, got %v", name, imp.Warnings)
+		}
+		if !strings.Contains(warns, "empty include") {
+			t.Errorf("%s: want empty-include warning, got %v", name, imp.Warnings)
+		}
+		restr := strings.Join(imp.Restrictions, "\n")
+		if !strings.Contains(restr, `"shares.conf"`) || !strings.Contains(restr, "access restrictions") {
+			t.Errorf("%s: want SMB restriction for unread relative include, got %v", name, imp.Restrictions)
+		}
+	}
+	// NFS-only share sees the warning but does not get an SMB restriction.
+	nfsOnly, ok := got["nfsonly"]
+	if !ok {
+		t.Fatalf("missing expected NFS-only share")
+	}
+	if !strings.Contains(strings.Join(nfsOnly.Warnings, "\n"), `"shares.conf"`) {
+		t.Errorf("nfsonly: want relative-include warning, got %v", nfsOnly.Warnings)
+	}
+	if len(nfsOnly.Restrictions) != 0 {
+		t.Errorf("nfsonly: unexpected SMB restriction on NFS-only share: %v", nfsOnly.Restrictions)
+	}
+}
+
+func TestImportAbsoluteNoSpaceIncludeClean(t *testing.T) {
+	files := map[string]string{
+		"/etc/samba/smb.conf":      "[global]\ninclude=/etc/samba/extra.conf\ninclude=/etc/samba/diskyard.conf\n",
+		"/etc/samba/extra.conf":    "[extra]\npath = /srv/extra\nvalid users = alice\nread only = no\n",
+		"/etc/samba/diskyard.conf": "[managed]\npath = /srv/managed\nguest ok = yes\n",
+	}
+	read := func(p string) ([]byte, error) {
+		if text, ok := files[p]; ok {
+			return []byte(text), nil
+		}
+		return nil, fs.ErrNotExist
+	}
+	glob := func(string) ([]string, error) { return nil, nil }
+	cfg := domain.SystemConfig{
+		SambaMain:    "/etc/samba/smb.conf",
+		SambaInclude: "/etc/samba/diskyard.conf",
+		NFSExports:   "/etc/exports.d/diskyard.exports",
+	}
+
+	got := importByName(buildImportableShares(readImportSources(cfg, read, glob, []string{"alice"}), nil))
+	if _, ok := got["managed"]; ok {
+		t.Fatal("diskyard's own include file should be skipped")
+	}
+	imp, ok := got["extra"]
+	if !ok {
+		t.Fatal("expected share from absolute no-space include")
+	}
+	if len(imp.Warnings) != 0 || len(imp.Restrictions) != 0 || imp.Unsupported != "" {
+		t.Fatalf("expected clean import for absolute include, got warnings=%v restrictions=%v unsupported=%q", imp.Warnings, imp.Restrictions, imp.Unsupported)
 	}
 }

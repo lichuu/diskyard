@@ -44,6 +44,9 @@ type importSources struct {
 	SambaUsers []string
 	// Problems apply to every share (an include that could not be read).
 	Problems []string
+	// SMBRestrictions apply to every imported SMB share (for example an unread
+	// relative include that could carry access limits).
+	SMBRestrictions []string
 }
 
 type smbLine struct {
@@ -70,9 +73,10 @@ func readImportSources(cfg domain.SystemConfig, read func(string) ([]byte, error
 		return strings.HasPrefix(strings.TrimSpace(text), generatedHeader)
 	}
 	if cfg.SambaMain != "" {
-		lines, problems := loadSMBConf(cfg.SambaMain, read, skip, 0, map[string]bool{})
+		lines, problems, restrictions := loadSMBConf(cfg.SambaMain, read, skip, 0, map[string]bool{})
 		src.SMB = lines
 		src.Problems = append(src.Problems, problems...)
+		src.SMBRestrictions = append(src.SMBRestrictions, restrictions...)
 	}
 	exportFiles := []string{"/etc/exports"}
 	if more, err := glob("/etc/exports.d/*.exports"); err == nil {
@@ -96,59 +100,92 @@ func readImportSources(cfg domain.SystemConfig, read func(string) ([]byte, error
 }
 
 // loadSMBConf returns the logical lines of an smb.conf, joining continuation
-// lines (a trailing backslash) and splicing in `include = FILE` where it
-// appears, as Samba does.
-func loadSMBConf(path string, read func(string) ([]byte, error), skip func(string, string) bool, depth int, seen map[string]bool) ([]smbLine, []string) {
-	if depth > 10 || seen[path] {
-		return nil, []string{fmt.Sprintf("include loop or too deep at %s", path)}
+// lines (a trailing backslash) and splicing in absolute `include = FILE`
+// directives where they appear. Relative includes are not read because Samba
+// resolves them against the process working directory rather than smb.conf's
+// parent; they are reported as both warnings and SMB restrictions so imports
+// never guess files or silently drop access limits.
+func loadSMBConf(path string, read func(string) ([]byte, error), skip func(string, string) bool, depth int, seen map[string]bool) ([]smbLine, []string, []string) {
+	seenKey := filepath.Clean(path)
+	if depth > 10 || seen[seenKey] {
+		return nil, []string{fmt.Sprintf("include loop or too deep at %s", path)}, nil
 	}
 	raw, err := read(path)
 	if err != nil {
 		if depth == 0 && errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, []string{fmt.Sprintf("could not read %s: %v", path, err)}
+		return nil, []string{fmt.Sprintf("could not read %s: %v", path, err)}, nil
 	}
 	if skip(path, string(raw)) {
-		return nil, nil
+		return nil, nil, nil
 	}
-	seen[path] = true
-	defer delete(seen, path)
+	seen[seenKey] = true
+	defer delete(seen, seenKey)
 	var out []smbLine
 	var problems []string
+	var restrictions []string
+	for _, l := range smbLogicalLines(string(raw)) {
+		if inc, ok := smbIncludeTarget(l); ok {
+			switch {
+			case inc == "":
+				problems = append(problems, fmt.Sprintf("%s has an empty include directive; ignored", path))
+			case strings.EqualFold(inc, "registry"):
+				problems = append(problems, fmt.Sprintf("%s includes the Samba registry; shares defined there are not read", path))
+			case strings.Contains(inc, "%"):
+				problems = append(problems, fmt.Sprintf("%s includes %q, which depends on who connects; its settings are not read", path, inc))
+			case !filepath.IsAbs(inc):
+				problems = append(problems, fmt.Sprintf("%s includes relative path %q, which depends on Samba's working directory and was not read; use an absolute path in smb.conf", path, inc))
+				restrictions = append(restrictions, fmt.Sprintf("%s includes relative path %q, which was not read and may contain access restrictions; replace it with an absolute path in smb.conf", path, inc))
+			default:
+				lines, p, r := loadSMBConf(filepath.Clean(inc), read, skip, depth+1, seen)
+				out = append(out, lines...)
+				problems = append(problems, p...)
+				restrictions = append(restrictions, r...)
+			}
+			continue
+		}
+		out = append(out, smbLine{File: path, Text: l})
+	}
+	return out, problems, restrictions
+}
+
+// smbIncludeTarget parses an smb.conf logical line and returns the trimmed
+// target path if the line is an active `include = ...` directive.
+func smbIncludeTarget(line string) (string, bool) {
+	k, v, ok := strings.Cut(line, "=")
+	if !ok || !strings.EqualFold(strings.TrimSpace(k), "include") {
+		return "", false
+	}
+	return strings.TrimSpace(v), true
+}
+
+// smbLogicalLines joins backslash-continued lines in an smb.conf file and
+// skips blank lines and '#' / ';' comments, matching Samba's parser.
+func smbLogicalLines(text string) []string {
+	var out []string
 	var cont strings.Builder
-	for _, line := range strings.Split(string(raw), "\n") {
+	flush := func() {
+		l := strings.TrimSpace(cont.String())
+		cont.Reset()
+		if l == "" || l[0] == '#' || l[0] == ';' {
+			return
+		}
+		out = append(out, l)
+	}
+	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if strings.HasSuffix(line, `\`) {
 			cont.WriteString(strings.TrimSuffix(line, `\`))
 			continue
 		}
 		cont.WriteString(line)
-		l := strings.TrimSpace(cont.String())
-		cont.Reset()
-		if l == "" || l[0] == '#' || l[0] == ';' {
-			continue
-		}
-		if k, v, ok := strings.Cut(l, "="); ok && normSMBKey(k) == "include" {
-			inc := strings.TrimSpace(v)
-			switch {
-			case inc == "registry":
-				problems = append(problems, fmt.Sprintf("%s includes the Samba registry; shares defined there are not read", path))
-			case strings.Contains(inc, "%"):
-				problems = append(problems, fmt.Sprintf("%s includes %q, which depends on who connects; its settings are not read", path, inc))
-			default:
-				if !filepath.IsAbs(inc) {
-					inc = filepath.Join(filepath.Dir(path), inc)
-				}
-				lines, p := loadSMBConf(inc, read, skip, depth+1, seen)
-				out = append(out, lines...)
-				problems = append(problems, p...)
-			}
-			continue
-		}
-		out = append(out, smbLine{File: path, Text: l})
+		flush()
 	}
-	return out, problems
+	if cont.Len() > 0 {
+		flush()
+	}
+	return out
 }
 
 // normSMBKey folds a parameter name the way Samba does: case and every space
@@ -992,7 +1029,11 @@ func buildImportableShares(src importSources, existing []domain.Share) []domain.
 		imp := e.imp
 		imp.Source = strings.Join(slices.Compact(e.files), " + ")
 		imp.Warnings = append(slices.Clone(src.Problems), e.mapped.warnings...)
-		imp.Restrictions = e.mapped.restrictions
+		if imp.Share.SMB.Enabled && len(src.SMBRestrictions) > 0 {
+			imp.Restrictions = append(slices.Clone(src.SMBRestrictions), e.mapped.restrictions...)
+		} else {
+			imp.Restrictions = e.mapped.restrictions
+		}
 		imp.Unsupported = e.mapped.unsupported
 		if imp.Unsupported == "" {
 			if err := imp.Share.Validate(); err != nil {

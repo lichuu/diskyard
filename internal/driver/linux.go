@@ -190,11 +190,11 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 
 func (h *LinuxHost) Status(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.HostStatus, error) {
 	hostname, _ := os.Hostname()
-	smb := checkService(ctx, "smbd", "smb")
+	smb := checkService(ctx, "smbd", "smb", "samba-smbd")
 	nfs := checkService(ctx, "nfs-server", "nfs-kernel-server")
 	incActive := false
 	if raw, err := os.ReadFile(cfg.SambaMain); err == nil {
-		incActive = strings.Contains(string(raw), "include = "+cfg.SambaInclude)
+		incActive = hasSambaInclude(string(raw), cfg.SambaInclude)
 	}
 	inSync := generatedFileIs(cfg.SambaInclude, render.Samba(shares), render.Samba(nil)) &&
 		generatedFileIs(cfg.NFSExports, render.Exports(shares), render.Exports(nil))
@@ -221,29 +221,94 @@ func generatedFileIs(path, want, empty string) bool {
 	return err == nil && string(got) == want
 }
 
+type toolRunner func(ctx context.Context, tool string, args []string, stdin string) (string, string, int, error)
+
 func checkService(ctx context.Context, names ...string) domain.ServiceStatus {
+	return checkServiceWith(ctx, runTool, names...)
+}
+
+func checkServiceWith(ctx context.Context, run toolRunner, names ...string) domain.ServiceStatus {
+	if len(names) == 0 {
+		return domain.ServiceStatus{}
+	}
+	var firstInstalled *domain.ServiceStatus
+	var firstInstalledFileState string
 	for _, n := range names {
-		out, _, code, err := runTool(ctx, "systemctl", []string{"is-active", n}, "")
-		if err == nil && code == 0 {
-			return domain.ServiceStatus{Name: n, Installed: true, Active: true, BootEnabled: unitBootEnabled(ctx, n)}
+		out, _, code, err := run(ctx, "systemctl", []string{"show", "-p", "LoadState,ActiveState,UnitFileState", n}, "")
+		if err != nil || code != 0 {
+			continue
 		}
-		if strings.TrimSpace(out) == "inactive" || strings.TrimSpace(out) == "failed" {
-			return domain.ServiceStatus{Name: n, Installed: true, Active: false, BootEnabled: unitBootEnabled(ctx, n), Message: strings.TrimSpace(out)}
+		props := parseSystemctlShow(out)
+		loadState := props["LoadState"]
+		if loadState == "" || loadState == "not-found" {
+			continue
 		}
+		activeState := props["ActiveState"]
+		unitFileState := props["UnitFileState"]
+		if activeState == "active" || activeState == "reloading" {
+			return domain.ServiceStatus{
+				Name:        n,
+				Installed:   true,
+				Active:      true,
+				BootEnabled: resolveUnitBootEnabled(ctx, run, n, unitFileState),
+			}
+		}
+		if firstInstalled == nil {
+			msg := activeState
+			if loadState == "masked" {
+				msg = "masked"
+			} else if msg == "" {
+				msg = loadState
+			}
+			st := domain.ServiceStatus{
+				Name:      n,
+				Installed: true,
+				Active:    false,
+				Message:   msg,
+			}
+			firstInstalled = &st
+			firstInstalledFileState = unitFileState
+		}
+	}
+	if firstInstalled != nil {
+		firstInstalled.BootEnabled = resolveUnitBootEnabled(ctx, run, firstInstalled.Name, firstInstalledFileState)
+		return *firstInstalled
 	}
 	return domain.ServiceStatus{Name: names[0], Installed: false, Active: false}
 }
 
-// unitBootEnabled asks systemd whether a unit starts at boot. Units that are
+func parseSystemctlShow(out string) map[string]string {
+	props := make(map[string]string, 3)
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			props[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return props
+}
+
+// resolveUnitBootEnabled interprets systemd's UnitFileState, falling back to
+// `systemctl is-enabled` when the property is empty or unrecognized. Units
 // started some other way (static, indirect, generated, alias) count as
 // enabled; nil means systemd could not say.
-func unitBootEnabled(ctx context.Context, unit string) *bool {
-	out, _, _, err := runTool(ctx, "systemctl", []string{"is-enabled", unit}, "")
+func resolveUnitBootEnabled(ctx context.Context, run toolRunner, unit, unitFileState string) *bool {
+	if enabled := parseUnitBootEnabled(unitFileState); enabled != nil {
+		return enabled
+	}
+	out, _, _, err := run(ctx, "systemctl", []string{"is-enabled", unit}, "")
 	if err != nil {
 		return nil
 	}
+	return parseUnitBootEnabled(out)
+}
+
+func parseUnitBootEnabled(state string) *bool {
 	var on bool
-	switch strings.TrimSpace(out) {
+	switch strings.TrimSpace(state) {
 	case "enabled", "enabled-runtime", "static", "indirect", "generated", "alias", "linked", "linked-runtime":
 		on = true
 	case "disabled", "masked", "masked-runtime":
@@ -338,7 +403,7 @@ func (h *LinuxHost) SetupSambaInclude(_ context.Context, cfg domain.SystemConfig
 	if err != nil {
 		return err
 	}
-	if strings.Contains(string(raw), "include = "+cfg.SambaInclude) {
+	if hasSambaInclude(string(raw), cfg.SambaInclude) {
 		return nil
 	}
 	if !strings.HasSuffix(string(raw), "\n") {
@@ -346,6 +411,28 @@ func (h *LinuxHost) SetupSambaInclude(_ context.Context, cfg domain.SystemConfig
 	}
 	raw = append(raw, []byte("\n# Added by diskyard setup\n"+line)...)
 	return writeAtomic(cfg.SambaMain, raw, 0o644)
+}
+
+// hasSambaInclude reports whether smb.conf text contains an active
+// (uncommented) include directive whose target is a proven absolute match for
+// includePath. Relative include paths are rejected because Samba resolves them
+// against the process working directory rather than smb.conf's parent.
+func hasSambaInclude(confText, includePath string) bool {
+	includePath = strings.TrimSpace(includePath)
+	if includePath == "" || !filepath.IsAbs(includePath) {
+		return false
+	}
+	want := filepath.Clean(includePath)
+	for _, l := range smbLogicalLines(confText) {
+		inc, ok := smbIncludeTarget(l)
+		if !ok || inc == "" || !filepath.IsAbs(inc) {
+			continue
+		}
+		if filepath.Clean(inc) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Users (reads /etc/passwd once instead of N+1 getent forks) ---
