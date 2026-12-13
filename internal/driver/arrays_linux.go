@@ -119,7 +119,7 @@ func parseSnapRAIDConf(text string) snapRAIDConf {
 		}
 		switch {
 		case snapRAIDParityKeyRe.MatchString(key):
-			p := cleanConfPath(unquoteConfValue(rest))
+			p := cleanParityPath(rest)
 			if p != "" {
 				conf.Parity = append(conf.Parity, snapRAIDDisk{Name: key, Path: p})
 			}
@@ -172,19 +172,41 @@ func cleanConfPath(p string) string {
 	if p == "" {
 		return ""
 	}
-	// Preserve comma-separated split parity specifications while cleaning each part.
-	if strings.Contains(p, ",") && !strings.Contains(p, " ") {
-		parts := strings.Split(p, ",")
-		cleaned := make([]string, 0, len(parts))
-		for _, part := range parts {
-			part = strings.TrimSpace(part)
-			if part != "" {
-				cleaned = append(cleaned, filepath.Clean(part))
-			}
-		}
-		return strings.Join(cleaned, ",")
-	}
 	return filepath.Clean(p)
+}
+
+// cleanParityPath cleans a parity value from snapraid.conf, preserving
+// comma-separated split parity specifications (including optional spaces around
+// commas and quoted path segments).
+func cleanParityPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	unquoted := unquoteConfValue(raw)
+	if unquoted != raw && !strings.ContainsRune(unquoted, rune(raw[0])) {
+		raw = unquoted
+	}
+	parts := strings.Split(raw, ",")
+	cleaned := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = unquoteConfValue(part)
+		if part != "" {
+			cleaned = append(cleaned, filepath.Clean(part))
+		}
+	}
+	return strings.Join(cleaned, ",")
+}
+
+func splitSnapRAIDParityPaths(spec string) []string {
+	var parts []string
+	for _, raw := range strings.Split(spec, ",") {
+		part := strings.TrimSpace(raw)
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 // parseSnapRAIDStatus parses `snapraid status` output and exit code without
@@ -317,6 +339,7 @@ func parseSnapRAIDDiff(output string, exitCode int) snapRAIDDiff {
 			d.Differences, d.NoDifferences = true, false
 		case strings.HasPrefix(trimmed, "WARNING! All the files previously present in disk"):
 			d.Warning = strings.TrimPrefix(trimmed, "WARNING! ")
+			d.AllMissing = true
 		case strings.HasPrefix(trimmed, "are now missing or have been rewritten"):
 			d.AllMissing = true
 		}
@@ -356,7 +379,9 @@ func evaluateSnapRAIDDiff(diff snapRAIDDiff, maxDeleted int64) (bool, error) {
 
 // validateSnapRAIDDisks verifies that every configured SnapRAID data mountpoint
 // exists, is non-empty, and (when checkMounted is provided) is on a mounted
-// filesystem separate from its parent/root, plus checks parity/content dirs.
+// filesystem separate from its parent/root, plus verifies parity directories
+// exist and are mounted (even if a stale parity file exists on the root
+// filesystem) and checks content directories/files.
 func validateSnapRAIDDisks(conf snapRAIDConf, checkMounted func(dir string) (bool, error)) error {
 	if len(conf.Data) == 0 || len(conf.Parity) == 0 {
 		return errors.New("snapraid sync refused: snapraid.conf must configure at least one data disk and one parity file")
@@ -384,14 +409,25 @@ func validateSnapRAIDDisks(conf snapRAIDConf, checkMounted func(dir string) (boo
 		}
 	}
 	for _, p := range conf.Parity {
-		for _, part := range strings.Split(p.Path, ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
+		parts := splitSnapRAIDParityPaths(p.Path)
+		if len(parts) == 0 {
+			return fmt.Errorf("snapraid sync refused: parity %s has no configured path", p.Name)
+		}
+		checkedMountDirs := make(map[string]bool, len(parts))
+		for _, part := range parts {
 			dir := filepath.Dir(part)
 			if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 				return fmt.Errorf("snapraid sync refused: parity directory %s for %s is missing", dir, p.Name)
+			}
+			if checkMounted != nil && !checkedMountDirs[dir] {
+				checkedMountDirs[dir] = true
+				mounted, err := checkMounted(dir)
+				if err != nil {
+					return fmt.Errorf("snapraid sync refused: cannot verify mount state of parity %s directory %s: %w", p.Name, dir, err)
+				}
+				if !mounted {
+					return fmt.Errorf("snapraid sync refused: parity %s directory %s is not mounted", p.Name, dir)
+				}
 			}
 		}
 	}
@@ -731,29 +767,39 @@ func inspectSnapRAIDPool(ctx context.Context, conf snapRAIDConf, env snapRAIDEnv
 
 	for _, p := range conf.Parity {
 		mState := "online"
-		for _, rawPart := range strings.Split(p.Path, ",") {
-			part := strings.TrimSpace(rawPart)
-			if part == "" {
+		parts := splitSnapRAIDParityPaths(p.Path)
+		if len(parts) == 0 {
+			mState = "faulted"
+			poolState = "degraded"
+			canSync = false
+			problems = append(problems, fmt.Sprintf("SnapRAID parity %s has no configured path", p.Name))
+		}
+		checkedMountDirs := make(map[string]bool, len(parts))
+		for _, part := range parts {
+			// Parity file may exist, or on first sync only its parent directory exists.
+			// Always verify parent directory existence and mount state so a stale file
+			// on the root filesystem cannot mask a missing parity mount.
+			dir := filepath.Dir(part)
+			if fi, derr := statFn(dir); derr != nil || !fi.IsDir() {
+				mState = "faulted"
+				poolState = "degraded"
+				canSync = false
+				problems = append(problems, fmt.Sprintf("SnapRAID parity %s (%s) is missing", p.Name, part))
 				continue
 			}
-			// Parity file may exist, or on first sync its parent directory must exist.
-			if _, err := statFn(part); err != nil {
-				dir := filepath.Dir(part)
-				if fi, derr := statFn(dir); derr != nil || !fi.IsDir() {
+			if env.checkMounted != nil && !checkedMountDirs[dir] {
+				checkedMountDirs[dir] = true
+				mounted, merr := env.checkMounted(dir)
+				if merr != nil {
 					mState = "faulted"
 					poolState = "degraded"
 					canSync = false
-					problems = append(problems, fmt.Sprintf("SnapRAID parity %s (%s) is missing", p.Name, part))
-					break
-				}
-				if env.checkMounted != nil {
-					if mounted, merr := env.checkMounted(dir); merr == nil && !mounted {
-						mState = "faulted"
-						poolState = "degraded"
-						canSync = false
-						problems = append(problems, fmt.Sprintf("SnapRAID parity %s directory %s is not mounted", p.Name, dir))
-						break
-					}
+					problems = append(problems, fmt.Sprintf("SnapRAID parity %s directory %s mount state could not be verified: %v", p.Name, dir, merr))
+				} else if !mounted {
+					mState = "faulted"
+					poolState = "degraded"
+					canSync = false
+					problems = append(problems, fmt.Sprintf("SnapRAID parity %s directory %s is not mounted", p.Name, dir))
 				}
 			}
 		}
@@ -771,7 +817,13 @@ func inspectSnapRAIDPool(ctx context.Context, conf snapRAIDConf, env snapRAIDEnv
 			canSync = false
 			problems = append(problems, fmt.Sprintf("SnapRAID data disk %s (%s) is missing or not a directory", d.Name, d.Path))
 		} else if env.checkMounted != nil {
-			if mounted, merr := env.checkMounted(d.Path); merr == nil && !mounted {
+			mounted, merr := env.checkMounted(d.Path)
+			if merr != nil {
+				mState = "faulted"
+				poolState = "degraded"
+				canSync = false
+				problems = append(problems, fmt.Sprintf("SnapRAID data disk %s (%s) mount state could not be verified: %v", d.Name, d.Path, merr))
+			} else if !mounted {
 				mState = "faulted"
 				poolState = "degraded"
 				canSync = false

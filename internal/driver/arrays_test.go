@@ -79,6 +79,39 @@ exclude /tmp/
 	}
 }
 
+func TestParseSnapRAIDConf2ParityAndSplitPaths(t *testing.T) {
+	t.Parallel()
+
+	confText := `
+parity /mnt/p1a/snapraid.parity, /mnt/p1b/snapraid.parity
+2-PARITY "/mnt/parity 2a/snapraid.2-parity", "/mnt/parity 2b/snapraid.2-parity"
+3-parity "/mnt/parity 3a/snapraid.3-parity,/mnt/parity 3b/snapraid.3-parity"
+content /var/snapraid/a,b.content
+data d1 /mnt/disk,1/
+`
+
+	got := parseSnapRAIDConf(confText)
+	wantParity := []snapRAIDDisk{
+		{Name: "parity", Path: "/mnt/p1a/snapraid.parity,/mnt/p1b/snapraid.parity"},
+		{Name: "2-parity", Path: "/mnt/parity 2a/snapraid.2-parity,/mnt/parity 2b/snapraid.2-parity"},
+		{Name: "3-parity", Path: "/mnt/parity 3a/snapraid.3-parity,/mnt/parity 3b/snapraid.3-parity"},
+	}
+	if len(got.Parity) != len(wantParity) {
+		t.Fatalf("expected %d parity entries, got %d: %+v", len(wantParity), len(got.Parity), got.Parity)
+	}
+	for i, w := range wantParity {
+		if got.Parity[i] != w {
+			t.Errorf("parity[%d] = %+v, want %+v", i, got.Parity[i], w)
+		}
+	}
+	if len(got.Content) != 1 || got.Content[0] != "/var/snapraid/a,b.content" {
+		t.Errorf("content = %+v, want [/var/snapraid/a,b.content]", got.Content)
+	}
+	if len(got.Data) != 1 || got.Data[0].Path != "/mnt/disk,1" {
+		t.Errorf("data = %+v, want [{Name:d1 Path:/mnt/disk,1}]", got.Data)
+	}
+}
+
 func TestParseSnapRAIDStatus(t *testing.T) {
 	t.Parallel()
 
@@ -308,6 +341,52 @@ There are differences!
 			t.Fatal("expected error for incomplete diff")
 		}
 	})
+
+	t.Run("single-line all files missing warning refuses sync", func(t *testing.T) {
+		out := `Comparing...
+WARNING! All the files previously present in disk 'd1' at dir '/mnt/disk1/' are now missing or have been rewritten!
+       0 equal
+       0 added
+      10 removed
+       0 updated
+       0 moved
+       0 copied
+       0 restored
+There are differences!
+`
+		diff := parseSnapRAIDDiff(out, 2)
+		if !diff.AllMissing {
+			t.Fatal("expected AllMissing=true for single-line warning")
+		}
+		shouldSync, err := evaluateSnapRAIDDiff(diff, 100)
+		if err == nil || shouldSync {
+			t.Fatalf("expected refusal when AllMissing, got shouldSync=%v err=%v", shouldSync, err)
+		}
+	})
+
+	t.Run("removed equal to threshold is allowed and unexpected exit code refuses", func(t *testing.T) {
+		out := `Comparing...
+     500 equal
+       0 added
+     100 removed
+       0 updated
+       0 moved
+       0 copied
+       0 restored
+There are differences!
+`
+		diff := parseSnapRAIDDiff(out, 2)
+		shouldSync, err := evaluateSnapRAIDDiff(diff, 100)
+		if err != nil || !shouldSync {
+			t.Fatalf("expected boundary removed==maxDeleted to allow sync, got shouldSync=%v err=%v", shouldSync, err)
+		}
+
+		errDiff := parseSnapRAIDDiff(out, 1)
+		shouldSync, err = evaluateSnapRAIDDiff(errDiff, 100)
+		if err == nil || shouldSync {
+			t.Fatalf("expected exit code 1 to refuse sync, got shouldSync=%v err=%v", shouldSync, err)
+		}
+	})
 }
 
 func TestSnapRAIDSyncGuardAndMissingDisks(t *testing.T) {
@@ -467,6 +546,233 @@ func TestSnapRAIDSyncGuardAndMissingDisks(t *testing.T) {
 		}, &logBuf)
 		if err == nil || shouldSync {
 			t.Fatalf("expected danger diff to refuse sync, got shouldSync=%v err=%v", shouldSync, err)
+		}
+	})
+}
+
+func TestSnapRAIDParityMountValidationAndInventory(t *testing.T) {
+	t.Parallel()
+
+	safeDiff := "   50 equal\n    1 added\n    0 removed\n    0 updated\n    0 moved\n    0 copied\n    0 restored\nThere are differences!\n"
+
+	t.Run("unmounted parity directory with stale parity file refuses sync and degrades pool", func(t *testing.T) {
+		base := t.TempDir()
+		parityDir := filepath.Join(base, "parity1")
+		dataDir := filepath.Join(base, "disk1")
+		if err := os.MkdirAll(parityDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Stale parity file sitting on the underlying directory while parity mount is missing.
+		if err := os.WriteFile(filepath.Join(parityDir, "snapraid.parity"), []byte("stale"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "file.bin"), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		confText := "parity " + filepath.Join(parityDir, "snapraid.parity") + "\ndata d1 " + dataDir + "\n"
+		confPath := filepath.Join(base, "snapraid.conf")
+		if err := os.WriteFile(confPath, []byte(confText), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		checkMounted := func(dir string) (bool, error) {
+			return dir == dataDir, nil
+		}
+
+		if err := preflightSnapRAIDSync(confPath, true, checkMounted); err == nil || !strings.Contains(err.Error(), "not mounted") {
+			t.Fatalf("expected preflight refusal for unmounted parity with stale file, got: %v", err)
+		}
+
+		diffCalled := false
+		var logBuf bytes.Buffer
+		shouldSync, err := runSnapRAIDSyncGuard(context.Background(), confPath, 100, checkMounted, func(context.Context) (string, string, int, error) {
+			diffCalled = true
+			return safeDiff, "", 2, nil
+		}, &logBuf)
+		if err == nil || shouldSync || !strings.Contains(err.Error(), "not mounted") {
+			t.Fatalf("expected sync guard refusal for unmounted parity, got shouldSync=%v err=%v", shouldSync, err)
+		}
+		if diffCalled {
+			t.Fatal("snapraid diff must not run when parity mount is missing")
+		}
+
+		pool, problems, ok := inspectSnapRAIDPool(context.Background(), parseSnapRAIDConf(confText), snapRAIDEnv{
+			stat:         os.Stat,
+			checkMounted: checkMounted,
+			hasTool:      true,
+		})
+		if !ok {
+			t.Fatal("expected pool to be reported")
+		}
+		if pool.State != "degraded" || pool.CanSync {
+			t.Fatalf("expected degraded pool with CanSync=false, got state=%q canSync=%v", pool.State, pool.CanSync)
+		}
+		if len(pool.Members) != 2 || pool.Members[0].State != "faulted" || pool.Members[1].State != "online" {
+			t.Fatalf("unexpected member states: %+v", pool.Members)
+		}
+		if !strings.Contains(strings.Join(problems, "\n"), "is not mounted") {
+			t.Fatalf("expected unmounted parity problem, got: %v", problems)
+		}
+	})
+
+	t.Run("mount inspection error fails closed for parity and data disks", func(t *testing.T) {
+		base := t.TempDir()
+		parityDir := filepath.Join(base, "parity1")
+		dataDir := filepath.Join(base, "disk1")
+		_ = os.MkdirAll(parityDir, 0o755)
+		_ = os.MkdirAll(dataDir, 0o755)
+		_ = os.WriteFile(filepath.Join(parityDir, "snapraid.parity"), []byte("parity"), 0o644)
+		_ = os.WriteFile(filepath.Join(dataDir, "file.bin"), []byte("data"), 0o644)
+
+		confText := "parity " + filepath.Join(parityDir, "snapraid.parity") + "\ndata d1 " + dataDir + "\n"
+		confPath := filepath.Join(base, "snapraid.conf")
+		_ = os.WriteFile(confPath, []byte(confText), 0o644)
+
+		parityMountErr := func(dir string) (bool, error) {
+			if dir == parityDir {
+				return false, errors.New("stat failed")
+			}
+			return true, nil
+		}
+
+		if err := preflightSnapRAIDSync(confPath, true, parityMountErr); err == nil || !strings.Contains(err.Error(), "cannot verify mount state") {
+			t.Fatalf("expected fail-closed preflight error on parity mount inspection error, got: %v", err)
+		}
+
+		pool, problems, ok := inspectSnapRAIDPool(context.Background(), parseSnapRAIDConf(confText), snapRAIDEnv{
+			stat:         os.Stat,
+			checkMounted: parityMountErr,
+			hasTool:      true,
+		})
+		if !ok || pool.State != "degraded" || pool.CanSync || pool.Members[0].State != "faulted" {
+			t.Fatalf("expected fail-closed pool on parity mount error, got ok=%v pool=%+v", ok, pool)
+		}
+		if !strings.Contains(strings.Join(problems, "\n"), "mount state could not be verified") {
+			t.Fatalf("expected mount verification error in problems, got: %v", problems)
+		}
+
+		dataMountErr := func(dir string) (bool, error) {
+			if dir == dataDir {
+				return false, errors.New("stat failed")
+			}
+			return true, nil
+		}
+		pool, problems, ok = inspectSnapRAIDPool(context.Background(), parseSnapRAIDConf(confText), snapRAIDEnv{
+			stat:         os.Stat,
+			checkMounted: dataMountErr,
+			hasTool:      true,
+		})
+		if !ok || pool.State != "degraded" || pool.CanSync || pool.Members[1].State != "faulted" {
+			t.Fatalf("expected fail-closed pool on data mount error, got ok=%v pool=%+v", ok, pool)
+		}
+		if !strings.Contains(strings.Join(problems, "\n"), "mount state could not be verified") {
+			t.Fatalf("expected data mount verification error in problems, got: %v", problems)
+		}
+	})
+
+	t.Run("2-parity unmounted degrades pool and refuses sync while 1-parity is mounted", func(t *testing.T) {
+		base := t.TempDir()
+		p1Dir := filepath.Join(base, "parity1")
+		p2Dir := filepath.Join(base, "parity2")
+		dataDir := filepath.Join(base, "disk1")
+		for _, d := range []string{p1Dir, p2Dir, dataDir} {
+			_ = os.MkdirAll(d, 0o755)
+		}
+		_ = os.WriteFile(filepath.Join(p1Dir, "snapraid.parity"), []byte("p1"), 0o644)
+		_ = os.WriteFile(filepath.Join(p2Dir, "snapraid.2-parity"), []byte("stale-p2"), 0o644)
+		_ = os.WriteFile(filepath.Join(dataDir, "file.bin"), []byte("data"), 0o644)
+
+		confText := strings.Join([]string{
+			"parity " + filepath.Join(p1Dir, "snapraid.parity"),
+			"2-parity " + filepath.Join(p2Dir, "snapraid.2-parity"),
+			"data d1 " + dataDir,
+		}, "\n")
+		confPath := filepath.Join(base, "snapraid.conf")
+		_ = os.WriteFile(confPath, []byte(confText), 0o644)
+
+		checkMounted := func(dir string) (bool, error) {
+			return dir == p1Dir || dir == dataDir, nil
+		}
+
+		if err := preflightSnapRAIDSync(confPath, true, checkMounted); err == nil || !strings.Contains(err.Error(), "2-parity") {
+			t.Fatalf("expected refusal mentioning 2-parity, got: %v", err)
+		}
+
+		pool, problems, ok := inspectSnapRAIDPool(context.Background(), parseSnapRAIDConf(confText), snapRAIDEnv{
+			stat:         os.Stat,
+			checkMounted: checkMounted,
+			hasTool:      true,
+		})
+		if !ok || pool.State != "degraded" || pool.CanSync {
+			t.Fatalf("expected degraded pool with CanSync=false, got ok=%v pool=%+v", ok, pool)
+		}
+		if pool.Members[0].State != "online" || pool.Members[1].State != "faulted" || pool.Members[2].State != "online" {
+			t.Fatalf("expected parity=online, 2-parity=faulted, d1=online, got: %+v", pool.Members)
+		}
+		if !strings.Contains(strings.Join(problems, "\n"), "2-parity") {
+			t.Fatalf("expected 2-parity problem, got: %v", problems)
+		}
+	})
+
+	t.Run("multi-file split parity passes when mounted and refuses when any segment is unmounted", func(t *testing.T) {
+		base := t.TempDir()
+		p1aDir := filepath.Join(base, "p1a")
+		p1bDir := filepath.Join(base, "p1b")
+		dataDir := filepath.Join(base, "disk1")
+		for _, d := range []string{p1aDir, p1bDir, dataDir} {
+			_ = os.MkdirAll(d, 0o755)
+		}
+		_ = os.WriteFile(filepath.Join(dataDir, "file.bin"), []byte("data"), 0o644)
+		// First sync: parity files do not exist yet, only their mounted directories exist.
+		confText := "parity " + filepath.Join(p1aDir, "snapraid.parity") + ", " + filepath.Join(p1bDir, "snapraid.parity") + "\ndata d1 " + dataDir + "\n"
+		confPath := filepath.Join(base, "snapraid.conf")
+		_ = os.WriteFile(confPath, []byte(confText), 0o644)
+
+		allMounted := func(dir string) (bool, error) {
+			return dir == p1aDir || dir == p1bDir || dir == dataDir, nil
+		}
+		if err := preflightSnapRAIDSync(confPath, true, allMounted); err != nil {
+			t.Fatalf("expected mounted multi-file parity to pass preflight, got: %v", err)
+		}
+		pool, problems, ok := inspectSnapRAIDPool(context.Background(), parseSnapRAIDConf(confText), snapRAIDEnv{
+			stat:         os.Stat,
+			checkMounted: allMounted,
+			hasTool:      true,
+		})
+		if !ok || pool.State != "online" || !pool.CanSync || len(problems) != 0 {
+			t.Fatalf("expected healthy pool for mounted split parity, got ok=%v pool=%+v problems=%v", ok, pool, problems)
+		}
+
+		// Two parity files sharing the same mounted directory must also pass.
+		sameDirConf := "parity " + filepath.Join(p1aDir, "part1.parity") + "," + filepath.Join(p1aDir, "part2.parity") + "\ndata d1 " + dataDir + "\n"
+		sameDirPath := filepath.Join(base, "snapraid-same.conf")
+		_ = os.WriteFile(sameDirPath, []byte(sameDirConf), 0o644)
+		if err := preflightSnapRAIDSync(sameDirPath, true, allMounted); err != nil {
+			t.Fatalf("expected same-mount multi-file parity to pass preflight, got: %v", err)
+		}
+
+		// Drop second split parity mount (even with a stale file present).
+		_ = os.WriteFile(filepath.Join(p1bDir, "snapraid.parity"), []byte("stale"), 0o644)
+		missingSecond := func(dir string) (bool, error) {
+			return dir == p1aDir || dir == dataDir, nil
+		}
+		if err := preflightSnapRAIDSync(confPath, true, missingSecond); err == nil || !strings.Contains(err.Error(), p1bDir) {
+			t.Fatalf("expected refusal when second split parity mount is missing, got: %v", err)
+		}
+		pool, problems, ok = inspectSnapRAIDPool(context.Background(), parseSnapRAIDConf(confText), snapRAIDEnv{
+			stat:         os.Stat,
+			checkMounted: missingSecond,
+			hasTool:      true,
+		})
+		if !ok || pool.State != "degraded" || pool.CanSync || pool.Members[0].State != "faulted" {
+			t.Fatalf("expected degraded pool when second split parity mount is missing, got ok=%v pool=%+v", ok, pool)
+		}
+		if !strings.Contains(strings.Join(problems, "\n"), p1bDir) {
+			t.Fatalf("expected problem mentioning %s, got: %v", p1bDir, problems)
 		}
 	})
 }
