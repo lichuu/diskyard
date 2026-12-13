@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -84,17 +85,51 @@ func databaseShares(t *testing.T, st *store.Store) string {
 }
 
 // serveUntil starts the web server the way `diskyard serve` does, waits until
-// done reports true, and stops the server again.
+// the server is listening and done reports true, and stops the server again.
 func serveUntil(t *testing.T, st *store.Store, host driver.Host, what string, done func() bool) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	exited := make(chan error, 1)
-	go func() { exited <- runServer(ctx, st, host, "127.0.0.1:0", "", "", "mock", false, nil) }()
-	deadline := time.Now().Add(10 * time.Second)
-	for !done() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("allocate listen address: %v", err)
 	}
-	ok := done()
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exited := make(chan error, 1)
+	go func() { exited <- runServer(ctx, st, host, addr, "", "", "mock", false, nil) }()
+
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+
+	listening := false
+	ok := false
+wait:
+	for {
+		if !listening {
+			if conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond); err == nil {
+				_ = conn.Close()
+				listening = true
+			}
+		}
+		ok = done()
+		if listening && ok {
+			break
+		}
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Fatalf("server exited early with: %v", err)
+			}
+			t.Fatal("server exited early")
+		case <-deadline.C:
+			break wait
+		case <-tick.C:
+		}
+	}
 	cancel()
 	select {
 	case err := <-exited:
@@ -103,6 +138,9 @@ func serveUntil(t *testing.T, st *store.Store, host driver.Host, what string, do
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("server did not stop")
+	}
+	if !listening {
+		t.Fatalf("10s after the server started: server did not start listening on %s", addr)
 	}
 	if !ok {
 		t.Fatalf("10s after the server started: %s", what)
