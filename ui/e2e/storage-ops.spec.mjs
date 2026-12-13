@@ -39,3 +39,53 @@ for (const width of [390, 1366]) {
     expect(errors).toEqual([]);
   });
 }
+
+for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
+  test(`SnapRAID pairs only explicitly chosen replacements at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    let swapped = false;
+    await page.route('**/api/v1/storage', async route => {
+      const response = await route.fetch();
+      const report = await response.json();
+      if (swapped) report.disks.find(d => d.path === '/dev/sdd').serial = 'DIFFERENT-DISK';
+      const pool = report.pools.find(p => p.kind === 'snapraid');
+      pool.state = 'degraded';
+      pool.canSync = false;
+      pool.members = ['parity', '2-parity', 'd1', 'd2', 'd3'].map(name => ({
+        name, path: '/mnt/' + name, state: failed.includes(name) ? 'faulted' : 'online',
+      }));
+      await route.fulfill({ response, json: report });
+    });
+    await page.route('**/api/v1/storage/plan', route => route.fulfill({ status: 400, json: { detail: 'Preview only' } }));
+    await page.goto('/');
+    await page.getByLabel('Password', { exact: true }).fill('dev-password');
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+    if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
+    const row = page.locator('table.cards tr', { hasText: 'snapraid' }).first();
+    await row.getByRole('button', { name: 'Replace', exact: true }).click();
+    const preview = page.getByRole('button', { name: 'Preview Plan', exact: true });
+    await expect(preview).toBeDisabled();
+    const devices = ['/dev/sdd', '/dev/sdc'].slice(0, failed.length);
+    for (const [i, name] of failed.entries()) {
+      const selects = page.locator('.pair-grid').nth(i).locator('select');
+      await expect(selects.first()).toHaveValue(name);
+      await expect(selects.last()).toHaveValue('');
+      await selects.last().selectOption(devices[i]);
+    }
+    await expect(preview).toBeEnabled();
+    swapped = true;
+    await page.getByRole('button', { name: 'Rescan', exact: true }).click();
+    const firstDevice = page.locator('.pair-grid').first().locator('select').last();
+    await expect(firstDevice).toHaveValue('');
+    await expect(preview).toBeDisabled();
+    await firstDevice.selectOption(devices[0]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    const request = page.waitForRequest('**/api/v1/storage/plan');
+    await preview.click();
+    const body = (await request).postDataJSON();
+    expect(body.devices).toEqual(devices);
+    expect(body.targetMembers ?? [body.targetMember]).toEqual(failed);
+  });
+}

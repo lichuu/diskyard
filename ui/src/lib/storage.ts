@@ -25,7 +25,7 @@ export type StorageKind =
   | 'mergerfs'
   | 'disk';
 
-export type CreatePoolKind = 'zfs' | 'btrfs' | 'mdadm' | 'lvm' | 'snapraid';
+export type CreatePoolKind = 'zfs' | 'btrfs' | 'mdadm' | 'lvm' | 'snapraid' | 'mergerfs';
 export type StorageFilesystem = 'ext4' | 'xfs';
 
 export interface StorageDiskLike {
@@ -54,6 +54,7 @@ export interface StoragePoolLike {
   mountpoint?: string;
   layout?: string;
   members?: StoragePoolMemberLike[] | null;
+  activity?: { what?: string } | null;
   canScrub?: boolean;
   canSync?: boolean;
   canModify?: boolean;
@@ -90,8 +91,10 @@ export interface StorageOpPayload {
   pool?: string;
   layout?: string;
   targetMember?: string;
+  targetMembers?: string[];
   devices?: string[];
   parityDevices?: string[];
+  branches?: string[];
   filesystem?: StorageFilesystem;
   mountpoint?: string;
 }
@@ -102,10 +105,27 @@ export interface StorageOpInput {
   pool?: string;
   layout?: string;
   targetMember?: string;
+  targetMembers?: readonly string[];
   devices?: readonly string[];
   parityDevices?: readonly string[];
+  branches?: readonly string[];
   filesystem?: string;
   mountpoint?: string;
+}
+
+export interface SnapRAIDReplacePair {
+  member: string;
+  device: string;
+}
+
+export interface SnapRAIDRecoveryAssessment {
+  totalParityCount: number;
+  healthyParityCount: number;
+  maxRecoverable: number;
+  degradedDataMembers: string[];
+  degradedParityMembers: string[];
+  warnings: string[];
+  blockers: string[];
 }
 
 export type StorageOpBuildResult =
@@ -139,6 +159,7 @@ export const CREATE_POOL_KINDS: readonly CreatePoolKind[] = [
   'mdadm',
   'lvm',
   'snapraid',
+  'mergerfs',
 ];
 
 export const STORAGE_FILESYSTEMS: readonly StorageFilesystem[] = ['ext4', 'xfs'];
@@ -148,11 +169,17 @@ interface StorageOpSpec {
   minDevices: number;
   maxDevices?: number; // undefined means no upper limit when minDevices > 0
   target?: boolean;
+  multiTarget?: boolean;
   optTarget?: boolean;
   branch?: boolean;
+  branches?: boolean; // uses branches: string[] instead of devices
+  altBranch?: boolean; // accepts either devices or branches: string[] (mutually exclusive)
+  minBranches?: number;
+  maxBranches?: number;
   parity?: boolean;
   fs?: boolean;
   mount?: boolean;
+  requireMount?: boolean;
   noPool?: boolean;
 }
 
@@ -164,6 +191,7 @@ const STORAGE_OPS: Record<StorageAction, Partial<Record<StorageKind, StorageOpSp
     mdadm: { layouts: ['raid1', 'raid5', 'raid6', 'raid10'], minDevices: 2, fs: true, mount: true },
     lvm: { layouts: ['linear'], minDevices: 1, fs: true, mount: true },
     snapraid: { minDevices: 1, parity: true, fs: true, mount: true },
+    mergerfs: { minDevices: 0, maxDevices: 0, branches: true, minBranches: 1, mount: true, requireMount: true },
   },
   add_disk: {
     zfs: { layouts: ['mirror', 'single', 'raidz1', 'raidz2', 'raidz3'], minDevices: 1 },
@@ -171,7 +199,7 @@ const STORAGE_OPS: Record<StorageAction, Partial<Record<StorageKind, StorageOpSp
     mdadm: { layouts: ['grow', 'spare'], minDevices: 1, maxDevices: 1 },
     lvm: { minDevices: 1 },
     snapraid: { minDevices: 1, maxDevices: 1, fs: true },
-    mergerfs: { minDevices: 1, maxDevices: 1, fs: true },
+    mergerfs: { minDevices: 1, maxDevices: 1, altBranch: true, minBranches: 1, maxBranches: 1, fs: true },
   },
   attach_disk: {
     zfs: { minDevices: 1, maxDevices: 1, target: true },
@@ -180,7 +208,7 @@ const STORAGE_OPS: Record<StorageAction, Partial<Record<StorageKind, StorageOpSp
     zfs: { minDevices: 1, maxDevices: 1, target: true },
     btrfs: { minDevices: 1, maxDevices: 1, target: true },
     mdadm: { minDevices: 1, maxDevices: 1, target: true },
-    snapraid: { minDevices: 1, maxDevices: 1, target: true, fs: true },
+    snapraid: { minDevices: 1, maxDevices: 6, target: true, multiTarget: true, fs: true },
   },
   readd_disk: {
     mdadm: { minDevices: 1, maxDevices: 1 },
@@ -224,7 +252,7 @@ const ZFS_RESERVED_NAME_RE = /^(mirror|raidz|draid|spare|log|cache|special|dedup
 const SNAPRAID_DISK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const TARGET_MEMBER_RE = /^[A-Za-z0-9_/][A-Za-z0-9._:/+-]{0,254}$/;
 const DEV_PATH_RE = /^\/dev\/[A-Za-z0-9._:/+-]+$/;
-const SNAPRAID_PARITY_NAME_RE = /^(?:[2-6]-)?parity$/i;
+const SNAPRAID_PARITY_NAME_RE = /^(?:[2-6]-)?parity$|^z-parity$/i;
 
 const ZFS_MIN_DISKS: Record<string, number> = {
   single: 1,
@@ -268,7 +296,7 @@ export function actionAcceptsMountpoint(action: StorageAction, kind: string): bo
 
 export function defaultMountpointFor(kind: string, poolName: string): string {
   const clean = poolName.trim() || (kind === 'mdadm' ? 'md0' : 'archive');
-  return kind === 'snapraid' ? `/srv/${clean}` : `/mnt/${clean}`;
+  return kind === 'snapraid' || kind === 'mergerfs' ? `/srv/${clean}` : `/mnt/${clean}`;
 }
 
 export function layoutDiskRequirement(
@@ -451,7 +479,16 @@ export function canReaddCandidateDisk(
   return true;
 }
 
-/** Returns only SnapRAID data disks (excluding parity / 2-parity / ... entries). */
+/** Returns the canonical target identifier for a pool member based on pool kind. */
+export function memberSelectionId(
+  poolKind: string,
+  member: Pick<StoragePoolMemberLike, 'name' | 'path'>,
+): string {
+  if (poolKind === 'snapraid') return (member.name || '').trim();
+  return (member.path || member.name || '').trim();
+}
+
+/** Returns only SnapRAID data disks (excluding parity / 2-parity / z-parity entries). */
 export function snapRAIDDataMembers<T extends StoragePoolMemberLike>(
   pool: Pick<StoragePoolLike, 'kind' | 'members'> | null | undefined,
 ): T[] {
@@ -461,16 +498,208 @@ export function snapRAIDDataMembers<T extends StoragePoolMemberLike>(
   );
 }
 
+/** Returns only SnapRAID parity disks (parity, 2-parity..6-parity, z-parity). */
+export function snapRAIDParityMembers<T extends StoragePoolMemberLike>(
+  pool: Pick<StoragePoolLike, 'kind' | 'members'> | null | undefined,
+): T[] {
+  if (!pool || pool.kind !== 'snapraid') return [];
+  return ((pool.members ?? []) as T[]).filter((m) =>
+    SNAPRAID_PARITY_NAME_RE.test((m.name || '').trim()),
+  );
+}
+
+function isMemberOnline(m: Pick<StoragePoolMemberLike, 'state'>): boolean {
+  return (m.state || '').trim().toLowerCase() === 'online';
+}
+
+/**
+ * Assesses SnapRAID data-disk recovery eligibility, parity capacity, and
+ * user-facing warnings/blockers for replacing 1 or 2 data disks.
+ */
+export function snapRAIDRecoveryAssessment(
+  pool: Pick<StoragePoolLike, 'kind' | 'members'> | null | undefined,
+  pairs: readonly SnapRAIDReplacePair[] = [],
+): SnapRAIDRecoveryAssessment {
+  const data = snapRAIDDataMembers(pool);
+  const parity = snapRAIDParityMembers(pool);
+  const totalParityCount = parity.length;
+  const healthyParity = parity.filter(isMemberOnline);
+  const healthyParityCount = healthyParity.length;
+  const degradedParityMembers = parity.filter((m) => !isMemberOnline(m)).map((m) => m.name);
+  const degradedDataMembers = data.filter((m) => !isMemberOnline(m)).map((m) => m.name);
+  const maxRecoverable = Math.min(2, totalParityCount, data.length);
+
+  const warnings: string[] = [];
+  const blockers: string[] = [];
+
+  if (totalParityCount === 0) {
+    blockers.push('This SnapRAID array has no configured parity disks and cannot rebuild data disks.');
+  }
+  if (pairs.length >= 2 && totalParityCount < 2) {
+    blockers.push(
+      `Replacing 2 data disks at once requires at least 2 parity disks (this array has ${totalParityCount}).`,
+    );
+  }
+  const missing = degradedDataMembers.filter(name => !pairs.some(p => p.member === name));
+  if (missing.length) blockers.push("Include all missing disks in this recovery. Missing: " + missing.join(', '));
+  if (degradedParityMembers.length > 0) {
+    blockers.push(
+      `Parity disk${degradedParityMembers.length === 1 ? '' : 's'} ${degradedParityMembers.join(', ')} ${degradedParityMembers.length === 1 ? 'is' : 'are'} not online. Parity must be healthy and mounted to rebuild data disks.`,
+    );
+  }
+  if (degradedDataMembers.length > healthyParityCount && degradedDataMembers.length > 0) {
+    warnings.push(
+      `${degradedDataMembers.length} data disk${degradedDataMembers.length === 1 ? '' : 's'} (${degradedDataMembers.join(', ')}) ${degradedDataMembers.length === 1 ? 'is' : 'are'} unhealthy, which exceeds the ${healthyParityCount} online parity disk${healthyParityCount === 1 ? '' : 's'}. SnapRAID can only recover as many simultaneously failed data disks as it has healthy parity disks.`,
+    );
+  }
+
+  const byName = new Map(data.map((m) => [m.name, m]));
+  const onlineSelected = pairs
+    .map((p) => p.member.trim())
+    .filter((name) => {
+      const m = byName.get(name);
+      return m ? isMemberOnline(m) : false;
+    });
+  if (onlineSelected.length > 0) {
+    warnings.push(
+      `Selected data disk${onlineSelected.length === 1 ? '' : 's'} ${onlineSelected.join(', ')} ${onlineSelected.length === 1 ? 'is' : 'are'} currently online. Replacing ${onlineSelected.length === 1 ? 'it' : 'them'} will unmount the existing filesystem, format the replacement disk${onlineSelected.length === 1 ? '' : 's'}, and rebuild from parity.`,
+    );
+  }
+
+  if (pairs.length >= 2) {
+    warnings.push(
+      'Both replacement disks will be formatted and rebuilt together from dual parity. Do not run SnapRAID Sync before both failed disks are recovered.',
+    );
+  } else {
+    warnings.push(
+      'The replacement disk will be formatted and all existing data on it erased. Files changed since the last SnapRAID Sync cannot be rebuilt from parity.',
+    );
+  }
+
+  return {
+    totalParityCount,
+    healthyParityCount,
+    maxRecoverable,
+    degradedDataMembers,
+    degradedParityMembers,
+    warnings,
+    blockers,
+  };
+}
+
+/**
+ * Builds a SnapRAID `replace_disk` StorageOpInput from explicit member-to-device
+ * pairs: 1 pair uses `targetMember` (existing single contract), 2+ pairs use
+ * ordered `targetMembers` paired 1-to-1 with `devices` (never both).
+ */
+export function buildSnapRAIDReplaceInput(
+  poolName: string,
+  pairs: readonly SnapRAIDReplacePair[],
+  filesystem?: string,
+): StorageOpInput {
+  const cleaned = pairs.map((p) => ({
+    member: p.member.trim(),
+    device: p.device.trim(),
+  }));
+  if (cleaned.length <= 1) {
+    const first = cleaned[0];
+    return {
+      action: 'replace_disk',
+      kind: 'snapraid',
+      pool: poolName,
+      targetMember: first?.member ?? '',
+      devices: first?.device ? [first.device] : [],
+      filesystem,
+    };
+  }
+  return {
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: poolName,
+    targetMembers: cleaned.map((p) => p.member),
+    devices: cleaned.map((p) => p.device).filter(Boolean),
+    filesystem,
+  };
+}
+
+/**
+ * Reconciles explicit member-to-device pairs after a live inventory refresh:
+ * keeps valid member selections, clears disappeared replacement devices, and
+ * never guesses or swaps user pairings.
+ */
+export function reconcileReplacePairs(
+  pairs: readonly SnapRAIDReplacePair[],
+  validMemberIds: readonly string[],
+  eligibleDevicePaths: readonly string[],
+): SnapRAIDReplacePair[] {
+  const validMembers = new Set(validMemberIds);
+  const validDevices = new Set(eligibleDevicePaths);
+  return pairs.map((p) => ({
+    member: p.member && validMembers.has(p.member) ? p.member : '',
+    device: p.device && validDevices.has(p.device) ? p.device : '',
+  }));
+}
+
+function normalizeBranchPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length > 1) {
+    return trimmed.replace(/\/+$/, '');
+  }
+  return trimmed;
+}
+
+/**
+ * Extracts existing mounted directory paths from live disks and non-mergerfs
+ * pools for use as quick-pick branch suggestions in mergerfs forms.
+ */
+export function mountedBranchSuggestions(
+  disks: readonly Pick<StorageDiskLike, 'inUseBy'>[] = [],
+  pools: readonly Pick<StoragePoolLike, 'kind' | 'mountpoint'>[] = [],
+  exclude: readonly string[] = [],
+): string[] {
+  const excluded = new Set(exclude.map(normalizeBranchPath).filter(Boolean));
+  const blocked = new Set(['/', '/boot', '/boot/efi']);
+  const found: string[] = [];
+  const seen = new Set<string>();
+
+  const add = (raw: string) => {
+    const p = normalizeBranchPath(raw);
+    if (!p || blocked.has(p) || excluded.has(p) || seen.has(p)) return;
+    if (validateMergerfsBranch(p)) return;
+    seen.add(p);
+    found.push(p);
+  };
+
+  for (const d of disks) {
+    for (const r of splitUsageReasons(d.inUseBy)) {
+      const m = /^mounted at\s+(.+)$/i.exec(r);
+      if (m) add(m[1]);
+    }
+  }
+  for (const p of pools) {
+    if (p.kind === 'mergerfs') continue;
+    if (p.mountpoint) add(p.mountpoint);
+  }
+  return found;
+}
+
 /** Determines which backend-supported storage actions are eligible for a given pool. */
 export function poolActions(pool: StoragePoolLike): PoolActionFlags {
   const kind = pool.kind;
   const members = pool.members ?? [];
   const state = (pool.state || '').toLowerCase();
   const layout = (pool.layout || '').toLowerCase();
+  const busy = Boolean(pool.activity);
+  const snapHasUnhealthyMember =
+    kind === 'snapraid' && members.some((m) => !isMemberOnline(m));
 
-  const canSync = kind === 'snapraid' && Boolean(pool.canSync);
+  const canSync =
+    kind === 'snapraid' && Boolean(pool.canSync) && !snapHasUnhealthyMember && !busy;
   const canScrub =
-    Boolean(pool.canScrub) && ['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(kind);
+    Boolean(pool.canScrub) &&
+    ['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(kind) &&
+    !busy &&
+    !snapHasUnhealthyMember;
   const canFix = kind === 'snapraid';
   const canAddDisk = ['zfs', 'btrfs', 'mdadm', 'lvm', 'snapraid', 'mergerfs'].includes(kind);
   const canAttachDisk = kind === 'zfs' && members.length > 0;
@@ -549,27 +778,90 @@ export function buildStorageOpRequest(
     body.layout = chosen;
   }
 
-  // Devices
+  // Branches (mergerfs create_pool or mergerfs add_disk existing folder mode)
+  const rawBranches = (input.branches ?? []).map(normalizeBranchPath).filter(Boolean);
   const devices = (input.devices ?? []).map((d) => d.trim()).filter(Boolean);
-  const req = layoutDiskRequirement(input.action, input.kind, effectiveLayout);
-  if (req.exact !== undefined && devices.length !== req.exact) {
+
+  if (rawBranches.length > 0 && !op.branches && !op.altBranch) {
+    return { ok: false, error: `branches is not valid for ${input.action} (${input.kind}).` };
+  }
+
+  const usingBranches = Boolean(op.branches || (op.altBranch && rawBranches.length > 0));
+  if (op.altBranch && rawBranches.length > 0 && devices.length > 0) {
     return {
       ok: false,
-      error: `A ${effectiveLayout} ${input.kind.toUpperCase()} pool takes exactly ${req.exact} disk.`,
+      error: 'Choose either a blank physical disk or an existing mounted branch folder, not both.',
     };
   }
-  if (devices.length < req.min) {
-    const label = effectiveLayout ? `${effectiveLayout} layout` : `${input.action} (${input.kind})`;
+  if (op.branches && devices.length > 0) {
     return {
       ok: false,
-      error: `${label} needs at least ${req.min} disk${req.min === 1 ? '' : 's'}.`,
+      error: `${input.action} (${input.kind}) uses existing mounted branch directories, not raw devices.`,
     };
   }
-  if (req.max !== undefined && devices.length > req.max) {
-    return {
-      ok: false,
-      error: `${input.action} (${input.kind}) takes at most ${req.max} device${req.max === 1 ? '' : 's'}.`,
-    };
+
+  if (usingBranches) {
+    const minBr = op.minBranches ?? 1;
+    if (rawBranches.length < minBr) {
+      return {
+        ok: false,
+        error: `${input.action} (${input.kind}) needs at least ${minBr} mounted branch director${minBr === 1 ? 'y' : 'ies'}.`,
+      };
+    }
+    if (op.maxBranches !== undefined && rawBranches.length > op.maxBranches) {
+      return {
+        ok: false,
+        error: `${input.action} (${input.kind}) takes at most ${op.maxBranches} branch director${op.maxBranches === 1 ? 'y' : 'ies'}.`,
+      };
+    }
+    const seenBranches = new Set<string>();
+    for (const br of rawBranches) {
+      const brErr = validateMergerfsBranch(br);
+      if (brErr) return { ok: false, error: brErr };
+      if (seenBranches.has(br)) {
+        return { ok: false, error: `Branch directory "${br}" is listed more than once.` };
+      }
+      seenBranches.add(br);
+    }
+    body.branches = rawBranches;
+  }
+
+  // Target member / targetMembers / branch
+  const targetMember = (input.targetMember ?? '').trim();
+  const targetMembers = (input.targetMembers ?? []).map((m) => m.trim()).filter(Boolean);
+
+  if (targetMembers.length > 0 && !op.multiTarget) {
+    return { ok: false, error: `targetMembers is not valid for ${input.action} (${input.kind}).` };
+  }
+  if (targetMember && targetMembers.length > 0) {
+    return { ok: false, error: 'Specify either targetMember or targetMembers, not both.' };
+  }
+
+  const usingMultiTarget = Boolean(op.multiTarget && targetMembers.length > 0);
+
+  // Devices (skip when using mergerfs branches)
+  if (!usingBranches) {
+    const req = layoutDiskRequirement(input.action, input.kind, effectiveLayout);
+    if (req.exact !== undefined && devices.length !== req.exact) {
+      return {
+        ok: false,
+        error: `A ${effectiveLayout} ${input.kind.toUpperCase()} pool takes exactly ${req.exact} disk.`,
+      };
+    }
+    if (devices.length < req.min) {
+      const label = effectiveLayout ? `${effectiveLayout} layout` : `${input.action} (${input.kind})`;
+      return {
+        ok: false,
+        error: `${label} needs at least ${req.min} disk${req.min === 1 ? '' : 's'}.`,
+      };
+    }
+    const maxDevs = op.multiTarget && !usingMultiTarget ? 1 : req.max;
+    if (maxDevs !== undefined && devices.length > maxDevs) {
+      return {
+        ok: false,
+        error: `${input.action} (${input.kind}) takes at most ${maxDevs} device${maxDevs === 1 ? '' : 's'}.`,
+      };
+    }
   }
 
   // Parity devices (create_pool snapraid)
@@ -615,15 +907,45 @@ export function buildStorageOpRequest(
     }
   }
 
-  // Target member / branch
-  const targetMember = (input.targetMember ?? '').trim();
   if (op.branch) {
     const brErr = validateMergerfsBranch(targetMember);
     if (brErr) return { ok: false, error: brErr };
     body.targetMember = targetMember;
+  } else if (usingMultiTarget) {
+    if (targetMembers.length !== devices.length) {
+      return {
+        ok: false,
+        error: 'Each target data disk must be paired with exactly one replacement device.',
+      };
+    }
+    const seenMembers = new Set<string>();
+    for (const m of targetMembers) {
+      const snErr = validateSnapRAIDDiskName(m);
+      if (snErr) return { ok: false, error: snErr };
+      if (SNAPRAID_PARITY_NAME_RE.test(m)) {
+        return { ok: false, error: `Parity disk "${m}" cannot be replaced as a SnapRAID data disk.` };
+      }
+      if (seenMembers.has(m)) {
+        return { ok: false, error: `SnapRAID data disk "${m}" is selected more than once.` };
+      }
+      seenMembers.add(m);
+    }
+    body.targetMembers = targetMembers;
   } else if (op.target) {
-    const tgtErr = validateTargetMember(targetMember);
-    if (tgtErr) return { ok: false, error: tgtErr };
+    if (input.kind === 'snapraid') {
+      if (!targetMember) return { ok: false, error: 'Select a SnapRAID data disk to replace.' };
+      const snErr = validateSnapRAIDDiskName(targetMember);
+      if (snErr) return { ok: false, error: snErr };
+      if (SNAPRAID_PARITY_NAME_RE.test(targetMember)) {
+        return {
+          ok: false,
+          error: `Parity disk "${targetMember}" cannot be replaced as a SnapRAID data disk.`,
+        };
+      }
+    } else {
+      const tgtErr = validateTargetMember(targetMember);
+      if (tgtErr) return { ok: false, error: tgtErr };
+    }
     body.targetMember = targetMember;
   } else if (op.optTarget && targetMember) {
     const snErr = validateSnapRAIDDiskName(targetMember);
@@ -631,9 +953,9 @@ export function buildStorageOpRequest(
     body.targetMember = targetMember;
   }
 
-  // Filesystem
+  // Filesystem (never sent when attaching existing mergerfs branches without formatting)
   const fs = (input.filesystem ?? '').trim().toLowerCase();
-  if (op.fs && fs) {
+  if (op.fs && !usingBranches && fs) {
     if (fs !== 'ext4' && fs !== 'xfs') {
       return { ok: false, error: `Filesystem must be ext4 or xfs, not "${fs}".` };
     }
@@ -642,9 +964,21 @@ export function buildStorageOpRequest(
 
   // Mountpoint
   const mp = (input.mountpoint ?? '').trim();
+  if (op.requireMount && !mp) {
+    return { ok: false, error: `Mountpoint is required for ${input.action} (${input.kind}).` };
+  }
   if (op.mount && mp) {
     const mpErr = validateMountpoint(mp);
     if (mpErr) return { ok: false, error: mpErr };
+    if (usingBranches) {
+      const normMp = normalizeBranchPath(mp);
+      if (rawBranches.includes(normMp)) {
+        return {
+          ok: false,
+          error: `Mountpoint "${normMp}" cannot also be one of its own mergerfs branches.`,
+        };
+      }
+    }
     body.mountpoint = mp;
   }
 

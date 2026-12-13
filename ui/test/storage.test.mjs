@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   actionAcceptsFilesystem,
   actionAcceptsMountpoint,
+  buildSnapRAIDReplaceInput,
   buildStorageOpRequest,
   canExecutePlan,
   canReaddCandidateDisk,
@@ -12,11 +13,16 @@ import {
   defaultMountpointFor,
   formatStorageStep,
   isPlanExpired,
+  memberSelectionId,
+  mountedBranchSuggestions,
   planRequiresTypedPhrase,
   poolActions,
   pruneSelectedPaths,
   reconcileMemberSelection,
+  reconcileReplacePairs,
   snapRAIDDataMembers,
+  snapRAIDParityMembers,
+  snapRAIDRecoveryAssessment,
   storageLayoutsFor,
   validatePoolName,
 } from '../src/lib/storage.ts';
@@ -390,7 +396,7 @@ test('eligibility helpers: canWipeDisk, canReaddCandidateDisk, poolActions, snap
         { name: 'parity', path: '/mnt/parity1/snapraid.parity', state: 'online' },
         { name: '2-parity', path: '/mnt/parity2/snapraid.2-parity', state: 'online' },
         { name: 'd1', path: '/mnt/disk1', state: 'online' },
-        { name: 'd2', path: '/mnt/disk2', state: 'faulted' },
+        { name: 'd2', path: '/mnt/disk2', state: 'online' },
       ],
     },
     {
@@ -433,6 +439,7 @@ test('eligibility helpers: canWipeDisk, canReaddCandidateDisk, poolActions, snap
 
   const srAct = poolActions(activePools[2]);
   assert.equal(srAct.canSync, true);
+  assert.equal(srAct.canScrub, true);
   assert.equal(srAct.canFix, true);
   assert.equal(srAct.canAddDisk, true);
   assert.equal(srAct.canReplaceDisk, true);
@@ -441,6 +448,36 @@ test('eligibility helpers: canWipeDisk, canReaddCandidateDisk, poolActions, snap
     snapRAIDDataMembers(activePools[2]).map((m) => m.name),
     ['d1', 'd2'],
   );
+  assert.deepEqual(
+    snapRAIDParityMembers(activePools[2]).map((m) => m.name),
+    ['parity', '2-parity'],
+  );
+
+  // Degraded SnapRAID pool with a faulted member gates sync & scrub while keeping replace & fix open
+  const srDegraded = poolActions({
+    ...activePools[2],
+    state: 'degraded',
+    canSync: true,
+    canScrub: true,
+    members: [
+      { name: 'parity', path: '/mnt/parity1/snapraid.parity', state: 'online' },
+      { name: '2-parity', path: '/mnt/parity2/snapraid.2-parity', state: 'online' },
+      { name: 'd1', path: '/mnt/disk1', state: 'online' },
+      { name: 'd2', path: '/mnt/disk2', state: 'faulted' },
+    ],
+  });
+  assert.equal(srDegraded.canSync, false);
+  assert.equal(srDegraded.canScrub, false);
+  assert.equal(srDegraded.canReplaceDisk, true);
+  assert.equal(srDegraded.canFix, true);
+
+  // Active pool activity gates scrub/sync
+  const srBusy = poolActions({
+    ...activePools[2],
+    activity: { what: 'scrub' },
+  });
+  assert.equal(srBusy.canSync, false);
+  assert.equal(srBusy.canScrub, false);
 
   const mfsAct = poolActions(activePools[3]);
   assert.equal(mfsAct.canRemoveBranch, true);
@@ -537,4 +574,337 @@ test('stale-input pruning, layout metadata, step formatting, and plan confirmati
   assert.equal(canExecutePlan(safePlan, '', now), true);
   assert.equal(isPlanExpired(expiredPlan, now), true);
   assert.equal(canExecutePlan(expiredPlan, 'scrub tank', now), false);
+});
+
+test('SnapRAID one/two data disk recovery: explicit pairing, mutual exclusivity, warnings, and reconciliation', () => {
+  // memberSelectionId uses data disk name for SnapRAID (never /mnt/diskN) and path for mergerfs/ZFS
+  assert.equal(memberSelectionId('snapraid', { name: 'd2', path: '/mnt/disk2' }), 'd2');
+  assert.equal(memberSelectionId('mergerfs', { name: 'disk2', path: '/mnt/disk2' }), '/mnt/disk2');
+  assert.equal(memberSelectionId('zfs', { name: 'sda', path: '/dev/disk/by-id/ata-A' }), '/dev/disk/by-id/ata-A');
+
+  // 1-disk recovery uses existing single targetMember contract (no targetMembers)
+  const singleInput = buildSnapRAIDReplaceInput('snapraid', [{ member: 'd1', device: '/dev/sda' }], 'xfs');
+  const singleReq = buildStorageOpRequest(singleInput);
+  assert.equal(singleReq.ok, true);
+  assert.deepEqual(singleReq.body, {
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMember: 'd1',
+    devices: ['/dev/sda'],
+    filesystem: 'xfs',
+  });
+  assert.equal(singleReq.body.targetMembers, undefined);
+
+  // 2-disk recovery uses ordered targetMembers paired 1-to-1 with devices (no targetMember)
+  const multiInput = buildSnapRAIDReplaceInput(
+    'snapraid',
+    [
+      { member: 'd1', device: '/dev/sda' },
+      { member: 'd2', device: '/dev/sdb' },
+    ],
+    'ext4',
+  );
+  const multiReq = buildStorageOpRequest(multiInput);
+  assert.equal(multiReq.ok, true);
+  assert.deepEqual(multiReq.body, {
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMembers: ['d1', 'd2'],
+    devices: ['/dev/sda', '/dev/sdb'],
+    filesystem: 'ext4',
+  });
+  assert.equal(multiReq.body.targetMember, undefined);
+
+  // Mutually exclusive: both targetMember and targetMembers rejected
+  const both = buildStorageOpRequest({
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMember: 'd1',
+    targetMembers: ['d1', 'd2'],
+    devices: ['/dev/sda', '/dev/sdb'],
+  });
+  assert.equal(both.ok, false);
+  assert.match(both.error, /not both/);
+
+  // Mismatched lengths, duplicate members, duplicate devices, parity target, and mountpath target all rejected
+  const mismatch = buildStorageOpRequest({
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMembers: ['d1', 'd2'],
+    devices: ['/dev/sda'],
+  });
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.error, /paired with exactly one/);
+
+  const dupMember = buildStorageOpRequest({
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMembers: ['d1', 'd1'],
+    devices: ['/dev/sda', '/dev/sdb'],
+  });
+  assert.equal(dupMember.ok, false);
+  assert.match(dupMember.error, /more than once/);
+
+  const dupDev = buildStorageOpRequest({
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMembers: ['d1', 'd2'],
+    devices: ['/dev/sda', '/dev/sda'],
+  });
+  assert.equal(dupDev.ok, false);
+  assert.match(dupDev.error, /more than once/);
+
+  const parityTarget = buildStorageOpRequest({
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMember: '2-parity',
+    devices: ['/dev/sda'],
+  });
+  assert.equal(parityTarget.ok, false);
+  assert.match(parityTarget.error, /Parity disk/);
+
+  const mountPathTarget = buildStorageOpRequest({
+    action: 'replace_disk',
+    kind: 'snapraid',
+    pool: 'snapraid',
+    targetMember: '/mnt/disk1',
+    devices: ['/dev/sda'],
+  });
+  assert.equal(mountPathTarget.ok, false);
+
+  const zfsMulti = buildStorageOpRequest({
+    action: 'replace_disk',
+    kind: 'zfs',
+    pool: 'tank',
+    targetMembers: ['/dev/sda', '/dev/sdb'],
+    devices: ['/dev/sdc', '/dev/sdd'],
+  });
+  assert.equal(zfsMulti.ok, false);
+  assert.match(zfsMulti.error, /targetMembers is not valid/);
+
+  // Recovery assessment warnings & blockers
+  const oneParityPool = {
+    kind: 'snapraid',
+    members: [
+      { name: 'parity', path: '/mnt/parity1/snapraid.parity', state: 'online' },
+      { name: 'd1', path: '/mnt/disk1', state: 'faulted' },
+      { name: 'd2', path: '/mnt/disk2', state: 'faulted' },
+    ],
+  };
+  const oneParityAssess = snapRAIDRecoveryAssessment(oneParityPool, [
+    { member: 'd1', device: '/dev/sda' },
+    { member: 'd2', device: '/dev/sdb' },
+  ]);
+  assert.equal(oneParityAssess.totalParityCount, 1);
+  assert.equal(oneParityAssess.maxRecoverable, 1);
+  assert.ok(oneParityAssess.blockers.some((b) => b.includes('at least 2 parity disks')));
+  assert.ok(oneParityAssess.warnings.some((w) => w.includes('exceeds the 1 online parity disk')));
+
+  const dualParityPool = {
+    kind: 'snapraid',
+    members: [
+      { name: 'parity', path: '/mnt/parity1/snapraid.parity', state: 'online' },
+      { name: 'z-parity', path: '/mnt/parity2/snapraid.z-parity', state: 'faulted' },
+      { name: 'd1', path: '/mnt/disk1', state: 'faulted' },
+      { name: 'd2', path: '/mnt/disk2', state: 'online' },
+    ],
+  };
+  assert.deepEqual(
+    snapRAIDParityMembers(dualParityPool).map((m) => m.name),
+    ['parity', 'z-parity'],
+  );
+  const dualAssess = snapRAIDRecoveryAssessment(dualParityPool, [
+    { member: 'd1', device: '/dev/sda' },
+    { member: 'd2', device: '/dev/sdb' },
+  ]);
+  assert.equal(dualAssess.blockers.length, 1);
+  assert.equal(dualAssess.totalParityCount, 2);
+  assert.equal(dualAssess.healthyParityCount, 1);
+  assert.ok(dualAssess.blockers.some((w) => w.includes('z-parity')));
+  assert.ok(dualAssess.warnings.some((w) => w.includes('d2 is currently online')));
+  assert.ok(dualAssess.warnings.some((w) => w.includes('Do not run SnapRAID Sync')));
+
+  // Reconciling pairs preserves valid pairings and clears gone devices without guessing
+  assert.deepEqual(
+    reconcileReplacePairs(
+      [
+        { member: 'd1', device: '/dev/sda' },
+        { member: 'd2', device: '/dev/gone' },
+      ],
+      ['d1', 'd2'],
+      ['/dev/sda', '/dev/sdc'],
+    ),
+    [
+      { member: 'd1', device: '/dev/sda' },
+      { member: 'd2', device: '' },
+    ],
+  );
+});
+
+test('standalone mergerfs create_pool and add_disk branch mode contracts', () => {
+  assert.equal(defaultMountpointFor('mergerfs', 'media'), '/srv/media');
+
+  // Standalone mergerfs create_pool: branches + pool + mountpoint, no devices, no filesystem
+  const mfsCreate = buildStorageOpRequest({
+    action: 'create_pool',
+    kind: 'mergerfs',
+    pool: 'media',
+    mountpoint: '/srv/media',
+    branches: ['/mnt/disk1/', '/mnt/disk2'],
+    filesystem: 'ext4', // must be omitted (no formatting)
+  });
+  assert.equal(mfsCreate.ok, true);
+  assert.deepEqual(mfsCreate.body, {
+    action: 'create_pool',
+    kind: 'mergerfs',
+    pool: 'media',
+    mountpoint: '/srv/media',
+    branches: ['/mnt/disk1', '/mnt/disk2'],
+  });
+  assert.equal(mfsCreate.body.devices, undefined);
+  assert.equal(mfsCreate.body.filesystem, undefined);
+  assert.equal(mfsCreate.body.layout, undefined);
+
+  // Rejects missing mountpoint, raw devices, empty branches, duplicates, and self-mount branch
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'create_pool',
+      kind: 'mergerfs',
+      pool: 'media',
+      branches: ['/mnt/disk1'],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'create_pool',
+      kind: 'mergerfs',
+      pool: 'media',
+      mountpoint: '/srv/media',
+      devices: ['/dev/sda'],
+      branches: ['/mnt/disk1'],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'create_pool',
+      kind: 'mergerfs',
+      pool: 'media',
+      mountpoint: '/srv/media',
+      branches: [],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'create_pool',
+      kind: 'mergerfs',
+      pool: 'media',
+      mountpoint: '/srv/media',
+      branches: ['/mnt/disk1', '/mnt/disk1/'],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'create_pool',
+      kind: 'mergerfs',
+      pool: 'media',
+      mountpoint: '/srv/media',
+      branches: ['/srv/media'],
+    }).ok,
+    false,
+  );
+
+  // add_disk mergerfs via existing mounted branch folder (no formatting, no devices)
+  const mfsAddBranch = buildStorageOpRequest({
+    action: 'add_disk',
+    kind: 'mergerfs',
+    pool: 'media',
+    branches: ['/mnt/disk3/'],
+    filesystem: 'xfs', // must be omitted in branch mode
+  });
+  assert.equal(mfsAddBranch.ok, true);
+  assert.deepEqual(mfsAddBranch.body, {
+    action: 'add_disk',
+    kind: 'mergerfs',
+    pool: 'media',
+    branches: ['/mnt/disk3'],
+  });
+  assert.equal(mfsAddBranch.body.devices, undefined);
+  assert.equal(mfsAddBranch.body.filesystem, undefined);
+
+  // add_disk mergerfs via fresh blank disk still works as before
+  const mfsAddDisk = buildStorageOpRequest({
+    action: 'add_disk',
+    kind: 'mergerfs',
+    pool: 'media',
+    devices: ['/dev/sda'],
+    filesystem: 'xfs',
+  });
+  assert.equal(mfsAddDisk.ok, true);
+  assert.deepEqual(mfsAddDisk.body, {
+    action: 'add_disk',
+    kind: 'mergerfs',
+    pool: 'media',
+    devices: ['/dev/sda'],
+    filesystem: 'xfs',
+  });
+  assert.equal(mfsAddDisk.body.branches, undefined);
+
+  // add_disk mergerfs rejects both devices and branches, and rejects >1 branch
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'add_disk',
+      kind: 'mergerfs',
+      pool: 'media',
+      devices: ['/dev/sda'],
+      branches: ['/mnt/disk3'],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'add_disk',
+      kind: 'mergerfs',
+      pool: 'media',
+      branches: ['/mnt/disk3', '/mnt/disk4'],
+    }).ok,
+    false,
+  );
+
+  // branches rejected on unsupported kinds
+  assert.equal(
+    buildStorageOpRequest({
+      action: 'add_disk',
+      kind: 'snapraid',
+      pool: 'snapraid',
+      branches: ['/mnt/disk3'],
+    }).ok,
+    false,
+  );
+
+  // mountedBranchSuggestions extracts mounted paths from disks and non-mergerfs pools, excluding system & existing paths
+  const suggestions = mountedBranchSuggestions(
+    [
+      { inUseBy: 'mounted at /' },
+      { inUseBy: 'mounted at /boot/efi' },
+      { inUseBy: 'mounted at /mnt/disk1' },
+      { inUseBy: 'mounted at /mnt/disk2, ext4 filesystem' },
+    ],
+    [
+      { kind: 'zfs', mountpoint: '/mnt/tank' },
+      { kind: 'mergerfs', mountpoint: '/srv/media' },
+    ],
+    ['/mnt/disk1'],
+  );
+  assert.deepEqual(suggestions, ['/mnt/disk2', '/mnt/tank']);
 });

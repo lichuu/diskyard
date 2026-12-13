@@ -8,19 +8,25 @@
     CREATE_POOL_KINDS,
     STORAGE_FILESYSTEMS,
     actionAcceptsFilesystem,
+    buildSnapRAIDReplaceInput,
     buildStorageOpRequest,
     canReaddCandidateDisk,
     canWipeDisk,
     defaultLayoutFor,
     defaultMountpointFor,
     layoutDiskRequirement,
+    memberSelectionId,
+    mountedBranchSuggestions,
     poolActions,
     pruneSelectedPaths,
     reconcileMemberSelection,
+    reconcileReplacePairs,
     snapRAIDDataMembers,
+    snapRAIDRecoveryAssessment,
     storageLayoutsFor,
     validatePoolName,
     type CreatePoolKind,
+    type SnapRAIDReplacePair,
     type StorageFilesystem,
     type StorageKind,
     type StorageOpInput,
@@ -29,6 +35,8 @@
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import StoragePlanModal from '../components/StoragePlanModal.svelte';
   import StorageOperations from '../components/StorageOperations.svelte';
+  import SnapRAIDReplaceForm from '../components/SnapRAIDReplaceForm.svelte';
+  import MergerFSBranchesEditor from '../components/MergerFSBranchesEditor.svelte';
   import { activityLabel } from '../lib/storageOps';
   import type { components } from '../lib/api.gen';
 
@@ -111,10 +119,15 @@
   let createMountpoint = $state('');
   let selectedDevs = $state<string[]>([]);
   let createParityDevs = $state<string[]>([]);
+  let createBranches = $state<string[]>(['', '']);
 
   let createLayouts = $derived(storageLayoutsFor('create_pool', createKind));
   let createReq = $derived(layoutDiskRequirement('create_pool', createKind, createLayout));
   let createUsesFs = $derived(actionAcceptsFilesystem('create_pool', createKind));
+  let createBranchSuggestions = $derived(
+    createKind === 'mergerfs' ? mountedBranchSuggestions(allDisks, allPools, createBranches) : [],
+  );
+  let createHasBranches = $derived(createBranches.some((b) => b.trim().length > 0));
 
   // Import ZFS pool panel state
   let importOpen = $state(false);
@@ -126,6 +139,9 @@
   let actionFs = $state<StorageFilesystem>('ext4');
   let actionDevs = $state<string[]>([]);
   let actionTargetMember = $state('');
+  let actionReplacePairs = $state<SnapRAIDReplacePair[]>([{ member: '', device: '' }]);
+  let actionMergerfsAddMode = $state<'disk' | 'branch'>('disk');
+  let actionAddBranches = $state<string[]>(['']);
   let actionUseCustomTarget = $state(false);
   let actionCustomTarget = $state('');
   let actionUseCustomDev = $state(false);
@@ -150,6 +166,33 @@
       return sortReplacementCandidates(snapRAIDDataMembers<PoolMember>(pool));
     }
     return sortReplacementCandidates(pool.members);
+  });
+  let actionAddBranchSuggestions = $derived.by(() => {
+    if (!activePoolAction || activePoolAction.action !== 'add_disk' || activePoolAction.pool.kind !== 'mergerfs') {
+      return [] as string[];
+    }
+    const existing = (activePoolAction.pool.members ?? []).map((m) => memberSelectionId('mergerfs', m));
+    return mountedBranchSuggestions(allDisks, allPools, [...existing, ...actionAddBranches]);
+  });
+  let snapReplaceAssessment = $derived.by(() => {
+    if (!activePoolAction || activePoolAction.action !== 'replace_disk' || activePoolAction.pool.kind !== 'snapraid') {
+      return null;
+    }
+    return snapRAIDRecoveryAssessment(activePoolAction.pool, actionReplacePairs);
+  });
+  let snapReplaceReady = $derived.by(() => {
+    if (!snapReplaceAssessment || snapReplaceAssessment.blockers.length > 0) return false;
+    if (actionReplacePairs.length < 1) return false;
+    const members = new Set<string>();
+    const devs = new Set<string>();
+    for (const p of actionReplacePairs) {
+      const m = p.member.trim();
+      const d = p.device.trim();
+      if (!m || !d || members.has(m) || devs.has(d)) return false;
+      members.add(m);
+      devs.add(d);
+    }
+    return true;
   });
   let readdCandidates = $derived.by(() => {
     if (!activePoolAction || activePoolAction.action !== 'readd_disk') return [] as Disk[];
@@ -213,6 +256,13 @@
           if (actionDevs.length === 0 && readdPaths.length > 0 && !actionUseCustomDev) {
             actionDevs = [readdPaths[0]];
           }
+        } else if (act === 'replace_disk' && freshPool.kind === 'snapraid') {
+          const dataIds = snapRAIDDataMembers<PoolMember>(freshPool).map((m) => m.name);
+          const unchanged = nextDisks.filter(d => {
+            const old = allDisks.find(prev => prev.path === d.path);
+            return d.available && old && old.byId === d.byId && old.serial === d.serial && old.sizeBytes === d.sizeBytes;
+          });
+          actionReplacePairs = reconcileReplacePairs(actionReplacePairs, dataIds, unchanged.map(d => d.path));
         } else if (act === 'add_disk' || act === 'attach_disk' || act === 'replace_disk') {
           actionDevs = pruneSelectedPaths(actionDevs, availPaths);
           if (
@@ -223,12 +273,17 @@
             actionDevs = [availPaths[0]];
           }
         }
-        if (act === 'attach_disk' || act === 'replace_disk' || act === 'remove_disk' || act === 'fix_array') {
+        if (
+          act === 'attach_disk' ||
+          (act === 'replace_disk' && freshPool.kind !== 'snapraid') ||
+          act === 'remove_disk' ||
+          act === 'fix_array'
+        ) {
           const members =
-            freshPool.kind === 'snapraid' && (act === 'replace_disk' || act === 'fix_array')
+            freshPool.kind === 'snapraid' && act === 'fix_array'
               ? snapRAIDDataMembers<PoolMember>(freshPool)
               : (freshPool.members ?? []);
-          const ids = members.map((m) => (act === 'fix_array' ? m.name : memberId(m)));
+          const ids = members.map((m) => memberSelectionId(freshPool.kind, m));
           actionTargetMember = reconcileMemberSelection(actionTargetMember, ids, false);
         }
       }
@@ -250,8 +305,8 @@
       if (stRes.error) {
         if (!silent) err = apiErr(stRes.error);
       } else if (stRes.data) {
-        report = stRes.data;
         reconcileStateWithReport(stRes.data);
+        report = stRes.data;
       }
       if (rmRes.data) mounts = rmRes.data.mounts ?? [];
     } finally {
@@ -304,6 +359,9 @@
     if (nextKind !== 'snapraid') {
       createParityDevs = [];
     }
+    if (nextKind === 'mergerfs' && !createMountpoint.trim()) {
+      createMountpoint = defaultMountpointFor('mergerfs', createPoolName);
+    }
   }
 
   function toggleCreateDataDev(path: string) {
@@ -353,13 +411,22 @@
 
     if (action === 'fix_array') {
       actionTargetMember = members[0]?.name ?? '';
+    } else if (action === 'replace_disk' && pool.kind === 'snapraid') {
+      actionTargetMember = '';
+      const failed = snapRAIDRecoveryAssessment(pool).degradedDataMembers;
+      actionReplacePairs = (failed.length ? failed.slice(0, 2) : ['']).map(member => ({ member, device: '' }));
     } else if (action === 'remove_disk' || action === 'replace_disk' || action === 'attach_disk') {
-      actionTargetMember = members[0] ? memberId(members[0]) : '';
+      actionTargetMember = members[0] ? memberSelectionId(pool.kind, members[0]) : '';
       if (action === 'replace_disk' && members.length === 0 && (pool.kind === 'btrfs' || pool.kind === 'mdadm')) {
         actionUseCustomTarget = true;
       }
     } else {
       actionTargetMember = '';
+    }
+
+    if (action === 'add_disk' && pool.kind === 'mergerfs') {
+      actionAddBranches = [''];
+      actionMergerfsAddMode = availableDisks.length === 0 ? 'branch' : 'disk';
     }
 
     if (action === 'readd_disk') {
@@ -421,16 +488,26 @@
 
   async function submitCreatePool(e: SubmitEvent) {
     e.preventDefault();
-    const ok = await requestPlan({
-      action: 'create_pool',
-      kind: createKind,
-      pool: createPoolName,
-      layout: createLayouts.length > 0 ? createLayout : undefined,
-      devices: selectedDevs,
-      parityDevices: createKind === 'snapraid' ? createParityDevs : undefined,
-      filesystem: createUsesFs ? createFs : undefined,
-      mountpoint: createMountpoint.trim() || undefined,
-    });
+    const ok = await requestPlan(
+      createKind === 'mergerfs'
+        ? {
+            action: 'create_pool',
+            kind: 'mergerfs',
+            pool: createPoolName,
+            branches: createBranches.map((b) => b.trim()).filter(Boolean),
+            mountpoint: createMountpoint.trim(),
+          }
+        : {
+            action: 'create_pool',
+            kind: createKind,
+            pool: createPoolName,
+            layout: createLayouts.length > 0 ? createLayout : undefined,
+            devices: selectedDevs,
+            parityDevices: createKind === 'snapraid' ? createParityDevs : undefined,
+            filesystem: createUsesFs ? createFs : undefined,
+            mountpoint: createMountpoint.trim() || undefined,
+          },
+    );
     if (ok) {
       createOpen = false;
     }
@@ -457,14 +534,23 @@
     let input: StorageOpInput;
     switch (action) {
       case 'add_disk':
-        input = {
-          action: 'add_disk',
-          kind,
-          pool: pool.name,
-          layout: actionLayouts.length > 0 ? actionLayout : undefined,
-          devices: actionDevs,
-          filesystem: actionUsesFs ? actionFs : undefined,
-        };
+        if (kind === 'mergerfs' && actionMergerfsAddMode === 'branch') {
+          input = {
+            action: 'add_disk',
+            kind: 'mergerfs',
+            pool: pool.name,
+            branches: actionAddBranches.map((b) => b.trim()).filter(Boolean),
+          };
+        } else {
+          input = {
+            action: 'add_disk',
+            kind,
+            pool: pool.name,
+            layout: actionLayouts.length > 0 ? actionLayout : undefined,
+            devices: actionDevs,
+            filesystem: actionUsesFs ? actionFs : undefined,
+          };
+        }
         break;
       case 'attach_disk':
         input = {
@@ -476,14 +562,18 @@
         };
         break;
       case 'replace_disk':
-        input = {
-          action: 'replace_disk',
-          kind,
-          pool: pool.name,
-          devices: actionDevs,
-          targetMember: actionUseCustomTarget ? actionCustomTarget : actionTargetMember,
-          filesystem: actionUsesFs ? actionFs : undefined,
-        };
+        if (kind === 'snapraid') {
+          input = buildSnapRAIDReplaceInput(pool.name, actionReplacePairs, actionFs);
+        } else {
+          input = {
+            action: 'replace_disk',
+            kind,
+            pool: pool.name,
+            devices: actionDevs,
+            targetMember: actionUseCustomTarget ? actionCustomTarget : actionTargetMember,
+            filesystem: actionUsesFs ? actionFs : undefined,
+          };
+        }
         break;
       case 'readd_disk':
         input = {
@@ -540,6 +630,7 @@
       activePoolAction = null;
       selectedDevs = [];
       createParityDevs = [];
+      createBranches = ['', ''];
       importPoolName = '';
       toast.ok(`Started: ${currentPlan.summary}`);
       await load(false);
@@ -720,11 +811,19 @@
         <div>
           <h2 style="margin: 0 0 2px;">
             {#if action === 'add_disk'}
-              Add Disk(s) — {pool.name} ({pool.kind.toUpperCase()})
+              {#if pool.kind === 'mergerfs'}
+                Add Branch or Disk — {pool.name} (mergerfs)
+              {:else}
+                Add Disk(s) — {pool.name} ({pool.kind.toUpperCase()})
+              {/if}
             {:else if action === 'attach_disk'}
               Attach Disk — {pool.name} (ZFS)
             {:else if action === 'replace_disk'}
-              Replace Disk — {pool.name} ({pool.kind.toUpperCase()})
+              {#if pool.kind === 'snapraid'}
+                Replace Data Disk(s) — {pool.name} (SnapRAID)
+              {:else}
+                Replace Disk — {pool.name} ({pool.kind.toUpperCase()})
+              {/if}
             {:else if action === 'readd_disk'}
               Re-add Former Member — {pool.name} (MDADM)
             {:else if action === 'remove_disk'}
@@ -739,15 +838,21 @@
                 Choose a new vdev layout and blank physical disk(s) to expand this ZFS pool.
               {:else if pool.kind === 'mdadm'}
                 Add one blank disk to rebuild a degraded array, grow the array, or attach as a hot spare.
-              {:else if pool.kind === 'snapraid' || pool.kind === 'mergerfs'}
-                Format one blank disk and join it into this {pool.kind} pool.
+              {:else if pool.kind === 'snapraid'}
+                Format one blank disk and join it into this SnapRAID array.
+              {:else if pool.kind === 'mergerfs'}
+                Attach an already-mounted folder without formatting, or format one blank physical disk and join it into this mergerfs pool.
               {:else}
                 Select one or more blank physical disks to add to {pool.name}.
               {/if}
             {:else if action === 'attach_disk'}
               Attach a blank disk to mirror an existing leaf disk, or expand a raidz vdev (OpenZFS 2.3+).
             {:else if action === 'replace_disk'}
-              Choose the exact member to replace (unhealthy members listed first) and a blank replacement disk.
+              {#if pool.kind === 'snapraid'}
+                Replace one or two SnapRAID data disks by explicitly pairing each data member with its blank replacement disk, then rebuild from parity.
+              {:else}
+                Choose the exact member to replace (unhealthy members listed first) and a blank replacement disk.
+              {/if}
             {:else if action === 'readd_disk'}
               Re-add a former mdadm member that still carries this array's RAID superblock (faster than a full rebuild with a bitmap).
             {:else if action === 'remove_disk'}
@@ -761,69 +866,110 @@
       </div>
 
       {#if action === 'add_disk'}
-        <div class="grid-2">
-          {#if actionLayouts.length > 0}
-            <label class="field">
-              {pool.kind === 'mdadm' ? 'Mode' : 'Vdev Layout'}
-              <select bind:value={actionLayout} disabled={planningBusy}>
-                {#each actionLayouts as l}
-                  <option value={l}>{l}</option>
-                {/each}
-              </select>
+        {#if pool.kind === 'mergerfs'}
+          <div class="grid-2">
+            <label class="disk-pick-row {actionMergerfsAddMode === 'branch' ? 'selected' : ''}">
+              <input
+                type="radio"
+                name="mergerfs-add-mode"
+                value="branch"
+                bind:group={actionMergerfsAddMode}
+                disabled={planningBusy}
+              />
+              <div>
+                <strong>Attach existing mounted folder</strong>
+                <div class="muted" style="font-size: 12px;">Adds a mounted branch path without formatting or erasing data.</div>
+              </div>
             </label>
-          {/if}
-          {#if actionUsesFs}
-            <label class="field">
-              Filesystem
-              <select bind:value={actionFs} disabled={planningBusy}>
-                {#each STORAGE_FILESYSTEMS as fs}
-                  <option value={fs}>{fs}</option>
-                {/each}
-              </select>
+            <label class="disk-pick-row {actionMergerfsAddMode === 'disk' ? 'selected' : ''}">
+              <input
+                type="radio"
+                name="mergerfs-add-mode"
+                value="disk"
+                bind:group={actionMergerfsAddMode}
+                disabled={planningBusy}
+              />
+              <div>
+                <strong>Format a blank physical disk</strong>
+                <div class="muted" style="font-size: 12px;">Formats a new disk, mounts it, and joins it as a branch.</div>
+              </div>
             </label>
-          {/if}
-        </div>
+          </div>
+        {/if}
 
-        {#if availableDisks.length === 0}
-          <div class="notice bad" style="margin: 0;">
-            No blank physical disks available. Wipe an unused disk first or attach a new disk.
-          </div>
-        {:else if actionDiskReq.max === 1}
-          <label class="field">
-            Blank Physical Disk
-            <select
-              value={actionDevs[0] ?? ''}
-              onchange={(e) => {
-                const v = (e.currentTarget as HTMLSelectElement).value;
-                actionDevs = v ? [v] : [];
-              }}
-              disabled={planningBusy}
-              required
-            >
-              {#each availableDisks as d}
-                <option value={d.path}>{diskOptionLabel(d)}</option>
-              {/each}
-            </select>
-          </label>
+        {#if pool.kind === 'mergerfs' && actionMergerfsAddMode === 'branch'}
+          <MergerFSBranchesEditor
+            mode="single"
+            bind:branches={actionAddBranches}
+            suggestions={actionAddBranchSuggestions}
+            disabled={planningBusy}
+            placeholder="/mnt/disk3"
+          />
         {:else}
-          <div class="stack" style="gap: 8px;">
-            <div class="muted" style="font-size: 12.5px; font-weight: 600;">
-              Select Blank Disks ({actionDevs.length} selected; minimum {actionDiskReq.min})
-            </div>
-            <div class="disk-checklist">
-              {#each availableDisks as d}
-                <label class="disk-pick-row {actionDevs.includes(d.path) ? 'selected' : ''}">
-                  <input
-                    type="checkbox"
-                    checked={actionDevs.includes(d.path)}
-                    onchange={() => toggleActionDev(d.path)}
-                    disabled={planningBusy}
-                  />
-                  <span>{diskOptionLabel(d)}</span>
-                </label>
-              {/each}
-            </div>
+          <div class="grid-2">
+            {#if actionLayouts.length > 0}
+              <label class="field">
+                {pool.kind === 'mdadm' ? 'Mode' : 'Vdev Layout'}
+                <select bind:value={actionLayout} disabled={planningBusy}>
+                  {#each actionLayouts as l}
+                    <option value={l}>{l}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+            {#if actionUsesFs}
+              <label class="field">
+                Filesystem
+                <select bind:value={actionFs} disabled={planningBusy}>
+                  {#each STORAGE_FILESYSTEMS as fs}
+                    <option value={fs}>{fs}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
           </div>
+
+          {#if availableDisks.length === 0}
+            <div class="notice bad" style="margin: 0;">
+              No blank physical disks available. Wipe an unused disk first or attach a new disk.
+            </div>
+          {:else if actionDiskReq.max === 1}
+            <label class="field">
+              Blank Physical Disk
+              <select
+                value={actionDevs[0] ?? ''}
+                onchange={(e) => {
+                  const v = (e.currentTarget as HTMLSelectElement).value;
+                  actionDevs = v ? [v] : [];
+                }}
+                disabled={planningBusy}
+                required
+              >
+                {#each availableDisks as d}
+                  <option value={d.path}>{diskOptionLabel(d)}</option>
+                {/each}
+              </select>
+            </label>
+          {:else}
+            <div class="stack" style="gap: 8px;">
+              <div class="muted" style="font-size: 12.5px; font-weight: 600;">
+                Select Blank Disks ({actionDevs.length} selected; minimum {actionDiskReq.min})
+              </div>
+              <div class="disk-checklist">
+                {#each availableDisks as d}
+                  <label class="disk-pick-row {actionDevs.includes(d.path) ? 'selected' : ''}">
+                    <input
+                      type="checkbox"
+                      checked={actionDevs.includes(d.path)}
+                      onchange={() => toggleActionDev(d.path)}
+                      disabled={planningBusy}
+                    />
+                    <span>{diskOptionLabel(d)}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
         {/if}
       {:else if action === 'attach_disk'}
         <div class="stack" style="gap: 8px;">
@@ -893,88 +1039,100 @@
           {/if}
         </div>
       {:else if action === 'replace_disk'}
-        <div class="stack" style="gap: 8px;">
-          <div class="between">
-            <span class="muted" style="font-size: 12.5px; font-weight: 600;">1. Member to Replace</span>
-            {#if pool.kind === 'btrfs' || pool.kind === 'mdadm'}
-              <label class="check" style="font-size: 12.5px;">
-                <input type="checkbox" bind:checked={actionUseCustomTarget} disabled={planningBusy} />
-                {pool.kind === 'btrfs' ? 'Enter missing devid' : 'Enter removed device path'}
-              </label>
-            {/if}
-          </div>
-          {#if actionUseCustomTarget}
-            <label class="field">
-              {pool.kind === 'btrfs' ? 'Missing Btrfs devid (number)' : 'Removed member path (/dev/...)'}
-              <input
-                type="text"
-                bind:value={actionCustomTarget}
-                placeholder={pool.kind === 'btrfs' ? 'e.g. 2' : 'e.g. /dev/sdb'}
-                autocomplete="off"
-                spellcheck="false"
-                disabled={planningBusy}
-                required
-              />
-            </label>
-          {:else}
-            {#each actionMemberCandidates as m}
-              {@const id = memberId(m)}
-              {@const totalErrs = (m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0)}
-              <label class="disk-pick-row {actionTargetMember === id ? 'selected' : ''}">
+        {#if pool.kind === 'snapraid'}
+          <SnapRAIDReplaceForm
+            {pool}
+            dataMembers={actionMemberCandidates}
+            {availableDisks}
+            bind:pairs={actionReplacePairs}
+            bind:filesystem={actionFs}
+            disabled={planningBusy}
+            diskLabel={diskOptionLabel}
+          />
+        {:else}
+          <div class="stack" style="gap: 8px;">
+            <div class="between">
+              <span class="muted" style="font-size: 12.5px; font-weight: 600;">1. Member to Replace</span>
+              {#if pool.kind === 'btrfs' || pool.kind === 'mdadm'}
+                <label class="check" style="font-size: 12.5px;">
+                  <input type="checkbox" bind:checked={actionUseCustomTarget} disabled={planningBusy} />
+                  {pool.kind === 'btrfs' ? 'Enter missing devid' : 'Enter removed device path'}
+                </label>
+              {/if}
+            </div>
+            {#if actionUseCustomTarget}
+              <label class="field">
+                {pool.kind === 'btrfs' ? 'Missing Btrfs devid (number)' : 'Removed member path (/dev/...)'}
                 <input
-                  type="radio"
-                  name="replace-target-member"
-                  value={id}
-                  bind:group={actionTargetMember}
+                  type="text"
+                  bind:value={actionCustomTarget}
+                  placeholder={pool.kind === 'btrfs' ? 'e.g. 2' : 'e.g. /dev/sdb'}
+                  autocomplete="off"
+                  spellcheck="false"
                   disabled={planningBusy}
                   required
                 />
-                <strong>{m.name}</strong>
-                {#if m.path && m.path !== m.name}<code class="muted">{m.path}</code>{/if}
-                <span class="badge {memberBadgeClass(m.state)}">{m.state || 'unknown'}</span>
-                {#if totalErrs > 0}
-                  <span class="badge bad">R:{m.readErr} W:{m.writeErr} C:{m.cksumErr}</span>
-                {/if}
               </label>
-            {/each}
-          {/if}
-        </div>
+            {:else}
+              {#each actionMemberCandidates as m}
+                {@const id = memberSelectionId(pool.kind, m)}
+                {@const totalErrs = (m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0)}
+                <label class="disk-pick-row {actionTargetMember === id ? 'selected' : ''}">
+                  <input
+                    type="radio"
+                    name="replace-target-member"
+                    value={id}
+                    bind:group={actionTargetMember}
+                    disabled={planningBusy}
+                    required
+                  />
+                  <strong>{m.name}</strong>
+                  {#if m.path && m.path !== m.name}<code class="muted">{m.path}</code>{/if}
+                  <span class="badge {memberBadgeClass(m.state)}">{m.state || 'unknown'}</span>
+                  {#if totalErrs > 0}
+                    <span class="badge bad">R:{m.readErr} W:{m.writeErr} C:{m.cksumErr}</span>
+                  {/if}
+                </label>
+              {/each}
+            {/if}
+          </div>
 
-        <div class="stack" style="gap: 8px;">
-          <div class="muted" style="font-size: 12.5px; font-weight: 600;">2. Replacement Physical Disk</div>
-          {#if availableDisks.length === 0}
-            <div class="notice bad" style="margin: 0;">
-              No blank physical disks available. Attach a spare disk or wipe an unused disk before planning a replacement.
-            </div>
-          {:else}
-            <label class="field">
-              Available Disk
-              <select
-                value={actionDevs[0] ?? ''}
-                onchange={(e) => {
-                  const v = (e.currentTarget as HTMLSelectElement).value;
-                  actionDevs = v ? [v] : [];
-                }}
-                disabled={planningBusy}
-                required
-              >
-                {#each availableDisks as d}
-                  <option value={d.path}>{diskOptionLabel(d)}</option>
+          <div class="stack" style="gap: 8px;">
+            <div class="muted" style="font-size: 12.5px; font-weight: 600;">2. Replacement Physical Disk</div>
+            {#if availableDisks.length === 0}
+              <div class="notice bad" style="margin: 0;">
+                No blank physical disks available. Attach a spare disk or wipe an unused disk before planning a replacement.
+              </div>
+            {:else}
+              <label class="field">
+                Available Disk
+                <select
+                  value={actionDevs[0] ?? ''}
+                  onchange={(e) => {
+                    const v = (e.currentTarget as HTMLSelectElement).value;
+                    actionDevs = v ? [v] : [];
+                  }}
+                  disabled={planningBusy}
+                  required
+                >
+                  {#each availableDisks as d}
+                    <option value={d.path}>{diskOptionLabel(d)}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+          </div>
+
+          {#if actionUsesFs}
+            <label class="field" style="max-width: 240px;">
+              Filesystem for Replacement Data Disk
+              <select bind:value={actionFs} disabled={planningBusy}>
+                {#each STORAGE_FILESYSTEMS as fs}
+                  <option value={fs}>{fs}</option>
                 {/each}
               </select>
             </label>
           {/if}
-        </div>
-
-        {#if actionUsesFs}
-          <label class="field" style="max-width: 240px;">
-            Filesystem for Replacement Data Disk
-            <select bind:value={actionFs} disabled={planningBusy}>
-              {#each STORAGE_FILESYSTEMS as fs}
-                <option value={fs}>{fs}</option>
-              {/each}
-            </select>
-          </label>
         {/if}
       {:else if action === 'readd_disk'}
         <div class="stack" style="gap: 8px;">
@@ -1072,11 +1230,19 @@
 
       <div class="row">
         <button
-          class="btn {action === 'remove_disk' || action === 'fix_array' ? 'primary' : 'danger'}"
+          class="btn {action === 'remove_disk' ||
+          action === 'fix_array' ||
+          (action === 'add_disk' && pool.kind === 'mergerfs' && actionMergerfsAddMode === 'branch')
+            ? 'primary'
+            : 'danger'}"
           type="submit"
           disabled={planningBusy ||
-            ((action === 'add_disk' || action === 'attach_disk' || action === 'replace_disk') &&
-              (availableDisks.length === 0 || actionDevs.length < actionDiskReq.min))}
+            (action === 'add_disk' && pool.kind === 'mergerfs' && actionMergerfsAddMode === 'branch'
+              ? !actionAddBranches[0]?.trim()
+              : action === 'replace_disk' && pool.kind === 'snapraid'
+                ? !snapReplaceReady
+                : (action === 'add_disk' || action === 'attach_disk' || action === 'replace_disk') &&
+                  (availableDisks.length === 0 || actionDevs.length < actionDiskReq.min))}
         >
           {planningBusy ? 'Generating Plan…' : 'Preview Plan'}
         </button>
@@ -1316,7 +1482,17 @@
                 >
                   {#each CREATE_POOL_KINDS as k}
                     <option value={k}>
-                      {k === 'zfs' ? 'ZFS' : k === 'btrfs' ? 'Btrfs' : k === 'mdadm' ? 'mdadm' : k === 'lvm' ? 'LVM' : 'SnapRAID + mergerfs'}
+                      {k === 'zfs'
+                        ? 'ZFS'
+                        : k === 'btrfs'
+                          ? 'Btrfs'
+                          : k === 'mdadm'
+                            ? 'mdadm'
+                            : k === 'lvm'
+                              ? 'LVM'
+                              : k === 'snapraid'
+                                ? 'SnapRAID + mergerfs'
+                                : 'mergerfs (existing folders)'}
                     </option>
                   {/each}
                 </select>
@@ -1342,7 +1518,7 @@
                 </label>
               {/if}
               <label class="field">
-                Mountpoint (optional)
+                {createKind === 'mergerfs' ? 'Mountpoint' : 'Mountpoint (optional)'}
                 <input
                   type="text"
                   bind:value={createMountpoint}
@@ -1350,6 +1526,7 @@
                   autocomplete="off"
                   spellcheck="false"
                   disabled={planningBusy}
+                  required={createKind === 'mergerfs'}
                 />
               </label>
             </div>
@@ -1360,7 +1537,14 @@
               </div>
             {/if}
 
-            {#if availableDisks.length === 0}
+            {#if createKind === 'mergerfs'}
+              <MergerFSBranchesEditor
+                mode="multi"
+                bind:branches={createBranches}
+                suggestions={createBranchSuggestions}
+                disabled={planningBusy}
+              />
+            {:else if availableDisks.length === 0}
               <div class="notice bad" style="margin: 0;">
                 No blank physical disks available. Wipe an unused disk below before creating a pool.
               </div>
@@ -1419,10 +1603,12 @@
                 class="btn primary"
                 type="submit"
                 disabled={planningBusy ||
-                  availableDisks.length === 0 ||
-                  selectedDevs.length < createReq.min ||
-                  (createReq.exact !== undefined && selectedDevs.length !== createReq.exact) ||
-                  (createKind === 'snapraid' && (createParityDevs.length < 1 || createParityDevs.length > 6))}
+                  (createKind === 'mergerfs'
+                    ? !createPoolName.trim() || !createMountpoint.trim() || !createHasBranches
+                    : availableDisks.length === 0 ||
+                      selectedDevs.length < createReq.min ||
+                      (createReq.exact !== undefined && selectedDevs.length !== createReq.exact) ||
+                      (createKind === 'snapraid' && (createParityDevs.length < 1 || createParityDevs.length > 6)))}
               >
                 {planningBusy ? 'Generating Plan…' : 'Preview Create Pool Plan'}
               </button>
