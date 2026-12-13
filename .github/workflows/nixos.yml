@@ -33,3 +33,10 @@ jobs:
 
       - name: Run NixOS module evaluation and service smoke checks
         run: nix flake check -L
+
+      - name: Verify booted NixOS VM regression test evaluates
+        run: |
+          nix eval --raw .#packages.x86_64-linux.nixos-vm-test.drvPath
+          echo ""
+          nix eval --raw .#packages.x86_64-linux.nixos-vm-test.driver.drvPath
+          echo ""

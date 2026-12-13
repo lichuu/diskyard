@@ -160,8 +160,9 @@ in
         description = ''
           Path inspected by diskyardd for the Samba include directive. On NixOS,
           `/etc/samba/smb.conf` is normally a read-only symlink managed by
-          `services.samba`; configure Samba's include declaratively instead of
-          running `diskyard setup`.
+          `services.samba`; configure Samba's include declaratively via
+          `services.samba.settings.GLOBAL.include` (not `settings.global.include`,
+          which NixOS sorts mid-`[global]`) instead of running `diskyard setup`.
         '';
       };
 
@@ -210,6 +211,16 @@ in
         message = "services.diskyard.socketPath must be an absolute path.";
       }
     ];
+
+    warnings = lib.optional (
+      config.services.samba.enable
+      && (config.services.samba.settings.global.include or null) == cfg.policy.sambaInclude
+    ) ''
+      services.samba.settings.global.include is set to "${cfg.policy.sambaInclude}", which NixOS sorts alphabetically inside [global].
+      Once Diskyard writes a [share] section into "${cfg.policy.sambaInclude}", subsequent [global] parameters (such as "invalid users", "map to guest", "passwd program", and "security") attach to that share instead of [global].
+      Move the include into a separate trailing [GLOBAL] section instead:
+        services.samba.settings.GLOBAL.include = "${cfg.policy.sambaInclude}";
+    '';
 
     users.groups = lib.mkIf (cfg.group == "_diskyard") {
       _diskyard = { };

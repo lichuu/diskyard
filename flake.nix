@@ -26,10 +26,17 @@
         diskyard = pkgSet.diskyard;
         nixosModule = diskyardModule;
       };
+
+      vmTest = import ./packaging/nix/vm-test.nix {
+        inherit pkgs;
+        diskyard = pkgSet.diskyard;
+        nixosModule = diskyardModule;
+      };
     in
     {
       packages.${system} = {
         inherit (pkgSet) diskyard diskyard-ui;
+        nixos-vm-test = vmTest;
         default = pkgSet.diskyard;
       };
 
