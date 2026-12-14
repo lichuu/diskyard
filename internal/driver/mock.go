@@ -14,6 +14,7 @@ import (
 
 	"diskyard/internal/domain"
 	"diskyard/internal/render"
+	"diskyard/internal/unraid"
 )
 
 // MockHost is a compact, stateful in-memory implementation of driver.Host
@@ -191,6 +192,33 @@ func (m *MockHost) DeleteUser(_ context.Context, name string) error {
 	}
 	delete(m.users, name)
 	return nil
+}
+
+// InspectUnraidShares reads a real config folder and maps it, like the
+// Linux host; tests point it at a testdata folder.
+func (m *MockHost) InspectUnraidShares(_ context.Context, dir, root string) (domain.UnraidImport, error) {
+	return inspectUnraidShares(dir, root)
+}
+
+// ImportUserHash records the hash the Linux host would import and adds the
+// user, so tests can check through ListUsers who was created.
+func (m *MockHost) ImportUserHash(_ context.Context, file, name string, uid int) (bool, error) {
+	if !domain.UserNameRe.MatchString(name) {
+		return false, fmt.Errorf("invalid username %q", name)
+	}
+	entry, err := findSMBPasswdEntry(file, name)
+	if err != nil {
+		return false, err
+	}
+	if entry == nil || !unraid.ValidNTHash(entry.NTHash) {
+		return false, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.users[name]; !exists {
+		m.users[name] = domain.ShareUser{Name: name, UID: uid, Managed: true}
+	}
+	return true, nil
 }
 
 func (m *MockHost) ListFolders(_ context.Context, roots []string, path string) ([]domain.FolderEntry, error) {

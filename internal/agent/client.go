@@ -117,6 +117,18 @@ func (c *Client) DeleteUser(ctx context.Context, name string) error {
 	return c.call(ctx, "/rpc/users/delete", userReq{Name: name}, nil)
 }
 
+func (c *Client) ImportUserHash(ctx context.Context, file, name string, uid int) (bool, error) {
+	var out userHashResp
+	err := c.call(ctx, "/rpc/users/import-hash", userHashReq{File: file, Name: name, UID: uid}, &out)
+	return out.Found, err
+}
+
+func (c *Client) InspectUnraidShares(ctx context.Context, dir, root string) (domain.UnraidImport, error) {
+	var out domain.UnraidImport
+	err := c.call(ctx, "/rpc/shares/unraid/inspect", unraidInspectReq{Dir: dir, Root: root}, &out)
+	return out, err
+}
+
 func (c *Client) ListFolders(ctx context.Context, roots []string, path string) ([]domain.FolderEntry, error) {
 	var out []domain.FolderEntry
 	return out, c.call(ctx, "/rpc/folders/list", folderListReq{Roots: roots, Path: path}, &out)

@@ -19,6 +19,14 @@ type ShareHost interface {
 	InspectImportableShares(context.Context, domain.SystemConfig, []domain.Share) ([]domain.ImportableShare, error)
 	InspectShareFolder(ctx context.Context, roots []string, path string) (domain.ShareFolder, error)
 	DisconnectShareClients(ctx context.Context, shareName string) error
+	ListUsers(context.Context) ([]domain.ShareUser, error)
+	// InspectUnraidShares reads an Unraid config folder and maps its shares
+	// and users; shares whose folder does not exist yet are unsupported.
+	InspectUnraidShares(ctx context.Context, dir, root string) (domain.UnraidImport, error)
+	// ImportUserHash gives a share user the password hash from an
+	// smbpasswd-format file, creating the Unix account when missing. found
+	// is false when the file holds no password for the user.
+	ImportUserHash(ctx context.Context, file, name string, uid int) (found bool, err error)
 }
 
 // BEGIN IMMEDIATE takes the SQLite writer lock across web, CLI and MCP

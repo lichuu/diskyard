@@ -473,6 +473,88 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		}{Body: res}, nil
 	})
 
+	huma.Register(api, huma.Operation{
+		OperationID: "previewImportUnraidShares",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/shares/import/unraid/preview",
+		Summary:     "Inspect the shares and share users an Unraid config folder defines, ready to import",
+		Tags:        []string{"Shares"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Dir  string `json:"dir"`
+			Root string `json:"root,omitempty"`
+		}
+	}) (*struct {
+		Body struct {
+			Importable []domain.ImportableShare `json:"importable"`
+			Users      []domain.UnraidUser      `json:"users"`
+			Notes      []string                 `json:"notes,omitempty"`
+		}
+	}, error) {
+		if _, err := requireScope(ctx, "shares:write"); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(in.Body.Dir) == "" {
+			return nil, huma.Error400BadRequest("name the Unraid config folder with dir")
+		}
+		imp, err := s.Host.InspectUnraidShares(ctx, in.Body.Dir, in.Body.Root)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		// Mark the share users diskyard already knows.
+		known := map[string]bool{}
+		if existing, err := s.Host.ListUsers(ctx); err == nil {
+			for _, u := range existing {
+				known[u.Name] = true
+			}
+		}
+		for i := range imp.Users {
+			imp.Users[i].Exists = known[imp.Users[i].Name]
+		}
+		out := &struct {
+			Body struct {
+				Importable []domain.ImportableShare `json:"importable"`
+				Users      []domain.UnraidUser      `json:"users"`
+				Notes      []string                 `json:"notes,omitempty"`
+			}
+		}{}
+		out.Body.Importable, out.Body.Users, out.Body.Notes = imp.Shares, imp.Users, imp.Notes
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "importUnraidShares",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/shares/import/unraid",
+		Summary:     "Import the named shares of an Unraid config folder (or all with all: true), creating the missing share users first",
+		Tags:        []string{"Shares"},
+	}, func(ctx context.Context, in *struct {
+		Body domain.ImportUnraidRequest
+	}) (*struct {
+		Body domain.ImportUnraidResult
+	}, error) {
+		p, err := requireScope(ctx, "shares:write")
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.Store.ImportUnraidShares(ctx, s.Host, in.Body)
+		if err != nil {
+			s.audit(ctx, p, "share.import.unraid", strings.Join(in.Body.Names, ","), "error", err.Error())
+			if errors.Is(err, store.ErrHostHasShares) || errors.Is(err, store.ErrDeclarative) {
+				return nil, huma.Error409Conflict(err.Error())
+			}
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		s.audit(ctx, p, "share.import.unraid", strings.Join(res.Imported, ","), "ok", strings.Join(res.Warnings, "; "))
+		s.Events.Publish("shares")
+		if len(res.Created) > 0 {
+			s.Events.Publish("users")
+		}
+		return &struct {
+			Body domain.ImportUnraidResult
+		}{Body: res}, nil
+	})
+
 	// --- SQLite Time-Series Metrics History ---
 	huma.Register(api, huma.Operation{
 		OperationID: "getMetricsHistory",

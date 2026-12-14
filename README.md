@@ -72,6 +72,23 @@ Set `DISKYARD_TRUSTED_PROXIES=127.0.0.1,::1` so Diskyard takes the browser's add
 
 Removing the package stops and disables the services. `/var/lib/diskyard` (database and key) stays. `/etc/diskyard` stays too, but purging deletes the two settings files the package installed.
 
+## Coming from Unraid
+
+Diskyard reads an Unraid flash drive's config folder (`ident.cfg`, `passwd`,
+`smbpasswd`, `shares/*.cfg`) and turns its shares into diskyard shares:
+
+```bash
+diskyard import unraid --from /boot/config               # preview first
+diskyard import unraid --from /boot/config --apply --passwords-from /boot/config/smbpasswd
+```
+
+Shares land under `--root` (default `/mnt/user`), never more open than on
+Unraid; a share that lived only on the fast pool keeps its pool folder. Share
+users keep their passwords from `smbpasswd` when it has them, and the rest are
+listed to set with `diskyard user add`. A share whose limits diskyard
+cannot keep is refused until acknowledged with `--accept-dropped NAME`. The
+console imports the same way from **Shares → Import**.
+
 ## Back up Diskyard's own configuration
 
 Diskyard keeps its state in `/var/lib/diskyard`. `diskyard.db` holds shares, jobs, accounts and alert routes. `master.key` decrypts the secrets stored in the database, so keep it with the database and as private. Your settings are in `/etc/diskyard`. Stop the console for a consistent copy:
