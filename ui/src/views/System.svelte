@@ -612,7 +612,7 @@
             <p class="lede flat">Only people who match a rule can sign in. Saving signs out everyone using single sign-on.</p>
             {#each RULE_GROUPS as g (g.who)}
               <div class="well">
-                <span class="well-name">{g.who} <span class="muted small">{g.can} · {oidcRuleCounts[g.count]} {oidcRuleCounts[g.count] === 1 ? 'rule' : 'rules'}</span></span>
+                <span class="well-name">{g.who} <span class="muted small">{g.can}, {oidcRuleCounts[g.count]} {oidcRuleCounts[g.count] === 1 ? 'rule' : 'rules'}</span></span>
                 <div class="rule-fields">
                   <label class="field">Groups<textarea rows="2" aria-label="{g.who}: groups" bind:value={oidcForm[g.groups]} placeholder={g.example}></textarea></label>
                   <label class="field">Checked emails<textarea rows="2" aria-label="{g.who}: checked emails" bind:value={oidcForm[g.emails]} placeholder="{g.example}@example.com"></textarea></label>

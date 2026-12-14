@@ -69,7 +69,7 @@
           </div>
           <span>{scopeWords(grant.scopes)}</span>
           <span class="muted small">
-            Approved by {grant.approvedBy} · {grant.lastUsedAt ? `used ${formatShortTimestamp(grant.lastUsedAt)}` : `connected ${formatShortTimestamp(grant.createdAt)}`}
+            Approved by {grant.approvedBy}, {grant.lastUsedAt ? `used ${formatShortTimestamp(grant.lastUsedAt)}` : `connected ${formatShortTimestamp(grant.createdAt)}`}
             {#if display.subtitle}<br /><span class="path">{display.subtitle}</span>{/if}
           </span>
           <div class="card-acts">

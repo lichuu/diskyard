@@ -57,7 +57,7 @@
       errs.push(apiErr(appRes.error));
     }
     if (errs.length > 0 && !silent) {
-      err = errs.join(' · ');
+      err = errs.join(' ');
     }
   }
 
