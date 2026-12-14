@@ -76,7 +76,7 @@ func TestUnraidImportCLI(t *testing.T) {
 		"papers: warning: Unraid kept new files on fast storage first",
 		"ghost",
 		"ann (uid 1000): password kept from",
-		"kim (uid 1002): set a password with: diskyard user passwd kim",
+		"kim (uid 1002): set a password with: diskyard user add kim",
 		"Nothing was imported.",
 	} {
 		if !strings.Contains(out, want) {

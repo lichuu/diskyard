@@ -85,7 +85,7 @@ diskyard import unraid --from /boot/config --apply --passwords-from /boot/config
 Shares land under `--root` (default `/mnt/user`), never more open than on
 Unraid; a share that lived only on the fast pool keeps its pool folder. Share
 users keep their passwords from `smbpasswd` when it has them, and the rest are
-listed to set with `diskyard user passwd`. A share whose limits diskyard
+listed to set with `diskyard user add`. A share whose limits diskyard
 cannot keep is refused until acknowledged with `--accept-dropped NAME`. The
 console imports the same way from **Shares → Import**.
 

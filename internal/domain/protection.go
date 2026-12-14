@@ -242,7 +242,7 @@ type ImportUnraidResult struct {
 	// PasswordsFile.
 	Created []string `json:"created,omitempty"`
 	// NeedsPassword lists share users diskyard could not create because no
-	// password was known for them: set one with diskyard user passwd NAME.
+	// password was known for them: set one with diskyard user add NAME.
 	NeedsPassword []string `json:"needsPassword,omitempty"`
 }
 

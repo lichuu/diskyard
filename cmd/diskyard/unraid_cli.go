@@ -138,7 +138,7 @@ func printUnraidPreview(w io.Writer, shares []domain.ImportableShare, users []do
 			case inFile[u.Name]:
 				_, _ = fmt.Fprintf(w, "%s (uid %d): password kept from %s\n", u.Name, u.UID, passwordsFrom)
 			default:
-				_, _ = fmt.Fprintf(w, "%s (uid %d): set a password with: diskyard user passwd %s\n", u.Name, u.UID, u.Name)
+				_, _ = fmt.Fprintf(w, "%s (uid %d): set a password with: diskyard user add %s\n", u.Name, u.UID, u.Name)
 			}
 		}
 	}
@@ -154,7 +154,7 @@ func printUnraidResult(w io.Writer, res domain.ImportUnraidResult) {
 		_, _ = fmt.Fprintf(w, "Created users: %s\n", strings.Join(res.Created, ", "))
 	}
 	if len(res.NeedsPassword) > 0 {
-		_, _ = fmt.Fprintf(w, "Needs a password: %s — set one with: diskyard user passwd NAME\n", strings.Join(res.NeedsPassword, ", "))
+		_, _ = fmt.Fprintf(w, "Needs a password: %s — set one with: diskyard user add NAME\n", strings.Join(res.NeedsPassword, ", "))
 	}
 	for _, s := range res.Skipped {
 		_, _ = fmt.Fprintf(w, "skipped %s\n", s)

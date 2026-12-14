@@ -20,7 +20,7 @@ import (
 // diskyard does not know yet is created with the password hash from
 // req.PasswordsFile when it holds one, so their password keeps working;
 // users without a hash are reported in result.NeedsPassword to be set with
-// diskyard user passwd NAME.
+// diskyard user add NAME.
 //
 // As with hand-written shares, a share whose original enforces access
 // limits diskyard cannot represent (its Restrictions) is imported only when
