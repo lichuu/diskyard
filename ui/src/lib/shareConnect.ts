@@ -32,6 +32,20 @@ export function shareConnectAddresses(share: ShareConnectInput, hostname: string
 }
 
 /**
+ * Splits a share's addresses into the one the reader most likely needs (the
+ * Windows path on Windows, the smb:// address elsewhere, NFS when it is the
+ * only one) and the others.
+ */
+export function splitAddresses(
+  addresses: ShareConnectAddress[],
+  userAgent: string,
+): { main: ShareConnectAddress | null; others: ShareConnectAddress[] } {
+  const want = /windows/i.test(userAgent || '') ? 'windows' : 'smb';
+  const main = addresses.find((a) => a.id === want) ?? addresses[0] ?? null;
+  return { main, others: addresses.filter((a) => a !== main) };
+}
+
+/**
  * Copies text to the clipboard. navigator.clipboard exists only on HTTPS or
  * localhost, and a NAS console is often plain HTTP, so fall back to a hidden
  * text area and the copy command.

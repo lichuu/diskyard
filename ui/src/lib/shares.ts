@@ -404,3 +404,201 @@ export function summarizeFolderPermsReport(rep: FolderPermsReport): string {
   if (rep.failed > 0) parts.push(`${rep.failed} failed`);
   return parts.join('; ');
 }
+
+// --- Plain words for the Shares screen ---
+export interface AccessChoice {
+  value: string;
+  label: string;
+  hint: string;
+  pill: string;
+}
+
+export const ACCESS_CHOICES: AccessChoice[] = [
+  { value: 'public', label: 'Everyone', hint: 'Anyone on the network can read and change files', pill: 'Everyone' },
+  { value: 'readonly', label: 'Everyone, read only', hint: 'Anyone can open files, nobody can change them', pill: 'Everyone reads' },
+  { value: 'secure', label: 'Everyone reads, named people change', hint: 'Pick who can change files below', pill: 'Named people change' },
+  { value: 'private', label: 'Only named people', hint: 'Pick who can use it below', pill: 'Named people' },
+];
+
+export function accessPill(access: string): string {
+  return ACCESS_CHOICES.find((c) => c.value === access)?.pill ?? access;
+}
+
+export function permWords(perm: string): string {
+  if (perm === 'rw') return 'read and write';
+  if (perm === 'ro') return 'read';
+  return perm;
+}
+
+export interface PersonAccess {
+  name: string;
+  perm: string; // '' (no access), 'ro', 'rw', or something written by hand
+}
+
+/**
+ * The people shown in the editor's access list: every share user, then any
+ * other name already in the access text (a group, or someone not yet added),
+ * each with what the text gives them.
+ */
+export function peopleAccess(usersText: string, userNames: readonly string[]): PersonAccess[] {
+  const given = parseUsersText(usersText);
+  const out: PersonAccess[] = userNames.map((name) => ({ name, perm: given[name] ?? '' }));
+  for (const [name, perm] of Object.entries(given)) {
+    if (!userNames.includes(name)) out.push({ name, perm });
+  }
+  return out;
+}
+
+/** Sets one person's access in the text, keeping everyone else as written. */
+export function setPersonAccess(usersText: string, name: string, perm: string): string {
+  const pairs = Object.entries(parseUsersText(usersText));
+  const idx = pairs.findIndex(([n]) => n === name);
+  if (perm === '') {
+    if (idx >= 0) pairs.splice(idx, 1);
+  } else if (idx >= 0) {
+    pairs[idx] = [name, perm];
+  } else {
+    pairs.push([name, perm]);
+  }
+  return pairs.map(([n, p]) => `${n}:${p}`).join(', ');
+}
+
+/** "alice can change · bob can read" for the names on a share. */
+export function namedPeopleLine(users: Record<string, string> | null | undefined): string {
+  return Object.entries(users ?? {})
+    .map(([n, p]) => `${n} ${p === 'rw' ? 'can change' : p === 'ro' ? 'can read' : `(${p})`}`)
+    .join(' · ');
+}
+
+interface ShareLike {
+  smb: {
+    enabled: boolean;
+    recycleBin?: boolean;
+    recycleRetentionDays?: number;
+    timeMachine?: boolean;
+    windowsAcls?: boolean;
+    previousVersions?: boolean;
+    audit?: boolean;
+  };
+}
+
+/** The extras switched on for a share, in plain words. */
+export function shareExtras(sh: ShareLike): string[] {
+  const out: string[] = [];
+  if (!sh.smb.enabled) return out;
+  if (sh.smb.recycleBin) out.push(sh.smb.recycleRetentionDays ? `Recycle bin, ${sh.smb.recycleRetentionDays} days` : 'Recycle bin');
+  if (sh.smb.timeMachine) out.push('Time Machine');
+  if (sh.smb.windowsAcls) out.push('Windows permissions');
+  if (sh.smb.previousVersions) out.push('Previous versions');
+  if (sh.smb.audit) out.push('Audit log');
+  return out;
+}
+
+export function recycleSummary(on: boolean, days: number, timeMachine: boolean): string {
+  if (timeMachine) return 'Off while used for Time Machine';
+  if (!on) return 'Off';
+  return Number(days) > 0 ? `On, emptied after ${days} days` : 'On, never emptied';
+}
+
+export function timeMachineSummary(on: boolean, maxGb: number): string {
+  if (!on) return 'Off';
+  return Number(maxGb) > 0 ? `On, up to ${maxGb} GB` : 'On, no size limit';
+}
+
+export interface NfsClientLike {
+  host: string;
+  readOnly: boolean;
+  squash?: string;
+  async?: boolean;
+  anonUid?: number;
+  anonGid?: number;
+}
+
+export function nfsSummary(on: boolean, clients: readonly NfsClientLike[], fsid?: string | number): string {
+  if (!on) return 'Off';
+  const who = clients.map((c) => `${c.host.trim() || '?'} (${c.readOnly ? 'read only' : 'read and write'})`);
+  const parts = [who.length ? `On for ${who.join(', ')}` : 'On, no computers allowed yet'];
+  const kept = clients.filter((c) => c.anonUid !== undefined || c.anonGid !== undefined).length + (fsid ? 1 : 0);
+  if (kept > 0) parts.push(`${kept} kept setting${kept === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
+export interface AdvancedState {
+  smbEnabled: boolean;
+  browseable: boolean;
+  windowsAcls: boolean;
+  previousVersions: boolean;
+  audit: boolean;
+  comment: string;
+  quotaGb: number | null | undefined;
+  access: string;
+  usersText: string;
+}
+
+/**
+ * What the closed Advanced section holds that is not the default. Limits
+ * kept from the saved share (hosts allow, refused users, ...) are always
+ * named, so a restriction is never hidden behind a closed section.
+ */
+export function advancedSummary(s: AdvancedState, kept: readonly string[]): string {
+  const parts: string[] = [];
+  if (kept.length > 0) {
+    parts.push(`Limits kept: ${kept.map((k) => k.split(':')[0]).join(', ')}`);
+  }
+  if (!s.smbEnabled) parts.push('Windows and Mac sharing off');
+  else {
+    if (!s.browseable) parts.push('Hidden');
+    if (s.windowsAcls) parts.push('Windows permissions');
+    if (s.previousVersions) parts.push('Previous versions');
+    if (s.audit) parts.push('Audit log');
+  }
+  if (s.quotaGb !== null && s.quotaGb !== undefined && String(s.quotaGb) !== '') {
+    parts.push(Number(s.quotaGb) === 0 ? 'Size limit removed' : `Size limit ${s.quotaGb} GB`);
+  }
+  if (s.smbEnabled && isShareAccessUserScoped(s.access)) {
+    const known = Object.values(parseUsersText(s.usersText)).filter((p) => p !== 'rw' && p !== 'ro').length;
+    if (known > 0) parts.push('Hand-written access');
+  }
+  return parts.length ? parts.join(' · ') : 'Nothing changed';
+}
+
+// --- Folder permissions in plain words ---
+
+export interface ModeChoice {
+  value: string; // the last three octal digits
+  label: string;
+}
+
+export const MODE_CHOICES: ModeChoice[] = [
+  { value: '755', label: 'Everyone can read' },
+  { value: '775', label: 'Group can write' },
+  { value: '700', label: 'Only the owner' },
+];
+
+/** The plain choice a mode matches, or '' when it matches none. */
+export function modeChoice(mode: string): string {
+  const m = (mode || '').trim();
+  if (!/^[0-7]{3,4}$/.test(m)) return '';
+  const last = m.slice(-3);
+  return MODE_CHOICES.some((c) => c.value === last) ? last : '';
+}
+
+/** Applies a plain choice, keeping the special first digit (such as 2 for setgid). */
+export function applyModeChoice(mode: string, choice: string): string {
+  const m = (mode || '').trim();
+  const special = /^[0-7]{4}$/.test(m) ? m[0] : '0';
+  return `${special}${choice}`;
+}
+
+/** A short phrase for a folder's mode in a card. */
+export function modeWords(mode: string): string {
+  const c = modeChoice(mode);
+  if (c) return MODE_CHOICES.find((x) => x.value === c)!.label;
+  const m = (mode || '').trim();
+  if (!/^[0-7]{3,4}$/.test(m)) return mode;
+  const last = m.slice(-3);
+  if (last === '777') return 'Everyone can write';
+  if (last === '770') return 'Owner and group only';
+  if (last === '750') return 'Group can read';
+  return `Custom (${m})`;
+}
