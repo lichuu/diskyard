@@ -903,7 +903,7 @@ func xattrNames(fd int) (map[string]bool, error) {
 		return nil, err
 	}
 	for _, name := range strings.Split(string(buf[:n]), "\x00") {
-		if name != "" {
+		if name != "" && !isACLAlias(name) {
 			out[name] = true
 		}
 	}

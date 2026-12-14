@@ -348,7 +348,7 @@ func copyXattrs(srcFd, dstFd int) error {
 	}
 	for _, raw := range bytes.Split(buf[:n], []byte{0}) {
 		name := string(raw)
-		if name == "" {
+		if name == "" || isACLAlias(name) {
 			continue
 		}
 		vsz, err := unix.Fgetxattr(srcFd, name, nil)
@@ -368,6 +368,15 @@ func copyXattrs(srcFd, dstFd int) error {
 		}
 	}
 	return nil
+}
+
+// isACLAlias reports XFS's own names for the POSIX ACLs it also lists as
+// system.posix_acl_access and system.posix_acl_default (root sees both). The
+// system names carry the ACL to any filesystem; copying the alias would
+// leave a meaningless trusted.* attribute on another one, and removing it
+// on XFS removes the ACL itself.
+func isACLAlias(name string) bool {
+	return name == "trusted.SGI_ACL_FILE" || name == "trusted.SGI_ACL_DEFAULT"
 }
 
 func hashFd(ctx context.Context, fd int, size int64) ([]byte, error) {
