@@ -182,6 +182,21 @@ func (s *Server) checkMountInsidePolicy(mountpoint string) error {
 	return s.checkBelowRoots("mountpoint", mountpoint)
 }
 
+// checkStorageDir wants the folder a disk or pool is mounted at, or a pool is
+// built from, to be a share root or inside one. A share root may itself be a
+// mount point: on a machine that does other work too, the roots are then
+// exactly the NAS mount folders (/mnt/disk1, /mnt/user) and nothing beside
+// them.
+func (s *Server) checkStorageDir(what, p string) error {
+	if s.checkPathInsidePolicy(p) != nil {
+		if err := domain.ValidateAbsPath(p); err != nil {
+			return err
+		}
+		return s.outsideRoots(what, p)
+	}
+	return nil
+}
+
 // checkBelowRoots wants path strictly inside one of the share roots.
 func (s *Server) checkBelowRoots(what, p string) error {
 	if err := domain.ValidateAbsPath(p); err != nil {
@@ -580,17 +595,28 @@ func (s *Server) handlePlanStorage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, br := range req.Branches {
-		if err := s.checkBelowRoots("mergerfs branch", br); err != nil {
+		if err := s.checkStorageDir("mergerfs branch", br); err != nil {
 			writeRPCResp(w, domain.StoragePlan{}, err)
 			return
 		}
 	}
 	res, err := s.Host.PlanStorageOp(r.Context(), req)
-	if err == nil && req.Action == "create_pool" && len(res.Mountpoints) > 0 {
-		// A new pool is mounted only where shares may be, by the agent's own
-		// policy, whatever the web process asked for.
-		if perr := s.checkMountInsidePolicy(res.Mountpoints[len(res.Mountpoints)-1]); perr != nil {
-			res, err = domain.StoragePlan{}, perr
+	if err == nil {
+		// A new pool, or a disk that is taken over, is mounted only where
+		// shares may be, by the agent's own policy, whatever the web process
+		// asked for.
+		var mounts []string
+		switch {
+		case req.Action == "create_pool" && len(res.Mountpoints) > 0:
+			mounts = res.Mountpoints[len(res.Mountpoints)-1:]
+		case req.Action == "adopt_disk":
+			mounts = res.Mountpoints
+		}
+		for _, mp := range mounts {
+			if perr := s.checkStorageDir("mountpoint", mp); perr != nil {
+				res, err = domain.StoragePlan{}, perr
+				break
+			}
 		}
 	}
 	writeRPCResp(w, res, err)

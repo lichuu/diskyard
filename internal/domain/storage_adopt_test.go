@@ -51,7 +51,19 @@ func TestAdoptedDisksShowOnlyUnderShareRoots(t *testing.T) {
 	if err := domain.CheckStoragePlanAgainstShares(look, roots, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, mp := range []string{"/opt/disk1", "/mnt", "/etc"} {
+	// A share root may itself be where the disk shows: a machine that does
+	// other work too lists exactly its NAS mount folders as roots.
+	look.Mountpoints = []string{"/mnt/disk1"}
+	if err := domain.CheckStoragePlanAgainstShares(look, []string{"/mnt/disk1", "/mnt/user"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, mp := range []string{"/mnt/disk2", "/mnt", "/mnt/disk1x"} {
+		look.Mountpoints = []string{mp}
+		if err := domain.CheckStoragePlanAgainstShares(look, []string{"/mnt/disk1", "/mnt/user"}, nil); err == nil {
+			t.Errorf("%s was accepted with only /mnt/disk1 and /mnt/user as roots", mp)
+		}
+	}
+	for _, mp := range []string{"/opt/disk1", "/etc"} {
 		look.Mountpoints = []string{mp}
 		if err := domain.CheckStoragePlanAgainstShares(look, roots, nil); err == nil || !strings.Contains(err.Error(), "outside the share roots") {
 			t.Errorf("%s: %v", mp, err)

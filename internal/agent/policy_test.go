@@ -98,3 +98,33 @@ func TestOutsideShareRootsErrorNamesPolicyFile(t *testing.T) {
 		}
 	}
 }
+
+// The agent's own policy decides where a disk that is taken over may show,
+// whatever the web console's settings allow: a root itself or below one.
+func TestAdoptedDiskMountFollowsAgentPolicy(t *testing.T) {
+	pol, err := agent.LoadPolicy(writePolicy(t, `{"shareRoots":["/mnt/disk3","/mnt/user"]}`, 0o644))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(t.TempDir(), "agent.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &agent.Server{Host: driver.NewMock(), AllowedUIDs: map[uint32]bool{uint32(os.Getuid()): true}, Policy: pol}
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx, sock, -1) }()
+	waitSocket(t, sock)
+	defer func() { cancel(); <-errCh }()
+	cli := agent.NewClient(sock)
+
+	look := func(mp string) error {
+		_, err := cli.PlanStorageOp(ctx, domain.StorageOpRequest{Action: "adopt_disk", Kind: "disk", Layout: "readonly", Devices: []string{"/dev/sdh"}, Mountpoint: mp})
+		return err
+	}
+	if err := look("/mnt/disk3"); err != nil {
+		t.Fatalf("a share root itself: %v", err)
+	}
+	for _, mp := range []string{"/mnt/media", "/mnt", "/srv/disk3"} {
+		if err := look(mp); err == nil || !strings.Contains(err.Error(), "shareRoots") {
+			t.Fatalf("%s: got %v, want a refusal naming shareRoots", mp, err)
+		}
+	}
+}

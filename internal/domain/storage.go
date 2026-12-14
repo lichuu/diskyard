@@ -575,7 +575,9 @@ func CheckStoragePlanAgainstShares(plan StoragePlan, roots []string, shares []Sh
 	}
 	inRoots := func(mp string) error {
 		for _, r := range roots {
-			if under(r, mp) && filepath.Clean(r) != filepath.Clean(mp) {
+			// At a root or below it: on a machine that does other work
+			// too, the roots are exactly the NAS mount folders.
+			if under(r, mp) {
 				return nil
 			}
 		}
