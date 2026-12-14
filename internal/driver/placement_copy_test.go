@@ -417,3 +417,53 @@ func TestPlacementCopyPreservesForeignOwnerAndSpecialMode(t *testing.T) {
 		t.Errorf("staged mode = %05o, want %05o", got, wantMode)
 	}
 }
+
+// A new file put under the source's name while it is copied is a different
+// source, although the file that was opened never changed.
+func TestPlacementCopyRejectsSourceNameReplacedDuringCopy(t *testing.T) {
+	srcDir, stageDir := t.TempDir(), t.TempDir()
+	path := filepath.Join(srcDir, "report.txt")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), 100<<10), 0644); err != nil {
+		t.Fatal(err)
+	}
+	done := false
+	withCopyHook(t, func() error {
+		if done {
+			return nil
+		}
+		done = true
+		if err := os.Rename(path, path+".old"); err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte("newer"), 0644)
+	})
+
+	_, err := PlacementCopy(context.Background(), openDirFd(t, srcDir), "report.txt", openDirFd(t, stageDir), "stage")
+	if !errors.Is(err, ErrPlacementSourceChanged) {
+		t.Fatalf("error = %v, want ErrPlacementSourceChanged", err)
+	}
+	stageDirEmpty(t, stageDir)
+	if got, _ := os.ReadFile(path); string(got) != "newer" {
+		t.Fatalf("the replacement was touched: %q", got)
+	}
+}
+
+// Copying leaves the source's access time alone.
+func TestPlacementCopyKeepsSourceAccessTime(t *testing.T) {
+	srcDir, stageDir := t.TempDir(), t.TempDir()
+	path := filepath.Join(srcDir, "a.bin")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), 64<<10), 0644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before := mustStat(t, path)
+	if _, err := PlacementCopy(context.Background(), openDirFd(t, srcDir), "a.bin", openDirFd(t, stageDir), "stage"); err != nil {
+		t.Fatal(err)
+	}
+	if after := mustStat(t, path); after.Atim != before.Atim {
+		t.Fatalf("source access time moved from %v to %v", before.Atim, after.Atim)
+	}
+}

@@ -111,7 +111,12 @@ func PlacementCopy(ctx context.Context, srcDirFd int, name string, stageDirFd in
 		return res, err
 	}
 
-	srcFd, err := unix.Openat(srcDirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	// O_NOATIME: copying must not change the source, its access time
+	// included. Only the owner or root may ask for it.
+	srcFd, err := unix.Openat(srcDirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NOATIME, 0)
+	if err == unix.EPERM {
+		srcFd, err = unix.Openat(srcDirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	}
 	if err != nil {
 		return res, fmt.Errorf("open source %q: %w", name, err)
 	}
@@ -177,11 +182,11 @@ func PlacementCopy(ctx context.Context, srcDirFd int, name string, stageDirFd in
 	// still re-reads through a fresh read path; the source hash is a
 	// separate pass either way.
 	_ = unix.Fadvise(stageFd, 0, 0, unix.FADV_DONTNEED)
-	stagedSum, err := hashFd(stageFd, before.size)
+	stagedSum, err := hashFd(ctx, stageFd, before.size)
 	if err != nil {
 		return res, fmt.Errorf("hash staged %q: %w", stageName, err)
 	}
-	sourceSum, err := hashFd(srcFd, before.size)
+	sourceSum, err := hashFd(ctx, srcFd, before.size)
 	if err != nil {
 		return res, fmt.Errorf("hash source %q: %w", name, err)
 	}
@@ -229,6 +234,16 @@ func PlacementCopy(ctx context.Context, srcDirFd int, name string, stageDirFd in
 		return res, err
 	} else if now.mtim != final.mtim || now.atim != before.atim {
 		return res, fmt.Errorf("staged copy of %q does not match the source times", name)
+	}
+
+	// The name must still lead to the file that was copied: a rename over
+	// it, or a new file under the same name, is a different source.
+	var entry unix.Stat_t
+	if err := unix.Fstatat(srcDirFd, name, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return res, fmt.Errorf("%w: %s: %v", ErrPlacementSourceChanged, name, err)
+	}
+	if uint64(entry.Dev) != before.dev || entry.Ino != before.ino {
+		return res, fmt.Errorf("%w: %s now names another file", ErrPlacementSourceChanged, name)
 	}
 
 	return PlacementCopyResult{
@@ -355,11 +370,14 @@ func copyXattrs(srcFd, dstFd int) error {
 	return nil
 }
 
-func hashFd(fd int, size int64) ([]byte, error) {
+func hashFd(ctx context.Context, fd int, size int64) ([]byte, error) {
 	h := sha256.New()
 	buf := make([]byte, placementCopyChunk)
 	var off int64
 	for off < size {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		n, err := unix.Pread(fd, buf, off)
 		if err != nil {
 			return nil, err
