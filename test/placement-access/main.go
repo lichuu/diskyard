@@ -1,5 +1,5 @@
 // Command placement-access runs the placement access observer over real
-// directories in a disposable container and asserts that named
+// directories (run as root in the test VM by vm-fixture.sh) and asserts that named
 // observations are reported. It is a verification harness, not a product
 // command: it exits non-zero if any -assert pattern (a comma-separated
 // set of substrings that must all appear in one item) finds no match,
@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
+	"time"
 
 	"diskyard/internal/driver"
 )
@@ -32,12 +34,19 @@ func main() {
 	jsonOut := flag.Bool("json", false, "print the full report")
 	var exclusive bool
 	flag.BoolVar(&exclusive, "want-exclusive", false, "fail unless the report is exclusive")
+	stats := flag.Bool("stats", false, "print the check's wall time and the process's peak memory")
 	flag.Parse()
 	if *dirs == "" {
 		fmt.Fprintln(os.Stderr, "-dirs required")
 		os.Exit(2)
 	}
+	start := time.Now()
 	r, err := driver.NewAccessObserver().CheckExclusiveAccess(context.Background(), strings.Split(*dirs, ","))
+	if *stats {
+		var ru syscall.Rusage
+		_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+		fmt.Printf("wall=%v peak_rss=%dKiB\n", time.Since(start).Round(time.Millisecond), ru.Maxrss)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
