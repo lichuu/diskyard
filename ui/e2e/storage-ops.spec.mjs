@@ -18,8 +18,8 @@ for (const width of [390, 1366]) {
     const tank = page.locator('table.cards tr', { hasText: 'tank' }).first();
     await tank.getByRole('button', { name: 'Scrub', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('button', { name: 'Execute Plan' }).click();
-    await expect(page.getByRole('heading', { name: 'Running on the server' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Go ahead' }).click();
+    await expect(page.getByRole('heading', { name: 'Working on it' })).toBeVisible();
     await expect(page.getByRole('progressbar').first()).toBeVisible();
     // The dialog itself follows the operation's progress.
     await expect(page.getByRole('dialog').getByText(/% done/)).toBeVisible({ timeout: 10000 });

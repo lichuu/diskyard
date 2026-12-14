@@ -5,10 +5,9 @@ import { canExecutePlan, planRequiresTypedPhrase } from '../src/lib/storage.ts';
 
 const now = Date.parse('2026-12-14T12:00:00Z');
 
-// Activation changes what the machine serves without destroying anything, so
-// the plan is labelled NON-DESTRUCTIVE but still always takes the typed
-// confirmation phrase, and only an exact match may execute.
-test('a placement activation plan requires the typed confirmation phrase', () => {
+// Folder-rule actions erase nothing, so they take one button, not a typed
+// phrase. An expired plan still never runs.
+test('a placement activation plan runs from one button', () => {
   const activatePlan = {
     kind: 'placement',
     action: 'activate',
@@ -16,15 +15,10 @@ test('a placement activation plan requires the typed confirmation phrase', () =>
     confirmPhrase: 'activate /srv/imports',
     expiresAt: '2026-12-14T12:10:00Z',
   };
-  assert.equal(planRequiresTypedPhrase(activatePlan), true);
-  assert.equal(canExecutePlan(activatePlan, '', now), false);
-  assert.equal(canExecutePlan(activatePlan, 'activate', now), false);
-  assert.equal(canExecutePlan(activatePlan, 'ACTIVATE /SRV/IMPORTS', now), false);
-  assert.equal(canExecutePlan(activatePlan, '  activate /srv/imports  ', now), true);
-
-  // An expired activation plan never executes, phrase or not.
+  assert.equal(planRequiresTypedPhrase(activatePlan), false);
+  assert.equal(canExecutePlan(activatePlan, '', now), true);
   const expired = { ...activatePlan, expiresAt: '2026-12-14T11:59:00Z' };
-  assert.equal(canExecutePlan(expired, 'activate /srv/imports', now), false);
+  assert.equal(canExecutePlan(expired, '', now), false);
 });
 
 test('other plans keep their existing phrase rules', () => {
@@ -60,20 +54,10 @@ test('other plans keep their existing phrase rules', () => {
   assert.equal(canExecutePlan(null, 'activate /srv/imports', now), false);
 });
 
-// Move, drain and detach all change what the machine serves or where its
-// files live, so each takes the typed phrase even though nothing is
-// destroyed. Pause and resume are saved-state changes, never plans.
-test('the placement operate plans require the typed confirmation phrase', () => {
+test('move, drain and detach plans run from one button too', () => {
   for (const action of ['move', 'drain', 'detach']) {
-    const plan = {
-      kind: 'placement',
-      action,
-      destructive: false,
-      confirmPhrase: `${action} /srv/imports`,
-      expiresAt: '2026-12-14T12:10:00Z',
-    };
-    assert.equal(planRequiresTypedPhrase(plan), true, action);
-    assert.equal(canExecutePlan(plan, '', now), false, action);
-    assert.equal(canExecutePlan(plan, `${action} /srv/imports`, now), true, action);
+    const plan = { kind: 'placement', action, destructive: false, confirmPhrase: `${action} /srv/imports`, expiresAt: '2026-12-14T12:10:00Z' };
+    assert.equal(planRequiresTypedPhrase(plan), false, action);
+    assert.equal(canExecutePlan(plan, '', now), true, action);
   }
 });

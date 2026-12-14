@@ -369,21 +369,19 @@ test('a planned move runs through the dialog at 390px without overflowing', asyn
 
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText('Move finished files of /srv/imports');
+  await expect(dialog).toContainText('Move finished files');
   expect(plans[0].placement).toEqual({ ruleId: 'pl_imports', revision: 3, disconnectClients: true });
 
-  // The typed phrase is required even though nothing is destroyed.
-  const phraseInput = dialog.getByLabel(/confirm permanent changes/);
-  const execute = dialog.getByRole('button', { name: 'Execute Plan' });
-  await expect(execute).toBeDisabled();
-  await phraseInput.fill('move /srv/imports');
+  // Consent was the ticked box: the dialog takes one button, no phrase.
+  await expect(dialog.getByRole('textbox')).toHaveCount(0);
+  const execute = dialog.getByRole('button', { name: 'Go ahead' });
   await expect(execute).toBeEnabled();
   await execute.click();
   await expect(
-    dialog.getByText(/Running on the server|Storage operation ended/).first(),
+    dialog.getByText(/Working on it|This did not finish|Done/).first(),
   ).toBeVisible();
   // The run ended: the dialog shows the result and the table reloaded.
-  await expect(dialog).toContainText('Storage operation ended', { timeout: 10000 });
+  await expect(dialog.getByRole('heading', { name: /Done|This did not finish/ })).toBeVisible({ timeout: 10000 });
   await expect(dialog).toContainText('the move completed');
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect(r).toContainText('Active');

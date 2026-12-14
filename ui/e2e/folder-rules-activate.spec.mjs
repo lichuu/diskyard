@@ -57,31 +57,22 @@ test('a draft folder rule activates from the Folders tab at 1366px', async ({ pa
   await act(r, 'Activate');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText('Confirm Storage Plan')).toBeVisible();
-  // Activation destroys nothing: an honest NON-DESTRUCTIVE badge, a plain
-  // dialog (not an alertdialog), and the rule's own paths in the summary.
-  await expect(dialog.getByText('NON-DESTRUCTIVE')).toBeVisible();
-  await expect(dialog).toContainText('Put the placement view over 2 branches at /srv/imports');
+  // Activation erases nothing: a plain dialog (not an alertdialog) that
+  // says what it does in one sentence, with no phrase to type. The exact
+  // steps and paths are one click away, not in the way.
+  await expect(dialog).toContainText('Start using fast and slow storage for /srv/imports');
+  await expect(dialog.getByText('Erases data')).toHaveCount(0);
+  await expect(dialog.getByRole('textbox')).toHaveCount(0);
+  await dialog.getByText(/Show the \d+ steps/).click();
   await expect(dialog).toContainText('/mnt/tank/imports');
   await expect(dialog).toContainText('/mnt/disk1/imports');
-  await expect(dialog.getByText(/Exact changes/)).toBeVisible();
-
-  // It always takes the typed phrase, and only an exact match may execute.
-  const phraseInput = dialog.getByLabel(/confirm permanent changes/);
-  await expect(phraseInput).toBeVisible();
-  const execute = dialog.getByRole('button', { name: 'Execute Plan' });
-  await expect(execute).toBeDisabled();
-  await phraseInput.fill('activate');
-  await expect(execute).toBeDisabled();
-  await phraseInput.fill('ACTIVATE /SRV/IMPORTS');
-  await expect(execute).toBeDisabled();
-  await phraseInput.fill('  activate /srv/imports  ');
+  const execute = dialog.getByRole('button', { name: 'Go ahead' });
   await expect(execute).toBeEnabled();
 
   // Executing starts the operation; the dialog follows it on the server.
   await execute.click();
   await expect(
-    dialog.getByText(/Running on the server|Storage operation ended/).first(),
+    dialog.getByText(/Working on it|This did not finish|Done/).first(),
   ).toBeVisible();
   // The demo machine mounts nothing, so the activation honestly fails…
   await expect(dialog).toContainText('the demo machine mounts nothing', { timeout: 20000 });
@@ -114,8 +105,7 @@ test('the activation dialog stays usable at 390px', async ({ page }) => {
     'dialog',
   ).toBeLessThanOrEqual(390);
 
-  const phraseInput = dialog.getByLabel(/confirm permanent changes/);
-  await phraseInput.fill('activate /srv/imports');
+  await expect(dialog.getByRole('button', { name: 'Go ahead' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toHaveCount(0);
 

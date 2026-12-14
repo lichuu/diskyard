@@ -361,7 +361,7 @@ func (b *planBuilder) movePlacement() error {
 	if err != nil {
 		return err
 	}
-	b.plan.Summary = fmt.Sprintf("Move finished files of %s from the %s tier to the %s tier", saved.Rule.ClientPath, from, to)
+	b.plan.Summary = fmt.Sprintf("Move finished files in %s from %s to %s storage", saved.Rule.ClientPath, tierWord(from), tierWord(to))
 	b.op(domain.StorageStep{Description: b.plan.Summary, Op: placementMoveOp, File: saved.ID, Text: string(text)})
 	b.warn("The folder is closed for the length of the run: new opens fail, files already open are given two minutes to finish, then the shares at or under it are withdrawn and their clients disconnected. Nothing is killed; if something stays open the run changes nothing and puts everything back.")
 	b.warn("Each file is copied to the %s tier, verified, published without replacing anything, and only then is the original retired.", to)
@@ -373,6 +373,14 @@ func (b *planBuilder) movePlacement() error {
 	}
 	b.plan.ConfirmPhrase = "move " + saved.Rule.ClientPath
 	return nil
+}
+
+// tierWord is how people say a tier: fast for primary, slow for secondary.
+func tierWord(tier string) string {
+	if tier == "secondary" {
+		return "slow"
+	}
+	return "fast"
 }
 
 // planReservation is the storage a plan reserves beyond its request: for a

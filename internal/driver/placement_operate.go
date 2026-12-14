@@ -228,7 +228,7 @@ func (b *planBuilder) drainPlacement() error {
 	from := op.view
 	to := placementDrainView(from, keep)
 
-	b.plan.Summary = fmt.Sprintf("Send every new file in %s to the %s tier; nothing is moved", from.ClientPath, keep)
+	b.plan.Summary = fmt.Sprintf("Send new files in %s to %s storage only", from.ClientPath, tierWord(keep))
 	b.op(domain.StorageStep{Description: "Mount " + from.ClientPath + " at boot with only the " + keep + " tier taking new files", Op: "replace", File: fstabPath, Text: from.fstabLine(), NewText: to.fstabLine()})
 	if b.env.Systemd() {
 		b.run("Have systemd read /etc/fstab again", "systemctl", "daemon-reload")
@@ -355,7 +355,7 @@ func (b *planBuilder) detachPlacement() error {
 		}
 	}
 
-	b.plan.Summary = fmt.Sprintf("Take the placement view off %s and serve it straight from %s", view.ClientPath, keep.Dir)
+	b.plan.Summary = fmt.Sprintf("Make %s one plain folder again, on %s", view.ClientPath, keep.Dir)
 	// The mover keeps an empty working folder on each branch between runs.
 	// With no view there is no mover: it goes, so the departing branches are
 	// truly empty and the folder that stays shows only the user's files. A

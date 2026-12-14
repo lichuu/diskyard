@@ -167,7 +167,7 @@ func (b *planBuilder) activatePlacement() error {
 		return err
 	}
 
-	b.plan.Summary = fmt.Sprintf("Put the placement view over %d branches at %s", len(view.Branches), view.ClientPath)
+	b.plan.Summary = fmt.Sprintf("Start using fast and slow storage for %s", view.ClientPath)
 	b.persistMounts([]string{view.fstabLine()}, []string{view.ClientPath})
 	want := make([]string, len(view.Branches))
 	for i, br := range view.Branches {

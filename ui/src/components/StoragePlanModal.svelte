@@ -44,17 +44,6 @@
   let readyToExecute = $derived(!busy && canExecutePlan(plan, confirmInput, nowMs));
   let formattedSteps = $derived((plan?.steps ?? []).map((s) => formatStorageStep(s)));
 
-  function fmtExpiry(expiresAt?: string): string {
-    if (!expiresAt) return '';
-    const ts = Date.parse(expiresAt);
-    if (!Number.isFinite(ts)) return expiresAt;
-    const diffSec = Math.round((ts - nowMs) / 1000);
-    if (diffSec <= 0) return 'Expired';
-    const mins = Math.floor(diffSec / 60);
-    const secs = diffSec % 60;
-    return mins > 0 ? `Expires in ${mins}m ${secs}s` : `Expires in ${secs}s`;
-  }
-
   $effect(() => {
     const active = plan;
     if (active) {
@@ -118,12 +107,12 @@
         aria-labelledby="storage-op-title"
       >
         <h2 id="storage-op-title" style="margin: 0;">
-          {operation.status === 'running' ? 'Running on the server' : 'Storage operation ended'}
+          {operation.status === 'running' ? 'Working on it' : operation.status === 'ok' ? 'Done' : 'This did not finish'}
         </h2>
         <StorageOperationView op={operation} showLog={true} />
         {#if operation.status === 'running'}
           <div class="muted" style="font-size: 12.5px;">
-            You can close this dialog or the browser: the operation goes on, and the Storage page shows how far it has got.
+            You can close this. It keeps going, and the Storage page shows progress.
           </div>
         {/if}
         <div class="row plan-actions">
@@ -144,42 +133,15 @@
       aria-describedby="storage-plan-summary"
       onsubmit={submit}
     >
-      <div class="between">
-        <div>
-          <h2 id="storage-plan-title" style="margin: 0 0 2px;">Confirm Storage Plan</h2>
-          <div class="muted plan-meta">
-            <span><code>{plan.action}</code></span>
-            <span>·</span>
-            <span>{plan.kind.toUpperCase()}</span>
-            {#if plan.pool}
-              <span>·</span>
-              <span><strong>{plan.pool}</strong></span>
-            {/if}
-            {#if plan.expiresAt}
-              <span>·</span>
-              <span class={expired ? 'expired-text' : ''}>{fmtExpiry(plan.expiresAt)}</span>
-            {/if}
-          </div>
-        </div>
-        <span class="badge {plan.destructive ? 'bad' : 'ok'}">
-          {plan.destructive ? 'DESTRUCTIVE' : 'NON-DESTRUCTIVE'}
-        </span>
+      <div class="between plan-head">
+        <h2 id="storage-plan-title">{plan.summary}</h2>
+        {#if plan.destructive}<span class="badge bad">Erases data</span>{/if}
       </div>
-
-      <p id="storage-plan-summary" class="plan-summary">{plan.summary}</p>
-
-      {#if (plan.mountpoints ?? []).length > 0}
-        <div class="plan-mountpoints">
-          <span class="muted">Mountpoints affected:</span>
-          {#each plan.mountpoints ?? [] as mp}
-            <code>{mp}</code>
-          {/each}
-        </div>
-      {/if}
+      <p id="storage-plan-summary" class="sr-only">{plan.summary}</p>
 
       {#if expired}
         <div class="notice bad" role="alert" style="margin: 0;">
-          This storage plan has expired. Close this dialog and generate a fresh plan before executing.
+          This took too long to confirm. Close it and start again.
         </div>
       {/if}
 
@@ -188,44 +150,39 @@
       {/if}
 
       {#if (plan.warnings ?? []).length > 0}
-        <div class="stack" style="gap: 8px;" role={plan.destructive ? 'alert' : 'status'}>
-          {#each plan.warnings ?? [] as warning}
-            <div class="notice {plan.destructive ? 'bad' : 'warn-notice'}" style="margin: 0;">
-              {warning}
-            </div>
-          {/each}
-        </div>
+        {#if plan.destructive}
+          <div class="stack" style="gap: 8px;" role="alert">
+            {#each plan.warnings ?? [] as warning}
+              <div class="notice bad" style="margin: 0;">{warning}</div>
+            {/each}
+          </div>
+        {:else}
+          <ul class="plan-notes" role="status">
+            {#each plan.warnings ?? [] as warning}<li>{warning}</li>{/each}
+          </ul>
+        {/if}
       {/if}
 
-      <div class="stack" style="gap: 8px;">
-        <div class="muted" style="font-size: 12.5px; font-weight: 600;">
-          Exact changes ({formattedSteps.length} {formattedSteps.length === 1 ? 'step' : 'steps'})
-        </div>
-        {#if formattedSteps.length === 0}
-          <div class="muted" style="font-size: 12.5px;">No commands or file edits listed.</div>
-        {:else}
+      {#if formattedSteps.length > 0}
+        <details class="plan-exact" open={plan.destructive}>
+          <summary>{formattedSteps.length === 1 ? 'Show the step' : `Show the ${formattedSteps.length} steps`}</summary>
           <ol class="step-list">
             {#each formattedSteps as step, i}
               <li class="step-item">
                 <div class="step-head">
                   <span class="step-num">{i + 1}.</span>
                   <span>{step.title}</span>
-                  {#if step.kind === 'op'}
-                    <span class="badge">diskyardd</span>
-                  {/if}
                 </div>
                 <pre class="step-code">{step.detail}</pre>
               </li>
             {/each}
           </ol>
-        {/if}
-      </div>
+        </details>
+      {/if}
 
       {#if requiresPhrase}
         <label class="field">
-          <span>
-            Type <code>{plan.confirmPhrase}</code> to confirm permanent changes
-          </span>
+          <span>Type <code>{plan.confirmPhrase}</code> to confirm</span>
           <input
             type="text"
             bind:value={confirmInput}
@@ -237,10 +194,6 @@
             required
           />
         </label>
-      {:else}
-        <div class="muted" style="font-size: 12.5px;">
-          Review the steps above, then confirm to run this non-destructive operation.
-        </div>
       {/if}
 
       <div class="row plan-actions">
@@ -258,7 +211,7 @@
           class="btn {plan.destructive ? 'danger' : 'primary'}"
           disabled={!readyToExecute}
         >
-          {busy ? 'Executing Plan…' : plan.destructive ? 'Confirm & Execute' : 'Execute Plan'}
+          {busy ? 'Starting…' : plan.destructive ? 'Erase and continue' : 'Go ahead'}
         </button>
       </div>
     </form>
@@ -270,34 +223,12 @@
   .storage-plan-modal {
     max-width: 660px;
   }
-  .plan-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-    font-size: 12px;
-  }
-  .plan-summary {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 500;
-  }
-  .plan-mountpoints {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-    font-size: 12.5px;
-  }
-  .expired-text {
-    color: var(--bad);
-    font-weight: 600;
-  }
-  .warn-notice {
-    border-color: var(--warn);
-    color: var(--text);
-    background: color-mix(in srgb, var(--warn) 12%, transparent);
-  }
+  .plan-head { align-items: flex-start; gap: 12px; }
+  .plan-head h2 { margin: 0; font-size: 17px; line-height: 1.35; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .plan-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+  .plan-exact > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+  .plan-exact[open] > summary { margin-bottom: 8px; }
   .step-list {
     margin: 0;
     padding: 0;
