@@ -355,7 +355,7 @@
   <div class="auth-wrap">
     <form class="card auth-card stack" onsubmit={submitAuth}>
       <div>
-        <h1 style="margin: 0 0 4px;">diskyard <span class="badge">v2</span></h1>
+        <h1 style="margin: 0 0 4px;">diskyard</h1>
         <p class="muted" style="margin: 0;">
           {session.setupRequired
             ? 'Initialize the first admin account with a one-time setup code from this server.'
@@ -469,7 +469,7 @@
     <div class="card stack" style="width: 100%; max-width: 480px;">
       <div class="between">
         <div>
-          <h1 style="margin: 0 0 2px;">My Share Account <span class="badge">v2</span></h1>
+          <h1 style="margin: 0 0 2px;">My Share Account</h1>
           <div class="muted" style="font-size: 12.5px;">
             Signed in via SSO as <strong>{session.actor}</strong>
           </div>
@@ -529,7 +529,6 @@
     <aside class="sidebar">
       <div class="brand">
         <span>diskyard</span>
-        <span class="badge">v2</span>
       </div>
       <button
         type="button"
@@ -565,10 +564,7 @@
           Signed in as <strong>{session.actor}</strong>
           {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">viewer</span>{/if}
         </div>
-        <div class="row">
-          <a class="muted" href="/api/docs" target="_blank">OpenAPI</a>
-          <button class="btn sm" onclick={signOut}>Sign out</button>
-        </div>
+        <div><button class="btn sm" onclick={signOut}>Sign out</button></div>
       </div>
     </aside>
 
@@ -580,7 +576,6 @@
           {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">viewer</span>{/if}
         </div>
         <button type="button" role="menuitem" class="menu-item" onclick={openPaletteFromMenu}>Jump to…</button>
-        <a role="menuitem" class="menu-item" href="/api/docs" target="_blank" onclick={() => (menuOpen = false)}>OpenAPI</a>
         <button type="button" role="menuitem" class="menu-item" onclick={signOut}>Sign out</button>
       </div>
     {/if}

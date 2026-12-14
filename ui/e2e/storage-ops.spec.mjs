@@ -10,7 +10,7 @@ for (const width of [390, 1366]) {
     await page.goto('/');
     await page.getByLabel('Password', { exact: true }).fill('dev-password');
     await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
     await expect(page.locator('main h1')).toContainText('Storage');
@@ -60,7 +60,7 @@ for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
     await page.goto('/');
     await page.getByLabel('Password', { exact: true }).fill('dev-password');
     await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
     const row = page.locator('table.cards tr', { hasText: 'snapraid' }).first();

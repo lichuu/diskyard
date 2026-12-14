@@ -4,7 +4,7 @@ async function signIn(page) {
   await page.goto('/');
   await page.getByLabel('Password', { exact: true }).fill('dev-password');
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 }
 
 async function visit(page, name) {
@@ -113,7 +113,7 @@ for (const width of [375, 1440]) {
     await noOverflow(page, width, 'protection snapshots');
 
     await page.goto('/#/no/such/page');
-    await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     expect(await hash(page)).toBe('#/overview');
   });
 
@@ -197,6 +197,57 @@ for (const width of [375, 1440]) {
     await noOverflow(page, width, 'shares with addresses');
   });
 
+  test(`the overview answers working, protected and full at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    const hoursAgo = h => new Date(Date.now() - h * 3600e3).toISOString();
+    await page.route('**/api/v1/recovery/readiness', route => route.fulfill({
+      json: {
+        overallStatus: 'at_risk',
+        poolHealthSummary: '',
+        hasConfigBackup: false,
+        shares: [
+          { name: 'archive', path: '/srv/archive', snapshotCount: 0, lastBackupAt: hoursAgo(2), status: 'protected' },
+          { name: 'media', path: '/srv/media', snapshotCount: 2, lastSnapshotAt: hoursAgo(30), status: 'warning' },
+          { name: 'documents', path: '/srv/documents', snapshotCount: 0, status: 'at_risk' },
+        ],
+      },
+    }));
+    await signIn(page);
+    const status = page.getByRole('status', { name: 'Server status' });
+    await expect(status).toContainText('need a look');
+    await expect(status).toContainText('2 shares are not fully protected.');
+    await expect(status.getByRole('link', { name: 'Open Storage' }).first()).toBeVisible();
+    await expect(status.getByRole('link', { name: 'Open Protection' })).toBeVisible();
+
+    // Worst first, whatever order the server lists them in.
+    const protection = page.getByRole('region', { name: 'Protection' });
+    const lines = protection.getByRole('listitem');
+    await expect(lines).toHaveText([
+      /documents.*No backup yet.*At risk/,
+      /media.*No backup yet, snapshot yesterday.*Needs a look/,
+      /archive.*Backed up 2 hours ago.*Protected/,
+    ]);
+    await expect(protection.getByRole('link', { name: 'Save one' })).toHaveAttribute('href', '#/system/config');
+
+    const space = page.getByRole('region', { name: 'Space' });
+    await expect(space.getByRole('meter').first()).toBeVisible();
+    await expect(space.getByRole('listitem').first()).toContainText(/ of .* used/);
+
+    const connected = page.getByRole('region', { name: 'Connected now' });
+    await expect(connected.getByRole('button', { name: 'Disconnect media' })).toBeVisible();
+
+    // Charts and service names are one click away, not the first thing on screen.
+    await expect(page.getByText('Processor', { exact: true })).toBeHidden();
+    await page.getByText('Activity', { exact: true }).click();
+    await expect(page.getByText('Processor', { exact: true })).toBeVisible();
+    await page.getByText('About this server', { exact: true }).click();
+    await expect(page.getByRole('link', { name: 'API reference' })).toBeVisible();
+    await noOverflow(page, width, 'overview');
+
+    await status.getByRole('link', { name: 'Open Protection' }).click();
+    await expect(page.locator('main h1')).toContainText('Protection');
+  });
+
   test(`drift can be fixed from the overview at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     const drifted = async route => {
@@ -207,19 +258,20 @@ for (const width of [375, 1440]) {
     };
     await page.route('**/api/v1/status', drifted);
     await signIn(page);
-    const card = page.getByRole('status', { name: 'Share drift' });
-    await expect(card).toContainText('Samba and NFS differ from the saved shares');
+    const card = page.getByRole('status', { name: 'Server status' });
+    await expect(card).toContainText('need a look');
+    await expect(card).toContainText('Shares on this server do not match what is saved here.');
     await noOverflow(page, width, 'drift card');
-    await card.getByRole('button', { name: 'Re-apply Shares' }).click();
+    await card.getByRole('button', { name: 'Put them back' }).click();
     const dialog = page.getByRole('alertdialog');
-    await expect(dialog).toContainText('Edits made by hand to those two files are replaced');
+    await expect(dialog).toContainText('Changes made by hand to those settings are replaced');
     await page.unroute('**/api/v1/status', drifted);
     const applied = page.waitForResponse(r => r.url().endsWith('/api/v1/shares/apply'));
-    await dialog.getByRole('button', { name: 'Re-apply Shares' }).click();
+    await dialog.getByRole('button', { name: 'Put them back' }).click();
     expect((await applied).status()).toBe(200);
-    await expect(card).toContainText('Shares re-applied. Samba and NFS now match the saved shares.');
-    await expect(card.getByRole('button', { name: 'Re-apply Shares' })).toHaveCount(0);
-    await expect(page.getByText('In sync', { exact: true })).toBeVisible();
+    await expect(card).toContainText('Shares put back. They match again.');
+    await expect(card.getByRole('button', { name: 'Put them back' })).toHaveCount(0);
+    await expect(card).not.toContainText('Shares on this server do not match');
   });
 }
 
@@ -250,7 +302,7 @@ test('a viewer sees drift without the fix and lands on an allowed tab', async ({
   await expect(page.getByRole('button', { name: /API Keys/ })).toHaveCount(0);
 
   await visit(page, 'Overview');
-  const card = page.getByRole('status', { name: 'Share drift' });
-  await expect(card).toContainText('An administrator can re-apply the saved shares');
+  const card = page.getByRole('status', { name: 'Server status' });
+  await expect(card).toContainText('An administrator can put them back');
   await expect(card.getByRole('button')).toHaveCount(0);
 });

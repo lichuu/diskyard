@@ -22,7 +22,7 @@ async function signIn(page) {
     await page.getByLabel('Password', { exact: true }).fill('dev-password');
     await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   }
-  await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 }
 
 async function openFolders(page) {
@@ -405,7 +405,7 @@ test('a viewer sees the states but no actions, even on an active rule', async ({
   await v.getByLabel('Account Name').fill(viewer.name);
   await v.getByLabel('Password', { exact: true }).fill(viewer.password);
   await v.getByRole('button', { name: 'Sign In', exact: true }).click();
-  await expect(v.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+  await expect(v.getByRole('heading', { name: 'Overview' })).toBeVisible();
   await v.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
   await v.getByRole('tab', { name: 'Folders', exact: true }).click();
   await expect(v.getByRole('heading', { name: 'Folder rules' })).toBeVisible();

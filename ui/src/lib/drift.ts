@@ -1,4 +1,4 @@
-// Words for the Overview's "Drift detected" state and its re-apply action
+// Words for the Overview's "shares do not match" state and its fix
 // (POST /api/v1/shares/apply).
 
 export interface ApplySharesResultLike {
@@ -7,21 +7,18 @@ export interface ApplySharesResultLike {
 }
 
 export function driftExplanation(admin: boolean): string {
-  const what = 'The Samba and NFS files on this server no longer match the shares saved in Diskyard, so clients may see different shares or permissions than this console shows.';
-  return admin
-    ? `${what} Re-applying writes the saved shares back to those files.`
-    : `${what} An administrator can re-apply the saved shares.`;
+  const what = 'Shares on this server do not match what is saved here.';
+  return admin ? what : `${what} An administrator can put them back.`;
 }
 
 export function driftConfirmOptions(shareCount: number) {
   const shares = shareCount === 1 ? '1 saved share' : `${shareCount} saved shares`;
   return {
-    title: 'Re-apply shares to Samba and NFS?',
+    title: 'Put the saved shares back?',
     message:
-      `Diskyard will rewrite its Samba include file and the NFS exports file from the ${shares}, ` +
-      'check them, and reload Samba and NFS. Edits made by hand to those two files are replaced. ' +
-      'Shares and users saved in Diskyard are not changed.',
-    confirmLabel: 'Re-apply Shares',
+      `Samba and NFS settings are rewritten from the ${shares}. ` +
+      'Changes made by hand to those settings are replaced.',
+    confirmLabel: 'Put them back',
     cancelLabel: 'Cancel',
     danger: false,
   };
@@ -34,15 +31,15 @@ export function formatApplySharesOutcome(
 ): { ok: boolean; summary: string; warnings: string[] } {
   const warnings = (res?.warnings ?? []).map((w) => w.trim()).filter(Boolean);
   if (!res?.applied) {
-    return { ok: false, summary: 'The shares were not applied.', warnings };
+    return { ok: false, summary: 'The shares were not put back.', warnings };
   }
   const noted = warnings.length === 0 ? '' : ` with ${warnings.length} ${warnings.length === 1 ? 'warning' : 'warnings'}`;
   if (!inSync) {
     return {
       ok: false,
-      summary: `Shares re-applied${noted}, but the files still differ from the saved shares. Check the warnings and the server log.`,
+      summary: `Shares put back${noted}, but the server still differs. Check the server log.`,
       warnings,
     };
   }
-  return { ok: warnings.length === 0, summary: `Shares re-applied${noted}. Samba and NFS now match the saved shares.`, warnings };
+  return { ok: warnings.length === 0, summary: `Shares put back${noted}. They match again.`, warnings };
 }

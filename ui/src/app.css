@@ -450,3 +450,5 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 details.reveal > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 details.reveal[open] > summary { margin-bottom: 8px; }
 @media (max-width: 520px) { .with-browse { flex-wrap: wrap; } }
+/* A link that goes somewhere can look like a button. */
+a.btn { text-decoration: none; display: inline-block; }
