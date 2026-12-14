@@ -3,12 +3,30 @@
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import {
-    backupSource,
     buildJobSpec,
     extractResticRepos,
     resolveSharePath,
     sshHostError,
   } from '../lib/helpers';
+  import {
+    ago,
+    JOB_CHOICES,
+    jobGroup,
+    jobWhat,
+    lastRunPill,
+    newestFirst,
+    PROVIDERS,
+    providerWords,
+    runTone,
+    runWord,
+    SCHEDULE_CHOICES,
+    scheduleFor,
+    scheduleWords,
+    tookWords,
+    triggerWords,
+    whenWords,
+    type JobGroup,
+  } from '../lib/protection';
   import {
     listSnapshotFiles,
     restoreSnapshotFile,
@@ -24,6 +42,8 @@
   import JobEditPanel from '../components/JobEditPanel.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
   import BackupRestore from '../components/BackupRestore.svelte';
+  import MoreMenu, { type MenuAction } from '../components/MoreMenu.svelte';
+  import RunLog from '../components/RunLog.svelte';
   import type { components } from '../lib/api.gen';
 
   type Job = components['schemas']['Job'];
@@ -63,6 +83,12 @@
     'recycle.prune': 'Recycle Bin Prune',
   };
 
+  const GROUPS: ReadonlyArray<{ id: JobGroup; title: string; lede: string }> = [
+    { id: 'backups', title: 'Backups', lede: 'Copies kept somewhere else.' },
+    { id: 'snapshots', title: 'Snapshots', lede: 'Earlier versions, kept on the same disks.' },
+    { id: 'upkeep', title: 'Upkeep', lede: '' },
+  ];
+
   type ProtectionTab = 'jobs' | 'snapshots' | 'cloud';
   let localSubtab = $state<ProtectionTab>('jobs');
   const subtab = $derived(tab ?? localSubtab);
@@ -77,25 +103,28 @@
   let runs = $state<JobRun[]>([]);
   let shares = $state<Share[]>([]);
   let pools = $state<Pool[]>([]);
-  let selectedShare = $state('');
-  let snaps = $state<Snapshot[]>([]);
+  let snapsByShare = $state<Record<string, Snapshot[]>>({});
   let remotes = $state<CloudRemote[]>([]);
 
-  // Live Log Viewer, Job Editor, and Run History state
+  // The run whose log is open on its job's card; editor, history and restore
+  // also open inside the card of the job they belong to.
   let selectedRun = $state<JobRun | null>(null);
-  let selectedLog = $state('');
+  let recentLogId = $state('');
   let editingJobId = $state('');
   let historyJobId = $state('');
   let togglingJobId = $state('');
   let restoreJobId = $state('');
   let err = $state('');
-  let msg = $state('');
+  let now = $state(Date.now());
 
-  // Unified Job form — always uses real shares, pools, remotes, and real paths
-  let jName = $state(defaultJobNames['snap.create']);
+  // New job: first what to do, then only the fields that choice needs.
+  let jobFormOpen = $state(false);
+  let jobFormErr = $state('');
+  let jName = $state('');
   let jNameCustom = $state(false);
-  let jKind = $state('snap.create');
-  let jSchedule = $state('0 2 * * *');
+  let jKind = $state('');
+  let jSchedPick = $state('night');
+  let jScheduleCustom = $state('');
   let jShare = $state('');
   let jPoolChoice = $state(''); // "kind::name" or "__custom__"
   let jPoolKind = $state('zfs');
@@ -156,7 +185,10 @@
     const iso = new Date().toISOString();
     return 'manual_' + iso.slice(0, 10).replaceAll('-', '') + '-' + iso.slice(11, 19).replaceAll(':', '');
   }
+  let snapFormOpen = $state(false);
+  let snapShare = $state('');
   let newSnapName = $state(defaultManualSnapName());
+  let browseShare = $state('');
   let browseSnap = $state('');
   let browsePath = $state('');
   let browseFiles = $state<SnapshotFile[]>([]);
@@ -188,9 +220,8 @@
   let snapraidPools = $derived(pools.filter((p) => p.kind === 'snapraid'));
   let repoSuggestions = $derived(extractResticRepos(jobs));
   let resolvedJobPath = $derived(resolveSharePath(shares, jShare));
-  let editingJob = $derived(jobs.find((j) => j.id === editingJobId) ?? null);
-  let historyJob = $derived(jobs.find((j) => j.id === historyJobId) ?? null);
-  let restoreJob = $derived(jobs.find((j) => j.id === restoreJobId) ?? null);
+  let snapCount = $derived(Object.values(snapsByShare).reduce((n, list) => n + list.length, 0));
+  let orphanRun = $derived(selectedRun && !jobs.some((j) => j.id === selectedRun?.jobId) ? selectedRun : null);
 
   async function scanPullHostKey() {
     const hostErr = sshHostError(jPullHost);
@@ -217,7 +248,7 @@
     const ok = await confirmAction({
       title: `Trust ${key.keyType} host key?`,
       message: `Pin ${key.fingerprint} for ${pullTarget}. Only continue if it matches the fingerprint shown on the server itself (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).`,
-      confirmLabel: 'Trust Host Key',
+      confirmLabel: 'Trust this key',
     });
     if (!ok) return;
     pullTrusting = key.fingerprint;
@@ -259,36 +290,6 @@
     pullTestResult = res.data;
   }
 
-  function formatSchedule(expr?: string): string {
-    const s = (expr ?? '').trim();
-    if (!s) return 'Manual only';
-    const presets: Record<string, string> = {
-      '@hourly': 'Every hour',
-      '0 * * * *': 'Every hour',
-      '@daily': 'Daily at 00:00',
-      '0 0 * * *': 'Daily at 00:00',
-      '0 2 * * *': 'Daily at 02:00',
-      '0 3 * * *': 'Daily at 03:00',
-      '0 4 * * *': 'Daily at 04:00',
-      '@weekly': 'Weekly (Sun 00:00)',
-      '0 3 * * 0': 'Weekly (Sun 03:00)',
-      '0 4 1 * *': 'Monthly (1st 04:00)',
-    };
-    if (presets[s]) return presets[s];
-    const parts = s.split(/\s+/);
-    if (parts.length === 5) {
-      const [min, hr, dom, mon, dow] = parts;
-      const pad = (v: string) => v.padStart(2, '0');
-      if (/^\d+$/.test(min) && /^\d+$/.test(hr) && dom === '*' && mon === '*' && dow === '*') {
-        return `Daily at ${pad(hr)}:${pad(min)}`;
-      }
-      if (/^\d+$/.test(min) && hr === '*' && dom === '*' && mon === '*' && dow === '*') {
-        return `Hourly at :${pad(min)}`;
-      }
-    }
-    return s;
-  }
-
   function activeRunForJob(job: Job): JobRun | undefined {
     const runningRun = runs.find((r) => r.jobId === job.id && r.status === 'running');
     if (runningRun) return runningRun;
@@ -300,7 +301,9 @@
     return Boolean(activeRunForJob(job));
   }
 
-  function onKindChange() {
+  function pickKind(kind: string) {
+    jKind = kind;
+    jobFormErr = '';
     if (!jNameCustom && defaultJobNames[jKind]) {
       jName = defaultJobNames[jKind];
     }
@@ -344,6 +347,7 @@
       session = sessRes.data;
     }
 
+    now = Date.now();
     if (jRes.error && !silent) err = apiErr(jRes.error);
     if (jRes.data) {
       jobs = jRes.data.jobs ?? [];
@@ -363,8 +367,8 @@
     if (sRes.data) {
       shares = sRes.data.shares ?? [];
       if (shares.length > 0) {
-        if (!selectedShare || !shares.some((x) => x.name === selectedShare)) {
-          selectedShare = shares[0].name;
+        if (!snapShare || !shares.some((x) => x.name === snapShare)) {
+          snapShare = shares[0].name;
         }
         if (!jShare || !shares.some((x) => x.name === jShare)) {
           jShare = shares[0].name;
@@ -392,38 +396,39 @@
       }
     }
 
-    if (selectedShare) await loadSnaps();
-    if (selectedRun) await refreshSelectedLog(true);
+    await loadSnaps();
   }
 
-  async function loadSnaps(resetBrowser = false) {
-    if (resetBrowser) {
-      browseSnap = '';
-      browsePath = '';
-      browseFiles = [];
-      browseErr = '';
-      snapRestoreDest = '';
-      snapRestoreResult = '';
+  async function loadSnaps() {
+    const names = shares.map((s) => s.name);
+    const lists = await Promise.all(
+      names.map((name) => api.GET('/api/v1/shares/{name}/snapshots', { params: { path: { name } } })),
+    );
+    const next: Record<string, Snapshot[]> = {};
+    names.forEach((name, i) => {
+      const res = lists[i];
+      next[name] = res.data ? newestFirst(res.data.snapshots ?? []) : (snapsByShare[name] ?? []);
+    });
+    snapsByShare = next;
+    if (browseSnap && !(next[browseShare] ?? []).some((s) => s.name === browseSnap)) {
+      closeBrowser();
     }
-    if (!selectedShare) {
-      snaps = [];
-      return;
-    }
-    const res = await api.GET('/api/v1/shares/{name}/snapshots', { params: { path: { name: selectedShare } } });
-    if (res.data) {
-      snaps = res.data.snapshots ?? [];
-      if (browseSnap && !snaps.some((s) => s.name === browseSnap)) {
-        browseSnap = '';
-        browseFiles = [];
-      }
-    }
+  }
+
+  function closeBrowser() {
+    browseShare = '';
+    browseSnap = '';
+    browsePath = '';
+    browseFiles = [];
+    browseErr = '';
+    snapRestoreResult = '';
   }
 
   async function loadSnapFiles(snapName: string, relPath = '') {
-    if (!selectedShare || !snapName) return;
+    if (!browseShare || !snapName) return;
     browseLoading = true;
     browseErr = '';
-    const res = await listSnapshotFiles(selectedShare, snapName, relPath);
+    const res = await listSnapshotFiles(browseShare, snapName, relPath);
     browseLoading = false;
     if (res.error) {
       browseErr = res.error;
@@ -440,11 +445,12 @@
     browseFiles = entries;
   }
 
-  function openSnapshotBrowser(snapName: string) {
+  function openSnapshotBrowser(share: string, snapName: string) {
     snapRestoreResult = '';
-    if (!snapRestoreDest) {
-      snapRestoreDest = resolveSharePath(shares, selectedShare);
+    if (browseShare !== share || !snapRestoreDest) {
+      snapRestoreDest = resolveSharePath(shares, share);
     }
+    browseShare = share;
     void loadSnapFiles(snapName, '');
   }
 
@@ -457,12 +463,12 @@
   }
 
   async function restoreFromSnapshot(entry: SnapshotFile) {
-    if (!selectedShare || !browseSnap || snapRestoringPath) return;
+    if (!browseShare || !browseSnap || snapRestoringPath) return;
     const targetDir = snapRestoreDest.trim();
     const ok = await confirmAction({
-      title: `Restore "${entry.name}" from snapshot?`,
-      message: `Diskyard will copy "${entry.path}" from snapshot "${browseSnap}" side-by-side into ${targetDir || 'a safe restore folder on the share'}. Existing live files will not be overwritten.`,
-      confirmLabel: 'Restore File',
+      title: `Restore "${entry.name}"?`,
+      message: `A copy of "${entry.path}" from this snapshot goes into ${targetDir || 'a new folder on the share'}. Nothing is overwritten.`,
+      confirmLabel: 'Restore',
       danger: false,
     });
     if (!ok) return;
@@ -470,7 +476,7 @@
     snapRestoreResult = '';
     snapRestoringPath = entry.path;
     try {
-      const res = await restoreSnapshotFile(selectedShare, browseSnap, {
+      const res = await restoreSnapshotFile(browseShare, browseSnap, {
         path: entry.path,
         targetDir: targetDir || undefined,
       });
@@ -488,8 +494,7 @@
 
   async function createJob(e: SubmitEvent) {
     e.preventDefault();
-    err = '';
-    msg = '';
+    jobFormErr = '';
     const built = buildJobSpec(
       {
         kind: jKind,
@@ -530,8 +535,8 @@
       pools,
     );
     if (!built.ok) {
-      err = built.error;
-      toast.err(err);
+      jobFormErr = built.error;
+      toast.err(jobFormErr);
       return;
     }
 
@@ -547,24 +552,39 @@
       body: {
         name: jName.trim(),
         kind: jKind,
-        schedule: jSchedule.trim(),
+        schedule: scheduleFor(jSchedPick, jScheduleCustom),
         enabled: true,
         spec: built.spec,
         secret,
       },
     });
     if (res.error) {
-      err = apiErr(res.error);
-      toast.err(err);
+      jobFormErr = apiErr(res.error);
+      toast.err(jobFormErr);
     } else {
-      msg = `Job "${jName.trim()}" created.`;
-      toast.ok(msg);
+      toast.ok(`Job "${jName.trim()}" created.`);
       clearDirty('job-create');
       jBackupPassword = '';
       jWatchSecret = '';
       jPullKey = '';
+      jobFormOpen = false;
+      jKind = '';
+      jNameCustom = false;
       await load();
     }
+  }
+
+  function openJobForm() {
+    jobFormOpen = true;
+    jobFormErr = '';
+  }
+
+  async function closeJobForm() {
+    if (!(await confirmDiscard(['job-create']))) return;
+    clearDirty('job-create');
+    jobFormOpen = false;
+    jKind = '';
+    jNameCustom = false;
   }
 
   async function trigger(job: Job) {
@@ -575,10 +595,8 @@
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      msg = `Triggered "${job.name}" (run ${res.data.id}).`;
-      toast.info(msg);
+      toast.info(`Started "${job.name}".`);
       selectedRun = res.data;
-      selectedLog = `Run ${res.data.id} started… waiting for output.`;
       await load(true);
     }
   }
@@ -593,8 +611,7 @@
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      msg = `Paused "${job.name}".`;
-      toast.ok(msg);
+      toast.ok(`Paused "${job.name}".`);
       await load(true);
     }
   }
@@ -609,8 +626,7 @@
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      msg = `Resumed "${job.name}".`;
-      toast.ok(msg);
+      toast.ok(`Resumed "${job.name}".`);
       await load(true);
     }
   }
@@ -630,17 +646,16 @@
 
   async function onJobSaved(updated: Job) {
     editingJobId = '';
-    msg = `Saved changes to "${updated.name}".`;
-    toast.ok(msg);
+    toast.ok(`Saved changes to "${updated.name}".`);
     await load(true);
   }
 
   async function cancelJob(job: Job) {
     const ok = await confirmAction({
-      title: `Cancel running job "${job.name}"?`,
-      message: `Stop the active run of "${job.name}"? The job and its schedule (${job.schedule || 'manual'}) will be preserved.`,
-      confirmLabel: 'Cancel Run',
-      danger: true,
+      title: `Stop "${job.name}"?`,
+      message: 'This run stops now. The job and its schedule stay.',
+      confirmLabel: 'Stop',
+      danger: false,
     });
     if (!ok) return;
     err = '';
@@ -649,11 +664,10 @@
       err = apiErr(res.error);
       toast.err(err);
     } else if (res.data?.canceled) {
-      msg = `Canceled active run of "${job.name}".`;
-      toast.ok(msg);
+      toast.ok(`Stopped "${job.name}".`);
       await load(true);
     } else {
-      toast.info(`No active run to cancel for "${job.name}".`);
+      toast.info(`"${job.name}" was not running.`);
       await load(true);
     }
   }
@@ -661,11 +675,11 @@
   async function deleteJob(job: Job) {
     const running = isJobRunning(job);
     const ok = await confirmAction({
-      title: `Delete job "${job.name}"?`,
+      title: `Delete "${job.name}"?`,
       message: running
-        ? `This cancels the active run of "${job.name}" and permanently removes the job from the schedule. Past snapshots and backups remain untouched.`
-        : `Permanently remove scheduled job "${job.name}" (${job.kind})? Past snapshots and backups remain untouched.`,
-      confirmLabel: 'Delete Job',
+        ? 'It stops now and never runs again. Backups and snapshots it made stay.'
+        : 'It never runs again. Backups and snapshots it made stay.',
+      confirmLabel: 'Delete',
       danger: true,
     });
     if (!ok) return;
@@ -675,70 +689,107 @@
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      toast.ok(`Deleted job "${job.name}".`);
+      toast.ok(`Deleted "${job.name}".`);
       await load(true);
     }
   }
 
-  async function viewLog(run: JobRun) {
-    selectedRun = run;
-    await refreshSelectedLog(false);
+  function viewLog(run: JobRun) {
+    selectedRun = selectedRun?.id === run.id ? null : run;
   }
 
-  async function refreshSelectedLog(silent = false) {
-    if (!selectedRun) return;
-    const res = await api.GET('/api/v1/jobs/runs/{runId}/log', { params: { path: { runId: selectedRun.id } } });
-    if (res.data) {
-      selectedLog = res.data.log || (selectedRun.status === 'running' ? 'Job is currently running…' : '(no log output)');
-    } else if (res.error && !silent) {
-      err = apiErr(res.error);
-      toast.err(err);
+  type MainAction = 'stop' | 'resume' | 'whatwrong' | 'run' | 'history';
+
+  function mainAction(job: Job, run: JobRun | undefined, running: boolean): MainAction {
+    if (isReadOnly) return run?.status === 'failed' ? 'whatwrong' : 'history';
+    if (running) return 'stop';
+    if (!job.enabled) return 'resume';
+    if (run?.status === 'failed') return 'whatwrong';
+    return 'run';
+  }
+
+  const MAIN_LABEL: Record<MainAction, string> = {
+    stop: 'Stop',
+    resume: 'Resume',
+    whatwrong: 'See what went wrong',
+    run: 'Run now',
+    history: 'History',
+  };
+
+  function jobMenu(job: Job, run: JobRun | undefined, running: boolean, main: MainAction): MenuAction[] {
+    const acts: MenuAction[] = [];
+    if (!isReadOnly && !running && main !== 'run') acts.push({ id: 'run', label: 'Run now', hint: 'Run it once, right away' });
+    if (run && main !== 'whatwrong') acts.push({ id: 'log', label: 'Last log', hint: 'What it printed last time' });
+    if (isReadOnly) {
+      acts.push({ id: 'edit', label: 'Settings', hint: 'See how it is set up' });
+    } else {
+      acts.push({ id: 'edit', label: 'Edit', hint: 'Change what, where and when' });
+      if (job.enabled) acts.push({ id: 'pause', label: 'Pause', hint: 'Stop running it on schedule' });
+      else if (main !== 'resume') acts.push({ id: 'resume', label: 'Resume', hint: 'Run it on schedule again' });
+    }
+    if (main !== 'history') acts.push({ id: 'history', label: 'History', hint: 'Every run, with its log' });
+    if (!isReadOnly && job.kind === 'backup.restic') acts.push({ id: 'restore', label: 'Restore', hint: 'Get files back from it' });
+    if (!isReadOnly) acts.push({ id: 'delete', label: 'Delete', hint: 'Its backups and snapshots stay', danger: true });
+    return acts;
+  }
+
+  function doJobAction(id: string, job: Job, run: JobRun | undefined) {
+    switch (id) {
+      case 'run': void trigger(job); break;
+      case 'stop': void cancelJob(job); break;
+      case 'resume': void resumeJob(job); break;
+      case 'pause': void pauseJob(job); break;
+      case 'whatwrong':
+      case 'log': if (run) viewLog(run); break;
+      case 'edit': void openEditJob(job); break;
+      case 'history': openJobHistory(job); break;
+      case 'restore': openRestore(job); break;
+      case 'delete': void deleteJob(job); break;
     }
   }
 
-  // A running run's output grows between job events: read it again every
-  // few seconds while it runs.
-  $effect(() => {
-    if (selectedRun?.status !== 'running') return;
-    const timer = setInterval(() => void refreshSelectedLog(true), 3000);
-    return () => clearInterval(timer);
-  });
-
   async function takeSnap(e: SubmitEvent) {
     e.preventDefault();
-    if (!selectedShare) return;
+    if (!snapShare) return;
     err = '';
     const res = await api.POST('/api/v1/shares/{name}/snapshots', {
-      params: { path: { name: selectedShare } },
+      params: { path: { name: snapShare } },
       body: { snapName: newSnapName.trim() },
     });
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      msg = `Snapshot ${res.data.name} created.`;
-      toast.ok(msg);
+      toast.ok(`Snapshot of ${snapShare} taken.`);
       clearDirty('snapshot-create');
+      snapFormOpen = false;
+      newSnapName = defaultManualSnapName();
       await loadSnaps();
     }
   }
 
-  async function deleteSnap(snap: string) {
+  async function closeSnapForm() {
+    if (!(await confirmDiscard(['snapshot-create']))) return;
+    clearDirty('snapshot-create');
+    snapFormOpen = false;
+  }
+
+  async function deleteSnap(share: string, snap: string) {
     const ok = await confirmAction({
-      title: `Delete snapshot "${snap}"?`,
-      message: `Permanently delete snapshot "${snap}" on share "${selectedShare}"?`,
-      confirmLabel: 'Delete Snapshot',
+      title: `Delete this snapshot of ${share}?`,
+      message: `"${snap}" is gone for good. The share's files now are not touched.`,
+      confirmLabel: 'Delete',
       danger: true,
     });
     if (!ok) return;
     const res = await api.DELETE('/api/v1/shares/{name}/snapshots/{snap}', {
-      params: { path: { name: selectedShare, snap } },
+      params: { path: { name: share, snap } },
     });
     if (res.error) {
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      toast.ok(`Deleted snapshot "${snap}".`);
+      toast.ok('Snapshot deleted.');
       await loadSnaps();
     }
   }
@@ -757,8 +808,7 @@
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      msg = `Cloud remote "${name}" saved directly in diskyard.`;
-      toast.ok(msg);
+      toast.ok(`Saved "${name}".`);
       clearDirty('cloud-remote');
       crSecret = '';
       await load();
@@ -767,9 +817,9 @@
 
   async function deleteRemote(name: string) {
     const ok = await confirmAction({
-      title: `Delete cloud remote "${name}"?`,
-      message: `Remove rclone remote "${name}" and its stored credentials? Existing mirror jobs referencing it will stop working.`,
-      confirmLabel: 'Delete Remote',
+      title: `Delete "${name}"?`,
+      message: 'Its saved login goes too. Jobs that copy to it stop working. Files already in the cloud stay.',
+      confirmLabel: 'Delete',
       danger: true,
     });
     if (!ok) return;
@@ -778,9 +828,15 @@
       err = apiErr(res.error);
       toast.err(err);
     } else {
-      toast.ok(`Deleted cloud remote "${name}".`);
+      toast.ok(`Deleted "${name}".`);
       await load();
     }
+  }
+
+  function remoteUsers(name: string): string[] {
+    return jobs
+      .filter((j) => j.kind === 'mirror.rclone' && j.spec && typeof j.spec === 'object' && (j.spec as Record<string, unknown>).remoteName === name)
+      .map((j) => j.name);
   }
 
   // Non-destructive SSE live refresh: silently refreshes jobs, runs, logs, shares, pools without clobbering forms.
@@ -802,777 +858,823 @@
   });
 </script>
 
-<div class="between" style="margin-bottom: 12px;">
-  <h1 style="margin: 0;">Protection & Jobs</h1>
-  <button class="btn sm" onclick={() => load(false)}>Refresh</button>
+{#snippet shareField(label: string)}
+              <label class="field">{label}
+                {#if shares.length === 0}
+                  <input type="text" value="" placeholder="Create a share first" disabled />
+                {:else}
+                  <select
+                    bind:value={jShare}
+                    onchange={() => { if (jKind === 'mirror.rclone') jDestPath = jShare; }}
+                    required
+                  >
+                    {#each shares as sh}
+                      <option value={sh.name}>{sh.name}</option>
+                    {/each}
+                  </select>
+                {/if}
+              </label>
+{/snippet}
+
+{#snippet logPanel(run: JobRun)}
+  <section class="inset stack" aria-label={`Log of ${run.jobName || run.jobId}`}>
+    <div class="between">
+      <div class="row log-head">
+        <h3>Log</h3>
+        <span class="badge state {runTone(run.status)}">{runWord(run.status)}</span>
+        <span class="muted small">{whenWords(run.startedAt)}, {triggerWords(run.trigger).toLowerCase()}{run.status !== 'running' ? `, took ${tookWords(run.durationMs)}` : ''}</span>
+      </div>
+      <button class="btn sm" type="button" onclick={() => { selectedRun = null; }}>Close</button>
+    </div>
+    {#if run.summary}<p class="small line">{run.summary}</p>{/if}
+    <RunLog {run} />
+    <details class="reveal">
+      <summary>Run details</summary>
+      <ul class="facts small muted">
+        <li>Type <code>{run.kind}</code></li>
+        <li>Run <code>{run.id}</code></li>
+      </ul>
+    </details>
+  </section>
+{/snippet}
+
+<div class="page-head head">
+  <h1>Protection</h1>
+  <div class="head-acts">
+    {#if !isReadOnly && subtab === 'jobs' && !jobFormOpen}
+      <button class="btn primary" type="button" onclick={openJobForm}>New job</button>
+    {:else if !isReadOnly && subtab === 'snapshots' && !snapFormOpen && shares.length > 0}
+      <button class="btn primary" type="button" onclick={() => (snapFormOpen = true)}>Take snapshot</button>
+    {/if}
+    <button class="btn" type="button" onclick={() => load(false)}>Refresh</button>
+  </div>
 </div>
 
 <div class="subtabs">
-  <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => selectSubtab('jobs')}>Scheduled Jobs ({jobs.length})</button>
-  <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => selectSubtab('snapshots')}>Snapshots ({snaps.length})</button>
-  <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => selectSubtab('cloud')}>Cloud Remotes ({remotes.length})</button>
+  <button class="subtab {subtab === 'jobs' ? 'active' : ''}" onclick={() => selectSubtab('jobs')}>Jobs ({jobs.length})</button>
+  <button class="subtab {subtab === 'snapshots' ? 'active' : ''}" onclick={() => selectSubtab('snapshots')}>Snapshots ({snapCount})</button>
+  <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => selectSubtab('cloud')}>Cloud storage ({remotes.length})</button>
 </div>
 
 {#if isReadOnly}
-  <div class="notice">Read-only viewer: you can inspect jobs, run history, logs, and snapshots, but changes are disabled.</div>
+  <div class="notice">View only. You can look around but not change anything.</div>
 {/if}
-{#if err}<div class="notice bad">{err}</div>{/if}
-{#if msg}<div class="notice ok">{msg}</div>{/if}
+{#if err}<div class="notice bad" role="alert">{err}</div>{/if}
 
 {#if subtab === 'jobs'}
   <div class="stack">
-    <div class="card">
-      <h2>Scheduled Jobs</h2>
-      {#if jobs.length === 0}
-        <p class="muted" style="margin: 0;">No jobs configured yet.{isReadOnly ? '' : ' Create one below.'}</p>
-      {:else}
-        <div class="table-wrap">
-          <table class="cards">
-            <thead><tr><th>Name</th><th>Type</th><th>Schedule</th><th>Last Run</th><th></th></tr></thead>
-            <tbody>
-              {#each jobs as j (j.id)}
-                {@const activeRun = activeRunForJob(j)}
-                {@const running = Boolean(activeRun)}
-                {@const displayRun = activeRun || j.lastRun}
-                <tr>
-                  <td>
-                    <strong>{j.name}</strong>
-                    {#if j.kind === 'backup.restic'}<span class="muted cell-note">{backupSource(j.spec, shares)}</span>{/if}
-                  </td>
-                  <td data-label="Type"><code>{j.kind}</code></td>
-                  <td data-label="Schedule" title={j.schedule || 'Manual only'}>
-                    {#if !j.enabled}
-                      <span class="badge">Paused</span>
-                      {#if j.schedule}<span class="muted cell-note">{formatSchedule(j.schedule)}</span>{/if}
-                    {:else}
-                      {formatSchedule(j.schedule)}
-                    {/if}
-                  </td>
-                  <td data-label="Last run" class="long">
-                    {#if displayRun}
-                      <span class="badge {displayRun.status === 'ok' ? 'ok' : displayRun.status === 'running' || displayRun.status === 'canceled' ? 'warn' : 'bad'}">
-                        {displayRun.status}
-                      </span>
-                      <span class="muted cell-note">{displayRun.summary || (running ? 'In progress…' : '')}</span>
-                    {:else}
-                      <span class="muted">Never run</span>
-                    {/if}
-                  </td>
-                  <td class="actions">
-                    <div class="row job-actions">
-                      {#if displayRun}
-                        <button class="btn sm" type="button" onclick={() => viewLog(displayRun)}>
-                          {running ? 'Live Log' : 'Log'}
-                        </button>
-                      {/if}
-                      <button class="btn sm" type="button" onclick={() => openJobHistory(j)}>
-                        {historyJobId === j.id ? 'Hide History' : 'History'}
-                      </button>
+    {#if jobFormOpen && !isReadOnly}
+      <form class="card stack panel" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; } }}>
+        <div class="between">
+          <h2>New job</h2>
+          <button class="btn sm" type="button" onclick={closeJobForm}>Close</button>
+        </div>
 
-                      {#if isReadOnly}
-                        <button class="btn sm" type="button" onclick={() => openEditJob(j)}>
-                          {editingJobId === j.id ? 'Close' : 'Inspect'}
-                        </button>
-                      {:else}
-                        <button class="btn sm" type="button" onclick={() => openEditJob(j)}>
-                          {editingJobId === j.id ? 'Close Edit' : 'Edit'}
-                        </button>
-                        {#if j.kind === 'backup.restic'}
-                          <button class="btn sm" type="button" onclick={() => openRestore(j)}>
-                            {restoreJobId === j.id ? 'Close Restore' : 'Restore'}
-                          </button>
-                        {/if}
-                        {#if j.enabled}
-                          <button
-                            class="btn sm"
-                            type="button"
-                            disabled={togglingJobId === j.id}
-                            onclick={() => pauseJob(j)}
-                          >
-                            {togglingJobId === j.id ? 'Pausing…' : 'Pause'}
-                          </button>
+        <div>
+          <span class="field-title">What do you want to do?</span>
+          <div class="choices">
+            {#each JOB_CHOICES as c (c.kind)}
+              <label class="choice" class:picked={jKind === c.kind}>
+                <input type="radio" name="job-kind" value={c.kind} checked={jKind === c.kind} onchange={() => pickKind(c.kind)} />
+                <span class="choice-text"><span>{c.label}</span><span class="muted small">{c.hint}</span></span>
+              </label>
+            {/each}
+          </div>
+        </div>
+
+        {#if jKind}
+          <div class="well stack fields">
+            {#if jKind === 'maint.snapraid.sync'}
+              <p class="small">
+                Updates the SnapRAID parity{snapraidPools.length > 0 ? ` of ${snapraidPools.map((p) => p.name).join(', ')}` : ' set up on this machine'}.
+              </p>
+            {:else if jKind === 'maint.scrub'}
+              <div>
+                <span class="field-title">Pool</span>
+                <div class="choices">
+                  {#each scrubbablePools as p (p.kind + p.name)}
+                    {@const v = `${p.kind}::${p.name}`}
+                    <label class="choice" class:picked={jPoolChoice === v}>
+                      <input type="radio" name="job-pool" checked={jPoolChoice === v} onchange={() => applyPoolChoice(v)} />
+                      <span class="choice-text"><span>{p.name}</span><span class="muted small">{p.kind.toUpperCase()}{p.mountpoint ? `, ${p.mountpoint}` : ''}</span></span>
+                    </label>
+                  {/each}
+                  <label class="choice" class:picked={scrubbablePools.length === 0 || jPoolChoice === '__custom__'}>
+                    <input type="radio" name="job-pool" checked={scrubbablePools.length === 0 || jPoolChoice === '__custom__'} onchange={() => applyPoolChoice('__custom__')} />
+                    <span>Another pool</span>
+                  </label>
+                </div>
+              </div>
+              {#if scrubbablePools.length === 0 || jPoolChoice === '__custom__'}
+                <div class="grid-2">
+                  <label class="field">Pool type
+                    <select bind:value={jPoolKind}>
+                      <option value="zfs">ZFS</option>
+                      <option value="btrfs">Btrfs</option>
+                      <option value="mdadm">mdadm</option>
+                      <option value="snapraid">SnapRAID</option>
+                    </select>
+                  </label>
+                  <label class="field">Pool name
+                    <input type="text" bind:value={jPoolName} placeholder="tank" required />
+                  </label>
+                </div>
+                {#if jPoolKind === 'btrfs'}
+                  <label class="field">Folder it is mounted on
+                    <input type="text" bind:value={jPoolMountpoint} placeholder="/mnt/pool" />
+                  </label>
+                {/if}
+              {/if}
+            {:else if jKind !== 'backup.verify' && jKind !== 'backup.watch' && jKind !== 'backup.pull.ssh'}
+              {@render shareField('Share')}
+            {/if}
+
+            {#if jKind === 'snap.create'}
+              <details class="reveal">
+                <summary>Keep {jSnapKeep}, names start with “{jSnapPrefix}”</summary>
+                <div class="grid-2">
+                  <label class="field">Snapshots to keep<input type="number" bind:value={jSnapKeep} min="0" /></label>
+                  <label class="field">Names start with<input type="text" bind:value={jSnapPrefix} placeholder="auto" /></label>
+                </div>
+              </details>
+            {:else if jKind === 'recycle.prune'}
+              <label class="field narrow">Delete files deleted more than (days) ago
+                <input type="number" bind:value={jPruneDays} min="1" required />
+              </label>
+            {:else if jKind === 'backup.restic'}
+              <label class="field">Where the backup goes
+                <input type="text" bind:value={jBackupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
+              </label>
+              <label class="field">Backup password (saved encrypted)
+                <input type="password" bind:value={jBackupPassword} autocomplete="new-password" />
+              </label>
+              <details class="reveal">
+                <summary>How long to keep, {jKeepDaily} daily and {jKeepWeekly} weekly</summary>
+                <div class="grid-2">
+                  <label class="field">Daily backups to keep<input type="number" bind:value={jKeepDaily} min="0" /></label>
+                  <label class="field">Weekly backups to keep<input type="number" bind:value={jKeepWeekly} min="0" /></label>
+                </div>
+              </details>
+            {:else if jKind === 'backup.verify'}
+              <label class="field">Backup to check
+                <input
+                  type="text"
+                  list="verify-repo-suggestions"
+                  bind:value={jBackupRepo}
+                  placeholder="s3:https://... or /mnt/backup-repo"
+                  required
+                />
+                <datalist id="verify-repo-suggestions">
+                  {#each repoSuggestions as item}
+                    <option value={item.repo}>{item.jobNames.join(', ')}</option>
+                  {/each}
+                </datalist>
+              </label>
+              <label class="tick">
+                <input type="checkbox" bind:checked={jVerifyRandomFile} />
+                <span>Test-restore a random file and compare its checksum</span>
+              </label>
+              <details class="reveal">
+                <summary>Password, if it is not saved yet</summary>
+                <label class="field">Backup password
+                  <input type="password" bind:value={jBackupPassword} autocomplete="new-password" />
+                </label>
+              </details>
+              <details class="reveal">
+                <summary>Check settings</summary>
+                <div class="stack sub">
+                  <div class="grid-2">
+                    <label class="field">Also read this much data (optional)
+                      <input type="text" bind:value={jVerifyReadDataSubset} placeholder="5% or 500M" />
+                    </label>
+                    {#if jVerifyRandomFile}
+                      <label class="field">Largest test file (MB)
+                        <input type="number" bind:value={jVerifyMaxSampleMB} min="1" />
+                      </label>
+                    {/if}
+                  </div>
+                  <label class="field">Ping this address when done (optional)
+                    <input type="text" bind:value={jVerifyPingUrl} placeholder="https://hc-ping.com/..." />
+                  </label>
+                </div>
+              </details>
+            {:else if jKind === 'backup.watch'}
+              <div>
+                <span class="field-title">Backup tool</span>
+                <div class="choices">
+                  {#each [['restic', 'Restic'], ['borg', 'BorgBackup'], ['kopia', 'Kopia'], ['pbs', 'Proxmox Backup Server']] as [v, l] (v)}
+                    <label class="choice" class:picked={jWatchTool === v}>
+                      <input type="radio" name="job-watch-tool" value={v} bind:group={jWatchTool} />
+                      <span>{l}</span>
+                    </label>
+                  {/each}
+                </div>
+              </div>
+              <label class="field">Where the backup is
+                <input type="text" bind:value={jWatchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
+              </label>
+              <label class="field narrow">Warn when older than (hours)
+                <input type="number" bind:value={jWatchMaxAgeHours} min="1" required />
+              </label>
+              <details class="reveal">
+                <summary>Repository password</summary>
+                <label class="field">Password (optional, saved encrypted)
+                  <input type="password" bind:value={jWatchSecret} autocomplete="new-password" />
+                </label>
+              </details>
+            {:else if jKind === 'mirror.rclone'}
+              <label class="field">Cloud storage
+                {#if remotes.length === 0}
+                  <input type="text" value="" placeholder="Add cloud storage first (Cloud storage tab)" disabled />
+                {:else}
+                  <select bind:value={jRemoteName} required>
+                    {#each remotes as r}
+                      <option value={r.name}>{r.name} ({providerWords(r.provider)})</option>
+                    {/each}
+                  </select>
+                {/if}
+              </label>
+              <div class="choices">
+                <label class="choice" class:picked={jMirrorMode === 'copy'}>
+                  <input type="radio" name="job-mirror-mode" value="copy" bind:group={jMirrorMode} />
+                  <span class="choice-text"><span>Copy</span><span class="muted small">Never deletes in the cloud</span></span>
+                </label>
+                <label class="choice" class:picked={jMirrorMode === 'sync'}>
+                  <input type="radio" name="job-mirror-mode" value="sync" bind:group={jMirrorMode} />
+                  <span class="choice-text"><span>Mirror</span><span class="muted small">Also deletes what is gone here</span></span>
+                </label>
+              </div>
+              {#if jMirrorMode === 'sync'}
+                <label class="field narrow">Most deletions per run (0 stops all)
+                  <input type="number" bind:value={jMaxDelete} min="0" required />
+                </label>
+              {/if}
+              <details class="reveal">
+                <summary>Folder in the cloud, {jDestPath || jShare}</summary>
+                <div class="stack sub">
+                  <label class="field">Folder in the cloud
+                    <input type="text" bind:value={jDestPath} placeholder={jShare || 'backups'} required />
+                  </label>
+                  <label class="tick"><input type="checkbox" bind:checked={jDryRun} /><span>Practice run only, write nothing</span></label>
+                </div>
+              </details>
+            {:else if jKind === 'repl.send'}
+              <label class="field">Send to (pool or dataset)
+                <input type="text" bind:value={jReplTarget} placeholder="backup-pool/media" required />
+              </label>
+              <details class="reveal">
+                <summary>Another machine, {jReplKeepOnCopy} snapshots kept there</summary>
+                <div class="grid-2">
+                  <label class="field">On another machine over SSH (optional)
+                    <input type="text" bind:value={jReplSshHost} placeholder="root@nas2.local" />
+                  </label>
+                  <label class="field">Snapshots to keep on the copy
+                    <input type="number" bind:value={jReplKeepOnCopy} min="1" max="1000" required />
+                  </label>
+                </div>
+              </details>
+            {:else if jKind === 'backup.pull.ssh'}
+              <div class="grid-2">
+                <label class="field">Machine (user@host)
+                  <input type="text" bind:value={jPullHost} placeholder="backup@nas.local" autocomplete="off" spellcheck="false" required />
+                </label>
+                <label class="field">Folder on it
+                  <input type="text" bind:value={jPullRemotePath} placeholder="/srv/data" spellcheck="false" required />
+                </label>
+              </div>
+              <div class="grid-2">
+                {@render shareField('Into share')}
+                <label class="field">Folder inside the share (optional)
+                  <input type="text" bind:value={jPullSubdir} placeholder="nas-backup" spellcheck="false" />
+                </label>
+              </div>
+              {#if pullDestPreview}<span class="muted small">Files land in <span class="path">{pullDestPreview}</span></span>{/if}
+              <details class="reveal">
+                <summary>Port, speed limit, skipped files, deletions</summary>
+                <div class="stack sub">
+                  <div class="grid-2">
+                    <label class="field">SSH port
+                      <input type="number" bind:value={jPullPort} min="1" max="65535" required />
+                    </label>
+                    <label class="field">Speed limit (KB/s, 0 = none)
+                      <input type="number" bind:value={jPullBwKbps} min="0" />
+                    </label>
+                  </div>
+                  <label class="field">Skip these (one pattern per line)
+                    <textarea rows="2" bind:value={jPullExcludes} placeholder={'*.tmp\n.cache/'} spellcheck="false"></textarea>
+                  </label>
+                  <label class="tick">
+                    <input type="checkbox" bind:checked={jPullDelete} />
+                    <span>Delete files here that were deleted there</span>
+                  </label>
+                </div>
+              </details>
+              <details class="reveal">
+                <summary>SSH private key</summary>
+                <label class="field">Private key (optional, saved encrypted)
+                  <textarea
+                    rows="3"
+                    bind:value={jPullKey}
+                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                    autocomplete="off"
+                    spellcheck="false"
+                  ></textarea>
+                </label>
+              </details>
+              <div class="stack sub">
+                <div class="row">
+                  <button type="button" class="btn sm" onclick={testPullConnection} disabled={pullTesting}>
+                    {pullTesting ? 'Testing…' : 'Test connection'}
+                  </button>
+                  <button type="button" class="btn sm" onclick={scanPullHostKey} disabled={pullScanning}>
+                    {pullScanning ? 'Scanning…' : 'Scan host key'}
+                  </button>
+                </div>
+                {#if pullScanTarget === pullTarget}
+                  {#if pullScanErr}
+                    <div class="notice bad">{pullScanErr}</div>
+                  {:else if pullScanKeys.length > 0}
+                    <span class="muted small">Trust a key only if it matches <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> on that machine.</span>
+                    {#each pullScanKeys as key (key.keyType + key.fingerprint)}
+                      <div class="between hostkey-row">
+                        <div>
+                          <code>{key.keyType}</code>
+                          <div class="hostkey-fp">{key.fingerprint}</div>
+                        </div>
+                        {#if key.trusted}
+                          <span class="badge state on">Trusted</span>
                         {:else}
                           <button
-                            class="btn sm"
                             type="button"
-                            disabled={togglingJobId === j.id}
-                            onclick={() => resumeJob(j)}
+                            class="btn sm primary"
+                            onclick={() => trustPullHostKey(key)}
+                            disabled={pullTrusting !== ''}
                           >
-                            {togglingJobId === j.id ? 'Resuming…' : 'Resume'}
+                            {pullTrusting === key.fingerprint ? 'Trusting…' : 'Trust this key'}
                           </button>
                         {/if}
-                        {#if running}
-                          <button class="btn warn sm" type="button" onclick={() => cancelJob(j)}>
-                            Cancel Run
-                          </button>
-                        {:else}
-                          <button class="btn primary sm" type="button" onclick={() => trigger(j)}>
-                            Run now
-                          </button>
-                        {/if}
-                        <button class="btn danger sm" type="button" onclick={() => deleteJob(j)}>
-                          Delete
-                        </button>
+                      </div>
+                    {/each}
+                  {/if}
+                {/if}
+                {#if pullTestTarget === pullTestKey}
+                  {#if pullTestErr}
+                    <div class="notice bad">{pullTestErr}</div>
+                  {:else if pullTestResult}
+                    <div class="notice {pullTestResult.ok ? 'ok' : 'bad'}">
+                      {pullTestResult.ok ? 'Connected' : 'Failed'} ({pullTestResult.latencyMs} ms): {pullTestResult.detail}
+                      {#if !pullTestResult.ok && /host key/i.test(pullTestResult.detail)}
+                        <div class="small">Scan and trust the host key, then test again.</div>
                       {/if}
                     </div>
+                  {/if}
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+          <div>
+            <span class="field-title">When</span>
+            <div class="choices short">
+              {#each SCHEDULE_CHOICES as c (c.value)}
+                <label class="choice" class:picked={jSchedPick === c.value}>
+                  <input type="radio" name="job-schedule" value={c.value} bind:group={jSchedPick} />
+                  <span>{c.label}</span>
+                </label>
+              {/each}
+            </div>
+          </div>
+          {#if jSchedPick === 'custom'}
+            <label class="field">Schedule (cron, empty runs it only by hand)
+              <input type="text" bind:value={jScheduleCustom} placeholder="30 2 * * *" spellcheck="false" />
+            </label>
+          {/if}
+
+          <label class="field">Name
+            <input
+              type="text"
+              bind:value={jName}
+              oninput={() => { jNameCustom = true; }}
+              required
+            />
+          </label>
+
+          {#if jobFormErr}<div class="notice bad" role="alert">{jobFormErr}</div>{/if}
+          <div class="row">
+            <button class="btn primary" type="submit">Create job</button>
+            <button class="btn" type="button" onclick={closeJobForm}>Cancel</button>
+          </div>
+        {/if}
+      </form>
+    {/if}
+
+    {#if orphanRun}
+      <div class="card">{@render logPanel(orphanRun)}</div>
+    {/if}
+
+    {#if jobs.length === 0}
+      <div class="card empty">
+        <strong>No jobs yet</strong>
+        <span class="muted">A job backs up, snapshots or checks your data on a schedule.</span>
+        {#if !isReadOnly && !jobFormOpen}
+          <button class="btn primary" type="button" onclick={openJobForm}>Create a job</button>
+        {/if}
+      </div>
+    {/if}
+
+    {#each GROUPS as g (g.id)}
+      {@const list = jobs.filter((j) => jobGroup(j.kind) === g.id)}
+      {#if list.length > 0}
+        <section class="stack group" aria-label={g.title}>
+          <div>
+            <h2>{g.title}</h2>
+            {#if g.lede}<p class="lede">{g.lede}</p>{/if}
+          </div>
+          <ul class="cards-grid">
+            {#each list as j (j.id)}
+              {@const activeRun = activeRunForJob(j)}
+              {@const running = Boolean(activeRun)}
+              {@const displayRun = activeRun || j.lastRun}
+              {@const pill = lastRunPill(displayRun, now)}
+              {@const main = mainAction(j, displayRun, running)}
+              {@const logOpen = selectedRun?.jobId === j.id}
+              {@const open = editingJobId === j.id || historyJobId === j.id || (restoreJobId === j.id && !isReadOnly) || logOpen}
+              <li class="card job" class:open data-job={j.id}>
+                <div class="card-top">
+                  <div class="title-block">
+                    <span class="card-title">{j.name}</span>
+                    <span class="muted small">{jobWhat(j.kind, j.spec, shares)}</span>
+                  </div>
+                  <span class="pills">
+                    {#if !j.enabled}<span class="badge state hold">Paused</span>{/if}
+                    <span class="badge state {pill.tone}">{pill.text}</span>
+                  </span>
+                </div>
+                <p class="small line">{scheduleWords(j.schedule)}</p>
+                <details class="reveal">
+                  <summary>Details</summary>
+                  <ul class="facts small muted">
+                    <li>Type <code>{j.kind}</code></li>
+                    <li>ID <code>{j.id}</code></li>
+                    <li>Schedule <code>{j.schedule || 'none'}</code></li>
+                    {#if displayRun?.summary}<li>Last run: {displayRun.summary}</li>{/if}
+                  </ul>
+                </details>
+                <div class="card-acts">
+                  <button
+                    class="btn {main === 'history' ? '' : 'primary'}"
+                    type="button"
+                    disabled={(main === 'resume' && togglingJobId === j.id)}
+                    onclick={() => doJobAction(main, j, displayRun)}
+                  >
+                    {main === 'resume' && togglingJobId === j.id ? 'Resuming…' : MAIN_LABEL[main]}
+                  </button>
+                  <MoreMenu
+                    actions={jobMenu(j, displayRun, running, main)}
+                    disabled={togglingJobId === j.id}
+                    onPick={(id) => doJobAction(id, j, displayRun)}
+                  />
+                </div>
+
+                {#if editingJobId === j.id}
+                  <JobEditPanel
+                    job={j}
+                    {shares}
+                    {pools}
+                    {remotes}
+                    {repoSuggestions}
+                    running={running}
+                    readOnly={isReadOnly}
+                    onSaved={onJobSaved}
+                    onClose={async () => { if (await confirmDiscard(['job-edit'])) editingJobId = ''; }}
+                  />
+                {/if}
+                {#if restoreJobId === j.id && !isReadOnly}
+                  <BackupRestore
+                    job={j}
+                    {shares}
+                    onStarted={(run) => { restoreJobId = ''; selectedRun = run; void load(true); }}
+                    onClose={() => { restoreJobId = ''; }}
+                  />
+                {/if}
+                {#if historyJobId === j.id}
+                  <JobRunHistory job={j} {liveTick} onClose={() => { historyJobId = ''; }} />
+                {/if}
+                {#if logOpen && selectedRun}
+                  {@render logPanel(selectedRun)}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+    {/each}
+
+    {#if runs.length > 0}
+      <section class="card stack" aria-label="Recent runs">
+        <h2>Recent runs</h2>
+        <div class="table-wrap">
+          <table class="cards">
+            <thead><tr><th>Job</th><th>Result</th><th>Took</th><th></th></tr></thead>
+            <tbody>
+              {#each runs as r (r.id)}
+                <tr>
+                  <td>
+                    <strong>{r.jobName || r.jobId}</strong>
+                    <div class="muted small">{whenWords(r.startedAt)}</div>
+                  </td>
+                  <td data-label="Result"><span class="badge state {runTone(r.status)}">{runWord(r.status)}</span></td>
+                  <td data-label="Took">{r.status === 'running' ? '…' : tookWords(r.durationMs)}</td>
+                  <td class="actions">
+                    <button
+                      class="btn sm"
+                      type="button"
+                      aria-expanded={recentLogId === r.id}
+                      onclick={() => (recentLogId = recentLogId === r.id ? '' : r.id)}
+                    >
+                      {recentLogId === r.id ? 'Hide log' : 'Show log'}
+                    </button>
                   </td>
                 </tr>
+                {#if recentLogId === r.id}
+                  <tr class="log-row"><td colspan="4"><RunLog run={r} /></td></tr>
+                {/if}
               {/each}
             </tbody>
           </table>
         </div>
-      {/if}
-    </div>
-
-    {#if editingJob}
-      <JobEditPanel
-        job={editingJob}
-        {shares}
-        {pools}
-        {remotes}
-        {repoSuggestions}
-        running={isJobRunning(editingJob)}
-        readOnly={isReadOnly}
-        onSaved={onJobSaved}
-        onClose={async () => { if (await confirmDiscard(['job-edit'])) editingJobId = ''; }}
-      />
+      </section>
     {/if}
-
-    {#if restoreJob && !isReadOnly}
-      <BackupRestore
-        job={restoreJob}
-        {shares}
-        onStarted={(run) => { restoreJobId = ''; viewLog(run); void load(true); }}
-        onClose={() => { restoreJobId = ''; }}
-      />
-    {/if}
-
-    {#if historyJob}
-      <JobRunHistory
-        job={historyJob}
-        {liveTick}
-        selectedRunId={selectedRun?.id ?? ''}
-        onViewLog={viewLog}
-        onClose={() => { historyJobId = ''; }}
-      />
-    {/if}
-
-    {#if selectedRun}
-      <div class="card stack" style="border-color: var(--accent);">
-        <div class="between">
-          <div class="row">
-            <h2 style="margin: 0;">Run Log — {selectedRun.jobName || selectedRun.jobId}</h2>
-            <span class="badge {selectedRun.status === 'ok' ? 'ok' : selectedRun.status === 'running' || selectedRun.status === 'canceled' ? 'warn' : 'bad'}">
-              {selectedRun.status}
-            </span>
-            <span class="muted" style="font-size: 12px;">
-              <code>{selectedRun.kind}</code> · {selectedRun.trigger} · {selectedRun.durationMs}ms
-            </span>
-          </div>
-          <div class="row">
-            {#if selectedRun.status === 'running' && !isReadOnly}
-              {@const activeJob = jobs.find((item) => item.id === selectedRun?.jobId)}
-              {#if activeJob}
-                <button class="btn warn sm" type="button" onclick={() => cancelJob(activeJob)}>Cancel Run</button>
-              {/if}
-            {/if}
-            <button class="btn sm" type="button" onclick={() => refreshSelectedLog(false)}>Refresh Log</button>
-            <button class="btn sm" type="button" onclick={() => { selectedRun = null; selectedLog = ''; }}>Close</button>
-          </div>
-        </div>
-        {#if selectedRun.status === 'running'}
-          <p class="muted" style="margin: 0;" role="status">Still running; the output below updates every few seconds.</p>
-        {/if}
-        <pre>{selectedLog || '(waiting for log output…)'}</pre>
-      </div>
-    {/if}
-
-    <div class={isReadOnly ? 'stack' : 'grid-2'}>
-      {#if !isReadOnly}
-      <form class="card stack" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job' }}>
-        <h2>New Scheduled Job</h2>
-        <label class="field">Name
-          <input
-            type="text"
-            bind:value={jName}
-            oninput={() => { jNameCustom = true; }}
-            required
-          />
-        </label>
-        <label class="field">Driver
-          <select bind:value={jKind} onchange={onKindChange}>
-            <option value="snap.create">ZFS / Btrfs Snapshot (snap.create)</option>
-            <option value="backup.restic">Restic Encrypted Backup (backup.restic)</option>
-            <option value="backup.verify">Backup Integrity &amp; Test Restore (backup.verify)</option>
-            <option value="backup.watch">Monitor External Backups (backup.watch)</option>
-            <option value="backup.pull.ssh">Pull Backup over SSH (rsync) (backup.pull.ssh)</option>
-            <option value="mirror.rclone">Cloud Mirror (mirror.rclone)</option>
-            <option value="repl.send">Snapshot Replication (repl.send)</option>
-            <option value="maint.snapraid.sync">SnapRAID Parity Sync (maint.snapraid.sync)</option>
-            <option value="maint.scrub">Pool Scrub (maint.scrub)</option>
-            <option value="recycle.prune">Recycle Bin Auto-Prune (recycle.prune)</option>
-          </select>
-        </label>
-
-        {#if jKind === 'maint.snapraid.sync'}
-          <div class="muted" style="font-size: 12.5px;">
-            {#if snapraidPools.length > 0}
-              Syncs detected SnapRAID array: <code>{snapraidPools.map((p) => p.name).join(', ')}</code>.
-            {:else}
-              Syncs the host's configured SnapRAID parity array (with delete-threshold safety guard).
-            {/if}
-          </div>
-        {:else if jKind === 'maint.scrub'}
-          {#if scrubbablePools.length > 0}
-            <label class="field">Detected Pool / Array
-              <select
-                value={jPoolChoice}
-                onchange={(e) => applyPoolChoice((e.currentTarget as HTMLSelectElement).value)}
-              >
-                {#each scrubbablePools as p}
-                  <option value={`${p.kind}::${p.name}`}>
-                    {p.name} ({p.kind.toUpperCase()}{p.mountpoint ? ` · ${p.mountpoint}` : ''})
-                  </option>
-                {/each}
-                <option value="__custom__">Other (specify manually)…</option>
-              </select>
-            </label>
-          {/if}
-          {#if scrubbablePools.length === 0 || jPoolChoice === '__custom__'}
-            <div class="grid-2">
-              <label class="field">Pool Kind
-                <select bind:value={jPoolKind}>
-                  <option value="zfs">ZFS</option>
-                  <option value="btrfs">Btrfs</option>
-                  <option value="mdadm">mdadm</option>
-                  <option value="snapraid">SnapRAID</option>
-                </select>
-              </label>
-              <label class="field">Pool / Array Name
-                <input type="text" bind:value={jPoolName} placeholder="tank" required />
-              </label>
-            </div>
-            {#if jPoolKind === 'btrfs'}
-              <label class="field">Mountpoint (for Btrfs scrub)
-                <input type="text" bind:value={jPoolMountpoint} placeholder="/mnt/pool" />
-              </label>
-            {/if}
-          {:else}
-            <div class="muted" style="font-size: 12px;">
-              Selected target: <code>{jPoolKind}</code> pool <code>{jPoolName}</code>{jPoolMountpoint ? ` at ${jPoolMountpoint}` : ''}.
-            </div>
-          {/if}
-        {:else if jKind === 'backup.verify' || jKind === 'backup.watch'}
-          <!-- Repository-level backup check/watch jobs do not target a single share -->
-        {:else}
-          <label class="field">{jKind === 'backup.pull.ssh' ? 'Destination Share' : 'Target Share'}
-            {#if shares.length === 0}
-              <input type="text" value="" placeholder="Create a share first" disabled />
-            {:else}
-              <select
-                bind:value={jShare}
-                onchange={() => { if (jKind === 'mirror.rclone') jDestPath = jShare; }}
-                required
-              >
-                {#each shares as sh}
-                  <option value={sh.name}>{sh.name} ({sh.path})</option>
-                {/each}
-              </select>
-            {/if}
-          </label>
-        {/if}
-
-        {#if jKind === 'snap.create'}
-          <div class="grid-2">
-            <label class="field">Snapshot Prefix<input type="text" bind:value={jSnapPrefix} placeholder="auto" /></label>
-            <label class="field">Keep Count<input type="number" bind:value={jSnapKeep} min="0" /></label>
-          </div>
-        {:else if jKind === 'recycle.prune'}
-          <label class="field">Delete Recycled Files Older Than (days)
-            <input type="number" bind:value={jPruneDays} min="1" required />
-          </label>
-        {:else if jKind === 'backup.restic'}
-          <div class="muted" style="font-size: 12px;">
-            Backups follow this share when its folder changes. Current folder: <code>{resolvedJobPath || 'select a share'}</code>
-          </div>
-          <label class="field">Restic Repository
-            <input type="text" bind:value={jBackupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
-          </label>
-          <label class="field">Repository Password (encrypted at rest)
-            <input type="password" bind:value={jBackupPassword} placeholder="restic repo password" />
-          </label>
-          <div class="grid-2">
-            <label class="field">Keep Daily<input type="number" bind:value={jKeepDaily} min="0" /></label>
-            <label class="field">Keep Weekly<input type="number" bind:value={jKeepWeekly} min="0" /></label>
-          </div>
-        {:else if jKind === 'backup.verify'}
-          <label class="field">Restic Repository
-            <input
-              type="text"
-              list="verify-repo-suggestions"
-              bind:value={jBackupRepo}
-              placeholder="s3:https://... or /mnt/backup-repo"
-              required
-            />
-            <datalist id="verify-repo-suggestions">
-              {#each repoSuggestions as item}
-                <option value={item.repo}>{item.jobNames.join(', ')}</option>
-              {/each}
-            </datalist>
-          </label>
-          <label class="field">Repository Password (optional if already saved for repo)
-            <input type="password" bind:value={jBackupPassword} placeholder="restic repo password" />
-          </label>
-          <div class="grid-2">
-            <label class="field">Read Data Subset (optional)
-              <input type="text" bind:value={jVerifyReadDataSubset} placeholder="e.g. 5% or 500M" />
-            </label>
-            {#if jVerifyRandomFile}
-              <label class="field">Max Sample File Size (MB)
-                <input type="number" bind:value={jVerifyMaxSampleMB} min="1" />
-              </label>
-            {/if}
-          </div>
-          <label class="check">
-            <input type="checkbox" bind:checked={jVerifyRandomFile} />
-            Test-restore a random file and verify SHA-256 checksum
-          </label>
-          <label class="field">Heartbeat / Ping URL (optional)
-            <input type="text" bind:value={jVerifyPingUrl} placeholder="https://hc-ping.com/..." />
-          </label>
-        {:else if jKind === 'backup.watch'}
-          <label class="field">Backup Tool
-            <select bind:value={jWatchTool}>
-              <option value="restic">Restic</option>
-              <option value="borg">BorgBackup</option>
-              <option value="kopia">Kopia</option>
-              <option value="pbs">Proxmox Backup Server (PBS)</option>
-            </select>
-          </label>
-          <label class="field">Repository URL / Path
-            <input type="text" bind:value={jWatchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
-          </label>
-          <div class="grid-2">
-            <label class="field">Max Backup Age (hours)
-              <input type="number" bind:value={jWatchMaxAgeHours} min="1" required />
-            </label>
-            <label class="field">Repository Secret / Passphrase (optional)
-              <input type="password" bind:value={jWatchSecret} placeholder="encrypted at rest" />
-            </label>
-          </div>
-        {:else if jKind === 'mirror.rclone'}
-          <label class="field">Cloud Remote
-            {#if remotes.length === 0}
-              <input type="text" value="" placeholder="Add a Cloud Remote first (Cloud Remotes tab)" disabled />
-            {:else}
-              <select bind:value={jRemoteName} required>
-                {#each remotes as r}
-                  <option value={r.name}>{r.name} ({r.provider})</option>
-                {/each}
-              </select>
-            {/if}
-          </label>
-          <div class="grid-2">
-            <label class="field">Destination Path on Remote
-              <input type="text" bind:value={jDestPath} placeholder={jShare || 'backups'} required />
-            </label>
-            <label class="field">Mode
-              <select bind:value={jMirrorMode}>
-                <option value="copy">Copy: never delete at the destination</option>
-                <option value="sync">Sync: also delete what is gone from the share</option>
-              </select>
-            </label>
-          </div>
-          {#if jMirrorMode === 'sync'}
-            <label class="field">Maximum deletions per run (0 prevents deletions)
-              <input type="number" bind:value={jMaxDelete} min="0" required />
-            </label>
-          {/if}
-          <label class="check"><input type="checkbox" bind:checked={jDryRun} /> Dry-run only (no remote writes)</label>
-        {:else if jKind === 'repl.send'}
-          <label class="field">Destination Dataset / Pool
-            <input type="text" bind:value={jReplTarget} placeholder="backup-pool/media" required />
-          </label>
-          <label class="field">Remote SSH Host (optional)
-            <input type="text" bind:value={jReplSshHost} placeholder="root@nas2.local" />
-          </label>
-          <label class="field">Snapshots to keep on the copy (to roll it back after a deletion reaches it)
-            <input type="number" bind:value={jReplKeepOnCopy} min="1" max="1000" required />
-          </label>
-        {:else if jKind === 'backup.pull.ssh'}
-          <div class="grid-2">
-            <label class="field">SSH Host
-              <input type="text" bind:value={jPullHost} placeholder="backup@nas.local" autocomplete="off" spellcheck="false" required />
-            </label>
-            <label class="field">SSH Port
-              <input type="number" bind:value={jPullPort} min="1" max="65535" required />
-            </label>
-          </div>
-          <label class="field">Remote Path
-            <input type="text" bind:value={jPullRemotePath} placeholder="/srv/data" spellcheck="false" required />
-          </label>
-          <label class="field">Folder inside Destination Share (optional)
-            <input type="text" bind:value={jPullSubdir} placeholder="nas-backup" spellcheck="false" />
-          </label>
-          <div class="muted" style="font-size: 12px;">
-            Pulled files land in <code>{pullDestPreview || 'select a share'}</code>.
-          </div>
-          <div class="grid-2">
-            <label class="field">Bandwidth Limit (KB/s, 0 = unlimited)
-              <input type="number" bind:value={jPullBwKbps} min="0" />
-            </label>
-            <label class="field">Exclude Patterns (one per line, optional)
-              <textarea rows="2" bind:value={jPullExcludes} placeholder={'*.tmp\n.cache/'} spellcheck="false"></textarea>
-            </label>
-          </div>
-          <label class="check">
-            <input type="checkbox" bind:checked={jPullDelete} />
-            Mirror deletions (remove destination files that were deleted on the remote)
-          </label>
-          <label class="field">SSH Private Key (optional, encrypted at rest)
-            <textarea
-              rows="3"
-              bind:value={jPullKey}
-              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-              autocomplete="off"
-              spellcheck="false"
-            ></textarea>
-          </label>
-          <div class="stack pull-ssh-tools">
-            <div class="row">
-              <button type="button" class="btn sm" onclick={scanPullHostKey} disabled={pullScanning}>
-                {pullScanning ? 'Scanning…' : 'Scan Host Key'}
-              </button>
-              <button type="button" class="btn sm" onclick={testPullConnection} disabled={pullTesting}>
-                {pullTesting ? 'Testing…' : 'Test SSH Connection'}
-              </button>
-            </div>
-            {#if pullScanTarget === pullTarget}
-              {#if pullScanErr}
-                <div class="notice bad">{pullScanErr}</div>
-              {:else if pullScanKeys.length > 0}
-                <div class="muted" style="font-size: 12px;">
-                  Compare with the server's own fingerprints (<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>) before trusting.
-                </div>
-                {#each pullScanKeys as key (key.keyType + key.fingerprint)}
-                  <div class="between hostkey-row">
-                    <div>
-                      <code>{key.keyType}</code>
-                      <div class="hostkey-fp">{key.fingerprint}</div>
-                    </div>
-                    {#if key.trusted}
-                      <span class="badge ok">Trusted</span>
-                    {:else}
-                      <button
-                        type="button"
-                        class="btn sm primary"
-                        onclick={() => trustPullHostKey(key)}
-                        disabled={pullTrusting !== ''}
-                      >
-                        {pullTrusting === key.fingerprint ? 'Trusting…' : 'Trust Host Key'}
-                      </button>
-                    {/if}
-                  </div>
-                {/each}
-              {/if}
-            {/if}
-            {#if pullTestTarget === pullTestKey}
-              {#if pullTestErr}
-                <div class="notice bad">{pullTestErr}</div>
-              {:else if pullTestResult}
-                <div class="notice {pullTestResult.ok ? 'ok' : 'bad'}">
-                  {pullTestResult.ok ? 'Connected' : 'Failed'} ({pullTestResult.latencyMs} ms): {pullTestResult.detail}
-                  {#if !pullTestResult.ok && /host key/i.test(pullTestResult.detail)}
-                    <div style="font-size: 12px;">Scan and trust the host key above, then test again.</div>
-                  {/if}
-                </div>
-              {/if}
-            {/if}
-          </div>
-        {/if}
-
-        <label class="field">Schedule (leave blank for manual-only)
-          <input type="text" bind:value={jSchedule} placeholder="0 2 * * * (Daily at 02:00)" />
-        </label>
-        <div><button class="btn primary" type="submit">Create Job</button></div>
-      </form>
-      {/if}
-
-      <div class="card">
-        <h2>Recent Runs</h2>
-        {#if runs.length === 0}
-          <p class="muted" style="margin: 0;">No job runs recorded yet.</p>
-        {:else}
-          <div class="table-wrap">
-            <table class="cards">
-              <thead><tr><th>Job</th><th>Status</th><th>Duration</th><th></th></tr></thead>
-              <tbody>
-                {#each runs as r}
-                  <tr>
-                    <td>
-                      <strong>{r.jobName || r.jobId}</strong>
-                      <div class="muted" style="font-size: 11.5px;">{r.startedAt.slice(0, 19).replace('T', ' ')}</div>
-                    </td>
-                    <td data-label="Status"><span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' || r.status === 'canceled' ? 'warn' : 'bad'}">{r.status}</span></td>
-                    <td data-label="Duration">{r.durationMs}ms</td>
-                    <td class="actions">
-                      <button class="btn sm" onclick={() => viewLog(r)}>
-                        {selectedRun?.id === r.id ? 'Viewing' : 'Log'}
-                      </button>
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
-      </div>
-    </div>
   </div>
 {:else if subtab === 'snapshots'}
   <div class="stack">
-    {#if browseSnap}
-      <div class="card stack" style="border-color: var(--accent);">
+    {#if snapFormOpen && !isReadOnly}
+      <form class="card stack panel" onsubmit={takeSnap} use:trackDirty={{ id: 'snapshot-create', label: 'the new snapshot', onDiscard: () => { snapFormOpen = false; } }}>
         <div class="between">
-          <div>
-            <h2 style="margin: 0 0 2px;">Snapshot File Browser — <code>{selectedShare}@{browseSnap}</code></h2>
-            <div class="muted" style="font-size: 12px;">
-              Browse read-only snapshot files and restore individual items side-by-side without overwriting live data.
-            </div>
-          </div>
-          <div class="row">
-            <button class="btn sm" type="button" onclick={() => loadSnapFiles(browseSnap, browsePath)} disabled={browseLoading}>Refresh</button>
-            <button class="btn sm" type="button" onclick={() => { browseSnap = ''; browsePath = ''; browseFiles = []; browseErr = ''; snapRestoreResult = ''; }}>Close</button>
-          </div>
+          <h2>Take a snapshot</h2>
+          <button class="btn sm" type="button" onclick={closeSnapForm}>Close</button>
         </div>
-
-        <div class="between">
-          <div class="row" style="gap: 6px; font-size: 13px;">
-            <button
-              type="button"
-              class="chip-btn {browsePath === '' ? 'active' : ''}"
-              onclick={() => loadSnapFiles(browseSnap, '')}
-              disabled={browseLoading}
-            >
-              /
-            </button>
-            {#each browseBreadcrumbs as crumb, idx}
-              <span class="muted">/</span>
-              <button
-                type="button"
-                class="chip-btn {idx === browseBreadcrumbs.length - 1 ? 'active' : ''}"
-                onclick={() => loadSnapFiles(browseSnap, crumb.path)}
-                disabled={browseLoading}
-              >
-                {crumb.label}
-              </button>
-            {/each}
-            {#if browsePath}
-              <button class="btn sm" type="button" onclick={browseUp} disabled={browseLoading}>Up</button>
-            {/if}
-          </div>
-
-          {#if !isReadOnly}
-          <label class="row" style="font-size: 12.5px;">
-            <span class="muted">Restore folder:</span>
-            <input
-              type="text"
-              style="width: 220px;"
-              list="snap-restore-dest-suggestions"
-              bind:value={snapRestoreDest}
-              placeholder="Default side-by-side folder"
-              disabled={!!snapRestoringPath}
-            />
-            <datalist id="snap-restore-dest-suggestions">
-              {#each shares as sh}
-                <option value={sh.path}>{sh.name}</option>
-              {/each}
-            </datalist>
-          </label>
-          {/if}
-        </div>
-
-        {#if browseErr}<div class="notice bad" style="margin: 0;">{browseErr}</div>{/if}
-        {#if snapRestoreResult}<div class="notice ok" style="margin: 0;">{snapRestoreResult}</div>{/if}
-
-        {#if browseLoading}
-          <p class="muted" style="margin: 0;" role="status">Loading snapshot directory…</p>
-        {:else if browseFiles.length === 0}
-          <p class="muted" style="margin: 0;">Directory is empty.</p>
-        {:else}
-          <div class="table-wrap">
-            <table class="cards">
-              <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Modified</th><th></th></tr></thead>
-              <tbody>
-                {#each browseFiles as f}
-                  <tr>
-                    <td>
-                      {#if f.isDir}
-                        <button
-                          type="button"
-                          class="btn sm"
-                          onclick={() => loadSnapFiles(browseSnap, f.path)}
-                        >
-                          {f.name}/
-                        </button>
-                      {:else}
-                        <strong>{f.name}</strong>
-                      {/if}
-                    </td>
-                    <td data-label="Type"><span class="badge">{f.isDir ? 'dir' : 'file'}</span></td>
-                    <td data-label="Size">{f.isDir ? '—' : fmtBytes(f.sizeBytes)}</td>
-                    <td data-label="Modified" class="muted" style="font-size: 12px;">
-                      {f.modTime ? f.modTime.slice(0, 19).replace('T', ' ') : '—'}
-                    </td>
-                    <td class="row actions">
-                      {#if f.isDir}
-                        <button class="btn sm" type="button" onclick={() => loadSnapFiles(browseSnap, f.path)}>Open</button>
-                      {/if}
-                      {#if !isReadOnly}
-                        <button
-                          class="btn primary sm"
-                          type="button"
-                          disabled={!!snapRestoringPath}
-                          onclick={() => restoreFromSnapshot(f)}
-                        >
-                          {snapRestoringPath === f.path ? 'Restoring…' : 'Restore File'}
-                        </button>
-                      {/if}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
-      </div>
-    {/if}
-
-    <div class={isReadOnly ? 'stack' : 'grid-2'}>
-      <div class="card">
-        <div class="between" style="margin-bottom: 10px;">
-          <h2 style="margin: 0;">Share Snapshots</h2>
-          <select style="width: 170px;" bind:value={selectedShare} onchange={() => loadSnaps(true)}>
+        <label class="field narrow-wide">Share
+          <select bind:value={snapShare} required>
             {#each shares as sh}<option value={sh.name}>{sh.name}</option>{/each}
           </select>
+        </label>
+        <details class="reveal">
+          <summary>Name, {newSnapName}</summary>
+          <label class="field">Snapshot name<input type="text" bind:value={newSnapName} required /></label>
+        </details>
+        <div class="row">
+          <button class="btn primary" type="submit" disabled={!snapShare}>Take snapshot</button>
+          <button class="btn" type="button" onclick={closeSnapForm}>Cancel</button>
         </div>
-        {#if snaps.length === 0}
-          <p class="muted" style="margin: 0;">No snapshots found for {selectedShare || 'selected share'}.</p>
-        {:else}
-          <div class="table-wrap"><table class="cards">
-            <thead><tr><th>Name</th><th>Backend</th><th>Used</th><th></th></tr></thead>
-            <tbody>
-              {#each snaps as sn}
-                <tr>
-                  <td><strong>{sn.name}</strong><div class="muted" style="font-size:12px;">{sn.createdAt.slice(0, 19).replace('T', ' ')}</div></td>
-                  <td data-label="Backend"><code>{sn.backend}</code></td>
-                  <td data-label="Used">{fmtBytes(sn.usedBytes)}</td>
-                  <td class="row actions">
-                    <button class="btn sm" onclick={() => openSnapshotBrowser(sn.name)}>
-                      {browseSnap === sn.name ? 'Browsing' : 'Browse Files'}
-                    </button>
-                    {#if !isReadOnly}
-                      <button class="btn danger sm" onclick={() => deleteSnap(sn.name)}>Delete</button>
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table></div>
+      </form>
+    {/if}
+
+    {#if shares.length === 0}
+      <div class="card empty">
+        <strong>No shares yet</strong>
+        <span class="muted">Snapshots are taken of shares. Create a share first.</span>
+      </div>
+    {:else if snapCount === 0}
+      <div class="card empty">
+        <strong>No snapshots yet</strong>
+        <span class="muted">A snapshot keeps today's version of a share, so you can get files back later.</span>
+        {#if !isReadOnly && !snapFormOpen}
+          <button class="btn primary" type="button" onclick={() => (snapFormOpen = true)}>Take a snapshot</button>
         {/if}
       </div>
-      {#if !isReadOnly}
-      <form class="card stack" onsubmit={takeSnap} use:trackDirty={{ id: 'snapshot-create', label: 'the new snapshot' }}>
-        <h2>Take Snapshot Now</h2>
-        <label class="field">Share<input type="text" value={selectedShare} disabled /></label>
-        <label class="field">Snapshot Name<input type="text" bind:value={newSnapName} required /></label>
-        <div><button class="btn primary" type="submit" disabled={!selectedShare}>Take Snapshot</button></div>
-      </form>
-      {/if}
-    </div>
+    {:else}
+      {#each shares as sh (sh.name)}
+        {@const list = snapsByShare[sh.name] ?? []}
+        <section class="stack group" aria-label={`Snapshots of ${sh.name}`}>
+          <div class="between">
+            <h2>{sh.name}</h2>
+            {#if list.length === 0}<span class="muted small">None yet</span>{/if}
+          </div>
+
+          {#if browseShare === sh.name && browseSnap}
+            {@const browsing = list.find((x) => x.name === browseSnap)}
+            <section class="card stack panel" aria-label="Files in the snapshot">
+              <div class="between">
+                <h2>Files from {browsing ? whenWords(browsing.createdAt) : browseSnap}</h2>
+                <div class="row">
+                  <button class="btn sm" type="button" onclick={() => loadSnapFiles(browseSnap, browsePath)} disabled={browseLoading}>Refresh</button>
+                  <button class="btn sm" type="button" onclick={closeBrowser}>Close</button>
+                </div>
+              </div>
+
+              <nav class="row crumbs" aria-label="Folder in the snapshot">
+                <button
+                  type="button"
+                  class="chip-btn {browsePath === '' ? 'active' : ''}"
+                  onclick={() => loadSnapFiles(browseSnap, '')}
+                  disabled={browseLoading}
+                >
+                  {sh.name}
+                </button>
+                {#each browseBreadcrumbs as crumb, idx}
+                  <span class="muted">/</span>
+                  <button
+                    type="button"
+                    class="chip-btn {idx === browseBreadcrumbs.length - 1 ? 'active' : ''}"
+                    onclick={() => loadSnapFiles(browseSnap, crumb.path)}
+                    disabled={browseLoading}
+                  >
+                    {crumb.label}
+                  </button>
+                {/each}
+                {#if browsePath}
+                  <button class="btn sm" type="button" onclick={browseUp} disabled={browseLoading}>Up</button>
+                {/if}
+              </nav>
+
+              {#if !isReadOnly}
+                <label class="field">Restore into
+                  <input
+                    type="text"
+                    list="snap-restore-dest-suggestions"
+                    bind:value={snapRestoreDest}
+                    placeholder="A new folder beside the original"
+                    disabled={!!snapRestoringPath}
+                  />
+                  <datalist id="snap-restore-dest-suggestions">
+                    {#each shares as s2}
+                      <option value={s2.path}>{s2.name}</option>
+                    {/each}
+                  </datalist>
+                </label>
+              {/if}
+
+              {#if browseErr}<div class="notice bad">{browseErr}</div>{/if}
+              {#if snapRestoreResult}<div class="notice ok">{snapRestoreResult}</div>{/if}
+
+              {#if browseLoading}
+                <p class="muted" role="status">Loading…</p>
+              {:else if browseFiles.length === 0}
+                <p class="muted">This folder is empty.</p>
+              {:else}
+                <div class="table-wrap">
+                  <table class="cards">
+                    <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+                    <tbody>
+                      {#each browseFiles as f}
+                        <tr>
+                          <td>
+                            {#if f.isDir}
+                              <button type="button" class="btn sm" onclick={() => loadSnapFiles(browseSnap, f.path)}>{f.name}/</button>
+                            {:else}
+                              <strong class="name">{f.name}</strong>
+                            {/if}
+                          </td>
+                          <td data-label="Size">{f.isDir ? '—' : fmtBytes(f.sizeBytes)}</td>
+                          <td data-label="Modified" class="muted small">{f.modTime ? whenWords(f.modTime) : '—'}</td>
+                          <td class="actions">
+                            {#if !isReadOnly}
+                              <button
+                                class="btn primary sm"
+                                type="button"
+                                disabled={!!snapRestoringPath}
+                                onclick={() => restoreFromSnapshot(f)}
+                              >
+                                {snapRestoringPath === f.path ? 'Restoring…' : 'Restore'}
+                              </button>
+                            {/if}
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+            </section>
+          {/if}
+
+          {#if list.length > 0}
+            <ul class="cards-grid">
+              {#each list as sn (sn.name)}
+                <li class="card" data-snapshot={sn.name}>
+                  <div class="card-top">
+                    <div class="title-block">
+                      <span class="card-title">{whenWords(sn.createdAt)}</span>
+                      <span class="muted small">{ago(sn.createdAt, now)}</span>
+                    </div>
+                    <span class="pills"><span class="badge">Uses {fmtBytes(sn.usedBytes)}</span></span>
+                  </div>
+                  <details class="reveal">
+                    <summary>Details</summary>
+                    <ul class="facts small muted">
+                      <li>Name <code>{sn.name}</code></li>
+                      <li>Kept by <code>{sn.backend}</code></li>
+                    </ul>
+                  </details>
+                  <div class="card-acts">
+                    <button class="btn primary" type="button" onclick={() => openSnapshotBrowser(sh.name, sn.name)}>Browse files</button>
+                    {#if !isReadOnly}
+                      <MoreMenu
+                        actions={[{ id: 'delete', label: 'Delete', hint: 'This earlier version is gone', danger: true }]}
+                        onPick={() => deleteSnap(sh.name, sn.name)}
+                      />
+                    {/if}
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/each}
+    {/if}
   </div>
 {:else if subtab === 'cloud'}
-  <div class={isReadOnly ? 'stack' : 'grid-2'}>
-    <div class="card">
-      <h2>rclone Cloud Remotes</h2>
-      {#if remotes.length === 0}
-        <p class="muted" style="margin: 0;">No cloud remotes configured yet.</p>
-      {:else}
-        <div class="table-wrap"><table class="cards">
-          <thead><tr><th>Name</th><th>Provider</th><th>Credentials</th><th></th></tr></thead>
-          <tbody>
-            {#each remotes as r}
-              <tr>
-                <td><strong>{r.name}</strong><div class="muted" style="font-size:12px;">{r.endpoint || r.bucket || ''}</div></td>
-                <td data-label="Provider"><code>{r.provider}</code></td>
-                <td data-label="Credentials"><span class="badge {r.hasSecret ? 'ok' : ''}">{r.hasSecret ? 'Stored' : 'None'}</span></td>
-                <td class="actions">
-                  {#if !isReadOnly}
-                    <button class="btn danger sm" onclick={() => deleteRemote(r.name)}>Delete</button>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table></div>
-      {/if}
-    </div>
+  <div class="stack">
+    {#if remotes.length === 0}
+      <div class="card empty">
+        <strong>No cloud storage yet</strong>
+        <span class="muted">Add an account below to copy shares to the cloud.</span>
+      </div>
+    {:else}
+      <ul class="cards-grid">
+        {#each remotes as r (r.name)}
+          {@const users = remoteUsers(r.name)}
+          <li class="card" data-remote={r.name}>
+            <div class="card-top">
+              <span class="card-title">{r.name}</span>
+              <span class="pills">
+                <span class="badge">{providerWords(r.provider)}</span>
+                <span class="badge state {r.hasSecret ? 'on' : 'hold'}">{r.hasSecret ? 'Key saved' : 'No key'}</span>
+              </span>
+            </div>
+            {#if r.endpoint || r.bucket}
+              <div class="well">
+                <span class="well-name">Address</span>
+                <span class="path">{r.endpoint || r.bucket}</span>
+              </div>
+            {/if}
+            <p class="muted small line">{users.length > 0 ? `Used by ${users.join(', ')}` : 'No job copies here yet'}</p>
+            {#if !isReadOnly}
+              <div class="card-acts">
+                <MoreMenu
+                  actions={[{ id: 'delete', label: 'Delete', hint: 'Jobs that use it stop working', danger: true }]}
+                  onPick={() => deleteRemote(r.name)}
+                />
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
     {#if !isReadOnly}
-    <form class="card stack" onsubmit={saveRemote} use:trackDirty={{ id: 'cloud-remote', label: 'the new cloud remote' }}>
-      <h2>Add Cloud Remote (No SSH Needed)</h2>
-      <label class="field">Remote Name<input type="text" bind:value={crName} required /></label>
-      <label class="field">Provider
-        <select bind:value={crProvider}>
-          <option value="b2">Backblaze B2</option>
-          <option value="s3">S3 / R2 / MinIO</option>
-          <option value="sftp">SFTP</option>
-          <option value="webdav">WebDAV</option>
-        </select>
-      </label>
-      <label class="field">Endpoint (optional)<input type="text" bind:value={crEndpoint} placeholder="https://s3.us-east-1.amazonaws.com" /></label>
-      <label class="field">Access Secret / Key<input type="password" bind:value={crSecret} /></label>
-      <div><button class="btn primary" type="submit">Save Remote</button></div>
-    </form>
+      <form class="card stack" onsubmit={saveRemote} use:trackDirty={{ id: 'cloud-remote', label: 'the new cloud remote' }}>
+        <h2>Add cloud storage</h2>
+        <div>
+          <span class="field-title">Provider</span>
+          <div class="choices short">
+            {#each PROVIDERS as p (p.value)}
+              <label class="choice" class:picked={crProvider === p.value}>
+                <input type="radio" name="cloud-provider" value={p.value} bind:group={crProvider} />
+                <span>{p.label}</span>
+              </label>
+            {/each}
+          </div>
+        </div>
+        <div class="grid-2">
+          <label class="field">Name<input type="text" bind:value={crName} required /></label>
+          <label class="field">Access key or password<input type="password" bind:value={crSecret} autocomplete="new-password" /></label>
+        </div>
+        <label class="field">Address (optional)<input type="text" bind:value={crEndpoint} placeholder="https://s3.us-east-1.amazonaws.com" /></label>
+        <div><button class="btn primary" type="submit">Save</button></div>
+      </form>
     {/if}
   </div>
 {/if}
 
 <style>
-  .btn.warn {
-    background: color-mix(in srgb, var(--warn) 18%, transparent);
-    border-color: var(--warn);
-    color: var(--warn);
-  }
-  .warn-notice {
-    border-color: var(--warn);
-    color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
-  }
-  .job-actions {
-    justify-content: flex-end;
-    gap: 6px;
-  }
-  @media (max-width: 960px) {
-    .job-actions {
-      justify-content: flex-start;
-    }
-  }
-  .pull-ssh-tools {
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px dashed var(--border);
-    border-radius: 8px;
-  }
-  .pull-ssh-tools .notice {
-    margin: 0;
-  }
-  .hostkey-row {
-    padding: 6px 0;
-    border-top: 1px solid var(--border);
-  }
-  .hostkey-fp {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-    word-break: break-all;
-  }
+  .head { margin-bottom: 12px; align-items: center; }
+  .head h1 { margin: 0; }
+  .head-acts { display: flex; gap: 8px; align-items: center; }
+  h2 { margin: 0; }
+  h3 { margin: 0; font-size: 14px; }
+  p { margin: 0; }
+  .notice { margin: 0 0 14px; }
+  .stack .notice { margin: 0; }
+  .line { overflow-wrap: anywhere; }
+  .pills .badge { white-space: nowrap; }
+  .title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  /* Short labels: two to a row on a phone. */
+  .choices.short { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+  .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .group { gap: 10px; }
+  .fields { gap: 12px; }
+  .sub { gap: 10px; }
+  .narrow { max-width: 300px; }
+  .narrow-wide { max-width: 420px; }
+  /* A job card with its editor, history, restore or log open takes the full row. */
+  .cards-grid > .card.open { grid-column: 1 / -1; }
+  .log-head { gap: 8px; }
+  .log-row td { padding-top: 0; }
+  .crumbs { gap: 6px; font-size: 13px; }
+  .name { word-break: break-all; }
+  .hostkey-row { padding: 6px 0; border-top: 1px solid var(--border); }
+  .hostkey-fp { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  .facts code { overflow-wrap: anywhere; }
 </style>

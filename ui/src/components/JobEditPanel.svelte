@@ -3,6 +3,7 @@
   import { api, apiErr } from '../lib/client';
   import { clearDirty, trackDirty } from '../lib/dirty.svelte';
   import { sshHostError, type ResticRepoSuggestion } from '../lib/helpers';
+  import { SCHEDULE_CHOICES, scheduleChoice, scheduleFor } from '../lib/protection';
   import {
     buildJobUpdatePayload,
     jobRepoInfo,
@@ -52,6 +53,7 @@
   let loadedJobId = $state('');
   let draft = $state<JobEditorState>(untrack(() => jobToEditorState(job, shares, pools)));
   let saving = $state(false);
+  let schedPick = $state(untrack(() => scheduleChoice(job.schedule || '')));
   let formErr = $state('');
 
   // Schedule preview state
@@ -108,15 +110,17 @@
 
   let secretLabel = $derived(
     draft.kind === 'backup.pull.ssh'
-      ? 'SSH Private Key'
+      ? 'SSH private key'
       : draft.kind === 'backup.watch'
-        ? 'Repository Secret / Passphrase'
-        : 'Repository Password',
+        ? 'Repository password'
+        : 'Backup password',
   );
+  let secretStored = $derived(draft.hasStoredSecret || credPasswordSet);
 
   function resetForJob(nextJob: Job) {
     draft = jobToEditorState(nextJob, shares, pools);
     loadedJobId = nextJob.id;
+    schedPick = scheduleChoice(nextJob.schedule || '');
     formErr = '';
     schedPreview = null;
     credBackend = '';
@@ -170,6 +174,13 @@
     schedTimer = setTimeout(() => {
       void fetchSchedulePreview(val);
     }, 320);
+  }
+
+  function pickSchedule(value: string) {
+    schedPick = value;
+    if (value === 'custom') return;
+    draft.schedule = scheduleFor(value, draft.schedule);
+    void fetchSchedulePreview(draft.schedule);
   }
 
   async function loadRepoCredentials(tool: 'restic' | 'borg' | 'kopia' | 'pbs', repo: string) {
@@ -241,7 +252,7 @@
     const ok = await confirmAction({
       title: `Trust ${key.keyType} host key?`,
       message: `Pin ${key.fingerprint} for ${pullTarget}. Only continue if it matches the fingerprint shown on the server itself (ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub).`,
-      confirmLabel: 'Trust Host Key',
+      confirmLabel: 'Trust this key',
     });
     if (!ok) return;
     pullTrusting = key.fingerprint;
@@ -317,139 +328,119 @@
   }
 </script>
 
-<div class="card stack job-edit-card">
+<section class="inset stack" aria-label={readOnly ? `Settings of ${job.name}` : `Edit ${job.name}`}>
   <div class="between">
-    <div class="row">
-      <h2 style="margin: 0;">
-        {readOnly ? `Inspect Job — ${job.name}` : `Edit Job — ${job.name}`}
-      </h2>
-      <span class="badge"><code>{job.kind}</code></span>
-      <span class="muted" style="font-size: 12px;">ID: <code>{job.id}</code></span>
-    </div>
+    <h3>{readOnly ? 'Settings' : 'Change this job'}</h3>
     <button class="btn sm" type="button" onclick={onClose}>Close</button>
   </div>
 
-  {#if readOnly}
-    <div class="notice" style="margin: 0;">
-      Read-only viewer: you can inspect this job's settings and schedule preview, but changes cannot be saved.
-    </div>
-  {/if}
-
   {#if running && !readOnly}
-    <div class="notice warn-box" style="margin: 0;">
-      This job is currently running. Name, schedule, and pause state can be updated now; changes to job settings or secrets are blocked until the run finishes.
-    </div>
-  {/if}
-
-  {#if formErr}
-    <div class="notice bad" style="margin: 0;">{formErr}</div>
+    <div class="notice warn-box">Running now. Until it finishes you can only change the name, the schedule and pausing.</div>
   {/if}
 
   <form class="stack" onsubmit={submitEdit} use:trackDirty={{ id: 'job-edit', label: 'the job editor' }}>
     <fieldset class="edit-fieldset stack" disabled={readOnly || saving}>
-      <div class="grid-2">
-        <label class="field">Name
-          <input type="text" bind:value={draft.name} required />
-        </label>
-        <label class="field">
-          <span>
-            Schedule (leave blank for manual-only)
-          </span>
+      <label class="field">Name
+        <input type="text" bind:value={draft.name} required />
+      </label>
+
+      <div>
+        <span class="field-title">When</span>
+        <div class="choices short">
+          {#each SCHEDULE_CHOICES as c (c.value)}
+            <label class="choice" class:picked={schedPick === c.value}>
+              <input type="radio" name={`edit-schedule-${job.id}`} checked={schedPick === c.value} onchange={() => pickSchedule(c.value)} />
+              <span>{c.label}</span>
+            </label>
+          {/each}
+        </div>
+      </div>
+      {#if schedPick === 'custom'}
+        <label class="field">Schedule (cron, empty runs it only by hand)
           <input
             type="text"
             bind:value={draft.schedule}
             oninput={onScheduleInput}
-            placeholder="0 2 * * * (Daily at 02:00)"
+            placeholder="30 2 * * *"
+            spellcheck="false"
           />
         </label>
-      </div>
-
+      {/if}
       {#if draft.schedule.trim()}
-        <div class="sched-preview">
+        <div class="sched-preview small">
           {#if schedLoading}
-            <span class="muted">Checking schedule…</span>
+            <span class="muted">Checking…</span>
           {:else if schedPreview && !schedPreview.valid}
-            <span class="bad-text">Invalid schedule: {schedPreview.error}</span>
+            <span class="bad-text">Not a valid schedule: {schedPreview.error}</span>
           {:else if schedPreview && (schedPreview.next?.length ?? 0) > 0}
-            <span class="muted">Next runs ({schedPreview.timeZone}):</span>
+            <span class="muted">Next ({schedPreview.timeZone}):</span>
             {#each schedPreview.next ?? [] as nextIso}
-              <code>{formatRunTime(nextIso)}</code>
+              <span>{formatRunTime(nextIso)}</span>
             {/each}
           {/if}
         </div>
       {/if}
 
-      <label class="check">
+      <label class="tick">
         <input type="checkbox" bind:checked={draft.enabled} />
-        Schedule enabled (uncheck to pause scheduled runs)
+        <span>Run on schedule (off pauses it)</span>
       </label>
 
-      <!-- Driver-specific typed settings -->
       {#if draft.kind === 'snap.create'}
-        <div class="notice" style="margin: 0; font-size: 12.5px;">
-          Target share (<code>{draft.shareName}</code>) and prefix (<code>{draft.snapPrefix}</code>) are locked on existing snapshot jobs so Diskyard keeps owning and pruning the snapshots it created.
+        <div class="well">
+          <span class="well-name">Share, cannot change</span>
+          <span>{draft.shareName}, names start with “{draft.snapPrefix}”</span>
         </div>
-        <div class="grid-2">
-          <label class="field">Target Share (immutable)
-            <input type="text" value={draft.shareName} disabled />
-          </label>
-          <label class="field">Snapshot Prefix (immutable)
-            <input type="text" value={draft.snapPrefix} disabled />
-          </label>
-        </div>
-        <label class="field">Keep Count
+        <label class="field narrow">Snapshots to keep
           <input type="number" bind:value={draft.snapKeepCount} min="0" required />
         </label>
 
       {:else if draft.kind === 'recycle.prune'}
         <div class="grid-2">
-          <label class="field">Target Share
+          <label class="field">Share
             {#if shares.length > 0}
               <select bind:value={draft.shareName} required>
                 {#if draft.shareName && !shares.some((s) => s.name === draft.shareName)}
                   <option value={draft.shareName}>{draft.shareName} (current)</option>
                 {/if}
                 {#each shares as sh}
-                  <option value={sh.name}>{sh.name} ({sh.path})</option>
+                  <option value={sh.name}>{sh.name}</option>
                 {/each}
               </select>
             {:else}
               <input type="text" bind:value={draft.shareName} required />
             {/if}
           </label>
-          <label class="field">Delete Recycled Files Older Than (days)
+          <label class="field">Delete files deleted more than (days) ago
             <input type="number" bind:value={draft.pruneOlderThanDays} min="1" required />
           </label>
         </div>
 
       {:else if draft.kind === 'maint.snapraid.sync'}
-        <div class="muted" style="font-size: 12.5px;">
-          {#if snapraidPools.length > 0}
-            Syncs detected SnapRAID array: <code>{snapraidPools.map((p) => p.name).join(', ')}</code>.
-          {:else}
-            Syncs the host's configured SnapRAID parity array (with delete-threshold safety guard).
-          {/if}
-        </div>
+        <p class="muted small">
+          Updates the SnapRAID parity{snapraidPools.length > 0 ? ` of ${snapraidPools.map((p) => p.name).join(', ')}` : ''}.
+        </p>
 
       {:else if draft.kind === 'maint.scrub'}
-        {#if scrubbablePools.length > 0}
-          <label class="field">Detected Pool / Array
-            <select
-              value={draft.poolChoice}
-              onchange={(e) => applyPoolChoice((e.currentTarget as HTMLSelectElement).value)}
-            >
-              {#each scrubbablePools as p}
-                <option value={`${p.kind}::${p.name}`}>
-                  {p.name} ({p.kind.toUpperCase()}{p.mountpoint ? ` · ${p.mountpoint}` : ''})
-                </option>
-              {/each}
-              <option value="__custom__">Other (specify manually)…</option>
-            </select>
-          </label>
-        {/if}
+        <div>
+          <span class="field-title">Pool</span>
+          <div class="choices">
+            {#each scrubbablePools as p (p.kind + p.name)}
+              {@const v = `${p.kind}::${p.name}`}
+              <label class="choice" class:picked={draft.poolChoice === v}>
+                <input type="radio" name={`edit-pool-${job.id}`} checked={draft.poolChoice === v} onchange={() => applyPoolChoice(v)} />
+                <span class="choice-text"><span>{p.name}</span><span class="muted small">{p.kind.toUpperCase()}{p.mountpoint ? `, ${p.mountpoint}` : ''}</span></span>
+              </label>
+            {/each}
+            <label class="choice" class:picked={scrubbablePools.length === 0 || draft.poolChoice === '__custom__'}>
+              <input type="radio" name={`edit-pool-${job.id}`} checked={scrubbablePools.length === 0 || draft.poolChoice === '__custom__'} onchange={() => applyPoolChoice('__custom__')} />
+              <span>Another pool</span>
+            </label>
+          </div>
+        </div>
         {#if scrubbablePools.length === 0 || draft.poolChoice === '__custom__'}
           <div class="grid-2">
-            <label class="field">Pool Kind
+            <label class="field">Pool type
               <select bind:value={draft.poolKind}>
                 <option value="zfs">ZFS</option>
                 <option value="btrfs">Btrfs</option>
@@ -457,204 +448,190 @@
                 <option value="snapraid">SnapRAID</option>
               </select>
             </label>
-            <label class="field">Pool / Array Name
+            <label class="field">Pool name
               <input type="text" bind:value={draft.poolName} placeholder="tank" required />
             </label>
           </div>
           {#if draft.poolKind === 'btrfs'}
-            <label class="field">Mountpoint (for Btrfs scrub)
+            <label class="field">Folder it is mounted on
               <input type="text" bind:value={draft.poolMountpoint} placeholder="/mnt/pool" />
             </label>
           {/if}
-        {:else}
-          <div class="muted" style="font-size: 12px;">
-            Selected target: <code>{draft.poolKind}</code> pool <code>{draft.poolName}</code>{draft.poolMountpoint ? ` at ${draft.poolMountpoint}` : ''}.
-          </div>
         {/if}
 
       {:else if draft.kind === 'backup.restic'}
-        <div class="field-group">
-          <div class="between">
-            <span class="field-caption">
-              Backup Source
-            </span>
-            <div class="row" style="gap: 6px;">
-              <button
-                type="button"
-                class="chip-btn {draft.backupSourceMode === 'share' ? 'active' : ''}"
-                onclick={() => { draft.backupSourceMode = 'share'; }}
-              >
-                Follow Share
-              </button>
-              <button
-                type="button"
-                class="chip-btn {draft.backupSourceMode === 'paths' ? 'active' : ''}"
-                onclick={() => { draft.backupSourceMode = 'paths'; }}
-              >
-                Fixed Paths
-              </button>
-            </div>
+        <div>
+          <span class="field-title">What to back up</span>
+          <div class="choices">
+            <label class="choice" class:picked={draft.backupSourceMode === 'share'}>
+              <input type="radio" name={`edit-source-${job.id}`} checked={draft.backupSourceMode === 'share'} onchange={() => { draft.backupSourceMode = 'share'; }} />
+              <span class="choice-text"><span>A share</span><span class="muted small">Follows it if its folder moves</span></span>
+            </label>
+            <label class="choice" class:picked={draft.backupSourceMode === 'paths'}>
+              <input type="radio" name={`edit-source-${job.id}`} checked={draft.backupSourceMode === 'paths'} onchange={() => { draft.backupSourceMode = 'paths'; }} />
+              <span class="choice-text"><span>Fixed folders</span><span class="muted small">Typed in, one per line</span></span>
+            </label>
           </div>
-
-          {#if draft.backupSourceMode === 'share'}
-            <label class="field">Target Share
-              {#if shares.length > 0}
-                <select bind:value={draft.shareName}>
-                  {#if draft.backupShareId && !shares.some((s) => s.id === draft.backupShareId)}
-                    <option value="">Keep current Share ID ({draft.backupShareId})</option>
-                  {/if}
-                  {#each shares as sh}
-                    <option value={sh.name}>{sh.name} ({sh.path})</option>
-                  {/each}
-                </select>
-              {:else}
-                <input type="text" value={draft.backupShareId || 'No shares available'} disabled />
-              {/if}
-            </label>
-          {:else}
-            <label class="field">Fixed Absolute Paths (one per line)
-              <textarea rows="3" bind:value={draft.backupPathsText} placeholder="/srv/media" spellcheck="false"></textarea>
-            </label>
-          {/if}
         </div>
+        {#if draft.backupSourceMode === 'share'}
+          <label class="field">Share
+            {#if shares.length > 0}
+              <select bind:value={draft.shareName}>
+                {#if draft.backupShareId && !shares.some((s) => s.id === draft.backupShareId)}
+                  <option value="">Keep the current share ({draft.backupShareId})</option>
+                {/if}
+                {#each shares as sh}
+                  <option value={sh.name}>{sh.name}</option>
+                {/each}
+              </select>
+            {:else}
+              <input type="text" value={draft.backupShareId || 'No shares yet'} disabled />
+            {/if}
+          </label>
+        {:else}
+          <label class="field">Folders (one per line)
+            <textarea rows="3" bind:value={draft.backupPathsText} placeholder="/srv/media" spellcheck="false"></textarea>
+          </label>
+        {/if}
 
-        <label class="field">
-          <span>
-            Restic Repository
-          </span>
+        <label class="field">Where the backup goes
           <input type="text" bind:value={draft.backupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
         </label>
 
-        <div class="grid-2">
-          <label class="field">
-            <span>
-              Keep Daily
-            </span>
-            <input type="number" bind:value={draft.keepDaily} min="0" required />
-          </label>
-          <label class="field">
-            <span>
-              Keep Weekly
-            </span>
-            <input type="number" bind:value={draft.keepWeekly} min="0" required />
-          </label>
-        </div>
+        <details class="reveal">
+          <summary>How long to keep, {draft.keepDaily} daily and {draft.keepWeekly} weekly</summary>
+          <div class="grid-2">
+            <label class="field">Daily backups to keep
+              <input type="number" bind:value={draft.keepDaily} min="0" required />
+            </label>
+            <label class="field">Weekly backups to keep
+              <input type="number" bind:value={draft.keepWeekly} min="0" required />
+            </label>
+          </div>
+        </details>
 
-        <div class="field-group">
-          <span class="field-caption">Run as root</span>
-          <label class="field">LVM volumes (one per line)
-            <textarea rows="2" bind:value={draft.backupLvmText} placeholder="vg0/vm-101-disk-0" spellcheck="false"></textarea>
-          </label>
-          <div class="muted" style="font-size: 12px;">
-            A thin volume as <code>group/volume</code>, backed up through a read-only snapshot that is removed afterwards, also when the backup fails.
-            Optionally add the folder to mount it on and mount options: <code>vg0/db /mnt/snap/db ro,nouuid,norecovery</code>.
+        <details class="reveal" open={Boolean(draft.backupLvmText.trim() || draft.backupBeforeText.trim() || draft.backupAfterText.trim())}>
+          <summary>Commands before and after, LVM volumes</summary>
+          <div class="stack sub">
+            <label class="field">Commands before the backup (one per line)
+              <textarea rows="2" bind:value={draft.backupBeforeText} placeholder="/usr/bin/systemctl stop app.service" spellcheck="false"></textarea>
+            </label>
+            <label class="field">Commands after the backup (one per line)
+              <textarea rows="2" bind:value={draft.backupAfterText} placeholder="/usr/bin/systemctl start app.service" spellcheck="false"></textarea>
+            </label>
+            <label class="field">LVM volumes (one per line)
+              <textarea rows="2" bind:value={draft.backupLvmText} placeholder="vg0/vm-101-disk-0" spellcheck="false"></textarea>
+            </label>
+            <ul class="facts small muted">
+              <li>Commands run as root, with the program's full path and no shell. Quote an argument with spaces.</li>
+              <li>If a command before fails, nothing is backed up. The commands after always run.</li>
+              <li>A volume is <code>group/volume</code>, read through a snapshot that is removed afterwards. Add a folder and mount options to mount it: <code>vg0/db /mnt/snap/db ro,nouuid,norecovery</code>.</li>
+              <li>The server's owner allows these in <code>/etc/diskyard/agent.json</code> (<code>allowBackupHooks</code>, <code>allowLVMSnapshots</code>).</li>
+            </ul>
           </div>
-          <label class="field">Commands before the backup (one per line)
-            <textarea rows="2" bind:value={draft.backupBeforeText} placeholder="/usr/bin/systemctl stop app.service" spellcheck="false"></textarea>
-          </label>
-          <label class="field">Commands after the backup (one per line)
-            <textarea rows="2" bind:value={draft.backupAfterText} placeholder="/usr/bin/systemctl start app.service" spellcheck="false"></textarea>
-          </label>
-          <div class="muted" style="font-size: 12px;">
-            Each starts with the program's full path. There is no shell: put quotes around an argument with spaces.
-            If a command before fails, nothing is backed up. The commands after run whenever the commands before ran, also after a failure.
-            Only an admin can change these, and the server's owner must allow them in <code>/etc/diskyard/agent.json</code>
-            (<code>allowLVMSnapshots</code>, <code>allowBackupHooks</code>).
-          </div>
-        </div>
+        </details>
 
       {:else if draft.kind === 'backup.verify'}
-        <label class="field">Restic Repository
+        <label class="field">Backup to check
           <input
             type="text"
-            list="edit-verify-repo-suggestions"
+            list={`edit-verify-repo-${job.id}`}
             bind:value={draft.backupRepo}
             placeholder="s3:https://... or /mnt/backup-repo"
             required
           />
-          <datalist id="edit-verify-repo-suggestions">
+          <datalist id={`edit-verify-repo-${job.id}`}>
             {#each repoSuggestions as item}
               <option value={item.repo}>{item.jobNames.join(', ')}</option>
             {/each}
           </datalist>
         </label>
-        <div class="grid-2">
-          <label class="field">Read Data Subset (optional)
-            <input type="text" bind:value={draft.verifyReadDataSubset} placeholder="e.g. 5% or 500M" />
-          </label>
-          {#if draft.verifyRandomFile}
-            <label class="field">Max Sample File Size (MB)
-              <input type="number" bind:value={draft.verifyMaxSampleMB} min="1" />
-            </label>
-          {/if}
-        </div>
-        <label class="check">
+        <label class="tick">
           <input type="checkbox" bind:checked={draft.verifyRandomFile} />
-          Test-restore a random file and verify SHA-256 checksum
+          <span>Test-restore a random file and compare its checksum</span>
         </label>
-        <label class="field">Heartbeat / Ping URL (optional)
-          <input type="text" bind:value={draft.verifyPingUrl} placeholder="https://hc-ping.com/..." />
-        </label>
-
-      {:else if draft.kind === 'backup.watch'}
-        <div class="grid-2">
-          <label class="field">Backup Tool
-            <select bind:value={draft.watchTool}>
-              <option value="restic">Restic</option>
-              <option value="borg">BorgBackup</option>
-              <option value="kopia">Kopia</option>
-              <option value="pbs">Proxmox Backup Server (PBS)</option>
-            </select>
-          </label>
-          <label class="field">Max Backup Age (hours)
-            <input type="number" bind:value={draft.watchMaxAgeHours} min="1" required />
-          </label>
-        </div>
-        <label class="field">Repository URL / Path
-          <input type="text" bind:value={draft.watchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
-        </label>
-        {#if draft.watchTool === 'restic' || draft.watchTool === 'kopia'}
-          <label class="field">Host Filter (optional, for shared repositories)
-            <input type="text" bind:value={draft.watchHost} placeholder="nas01" spellcheck="false" />
-          </label>
-        {:else if draft.watchTool === 'pbs'}
-          <div class="grid-2">
-            <label class="field">PBS Namespace (optional)
-              <input type="text" bind:value={draft.watchNamespace} placeholder="prod" spellcheck="false" />
-            </label>
-            <label class="field">PBS Backup ID (optional, e.g. host/nas or vm/101)
-              <input type="text" bind:value={draft.watchBackupId} placeholder="host/nas" spellcheck="false" />
+        <details class="reveal">
+          <summary>Check settings</summary>
+          <div class="stack sub">
+            <div class="grid-2">
+              <label class="field">Also read this much data (optional)
+                <input type="text" bind:value={draft.verifyReadDataSubset} placeholder="5% or 500M" />
+              </label>
+              {#if draft.verifyRandomFile}
+                <label class="field">Largest test file (MB)
+                  <input type="number" bind:value={draft.verifyMaxSampleMB} min="1" />
+                </label>
+              {/if}
+            </div>
+            <label class="field">Ping this address when done (optional)
+              <input type="text" bind:value={draft.verifyPingUrl} placeholder="https://hc-ping.com/..." />
             </label>
           </div>
+        </details>
+
+      {:else if draft.kind === 'backup.watch'}
+        <div>
+          <span class="field-title">Backup tool</span>
+          <div class="choices">
+            {#each [['restic', 'Restic'], ['borg', 'BorgBackup'], ['kopia', 'Kopia'], ['pbs', 'Proxmox Backup Server']] as [v, l] (v)}
+              <label class="choice" class:picked={draft.watchTool === v}>
+                <input type="radio" name={`edit-tool-${job.id}`} value={v} bind:group={draft.watchTool} />
+                <span>{l}</span>
+              </label>
+            {/each}
+          </div>
+        </div>
+        <label class="field">Where the backup is
+          <input type="text" bind:value={draft.watchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
+        </label>
+        <label class="field narrow">Warn when older than (hours)
+          <input type="number" bind:value={draft.watchMaxAgeHours} min="1" required />
+        </label>
+        {#if draft.watchTool === 'restic' || draft.watchTool === 'kopia'}
+          <details class="reveal">
+            <summary>Only one machine's backups</summary>
+            <label class="field">Host name (optional)
+              <input type="text" bind:value={draft.watchHost} placeholder="nas01" spellcheck="false" />
+            </label>
+          </details>
+        {:else if draft.watchTool === 'pbs'}
+          <details class="reveal">
+            <summary>Namespace and backup ID</summary>
+            <div class="grid-2">
+              <label class="field">Namespace (optional)
+                <input type="text" bind:value={draft.watchNamespace} placeholder="prod" spellcheck="false" />
+              </label>
+              <label class="field">Backup ID (optional)
+                <input type="text" bind:value={draft.watchBackupId} placeholder="host/nas" spellcheck="false" />
+              </label>
+            </div>
+          </details>
         {/if}
 
       {:else if draft.kind === 'mirror.rclone'}
         <div class="grid-2">
-          <label class="field">
-            <span>
-              Target Share
-            </span>
+          <label class="field">Share
             {#if shares.length > 0}
               <select bind:value={draft.shareName} required>
                 {#if draft.shareName && !shares.some((s) => s.name === draft.shareName)}
                   <option value={draft.shareName}>{draft.shareName} (current)</option>
                 {/if}
                 {#each shares as sh}
-                  <option value={sh.name}>{sh.name} ({sh.path})</option>
+                  <option value={sh.name}>{sh.name}</option>
                 {/each}
               </select>
             {:else}
               <input type="text" bind:value={draft.shareName} required />
             {/if}
           </label>
-          <label class="field">Cloud Remote
+          <label class="field">Cloud storage
             {#if remotes.length > 0}
               <select bind:value={draft.remoteName} required>
                 {#if draft.remoteName && !remotes.some((r) => r.name === draft.remoteName)}
                   <option value={draft.remoteName}>{draft.remoteName} (current)</option>
                 {/if}
                 {#each remotes as r}
-                  <option value={r.name}>{r.name} ({r.provider})</option>
+                  <option value={r.name}>{r.name}</option>
                 {/each}
               </select>
             {:else}
@@ -662,144 +639,144 @@
             {/if}
           </label>
         </div>
-        <div class="grid-2">
-          <label class="field">Destination Path on Remote
-            <input type="text" bind:value={draft.destPath} placeholder={draft.shareName || 'backups'} required />
+        <div class="choices">
+          <label class="choice" class:picked={draft.mirrorMode === 'copy'}>
+            <input type="radio" name={`edit-mode-${job.id}`} value="copy" bind:group={draft.mirrorMode} />
+            <span class="choice-text"><span>Copy</span><span class="muted small">Never deletes in the cloud</span></span>
           </label>
-          <label class="field">
-            <span>
-              Mode
-            </span>
-            <select bind:value={draft.mirrorMode}>
-              <option value="copy">Copy: never delete at the destination</option>
-              <option value="sync">Sync: also delete what is gone from the share</option>
-            </select>
+          <label class="choice" class:picked={draft.mirrorMode === 'sync'}>
+            <input type="radio" name={`edit-mode-${job.id}`} value="sync" bind:group={draft.mirrorMode} />
+            <span class="choice-text"><span>Mirror</span><span class="muted small">Also deletes what is gone here</span></span>
           </label>
         </div>
         {#if draft.mirrorMode === 'sync'}
-          <label class="field">Maximum deletions per run (0 prevents deletions)
+          <label class="field narrow">Most deletions per run (0 stops all)
             <input type="number" bind:value={draft.maxDelete} min="0" required />
           </label>
         {/if}
-        <label class="check">
-          <input type="checkbox" bind:checked={draft.dryRun} />
-          Dry-run only (no remote writes)
-        </label>
+        <details class="reveal">
+          <summary>Folder in the cloud, {draft.destPath || draft.shareName}</summary>
+          <div class="stack sub">
+            <label class="field">Folder in the cloud
+              <input type="text" bind:value={draft.destPath} placeholder={draft.shareName || 'backups'} required />
+            </label>
+            <label class="tick">
+              <input type="checkbox" bind:checked={draft.dryRun} />
+              <span>Practice run only, write nothing</span>
+            </label>
+          </div>
+        </details>
 
       {:else if draft.kind === 'repl.send'}
         <div class="grid-2">
-          <label class="field">Target Share
+          <label class="field">Share
             {#if shares.length > 0}
               <select bind:value={draft.shareName} required>
                 {#if draft.shareName && !shares.some((s) => s.name === draft.shareName)}
                   <option value={draft.shareName}>{draft.shareName} (current)</option>
                 {/if}
                 {#each shares as sh}
-                  <option value={sh.name}>{sh.name} ({sh.path})</option>
+                  <option value={sh.name}>{sh.name}</option>
                 {/each}
               </select>
             {:else}
               <input type="text" bind:value={draft.shareName} required />
             {/if}
           </label>
-          <label class="field">Destination Dataset / Pool
+          <label class="field">Send to (pool or dataset)
             <input type="text" bind:value={draft.replTarget} placeholder="backup-pool/media" required />
           </label>
         </div>
-        <div class="grid-2">
-          <label class="field">Remote SSH Host (optional)
-            <input type="text" bind:value={draft.replSshHost} placeholder="root@nas2.local" />
-          </label>
-          <label class="field">
-            <span>
-              Snapshots to keep on the copy
-            </span>
-            <input type="number" bind:value={draft.replKeepOnCopy} min="1" max="1000" required />
-          </label>
-        </div>
+        <details class="reveal">
+          <summary>Another machine, snapshots kept there</summary>
+          <div class="grid-2">
+            <label class="field">On another machine over SSH (optional)
+              <input type="text" bind:value={draft.replSshHost} placeholder="root@nas2.local" />
+            </label>
+            <label class="field">Snapshots to keep on the copy
+              <input type="number" bind:value={draft.replKeepOnCopy} min="1" max="1000" required />
+            </label>
+          </div>
+        </details>
 
       {:else if draft.kind === 'backup.pull.ssh'}
         <div class="grid-2">
-          <label class="field">SSH Host
+          <label class="field">Machine (user@host)
             <input type="text" bind:value={draft.pullSshHost} placeholder="backup@nas.local" autocomplete="off" spellcheck="false" required />
           </label>
-          <label class="field">SSH Port
-            <input type="number" bind:value={draft.pullPort} min="1" max="65535" required />
+          <label class="field">Folder on it
+            <input type="text" bind:value={draft.pullRemotePath} placeholder="/srv/data" spellcheck="false" required />
           </label>
         </div>
-        <label class="field">Remote Path
-          <input type="text" bind:value={draft.pullRemotePath} placeholder="/srv/data" spellcheck="false" required />
-        </label>
 
-        <div class="field-group">
-          <div class="between">
-            <span class="field-caption">Destination Folder</span>
-            <div class="row" style="gap: 6px;">
-              <button
-                type="button"
-                class="chip-btn {draft.pullDestMode === 'share' ? 'active' : ''}"
-                onclick={() => { draft.pullDestMode = 'share'; }}
-              >
-                Share Folder
-              </button>
-              <button
-                type="button"
-                class="chip-btn {draft.pullDestMode === 'custom' ? 'active' : ''}"
-                onclick={() => { draft.pullDestMode = 'custom'; }}
-              >
-                Custom Path
-              </button>
-            </div>
-          </div>
-          {#if draft.pullDestMode === 'share'}
-            <div class="grid-2">
-              <label class="field">Destination Share
-                <select bind:value={draft.shareName} required>
-                  {#each shares as sh}
-                    <option value={sh.name}>{sh.name} ({sh.path})</option>
-                  {/each}
-                </select>
-              </label>
-              <label class="field">Folder inside Share (optional)
-                <input type="text" bind:value={draft.pullDestSubdir} placeholder="nas-backup" spellcheck="false" />
-              </label>
-            </div>
-          {:else}
-            <label class="field">Absolute Destination Path
-              <input type="text" bind:value={draft.pullDestPath} placeholder="/srv/backups/nas" spellcheck="false" required />
+        <div>
+          <span class="field-title">Where the files go</span>
+          <div class="choices">
+            <label class="choice" class:picked={draft.pullDestMode === 'share'}>
+              <input type="radio" name={`edit-dest-${job.id}`} checked={draft.pullDestMode === 'share'} onchange={() => { draft.pullDestMode = 'share'; }} />
+              <span>A share</span>
             </label>
-          {/if}
-          <div class="muted" style="font-size: 12px;">
-            Pulled files land in <code>{pullDestPreview || 'select a destination'}</code>.
+            <label class="choice" class:picked={draft.pullDestMode === 'custom'}>
+              <input type="radio" name={`edit-dest-${job.id}`} checked={draft.pullDestMode === 'custom'} onchange={() => { draft.pullDestMode = 'custom'; }} />
+              <span>Another folder</span>
+            </label>
           </div>
         </div>
+        {#if draft.pullDestMode === 'share'}
+          <div class="grid-2">
+            <label class="field">Share
+              <select bind:value={draft.shareName} required>
+                {#each shares as sh}
+                  <option value={sh.name}>{sh.name}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="field">Folder inside it (optional)
+              <input type="text" bind:value={draft.pullDestSubdir} placeholder="nas-backup" spellcheck="false" />
+            </label>
+          </div>
+        {:else}
+          <label class="field">Folder
+            <input type="text" bind:value={draft.pullDestPath} placeholder="/srv/backups/nas" spellcheck="false" required />
+          </label>
+        {/if}
+        {#if pullDestPreview}<span class="muted small">Files land in <span class="path">{pullDestPreview}</span></span>{/if}
 
-        <div class="grid-2">
-          <label class="field">Bandwidth Limit (KB/s, 0 = unlimited)
-            <input type="number" bind:value={draft.pullBandwidthKbps} min="0" />
-          </label>
-          <label class="field">Exclude Patterns (one per line, optional)
-            <textarea rows="2" bind:value={draft.pullExcludes} placeholder={'*.tmp\n.cache/'} spellcheck="false"></textarea>
-          </label>
-        </div>
-        <label class="check">
-          <input type="checkbox" bind:checked={draft.pullDelete} />
-          Mirror deletions (remove destination files that were deleted on the remote)
-        </label>
+        <details class="reveal">
+          <summary>Port, speed limit, skipped files, deletions</summary>
+          <div class="stack sub">
+            <div class="grid-2">
+              <label class="field">SSH port
+                <input type="number" bind:value={draft.pullPort} min="1" max="65535" required />
+              </label>
+              <label class="field">Speed limit (KB/s, 0 = none)
+                <input type="number" bind:value={draft.pullBandwidthKbps} min="0" />
+              </label>
+            </div>
+            <label class="field">Skip these (one pattern per line)
+              <textarea rows="2" bind:value={draft.pullExcludes} placeholder={'*.tmp\n.cache/'} spellcheck="false"></textarea>
+            </label>
+            <label class="tick">
+              <input type="checkbox" bind:checked={draft.pullDelete} />
+              <span>Delete files here that were deleted there</span>
+            </label>
+          </div>
+        </details>
 
         {#if !readOnly}
-          <div class="stack pull-ssh-tools">
+          <div class="well stack sub">
+            <span class="well-name">Check the connection</span>
             <div class="row">
-              <button type="button" class="btn sm" onclick={scanPullHostKey} disabled={pullScanning}>
-                {pullScanning ? 'Scanning…' : 'Scan Host Key'}
-              </button>
               <button type="button" class="btn sm" onclick={testPullConnection} disabled={pullTesting}>
-                {pullTesting ? 'Testing…' : 'Test SSH Connection'}
+                {pullTesting ? 'Testing…' : 'Test connection'}
+              </button>
+              <button type="button" class="btn sm" onclick={scanPullHostKey} disabled={pullScanning}>
+                {pullScanning ? 'Scanning…' : 'Scan host key'}
               </button>
             </div>
             {#if pullScanTarget === pullTarget}
               {#if pullScanErr}
-                <div class="notice bad" style="margin: 0;">{pullScanErr}</div>
+                <div class="notice bad">{pullScanErr}</div>
               {:else if pullScanKeys.length > 0}
                 {#each pullScanKeys as key (key.keyType + key.fingerprint)}
                   <div class="between hostkey-row">
@@ -808,7 +785,7 @@
                       <div class="hostkey-fp">{key.fingerprint}</div>
                     </div>
                     {#if key.trusted}
-                      <span class="badge ok">Trusted</span>
+                      <span class="badge state on">Trusted</span>
                     {:else}
                       <button
                         type="button"
@@ -816,7 +793,7 @@
                         onclick={() => trustPullHostKey(key)}
                         disabled={pullTrusting !== ''}
                       >
-                        {pullTrusting === key.fingerprint ? 'Trusting…' : 'Trust Host Key'}
+                        {pullTrusting === key.fingerprint ? 'Trusting…' : 'Trust this key'}
                       </button>
                     {/if}
                   </div>
@@ -825,9 +802,9 @@
             {/if}
             {#if pullTestTarget === pullTestKey}
               {#if pullTestErr}
-                <div class="notice bad" style="margin: 0;">{pullTestErr}</div>
+                <div class="notice bad">{pullTestErr}</div>
               {:else if pullTestResult}
-                <div class="notice {pullTestResult.ok ? 'ok' : 'bad'}" style="margin: 0;">
+                <div class="notice {pullTestResult.ok ? 'ok' : 'bad'}">
                   {pullTestResult.ok ? 'Connected' : 'Failed'} ({pullTestResult.latencyMs} ms): {pullTestResult.detail}
                 </div>
               {/if}
@@ -836,110 +813,93 @@
         {/if}
       {/if}
 
-      <!-- Job Secret (password or SSH private key) -->
       {#if supportsSecret}
-        <div class="field-group">
-          <div class="between">
-            <span class="field-caption">{secretLabel}</span>
-            {#if draft.hasStoredSecret || credPasswordSet}
-              <span class="badge ok">Stored (encrypted)</span>
+        <details class="reveal">
+          <summary>{secretLabel}, {secretStored ? 'saved' : 'not saved'}</summary>
+          <div class="stack sub">
+            {#if !readOnly}
+              {#if draft.kind === 'backup.pull.ssh'}
+                <label class="field">New SSH private key (empty keeps the saved one)
+                  <textarea
+                    rows="3"
+                    bind:value={draft.secret}
+                    disabled={draft.clearSecret}
+                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                    autocomplete="off"
+                    spellcheck="false"
+                  ></textarea>
+                </label>
+              {:else}
+                <label class="field">New {secretLabel.toLowerCase()} (empty keeps the saved one)
+                  <input
+                    type="password"
+                    bind:value={draft.secret}
+                    disabled={draft.clearSecret}
+                    placeholder={secretStored ? '•••••••• (unchanged)' : ''}
+                    autocomplete="new-password"
+                  />
+                </label>
+              {/if}
+              {#if draft.hasStoredSecret}
+                <label class="tick">
+                  <input
+                    type="checkbox"
+                    bind:checked={draft.clearSecret}
+                    onchange={() => { if (draft.clearSecret) draft.secret = ''; }}
+                  />
+                  <span>Forget the saved one</span>
+                </label>
+              {/if}
             {:else}
-              <span class="badge">Not stored</span>
+              <span class="muted small">Saved encrypted and never shown.</span>
             {/if}
           </div>
-          {#if !readOnly}
-            {#if draft.kind === 'backup.pull.ssh'}
-              <label class="field">Replace SSH Private Key (leave blank to keep stored key)
-                <textarea
-                  rows="3"
-                  bind:value={draft.secret}
-                  disabled={draft.clearSecret}
-                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                  autocomplete="off"
-                  spellcheck="false"
-                ></textarea>
-              </label>
-            {:else}
-              <label class="field">Replace {secretLabel} (leave blank to keep stored value)
-                <input
-                  type="password"
-                  bind:value={draft.secret}
-                  disabled={draft.clearSecret}
-                  placeholder={draft.hasStoredSecret || credPasswordSet ? '•••••••• (unchanged)' : 'Enter secret'}
-                  autocomplete="new-password"
-                />
-              </label>
-            {/if}
-            {#if draft.hasStoredSecret}
-              <label class="check">
-                <input
-                  type="checkbox"
-                  bind:checked={draft.clearSecret}
-                  onchange={() => { if (draft.clearSecret) draft.secret = ''; }}
-                />
-                Clear stored job secret on save
-              </label>
-            {/if}
-          {:else}
-            <div class="muted" style="font-size: 12px;">
-              Secrets are encrypted at rest and never displayed.
-            </div>
-          {/if}
-        </div>
+        </details>
       {/if}
 
-      <!-- Repository Storage Credentials (for S3/B2/etc. backends) -->
       {#if currentRepoInfo}
         {@const expectedKey = `${currentRepoInfo.tool}::${currentRepoInfo.repo}`}
-        <div class="field-group">
-          <div class="between">
-            <div>
-              <span class="field-caption">Repository Storage Credentials</span>
-              {#if credBackend}
-                <span class="badge" style="margin-left: 6px;">{credBackend}</span>
-              {/if}
-            </div>
+        <details class="reveal">
+          <summary>Storage login{credBackend ? `, ${credBackend}` : ''}</summary>
+          <div class="stack sub">
             {#if credLoadedKey !== expectedKey}
-              <button
-                type="button"
-                class="btn sm"
-                disabled={credLoading}
-                onclick={() => loadRepoCredentials(currentRepoInfo.tool, currentRepoInfo.repo)}
-              >
-                {credLoading ? 'Loading…' : 'Load Credentials'}
-              </button>
+              <div>
+                <button
+                  type="button"
+                  class="btn sm"
+                  disabled={credLoading}
+                  onclick={() => loadRepoCredentials(currentRepoInfo.tool, currentRepoInfo.repo)}
+                >
+                  {credLoading ? 'Loading…' : 'Load the saved login'}
+                </button>
+              </div>
             {/if}
-          </div>
-          {#if credErr}
-            <div class="notice bad" style="margin: 0;">{credErr}</div>
-          {:else if credLoading}
-            <div class="muted" style="font-size: 12px;">Checking storage credentials…</div>
-          {:else if credFields.length === 0}
-            <div class="muted" style="font-size: 12px;">
-              No extra storage backend credentials needed for this repository.
-            </div>
-          {:else}
-            <div class="stack" style="gap: 10px;">
+            {#if credErr}
+              <div class="notice bad">{credErr}</div>
+            {:else if credLoading}
+              <span class="muted small">Checking…</span>
+            {:else if credFields.length === 0}
+              <span class="muted small">None needed.</span>
+            {:else}
               {#each credFields as f (f.key)}
                 <div class="cred-row">
                   <div class="between">
-                    <span style="font-size: 12.5px;">
-                      <strong>{f.label}</strong>
-                      <code style="margin-left: 4px;">{f.key}</code>
-                      {#if f.required}<span class="muted"> (required)</span>{/if}
+                    <span class="small">
+                      <strong>{f.label}</strong>{#if f.required}<span class="muted"> (required)</span>{/if}
                     </span>
-                    <span class="badge {f.set ? 'ok' : ''}">{f.set ? 'Stored' : 'Not set'}</span>
+                    <span class="badge state {f.set ? 'on' : ''}">{f.set ? 'Saved' : 'Not set'}</span>
                   </div>
                   {#if f.help}
-                    <div class="muted" style="font-size: 12px;">{f.help}</div>
+                    <span class="muted small">{f.help}</span>
                   {/if}
                   {#if !readOnly}
                     {#if f.multiline}
                       <textarea
                         rows="2"
+                        aria-label={f.label}
                         value={draft.repoCredValues[f.key] ?? ''}
                         disabled={Boolean(draft.repoCredClear[f.key])}
-                        placeholder={f.set ? 'Leave blank to keep stored value' : (f.value || '')}
+                        placeholder={f.set ? 'Empty keeps the saved value' : (f.value || '')}
                         oninput={(e) => {
                           draft.repoCredValues = { ...draft.repoCredValues, [f.key]: (e.currentTarget as HTMLTextAreaElement).value };
                         }}
@@ -947,9 +907,10 @@
                     {:else}
                       <input
                         type={f.secret ? 'password' : 'text'}
+                        aria-label={f.label}
                         value={draft.repoCredValues[f.key] ?? ''}
                         disabled={Boolean(draft.repoCredClear[f.key])}
-                        placeholder={f.set ? (f.secret ? '•••••••• (unchanged)' : (f.value || 'Leave blank to keep stored value')) : ''}
+                        placeholder={f.set ? (f.secret ? '•••••••• (unchanged)' : (f.value || 'Empty keeps the saved value')) : ''}
                         autocomplete="off"
                         oninput={(e) => {
                           draft.repoCredValues = { ...draft.repoCredValues, [f.key]: (e.currentTarget as HTMLInputElement).value };
@@ -957,7 +918,7 @@
                       />
                     {/if}
                     {#if f.set}
-                      <label class="check" style="font-size: 12px;">
+                      <label class="tick small">
                         <input
                           type="checkbox"
                           checked={Boolean(draft.repoCredClear[f.key])}
@@ -969,29 +930,29 @@
                             }
                           }}
                         />
-                        Clear stored {f.label}
+                        <span>Forget {f.label}</span>
                       </label>
                     {/if}
                   {:else if !f.secret && f.value}
-                    <code style="font-size: 12px;">{f.value}</code>
+                    <code class="small">{f.value}</code>
                   {/if}
+                  <span class="muted small"><code>{f.key}</code></span>
                 </div>
               {/each}
-            </div>
-          {/if}
-        </div>
+            {/if}
+          </div>
+        </details>
       {/if}
-
     </fieldset>
+
+    {#if formErr}
+      <div class="notice bad" role="alert">{formErr}</div>
+    {/if}
 
     <div class="row">
       {#if !readOnly}
         <button class="btn primary" type="submit" disabled={saving}>
-          {#if saving}
-            Saving…
-          {:else}
-            Save Changes
-          {/if}
+          {saving ? 'Saving…' : 'Save changes'}
         </button>
       {/if}
       <button class="btn" type="button" onclick={onClose} disabled={saving}>
@@ -999,75 +960,25 @@
       </button>
     </div>
   </form>
-</div>
+</section>
 
 <style>
-  .job-edit-card {
-    border-color: var(--accent);
-  }
-  .edit-fieldset {
-    border: 0;
-    padding: 0;
-    margin: 0;
-    min-width: 0;
-  }
-  .warn-box {
-    border-color: var(--warn);
-    color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
-  }
-  .field-group {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg);
-  }
-  .field-caption {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text);
-  }
-  .cred-row {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border);
-  }
-  .cred-row:first-child {
-    padding-top: 0;
-    border-top: none;
-  }
-  .sched-preview {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    padding: 6px 10px;
-    border-radius: 7px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-  }
-  .bad-text {
-    color: var(--bad);
-  }
-  .pull-ssh-tools {
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px dashed var(--border);
-    border-radius: 8px;
-  }
-  .hostkey-row {
-    padding: 6px 0;
-    border-top: 1px solid var(--border);
-  }
-  .hostkey-fp {
-    font-family: var(--mono);
-    font-size: 12px;
-    word-break: break-all;
-  }
+  h3 { margin: 0; font-size: 14px; }
+  p { margin: 0; }
+  .notice { margin: 0; }
+  .stack { gap: 12px; }
+  .sub { gap: 10px; }
+  .edit-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .warn-box { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .narrow { max-width: 260px; }
+  /* Short labels: two to a row on a phone. */
+  .choices.short { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+  .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .cred-row { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+  .cred-row:first-child { padding-top: 0; border-top: none; }
+  .sched-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .bad-text { color: var(--bad); }
+  .hostkey-row { padding: 6px 0; border-top: 1px solid var(--border); }
+  .hostkey-fp { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  .facts code { overflow-wrap: anywhere; }
 </style>
