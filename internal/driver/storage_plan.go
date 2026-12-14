@@ -349,6 +349,22 @@ func (b *planBuilder) need(tools ...string) error {
 
 // --- disk checks ---
 
+// systemVG refuses a volume group that holds the running system: its root,
+// /boot, /usr, /var or swap. Such a group is the machine's own (on a Proxmox
+// host it also holds every guest's disk), so Diskyard changes nothing in it.
+func (b *planBuilder) systemVG(name string, vg vgInfo) error {
+	for _, lv := range vg.LVs {
+		d, err := b.env.Disk(lv.Path)
+		if err != nil {
+			continue
+		}
+		if mp := systemUse(d); mp != "" {
+			return fmt.Errorf("volume group %s holds the running system (%s is %s): Diskyard does not change it", name, lv.Path, mp)
+		}
+	}
+	return nil
+}
+
 // inUse says why a disk can't be touched at all: it, or something built on
 // it, is mounted, swap, part of a running array or volume group, or in an
 // imported ZFS pool. "" when nothing uses it.
@@ -1129,6 +1145,9 @@ func (b *planBuilder) add() error {
 		if !ok {
 			return fmt.Errorf("no volume group %s", r.Pool)
 		}
+		if err := b.systemVG(r.Pool, vg); err != nil {
+			return err
+		}
 		disks, err := b.newDisks(r.Devices)
 		if err != nil {
 			return err
@@ -1833,6 +1852,9 @@ func (b *planBuilder) destroy() error {
 		vg, ok := b.env.VG(r.Pool)
 		if !ok {
 			return fmt.Errorf("no volume group %s", r.Pool)
+		}
+		if err := b.systemVG(r.Pool, vg); err != nil {
+			return err
 		}
 		b.plan.Summary = fmt.Sprintf("Destroy volume group %s and every volume in it", r.Pool)
 		b.warn("Every logical volume in %s and every file on them is destroyed.", r.Pool)
