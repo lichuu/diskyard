@@ -208,6 +208,64 @@ type ImportableShare struct {
 	RemoveFrom []string `json:"removeFrom,omitempty"`
 }
 
+// ImportUnraidRequest selects the shares of an Unraid config folder to
+// import. As with hand-written shares, importing is never the default:
+// callers preview instead.
+type ImportUnraidRequest struct {
+	// Dir is the Unraid config folder.
+	Dir string `json:"dir"`
+	// Root is the parent of the imported share folders; empty means
+	// /mnt/user. Shares that lived only on the fast pool keep /mnt/<pool>,
+	// because that is where their files are.
+	Root string `json:"root,omitempty"`
+	// Names selects shares by name. Empty with All selects nothing.
+	Names []string `json:"names,omitempty"`
+	// All imports every importable share.
+	All bool `json:"all,omitempty"`
+	// Acknowledge names shares whose Restrictions the caller accepts
+	// losing; "*" acknowledges every selected share.
+	Acknowledge []string `json:"acknowledge,omitempty"`
+	// PasswordsFile is an smbpasswd-format file; each imported user's NT
+	// hash is taken from it, so their password keeps working.
+	PasswordsFile string `json:"passwordsFile,omitempty"`
+}
+
+// ImportUnraidResult reports an Unraid import.
+type ImportUnraidResult struct {
+	// Imported lists the shares imported, in the order they were imported.
+	Imported []string `json:"imported"`
+	// Skipped lists shares an "all" import left out, with the reason.
+	Skipped []string `json:"skipped,omitempty"`
+	// Warnings repeat each imported share's warnings, prefixed by its name.
+	Warnings []string `json:"warnings,omitempty"`
+	// Created lists the share users created with a password from
+	// PasswordsFile.
+	Created []string `json:"created,omitempty"`
+	// NeedsPassword lists share users diskyard could not create because no
+	// password was known for them: set one with diskyard user passwd NAME.
+	NeedsPassword []string `json:"needsPassword,omitempty"`
+}
+
+// UnraidUser is a share user read from an Unraid config folder.
+type UnraidUser struct {
+	Name string `json:"name"`
+	UID  int    `json:"uid"`
+	// HasPassword says the config folder's smbpasswd holds a password (NT
+	// hash) for this user, so it can keep working.
+	HasPassword bool `json:"hasPassword"`
+	// Exists says diskyard already knows this user.
+	Exists bool `json:"exists,omitempty"`
+}
+
+// UnraidImport is one inspection of an Unraid config folder: the shares it
+// defines, ready to import; its share users; and notes about the folder
+// itself that apply to every share.
+type UnraidImport struct {
+	Shares []ImportableShare `json:"shares"`
+	Users  []UnraidUser      `json:"users"`
+	Notes  []string          `json:"notes,omitempty"`
+}
+
 // ImportSharesRequest selects hand-written shares to import. With no Names
 // and no All nothing is imported: callers preview instead.
 type ImportSharesRequest struct {
