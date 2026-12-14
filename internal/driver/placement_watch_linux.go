@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"diskyard/internal/domain"
 )
 
@@ -36,6 +38,18 @@ type linuxPlacementWatchEnv struct {
 
 func (e linuxPlacementWatchEnv) observePlacementDir(ctx context.Context, dir string) (domain.ObservedAssignment, error) {
 	return observeAssignment(ctx, dir, e.env)
+}
+
+// observePlacementSpace is one statfs of the filesystem under a branch
+// directory: its total size and the space available to ordinary users, not
+// the root reserve. The watch asks only for a branch whose storage is
+// confirmed, so the numbers always describe the approved filesystem.
+func (e linuxPlacementWatchEnv) observePlacementSpace(_ context.Context, dir string) (int64, int64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return 0, 0, err
+	}
+	return int64(st.Bavail) * int64(st.Bsize), int64(st.Blocks) * int64(st.Bsize), nil
 }
 
 // placementView checks the client path against the mount table the same way

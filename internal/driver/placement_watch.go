@@ -34,6 +34,14 @@ type PlacementBranchWatch struct {
 	Dir     string         `json:"dir"`
 	Tier    string         `json:"tier"`
 	Verdict domain.Verdict `json:"verdict"`
+	// FreeBytes and SizeBytes are one statfs of the filesystem under the
+	// branch directory: the space available to ordinary users and the
+	// filesystem's total size, in bytes. Only a branch whose verdict confirms
+	// the approved storage is mounted there gets them; every other branch
+	// leaves both zero (and so omitted), so a view shows no meter rather than
+	// a wrong one.
+	FreeBytes int64 `json:"freeBytes,omitempty"`
+	SizeBytes int64 `json:"sizeBytes,omitempty"`
 }
 
 // PlacementRuleWatch is what the machine says about one rule now.
@@ -54,6 +62,10 @@ type PlacementRuleWatch struct {
 type placementWatchEnv interface {
 	// observePlacementDir reads the storage under a directory now.
 	observePlacementDir(ctx context.Context, dirPath string) (domain.ObservedAssignment, error)
+	// observePlacementSpace reads the filesystem under one branch directory:
+	// its free and total size, in bytes, in one statfs. Only asked for a
+	// branch whose verdict confirms the approved storage is mounted there.
+	observePlacementSpace(ctx context.Context, dirPath string) (freeBytes, sizeBytes int64, err error)
 	// placementView reports whether the mergerfs view for a rule is mounted
 	// at its client path serving exactly want, in order, and why not when it
 	// is not.
@@ -90,8 +102,14 @@ func watchPlacementRules(ctx context.Context, rules []PlacementWatchRule, env pl
 					// comparison turns a problem into "cannot be told".
 					obs.Problem = err.Error()
 				}
-				w.Branches = append(w.Branches, PlacementBranchWatch{
-					Dir: dir, Tier: tier, Verdict: domain.CompareAssignment(a, obs)})
+				verdict := domain.CompareAssignment(a, obs)
+				b := PlacementBranchWatch{Dir: dir, Tier: tier, Verdict: verdict}
+				if confirmedVerdict(verdict.Kind) {
+					if free, size, serr := env.observePlacementSpace(ctx, dir); serr == nil {
+						b.FreeBytes, b.SizeBytes = free, size
+					}
+				}
+				w.Branches = append(w.Branches, b)
 			}
 		}
 		addTier("primary", r.Rule.Primary.Directories)
@@ -124,6 +142,25 @@ type mockPlacementWatchEnv struct{ e mockStorageEnv }
 
 func (m mockPlacementWatchEnv) observePlacementDir(_ context.Context, dir string) (domain.ObservedAssignment, error) {
 	return m.e.observePlacementDir(dir)
+}
+
+// The demo machine's filesystems report these: plausible numbers, so a
+// watched demo branch shows a fullness meter like a real machine's would.
+const (
+	demoFreeBytes = 480 << 30
+	demoSizeBytes = 960 << 30
+)
+
+func (m mockPlacementWatchEnv) observePlacementSpace(_ context.Context, _ string) (int64, int64, error) {
+	return demoFreeBytes, demoSizeBytes, nil
+}
+
+// confirmedVerdict reports whether the verdict confirms the approved
+// filesystem is the one mounted under the directory: it is, possibly with a
+// member gone or the mount read-only. Only then is a free-space reading of
+// the directory a reading of the approved filesystem.
+func confirmedVerdict(kind domain.VerdictKind) bool {
+	return kind == domain.VerdictSame || kind == domain.VerdictDegraded || kind == domain.VerdictReadOnly
 }
 
 func (m mockPlacementWatchEnv) placementView(clientPath, ruleID string, _ []string) (bool, string) {
