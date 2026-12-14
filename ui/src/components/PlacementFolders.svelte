@@ -15,6 +15,7 @@
     type RuleForm,
   } from '../lib/placementRules';
   import type { components } from '../lib/api.gen';
+  import { watchBadgeClass, watchStatuses, type WatchStatus } from '../lib/placementWatch';
 
   type RuleRecord = components['schemas']['PlacementRuleRecord'];
   type SaveBody = components['schemas']['PlacementRuleSaveBody'];
@@ -25,6 +26,8 @@
   let { readOnly = false }: { readOnly?: boolean } = $props();
 
   let rules = $state<RuleRecord[]>([]);
+  // Live storage status per active rule, from the same list response.
+  let statuses = $state<WatchStatus[]>([]);
   let roots = $state<string[]>([]);
   let err = $state('');
 
@@ -48,6 +51,7 @@
     }
     err = '';
     rules = res.data?.rules ?? [];
+    statuses = watchStatuses(res.data?.watch);
   }
   async function loadRoots() {
     const res = await api.GET('/api/v1/folders');
@@ -222,6 +226,27 @@
         </tbody>
       </table>
     </div>
+    {/if}
+
+    {#if statuses.length > 0}
+      <!-- Storage status block: one badge per watched rule, reasons in plain words under it. -->
+      <div class="stack" style="margin-top: 14px;">
+        <strong>Folder storage status</strong>
+        <div class="muted">What the machine says each active rule's branches are sitting on right now.</div>
+        {#each statuses as s (s.id)}
+          <div class="stack" style="gap: 3px;">
+            <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center;">
+              <span class="badge {watchBadgeClass(s.level)}">{s.badge}</span>
+              <code class="dir-path">{s.clientPath}</code>
+            </div>
+            {#if s.reasons.length > 0}
+              <ul class="muted" style="margin: 0; padding-left: 18px;">
+                {#each s.reasons as r, i (i)}<li>{r}</li>{/each}
+              </ul>
+            {/if}
+          </div>
+        {/each}
+      </div>
     {/if}
   </div>
 
