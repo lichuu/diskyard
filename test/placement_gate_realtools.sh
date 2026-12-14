@@ -16,7 +16,12 @@
 # appends one include line to smb.conf (restored from a copy), writes
 # /etc/samba/dygate.conf and /etc/exports.d/dygate.exports (removed), starts
 # smbd and nfs-server (stopped again unless they were running) and adds one
-# fstab line (removed).
+# fstab line (removed). The CIFS client is mounted with closetimeo=0: with
+# the default deferred close, smbd keeps a closed file's leased handle open
+# and the gate (correctly) refuses the window.
+#
+# Last run (2026-12-14, kernel 6.12.118, mergerfs 2.40.2, Samba 4.22.11,
+# nfs-utils 2.8.3): all five subtests pass.
 set -euo pipefail
 cd "$(dirname "$0")"
 BIN=./placement-gate.test

@@ -87,6 +87,14 @@ package driver
 // export is otherwise covered by the barrier; what async itself risks (a
 // server crash losing acknowledged data) is outside the window.
 //
+// Handles a client caches. An SMB client may keep a file open on the server
+// after its application closed it (a leased handle; the Linux CIFS client's
+// deferred close). On the test VM a CIFS mount with the default closetimeo
+// kept a RWH-leased handle of a closed file open in smbd for longer than the
+// drain, so the window refused; with closetimeo=0 it opened. The server
+// cannot tell such a handle from one an application still writes through,
+// so the gate does not disconnect it: it refuses, naming the file.
+//
 // Lingering NFSv4 state. If a client's state stays after the drain (for
 // example a client that closed while an earlier withdrawal stranded it),
 // the window refuses. The only way to drop such state is to restart nfsd or

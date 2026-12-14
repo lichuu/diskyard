@@ -178,7 +178,7 @@ func newGateRealEnv(t *testing.T, setup bool) gateRealEnv {
 	cfg := domain.SystemConfig{ShareRoots: []string{"/srv"}, SambaMain: "/etc/samba/smb.conf",
 		SambaInclude: "/etc/samba/dygate.conf", NFSExports: "/etc/exports.d/dygate.exports"}
 	shares := []domain.Share{{ID: "sh_dygate", Name: gtShare, Path: gtClient,
-		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic, ForceUser: "root"},
+		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
 		NFS: domain.NFSConfig{Enabled: true, FSID: 4711, Clients: []domain.NFSClient{{Host: "127.0.0.1", Squash: domain.SquashNone}}}}}
 	h := NewLinux()
 	if setup {
@@ -187,7 +187,7 @@ func newGateRealEnv(t *testing.T, setup bool) gateRealEnv {
 		if err != nil {
 			t.Fatal(err)
 		}
-		gtSh(t, "mkdir -p "+gtClient+" && printf '%s\\n' '"+view.fstabLine()+"' >> /etc/fstab && systemctl daemon-reload && systemctl start "+view.mountUnit())
+		gtSh(t, "mkdir -p "+gtClient+" && printf '%s\\n' '"+view.fstabLine()+"' >> /etc/fstab && systemctl daemon-reload && systemctl start '"+view.mountUnit()+"'")
 		gtSh(t, "chmod 0777 "+primary+" "+secondary)
 		if _, err := h.ApplyShares(context.Background(), cfg, shares); err != nil {
 			t.Fatal(err)
@@ -262,7 +262,7 @@ func TestRealPlacementGate(t *testing.T) {
 	nfsBefore, _ := os.ReadFile(e.cfg.NFSExports)
 	gtSh(t, fmt.Sprintf("mkdir -p %s %s %s && mount --bind %s %s", gtAlias, gtNFS, gtCIFS, gtClient, gtAlias))
 	gtSh(t, "mount -t nfs -o vers=4.2 127.0.0.1:"+gtClient+" "+gtNFS)
-	gtSh(t, "mount -t cifs -o guest,vers=3.1.1,uid=0 //127.0.0.1/"+gtShare+" "+gtCIFS)
+	gtSh(t, "mount -t cifs -o guest,vers=3.1.1,uid=0,closetimeo=0 //127.0.0.1/"+gtShare+" "+gtCIFS)
 	paths := map[string]string{"local": gtClient, "SMB": gtCIFS, "NFS": gtNFS}
 	chans := []string{"local", "SMB", "NFS"}
 
@@ -307,6 +307,7 @@ func TestRealPlacementGate(t *testing.T) {
 		w := startGateHolder(t, "seed", filepath.Join(gtClient, "multi.bin"))
 		w.do(t, "write 0 64 a")
 		w.do(t, "close")
+		gtSh(t, "chmod 0666 "+filepath.Join(e.branches[0], "multi.bin")) // the SMB guest writes it too
 		hs := map[string]*gateHolder{}
 		for _, c := range chans {
 			hs[c] = startGateHolder(t, c, filepath.Join(paths[c], "multi.bin"))
@@ -362,7 +363,8 @@ func TestRealPlacementGate(t *testing.T) {
 	t.Run("held: nobody reaches the files; released: everybody does", func(t *testing.T) {
 		held, err := e.gate.acquire(ctx, e.target, e.approval(true))
 		if err != nil {
-			t.Fatal(err)
+			_, diag := gtTry("smbstatus -L; smbstatus -b; cat /proc/fs/nfsd/clients/*/states; grep -c . /proc/fs/nfsd/filecache 2>/dev/null; cat /proc/fs/nfsd/filecache 2>/dev/null | head; ls -l /proc/[0-9]*/fd 2>/dev/null | grep dygate")
+			t.Fatalf("%v\nwho holds it:\n%s", err, diag)
 		}
 		t.Logf("held; unverified: %v", held.Unverified)
 		r, err := NewAccessObserver().CheckExclusiveAccess(ctx, e.branches)
