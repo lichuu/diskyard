@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ const storageOpsFile = "storage-operations.json"
 // stopped. Call it once, before the host serves requests.
 func (h *LinuxHost) UseStateDir(dir string) {
 	h.opsFile = filepath.Join(dir, storageOpsFile)
+	if err := h.reconcilePlacementGate(context.Background()); err != nil {
+		log.Printf("placement maintenance window: %v", err)
+	}
 	_ = h.operations()
 }
 
