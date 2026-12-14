@@ -13,7 +13,7 @@
     branches = $bindable(),
     suggestions = [],
     disabled = false,
-    label = mode === 'multi' ? 'Existing Mounted Branch Directories' : 'Existing Mounted Branch Directory',
+    label = mode === 'multi' ? 'Folders to join' : 'Folder',
     placeholder = '/mnt/disk1',
   }: Props = $props();
 
@@ -59,31 +59,9 @@
 </script>
 
 <div class="stack" style="gap: 8px;">
-  <div class="between">
-    <span class="muted" style="font-size: 12.5px; font-weight: 600;">{label}</span>
-    {#if mode === 'multi'}
-      <button
-        type="button"
-        class="btn sm"
-        disabled={disabled}
-        onclick={() => addBranchRow('')}
-      >
-        + Add Branch
-      </button>
-    {/if}
-  </div>
-
-  <div class="muted" style="font-size: 12px;">
-    {#if mode === 'multi'}
-      Enter absolute paths of already-mounted directories to pool together. No disks are wiped or formatted.
-    {:else}
-      Enter the absolute path of an already-mounted directory to attach as a mergerfs branch. Existing files stay untouched and nothing is formatted.
-    {/if}
-  </div>
-
   {#if mode === 'single'}
     <label class="field">
-      Branch Directory Path
+      {label}
       <input
         type="text"
         value={branches[0] ?? ''}
@@ -98,46 +76,42 @@
       />
     </label>
   {:else}
-    <div class="stack" style="gap: 6px;">
-      {#each branches as br, idx}
-        <div class="branch-row">
-          <input
-            type="text"
-            aria-label={`Branch directory ${idx + 1}`}
-            value={br}
-            oninput={(e) => setBranch(idx, (e.currentTarget as HTMLInputElement).value)}
-            placeholder={idx === 0 ? '/mnt/disk1' : `/mnt/disk${idx + 1}`}
-            autocomplete="off"
-            spellcheck="false"
-            disabled={disabled}
-            required={idx === 0}
-          />
-          {#if branches.length > 1}
-            <button
-              type="button"
-              class="btn sm"
+    <div>
+      <span class="field-title">{label} · nothing is erased</span>
+      <div class="stack" style="gap: 6px;">
+        {#each branches as br, idx}
+          <div class="branch-row">
+            <input
+              type="text"
+              aria-label={`Folder ${idx + 1}`}
+              value={br}
+              oninput={(e) => setBranch(idx, (e.currentTarget as HTMLInputElement).value)}
+              placeholder={idx === 0 ? '/mnt/disk1' : `/mnt/disk${idx + 1}`}
+              autocomplete="off"
+              spellcheck="false"
               disabled={disabled}
-              onclick={() => removeBranchRow(idx)}
-            >
-              Remove
-            </button>
-          {/if}
-        </div>
-      {/each}
+              required={idx === 0}
+            />
+            {#if branches.length > 1}
+              <button type="button" class="btn" aria-label={`Remove folder ${idx + 1}`} disabled={disabled} onclick={() => removeBranchRow(idx)}>
+                Remove
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+    <div>
+      <button type="button" class="btn sm" disabled={disabled} onclick={() => addBranchRow('')}>Add another folder</button>
     </div>
   {/if}
 
   {#if remainingSuggestions.length > 0}
     <div class="suggestion-wrap">
-      <span class="muted" style="font-size: 12px;">Detected mounted paths:</span>
+      <span class="muted small">Found on this server:</span>
       {#each remainingSuggestions as sug}
-        <button
-          type="button"
-          class="btn sm"
-          disabled={disabled}
-          onclick={() => applySuggestion(sug)}
-        >
-          + <code>{sug}</code>
+        <button type="button" class="chip-btn path" aria-label={`Use ${sug}`} disabled={disabled} onclick={() => applySuggestion(sug)}>
+          {sug}
         </button>
       {/each}
     </div>
@@ -160,4 +134,5 @@
     gap: 6px;
     align-items: center;
   }
+  .chip-btn.path { font-size: 12px; overflow-wrap: anywhere; text-align: left; }
 </style>

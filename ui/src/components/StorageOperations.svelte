@@ -19,10 +19,13 @@
   let detail = $state<Op | null>(null);
   let stopping = $state('');
 
-  async function toggleOutput(op: Op) {
-    if (openId === op.id) {
-      openId = '';
-      detail = null;
+  // The log loads when its reveal opens and follows the list's updates.
+  async function onToggle(op: Op, open: boolean) {
+    if (!open) {
+      if (openId === op.id) {
+        openId = '';
+        detail = null;
+      }
       return;
     }
     openId = op.id;
@@ -56,56 +59,53 @@
 </script>
 
 {#if shown.length > 0}
-  <div class="card stack" style="margin-bottom: 16px; gap: 12px;">
-    <div>
-      <h2 style="margin: 0 0 2px;">Storage operations</h2>
-      <div class="muted" style="font-size: 12.5px;">
-        They run on the server: closing this page does not stop them.
-      </div>
-    </div>
+  <section class="card stack ops" aria-labelledby="ops-h">
+    <h2 id="ops-h">Storage tasks</h2>
     {#each shown as op (op.id)}
       <div class="op-row">
-        <StorageOperationView op={openId === op.id && detail ? { ...op, log: detail.log } : op} showLog={openId === op.id} />
-        <div class="op-actions">
-          <button class="btn sm" type="button" onclick={() => toggleOutput(op)}>
-            {openId === op.id ? 'Hide output' : 'Output'}
-          </button>
-          {#if op.status === 'running' && !readOnly}
-            <button class="btn sm danger" type="button" disabled={stopping === op.id} onclick={() => stop(op)}>
-              {stopping === op.id ? 'Stopping…' : 'Stop'}
-            </button>
-          {/if}
+        <div class="op-main">
+          <StorageOperationView op={openId === op.id && detail ? { ...op, log: detail.log } : op} showLog={false} />
+          <details class="reveal" ontoggle={(e) => onToggle(op, (e.currentTarget as HTMLDetailsElement).open)}>
+            <summary>Show the log</summary>
+            {#if openId === op.id && detail}
+              <pre class="op-log">{detail.log || 'Nothing written yet.'}</pre>
+            {:else}
+              <span class="muted small">Loading…</span>
+            {/if}
+          </details>
         </div>
+        {#if op.status === 'running' && !readOnly}
+          <button class="btn" type="button" disabled={stopping === op.id} onclick={() => stop(op)}>
+            {stopping === op.id ? 'Stopping…' : 'Stop'}
+          </button>
+        {/if}
       </div>
     {/each}
-  </div>
+  </section>
 {/if}
 
 <style>
+  .ops { margin-bottom: 16px; gap: 12px; }
+  .ops h2 { margin: 0; font-size: 16px; }
   .op-row {
     display: flex;
     gap: 12px;
     align-items: flex-start;
     justify-content: space-between;
-    padding-top: 10px;
+    padding-top: 12px;
     border-top: 1px solid var(--border);
   }
-  .op-row > :global(.op) {
-    flex: 1 1 auto;
-  }
-  .op-actions {
-    display: flex;
-    gap: 6px;
-    flex: 0 0 auto;
+  .op-main { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; }
+  .op-log {
+    margin: 0;
+    max-height: 260px;
+    overflow: auto;
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   @media (max-width: 600px) {
-    .op-row {
-      flex-direction: column;
-      align-items: stretch;
-    }
-    .op-actions .btn {
-      flex: 1 1 0;
-      min-height: 40px;
-    }
+    .op-row { flex-direction: column; align-items: stretch; }
+    .op-row > .btn { min-height: 40px; }
   }
 </style>
