@@ -286,8 +286,17 @@ const (
 	// ActionDiscardStaging: keep the source and remove only a staging file
 	// positively identified as the one this handoff wrote.
 	ActionDiscardStaging HandoffAction = "discard_staging"
+	// ActionRecordPublished: the publish rename completed but the crash came
+	// before its record: the staged file, exactly as recorded, now stands at
+	// the destination. Record the publication; nothing on disk changes.
+	ActionRecordPublished HandoffAction = "record_published"
 	// ActionFinishRetirement: move the original into recovery storage.
 	ActionFinishRetirement HandoffAction = "finish_retirement"
+	// ActionRecordRetired: the retirement rename completed but the crash came
+	// before its record: the original, exactly as recorded, is in recovery
+	// storage under this handoff's name. Record the retirement; nothing on
+	// disk changes.
+	ActionRecordRetired HandoffAction = "record_retired"
 	// ActionVerifyAndRelease: verify the destination and its outstanding parity
 	// obligations, then the recovery copy can go.
 	ActionVerifyAndRelease HandoffAction = "verify_and_release"
@@ -311,9 +320,30 @@ const (
 // here. After retirement, the recovery copy is released only once the
 // destination matches and nothing else is unexplained. The mover still has to
 // check parity for itself, which the journal cannot see.
+//
+// A rename is recorded after it is made, so a crash can fall between the two.
+// Each of those two gaps leaves one exact picture: the staged file gone from
+// staging and standing, unchanged, at the destination while the source is
+// untouched; or the original gone from its name and standing, unchanged, in
+// recovery under this handoff's name while the destination is untouched. Only
+// that exact picture is recorded as the step it is; anything else blocks.
+//
+// Published matches the staged identity (a rename keeps the inode). Recovery
+// matches the recovery identity once one is recorded, and the source identity
+// before that, for the same reason.
 func NextHandoffAction(rec HandoffRecord, obs HandoffObservation) HandoffAction {
 	// A file that exists but is not the recorded one.
 	unexplained := func(f HandoffFileStatus) bool { return f.Exists && !f.Matches }
+	switch rec.Phase {
+	case PhaseCopied:
+		if obs.Source.Matches && !obs.Staged.Exists && obs.Published.Matches && !obs.Recovery.Exists {
+			return ActionRecordPublished
+		}
+	case PhasePublished:
+		if !obs.Source.Exists && !obs.Staged.Exists && obs.Published.Matches && obs.Recovery.Matches {
+			return ActionRecordRetired
+		}
+	}
 	switch rec.Phase {
 	case PhasePlanned:
 		// Nothing was verified yet, so no staged identity is recorded: a crash

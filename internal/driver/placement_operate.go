@@ -31,7 +31,6 @@ package driver
 // the rule to the tier that stays and empty the other one first.
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -609,20 +608,10 @@ func PlacementViewFindings(rules []PlacementActivationRecord, mounts string, bra
 // they are saved on the rule and never planned; moving files is not built.
 func placementPlannable(action string) error {
 	switch action {
-	case "preview", "activate", "drain", "detach":
+	case "preview", "activate", "drain", "detach", "move":
 		return nil
 	case "pause", "resume":
 		return fmt.Errorf("%s changes no storage: it is saved on the folder rule, not planned", action)
 	}
 	return fmt.Errorf("%s is not available yet", action)
-}
-
-// storageEnv is the machine as plans read it, with the agent's state
-// directory once UseStateDir has named one.
-func (h *LinuxHost) storageEnv(ctx context.Context) linuxStorageEnv {
-	e := linuxStorageEnv{ctx: ctx}
-	if h.opsFile != "" {
-		e.stateDir = filepath.Dir(h.opsFile)
-	}
-	return e
 }

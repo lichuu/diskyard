@@ -164,6 +164,13 @@ func poolKey(kind, pool string) string {
 // /dev/sdb are the same disk.
 func StorageOpConflict(running []StorageOperation, req StorageOpRequest, devName func(string) string, placementPools PlacementPoolResolver) string {
 	pools, devs := StorageOpTarget(req, placementPools)
+	return StorageReservationConflict(running, pools, devs, devName)
+}
+
+// StorageReservationConflict is StorageOpConflict for an operation that
+// names the pool keys and devices it reserves itself, as a placement move
+// does from its rule's approved storage.
+func StorageReservationConflict(running []StorageOperation, pools, devs []string, devName func(string) string) string {
 	if devName == nil {
 		devName = filepath.Base
 	}

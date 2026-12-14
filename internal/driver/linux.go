@@ -18,6 +18,7 @@ import (
 
 	"diskyard/internal/domain"
 	"diskyard/internal/render"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -82,6 +83,8 @@ type LinuxHost struct {
 	opsFile  string
 	opsOnce  sync.Once
 	ops      *storageOperations
+	// placement is what moving files for a placement rule needs.
+	placement placementHostState
 }
 
 func NewLinux() *LinuxHost {
@@ -643,8 +646,8 @@ func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpReque
 			}
 			return previewPlan(v), nil
 		}
-		// Activation, drain and detach read the machine again in the plan
-		// builder below.
+		// Activation, drain, detach and moves read the machine again in the
+		// plan builder below.
 	}
 	return h.plans.make(h.storageEnv(ctx), req)
 }

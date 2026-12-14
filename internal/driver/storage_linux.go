@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"diskyard/internal/domain"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -30,6 +31,8 @@ type linuxStorageEnv struct {
 	// stateDir is the agent's private state directory, where placement
 	// handoff journals live; "" when the agent keeps none.
 	stateDir string
+	// placement is where saved rules come from, for planning moves.
+	placement placementHostState
 }
 
 func (e linuxStorageEnv) Disk(path string) (blockDev, error) {

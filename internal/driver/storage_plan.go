@@ -282,6 +282,8 @@ func buildStoragePlan(env storageEnv, req domain.StorageOpRequest, ids *planIDs)
 		err = b.drainPlacement()
 	case "detach":
 		err = b.detachPlacement()
+	case "move":
+		err = b.movePlacement()
 	case "sync_array":
 		err = b.sync()
 	case "fix_array":

@@ -11,9 +11,10 @@ type placementPlanner interface {
 	PlanStorageOp(context.Context, domain.StorageOpRequest) (domain.StoragePlan, error)
 }
 
-// TestPlacementActionsNotAvailable proves that moving files stays
-// unexecutable, and that drain and detach plan only from a saved rule the
-// server resolved: both hosts refuse in plain words and hand back no plan.
+// TestPlacementActionsNotAvailable proves that a move is planned only against
+// a saved rule the agent can read (and never on the demo machine), and that
+// drain and detach plan only from a saved rule the server resolved: both
+// hosts refuse in plain words and hand back no plan.
 func TestPlacementActionsNotAvailable(t *testing.T) {
 	saved := &domain.PlacementRequest{RuleID: "8f3a", Revision: 2}
 	cases := []struct {
@@ -30,8 +31,15 @@ func TestPlacementActionsNotAvailable(t *testing.T) {
 	for _, tc := range cases {
 		for host, planner := range hosts {
 			plan, err := planner.PlanStorageOp(context.Background(), tc.req)
-			if err == nil || err.Error() != tc.want {
-				t.Errorf("%s host %s: got %v, want %q", host, tc.req.Action, err, tc.want)
+			want := tc.want
+			if tc.req.Action == "move" {
+				want = "this agent cannot read saved placement rules, so it cannot move files for one"
+				if host == "mock" {
+					want = "this machine cannot read saved placement rules and the storage under them, so it cannot move files"
+				}
+			}
+			if err == nil || err.Error() != want {
+				t.Errorf("%s host %s: got %v, want %q", host, tc.req.Action, err, want)
 			}
 			if plan.PlanID != "" || plan.ConfirmPhrase != "" || len(plan.Steps) > 0 || plan.Placement != nil {
 				t.Errorf("%s host %s: refused request still produced a plan %+v", host, tc.req.Action, plan)
