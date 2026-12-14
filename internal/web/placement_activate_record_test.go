@@ -1,8 +1,12 @@
 package web
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"diskyard/internal/domain"
@@ -123,10 +127,27 @@ func TestRecordPlacementActivationRefusesAStaleRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.recordPlacementActivation(ctx, recordTestOp(rec.ID, "ok"))
+	// The reconciler returns to a kept operation every few seconds: the
+	// warning is in the log once per operation, not once per pass.
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	op := recordTestOp(rec.ID, "ok")
+	for range 3 {
+		s.recordPlacementActivation(ctx, op)
+	}
 	got, err := st.GetPlacementRule(ctx, rec.ID)
 	if err != nil || got.State != store.PlacementStateDraft || got.Revision != 2 {
 		t.Fatalf("a stale record changed the rule: %+v %v", got, err)
+	}
+	if n := strings.Count(logged.String(), "plan the activation again"); n != 1 {
+		t.Fatalf("the stale-revision warning was logged %d times for one operation:\n%s", n, logged.String())
+	}
+	other := op
+	other.ID = op.ID + "-second"
+	s.recordPlacementActivation(ctx, other)
+	if n := strings.Count(logged.String(), "plan the activation again"); n != 2 {
+		t.Fatalf("a second operation must get its own warning, got %d", n)
 	}
 }
 

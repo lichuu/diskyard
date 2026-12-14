@@ -74,6 +74,10 @@ func (s *Server) recordPlacementActivation(ctx context.Context, op domain.Storag
 		return
 	}
 	if rec.Revision != p.Revision {
+		// The reconciler comes back to a kept operation every few seconds.
+		if _, said := s.staleActivations.LoadOrStore(op.ID, struct{}{}); said {
+			return
+		}
 		log.Printf("warning: the activation of folder rule %s (storage operation %s) finished, but the rule is at revision %d now; it stays draft — plan the activation again",
 			rec.ID, op.ID, rec.Revision)
 		return

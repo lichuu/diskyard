@@ -44,19 +44,22 @@ const maxAPIBodyBytes int64 = 256 << 10 // 256 KiB
 // Server is the unprivileged web & OpenAPI 3.1 control plane (diskyard-web).
 type Server struct {
 	// rulePlans maps a handed-out plan id to the saved folder rule it was made for.
-	rulePlans      sync.Map
-	Store          *store.Store
-	Host           driver.Host
-	Auth           *auth.Manager
-	Jobs           *jobs.Engine
-	Alerts         *alerts.Engine
-	Metrics        *metrics.Collector
-	MCP            *mcp.Server
-	Events         *EventBroker
-	Version        string
-	Mode           string // "linux" | "mock"
-	SecureCookies  bool
-	TrustedProxies []netip.Prefix
+	rulePlans sync.Map
+	// staleActivations holds the storage operations whose stale-revision
+	// warning is already in the log, so each is logged once.
+	staleActivations sync.Map
+	Store            *store.Store
+	Host             driver.Host
+	Auth             *auth.Manager
+	Jobs             *jobs.Engine
+	Alerts           *alerts.Engine
+	Metrics          *metrics.Collector
+	MCP              *mcp.Server
+	Events           *EventBroker
+	Version          string
+	Mode             string // "linux" | "mock"
+	SecureCookies    bool
+	TrustedProxies   []netip.Prefix
 
 	api    huma.API
 	router chi.Router
