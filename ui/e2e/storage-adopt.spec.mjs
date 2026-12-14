@@ -77,7 +77,7 @@ for (const width of [390, 1366]) {
     expect(await menuEntries(card)).toEqual(['Unmount']);
 
     // Back as it was: unmounted, its files still there.
-    await card.locator('summary').click();
+    await card.locator('.more summary').click();
     await card.getByRole('button', { name: 'Unmount', exact: true }).click();
     await goAhead(page, '');
     expect(plans.at(-1)).toMatchObject({ action: 'release_disk', devices: ['/dev/sdh1'] });
