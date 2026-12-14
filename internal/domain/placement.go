@@ -66,7 +66,12 @@ func (r StorageOpRequest) validatePlacement() error {
 	if r.Pool != "" || r.Layout != "" || len(r.Devices)+len(r.ParityDevices)+len(r.Branches)+len(r.TargetMembers) > 0 || r.TargetMember != "" || r.Filesystem != "" || r.Mountpoint != "" {
 		return errors.New("placement cannot include disk operation fields")
 	}
-	p := r.Placement.Proposed
+	return r.Placement.Proposed.Validate()
+}
+
+// Validate checks a placement policy on its own. It is the shared gate for
+// preview proposals and for rules saved to the store.
+func (p PlacementRule) Validate() error {
 	switch p.Direction {
 	case "off":
 	case "to_primary", "to_secondary":
