@@ -1,7 +1,7 @@
 export type Section = 'overview' | 'shares' | 'storage' | 'protection' | 'system';
 
 export type SharesTab = 'shares' | 'users' | 'folders';
-export type StorageTab = 'pools' | 'remotes';
+export type StorageTab = 'pools' | 'remotes' | 'folders';
 export type ProtectionTab = 'jobs' | 'snapshots' | 'cloud';
 export type SystemTab = 'config' | 'access' | 'alerts' | 'keys' | 'audit';
 
@@ -22,7 +22,7 @@ const VALID_SECTIONS: ReadonlySet<Section> = new Set([
 
 const VALID_TABS: Record<Exclude<Section, 'overview'>, readonly string[]> = {
   shares: ['shares', 'users', 'folders'],
-  storage: ['pools', 'remotes'],
+  storage: ['pools', 'remotes', 'folders'],
   protection: ['jobs', 'snapshots', 'cloud'],
   system: ['config', 'access', 'alerts', 'keys', 'audit'],
 };
