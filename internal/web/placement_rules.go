@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"diskyard/internal/auth"
 	"diskyard/internal/domain"
@@ -103,7 +104,14 @@ func (s *Server) checkPlacementProposal(ctx context.Context, rule domain.Placeme
 		Action:    "preview",
 		Placement: &domain.PlacementRequest{Proposed: &rule},
 	}
-	return s.Store.CheckPlacement(ctx, req)
+	err := s.Store.CheckPlacement(ctx, req)
+	if err != nil && strings.Contains(err.Error(), "outside configured share roots") {
+		// The roots the agent enforces live in its root-owned policy file and
+		// the console's settings cannot go beyond them, so name that file the
+		// way the agent's own refusal does.
+		return fmt.Errorf("%w; to allow it, add its parent folder to \"shareRoots\" in /etc/diskyard/agent.json and restart diskyardd", err)
+	}
+	return err
 }
 
 func placementRuleErr(err error) error {

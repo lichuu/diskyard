@@ -146,6 +146,23 @@ func TestPlacementRuleDraftLifecycle(t *testing.T) {
 	}
 }
 
+// A rule with a branch outside the share roots is refused with the policy
+// file that sets the roots named, the way the agent's own refusal is.
+func TestPlacementRuleOutsideRootsNamesAgentPolicy(t *testing.T) {
+	_, _, authMgr, h, _, _ := setupSnapshotFilesTestServer(t, driver.NewMock())
+	_, wTok, err := authMgr.CreateAPIKey(context.Background(), "storage-w", []string{"read", "storage:write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doJSON(h, "POST", "/api/v1/storage/folders", placementRule("/srv/imports", "/var/lib/fast", "off"), nil, wTok)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("outside-root rule: want 400, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "/etc/diskyard/agent.json") {
+		t.Fatalf("the refusal must name the policy file that sets the share roots: %s", rec.Body.String())
+	}
+}
+
 func TestPlacementRuleValidationAndRoots(t *testing.T) {
 	_, _, authMgr, h, _, _ := setupSnapshotFilesTestServer(t, driver.NewMock())
 	_, wTok, err := authMgr.CreateAPIKey(context.Background(), "storage-w", []string{"read", "storage:write", "shares:write"})
