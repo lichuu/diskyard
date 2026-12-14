@@ -23,7 +23,7 @@ export type JobGoal = 'backup' | 'versions' | 'upkeep';
 export const JOB_GOALS: ReadonlyArray<{ goal: JobGoal; label: string; hint: string }> = [
   { goal: 'backup', label: 'Back up my files', hint: 'A copy somewhere else, in case this server is lost' },
   { goal: 'versions', label: 'Keep earlier versions', hint: 'Snapshots, to undo a mistake or a deleted file' },
-  { goal: 'upkeep', label: 'Look after the disks', hint: 'Regular checks that catch damage early' },
+  { goal: 'upkeep', label: 'Keep things healthy', hint: 'Regular checks on disks and backups' },
 ];
 
 /** Step two: the ways to do it, the usual one first. */

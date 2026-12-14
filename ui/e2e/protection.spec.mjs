@@ -82,12 +82,16 @@ for (const width of [390, 1366]) {
 
     // New job: one question at a time, then only that choice's fields.
     await page.getByRole('button', { name: 'New job' }).click();
-    const form = page.locator('form').filter({ hasText: 'New job' });
+    const form = page.getByRole('dialog', { name: 'New job' });
+    // Nothing picked yet, so Escape just closes it.
+    await page.keyboard.press('Escape');
+    await expect(form).toHaveCount(0);
+    await page.getByRole('button', { name: 'New job' }).click();
     await expect(form).toContainText('Step 1 of 3');
-    await expect(form.getByRole('button', { name: /^(Back up my files|Keep earlier versions|Look after the disks)/ })).toHaveCount(3);
+    await expect(form.getByRole('button', { name: /^(Back up my files|Keep earlier versions|Keep things healthy)/ })).toHaveCount(3);
     await expect(form.getByRole('button', { name: 'Create job' })).toHaveCount(0);
     await noOverflow(page, width, 'new job, step 1');
-    await form.getByRole('button', { name: /^Look after the disks/ }).click();
+    await form.getByRole('button', { name: /^Keep things healthy/ }).click();
     await expect(form).toContainText('Step 2 of 3');
     await expect(form.getByRole('button', { name: /^Scrub a pool/ })).toBeVisible();
     await expect(form.getByRole('button', { name: /^Keep snapshots of a share/ })).toHaveCount(0);

@@ -40,7 +40,7 @@
     type SSHTestResult,
     type SnapshotFile,
   } from '../lib/recovery';
-  import { confirmAction, toast } from '../lib/ui.svelte';
+  import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import JobEditPanel from '../components/JobEditPanel.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
@@ -594,6 +594,10 @@
     jNameCustom = false;
   }
 
+  function focusOnOpen(node: HTMLElement) {
+    node.focus();
+  }
+
   // Back to the list of ways; what was typed stays in case the same one is picked again.
   function backToChoices() {
     const goal = jChoice?.goal ?? jGoal;
@@ -939,10 +943,17 @@
 {#if subtab === 'jobs'}
   <div class="stack">
     {#if jobFormOpen && !isReadOnly}
-      <form class="card stack panel" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="modal-backdrop"
+        role="presentation"
+        onclick={(e) => { if (e.target === e.currentTarget) void closeJobForm(); }}
+        onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closeJobForm(); } }}
+      >
+      <form class="modal-card job-flow stack panel" role="dialog" aria-modal="true" aria-labelledby="job-flow-title" tabindex="-1" use:focusOnOpen onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
         <div class="between">
           <div>
-            <h2>New job</h2>
+            <h2 id="job-flow-title">New job</h2>
             <p class="lede small" aria-live="polite">Step {jStep} of 3</p>
           </div>
           <button class="btn sm" type="button" onclick={closeJobForm}>Close</button>
@@ -1304,6 +1315,7 @@
           </div>
         {/if}
       </form>
+      </div>
     {/if}
 
     {#if orphanRun}
@@ -1701,6 +1713,8 @@
   /* Short labels: two to a row on a phone. */
   .choices.short { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
   /* New job: one question at a time; picking an answer moves on. */
+  .job-flow { max-width: 760px; }
+  .job-flow:focus { outline: none; }
   .goals { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
   .ways { display: grid; gap: 8px; max-width: 560px; }
   .pick { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; text-align: left; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }

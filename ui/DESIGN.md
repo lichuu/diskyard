@@ -36,7 +36,9 @@ The reference implementation is the Folders tab:
    clear button whose label is the verb ("Move files", "Scrub", "Go ahead").
 8. **Choices are cards.** Two to four options are radio `.choice` cards in a
    `.choices` grid with the common one preselected, not a `<select>`. A yes or
-   no is a `.tick`.
+   no is a `.tick`. More than four options is a flow, not a wall: ask one
+   question at a time in a dialog, three or so answers each, where picking an
+   answer moves on and Back returns (see New job on the Protection screen).
 9. **Forms ask only what is needed.** Group fields into `.well`-like boxes
    that mirror the card they produce. Put Browse next to the field
    (`.with-browse`). Advanced fields go behind a reveal. A typed value never
