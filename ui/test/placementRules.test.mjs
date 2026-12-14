@@ -30,7 +30,7 @@ test('sizes convert with the unit picker', () => {
 
 test('directions and states read as plain words', () => {
   assert.match(directionWords('off'), /Keep files where they land/);
-  assert.match(directionWords('to_secondary'), /slower storage/);
+  assert.match(directionWords('to_secondary'), /slow storage/);
   assert.match(directionWords('to_primary'), /fast storage/);
   assert.equal(directionWords('weird'), 'weird');
   assert.equal(stateWords('draft'), 'Draft — not applied');
@@ -75,13 +75,13 @@ test('the form catches the mistakes the server would refuse', () => {
     clientPath: '/srv/imports',
     primaryDirs: ['/mnt/fast/imports'],
   };
-  assert.match(validateRuleForm({ ...base, direction: 'to_secondary' }).join('\n'), /second storage location/);
+  assert.match(validateRuleForm({ ...base, direction: 'to_secondary' }).join('\n'), /slow folder/);
   assert.match(validateRuleForm({ ...base, clientPath: 'srv/imports' }).join('\n'), /full path/);
   assert.match(
     validateRuleForm({ ...base, clientPath: '/mnt/fast/imports', direction: 'off', primaryDirs: ['/mnt/fast/imports/inner'] }).join('\n'),
     /same folder or inside one another/,
   );
-  assert.match(validateRuleForm({ ...base, primaryReserve: 0, secondaryDirs: ['/mnt/archive/imports'] }).join('\n'), /reserve above zero/);
+  assert.match(validateRuleForm({ ...base, primaryReserve: 0, secondaryDirs: ['/mnt/archive/imports'] }).join('\n'), /space kept free/);
   assert.match(
     validateRuleForm({
       ...base,

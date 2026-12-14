@@ -15,7 +15,6 @@
     drainPlanBody,
     emptyRuleForm,
     isStale,
-    keepTierWords,
     movePlanBody,
     rowActions,
     ruleToForm,
@@ -407,6 +406,18 @@
     drain: 'Drain',
     detach: 'Detach',
   };
+  // One short line under each menu entry, so nobody has to guess the word.
+  const ACTION_HINTS: Record<RuleAction, string> = {
+    activate: 'Start using this rule',
+    edit: 'Change this draft',
+    preview: 'See what would move',
+    delete: 'Remove this draft',
+    move: 'Fast to slow, now',
+    pause: 'Stop automatic moves',
+    resume: 'Allow automatic moves again',
+    drain: 'Send new files to one side',
+    detach: 'Back to one plain folder',
+  };
   const BUSY_LABELS: Partial<Record<RuleAction, string>> = {
     activate: 'Planning…',
     move: 'Planning…',
@@ -420,179 +431,195 @@
     if (busyId === rec.id && busyAction === action) return BUSY_LABELS[action] ?? 'Working…';
     return ACTION_LABELS[action];
   }
+
+  // Each card leads with the one thing its state is for; the rest sit in More.
+  const MAIN_ACTION: Record<string, RuleAction | undefined> = {
+    draft: 'activate',
+    active: 'move',
+    paused: 'resume',
+  };
+  function mainAction(state: string): RuleAction | undefined {
+    const a = MAIN_ACTION[state];
+    return a && rowActions(state).includes(a) ? a : undefined;
+  }
+  function moreActions(state: string): RuleAction[] {
+    const main = mainAction(state);
+    return rowActions(state).filter((a) => a !== main);
+  }
+  const STATE_WORDS: Record<string, string> = {
+    draft: 'Draft',
+    active: 'Active',
+    paused: 'Paused',
+    draining: 'Draining',
+  };
+  function arrowWords(direction: string): string {
+    if (direction === 'to_secondary') return 'when finished';
+    if (direction === 'to_primary') return 'when there is room';
+    return 'no moves';
+  }
+  function statusFor(rec: RuleRecord): WatchStatus | undefined {
+    return statuses.find((s) => s.clientPath === rec.rule.clientPath);
+  }
+  function pick(e: MouseEvent, rec: RuleRecord, action: RuleAction) {
+    (e.currentTarget as HTMLElement).closest('details')?.removeAttribute('open');
+    onRowAction(rec, action);
+  }
+  // A directory typed but not yet added still counts when the form is saved.
+  function takeTyped() {
+    if (newPrimary.trim()) addPrimary(newPrimary);
+    if (newSecondary.trim()) addSecondary(newSecondary);
+    newPrimary = '';
+    newSecondary = '';
+  }
 </script>
 
 <div class="stack">
-  <div class="card stack">
-    <div class="between">
-      <div>
-        <h2 style="margin: 0 0 2px;">Folder rules</h2>
-        <div class="muted">
-          One saved policy per folder: where its files live and which way finished files may move.
-          A saved rule is a draft — it changes nothing until it is activated.
-        </div>
-      </div>
-      {#if !readOnly}
-        <button class="btn primary" type="button" onclick={() => openForm(null)}>New folder rule</button>
-      {/if}
+  <div class="between head">
+    <div>
+      <h2>Folder rules</h2>
+      <p class="muted lede">New files land on fast storage. Finished ones move to slow storage.</p>
     </div>
-
-    {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
-
-    {#if rules.length === 0}
-      <div class="muted">No folder rules yet.</div>
-    {:else}
-    <div class="table-wrap">
-      <table class="cards">
-        <thead>
-          <tr>
-            <th>Folder</th>
-            <th>Primary</th>
-            <th>Secondary</th>
-            <th>Finished files</th>
-            <th>State</th>
-            {#if !readOnly}<th></th>{/if}
-          </tr>
-        </thead>
-        <tbody>
-          {#each rules as rec (rec.id)}
-            <tr>
-              <td><strong>{rec.rule.clientPath}</strong></td>
-              <td data-label="Primary">
-                {rec.rule.primary?.directories?.join(', ') || '—'}
-                <div class="muted">keep {fmtBytes(rec.rule.primary?.reserveBytes ?? 0)} free</div>
-              </td>
-              <td data-label="Secondary">
-                {#if rec.rule.secondary}
-                  {rec.rule.secondary.directories?.join(', ') || '—'}
-                  <div class="muted">keep {fmtBytes(rec.rule.secondary.reserveBytes ?? 0)} free</div>
-                {:else}
-                  <span class="muted">None</span>
-                {/if}
-              </td>
-              <td data-label="Finished files">{directionWords(rec.rule.direction)}</td>
-              <td data-label="State">
-                {stateWords(rec.state)}
-                {#if rec.state === 'draining' && rec.keepTier}
-                  <div class="muted">{keepTierWords(rec.rule, rec.keepTier)}</div>
-                {/if}
-              </td>
-              {#if !readOnly}
-                <td class="actions">
-                  <div class="row">
-                    <!-- Each state offers exactly the actions the server would allow. -->
-                    {#each rowActions(rec.state) as action (action)}
-                      <button
-                        class="btn sm"
-                        class:danger={action === 'delete' || action === 'detach'}
-                        type="button"
-                        disabled={busyId === rec.id}
-                        onclick={() => onRowAction(rec, action)}
-                      >
-                        {busyLabel(rec, action)}
-                      </button>
-                    {/each}
-                  </div>
-                </td>
-              {/if}
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-    {/if}
-
-    {#if statuses.length > 0}
-      <!-- Storage status block: one badge per watched rule, reasons in plain words under it. -->
-      <div class="stack" style="margin-top: 14px;">
-        <strong>Folder storage status</strong>
-        <div class="muted">What the machine says each active rule's branches are sitting on right now.</div>
-        {#each statuses as s (s.id)}
-          <div class="stack" style="gap: 3px;">
-            <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center;">
-              <span class="badge {watchBadgeClass(s.level)}">{s.badge}</span>
-              <code class="dir-path">{s.clientPath}</code>
-            </div>
-            {#if s.reasons.length > 0}
-              <ul class="muted" style="margin: 0; padding-left: 18px;">
-                {#each s.reasons as r, i (i)}<li>{r}</li>{/each}
-              </ul>
-            {/if}
-          </div>
-        {/each}
-      </div>
+    {#if !readOnly}
+      <button class="btn primary" type="button" onclick={() => openForm(null)}>New folder rule</button>
     {/if}
   </div>
 
+  {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
+
+  {#if rules.length === 0}
+    <div class="card empty">
+      <strong>No folder rules yet</strong>
+      <span class="muted">Pick a folder and the two places its files can live.</span>
+    </div>
+  {:else}
+    <ul class="folders">
+      {#each rules as rec (rec.id)}
+        {@const st = statusFor(rec)}
+        {@const main = mainAction(rec.state)}
+        {@const more = moreActions(rec.state)}
+        <li class="card folder" data-rule={rec.id}>
+          <div class="between top">
+            <strong class="path">{rec.rule.clientPath}</strong>
+            <span class="row pills">
+              {#if st}<span class="badge {watchBadgeClass(st.level)}">{st.badge}</span>{/if}
+              <span class="badge state {rec.state}">{STATE_WORDS[rec.state] ?? stateWords(rec.state)}</span>
+            </span>
+          </div>
+
+          <div class="flow" class:single={!rec.rule.secondary}>
+            <div class="tier" class:lands={rec.state === 'draining' && rec.keepTier === 'primary'}>
+              <span class="tier-name">Fast{#if rec.state === 'draining' && rec.keepTier === 'primary'}<span class="tag">New files land here</span>{/if}</span>
+              <span class="dir-path">{rec.rule.primary?.directories?.join(', ') || '—'}</span>
+              <span class="muted small">keeps {fmtBytes(rec.rule.primary?.reserveBytes ?? 0)} free</span>
+            </div>
+            {#if rec.rule.secondary}
+              <div class="arrow" class:back={rec.rule.direction === 'to_primary'} class:off={rec.rule.direction === 'off' || rec.state === 'draining'} aria-hidden="true">
+                <span class="line"></span>
+                <span class="muted small">{rec.state === 'draining' ? 'draining' : arrowWords(rec.rule.direction)}</span>
+              </div>
+              <div class="tier" class:lands={rec.state === 'draining' && rec.keepTier === 'secondary'}>
+                <span class="tier-name">Slow{#if rec.state === 'draining' && rec.keepTier === 'secondary'}<span class="tag">New files land here</span>{/if}</span>
+                <span class="dir-path">{rec.rule.secondary.directories?.join(', ') || '—'}</span>
+                <span class="muted small">keeps {fmtBytes(rec.rule.secondary.reserveBytes ?? 0)} free</span>
+              </div>
+            {/if}
+          </div>
+
+          {#if st && st.reasons.length > 0}
+            <ul class="muted small reasons">
+              {#each st.reasons as r, i (i)}<li>{r}</li>{/each}
+            </ul>
+          {/if}
+
+          {#if !readOnly}
+            <div class="row acts">
+              {#if main}
+                <button class="btn primary" type="button" disabled={busyId === rec.id} onclick={() => onRowAction(rec, main)}>
+                  {busyLabel(rec, main)}
+                </button>
+              {/if}
+              {#if more.length > 0}
+                <details class="more">
+                  <summary class="btn">More</summary>
+                  <div class="menu">
+                    {#each more as action (action)}
+                      <button
+                        class="menu-item"
+                        class:danger={action === 'delete' || action === 'detach'}
+                        type="button"
+                        aria-label={ACTION_LABELS[action]}
+                        disabled={busyId === rec.id}
+                        onclick={(e) => pick(e, rec, action)}
+                      >
+                        <span>{busyLabel(rec, action)}</span>
+                        <span class="muted small">{ACTION_HINTS[action]}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </details>
+              {/if}
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
   {#if moveRec}
-    <div class="card stack">
+    <div class="card stack panel" data-panel="move">
       <div class="between">
-        <h2 style="margin: 0;">Move files of {moveRec.rule.clientPath}</h2>
+        <h2>Move files from {moveRec.rule.clientPath}</h2>
         <button class="btn sm" type="button" onclick={() => (moveRec = null)}>Close</button>
       </div>
-      <div class="muted">
-        A move closes the folder for the length of its run: new opens fail, files already open are
-        given two minutes to finish, then the shares at or under it are withdrawn and their clients
-        disconnected. Nothing is killed; if something stays open the run changes nothing and puts
-        everything back.
-      </div>
-      <div class="stack">
-        <strong>Shares this closes</strong>
-        {#if moveAffected.length > 0}
-          <ul style="margin: 0; padding-left: 18px;">
-            {#each moveAffected as s (s.name)}
-              <li><strong>{s.name}</strong> — <code class="dir-path">{s.path}</code></li>
-            {/each}
+      <ul class="facts">
+        <li>Open files get 2 minutes to finish.</li>
+        <li>The folder is closed while files move.</li>
+        <li>Nothing is removed until its copy is checked.</li>
+      </ul>
+      {#if moveAffected.length > 0}
+        <div>
+          <span class="muted small">Shares that go offline meanwhile</span>
+          <ul class="shares">
+            {#each moveAffected as s (s.name)}<li class="badge">{s.name}</li>{/each}
           </ul>
-        {:else}
-          <div class="muted">No share sits at or under this folder; the run still closes the folder itself.</div>
-        {/if}
-      </div>
-      <label class="row" style="gap: 8px; align-items: flex-start; flex-wrap: nowrap;">
-        <input type="checkbox" style="flex: none; margin-top: 3px;" bind:checked={moveClose} />
-        <span style="min-width: 0;">Close this folder for the run</span>
+        </div>
+      {/if}
+      <label class="tick">
+        <input type="checkbox" bind:checked={moveClose} />
+        <span>Close this folder while files move</span>
       </label>
       {#if moveHasNfs}
-        <label class="row" style="gap: 8px; align-items: flex-start; flex-wrap: nowrap;">
-          <input type="checkbox" style="flex: none; margin-top: 3px;" bind:checked={moveStopNfs} />
-          <span style="min-width: 0;">
-            Also stop the NFS export{moveAffected.filter((s) => s.nfs?.enabled).length > 1 ? 's' : ''} for the run — an
-            NFSv3 client's unsent writes cannot be checked.
-          </span>
+        <label class="tick">
+          <input type="checkbox" bind:checked={moveStopNfs} />
+          <span>Also stop its NFS export meanwhile</span>
         </label>
       {/if}
       <div class="row">
-        <button
-          class="btn primary"
-          type="button"
-          disabled={!moveClose || busyId === moveRec.id}
-          onclick={planMove}
-        >
-          {busyId === moveRec.id ? 'Planning…' : 'Plan the move'}
+        <button class="btn primary" type="button" disabled={!moveClose || busyId === moveRec.id} onclick={planMove}>
+          {busyId === moveRec.id ? 'Planning…' : 'Continue'}
         </button>
       </div>
     </div>
   {/if}
 
   {#if drainRec}
-    <div class="card stack">
+    <div class="card stack panel" data-panel="drain">
       <div class="between">
-        <h2 style="margin: 0;">Drain files of {drainRec.rule.clientPath}</h2>
+        <h2>Where should new files in {drainRec.rule.clientPath} go?</h2>
         <button class="btn sm" type="button" onclick={() => (drainRec = null)}>Close</button>
       </div>
-      <div class="muted">
-        Draining moves nothing: every new file goes to the tier you choose, and the files already on
-        the other tier stay there, readable and editable, until they are moved.
+      <p class="muted lede">Nothing moves. Files already on the other side stay there.</p>
+      <div class="choices">
+        {#each drainChoices(drainRec.rule) as c (c.value)}
+          <label class="choice" class:picked={drainKeep === c.value}>
+            <input type="radio" name="drain-keep" value={c.value} bind:group={drainKeep} />
+            <span>{c.label}</span>
+          </label>
+        {/each}
       </div>
-      {#each drainChoices(drainRec.rule) as c (c.value)}
-        <label class="row" style="gap: 8px; align-items: flex-start;">
-          <input type="radio" name="drain-keep" value={c.value} bind:group={drainKeep} />
-          <span>{c.label}</span>
-        </label>
-      {/each}
       <div class="row">
         <button class="btn primary" type="button" disabled={busyId === drainRec.id} onclick={planDrain}>
-          {busyId === drainRec.id ? 'Planning…' : 'Plan the drain'}
+          {busyId === drainRec.id ? 'Planning…' : 'Continue'}
         </button>
       </div>
     </div>
@@ -605,109 +632,111 @@
   {/if}
 
   {#if formOpen}
-    <form class="card stack" onsubmit={save} use:trackDirty={{ id: 'storage-folder-rule', label: 'the folder rule', onDiscard: () => { formOpen = false; } }}>
+    <form
+      class="card stack panel"
+      onsubmit={(e) => { takeTyped(); void save(e); }}
+      use:trackDirty={{ id: 'storage-folder-rule', label: 'the folder rule', onDiscard: () => { formOpen = false; } }}
+    >
       <div class="between">
-        <h2 style="margin: 0;">{editing ? `Edit rule for ${editing.rule.clientPath}` : 'New folder rule'}</h2>
+        <h2>{editing ? `Edit rule for ${editing.rule.clientPath}` : 'New folder rule'}</h2>
         <button class="btn sm" type="button" onclick={closeForm}>Close</button>
       </div>
-      <div class="muted">Saving keeps this as a draft. No files move and nothing is mounted.</div>
 
       <fieldset class="stack" disabled={saving}>
-        <label class="field">
-          Folder clients use
-          <input type="text" bind:value={form.clientPath} placeholder="/srv/imports" autocomplete="off" spellcheck="false" required />
-        </label>
-        {#if !browseFor}
-          <div class="row">
-            <button class="btn sm" type="button" onclick={() => (browseFor = 'client')}>Browse…</button>
-          </div>
-        {:else if browseFor === 'client'}
+        <div class="row with-browse">
+          <label class="field grow">
+            Folder
+            <input type="text" bind:value={form.clientPath} placeholder="/srv/imports" autocomplete="off" spellcheck="false" required />
+          </label>
+          {#if browseFor !== 'client'}
+            <button class="btn" type="button" onclick={() => (browseFor = 'client')}>Browse…</button>
+          {/if}
+        </div>
+        {#if browseFor === 'client'}
           <FolderPicker {roots} currentPath={form.clientPath} onSelect={pickedFolder} onClose={() => (browseFor = '')} />
         {/if}
 
-        <label class="field">
-          What to do with finished files
-          <select bind:value={form.direction}>
-            {#each DIRECTION_CHOICES as c}
-              <option value={c.value}>{c.label}</option>
+        <div class="tiers">
+          <div class="tier-form">
+            <span class="tier-name">Fast storage</span>
+            {#each form.primaryDirs as d, i (d)}
+              <div class="row dir-row">
+                <span class="dir-path">{d}</span>
+                <button class="btn sm" type="button" aria-label={`Remove ${d}`} onclick={() => (form.primaryDirs = form.primaryDirs.filter((_, j) => j !== i))}>Remove</button>
+              </div>
             {/each}
-          </select>
-        </label>
-
-        <label class="field">
-          Sizes are entered in
-          <select bind:value={form.unit}>
-            <option value="GiB">GiB</option>
-            <option value="MiB">MiB</option>
-          </select>
-        </label>
-
-        <div class="stack">
-          <strong>Primary storage</strong>
-          {#each form.primaryDirs as d, i (d)}
-            <div class="row dir-row">
-              <code class="dir-path">{d}</code>
-              <button class="btn sm" type="button" onclick={() => (form.primaryDirs = form.primaryDirs.filter((_, j) => j !== i))}>Remove</button>
+            <div class="row with-browse">
+              <label class="field grow">
+                {form.primaryDirs.length ? 'Another fast folder' : 'Fast folder'}
+                <input type="text" bind:value={newPrimary} placeholder="/mnt/fast/imports" autocomplete="off" spellcheck="false" />
+              </label>
+              {#if browseFor !== 'primary'}
+                <button class="btn" type="button" onclick={() => (browseFor = 'primary')}>Browse…</button>
+              {/if}
             </div>
-          {/each}
-          <div class="row" style="align-items: flex-end;">
-            <label class="field" style="flex: 1 1 200px;">
-              Add a primary directory
-              <input type="text" bind:value={newPrimary} placeholder="/mnt/fast/imports" autocomplete="off" spellcheck="false" />
-            </label>
-            <button class="btn sm" type="button" onclick={() => { addPrimary(newPrimary); newPrimary = ''; }}>Add</button>
-            {#if browseFor !== 'primary'}
-              <button class="btn sm" type="button" onclick={() => (browseFor = 'primary')}>Browse…</button>
+            {#if browseFor === 'primary'}
+              <FolderPicker {roots} currentPath={form.primaryDirs[form.primaryDirs.length - 1] ?? ''} onSelect={pickedFolder} onClose={() => (browseFor = '')} />
             {/if}
+            <div class="row keep">
+              <label class="field">
+                Keep free on fast
+                <input type="number" bind:value={form.primaryReserve} min="0" step="any" required />
+              </label>
+              <select aria-label="Size unit" bind:value={form.unit}>
+                <option value="GiB">GiB</option>
+                <option value="MiB">MiB</option>
+              </select>
+            </div>
           </div>
-          {#if browseFor === 'primary'}
-            <FolderPicker {roots} currentPath={form.primaryDirs[form.primaryDirs.length - 1] ?? ''} onSelect={pickedFolder} onClose={() => (browseFor = '')} />
-          {/if}
-          <div class="row" style="align-items: flex-end;">
-            <label class="field" style="flex: 0 1 160px;">
-              Reserve to keep free
-              <input type="number" bind:value={form.primaryReserve} min="0" step="any" required />
-            </label>
-            <span class="muted">{form.unit}</span>
+
+          <div class="tier-form">
+            <span class="tier-name">Slow storage</span>
+            {#each form.secondaryDirs as d, i (d)}
+              <div class="row dir-row">
+                <span class="dir-path">{d}</span>
+                <button class="btn sm" type="button" aria-label={`Remove ${d}`} onclick={() => (form.secondaryDirs = form.secondaryDirs.filter((_, j) => j !== i))}>Remove</button>
+              </div>
+            {/each}
+            <div class="row with-browse">
+              <label class="field grow">
+                {form.secondaryDirs.length ? 'Another slow folder' : 'Slow folder'}
+                <input type="text" bind:value={newSecondary} placeholder="/mnt/archive/imports" autocomplete="off" spellcheck="false" />
+              </label>
+              {#if browseFor !== 'secondary'}
+                <button class="btn" type="button" onclick={() => (browseFor = 'secondary')}>Browse…</button>
+              {/if}
+            </div>
+            {#if browseFor === 'secondary'}
+              <FolderPicker {roots} currentPath={form.secondaryDirs[form.secondaryDirs.length - 1] ?? ''} onSelect={pickedFolder} onClose={() => (browseFor = '')} />
+            {/if}
+            {#if form.secondaryDirs.length || newSecondary.trim()}
+              <div class="row keep">
+                <label class="field">
+                  Keep free on slow
+                  <input type="number" bind:value={form.secondaryReserve} min="0" step="any" required />
+                </label>
+                <span class="muted">{form.unit}</span>
+              </div>
+            {/if}
           </div>
         </div>
 
-        <div class="stack">
-          <strong>Secondary storage{form.direction === 'off' ? ' (optional)' : ''}</strong>
-          {#each form.secondaryDirs as d, i (d)}
-            <div class="row dir-row">
-              <code class="dir-path">{d}</code>
-              <button class="btn sm" type="button" onclick={() => (form.secondaryDirs = form.secondaryDirs.filter((_, j) => j !== i))}>Remove</button>
-            </div>
-          {/each}
-          <div class="row" style="align-items: flex-end;">
-            <label class="field" style="flex: 1 1 200px;">
-              Add a secondary directory
-              <input type="text" bind:value={newSecondary} placeholder="/mnt/archive/imports" autocomplete="off" spellcheck="false" />
-            </label>
-            <button class="btn sm" type="button" onclick={() => { addSecondary(newSecondary); newSecondary = ''; }}>Add</button>
-            {#if browseFor !== 'secondary'}
-              <button class="btn sm" type="button" onclick={() => (browseFor = 'secondary')}>Browse…</button>
-            {/if}
-          </div>
-          {#if browseFor === 'secondary'}
-            <FolderPicker {roots} currentPath={form.secondaryDirs[form.secondaryDirs.length - 1] ?? ''} onSelect={pickedFolder} onClose={() => (browseFor = '')} />
-          {/if}
-          {#if form.secondaryDirs.length}
-            <div class="row" style="align-items: flex-end;">
-              <label class="field" style="flex: 0 1 160px;">
-                Reserve to keep free
-                <input type="number" bind:value={form.secondaryReserve} min="0" step="any" required />
+        <div>
+          <span class="field-title">Finished files</span>
+          <div class="choices">
+            {#each DIRECTION_CHOICES as c (c.value)}
+              <label class="choice" class:picked={form.direction === c.value}>
+                <input type="radio" name="direction" value={c.value} bind:group={form.direction} />
+                <span>{c.label}</span>
               </label>
-              <span class="muted">{form.unit}</span>
-            </div>
-          {/if}
+            {/each}
+          </div>
         </div>
 
         {#if form.direction === 'to_primary'}
-          <div class="row" style="align-items: flex-end;">
-            <label class="field" style="flex: 0 1 200px;">
-              Only bring files back when this much stays free
+          <div class="row keep">
+            <label class="field">
+              Bring files back only while this much stays free
               <input type="number" bind:value={form.recoveryTarget} min="0" step="any" required />
             </label>
             <span class="muted">{form.unit}</span>
@@ -726,6 +755,7 @@
       <div class="row">
         <button class="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save draft'}</button>
         <button class="btn" type="button" onclick={closeForm}>Cancel</button>
+        <span class="muted small">A draft changes nothing on disk.</span>
       </div>
     </form>
   {/if}
@@ -744,7 +774,75 @@
 
 <style>
   h2 { margin: 0; }
-  fieldset { border: 0; padding: 0; min-width: 0; }
-  .dir-row { justify-content: space-between; }
-  .dir-path { overflow-wrap: anywhere; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .small { font-size: 12.5px; }
+  .lede { margin: 2px 0 0; }
+  .head { align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .dir-path { overflow-wrap: anywhere; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; }
+  .dir-row { justify-content: space-between; flex-wrap: nowrap; }
+
+  .empty { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+
+  .folders { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); }
+  .folder { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+  .top { gap: 10px; align-items: flex-start; }
+  .path { font-size: 16px; overflow-wrap: anywhere; min-width: 0; }
+  .pills { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .badge.state.active { border-color: var(--ok); color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .badge.state.paused, .badge.state.draining { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+
+  /* Where the files live: fast on the left, slow on the right, and the
+     arrow says which way finished files go. */
+  .flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: stretch; }
+  .flow.single { grid-template-columns: minmax(0, 1fr); }
+  .tier { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); min-width: 0; }
+  .tier.lands { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .tier-name { font-weight: 600; font-size: 12.5px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tag { font-weight: 600; color: var(--accent); }
+  .arrow { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 64px; text-align: center; }
+  .arrow .line { position: relative; width: 100%; height: 2px; background: var(--accent); border-radius: 2px; }
+  .arrow .line::after { content: ""; position: absolute; right: -1px; top: -4px; border: 5px solid transparent; border-left-color: var(--accent); border-right-width: 0; }
+  .arrow.back .line::after { right: auto; left: -1px; border-left-color: transparent; border-left-width: 0; border-right: 5px solid var(--accent); }
+  .arrow.off .line { background: var(--border); }
+  .arrow.off .line::after { display: none; }
+  .reasons { margin: 0; padding-left: 18px; }
+
+  .acts { gap: 8px; margin-top: auto; }
+  .more { position: relative; }
+  .more > summary { list-style: none; cursor: pointer; }
+  .more > summary::-webkit-details-marker { display: none; }
+  .menu { position: absolute; z-index: 20; left: 0; top: calc(100% + 6px); min-width: 230px; padding: 6px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22); display: flex; flex-direction: column; gap: 2px; }
+  .menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .menu-item:hover, .menu-item:focus-visible { background: var(--surface-2); }
+  .menu-item.danger > span:first-child { color: var(--bad); }
+  .menu-item:disabled { opacity: 0.55; cursor: default; }
+
+  .panel h2 { font-size: 16px; }
+  .facts { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+  .shares { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
+  .tick { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+  .tick input { flex: none; margin-top: 3px; }
+  .tick span { min-width: 0; }
+
+  .with-browse { align-items: flex-end; flex-wrap: nowrap; gap: 8px; }
+  .grow { flex: 1 1 auto; min-width: 0; }
+  .tiers { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+  .tier-form { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); min-width: 0; }
+  .keep { align-items: flex-end; gap: 8px; flex-wrap: nowrap; }
+  .keep .field { flex: 0 1 150px; }
+  .keep select { width: auto; }
+  .field-title { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
+  .choices { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+  .choice { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); cursor: pointer; }
+  .choice.picked { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .choice input { flex: none; margin-top: 3px; }
+
+  @media (max-width: 520px) {
+    .flow { grid-template-columns: minmax(0, 1fr); }
+    .arrow { flex-direction: row; min-width: 0; justify-content: flex-start; gap: 8px; }
+    .arrow .line { width: 2px; height: 18px; }
+    .arrow .line::after { right: -4px; top: auto; bottom: -1px; border: 5px solid transparent; border-top-color: var(--accent); border-bottom-width: 0; }
+    .arrow.back .line::after { left: -4px; right: auto; bottom: auto; top: -1px; border: 5px solid transparent; border-top-width: 0; border-bottom: 5px solid var(--accent); }
+    .with-browse { flex-wrap: wrap; }
+  }
 </style>

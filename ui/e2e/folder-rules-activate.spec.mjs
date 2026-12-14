@@ -7,7 +7,14 @@ import { test, expect } from '@playwright/test';
 // failure and the rule stays a draft. Rules created here are cleaned up so
 // other specs see an untouched demo.
 
-const row = (page, path) => page.locator('tr').filter({ hasText: path });
+const row = (page, path) => page.locator('[data-rule]').filter({ hasText: path });
+
+// A card leads with one action; the rest sit in its More menu.
+async function act(card, name) {
+  const b = card.getByRole('button', { name, exact: true });
+  if (!(await b.isVisible())) await card.locator('summary').click();
+  await b.click();
+}
 
 async function signIn(page) {
   await page.goto('/');
@@ -44,10 +51,10 @@ test('a draft folder rule activates from the Folders tab at 1366px', async ({ pa
 
   await openFolders(page);
   const r = row(page, '/srv/imports');
-  await expect(r).toContainText('Draft — not applied');
+  await expect(r).toContainText('Draft');
 
   // The draft row offers Activate; the dialog plans the saved rule itself.
-  await r.getByRole('button', { name: 'Activate' }).click();
+  await act(r, 'Activate');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText('Confirm Storage Plan')).toBeVisible();
@@ -80,7 +87,7 @@ test('a draft folder rule activates from the Folders tab at 1366px', async ({ pa
   await expect(dialog).toContainText('the demo machine mounts nothing', { timeout: 20000 });
   // …and the rule is still a draft: nothing was recorded active.
   await dialog.getByRole('button', { name: 'Close' }).click();
-  await expect(r).toContainText('Draft — not applied');
+  await expect(r).toContainText('Draft');
   await expect(r.getByRole('button', { name: 'Activate' })).toBeVisible();
 
   expect(errors).toEqual([]);
@@ -99,7 +106,7 @@ test('the activation dialog stays usable at 390px', async ({ page }) => {
   const record = await created.json();
 
   await openFolders(page);
-  await row(page, '/srv/imports').getByRole('button', { name: 'Activate' }).click();
+  await act(row(page, '/srv/imports'), 'Activate');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   expect(

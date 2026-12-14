@@ -7,7 +7,14 @@ import { test, expect } from '@playwright/test';
 // The demo's honest refusals (it cannot read saved placement rules, and it
 // mounts no view) are what the mocked refusals say.
 
-const row = (page, path) => page.locator('tr').filter({ hasText: path });
+const row = (page, path) => page.locator('[data-rule]').filter({ hasText: path });
+
+// A card leads with one action; the rest sit in its More menu.
+async function act(card, name) {
+  const b = card.getByRole('button', { name, exact: true });
+  if (!(await b.isVisible())) await card.locator('summary').click();
+  await b.click();
+}
 
 async function signIn(page) {
   await page.goto('/');
@@ -102,26 +109,26 @@ test('an active row offers move, pause, drain and detach, and the move consent g
   const r = row(page, '/srv/imports');
   await expect(r).toContainText('Active');
   for (const name of ['Move files', 'Pause', 'Drain', 'Detach', 'Preview']) {
-    await expect(r.getByRole('button', { name, exact: true })).toBeVisible();
+    await expect(r.getByRole('button', { name, exact: true, includeHidden: true })).toHaveCount(1);
   }
-  await expect(r.getByRole('button', { name: /^(Activate|Edit|Delete)$/ })).toHaveCount(0);
+  await expect(r.getByRole('button', { name: /^(Activate|Edit|Delete)$/, includeHidden: true })).toHaveCount(0);
 
   // Move opens the consent panel: it says what the run does, names the
   // shares at or under the folder, and gates the plan behind the ticked box.
-  await r.getByRole('button', { name: 'Move files' }).click();
-  const consent = page.locator('.card').filter({ hasText: 'Move files of /srv/imports' });
+  await act(r, 'Move files');
+  const consent = page.locator('[data-panel="move"]');
   await expect(consent).toBeVisible();
-  await expect(consent).toContainText('closes the folder for the length of its run');
-  await expect(consent).toContainText('clients disconnected');
-  await expect(consent.locator('li')).toHaveCount(1);
-  await expect(consent.locator('li')).toContainText('imports');
+  await expect(consent).toContainText('The folder is closed while files move');
+  await expect(consent).toContainText('Shares that go offline meanwhile');
+  await expect(consent.locator('.shares li')).toHaveCount(1);
+  await expect(consent.locator('.shares li')).toContainText('imports');
   await expect(consent).toContainText('/srv/imports');
   // The share at the path has NFS on: the extra consent is offered.
-  await expect(consent.getByLabel(/Also stop the NFS export/)).toBeVisible();
+  await expect(consent.getByLabel(/Also stop its NFS export/)).toBeVisible();
 
-  const planButton = consent.getByRole('button', { name: 'Plan the move' });
+  const planButton = consent.getByRole('button', { name: 'Continue' });
   await expect(planButton).toBeDisabled();
-  await consent.getByLabel('Close this folder for the run').check();
+  await consent.getByLabel('Close this folder while files move').check();
   await expect(planButton).toBeEnabled();
   await planButton.click();
   await expect.poll(() => plans.length).toBe(1);
@@ -134,9 +141,9 @@ test('an active row offers move, pause, drain and detach, and the move consent g
   await expect(page.getByRole('alert')).toContainText('cannot move files');
 
   // With the NFS box ticked, the plan asks for the export to stop too.
-  await r.getByRole('button', { name: 'Move files' }).click();
-  await consent.getByLabel('Close this folder for the run').check();
-  await consent.getByLabel(/Also stop the NFS export/).check();
+  await act(r, 'Move files');
+  await consent.getByLabel('Close this folder while files move').check();
+  await consent.getByLabel(/Also stop its NFS export/).check();
   await planButton.click();
   await expect.poll(() => plans.length).toBe(2);
   expect(plans[1].placement.stopNfsv3Exports).toBe(true);
@@ -158,12 +165,12 @@ test('the drain picker names the directories and the plan carries the chosen tie
   await expect(r).toContainText('Paused');
   // A paused rule is resumed, not moved: no Move or Pause button.
   await expect(r.getByRole('button', { name: 'Resume' })).toBeVisible();
-  await expect(r.getByRole('button', { name: /^(Move files|Pause)$/ })).toHaveCount(0);
+  await expect(r.getByRole('button', { name: /^(Move files|Pause)$/, includeHidden: true })).toHaveCount(0);
 
-  await r.getByRole('button', { name: 'Drain' }).click();
-  const picker = page.locator('.card').filter({ hasText: 'Drain files of /srv/imports' });
+  await act(r, 'Drain');
+  const picker = page.locator('[data-panel="drain"]');
   await expect(picker).toBeVisible();
-  await expect(picker).toContainText('Draining moves nothing');
+  await expect(picker).toContainText('Nothing moves');
   const radios = picker.getByRole('radio');
   await expect(radios).toHaveCount(2);
   await expect(radios.nth(0)).toBeChecked();
@@ -174,7 +181,7 @@ test('the drain picker names the directories and the plan carries the chosen tie
   await expect(picker).toContainText('/mnt/disk1/imports');
 
   await radios.nth(1).check();
-  await picker.getByRole('button', { name: 'Plan the drain' }).click();
+  await picker.getByRole('button', { name: 'Continue' }).click();
   await expect.poll(() => plans.length).toBe(1);
   expect(plans[0]).toEqual({
     kind: 'placement',
@@ -193,11 +200,11 @@ test('detach goes straight to the plan and shows the machine’s refusal', async
   await openFolders(page);
 
   const r = row(page, '/srv/imports');
-  await r.getByRole('button', { name: 'Detach' }).click();
+  await act(r, 'Detach');
   // No intermediate panel: the refusal is the whole conversation, and it
   // offers no way round it.
   await expect(page.getByRole('alert')).toContainText('no view is mounted at /srv/imports');
-  await expect(page.locator('.card').filter({ hasText: 'Detach files of' })).toHaveCount(0);
+  await expect(page.locator('[data-panel]')).toHaveCount(0);
   await expect.poll(() => plans.length).toBe(1);
   expect(plans[0]).toEqual({
     kind: 'placement',
@@ -238,7 +245,7 @@ test('a stale revision is reported and the list reloads', async ({ page }) => {
   await signIn(page);
   await openFolders(page);
 
-  await row(page, '/srv/imports').getByRole('button', { name: 'Detach' }).click();
+  await act(row(page, '/srv/imports'), 'Detach');
   await expect(page.getByRole('alert')).toContainText('changed since you read it');
   // The 409 reloaded the list, so the row is the current one.
   await expect.poll(() => listCalls).toBeGreaterThanOrEqual(2);
@@ -269,18 +276,18 @@ test('pause and resume are confirmed state changes, never plans', async ({ page 
   await openFolders(page);
 
   const r = row(page, '/srv/imports');
-  await r.getByRole('button', { name: 'Pause' }).click();
+  await act(r, 'Pause');
   const dialog = page.getByRole('alertdialog');
   await expect(dialog).toContainText('Pause this folder rule?');
   await expect(dialog).toContainText('Nothing on disk changes.');
-  await dialog.getByRole('button', { name: 'Pause', exact: true }).click();
+  await act(dialog, 'Pause');
   await expect.poll(() => calls.pause).toEqual(['3']);
   await expect(r).toContainText('Paused');
   await expect(r.getByRole('button', { name: 'Resume' })).toBeVisible();
-  await expect(r.getByRole('button', { name: 'Move files' })).toHaveCount(0);
+  await expect(r.getByRole('button', { name: 'Move files', exact: true, includeHidden: true })).toHaveCount(0);
 
-  await r.getByRole('button', { name: 'Resume' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Resume', exact: true }).click();
+  await act(r, 'Resume');
+  await act(page.getByRole('alertdialog'), 'Resume');
   await expect.poll(() => calls.resume).toEqual(['4']);
   await expect(r).toContainText('Active');
   await expect(r.getByRole('button', { name: 'Move files' })).toBeVisible();
@@ -297,10 +304,10 @@ test('a draining row says which tier keeps new files', async ({ page }) => {
 
   const r = row(page, '/srv/imports');
   await expect(r).toContainText('Draining');
-  await expect(r).toContainText('New files keep landing on /mnt/disk1/imports.');
+  await expect(r).toContainText('New files land here');
   // A draining rule can only be detached or previewed.
-  await expect(r.getByRole('button', { name: /^(Detach|Preview)$/ })).toHaveCount(2);
-  await expect(r.getByRole('button', { name: /^(Move files|Pause|Resume|Drain)$/ })).toHaveCount(0);
+  await expect(r.getByRole('button', { name: /^(Detach|Preview)$/, includeHidden: true })).toHaveCount(2);
+  await expect(r.getByRole('button', { name: /^(Move files|Pause|Resume|Drain)$/, includeHidden: true })).toHaveCount(0);
 });
 
 test('a planned move runs through the dialog at 390px without overflowing', async ({ page }) => {
@@ -354,11 +361,11 @@ test('a planned move runs through the dialog at 390px without overflowing', asyn
   await openFolders(page);
 
   const r = row(page, '/srv/imports');
-  await r.getByRole('button', { name: 'Move files' }).click();
-  const consent = page.locator('.card').filter({ hasText: 'Move files of /srv/imports' });
-  await consent.getByLabel('Close this folder for the run').check();
+  await act(r, 'Move files');
+  const consent = page.locator('[data-panel="move"]');
+  await consent.getByLabel('Close this folder while files move').check();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await consent.getByRole('button', { name: 'Plan the move' }).click();
+  await consent.getByRole('button', { name: 'Continue' }).click();
 
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -407,7 +414,7 @@ test('a viewer sees the states but no actions, even on an active rule', async ({
 
   const r = row(v, '/srv/imports');
   await expect(r).toContainText('Active');
-  await expect(r.getByRole('button', { name: /^(Move files|Pause|Resume|Drain|Detach|Activate|Edit|Delete)$/ })).toHaveCount(0);
+  await expect(r.getByRole('button', { name: /^(Move files|Pause|Resume|Drain|Detach|Activate|Edit|Delete)$/, includeHidden: true })).toHaveCount(0);
   await expect(v.getByRole('button', { name: 'New folder rule' })).toHaveCount(0);
   await context.close();
 });

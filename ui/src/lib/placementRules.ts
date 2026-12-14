@@ -25,8 +25,8 @@ export function bestUnit(bytes: number): { value: number; unit: SizeUnit } {
 
 export const DIRECTION_CHOICES: { value: Direction; label: string }[] = [
   { value: 'off', label: 'Keep files where they land' },
-  { value: 'to_secondary', label: 'Move finished files to the slower storage' },
-  { value: 'to_primary', label: 'Bring files back to the fast storage when there is room' },
+  { value: 'to_secondary', label: 'Move to slow storage when finished' },
+  { value: 'to_primary', label: 'Bring back to fast storage when there is room' },
 ];
 
 export function directionWords(direction: string): string {
@@ -114,9 +114,9 @@ export function validateRuleForm(form: RuleForm): string[] {
 
   const primary = form.primaryDirs.map((d) => d.trim()).filter(Boolean);
   const secondary = form.secondaryDirs.map((d) => d.trim()).filter(Boolean);
-  if (primary.length === 0) errors.push('Choose at least one primary directory.');
+  if (primary.length === 0) errors.push('Choose a fast folder.');
   if (form.direction !== 'off' && secondary.length === 0) {
-    errors.push('Moving files needs a second storage location. Choose a secondary directory or keep movement off.');
+    errors.push('Moving files needs a slow folder too.');
   }
 
   const all = [path, ...primary, ...secondary].filter(Boolean);
@@ -130,10 +130,10 @@ export function validateRuleForm(form: RuleForm): string[] {
   }
 
   const primaryBytes = toBytes(form.primaryReserve, form.unit);
-  if (Number.isNaN(primaryBytes) || primaryBytes < 0) errors.push('The primary reserve must be a number.');
-  if (secondary.length && primaryBytes <= 0) errors.push('Each location needs a reserve above zero.');
+  if (Number.isNaN(primaryBytes) || primaryBytes < 0) errors.push('Keep free on fast must be a number.');
+  if (secondary.length && primaryBytes <= 0) errors.push('Each side needs some space kept free.');
   const secondaryBytes = toBytes(form.secondaryReserve, form.unit);
-  if (secondary.length && secondaryBytes <= 0) errors.push('Each location needs a reserve above zero.');
+  if (secondary.length && secondaryBytes <= 0) errors.push('Each side needs some space kept free.');
   if (form.direction === 'to_primary' && toBytes(form.recoveryTarget, form.unit) <= primaryBytes) {
     errors.push('The recovery target must leave more free space than the reserve.');
   }
@@ -208,11 +208,11 @@ export function drainChoices(rule: {
   return [
     {
       value: 'primary',
-      label: `Keep new files on the primary storage (${(rule.primary?.directories ?? []).join(', ') || 'no directory'})`,
+      label: `Fast storage: ${(rule.primary?.directories ?? []).join(', ') || 'no folder'}`,
     },
     {
       value: 'secondary',
-      label: `Keep new files on the secondary storage (${(rule.secondary?.directories ?? []).join(', ') || 'no directory'})`,
+      label: `Slow storage: ${(rule.secondary?.directories ?? []).join(', ') || 'no folder'}`,
     },
   ];
 }
