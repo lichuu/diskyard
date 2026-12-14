@@ -139,6 +139,8 @@ export interface JobSpecInput {
   pullExcludes?: string;
   pullBandwidthKbps?: number;
   pullDelete?: boolean;
+  placementRuleId?: string;
+  placementMinAgeHours?: number;
 }
 
 export type JobSpecResult =
@@ -409,6 +411,16 @@ export function buildJobSpec(
           keepCount,
         },
       };
+    }
+
+    case 'placement.move': {
+      const ruleId = (input.placementRuleId ?? '').trim();
+      if (!ruleId) return { ok: false, error: 'Pick the folder whose files move.' };
+      const hours = Number(input.placementMinAgeHours ?? 0);
+      if (!Number.isInteger(hours) || hours < 0 || hours > 87600) {
+        return { ok: false, error: 'Hours unchanged must be a whole number from 0 to 87600.' };
+      }
+      return { ok: true, spec: hours > 0 ? { ruleId, minAgeHours: hours } : { ruleId } };
     }
 
     case 'recycle.prune': {

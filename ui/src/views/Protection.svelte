@@ -28,6 +28,7 @@
     tookWords,
     triggerWords,
     whenWords,
+    type FolderRuleLike,
     type JobGroup,
   } from '../lib/protection';
   import {
@@ -43,6 +44,7 @@
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import JobEditPanel from '../components/JobEditPanel.svelte';
+  import FolderRulePicker from '../components/FolderRulePicker.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
   import BackupRestore from '../components/BackupRestore.svelte';
   import MoreMenu, { type MenuAction } from '../components/MoreMenu.svelte';
@@ -84,6 +86,7 @@
     'maint.snapraid.sync': 'SnapRAID Parity Sync',
     'maint.scrub': 'Monthly Pool Scrub',
     'recycle.prune': 'Recycle Bin Prune',
+    'placement.move': 'Move Finished Files',
   };
 
   const GROUPS: ReadonlyArray<{ id: JobGroup; title: string; lede: string }> = [
@@ -108,6 +111,7 @@
   let pools = $state<Pool[]>([]);
   let snapsByShare = $state<Record<string, Snapshot[]>>({});
   let remotes = $state<CloudRemote[]>([]);
+  let folderRules = $state<FolderRuleLike[]>([]);
 
   // The run whose log is open on its job's card; editor, history and restore
   // also open inside the card of the job they belong to.
@@ -143,6 +147,8 @@
   let jSnapPrefix = $state('auto');
   let jSnapKeep = $state(14);
   let jPruneDays = $state(30);
+  let jRuleId = $state('');
+  let jMinAgeHours = $state(0);
   let jRemoteName = $state('');
   let jDestPath = $state('');
   let jMirrorMode = $state<'copy' | 'sync'>('copy');
@@ -341,13 +347,15 @@
 
   async function load(silent = false) {
     if (!silent) err = '';
-    const [jRes, sRes, cRes, stRes, sessRes] = await Promise.all([
+    const [jRes, sRes, cRes, stRes, sessRes, fRes] = await Promise.all([
       api.GET('/api/v1/jobs'),
       api.GET('/api/v1/shares'),
       api.GET('/api/v1/cloud/remotes'),
       api.GET('/api/v1/storage'),
       session && silent ? Promise.resolve(null) : api.GET('/api/v1/session'),
+      api.GET('/api/v1/storage/folders'),
     ]);
+    if (fRes.data) folderRules = fRes.data.rules ?? [];
 
     if (sessRes && sessRes.data) {
       session = sessRes.data;
@@ -536,6 +544,8 @@
         pullExcludes: jPullExcludes,
         pullBandwidthKbps: jPullBwKbps,
         pullDelete: jPullDelete,
+        placementRuleId: jRuleId,
+        placementMinAgeHours: jMinAgeHours,
       },
       shares,
       pools,
@@ -1038,6 +1048,14 @@
                   </label>
                 {/if}
               {/if}
+            {:else if jKind === 'placement.move'}
+              <FolderRulePicker rules={folderRules} bind:value={jRuleId} />
+              <details class="reveal">
+                <summary>{jMinAgeHours > 0 ? `Only files unchanged for ${jMinAgeHours} hours` : 'Every finished file'}</summary>
+                <label class="field narrow">Only move files unchanged for (hours)
+                  <input type="number" bind:value={jMinAgeHours} min="0" max="87600" step="1" />
+                </label>
+              </details>
             {:else if jKind !== 'backup.verify' && jKind !== 'backup.watch' && jKind !== 'backup.pull.ssh'}
               {@render shareField('Share')}
             {/if}
@@ -1357,7 +1375,7 @@
                 <div class="card-top">
                   <div class="title-block">
                     <span class="card-title">{j.name}</span>
-                    <span class="muted small">{jobWhat(j.kind, j.spec, shares)}</span>
+                    <span class="muted small">{jobWhat(j.kind, j.spec, shares, folderRules)}</span>
                   </div>
                   <span class="pills">
                     {#if !j.enabled}<span class="badge state hold">Paused</span>{/if}
@@ -1396,6 +1414,7 @@
                     {shares}
                     {pools}
                     {remotes}
+                    {folderRules}
                     {repoSuggestions}
                     running={running}
                     readOnly={isReadOnly}

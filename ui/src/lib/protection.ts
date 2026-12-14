@@ -38,7 +38,28 @@ export const JOB_CHOICES: ReadonlyArray<{ goal: JobGoal; kind: string; label: st
   { goal: 'upkeep', kind: 'backup.verify', label: 'Check a backup', hint: 'Test-restore a file from it' },
   { goal: 'upkeep', kind: 'backup.watch', label: 'Watch another backup', hint: 'Warn when it gets too old' },
   { goal: 'upkeep', kind: 'recycle.prune', label: 'Empty a recycle bin', hint: 'Delete files deleted long ago' },
+  { goal: 'upkeep', kind: 'placement.move', label: 'Move finished files to slow storage', hint: 'For a folder with fast and slow storage' },
 ];
+
+/** A saved folder rule, as GET /api/v1/storage/folders lists it. */
+export interface FolderRuleLike {
+  id: string;
+  state?: string;
+  rule?: { clientPath?: string; direction?: string; secondary?: unknown };
+}
+
+/** The folders a scheduled move can work on: saved, with fast and slow
+ * storage, and a direction to move in. */
+export function movableFolders<T extends FolderRuleLike>(rules: readonly T[]): T[] {
+  return rules.filter((r) => r.state !== 'draft' && r.rule?.secondary && (r.rule?.direction ?? 'off') !== 'off');
+}
+
+/** Where a folder's finished files go, in the person's words. */
+export function moveWords(direction: string | undefined): string {
+  if (direction === 'to_secondary') return 'to slow storage';
+  if (direction === 'to_primary') return 'to fast storage';
+  return '';
+}
 
 export function choicesFor(goal: JobGoal) {
   return JOB_CHOICES.filter((c) => c.goal === goal);
@@ -125,7 +146,12 @@ function folderName(path: string, shares: readonly ShareLike[]): string {
 }
 
 /** What a job does, in one short line. */
-export function jobWhat(kind: string, rawSpec: unknown, shares: readonly ShareLike[] = []): string {
+export function jobWhat(
+  kind: string,
+  rawSpec: unknown,
+  shares: readonly ShareLike[] = [],
+  folders: readonly FolderRuleLike[] = [],
+): string {
   const spec = (rawSpec && typeof rawSpec === 'object' ? rawSpec : {}) as Record<string, unknown>;
   const share = str(spec, 'shareName');
   switch (kind) {
@@ -172,6 +198,11 @@ export function jobWhat(kind: string, rawSpec: unknown, shares: readonly ShareLi
     case 'recycle.prune': {
       const days = num(spec, 'olderThanDays');
       return `Empties the recycle bin of ${share || 'a share'}${days ? ` after ${days} days` : ''}`;
+    }
+    case 'placement.move': {
+      const rule = folders.find((f) => f.id === str(spec, 'ruleId'))?.rule;
+      const where = moveWords(rule?.direction);
+      return `Moves finished files in ${rule?.clientPath || 'a folder'}${where ? ` ${where}` : ''}`;
     }
     default:
       return kind;

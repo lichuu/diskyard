@@ -3,7 +3,8 @@
   import { api, apiErr } from '../lib/client';
   import { clearDirty, trackDirty } from '../lib/dirty.svelte';
   import { sshHostError, type ResticRepoSuggestion } from '../lib/helpers';
-  import { SCHEDULE_CHOICES, scheduleChoice, scheduleFor } from '../lib/protection';
+  import { SCHEDULE_CHOICES, scheduleChoice, scheduleFor, type FolderRuleLike } from '../lib/protection';
+  import FolderRulePicker from './FolderRulePicker.svelte';
   import {
     buildJobUpdatePayload,
     jobRepoInfo,
@@ -33,6 +34,7 @@
     shares,
     pools,
     remotes,
+    folderRules = [],
     repoSuggestions,
     running = false,
     readOnly = false,
@@ -43,6 +45,7 @@
     shares: Share[];
     pools: Pool[];
     remotes: CloudRemote[];
+    folderRules?: FolderRuleLike[];
     repoSuggestions: ResticRepoSuggestion[];
     running?: boolean;
     readOnly?: boolean;
@@ -415,6 +418,12 @@
             <input type="number" bind:value={draft.pruneOlderThanDays} min="1" required />
           </label>
         </div>
+
+      {:else if draft.kind === 'placement.move'}
+        <FolderRulePicker rules={folderRules} bind:value={draft.placementRuleId} name="edit-job-folder" />
+        <label class="field narrow">Only move files unchanged for (hours)
+          <input type="number" bind:value={draft.placementMinAgeHours} min="0" max="87600" step="1" />
+        </label>
 
       {:else if draft.kind === 'maint.snapraid.sync'}
         <p class="muted small">

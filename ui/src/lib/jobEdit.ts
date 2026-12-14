@@ -104,6 +104,10 @@ export interface JobEditorState {
   pullBandwidthKbps: number;
   pullDelete: boolean;
 
+  // placement.move
+  placementRuleId: string;
+  placementMinAgeHours: number;
+
   // Repository storage credentials (key -> newly typed value; blank keeps stored)
   repoCredValues: Record<string, string>;
   repoCredClear: Record<string, boolean>;
@@ -356,6 +360,9 @@ export function jobToEditorState(
     pullExcludes,
     pullBandwidthKbps: specNum(spec, 'bandwidthKbps', 0),
     pullDelete: specBool(spec, 'delete', false),
+
+    placementRuleId: specStr(spec, 'ruleId'),
+    placementMinAgeHours: specNum(spec, 'minAgeHours', 0),
 
     repoCredValues: {},
     repoCredClear: {},
@@ -675,6 +682,18 @@ export function buildJobUpdatePayload(
     }
     spec.shareName = shareName;
     spec.olderThanDays = olderThanDays;
+  } else if (kind === 'placement.move') {
+    const ruleId = state.placementRuleId.trim();
+    if (!ruleId) {
+      return { ok: false, error: 'Pick the folder whose files move.' };
+    }
+    const hours = Number(state.placementMinAgeHours);
+    if (!Number.isInteger(hours) || hours < 0 || hours > 87600) {
+      return { ok: false, error: 'Hours unchanged must be a whole number from 0 to 87600.' };
+    }
+    spec.ruleId = ruleId;
+    if (hours > 0) spec.minAgeHours = hours;
+    else delete spec.minAgeHours;
   } else if (kind === 'maint.snapraid.sync') {
     // Preserve any hidden fields in spec as-is.
   }
