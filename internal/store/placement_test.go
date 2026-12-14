@@ -90,7 +90,18 @@ func TestPlacementRuleLifecycle(t *testing.T) {
 		t.Fatal("expected invalid state to be refused")
 	}
 
-	if err := st.DeletePlacementRule(ctx, created.ID, 3); err != nil {
+	// A rule in use describes a live view: it is neither edited nor deleted.
+	if _, err := st.UpdatePlacementRule(ctx, created.ID, 3, updated.Rule); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("edit of a rule in use: %v", err)
+	}
+	if err := st.DeletePlacementRule(ctx, created.ID, 3); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("delete of a rule in use: %v", err)
+	}
+	back, err := st.SetPlacementRuleState(ctx, created.ID, 3, "draft")
+	if err != nil {
+		t.Fatalf("back to draft: %v", err)
+	}
+	if err := st.DeletePlacementRule(ctx, created.ID, back.Revision); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if _, err := st.GetPlacementRule(ctx, created.ID); !errors.Is(err, store.ErrNotFound) {

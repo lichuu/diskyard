@@ -242,8 +242,8 @@ func (s *Store) ListPlacementRules(ctx context.Context) ([]PlacementRuleRecord, 
 }
 
 // UpdatePlacementRule replaces a saved rule's policy. A stale revision is
-// refused with ErrStale and changes nothing. The approval state is kept;
-// re-activation is a separate step.
+// refused with ErrStale and changes nothing. Only a draft can be edited: a
+// rule in use describes a live view.
 func (s *Store) UpdatePlacementRule(ctx context.Context, id string, revision int64, rule domain.PlacementRule) (PlacementRuleRecord, error) {
 	if id == "" {
 		return PlacementRuleRecord{}, errors.New("placement rule id required")
@@ -266,6 +266,9 @@ func (s *Store) UpdatePlacementRule(ctx context.Context, id string, revision int
 	}
 	if cur.Revision != revision {
 		return PlacementRuleRecord{}, ErrStale
+	}
+	if cur.State != PlacementStateDraft {
+		return PlacementRuleRecord{}, fmt.Errorf("%w: the rule for %s is %s; only a draft can be edited", ErrConflict, cur.Rule.ClientPath, cur.State)
 	}
 	if err := s.placementPathFreeTx(ctx, tx, rule.ClientPath, id); err != nil {
 		return PlacementRuleRecord{}, err
@@ -352,6 +355,10 @@ func (s *Store) DeletePlacementRule(ctx context.Context, id string, revision int
 	}
 	if cur.Revision != revision {
 		return ErrStale
+	}
+	// A rule in use has a live view over its folder: it is detached first.
+	if cur.State != PlacementStateDraft {
+		return fmt.Errorf("%w: the rule for %s is %s; only a draft can be deleted", ErrConflict, cur.Rule.ClientPath, cur.State)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM placement_rules WHERE id = ? AND revision = ?`, id, revision); err != nil {
 		return err

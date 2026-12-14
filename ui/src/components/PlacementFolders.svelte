@@ -168,6 +168,9 @@
 
     {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
 
+    {#if rules.length === 0}
+      <div class="muted">No folder rules yet.</div>
+    {:else}
     <div class="table-wrap">
       <table class="cards">
         <thead>
@@ -201,11 +204,16 @@
               {#if !readOnly}
                 <td class="actions">
                   <div class="row">
-                    <button class="btn sm" type="button" onclick={() => openForm(rec)}>Edit</button>
+                    <!-- Only a draft can be edited or deleted; the server refuses the rest. -->
+                    {#if rec.state === 'draft'}
+                      <button class="btn sm" type="button" onclick={() => openForm(rec)}>Edit</button>
+                    {/if}
                     <button class="btn sm" type="button" onclick={() => showPreview(rec)}>Preview</button>
-                    <button class="btn danger sm" type="button" disabled={deletingId === rec.id} onclick={() => remove(rec)}>
-                      {deletingId === rec.id ? 'Deleting…' : 'Delete'}
-                    </button>
+                    {#if rec.state === 'draft'}
+                      <button class="btn danger sm" type="button" disabled={deletingId === rec.id} onclick={() => remove(rec)}>
+                        {deletingId === rec.id ? 'Deleting…' : 'Delete'}
+                      </button>
+                    {/if}
                   </div>
                 </td>
               {/if}
@@ -214,6 +222,7 @@
         </tbody>
       </table>
     </div>
+    {/if}
   </div>
 
   {#if previewRule}
@@ -286,7 +295,7 @@
               Reserve to keep free
               <input type="number" bind:value={form.primaryReserve} min="0" step="any" required />
             </label>
-            <span class="muted">= {fmtBytes(toBytes(form.primaryReserve, form.unit))}</span>
+            <span class="muted">{form.unit}</span>
           </div>
         </div>
 
@@ -317,7 +326,7 @@
                 Reserve to keep free
                 <input type="number" bind:value={form.secondaryReserve} min="0" step="any" required />
               </label>
-              <span class="muted">= {fmtBytes(toBytes(form.secondaryReserve, form.unit))}</span>
+              <span class="muted">{form.unit}</span>
             </div>
           {/if}
         </div>
@@ -328,7 +337,7 @@
               Only bring files back when this much stays free
               <input type="number" bind:value={form.recoveryTarget} min="0" step="any" required />
             </label>
-            <span class="muted">= {fmtBytes(toBytes(form.recoveryTarget, form.unit))}</span>
+            <span class="muted">{form.unit}</span>
           </div>
         {/if}
       </fieldset>
