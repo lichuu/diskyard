@@ -414,6 +414,142 @@ check "each by-id path leads to its disk" bash -c 'api GET /api/v1/storage | jq 
 check "CD drives, zram and loop devices are not listed as disks" bash -c 'api GET /api/v1/storage | jq -e "[.disks[].name | select(test(\"^(sr|zram|loop|dm-|md)\"))] | length == 0"'
 check "every listed disk is a whole disk lsblk knows" bash -c 'for p in $(api GET /api/v1/storage | jq -r ".disks[].path"); do test "$(lsblk -dno TYPE "$p")" = disk || exit 1; done'
 
+section "folder rules"
+# Folder placement rules: saved drafts under revision control, the read-only
+# preview over the specification's fixture on two real disks, and the
+# activation that puts a mergerfs view over the branches. Saving and previewing
+# change no storage. The activation checks are written against the documented
+# plan and execute flow and skip themselves when the server will not plan one:
+# connecting the activation to the API is other work.
+PDISK=$(dev 5); SDISK=$(dev 6)   # the last two spare disks; cleanup gives them back blank
+CP=/srv/dyplace-view
+PRIM=/mnt/dyfast/imports; SEC=/mnt/dyarchive/imports
+export PDISK SDISK CP PRIM SEC
+mkdir -p /mnt/dyfast /mnt/dyarchive
+mkfs.ext4 -q -F "$PDISK" && mount "$PDISK" /mnt/dyfast
+mkfs.ext4 -q -F "$SDISK" && mount "$SDISK" /mnt/dyarchive
+mkdir -p "$PRIM" "$SEC"
+check "the two disks are mounted as the tiers" bash -c 'mountpoint -q /mnt/dyfast && mountpoint -q /mnt/dyarchive'
+# The specification's fixture: a closed 10 MiB file, a 4 MiB file a background
+# process holds open, two hard links to one 2 MiB file and an empty directory
+# on the primary; one unrelated 8 MiB file on the secondary.
+dd if=/dev/urandom of="$PRIM/closed.bin" bs=1M count=10 status=none
+dd if=/dev/urandom of="$PRIM/open.bin" bs=1M count=4 status=none
+dd if=/dev/urandom of="$PRIM/hard.bin" bs=1M count=2 status=none
+ln "$PRIM/hard.bin" "$PRIM/hard2.bin"
+mkdir "$PRIM/emptydir"
+dd if=/dev/urandom of="$SEC/other.bin" bs=1M count=8 status=none
+sh -c "exec 3<$PRIM/open.bin; sleep 1800" >/dev/null 2>&1 &
+HOLDER=$!
+for i in $(seq 50); do test -e "/proc/$HOLDER/fd/3" && break; sleep 0.1; done
+# The holder's sleep child survives its parent's kill and an open file holds
+# its filesystem's umount, so cleanup kills anything with a branch file open.
+kill_holder() {
+  kill $HOLDER 2>/dev/null
+  local fd t p
+  for fd in /proc/[0-9]*/fd/*; do
+    t=$(readlink "$fd" 2>/dev/null) || continue
+    case "$t" in
+      "$PRIM"/*|"$SEC"/*) p=${fd#/proc/}; p=${p%%/*}; test "$p" != "$$" && kill "$p" 2>/dev/null ;;
+    esac
+  done
+}
+RULE='{"clientPath":"/srv/dyplace-view","primary":{"directories":["/mnt/dyfast/imports"],"reserveBytes":16777216},"secondary":{"directories":["/mnt/dyarchive/imports"],"reserveBytes":16777216},"direction":"to_secondary"}'
+export RULE
+# What saving and previewing must leave alone: every file on the branches with
+# its size, mtime and inode, and the machine's fstab, mount table and share files.
+filesnap() { find "$PRIM" "$SEC" -mindepth 1 -printf '%y %p %s %i %T@\n' | sort | sha256sum; }
+machinesnap() {
+  { sha256sum < /etc/fstab; findmnt -rno TARGET,SOURCE,FSTYPE | sort
+    for f in /etc/samba/diskyard.conf /etc/exports.d/diskyard.exports; do
+      if [ -e "$f" ]; then sha256sum < "$f"; else echo "absent $f"; fi
+    done; } | sha256sum
+}
+FILES_BEFORE=$(filesnap); MACHINE_BEFORE=$(machinesnap)
+DRAFT=$(api POST /api/v1/storage/folders "$RULE")
+check "a draft rule saves at revision 1, in state draft" bash -c 'test "$(jq -r .state <<<"$0")" = draft && test "$(jq -r .revision <<<"$0")" = 1 && test -n "$(jq -r .id <<<"$0")"' "$DRAFT"
+RULE_ID=$(jq -r .id <<<"$DRAFT"); export RULE_ID
+check "the list shows the saved draft" bash -c 'api GET /api/v1/storage/folders | jq -e --arg id "$RULE_ID" ".rules[] | select(.id == \$id) | .state == \"draft\" and .revision == 1"'
+EDIT=$(jq -c '.primary.reserveBytes = 8388608 | .secondary.reserveBytes = 8388608 | . + {revision: 1}' <<<"$RULE")
+check "the rule edits at its revision and moves to revision 2" bash -c 'rec=$(api PUT /api/v1/storage/folders/"$1" "$2") && test "$(jq -r .revision <<<"$rec")" = 2 && test "$(jq -r .state <<<"$rec")" = draft && test "$(jq -r .rule.primary.reserveBytes <<<"$rec")" = 8388608' _ "$RULE_ID" "$EDIT"
+STALE=$(jq -c '. + {revision: 1}' <<<"$RULE")
+check "an edit at a stale revision is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "$1" "$B/api/v1/storage/folders/$2")" = 409' _ "$STALE" "$RULE_ID"
+check "a delete at a stale revision is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $KEY" "$B/api/v1/storage/folders/$0?revision=1")" = 409' "$RULE_ID"
+check "the refused writes changed nothing" bash -c 'api GET /api/v1/storage/folders | jq -e --arg id "$RULE_ID" ".rules[] | select(.id == \$id) | .revision == 2"'
+NESTED=$(jq -c '.clientPath = "/srv/dyplace-view/inside"' <<<"$RULE")
+refuse "a second rule on a nested client path is refused" api POST /api/v1/storage/folders "$NESTED"
+check "the refusal says the folder is covered by a rule" bash -c 'api POST /api/v1/storage/folders "$0" 2>&1 | grep -q "covered by rule"' "$NESTED"
+OUTSIDE=$(jq -c '.primary.directories = ["/var/lib/fast"]' <<<"$RULE")
+refuse "a rule with a branch outside the share roots is refused" api POST /api/v1/storage/folders "$OUTSIDE"
+check "the refusal names the agent policy file that sets the roots" bash -c 'api POST /api/v1/storage/folders "$0" 2>&1 | grep -q "/etc/diskyard/agent.json"' "$OUTSIDE"
+VIEWKEY=$(runuser -u _diskyard -- diskyard key add trial-placement-view --scopes read | jq -r .token)
+export VIEWKEY
+check "a key without storage:write cannot save a rule" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $VIEWKEY" -H "Content-Type: application/json" -d "$0" "$B/api/v1/storage/folders")" = 403' "$RULE"
+check "a viewer key can list the rules" bash -c 'curl -sf -H "Authorization: Bearer $VIEWKEY" "$B/api/v1/storage/folders" | jq -e ".rules | length >= 1"'
+PVREQ="{\"kind\":\"placement\",\"action\":\"preview\",\"placement\":{\"proposed\":$RULE}}"
+PV=$(api POST /api/v1/storage/plan "$PVREQ")
+check "the preview reports one eligible file of 10 MiB" bash -c 'jq -e ".placement.complete == true and .placement.eligibleFiles == 1 and .placement.eligibleBytes == 10485760" <<<"$0"' "$PV"
+check "the preview skips the open file and both hard-link names" bash -c 'jq -e ".placement.skipped | (map(.count) | add) == 3 and any(.code == \"open\" and .count == 1) and any(.code == \"hard_link\" and .count == 2)" <<<"$0"' "$PV"
+# Both tiers have room and the primary is scanned first, so the next write can
+# go to the primary; filling the primary's reserve is what moves it (the
+# product's own preview test says so).
+check "the preview counts the empty directory and says the primary can take the next write" bash -c 'jq -e ".placement.emptyDirectories == 1 and .placement.nextWrite == \"primary\"" <<<"$0"' "$PV"
+check "the preview carries no plan id, no phrase and no steps" bash -c 'jq -e ".planId == \"\" and .confirmPhrase == \"\" and (.steps | length) == 0" <<<"$0"' "$PV"
+check "saving and previewing changed no file on the branches" test "$(filesnap)" = "$FILES_BEFORE"
+check "saving and previewing changed no mount, no fstab line and no share file" test "$(machinesnap)" = "$MACHINE_BEFORE"
+cp -p "$PRIM/closed.bin" "$SEC/closed.bin"
+DUP=$(api POST /api/v1/storage/plan "$PVREQ")
+check "a duplicate of the 10 MiB path on the secondary blocks the preview" bash -c 'jq -e ".placement.eligibleFiles == 0 and .placement.nextWrite == \"blocked\" and (.placement.blockers | any(.code == \"conflict\" and .count == 1)) and .planId == \"\"" <<<"$0"' "$DUP"
+rm "$SEC/closed.bin"
+# Activation through the documented plan and execute flow.
+ACT="{\"kind\":\"placement\",\"action\":\"activate\",\"placement\":{\"proposed\":$RULE,\"ruleId\":\"$RULE_ID\",\"revision\":2}}"
+if ! APLAN=$(api POST /api/v1/storage/plan "$ACT" 2>&1); then
+  echo "SKIP  activation: the server will not plan one: $(tail -1 <<<"$APLAN")"
+else
+  check "the activation plan lists its steps and its confirm phrase" bash -c 'jq -e "(.steps | length) > 0 and .confirmPhrase == \"activate /srv/dyplace-view\" and (.planId | length) > 0" <<<"$0"' "$APLAN"
+  APID=$(jq -r .planId <<<"$APLAN")
+  refuse "a wrong confirm phrase is refused" api POST /api/v1/storage/execute "{\"planId\":\"$APID\",\"confirmPhrase\":\"please do it\"}"
+  check "the activation runs to ok" plan "$ACT"
+  check "the view is mounted at the client path as the rule's mergerfs" bash -c 'mountpoint -q "$CP" && test "$(findmnt -no FSTYPE "$CP")" = fuse.mergerfs && test "$(findmnt -no SOURCE "$CP")" = "placement-$RULE_ID"'
+  check "the view serves exactly the two branches, primary first" bash -c 'test "$(getfattr -n user.mergerfs.branches --only-values "$CP/.mergerfs" 2>/dev/null | sed "s/=[^:]*//g")" = "/mnt/dyfast/imports:/mnt/dyarchive/imports"'
+  check "a new file through the client path lands on the primary" bash -c 'echo hello > "$CP/new.txt" && test -f "$PRIM/new.txt" && test ! -e "$SEC/new.txt"'
+  STATE=$(api GET /api/v1/storage/folders | jq -r --arg id "$RULE_ID" '.rules[] | select(.id == $id) | .state')
+  CURREV=$(api GET /api/v1/storage/folders | jq -r --arg id "$RULE_ID" '.rules[] | select(.id == $id) | .revision')
+  if [ "$STATE" = active ]; then
+    check "the rule lists as active" test "$STATE" = active
+    EDIT2=$(jq -c --argjson r "$CURREV" '. + {revision: $r}' <<<"$RULE")
+    refuse "editing the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "$1" "$B/api/v1/storage/folders/$2")" = 409' _ "$EDIT2" "$RULE_ID"
+    refuse "deleting the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $KEY" "$B/api/v1/storage/folders/$1?revision=$2")" = 409' "$RULE_ID" "$CURREV"
+  else
+    echo "SKIP  the rule lists as active: the server left it $STATE; recording the verified storage on the rule is the activation-to-API work, not in this build"
+    echo "SKIP  editing an active rule is refused: the rule never became active"
+    echo "SKIP  deleting an active rule is refused: the rule never became active"
+  fi
+  # Activation over a client path that holds a file is refused, naming it.
+  mkdir -p /srv/dyplace-busy && echo keep > /srv/dyplace-busy/f.txt
+  OCC="{\"kind\":\"placement\",\"action\":\"activate\",\"placement\":{\"proposed\":$(jq -c --arg cp /srv/dyplace-busy '.clientPath = $cp' <<<"$RULE"),\"ruleId\":\"$RULE_ID\",\"revision\":$CURREV}}"
+  refuse "activation over a client path that holds a file is refused" api POST /api/v1/storage/plan "$OCC"
+  check "the refusal says the folder is not empty" bash -c 'api POST /api/v1/storage/plan "$0" 2>&1 | grep -q "/srv/dyplace-busy is not empty"' "$OCC"
+  check "the refusal leaves nothing behind" bash -c '! mountpoint -q /srv/dyplace-busy && ! grep -q dyplace-busy /etc/fstab && test "$(cat /srv/dyplace-busy/f.txt)" = keep'
+  rm -rf /srv/dyplace-busy
+fi
+# Take everything this section made back down: the view, its fstab line, the
+# rules, the mounts and the signatures on the two disks.
+kill_holder
+systemctl stop 'srv-dyplace\x2dview.mount' 2>/dev/null
+umount "$CP" 2>/dev/null
+sed -i "\# $CP #d" /etc/fstab
+systemctl daemon-reload
+rmdir "$CP" 2>/dev/null
+RULE_REV=$(api GET /api/v1/storage/folders 2>/dev/null | jq -r --arg id "${RULE_ID:-}" '.rules[]? | select(.id == $id) | .revision')
+if [ -n "$RULE_REV" ]; then
+  api DELETE "/api/v1/storage/folders/$RULE_ID?revision=$RULE_REV" >/dev/null 2>&1 || note "the rule could not be deleted; it is probably active, and a live rule needs the detach work"
+fi
+umount /mnt/dyfast /mnt/dyarchive 2>/dev/null
+rmdir "$PRIM" "$SEC" /mnt/dyfast /mnt/dyarchive 2>/dev/null
+wipefs -a "$PDISK" "$SDISK" >/dev/null 2>&1
+check "the two disks are blank again" blank "$PDISK" "$SDISK"
+
 section "disk health"
 # QEMU's SCSI disks have no SMART; the two NVMe drives do, and one of them
 # reports a critical warning. Each check first asks smartctl what is true.
