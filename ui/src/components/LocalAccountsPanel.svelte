@@ -1,7 +1,6 @@
 <script lang="ts">
   import { api, apiErr } from '../lib/client';
   import {
-    accountStatusInfo,
     buildCreateAccountPayload,
     buildResetAccountPasswordPayload,
     buildUpdateAccountRolePayload,
@@ -14,6 +13,7 @@
   } from '../lib/accounts';
   import { clearDirty, confirmDiscard, setDirty } from '../lib/dirty.svelte';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import MoreMenu from './MoreMenu.svelte';
 
   let {
     accounts = [],
@@ -36,6 +36,7 @@
   let newPasswordConfirm = $state('');
   let creating = $state(false);
   let createErr = $state('');
+  let createOpen = $state(false);
 
   // Per-account reset password state
   let resetTarget = $state<string | null>(null);
@@ -103,7 +104,8 @@
     newRole = 'viewer';
     newPassword = '';
     newPasswordConfirm = '';
-    toast.ok(`Local account "${createdName}" created.`);
+    createOpen = false;
+    toast.ok(`Account "${createdName}" created.`);
     await onChanged?.();
   }
 
@@ -119,13 +121,13 @@
     const message =
       nextRole === 'viewer'
         ? self
-          ? 'Your open sessions will immediately become read-only viewer sessions, and you will lose administrator access until another admin restores it.'
-          : `Open sessions for "${account.name}" will immediately become read-only viewer sessions.`
-        : `Open sessions for "${account.name}" will immediately gain full administrator access.`;
+          ? 'You can only look from now on, until another admin changes you back.'
+          : `"${account.name}" can only look from now on.`
+        : `"${account.name}" can change everything from now on.`;
     const ok = await confirmAction({
       title,
       message,
-      confirmLabel: nextRole === 'viewer' ? 'Make Viewer' : 'Make Admin',
+      confirmLabel: nextRole === 'viewer' ? 'Make viewer' : 'Make admin',
       danger: nextRole === 'viewer' && self,
     });
     if (!ok) return;
@@ -157,12 +159,11 @@
     }
     const self = isCurrentAccount(account, session);
     const ok = await confirmAction({
-      title: `Reset password for "${account.name}"?`,
+      title: `Set a new password for "${account.name}"?`,
       message: self
-        ? 'Your other sessions and connected assistants approved by this account will be disconnected. This browser session will stay signed in.'
-        : `"${account.name}" will be signed out everywhere and any connected assistants it approved will be disconnected.`,
-      confirmLabel: 'Reset Password',
-      danger: true,
+        ? 'Your other devices and the assistants you approved are signed out. This browser stays signed in.'
+        : `"${account.name}" is signed out everywhere, and the assistants it approved are disconnected.`,
+      confirmLabel: 'Set password',
     });
     if (!ok) return;
 
@@ -178,18 +179,18 @@
       return;
     }
     void closeReset(true);
-    toast.ok(`Password reset for "${account.name}".`);
+    toast.ok(`New password set for "${account.name}".`);
     await onChanged?.();
   }
 
   async function deleteAccount(account: Account) {
     const self = isCurrentAccount(account, session);
     const ok = await confirmAction({
-      title: `Delete local account "${account.name}"?`,
+      title: `Delete the account "${account.name}"?`,
       message: self
-        ? 'This removes your own local account, signs you out immediately, and disconnects any assistants you approved.'
-        : `This removes "${account.name}", signs out all of its sessions, and disconnects any assistants it approved.`,
-      confirmLabel: 'Delete Account',
+        ? 'You are signed out at once, and the assistants you approved are disconnected.'
+        : `"${account.name}" is signed out everywhere, and the assistants it approved are disconnected.`,
+      confirmLabel: 'Delete account',
       danger: true,
     });
     if (!ok) return;
@@ -204,206 +205,142 @@
       return;
     }
     if (resetTarget === account.name) void closeReset(true);
-    toast.ok(`Deleted local account "${account.name}".`);
+    toast.ok(`Deleted "${account.name}".`);
     await onChanged?.();
+  }
+
+  function accountActions(acc: Account) {
+    const lastAdmin = isLastProtectedAdmin(acc, accounts, hasSSOAdminRule);
+    const acts = [];
+    if (acc.role === 'admin') {
+      if (!lastAdmin) acts.push({ id: 'role', label: 'Make viewer', hint: 'Can look, never change' });
+    } else {
+      acts.push({ id: 'role', label: 'Make admin', hint: 'Can change everything' });
+    }
+    if (!lastAdmin) acts.push({ id: 'delete', label: 'Delete', hint: 'Remove it and sign it out', danger: true });
+    return acts;
+  }
+
+  function onAccountAction(acc: Account, id: string) {
+    if (id === 'role') void toggleRole(acc);
+    else if (id === 'delete') void deleteAccount(acc);
+  }
+
+  async function closeCreate() {
+    if (!(await confirmDiscard(['account-create']))) return;
+    newName = '';
+    newRole = 'viewer';
+    newPassword = '';
+    newPasswordConfirm = '';
+    createErr = '';
+    createOpen = false;
   }
 </script>
 
 <div class="stack">
+  <div class="page-head">
+    <h2>People</h2>
+    {#if !createOpen}<button class="btn primary" type="button" onclick={() => (createOpen = true)}>New account</button>{/if}
+  </div>
+
   {#if session?.passwordDisabled}
-    <div class="notice" style="margin: 0; border-color: var(--warn); color: var(--warn); font-size: 12.5px;">
-      Local password sign-in is currently turned off (SSO-only mode in <strong>General → Single Sign-On</strong>).
-      Local accounts remain stored and can still be managed here.
-    </div>
+    <div class="notice warn-note">Password sign-in is off. Only single sign-on works right now.</div>
   {/if}
 
-  <div class="grid-2">
-    <div class="card stack">
-      <div class="between">
-        <h2 style="margin: 0;">Local Console Accounts ({accounts.length})</h2>
-        {#if loading}<span class="muted" style="font-size: 12px;">Loading…</span>{/if}
+  {#if createOpen}
+    <form class="card stack panel" onsubmit={createAccount}>
+      <div class="card-top">
+        <h2>New account</h2>
+        <button class="btn sm" type="button" onclick={closeCreate} disabled={creating}>Cancel</button>
       </div>
-
-      {#if !loading && accounts.length === 0}
-        <p class="muted" style="margin: 0;">No local console accounts configured.</p>
-      {:else}
-        <div class="table-wrap">
-          <table class="cards">
-            <thead>
-              <tr>
-                <th>Account</th>
-                <th>Role</th>
-                <th>Status</th>
-                <th>Updated</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each accounts as acc (acc.name)}
-                {@const status = accountStatusInfo(acc, accounts, session, hasSSOAdminRule)}
-                {@const lastAdmin = isLastProtectedAdmin(acc, accounts, hasSSOAdminRule)}
-                {@const isBusy = busyAccount === acc.name}
-                <tr>
-                  <td>
-                    <strong>{acc.name}</strong>
-                    {#if isCurrentAccount(acc, session)}
-                      <span class="badge ok" style="margin-left: 6px;">you</span>
-                    {/if}
-                  </td>
-                  <td data-label="Role">
-                    <span class="badge {acc.role === 'admin' ? 'ok' : ''}">{acc.role}</span>
-                  </td>
-                  <td data-label="Status">
-                    <span class="badge {status.tone}">{status.label}</span>
-                    {#if status.note}
-                      <span class="muted cell-note" style="font-size: 12px;">{status.note}</span>
-                    {/if}
-                  </td>
-                  <td data-label="Updated" class="muted" style="font-size: 12px;">
-                    {formatShortTimestamp(acc.updatedAt || acc.createdAt)}
-                  </td>
-                  <td class="actions">
-                    <button
-                      type="button"
-                      class="btn sm"
-                      disabled={isBusy || (lastAdmin && acc.role === 'admin')}
-                      title={lastAdmin ? 'Create another admin or an SSO admin rule first' : undefined}
-                      onclick={() => toggleRole(acc)}
-                    >
-                      {acc.role === 'admin' ? 'Make Viewer' : 'Make Admin'}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn sm"
-                      disabled={isBusy}
-                      onclick={() => (resetTarget === acc.name ? closeReset() : openReset(acc.name))}
-                    >
-                      {resetTarget === acc.name ? 'Cancel Reset' : 'Reset Password'}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn danger sm"
-                      disabled={isBusy || lastAdmin}
-                      title={lastAdmin ? 'Cannot delete the last admin account' : undefined}
-                      onclick={() => deleteAccount(acc)}
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+      {#if createErr}<div class="notice bad flat">{createErr}</div>{/if}
+      <label class="field">
+        Name
+        <input type="text" bind:value={newName} placeholder="family" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required disabled={creating} />
+      </label>
+      <fieldset class="bare">
+        <legend class="field-title">They can</legend>
+        <div class="choices">
+          <label class="choice" class:picked={newRole === 'viewer'}>
+            <input type="radio" name="new-role" value="viewer" bind:group={newRole} disabled={creating} />
+            <span>Look <span class="muted small block">Viewer: sees everything, changes nothing</span></span>
+          </label>
+          <label class="choice" class:picked={newRole === 'admin'}>
+            <input type="radio" name="new-role" value="admin" bind:group={newRole} disabled={creating} />
+            <span>Change everything <span class="muted small block">Admin</span></span>
+          </label>
         </div>
-      {/if}
-
-      {#if resetTarget}
-        {@const targetAcc = accounts.find((a) => a.name === resetTarget)}
-        {#if targetAcc}
-          <form
-            class="card stack"
-            style="background: var(--bg); gap: 10px;"
-            onsubmit={(e) => submitResetPassword(e, targetAcc)}
-          >
-            <div class="between">
-              <strong style="font-size: 13px;">Reset Password for <code>{targetAcc.name}</code></strong>
-              <button type="button" class="btn sm" onclick={() => void closeReset(false)} disabled={busyAccount === targetAcc.name}>
-                Cancel
-              </button>
-            </div>
-            {#if resetErr}<div class="notice bad" style="margin: 0;">{resetErr}</div>{/if}
-            <div class="grid-2">
-              <label class="field">
-                New Password (8+ characters)
-                <input
-                  type="password"
-                  bind:value={resetPassword}
-                  minlength="8"
-                  maxlength="256"
-                  autocomplete="new-password"
-                  required
-                  disabled={busyAccount === targetAcc.name}
-                />
-              </label>
-              <label class="field">
-                Confirm New Password
-                <input
-                  type="password"
-                  bind:value={resetPasswordConfirm}
-                  minlength="8"
-                  maxlength="256"
-                  autocomplete="new-password"
-                  required
-                  disabled={busyAccount === targetAcc.name}
-                />
-              </label>
-            </div>
-            <div class="row">
-              <button class="btn primary sm" type="submit" disabled={busyAccount === targetAcc.name}>
-                {busyAccount === targetAcc.name ? 'Resetting…' : 'Set New Password'}
-              </button>
-              <span class="muted" style="font-size: 12px;">
-                Signs out active sessions and disconnects assistants approved by this account.
-              </span>
-            </div>
-          </form>
-        {/if}
-      {/if}
-    </div>
-
-    <form class="card stack" onsubmit={createAccount}>
-      <h2 style="margin: 0;">New Local Account</h2>
-      {#if createErr}<div class="notice bad" style="margin: 0;">{createErr}</div>{/if}
-      <label class="field">
-        Account Name
-        <input
-          type="text"
-          bind:value={newName}
-          placeholder="ops-viewer"
-          maxlength="32"
-          autocomplete="off"
-          autocapitalize="none"
-          spellcheck="false"
-          required
-          disabled={creating}
-        />
-      </label>
-      <label class="field">
-        Role
-        <select bind:value={newRole} disabled={creating}>
-          <option value="viewer">Viewer (read-only console)</option>
-          <option value="admin">Admin (full administration)</option>
-        </select>
-      </label>
-      <label class="field">
-        Password (8+ characters)
-        <input
-          type="password"
-          bind:value={newPassword}
-          minlength="8"
-          maxlength="256"
-          autocomplete="new-password"
-          required
-          disabled={creating}
-        />
-      </label>
-      <label class="field">
-        Confirm Password
-        <input
-          type="password"
-          bind:value={newPasswordConfirm}
-          minlength="8"
-          maxlength="256"
-          autocomplete="new-password"
-          required
-          disabled={creating}
-        />
-      </label>
-      <div>
-        <button class="btn primary" type="submit" disabled={creating}>
-          {creating ? 'Creating…' : 'Create Account'}
-        </button>
+      </fieldset>
+      <div class="grid-2">
+        <label class="field">
+          <span>Password <span class="muted small">8 or more characters</span></span>
+          <input type="password" bind:value={newPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={creating} />
+        </label>
+        <label class="field">
+          Confirm password
+          <input type="password" bind:value={newPasswordConfirm} minlength="8" maxlength="256" autocomplete="new-password" required disabled={creating} />
+        </label>
       </div>
+      <div><button class="btn primary" type="submit" disabled={creating}>{creating ? 'Creating…' : 'Create account'}</button></div>
     </form>
-  </div>
+  {/if}
+
+  {#if loading && accounts.length === 0}
+    <p class="muted flat">Loading…</p>
+  {:else if accounts.length === 0}
+    {#if !createOpen}
+      <div class="card empty">
+        <strong>No accounts yet</strong>
+        <span class="muted">Add one for each person who uses this console.</span>
+      </div>
+    {/if}
+  {:else}
+    <ul class="cards-grid">
+      {#each accounts as acc (acc.name)}
+        {@const lastAdmin = isLastProtectedAdmin(acc, accounts, hasSSOAdminRule)}
+        {@const isBusy = busyAccount === acc.name}
+        {@const self = isCurrentAccount(acc, session)}
+        <li class="card" data-account={acc.name}>
+          <div class="card-top">
+            <span class="card-title">{acc.name}{#if self}<span class="muted small you">you</span>{/if}</span>
+            <span class="badge state {acc.role === 'admin' ? 'on' : ''}">{acc.role === 'admin' ? 'Admin' : 'Viewer'}</span>
+          </div>
+          <span class="muted small">{lastAdmin ? 'The last admin, so it cannot be removed. ' : ''}Changed {formatShortTimestamp(acc.updatedAt || acc.createdAt)}</span>
+
+          {#if resetTarget === acc.name}
+            <form class="stack" onsubmit={(e) => submitResetPassword(e, acc)}>
+              {#if resetErr}<div class="notice bad flat">{resetErr}</div>{/if}
+              <div class="grid-2">
+                <label class="field">
+                  <span>New password <span class="muted small">8 or more characters</span></span>
+                  <input type="password" bind:value={resetPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={isBusy} />
+                </label>
+                <label class="field">
+                  Confirm new password
+                  <input type="password" bind:value={resetPasswordConfirm} minlength="8" maxlength="256" autocomplete="new-password" required disabled={isBusy} />
+                </label>
+              </div>
+              <div class="card-acts">
+                <button class="btn primary" type="submit" disabled={isBusy}>{isBusy ? 'Saving…' : 'Save password'}</button>
+                <button class="btn" type="button" onclick={() => void closeReset(false)} disabled={isBusy}>Cancel</button>
+              </div>
+            </form>
+          {:else}
+            <div class="card-acts">
+              <button class="btn primary" type="button" disabled={isBusy} onclick={() => openReset(acc.name)}>Set password</button>
+              <MoreMenu actions={accountActions(acc)} disabled={isBusy} onPick={(id) => onAccountAction(acc, id)} />
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 </div>
+
+<style>
+  .flat { margin: 0; }
+  .block { display: block; }
+  .bare { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .you { margin-left: 8px; font-weight: 400; }
+  .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
+</style>

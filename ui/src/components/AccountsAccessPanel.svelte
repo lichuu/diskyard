@@ -99,12 +99,5 @@
       {loading}
       onChanged={handleMutation}
     />
-  {:else if session?.authenticated}
-    <div class="card">
-      <h2 style="margin: 0 0 6px;">Local Accounts &amp; Connected Apps</h2>
-      <p class="muted" style="margin: 0; font-size: 12.5px;">
-        Signed in with the <code>{session.role || 'viewer'}</code> role. Managing local console accounts and connected OAuth apps requires an administrator account.
-      </p>
-    </div>
   {/if}
 </div>
