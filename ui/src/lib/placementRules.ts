@@ -1,0 +1,161 @@
+// Logic for editing saved folder placement rules. The server is the
+// authority; this only mirrors enough of its rules to explain a problem
+// before a request is made, and to put a saved rule in plain words.
+
+export const MIB = 1024 ** 2;
+export const GIB = 1024 ** 3;
+
+export type SizeUnit = 'GiB' | 'MiB';
+export type Direction = 'off' | 'to_secondary' | 'to_primary';
+
+export function unitFactor(unit: SizeUnit): number {
+  return unit === 'GiB' ? GIB : MIB;
+}
+
+export function toBytes(value: number, unit: SizeUnit): number {
+  return Math.round(value * unitFactor(unit));
+}
+
+// The unit a stored size reads best in: GiB when it is a whole number of
+// them, MiB otherwise.
+export function bestUnit(bytes: number): { value: number; unit: SizeUnit } {
+  if (bytes > 0 && bytes % GIB === 0) return { value: bytes / GIB, unit: 'GiB' };
+  return { value: bytes / MIB, unit: 'MiB' };
+}
+
+export const DIRECTION_CHOICES: { value: Direction; label: string }[] = [
+  { value: 'off', label: 'Keep files where they land' },
+  { value: 'to_secondary', label: 'Move finished files to the slower storage' },
+  { value: 'to_primary', label: 'Bring files back to the fast storage when there is room' },
+];
+
+export function directionWords(direction: string): string {
+  return DIRECTION_CHOICES.find((c) => c.value === direction)?.label ?? direction;
+}
+
+// A draft says what it is; nothing else about a rule may look applied.
+export function stateWords(state: string): string {
+  switch (state) {
+    case 'draft':
+      return 'Draft — not applied';
+    case 'active':
+      return 'Active';
+    case 'paused':
+      return 'Paused';
+    case 'draining':
+      return 'Draining';
+    default:
+      return state;
+  }
+}
+
+export interface RuleForm {
+  clientPath: string;
+  primaryDirs: string[];
+  secondaryDirs: string[];
+  unit: SizeUnit;
+  primaryReserve: number;
+  secondaryReserve: number;
+  recoveryTarget: number;
+  direction: Direction;
+}
+
+export function emptyRuleForm(): RuleForm {
+  return {
+    clientPath: '',
+    primaryDirs: [],
+    secondaryDirs: [],
+    unit: 'GiB',
+    primaryReserve: 16,
+    secondaryReserve: 16,
+    recoveryTarget: 32,
+    direction: 'off',
+  };
+}
+
+// A saved rule read back into the form.
+export function ruleToForm(rule: {
+  clientPath?: string;
+  primary?: { directories?: string[] | null; reserveBytes?: number } | null;
+  secondary?: { directories?: string[] | null; reserveBytes?: number } | null;
+  direction?: string;
+  recoveryTargetBytes?: number;
+}): RuleForm {
+  const p = bestUnit(rule.primary?.reserveBytes ?? 0);
+  const s = bestUnit(rule.secondary?.reserveBytes ?? 0);
+  const r = bestUnit(rule.recoveryTargetBytes ?? 0);
+  const unit: SizeUnit = p.unit === 'GiB' || s.unit === 'GiB' || r.unit === 'GiB' ? 'GiB' : 'MiB';
+  const f = unitFactor(unit);
+  return {
+    clientPath: rule.clientPath ?? '',
+    primaryDirs: [...(rule.primary?.directories ?? [])],
+    secondaryDirs: [...(rule.secondary?.directories ?? [])],
+    unit,
+    primaryReserve: (rule.primary?.reserveBytes ?? 0) / f,
+    secondaryReserve: (rule.secondary?.reserveBytes ?? 0) / f,
+    recoveryTarget: (rule.recoveryTargetBytes ?? 0) / f,
+    direction: (['off', 'to_secondary', 'to_primary'].includes(rule.direction ?? '') ? rule.direction : 'off') as Direction,
+  };
+}
+
+function isAbsolute(p: string): boolean {
+  return p.startsWith('/');
+}
+
+function nested(a: string, b: string): boolean {
+  return a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+}
+
+export function validateRuleForm(form: RuleForm): string[] {
+  const errors: string[] = [];
+  const path = form.clientPath.trim();
+  if (!path) errors.push('The folder path is required.');
+  else if (!isAbsolute(path) || path === '/') errors.push('The folder path must be a full path below a share root.');
+
+  const primary = form.primaryDirs.map((d) => d.trim()).filter(Boolean);
+  const secondary = form.secondaryDirs.map((d) => d.trim()).filter(Boolean);
+  if (primary.length === 0) errors.push('Choose at least one primary directory.');
+  if (form.direction !== 'off' && secondary.length === 0) {
+    errors.push('Moving files needs a second storage location. Choose a secondary directory or keep movement off.');
+  }
+
+  const all = [path, ...primary, ...secondary].filter(Boolean);
+  for (const p of all) {
+    if (!isAbsolute(p) || p === '/') errors.push(`${p || '(empty)'} is not a full directory path.`);
+  }
+  for (let i = 0; i < all.length; i++) {
+    for (let j = i + 1; j < all.length; j++) {
+      if (nested(all[i], all[j])) errors.push(`${all[i]} and ${all[j]} are the same folder or inside one another.`);
+    }
+  }
+
+  const primaryBytes = toBytes(form.primaryReserve, form.unit);
+  if (Number.isNaN(primaryBytes) || primaryBytes < 0) errors.push('The primary reserve must be a number.');
+  if (secondary.length && primaryBytes <= 0) errors.push('Each location needs a reserve above zero.');
+  const secondaryBytes = toBytes(form.secondaryReserve, form.unit);
+  if (secondary.length && secondaryBytes <= 0) errors.push('Each location needs a reserve above zero.');
+  if (form.direction === 'to_primary' && toBytes(form.recoveryTarget, form.unit) <= primaryBytes) {
+    errors.push('The recovery target must leave more free space than the reserve.');
+  }
+  return [...new Set(errors)];
+}
+
+// The request body for POST/PUT: the rule exactly as the API takes it.
+export function buildRuleFormBody(form: RuleForm): { body: Record<string, unknown> | null; errors: string[] } {
+  const errors = validateRuleForm(form);
+  if (errors.length) return { body: null, errors };
+  const primary = form.primaryDirs.map((d) => d.trim()).filter(Boolean);
+  const secondary = form.secondaryDirs.map((d) => d.trim()).filter(Boolean);
+  const body: Record<string, unknown> = {
+    clientPath: form.clientPath.trim(),
+    primary: { directories: primary, reserveBytes: toBytes(form.primaryReserve, form.unit) },
+    direction: form.direction,
+  };
+  if (secondary.length) {
+    body.secondary = { directories: secondary, reserveBytes: toBytes(form.secondaryReserve, form.unit) };
+  }
+  if (form.direction === 'to_primary') {
+    body.recoveryTargetBytes = toBytes(form.recoveryTarget, form.unit);
+  }
+  return { body, errors: [] };
+}

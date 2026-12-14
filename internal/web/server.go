@@ -137,6 +137,7 @@ func (s *Server) buildRouter() {
 	s.registerMemberOps(api)
 	s.registerFolderOps(api)
 	s.registerStorageOps(api)
+	s.registerPlacementRuleOps(api)
 	s.registerJobOps(api)
 	s.registerJobEditOps(api)
 	s.registerCloudRemoteOps(api)
