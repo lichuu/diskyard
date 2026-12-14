@@ -226,17 +226,24 @@ for (const width of [375, 1440]) {
     await signIn(page);
     const status = page.getByRole('status', { name: 'Server status' });
     await expect(status).toContainText('need a look');
-    await expect(status).toContainText('2 shares are not fully protected.');
-    await expect(status.getByRole('link', { name: 'Open Storage' }).first()).toBeVisible();
-    await expect(status.getByRole('link', { name: 'Open Protection' })).toBeVisible();
+    // What needs a look is behind the bell, which every page has.
+    await status.getByRole('button', { name: 'Show' }).click();
+    const notices = page.getByRole('dialog', { name: 'Notifications' });
+    await expect(notices).toContainText('2 shares are not fully protected.');
+    await expect(notices.getByRole('link', { name: 'Open Storage' }).first()).toBeVisible();
+    await expect(notices.getByRole('link', { name: 'Open Protection' })).toBeVisible();
+    await noOverflow(page, width, 'notifications');
+    await page.keyboard.press('Escape');
+    await expect(notices).toBeHidden();
+    await expect(page.getByRole('button', { name: /^Notifications, \d+ need a look$/ })).toBeVisible();
 
     // Worst first, whatever order the server lists them in.
     const protection = page.getByRole('region', { name: 'Protection' });
     const lines = protection.getByRole('listitem');
     await expect(lines).toHaveText([
-      /documents.*No backup yet.*At risk/,
-      /media.*No backup yet, snapshot yesterday.*Needs a look/,
-      /archive.*Backed up 2 hours ago.*Protected/,
+      /No backup yet.*documents.*At risk/,
+      /No backup yet, snapshot yesterday.*media.*Needs a look/,
+      /Protected.*archive.*Protected/,
     ]);
     await expect(protection.getByRole('link', { name: 'Save one' })).toHaveAttribute('href', '#/system/config');
 
@@ -247,15 +254,15 @@ for (const width of [375, 1440]) {
     const connected = page.getByRole('region', { name: 'Connected now' });
     await expect(connected.getByRole('button', { name: 'Disconnect media' })).toBeVisible();
 
-    // Charts and service names are one click away, not the first thing on screen.
-    await expect(page.getByText('Processor', { exact: true })).toBeHidden();
-    await page.getByText('Activity', { exact: true }).click();
-    await expect(page.getByText('Processor', { exact: true })).toBeVisible();
+    // Charts are near the top; service names are one click away.
+    await expect(page.getByRole('region', { name: 'Activity' }).getByText('Processor', { exact: true })).toBeVisible();
     await page.getByText('About this server', { exact: true }).click();
     await expect(page.getByRole('link', { name: 'API reference' })).toBeVisible();
     await noOverflow(page, width, 'overview');
 
-    await status.getByRole('link', { name: 'Open Protection' }).click();
+    await page.getByRole('button', { name: /^Notifications/ }).click();
+    await notices.getByRole('link', { name: 'Open Protection' }).click();
+    await expect(notices).toBeHidden();
     await expect(page.locator('main h1')).toContainText('Protection');
   });
 
@@ -429,5 +436,5 @@ test('a viewer sees drift without the fix and lands on an allowed tab', async ({
   await visit(page, 'Overview');
   const card = page.getByRole('status', { name: 'Server status' });
   await expect(card).toContainText('An administrator can put them back');
-  await expect(card.getByRole('button')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Put them back' })).toHaveCount(0);
 });

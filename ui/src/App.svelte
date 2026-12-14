@@ -31,6 +31,9 @@
   import System from './views/System.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import Toasts from './components/Toasts.svelte';
+  import Notifications from './components/Notifications.svelte';
+  import SidebarActivity from './components/SidebarActivity.svelte';
+  import { refreshNotices } from './lib/notices.svelte';
   import Palette, { type PaletteAction } from './components/Palette.svelte';
 
   const nav: { id: Section; label: string }[] = [
@@ -214,6 +217,13 @@
       }
     }
   }
+
+  // The bell's list follows the server: on sign-in and on every live update,
+  // at most every half minute.
+  $effect(() => {
+    void liveTick;
+    if (session?.authenticated && !isMemberSelfService(session)) void refreshNotices();
+  });
 
   let es: EventSource | null = null;
   function connectSSE() {
@@ -525,7 +535,8 @@
   <div class="shell">
     <aside class="sidebar">
       <div class="brand">
-        <span>diskyard</span>
+        <span class="brand-name">diskyard</span>
+        <Notifications />
       </div>
       <button
         type="button"
@@ -555,6 +566,7 @@
           <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
         </svg>
       </button>
+      <SidebarActivity />
       <div class="sidebar-foot">
         <div>
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>

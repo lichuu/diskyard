@@ -72,3 +72,54 @@ test('pool fill turns amber at 80% and red at 90%', () => {
   assert.equal(poolFill({ sizeBytes: 100, usedBytes: 500 }, fmt).pct, 100);
   assert.deepEqual(poolFill({ sizeBytes: 0, usedBytes: 5 }, fmt), { pct: 0, cls: '', text: 'Size unknown' });
 });
+
+test('filesystems nobody has scrubbed are one chore, not three failures', async () => {
+  const { thingsToLookAt: look } = await import('../src/lib/overview.ts');
+  const items = look({
+    ...well,
+    problems: [
+      'Btrfs filesystem a has never been scrubbed',
+      'ZFS pool tank is degraded',
+      'Btrfs filesystem b has never been scrubbed',
+    ],
+  });
+  assert.deepEqual(items.map((i) => [i.text, i.tone]), [
+    ['ZFS pool tank is degraded', 'broken'],
+    ['2 filesystems have never been scrubbed.', 'hold'],
+  ]);
+  assert.equal(look({ ...well, problems: ['Btrfs filesystem a has never been scrubbed'] })[0].tone, 'hold');
+});
+
+test('space shows where files live: the combined pool with its disks, by folder name', async () => {
+  const { spaceRows } = await import('../src/lib/overview.ts');
+  const pool = (kind, name, mountpoint, members = []) => ({ kind, name, mountpoint, sizeBytes: 10, usedBytes: 1, members });
+  const { rows, idle } = spaceRows([
+    pool('lvm', 'pve'),
+    pool('btrfs', 'btrfs-60a50438', '/mnt/disk1'),
+    pool('btrfs', 'btrfs-9c44b902', '/mnt/disk3'),
+    pool('btrfs', 'btrfs-5509e150', '/mnt/cache'),
+    pool('btrfs', 'btrfs-e947cc53'),
+    pool('zfs', 'tank', '/tank'),
+    pool('mergerfs', 'user', '/mnt/user', [{ name: 'disk1', path: '/mnt/disk1' }, { name: 'disk3', path: '/mnt/disk3' }]),
+  ]);
+  assert.deepEqual(rows.map((r) => [r.title, r.parts.map((p) => p.title)]), [
+    ['user', ['disk1', 'disk3']],
+    ['cache', []],
+    ['tank', []],
+  ]);
+  assert.equal(idle, 1);
+});
+
+test('shares in the same state are one protection row, worst first', async () => {
+  const { protectionGroups } = await import('../src/lib/overview.ts');
+  const groups = protectionGroups([
+    { name: 'b', status: 'protected', lastBackupAt: '2026-12-14T10:00:00Z' },
+    { name: 'photos', status: 'at_risk' },
+    { name: 'a', status: 'protected', lastBackupAt: '2026-12-14T08:00:00Z' },
+    { name: 'media', status: 'at_risk' },
+  ], now);
+  assert.deepEqual(groups, [
+    { tone: 'broken', line: 'No backup yet', names: ['media', 'photos'] },
+    { tone: 'on', line: 'Protected', names: ['a', 'b'] },
+  ]);
+});

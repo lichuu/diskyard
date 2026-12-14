@@ -73,12 +73,24 @@ export function worstFirst<T extends ShareProtectionLike>(shares: readonly T[]):
   );
 }
 
+const neverScrubbed = / has never been scrubbed\.?$/;
+
 /** Everything that needs a look, most serious first. Empty means all is well. */
 export function thingsToLookAt(f: OverviewFacts): LookItem[] {
   const out: LookItem[] = [];
-  for (const p of f.problems) out.push({ text: p, tone: 'broken', href: '#/storage' });
+  // A filesystem nobody has scrubbed yet is a chore, not a failure, and three
+  // of them are one chore.
+  const never = f.problems.filter((p) => neverScrubbed.test(p));
+  for (const p of f.problems) {
+    if (!neverScrubbed.test(p)) out.push({ text: p, tone: 'broken', href: '#/storage' });
+  }
   if (!f.smbActive) out.push({ text: 'Windows and Mac sharing (SMB) is stopped.', tone: 'broken', href: '#/shares' });
   if (!f.nfsActive) out.push({ text: 'Linux sharing (NFS) is stopped.', tone: 'broken', href: '#/shares' });
+  if (never.length === 1) {
+    out.push({ text: never[0], tone: 'hold', href: '#/storage' });
+  } else if (never.length > 1) {
+    out.push({ text: `${never.length} filesystems have never been scrubbed.`, tone: 'hold', href: '#/storage' });
+  }
   if (!f.inSync) out.push({ text: 'Shares on this server do not match what is saved here.', tone: 'hold', fix: 'shares' });
   if (!f.includeActive) {
     out.push({ text: 'Sharing is not set up yet. Run "diskyard setup" on the server.', tone: 'hold' });
@@ -111,4 +123,88 @@ export function poolFill(
     cls: pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : '',
     text: `${fmt(p.usedBytes)} of ${fmt(size)} used`,
   };
+}
+
+export interface PoolLike {
+  kind: string;
+  name: string;
+  mountpoint?: string;
+  sizeBytes: number;
+  usedBytes: number;
+  members?: readonly { name: string; path?: string }[] | null;
+}
+
+export interface SpaceRow<T> {
+  pool: T;
+  /** What a person calls it: the folder it shows up as, not an id. */
+  title: string;
+  /** The disks a combined pool is made of. */
+  parts: SpaceRow<T>[];
+}
+
+const generatedName = /^btrfs-[0-9a-f]{6,}$/;
+
+function spaceTitle(p: PoolLike): string {
+  if (p.mountpoint && generatedName.test(p.name)) {
+    return p.mountpoint.split('/').filter(Boolean).pop() || p.mountpoint;
+  }
+  return p.name;
+}
+
+/**
+ * The places files live, for the Space card: a combined pool first with its
+ * disks under it, then the rest. A filesystem that is not mounted holds no
+ * files anyone can reach, so it is counted in idle instead; an LVM volume
+ * group's "used" is space handed out to volumes, not fullness, so it is left
+ * to the Storage page.
+ */
+export function spaceRows<T extends PoolLike>(pools: readonly T[]): { rows: SpaceRow<T>[]; idle: number } {
+  const byMount = new Map<string, T>();
+  for (const p of pools) if (p.mountpoint) byMount.set(p.mountpoint, p);
+  const nested = new Set<T>();
+  const rows: SpaceRow<T>[] = [];
+  for (const p of pools) {
+    if (p.kind !== 'mergerfs') continue;
+    const parts: SpaceRow<T>[] = [];
+    for (const m of p.members ?? []) {
+      const part = m.path ? byMount.get(m.path) : undefined;
+      if (part && part !== p && !nested.has(part)) {
+        nested.add(part);
+        parts.push({ pool: part, title: spaceTitle(part), parts: [] });
+      }
+    }
+    rows.push({ pool: p, title: spaceTitle(p), parts });
+  }
+  let idle = 0;
+  for (const p of pools) {
+    if (p.kind === 'mergerfs' || nested.has(p)) continue;
+    if (!p.mountpoint && p.kind === 'btrfs') {
+      idle += 1;
+      continue;
+    }
+    if (!p.mountpoint && p.kind === 'lvm') continue;
+    rows.push({ pool: p, title: spaceTitle(p), parts: [] });
+  }
+  return { rows, idle };
+}
+
+export interface ProtectionGroup {
+  tone: Tone;
+  /** What these shares have in common, e.g. "No backup yet". */
+  line: string;
+  names: string[];
+}
+
+/** Shares in the same state as one row, worst first. */
+export function protectionGroups(shares: readonly ShareProtectionLike[], now: number = Date.now()): ProtectionGroup[] {
+  const groups = new Map<string, ProtectionGroup>();
+  for (const sh of worstFirst(shares)) {
+    const tone = shareTone(sh.status);
+    const line = tone === 'on' ? 'Protected' : shareLine(sh, now);
+    const key = `${tone}\n${line}`;
+    const g = groups.get(key) ?? { tone, line, names: [] };
+    g.names.push(sh.name);
+    groups.set(key, g);
+  }
+  return [...groups.values()];
 }

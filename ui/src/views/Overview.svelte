@@ -3,7 +3,9 @@
   import { api, apiErr } from '../lib/client';
   import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../lib/drift';
   import { fmtBytes, svgPoints, latestMetricVal } from '../lib/helpers';
-  import { headline, poolFill, shareLine, shareTone, shareToneLabel, thingsToLookAt, worstFirst } from '../lib/overview';
+  import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt } from '../lib/overview';
+  import { activityCharts as charts } from '../lib/activity';
+  import { notices, setNotices } from '../lib/notices.svelte';
   import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import type { components } from '../lib/api.gen';
@@ -31,14 +33,6 @@
   let applyBusy = $state(false);
   let applyResult = $state<{ ok: boolean; summary: string; warnings: string[] } | null>(null);
 
-  const charts = [
-    { key: 'cpu_pct', label: 'Processor', unit: '%', color: '#4c9aff' },
-    { key: 'mem_pct', label: 'Memory', unit: '%', color: '#36d399' },
-    { key: 'disk_mbps', label: 'Disk speed', unit: 'MB/s', color: '#fbbf24' },
-    { key: 'net_mbps', label: 'Network speed', unit: 'MB/s', color: '#a78bfa' },
-    { key: 'storage_used_pct', label: 'Storage used', unit: '%', color: '#f472b6' },
-  ];
-
   const looks = $derived(
     data
       ? thingsToLookAt({
@@ -52,12 +46,16 @@
       : [],
   );
   const status = $derived(headline(looks));
-  const shares = $derived(worstFirst(readiness?.shares ?? []));
-
-  function placeName(href: string): string {
-    const name = href.replace(/^#\//, '').split('/')[0];
-    return name.charAt(0).toUpperCase() + name.slice(1);
+  const groups = $derived(protectionGroups(readiness?.shares ?? []));
+  const space = $derived(spaceRows(pools ?? []));
+  function toneBadge(tone: string, n: number): string {
+    const label = shareToneLabel(tone === 'on' ? 'protected' : tone === 'broken' ? 'at_risk' : '');
+    return n > 1 ? `${n} ${label.toLowerCase()}` : label;
   }
+  const drift = $derived(looks.find((i) => i.fix === 'shares'));
+  $effect(() => {
+    if (data) setNotices(looks);
+  });
 
   // The storage report is the slow one: on live ticks, at most once a minute.
   async function loadPools(silent: boolean) {
@@ -163,26 +161,19 @@
     <div class="status-line">
       <span class="status-dot" aria-hidden="true"></span>
       <span class="status-text">{status.text}</span>
+      {#if looks.length > 0}
+        <button class="btn sm" type="button" data-opens-notices onclick={() => (notices.open = true)}>Show</button>
+      {/if}
     </div>
-    {#if looks.length > 0}
-      <ul class="looks">
-        {#each looks as item}
-          <li class={item.tone}>
-            <span class="look-text">
-              {item.fix === 'shares' ? driftExplanation(!readOnly) : item.text}
-            </span>
-            {#if item.fix === 'shares'}
-              {#if !readOnly}
-                <button class="btn primary sm" type="button" disabled={applyBusy} onclick={reapplyShares}>
-                  {applyBusy ? 'Putting them back…' : 'Put them back'}
-                </button>
-              {/if}
-            {:else if item.href}
-              <a class="btn sm" href={item.href}>Open {placeName(item.href)}</a>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+    {#if drift}
+      <div class="drift">
+        <span class="look-text">{driftExplanation(!readOnly)}</span>
+        {#if !readOnly}
+          <button class="btn primary sm" type="button" disabled={applyBusy} onclick={reapplyShares}>
+            {applyBusy ? 'Putting them back…' : 'Put them back'}
+          </button>
+        {/if}
+      </div>
     {/if}
     {#if applyResult}
       <div class="notice {applyResult.ok ? 'ok' : 'bad'}" style="margin: 0;">
@@ -192,89 +183,9 @@
     {/if}
   </section>
 
-  <div class="pair">
-    <section class="card stack" aria-labelledby="ov-protection">
-      <h2 id="ov-protection">Protection</h2>
-      {#if !readiness}
-        <p class="muted flat">Protection status is not available right now.</p>
-      {:else if shares.length === 0}
-        <p class="muted flat">Nothing to protect yet.</p>
-        <div><a class="btn primary sm" href="#/shares">Create a share</a></div>
-      {:else}
-        <ul class="lines">
-          {#each shares as sh}
-            <li>
-              <div class="line-main">
-                <strong>{sh.name}</strong>
-                <span class="muted small">{shareLine(sh)}</span>
-              </div>
-              <span class="badge state {shareTone(sh.status)}">{shareToneLabel(sh.status)}</span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-      {#if readiness && !readiness.hasConfigBackup}
-        <p class="muted small flat">No copy of the settings has been saved. <a href="#/system/config">Save one</a></p>
-      {/if}
-    </section>
-
-    <section class="card stack" aria-labelledby="ov-space">
-      <h2 id="ov-space">Space</h2>
-      {#if pools === null}
-        <p class="muted flat">Checking the disks…</p>
-      {:else if pools.length === 0}
-        <p class="muted flat">No storage yet.</p>
-        <div><a class="btn primary sm" href="#/storage">Set up storage</a></div>
-      {:else}
-        <ul class="lines">
-          {#each pools as pool}
-            {@const fill = poolFill(pool, fmtBytes)}
-            <li class="pool">
-              <div class="between">
-                <strong>{pool.name}</strong>
-                <span class="muted small">{fill.text}</span>
-              </div>
-              {#if pool.sizeBytes > 0}
-                <div class="meter {fill.cls}" role="meter" aria-label="{pool.name} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={fill.pct}>
-                  <span style="width: {fill.pct}%"></span>
-                </div>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  </div>
-
-  <section class="card stack" aria-labelledby="ov-connected">
-    <h2 id="ov-connected">Connected now</h2>
-    {#each unknownClients as u}
-      <div class="notice warn-note">Could not list {u.protocol.toUpperCase()} connections. {u.error}</div>
-    {/each}
-    {#if listedClients.length === 0}
-      {#if unknownClients.length < 2}<p class="muted flat">Nobody is connected.</p>{/if}
-    {:else}
-      <ul class="lines">
-        {#each listedClients as cl}
-          <li>
-            <div class="line-main">
-              <strong>{cl.share || 'No share'}</strong>
-              <span class="muted small">
-                {cl.username ? `${cl.username} from ` : ''}<span class="path">{cl.address}</span> over {cl.protocol.toUpperCase()}
-              </span>
-            </div>
-            {#if cl.protocol === 'smb' && cl.share}
-              <button class="btn sm" aria-label="Disconnect {cl.share}" onclick={() => disconnectShare(cl.share!)}>Disconnect</button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
-
-  <details class="reveal below">
-    <summary>Activity</summary>
-    <div class="row" style="margin-bottom: 10px;">
+  <section class="activity" aria-labelledby="ov-activity">
+    <div class="between">
+      <h2 id="ov-activity">Activity</h2>
       <select style="width: 96px;" aria-label="Activity time range" bind:value={range} onchange={() => load(false)}>
         <option value="1h">1h</option>
         <option value="24h">24h</option>
@@ -286,19 +197,19 @@
       </select>
     </div>
     {#if metrics}
-      <div class="grid-4">
+      <div class="tiles">
         {#each charts as ch}
           {@const pts = metrics.series?.[ch.key]}
           {@const poly = svgPoints(pts)}
           {#if ch.key !== 'storage_used_pct' || (pts?.length ?? 0) > 0}
-            <div class="card">
+            <div class="card tile">
               <div class="between" style="margin-bottom: 6px;">
                 <span class="muted small">{ch.label}</span>
                 <strong>{latestMetricVal(pts, ch.unit)}</strong>
               </div>
-              <svg viewBox="0 0 260 68" style="width: 100%; height: 68px; display: block;">
+              <svg viewBox="0 0 260 68" preserveAspectRatio="none" style="width: 100%; height: 56px; display: block;">
                 {#if poly}
-                  <polyline fill="none" stroke={ch.color} stroke-width="2" points={poly} />
+                  <polyline fill="none" stroke={ch.color} stroke-width="1.6" vector-effect="non-scaling-stroke" points={poly} />
                 {/if}
               </svg>
             </div>
@@ -308,7 +219,107 @@
     {:else}
       <p class="muted flat">No activity recorded yet.</p>
     {/if}
-  </details>
+  </section>
+
+  <div class="cols">
+    <section class="card stack" aria-labelledby="ov-space">
+      <h2 id="ov-space">Space</h2>
+      {#if pools === null}
+        <p class="muted flat">Checking the disks…</p>
+      {:else if pools.length === 0}
+        <p class="muted flat">No storage yet.</p>
+        <div><a class="btn primary sm" href="#/storage">Set up storage</a></div>
+      {:else}
+        <ul class="lines">
+          {#each space.rows as row}
+            {@const fill = poolFill(row.pool, fmtBytes)}
+            <li class="pool">
+              <div class="between">
+                <span><strong>{row.title}</strong> {#if row.pool.mountpoint}<span class="path muted small">{row.pool.mountpoint}</span>{/if}</span>
+                <span class="muted small">{fill.text}</span>
+              </div>
+              {#if row.pool.sizeBytes > 0}
+                <div class="meter {fill.cls}" role="meter" aria-label="{row.title} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={fill.pct}>
+                  <span style="width: {fill.pct}%"></span>
+                </div>
+              {/if}
+              {#if row.parts.length > 0}
+                <ul class="parts">
+                  {#each row.parts as part}
+                    {@const pf = poolFill(part.pool, fmtBytes)}
+                    <li>
+                      <span>{part.title}</span>
+                      <div class="meter thin {pf.cls}" role="meter" aria-label="{part.title} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pf.pct}>
+                        <span style="width: {pf.pct}%"></span>
+                      </div>
+                      <span class="muted small">{pf.text}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        {#if space.idle > 0}
+          <p class="muted small flat">
+            {space.idle === 1 ? '1 filesystem is' : `${space.idle} filesystems are`} not in use. <a href="#/storage">Open Storage</a>
+          </p>
+        {/if}
+      {/if}
+    </section>
+
+    <section class="card stack" aria-labelledby="ov-protection">
+      <h2 id="ov-protection">Protection</h2>
+      {#if !readiness}
+        <p class="muted flat">Protection status is not available right now.</p>
+      {:else if groups.length === 0}
+        <p class="muted flat">Nothing to protect yet.</p>
+        <div><a class="btn primary sm" href="#/shares">Create a share</a></div>
+      {:else}
+        <ul class="lines">
+          {#each groups as g}
+            <li>
+              <div class="line-main">
+                <strong>{g.line}</strong>
+                <span class="muted small">{g.names.join(', ')}</span>
+              </div>
+              <span class="badge state {g.tone}">{toneBadge(g.tone, g.names.length)}</span>
+            </li>
+          {/each}
+        </ul>
+        <div><a class="btn sm" href="#/protection">Open Protection</a></div>
+      {/if}
+      {#if readiness && !readiness.hasConfigBackup}
+        <p class="muted small flat">No copy of the settings has been saved. <a href="#/system/config">Save one</a></p>
+      {/if}
+    </section>
+
+    <section class="card stack" aria-labelledby="ov-connected">
+      <h2 id="ov-connected">Connected now</h2>
+      {#each unknownClients as u}
+        <div class="notice warn-note">Could not list {u.protocol.toUpperCase()} connections. {u.error}</div>
+      {/each}
+      {#if listedClients.length === 0}
+        {#if unknownClients.length < 2}<p class="muted flat">Nobody is connected.</p>{/if}
+      {:else}
+        <ul class="lines">
+          {#each listedClients as cl}
+            <li>
+              <div class="line-main">
+                <strong>{cl.share || 'No share'}</strong>
+                <span class="muted small">
+                  {cl.username ? `${cl.username} from ` : ''}<span class="path">{cl.address}</span> over {cl.protocol.toUpperCase()}
+                </span>
+              </div>
+              {#if cl.protocol === 'smb' && cl.share}
+                <button class="btn sm" aria-label="Disconnect {cl.share}" onclick={() => disconnectShare(cl.share!)}>Disconnect</button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  </div>
 
   <details class="reveal below">
     <summary>About this server</summary>
@@ -348,21 +359,25 @@
   h2 { margin: 0; font-size: 16px; }
 
   /* The one line that answers "is everything OK?". */
-  .status { display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px; }
+  .status { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; padding-block: 12px; }
   .status-line { display: flex; align-items: center; gap: 12px; }
-  .status-dot { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--ok); }
-  .status-text { font-size: 24px; font-weight: 700; line-height: 1.2; }
+  .status-dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--ok); }
+  .status-text { font-size: 18px; font-weight: 700; line-height: 1.2; flex: 1 1 auto; }
   .status.on { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
   .status.on .status-text { color: var(--ok); }
   .status.hold .status-dot { background: var(--warn); }
   .status.broken .status-dot { background: var(--bad); }
 
-  .looks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-  .looks li { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); border-left: 3px solid var(--warn); background: var(--surface-2); }
-  .looks li.broken { border-left-color: var(--bad); }
+  .drift { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); border-left: 3px solid var(--warn); background: var(--surface-2); }
   .look-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 
-  .pair { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); margin-bottom: 16px; align-items: start; }
+  .activity { display: grid; gap: 10px; margin-bottom: 16px; }
+  .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+  .tile { padding: 12px 14px; }
+  .cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); margin-bottom: 16px; align-items: start; }
+  .parts { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; border-left: 2px solid var(--border); display: grid; gap: 6px; }
+  .lines .parts li { display: grid; grid-template-columns: minmax(56px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 10px; padding: 0; border: 0; font-size: 13px; }
+  .meter.thin { height: 4px; }
   .lines { list-style: none; margin: 0; padding: 0; display: grid; }
   .lines li { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--border); min-width: 0; }
   .lines li:first-child { border-top: 0; padding-top: 0; }
