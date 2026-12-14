@@ -12,3 +12,5 @@ internal/web/static/assets/
 internal/web/static/index.html
 internal/web/static/manifest.webmanifest
 internal/web/static/sw.js
+internal/web/static/favicon.svg
+internal/web/static/icons/

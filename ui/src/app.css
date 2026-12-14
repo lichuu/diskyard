@@ -43,7 +43,8 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px
 @media (min-width: 781px) {
   .sidebar { position: sticky; top: 0; box-sizing: border-box; height: 100vh; height: 100dvh; overflow-y: auto; }
 }
-.side-activity + .sidebar-foot { margin-top: 0; }
+.brand-name { display: inline-flex; align-items: center; gap: 9px; }
+.brand-name img { border-radius: 6px; }
 .brand { font-size: 16px; font-weight: 700; padding: 0 2px 8px 10px; display: flex; align-items: center; justify-content: space-between; }
 .badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
 .badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
