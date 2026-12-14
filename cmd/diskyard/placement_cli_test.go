@@ -20,7 +20,9 @@ import (
 func TestStorageFolderDraftLifecycleThroughCLI(t *testing.T) {
 	dir := t.TempDir()
 	op := cliOpener{
-		openStore: func() (*store.Store, error) { return store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key")) },
+		openStore: func() (*store.Store, error) {
+			return store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+		},
 		openAll: func() (*store.Store, driver.Host, error) {
 			st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
 			if err != nil {

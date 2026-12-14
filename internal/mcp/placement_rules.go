@@ -58,7 +58,7 @@ func (s *Server) placementRuleTools() []toolDef {
 		},
 		{
 			Name: "update_placement_draft", Description: "Replace a saved folder placement rule. Give the rule's id and its current revision; a stale revision is refused, changes nothing, and the newer rule should be read again.",
-			Scope: "storage:write",
+			Scope:       "storage:write",
 			InputSchema: withRequired(withProps(rule, map[string]any{"id": str}), "id", "revision"),
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				p, err := decode[struct {
@@ -82,7 +82,7 @@ func (s *Server) placementRuleTools() []toolDef {
 		},
 		{
 			Name: "delete_placement_draft", Description: "Delete a saved folder placement rule. Give the rule's current revision; a stale revision is refused and keeps the rule.",
-			Scope: "storage:write",
+			Scope:       "storage:write",
 			InputSchema: obj([]string{"id", "revision"}, map[string]any{"id": str, "revision": intg}),
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				p, err := decode[struct {
