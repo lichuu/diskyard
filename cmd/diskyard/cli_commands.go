@@ -22,8 +22,14 @@ type cliOpener struct {
 }
 
 func registerOperationalCommands(root *cobra.Command, op cliOpener) {
+	importCmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import shares defined outside diskyard",
+	}
+	importCmd.AddCommand(newUnraidImportCmd(op))
 	root.AddCommand(
 		newShareCmd(op),
+		importCmd,
 		newUserCmd(op),
 		newFolderCmd(op),
 		newStorageCmd(op),

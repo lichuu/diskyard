@@ -87,7 +87,9 @@ func TestImportUnraidShares(t *testing.T) {
 	if want := []string{"kim", "ted"}; !slices.Equal(res.NeedsPassword, want) {
 		t.Errorf("needs password = %v, want %v", res.NeedsPassword, want)
 	}
-	if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.HasPrefix(w, "papers: Unraid kept new files on fast storage first") }) {
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.HasPrefix(w, "papers: Unraid kept new files on fast storage first")
+	}) {
 		t.Errorf("warnings = %v", res.Warnings)
 	}
 
@@ -146,7 +148,9 @@ func TestImportUnraidSharesAcknowledgesRestrictions(t *testing.T) {
 	if !slices.Equal(res.Imported, []string{"vault"}) {
 		t.Fatalf("imported = %v", res.Imported)
 	}
-	if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.HasPrefix(w, "vault (acknowledged): ") && strings.Contains(w, "sec=krb5") }) {
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.HasPrefix(w, "vault (acknowledged): ") && strings.Contains(w, "sec=krb5")
+	}) {
 		t.Errorf("warnings = %v", res.Warnings)
 	}
 }

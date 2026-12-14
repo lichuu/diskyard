@@ -257,6 +257,23 @@ func TestMapEdgeCases(t *testing.T) {
 			},
 		},
 		{
+			name:  "cache-only on its pool warns of nothing",
+			share: Share{Name: "s", SMBExport: Exported, SMBSecurity: SecurityPublic, UseCache: CacheOnly, CachePool: "cold"},
+			check: func(t *testing.T, imp domain.ImportableShare) {
+				if imp.Unsupported != "" {
+					t.Errorf("unsupported = %q", imp.Unsupported)
+				}
+				if imp.Share.Path != "/mnt/cold/s" {
+					t.Errorf("path = %q", imp.Share.Path)
+				}
+				for _, w := range imp.Warnings {
+					if strings.Contains(w, "fast storage") {
+						t.Errorf("warnings = %v", imp.Warnings)
+					}
+				}
+			},
+		},
+		{
 			name:  "a name diskyard cannot use",
 			share: Share{Name: "Bad Name", SMBExport: Exported, SMBSecurity: SecurityPublic},
 			check: func(t *testing.T, imp domain.ImportableShare) {

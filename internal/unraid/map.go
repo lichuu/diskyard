@@ -193,7 +193,8 @@ func mapShare(s Share, root string, knownUsers map[string]bool) domain.Importabl
 	switch s.UseCache {
 	case CacheYes, CachePrefer:
 		warn("Unraid kept new files on fast storage first; set up a folder rule under Storage > Folders for this share")
-	case CacheNo:
+	case CacheNo, CacheOnly:
+		// Cache-only shares already live on their pool; the import is faithful.
 	default:
 		if s.UseCache == "" {
 			// Unraid always writes it; nothing to say about an absent one.

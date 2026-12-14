@@ -51,10 +51,10 @@ type Share struct {
 	// NFSExport is shareExportNFS: "e" or "-" (Unraid has no hidden NFS
 	// export); NFSSecurity is shareSecurityNFS; NFSFsid is
 	// shareExportNFSFsid; NFSHosts is shareHostListNFS.
-	NFSExport  ExportMode
+	NFSExport   ExportMode
 	NFSSecurity NFSSecurity
-	NFSFsid    int
-	NFSHosts   []NFSClient
+	NFSFsid     int
+	NFSHosts    []NFSClient
 	// UseCache is shareUseCache and CachePool is shareCachePool: no (hard
 	// disks only), yes (new files on the fast pool, moved to hard disks
 	// later), prefer (kept on the fast pool, moved back there), only (fast
