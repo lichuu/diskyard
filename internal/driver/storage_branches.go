@@ -56,6 +56,9 @@ func (b *planBuilder) existingBranches() error {
 			}
 		}
 		st := b.env.Dir(br)
+		if st.Mounted && st.ReadOnly {
+			return fmt.Errorf("%s is mounted read-only, to look at its files: start using it first, then join it", br)
+		}
 		if !st.Mounted || !st.IsDir || st.UnsafeBranch || fstabLine(b.env.ReadFile(fstabPath), br) == "" {
 			return fmt.Errorf("%s must be a mounted, persistent data filesystem listed in /etc/fstab", br)
 		}

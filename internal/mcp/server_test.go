@@ -765,7 +765,7 @@ func TestPlanStorageOpSchemaDiscoveryAndSafety(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected properties schema: %#v", schema["properties"])
 	}
-	for _, name := range []string{"action", "kind", "pool", "layout", "targetMember", "targetMembers", "devices", "parityDevices", "branches", "filesystem", "mountpoint"} {
+	for _, name := range []string{"action", "kind", "pool", "layout", "targetMember", "targetMembers", "devices", "parityDevices", "branches", "filesystem", "mountpoint", "keep", "compression"} {
 		if _, exists := props[name]; !exists {
 			t.Fatalf("plan_storage_op schema missing property %q", name)
 		}
@@ -807,5 +807,33 @@ func TestPlanStorageOpSchemaDiscoveryAndSafety(t *testing.T) {
 	})
 	if outside.Error != nil || !outside.Result.IsError || !strings.Contains(outside.Result.Content[0].Text, "outside the share roots") {
 		t.Fatalf("expected share-root safety refusal, got %+v", outside)
+	}
+}
+
+// A disk with files is taken over through MCP like through the API: the
+// read-only look plans with no fstab change, and a folder outside the share
+// roots is refused.
+func TestAdoptDiskThroughMCP(t *testing.T) {
+	srv, _, _, _, _ := newTestMCPServer(t)
+	stor := auth.Principal{Actor: "key:stor", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read", "storage:write"}}
+	out := callToolHTTP(t, srv, stor, "plan_storage_op", domain.StorageOpRequest{Action: "adopt_disk", Kind: "disk", Devices: []string{"/dev/sdh"}, Mountpoint: "/opt/disk3"})
+	if !out.Result.IsError || !strings.Contains(out.Result.Content[0].Text, "outside the share roots") {
+		t.Fatalf("outside the share roots: %+v", out)
+	}
+	out = callToolHTTP(t, srv, stor, "plan_storage_op", domain.StorageOpRequest{Action: "adopt_disk", Kind: "disk", Devices: []string{"/dev/sdh"}, Mountpoint: "/mnt/disk3"})
+	if out.Error != nil || out.Result.IsError {
+		t.Fatalf("look: %+v", out)
+	}
+	var plan domain.StoragePlan
+	if err := json.Unmarshal([]byte(out.Result.Content[0].Text), &plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range plan.Steps {
+		if st.File == "/etc/fstab" {
+			t.Fatalf("the read-only look changes fstab: %+v", plan.Steps)
+		}
+	}
+	if plan.Destructive || plan.ConfirmPhrase != "look at disk3" {
+		t.Fatalf("%+v", plan)
 	}
 }

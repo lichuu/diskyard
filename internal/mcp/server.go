@@ -400,7 +400,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "plan_storage_op", Description: "Use kind placement with action preview and placement.proposed for read-only placement. Generate a dry-run StoragePlan for create_pool, add_disk, attach_disk, replace_disk, readd_disk, remove_disk, wipe_disk, scrub_pool, sync_array, fix_array, destroy_pool, export_pool or import_pool. The plan is refused when a disk is in use or not blank; it expires after 10 minutes.", Scope: "storage:write",
+			Name: "plan_storage_op", Description: "Use kind placement with action preview and placement.proposed for read-only placement. Generate a dry-run StoragePlan for create_pool, add_disk, attach_disk, replace_disk, readd_disk, remove_disk, wipe_disk, scrub_pool, sync_array, fix_array, destroy_pool, export_pool, import_pool, adopt_disk or release_disk. The plan is refused when a disk is in use or not blank; it expires after 10 minutes. A disk that already holds files (hasFiles in inspect_storage) is taken over with adopt_disk kind disk: layout readonly (default) with a mountpoint mounts it read-only and writes nothing; layout readwrite then mounts it read-write from /etc/fstab, which writes to the disk; release_disk takes it back. For create_pool snapraid, keep names the data devices whose files stay as they are; a data disk with files is never formatted.", Scope: "storage:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"action", "kind"}, "properties": map[string]any{
 				"placement":     placementSchema(),
 				"action":        map[string]any{"type": "string"},
@@ -413,6 +413,8 @@ func (s *Server) baseTools() []toolDef {
 				"parityDevices": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"branches":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Existing mounted folders to pool or add for mergerfs create_pool/add_disk without formatting."},
 				"filesystem":    map[string]any{"type": "string", "enum": []string{"ext4", "xfs"}},
+				"keep":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "create_pool snapraid: data devices kept as they are (mounted read-write, in /etc/fstab), never formatted."},
+				"compression":   map[string]any{"type": "string", "description": "adopt_disk readwrite on Btrfs: the compress= option to keep, such as zstd:3."},
 				"mountpoint":    map[string]any{"type": "string"},
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {

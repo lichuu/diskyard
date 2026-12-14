@@ -14,7 +14,9 @@ export type StorageAction =
   | 'fix_array'
   | 'destroy_pool'
   | 'export_pool'
-  | 'import_pool';
+  | 'import_pool'
+  | 'adopt_disk'
+  | 'release_disk';
 
 export type StorageKind =
   | 'zfs'
@@ -82,7 +84,19 @@ export interface StoragePlanLike {
   warnings?: string[] | null;
   steps?: StorageStepLike[] | null;
   mountpoints?: string[] | null;
+  disks?: PlanDiskLike[] | null;
   expiresAt?: string;
+}
+
+/** A disk a plan formats ("erased") or keeps as it is ("kept"). */
+export interface PlanDiskLike {
+  device: string;
+  model?: string;
+  serial?: string;
+  sizeBytes: number;
+  role: string;
+  fate: string;
+  mountpoint?: string;
 }
 
 export interface StorageOpPayload {
@@ -97,6 +111,8 @@ export interface StorageOpPayload {
   branches?: string[];
   filesystem?: StorageFilesystem;
   mountpoint?: string;
+  keep?: string[];
+  compression?: string;
 }
 
 export interface StorageOpInput {
@@ -111,6 +127,8 @@ export interface StorageOpInput {
   branches?: readonly string[];
   filesystem?: string;
   mountpoint?: string;
+  keep?: readonly string[];
+  compression?: string;
 }
 
 export interface SnapRAIDReplacePair {
@@ -244,7 +262,15 @@ const STORAGE_OPS: Record<StorageAction, Partial<Record<StorageKind, StorageOpSp
   import_pool: {
     zfs: { minDevices: 0, maxDevices: 0 },
   },
+  adopt_disk: {
+    disk: { layouts: ['readonly', 'readwrite'], minDevices: 1, maxDevices: 1, noPool: true, mount: true },
+  },
+  release_disk: {
+    disk: { minDevices: 1, maxDevices: 1, noPool: true, mount: true },
+  },
 };
+
+const BTRFS_COMPRESSION_RE = /^(zstd(:([1-9]|1[0-5]))?|zlib(:[1-9])?|lzo)$/;
 
 const POOL_NAME_RE = /^[A-Za-z][A-Za-z0-9._-]{0,62}$/;
 const MD_ARRAY_NAME_RE = /^md[0-9]{1,4}$/;
@@ -982,7 +1008,39 @@ export function buildStorageOpRequest(
     body.mountpoint = mp;
   }
 
+  // Kept SnapRAID data disks and adopted Btrfs compression
+  const keep = (input.keep ?? []).map((d) => d.trim()).filter(Boolean);
+  if (keep.length > 0) {
+    if (input.action !== 'create_pool' || input.kind !== 'snapraid') {
+      return { ok: false, error: 'Only a new SnapRAID array keeps disks as they are.' };
+    }
+    for (const k of keep) {
+      if (!devices.includes(k)) return { ok: false, error: `Kept disk ${k} is not one of the disks for files.` };
+    }
+    body.keep = [...new Set(keep)];
+  }
+  const compression = (input.compression ?? '').trim();
+  if (compression) {
+    if (input.action !== 'adopt_disk' || effectiveLayout !== 'readwrite') {
+      return { ok: false, error: 'Compression is set when a disk with files is put to use.' };
+    }
+    if (!BTRFS_COMPRESSION_RE.test(compression)) return { ok: false, error: `Compression "${compression}" is not one Btrfs knows.` };
+    body.compression = compression;
+  }
+  if (input.action === 'adopt_disk' && effectiveLayout === 'readonly' && !mp) {
+    return { ok: false, error: 'Choose the folder to show the files in.' };
+  }
+
   return { ok: true, body };
+}
+
+/**
+ * The plan's notes, without the per-disk lines its disk list already shows.
+ */
+export function planNotes(plan: Pick<StoragePlanLike, 'warnings' | 'disks'>): string[] {
+  const notes = plan.warnings ?? [];
+  if (!(plan.disks ?? []).length) return [...notes];
+  return notes.filter((w) => !/^(Kept as is, |ERASED, )/.test(w));
 }
 
 /** Removes any selected device paths that are no longer in the eligible list. */

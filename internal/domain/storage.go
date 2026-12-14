@@ -60,6 +60,34 @@ type Disk struct {
 	// that is writable and not failing. Only such a disk is offered for a
 	// new pool, an added or replacement disk, or a wipe.
 	Available bool `json:"available"`
+	// HasFiles is true for a disk that is not the system's and carries a
+	// filesystem that may hold files, mounted or not. Such a disk is never
+	// offered as blank: its files can be taken over as they are
+	// (adopt_disk) or kept as a SnapRAID data disk, and only a wipe of its
+	// own erases them.
+	HasFiles bool `json:"hasFiles,omitempty"`
+	// Filesystems are the filesystems on the disk or its partitions that
+	// hold files, for taking them over.
+	Filesystems []DiskFilesystem `json:"filesystems,omitempty"`
+}
+
+// DiskFilesystem is one filesystem that holds files, on a disk or one of
+// its partitions.
+type DiskFilesystem struct {
+	Device    string `json:"device"` // /dev/sdb1, or the disk itself
+	FSType    string `json:"fsType"` // btrfs | xfs | ext4 | ...
+	Label     string `json:"label,omitempty"`
+	UUID      string `json:"uuid,omitempty"`
+	SizeBytes int64  `json:"sizeBytes"`
+	// Mountpoint is where it is mounted now, "" when it is not.
+	Mountpoint string `json:"mountpoint,omitempty"`
+	// ReadOnly: mounted read-only, as the first stage of adopt_disk leaves it.
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// InFstab: /etc/fstab mounts it at Mountpoint at every boot.
+	InFstab bool `json:"inFstab,omitempty"`
+	// Adoptable: Diskyard can take this kind of filesystem over (Btrfs,
+	// XFS, ext4).
+	Adoptable bool `json:"adoptable,omitempty"`
 }
 
 // SMART verdicts passed to JudgeDiskHealth.
@@ -174,7 +202,7 @@ type StorageOpRequest struct {
 	Placement *PlacementRequest `json:"placement,omitempty"`
 	// create_pool | add_disk | attach_disk | replace_disk | readd_disk |
 	// remove_disk | wipe_disk | scrub_pool | sync_array | fix_array |
-	// destroy_pool | export_pool | import_pool
+	// destroy_pool | export_pool | import_pool | adopt_disk | release_disk
 	Action string `json:"action"`
 	Kind   string `json:"kind"` // zfs | btrfs | mdadm | lvm | snapraid | mergerfs | disk
 	Pool   string `json:"pool,omitempty"`
@@ -186,6 +214,15 @@ type StorageOpRequest struct {
 	Devices       []string `json:"devices,omitempty"`
 	// ParityDevices are the parity disks of a new SnapRAID array.
 	ParityDevices []string `json:"parityDevices,omitempty"`
+	// Keep names the Devices of a new SnapRAID array whose filesystem and
+	// files are kept as they are: each must hold one filesystem, mounted
+	// read-write and listed in /etc/fstab. Every other data disk is
+	// formatted, and a disk that holds files is refused unless it is kept.
+	Keep []string `json:"keep,omitempty"`
+	// Compression is the Btrfs compress= option written to /etc/fstab when
+	// an adopted Btrfs disk is put to use (adopt_disk readwrite), such as
+	// zstd:3; empty writes none.
+	Compression string `json:"compression,omitempty"`
 	// Filesystem made on a new mdadm array, LVM volume or SnapRAID/mergerfs
 	// disk: ext4 (default) or xfs.
 	Filesystem string `json:"filesystem,omitempty"`
@@ -218,8 +255,26 @@ type StoragePlan struct {
 	// carry it. The caller persists it with the rule when the run ends
 	// verified: later identity checks compare against it.
 	ApprovedAssignments []ApprovedAssignment `json:"approvedAssignments,omitempty"`
+	// Disks says what the plan does to each disk it names, when it formats
+	// some and keeps others: a new SnapRAID array lists every data and
+	// parity disk here.
+	Disks []PlanDisk `json:"disks,omitempty"`
 	// ExpiresAt is when the plan can no longer be executed (RFC 3339).
 	ExpiresAt string `json:"expiresAt"`
+}
+
+// PlanDisk is one disk a plan formats or keeps, named the way its label
+// names it.
+type PlanDisk struct {
+	Device    string `json:"device"`
+	Model     string `json:"model,omitempty"`
+	Serial    string `json:"serial,omitempty"`
+	SizeBytes int64  `json:"sizeBytes"`
+	Role      string `json:"role"` // data | parity
+	// Fate is "kept" (its filesystem and files stay as they are) or
+	// "erased" (it is formatted).
+	Fate       string `json:"fate"`
+	Mountpoint string `json:"mountpoint,omitempty"`
 }
 
 // StorageStep is one concrete step in a StoragePlan: a program run with Args,
@@ -295,7 +350,17 @@ var storageOps = map[string]map[string]storageOp{
 	"destroy_pool": {"zfs": {}, "btrfs": {}, "mdadm": {}, "lvm": {}, "mergerfs": {}},
 	"export_pool":  {"zfs": {}},
 	"import_pool":  {"zfs": {}},
+	// adopt_disk takes over a filesystem that already holds files, without
+	// formatting it: readonly mounts it read-only without replaying its
+	// journal and writes nothing; readwrite then mounts it for use at every
+	// boot. release_disk takes either back.
+	"adopt_disk":   {"disk": {layouts: []string{"readonly", "readwrite"}, min: 1, max: 1, noPool: true, mount: true}},
+	"release_disk": {"disk": {min: 1, max: 1, noPool: true, mount: true}},
 }
+
+// BtrfsCompressionRe is the compress= values an adopted Btrfs disk may be
+// mounted with.
+var BtrfsCompressionRe = regexp.MustCompile(`^(zstd(:([1-9]|1[0-5]))?|zlib(:[1-9])?|lzo)$`)
 
 // StorageLayouts lists the layouts an action accepts for a kind of pool, the
 // default first; nil when the action takes no layout.
@@ -366,6 +431,32 @@ func (r *StorageOpRequest) Validate() error {
 				return fmt.Errorf("invalid mergerfs branch %q", br)
 			}
 		}
+	}
+	if len(r.Keep) > 0 {
+		if r.Kind != "snapraid" || r.Action != "create_pool" {
+			return errors.New("keep is only valid for create_pool snapraid")
+		}
+		kept := map[string]bool{}
+		for _, k := range r.Keep {
+			if !slices.Contains(r.Devices, k) {
+				return fmt.Errorf("kept disk %s is not one of the data devices", k)
+			}
+			if kept[k] {
+				return fmt.Errorf("device %s is kept twice", k)
+			}
+			kept[k] = true
+		}
+	}
+	if r.Compression != "" {
+		if r.Action != "adopt_disk" || r.Layout != "readwrite" {
+			return errors.New("compression is only valid for adopt_disk readwrite")
+		}
+		if !BtrfsCompressionRe.MatchString(r.Compression) {
+			return fmt.Errorf("compression must be zstd, zstd:1 to zstd:15, zlib, zlib:1 to zlib:9 or lzo, not %q", r.Compression)
+		}
+	}
+	if r.Action == "adopt_disk" && (r.Layout == "" || r.Layout == "readonly") && r.Mountpoint == "" {
+		return errors.New("adopt_disk needs the folder to show the files at (mountpoint)")
 	}
 	if r.Kind == "mergerfs" && r.Action == "create_pool" && (len(r.Branches) == 0 || r.Mountpoint == "") {
 		return errors.New("mergerfs requires existing mounted branches and a mountpoint")
@@ -482,16 +573,26 @@ func CheckStoragePlanAgainstShares(plan StoragePlan, roots []string, shares []Sh
 		dir, p = filepath.Clean(dir), filepath.Clean(p)
 		return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 	}
-	switch plan.Action {
-	case "create_pool":
-		mp := plan.Mountpoints[len(plan.Mountpoints)-1]
+	inRoots := func(mp string) error {
 		for _, r := range roots {
 			if under(r, mp) && filepath.Clean(r) != filepath.Clean(mp) {
 				return nil
 			}
 		}
 		return fmt.Errorf("mountpoint %s is outside the share roots (%s)", mp, strings.Join(roots, ", "))
-	case "destroy_pool", "export_pool":
+	}
+	switch plan.Action {
+	case "create_pool":
+		return inRoots(plan.Mountpoints[len(plan.Mountpoints)-1])
+	case "adopt_disk":
+		// An adopted disk's files show only in a folder under a share root,
+		// in both stages.
+		for _, mp := range plan.Mountpoints {
+			if err := inRoots(mp); err != nil {
+				return err
+			}
+		}
+	case "destroy_pool", "export_pool", "release_disk":
 		for _, mp := range plan.Mountpoints {
 			for _, sh := range shares {
 				if under(mp, sh.Path) {

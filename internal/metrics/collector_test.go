@@ -229,7 +229,7 @@ func TestCollectorRollupsAndPrometheusExposition(t *testing.T) {
 		"diskyard_net_mbps ",
 		"diskyard_shares_total 1",
 		"diskyard_alerts_active 1",
-		"diskyard_disks_total 8",
+		"diskyard_disks_total 9",
 		"diskyard_pools_total 3",
 		`diskyard_pool_healthy{kind="zfs",pool="tank",name="tank"} 1`,
 		`diskyard_pool_used_bytes{kind="zfs",pool="tank",name="tank"} `,

@@ -318,6 +318,7 @@ func (m *MockHost) InspectStorage(_ context.Context) (domain.StorageReport, erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	disks, problems := mockDisks(m.tree, m.byID, m.smart, m.pools)
+	assignDiskFilesystems(disks, m.tree, m.mockMounts(), m.ensureStorage().files[fstabPath])
 	return domain.StorageReport{
 		Disks:     disks,
 		Pools:     m.poolsLocked(),

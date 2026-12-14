@@ -267,8 +267,54 @@ func (e linuxStorageEnv) Btrfs(name string) (btrfsInfo, bool) {
 	return findBtrfs(out, fm, name)
 }
 
+// BtrfsUUID finds a Btrfs filesystem by its UUID. btrfs reads every block
+// device to find one that is not mounted.
+func (e linuxStorageEnv) BtrfsUUID(uuid string) (btrfsInfo, bool) {
+	if findTool("btrfs") == "" || !fsUUIDRe.MatchString(uuid) {
+		return btrfsInfo{}, false
+	}
+	out, _, code, err := runTool(e.ctx, "btrfs", []string{"filesystem", "show", uuid}, "")
+	if err != nil || code != 0 {
+		return btrfsInfo{}, false
+	}
+	fm, _, _, _ := runTool(e.ctx, "findmnt", []string{"-rn", "-t", "btrfs", "-o", "SOURCE,TARGET"}, "")
+	return findBtrfsBy(out, fm, func(_ string, u string) bool { return strings.EqualFold(u, uuid) })
+}
+
+// BlockTree lists every block device as lsblk shows it, each whole disk
+// with its /dev/disk/by-id name.
+func (e linuxStorageEnv) BlockTree() ([]blockDev, error) {
+	out, stderr, code, err := runTool(e.ctx, "lsblk", lsblkTreeArgs, "")
+	if err != nil || code != 0 {
+		out, stderr, code, err = runTool(e.ctx, "lsblk", lsblkTreeArgsOld, "")
+	}
+	if err != nil || code != 0 {
+		return nil, fmt.Errorf("lsblk: %s %v", strings.TrimSpace(stderr), err)
+	}
+	tree, err := parseLsblkTree(out)
+	if err != nil {
+		return nil, err
+	}
+	links := readByIDLinks("/dev/disk/by-id")
+	for i := range tree {
+		tree[i].ByID = pickByID(tree[i].Path, links)
+	}
+	return tree, nil
+}
+
+func (e linuxStorageEnv) Mounts() []procMount {
+	raw, _ := os.ReadFile("/proc/mounts")
+	return parseProcMounts(string(raw))
+}
+
 // findBtrfs picks filesystem name out of `btrfs filesystem show` output.
 func findBtrfs(showOut, findmntOut, name string) (btrfsInfo, bool) {
+	return findBtrfsBy(showOut, findmntOut, func(n, _ string) bool { return n == name })
+}
+
+// findBtrfsBy picks the filesystem match accepts by name and UUID out of
+// `btrfs filesystem show` output.
+func findBtrfsBy(showOut, findmntOut string, match func(name, uuid string) bool) (btrfsInfo, bool) {
 	pools, _ := parseBtrfsShow(showOut)
 	assignBtrfsMountpoints(pools, findmntOut)
 	var uuids []string
@@ -282,10 +328,10 @@ func findBtrfs(showOut, findmntOut, name string) (btrfsInfo, bool) {
 		}
 	}
 	for i, p := range pools {
-		if p.Name != name || i >= len(uuids) {
+		if i >= len(uuids) || !match(p.Name, uuids[i]) {
 			continue
 		}
-		info := btrfsInfo{UUID: uuids[i], Mountpoint: p.Mountpoint}
+		info := btrfsInfo{UUID: uuids[i], Mountpoint: p.Mountpoint, Incomplete: p.State == "degraded"}
 		for _, m := range p.Members {
 			if m.State == "faulted" {
 				if btrfsDevidNumRe.MatchString(m.Path) {
@@ -365,6 +411,7 @@ func (e linuxStorageEnv) Dir(path string) dirState {
 			separate, checkErr := isSeparateMount(path)
 			var fs unix.Statfs_t
 			st.UnsafeBranch = err != nil || resolved != path || checkErr != nil || !separate || unix.Statfs(path, &fs) != nil || fs.Flags&unix.ST_RDONLY != 0
+			st.ReadOnly = fs.Flags&unix.ST_RDONLY != 0
 			st.Capacity = int64(fs.Blocks) * int64(fs.Bsize)
 		}
 	}
@@ -429,6 +476,17 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 				return err
 			}
 		}
+		if strings.HasPrefix(step.Program, "mkfs.") {
+			// Whatever the plan says, a device that holds a filesystem is
+			// never formatted: checked on the device itself, now.
+			for _, dev := range step.Args {
+				if strings.HasPrefix(dev, "/dev/") {
+					if err := mkfsTargetBlank(ctx, dev); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
 		_, stderr, code, err := runLongTool(ctx, step.Program, step.Args, logOut)
 		if err != nil || code != 0 {
@@ -467,6 +525,25 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 		return storageResult(ctx, step, logOut)
 	}
 	return fmt.Errorf("unknown storage step %q", step.Op)
+}
+
+// mkfsTargetBlank refuses to format a device that carries a filesystem,
+// array member, volume or swap signature, as blkid reads it from the device
+// itself. A partition table alone is no refusal: a filesystem made on the
+// whole disk replaces it, as planned.
+var mkfsTargetBlank = func(ctx context.Context, dev string) error {
+	out, stderr, code, err := runTool(ctx, "blkid", []string{"-p", "-o", "export", dev}, "")
+	if err != nil {
+		return fmt.Errorf("refusing to format %s: could not check that it is blank: %v", dev, err)
+	}
+	sig, err := blkidSignature(out, code)
+	if err != nil {
+		return fmt.Errorf("refusing to format %s: could not check that it is blank: %v %s", dev, err, strings.TrimSpace(stderr))
+	}
+	if sig != "" {
+		return fmt.Errorf("refusing to format %s: it holds a %s signature now; nothing was formatted", dev, sig)
+	}
+	return nil
 }
 
 // editLines adds, removes or replaces whole lines of a system file such as

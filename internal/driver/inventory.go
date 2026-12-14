@@ -42,12 +42,12 @@ type blockDev struct {
 }
 
 // lsblkTreeArgs lists every block device with its holders nested under it.
-// lsblk takes FSTYPE, LABEL and the mount points from udev and the kernel,
-// so it reads nothing from the disks themselves and wakes none.
-var lsblkTreeArgs = []string{"-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,RO,TRAN,FSTYPE,LABEL,MOUNTPOINTS"}
+// lsblk takes FSTYPE, LABEL, UUID and the mount points from udev and the
+// kernel, so it reads nothing from the disks themselves and wakes none.
+var lsblkTreeArgs = []string{"-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,RO,TRAN,FSTYPE,LABEL,UUID,MOUNTPOINTS"}
 
 // lsblkTreeArgsOld is for util-linux before 2.37, which has no MOUNTPOINTS.
-var lsblkTreeArgsOld = []string{"-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,RO,TRAN,FSTYPE,LABEL,MOUNTPOINT"}
+var lsblkTreeArgsOld = []string{"-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,ROTA,RO,TRAN,FSTYPE,LABEL,UUID,MOUNTPOINT"}
 
 // parseLsblkTree reads lsblk's JSON. lsblk 2.37 and later print numbers and
 // booleans; older versions print every value as a string, so each field is
@@ -1242,6 +1242,9 @@ func (c *inventoryCache) inspect(ctx context.Context, p storageProbe, extra func
 		rootPool = zfsRootPool(string(raw))
 	}
 	assignDiskUsage(rep.Disks, tree, rep.Pools, usageEnv{links: links, rootPool: rootPool})
+	procMounts, _ := p.readFile("/proc/mounts")
+	fstab, _ := p.readFile(fstabPath)
+	assignDiskFilesystems(rep.Disks, tree, parseProcMounts(string(procMounts)), string(fstab))
 	return rep
 }
 

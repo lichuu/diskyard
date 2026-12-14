@@ -6,9 +6,18 @@
   import { diskHealthLabel, fmtLastScrub, fmtPowerOn } from '../lib/disks';
   import { poolFill } from '../lib/overview';
   import {
+    BTRFS_COMPRESSION,
     KIND_WORDS,
+    defaultAdoptFolder,
+    diskActionWords,
+    diskFiles,
     diskHealth,
+    diskMainAction,
+    diskInArray,
+    diskMoreActions,
     diskUse,
+    keepableDisks,
+    type DiskAction,
     isSystemDisk,
     kindsForGoal,
     layoutWords,
@@ -131,6 +140,15 @@
   let allDisks = $derived<Disk[]>(report?.disks ?? []);
   let allPools = $derived<Pool[]>(report?.pools ?? []);
   let availableDisks = $derived<Disk[]>(allDisks.filter((d) => d.available));
+  // Disks with files in use, which a new SnapRAID array keeps as they are.
+  let poolRefs = $derived(allPools.map((p) => ({ label: poolLabel(p), name: p.name, kind: p.kind })));
+  let keepable = $derived<Disk[]>(keepableDisks(allDisks, poolRefs));
+
+  // A disk with files: its folder (first look) or compression (start using).
+  let adoptOpen = $state('');
+  let adoptMode = $state<'look' | 'use'>('look');
+  let adoptFolder = $state('');
+  let adoptCompression = $state('');
 
   // Create Pool: a step dialog — first what matters most, then the kind,
   // then only that kind's fields. Picking an answer moves on; Back returns.
@@ -140,6 +158,7 @@
   let createGoal = $state<PoolGoal | ''>('');
   const createStep = $derived(createKind ? 3 : createGoal ? 2 : 1);
   let createKinds = $derived(createGoal ? kindsForGoal(createGoal) : []);
+  let createDataChoices = $derived<Disk[]>(createKind === 'snapraid' ? [...availableDisks, ...keepable] : availableDisks);
   let createLayout = $state('mirror');
   let createFs = $state<StorageFilesystem>('ext4');
   let createMountpoint = $state('');
@@ -290,6 +309,48 @@
     }
   }
 
+  // A disk card's buttons: a blank disk goes into a pool; a disk with files
+  // is looked at read-only, then started using; Unmount and Wipe.
+  function runDiskAction(d: Disk, a: DiskAction) {
+    const fs = diskFiles(d).fs;
+    switch (a) {
+      case 'use_in_pool':
+        return useDisk(d);
+      case 'look':
+        if (!fs) return;
+        adoptOpen = d.path;
+        adoptMode = 'look';
+        adoptFolder = defaultAdoptFolder(d, fs);
+        return;
+      case 'start_using':
+        if (!fs) return;
+        if (fs.fsType === 'btrfs') {
+          adoptOpen = d.path;
+          adoptMode = 'use';
+          adoptCompression = '';
+          return;
+        }
+        return void requestPlan({ action: 'adopt_disk', kind: 'disk', layout: 'readwrite', devices: [fs.device] });
+      case 'release':
+        if (!fs) return;
+        return void requestPlan({ action: 'release_disk', kind: 'disk', devices: [fs.device] });
+      case 'wipe':
+        return void requestPlan({ action: 'wipe_disk', kind: 'disk', devices: [d.path] });
+    }
+  }
+
+  async function submitAdopt(e: SubmitEvent, d: Disk) {
+    e.preventDefault();
+    const fs = diskFiles(d).fs;
+    if (!fs) return;
+    const ok = await requestPlan(
+      adoptMode === 'look'
+        ? { action: 'adopt_disk', kind: 'disk', layout: 'readonly', devices: [fs.device], mountpoint: adoptFolder.trim() }
+        : { action: 'adopt_disk', kind: 'disk', layout: 'readwrite', devices: [fs.device], compression: adoptCompression || undefined },
+    );
+    if (ok) adoptOpen = '';
+  }
+
   // An unused disk's main button: start a new pool with it ticked.
   function useDisk(d: Disk) {
     if (!selectedDevs.includes(d.path)) toggleCreateDataDev(d.path);
@@ -353,7 +414,8 @@
     const nextPools = next.pools ?? [];
     const availPaths = nextDisks.filter((d) => d.available).map((d) => d.path);
 
-    selectedDevs = pruneSelectedPaths(selectedDevs, availPaths);
+    const keepPaths = keepableDisks(nextDisks, nextPools.map((p) => ({ label: poolLabel(p), name: p.name, kind: p.kind }))).map((d) => d.path);
+    selectedDevs = pruneSelectedPaths(selectedDevs, [...availPaths, ...keepPaths]);
     createParityDevs = pruneSelectedPaths(
       createParityDevs,
       availPaths.filter((p) => !selectedDevs.includes(p)),
@@ -628,6 +690,7 @@
             layout: createLayouts.length > 0 ? createLayout : undefined,
             devices: selectedDevs,
             parityDevices: kind === 'snapraid' ? createParityDevs : undefined,
+            keep: kind === 'snapraid' ? selectedDevs.filter((p) => keepable.some((k) => k.path === p)) : undefined,
             filesystem: createUsesFs ? createFs : undefined,
             mountpoint: createMountpoint.trim() || undefined,
           },
@@ -1422,14 +1485,14 @@
                 required
               />
             </label>
-          {:else if availableDisks.length === 0}
+          {:else if createDataChoices.length === 0}
             <div class="notice bad flat">No blank disks. Wipe an unused disk or plug one in.</div>
           {:else}
             <div>
               <span class="field-title">{createKind === 'snapraid' ? 'Disks for files' : 'Disks'}, {pickNeed(createReq)}</span>
               <div class="choices">
-                {#each availableDisks as d (d.path)}
-                  {@render diskPick(d, 'checkbox', 'create-disks', selectedDevs.includes(d.path), () => toggleCreateDataDev(d.path), false, '')}
+                {#each createDataChoices as d (d.path)}
+                  {@render diskPick(d, 'checkbox', 'create-disks', selectedDevs.includes(d.path), () => toggleCreateDataDev(d.path), false, keepable.includes(d) ? 'keeps what is on it' : '')}
                 {/each}
               </div>
             </div>
@@ -1473,7 +1536,7 @@
               disabled={planningBusy ||
                 (createKind === 'mergerfs'
                   ? !createPoolName.trim() || !createMountpoint.trim() || !createHasBranches
-                  : availableDisks.length === 0 ||
+                  : createDataChoices.length === 0 ||
                     selectedDevs.length < createReq.min ||
                     (createReq.exact !== undefined && selectedDevs.length !== createReq.exact) ||
                     (createKind === 'snapraid' && (createParityDevs.length < 1 || createParityDevs.length > 6)))}
@@ -1497,6 +1560,9 @@
             {@const h = diskHealth(d)}
             {@const system = isSystemDisk(d)}
             {@const wipeable = !isReadOnly && !system && canWipeDisk(d, allPools)}
+            {@const main = diskMainAction(d)}
+            {@const more = diskMoreActions(d, wipeable, diskInArray(d, poolRefs))}
+            {@const files = diskFiles(d)}
             <li class="card" id="disk-{d.name}" data-disk={d.name} tabindex="-1">
               <div class="card-top">
                 <div class="title-block">
@@ -1518,16 +1584,41 @@
                   {#if d.inUseBy}<dt>Used by</dt><dd>{d.inUseBy}</dd>{/if}
                 </dl>
               </details>
-              {#if !isReadOnly && (d.available || wipeable)}
-                <div class="card-acts">
-                  {#if d.available}
-                    <button class="btn primary" type="button" disabled={planningBusy} onclick={() => useDisk(d)}>Use in a pool</button>
+              {#if !isReadOnly && adoptOpen === d.path && files.fs}
+                <form class="stack" onsubmit={(e) => submitAdopt(e, d)}>
+                  {#if adoptMode === 'look'}
+                    <label class="field">
+                      Show the files at
+                      <input type="text" bind:value={adoptFolder} autocomplete="off" spellcheck="false" disabled={planningBusy} required />
+                    </label>
+                  {:else}
+                    <div>
+                      <span class="field-title">Compression</span>
+                      <div class="choices">
+                        {#each BTRFS_COMPRESSION as c (c.value)}
+                          <label class="choice" class:picked={adoptCompression === c.value}>
+                            <input type="radio" name="adopt-compression-{d.name}" value={c.value} bind:group={adoptCompression} disabled={planningBusy} />
+                            <span class="pick-text"><strong>{c.label}</strong><span class="muted small">{c.hint}</span></span>
+                          </label>
+                        {/each}
+                      </div>
+                    </div>
                   {/if}
-                  {#if wipeable}
+                  <div class="card-acts">
+                    <button class="btn primary" type="submit" disabled={planningBusy}>{planningBusy ? 'Planning…' : 'Continue'}</button>
+                    <button class="btn" type="button" disabled={planningBusy} onclick={() => (adoptOpen = '')}>Cancel</button>
+                  </div>
+                </form>
+              {:else if !isReadOnly && (main || more.length > 0)}
+                <div class="card-acts">
+                  {#if main}
+                    <button class="btn primary" type="button" disabled={planningBusy} onclick={() => runDiskAction(d, main)}>{diskActionWords(main).label}</button>
+                  {/if}
+                  {#if more.length > 0}
                     <MoreMenu
-                      actions={[{ id: 'wipe', label: 'Wipe', hint: 'Erase everything on it', danger: true }]}
+                      actions={more.map((a) => ({ id: a, ...diskActionWords(a) }))}
                       disabled={planningBusy}
-                      onPick={() => requestPlan({ action: 'wipe_disk', kind: 'disk', devices: [d.path] })}
+                      onPick={(id) => runDiskAction(d, id as DiskAction)}
                     />
                   {/if}
                 </div>

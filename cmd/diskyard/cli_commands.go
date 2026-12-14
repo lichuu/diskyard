@@ -102,6 +102,7 @@ func newStorageCmd(op cliOpener) *cobra.Command {
 		return printJSON(plan.Placement)
 	}})
 	cmd.AddCommand(newStorageFolderCmd(op))
+	cmd.AddCommand(newStorageAdoptCmds(op)...)
 	return cmd
 }
 
