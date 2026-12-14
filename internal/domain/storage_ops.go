@@ -53,6 +53,10 @@ type OperationPlacement struct {
 	RuleID      string               `json:"ruleId"`
 	Revision    int64                `json:"revision"`
 	Assignments []ApprovedAssignment `json:"assignments"`
+	// Action is what the operation did to the rule: activate (also when
+	// empty, for records made before the others existed), drain or detach.
+	Action   string `json:"action,omitempty"`
+	KeepTier string `json:"keepTier,omitempty"`
 }
 
 // Progress is how far a long storage task has got.

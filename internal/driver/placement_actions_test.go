@@ -33,7 +33,7 @@ func TestPlacementActionsNotAvailable(t *testing.T) {
 			plan, err := planner.PlanStorageOp(context.Background(), tc.req)
 			want := tc.want
 			if tc.req.Action == "move" {
-				want = "this agent cannot read saved placement rules, so it cannot move files for one"
+				want = "move works on the saved rule and the shares as the server recorded them, and this request carries none"
 				if host == "mock" {
 					want = "this machine cannot read saved placement rules and the storage under them, so it cannot move files"
 				}

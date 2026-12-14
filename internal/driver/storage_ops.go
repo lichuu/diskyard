@@ -180,13 +180,20 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 // approved storage under each branch directory. The web records the rule
 // active once the operation ends ok, from the record alone.
 func operationPlacement(req domain.StorageOpRequest, plan domain.StoragePlan) *domain.OperationPlacement {
-	if req.Placement == nil || req.Placement.RuleID == "" || plan.Action != "activate" {
+	if req.Placement == nil || req.Placement.RuleID == "" {
+		return nil
+	}
+	switch plan.Action {
+	case "activate", "drain", "detach":
+	default:
 		return nil
 	}
 	return &domain.OperationPlacement{
 		RuleID:      req.Placement.RuleID,
 		Revision:    req.Placement.Revision,
 		Assignments: plan.ApprovedAssignments,
+		Action:      plan.Action,
+		KeepTier:    req.Placement.KeepTier,
 	}
 }
 

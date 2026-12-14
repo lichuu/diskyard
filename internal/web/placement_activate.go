@@ -66,6 +66,10 @@ func (s *Server) recordPlacementActivation(ctx context.Context, op domain.Storag
 		// The rule is gone or unreadable: there is nothing to record.
 		return
 	}
+	if p.Action == "drain" || p.Action == "detach" {
+		s.recordPlacementOperate(ctx, op, rec)
+		return
+	}
 	if rec.State != store.PlacementStateDraft {
 		return
 	}
@@ -190,4 +194,108 @@ func (s *Server) activationBudgets(ctx context.Context, rec store.PlacementRuleR
 		}
 	}
 	return out
+}
+
+// savedRuleAction reports a plan that works on a saved, live folder rule.
+func savedRuleAction(req domain.StorageOpRequest) bool {
+	if req.Kind != "placement" {
+		return false
+	}
+	switch req.Action {
+	case "move", "drain", "detach":
+		return true
+	}
+	return false
+}
+
+// resolveSavedRuleRequest fills in what the server knows for a move, drain or
+// detach: the saved rule at the revision the caller read, and for a move the
+// shares as last applied and who consented to closing the folder.
+func (s *Server) resolveSavedRuleRequest(ctx context.Context, p auth.Principal, req *domain.StorageOpRequest) error {
+	resolved, err := s.Store.ResolvePlacementAction(ctx, *req)
+	if err != nil {
+		return err
+	}
+	if resolved.Action == "move" {
+		cfg, err := s.Store.GetConfig(ctx)
+		if err != nil {
+			return err
+		}
+		shares, err := s.Store.ListShares(ctx)
+		if err != nil {
+			return err
+		}
+		resolved.Placement.Window = &domain.PlacementWindow{
+			Config: cfg, Shares: shares, ApprovedBy: p.Actor, ApprovedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		}
+	}
+	*req = resolved
+	return nil
+}
+
+// rulePlan is the saved rule a handed-out plan was made for.
+type rulePlan struct {
+	ruleID   string
+	revision int64
+	at       time.Time
+}
+
+// rememberRulePlan notes which rule and revision a plan belongs to, so the
+// plan is refused at execution if the rule changed in between (paused,
+// detached, edited): the agent only knows the rule as it was planned.
+func (s *Server) rememberRulePlan(plan domain.StoragePlan, req domain.StorageOpRequest) {
+	if plan.PlanID == "" || req.Placement == nil || req.Placement.RuleID == "" {
+		return
+	}
+	s.rulePlans.Range(func(k, v any) bool {
+		if time.Since(v.(rulePlan).at) > time.Hour {
+			s.rulePlans.Delete(k)
+		}
+		return true
+	})
+	s.rulePlans.Store(plan.PlanID, rulePlan{ruleID: req.Placement.RuleID, revision: req.Placement.Revision, at: time.Now()})
+}
+
+func (s *Server) checkRulePlanStillCurrent(ctx context.Context, planID string) error {
+	v, ok := s.rulePlans.Load(planID)
+	if !ok {
+		return nil
+	}
+	rp := v.(rulePlan)
+	rec, err := s.Store.GetPlacementRule(ctx, rp.ruleID)
+	if err != nil {
+		return err
+	}
+	if rec.Revision != rp.revision {
+		return store.ErrStale
+	}
+	return nil
+}
+
+// recordPlacementOperate finishes a drain or detach that ended ok: the rule
+// is recorded draining, or back to draft with the pool budgets no other rule
+// asks for removed. A rule changed since the plan was made is left alone.
+func (s *Server) recordPlacementOperate(ctx context.Context, op domain.StorageOperation, rec store.PlacementRuleRecord) {
+	p := op.Placement
+	if rec.Revision != p.Revision {
+		return // already recorded, or changed since
+	}
+	var err error
+	switch p.Action {
+	case "drain":
+		_, err = s.Store.DrainPlacementRule(ctx, rec.ID, rec.Revision, p.KeepTier)
+	case "detach":
+		var freed []string
+		if freed, err = s.freedPlacementPools(ctx, rec); err == nil {
+			_, err = s.Store.DetachPlacementRule(ctx, rec.ID, rec.Revision, freed...)
+		}
+	}
+	if err != nil {
+		log.Printf("warning: recording the %s of folder rule %s (storage operation %s): %v", p.Action, rec.ID, op.ID, err)
+		return
+	}
+	s.audit(ctx, auth.Principal{Actor: "system", Role: "admin", AuthMethod: "system"},
+		"placement."+p.Action, rec.Rule.ClientPath, "ok", "storage operation "+op.ID+" verified it")
+	s.Events.Publish("storage")
+	log.Printf("folder rule %s (%s): %s recorded after storage operation %s", rec.ID, rec.Rule.ClientPath, p.Action, op.ID)
 }

@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 
 	"diskyard/internal/alerts"
 	"diskyard/internal/auth"
@@ -42,6 +43,8 @@ const maxAPIBodyBytes int64 = 256 << 10 // 256 KiB
 
 // Server is the unprivileged web & OpenAPI 3.1 control plane (diskyard-web).
 type Server struct {
+	// rulePlans maps a handed-out plan id to the saved folder rule it was made for.
+	rulePlans      sync.Map
 	Store          *store.Store
 	Host           driver.Host
 	Auth           *auth.Manager
@@ -1159,13 +1162,25 @@ func (s *Server) registerStorageOps(api huma.API) {
 		if _, err := requireScope(ctx, "storage:write"); err != nil {
 			return nil, err
 		}
-		// An activation plans the saved rule the server loads itself; the
-		// caller only names it by id and revision.
-		if err := s.resolveActivationRequest(ctx, &in.Body); err != nil {
-			return nil, placementRuleErr(err)
-		}
-		if err := s.Store.CheckPlacement(ctx, in.Body); err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
+		p, _ := requireScope(ctx, "storage:write")
+		// A plan on a saved folder rule works on the rule the server loads
+		// itself; the caller only names it by id and revision.
+		onSaved := savedRuleAction(in.Body)
+		if onSaved {
+			// What the caller sent is checked before the server adds its own.
+			if err := s.Store.CheckPlacement(ctx, in.Body); err != nil {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			if err := s.resolveSavedRuleRequest(ctx, p, &in.Body); err != nil {
+				return nil, placementRuleErr(err)
+			}
+		} else {
+			if err := s.resolveActivationRequest(ctx, &in.Body); err != nil {
+				return nil, placementRuleErr(err)
+			}
+			if err := s.Store.CheckPlacement(ctx, in.Body); err != nil {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
 		}
 		plan, err := s.Host.PlanStorageOp(ctx, in.Body)
 		if err == nil {
@@ -1174,6 +1189,7 @@ func (s *Server) registerStorageOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
+		s.rememberRulePlan(plan, in.Body)
 		return &struct{ Body domain.StoragePlan }{Body: plan}, nil
 	})
 
@@ -1192,6 +1208,10 @@ func (s *Server) registerStorageOps(api huma.API) {
 		p, err := requireScope(ctx, "storage:write")
 		if err != nil {
 			return nil, err
+		}
+		if err := s.checkRulePlanStillCurrent(ctx, in.Body.PlanID); err != nil {
+			s.audit(ctx, p, "storage.execute", in.Body.PlanID, "error", err.Error())
+			return nil, placementRuleErr(err)
 		}
 		op, err := s.Host.StartStoragePlan(ctx, in.Body)
 		if err != nil {

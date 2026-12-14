@@ -20,8 +20,8 @@ func (s *Store) CheckPlacement(ctx context.Context, req domain.StorageOpRequest)
 	if err := req.Validate(); err != nil {
 		return err
 	}
-	if req.Placement.Saved != nil {
-		return errors.New("placement saved is filled in by the server from its own records, never by a caller")
+	if req.Placement.Saved != nil || req.Placement.Window != nil {
+		return errors.New("placement saved and window are filled in by the server from its own records, never by a caller")
 	}
 	if req.Placement.Proposed == nil {
 		// move, pause, drain and detach work on the saved rule; its stored

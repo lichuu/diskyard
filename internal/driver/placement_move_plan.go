@@ -13,6 +13,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"diskyard/internal/domain"
 )
@@ -45,6 +47,68 @@ type PlacementRuleSource func(ctx context.Context, id string) (SavedPlacementRul
 type placementHostState struct {
 	rules    PlacementRuleSource
 	stateDir string
+	// grants are the moves the server asked this agent to plan, by rule id:
+	// the saved rule as the server resolved it, and the window it may hold.
+	grants *sync.Map
+}
+
+// placementGrant is one planned move's saved rule and maintenance window.
+type placementGrant struct {
+	saved    SavedPlacementRule
+	target   PlacementGateTarget
+	approval PlacementGateApproval
+}
+
+// grantPlacementMove remembers what the server resolved for a move request,
+// so the plan and the run read the rule the server read. It refuses a request
+// that does not carry the saved rule, the window and the admin's consent.
+func (h *LinuxHost) grantPlacementMove(req domain.StorageOpRequest) error {
+	q := req.Placement
+	if q == nil || q.Saved == nil || q.Window == nil {
+		return errors.New("move works on the saved rule and the shares as the server recorded them, and this request carries none")
+	}
+	var shares []string
+	for _, sh := range q.Window.Shares {
+		if gateUnder(sh.Path, q.Saved.Rule.ClientPath) {
+			shares = append(shares, sh.Name)
+		}
+	}
+	if !q.DisconnectClients {
+		what := "no share is at or under it"
+		if len(shares) > 0 {
+			what = "the clients of " + strings.Join(shares, ", ") + " are disconnected"
+		}
+		return fmt.Errorf("moving files closes %s for the length of the run (%s). Confirm that before a move is planned", q.Saved.Rule.ClientPath, what)
+	}
+	at, err := time.Parse(time.RFC3339Nano, q.Window.ApprovedAt)
+	if err != nil || q.Window.ApprovedBy == "" {
+		return errors.New("the move's consent does not say who gave it or when")
+	}
+	g := placementGrant{
+		saved: SavedPlacementRule{ID: q.RuleID, Revision: q.Revision, State: q.Saved.State, Rule: q.Saved.Rule, Approved: q.Saved.ApprovedAssignments},
+		target: PlacementGateTarget{
+			Rule:   PlacementActivationRecord{ID: q.RuleID, State: q.Saved.State, Rule: q.Saved.Rule},
+			Config: q.Window.Config, Shares: q.Window.Shares,
+		},
+		approval: PlacementGateApproval{
+			RuleID: q.RuleID, ClientPath: q.Saved.Rule.ClientPath, Shares: shares,
+			DisconnectClients: true, StopNFSv3Exports: q.StopNFSv3Exports,
+			ApprovedBy: q.Window.ApprovedBy, ApprovedAt: at,
+		},
+	}
+	h.placement.grants.Store(q.RuleID, g)
+	return nil
+}
+
+func (s placementHostState) grant(ruleID string) (placementGrant, bool) {
+	if s.grants == nil {
+		return placementGrant{}, false
+	}
+	v, ok := s.grants.Load(ruleID)
+	if !ok {
+		return placementGrant{}, false
+	}
+	return v.(placementGrant), true
 }
 
 // UsePlacementRules gives the host the saved placement rules. Call it once,
@@ -80,6 +144,9 @@ type placementMoveEnv interface {
 
 func (e linuxStorageEnv) savedPlacementRule(id string) (SavedPlacementRule, error) {
 	if e.placement.rules == nil {
+		if g, ok := e.placement.grant(id); ok {
+			return g.saved, nil
+		}
 		return SavedPlacementRule{}, errors.New("this agent cannot read saved placement rules, so it cannot move files for one")
 	}
 	return e.placement.rules(e.ctx, id)
@@ -296,7 +363,7 @@ func (b *planBuilder) movePlacement() error {
 	}
 	b.plan.Summary = fmt.Sprintf("Move finished files of %s from the %s tier to the %s tier", saved.Rule.ClientPath, from, to)
 	b.op(domain.StorageStep{Description: b.plan.Summary, Op: placementMoveOp, File: saved.ID, Text: string(text)})
-	b.warn("Files move only while nothing else can reach the rule's branches. The run refuses if a process, mount, view, share or export can still reach them; it does not take anything offline itself.")
+	b.warn("The folder is closed for the length of the run: new opens fail, files already open are given two minutes to finish, then the shares at or under it are withdrawn and their clients disconnected. Nothing is killed; if something stays open the run changes nothing and puts everything back.")
 	b.warn("Each file is copied to the %s tier, verified, published without replacing anything, and only then is the original retired.", to)
 	if spec.Parity {
 		b.warn("SnapRAID covers a branch of this rule: every original is kept in recovery storage on its own disk until a sync covers its new place, so this run reclaims no space.")
@@ -346,8 +413,15 @@ func (h *LinuxHost) runPlacementMoveStep(ctx context.Context, step domain.Storag
 	if err != nil {
 		return err
 	}
+	// The folder is closed for the run through the real window when the
+	// server granted one; without it the run only goes ahead when nothing at
+	// all can reach the branches.
+	var access exclusiveAccess = checkOnlyAccess{check: NewAccessObserver().CheckExclusiveAccess}
+	if g, ok := h.placement.grant(saved.ID); ok {
+		access = h.placementWindow(g.target, g.approval)
+	}
 	rep, err := runPlacementMove(ctx, spec.job(saved, journalDir), placementMoveDeps{
-		access: checkOnlyAccess{check: NewAccessObserver().CheckExclusiveAccess},
+		access: access,
 		probe:  func(path string, fd int) (string, int64, error) { return placementMount(ctx, path, fd) },
 		busy:   placementBusyNow,
 	})

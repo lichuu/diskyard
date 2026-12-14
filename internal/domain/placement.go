@@ -40,6 +40,24 @@ type PlacementRequest struct {
 	// carries one, and the agent checks it against the mounted view before it
 	// plans anything.
 	Saved *SavedPlacement `json:"saved,omitempty"`
+	// DisconnectClients is the admin's consent, for a move, that the folder
+	// is closed for the length of the run and the clients of the shares at
+	// or under it are disconnected. StopNFSv3Exports adds consent to withdraw
+	// an export served over NFSv3, whose unsent client writes nobody can see.
+	DisconnectClients bool `json:"disconnectClients,omitempty"`
+	StopNFSv3Exports  bool `json:"stopNfsv3Exports,omitempty"`
+	// Window is what a move needs to close the folder and reopen it: the
+	// shares as the server last applied them and who consented. Like Saved,
+	// the server fills it in and refuses a request that carries one.
+	Window *PlacementWindow `json:"window,omitempty"`
+}
+
+// PlacementWindow is the server's own record for one maintenance window.
+type PlacementWindow struct {
+	Config     SystemConfig `json:"config"`
+	Shares     []Share      `json:"shares"`
+	ApprovedBy string       `json:"approvedBy"`
+	ApprovedAt string       `json:"approvedAt"`
 }
 
 // SavedPlacement is a saved rule as the store holds it: the policy, the state
@@ -153,6 +171,9 @@ func (r StorageOpRequest) validatePlacement() error {
 	}
 	if r.Action == "drain" && q.KeepTier != "primary" && q.KeepTier != "secondary" {
 		return errors.New("drain needs keepTier to be primary or secondary")
+	}
+	if (q.DisconnectClients || q.StopNFSv3Exports || q.Window != nil) && r.Action != "move" {
+		return errors.New("disconnectClients, stopNfsv3Exports and window are only valid for move")
 	}
 	if q.Saved != nil {
 		switch r.Action {

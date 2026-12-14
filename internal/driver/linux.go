@@ -88,7 +88,7 @@ type LinuxHost struct {
 }
 
 func NewLinux() *LinuxHost {
-	return &LinuxHost{plans: newStoragePlans()}
+	return &LinuxHost{plans: newStoragePlans(), placement: placementHostState{grants: &sync.Map{}}}
 }
 
 func findTool(name string) string {
@@ -655,6 +655,11 @@ func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpReque
 				return domain.StoragePlan{}, err
 			}
 			return previewPlan(v), nil
+		}
+		if req.Action == "move" && h.placement.rules == nil {
+			if err := h.grantPlacementMove(req); err != nil {
+				return domain.StoragePlan{}, err
+			}
 		}
 		// Activation, drain, detach and moves read the machine again in the
 		// plan builder below.
