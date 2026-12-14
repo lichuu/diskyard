@@ -1,0 +1,158 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"diskyard/internal/auth"
+	"diskyard/internal/driver"
+	"diskyard/internal/domain"
+	"diskyard/internal/store"
+)
+
+// Activation of a saved folder placement rule. The caller names the rule by
+// id and the revision it read it at; the server loads the saved rule itself
+// and plans the activation from it, so a caller never substitutes a rule
+// body. The operation carries the rule, its revision and the approved
+// storage; once it ends ok, the rule is recorded active. Reconciliation runs
+// when the served process starts and every few seconds after, and lazily
+// when a rule list or one operation is read, so a rule never shows a state
+// older than what the machine actually ran.
+
+// resolveActivationRequest turns an activation request into one the server
+// trusts. A caller that sends its own rule body for activation is refused
+// rather than trusted; the saved rule is loaded here at the revision the
+// caller says it read it at, so a stale revision, an unknown rule and a rule
+// that is no longer a draft are all refused before any plan is built.
+func (s *Server) resolveActivationRequest(ctx context.Context, req *domain.StorageOpRequest) error {
+	if req.Kind != "placement" || req.Action != "activate" {
+		return nil
+	}
+	q := req.Placement
+	if q == nil || q.RuleID == "" || q.Revision < 1 {
+		return fmt.Errorf("activation works on a saved rule: name it by id and the revision you read it at")
+	}
+	if q.Proposed != nil {
+		return fmt.Errorf("activation plans the saved rule itself; send only its id and revision")
+	}
+	rec, err := s.Store.GetPlacementRule(ctx, q.RuleID)
+	if err != nil {
+		return err
+	}
+	if rec.Revision != q.Revision {
+		return store.ErrStale
+	}
+	if rec.State != store.PlacementStateDraft {
+		return fmt.Errorf("%w: the rule for %s is %s; only a draft can be activated",
+			store.ErrConflict, rec.Rule.ClientPath, rec.State)
+	}
+	q.Proposed = &rec.Rule
+	return nil
+}
+
+// recordPlacementActivation finishes one activation operation that ended ok:
+// the saved rule is recorded active with the storage the plan approved, if
+// it is still the draft the operation was planned for. A rule edited or
+// activated since is left alone, so an activation is recorded exactly once.
+func (s *Server) recordPlacementActivation(ctx context.Context, op domain.StorageOperation) {
+	if op.Placement == nil || op.Status != "ok" {
+		return
+	}
+	p := op.Placement
+	rec, err := s.Store.GetPlacementRule(ctx, p.RuleID)
+	if err != nil {
+		// The rule is gone or unreadable: there is nothing to record.
+		return
+	}
+	if rec.State != store.PlacementStateDraft {
+		return
+	}
+	if rec.Revision != p.Revision {
+		log.Printf("warning: the activation of folder rule %s (storage operation %s) finished, but the rule is at revision %d now; it stays draft — plan the activation again",
+			rec.ID, op.ID, rec.Revision)
+		return
+	}
+	next, err := s.Store.ActivatePlacementRule(ctx, rec.ID, rec.Revision, p.Assignments)
+	if err != nil {
+		log.Printf("warning: recording the activation of folder rule %s (storage operation %s): %v", rec.ID, op.ID, err)
+		return
+	}
+	s.audit(ctx, auth.Principal{Actor: "system", Role: "admin", AuthMethod: "system"},
+		"placement.activate", next.Rule.ClientPath, "ok", "storage operation "+op.ID+" verified the view")
+	s.Events.Publish("storage")
+	log.Printf("folder rule %s (%s) is active: storage operation %s verified its view", next.ID, next.Rule.ClientPath, op.ID)
+}
+
+// recordPlacementActivations finishes every activation among ops that the
+// machine recorded as done while the rule was still draft.
+func (s *Server) recordPlacementActivations(ctx context.Context, ops []domain.StorageOperation) {
+	for _, op := range ops {
+		if op.Placement != nil {
+			s.recordPlacementActivation(ctx, op)
+		}
+	}
+}
+
+// placementFindings reports rules the machine left half-activated: a draft
+// whose view is mounted (an activation interrupted after the mount), or an
+// active rule nothing mounts (a view taken down outside Diskyard). A finding
+// is a report, not a refusal: it changes nothing.
+func (s *Server) placementFindings(ctx context.Context) []string {
+	rules, err := s.Store.ListPlacementRules(ctx)
+	if err != nil {
+		return nil
+	}
+	mounts, err := s.Host.PlacementMountTable(ctx)
+	if err != nil {
+		log.Printf("warning: placement findings: cannot read the mount table: %v", err)
+		return nil
+	}
+	recs := make([]driver.PlacementActivationRecord, 0, len(rules))
+	for _, r := range rules {
+		recs = append(recs, driver.PlacementActivationRecord{ID: r.ID, State: r.State, Rule: r.Rule})
+	}
+	return driver.PlacementActivationFindings(recs, mounts)
+}
+
+// StartPlacementActivationReconcile keeps folder rules in step with what
+// diskyardd actually ran: it does one pass at once — the machine may have
+// run activations while the web was down — and then every few seconds,
+// reporting each finding once. The CLI and the MCP server serve the same
+// routes in-process, where the rule list and the operation routes reconcile
+// lazily instead, so this loop belongs to the served process.
+func (s *Server) StartPlacementActivationReconcile(ctx context.Context) {
+	reported := map[string]bool{}
+	lastErr := ""
+	pass := func() {
+		ops, err := s.Host.ListStorageOperations(ctx)
+		if err != nil {
+			msg := err.Error()
+			if msg != lastErr {
+				lastErr = msg
+				log.Printf("placement activation: cannot reach diskyardd (%s); it will keep trying", msg)
+			}
+			return
+		}
+		lastErr = ""
+		s.recordPlacementActivations(ctx, ops)
+		for _, f := range s.placementFindings(ctx) {
+			if !reported[f] {
+				reported[f] = true
+				log.Printf("placement: %s", f)
+			}
+		}
+	}
+	pass()
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			pass()
+		}
+	}
+}

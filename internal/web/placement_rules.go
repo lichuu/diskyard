@@ -13,8 +13,9 @@ import (
 )
 
 // Folder placement rules: an admin saves a per-folder SSD-first policy as a
-// draft. Drafts change no storage — activation is a separate step this API
-// does not offer yet. Listing needs the read scope (every caller sees the
+// draft. Drafts change no storage: activation is its own step, planned from
+// the saved rule and run as a storage operation (see placement_activate.go).
+// Listing needs the read scope (every caller sees the
 // same summary); saving, editing and deleting need storage:write and are
 // audited. Updates and deletes carry the revision they were read at; a stale
 // revision is refused with HTTP 409.
@@ -66,6 +67,11 @@ func (s *Server) registerPlacementRuleOps(api huma.API) {
 	}, func(ctx context.Context, _ *struct{}) (*struct{ Body placementRuleListBody }, error) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
+		}
+		// Finish any activation diskyardd recorded as done while the rule was
+		// still draft, so the list never shows a state older than the machine.
+		if ops, err := s.Host.ListStorageOperations(ctx); err == nil {
+			s.recordPlacementActivations(ctx, ops)
 		}
 		rules, err := s.Store.ListPlacementRules(ctx)
 		if err != nil {

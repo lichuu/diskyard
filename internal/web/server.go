@@ -1156,6 +1156,11 @@ func (s *Server) registerStorageOps(api huma.API) {
 		if _, err := requireScope(ctx, "storage:write"); err != nil {
 			return nil, err
 		}
+		// An activation plans the saved rule the server loads itself; the
+		// caller only names it by id and revision.
+		if err := s.resolveActivationRequest(ctx, &in.Body); err != nil {
+			return nil, placementRuleErr(err)
+		}
 		if err := s.Store.CheckPlacement(ctx, in.Body); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
