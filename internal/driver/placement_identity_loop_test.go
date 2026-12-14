@@ -25,6 +25,12 @@ import (
 // setup commands run outside the driver's allowlisted tool runner on purpose;
 // they set the scene and are not what is being tested.
 func TestObserveAssignmentRealLoopDevice(t *testing.T) {
+	// Asked for by name: a loop device made in a container belongs to the
+	// host's kernel, and a desktop that mounts new disks by itself will
+	// mount this one and keep it attached after the test.
+	if os.Getenv("DISKYARD_LOOP_TEST") == "" {
+		t.Skip("set DISKYARD_LOOP_TEST=1 to format and mount a loop device")
+	}
 	if os.Geteuid() != 0 {
 		t.Skip("mounting needs root")
 	}

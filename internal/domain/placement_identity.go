@@ -45,7 +45,7 @@ type ApprovedAssignment struct {
 	// unchanging id: a Btrfs subvolume number, a ZFS GUID, an LVM UUID.
 	Dataset   string `json:"dataset,omitempty"`
 	DatasetID string `json:"datasetId,omitempty"`
-	// PoolKind is single, btrfs, zms, mdadm or lvm. PoolID is the pool's own
+	// PoolKind is single, btrfs, zfs, mdadm or lvm. PoolID is the pool's own
 	// id: an md array UUID, a volume group UUID, a ZFS pool GUID.
 	PoolKind string `json:"poolKind,omitempty"`
 	PoolID   string `json:"poolId,omitempty"`

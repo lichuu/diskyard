@@ -843,13 +843,6 @@ func str(m map[string]any, keys ...string) string {
 	return ""
 }
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
-
 type accessExport struct{ path, clients string }
 
 // scanNFS reports whether the directories (or a view over them) are
