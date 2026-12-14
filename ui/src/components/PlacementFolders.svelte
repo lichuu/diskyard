@@ -548,19 +548,19 @@
           <div class="muted">No share sits at or under this folder; the run still closes the folder itself.</div>
         {/if}
       </div>
+      <label class="row" style="gap: 8px; align-items: flex-start; flex-wrap: nowrap;">
+        <input type="checkbox" style="flex: none; margin-top: 3px;" bind:checked={moveClose} />
+        <span style="min-width: 0;">Close this folder for the run</span>
+      </label>
       {#if moveHasNfs}
-        <label class="row" style="gap: 8px; align-items: flex-start;">
-          <input type="checkbox" bind:checked={moveStopNfs} />
-          <span>
+        <label class="row" style="gap: 8px; align-items: flex-start; flex-wrap: nowrap;">
+          <input type="checkbox" style="flex: none; margin-top: 3px;" bind:checked={moveStopNfs} />
+          <span style="min-width: 0;">
             Also stop the NFS export{moveAffected.filter((s) => s.nfs?.enabled).length > 1 ? 's' : ''} for the run — an
             NFSv3 client's unsent writes cannot be checked.
           </span>
         </label>
       {/if}
-      <label class="row" style="gap: 8px; align-items: flex-start;">
-        <input type="checkbox" bind:checked={moveClose} />
-        <span>Close this folder for the run</span>
-      </label>
       <div class="row">
         <button
           class="btn primary"
