@@ -950,7 +950,7 @@
         onclick={(e) => { if (e.target === e.currentTarget) void closeJobForm(); }}
         onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closeJobForm(); } }}
       >
-      <form class="modal-card job-flow stack panel" role="dialog" aria-modal="true" aria-label="New job" tabindex="-1" use:focusOnOpen onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
+      <form class="modal-card flow stack panel" role="dialog" aria-modal="true" aria-label="New job" tabindex="-1" use:focusOnOpen onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
         <div class="flow-bar">
           {#if jStep > 1}
             <button class="flow-back" type="button" onclick={() => (jStep === 3 ? backToChoices() : (jGoal = ''))}>
@@ -1716,25 +1716,6 @@
   .title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   /* Short labels: two to a row on a phone. */
   .choices.short { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
-  /* New job: one question at a time; picking an answer moves on. */
-  .job-flow { max-width: 760px; }
-  .job-flow:focus { outline: none; }
-  .goals { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
-  .ways { display: grid; gap: 8px; }
-  .pick { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; text-align: left; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }
-  .pick:hover, .pick:focus-visible { border-color: var(--accent); }
-  .goals .pick { padding: 18px 16px; }
-  .pick-name { font-weight: 600; font-size: 15px; }
-  .goals .pick-name { font-size: 16px; }
-  .flow-bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; margin: -4px -6px 0; }
-  .flow-back, .flow-close { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; border-radius: 8px; padding: 8px; }
-  .flow-back { justify-self: start; }
-  .flow-close { justify-self: end; }
-  .flow-back:hover, .flow-close:hover { background: var(--surface-2); color: var(--text); }
-  .flow-steps { display: flex; gap: 6px; }
-  .flow-steps span { width: 22px; height: 4px; border-radius: 999px; background: var(--border); }
-  .flow-steps span.done { background: var(--accent); }
-  h2.flow-title { font-size: 20px; margin: 4px 0 6px; }
   .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .group { gap: 10px; }
   .fields { gap: 12px; }
