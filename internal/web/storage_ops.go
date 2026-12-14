@@ -62,6 +62,11 @@ func (s *Server) registerStorageOperationOps(api huma.API) {
 		if err != nil {
 			return nil, storageOpErr(err)
 		}
+		// An activation that ended ok records its rule active here, so the
+		// console reading the operation also sees the rule as it stands.
+		if op.Placement != nil {
+			s.recordPlacementActivation(ctx, op)
+		}
 		return &struct{ Body domain.StorageOperation }{Body: op}, nil
 	})
 

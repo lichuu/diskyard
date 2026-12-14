@@ -39,6 +39,20 @@ type StorageOperation struct {
 	Log string `json:"log,omitempty"`
 	// Steps are the plan's steps, for diskyardd to carry on after it restarts.
 	Steps []StorageStep `json:"steps,omitempty"`
+	// Placement names the saved folder rule an activation operation carried
+	// out: which rule, at the revision it was read at, with the approved
+	// storage under each branch directory. The web records the rule active
+	// once the operation ends ok; carrying it on the record lets that finish
+	// after a diskyardd restart or a web process that was down while it ran.
+	Placement *OperationPlacement `json:"placement,omitempty"`
+}
+
+// OperationPlacement is the placement activation a storage operation carried
+// out, as planned.
+type OperationPlacement struct {
+	RuleID      string               `json:"ruleId"`
+	Revision    int64                `json:"revision"`
+	Assignments []ApprovedAssignment `json:"assignments"`
 }
 
 // Progress is how far a long storage task has got.

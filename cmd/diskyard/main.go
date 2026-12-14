@@ -518,6 +518,10 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 
 	srv := web.NewServer(st, host, authMgr, jobEng, alertEng, metricsCol, events, version, mode, secureCookies)
 	srv.TrustedProxies = trustedProxies
+	// Activations that ended ok while the web was down, or between the
+	// operation ending and its rule being recorded, are finished here, and
+	// rules the machine left half-activated are reported.
+	go srv.StartPlacementActivationReconcile(reconcileCtx)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),

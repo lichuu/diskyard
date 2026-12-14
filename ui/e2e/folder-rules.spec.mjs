@@ -133,7 +133,7 @@ test('a viewer reads folder rules without any actions', async ({ page, browser }
   await openFolders(v);
   await expect(row(v, '/srv/imports')).toContainText('Draft — not applied');
   await expect(v.getByRole('button', { name: 'New folder rule' })).toHaveCount(0);
-  await expect(v.getByRole('button', { name: /^(Edit|Delete|Preview)$/ })).toHaveCount(0);
+  await expect(v.getByRole('button', { name: /^(Edit|Delete|Preview|Activate)$/ })).toHaveCount(0);
   await context.close();
 
   const url = `/api/v1/storage/folders/${record.id}?revision=${record.revision}`;

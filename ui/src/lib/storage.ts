@@ -1064,19 +1064,26 @@ export function isPlanExpired(
 }
 
 export function planRequiresTypedPhrase(
-  plan: Pick<StoragePlanLike, 'destructive'> | null | undefined,
+  plan: Pick<StoragePlanLike, 'destructive' | 'kind' | 'action'> | null | undefined,
 ): boolean {
-  return Boolean(plan?.destructive);
+  // Activation changes what the machine serves, so it always takes the typed
+  // phrase even though nothing is destroyed.
+  return Boolean(
+    plan?.destructive || (plan?.kind === 'placement' && plan?.action === 'activate'),
+  );
 }
 
 export function canExecutePlan(
-  plan: Pick<StoragePlanLike, 'destructive' | 'confirmPhrase' | 'expiresAt'> | null | undefined,
+  plan: Pick<
+    StoragePlanLike,
+    'destructive' | 'kind' | 'action' | 'confirmPhrase' | 'expiresAt'
+  > | null | undefined,
   confirmInput: string,
   nowMs = Date.now(),
 ): boolean {
   if (!plan) return false;
   if (isPlanExpired(plan, nowMs)) return false;
-  if (plan.destructive) {
+  if (planRequiresTypedPhrase(plan)) {
     return confirmInput.trim() === plan.confirmPhrase;
   }
   return true;

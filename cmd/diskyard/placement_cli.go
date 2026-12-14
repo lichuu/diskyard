@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
@@ -103,5 +106,84 @@ func newStorageFolderCmd(op cliOpener) *cobra.Command {
 	}
 	deleteCmd.Flags().Int64Var(&delRevision, "revision", 0, "Revision the rule was read at (required)")
 	cmd.AddCommand(deleteCmd)
+
+	var actRevision int64
+	var actConfirm string
+	activateCmd := &cobra.Command{
+		Use:   "activate ID",
+		Short: "Activate a saved draft rule: plan its mount from the saved rule, confirm the phrase, run it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if actRevision < 1 {
+				return errors.New("give --revision N from `diskyard storage folder list`")
+			}
+			// The server loads the saved rule itself; only its id and the
+			// revision it was read at are sent.
+			var plan domain.StoragePlan
+			if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/plan", domain.StorageOpRequest{
+				Kind: "placement", Action: "activate",
+				Placement: &domain.PlacementRequest{RuleID: args[0], Revision: actRevision},
+			}, &plan); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", plan.Summary)
+			for i, st := range plan.Steps {
+				fmt.Fprintf(cmd.ErrOrStderr(), "  %d. %s\n", i+1, st.Description)
+			}
+			phrase := actConfirm
+			if phrase == "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Type %q to confirm: ", plan.ConfirmPhrase)
+				line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+				phrase = strings.TrimSpace(line)
+			}
+			if phrase != plan.ConfirmPhrase {
+				return errors.New("the confirmation phrase does not match; nothing was started")
+			}
+			var started struct {
+				Operation domain.StorageOperation `json:"operation"`
+			}
+			if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/execute",
+				domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: phrase}, &started); err != nil {
+				return err
+			}
+			// Follow the operation to its end: the rule is recorded active only
+			// when the run ends verified.
+			op := started.Operation
+			for op.Status == "running" {
+				select {
+				case <-cmd.Context().Done():
+					return cmd.Context().Err()
+				case <-time.After(500 * time.Millisecond):
+				}
+				if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/operations/"+esc(op.ID), nil, &op); err != nil {
+					return err
+				}
+			}
+			var rules struct {
+				Rules []store.PlacementRuleRecord `json:"rules"`
+			}
+			if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/folders", nil, &rules); err != nil {
+				return err
+			}
+			out := map[string]any{"operation": op}
+			for _, r := range rules.Rules {
+				if r.ID == args[0] {
+					out["rule"] = r
+				}
+			}
+			if err := opts.emit(cmd, out); err != nil {
+				return err
+			}
+			// The run ended in a state other than verified: say so, with the
+			// operation's own result, and leave the rule as it stands.
+			if op.Status != "ok" {
+				return fmt.Errorf("the activation operation ended %s: %s", op.Status, op.Result)
+			}
+			return nil
+		},
+	}
+	activateCmd.Flags().Int64Var(&actRevision, "revision", 0, "Revision the rule was read at (required)")
+	activateCmd.Flags().StringVar(&actConfirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
+	cmd.AddCommand(activateCmd)
 	return cmd
 }
