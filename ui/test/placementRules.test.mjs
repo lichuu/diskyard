@@ -2,10 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  affectedShares,
   bestUnit,
   buildRuleFormBody,
+  detachPlanBody,
   directionWords,
+  drainChoices,
+  drainPlanBody,
   emptyRuleForm,
+  isStale,
+  keepTierWords,
+  movePlanBody,
+  rowActions,
   ruleToForm,
   stateWords,
   toBytes,
@@ -104,4 +112,80 @@ test('a saved rule reads back into the form at its own units', () => {
   });
   assert.equal(miB.unit, 'MiB');
   assert.equal(miB.primaryReserve, 512);
+});
+
+// --- operating saved rules ---
+
+test('each state offers exactly the actions the server would allow', () => {
+  assert.deepEqual(rowActions('draft'), ['activate', 'edit', 'preview', 'delete']);
+  assert.deepEqual(rowActions('active'), ['move', 'pause', 'drain', 'detach', 'preview']);
+  assert.deepEqual(rowActions('paused'), ['resume', 'drain', 'detach', 'preview']);
+  assert.deepEqual(rowActions('draining'), ['detach', 'preview']);
+  // An unknown state offers nothing: the server is the authority.
+  assert.deepEqual(rowActions('weird'), []);
+});
+
+test('affected shares are the folder’s own share and any inside it', () => {
+  const shares = [
+    { name: 'imports', path: '/srv/imports' },
+    { name: 'nested', path: '/srv/imports/old' },
+    { name: 'sibling', path: '/srv/import' },
+    { name: 'parent', path: '/srv' },
+  ];
+  const hit = affectedShares(shares, '/srv/imports').map((s) => s.name);
+  assert.deepEqual(hit, ['imports', 'nested']);
+});
+
+test('the drain choices name the directories each tier keeps', () => {
+  const rule = {
+    primary: { directories: ['/mnt/tank/imports'] },
+    secondary: { directories: ['/mnt/disk1/imports'] },
+  };
+  const choices = drainChoices(rule);
+  assert.deepEqual(choices.map((c) => c.value), ['primary', 'secondary']);
+  assert.match(choices[0].label, /\/mnt\/tank\/imports/);
+  assert.match(choices[1].label, /\/mnt\/disk1\/imports/);
+});
+
+test('a draining row says which tier keeps receiving new files', () => {
+  const rule = {
+    primary: { directories: ['/mnt/tank/imports'] },
+    secondary: { directories: ['/mnt/disk1/imports'] },
+  };
+  assert.equal(
+    keepTierWords(rule, 'secondary'),
+    'New files keep landing on /mnt/disk1/imports.',
+  );
+  assert.equal(keepTierWords(rule, 'primary'), 'New files keep landing on /mnt/tank/imports.');
+});
+
+test('the operate plan bodies carry only what the server does not load itself', () => {
+  const rec = { id: 'pl_1', revision: 4 };
+  assert.deepEqual(movePlanBody(rec, false), {
+    kind: 'placement',
+    action: 'move',
+    placement: { ruleId: 'pl_1', revision: 4, disconnectClients: true },
+  });
+  assert.deepEqual(movePlanBody(rec, true), {
+    kind: 'placement',
+    action: 'move',
+    placement: { ruleId: 'pl_1', revision: 4, disconnectClients: true, stopNfsv3Exports: true },
+  });
+  assert.deepEqual(drainPlanBody(rec, 'secondary'), {
+    kind: 'placement',
+    action: 'drain',
+    placement: { ruleId: 'pl_1', revision: 4, keepTier: 'secondary' },
+  });
+  assert.deepEqual(detachPlanBody(rec), {
+    kind: 'placement',
+    action: 'detach',
+    placement: { ruleId: 'pl_1', revision: 4 },
+  });
+});
+
+test('a 409 response is stale, anything else is not', () => {
+  assert.equal(isStale({ response: { status: 409 } }), true);
+  assert.equal(isStale({ response: { status: 400 } }), false);
+  assert.equal(isStale({}), false);
+  assert.equal(isStale(undefined), false);
 });

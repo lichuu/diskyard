@@ -59,3 +59,21 @@ test('other plans keep their existing phrase rules', () => {
   // A missing plan never executes.
   assert.equal(canExecutePlan(null, 'activate /srv/imports', now), false);
 });
+
+// Move, drain and detach all change what the machine serves or where its
+// files live, so each takes the typed phrase even though nothing is
+// destroyed. Pause and resume are saved-state changes, never plans.
+test('the placement operate plans require the typed confirmation phrase', () => {
+  for (const action of ['move', 'drain', 'detach']) {
+    const plan = {
+      kind: 'placement',
+      action,
+      destructive: false,
+      confirmPhrase: `${action} /srv/imports`,
+      expiresAt: '2026-12-14T12:10:00Z',
+    };
+    assert.equal(planRequiresTypedPhrase(plan), true, action);
+    assert.equal(canExecutePlan(plan, '', now), false, action);
+    assert.equal(canExecutePlan(plan, `${action} /srv/imports`, now), true, action);
+  }
+});

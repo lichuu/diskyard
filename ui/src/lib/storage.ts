@@ -1066,10 +1066,14 @@ export function isPlanExpired(
 export function planRequiresTypedPhrase(
   plan: Pick<StoragePlanLike, 'destructive' | 'kind' | 'action'> | null | undefined,
 ): boolean {
-  // Activation changes what the machine serves, so it always takes the typed
-  // phrase even though nothing is destroyed.
+  // Activation, move, drain and detach all change what the machine serves
+  // or where its files live, so each always takes the typed phrase even
+  // though nothing is destroyed. Pause and resume are saved-state changes,
+  // never plans, so they are not here.
   return Boolean(
-    plan?.destructive || (plan?.kind === 'placement' && plan?.action === 'activate'),
+    plan?.destructive ||
+      (plan?.kind === 'placement' &&
+        ['activate', 'move', 'drain', 'detach'].includes(plan.action)),
   );
 }
 
