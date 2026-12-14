@@ -102,13 +102,19 @@ func (s *Server) registerJobEditOps(api huma.API) {
 			Name: b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: enabled, Spec: b.Spec,
 			Secret: b.Secret, ClearSecret: b.ClearSecret,
 			RepoCredentials: b.RepoCredentials, ClearRepoCredentials: b.ClearRepoCredentials,
-			Admin: p.Can("admin"),
+			Admin: p.Can("admin"), Actor: p.Actor,
 		})
 		if err != nil {
 			s.audit(ctx, p, "job.update", in.ID, "error", err.Error())
 			return nil, jobErr(err)
 		}
 		s.audit(ctx, p, "job.update", j.Name, "ok", j.Kind)
+		if before, after := jobs.MoveConsent(cur.Spec), jobs.MoveConsent(j.Spec); before != after {
+			if after == "" {
+				after = "withdrawn: runs no longer close the folder"
+			}
+			s.audit(ctx, p, "job.move_consent", j.Name, "ok", after)
+		}
 		s.Events.Publish("jobs")
 		return &struct{ Body domain.Job }{Body: j}, nil
 	})

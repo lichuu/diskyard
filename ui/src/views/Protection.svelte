@@ -17,6 +17,7 @@
     jobGroup,
     jobWhat,
     lastRunPill,
+    moveFolderHasNfs,
     newestFirst,
     PROVIDERS,
     providerWords,
@@ -149,6 +150,8 @@
   let jPruneDays = $state(30);
   let jRuleId = $state('');
   let jMinAgeHours = $state(0);
+  let jCloseFolder = $state(false);
+  let jStopNfsV3 = $state(false);
   let jRemoteName = $state('');
   let jDestPath = $state('');
   let jMirrorMode = $state<'copy' | 'sync'>('copy');
@@ -546,6 +549,8 @@
         pullDelete: jPullDelete,
         placementRuleId: jRuleId,
         placementMinAgeHours: jMinAgeHours,
+        placementCloseFolder: jCloseFolder,
+        placementStopNfsV3: jCloseFolder && jStopNfsV3 && moveFolderHasNfs(shares, folderRules, jRuleId),
       },
       shares,
       pools,
@@ -1056,6 +1061,16 @@
                   <input type="number" bind:value={jMinAgeHours} min="0" max="87600" step="1" />
                 </label>
               </details>
+              <label class="tick">
+                <input type="checkbox" bind:checked={jCloseFolder} />
+                <span>Close the folder while files move<br /><span class="muted small">People are disconnected for a few minutes. Without this, files only move when nobody is using the folder.</span></span>
+              </label>
+              {#if jCloseFolder && moveFolderHasNfs(shares, folderRules, jRuleId)}
+                <label class="tick">
+                  <input type="checkbox" bind:checked={jStopNfsV3} />
+                  <span>Also stop its NFS export meanwhile</span>
+                </label>
+              {/if}
             {:else if jKind !== 'backup.verify' && jKind !== 'backup.watch' && jKind !== 'backup.pull.ssh'}
               {@render shareField('Share')}
             {/if}

@@ -141,6 +141,8 @@ export interface JobSpecInput {
   pullDelete?: boolean;
   placementRuleId?: string;
   placementMinAgeHours?: number;
+  placementCloseFolder?: boolean;
+  placementStopNfsV3?: boolean;
 }
 
 export type JobSpecResult =
@@ -420,7 +422,13 @@ export function buildJobSpec(
       if (!Number.isInteger(hours) || hours < 0 || hours > 87600) {
         return { ok: false, error: 'Hours unchanged must be a whole number from 0 to 87600.' };
       }
-      return { ok: true, spec: hours > 0 ? { ruleId, minAgeHours: hours } : { ruleId } };
+      const spec: Record<string, unknown> = { ruleId };
+      if (hours > 0) spec.minAgeHours = hours;
+      if (input.placementCloseFolder) {
+        spec.closeFolder = true;
+        if (input.placementStopNfsV3) spec.stopNfsV3 = true;
+      }
+      return { ok: true, spec };
     }
 
     case 'recycle.prune': {

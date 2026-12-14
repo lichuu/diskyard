@@ -771,7 +771,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "create_job", Description: "Create a unified protection or maintenance job. Kind placement.move, spec {ruleId, minAgeHours?}, moves a folder rule's finished files to its other tier on the schedule without closing the folder; it needs storage:write as well.", Scope: "jobs:run",
+			Name: "create_job", Description: "Create a unified protection or maintenance job. Kind placement.move, spec {ruleId, minAgeHours?, closeFolder?, stopNfsV3?}, moves a folder rule's finished files to its other tier on the schedule: without closeFolder only while nothing uses the folder; with it the folder is closed and its clients disconnected while files move, on the caller's recorded consent. It needs storage:write as well.", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "kind", "spec"}, "properties": map[string]any{
 				"name":            map[string]any{"type": "string"},
 				"kind":            map[string]any{"type": "string"},
@@ -819,6 +819,10 @@ func (s *Server) baseTools() []toolDef {
 				if err := jobs.CheckKindScope(j.Kind, caller.Can); err != nil {
 					return nil, err
 				}
+				var serr error
+				if j.Spec, serr = jobs.StampPlacementConsent(j.Kind, nil, j.Spec, caller.Actor, time.Now()); serr != nil {
+					return nil, serr
+				}
 				if s.Jobs != nil {
 					if err := s.Jobs.ValidateJob(j); err != nil {
 						return nil, err
@@ -830,6 +834,9 @@ func (s *Server) baseTools() []toolDef {
 				}
 				if err := s.Store.UpsertJob(ctx, j); err != nil {
 					return nil, err
+				}
+				if c := jobs.MoveConsent(j.Spec); c != "" {
+					s.recordAudit(ctx, caller, "job.move_consent", j.Name, "ok", c)
 				}
 				if s.Jobs != nil {
 					if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {
@@ -962,22 +969,34 @@ func (s *Server) baseTools() []toolDef {
 				if s.Jobs == nil {
 					return nil, errors.New("job engine not configured")
 				}
-				enabled := true
-				if p.Enabled != nil {
-					enabled = *p.Enabled
-				} else if cur, err := s.Store.GetJob(ctx, p.ID); err == nil {
-					enabled = cur.Enabled
-				}
 				if err := s.checkJobScope(ctx, p.ID); err != nil {
 					return nil, err
 				}
+				cur, err := s.Store.GetJob(ctx, p.ID)
+				if err != nil {
+					return nil, err
+				}
+				enabled := cur.Enabled
+				if p.Enabled != nil {
+					enabled = *p.Enabled
+				}
 				caller, _ := principalFrom(ctx)
-				return s.Jobs.UpdateJob(ctx, p.ID, jobs.JobChange{
+				j, err := s.Jobs.UpdateJob(ctx, p.ID, jobs.JobChange{
 					Name: p.Name, Schedule: p.Schedule, Enabled: enabled, Spec: p.Spec,
 					Secret: p.Secret, ClearSecret: p.ClearSecret,
 					RepoCredentials: p.RepoCredentials, ClearRepoCredentials: p.ClearRepoCredentials,
-					Admin: caller.Can("admin"),
+					Admin: caller.Can("admin"), Actor: caller.Actor,
 				})
+				if err != nil {
+					return nil, err
+				}
+				if before, after := jobs.MoveConsent(cur.Spec), jobs.MoveConsent(j.Spec); before != after {
+					if after == "" {
+						after = "withdrawn: runs no longer close the folder"
+					}
+					s.recordAudit(ctx, caller, "job.move_consent", j.Name, "ok", after)
+				}
+				return j, nil
 			},
 		},
 		{

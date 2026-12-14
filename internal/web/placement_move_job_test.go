@@ -149,3 +149,105 @@ func waitRunBearer(t *testing.T, h http.Handler, tok, jobID, runID string) domai
 	t.Fatalf("run %s did not finish", runID)
 	return domain.JobRun{}
 }
+
+// Consent to close the folder while files move: given only with
+// storage:write, recorded in the job in the giver's name whatever the
+// caller wrote, and in the audit log, as is taking it back.
+func TestPlacementMoveJobConsentAPI(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	host := driver.NewMock()
+	ev := web.NewEventBroker()
+	authMgr := auth.NewManager(st)
+	jobEng := jobs.NewEngine(st, host, ev.Publish)
+	if err := jobEng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(jobEng.Stop)
+	h := web.NewServer(st, host, authMgr, jobEng, alerts.NewEngine(st, host, ev.Publish), metrics.NewCollector(st, host, true), ev, "2.0.0-test", "mock", false).Handler()
+	_, jobsTok, _ := authMgr.CreateAPIKey(ctx, "jobs", []string{"read", "jobs:run"})
+	_, tok, _ := authMgr.CreateAPIKey(ctx, "mover", []string{"read", "jobs:run", "storage:write"})
+	d, err := st.CreatePlacementDraft(ctx, domain.PlacementRule{
+		ClientPath: "/srv/imports",
+		Primary:    domain.PlacementTier{Directories: []string{"/mnt/tank/imports"}, ReserveBytes: 16 << 20},
+		Secondary:  &domain.PlacementTier{Directories: []string{"/mnt/disk1/imports"}, ReserveBytes: 16 << 20},
+		Direction:  "to_secondary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := func(extra string) json.RawMessage { return json.RawMessage(`{"ruleId":"` + d.ID + `"` + extra + `}`) }
+	consent := func(j domain.Job) (by, at string) {
+		var s struct{ ConsentBy, ConsentAt string }
+		_ = json.Unmarshal(j.Spec, &s)
+		return s.ConsentBy, s.ConsentAt
+	}
+	audits := func() []string {
+		entries, err := st.ListAudit(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range entries {
+			if e.Action == "job.move_consent" {
+				out = append(out, e.Actor+": "+e.Detail)
+			}
+		}
+		return out
+	}
+
+	body := map[string]any{"name": "Move imports", "kind": "placement.move", "schedule": "0 3 * * *", "enabled": true,
+		"spec": spec(`,"closeFolder":true,"consentBy":"forged","consentAt":"2020-01-01T00:00:00Z"`)}
+	if r := doJSON(h, "POST", "/api/v1/jobs", body, nil, jobsTok); r.Code != http.StatusForbidden {
+		t.Fatalf("consent without storage:write: %d %s", r.Code, r.Body.String())
+	}
+	r := doJSON(h, "POST", "/api/v1/jobs", body, nil, tok)
+	if r.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", r.Code, r.Body.String())
+	}
+	var job domain.Job
+	_ = json.Unmarshal(r.Body.Bytes(), &job)
+	by, at := consent(job)
+	if by == "" || by == "forged" || at == "2020-01-01T00:00:00Z" {
+		t.Fatalf("consent recorded as %q at %q", by, at)
+	}
+	if a := audits(); len(a) != 1 || !strings.HasPrefix(a[0], by+": close the folder while files move (stop NFSv3 exports: no), given by "+by) {
+		t.Fatalf("audit %q", a)
+	}
+
+	// Without storage:write nobody can turn the consent on, or change it.
+	plain := map[string]any{"name": "Move plain", "kind": "placement.move", "enabled": true, "spec": spec("")}
+	r = doJSON(h, "POST", "/api/v1/jobs", plain, nil, tok)
+	var plainJob domain.Job
+	_ = json.Unmarshal(r.Body.Bytes(), &plainJob)
+	turnOn := map[string]any{"name": "Move plain", "spec": spec(`,"closeFolder":true`)}
+	if r := doJSON(h, "PUT", "/api/v1/jobs/"+plainJob.ID, turnOn, nil, jobsTok); r.Code != http.StatusForbidden {
+		t.Fatalf("turning consent on without storage:write: %d %s", r.Code, r.Body.String())
+	}
+	if j, _ := st.GetJob(ctx, plainJob.ID); strings.Contains(string(j.Spec), "closeFolder") {
+		t.Fatalf("the refused edit changed the job: %s", j.Spec)
+	}
+
+	// An edit that keeps the consent keeps its giver; adding NFSv3 is a new
+	// consent; taking it off is recorded too.
+	r = doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, map[string]any{"name": "Move imports", "spec": spec(`,"closeFolder":true,"minAgeHours":12`)}, nil, tok)
+	_ = json.Unmarshal(r.Body.Bytes(), &job)
+	if b2, a2 := consent(job); b2 != by || a2 != at || len(audits()) != 1 {
+		t.Fatalf("kept consent: %q %q, audit %q", b2, a2, audits())
+	}
+	r = doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, map[string]any{"name": "Move imports", "spec": spec(`,"closeFolder":true,"stopNfsV3":true`)}, nil, tok)
+	if r.Code != http.StatusOK || len(audits()) != 2 {
+		t.Fatalf("nfs consent: %d %s, audit %q", r.Code, r.Body.String(), audits())
+	}
+	r = doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, map[string]any{"name": "Move imports", "spec": spec("")}, nil, tok)
+	_ = json.Unmarshal(r.Body.Bytes(), &job)
+	if b, _ := consent(job); b != "" || !strings.Contains(strings.Join(audits(), "|"), "withdrawn") {
+		t.Fatalf("withdrawn: %s, audit %q", job.Spec, audits())
+	}
+}

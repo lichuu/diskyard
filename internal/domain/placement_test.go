@@ -219,7 +219,8 @@ func TestPlacementUnattendedMoveRequest(t *testing.T) {
 	}{
 		"unattended":                 {move(domain.PlacementRequest{Unattended: true}), true},
 		"unattended with an age":     {move(domain.PlacementRequest{Unattended: true, MinAgeHours: 24}), true},
-		"unattended with consent":    {move(domain.PlacementRequest{Unattended: true, DisconnectClients: true}), false},
+		"unattended with consent":    {move(domain.PlacementRequest{Unattended: true, DisconnectClients: true}), true},
+		"closing, with nfsv3":        {move(domain.PlacementRequest{Unattended: true, DisconnectClients: true, StopNFSv3Exports: true, MinAgeHours: 24}), true},
 		"unattended with nfsv3":      {move(domain.PlacementRequest{Unattended: true, StopNFSv3Exports: true}), false},
 		"unattended with a window":   {move(domain.PlacementRequest{Unattended: true, Window: &domain.PlacementWindow{}}), false},
 		"an age on a manual move":    {move(domain.PlacementRequest{MinAgeHours: 24}), false},

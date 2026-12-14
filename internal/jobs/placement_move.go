@@ -1,12 +1,14 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -78,6 +80,60 @@ type placementMoveSpec struct {
 	// the fast tier is under its reserve (pressure relief); 0 moves every
 	// finished file.
 	MinAgeHours int `json:"minAgeHours,omitempty"`
+	// CloseFolder is a person's standing consent to close the folder while
+	// a run moves files, as a manual move's "close the folder" does:
+	// clients are disconnected for the run. StopNFSv3 also withdraws an
+	// NFS export whose v3 clients' unsent writes cannot be checked.
+	CloseFolder bool `json:"closeFolder,omitempty"`
+	StopNFSv3   bool `json:"stopNfsV3,omitempty"`
+	// ConsentBy and ConsentAt say who gave that consent and when. The
+	// server writes them (StampPlacementConsent); a caller cannot.
+	ConsentBy string `json:"consentBy,omitempty"`
+	ConsentAt string `json:"consentAt,omitempty"`
+}
+
+// MoveConsent is the standing consent a placement.move job's spec carries:
+// "" when it closes nothing, else who gave it, when, and whether NFSv3
+// exports are withdrawn too.
+func MoveConsent(spec json.RawMessage) string {
+	var s placementMoveSpec
+	if json.Unmarshal(spec, &s) != nil || !s.CloseFolder {
+		return ""
+	}
+	nfs := "no"
+	if s.StopNFSv3 {
+		nfs = "yes"
+	}
+	return fmt.Sprintf("close the folder while files move (stop NFSv3 exports: %s), given by %s at %s", nfs, s.ConsentBy, s.ConsentAt)
+}
+
+// StampPlacementConsent records who gave a placement.move job's consent to
+// close its folder: whoever turns it on or changes it, now. A consent that
+// stays as it was keeps its giver; whatever a caller wrote in consentBy or
+// consentAt is replaced. Other kinds pass unchanged.
+func StampPlacementConsent(kind string, cur, next json.RawMessage, actor string, now time.Time) (json.RawMessage, error) {
+	if kind != PlacementMoveKind || len(bytes.TrimSpace(next)) == 0 {
+		return next, nil
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(next, &fields); err != nil {
+		return nil, &InvalidJobError{Msg: "placement.move spec: " + err.Error()}
+	}
+	var want, had placementMoveSpec
+	if err := json.Unmarshal(next, &want); err != nil {
+		return nil, &InvalidJobError{Msg: "placement.move spec: " + err.Error()}
+	}
+	_ = json.Unmarshal(cur, &had)
+	delete(fields, "consentBy")
+	delete(fields, "consentAt")
+	if want.CloseFolder {
+		by, at := actor, now.UTC().Format(time.RFC3339)
+		if had.CloseFolder && had.StopNFSv3 == want.StopNFSv3 && had.RuleID == want.RuleID && had.ConsentBy != "" {
+			by, at = had.ConsentBy, had.ConsentAt
+		}
+		fields["consentBy"], fields["consentAt"] = by, at
+	}
+	return json.Marshal(fields)
 }
 
 type placementMoveDriver struct {
@@ -97,6 +153,16 @@ func (d *placementMoveDriver) Validate(spec json.RawMessage) error {
 	}
 	if s.MinAgeHours < 0 || s.MinAgeHours > domain.MaxPlacementMinAgeHours {
 		return fmt.Errorf("placement.move minAgeHours must be 0 to %d", domain.MaxPlacementMinAgeHours)
+	}
+	if s.StopNFSv3 && !s.CloseFolder {
+		return errors.New("placement.move stopNfsV3 withdraws an export while the folder is closed, so it needs closeFolder")
+	}
+	if s.CloseFolder {
+		if _, err := time.Parse(time.RFC3339, s.ConsentAt); err != nil || strings.TrimSpace(s.ConsentBy) == "" {
+			return errors.New("placement.move closeFolder needs the consent of a person, which the server records when they set it")
+		}
+	} else if s.ConsentBy != "" || s.ConsentAt != "" {
+		return errors.New("placement.move consentBy and consentAt only come with closeFolder")
 	}
 	if d.store == nil {
 		return nil
@@ -134,12 +200,29 @@ func (d *placementMoveDriver) Run(ctx context.Context, _ string, spec json.RawMe
 	}
 	req, err := d.store.ResolvePlacementAction(ctx, domain.StorageOpRequest{
 		Kind: "placement", Action: "move",
-		Placement: &domain.PlacementRequest{RuleID: rec.ID, Revision: rec.Revision, Unattended: true, MinAgeHours: s.MinAgeHours},
+		Placement: &domain.PlacementRequest{RuleID: rec.ID, Revision: rec.Revision, Unattended: true, MinAgeHours: s.MinAgeHours,
+			DisconnectClients: s.CloseFolder, StopNFSv3Exports: s.StopNFSv3},
 	})
 	if err != nil {
 		return "", err
 	}
-	_, _ = fmt.Fprintf(logOut, "Moving finished files in %s (rule %s, revision %d); the folder stays open, so the move runs only if nothing else can reach it.\n", rec.Rule.ClientPath, rec.ID, rec.Revision)
+	if s.CloseFolder {
+		// The window is the job's standing consent over the shares and
+		// settings as they are saved now: a share added since is closed too,
+		// one removed is not touched.
+		cfg, err := d.store.GetConfig(ctx)
+		if err != nil {
+			return "", err
+		}
+		shares, err := d.store.ListShares(ctx)
+		if err != nil {
+			return "", err
+		}
+		req.Placement.Window = &domain.PlacementWindow{Config: cfg, Shares: shares, ApprovedBy: s.ConsentBy, ApprovedAt: s.ConsentAt}
+		_, _ = fmt.Fprintf(logOut, "Moving finished files in %s (rule %s, revision %d); if there is something to move, the folder is closed while it moves, with the consent %s gave at %s.\n", rec.Rule.ClientPath, rec.ID, rec.Revision, s.ConsentBy, s.ConsentAt)
+	} else {
+		_, _ = fmt.Fprintf(logOut, "Moving finished files in %s (rule %s, revision %d); the folder stays open, so the move runs only if nothing else can reach it.\n", rec.Rule.ClientPath, rec.ID, rec.Revision)
+	}
 	plan, err := d.host.PlanStorageOp(ctx, req)
 	if err != nil {
 		return "", err
@@ -156,6 +239,12 @@ func (d *placementMoveDriver) Run(ctx context.Context, _ string, spec json.RawMe
 func placementMoveSummary(res *resultLines) string {
 	if why, ok := strings.CutPrefix(res.last, "skipped, folder in use: "); ok {
 		return "Skipped, folder in use: " + why + " It tries again at the next scheduled time."
+	}
+	if why, ok := strings.CutPrefix(res.last, "skipped, a file was still open: "); ok {
+		return "Skipped, a file was still open: " + why + " It tries again at the next scheduled time."
+	}
+	if strings.HasPrefix(res.last, "nothing to move") {
+		return "Nothing to move; the folder was not closed"
 	}
 	var rep driver.PlacementMoveReport
 	if res.report == "" || json.Unmarshal([]byte(res.report), &rep) != nil {
@@ -176,6 +265,9 @@ func placementMoveSummary(res *resultLines) string {
 	}
 	if rep.Stopped != "" {
 		out += "; stopped: " + rep.Stopped
+	}
+	if rep.ClosedMs > 0 {
+		out += "; the folder was closed for " + closedText(rep.ClosedMs)
 	}
 	return out
 }
@@ -199,4 +291,21 @@ func sizeText(n int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// closedText says how long a folder was closed.
+func closedText(ms int64) string {
+	d := time.Duration(ms) * time.Millisecond
+	switch {
+	case d < time.Second:
+		return "under a second"
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", int(d.Seconds()))
+	default:
+		m := int(d / time.Minute)
+		if sec := int((d % time.Minute).Seconds()); sec > 0 {
+			return fmt.Sprintf("%d min %d s", m, sec)
+		}
+		return fmt.Sprintf("%d min", m)
+	}
 }

@@ -68,7 +68,7 @@ func (g placementGrant) window() bool { return g.approval.DisconnectClients }
 // that does not carry the saved rule, the window and the admin's consent.
 func (h *LinuxHost) grantPlacementMove(req domain.StorageOpRequest) error {
 	q := req.Placement
-	if q != nil && q.Unattended {
+	if q != nil && q.Unattended && !q.DisconnectClients {
 		// Nothing is closed and nobody disconnected: the saved rule is all an
 		// unattended run needs, and its gate is the check-only one. A window
 		// an admin consented to for a planned manual move stays as it was.
@@ -112,9 +112,23 @@ func (h *LinuxHost) grantPlacementMove(req domain.StorageOpRequest) error {
 			ApprovedBy: q.Window.ApprovedBy, ApprovedAt: at,
 		},
 	}
+	if q.Unattended {
+		// A scheduled run's window is its job's standing consent; it is kept
+		// apart from a manual move planned for the same rule, which keeps its
+		// own.
+		main, _ := h.placement.grant(q.RuleID)
+		main.saved = g.saved
+		h.placement.grants.Store(q.RuleID, main)
+		h.placement.grants.Store(scheduledGrantKey(q.RuleID), g)
+		return nil
+	}
 	h.placement.grants.Store(q.RuleID, g)
 	return nil
 }
+
+// scheduledGrantKey is where a scheduled run's window is kept; rule ids
+// never contain "#".
+func scheduledGrantKey(ruleID string) string { return ruleID + "#scheduled" }
 
 func (s placementHostState) grant(ruleID string) (placementGrant, bool) {
 	if s.grants == nil {
@@ -235,6 +249,10 @@ type placementMoveSpec struct {
 	// to relieve a fast branch under its reserve.
 	Unattended  bool `json:"unattended,omitempty"`
 	MinAgeHours int  `json:"minAgeHours,omitempty"`
+	// CloseFolder: an unattended run whose job carries a person's standing
+	// consent closes the folder through the window, as a manual move does,
+	// once it has seen there is something to move.
+	CloseFolder bool `json:"closeFolder,omitempty"`
 }
 
 type placementMoveBranch struct {
@@ -381,18 +399,22 @@ func (b *planBuilder) movePlacement() error {
 	}
 	from, to, _ := placementMoveTiers(saved.Rule)
 	spec.Unattended, spec.MinAgeHours = q.Unattended, q.MinAgeHours
+	spec.CloseFolder = q.Unattended && q.DisconnectClients
 	text, err := json.Marshal(spec)
 	if err != nil {
 		return err
 	}
 	b.plan.Summary = fmt.Sprintf("Move finished files in %s from %s to %s storage", saved.Rule.ClientPath, tierWord(from), tierWord(to))
 	b.op(domain.StorageStep{Description: b.plan.Summary, Op: placementMoveOp, File: saved.ID, Text: string(text)})
-	if spec.Unattended {
+	if spec.Unattended && spec.MinAgeHours > 0 {
+		b.warn("Only files unchanged for %d hours move, unless the fast tier is under its reserve: then the oldest move first until it is back at its recovery target.", spec.MinAgeHours)
+	}
+	switch {
+	case spec.Unattended && !spec.CloseFolder:
 		b.warn("Nothing is closed and nobody is disconnected: the run goes ahead only while nothing at all can reach the folder's branches, and otherwise is skipped without changing anything.")
-		if spec.MinAgeHours > 0 {
-			b.warn("Only files unchanged for %d hours move, unless the fast tier is under its reserve: then the oldest move first until it is back at its recovery target.", spec.MinAgeHours)
-		}
-	} else {
+	case spec.CloseFolder:
+		b.warn("The folder is closed only if there is something to move. Then new opens fail, files already open are given two minutes to finish, and the shares at or under it are withdrawn and their clients disconnected. Nothing is killed; if something stays open the run changes nothing, puts everything back and is skipped.")
+	default:
 		b.warn("The folder is closed for the length of the run: new opens fail, files already open are given two minutes to finish, then the shares at or under it are withdrawn and their clients disconnected. Nothing is killed; if something stays open the run changes nothing and puts everything back.")
 	}
 	b.warn("Each file is copied to the %s tier, verified, published without replacing anything, and only then is the original retired.", to)
@@ -447,7 +469,7 @@ func (h *LinuxHost) runPlacementMoveStep(ctx context.Context, step domain.Storag
 	}
 	// How the run may reach the folder is the plan's own; the rest is read
 	// again from the machine.
-	spec.Unattended, spec.MinAgeHours = want.Unattended, want.MinAgeHours
+	spec.Unattended, spec.MinAgeHours, spec.CloseFolder = want.Unattended, want.MinAgeHours, want.CloseFolder
 	if !reflect.DeepEqual(spec, want) {
 		return errors.New("nothing was moved: the rule's storage changed since this plan was made; plan it again")
 	}
@@ -456,7 +478,8 @@ func (h *LinuxHost) runPlacementMoveStep(ctx context.Context, step domain.Storag
 		return err
 	}
 	rep, err := runPlacementMove(ctx, spec.job(saved, journalDir), placementMoveDeps{
-		access: h.placementMoveAccess(saved.ID, spec.Unattended),
+		access: h.placementMoveAccess(saved.ID, spec.Unattended, spec.CloseFolder),
+		closes: spec.CloseFolder,
 		probe:  func(path string, fd int) (string, int64, error) { return placementMount(ctx, path, fd) },
 		busy:   placementBusyNow,
 	})
@@ -464,12 +487,17 @@ func (h *LinuxHost) runPlacementMoveStep(ctx context.Context, step domain.Storag
 }
 
 // placementMoveAccess is the gate a run takes. The folder is closed for the
-// run through the real window when the server granted one with an admin's
-// consent; without it, and always for an unattended run whatever was
-// granted since, the run only goes ahead when nothing at all can reach the
+// run through the real window when the server granted one with a person's
+// consent: for a manual move, the consent given for it; for a scheduled run
+// that closes the folder, its job's standing consent, kept apart. Without
+// such a window the run only goes ahead when nothing at all can reach the
 // branches.
-func (h *LinuxHost) placementMoveAccess(ruleID string, unattended bool) exclusiveAccess {
-	if g, ok := h.placement.grant(ruleID); ok && g.window() && !unattended {
+func (h *LinuxHost) placementMoveAccess(ruleID string, unattended, closeFolder bool) exclusiveAccess {
+	key := ruleID
+	if unattended {
+		key = scheduledGrantKey(ruleID)
+	}
+	if g, ok := h.placement.grant(key); ok && g.window() && (!unattended || closeFolder) {
 		return h.placementWindow(g.target, g.approval)
 	}
 	return checkOnlyAccess{check: NewAccessObserver().CheckExclusiveAccess}
@@ -482,6 +510,17 @@ func (h *LinuxHost) placementMoveAccess(ruleID string, unattended bool) exclusiv
 func reportPlacementMove(log io.Writer, unattended bool, rep *PlacementMoveReport, err error) error {
 	if unattended && errors.Is(err, ErrPlacementFolderInUse) {
 		_, _ = fmt.Fprintf(log, "Result: skipped, folder in use: %s\n", strings.TrimPrefix(err.Error(), ErrPlacementFolderInUse.Error()+": "))
+		return nil
+	}
+	if unattended && errors.Is(err, ErrPlacementNothingToMove) {
+		_, _ = fmt.Fprintln(log, "Result: nothing to move; the folder was not closed")
+		return nil
+	}
+	// A window that gave up waiting for an open file and put everything
+	// back changed nothing: a scheduled run is skipped and tries next time.
+	var refused *PlacementGateRefusal
+	if unattended && errors.As(err, &refused) && refused.Busy && refused.RestoreErr == nil {
+		_, _ = fmt.Fprintf(log, "Result: skipped, a file was still open: %s\n", refused.Error())
 		return nil
 	}
 	for _, b := range rep.Blocked {
