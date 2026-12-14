@@ -101,7 +101,7 @@ func (r previewRig) scan(p domain.PlacementRule) *domain.PlacementPreview {
 		dirs = append(dirs, p.Secondary.Directories...)
 	}
 	before := r.tree(dirs...)
-	req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: p}}
+	req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: &p}}
 	plan, err := r.h.PlanStorageOp(context.Background(), req)
 	if err != nil {
 		r.t.Fatalf("plan: %v", err)
