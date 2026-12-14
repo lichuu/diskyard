@@ -92,14 +92,14 @@ for (const width of [375, 1440]) {
     await signIn(page);
     expect(await hash(page)).toBe('#/overview');
     await visit(page, 'Shares');
-    await page.getByRole('button', { name: /^Share Users/ }).click();
+    await page.getByRole('button', { name: /^Share users/ }).click();
     expect(await hash(page)).toBe('#/shares/users');
     await visit(page, 'Storage');
     expect(await hash(page)).toBe('#/storage');
 
     await page.goBack();
     await expect(page.locator('main h1')).toContainText('Shares');
-    await expect(page.getByRole('button', { name: /^Share Users/ })).toHaveClass(/active/);
+    await expect(page.getByRole('button', { name: /^Share users/ })).toHaveClass(/active/);
     await page.goBack();
     await expect(page.getByRole('button', { name: /^Shares \(/ })).toHaveClass(/active/);
     await page.goForward();
@@ -136,7 +136,7 @@ for (const width of [375, 1440]) {
     await expect(name).toHaveValue('draft-share');
 
     // Another tab, then the browser's Back button.
-    await page.getByRole('button', { name: /^Share Users/ }).click();
+    await page.getByRole('button', { name: /^Share users/ }).click();
     await dialog.getByRole('button', { name: 'Keep Editing' }).click();
     await expect(name).toHaveValue('draft-share');
     await page.goBack();
@@ -150,10 +150,10 @@ for (const width of [375, 1440]) {
     await expect(name).toHaveValue('draft-share');
 
     // A live refresh (another admin adds a share user) leaves the form alone.
-    const before = await page.getByRole('button', { name: /^Share Users/ }).textContent();
+    const before = await page.getByRole('button', { name: /^Share users/ }).textContent();
     const created = await page.request.post('/api/v1/users', { data: { name: `probe${width}`, password: 'probe-password-1' } });
     expect(created.ok()).toBe(true);
-    await expect(page.getByRole('button', { name: /^Share Users/ })).not.toHaveText(before);
+    await expect(page.getByRole('button', { name: /^Share users/ })).not.toHaveText(before);
     await expect(name).toHaveValue('draft-share');
 
     // Closing the browser tab asks too.
@@ -167,16 +167,16 @@ for (const width of [375, 1440]) {
     await page.setViewportSize({ width, height: 850 });
     await signIn(page);
     await page.goto('/#/shares/folders');
-    const create = page.locator('form').filter({ hasText: 'Create Folder' });
+    const create = page.locator('form').filter({ hasText: 'New folder' });
     for (const p of [`/mnt/tank/family${width}`, `/mnt/tank/family${width}/photos`]) {
-      await create.getByLabel(/^Absolute Path/).fill(p);
-      await create.getByRole('button', { name: 'Create Folder' }).click();
+      await create.getByLabel('Folder', { exact: true }).fill(p);
+      await create.getByRole('button', { name: 'Create folder' }).click();
       await expect(page.locator('.toast').last()).toContainText('created');
     }
-    const row = name => page.getByRole('row').filter({ hasText: name });
-    await row('/mnt/tank').getByRole('button', { name: 'Open' }).click();
-    await row(`/mnt/tank/family${width}`).getByRole('button', { name: 'Open' }).click();
-    await expect(row(`/mnt/tank/family${width}/photos`)).toBeVisible();
+    const folder = path => page.locator(`li[data-folder="${path}"]`);
+    await folder('/mnt/tank').getByRole('button', { name: 'Open' }).click();
+    await folder(`/mnt/tank/family${width}`).getByRole('button', { name: 'Open' }).click();
+    await expect(folder(`/mnt/tank/family${width}/photos`)).toBeVisible();
     await noOverflow(page, width, 'folders');
 
     await page.getByRole('button', { name: /^Shares \(/ }).click();
@@ -188,10 +188,10 @@ for (const width of [375, 1440]) {
     await picker.getByRole('button', { name: 'tank/' }).click();
     await picker.getByRole('button', { name: `family${width}/` }).click();
     await picker.getByRole('listitem').filter({ hasText: 'photos/' }).getByRole('button', { name: 'Use' }).click();
-    await expect(page.getByLabel('Folder Path')).toHaveValue(`/mnt/tank/family${width}/photos`);
+    await expect(page.getByLabel('Folder', { exact: true })).toHaveValue(`/mnt/tank/family${width}/photos`);
     await noOverflow(page, width, 'share editor with picker');
-    await page.getByRole('button', { name: 'Validate & Apply Share' }).click();
-    const shareRow = row(`photos${width}`).filter({ hasText: '/photos' });
+    await page.getByRole('button', { name: 'Create share' }).click();
+    const shareRow = page.locator(`li[data-share="photos${width}"]`).filter({ hasText: '/photos' });
     await expect(shareRow).toContainText(`\\\\127.0.0.1\\photos${width}`);
     await expect(shareRow).toContainText(`smb://127.0.0.1/photos${width}`);
     await noOverflow(page, width, 'shares with addresses');
