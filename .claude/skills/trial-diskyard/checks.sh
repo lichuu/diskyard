@@ -549,6 +549,21 @@ else
     check "every file reads the same through the folder" bash -c 'cd "$CP" && sha256sum -c --quiet /tmp/dyplace.before'
     check "the folder is open again from exactly its branches" bash -c 'test "$(branches_now)" = "/mnt/dyfast/imports:/mnt/dyarchive/imports" && echo again > "$CP/after.txt"'
     check "no recovery copy or staged file is left" bash -c 'test -z "$(find "$PRIM/.diskyard-placement" "$SEC/.diskyard-placement" -type f 2>/dev/null)"'
+    # Moving on a schedule: a placement.move job never closes the folder, so
+    # while the view is mounted its run is skipped, not failed; with the view
+    # down it moves the finished files, which read the same afterwards.
+    dd if=/dev/urandom of="$CP/sched.bin" bs=1M count=3 status=none
+    SCHED_SUM=$(sha256sum < "$PRIM/sched.bin" | cut -d' ' -f1)
+    SJOB=$(api POST /api/v1/jobs "{\"name\":\"Move imports\",\"kind\":\"placement.move\",\"schedule\":\"0 3 * * *\",\"enabled\":true,\"spec\":{\"ruleId\":\"$RULE_ID\"}}" | jq -r .id)
+    check "a scheduled move job is created for the rule" test -n "$SJOB" -a "$SJOB" != null
+    if s=$(run_job "$SJOB") && grep -q "^ok: Skipped, folder in use" <<<"$s"; then ok "with the view mounted the scheduled run is skipped, not failed"; else bad "with the view mounted the scheduled run is skipped, not failed" "$s"; fi
+    check "the skipped run closed nothing and moved nothing" bash -c 'test "$(branches_now)" = "/mnt/dyfast/imports:/mnt/dyarchive/imports" && test -f "$PRIM/sched.bin" && test ! -e "$SEC/sched.bin"'
+    umount "$CP"
+    if s=$(run_job "$SJOB") && grep -Eq "^ok: Moved [1-9][0-9]* files? " <<<"$s"; then ok "with the view down the scheduled run moves the files"; else bad "with the view down the scheduled run moves the files" "$s"; fi
+    check "the file is on the secondary only, its sha256 unchanged" bash -c 'test ! -e "$PRIM/sched.bin" && test "$(sha256sum < "$SEC/sched.bin" | cut -d" " -f1)" = "$0"' "$SCHED_SUM"
+    mount "$CP"
+    check "through the remounted folder it reads the same" bash -c 'test "$(branches_now)" = "/mnt/dyfast/imports:/mnt/dyarchive/imports" && test "$(sha256sum < "$CP/sched.bin" | cut -d" " -f1)" = "$0"' "$SCHED_SUM"
+    check "the scheduled move job is deleted" api DELETE "/api/v1/jobs/$SJOB"
     # Draining, then detaching: no file is ever hidden.
     DRAIN="{\"kind\":\"placement\",\"action\":\"drain\",\"placement\":{\"ruleId\":\"$RULE_ID\",\"revision\":$CURREV,\"keepTier\":\"secondary\"}}"
     check "the rule drains to the secondary" plan "$DRAIN"
