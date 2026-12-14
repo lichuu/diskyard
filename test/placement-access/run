@@ -1,137 +1,34 @@
 #!/usr/bin/env bash
 # Real-environment verification for the placement access observer
-# (internal/driver/placement_access.go, issue #14 "Writer exclusion"
-# observation side). It builds a fixture inside one disposable
-# privileged Debian trixie container — stopped holder with an open and
-# a deleted-open file, a process in another mount namespace, an
-# executable mapped from under the directory, a host bind, a mergerfs
-# view, container-style mounts, a loop device, Samba shares with a
-# connected client holding a file open, swap and an NFS export where
-# this kernel can serve one — then asserts every channel is reported.
-# Nothing outside the uniquely named container is touched.
+# (internal/driver/placement_access.go, issue #14 "Obtain exclusive
+# access"). Nothing of it runs on the workstation but the build:
+# namespaces, mounts, loop devices, Samba and NFS belong to the shared
+# Debian 13 test VM (.dev/swarm/RULES.md, .dev/swarm/testvm). This builds
+# the validator unprivileged in Docker, plus two comparison builds (one
+# with the mount-root step broken on purpose, one of the base branch's
+# tree-walking check, for the timing), and runs vm-fixture.sh, a plain
+# root script, in the VM.
+#   BASE=<rev> to time against (default issue-14-ssd-first), NAME=<testvm name>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-
-NAME="${NAME:-diskyard-access-verify-$$}"
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
-
-echo "== building validator"
-mkdir -p .dev/gocache .dev/gomodcache
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/src/.dev/gocache \
-	-e GOMODCACHE=/src/.dev/gomodcache -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 \
-	-v "$PWD":/src -w /src golang:1.27-bookworm go build -o .dev/placement-access ./test/placement-access
-
-echo "== starting $NAME"
-docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --name "$NAME" --privileged debian:trixie sleep 3600 >/dev/null
-docker exec "$NAME" apt-get update -qq >/dev/null 2>&1
-docker exec "$NAME" apt-get install -y -qq --no-install-recommends \
-	samba samba-common-bin smbclient mergerfs nfs-kernel-server kmod util-linux >/dev/null 2>&1
-docker cp .dev/placement-access "$NAME":/usr/local/bin/placement-access
-
-echo "== building the fixture"
-CAPS=$(docker exec -i "$NAME" bash -s <<'FIXTURE'
-set -u
-mkdir -p /mnt/import/sub /other /data/view /srv/bind /tmp/alias
-echo data > /mnt/import/data.bin
-echo nested > /mnt/import/sub/nested.bin
-echo gone > /mnt/import/gone.bin
-cp /bin/sleep /mnt/import/hold
-
-# A stopped process holding one file open and another open-after-unlink.
-sh -c 'exec 3< /mnt/import/data.bin; exec 4< /mnt/import/gone.bin; rm -f /mnt/import/gone.bin; sleep 300' &
-sleep 1
-kill -STOP $!
-
-# A process running from (and so mapping) a file under the directory.
-/mnt/import/hold 300 &
-
-# A process in another mount namespace reaching the directory through a
-# bind only it can see: only a device+inode match can attribute it.
-unshare -m sh -c 'mount --make-rprivate /; mount --bind /mnt/import /mnt/import; mount --bind /mnt/import /tmp/alias; exec 7< /tmp/alias/sub/nested.bin; sleep 300' &
-
-mount --bind /mnt/import /srv/bind
-mergerfs /mnt/import:/other /data/view
-LOOP=$(losetup -f --show /mnt/import/loop.img 2>/dev/null || true)
-[ -n "$LOOP" ] || { truncate -s 8M /mnt/import/loop.img; LOOP=$(losetup -f --show /mnt/import/loop.img); }
-
-useradd -M smbuser 2>/dev/null || true
-printf 'pw\npw\n' | smbpasswd -s -a smbuser >/dev/null 2>&1
-cat >> /etc/samba/smb.conf <<'CONF'
-[imports]
-   path = /mnt/import
-   writeable = yes
-   valid users = smbuser
-[view]
-   path = /data/view
-   writeable = yes
-   valid users = smbuser
-CONF
-smbd -D
-( printf 'open data.bin r\n'; sleep 300 ) | smbclient //localhost/imports -U smbuser%pw >/dev/null 2>&1 &
-( sleep 300 ) | smbclient //localhost/view -U smbuser%pw >/dev/null 2>&1 &
-# Wait for the test client registrations to land in smbstatus.
-for _ in $(seq 20); do smbstatus -j 2>/dev/null | grep -q '"session_id"' && break; sleep 0.5; done
-
-# NFS is only asserted when this kernel lets the container serve it.
-NFS=0
-if modprobe nfsd 2>/dev/null && [ -e /proc/fs/nfsd/threads ]; then
-	exportfs -o rw,sync,no_subtree_check 10.99.0.0/24:/mnt/import
-	echo 8 > /proc/fs/nfsd/threads
-	mkdir -p /mnt/nfsview
-	if timeout 15 mount -t nfs4 localhost:/mnt/import /mnt/nfsview; then
-		sh -c 'exec 5>> /mnt/nfsview/nfs-writer.bin; echo x >&5; sleep 300' &
-		NFS=1
-	fi
-fi
-
-SWAP=0
-if dd if=/dev/zero of=/mnt/import/swapfile bs=1M count=64 status=none &&
-	chmod 600 /mnt/import/swapfile && mkswap /mnt/import/swapfile >/dev/null 2>&1 &&
-	swapon /mnt/import/swapfile 2>/dev/null; then
-	SWAP=1
-fi
-echo "nfs=$NFS swap=$SWAP"
-FIXTURE
-)
-NFS=0; SWAP=0
-eval "$CAPS"
-echo "== capabilities in this kernel: nfs=$NFS swap=$SWAP"
-
-echo "== observing /mnt/import"
-ASSERTS=(
-	-assert "kind:process_open, /mnt/import/data.bin"                          # stopped holder
-	-assert "kind:process_deleted, /mnt/import/gone.bin"                       # open after unlink
-	-assert "kind:process_map, /mnt/import/hold"                               # mapped executable
-	-assert "kind:process_open, /tmp/alias/sub/nested.bin, under /mnt/import" # other mount namespace, matched by inode
-	-assert "kind:container_mount, mountpoint:/tmp/alias"
-	-assert "kind:bind_mount, mountpoint:/srv/bind"
-	-assert "kind:mergerfs_view, mountpoint:/data/view"
-	-assert "kind:loop_backed, /mnt/import/loop.img"
-	-assert "kind:smb_session, share:imports, client:127.0.0.1"
-	-assert "kind:smb_open_file, /mnt/import/data.bin, client:127.0.0.1"
-	-assert "kind:smb_session, share:view" # reached through the mergerfs view
-)
-[ "$SWAP" = 1 ] && ASSERTS+=(-assert "kind:swap_file, /mnt/import/swapfile")
-if [ "$NFS" = 1 ]; then
-	ASSERTS+=(-assert "kind:nfs_export, /mnt/import" -assert "kind:nfs_client")
-fi
-docker exec "$NAME" /usr/local/bin/placement-access -dirs /mnt/import "${ASSERTS[@]}"
-
-echo "== tearing down and re-checking that the directories become exclusive"
-# Kill every process but init (a non-reaping sleep) and this shell, lazy
-# unmount the fuse/bind mounts, drop loops and swap. The non-reaping
-# init leaves defunct children behind on purpose: reaching exclusive here
-# proves the observer ignores reaped processes on a real machine.
-docker exec "$NAME" bash -c '
-	smbcontrol smbd shutdown 2>/dev/null
-	me=$$; for d in /proc/[0-9]*; do p=${d#/proc/}; [ "$p" = 1 ] || [ "$p" = "$me" ] && continue; kill -9 "$p" 2>/dev/null; done
-	umount -l /data/view /srv/bind /tmp/alias /mnt/import /mnt/nfsview 2>/dev/null
-	losetup -D 2>/dev/null; swapoff -a 2>/dev/null
-	rm -f /mnt/import/*.img /mnt/import/swapfile'
-# Wait for Samba session state to drain, then observe again.
-for i in $(seq 20); do ! docker exec "$NAME" smbstatus -j 2>/dev/null | grep -q "\"sessions\": {\"" && break; sleep 0.5; done
-docker exec "$NAME" bash -c 'ps -eo stat= | grep -qc Z && echo "(defunct processes present, as intended)"'
-docker exec "$NAME" /usr/local/bin/placement-access -dirs /mnt/import -want-exclusive
-echo "== PASS"
+TESTVM="${TESTVM:-.dev/swarm/testvm}"
+NAME="${NAME:-access-skiptree}"
+BASE="${BASE:-issue-14-ssd-first}"
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p .dev/gocache .dev/gomodcache "$STAGE/broken" "$STAGE/old"
+echo "== building validators"
+git archive HEAD | tar -x -C "$STAGE/broken"
+cp test/placement-access/main.go "$STAGE/broken/test/placement-access/"
+sed -i 's/if underPath(m.root, a.fsPath) {/if false \&\& underPath(m.root, a.fsPath) {/' "$STAGE/broken/internal/driver/placement_access_place.go"
+grep -q 'if false && underPath(m.root' "$STAGE/broken/internal/driver/placement_access_place.go"
+git archive "$BASE" | tar -x -C "$STAGE/old"
+cp test/placement-access/main.go "$STAGE/old/test/placement-access/"
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/src/.dev/gocache -e GOMODCACHE=/src/.dev/gomodcache \
+	-e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -v "$PWD":/src -v "$STAGE":/stage -w /src golang:1.27-bookworm sh -c '
+	go build -o /stage/placement-access ./test/placement-access &&
+	cd /stage/broken && go build -o /stage/placement-access-broken ./test/placement-access &&
+	cd /stage/old && go build -o /stage/placement-access-old ./test/placement-access'
+rm -rf "$STAGE/broken" "$STAGE/old"
+cp test/placement-access/vm-fixture.sh "$STAGE/"
+"$TESTVM" run "$NAME" "$STAGE" bash vm-fixture.sh
