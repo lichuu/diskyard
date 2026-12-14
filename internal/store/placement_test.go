@@ -1,0 +1,434 @@
+package store_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/store"
+)
+
+func openPlacementStore(t *testing.T, name string) (*store.Store, string) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, name), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st, dir
+}
+
+func placementFixture(clientPath string) domain.PlacementRule {
+	return domain.PlacementRule{
+		ClientPath: clientPath,
+		Primary: domain.PlacementTier{
+			Directories:  []string{"/mnt/fast" + clientPath},
+			ReserveBytes: 16 << 20,
+		},
+		Direction: "off",
+	}
+}
+
+func TestPlacementRuleLifecycle(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "lifecycle.db")
+
+	rule := placementFixture("/srv/media")
+	created, err := st.CreatePlacementDraft(ctx, rule)
+	if err != nil {
+		t.Fatalf("create draft: %v", err)
+	}
+	if created.ID == "" || created.Revision != 1 || created.State != "draft" {
+		t.Fatalf("unexpected created record: %+v", created)
+	}
+
+	got, err := st.GetPlacementRule(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Rule.ClientPath != "/srv/media" || got.State != "draft" || got.Revision != 1 {
+		t.Fatalf("get returned %+v", got)
+	}
+
+	other, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/photos"))
+	if err != nil {
+		t.Fatalf("create second draft: %v", err)
+	}
+	list, err := st.ListPlacementRules(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(list) != 2 || list[0].Rule.ClientPath != "/srv/media" || list[1].Rule.ClientPath != "/srv/photos" {
+		t.Fatalf("list returned %+v", list)
+	}
+
+	updatedRule := rule
+	updatedRule.Direction = "to_secondary"
+	updatedRule.Secondary = &domain.PlacementTier{Directories: []string{"/mnt/archive/media"}, ReserveBytes: 16 << 20}
+	updated, err := st.UpdatePlacementRule(ctx, created.ID, 1, updatedRule)
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.Revision != 2 || updated.Rule.Secondary == nil || updated.State != "draft" {
+		t.Fatalf("update returned %+v", updated)
+	}
+
+	activated, err := st.SetPlacementRuleState(ctx, created.ID, 2, "active")
+	if err != nil {
+		t.Fatalf("set state: %v", err)
+	}
+	if activated.State != "active" || activated.Revision != 3 {
+		t.Fatalf("activate returned %+v", activated)
+	}
+	if _, err := st.SetPlacementRuleState(ctx, created.ID, 3, "retired"); err == nil {
+		t.Fatal("expected invalid state to be refused")
+	}
+
+	if err := st.DeletePlacementRule(ctx, created.ID, 3); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := st.GetPlacementRule(ctx, created.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("get after delete: %v", err)
+	}
+	if rules, err := st.ListPlacementRules(ctx); err != nil || len(rules) != 1 || rules[0].ID != other.ID {
+		t.Fatalf("unrelated rule removed: %+v err=%v", rules, err)
+	}
+	if _, err := st.CreatePlacementDraft(ctx, domain.PlacementRule{
+		ClientPath: "/srv/bad",
+		Primary:    domain.PlacementTier{Directories: []string{"/mnt/fast/bad"}, ReserveBytes: 1},
+		Direction:  "to_secondary", // no secondary tier
+	}); err == nil {
+		t.Fatal("expected invalid rule to be refused")
+	}
+}
+
+func TestPlacementRuleStaleWritesRefusedAndChangeNothing(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "stale.db")
+
+	created, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/media"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	if _, err := st.UpdatePlacementRule(ctx, created.ID, 99, placementFixture("/srv/media")); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale update: %v", err)
+	}
+	if _, err := st.SetPlacementRuleState(ctx, created.ID, 99, "active"); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale set state: %v", err)
+	}
+	if err := st.DeletePlacementRule(ctx, created.ID, 99); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale delete: %v", err)
+	}
+
+	got, err := st.GetPlacementRule(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Revision != 1 || got.State != "draft" || got.UpdatedAt != created.UpdatedAt {
+		t.Fatalf("stale writes changed the rule: %+v", got)
+	}
+
+	budget := store.PlacementBudget{PoolID: "pool-ssd", ReserveBytes: 16 << 20, RecoveryTargetBytes: 32 << 20}
+	createdBudget, err := st.UpsertPlacementBudget(ctx, budget)
+	if err != nil {
+		t.Fatalf("budget create: %v", err)
+	}
+	if createdBudget.Revision != 1 {
+		t.Fatalf("budget create returned %+v", createdBudget)
+	}
+	stale := createdBudget
+	stale.Revision = 7
+	if _, err := st.UpsertPlacementBudget(ctx, stale); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale budget upsert: %v", err)
+	}
+	gotBudget, err := st.GetPlacementBudget(ctx, "pool-ssd")
+	if err != nil {
+		t.Fatalf("budget get: %v", err)
+	}
+	if gotBudget.ReserveBytes != 16<<20 || gotBudget.Revision != 1 {
+		t.Fatalf("stale budget upsert changed the row: %+v", gotBudget)
+	}
+	if _, err := st.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: "pool-x", ReserveBytes: -1}); err == nil {
+		t.Fatal("expected negative reserve to be refused")
+	}
+	if _, err := st.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: "pool-x", ReserveBytes: 100, RecoveryTargetBytes: 100}); err == nil {
+		t.Fatal("expected recovery target not above reserve to be refused")
+	}
+	if _, err := st.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: "  ", ReserveBytes: 10}); err == nil {
+		t.Fatal("expected empty pool id to be refused")
+	}
+}
+
+func TestPlacementRuleConcurrentUpdatesOneWins(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "concurrent.db")
+	created, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/media"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	results := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			rule := placementFixture("/srv/media")
+			rule.RecoveryTargetBytes = int64(i+1) * (64 << 20)
+			_, err := st.UpdatePlacementRule(ctx, created.ID, created.Revision, rule)
+			results[i] = err
+		}(i)
+	}
+	wg.Wait()
+
+	ok, stale := 0, 0
+	for _, err := range results {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, store.ErrStale):
+			stale++
+		default:
+			t.Fatalf("unexpected update result: %v", err)
+		}
+	}
+	if ok != 1 || stale != 1 {
+		t.Fatalf("expected exactly one winner, got ok=%d stale=%d (%v)", ok, stale, results)
+	}
+	got, err := st.GetPlacementRule(ctx, created.ID)
+	if err != nil || got.Revision != 2 {
+		t.Fatalf("rule after concurrent updates: %+v err=%v", got, err)
+	}
+}
+
+func TestPlacementRuleOverlappingClientPathsRefused(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "overlap.db")
+	if _, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/media")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	other, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/photos"))
+	if err != nil {
+		t.Fatalf("create sibling: %v", err)
+	}
+
+	for _, path := range []string{"/srv/media", "/srv/media/inbound", "/srv"} {
+		if _, err := st.CreatePlacementDraft(ctx, placementFixture(path)); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("create %s: want ErrConflict, got %v", path, err)
+		}
+	}
+	// Updating onto another rule's path is refused too...
+	if _, err := st.UpdatePlacementRule(ctx, other.ID, other.Revision, placementFixture("/srv/media")); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("update onto taken path: want ErrConflict, got %v", err)
+	}
+	// ...but keeping one's own path is fine (a rule never conflicts with itself).
+	if _, err := st.UpdatePlacementRule(ctx, other.ID, other.Revision, placementFixture("/srv/photos")); err != nil {
+		t.Fatalf("update own path: %v", err)
+	}
+}
+
+func TestPlacementBudgetsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "budgets.db")
+	if _, err := st.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: "pool-ssd", ReserveBytes: 16 << 20, RecoveryTargetBytes: 32 << 20}); err != nil {
+		t.Fatalf("create budget: %v", err)
+	}
+	updated, err := st.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: "pool-ssd", Revision: 1, ReserveBytes: 64 << 20})
+	if err != nil {
+		t.Fatalf("update budget: %v", err)
+	}
+	if updated.Revision != 2 || updated.RecoveryTargetBytes != 0 {
+		t.Fatalf("update returned %+v", updated)
+	}
+	list, err := st.ListPlacementBudgets(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(list) != 1 || list[0].ReserveBytes != 64<<20 {
+		t.Fatalf("list returned %+v", list)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing budget: %v", err)
+	}
+}
+
+func TestPlacementBundleRoundTripRestoresDraftRules(t *testing.T) {
+	ctx := context.Background()
+	src, _ := openPlacementStore(t, "bundle-src.db")
+
+	media, err := src.CreatePlacementDraft(ctx, placementFixture("/srv/media"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := src.SetPlacementRuleState(ctx, media.ID, media.Revision, "active"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := src.CreatePlacementDraft(ctx, placementFixture("/srv/photos")); err != nil {
+		t.Fatalf("create photos: %v", err)
+	}
+	budget, err := src.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: "pool-ssd", ReserveBytes: 16 << 20, RecoveryTargetBytes: 32 << 20})
+	if err != nil {
+		t.Fatalf("budget: %v", err)
+	}
+
+	bundle, err := src.ExportConfigBundle(ctx)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if len(bundle.PlacementRules) != 2 || len(bundle.PlacementBudgets) != 1 {
+		t.Fatalf("export missing placement: %+v", bundle.PlacementBudgets)
+	}
+	// The bundle crosses a real JSON boundary (file download/upload).
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded store.ConfigBundle
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	dst, _ := openPlacementStore(t, "bundle-dst.db")
+	host := driver.NewMock()
+	summary, err := dst.ImportConfigBundle(ctx, host, decoded, "tester")
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if summary.PlacementRules != 2 || summary.PlacementBudgets != 1 {
+		t.Fatalf("summary: %+v", summary)
+	}
+	rules, err := dst.ListPlacementRules(ctx)
+	if err != nil {
+		t.Fatalf("list imported: %v", err)
+	}
+	if len(rules) != 2 {
+		t.Fatalf("want 2 rules, got %+v", rules)
+	}
+	for _, r := range rules {
+		// "Restored rules start disabled": active must not survive the round trip.
+		if r.State != "draft" {
+			t.Fatalf("imported rule %s has state %s", r.ID, r.State)
+		}
+	}
+	importedMedia := rules[0]
+	for _, r := range rules {
+		if r.Rule.ClientPath == "/srv/media" {
+			importedMedia = r
+		}
+	}
+	if importedMedia.ID != media.ID {
+		t.Fatalf("rule identity not preserved: %s vs %s", importedMedia.ID, media.ID)
+	}
+	if len(importedMedia.Rule.Primary.Directories) != 1 || importedMedia.Rule.Primary.ReserveBytes != 16<<20 {
+		t.Fatalf("policy not preserved: %+v", importedMedia.Rule)
+	}
+	gotBudget, err := dst.GetPlacementBudget(ctx, "pool-ssd")
+	if err != nil {
+		t.Fatalf("imported budget: %v", err)
+	}
+	if gotBudget.ReserveBytes != budget.ReserveBytes || gotBudget.RecoveryTargetBytes != budget.RecoveryTargetBytes {
+		t.Fatalf("budget not preserved: %+v", gotBudget)
+	}
+
+	// A bundle with two nested client paths is rejected before anything is written.
+	nested := decoded
+	nested.PlacementRules = append(append([]store.PlacementRuleRecord{}, decoded.PlacementRules...), store.PlacementRuleRecord{Rule: placementFixture("/srv/media/inbound")})
+	if err := store.ValidateConfigBundle(nested); err == nil {
+		t.Fatal("expected nested bundle rule paths to be rejected")
+	}
+	if _, err := dst.ImportConfigBundle(ctx, host, nested, "tester"); err == nil {
+		t.Fatal("expected import of nested bundle to be rejected")
+	}
+
+	// A bundle written before placement existed (fields absent) still imports.
+	var legacy map[string]any
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatalf("decode map: %v", err)
+	}
+	delete(legacy, "placementRules")
+	delete(legacy, "placementBudgets")
+	legacyRaw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy: %v", err)
+	}
+	var legacyBundle store.ConfigBundle
+	if err := json.Unmarshal(legacyRaw, &legacyBundle); err != nil {
+		t.Fatalf("decode legacy: %v", err)
+	}
+	dst2, _ := openPlacementStore(t, "bundle-legacy.db")
+	if _, err := dst2.CreatePlacementDraft(ctx, placementFixture("/srv/keep")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if _, err := dst2.ImportConfigBundle(ctx, host, legacyBundle, "tester"); err != nil {
+		t.Fatalf("import legacy bundle: %v", err)
+	}
+	if rules, err := dst2.ListPlacementRules(ctx); err != nil || len(rules) != 0 {
+		t.Fatalf("legacy import left placement rules behind: %+v err=%v", rules, err)
+	}
+}
+
+func TestPlacementMigrationAppliesOnExistingDatabase(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "upgrade.db")
+	keyPath := filepath.Join(dir, "master.key")
+	st1, err := store.Open(dbPath, keyPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := st1.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: "pool-ssd", ReserveBytes: 1 << 20}); err != nil {
+		t.Fatalf("budget: %v", err)
+	}
+	st1.Close()
+
+	// Rewind the database to just before migration 008.
+	rawDB, err := store.OpenRawForTest(dbPath)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	for _, stmt := range []string{
+		`DELETE FROM schema_migrations WHERE version = 8`,
+		`DROP TABLE placement_rules`,
+		`DROP TABLE placement_budgets`,
+	} {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			t.Fatalf("downgrade %q: %v", stmt, err)
+		}
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
+
+	st2, err := store.Open(dbPath, keyPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+
+	if _, err := st2.CreatePlacementDraft(ctx, placementFixture("/srv/media")); err != nil {
+		t.Fatalf("create after migration: %v", err)
+	}
+	if _, err := st2.GetPlacementBudget(ctx, "pool-ssd"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("budgets table not recreated cleanly: %v", err)
+	}
+	check, err := store.OpenRawForTest(dbPath)
+	if err != nil {
+		t.Fatalf("open raw check: %v", err)
+	}
+	defer check.Close()
+	var applied int
+	if err := check.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 8`).Scan(&applied); err != nil || applied != 1 {
+		t.Fatalf("migration 008 not recorded: count=%d err=%v", applied, err)
+	}
+	var n int
+	if err := check.QueryRow(`SELECT COUNT(*) FROM placement_rules`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("placement_rules after upgrade: count=%d err=%v", n, err)
+	}
+}
