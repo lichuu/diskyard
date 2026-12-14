@@ -4,6 +4,7 @@ package driver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -394,7 +395,7 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 		return views
 	}
 	for _, e := range pids {
-		if ctx.Err() != nil || !isPid(e.Name()) {
+		if ctx.Err() != nil || !isPid(e.Name()) || o.isZombie(e.Name()) {
 			continue
 		}
 		mounts, err := parseAccessMounts(o.proc(e.Name(), "mountinfo"))
@@ -429,7 +430,7 @@ func (o AccessObserver) scanProcesses(ctx context.Context, r *AccessReport, targ
 		return
 	}
 	for _, e := range pids {
-		if ctx.Err() != nil || !isPid(e.Name()) {
+		if ctx.Err() != nil || !isPid(e.Name()) || o.isZombie(e.Name()) {
 			continue
 		}
 		base := filepath.Join(o.ProcRoot, e.Name())
@@ -535,6 +536,24 @@ func isPid(s string) bool {
 func mustAtoi(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
+}
+
+// isZombie reports a reaped process still listed in /proc. It owns no
+// file descriptors, its mountinfo reads as EINVAL, and its mounts have
+// been released with it; skipping it keeps a machine littered with
+// defunct children able to report exclusive. An unreadable stat is not
+// treated as a zombie so a real reading gap still surfaces.
+func (o AccessObserver) isZombie(pid string) bool {
+	stat, err := os.ReadFile(o.proc(pid, "stat"))
+	if err != nil {
+		return false
+	}
+	// The state byte follows the (possibly space-and-paren bearing)
+	// comm field, so count back from the last ')'.
+	if i := bytes.LastIndexByte(stat, ')'); i >= 0 && i+2 < len(stat) {
+		return stat[i+2] == 'Z'
+	}
+	return false
 }
 
 // alive distinguishes a process that vanished mid-scan (normal) from a

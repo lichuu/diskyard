@@ -295,6 +295,30 @@ func TestAccessUnreadableProcMeansUnknown(t *testing.T) {
 	}
 }
 
+func TestAccessZombieIgnored(t *testing.T) {
+	proc, sys := newAccessFixture(t)
+	target := t.TempDir()
+	coverMountinfo(t, proc, target)
+	dev := deviceString(target)
+	// A reaped child still in /proc has no fds and its mountinfo reads
+	// as EINVAL on Linux; a stale mount of theirs must not keep the
+	// directory claimed.
+	fakePid(t, proc, "902", map[string]string{"cmdline": "worker\n", "stat": "902 (worker) Z 1 902 0 0 -1 0 1 0 0 0 0 0 0 0 20 0 0 0\n"}, nil)
+	writeMountinfo(t, proc+"/902/mountinfo", "1 0 "+dev+" / / rw - ext4 /dev/sdb1 rw\n", "2 1 "+dev+" "+target+" /tmp/ghost rw - ext4 /dev/sdb1 rw\n")
+	r := testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""})).Check(t, target)
+	if !r.Exclusive {
+		t.Fatalf("zombie must not keep the directory claimed: %+v", *r)
+	}
+	// Control: the same mount from a live process is still found.
+	proc2, sys2 := newAccessFixture(t)
+	coverMountinfo(t, proc2, target)
+	fakePid(t, proc2, "902", map[string]string{"cmdline": "worker\n", "stat": "902 (worker) S 1 902 0 0 -1 0 1 0 0 0 0 0 0 0 20 0 0 0\n"}, nil)
+	writeMountinfo(t, proc2+"/902/mountinfo", "1 0 "+dev+" / / rw - ext4 /dev/sdb1 rw\n", "2 1 "+dev+" "+target+" /tmp/ghost rw - ext4 /dev/sdb1 rw\n")
+	if r2 := testObserver(proc2, sys2, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""})).Check(t, target); r2.Exclusive {
+		t.Fatal("live process mount must still be reported")
+	}
+}
+
 func TestAccessOtherMounts(t *testing.T) {
 	proc, sys := newAccessFixture(t)
 	target := t.TempDir()
