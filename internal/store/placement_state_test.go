@@ -135,9 +135,27 @@ func TestPlacementDrainAndDetachRecords(t *testing.T) {
 		t.Errorf("drain returned %+v", drained)
 	}
 
-	back, err := st.DetachPlacementRule(ctx, rec.ID, got.Revision)
+	for _, pool := range []string{"pool-fast", "pool-shared"} {
+		if _, err := st.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: pool, ReserveBytes: 1 << 20}); err != nil {
+			t.Fatalf("budget: %v", err)
+		}
+	}
+	// A refused detach frees nothing.
+	if _, err := st.DetachPlacementRule(ctx, rec.ID, got.Revision-1, "pool-fast"); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale detach: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-fast"); err != nil {
+		t.Fatalf("a refused detach removed a budget: %v", err)
+	}
+	back, err := st.DetachPlacementRule(ctx, rec.ID, got.Revision, "pool-fast")
 	if err != nil {
 		t.Fatalf("detach: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-fast"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the freed budget survived the detach: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-shared"); err != nil {
+		t.Errorf("a budget another rule uses was removed: %v", err)
 	}
 	got, err = st.GetPlacementRule(ctx, rec.ID)
 	if err != nil || got.State != "draft" || got.KeepTier != "" || len(got.ApprovedAssignments) != 0 || got.Revision != back.Revision {

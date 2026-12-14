@@ -54,12 +54,15 @@ func (s *Store) DrainPlacementRule(ctx context.Context, id string, revision int6
 
 // DetachPlacementRule records that a verified detach took the view away. The
 // rule is a draft again and forgets the storage its activation approved: what
-// is not verified again by a new activation is not approved.
-func (s *Store) DetachPlacementRule(ctx context.Context, id string, revision int64) (PlacementRuleRecord, error) {
-	return s.placementTransition(ctx, id, revision, "detached", []string{PlacementStateActive, PlacementStatePaused, PlacementStateDraining}, PlacementStateDraft, "", true)
+// is not verified again by a new activation is not approved. freedPools are
+// the pool budgets no other saved rule asks for, worked out by the caller the
+// way a delete does; they go in the same transaction, and a new activation
+// writes them again.
+func (s *Store) DetachPlacementRule(ctx context.Context, id string, revision int64, freedPools ...string) (PlacementRuleRecord, error) {
+	return s.placementTransition(ctx, id, revision, "detached", []string{PlacementStateActive, PlacementStatePaused, PlacementStateDraining}, PlacementStateDraft, "", true, freedPools...)
 }
 
-func (s *Store) placementTransition(ctx context.Context, id string, revision int64, verb string, from []string, to, keepTier string, forget bool) (PlacementRuleRecord, error) {
+func (s *Store) placementTransition(ctx context.Context, id string, revision int64, verb string, from []string, to, keepTier string, forget bool, freedPools ...string) (PlacementRuleRecord, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return PlacementRuleRecord{}, err
@@ -111,6 +114,11 @@ func (s *Store) placementTransition(ctx context.Context, id string, revision int
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return PlacementRuleRecord{}, ErrStale
+	}
+	for _, pool := range freedPools {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM placement_budgets WHERE pool_id = ?`, pool); err != nil {
+			return PlacementRuleRecord{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return PlacementRuleRecord{}, err
