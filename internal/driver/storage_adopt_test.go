@@ -300,6 +300,11 @@ func TestSnapRAIDNeverFormatsADiskWithFiles(t *testing.T) {
 			e.dirs["/mnt/disk5/snapraid.content"] = dirState{Exists: true, NonemptyFile: true}
 			return e
 		}, keepReq("/dev/sdk1x", "/dev/sdk2x"), "left from an old SnapRAID array"},
+		{"a kept Btrfs filesystem across disks", func() *fakeEnv {
+			e := keepEnv()
+			e.btrfsUUID[uuidKeep1] = btrfsInfo{UUID: uuidKeep1, Devices: []string{"/dev/sdk1x1", "/dev/sdc"}}
+			return e
+		}, keepReq("/dev/sdk1x", "/dev/sdk2x"), "must be on this disk alone"},
 		{"a kept blank disk", keepEnv, domain.StorageOpRequest{Action: "create_pool", Kind: "snapraid", Pool: "array", Devices: []string{"/dev/sdb"}, Keep: []string{"/dev/sdb"}, ParityDevices: []string{"/dev/sdz"}}, "must hold exactly one filesystem"},
 		{"keep of a device that is not a data disk", keepEnv, domain.StorageOpRequest{Action: "create_pool", Kind: "snapraid", Pool: "array", Devices: []string{"/dev/sdb"}, Keep: []string{"/dev/sdz"}, ParityDevices: []string{"/dev/sdz"}}, "not one of the data devices"},
 	} {

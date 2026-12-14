@@ -435,6 +435,11 @@ func (b *planBuilder) keptMember(path string) (blockDev, string, error) {
 	if !adoptableFS[fs.FSType] {
 		return d, "", fmt.Errorf("%s holds %s: a kept data disk must be Btrfs, XFS or ext4", path, fs.FSType)
 	}
+	if fs.FSType == "btrfs" {
+		if info, ok := b.env.BtrfsUUID(fs.UUID); !ok || len(info.Devices) != 1 || info.Incomplete {
+			return d, "", fmt.Errorf("%s is kept as it is, so its Btrfs filesystem must be on this disk alone", path)
+		}
+	}
 	var mps []string
 	for _, mp := range fs.Mountpoints {
 		if mp != "" && mp != "[SWAP]" {
