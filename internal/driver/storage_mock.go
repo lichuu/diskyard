@@ -328,6 +328,9 @@ func (m *MockHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest)
 		if err := req.Validate(); err != nil {
 			return domain.StoragePlan{}, err
 		}
+		if req.Action != "preview" {
+			return domain.StoragePlan{}, fmt.Errorf("%s is not available yet", req.Action)
+		}
 		return previewPlan(&domain.PlacementPreview{NextWrite: "blocked", Blockers: []domain.PlacementFinding{{Code: "demo_no_filesystem", Count: 1, Examples: []string{}}}}), nil
 	}
 	m.mu.Lock()

@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -17,6 +18,10 @@ type StorageOperation struct {
 	Summary string `json:"summary"`
 	// Devices are the disks the operation writes to or takes from a pool.
 	Devices []string `json:"devices,omitempty"`
+	// Pools are the keys of every pool a multi-pool operation (a placement
+	// move) reserves, in the same form poolKey builds for single-pool ones,
+	// so any operation touching one of them waits.
+	Pools []string `json:"pools,omitempty"`
 	// Status: running | ok | failed | stopped | interrupted.
 	Status     string `json:"status"`
 	StartedAt  string `json:"startedAt"`
@@ -79,14 +84,44 @@ func (a PoolActivity) Label() string {
 	return s + ": " + strings.Join(parts, ", ")
 }
 
-// StorageOpTarget names the pool and disks a plan works on, for refusing a
-// second operation on them while one runs.
-func StorageOpTarget(req StorageOpRequest) (pool string, devices []string) {
+// PlacementPoolResolver names the storage a placement directory lives on:
+// the kind and name of the pool it is on, and the devices backing that pool.
+// The caller answers it from its storage report; a nil resolver, or a
+// directory it cannot answer for, reserves nothing for that tier.
+type PlacementPoolResolver func(dir string) (kind, name string, devices []string)
+
+// StorageOpTarget names the pools and disks a plan works on, for refusing a
+// second operation on them while one runs. A placement operation reserves
+// every pool and device both of its tiers live on, which is what
+// placementPools resolves; other kinds name their pool and disks directly.
+func StorageOpTarget(req StorageOpRequest, placementPools PlacementPoolResolver) (pools []string, devices []string) {
 	devices = append(append([]string(nil), req.Devices...), req.ParityDevices...)
 	if req.Action != "remove_disk" && strings.HasPrefix(req.TargetMember, "/dev/") {
 		devices = append(devices, req.TargetMember)
 	}
-	return poolKey(req.Kind, req.Pool), devices
+	if p := poolKey(req.Kind, req.Pool); p != "" {
+		pools = append(pools, p)
+	}
+	if req.Kind == "placement" && req.Placement != nil && req.Placement.Proposed != nil && placementPools != nil {
+		tiers := [][]string{req.Placement.Proposed.Primary.Directories}
+		if req.Placement.Proposed.Secondary != nil {
+			tiers = append(tiers, req.Placement.Proposed.Secondary.Directories)
+		}
+		for _, tier := range tiers {
+			for _, dir := range tier {
+				kind, name, devs := placementPools(dir)
+				if p := poolKey(kind, name); p != "" && !slices.Contains(pools, p) {
+					pools = append(pools, p)
+				}
+				for _, d := range devs {
+					if !slices.Contains(devices, d) {
+						devices = append(devices, d)
+					}
+				}
+			}
+		}
+	}
+	return pools, devices
 }
 
 // poolKey: one key per pool. A SnapRAID array and the mergerfs pools over its
@@ -95,7 +130,8 @@ func poolKey(kind, pool string) string {
 	switch kind {
 	case "snapraid", "mergerfs":
 		return "array"
-	case "disk", "":
+	// A placement operation names its pools explicitly, in Pools.
+	case "disk", "placement", "":
 		return ""
 	}
 	return kind + ":" + pool
@@ -105,8 +141,8 @@ func poolKey(kind, pool string) string {
 // running operations run: they work on the same pool or the same disk.
 // devName maps a device path to the disk's kernel name, so a by-id path and
 // /dev/sdb are the same disk.
-func StorageOpConflict(running []StorageOperation, req StorageOpRequest, devName func(string) string) string {
-	pool, devs := StorageOpTarget(req)
+func StorageOpConflict(running []StorageOperation, req StorageOpRequest, devName func(string) string, placementPools PlacementPoolResolver) string {
+	pools, devs := StorageOpTarget(req, placementPools)
 	if devName == nil {
 		devName = filepath.Base
 	}
@@ -114,15 +150,19 @@ func StorageOpConflict(running []StorageOperation, req StorageOpRequest, devName
 	for _, d := range devs {
 		mine[devName(d)] = true
 	}
+	minePools := map[string]bool{}
+	for _, p := range pools {
+		minePools[p] = true
+	}
 	for _, o := range running {
 		if o.Status != "running" {
 			continue
 		}
 		busy := ""
-		if p := poolKey(o.Kind, o.Pool); pool != "" && p == pool {
-			busy = "pool " + o.Pool
-			if o.Pool == "" || p == "array" {
-				busy = "the SnapRAID array"
+		for _, p := range append(runningPoolKeys(o), o.Pools...) {
+			if minePools[p] {
+				busy = poolBusyName(o, p)
+				break
 			}
 		}
 		for _, d := range o.Devices {
@@ -135,4 +175,28 @@ func StorageOpConflict(running []StorageOperation, req StorageOpRequest, devName
 		}
 	}
 	return ""
+}
+
+// runningPoolKeys lists the pool keys a single-pool running operation holds.
+func runningPoolKeys(o StorageOperation) []string {
+	if p := poolKey(o.Kind, o.Pool); p != "" {
+		return []string{p}
+	}
+	return nil
+}
+
+// poolBusyName says, in plain words, which pool of a running operation an
+// operation is waiting for. key is the matched poolKey or Pools entry.
+func poolBusyName(o StorageOperation, key string) string {
+	if key == "array" {
+		return "the SnapRAID array"
+	}
+	name := o.Pool
+	if _, n, found := strings.Cut(key, ":"); found {
+		name = n
+	}
+	if name == "" {
+		return "the SnapRAID array"
+	}
+	return "pool " + name
 }

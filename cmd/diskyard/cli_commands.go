@@ -80,7 +80,7 @@ func newStorageCmd(op cliOpener) *cobra.Command {
 		if err = json.Unmarshal(raw, &rule); err != nil {
 			return err
 		}
-		req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: rule}}
+		req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: &rule}}
 		st, host, err := op.openAll()
 		if err != nil {
 			return err

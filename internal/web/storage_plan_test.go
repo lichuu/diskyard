@@ -87,7 +87,7 @@ func TestPlacementPreviewAPI(t *testing.T) {
 	}
 	writer, reader := key("storage:write"), key("read")
 	rule := domain.PlacementRule{ClientPath: "/srv/imports", Direction: "off", Primary: domain.PlacementTier{Directories: []string{"/mnt/fast/imports"}}}
-	req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: rule}}
+	req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: &rule}}
 	call := func(token string, want int) domain.StoragePlan {
 		rec := doJSON(h, "POST", "/api/v1/storage/plan", req, nil, token)
 		if rec.Code != want {
@@ -108,7 +108,7 @@ func TestPlacementPreviewAPI(t *testing.T) {
 	}
 	req.Placement.Proposed.Primary.Directories = []string{"/etc"}
 	call(writer, 400)
-	req.Placement.Proposed = rule
+	rule.Primary.Directories = []string{"/mnt/fast/imports"} // Proposed points at rule
 	req.Devices = []string{"/dev/sda"}
 	call(writer, 400)
 }

@@ -128,7 +128,7 @@ func (s *storageOperations) running() []domain.StorageOperation {
 
 // conflict says why a request can't start now, "" when it can.
 func (s *storageOperations) conflict(req domain.StorageOpRequest) string {
-	return domain.StorageOpConflict(s.running(), req, s.hooks.devName)
+	return domain.StorageOpConflict(s.running(), req, s.hooks.devName, nil)
 }
 
 // start begins a confirmed plan. take hands out the plan (once); it is called
@@ -148,7 +148,7 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 	if err != nil {
 		return domain.StorageOperation{}, err
 	}
-	_, devs := domain.StorageOpTarget(req)
+	_, devs := domain.StorageOpTarget(req, nil)
 	idb := make([]byte, 8)
 	_, _ = rand.Read(idb)
 	o := &opState{
