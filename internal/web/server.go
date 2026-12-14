@@ -1307,6 +1307,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, p.Can("admin")); err != nil {
 			return nil, huma.Error403Forbidden(err.Error())
 		}
+		if err := jobs.CheckKindScope(j.Kind, p.Can); err != nil {
+			return nil, jobErr(err)
+		}
 		if err := s.Jobs.ValidateJob(j); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -1337,6 +1340,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		p, err := requireScope(ctx, "jobs:run")
 		if err != nil {
 			return nil, err
+		}
+		if err := jobs.CheckJobScope(ctx, s.Store, in.ID, p.Can); err != nil {
+			return nil, jobErr(err)
 		}
 		run, err := s.Jobs.Trigger(ctx, in.ID, "manual")
 		if err != nil {
@@ -1377,6 +1383,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		p, err := requireScope(ctx, "jobs:run")
 		if err != nil {
 			return nil, err
+		}
+		if err := jobs.CheckJobScope(ctx, s.Store, in.ID, p.Can); err != nil {
+			return nil, jobErr(err)
 		}
 		_ = s.Jobs.Cancel(in.ID)
 		if err := s.Store.DeleteJob(ctx, in.ID); err != nil {

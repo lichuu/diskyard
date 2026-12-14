@@ -769,7 +769,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "create_job", Description: "Create a unified protection or maintenance job.", Scope: "jobs:run",
+			Name: "create_job", Description: "Create a unified protection or maintenance job. Kind placement.move, spec {ruleId, minAgeHours?}, moves a folder rule's finished files to its other tier on the schedule without closing the folder; it needs storage:write as well.", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "kind", "spec"}, "properties": map[string]any{
 				"name":            map[string]any{"type": "string"},
 				"kind":            map[string]any{"type": "string"},
@@ -814,6 +814,9 @@ func (s *Server) baseTools() []toolDef {
 				if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, caller.Can("admin")); err != nil {
 					return nil, err
 				}
+				if err := jobs.CheckKindScope(j.Kind, caller.Can); err != nil {
+					return nil, err
+				}
 				if s.Jobs != nil {
 					if err := s.Jobs.ValidateJob(j); err != nil {
 						return nil, err
@@ -846,6 +849,9 @@ func (s *Server) baseTools() []toolDef {
 				}
 				if s.Jobs == nil {
 					return nil, errors.New("job engine not configured")
+				}
+				if err := s.checkJobScope(ctx, p.ID); err != nil {
+					return nil, err
 				}
 				return s.Jobs.Trigger(ctx, p.ID, "mcp")
 			},
@@ -906,6 +912,9 @@ func (s *Server) baseTools() []toolDef {
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
 				}
+				if err := s.checkJobScope(ctx, p.ID); err != nil {
+					return nil, err
+				}
 				if s.Jobs != nil {
 					_ = s.Jobs.Cancel(p.ID)
 				}
@@ -957,6 +966,9 @@ func (s *Server) baseTools() []toolDef {
 				} else if cur, err := s.Store.GetJob(ctx, p.ID); err == nil {
 					enabled = cur.Enabled
 				}
+				if err := s.checkJobScope(ctx, p.ID); err != nil {
+					return nil, err
+				}
 				caller, _ := principalFrom(ctx)
 				return s.Jobs.UpdateJob(ctx, p.ID, jobs.JobChange{
 					Name: p.Name, Schedule: p.Schedule, Enabled: enabled, Spec: p.Spec,
@@ -979,6 +991,9 @@ func (s *Server) baseTools() []toolDef {
 				if s.Jobs == nil {
 					return nil, errors.New("job engine not configured")
 				}
+				if err := s.checkJobScope(ctx, p.ID); err != nil {
+					return nil, err
+				}
 				return s.Jobs.SetEnabled(ctx, p.ID, false)
 			},
 		},
@@ -994,6 +1009,9 @@ func (s *Server) baseTools() []toolDef {
 				}
 				if s.Jobs == nil {
 					return nil, errors.New("job engine not configured")
+				}
+				if err := s.checkJobScope(ctx, p.ID); err != nil {
+					return nil, err
 				}
 				return s.Jobs.SetEnabled(ctx, p.ID, true)
 			},

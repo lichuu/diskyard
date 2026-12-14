@@ -275,5 +275,6 @@ func newStorageFolderCmd(op cliOpener) *cobra.Command {
 	detachCmd.Flags().Int64Var(&dtRevision, "revision", 0, "Revision the rule was read at (required)")
 	detachCmd.Flags().StringVar(&dtConfirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
 	cmd.AddCommand(detachCmd)
+	addPlacementScheduleCommands(cmd, opts)
 	return cmd
 }

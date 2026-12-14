@@ -72,6 +72,7 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 	e.Register(&backupWatchDriver{store: st, host: host})
 	e.Register(&backupVerifyDriver{store: st, host: host})
 	e.Register(NewPullSSHDriver(st, host))
+	e.Register(&placementMoveDriver{store: st, host: host})
 	return e
 }
 
@@ -423,11 +424,13 @@ func (d *scrubDriver) Run(ctx context.Context, _ string, spec json.RawMessage, l
 }
 
 // resultLines passes a storage run's log through and keeps its last
-// "Result: " line, which says what a scrub or check found.
+// "Result: " line, which says what a scrub or check found, and its last
+// "Report: " line, what a step reports as data.
 type resultLines struct {
-	w    io.Writer
-	buf  []byte
-	last string
+	w      io.Writer
+	buf    []byte
+	last   string
+	report string
 }
 
 func (r *resultLines) Write(p []byte) (int, error) {
@@ -439,6 +442,9 @@ func (r *resultLines) Write(p []byte) (int, error) {
 		}
 		if v, ok := strings.CutPrefix(string(r.buf[:i]), "Result: "); ok {
 			r.last = v
+		}
+		if v, ok := strings.CutPrefix(string(r.buf[:i]), "Report: "); ok {
+			r.report = v
 		}
 		r.buf = r.buf[i+1:]
 	}

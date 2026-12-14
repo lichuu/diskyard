@@ -476,7 +476,8 @@ func (h *LinuxHost) placementMoveAccess(ruleID string, unattended bool) exclusiv
 }
 
 // reportPlacementMove writes a run's outcome to the step's log, its last
-// line starting "Result: ". An unattended run that found the folder in use
+// line starting "Result: ", after the report as JSON on a line starting
+// "Report: ". An unattended run that found the folder in use
 // changed nothing and is skipped, not failed: it tries again next time.
 func reportPlacementMove(log io.Writer, unattended bool, rep *PlacementMoveReport, err error) error {
 	if unattended && errors.Is(err, ErrPlacementFolderInUse) {
@@ -485,6 +486,10 @@ func reportPlacementMove(log io.Writer, unattended bool, rep *PlacementMoveRepor
 	}
 	for _, b := range rep.Blocked {
 		_, _ = fmt.Fprintf(log, "  kept for review: %s\n", b)
+	}
+	// The report as data, for a job that counts what its runs moved.
+	if raw, jerr := json.Marshal(rep); jerr == nil {
+		_, _ = fmt.Fprintf(log, "Report: %s\n", raw)
 	}
 	_, _ = fmt.Fprintf(log, "Result: %s\n", rep)
 	return err
