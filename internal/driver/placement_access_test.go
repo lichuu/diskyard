@@ -305,7 +305,7 @@ func TestAccessOtherMounts(t *testing.T) {
 	dev := deviceString(target)
 	writeMountinfo(t, proc+"/self/mountinfo", coverLine(target),
 		"2 1 "+dev+" "+target+"/sub /data/alias rw,relatime - ext4 /dev/sdb1 rw\n",
-		"3 1 0:9 / /pool/merged rw,relatime - fuse.mergerfs "+target+":/srv/other rw\n",
+		"3 1 0:9 / /pool/merged rw,relatime - fuse.mergerfs "+strings.TrimPrefix(target, "/")+":srv/other rw\n",
 		"4 1 "+dev+" /elsewhere /data/other rw,relatime - ext4 /dev/sdb1 rw\n")
 	fakePid(t, proc, "901", map[string]string{"cmdline": "containerd-shim\n"}, nil)
 	writeMountinfo(t, proc+"/901/mountinfo", "1 0 "+dev+" "+target+" /mnt/import rw,relatime - ext4 /dev/sdb1 rw\n", "5 1 "+dev+" "+target+" /inside rw,relatime - ext4 /dev/sdb1 rw\n")
@@ -371,19 +371,20 @@ const sambaSharesFixture = `[global]
 	path = /srv/somewhere-else
 `
 
-// Sessions, tcons and open_files use the shape emitted by Samba 4.22.
-// The host behind the real capture is fictionalised.
-const smbstatusFixture = `{"timestamp": "2026-12-13T22:49:40-0500", "version": "4.22.10", "smb_conf": "/etc/samba/smb.conf",
- "sessions": {"419": {"session_id": "419", "uid": 1000, "username": "dan", "remote_machine": "10.57.0.9", "hostname": "ipv4:10.57.0.9:53908", "session_dialect": "SMB3_11"}},
- "tcons": {"700": {"service": "MEDIA", "tcon_id": "700", "session_id": "419", "machine": "10.57.0.9"}, "701": {"service": "IPC$", "tcon_id": "701", "session_id": "419", "machine": "10.57.0.9"}},
- "open_files": {"9": {"client": "smbd", "mid": 0, "id": 9, "connection_number": 700, "path": "%s/movie.mkv", "filename": "movie.mkv"}}}`
+// Sessions, tcons and open_files use the shape captured from a live
+// Samba 4.22 smbstatus -j (open_files keyed by full path with
+// service_path, filename and fileid). The client address is invented.
+const smbstatusFixture = `{"timestamp": "2026-12-14T04:17:57+0000", "version": "4.22.11-Debian-4.22.11+dfsg-0+deb13u2", "smb_conf": "/etc/samba/smb.conf",
+ "sessions": {"2725855531": {"session_id": "2725855531", "server_id": {"pid": "1604", "task_id": "0", "vnn": "4294967295", "unique_id": "2913010673044474373"}, "uid": 1000, "gid": 1000, "username": "dan", "remote_machine": "10.57.0.9", "hostname": "ipv4:10.57.0.9:39300", "session_dialect": "SMB3_11"}},
+ "tcons": {"2649714192": {"service": "MEDIA", "tcon_id": "2649714192", "session_id": "2725855531", "machine": "10.57.0.9"}, "2649714193": {"service": "IPC$", "tcon_id": "2649714193", "session_id": "2725855531", "machine": "10.57.0.9"}},
+ "open_files": {"%s/movie.mkv": {"service_path": "%s", "filename": "movie.mkv", "fileid": {"devid": 91, "inode": 22091698, "extid": 0}, "opens": {"1604/5": {"uid": 1000, "share_file_id": "5", "access_mask": {"text": "R"}}}}}}`
 
 func TestAccessSamba(t *testing.T) {
 	proc, sys := newAccessFixture(t)
 	target := t.TempDir()
 	shares := strings.ReplaceAll(sambaSharesFixture, "%s", target+"/exported")
 	smb := strings.ReplaceAll(smbstatusFixture, "%s", target+"/exported")
-	writeMountinfo(t, proc+"/self/mountinfo", coverLine(target), "3 1 0:9 / /pool/merged rw,relatime - fuse.mergerfs "+target+":/srv/other rw\n")
+	writeMountinfo(t, proc+"/self/mountinfo", coverLine(target), "3 1 0:9 / /pool/merged rw,relatime - fuse.mergerfs "+strings.TrimPrefix(target, "/")+":srv/other rw\n")
 
 	r := testObserver(proc, sys, stubRun(map[string]string{"testparm": shares, "smbstatus": smb, "exportfs": ""})).Check(t, target)
 	if r.Samba.Status != AccessInUse {

@@ -335,7 +335,10 @@ func dirWithinFilesystem(mounts []accessMount, dir string) (string, *accessMount
 // or a mergerfs view built on branches under it.
 func (m accessMount) exposes(t *accessTarget) bool {
 	if m.fstype == "fuse.mergerfs" || m.fstype == "mergerfs" {
-		return slices.ContainsFunc(strings.Split(m.source, ":"), func(b string) bool { return underPath(b, t.path) })
+		// The kernel shows the branch list without leading slashes.
+		return slices.ContainsFunc(strings.Split(m.source, ":"), func(b string) bool {
+			return underPath("/"+strings.TrimPrefix(b, "/"), t.path)
+		})
 	}
 	if m.maj != t.maj || m.min != t.min || t.root == "" {
 		return false
@@ -692,18 +695,28 @@ func (o AccessObserver) scanSamba(ctx context.Context, r *AccessReport, targets 
 		key, kind string
 		list      map[string]map[string]any
 	}{{"open_files", "smb_open_file", files}, {"locks", "smb_lock", locks}} {
-		for _, e := range kind.list {
-			path := str(e, "posix_path", "path")
+		for path, e := range kind.list {
+			// Samba 4.22 keys entries by the full local path; older
+			// and other builds state it inside the entry.
+			if !strings.HasPrefix(path, "/") {
+				path = str(e, "posix_path", "path", "name", "filename")
+			}
 			if path == "" || !covered(path, targets, views) {
 				continue
 			}
 			item := AccessItem{Kind: kind.kind, Path: path, Client: str(e, "client")}
-			for _, tc := range tcons {
-				if _, ok := interested[strings.ToLower(str(tc, "service"))]; ok {
-					item.Client = firstNonEmpty(client(tc), item.Client)
-					item.Share = strings.ToLower(str(tc, "service"))
-					break
+			for _, sh := range interested {
+				if !underPath(path, sh.path) {
+					continue
 				}
+				item.Share = sh.name
+				for _, tc := range tcons {
+					if strings.ToLower(str(tc, "service")) == sh.name {
+						item.Client = firstNonEmpty(client(tc), item.Client)
+						break
+					}
+				}
+				break
 			}
 			c.add(item)
 		}
