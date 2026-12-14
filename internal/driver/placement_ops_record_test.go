@@ -64,3 +64,29 @@ func TestPlacementActivationIsRecordedOnTheOperationAndSurvivesARestart(t *testi
 		t.Fatalf("a scrub carried a placement: %+v", scrubEnd.Placement)
 	}
 }
+// The record gate itself: only an activation plan of a named saved rule
+// carries one. A preview (no rule id yet) and a non-activate plan of a named
+// rule both carry none.
+func TestOperationPlacementOnlyRecordsActivations(t *testing.T) {
+	req := domain.StorageOpRequest{Action: "activate", Kind: "placement",
+		Placement: &domain.PlacementRequest{RuleID: "pl_deadbeef", Revision: 4}}
+	plan := domain.StoragePlan{Action: "activate", Kind: "placement"}
+	got := operationPlacement(req, plan)
+	if got == nil || got.RuleID != "pl_deadbeef" || got.Revision != 4 {
+		t.Fatalf("activation was not recorded: %+v", got)
+	}
+
+	preview := domain.StorageOpRequest{Action: "preview", Kind: "placement",
+		Placement: &domain.PlacementRequest{Proposed: &domain.PlacementRule{ClientPath: "/srv/imports"}}}
+	if got := operationPlacement(preview, domain.StoragePlan{Action: "preview", Kind: "placement"}); got != nil {
+		t.Fatalf("a preview carried a placement: %+v", got)
+	}
+	other := domain.StoragePlan{Action: "preview", Kind: "placement"}
+	if got := operationPlacement(req, other); got != nil {
+		t.Fatalf("a non-activate plan carried a placement: %+v", got)
+	}
+	unnamed := domain.StorageOpRequest{Action: "activate", Kind: "placement"}
+	if got := operationPlacement(unnamed, plan); got != nil {
+		t.Fatalf("an unnamed rule carried a placement: %+v", got)
+	}
+}
