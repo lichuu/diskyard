@@ -374,6 +374,37 @@ func TestPlacementBundleRoundTripRestoresDraftRules(t *testing.T) {
 	}
 }
 
+// Importing replaces every rule, so it is refused while a rule here is in
+// use, and nothing is changed.
+func TestPlacementBundleImportRefusedWhileARuleIsInUse(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "bundle-live.db")
+	bundle, err := st.ExportConfigBundle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ImportConfigBundle(ctx, driver.NewMock(), bundle, "tester"); err != nil {
+		t.Fatalf("import over a draft: %v", err)
+	}
+	rule, err = st.CreatePlacementDraft(ctx, placementFixture("/srv/media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetPlacementRuleState(ctx, rule.ID, rule.Revision, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ImportConfigBundle(ctx, driver.NewMock(), bundle, "tester"); err == nil {
+		t.Fatal("import replaced a rule that is in use")
+	}
+	if got, err := st.GetPlacementRule(ctx, rule.ID); err != nil || got.State != "active" {
+		t.Fatalf("rule after refused import: %+v %v", got, err)
+	}
+}
+
 func TestPlacementMigrationAppliesOnExistingDatabase(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

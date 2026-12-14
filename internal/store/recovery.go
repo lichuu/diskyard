@@ -693,6 +693,15 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 	// 7. Placement rules and budgets. Restored rules start disabled: every
 	// imported rule lands in state draft whatever the bundle recorded, and
 	// activation stays a separate explicit step.
+	// A rule that is not a draft has a live view over its folder: replacing
+	// its record would leave that view with nothing describing it.
+	var live int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM placement_rules WHERE state != ?`, PlacementStateDraft).Scan(&live); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("read placement rules: %w", err)
+	}
+	if live > 0 {
+		return ImportBundleSummary{}, fmt.Errorf("%d folder placement rule(s) are in use here: detach them before importing a configuration", live)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM placement_rules`); err != nil {
 		return ImportBundleSummary{}, fmt.Errorf("clear placement rules: %w", err)
 	}
