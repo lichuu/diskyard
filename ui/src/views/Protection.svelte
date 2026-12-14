@@ -11,6 +11,9 @@
   import {
     ago,
     JOB_CHOICES,
+    JOB_GOALS,
+    choicesFor,
+    type JobGoal,
     jobGroup,
     jobWhat,
     lastRunPill,
@@ -123,6 +126,9 @@
   let jName = $state('');
   let jNameCustom = $state(false);
   let jKind = $state('');
+  let jGoal = $state<JobGoal | ''>('');
+  const jStep = $derived(jKind ? 3 : jGoal ? 2 : 1);
+  const jChoice = $derived(JOB_CHOICES.find((c) => c.kind === jKind));
   let jSchedPick = $state('night');
   let jScheduleCustom = $state('');
   let jShare = $state('');
@@ -584,7 +590,16 @@
     clearDirty('job-create');
     jobFormOpen = false;
     jKind = '';
+    jGoal = '';
     jNameCustom = false;
+  }
+
+  // Back to the list of ways; what was typed stays in case the same one is picked again.
+  function backToChoices() {
+    const goal = jChoice?.goal ?? jGoal;
+    jKind = '';
+    jGoal = goal;
+    jobFormErr = '';
   }
 
   async function trigger(job: Job) {
@@ -924,23 +939,46 @@
 {#if subtab === 'jobs'}
   <div class="stack">
     {#if jobFormOpen && !isReadOnly}
-      <form class="card stack panel" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; } }}>
+      <form class="card stack panel" onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
         <div class="between">
-          <h2>New job</h2>
+          <div>
+            <h2>New job</h2>
+            <p class="lede small" aria-live="polite">Step {jStep} of 3</p>
+          </div>
           <button class="btn sm" type="button" onclick={closeJobForm}>Close</button>
         </div>
 
-        <div>
-          <span class="field-title">What do you want to do?</span>
-          <div class="choices">
-            {#each JOB_CHOICES as c (c.kind)}
-              <label class="choice" class:picked={jKind === c.kind}>
-                <input type="radio" name="job-kind" value={c.kind} checked={jKind === c.kind} onchange={() => pickKind(c.kind)} />
-                <span class="choice-text"><span>{c.label}</span><span class="muted small">{c.hint}</span></span>
-              </label>
-            {/each}
+        {#if jStep === 1}
+          <div role="group" aria-labelledby="job-q1">
+            <span class="field-title" id="job-q1">What do you want to do?</span>
+            <div class="goals">
+              {#each JOB_GOALS as g (g.goal)}
+                <button type="button" class="pick" onclick={() => (jGoal = g.goal)}>
+                  <span class="pick-name">{g.label}</span>
+                  <span class="muted small">{g.hint}</span>
+                </button>
+              {/each}
+            </div>
           </div>
-        </div>
+        {:else if jStep === 2 && jGoal}
+          <div role="group" aria-labelledby="job-q2">
+            <span class="field-title" id="job-q2">{JOB_GOALS.find((g) => g.goal === jGoal)?.label}: how?</span>
+            <div class="ways">
+              {#each choicesFor(jGoal) as c (c.kind)}
+                <button type="button" class="pick" onclick={() => pickKind(c.kind)}>
+                  <span class="pick-name">{c.label}</span>
+                  <span class="muted small">{c.hint}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+          <div><button class="btn sm" type="button" onclick={() => (jGoal = '')}>Back</button></div>
+        {:else}
+          <div class="between picked-way">
+            <strong>{jChoice?.label}</strong>
+            <button class="btn sm" type="button" onclick={backToChoices}>Back</button>
+          </div>
+        {/if}
 
         {#if jKind}
           <div class="well stack fields">
@@ -1662,6 +1700,15 @@
   .title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   /* Short labels: two to a row on a phone. */
   .choices.short { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+  /* New job: one question at a time; picking an answer moves on. */
+  .goals { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+  .ways { display: grid; gap: 8px; max-width: 560px; }
+  .pick { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; text-align: left; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }
+  .pick:hover, .pick:focus-visible { border-color: var(--accent); }
+  .goals .pick { padding: 18px 16px; }
+  .pick-name { font-weight: 600; font-size: 15px; }
+  .goals .pick-name { font-size: 16px; }
+  .picked-way { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
   .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .group { gap: 10px; }
   .fields { gap: 12px; }

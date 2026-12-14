@@ -17,19 +17,32 @@ export interface ShareLike {
   path: string;
 }
 
-/** What a person can ask for, in the order the new-job flow offers it. */
-export const JOB_CHOICES: ReadonlyArray<{ kind: string; label: string; hint: string }> = [
-  { kind: 'backup.restic', label: 'Back up a share', hint: 'Encrypted copies on a disk or in the cloud' },
-  { kind: 'snap.create', label: 'Keep snapshots of a share', hint: 'Earlier versions, kept here' },
-  { kind: 'mirror.rclone', label: 'Copy a share to the cloud', hint: 'Plain files in your cloud storage' },
-  { kind: 'backup.pull.ssh', label: 'Pull from another machine', hint: 'Copy its files here over SSH' },
-  { kind: 'repl.send', label: 'Send snapshots to another pool', hint: 'Here or on another machine' },
-  { kind: 'backup.verify', label: 'Check a backup', hint: 'Test-restore a file from it' },
-  { kind: 'backup.watch', label: 'Watch another backup', hint: 'Warn when it gets too old' },
-  { kind: 'maint.scrub', label: 'Scrub a pool', hint: 'Find and repair damaged data' },
-  { kind: 'maint.snapraid.sync', label: 'Update disk parity', hint: 'SnapRAID sync' },
-  { kind: 'recycle.prune', label: 'Empty a recycle bin', hint: 'Delete files deleted long ago' },
+export type JobGoal = 'backup' | 'versions' | 'upkeep';
+
+/** Step one of the new-job flow: what the person is after. */
+export const JOB_GOALS: ReadonlyArray<{ goal: JobGoal; label: string; hint: string }> = [
+  { goal: 'backup', label: 'Back up my files', hint: 'A copy somewhere else, in case this server is lost' },
+  { goal: 'versions', label: 'Keep earlier versions', hint: 'Snapshots, to undo a mistake or a deleted file' },
+  { goal: 'upkeep', label: 'Look after the disks', hint: 'Regular checks that catch damage early' },
 ];
+
+/** Step two: the ways to do it, the usual one first. */
+export const JOB_CHOICES: ReadonlyArray<{ goal: JobGoal; kind: string; label: string; hint: string }> = [
+  { goal: 'backup', kind: 'backup.restic', label: 'Back up a share', hint: 'Encrypted copies on a disk or in the cloud' },
+  { goal: 'backup', kind: 'mirror.rclone', label: 'Copy a share to the cloud', hint: 'Plain files in your cloud storage' },
+  { goal: 'backup', kind: 'backup.pull.ssh', label: 'Pull from another machine', hint: 'Copy its files here over SSH' },
+  { goal: 'versions', kind: 'snap.create', label: 'Keep snapshots of a share', hint: 'Earlier versions, kept here' },
+  { goal: 'versions', kind: 'repl.send', label: 'Send snapshots to another pool', hint: 'Here or on another machine' },
+  { goal: 'upkeep', kind: 'maint.scrub', label: 'Scrub a pool', hint: 'Find and repair damaged data' },
+  { goal: 'upkeep', kind: 'maint.snapraid.sync', label: 'Update disk parity', hint: 'SnapRAID sync' },
+  { goal: 'upkeep', kind: 'backup.verify', label: 'Check a backup', hint: 'Test-restore a file from it' },
+  { goal: 'upkeep', kind: 'backup.watch', label: 'Watch another backup', hint: 'Warn when it gets too old' },
+  { goal: 'upkeep', kind: 'recycle.prune', label: 'Empty a recycle bin', hint: 'Delete files deleted long ago' },
+];
+
+export function choicesFor(goal: JobGoal) {
+  return JOB_CHOICES.filter((c) => c.goal === goal);
+}
 
 /** The schedules most people want, and Custom for everything else. */
 export const SCHEDULE_CHOICES: ReadonlyArray<{ value: string; label: string; cron: string }> = [

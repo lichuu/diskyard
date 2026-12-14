@@ -80,11 +80,22 @@ for (const width of [390, 1366]) {
     await card.getByRole('button', { name: 'Resume', exact: true }).click();
     await expect(card.locator('.pills')).not.toContainText('Paused');
 
-    // New job: the question first, then only that choice's fields.
+    // New job: one question at a time, then only that choice's fields.
     await page.getByRole('button', { name: 'New job' }).click();
-    const form = page.locator('form').filter({ hasText: 'What do you want to do?' });
+    const form = page.locator('form').filter({ hasText: 'New job' });
+    await expect(form).toContainText('Step 1 of 3');
+    await expect(form.getByRole('button', { name: /^(Back up my files|Keep earlier versions|Look after the disks)/ })).toHaveCount(3);
     await expect(form.getByRole('button', { name: 'Create job' })).toHaveCount(0);
-    await form.getByRole('radio', { name: /Keep snapshots of a share/ }).check();
+    await noOverflow(page, width, 'new job, step 1');
+    await form.getByRole('button', { name: /^Look after the disks/ }).click();
+    await expect(form).toContainText('Step 2 of 3');
+    await expect(form.getByRole('button', { name: /^Scrub a pool/ })).toBeVisible();
+    await expect(form.getByRole('button', { name: /^Keep snapshots of a share/ })).toHaveCount(0);
+    await form.getByRole('button', { name: 'Back', exact: true }).click();
+    await form.getByRole('button', { name: /^Keep earlier versions/ }).click();
+    await expect(form.locator('.ways button')).toHaveCount(2);
+    await form.getByRole('button', { name: /^Keep snapshots of a share/ }).click();
+    await expect(form).toContainText('Step 3 of 3');
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Daily Snapshot');
     await expect(form.getByLabel('Snapshots to keep')).toBeHidden();
     await expect(form.getByRole('radio', { name: 'Every night' })).toBeChecked();
