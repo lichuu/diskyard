@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CREATE_POOL_KINDS,
+} from '../src/lib/storage.ts';
+import {
   diskHealth,
   diskUse,
   isSystemDisk,
+  KIND_WORDS,
+  kindsForGoal,
   layoutWords,
   memberTone,
   pickNeed,
+  POOL_GOALS,
+  POOL_KIND_GOALS,
   poolActionWords,
   poolHealth,
   poolMainAction,
@@ -137,4 +144,24 @@ test('layout and pick words', () => {
   assert.equal(pickNeed({ min: 2 }), 'Pick 2 or more');
   assert.equal(pickNeed({ min: 1, max: 1, exact: 1 }), 'Pick exactly 1');
   assert.equal(pickNeed({ min: 1, max: 1 }), 'Pick 1');
+});
+
+test('the new-pool flow asks a goal first and reaches every kind', () => {
+  // Every kind that can be created today stays reachable, exactly once.
+  const grouped = POOL_KIND_GOALS.map((c) => c.kind).sort();
+  assert.deepEqual(grouped, [...CREATE_POOL_KINDS].sort());
+  // Three or four goals in plain words, each leading somewhere, each with words for its kinds.
+  assert.ok(POOL_GOALS.length >= 3 && POOL_GOALS.length <= 4);
+  for (const g of POOL_GOALS) {
+    assert.ok(g.label && g.hint, g.goal);
+    assert.ok(kindsForGoal(g.goal).length >= 1, g.goal);
+  }
+  for (const c of POOL_KIND_GOALS) {
+    assert.ok(KIND_WORDS[c.kind], c.kind);
+    assert.ok(KIND_WORDS[c.kind].hint, c.kind);
+  }
+  // The usual kind comes first; goals with one kind skip the kind step.
+  assert.deepEqual(kindsForGoal('safe'), ['zfs', 'btrfs', 'mdadm', 'snapraid']);
+  assert.deepEqual(kindsForGoal('space'), ['lvm']);
+  assert.deepEqual(kindsForGoal('join'), ['mergerfs']);
 });
