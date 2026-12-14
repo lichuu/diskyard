@@ -187,6 +187,9 @@ func (m *MockHost) runMockStep(ctx context.Context, ref opRef, step domain.Stora
 		// activation ended in a working view.
 		m.mu.Unlock()
 		return fmt.Errorf("the demo machine mounts nothing, so the view at %s cannot be verified", step.File)
+	case "checkempty", "verifybind":
+		m.mu.Unlock()
+		return fmt.Errorf("the demo machine holds no files and mounts nothing, so %s cannot be checked", step.File)
 	}
 	var key, what string
 	var blocking bool

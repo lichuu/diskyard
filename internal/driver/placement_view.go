@@ -44,6 +44,11 @@ type placementBranch struct {
 	Tier    string
 	Reserve int64
 	Mount   string
+	// NoCreate tags the branch NC: mergerfs leaves it out of every create
+	// policy, so no new file or folder lands there, while the files already
+	// on it can still be read, changed and removed (man mergerfs, "branch
+	// mode"). A draining rule's departing tier is NC.
+	NoCreate bool
 }
 
 // placementView is the complete mount: what to write in /etc/fstab, what to
@@ -54,6 +59,44 @@ type placementView struct {
 	Branches   []placementBranch
 	BranchSpec string // fstab "file system" field: the branches, in order
 	Options    []string
+	// perBranchFloors is set when the tiers want different free-space floors,
+	// which only the per-branch form "dir=MODE,bytes" can say.
+	perBranchFloors bool
+}
+
+// branchSpec writes the branches in order the way fstab and the control file
+// take them: with a mode and floor each when the floors differ per tier,
+// otherwise as plain directories, an NC branch tagged as such.
+func (v placementView) branchSpec() string {
+	spec := make([]string, len(v.Branches))
+	for i, b := range v.Branches {
+		mode := "RW"
+		if b.NoCreate {
+			mode = "NC"
+		}
+		switch {
+		case v.perBranchFloors:
+			spec[i] = fmt.Sprintf("%s=%s,%d", b.Dir, mode, b.Reserve)
+		case b.NoCreate:
+			spec[i] = b.Dir + "=NC"
+		default:
+			spec[i] = b.Dir
+		}
+	}
+	return strings.Join(spec, ":")
+}
+
+// branchModes is what the view's control file must report for it: every
+// branch in order with its mode, "dir=RW" or "dir=NC".
+func (v placementView) branchModes() []string {
+	out := make([]string, len(v.Branches))
+	for i, b := range v.Branches {
+		out[i] = b.Dir + "=RW"
+		if b.NoCreate {
+			out[i] = b.Dir + "=NC"
+		}
+	}
+	return out
 }
 
 // fstabLine is the /etc/fstab line that mounts the view at boot, in the same
@@ -109,13 +152,7 @@ func placementViewFor(rule domain.PlacementRule, ruleID, mergerfsVersion, mountT
 	// different one per tier is only what a per-branch floor can express.
 	floors := placementFloors(v.Branches)
 	perBranch := len(floors) > 1
-	spec := make([]string, len(v.Branches))
-	for i, b := range v.Branches {
-		spec[i] = b.Dir
-		if perBranch {
-			spec[i] = fmt.Sprintf("%s=RW,%d", b.Dir, b.Reserve)
-		}
-	}
+	v.perBranchFloors = perBranch
 	opts := []string{"allow_other", "category.create=ff"}
 	if perBranch {
 		ver, known := parseMergerFSVersion(mergerfsVersion)
@@ -137,7 +174,7 @@ func placementViewFor(rule domain.PlacementRule, ruleID, mergerfsVersion, mountT
 	for _, mp := range placementMountUnits(v.Branches) {
 		opts = append(opts, "x-systemd.requires-mounts-for="+mp)
 	}
-	v.BranchSpec = strings.Join(spec, ":")
+	v.BranchSpec = v.branchSpec()
 	v.Options = opts
 	return v, nil
 }

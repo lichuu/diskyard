@@ -27,6 +27,9 @@ func init() {
 // linuxStorageEnv reads the real machine for storage planning.
 type linuxStorageEnv struct {
 	ctx context.Context
+	// stateDir is the agent's private state directory, where placement
+	// handoff journals live; "" when the agent keeps none.
+	stateDir string
 }
 
 func (e linuxStorageEnv) Disk(path string) (blockDev, error) {
@@ -451,6 +454,10 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 		return removeEmptyDir(step.File)
 	case "verifyview":
 		return verifyPlacementView(step)
+	case "checkempty":
+		return checkPlacementEmpty(step.File)
+	case "verifybind":
+		return verifyPlacementBind(step.File, step.Text)
 	case "await":
 		return awaitStorage(ctx, step, logOut)
 	case "result":

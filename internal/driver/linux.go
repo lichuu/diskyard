@@ -627,8 +627,8 @@ func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpReque
 		if err := req.Validate(); err != nil {
 			return domain.StoragePlan{}, err
 		}
-		if req.Action != "preview" && req.Action != "activate" {
-			return domain.StoragePlan{}, fmt.Errorf("%s is not available yet", req.Action)
+		if err := placementPlannable(req.Action); err != nil {
+			return domain.StoragePlan{}, err
 		}
 		if req.Action == "preview" {
 			procs, _ := filepath.Glob("/proc/[0-9]*/fd")
@@ -643,9 +643,10 @@ func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpReque
 			}
 			return previewPlan(v), nil
 		}
-		// Activation reads the machine again in the plan builder below.
+		// Activation, drain and detach read the machine again in the plan
+		// builder below.
 	}
-	return h.plans.make(linuxStorageEnv{ctx: ctx}, req)
+	return h.plans.make(h.storageEnv(ctx), req)
 }
 
 // PruneRecycleBin removes files that have been inside <sharePath>/.recycle

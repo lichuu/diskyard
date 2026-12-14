@@ -57,6 +57,7 @@ func placementRuleErr(err error) error {
 }
 
 func (s *Server) registerPlacementRuleOps(api huma.API) {
+	s.registerPlacementStateOps(api)
 	huma.Register(api, huma.Operation{
 		OperationID: "listPlacementRules",
 		Method:      http.MethodGet,

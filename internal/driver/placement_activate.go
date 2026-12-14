@@ -246,18 +246,30 @@ func verifyPlacementView(step domain.StorageStep) error {
 	if err := placementViewMountProblem(string(mi), step.File, step.Text); err != nil {
 		return err
 	}
-	got, err := mergerfsBranches(step.File)
+	got, err := mergerfsBranchEntries(step.File)
 	return placementViewBranchesProblem(step.File, strings.Split(step.NewText, ":"), got, err)
 }
 
 // placementViewBranchesProblem compares the branches a view reported with the
 // ones the plan built it from: same directories, same order, nothing else.
+// A wanted "dir=MODE" also needs the branch in that mode; a plain directory
+// is compared by directory only. got may carry modes and floors as the
+// control file prints them ("/mnt/a=RW,1234").
 func placementViewBranchesProblem(clientPath string, want, got []string, readErr error) error {
 	if readErr != nil {
 		return fmt.Errorf("the view at %s does not answer through its control file, so it is not serving: %w", clientPath, readErr)
 	}
-	if !slices.Equal(got, want) {
-		return fmt.Errorf("the view at %s shows branches %s; the plan built it from %s", clientPath, strings.Join(got, ", "), strings.Join(want, ", "))
+	seen := make([]string, len(got))
+	for i, g := range got {
+		dir, rest, _ := strings.Cut(g, "=")
+		mode, _, _ := strings.Cut(rest, ",")
+		seen[i] = dir
+		if i < len(want) && strings.Contains(want[i], "=") {
+			seen[i] = dir + "=" + orNone(mode, "RW")
+		}
+	}
+	if !slices.Equal(seen, want) {
+		return fmt.Errorf("the view at %s shows branches %s; the plan built it from %s", clientPath, strings.Join(seen, ", "), strings.Join(want, ", "))
 	}
 	return nil
 }
@@ -316,6 +328,9 @@ type PlacementActivationRecord struct {
 	ID    string
 	State string
 	Rule  domain.PlacementRule
+	// KeepTier is the tier a draining rule keeps; PlacementViewFindings
+	// expects the other tier's branches to take no new files.
+	KeepTier string
 }
 
 // PlacementActivationFindings compares saved rules against the mount table
