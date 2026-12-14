@@ -578,6 +578,11 @@ func (s *Server) sessionInfoFor(ctx context.Context, p auth.Principal) domain.Se
 		Version:       s.Version,
 	}
 	if cfg.OIDC != nil && cfg.OIDC.Enabled {
+		// Single sign-on that can make someone admin is a way in already, so
+		// the first-run screen and its local account are not needed.
+		if cfg.OIDC.HasAdminRule() {
+			info.SetupRequired = false
+		}
 		info.OIDCEnabled = true
 		info.OIDCName = cfg.OIDC.Name
 		info.PasswordDisabled = cfg.OIDC.DisablePassword

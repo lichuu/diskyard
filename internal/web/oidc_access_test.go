@@ -180,3 +180,41 @@ func TestEnablingOIDCWithoutAnyoneInChargeIsRefused(t *testing.T) {
 		t.Fatalf("viewer rule with a local admin still able to sign in: %d, want 200", code)
 	}
 }
+
+// With no local admin, the first-run screen shows only while nothing else
+// can make someone admin: a single sign-on admin rule is a way in already.
+func TestFirstRunSetupIsNotAskedWhenSingleSignOnGrantsAdmin(t *testing.T) {
+	setupRequired := func(srv *web.Server) bool {
+		rec := doJSON(srv.Handler(), http.MethodGet, "/api/v1/session", nil, nil, "")
+		var out domain.SessionInfo
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.SetupRequired
+	}
+	save := func(srv *web.Server, oc *domain.OIDCConfig) {
+		cfg, err := srv.Store.GetConfig(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.OIDC = oc
+		if err := srv.Store.SaveConfig(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv, _ := newTestServer(t, false)
+	if !setupRequired(srv) {
+		t.Fatal("a new server without single sign-on must ask for first-run setup")
+	}
+	oc := &domain.OIDCConfig{Enabled: true, Name: "Test IdP", Issuer: "https://idp.example", ClientID: "c",
+		RedirectURL: "https://nas.example/api/v1/auth/oidc/callback", ViewerGroups: []string{"family"}}
+	save(srv, oc)
+	if !setupRequired(srv) {
+		t.Fatal("single sign-on without an admin rule leaves nobody in charge: setup must still be asked")
+	}
+	oc.AdminGroups = []string{"admin"}
+	save(srv, oc)
+	if setupRequired(srv) {
+		t.Fatal("single sign-on with an admin rule is a way in: setup must not be asked")
+	}
+}
