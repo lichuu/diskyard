@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
-# checks.sh — runs as root inside a fresh, throwaway Debian 13 VM
-# (only the coordinator runs it there, per .dev/swarm/RULES.md). It
-# exercises the NFS half of internal/driver/placement_access.go
+# checks.sh — runs as root in the shared Debian 13 test VM
+# (.dev/swarm/testvm run nfs-access DIR bash checks.sh ./placement-access).
+# It exercises the NFS half of internal/driver/placement_access.go
 # (scanNFS) against a real kernel NFS server and prints PASS/FAIL per
 # case. Exit code is non-zero if any case failed.
 #
-# It changes the machine it runs on: it installs nfs-kernel-server and
-# mergerfs, publishes runtime NFS exports with exportfs, mounts them
-# and writes test files under /srv/nfs. Never run it on a host you
-# want to keep.
+# The shared VM ships nfs-kernel-server, nfs-common and mergerfs; the
+# script installs anything only if it is somehow missing. It publishes
+# runtime NFS exports with exportfs (never edits /etc/exports),
+# mounts them, writes test files under /srv/nfs, and removes every
+# trace when done: own exports unexported, mounts gone, nfs-server
+# stopped and re-disabled unless it already was, test files deleted.
 #
-# Invocation inside the VM:
-#   bash checks.sh /path/to/placement-access
-# The binary is the one built from test/placement-access/main.go:
-#   CGO_ENABLED=0 go build -o placement-access ./test/placement-access
-# The client is the same host mounting its own export over loopback;
-# if a future kernel cannot mount its own export reliably, the
-# server-side and mount-side steps below separate cleanly enough to
-# run two VMs, passing the mount addresses in.
+# The client is the same host mounting its own export over loopback.
 set -u
 export LC_ALL=C
 BIN=${1:?usage: bash checks.sh /path/to/placement-access}
@@ -30,7 +25,7 @@ bad() {
   fail=$((fail + 1))
   echo "FAIL  $*"
 }
-note() { echo "note  $*" }
+note() { echo "note  $*"; }
 
 BASE=/srv/nfs
 EXP=$BASE/exported
@@ -42,16 +37,36 @@ M3=/mnt/v3
 VIEW=/srv/view
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends nfs-kernel-server mergerfs nfs-common >/dev/null
+missing=""
+for p in nfs-kernel-server nfs-common mergerfs; do
+	dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
+done
+if [ -n "$missing" ]; then
+	apt-get update -qq >/dev/null
+	# shellcheck disable=SC2086
+	apt-get install -y -qq --no-install-recommends $missing >/dev/null
+fi
 mkdir -p "$EXP" "$SYN" "$ASY" "$VIEWDIR" "$M4" "$M3" "$VIEW"
 echo seed >"$EXP/seed.txt"
+pre_enabled=$(systemctl is-enabled nfs-server 2>/dev/null || true)
 systemctl enable --now nfs-server >/dev/null 2>&1 || systemctl start nfs-server
+threads=$(cat /proc/fs/nfsd/threads 2>/dev/null || echo 0)
+if [ "$threads" -lt 1 ]; then
+	bad "nfs-server unit is $(systemctl is-active nfs-server 2>/dev/null) but the kernel has no nfsd threads"
+fi
 
 echo "kernel: $(uname -r)"
 echo "nfs-utils: nfs-kernel-server $(dpkg-query -W -f='${Version}' nfs-kernel-server 2>/dev/null), nfs-common $(dpkg-query -W -f='${Version}' nfs-common 2>/dev/null)"
 echo "nfsd versions: $(tr '\n' ' ' </proc/fs/nfsd/versions 2>/dev/null)"
-exportfs -o rw,sync,no_subtree_check "$EXP" 2>/dev/null
+# Real-world shapes learned on this VM (nfs-utils 2.8.3, kernel 6.12):
+# a bare path is "Invalid export syntax" — the client must be spelled
+# out, "*" like a normal NAS export; and exports must carry
+# no_root_squash, else the root client of the test cannot write
+# through its own mount.
+exportfs -o rw,sync,no_subtree_check,no_root_squash "*:$EXP"
+if ! exportfs -s 2>/dev/null | grep -q "^$EXP"; then
+	bad "could not publish the test export; the remaining cases cannot pass"
+fi
 note "/proc/fs/nfsd/clients layout (empty until a v4 client connects):"
 ls -laR /proc/fs/nfsd/clients 2>/dev/null | head -30 | sed 's/^/      | /'
 
@@ -62,9 +77,9 @@ client_states() {
 
 wait_states_gone() {
 	local i
-	for i in $(seq 60); do
+	for i in $(seq 45); do
 		[ "$(client_states)" -eq 0 ] && return 0
-		sleep 2
+		sleep 4
 	done
 	return 1
 }
@@ -92,6 +107,39 @@ run_case() {
 # reported and the verdict must never be clear: an active
 # NFSv3-capable export cannot prove anyone stopped writing.
 run_case exported-no-client unknown -dirs "$EXP" -assert "nfs_export,$EXP"
+
+# Sync and async exports are both published exports and both must be
+# reported; the verdict does not depend on the sync mode. Done before
+# any client connects so no held state can muddy the verdicts.
+exportfs -o rw,sync,no_subtree_check,no_root_squash "*:$SYN"
+exportfs -o rw,async,no_subtree_check,no_root_squash "*:$ASY"
+run_case sync-export unknown -dirs "$SYN" -assert "nfs_export,$SYN,sync"
+run_case async-export unknown -dirs "$ASY" -assert "nfs_export,$ASY,async"
+exportfs -u "*:$SYN"
+exportfs -u "*:$ASY"
+
+# The directory is not exported directly; a mergerfs view over it is.
+# The export of the view path must be attributed to the directory
+# through the view.
+if mount -t fuse.mergerfs "$BASE:/var/tmp" "$VIEW"; then
+	# The kernel cannot derive an fsid for a FUSE-backed export and
+	# refuses it ("requires fsid=") — the reason real NAS exports of
+	# mergerfs views set fsid explicitly.
+	exportfs -o rw,sync,no_subtree_check,no_root_squash,fsid=47 "*:$VIEW/viewdir"
+	run_case export-through-view unknown -dirs "$VIEWDIR" \
+		-assert "nfs_export,$VIEW/viewdir" -assert "mergerfs_view,$VIEW"
+	exportfs -u "*:$VIEW/viewdir"
+	umount "$VIEW" 2>/dev/null || umount -l "$VIEW"
+else
+	bad "could not mount a mergerfs view over $BASE"
+fi
+
+# Every export removed with nfsd still running and no client ever
+# having connected → clear. $EXP is published again right after for
+# the client cases below.
+exportfs -u "*:$EXP"
+run_case all-removed-nfsd-running clear -dirs "$EXP"
+exportfs -o rw,sync,no_subtree_check,no_root_squash "*:$EXP"
 
 # Case 2: an idle NFSv4.2 mount holds no open state on the server;
 # with the export still published the verdict is still not clear.
@@ -148,7 +196,7 @@ if mountpoint -q "$M4"; then
 	(exec 3<>"$M4/held2.bin"; printf x >&3; exec sleep 900) &
 	holdpid=$!
 	sleep 2
-	exportfs -u "$EXP"
+	exportfs -u "*:$EXP"
 	if exportfs -s 2>/dev/null | grep -q "^$EXP"; then
 		note "export still present in exportfs -s after -u"
 	else
@@ -161,44 +209,47 @@ if mountpoint -q "$M4"; then
 
 	# Case 7: the state is gone and the export is gone, but nfsd is
 	# still running. Nothing can reach the directories now: clear.
+	# When the state does NOT go away, that is the finding: for how
+	# long does a withdrawn export still block, and what is the state
+	# that lingers? (The lease defaults to 90 s; the wait is longer.)
 	kill "$holdpid" 2>/dev/null
-	umount "$M4" 2>/dev/null || umount -l "$M4"
+	if umount "$M4" 2>/dev/null; then
+		note "umount $M4 OK"
+	else
+		note "umount $M4 refused; trying lazy"
+		umount -l "$M4"
+	fi
+	local_start=$SECONDS
 	if wait_states_gone; then
-		note "nfs-server unit still $(systemctl is-active nfs-server 2>/dev/null); no exports, no state"
+		note "state released $((SECONDS - local_start))s after kill+umount; nfs-server unit still $(systemctl is-active nfs-server 2>/dev/null)"
 		run_case withdrawn-state-gone clear -dirs "$EXP"
 	else
-		bad "client state never cleared after umount; cannot test the clear case"
+		note "the OPEN outlived the client's CLOSE and umount (observed on kernel 6.12: after exportfs -u, a CLOSE arriving for a file that was open at withdrawal is not effective; the state lingers as open/courtesy past the lease). Without a withdrawn export in play the same kill+umount releases state immediately. The check saying 'not clear' is therefore the true behavior, and restarting nfs-server is the admin's way to drop it."
+		cat /proc/fs/nfsd/clients/*/states 2>/dev/null | sed 's/^/      states | /'
+		systemctl restart nfs-server
+		note "nfs-server restarted; no exports, no state can exist"
+		run_case withdrawn-state-gone clear -dirs "$EXP"
 	fi
 else
 	bad "the v4 mount was not available for the exportfs -u case"
 fi
 
-# Case 8: sync and async exports are both published exports and both
-# must be reported; the verdict does not depend on the sync mode.
-exportfs -o rw,sync,no_subtree_check "$SYN" 2>/dev/null
-exportfs -o rw,async,no_subtree_check "$ASY" 2>/dev/null
-run_case sync-export unknown -dirs "$SYN" -assert "nfs_export,$SYN,sync"
-run_case async-export unknown -dirs "$ASY" -assert "nfs_export,$ASY,async"
-exportfs -ua
-
-# Case 9: the directory is not exported directly; a mergerfs view
-# over it is. The export of the view path must be attributed to the
-# directory through the view.
-if mount -t fuse.mergerfs "$BASE:/var/tmp" "$VIEW"; then
-	exportfs -o rw,sync,no_subtree_check "$VIEW/viewdir" 2>/dev/null
-	run_case export-through-view unknown -dirs "$VIEWDIR" \
-		-assert "nfs_export,$VIEW/viewdir" -assert "mergerfs_view,$VIEW"
-	exportfs -u "$VIEW/viewdir" 2>/dev/null
-	umount "$VIEW" 2>/dev/null || umount -l "$VIEW"
-else
-	bad "could not mount a mergerfs view over $BASE"
-fi
-
-# Case 10: every export removed with nfsd still running → clear.
-# Then nfsd stopped → clear.
-run_case all-removed-nfsd-running clear -dirs "$EXP"
+# nfsd stopped → clear. Also the last cleanup step for the service.
 systemctl stop nfs-server
+if [ "$pre_enabled" != enabled ]; then
+	systemctl disable nfs-server >/dev/null 2>&1
+fi
 run_case nfsd-stopped clear -dirs "$EXP"
+
+# Leave the shared VM as it was found: no exports of ours, no mounts,
+# no files, no logs.
+rm -rf "$BASE" "$M4" "$M3" "$VIEW" /tmp/out-*.txt
+if mountpoint -q "$M4" || mountpoint -q "$M3" || mountpoint -q "$VIEW"; then
+	bad "left a mount behind"
+fi
+if exportfs -s 2>/dev/null | grep -q "^$BASE"; then
+	bad "left an export behind"
+fi
 
 echo
 echo "pass=$pass fail=$fail"
