@@ -118,13 +118,19 @@ func (s *placementScan) walk(ctx context.Context, fd int, rel string, branch *do
 			}
 			path := filepath.Join(rel, name)
 			var st unix.Statx_t
-			if err := unix.Statx(fd, name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &st); err != nil {
+			if err := unix.Statx(fd, name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID|unix.STATX_SUBVOL, &st); err != nil {
 				s.incomplete("unreadable", path)
 				continue
 			}
 			e := placementEntry{mode: st.Mode, size: int64(st.Size), tier: branch.Tier}
 			typ := st.Mode & unix.S_IFMT
 			switch {
+			case st.Mask&unix.STATX_SUBVOL != 0 && root.Subvol != 0 && st.Subvol != root.Subvol:
+				// Crossing into another Btrfs subvolume or snapshot. Btrfs
+				// reports each subvolume with its own device and subvolume
+				// id; an unmounted snapshot inside a shared folder is a
+				// snapshot object, not a directory to move files through.
+				e.skip = "snapshot"
 			case st.Mnt_id != root.Mnt_id || st.Dev_major != root.Dev_major || st.Dev_minor != root.Dev_minor:
 				e.skip = "nested_mount"
 			case typ == unix.S_IFLNK:
@@ -236,7 +242,7 @@ func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementP
 			}
 			id, free, err := probe(path, fd)
 			var root unix.Statx_t
-			if err != nil || id == "" || unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &root) != nil || root.Mnt_id == 0 {
+			if err != nil || id == "" || unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID|unix.STATX_SUBVOL, &root) != nil || root.Mnt_id == 0 {
 				unix.Close(fd)
 				s.incomplete("unverified_mount", path)
 				continue
