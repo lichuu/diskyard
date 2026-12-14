@@ -28,6 +28,15 @@ async function mockRulesAndJob(page, rules) {
       ? route.fulfill({ contentType: 'application/json', body: JSON.stringify({ rules, budgets: [] }) })
       : route.continue(),
   );
+  // The demo share on /srv/media gets an NFS export, so that folder asks
+  // about stopping it and /srv/photos does not.
+  await page.route('**/api/v1/shares', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const s of body.shares ?? []) if (s.path === '/srv/media') s.nfs = { ...(s.nfs ?? {}), enabled: true };
+    return route.fulfill({ response: res, body: JSON.stringify(body) });
+  });
   await page.route('**/api/v1/jobs', async (route) => {
     const req = route.request();
     if (req.method() === 'POST') {
@@ -85,15 +94,24 @@ for (const width of [390, 1366]) {
     await form.locator('summary', { hasText: 'Every finished file' }).click();
     await hours.fill('48');
     await expect(form.locator('summary')).toContainText(['Only files unchanged for 48 hours']);
+
+    // Closing the folder is one tick that says what it costs; a folder
+    // without an NFS export asks nothing about NFS.
+    const close = form.getByRole('checkbox', { name: /^Close the folder while files move/ });
+    await expect(close).not.toBeChecked();
+    await expect(form.getByText('People are disconnected for a few minutes. Without this, files only move when nobody is using the folder.')).toBeVisible();
+    await close.check();
+    await expect(form.getByRole('checkbox', { name: 'Also stop its NFS export meanwhile' })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
     await form.getByRole('button', { name: 'Create job' }).click();
     await expect(form).toHaveCount(0);
-    expect(sent.created).toMatchObject({ kind: 'placement.move', name: 'Move Finished Files', schedule: '0 2 * * *', spec: { ruleId: 'pl_photos', minAgeHours: 48 } });
+    expect(sent.created).toMatchObject({ kind: 'placement.move', name: 'Move Finished Files', schedule: '0 2 * * *' });
+    expect(sent.created.spec).toEqual({ ruleId: 'pl_photos', minAgeHours: 48, closeFolder: true });
 
-    // The card names the folder and where its files go, under Upkeep.
+    // The card names the folder, where its files go and how, under Upkeep.
     const card = page.getByRole('region', { name: 'Upkeep', exact: true }).locator('li[data-job="job-move-test"]');
-    await expect(card).toContainText('Moves finished files in /srv/photos to slow storage');
+    await expect(card).toContainText('Moves finished files in /srv/photos to slow storage, closing the folder while it works');
 
     // Edit shows the same picker; a cleared age is left out of the spec.
     await card.locator('summary', { hasText: 'More' }).click();
@@ -103,11 +121,25 @@ for (const width of [390, 1366]) {
     await expect(edit.getByLabel('Only move files unchanged for (hours)')).toHaveValue('48');
     await edit.getByRole('radio', { name: /^\/srv\/media/ }).check();
     await edit.getByLabel('Only move files unchanged for (hours)').fill('0');
+    // /srv/media has an NFS export, so the second tick shows.
+    await expect(edit.getByRole('checkbox', { name: /^Close the folder while files move/ })).toBeChecked();
+    await edit.getByRole('checkbox', { name: 'Also stop its NFS export meanwhile' }).check();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await edit.getByRole('button', { name: 'Save changes' }).click();
     await expect.poll(() => sent.updated).not.toBeNull();
+    expect(sent.updated.spec).toEqual({ ruleId: 'pl_media', closeFolder: true, stopNfsV3: true });
+    await expect(card).toContainText('Moves finished files in /srv/media to slow storage, closing the folder while it works');
+
+    // Without the tick, the card says the files move only when nobody uses the folder.
+    sent.updated = null;
+    await card.locator('summary', { hasText: 'More' }).click();
+    await card.getByRole('button', { name: 'Edit', exact: true }).click();
+    await edit.getByRole('checkbox', { name: /^Close the folder while files move/ }).uncheck();
+    await expect(edit.getByRole('checkbox', { name: 'Also stop its NFS export meanwhile' })).toHaveCount(0);
+    await edit.getByRole('button', { name: 'Save changes' }).click();
+    await expect.poll(() => sent.updated).not.toBeNull();
     expect(sent.updated.spec).toEqual({ ruleId: 'pl_media' });
-    await expect(card).toContainText('Moves finished files in /srv/media to slow storage');
+    await expect(card).toContainText('Moves finished files in /srv/media to slow storage when nobody is using it');
     expect(errors).toEqual([]);
   });
 }

@@ -107,6 +107,8 @@ export interface JobEditorState {
   // placement.move
   placementRuleId: string;
   placementMinAgeHours: number;
+  placementCloseFolder: boolean;
+  placementStopNfsV3: boolean;
 
   // Repository storage credentials (key -> newly typed value; blank keeps stored)
   repoCredValues: Record<string, string>;
@@ -363,6 +365,8 @@ export function jobToEditorState(
 
     placementRuleId: specStr(spec, 'ruleId'),
     placementMinAgeHours: specNum(spec, 'minAgeHours', 0),
+    placementCloseFolder: specBool(spec, 'closeFolder', false),
+    placementStopNfsV3: specBool(spec, 'stopNfsV3', false),
 
     repoCredValues: {},
     repoCredClear: {},
@@ -694,6 +698,17 @@ export function buildJobUpdatePayload(
     spec.ruleId = ruleId;
     if (hours > 0) spec.minAgeHours = hours;
     else delete spec.minAgeHours;
+    // The server records who consented and when; the edit sends only the
+    // choice.
+    delete spec.consentBy;
+    delete spec.consentAt;
+    if (state.placementCloseFolder) {
+      spec.closeFolder = true;
+      spec.stopNfsV3 = state.placementStopNfsV3;
+    } else {
+      delete spec.closeFolder;
+      delete spec.stopNfsV3;
+    }
   } else if (kind === 'maint.snapraid.sync') {
     // Preserve any hidden fields in spec as-is.
   }

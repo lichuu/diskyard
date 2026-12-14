@@ -3,7 +3,7 @@
   import { api, apiErr } from '../lib/client';
   import { clearDirty, trackDirty } from '../lib/dirty.svelte';
   import { sshHostError, type ResticRepoSuggestion } from '../lib/helpers';
-  import { SCHEDULE_CHOICES, scheduleChoice, scheduleFor, type FolderRuleLike } from '../lib/protection';
+  import { SCHEDULE_CHOICES, moveFolderHasNfs, scheduleChoice, scheduleFor, type FolderRuleLike } from '../lib/protection';
   import FolderRulePicker from './FolderRulePicker.svelte';
   import {
     buildJobUpdatePayload,
@@ -424,6 +424,16 @@
         <label class="field narrow">Only move files unchanged for (hours)
           <input type="number" bind:value={draft.placementMinAgeHours} min="0" max="87600" step="1" />
         </label>
+        <label class="tick">
+          <input type="checkbox" bind:checked={draft.placementCloseFolder} />
+          <span>Close the folder while files move<br /><span class="muted small">People are disconnected for a few minutes. Without this, files only move when nobody is using the folder.</span></span>
+        </label>
+        {#if draft.placementCloseFolder && moveFolderHasNfs(shares, folderRules, draft.placementRuleId)}
+          <label class="tick">
+            <input type="checkbox" bind:checked={draft.placementStopNfsV3} />
+            <span>Also stop its NFS export meanwhile</span>
+          </label>
+        {/if}
 
       {:else if draft.kind === 'maint.snapraid.sync'}
         <p class="muted small">

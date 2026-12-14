@@ -54,6 +54,18 @@ export function movableFolders<T extends FolderRuleLike>(rules: readonly T[]): T
   return rules.filter((r) => r.state !== 'draft' && r.rule?.secondary && (r.rule?.direction ?? 'off') !== 'off');
 }
 
+/** Whether a folder rule's folder has an NFS export at or under it: the
+ * shares a scheduled move withdraws while it closes the folder. */
+export function moveFolderHasNfs(
+  shares: readonly { path: string; nfs?: { enabled?: boolean } | null }[],
+  folders: readonly FolderRuleLike[],
+  ruleId: string,
+): boolean {
+  const clientPath = folders.find((f) => f.id === ruleId)?.rule?.clientPath;
+  if (!clientPath) return false;
+  return shares.some((s) => (s.path === clientPath || s.path.startsWith(clientPath + '/')) && !!s.nfs?.enabled);
+}
+
 /** Where a folder's finished files go, in the person's words. */
 export function moveWords(direction: string | undefined): string {
   if (direction === 'to_secondary') return 'to slow storage';
@@ -202,7 +214,8 @@ export function jobWhat(
     case 'placement.move': {
       const rule = folders.find((f) => f.id === str(spec, 'ruleId'))?.rule;
       const where = moveWords(rule?.direction);
-      return `Moves finished files in ${rule?.clientPath || 'a folder'}${where ? ` ${where}` : ''}`;
+      const how = spec.closeFolder === true ? ', closing the folder while it works' : ' when nobody is using it';
+      return `Moves finished files in ${rule?.clientPath || 'a folder'}${where ? ` ${where}` : ''}${how}`;
     }
     default:
       return kind;
