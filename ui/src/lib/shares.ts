@@ -14,6 +14,8 @@ export type CreateFolderRequest = components['schemas']['CreateFolderRequest'];
 export type ImportableShare = components['schemas']['ImportableShare'];
 export type ImportSharesRequest = components['schemas']['ImportSharesRequest'];
 export type ImportSharesResult = components['schemas']['ImportSharesResult'];
+export type UnraidUser = components['schemas']['UnraidUser'];
+export type ImportUnraidResult = components['schemas']['ImportUnraidResult'];
 export type PermissionWarning = components['schemas']['PermissionWarning'];
 export type ShareHistoryEntry = components['schemas']['ShareHistoryEntry'];
 
@@ -309,6 +311,24 @@ export function formatImportResultNotices(res: ImportSharesResult): {
       ? `Imported: ${imported.join(', ')}`
       : 'No shares were imported.';
   return { message, warnings };
+}
+
+// formatUnraidResultNotices adds the share users an Unraid import created or
+// could not create to the hand-written import's notices.
+export function formatUnraidResultNotices(res: ImportUnraidResult): {
+  message: string;
+  warnings: string[];
+} {
+  const out = formatImportResultNotices(res);
+  if (res.created && res.created.length > 0) {
+    out.warnings.push(`Created users: ${res.created.join(', ')}`);
+  }
+  if (res.needsPassword && res.needsPassword.length > 0) {
+    out.warnings.push(
+      `Needs a password: ${res.needsPassword.join(', ')} — set one with: diskyard user add NAME`,
+    );
+  }
+  return out;
 }
 
 // --- Folder & POSIX ACL helpers ---

@@ -9,6 +9,7 @@ import {
   defaultNewFolderPath,
   formatImportConfirmation,
   formatImportResultNotices,
+  formatUnraidResultNotices,
   hasShareRestrictions,
   isShareImportable,
   shareToEditorState,
@@ -163,6 +164,21 @@ test('import helpers filter unsupported shares, show warnings/restrictions befor
   assert.equal(notices.warnings.length, 3);
   assert.match(notices.warnings[1], /^Skipped: broken:/);
   assert.match(notices.warnings[2], /\/etc\/samba\/smb\.conf, \/etc\/exports$/);
+});
+
+test('Unraid import notices report the users created and those needing a password', () => {
+  const notices = formatUnraidResultNotices({
+    imported: ['films', 'papers'],
+    warnings: ['papers: Unraid kept new files on fast storage first'],
+    skipped: ['archive: its folder does not exist yet'],
+    created: ['ann', 'sam'],
+    needsPassword: ['kim'],
+  });
+  assert.equal(notices.message, 'Imported: films, papers');
+  assert.equal(notices.warnings.length, 4);
+  assert.match(notices.warnings[1], /^Skipped: archive:/);
+  assert.match(notices.warnings[2], /^Created users: ann, sam$/);
+  assert.match(notices.warnings[3], /^Needs a password: kim — set one with: diskyard user add NAME$/);
 });
 
 test('folder helpers use configured roots, avoid false owner/group updates, and respect aclSupport', () => {

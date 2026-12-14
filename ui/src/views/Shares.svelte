@@ -11,6 +11,7 @@
     defaultNewFolderPath,
     formatImportConfirmation,
     formatImportResultNotices,
+    formatUnraidResultNotices,
     hasShareRestrictions,
     isShareAccessUserScoped,
     isShareImportable,
@@ -27,6 +28,7 @@
     type Share,
     type ShareHistoryEntry,
     type ShareUser,
+    type UnraidUser,
     ACCESS_CHOICES,
     MODE_CHOICES,
     accessPill,
@@ -91,6 +93,13 @@
   let importable = $state<ImportableShare[]>([]);
   let showImport = $state(false);
   let importing = $state(false);
+  let importSource = $state<'files' | 'unraid'>('files');
+  let unraidDir = $state('');
+  let unraidRoot = $state('/mnt/user');
+  let unraidUsers = $state<UnraidUser[]>([]);
+  let unraidNotes = $state<string[]>([]);
+  let pickingUnraidFolder = $state(false);
+  let loadingUnraid = $state(false);
   let smbText = $state('');
   let nfsText = $state('');
   let msg = $state('');
@@ -237,6 +246,11 @@
   async function openImport() {
     if (isReadOnly) return;
     err = '';
+    importSource = 'files';
+    unraidDir = '';
+    unraidRoot = '/mnt/user';
+    unraidUsers = [];
+    unraidNotes = [];
     const res = await api.GET('/api/v1/shares/import/preview');
     if (res.error) {
       err = apiErr(res.error);
@@ -246,6 +260,82 @@
       importAccepted = {};
       showImport = true;
     }
+  }
+
+  // The import panel reads either hand-written Samba/NFS files or an Unraid
+  // config folder; switching sources reloads that source's preview.
+  async function setImportSource(src: 'files' | 'unraid') {
+    if (isReadOnly || importSource === src) return;
+    importSource = src;
+    importAccepted = {};
+    err = '';
+    if (src === 'files') {
+      const res = await api.GET('/api/v1/shares/import/preview');
+      if (res.error) {
+        err = apiErr(res.error);
+        toast.err(err);
+      } else {
+        importable = res.data.importable ?? [];
+        unraidUsers = [];
+        unraidNotes = [];
+      }
+    } else {
+      importable = [];
+      unraidUsers = [];
+      unraidNotes = [];
+    }
+  }
+
+  async function loadUnraidShares() {
+    if (isReadOnly || loadingUnraid || !unraidDir.trim()) return;
+    err = '';
+    loadingUnraid = true;
+    try {
+      const res = await api.POST('/api/v1/shares/import/unraid/preview', {
+        body: { dir: unraidDir.trim(), root: unraidRoot.trim() || undefined },
+      });
+      if (res.error) {
+        err = apiErr(res.error);
+        toast.err(err);
+        return;
+      }
+      importable = res.data.importable ?? [];
+      unraidUsers = res.data.users ?? [];
+      unraidNotes = res.data.notes ?? [];
+      importAccepted = {};
+    } finally {
+      loadingUnraid = false;
+    }
+  }
+
+  // Posts the selected shares for the current source; null when the request
+  // failed, with err and the toast already set.
+  async function postImport(ready: ImportableShare[]): Promise<{ message: string; warnings: string[] } | null> {
+    if (importSource === 'unraid') {
+      const dir = unraidDir.trim();
+      const res = await api.POST('/api/v1/shares/import/unraid', {
+        body: {
+          ...buildImportRequest(ready),
+          dir,
+          root: unraidRoot.trim() || undefined,
+          // The config folder's own smbpasswd keeps the users' passwords.
+          passwordsFile: `${dir.replace(/\/+$/, '')}/smbpasswd`,
+        },
+      });
+      if (res.error) {
+        err = apiErr(res.error);
+        toast.err(err);
+        return null;
+      }
+      return formatUnraidResultNotices(res.data);
+    }
+    const res = await api.POST('/api/v1/shares/import', { body: buildImportRequest(ready) });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+      return null;
+    }
+    return formatImportResultNotices(res.data);
   }
 
   async function doImport(selected: ImportableShare[]) {
@@ -260,21 +350,14 @@
     warnings = [];
     importing = true;
     try {
-      const res = await api.POST('/api/v1/shares/import', {
-        body: buildImportRequest(ready),
-      });
-      if (res.error) {
-        err = apiErr(res.error);
-        toast.err(err);
-      } else {
-        const notices = formatImportResultNotices(res.data);
-        msg = notices.message;
-        warnings = notices.warnings;
-        toast.ok(msg);
-        if (warnings.length > 0) toast.warn(warnings[0]);
-        showImport = false;
-        await loadAll();
-      }
+      const notices = await postImport(ready);
+      if (!notices) return;
+      msg = notices.message;
+      warnings = notices.warnings;
+      toast.ok(msg);
+      if (warnings.length > 0) toast.warn(warnings[0]);
+      showImport = false;
+      await loadAll();
     } finally {
       importing = false;
     }
@@ -863,7 +946,7 @@
       {/if}
       <MoreMenu
         actions={[
-          { id: 'import', label: 'Import existing shares', hint: 'Bring in shares set up by hand' },
+          { id: 'import', label: 'Import existing shares', hint: 'Bring in shares set up by hand or by Unraid' },
           { id: 'refresh', label: 'Refresh', hint: 'Load the latest from the server' },
         ]}
         onPick={(id) => (id === 'import' ? openImport() : loadAll(false))}
@@ -906,8 +989,36 @@
             <button class="btn sm" type="button" onclick={() => (showImport = false)}>Close</button>
           </div>
         </div>
+        <div class="row" role="group" aria-label="Import source">
+          <button class="btn sm {importSource === 'files' ? 'primary' : ''}" type="button" onclick={() => setImportSource('files')}>Set up by hand</button>
+          <button class="btn sm {importSource === 'unraid' ? 'primary' : ''}" type="button" onclick={() => setImportSource('unraid')}>Unraid config folder</button>
+        </div>
+        {#if importSource === 'unraid'}
+          <div class="lead">
+            <div class="with-browse">
+              <label class="field">Unraid config folder<input type="text" bind:value={unraidDir} placeholder="/boot/config" autocomplete="off" spellcheck="false" /></label>
+              <button type="button" class="btn" aria-expanded={pickingUnraidFolder} onclick={() => (pickingUnraidFolder = !pickingUnraidFolder)}>Browse</button>
+            </div>
+            <label class="field">Imported folders live under<input type="text" bind:value={unraidRoot} placeholder="/mnt/user" autocomplete="off" spellcheck="false" /></label>
+          </div>
+          {#if pickingUnraidFolder}
+            <FolderPicker
+              roots={folderRoots}
+              currentPath={unraidDir}
+              onSelect={(p) => { unraidDir = p; pickingUnraidFolder = false; }}
+              onClose={() => (pickingUnraidFolder = false)}
+            />
+          {/if}
+          <div class="row">
+            <button class="btn primary sm" type="button" disabled={loadingUnraid || !unraidDir.trim()} onclick={loadUnraidShares}>{loadingUnraid ? 'Loading…' : 'Load shares'}</button>
+          </div>
+          {#each unraidNotes as n}<div class="notice">{n}</div>{/each}
+          {#if unraidUsers.length > 0}
+            <p class="muted small">Share users: {unraidUsers.map((u) => u.exists ? `${u.name} (already a diskyard user)` : u.hasPassword ? `${u.name} (password kept)` : `${u.name} (needs a password)`).join(', ')}</p>
+          {/if}
+        {/if}
         {#if importable.length === 0}
-          <p class="muted">No shares set up outside Diskyard.</p>
+          <p class="muted">{importSource === 'unraid' ? 'Name the config folder, then load its shares.' : 'No shares set up outside Diskyard.'}</p>
         {:else}
           <ul class="cards-grid">
             {#each importable as imp (imp.share.name)}
