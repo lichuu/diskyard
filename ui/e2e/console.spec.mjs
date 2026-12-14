@@ -31,7 +31,7 @@ for (const width of [375, 1440]) {
       }
     }
     if (width === 375) await page.getByRole('button', { name: 'Menu', exact: true }).click();
-    await page.getByText('Sign out', { exact: true }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).or(page.getByRole('menuitem', { name: 'Sign out', exact: true })).filter({ visible: true }).click();
     await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
     await page.reload();
     await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();

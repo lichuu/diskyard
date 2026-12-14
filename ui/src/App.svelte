@@ -32,16 +32,38 @@
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import Toasts from './components/Toasts.svelte';
   import Notifications from './components/Notifications.svelte';
-  import { refreshNotices } from './lib/notices.svelte';
+  import { notices, refreshNotices } from './lib/notices.svelte';
+  import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import HardDrive from '@lucide/svelte/icons/hard-drive';
+  import ShieldCheck from '@lucide/svelte/icons/shield-check';
+  import Settings from '@lucide/svelte/icons/settings';
+  import Search from '@lucide/svelte/icons/search';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import PanelLeft from '@lucide/svelte/icons/panel-left';
   import Palette, { type PaletteAction } from './components/Palette.svelte';
 
-  const nav: { id: Section; label: string }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'shares', label: 'Shares' },
-    { id: 'storage', label: 'Storage' },
-    { id: 'protection', label: 'Protection' },
-    { id: 'system', label: 'System' },
-  ];
+  const nav = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'shares', label: 'Shares', icon: FolderOpen },
+    { id: 'storage', label: 'Storage', icon: HardDrive },
+    { id: 'protection', label: 'Protection', icon: ShieldCheck },
+    { id: 'system', label: 'System', icon: Settings },
+  ] satisfies { id: Section; label: string; icon: typeof Settings }[];
+
+  // The sidebar can shrink to its icons; the choice is kept on this device.
+  let collapsed = $state(localStorage.getItem('diskyard.sidebar') === 'collapsed');
+  function toggleSidebar() {
+    collapsed = !collapsed;
+    localStorage.setItem('diskyard.sidebar', collapsed ? 'collapsed' : 'open');
+  }
+  // On a phone the nav bar is the only bar, so the bell sits in it.
+  const phone = window.matchMedia('(max-width: 780px)');
+  let narrow = $state(phone.matches);
+  phone.addEventListener('change', (e) => (narrow = e.matches));
+  const serverTone = $derived(
+    notices.items.some((i) => i.tone === 'broken') ? 'broken' : notices.items.length > 0 ? 'hold' : 'on',
+  );
 
   let session = $state<SessionLike | null>(null);
   let route = $state<AppRoute>({ section: 'overview', tab: null });
@@ -536,26 +558,28 @@
   </div>
   <Toasts />
 {:else}
-  <div class="shell">
+  <div class="shell" class:collapsed>
     <aside class="sidebar">
       <div class="brand">
-        <span class="brand-name"><img src="/favicon.svg" alt="" width="22" height="22" />diskyard</span>
-        <Notifications />
+        <img src="/favicon.svg" alt="" width="24" height="24" />
+        <span class="brand-name">diskyard</span>
       </div>
-      <button
-        type="button"
-        class="palette-trigger"
-        onclick={() => (paletteOpen = true)}
-        title="Open command palette"
-      >
-        <span>Jump to…</span>
-        <kbd class="kbd">⌘K</kbd>
-      </button>
+      <div class="server" title={notices.host}>
+        <span class="server-dot {serverTone}" aria-hidden="true"></span>
+        <span>{notices.host || 'This server'}</span>
+      </div>
       {#each nav as item}
-        <button class="nav-btn {section === item.id ? 'active' : ''}" onclick={() => void navigateTo(item.id)}>
-          {item.label}
+        <button
+          class="nav-btn {section === item.id ? 'active' : ''}"
+          aria-current={section === item.id ? 'page' : undefined}
+          title={collapsed ? item.label : undefined}
+          onclick={() => void navigateTo(item.id)}
+        >
+          <item.icon size={16} strokeWidth={1.75} aria-hidden="true" />
+          <span class="nav-label">{item.label}</span>
         </button>
       {/each}
+      {#if narrow}<Notifications />{/if}
       <button
         type="button"
         class="nav-btn menu-btn {menuOpen ? 'active' : ''}"
@@ -571,12 +595,23 @@
         </svg>
       </button>
       <div class="sidebar-foot">
-        <div>
+        <span class="foot-who" title="Signed in as {session.actor}">
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
-          Signed in as <strong>{session.actor}</strong>
-          {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">viewer</span>{/if}
-        </div>
-        <div><button class="btn sm" onclick={signOut}>Sign out</button></div>
+          {session.actor}{#if isReadOnlySession(session)} <span class="badge">viewer</span>{/if}
+        </span>
+        <button type="button" class="icon-btn" aria-label="Sign out" title="Sign out" onclick={signOut}>
+          <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          aria-label={collapsed ? 'Show the sidebar' : 'Shrink the sidebar'}
+          aria-pressed={collapsed}
+          title={collapsed ? 'Show the sidebar' : 'Shrink the sidebar'}
+          onclick={toggleSidebar}
+        >
+          <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
       </div>
     </aside>
 
@@ -593,6 +628,15 @@
     {/if}
 
     <main class="main">
+      <div class="topbar">
+        <button type="button" class="palette-trigger" onclick={() => (paletteOpen = true)} title="Open command palette">
+          <Search size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>Jump to…</span>
+          <kbd class="kbd">⌘K</kbd>
+        </button>
+        <div class="topbar-space"></div>
+        {#if !narrow}<Notifications />{/if}
+      </div>
       {#if section === 'overview'}
         <Overview {liveTick} readOnly={isReadOnlySession(session)} />
       {:else if section === 'shares'}

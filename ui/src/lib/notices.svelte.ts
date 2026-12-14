@@ -3,7 +3,7 @@ import { api } from './client';
 import { thingsToLookAt, type LookItem } from './overview';
 import { getRecoveryReadiness } from './recovery';
 
-export const notices = $state<{ items: LookItem[]; open: boolean }>({ items: [], open: false });
+export const notices = $state<{ items: LookItem[]; open: boolean; host: string }>({ items: [], open: false, host: '' });
 
 let loadedAt = 0;
 
@@ -19,6 +19,7 @@ export async function refreshNotices(force = false): Promise<void> {
   const res = await Promise.all([api.GET('/api/v1/status'), getRecoveryReadiness()]).catch(() => null);
   const st = res?.[0].data;
   if (!st) return;
+  notices.host = st.host.hostname;
   setNotices(
     thingsToLookAt({
       inSync: st.host.inSync,

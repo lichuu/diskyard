@@ -184,10 +184,7 @@
 </script>
 
 <div class="page-head head">
-  <div>
-    <h1>Overview</h1>
-    {#if data}<p class="lede">{data.host.hostname}</p>{/if}
-  </div>
+  <h1>Overview</h1>
   <button class="btn sm" onclick={() => load(false)}>Refresh</button>
 </div>
 
@@ -196,7 +193,7 @@
 {/if}
 
 {#if data}
-  <section class="card status {status.tone}" role="status" aria-label="Server status">
+  <section class="status {status.tone}" role="status" aria-label="Server status">
     <div class="status-line">
       <span class="status-dot" aria-hidden="true"></span>
       <span class="status-text">{status.text}</span>
@@ -222,7 +219,7 @@
     {/if}
   </section>
 {:else if !error}
-  <section class="card status" role="status" aria-label="Server status">
+  <section class="status" role="status" aria-label="Server status">
     <div class="status-line"><span class="status-text muted">Checking the server…</span></div>
   </section>
 {/if}
@@ -246,7 +243,7 @@
           {@const pts = metrics.series?.[ch.key]}
           {@const poly = svgPoints(pts)}
           {#if ch.key !== 'storage_used_pct' || (pts?.length ?? 0) > 0}
-            <div class="card tile">
+            <div class="tile">
               <div class="between" style="margin-bottom: 6px;">
                 <span class="muted small">{ch.label}</span>
                 <strong>{latestMetricVal(pts, ch.unit)}</strong>
@@ -266,7 +263,7 @@
   </section>
 
   <div class="cols">
-    <section class="card stack" aria-labelledby="ov-space">
+    <section class="block" aria-labelledby="ov-space">
       <h2 id="ov-space">Space</h2>
       {#if pools === null}
         <p class="muted flat">Checking the disks…</p>
@@ -312,7 +309,7 @@
       {/if}
     </section>
 
-    <section class="card stack" aria-labelledby="ov-protection">
+    <section class="block" aria-labelledby="ov-protection">
       <h2 id="ov-protection">Protection</h2>
       {#if !readinessChecked}
         <p class="muted flat">Checking protection…</p>
@@ -340,7 +337,7 @@
       {/if}
     </section>
 
-    <section class="card stack" aria-labelledby="ov-connected">
+    <section class="block" aria-labelledby="ov-connected">
       <h2 id="ov-connected">Connected now</h2>
       {#each unknownClients as u}
         <div class="notice warn-note">Could not list {u.protocol.toUpperCase()} connections. {u.error}</div>
@@ -385,39 +382,40 @@
 {/if}
 
 <style>
-  .head { margin-bottom: 16px; align-items: center; }
+  .head { margin-bottom: 14px; align-items: center; }
   .head h1 { margin: 0; }
   .flat { margin: 0; }
-  h2 { margin: 0; font-size: 16px; }
+  h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
 
   /* The one line that answers "is everything OK?". */
-  .status { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; padding-block: 12px; }
-  .status-line { display: flex; align-items: center; gap: 12px; }
-  .status-dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--ok); }
-  .status-text { font-size: 18px; font-weight: 700; line-height: 1.2; flex: 1 1 auto; }
-  .status.on { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
-  .status.on .status-text { color: var(--ok); }
+  .status { display: flex; flex-direction: column; gap: 12px; margin-bottom: 26px; }
+  .status-line { display: flex; align-items: center; gap: 11px; }
+  .status-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
+  .status-text { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
   .status.hold .status-dot { background: var(--warn); }
   .status.broken .status-dot { background: var(--bad); }
-
-  .drift { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); border-left: 3px solid var(--warn); background: var(--surface-2); }
+  .drift { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); }
   .look-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 
-  .activity { display: grid; gap: 10px; margin-bottom: 16px; }
-  .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
-  .tile { padding: 12px 14px; }
-  .cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); margin-bottom: 16px; align-items: start; }
-  .parts { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; border-left: 2px solid var(--border); display: grid; gap: 6px; }
-  .lines .parts li { display: grid; grid-template-columns: minmax(56px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 10px; padding: 0; border: 0; font-size: 13px; }
-  .meter.thin { height: 4px; }
+  .activity { display: grid; gap: 12px; margin-bottom: 30px; }
+  .tiles { display: grid; gap: 14px 28px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+  .tile { padding-top: 10px; border-top: 1px solid var(--border); }
+  .tile strong { font-weight: 600; }
+
+  .cols { display: grid; gap: 30px 44px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); align-items: start; }
+  .block { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding-top: 12px; border-top: 1px solid var(--border); }
   .lines { list-style: none; margin: 0; padding: 0; display: grid; }
   .lines li { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--border); min-width: 0; }
   .lines li:first-child { border-top: 0; padding-top: 0; }
   .lines li:last-child { padding-bottom: 0; }
+  .lines strong { font-weight: 550; }
   .line-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
-  .lines li.pool { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .lines li.pool { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .parts { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; border-left: 1px solid var(--border); display: grid; gap: 6px; }
+  .lines .parts li { display: grid; grid-template-columns: minmax(56px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 10px; padding: 0; border: 0; font-size: 13px; }
+  .meter.thin { height: 4px; }
   .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
-  .about { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+  .about { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
   .about a { color: inherit; }
   .about a:hover { color: var(--text); }
   .svc { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--ok); }
