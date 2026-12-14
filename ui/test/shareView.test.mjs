@@ -41,7 +41,7 @@ test('setting one person leaves the others as written', () => {
 });
 
 test('named people and extras read as short words', () => {
-  assert.equal(namedPeopleLine({ alice: 'rw', bob: 'ro' }), 'alice can change · bob can read');
+  assert.equal(namedPeopleLine({ alice: 'rw', bob: 'ro' }), 'alice can change, bob can read');
   assert.equal(namedPeopleLine(undefined), '');
   const smb = { enabled: true, recycleBin: true, recycleRetentionDays: 30, timeMachine: false, windowsAcls: true, previousVersions: false, audit: true };
   assert.deepEqual(shareExtras({ smb }), ['Recycle bin, 30 days', 'Windows permissions', 'Audit log']);
@@ -60,7 +60,7 @@ test('closed sections summarise what is set', () => {
   assert.equal(nfsSummary(true, [{ host: '192.0.2.0/24', readOnly: true }]), 'On for 192.0.2.0/24 (read only)');
   assert.equal(
     nfsSummary(true, [{ host: 'pc', readOnly: false, anonUid: 99 }], '7'),
-    'On for pc (read and write) · 2 kept settings',
+    'On for pc (read and write), 2 kept settings',
   );
 });
 
@@ -73,7 +73,7 @@ test('advanced summary never hides a kept limit', () => {
   );
   assert.equal(
     advancedSummary({ ...plain, browseable: false, audit: true, comment: 'x', quotaGb: 0 }, []),
-    'Hidden · Audit log · Size limit removed',
+    'Hidden, Audit log, Size limit removed',
   );
   assert.equal(advancedSummary({ ...plain, smbEnabled: false, audit: true }, []), 'Windows and Mac sharing off');
   assert.equal(advancedSummary({ ...plain, access: 'private', usersText: 'alice:full' }, []), 'Hand-written access');

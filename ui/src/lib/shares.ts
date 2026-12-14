@@ -463,11 +463,11 @@ export function setPersonAccess(usersText: string, name: string, perm: string): 
   return pairs.map(([n, p]) => `${n}:${p}`).join(', ');
 }
 
-/** "alice can change · bob can read" for the names on a share. */
+/** "alice can change, bob can read" for the names on a share. */
 export function namedPeopleLine(users: Record<string, string> | null | undefined): string {
   return Object.entries(users ?? {})
     .map(([n, p]) => `${n} ${p === 'rw' ? 'can change' : p === 'ro' ? 'can read' : `(${p})`}`)
-    .join(' · ');
+    .join(', ');
 }
 
 interface ShareLike {
@@ -520,7 +520,7 @@ export function nfsSummary(on: boolean, clients: readonly NfsClientLike[], fsid?
   const parts = [who.length ? `On for ${who.join(', ')}` : 'On, no computers allowed yet'];
   const kept = clients.filter((c) => c.anonUid !== undefined || c.anonGid !== undefined).length + (fsid ? 1 : 0);
   if (kept > 0) parts.push(`${kept} kept setting${kept === 1 ? '' : 's'}`);
-  return parts.join(' · ');
+  return parts.join(', ');
 }
 
 export interface AdvancedState {
@@ -559,7 +559,7 @@ export function advancedSummary(s: AdvancedState, kept: readonly string[]): stri
     const known = Object.values(parseUsersText(s.usersText)).filter((p) => p !== 'rw' && p !== 'ro').length;
     if (known > 0) parts.push('Hand-written access');
   }
-  return parts.length ? parts.join(' · ') : 'Nothing changed';
+  return parts.length ? parts.join(', ') : 'Nothing changed';
 }
 
 // --- Folder permissions in plain words ---

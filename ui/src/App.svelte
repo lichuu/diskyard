@@ -515,7 +515,7 @@
       {:else}
         <div class="notice" style="margin: 0;">
           No Samba share user is linked to <code>{memberAccount?.email || session.actor}</code> yet.
-          Ask your administrator to link your SSO email in <strong>Shares → Share Users</strong>.
+          Ask your administrator to link your SSO email in <strong>Shares, Share users</strong>.
         </div>
         <div>
           <button class="btn sm" type="button" onclick={loadMemberAccount} disabled={memberLoading}>Check Again</button>

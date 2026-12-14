@@ -1243,7 +1243,7 @@
               {#if sh.nfs.enabled}
                 <span>{nfsSummary(true, sh.nfs.clients ?? []).replace(/^On for/, 'NFS for').replace(/^On,/, 'NFS:')}</span>
               {/if}
-              {#if extras.length > 0}<span>{extras.join(' · ')}</span>{/if}
+              {#if extras.length > 0}<span>{extras.join(', ')}</span>{/if}
             </div>
 
             <div class="card-acts">
@@ -1391,7 +1391,7 @@
           </div>
 
           <details class="reveal">
-            <summary>Exact permissions · mode {permsTarget.mode}{extraCount > 0 ? ` · ${extraCount} extra entr${extraCount === 1 ? 'y' : 'ies'}` : ''}</summary>
+            <summary>Exact permissions, mode {permsTarget.mode}{extraCount > 0 ? `, ${extraCount} extra entr${extraCount === 1 ? 'y' : 'ies'}` : ''}</summary>
             <div class="stack">
               <div class="grid-2">
                 <label class="field">Mode (octal)<input type="text" bind:value={permsTarget.mode} spellcheck="false" /></label>
@@ -1407,7 +1407,7 @@
                   {#if (permsTarget.acl ?? []).length === 0}<span class="muted small">None</span>{/if}
                   {#each permsTarget.acl ?? [] as entry, idx (idx)}
                     <div class="row acl-row">
-                      <span>{entry.name} <span class="muted small">{entry.kind} · {aclPermWords(entry.perm)}</span></span>
+                      <span>{entry.name} <span class="muted small">{entry.kind}, {aclPermWords(entry.perm)}</span></span>
                       {#if !isReadOnly}<button class="btn sm" type="button" aria-label={`Remove ${entry.kind} ${entry.name}`} onclick={() => removeAclRow(idx)}>Remove</button>{/if}
                     </div>
                   {/each}
@@ -1425,7 +1425,7 @@
                   {#if (permsTarget.defaultAcl ?? []).length === 0}<span class="muted small">None</span>{/if}
                   {#each permsTarget.defaultAcl ?? [] as entry, idx (idx)}
                     <div class="row acl-row">
-                      <span>{entry.name} <span class="muted small">{entry.kind} · {aclPermWords(entry.perm)}</span></span>
+                      <span>{entry.name} <span class="muted small">{entry.kind}, {aclPermWords(entry.perm)}</span></span>
                       {#if !isReadOnly}<button class="btn sm" type="button" aria-label={`Remove new-file ${entry.kind} ${entry.name}`} onclick={() => removeDefaultAclRow(idx)}>Remove</button>{/if}
                     </div>
                   {/each}
@@ -1502,7 +1502,7 @@
               <span class="card-title path">{f.path}</span>
               {#if f.hasAcls}<span class="pills"><span class="badge">Extra entries</span></span>{/if}
             </div>
-            <p class="muted small line">{modeWords(f.mode)} · owner {f.owner}, group {f.group}</p>
+            <p class="muted small line">{modeWords(f.mode)}, owner {f.owner}, group {f.group}</p>
             <div class="card-acts">
               <button class="btn primary" type="button" onclick={() => openPerms(f.path)}>Permissions</button>
               <button class="btn" type="button" onclick={() => browseFolders(f.path)}>Open</button>
@@ -1536,7 +1536,7 @@
           </div>
         </div>
         <details class="reveal">
-          <summary>Exact mode · {fMode}</summary>
+          <summary>Exact mode, {fMode}</summary>
           <label class="field">Mode (octal)<input type="text" bind:value={fMode} spellcheck="false" required /></label>
         </details>
         <div><button class="btn primary" type="submit">Create folder</button></div>

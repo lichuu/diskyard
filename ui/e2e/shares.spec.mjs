@@ -4,7 +4,7 @@ async function signIn(page) {
   await page.goto('/');
   await page.getByLabel('Password', { exact: true }).fill('dev-password');
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Recovery Readiness' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 }
 
 async function noOverflow(page, width, what) {
