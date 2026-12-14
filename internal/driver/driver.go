@@ -28,6 +28,17 @@ type Host interface {
 	SetUserPassword(ctx context.Context, name, password string) error
 	DeleteUser(ctx context.Context, name string) error
 
+	// Unraid config folder import (read-only inspection; applying is the
+	// store's).
+	// InspectUnraidShares reads an Unraid config folder and maps its shares
+	// and users; shares whose folder does not exist yet are unsupported.
+	InspectUnraidShares(ctx context.Context, dir, root string) (domain.UnraidImport, error)
+	// ImportUserHash gives a share user the password hash from an
+	// smbpasswd-format file, creating the Unix account when missing, so
+	// their password keeps working. found is false when the file holds no
+	// password for the user.
+	ImportUserHash(ctx context.Context, file, name string, uid int) (found bool, err error)
+
 	// Folders & POSIX ACLs (confined to cfg.ShareRoots, O_NOFOLLOW)
 	ListFolders(ctx context.Context, roots []string, path string) ([]domain.FolderEntry, error)
 	CreateFolder(ctx context.Context, roots []string, path, owner, group, mode string) error

@@ -258,6 +258,8 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 	mux.HandleFunc("POST /rpc/users/create", s.handleCreateUser)
 	mux.HandleFunc("POST /rpc/users/password", s.handleSetUserPassword)
 	mux.HandleFunc("POST /rpc/users/delete", s.handleDeleteUser)
+	mux.HandleFunc("POST /rpc/users/import-hash", s.handleImportUserHash)
+	mux.HandleFunc("POST /rpc/shares/unraid/inspect", s.handleInspectUnraid)
 	mux.HandleFunc("POST /rpc/folders/list", s.handleListFolders)
 	mux.HandleFunc("POST /rpc/folders/create", s.handleCreateFolder)
 	mux.HandleFunc("POST /rpc/folders/perms/get", s.handleGetFolderPerms)
@@ -364,6 +366,18 @@ type userReq struct {
 	Name     string `json:"name"`
 	Password string `json:"password,omitempty"`
 }
+type userHashReq struct {
+	File string `json:"file"`
+	Name string `json:"name"`
+	UID  int    `json:"uid"`
+}
+type userHashResp struct {
+	Found bool `json:"found"`
+}
+type unraidInspectReq struct {
+	Dir  string `json:"dir"`
+	Root string `json:"root,omitempty"`
+}
 type folderListReq struct {
 	Roots []string `json:"roots"`
 	Path  string   `json:"path"`
@@ -447,6 +461,24 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRPCResp(w, map[string]bool{"ok": true}, s.Host.DeleteUser(r.Context(), req.Name))
+}
+
+func (s *Server) handleImportUserHash(w http.ResponseWriter, r *http.Request) {
+	var req userHashReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	found, err := s.Host.ImportUserHash(r.Context(), req.File, req.Name, req.UID)
+	writeRPCResp(w, userHashResp{Found: found}, err)
+}
+
+func (s *Server) handleInspectUnraid(w http.ResponseWriter, r *http.Request) {
+	var req unraidInspectReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	imp, err := s.Host.InspectUnraidShares(r.Context(), req.Dir, req.Root)
+	writeRPCResp(w, imp, err)
 }
 
 func (s *Server) handleListFolders(w http.ResponseWriter, r *http.Request) {
