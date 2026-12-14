@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/unraid"
@@ -63,7 +64,9 @@ func (h *LinuxHost) ImportUserHash(ctx context.Context, file, name string, uid i
 		return false, fmt.Errorf("the password hash cannot be staged: %w", err)
 	}
 	defer os.Remove(f.Name())
-	if _, err := fmt.Fprintf(f, "%s:%d:%s:%s:%s:LCT-00000000:\n", name, actualUID, entry.LMHash, entry.NTHash, entry.Flags); err != nil {
+	// The last-change time is now: Samba reads a zero as "never set" and
+	// refuses the login with NT_STATUS_PASSWORD_MUST_CHANGE.
+	if _, err := f.WriteString(smbpasswdLine(name, actualUID, *entry, time.Now())); err != nil {
 		f.Close()
 		return false, fmt.Errorf("the password hash cannot be staged: %w", err)
 	}
@@ -75,6 +78,11 @@ func (h *LinuxHost) ImportUserHash(ctx context.Context, file, name string, uid i
 		return false, fmt.Errorf("pdbedit -i %s: %s %v", name, strings.TrimSpace(stderr), err)
 	}
 	return true, nil
+}
+
+// smbpasswdLine is the line pdbedit imports for one account.
+func smbpasswdLine(name string, uid int, entry unraid.SMBPasswdEntry, changed time.Time) string {
+	return fmt.Sprintf("%s:%d:%s:%s:%s:LCT-%08X:\n", name, uid, entry.LMHash, entry.NTHash, entry.Flags, changed.Unix())
 }
 
 // inspectUnraidShares is the shared body of the mock and Linux hosts.
