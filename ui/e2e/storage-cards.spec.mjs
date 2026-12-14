@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-// The Disks & Pools and Network folders tabs: one card per pool, disk and
-// network folder, one main button each, the rest in More.
+// The Disks & Pools and Remote mounts tabs: one card per pool, disk and
+// remote mount, one main button each, the rest in More.
 
 async function signIn(page) {
   await page.goto('/');
@@ -124,7 +124,7 @@ for (const width of [390, 1366]) {
     expect(errors).toEqual([]);
   });
 
-  test(`network folders are cards at ${width}px`, async ({ page }) => {
+  test(`remote mounts are cards at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     let mounts = [];
     const posts = [];
@@ -145,12 +145,12 @@ for (const width of [390, 1366]) {
     });
     await signIn(page);
     await openStorage(page, width);
-    await page.getByRole('tab', { name: /^Network folders/ }).click();
-    const empty = page.locator('.card.empty', { hasText: 'No network folders yet' });
+    await page.getByRole('tab', { name: /^Remote mounts/ }).click();
+    const empty = page.locator('.card.empty', { hasText: 'No remote mounts yet' });
     await expect(empty).toBeVisible();
-    await empty.getByRole('button', { name: 'Add network folder' }).click();
+    await empty.getByRole('button', { name: 'Add remote mount' }).click();
 
-    const form = page.locator('form', { hasText: 'Add a network folder' });
+    const form = page.locator('form', { hasText: 'Add a remote mount' });
     await expect(form.getByRole('radio', { name: /^NFS/ })).toBeChecked();
     await expect(form.getByLabel('Password')).toHaveCount(0);
     await form.getByRole('radio', { name: /^SMB/ }).check();
@@ -159,7 +159,7 @@ for (const width of [390, 1366]) {
     await form.getByLabel('Name', { exact: true }).fill('nas2');
     await form.getByLabel('User name (optional)').fill('guest');
     await form.getByLabel('Password').fill('not-a-real-password');
-    await noOverflow(page, width, 'network folder form');
+    await noOverflow(page, width, 'remote mount form');
     await form.getByRole('button', { name: 'Connect', exact: true }).click();
     await expect.poll(() => posts.length).toBe(1);
     expect(posts[0]).toMatchObject({
@@ -171,12 +171,12 @@ for (const width of [390, 1366]) {
     await expect(card.locator('.badge.state')).toHaveText('Not connected');
     await expect(card).toContainText('host unreachable');
     await expect(card.locator('.card-acts > .btn')).toHaveText(['Remove']);
-    await noOverflow(page, width, 'network folder card');
+    await noOverflow(page, width, 'remote mount card');
     await card.getByRole('button', { name: 'Remove', exact: true }).click();
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toContainText('Files on the other machine stay.');
     await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect.poll(() => deletes).toEqual(['rm1']);
-    await expect(page.locator('.card.empty', { hasText: 'No network folders yet' })).toBeVisible();
+    await expect(page.locator('.card.empty', { hasText: 'No remote mounts yet' })).toBeVisible();
   });
 }

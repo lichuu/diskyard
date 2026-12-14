@@ -763,7 +763,7 @@
   async function deleteRemoteMount(m: RemoteMount) {
     if (!m.id || isReadOnly || remoteDeletingId) return;
     const ok = await confirmAction({
-      title: `Remove the network folder "${m.name}"?`,
+      title: `Remove the remote mount "${m.name}"?`,
       message: `It stops showing at ${m.mountpoint}. Files on the other machine stay.`,
       confirmLabel: 'Remove',
       danger: false,
@@ -885,7 +885,7 @@
     class="subtab {subtab === 'remotes' ? 'active' : ''}"
     onclick={() => selectSubtab('remotes')}
   >
-    Network folders ({mounts.length})
+    Remote mounts ({mounts.length})
   </button>
 </div>
 
@@ -1463,18 +1463,18 @@
 {:else}
   <section class="stack" aria-labelledby="mounts-h">
     <div class="page-head">
-      <h2 id="mounts-h">Network folders</h2>
+      <h2 id="mounts-h">Remote mounts</h2>
       {#if !isReadOnly && mounts.length > 0}
-        <button class="btn primary" type="button" onclick={() => (mountFormOpen = true)}>Add network folder</button>
+        <button class="btn primary" type="button" onclick={() => (mountFormOpen = true)}>Add remote mount</button>
       {/if}
     </div>
 
     {#if mounts.length === 0}
       <div class="card empty">
-        <strong>No network folders yet</strong>
+        <strong>No remote mounts yet</strong>
         <span class="muted">Show a folder from another NAS or computer here.</span>
         {#if !isReadOnly && !mountFormOpen}
-          <button class="btn primary" type="button" onclick={() => (mountFormOpen = true)}>Add network folder</button>
+          <button class="btn primary" type="button" onclick={() => (mountFormOpen = true)}>Add remote mount</button>
         {/if}
       </div>
     {:else}
@@ -1515,7 +1515,7 @@
     {#if !isReadOnly && mountFormOpen}
       <form class="card stack panel" use:intoView onsubmit={addRemoteMount} use:trackDirty={{ id: 'storage-remote-mount', label: 'the remote mount' }}>
         <div class="between">
-          <h2>Add a network folder</h2>
+          <h2>Add a remote mount</h2>
           <button class="btn sm" type="button" onclick={() => (mountFormOpen = false)}>Close</button>
         </div>
         <div class="choices">
