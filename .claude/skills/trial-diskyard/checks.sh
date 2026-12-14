@@ -531,6 +531,41 @@ else
     EDIT2=$(jq -c --argjson r "$CURREV" '. + {revision: $r}' <<<"$RULE")
     check "editing the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "$1" "$B/api/v1/storage/folders/$2")" = 409' _ "$EDIT2" "$RULE_ID"
     check "deleting the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $KEY" "$B/api/v1/storage/folders/$1?revision=$2")" = 409' _ "$RULE_ID" "$CURREV"
+    # Moving finished files: the folder is closed for the run, nothing is
+    # killed, and every file reads the same afterwards.
+    rule_now() { api GET /api/v1/storage/folders | jq -r --arg id "$RULE_ID" ".rules[] | select(.id == \$id) | .$1"; }
+    branches_now() { getfattr -n user.mergerfs.branches --only-values "$CP/.mergerfs" 2>/dev/null | sed "s/=[^:]*//g"; }
+    export -f rule_now branches_now
+    NOCONSENT="{\"kind\":\"placement\",\"action\":\"move\",\"placement\":{\"ruleId\":\"$RULE_ID\",\"revision\":$CURREV}}"
+    MOVE="{\"kind\":\"placement\",\"action\":\"move\",\"placement\":{\"ruleId\":\"$RULE_ID\",\"revision\":$CURREV,\"disconnectClients\":true}}"
+    refuse "a move is not planned without consent to close the folder" api POST /api/v1/storage/plan "$NOCONSENT"
+    refuse "a move is refused while a process still holds a file open" plan "$MOVE"
+    check "the refused move changed nothing: view, files and rule as before" bash -c 'test "$(branches_now)" = "/mnt/dyfast/imports:/mnt/dyarchive/imports" && test -f "$PRIM/closed.bin" && test ! -e "$SEC/closed.bin" && test "$(rule_now state)" = active'
+    kill_holder
+    (cd "$CP" && sha256sum closed.bin open.bin new.txt hard.bin hard2.bin) > /tmp/dyplace.before
+    check "the move runs to ok once nothing is open" plan "$MOVE"
+    check "the finished files are on the secondary only" bash -c 'for f in closed.bin open.bin new.txt; do test -f "$SEC/$f" && test ! -e "$PRIM/$f" || exit 1; done'
+    check "the hard-linked file stayed where it was" bash -c 'test -f "$PRIM/hard.bin" && test -f "$PRIM/hard2.bin" && test ! -e "$SEC/hard.bin"'
+    check "every file reads the same through the folder" bash -c 'cd "$CP" && sha256sum -c --quiet /tmp/dyplace.before'
+    check "the folder is open again from exactly its branches" bash -c 'test "$(branches_now)" = "/mnt/dyfast/imports:/mnt/dyarchive/imports" && echo again > "$CP/after.txt"'
+    check "no recovery copy or staged file is left" bash -c 'test -z "$(find "$PRIM/.diskyard-placement" "$SEC/.diskyard-placement" -type f 2>/dev/null)"'
+    # Draining, then detaching: no file is ever hidden.
+    DRAIN="{\"kind\":\"placement\",\"action\":\"drain\",\"placement\":{\"ruleId\":\"$RULE_ID\",\"revision\":$CURREV,\"keepTier\":\"secondary\"}}"
+    check "the rule drains to the secondary" plan "$DRAIN"
+    sleep 6
+    check "the rule lists as draining" bash -c 'test "$(rule_now state)" = draining'
+    check "a new file now lands on the secondary" bash -c 'echo d > "$CP/drained.txt" && test -f "$SEC/drained.txt" && test ! -e "$PRIM/drained.txt"'
+    DREV=$(rule_now revision)
+    DETACH="{\"kind\":\"placement\",\"action\":\"detach\",\"placement\":{\"ruleId\":\"$RULE_ID\",\"revision\":$DREV}}"
+    refuse "detach is refused while the primary still holds files" api POST /api/v1/storage/plan "$DETACH"
+    check "the refusal names a file that would be hidden" bash -c 'api POST /api/v1/storage/plan "$0" 2>&1 | grep -q "hard.bin\|hard2.bin\|after.txt"' "$DETACH"
+    mv "$PRIM/hard.bin" "$SEC/hard.bin"; mv "$PRIM/hard2.bin" "$SEC/hard2.bin"; mv "$PRIM/after.txt" "$SEC/after.txt" 2>/dev/null; rmdir "$PRIM/emptydir" 2>/dev/null; mkdir -p "$SEC/emptydir"
+    check "detach runs to ok once the primary is empty" plan "$DETACH"
+    sleep 6
+    check "the rule is a draft again" bash -c 'test "$(rule_now state)" = draft'
+    check "the folder still shows every file, now straight from the secondary" bash -c 'test "$(findmnt -no FSTYPE "$CP")" != fuse.mergerfs && cd "$CP" && sha256sum -c --quiet /tmp/dyplace.before && test -f drained.txt'
+    check "the view is gone from /etc/fstab" bash -c '! grep -q "placement-$RULE_ID" /etc/fstab'
+    rm -f /tmp/dyplace.before
   else
     bad "the rule lists as active" "the server left it $STATE after a verified activation"
   fi

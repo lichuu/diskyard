@@ -33,6 +33,7 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -355,6 +356,19 @@ func (b *planBuilder) detachPlacement() error {
 	}
 
 	b.plan.Summary = fmt.Sprintf("Take the placement view off %s and serve it straight from %s", view.ClientPath, keep.Dir)
+	// The mover keeps an empty working folder on each branch between runs.
+	// With no view there is no mover: it goes, so the departing branches are
+	// truly empty and the folder that stays shows only the user's files. A
+	// working folder still holding a file was counted above and refused.
+	for _, br := range view.Branches {
+		area := filepath.Join(br.Dir, placementPrivateName)
+		if !b.env.Dir(area).Exists {
+			continue
+		}
+		for _, sub := range []string{placementStagingName, placementRecoveryName, ""} {
+			b.op(domain.StorageStep{Description: "Remove the mover's empty working folder from " + br.Dir, Op: "rmdir", File: filepath.Join(area, sub)})
+		}
+	}
 	b.op(stop)
 	for i, br := range view.Branches {
 		if i != stay {
@@ -530,6 +544,12 @@ func readPlacementContents(dir string) placementContents {
 				c.Problem = fmt.Sprintf("%s: %v", filepath.Join(dir, path), err)
 				return
 			}
+			if rel == "" && name == placementPrivateName && emptyPlacementArea(fd, name) {
+				// The mover's own working folder, holding nothing: not a
+				// file of the user's, and detach removes it.
+				c.Entries--
+				continue
+			}
 			switch {
 			case st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Dev == root.Dev:
 				folders = append(folders, path+"/")
@@ -614,4 +634,37 @@ func placementPlannable(action string) error {
 		return fmt.Errorf("%s changes no storage: it is saved on the folder rule, not planned", action)
 	}
 	return fmt.Errorf("%s is not available yet", action)
+}
+
+// emptyPlacementArea reports whether name under dirfd is the mover's working
+// folder with nothing in it: a directory holding at most its empty staging
+// and recovery folders. Anything else (a kept recovery copy, a staged file,
+// a folder of that name someone else made) is not empty and is counted.
+func emptyPlacementArea(dirfd int, name string) bool {
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	names, err := f.Readdirnames(-1)
+	if err != nil {
+		return false
+	}
+	for _, sub := range names {
+		if sub != placementStagingName && sub != placementRecoveryName {
+			return false
+		}
+		sfd, err := unix.Openat(fd, sub, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return false
+		}
+		sf := os.NewFile(uintptr(sfd), sub)
+		inside, err := sf.Readdirnames(1)
+		sf.Close()
+		if len(inside) > 0 || (err != nil && err != io.EOF) {
+			return false
+		}
+	}
+	return true
 }

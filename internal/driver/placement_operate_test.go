@@ -609,3 +609,32 @@ placement-r5 /srv/e fuse.mergerfs rw 0 0
 		t.Errorf("unanswering view: %v", got)
 	}
 }
+
+// The mover's empty working folder is not a file of the user's: a branch
+// holding only that is empty. One that still keeps a recovery copy is not.
+func TestReadPlacementContentsIgnoresTheEmptyWorkingFolder(t *testing.T) {
+	dir := t.TempDir()
+	area := filepath.Join(dir, placementPrivateName)
+	for _, sub := range []string{placementStagingName, placementRecoveryName} {
+		if err := os.MkdirAll(filepath.Join(area, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := readPlacementContents(dir); c.Problem != "" || c.Entries != 0 {
+		t.Fatalf("a branch with only the empty working folder: %+v", c)
+	}
+	if err := os.WriteFile(filepath.Join(area, placementRecoveryName, "op1"), []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := readPlacementContents(dir); c.Entries == 0 {
+		t.Fatalf("a kept recovery copy was not counted: %+v", c)
+	}
+	// A folder of that name with something else in it is not the mover's.
+	other := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(other, placementPrivateName, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if c := readPlacementContents(other); c.Entries == 0 {
+		t.Fatalf("a foreign folder of that name was ignored: %+v", c)
+	}
+}
