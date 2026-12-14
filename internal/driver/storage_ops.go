@@ -155,6 +155,7 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 		op: domain.StorageOperation{
 			ID: hex.EncodeToString(idb), Action: plan.Action, Kind: plan.Kind, Pool: plan.Pool, Summary: plan.Summary,
 			Devices: devs, Status: "running", StartedAt: s.stamp(), StepCount: len(plan.Steps), Steps: plan.Steps,
+			Placement: operationPlacement(req, plan),
 		},
 		req: req, plan: plan,
 	}
@@ -163,6 +164,21 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 	s.mu.Unlock()
 	s.launch(o, 0)
 	return s.view(o, false), nil
+}
+
+// operationPlacement records a placement activation on the operation: the
+// saved rule it activates, the revision the rule was read at, and the
+// approved storage under each branch directory. The web records the rule
+// active once the operation ends ok, from the record alone.
+func operationPlacement(req domain.StorageOpRequest, plan domain.StoragePlan) *domain.OperationPlacement {
+	if req.Placement == nil || req.Placement.RuleID == "" || plan.Action != "activate" {
+		return nil
+	}
+	return &domain.OperationPlacement{
+		RuleID:      req.Placement.RuleID,
+		Revision:    req.Placement.Revision,
+		Assignments: plan.ApprovedAssignments,
+	}
 }
 
 // launch runs the operation's steps from step from on.

@@ -19,6 +19,10 @@ type storageOpsResp struct {
 	Operations []domain.StorageOperation `json:"operations"`
 }
 
+type mountsResp struct {
+	Mounts string `json:"mounts"`
+}
+
 func (s *Server) registerStorageOpRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/storage/start", func(w http.ResponseWriter, r *http.Request) {
 		var req domain.ExecutePlanRequest
@@ -49,6 +53,10 @@ func (s *Server) registerStorageOpRPCs(mux *http.ServeMux) {
 		res, err := s.Host.StopStorageOperation(context.WithoutCancel(r.Context()), req.ID)
 		writeRPCResp(w, res, err)
 	})
+	mux.HandleFunc("POST /rpc/storage/mounts", func(w http.ResponseWriter, r *http.Request) {
+		res, err := s.Host.PlacementMountTable(r.Context())
+		writeRPCResp(w, mountsResp{Mounts: res}, err)
+	})
 }
 
 func (c *Client) StartStoragePlan(ctx context.Context, req domain.ExecutePlanRequest) (domain.StorageOperation, error) {
@@ -70,4 +78,12 @@ func (c *Client) GetStorageOperation(ctx context.Context, id string) (domain.Sto
 func (c *Client) StopStorageOperation(ctx context.Context, id string) (domain.StorageOperation, error) {
 	var out domain.StorageOperation
 	return out, c.call(ctx, "/rpc/storage/stop", storageOpIDReq{ID: id}, &out)
+}
+
+func (c *Client) PlacementMountTable(ctx context.Context) (string, error) {
+	var out mountsResp
+	if err := c.call(ctx, "/rpc/storage/mounts", nil, &out); err != nil {
+		return "", err
+	}
+	return out.Mounts, nil
 }

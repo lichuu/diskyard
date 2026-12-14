@@ -57,6 +57,10 @@ type Host interface {
 	// StopStorageOperation stops a running operation (and what its step set
 	// going, such as a scrub) and returns it as it ended.
 	StopStorageOperation(ctx context.Context, id string) (domain.StorageOperation, error)
+	// PlacementMountTable returns the machine's mount table, the text of
+	// /proc/mounts: what the placement findings compare saved rules against.
+	// The demo machine answers with what its pools mount.
+	PlacementMountTable(ctx context.Context) (string, error)
 
 	// Phase 2: Snapshots (ZFS & Btrfs)
 	ListSnapshots(ctx context.Context, shareName, sharePath string) ([]domain.Snapshot, error)
