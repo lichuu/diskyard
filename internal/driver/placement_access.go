@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +116,9 @@ type AccessObserver struct {
 	// Branches reads the branch directories of the mergerfs view mounted at
 	// a path. nil asks mergerfs itself.
 	Branches func(mountPoint string) ([]string, error)
+	// countOps, when set, receives how many filesystem calls placing
+	// handles took (see accessPlacer.ops).
+	countOps *int
 }
 
 // mergerfsBranches asks a mergerfs mount for its branches through its
@@ -170,19 +172,29 @@ func (o AccessObserver) CheckExclusiveAccess(ctx context.Context, dirs []string)
 		c.Items = []AccessItem{}
 	}
 	mounts, mountErr := parseAccessMounts(o.proc("self", "mountinfo"))
-	targets, err := collectAccessTargets(ctx, dirs)
+	targets, err := collectAccessTargets(dirs)
 	if err != nil {
 		return nil, err
 	}
 	for _, t := range targets {
-		t.maj, t.min = majorMinor(uint64(t.dev))
+		t.maj, t.min = majorMinor(t.dev)
 		t.root, t.base = dirWithinFilesystem(mounts, t.path)
+		if t.base != nil {
+			// The mount table numbers a filesystem by its superblock; a
+			// Btrfs subvolume's own stat number is not that one.
+			t.maj, t.min = t.base.maj, t.base.min
+		}
+	}
+	placer := newAccessPlacer(targets)
+	defer placer.close()
+	if o.countOps != nil {
+		defer func() { *o.countOps = placer.ops }()
 	}
 	views := o.scanMounts(ctx, r, mounts, mountErr, targets)
-	o.scanProcesses(ctx, r, targets)
-	o.scanBlock(r, targets)
+	o.scanProcesses(ctx, r, placer)
+	o.scanBlock(r, placer)
 	o.scanSamba(ctx, r, targets, views)
-	o.scanNFS(ctx, r, targets, views)
+	o.scanNFS(ctx, r, targets, views, placer.filesystemDevs())
 	for _, c := range r.categories() {
 		c.finish()
 	}
@@ -197,23 +209,18 @@ func (o AccessObserver) proc(parts ...string) string {
 	return filepath.Join(append([]string{o.ProcRoot}, parts...)...)
 }
 
-// accessTarget is one requested directory: everything under it that a
-// handle could point at, matched by device and inode rather than path,
-// because every namespace and alias shows the same file under a
-// different path. The subtree is walked once; a file created under the
-// directory after this scan is only caught when its recorded path (from
-// the holder's own namespace) resolves under the directory.
+// accessTarget is one requested directory. Handles are placed under it
+// by the kernel's own ancestry of the file (see accessPlacer), not by
+// reading the tree: nothing under the directory is listed or stat'd.
 type accessTarget struct {
 	path     string
 	root     string // path of the directory inside its own filesystem, "" when unknown
-	dev      uint64
-	maj, min uint32
-	inodes   map[fileKey]string
+	dev, ino uint64
+	maj, min uint32       // its filesystem's number in the mount table
 	base     *accessMount // the mount that presents the directory itself
-	walkErr  bool
 }
 
-func collectAccessTargets(ctx context.Context, dirs []string) ([]*accessTarget, error) {
+func collectAccessTargets(dirs []string) ([]*accessTarget, error) {
 	var targets []*accessTarget
 	for _, dir := range dirs {
 		var st unix.Stat_t
@@ -223,49 +230,14 @@ func collectAccessTargets(ctx context.Context, dirs []string) ([]*accessTarget, 
 		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 			return nil, fmt.Errorf("placement access check: %s is not a directory", dir)
 		}
-		t := &accessTarget{path: filepath.Clean(dir), dev: uint64(st.Dev), inodes: map[fileKey]string{}}
-		t.inodes[fileKey{t.dev, st.Ino}] = t.path
-		targets = append(targets, t)
-		err := filepath.WalkDir(t.path, func(p string, d fs.DirEntry, err error) error {
-			if cerr := ctx.Err(); cerr != nil {
-				return cerr
-			}
-			if err != nil {
-				t.walkErr = true
-				return nil
-			}
-			if p == t.path {
-				return nil
-			}
-			var st unix.Stat_t
-			if unix.Lstat(p, &st) != nil {
-				t.walkErr = true
-				return nil
-			}
-			t.inodes[fileKey{uint64(st.Dev), st.Ino}] = p
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
+		targets = append(targets, &accessTarget{path: filepath.Clean(dir), dev: uint64(st.Dev), ino: st.Ino})
 	}
 	return targets, nil
 }
 
-// matchTargets finds the requested directory whose subtree contains
-// dev:ino. known is the path seen during the scan.
-func matchTargets(targets []*accessTarget, dev, ino uint64) (*accessTarget, string) {
-	for _, t := range targets {
-		if p, ok := t.inodes[fileKey{dev, ino}]; ok {
-			return t, p
-		}
-	}
-	return nil, ""
-}
-
-// targetForPath is the fallback for handles whose inode left the scan
-// (created and deleted since): a path stated in this namespace still
-// says where it lives.
+// targetForPath is the fallback for a backing file the kernel still
+// names but that can no longer be stat'd: a path stated in this
+// namespace still says where it lives.
 func targetForPath(targets []*accessTarget, p string) *accessTarget {
 	for _, t := range targets {
 		if underPath(p, t.path) {
@@ -292,6 +264,7 @@ func majorMinor(dev uint64) (uint32, uint32) {
 }
 
 type accessMount struct {
+	id         uint64
 	maj, min   uint32
 	root       string
 	mountPoint string
@@ -317,7 +290,8 @@ func parseAccessMounts(path string) ([]accessMount, error) {
 		if !ok {
 			continue
 		}
-		out = append(out, accessMount{maj: maj, min: min, root: mountUnescape.Replace(f[3]), mountPoint: mountUnescape.Replace(f[4]), fstype: f[dash+1], source: f[dash+2]})
+		id, _ := strconv.ParseUint(f[0], 10, 64)
+		out = append(out, accessMount{id: id, maj: maj, min: min, root: mountUnescape.Replace(f[3]), mountPoint: mountUnescape.Replace(f[4]), fstype: f[dash+1], source: f[dash+2]})
 	}
 	return out, nil
 }
@@ -475,17 +449,16 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 	return views
 }
 
-// scanProcesses walks every process visible to root. Matches are by
-// device and inode so they hold through bind mounts and container
-// namespaces, and stopped processes are included: a SIGSTOP'd writer
-// still owns its handles.
-func (o AccessObserver) scanProcesses(ctx context.Context, r *AccessReport, targets []*accessTarget) {
+// scanProcesses walks every process visible to root: its open files,
+// working directory, root and memory mappings. Each is placed by the
+// kernel's own ancestry of the file (accessPlacer), so it holds through
+// bind mounts, container namespaces and names changed while open, at a
+// cost that follows the open files of the machine. Stopped processes
+// are included: a SIGSTOP'd writer still owns its handles.
+func (o AccessObserver) scanProcesses(ctx context.Context, r *AccessReport, p *accessPlacer) {
 	c := &r.Processes
-	for _, t := range targets {
-		if t.walkErr {
-			c.note("subtree of %s was not fully readable", t.path)
-		}
-	}
+	gaps := &accessGaps{c: c}
+	defer gaps.finish(p)
 	pids, err := os.ReadDir(o.ProcRoot)
 	if err != nil {
 		c.note("cannot list %s: %v", o.ProcRoot, err)
@@ -498,6 +471,30 @@ func (o AccessObserver) scanProcesses(ctx context.Context, r *AccessReport, targ
 		base := filepath.Join(o.ProcRoot, e.Name())
 		pid := mustAtoi(e.Name())
 		cmd := accessCommand(base)
+		// check places one handle and reports what it found. A handle
+		// that cannot be placed and is still there is a gap.
+		check := func(link, what string, report func(t *accessTarget, h *accessHandle)) {
+			h, err := p.handleAt(link, readLink(link), e.Name(), base)
+			if err != nil {
+				if alive(err) {
+					c.note("pid %d (%s): cannot stat %s: %v", pid, cmd, what, err)
+				}
+				return
+			}
+			if !p.onTarget(h) {
+				return
+			}
+			switch pl := p.place(h); pl.where {
+			case placeUnder:
+				report(pl.t, h)
+			case placeUnknown:
+				// A process that exited took its handles with it.
+				if _, err := os.Lstat(link); err == nil || alive(err) {
+					gaps.unplaced(h, pl, func(t *accessTarget) { report(t, h) },
+						"pid %d (%s): cannot tell whether %s (%s) is under a checked directory: %s", pid, cmd, what, h.recorded, pl.why)
+				}
+			}
+		}
 		fds, err := os.ReadDir(base + "/fd")
 		if err != nil {
 			if alive(err) {
@@ -506,56 +503,31 @@ func (o AccessObserver) scanProcesses(ctx context.Context, r *AccessReport, targ
 			continue
 		}
 		for _, fd := range fds {
-			var st unix.Stat_t
-			link := base + "/fd/" + fd.Name()
-			if err := unix.Stat(link, &st); err != nil {
-				if alive(err) {
-					c.note("pid %d (%s): cannot stat fd %s: %v", pid, cmd, fd.Name(), err)
-				}
-				continue
-			}
-			if t, known := matchTargets(targets, uint64(st.Dev), st.Ino); t != nil {
-				item := AccessItem{Kind: "process_open", PID: pid, Command: cmd, Path: known, Detail: "fd " + fd.Name() + " under " + t.path}
-				if st.Nlink == 0 {
+			check(base+"/fd/"+fd.Name(), "fd "+fd.Name(), func(t *accessTarget, h *accessHandle) {
+				item := AccessItem{Kind: "process_open", PID: pid, Command: cmd, Path: h.recorded, Detail: "fd " + fd.Name() + " under " + t.path}
+				if h.nlink == 0 && !h.isDir() {
 					item.Kind = "process_deleted"
+					item.Path, _ = strings.CutSuffix(h.recorded, " (deleted)")
 					item.Detail += ", unlinked while open"
-					if p, err := os.Readlink(link); err == nil {
-						item.Path, _ = strings.CutSuffix(p, " (deleted)")
-					}
-				} else if p, err := os.Readlink(link); err == nil {
-					item.Path = p
 				}
 				c.add(item)
-				continue
-			}
-			// Opened after the scan started and already unlinked:
-			// only the name the holder sees can place it.
-			if p, ok := strings.CutSuffix(readLink(link), " (deleted)"); ok {
-				if t := targetForPath(targets, p); t != nil {
-					c.add(AccessItem{Kind: "process_deleted", PID: pid, Command: cmd, Path: p, Detail: "fd " + fd.Name() + " under " + t.path + ", opened and unlinked during the check"})
-				}
-			}
+			})
 		}
 		for _, w := range []struct{ name, kind string }{{"cwd", "process_cwd"}, {"root", "process_root"}} {
-			var st unix.Stat_t
-			if err := unix.Stat(base+"/"+w.name, &st); err != nil {
-				if alive(err) {
-					c.note("pid %d (%s): cannot stat %s: %v", pid, cmd, w.name, err)
-				}
-				continue
-			}
-			if t, _ := matchTargets(targets, uint64(st.Dev), st.Ino); t != nil {
-				c.add(AccessItem{Kind: w.kind, PID: pid, Command: cmd, Path: readLink(base + "/" + w.name), Detail: w.name + " under " + t.path})
-			}
+			check(base+"/"+w.name, w.name, func(t *accessTarget, h *accessHandle) {
+				c.add(AccessItem{Kind: w.kind, PID: pid, Command: cmd, Path: h.recorded, Detail: w.name + " under " + t.path})
+			})
 		}
-		o.scanMaps(base, pid, cmd, c, targets)
+		o.scanMaps(base, e.Name(), pid, cmd, c, p, gaps)
 	}
 }
 
-// scanMaps matches executable and library mappings straight from the
-// major:minor and inode printed in maps, so it works across mount
-// namespaces without resolving any path.
-func (o AccessObserver) scanMaps(base string, pid int, cmd string, c *AccessCategory, targets []*accessTarget) {
+// scanMaps places executable and library mappings. maps names each
+// mapped file by its filesystem's number, its inode and the name the
+// kernel records; map_files, readable with CAP_SYS_ADMIN, opens the
+// mapped file itself. Without it, the recorded name must lead to that
+// very inode, or the mapping is a gap.
+func (o AccessObserver) scanMaps(base, pidName string, pid int, cmd string, c *AccessCategory, p *accessPlacer, gaps *accessGaps) {
 	f, err := os.Open(base + "/maps")
 	if err != nil {
 		if alive(err) {
@@ -583,9 +555,25 @@ func (o AccessObserver) scanMaps(base string, pid int, cmd string, c *AccessCate
 			continue
 		}
 		seen[key] = true
-		if t, _ := matchTargets(targets, key.dev, key.ino); t != nil {
-			path, _ := strings.CutSuffix(strings.Join(fl[5:], " "), " (deleted)")
+		recorded := strings.Join(fl[5:], " ")
+		h, err := p.handleAt(base+"/map_files/"+fl[0], recorded, pidName, base)
+		if err != nil {
+			h = &accessHandle{recorded: recorded, pid: pidName, procBase: base, sbDev: key.dev, ino: key.ino, mode: unix.S_IFREG}
+		}
+		if !p.sbDevs[key.dev] && !(h.devKnown && p.onTarget(h)) {
+			continue
+		}
+		path, _ := strings.CutSuffix(recorded, " (deleted)")
+		report := func(t *accessTarget) {
 			c.add(AccessItem{Kind: "process_map", PID: pid, Command: cmd, Path: path, Detail: "memory mapping under " + t.path})
+		}
+		switch pl := p.place(h); pl.where {
+		case placeUnder:
+			report(pl.t)
+		case placeUnknown:
+			if _, err := os.Stat(base); err == nil || alive(err) {
+				gaps.unplaced(h, pl, report, "pid %d (%s): cannot tell whether the mapping of %s is under a checked directory: %s", pid, cmd, recorded, pl.why)
+			}
 		}
 	}
 }
@@ -642,10 +630,41 @@ func accessCommand(base string) string {
 }
 
 // scanBlock reports loop devices and swap files whose backing file is
-// one of the target files. A loop-backed image is writable through the
-// block device even while nothing has it open.
-func (o AccessObserver) scanBlock(r *AccessReport, targets []*accessTarget) {
+// under a checked directory. A loop-backed image is writable through
+// the block device even while nothing has it open. The kernel names
+// backing files from this process's root; one that cannot be found
+// there cannot be placed, which is unknown.
+func (o AccessObserver) scanBlock(r *AccessReport, p *accessPlacer) {
 	c := &r.Block
+	gaps := &accessGaps{c: c}
+	defer gaps.finish(p)
+	backing := func(path, what string, report func(t *accessTarget, path string)) {
+		h, err := p.handleAt(path, path, "self", kernelProc+"/self")
+		if err != nil {
+			gone, deleted := strings.CutSuffix(path, " (deleted)")
+			if t := targetForPath(p.targets, gone); t != nil {
+				report(t, gone)
+				return
+			}
+			if deleted {
+				gaps.add("%s: its backing file %s was deleted and cannot be placed", what, gone)
+			} else {
+				gaps.add("%s: cannot stat its backing file %s: %v", what, path, err)
+			}
+			return
+		}
+		h.ourRoot = true
+		if !p.onTarget(h) {
+			return
+		}
+		switch pl := p.place(h); pl.where {
+		case placeUnder:
+			report(pl.t, path)
+		case placeUnknown:
+			gaps.unplaced(h, pl, func(t *accessTarget) { report(t, path) },
+				"%s: cannot tell whether its backing file %s is under a checked directory: %s", what, path, pl.why)
+		}
+	}
 	loops, err := os.ReadDir(o.SysRoot + "/block")
 	if err != nil {
 		c.note("cannot list %s/block: %v", o.SysRoot, err)
@@ -661,20 +680,13 @@ func (o AccessObserver) scanBlock(r *AccessReport, targets []*accessTarget) {
 				}
 				continue
 			}
-			path := strings.TrimSpace(string(raw))
+			path := strings.TrimSuffix(string(raw), "\n")
 			if path == "" {
 				continue
 			}
-			var st unix.Stat_t
-			if unix.Stat(path, &st) == nil {
-				if t, known := matchTargets(targets, uint64(st.Dev), st.Ino); t != nil {
-					c.add(AccessItem{Kind: "loop_backed", Device: "/dev/" + l.Name(), Path: known, Detail: "loop device over a file under " + t.path})
-				}
-				continue
-			}
-			if t := targetForPath(targets, path); t != nil {
-				c.add(AccessItem{Kind: "loop_backed", Device: "/dev/" + l.Name(), Path: path, Detail: "kernel still lists this backing file under " + t.path + " but it cannot be stat'd"})
-			}
+			backing(path, "/dev/"+l.Name(), func(t *accessTarget, path string) {
+				c.add(AccessItem{Kind: "loop_backed", Device: "/dev/" + l.Name(), Path: path, Detail: "loop device over a file under " + t.path})
+			})
 		}
 	}
 	data, err := os.ReadFile(o.proc("swaps"))
@@ -684,24 +696,19 @@ func (o AccessObserver) scanBlock(r *AccessReport, targets []*accessTarget) {
 		}
 		return
 	}
-	for _, line := range strings.SplitN(string(data), "\n", 2)[1:] {
+	for _, line := range strings.Split(string(data), "\n")[1:] { // under the header
 		fl := strings.Fields(line)
 		if len(fl) < 2 || fl[1] != "file" {
 			continue
 		}
-		var st unix.Stat_t
-		var t *accessTarget
-		if unix.Stat(fl[0], &st) == nil {
-			t, _ = matchTargets(targets, uint64(st.Dev), st.Ino)
-		}
-		if t == nil {
-			t = targetForPath(targets, fl[0])
-		}
-		if t != nil {
-			c.add(AccessItem{Kind: "swap_file", Path: fl[0], Detail: "active swap file"})
-		}
+		backing(swapName(fl[0]), "swap", func(t *accessTarget, path string) {
+			c.add(AccessItem{Kind: "swap_file", Path: path, Detail: "active swap file under " + t.path})
+		})
 	}
 }
+
+// swapName undoes the escaping /proc/swaps applies to blanks in a name.
+func swapName(s string) string { return mountUnescape.Replace(s) }
 
 // covered reports whether a server-side path (Samba share, NFS export)
 // reaches one of the directories or a view found over them. A share
@@ -850,7 +857,11 @@ type accessExport struct{ path, clients string }
 // still exists is never clear: NFSv3 keeps no open state on the server
 // at all, and an NFSv4 client between two operations leaves none
 // either, so the server cannot tell anyone from writing.
-func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []*accessTarget, views []string) {
+//
+// fsDevs are the checked filesystems' own numbers, the ones nfsd names a
+// state's superblock by; a state proven to be on another real disk is
+// not counted (see nfsStateElsewhere).
+func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []*accessTarget, views []string, fsDevs []uint64) {
 	c := &r.NFS
 	var exports []accessExport
 	informed := false
@@ -930,7 +941,7 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 			}
 			continue
 		}
-		states, err := nfsClientStates(o.proc("fs", "nfsd", "clients", cl.Name(), "states"))
+		states, err := nfsClientStates(o.proc("fs", "nfsd", "clients", cl.Name(), "states"), fsDevs)
 		if err != nil {
 			if alive(err) {
 				c.note("cannot read state of NFS client %s: %v", cl.Name(), err)
@@ -961,23 +972,53 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 	c.setFinal(AccessUnknown, fmt.Sprintf("%d export(s) still cover the directories; no client state is recorded, but the export has not been withdrawn", covering))
 }
 
-// nfsClientStates counts the states one client reports. The kernel
-// exposes them as a single file with one line per state
-// ("- 0x…: { type: open, … }"), not a directory of per-state files:
-// reading it with ReadDir fails ENOTDIR on any kernel new enough to
-// serve NFSv4.1+ sessions.
-func nfsClientStates(path string) (int, error) {
+// nfsClientStates counts the states one client reports that may be on
+// the checked filesystems. The kernel exposes them as a single file with
+// one line per state ("- 0x…: { type: open, … }"), not a directory of
+// per-state files: reading it with ReadDir fails ENOTDIR on any kernel
+// new enough to serve NFSv4.1+ sessions.
+func nfsClientStates(path string, fsDevs []uint64) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "- ") {
+		if strings.HasPrefix(line, "- ") && !nfsStateElsewhere(line, fsDevs) {
 			n++
 		}
 	}
 	return n, nil
+}
+
+// nfsStateElsewhere reports a state line proven to be on a filesystem
+// other than the checked ones. nfsd names the file's superblock as
+// `superblock: "08:11:1234"`: hex major:minor of the filesystem, then
+// the inode. Only a real block device (major not 0) differing from
+// every checked filesystem, with every checked filesystem itself on a
+// real block device, is proof: anonymous numbers (Btrfs, ZFS, overlay,
+// FUSE such as a merged view, tmpfs) are handed out per mount and
+// subvolume and say nothing about which disk a file is on, and a line
+// that cannot be read proves nothing.
+func nfsStateElsewhere(line string, fsDevs []uint64) bool {
+	if len(fsDevs) == 0 || slices.ContainsFunc(fsDevs, func(d uint64) bool { return unix.Major(d) == 0 }) {
+		return false
+	}
+	_, rest, ok := strings.Cut(line, `superblock: "`)
+	if !ok {
+		return false
+	}
+	sb, _, ok := strings.Cut(rest, `"`)
+	f := strings.Split(sb, ":")
+	if !ok || len(f) != 3 {
+		return false
+	}
+	maj, err1 := strconv.ParseUint(f[0], 16, 32)
+	min, err2 := strconv.ParseUint(f[1], 16, 32)
+	if err1 != nil || err2 != nil || maj == 0 {
+		return false
+	}
+	return !slices.Contains(fsDevs, unix.Mkdev(uint32(maj), uint32(min)))
 }
 
 func nfsInfoValue(info, field string) string {
