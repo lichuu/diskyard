@@ -2,15 +2,30 @@
   import { api, apiErr, fmtBytes } from '../lib/client';
   import type { components } from '../lib/api.gen';
 
+  // `initial`, when given (from the Folders tab's Preview action), opens the
+  // form with a saved rule already filled in. Without it the form is closed.
+  type RuleLike = {
+    clientPath?: string;
+    primary?: { directories?: string[] | null; reserveBytes?: number } | null;
+    secondary?: { directories?: string[] | null; reserveBytes?: number } | null;
+    direction?: 'off' | 'to_secondary' | 'to_primary';
+    recoveryTargetBytes?: number;
+  } | null;
+  let { initial = null }: { initial?: RuleLike } = $props();
+
   const mib = 1024 ** 2;
-  let open = $state(false);
-  let clientPath = $state('');
-  let primary = $state('');
-  let secondary = $state('');
-  let primaryReserve = $state(16);
-  let secondaryReserve = $state(16);
-  let recoveryTarget = $state(32);
-  let direction = $state<'off' | 'to_secondary' | 'to_primary'>('off');
+  // The Folders tab creates a fresh instance per preview ({#key}), so reading
+  // `initial` exactly once at startup is intended.
+  // svelte-ignore state_referenced_locally
+  const seed = initial;
+  let open = $state(!!seed);
+  let clientPath = $state(seed?.clientPath ?? '');
+  let primary = $state((seed?.primary?.directories ?? []).join('\n'));
+  let secondary = $state((seed?.secondary?.directories ?? []).join('\n'));
+  let primaryReserve = $state((seed?.primary?.reserveBytes ?? 16 * mib) / mib);
+  let secondaryReserve = $state((seed?.secondary?.reserveBytes ?? 16 * mib) / mib);
+  let recoveryTarget = $state((seed?.recoveryTargetBytes ?? 0) / mib || 32);
+  let direction = $state<'off' | 'to_secondary' | 'to_primary'>(seed?.direction ?? 'off');
   let preview = $state<components['schemas']['PlacementPreview'] | null>(null);
   let error = $state('');
   let busy = $state(false);

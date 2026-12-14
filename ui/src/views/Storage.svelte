@@ -36,6 +36,7 @@
   import StoragePlanModal from '../components/StoragePlanModal.svelte';
   import StorageOperations from '../components/StorageOperations.svelte';
   import PlacementPreview from '../components/PlacementPreview.svelte';
+  import PlacementFolders from '../components/PlacementFolders.svelte';
   import SnapRAIDReplaceForm from '../components/SnapRAIDReplaceForm.svelte';
   import MergerFSBranchesEditor from '../components/MergerFSBranchesEditor.svelte';
   import { activityLabel } from '../lib/storageOps';
@@ -71,7 +72,7 @@
     onSelectTab?: (tab: StorageTab) => unknown;
   } = $props();
 
-  type StorageTab = 'pools' | 'remotes';
+  type StorageTab = 'pools' | 'folders' | 'remotes';
   let localSubtab = $state<StorageTab>('pools');
   const subtab = $derived(tab ?? localSubtab);
   async function selectSubtab(next: StorageTab) {
@@ -742,6 +743,15 @@
     onclick={() => selectSubtab('pools')}
   >
     Disks & Pools
+  </button>
+  <button
+    type="button"
+    role="tab"
+    aria-selected={subtab === 'folders'}
+    class="subtab {subtab === 'folders' ? 'active' : ''}"
+    onclick={() => selectSubtab('folders')}
+  >
+    Folders
   </button>
   <button
     type="button"
@@ -1696,6 +1706,8 @@
       {/if}
     </div>
   {/if}
+{:else if subtab === 'folders'}
+  <PlacementFolders readOnly={isReadOnly} />
 {:else}
   <div class={isReadOnly ? 'stack' : 'grid-2'}>
     <div class="card">
