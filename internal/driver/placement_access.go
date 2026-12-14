@@ -57,6 +57,7 @@ type AccessCategory struct {
 	Reason string       `json:"reason,omitempty"`
 	Notes  []string     `json:"notes,omitempty"`
 	Items  []AccessItem `json:"items"`
+	done   bool
 }
 
 func (c *AccessCategory) add(item AccessItem) { c.Items = append(c.Items, item) }
@@ -65,9 +66,19 @@ func (c *AccessCategory) note(format string, a ...any) {
 	c.Notes = append(c.Notes, fmt.Sprintf(format, a...))
 }
 
+// setFinal records a verdict the scanner has already earned, such as an
+// export that is published but whose writers cannot be proven absent:
+// that is cannot tell even though items were listed.
+func (c *AccessCategory) setFinal(status AccessStatus, reason string) {
+	c.Status, c.Reason, c.done = status, reason, true
+}
+
 // finish decides the category verdict. Any missed observation makes the
 // category unknown; a found user makes it in use regardless of gaps.
 func (c *AccessCategory) finish() {
+	if c.done {
+		return
+	}
 	switch {
 	case len(c.Items) > 0:
 		c.Status = AccessInUse
@@ -142,7 +153,7 @@ func (o AccessObserver) CheckExclusiveAccess(ctx context.Context, dirs []string)
 	}
 	for _, t := range targets {
 		t.maj, t.min = majorMinor(uint64(t.dev))
-		t.root = dirWithinFilesystem(mounts, t.path)
+		t.root, t.base = dirWithinFilesystem(mounts, t.path)
 	}
 	views := o.scanMounts(ctx, r, mounts, mountErr, targets)
 	o.scanProcesses(ctx, r, targets)
@@ -175,6 +186,7 @@ type accessTarget struct {
 	dev      uint64
 	maj, min uint32
 	inodes   map[fileKey]string
+	base     *accessMount // the mount that presents the directory itself
 	walkErr  bool
 }
 
@@ -202,13 +214,9 @@ func collectAccessTargets(ctx context.Context, dirs []string) ([]*accessTarget, 
 			if p == t.path {
 				return nil
 			}
-			info, err := d.Info()
-			if err != nil {
+			var st unix.Stat_t
+			if unix.Lstat(p, &st) != nil {
 				t.walkErr = true
-				return nil
-			}
-			st, ok := info.Sys().(*unix.Stat_t)
-			if !ok {
 				return nil
 			}
 			t.inodes[fileKey{uint64(st.Dev), st.Ino}] = p
@@ -246,7 +254,14 @@ func targetForPath(targets []*accessTarget, p string) *accessTarget {
 
 func underPath(child, parent string) bool {
 	c, p := filepath.Clean(child), filepath.Clean(parent)
-	return c == p || strings.HasPrefix(c, p+"/")
+	switch {
+	case c == p:
+		return true
+	case p == "/":
+		return strings.HasPrefix(c, "/")
+	default:
+		return strings.HasPrefix(c, p+"/")
+	}
 }
 
 func majorMinor(dev uint64) (uint32, uint32) {
@@ -284,6 +299,10 @@ func parseAccessMounts(path string) ([]accessMount, error) {
 	return out, nil
 }
 
+func mountKey(m accessMount) string {
+	return fmt.Sprintf("%d:%d %s %s", m.maj, m.min, m.root, m.mountPoint)
+}
+
 func parseDev(s string) (uint32, uint32, bool) {
 	maj, min, ok := strings.Cut(s, ":")
 	if !ok {
@@ -295,8 +314,9 @@ func parseDev(s string) (uint32, uint32, bool) {
 }
 
 // dirWithinFilesystem locates dir inside its own filesystem, which is
-// what identifies the same content in another mount's "root" field.
-func dirWithinFilesystem(mounts []accessMount, dir string) string {
+// what identifies the same content in another mount's "root" field, and
+// returns the mount that presents it.
+func dirWithinFilesystem(mounts []accessMount, dir string) (string, *accessMount) {
 	best := -1
 	for i, m := range mounts {
 		if underPath(dir, m.mountPoint) && (best < 0 || len(m.mountPoint) > len(mounts[best].mountPoint)) {
@@ -304,10 +324,10 @@ func dirWithinFilesystem(mounts []accessMount, dir string) string {
 		}
 	}
 	if best < 0 {
-		return ""
+		return "", nil
 	}
 	m := mounts[best]
-	return filepath.Join(m.root, strings.TrimPrefix(dir, m.mountPoint))
+	return filepath.Join(m.root, strings.TrimPrefix(dir, m.mountPoint)), &mounts[best]
 }
 
 // exposes reports whether this mount makes the target reachable under
@@ -331,9 +351,14 @@ func (m accessMount) exposes(t *accessTarget) bool {
 func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []accessMount, hostErr error, targets []*accessTarget) []string {
 	c := &r.Mounts
 	seen := map[string]bool{}
+	for _, t := range targets {
+		if t.base != nil {
+			seen[mountKey(*t.base)] = true // the directory's own mount is not an alias
+		}
+	}
 	var views []string
 	report := func(m accessMount, kind string, pid int, cmd string, isView bool) {
-		key := fmt.Sprintf("%d:%d %s %s", m.maj, m.min, m.root, m.mountPoint)
+		key := mountKey(m)
 		if seen[key] {
 			return
 		}
@@ -778,6 +803,11 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 		c.note("cannot tell: neither exportfs nor %s could be read", o.proc("fs", "nfsd", "exports"))
 		return
 	}
+	if !informed && os.IsNotExist(err) {
+		// Without the kernel's nfsd table no export can be served at
+		// all, even where exportfs itself is not installed.
+		c.setFinal(AccessClear, "")
+	}
 	seen := map[string]bool{}
 	covering := 0
 	for _, e := range exports {
@@ -820,14 +850,15 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 		c.add(AccessItem{Kind: "nfs_client", Client: nfsInfoValue(string(info), "address"), Detail: fmt.Sprintf("%s holds %d open/lock/delegation state(s)", nfsInfoValue(string(info), "name"), len(states))})
 	}
 	if slices.ContainsFunc(c.Items, func(i AccessItem) bool { return i.Kind == "nfs_client" }) {
+		c.setFinal(AccessInUse, "")
 		c.note("NFSv4 clients hold state on this server; states are not attributable to a single export")
 		return
 	}
 	if v3 {
-		c.note("export %d path(s) still cover the directories; NFSv3 keeps no open state on the server, so no client can be proven to stop writing", covering)
+		c.setFinal(AccessUnknown, fmt.Sprintf("%d export(s) still cover the directories; NFSv3 keeps no open state on the server, so no client can be proven to stop writing", covering))
 		return
 	}
-	c.note("export %d path(s) still cover the directories; no client state is recorded, but the export has not been withdrawn", covering)
+	c.setFinal(AccessUnknown, fmt.Sprintf("%d export(s) still cover the directories; no client state is recorded, but the export has not been withdrawn", covering))
 }
 
 func nfsInfoValue(info, field string) string {
