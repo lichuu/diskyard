@@ -266,10 +266,8 @@ func TestMapEdgeCases(t *testing.T) {
 				if imp.Share.Path != "/mnt/cold/s" {
 					t.Errorf("path = %q", imp.Share.Path)
 				}
-				for _, w := range imp.Warnings {
-					if strings.Contains(w, "fast storage") {
-						t.Errorf("warnings = %v", imp.Warnings)
-					}
+				if len(imp.Warnings) != 0 {
+					t.Errorf("warnings = %v", imp.Warnings)
 				}
 			},
 		},
