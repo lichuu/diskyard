@@ -261,6 +261,15 @@ func (s *placementSide) hasRoom(size int64) (bool, error) {
 	return free-need >= s.reserve, nil
 }
 
+// freeBytes is what ordinary writers can still use on the branch.
+func (s *placementSide) freeBytes() (int64, error) {
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(s.fd, &fs); err != nil {
+		return 0, err
+	}
+	return int64(fs.Bavail) * fs.Bsize, nil
+}
+
 // --- file identity ---
 
 func handoffIDOf(st *unix.Stat_t) HandoffFileID {
@@ -355,6 +364,14 @@ type placementMover struct {
 	// fault runs at every named point of a handoff (placementFaultPoints).
 	// Tests stop a move there the way a crash would. nil in production.
 	fault func(point string)
+	// shared: clients may still reach the branches, as at a restart with the
+	// view open. Reconciliation then changes no name a client sees: a
+	// handoff whose original still has to be retired waits for the next run.
+	shared bool
+	// skipAwaiting: retired handoffs kept for parity are not read again.
+	// They wait on a sync, not on this pass, and reading them at every start
+	// would hash every file moved since the last sync.
+	skipAwaiting bool
 }
 
 // placementFaultPoints are the points a handoff passes, in order, when

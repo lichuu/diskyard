@@ -554,6 +554,33 @@ func (j *HandoffJournal) Unfinished() []HandoffRecord {
 	return out
 }
 
+// Released lists the released handoffs the journal still holds: a crash
+// after the release was recorded and before the record was forgotten leaves
+// one, with or without its recovery copy.
+func (j *HandoffJournal) Released() []HandoffRecord {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []HandoffRecord
+	for _, r := range j.byID {
+		if r.Phase == PhaseReleased {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b HandoffRecord) int { return strings.Compare(a.OpID, b.OpID) })
+	return out
+}
+
+// Len is how many records the journal holds, readable or not, released
+// ones included.
+func (j *HandoffJournal) Len() int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return len(j.byID) + len(j.corrupt)
+}
+
+// Empty reports whether the journal holds no record at all.
+func (j *HandoffJournal) Empty() bool { return j.Len() == 0 }
+
 // Corrupt lists the records that could not be read, with the paths they hold.
 func (j *HandoffJournal) Corrupt() []CorruptHandoff {
 	j.mu.Lock()

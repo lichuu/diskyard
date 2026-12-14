@@ -35,7 +35,7 @@ func jobErr(err error) error {
 		return huma.Error404NotFound("job not found")
 	case errors.Is(err, jobs.ErrJobRunning):
 		return huma.Error409Conflict(err.Error())
-	case jobs.IsAdminOnly(err):
+	case jobs.IsAdminOnly(err), jobs.IsScope(err):
 		return huma.Error403Forbidden(err.Error())
 	case jobs.IsInvalid(err):
 		return huma.Error400BadRequest(err.Error())
@@ -91,6 +91,9 @@ func (s *Server) registerJobEditOps(api huma.API) {
 		if err != nil {
 			return nil, jobErr(err)
 		}
+		if err := jobs.CheckKindScope(cur.Kind, p.Can); err != nil {
+			return nil, jobErr(err)
+		}
 		enabled := cur.Enabled
 		if b.Enabled != nil {
 			enabled = *b.Enabled
@@ -129,6 +132,9 @@ func (s *Server) registerJobEditOps(api huma.API) {
 			p, err := requireScope(ctx, "jobs:run")
 			if err != nil {
 				return nil, err
+			}
+			if err := jobs.CheckJobScope(ctx, s.Store, in.ID, p.Can); err != nil {
+				return nil, jobErr(err)
 			}
 			j, err := s.Jobs.SetEnabled(ctx, in.ID, op.enabled)
 			if err != nil {

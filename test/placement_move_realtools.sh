@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Moves finished files of a placement rule between two real filesystems (ext4
 # primary, XFS secondary) and kills the mover with SIGKILL at several points
-# of a handoff, restarting it each time. Files carry owners, POSIX ACLs, user
+# of a handoff. After each kill the agent's host starts on the state
+# directory as diskyardd does (NewLinux().UseStateDir), first with the view
+# mounted, when it may do only private work and must leave a note for the
+# rest, then twice with the view unmounted, when it must finish or undo every
+# interrupted move. Files carry owners, POSIX ACLs, user
 # xattrs, nested folders and holes. They are written through a real mergerfs
 # view built with placementViewFor's options, and checked through that view
 # and on the branches: the SHA-256, size, owner, mode, mtime, ACL and xattrs
@@ -36,7 +40,7 @@ done
 
 M1=/mnt/dymove1 M2=/mnt/dymove2 VIEW=/srv/dymove-view STATE=/var/tmp/dymove-state
 P=$M1/imports S=$M2/imports
-export DISKYARD_MOVE_PRIMARY=$P DISKYARD_MOVE_SECONDARY=$S DISKYARD_MOVE_VIEW=$VIEW DISKYARD_MOVE_JOURNAL=$STATE/placement-handoffs/dymove
+export DISKYARD_MOVE_PRIMARY=$P DISKYARD_MOVE_SECONDARY=$S DISKYARD_MOVE_VIEW=$VIEW DISKYARD_MOVE_STATE=$STATE DISKYARD_MOVE_JOURNAL=$STATE/placement-handoffs/dymove
 
 cleanup() {
 	set +e
@@ -114,9 +118,19 @@ check_view() {
 
 umount "$VIEW"
 run() { DISKYARD_MOVE_MODE=run "$BIN" -test.run '^TestRealPlacementMove$' -test.v "$@"; }
+restart() {
+	local out rc=0
+	out=$(DISKYARD_MOVE_MODE=restart DISKYARD_MOVE_EXPECT=$1 "$BIN" -test.run '^TestRealPlacementMove$' -test.v 2>&1) || rc=$?
+	echo "$out" | grep -E '^(RESTARTED|UNRESOLVED)|placement moves:' | sed 's/^/    /'
+	if [ "$rc" -ne 0 ]; then
+		echo "$out" >&2
+		echo "FAIL: the start ($1) did not do what it must ($2)" >&2
+		exit 1
+	fi
+}
 
 echo
-echo "== moves killed with SIGKILL at points of a handoff, each followed by two restarts"
+echo "== moves killed with SIGKILL at points of a handoff, each followed by three agent starts"
 for kill in "after copy:1" "after journal copied:2" "after publish:1" "after fsync publish:2" "after journal published:1" "after retire:2" "after journal retired:1" "after journal released:2" "after release:1" "before forget:2"; do
 	point=${kill%:*} nth=${kill##*:}
 	rc=0
@@ -128,10 +142,15 @@ for kill in "after copy:1" "after journal copied:2" "after publish:1" "after fsy
 	fi
 	echo "  killed at '$point' (hit $nth)"
 	check_view "after the kill at '$point'"
-	for _ in 1 2; do
-		DISKYARD_MOVE_MODE=reconcile "$BIN" -test.run '^TestRealPlacementMove$' -test.v | grep RECONCILED | sed 's/^/  /'
-	done
-	check_view "after reconciling '$point'"
+	echo "  start with the view mounted"
+	mount -t fuse.mergerfs -o "$OPTIONS" "$BRANCHES" "$VIEW"
+	restart deferred "$point"
+	umount "$VIEW"
+	check_view "after a start with the view mounted, '$point'"
+	echo "  two starts with the view unmounted"
+	for _ in 1 2; do restart done "$point"; done
+	[ ! -e "$STATE/placement-handoffs/dymove/unresolved.json" ] || { echo "FAIL: the review note outlived the handoffs ($point)" >&2; exit 1; }
+	check_view "after the starts, '$point'"
 done
 
 echo
@@ -168,7 +187,8 @@ done
 [ "$fail" = 0 ] || exit 1
 
 echo
-echo "OK: ten killed moves and a full run left every file, through the view and"
+echo "OK: ten killed moves, each finished by agent starts (the one with the view"
+echo "mounted doing only private work), and a full run left every file, through the view and"
 echo "on the branches, with the same contents, owner, mode, mtime, ACL and xattrs;"
 echo "eligible files ended on the XFS secondary only, hard links stayed put, holes"
 echo "stayed holes, and nothing was left staged or in recovery."

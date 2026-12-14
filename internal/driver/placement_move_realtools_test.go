@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,7 +24,12 @@ import (
 //	run        one mover pass with the real access check, mount probe and
 //	           open-file scan; DISKYARD_MOVE_FAULT (a fault point) and
 //	           DISKYARD_MOVE_FAULT_NTH kill the process with SIGKILL there
-//	reconcile  reconcile the rule's journal once, as a restart does
+//	restart    start the agent's host on the state directory, as diskyardd
+//	           does when it starts (NewLinux().UseStateDir), which finishes or
+//	           undoes the moves a kill interrupted; it prints what is left.
+//	           DISKYARD_MOVE_EXPECT=done fails unless nothing is left and no
+//	           note asks for review; =deferred expects the note instead when
+//	           a handoff still needs the folder to itself
 //
 // It never runs on a workstation: it needs the script's mounts.
 func TestRealPlacementMove(t *testing.T) {
@@ -75,28 +81,30 @@ func TestRealPlacementMove(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case "reconcile":
+	case "restart":
+		state := os.Getenv("DISKYARD_MOVE_STATE")
+		if state == "" || filepath.Join(state, "placement-handoffs", job.RuleID) != job.JournalDir {
+			t.Fatalf("DISKYARD_MOVE_STATE must hold the journal: %q, %q", state, job.JournalDir)
+		}
+		NewLinux().UseStateDir(state)
 		journal, err := OpenHandoffJournal(job.JournalDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := &placementMover{ruleID: job.RuleID, ruleRev: job.Revision, journal: journal, busy: placementBusyNow}
-		branches, _ := placementViewBranches(rule)
-		for _, b := range branches {
-			s, err := openPlacementSide(b.Dir, b.Tier, b.Reserve, 0, true)
-			if err != nil {
-				t.Fatal(err)
+		notes := placementUnresolvedLines(state, job.RuleID)
+		fmt.Printf("RESTARTED left=%d unresolved=%d\n", journal.Len(), len(notes))
+		for _, n := range notes {
+			fmt.Println("UNRESOLVED", n)
+		}
+		switch os.Getenv("DISKYARD_MOVE_EXPECT") {
+		case "done":
+			if journal.Len() > 0 || len(notes) > 0 {
+				t.Fatalf("a start with the folder to itself left %d handoffs and %q", journal.Len(), notes)
 			}
-			defer s.close()
-			m.sides = append(m.sides, s)
-		}
-		rr, err := m.reconcile(ctx, true)
-		fmt.Printf("RECONCILED finished=%d blocked=%d awaiting=%d reclaimed=%d\n", rr.finished, len(rr.blocked), len(rr.awaiting), rr.reclaimed)
-		for _, b := range rr.blocked {
-			fmt.Println("BLOCKED", b)
-		}
-		if err != nil || len(rr.blocked) > 0 {
-			t.Fatalf("reconcile: %v %v", err, rr.blocked)
+		case "deferred":
+			if journal.Len() > 0 && len(notes) == 0 {
+				t.Fatalf("a start left %d handoffs and no note naming them", journal.Len())
+			}
 		}
 	default:
 		t.Fatalf("unknown mode %q", mode)

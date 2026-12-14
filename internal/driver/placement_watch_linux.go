@@ -18,14 +18,19 @@ import (
 // the real machine: the same reading activation recorded with
 // ObserveAssignment, compared with domain.CompareAssignment, plus the state of
 // the mergerfs view at the client path — mounted, carrying this rule's fsname,
-// and serving exactly the recorded branches through its control file. Nothing
-// is changed and no directory is walked.
+// and serving exactly the recorded branches through its control file — and
+// the interrupted moves the agent left for review (placement_recover.go).
+// Nothing is changed and no directory is walked.
 func (h *LinuxHost) WatchPlacementRules(ctx context.Context, rules []PlacementWatchRule) ([]PlacementRuleWatch, error) {
 	env := linuxIdentityEnv()
-	return watchPlacementRules(ctx, rules, linuxPlacementWatchEnv{
+	out, err := watchPlacementRules(ctx, rules, linuxPlacementWatchEnv{
 		env:    env,
 		mounts: env.text(filepath.Join(env.procRoot, "self", "mountinfo")),
 	})
+	for i := range out {
+		out[i].Handoffs = placementUnresolvedLines(h.placement.stateDir, out[i].ID)
+	}
+	return out, err
 }
 
 // linuxPlacementWatchEnv reads one machine once for a whole watch: the mount

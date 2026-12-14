@@ -50,7 +50,21 @@ type PlacementRequest struct {
 	// shares as the server last applied them and who consented. Like Saved,
 	// the server fills it in and refuses a request that carries one.
 	Window *PlacementWindow `json:"window,omitempty"`
+	// Unattended asks for a move nobody watches, as a scheduled job runs
+	// one: it never closes the folder, withdraws a share or disconnects a
+	// client, so it takes no consent and no window. It runs only while
+	// nothing at all can reach the rule's branches; otherwise it is skipped
+	// and changes nothing.
+	Unattended bool `json:"unattended,omitempty"`
+	// MinAgeHours limits an unattended move to files unchanged for at least
+	// that long, except while the fast tier is under its reserve: then the
+	// oldest files move first, whatever their age, until it is back at its
+	// recovery target.
+	MinAgeHours int `json:"minAgeHours,omitempty"`
 }
+
+// MaxPlacementMinAgeHours bounds MinAgeHours to ten years.
+const MaxPlacementMinAgeHours = 24 * 3650
 
 // PlacementWindow is the server's own record for one maintenance window.
 type PlacementWindow struct {
@@ -172,8 +186,17 @@ func (r StorageOpRequest) validatePlacement() error {
 	if r.Action == "drain" && q.KeepTier != "primary" && q.KeepTier != "secondary" {
 		return errors.New("drain needs keepTier to be primary or secondary")
 	}
-	if (q.DisconnectClients || q.StopNFSv3Exports || q.Window != nil) && r.Action != "move" {
-		return errors.New("disconnectClients, stopNfsv3Exports and window are only valid for move")
+	if (q.DisconnectClients || q.StopNFSv3Exports || q.Window != nil || q.Unattended || q.MinAgeHours != 0) && r.Action != "move" {
+		return errors.New("disconnectClients, stopNfsv3Exports, window, unattended and minAgeHours are only valid for move")
+	}
+	if q.Unattended && (q.DisconnectClients || q.StopNFSv3Exports || q.Window != nil) {
+		return errors.New("an unattended move closes nothing and disconnects nobody, so it takes no disconnectClients, stopNfsv3Exports or window")
+	}
+	if q.MinAgeHours != 0 && !q.Unattended {
+		return errors.New("minAgeHours is only valid for an unattended move")
+	}
+	if q.MinAgeHours < 0 || q.MinAgeHours > MaxPlacementMinAgeHours {
+		return fmt.Errorf("minAgeHours must be 0 to %d", MaxPlacementMinAgeHours)
 	}
 	if q.Saved != nil {
 		switch r.Action {

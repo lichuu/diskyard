@@ -292,3 +292,26 @@ func TestPlacementWatchIgnoresUnactivatedRules(t *testing.T) {
 		}
 	}
 }
+
+// An interrupted move the agent left for review raises one warning per rule
+// naming each handoff, and clears once the agent no longer lists it.
+func TestPlacementWatchAlertInterruptedMoves(t *testing.T) {
+	f := newPlacementAlertFixture(t, "/mnt/fast/imports")
+	w := watchRule(f, branch("/mnt/fast/imports", "primary", domain.VerdictSame))
+	w[0].Handoffs = []string{"done/disk.img (handoff ab12, published): source a different file"}
+	f.h.setWatches(w, nil)
+	evalPlacement(t, f)
+	keys := placementKeys(evalPlacement(t, f))
+	a, ok := keys["placement:"+f.id+":handoffs"]
+	if !ok {
+		t.Fatalf("no alert for the interrupted move: %v", keys)
+	}
+	if a.Level != "warning" || !strings.Contains(a.Message, "done/disk.img") || !strings.Contains(a.Message, "/srv/imports") {
+		t.Fatalf("alert %+v", a)
+	}
+	f.h.setWatches(watchRule(f, branch("/mnt/fast/imports", "primary", domain.VerdictSame)), nil)
+	evalPlacement(t, f)
+	if keys := placementKeys(evalPlacement(t, f)); len(keys) != 0 {
+		t.Fatalf("the alert did not clear: %v", keys)
+	}
+}
