@@ -25,6 +25,21 @@ export interface ViewDisk {
   healthNote?: string;
   inUseBy?: string;
   available: boolean;
+  hasFiles?: boolean;
+  filesystems?: ViewFilesystem[] | null;
+}
+
+/** A filesystem on a disk that holds files, as the inventory reports it. */
+export interface ViewFilesystem {
+  device: string;
+  fsType: string;
+  label?: string;
+  uuid?: string;
+  sizeBytes?: number;
+  mountpoint?: string;
+  readOnly?: boolean;
+  inFstab?: boolean;
+  adoptable?: boolean;
 }
 
 export interface PoolFlags {
@@ -167,6 +182,9 @@ function reasons(inUseBy?: string): string[] {
  */
 export function diskUse(d: ViewDisk, pools: readonly { label: string; name: string }[]): string {
   if (isSystemDisk(d)) return 'System disk';
+  const files = diskFiles(d);
+  if (files.state === 'has_files') return `Has files, ${fsLabel(files.fs!)}`;
+  if (files.state === 'looking') return `Read-only at ${files.fs!.mountpoint}`;
   const rs = reasons(d.inUseBy);
   if (rs.length === 0) {
     if (d.available) return 'Unused';
@@ -320,4 +338,108 @@ export function pickNeed(req: { min: number; max?: number; exact?: number }): st
   if (req.exact !== undefined) return `Pick exactly ${req.exact}`;
   if (req.max !== undefined && req.max === req.min) return `Pick ${req.min}`;
   return `Pick ${req.min} or more`;
+}
+
+/**
+ * Where a disk with files is on the way to being used as it is:
+ *  has_files  a filesystem that holds files, not mounted: look at them first
+ *  looking    mounted read-only to look, nothing written: start using it
+ *  in_use     mounted read-write at every boot: it can join a pool as it is
+ *  null       no files, more than one filesystem, or one Diskyard does not take over
+ */
+export type DiskFilesState = 'has_files' | 'looking' | 'in_use' | null;
+
+export function diskFiles(d: Pick<ViewDisk, 'hasFiles' | 'filesystems'>): { state: DiskFilesState; fs?: ViewFilesystem } {
+  const all = d.filesystems ?? [];
+  if (!d.hasFiles || all.length !== 1 || !all[0].adoptable) return { state: null };
+  const fs = all[0];
+  if (!fs.mountpoint) return { state: 'has_files', fs };
+  if (fs.readOnly && !fs.inFstab) return { state: 'looking', fs };
+  if (!fs.readOnly && fs.inFstab) return { state: 'in_use', fs };
+  return { state: null, fs };
+}
+
+const FS_NAMES: Record<string, string> = { btrfs: 'Btrfs', xfs: 'XFS', ext4: 'ext4' };
+
+/** "Btrfs disk3", "XFS". */
+export function fsLabel(fs: Pick<ViewFilesystem, 'fsType' | 'label'>): string {
+  const kind = FS_NAMES[fs.fsType] ?? fs.fsType;
+  return fs.label ? `${kind} ${fs.label}` : kind;
+}
+
+export type DiskAction = 'use_in_pool' | 'look' | 'start_using' | 'release' | 'wipe';
+
+/**
+ * The one button a disk card shows: a blank disk goes into a pool, a disk
+ * with files is first looked at read-only, then started using.
+ */
+export function diskMainAction(d: ViewDisk): DiskAction | null {
+  if (d.available) return 'use_in_pool';
+  const s = diskFiles(d).state;
+  if (s === 'has_files') return 'look';
+  if (s === 'looking') return 'start_using';
+  return null;
+}
+
+/**
+ * The disk's More menu: Unmount for a disk taken over that no pool uses,
+ * and Wipe, the red one, last. wipeable says the disk may be wiped as the
+ * pool and mount checks see it; a disk whose files are not mounted can be.
+ */
+export function diskMoreActions(d: ViewDisk, wipeable: boolean, inPool: boolean): DiskAction[] {
+  const out: DiskAction[] = [];
+  const s = diskFiles(d).state;
+  if ((s === 'looking' || s === 'in_use') && !inPool) out.push('release');
+  const unmounted = (d.filesystems ?? []).length > 0 && (d.filesystems ?? []).every((f) => !f.mountpoint);
+  if (!isSystemDisk(d) && (wipeable || (d.hasFiles && unmounted))) out.push('wipe');
+  return out;
+}
+
+export function diskActionWords(a: DiskAction): { label: string; hint: string; danger: boolean } {
+  switch (a) {
+    case 'use_in_pool':
+      return { label: 'Use in a pool', hint: 'Start a new pool with it', danger: false };
+    case 'look':
+      return { label: 'Use the files on it', hint: 'Look at them first, read-only', danger: false };
+    case 'start_using':
+      return { label: 'Start using it', hint: 'Mount it for good', danger: false };
+    case 'release':
+      return { label: 'Unmount', hint: 'Its files stay on the disk', danger: false };
+    case 'wipe':
+      return { label: 'Wipe', hint: 'Erase everything on it', danger: true };
+  }
+}
+
+/** The folder a disk's files are shown in by default: /mnt and its label. */
+export function defaultAdoptFolder(d: Pick<ViewDisk, 'name'>, fs: Pick<ViewFilesystem, 'label'>): string {
+  const base = (fs.label ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|-+$/g, '');
+  return `/mnt/${base || d.name}`;
+}
+
+/** Btrfs compression to keep when the disk is put to use. */
+export const BTRFS_COMPRESSION: readonly { value: string; label: string; hint: string }[] = [
+  { value: '', label: 'Off', hint: 'Write files as they are' },
+  { value: 'zstd', label: 'zstd', hint: 'Smaller files, the usual choice' },
+  { value: 'lzo', label: 'lzo', hint: 'Faster, less saving' },
+];
+
+/**
+ * Disks a new SnapRAID array can keep as they are: in use (read-write, at
+ * every boot) and not in a SnapRAID array already.
+ */
+export function keepableDisks<D extends ViewDisk>(disks: readonly D[], pools: readonly ViewPoolRef[]): D[] {
+  return disks.filter((d) => diskFiles(d).state === 'in_use' && !isSystemDisk(d) && !usedBy(d, pools, ['snapraid']));
+}
+
+/** A pool as the disk helpers need it: its kind and its label in inUseBy. */
+export type ViewPoolRef = { label: string; name: string; kind: string };
+
+/** Whether a mergerfs pool or a SnapRAID array uses the disk's files, so Unmount is not offered. */
+export function diskInArray(d: ViewDisk, pools: readonly ViewPoolRef[]): boolean {
+  return usedBy(d, pools, ['mergerfs', 'snapraid']);
+}
+
+function usedBy(d: ViewDisk, pools: readonly ViewPoolRef[], kinds: string[]): boolean {
+  const labels = new Set(pools.filter((p) => kinds.includes(p.kind)).map((p) => p.label.toLowerCase()));
+  return reasons(d.inUseBy).some((r) => labels.has(r.toLowerCase()));
 }

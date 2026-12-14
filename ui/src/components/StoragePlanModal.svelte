@@ -4,9 +4,11 @@
     canExecutePlan,
     formatStorageStep,
     isPlanExpired,
+    planNotes,
     planRequiresTypedPhrase,
     type StoragePlanLike,
   } from '../lib/storage';
+  import { fmtBytes } from '../lib/client';
   import type { StorageOperationLike } from '../lib/storageOps';
   import StorageOperationView from './StorageOperationView.svelte';
 
@@ -43,6 +45,7 @@
   let expired = $derived(isPlanExpired(plan, nowMs));
   let readyToExecute = $derived(!busy && canExecutePlan(plan, confirmInput, nowMs));
   let formattedSteps = $derived((plan?.steps ?? []).map((s) => formatStorageStep(s)));
+  let notes = $derived(plan ? planNotes(plan) : []);
 
   $effect(() => {
     const active = plan;
@@ -149,16 +152,30 @@
         <div class="notice bad" role="alert" style="margin: 0;">{error}</div>
       {/if}
 
-      {#if (plan.warnings ?? []).length > 0}
+      {#if (plan.disks ?? []).length > 0}
+        <ul class="plan-disks" aria-label="What happens to each disk">
+          {#each plan.disks ?? [] as d (d.device)}
+            <li data-fate={d.fate}>
+              <span class="badge state {d.fate === 'kept' ? 'on' : 'broken'}">{d.fate === 'kept' ? 'Kept as is' : 'ERASED'}</span>
+              <span>
+                <strong>{d.model || d.device}</strong>
+                <span class="muted small">{fmtBytes(d.sizeBytes)}{d.serial ? `, serial ${d.serial}` : ''}, {d.role === 'parity' ? 'parity' : 'for files'}</span>
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+
+      {#if notes.length > 0}
         {#if plan.destructive}
           <div class="stack" style="gap: 8px;" role="alert">
-            {#each plan.warnings ?? [] as warning}
+            {#each notes as warning}
               <div class="notice bad" style="margin: 0;">{warning}</div>
             {/each}
           </div>
         {:else}
           <ul class="plan-notes" role="status">
-            {#each plan.warnings ?? [] as warning}<li>{warning}</li>{/each}
+            {#each notes as warning}<li>{warning}</li>{/each}
           </ul>
         {/if}
       {/if}
@@ -226,6 +243,8 @@
   .plan-head { align-items: flex-start; gap: 12px; }
   .plan-head h2 { margin: 0; font-size: 17px; line-height: 1.35; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .plan-disks { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  .plan-disks li { display: flex; align-items: center; gap: 10px; font-size: 13px; }
   .plan-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
   .plan-exact > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
   .plan-exact[open] > summary { margin-bottom: 8px; }
