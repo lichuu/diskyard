@@ -98,7 +98,9 @@ func newPlacementAlertFixture(t *testing.T, dirs ...string) placementFixture {
 	return placementFixture{id: rec.ID, st: st, eng: eng, h: h}
 }
 
-const blockedPromise = "Writes and moves for this folder are blocked until this is resolved."
+// The alert may promise only what the product enforces: the move plan refuses
+// a branch that is not its approved storage, and nothing stops writes.
+const blockedPromise = "Moves for this folder are refused until this is resolved; writes are not stopped."
 
 func evalPlacement(t *testing.T, f placementFixture) []domain.ActiveAlert {
 	t.Helper()

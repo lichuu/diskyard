@@ -1,8 +1,8 @@
 package alerts
 
 // The verdict-to-alert mapping, checked one verdict kind at a time: what
-// level each verdict raises, what the words say, and the promise that writes
-// and moves stay blocked until the problem is resolved.
+// level each verdict raises, what the words say, and that the only promise is
+// the enforced one: moves are refused, writes are not stopped.
 
 import (
 	"strings"
@@ -49,7 +49,7 @@ func TestPlacementBranchAlertMapping(t *testing.T) {
 		if strings.Contains(msg, "..") {
 			t.Errorf("%s: doubled punctuation in %q", tc.kind, msg)
 		}
-		blocked := strings.Contains(msg, "Writes and moves for this folder are blocked until this is resolved.")
+		blocked := strings.Contains(msg, "Moves for this folder are refused until this is resolved; writes are not stopped.")
 		if blocked != tc.blocked {
 			t.Errorf("%s: blocked promise present=%v, want %v (%q)", tc.kind, blocked, tc.blocked, msg)
 		}

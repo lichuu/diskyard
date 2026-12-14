@@ -3,9 +3,9 @@ package alerts
 // Watching placement storage: every active rule's approved assignments are
 // read back through the agent (driver.WatchPlacementRules) and turned into
 // alert conditions, one stable key per rule and branch. This only reports:
-// blocking writes and moves for a folder whose storage is not what was
-// approved is decided elsewhere; the condition simply says the status is
-// available and what is wrong with it.
+// the move plan is what refuses a folder whose storage is not what was
+// approved, and nothing stops writes; the condition simply says the status
+// is available and what is wrong with it.
 
 import (
 	"context"
@@ -70,7 +70,9 @@ func (e *Engine) placementProblems(ctx context.Context, g *gathered) {
 // level and the message in plain words. An empty level raises nothing — the
 // storage is the approved storage. Anything that cannot be confirmed is not
 // the approved storage and reads as critical; reduced redundancy and a
-// read-only mount are warnings.
+// read-only mount are warnings. The critical text promises only what is
+// enforced: the move plan compares each branch with its approved storage and
+// refuses; the view keeps serving, so writes are not stopped.
 func placementBranchAlert(w driver.PlacementRuleWatch, b driver.PlacementBranchWatch) (level, message string) {
 	folder := fmt.Sprintf("The %s branch %s of placement folder %s", b.Tier, b.Dir, w.ClientPath)
 	switch b.Verdict.Kind {
@@ -79,10 +81,10 @@ func placementBranchAlert(w driver.PlacementRuleWatch, b driver.PlacementBranchW
 	case domain.VerdictDegraded, domain.VerdictReadOnly:
 		return "warning", folder + ": " + verdictReason(b)
 	case domain.VerdictWrong, domain.VerdictMissing, domain.VerdictNotMounted, domain.VerdictAmbiguous:
-		return "critical", folder + ": " + verdictReason(b) + " Writes and moves for this folder are blocked until this is resolved."
+		return "critical", folder + ": " + verdictReason(b) + " Moves for this folder are refused until this is resolved; writes are not stopped."
 	default:
 		// A verdict nobody knows is not a confirmation either.
-		return "critical", folder + ": cannot be confirmed (" + string(b.Verdict.Kind) + "). Writes and moves for this folder are blocked until this is resolved."
+		return "critical", folder + ": cannot be confirmed (" + string(b.Verdict.Kind) + "). Moves for this folder are refused until this is resolved; writes are not stopped."
 	}
 }
 
