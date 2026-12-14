@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"diskyard/internal/alerts"
 	"diskyard/internal/auth"
@@ -1310,6 +1311,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := jobs.CheckKindScope(j.Kind, p.Can); err != nil {
 			return nil, jobErr(err)
 		}
+		if j.Spec, err = jobs.StampPlacementConsent(j.Kind, nil, j.Spec, p.Actor, time.Now()); err != nil {
+			return nil, jobErr(err)
+		}
 		if err := s.Jobs.ValidateJob(j); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -1323,6 +1327,9 @@ func (s *Server) registerJobOps(api huma.API) {
 			return nil, huma.Error500InternalServerError("Change saved but schedules could not be refreshed", err)
 		}
 		s.audit(ctx, p, "job.create", j.Name, "ok", j.Kind)
+		if c := jobs.MoveConsent(j.Spec); c != "" {
+			s.audit(ctx, p, "job.move_consent", j.Name, "ok", c)
+		}
 		s.Events.Publish("jobs")
 		saved, _ := s.Store.GetJob(ctx, j.ID)
 		return &struct{ Body domain.Job }{Body: saved}, nil

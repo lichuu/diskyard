@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/store"
@@ -42,6 +43,9 @@ type JobChange struct {
 	// Admin is set when an admin makes the change: only an admin may set
 	// or change what a run does as root (CheckRootFields).
 	Admin bool
+	// Actor is who makes the change; a consent it turns on is recorded in
+	// their name (StampPlacementConsent).
+	Actor string
 }
 
 // JobSecretName is where a job's own password or key is kept.
@@ -148,6 +152,9 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 	}
 	next.Spec, err = keepSecretName(cur.Spec, next.Spec, ch.ClearSecret)
 	if err != nil {
+		return domain.Job{}, err
+	}
+	if next.Spec, err = StampPlacementConsent(cur.Kind, cur.Spec, next.Spec, ch.Actor, time.Now()); err != nil {
 		return domain.Job{}, err
 	}
 	if cur.Kind == "snap.create" {

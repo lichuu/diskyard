@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -235,5 +237,117 @@ func TestPlacementMoveJobValidate(t *testing.T) {
 	ok := domain.Job{ID: "j", Name: "j", Kind: jobs.PlacementMoveKind, Schedule: "0 3 * * *", Spec: json.RawMessage(fmt.Sprintf(`{"ruleId":%q,"minAgeHours":0}`, rec.ID))}
 	if err := eng.ValidateJob(ok); err != nil {
 		t.Fatalf("valid spec refused: %v", err)
+	}
+}
+
+// Consent to close the folder is the server's record of who gave it: a
+// caller's own consentBy is replaced, an unchanged consent keeps its giver,
+// a changed one is given again, and turning it off drops it.
+func TestStampPlacementConsent(t *testing.T) {
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	stamp := func(cur, next, actor string) map[string]any {
+		t.Helper()
+		var curRaw json.RawMessage
+		if cur != "" {
+			curRaw = json.RawMessage(cur)
+		}
+		out, err := jobs.StampPlacementConsent(jobs.PlacementMoveKind, curRaw, json.RawMessage(next), actor, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(out, &m)
+		return m
+	}
+	m := stamp("", `{"ruleId":"pl_1","closeFolder":true,"consentBy":"someone else","consentAt":"2020-01-01T00:00:00Z"}`, "alice")
+	if m["consentBy"] != "alice" || m["consentAt"] != "2026-12-14T09:00:00Z" {
+		t.Fatalf("new consent %v", m)
+	}
+	cur := `{"ruleId":"pl_1","closeFolder":true,"consentBy":"alice","consentAt":"2026-12-01T03:00:00Z"}`
+	if m := stamp(cur, `{"ruleId":"pl_1","closeFolder":true,"minAgeHours":5}`, "bob"); m["consentBy"] != "alice" || m["consentAt"] != "2026-12-01T03:00:00Z" {
+		t.Fatalf("unchanged consent %v", m)
+	}
+	if m := stamp(cur, `{"ruleId":"pl_1","closeFolder":true,"stopNfsV3":true}`, "bob"); m["consentBy"] != "bob" {
+		t.Fatalf("changed consent %v", m)
+	}
+	if m := stamp(cur, `{"ruleId":"pl_1","consentBy":"alice","consentAt":"2026-12-01T03:00:00Z"}`, "bob"); m["consentBy"] != nil || m["consentAt"] != nil {
+		t.Fatalf("withdrawn consent %v", m)
+	}
+	if out, _ := jobs.StampPlacementConsent("maint.scrub", nil, json.RawMessage(`{"consentBy":"x"}`), "bob", at); string(out) != `{"consentBy":"x"}` {
+		t.Fatalf("another kind changed: %s", out)
+	}
+}
+
+func TestPlacementMoveJobValidateConsent(t *testing.T) {
+	eng, _, _, rec := placementMoveEnv(t)
+	for name, spec := range map[string]string{
+		"closing without consent": fmt.Sprintf(`{"ruleId":%q,"closeFolder":true}`, rec.ID),
+		"nfsv3 without closing":   fmt.Sprintf(`{"ruleId":%q,"stopNfsV3":true}`, rec.ID),
+		"consent without closing": fmt.Sprintf(`{"ruleId":%q,"consentBy":"alice","consentAt":"2026-12-01T03:00:00Z"}`, rec.ID),
+	} {
+		if err := eng.ValidateJob(domain.Job{ID: "j", Name: "j", Kind: jobs.PlacementMoveKind, Spec: json.RawMessage(spec)}); err == nil {
+			t.Errorf("%s: accepted %s", name, spec)
+		}
+	}
+}
+
+// A run with the job's consent asks to close the folder, and its window is
+// the shares and settings saved now: a share added after the consent is in
+// it, one removed is not.
+func TestPlacementMoveJobClosingWindowIsCurrent(t *testing.T) {
+	ctx := context.Background()
+	eng, st, host, rec := placementMoveEnv(t)
+	report, _ := json.Marshal(driver.PlacementMoveReport{MovedFiles: 2, MovedBytes: 2 << 20, ClosedMs: 125000})
+	host.lines = []string{"Report: " + string(report), "Result: moved"}
+	spec, err := jobs.StampPlacementConsent(jobs.PlacementMoveKind, nil, json.RawMessage(fmt.Sprintf(`{"ruleId":%q,"closeFolder":true,"stopNfsV3":true}`, rec.ID)), "alice", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := placementMoveJob(t, eng, st, string(spec))
+	share := func(name string) domain.Share {
+		return domain.Share{Name: name, Path: "/srv/documents", SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic}}
+	}
+	later, _, err := st.SaveShare(ctx, host, share("later"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin, log := runPlacementMoveJob(t, eng, st, job)
+	if fin.Status != "ok" || fin.Summary != "Moved 2 files (2.0 MiB); the folder was closed for 2 min 5 s" {
+		t.Fatalf("run %+v\n%s", fin, log)
+	}
+	p := host.planned()[0].Placement
+	if !p.Unattended || !p.DisconnectClients || !p.StopNFSv3Exports || p.Window == nil || p.Window.ApprovedBy != "alice" {
+		t.Fatalf("request %+v", p)
+	}
+	names := func(w *domain.PlacementWindow) []string {
+		var out []string
+		for _, sh := range w.Shares {
+			out = append(out, sh.Name)
+		}
+		return out
+	}
+	if !slices.Contains(names(p.Window), "later") {
+		t.Fatalf("a share added after the consent is not in the window: %v", names(p.Window))
+	}
+	if _, err := st.DeleteShare(ctx, host, later); err != nil {
+		t.Fatal(err)
+	}
+	runPlacementMoveJob(t, eng, st, job)
+	if p := host.planned()[1].Placement; slices.Contains(names(p.Window), "later") {
+		t.Fatalf("a removed share is still in the window: %v", names(p.Window))
+	}
+}
+
+func TestPlacementMoveJobClosingOutcomes(t *testing.T) {
+	eng, st, host, rec := placementMoveEnv(t)
+	job := placementMoveJob(t, eng, st, fmt.Sprintf(`{"ruleId":%q}`, rec.ID))
+	for _, c := range []struct{ line, want string }{
+		{"Result: nothing to move; the folder was not closed", "Nothing to move; the folder was not closed"},
+		{"Result: skipped, a file was still open: exclusive access to /srv/media was not established: handles were still open", "Skipped, a file was still open: exclusive access to /srv/media was not established: handles were still open It tries again at the next scheduled time."},
+	} {
+		host.lines = []string{c.line}
+		if fin, _ := runPlacementMoveJob(t, eng, st, job); fin.Status != "ok" || fin.Summary != c.want {
+			t.Fatalf("run %+v, want %q", fin, c.want)
+		}
 	}
 }

@@ -90,8 +90,30 @@ func TestStorageFolderScheduleThroughCLI(t *testing.T) {
 		t.Fatalf("schedules: %v (%s)", err, out)
 	}
 
+	// Consent to close the folder is given with --close-folder and recorded in
+	// the name of whoever ran the command; --stop-nfs-v3 alone is refused.
+	if out, err := runRootCmd(t, root, "storage", "folder", "schedule", active.ID, "0 4 * * *", "--stop-nfs-v3"); err == nil || !strings.Contains(err.Error(), "--close-folder") {
+		t.Errorf("--stop-nfs-v3 alone: err=%v (%s)", err, out)
+	}
+	out, err = runRootCmd(t, root, "storage", "folder", "schedule", active.ID, "0 4 * * *", "--name", "Close and move", "--close-folder", "--stop-nfs-v3")
+	if err != nil {
+		t.Fatalf("schedule --close-folder: %v (%s)", err, out)
+	}
+	var closing domain.Job
+	_ = json.Unmarshal([]byte(out), &closing)
+	var consent struct {
+		CloseFolder bool   `json:"closeFolder"`
+		StopNFSv3   bool   `json:"stopNfsV3"`
+		ConsentBy   string `json:"consentBy"`
+		ConsentAt   string `json:"consentAt"`
+	}
+	_ = json.Unmarshal(closing.Spec, &consent)
+	if !consent.CloseFolder || !consent.StopNFSv3 || consent.ConsentBy != cliActor() || consent.ConsentAt == "" {
+		t.Fatalf("closing job: %s", closing.Spec)
+	}
+
 	// The rule is paused: the run is skipped, which is not a failure.
-	out, err = runRootCmd(t, root, "storage", "folder", "run-schedule", active.ID)
+	out, err = runRootCmd(t, root, "storage", "folder", "run-schedule", job.ID)
 	if err != nil {
 		t.Fatalf("run-schedule: %v (%s)", err, out)
 	}
