@@ -25,7 +25,7 @@
     type RuleForm,
   } from '../lib/placementRules';
   import type { components } from '../lib/api.gen';
-  import { watchBadgeClass, watchStatuses, type WatchStatus } from '../lib/placementWatch';
+  import { sideFill, watchBadgeClass, watchStatuses, type RuleWatch, type WatchStatus } from '../lib/placementWatch';
 
   type RuleRecord = components['schemas']['PlacementRuleRecord'];
   type SaveBody = components['schemas']['PlacementRuleSaveBody'];
@@ -43,6 +43,10 @@
   let rules = $state<RuleRecord[]>([]);
   // Live storage status per active rule, from the same list response.
   let statuses = $state<WatchStatus[]>([]);
+  // The watch the list carries, per rule: its branches with the verdict and,
+  // for a branch the watch confirmed, the filesystem's free and total size.
+  // The meters read it, viewers included: the list is a read-scope response.
+  let watch = $state<RuleWatch[]>([]);
   let roots = $state<string[]>([]);
   let err = $state('');
   // The one row acting right now, and what it is doing, so its buttons show
@@ -69,6 +73,7 @@
     }
     err = '';
     rules = res.data?.rules ?? [];
+    watch = res.data?.watch ?? [];
     statuses = watchStatuses(res.data?.watch);
   }
   async function loadRoots() {
@@ -495,6 +500,9 @@
         {@const st = statusFor(rec)}
         {@const main = mainAction(rec.state)}
         {@const more = moreActions(rec.state)}
+        {@const w = watch.find((x) => x.clientPath === rec.rule.clientPath)}
+        {@const fast = sideFill(w?.branches, rec.rule.primary?.directories, rec.rule.primary?.reserveBytes ?? 0, fmtBytes)}
+        {@const slow = rec.rule.secondary ? sideFill(w?.branches, rec.rule.secondary.directories, rec.rule.secondary.reserveBytes ?? 0, fmtBytes) : null}
         <li class="card" data-rule={rec.id}>
           <div class="card-top">
             <span class="card-title">{rec.rule.clientPath}</span>
@@ -509,6 +517,14 @@
               <span class="well-name">Fast{#if rec.state === 'draining' && rec.keepTier === 'primary'}<span class="tag">New files land here</span>{/if}</span>
               <span class="path">{rec.rule.primary?.directories?.join(', ') || '—'}</span>
               <span class="muted small">keeps {fmtBytes(rec.rule.primary?.reserveBytes ?? 0)} free</span>
+              {#if fast}
+                <div class="fill">
+                  <div class="meter {fast.cls}" role="meter" aria-label="Fast side used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={fast.pct}>
+                    <span style="width: {fast.pct}%"></span>
+                  </div>
+                  <span class="muted small">{fast.text}</span>
+                </div>
+              {/if}
             </div>
             {#if rec.rule.secondary}
               <div class="arrow" class:back={rec.rule.direction === 'to_primary'} class:off={rec.rule.direction === 'off' || rec.state === 'draining'} aria-hidden="true">
@@ -519,6 +535,14 @@
                 <span class="well-name">Slow{#if rec.state === 'draining' && rec.keepTier === 'secondary'}<span class="tag">New files land here</span>{/if}</span>
                 <span class="path">{rec.rule.secondary.directories?.join(', ') || '—'}</span>
                 <span class="muted small">keeps {fmtBytes(rec.rule.secondary.reserveBytes ?? 0)} free</span>
+                {#if slow}
+                  <div class="fill">
+                    <div class="meter {slow.cls}" role="meter" aria-label="Slow side used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={slow.pct}>
+                      <span style="width: {slow.pct}%"></span>
+                    </div>
+                    <span class="muted small">{slow.text}</span>
+                  </div>
+                {/if}
               </div>
             {/if}
           </div>
@@ -763,6 +787,7 @@
   .tag { font-weight: 600; color: var(--accent); }
   .reasons { margin: 0; padding-left: 18px; }
   .shares { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
+  .fill { display: grid; gap: 4px; }
 
   /* Where the files live: fast on the left, slow on the right, and the
      arrow says which way finished files go. */
@@ -784,7 +809,7 @@
 
   @media (max-width: 520px) {
     .flow { grid-template-columns: minmax(0, 1fr); }
-    .arrow { flex-direction: row; min-width: 0; justify-content: flex-start; gap: 8px; }
+    .arrow { flex-direction: row; min-width: 0; justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
     .arrow .line { width: 2px; height: 18px; }
     .arrow .line::after { right: -4px; top: auto; bottom: -1px; border: 5px solid transparent; border-top-color: var(--accent); border-bottom-width: 0; }
     .arrow.back .line::after { left: -4px; right: auto; bottom: auto; top: -1px; border: 5px solid transparent; border-top-width: 0; border-bottom: 5px solid var(--accent); }

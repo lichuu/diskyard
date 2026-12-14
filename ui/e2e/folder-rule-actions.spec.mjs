@@ -83,7 +83,8 @@ async function mockPage(page, rules, planReply) {
       : route.continue(),
   );
   await page.route('**/api/v1/storage/plan', async (route) => {
-    plans.push(route.request().postDataJSON());
+    const body = route.request().postDataJSON();
+    plans.push(body);
     const reply = await planReply(plans.length, plans[plans.length - 1]);
     await route.fulfill({
       status: reply.status ?? 200,

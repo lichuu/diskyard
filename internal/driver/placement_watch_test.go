@@ -9,6 +9,7 @@ package driver
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 type fakeWatchEnv struct {
 	obs        map[string]domain.ObservedAssignment
 	errs       map[string]error
+	space      map[string][2]int64 // per directory: free bytes, size bytes; absent means the reading failed
 	gotWant    [][]string
 	viewOK     bool
 	viewReason string
@@ -28,6 +30,14 @@ func (f *fakeWatchEnv) observePlacementDir(_ context.Context, dir string) (domai
 		return domain.ObservedAssignment{}, err
 	}
 	return f.obs[dir], nil
+}
+
+func (f *fakeWatchEnv) observePlacementSpace(_ context.Context, dir string) (int64, int64, error) {
+	v, ok := f.space[dir]
+	if !ok {
+		return 0, 0, fmt.Errorf("no filesystem under %s", dir)
+	}
+	return v[0], v[1], nil
 }
 
 func (f *fakeWatchEnv) placementView(_ string, _ string, want []string) (bool, string) {
@@ -277,5 +287,74 @@ func TestMockWatchPlacementHonestAboutItsOwnMounts(t *testing.T) {
 	}
 	if w.ViewOK || !strings.Contains(w.ViewReason, "cannot tell") {
 		t.Errorf("the demo's own mergerfs mount is not a placement view: ok=%v reason=%q", w.ViewOK, w.ViewReason)
+	}
+}
+
+// The watch carries one statfs of the filesystem under a branch — its free
+// and total size — but only for a branch the verdict confirms: a wrong or a
+// missing mount leaves both zero, so a view shows no meter rather than a
+// number for the wrong filesystem.
+func TestWatchPlacementBranchSpace(t *testing.T) {
+	const gib = int64(1024 * 1024 * 1024)
+	ro := mountedObs("/mnt/fast/ro", "uuid-ro")
+	ro.ReadOnly = true
+	env := &fakeWatchEnv{
+		obs: map[string]domain.ObservedAssignment{
+			"/mnt/fast/a":  mountedObs("/mnt/fast/a", "uuid-a"),
+			"/mnt/slow/b":  mountedObs("/mnt/slow/b", "uuid-other"),
+			"/mnt/slow/c":  {},
+			"/mnt/fast/ro": ro,
+		},
+		space: map[string][2]int64{
+			"/mnt/fast/a":  {400 * gib, 900 * gib},
+			"/mnt/slow/b":  {1 * gib, 2 * gib},
+			"/mnt/slow/c":  {3 * gib, 4 * gib},
+			"/mnt/fast/ro": {5 * gib, 6 * gib},
+		},
+	}
+	rules := []PlacementWatchRule{{
+		ID: "r1",
+		Rule: domain.PlacementRule{
+			ClientPath: "/srv/imports",
+			Primary:    domain.PlacementTier{Directories: []string{"/mnt/fast/a", "/mnt/fast/ro"}},
+			Secondary:  &domain.PlacementTier{Directories: []string{"/mnt/slow/b", "/mnt/slow/c"}},
+			Direction:  "off",
+		},
+		Approved: []domain.ApprovedAssignment{
+			mountedObs("/mnt/fast/a", "uuid-a").ApprovedAssignment,
+			ro.ApprovedAssignment,
+			{DirPath: "/mnt/slow/b", MountPoint: "/mnt/slow/b", FSType: "ext4", FSUUID: "uuid-a", PoolKind: "single"},
+			{DirPath: "/mnt/slow/c", FSType: "ext4", FSUUID: "uuid-c"},
+		},
+	}}
+
+	out, err := watchPlacementRules(context.Background(), rules, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branches := out[0].Branches
+	if len(branches) != 4 {
+		t.Fatalf("want 4 branches, got %d", len(branches))
+	}
+	fast := branches[0]
+	if fast.Verdict.Kind != domain.VerdictSame {
+		t.Fatalf("fast verdict = %s, want same", fast.Verdict.Kind)
+	}
+	if fast.FreeBytes != 400*gib || fast.SizeBytes != 900*gib {
+		t.Errorf("fast carries %d free of %d, want %d free of %d", fast.FreeBytes, fast.SizeBytes, 400*gib, 900*gib)
+	}
+	// A read-only mount is still the approved filesystem, so its reading
+	// stands.
+	roB := branches[1]
+	if roB.Verdict.Kind != domain.VerdictReadOnly {
+		t.Fatalf("ro verdict = %s, want read-only", roB.Verdict.Kind)
+	}
+	if roB.FreeBytes != 5*gib || roB.SizeBytes != 6*gib {
+		t.Errorf("ro carries %d free of %d, want %d free of %d", roB.FreeBytes, roB.SizeBytes, 5*gib, 6*gib)
+	}
+	for _, b := range branches[2:] {
+		if b.FreeBytes != 0 || b.SizeBytes != 0 {
+			t.Errorf("%s is %s but carries %d free of %d, want nothing", b.Dir, b.Verdict.Kind, b.FreeBytes, b.SizeBytes)
+		}
 	}
 }
