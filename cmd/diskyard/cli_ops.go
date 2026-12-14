@@ -35,21 +35,6 @@ func (o *cliClientOpts) emit(cmd *cobra.Command, v any) error {
 
 func esc(s string) string { return url.PathEscape(s) }
 
-// gone is a V1 command whose concept no longer exists in diskyard 2. It
-// takes any arguments and flags, and fails saying what to use instead, so a
-// script never mistakes it for success.
-func gone(use, msg string) *cobra.Command {
-	return &cobra.Command{
-		Use:                use,
-		Short:              "V1 command: " + msg,
-		Hidden:             true,
-		DisableFlagParsing: true,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return fmt.Errorf("%s: %s", cmd.CommandPath(), msg)
-		},
-	}
-}
-
 // --- share ---
 
 func newShareCmd(op cliOpener) *cobra.Command {
@@ -128,11 +113,6 @@ func newShareCmd(op cliOpener) *cobra.Command {
 		},
 	})
 	cmd.AddCommand(newImportCmd(op, "share import"))
-	cmd.AddCommand(
-		gone("options", "diskyard 2 has no catalogue of extra Samba options; give one with `share edit NAME --option NAME=VALUE` and it is checked when saved"),
-		gone("audit", "diskyard 2 does not read the SMB audit log yet; read it with `journalctl -t smbd_audit`, whose lines are user|address|share|operation"),
-		gone("time-machine", "diskyard 2 does not check Time Machine announcements; check with `avahi-browse -rt _adisk._tcp` and `systemctl status avahi-daemon`"),
-	)
 	return cmd
 }
 
@@ -567,8 +547,6 @@ func newSnapshotCmd(op cliOpener) *cobra.Command {
 		fam.historyCmd(opts, "history <share>", "Show the share's scheduled snapshot runs"),
 		fam.logCmd(opts, "log <share>", "Show the end of the latest scheduled run's log"),
 		fam.removeCmd(opts, "unschedule <share>", "Delete the share's snapshot schedules (the snapshots stay)"),
-		gone("run", "scheduled snapshots run inside diskyard 2; run one now with `diskyard job trigger JOB`"),
-		gone("restore-run", "restores run inside diskyard 2; use `diskyard snapshot restore SHARE SNAPSHOT PATH`"),
 	)
 	return cmd
 }

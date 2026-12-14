@@ -127,7 +127,7 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, huma.Error404NotFound("share history entry not found")
 			}
-			if errors.Is(err, store.ErrMigrationRequired) {
+			if errors.Is(err, store.ErrHostHasShares) {
 				return nil, huma.Error409Conflict(err.Error())
 			}
 			return nil, huma.Error400BadRequest(err.Error())
@@ -208,7 +208,7 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		summary, err := s.Store.ImportConfigBundle(ctx, s.Host, bundle, p.Actor)
 		if err != nil {
 			s.audit(ctx, p, "config.import", "system", "error", err.Error())
-			if errors.Is(err, store.ErrMigrationRequired) {
+			if errors.Is(err, store.ErrHostHasShares) {
 				return nil, huma.Error409Conflict(err.Error())
 			}
 			return nil, huma.Error400BadRequest(err.Error())
@@ -307,13 +307,6 @@ func newerTimestamp(a, b string) bool {
 	return a > b
 }
 
-func hasMigrationReview(spec json.RawMessage) bool {
-	var s struct {
-		MigrationReview string `json:"migrationReview"`
-	}
-	return json.Unmarshal(spec, &s) == nil && s.MigrationReview != ""
-}
-
 // freshUntil is when a successful run started at ranAt stops counting: the
 // next scheduled run plus a grace of half the schedule's period (1h to 24h).
 // Jobs without a usable schedule get fallback from ranAt.
@@ -361,14 +354,6 @@ func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore t
 			ev.run = &r
 			bestStarted = t
 		}
-	}
-	if hasMigrationReview(j.Spec) {
-		if !j.Enabled {
-			ev.status = "disabled"
-		} else {
-			ev.status = "stale"
-		}
-		return ev, nil
 	}
 	if ev.run != nil {
 		ev.succeed = ev.run.Status == "ok"

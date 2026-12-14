@@ -324,13 +324,13 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		return summary, err
 	}
 
-	// Refuse to replace unmigrated host shares before mutating config or shares,
+	// Refuse to replace shares the host already serves before mutating config or shares,
 	// unless prune: true explicitly declares this file as the whole truth.
 	shareCtx := ctx
 	if decl.Prune {
-		shareCtx = store.WithAllowUnmigratedOverwrite(ctx)
-	} else if err := st.EnsureSharesMigrationSafe(ctx, host); err != nil {
-		if errors.Is(err, store.ErrMigrationRequired) {
+		shareCtx = store.WithAllowHostOverwrite(ctx)
+	} else if err := st.EnsureHostSharesSafe(ctx, host); err != nil {
+		if errors.Is(err, store.ErrHostHasShares) {
 			return summary, fmt.Errorf("refusing to replace the host's shares: %w; or set \"prune\": true to make this file replace them", err)
 		}
 		return summary, err

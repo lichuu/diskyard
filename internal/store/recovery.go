@@ -442,7 +442,7 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 	if err != nil {
 		return ImportBundleSummary{}, err
 	}
-	mark, err := s.ensureSharesMigrationSafe(ctx, tx, curCfg, host)
+	mark, err := s.ensureHostSharesSafe(ctx, tx, curCfg, host)
 	if err != nil {
 		return ImportBundleSummary{}, err
 	}
@@ -661,7 +661,7 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 	}
 
 	if err := tx.Commit(); err != nil {
-		_, repairErr := s.ApplyShares(WithAllowUnmigratedOverwrite(context.WithoutCancel(ctx)), host)
+		_, repairErr := s.ApplyShares(WithAllowHostOverwrite(context.WithoutCancel(ctx)), host)
 		return ImportBundleSummary{}, errors.Join(err, repairErr)
 	}
 

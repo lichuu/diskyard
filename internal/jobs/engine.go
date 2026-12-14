@@ -269,15 +269,6 @@ func NextRuns(schedule string, from time.Time, n int) ([]time.Time, error) {
 	return out, nil
 }
 
-// A paused schedule can still run manually. A lossy V1 conversion must
-// first be reviewed and saved with a replacement spec.
-func checkMigrationReview(j domain.Job) error {
-	if reason := specField(j.Spec, "migrationReview"); reason != "" {
-		return invalidf("%s Review the job and remove migrationReview from its spec before running it.", reason)
-	}
-	return nil
-}
-
 // ValidateJob checks that the driver exists, spec is valid, and cron syntax parses.
 func (e *Engine) ValidateJob(j domain.Job) error {
 	d, ok := e.drivers[j.Kind]
@@ -287,11 +278,6 @@ func (e *Engine) ValidateJob(j domain.Job) error {
 	if j.Schedule != "" {
 		if _, err := cron.ParseStandard(j.Schedule); err != nil {
 			return fmt.Errorf("invalid cron schedule %q: %w", j.Schedule, err)
-		}
-	}
-	if j.Enabled {
-		if err := checkMigrationReview(j); err != nil {
-			return err
 		}
 	}
 	return d.Validate(j.Spec)
@@ -304,9 +290,6 @@ func (e *Engine) Trigger(ctx context.Context, jobID, trigger string) (domain.Job
 
 func (e *Engine) trigger(ctx context.Context, jobID, trigger, note string) (domain.JobRun, error) {
 	return e.start(ctx, jobID, trigger, note, func(j domain.Job) (string, runFunc, error) {
-		if err := checkMigrationReview(j); err != nil {
-			return "", nil, err
-		}
 		if (trigger == "schedule" || trigger == "catch-up") && !j.Enabled {
 			// Paused after the schedule was built (by another process).
 			return "", nil, errors.New("job is paused")

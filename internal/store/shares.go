@@ -35,7 +35,7 @@ func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*s
 	if err != nil {
 		return empty, err
 	}
-	mark, err := s.ensureSharesMigrationSafe(ctx, tx, cfg, host)
+	mark, err := s.ensureHostSharesSafe(ctx, tx, cfg, host)
 	if err != nil {
 		return empty, err
 	}
@@ -77,7 +77,7 @@ func (s *Store) changeShares(ctx context.Context, host ShareHost, change func(*s
 	if err := tx.Commit(); err != nil {
 		// Reacquire the writer lock and use the latest committed state.
 		if change != nil {
-			_, repairErr := s.ApplyShares(WithAllowUnmigratedOverwrite(context.WithoutCancel(ctx)), host)
+			_, repairErr := s.ApplyShares(WithAllowHostOverwrite(context.WithoutCancel(ctx)), host)
 			err = errors.Join(err, repairErr)
 		}
 		return empty, err

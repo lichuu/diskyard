@@ -71,10 +71,9 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run test:browser
-      - name: Real Debian container tests (clean .deb install, V1 upgrade, integration, removal)
+      - name: Real Debian container tests (clean .deb install, integration, removal)
         run: |
           bash test/deb_clean_install.sh "dist/diskyard_${VERSION}_amd64.deb"
-          bash test/v1_upgrade_test.sh
           bash test/integration.sh
           bash test/package_removal.sh
       - name: Upload verified amd64 Debian package

@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 
 	"diskyard/internal/domain"
@@ -158,48 +157,4 @@ func (c *Client) MountLVMSnapshots(ctx context.Context, jobID string, srcs []dom
 func (c *Client) ReleaseLVMSnapshots(ctx context.Context, jobID string, srcs []domain.LVMSnapshotSource, logOut io.Writer) error {
 	_, err := c.step(ctx, "/rpc/backup/lvm/release", lvmSnapshotsReq{JobID: jobID, Sources: srcs}, logOut)
 	return err
-}
-
-// AllowBackupFeatures turns on commands before and after backups (hooks)
-// and LVM snapshots (lvm) in the policy file at path, keeping everything
-// else in it. It changes nothing that is already on, and reports whether it
-// wrote the file. The V1 migration uses it, since V1 ran both as root.
-func AllowBackupFeatures(path string, hooks, lvm bool) (bool, error) {
-	doc := map[string]any{}
-	raw, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return false, err
-	default:
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return false, fmt.Errorf("parse %s: %w", path, err)
-		}
-	}
-	changed := false
-	for key, want := range map[string]bool{"allowBackupHooks": hooks, "allowLVMSnapshots": lvm} {
-		if want && doc[key] != true {
-			doc[key] = true
-			changed = true
-		}
-	}
-	if !changed {
-		return false, nil
-	}
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return false, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o644); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return false, err
-	}
-	return true, nil
 }

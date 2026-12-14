@@ -64,7 +64,7 @@ func setMetaFlag(ctx context.Context, exec sqlExecer, key, value string) error {
 }
 
 // IsSharesInitialized reports whether this database has already been
-// initialized with shares (via migration, share creation/import, or a
+// initialized with shares (share creation or import, a restored configuration, or a
 // verified clean startup).
 func (s *Store) IsSharesInitialized(ctx context.Context) (bool, error) {
 	return isSharesInitialized(ctx, s.db)
@@ -104,8 +104,7 @@ func markSharesInitialized(ctx context.Context, exec sqlExecer) error {
 }
 
 // UpsertShareDirect validates and upserts a share directly into SQLite without
-// requiring the privileged host agent to be running (used during offline V1
-// migration). It also marks shares_initialized = "1" in the same transaction.
+// requiring the privileged host agent to be running. It also marks shares_initialized = "1" in the same transaction.
 func (s *Store) UpsertShareDirect(ctx context.Context, sh domain.Share) (domain.Share, error) {
 	if err := sh.Validate(); err != nil {
 		return domain.Share{}, err

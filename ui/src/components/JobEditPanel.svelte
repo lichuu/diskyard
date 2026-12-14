@@ -7,7 +7,6 @@
     buildJobUpdatePayload,
     jobRepoInfo,
     jobToEditorState,
-    migrationReviewSummary,
     pullDestPreviewForState,
     type JobEditorState,
   } from '../lib/jobEdit';
@@ -46,7 +45,7 @@
     repoSuggestions: ResticRepoSuggestion[];
     running?: boolean;
     readOnly?: boolean;
-    onSaved: (updated: Job, reviewCleared: boolean) => void;
+    onSaved: (updated: Job) => void;
     onClose: () => void;
   } = $props();
 
@@ -83,8 +82,6 @@
     pools.filter((p) => ['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(p.kind)),
   );
   let snapraidPools = $derived(pools.filter((p) => p.kind === 'snapraid'));
-  let reviewInfo = $derived(migrationReviewSummary(job, shares));
-  let affectedSet = $derived(new Set(reviewInfo?.affectedFields ?? []));
 
   let pullTarget = $derived(`${draft.pullSshHost.trim()}:${Number(draft.pullPort) || 22}`);
   let pullTestKey = $derived(`${pullTarget}${draft.pullRemotePath.trim()}`);
@@ -316,7 +313,7 @@
     }
 
     clearDirty('job-edit');
-    onSaved(res.data, built.reviewCleared);
+    onSaved(res.data);
   }
 </script>
 
@@ -324,11 +321,7 @@
   <div class="between">
     <div class="row">
       <h2 style="margin: 0;">
-        {readOnly
-          ? `Inspect Job — ${job.name}`
-          : reviewInfo
-            ? `Review & Edit Job — ${job.name}`
-            : `Edit Job — ${job.name}`}
+        {readOnly ? `Inspect Job — ${job.name}` : `Edit Job — ${job.name}`}
       </h2>
       <span class="badge"><code>{job.kind}</code></span>
       <span class="muted" style="font-size: 12px;">ID: <code>{job.id}</code></span>
@@ -348,28 +341,6 @@
     </div>
   {/if}
 
-  {#if reviewInfo}
-    <div class="review-box stack">
-      <div class="row">
-        <span class="badge warn">Migration Review Required</span>
-        <strong>Action required before this job can run or be scheduled</strong>
-      </div>
-      <div class="review-reason">{reviewInfo.reason}</div>
-      <div class="muted" style="font-size: 12.5px;">{reviewInfo.summary}</div>
-      <div class="review-items">
-        {#each reviewInfo.items as item}
-          <div class="review-item">
-            <div class="review-item-head">
-              <strong>{item.label}</strong>
-              <code>{item.value}</code>
-            </div>
-            <div class="muted" style="font-size: 12px;">{item.note}</div>
-          </div>
-        {/each}
-      </div>
-    </div>
-  {/if}
-
   {#if formErr}
     <div class="notice bad" style="margin: 0;">{formErr}</div>
   {/if}
@@ -383,7 +354,6 @@
         <label class="field">
           <span>
             Schedule (leave blank for manual-only)
-            {#if affectedSet.has('schedule')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
           </span>
           <input
             type="text"
@@ -409,12 +379,10 @@
         </div>
       {/if}
 
-      {#if !reviewInfo}
-        <label class="check">
-          <input type="checkbox" bind:checked={draft.enabled} />
-          Schedule enabled (uncheck to pause scheduled runs)
-        </label>
-      {/if}
+      <label class="check">
+        <input type="checkbox" bind:checked={draft.enabled} />
+        Schedule enabled (uncheck to pause scheduled runs)
+      </label>
 
       <!-- Driver-specific typed settings -->
       {#if draft.kind === 'snap.create'}
@@ -505,11 +473,10 @@
         {/if}
 
       {:else if draft.kind === 'backup.restic'}
-        <div class="field-group {affectedSet.has('source') ? 'review-highlight' : ''}">
+        <div class="field-group">
           <div class="between">
             <span class="field-caption">
               Backup Source
-              {#if affectedSet.has('source')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
             </span>
             <div class="row" style="gap: 6px;">
               <button
@@ -554,23 +521,20 @@
         <label class="field">
           <span>
             Restic Repository
-            {#if affectedSet.has('repo')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
           </span>
           <input type="text" bind:value={draft.backupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
         </label>
 
-        <div class="grid-2 {affectedSet.has('keepDaily') ? 'review-highlight' : ''}">
+        <div class="grid-2">
           <label class="field">
             <span>
               Keep Daily
-              {#if affectedSet.has('keepDaily')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
             </span>
             <input type="number" bind:value={draft.keepDaily} min="0" required />
           </label>
           <label class="field">
             <span>
               Keep Weekly
-              {#if affectedSet.has('keepWeekly')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
             </span>
             <input type="number" bind:value={draft.keepWeekly} min="0" required />
           </label>
@@ -665,11 +629,10 @@
         {/if}
 
       {:else if draft.kind === 'mirror.rclone'}
-        <div class="grid-2 {affectedSet.has('shareName') ? 'review-highlight' : ''}">
+        <div class="grid-2">
           <label class="field">
             <span>
               Target Share
-              {#if affectedSet.has('shareName')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
             </span>
             {#if shares.length > 0}
               <select bind:value={draft.shareName} required>
@@ -699,14 +662,13 @@
             {/if}
           </label>
         </div>
-        <div class="grid-2 {affectedSet.has('mirrorMode') ? 'review-highlight' : ''}">
+        <div class="grid-2">
           <label class="field">Destination Path on Remote
             <input type="text" bind:value={draft.destPath} placeholder={draft.shareName || 'backups'} required />
           </label>
           <label class="field">
             <span>
               Mode
-              {#if affectedSet.has('mirrorMode')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
             </span>
             <select bind:value={draft.mirrorMode}>
               <option value="copy">Copy: never delete at the destination</option>
@@ -744,14 +706,13 @@
             <input type="text" bind:value={draft.replTarget} placeholder="backup-pool/media" required />
           </label>
         </div>
-        <div class="grid-2 {affectedSet.has('replKeepOnCopy') ? 'review-highlight' : ''}">
+        <div class="grid-2">
           <label class="field">Remote SSH Host (optional)
             <input type="text" bind:value={draft.replSshHost} placeholder="root@nas2.local" />
           </label>
           <label class="field">
             <span>
               Snapshots to keep on the copy
-              {#if affectedSet.has('replKeepOnCopy')}<span class="badge warn" style="margin-left: 6px;">Review</span>{/if}
             </span>
             <input type="number" bind:value={draft.replKeepOnCopy} min="1" max="1000" required />
           </label>
@@ -1021,34 +982,6 @@
         </div>
       {/if}
 
-      <!-- Explicit Migration Review Confirmation Gate -->
-      {#if reviewInfo && !readOnly}
-        <div class="review-gate stack">
-          <label class="check">
-            <input
-              type="checkbox"
-              bind:checked={draft.reviewConfirmed}
-              onchange={() => { if (!draft.reviewConfirmed) draft.enableAfterReview = false; }}
-            />
-            <strong>I have reviewed the affected settings above and approve clearing the migration review block.</strong>
-          </label>
-          <label class="check {draft.reviewConfirmed ? '' : 'muted'}">
-            <input
-              type="checkbox"
-              bind:checked={draft.enableAfterReview}
-              disabled={!draft.reviewConfirmed}
-            />
-            Enable schedule immediately after saving (leave unchecked to keep paused)
-          </label>
-          <div class="muted" style="font-size: 12px;">
-            {#if draft.reviewConfirmed}
-              Saving will clear the migration review marker and {draft.enableAfterReview ? 'enable the schedule' : 'keep the job paused until you resume or run it'}.
-            {:else}
-              Saving without checking the box above keeps the migration review block in place and keeps the job paused.
-            {/if}
-          </div>
-        </div>
-      {/if}
     </fieldset>
 
     <div class="row">
@@ -1056,10 +989,6 @@
         <button class="btn primary" type="submit" disabled={saving}>
           {#if saving}
             Saving…
-          {:else if reviewInfo && draft.reviewConfirmed}
-            {draft.enableAfterReview ? 'Approve Review & Enable' : 'Approve Review & Save Paused'}
-          {:else if reviewInfo}
-            Save Draft (Keep Review Block)
           {:else}
             Save Changes
           {/if}
@@ -1086,51 +1015,6 @@
     border-color: var(--warn);
     color: var(--warn);
     background: color-mix(in srgb, var(--warn) 10%, transparent);
-  }
-  .review-box {
-    gap: 10px;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
-  }
-  .review-reason {
-    font-weight: 500;
-    color: var(--text);
-  }
-  .review-items {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 8px;
-  }
-  .review-item {
-    padding: 8px 10px;
-    border-radius: 7px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    overflow-wrap: anywhere;
-  }
-  .review-item-head {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    font-size: 12.5px;
-  }
-  .review-highlight {
-    padding: 10px 12px;
-    border-radius: 8px;
-    border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border));
-    background: color-mix(in srgb, var(--warn) 6%, transparent);
-  }
-  .review-gate {
-    gap: 8px;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
   }
   .field-group {
     display: flex;

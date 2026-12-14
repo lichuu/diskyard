@@ -323,7 +323,7 @@ func TestStopRecordsRunningRunsAsInterrupted(t *testing.T) {
 // A scheduled time missed while the service was down (or the machine off)
 // gives one run once the service is up again, like systemd's
 // Persistent=true: one run however many times were missed, none for a
-// paused job, a job held for migration review or a job that already ran
+// paused job or a job that already ran
 // since.
 func TestMissedScheduleRunsOnceAfterStart(t *testing.T) {
 	env := newRestartEnv(t)
@@ -334,18 +334,12 @@ func TestMissedScheduleRunsOnceAfterStart(t *testing.T) {
 	missed := env.job(t, domain.Job{ID: "missed", Kind: "test.count", Schedule: "0 3 * * *", Enabled: true})
 	hourly := env.job(t, domain.Job{ID: "hourly", Kind: "test.count", Schedule: "0 * * * *", Enabled: true})
 	paused := env.job(t, domain.Job{ID: "paused", Kind: "test.count", Schedule: "0 3 * * *", Enabled: false})
-	review := env.job(t, domain.Job{ID: "review", Kind: "test.count", Schedule: "0 3 * * *", Enabled: false,
-		Spec: json.RawMessage(`{"migrationReview":"V1 job had hooks."}`)})
 	ranSince := env.job(t, domain.Job{ID: "ran-since", Kind: "test.count", Schedule: "0 3 * * *", Enabled: true})
 	fresh := env.job(t, domain.Job{ID: "fresh", Kind: "test.count", Schedule: "0 3 * * *", Enabled: true})
 	unscheduled := env.job(t, domain.Job{ID: "manual-only", Kind: "test.count", Enabled: true})
-	for _, j := range []domain.Job{missed, hourly, paused, review, ranSince, unscheduled} {
+	for _, j := range []domain.Job{missed, hourly, paused, ranSince, unscheduled} {
 		env.backdate(t, j.ID, twoDaysAgo)
 	}
-	// review was enabled by hand in the database (it cannot be saved so).
-	db, _ := store.OpenRawForTest(filepath.Join(env.dir, "diskyard.db"))
-	_, _ = db.Exec(`UPDATE jobs SET enabled = 1 WHERE id = 'review'`)
-	_ = db.Close()
 	if err := env.st.InsertJobRun(ctx, domain.JobRun{ID: "r-since", JobID: ranSince.ID, Kind: "test.count", Trigger: "manual", Status: "ok",
 		StartedAt: time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)}); err != nil {
 		t.Fatal(err)
@@ -358,7 +352,7 @@ func TestMissedScheduleRunsOnceAfterStart(t *testing.T) {
 		return len(env.runs(t, missed.ID)) == 1 && len(env.runs(t, hourly.ID)) == 1
 	})
 	time.Sleep(300 * time.Millisecond) // anything more would have started by now
-	for id, want := range map[string]int{missed.ID: 1, hourly.ID: 1, paused.ID: 0, review.ID: 0, ranSince.ID: 1, fresh.ID: 0, unscheduled.ID: 0} {
+	for id, want := range map[string]int{missed.ID: 1, hourly.ID: 1, paused.ID: 0, ranSince.ID: 1, fresh.ID: 0, unscheduled.ID: 0} {
 		runs := env.runs(t, id)
 		if len(runs) != want {
 			t.Errorf("job %s: %d runs, want %d", id, len(runs), want)

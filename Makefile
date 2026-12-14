@@ -41,7 +41,6 @@ dev: .dev/gocache
 		go run ./cmd/diskyard dev --dir /src/.dev/v2 --listen 0.0.0.0:8480
 
 integration: build
-	bash test/v1_upgrade_test.sh
 	bash test/integration.sh
 	bash test/package_removal.sh
 

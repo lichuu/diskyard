@@ -374,7 +374,7 @@ check "the job is not left running" bash -c 'api GET /api/v1/jobs | jq -e --arg 
 rm -f /srv/moved/big.bin
 job "the next backup runs normally" "$backup_job"
 # A scheduled time missed while the web service was down runs once when it
-# is back (as systemd's Persistent=true did for V1's timers).
+# is back (like a systemd timer with Persistent=true).
 at=$(date -d '+2 min' '+%M %H')
 catchup=$(api POST /api/v1/jobs "{\"name\":\"Missed bin emptying\",\"kind\":\"recycle.prune\",\"schedule\":\"$at * * *\",\"enabled\":true,\"spec\":{\"shareName\":\"docs\",\"olderThanDays\":14}}" | jq -r .id)
 export catchup

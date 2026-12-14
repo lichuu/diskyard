@@ -716,35 +716,7 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 		t.Fatalf("editing backup job must immediately stale both backup and prior verify, got %+v", got)
 	}
 
-	// 2. Pending migrationReview on backup or verify must never claim protected.
-	migShare := createShare("migrated")
-	upsert("j-b-mig", "backup.restic", "0 2 * * *", true,
-		`{"repo":"s3:bkt/mig","shareId":"`+migShare.ID+`","migrationReview":"Review V1 exclusions"}`)
-	upsert("j-v-mig", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/mig"}`)
-	insertRun("j-b-mig", "backup.restic", "ok", "old run",
-		base.Add(10*time.Second).Format(time.RFC3339Nano),
-		base.Add(20*time.Second).Format(time.RFC3339Nano))
-	insertRun("j-v-mig", "backup.verify", "ok", "verified mig",
-		base.Add(30*time.Second).Format(time.RFC3339Nano),
-		base.Add(40*time.Second).Format(time.RFC3339Nano))
-	if got := shareStatus("migrated"); got.Status != "at_risk" || got.LastBackupStatus != "stale" {
-		t.Fatalf("backup with pending migrationReview must not protect or mask at_risk, got %+v", got)
-	}
-
-	// Clearing migrationReview on backup, but setting it on verify -> warning, not protected.
-	upsert("j-b-mig", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/mig","shareId":"`+migShare.ID+`"}`)
-	upsert("j-v-mig", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/mig","migrationReview":"Review V1 verify"}`)
-	insertRun("j-b-mig", "backup.restic", "ok", "reviewed backup",
-		base.Add(50*time.Second).Format(time.RFC3339Nano),
-		base.Add(60*time.Second).Format(time.RFC3339Nano))
-	insertRun("j-v-mig", "backup.verify", "ok", "unreviewed verify",
-		base.Add(70*time.Second).Format(time.RFC3339Nano),
-		base.Add(80*time.Second).Format(time.RFC3339Nano))
-	if got := shareStatus("migrated"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
-		t.Fatalf("verify with pending migrationReview must not protect share, got %+v", got)
-	}
-
-	// 3. Missing / partial evidence must never claim protected.
+	// 2. Missing / partial evidence must never claim protected.
 	partial := createShare("partial")
 	upsert("j-b-partial", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/partial","shareId":"`+partial.ID+`"}`)
 	upsert("j-v-partial", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/partial"}`)

@@ -27,9 +27,9 @@ func writeDeclFile(t *testing.T, decl declarative.DeclarativeFile) string {
 }
 
 // `serve --config` on a database that has never held shares, over a host
-// that already serves some (V1 not migrated yet), must not write the
+// that already serves some, must not write the
 // declared list over them unless the file says it is the whole truth.
-func TestDeclarativeStartupRefusesToReplaceUnmigratedHostShares(t *testing.T) {
+func TestDeclarativeStartupRefusesToReplaceExistingHostShares(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t, t.TempDir())
 	defer st.Close()

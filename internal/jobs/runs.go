@@ -307,9 +307,9 @@ func (e *Engine) catchUp(ctx context.Context) {
 // missedRun is the first scheduled time of j that passed with no run of it
 // since: after both its last run's start and its last change (a job paused
 // over its time, or just created, owes nothing). A restore is not a run of
-// the job. A paused job, or one held for migration review, owes nothing.
+// the job. A paused job owes nothing.
 func missedRun(j domain.Job, now time.Time) (time.Time, bool) {
-	if !j.Enabled || strings.TrimSpace(j.Schedule) == "" || checkMigrationReview(j) != nil {
+	if !j.Enabled || strings.TrimSpace(j.Schedule) == "" {
 		return time.Time{}, false
 	}
 	sched, err := cron.ParseStandard(j.Schedule)

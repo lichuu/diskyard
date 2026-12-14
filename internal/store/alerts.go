@@ -378,33 +378,3 @@ func saveAlertSettings(ctx context.Context, ex sqlExecer, a domain.AlertSettings
 		alertSettingsKey, string(raw), nowUTC())
 	return err
 }
-
-// ImportVAPIDKey installs a push key carried over from V1 (PKCS #8 DER).
-// Browser subscriptions are bound to the key they were made with, so a
-// different key already in use by subscriptions here is never replaced.
-func (s *Store) ImportVAPIDKey(ctx context.Context, der []byte) error {
-	if s.box == nil {
-		return errors.New("secret box not configured")
-	}
-	if _, err := parseVAPIDKey(der); err != nil {
-		return err
-	}
-	vapidMu.Lock()
-	defer vapidMu.Unlock()
-	cur, err := s.GetSecret(ctx, vapidSecretName)
-	switch {
-	case err == nil && string(cur) == string(der):
-		return nil
-	case err == nil:
-		subs, lerr := s.ListPushSubscriptions(ctx, "")
-		if lerr != nil {
-			return lerr
-		}
-		if len(subs) > 0 {
-			return errors.New("this server already has browser push subscriptions made with its own key")
-		}
-	case !errors.Is(err, sql.ErrNoRows):
-		return err
-	}
-	return s.PutSecret(ctx, vapidSecretName, der)
-}

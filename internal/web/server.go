@@ -793,7 +793,7 @@ func (s *Server) registerShareOps(api huma.API) {
 			return huma.Error409Conflict("share already exists")
 		case errors.Is(err, store.ErrStale):
 			return huma.Error409Conflict("share was modified or replaced; reload and retry")
-		case errors.Is(err, store.ErrMigrationRequired), errors.Is(err, store.ErrDeclarative):
+		case errors.Is(err, store.ErrHostHasShares), errors.Is(err, store.ErrDeclarative):
 			return huma.Error409Conflict(err.Error())
 		default:
 			return huma.Error400BadRequest(err.Error())

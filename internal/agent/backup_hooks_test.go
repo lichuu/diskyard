@@ -2,7 +2,6 @@ package agent_test
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,9 +55,9 @@ func TestAgentRunsBackupHooksAndLVMSnapshotsOnlyWhenItsPolicyAllows(t *testing.T
 		t.Fatal("a backup of a folder outside shareRoots that the agent did not mount must be refused")
 	}
 
-	changed, err := agent.AllowBackupFeatures(policy, true, true)
-	if err != nil || !changed {
-		t.Fatalf("allow: changed=%v err=%v", changed, err)
+	// Root turns both on in the policy file; no restart is needed.
+	if err := os.WriteFile(policy, []byte(`{"shareRoots":["/srv"],"allowBackupHooks":true,"allowLVMSnapshots":true}`), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := cli.RunBackupHooks(ctx, hooks, nil); err != nil {
 		t.Fatalf("allowed commands: %v", err)
@@ -86,38 +85,5 @@ func TestAgentRunsBackupHooksAndLVMSnapshotsOnlyWhenItsPolicyAllows(t *testing.T
 	}
 	if err := cli.ReleaseLVMSnapshots(ctx, "j1", srcs, nil); err != nil {
 		t.Fatalf("cleanup must work whatever the policy: %v", err)
-	}
-}
-
-func TestAllowBackupFeaturesKeepsTheRestOfThePolicy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agent.json")
-	if err := os.WriteFile(path, []byte(`{"shareRoots":["/tank"],"sambaMain":"/etc/samba/smb.conf"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if changed, err := agent.AllowBackupFeatures(path, true, false); err != nil || !changed {
-		t.Fatalf("changed=%v err=%v", changed, err)
-	}
-	if changed, err := agent.AllowBackupFeatures(path, true, false); err != nil || changed {
-		t.Fatalf("a second call must change nothing: changed=%v err=%v", changed, err)
-	}
-	raw, _ := os.ReadFile(path)
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc["allowBackupHooks"] != true || doc["allowLVMSnapshots"] != nil || doc["sambaMain"] != "/etc/samba/smb.conf" {
-		t.Fatalf("policy after: %s", raw)
-	}
-	p, err := agent.LoadPolicy(path)
-	if err != nil || !p.AllowBackupHooks || p.AllowLVMSnapshots || p.ShareRoots[0] != "/tank" {
-		t.Fatalf("loaded %+v err=%v", p, err)
-	}
-	// A missing file is created.
-	fresh := filepath.Join(t.TempDir(), "sub", "agent.json")
-	if changed, err := agent.AllowBackupFeatures(fresh, false, true); err != nil || !changed {
-		t.Fatalf("changed=%v err=%v", changed, err)
-	}
-	if p, err := agent.LoadPolicy(fresh); err != nil || !p.AllowLVMSnapshots || len(p.ShareRoots) == 0 {
-		t.Fatalf("fresh policy %+v err=%v", p, err)
 	}
 }

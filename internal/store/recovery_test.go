@@ -259,7 +259,7 @@ func TestConfigBundleExportAndImportRoundTrip(t *testing.T) {
 		t.Fatalf("unmarshal bundle: %v", err)
 	}
 	// Restoring onto a populated host must not bypass the first-write guard.
-	if _, err := st2.ImportConfigBundle(ctx, host, decoded, "recovery-admin"); !errors.Is(err, store.ErrMigrationRequired) {
+	if _, err := st2.ImportConfigBundle(ctx, host, decoded, "recovery-admin"); !errors.Is(err, store.ErrHostHasShares) {
 		t.Fatalf("import over existing host shares: got %v, want migration required", err)
 	}
 	if initialized, err := st2.IsSharesInitialized(ctx); err != nil || initialized {

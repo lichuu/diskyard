@@ -262,7 +262,7 @@ func main() {
 		},
 	}
 
-	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCodeCmd, setupCmd, statusCmd, newMigrateCmd(&dbPath, &keyPath, &socketPath))
+	root.AddCommand(serveCmd, devCmd, openapiCmd, mcpCmd, passwdCmd, setupCodeCmd, setupCmd, statusCmd)
 	localOps := cliOpener{
 		openStore: func() (*store.Store, error) { return store.Open(dbPath, keyPath) },
 		openAll:   openAll,
@@ -414,8 +414,8 @@ func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost)
 			}
 			return true
 		}
-		if errors.Is(err, store.ErrMigrationRequired) {
-			log.Printf("warn: not touching the host's shares: %v, then restart diskyard-web", err)
+		if errors.Is(err, store.ErrHostHasShares) {
+			log.Printf("warn: not touching the host's shares: %v; then restart diskyard-web", err)
 			return true
 		}
 		if ctx.Err() == nil {
@@ -428,7 +428,7 @@ func reconcileShares(ctx context.Context, st *store.Store, host store.ShareHost)
 // applyDeclarativeStartup runs the declarative part of `serve`. With a
 // config file it reconciles the database and the host to the file; like the
 // startup share reconciler it refuses to write over shares the host already
-// serves from a database that has never held any (an unmigrated V1 install),
+// serves from a database that has never held any,
 // unless the file sets "prune": true and so claims to be the whole truth.
 // Without a file the UI lock follows --declarative, so dropping the flag
 // unlocks config edits again instead of leaving them locked for good.

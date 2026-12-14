@@ -226,11 +226,6 @@ func (e *Engine) SetEnabled(ctx context.Context, id string, enabled bool) (domai
 	if err != nil {
 		return domain.Job{}, err
 	}
-	if enabled {
-		if err := checkMigrationReview(j); err != nil {
-			return domain.Job{}, err
-		}
-	}
 	if j.Enabled != enabled {
 		j.Enabled = enabled
 		if err := e.store.UpsertJob(ctx, j); err != nil {

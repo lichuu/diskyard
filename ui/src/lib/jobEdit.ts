@@ -1,4 +1,4 @@
-// Pure job edit & migration review helpers — zero runtime dependencies so Node unit tests can import directly.
+// Pure job edit helpers — zero runtime dependencies so Node unit tests can import directly.
 
 import type { PoolLike } from './helpers';
 
@@ -28,20 +28,6 @@ export interface RepoCredentialFieldLike {
   help?: string;
 }
 
-export interface MigrationReviewAffectedItem {
-  field: string;
-  label: string;
-  value: string;
-  note: string;
-}
-
-export interface MigrationReviewInfo {
-  reason: string;
-  summary: string;
-  affectedFields: string[];
-  items: MigrationReviewAffectedItem[];
-}
-
 export interface JobEditorState {
   id: string;
   kind: string;
@@ -52,11 +38,6 @@ export interface JobEditorState {
   hasStoredSecret: boolean;
   secret: string;
   clearSecret: boolean;
-
-  // Migration review state
-  migrationReview: string;
-  reviewConfirmed: boolean;
-  enableAfterReview: boolean;
 
   // Common share target
   shareName: string;
@@ -141,7 +122,7 @@ export interface JobUpdatePayload {
 }
 
 export type JobUpdateBuildResult =
-  | { ok: true; body: JobUpdatePayload; runChange: boolean; reviewCleared: boolean }
+  | { ok: true; body: JobUpdatePayload; runChange: boolean }
   | { ok: false; error: string };
 
 /** Safely coerce a job's spec into a shallow-cloned plain object. */
@@ -218,20 +199,6 @@ function validateAbsPath(p: string): string {
   return '';
 }
 
-/** Return the migrationReview reason string if the job requires review, else ''. */
-export function getMigrationReview(job: Pick<JobRecordLike, 'spec'> | null | undefined): string {
-  if (!job) return '';
-  return specStr(asSpecObject(job.spec), 'migrationReview').trim();
-}
-
-/**
- * Unreviewed migrated jobs MUST NOT be run or resumed with one click.
- * They must first go through the explicit migration review & edit flow.
- */
-export function canQuickRunOrResume(job: Pick<JobRecordLike, 'spec'> | null | undefined): boolean {
-  return !getMigrationReview(job);
-}
-
 /** Return the backup tool and repository URL for a job that supports repo credentials. */
 export function jobRepoInfo(
   kind: string,
@@ -253,155 +220,6 @@ export function jobRepoInfo(
 }
 
 /**
- * Describe the affected settings and V1->V2 behavioral differences for a job
- * flagged with `spec.migrationReview`.
- */
-export function migrationReviewSummary(
-  job: Pick<JobRecordLike, 'kind' | 'schedule' | 'spec'>,
-  shares: ReadonlyArray<ShareOptionLike> = [],
-): MigrationReviewInfo | null {
-  const reason = getMigrationReview(job);
-  if (!reason) return null;
-
-  const spec = asSpecObject(job.spec);
-  const scheduleVal = job.schedule?.trim() || 'Manual only';
-
-  switch (job.kind) {
-    case 'backup.restic': {
-      const shareId = specStr(spec, 'shareId');
-      const paths = Array.isArray(spec.paths)
-        ? spec.paths.filter((p): p is string => typeof p === 'string')
-        : [];
-      const share = shareId ? shares.find((s) => s.id === shareId) : undefined;
-      const sourceLabel = share
-        ? `${share.name} (${share.path})`
-        : shareId
-          ? `Share ID ${shareId}`
-          : paths.length > 0
-            ? paths.join(', ')
-            : '(not set)';
-      const keepDaily = specNum(spec, 'keepDaily', 0);
-      const keepWeekly = specNum(spec, 'keepWeekly', 0);
-      return {
-        reason,
-        summary:
-          'V2 restic backups keep only daily and weekly snapshots and do not apply V1 exclude patterns. Verify retention and source paths before enabling.',
-        affectedFields: ['keepDaily', 'keepWeekly', 'source', 'repo', 'schedule'],
-        items: [
-          {
-            field: 'keepDaily',
-            label: 'Retention (Daily / Weekly)',
-            value: `${keepDaily} daily, ${keepWeekly} weekly`,
-            note: 'V1 keep_last / keep_monthly / keep_yearly were dropped; low values can prune older snapshots.',
-          },
-          {
-            field: 'source',
-            label: 'Backup Source',
-            value: sourceLabel,
-            note: 'V1 exclusion patterns are not preserved in V2 backup.restic.',
-          },
-          {
-            field: 'repo',
-            label: 'Repository',
-            value: specStr(spec, 'repo') || '(not set)',
-            note: specStr(spec, 'secretName') ? 'Stored password will be preserved.' : 'Check repository password/credentials.',
-          },
-          {
-            field: 'schedule',
-            label: 'Schedule',
-            value: scheduleVal,
-            note: 'Job remains paused until you explicitly approve review and enable it.',
-          },
-        ],
-      };
-    }
-
-    case 'mirror.rclone': {
-      const mode = specStr(spec, 'mode') === 'sync' ? 'sync' : 'copy';
-      const maxDelete = specNum(spec, 'maxDelete', 0);
-      const dryRun = specBool(spec, 'dryRun', false);
-      const shareName = specStr(spec, 'shareName') || '(not set)';
-      const remoteName = specStr(spec, 'remoteName') || '(not set)';
-      const destPath = specStr(spec, 'destPath') || '(root)';
-      return {
-        reason,
-        summary:
-          'V1 exclude patterns are not supported in V2 mirror.rclone. Running this mirror as-is will upload previously excluded files. Consider enabling Dry-run first.',
-        affectedFields: ['shareName', 'remoteName', 'destPath', 'mirrorMode', 'maxDelete', 'dryRun', 'schedule'],
-        items: [
-          {
-            field: 'shareName',
-            label: 'Source Share → Destination',
-            value: `${shareName} → ${remoteName}:${destPath}`,
-            note: 'All files in this share will be mirrored without V1 exclusions.',
-          },
-          {
-            field: 'mirrorMode',
-            label: 'Mirror Mode & Deletion Guard',
-            value: mode === 'sync' ? `sync (maxDelete=${maxDelete})` : 'copy (never deletes remote files)',
-            note: dryRun ? 'Dry-run is enabled (no remote writes).' : 'Dry-run is off; enable Dry-run to test safely first.',
-          },
-          {
-            field: 'schedule',
-            label: 'Schedule',
-            value: scheduleVal,
-            note: 'Job remains paused until you explicitly approve review and enable it.',
-          },
-        ],
-      };
-    }
-
-    case 'repl.send': {
-      const shareName = specStr(spec, 'shareName') || '(not set)';
-      const target = specStr(spec, 'target') || '(not set)';
-      const sshHost = specStr(spec, 'sshHost');
-      const keepOnCopy = specNum(spec, 'keepOnCopy', 14);
-      return {
-        reason,
-        summary:
-          'V2 replication keeps a flat number of newest snapshots on the destination and prunes older ones. Check keepOnCopy before enabling.',
-        affectedFields: ['replKeepOnCopy', 'shareName', 'replTarget', 'replSshHost', 'schedule'],
-        items: [
-          {
-            field: 'replKeepOnCopy',
-            label: 'Snapshots Kept on Copy (keepOnCopy)',
-            value: String(keepOnCopy),
-            note: 'Older snapshots on the destination copy beyond this count will be pruned.',
-          },
-          {
-            field: 'replTarget',
-            label: 'Source Share → Target',
-            value: `${shareName} → ${sshHost ? `${sshHost}:` : ''}${target}`,
-            note: 'Verify destination dataset/pool and SSH host.',
-          },
-          {
-            field: 'schedule',
-            label: 'Schedule',
-            value: scheduleVal,
-            note: 'Job remains paused until you explicitly approve review and enable it.',
-          },
-        ],
-      };
-    }
-
-    default:
-      return {
-        reason,
-        summary: 'This migrated job requires manual review of its settings before it can be scheduled or run.',
-        affectedFields: ['schedule'],
-        items: [
-          {
-            field: 'schedule',
-            label: 'Schedule',
-            value: scheduleVal,
-            note: 'Review all job settings below before approving.',
-          },
-        ],
-      };
-  }
-}
-
-/**
  * Hydrate typed editor state from a Job record while preserving originalSpec
  * (including hidden/unknown keys and secretName).
  */
@@ -411,7 +229,6 @@ export function jobToEditorState(
   pools: ReadonlyArray<PoolLike> = [],
 ): JobEditorState {
   const spec = asSpecObject(job.spec);
-  const review = specStr(spec, 'migrationReview').trim();
 
   // Resolve backup.restic source mode
   const shareId = specStr(spec, 'shareId');
@@ -485,10 +302,6 @@ export function jobToEditorState(
     hasStoredSecret: Boolean(specStr(spec, 'secretName')),
     secret: '',
     clearSecret: false,
-
-    migrationReview: review,
-    reviewConfirmed: false,
-    enableAfterReview: false,
 
     shareName: job.kind === 'backup.pull.ssh' ? pullShareName : shareName,
 
@@ -570,7 +383,6 @@ function canonicalSpec(obj: Record<string, unknown>): string {
  * Guarantees:
  * - Preserves unknown/hidden spec fields from originalSpec.
  * - Preserves `secretName` unless `clearSecret` is explicitly set.
- * - Preserves `migrationReview` (and keeps `enabled: false`) unless `reviewConfirmed` is explicitly true.
  * - Enforces `snap.create` immutability for `shareName` and `prefix`.
  * - Only sends non-empty `repoCredentials` values and explicitly cleared credential keys.
  */
@@ -874,22 +686,7 @@ export function buildJobUpdatePayload(
     spec.secretName = specStr(state.originalSpec, 'secretName');
   }
 
-  // Migration review gate: ONLY clear migrationReview when explicitly confirmed.
-  const hadReview = Boolean(state.migrationReview);
-  let reviewCleared = false;
-  let enabled = Boolean(state.enabled);
-
-  if (hadReview) {
-    if (state.reviewConfirmed) {
-      delete spec.migrationReview;
-      reviewCleared = true;
-      enabled = Boolean(state.enableAfterReview);
-    } else {
-      spec.migrationReview = state.migrationReview;
-      // Backend rejects enabled=true while migrationReview is still present.
-      enabled = false;
-    }
-  }
+  const enabled = Boolean(state.enabled);
 
   // Repository storage credentials diffing
   const repoCredentials: Record<string, string> = {};
@@ -928,7 +725,7 @@ export function buildJobUpdatePayload(
     hasRepoCreds ||
     hasClearRepoCreds;
 
-  return { ok: true, body, runChange, reviewCleared };
+  return { ok: true, body, runChange };
 }
 
 /** Format a job's destination preview for backup.pull.ssh in either share or custom mode. */

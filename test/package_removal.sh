@@ -3,8 +3,8 @@
 # Verifies that the settings files the package ships (/etc/diskyard/diskyard.env
 # and agent.json) are root-owned conffiles: an upgrade keeps a changed one,
 # `dpkg -r` keeps them, `dpkg --purge` removes them (Debian policy), and both
-# preserve /var/lib/diskyard (sentinel state, keys, migration rollback
-# archives) and configuration the package does not own (V1's config.json).
+# preserve /var/lib/diskyard (sentinel state, keys) and files in /etc/diskyard
+# the package does not own.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -55,16 +55,13 @@ grep -qx 'DISKYARD_LISTEN=0.0.0.0:443' /etc/diskyard/diskyard.env
 test "$(dpkg-query -W -f='${Version}' diskyard)" = 2.0.1
 echo "✓ Upgrade kept the changed diskyard.env"
 
-# Populate sentinel state, keys, rollback archive, and configuration files.
-ROLLBACK_DIR="/var/lib/diskyard/v1-backup-20260101T000000Z"
-mkdir -p "$ROLLBACK_DIR" /etc/diskyard /etc/samba
+# Populate sentinel state, keys, and configuration files.
+mkdir -p /etc/diskyard /etc/samba
 
 printf 'sentinel-db-v2\n' > /var/lib/diskyard/diskyard.db
 printf 'sentinel-master-key\n' > /var/lib/diskyard/master.key
-printf '{"version":1,"sentinel":"rollback"}\n' > "$ROLLBACK_DIR/manifest.json"
-printf 'sentinel-v1-db\n' > "$ROLLBACK_DIR/diskyard.db"
 printf '{"shareRoots":["/srv"]}\n' > /etc/diskyard/agent.json
-printf '{"listen":"127.0.0.1:8480"}\n' > /etc/diskyard/config.json
+printf '{"listen":"127.0.0.1:8480"}\n' > /etc/diskyard/own-notes.json
 printf '# sentinel samba include\n' > /etc/samba/diskyard.conf
 chown -R _diskyard:_diskyard /var/lib/diskyard
 
@@ -73,11 +70,9 @@ assert_preserved() {
   test -d /var/lib/diskyard
   test "$(cat /var/lib/diskyard/diskyard.db)" = "sentinel-db-v2"
   test "$(cat /var/lib/diskyard/master.key)" = "sentinel-master-key"
-  test "$(cat "$ROLLBACK_DIR/manifest.json")" = '{"version":1,"sentinel":"rollback"}'
-  test "$(cat "$ROLLBACK_DIR/diskyard.db")" = "sentinel-v1-db"
-  test "$(cat /etc/diskyard/config.json)" = '{"listen":"127.0.0.1:8480"}'
+  test "$(cat /etc/diskyard/own-notes.json)" = '{"listen":"127.0.0.1:8480"}'
   test "$(cat /etc/samba/diskyard.conf)" = '# sentinel samba include'
-  echo "✓ State, rollback archive, and config preserved after ${phase}"
+  echo "✓ State and config preserved after ${phase}"
 }
 
 # 1. Remove package

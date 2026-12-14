@@ -9,7 +9,6 @@
     resolveSharePath,
     sshHostError,
   } from '../lib/helpers';
-  import { canQuickRunOrResume, getMigrationReview } from '../lib/jobEdit';
   import {
     listSnapshotFiles,
     restoreSnapshotFile,
@@ -192,7 +191,6 @@
   let editingJob = $derived(jobs.find((j) => j.id === editingJobId) ?? null);
   let historyJob = $derived(jobs.find((j) => j.id === historyJobId) ?? null);
   let restoreJob = $derived(jobs.find((j) => j.id === restoreJobId) ?? null);
-  let reviewPendingJobs = $derived(jobs.filter((j) => Boolean(getMigrationReview(j))));
 
   async function scanPullHostKey() {
     const hostErr = sshHostError(jPullHost);
@@ -571,11 +569,6 @@
 
   async function trigger(job: Job) {
     if (isReadOnly) return;
-    if (!canQuickRunOrResume(job)) {
-      editingJobId = job.id;
-      toast.warn(`Review "${job.name}" before running it.`);
-      return;
-    }
     err = '';
     const res = await api.POST('/api/v1/jobs/{id}/trigger', { params: { path: { id: job.id } } });
     if (res.error) {
@@ -608,11 +601,6 @@
 
   async function resumeJob(job: Job) {
     if (isReadOnly || togglingJobId) return;
-    if (!canQuickRunOrResume(job)) {
-      editingJobId = job.id;
-      toast.warn(`Review "${job.name}" before resuming it.`);
-      return;
-    }
     err = '';
     togglingJobId = job.id;
     const res = await api.POST('/api/v1/jobs/{id}/resume', { params: { path: { id: job.id } } });
@@ -640,11 +628,9 @@
     restoreJobId = restoreJobId === job.id ? '' : job.id;
   }
 
-  async function onJobSaved(updated: Job, reviewCleared: boolean) {
+  async function onJobSaved(updated: Job) {
     editingJobId = '';
-    msg = reviewCleared
-      ? `Reviewed and saved "${updated.name}" (${updated.enabled ? 'schedule enabled' : 'kept paused'}).`
-      : `Saved changes to "${updated.name}".`;
+    msg = `Saved changes to "${updated.name}".`;
     toast.ok(msg);
     await load(true);
   }
@@ -835,16 +821,6 @@
 
 {#if subtab === 'jobs'}
   <div class="stack">
-    {#if reviewPendingJobs.length > 0}
-      <div class="notice warn-notice" style="margin: 0;">
-        <strong>{reviewPendingJobs.length} migrated {reviewPendingJobs.length === 1 ? 'job needs' : 'jobs need'} review</strong>
-        before {reviewPendingJobs.length === 1 ? 'it' : 'they'} can run or be scheduled.
-        {isReadOnly
-          ? 'Inspect each flagged job to see which V1 settings were affected.'
-          : 'Click "Review & Edit" on each flagged job to inspect affected settings and approve.'}
-      </div>
-    {/if}
-
     <div class="card">
       <h2>Scheduled Jobs</h2>
       {#if jobs.length === 0}
@@ -857,20 +833,15 @@
               {#each jobs as j (j.id)}
                 {@const activeRun = activeRunForJob(j)}
                 {@const running = Boolean(activeRun)}
-                {@const review = getMigrationReview(j)}
                 {@const displayRun = activeRun || j.lastRun}
                 <tr>
                   <td>
                     <strong>{j.name}</strong>
-                    {#if review}<span class="muted cell-note">{review}</span>{/if}
                     {#if j.kind === 'backup.restic'}<span class="muted cell-note">{backupSource(j.spec, shares)}</span>{/if}
                   </td>
                   <td data-label="Type"><code>{j.kind}</code></td>
                   <td data-label="Schedule" title={j.schedule || 'Manual only'}>
-                    {#if review}
-                      <span class="badge warn">Needs review</span>
-                      {#if j.schedule}<span class="muted cell-note">{formatSchedule(j.schedule)}</span>{/if}
-                    {:else if !j.enabled}
+                    {#if !j.enabled}
                       <span class="badge">Paused</span>
                       {#if j.schedule}<span class="muted cell-note">{formatSchedule(j.schedule)}</span>{/if}
                     {:else}
@@ -901,18 +872,6 @@
                       {#if isReadOnly}
                         <button class="btn sm" type="button" onclick={() => openEditJob(j)}>
                           {editingJobId === j.id ? 'Close' : 'Inspect'}
-                        </button>
-                      {:else if review}
-                        <button class="btn warn sm" type="button" onclick={() => openEditJob(j)}>
-                          {editingJobId === j.id ? 'Close Review' : 'Review & Edit'}
-                        </button>
-                        {#if j.kind === 'backup.restic'}
-                          <button class="btn sm" type="button" onclick={() => openRestore(j)}>
-                            {restoreJobId === j.id ? 'Close Restore' : 'Restore'}
-                          </button>
-                        {/if}
-                        <button class="btn danger sm" type="button" onclick={() => deleteJob(j)}>
-                          Delete
                         </button>
                       {:else}
                         <button class="btn sm" type="button" onclick={() => openEditJob(j)}>

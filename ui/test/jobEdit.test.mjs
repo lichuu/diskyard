@@ -4,15 +4,12 @@ import assert from 'node:assert/strict';
 import {
   asSpecObject,
   buildJobUpdatePayload,
-  canQuickRunOrResume,
   formatCommand,
-  getMigrationReview,
   parseCommand,
   parseCommandLines,
   parseLvmLines,
   jobRepoInfo,
   jobToEditorState,
-  migrationReviewSummary,
   pullDestPreviewForState,
 } from '../src/lib/jobEdit.ts';
 
@@ -27,139 +24,6 @@ const samplePools = [
   { name: 'data', kind: 'btrfs', mountpoint: '/mnt/data' },
   { name: 'array0', kind: 'snapraid' },
 ];
-
-test('migrationReview blocks one-click run/resume and describes affected settings', () => {
-  const resticMigrated = {
-    id: 'v1-backup-docs',
-    name: 'Backup docs (restic)',
-    kind: 'backup.restic',
-    schedule: '0 2 * * *',
-    enabled: false,
-    spec: {
-      repo: 's3:https://s3.example.com/bucket',
-      shareId: 'sh-docs',
-      keepDaily: 7,
-      keepWeekly: 4,
-      secretName: 'job:v1-backup-docs:secret',
-      migrationReview: 'Review the V1 backup exclusions and retention settings that V2 cannot preserve.',
-    },
-  };
-
-  assert.equal(canQuickRunOrResume(resticMigrated), false);
-  assert.match(getMigrationReview(resticMigrated), /exclusions and retention/i);
-
-  const summary = migrationReviewSummary(resticMigrated, sampleShares);
-  assert.ok(summary);
-  assert.ok(summary.affectedFields.includes('keepDaily'));
-  assert.ok(summary.affectedFields.includes('source'));
-  assert.ok(summary.items.some((i) => i.label.includes('Retention') && i.value.includes('7 daily')));
-  assert.ok(summary.items.some((i) => i.label.includes('Source') && i.value.includes('docs')));
-
-  const mirrorMigrated = {
-    id: 'v1-mirror-media',
-    name: 'Cloud Mirror media',
-    kind: 'mirror.rclone',
-    schedule: '0 3 * * *',
-    enabled: false,
-    spec: {
-      shareName: 'media',
-      remoteName: 'b2-vault',
-      destPath: 'media',
-      mode: 'sync',
-      maxDelete: 25,
-      migrationReview: 'Running this mirror would include files excluded in V1.',
-    },
-  };
-  assert.equal(canQuickRunOrResume(mirrorMigrated), false);
-  const mirrorSummary = migrationReviewSummary(mirrorMigrated, sampleShares);
-  assert.ok(mirrorSummary);
-  assert.ok(mirrorSummary.affectedFields.includes('mirrorMode'));
-  assert.ok(mirrorSummary.items.some((i) => i.value.includes('sync (maxDelete=25)')));
-
-  const replMigrated = {
-    id: 'v1-repl-media',
-    name: 'Replicate media',
-    kind: 'repl.send',
-    schedule: '0 3 * * *',
-    enabled: false,
-    spec: {
-      shareName: 'media',
-      target: 'backup-pool/media',
-      keepOnCopy: 14,
-      migrationReview: 'V1 used keep all snapshots. V2 would prune the copy to the newest 14 snapshots (keepOnCopy=14).',
-    },
-  };
-  assert.equal(canQuickRunOrResume(replMigrated), false);
-  const replSummary = migrationReviewSummary(replMigrated, sampleShares);
-  assert.ok(replSummary);
-  assert.ok(replSummary.affectedFields.includes('replKeepOnCopy'));
-  assert.ok(replSummary.items.some((i) => i.value === '14'));
-
-  const normalJob = {
-    id: 'job-ok',
-    name: 'Daily Snapshot',
-    kind: 'snap.create',
-    schedule: '0 2 * * *',
-    enabled: true,
-    spec: { shareName: 'media', prefix: 'auto', keepCount: 14 },
-  };
-  assert.equal(canQuickRunOrResume(normalJob), true);
-  assert.equal(migrationReviewSummary(normalJob, sampleShares), null);
-});
-
-test('migrationReview requires explicit confirmation before clearing on PUT', () => {
-  const job = {
-    id: 'v1-repl-docs',
-    name: 'Replicate docs',
-    kind: 'repl.send',
-    schedule: '0 3 * * *',
-    enabled: false,
-    spec: {
-      shareName: 'docs',
-      target: 'backup-pool/docs',
-      keepOnCopy: 14,
-      migrationReview: 'V1 used keep all snapshots. V2 would prune the copy to the newest 14 snapshots (keepOnCopy=14).',
-      customMeta: 'keep-me',
-    },
-  };
-
-  // Initial state: reviewConfirmed is false, enableAfterReview is false
-  const draft = jobToEditorState(job, sampleShares, samplePools);
-  assert.equal(draft.reviewConfirmed, false);
-  assert.equal(draft.enableAfterReview, false);
-
-  // Saving without confirming keeps migrationReview and forces enabled=false even if draft.enabled was flipped
-  draft.replKeepOnCopy = 30;
-  draft.enabled = true;
-  const unconfirmed = buildJobUpdatePayload(draft, sampleShares, samplePools);
-  assert.equal(unconfirmed.ok, true);
-  if (!unconfirmed.ok) return;
-  assert.equal(unconfirmed.reviewCleared, false);
-  assert.equal(unconfirmed.body.enabled, false);
-  assert.equal(unconfirmed.body.spec.migrationReview, job.spec.migrationReview);
-  assert.equal(unconfirmed.body.spec.keepOnCopy, 30);
-  assert.equal(unconfirmed.body.spec.customMeta, 'keep-me');
-
-  // Confirming review clears migrationReview; stays paused unless enableAfterReview is checked
-  draft.reviewConfirmed = true;
-  draft.enableAfterReview = false;
-  const confirmedPaused = buildJobUpdatePayload(draft, sampleShares, samplePools);
-  assert.equal(confirmedPaused.ok, true);
-  if (!confirmedPaused.ok) return;
-  assert.equal(confirmedPaused.reviewCleared, true);
-  assert.equal(confirmedPaused.body.enabled, false);
-  assert.equal('migrationReview' in confirmedPaused.body.spec, false);
-  assert.equal(confirmedPaused.body.spec.customMeta, 'keep-me');
-
-  // Confirming review + enableAfterReview enables schedule on PUT
-  draft.enableAfterReview = true;
-  const confirmedEnabled = buildJobUpdatePayload(draft, sampleShares, samplePools);
-  assert.equal(confirmedEnabled.ok, true);
-  if (!confirmedEnabled.ok) return;
-  assert.equal(confirmedEnabled.reviewCleared, true);
-  assert.equal(confirmedEnabled.body.enabled, true);
-  assert.equal('migrationReview' in confirmedEnabled.body.spec, false);
-});
 
 test('backup.restic edit preserves hidden fields, secretName, fixed paths, and ID', () => {
   const fixedPathJob = {
@@ -213,7 +77,7 @@ test('backup.restic edit preserves hidden fields, secretName, fixed paths, and I
 
 test('backup.restic commands before/after and LVM volumes are editable and keep their exact arguments', () => {
   const job = {
-    id: 'v1-backup-vms',
+    id: 'backup-vms',
     name: 'Backup vms (restic)',
     kind: 'backup.restic',
     schedule: '30 1 * * *',
