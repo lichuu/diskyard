@@ -42,6 +42,16 @@ func (f *moveFixture) restart(t *testing.T, check func(context.Context, []string
 
 func (f *moveFixture) note() []string { return placementUnresolvedLines(f.stateDir(), "r1") }
 
+// handoffsLeft is how many records the rule's journal still holds.
+func (f *moveFixture) handoffsLeft(t *testing.T) int {
+	t.Helper()
+	j, err := OpenHandoffJournal(f.journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j.Len()
+}
+
 // TestPlacementRecoverAtStartFromEveryPoint stops a move at every point a
 // handoff passes, on its second file, and starts the agent again twice with
 // nothing else to go on. Each journal state the crash leaves (planned,
@@ -57,6 +67,9 @@ func TestPlacementRecoverAtStartFromEveryPoint(t *testing.T) {
 			}
 			first := f.restart(t, exclusiveCheck)
 			f.checkVisible(t)
+			if n := f.handoffsLeft(t); n != 0 {
+				t.Errorf("the start left %d handoffs in the journal", n)
+			}
 			second := f.restart(t, exclusiveCheck)
 			if len(first.Unresolved)+len(second.Unresolved) > 0 {
 				t.Fatalf("left for review: %v %v", first.Unresolved, second.Unresolved)

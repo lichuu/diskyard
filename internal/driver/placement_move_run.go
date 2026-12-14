@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -187,22 +186,19 @@ func (m *placementMover) reconcile(ctx context.Context, act bool) (placementReco
 			return out, err
 		}
 	}
-	// A crash between recording a release and removing the recovery copy
-	// leaves a released record, which Unfinished does not list, and a file
-	// named by its operation id in recovery.
-	for _, s := range m.sides {
-		if s.recovery < 0 || !act {
-			continue
-		}
-		names, err := readDirNames(s.recovery)
-		if err != nil {
-			return out, fmt.Errorf("cannot list the recovery area of %s: %w", s.dir, err)
-		}
-		for _, name := range names {
-			if rec, ok := m.journal.Get(name); ok && rec.Phase == PhaseReleased && m.sideFor(rec.SrcDirectory, rec.SrcFilesystem) == s {
-				if err := m.reconcileOne(ctx, rec, act, &out); err != nil {
-					return out, err
-				}
+	// A crash after a release is recorded and before the record is forgotten
+	// leaves a released record, which Unfinished does not list: with its
+	// recovery copy still there, or, after the copy went, with nothing but the
+	// record. Either way only the private area changes: the exact retired copy
+	// goes, then the record. A side whose private area is not open is left
+	// alone, since its recovery copy may be on a filesystem not mounted now.
+	if act {
+		for _, rec := range m.journal.Released() {
+			if s := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem); s == nil || s.recovery < 0 {
+				continue
+			}
+			if err := m.reconcileOne(ctx, rec, act, &out); err != nil {
+				return out, err
 			}
 		}
 	}
@@ -320,19 +316,6 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 		block(blocked)
 		return nil
 	}
-}
-
-func readDirNames(fd int) ([]string, error) {
-	dup, err := unix.Dup(fd)
-	if err != nil {
-		return nil, err
-	}
-	d := os.NewFile(uintptr(dup), "recovery")
-	defer d.Close()
-	if _, err := d.Seek(0, 0); err != nil {
-		return nil, err
-	}
-	return d.Readdirnames(-1)
 }
 
 // --- a run ---
