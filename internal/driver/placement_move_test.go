@@ -737,9 +737,14 @@ func hasFinding(list []domain.PlacementFinding, code, path string) bool {
 func TestPlacementMoveDestinationNameAppears(t *testing.T) {
 	f := newMoveFixture(t)
 	const rel = "done/report.pdf"
+	hits := 0
 	rep, err, _ := f.run(func(p string) {
+		// The report is the third file: its name is taken after its own
+		// checks passed and its copy was made, just before it is published.
 		if p == "before publish" {
-			_ = os.WriteFile(filepath.Join(f.secondary, rel), []byte("arrived first"), 0o644)
+			if hits++; hits == 3 {
+				_ = os.WriteFile(filepath.Join(f.secondary, rel), []byte("arrived first"), 0o644)
+			}
 		}
 	})
 	if err != nil {
