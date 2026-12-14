@@ -582,6 +582,45 @@ func TestAccessNFSStateOutlivesExport(t *testing.T) {
 	}
 }
 
+// A real kernel keeps the NFSv4 pseudo-filesystem in the same export
+// table: while anything is exported, read-only "v4root" entries cover
+// every path above it (shape captured from Debian 13 nfs-utils 2.8,
+// values invented). They export nothing and grant no write access, so
+// they must not hold an unrelated directory's answer to "cannot tell",
+// and only the real export may be reported.
+func TestAccessNFSIgnoresV4PseudoRoots(t *testing.T) {
+	proc, sys, target, _ := nfsFixture(t)
+	other := t.TempDir()
+	if err := os.MkdirAll(proc+"/fs/nfsd", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	table := "# Version 1.1\n# Path Client(Flags) # IPs\n" +
+		target + " *(rw,sync,no_subtree_check,no_root_squash)\n" +
+		filepath.Dir(target) + " *(ro,insecure,no_root_squash,sync,no_wdelay,no_subtree_check,v4root,uuid=11223344:55667788:99aabbcc:ddeeff00,sec=1)\n" +
+		"/  *(ro,insecure,no_root_squash,sync,no_wdelay,no_subtree_check,v4root,fsid=0,sec=1)\n"
+	if err := os.WriteFile(proc+"/fs/nfsd/exports", []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""})
+
+	// A directory only the pseudo-roots reach is still clear.
+	if r := testObserver(proc, sys, run).Check(t, other); r.NFS.Status != AccessClear {
+		t.Fatalf("v4root entries must not count as exports: %+v", r.NFS)
+	}
+
+	// The real export is reported, without the pseudo entries.
+	real := testObserver(proc, sys, run).Check(t, target)
+	if real.NFS.Status != AccessUnknown {
+		t.Fatalf("the real export must hold the answer: %+v", real.NFS)
+	}
+	requireItem(t, real.NFS, "nfs_export", target)
+	for _, item := range real.NFS.Items {
+		if strings.Contains(item.Detail, "v4root") {
+			t.Fatalf("pseudo-root entry reported as an export: %+v", item)
+		}
+	}
+}
+
 // A merged view mounted with fsname= shows that name, not its branches, in
 // the mount table: mergerfs itself is asked. A view that will not say is a
 // reason the answer cannot be "clear".

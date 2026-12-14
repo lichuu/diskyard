@@ -898,6 +898,13 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 	seen := map[string]bool{}
 	covering := 0
 	for _, e := range exports {
+		if strings.Contains(e.clients, "v4root") {
+			// NFSv4 pseudo-filesystem plumbing: while anything is exported
+			// the kernel table lists ro v4root entries above every path
+			// (seen on Debian 13 nfs-utils 2.8). They export nothing and
+			// grant no write access; only real entries count.
+			continue
+		}
 		if !covered(e.path, targets, views) {
 			continue
 		}
