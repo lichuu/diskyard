@@ -414,18 +414,15 @@
           </a>
         {/if}
       {:else if isPasswordLoginDisabled(session)}
-        <div class="notice" style="margin: 0; font-size: 12.5px;">
-          Local password sign-in is turned off on this server.
-          {#if session.oidcEnabled}
-            Continue with single sign-on below.
-          {:else}
-            Restore local access from the server CLI with <code>sudo diskyard passwd</code>.
-          {/if}
-        </div>
         {#if session.oidcEnabled}
           <a class="btn primary" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
             Sign in with {session.oidcName || 'SSO'}
           </a>
+        {:else}
+          <div class="notice" style="margin: 0; font-size: 12.5px;">
+            Local password sign-in is turned off on this server. Restore local access from the server CLI with
+            <code>sudo diskyard passwd</code>.
+          </div>
         {/if}
       {:else}
         <label class="field">
