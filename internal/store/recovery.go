@@ -63,20 +63,28 @@ type ConfigBundle struct {
 	AlertRoutes []domain.AlertRoute `json:"alertRoutes"`
 	// AlertSettings is absent from bundles made before it existed; the
 	// current settings are then kept.
-	AlertSettings   *domain.AlertSettings `json:"alertSettings,omitempty"`
-	RemoteMounts    []domain.RemoteMount  `json:"remoteMounts"`
-	UserLinks       map[string]string     `json:"userLinks"`
-	RedactedSecrets []string              `json:"redactedSecrets"`
+	AlertSettings *domain.AlertSettings `json:"alertSettings,omitempty"`
+	RemoteMounts  []domain.RemoteMount  `json:"remoteMounts"`
+	UserLinks     map[string]string     `json:"userLinks"`
+	// Placement rules and budgets are absent from bundles made before they
+	// existed; importing such a bundle simply leaves no placement config.
+	// Imported rules always arrive in state draft ("Restored rules start
+	// disabled"), whatever state the bundle recorded.
+	PlacementRules   []PlacementRuleRecord `json:"placementRules,omitempty"`
+	PlacementBudgets []PlacementBudget     `json:"placementBudgets,omitempty"`
+	RedactedSecrets  []string              `json:"redactedSecrets"`
 }
 
 // ImportBundleSummary reports the counts restored by ImportConfigBundle.
 type ImportBundleSummary struct {
-	Shares          int      `json:"shares"`
-	Jobs            int      `json:"jobs"`
-	AlertRoutes     int      `json:"alertRoutes"`
-	RemoteMounts    int      `json:"remoteMounts"`
-	UserLinks       int      `json:"userLinks"`
-	RedactedSecrets []string `json:"redactedSecrets,omitempty"`
+	Shares           int      `json:"shares"`
+	Jobs             int      `json:"jobs"`
+	AlertRoutes      int      `json:"alertRoutes"`
+	RemoteMounts     int      `json:"remoteMounts"`
+	UserLinks        int      `json:"userLinks"`
+	PlacementRules   int      `json:"placementRules"`
+	PlacementBudgets int      `json:"placementBudgets"`
+	RedactedSecrets  []string `json:"redactedSecrets,omitempty"`
 }
 
 type sqlExecer interface {
@@ -281,6 +289,15 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 		links = map[string]string{}
 	}
 
+	placementRules, err := s.ListPlacementRules(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+	placementBudgets, err := s.ListPlacementBudgets(ctx)
+	if err != nil {
+		return ConfigBundle{}, err
+	}
+
 	secretNames := make([]string, 0)
 	rows, err := s.db.QueryContext(ctx, `SELECT name FROM secrets ORDER BY name`)
 	if err != nil {
@@ -300,16 +317,18 @@ func (s *Store) ExportConfigBundle(ctx context.Context) (ConfigBundle, error) {
 	sort.Strings(secretNames)
 
 	return ConfigBundle{
-		Version:         ConfigBundleVersion,
-		ExportedAt:      nowUTC(),
-		Config:          cfg,
-		Shares:          shares,
-		Jobs:            jobs,
-		AlertRoutes:     routes,
-		AlertSettings:   &alertSettings,
-		RemoteMounts:    mounts,
-		UserLinks:       links,
-		RedactedSecrets: secretNames,
+		Version:          ConfigBundleVersion,
+		ExportedAt:       nowUTC(),
+		Config:           cfg,
+		Shares:           shares,
+		Jobs:             jobs,
+		AlertRoutes:      routes,
+		AlertSettings:    &alertSettings,
+		RemoteMounts:     mounts,
+		UserLinks:        links,
+		PlacementRules:   placementRules,
+		PlacementBudgets: placementBudgets,
+		RedactedSecrets:  secretNames,
 	}, nil
 }
 
@@ -409,6 +428,35 @@ func ValidateConfigBundle(bundle ConfigBundle) error {
 			return fmt.Errorf("duplicate linked email %q in bundle", trimmedEmail)
 		}
 		seenEmails[emailKey] = true
+	}
+	var bundleRulePaths []string
+	seenRuleIDs := make(map[string]bool, len(bundle.PlacementRules))
+	for _, r := range bundle.PlacementRules {
+		if err := r.Rule.Validate(); err != nil {
+			return fmt.Errorf("placement rule %q: %w", r.Rule.ClientPath, err)
+		}
+		if r.ID != "" {
+			if seenRuleIDs[r.ID] {
+				return fmt.Errorf("duplicate placement rule id %q in bundle", r.ID)
+			}
+			seenRuleIDs[r.ID] = true
+		}
+		for _, prev := range bundleRulePaths {
+			if placementPathClash(prev, r.Rule.ClientPath) {
+				return fmt.Errorf("placement rule paths %s and %s overlap", prev, r.Rule.ClientPath)
+			}
+		}
+		bundleRulePaths = append(bundleRulePaths, r.Rule.ClientPath)
+	}
+	seenPools := make(map[string]bool, len(bundle.PlacementBudgets))
+	for _, b := range bundle.PlacementBudgets {
+		if err := validatePlacementBudget(b); err != nil {
+			return fmt.Errorf("placement budget %q: %w", b.PoolID, err)
+		}
+		if seenPools[b.PoolID] {
+			return fmt.Errorf("duplicate placement budget %q in bundle", b.PoolID)
+		}
+		seenPools[b.PoolID] = true
 	}
 	return nil
 }
@@ -642,6 +690,51 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 		}
 	}
 
+	// 7. Placement rules and budgets. Restored rules start disabled: every
+	// imported rule lands in state draft whatever the bundle recorded, and
+	// activation stays a separate explicit step.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM placement_rules`); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("clear placement rules: %w", err)
+	}
+	for _, r := range bundle.PlacementRules {
+		if strings.TrimSpace(r.ID) == "" {
+			r.ID = "pl_" + randHex8()
+		}
+		if r.Revision < 1 {
+			r.Revision = 1
+		}
+		policyRaw, err := json.Marshal(r.Rule)
+		if err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("marshal placement rule %q: %w", r.Rule.ClientPath, err)
+		}
+		createdAt := r.CreatedAt
+		if createdAt == "" {
+			createdAt = now
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO placement_rules(id, client_path, revision, policy_json, state, created_at, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.Rule.ClientPath, r.Revision, string(policyRaw), PlacementStateDraft, createdAt, now,
+		); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import placement rule %q: %w", r.Rule.ClientPath, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM placement_budgets`); err != nil {
+		return ImportBundleSummary{}, fmt.Errorf("clear placement budgets: %w", err)
+	}
+	for _, b := range bundle.PlacementBudgets {
+		if b.Revision < 1 {
+			b.Revision = 1
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO placement_budgets(pool_id, revision, reserve_bytes, recovery_target_bytes, created_at, updated_at)
+			 VALUES(?, ?, ?, ?, ?, ?)`,
+			b.PoolID, b.Revision, b.ReserveBytes, b.RecoveryTargetBytes, now, now,
+		); err != nil {
+			return ImportBundleSummary{}, fmt.Errorf("import placement budget %q: %w", b.PoolID, err)
+		}
+	}
+
 	if err := ctx.Err(); err != nil {
 		return ImportBundleSummary{}, err
 	}
@@ -666,12 +759,14 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 	}
 
 	return ImportBundleSummary{
-		Shares:          len(bundle.Shares),
-		Jobs:            len(bundle.Jobs),
-		AlertRoutes:     len(bundle.AlertRoutes),
-		RemoteMounts:    len(bundle.RemoteMounts),
-		UserLinks:       len(bundle.UserLinks),
-		RedactedSecrets: bundle.RedactedSecrets,
+		Shares:           len(bundle.Shares),
+		Jobs:             len(bundle.Jobs),
+		AlertRoutes:      len(bundle.AlertRoutes),
+		RemoteMounts:     len(bundle.RemoteMounts),
+		UserLinks:        len(bundle.UserLinks),
+		PlacementRules:   len(bundle.PlacementRules),
+		PlacementBudgets: len(bundle.PlacementBudgets),
+		RedactedSecrets:  bundle.RedactedSecrets,
 	}, nil
 }
 
