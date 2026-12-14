@@ -37,7 +37,7 @@ const (
 	gtNFS    = "/mnt/dygate-nfs"
 	gtCIFS   = "/mnt/dygate-cifs"
 	gtShare  = "dygate"
-	gateKiB      = 1024
+	gateKiB  = 1024
 )
 
 func gtSh(t *testing.T, cmd string) string {
