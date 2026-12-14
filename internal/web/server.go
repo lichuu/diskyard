@@ -32,6 +32,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 //go:embed all:static
@@ -95,6 +96,7 @@ func (s *Server) OpenAPIJSON() ([]byte, error) {
 
 func (s *Server) buildRouter() {
 	r := chi.NewRouter()
+	r.Use(middleware.Compress(5))
 	r.Use(s.securityHeadersMiddleware)
 	r.Use(s.clientIPMiddleware)
 	r.Use(maxBodySizeMiddleware(maxAPIBodyBytes))
@@ -175,6 +177,14 @@ func (s *Server) mountSPA(r chi.Router) {
 		p := strings.TrimPrefix(req.URL.Path, "/")
 		if p != "" {
 			if _, err := fs.Stat(sub, p); err == nil {
+				// Built files carry a hash of their content in the name,
+				// so a browser may keep them for good; the rest is checked
+				// with the server each time.
+				if strings.HasPrefix(p, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 				fileSrv.ServeHTTP(w, req)
 				return
 			}
@@ -186,6 +196,7 @@ func (s *Server) mountSPA(r chi.Router) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write(index)
 	})
 }

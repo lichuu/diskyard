@@ -495,10 +495,12 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 	}()
 
 	events := web.NewEventBroker()
+	// The engines and the console share one remembered storage report.
+	cached := web.CacheStorageReports(host, events)
 	authMgr := auth.NewManager(st)
-	jobEng := jobs.NewEngine(st, host, events.Publish)
-	alertEng := alerts.NewEngine(st, host, events.Publish)
-	metricsCol := metrics.NewCollector(st, host, mode == "mock")
+	jobEng := jobs.NewEngine(st, cached, events.Publish)
+	alertEng := alerts.NewEngine(st, cached, events.Publish)
+	metricsCol := metrics.NewCollector(st, cached, mode == "mock")
 
 	if err := jobEng.Start(ctx); err != nil {
 		return fmt.Errorf("start job engine: %w", err)
@@ -516,7 +518,7 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 	defer stopAlerts()
 	alertEng.Start(alertCtx)
 
-	srv := web.NewServer(st, host, authMgr, jobEng, alertEng, metricsCol, events, version, mode, secureCookies)
+	srv := web.NewServer(st, cached, authMgr, jobEng, alertEng, metricsCol, events, version, mode, secureCookies)
 	srv.TrustedProxies = trustedProxies
 	// Activations that ended ok while the web was down, or between the
 	// operation ending and its rule being recorded, are finished here, and

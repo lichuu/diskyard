@@ -224,9 +224,21 @@ func snapraidProgress(out string) *domain.Progress {
 	}
 	m := ms[len(ms)-1]
 	v, _ := strconv.ParseFloat(m[1], 64)
-	p := &domain.Progress{Percent: pct(v), Detail: m[2] + " MB done"}
+	mb, _ := strconv.ParseInt(m[2], 10, 64)
+	p := &domain.Progress{Percent: pct(v), Detail: megabytesDone(mb)}
 	if d, ok := parseClock(m[4]+":"+m[5], true); ok {
 		p.ETA = fmtLeft(d)
 	}
 	return p
+}
+
+// megabytesDone says how much is done in the largest unit that fits.
+func megabytesDone(mb int64) string {
+	switch {
+	case mb >= 1000*1000:
+		return strconv.FormatFloat(float64(mb)/1e6, 'f', 2, 64) + " TB done"
+	case mb >= 1000:
+		return strconv.FormatFloat(float64(mb)/1e3, 'f', 1, 64) + " GB done"
+	}
+	return strconv.FormatInt(mb, 10) + " MB done"
 }

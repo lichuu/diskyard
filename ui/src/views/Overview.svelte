@@ -65,31 +65,70 @@
     if (res?.data) pools = res.data.pools ?? [];
   }
 
+  // What was on screen last time is shown at once while the server answers.
+  const SNAPSHOT = 'diskyard.overview';
+  let readinessChecked = $state(false);
+  try {
+    const snap = JSON.parse(sessionStorage.getItem(SNAPSHOT) || 'null');
+    if (snap?.data) {
+      data = snap.data;
+      readiness = snap.readiness ?? null;
+      pools = snap.pools ?? null;
+      clients = snap.clients ?? [];
+      readinessChecked = Boolean(snap.readiness);
+    }
+  } catch {
+    // A broken snapshot is the same as none.
+  }
+  $effect(() => {
+    if (!data) return;
+    try {
+      sessionStorage.setItem(SNAPSHOT, JSON.stringify({ data, readiness, pools, clients }));
+    } catch {
+      // Storage full or off: the page still works.
+    }
+  });
+
+  // Each part fills in when its own answer arrives; none waits for another.
   export async function load(silent = false) {
     if (!silent) error = '';
     const request = ++latestLoad;
+    const current = () => request === latestLoad;
     void loadPools(silent);
-    const results = await Promise.all([
-      api.GET('/api/v1/status'),
-      api.GET('/api/v1/metrics/history', { params: { query: { range } } }),
-      api.GET('/api/v1/clients'),
-      getRecoveryReadiness(),
-    ]).catch(() => null);
-    if (request !== latestLoad) return;
-    if (!results) {
-      readiness = null;
+    void api
+      .GET('/api/v1/metrics/history', { params: { query: { range } } })
+      .then((r) => {
+        if (current() && r.data) metrics = r.data;
+      })
+      .catch(() => {});
+    void api
+      .GET('/api/v1/clients')
+      .then((r) => {
+        if (current() && r.data) clients = r.data.clients ?? [];
+      })
+      .catch(() => {});
+    void getRecoveryReadiness()
+      .then((r) => {
+        if (!current()) return;
+        readiness = r.data ?? null;
+        readinessChecked = true;
+      })
+      .catch(() => {
+        if (!current()) return;
+        readiness = null;
+        readinessChecked = true;
+      });
+    const st = await api.GET('/api/v1/status').catch(() => null);
+    if (!current()) return;
+    if (!st) {
       if (!data) error = 'Could not load the overview. Try refreshing.';
       return;
     }
-    const [stRes, mRes, cRes, rRes] = results;
-    readiness = rRes.data ?? null;
-    if (stRes.error) {
-      if (!silent) error = apiErr(stRes.error);
+    if (st.error) {
+      if (!silent) error = apiErr(st.error);
     } else {
-      data = stRes.data;
+      data = st.data;
     }
-    if (mRes.data) metrics = mRes.data;
-    if (cRes.data) clients = cRes.data.clients ?? [];
   }
 
   async function reapplyShares() {
@@ -182,6 +221,11 @@
       </div>
     {/if}
   </section>
+{:else if !error}
+  <section class="card status" role="status" aria-label="Server status">
+    <div class="status-line"><span class="status-text muted">Checking the server…</span></div>
+  </section>
+{/if}
 
   <section class="activity" aria-labelledby="ov-activity">
     <div class="between">
@@ -217,7 +261,7 @@
         {/each}
       </div>
     {:else}
-      <p class="muted flat">No activity recorded yet.</p>
+      <p class="muted flat">Reading activity…</p>
     {/if}
   </section>
 
@@ -270,7 +314,9 @@
 
     <section class="card stack" aria-labelledby="ov-protection">
       <h2 id="ov-protection">Protection</h2>
-      {#if !readiness}
+      {#if !readinessChecked}
+        <p class="muted flat">Checking protection…</p>
+      {:else if !readiness}
         <p class="muted flat">Protection status is not available right now.</p>
       {:else if groups.length === 0}
         <p class="muted flat">Nothing to protect yet.</p>
@@ -321,6 +367,7 @@
     </section>
   </div>
 
+{#if data}
   <footer class="about" aria-label="About this server">
     <span>{data.host.hostname}</span>
     <span><span class="svc {data.host.smb.active ? 'on' : 'off'}" aria-hidden="true"></span>Windows and Mac sharing {data.host.smb.active ? 'running' : 'stopped'}</span>

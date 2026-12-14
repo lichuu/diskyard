@@ -11,6 +11,14 @@ import (
 type EventBroker struct {
 	mu      sync.Mutex
 	clients map[chan string]struct{}
+	hooks   []func(topic string)
+}
+
+// onPublish has fn called with each published topic, before the clients hear it.
+func (b *EventBroker) onPublish(fn func(topic string)) {
+	b.mu.Lock()
+	b.hooks = append(b.hooks, fn)
+	b.mu.Unlock()
 }
 
 func NewEventBroker() *EventBroker {
@@ -20,6 +28,9 @@ func NewEventBroker() *EventBroker {
 func (b *EventBroker) Publish(topic string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	for _, fn := range b.hooks {
+		fn(topic)
+	}
 	for ch := range b.clients {
 		select {
 		case ch <- topic:

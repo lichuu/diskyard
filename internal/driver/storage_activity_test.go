@@ -110,7 +110,7 @@ func TestSnapraidProgress(t *testing.T) {
 	t.Parallel()
 	out := "Syncing...\nUsing 120 MiB of memory.\n 3%, 120 MB, 40 MB/s, 100 stripe/s, CPU 3%, 2:05 ETA\r 47%, 1880 MB, 80 MB/s, 300 stripe/s, CPU 4%, 0:12 ETA\r"
 	p := snapraidProgress(out)
-	if p == nil || p.Percent == nil || *p.Percent != 47 || p.ETA != "12m" || p.Detail != "1880 MB done" {
+	if p == nil || p.Percent == nil || *p.Percent != 47 || p.ETA != "12m" || p.Detail != "1.9 GB done" {
 		t.Fatalf("progress: %+v", p)
 	}
 	if snapraidProgress("Self test...\n") != nil {

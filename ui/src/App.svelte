@@ -314,6 +314,11 @@
   }
 
   async function signOut() {
+    try {
+      sessionStorage.removeItem('diskyard.overview');
+    } catch {
+      // Nothing kept, nothing to remove.
+    }
     if (!(await confirmDiscard())) return;
     await api.POST('/api/v1/auth/logout');
     resetSessionUI(true);

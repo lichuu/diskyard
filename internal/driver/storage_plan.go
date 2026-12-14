@@ -1741,9 +1741,9 @@ func (b *planBuilder) sync() error {
 	if err := b.env.SnapRAIDSyncReady(); err != nil {
 		return err
 	}
-	b.plan.Summary = fmt.Sprintf("Sync SnapRAID parity for %s", b.req.Pool)
+	b.plan.Summary = "Update SnapRAID parity"
 	b.plan.ConfirmPhrase = "sync " + b.req.Pool
-	b.run("Synchronize SnapRAID parity with data disks", "snapraid", "sync")
+	b.run("Bring parity up to date with the files on the data disks", "snapraid", "sync")
 	return nil
 }
 
