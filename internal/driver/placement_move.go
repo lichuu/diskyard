@@ -261,6 +261,15 @@ func (s *placementSide) hasRoom(size int64) (bool, error) {
 	return free-need >= s.reserve, nil
 }
 
+// freeBytes is what ordinary writers can still use on the branch.
+func (s *placementSide) freeBytes() (int64, error) {
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(s.fd, &fs); err != nil {
+		return 0, err
+	}
+	return int64(fs.Bavail) * fs.Bsize, nil
+}
+
 // --- file identity ---
 
 func handoffIDOf(st *unix.Stat_t) HandoffFileID {

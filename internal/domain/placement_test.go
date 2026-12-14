@@ -205,3 +205,30 @@ func TestPlacementRequestDecodesStrictly(t *testing.T) {
 		})
 	}
 }
+
+// An unattended move takes no consent and no window, and only it takes a
+// minimum age.
+func TestPlacementUnattendedMoveRequest(t *testing.T) {
+	move := func(q domain.PlacementRequest) domain.StorageOpRequest {
+		q.RuleID, q.Revision = "r1", 2
+		return domain.StorageOpRequest{Kind: "placement", Action: "move", Placement: &q}
+	}
+	for name, tc := range map[string]struct {
+		req domain.StorageOpRequest
+		ok  bool
+	}{
+		"unattended":                 {move(domain.PlacementRequest{Unattended: true}), true},
+		"unattended with an age":     {move(domain.PlacementRequest{Unattended: true, MinAgeHours: 24}), true},
+		"unattended with consent":    {move(domain.PlacementRequest{Unattended: true, DisconnectClients: true}), false},
+		"unattended with nfsv3":      {move(domain.PlacementRequest{Unattended: true, StopNFSv3Exports: true}), false},
+		"unattended with a window":   {move(domain.PlacementRequest{Unattended: true, Window: &domain.PlacementWindow{}}), false},
+		"an age on a manual move":    {move(domain.PlacementRequest{MinAgeHours: 24}), false},
+		"a negative age":             {move(domain.PlacementRequest{Unattended: true, MinAgeHours: -1}), false},
+		"an age past ten years":      {move(domain.PlacementRequest{Unattended: true, MinAgeHours: domain.MaxPlacementMinAgeHours + 1}), false},
+		"unattended on another verb": {domain.StorageOpRequest{Kind: "placement", Action: "detach", Placement: &domain.PlacementRequest{RuleID: "r1", Revision: 2, Unattended: true}}, false},
+	} {
+		if err := tc.req.Validate(); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

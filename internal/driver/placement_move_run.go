@@ -3,6 +3,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -43,10 +45,14 @@ func (a checkOnlyAccess) Acquire(ctx context.Context) (func() error, error) {
 		return nil, fmt.Errorf("cannot tell what else can reach %s, so nothing is moved: %w", strings.Join(dirs, ", "), err)
 	}
 	if !rep.Exclusive {
-		return nil, fmt.Errorf("nothing is moved while something else can reach the branches: %s", accessInTheWay(rep))
+		return nil, fmt.Errorf("%w: nothing is moved while something else can reach the branches: %s", ErrPlacementFolderInUse, accessInTheWay(rep))
 	}
 	return func() error { return nil }, nil
 }
+
+// ErrPlacementFolderInUse is the check-only gate's refusal: something can
+// still reach the rule's branches, so the run changed nothing.
+var ErrPlacementFolderInUse = errors.New("the folder is in use")
 
 // accessInTheWay names, briefly, what kept a report from being exclusive.
 func accessInTheWay(rep *AccessReport) string {
@@ -341,6 +347,10 @@ type placementMoveJob struct {
 	// Parity: SnapRAID covers a branch, so recovery copies are kept.
 	Parity     bool
 	JournalDir string
+	// MinAge: only files unchanged for this long move, except to relieve a
+	// fast branch under its reserve (pressure relief). Zero moves every
+	// eligible file.
+	MinAge time.Duration
 }
 
 // placementMoveDeps are what a run needs from the machine.
@@ -351,6 +361,9 @@ type placementMoveDeps struct {
 	// journal opens the rule's journal; nil opens it in JournalDir.
 	journal func(dir string) (*HandoffJournal, error)
 	fault   func(point string)
+	// free reads the bytes ordinary writers can still use on a branch; nil
+	// asks the filesystem.
+	free func(s *placementSide) (int64, error)
 }
 
 // PlacementMoveReport is what one run did, with each kind of byte apart:
@@ -361,6 +374,7 @@ type placementMoveDeps struct {
 type PlacementMoveReport struct {
 	Direction           string                    `json:"direction"`
 	MovedFiles          int                       `json:"movedFiles"`
+	MovedBytes          int64                     `json:"movedBytes"`
 	PendingFiles        int                       `json:"pendingFiles"`
 	PendingBytes        int64                     `json:"pendingBytes"`
 	CopiedBytes         int64                     `json:"copiedBytes"`
@@ -371,13 +385,20 @@ type PlacementMoveReport struct {
 	ReconciledHandoffs  int                       `json:"reconciledHandoffs"`
 	Skipped             []domain.PlacementFinding `json:"skipped"`
 	Blocked             []string                  `json:"blocked"`
+	// PressureRelief: a fast branch was under its reserve, so files younger
+	// than the minimum age moved too, oldest first, until it was back at its
+	// recovery target.
+	PressureRelief bool `json:"pressureRelief,omitempty"`
 	// Stopped says why the run ended before every eligible file was tried.
 	Stopped string `json:"stopped,omitempty"`
 }
 
 func (r *PlacementMoveReport) String() string {
-	s := fmt.Sprintf("moved %d files; pending %d files (%d bytes); copied %d bytes; verified %d bytes; awaiting parity %d files (%d bytes); reclaimed %d bytes",
-		r.MovedFiles, r.PendingFiles, r.PendingBytes, r.CopiedBytes, r.VerifiedBytes, r.AwaitingParityFiles, r.AwaitingParityBytes, r.ReclaimedBytes)
+	s := fmt.Sprintf("moved %d files (%d bytes); pending %d files (%d bytes); copied %d bytes; verified %d bytes; awaiting parity %d files (%d bytes); reclaimed %d bytes",
+		r.MovedFiles, r.MovedBytes, r.PendingFiles, r.PendingBytes, r.CopiedBytes, r.VerifiedBytes, r.AwaitingParityFiles, r.AwaitingParityBytes, r.ReclaimedBytes)
+	if r.PressureRelief {
+		s += "; the fast tier was under its reserve, so newer files moved too, oldest first"
+	}
 	if r.ReconciledHandoffs > 0 {
 		s += fmt.Sprintf("; finished %d earlier handoffs", r.ReconciledHandoffs)
 	}
@@ -515,6 +536,19 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 		rep.PendingFiles++
 		rep.PendingBytes += c.size
 	}
+	// Oldest first: what a pressure run moves before it reaches its target,
+	// and what a run that fills its destination has moved by then.
+	slices.SortStableFunc(cands, func(a, b placementCandidate) int { return cmp.Compare(a.mtime, b.mtime) })
+	free := deps.free
+	if free == nil {
+		free = (*placementSide).freeBytes
+	}
+	relieving, err := m.pressure(job, from, free)
+	if err != nil {
+		return rep, err
+	}
+	rep.PressureRelief = len(relieving) > 0
+	newest := time.Now().Add(-job.MinAge).UnixNano()
 
 	full := map[*placementSide]bool{}
 	for _, c := range cands {
@@ -527,6 +561,24 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 			continue
 		}
 		src := m.sides[i]
+		if job.MinAge > 0 && c.mtime > newest {
+			// Newer than the minimum age: it moves only while its branch is
+			// still short of its recovery target.
+			target, under := relieving[src]
+			if under {
+				n, err := free(src)
+				if err != nil {
+					return rep, fmt.Errorf("cannot read the free space of %s: %w", src.dir, err)
+				}
+				if under = n < target; !under {
+					delete(relieving, src)
+				}
+			}
+			if !under {
+				finding(&rep.Skipped, "too_new", c.rel)
+				continue
+			}
+		}
 		var res handoffResult
 		for {
 			j := slices.IndexFunc(m.sides, func(s *placementSide) bool { return s.tier == to && !full[s] })
@@ -560,6 +612,7 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 			finding(&rep.Skipped, res.skip, c.rel)
 		case res.retired:
 			rep.MovedFiles++
+			rep.MovedBytes += c.size
 			rep.PendingFiles--
 			rep.PendingBytes -= c.size
 			rep.VerifiedBytes += c.size
@@ -582,4 +635,30 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 		}
 	}
 	return rep, nil
+}
+
+// pressure lists the fast branches a run relieves, each with the free space
+// it relieves them to: a run with a minimum age, moving off the fast tier,
+// whose branch has less free than its reserve. It moves newer files, oldest
+// first, until the branch has the rule's recovery target free (its reserve
+// when the rule sets none). Under parity nothing is reclaimed until a sync,
+// so moving newer files would relieve nothing, and none move.
+func (m *placementMover) pressure(job placementMoveJob, from string, free func(*placementSide) (int64, error)) (map[*placementSide]int64, error) {
+	out := map[*placementSide]int64{}
+	if job.MinAge <= 0 || from != "primary" || m.parity {
+		return out, nil
+	}
+	for _, s := range m.sides {
+		if s.tier != "primary" {
+			continue
+		}
+		n, err := free(s)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read the free space of %s: %w", s.dir, err)
+		}
+		if n < s.reserve {
+			out[s] = max(s.reserve, job.Rule.RecoveryTargetBytes)
+		}
+	}
+	return out, nil
 }
