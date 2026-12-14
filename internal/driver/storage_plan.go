@@ -57,6 +57,8 @@ type btrfsInfo struct {
 	Devices    []string // present devices
 	Missing    []string // devids of missing devices
 	Mountpoint string   // "" when not mounted
+	// Incomplete: btrfs says devices are missing, whether or not it names them.
+	Incomplete bool
 }
 
 type vgInfo struct {
@@ -71,7 +73,9 @@ type lvInfo struct {
 type dirState struct {
 	NonemptyFile                                bool
 	Exists, IsDir, Empty, Mounted, UnsafeBranch bool
-	Capacity                                    int64
+	// ReadOnly: what is mounted here is mounted read-only.
+	ReadOnly bool
+	Capacity int64
 }
 
 // storageEnv is what planning needs to know about the machine.
@@ -103,6 +107,13 @@ type storageEnv interface {
 	// Activity is the scrub, resilver, resync or similar the pool is busy
 	// with now, nil when it is idle.
 	Activity(kind, pool string) *domain.PoolActivity
+	// BlockTree lists every block device with what is built on it, as
+	// lsblk shows it, filesystem UUIDs included.
+	BlockTree() ([]blockDev, error)
+	// Mounts lists what is mounted now, as /proc/mounts shows it.
+	Mounts() []procMount
+	// BtrfsUUID finds a Btrfs filesystem by its UUID, mounted or not.
+	BtrfsUUID(uuid string) (btrfsInfo, bool)
 }
 
 const (
@@ -238,7 +249,7 @@ func (s *storagePlans) takeStored(env storageEnv, req domain.ExecutePlanRequest)
 	if err != nil {
 		return storedPlan{}, fmt.Errorf("storage plan no longer safe to run: %w", err)
 	}
-	if !reflect.DeepEqual(again.Steps, sp.plan.Steps) {
+	if !reflect.DeepEqual(again.Steps, sp.plan.Steps) || !reflect.DeepEqual(again.Disks, sp.plan.Disks) {
 		return storedPlan{}, errors.New("the disks or pools changed since this plan was made: plan it again")
 	}
 	return sp, nil
@@ -292,6 +303,10 @@ func buildStoragePlan(env storageEnv, req domain.StorageOpRequest, ids *planIDs)
 		err = b.destroy()
 	case "export_pool", "import_pool":
 		err = b.exportImport()
+	case "adopt_disk":
+		err = b.adopt()
+	case "release_disk":
+		err = b.release()
 	default:
 		err = fmt.Errorf("unsupported storage plan action %q", req.Action)
 	}
@@ -868,7 +883,10 @@ func (b *planBuilder) snapRAIDConf() (snapRAIDConf, string) {
 // createSnapRAID builds the mixed-disk array: each data disk and parity disk
 // gets its own filesystem, mounted at /mnt/diskN and /mnt/parityN, SnapRAID
 // protects the data disks with the parity disks, and mergerfs joins the data
-// disks into one folder.
+// disks into one folder. A data disk the request keeps is not formatted: its
+// filesystem stays mounted where /etc/fstab mounts it, files and all. A data
+// disk that holds files and is not kept is refused, here, from the disks as
+// they are when the plan is made and again when it runs.
 func (b *planBuilder) createSnapRAID() error {
 	r := b.req
 	if err := b.need("snapraid", "mergerfs", "mkfs."+r.Filesystem, "mount"); err != nil {
@@ -881,42 +899,105 @@ func (b *planBuilder) createSnapRAID() error {
 	if b.env.Dir(snapRAIDContentDir + "/snapraid.content").Exists {
 		return fmt.Errorf("%s/snapraid.content is left from an old array: move it away first", snapRAIDContentDir)
 	}
-	data, err := b.newDisks(r.Devices)
-	if err != nil {
-		return err
+	type member struct {
+		d  blockDev
+		mp string // a kept disk's mount point
 	}
-	parity, err := b.newDisks(r.ParityDevices)
-	if err != nil {
-		return err
+	var data []member
+	for _, dev := range r.Devices {
+		var m member
+		var err error
+		if slices.Contains(r.Keep, dev) {
+			m.d, m.mp, err = b.keptMember(dev)
+		} else {
+			m.d, err = b.formattedMember(dev, "data")
+		}
+		if err != nil {
+			return err
+		}
+		data = append(data, m)
+	}
+	var parity []blockDev
+	for _, dev := range r.ParityDevices {
+		p, err := b.formattedMember(dev, "parity")
+		if err != nil {
+			return err
+		}
+		parity = append(parity, p)
 	}
 	var largest int64
 	for _, d := range data {
-		largest = max(largest, d.Size)
+		largest = max(largest, d.d.Size)
 	}
 	for _, p := range parity {
 		if p.Size < largest {
 			return fmt.Errorf("parity disk %s (%d bytes) is smaller than the largest data disk (%d bytes): parity must be at least as large", p.Path, p.Size, largest)
 		}
 	}
-	poolMP, err := b.mountpoint("/srv/" + r.Pool)
-	if err != nil {
-		return err
+	// Kept disks already in one mergerfs pool stay joined there; a new pool
+	// joins the data disks otherwise.
+	var joined *mergerFSMount
+	for _, m := range b.env.MergerFS() {
+		if slices.ContainsFunc(data, func(d member) bool { return d.mp != "" && slices.Contains(m.Branches, d.mp) }) {
+			if joined != nil {
+				return fmt.Errorf("the kept disks are in two mergerfs pools, %s and %s: SnapRAID protects the disks of one", joined.Name, m.Name)
+			}
+			joined = &m
+		}
 	}
-	b.plan.Summary = fmt.Sprintf("Create a SnapRAID array of %d data and %d parity disk(s), joined by mergerfs at %s", len(data), len(parity), poolMP)
-	var lines, mps, dataDirs []string
+	poolMP := ""
+	if joined != nil {
+		for _, d := range data {
+			if d.mp == "" || !slices.Contains(joined.Branches, d.mp) {
+				what := d.mp
+				if what == "" {
+					what = d.d.Path
+				}
+				return fmt.Errorf("mergerfs pool %s joins some of these disks but not %s: add it to the pool first", joined.Name, what)
+			}
+		}
+		if r.Mountpoint != "" && filepath.Clean(r.Mountpoint) != joined.Mountpoint {
+			return fmt.Errorf("the disks are already joined at %s, not %s", joined.Mountpoint, r.Mountpoint)
+		}
+	} else {
+		var err error
+		if poolMP, err = b.mountpoint("/srv/" + r.Pool); err != nil {
+			return err
+		}
+	}
+	var lines, mps, dataDirs, names []string
 	confText := []string{"# SnapRAID array made by Diskyard"}
 	var contents, dataLines []string
 	contents = append(contents, "content "+snapRAIDContentDir+"/snapraid.content")
 	smallest := int64(0)
-	for _, d := range data {
-		mp, n := b.nextDiskDir("disk", conf)
-		lines = append(lines, b.mkfs(d.stablePath(), r.Filesystem, b.ids.uuid(), mp, false))
-		mps = append(mps, mp)
+	kept, erased := 0, 0
+	for i, d := range data {
+		mp, name := d.mp, ""
+		if mp != "" {
+			name = filepath.Base(mp)
+			if !domain.SnapRAIDDiskNameRe.MatchString(name) || slices.Contains(names, name) {
+				name = fmt.Sprintf("d%d", i+1)
+			}
+			b.plan.Disks = append(b.plan.Disks, planDisk(d.d, "data", "kept", mp))
+			kept++
+		} else {
+			var n int
+			mp, n = b.nextDiskDir("disk", conf)
+			name = fmt.Sprintf("d%d", n)
+			lines = append(lines, b.mkfs(d.d.stablePath(), r.Filesystem, b.ids.uuid(), mp, false))
+			mps = append(mps, mp)
+			b.plan.Disks = append(b.plan.Disks, planDisk(d.d, "data", "erased", mp))
+			erased++
+		}
+		if slices.Contains(names, name) {
+			return fmt.Errorf("two data disks would be named %s", name)
+		}
+		names = append(names, name)
 		dataDirs = append(dataDirs, mp)
-		dataLines = append(dataLines, fmt.Sprintf("data d%d %s/", n, mp))
+		dataLines = append(dataLines, fmt.Sprintf("data %s %s/", name, mp))
 		contents = append(contents, "content "+mp+"/snapraid.content")
-		if smallest == 0 || d.Size < smallest {
-			smallest = d.Size
+		if smallest == 0 || d.d.Size < smallest {
+			smallest = d.d.Size
 		}
 	}
 	for i, p := range parity {
@@ -928,6 +1009,8 @@ func (b *planBuilder) createSnapRAID() error {
 			key = fmt.Sprintf("%d-parity", i+1)
 		}
 		confText = append(confText, fmt.Sprintf("%s %s/snapraid.%s", key, mp, key))
+		b.plan.Disks = append(b.plan.Disks, planDisk(p, "parity", "erased", mp))
+		erased++
 	}
 	confText = append(confText, contents...)
 	confText = append(confText, dataLines...)
@@ -937,8 +1020,30 @@ func (b *planBuilder) createSnapRAID() error {
 		b.op(domain.StorageStep{Description: "Create the folder for SnapRAID's own content file", Op: "mkdir", File: snapRAIDContentDir})
 	}
 	b.op(domain.StorageStep{Description: "Configure SnapRAID", Op: "append", File: snapRAIDConfPath, Text: strings.Join(confText, "\n")})
-	b.persistMounts([]string{mergerfsLine(r.Pool, poolMP, dataDirs, smallest)}, []string{poolMP})
-	b.warn("Run Sync once files are on the array: until then SnapRAID protects nothing.")
+	if joined == nil {
+		b.persistMounts([]string{mergerfsLine(r.Pool, poolMP, dataDirs, smallest)}, []string{poolMP})
+		b.plan.Summary = fmt.Sprintf("Create a SnapRAID array of %d data and %d parity disk(s), joined by mergerfs at %s", len(data), len(parity), poolMP)
+	} else {
+		b.plan.Summary = fmt.Sprintf("Create a SnapRAID array of %d data and %d parity disk(s); mergerfs pool %s already joins them at %s", len(data), len(parity), joined.Name, joined.Mountpoint)
+	}
+	// Every disk, by what happens to it, before anything else.
+	var notes []string
+	if kept > 0 {
+		notes = append(notes, fmt.Sprintf("%d disk(s) kept as is: their files stay. %d disk(s) ERASED: everything on them is lost.", kept, erased))
+	} else {
+		notes = append(notes, "Target disks will be formatted and all existing data on them erased.")
+	}
+	for _, d := range b.plan.Disks {
+		if d.Fate == "kept" {
+			notes = append(notes, fmt.Sprintf("Kept as is, data disk at %s: %s", d.Mountpoint, diskWords(d)))
+		} else {
+			notes = append(notes, fmt.Sprintf("ERASED, %s disk: %s", d.Role, diskWords(d)))
+		}
+	}
+	b.plan.Warnings = append(notes, "Run Sync once files are on the array: until then SnapRAID protects nothing.")
+	if kept > 0 {
+		b.warn("The first Sync reads every file on the kept disks and takes hours on large disks. Start it when you are ready.")
+	}
 	if len(data) == 1 {
 		b.warn("With one data disk the pool is that disk alone; add data disks later as you need room.")
 	}

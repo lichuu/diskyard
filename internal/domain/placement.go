@@ -151,7 +151,7 @@ func (r StorageOpRequest) validatePlacement() error {
 	case r.Placement == nil:
 		return errors.New("a placement request needs placement settings")
 	}
-	if r.Pool != "" || r.Layout != "" || len(r.Devices)+len(r.ParityDevices)+len(r.Branches)+len(r.TargetMembers) > 0 || r.TargetMember != "" || r.Filesystem != "" || r.Mountpoint != "" {
+	if r.Pool != "" || r.Layout != "" || len(r.Devices)+len(r.ParityDevices)+len(r.Branches)+len(r.TargetMembers)+len(r.Keep) > 0 || r.TargetMember != "" || r.Compression != "" || r.Filesystem != "" || r.Mountpoint != "" {
 		return errors.New("placement cannot include disk operation fields")
 	}
 	switch {

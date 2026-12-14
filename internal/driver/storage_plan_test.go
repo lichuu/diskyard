@@ -3,6 +3,7 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,9 @@ type fakeEnv struct {
 	rootDev   uint64
 	version   string
 	noSystemd bool
+	// Adoption fixtures: /proc/mounts, and Btrfs filesystems by UUID.
+	mounts    []procMount
+	btrfsUUID map[string]btrfsInfo
 }
 
 const tb = int64(1_000_204_886_016)
@@ -72,6 +76,23 @@ func (e *fakeEnv) Disk(path string) (blockDev, error) {
 	return blockDev{}, errors.New("no such device")
 }
 func (e *fakeEnv) ZFSMembers() map[string]string { return e.zfsMem }
+
+// BlockTree is every whole disk of the fake machine, in name order.
+func (e *fakeEnv) BlockTree() ([]blockDev, error) {
+	var out []blockDev
+	for _, d := range e.disks {
+		if d.Type != "part" {
+			out = append(out, d)
+		}
+	}
+	slices.SortFunc(out, func(a, b blockDev) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+func (e *fakeEnv) Mounts() []procMount { return e.mounts }
+func (e *fakeEnv) BtrfsUUID(u string) (btrfsInfo, bool) {
+	b, ok := e.btrfsUUID[u]
+	return b, ok
+}
 func (e *fakeEnv) ZFSPool(n string) (zfsPoolInfo, bool) {
 	p, ok := e.zfs[n]
 	return p, ok

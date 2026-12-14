@@ -21,6 +21,7 @@ type mockStorage struct {
 	ops      *storageOperations
 	kernel   map[string]*mockWork // work running on a pool, by kind:pool
 	opTime   time.Duration        // how long one long task takes
+	roMounts map[string]bool      // mount points mounted read-only
 }
 
 func (m *MockHost) ensureStorage() *mockStorage {
@@ -51,6 +52,7 @@ type mockStorageEnv struct {
 	folders  map[string]bool
 	exported []domain.Pool
 	activity map[string]*domain.PoolActivity
+	mounts   []procMount
 }
 
 func cloneBlockTree(src []blockDev) []blockDev {
@@ -78,6 +80,7 @@ func (m *MockHost) storageEnv() mockStorageEnv {
 		folders:  map[string]bool{},
 		exported: slices.Clone(st.exported),
 		activity: map[string]*domain.PoolActivity{},
+		mounts:   m.mockMounts(),
 	}
 	for _, p := range m.pools {
 		if a := m.activityLocked(p.Kind, p.Name); a != nil {
@@ -298,7 +301,18 @@ func (e mockStorageEnv) Dir(path string) dirState {
 		}
 	}
 	if mounted {
-		return dirState{Exists: true, IsDir: true, Mounted: true}
+		ro := slices.ContainsFunc(e.mounts, func(m procMount) bool { return m.Target == path && m.readOnly() })
+		return dirState{Exists: true, IsDir: true, Mounted: true, ReadOnly: ro, UnsafeBranch: ro}
+	}
+	if e.folders[path] && path != snapRAIDContentDir {
+		// A folder of the demo machine is empty unless it holds folders.
+		empty := true
+		for f := range e.folders {
+			if strings.HasPrefix(f, path+"/") {
+				empty = false
+			}
+		}
+		return dirState{Exists: true, IsDir: true, Empty: empty}
 	}
 	if path == snapRAIDContentDir || e.folders[path] || (path == "/dev/disk/by-id" && len(e.byID) > 0) {
 		return dirState{Exists: true, IsDir: true}
@@ -459,6 +473,8 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 		fs = "ext4"
 	}
 	switch req.Action {
+	case "adopt_disk", "release_disk":
+		m.applyAdopt(req, plan)
 	case "wipe_disk":
 		for _, d := range req.Devices {
 			m.freeDisk(d)
@@ -486,20 +502,29 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 			}
 			for i, d := range req.Devices {
 				var dmp string
-				if i < len(plan.Mountpoints) {
-					dmp = plan.Mountpoints[i]
+				if i < len(plan.Disks) {
+					dmp = plan.Disks[i].Mountpoint
 				}
 				if idx := m.treeIndex(d); idx >= 0 {
 					mfs.SizeBytes += m.tree[idx].Size
 				}
-				mem := m.useDisk(d, "snapraid", req.Pool, dmp, fs)
+				mem := domain.PoolMember{Name: filepath.Base(dmp), Path: dmp, State: "online"}
+				if !slices.Contains(req.Keep, d) {
+					mem = m.useDisk(d, "snapraid", req.Pool, dmp, fs)
+				}
 				mfs.Members = append(mfs.Members, mem)
 				sr.Members = append(sr.Members, domain.PoolMember{Name: fmt.Sprintf("d%d", i+1), Path: dmp, State: "online"})
 			}
+			if !slices.ContainsFunc(plan.Steps, func(st domain.StorageStep) bool {
+				return st.Op == "append" && strings.Contains(st.Text, " fuse.mergerfs ")
+			}) {
+				// The kept disks' own mergerfs pool joins them already.
+				mfs.Name = ""
+			}
 			for j, d := range req.ParityDevices {
 				var pmp string
-				if idx := len(req.Devices) + j; idx < len(plan.Mountpoints) {
-					pmp = plan.Mountpoints[idx]
+				if idx := len(req.Devices) + j; idx < len(plan.Disks) {
+					pmp = plan.Disks[idx].Mountpoint
 				}
 				m.useDisk(d, "snapraid", req.Pool, pmp, fs)
 				key := "parity"
@@ -509,7 +534,10 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 				sr.Members = append(sr.Members, domain.PoolMember{Name: key, Path: pmp + "/snapraid." + key, State: "online"})
 			}
 			mfs.FreeBytes = mfs.SizeBytes
-			m.pools = append(m.pools, mfs, sr)
+			if mfs.Name != "" {
+				m.pools = append(m.pools, mfs)
+			}
+			m.pools = append(m.pools, sr)
 			return
 		}
 		if req.Kind == "mergerfs" {

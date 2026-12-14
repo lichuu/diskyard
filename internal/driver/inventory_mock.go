@@ -12,7 +12,8 @@ type mockSMART struct {
 
 // mockBlockTree is the mock machine as lsblk would show it: an OS disk, two
 // ZFS mirror members (one with early SMART warnings), three disks mounted
-// for SnapRAID and mergerfs, and two empty disks.
+// for SnapRAID and mergerfs, two empty disks, and a disk moved from another
+// NAS that still holds its files.
 func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 	const tb8 = 8_001_563_222_016
 	const tb4 = 4_000_787_030_016
@@ -36,6 +37,8 @@ func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 		disk("sde", "WD Red Plus 4TB", "VDG201", "sata", tb4, true, part("sde1", "ext4", "disk1", "/mnt/disk1")),
 		disk("sdf", "WD Red Plus 4TB", "VDG202", "sata", tb4, true, part("sdf1", "ext4", "disk2", "/mnt/disk2")),
 		disk("sdg", "WD Red Plus 4TB", "VDG203", "sata", tb4, true, part("sdg1", "ext4", "parity1", "/mnt/parity1")),
+		disk("sdh", "Toshiba N300 4TB", "TSB304", "sata", tb4, true,
+			blockDev{Name: "sdh1", Path: "/dev/sdh1", Type: "part", Size: tb4 - 1_048_576, FSType: "btrfs", Label: "disk3", UUID: "7b3e9c41-5d2a-4f8e-b61c-0a9d8e7f6c54"}),
 		{Name: "sr0", Path: "/dev/sr0", Type: "rom", Size: 1_073_741_312, Model: "QEMU DVD-ROM", Tran: "sata"},
 		{Name: "zram0", Path: "/dev/zram0", Type: "disk", Size: 4_294_967_296, Mountpoints: []string{"[SWAP]"}},
 	}
@@ -53,6 +56,7 @@ func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 		"/dev/disk/by-id/ata-WDC_WD40EFPX_VDG201":                    "/dev/sde",
 		"/dev/disk/by-id/ata-WDC_WD40EFPX_VDG202":                    "/dev/sdf",
 		"/dev/disk/by-id/ata-WDC_WD40EFPX_VDG203":                    "/dev/sdg",
+		"/dev/disk/by-id/ata-TOSHIBA_HDWG440_TSB304":                 "/dev/sdh",
 	}
 	n := func(v int64) *int64 { return &v }
 	i := func(v int) *int { return &v }
@@ -70,6 +74,7 @@ func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 		"sde": {verdict: domain.SMARTPassed, counters: ata(35, 21030, 0, 0)},
 		"sdf": {verdict: domain.SMARTPassed, counters: ata(36, 21030, 0, 0)},
 		"sdg": {verdict: domain.SMARTPassed, counters: ata(35, 21030, 0, 0)},
+		"sdh": {verdict: domain.SMARTPassed, counters: ata(34, 30210, 0, 0)},
 	}
 	return tree, links, smart
 }
