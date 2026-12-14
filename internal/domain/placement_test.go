@@ -48,6 +48,21 @@ func TestPlacementActionShapes(t *testing.T) {
 		{name: "drain keeps primary", req: placementReq("drain", mutate(&domain.PlacementRequest{}, func(q *domain.PlacementRequest) { saveRule(q); q.KeepTier = "primary" }))},
 		{name: "drain keeps secondary", req: placementReq("drain", mutate(&domain.PlacementRequest{}, func(q *domain.PlacementRequest) { saveRule(q); q.KeepTier = "secondary" }))},
 		{name: "detach", req: placementReq("detach", savedRule())},
+		{name: "resume", req: placementReq("resume", savedRule())},
+		{name: "resume without id or revision", req: placementReq("resume", &domain.PlacementRequest{}), wantErr: "resume needs the saved rule's id and revision"},
+		{name: "resume with a proposed rule", req: placementReq("resume", mutate(savedRule(), func(q *domain.PlacementRequest) { q.Proposed = &domain.PlacementRule{} })), wantErr: "proposed is only valid for preview and activate"},
+		{name: "detach with the resolved rule", req: placementReq("detach", mutate(savedRule(), func(q *domain.PlacementRequest) {
+			q.Saved = &domain.SavedPlacement{State: "active", Rule: validPlacementRule()}
+		}))},
+		{name: "pause with a resolved rule", req: placementReq("pause", mutate(savedRule(), func(q *domain.PlacementRequest) {
+			q.Saved = &domain.SavedPlacement{State: "active", Rule: validPlacementRule()}
+		})), wantErr: "pause does not work on a resolved saved rule"},
+		{name: "preview with a resolved rule", req: placementReq("preview", mutate(proposedReq(validPlacementRule()), func(q *domain.PlacementRequest) {
+			q.Saved = &domain.SavedPlacement{State: "active", Rule: validPlacementRule()}
+		})), wantErr: "preview does not work on a resolved saved rule"},
+		{name: "detach with an invalid resolved rule", req: placementReq("detach", mutate(savedRule(), func(q *domain.PlacementRequest) {
+			q.Saved = &domain.SavedPlacement{State: "active", Rule: domain.PlacementRule{ClientPath: "/srv/x", Direction: "sideways"}}
+		})), wantErr: "saved rule: invalid placement direction"},
 		{name: "unknown action", req: placementReq("shrink", savedRule()), wantErr: `"shrink" is not a placement action`},
 		{name: "no action", req: placementReq("", proposedReq(validPlacementRule())), wantErr: "placement needs an action"},
 		{name: "placement without settings", req: domain.StorageOpRequest{Kind: "placement", Action: "preview"}, wantErr: "a placement request needs placement settings"},

@@ -34,6 +34,22 @@ type PlacementRequest struct {
 	Revision int64  `json:"revision,omitempty"`
 	// KeepTier is the tier drain keeps files on; only drain takes it.
 	KeepTier string `json:"keepTier,omitempty"`
+	// Saved is the stored rule a drain, detach or move works on, as the
+	// server read it from its own records after resolving RuleID and
+	// Revision. A caller never supplies it: the server refuses a request that
+	// carries one, and the agent checks it against the mounted view before it
+	// plans anything.
+	Saved *SavedPlacement `json:"saved,omitempty"`
+}
+
+// SavedPlacement is a saved rule as the store holds it: the policy, the state
+// it is recorded in, the tier a draining rule keeps, and the storage its
+// activation verified under each branch directory.
+type SavedPlacement struct {
+	State               string               `json:"state" enum:"draft,active,paused,draining"`
+	Rule                PlacementRule        `json:"rule"`
+	KeepTier            string               `json:"keepTier,omitempty"`
+	ApprovedAssignments []ApprovedAssignment `json:"approvedAssignments,omitempty"`
 }
 
 // UnmarshalJSON decodes a placement request strictly: any field it does not
@@ -89,8 +105,11 @@ func (p PlacementRule) Paths() []string {
 
 // placementActions are the actions a placement request may ask for. Every
 // one has a strict shape here; whether it can run yet is the planner's call.
+// Pause and resume change only the saved rule's state, so they are never a
+// storage plan; resume is its own action rather than activate on a paused
+// rule, because activate builds a new view and a paused rule already has one.
 var placementActions = map[string]bool{
-	"preview": true, "activate": true, "move": true, "pause": true, "drain": true, "detach": true,
+	"preview": true, "activate": true, "move": true, "pause": true, "resume": true, "drain": true, "detach": true,
 }
 
 func (r StorageOpRequest) validatePlacement() error {
@@ -121,7 +140,7 @@ func (r StorageOpRequest) validatePlacement() error {
 		if (q.RuleID != "") != (q.Revision != 0) {
 			return errors.New("changing a saved rule needs the ruleId and its revision")
 		}
-	default: // move, pause, drain, detach: the saved rule, read at its revision.
+	default: // move, pause, resume, drain, detach: the saved rule, read at its revision.
 		if q.RuleID == "" || q.Revision == 0 {
 			return fmt.Errorf("%s needs the saved rule's id and revision", r.Action)
 		}
@@ -134,6 +153,16 @@ func (r StorageOpRequest) validatePlacement() error {
 	}
 	if r.Action == "drain" && q.KeepTier != "primary" && q.KeepTier != "secondary" {
 		return errors.New("drain needs keepTier to be primary or secondary")
+	}
+	if q.Saved != nil {
+		switch r.Action {
+		case "move", "drain", "detach":
+		default:
+			return fmt.Errorf("%s does not work on a resolved saved rule", r.Action)
+		}
+		if err := q.Saved.Rule.Validate(); err != nil {
+			return fmt.Errorf("saved rule: %w", err)
+		}
 	}
 	if q.Proposed != nil {
 		return q.Proposed.Validate()

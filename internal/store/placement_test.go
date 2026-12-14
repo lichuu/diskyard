@@ -131,14 +131,14 @@ func TestPlacementRuleLifecycle(t *testing.T) {
 	}
 	// A rule with no recorded storage cannot be moved out of draft any other
 	// way either; the storage is what activation verifies first.
-	if _, err := st.SetPlacementRuleState(ctx, short.ID, short.Revision, "paused"); !errors.Is(err, store.ErrConflict) {
+	if _, err := st.PausePlacementRule(ctx, short.ID, short.Revision); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("pausing an unactivated rule: %v", err)
 	}
 	if err := st.DeletePlacementRule(ctx, short.ID, short.Revision); err != nil {
 		t.Fatalf("delete short: %v", err)
 	}
-	if _, err := st.SetPlacementRuleState(ctx, created.ID, 3, "retired"); err == nil {
-		t.Fatal("expected invalid state to be refused")
+	if _, err := st.DrainPlacementRule(ctx, created.ID, 3, "tertiary"); err == nil {
+		t.Fatal("expected an unknown kept tier to be refused")
 	}
 
 	// A rule in use describes a live view: it is neither edited nor deleted.
@@ -148,7 +148,7 @@ func TestPlacementRuleLifecycle(t *testing.T) {
 	if err := st.DeletePlacementRule(ctx, created.ID, 3); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("delete of a rule in use: %v", err)
 	}
-	back, err := st.SetPlacementRuleState(ctx, created.ID, 3, "draft")
+	back, err := st.DetachPlacementRule(ctx, created.ID, 3)
 	if err != nil {
 		t.Fatalf("back to draft: %v", err)
 	}
@@ -182,8 +182,8 @@ func TestPlacementRuleStaleWritesRefusedAndChangeNothing(t *testing.T) {
 	if _, err := st.UpdatePlacementRule(ctx, created.ID, 99, placementFixture("/srv/media")); !errors.Is(err, store.ErrStale) {
 		t.Fatalf("stale update: %v", err)
 	}
-	if _, err := st.SetPlacementRuleState(ctx, created.ID, 99, "active"); !errors.Is(err, store.ErrStale) {
-		t.Fatalf("stale set state: %v", err)
+	if _, err := st.DetachPlacementRule(ctx, created.ID, 99); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale detach: %v", err)
 	}
 	if err := st.DeletePlacementRule(ctx, created.ID, 99); !errors.Is(err, store.ErrStale) {
 		t.Fatalf("stale delete: %v", err)
@@ -503,6 +503,7 @@ func TestPlacementMigrationAppliesOnExistingDatabase(t *testing.T) {
 	for _, stmt := range []string{
 		`DELETE FROM schema_migrations WHERE version = 8`,
 		`DELETE FROM schema_migrations WHERE version = 9`,
+		`DELETE FROM schema_migrations WHERE version = 10`,
 		`DROP TABLE placement_rules`,
 		`DROP TABLE placement_budgets`,
 	} {
