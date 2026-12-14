@@ -4,7 +4,12 @@
 # from its fstab line; a real Samba share and NFS v4.2 export of it; a local
 # process, a CIFS client and an NFS client each holding a file open and
 # writing. The Go test (internal/driver/placement_gate_realtools_test.go)
-# drives the gate; this script prepares the machine and puts it back.
+# drives the gate; this script prepares the machine and puts it back. Then
+# TestRealScheduledClosingMove (placement_move_window_realtools_test.go)
+# runs a scheduled move that closes the folder through that gate, on the
+# same mounted view, shares and clients: it moves a file, the clients read
+# it at the same path with the same sha256, and with an SMB client holding
+# a file open the run ends skipped with the share still served.
 #
 # Build on the workstation and run in the shared test VM:
 #
@@ -21,7 +26,9 @@
 # and the gate (correctly) refuses the window.
 #
 # Last run (2026-12-14, kernel 6.12.118, mergerfs 2.40.2, Samba 4.22.11,
-# nfs-utils 2.8.3): all five subtests pass.
+# nfs-utils 2.8.3): all five gate subtests and all three scheduled-move
+# subtests pass. After a closing run an SMB client's first open fails once
+# with "remote address changed" while it reconnects; the next succeeds.
 set -euo pipefail
 cd "$(dirname "$0")"
 BIN=./placement-gate.test
@@ -78,6 +85,6 @@ systemctl start smbd nfs-server
 echo "kernel $(uname -r); $(dpkg-query -W -f='mergerfs ${Version}, ' mergerfs)$(dpkg-query -W -f='samba ${Version}, ' samba)$(dpkg-query -W -f='nfs-kernel-server ${Version}' nfs-kernel-server); nfsd versions: $(cat /proc/fs/nfsd/versions)"
 
 DYGATE_PRIMARY=/mnt/dygate1/imports DYGATE_SECONDARY=/mnt/dygate2/imports DYGATE_STATE=$STATE \
-	"$BIN" -test.run '^TestRealPlacementGate$' -test.v -test.timeout 20m
+	"$BIN" -test.run "${DYGATE_TESTS:-^(TestRealPlacementGate|TestRealScheduledClosingMove)\$}" -test.v -test.timeout 25m
 echo "== audit log"
 cat "$STATE/placement-gate-audit.log" | cut -c1-240
