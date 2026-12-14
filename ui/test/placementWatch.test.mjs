@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { fmtBytes } from '../src/lib/helpers.ts';
-import { sideFill, waitingWords, watchBadgeClass, watchStatuses } from '../src/lib/placementWatch.ts';
+import { sideFill, watchBadgeClass, watchStatuses } from '../src/lib/placementWatch.ts';
 
 const branch = (dir, tier, kind, reason = 'because') => ({ dir, tier, verdict: { kind, reason } });
 const rule = (over = {}) => ({ id: 'r1', clientPath: '/srv/imports', viewOK: true, branches: [], ...over });
@@ -49,25 +49,31 @@ test('no watch, no branches and unknown shapes say nothing rather than invent a 
   assert.deepEqual(s.reasons, []);
 });
 
-// --- fullness: the placement preview's numbers, one side at a time ---
+// --- fullness: the watch's confirmed branches, one side at a time ---
 
 const GiB = 1024 ** 3;
-const pbranch = (directory, freeBytes, logicalBytes = 0) => ({ directory, freeBytes, logicalBytes });
+const pbranch = (dir, freeBytes, sizeBytes) => ({
+  dir,
+  tier: 'primary',
+  verdict: { kind: 'same', reason: 'ok' },
+  freeBytes,
+  sizeBytes,
+});
 
-test('a side the preview reported reads free of total, coloured by its keep-free amount', () => {
+test('a side the watch confirmed reads free of total, coloured by its keep-free amount', () => {
   // Well clear of the keep-free amount: no colour class.
-  const ok = sideFill([pbranch('/mnt/fast/imports', 410 * GiB, 520 * GiB)], ['/mnt/fast/imports'], 16 * GiB, fmtBytes);
+  const ok = sideFill([pbranch('/mnt/fast/imports', 410 * GiB, 930 * GiB)], ['/mnt/fast/imports'], 16 * GiB, fmtBytes);
   assert.equal(ok?.text, '410 GiB free of 930 GiB');
   assert.equal(ok?.cls, '');
   assert.equal(ok?.pct, Math.round((520 / 930) * 100));
 
   // Below keep free plus 10% but not below keep free: amber.
-  const warn = sideFill([pbranch('/mnt/slow/imports', 17 * GiB, 100 * GiB)], ['/mnt/slow/imports'], 16 * GiB, fmtBytes);
+  const warn = sideFill([pbranch('/mnt/slow/imports', 17 * GiB, 117 * GiB)], ['/mnt/slow/imports'], 16 * GiB, fmtBytes);
   assert.equal(warn?.cls, 'warn');
   assert.equal(warn?.text, '17 GiB free of 117 GiB');
 
   // Below keep free itself: red, and a full side fills the meter.
-  const bad = sideFill([pbranch('/mnt/slow/imports', 10 * GiB, 200 * GiB)], ['/mnt/slow/imports'], 16 * GiB, fmtBytes);
+  const bad = sideFill([pbranch('/mnt/slow/imports', 10 * GiB, 210 * GiB)], ['/mnt/slow/imports'], 16 * GiB, fmtBytes);
   assert.equal(bad?.cls, 'bad');
   assert.equal(bad?.text, '10 GiB free of 210 GiB');
   const full = sideFill([pbranch('/mnt/slow/imports', 0, 50 * GiB)], ['/mnt/slow/imports'], 0, fmtBytes);
@@ -76,7 +82,8 @@ test('a side the preview reported reads free of total, coloured by its keep-free
 });
 
 test('the colour thresholds sit exactly on keep free and keep free plus 10%', () => {
-  const at = (freeGiB, reserveGiB) => sideFill([pbranch('/d', freeGiB * GiB)], ['/d'], reserveGiB * GiB, fmtBytes)?.cls;
+  const at = (freeGiB, reserveGiB) =>
+    sideFill([pbranch('/d', freeGiB * GiB, (freeGiB + 100) * GiB)], ['/d'], reserveGiB * GiB, fmtBytes)?.cls;
   assert.equal(at(17.6, 16), ''); // exactly keep free plus 10%: not below
   assert.equal(at(17.59, 16), 'warn');
   assert.equal(at(16, 16), 'warn'); // exactly keep free: amber, not yet red
@@ -86,41 +93,37 @@ test('the colour thresholds sit exactly on keep free and keep free plus 10%', ()
   assert.equal(noReserve?.cls, '');
 });
 
-test('a side with several directories sums what they hold and keeps the least free space', () => {
+test('a side on two filesystems reads the one with the least free space', () => {
   const f = sideFill(
-    [pbranch('/mnt/a', 300 * GiB, 100 * GiB), pbranch('/mnt/b', 500 * GiB, 200 * GiB)],
+    [pbranch('/mnt/a', 300 * GiB, 800 * GiB), pbranch('/mnt/b', 500 * GiB, 700 * GiB)],
     ['/mnt/a', '/mnt/b'],
     16 * GiB,
     fmtBytes,
   );
-  assert.equal(f?.text, '300 GiB free of 600 GiB');
+  assert.equal(f?.text, '300 GiB free of 800 GiB');
   assert.equal(f?.cls, '');
 });
 
-test('a side the preview did not report, or reported nothing for, is unknown rather than zero', () => {
+test('a side the watch did not confirm, or confirmed without sizes, is unknown rather than zero', () => {
   assert.equal(sideFill(undefined, ['/mnt/a'], 0, fmtBytes), null);
   assert.equal(sideFill(null, ['/mnt/a'], 0, fmtBytes), null);
   assert.equal(sideFill([], ['/mnt/a'], 0, fmtBytes), null);
   // The branch list names other directories: this side is not among them.
-  assert.equal(sideFill([pbranch('/mnt/other', 100 * GiB, 50 * GiB)], ['/mnt/a'], 0, fmtBytes), null);
+  assert.equal(sideFill([pbranch('/mnt/other', 100 * GiB, 150 * GiB)], ['/mnt/a'], 0, fmtBytes), null);
   // One directory of the side missing makes the whole side unknown, even
   // though the directory that was reported holds real files.
-  assert.equal(sideFill([pbranch('/mnt/a', 100 * GiB, 50 * GiB)], ['/mnt/a', '/mnt/b'], 0, fmtBytes), null);
-  assert.equal(sideFill([pbranch('/mnt/a', 100 * GiB, 50 * GiB)], undefined, 0, fmtBytes), null);
-  assert.equal(sideFill([pbranch('/mnt/a', 100 * GiB, 50 * GiB)], [], 0, fmtBytes), null);
-  // Nothing free and nothing held is no reading at all.
+  assert.equal(sideFill([pbranch('/mnt/a', 100 * GiB, 150 * GiB)], ['/mnt/a', '/mnt/b'], 0, fmtBytes), null);
+  assert.equal(sideFill([pbranch('/mnt/a', 100 * GiB, 150 * GiB)], undefined, 0, fmtBytes), null);
+  assert.equal(sideFill([pbranch('/mnt/a', 100 * GiB, 150 * GiB)], [], 0, fmtBytes), null);
+  // A branch the watch reported without sizes — its storage was not
+  // confirmed — is no reading at all.
+  assert.equal(
+    sideFill([{ dir: '/mnt/a', tier: 'primary', verdict: { kind: 'same', reason: 'ok' } }], ['/mnt/a'], 0, fmtBytes),
+    null,
+  );
   assert.equal(sideFill([pbranch('/mnt/a', 0, 0)], ['/mnt/a'], 0, fmtBytes), null);
   // statfs below zero (reserved blocks) reads as no room left, never negative.
   const neg = sideFill([pbranch('/mnt/a', -2 * GiB, 10 * GiB)], ['/mnt/a'], 16 * GiB, fmtBytes);
   assert.equal(neg?.cls, 'bad');
   assert.equal(neg?.text, '0 B free of 10 GiB');
-});
-
-test('the waiting line names what the preview says is waiting to move, or nothing', () => {
-  assert.equal(waitingWords({ eligibleBytes: 12 * GiB, eligibleFiles: 340 }, fmtBytes), '12 GiB waiting');
-  // Zero-byte files still count as waiting.
-  assert.equal(waitingWords({ eligibleBytes: 0, eligibleFiles: 3 }, fmtBytes), '3 files waiting');
-  assert.equal(waitingWords({ eligibleBytes: 0, eligibleFiles: 0 }, fmtBytes), '');
-  assert.equal(waitingWords(null, fmtBytes), '');
-  assert.equal(waitingWords(undefined, fmtBytes), '');
 });

@@ -26,6 +26,11 @@ export interface BranchWatch {
   dir: string;
   tier: string;
   verdict: BranchVerdict;
+  // The filesystem under the directory, as the watch measured it: free and
+  // total size in bytes. Absent when the watch did not confirm the approved
+  // storage there, so a card shows no meter rather than a wrong one.
+  freeBytes?: number;
+  sizeBytes?: number;
 }
 
 export interface RuleWatch {
@@ -84,10 +89,9 @@ export function watchStatuses(watch: RuleWatch[] | null | undefined): WatchStatu
   return out;
 }
 
-// One side's fullness, from the placement preview of a rule. The preview is
-// the only place the machine reports free space under a branch directory, so
-// a side it did not report is null: the card shows nothing for it rather
-// than a zero.
+// One side's fullness, from the watch's branches. A side the watch did not
+// report, or reported without confirmed sizes, is null: the card shows
+// nothing for it rather than a zero.
 export interface SideFill {
   // Used percent of the side, for the meter fill.
   pct: number;
@@ -97,52 +101,33 @@ export interface SideFill {
   text: string;
 }
 
-// A preview branch as far as the fullness reading goes.
-interface PreviewBranch {
-  directory: string;
-  freeBytes: number;
-  logicalBytes: number;
-}
-
-// sideFill reads one side of a rule from the preview's branches. A side may
-// list more than one directory: used is their sum and free is the least of
-// them, so the reading never claims more room than the fullest filesystem
-// leaves. A directory of the side the preview did not report makes the whole
-// side unknown. statfs can report a little less than nothing (reserved
-// blocks), which is read as no room left.
+// sideFill reads one side of a rule from the branches the watch reports for
+// it. A side may list more than one directory: when they sit on different
+// filesystems the reading is the one with the least free space, so the card
+// never claims more room than the fullest filesystem leaves. A directory the
+// watch did not report, or reported without sizes, makes the whole side
+// unknown. statfs can report a little less than nothing (reserved blocks),
+// which is read as no room left.
 export function sideFill(
-  branches: PreviewBranch[] | null | undefined,
+  branches: BranchWatch[] | null | undefined,
   dirs: string[] | null | undefined,
   reserveBytes: number,
   fmt: (bytes: number) => string,
 ): SideFill | null {
   const wanted = (dirs ?? []).filter((d) => d !== '');
   if (wanted.length === 0) return null;
-  const found: PreviewBranch[] = [];
+  let leastFree = -1;
+  let size = 0;
   for (const d of wanted) {
-    const b = (branches ?? []).find((x) => x.directory === d);
-    if (!b) return null;
-    found.push(b);
+    const b = (branches ?? []).find((x) => x.dir === d);
+    if (!b || b.freeBytes == null || b.sizeBytes == null || b.sizeBytes <= 0) return null;
+    if (leastFree < 0 || b.freeBytes < leastFree) {
+      leastFree = b.freeBytes;
+      size = b.sizeBytes;
+    }
   }
-  const free = Math.max(0, Math.min(...found.map((b) => b.freeBytes)));
-  const used = found.reduce((sum, b) => sum + b.logicalBytes, 0);
-  const total = free + used;
-  if (total <= 0) return null;
-  const pct = Math.min(100, Math.max(0, Math.round((used / total) * 100)));
+  const free = Math.max(0, leastFree);
+  const pct = Math.min(100, Math.max(0, Math.round(((size - free) / size) * 100)));
   const cls = free < reserveBytes ? 'bad' : free < reserveBytes * 1.1 ? 'warn' : '';
-  return { pct, cls, text: `${fmt(free)} free of ${fmt(total)}` };
-}
-
-// waitingWords names what the preview says is waiting to move: the eligible
-// files on the side new files do not land on. Empty when the preview reports
-// nothing waiting, so the card says nothing rather than "0 B waiting".
-export function waitingWords(
-  preview: { eligibleFiles?: number; eligibleBytes?: number } | null | undefined,
-  fmt: (bytes: number) => string,
-): string {
-  const bytes = preview?.eligibleBytes ?? 0;
-  const files = preview?.eligibleFiles ?? 0;
-  if (bytes > 0) return `${fmt(bytes)} waiting`;
-  if (files > 0) return `${files} files waiting`;
-  return '';
+  return { pct, cls, text: `${fmt(free)} free of ${fmt(size)}` };
 }

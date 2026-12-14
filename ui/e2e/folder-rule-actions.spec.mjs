@@ -68,23 +68,7 @@ const SHARES = {
 };
 
 // Mocks the rule list, the share list, and the plan route: every plan POST
-// body is captured, and the handler decides the reply. The cards also read
-// each rule's fullness with a preview plan of its own; those are answered
-// with an empty preview and not captured, so `plans` holds only the action
-// plans the tests below are about.
-const EMPTY_PREVIEW = {
-  placement: {
-    complete: true,
-    nextWrite: 'blocked',
-    eligibleFiles: 0,
-    eligibleBytes: 0,
-    emptyDirectories: 0,
-    blockers: [],
-    skipped: [],
-    branches: [],
-  },
-};
-
+// body is captured, and the handler decides the reply.
 async function mockPage(page, rules, planReply) {
   const plans = [];
   const state = { rules };
@@ -100,9 +84,6 @@ async function mockPage(page, rules, planReply) {
   );
   await page.route('**/api/v1/storage/plan', async (route) => {
     const body = route.request().postDataJSON();
-    if (body?.action === 'preview') {
-      return route.fulfill({ contentType: 'application/json', body: JSON.stringify(EMPTY_PREVIEW) });
-    }
     plans.push(body);
     const reply = await planReply(plans.length, plans[plans.length - 1]);
     await route.fulfill({
@@ -289,10 +270,6 @@ test('pause and resume are confirmed state changes, never plans', async ({ page 
     });
   }
   await page.route('**/api/v1/storage/plan', (route) => {
-    // The cards' fullness previews are not the state changes under test.
-    if (route.request().postDataJSON()?.action === 'preview') {
-      return route.fulfill({ contentType: 'application/json', body: JSON.stringify(EMPTY_PREVIEW) });
-    }
     calls.plan += 1;
     return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'a plan was requested' }) });
   });

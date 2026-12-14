@@ -145,11 +145,10 @@ test('a viewer reads folder rules without any actions', async ({ page, browser }
   expect((await page.request.delete(url)).ok()).toBe(true);
 });
 
-// The cards read each side's fullness from a preview plan of the saved rule:
-// the only place the machine reports free space under a side's directories.
-// The demo machine cannot scan, so these rows are mocked — one active rule
-// with both sides scanned and one waiting, one draft whose preview found
-// nothing, which must show no meter rather than a zero.
+// The cards read each side's fullness from the watch the list carries: the
+// active rule's branches, confirmed, with the filesystem's free and total
+// size under each. The draft has no watch entry, so it must show no meter
+// rather than a zero.
 const fullnessRule = {
   id: 'pl_imports',
   revision: 3,
@@ -178,45 +177,30 @@ const draftRule = {
 };
 
 const GiB = 1024 ** 3;
-const previewsByPath = {
-  '/srv/imports': {
-    complete: true,
-    nextWrite: 'secondary',
-    eligibleFiles: 340,
-    eligibleBytes: 12 * GiB,
-    emptyDirectories: 0,
-    blockers: [],
-    skipped: [],
+const fullnessWatch = [
+  {
+    id: 'pl_imports',
+    clientPath: '/srv/imports',
+    viewOK: true,
+    viewReason: '',
     branches: [
-      { directory: '/mnt/fast/imports', tier: 'primary', identity: 'uuid:fast', redundancy: 'unknown', freeBytes: 410 * GiB, files: 1200, logicalBytes: 520 * GiB },
-      { directory: '/mnt/archive/imports', tier: 'secondary', identity: 'uuid:slow', redundancy: 'unknown', freeBytes: 10 * GiB, files: 800, logicalBytes: 200 * GiB },
+      { dir: '/mnt/fast/imports', tier: 'primary', verdict: { kind: 'same', reason: 'ok' }, freeBytes: 410 * GiB, sizeBytes: 930 * GiB },
+      { dir: '/mnt/archive/imports', tier: 'secondary', verdict: { kind: 'same', reason: 'ok' }, freeBytes: 10 * GiB, sizeBytes: 210 * GiB },
     ],
   },
-  '/srv/photos': {
-    complete: true,
-    nextWrite: 'blocked',
-    eligibleFiles: 0,
-    eligibleBytes: 0,
-    emptyDirectories: 0,
-    blockers: [{ code: 'demo_no_filesystem', count: 1, examples: [] }],
-    skipped: [],
-    branches: [],
-  },
-};
+];
 
 for (const width of [390, 1366]) {
   test(`folder cards show how full each side is at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     await page.route('**/api/v1/storage/folders', (route) =>
       route.request().method() === 'GET'
-        ? route.fulfill({ contentType: 'application/json', body: JSON.stringify({ rules: [fullnessRule, draftRule], budgets: [] }) })
+        ? route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ rules: [fullnessRule, draftRule], budgets: [], watch: fullnessWatch }),
+          })
         : route.continue(),
     );
-    await page.route('**/api/v1/storage/plan', (route) => {
-      const body = route.request().postDataJSON();
-      const placement = previewsByPath[body?.placement?.proposed?.clientPath] ?? previewsByPath['/srv/photos'];
-      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ placement }) });
-    });
     await signIn(page);
     if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await openFolders(page);
@@ -229,10 +213,8 @@ for (const width of [390, 1366]) {
     await expect(r.locator('[role="meter"]').first()).toHaveAttribute('aria-valuenow', '56');
     await expect(r).toContainText('410 GiB free of 930 GiB');
     await expect(r).toContainText('10 GiB free of 210 GiB');
-    // The preview says 12 GiB is waiting to move; the arrow says so.
-    await expect(r.locator('.arrow')).toContainText('12 GiB waiting');
 
-    // The draft's preview scanned nothing: no meter, no zero.
+    // The draft has no watch entry: no meter, no zero.
     const d = row(page, '/srv/photos');
     await expect(d.locator('.meter')).toHaveCount(0);
     await expect(d).not.toContainText('free of');

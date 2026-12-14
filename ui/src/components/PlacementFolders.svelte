@@ -25,7 +25,7 @@
     type RuleForm,
   } from '../lib/placementRules';
   import type { components } from '../lib/api.gen';
-  import { sideFill, waitingWords, watchBadgeClass, watchStatuses, type WatchStatus } from '../lib/placementWatch';
+  import { sideFill, watchBadgeClass, watchStatuses, type RuleWatch, type WatchStatus } from '../lib/placementWatch';
 
   type RuleRecord = components['schemas']['PlacementRuleRecord'];
   type SaveBody = components['schemas']['PlacementRuleSaveBody'];
@@ -33,7 +33,6 @@
   type StorageOp = components['schemas']['StorageOperation'];
   type Share = components['schemas']['Share'];
   type PlanBody = components['schemas']['StorageOpRequest'];
-  type PreviewData = components['schemas']['PlacementPreview'];
 
   // Saved folder placement rules. Drafts: saving one changes nothing on
   // storage; activating one is a planned, confirmed storage operation offered
@@ -44,11 +43,10 @@
   let rules = $state<RuleRecord[]>([]);
   // Live storage status per active rule, from the same list response.
   let statuses = $state<WatchStatus[]>([]);
-  // Live fullness per rule: the placement preview of the saved rule is the
-  // only place the machine reports free space under each side's directories,
-  // so the cards read it from there. A rule the machine cannot scan has no
-  // entry, and its card shows no meter rather than a zero.
-  let previews = $state<Record<string, PreviewData | null>>({});
+  // The watch the list carries, per rule: its branches with the verdict and,
+  // for a branch the watch confirmed, the filesystem's free and total size.
+  // The meters read it, viewers included: the list is a read-scope response.
+  let watch = $state<RuleWatch[]>([]);
   let roots = $state<string[]>([]);
   let err = $state('');
   // The one row acting right now, and what it is doing, so its buttons show
@@ -75,22 +73,8 @@
     }
     err = '';
     rules = res.data?.rules ?? [];
+    watch = res.data?.watch ?? [];
     statuses = watchStatuses(res.data?.watch);
-    if (!readOnly) void loadPreviews(rules);
-  }
-  // One preview plan per saved rule, read-only: the machine answers with the
-  // free space under each branch directory and what is waiting to move. A
-  // rule it cannot scan (or a refusal) simply leaves that card without a
-  // meter; the list itself never fails because of it.
-  async function loadPreviews(list: RuleRecord[]) {
-    await Promise.all(
-      list.map(async (rec) => {
-        const res = await api.POST('/api/v1/storage/plan', {
-          body: { kind: 'placement', action: 'preview', placement: { proposed: rec.rule } },
-        });
-        previews[rec.id] = res.error ? null : (res.data?.placement ?? null);
-      }),
-    );
   }
   async function loadRoots() {
     const res = await api.GET('/api/v1/folders');
@@ -516,10 +500,9 @@
         {@const st = statusFor(rec)}
         {@const main = mainAction(rec.state)}
         {@const more = moreActions(rec.state)}
-        {@const pv = previews[rec.id]}
-        {@const fast = sideFill(pv?.branches, rec.rule.primary?.directories, rec.rule.primary?.reserveBytes ?? 0, fmtBytes)}
-        {@const slow = rec.rule.secondary ? sideFill(pv?.branches, rec.rule.secondary.directories, rec.rule.secondary.reserveBytes ?? 0, fmtBytes) : null}
-        {@const waiting = waitingWords(pv, fmtBytes)}
+        {@const w = watch.find((x) => x.clientPath === rec.rule.clientPath)}
+        {@const fast = sideFill(w?.branches, rec.rule.primary?.directories, rec.rule.primary?.reserveBytes ?? 0, fmtBytes)}
+        {@const slow = rec.rule.secondary ? sideFill(w?.branches, rec.rule.secondary.directories, rec.rule.secondary.reserveBytes ?? 0, fmtBytes) : null}
         <li class="card" data-rule={rec.id}>
           <div class="card-top">
             <span class="card-title">{rec.rule.clientPath}</span>
@@ -547,7 +530,6 @@
               <div class="arrow" class:back={rec.rule.direction === 'to_primary'} class:off={rec.rule.direction === 'off' || rec.state === 'draining'} aria-hidden="true">
                 <span class="line"></span>
                 <span class="muted small">{rec.state === 'draining' ? 'draining' : arrowWords(rec.rule.direction)}</span>
-                {#if waiting}<span class="muted small">{waiting}</span>{/if}
               </div>
               <div class="well" class:picked={rec.state === 'draining' && rec.keepTier === 'secondary'}>
                 <span class="well-name">Slow{#if rec.state === 'draining' && rec.keepTier === 'secondary'}<span class="tag">New files land here</span>{/if}</span>
