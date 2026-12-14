@@ -144,7 +144,10 @@ func lookAtFolder(path string) (folderLook, error) {
 	}
 }
 
-type mountEntry struct{ root, point, fsType, source string }
+// mountEntry is one mount. super holds the superblock options, which name the
+// Btrfs subvolume a mount exposes; nothing else about a mount's options is
+// read here.
+type mountEntry struct{ root, point, fsType, source, super string }
 
 // parseMountinfo reads /proc/self/mountinfo in mount order.
 func parseMountinfo(raw string) []mountEntry {
@@ -167,6 +170,9 @@ func parseMountinfo(raw string) []mountEntry {
 		}
 		if sep > 0 && sep+2 < len(f) {
 			e.fsType, e.source = f[sep+1], unescapeMountPath(f[sep+2])
+			if sep+3 < len(f) {
+				e.super = f[sep+3]
+			}
 		}
 		out = append(out, e)
 	}
