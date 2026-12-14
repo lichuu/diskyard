@@ -557,6 +557,45 @@ func parseMergerFSBranches(spec string) []string {
 // parseMergerFSMounts parses active fuse.mergerfs entries from /proc/mounts and
 // merges in unmounted fuse.mergerfs / mergerfs entries from /etc/fstab so
 // unmounted pools remain visible as inactive.
+// mergerFSProcMounts is /proc/mounts without the mergerfs lines that are only
+// a folder of a pool bind-mounted somewhere else (mount --bind /mnt/pool/media
+// /mnt/media). Such a mount is not a pool of its own: listed as one it has no
+// branches and shows as degraded.
+func mergerFSProcMounts() string {
+	procMounts, _ := os.ReadFile("/proc/mounts")
+	mountinfo, _ := os.ReadFile("/proc/self/mountinfo")
+	return dropMergerFSSubdirBinds(string(procMounts), string(mountinfo))
+}
+
+// dropMergerFSSubdirBinds removes from procMounts every fuse.mergerfs line
+// whose mount point mountinfo shows with a root other than "/".
+func dropMergerFSSubdirBinds(procMounts, mountinfo string) string {
+	binds := map[string]bool{}
+	for _, line := range strings.Split(mountinfo, "\n") {
+		// 36 35 98:0 /root /mount/point opts [optional...] - fstype source superopts
+		f := strings.Fields(line)
+		sep := slices.Index(f, "-")
+		if len(f) < 7 || sep < 0 || sep+1 >= len(f) || f[sep+1] != "fuse.mergerfs" {
+			continue
+		}
+		if f[3] != "/" {
+			binds[f[4]] = true
+		}
+	}
+	if len(binds) == 0 {
+		return procMounts
+	}
+	var keep []string
+	for _, line := range strings.Split(procMounts, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 3 && f[2] == "fuse.mergerfs" && binds[f[1]] {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	return strings.Join(keep, "\n")
+}
+
 func parseMergerFSMounts(procMounts, fstab string) []mergerFSMount {
 	var out []mergerFSMount
 	byMP := make(map[string]int)
@@ -926,9 +965,8 @@ func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.
 	}
 
 	// 2. mergerfs (/proc/mounts + /etc/fstab fallback)
-	procMounts, _ := os.ReadFile("/proc/mounts")
 	fstab, _ := os.ReadFile("/etc/fstab")
-	mounts := parseMergerFSMounts(string(procMounts), string(fstab))
+	mounts := parseMergerFSMounts(mergerFSProcMounts(), string(fstab))
 	if len(mounts) > 0 {
 		env := mergerFSEnv{
 			readXattr: readMergerFSXattr,

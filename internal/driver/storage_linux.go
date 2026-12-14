@@ -372,9 +372,8 @@ func (e linuxStorageEnv) VG(name string) (vgInfo, bool) {
 }
 
 func (e linuxStorageEnv) MergerFS() []mergerFSMount {
-	procMounts, _ := os.ReadFile("/proc/mounts")
 	fstab, _ := os.ReadFile(fstabPath)
-	mounts := parseMergerFSMounts(string(procMounts), string(fstab))
+	mounts := parseMergerFSMounts(mergerFSProcMounts(), string(fstab))
 	for i, m := range mounts {
 		if !m.Mounted {
 			continue
