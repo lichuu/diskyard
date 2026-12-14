@@ -626,6 +626,9 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		out.Body.DiskCount = len(stor.Disks)
 		out.Body.PoolCount = len(stor.Pools)
 		out.Body.Problems = stor.Problems
+		// Placement rules whose storage is not what was approved appear here
+		// the way pool problems do.
+		out.Body.Problems = append(out.Body.Problems, s.placementProblemLines(ctx)...)
 		if out.Body.Problems == nil {
 			out.Body.Problems = []string{}
 		}
