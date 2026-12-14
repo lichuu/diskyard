@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -231,5 +232,162 @@ func TestPlacementRuleValidationAndRoots(t *testing.T) {
 		"primary": map[string]any{"directories": []string{"/mnt/fast/x"}, "reserveBytes": 1},
 	}, nil, wTok); rec.Code != http.StatusBadRequest {
 		t.Fatalf("update without revision: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A pool has one shared free-space budget: two folders on one pool cannot ask
+// for different reserves or recovery targets, and the refusal names both.
+// The demo machine's /mnt/disk1 and /mnt/disk2 are separate pools and /mnt/tank
+// a third; two folders under /mnt/disk1 share one pool.
+func TestPlacementRulePoolBudgetConflict(t *testing.T) {
+	_, _, authMgr, h, _, _ := setupSnapshotFilesTestServer(t, driver.NewMock())
+	_, wTok, err := authMgr.CreateAPIKey(context.Background(), "storage-w", []string{"read", "storage:write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := func(clientPath, dir string, reserve int64) domain.PlacementRule {
+		return domain.PlacementRule{
+			ClientPath: clientPath,
+			Primary:    domain.PlacementTier{Directories: []string{dir}, ReserveBytes: reserve},
+			Direction:  "off",
+		}
+	}
+	find := func(t *testing.T, clientPath string) store.PlacementRuleRecord {
+		t.Helper()
+		rec := doJSON(h, "GET", "/api/v1/storage/folders", nil, nil, wTok)
+		var list struct {
+			Rules []store.PlacementRuleRecord `json:"rules"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range list.Rules {
+			if r.Rule.ClientPath == clientPath {
+				return r
+			}
+		}
+		t.Fatalf("rule %s not in the list: %s", clientPath, rec.Body.String())
+		return store.PlacementRuleRecord{}
+	}
+
+	// Two folders on one pool with the same values save.
+	if rec := doJSON(h, "POST", "/api/v1/storage/folders", rule("/srv/one", "/mnt/disk1/a", 16<<20), nil, wTok); rec.Code != http.StatusOK {
+		t.Fatalf("create one: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(h, "POST", "/api/v1/storage/folders", rule("/srv/two", "/mnt/disk1/b", 16<<20), nil, wTok); rec.Code != http.StatusOK {
+		t.Fatalf("create two: %d %s", rec.Code, rec.Body.String())
+	}
+	// A third on the same pool asking a different reserve is refused, naming
+	// both folders and the pool, and is not saved.
+	rec := doJSON(h, "POST", "/api/v1/storage/folders", rule("/srv/three", "/mnt/disk1/c", 32<<20), nil, wTok)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("conflicting reserve: want 409, got %d %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{"/srv/three", "/srv/one", "different reserves", "one reserve for every folder"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("conflict message missing %q: %s", want, rec.Body.String())
+		}
+	}
+	// The refusal saved nothing.
+	if listed := doJSON(h, "GET", "/api/v1/storage/folders", nil, nil, wTok); strings.Contains(listed.Body.String(), "/srv/three") {
+		t.Fatalf("the refused rule was saved: %s", listed.Body.String())
+	}
+
+	// A folder on another pool asks its own budget.
+	if rec := doJSON(h, "POST", "/api/v1/storage/folders", rule("/srv/four", "/mnt/disk2/d", 32<<20), nil, wTok); rec.Code != http.StatusOK {
+		t.Fatalf("create four on another pool: %d %s", rec.Code, rec.Body.String())
+	}
+	// A recovery target two folders on one pool disagree about is refused the
+	// same way, on edit.
+	five := rule("/srv/five", "/mnt/disk1/e", 16<<20)
+	five.RecoveryTargetBytes = 32 << 20
+	if rec := doJSON(h, "POST", "/api/v1/storage/folders", five, nil, wTok); rec.Code != http.StatusOK {
+		t.Fatalf("create five: %d %s", rec.Code, rec.Body.String())
+	}
+	two := find(t, "/srv/two")
+	moved := rule("/srv/two", "/mnt/disk1/b", 16<<20)
+	moved.RecoveryTargetBytes = 64 << 20
+	rec = doJSON(h, "PUT", "/api/v1/storage/folders/"+two.ID, updateBody(moved, two.Revision), nil, wTok)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("conflicting recovery target: want 409, got %d %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{"/srv/two", "/srv/five", "different recovery targets"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("recovery conflict message missing %q: %s", want, rec.Body.String())
+		}
+	}
+
+	// An edit never conflicts with the rule's own saved values: the only rule
+	// on its pool may change its mind.
+	if rec := doJSON(h, "POST", "/api/v1/storage/folders", rule("/srv/seven", "/mnt/tank/g", 16<<20), nil, wTok); rec.Code != http.StatusOK {
+		t.Fatalf("create seven: %d %s", rec.Code, rec.Body.String())
+	}
+	seven := find(t, "/srv/seven")
+	rec = doJSON(h, "PUT", "/api/v1/storage/folders/"+seven.ID, updateBody(rule("/srv/seven", "/mnt/tank/g", 32<<20), seven.Revision), nil, wTok)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit conflicting with its own saved values: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A pool's budget goes with the last rule that asks for it; a pool another
+// rule still uses keeps its budget.
+func TestPlacementDeleteFreesPoolBudgets(t *testing.T) {
+	mock := driver.NewMock()
+	_, st, authMgr, h, _, _ := setupSnapshotFilesTestServer(t, mock)
+	_, wTok, err := authMgr.CreateAPIKey(context.Background(), "storage-w", []string{"read", "storage:write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	disk1Pool, err := mock.PlacementPoolID(ctx, "/mnt/disk1/a")
+	if err != nil || disk1Pool == "" {
+		t.Fatalf("demo pool id for /mnt/disk1: %q %v", disk1Pool, err)
+	}
+	disk2Pool, err := mock.PlacementPoolID(ctx, "/mnt/disk2/d")
+	if err != nil || disk2Pool == "" || disk2Pool == disk1Pool {
+		t.Fatalf("demo pool id for /mnt/disk2: %q %v", disk2Pool, err)
+	}
+	for _, pool := range []string{disk1Pool, disk2Pool} {
+		if _, err := st.UpsertPlacementBudget(ctx, store.PlacementBudget{PoolID: pool, ReserveBytes: 16 << 20}); err != nil {
+			t.Fatalf("seed budget %s: %v", pool, err)
+		}
+	}
+	create := func(clientPath, dir string) store.PlacementRuleRecord {
+		rec := doJSON(h, "POST", "/api/v1/storage/folders", domain.PlacementRule{
+			ClientPath: clientPath,
+			Primary:    domain.PlacementTier{Directories: []string{dir}, ReserveBytes: 16 << 20},
+			Direction:  "off",
+		}, nil, wTok)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create %s: %d %s", clientPath, rec.Code, rec.Body.String())
+		}
+		var saved store.PlacementRuleRecord
+		if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	one := create("/srv/one", "/mnt/disk1/a")
+	oneB := create("/srv/one-b", "/mnt/disk1/b")
+	create("/srv/two", "/mnt/disk2/d")
+
+	// Deleting one of the two rules on the disk1 pool leaves the budget: the
+	// other rule still asks for it.
+	if rec := doJSON(h, "DELETE", "/api/v1/storage/folders/"+one.ID+"?revision=1", nil, nil, wTok); rec.Code != http.StatusOK {
+		t.Fatalf("delete one: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := st.GetPlacementBudget(ctx, disk1Pool); err != nil {
+		t.Fatalf("budget of a pool a rule still uses was removed: %v", err)
+	}
+	// Deleting the last rule on the pool removes that pool's budget, and only
+	// that one.
+	if rec := doJSON(h, "DELETE", "/api/v1/storage/folders/"+oneB.ID+"?revision=1", nil, nil, wTok); rec.Code != http.StatusOK {
+		t.Fatalf("delete one-b: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := st.GetPlacementBudget(ctx, disk1Pool); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("freed pool kept its budget: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, disk2Pool); err != nil {
+		t.Fatalf("in-use pool lost its budget: %v", err)
 	}
 }

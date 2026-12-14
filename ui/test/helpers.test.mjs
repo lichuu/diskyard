@@ -290,13 +290,13 @@ test('fmtBytes formats zero, edge cases, and binary units cleanly', () => {
   assert.equal(fmtBytes(-50), '0 B');
   assert.equal(fmtBytes(Number.NaN), '0 B');
   assert.equal(fmtBytes(512), '512 B');
-  assert.equal(fmtBytes(1024), '1.0 KB');
-  assert.equal(fmtBytes(1536), '1.5 KB');
-  assert.equal(fmtBytes(10 * 1024), '10 KB');
-  assert.equal(fmtBytes(2.5 * 1024 * 1024), '2.5 MB');
-  assert.equal(fmtBytes(4 * 1024 ** 3), '4.0 GB');
-  assert.equal(fmtBytes(12 * 1024 ** 4), '12 TB');
-  assert.equal(fmtBytes(1.2 * 1024 ** 5), '1.2 PB');
+  assert.equal(fmtBytes(1024), '1.0 KiB');
+  assert.equal(fmtBytes(1536), '1.5 KiB');
+  assert.equal(fmtBytes(10 * 1024), '10 KiB');
+  assert.equal(fmtBytes(2.5 * 1024 * 1024), '2.5 MiB');
+  assert.equal(fmtBytes(4 * 1024 ** 3), '4.0 GiB');
+  assert.equal(fmtBytes(12 * 1024 ** 4), '12 TiB');
+  assert.equal(fmtBytes(1.2 * 1024 ** 5), '1.2 PiB');
 });
 
 test('svgPoints and latestMetricVal calculate accurate SVG polyline coordinates', () => {

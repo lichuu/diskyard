@@ -59,7 +59,7 @@ test('a draft folder rule saves, edits, previews, conflicts, and deletes at 1366
   const r = row(page, '/srv/imports');
   await expect(r).toContainText('Move finished files to the slower storage');
   await expect(r).toContainText('Draft — not applied');
-  await expect(r).toContainText('keep 16 GB free');
+  await expect(r).toContainText('keep 16 GiB free');
 
   // A second tab opens the edit form while the rule is still at its first
   // revision; this tab's save then leaves that form one revision behind.
@@ -76,7 +76,7 @@ test('a draft folder rule saves, edits, previews, conflicts, and deletes at 1366
   await page.getByLabel('Reserve to keep free').first().fill('8');
   await page.getByRole('button', { name: 'Save draft' }).click();
   await expect(page.getByText(/updated/i).first()).toBeVisible();
-  await expect(row(page, '/srv/imports')).toContainText('keep 8.0 GB free');
+  await expect(row(page, '/srv/imports')).toContainText('keep 8.0 GiB free');
 
   // Preview opens the existing preview form prefilled; in the demo it honestly
   // says it cannot scan, and nothing on disk changed.
