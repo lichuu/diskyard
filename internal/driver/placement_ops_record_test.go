@@ -64,6 +64,7 @@ func TestPlacementActivationIsRecordedOnTheOperationAndSurvivesARestart(t *testi
 		t.Fatalf("a scrub carried a placement: %+v", scrubEnd.Placement)
 	}
 }
+
 // The record gate itself: only an activation plan of a named saved rule
 // carries one. A preview (no rule id yet) and a non-activate plan of a named
 // rule both carry none.
