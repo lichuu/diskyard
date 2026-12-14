@@ -134,6 +134,23 @@ To restore, stop both services, put the files back with the same owners (`_disky
 
 **Export Backup** on the System page (Configuration Backup & Recovery) downloads the shares, schedules, alert routes, mounts and account links as JSON, without stored secrets. Keep both private, and keep separate backups of your data.
 
+## Preview folder placement
+
+In **Storage → Disks & Pools → Preview placement**, enter the proposed client path and the existing physical folders on each tier. The preview scans directory metadata and reports conflicts, skipped files and estimated space. It cannot move files, mount a pool or enable caching. An open-file check is a point-in-time observation. Redundancy is reported as unknown.
+
+For the CLI, save a rule like this as `rule.json` and run `diskyard storage preview rule.json` with local agent access.
+
+```json
+{
+  "clientPath": "/srv/imports",
+  "primary": {"directories": ["/mnt/fast/imports"], "reserveBytes": 16777216},
+  "secondary": {"directories": ["/mnt/archive/imports"], "reserveBytes": 16777216},
+  "direction": "to_secondary"
+}
+```
+
+Use distinct mounted ext4, XFS or Btrfs filesystems beneath allowed share roots. The web API and MCP require `storage:write`. Demo mode never reads host files.
+
 ## SnapRAID and mergerfs
 
 mergerfs presents several disks as one folder. SnapRAID protects files as of the last successful sync. Keep an independent backup of important data.

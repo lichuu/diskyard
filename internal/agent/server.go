@@ -504,6 +504,18 @@ func (s *Server) handlePlanStorage(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if req.Kind == "placement" || req.Placement != nil {
+		if err := req.Validate(); err != nil {
+			writeRPCResp(w, domain.StoragePlan{}, err)
+			return
+		}
+		for _, path := range req.Placement.Proposed.Paths() {
+			if err := s.checkBelowRoots("placement", path); err != nil {
+				writeRPCResp(w, domain.StoragePlan{}, err)
+				return
+			}
+		}
+	}
 	for _, br := range req.Branches {
 		if err := s.checkBelowRoots("mergerfs branch", br); err != nil {
 			writeRPCResp(w, domain.StoragePlan{}, err)

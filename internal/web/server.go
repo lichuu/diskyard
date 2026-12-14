@@ -1155,6 +1155,9 @@ func (s *Server) registerStorageOps(api huma.API) {
 		if _, err := requireScope(ctx, "storage:write"); err != nil {
 			return nil, err
 		}
+		if err := s.Store.CheckPlacement(ctx, in.Body); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		plan, err := s.Host.PlanStorageOp(ctx, in.Body)
 		if err == nil {
 			err = s.checkStoragePlan(ctx, plan)

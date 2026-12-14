@@ -35,6 +35,7 @@
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import StoragePlanModal from '../components/StoragePlanModal.svelte';
   import StorageOperations from '../components/StorageOperations.svelte';
+  import PlacementPreview from '../components/PlacementPreview.svelte';
   import SnapRAIDReplaceForm from '../components/SnapRAIDReplaceForm.svelte';
   import MergerFSBranchesEditor from '../components/MergerFSBranchesEditor.svelte';
   import { activityLabel } from '../lib/storageOps';
@@ -1689,6 +1690,10 @@
           </table>
         </div>
       </div>
+
+      {#if !isReadOnly}
+        <PlacementPreview />
+      {/if}
     </div>
   {/if}
 {:else}

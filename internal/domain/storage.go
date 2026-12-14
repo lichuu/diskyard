@@ -171,6 +171,7 @@ type PoolMember struct {
 // StorageOpRequest asks the privileged agent to plan (and optionally execute)
 // a real storage operation instead of printing copy-paste bash commands.
 type StorageOpRequest struct {
+	Placement *PlacementRequest `json:"placement,omitempty"`
 	// create_pool | add_disk | attach_disk | replace_disk | readd_disk |
 	// remove_disk | wipe_disk | scrub_pool | sync_array | fix_array |
 	// destroy_pool | export_pool | import_pool
@@ -193,15 +194,16 @@ type StorageOpRequest struct {
 
 // StoragePlan is an exact, inspectable execution plan with typed confirmation.
 type StoragePlan struct {
-	PlanID        string        `json:"planId"`
-	Action        string        `json:"action"`
-	Kind          string        `json:"kind"`
-	Pool          string        `json:"pool,omitempty"`
-	Summary       string        `json:"summary"`
-	Destructive   bool          `json:"destructive"`
-	ConfirmPhrase string        `json:"confirmPhrase"`
-	Warnings      []string      `json:"warnings"`
-	Steps         []StorageStep `json:"steps"`
+	Placement     *PlacementPreview `json:"placement,omitempty"`
+	PlanID        string            `json:"planId"`
+	Action        string            `json:"action"`
+	Kind          string            `json:"kind"`
+	Pool          string            `json:"pool,omitempty"`
+	Summary       string            `json:"summary"`
+	Destructive   bool              `json:"destructive"`
+	ConfirmPhrase string            `json:"confirmPhrase"`
+	Warnings      []string          `json:"warnings"`
+	Steps         []StorageStep     `json:"steps"`
 	// Mountpoints are the folders this plan creates, mounts, unmounts or
 	// removes; the console refuses a plan that takes away a share's folder.
 	Mountpoints []string `json:"mountpoints,omitempty"`
@@ -301,6 +303,9 @@ var (
 // allow-list for its action and kind, so nothing a caller sends can reach a
 // storage tool as an option.
 func (r *StorageOpRequest) Validate() error {
+	if r.Kind == "placement" || r.Placement != nil {
+		return r.validatePlacement()
+	}
 	kinds, ok := storageOps[r.Action]
 	if !ok {
 		return fmt.Errorf("unsupported storage action %q", r.Action)

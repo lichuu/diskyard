@@ -400,10 +400,11 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "plan_storage_op", Description: "Generate a dry-run StoragePlan for create_pool, add_disk, attach_disk, replace_disk, readd_disk, remove_disk, wipe_disk, scrub_pool, sync_array, fix_array, destroy_pool, export_pool or import_pool. The plan is refused when a disk is in use or not blank; it expires after 10 minutes.", Scope: "storage:write",
+			Name: "plan_storage_op", Description: "Use kind placement with action preview and placement.proposed for read-only placement. Generate a dry-run StoragePlan for create_pool, add_disk, attach_disk, replace_disk, readd_disk, remove_disk, wipe_disk, scrub_pool, sync_array, fix_array, destroy_pool, export_pool or import_pool. The plan is refused when a disk is in use or not blank; it expires after 10 minutes.", Scope: "storage:write",
 			InputSchema: map[string]any{"type": "object", "required": []string{"action", "kind"}, "properties": map[string]any{
+				"placement":     placementSchema(),
 				"action":        map[string]any{"type": "string"},
-				"kind":          map[string]any{"type": "string", "enum": []string{"zfs", "btrfs", "mdadm", "lvm", "snapraid", "mergerfs", "disk"}},
+				"kind":          map[string]any{"type": "string", "enum": []string{"placement", "zfs", "btrfs", "mdadm", "lvm", "snapraid", "mergerfs", "disk"}},
 				"pool":          map[string]any{"type": "string"},
 				"layout":        map[string]any{"type": "string"},
 				"targetMember":  map[string]any{"type": "string"},
@@ -417,6 +418,9 @@ func (s *Server) baseTools() []toolDef {
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var req domain.StorageOpRequest
 				if err := json.Unmarshal(args, &req); err != nil {
+					return nil, err
+				}
+				if err := s.Store.CheckPlacement(ctx, req); err != nil {
 					return nil, err
 				}
 				plan, err := s.Host.PlanStorageOp(ctx, req)

@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"diskyard/internal/alerts"
+	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
 
@@ -53,7 +55,7 @@ func readPasswordInput(flagVal, prompt string) (string, error) {
 // --- storage ---
 
 func newStorageCmd(op cliOpener) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "storage",
 		Short: "Inspect disks, SMART health, and storage pools",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -69,6 +71,31 @@ func newStorageCmd(op cliOpener) *cobra.Command {
 			return printJSON(rep)
 		},
 	}
+	cmd.AddCommand(&cobra.Command{Use: "preview RULE.json", Short: "Preview folder placement without changing files", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		raw, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		var rule domain.PlacementRule
+		if err = json.Unmarshal(raw, &rule); err != nil {
+			return err
+		}
+		req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: rule}}
+		st, host, err := op.openAll()
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		if err = st.CheckPlacement(cmd.Context(), req); err != nil {
+			return err
+		}
+		plan, err := host.PlanStorageOp(cmd.Context(), req)
+		if err != nil {
+			return err
+		}
+		return printJSON(plan.Placement)
+	}})
+	return cmd
 }
 
 // --- client list ---

@@ -787,6 +787,15 @@ func TestPlanStorageOpSchemaDiscoveryAndSafety(t *testing.T) {
 		}
 	}
 
+	preview := func(path string) rpcResponse {
+		return callToolHTTP(t, srv, stor, "plan_storage_op", map[string]any{"kind": "placement", "action": "preview", "placement": map[string]any{"proposed": map[string]any{"direction": "off", "clientPath": "/srv/view", "primary": map[string]any{"directories": []string{path}, "reserveBytes": 0}}}})
+	}
+	if r := preview("/mnt/fast"); r.Error != nil || r.Result.IsError || len(r.Result.Content) == 0 || !strings.Contains(r.Result.Content[0].Text, "demo_no_filesystem") {
+		t.Fatalf("preview %+v", r)
+	}
+	if r := preview("/etc"); !r.Result.IsError {
+		t.Fatalf("outside preview %+v", r)
+	}
 	// Share-root safety check remains enforced on plan_storage_op.
 	outside := callToolHTTP(t, srv, stor, "plan_storage_op", map[string]any{
 		"action":     "create_pool",

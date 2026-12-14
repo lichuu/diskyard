@@ -324,6 +324,12 @@ func (e mockStorageEnv) SnapRAIDSyncReady() error {
 }
 
 func (m *MockHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest) (domain.StoragePlan, error) {
+	if req.Kind == "placement" {
+		if err := req.Validate(); err != nil {
+			return domain.StoragePlan{}, err
+		}
+		return previewPlan(&domain.PlacementPreview{NextWrite: "blocked", Blockers: []domain.PlacementFinding{{Code: "demo_no_filesystem", Count: 1, Examples: []string{}}}}), nil
+	}
 	m.mu.Lock()
 	env := m.storageEnv()
 	st := m.ensureStorage()

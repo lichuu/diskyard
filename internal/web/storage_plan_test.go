@@ -75,3 +75,40 @@ func TestStoragePlanAPIRefusesUnsafePlans(t *testing.T) {
 		t.Errorf("new pool not in the inventory as planned: %+v", rep.Pools)
 	}
 }
+
+func TestPlacementPreviewAPI(t *testing.T) {
+	_, _, auth, h, _, _ := setupSnapshotFilesTestServer(t, driver.NewMock())
+	key := func(scope string) string {
+		_, tok, err := auth.CreateAPIKey(context.Background(), scope, []string{scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	writer, reader := key("storage:write"), key("read")
+	rule := domain.PlacementRule{ClientPath: "/srv/imports", Direction: "off", Primary: domain.PlacementTier{Directories: []string{"/mnt/fast/imports"}}}
+	req := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: rule}}
+	call := func(token string, want int) domain.StoragePlan {
+		rec := doJSON(h, "POST", "/api/v1/storage/plan", req, nil, token)
+		if rec.Code != want {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		var p domain.StoragePlan
+		if want == 200 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return p
+	}
+	call(reader, 403)
+	p := call(writer, 200)
+	if p.Placement == nil || p.PlanID != "" || p.ConfirmPhrase != "" || p.ExpiresAt != "" || len(p.Steps) != 0 {
+		t.Fatalf("%+v", p)
+	}
+	req.Placement.Proposed.Primary.Directories = []string{"/etc"}
+	call(writer, 400)
+	req.Placement.Proposed = rule
+	req.Devices = []string{"/dev/sda"}
+	call(writer, 400)
+}
