@@ -1,0 +1,359 @@
+//go:build linux
+
+package driver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"diskyard/internal/domain"
+)
+
+// kind=placement action=move: a confirmed, single-use plan that runs one
+// mover pass for a saved, active rule as a storage operation in diskyardd.
+// The plan binds the rule's id and revision and the approved identity of
+// every branch; both are read again when the plan is taken and again when
+// the step starts, so a rule edited since, or a disk swapped in at the same
+// path, refuses the run instead of moving files onto it.
+
+// SavedPlacementRule is a saved rule as the store holds it: the policy, its
+// revision and state, and the storage approved at activation.
+type SavedPlacementRule struct {
+	ID       string
+	Revision int64
+	State    string
+	Rule     domain.PlacementRule
+	Approved []domain.ApprovedAssignment
+}
+
+// PlacementRuleSource reads one saved rule by id. diskyardd has no database
+// of its own: whoever holds the saved rules gives it this. Without one, move
+// plans are refused.
+type PlacementRuleSource func(ctx context.Context, id string) (SavedPlacementRule, error)
+
+// placementHostState is what a host needs to plan and run moves: where saved
+// rules come from, and the private directory unfinished handoffs are
+// journaled in.
+type placementHostState struct {
+	rules    PlacementRuleSource
+	stateDir string
+}
+
+// UsePlacementRules gives the host the saved placement rules. Call it once,
+// before the host serves requests.
+func (h *LinuxHost) UsePlacementRules(src PlacementRuleSource) { h.placement.rules = src }
+
+func (h *LinuxHost) storageEnv(ctx context.Context) linuxStorageEnv {
+	return linuxStorageEnv{ctx: ctx, placement: h.placement}
+}
+
+const (
+	placementStateActive = "active"
+	// placementMoveOp is the step that runs one mover pass; its Text is the
+	// placementMoveSpec the plan bound, as JSON.
+	placementMoveOp = "placementmove"
+	// placementJournalsDir holds one journal directory per rule, under the
+	// agent's state directory.
+	placementJournalsDir = "placement-handoffs"
+)
+
+// placementMoveEnv is what planning a move needs beyond activation's reading
+// of the storage under a directory.
+type placementMoveEnv interface {
+	placementActivateEnv
+	savedPlacementRule(id string) (SavedPlacementRule, error)
+	placementJournalDir(ruleID string) (string, error)
+	// placementSnapRAIDConf is /etc/snapraid.conf, "" when there is none.
+	placementSnapRAIDConf() (string, error)
+	// placementBlockedHandoffs looks at the rule's unfinished handoffs
+	// without changing anything and says which would block new work.
+	placementBlockedHandoffs(job placementMoveJob) (blocked []string, awaitingParity int, err error)
+}
+
+func (e linuxStorageEnv) savedPlacementRule(id string) (SavedPlacementRule, error) {
+	if e.placement.rules == nil {
+		return SavedPlacementRule{}, errors.New("this agent cannot read saved placement rules, so it cannot move files for one")
+	}
+	return e.placement.rules(e.ctx, id)
+}
+
+func (e linuxStorageEnv) placementJournalDir(ruleID string) (string, error) {
+	if e.placement.stateDir == "" {
+		return "", errors.New("this agent keeps no state directory, so a move it started could not be finished or undone after a crash; nothing is moved")
+	}
+	if !placementIDRe.MatchString(ruleID) {
+		return "", fmt.Errorf("rule id %q cannot name a journal", ruleID)
+	}
+	return filepath.Join(e.placement.stateDir, placementJournalsDir, ruleID), nil
+}
+
+func (e linuxStorageEnv) placementSnapRAIDConf() (string, error) {
+	raw, err := os.ReadFile(snapRAIDConfPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(raw), err
+}
+
+func (e linuxStorageEnv) placementBlockedHandoffs(job placementMoveJob) ([]string, int, error) {
+	if _, err := os.Stat(job.JournalDir); errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil // no run ever started: nothing to reconcile
+	}
+	journal, err := OpenHandoffJournal(job.JournalDir)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(journal.Unfinished()) == 0 && len(journal.Corrupt()) == 0 {
+		return nil, 0, nil
+	}
+	branches, err := placementViewBranches(job.Rule)
+	if err != nil {
+		return nil, 0, err
+	}
+	m := &placementMover{ruleID: job.RuleID, ruleRev: job.Revision, journal: journal, parity: job.Parity}
+	defer func() {
+		for _, s := range m.sides {
+			s.close()
+		}
+	}()
+	for _, b := range branches {
+		s, err := openPlacementSide(b.Dir, b.Tier, b.Reserve, job.DirInodes[b.Dir], false)
+		if err != nil {
+			return nil, 0, err
+		}
+		m.sides = append(m.sides, s)
+	}
+	rr, err := m.reconcile(e.ctx, false)
+	return rr.blocked, len(rr.awaiting), err
+}
+
+// placementMoveSpec is what a move plan binds: the rule at one revision, the
+// approved identity of every branch, whether parity keeps recovery copies,
+// and the storage the operation reserves.
+type placementMoveSpec struct {
+	RuleID    string                `json:"ruleId"`
+	Revision  int64                 `json:"revision"`
+	Direction string                `json:"direction"`
+	Branches  []placementMoveBranch `json:"branches"`
+	Parity    bool                  `json:"parity"`
+	Pools     []string              `json:"pools,omitempty"`
+	Devices   []string              `json:"devices,omitempty"`
+}
+
+type placementMoveBranch struct {
+	Tier       string `json:"tier"`
+	Dir        string `json:"dir"`
+	Filesystem string `json:"filesystem"`
+	DirInode   uint64 `json:"dirInode"`
+	Reserve    int64  `json:"reserveBytes"`
+}
+
+// checkPlacementMove reads the saved rule and the storage under each of its
+// branches, and returns what a move plan binds, or in plain words why the
+// rule cannot move files now.
+func checkPlacementMove(env placementMoveEnv, ruleID string, revision int64) (SavedPlacementRule, placementMoveSpec, error) {
+	var spec placementMoveSpec
+	saved, err := env.savedPlacementRule(ruleID)
+	if err != nil {
+		return saved, spec, err
+	}
+	switch {
+	case saved.ID != ruleID:
+		return saved, spec, fmt.Errorf("asked for rule %s, read rule %s", ruleID, saved.ID)
+	case saved.Revision != revision:
+		return saved, spec, fmt.Errorf("rule %s is at revision %d now, not %d: read it again and plan again", ruleID, saved.Revision, revision)
+	case saved.State != placementStateActive:
+		return saved, spec, fmt.Errorf("rule %s is %s: only an active rule moves files", ruleID, saved.State)
+	}
+	if err := saved.Rule.Validate(); err != nil {
+		return saved, spec, err
+	}
+	if _, _, err := placementMoveTiers(saved.Rule); err != nil {
+		return saved, spec, err
+	}
+	branches, err := placementViewBranches(saved.Rule)
+	if err != nil {
+		return saved, spec, err
+	}
+	conf, confErr := env.placementSnapRAIDConf()
+	spec = placementMoveSpec{RuleID: saved.ID, Revision: saved.Revision, Direction: saved.Rule.Direction}
+	for _, b := range branches {
+		i := slices.IndexFunc(saved.Approved, func(a domain.ApprovedAssignment) bool { return a.DirPath == b.Dir })
+		if i < 0 {
+			return saved, spec, fmt.Errorf("rule %s has no approved storage recorded for its %s branch %s: activate it again", ruleID, b.Tier, b.Dir)
+		}
+		approved := saved.Approved[i]
+		obs, err := env.observePlacementDir(b.Dir)
+		if err != nil {
+			return saved, spec, fmt.Errorf("the %s branch %s: cannot read the storage under it: %w", b.Tier, b.Dir, err)
+		}
+		if v := domain.CompareAssignment(approved, obs); v.Kind != domain.VerdictSame {
+			return saved, spec, fmt.Errorf("the %s branch %s is not its approved storage (%s): %s", b.Tier, b.Dir, v.Kind, v.Reason)
+		}
+		spec.Branches = append(spec.Branches, placementMoveBranch{
+			Tier: b.Tier, Dir: b.Dir, Filesystem: orNone(approved.FSUUID, approved.DatasetID), DirInode: approved.DirInode, Reserve: b.Reserve,
+		})
+		if key := placementPoolKey(approved); key != "" && !slices.Contains(spec.Pools, key) {
+			spec.Pools = append(spec.Pools, key)
+		}
+		for _, d := range placementDevices(approved) {
+			if !slices.Contains(spec.Devices, d) {
+				spec.Devices = append(spec.Devices, d)
+			}
+		}
+		// A recovery copy is released only on an answer: unreadable SnapRAID
+		// settings count as parity.
+		if confErr != nil || placementUnderSnapRAID(conf, b.Dir) {
+			spec.Parity = true
+		}
+	}
+	if spec.Parity && !slices.Contains(spec.Pools, "array") {
+		spec.Pools = append(spec.Pools, "array")
+	}
+	return saved, spec, nil
+}
+
+// placementPoolKey is the reservation key other storage operations use for
+// the pool a branch is on; a plain disk has none, only its device.
+func placementPoolKey(a domain.ApprovedAssignment) string {
+	switch a.PoolKind {
+	case "zfs", "btrfs", "mdadm", "lvm":
+		if a.PoolName != "" {
+			return a.PoolKind + ":" + a.PoolName
+		}
+	}
+	return ""
+}
+
+func placementDevices(a domain.ApprovedAssignment) []string {
+	var out []string
+	for _, m := range a.Members {
+		if m.DevicePath != "" && !m.Absent {
+			out = append(out, m.DevicePath)
+		}
+	}
+	if len(out) == 0 && strings.HasPrefix(a.MountSource, "/dev/") {
+		out = append(out, a.MountSource)
+	}
+	return out
+}
+
+// placementUnderSnapRAID reports whether a SnapRAID data disk holds dir.
+func placementUnderSnapRAID(conf, dir string) bool {
+	for _, d := range parseSnapRAIDConf(conf).Data {
+		p := filepath.Clean(d.Path)
+		if dir == p || strings.HasPrefix(dir, strings.TrimSuffix(p, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (spec placementMoveSpec) job(saved SavedPlacementRule, journalDir string) placementMoveJob {
+	inodes := map[string]uint64{}
+	for _, b := range spec.Branches {
+		inodes[b.Dir] = b.DirInode
+	}
+	return placementMoveJob{RuleID: saved.ID, Revision: saved.Revision, Rule: saved.Rule, DirInodes: inodes, Parity: spec.Parity, JournalDir: journalDir}
+}
+
+// movePlacement plans one mover pass for a saved, active rule whose branches
+// are still their approved storage and whose earlier handoffs left nothing
+// blocked.
+func (b *planBuilder) movePlacement() error {
+	q := b.req.Placement
+	env, ok := b.env.(placementMoveEnv)
+	if !ok {
+		return errors.New("this machine cannot read saved placement rules and the storage under them, so it cannot move files")
+	}
+	saved, spec, err := checkPlacementMove(env, q.RuleID, q.Revision)
+	if err != nil {
+		return err
+	}
+	journalDir, err := env.placementJournalDir(saved.ID)
+	if err != nil {
+		return err
+	}
+	blocked, awaiting, err := env.placementBlockedHandoffs(spec.job(saved, journalDir))
+	if err != nil {
+		return fmt.Errorf("cannot read what earlier moves of rule %s left: %w", saved.ID, err)
+	}
+	if len(blocked) > 0 {
+		return fmt.Errorf("rule %s has %d handoffs that need review before any new file moves: %s", saved.ID, len(blocked), strings.Join(blocked, "; "))
+	}
+	from, to, _ := placementMoveTiers(saved.Rule)
+	text, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	b.plan.Summary = fmt.Sprintf("Move finished files of %s from the %s tier to the %s tier", saved.Rule.ClientPath, from, to)
+	b.op(domain.StorageStep{Description: b.plan.Summary, Op: placementMoveOp, File: saved.ID, Text: string(text)})
+	b.warn("Files move only while nothing else can reach the rule's branches. The run refuses if a process, mount, view, share or export can still reach them; it does not take anything offline itself.")
+	b.warn("Each file is copied to the %s tier, verified, published without replacing anything, and only then is the original retired.", to)
+	if spec.Parity {
+		b.warn("SnapRAID covers a branch of this rule: every original is kept in recovery storage on its own disk until a sync covers its new place, so this run reclaims no space.")
+	}
+	if awaiting > 0 {
+		b.warn("%d earlier handoffs still keep their recovery copies until a SnapRAID sync covers them.", awaiting)
+	}
+	b.plan.ConfirmPhrase = "move " + saved.Rule.ClientPath
+	return nil
+}
+
+// planReservation is the storage a plan reserves beyond its request: for a
+// placement move, every pool and device both tiers are on.
+func planReservation(plan domain.StoragePlan) (pools, devices []string) {
+	for _, st := range plan.Steps {
+		if st.Op != placementMoveOp {
+			continue
+		}
+		var spec placementMoveSpec
+		if json.Unmarshal([]byte(st.Text), &spec) != nil {
+			continue
+		}
+		pools = append(pools, spec.Pools...)
+		devices = append(devices, spec.Devices...)
+	}
+	return pools, devices
+}
+
+// runPlacementMoveStep runs the step a confirmed move plan carries, in
+// diskyardd: the rule and its storage are checked once more against what the
+// plan bound, then one mover pass runs and its report goes to the log.
+func (h *LinuxHost) runPlacementMoveStep(ctx context.Context, step domain.StorageStep, log io.Writer) error {
+	_, _ = fmt.Fprintf(log, "→ %s\n", step.Description)
+	var want placementMoveSpec
+	if err := json.Unmarshal([]byte(step.Text), &want); err != nil {
+		return fmt.Errorf("the move step cannot be read: %w", err)
+	}
+	env := h.storageEnv(ctx)
+	saved, spec, err := checkPlacementMove(env, want.RuleID, want.Revision)
+	if err != nil {
+		return fmt.Errorf("nothing was moved: %w", err)
+	}
+	if !reflect.DeepEqual(spec, want) {
+		return errors.New("nothing was moved: the rule's storage changed since this plan was made; plan it again")
+	}
+	journalDir, err := env.placementJournalDir(saved.ID)
+	if err != nil {
+		return err
+	}
+	rep, err := runPlacementMove(ctx, spec.job(saved, journalDir), placementMoveDeps{
+		access: checkOnlyAccess{check: NewAccessObserver().CheckExclusiveAccess},
+		probe:  func(path string, fd int) (string, int64, error) { return placementMount(ctx, path, fd) },
+		busy:   placementBusyNow,
+	})
+	for _, b := range rep.Blocked {
+		_, _ = fmt.Fprintf(log, "  kept for review: %s\n", b)
+	}
+	_, _ = fmt.Fprintf(log, "Result: %s\n", rep)
+	return err
+}

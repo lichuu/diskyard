@@ -148,13 +148,22 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 	if err != nil {
 		return domain.StorageOperation{}, err
 	}
-	_, devs := domain.StorageOpTarget(req, nil)
+	pools, devs := domain.StorageOpTarget(req, nil)
+	// A plan that reserves storage of its own (a placement move: every pool
+	// and device both tiers are on) is checked again with all of it.
+	extraPools, extraDevs := planReservation(plan)
+	if len(extraPools)+len(extraDevs) > 0 {
+		devs = append(devs, extraDevs...)
+		if why := domain.StorageReservationConflict(s.running(), append(pools, extraPools...), devs, s.hooks.devName); why != "" {
+			return domain.StorageOperation{}, errors.New(why + " This plan was used up: plan it again.")
+		}
+	}
 	idb := make([]byte, 8)
 	_, _ = rand.Read(idb)
 	o := &opState{
 		op: domain.StorageOperation{
 			ID: hex.EncodeToString(idb), Action: plan.Action, Kind: plan.Kind, Pool: plan.Pool, Summary: plan.Summary,
-			Devices: devs, Status: "running", StartedAt: s.stamp(), StepCount: len(plan.Steps), Steps: plan.Steps,
+			Devices: devs, Pools: extraPools, Status: "running", StartedAt: s.stamp(), StepCount: len(plan.Steps), Steps: plan.Steps,
 		},
 		req: req, plan: plan,
 	}

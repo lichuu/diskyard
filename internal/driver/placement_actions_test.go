@@ -12,7 +12,8 @@ type placementPlanner interface {
 }
 
 // TestPlacementActionsNotAvailable proves that every placement action the
-// domain accepts except preview and activate stays unexecutable: both hosts
+// domain accepts except preview, activate and (on a real machine) move stays
+// unexecutable: both hosts
 // refuse it in plain words and hand back no plan.
 func TestPlacementActionsNotAvailable(t *testing.T) {
 	saved := &domain.PlacementRequest{RuleID: "8f3a", Revision: 2}
@@ -27,6 +28,10 @@ func TestPlacementActionsNotAvailable(t *testing.T) {
 		for host, planner := range hosts {
 			plan, err := planner.PlanStorageOp(context.Background(), req)
 			want := req.Action + " is not available yet"
+			if host == "linux" && req.Action == "move" {
+				// Moves are planned, but only against a saved rule the agent can read.
+				want = "this agent cannot read saved placement rules, so it cannot move files for one"
+			}
 			if err == nil || err.Error() != want {
 				t.Errorf("%s host %s: got %v, want %q", host, req.Action, err, want)
 			}

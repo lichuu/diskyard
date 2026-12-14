@@ -20,6 +20,7 @@ const storageOpsFile = "storage-operations.json"
 // stopped. Call it once, before the host serves requests.
 func (h *LinuxHost) UseStateDir(dir string) {
 	h.opsFile = filepath.Join(dir, storageOpsFile)
+	h.placement.stateDir = dir
 	_ = h.operations()
 }
 
@@ -27,6 +28,9 @@ func (h *LinuxHost) operations() *storageOperations {
 	h.opsOnce.Do(func() {
 		h.ops = newStorageOperations(opHooks{
 			run: func(ctx context.Context, _ opRef, step domain.StorageStep, log io.Writer) error {
+				if step.Op == placementMoveOp {
+					return h.runPlacementMoveStep(ctx, step, log)
+				}
 				return runStorageStep(ctx, step, log)
 			},
 			stop: func(_ opRef, step domain.StorageStep, log io.Writer) {
@@ -54,7 +58,7 @@ func (h *LinuxHost) StartStoragePlan(ctx context.Context, req domain.ExecutePlan
 	return h.operations().start(
 		func() (domain.StorageOpRequest, error) { return h.plans.peek(req) },
 		func() (domain.StoragePlan, domain.StorageOpRequest, error) {
-			sp, err := h.plans.takeStored(linuxStorageEnv{ctx: ctx}, req)
+			sp, err := h.plans.takeStored(h.storageEnv(ctx), req)
 			return sp.plan, sp.req, err
 		})
 }

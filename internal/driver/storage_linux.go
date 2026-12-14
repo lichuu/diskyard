@@ -26,7 +26,8 @@ func init() {
 
 // linuxStorageEnv reads the real machine for storage planning.
 type linuxStorageEnv struct {
-	ctx context.Context
+	ctx       context.Context
+	placement placementHostState
 }
 
 func (e linuxStorageEnv) Disk(path string) (blockDev, error) {
