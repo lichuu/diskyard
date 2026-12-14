@@ -288,6 +288,10 @@
   let moveClose = $state(false);
   let moveStopNfs = $state(false);
   let shares = $state<Share[]>([]);
+  // Why the shares could not be read; while set, nobody can consent, because
+  // the panel cannot say which shares go offline.
+  let sharesErr = $state('');
+  let sharesLoading = $state(false);
 
   async function openMove(rec: RuleRecord) {
     if (busyId || flowPlan) return;
@@ -295,14 +299,28 @@
     moveClose = false;
     moveStopNfs = false;
     err = '';
-    const res = await api.GET('/api/v1/shares');
-    if (!res.error) shares = res.data?.shares ?? [];
+    await loadMoveShares();
   }
+  async function loadMoveShares() {
+    shares = [];
+    sharesErr = '';
+    sharesLoading = true;
+    try {
+      const res = await api.GET('/api/v1/shares');
+      if (res.error) sharesErr = apiErr(res.error);
+      else shares = res.data?.shares ?? [];
+    } catch (e) {
+      sharesErr = e instanceof Error ? e.message : String(e);
+    } finally {
+      sharesLoading = false;
+    }
+  }
+  const moveReady = $derived(!sharesLoading && !sharesErr);
   const moveAffected = $derived(moveRec ? affectedShares(shares, moveRec.rule.clientPath) : []);
   const moveHasNfs = $derived(moveAffected.some((s) => s.nfs?.enabled));
 
   function planMove() {
-    if (!moveRec || !moveClose) return;
+    if (!moveRec || !moveClose || !moveReady) return;
     const rec = moveRec;
     const stopNfs = moveHasNfs && moveStopNfs;
     moveRec = null;
@@ -583,7 +601,12 @@
         <li>The folder is closed while files move.</li>
         <li>Nothing is removed until its copy is checked.</li>
       </ul>
-      {#if moveAffected.length > 0}
+      {#if sharesErr}
+        <div class="notice bad" role="alert">
+          <span>Could not check which shares use this folder: {sharesErr}</span>
+          <button class="btn sm" type="button" onclick={loadMoveShares}>Try again</button>
+        </div>
+      {:else if moveAffected.length > 0}
         <div>
           <span class="muted small">Shares that go offline meanwhile</span>
           <ul class="shares">
@@ -592,7 +615,7 @@
         </div>
       {/if}
       <label class="tick">
-        <input type="checkbox" bind:checked={moveClose} />
+        <input type="checkbox" bind:checked={moveClose} disabled={!moveReady} />
         <span>Close this folder while files move</span>
       </label>
       {#if moveHasNfs}
@@ -602,7 +625,7 @@
         </label>
       {/if}
       <div class="row">
-        <button class="btn primary" type="button" disabled={!moveClose || busyId === moveRec.id} onclick={planMove}>
+        <button class="btn primary" type="button" disabled={!moveClose || !moveReady || busyId === moveRec.id} onclick={planMove}>
           {busyId === moveRec.id ? 'Planning…' : 'Continue'}
         </button>
       </div>

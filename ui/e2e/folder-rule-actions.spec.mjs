@@ -154,6 +154,41 @@ test('an active row offers move, pause, drain and detach, and the move consent g
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1366);
 });
 
+test('a share list that cannot be read blocks the move consent until it loads', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const { plans } = await mockPage(page, [activeRule()], () => refusal(400, 'refused'));
+  // Registered last, so it answers first: the share list fails once.
+  let fail = true;
+  await page.route('**/api/v1/shares', (route) =>
+    route.request().method() === 'GET' && fail
+      ? route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({ title: 'Internal Server Error', status: 500, detail: 'the database is locked' }),
+        })
+      : route.fallback(),
+  );
+  await signIn(page);
+  await openFolders(page);
+  await act(row(page, '/srv/imports'), 'Move files');
+
+  // Without the list the panel cannot say which shares go offline, so it
+  // says that instead and nobody can consent.
+  const consent = page.locator('[data-panel="move"]');
+  await expect(consent.getByRole('alert')).toContainText('Could not check which shares use this folder');
+  await expect(consent.getByRole('alert')).toContainText('the database is locked');
+  await expect(consent.getByLabel('Close this folder while files move')).toBeDisabled();
+  await expect(consent.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  expect(plans.length).toBe(0);
+
+  fail = false;
+  await consent.getByRole('button', { name: 'Try again' }).click();
+  await expect(consent.getByRole('alert')).toHaveCount(0);
+  await expect(consent.locator('.shares li')).toContainText('imports');
+  await consent.getByLabel('Close this folder while files move').check();
+  await expect(consent.getByRole('button', { name: 'Continue' })).toBeEnabled();
+});
+
 test('the drain picker names the directories and the plan carries the chosen tier', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 900 });
   const { plans } = await mockPage(page, [activeRule({ state: 'paused' })], () =>
