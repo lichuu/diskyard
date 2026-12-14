@@ -336,6 +336,21 @@ func (s *Store) UpdatePlacementRule(ctx context.Context, id string, revision int
 // revision, or assignments that do not name every branch directory exactly
 // once are refused and change nothing.
 func (s *Store) ActivatePlacementRule(ctx context.Context, id string, revision int64, assignments []domain.ApprovedAssignment) (PlacementRuleRecord, error) {
+	return s.ActivatePlacementRuleWithBudgets(ctx, id, revision, assignments, nil)
+}
+
+// ActivatePlacementRuleWithBudgets is ActivatePlacementRule plus the pool
+// budgets the activation decided: each budget is written in the same
+// transaction that moves the rule to active, so the shared budget and the rule
+// that asked for it land together or not at all. The caller resolves the
+// budgets (domain.ResolvePlacementBudgets) for the rule's pools; removing a
+// budget whose last rule went is DeletePlacementRule's freedPools.
+func (s *Store) ActivatePlacementRuleWithBudgets(ctx context.Context, id string, revision int64, assignments []domain.ApprovedAssignment, budgets []PlacementBudget) (PlacementRuleRecord, error) {
+	for _, b := range budgets {
+		if err := validatePlacementBudget(b); err != nil {
+			return PlacementRuleRecord{}, err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return PlacementRuleRecord{}, err
@@ -376,6 +391,11 @@ func (s *Store) ActivatePlacementRule(ctx context.Context, id string, revision i
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return PlacementRuleRecord{}, ErrStale
+	}
+	for _, b := range budgets {
+		if _, err := writePlacementBudgetTx(ctx, tx, b); err != nil {
+			return PlacementRuleRecord{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return PlacementRuleRecord{}, err
@@ -458,7 +478,11 @@ func (s *Store) SetPlacementRuleState(ctx context.Context, id string, revision i
 }
 
 // DeletePlacementRule removes a saved rule under the same revision rule.
-func (s *Store) DeletePlacementRule(ctx context.Context, id string, revision int64) error {
+// freedPools names the pool budgets no saved rule asks for any more: the
+// caller works them out from the rules that remain after this one, and each
+// budget is removed with the rule in the same transaction. A pool another
+// rule still uses keeps its budget.
+func (s *Store) DeletePlacementRule(ctx context.Context, id string, revision int64, freedPools ...string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -477,6 +501,11 @@ func (s *Store) DeletePlacementRule(ctx context.Context, id string, revision int
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM placement_rules WHERE id = ? AND revision = ?`, id, revision); err != nil {
 		return err
+	}
+	for _, pool := range freedPools {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM placement_budgets WHERE pool_id = ?`, pool); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -502,9 +531,35 @@ func (s *Store) UpsertPlacementBudget(ctx context.Context, b PlacementBudget) (P
 		return PlacementBudget{}, err
 	}
 	defer tx.Rollback()
-	now := nowUTC()
+	// An existing row must be at the revision the caller read; a pool with no
+	// budget yet has nothing to be stale against.
 	var curRev int64
 	err = tx.QueryRowContext(ctx, `SELECT revision FROM placement_budgets WHERE pool_id = ?`, b.PoolID).Scan(&curRev)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return PlacementBudget{}, err
+	case b.Revision != curRev:
+		return PlacementBudget{}, ErrStale
+	}
+	out, err := writePlacementBudgetTx(ctx, tx, b)
+	if err != nil {
+		return PlacementBudget{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PlacementBudget{}, err
+	}
+	return out, nil
+}
+
+// writePlacementBudgetTx writes one pool budget inside the caller's
+// transaction: a pool with no budget yet starts at revision 1, an existing row
+// takes the values at the next revision. The revision guard stays in the
+// statement itself: the write only lands on the row that was just read.
+func writePlacementBudgetTx(ctx context.Context, tx *sql.Tx, b PlacementBudget) (PlacementBudget, error) {
+	now := nowUTC()
+	var curRev int64
+	err := tx.QueryRowContext(ctx, `SELECT revision FROM placement_budgets WHERE pool_id = ?`, b.PoolID).Scan(&curRev)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		b.Revision = 1
@@ -515,12 +570,10 @@ func (s *Store) UpsertPlacementBudget(ctx context.Context, b PlacementBudget) (P
 		); err != nil {
 			return PlacementBudget{}, err
 		}
+		return b, nil
 	case err != nil:
 		return PlacementBudget{}, err
 	default:
-		if b.Revision != curRev {
-			return PlacementBudget{}, ErrStale
-		}
 		b.Revision = curRev + 1
 		res, err := tx.ExecContext(ctx,
 			`UPDATE placement_budgets SET revision = ?, reserve_bytes = ?, recovery_target_bytes = ?, updated_at = ?
@@ -533,11 +586,8 @@ func (s *Store) UpsertPlacementBudget(ctx context.Context, b PlacementBudget) (P
 		if n, _ := res.RowsAffected(); n != 1 {
 			return PlacementBudget{}, ErrStale
 		}
+		return b, nil
 	}
-	if err := tx.Commit(); err != nil {
-		return PlacementBudget{}, err
-	}
-	return b, nil
 }
 
 func (s *Store) GetPlacementBudget(ctx context.Context, poolID string) (PlacementBudget, error) {

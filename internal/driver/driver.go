@@ -76,6 +76,12 @@ type Host interface {
 	// there: it exists, holds something, and the filesystem it should be on
 	// is mounted. It changes nothing.
 	InspectSource(ctx context.Context, path string) (domain.SourceState, error)
+	// PlacementPoolID names the stable pool a placement directory sits on:
+	// the pool's own id for a pooled filesystem (Btrfs, ZFS, md, LVM), the
+	// filesystem's UUID for a single disk, and "" when the machine cannot
+	// place the directory. It changes nothing; folder placement budgets are
+	// folded per pool from these answers.
+	PlacementPoolID(ctx context.Context, dirPath string) (string, error)
 	// TestCloudRemote runs a cheap real call (rclone lsd) against a saved
 	// remote and returns rclone's error when it fails.
 	TestCloudRemote(ctx context.Context, name string) (string, error)

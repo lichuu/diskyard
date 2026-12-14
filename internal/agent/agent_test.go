@@ -149,6 +149,15 @@ func TestAgentEnforcesRootOwnedPolicyOverCallerParams(t *testing.T) {
 	if _, err := cli.RunCloudMirror(ctx, domain.CloudMirrorRequest{SrcPath: "/srv/media", RemoteName: "b2-offsite", DestPath: "m", Mode: domain.MirrorModeSync, MaxDelete: 3}, &log); err != nil || !strings.Contains(log.String(), "rclone sync") {
 		t.Fatalf("mirror mode lost over the socket: %v %s", err, log.String())
 	}
+
+	// 6. The placement pool read answers inside the policy roots only, and
+	// carries the host's stable pool id across the socket.
+	if _, err := cli.PlacementPoolID(ctx, "/etc/shadow"); err == nil {
+		t.Fatal("expected PlacementPoolID outside policy roots to be rejected")
+	}
+	if id, err := cli.PlacementPoolID(ctx, "/mnt/disk1/x"); err != nil || id == "" {
+		t.Fatalf("PlacementPoolID over the socket: %q %v", id, err)
+	}
 }
 
 func waitSocket(t *testing.T, path string) {
