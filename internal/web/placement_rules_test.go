@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -389,5 +390,92 @@ func TestPlacementDeleteFreesPoolBudgets(t *testing.T) {
 	}
 	if _, err := st.GetPlacementBudget(ctx, disk2Pool); err != nil {
 		t.Fatalf("in-use pool lost its budget: %v", err)
+	}
+}
+
+// The folder list carries the live storage status of active rules in the same
+// response, so a viewer reads the badge without any separate admin-only route,
+// and a rule that was never activated has nothing watched.
+func TestPlacementRuleListCarriesWatchStatus(t *testing.T) {
+	_, st, authMgr, h, roTok, _ := setupSnapshotFilesTestServer(t, driver.NewMock())
+	_, wTok, err := authMgr.CreateAPIKey(context.Background(), "storage-w", []string{"read", "storage:write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	rec := doJSON(h, "POST", "/api/v1/storage/folders", placementRule("/srv/imports", "/mnt/disk1", "off"), nil, wTok)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	var created store.PlacementRuleRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	decode := func(rec *httptest.ResponseRecorder) []driver.PlacementRuleWatch {
+		t.Helper()
+		var list struct {
+			Rules []store.PlacementRuleRecord `json:"rules"`
+			Watch []driver.PlacementRuleWatch `json:"watch"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		return list.Watch
+	}
+
+	// A draft rule is saved policy, not live storage: nothing is watched yet.
+	rec = doJSON(h, "GET", "/api/v1/storage/folders", nil, nil, roTok)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("viewer list: %d %s", rec.Code, rec.Body.String())
+	}
+	if watch := decode(rec); len(watch) != 0 {
+		t.Fatalf("a draft rule must not be watched: %+v", watch)
+	}
+
+	// Activation records the approved storage the way the driver does: one
+	// assignment per branch directory. The demo machine's /mnt/disk1 holds a
+	// different filesystem uuid than the approved one, so the honest verdict
+	// is wrong, with a reason.
+	approved := []domain.ApprovedAssignment{{
+		DirPath: "/mnt/disk1", MountPoint: "/mnt/disk1", MountSource: "/dev/demo",
+		FSType: "ext4", FSUUID: "approved-uuid", PoolKind: "single",
+	}}
+	if _, err := st.ActivatePlacementRule(ctx, created.ID, created.Revision, approved); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = doJSON(h, "GET", "/api/v1/storage/folders", nil, nil, roTok)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("viewer list: %d %s", rec.Code, rec.Body.String())
+	}
+	watch := decode(rec)
+	if len(watch) != 1 {
+		t.Fatalf("want one watched rule, got %+v", watch)
+	}
+	w := watch[0]
+	if w.ID != created.ID || w.ClientPath != "/srv/imports" {
+		t.Fatalf("watch names the wrong rule: %+v", w)
+	}
+	// The demo machine mounts no placement view, and says so honestly.
+	if w.ViewOK {
+		t.Fatal("the demo machine claims a view it does not mount")
+	}
+	if !strings.Contains(w.ViewReason, "not mounted") {
+		t.Errorf("view reason: %q", w.ViewReason)
+	}
+	if len(w.Branches) != 1 {
+		t.Fatalf("want one branch, got %+v", w.Branches)
+	}
+	b := w.Branches[0]
+	if b.Dir != "/mnt/disk1" || b.Tier != "primary" {
+		t.Fatalf("branch identity: %+v", b)
+	}
+	if b.Verdict.Kind != domain.VerdictWrong {
+		t.Errorf("approved uuid vs the demo's uuid must read wrong, got %s (%s)", b.Verdict.Kind, b.Verdict.Reason)
+	}
+	if b.Verdict.Reason == "" || b.Verdict.Expected == "" || b.Verdict.Observed == "" {
+		t.Errorf("a non-same verdict must carry reason and both identities: %+v", b.Verdict)
 	}
 }

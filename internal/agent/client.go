@@ -141,6 +141,11 @@ func (c *Client) InspectShareFolder(ctx context.Context, roots []string, path st
 	return out, c.call(ctx, "/rpc/folders/share-folder", folderListReq{Roots: roots, Path: path}, &out)
 }
 
+func (c *Client) WatchPlacementRules(ctx context.Context, rules []driver.PlacementWatchRule) ([]driver.PlacementRuleWatch, error) {
+	var out []driver.PlacementRuleWatch
+	return out, c.call(ctx, "/rpc/placement/watch", placementWatchReq{Rules: rules}, &out)
+}
+
 func (c *Client) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
 	var out domain.StorageReport
 	return out, c.call(ctx, "/rpc/storage/inspect", nil, &out)

@@ -8,6 +8,7 @@ import (
 
 	"diskyard/internal/auth"
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -27,6 +28,63 @@ import (
 type placementRuleListBody struct {
 	Rules   []store.PlacementRuleRecord `json:"rules"`
 	Budgets []store.PlacementBudget     `json:"budgets"`
+	// Watch is the live storage status of every active rule: per branch the
+	// verdict, the reason and the expected and observed summaries, and whether
+	// the view is mounted with exactly the recorded branches. Rules without an
+	// approved assignment (drafts, imports) have no status to report.
+	Watch []driver.PlacementRuleWatch `json:"watch,omitempty"`
+}
+
+// placementWatchInput is the active rules with their recorded approved
+// assignments, in the shape the agent's watch takes.
+func placementWatchInput(rules []store.PlacementRuleRecord) []driver.PlacementWatchRule {
+	in := make([]driver.PlacementWatchRule, 0, len(rules))
+	for _, rec := range rules {
+		if rec.State != store.PlacementStateActive || len(rec.ApprovedAssignments) == 0 {
+			continue
+		}
+		in = append(in, driver.PlacementWatchRule{ID: rec.ID, Rule: rec.Rule, Approved: rec.ApprovedAssignments})
+	}
+	return in
+}
+
+// placementWatch asks the machine what the storage under the active rules is
+// now. A watch that cannot run leaves the list without status rather than
+// failing it: the saved rules are still readable, and the alerts engine
+// reports the failed watch on its own.
+func (s *Server) placementWatch(ctx context.Context, rules []store.PlacementRuleRecord) []driver.PlacementRuleWatch {
+	in := placementWatchInput(rules)
+	if len(in) == 0 {
+		return nil
+	}
+	out, err := s.Host.WatchPlacementRules(ctx, in)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// placementProblemLines turns the watch into one plain line per problem, for
+// the Overview's problems list the way pool problems appear there. Only rules
+// that are not what was approved are listed.
+func (s *Server) placementProblemLines(ctx context.Context) []string {
+	rules, err := s.Store.ListPlacementRules(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, w := range s.placementWatch(ctx, rules) {
+		if !w.ViewOK {
+			out = append(out, fmt.Sprintf("The placement view for %s: %s", w.ClientPath, w.ViewReason))
+		}
+		for _, b := range w.Branches {
+			if b.Verdict.Kind == domain.VerdictSame {
+				continue
+			}
+			out = append(out, fmt.Sprintf("The %s branch %s of placement folder %s: %s", b.Tier, b.Dir, w.ClientPath, b.Verdict.Reason))
+		}
+	}
+	return out
 }
 
 // placementRuleSaveBody is one rule plus the revision an edit was read at.
@@ -203,7 +261,7 @@ func (s *Server) registerPlacementRuleOps(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		return &struct{ Body placementRuleListBody }{Body: placementRuleListBody{Rules: rules, Budgets: budgets}}, nil
+		return &struct{ Body placementRuleListBody }{Body: placementRuleListBody{Rules: rules, Budgets: budgets, Watch: s.placementWatch(ctx, rules)}}, nil
 	})
 
 	saveErr := func(ctx context.Context, p auth.Principal, action, target string, err error) error {
