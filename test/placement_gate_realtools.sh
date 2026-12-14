@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# The exclusive-access gate (internal/driver/placement_gate.go) on a whole
+# real machine: a mergerfs view over two ext4 filesystems, mounted by systemd
+# from its fstab line; a real Samba share and NFS v4.2 export of it; a local
+# process, a CIFS client and an NFS client each holding a file open and
+# writing. The Go test (internal/driver/placement_gate_realtools_test.go)
+# drives the gate; this script prepares the machine and puts it back.
+#
+# Build on the workstation and run in the shared test VM:
+#
+#   go test -c -tags realtools -o bin/placement-gate.test ./internal/driver
+#   mkdir -p .dev/gate-run && cp bin/placement-gate.test test/placement_gate_realtools.sh .dev/gate-run/
+#   .dev/swarm/testvm run dygate .dev/gate-run bash placement_gate_realtools.sh
+#
+# It uses the spare disks DYAGENT1 and DYAGENT2 and wipes them afterwards,
+# appends one include line to smb.conf (restored from a copy), writes
+# /etc/samba/dygate.conf and /etc/exports.d/dygate.exports (removed), starts
+# smbd and nfs-server (stopped again unless they were running) and adds one
+# fstab line (removed).
+set -euo pipefail
+cd "$(dirname "$0")"
+BIN=./placement-gate.test
+[ -x "$BIN" ] || { echo "copy placement-gate.test next to this script" >&2; exit 2; }
+for t in mergerfs smbd exportfs mount.cifs smbclient; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 2; }; done
+
+DISKS=()
+for serial in DYAGENT1 DYAGENT2; do
+	path=$(lsblk -dno PATH,SERIAL | awk -v s="$serial" '$2==s {print $1}')
+	[ -n "$path" ] || { echo "no spare disk $serial" >&2; exit 2; }
+	[ -z "$(lsblk -nro MOUNTPOINTS "$path" | tr -d '[:space:]')" ] || { echo "$path is mounted" >&2; exit 2; }
+	DISKS+=("$path")
+done
+STATE=/var/lib/dygate-state
+UNIT='srv-dygate\x2dview.mount'
+smb_was=$(systemctl is-active smbd || true)
+nfs_was=$(systemctl is-active nfs-server || true)
+cp /etc/samba/smb.conf /root/smb.conf.dygate
+
+cleanup() {
+	set +e
+	pkill -f placement-gate.test
+	sleep 1
+	for m in /mnt/dygate-cifs /mnt/dygate-nfs /mnt/dygate-alias; do umount "$m" 2>/dev/null; rmdir "$m" 2>/dev/null; done
+	rm -f /etc/samba/dygate.conf /etc/exports.d/dygate.exports
+	exportfs -ra 2>/dev/null
+	cp /root/smb.conf.dygate /etc/samba/smb.conf && rm -f /root/smb.conf.dygate
+	[ "$smb_was" = active ] || systemctl stop smbd nmbd 2>/dev/null
+	[ "$nfs_was" = active ] || systemctl stop nfs-server 2>/dev/null
+	systemctl stop "$UNIT" 2>/dev/null
+	sed -i '/placement-dygate1/d' /etc/fstab
+	systemctl daemon-reload
+	rmdir /srv/dygate-view 2>/dev/null
+	rm -rf "$STATE"
+	for i in 1 2; do umount "/mnt/dygate$i" 2>/dev/null; rmdir "/mnt/dygate$i" 2>/dev/null; done
+	for d in "${DISKS[@]}"; do wipefs -a "$d" >/dev/null 2>&1; done
+	echo "== left behind (expect nothing):"
+	findmnt -rn | grep dygate; grep dygate /etc/fstab /etc/samba/smb.conf; exportfs -s | grep dygate; ls -d "$STATE" 2>/dev/null
+	true
+}
+trap cleanup EXIT
+
+for i in 1 2; do
+	mkfs.ext4 -q -F -L "dygate$i" "${DISKS[$((i - 1))]}"
+	mkdir -p "/mnt/dygate$i"
+	mount -L "dygate$i" "/mnt/dygate$i"
+	mkdir -p "/mnt/dygate$i/imports"
+done
+mkdir -p /etc/exports.d "$STATE"
+chmod 700 "$STATE"
+printf '\n[global]\n   include = /etc/samba/dygate.conf\n' >>/etc/samba/smb.conf
+touch /etc/samba/dygate.conf
+systemctl start smbd nfs-server
+echo "kernel $(uname -r); $(dpkg-query -W -f='mergerfs ${Version}, ' mergerfs)$(dpkg-query -W -f='samba ${Version}, ' samba)$(dpkg-query -W -f='nfs-kernel-server ${Version}' nfs-kernel-server); nfsd versions: $(cat /proc/fs/nfsd/versions)"
+
+DYGATE_PRIMARY=/mnt/dygate1/imports DYGATE_SECONDARY=/mnt/dygate2/imports DYGATE_STATE=$STATE \
+	"$BIN" -test.run '^TestRealPlacementGate$' -test.v -test.timeout 20m
+echo "== audit log"
+cat "$STATE/placement-gate-audit.log" | cut -c1-240

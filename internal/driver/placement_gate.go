@@ -43,9 +43,9 @@ package driver
 // kernel (6.12, nfs-utils 2.8) withdrawing an export strands the NFSv4 open
 // state of a client that had a file open: its CLOSE no longer takes effect
 // and the state stays until nfsd restarts. With the view closed and the
-// export still published, the same client's CLOSE releases the state at once
-// (test/placement_gate_realtools.sh shows both), and new NFS opens already
-// fail at the view. Samba is withdrawn at the same point for the same
+// export still published, the same client's CLOSE released the state at
+// once in every case tried on the test VM (test/placement-access-nfs/README.md
+// records the withdrawal case), and new NFS opens already fail at the view. Samba is withdrawn at the same point for the same
 // reason: its clients disconnect only once they have closed, and flushed,
 // their files. So the gate never disconnects a client with a file open; it
 // refuses instead, and that client never notices more than new opens failing
