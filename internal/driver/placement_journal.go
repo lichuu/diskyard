@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -137,8 +138,28 @@ const (
 // handoffFileName names the record file for a relative path. The name holds the
 // path itself, so even a record whose contents are unreadable still says which
 // path is blocked.
+//
+// A path too long for that to fit in one file name is named by its SHA-256
+// instead. Such a record's path is known only from its contents, so if those
+// are unreadable the journal cannot tell which path to hold and holds them all.
 func handoffFileName(relPath string) string {
-	return journalPrefix + base64.RawURLEncoding.EncodeToString([]byte(relPath)) + journalExt
+	enc := base64.RawURLEncoding.EncodeToString([]byte(relPath))
+	if len(journalPrefix)+len(enc)+len(journalExt)+len(".tmp") > maxJournalName {
+		sum := sha256.Sum256([]byte(relPath))
+		enc = hashedNameMark + hex.EncodeToString(sum[:])
+	}
+	return journalPrefix + enc + journalExt
+}
+
+// maxJournalName is the longest file name every supported filesystem takes.
+const maxJournalName = 255
+
+// hashedNameMark starts the name of a record named by its path's hash. "." is
+// not in the base64 alphabet, so it is never mistaken for an encoded path.
+const hashedNameMark = "sha256."
+
+func isHashedJournalName(name string) bool {
+	return strings.HasPrefix(name, journalPrefix+hashedNameMark)
 }
 
 // isJournalFile reports whether a name in the directory is one the journal wrote
@@ -294,7 +315,16 @@ func NextHandoffAction(rec HandoffRecord, obs HandoffObservation) HandoffAction 
 	// A file that exists but is not the recorded one.
 	unexplained := func(f HandoffFileStatus) bool { return f.Exists && !f.Matches }
 	switch rec.Phase {
-	case PhasePlanned, PhaseCopied, PhaseAborted:
+	case PhasePlanned:
+		// Nothing was verified yet, so no staged identity is recorded: a crash
+		// mid-copy leaves a partial file under this operation's private staging
+		// name. With the source still exactly the file the handoff started
+		// from, that partial file is a copy of nothing and can go.
+		if !obs.Source.Matches || obs.Published.Exists || obs.Recovery.Exists {
+			return ActionKeepAndBlock
+		}
+		return ActionDiscardStaging
+	case PhaseCopied, PhaseAborted:
 		// The source is authoritative: it must still be exactly the file the
 		// handoff started from, and nothing may have reached the destination.
 		if !obs.Source.Matches {
@@ -345,6 +375,12 @@ type HandoffJournal struct {
 	byPath      map[string]string // relative path → operation id
 	corrupt     []CorruptHandoff  // records that could not be read
 	corruptPath map[string]bool   // paths those records hold
+	// blockAll: an unreadable record whose path is unknown may hold any path.
+	blockAll bool
+	// failed is set by a save that did not complete: what is on disk may be
+	// the record from before or after it, so this journal stops changing
+	// anything until it is opened again and reads what is really there.
+	failed error
 }
 
 // CorruptHandoff is a record that could not be read. It is left on disk exactly
@@ -392,20 +428,30 @@ func (j *HandoffJournal) Begin(rec HandoffRecord) error {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.corruptPath[rec.RelPath] {
+	if j.failed != nil {
+		return j.failed
+	}
+	if j.blockAll || j.corruptPath[rec.RelPath] {
 		return fmt.Errorf("%w: %s", ErrHandoffBlocked, rec.RelPath)
 	}
-	if held := j.byPath[rec.RelPath]; held != "" && !isFinishedPhase(j.byID[held].Phase) {
+	held := j.byPath[rec.RelPath]
+	if held != "" && !isFinishedPhase(j.byID[held].Phase) {
 		return fmt.Errorf("%w: %s is in phase %s", ErrHandoffExists, rec.RelPath, j.byID[held].Phase)
 	}
 	for _, other := range j.byID {
 		if other.OpID == rec.OpID {
 			return fmt.Errorf("%w: %s", ErrHandoffExists, rec.OpID)
 		}
+		// Paths are relative to one rule's directories: two rules in one
+		// journal could not be told apart by path.
+		if other.RuleID != rec.RuleID {
+			return fmt.Errorf("handoff %s: this journal belongs to rule %s, not %s", rec.OpID, other.RuleID, rec.RuleID)
+		}
 	}
 	if err := j.store(rec); err != nil {
 		return err
 	}
+	delete(j.byID, held) // the released handoff whose record this one replaced
 	j.byID[rec.OpID] = rec
 	j.byPath[rec.RelPath] = rec.OpID
 	return nil
@@ -421,6 +467,9 @@ func (j *HandoffJournal) Begin(rec HandoffRecord) error {
 func (j *HandoffJournal) Advance(opID string, to HandoffPhase, fill func(*HandoffRecord)) (HandoffRecord, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.failed != nil {
+		return HandoffRecord{}, j.failed
+	}
 	cur, ok := j.byID[opID]
 	if !ok {
 		return HandoffRecord{}, fmt.Errorf("%w: %s", ErrHandoffNotFound, opID)
@@ -489,6 +538,9 @@ func (j *HandoffJournal) Corrupt() []CorruptHandoff {
 func (j *HandoffJournal) Forget(opID string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.failed != nil {
+		return j.failed
+	}
 	rec, ok := j.byID[opID]
 	if !ok {
 		return nil
@@ -497,10 +549,10 @@ func (j *HandoffJournal) Forget(opID string) error {
 		return fmt.Errorf("handoff %s is %s; only a handoff that has stopped can be forgotten", opID, rec.Phase)
 	}
 	if err := j.fs.Remove(j.recordPath(rec.RelPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("forget handoff %s: %w", opID, err)
+		return j.fail(fmt.Errorf("forget handoff %s: %w", opID, err))
 	}
 	if err := j.fs.SyncDir(j.dir); err != nil {
-		return fmt.Errorf("forget handoff %s: %w", opID, err)
+		return j.fail(fmt.Errorf("forget handoff %s: %w", opID, err))
 	}
 	delete(j.byID, opID)
 	if j.byPath[rec.RelPath] == opID {
@@ -517,6 +569,19 @@ func (j *HandoffJournal) recordPath(relPath string) string {
 // with its contents, before it returns. Until the rename there is nothing to see
 // for this path; after it there is the whole record or the whole one before.
 func (j *HandoffJournal) store(rec HandoffRecord) error {
+	if err := j.write(rec); err != nil {
+		return j.fail(err)
+	}
+	return nil
+}
+
+// fail records that a save did not complete and returns its error.
+func (j *HandoffJournal) fail(err error) error {
+	j.failed = fmt.Errorf("the handoff journal must be opened again after a failed save: %w", err)
+	return err
+}
+
+func (j *HandoffJournal) write(rec HandoffRecord) error {
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("handoff %s: %w", rec.OpID, err)
@@ -579,15 +644,19 @@ func (j *HandoffJournal) load() error {
 }
 
 func (j *HandoffJournal) loadRecord(full, name string) {
+	hashed := isHashedJournalName(name)
 	corrupt := func(problem string) {
 		p, _ := handoffPathFromName(name)
 		j.corrupt = append(j.corrupt, CorruptHandoff{Path: p, File: name, Problem: problem})
-		if p != "" {
+		switch {
+		case p != "":
 			j.corruptPath[p] = true
+		case hashed:
+			j.blockAll = true
 		}
 	}
 	relPath, ok := handoffPathFromName(name)
-	if !ok {
+	if !ok && !hashed {
 		corrupt("not a handoff record")
 		return
 	}
@@ -605,7 +674,14 @@ func (j *HandoffJournal) loadRecord(full, name string) {
 		corrupt(err.Error())
 		return
 	}
-	if rec.RelPath != relPath {
+	if hashed {
+		// The name is the hash of the path: the contents must agree with it.
+		if handoffFileName(rec.RelPath) != name {
+			corrupt(fmt.Sprintf("describes %q, not the path its name gives", rec.RelPath))
+			return
+		}
+		relPath = rec.RelPath
+	} else if rec.RelPath != relPath {
 		corrupt(fmt.Sprintf("describes %q, not the path its name gives", rec.RelPath))
 		return
 	}

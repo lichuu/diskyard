@@ -718,6 +718,9 @@ func TestNextHandoffAction(t *testing.T) {
 		// positively identified as ours may go.
 		{PhasePlanned, "m---", ActionDiscardStaging},
 		{PhasePlanned, "mm--", ActionDiscardStaging},
+		// A crash mid-copy leaves a partial staged file no record identifies:
+		// with the source intact it is a copy of nothing.
+		{PhasePlanned, "mx--", ActionDiscardStaging},
 		{PhaseCopied, "m---", ActionDiscardStaging},
 		{PhaseCopied, "mm--", ActionDiscardStaging},
 		{PhaseAborted, "m---", ActionDiscardStaging},
@@ -859,4 +862,75 @@ func (w *failFile) Close() error {
 		return err
 	}
 	return w.handoffWrite.Close()
+}
+
+// A path too long for a file name is stored under its hash, survives a
+// reopen, and an unreadable record of that kind holds every path, because
+// nothing says which one it was.
+func TestHandoffJournalLongPaths(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("deep/", 60) + "clip.mkv"
+	j := openJournal(t, dir)
+	if err := j.Begin(handoffRecord("op-long", long)); err != nil {
+		t.Fatalf("Begin with a %d byte path: %v", len(long), err)
+	}
+	back := openJournal(t, dir)
+	if got, ok := back.Get("op-long"); !ok || got.RelPath != long {
+		t.Fatalf("after a reopen: %+v (found %v)", got, ok)
+	}
+	if c := back.Corrupt(); len(c) != 0 {
+		t.Fatalf("reported corrupt: %v", c)
+	}
+	if err := back.Begin(handoffRecord("op-again", long)); !errors.Is(err, ErrHandoffExists) {
+		t.Errorf("a second handoff for the long path: %v", err)
+	}
+
+	if err := os.WriteFile(dir+"/"+handoffFileName(long), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	damaged := openJournal(t, dir)
+	if c := damaged.Corrupt(); len(c) != 1 {
+		t.Fatalf("corrupt records: %v", c)
+	}
+	if err := damaged.Begin(handoffRecord("op-other", "incoming/other.mkv")); !errors.Is(err, ErrHandoffBlocked) {
+		t.Errorf("new work beside an unreadable record of unknown path: %v", err)
+	}
+}
+
+// One journal holds one rule's handoffs: paths are relative to that rule's
+// directories.
+func TestHandoffJournalRefusesASecondRule(t *testing.T) {
+	j := openJournal(t, t.TempDir())
+	if err := j.Begin(handoffRecord("op-1", "a.bin")); err != nil {
+		t.Fatal(err)
+	}
+	other := handoffRecord("op-2", "b.bin")
+	other.RuleID = "another-rule"
+	if err := j.Begin(other); err == nil {
+		t.Fatal("a second rule's handoff was accepted")
+	}
+}
+
+// After a save that did not complete, the journal changes nothing more until
+// it is opened again.
+func TestHandoffJournalStopsAfterAFailedSave(t *testing.T) {
+	dir := t.TempDir()
+	if err := openJournal(t, dir).Begin(handoffRecord("op-1", "a.bin")); err != nil {
+		t.Fatal(err)
+	}
+	j := openJournalWith(t, dir, &failFS{handoffFS: osHandoffFS{}, op: "dirsync"})
+	if _, err := j.Advance("op-1", PhaseCopied, fillFor(PhaseCopied)); err == nil {
+		t.Fatal("the failed save was not reported")
+	}
+	if err := j.Begin(handoffRecord("op-2", "b.bin")); err == nil {
+		t.Fatal("new work was accepted after a failed save")
+	}
+	if _, err := j.Advance("op-1", PhaseCopied, fillFor(PhaseCopied)); err == nil {
+		t.Fatal("a transition was accepted after a failed save")
+	}
+	// The directory sync failed after the rename: a fresh journal reads the
+	// record the disk really has.
+	if got, ok := openJournal(t, dir).Get("op-1"); !ok || got.Phase != PhaseCopied {
+		t.Fatalf("reopened: %+v (found %v)", got, ok)
+	}
 }
