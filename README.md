@@ -135,9 +135,40 @@ sudo apt install snapraid mergerfs
 - **Blank disks** — Select SnapRAID and choose data and parity disks. Each parity disk must be at least as large as the largest data disk. Diskyard formats these disks, configures SnapRAID and mounts a mergerfs pool. Run **Sync** after adding files, then schedule sync and scrub jobs. Nothing is protected before the first sync.
 - **Existing filesystems** — Select mergerfs and enter the mounted paths. Each branch must be a writable data mount listed in `/etc/fstab` under an allowed share root. Diskyard joins the folders without formatting them. You can add another mounted disk later. Check for duplicate relative paths, since one file can hide another. Pooling disks alone adds no parity and does not import Unraid settings.
 
-For existing disks, configure SnapRAID separately against the individual
-mounts. Keep a content file on each data disk and another on the system
-disk. Diskyard allows an empty data disk on the first sync only if it is
+### Disks that already hold files
+
+A disk with a Btrfs, XFS or ext4 filesystem that is not mounted shows
+**Has files** on its card and is never offered as a blank disk. Diskyard
+takes it over in two steps, and never formats it:
+
+1. **Use the files on it** mounts it read-only, by UUID, in a folder under
+   a share root, without replaying its journal or log (`ro,rescue=nologreplay`
+   for Btrfs, `ro,norecovery` for XFS, `ro,noload` for ext4). Nothing is
+   written to the disk and nothing is added to `/etc/fstab`. The newest
+   changes, those only its journal holds, may be missing until step 2.
+   **Unmount** undoes it.
+2. **Start using it** mounts it read-write and adds an fstab line by UUID
+   with `nofail` (and, for Btrfs, the compression you pick). This writes to
+   the disk. If you go back to a system that kept block-level parity over it,
+   such as Unraid, run a full parity check there. **Unmount** removes the
+   line and unmounts it.
+
+Diskyard refuses the disk the system runs from, a multi-disk filesystem
+with disks missing, a filesystem already mounted elsewhere, and a folder
+that is not empty or not under a share root. A read-only disk can't join a
+mergerfs pool until you start using it.
+
+A new SnapRAID array can then keep disks you started using as they are:
+the plan lists every disk as **Kept as is** or **ERASED** with its model,
+size and serial, and only the parity disks are formatted, after you type
+the confirmation. Diskyard writes `/etc/snapraid.conf` with a content file
+on each data disk and on the system disk. The first sync is a job you
+start yourself; until it finishes, nothing is protected. From the command
+line the steps are `diskyard storage adopt DEVICE --folder DIR`, then
+`diskyard storage adopt DEVICE --use`, and `diskyard storage release DEVICE`.
+
+To configure SnapRAID by hand against existing mounts instead, keep a
+content file on each data disk and another on the system disk. Diskyard allows an empty data disk on the first sync only if it is
 an actual mount with its own configured content copy and none of the
 configured parity or content files exist yet. If an established disk
 appears empty, stop and check the mount and its content file before syncing.

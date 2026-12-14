@@ -923,6 +923,49 @@ if [ -e /tmp/agent.json.keep ]; then cp /tmp/agent.json.keep /etc/diskyard/agent
 api DELETE "/api/v1/jobs/$lvm_job" >/dev/null 2>&1
 umount /mnt/tdata; vgremove -q -y tsn >/dev/null 2>&1; pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1
 
+section "disks that already hold files"
+# A move from another NAS: a Btrfs and an XFS disk full of files are looked
+# at read-only (nothing on them changes), then put to use, then kept as they
+# are by a new SnapRAID array with a third disk as parity.
+if ! command -v snapraid >/dev/null || ! command -v mergerfs >/dev/null || ! command -v mkfs.xfs >/dev/null; then
+  echo "SKIP  snapraid, mergerfs or xfsprogs is not packaged for this system"
+else
+  check "three blank disks for it" blank "$D3" "$D4" "$D5"
+  mkfs.btrfs -q -f -L tkeep1 "$D3" && mkfs.xfs -q -f -L tkeep2 "$D4" && udevadm settle
+  mkdir -p /root/tkeep && mount "$D3" /root/tkeep && head -c 3M /dev/urandom > /root/tkeep/one.bin && (cd /root/tkeep && sha256sum one.bin | sed 's|  |  /mnt/tkeep1/|') > /root/tkeep.sums && umount /root/tkeep
+  mount "$D4" /root/tkeep && head -c 2M /dev/urandom > /root/tkeep/two.bin && (cd /root/tkeep && sha256sum two.bin | sed 's|  |  /mnt/tkeep2/|') >> /root/tkeep.sums && umount /root/tkeep && rmdir /root/tkeep
+  check "a disk with files is listed with them, not offered as blank" wait_for 10 disk "$D4" '.available == false and .hasFiles == true and .filesystems[0].fsType == "xfs" and .filesystems[0].label == "tkeep2" and .filesystems[0].adoptable == true'
+  refuse "it can't go into a new pool" plan "{\"action\":\"create_pool\",\"kind\":\"btrfs\",\"pool\":\"tx\",\"layout\":\"single\",\"devices\":[\"$D4\"]}"
+  refuse "its files can't be shown outside the share roots" plan "{\"action\":\"adopt_disk\",\"kind\":\"disk\",\"layout\":\"readonly\",\"devices\":[\"$D4\"],\"mountpoint\":\"/etc/tkeep\"}"
+  mkdir -p /mnt/tfull && touch /mnt/tfull/x
+  refuse "nor in a folder that is not empty" plan "{\"action\":\"adopt_disk\",\"kind\":\"disk\",\"layout\":\"readonly\",\"devices\":[\"$D4\"],\"mountpoint\":\"/mnt/tfull\"}"
+  rm -r /mnt/tfull
+  before=$(sha256sum "$D3" "$D4")
+  check "look at the Btrfs disk's files" plan "{\"action\":\"adopt_disk\",\"kind\":\"disk\",\"layout\":\"readonly\",\"devices\":[\"$D3\"],\"mountpoint\":\"/mnt/tkeep1\"}"
+  check "look at the XFS disk's files" plan "{\"action\":\"adopt_disk\",\"kind\":\"disk\",\"layout\":\"readonly\",\"devices\":[\"$D4\"],\"mountpoint\":\"/mnt/tkeep2\"}"
+  check "they are mounted read-only without replaying a log, not in fstab" bash -c 'findmnt -no OPTIONS /mnt/tkeep1 | grep -q "^ro,.*nologreplay" && findmnt -no OPTIONS /mnt/tkeep2 | grep -q "^ro,.*norecovery" && ! grep -q tkeep /etc/fstab && sha256sum -c /root/tkeep.sums'
+  check "nothing on either disk changed" bash -c 'test "$(sha256sum "$1" "$2")" = "$0"' "$before" "$D3" "$D4"
+  check "the Storage page says they are read-only" disk "$D4" '.filesystems[0].readOnly == true and .filesystems[0].mountpoint == "/mnt/tkeep2"'
+  refuse "a pool over a read-only look is refused" plan '{"action":"create_pool","kind":"mergerfs","pool":"tlook","branches":["/mnt/tkeep1"],"mountpoint":"/srv/tlook"}'
+  check "start using the Btrfs disk, compressed" plan "{\"action\":\"adopt_disk\",\"kind\":\"disk\",\"layout\":\"readwrite\",\"devices\":[\"$D3\"],\"mountpoint\":\"/mnt/tkeep1\",\"compression\":\"zstd\"}"
+  check "start using the XFS disk" plan "{\"action\":\"adopt_disk\",\"kind\":\"disk\",\"layout\":\"readwrite\",\"devices\":[\"$D4\"],\"mountpoint\":\"/mnt/tkeep2\"}"
+  check "both are in fstab by UUID with nofail, read-write" bash -c 'grep -Eq "^UUID=[0-9a-f-]{36} /mnt/tkeep1 btrfs defaults,nofail,compress=zstd 0 0$" /etc/fstab && grep -Eq "^UUID=[0-9a-f-]{36} /mnt/tkeep2 xfs defaults,nofail 0 2$" /etc/fstab && findmnt -no OPTIONS /mnt/tkeep2 | grep -q "^rw,"'
+  refuse "SnapRAID refuses to format a disk with files that is not kept" plan "{\"action\":\"create_pool\",\"kind\":\"snapraid\",\"pool\":\"tkeep\",\"devices\":[\"$D3\",\"$D4\"],\"parityDevices\":[\"$D5\"],\"keep\":[\"$D3\"]}"
+  kplan=$(api POST /api/v1/storage/plan "{\"action\":\"create_pool\",\"kind\":\"snapraid\",\"pool\":\"tkeep\",\"devices\":[\"$D3\",\"$D4\"],\"parityDevices\":[\"$D5\"],\"keep\":[\"$D3\",\"$D4\"],\"mountpoint\":\"/srv/tkeep\"}")
+  check "the plan keeps both disks, erases only the parity disk and does not sync" bash -c 'echo "$0" | jq -e "([.disks[] | .role + \" \" + .fate] | sort) == [\"data kept\", \"data kept\", \"parity erased\"] and .destructive and all(.steps[]; (.args // []) | index(\"sync\") | not)"' "$kplan"
+  check "build SnapRAID keeping both disks" plan "{\"action\":\"create_pool\",\"kind\":\"snapraid\",\"pool\":\"tkeep\",\"devices\":[\"$D3\",\"$D4\"],\"parityDevices\":[\"$D5\"],\"keep\":[\"$D3\",\"$D4\"],\"mountpoint\":\"/srv/tkeep\"}"
+  check "the kept files are untouched and in the pool" bash -c 'sha256sum -c /root/tkeep.sums && test -s /srv/tkeep/one.bin && grep -q "^content /mnt/tkeep1/snapraid.content$" /etc/snapraid.conf'
+  check "the first sync, started by hand" plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
+  rm /mnt/tkeep1/one.bin
+  check "a deleted file comes back with fix" plan '{"action":"fix_array","kind":"snapraid","pool":"snapraid","targetMember":"tkeep1"}'
+  check "every original checksum matches" sha256sum -c /root/tkeep.sums
+  # Back to blank disks for the sections after this one.
+  umount /srv/tkeep /mnt/tkeep1 /mnt/tkeep2 /mnt/parity1 2>/dev/null
+  sed -i '/tkeep\|\/mnt\/parity1 /d' /etc/fstab; systemctl daemon-reload
+  rm -f /etc/snapraid.conf /root/tkeep.sums; rm -rf /var/snapraid; rmdir /srv/tkeep /mnt/tkeep1 /mnt/tkeep2 /mnt/parity1 2>/dev/null
+  wipefs -qa "$D3" "$D4" "$D5" >/dev/null 2>&1
+fi
+
 section "SnapRAID and mergerfs"
 if ! command -v snapraid >/dev/null || ! command -v mergerfs >/dev/null; then
   echo "SKIP  snapraid or mergerfs is not packaged for this system"
