@@ -538,3 +538,32 @@ func TestAccessNFSNoExports(t *testing.T) {
 		t.Fatalf("no evidence must be unknown: %+v", r.NFS)
 	}
 }
+
+// A merged view mounted with fsname= shows that name, not its branches, in
+// the mount table: mergerfs itself is asked. A view that will not say is a
+// reason the answer cannot be "clear".
+func TestAccessMergerfsViewNamedByFsname(t *testing.T) {
+	proc, sys := newAccessFixture(t)
+	target := t.TempDir()
+	writeMountinfo(t, proc+"/self/mountinfo", coverLine(target),
+		"3 1 0:9 / /srv/view rw,relatime - fuse.mergerfs placement-pl_1 rw\n",
+		"4 1 0:10 / /srv/unrelated rw,relatime - fuse.mergerfs pool rw\n")
+	o := testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""}))
+	o.Branches = func(mp string) ([]string, error) {
+		if mp == "/srv/view" {
+			return []string{target, "/mnt/archive/imports"}, nil
+		}
+		return []string{"/mnt/disk1", "/mnt/disk2"}, nil
+	}
+	r := o.Check(t, target)
+	requireItem(t, r.Mounts, "mergerfs_view", "/srv/view")
+	if len(r.Mounts.Items) != 1 || r.Exclusive {
+		t.Fatalf("mounts: %+v exclusive=%v", r.Mounts, r.Exclusive)
+	}
+
+	o.Branches = func(string) ([]string, error) { return nil, os.ErrPermission }
+	r = o.Check(t, target)
+	if r.Mounts.Status != AccessUnknown || r.Exclusive {
+		t.Fatalf("a view that will not name its branches: %+v exclusive=%v", r.Mounts, r.Exclusive)
+	}
+}

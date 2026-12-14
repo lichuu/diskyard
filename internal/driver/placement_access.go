@@ -114,6 +114,28 @@ type AccessObserver struct {
 	ProcRoot string
 	SysRoot  string
 	Run      func(ctx context.Context, name string, arg ...string) ([]byte, error)
+	// Branches reads the branch directories of the mergerfs view mounted at
+	// a path. nil asks mergerfs itself.
+	Branches func(mountPoint string) ([]string, error)
+}
+
+// mergerfsBranches asks a mergerfs mount for its branches through its
+// control file. The mount table cannot answer: with fsname= set, as every
+// view Diskyard mounts has, it shows that name in place of the branches.
+func mergerfsBranches(mountPoint string) ([]string, error) {
+	buf := make([]byte, 64<<10)
+	n, err := unix.Getxattr(filepath.Join(mountPoint, ".mergerfs"), "user.mergerfs.branches", buf)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, b := range strings.Split(strings.TrimRight(string(buf[:n]), "\x00"), ":") {
+		// A branch may carry its mode and floor: /mnt/disk1=RW,1234.
+		if dir, _, _ := strings.Cut(b, "="); dir != "" {
+			out = append(out, dir)
+		}
+	}
+	return out, nil
 }
 
 func NewAccessObserver() AccessObserver {
@@ -335,16 +357,28 @@ func dirWithinFilesystem(mounts []accessMount, dir string) (string, *accessMount
 // another name: a bind of the directory (or of the whole filesystem),
 // or a mergerfs view built on branches under it.
 func (m accessMount) exposes(t *accessTarget) bool {
-	if m.fstype == "fuse.mergerfs" || m.fstype == "mergerfs" {
-		// The kernel shows the branch list without leading slashes.
-		return slices.ContainsFunc(strings.Split(m.source, ":"), func(b string) bool {
-			return underPath("/"+strings.TrimPrefix(b, "/"), t.path)
-		})
+	if m.isMergerfs() {
+		// Without fsname= the kernel shows the branch list, without
+		// leading slashes. scanMounts asks mergerfs itself first.
+		return m.hasBranchUnder(strings.Split(m.source, ":"), t)
 	}
 	if m.maj != t.maj || m.min != t.min || t.root == "" {
 		return false
 	}
 	return underPath(m.root, t.root) || underPath(t.root, m.root)
+}
+
+func (m accessMount) isMergerfs() bool {
+	return m.fstype == "fuse.mergerfs" || m.fstype == "mergerfs"
+}
+
+// hasBranchUnder reports whether one of a view's branches is the target, is
+// inside it, or contains it.
+func (m accessMount) hasBranchUnder(branches []string, t *accessTarget) bool {
+	return slices.ContainsFunc(branches, func(b string) bool {
+		b = "/" + strings.TrimPrefix(b, "/")
+		return underPath(b, t.path) || underPath(t.path, b)
+	})
 }
 
 // scanMounts lists every other way the directories are mounted: binds,
@@ -372,14 +406,42 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 			views = append(views, m.mountPoint)
 		}
 	}
+	readBranches := o.Branches
+	if readBranches == nil {
+		readBranches = mergerfsBranches
+	}
 	scan := func(mounts []accessMount, pid int, cmd string, inHost bool) {
 		for _, m := range mounts {
+			var branches []string
+			branchesKnown := false
+			if m.isMergerfs() {
+				// Seen from the namespace that has it mounted.
+				at := m.mountPoint
+				if !inHost {
+					at = filepath.Join(o.proc(strconv.Itoa(pid), "root"), m.mountPoint)
+				}
+				var err error
+				if branches, err = readBranches(at); err == nil {
+					branchesKnown = true
+				} else if !strings.Contains(m.source, "/") && !seen["unread "+mountKey(m)] {
+					// Neither mergerfs nor the mount table names its branches.
+					seen["unread "+mountKey(m)] = true
+					c.note("cannot read the branches of the merged view at %s (%s): %v", m.mountPoint, m.source, err)
+				}
+			}
 			for _, t := range targets {
-				if m.mountPoint == t.path || !m.exposes(t) {
+				if m.mountPoint == t.path {
+					continue
+				}
+				if branchesKnown {
+					if !m.hasBranchUnder(branches, t) {
+						continue
+					}
+				} else if !m.exposes(t) {
 					continue
 				}
 				kind := "bind_mount"
-				if m.fstype == "fuse.mergerfs" || m.fstype == "mergerfs" {
+				if m.isMergerfs() {
 					kind = "mergerfs_view"
 				} else if !inHost {
 					kind = "container_mount"
