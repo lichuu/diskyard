@@ -476,7 +476,8 @@ STALE=$(jq -c '. + {revision: 1}' <<<"$RULE")
 check "an edit at a stale revision is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "$1" "$B/api/v1/storage/folders/$2")" = 409' _ "$STALE" "$RULE_ID"
 check "a delete at a stale revision is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $KEY" "$B/api/v1/storage/folders/$0?revision=1")" = 409' "$RULE_ID"
 check "the refused writes changed nothing" bash -c 'api GET /api/v1/storage/folders | jq -e --arg id "$RULE_ID" ".rules[] | select(.id == \$id) | .revision == 2"'
-NESTED=$(jq -c '.clientPath = "/srv/dyplace-view/inside"' <<<"$RULE")
+# Same thresholds as the saved rule, so the nesting is the only thing wrong.
+NESTED=$(jq -c '.clientPath = "/srv/dyplace-view/inside" | .primary.reserveBytes = 8388608 | .secondary.reserveBytes = 8388608' <<<"$RULE")
 refuse "a second rule on a nested client path is refused" api POST /api/v1/storage/folders "$NESTED"
 check "the refusal says the folder is covered by a rule" bash -c 'api POST /api/v1/storage/folders "$0" 2>&1 | grep -q "covered by rule"' "$NESTED"
 OUTSIDE=$(jq -c '.primary.directories = ["/var/lib/fast"]' <<<"$RULE")
@@ -502,7 +503,16 @@ DUP=$(api POST /api/v1/storage/plan "$PVREQ")
 check "a duplicate of the 10 MiB path on the secondary blocks the preview" bash -c 'jq -e ".placement.eligibleFiles == 0 and .placement.nextWrite == \"blocked\" and (.placement.blockers | any(.code == \"conflict\" and .count == 1)) and .planId == \"\"" <<<"$0"' "$DUP"
 rm "$SEC/closed.bin"
 # Activation through the documented plan and execute flow.
-ACT="{\"kind\":\"placement\",\"action\":\"activate\",\"placement\":{\"proposed\":$RULE,\"ruleId\":\"$RULE_ID\",\"revision\":2}}"
+# The caller names the saved rule; the server plans from what it stored.
+ACT="{\"kind\":\"placement\",\"action\":\"activate\",\"placement\":{\"ruleId\":\"$RULE_ID\",\"revision\":2}}"
+SWAP="{\"kind\":\"placement\",\"action\":\"activate\",\"placement\":{\"proposed\":$RULE,\"ruleId\":\"$RULE_ID\",\"revision\":2}}"
+refuse "an activation that brings its own rule is refused" api POST /api/v1/storage/plan "$SWAP"
+# A client path that holds a file is never covered.
+mkdir -p "$CP" && echo keep > "$CP/f.txt"
+refuse "activation over a client path that holds a file is refused" api POST /api/v1/storage/plan "$ACT"
+check "the refusal says the folder is not empty" bash -c 'api POST /api/v1/storage/plan "$0" 2>&1 | grep -q "$CP is not empty"' "$ACT"
+check "the refusal leaves nothing behind" bash -c '! mountpoint -q "$CP" && ! grep -q " $CP " /etc/fstab && test "$(cat "$CP/f.txt")" = keep'
+rm -rf "$CP"
 if ! APLAN=$(api POST /api/v1/storage/plan "$ACT" 2>&1); then
   echo "SKIP  activation: the server will not plan one: $(tail -1 <<<"$APLAN")"
 else
@@ -513,25 +523,17 @@ else
   check "the view is mounted at the client path as the rule's mergerfs" bash -c 'mountpoint -q "$CP" && test "$(findmnt -no FSTYPE "$CP")" = fuse.mergerfs && test "$(findmnt -no SOURCE "$CP")" = "placement-$RULE_ID"'
   check "the view serves exactly the two branches, primary first" bash -c 'test "$(getfattr -n user.mergerfs.branches --only-values "$CP/.mergerfs" 2>/dev/null | sed "s/=[^:]*//g")" = "/mnt/dyfast/imports:/mnt/dyarchive/imports"'
   check "a new file through the client path lands on the primary" bash -c 'echo hello > "$CP/new.txt" && test -f "$PRIM/new.txt" && test ! -e "$SEC/new.txt"'
+  sleep 6 # the web service records a finished activation within a few seconds
   STATE=$(api GET /api/v1/storage/folders | jq -r --arg id "$RULE_ID" '.rules[] | select(.id == $id) | .state')
   CURREV=$(api GET /api/v1/storage/folders | jq -r --arg id "$RULE_ID" '.rules[] | select(.id == $id) | .revision')
   if [ "$STATE" = active ]; then
     check "the rule lists as active" test "$STATE" = active
     EDIT2=$(jq -c --argjson r "$CURREV" '. + {revision: $r}' <<<"$RULE")
-    refuse "editing the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "$1" "$B/api/v1/storage/folders/$2")" = 409' _ "$EDIT2" "$RULE_ID"
-    refuse "deleting the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $KEY" "$B/api/v1/storage/folders/$1?revision=$2")" = 409' "$RULE_ID" "$CURREV"
+    check "editing the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d "$1" "$B/api/v1/storage/folders/$2")" = 409' _ "$EDIT2" "$RULE_ID"
+    check "deleting the active rule is refused with 409" bash -c 'test "$(curl -s -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $KEY" "$B/api/v1/storage/folders/$1?revision=$2")" = 409' _ "$RULE_ID" "$CURREV"
   else
-    echo "SKIP  the rule lists as active: the server left it $STATE; recording the verified storage on the rule is the activation-to-API work, not in this build"
-    echo "SKIP  editing an active rule is refused: the rule never became active"
-    echo "SKIP  deleting an active rule is refused: the rule never became active"
+    bad "the rule lists as active" "the server left it $STATE after a verified activation"
   fi
-  # Activation over a client path that holds a file is refused, naming it.
-  mkdir -p /srv/dyplace-busy && echo keep > /srv/dyplace-busy/f.txt
-  OCC="{\"kind\":\"placement\",\"action\":\"activate\",\"placement\":{\"proposed\":$(jq -c --arg cp /srv/dyplace-busy '.clientPath = $cp' <<<"$RULE"),\"ruleId\":\"$RULE_ID\",\"revision\":$CURREV}}"
-  refuse "activation over a client path that holds a file is refused" api POST /api/v1/storage/plan "$OCC"
-  check "the refusal says the folder is not empty" bash -c 'api POST /api/v1/storage/plan "$0" 2>&1 | grep -q "/srv/dyplace-busy is not empty"' "$OCC"
-  check "the refusal leaves nothing behind" bash -c '! mountpoint -q /srv/dyplace-busy && ! grep -q dyplace-busy /etc/fstab && test "$(cat /srv/dyplace-busy/f.txt)" = keep'
-  rm -rf /srv/dyplace-busy
 fi
 # Take everything this section made back down: the view, its fstab line, the
 # rules, the mounts and the signatures on the two disks.
