@@ -452,3 +452,5 @@ details.reveal[open] > summary { margin-bottom: 8px; }
 @media (max-width: 520px) { .with-browse { flex-wrap: wrap; } }
 /* A link that goes somewhere can look like a button. */
 a.btn { text-decoration: none; display: inline-block; }
+/* A panel that opens inside a card (editor, history, log): a rule above it, no second border. */
+.inset { border-top: 1px solid var(--border); padding-top: 12px; min-width: 0; }

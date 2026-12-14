@@ -18,9 +18,11 @@ for (const width of [390, 1366]) {
     if (width < 700) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('button', { name: 'Protection', exact: true }).filter({ visible: true }).click();
 
-    const row = page.getByRole('row').filter({ hasText: 'Nightly Restic Backup (documents)' });
-    await row.getByRole('button', { name: 'Restore', exact: true }).click();
-    const panel = page.locator('.card').filter({ hasText: 'Restore from backup — Nightly Restic Backup (documents)' }).first();
+    const card = page.locator('li[data-job="job-backup-docs"]');
+    await expect(card.getByRole('button', { name: 'Restore', exact: true, includeHidden: true })).toBeHidden();
+    await card.locator('summary', { hasText: 'More' }).click();
+    await card.getByRole('button', { name: 'Restore', exact: true }).click();
+    const panel = card.getByRole('region', { name: 'Restore from Nightly Restic Backup (documents)' });
     await expect(panel.getByRole('button', { name: 'Browse' }).first()).toBeVisible();
     await panel.getByRole('button', { name: 'Browse' }).first().click();
     await expect(panel.getByRole('button', { name: 'Documents/' })).toBeVisible();
@@ -28,22 +30,26 @@ for (const width of [390, 1366]) {
     const file = panel.getByRole('row').filter({ hasText: 'report.pdf' });
     await file.getByRole('button', { name: 'Restore…' }).click();
 
-    await expect(panel.getByLabel('Into a new folder — nothing is overwritten')).toBeChecked();
+    const intoNew = panel.getByRole('radio', { name: /Into a new folder/ });
+    const overOriginal = panel.getByRole('radio', { name: /Over the original/ });
+    await expect(intoNew).toBeChecked();
+    await expect(panel.getByText('The current version is kept beside it')).toBeVisible();
     await expect(panel.getByText(/goes into a new folder "diskyard-restore-…" in \/srv\/documents\/Documents \(beside the original\)/)).toBeVisible();
 
-    await panel.getByLabel('Over the original — replaces the current files').check();
+    await overOriginal.check();
     const replace = panel.getByRole('button', { name: 'Replace with the backup' });
     await expect(replace).toBeDisabled();
     await panel.getByLabel(/Replace the current files/).check();
     await expect(replace).toBeEnabled();
-    await panel.getByLabel('Into a new folder — nothing is overwritten').check();
+    await intoNew.check();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: `../.dev/browser-results/backup-restore-${width}.png`, fullPage: true });
 
     await panel.getByRole('button', { name: 'Start restore' }).click();
-    const log = page.locator('.card').filter({ hasText: 'Run Log' }).first();
+    const log = card.getByRole('region', { name: /^Log of / });
     await expect(log).toContainText('backup.restore');
-    await expect(log.locator('.badge').first()).toHaveText(/ok/, { timeout: 10000 });
+    await expect(log.locator('.badge').first()).toHaveText('Worked', { timeout: 10000 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
   });
 }

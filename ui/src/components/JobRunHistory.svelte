@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
+  import { runTone, runWord, tookWords, triggerWords, whenWords } from '../lib/protection';
+  import RunLog from './RunLog.svelte';
   import type { components } from '../lib/api.gen';
 
   type Job = components['schemas']['Job'];
@@ -9,14 +11,10 @@
   let {
     job,
     liveTick = 0,
-    selectedRunId = '',
-    onViewLog,
     onClose,
   }: {
     job: Job;
     liveTick?: number;
-    selectedRunId?: string;
-    onViewLog: (run: JobRun) => void;
     onClose: () => void;
   } = $props();
 
@@ -27,6 +25,7 @@
   let loadedJobId = $state('');
   let seenTick = -1;
   let now = $state(Date.now());
+  let openRunId = $state('');
 
   async function loadRuns(silent = false) {
     if (!silent) {
@@ -57,9 +56,8 @@
   });
 
   function duration(r: JobRun): string {
-    if (r.status !== 'running') return `${r.durationMs}ms`;
-    const s = Math.max(0, Math.round((now - Date.parse(r.startedAt)) / 1000));
-    return `running ${Math.floor(s / 60)}m ${s % 60}s`;
+    if (r.status !== 'running') return tookWords(r.durationMs);
+    return `${tookWords(Math.max(0, now - Date.parse(r.startedAt)))} so far`;
   }
 
   function showMore() {
@@ -84,12 +82,9 @@
   });
 </script>
 
-<div class="card stack" style="border-color: var(--accent);">
+<section class="inset stack" aria-label={`Run history of ${job.name}`}>
   <div class="between">
-    <div class="row">
-      <h2 style="margin: 0;">Run History — {job.name}</h2>
-      <span class="badge"><code>{job.kind}</code></span>
-    </div>
+    <h3>Run history</h3>
     <div class="row">
       <button class="btn sm" type="button" onclick={() => loadRuns(false)} disabled={loading}>
         {loading ? 'Loading…' : 'Refresh'}
@@ -99,22 +94,21 @@
   </div>
 
   {#if err}
-    <div class="notice bad" style="margin: 0;">{err}</div>
+    <div class="notice bad">{err}</div>
   {/if}
 
   {#if loading && runs.length === 0}
-    <p class="muted" style="margin: 0;" role="status">Loading run history…</p>
+    <p class="muted" role="status">Loading…</p>
   {:else if runs.length === 0}
-    <p class="muted" style="margin: 0;">No runs recorded yet for "{job.name}".</p>
+    <p class="muted">Not run yet.</p>
   {:else}
     <div class="table-wrap">
       <table class="cards">
         <thead>
           <tr>
             <th>Started</th>
-            <th>Status</th>
-            <th>Trigger</th>
-            <th>Duration</th>
+            <th>Result</th>
+            <th>Took</th>
             <th>Summary</th>
             <th></th>
           </tr>
@@ -123,24 +117,32 @@
           {#each runs as r (r.id)}
             <tr>
               <td>
-                <strong>{r.startedAt.slice(0, 19).replace('T', ' ')}</strong>
+                <strong>{whenWords(r.startedAt)}</strong>
+                <span class="muted small cell-note">{triggerWords(r.trigger)}</span>
               </td>
-              <td data-label="Status">
-                <span class="badge {r.status === 'ok' ? 'ok' : r.status === 'running' || r.status === 'canceled' ? 'warn' : 'bad'}">
-                  {r.status}
-                </span>
+              <td data-label="Result">
+                <span class="badge state {runTone(r.status)}">{runWord(r.status)}</span>
               </td>
-              <td data-label="Trigger"><code>{r.trigger}</code></td>
-              <td data-label="Duration">{duration(r)}</td>
+              <td data-label="Took">{duration(r)}</td>
               <td data-label="Summary" class="long">
                 <span class="muted cell-note">{r.summary || (r.status === 'running' ? 'In progress…' : '—')}</span>
               </td>
               <td class="actions">
-                <button class="btn sm" type="button" onclick={() => onViewLog(r)}>
-                  {selectedRunId === r.id ? 'Viewing' : r.status === 'running' ? 'Live Log' : 'Log'}
+                <button
+                  class="btn sm"
+                  type="button"
+                  aria-expanded={openRunId === r.id}
+                  onclick={() => (openRunId = openRunId === r.id ? '' : r.id)}
+                >
+                  {openRunId === r.id ? 'Hide log' : 'Show log'}
                 </button>
               </td>
             </tr>
+            {#if openRunId === r.id}
+              <tr class="log-row">
+                <td colspan="5"><RunLog run={r} /></td>
+              </tr>
+            {/if}
           {/each}
         </tbody>
       </table>
@@ -153,4 +155,12 @@
       </div>
     {/if}
   {/if}
-</div>
+</section>
+
+<style>
+  h3 { margin: 0; font-size: 14px; }
+  p { margin: 0; }
+  .notice { margin: 0; }
+  .stack { gap: 10px; }
+  .log-row td { padding-top: 0; }
+</style>
