@@ -254,9 +254,8 @@ for (const width of [375, 1440]) {
     const connected = page.getByRole('region', { name: 'Connected now' });
     await expect(connected.getByRole('button', { name: 'Disconnect media' })).toBeVisible();
 
-    // Charts are near the top; service names are one click away.
+    // Charts are near the top; the server's details are a quiet footer.
     await expect(page.getByRole('region', { name: 'Activity' }).getByText('Processor', { exact: true })).toBeVisible();
-    await page.getByText('About this server', { exact: true }).click();
     await expect(page.getByRole('link', { name: 'API reference' })).toBeVisible();
     await noOverflow(page, width, 'overview');
 

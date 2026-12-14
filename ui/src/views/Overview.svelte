@@ -321,35 +321,20 @@
     </section>
   </div>
 
-  <details class="reveal below">
-    <summary>About this server</summary>
-    <ul class="lines about">
-      <li><span>Name</span><span>{data.host.hostname} <span class="badge">{data.host.mode} agent</span></span></li>
-      <li>
-        <span>Windows and Mac sharing <span class="muted small">SMB, {data.host.smb.name}</span></span>
-        <span class="badge state {data.host.smb.active ? 'on' : 'broken'}">{data.host.smb.active ? 'Running' : 'Stopped'}</span>
-      </li>
-      <li>
-        <span>Linux sharing <span class="muted small">NFS, {data.host.nfs.name}</span></span>
-        <span class="badge state {data.host.nfs.active ? 'on' : 'broken'}">{data.host.nfs.active ? 'Running' : 'Stopped'}</span>
-      </li>
-      <li>
-        <span>Sharing set up</span>
-        <span class="badge state {data.host.includeActive ? 'on' : 'hold'}">{data.host.includeActive ? 'Yes' : 'Run diskyard setup'}</span>
-      </li>
-      <li>
-        <span>On this server</span>
-        <span class="muted">
-          {data.shareCount} {data.shareCount === 1 ? 'share' : 'shares'},
-          {data.poolCount} {data.poolCount === 1 ? 'pool' : 'pools'},
-          {data.diskCount} {data.diskCount === 1 ? 'disk' : 'disks'},
-          {data.jobCount} {data.jobCount === 1 ? 'scheduled job' : 'scheduled jobs'},
-          {data.userCount} {data.userCount === 1 ? 'share user' : 'share users'}
-        </span>
-      </li>
-    </ul>
-    <p class="small flat" style="margin-top: 8px;"><a href="/api/docs" target="_blank">API reference</a>, <a href="/metrics" target="_blank">Prometheus metrics</a></p>
-  </details>
+  <footer class="about" aria-label="About this server">
+    <span>{data.host.hostname}</span>
+    <span><span class="svc {data.host.smb.active ? 'on' : 'off'}" aria-hidden="true"></span>Windows and Mac sharing {data.host.smb.active ? 'running' : 'stopped'}</span>
+    <span><span class="svc {data.host.nfs.active ? 'on' : 'off'}" aria-hidden="true"></span>Linux sharing {data.host.nfs.active ? 'running' : 'stopped'}</span>
+    <span>
+      {data.shareCount} {data.shareCount === 1 ? 'share' : 'shares'},
+      {data.poolCount} {data.poolCount === 1 ? 'pool' : 'pools'},
+      {data.diskCount} {data.diskCount === 1 ? 'disk' : 'disks'},
+      {data.jobCount} {data.jobCount === 1 ? 'scheduled job' : 'scheduled jobs'},
+      {data.userCount} {data.userCount === 1 ? 'share user' : 'share users'}
+    </span>
+    <a href="/api/docs" target="_blank">API reference</a>
+    <a href="/metrics" target="_blank">Prometheus metrics</a>
+  </footer>
 {/if}
 
 <style>
@@ -385,6 +370,9 @@
   .line-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
   .lines li.pool { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
-  .below { margin-top: 16px; }
-  .about li > span:first-child { min-width: 0; }
+  .about { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+  .about a { color: inherit; }
+  .about a:hover { color: var(--text); }
+  .svc { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--ok); }
+  .svc.off { background: var(--bad); }
 </style>
