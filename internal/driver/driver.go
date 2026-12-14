@@ -38,6 +38,12 @@ type Host interface {
 	// InspectShareFolder says which filesystem holds a share's folder and
 	// whether the folder is a ZFS dataset or Btrfs subvolume of its own.
 	InspectShareFolder(ctx context.Context, roots []string, path string) (domain.ShareFolder, error)
+	// WatchPlacementRules reports, for each active placement rule given with
+	// its approved assignments, whether the storage under every branch is
+	// still the approved storage and whether the view at the client path is
+	// mounted with exactly the recorded branches. Read-only: it changes
+	// nothing.
+	WatchPlacementRules(ctx context.Context, rules []PlacementWatchRule) ([]PlacementRuleWatch, error)
 
 	// Real Storage Inspection + Plan-Preview-Execute (ZFS, Btrfs, mdadm, LVM, SMART)
 	InspectStorage(ctx context.Context) (domain.StorageReport, error)

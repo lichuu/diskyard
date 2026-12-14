@@ -263,6 +263,7 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 	mux.HandleFunc("POST /rpc/folders/perms/get", s.handleGetFolderPerms)
 	mux.HandleFunc("POST /rpc/folders/perms/set", s.handleSetFolderPerms)
 	mux.HandleFunc("POST /rpc/folders/share-folder", s.handleInspectShareFolder)
+	mux.HandleFunc("POST /rpc/placement/watch", s.handleWatchPlacement)
 	mux.HandleFunc("POST /rpc/storage/inspect", s.handleInspectStorage)
 	mux.HandleFunc("POST /rpc/storage/plan", s.handlePlanStorage)
 	mux.HandleFunc("POST /rpc/storage/execute", s.handleExecuteStorage)
@@ -492,6 +493,32 @@ func (s *Server) handleInspectShareFolder(w http.ResponseWriter, r *http.Request
 		return
 	}
 	res, err := s.Host.InspectShareFolder(r.Context(), s.enforceRoots(req.Roots), req.Path)
+	writeRPCResp(w, res, err)
+}
+
+// placementWatchReq is the watch's input: the active rules with the approved
+// assignments recorded for their branches.
+type placementWatchReq struct {
+	Rules []driver.PlacementWatchRule `json:"rules"`
+}
+
+// handleWatchPlacement answers what the storage under the given rules' branches
+// is now. It changes nothing; the agent still refuses any path outside its own
+// share-root policy, as it does for every planning call.
+func (s *Server) handleWatchPlacement(w http.ResponseWriter, r *http.Request) {
+	var req placementWatchReq
+	if !decodeReq(w, r, &req) {
+		return
+	}
+	for _, ru := range req.Rules {
+		for _, path := range ru.Rule.Paths() {
+			if err := s.checkBelowRoots("placement", path); err != nil {
+				writeRPCResp(w, []driver.PlacementRuleWatch(nil), err)
+				return
+			}
+		}
+	}
+	res, err := s.Host.WatchPlacementRules(r.Context(), req.Rules)
 	writeRPCResp(w, res, err)
 }
 
