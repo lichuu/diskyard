@@ -123,6 +123,20 @@ type AccessObserver struct {
 // control file. The mount table cannot answer: with fsname= set, as every
 // view Diskyard mounts has, it shows that name in place of the branches.
 func mergerfsBranches(mountPoint string) ([]string, error) {
+	entries, err := mergerfsBranchEntries(mountPoint)
+	var out []string
+	for _, b := range entries {
+		// A branch may carry its mode and floor: /mnt/disk1=RW,1234.
+		if dir, _, _ := strings.Cut(b, "="); dir != "" {
+			out = append(out, dir)
+		}
+	}
+	return out, err
+}
+
+// mergerfsBranchEntries reads a mounted view's branches from its control file
+// as mergerfs prints them, each with its mode and floor where it has them.
+func mergerfsBranchEntries(mountPoint string) ([]string, error) {
 	buf := make([]byte, 64<<10)
 	n, err := unix.Getxattr(filepath.Join(mountPoint, ".mergerfs"), "user.mergerfs.branches", buf)
 	if err != nil {
@@ -130,9 +144,8 @@ func mergerfsBranches(mountPoint string) ([]string, error) {
 	}
 	var out []string
 	for _, b := range strings.Split(strings.TrimRight(string(buf[:n]), "\x00"), ":") {
-		// A branch may carry its mode and floor: /mnt/disk1=RW,1234.
-		if dir, _, _ := strings.Cut(b, "="); dir != "" {
-			out = append(out, dir)
+		if b != "" {
+			out = append(out, b)
 		}
 	}
 	return out, nil

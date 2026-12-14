@@ -49,6 +49,13 @@ func TestStorageOpTargetPlacement(t *testing.T) {
 	if p, d := domain.StorageOpTarget(domain.StorageOpRequest{Kind: "placement", Action: "pause", Placement: &domain.PlacementRequest{RuleID: "x", Revision: 1}}, resolvePlacement); len(p) != 0 || len(d) != 0 {
 		t.Fatalf("saved-rule placement %v %v, want nothing", p, d)
 	}
+	// Once the server has resolved the saved rule, a drain or detach reserves
+	// the same storage as the rule's preview.
+	detach := domain.StorageOpRequest{Kind: "placement", Action: "detach", Placement: &domain.PlacementRequest{RuleID: "x", Revision: 1,
+		Saved: &domain.SavedPlacement{State: "active", Rule: *placementOpRule()}}}
+	if p, d := domain.StorageOpTarget(detach, resolvePlacement); strings.Join(p, ",") != strings.Join(wantPools, ",") || strings.Join(d, ",") != strings.Join(wantDevices, ",") {
+		t.Fatalf("resolved detach reserves %v %v, want %v %v", p, d, wantPools, wantDevices)
+	}
 }
 
 func TestStorageOpTargetUnchangedForDiskKinds(t *testing.T) {

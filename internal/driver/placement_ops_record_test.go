@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -36,7 +37,12 @@ func TestPlacementActivationIsRecordedOnTheOperationAndSurvivesARestart(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := waitStatus(t, s, op.ID, "ok")
+	// Wait for the run to end, not just to read ok: the record a restart
+	// reads is saved after the status changes in memory.
+	done, err := s.wait(context.Background(), op.ID)
+	if err != nil || done.Status != "ok" {
+		t.Fatalf("run: %+v %v", done, err)
+	}
 	if done.Placement == nil || done.Placement.RuleID != "pl_deadbeef" || done.Placement.Revision != 4 ||
 		len(done.Placement.Assignments) != 2 || done.Placement.Assignments[1].DirPath != "/mnt/disk1/imports" {
 		t.Fatalf("operation did not carry the activation: %+v", done.Placement)

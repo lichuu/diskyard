@@ -238,6 +238,7 @@ func (s *Server) freedPlacementPools(ctx context.Context, rec store.PlacementRul
 }
 
 func (s *Server) registerPlacementRuleOps(api huma.API) {
+	s.registerPlacementStateOps(api)
 	huma.Register(api, huma.Operation{
 		OperationID: "listPlacementRules",
 		Method:      http.MethodGet,

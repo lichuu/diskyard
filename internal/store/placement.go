@@ -20,6 +20,9 @@ func (s *Store) CheckPlacement(ctx context.Context, req domain.StorageOpRequest)
 	if err := req.Validate(); err != nil {
 		return err
 	}
+	if req.Placement.Saved != nil {
+		return errors.New("placement saved is filled in by the server from its own records, never by a caller")
+	}
 	if req.Placement.Proposed == nil {
 		// move, pause, drain and detach work on the saved rule; its stored
 		// paths are checked when the store resolves it.
@@ -82,6 +85,9 @@ type PlacementRuleRecord struct {
 	// under each branch directory. A rule that was never activated, and any
 	// imported rule, has none: what is not verified is not approved.
 	ApprovedAssignments []domain.ApprovedAssignment `json:"approvedAssignments,omitempty"`
+	// KeepTier is the tier a draining rule keeps new files on; empty in
+	// every other state.
+	KeepTier string `json:"keepTier,omitempty"`
 }
 
 // PlacementBudget is the shared space budget for one stable pool ID.
@@ -159,12 +165,32 @@ func (s *Store) migratePlacementAssignments(ctx context.Context) error {
 	return err
 }
 
-const placementRuleSelect = `SELECT id, client_path, revision, policy_json, state, created_at, updated_at, COALESCE(approved_assignments, '') FROM placement_rules`
+// migratePlacementKeepTier is the startup hook for migration 010.
+func (s *Store) migratePlacementKeepTier(ctx context.Context) error {
+	var applied int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 10`).Scan(&applied); err != nil {
+		return err
+	}
+	if applied > 0 {
+		return nil
+	}
+	sqlBytes, err := migrationsFS.ReadFile("migrations/010_placement_keep_tier.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+		return fmt.Errorf("apply 010_placement_keep_tier.sql: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(10, ?)`, nowUTC())
+	return err
+}
+
+const placementRuleSelect = `SELECT id, client_path, revision, policy_json, state, created_at, updated_at, COALESCE(approved_assignments, ''), COALESCE(keep_tier, '') FROM placement_rules`
 
 func scanPlacementRule(sc scanner) (PlacementRuleRecord, error) {
 	var rec PlacementRuleRecord
 	var policyRaw, assignmentsRaw string
-	if err := sc.Scan(&rec.ID, &rec.Rule.ClientPath, &rec.Revision, &policyRaw, &rec.State, &rec.CreatedAt, &rec.UpdatedAt, &assignmentsRaw); err != nil {
+	if err := sc.Scan(&rec.ID, &rec.Rule.ClientPath, &rec.Revision, &policyRaw, &rec.State, &rec.CreatedAt, &rec.UpdatedAt, &assignmentsRaw, &rec.KeepTier); err != nil {
 		return PlacementRuleRecord{}, err
 	}
 	if err := json.Unmarshal([]byte(policyRaw), &rec.Rule); err != nil {
@@ -427,54 +453,6 @@ func checkPlacementAssignments(rule domain.PlacementRule, assignments []domain.A
 		}
 	}
 	return nil
-}
-
-// SetPlacementRuleState moves a rule between draft, active, paused and
-// draining under the same revision rule as UpdatePlacementRule. Only a
-// completed activation, which records the storage it verified, may take a
-// rule out of draft: moving one to any other state without recorded
-// assignments is refused.
-func (s *Store) SetPlacementRuleState(ctx context.Context, id string, revision int64, state string) (PlacementRuleRecord, error) {
-	if !validPlacementState(state) {
-		return PlacementRuleRecord{}, fmt.Errorf("invalid placement rule state %q", state)
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return PlacementRuleRecord{}, err
-	}
-	defer tx.Rollback()
-	cur, err := s.getPlacementRuleTx(ctx, tx, id)
-	if err != nil {
-		return PlacementRuleRecord{}, err
-	}
-	if cur.Revision != revision {
-		return PlacementRuleRecord{}, ErrStale
-	}
-	if state != PlacementStateDraft && len(cur.ApprovedAssignments) == 0 {
-		return PlacementRuleRecord{}, fmt.Errorf("%w: rule %s has no recorded storage; only activation, which verifies the machine first, takes a rule out of draft", ErrConflict, id)
-	}
-	next := PlacementRuleRecord{
-		ID:        id,
-		Revision:  cur.Revision + 1,
-		State:     state,
-		Rule:      cur.Rule,
-		CreatedAt: cur.CreatedAt,
-		UpdatedAt: nowUTC(),
-	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE placement_rules SET state = ?, revision = ?, updated_at = ? WHERE id = ? AND revision = ?`,
-		state, next.Revision, next.UpdatedAt, id, revision,
-	)
-	if err != nil {
-		return PlacementRuleRecord{}, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return PlacementRuleRecord{}, ErrStale
-	}
-	if err := tx.Commit(); err != nil {
-		return PlacementRuleRecord{}, err
-	}
-	return next, nil
 }
 
 // DeletePlacementRule removes a saved rule under the same revision rule.

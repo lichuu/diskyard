@@ -54,7 +54,7 @@ func (h *LinuxHost) StartStoragePlan(ctx context.Context, req domain.ExecutePlan
 	return h.operations().start(
 		func() (domain.StorageOpRequest, error) { return h.plans.peek(req) },
 		func() (domain.StoragePlan, domain.StorageOpRequest, error) {
-			sp, err := h.plans.takeStored(linuxStorageEnv{ctx: ctx}, req)
+			sp, err := h.plans.takeStored(h.storageEnv(ctx), req)
 			return sp.plan, sp.req, err
 		})
 }

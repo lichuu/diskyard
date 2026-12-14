@@ -116,10 +116,17 @@ func StorageOpTarget(req StorageOpRequest, placementPools PlacementPoolResolver)
 	if p := poolKey(req.Kind, req.Pool); p != "" {
 		pools = append(pools, p)
 	}
-	if req.Kind == "placement" && req.Placement != nil && req.Placement.Proposed != nil && placementPools != nil {
-		tiers := [][]string{req.Placement.Proposed.Primary.Directories}
-		if req.Placement.Proposed.Secondary != nil {
-			tiers = append(tiers, req.Placement.Proposed.Secondary.Directories)
+	var rule *PlacementRule
+	if req.Kind == "placement" && req.Placement != nil {
+		rule = req.Placement.Proposed
+		if rule == nil && req.Placement.Saved != nil {
+			rule = &req.Placement.Saved.Rule
+		}
+	}
+	if rule != nil && placementPools != nil {
+		tiers := [][]string{rule.Primary.Directories}
+		if rule.Secondary != nil {
+			tiers = append(tiers, rule.Secondary.Directories)
 		}
 		for _, tier := range tiers {
 			for _, dir := range tier {
