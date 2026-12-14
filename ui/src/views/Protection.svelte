@@ -950,18 +950,29 @@
         onclick={(e) => { if (e.target === e.currentTarget) void closeJobForm(); }}
         onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closeJobForm(); } }}
       >
-      <form class="modal-card job-flow stack panel" role="dialog" aria-modal="true" aria-labelledby="job-flow-title" tabindex="-1" use:focusOnOpen onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
-        <div class="between">
-          <div>
-            <h2 id="job-flow-title">New job</h2>
-            <p class="lede small" aria-live="polite">Step {jStep} of 3</p>
-          </div>
-          <button class="btn sm" type="button" onclick={closeJobForm}>Close</button>
+      <form class="modal-card job-flow stack panel" role="dialog" aria-modal="true" aria-label="New job" tabindex="-1" use:focusOnOpen onsubmit={createJob} use:trackDirty={{ id: 'job-create', label: 'the new job', onDiscard: () => { jobFormOpen = false; jKind = ''; jGoal = ''; } }}>
+        <div class="flow-bar">
+          {#if jStep > 1}
+            <button class="flow-back" type="button" onclick={() => (jStep === 3 ? backToChoices() : (jGoal = ''))}>
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5" /></svg>
+              Back
+            </button>
+          {:else}
+            <span></span>
+          {/if}
+          <span class="flow-steps" role="img" aria-label="Step {jStep} of 3">
+            {#each [1, 2, 3] as n}<span class:done={n <= jStep}></span>{/each}
+          </span>
+          <button class="flow-close" type="button" aria-label="Close" onclick={closeJobForm}>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" /></svg>
+          </button>
         </div>
+        <h2 id="job-flow-title" class="flow-title" aria-live="polite">
+          {jStep === 1 ? 'What do you want to do?' : jStep === 2 ? JOB_GOALS.find((g) => g.goal === jGoal)?.label : jChoice?.label}
+        </h2>
 
         {#if jStep === 1}
-          <div role="group" aria-labelledby="job-q1">
-            <span class="field-title" id="job-q1">What do you want to do?</span>
+          <div role="group" aria-labelledby="job-flow-title">
             <div class="goals">
               {#each JOB_GOALS as g (g.goal)}
                 <button type="button" class="pick" onclick={() => (jGoal = g.goal)}>
@@ -972,8 +983,7 @@
             </div>
           </div>
         {:else if jStep === 2 && jGoal}
-          <div role="group" aria-labelledby="job-q2">
-            <span class="field-title" id="job-q2">{JOB_GOALS.find((g) => g.goal === jGoal)?.label}: how?</span>
+          <div role="group" aria-labelledby="job-flow-title">
             <div class="ways">
               {#each choicesFor(jGoal) as c (c.kind)}
                 <button type="button" class="pick" onclick={() => pickKind(c.kind)}>
@@ -982,12 +992,6 @@
                 </button>
               {/each}
             </div>
-          </div>
-          <div><button class="btn sm" type="button" onclick={() => (jGoal = '')}>Back</button></div>
-        {:else}
-          <div class="between picked-way">
-            <strong>{jChoice?.label}</strong>
-            <button class="btn sm" type="button" onclick={backToChoices}>Back</button>
           </div>
         {/if}
 
@@ -1716,13 +1720,21 @@
   .job-flow { max-width: 760px; }
   .job-flow:focus { outline: none; }
   .goals { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
-  .ways { display: grid; gap: 8px; max-width: 560px; }
+  .ways { display: grid; gap: 8px; }
   .pick { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; text-align: left; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; }
   .pick:hover, .pick:focus-visible { border-color: var(--accent); }
   .goals .pick { padding: 18px 16px; }
   .pick-name { font-weight: 600; font-size: 15px; }
   .goals .pick-name { font-size: 16px; }
-  .picked-way { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .flow-bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; margin: -4px -6px 0; }
+  .flow-back, .flow-close { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; border-radius: 8px; padding: 8px; }
+  .flow-back { justify-self: start; }
+  .flow-close { justify-self: end; }
+  .flow-back:hover, .flow-close:hover { background: var(--surface-2); color: var(--text); }
+  .flow-steps { display: flex; gap: 6px; }
+  .flow-steps span { width: 22px; height: 4px; border-radius: 999px; background: var(--border); }
+  .flow-steps span.done { background: var(--accent); }
+  h2.flow-title { font-size: 20px; margin: 4px 0 6px; }
   .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .group { gap: 10px; }
   .fields { gap: 12px; }
