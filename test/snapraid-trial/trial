@@ -22,8 +22,8 @@ set -euo pipefail
 
 : "${DISKYARD_TRIAL_PVE:?set DISKYARD_TRIAL_PVE=root@your-pve-host}"
 
-if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "debian" ] && [ "$1" != "adopt-btrfs" ]; }; then
-  echo "usage: DISKYARD_TRIAL_PVE=root@your-pve-host $0 [debian|adopt-btrfs]" >&2
+if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "debian" ] && [ "$1" != "adopt-btrfs" ] && [ "$1" != "cache" ]; }; then
+  echo "usage: DISKYARD_TRIAL_PVE=root@your-pve-host $0 [debian|adopt-btrfs|cache]" >&2
   exit 2
 fi
 
@@ -85,6 +85,9 @@ fi"
 
 scp -q "$deb" "$host:$rdir/diskyard_2.0.0_amd64.deb"
 scp -q "$here/checks.sh" "$here/vm.sh" "$host:$rdir/"
+if [ "${1:-}" = cache ]; then
+  scp -q "$here/cache.sh" "$here/cache_writer.py" "$host:$rdir/"
+fi
 
 echo "##### running debian SnapRAID trial (vm $id)"
 set +e

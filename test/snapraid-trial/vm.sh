@@ -382,6 +382,14 @@ scp $S -q "$deb" "$checks" "root@$ip:/root/t/" || exit 1
 # Phase 1: verify package checksum, install .deb + snapraid/mergerfs, enable services.
 run_guest_phase install
 
+if [ "${TRIAL_MODE:-}" = cache ]; then
+  scp $S -q "$dir/cache.sh" "$dir/cache_writer.py" "root@$ip:/root/t/" || exit 1
+  run_guest_phase cache
+  rc=0
+  echo "trial exit 0"
+  exit 0
+fi
+
 if [ "${TRIAL_MODE:-}" = adopt-btrfs ]; then
   run_guest_phase adopt-btrfs
   reboot_and_wait || { rc=1; dump_diagnostics reboot-adoption; exit 1; }

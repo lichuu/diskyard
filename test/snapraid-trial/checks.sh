@@ -321,7 +321,7 @@ check_mergerfs_after_replace() {
 export -f api op exec_plan plan_and_run wait_for dev_by_serial disk_api mount_backed_by
 
 if [ -z "$PHASE" ]; then
-  echo "usage: $0 <install|setup-and-sync|post-reboot-verify|single-disk-replace|dual-disk-replace|final-reboot-verify|adopt-btrfs|verify-adoption>" >&2
+  echo "usage: $0 <install|setup-and-sync|post-reboot-verify|single-disk-replace|dual-disk-replace|final-reboot-verify|adopt-btrfs|verify-adoption|cache>" >&2
   exit 2
 fi
 
@@ -750,6 +750,13 @@ final-reboot-verify)
   journalctl -u diskyardd -u diskyard-web --no-pager -o cat 2>/dev/null | tail -30 | sed 's/^/      /'
   refuse "no sandbox denials in diskyardd/diskyard-web journals" bash -c 'journalctl -u diskyardd -u diskyard-web --no-pager -o cat | grep -iE "permission denied|operation not permitted|read-only file system"'
   check "both services remain active" systemctl is-active diskyardd diskyard-web
+  ;;
+
+cache)
+  section "phase: cache placement and open writers"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cifs-utils nfs-kernel-server nfs-common || die "cache fixture dependencies failed"
+  bash "$T/cache.sh" || die "cache experiment failed"
+  ok "reproduced stale writes and verified closed-writer controls"
   ;;
 
 adopt-btrfs)
