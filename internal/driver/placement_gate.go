@@ -237,6 +237,9 @@ type PlacementGateRefusal struct {
 	Changed    bool
 	RestoreErr error
 	RecordPath string
+	// Busy: something still held the folder when the window gave up
+	// waiting; nothing was forced, and trying later may work.
+	Busy bool
 }
 
 func (e *PlacementGateRefusal) Error() string {
@@ -575,7 +578,9 @@ func (g *placementGate) close(ctx context.Context, rec *placementGateRecord) (*h
 		}
 	}
 	if !report.Exclusive {
-		return nil, g.refuse(rec.ClientPath, fmt.Sprintf("handles were still open after waiting %s; nothing is closed by force, close them and try again", g.drain), reportItems(report))
+		r := g.refuse(rec.ClientPath, fmt.Sprintf("handles were still open after waiting %s; nothing is closed by force, close them and try again", g.drain), reportItems(report))
+		r.Busy = true
+		return nil, r
 	}
 
 	// Withdraw the rule's shares and exports, then close their sessions.
@@ -596,7 +601,9 @@ func (g *placementGate) close(ctx context.Context, rec *placementGateRecord) (*h
 		return nil, fmt.Errorf("cannot check who can reach the branches: %w", err)
 	}
 	if !report.Exclusive {
-		return nil, g.refuse(rec.ClientPath, "something could still reach the branches after every way in was shut", reportItems(report))
+		r := g.refuse(rec.ClientPath, "something could still reach the branches after every way in was shut", reportItems(report))
+		r.Busy = true
+		return nil, r
 	}
 	rec.Phase = "held"
 	if err := g.writeRecord(*rec); err != nil {

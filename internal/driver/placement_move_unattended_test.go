@@ -243,10 +243,10 @@ func TestPlacementUnattendedGrantKeepsTheWindow(t *testing.T) {
 	}
 	// The manual run closes the folder through its window; an unattended
 	// run never does, whatever window is granted.
-	if _, ok := h.placementMoveAccess("01RULE", false).(placementWindow); !ok {
+	if _, ok := h.placementMoveAccess("01RULE", false, false).(placementWindow); !ok {
 		t.Fatal("a consented manual move does not take its window")
 	}
-	if _, ok := h.placementMoveAccess("01RULE", true).(checkOnlyAccess); !ok {
+	if _, ok := h.placementMoveAccess("01RULE", true, false).(checkOnlyAccess); !ok {
 		t.Fatal("an unattended move took the admin's window")
 	}
 	fresh := NewLinux()
@@ -256,7 +256,7 @@ func TestPlacementUnattendedGrantKeepsTheWindow(t *testing.T) {
 	if g, _ := fresh.placement.grant("01RULE"); g.window() {
 		t.Fatal("an unattended request brought a window")
 	}
-	if _, ok := fresh.placementMoveAccess("01RULE", false).(checkOnlyAccess); !ok {
+	if _, ok := fresh.placementMoveAccess("01RULE", false, false).(checkOnlyAccess); !ok {
 		t.Fatal("a run without a consented window did not take the check-only gate")
 	}
 	un.Placement.Saved = nil

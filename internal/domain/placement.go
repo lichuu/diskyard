@@ -189,8 +189,8 @@ func (r StorageOpRequest) validatePlacement() error {
 	if (q.DisconnectClients || q.StopNFSv3Exports || q.Window != nil || q.Unattended || q.MinAgeHours != 0) && r.Action != "move" {
 		return errors.New("disconnectClients, stopNfsv3Exports, window, unattended and minAgeHours are only valid for move")
 	}
-	if q.Unattended && (q.DisconnectClients || q.StopNFSv3Exports || q.Window != nil) {
-		return errors.New("an unattended move closes nothing and disconnects nobody, so it takes no disconnectClients, stopNfsv3Exports or window")
+	if q.Unattended && !q.DisconnectClients && (q.StopNFSv3Exports || q.Window != nil) {
+		return errors.New("an unattended move that does not close the folder disconnects nobody, so it takes no stopNfsv3Exports or window")
 	}
 	if q.MinAgeHours != 0 && !q.Unattended {
 		return errors.New("minAgeHours is only valid for an unattended move")

@@ -216,8 +216,8 @@ func (s *Server) resolveSavedRuleRequest(ctx context.Context, p auth.Principal, 
 	if err != nil {
 		return err
 	}
-	// An unattended move closes nothing, so it carries no window or consent.
-	if resolved.Action == "move" && !resolved.Placement.Unattended {
+	// An unattended move that closes nothing carries no window or consent.
+	if resolved.Action == "move" && (!resolved.Placement.Unattended || resolved.Placement.DisconnectClients) {
 		cfg, err := s.Store.GetConfig(ctx)
 		if err != nil {
 			return err

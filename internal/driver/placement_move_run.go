@@ -53,6 +53,10 @@ func (a checkOnlyAccess) Acquire(ctx context.Context) (func() error, error) {
 // still reach the rule's branches, so the run changed nothing.
 var ErrPlacementFolderInUse = errors.New("the folder is in use")
 
+// ErrPlacementNothingToMove: a run that would close the folder found no file
+// it may move and no earlier handoff to finish, so it closed nothing.
+var ErrPlacementNothingToMove = errors.New("nothing to move")
+
 // accessInTheWay names, briefly, what kept a report from being exclusive.
 func accessInTheWay(rep *AccessReport) string {
 	var out []string
@@ -347,6 +351,10 @@ type placementMoveDeps struct {
 	// free reads the bytes ordinary writers can still use on a branch; nil
 	// asks the filesystem.
 	free func(s *placementSide) (int64, error)
+	// closes: access closes the folder to its clients. The run first checks,
+	// without it, that there is something to move, and reports how long the
+	// folder was closed.
+	closes bool
 }
 
 // PlacementMoveReport is what one run did, with each kind of byte apart:
@@ -374,6 +382,9 @@ type PlacementMoveReport struct {
 	PressureRelief bool `json:"pressureRelief,omitempty"`
 	// Stopped says why the run ended before every eligible file was tried.
 	Stopped string `json:"stopped,omitempty"`
+	// ClosedMs is how long the folder was closed to its clients, for a run
+	// that closes it.
+	ClosedMs int64 `json:"closedMs,omitempty"`
 }
 
 func (r *PlacementMoveReport) String() string {
@@ -430,6 +441,16 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 	for i, b := range branches {
 		dirs[i] = b.Dir
 	}
+	if deps.closes {
+		// Closing the folder disconnects people: not for nothing.
+		some, err := placementWorkWaits(ctx, job, deps, branches, from)
+		if err != nil {
+			return rep, err
+		}
+		if !some {
+			return rep, ErrPlacementNothingToMove
+		}
+	}
 	access := deps.access
 	if byDirs, ok := access.(interface {
 		forDirs([]string) exclusiveAccess
@@ -440,10 +461,15 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 	if err != nil {
 		return rep, err
 	}
+	closedAt := time.Now()
 	// Giving access back can fail (a view that will not reopen): the run
 	// reports it, since a folder left closed is not a finished move.
 	defer func() {
-		if rerr := release(); rerr != nil {
+		rerr := release()
+		if deps.closes {
+			rep.ClosedMs = time.Since(closedAt).Milliseconds()
+		}
+		if rerr != nil {
 			rep.Blocked = append(rep.Blocked, "access to the folder was not given back: "+rerr.Error())
 		}
 	}()
@@ -507,12 +533,8 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 	if err != nil {
 		return rep, err
 	}
-	if !preview.Complete || len(preview.Blockers) > 0 {
-		var why []string
-		for _, f := range preview.Blockers {
-			why = append(why, fmt.Sprintf("%s (%s)", f.Code, strings.Join(f.Examples, ", ")))
-		}
-		return rep, fmt.Errorf("the scan blocks this move: %s", strings.Join(why, "; "))
+	if err := scanBlocks(preview); err != nil {
+		return rep, err
 	}
 	rep.Skipped = append(rep.Skipped, preview.Skipped...)
 	for _, c := range cands {
@@ -644,4 +666,91 @@ func (m *placementMover) pressure(job placementMoveJob, from string, free func(*
 		}
 	}
 	return out, nil
+}
+
+// scanBlocks is the scan's refusal of a move, or nil.
+func scanBlocks(preview *domain.PlacementPreview) error {
+	if preview.Complete && len(preview.Blockers) == 0 {
+		return nil
+	}
+	var why []string
+	for _, f := range preview.Blockers {
+		why = append(why, fmt.Sprintf("%s (%s)", f.Code, strings.Join(f.Examples, ", ")))
+	}
+	return fmt.Errorf("the scan blocks this move: %s", strings.Join(why, "; "))
+}
+
+// placementWorkWaits tells, reading only, whether a run has anything to do:
+// an earlier handoff to finish, or a file on the source tier that is old
+// enough or may move to relieve a fast branch under its reserve. It changes
+// nothing, not even the private areas, so it runs before the folder closes;
+// the run scans again once it has the folder to itself.
+func placementWorkWaits(ctx context.Context, job placementMoveJob, deps placementMoveDeps, branches []placementBranch, from string) (bool, error) {
+	open := deps.journal
+	if open == nil {
+		open = OpenHandoffJournal
+	}
+	journal, err := open(job.JournalDir)
+	if err != nil {
+		return false, fmt.Errorf("cannot open the handoff journal of rule %s: %w", job.RuleID, err)
+	}
+	if !journal.Empty() {
+		return true, nil
+	}
+	busy, err := deps.busy(ctx)
+	if err != nil {
+		return false, fmt.Errorf("cannot tell which files are open, so nothing is moved: %w", err)
+	}
+	preview, cands, err := scanPlacementCandidates(ctx, job.Rule, deps.probe, busy)
+	if err != nil {
+		return false, err
+	}
+	if err := scanBlocks(preview); err != nil {
+		return false, err
+	}
+	onSource := map[string]bool{}
+	for _, b := range branches {
+		onSource[b.Dir] = b.Tier == from
+	}
+	newest := time.Now().Add(-job.MinAge).UnixNano()
+	young := map[string]bool{}
+	for _, c := range cands {
+		switch {
+		case !onSource[c.dir]:
+		case job.MinAge == 0 || c.mtime <= newest:
+			return true, nil
+		default:
+			young[c.dir] = true
+		}
+	}
+	if len(young) == 0 {
+		return false, nil
+	}
+	m := &placementMover{parity: job.Parity}
+	defer func() {
+		for _, s := range m.sides {
+			s.close()
+		}
+	}()
+	for _, b := range branches {
+		s, err := openPlacementSide(b.Dir, b.Tier, b.Reserve, job.DirInodes[b.Dir], false)
+		if err != nil {
+			return false, err
+		}
+		m.sides = append(m.sides, s)
+	}
+	free := deps.free
+	if free == nil {
+		free = (*placementSide).freeBytes
+	}
+	relieving, err := m.pressure(job, from, free)
+	if err != nil {
+		return false, err
+	}
+	for s := range relieving {
+		if young[s.dir] {
+			return true, nil
+		}
+	}
+	return false, nil
 }
