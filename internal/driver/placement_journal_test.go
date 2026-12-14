@@ -725,6 +725,12 @@ func TestNextHandoffAction(t *testing.T) {
 		{PhaseCopied, "mm--", ActionDiscardStaging},
 		{PhaseAborted, "m---", ActionDiscardStaging},
 		{PhaseAborted, "mm--", ActionDiscardStaging},
+		// A crash between the publish rename and its record: the staged file
+		// stands, unchanged, at the destination and nothing else moved.
+		{PhaseCopied, "m-m-", ActionRecordPublished},
+		// A crash between the retirement rename and its record: the original
+		// stands, unchanged, in recovery and nothing else moved.
+		{PhasePublished, "--mm", ActionRecordRetired},
 		// After publication, retirement is finished only while both the
 		// destination and the original are still the recorded files.
 		{PhasePublished, "m-m-", ActionFinishRetirement},

@@ -71,6 +71,9 @@ type placementEntry struct {
 	permissions permState
 	size        int64
 	tier        string
+	dir         string // the branch directory the entry was found under
+	ino         uint64
+	mtime       int64 // unix nanoseconds
 	skip        string
 	conflict    bool
 }
@@ -78,6 +81,17 @@ type placementScan struct {
 	result  *domain.PlacementPreview
 	entries map[string]placementEntry
 	busy    map[fileKey]string
+}
+
+// placementCandidate is one eligible file as the scan saw it: the mover
+// checks it again by handle before it touches it.
+type placementCandidate struct {
+	rel   string
+	tier  string
+	dir   string
+	size  int64
+	ino   uint64
+	mtime int64
 }
 
 func finding(list *[]domain.PlacementFinding, code, path string) {
@@ -117,12 +131,21 @@ func (s *placementScan) walk(ctx context.Context, fd int, rel string, branch *do
 				return err
 			}
 			path := filepath.Join(rel, name)
+			if rel == "" && name == placementPrivateName {
+				// The mover's own staging and recovery area: never a
+				// user file, and only a directory the mover itself could
+				// have made is passed over.
+				if err := checkPlacementPrivateEntry(fd, name); err != nil {
+					finding(&s.result.Blockers, "private_area", path)
+				}
+				continue
+			}
 			var st unix.Statx_t
 			if err := unix.Statx(fd, name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID|unix.STATX_SUBVOL, &st); err != nil {
 				s.incomplete("unreadable", path)
 				continue
 			}
-			e := placementEntry{mode: st.Mode, size: int64(st.Size), tier: branch.Tier}
+			e := placementEntry{mode: st.Mode, size: int64(st.Size), tier: branch.Tier, dir: branch.Directory, ino: st.Ino, mtime: st.Mtime.Sec*1e9 + int64(st.Mtime.Nsec)}
 			typ := st.Mode & unix.S_IFMT
 			switch {
 			case st.Mask&unix.STATX_SUBVOL != 0 && root.Subvol != 0 && st.Subvol != root.Subvol:
@@ -211,6 +234,14 @@ func placementMount(ctx context.Context, path string, fd int) (string, int64, er
 type placementProbe func(string, int) (string, int64, error)
 
 func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementProbe, busy map[fileKey]string) (*domain.PlacementPreview, error) {
+	v, _, err := scanPlacementCandidates(ctx, p, probe, busy)
+	return v, err
+}
+
+// scanPlacementCandidates is scanPlacement that also lists the eligible
+// files, in path order, for the mover.
+func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe placementProbe, busy map[fileKey]string) (*domain.PlacementPreview, []placementCandidate, error) {
+	var eligible []placementCandidate
 	v := &domain.PlacementPreview{Complete: true, NextWrite: "blocked", Branches: []domain.PlacementBranch{}, Skipped: []domain.PlacementFinding{}, Blockers: []domain.PlacementFinding{}}
 
 	s := placementScan{v, make(map[string]placementEntry), busy}
@@ -233,7 +264,7 @@ func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementP
 		tier := []string{"primary", "secondary"}[i]
 		for _, path := range t.Directories {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			fd, err := openDirNoFollow(path)
 			if err != nil {
@@ -277,7 +308,7 @@ func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementP
 		}
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	fits := true
 	for _, path := range slices.Sorted(maps.Keys(s.entries)) {
@@ -290,6 +321,7 @@ func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementP
 		case dest != "" && e.tier != dest && e.mode&unix.S_IFMT == unix.S_IFREG:
 			v.EligibleFiles++
 			v.EligibleBytes += e.size
+			eligible = append(eligible, placementCandidate{rel: path, tier: e.tier, dir: e.dir, size: e.size, ino: e.ino, mtime: e.mtime})
 			// A file cannot span branches. Simulate first-fit in stable path order.
 			idx := slices.IndexFunc(available, func(n int64) bool { return n >= e.size })
 			if idx < 0 {
@@ -305,7 +337,7 @@ func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementP
 	if len(v.Blockers) != 0 {
 		v.NextWrite = "blocked"
 	}
-	return v, nil
+	return v, eligible, nil
 }
 
 func previewPlan(v *domain.PlacementPreview) domain.StoragePlan {
