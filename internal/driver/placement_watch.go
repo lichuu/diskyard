@@ -53,6 +53,9 @@ type PlacementRuleWatch struct {
 	ViewOK     bool                   `json:"viewOK"`
 	ViewReason string                 `json:"viewReason,omitempty"`
 	Branches   []PlacementBranchWatch `json:"branches"`
+	// Handoffs names each interrupted move the agent could not finish or
+	// undo by itself, and why: every copy of those files is kept.
+	Handoffs []string `json:"handoffs,omitempty"`
 }
 
 // placementWatchEnv is the reading the watch needs from a machine: what sits

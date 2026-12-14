@@ -18,10 +18,14 @@ const storageOpsFile = "storage-operations.json"
 
 // UseStateDir makes the host keep its record of storage operations in dir
 // and carries on watching the ones that were running when diskyardd
-// stopped. Call it once, before the host serves requests.
+// stopped. Call it once, before the host serves requests. Moves a crash
+// stopped half way are finished or undone first, while a maintenance window
+// left behind still keeps the folder closed, and only then is the window
+// given back.
 func (h *LinuxHost) UseStateDir(dir string) {
 	h.opsFile = filepath.Join(dir, storageOpsFile)
 	h.placement.stateDir = dir
+	h.recoverPlacementMoves(context.Background())
 	if err := h.reconcilePlacementGate(context.Background()); err != nil {
 		log.Printf("placement maintenance window: %v", err)
 	}

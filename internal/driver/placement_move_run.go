@@ -96,7 +96,10 @@ func placementBusyNow(ctx context.Context) (map[fileKey]string, error) {
 
 // placementReconcile is what reconciliation found and did.
 type placementReconcile struct {
-	blocked   []string
+	blocked []string
+	// deferred: handoffs left for the next run because finishing them would
+	// change a name clients can see while they can still reach the folder.
+	deferred  []string
 	awaiting  []HandoffRecord // verified and retired, recovery kept for parity
 	finished  int
 	verified  int64
@@ -170,6 +173,10 @@ func (m *placementMover) reconcile(ctx context.Context, act bool) (placementReco
 			orNone(c.Path, "an unknown path"), c.File, c.Problem))
 	}
 	for _, rec := range m.journal.Unfinished() {
+		if m.skipAwaiting && m.parity && rec.Phase == PhaseRetired {
+			out.awaiting = append(out.awaiting, rec)
+			continue
+		}
 		if err := m.reconcileOne(ctx, rec, act, &out); err != nil {
 			return out, err
 		}
@@ -251,6 +258,11 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 			rec = next
 			continue
 		case ActionFinishRetirement:
+			if m.shared {
+				out.deferred = append(out.deferred, fmt.Sprintf("%s (handoff %s): its copy is published on %s and the original is still on %s; the original is retired by the next move of the rule, when nothing else can reach the folder",
+					rec.RelPath, rec.OpID, dst.dir, src.dir))
+				return nil
+			}
 			parent, base, perr := src.openParent(rec.RelPath)
 			if perr != nil {
 				block(fmt.Sprintf("%s (handoff %s): the folder of the original cannot be opened (%v); every copy is kept for review", rec.RelPath, rec.OpID, perr))
@@ -440,6 +452,18 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 	if err != nil {
 		return rep, fmt.Errorf("cannot open the handoff journal of rule %s: %w", job.RuleID, err)
 	}
+	// A restart finds the branches of an unfinished handoff here, before
+	// any server has told it about the rule (placement_recover.go).
+	if err := savePlacementRecoveryRule(job); err != nil {
+		return rep, fmt.Errorf("cannot record the branches of rule %s for recovery after a crash, so nothing is moved: %w", job.RuleID, err)
+	}
+	// What this run leaves for review is what the storage problems show.
+	var unresolved []string
+	defer func() {
+		if err := notePlacementUnresolved(job.JournalDir, unresolved); err != nil {
+			rep.Blocked = append(rep.Blocked, "the list of moves that need review could not be saved: "+err.Error())
+		}
+	}()
 	m := &placementMover{ruleID: job.RuleID, ruleRev: job.Revision, journal: journal, parity: job.Parity, busy: deps.busy, fault: deps.fault}
 	defer func() {
 		for _, s := range m.sides {
@@ -463,6 +487,7 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 		rep.AwaitingParityBytes += a.Source.Size
 	}
 	rep.Blocked = append(rep.Blocked, rr.blocked...)
+	unresolved = append(unresolved, rr.blocked...)
 	if err != nil {
 		return rep, err
 	}
@@ -528,6 +553,7 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 		switch {
 		case res.blocked != "":
 			rep.Blocked = append(rep.Blocked, res.blocked)
+			unresolved = append(unresolved, res.blocked)
 			rep.Stopped = "a handoff needs review"
 			return rep, fmt.Errorf("the move stopped: %s", res.blocked)
 		case res.skip != "":
@@ -548,6 +574,7 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 			}
 			if blocked != "" {
 				rep.Blocked = append(rep.Blocked, blocked)
+				unresolved = append(unresolved, blocked)
 				rep.Stopped = "a handoff needs review"
 				return rep, fmt.Errorf("the move stopped: %s", blocked)
 			}

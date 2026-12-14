@@ -67,7 +67,8 @@ func (s *Server) placementWatch(ctx context.Context, rules []store.PlacementRule
 
 // placementProblemLines turns the watch into one plain line per problem, for
 // the Overview's problems list the way pool problems appear there. Only rules
-// that are not what was approved are listed.
+// that are not what was approved, or hold a move the agent could not finish
+// or undo by itself, are listed.
 func (s *Server) placementProblemLines(ctx context.Context) []string {
 	rules, err := s.Store.ListPlacementRules(ctx)
 	if err != nil {
@@ -83,6 +84,9 @@ func (s *Server) placementProblemLines(ctx context.Context) []string {
 				continue
 			}
 			out = append(out, fmt.Sprintf("The %s branch %s of placement folder %s: %s", b.Tier, b.Dir, w.ClientPath, b.Verdict.Reason))
+		}
+		for _, h := range w.Handoffs {
+			out = append(out, fmt.Sprintf("An interrupted move in placement folder %s needs review: %s", w.ClientPath, h))
 		}
 	}
 	return out

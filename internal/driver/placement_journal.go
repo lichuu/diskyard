@@ -554,6 +554,17 @@ func (j *HandoffJournal) Unfinished() []HandoffRecord {
 	return out
 }
 
+// Len is how many records the journal holds, readable or not, released
+// ones included.
+func (j *HandoffJournal) Len() int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return len(j.byID) + len(j.corrupt)
+}
+
+// Empty reports whether the journal holds no record at all.
+func (j *HandoffJournal) Empty() bool { return j.Len() == 0 }
+
 // Corrupt lists the records that could not be read, with the paths they hold.
 func (j *HandoffJournal) Corrupt() []CorruptHandoff {
 	j.mu.Lock()

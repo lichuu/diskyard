@@ -496,3 +496,48 @@ func TestPlacementRuleListCarriesWatchStatus(t *testing.T) {
 		t.Errorf("a non-same verdict must carry reason and both identities: %+v", b.Verdict)
 	}
 }
+
+// handoffWatchHost is the demo machine with a watch that says the agent left
+// an interrupted move for review.
+type handoffWatchHost struct{ *driver.MockHost }
+
+func (h handoffWatchHost) WatchPlacementRules(ctx context.Context, rules []driver.PlacementWatchRule) ([]driver.PlacementRuleWatch, error) {
+	out, err := h.MockHost.WatchPlacementRules(ctx, rules)
+	for i := range out {
+		out[i].Handoffs = []string{"done/disk.img (handoff ab12, published): kept for review"}
+	}
+	return out, err
+}
+
+// An interrupted move the agent could not finish shows in the Overview's
+// problems list, naming the folder and the file.
+func TestPlacementInterruptedMoveIsAStorageProblem(t *testing.T) {
+	_, st, _, h, roTok, _ := setupSnapshotFilesTestServer(t, handoffWatchHost{driver.NewMock()})
+	ctx := context.Background()
+	rec, err := st.CreatePlacementDraft(ctx, placementRule("/srv/imports", "/mnt/disk1", "off"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ActivatePlacementRule(ctx, rec.ID, rec.Revision, []domain.ApprovedAssignment{{DirPath: "/mnt/disk1"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := doJSON(h, "GET", "/api/v1/status", nil, nil, roTok)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status: %d %s", res.Code, res.Body.String())
+	}
+	var out struct {
+		Problems []string `json:"problems"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range out.Problems {
+		if strings.Contains(p, "interrupted move") && strings.Contains(p, "/srv/imports") && strings.Contains(p, "done/disk.img") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("problems %q do not name the interrupted move", out.Problems)
+	}
+}

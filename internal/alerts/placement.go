@@ -52,6 +52,9 @@ func (e *Engine) placementProblems(ctx context.Context, g *gathered) {
 		if level, msg := placementViewAlert(w); level != "" {
 			g.add("placement:"+w.ID+":view", placementSource, level, msg)
 		}
+		if len(w.Handoffs) > 0 {
+			g.add("placement:"+w.ID+":handoffs", placementSource, "warning", placementHandoffAlert(w))
+		}
 		seen := map[string]int{}
 		for _, b := range w.Branches {
 			n := seen[b.Tier]
@@ -101,4 +104,11 @@ func placementViewAlert(w driver.PlacementRuleWatch) (level, message string) {
 // a sentence can follow it.
 func verdictReason(b driver.PlacementBranchWatch) string {
 	return strings.TrimSuffix(strings.TrimSpace(b.Verdict.Reason), ".")
+}
+
+// placementHandoffAlert says which interrupted moves the agent left for
+// review. Every copy of those files is kept; new moves of the folder wait.
+func placementHandoffAlert(w driver.PlacementRuleWatch) string {
+	return fmt.Sprintf("%d interrupted moves in placement folder %s need review; every copy is kept and the folder's next moves wait: %s",
+		len(w.Handoffs), w.ClientPath, strings.Join(w.Handoffs, "; "))
 }
