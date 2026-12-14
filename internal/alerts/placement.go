@@ -1,0 +1,104 @@
+package alerts
+
+// Watching placement storage: every active rule's approved assignments are
+// read back through the agent (driver.WatchPlacementRules) and turned into
+// alert conditions, one stable key per rule and branch. This only reports:
+// blocking writes and moves for a folder whose storage is not what was
+// approved is decided elsewhere; the condition simply says the status is
+// available and what is wrong with it.
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/store"
+)
+
+// placementSource names the condition source, so a watch that cannot run holds
+// the earlier placement problems instead of resolving them.
+const placementSource = "placement"
+
+// placementProblems gathers the storage status of every active rule with
+// recorded approved assignments. Draft, paused and draining rules and rules
+// without recorded storage are not watched: nothing about them was approved
+// from the machine.
+func (e *Engine) placementProblems(ctx context.Context, g *gathered) {
+	rules, err := e.store.ListPlacementRules(ctx)
+	if err != nil {
+		g.failed[placementSource] = true
+		return
+	}
+	watch := make([]driver.PlacementWatchRule, 0, len(rules))
+	for _, rec := range rules {
+		if rec.State != store.PlacementStateActive || len(rec.ApprovedAssignments) == 0 {
+			continue
+		}
+		watch = append(watch, driver.PlacementWatchRule{ID: rec.ID, Rule: rec.Rule, Approved: rec.ApprovedAssignments})
+	}
+	if len(watch) == 0 {
+		return
+	}
+	watches, err := e.host.WatchPlacementRules(ctx, watch)
+	if err != nil {
+		g.failed[placementSource] = true
+		g.add("placement:watch-failed", placementSource, "warning",
+			fmt.Sprintf("Folder placement storage is unknown right now: the agent could not be asked (%v). What was known stays.", err))
+		return
+	}
+	for _, w := range watches {
+		if level, msg := placementViewAlert(w); level != "" {
+			g.add("placement:"+w.ID+":view", placementSource, level, msg)
+		}
+		seen := map[string]int{}
+		for _, b := range w.Branches {
+			n := seen[b.Tier]
+			seen[b.Tier]++
+			if level, msg := placementBranchAlert(w, b); level != "" {
+				g.add(fmt.Sprintf("placement:%s:%s:%d", w.ID, b.Tier, n), placementSource, level, msg)
+			}
+		}
+	}
+}
+
+// placementBranchAlert maps one branch verdict to the alert it raises: the
+// level and the message in plain words. An empty level raises nothing — the
+// storage is the approved storage. Anything that cannot be confirmed is not
+// the approved storage and reads as critical; reduced redundancy and a
+// read-only mount are warnings.
+func placementBranchAlert(w driver.PlacementRuleWatch, b driver.PlacementBranchWatch) (level, message string) {
+	folder := fmt.Sprintf("The %s branch %s of placement folder %s", b.Tier, b.Dir, w.ClientPath)
+	switch b.Verdict.Kind {
+	case domain.VerdictSame:
+		return "", ""
+	case domain.VerdictDegraded, domain.VerdictReadOnly:
+		return "warning", folder + ": " + verdictReason(b)
+	case domain.VerdictWrong, domain.VerdictMissing, domain.VerdictNotMounted, domain.VerdictAmbiguous:
+		return "critical", folder + ": " + verdictReason(b) + " Writes and moves for this folder are blocked until this is resolved."
+	default:
+		// A verdict nobody knows is not a confirmation either.
+		return "critical", folder + ": cannot be confirmed (" + string(b.Verdict.Kind) + "). Writes and moves for this folder are blocked until this is resolved."
+	}
+}
+
+// placementViewAlert maps the state of the view to the alert it raises: a view
+// that is not mounted, or is mounted serving other branches than the rule
+// recorded, is critical because the folder is not being served as approved.
+func placementViewAlert(w driver.PlacementRuleWatch) (level, message string) {
+	if w.ViewOK {
+		return "", ""
+	}
+	reason := strings.TrimSpace(w.ViewReason)
+	if reason == "" {
+		reason = "no reason was given"
+	}
+	return "critical", fmt.Sprintf("The placement view for folder %s is not serving as recorded: %s", w.ClientPath, reason)
+}
+
+// verdictReason is the plain-language reason, trimmed of a trailing period so
+// a sentence can follow it.
+func verdictReason(b driver.PlacementBranchWatch) string {
+	return strings.TrimSuffix(strings.TrimSpace(b.Verdict.Reason), ".")
+}

@@ -61,6 +61,7 @@ const (
 func (e *Engine) gather(ctx context.Context, now time.Time) gathered {
 	g := gathered{failed: map[string]bool{}}
 	e.storageProblems(ctx, now, &g)
+	e.placementProblems(ctx, &g)
 	e.jobProblems(ctx, now, &g)
 	e.serviceProblems(ctx, &g)
 	return g
