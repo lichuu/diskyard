@@ -26,6 +26,12 @@ type fakeEnv struct {
 	exported []string
 	examine  map[string]string
 	busy     map[string]*domain.PoolActivity // kind:pool
+	// Placement activation fixtures: what sits under a directory, the
+	// machine's root disk, the mergerfs version, and whether systemd runs.
+	observed  map[string]domain.ObservedAssignment
+	rootDev   uint64
+	version   string
+	noSystemd bool
 }
 
 const tb = int64(1_000_204_886_016)
@@ -88,7 +94,7 @@ func (e *fakeEnv) MergerFS() []mergerFSMount { return e.mergerfs }
 func (e *fakeEnv) ReadFile(p string) string  { return e.files[p] }
 func (e *fakeEnv) Dir(p string) dirState     { return e.dirs[p] }
 func (e *fakeEnv) HasTool(t string) bool     { return !e.missing[t] }
-func (e *fakeEnv) Systemd() bool             { return true }
+func (e *fakeEnv) Systemd() bool             { return !e.noSystemd }
 func (e *fakeEnv) MdadmConfPath() string     { return "/etc/mdadm/mdadm.conf" }
 func (e *fakeEnv) SnapRAIDSyncReady() error  { return nil }
 func (e *fakeEnv) Activity(kind, pool string) *domain.PoolActivity {

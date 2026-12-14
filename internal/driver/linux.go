@@ -627,20 +627,23 @@ func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpReque
 		if err := req.Validate(); err != nil {
 			return domain.StoragePlan{}, err
 		}
-		if req.Action != "preview" {
+		if req.Action != "preview" && req.Action != "activate" {
 			return domain.StoragePlan{}, fmt.Errorf("%s is not available yet", req.Action)
 		}
-		procs, _ := filepath.Glob("/proc/[0-9]*/fd")
-		loops, _ := filepath.Glob("/sys/block/loop*/loop/backing_file")
-		busy, err := busyPlacementFiles(ctx, procs, loops)
-		if err != nil || len(procs) == 0 {
-			busy = nil
+		if req.Action == "preview" {
+			procs, _ := filepath.Glob("/proc/[0-9]*/fd")
+			loops, _ := filepath.Glob("/sys/block/loop*/loop/backing_file")
+			busy, err := busyPlacementFiles(ctx, procs, loops)
+			if err != nil || len(procs) == 0 {
+				busy = nil
+			}
+			v, err := scanPlacement(ctx, *req.Placement.Proposed, func(path string, fd int) (string, int64, error) { return placementMount(ctx, path, fd) }, busy)
+			if err != nil {
+				return domain.StoragePlan{}, err
+			}
+			return previewPlan(v), nil
 		}
-		v, err := scanPlacement(ctx, *req.Placement.Proposed, func(path string, fd int) (string, int64, error) { return placementMount(ctx, path, fd) }, busy)
-		if err != nil {
-			return domain.StoragePlan{}, err
-		}
-		return previewPlan(v), nil
+		// Activation reads the machine again in the plan builder below.
 	}
 	return h.plans.make(linuxStorageEnv{ctx: ctx}, req)
 }

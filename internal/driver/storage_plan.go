@@ -276,6 +276,8 @@ func buildStoragePlan(env storageEnv, req domain.StorageOpRequest, ids *planIDs)
 		err = b.removeBranch()
 	case "scrub_pool":
 		err = b.scrub()
+	case "activate":
+		err = b.activatePlacement()
 	case "sync_array":
 		err = b.sync()
 	case "fix_array":

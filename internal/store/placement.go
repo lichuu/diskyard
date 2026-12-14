@@ -78,6 +78,10 @@ type PlacementRuleRecord struct {
 	Rule      domain.PlacementRule `json:"rule"`
 	CreatedAt string               `json:"createdAt"`
 	UpdatedAt string               `json:"updatedAt"`
+	// ApprovedAssignments is the storage an activation verified and recorded
+	// under each branch directory. A rule that was never activated, and any
+	// imported rule, has none: what is not verified is not approved.
+	ApprovedAssignments []domain.ApprovedAssignment `json:"approvedAssignments,omitempty"`
 }
 
 // PlacementBudget is the shared space budget for one stable pool ID.
@@ -135,16 +139,41 @@ func (s *Store) migratePlacement(ctx context.Context) error {
 	return err
 }
 
-const placementRuleSelect = `SELECT id, client_path, revision, policy_json, state, created_at, updated_at FROM placement_rules`
+// migratePlacementAssignments is the startup hook for migration 009.
+func (s *Store) migratePlacementAssignments(ctx context.Context) error {
+	var applied int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 9`).Scan(&applied); err != nil {
+		return err
+	}
+	if applied > 0 {
+		return nil
+	}
+	sqlBytes, err := migrationsFS.ReadFile("migrations/009_placement_assignments.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+		return fmt.Errorf("apply 009_placement_assignments.sql: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(9, ?)`, nowUTC())
+	return err
+}
+
+const placementRuleSelect = `SELECT id, client_path, revision, policy_json, state, created_at, updated_at, COALESCE(approved_assignments, '') FROM placement_rules`
 
 func scanPlacementRule(sc scanner) (PlacementRuleRecord, error) {
 	var rec PlacementRuleRecord
-	var policyRaw string
-	if err := sc.Scan(&rec.ID, &rec.Rule.ClientPath, &rec.Revision, &policyRaw, &rec.State, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+	var policyRaw, assignmentsRaw string
+	if err := sc.Scan(&rec.ID, &rec.Rule.ClientPath, &rec.Revision, &policyRaw, &rec.State, &rec.CreatedAt, &rec.UpdatedAt, &assignmentsRaw); err != nil {
 		return PlacementRuleRecord{}, err
 	}
 	if err := json.Unmarshal([]byte(policyRaw), &rec.Rule); err != nil {
 		return PlacementRuleRecord{}, fmt.Errorf("decode placement policy %s: %w", rec.ID, err)
+	}
+	if assignmentsRaw != "" {
+		if err := json.Unmarshal([]byte(assignmentsRaw), &rec.ApprovedAssignments); err != nil {
+			return PlacementRuleRecord{}, fmt.Errorf("decode placement assignments %s: %w", rec.ID, err)
+		}
 	}
 	return rec, nil
 }
@@ -300,8 +329,91 @@ func (s *Store) UpdatePlacementRule(ctx context.Context, id string, revision int
 	return next, nil
 }
 
+// ActivatePlacementRule records the storage a completed and verified
+// activation found under the rule's branch directories and moves the rule
+// from draft to active, in one step under the usual revision rule. Only
+// activation may read as active: a rule whose state is not draft, an old
+// revision, or assignments that do not name every branch directory exactly
+// once are refused and change nothing.
+func (s *Store) ActivatePlacementRule(ctx context.Context, id string, revision int64, assignments []domain.ApprovedAssignment) (PlacementRuleRecord, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return PlacementRuleRecord{}, err
+	}
+	defer tx.Rollback()
+	cur, err := s.getPlacementRuleTx(ctx, tx, id)
+	if err != nil {
+		return PlacementRuleRecord{}, err
+	}
+	if cur.Revision != revision {
+		return PlacementRuleRecord{}, ErrStale
+	}
+	if cur.State != PlacementStateDraft {
+		return PlacementRuleRecord{}, fmt.Errorf("%w: rule %s is recorded %s; only a draft rule is activated", ErrConflict, id, cur.State)
+	}
+	if err := checkPlacementAssignments(cur.Rule, assignments); err != nil {
+		return PlacementRuleRecord{}, err
+	}
+	raw, err := json.Marshal(assignments)
+	if err != nil {
+		return PlacementRuleRecord{}, err
+	}
+	next := PlacementRuleRecord{
+		ID:                  id,
+		Revision:            cur.Revision + 1,
+		State:               PlacementStateActive,
+		Rule:                cur.Rule,
+		CreatedAt:           cur.CreatedAt,
+		UpdatedAt:           nowUTC(),
+		ApprovedAssignments: assignments,
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE placement_rules SET state = ?, approved_assignments = ?, revision = ?, updated_at = ? WHERE id = ? AND revision = ?`,
+		next.State, string(raw), next.Revision, next.UpdatedAt, id, revision,
+	)
+	if err != nil {
+		return PlacementRuleRecord{}, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return PlacementRuleRecord{}, ErrStale
+	}
+	if err := tx.Commit(); err != nil {
+		return PlacementRuleRecord{}, err
+	}
+	return next, nil
+}
+
+// checkPlacementAssignments requires exactly one assignment per branch
+// directory of the rule: the activation was asked about these directories and
+// must say what every one of them sits on, and nothing else.
+func checkPlacementAssignments(rule domain.PlacementRule, assignments []domain.ApprovedAssignment) error {
+	want := map[string]int{}
+	for _, dir := range rule.Paths()[1:] {
+		want[dir] = 0
+	}
+	for _, a := range assignments {
+		if _, ok := want[a.DirPath]; !ok {
+			return fmt.Errorf("assignment for %s names a directory outside the rule", a.DirPath)
+		}
+		want[a.DirPath]++
+	}
+	for dir, n := range want {
+		switch n {
+		case 0:
+			return fmt.Errorf("no recorded storage for branch directory %s", dir)
+		case 1:
+		default:
+			return fmt.Errorf("%d recorded storages for branch directory %s", n, dir)
+		}
+	}
+	return nil
+}
+
 // SetPlacementRuleState moves a rule between draft, active, paused and
-// draining under the same revision rule as UpdatePlacementRule.
+// draining under the same revision rule as UpdatePlacementRule. Only a
+// completed activation, which records the storage it verified, may take a
+// rule out of draft: moving one to any other state without recorded
+// assignments is refused.
 func (s *Store) SetPlacementRuleState(ctx context.Context, id string, revision int64, state string) (PlacementRuleRecord, error) {
 	if !validPlacementState(state) {
 		return PlacementRuleRecord{}, fmt.Errorf("invalid placement rule state %q", state)
@@ -317,6 +429,9 @@ func (s *Store) SetPlacementRuleState(ctx context.Context, id string, revision i
 	}
 	if cur.Revision != revision {
 		return PlacementRuleRecord{}, ErrStale
+	}
+	if state != PlacementStateDraft && len(cur.ApprovedAssignments) == 0 {
+		return PlacementRuleRecord{}, fmt.Errorf("%w: rule %s has no recorded storage; only activation, which verifies the machine first, takes a rule out of draft", ErrConflict, id)
 	}
 	next := PlacementRuleRecord{
 		ID:        id,

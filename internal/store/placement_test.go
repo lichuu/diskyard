@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -33,6 +35,22 @@ func placementFixture(clientPath string) domain.PlacementRule {
 		},
 		Direction: "off",
 	}
+}
+
+// activationAssignments stands in for what an activation records: one
+// assignment per branch directory of the rule, with made-up storage ids.
+func activationAssignments(rule domain.PlacementRule) []domain.ApprovedAssignment {
+	var out []domain.ApprovedAssignment
+	for i, dir := range rule.Paths()[1:] {
+		out = append(out, domain.ApprovedAssignment{
+			DirPath:    dir,
+			MountPoint: dir,
+			FSType:     "ext4",
+			FSUUID:     fmt.Sprintf("11111111-2222-4333-8444-%012x", i),
+			PoolKind:   "single",
+		})
+	}
+	return out
 }
 
 func TestPlacementRuleLifecycle(t *testing.T) {
@@ -79,12 +97,45 @@ func TestPlacementRuleLifecycle(t *testing.T) {
 		t.Fatalf("update returned %+v", updated)
 	}
 
-	activated, err := st.SetPlacementRuleState(ctx, created.ID, 2, "active")
+	activated, err := st.ActivatePlacementRule(ctx, created.ID, 2, activationAssignments(updated.Rule))
 	if err != nil {
-		t.Fatalf("set state: %v", err)
+		t.Fatalf("activate: %v", err)
 	}
 	if activated.State != "active" || activated.Revision != 3 {
 		t.Fatalf("activate returned %+v", activated)
+	}
+	if len(activated.ApprovedAssignments) != len(updated.Rule.Paths())-1 {
+		t.Fatalf("activated without recording the storage: %+v", activated)
+	}
+	if again, err := st.GetPlacementRule(ctx, created.ID); err != nil || !reflect.DeepEqual(again.ApprovedAssignments, activated.ApprovedAssignments) {
+		t.Fatalf("recorded assignments did not survive the round trip: %+v %v", again, err)
+	}
+	// A second activation of the same rule is refused: it is not a draft anymore.
+	if _, err := st.ActivatePlacementRule(ctx, created.ID, 3, activationAssignments(updated.Rule)); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("activating an active rule: %v", err)
+	}
+	// Assignments that do not name every branch directory exactly once are refused.
+	short, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/short"))
+	if err != nil {
+		t.Fatalf("create short: %v", err)
+	}
+	slim := activationAssignments(short.Rule)
+	if _, err := st.ActivatePlacementRule(ctx, short.ID, short.Revision, slim[:0]); err == nil {
+		t.Fatal("activating with no recorded storage was accepted")
+	}
+	if _, err := st.ActivatePlacementRule(ctx, short.ID, short.Revision, append(slim, domain.ApprovedAssignment{DirPath: "/somewhere/else"})); err == nil {
+		t.Fatal("activating with an assignment outside the rule was accepted")
+	}
+	if got, err := st.GetPlacementRule(ctx, short.ID); err != nil || got.State != "draft" {
+		t.Fatalf("refused activation changed the rule: %+v %v", got, err)
+	}
+	// A rule with no recorded storage cannot be moved out of draft any other
+	// way either; the storage is what activation verifies first.
+	if _, err := st.SetPlacementRuleState(ctx, short.ID, short.Revision, "paused"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("pausing an unactivated rule: %v", err)
+	}
+	if err := st.DeletePlacementRule(ctx, short.ID, short.Revision); err != nil {
+		t.Fatalf("delete short: %v", err)
 	}
 	if _, err := st.SetPlacementRuleState(ctx, created.ID, 3, "retired"); err == nil {
 		t.Fatal("expected invalid state to be refused")
@@ -278,7 +329,7 @@ func TestPlacementBundleRoundTripRestoresDraftRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := src.SetPlacementRuleState(ctx, media.ID, media.Revision, "active"); err != nil {
+	if _, err := src.ActivatePlacementRule(ctx, media.ID, media.Revision, activationAssignments(media.Rule)); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	if _, err := src.CreatePlacementDraft(ctx, placementFixture("/srv/photos")); err != nil {
@@ -295,6 +346,15 @@ func TestPlacementBundleRoundTripRestoresDraftRules(t *testing.T) {
 	}
 	if len(bundle.PlacementRules) != 2 || len(bundle.PlacementBudgets) != 1 {
 		t.Fatalf("export missing placement: %+v", bundle.PlacementBudgets)
+	}
+	exportedHas := false
+	for _, r := range bundle.PlacementRules {
+		if r.ID == media.ID && len(r.ApprovedAssignments) > 0 {
+			exportedHas = true
+		}
+	}
+	if !exportedHas {
+		t.Fatal("export dropped the recorded storage of the active rule")
 	}
 	// The bundle crosses a real JSON boundary (file download/upload).
 	raw, err := json.Marshal(bundle)
@@ -326,6 +386,11 @@ func TestPlacementBundleRoundTripRestoresDraftRules(t *testing.T) {
 		// "Restored rules start disabled": active must not survive the round trip.
 		if r.State != "draft" {
 			t.Fatalf("imported rule %s has state %s", r.ID, r.State)
+		}
+		// And with it the recorded storage goes: what the other machine
+		// verified is not approved here.
+		if len(r.ApprovedAssignments) != 0 {
+			t.Fatalf("imported rule %s carries approved assignments: %+v", r.ID, r.ApprovedAssignments)
 		}
 	}
 	importedMedia := rules[0]
@@ -405,7 +470,7 @@ func TestPlacementBundleImportRefusedWhileARuleIsInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.SetPlacementRuleState(ctx, rule.ID, rule.Revision, "active"); err != nil {
+	if _, err := st.ActivatePlacementRule(ctx, rule.ID, rule.Revision, activationAssignments(rule.Rule)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.ImportConfigBundle(ctx, driver.NewMock(), bundle, "tester"); err == nil {
@@ -437,6 +502,7 @@ func TestPlacementMigrationAppliesOnExistingDatabase(t *testing.T) {
 	}
 	for _, stmt := range []string{
 		`DELETE FROM schema_migrations WHERE version = 8`,
+		`DELETE FROM schema_migrations WHERE version = 9`,
 		`DROP TABLE placement_rules`,
 		`DROP TABLE placement_budgets`,
 	} {
@@ -472,5 +538,29 @@ func TestPlacementMigrationAppliesOnExistingDatabase(t *testing.T) {
 	var n int
 	if err := check.QueryRow(`SELECT COUNT(*) FROM placement_rules`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("placement_rules after upgrade: count=%d err=%v", n, err)
+	}
+
+	// Rewinding only 009 plays the upgrade of a machine that already has the
+	// placement tables: the recorded-storage column must appear, and the rule
+	// already there must keep reading, without assignments.
+	for _, stmt := range []string{
+		`ALTER TABLE placement_rules DROP COLUMN approved_assignments`,
+		`DELETE FROM schema_migrations WHERE version = 9`,
+	} {
+		if _, err := check.Exec(stmt); err != nil {
+			t.Fatalf("rewind 009 %q: %v", stmt, err)
+		}
+	}
+	if err := check.Close(); err != nil {
+		t.Fatalf("close raw check: %v", err)
+	}
+	st3, err := store.Open(dbPath, keyPath)
+	if err != nil {
+		t.Fatalf("reopen after rewinding 009: %v", err)
+	}
+	defer st3.Close()
+	rules, err := st3.ListPlacementRules(ctx)
+	if err != nil || len(rules) != 1 || rules[0].State != "draft" || len(rules[0].ApprovedAssignments) != 0 {
+		t.Fatalf("rules after the 009 upgrade: %+v %v", rules, err)
 	}
 }

@@ -207,6 +207,17 @@ type StoragePlan struct {
 	// Mountpoints are the folders this plan creates, mounts, unmounts or
 	// removes; the console refuses a plan that takes away a share's folder.
 	Mountpoints []string `json:"mountpoints,omitempty"`
+	// Undo steps take back what this plan already did when one of its steps
+	// failed or the run was stopped. The runner runs them in order after a
+	// failed run, keeps going when one of them cannot be done, and reports
+	// what is left undone without changing the failure. A plan that cannot
+	// be taken back step by step leaves this empty.
+	Undo []StorageStep `json:"undo,omitempty"`
+	// ApprovedAssignments is the storage a placement activation read under
+	// each branch directory and records as approved; only activation plans
+	// carry it. The caller persists it with the rule when the run ends
+	// verified: later identity checks compare against it.
+	ApprovedAssignments []ApprovedAssignment `json:"approvedAssignments,omitempty"`
 	// ExpiresAt is when the plan can no longer be executed (RFC 3339).
 	ExpiresAt string `json:"expiresAt"`
 }
@@ -222,6 +233,8 @@ type StoragePlan struct {
 //	branches change the branches of the mergerfs pool mounted at File (Text: "+>/path" or "-/path")
 //	await    wait for the scrub, resilver, check or rebuild of pool Text (Program: zpool | mdadm) to end and report what it found
 //	result   report what the Btrfs scrub of File found
+//	rmdir    remove File when it is an empty directory; one that is not there is nothing to take back
+//	verifyview check that a placement view is really mounted at File: Text is the fsname it must carry, NewText the branch directories it must show, joined with ":"
 type StorageStep struct {
 	Description string   `json:"description"`
 	Program     string   `json:"program,omitempty"`

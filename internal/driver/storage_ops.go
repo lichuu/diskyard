@@ -177,6 +177,10 @@ func (s *storageOperations) launch(o *opState, from int) {
 		defer close(o.done)
 		defer cancel()
 		err := s.runSteps(ctx, o, from)
+		var undoNote string
+		if err != nil && len(o.plan.Undo) > 0 {
+			undoNote = s.undoPlan(o)
+		}
 		s.mu.Lock()
 		o.op.FinishedAt = s.stamp()
 		o.op.Progress = nil
@@ -193,6 +197,9 @@ func (s *storageOperations) launch(o *opState, from int) {
 			o.op.Status = "failed"
 			o.op.Result = err.Error()
 		}
+		if undoNote != "" {
+			o.op.Result += "; " + undoNote
+		}
 		_, _ = fmt.Fprintf(&o.log, "[%s] %s: %s\n", o.op.FinishedAt, o.op.Status, o.op.Result)
 		op := o.op
 		s.mu.Unlock()
@@ -201,6 +208,34 @@ func (s *storageOperations) launch(o *opState, from int) {
 			s.hooks.finished(op, o.ref(), err)
 		}
 	}()
+}
+
+// undoPlan runs a failed run's undo steps, so a plan that got partway
+// leaves nothing half-done behind: the steps take back what was already
+// done (stop a mount, drop an fstab line, remove a folder made). A step
+// that cannot be undone is reported and the rest are still tried; the
+// operation keeps its original failure either way.
+func (s *storageOperations) undoPlan(o *opState) string {
+	s.mu.Lock()
+	id := o.ref()
+	steps := o.plan.Undo
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, _ = fmt.Fprintf(&o.log, "\n→ Taking back what the plan did\n")
+	var undone []string
+	for _, step := range steps {
+		if err := s.hooks.run(ctx, id, step, &o.log); err != nil {
+			_, _ = fmt.Fprintf(&o.log, "  could not take back %s: %v\n", step.Description, err)
+			undone = append(undone, step.Description+": "+err.Error())
+			continue
+		}
+		_, _ = fmt.Fprintf(&o.log, "  took back %s\n", step.Description)
+	}
+	if len(undone) == 0 {
+		return ""
+	}
+	return "undo incomplete: " + strings.Join(undone, "; ")
 }
 
 func (s *storageOperations) runSteps(ctx context.Context, o *opState, from int) error {

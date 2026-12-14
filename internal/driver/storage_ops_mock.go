@@ -179,6 +179,14 @@ func (m *MockHost) runMockStep(ctx context.Context, ref opRef, step domain.Stora
 		st.files[step.File] = text
 	case "mkdir":
 		m.folders[step.File] = domain.FolderPerms{Path: step.File, Owner: "root", Group: "root", Mode: "0755", ACLSupport: true, ACL: []domain.ACLEntry{}, DefaultACL: []domain.ACLEntry{}}
+	case "rmdir":
+		delete(m.folders, step.File)
+	case "verifyview":
+		// Nothing on the demo machine actually mounts, so a placement view is
+		// never really there to be checked: say so instead of pretending the
+		// activation ended in a working view.
+		m.mu.Unlock()
+		return fmt.Errorf("the demo machine mounts nothing, so the view at %s cannot be verified", step.File)
 	}
 	var key, what string
 	var blocking bool
