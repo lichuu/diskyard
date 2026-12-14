@@ -10,19 +10,21 @@
     diskHealth,
     diskUse,
     isSystemDisk,
+    kindsForGoal,
     layoutWords,
     memberTone,
     pickNeed,
+    POOL_GOALS,
     poolActionWords,
     poolHealth,
     poolMainAction,
     poolMoreActions,
     storageProblems,
     type PoolAction,
+    type PoolGoal,
   } from '../lib/storageView';
   import MoreMenu from '../components/MoreMenu.svelte';
   import {
-    CREATE_POOL_KINDS,
     STORAGE_FILESYSTEMS,
     actionAcceptsFilesystem,
     buildSnapRAIDReplaceInput,
@@ -49,7 +51,7 @@
     type StorageKind,
     type StorageOpInput,
   } from '../lib/storage';
-  import { confirmAction, toast } from '../lib/ui.svelte';
+  import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import StoragePlanModal from '../components/StoragePlanModal.svelte';
   import StorageOperations from '../components/StorageOperations.svelte';
@@ -130,10 +132,14 @@
   let allPools = $derived<Pool[]>(report?.pools ?? []);
   let availableDisks = $derived<Disk[]>(allDisks.filter((d) => d.available));
 
-  // Create Pool panel state
+  // Create Pool: a step dialog — first what matters most, then the kind,
+  // then only that kind's fields. Picking an answer moves on; Back returns.
   let createOpen = $state(false);
   let createPoolName = $state('archive');
-  let createKind = $state<CreatePoolKind>('zfs');
+  let createKind = $state<CreatePoolKind | ''>('');
+  let createGoal = $state<PoolGoal | ''>('');
+  const createStep = $derived(createKind ? 3 : createGoal ? 2 : 1);
+  let createKinds = $derived(createGoal ? kindsForGoal(createGoal) : []);
   let createLayout = $state('mirror');
   let createFs = $state<StorageFilesystem>('ext4');
   let createMountpoint = $state('');
@@ -287,8 +293,40 @@
   // An unused disk's main button: start a new pool with it ticked.
   function useDisk(d: Disk) {
     if (!selectedDevs.includes(d.path)) toggleCreateDataDev(d.path);
-    if (createOpen) document.getElementById('create-pool')?.scrollIntoView({ block: 'nearest' });
     createOpen = true;
+  }
+
+  function focusOnOpen(node: HTMLElement) {
+    node.focus();
+  }
+
+  // A pick can replace the step that contains it, which drops focus to the
+  // page; keep the keyboard inside the dialog so Escape keeps working.
+  let createPoolCard = $state<HTMLFormElement | null>(null);
+  $effect(() => {
+    createStep;
+    if (createOpen) createPoolCard?.focus();
+  });
+
+  async function closePoolForm() {
+    if (!(await confirmDiscard(['storage-create-pool']))) return;
+    clearDirty('storage-create-pool');
+    createOpen = false;
+    createKind = '';
+    createGoal = '';
+  }
+
+  function pickCreateGoal(goal: PoolGoal) {
+    createGoal = goal;
+    // A goal with one kind has no kind step: go straight to its fields.
+    const kinds = kindsForGoal(goal);
+    if (kinds.length === 1) onCreateKindChange(kinds[0] as CreatePoolKind);
+  }
+
+  // Back to the kind list; what was typed stays in case the same kind is picked again.
+  function backToChoices() {
+    createKind = '';
+    if (createKinds.length <= 1) createGoal = '';
   }
 
   function actionTitle(action: PoolPanelAction, pool: Pool): string {
@@ -572,8 +610,10 @@
 
   async function submitCreatePool(e: SubmitEvent) {
     e.preventDefault();
+    const kind = createKind;
+    if (!kind) return;
     const ok = await requestPlan(
-      createKind === 'mergerfs'
+      kind === 'mergerfs'
         ? {
             action: 'create_pool',
             kind: 'mergerfs',
@@ -583,17 +623,19 @@
           }
         : {
             action: 'create_pool',
-            kind: createKind,
+            kind,
             pool: createPoolName,
             layout: createLayouts.length > 0 ? createLayout : undefined,
             devices: selectedDevs,
-            parityDevices: createKind === 'snapraid' ? createParityDevs : undefined,
+            parityDevices: kind === 'snapraid' ? createParityDevs : undefined,
             filesystem: createUsesFs ? createFs : undefined,
             mountpoint: createMountpoint.trim() || undefined,
           },
     );
     if (ok) {
       createOpen = false;
+      createKind = '';
+      createGoal = '';
     }
   }
 
@@ -1273,102 +1315,101 @@
   {/if}
 
   {#if !isReadOnly && createOpen}
-    <form
-      class="card stack panel"
-      id="create-pool"
-      use:intoView
-      onsubmit={submitCreatePool}
-      use:trackDirty={{ id: 'storage-create-pool', label: 'the new pool' }}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="modal-backdrop"
+      role="presentation"
+      onclick={(e) => { if (e.target === e.currentTarget) void closePoolForm(); }}
+      onkeydown={(e) => { if (e.key === 'Escape' && !uiState.confirm) { e.stopPropagation(); void closePoolForm(); } }}
     >
-      <div class="between">
-        <h2>New pool</h2>
-        <button class="btn sm" type="button" onclick={() => (createOpen = false)}>Close</button>
-      </div>
-
-      <label class="field narrow">
-        Name
-        <input
-          type="text"
-          bind:value={createPoolName}
-          placeholder={createKind === 'mdadm' ? 'md0' : 'archive'}
-          autocomplete="off"
-          spellcheck="false"
-          disabled={planningBusy}
-          required
-        />
-        {#if createKind === 'mdadm'}<span class="muted small">md0 to md9999</span>{/if}
-      </label>
-
-      <div>
-        <span class="field-title">Kind</span>
-        <div class="choices kinds">
-          {#each CREATE_POOL_KINDS as k (k)}
-            <label class="choice" class:picked={createKind === k}>
-              <input type="radio" name="create-kind" value={k} checked={createKind === k} onchange={() => onCreateKindChange(k)} disabled={planningBusy} />
-              <span class="pick-text"><strong>{KIND_WORDS[k].label}</strong><span class="muted small">{KIND_WORDS[k].hint}</span></span>
-            </label>
-          {/each}
+      <form
+        class="modal-card flow stack panel"
+        id="create-pool"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Create pool"
+        tabindex="-1"
+        bind:this={createPoolCard}
+        use:focusOnOpen
+        onsubmit={submitCreatePool}
+        use:trackDirty={{ id: 'storage-create-pool', label: 'the new pool', onDiscard: () => { createOpen = false; createKind = ''; createGoal = ''; } }}
+      >
+        <div class="flow-bar">
+          {#if createStep > 1}
+            <button class="flow-back" type="button" onclick={() => (createStep === 3 ? backToChoices() : (createGoal = ''))}>
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5" /></svg>
+              Back
+            </button>
+          {:else}
+            <span></span>
+          {/if}
+          <span class="flow-steps" role="img" aria-label="Step {createStep} of 3">
+            {#each [1, 2, 3] as n}<span class:done={n <= createStep}></span>{/each}
+          </span>
+          <button class="flow-close" type="button" aria-label="Close" onclick={closePoolForm}>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" /></svg>
+          </button>
         </div>
-      </div>
+        <h2 id="create-pool-title" class="flow-title" aria-live="polite">
+          {createStep === 1 ? 'What matters most?' : createStep === 2 ? POOL_GOALS.find((g) => g.goal === createGoal)?.label : KIND_WORDS[createKind]?.label}
+        </h2>
 
-      {#if createLayouts.length > 1}
-        <div>
-          <span class="field-title">Protection</span>
-          <div class="choices">
-            {#each createLayouts as l (l)}
-              {@const w = layoutWords(createKind, l)}
-              <label class="choice" class:picked={createLayout === l}>
-                <input type="radio" name="create-layout" value={l} bind:group={createLayout} disabled={planningBusy} />
-                <span class="pick-text"><strong>{w.label}</strong><span class="muted small">{w.hint}</span></span>
-              </label>
-            {/each}
+        {#if createStep === 1}
+          <div role="group" aria-labelledby="create-pool-title">
+            <div class="goals">
+              {#each POOL_GOALS as g (g.goal)}
+                <button type="button" class="pick" onclick={() => pickCreateGoal(g.goal)}>
+                  <span class="pick-name">{g.label}</span>
+                  <span class="muted small">{g.hint}</span>
+                </button>
+              {/each}
+            </div>
           </div>
-        </div>
-      {/if}
-
-      {#if createKind === 'mergerfs'}
-        <MergerFSBranchesEditor mode="multi" bind:branches={createBranches} suggestions={createBranchSuggestions} disabled={planningBusy} />
-        <label class="field narrow">
-          Show it at
-          <input
-            type="text"
-            bind:value={createMountpoint}
-            placeholder={defaultMountpointFor(createKind, createPoolName)}
-            autocomplete="off"
-            spellcheck="false"
-            disabled={planningBusy}
-            required
-          />
-        </label>
-      {:else if availableDisks.length === 0}
-        <div class="notice bad flat">No blank disks. Wipe an unused disk or plug one in.</div>
-      {:else}
-        <div>
-          <span class="field-title">{createKind === 'snapraid' ? 'Disks for files' : 'Disks'}, {pickNeed(createReq)}</span>
-          <div class="choices">
-            {#each availableDisks as d (d.path)}
-              {@render diskPick(d, 'checkbox', 'create-disks', selectedDevs.includes(d.path), () => toggleCreateDataDev(d.path), false, '')}
-            {/each}
-          </div>
-        </div>
-        {#if createKind === 'snapraid'}
-          <div>
-            <span class="field-title">Parity disks, Pick 1 to 6, each as big as the biggest disk for files</span>
-            <div class="choices">
-              {#each availableDisks as d (d.path)}
-                {@const usedAsData = selectedDevs.includes(d.path)}
-                {@render diskPick(d, 'checkbox', 'create-parity', createParityDevs.includes(d.path), () => toggleCreateParityDev(d.path), usedAsData, usedAsData ? 'for files' : '')}
+        {:else if createStep === 2 && createGoal}
+          <div role="group" aria-labelledby="create-pool-title">
+            <div class="ways">
+              {#each createKinds as k (k)}
+                <button type="button" class="pick" onclick={() => onCreateKindChange(k as CreatePoolKind)}>
+                  <span class="pick-name">{KIND_WORDS[k].label}</span>
+                  <span class="muted small">{KIND_WORDS[k].hint}</span>
+                </button>
               {/each}
             </div>
           </div>
         {/if}
-      {/if}
 
-      {#if createKind !== 'mergerfs'}
-        <details class="reveal">
-          <summary>More options</summary>
-          <div class="stack">
-            {#if createUsesFs}{@render fsChoice('create-fs')}{/if}
+        {#if createStep === 3 && createKind}
+          <label class="field narrow">
+            Name
+            <input
+              type="text"
+              bind:value={createPoolName}
+              placeholder={createKind === 'mdadm' ? 'md0' : 'archive'}
+              autocomplete="off"
+              spellcheck="false"
+              disabled={planningBusy}
+              required
+            />
+            {#if createKind === 'mdadm'}<span class="muted small">md0 to md9999</span>{/if}
+          </label>
+
+          {#if createLayouts.length > 1}
+            <div>
+              <span class="field-title">Protection</span>
+              <div class="choices">
+                {#each createLayouts as l (l)}
+                  {@const w = layoutWords(createKind, l)}
+                  <label class="choice" class:picked={createLayout === l}>
+                    <input type="radio" name="create-layout" value={l} bind:group={createLayout} disabled={planningBusy} />
+                    <span class="pick-text"><strong>{w.label}</strong><span class="muted small">{w.hint}</span></span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if createKind === 'mergerfs'}
+            <MergerFSBranchesEditor mode="multi" bind:branches={createBranches} suggestions={createBranchSuggestions} disabled={planningBusy} />
             <label class="field narrow">
               Show it at
               <input
@@ -1378,28 +1419,71 @@
                 autocomplete="off"
                 spellcheck="false"
                 disabled={planningBusy}
+                required
               />
             </label>
-          </div>
-        </details>
-      {/if}
+          {:else if availableDisks.length === 0}
+            <div class="notice bad flat">No blank disks. Wipe an unused disk or plug one in.</div>
+          {:else}
+            <div>
+              <span class="field-title">{createKind === 'snapraid' ? 'Disks for files' : 'Disks'}, {pickNeed(createReq)}</span>
+              <div class="choices">
+                {#each availableDisks as d (d.path)}
+                  {@render diskPick(d, 'checkbox', 'create-disks', selectedDevs.includes(d.path), () => toggleCreateDataDev(d.path), false, '')}
+                {/each}
+              </div>
+            </div>
+            {#if createKind === 'snapraid'}
+              <div>
+                <span class="field-title">Parity disks, Pick 1 to 6, each as big as the biggest disk for files</span>
+                <div class="choices">
+                  {#each availableDisks as d (d.path)}
+                    {@const usedAsData = selectedDevs.includes(d.path)}
+                    {@render diskPick(d, 'checkbox', 'create-parity', createParityDevs.includes(d.path), () => toggleCreateParityDev(d.path), usedAsData, usedAsData ? 'for files' : '')}
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          {/if}
 
-      <div class="row">
-        <button
-          class="btn primary"
-          type="submit"
-          disabled={planningBusy ||
-            (createKind === 'mergerfs'
-              ? !createPoolName.trim() || !createMountpoint.trim() || !createHasBranches
-              : availableDisks.length === 0 ||
-                selectedDevs.length < createReq.min ||
-                (createReq.exact !== undefined && selectedDevs.length !== createReq.exact) ||
-                (createKind === 'snapraid' && (createParityDevs.length < 1 || createParityDevs.length > 6)))}
-        >
-          {planningBusy ? 'Planning…' : 'Continue'}
-        </button>
-      </div>
-    </form>
+          {#if createKind !== 'mergerfs'}
+            <details class="reveal">
+              <summary>More options</summary>
+              <div class="stack">
+                {#if createUsesFs}{@render fsChoice('create-fs')}{/if}
+                <label class="field narrow">
+                  Show it at
+                  <input
+                    type="text"
+                    bind:value={createMountpoint}
+                    placeholder={defaultMountpointFor(createKind, createPoolName)}
+                    autocomplete="off"
+                    spellcheck="false"
+                    disabled={planningBusy}
+                  />
+                </label>
+              </div>
+            </details>
+          {/if}
+
+          <div class="row">
+            <button
+              class="btn primary"
+              type="submit"
+              disabled={planningBusy ||
+                (createKind === 'mergerfs'
+                  ? !createPoolName.trim() || !createMountpoint.trim() || !createHasBranches
+                  : availableDisks.length === 0 ||
+                    selectedDevs.length < createReq.min ||
+                    (createReq.exact !== undefined && selectedDevs.length !== createReq.exact) ||
+                    (createKind === 'snapraid' && (createParityDevs.length < 1 || createParityDevs.length > 6)))}
+            >
+              {planningBusy ? 'Planning…' : 'Continue'}
+            </button>
+          </div>
+        {/if}
+      </form>
+    </div>
   {/if}
 
   {#if report}
@@ -1488,7 +1572,7 @@
               </div>
               <span class="badge state {m.mounted ? 'on' : 'broken'}">{m.mounted ? 'Connected' : 'Not connected'}</span>
             </div>
-            <div class="flow">
+            <div class="mount-flow">
               <div class="well">
                 <span class="well-name">From</span>
                 <span class="path">{m.source}</span>
@@ -1528,7 +1612,7 @@
             <span class="pick-text"><strong>SMB</strong><span class="muted small">From Windows, Mac or a NAS</span></span>
           </label>
         </div>
-        <div class="flow">
+        <div class="mount-flow">
           <div class="well">
             <label class="field">
               From
@@ -1588,7 +1672,6 @@
   .narrow { max-width: 340px; }
   .page-head:has(> h2) { align-items: center; }
   .card-top > .badge { flex: none; white-space: nowrap; }
-  .kinds { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
   .head-acts { display: flex; gap: 8px; align-items: center; }
   /* The page-head buttons sit at the right edge: open the menu leftwards. */
   .head-acts :global(.menu) { left: auto; right: 0; }
@@ -1615,10 +1698,10 @@
   .choice .badge { flex: none; align-self: center; }
   .choice.off { opacity: 0.55; cursor: not-allowed; }
 
-  .flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  .mount-flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
   .arrow { color: var(--muted); font-size: 18px; }
   @media (max-width: 560px) {
-    .flow { grid-template-columns: minmax(0, 1fr); }
+    .mount-flow { grid-template-columns: minmax(0, 1fr); }
     .arrow { justify-self: center; transform: rotate(90deg); }
   }
 </style>

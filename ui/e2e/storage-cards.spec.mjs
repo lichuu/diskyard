@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
 
 // The Disks & Pools and Remote mounts tabs: one card per pool, disk and
-// remote mount, one main button each, the rest in More.
+// remote mount, one main button each, the rest in More. Create pool is a
+// step dialog: the goal first, then the kind, then only that kind's fields.
 
 async function signIn(page) {
   await page.goto('/');
@@ -97,11 +98,32 @@ for (const width of [390, 1366]) {
     await expect.poll(() => plans.length).toBe(2);
     expect(plans[1]).toEqual({ action: 'wipe_disk', kind: 'disk', devices: ['/dev/sdc'] });
 
-    // Use in a pool opens the new pool form with that disk ticked.
+    // Create pool is a step dialog: the question first, Escape closes it.
+    await page.getByRole('button', { name: 'Create pool', exact: true }).click();
+    const form = page.getByRole('dialog', { name: 'Create pool' });
+    await expect(form.getByRole('img', { name: 'Step 1 of 3' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'What matters most?' })).toBeVisible();
+    await expect(form.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0);
+    await expect(form.getByRole('button', { name: /^Keep my files safe/ })).toBeVisible();
+    await expect(form.getByRole('button', { name: /^Use every bit of space/ })).toBeVisible();
+    await expect(form.getByRole('button', { name: /^Join folders I already have/ })).toBeVisible();
+    await noOverflow(page, width, 'create pool, step 1');
+    // Nothing picked yet, so Escape just closes it.
+    await page.keyboard.press('Escape');
+    await expect(form).toHaveCount(0);
+
+    // Use in a pool opens the flow with that disk ticked.
     await sdc.getByRole('button', { name: 'Use in a pool', exact: true }).click();
-    const form = page.locator('form#create-pool');
     await expect(form).toBeVisible();
-    await expect(form.getByRole('radio', { name: /^ZFS/ })).toBeChecked();
+    await form.getByRole('button', { name: /^Keep my files safe/ }).click();
+    await expect(form.getByRole('img', { name: 'Step 2 of 3' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'Keep my files safe if a disk fails' })).toBeVisible();
+    // The kinds for that goal, the usual one first.
+    await expect(form.locator('.ways .pick-name')).toHaveText(['ZFS', 'Btrfs', 'Linux RAID', 'SnapRAID']);
+    await noOverflow(page, width, 'create pool, step 2');
+    await form.getByRole('button', { name: /^ZFS/ }).click();
+    await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'ZFS', exact: true })).toBeVisible();
     await expect(form.getByRole('radio', { name: /^Mirror/ })).toBeChecked();
     await expect(form.getByRole('checkbox', { name: /sdc/ })).toBeChecked();
     const go = form.getByRole('button', { name: 'Continue', exact: true });
@@ -109,18 +131,44 @@ for (const width of [390, 1366]) {
     await form.getByRole('checkbox', { name: /sdd/ }).check();
     await expect(go).toBeEnabled();
     await expect(form.getByText('Show it at')).toBeHidden();
-    await noOverflow(page, width, 'new pool form');
+    await noOverflow(page, width, 'create pool, step 3');
     await go.click();
     await expect.poll(() => plans.length).toBe(3);
     expect(plans[2]).toMatchObject({ action: 'create_pool', kind: 'zfs', pool: 'archive', layout: 'mirror', devices: ['/dev/sdc', '/dev/sdd'] });
 
-    // Another kind changes the protection choices; SnapRAID asks for parity.
-    await form.getByRole('radio', { name: /^SnapRAID/ }).check();
+    // Back keeps what was typed; another kind changes the protection choices.
+    await form.getByRole('textbox', { name: 'Name', exact: true }).fill(`safe-${width}`);
+    await form.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(form.getByRole('img', { name: 'Step 2 of 3' })).toBeVisible();
+    await form.getByRole('button', { name: /^SnapRAID/ }).click();
+    await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
+    await expect(form.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(`safe-${width}`);
     await expect(form.getByRole('radio', { name: /^Mirror/ })).toHaveCount(0);
     await expect(form).toContainText('Parity disks');
     await form.getByText('More options').click();
     await expect(form.getByRole('radio', { name: /^ext4/ })).toBeChecked();
     await noOverflow(page, width, 'snapraid form');
+
+    // A goal with one kind skips the kind step; its fields are there at once.
+    await page.keyboard.press('Escape');
+    const discard = page.getByRole('alertdialog');
+    await expect(discard).toContainText('Discard unsaved changes?');
+    await discard.getByRole('button', { name: 'Discard Changes' }).click();
+    await expect(form).toHaveCount(0);
+    await page.getByRole('button', { name: 'Create pool', exact: true }).click();
+    await form.getByRole('button', { name: /^Join folders I already have/ }).click();
+    await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'Join folders', exact: true })).toBeVisible();
+    await expect(form.getByText('Folders to join')).toBeVisible();
+    await noOverflow(page, width, 'mergerfs step');
+    await page.keyboard.press('Escape');
+    await expect(form).toHaveCount(0);
+    await page.getByRole('button', { name: 'Create pool', exact: true }).click();
+    await form.getByRole('button', { name: /^Use every bit of space/ }).click();
+    await expect(form.getByRole('heading', { name: 'LVM', exact: true })).toBeVisible();
+    await expect(form.getByRole('radio', { name: /^One after another/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(form).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 

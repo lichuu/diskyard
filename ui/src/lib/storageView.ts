@@ -244,6 +244,29 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** Step one of the new-pool flow: what matters most. */
+export type PoolGoal = 'safe' | 'space' | 'join';
+
+export const POOL_GOALS: ReadonlyArray<{ goal: PoolGoal; label: string; hint: string }> = [
+  { goal: 'safe', label: 'Keep my files safe if a disk fails', hint: 'Copies or parity spread the files across disks' },
+  { goal: 'space', label: 'Use every bit of space', hint: 'No copies: every disk is usable space' },
+  { goal: 'join', label: 'Join folders I already have', hint: 'One place for folders already on the disks' },
+];
+
+/** Step two: the kinds that serve a goal, the usual one first. */
+export const POOL_KIND_GOALS: ReadonlyArray<{ goal: PoolGoal; kind: string }> = [
+  { goal: 'safe', kind: 'zfs' },
+  { goal: 'safe', kind: 'btrfs' },
+  { goal: 'safe', kind: 'mdadm' },
+  { goal: 'safe', kind: 'snapraid' },
+  { goal: 'space', kind: 'lvm' },
+  { goal: 'join', kind: 'mergerfs' },
+];
+
+export function kindsForGoal(goal: PoolGoal): readonly string[] {
+  return POOL_KIND_GOALS.filter((c) => c.goal === goal).map((c) => c.kind);
+}
+
 /** The kind of pool in plain words, with the storage term kept small next to it. */
 export const KIND_WORDS: Record<string, { label: string; hint: string }> = {
   zfs: { label: 'ZFS', hint: 'Strongest protection, matching disks' },
