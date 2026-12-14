@@ -323,6 +323,16 @@ func parseUnitBootEnabled(state string) *bool {
 }
 
 func (h *LinuxHost) ApplyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error) {
+	// A placement maintenance window has withdrawn some shares; see placement_gate.go.
+	done, err := h.shareChangeAllowed(ctx)
+	if err != nil {
+		return domain.ApplyResult{}, err
+	}
+	defer done()
+	return h.applyShares(ctx, cfg, shares)
+}
+
+func (h *LinuxHost) applyShares(ctx context.Context, cfg domain.SystemConfig, shares []domain.Share) (domain.ApplyResult, error) {
 	if err := checkSharesOnHost(shares, linuxShareFacts(ctx, cfg.ShareRoots)); err != nil {
 		return domain.ApplyResult{}, err
 	}

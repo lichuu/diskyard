@@ -19,13 +19,6 @@ import (
 // One run of a rule's mover: reconcile what an earlier run left, then hand
 // the scan's eligible files over one at a time, under exclusive access.
 
-// exclusiveAccess is the gate a run holds while it touches files: acquire
-// returns once nothing else can reach the directories, with the function that
-// gives access back, or an error saying who is in the way.
-type exclusiveAccess interface {
-	acquire(ctx context.Context, dirs []string) (release func(), err error)
-}
-
 // checkOnlyAccess is the least a gate can be: it looks once, with
 // CheckExclusiveAccess, and refuses unless nothing at all can reach the
 // directories. It takes nothing offline and holds nothing back afterwards, so
@@ -34,9 +27,17 @@ type exclusiveAccess interface {
 // window and gives it back is separate work.
 type checkOnlyAccess struct {
 	check func(ctx context.Context, dirs []string) (*AccessReport, error)
+	dirs  []string
 }
 
-func (a checkOnlyAccess) acquire(ctx context.Context, dirs []string) (func(), error) {
+// forDirs is the same gate for one run's branch directories.
+func (a checkOnlyAccess) forDirs(dirs []string) exclusiveAccess {
+	a.dirs = dirs
+	return a
+}
+
+func (a checkOnlyAccess) Acquire(ctx context.Context) (func() error, error) {
+	dirs := a.dirs
 	rep, err := a.check(ctx, dirs)
 	if err != nil {
 		return nil, fmt.Errorf("cannot tell what else can reach %s, so nothing is moved: %w", strings.Join(dirs, ", "), err)
@@ -44,7 +45,7 @@ func (a checkOnlyAccess) acquire(ctx context.Context, dirs []string) (func(), er
 	if !rep.Exclusive {
 		return nil, fmt.Errorf("nothing is moved while something else can reach the branches: %s", accessInTheWay(rep))
 	}
-	return func() {}, nil
+	return func() error { return nil }, nil
 }
 
 // accessInTheWay names, briefly, what kept a report from being exclusive.
@@ -413,11 +414,23 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 	for i, b := range branches {
 		dirs[i] = b.Dir
 	}
-	release, err := deps.access.acquire(ctx, dirs)
+	access := deps.access
+	if byDirs, ok := access.(interface {
+		forDirs([]string) exclusiveAccess
+	}); ok {
+		access = byDirs.forDirs(dirs)
+	}
+	release, err := access.Acquire(ctx)
 	if err != nil {
 		return rep, err
 	}
-	defer release()
+	// Giving access back can fail (a view that will not reopen): the run
+	// reports it, since a folder left closed is not a finished move.
+	defer func() {
+		if rerr := release(); rerr != nil {
+			rep.Blocked = append(rep.Blocked, "access to the folder was not given back: "+rerr.Error())
+		}
+	}()
 
 	open := deps.journal
 	if open == nil {

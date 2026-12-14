@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,6 +22,9 @@ const storageOpsFile = "storage-operations.json"
 func (h *LinuxHost) UseStateDir(dir string) {
 	h.opsFile = filepath.Join(dir, storageOpsFile)
 	h.placement.stateDir = dir
+	if err := h.reconcilePlacementGate(context.Background()); err != nil {
+		log.Printf("placement maintenance window: %v", err)
+	}
 	_ = h.operations()
 }
 

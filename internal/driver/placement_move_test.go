@@ -181,7 +181,9 @@ func (f *moveFixture) job() placementMoveJob {
 
 type allowAccess struct{}
 
-func (allowAccess) acquire(context.Context, []string) (func(), error) { return func() {}, nil }
+func (allowAccess) Acquire(context.Context) (func() error, error) {
+	return func() error { return nil }, nil
+}
 
 func testBusy(ctx context.Context) (map[fileKey]string, error) {
 	return busyPlacementFiles(ctx, []string{"/proc/self/fd"}, nil)
