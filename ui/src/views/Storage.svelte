@@ -259,7 +259,7 @@
     const kind = KIND_WORDS[p.kind]?.label ?? p.kind;
     const parts = [p.kind === 'mergerfs' ? 'mergerfs' : p.layout ? `${kind} ${p.layout}` : kind];
     if (p.mountpoint) parts.push(p.mountpoint);
-    return parts.join(' · ');
+    return parts.join(', ');
   }
 
   function runPoolAction(p: Pool, a: PoolAction) {
@@ -810,7 +810,7 @@
     <input {type} name={group} value={d.path} {checked} {onchange} disabled={planningBusy || off} />
     <span class="pick-text">
       <strong>{d.model || d.name}</strong>
-      <span class="muted small">{fmtBytes(d.sizeBytes)} · {d.name}{note ? ` · ${note}` : ''}</span>
+      <span class="muted small">{fmtBytes(d.sizeBytes)}, {d.name}{note ? `, ${note}` : ''}</span>
     </span>
     {#if h.tone !== 'on'}<span class="badge state {h.tone}">{h.label}</span>{/if}
   </label>
@@ -1076,7 +1076,7 @@
             <div class="notice bad flat">No blank disks. Wipe an unused disk or plug one in.</div>
           {:else}
             <div>
-              <span class="field-title">{actionDiskReq.max === 1 ? 'Disk' : `Disks · ${pickNeed(actionDiskReq)}`}</span>
+              <span class="field-title">{actionDiskReq.max === 1 ? 'Disk' : `Disks, ${pickNeed(actionDiskReq)}`}</span>
               <div class="choices">
                 {#each availableDisks as d (d.path)}
                   {#if actionDiskReq.max === 1}
@@ -1344,7 +1344,7 @@
         <div class="notice bad flat">No blank disks. Wipe an unused disk or plug one in.</div>
       {:else}
         <div>
-          <span class="field-title">{createKind === 'snapraid' ? 'Disks for files' : 'Disks'} · {pickNeed(createReq)}</span>
+          <span class="field-title">{createKind === 'snapraid' ? 'Disks for files' : 'Disks'}, {pickNeed(createReq)}</span>
           <div class="choices">
             {#each availableDisks as d (d.path)}
               {@render diskPick(d, 'checkbox', 'create-disks', selectedDevs.includes(d.path), () => toggleCreateDataDev(d.path), false, '')}
@@ -1353,7 +1353,7 @@
         </div>
         {#if createKind === 'snapraid'}
           <div>
-            <span class="field-title">Parity disks · Pick 1 to 6, each as big as the biggest disk for files</span>
+            <span class="field-title">Parity disks, Pick 1 to 6, each as big as the biggest disk for files</span>
             <div class="choices">
               {#each availableDisks as d (d.path)}
                 {@const usedAsData = selectedDevs.includes(d.path)}
@@ -1417,7 +1417,7 @@
               <div class="card-top">
                 <div class="title-block">
                   <span class="card-title">{d.model || d.name}</span>
-                  <span class="muted small">{fmtBytes(d.sizeBytes)} · {d.name}{d.tempC != null ? ` · ${d.tempC}°C` : ''}</span>
+                  <span class="muted small">{fmtBytes(d.sizeBytes)}, {d.name}{d.tempC != null ? `, ${d.tempC}°C` : ''}</span>
                 </div>
                 <span class="badge state {h.tone}">{h.label}</span>
               </div>

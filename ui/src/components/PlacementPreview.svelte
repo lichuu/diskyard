@@ -105,11 +105,11 @@
       {:else}
         <div class="notice" role="status">Next new file goes to {preview.nextWrite}. Files may exist on only one device.</div>
       {/if}
-      <div>{preview.eligibleFiles} potentially eligible files · {fmtBytes(preview.eligibleBytes)} · {preview.emptyDirectories} empty directories</div>
+      <div>{preview.eligibleFiles} potentially eligible files, {fmtBytes(preview.eligibleBytes)}, {preview.emptyDirectories} empty directories</div>
       {#each preview.branches ?? [] as b}
-        <div class="branch"><strong>{b.tier} · {b.directory}</strong> · {fmtBytes(b.freeBytes)} free
-          <div>{b.files} file names · {fmtBytes(b.logicalBytes)} logical size</div>
-          <div class="muted">{b.identity} · Redundancy {b.redundancy}</div>
+        <div class="branch"><strong>{b.tier}, {b.directory}</strong>, {fmtBytes(b.freeBytes)} free
+          <div>{b.files} file names, {fmtBytes(b.logicalBytes)} logical size</div>
+          <div class="muted">{b.identity}, Redundancy {b.redundancy}</div>
         </div>
       {/each}
       {#each [preview.blockers, preview.skipped] as list, i}

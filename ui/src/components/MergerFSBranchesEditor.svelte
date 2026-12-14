@@ -77,7 +77,7 @@
     </label>
   {:else}
     <div>
-      <span class="field-title">{label} · nothing is erased</span>
+      <span class="field-title">{label}, nothing is erased</span>
       <div class="stack" style="gap: 6px;">
         {#each branches as br, idx}
           <div class="branch-row">

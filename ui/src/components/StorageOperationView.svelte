@@ -31,7 +31,7 @@
     <strong class="op-summary">{op.summary}</strong>
   </div>
   <div class="muted op-meta">
-    Started {when(op.startedAt)}{#if op.finishedAt} · ended {when(op.finishedAt)}{/if}
+    Started {when(op.startedAt)}{#if op.finishedAt}, ended {when(op.finishedAt)}{/if}
   </div>
   {#if step}<div class="op-step">{step}</div>{/if}
   {#if op.status === 'running'}
