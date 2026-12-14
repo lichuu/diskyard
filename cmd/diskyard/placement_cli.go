@@ -107,6 +107,79 @@ func newStorageFolderCmd(op cliOpener) *cobra.Command {
 	deleteCmd.Flags().Int64Var(&delRevision, "revision", 0, "Revision the rule was read at (required)")
 	cmd.AddCommand(deleteCmd)
 
+	// runPlan is the flow every plan-based action on a saved rule shares:
+	// the server builds the plan from the saved rule at the revision the
+	// caller read, the plan is printed, its phrase is confirmed (prompted for
+	// unless given), the run is started and followed to its end, and the
+	// reply carries the operation and the rule as it stands. A run that does
+	// not end ok says so with the operation's own result; the rule is left as
+	// it stands. extra carries what the action itself takes.
+	runPlan := func(cmd *cobra.Command, action, label, id string, revision int64, confirm string, extra domain.PlacementRequest) error {
+		if revision < 1 {
+			return errors.New("give --revision N from `diskyard storage folder list`")
+		}
+		extra.RuleID = id
+		extra.Revision = revision
+		var plan domain.StoragePlan
+		if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/plan", domain.StorageOpRequest{
+			Kind: "placement", Action: action, Placement: &extra,
+		}, &plan); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", plan.Summary)
+		for i, st := range plan.Steps {
+			fmt.Fprintf(cmd.ErrOrStderr(), "  %d. %s\n", i+1, st.Description)
+		}
+		phrase := confirm
+		if phrase == "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Type %q to confirm: ", plan.ConfirmPhrase)
+			line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+			phrase = strings.TrimSpace(line)
+		}
+		if phrase != plan.ConfirmPhrase {
+			return errors.New("the confirmation phrase does not match; nothing was started")
+		}
+		var started struct {
+			Operation domain.StorageOperation `json:"operation"`
+		}
+		if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/execute",
+			domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: phrase}, &started); err != nil {
+			return err
+		}
+		// Follow the operation to its end: what the run records depends on
+		// how it ended.
+		op := started.Operation
+		for op.Status == "running" {
+			select {
+			case <-cmd.Context().Done():
+				return cmd.Context().Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+			if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/operations/"+esc(op.ID), nil, &op); err != nil {
+				return err
+			}
+		}
+		var rules struct {
+			Rules []store.PlacementRuleRecord `json:"rules"`
+		}
+		if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/folders", nil, &rules); err != nil {
+			return err
+		}
+		out := map[string]any{"operation": op}
+		for _, r := range rules.Rules {
+			if r.ID == id {
+				out["rule"] = r
+			}
+		}
+		if err := opts.emit(cmd, out); err != nil {
+			return err
+		}
+		if op.Status != "ok" {
+			return fmt.Errorf("the %s operation ended %s: %s", label, op.Status, op.Result)
+		}
+		return nil
+	}
+
 	var actRevision int64
 	var actConfirm string
 	activateCmd := &cobra.Command{
@@ -114,76 +187,93 @@ func newStorageFolderCmd(op cliOpener) *cobra.Command {
 		Short: "Activate a saved draft rule: plan its mount from the saved rule, confirm the phrase, run it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if actRevision < 1 {
-				return errors.New("give --revision N from `diskyard storage folder list`")
-			}
-			// The server loads the saved rule itself; only its id and the
-			// revision it was read at are sent.
-			var plan domain.StoragePlan
-			if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/plan", domain.StorageOpRequest{
-				Kind: "placement", Action: "activate",
-				Placement: &domain.PlacementRequest{RuleID: args[0], Revision: actRevision},
-			}, &plan); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", plan.Summary)
-			for i, st := range plan.Steps {
-				fmt.Fprintf(cmd.ErrOrStderr(), "  %d. %s\n", i+1, st.Description)
-			}
-			phrase := actConfirm
-			if phrase == "" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Type %q to confirm: ", plan.ConfirmPhrase)
-				line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
-				phrase = strings.TrimSpace(line)
-			}
-			if phrase != plan.ConfirmPhrase {
-				return errors.New("the confirmation phrase does not match; nothing was started")
-			}
-			var started struct {
-				Operation domain.StorageOperation `json:"operation"`
-			}
-			if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/execute",
-				domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: phrase}, &started); err != nil {
-				return err
-			}
-			// Follow the operation to its end: the rule is recorded active only
-			// when the run ends verified.
-			op := started.Operation
-			for op.Status == "running" {
-				select {
-				case <-cmd.Context().Done():
-					return cmd.Context().Err()
-				case <-time.After(500 * time.Millisecond):
-				}
-				if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/operations/"+esc(op.ID), nil, &op); err != nil {
-					return err
-				}
-			}
-			var rules struct {
-				Rules []store.PlacementRuleRecord `json:"rules"`
-			}
-			if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/folders", nil, &rules); err != nil {
-				return err
-			}
-			out := map[string]any{"operation": op}
-			for _, r := range rules.Rules {
-				if r.ID == args[0] {
-					out["rule"] = r
-				}
-			}
-			if err := opts.emit(cmd, out); err != nil {
-				return err
-			}
-			// The run ended in a state other than verified: say so, with the
-			// operation's own result, and leave the rule as it stands.
-			if op.Status != "ok" {
-				return fmt.Errorf("the activation operation ended %s: %s", op.Status, op.Result)
-			}
-			return nil
+			return runPlan(cmd, "activate", "activation", args[0], actRevision, actConfirm, domain.PlacementRequest{})
 		},
 	}
 	activateCmd.Flags().Int64Var(&actRevision, "revision", 0, "Revision the rule was read at (required)")
 	activateCmd.Flags().StringVar(&actConfirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
 	cmd.AddCommand(activateCmd)
+
+	// pause and resume change only the saved rule's state: one audited call
+	// each under the revision rule, never a storage plan.
+	for _, action := range []struct{ name, short string }{
+		{"pause", "Pause an active rule: automatic runs stop, the folder is served exactly as before"},
+		{"resume", "Resume a paused rule: automatic runs may start again"},
+	} {
+		var revision int64
+		stateCmd := &cobra.Command{
+			Use:   action.name + " ID",
+			Short: action.short,
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if revision < 1 {
+					return errors.New("give --revision N from `diskyard storage folder list`")
+				}
+				var rec store.PlacementRuleRecord
+				if err := opts.call(cmd, http.MethodPost, fmt.Sprintf("/api/v1/storage/folders/%s/%s?revision=%d", esc(args[0]), action.name, revision), nil, &rec); err != nil {
+					return err
+				}
+				return opts.emit(cmd, rec)
+			},
+		}
+		stateCmd.Flags().Int64Var(&revision, "revision", 0, "Revision the rule was read at (required)")
+		cmd.AddCommand(stateCmd)
+	}
+
+	var mvRevision int64
+	var mvClose bool
+	var mvStopNFSv3 bool
+	var mvConfirm string
+	moveCmd := &cobra.Command{
+		Use:   "move ID",
+		Short: "Move the finished files of an active rule to its other tier; the run closes the folder, so --close-folder is that consent",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !mvClose {
+				return errors.New("a move closes the folder for the length of its run and disconnects the clients of the shares at or under it; pass --close-folder to give that consent")
+			}
+			q := domain.PlacementRequest{DisconnectClients: true, StopNFSv3Exports: mvStopNFSv3}
+			return runPlan(cmd, "move", "move", args[0], mvRevision, mvConfirm, q)
+		},
+	}
+	moveCmd.Flags().Int64Var(&mvRevision, "revision", 0, "Revision the rule was read at (required)")
+	moveCmd.Flags().BoolVar(&mvClose, "close-folder", false, "Consent to close the folder for the length of the run (required)")
+	moveCmd.Flags().BoolVar(&mvStopNFSv3, "stop-nfsv3", false, "Also withdraw an NFS export for the run; an NFSv3 client's unsent writes cannot be checked")
+	moveCmd.Flags().StringVar(&mvConfirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
+	cmd.AddCommand(moveCmd)
+
+	var drRevision int64
+	var drKeep string
+	var drConfirm string
+	drainCmd := &cobra.Command{
+		Use:   "drain ID",
+		Short: "Drain a rule: every new file goes to the --keep tier; nothing is moved",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if drKeep != "primary" && drKeep != "secondary" {
+				return errors.New("give --keep primary or --keep secondary: the tier that keeps new files")
+			}
+			q := domain.PlacementRequest{KeepTier: drKeep}
+			return runPlan(cmd, "drain", "drain", args[0], drRevision, drConfirm, q)
+		},
+	}
+	drainCmd.Flags().Int64Var(&drRevision, "revision", 0, "Revision the rule was read at (required)")
+	drainCmd.Flags().StringVar(&drKeep, "keep", "", "The tier that keeps new files: primary or secondary (required)")
+	drainCmd.Flags().StringVar(&drConfirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
+	cmd.AddCommand(drainCmd)
+
+	var dtRevision int64
+	var dtConfirm string
+	detachCmd := &cobra.Command{
+		Use:   "detach ID",
+		Short: "Detach a rule: the view goes away and the folder is served straight from the one tier holding its files",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runPlan(cmd, "detach", "detach", args[0], dtRevision, dtConfirm, domain.PlacementRequest{})
+		},
+	}
+	detachCmd.Flags().Int64Var(&dtRevision, "revision", 0, "Revision the rule was read at (required)")
+	detachCmd.Flags().StringVar(&dtConfirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
+	cmd.AddCommand(detachCmd)
 	return cmd
 }

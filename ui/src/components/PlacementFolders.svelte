@@ -7,12 +7,21 @@
   import StoragePlanModal from './StoragePlanModal.svelte';
   import {
     DIRECTION_CHOICES,
+    affectedShares,
     buildRuleFormBody,
+    detachPlanBody,
     directionWords,
+    drainChoices,
+    drainPlanBody,
     emptyRuleForm,
+    isStale,
+    keepTierWords,
+    movePlanBody,
+    rowActions,
     ruleToForm,
     stateWords,
     toBytes,
+    type RuleAction,
     type RuleForm,
   } from '../lib/placementRules';
   import type { components } from '../lib/api.gen';
@@ -22,10 +31,13 @@
   type SaveBody = components['schemas']['PlacementRuleSaveBody'];
   type StoragePlan = components['schemas']['StoragePlan'];
   type StorageOp = components['schemas']['StorageOperation'];
+  type Share = components['schemas']['Share'];
+  type PlanBody = components['schemas']['StorageOpRequest'];
 
   // Saved folder placement rules. Drafts: saving one changes nothing on
   // storage; activating one is a planned, confirmed storage operation offered
-  // here. Viewers see the table read-only.
+  // here. Move, drain and detach are planned the same way; pause and resume
+  // change only the saved rule's state. Viewers see the table read-only.
   let { readOnly = false }: { readOnly?: boolean } = $props();
 
   let rules = $state<RuleRecord[]>([]);
@@ -33,13 +45,16 @@
   let statuses = $state<WatchStatus[]>([]);
   let roots = $state<string[]>([]);
   let err = $state('');
+  // The one row acting right now, and what it is doing, so its buttons show
+  // a busy label and stay disabled while the request is in flight.
+  let busyId = $state('');
+  let busyAction = $state('');
 
   let formOpen = $state(false);
   let editing = $state<RuleRecord | null>(null);
   let form = $state<RuleForm>(emptyRuleForm());
   let formErrors = $state<string[]>([]);
   let saving = $state(false);
-  let deletingId = $state('');
   let browseFor = $state<'client' | 'primary' | 'secondary' | ''>('');
   let newPrimary = $state('');
   let newSecondary = $state('');
@@ -139,7 +154,8 @@
       danger: true,
     });
     if (!ok) return;
-    deletingId = rec.id;
+    busyId = rec.id;
+    busyAction = 'delete';
     try {
       const res = await api.DELETE('/api/v1/storage/folders/{id}', {
         params: { path: { id: rec.id }, query: { revision: rec.revision } },
@@ -148,7 +164,8 @@
       else toast.ok('Folder rule deleted.');
       await load();
     } finally {
-      deletingId = '';
+      busyId = '';
+      busyAction = '';
     }
   }
 
@@ -157,105 +174,251 @@
     previewKey += 1;
   }
 
-  // Activation: the server builds the plan from the saved rule (the UI never
-  // sends a rule body), the dialog follows the operation, and the table
-  // reloads when the run ends so the recorded state shows.
-  let actPlan = $state<StoragePlan | null>(null);
-  let actPlanErr = $state('');
-  let actBusy = $state(false);
-  let actOp = $state<StorageOp | null>(null);
-  let actOpStopping = $state(false);
-  let activatingId = $state('');
+  // The plan flow: activate, move, drain and detach all work the same way —
+  // the server builds the plan from the saved rule (the UI never sends a
+  // rule body), the dialog follows the operation, and the table reloads when
+  // the run ends so the recorded state shows.
+  let flowPlan = $state<StoragePlan | null>(null);
+  let flowPlanErr = $state('');
+  let flowBusy = $state(false);
+  let flowOp = $state<StorageOp | null>(null);
+  let flowOpStopping = $state(false);
 
-  async function activate(rec: RuleRecord) {
-    if (activatingId || actPlan) return;
-    activatingId = rec.id;
+  async function startPlanFlow(rec: RuleRecord, action: RuleAction, body: PlanBody) {
+    if (busyId || flowPlan) return;
+    busyId = rec.id;
+    busyAction = action;
     err = '';
     try {
-      const res = await api.POST('/api/v1/storage/plan', {
-        body: {
-          kind: 'placement',
-          action: 'activate',
-          placement: { ruleId: rec.id, revision: rec.revision },
-        },
-      });
+      const res = await api.POST('/api/v1/storage/plan', { body });
       if (res.error) {
-        err = apiErr(res.error);
+        const msg = apiErr(res.error);
+        // A 409 means the rule changed since the row was read: reload so
+        // the row is the current one, then show what the server said.
+        if (isStale(res)) await load();
+        err = msg;
         return;
       }
-      actPlan = res.data ?? null;
-      actPlanErr = '';
-      actOp = null;
+      flowPlan = res.data ?? null;
+      flowPlanErr = '';
+      flowOp = null;
     } finally {
-      activatingId = '';
+      busyId = '';
+      busyAction = '';
     }
   }
 
-  async function executeActivation(confirmPhrase: string) {
-    if (!actPlan || actBusy) return;
-    actBusy = true;
-    actPlanErr = '';
+  async function executeFlow(confirmPhrase: string) {
+    if (!flowPlan || flowBusy) return;
+    flowBusy = true;
+    flowPlanErr = '';
     try {
       const res = await api.POST('/api/v1/storage/execute', {
-        body: { planId: actPlan.planId, confirmPhrase },
+        body: { planId: flowPlan.planId, confirmPhrase },
       });
       if (res.error) {
-        actPlanErr = apiErr(res.error);
+        flowPlanErr = apiErr(res.error);
+        if (isStale(res)) await load();
         return;
       }
       // The dialog stays open and follows the operation; it runs on the
       // server whatever happens to this page.
-      actOp = res.data?.operation ?? null;
-      toast.ok(`Started: ${actPlan.summary}`);
+      flowOp = res.data?.operation ?? null;
+      toast.ok(`Started: ${flowPlan.summary}`);
     } finally {
-      actBusy = false;
+      flowBusy = false;
     }
   }
 
-  async function loadActivationOp() {
-    if (!actOp) return;
+  async function loadFlowOp() {
+    if (!flowOp) return;
     const res = await api.GET('/api/v1/storage/operations/{id}', {
-      params: { path: { id: actOp.id } },
+      params: { path: { id: flowOp.id } },
     });
-    if (res.data && actOp && res.data.id === actOp.id) {
-      const wasRunning = actOp.status === 'running';
-      actOp = res.data;
+    if (res.data && flowOp && res.data.id === flowOp.id) {
+      const wasRunning = flowOp.status === 'running';
+      flowOp = res.data;
       if (wasRunning && res.data.status !== 'running') {
-        // The run ended and may have recorded the rule active.
+        // The run ended and may have recorded a new state for the rule.
         await load();
       }
     }
   }
 
   $effect(() => {
-    if (actOp?.status !== 'running') return;
-    const timer = setInterval(() => void loadActivationOp(), 2000);
+    if (flowOp?.status !== 'running') return;
+    const timer = setInterval(() => void loadFlowOp(), 2000);
     return () => clearInterval(timer);
   });
 
-  async function stopActivationOp() {
-    if (!actOp || actOpStopping) return;
-    actOpStopping = true;
+  async function stopFlowOp() {
+    if (!flowOp || flowOpStopping) return;
+    flowOpStopping = true;
     try {
       const res = await api.POST('/api/v1/storage/operations/{id}/stop', {
-        params: { path: { id: actOp.id } },
+        params: { path: { id: flowOp.id } },
       });
       if (res.error) toast.err(apiErr(res.error));
       else {
-        actOp = res.data;
+        flowOp = res.data;
         await load();
       }
     } finally {
-      actOpStopping = false;
+      flowOpStopping = false;
     }
   }
 
-  function closeActivation() {
-    if (!actBusy) {
-      actPlan = null;
-      actOp = null;
-      actPlanErr = '';
+  function closeFlow() {
+    if (!flowBusy) {
+      flowPlan = null;
+      flowOp = null;
+      flowPlanErr = '';
     }
+  }
+
+  // Move: the run closes the folder and disconnects the clients of the
+  // shares at or under it, so the consent panel says so, names those
+  // shares, and gates the plan request behind the ticked box.
+  let moveRec = $state<RuleRecord | null>(null);
+  let moveClose = $state(false);
+  let moveStopNfs = $state(false);
+  let shares = $state<Share[]>([]);
+
+  async function openMove(rec: RuleRecord) {
+    if (busyId || flowPlan) return;
+    moveRec = rec;
+    moveClose = false;
+    moveStopNfs = false;
+    err = '';
+    const res = await api.GET('/api/v1/shares');
+    if (!res.error) shares = res.data?.shares ?? [];
+  }
+  const moveAffected = $derived(moveRec ? affectedShares(shares, moveRec.rule.clientPath) : []);
+  const moveHasNfs = $derived(moveAffected.some((s) => s.nfs?.enabled));
+
+  function planMove() {
+    if (!moveRec || !moveClose) return;
+    const rec = moveRec;
+    const stopNfs = moveHasNfs && moveStopNfs;
+    moveRec = null;
+    void startPlanFlow(rec, 'move', movePlanBody({ id: rec.id, revision: rec.revision }, stopNfs) as PlanBody);
+  }
+
+  // Drain: nothing moves, but the choice of the tier that keeps new files
+  // names the directories so the operator picks with the layout in mind.
+  let drainRec = $state<RuleRecord | null>(null);
+  let drainKeep = $state<'primary' | 'secondary'>('primary');
+
+  function openDrain(rec: RuleRecord) {
+    if (busyId || flowPlan) return;
+    drainRec = rec;
+    drainKeep = 'primary';
+    err = '';
+  }
+  function planDrain() {
+    if (!drainRec) return;
+    const rec = drainRec;
+    const keep = drainKeep;
+    drainRec = null;
+    void startPlanFlow(rec, 'drain', drainPlanBody({ id: rec.id, revision: rec.revision }, keep) as PlanBody);
+  }
+
+  // Pause and resume change only the saved rule's state: one audited call
+  // under the revision rule, never a storage plan.
+  async function setPaused(rec: RuleRecord, pause: boolean) {
+    if (busyId) return;
+    const ok = await confirmAction({
+      title: pause ? 'Pause this folder rule?' : 'Resume this folder rule?',
+      message: pause
+        ? `Pause the rule for ${rec.rule.clientPath}? Automatic runs stop and the folder keeps being served exactly as it is. Nothing on disk changes.`
+        : `Resume the rule for ${rec.rule.clientPath}? Automatic runs may start again. Nothing on disk changes.`,
+      confirmLabel: pause ? 'Pause' : 'Resume',
+    });
+    if (!ok) return;
+    busyId = rec.id;
+    busyAction = pause ? 'pause' : 'resume';
+    err = '';
+    try {
+      const res = pause
+        ? await api.POST('/api/v1/storage/folders/{id}/pause', {
+            params: { path: { id: rec.id }, query: { revision: rec.revision } },
+          })
+        : await api.POST('/api/v1/storage/folders/{id}/resume', {
+            params: { path: { id: rec.id }, query: { revision: rec.revision } },
+          });
+      if (res.error) {
+        const msg = apiErr(res.error);
+        if (isStale(res)) await load();
+        err = msg;
+        return;
+      }
+      toast.ok(pause ? 'Folder rule paused.' : 'Folder rule resumed.');
+      await load();
+    } finally {
+      busyId = '';
+      busyAction = '';
+    }
+  }
+
+  function onRowAction(rec: RuleRecord, action: RuleAction) {
+    switch (action) {
+      case 'activate':
+        void startPlanFlow(rec, 'activate', {
+          kind: 'placement',
+          action: 'activate',
+          placement: { ruleId: rec.id, revision: rec.revision },
+        });
+        break;
+      case 'edit':
+        openForm(rec);
+        break;
+      case 'preview':
+        showPreview(rec);
+        break;
+      case 'delete':
+        void remove(rec);
+        break;
+      case 'move':
+        void openMove(rec);
+        break;
+      case 'pause':
+        void setPaused(rec, true);
+        break;
+      case 'resume':
+        void setPaused(rec, false);
+        break;
+      case 'drain':
+        openDrain(rec);
+        break;
+      case 'detach':
+        void startPlanFlow(rec, 'detach', detachPlanBody({ id: rec.id, revision: rec.revision }) as PlanBody);
+        break;
+    }
+  }
+
+  const ACTION_LABELS: Record<RuleAction, string> = {
+    activate: 'Activate',
+    edit: 'Edit',
+    preview: 'Preview',
+    delete: 'Delete',
+    move: 'Move files',
+    pause: 'Pause',
+    resume: 'Resume',
+    drain: 'Drain',
+    detach: 'Detach',
+  };
+  const BUSY_LABELS: Partial<Record<RuleAction, string>> = {
+    activate: 'Planning…',
+    move: 'Planning…',
+    drain: 'Planning…',
+    detach: 'Planning…',
+    pause: 'Pausing…',
+    resume: 'Resuming…',
+    delete: 'Deleting…',
+  };
+  function busyLabel(rec: RuleRecord, action: RuleAction): string {
+    if (busyId === rec.id && busyAction === action) return BUSY_LABELS[action] ?? 'Working…';
+    return ACTION_LABELS[action];
   }
 </script>
 
@@ -308,23 +471,27 @@
                 {/if}
               </td>
               <td data-label="Finished files">{directionWords(rec.rule.direction)}</td>
-              <td data-label="State">{stateWords(rec.state)}</td>
+              <td data-label="State">
+                {stateWords(rec.state)}
+                {#if rec.state === 'draining' && rec.keepTier}
+                  <div class="muted">{keepTierWords(rec.rule, rec.keepTier)}</div>
+                {/if}
+              </td>
               {#if !readOnly}
                 <td class="actions">
                   <div class="row">
-                    <!-- Only a draft can be activated, edited or deleted; the server refuses the rest. -->
-                    {#if rec.state === 'draft'}
-                      <button class="btn sm" type="button" disabled={activatingId === rec.id} onclick={() => activate(rec)}>
-                        {activatingId === rec.id ? 'Planning…' : 'Activate'}
+                    <!-- Each state offers exactly the actions the server would allow. -->
+                    {#each rowActions(rec.state) as action (action)}
+                      <button
+                        class="btn sm"
+                        class:danger={action === 'delete' || action === 'detach'}
+                        type="button"
+                        disabled={busyId === rec.id}
+                        onclick={() => onRowAction(rec, action)}
+                      >
+                        {busyLabel(rec, action)}
                       </button>
-                      <button class="btn sm" type="button" onclick={() => openForm(rec)}>Edit</button>
-                    {/if}
-                    <button class="btn sm" type="button" onclick={() => showPreview(rec)}>Preview</button>
-                    {#if rec.state === 'draft'}
-                      <button class="btn danger sm" type="button" disabled={deletingId === rec.id} onclick={() => remove(rec)}>
-                        {deletingId === rec.id ? 'Deleting…' : 'Delete'}
-                      </button>
-                    {/if}
+                    {/each}
                   </div>
                 </td>
               {/if}
@@ -356,6 +523,80 @@
       </div>
     {/if}
   </div>
+
+  {#if moveRec}
+    <div class="card stack">
+      <div class="between">
+        <h2 style="margin: 0;">Move files of {moveRec.rule.clientPath}</h2>
+        <button class="btn sm" type="button" onclick={() => (moveRec = null)}>Close</button>
+      </div>
+      <div class="muted">
+        A move closes the folder for the length of its run: new opens fail, files already open are
+        given two minutes to finish, then the shares at or under it are withdrawn and their clients
+        disconnected. Nothing is killed; if something stays open the run changes nothing and puts
+        everything back.
+      </div>
+      <div class="stack">
+        <strong>Shares this closes</strong>
+        {#if moveAffected.length > 0}
+          <ul style="margin: 0; padding-left: 18px;">
+            {#each moveAffected as s (s.name)}
+              <li><strong>{s.name}</strong> — <code class="dir-path">{s.path}</code></li>
+            {/each}
+          </ul>
+        {:else}
+          <div class="muted">No share sits at or under this folder; the run still closes the folder itself.</div>
+        {/if}
+      </div>
+      {#if moveHasNfs}
+        <label class="row" style="gap: 8px; align-items: flex-start;">
+          <input type="checkbox" bind:checked={moveStopNfs} />
+          <span>
+            Also stop the NFS export{moveAffected.filter((s) => s.nfs?.enabled).length > 1 ? 's' : ''} for the run — an
+            NFSv3 client's unsent writes cannot be checked.
+          </span>
+        </label>
+      {/if}
+      <label class="row" style="gap: 8px; align-items: flex-start;">
+        <input type="checkbox" bind:checked={moveClose} />
+        <span>Close this folder for the run</span>
+      </label>
+      <div class="row">
+        <button
+          class="btn primary"
+          type="button"
+          disabled={!moveClose || busyId === moveRec.id}
+          onclick={planMove}
+        >
+          {busyId === moveRec.id ? 'Planning…' : 'Plan the move'}
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if drainRec}
+    <div class="card stack">
+      <div class="between">
+        <h2 style="margin: 0;">Drain files of {drainRec.rule.clientPath}</h2>
+        <button class="btn sm" type="button" onclick={() => (drainRec = null)}>Close</button>
+      </div>
+      <div class="muted">
+        Draining moves nothing: every new file goes to the tier you choose, and the files already on
+        the other tier stay there, readable and editable, until they are moved.
+      </div>
+      {#each drainChoices(drainRec.rule) as c (c.value)}
+        <label class="row" style="gap: 8px; align-items: flex-start;">
+          <input type="radio" name="drain-keep" value={c.value} bind:group={drainKeep} />
+          <span>{c.label}</span>
+        </label>
+      {/each}
+      <div class="row">
+        <button class="btn primary" type="button" disabled={busyId === drainRec.id} onclick={planDrain}>
+          {busyId === drainRec.id ? 'Planning…' : 'Plan the drain'}
+        </button>
+      </div>
+    </div>
+  {/if}
 
   {#if previewRule}
     {#key previewKey}
@@ -490,14 +731,14 @@
   {/if}
 
   <StoragePlanModal
-    plan={actPlan}
-    busy={actBusy}
-    error={actPlanErr}
-    onExecute={executeActivation}
-    operation={actOp}
-    onStop={stopActivationOp}
-    stopping={actOpStopping}
-    onClose={closeActivation}
+    plan={flowPlan}
+    busy={flowBusy}
+    error={flowPlanErr}
+    onExecute={executeFlow}
+    operation={flowOp}
+    onStop={stopFlowOp}
+    stopping={flowOpStopping}
+    onClose={closeFlow}
   />
 </div>
 

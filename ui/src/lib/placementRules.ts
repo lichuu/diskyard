@@ -159,3 +159,111 @@ export function buildRuleFormBody(form: RuleForm): { body: Record<string, unknow
   }
   return { body, errors: [] };
 }
+
+// --- operating saved rules: what each state offers, and what the plan-based
+// actions ask the server to do ---
+
+export type RuleAction =
+  | 'activate'
+  | 'edit'
+  | 'preview'
+  | 'delete'
+  | 'move'
+  | 'pause'
+  | 'resume'
+  | 'drain'
+  | 'detach';
+
+// The actions a state offers. This mirrors the server's state machine
+// exactly: move needs active, drain needs active or paused, detach needs
+// active, paused or draining. An unknown state offers nothing — the server
+// is the authority and the UI never guesses.
+export function rowActions(state: string): RuleAction[] {
+  switch (state) {
+    case 'draft':
+      return ['activate', 'edit', 'preview', 'delete'];
+    case 'active':
+      return ['move', 'pause', 'drain', 'detach', 'preview'];
+    case 'paused':
+      return ['resume', 'drain', 'detach', 'preview'];
+    case 'draining':
+      return ['detach', 'preview'];
+    default:
+      return [];
+  }
+}
+
+// The shares a folder's client path touches: the share at the path itself
+// and any share inside it. This mirrors the server's own gate — closing the
+// folder disconnects the clients of every share at or under it.
+export function affectedShares<T extends { path: string }>(shares: T[], clientPath: string): T[] {
+  return shares.filter((s) => s.path === clientPath || s.path.startsWith(clientPath + '/'));
+}
+
+// The two drain choices, each naming the directories it keeps.
+export function drainChoices(rule: {
+  primary?: { directories?: string[] | null } | null;
+  secondary?: { directories?: string[] | null } | null;
+}): { value: 'primary' | 'secondary'; label: string }[] {
+  return [
+    {
+      value: 'primary',
+      label: `Keep new files on the primary storage (${(rule.primary?.directories ?? []).join(', ') || 'no directory'})`,
+    },
+    {
+      value: 'secondary',
+      label: `Keep new files on the secondary storage (${(rule.secondary?.directories ?? []).join(', ') || 'no directory'})`,
+    },
+  ];
+}
+
+// The words for a draining row: which tier keeps receiving new files.
+export function keepTierWords(
+  rule: { primary?: { directories?: string[] | null } | null; secondary?: { directories?: string[] | null } | null },
+  keepTier: string,
+): string {
+  const dirs = keepTier === 'secondary' ? rule.secondary?.directories : rule.primary?.directories;
+  const where = (dirs ?? []).join(', ');
+  return where ? `New files keep landing on ${where}.` : '';
+}
+
+// Plan request bodies for the three plan-based actions. The server loads
+// the saved rule from its own records, so the body carries only the id, the
+// revision it was read at, and what the action itself takes.
+type RuleRef = { id: string; revision: number };
+
+export function movePlanBody(rec: RuleRef, stopNfsv3: boolean) {
+  return {
+    kind: 'placement' as const,
+    action: 'move' as const,
+    placement: {
+      ruleId: rec.id,
+      revision: rec.revision,
+      disconnectClients: true,
+      ...(stopNfsv3 ? { stopNfsv3Exports: true } : {}),
+    },
+  };
+}
+
+export function drainPlanBody(rec: RuleRef, keepTier: 'primary' | 'secondary') {
+  return {
+    kind: 'placement' as const,
+    action: 'drain' as const,
+    placement: { ruleId: rec.id, revision: rec.revision, keepTier },
+  };
+}
+
+export function detachPlanBody(rec: RuleRef) {
+  return {
+    kind: 'placement' as const,
+    action: 'detach' as const,
+    placement: { ruleId: rec.id, revision: rec.revision },
+  };
+}
+
+// openapi-fetch attaches the HTTP response to its result; a 409 from a
+// plan or execute call means the rule changed since the row was read.
+export function isStale(res: unknown): boolean {
+  const r = res as { response?: { status?: number } } | undefined;
+  return r?.response?.status === 409;
+}
