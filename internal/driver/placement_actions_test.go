@@ -12,13 +12,11 @@ type placementPlanner interface {
 }
 
 // TestPlacementActionsNotAvailable proves that every placement action the
-// domain accepts except preview stays unexecutable: both hosts refuse it in
-// plain words and hand back no plan.
+// domain accepts except preview and activate stays unexecutable: both hosts
+// refuse it in plain words and hand back no plan.
 func TestPlacementActionsNotAvailable(t *testing.T) {
-	rule := domain.PlacementRule{ClientPath: "/srv/view", Direction: "off", Primary: domain.PlacementTier{Directories: []string{"/mnt/fast"}}}
 	saved := &domain.PlacementRequest{RuleID: "8f3a", Revision: 2}
 	reqs := []domain.StorageOpRequest{
-		{Kind: "placement", Action: "activate", Placement: &domain.PlacementRequest{Proposed: &rule}},
 		{Kind: "placement", Action: "move", Placement: saved},
 		{Kind: "placement", Action: "pause", Placement: saved},
 		{Kind: "placement", Action: "drain", Placement: &domain.PlacementRequest{RuleID: "8f3a", Revision: 2, KeepTier: "secondary"}},
