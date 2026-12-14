@@ -194,6 +194,22 @@ func TestPlacementActivateRefusals(t *testing.T) {
 			o.DirDevice = 7
 			e.observed["/mnt/array/imports"] = o
 		}, want: "same storage"},
+		{name: "branches on one filesystem's two subvolumes", change: func(e *fakeEnv) {
+			// Btrfs subvolumes of one filesystem are separate devices carrying
+			// one filesystem UUID: the device number alone misses them.
+			o := activationObs("/mnt/array/imports", "/mnt/array", "/dev/sda1", 8)
+			o.FSUUID = e.observed["/mnt/fast/imports"].FSUUID
+			e.observed["/mnt/array/imports"] = o
+		}, want: "same storage"},
+		{name: "branches on two datasets of one pool", change: func(e *fakeEnv) {
+			// ZFS datasets of one pool have their own GUIDs but sit on one pool.
+			f := e.observed["/mnt/fast/imports"]
+			f.PoolKind, f.PoolID = "zfs", "zfs-pool-guid-1"
+			e.observed["/mnt/fast/imports"] = f
+			o := activationObs("/mnt/array/imports", "/mnt/array", "/dev/sda1", 8)
+			o.PoolKind, o.PoolID = "zfs", "zfs-pool-guid-1"
+			e.observed["/mnt/array/imports"] = o
+		}, want: "same storage"},
 		{name: "client path is not empty", change: func(e *fakeEnv) {
 			e.dirs["/srv/imports"] = dirState{Exists: true, IsDir: true}
 		}, want: "not empty"},
@@ -251,6 +267,57 @@ func TestPlacementActivateRefusals(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// One tier is one ordered list of directories on one logical pool: branches
+// of the same tier may sit on the same storage, while two tiers never may.
+func TestPlacementActivateSameStorageWithinOneTier(t *testing.T) {
+	activate := func(env *fakeEnv, dirs ...string) (domain.StoragePlan, error) {
+		r := placementTestRule()
+		r.Secondary = nil
+		r.Direction = "off"
+		r.Primary.Directories = dirs
+		req := domain.StorageOpRequest{Kind: "placement", Action: "activate",
+			Placement: &domain.PlacementRequest{Proposed: &r, RuleID: "01RULE", Revision: 1}}
+		return plan(t, env, req)
+	}
+
+	// Two folders of one mount: the tier is one pool, so they are one storage.
+	env := activationEnv()
+	env.observed["/mnt/fast/other"] = activationObs("/mnt/fast/other", "/mnt/fast", "/dev/nvme0n1", 7)
+	if p, err := activate(env, "/mnt/fast/imports", "/mnt/fast/other"); err != nil {
+		t.Fatalf("two branches of one tier on one mount: %v", err)
+	} else if len(p.ApprovedAssignments) != 2 {
+		t.Fatalf("approved assignments: %+v", p.ApprovedAssignments)
+	}
+
+	// Two mounts of one filesystem inside one tier: same filesystem UUID,
+	// separate device numbers — still one tier, still one pool.
+	env2 := activationEnv()
+	env2.files["/proc/mounts"] = placementTestMounts + "/dev/sdb1 /mnt/tank ext4 rw,noatime 0 2\n"
+	other := activationObs("/mnt/tank/imports", "/mnt/tank", "/dev/sdb1", 9)
+	other.FSUUID = env2.observed["/mnt/fast/imports"].FSUUID
+	env2.observed["/mnt/tank/imports"] = other
+	if _, err := activate(env2, "/mnt/fast/imports", "/mnt/tank/imports"); err != nil {
+		t.Fatalf("two branches of one tier on two mounts of one filesystem: %v", err)
+	}
+
+	// The same two storages split across two tiers are still refused: that is
+	// the case the check exists for.
+	env3 := activationEnv()
+	env3.observed["/mnt/fast/other"] = activationObs("/mnt/fast/other", "/mnt/fast", "/dev/nvme0n1", 7)
+	env3.files["/proc/mounts"] = placementTestMounts + "/dev/sdb1 /mnt/tank ext4 rw,noatime 0 2\n"
+	same := activationObs("/mnt/tank/imports", "/mnt/tank", "/dev/sdb1", 9)
+	same.FSUUID = env3.observed["/mnt/fast/imports"].FSUUID
+	env3.observed["/mnt/tank/imports"] = same
+	r := placementTestRule()
+	r.Primary.Directories = []string{"/mnt/fast/imports", "/mnt/fast/other"}
+	r.Secondary = &domain.PlacementTier{Directories: []string{"/mnt/tank/imports"}, ReserveBytes: 16 << 20}
+	req := domain.StorageOpRequest{Kind: "placement", Action: "activate",
+		Placement: &domain.PlacementRequest{Proposed: &r, RuleID: "01RULE", Revision: 1}}
+	if _, err := plan(t, env3, req); err == nil || !strings.Contains(err.Error(), "same storage") {
+		t.Fatalf("cross-tier branches on one filesystem: %v", err)
 	}
 }
 
