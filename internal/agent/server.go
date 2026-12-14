@@ -510,10 +510,12 @@ func (s *Server) handlePlanStorage(w http.ResponseWriter, r *http.Request) {
 			writeRPCResp(w, domain.StoragePlan{}, err)
 			return
 		}
-		for _, path := range req.Placement.Proposed.Paths() {
-			if err := s.checkBelowRoots("placement", path); err != nil {
-				writeRPCResp(w, domain.StoragePlan{}, err)
-				return
+		if req.Placement.Proposed != nil { // saved-rule actions carry no paths; the agent resolves the rule
+			for _, path := range req.Placement.Proposed.Paths() {
+				if err := s.checkBelowRoots("placement", path); err != nil {
+					writeRPCResp(w, domain.StoragePlan{}, err)
+					return
+				}
 			}
 		}
 	}

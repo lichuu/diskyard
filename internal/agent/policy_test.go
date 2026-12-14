@@ -86,7 +86,7 @@ func TestOutsideShareRootsErrorNamesPolicyFile(t *testing.T) {
 	share := domain.Share{Name: "media", Path: "/data/media", SMB: domain.SMBConfig{Enabled: true, Access: "public"}}
 	_, shareErr := cli.ApplyShares(ctx, cfg, []domain.Share{share})
 	folderErr := cli.CreateFolder(ctx, []string{"/data"}, "/data/media", "", "", "")
-	_, previewErr := cli.PlanStorageOp(ctx, domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: domain.PlacementRule{ClientPath: "/srv/view", Direction: "off", Primary: domain.PlacementTier{Directories: []string{"/data/media"}}}}})
+	_, previewErr := cli.PlanStorageOp(ctx, domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: &domain.PlacementRule{ClientPath: "/srv/view", Direction: "off", Primary: domain.PlacementTier{Directories: []string{"/data/media"}}}}})
 	for name, err := range map[string]error{"share": shareErr, "folder": folderErr, "preview": previewErr} {
 		if err == nil {
 			t.Fatalf("%s under /data was accepted", name)

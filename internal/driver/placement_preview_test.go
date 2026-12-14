@@ -89,7 +89,7 @@ func TestPlacementPreview(t *testing.T) {
 
 func TestPlacementCannotExecute(t *testing.T) {
 	m := NewMock()
-	r := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: domain.PlacementRule{ClientPath: "/srv/view", Primary: domain.PlacementTier{Directories: []string{"/mnt/fast"}}, Direction: "off"}}}
+	r := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: &domain.PlacementRule{ClientPath: "/srv/view", Primary: domain.PlacementTier{Directories: []string{"/mnt/fast"}}, Direction: "off"}}}
 	plan, err := m.PlanStorageOp(context.Background(), r)
 	if err != nil || plan.Placement == nil || plan.PlanID != "" || plan.ConfirmPhrase != "" || plan.ExpiresAt != "" || len(plan.Steps) > 0 {
 		t.Fatalf("%+v %v", plan, err)
@@ -133,7 +133,7 @@ func TestPlacementPreviewRejectsUnreadableTreeAndSplitCapacity(t *testing.T) {
 }
 
 func TestPlacementRejectsUnverifiedLinuxMount(t *testing.T) {
-	r := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: domain.PlacementRule{ClientPath: "/srv/view", Primary: domain.PlacementTier{Directories: []string{t.TempDir() + "/absent"}}, Direction: "off"}}}
+	r := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: &domain.PlacementRule{ClientPath: "/srv/view", Primary: domain.PlacementTier{Directories: []string{t.TempDir() + "/absent"}}, Direction: "off"}}}
 	plan, err := NewLinux().PlanStorageOp(context.Background(), r)
 	if err != nil || plan.Placement == nil || plan.Placement.Complete || plan.Placement.NextWrite != "blocked" || plan.PlanID != "" {
 		t.Fatalf("%+v %v", plan, err)

@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,8 +21,34 @@ type PlacementRule struct {
 	RecoveryTargetBytes int64          `json:"recoveryTargetBytes,omitempty"`
 }
 
+// PlacementRequest carries one placement action and exactly the data that
+// action takes. Actions on a saved rule work on the stored rule and its
+// revision; no action takes a caller-supplied file list or paths to delete,
+// so unknown fields are rejected when the request is decoded.
 type PlacementRequest struct {
-	Proposed PlacementRule `json:"proposed"`
+	// Proposed is the rule to preview or activate; only those actions take it.
+	Proposed *PlacementRule `json:"proposed,omitempty"`
+	// RuleID and Revision name the saved rule an action works on and the
+	// revision it was read at, so a stale request is refused.
+	RuleID   string `json:"ruleId,omitempty"`
+	Revision int64  `json:"revision,omitempty"`
+	// KeepTier is the tier drain keeps files on; only drain takes it.
+	KeepTier string `json:"keepTier,omitempty"`
+}
+
+// UnmarshalJSON decodes a placement request strictly: any field it does not
+// have (a file list, paths to delete, anything else) is an error, not a
+// silently ignored key.
+func (q *PlacementRequest) UnmarshalJSON(data []byte) error {
+	type placementRequest PlacementRequest // a plain type, so this decode does not recurse
+	var v placementRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return fmt.Errorf("placement settings: %w", err)
+	}
+	*q = PlacementRequest(v)
+	return nil
 }
 
 type PlacementBranch struct {
@@ -59,14 +87,64 @@ func (p PlacementRule) Paths() []string {
 	return paths
 }
 
+// placementActions are the actions a placement request may ask for. Every
+// one has a strict shape here; whether it can run yet is the planner's call.
+var placementActions = map[string]bool{
+	"preview": true, "activate": true, "move": true, "pause": true, "drain": true, "detach": true,
+}
+
 func (r StorageOpRequest) validatePlacement() error {
-	if r.Kind != "placement" || r.Action != "preview" || r.Placement == nil {
-		return errors.New("placement supports preview with a proposed rule only")
+	switch {
+	case r.Kind != "placement":
+		return errors.New("placement data is only valid for kind placement")
+	case r.Placement == nil:
+		return errors.New("a placement request needs placement settings")
 	}
 	if r.Pool != "" || r.Layout != "" || len(r.Devices)+len(r.ParityDevices)+len(r.Branches)+len(r.TargetMembers) > 0 || r.TargetMember != "" || r.Filesystem != "" || r.Mountpoint != "" {
 		return errors.New("placement cannot include disk operation fields")
 	}
-	p := r.Placement.Proposed
+	switch {
+	case r.Action == "":
+		return errors.New("placement needs an action")
+	case !placementActions[r.Action]:
+		return fmt.Errorf("%q is not a placement action", r.Action)
+	}
+	q := r.Placement
+	if q.Revision < 0 {
+		return errors.New("a rule revision must be above zero")
+	}
+	switch r.Action {
+	case "preview", "activate":
+		if q.Proposed == nil {
+			return fmt.Errorf("%s needs a proposed rule", r.Action)
+		}
+		if (q.RuleID != "") != (q.Revision != 0) {
+			return errors.New("changing a saved rule needs the ruleId and its revision")
+		}
+	default: // move, pause, drain, detach: the saved rule, read at its revision.
+		if q.RuleID == "" || q.Revision == 0 {
+			return fmt.Errorf("%s needs the saved rule's id and revision", r.Action)
+		}
+		if q.Proposed != nil {
+			return errors.New("proposed is only valid for preview and activate")
+		}
+	}
+	if q.KeepTier != "" && r.Action != "drain" {
+		return errors.New("keepTier is only valid for drain")
+	}
+	if r.Action == "drain" && q.KeepTier != "primary" && q.KeepTier != "secondary" {
+		return errors.New("drain needs keepTier to be primary or secondary")
+	}
+	if q.Proposed != nil {
+		return validatePlacementRule(*q.Proposed)
+	}
+	return nil
+}
+
+// validatePlacementRule checks one proposed rule: direction and tiers, the
+// thresholds each tier asks its pool for, and that no two roots it names
+// (the client path or any branch) overlap or nest.
+func validatePlacementRule(p PlacementRule) error {
 	switch p.Direction {
 	case "off":
 	case "to_primary", "to_secondary":
@@ -80,8 +158,19 @@ func (r StorageOpRequest) validatePlacement() error {
 		return errors.New("recovery target must exceed primary reserve")
 	}
 	for _, tier := range []*PlacementTier{&p.Primary, p.Secondary} {
-		if tier != nil && (len(tier.Directories) == 0 || tier.ReserveBytes < 0) {
-			return errors.New("each tier needs directories and a nonnegative reserve")
+		if tier == nil {
+			continue
+		}
+		if len(tier.Directories) == 0 {
+			return errors.New("each tier needs at least one directory")
+		}
+		// A rule with two tiers leaves free space on both on purpose; a
+		// single fixed tier may state no floor at all.
+		if p.Secondary != nil && tier.ReserveBytes <= 0 {
+			return errors.New("each tier needs a reserve above zero")
+		}
+		if p.Secondary == nil && tier.ReserveBytes < 0 {
+			return errors.New("a tier reserve cannot be negative")
 		}
 	}
 	paths := p.Paths()

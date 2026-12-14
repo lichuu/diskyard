@@ -17,6 +17,11 @@ func (s *Store) CheckPlacement(ctx context.Context, req domain.StorageOpRequest)
 	if err := req.Validate(); err != nil {
 		return err
 	}
+	if req.Placement.Proposed == nil {
+		// move, pause, drain and detach work on the saved rule; its stored
+		// paths are checked when the store resolves it.
+		return nil
+	}
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return err
