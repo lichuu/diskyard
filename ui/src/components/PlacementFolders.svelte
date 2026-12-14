@@ -4,6 +4,7 @@
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
   import FolderPicker from './FolderPicker.svelte';
   import PlacementPreview from './PlacementPreview.svelte';
+  import StoragePlanModal from './StoragePlanModal.svelte';
   import {
     DIRECTION_CHOICES,
     buildRuleFormBody,
@@ -18,10 +19,12 @@
 
   type RuleRecord = components['schemas']['PlacementRuleRecord'];
   type SaveBody = components['schemas']['PlacementRuleSaveBody'];
+  type StoragePlan = components['schemas']['StoragePlan'];
+  type StorageOp = components['schemas']['StorageOperation'];
 
   // Saved folder placement rules. Drafts: saving one changes nothing on
-  // storage; activation is a separate step and not offered here. Viewers see
-  // the table read-only.
+  // storage; activating one is a planned, confirmed storage operation offered
+  // here. Viewers see the table read-only.
   let { readOnly = false }: { readOnly?: boolean } = $props();
 
   let rules = $state<RuleRecord[]>([]);
@@ -149,6 +152,107 @@
     previewRule = rec.rule;
     previewKey += 1;
   }
+
+  // Activation: the server builds the plan from the saved rule (the UI never
+  // sends a rule body), the dialog follows the operation, and the table
+  // reloads when the run ends so the recorded state shows.
+  let actPlan = $state<StoragePlan | null>(null);
+  let actPlanErr = $state('');
+  let actBusy = $state(false);
+  let actOp = $state<StorageOp | null>(null);
+  let actOpStopping = $state(false);
+  let activatingId = $state('');
+
+  async function activate(rec: RuleRecord) {
+    if (activatingId || actPlan) return;
+    activatingId = rec.id;
+    err = '';
+    try {
+      const res = await api.POST('/api/v1/storage/plan', {
+        body: {
+          kind: 'placement',
+          action: 'activate',
+          placement: { ruleId: rec.id, revision: rec.revision },
+        },
+      });
+      if (res.error) {
+        err = apiErr(res.error);
+        return;
+      }
+      actPlan = res.data ?? null;
+      actPlanErr = '';
+      actOp = null;
+    } finally {
+      activatingId = '';
+    }
+  }
+
+  async function executeActivation(confirmPhrase: string) {
+    if (!actPlan || actBusy) return;
+    actBusy = true;
+    actPlanErr = '';
+    try {
+      const res = await api.POST('/api/v1/storage/execute', {
+        body: { planId: actPlan.planId, confirmPhrase },
+      });
+      if (res.error) {
+        actPlanErr = apiErr(res.error);
+        return;
+      }
+      // The dialog stays open and follows the operation; it runs on the
+      // server whatever happens to this page.
+      actOp = res.data?.operation ?? null;
+      toast.ok(`Started: ${actPlan.summary}`);
+    } finally {
+      actBusy = false;
+    }
+  }
+
+  async function loadActivationOp() {
+    if (!actOp) return;
+    const res = await api.GET('/api/v1/storage/operations/{id}', {
+      params: { path: { id: actOp.id } },
+    });
+    if (res.data && actOp && res.data.id === actOp.id) {
+      const wasRunning = actOp.status === 'running';
+      actOp = res.data;
+      if (wasRunning && res.data.status !== 'running') {
+        // The run ended and may have recorded the rule active.
+        await load();
+      }
+    }
+  }
+
+  $effect(() => {
+    if (actOp?.status !== 'running') return;
+    const timer = setInterval(() => void loadActivationOp(), 2000);
+    return () => clearInterval(timer);
+  });
+
+  async function stopActivationOp() {
+    if (!actOp || actOpStopping) return;
+    actOpStopping = true;
+    try {
+      const res = await api.POST('/api/v1/storage/operations/{id}/stop', {
+        params: { path: { id: actOp.id } },
+      });
+      if (res.error) toast.err(apiErr(res.error));
+      else {
+        actOp = res.data;
+        await load();
+      }
+    } finally {
+      actOpStopping = false;
+    }
+  }
+
+  function closeActivation() {
+    if (!actBusy) {
+      actPlan = null;
+      actOp = null;
+      actPlanErr = '';
+    }
+  }
 </script>
 
 <div class="stack">
@@ -158,7 +262,7 @@
         <h2 style="margin: 0 0 2px;">Folder rules</h2>
         <div class="muted">
           One saved policy per folder: where its files live and which way finished files may move.
-          A saved rule is a draft — it changes nothing until it is applied.
+          A saved rule is a draft — it changes nothing until it is activated.
         </div>
       </div>
       {#if !readOnly}
@@ -204,8 +308,11 @@
               {#if !readOnly}
                 <td class="actions">
                   <div class="row">
-                    <!-- Only a draft can be edited or deleted; the server refuses the rest. -->
+                    <!-- Only a draft can be activated, edited or deleted; the server refuses the rest. -->
                     {#if rec.state === 'draft'}
+                      <button class="btn sm" type="button" disabled={activatingId === rec.id} onclick={() => activate(rec)}>
+                        {activatingId === rec.id ? 'Planning…' : 'Activate'}
+                      </button>
                       <button class="btn sm" type="button" onclick={() => openForm(rec)}>Edit</button>
                     {/if}
                     <button class="btn sm" type="button" onclick={() => showPreview(rec)}>Preview</button>
@@ -356,6 +463,17 @@
       </div>
     </form>
   {/if}
+
+  <StoragePlanModal
+    plan={actPlan}
+    busy={actBusy}
+    error={actPlanErr}
+    onExecute={executeActivation}
+    operation={actOp}
+    onStop={stopActivationOp}
+    stopping={actOpStopping}
+    onClose={closeActivation}
+  />
 </div>
 
 <style>

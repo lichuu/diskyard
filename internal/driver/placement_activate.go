@@ -137,6 +137,7 @@ func (b *planBuilder) activatePlacement() error {
 		return err
 	}
 	approved := make([]domain.ApprovedAssignment, 0, len(branches))
+	tiers := make([]string, 0, len(branches))
 	for _, br := range branches {
 		obs, err := env.observePlacementDir(br.Dir)
 		if err != nil {
@@ -146,12 +147,20 @@ func (b *planBuilder) activatePlacement() error {
 		if err != nil {
 			return err
 		}
-		for _, prev := range approved {
-			if a.DirDevice == prev.DirDevice {
-				return fmt.Errorf("the %s branch %s is the same storage as %s: each tier needs storage of its own", br.Tier, br.Dir, prev.DirPath)
+		for i, prev := range approved {
+			// One tier is one ordered list of directories on one logical pool:
+			// branches of the same tier may sit on the same storage. Two tiers
+			// may not: the rule would move files between two folders on one
+			// filesystem, which is not placement.
+			if tiers[i] == br.Tier {
+				continue
+			}
+			if samePlacementStorage(a, prev) {
+				return fmt.Errorf("the %s branch %s is the same storage as the %s branch %s: each tier needs storage of its own", br.Tier, br.Dir, tiers[i], prev.DirPath)
 			}
 		}
 		approved = append(approved, a)
+		tiers = append(tiers, br.Tier)
 	}
 	view, err := placementViewFor(rule, q.RuleID, env.placementMergerFSVersion(), env.placementMountTable())
 	if err != nil {
@@ -197,6 +206,22 @@ func (b *planBuilder) activatePlacement() error {
 	b.plan.ConfirmPhrase = "activate " + view.ClientPath
 	b.plan.ApprovedAssignments = approved
 	return nil
+}
+
+// samePlacementStorage says whether two approved branches sit on one
+// filesystem or pool: the same device number, or the filesystem's own UUID,
+// or the pool's own id. Btrfs subvolumes and ZFS datasets of one filesystem
+// or pool are separate devices, so the device number alone misses them; the
+// ids the storage names itself are what settles it. A branch the machine
+// could not fully name carries no id, and only the device number can match.
+func samePlacementStorage(a, b domain.ApprovedAssignment) bool {
+	if a.DirDevice == b.DirDevice {
+		return true
+	}
+	if a.FSUUID != "" && strings.EqualFold(a.FSUUID, b.FSUUID) {
+		return true
+	}
+	return a.PoolID != "" && strings.EqualFold(a.PoolID, b.PoolID)
 }
 
 // placementApproveBranch confirms one branch directory is storage in its own

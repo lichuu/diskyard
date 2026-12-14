@@ -420,6 +420,9 @@ func (s *Server) baseTools() []toolDef {
 				if err := json.Unmarshal(args, &req); err != nil {
 					return nil, err
 				}
+				if req.Kind == "placement" && req.Action == "activate" {
+					return nil, fmt.Errorf("activation of a saved rule goes through activate_placement_rule, which plans the saved rule the server loads; this tool takes a caller-supplied rule body")
+				}
 				if err := s.Store.CheckPlacement(ctx, req); err != nil {
 					return nil, err
 				}

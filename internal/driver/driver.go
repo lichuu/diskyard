@@ -57,6 +57,10 @@ type Host interface {
 	// StopStorageOperation stops a running operation (and what its step set
 	// going, such as a scrub) and returns it as it ended.
 	StopStorageOperation(ctx context.Context, id string) (domain.StorageOperation, error)
+	// PlacementMountTable returns the machine's mount table, the text of
+	// /proc/mounts: what the placement findings compare saved rules against.
+	// The demo machine answers with what its pools mount.
+	PlacementMountTable(ctx context.Context) (string, error)
 
 	// Phase 2: Snapshots (ZFS & Btrfs)
 	ListSnapshots(ctx context.Context, shareName, sharePath string) ([]domain.Snapshot, error)
@@ -76,6 +80,12 @@ type Host interface {
 	// there: it exists, holds something, and the filesystem it should be on
 	// is mounted. It changes nothing.
 	InspectSource(ctx context.Context, path string) (domain.SourceState, error)
+	// PlacementPoolID names the stable pool a placement directory sits on:
+	// the pool's own id for a pooled filesystem (Btrfs, ZFS, md, LVM), the
+	// filesystem's UUID for a single disk, and "" when the machine cannot
+	// place the directory. It changes nothing; folder placement budgets are
+	// folded per pool from these answers.
+	PlacementPoolID(ctx context.Context, dirPath string) (string, error)
 	// TestCloudRemote runs a cheap real call (rclone lsd) against a saved
 	// remote and returns rclone's error when it fails.
 	TestCloudRemote(ctx context.Context, name string) (string, error)

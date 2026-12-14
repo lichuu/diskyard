@@ -147,7 +147,9 @@ export type JobSpecResult =
 
 export function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  // The divisor is 1024, so the units are the binary ones: calling them KB
+  // or GB overstates what a disk-sized number means by ~8% per step.
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
   let i = 0;
   let n = bytes;
   while (n >= 1024 && i < units.length - 1) {

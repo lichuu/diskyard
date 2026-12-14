@@ -321,6 +321,141 @@ func TestPlacementBudgetsRoundTrip(t *testing.T) {
 	}
 }
 
+// Activation writes the pool budgets it decided in the same transaction that
+// moves the rule to active: a refused activation writes neither, and a second
+// activation on the same pool replaces the budget at the next revision.
+func TestPlacementActivateWritesBudgetsAtomically(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "activate-budgets.db")
+
+	rule, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/media"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	budgets := []store.PlacementBudget{
+		{PoolID: "pool-ssd", ReserveBytes: 16 << 20, RecoveryTargetBytes: 32 << 20},
+		{PoolID: "pool-array", ReserveBytes: 8 << 20},
+	}
+	activated, err := st.ActivatePlacementRuleWithBudgets(ctx, rule.ID, rule.Revision, activationAssignments(rule.Rule), budgets)
+	if err != nil {
+		t.Fatalf("activate with budgets: %v", err)
+	}
+	if activated.State != store.PlacementStateActive || activated.Revision != 2 {
+		t.Fatalf("activate returned %+v", activated)
+	}
+	for _, want := range budgets {
+		got, err := st.GetPlacementBudget(ctx, want.PoolID)
+		if err != nil {
+			t.Fatalf("budget %s not written with the activation: %v", want.PoolID, err)
+		}
+		if got.ReserveBytes != want.ReserveBytes || got.RecoveryTargetBytes != want.RecoveryTargetBytes || got.Revision != 1 {
+			t.Fatalf("budget %s: %+v", want.PoolID, got)
+		}
+	}
+
+	// A refused activation writes neither the rule nor any budget, not even
+	// the valid ones beside the invalid.
+	other, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/photos"))
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+	bad := []store.PlacementBudget{
+		{PoolID: "pool-fresh", ReserveBytes: 4 << 20},
+		{PoolID: "pool-broken", ReserveBytes: -1},
+	}
+	if _, err := st.ActivatePlacementRuleWithBudgets(ctx, other.ID, other.Revision, activationAssignments(other.Rule), bad); err == nil {
+		t.Fatal("activation with an invalid budget was accepted")
+	}
+	for _, pool := range []string{"pool-broken", "pool-fresh"} {
+		if _, err := st.GetPlacementBudget(ctx, pool); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("refused activation wrote budget %s: %v", pool, err)
+		}
+	}
+	if got, err := st.GetPlacementRule(ctx, other.ID); err != nil || got.State != store.PlacementStateDraft {
+		t.Fatalf("refused activation changed the rule: %+v %v", got, err)
+	}
+
+	// A second activation on the same pool replaces the budget at the next
+	// revision; a pool it does not name keeps its budget.
+	third, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/videos"))
+	if err != nil {
+		t.Fatalf("create third: %v", err)
+	}
+	if _, err := st.ActivatePlacementRuleWithBudgets(ctx, third.ID, third.Revision, activationAssignments(third.Rule),
+		[]store.PlacementBudget{{PoolID: "pool-ssd", ReserveBytes: 64 << 20}}); err != nil {
+		t.Fatalf("second activation: %v", err)
+	}
+	got, err := st.GetPlacementBudget(ctx, "pool-ssd")
+	if err != nil || got.Revision != 2 || got.ReserveBytes != 64<<20 {
+		t.Fatalf("budget after the second activation: %+v %v", got, err)
+	}
+	if kept, err := st.GetPlacementBudget(ctx, "pool-array"); err != nil || kept.Revision != 1 || kept.ReserveBytes != 8<<20 {
+		t.Fatalf("untouched budget changed: %+v %v", kept, err)
+	}
+}
+
+// Deleting a rule removes the budgets of the pools no saved rule asks for any
+// more, in the same transaction as the rule; a stale delete frees nothing.
+func TestPlacementDeleteFreesPoolBudgets(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openPlacementStore(t, "delete-budgets.db")
+	for _, b := range []store.PlacementBudget{
+		{PoolID: "pool-ssd", ReserveBytes: 16 << 20},
+		{PoolID: "pool-array", ReserveBytes: 8 << 20},
+		{PoolID: "pool-videos", ReserveBytes: 4 << 20},
+	} {
+		if _, err := st.UpsertPlacementBudget(ctx, b); err != nil {
+			t.Fatalf("seed budget: %v", err)
+		}
+	}
+
+	one, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/one"))
+	if err != nil {
+		t.Fatalf("create one: %v", err)
+	}
+	// Deleting one frees pool-ssd: the rule and that budget go together, and
+	// only that budget.
+	if err := st.DeletePlacementRule(ctx, one.ID, one.Revision, "pool-ssd"); err != nil {
+		t.Fatalf("delete one: %v", err)
+	}
+	if _, err := st.GetPlacementRule(ctx, one.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rule survived delete: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-ssd"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("freed pool kept its budget: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-array"); err != nil {
+		t.Fatalf("unrelated budget removed: %v", err)
+	}
+
+	// A stale delete frees nothing, in the transaction it never commits.
+	third, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/three"))
+	if err != nil {
+		t.Fatalf("create third: %v", err)
+	}
+	if err := st.DeletePlacementRule(ctx, third.ID, third.Revision+5, "pool-videos"); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("stale delete: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-videos"); err != nil {
+		t.Fatalf("stale delete freed a budget: %v", err)
+	}
+	if got, err := st.GetPlacementRule(ctx, third.ID); err != nil || got.Revision != 1 {
+		t.Fatalf("stale delete changed the rule: %+v %v", got, err)
+	}
+
+	// A delete with no freed pools leaves every budget alone.
+	two, err := st.CreatePlacementDraft(ctx, placementFixture("/srv/two"))
+	if err != nil {
+		t.Fatalf("create two: %v", err)
+	}
+	if err := st.DeletePlacementRule(ctx, two.ID, two.Revision); err != nil {
+		t.Fatalf("delete two: %v", err)
+	}
+	if _, err := st.GetPlacementBudget(ctx, "pool-videos"); err != nil {
+		t.Fatalf("plain delete removed a budget: %v", err)
+	}
+}
+
 func TestPlacementBundleRoundTripRestoresDraftRules(t *testing.T) {
 	ctx := context.Background()
 	src, _ := openPlacementStore(t, "bundle-src.db")
