@@ -328,10 +328,15 @@ func (m *MockHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest)
 		if err := req.Validate(); err != nil {
 			return domain.StoragePlan{}, err
 		}
-		if req.Action != "preview" {
+		switch req.Action {
+		case "preview":
+			return previewPlan(&domain.PlacementPreview{NextWrite: "blocked", Blockers: []domain.PlacementFinding{{Code: "demo_no_filesystem", Count: 1, Examples: []string{}}}}), nil
+		case "activate":
+			// The demo machine plans an activation for real, like every other
+			// plan; only its verification step says it cannot check the view.
+		default:
 			return domain.StoragePlan{}, fmt.Errorf("%s is not available yet", req.Action)
 		}
-		return previewPlan(&domain.PlacementPreview{NextWrite: "blocked", Blockers: []domain.PlacementFinding{{Code: "demo_no_filesystem", Count: 1, Examples: []string{}}}}), nil
 	}
 	m.mu.Lock()
 	env := m.storageEnv()

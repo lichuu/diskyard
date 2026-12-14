@@ -447,6 +447,10 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 		return writeAtomic(step.File, raw, 0o644)
 	case "branches":
 		return unix.Setxattr(filepath.Join(step.File, mergerfsControlFile), mergerfsBranchesAttr, []byte(step.Text), 0)
+	case "rmdir":
+		return removeEmptyDir(step.File)
+	case "verifyview":
+		return verifyPlacementView(step)
 	case "await":
 		return awaitStorage(ctx, step, logOut)
 	case "result":
