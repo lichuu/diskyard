@@ -15,7 +15,7 @@ for (const width of [390, 1366]) {
     await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
     await expect(page.locator('main h1')).toContainText('Storage');
 
-    const tank = page.locator('table.cards tr', { hasText: 'tank' }).first();
+    const tank = page.locator('li[data-pool="tank"]');
     await tank.getByRole('button', { name: 'Scrub', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: 'Go ahead' }).click();
@@ -27,13 +27,19 @@ for (const width of [390, 1366]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
     await page.getByRole('button', { name: 'Close', exact: true }).click();
-    const ops = page.locator('.card', { hasText: 'Storage operations' });
+    const ops = page.locator('.card', { hasText: 'Storage tasks' });
+    // The running task comes first: its Stop button, its log behind a reveal.
+    const running = ops.locator('.op-row').first();
+    await expect(running.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+    await expect(running.locator('pre')).toBeHidden();
+    await running.getByText('Show the log').click();
+    await expect(running.locator('pre')).toBeVisible();
     await expect(ops).toContainText('Running');
     await expect(tank).toContainText(/Scrub: .*% done/);
     await page.screenshot({ path: `../.dev/browser-results/storage-op-page-${width}.png`, fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
-    await ops.getByRole('button', { name: 'Stop', exact: true }).click();
+    await running.getByRole('button', { name: 'Stop', exact: true }).click();
     await expect(ops).toContainText('Stopped');
     await expect(tank).not.toContainText(/Scrub: .*% done/);
     expect(errors).toEqual([]);
@@ -63,9 +69,15 @@ for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
-    const row = page.locator('table.cards tr', { hasText: 'snapraid' }).first();
-    await row.getByRole('button', { name: 'Replace', exact: true }).click();
-    const preview = page.getByRole('button', { name: 'Preview Plan', exact: true });
+    const card = page.locator('li[data-pool="snapraid"]');
+    await expect(card).toContainText('Needs a look');
+    // A degraded array's one main button is Replace disk.
+    const main = card.locator('.card-acts > .btn.primary');
+    await expect(main).toHaveText('Replace disk');
+    await main.click();
+    const form = page.locator('form', { hasText: 'Replace a disk in snapraid' });
+    await expect(form).toBeVisible();
+    const preview = form.getByRole('button', { name: 'Continue', exact: true });
     await expect(preview).toBeDisabled();
     const devices = ['/dev/sdd', '/dev/sdc'].slice(0, failed.length);
     for (const [i, name] of failed.entries()) {
