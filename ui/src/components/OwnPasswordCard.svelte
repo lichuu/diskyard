@@ -20,6 +20,7 @@
   let newPassword = $state('');
   let confirmPassword = $state('');
   let saving = $state(false);
+  let open = $state(false);
   let err = $state('');
   let msg = $state('');
 
@@ -58,90 +59,67 @@
     currentPassword = '';
     newPassword = '';
     confirmPassword = '';
-    msg = 'Your password was updated. Other sessions and connected assistants have been signed out.';
+    open = false;
+    msg = 'Your password was updated. Your other devices and approved assistants were signed out.';
     toast.ok('Password updated.');
     await onPasswordChanged?.();
   }
+
+  function close() {
+    currentPassword = '';
+    newPassword = '';
+    confirmPassword = '';
+    err = '';
+    open = false;
+  }
 </script>
 
-<div class="card stack">
-  <div class="between">
+<section class="card stack" aria-labelledby="own-password">
+  <div class="card-top">
     <div>
-      <h2 style="margin: 0 0 2px;">My Password</h2>
-      <p class="muted" style="margin: 0; font-size: 12.5px;">
-        {#if session?.actor}
-          Signed in as <strong>{session.actor}</strong>
-          {#if session.role}
-            <span class="badge" style="margin-left: 4px;">{session.role}</span>
-          {/if}
-        {:else}
-          Manage your sign-in password.
-        {/if}
-      </p>
+      <h2 id="own-password">Your password</h2>
+      {#if session?.actor}<p class="lede">Signed in as <strong>{session.actor}</strong></p>{/if}
     </div>
-    {#if session?.authMethod}
-      <span class="badge">{session.authMethod === 'password' ? 'Local password' : session.authMethod}</span>
-    {/if}
+    {#if session?.role}<span class="badge">{session.role === 'admin' ? 'Admin' : session.role === 'viewer' ? 'Viewer' : session.role}</span>{/if}
   </div>
 
   {#if !passwordEligible}
-    <div class="notice" style="margin: 0; font-size: 12.5px;">
-      This session signed in via {session?.oidcName || 'single sign-on'}, so there is no local password to change here.
-      Manage your password in your identity provider.
-    </div>
+    <p class="muted small flat">You signed in with {session?.oidcName || 'single sign-on'}. Change your password there.</p>
   {:else}
-    {#if err}<div class="notice bad" style="margin: 0;">{err}</div>{/if}
-    {#if msg}<div class="notice ok" style="margin: 0;">{msg}</div>{/if}
-
-    <form class="stack" style="gap: 12px;" onsubmit={submit}>
-      <div class="grid-2">
-        <label class="field">
-          Current Password
-          <input
-            type="password"
-            bind:value={currentPassword}
-            minlength="1"
-            maxlength="256"
-            autocomplete="current-password"
-            required
-            disabled={saving}
-          />
-        </label>
-        <div class="field" style="justify-content: center;">
-          <span class="muted" style="font-size: 12px;">
-            Changing your password keeps this browser signed in, signs out your other sessions, and disconnects assistants you approved.
-          </span>
+    {#if msg}<div class="notice ok flat">{msg}</div>{/if}
+    {#if !open}
+      <div class="card-acts">
+        <button class="btn primary" type="button" onclick={() => { open = true; msg = ''; }}>Change password</button>
+      </div>
+    {:else}
+      <form class="stack" onsubmit={submit}>
+        {#if err}<div class="notice bad flat">{err}</div>{/if}
+        <div class="grid-3">
+          <label class="field">
+            Current password
+            <input type="password" bind:value={currentPassword} minlength="1" maxlength="256" autocomplete="current-password" required disabled={saving} />
+          </label>
+          <label class="field">
+            <span>New password <span class="muted small">8 or more characters</span></span>
+            <input type="password" bind:value={newPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={saving} />
+          </label>
+          <label class="field">
+            Confirm new password
+            <input type="password" bind:value={confirmPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={saving} />
+          </label>
         </div>
-        <label class="field">
-          New Password (8+ characters)
-          <input
-            type="password"
-            bind:value={newPassword}
-            minlength="8"
-            maxlength="256"
-            autocomplete="new-password"
-            required
-            disabled={saving}
-          />
-        </label>
-        <label class="field">
-          Confirm New Password
-          <input
-            type="password"
-            bind:value={confirmPassword}
-            minlength="8"
-            maxlength="256"
-            autocomplete="new-password"
-            required
-            disabled={saving}
-          />
-        </label>
-      </div>
-      <div>
-        <button class="btn primary" type="submit" disabled={saving}>
-          {saving ? 'Updating Password…' : 'Change My Password'}
-        </button>
-      </div>
-    </form>
+        <p class="muted small flat">Your other devices and the assistants you approved will be signed out.</p>
+        <div class="card-acts">
+          <button class="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save password'}</button>
+          <button class="btn" type="button" onclick={close} disabled={saving}>Cancel</button>
+        </div>
+      </form>
+    {/if}
   {/if}
-</div>
+</section>
+
+<style>
+  h2 { margin: 0; font-size: 16px; }
+  .flat { margin: 0; }
+  .grid-3 { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+</style>

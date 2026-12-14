@@ -7,6 +7,8 @@
     type OAuthGrant,
   } from '../lib/accounts';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import { scopeWords } from '../lib/system';
+  import MoreMenu from './MoreMenu.svelte';
 
   let {
     apps = [],
@@ -23,9 +25,9 @@
   async function revokeApp(grant: OAuthGrant) {
     const display = oauthGrantDisplayName(grant);
     const ok = await confirmAction({
-      title: `Disconnect "${display.title}"?`,
-      message: `Access and refresh tokens for "${display.title}" (approved by ${grant.approvedBy}) will stop working immediately.`,
-      confirmLabel: 'Disconnect App',
+      title: `Revoke "${display.title}"?`,
+      message: `"${display.title}" (approved by ${grant.approvedBy}) loses access at once.`,
+      confirmLabel: 'Revoke',
       danger: true,
     });
     if (!ok) return;
@@ -39,81 +41,51 @@
       toast.err(apiErr(res.error));
       return;
     }
-    toast.ok(`Disconnected "${display.title}".`);
+    toast.ok(`Revoked "${display.title}".`);
     await onChanged?.();
   }
+
+  const PILL = { ok: { cls: 'on', label: 'Active' }, warn: { cls: '', label: 'Idle' }, bad: { cls: 'broken', label: 'Expired' } } as const;
 </script>
 
-<div class="card stack">
-  <div class="between">
-    <div>
-      <h2 style="margin: 0 0 2px;">Connected OAuth Apps ({apps.length})</h2>
-      <p class="muted" style="margin: 0; font-size: 12.5px;">
-        Assistants and MCP clients authorized via OAuth. Tokens are never displayed.
-      </p>
+<div class="stack">
+  <h2>Connected apps</h2>
+  {#if loading && apps.length === 0}
+    <p class="muted flat">Loading…</p>
+  {:else if apps.length === 0}
+    <div class="card empty">
+      <strong>No apps connected</strong>
+      <span class="muted">Apps you approve from an AI assistant show up here.</span>
     </div>
-    {#if loading}<span class="muted" style="font-size: 12px;">Loading…</span>{/if}
-  </div>
-
-  {#if !loading && apps.length === 0}
-    <p class="muted" style="margin: 0;">No assistants or apps are currently connected through OAuth.</p>
   {:else}
-    <div class="table-wrap">
-      <table class="cards">
-        <thead>
-          <tr>
-            <th>App</th>
-            <th>Approved By</th>
-            <th>Scopes</th>
-            <th>Status</th>
-            <th>Last Used</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each apps as grant (grant.id)}
-            {@const display = oauthGrantDisplayName(grant)}
-            {@const status = oauthGrantStatus(grant)}
-            {@const scopes = grant.scopes ?? []}
-            <tr>
-              <td>
-                <strong>{display.title}</strong>
-                {#if display.subtitle}
-                  <div class="muted" style="font-size: 12px;"><code>{display.subtitle}</code></div>
-                {/if}
-              </td>
-              <td data-label="Approved by">{grant.approvedBy}</td>
-              <td data-label="Scopes" class="long">
-                {#if scopes.length === 0}
-                  <span class="muted">—</span>
-                {:else}
-                  <span class="row" style="gap: 4px;">
-                    {#each scopes as scope}
-                      <span class="badge">{scope}</span>
-                    {/each}
-                  </span>
-                {/if}
-              </td>
-              <td data-label="Status">
-                <span class="badge {status.tone}">{status.label}</span>
-              </td>
-              <td data-label="Last used" class="muted" style="font-size: 12px;">
-                {grant.lastUsedAt ? formatShortTimestamp(grant.lastUsedAt) : `Connected ${formatShortTimestamp(grant.createdAt)}`}
-              </td>
-              <td class="actions">
-                <button
-                  type="button"
-                  class="btn danger sm"
-                  disabled={revokingId === grant.id}
-                  onclick={() => revokeApp(grant)}
-                >
-                  {revokingId === grant.id ? 'Disconnecting…' : 'Revoke'}
-                </button>
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
+    <ul class="cards-grid">
+      {#each apps as grant (grant.id)}
+        {@const display = oauthGrantDisplayName(grant)}
+        {@const pill = PILL[oauthGrantStatus(grant).tone]}
+        <li class="card">
+          <div class="card-top">
+            <span class="card-title">{display.title}</span>
+            <span class="badge state {pill.cls}">{pill.label}</span>
+          </div>
+          <span>{scopeWords(grant.scopes)}</span>
+          <span class="muted small">
+            Approved by {grant.approvedBy} · {grant.lastUsedAt ? `used ${formatShortTimestamp(grant.lastUsedAt)}` : `connected ${formatShortTimestamp(grant.createdAt)}`}
+            {#if display.subtitle}<br /><span class="path">{display.subtitle}</span>{/if}
+          </span>
+          <div class="card-acts">
+            <MoreMenu
+              actions={[{ id: 'revoke', label: 'Revoke', hint: 'Stops this app working now', danger: true }]}
+              disabled={revokingId === grant.id}
+              onPick={() => revokeApp(grant)}
+            />
+          </div>
+        </li>
+      {/each}
+    </ul>
   {/if}
 </div>
+
+<style>
+  h2 { margin: 0; font-size: 16px; }
+  .flat { margin: 0; }
+</style>

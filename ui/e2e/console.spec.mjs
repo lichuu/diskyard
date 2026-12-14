@@ -43,14 +43,16 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await signIn(page);
   const viewer = { name: 'audit_user', password: 'local-test-only', role: 'viewer' };
   await visit(page, 'System');
-  await page.getByRole('button', { name: 'Access', exact: true }).click();
-  const form = page.locator('form').filter({ hasText: 'New Local Account' });
-  await form.getByLabel('Account Name').fill(viewer.name);
-  await expect(form.getByRole('combobox')).toHaveValue(viewer.role);
+  await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+  await page.getByRole('button', { name: 'New account', exact: true }).click();
+  const form = page.locator('form').filter({ hasText: 'Create account' });
+  await form.getByLabel('Name', { exact: true }).fill(viewer.name);
+  await expect(form.getByRole('radio', { name: /^Look/ })).toBeChecked();
+  await expect(form.getByRole('radio', { name: /^Look/ })).toHaveValue(viewer.role);
   await form.getByLabel(/^Password/).fill(viewer.password);
-  await form.getByLabel('Confirm Password').fill(viewer.password);
-  await form.getByRole('button', { name: 'Create Account' }).click();
-  await expect(page.getByRole('row').filter({ hasText: viewer.name })).toBeVisible();
+  await form.getByLabel('Confirm password').fill(viewer.password);
+  await form.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: viewer.name })).toContainText('Viewer');
   await visit(page, 'Shares');
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByLabel('Account Name').fill(viewer.name);
@@ -63,13 +65,15 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await expect(palette).not.toContainText('New Share');
   await page.keyboard.press('Escape');
   await visit(page, 'System');
-  await expect(page.getByRole('heading', { name: 'My Password' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Create Account|API Keys/ })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Your password' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /New account|API keys|Make admin|Set password/, includeHidden: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Connected apps' })).toHaveCount(0);
   const replacement = 'updated-local-password';
-  await page.getByLabel('Current Password').fill(viewer.password);
-  await page.getByLabel(/^New Password/).fill(replacement);
-  await page.getByLabel('Confirm New Password').fill(replacement);
-  await page.getByRole('button', { name: 'Change My Password' }).click();
+  await page.getByRole('button', { name: 'Change password', exact: true }).click();
+  await page.getByLabel('Current password').fill(viewer.password);
+  await page.getByLabel(/^New password/).fill(replacement);
+  await page.getByLabel('Confirm new password').fill(replacement);
+  await page.getByRole('button', { name: 'Save password' }).click();
   await expect(page.getByText(/Your password was updated/)).toBeVisible();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByLabel('Account Name').fill(viewer.name);
@@ -81,6 +85,13 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
 });
 
 const hash = page => page.evaluate(() => window.location.hash);
+
+// A card's main button is on the card; the rest are in its closed More menu.
+async function act(card, name) {
+  const b = card.getByRole('button', { name, exact: true });
+  if (!(await b.isVisible())) await card.locator('summary').click();
+  await b.click();
+}
 
 async function noOverflow(page, width, what) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth), what).toBeLessThanOrEqual(width);
@@ -275,13 +286,127 @@ for (const width of [375, 1440]) {
   });
 }
 
+for (const width of [390, 1366]) {
+  test(`system pages are cards with one main action at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await signIn(page);
+    const dialog = page.getByRole('alertdialog');
+    const card = name => page.locator('li.card').filter({ has: page.locator('.card-title', { hasText: name }) });
+
+    // Settings: the rare fields wait behind reveals.
+    await page.goto('/#/system/config');
+    await expect(page.getByRole('button', { name: 'Settings', exact: true })).toHaveClass(/active/);
+    await expect(page.getByLabel('Server address for shares')).toBeVisible();
+    await expect(page.getByLabel('Samba settings file')).toBeHidden();
+    await page.getByText('Advanced', { exact: true }).click();
+    await expect(page.getByLabel('Samba settings file')).toBeVisible();
+    await expect(page.getByLabel('Issuer URL')).toHaveCount(0);
+    await page.getByText('Single sign-on: off', { exact: true }).click();
+    await page.getByLabel(/Sign in with another account/).check();
+    await expect(page.getByLabel('Issuer URL')).toBeVisible();
+    await expect(page.getByLabel('Admins: groups')).toBeVisible();
+    await expect(page.getByText('Not saved', { exact: true })).toBeVisible();
+    await noOverflow(page, width, 'settings');
+    await expect(page.getByRole('button', { name: 'Download backup' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Restore', exact: true })).toBeHidden();
+    await page.getByRole('button', { name: 'Accounts', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Discard Changes' }).click();
+
+    // Accounts: a card per person, "Set password" up front, the rest in More.
+    expect(await hash(page)).toBe('#/system/access');
+    const name = `fam${width}`;
+    await page.getByRole('button', { name: 'New account', exact: true }).click();
+    const form = page.locator('form').filter({ hasText: 'Create account' });
+    await form.getByLabel('Name', { exact: true }).fill(name);
+    await form.getByText('Change everything').click();
+    await form.getByLabel(/^Password/).fill('family-password');
+    await form.getByLabel('Confirm password').fill('family-password');
+    await form.getByRole('button', { name: 'Create account' }).click();
+    const person = card(name);
+    await expect(person).toContainText('Admin');
+    await expect(person.getByRole('button', { name: 'Make viewer', includeHidden: true })).toBeHidden();
+    await act(person, 'Make viewer');
+    await dialog.getByRole('button', { name: 'Make viewer' }).click();
+    await expect(person).toContainText('Viewer');
+    await person.getByRole('button', { name: 'Set password', exact: true }).click();
+    await person.getByLabel(/^New password/).fill('family-password-2');
+    await person.getByLabel('Confirm new password').fill('family-password-2');
+    await noOverflow(page, width, 'set password');
+    await person.getByRole('button', { name: 'Save password' }).click();
+    await dialog.getByRole('button', { name: 'Set password' }).click();
+    await expect(page.locator('.toast').last()).toContainText(`New password set for "${name}"`);
+    await expect(person.getByRole('button', { name: 'Set password', exact: true })).toBeVisible();
+    await noOverflow(page, width, 'accounts');
+    await act(person, 'Delete');
+    await dialog.getByRole('button', { name: 'Delete account' }).click();
+    await expect(person).toHaveCount(0);
+
+    // API keys: what each can do in plain words, Revoke in More.
+    await page.getByRole('button', { name: 'API keys', exact: true }).click();
+    await expect(page.getByRole('link', { name: 'API reference' })).toHaveAttribute('href', '/api/docs');
+    await page.getByRole('button', { name: 'New API key', exact: true }).click();
+    await page.getByLabel('Name', { exact: true }).fill(`script${width}`);
+    await expect(page.getByRole('radio', { name: /^Read everything/ })).toBeChecked();
+    await page.getByRole('radio', { name: /^Change everything/ }).check();
+    const minted = page.waitForRequest(r => r.url().endsWith('/api/v1/keys') && r.method() === 'POST');
+    await page.getByRole('button', { name: 'Create key' }).click();
+    expect((await minted).postDataJSON()).toEqual({ name: `script${width}`, scopes: ['admin'] });
+    await expect(page.getByText('It is shown only once')).toBeVisible();
+    const key = card(`script${width}`);
+    await expect(key).toContainText('Can change everything');
+    await expect(key.getByRole('button', { name: 'Revoke', includeHidden: true })).toBeHidden();
+    await noOverflow(page, width, 'keys');
+    await act(key, 'Revoke');
+    await dialog.getByRole('button', { name: 'Revoke' }).click();
+    await expect(key).toHaveCount(0);
+
+    // Alerts: this device and each destination, "Send a test" up front.
+    await page.getByRole('button', { name: /^Alerts/ }).click();
+    await expect(card('This device')).toBeVisible();
+    await page.getByRole('button', { name: 'Add destination' }).click();
+    await page.getByLabel('Name', { exact: true }).fill(`hook${width}`);
+    await page.getByRole('radio', { name: 'Webhook' }).check();
+    await page.getByLabel('Address', { exact: true }).fill('http://127.0.0.1:9/hook');
+    await noOverflow(page, width, 'destination form');
+    await page.getByRole('button', { name: 'Save destination' }).click();
+    const dest = card(`hook${width}`);
+    await expect(dest).toContainText('Webhook');
+    await expect(dest).toContainText('Not used yet');
+    const tested = page.waitForRequest(r => /\/api\/v1\/alerts\/routes\/[^/]+\/test$/.test(r.url()) && r.method() === 'POST');
+    await dest.getByRole('button', { name: 'Send a test' }).click();
+    await tested;
+    await act(dest, 'Edit');
+    await expect(page.getByRole('heading', { name: `Edit hook${width}` })).toBeVisible();
+    // The saved address is secret: it stays on the server unless a new one is typed.
+    await expect(page.getByLabel('Address', { exact: true })).toHaveValue('');
+    await expect(page.getByLabel('Address', { exact: true })).toHaveAttribute('placeholder', 'Saved, leave blank to keep');
+    await page.getByLabel('Name', { exact: true }).fill(`renamed${width}`);
+    const saved = page.waitForRequest(r => r.url().endsWith('/api/v1/alerts/routes') && r.method() === 'POST');
+    await page.getByRole('button', { name: 'Save destination' }).click();
+    const body = (await saved).postDataJSON();
+    expect(body.route.id).not.toBe('');
+    expect(body.route).toMatchObject({ name: `renamed${width}`, kind: 'webhook', enabled: true, minLevel: 'warning' });
+    const renamed = card(`renamed${width}`);
+    await expect(renamed).toContainText('http://127.0.0.1:9/…');
+    await expect(dest).toHaveCount(0);
+    await noOverflow(page, width, 'alerts');
+    await act(renamed, 'Delete');
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect(renamed).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'History', exact: true }).click();
+    await expect(page.getByRole('cell', { name: 'alert.route.update' }).first()).toBeVisible();
+    await noOverflow(page, width, 'history');
+  });
+}
+
 test('a viewer sees drift without the fix and lands on an allowed tab', async ({ page }) => {
   await signIn(page);
   const viewer = { name: 'route_viewer', password: 'route-viewer-pass', role: 'viewer' };
   const made = await page.request.post('/api/v1/accounts', { data: viewer });
   expect(made.ok()).toBe(true);
   await page.goto('/#/system/keys');
-  await expect(page.getByRole('button', { name: /^API Keys/ })).toHaveClass(/active/);
+  await expect(page.getByRole('button', { name: /^API keys/ })).toHaveClass(/active/);
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
   expect(await hash(page)).toBe('');
@@ -297,9 +422,9 @@ test('a viewer sees drift without the fix and lands on an allowed tab', async ({
   await page.getByLabel('Account Name').fill(viewer.name);
   await page.getByLabel('Password', { exact: true }).fill(viewer.password);
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'My Password' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Your password' })).toBeVisible();
   expect(await hash(page)).toBe('#/system/access');
-  await expect(page.getByRole('button', { name: /API Keys/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /API keys/ })).toHaveCount(0);
 
   await visit(page, 'Overview');
   const card = page.getByRole('status', { name: 'Server status' });
