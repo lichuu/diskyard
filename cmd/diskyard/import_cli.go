@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newImportCmd is `share import` (and V1's top-level `import`). Like V1, with
+// newImportCmd is `share import` (and the top-level `import`). With
 // no share named it only shows what would be imported: importing needs the
 // shares' names or an explicit --all.
 func newImportCmd(op cliOpener, use string) *cobra.Command {
@@ -86,7 +86,7 @@ with --acknowledge NAME (or --accept-dropped for every named share).`,
 	f.BoolVar(&preview, "preview", false, "Only show what would be imported (the default with no NAME)")
 	f.BoolVar(&preview, "dry-run", false, "Same as --preview")
 	f.StringSliceVar(&acknowledge, "acknowledge", nil, "Import this share although diskyard cannot keep some of its access limits (repeatable)")
-	f.BoolVar(&acceptAll, "accept-dropped", false, "Acknowledge the lost access limits of every share being imported (V1 flag)")
+	f.BoolVar(&acceptAll, "accept-dropped", false, "Acknowledge the lost access limits of every share being imported")
 	return cmd
 }
 

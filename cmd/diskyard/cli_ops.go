@@ -257,15 +257,12 @@ func newFolderCmd(op cliOpener) *cobra.Command {
 	listCmd.Flags().StringVar(&listPath, "path", "", "Parent folder inside a share root")
 	cmd.AddCommand(listCmd)
 
-	var addGroup, addMode, addOwner, addAs, addLimit string
+	var addGroup, addMode, addOwner string
 	addCmd := &cobra.Command{
 		Use:   "add <path>",
 		Short: "Create a folder inside a share root",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if addAs != "" || addLimit != "" {
-				return errors.New("--as and --limit are not available when creating a folder in diskyard 2: create the folder, share it, then set a limit with `diskyard volume limit SHARE SIZE`")
-			}
 			body := map[string]string{"path": args[0], "owner": addOwner, "group": addGroup, "mode": addMode}
 			if err := opts.call(cmd, http.MethodPost, "/api/v1/folders", body, nil); err != nil {
 				return err
@@ -276,8 +273,6 @@ func newFolderCmd(op cliOpener) *cobra.Command {
 	addCmd.Flags().StringVar(&addGroup, "group", "users", "Group of the new folder")
 	addCmd.Flags().StringVar(&addMode, "mode", "2775", "Mode of the new folder")
 	addCmd.Flags().StringVar(&addOwner, "owner", "", "Owner of the new folder")
-	addCmd.Flags().StringVar(&addAs, "as", "", "V1: dataset|subvolume (not available)")
-	addCmd.Flags().StringVar(&addLimit, "limit", "", "V1: size limit (not available; see volume limit)")
 	cmd.AddCommand(addCmd)
 
 	var setGroup, setMode string
@@ -304,7 +299,7 @@ func newFolderCmd(op cliOpener) *cobra.Command {
 	return cmd
 }
 
-// permBits maps V1's rw|r|none for a folder to its mode bits (a folder needs
+// permBits maps rw|r|none for a folder to its mode bits (a folder needs
 // x to be entered).
 func permBits(v string) (uint32, error) {
 	switch v {
@@ -676,13 +671,6 @@ func printRunLog(cmd *cobra.Command, opts *cliClientOpts, runID string) error {
 
 // --- key ---
 
-// v1Roles maps V1's key roles to scopes.
-var v1Roles = map[string][]string{
-	"viewer":  {"read"},
-	"monitor": {"read"},
-	"admin":   {"admin"},
-}
-
 func newKeyCmd(op cliOpener) *cobra.Command {
 	opts := localOpts(op)
 	cmd := &cobra.Command{Use: "key", Short: "Manage scoped API keys"}
@@ -712,22 +700,11 @@ func newKeyCmd(op cliOpener) *cobra.Command {
 	})
 
 	var scopes []string
-	var role string
 	addCmd := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Create a scoped API key (the token is printed once)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if role != "" {
-				if cmd.Flags().Changed("scopes") {
-					return errors.New("give --role or --scopes, not both")
-				}
-				s, ok := v1Roles[role]
-				if !ok {
-					return fmt.Errorf("--role %q: want viewer, monitor or admin", role)
-				}
-				scopes = s
-			}
 			var out any
 			if err := opts.call(cmd, http.MethodPost, "/api/v1/keys", map[string]any{"name": args[0], "scopes": scopes}, &out); err != nil {
 				return err
@@ -736,7 +713,6 @@ func newKeyCmd(op cliOpener) *cobra.Command {
 		},
 	}
 	addCmd.Flags().StringSliceVar(&scopes, "scopes", []string{"read"}, "Comma-separated capability scopes (read, shares:write, users:write, storage:write, jobs:run, admin)")
-	addCmd.Flags().StringVar(&role, "role", "", "V1 role: viewer|monitor (read) or admin")
 	cmd.AddCommand(addCmd)
 
 	cmd.AddCommand(&cobra.Command{

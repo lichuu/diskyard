@@ -20,7 +20,7 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-// The tools in this file bring back V1's MCP tools that V2 lacked. Where the
+// More MCP tools, each a thin call to the API. Where the
 // logic lives in an HTTP route, the tool calls that route in-process as the
 // caller (Server.API), so the scope check, validation, confirmations and
 // audit entry are the route's own.
@@ -38,7 +38,7 @@ func principalFrom(ctx context.Context) (auth.Principal, bool) {
 
 func (s *Server) tools() []toolDef {
 	base := s.baseTools()
-	return append(append(append(base, s.v1Tools(base)...), s.backupRestoreTools()...), s.placementRuleTools()...)
+	return append(append(append(base, s.moreTools()...), s.backupRestoreTools()...), s.placementRuleTools()...)
 }
 
 // callAPI performs one API request in-process as the calling principal and
@@ -190,7 +190,7 @@ func (s *Server) poolRuns(ctx context.Context, pool string, limit int) ([]domain
 	return runs, nil
 }
 
-func (s *Server) v1Tools(base []toolDef) []toolDef {
+func (s *Server) moreTools() []toolDef {
 	tools := []toolDef{
 		{
 			Name: "get_share", Description: "Get one share by name.", Scope: "read",
@@ -410,15 +410,6 @@ func (s *Server) v1Tools(base []toolDef) []toolDef {
 				return s.callAPI(ctx, http.MethodGet, "/api/v1/recovery/readiness", nil)
 			},
 		},
-	}
-	// V1 called it get_folder_permissions.
-	for _, t := range base {
-		if t.Name == "get_folder_perms" {
-			alias := t
-			alias.Name = "get_folder_permissions"
-			alias.Description = "Same as get_folder_perms (V1 name)."
-			tools = append(tools, alias)
-		}
 	}
 	return tools
 }

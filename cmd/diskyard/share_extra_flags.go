@@ -18,23 +18,20 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// applyV1ExtraFlags applies the V1 share flags that have no V2 spelling:
+// applyExtraShareFlags applies the share flags beyond the basic ones:
 // --nfs CLIENT,opts, --no-nfs, --no-smb, --hidden, masks, --previous-versions,
 // --option and --no-option. Only flags given on the command line change the
 // share.
-func applyV1ExtraFlags(cmd *cobra.Command, v *shareFlagValues, sh *domain.Share) error {
+func applyExtraShareFlags(cmd *cobra.Command, v *shareFlagValues, sh *domain.Share) error {
 	f := cmd.Flags()
 	if v.fromJSON != "" {
 		return nil
-	}
-	if f.Changed("nfs-snapshots") && v.nfsSnapshots {
-		return errors.New("--nfs-snapshots: letting NFS clients browse snapshots is not available in diskyard 2; Windows clients can use --previous-versions, and anyone can browse snapshots with `diskyard snapshot ls`")
 	}
 	if f.Changed("nfs") {
 		if f.Changed("nfs-client") {
 			return errors.New("give NFS clients with --nfs or --nfs-client, not both")
 		}
-		clients, err := parseV1NFSSpecs(v.nfsV1)
+		clients, err := parseNFSSpecs(v.nfsSpecs)
 		if err != nil {
 			return err
 		}
@@ -89,7 +86,7 @@ func applyV1ExtraFlags(cmd *cobra.Command, v *shareFlagValues, sh *domain.Share)
 	return nil
 }
 
-// normalizeMask accepts V1's 664 as well as 0664.
+// normalizeMask accepts 664 as well as 0664.
 func normalizeMask(m string) string {
 	m = strings.TrimSpace(m)
 	if n, err := strconv.ParseUint(m, 8, 32); err == nil && n <= 0o777 && len(m) == 3 {
@@ -98,10 +95,9 @@ func normalizeMask(m string) string {
 	return m
 }
 
-// parseV1NFSSpecs parses V1's --nfs CLIENT[,ro|rw][,squash=all|root|none]
+// parseNFSSpecs parses --nfs CLIENT[,ro|rw][,squash=all|root|none]
 // [,async|sync][,anonuid=N][,anongid=N]. A client without ro is read-write,
-// as in V1.
-func parseV1NFSSpecs(specs []string) ([]domain.NFSClient, error) {
+func parseNFSSpecs(specs []string) ([]domain.NFSClient, error) {
 	var out []domain.NFSClient
 	for _, spec := range specs {
 		parts := strings.Split(strings.TrimSpace(spec), ",")
@@ -144,7 +140,7 @@ func parseV1NFSSpecs(specs []string) ([]domain.NFSClient, error) {
 	return out, nil
 }
 
-// readShareJSON reads V1's --from-json FILE (- for stdin): the whole share as
+// readShareJSON reads --from-json FILE (- for stdin): the whole share as
 // API JSON. It is the only share flag then allowed besides output and
 // connection flags.
 func readShareJSON(cmd *cobra.Command, file, name string) (domain.Share, error) {

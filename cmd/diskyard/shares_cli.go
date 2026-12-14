@@ -21,7 +21,6 @@ import (
 	"diskyard/internal/store"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 )
 
 const defaultAPIURL = "http://127.0.0.1:8480"
@@ -352,10 +351,6 @@ type shareFlagValues struct {
 	comment          string
 	access           string
 	users            []string
-	public           bool
-	private          bool
-	rwUsers          []string
-	roUsers          []string
 	smbEnabled       bool
 	browseable       bool
 	recycle          bool
@@ -368,11 +363,10 @@ type shareFlagValues struct {
 	forceGroup       string
 	nfsClients       []string
 	dryRun           bool
-	// V1 flags (see applyV1ExtraFlags).
-	nfsV1            []string
+	// More flags (see applyExtraShareFlags).
+	nfsSpecs         []string
 	noNFS            bool
 	noSMB            bool
-	nfsSnapshots     bool
 	hidden           bool
 	createMask       string
 	directoryMask    string
@@ -388,10 +382,6 @@ func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate boo
 	cmd.Flags().StringVar(&v.comment, "comment", "", "Share description")
 	cmd.Flags().StringVar(&v.access, "access", domain.AccessPublic, "SMB access mode (public|readonly|secure|private)")
 	cmd.Flags().StringSliceVar(&v.users, "users", nil, "Per-user SMB permissions (e.g. alice:rw,bob:ro)")
-	cmd.Flags().BoolVar(&v.public, "public", false, "Guest SMB access (V1 form of --access public)")
-	cmd.Flags().BoolVar(&v.private, "private", false, "SMB access for listed users only (V1 form of --access private)")
-	cmd.Flags().StringSliceVar(&v.rwUsers, "rw", nil, "User with read-write SMB access (V1 form, repeatable)")
-	cmd.Flags().StringSliceVar(&v.roUsers, "ro", nil, "User with read-only SMB access (V1 form, repeatable)")
 	cmd.Flags().BoolVar(&v.smbEnabled, "smb", true, "Enable SMB (Samba) export")
 	cmd.Flags().BoolVar(&v.browseable, "browseable", true, "Show share in SMB browse lists")
 	cmd.Flags().BoolVar(&v.recycle, "recycle", false, "Enable Samba recycle bin")
@@ -402,23 +392,16 @@ func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate boo
 	cmd.Flags().BoolVar(&v.audit, "audit", false, "Enable Samba full_audit logging")
 	cmd.Flags().StringVar(&v.forceUser, "force-user", "", "Force SMB operations to run as this Unix user")
 	cmd.Flags().StringVar(&v.forceGroup, "force-group", "", "Force SMB operations to run as this Unix group")
-	cmd.Flags().StringArrayVar(&v.nfsV1, "nfs", nil, "Export over NFS to CLIENT[,ro][,squash=all|root|none][,async][,anonuid=N][,anongid=N] (repeatable; on edit, replaces the client list)")
+	cmd.Flags().StringArrayVar(&v.nfsSpecs, "nfs", nil, "Export over NFS to CLIENT[,ro][,squash=all|root|none][,async][,anonuid=N][,anongid=N] (repeatable; on edit, replaces the client list)")
 	cmd.Flags().StringSliceVar(&v.nfsClients, "nfs-client", nil, "NFS client spec <host>[:ro|rw[:root|none|all]] (repeatable)")
 	cmd.Flags().BoolVar(&v.dryRun, "dry-run", false, "Preview rendered Samba and NFS config without applying changes")
 	cmd.Flags().BoolVar(&v.noSMB, "no-smb", false, "Do not share over SMB")
-	cmd.Flags().BoolVar(&v.nfsSnapshots, "nfs-snapshots", false, "Let NFS clients browse snapshots (not available in diskyard 2)")
 	cmd.Flags().BoolVar(&v.hidden, "hidden", false, "Hide from network browsing (--hidden=false shows it)")
 	cmd.Flags().StringVar(&v.createMask, "create-mask", "", "Mode for new files, e.g. 0664 (\"\" clears)")
 	cmd.Flags().StringVar(&v.directoryMask, "directory-mask", "", "Mode for new folders, e.g. 0775 (\"\" clears)")
 	cmd.Flags().BoolVar(&v.previousVersions, "previous-versions", false, "Show snapshots as Windows Previous Versions")
 	cmd.Flags().StringArrayVar(&v.options, "option", nil, "Extra Samba option NAME=VALUE (repeatable; adds or replaces)")
 	cmd.Flags().StringVar(&v.fromJSON, "from-json", "", "The whole share as API JSON (- for stdin); not with other flags")
-	cmd.Flags().SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
-		if name == "recycle-bin" { // V1 spelling
-			name = "recycle"
-		}
-		return pflag.NormalizedName(name)
-	})
 	if !isCreate {
 		cmd.Flags().BoolVar(&v.noNFS, "no-nfs", false, "Stop exporting over NFS")
 		cmd.Flags().StringArrayVar(&v.noOptions, "no-option", nil, "Remove an extra Samba option (repeatable)")
@@ -426,68 +409,12 @@ func bindShareMutationFlags(cmd *cobra.Command, v *shareFlagValues, isCreate boo
 	}
 }
 
-// applyV1ShareFlags folds the V1 forms --public, --private, --rw and --ro into
-// --access and --users (marking them changed), so create and edit handle one
-// spelling. Contradictory combinations are refused before any request.
-func applyV1ShareFlags(cmd *cobra.Command, v *shareFlagValues, creating bool) error {
-	f := cmd.Flags()
-	public, private := f.Changed("public"), f.Changed("private")
-	hasRWRO := f.Changed("rw") || f.Changed("ro")
-	if (public && !v.public) || (private && !v.private) {
-		return errors.New("--public and --private take no value; use --access to choose a mode")
-	}
-	switch {
-	case public && private:
-		return errors.New("cannot combine --public and --private")
-	case f.Changed("access") && (public || private):
-		return errors.New("cannot combine --access with --public or --private")
-	case f.Changed("users") && hasRWRO:
-		return errors.New("cannot combine --users with --rw or --ro")
-	case public && hasRWRO:
-		return errors.New("--public cannot be combined with --rw or --ro")
-	}
-	if hasRWRO {
-		seen := map[string]bool{}
-		var spec []string
-		for _, l := range []struct {
-			perm  string
-			names []string
-		}{{domain.PermRW, v.rwUsers}, {domain.PermRO, v.roUsers}} {
-			for _, u := range l.names {
-				u = strings.TrimSpace(u)
-				if seen[u] {
-					return fmt.Errorf("user %q given more than once in --rw/--ro", u)
-				}
-				seen[u] = true
-				spec = append(spec, u+":"+l.perm)
-			}
-		}
-		if err := f.Set("users", strings.Join(spec, ",")); err != nil {
-			return err
-		}
-	}
-	mode := ""
-	switch {
-	case public:
-		mode = domain.AccessPublic
-	// V1 add defaulted to private even when the caller forgot the user list.
-	// Keep that validation failure instead of falling back to V2's public default.
-	case private, creating && (cmd.CalledAs() == "add" || hasRWRO) && !f.Changed("access"):
-		mode = domain.AccessPrivate
-	}
-	if mode != "" {
-		return f.Set("access", mode)
-	}
-	return nil
-}
-
 func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 	v := &shareFlagValues{}
 	cmd := &cobra.Command{
-		Use:     "create <name>",
-		Aliases: []string{"add"},
-		Short:   "Create an SMB/NFS share (supports --dry-run preview)",
-		Args:    cobra.ExactArgs(1),
+		Use:   "create <name>",
+		Short: "Create an SMB/NFS share (supports --dry-run preview)",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if v.fromJSON != "" {
 				sh, err := readShareJSON(cmd, v.fromJSON, args[0])
@@ -498,9 +425,6 @@ func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 			}
 			if v.path == "" {
 				return errors.New(`required flag "path" not set`)
-			}
-			if err := applyV1ShareFlags(cmd, v, true); err != nil {
-				return err
 			}
 			users, err := parseUsersSpec(v.users)
 			if err != nil {
@@ -535,7 +459,7 @@ func newShareCreateCmd(opts *cliClientOpts) *cobra.Command {
 					Clients: nfsClients,
 				},
 			}
-			if err := applyV1ExtraFlags(cmd, v, &sh); err != nil {
+			if err := applyExtraShareFlags(cmd, v, &sh); err != nil {
 				return err
 			}
 			return createShare(cmd, opts, v, sh)
@@ -574,14 +498,10 @@ func createShare(cmd *cobra.Command, opts *cliClientOpts, v *shareFlagValues, sh
 func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 	v := &shareFlagValues{}
 	cmd := &cobra.Command{
-		Use:     "edit <name>",
-		Aliases: []string{"set"},
-		Short:   "Edit an existing share (only explicitly changed flags are updated)",
-		Args:    cobra.ExactArgs(1),
+		Use:   "edit <name>",
+		Short: "Edit an existing share (only explicitly changed flags are updated)",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := applyV1ShareFlags(cmd, v, false); err != nil {
-				return err
-			}
 			backend := opts.backend(cmd)
 			sh, err := backend.findShare(cmd.Context(), args[0])
 			if err != nil {
@@ -648,7 +568,7 @@ func newShareEditCmd(opts *cliClientOpts) *cobra.Command {
 					sh.NFS.Enabled = len(nfsClients) > 0
 				}
 			}
-			if err := applyV1ExtraFlags(cmd, v, &sh); err != nil {
+			if err := applyExtraShareFlags(cmd, v, &sh); err != nil {
 				return err
 			}
 			if v.fromJSON != "" {
@@ -907,14 +827,9 @@ func isValidSquash(s string) bool {
 	return s == domain.SquashRoot || s == domain.SquashNone || s == domain.SquashAll
 }
 
-// --- V1 Script Compatibility Commands & Aliases ---
+// --- Commands attached to the root ---
 
-// RegisterV1Aliases is an alias for RegisterCompatCommands.
-func RegisterV1Aliases(root *cobra.Command, local ...cliOpener) {
-	RegisterCompatCommands(root, local...)
-}
-
-// RegisterCompatCommands registers V1-compatible subcommand ergonomics on root:
+// RegisterCompatCommands attaches these commands to root:
 //   - share / shares (list, create, edit, delete with --dry-run and --json)
 //   - snapshot / snapshots (list, create, delete)
 //   - backup / backups (list, run, snapshots, ls, restore)
@@ -922,7 +837,7 @@ func RegisterV1Aliases(root *cobra.Command, local ...cliOpener) {
 //
 // If root already contains operational `share` or `snapshot` commands from
 // registerOperationalCommands, their existing subcommands are preserved while
-// adding the V1 aliases, flags, and API-backed subcommands without collisions.
+// adding the API-backed subcommands without collisions.
 //
 // With a local opener, share create/edit/delete and snapshot create/delete
 // work against the local database and host agent by default, like the
@@ -1011,7 +926,7 @@ func attachSnapshotCompat(root *cobra.Command) {
 	}
 }
 
-// NewSnapshotCompatCommand returns the V1-compatible `snapshot` command tree
+// NewSnapshotCompatCommand returns the `snapshot` command tree
 // (`list`, `create`, `delete`).
 func NewSnapshotCompatCommand() *cobra.Command {
 	opts := &cliClientOpts{}
@@ -1106,7 +1021,7 @@ func newSnapshotDeleteCmd(opts *cliClientOpts) *cobra.Command {
 	}
 }
 
-// NewBackupCompatCommand returns the V1-compatible `backup` command (`list`, `run`).
+// NewBackupCompatCommand returns the `backup` command (`list`, `run`).
 func NewBackupCompatCommand() *cobra.Command {
 	opts := &cliClientOpts{}
 	cmd := &cobra.Command{

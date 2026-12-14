@@ -24,17 +24,17 @@ func TestBackupRestoreTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out := mustTool(t, srv, v1Admin, "list_job_backups", map[string]string{"jobId": "bk"}); !strings.Contains(out, "a1b2c3d4") || strings.Contains(out, "repo-pass") {
+	if out := mustTool(t, srv, adminKey, "list_job_backups", map[string]string{"jobId": "bk"}); !strings.Contains(out, "a1b2c3d4") || strings.Contains(out, "repo-pass") {
 		t.Fatalf("list_job_backups: %s", out)
 	}
-	if out := mustTool(t, srv, v1Admin, "list_backup_files", map[string]string{"jobId": "bk", "snapshotId": "a1b2c3d4", "path": "/srv/documents"}); !strings.Contains(out, "notes.txt") {
+	if out := mustTool(t, srv, adminKey, "list_backup_files", map[string]string{"jobId": "bk", "snapshotId": "a1b2c3d4", "path": "/srv/documents"}); !strings.Contains(out, "notes.txt") {
 		t.Fatalf("list_backup_files: %s", out)
 	}
-	r := callToolHTTP(t, srv, v1Admin, "restore_backup", map[string]any{"jobId": "bk", "snapshotId": "a1b2c3d4", "path": "/srv/documents/notes.txt", "inPlace": true})
+	r := callToolHTTP(t, srv, adminKey, "restore_backup", map[string]any{"jobId": "bk", "snapshotId": "a1b2c3d4", "path": "/srv/documents/notes.txt", "inPlace": true})
 	if !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "confirm") {
 		t.Fatalf("unconfirmed in-place restore: %+v", r)
 	}
-	out := mustTool(t, srv, v1Admin, "restore_backup", map[string]any{"jobId": "bk", "snapshotId": "a1b2c3d4", "path": "/srv/documents/notes.txt"})
+	out := mustTool(t, srv, adminKey, "restore_backup", map[string]any{"jobId": "bk", "snapshotId": "a1b2c3d4", "path": "/srv/documents/notes.txt"})
 	var started struct {
 		Run       domain.JobRun `json:"run"`
 		TargetDir string        `json:"targetDir"`

@@ -35,8 +35,8 @@ func newAPIBackedMCP(t *testing.T) (*mcp.Server, *store.Store, *driver.MockHost)
 }
 
 var (
-	v1Admin  = auth.Principal{Actor: "key:admin", Role: "admin", AuthMethod: "apikey", Scopes: []string{"admin"}}
-	v1Viewer = auth.Principal{Actor: "key:ro", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read"}}
+	adminKey  = auth.Principal{Actor: "key:admin", Role: "admin", AuthMethod: "apikey", Scopes: []string{"admin"}}
+	viewerKey = auth.Principal{Actor: "key:ro", Role: "viewer", AuthMethod: "apikey", Scopes: []string{"read"}}
 )
 
 func mustTool(t *testing.T, srv *mcp.Server, p auth.Principal, name string, args any) string {
@@ -48,7 +48,7 @@ func mustTool(t *testing.T, srv *mcp.Server, p auth.Principal, name string, args
 	return r.Result.Content[0].Text
 }
 
-func TestV1ParityToolsAreListedWithTheirHTTPScopes(t *testing.T) {
+func TestMoreToolsAreListedWithTheirHTTPScopes(t *testing.T) {
 	srv, _, _ := newAPIBackedMCP(t)
 	want := map[string]string{
 		"get_share": "read", "get_share_clients": "read", "set_share_limit": "shares:write",
@@ -58,7 +58,6 @@ func TestV1ParityToolsAreListedWithTheirHTTPScopes(t *testing.T) {
 		"test_backup_ssh": "jobs:run", "preview_schedule": "read",
 		"get_pool_history": "read", "get_pool_log": "read",
 		"export_config": "admin", "get_recovery_readiness": "read",
-		"get_folder_permissions": "read",
 	}
 	got := map[string]string{}
 	for _, e := range srv.ToolNames() {
@@ -74,26 +73,26 @@ func TestV1ParityToolsAreListedWithTheirHTTPScopes(t *testing.T) {
 		if scope == "read" {
 			continue
 		}
-		r := callToolHTTP(t, srv, v1Viewer, name, map[string]any{})
+		r := callToolHTTP(t, srv, viewerKey, name, map[string]any{})
 		if r.Error == nil || r.Error.Code != -32003 {
 			t.Errorf("viewer was not refused %s: %+v", name, r)
 		}
 	}
 }
 
-func TestV1ParityToolsWrapTheAPI(t *testing.T) {
+func TestMoreToolsWrapTheAPI(t *testing.T) {
 	srv, st, _ := newAPIBackedMCP(t)
 	ctx := context.Background()
-	mustTool(t, srv, v1Admin, "create_share", domain.Share{Name: "media", Path: "/srv/media",
+	mustTool(t, srv, adminKey, "create_share", domain.Share{Name: "media", Path: "/srv/media",
 		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic}})
 
-	if out := mustTool(t, srv, v1Admin, "get_share", map[string]string{"name": "media"}); !strings.Contains(out, `"/srv/media"`) {
+	if out := mustTool(t, srv, adminKey, "get_share", map[string]string{"name": "media"}); !strings.Contains(out, `"/srv/media"`) {
 		t.Fatalf("get_share: %s", out)
 	}
-	if out := mustTool(t, srv, v1Admin, "get_share_clients", map[string]string{"name": "media"}); !strings.Contains(out, "192.0.2.42") {
+	if out := mustTool(t, srv, adminKey, "get_share_clients", map[string]string{"name": "media"}); !strings.Contains(out, "192.0.2.42") {
 		t.Fatalf("get_share_clients: %s", out)
 	}
-	mustTool(t, srv, v1Admin, "set_share_limit", map[string]any{"name": "media", "quotaGb": 10})
+	mustTool(t, srv, adminKey, "set_share_limit", map[string]any{"name": "media", "quotaGb": 10})
 	// The route's own audit entry is written, under the MCP caller.
 	entries, err := st.ListAudit(ctx, 50)
 	if err != nil {
@@ -108,11 +107,11 @@ func TestV1ParityToolsWrapTheAPI(t *testing.T) {
 	if !found {
 		t.Fatalf("set_share_limit did not go through the quota route's audit: %+v", entries)
 	}
-	if r := callToolHTTP(t, srv, v1Admin, "set_share_limit", map[string]any{"name": "nope", "quotaGb": 1}); !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "share not found") {
+	if r := callToolHTTP(t, srv, adminKey, "set_share_limit", map[string]any{"name": "nope", "quotaGb": 1}); !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "share not found") {
 		t.Fatalf("set_share_limit on a missing share: %+v", r)
 	}
 
-	hist := mustTool(t, srv, v1Admin, "list_share_history", map[string]any{"name": "media"})
+	hist := mustTool(t, srv, adminKey, "list_share_history", map[string]any{"name": "media"})
 	var h struct {
 		Entries []struct {
 			ID int64 `json:"id"`
@@ -121,32 +120,32 @@ func TestV1ParityToolsWrapTheAPI(t *testing.T) {
 	if err := json.Unmarshal([]byte(hist), &h); err != nil || len(h.Entries) == 0 {
 		t.Fatalf("list_share_history: %s %v", hist, err)
 	}
-	mustTool(t, srv, v1Admin, "rollback_share", map[string]any{"name": "media", "id": h.Entries[0].ID})
+	mustTool(t, srv, adminKey, "rollback_share", map[string]any{"name": "media", "id": h.Entries[0].ID})
 
-	mustTool(t, srv, v1Admin, "link_user", map[string]string{"name": "alice", "email": "alice@example.com"})
+	mustTool(t, srv, adminKey, "link_user", map[string]string{"name": "alice", "email": "alice@example.com"})
 	if links, _ := st.ListUserLinks(ctx); links["alice"] != "alice@example.com" {
 		t.Fatalf("link_user did not link: %v", links)
 	}
-	mustTool(t, srv, v1Admin, "unlink_user", map[string]string{"name": "alice"})
+	mustTool(t, srv, adminKey, "unlink_user", map[string]string{"name": "alice"})
 	if links, _ := st.ListUserLinks(ctx); links["alice"] != "" {
 		t.Fatalf("unlink_user did not unlink: %v", links)
 	}
 
-	mustTool(t, srv, v1Admin, "list_snapshot_files", map[string]string{"share": "media", "snapshot": "manual_20260101-000000"})
-	if out := mustTool(t, srv, v1Admin, "restore_from_snapshot", map[string]string{"share": "media", "snapshot": "manual_20260101-000000", "path": "Films/a.mkv"}); !strings.Contains(out, "restoredPath") {
+	mustTool(t, srv, adminKey, "list_snapshot_files", map[string]string{"share": "media", "snapshot": "manual_20260101-000000"})
+	if out := mustTool(t, srv, adminKey, "restore_from_snapshot", map[string]string{"share": "media", "snapshot": "manual_20260101-000000", "path": "Films/a.mkv"}); !strings.Contains(out, "restoredPath") {
 		t.Fatalf("restore_from_snapshot: %s", out)
 	}
-	if out := mustTool(t, srv, v1Admin, "preview_schedule", map[string]any{"schedule": "30 2 * * 1,4", "count": 3}); strings.Count(out, "T02:30:00") != 3 {
+	if out := mustTool(t, srv, adminKey, "preview_schedule", map[string]any{"schedule": "30 2 * * 1,4", "count": 3}); strings.Count(out, "T02:30:00") != 3 {
 		t.Fatalf("preview_schedule: %s", out)
 	}
-	if r := callToolHTTP(t, srv, v1Admin, "preview_schedule", map[string]any{"schedule": "not cron"}); !r.Result.IsError {
+	if r := callToolHTTP(t, srv, adminKey, "preview_schedule", map[string]any{"schedule": "not cron"}); !r.Result.IsError {
 		t.Fatalf("preview_schedule accepted a bad schedule: %+v", r)
 	}
-	if out := mustTool(t, srv, v1Admin, "export_config", nil); !strings.Contains(out, "media") {
+	if out := mustTool(t, srv, adminKey, "export_config", nil); !strings.Contains(out, "media") {
 		t.Fatalf("export_config: %s", out)
 	}
-	mustTool(t, srv, v1Admin, "get_recovery_readiness", nil)
-	mustTool(t, srv, v1Admin, "get_folder_permissions", map[string]string{"path": "/srv/media"})
+	mustTool(t, srv, adminKey, "get_recovery_readiness", nil)
+	mustTool(t, srv, adminKey, "get_folder_perms", map[string]string{"path": "/srv/media"})
 
 	// Pool history and log come from the pool's maintenance job runs.
 	if err := st.UpsertJob(ctx, domain.Job{ID: "scrub-tank", Name: "Scrub tank", Kind: "maint.scrub", Enabled: true, Spec: json.RawMessage(`{"kind":"zfs","pool":"tank"}`)}); err != nil {
@@ -155,13 +154,13 @@ func TestV1ParityToolsWrapTheAPI(t *testing.T) {
 	if err := st.InsertJobRun(ctx, domain.JobRun{ID: "run-1", JobID: "scrub-tank", Kind: "maint.scrub", Trigger: "manual", Status: "succeeded", StartedAt: "2026-12-01T00:00:00Z"}); err != nil {
 		t.Fatal(err)
 	}
-	if out := mustTool(t, srv, v1Admin, "get_pool_history", map[string]string{"pool": "tank"}); !strings.Contains(out, "run-1") {
+	if out := mustTool(t, srv, adminKey, "get_pool_history", map[string]string{"pool": "tank"}); !strings.Contains(out, "run-1") {
 		t.Fatalf("get_pool_history: %s", out)
 	}
-	if out := mustTool(t, srv, v1Admin, "get_pool_log", map[string]string{"pool": "tank"}); !strings.Contains(out, "run-1") {
+	if out := mustTool(t, srv, adminKey, "get_pool_log", map[string]string{"pool": "tank"}); !strings.Contains(out, "run-1") {
 		t.Fatalf("get_pool_log: %s", out)
 	}
-	if r := callToolHTTP(t, srv, v1Admin, "get_pool_log", map[string]string{"pool": "other"}); !r.Result.IsError {
+	if r := callToolHTTP(t, srv, adminKey, "get_pool_log", map[string]string{"pool": "other"}); !r.Result.IsError {
 		t.Fatalf("get_pool_log for a pool with no runs: %+v", r)
 	}
 }
@@ -169,7 +168,7 @@ func TestV1ParityToolsWrapTheAPI(t *testing.T) {
 // A tool that wraps an HTTP route says so when the server has no API.
 func TestV1WrapperWithoutAPIFailsClearly(t *testing.T) {
 	srv, _, _, _, _ := newTestMCPServer(t)
-	r := callToolHTTP(t, srv, v1Admin, "export_config", nil)
+	r := callToolHTTP(t, srv, adminKey, "export_config", nil)
 	if !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "needs the diskyard API") {
 		t.Fatalf("export_config without API: %+v", r)
 	}
@@ -178,23 +177,23 @@ func TestV1WrapperWithoutAPIFailsClearly(t *testing.T) {
 func TestUpdateAndDeleteShareDisconnectWhenAsked(t *testing.T) {
 	srv, _, _ := newAPIBackedMCP(t)
 	var sh domain.Share
-	if err := json.Unmarshal([]byte(mustTool(t, srv, v1Admin, "create_share", domain.Share{Name: "media", Path: "/srv/media",
+	if err := json.Unmarshal([]byte(mustTool(t, srv, adminKey, "create_share", domain.Share{Name: "media", Path: "/srv/media",
 		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic}})), &sh); err != nil {
 		t.Fatal(err)
 	}
 	clients := func() string {
-		return mustTool(t, srv, v1Admin, "get_share_clients", map[string]string{"name": "media"})
+		return mustTool(t, srv, adminKey, "get_share_clients", map[string]string{"name": "media"})
 	}
 
 	sh.Comment = "Films"
-	if err := json.Unmarshal([]byte(mustTool(t, srv, v1Admin, "update_share", sh)), &sh); err != nil {
+	if err := json.Unmarshal([]byte(mustTool(t, srv, adminKey, "update_share", sh)), &sh); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(clients(), "192.0.2.42") {
 		t.Fatal("update_share without disconnect closed the sessions")
 	}
 	args := map[string]any{"id": sh.ID, "name": sh.Name, "path": sh.Path, "revision": sh.Revision, "comment": "Movies", "smb": sh.SMB, "disconnect": true}
-	if err := json.Unmarshal([]byte(mustTool(t, srv, v1Admin, "update_share", args)), &sh); err != nil {
+	if err := json.Unmarshal([]byte(mustTool(t, srv, adminKey, "update_share", args)), &sh); err != nil {
 		t.Fatal(err)
 	}
 	if sh.Comment != "Movies" || strings.Contains(clients(), "192.0.2") {
@@ -203,11 +202,11 @@ func TestUpdateAndDeleteShareDisconnectWhenAsked(t *testing.T) {
 
 	// delete_share with disconnect: the share's sessions are closed afterwards.
 	other, _, host := newAPIBackedMCP(t)
-	if err := json.Unmarshal([]byte(mustTool(t, other, v1Admin, "create_share", domain.Share{Name: "media", Path: "/srv/media",
+	if err := json.Unmarshal([]byte(mustTool(t, other, adminKey, "create_share", domain.Share{Name: "media", Path: "/srv/media",
 		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic}})), &sh); err != nil {
 		t.Fatal(err)
 	}
-	mustTool(t, other, v1Admin, "delete_share", map[string]any{"id": sh.ID, "name": sh.Name, "revision": sh.Revision, "disconnect": true})
+	mustTool(t, other, adminKey, "delete_share", map[string]any{"id": sh.ID, "name": sh.Name, "revision": sh.Revision, "disconnect": true})
 	list, err := host.ListClients(context.Background())
 	if err != nil {
 		t.Fatal(err)
