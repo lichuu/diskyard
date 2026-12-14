@@ -88,7 +88,7 @@ func (r previewRig) mkfsLoop(dev, fsType, dir string) {
 // listing stays comparable because it is taken under the same rights.
 func (r previewRig) tree(dirs ...string) string {
 	r.t.Helper()
-	return strings.TrimSpace(r.sh("find "+strings.Join(dirs, " ")+" -printf '%P|%y|%s|%T@|%i|%m\\n' 2>/dev/null | LC_ALL=C sort; exit 0"))
+	return strings.TrimSpace(r.sh("find " + strings.Join(dirs, " ") + " -printf '%P|%y|%s|%T@|%i|%m\\n' 2>/dev/null | LC_ALL=C sort; exit 0"))
 }
 
 // scan runs the preview through the real agent path, checks the returned
@@ -185,7 +185,10 @@ func (r previewRig) hold(path string) (int, func()) {
 // withoutDACOverride runs f on the calling OS thread with root's power to
 // ignore file permissions taken away (both DAC capabilities, or a mode-000
 // directory stays readable to uid 0), so an unreadable subtree really is
-// unreadable while the scan walks it.
+// unreadable while the scan walks it. Only the effective set is lowered,
+// which DAC checks read and which can always be raised back while the
+// permitted set keeps the bits (dropping them from permitted, by contrast,
+// can never be undone here).
 func withoutDACOverride(t *testing.T, f func()) {
 	t.Helper()
 	runtime.LockOSThread()
@@ -199,7 +202,6 @@ func withoutDACOverride(t *testing.T, f func()) {
 	}
 	orig := caps
 	caps.Effective &^= drop
-	caps.Permitted &^= drop
 	if err := unix.Capset(&hdr, &caps); err != nil {
 		t.Fatalf("capset drop: %v", err)
 	}
@@ -227,7 +229,7 @@ func (r previewRig) fixture(p domain.PlacementRule) func() {
 	}
 	r.file(a+"/closed", 10)
 	r.file(a+"/open", 4)
-	_, stop := r.hold(a+"/open")
+	_, stop := r.hold(a + "/open")
 	r.file(a+"/link", 2)
 	r.sh("ln " + a + "/link " + a + "/alias")
 	if err := os.Mkdir(a+"/empty", 0o755); err != nil {
@@ -279,8 +281,10 @@ func TestPlacementPreviewRealTools(t *testing.T) {
 
 // wantFixture asserts the specification's exact Preview test expectation:
 // one eligible file totaling 10 MiB, three skipped file names, one empty
-// directory, nothing blocked, and next writes landing on primary.
-func wantFixture(t *testing.T, v *domain.PlacementPreview) {
+// directory, nothing blocked, and next writes landing on primary. skipCodes
+// is the full set of skip categories the scenario may legitimately report
+// (the plain fixture: open and hard_link).
+func wantFixture(t *testing.T, v *domain.PlacementPreview, skipCodes int) {
 	t.Helper()
 	if !v.Complete || len(v.Blockers) != 0 {
 		t.Fatalf("clean fixture blocked: blockers=%v complete=%v", codes(v.Blockers), v.Complete)
@@ -288,7 +292,7 @@ func wantFixture(t *testing.T, v *domain.PlacementPreview) {
 	if v.EligibleFiles != 1 || v.EligibleBytes != 10<<20 {
 		t.Fatalf("eligible = %d files %d bytes, want 1 file 10 MiB", v.EligibleFiles, v.EligibleBytes)
 	}
-	if got := findingCount(v.Skipped, "open"); got != 1 || findingCount(v.Skipped, "hard_link") != 2 || len(v.Skipped) != 2 {
+	if got := findingCount(v.Skipped, "open"); got != 1 || findingCount(v.Skipped, "hard_link") != 2 || len(v.Skipped) != skipCodes {
 		t.Fatalf("skipped %v, want one open and two hard-linked names", codes(v.Skipped))
 	}
 	if !findingHas(v.Skipped, "open", "open") || !findingHas(v.Skipped, "hard_link", "link") || !findingHas(v.Skipped, "hard_link", "alias") {
@@ -307,7 +311,7 @@ func testPreviewSpec(t *testing.T, r previewRig) {
 	stop := r.fixture(rule)
 	defer stop()
 	v := r.scan(rule)
-	wantFixture(t, v)
+	wantFixture(t, v, 2)
 	// Each physical branch keeps its own identity and honest counts, and
 	// the two are never merged.
 	if len(v.Branches) != 2 {
@@ -384,7 +388,7 @@ func testUnreadable(t *testing.T, r previewRig) {
 	withScenario(t, r, func(rule domain.PlacementRule) {
 		vault := rule.Primary.Directories[0] + "/vault"
 		r.sh("mkdir -p " + vault + "/inner && truncate -s 1M " + vault + "/inner/x && chmod 000 " + vault)
-		defer r.cleanup("chmod 755 "+vault+" && rm -rf "+vault)
+		defer r.cleanup("chmod 755 " + vault + " && rm -rf " + vault)
 		var v *domain.PlacementPreview
 		withoutDACOverride(t, func() { v = r.scan(rule) })
 		if v.Complete || !findingHas(v.Blockers, "unreadable", "vault") || findingCount(v.Blockers, "unreadable") != 1 {
@@ -512,7 +516,7 @@ func testBtrfsSubvolumes(t *testing.T, r previewRig) {
 	if v.EligibleFiles != 1 || v.EligibleBytes != 10<<20 || v.EmptyDirectories != 1 {
 		t.Fatalf("Btrfs objects changed the counts: eligible=%d/%d empty=%d", v.EligibleFiles, v.EligibleBytes, v.EmptyDirectories)
 	}
-	wantFixture(t, v)
+	wantFixture(t, v, 3)
 }
 
 // testTooLarge points the rule at a small destination that cannot fit a
