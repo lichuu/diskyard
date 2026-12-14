@@ -391,3 +391,62 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   /* A stacked card adds its gap under the heading; the first row card should sit as close as in any other card. */
   .stack > h2:has(+ .table-wrap > table.cards) { margin-bottom: -4px; }
 }
+
+/* ---- Shared patterns (see ui/DESIGN.md) ---- */
+.small { font-size: 12.5px; }
+.lede { margin: 2px 0 0; color: var(--muted); }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.page-head h2 { margin: 0; }
+
+/* A list of things is a grid of cards, one thing per card. */
+.cards-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); }
+.cards-grid > .card { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+.card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.card-title { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.card-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: auto; }
+.card.empty { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+
+/* State pills: green is working, amber needs a look, red is broken. */
+.badge.state.on { border-color: var(--ok); color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.badge.state.hold { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.badge.state.broken { border-color: var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+
+/* A well holds one fact group inside a card. */
+.well { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); min-width: 0; }
+.well.picked { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.well-name { font-weight: 600; font-size: 12.5px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.path { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+
+/* How full something is. */
+.meter { height: 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.meter.warn > span { background: var(--warn); }
+.meter.bad > span { background: var(--bad); }
+
+/* More menu: everything that is not the card's one main action. */
+.more { position: relative; }
+.more > summary { list-style: none; cursor: pointer; }
+.more > summary::-webkit-details-marker { display: none; }
+.menu { position: absolute; z-index: 20; left: 0; top: calc(100% + 6px); min-width: 230px; max-width: min(320px, 86vw); padding: 6px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22); display: flex; flex-direction: column; gap: 2px; }
+.menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--surface-2); }
+.menu-item.danger > span:first-child { color: var(--bad); }
+.menu-item:disabled { opacity: 0.55; cursor: default; }
+
+/* Choices are cards you click, not a dropdown. */
+.choices { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+.choice { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); cursor: pointer; }
+.choice.picked { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.choice input { flex: none; margin-top: 3px; }
+.tick { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.tick input { flex: none; margin-top: 3px; }
+.tick span { min-width: 0; }
+.facts { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.field-title { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
+.with-browse { display: flex; align-items: flex-end; gap: 8px; }
+.with-browse > .field { flex: 1 1 auto; min-width: 0; }
+.panel h2 { font-size: 16px; margin: 0; }
+details.reveal > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+details.reveal[open] > summary { margin-bottom: 8px; }
+@media (max-width: 520px) { .with-browse { flex-wrap: wrap; } }

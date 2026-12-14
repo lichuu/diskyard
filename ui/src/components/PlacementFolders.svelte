@@ -5,6 +5,7 @@
   import FolderPicker from './FolderPicker.svelte';
   import PlacementPreview from './PlacementPreview.svelte';
   import StoragePlanModal from './StoragePlanModal.svelte';
+  import MoreMenu from './MoreMenu.svelte';
   import {
     DIRECTION_CHOICES,
     affectedShares,
@@ -460,10 +461,7 @@
   function statusFor(rec: RuleRecord): WatchStatus | undefined {
     return statuses.find((s) => s.clientPath === rec.rule.clientPath);
   }
-  function pick(e: MouseEvent, rec: RuleRecord, action: RuleAction) {
-    (e.currentTarget as HTMLElement).closest('details')?.removeAttribute('open');
-    onRowAction(rec, action);
-  }
+  const STATE_PILL: Record<string, string> = { active: 'on', paused: 'hold', draining: 'hold' };
   // A directory typed but not yet added still counts when the form is saved.
   function takeTyped() {
     if (newPrimary.trim()) addPrimary(newPrimary);
@@ -474,10 +472,10 @@
 </script>
 
 <div class="stack">
-  <div class="between head">
+  <div class="page-head">
     <div>
       <h2>Folder rules</h2>
-      <p class="muted lede">New files land on fast storage. Finished ones move to slow storage.</p>
+      <p class="lede">New files land on fast storage. Finished ones move to slow storage.</p>
     </div>
     {#if !readOnly}
       <button class="btn primary" type="button" onclick={() => openForm(null)}>New folder rule</button>
@@ -492,24 +490,24 @@
       <span class="muted">Pick a folder and the two places its files can live.</span>
     </div>
   {:else}
-    <ul class="folders">
+    <ul class="cards-grid">
       {#each rules as rec (rec.id)}
         {@const st = statusFor(rec)}
         {@const main = mainAction(rec.state)}
         {@const more = moreActions(rec.state)}
-        <li class="card folder" data-rule={rec.id}>
-          <div class="between top">
-            <strong class="path">{rec.rule.clientPath}</strong>
-            <span class="row pills">
+        <li class="card" data-rule={rec.id}>
+          <div class="card-top">
+            <span class="card-title">{rec.rule.clientPath}</span>
+            <span class="pills">
               {#if st}<span class="badge {watchBadgeClass(st.level)}">{st.badge}</span>{/if}
-              <span class="badge state {rec.state}">{STATE_WORDS[rec.state] ?? stateWords(rec.state)}</span>
+              <span class="badge state {STATE_PILL[rec.state] ?? ''}">{STATE_WORDS[rec.state] ?? stateWords(rec.state)}</span>
             </span>
           </div>
 
           <div class="flow" class:single={!rec.rule.secondary}>
-            <div class="tier" class:lands={rec.state === 'draining' && rec.keepTier === 'primary'}>
-              <span class="tier-name">Fast{#if rec.state === 'draining' && rec.keepTier === 'primary'}<span class="tag">New files land here</span>{/if}</span>
-              <span class="dir-path">{rec.rule.primary?.directories?.join(', ') || '—'}</span>
+            <div class="well" class:picked={rec.state === 'draining' && rec.keepTier === 'primary'}>
+              <span class="well-name">Fast{#if rec.state === 'draining' && rec.keepTier === 'primary'}<span class="tag">New files land here</span>{/if}</span>
+              <span class="path">{rec.rule.primary?.directories?.join(', ') || '—'}</span>
               <span class="muted small">keeps {fmtBytes(rec.rule.primary?.reserveBytes ?? 0)} free</span>
             </div>
             {#if rec.rule.secondary}
@@ -517,9 +515,9 @@
                 <span class="line"></span>
                 <span class="muted small">{rec.state === 'draining' ? 'draining' : arrowWords(rec.rule.direction)}</span>
               </div>
-              <div class="tier" class:lands={rec.state === 'draining' && rec.keepTier === 'secondary'}>
-                <span class="tier-name">Slow{#if rec.state === 'draining' && rec.keepTier === 'secondary'}<span class="tag">New files land here</span>{/if}</span>
-                <span class="dir-path">{rec.rule.secondary.directories?.join(', ') || '—'}</span>
+              <div class="well" class:picked={rec.state === 'draining' && rec.keepTier === 'secondary'}>
+                <span class="well-name">Slow{#if rec.state === 'draining' && rec.keepTier === 'secondary'}<span class="tag">New files land here</span>{/if}</span>
+                <span class="path">{rec.rule.secondary.directories?.join(', ') || '—'}</span>
                 <span class="muted small">keeps {fmtBytes(rec.rule.secondary.reserveBytes ?? 0)} free</span>
               </div>
             {/if}
@@ -532,32 +530,17 @@
           {/if}
 
           {#if !readOnly}
-            <div class="row acts">
+            <div class="card-acts">
               {#if main}
                 <button class="btn primary" type="button" disabled={busyId === rec.id} onclick={() => onRowAction(rec, main)}>
                   {busyLabel(rec, main)}
                 </button>
               {/if}
-              {#if more.length > 0}
-                <details class="more">
-                  <summary class="btn">More</summary>
-                  <div class="menu">
-                    {#each more as action (action)}
-                      <button
-                        class="menu-item"
-                        class:danger={action === 'delete' || action === 'detach'}
-                        type="button"
-                        aria-label={ACTION_LABELS[action]}
-                        disabled={busyId === rec.id}
-                        onclick={(e) => pick(e, rec, action)}
-                      >
-                        <span>{busyLabel(rec, action)}</span>
-                        <span class="muted small">{ACTION_HINTS[action]}</span>
-                      </button>
-                    {/each}
-                  </div>
-                </details>
-              {/if}
+              <MoreMenu
+                actions={more.map((a) => ({ id: a, label: ACTION_LABELS[a], hint: ACTION_HINTS[a], danger: a === 'delete' || a === 'detach' }))}
+                disabled={busyId === rec.id}
+                onPick={(id) => onRowAction(rec, id as RuleAction)}
+              />
             </div>
           {/if}
         </li>
@@ -608,7 +591,7 @@
         <h2>Where should new files in {drainRec.rule.clientPath} go?</h2>
         <button class="btn sm" type="button" onclick={() => (drainRec = null)}>Close</button>
       </div>
-      <p class="muted lede">Nothing moves. Files already on the other side stay there.</p>
+      <p class="lede">Nothing moves. Files already on the other side stay there.</p>
       <div class="choices">
         {#each drainChoices(drainRec.rule) as c (c.value)}
           <label class="choice" class:picked={drainKeep === c.value}>
@@ -643,8 +626,8 @@
       </div>
 
       <fieldset class="stack" disabled={saving}>
-        <div class="row with-browse">
-          <label class="field grow">
+        <div class="with-browse">
+          <label class="field">
             Folder
             <input type="text" bind:value={form.clientPath} placeholder="/srv/imports" autocomplete="off" spellcheck="false" required />
           </label>
@@ -665,8 +648,8 @@
                 <button class="btn sm" type="button" aria-label={`Remove ${d}`} onclick={() => (form.primaryDirs = form.primaryDirs.filter((_, j) => j !== i))}>Remove</button>
               </div>
             {/each}
-            <div class="row with-browse">
-              <label class="field grow">
+            <div class="with-browse">
+              <label class="field">
                 {form.primaryDirs.length ? 'Another fast folder' : 'Fast folder'}
                 <input type="text" bind:value={newPrimary} placeholder="/mnt/fast/imports" autocomplete="off" spellcheck="false" />
               </label>
@@ -697,8 +680,8 @@
                 <button class="btn sm" type="button" aria-label={`Remove ${d}`} onclick={() => (form.secondaryDirs = form.secondaryDirs.filter((_, j) => j !== i))}>Remove</button>
               </div>
             {/each}
-            <div class="row with-browse">
-              <label class="field grow">
+            <div class="with-browse">
+              <label class="field">
                 {form.secondaryDirs.length ? 'Another slow folder' : 'Slow folder'}
                 <input type="text" bind:value={newSecondary} placeholder="/mnt/archive/imports" autocomplete="off" spellcheck="false" />
               </label>
@@ -775,67 +758,29 @@
 <style>
   h2 { margin: 0; }
   fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-  .small { font-size: 12.5px; }
-  .lede { margin: 2px 0 0; }
-  .head { align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-  .dir-path { overflow-wrap: anywhere; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; }
+  .dir-path { overflow-wrap: anywhere; font-family: var(--mono); font-size: 13px; }
   .dir-row { justify-content: space-between; flex-wrap: nowrap; }
-
-  .empty { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
-
-  .folders { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); }
-  .folder { display: flex; flex-direction: column; gap: 12px; margin: 0; }
-  .top { gap: 10px; align-items: flex-start; }
-  .path { font-size: 16px; overflow-wrap: anywhere; min-width: 0; }
-  .pills { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-  .badge.state.active { border-color: var(--ok); color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
-  .badge.state.paused, .badge.state.draining { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .tag { font-weight: 600; color: var(--accent); }
+  .reasons { margin: 0; padding-left: 18px; }
+  .shares { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
 
   /* Where the files live: fast on the left, slow on the right, and the
      arrow says which way finished files go. */
   .flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: stretch; }
   .flow.single { grid-template-columns: minmax(0, 1fr); }
-  .tier { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); min-width: 0; }
-  .tier.lands { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-  .tier-name { font-weight: 600; font-size: 12.5px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .tag { font-weight: 600; color: var(--accent); }
   .arrow { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 64px; text-align: center; }
   .arrow .line { position: relative; width: 100%; height: 2px; background: var(--accent); border-radius: 2px; }
   .arrow .line::after { content: ""; position: absolute; right: -1px; top: -4px; border: 5px solid transparent; border-left-color: var(--accent); border-right-width: 0; }
   .arrow.back .line::after { right: auto; left: -1px; border-left-color: transparent; border-left-width: 0; border-right: 5px solid var(--accent); }
   .arrow.off .line { background: var(--border); }
   .arrow.off .line::after { display: none; }
-  .reasons { margin: 0; padding-left: 18px; }
 
-  .acts { gap: 8px; margin-top: auto; }
-  .more { position: relative; }
-  .more > summary { list-style: none; cursor: pointer; }
-  .more > summary::-webkit-details-marker { display: none; }
-  .menu { position: absolute; z-index: 20; left: 0; top: calc(100% + 6px); min-width: 230px; padding: 6px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22); display: flex; flex-direction: column; gap: 2px; }
-  .menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-  .menu-item:hover, .menu-item:focus-visible { background: var(--surface-2); }
-  .menu-item.danger > span:first-child { color: var(--bad); }
-  .menu-item:disabled { opacity: 0.55; cursor: default; }
-
-  .panel h2 { font-size: 16px; }
-  .facts { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
-  .shares { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
-  .tick { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
-  .tick input { flex: none; margin-top: 3px; }
-  .tick span { min-width: 0; }
-
-  .with-browse { align-items: flex-end; flex-wrap: nowrap; gap: 8px; }
-  .grow { flex: 1 1 auto; min-width: 0; }
   .tiers { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
   .tier-form { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); min-width: 0; }
+  .tier-name { font-weight: 600; font-size: 12.5px; color: var(--muted); }
   .keep { align-items: flex-end; gap: 8px; flex-wrap: nowrap; }
   .keep .field { flex: 0 1 150px; }
   .keep select { width: auto; }
-  .field-title { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
-  .choices { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
-  .choice { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); cursor: pointer; }
-  .choice.picked { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-  .choice input { flex: none; margin-top: 3px; }
 
   @media (max-width: 520px) {
     .flow { grid-template-columns: minmax(0, 1fr); }
@@ -843,6 +788,5 @@
     .arrow .line { width: 2px; height: 18px; }
     .arrow .line::after { right: -4px; top: auto; bottom: -1px; border: 5px solid transparent; border-top-color: var(--accent); border-bottom-width: 0; }
     .arrow.back .line::after { left: -4px; right: auto; bottom: auto; top: -1px; border: 5px solid transparent; border-top-width: 0; border-bottom: 5px solid var(--accent); }
-    .with-browse { flex-wrap: wrap; }
   }
 </style>

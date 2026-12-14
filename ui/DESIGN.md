@@ -1,0 +1,58 @@
+# Diskyard console design
+
+The person using this owns a NAS and is not a storage engineer. Every screen
+should make them think "oh, this is easy". If a screen needs a paragraph to
+explain itself, the screen is wrong.
+
+The reference implementation is the Folders tab:
+`src/components/PlacementFolders.svelte`, with `MoreMenu.svelte`,
+`StoragePlanModal.svelte` and the "Shared patterns" block at the end of
+`src/app.css`. Copy its shapes; do not invent new ones.
+
+## Rules
+
+1. **One thing, one card.** A list of things (pools, disks, shares, jobs,
+   folders) is a `ul.cards-grid` of `li.card`, never a table. Tables are only
+   for long, uniform logs (run history, audit).
+2. **One main button per card.** The action that state is for, as
+   `.btn.primary`. Everything else goes in `<MoreMenu>` with a hint of three
+   to six words under each entry. No row of five buttons.
+3. **A picture before words.** Show state with a pill (`.badge.state` +
+   `.on` green, `.hold` amber, `.broken` red), fullness with a `.meter`, and
+   relationships with boxes (`.well`) and an arrow. Numbers carry units.
+4. **Say less.** Sentence case. At most one short line (`.lede`) under a
+   heading, and none when the heading is enough. No sentence explains what a
+   draft, plan or dialog is. Cut every word that does not change what the
+   person does next.
+5. **Their words, not ours.** Fast and slow storage, not primary, secondary,
+   tier, branch or view. Folder, not path or mountpoint. "Keep free", not
+   reserve. If a storage term has to appear, it appears once, small, next to
+   the plain word.
+6. **Details on demand.** Commands, device names, IDs and logs sit behind a
+   `<details class="reveal">` whose summary says what it shows ("Show the 5
+   steps"). They are never the first thing on screen.
+7. **Red means data is erased.** `.danger` styling and a typed confirmation
+   phrase are only for actions that destroy data. Everything else is one
+   clear button whose label is the verb ("Move files", "Scrub", "Go ahead").
+8. **Choices are cards.** Two to four options are radio `.choice` cards in a
+   `.choices` grid with the common one preselected, not a `<select>`. A yes or
+   no is a `.tick`.
+9. **Forms ask only what is needed.** Group fields into `.well`-like boxes
+   that mirror the card they produce. Put Browse next to the field
+   (`.with-browse`). Advanced fields go behind a reveal. A typed value never
+   needs an extra "Add" click to count.
+10. **Errors tell the person what to do.** Show the server's message as it
+    is, in a `.notice.bad`, next to what caused it.
+11. **Works on a phone.** Cards stack, menus fit the screen, nothing scrolls
+    sideways at 390px.
+12. **Empty is an invitation.** An empty list is a `.card.empty` with one
+    line and the button that creates the first thing.
+
+## Do not
+
+- Do not add uppercase eyebrow labels, decorative icons, gradients, shadows
+  beyond the menu's, or animation.
+- Do not change what the server is asked to do. This is a change of
+  presentation: every action that exists today stays reachable.
+- Do not load fonts or anything else from the network. The console must work
+  on a LAN with no internet.
