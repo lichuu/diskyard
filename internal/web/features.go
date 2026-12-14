@@ -537,6 +537,10 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		// The import also creates share users and sets their passwords.
+		if _, err := requireScope(ctx, "users:write"); err != nil {
+			return nil, err
+		}
 		res, err := s.Store.ImportUnraidShares(ctx, s.Host, in.Body)
 		if err != nil {
 			s.audit(ctx, p, "share.import.unraid", strings.Join(in.Body.Names, ","), "error", err.Error())

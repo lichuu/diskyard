@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,21 @@ func TestUnraidImportEndpoints(t *testing.T) {
 		t.Fatalf("setup: %d", rec.Code)
 	}
 	cookie := rec.Result().Cookies()[0]
+
+	// The import creates share users, so a key that may only change shares
+	// is refused before anything is read.
+	_, sharesOnly, err := authMgr.CreateAPIKey(ctx, "shares-only", []string{"read", "shares:write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := httptest.NewRequest("POST", "/api/v1/shares/import/unraid", strings.NewReader(`{"dir":"/nonexistent","all":true}`))
+	denied.Header.Set("Content-Type", "application/json")
+	denied.Header.Set("Authorization", "Bearer "+sharesOnly)
+	deniedRec := httptest.NewRecorder()
+	h.ServeHTTP(deniedRec, denied)
+	if deniedRec.Code != http.StatusForbidden {
+		t.Fatalf("import with a shares-only key: got %d, want 403: %s", deniedRec.Code, deniedRec.Body.String())
+	}
 
 	// The fixture's share folders, real on disk and known to the host,
 	// under a root that contains nothing else.
