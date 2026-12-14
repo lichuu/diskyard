@@ -461,6 +461,15 @@ name: "Linux NFSv4.2 client-host"
 minor version: 2
 `
 
+// The kernel lists every state a client holds in one file, one line per
+// state ("- 0x…: { type: open, … }"), a shape captured live from a
+// kernel 6.18 nfsd and read unchanged in the v5.15 through v6.12
+// sources — not a directory of per-state files. State ids,
+// superblock and file names are invented.
+const nfsdStatesFixture = `- 0x0000000131771c6b7717411315550000: { type: open, access: rw, deny: --, superblock: "00:33:12103423999599466", filename: "stage/night-shift.mkv", owner: "open id:\x00\x00\x00A\x00\x00\x00\x00\x00\x00\x00C\x00\x134\xb2\xd4/\x17\xda" }
+- 0x0000000131771c6b7717411315550001: { type: lock, superblock: "00:33:12103423999599466", filename: "stage/night-shift.mkv", owner: "lock owner:\x00\x00\x00A\x00\x00\x00\x00\x00\x00\x00C" }
+`
+
 func nfsFixture(t *testing.T) (proc, sys, target string, run func(context.Context, string, ...string) ([]byte, error)) {
 	t.Helper()
 	proc, sys = newAccessFixture(t)
@@ -483,17 +492,19 @@ func TestAccessNFSServerState(t *testing.T) {
 	must(proc+"/fs/nfsd/exports", strings.ReplaceAll(kernelExportsFixture, "%s", target))
 	must(proc+"/fs/nfsd/versions", "+3 +4 -4.0 +4.1 +4.2\n")
 	must(proc+"/fs/nfsd/clients/2/info", nfsdInfoFixture)
-	must(proc+"/fs/nfsd/clients/2/states/4294967297:0", "stateid: 0x100000001, offset 0\n")
+	must(proc+"/fs/nfsd/clients/2/states", nfsdStatesFixture)
 	r := testObserver(proc, sys, run).Check(t, target)
 	if r.NFS.Status != AccessInUse {
 		t.Fatalf("nfs: %+v", r.NFS)
 	}
 	requireItem(t, r.NFS, "nfs_client", "10.57.0.4")
+	requireItem(t, r.NFS, "nfs_client", "holds 2")
 	requireItem(t, r.NFS, "nfs_export", target)
 	requireItem(t, r.NFS, "nfs_export", "10.57.0.24")
 
-	// Without open state but with NFSv3 enabled nothing can be proven.
-	os.Remove(proc + "/fs/nfsd/clients/2/states/4294967297:0")
+	// An idle mount holds no state: the states file is empty. With
+	// NFSv3 enabled nothing can be proven anyway.
+	must(proc+"/fs/nfsd/clients/2/states", "")
 	r = testObserver(proc, sys, run).Check(t, target)
 	if r.NFS.Status != AccessUnknown || !strings.Contains(r.NFS.Reason, "NFSv3") {
 		t.Fatalf("want cannot-prove for v3, got %+v", r.NFS)
@@ -536,6 +547,77 @@ func TestAccessNFSNoExports(t *testing.T) {
 	r = testObserver(proc, sys, stubRun(map[string]string{"testparm": "[global]\n"})).Check(t, target)
 	if r.NFS.Status != AccessUnknown {
 		t.Fatalf("no evidence must be unknown: %+v", r.NFS)
+	}
+}
+
+// Withdrawing an export does not drop the state a client already holds:
+// open files survive `exportfs -u`. So the directories are not proven
+// quiet until that state is gone, even when no export covers them any
+// more; client state cannot be attributed to one export.
+func TestAccessNFSStateOutlivesExport(t *testing.T) {
+	proc, sys, target, _ := nfsFixture(t)
+	must := func(p, c string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := stubRun(map[string]string{"testparm": "[global]\n", "exportfs": "/srv/pool/unrelated  10.57.0.24(async,wdelay,no_subtree_check,sec=sys,rw)\n"})
+	must(proc+"/fs/nfsd/exports", strings.ReplaceAll(kernelExportsFixture, "%s", "/srv/pool/unrelated"))
+	must(proc+"/fs/nfsd/versions", "+3 +4 -4.0 +4.1 +4.2\n")
+	must(proc+"/fs/nfsd/clients/2/info", nfsdInfoFixture)
+	must(proc+"/fs/nfsd/clients/2/states", nfsdStatesFixture)
+	r := testObserver(proc, sys, run).Check(t, target)
+	if r.NFS.Status != AccessInUse {
+		t.Fatalf("withdrawn export with a client still holding state must not be clear: %+v", r.NFS)
+	}
+	requireItem(t, r.NFS, "nfs_client", "10.57.0.4")
+
+	// Once the state is gone, the withdrawn export is clear.
+	must(proc+"/fs/nfsd/clients/2/states", "")
+	if r := testObserver(proc, sys, run).Check(t, target); r.NFS.Status != AccessClear {
+		t.Fatalf("no export covering the directory and no state held must be clear: %+v", r.NFS)
+	}
+}
+
+// A real kernel keeps the NFSv4 pseudo-filesystem in the same export
+// table: while anything is exported, read-only "v4root" entries cover
+// every path above it (shape captured from Debian 13 nfs-utils 2.8,
+// values invented). They export nothing and grant no write access, so
+// they must not hold an unrelated directory's answer to "cannot tell",
+// and only the real export may be reported.
+func TestAccessNFSIgnoresV4PseudoRoots(t *testing.T) {
+	proc, sys, target, _ := nfsFixture(t)
+	other := t.TempDir()
+	if err := os.MkdirAll(proc+"/fs/nfsd", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	table := "# Version 1.1\n# Path Client(Flags) # IPs\n" +
+		target + " *(rw,sync,no_subtree_check,no_root_squash)\n" +
+		filepath.Dir(target) + " *(ro,insecure,no_root_squash,sync,no_wdelay,no_subtree_check,v4root,uuid=11223344:55667788:99aabbcc:ddeeff00,sec=1)\n" +
+		"/  *(ro,insecure,no_root_squash,sync,no_wdelay,no_subtree_check,v4root,fsid=0,sec=1)\n"
+	if err := os.WriteFile(proc+"/fs/nfsd/exports", []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := stubRun(map[string]string{"testparm": "[global]\n", "exportfs": ""})
+
+	// A directory only the pseudo-roots reach is still clear.
+	if r := testObserver(proc, sys, run).Check(t, other); r.NFS.Status != AccessClear {
+		t.Fatalf("v4root entries must not count as exports: %+v", r.NFS)
+	}
+
+	// The real export is reported, without the pseudo entries.
+	real := testObserver(proc, sys, run).Check(t, target)
+	if real.NFS.Status != AccessUnknown {
+		t.Fatalf("the real export must hold the answer: %+v", real.NFS)
+	}
+	requireItem(t, real.NFS, "nfs_export", target)
+	for _, item := range real.NFS.Items {
+		if strings.Contains(item.Detail, "v4root") {
+			t.Fatalf("pseudo-root entry reported as an export: %+v", item)
+		}
 	}
 }
 

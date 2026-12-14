@@ -898,6 +898,13 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 	seen := map[string]bool{}
 	covering := 0
 	for _, e := range exports {
+		if strings.Contains(e.clients, "v4root") {
+			// NFSv4 pseudo-filesystem plumbing: while anything is exported
+			// the kernel table lists ro v4root entries above every path
+			// (seen on Debian 13 nfs-utils 2.8). They export nothing and
+			// grant no write access; only real entries count.
+			continue
+		}
 		if !covered(e.path, targets, views) {
 			continue
 		}
@@ -910,13 +917,10 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 		client, _, _ := strings.Cut(e.clients, "(")
 		c.add(AccessItem{Kind: "nfs_export", Export: e.path, Client: client, Detail: e.clients})
 	}
-	if covering == 0 {
-		return
-	}
-	v3 := false
-	if data, err := os.ReadFile(o.proc("fs", "nfsd", "versions")); err == nil {
-		v3 = strings.Contains(string(data), "+3")
-	}
+	// Client state is checked even when no export covers the directories
+	// any more: `exportfs -u` withdraws an export without dropping the
+	// state clients already hold, so the answer stays not clear until
+	// that state is gone.
 	clients, _ := os.ReadDir(o.proc("fs", "nfsd", "clients"))
 	for _, cl := range clients {
 		info, err := os.ReadFile(o.proc("fs", "nfsd", "clients", cl.Name(), "info"))
@@ -926,26 +930,54 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 			}
 			continue
 		}
-		states, err := os.ReadDir(o.proc("fs", "nfsd", "clients", cl.Name(), "states"))
-		if err != nil && alive(err) {
-			c.note("cannot read state of NFS client %s: %v", cl.Name(), err)
+		states, err := nfsClientStates(o.proc("fs", "nfsd", "clients", cl.Name(), "states"))
+		if err != nil {
+			if alive(err) {
+				c.note("cannot read state of NFS client %s: %v", cl.Name(), err)
+			}
 			continue
 		}
-		if len(states) == 0 {
+		if states == 0 {
 			continue
 		}
-		c.add(AccessItem{Kind: "nfs_client", Client: nfsInfoValue(string(info), "address"), Detail: fmt.Sprintf("%s holds %d open/lock/delegation state(s)", nfsInfoValue(string(info), "name"), len(states))})
+		c.add(AccessItem{Kind: "nfs_client", Client: nfsInfoValue(string(info), "address"), Detail: fmt.Sprintf("%s holds %d open/lock/delegation state(s)", nfsInfoValue(string(info), "name"), states)})
 	}
 	if slices.ContainsFunc(c.Items, func(i AccessItem) bool { return i.Kind == "nfs_client" }) {
 		c.setFinal(AccessInUse, "")
 		c.note("NFSv4 clients hold state on this server; states are not attributable to a single export")
 		return
 	}
+	if covering == 0 {
+		return
+	}
+	v3 := false
+	if data, err := os.ReadFile(o.proc("fs", "nfsd", "versions")); err == nil {
+		v3 = strings.Contains(string(data), "+3")
+	}
 	if v3 {
 		c.setFinal(AccessUnknown, fmt.Sprintf("%d export(s) still cover the directories; NFSv3 keeps no open state on the server, so no client can be proven to stop writing", covering))
 		return
 	}
 	c.setFinal(AccessUnknown, fmt.Sprintf("%d export(s) still cover the directories; no client state is recorded, but the export has not been withdrawn", covering))
+}
+
+// nfsClientStates counts the states one client reports. The kernel
+// exposes them as a single file with one line per state
+// ("- 0x…: { type: open, … }"), not a directory of per-state files:
+// reading it with ReadDir fails ENOTDIR on any kernel new enough to
+// serve NFSv4.1+ sessions.
+func nfsClientStates(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "- ") {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func nfsInfoValue(info, field string) string {
