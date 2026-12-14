@@ -264,7 +264,10 @@
 
   <div class="cols">
     <section class="block" aria-labelledby="ov-space">
-      <h2 id="ov-space">Space</h2>
+      <div class="between">
+        <h2 id="ov-space">Space</h2>
+        <a class="btn sm" href="#/storage">Open Storage</a>
+      </div>
       {#if pools === null}
         <p class="muted flat">Checking the disks…</p>
       {:else if pools.length === 0}
@@ -310,7 +313,10 @@
     </section>
 
     <section class="block" aria-labelledby="ov-protection">
-      <h2 id="ov-protection">Protection</h2>
+      <div class="between">
+        <h2 id="ov-protection">Protection</h2>
+        <a class="btn sm" href="#/protection">Open Protection</a>
+      </div>
       {#if !readinessChecked}
         <p class="muted flat">Checking protection…</p>
       {:else if !readiness}
@@ -330,7 +336,6 @@
             </li>
           {/each}
         </ul>
-        <div><a class="btn sm" href="#/protection">Open Protection</a></div>
       {/if}
       {#if readiness && !readiness.hasConfigBackup}
         <p class="muted small flat">No copy of the settings has been saved. <a href="#/system/config">Save one</a></p>
