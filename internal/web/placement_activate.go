@@ -74,7 +74,7 @@ func (s *Server) recordPlacementActivation(ctx context.Context, op domain.Storag
 			rec.ID, op.ID, rec.Revision)
 		return
 	}
-	next, err := s.Store.ActivatePlacementRule(ctx, rec.ID, rec.Revision, p.Assignments)
+	next, err := s.Store.ActivatePlacementRuleWithBudgets(ctx, rec.ID, rec.Revision, p.Assignments, s.activationBudgets(ctx, rec))
 	if err != nil {
 		log.Printf("warning: recording the activation of folder rule %s (storage operation %s): %v", rec.ID, op.ID, err)
 		return
@@ -155,4 +155,39 @@ func (s *Server) StartPlacementActivationReconcile(ctx context.Context) {
 			pass()
 		}
 	}
+}
+
+// activationBudgets are the shared free-space budgets of the pools the rule's
+// tiers are on, as every saved rule on those pools asks for them. Saving a
+// rule already refused a disagreement, so this resolves; if the pools cannot
+// be read now the activation is still recorded, because the view is already
+// mounted, and the budgets are written with the next save or activation.
+func (s *Server) activationBudgets(ctx context.Context, rec store.PlacementRuleRecord) []store.PlacementBudget {
+	saved, err := s.Store.ListPlacementRules(ctx)
+	if err != nil {
+		log.Printf("warning: budgets for folder rule %s: %v", rec.ID, err)
+		return nil
+	}
+	all := append([]domain.PlacementRule{rec.Rule}, otherPlacementRules(saved, rec.ID)...)
+	pools, err := s.placementPools(ctx, all)
+	if err != nil {
+		log.Printf("warning: budgets for folder rule %s: %v", rec.ID, err)
+		return nil
+	}
+	resolved, err := domain.ResolvePlacementBudgets(all, func(dirs []string) string { return tierPool(pools, dirs) })
+	if err != nil {
+		log.Printf("warning: budgets for folder rule %s: %v", rec.ID, err)
+		return nil
+	}
+	mine := map[string]bool{}
+	for _, dirs := range ruleTiers(rec.Rule) {
+		mine[tierPool(pools, dirs)] = true
+	}
+	var out []store.PlacementBudget
+	for _, b := range resolved {
+		if mine[b.PoolID] {
+			out = append(out, store.PlacementBudget{PoolID: b.PoolID, ReserveBytes: b.ReserveBytes, RecoveryTargetBytes: b.RecoveryTargetBytes})
+		}
+	}
+	return out
 }

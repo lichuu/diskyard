@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
 
@@ -22,7 +23,7 @@ func recordTestServer(t *testing.T) (*Server, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return &Server{Store: st, Events: NewEventBroker()}, st
+	return &Server{Store: st, Host: driver.NewMock(), Events: NewEventBroker()}, st
 }
 
 func recordTestRule(t *testing.T, st *store.Store) store.PlacementRuleRecord {
@@ -73,6 +74,17 @@ func TestRecordPlacementActivationFinishesTheRuleOnce(t *testing.T) {
 	if got.State != store.PlacementStateActive || got.Revision != 2 || len(got.ApprovedAssignments) != 2 ||
 		got.ApprovedAssignments[0].DirPath != "/mnt/tank/imports" || got.ApprovedAssignments[1].FSUUID != "fs-1" {
 		t.Fatalf("recorded rule: %+v", got)
+	}
+
+	// The pools its tiers are on get their shared free-space budget with it.
+	budgets, err := st.ListPlacementBudgets(ctx)
+	if err != nil || len(budgets) == 0 {
+		t.Fatalf("no pool budget was written with the activation: %+v %v", budgets, err)
+	}
+	for _, b := range budgets {
+		if b.ReserveBytes <= 0 {
+			t.Fatalf("budget without a reserve: %+v", b)
+		}
 	}
 
 	// Recording again does nothing: the rule stays as recorded.
