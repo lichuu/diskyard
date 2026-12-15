@@ -32,7 +32,7 @@ func TestPoolAlertNamesAGeneratedPoolByItsFolder(t *testing.T) {
 		{full("btrfs-backup", "/mnt/b"), "pool:btrfs:btrfs-backup:space", "Pool btrfs-backup (btrfs) is 98% full (10.0 GiB free)."},
 	} {
 		var g gathered
-		poolProblems(tc.pool, time.Now(), &g)
+		poolProblems(tc.pool, time.Now(), domain.DefaultAlertLimits(), &g)
 		if len(g.problems) != 1 {
 			t.Fatalf("%s at %q: got %d problems, want 1: %+v", tc.pool.Name, tc.pool.Mountpoint, len(g.problems), g.problems)
 		}

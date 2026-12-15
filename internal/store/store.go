@@ -178,6 +178,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateSSOUsers(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateDiskCounters(ctx); err != nil {
+		return err
+	}
 	if err := s.ensureAlertSchema(ctx); err != nil {
 		return err
 	}

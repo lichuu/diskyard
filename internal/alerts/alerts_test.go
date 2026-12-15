@@ -532,9 +532,9 @@ func TestPushoverAppriseAndHeartbeatDelivery(t *testing.T) {
 		}
 
 		// 1. Healthy evaluation (even with a warning-only alert, 0 critical alerts) -> pings all 3 healthy endpoints!
-		hot := 60
+		hot := 56
 		hbHost.SetState(domain.StorageReport{
-			Disks: []domain.Disk{{Name: "sda", Health: "ok", TempC: &hot}},
+			Disks: []domain.Disk{{Name: "sda", Health: "ok", Rotational: true, TempC: &hot}},
 			Pools: []domain.Pool{{Kind: "zfs", Name: "tank", State: "online"}},
 		}, nil)
 		if _, err := evalFlush(ctx, hbEng); err != nil {
@@ -610,7 +610,7 @@ func TestAsleepOrUnknownDiskKeepsDiskAlerts(t *testing.T) {
 	}
 	hot := 60
 	host.SetState(domain.StorageReport{Disks: []domain.Disk{
-		{Name: "sda", Health: "failing", TempC: &hot},
+		{Name: "sda", Health: "failing", Rotational: true, TempC: &hot},
 		{Name: "sdb", Health: "failing"},
 	}}, nil)
 	if _, err := evalFlush(ctx, eng); err != nil {

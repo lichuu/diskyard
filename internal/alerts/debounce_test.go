@@ -171,7 +171,7 @@ func TestPoolConditions(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	keys := func(p domain.Pool) map[string]string {
 		var g gathered
-		poolProblems(p, now, &g)
+		poolProblems(p, now, domain.DefaultAlertLimits(), &g)
 		out := map[string]string{}
 		for _, pr := range g.problems {
 			out[strings.TrimPrefix(pr.Key, "pool:"+p.Kind+":"+p.Name+":")] = pr.Level

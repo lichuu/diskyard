@@ -356,6 +356,9 @@ func getAlertSettings(ctx context.Context, q sqlQueryRower) (domain.AlertSetting
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		return domain.DefaultAlertSettings(), fmt.Errorf("decode alert settings: %w", err)
 	}
+	if out.Limits == nil { // stored as null
+		out.Limits = domain.DefaultAlertSettings().Limits
+	}
 	return out, nil
 }
 

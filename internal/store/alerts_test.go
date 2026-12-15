@@ -21,11 +21,15 @@ func TestAlertSettingsDefaultsSaveAndBundle(t *testing.T) {
 	defer st.Close()
 	if got, _ := st.GetAlertSettings(ctx); got.RemindHours != 24 {
 		t.Fatalf("default remind: %+v", got)
+	} else if got.Limits == nil || *got.Limits != domain.DefaultAlertLimits() {
+		t.Fatalf("default limits: %+v", got.Limits)
 	}
 	if err := st.SaveAlertSettings(ctx, domain.AlertSettings{RemindHours: -1}); err == nil {
 		t.Fatal("negative remind accepted")
 	}
-	if err := st.SaveAlertSettings(ctx, domain.AlertSettings{RemindHours: 0, PushContact: "mailto:me@example.com"}); err != nil {
+	limits := domain.DefaultAlertLimits()
+	limits.HDDWarnC = 45
+	if err := st.SaveAlertSettings(ctx, domain.AlertSettings{RemindHours: 0, PushContact: "mailto:me@example.com", Limits: &limits}); err != nil {
 		t.Fatal(err)
 	}
 	b, err := st.ExportConfigBundle(ctx)
@@ -44,7 +48,7 @@ func TestAlertSettingsDefaultsSaveAndBundle(t *testing.T) {
 	if _, err := st2.ImportConfigBundle(ctx, driver.NewMock(), b, "t"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := st2.GetAlertSettings(ctx); got.RemindHours != 0 || got.PushContact != "mailto:me@example.com" {
+	if got, _ := st2.GetAlertSettings(ctx); got.RemindHours != 0 || got.PushContact != "mailto:me@example.com" || *got.Limits != limits {
 		t.Fatalf("imported settings: %+v", got)
 	}
 }

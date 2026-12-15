@@ -49,13 +49,11 @@ func (g *gathered) add(key, source, level, msg string) {
 	g.problems = append(g.problems, problem{Key: key, Source: source, Level: level, Message: cleanText(msg, key)})
 }
 
-// Thresholds.
 const (
-	diskHotC          = 55
-	poolFullWarnPct   = 90
-	poolFullCritPct   = 95
-	scrubStaleAfter   = 35 * 24 * time.Hour
 	maxQueuedPerRoute = 200
+	// diskErrorsShown is how long after the last new error a growing error
+	// counter stays an alert.
+	diskErrorsShown = 7 * 24 * time.Hour
 )
 
 // gather asks every source for its problems now.
@@ -75,6 +73,10 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 		g.add("storage:inspection-failed", "storage", "warning",
 			fmt.Sprintf("Storage health is currently unknown: inspection failed (%v)", err))
 		return
+	}
+	limits := domain.DefaultAlertLimits()
+	if s, err := e.store.GetAlertSettings(ctx); err == nil && s.Limits != nil {
+		limits = *s.Limits
 	}
 	for _, d := range rep.Disks {
 		prefix := "disk:" + d.Name + ":"
@@ -96,14 +98,53 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 			// Asleep, or SMART could not be read: what was known stays.
 			g.heldPrefixes = append(g.heldPrefixes, prefix)
 		}
-		if d.TempC != nil && *d.TempC >= diskHotC {
-			g.add(prefix+"temp", "storage", "warning", fmt.Sprintf("Disk %s temperature is %d°C", diskLabel(d), *d.TempC))
+		if d.TempC != nil {
+			warn, critical := limits.SSDWarnC, limits.SSDCriticalC
+			if d.Rotational {
+				warn, critical = limits.HDDWarnC, limits.HDDCriticalC
+			}
+			if level := domain.LimitLevel(float64(*d.TempC), warn, critical); level != "" {
+				g.add(prefix+"temp", "storage", level, fmt.Sprintf("Disk %s temperature is %d°C", diskLabel(d), *d.TempC))
+			}
 		}
+		// The counters are followed while the alert is off too, so turning it
+		// on does not report old errors as new.
+		e.diskErrorProblems(ctx, now, d, limits.DiskErrors, g)
 	}
 	for _, p := range rep.Pools {
-		poolProblems(p, now, g)
+		poolProblems(p, now, limits, g)
 		if p.Kind == "snapraid" {
 			snapRAIDState(p, rep.Problems, g)
+		}
+	}
+}
+
+// diskErrorProblems warns when a disk's lifetime error counters grew. The count
+// alone is no alert: it never goes down, and errors from a cable replaced long
+// ago would be reported for ever.
+func (e *Engine) diskErrorProblems(ctx context.Context, now time.Time, d domain.Disk, alert bool, g *gathered) {
+	if d.Serial == "" || d.Health == "asleep" || d.Health == "unknown" {
+		return
+	}
+	prefix := "disk:" + d.Name + ":"
+	for _, c := range []struct {
+		key, what, advice string
+		value             *int64
+	}{
+		{"uncorrectable-errors", "uncorrectable errors", "Plan to replace it.", d.UncorrectableErrors},
+		{"media-errors", "media errors", "Plan to replace it.", d.MediaErrors},
+		{"link-errors", "link (CRC) errors", "Check its cable and connector.", d.LinkErrors},
+	} {
+		if c.value == nil {
+			continue
+		}
+		got, err := e.store.TrackDiskCounter(ctx, d.Serial, c.key, *c.value, now, diskErrorsShown)
+		if err != nil {
+			g.heldPrefixes = append(g.heldPrefixes, prefix+c.key)
+			continue
+		}
+		if alert && got.Grew {
+			g.add(prefix+c.key, "storage", "warning", fmt.Sprintf("Disk %s logged new %s: %d, up from %d. %s", diskLabel(d), c.what, got.Value, got.Previous, c.advice))
 		}
 	}
 }
@@ -156,7 +197,7 @@ func diskLabel(d domain.Disk) string {
 
 var scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
 
-func poolProblems(p domain.Pool, now time.Time, g *gathered) {
+func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, g *gathered) {
 	prefix := "pool:" + p.Kind + ":" + p.Name + ":"
 	label := fmt.Sprintf("Pool %s (%s)", poolName(p), p.Kind)
 	if p.Kind == "snapraid" {
@@ -194,7 +235,7 @@ func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 				g.add(prefix+"scrub-errors", "storage", "warning", fmt.Sprintf("The last scrub of %s found %d errors.", label, n))
 			}
 		}
-		if finished, ok := domain.ScrubFinished(scrub); ok && now.Sub(finished) > scrubStaleAfter {
+		if finished, ok := domain.ScrubFinished(scrub); ok && limits.ScrubDays > 0 && now.Sub(finished) > time.Duration(limits.ScrubDays)*24*time.Hour {
 			g.add(prefix+"scrub-overdue", "storage", "warning", fmt.Sprintf("%s hasn't been scrubbed since %s. Start a scrub.", label, finished.Local().Format("2 Jan 2006")))
 		}
 	}
@@ -203,14 +244,7 @@ func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 	// use: free extents in a volume group are normal.
 	if p.Kind != "lvm" && p.Kind != "mdadm" && p.SizeBytes > 0 && p.UsedBytes > 0 {
 		pct := float64(p.UsedBytes) * 100 / float64(p.SizeBytes)
-		level := ""
-		switch {
-		case pct >= poolFullCritPct:
-			level = "critical"
-		case pct >= poolFullWarnPct:
-			level = "warning"
-		}
-		if level != "" {
+		if level := domain.LimitLevel(pct, limits.PoolWarnPct, limits.PoolCriticalPct); level != "" {
 			g.add(prefix+"space", "storage", level, fmt.Sprintf("%s is %.0f%% full (%s free).", label, pct, humanBytes(p.FreeBytes)))
 		}
 	}

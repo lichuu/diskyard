@@ -189,7 +189,7 @@ func (s *Server) registerAlertOps(api huma.API) {
 		OperationID: "saveAlertSettings",
 		Method:      http.MethodPut,
 		Path:        "/api/v1/alerts/settings",
-		Summary:     "Set the reminder interval and push contact",
+		Summary:     "Set the reminder interval, push contact and alert limits",
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, in *struct {
 		Body struct {
@@ -203,6 +203,13 @@ func (s *Server) registerAlertOps(api huma.API) {
 		a := in.Body.Settings
 		if err := a.Validate(); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if a.Limits == nil {
+			stored, err := s.Store.GetAlertSettings(ctx)
+			if err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+			a.Limits = stored.Limits
 		}
 		if err := s.Store.SaveAlertSettings(ctx, a); err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())

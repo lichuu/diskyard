@@ -354,11 +354,11 @@ func TestMinLevelFilteringAndNeverRanAndResolution(t *testing.T) {
 		t.Fatalf("expected no duplicate notifications on unchanged state, got warn=%d crit=%d", len(warnSrv.snapshot()), len(critSrv.snapshot()))
 	}
 
-	// 3. Inject critical alerts (failing SMART disk + degraded pool) and a warning alert (disk temp 60°C)
-	hotTemp := 60
+	// 3. Inject critical alerts (failing SMART disk + degraded pool) and a warning alert (disk temp 56°C)
+	hotTemp := 56
 	host.SetReport(domain.StorageReport{
 		Disks: []domain.Disk{
-			{Name: "sda", Health: "failing", TempC: &hotTemp},
+			{Name: "sda", Health: "failing", Rotational: true, TempC: &hotTemp},
 		},
 		Pools: []domain.Pool{
 			{Kind: "zfs", Name: "tank", State: "degraded"},

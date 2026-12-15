@@ -18,10 +18,76 @@ type AlertSettings struct {
 	// PushContact is the VAPID subject (mailto: or https:) push services
 	// may use to reach the owner. Empty uses a placeholder.
 	PushContact string `json:"pushContact,omitempty"`
+	// Limits are the values that raise an alert. Nil when saving keeps the
+	// stored ones.
+	Limits *AlertLimits `json:"limits,omitempty"`
+}
+
+// AlertLimits are the values from which an alert is raised. 0 turns a limit
+// off.
+type AlertLimits struct {
+	HDDWarnC     int `json:"hddWarnC" doc:"Hard disk temperature that raises a warning, °C; 0 is off"`
+	HDDCriticalC int `json:"hddCriticalC" doc:"Hard disk temperature that raises a critical alert, °C; 0 is off"`
+	SSDWarnC     int `json:"ssdWarnC" doc:"SSD temperature that raises a warning, °C; 0 is off"`
+	SSDCriticalC int `json:"ssdCriticalC" doc:"SSD temperature that raises a critical alert, °C; 0 is off"`
+	// Space used in a pool, percent.
+	PoolWarnPct     int `json:"poolWarnPct" doc:"Pool use that raises a warning, percent; 0 is off"`
+	PoolCriticalPct int `json:"poolCriticalPct" doc:"Pool use that raises a critical alert, percent; 0 is off"`
+	// ScrubDays is the age of the last scrub that raises a warning.
+	ScrubDays int `json:"scrubDays" doc:"Days since the last scrub that raise a warning; 0 is off"`
+	// DiskErrors warns when a disk's lifetime error counters grow.
+	DiskErrors bool `json:"diskErrors" doc:"Warn when a disk logs new uncorrectable or link (CRC) errors"`
+}
+
+// DefaultAlertLimits suit most drives: hard disks are commonly rated to 60 °C
+// and SSDs slow themselves down from about 70-80 °C.
+func DefaultAlertLimits() AlertLimits {
+	return AlertLimits{HDDWarnC: 55, HDDCriticalC: 60, SSDWarnC: 70, SSDCriticalC: 80, PoolWarnPct: 90, PoolCriticalPct: 95, ScrubDays: 35, DiskErrors: true}
+}
+
+// Validate checks each limit and that a critical limit is above its warning.
+func (l AlertLimits) Validate() error {
+	for _, p := range []struct {
+		name           string
+		warn, critical int
+		low, high      int
+		unit           string
+	}{
+		{"Hard disk temperature", l.HDDWarnC, l.HDDCriticalC, 25, 100, "°C"},
+		{"SSD temperature", l.SSDWarnC, l.SSDCriticalC, 25, 120, "°C"},
+		{"Pool space", l.PoolWarnPct, l.PoolCriticalPct, 1, 100, "%"},
+	} {
+		for _, v := range []int{p.warn, p.critical} {
+			if v != 0 && (v < p.low || v > p.high) {
+				return fmt.Errorf("%s limits must be 0 (off) or between %d and %d %s", p.name, p.low, p.high, p.unit)
+			}
+		}
+		if p.warn != 0 && p.critical != 0 && p.critical <= p.warn {
+			return fmt.Errorf("%s: the critical limit must be above the warning limit", p.name)
+		}
+	}
+	if l.ScrubDays < 0 || l.ScrubDays > 365 {
+		return errors.New("scrubDays must be between 0 (off) and 365")
+	}
+	return nil
+}
+
+// LimitLevel is the alert level value reaches: "critical", "warning" or "".
+func LimitLevel(value float64, warn, critical int) string {
+	switch {
+	case critical > 0 && value >= float64(critical):
+		return "critical"
+	case warn > 0 && value >= float64(warn):
+		return "warning"
+	}
+	return ""
 }
 
 // DefaultAlertSettings reminds once a day, as V1 did.
-func DefaultAlertSettings() AlertSettings { return AlertSettings{RemindHours: 24} }
+func DefaultAlertSettings() AlertSettings {
+	l := DefaultAlertLimits()
+	return AlertSettings{RemindHours: 24, Limits: &l}
+}
 
 // MaxRemindHours bounds the reminder interval (30 days).
 const MaxRemindHours = 720
@@ -29,6 +95,11 @@ const MaxRemindHours = 720
 func (s *AlertSettings) Validate() error {
 	if s.RemindHours < 0 || s.RemindHours > MaxRemindHours {
 		return fmt.Errorf("remindHours must be between 0 (off) and %d", MaxRemindHours)
+	}
+	if s.Limits != nil {
+		if err := s.Limits.Validate(); err != nil {
+			return err
+		}
 	}
 	s.PushContact = strings.TrimSpace(s.PushContact)
 	if c := s.PushContact; c != "" {
