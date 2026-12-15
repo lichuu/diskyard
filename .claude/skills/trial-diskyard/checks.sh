@@ -55,6 +55,9 @@ plan() {
 # dev N: the device path of the Nth extra disk.
 dev() { lsblk -dno PATH,SERIAL | awk -v s="DYTRIAL$1" '$2 == s { print $1 }'; }
 # wait_for SECONDS CMD...: retries until the command succeeds.
+# The API hands out a storage report for up to 45 s before it reads the disks
+# again, and only its own operations end that early: a check on something this
+# script changed by hand waits up to 90 s.
 wait_for() { local n=$1 i; shift; for i in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; "$@"; }
 smb() { smbclient "//127.0.0.1/$1" -U "$2" -c "$3"; }
 # del_share NAME: deletes a share the way the console does, by id and revision.
@@ -885,12 +888,12 @@ check "it is online with its physical volume" bash -c 'api GET /api/v1/storage |
 # offline at the SCSI layer, as a pulled cable would.
 vgextend -q tvg "$D3" >/dev/null 2>&1
 D3DEV=/sys/block/$(basename "$D3")/device/state
-check "a second physical volume joins the group" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | (.members | length) == 2"'
+check "a second physical volume joins the group" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | (.members | length) == 2"'
 echo offline > "$D3DEV"
-check "a volume group missing a disk is degraded, not online" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"degraded\" and any(.members[]; .state == \"faulted\")"'
+check "a volume group missing a disk is degraded, not online" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"degraded\" and any(.members[]; .state == \"faulted\")"'
 check "the missing disk is listed as a problem and alerted" wait_for 135 bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tvg\"))" && api GET /api/v1/alerts | jq -e ".active | any(.key == \"pool:lvm:tvg:state\")"'
 echo running > "$D3DEV"
-check "online again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"online\""'
+check "online again once the disk is back" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"online\""'
 vgreduce -q tvg "$D3" >/dev/null 2>&1; pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1
 
 section "backup commands and LVM snapshots"
@@ -982,8 +985,8 @@ else
     'data d1 /mnt/disk1/' 'data d2 /mnt/disk2/' 'exclude /lost+found/' > /etc/snapraid.conf
   mergerfs -o allow_other,cache.files=off,category.create=mfs,minfreespace=20M,inodecalc=path-hash,noforget /mnt/disk1:/mnt/disk2 /mnt/pool
   check "the pool is mounted" mountpoint -q /mnt/pool
-  check "SnapRAID is on the Storage page, healthy" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\" and (.members | length) == 3)"'
-  check "mergerfs is on the Storage page with its disks and size" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"mergerfs\" and .mountpoint == \"/mnt/pool\" and (.members | length) == 2 and .sizeBytes > 0)"'
+  check "SnapRAID is on the Storage page, healthy" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\" and (.members | length) == 3)"'
+  check "mergerfs is on the Storage page with its disks and size" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"mergerfs\" and .mountpoint == \"/mnt/pool\" and (.members | length) == 2 and .sizeBytes > 0)"'
   check "sync the array" plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
   check "parity is written and nothing is left to sync" bash -c 'test -s /mnt/parity1/snapraid.parity && snapraid diff >/dev/null'
   check "scrub the array" plan '{"action":"scrub_pool","kind":"snapraid","pool":"snapraid"}'
@@ -998,11 +1001,11 @@ else
   umount /mnt/t-nfs 2>/dev/null
   check "remove the pool's share" del_share media
   umount /mnt/pool 2>/dev/null; umount /mnt/disk1 2>/dev/null
-  check "an unmounted disk shows as a problem" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state != \"online\")"'
+  check "an unmounted disk shows as a problem" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state != \"online\")"'
   refuse "sync is refused while a disk is unmounted" plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
   check "nothing was written into the empty mount point" test -z "$(ls -A /mnt/disk1)"
   mount "$D3" /mnt/disk1
-  check "healthy again once it is mounted" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\")"'
+  check "healthy again once it is mounted" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\")"'
 
   # A share whose disk is not mounted is an empty folder on the root
   # filesystem. Backing it up would let retention age out the real backups,
