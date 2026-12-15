@@ -208,3 +208,41 @@ export function protectionGroups(shares: readonly ShareProtectionLike[], now: nu
   }
   return [...groups.values()];
 }
+
+export interface TrendPoint {
+  ts: number;
+  mean: number;
+}
+
+/**
+ * How a pool has filled over the time its history covers: a line scaled to
+ * its own low and high, so slow growth shows, and the change in words.
+ * Nothing when there are not two points to compare yet.
+ */
+export function usageTrend(
+  pts: readonly TrendPoint[] | null | undefined,
+  sizeBytes: number,
+  fmt: (bytes: number) => string,
+  width = 260,
+  height = 28,
+): { points: string; text: string } | null {
+  if (!pts || pts.length < 2 || !(sizeBytes > 0)) return null;
+  const lo = Math.min(...pts.map((p) => p.mean));
+  const hi = Math.max(...pts.map((p) => p.mean));
+  const span = hi - lo;
+  const t0 = pts[0].ts;
+  const tSpan = Math.max(1, pts[pts.length - 1].ts - t0);
+  const points = pts
+    .map((p) => {
+      const x = ((p.ts - t0) / tSpan) * width;
+      const y = span > 0 ? height - 2 - ((p.mean - lo) / span) * (height - 4) : height / 2;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  const hours = tSpan / 3600;
+  const over = hours >= 48 ? `${Math.round(hours / 24)} days` : hours >= 1.5 ? `${Math.round(hours)} hours` : 'the last hour';
+  const delta = ((pts[pts.length - 1].mean - pts[0].mean) / 100) * sizeBytes;
+  // Under a thousandth of the pool is measuring noise, not a change.
+  const change = Math.abs(delta) < sizeBytes / 1000 ? 'No change' : `${delta > 0 ? '+' : '−'}${fmt(Math.abs(delta))}`;
+  return { points, text: `${change} over ${over}` };
+}
