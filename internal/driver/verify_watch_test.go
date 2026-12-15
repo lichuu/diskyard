@@ -347,3 +347,18 @@ func TestEscapeResticInclude(t *testing.T) {
 		}
 	}
 }
+
+// A listing the agent runs as root is held to maxBackupToolOutput, however
+// the tool writes it.
+func TestBackupToolOutputIsCapped(t *testing.T) {
+	fakeTools(t, map[string]string{
+		"restic": "/usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' ' '\necho '[]'\n",
+		"borg":   "/usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' ' '\necho '{\"archives\":[]}'\n",
+	})
+	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}); err == nil || !strings.Contains(err.Error(), "output exceeded") {
+		t.Fatalf("snapshot list: want the output limit, got %v", err)
+	}
+	if _, err := NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/borg", domain.RepoCredentials{Password: "pw"}, ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {
+		t.Fatalf("borg watch: want the output limit, got %v", err)
+	}
+}

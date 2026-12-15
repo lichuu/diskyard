@@ -341,19 +341,24 @@ func hashRestoredSample(tmpDir, snapshotPath string) (int64, string, error) {
 }
 
 // cappedBuffer keeps at most max bytes and records whether more arrived.
+// The buffer is a field, not embedded: exec copies a command's output with
+// io.Copy, which would use an embedded bytes.Buffer's ReadFrom and so pass
+// Write, and the cap, by.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	max      int
 	overflow bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if room := c.max - c.Len(); room < len(p) {
+	if room := c.max - c.buf.Len(); room < len(p) {
 		c.overflow = true
 		if room > 0 {
-			c.Buffer.Write(p[:room])
+			c.buf.Write(p[:room])
 		}
 		return len(p), nil
 	}
-	return c.Buffer.Write(p)
+	return c.buf.Write(p)
 }
+
+func (c *cappedBuffer) Bytes() []byte { return c.buf.Bytes() }
