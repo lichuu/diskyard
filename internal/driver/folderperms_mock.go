@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,8 +14,7 @@ import (
 // idMaps are the mock's accounts and groups by name, as /etc/passwd and
 // /etc/group would give them. The caller holds m.mu.
 func (m *MockHost) idMaps() (map[string]int, map[string]int) {
-	uids := map[string]int{"root": 0, "nobody": 65534}
-	gids := map[string]int{"root": 0, "users": 100, "nogroup": 65534}
+	uids, gids := maps.Clone(m.accounts), maps.Clone(m.groups)
 	for name, u := range m.users {
 		uids[name] = u.UID
 		gids[name] = u.UID

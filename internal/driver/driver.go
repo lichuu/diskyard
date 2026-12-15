@@ -38,6 +38,10 @@ type Host interface {
 	// their password keeps working. found is false when the file holds no
 	// password for the user.
 	ImportUserHash(ctx context.Context, file, name string, uid int) (found bool, err error)
+	// CreateUnraidOwner creates the account for user 99 that imported
+	// Unraid shares write new files as, when no account has that ID. Its ID,
+	// name and group are fixed; see domain.UnraidOwnership.
+	CreateUnraidOwner(ctx context.Context) (domain.UnraidOwnership, error)
 
 	// Folders & POSIX ACLs (confined to cfg.ShareRoots, O_NOFOLLOW)
 	ListFolders(ctx context.Context, roots []string, path string) ([]domain.FolderEntry, error)

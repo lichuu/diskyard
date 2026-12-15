@@ -228,6 +228,14 @@ type ImportUnraidRequest struct {
 	// PasswordsFile is an smbpasswd-format file; each imported user's NT
 	// hash is taken from it, so their password keeps working.
 	PasswordsFile string `json:"passwordsFile,omitempty"`
+	// KeepOwnership writes new files over SMB as Unraid did: owned by user
+	// 99 and group 100, files 0666 and folders 0777, whoever connects.
+	// Existing files are not changed.
+	KeepOwnership bool `json:"keepOwnership,omitempty"`
+	// CreateOwner confirms creating the account for user 99 when no account
+	// has that ID (see UnraidOwnership). Without it such an import is
+	// refused.
+	CreateOwner bool `json:"createOwner,omitempty"`
 }
 
 // ImportUnraidResult reports an Unraid import.
@@ -244,6 +252,9 @@ type ImportUnraidResult struct {
 	// NeedsPassword lists share users diskyard could not create because no
 	// password was known for them: set one with diskyard user add NAME.
 	NeedsPassword []string `json:"needsPassword,omitempty"`
+	// CreatedOwner names the account created for user 99, when the import
+	// created one.
+	CreatedOwner string `json:"createdOwner,omitempty"`
 }
 
 // UnraidUser is a share user read from an Unraid config folder.
@@ -264,6 +275,54 @@ type UnraidImport struct {
 	Shares []ImportableShare `json:"shares"`
 	Users  []UnraidUser      `json:"users"`
 	Notes  []string          `json:"notes,omitempty"`
+	// Ownership is who new files would belong to on this server if the
+	// import kept Unraid's ownership.
+	Ownership UnraidOwnership `json:"ownership"`
+}
+
+// Unraid writes share files as user 99 ("nobody" there) and group 100
+// ("users"), readable and writable by everyone; containers expect it.
+const (
+	UnraidOwnerUID = 99
+	UnraidOwnerGID = 100
+	// UnraidOwnerName is the account diskyard creates for user 99 when the
+	// server has none: Debian's nobody is 65534.
+	UnraidOwnerName     = "unraid-nobody"
+	UnraidFileMode      = "0666"
+	UnraidDirectoryMode = "0777"
+)
+
+// UnraidOwnership is how an Unraid import that keeps Unraid's ownership
+// writes new files over SMB, as resolved on this server.
+type UnraidOwnership struct {
+	UID int `json:"uid"`
+	GID int `json:"gid"`
+	// User is the account with UID, or the one the import would create.
+	User string `json:"user"`
+	// UserExists says User already has UID; otherwise creating it needs
+	// the admin's confirmation (ImportUnraidRequest.CreateOwner).
+	UserExists bool `json:"userExists"`
+	// Group is the group with GID; empty when there is none.
+	Group         string `json:"group,omitempty"`
+	FileMode      string `json:"fileMode"`
+	DirectoryMode string `json:"directoryMode"`
+	// Problem, when set, says why ownership cannot be kept on this server
+	// (the ID or the name belongs to another account).
+	Problem string `json:"problem,omitempty"`
+	// Unwritable lists share folders that user UID and group GID cannot
+	// write into: new files there would fail until the folder is changed.
+	Unwritable []string `json:"unwritable,omitempty"`
+}
+
+// KeepUnraidOwnership makes a share's SMB export write new files as own
+// says, whoever connects. Who may connect, read or write is unchanged.
+func KeepUnraidOwnership(sh *Share, own UnraidOwnership) {
+	if !sh.SMB.Enabled {
+		return
+	}
+	sh.SMB.ForceUser, sh.SMB.ForceGroup = own.User, own.Group
+	sh.SMB.CreateMask, sh.SMB.ForceCreateMode = own.FileMode, own.FileMode
+	sh.SMB.DirectoryMask, sh.SMB.ForceDirectoryMode = own.DirectoryMode, own.DirectoryMode
 }
 
 // ImportSharesRequest selects hand-written shares to import. With no Names
