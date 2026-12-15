@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
 
-// The Disks & Pools and Remote mounts tabs: one card per pool, disk and
-// remote mount, one main button each, the rest in More. Create pool is a
-// step dialog: the goal first, then the kind, then only that kind's fields.
+// The Disks & Pools and Remote mounts tabs: one row per pool, disk and
+// remote mount, details when a row is opened, what can be done in its "…"
+// menu. Create pool is a step dialog: the goal first, then the kind, then
+// only that kind's fields.
 
 async function signIn(page) {
   await page.goto('/');
@@ -21,15 +22,23 @@ async function noOverflow(page, width, what) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth), what).toBeLessThanOrEqual(width);
 }
 
-// The card's More menu entries, by accessible name.
-async function menuEntries(card) {
-  return card.locator('.menu .menu-item').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+// Opens the row's "…" menu and lists its entries; the menu stays open.
+async function menuEntries(page, row) {
+  await row.getByRole('button', { name: /^Actions for/ }).click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  return menu.locator('.menu-label').allTextContents();
 }
 
-const hidden = (card, name) => card.getByRole('button', { name, exact: true, includeHidden: true });
+async function closeMenu(page) {
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+}
+
+const item = (page, name) => page.getByRole('menuitem', { name: new RegExp(`^${name}`) });
 
 for (const width of [390, 1366]) {
-  test(`pools and disks are cards with one main button at ${width}px`, async ({ page }) => {
+  test(`pools and disks are rows with one menu each at ${width}px`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     const plans = [];
@@ -41,62 +50,93 @@ for (const width of [390, 1366]) {
     await signIn(page);
     await openStorage(page, width);
 
-    // Pools: state pill, how full, its disks, one main button.
+    // One primary button in the header; the rest under More.
+    await expect(page.locator('.head .btn.primary')).toHaveText(['Create pool']);
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await expect(page.getByRole('menu').locator('.menu-label')).toHaveText(['Rescan', 'Import ZFS pool']);
+    await closeMenu(page);
+
+    // Pools: a healthy pool is quiet; how full it is; its disks when opened.
     const tank = page.locator('li[data-pool="tank"]');
-    await expect(tank.locator('.badge.state')).toHaveText('Healthy');
-    await expect(tank).toContainText('of 7.3 TiB used');
+    await expect(tank.locator('.badge')).toHaveCount(0);
+    await expect(tank).toContainText('Mirror of 2 disks');
+    await expect(tank).toContainText('of 7.3 TiB');
     await expect(tank.getByRole('meter')).toBeVisible();
-    await expect(tank.locator('.chips li')).toHaveText(['sda', 'sdb']);
-    await expect(tank.locator('.card-acts > .btn')).toHaveText(['Scrub']);
-    expect(await menuEntries(tank)).toEqual(['Add disk', 'Attach disk', 'Replace disk', 'Export', 'Destroy']);
-    await expect(tank.locator('.menu-item.danger')).toHaveAttribute('aria-label', 'Destroy');
-    await expect(hidden(tank, 'Destroy')).toBeHidden();
-    await tank.locator('summary').click();
-    await expect(tank.getByRole('button', { name: 'Destroy', exact: true })).toBeVisible();
+    await expect(tank.locator('.row-end > .btn')).toHaveCount(0);
+    await expect(tank.getByText('WD Red Plus 8TB (sda)')).toHaveCount(0);
+    await tank.getByRole('button', { name: 'Details of tank' }).click();
+    await expect(tank.getByRole('button', { name: 'Details of tank' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(tank.locator('.members li')).toHaveText(['WD Red Plus 8TB (sda)', 'WD Red Plus 8TB (sdb)']);
+    await expect(tank).toContainText('/mnt/tank');
+    expect(await menuEntries(page, tank)).toEqual(['Scrub', 'Add disk', 'Attach disk', 'Replace disk', 'Export', 'Destroy']);
+    // Destroy is last, red, after a line.
+    await expect(page.getByRole('menu').locator('.menu-item.danger .menu-label')).toHaveText(['Destroy']);
+    await expect(page.getByRole('menu').getByRole('separator')).toHaveCount(1);
     await noOverflow(page, width, 'tank menu open');
-    await tank.getByRole('button', { name: 'Export', exact: true }).click();
+    await item(page, 'Export').click();
     await expect.poll(() => plans.length).toBe(1);
     expect(plans[0]).toMatchObject({ action: 'export_pool', kind: 'zfs', pool: 'tank' });
 
     const snap = page.locator('li[data-pool="snapraid"]');
-    await expect(snap.locator('.card-acts > .btn')).toHaveText(['Sync']);
-    expect(await menuEntries(snap)).toEqual(['Scrub', 'Repair', 'Add disk', 'Replace disk']);
-    await expect(hidden(snap, 'Destroy')).toHaveCount(0);
+    await expect(snap).toContainText('Protects 2 disks with 1 parity disk');
+    expect(await menuEntries(page, snap)).toEqual(['Sync', 'Scrub', 'Repair', 'Add disk', 'Replace disk']);
+    await closeMenu(page);
+    // The menu works from the keyboard: open it, move down, pick.
+    await snap.getByRole('button', { name: /^Actions for/ }).focus();
+    await page.keyboard.press('Enter');
+    await expect(item(page, 'Sync')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(item(page, 'Scrub')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => plans.length).toBe(2);
+    expect(plans[1]).toMatchObject({ action: 'scrub_pool', kind: 'snapraid', pool: 'snapraid' });
 
     const merged = page.locator('li[data-pool="storage"]');
-    await expect(merged.locator('.card-acts > .btn')).toHaveText(['Add disk']);
-    expect(await menuEntries(merged)).toEqual(['Remove a folder', 'Remove pool']);
-    await expect(merged.locator('.menu-item.danger')).toHaveCount(0);
+    await expect(merged).toContainText('Joins disk1 and disk2');
+    expect(await menuEntries(page, merged)).toEqual(['Add disk', 'Remove a folder', 'Remove pool']);
+    await expect(page.getByRole('menu').locator('.menu-item.danger')).toHaveCount(0);
+    await closeMenu(page);
 
-    // Problems: one banner naming the disk, pointing at its card.
+    // Disks say what they are for in plain words, files first, the system disk last.
+    await expect(page.locator('.group-h')).toHaveText(['Your files', 'Parity', 'Not in use', 'System']);
+    await expect(page.locator('li[data-disk="sde"]')).toContainText('disk1, part of storage, protected by parity');
+    await expect(page.locator('li[data-disk="sdg"]')).toContainText('Parity');
+
+    // Problems: one banner naming the disk, pointing at its row.
     const banner = page.getByRole('alert', { name: 'Problems' });
     await expect(banner).toContainText('Disk sdb (WD Red Plus 8TB) is wearing out.');
     await expect(banner).not.toContainText('reallocated');
-    await banner.getByRole('button', { name: 'Show disk sdb' }).click();
     const sdb = page.locator('li[data-disk="sdb"]');
+    await expect(sdb.getByText('8 reallocated sectors', { exact: false })).toHaveCount(0);
+    await banner.getByRole('button', { name: 'Show disk sdb' }).click();
     await expect(sdb).toBeFocused();
     await expect(sdb.locator('.badge.state')).toHaveText('Wearing out');
-    await expect(sdb).toContainText('Pool tank');
-    // Device details wait behind a reveal.
-    await expect(sdb.getByText('8 reallocated sectors', { exact: false })).toBeHidden();
-    await sdb.getByText('Details', { exact: true }).click();
+    await expect(sdb).toContainText('Part of tank');
+    // Showing it opens it: the SMART details are there.
     await expect(sdb.getByText('8 reallocated sectors', { exact: false })).toBeVisible();
+    await expect(sdb).toContainText('VDG102');
+    await sdb.getByRole('button', { name: /^Details of/ }).click();
+    await expect(sdb.getByText('8 reallocated sectors', { exact: false })).toHaveCount(0);
 
-    // The system disk offers nothing.
+    // A healthy disk is quiet: no badge.
+    await expect(page.locator('li[data-disk="sda"] .badge')).toHaveCount(0);
+
+    // The system disk offers nothing but its details.
     const os = page.locator('li[data-disk="nvme0n1"]');
     await expect(os).toContainText('System disk');
-    await expect(os.getByRole('button', { includeHidden: true })).toHaveCount(0);
-    await expect(os.locator('.card-acts')).toHaveCount(0);
+    await expect(os.getByRole('button')).toHaveText(['']);
+    await expect(os.getByRole('button', { name: /^Actions for/ })).toHaveCount(0);
 
-    // An unused disk: Use in a pool, Wipe in More (red).
+    // An unused disk: no button in the row, Use in a pool and Wipe (red) in its menu.
     const sdc = page.locator('li[data-disk="sdc"]');
-    await expect(sdc.locator('.card-acts > .btn')).toHaveText(['Use in a pool']);
-    expect(await menuEntries(sdc)).toEqual(['Wipe']);
-    await expect(sdc.locator('.menu-item.danger')).toHaveCount(1);
-    await sdc.locator('summary', { hasText: 'More' }).click();
-    await sdc.getByRole('button', { name: 'Wipe', exact: true }).click();
-    await expect.poll(() => plans.length).toBe(2);
-    expect(plans[1]).toEqual({ action: 'wipe_disk', kind: 'disk', devices: ['/dev/sdc'] });
+    await expect(sdc).toContainText('Empty');
+    await expect(sdc.locator('.row-end > .btn')).toHaveCount(0);
+    expect(await menuEntries(page, sdc)).toEqual(['Use in a pool', 'Wipe']);
+    await expect(page.getByRole('menu').locator('.menu-item.danger .menu-label')).toHaveText(['Wipe']);
+    await item(page, 'Wipe').click();
+    await expect.poll(() => plans.length).toBe(3);
+    expect(plans[2]).toEqual({ action: 'wipe_disk', kind: 'disk', devices: ['/dev/sdc'] });
+    await noOverflow(page, width, 'rows');
 
     // Create pool is a step dialog: the question first, Escape closes it.
     await page.getByRole('button', { name: 'Create pool', exact: true }).click();
@@ -113,7 +153,8 @@ for (const width of [390, 1366]) {
     await expect(form).toHaveCount(0);
 
     // Use in a pool opens the flow with that disk ticked.
-    await sdc.getByRole('button', { name: 'Use in a pool', exact: true }).click();
+    await sdc.getByRole('button', { name: /^Actions for/ }).click();
+    await item(page, 'Use in a pool').click();
     await expect(form).toBeVisible();
     await form.getByRole('button', { name: /^Keep my files safe/ }).click();
     await expect(form.getByRole('img', { name: 'Step 2 of 3' })).toBeVisible();
@@ -133,8 +174,8 @@ for (const width of [390, 1366]) {
     await expect(form.getByText('Show it at')).toBeHidden();
     await noOverflow(page, width, 'create pool, step 3');
     await go.click();
-    await expect.poll(() => plans.length).toBe(3);
-    expect(plans[2]).toMatchObject({ action: 'create_pool', kind: 'zfs', pool: 'archive', layout: 'mirror', devices: ['/dev/sdc', '/dev/sdd'] });
+    await expect.poll(() => plans.length).toBe(4);
+    expect(plans[3]).toMatchObject({ action: 'create_pool', kind: 'zfs', pool: 'archive', layout: 'mirror', devices: ['/dev/sdc', '/dev/sdd'] });
 
     // Back keeps what was typed; another kind changes the protection choices.
     await form.getByRole('textbox', { name: 'Name', exact: true }).fill(`safe-${width}`);
@@ -172,7 +213,7 @@ for (const width of [390, 1366]) {
     expect(errors).toEqual([]);
   });
 
-  test(`remote mounts are cards at ${width}px`, async ({ page }) => {
+  test(`remote mounts are rows at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     let mounts = [];
     const posts = [];
@@ -194,7 +235,7 @@ for (const width of [390, 1366]) {
     await signIn(page);
     await openStorage(page, width);
     await page.getByRole('tab', { name: /^Remote mounts/ }).click();
-    const empty = page.locator('.card.empty', { hasText: 'No remote mounts yet' });
+    const empty = page.locator('.empty', { hasText: 'No remote mounts yet' });
     await expect(empty).toBeVisible();
     await empty.getByRole('button', { name: 'Add remote mount' }).click();
 
@@ -217,14 +258,18 @@ for (const width of [390, 1366]) {
 
     const card = page.locator('li[data-mount="nas2"]');
     await expect(card.locator('.badge.state')).toHaveText('Not connected');
+    await expect(card).toContainText('//192.0.2.50/archive');
+    await expect(card).not.toContainText('host unreachable');
+    await card.getByRole('button', { name: 'Details of nas2' }).click();
     await expect(card).toContainText('host unreachable');
-    await expect(card.locator('.card-acts > .btn')).toHaveText(['Remove']);
-    await noOverflow(page, width, 'remote mount card');
-    await card.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(card.locator('.row-end > .btn')).toHaveCount(0);
+    await noOverflow(page, width, 'remote mount row');
+    expect(await menuEntries(page, card)).toEqual(['Remove']);
+    await item(page, 'Remove').click();
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toContainText('Files on the other machine stay.');
     await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect.poll(() => deletes).toEqual(['rm1']);
-    await expect(page.locator('.card.empty', { hasText: 'No remote mounts yet' })).toBeVisible();
+    await expect(page.locator('.empty', { hasText: 'No remote mounts yet' })).toBeVisible();
   });
 }

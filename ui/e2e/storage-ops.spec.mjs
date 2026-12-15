@@ -16,7 +16,8 @@ for (const width of [390, 1366]) {
     await expect(page.locator('main h1')).toContainText('Storage');
 
     const tank = page.locator('li[data-pool="tank"]');
-    await tank.getByRole('button', { name: 'Scrub', exact: true }).click();
+    await tank.getByRole('button', { name: /^Actions for/ }).click();
+    await page.getByRole('menuitem', { name: /^Scrub/ }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: 'Go ahead' }).click();
     await expect(page.getByRole('heading', { name: 'Working on it' })).toBeVisible();
@@ -27,20 +28,25 @@ for (const width of [390, 1366]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
     await page.getByRole('button', { name: 'Close', exact: true }).click();
-    const ops = page.locator('.card', { hasText: 'Storage tasks' });
-    // The running task comes first: its Stop button, its log behind a reveal.
+    // Near the top while it runs: its progress, Stop in its menu, the log when opened.
+    const ops = page.getByRole('region', { name: 'Running now' });
     const running = ops.locator('.op-row').first();
-    await expect(running.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
-    await expect(running.locator('pre')).toBeHidden();
-    await running.getByText('Show the log').click();
+    await expect(running.getByRole('progressbar')).toBeVisible();
+    await expect(running.locator('pre')).toHaveCount(0);
+    await running.getByRole('button', { name: /^Details of/ }).click();
     await expect(running.locator('pre')).toBeVisible();
-    await expect(ops).toContainText('Running');
     await expect(tank).toContainText(/Scrub: .*% done/);
     await page.screenshot({ path: `../.dev/browser-results/storage-op-page-${width}.png`, fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
-    await running.getByRole('button', { name: 'Stop', exact: true }).click();
-    await expect(ops).toContainText('Stopped');
+    await running.getByRole('button', { name: /^Actions for/ }).click();
+    await page.getByRole('menuitem', { name: /^Stop/ }).click();
+    // Nothing runs, so the list is out of the way: folded at the bottom.
+    await expect(ops).toHaveCount(0);
+    const recent = page.locator('details.recent');
+    await expect(recent.locator('.op-row').first()).toBeHidden();
+    await recent.getByText('Recent storage tasks').click();
+    await expect(recent.locator('.op-row').first()).toContainText('Stopped');
     await expect(tank).not.toContainText(/Scrub: .*% done/);
     expect(errors).toEqual([]);
   });
@@ -70,9 +76,9 @@ for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
     if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
     const card = page.locator('li[data-pool="snapraid"]');
-    await expect(card).toContainText('Needs a look');
-    // A degraded array's one main button is Replace disk.
-    const main = card.locator('.card-acts > .btn.primary');
+    await expect(card.locator('.badge.state')).toHaveText('Needs a look');
+    // A degraded array shows one button in its row: Replace disk.
+    const main = card.locator('.row-end > .btn.primary');
     await expect(main).toHaveText('Replace disk');
     await main.click();
     const form = page.locator('form', { hasText: 'Replace a disk in snapraid' });
@@ -88,7 +94,8 @@ for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
     }
     await expect(preview).toBeEnabled();
     swapped = true;
-    await page.getByRole('button', { name: 'Rescan', exact: true }).click();
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: /^Rescan/ }).click();
     const firstDevice = page.locator('.pair-grid').first().locator('select').last();
     await expect(firstDevice).toHaveValue('');
     await expect(preview).toBeDisabled();
