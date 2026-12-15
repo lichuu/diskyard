@@ -51,7 +51,12 @@ func TestOperationRefusedAtItsFirstStepEndsBusy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return waitStorageOp(context.Background(), s, op.ID, io.Discard)
+		err = waitStorageOp(context.Background(), s, op.ID, io.Discard)
+		// Only an operation that did work stays in the history.
+		if kept := len(s.list()); kept != min(n-1, 1) {
+			t.Errorf("refused at step %d: %d operations in the history", n, kept)
+		}
+		return err
 	}
 	if err := refuseAt(1); !errors.Is(err, domain.ErrStorageBusy) || err.Error() != errSnapRAIDInUse.Error() {
 		t.Errorf("refused at the first step: %v", err)

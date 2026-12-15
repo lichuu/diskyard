@@ -105,7 +105,7 @@ func waitStorageOp(ctx context.Context, ops *storageOperations, id string, logOu
 		if ctx.Err() != nil {
 			return fmt.Errorf("cancelled: %w", ctx.Err())
 		}
-		if ops.endedBusy(id) {
+		if ops.dropBusy(id) {
 			return domain.StorageBusy(op.Result)
 		}
 		return fmt.Errorf("%s", op.Result)

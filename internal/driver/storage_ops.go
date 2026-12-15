@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -465,13 +466,20 @@ func (s *storageOperations) wait(ctx context.Context, id string) (domain.Storage
 	return s.view(o, true), nil
 }
 
-// endedBusy reports whether the operation ended refused at its first step
-// because the storage was busy, having done nothing.
-func (s *storageOperations) endedBusy(id string) bool {
+// dropBusy reports whether the operation ended refused at its first step
+// because the storage was busy, and forgets it then: it did nothing, and a
+// job that tries until the storage is free would fill the history with it.
+func (s *storageOperations) dropBusy(id string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	o := s.find(id)
-	return o != nil && o.busy
+	if o == nil || !o.busy {
+		s.mu.Unlock()
+		return false
+	}
+	s.ops = slices.DeleteFunc(s.ops, func(x *opState) bool { return x == o })
+	s.mu.Unlock()
+	s.save()
+	return true
 }
 
 // --- the record on disk ---
