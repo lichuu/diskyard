@@ -70,7 +70,7 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await page.keyboard.press('Escape');
   await visit(page, 'System');
   await expect(page.getByRole('heading', { name: 'Your password' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /New account|API keys|Make admin|Set password/, includeHidden: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /New account|API keys|Make admin|Set password|Actions for/, includeHidden: true })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Connected apps' })).toHaveCount(0);
   const replacement = 'updated-local-password';
   await page.getByRole('button', { name: 'Change password', exact: true }).click();
@@ -426,7 +426,7 @@ for (const width of [390, 1366]) {
     await page.getByRole('button', { name: 'Accounts', exact: true }).click();
     await dialog.getByRole('button', { name: 'Discard Changes' }).click();
 
-    // Accounts: a card per person, "Set password" up front, the rest in More.
+    // Accounts: a row per person in People; everything you can do is in its "…" menu.
     expect(await hash(page)).toBe('#/system/access');
     const name = `fam${width}`;
     await page.getByRole('button', { name: 'New account', exact: true }).click();
@@ -436,22 +436,31 @@ for (const width of [390, 1366]) {
     await form.getByLabel(/^Password/).fill('family-password');
     await form.getByLabel('Confirm password').fill('family-password');
     await form.getByRole('button', { name: 'Create account' }).click();
-    const person = card(name);
+    const person = page.locator('ul.people > li.row').filter({ has: page.locator('.row-title', { hasText: name }) });
+    const personMenu = async (item) => {
+      await person.getByRole('button', { name: `Actions for ${name}` }).click();
+      await page.getByRole('menuitem', { name: item, exact: true }).click();
+    };
     await expect(person).toContainText('Admin');
-    await expect(person.getByRole('button', { name: 'Make viewer', includeHidden: true })).toBeHidden();
-    await act(person, 'Make viewer');
+    await expect(person).toContainText('Password');
+    await expect(page.getByRole('menuitem', { name: 'Make viewer' })).toHaveCount(0);
+    await personMenu('Make viewer');
     await dialog.getByRole('button', { name: 'Make viewer' }).click();
     await expect(person).toContainText('Viewer');
-    await person.getByRole('button', { name: 'Set password', exact: true }).click();
+    // The last admin keeps its rule: the dev admin can no longer be made a viewer or deleted.
+    await page.locator('ul.people > li.row[data-person="admin"]').getByRole('button', { name: 'Actions for admin' }).click();
+    await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Set password']);
+    await page.keyboard.press('Escape');
+    await personMenu('Set password');
     await person.getByLabel(/^New password/).fill('family-password-2');
     await person.getByLabel('Confirm new password').fill('family-password-2');
     await noOverflow(page, width, 'set password');
     await person.getByRole('button', { name: 'Save password' }).click();
     await dialog.getByRole('button', { name: 'Set password' }).click();
     await expect(page.locator('.toast').last()).toContainText(`New password set for "${name}"`);
-    await expect(person.getByRole('button', { name: 'Set password', exact: true })).toBeVisible();
+    await expect(person.getByRole('button', { name: 'Save password' })).toHaveCount(0);
     await noOverflow(page, width, 'accounts');
-    await act(person, 'Delete');
+    await personMenu('Delete');
     await dialog.getByRole('button', { name: 'Delete account' }).click();
     await expect(person).toHaveCount(0);
 

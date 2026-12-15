@@ -7,7 +7,8 @@
     type OAuthGrant,
     type SessionInfo,
   } from '../lib/accounts';
-  import LocalAccountsPanel from './LocalAccountsPanel.svelte';
+  import type { SSOUser } from '../lib/people';
+  import PeoplePanel from './PeoplePanel.svelte';
   import OwnPasswordCard from './OwnPasswordCard.svelte';
   import ConnectedAppsPanel from './ConnectedAppsPanel.svelte';
 
@@ -24,15 +25,20 @@
   } = $props();
 
   let accounts = $state<Account[]>([]);
+  let ssoUsers = $state<SSOUser[]>([]);
   let apps = $state<OAuthGrant[]>([]);
   let loading = $state(false);
   let err = $state('');
 
   let isAdmin = $derived(isAdminSession(session));
+  // An admin who signed in through the provider has no password here, and
+  // the People list already shows who they are.
+  let showOwnPassword = $derived(!(isAdmin && session?.authMethod === 'oidc'));
 
   async function loadAdminData(silent = false) {
     if (!isAdmin) {
       accounts = [];
+      ssoUsers = [];
       apps = [];
       return;
     }
@@ -40,8 +46,9 @@
       loading = true;
       err = '';
     }
-    const [accRes, appRes] = await Promise.all([
+    const [accRes, ssoRes, appRes] = await Promise.all([
       api.GET('/api/v1/accounts'),
+      api.GET('/api/v1/sso-users'),
       api.GET('/api/v1/oauth/apps'),
     ]);
     loading = false;
@@ -50,6 +57,11 @@
       accounts = accRes.data.accounts ?? [];
     } else if (accRes.error) {
       errs.push(apiErr(accRes.error));
+    }
+    if (ssoRes.data) {
+      ssoUsers = ssoRes.data.users ?? [];
+    } else if (ssoRes.error) {
+      errs.push(apiErr(ssoRes.error));
     }
     if (appRes.data) {
       apps = appRes.data.apps ?? [];
@@ -83,11 +95,12 @@
 <div class="stack">
   {#if err}<div class="notice bad" style="margin: 0;">{err}</div>{/if}
 
-  <OwnPasswordCard {session} onPasswordChanged={handleMutation} />
+  {#if showOwnPassword}<OwnPasswordCard {session} onPasswordChanged={handleMutation} />{/if}
 
   {#if isAdmin}
-    <LocalAccountsPanel
+    <PeoplePanel
       {accounts}
+      {ssoUsers}
       {session}
       {hasSSOAdminRule}
       {loading}
