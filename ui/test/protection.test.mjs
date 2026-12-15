@@ -7,6 +7,7 @@ import {
   newestFirst,
   providerWords,
   scheduleChoice,
+  defaultScheduleChoice,
   scheduleFor,
   scheduleWords,
   tookWords,
@@ -44,6 +45,14 @@ test('schedule presets round-trip and Custom keeps the typed text', () => {
   assert.equal(scheduleFor('week', 'ignored'), '0 3 * * 0');
   assert.equal(scheduleFor('custom', ' 5 4 * * * '), '5 4 * * *');
   assert.equal(scheduleFor('custom', ''), '');
+  assert.equal(scheduleFor('month', ''), '0 3 1 * *');
+  assert.equal(scheduleChoice('0 3 1 * *'), 'month');
+  assert.equal(scheduleWords('0 3 1 * *'), 'Every month on the 1st at 3:00');
+});
+
+test('a new scrub starts monthly, everything else nightly', () => {
+  assert.equal(defaultScheduleChoice('maint.scrub'), 'month');
+  assert.equal(defaultScheduleChoice('backup.restic'), 'night');
 });
 
 test('jobs sit under what they protect against', () => {

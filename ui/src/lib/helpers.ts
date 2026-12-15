@@ -113,6 +113,10 @@ export interface JobSpecInput {
   backupRepo?: string;
   keepDaily?: number;
   keepWeekly?: number;
+  keepMonthly?: number;
+  pruneEvery?: '' | 'week';
+  /** Checked with parseExcludeLines (jobEdit.ts). */
+  backupExclude?: string[];
   snapPrefix?: string;
   snapKeepCount?: number;
   pruneOlderThanDays?: number;
@@ -475,15 +479,12 @@ export function buildJobSpec(
       }
       const keepDaily = Math.max(0, Number(input.keepDaily ?? 7) || 0);
       const keepWeekly = Math.max(0, Number(input.keepWeekly ?? 4) || 0);
-      return {
-        ok: true,
-        spec: {
-          repo,
-          shareId: share.id,
-          keepDaily,
-          keepWeekly,
-        },
-      };
+      const keepMonthly = Math.max(0, Math.floor(Number(input.keepMonthly ?? 0) || 0));
+      const spec: Record<string, unknown> = { repo, shareId: share.id, keepDaily, keepWeekly };
+      if (keepMonthly > 0) spec.keepMonthly = keepMonthly;
+      if (input.pruneEvery === 'week') spec.pruneEvery = 'week';
+      if (input.backupExclude && input.backupExclude.length > 0) spec.exclude = [...input.backupExclude];
+      return { ok: true, spec };
     }
 
     case 'repl.send': {

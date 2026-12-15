@@ -624,3 +624,17 @@ test('urlBase64ToUint8Array decodes unpadded base64url VAPID keys', () => {
   assert.deepEqual(Array.from(urlBase64ToUint8Array('AQID')), [1, 2, 3]);
   assert.throws(() => urlBase64ToUint8Array('not base64!'));
 });
+
+test('a new restic job takes monthly retention, weekly prune and excludes', () => {
+  const shares = [{ id: 'sh_m', name: 'media', path: '/srv/media' }];
+  const built = buildJobSpec(
+    { kind: 'backup.restic', shareName: 'media', backupRepo: '/mnt/repo', keepDaily: 7, keepWeekly: 4, keepMonthly: 6, pruneEvery: 'week', backupExclude: ['*.tmp', '/srv/media/cache'] },
+    shares,
+  );
+  assert.equal(built.ok, true);
+  assert.deepEqual(built.spec, {
+    repo: '/mnt/repo', shareId: 'sh_m', keepDaily: 7, keepWeekly: 4, keepMonthly: 6, pruneEvery: 'week', exclude: ['*.tmp', '/srv/media/cache'],
+  });
+  const plain = buildJobSpec({ kind: 'backup.restic', shareName: 'media', backupRepo: '/mnt/repo', keepMonthly: 0, pruneEvery: '', backupExclude: [] }, shares);
+  assert.deepEqual(plain.spec, { repo: '/mnt/repo', shareId: 'sh_m', keepDaily: 7, keepWeekly: 4 });
+});

@@ -10,6 +10,8 @@ import {
   parseLvmLines,
   jobRepoInfo,
   jobToEditorState,
+  keepWords,
+  parseExcludeLines,
   pullDestPreviewForState,
 } from '../src/lib/jobEdit.ts';
 
@@ -324,4 +326,122 @@ test('asSpecObject handles string JSON, objects, null, and invalid JSON safely',
   assert.deepEqual(asSpecObject(null), {});
   assert.deepEqual(asSpecObject('not-json'), {});
   assert.deepEqual(asSpecObject([1, 2, 3]), {});
+});
+
+test('restic retention reads as a short list without the counts that are 0', () => {
+  assert.equal(keepWords(7, 4, 6), '7 daily, 4 weekly, 6 monthly');
+  assert.equal(keepWords(7, 4, 0), '7 daily, 4 weekly');
+  assert.equal(keepWords(7, 4), '7 daily, 4 weekly');
+});
+
+test('exclude patterns are one per line and refuse what restic would misread', () => {
+  assert.deepEqual(parseExcludeLines(' *.tmp \n\n/srv/media/cache\n'), { patterns: ['*.tmp', '/srv/media/cache'] });
+  assert.match(parseExcludeLines('!keep.me').error, /includes again/);
+  assert.match(parseExcludeLines('/**').error, /leave out everything/);
+});
+
+test('restic edit sends monthly retention, weekly prune, excludes and settings, and keeps unknown fields', () => {
+  const job = {
+    id: 'job-r', name: 'Nightly', kind: 'backup.restic', schedule: '0 2 * * *', enabled: true,
+    spec: {
+      repo: '/mnt/repo', shareId: 'sh-media', keepDaily: 7, keepWeekly: 4,
+      lvmSnapshots: [{ volume: 'vg0/db', mount: '/mnt/snap/db' }],
+      report: { type: 'gatus', url: 'https://status.example/api/v1/endpoints/x/external', hasToken: true },
+      futureField: { a: 1 },
+    },
+  };
+  const draft = jobToEditorState(job, sampleShares, samplePools);
+  assert.equal(draft.keepMonthly, 0);
+  assert.equal(draft.pruneEvery, '');
+  assert.equal(draft.backupSettings, false);
+  assert.equal(draft.reportType, 'gatus');
+  assert.equal(draft.reportHasToken, true);
+
+  const same = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(same.ok, true);
+  assert.equal(same.runChange, false);
+  assert.deepEqual(same.body.spec, job.spec);
+  assert.equal(same.body.reportToken, undefined);
+
+  draft.keepMonthly = 6;
+  draft.pruneEvery = 'week';
+  draft.backupExcludeText = '*.tmp\n/srv/media/cache';
+  draft.backupSettings = true;
+  const res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.body.spec, {
+    ...job.spec,
+    keepMonthly: 6,
+    pruneEvery: 'week',
+    exclude: ['*.tmp', '/srv/media/cache'],
+    settings: true,
+  });
+
+  // Back to the defaults removes the fields again.
+  Object.assign(draft, { keepMonthly: 0, pruneEvery: '', backupExcludeText: '', backupSettings: false });
+  const back = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.deepEqual(back.body.spec, job.spec);
+  assert.equal(back.runChange, false);
+
+  draft.backupExcludeText = '!nope';
+  assert.equal(buildJobUpdatePayload(draft, sampleShares, samplePools).ok, false);
+});
+
+test("a restic backup can hold only Diskyard's settings", () => {
+  const draft = jobToEditorState({ id: 'j', name: 'Settings', kind: 'backup.restic', schedule: '', enabled: true, spec: { repo: '/mnt/repo', paths: ['/srv/x'] } }, sampleShares, samplePools);
+  draft.backupPathsText = '';
+  assert.equal(buildJobUpdatePayload(draft, sampleShares, samplePools).ok, false);
+  draft.backupSettings = true;
+  const res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.body.spec, { repo: '/mnt/repo', keepDaily: 7, keepWeekly: 4, settings: true });
+});
+
+test('a report is kept, changed, sent a token or removed, on any kind', () => {
+  const job = {
+    id: 'j2', name: 'Scrub', kind: 'maint.scrub', schedule: '0 3 1 * *', enabled: true,
+    spec: { kind: 'zfs', pool: 'tank', report: { type: 'healthchecks', url: 'https://hc-ping.com/abc', hasToken: true } },
+  };
+  const draft = jobToEditorState(job, sampleShares, samplePools);
+  // A new token for the same address goes beside the spec.
+  draft.reportToken = ' s3cret ';
+  let res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(res.body.reportToken, 's3cret');
+  assert.deepEqual(res.body.spec.report, job.spec.report);
+  assert.equal(res.runChange, true);
+
+  // Another address does not claim the stored token.
+  draft.reportToken = '';
+  draft.reportUrl = 'https://hc-ping.com/def';
+  res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.deepEqual(res.body.spec.report, { type: 'healthchecks', url: 'https://hc-ping.com/def' });
+  assert.equal(res.body.reportToken, undefined);
+
+  draft.reportUrl = 'ftp://nope';
+  assert.equal(buildJobUpdatePayload(draft, sampleShares, samplePools).ok, false);
+
+  // None removes the report, and a typed token is not sent.
+  draft.reportType = '';
+  draft.reportToken = 'ignored';
+  res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(res.ok, true);
+  assert.equal('report' in res.body.spec, false);
+  assert.equal(res.body.reportToken, undefined);
+
+  // A job without one gets one.
+  const plain = jobToEditorState({ ...job, spec: { kind: 'zfs', pool: 'tank' } }, sampleShares, samplePools);
+  assert.equal(plain.reportType, '');
+  plain.reportType = 'gatus';
+  plain.reportUrl = 'https://status.example/api/v1/endpoints/x/external';
+  plain.reportToken = 'tok';
+  res = buildJobUpdatePayload(plain, sampleShares, samplePools);
+  assert.deepEqual(res.body.spec.report, { type: 'gatus', url: 'https://status.example/api/v1/endpoints/x/external' });
+  assert.equal(res.body.reportToken, 'tok');
+});
+
+test('a report of a type this console does not know survives an edit', () => {
+  const job = { id: 'j3', name: 'X', kind: 'maint.snapraid.sync', schedule: '', enabled: true, spec: { report: { type: 'ntfy', url: 'https://ntfy.example/t', extra: 1 } } };
+  const draft = jobToEditorState(job, sampleShares, samplePools);
+  const res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.deepEqual(res.body.spec, job.spec);
 });

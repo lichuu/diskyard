@@ -81,9 +81,15 @@ export function choicesFor(goal: JobGoal) {
 export const SCHEDULE_CHOICES: ReadonlyArray<{ value: string; label: string; cron: string }> = [
   { value: 'night', label: 'Every night', cron: '0 2 * * *' },
   { value: 'week', label: 'Every week', cron: '0 3 * * 0' },
+  { value: 'month', label: 'Every month', cron: '0 3 1 * *' },
   { value: 'hour', label: 'Every hour', cron: '0 * * * *' },
   { value: 'custom', label: 'Custom', cron: '' },
 ];
+
+/** The preset a new job of this kind starts on. */
+export function defaultScheduleChoice(kind: string): string {
+  return kind === 'maint.scrub' ? 'month' : 'night';
+}
 
 /** Which preset a schedule is, or 'custom'. */
 export function scheduleChoice(expr: string): string {

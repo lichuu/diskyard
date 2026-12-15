@@ -13,6 +13,7 @@
     JOB_CHOICES,
     JOB_GOALS,
     choicesFor,
+    defaultScheduleChoice,
     type JobGoal,
     jobGroup,
     jobWhat,
@@ -44,6 +45,7 @@
   } from '../lib/recovery';
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
+  import { keepWords, parseExcludeLines } from '../lib/jobEdit';
   import JobEditPanel from '../components/JobEditPanel.svelte';
   import FolderRulePicker from '../components/FolderRulePicker.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
@@ -135,6 +137,8 @@
   const jStep = $derived(jKind ? 3 : jGoal ? 2 : 1);
   const jChoice = $derived(JOB_CHOICES.find((c) => c.kind === jKind));
   let jSchedPick = $state('night');
+  // Picking a kind sets its usual schedule until the person picks one.
+  let jSchedTouched = $state(false);
   let jScheduleCustom = $state('');
   let jShare = $state('');
   let jPoolChoice = $state(''); // "kind::name" or "__custom__"
@@ -145,6 +149,9 @@
   let jBackupPassword = $state('');
   let jKeepDaily = $state(7);
   let jKeepWeekly = $state(4);
+  let jKeepMonthly = $state(0);
+  let jPruneEvery = $state<'' | 'week'>('');
+  let jExcludeText = $state('');
   let jSnapPrefix = $state('auto');
   let jSnapKeep = $state(14);
   let jPruneDays = $state(30);
@@ -322,6 +329,7 @@
     if (!jNameCustom && defaultJobNames[jKind]) {
       jName = defaultJobNames[jKind];
     }
+    if (!jSchedTouched) jSchedPick = defaultScheduleChoice(jKind);
     if (jKind === 'maint.scrub' && scrubbablePools.length > 0 && !jPoolName) {
       applyPoolChoice(`${scrubbablePools[0].kind}::${scrubbablePools[0].name}`);
     }
@@ -512,6 +520,12 @@
   async function createJob(e: SubmitEvent) {
     e.preventDefault();
     jobFormErr = '';
+    const exclude = jKind === 'backup.restic' ? parseExcludeLines(jExcludeText) : { patterns: [] };
+    if (exclude.error) {
+      jobFormErr = exclude.error;
+      toast.err(jobFormErr);
+      return;
+    }
     const built = buildJobSpec(
       {
         kind: jKind,
@@ -522,6 +536,9 @@
         backupRepo: jBackupRepo,
         keepDaily: jKeepDaily,
         keepWeekly: jKeepWeekly,
+        keepMonthly: jKeepMonthly,
+        pruneEvery: jPruneEvery,
+        backupExclude: exclude.patterns,
         snapPrefix: jSnapPrefix,
         snapKeepCount: jSnapKeep,
         pruneOlderThanDays: jPruneDays,
@@ -591,6 +608,7 @@
       jobFormOpen = false;
       jKind = '';
       jNameCustom = false;
+      jSchedTouched = false;
       await load();
     }
   }
@@ -607,6 +625,7 @@
     jKind = '';
     jGoal = '';
     jNameCustom = false;
+    jSchedTouched = false;
   }
 
   function focusOnOpen(node: HTMLElement) {
@@ -1101,11 +1120,31 @@
               <label class="field">Backup password (saved encrypted)
                 <input type="password" bind:value={jBackupPassword} autocomplete="new-password" />
               </label>
+              {@const excludeCount = jExcludeText.split('\n').filter((l) => l.trim()).length}
               <details class="reveal">
-                <summary>How long to keep, {jKeepDaily} daily and {jKeepWeekly} weekly</summary>
-                <div class="grid-2">
-                  <label class="field">Daily backups to keep<input type="number" bind:value={jKeepDaily} min="0" /></label>
-                  <label class="field">Weekly backups to keep<input type="number" bind:value={jKeepWeekly} min="0" /></label>
+                <summary>Keep {keepWords(jKeepDaily, jKeepWeekly, jKeepMonthly)}{excludeCount ? `, ${excludeCount} excluded` : ''}</summary>
+                <div class="stack sub">
+                  <div class="trio">
+                    <label class="field">Daily<input type="number" bind:value={jKeepDaily} min="0" /></label>
+                    <label class="field">Weekly<input type="number" bind:value={jKeepWeekly} min="0" /></label>
+                    <label class="field">Monthly<input type="number" bind:value={jKeepMonthly} min="0" /></label>
+                  </div>
+                  <div>
+                    <span class="field-title">Prune</span>
+                    <div class="choices short">
+                      <label class="choice" class:picked={jPruneEvery === ''}>
+                        <input type="radio" name="job-prune" value="" bind:group={jPruneEvery} />
+                        <span>After every backup</span>
+                      </label>
+                      <label class="choice" class:picked={jPruneEvery === 'week'}>
+                        <input type="radio" name="job-prune" value="week" bind:group={jPruneEvery} />
+                        <span>Weekly</span>
+                      </label>
+                    </div>
+                  </div>
+                  <label class="field">Exclude (one pattern per line)
+                    <textarea rows="2" bind:value={jExcludeText} placeholder={'*.tmp\n/srv/media/cache'} spellcheck="false"></textarea>
+                  </label>
                 </div>
               </details>
             {:else if jKind === 'backup.verify'}
@@ -1331,7 +1370,7 @@
             <div class="choices short">
               {#each SCHEDULE_CHOICES as c (c.value)}
                 <label class="choice" class:picked={jSchedPick === c.value}>
-                  <input type="radio" name="job-schedule" value={c.value} bind:group={jSchedPick} />
+                  <input type="radio" name="job-schedule" value={c.value} bind:group={jSchedPick} onchange={() => { jSchedTouched = true; }} />
                   <span>{c.label}</span>
                 </label>
               {/each}

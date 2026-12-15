@@ -6,8 +6,10 @@
   import { SCHEDULE_CHOICES, moveFolderHasNfs, scheduleChoice, scheduleFor, type FolderRuleLike } from '../lib/protection';
   import FolderRulePicker from './FolderRulePicker.svelte';
   import {
+    REPORT_TYPES,
     buildJobUpdatePayload,
     jobRepoInfo,
+    keepWords,
     jobToEditorState,
     pullDestPreviewForState,
     type JobEditorState,
@@ -119,10 +121,34 @@
         : 'Backup password',
   );
   let secretStored = $derived(draft.hasStoredSecret || credPasswordSet);
+  // Open when it holds something besides the counts; then left to the person.
+  let keepOpen = $state(untrack(() => Boolean(draft.backupExcludeText.trim()) || draft.pruneEvery === 'week'));
+  let hooksOpen = $state(untrack(() => hasHooks(draft)));
+  function hasHooks(d: JobEditorState): boolean {
+    return Boolean(d.backupLvmText.trim() || d.backupBeforeText.trim() || d.backupAfterText.trim());
+  }
+  let excludeCount = $derived(draft.backupExcludeText.split('\n').filter((l) => l.trim()).length);
+  let reportChoices = $derived(
+    REPORT_TYPES.some((r) => r.value === draft.reportType)
+      ? REPORT_TYPES
+      : [...REPORT_TYPES, { value: draft.reportType, label: draft.reportType }],
+  );
+  // A stored token goes only to the monitor it was saved for.
+  let reportTokenStored = $derived.by(() => {
+    const r = draft.originalSpec.report as { type?: unknown; url?: unknown } | undefined;
+    return draft.reportHasToken && r?.type === draft.reportType && r?.url === draft.reportUrl.trim();
+  });
+  let reportSummary = $derived(
+    draft.reportType
+      ? `Report, ${reportChoices.find((r) => r.value === draft.reportType)?.label ?? draft.reportType}${reportTokenStored ? ', token saved' : ''}`
+      : 'Report, none',
+  );
 
   function resetForJob(nextJob: Job) {
     draft = jobToEditorState(nextJob, shares, pools);
     loadedJobId = nextJob.id;
+    keepOpen = Boolean(draft.backupExcludeText.trim()) || draft.pruneEvery === 'week';
+    hooksOpen = hasHooks(draft);
     schedPick = scheduleChoice(nextJob.schedule || '');
     formErr = '';
     schedPreview = null;
@@ -510,24 +536,49 @@
             <textarea rows="3" bind:value={draft.backupPathsText} placeholder={'/srv/media\n/srv/photos'} spellcheck="false"></textarea>
           </label>
         {/if}
+        <label class="tick">
+          <input type="checkbox" bind:checked={draft.backupSettings} />
+          <span>Diskyard's settings</span>
+        </label>
 
         <label class="field">Where the backup goes
           <input type="text" bind:value={draft.backupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
         </label>
 
-        <details class="reveal">
-          <summary>How long to keep, {draft.keepDaily} daily and {draft.keepWeekly} weekly</summary>
-          <div class="grid-2">
-            <label class="field">Daily backups to keep
-              <input type="number" bind:value={draft.keepDaily} min="0" required />
-            </label>
-            <label class="field">Weekly backups to keep
-              <input type="number" bind:value={draft.keepWeekly} min="0" required />
+        <details class="reveal" bind:open={keepOpen}>
+          <summary>Keep {keepWords(draft.keepDaily, draft.keepWeekly, draft.keepMonthly)}{excludeCount ? `, ${excludeCount} excluded` : ''}</summary>
+          <div class="stack sub">
+            <div class="trio">
+              <label class="field">Daily
+                <input type="number" bind:value={draft.keepDaily} min="0" required />
+              </label>
+              <label class="field">Weekly
+                <input type="number" bind:value={draft.keepWeekly} min="0" required />
+              </label>
+              <label class="field">Monthly
+                <input type="number" bind:value={draft.keepMonthly} min="0" />
+              </label>
+            </div>
+            <div>
+              <span class="field-title">Prune</span>
+              <div class="choices short">
+                <label class="choice" class:picked={draft.pruneEvery === ''}>
+                  <input type="radio" name={`edit-prune-${job.id}`} value="" bind:group={draft.pruneEvery} />
+                  <span>After every backup</span>
+                </label>
+                <label class="choice" class:picked={draft.pruneEvery === 'week'}>
+                  <input type="radio" name={`edit-prune-${job.id}`} value="week" bind:group={draft.pruneEvery} />
+                  <span>Weekly</span>
+                </label>
+              </div>
+            </div>
+            <label class="field">Exclude (one pattern per line)
+              <textarea rows="2" bind:value={draft.backupExcludeText} placeholder={'*.tmp\n/srv/media/cache'} spellcheck="false"></textarea>
             </label>
           </div>
         </details>
 
-        <details class="reveal" open={Boolean(draft.backupLvmText.trim() || draft.backupBeforeText.trim() || draft.backupAfterText.trim())}>
+        <details class="reveal" bind:open={hooksOpen}>
           <summary>Commands before and after, LVM volumes</summary>
           <div class="stack sub">
             <label class="field">Commands before the backup (one per line)
@@ -871,6 +922,30 @@
           </div>
         </details>
       {/if}
+
+      <details class="reveal">
+        <summary>{reportSummary}</summary>
+        <div class="stack sub">
+          <div class="choices short">
+            {#each reportChoices as r (r.value)}
+              <label class="choice" class:picked={draft.reportType === r.value}>
+                <input type="radio" name={`edit-report-${job.id}`} value={r.value} bind:group={draft.reportType} />
+                <span>{r.label}</span>
+              </label>
+            {/each}
+          </div>
+          {#if draft.reportType}
+            <label class="field">Address
+              <input type="text" inputmode="url" bind:value={draft.reportUrl} placeholder={draft.reportType === 'gatus' ? 'https://status.example/api/v1/endpoints/…/external' : 'https://hc-ping.com/…'} spellcheck="false" required />
+            </label>
+            {#if !readOnly}
+              <label class="field">Token
+                <input type="password" bind:value={draft.reportToken} placeholder={reportTokenStored ? 'Saved' : ''} autocomplete="new-password" />
+              </label>
+            {/if}
+          {/if}
+        </div>
+      </details>
 
       {#if currentRepoInfo}
         {@const expectedKey = `${currentRepoInfo.tool}::${currentRepoInfo.repo}`}

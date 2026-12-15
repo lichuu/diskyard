@@ -62,6 +62,12 @@ export interface JobEditorState {
   backupRepo: string;
   keepDaily: number;
   keepWeekly: number;
+  keepMonthly: number;
+  // '' removes the data of forgotten backups after every run, 'week' once a week.
+  pruneEvery: '' | 'week';
+  backupExcludeText: string;
+  // Also back up Diskyard's own database and key.
+  backupSettings: boolean;
   // Run as root; one per line (see parseCommandLines, parseLvmLines).
   backupBeforeText: string;
   backupAfterText: string;
@@ -113,6 +119,14 @@ export interface JobEditorState {
   // Repository storage credentials (key -> newly typed value; blank keeps stored)
   repoCredValues: Record<string, string>;
   repoCredClear: Record<string, boolean>;
+
+  // Any kind: report each run to an uptime monitor: gatus or healthchecks,
+  // or a type a newer server knows; '' sends none.
+  reportType: string;
+  reportUrl: string;
+  reportHasToken: boolean;
+  // Newly typed token; blank keeps the stored one.
+  reportToken: string;
 }
 
 export interface JobUpdatePayload {
@@ -125,6 +139,7 @@ export interface JobUpdatePayload {
   clearSecret?: boolean;
   repoCredentials?: Record<string, string>;
   clearRepoCredentials?: string[];
+  reportToken?: string;
 }
 
 export type JobUpdateBuildResult =
@@ -293,6 +308,8 @@ export function jobToEditorState(
   const watchTool: 'restic' | 'borg' | 'kopia' | 'pbs' =
     rawTool === 'borg' || rawTool === 'kopia' || rawTool === 'pbs' ? rawTool : 'restic';
 
+  const report = specReport(spec);
+
   // Resolve backup.pull.ssh excludes
   const pullExcludes = Array.isArray(spec.excludes)
     ? spec.excludes.filter((e): e is string => typeof e === 'string').join('\n')
@@ -327,6 +344,12 @@ export function jobToEditorState(
     backupRepo: specStr(spec, 'repo'),
     keepDaily: specNum(spec, 'keepDaily', 7),
     keepWeekly: specNum(spec, 'keepWeekly', 4),
+    keepMonthly: specNum(spec, 'keepMonthly', 0),
+    pruneEvery: specStr(spec, 'pruneEvery') === 'week' ? 'week' : '',
+    backupExcludeText: Array.isArray(spec.exclude)
+      ? spec.exclude.filter((e): e is string => typeof e === 'string').join('\n')
+      : '',
+    backupSettings: specBool(spec, 'settings', false),
     backupBeforeText: formatCommandLines(spec.before),
     backupAfterText: formatCommandLines(spec.after),
     backupLvmText: formatLvmLines(spec.lvmSnapshots),
@@ -370,7 +393,58 @@ export function jobToEditorState(
 
     repoCredValues: {},
     repoCredClear: {},
+
+    reportType: report?.type ?? '',
+    reportUrl: report?.url ?? '',
+    reportHasToken: Boolean(report?.hasToken),
+    reportToken: '',
   };
+}
+
+export interface JobReportLike {
+  type: string;
+  url: string;
+  hasToken?: boolean;
+}
+
+/** The monitors a job can report to. */
+export const REPORT_TYPES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: 'None' },
+  { value: 'gatus', label: 'Gatus' },
+  { value: 'healthchecks', label: 'Healthchecks' },
+];
+
+function specReport(spec: Record<string, unknown>): JobReportLike | null {
+  const r = spec.report;
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+  const o = r as Record<string, unknown>;
+  const type = typeof o.type === 'string' && o.type ? o.type : 'gatus';
+  return { type, url: typeof o.url === 'string' ? o.url : '', hasToken: o.hasToken === true };
+}
+
+/** A restic job's retention, as "7 daily, 4 weekly, 6 monthly"; a count of 0 is left out. */
+export function keepWords(daily: number, weekly: number, monthly = 0): string {
+  const parts: string[] = [];
+  for (const [n, word] of [[daily, 'daily'], [weekly, 'weekly'], [monthly, 'monthly']] as const) {
+    const v = Math.floor(Number(n));
+    if (Number.isFinite(v) && v > 0) parts.push(`${v} ${word}`);
+  }
+  return parts.length ? parts.join(', ') : 'all';
+}
+
+/** Restic exclude patterns, one per line; blank lines are skipped. */
+export function parseExcludeLines(text: string): { patterns: string[]; error?: string } {
+  const patterns = text
+    .split('\n')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (const p of patterns) {
+    if (p.startsWith('!')) return { patterns: [], error: `Exclude "${p}": a pattern that includes again (!) is not supported.` };
+    if (p.replace(/^[/*]+|[/*]+$/g, '') === '') return { patterns: [], error: `Exclude "${p}" would leave out everything.` };
+    if (/[\x00-\x1f\x7f]/.test(p)) return { patterns: [], error: 'An exclude pattern cannot contain control characters.' };
+  }
+  if (patterns.length > 256) return { patterns: [], error: 'At most 256 exclude patterns.' };
+  return { patterns };
 }
 
 function canonicalSpec(obj: Record<string, unknown>): string {
@@ -447,12 +521,23 @@ export function buildJobUpdatePayload(
     }
     const keepDaily = Math.floor(Number(state.keepDaily));
     const keepWeekly = Math.floor(Number(state.keepWeekly));
-    if (!Number.isFinite(keepDaily) || keepDaily < 0 || !Number.isFinite(keepWeekly) || keepWeekly < 0) {
+    const keepMonthly = Math.floor(Number(state.keepMonthly ?? 0));
+    if ([keepDaily, keepWeekly, keepMonthly].some((n) => !Number.isFinite(n) || n < 0)) {
       return { ok: false, error: 'Retention counts must be 0 or greater.' };
     }
     spec.repo = repo;
     spec.keepDaily = keepDaily;
     spec.keepWeekly = keepWeekly;
+    if (keepMonthly > 0) spec.keepMonthly = keepMonthly;
+    else delete spec.keepMonthly;
+    if (state.pruneEvery === 'week') spec.pruneEvery = 'week';
+    else delete spec.pruneEvery;
+    const exclude = parseExcludeLines(state.backupExcludeText ?? '');
+    if (exclude.error) return { ok: false, error: exclude.error };
+    if (exclude.patterns.length > 0) spec.exclude = exclude.patterns;
+    else delete spec.exclude;
+    if (state.backupSettings) spec.settings = true;
+    else delete spec.settings;
 
     const lvm = parseLvmLines(state.backupLvmText);
     if (lvm.error) return { ok: false, error: lvm.error };
@@ -470,8 +555,8 @@ export function buildJobUpdatePayload(
         .split('\n')
         .map((p) => p.trim())
         .filter(Boolean);
-      if (paths.length === 0 && lvm.sources.length === 0) {
-        return { ok: false, error: 'Enter at least one absolute path or LVM volume to back up.' };
+      if (paths.length === 0 && lvm.sources.length === 0 && !state.backupSettings) {
+        return { ok: false, error: "Enter at least one absolute path or LVM volume to back up, or Diskyard's settings." };
       }
       for (const p of paths) {
         const pathErr = validateAbsPath(p);
@@ -720,6 +805,25 @@ export function buildJobUpdatePayload(
     spec.secretName = specStr(state.originalSpec, 'secretName');
   }
 
+  // Report: none removes it; the token goes beside the spec, never in it.
+  const reportType = state.reportType ?? '';
+  const reportToken = (state.reportToken ?? '').trim();
+  if (reportType === '') {
+    delete spec.report;
+  } else {
+    const url = (state.reportUrl ?? '').trim();
+    if (!/^https?:\/\/[^/\s@]+/i.test(url)) {
+      return { ok: false, error: 'Report address must start with http:// or https:// and name a host, without a user name.' };
+    }
+    const orig = state.originalSpec.report;
+    const next: Record<string, unknown> = orig && typeof orig === 'object' && !Array.isArray(orig) ? { ...(orig as Record<string, unknown>) } : {};
+    const same = next.type === reportType && next.url === url;
+    next.type = reportType;
+    next.url = url;
+    if (!same) delete next.hasToken;
+    spec.report = next;
+  }
+
   const enabled = Boolean(state.enabled);
 
   // Repository storage credentials diffing
@@ -751,13 +855,16 @@ export function buildJobUpdatePayload(
   if (state.clearSecret) body.clearSecret = true;
   if (hasRepoCreds) body.repoCredentials = repoCredentials;
   if (hasClearRepoCreds) body.clearRepoCredentials = clearRepoCredentials;
+  const sendToken = reportType !== '' && reportToken !== '';
+  if (sendToken) body.reportToken = reportToken;
 
   const runChange =
     canonicalSpec(state.originalSpec) !== canonicalSpec(spec) ||
     Boolean(secret) ||
     Boolean(state.clearSecret) ||
     hasRepoCreds ||
-    hasClearRepoCreds;
+    hasClearRepoCreds ||
+    sendToken;
 
   return { ok: true, body, runChange };
 }
