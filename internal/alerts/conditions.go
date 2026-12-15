@@ -117,16 +117,17 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 		// on does not report old errors as new.
 		e.diskErrorProblems(ctx, now, d, limits.DiskErrors, g)
 	}
-	// A pool already said to be filling is held to a looser limit, so an
-	// estimate that wavers around the limit does not raise and clear it.
-	filling := map[string]bool{}
+	// A pool already said to be filling, or short of Btrfs metadata, is held
+	// to a looser limit, so a reading that wavers around the limit does not
+	// raise and clear the alert by turns.
+	raised := map[string]bool{}
 	if states, err := e.store.ListAlertStates(ctx); err == nil {
 		for _, s := range states {
-			filling[s.Key] = s.Raised
+			raised[s.Key] = s.Raised
 		}
 	}
 	for _, p := range rep.Pools {
-		poolProblems(p, now, limits, filling[domain.PoolFillingKey(p.Kind, p.Name)], g)
+		poolProblems(p, now, limits, raised, g)
 		if p.Kind == "snapraid" {
 			snapRAIDState(p, rep.Problems, g)
 		}
@@ -215,9 +216,9 @@ var scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
 // pool already said to be filling may be before that is cleared.
 const fillingHold = 1.5
 
-// poolProblems raises what is wrong with a pool. filling says its filling
-// alert is raised.
-func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, filling bool, g *gathered) {
+// poolProblems raises what is wrong with a pool. raised says which alerts
+// are raised now.
+func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, raised map[string]bool, g *gathered) {
 	prefix := "pool:" + p.Kind + ":" + p.Name + ":"
 	label := fmt.Sprintf("Pool %s (%s)", poolName(p), p.Kind)
 	if p.Kind == "snapraid" {
@@ -260,6 +261,17 @@ func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, filli
 		}
 	}
 
+	// Btrfs metadata nearly full with no room for another metadata chunk:
+	// writes may fail though the pool shows free space. Full allocation
+	// alone is normal.
+	if a := p.Allocation; p.Kind == "btrfs" && a != nil {
+		key := domain.BtrfsMetadataKey(p.Name)
+		if domain.BtrfsMetadataLow(*a, raised[key]) {
+			g.add(key, "storage", "warning", fmt.Sprintf("%s has its metadata %.0f%% full and no room to allocate more (%s unallocated). Writes may fail with no space left. Start a balance.",
+				label, domain.BtrfsMetadataUsedPct(*a), humanBytes(a.UnallocatedBytes)))
+		}
+	}
+
 	// Free space. LVM volume groups and mdadm arrays report no filesystem
 	// use: free extents in a volume group are normal.
 	if p.Kind != "lvm" && p.Kind != "mdadm" && p.SizeBytes > 0 && p.UsedBytes > 0 {
@@ -275,7 +287,7 @@ func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, filli
 	// shows, the estimate its chart shows too.
 	if p.FullInSeconds != nil && limits.PoolFullDays > 0 {
 		limit := float64(limits.PoolFullDays) * 24 * 3600
-		if filling {
+		if raised[domain.PoolFillingKey(p.Kind, p.Name)] {
 			limit *= fillingHold
 		}
 		if t := float64(*p.FullInSeconds); t <= limit {
