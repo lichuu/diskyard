@@ -540,3 +540,11 @@ h2.flow-title { font-size: 20px; margin: 4px 0 6px; }
 .link-row:hover { background: var(--surface-2); }
 .link-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .link-row > .chev { flex: none; margin-left: auto; color: var(--muted); }
+
+/* Two or three short options side by side (Viewer / Admin, Read / Read and write). */
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.segmented label { display: flex; align-items: center; padding: 6px 14px; font-size: 13px; color: var(--text); cursor: pointer; border-left: 1px solid var(--border); }
+.segmented label:first-child { border-left: 0; }
+.segmented label.picked { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.segmented input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }

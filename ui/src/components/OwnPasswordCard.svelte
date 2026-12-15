@@ -22,7 +22,6 @@
   let saving = $state(false);
   let open = $state(false);
   let err = $state('');
-  let msg = $state('');
 
   let passwordEligible = $derived(canChangeOwnPassword(session));
 
@@ -38,7 +37,6 @@
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     err = '';
-    msg = '';
     const built = buildChangeOwnPasswordPayload({
       currentPassword,
       password: newPassword,
@@ -60,8 +58,7 @@
     newPassword = '';
     confirmPassword = '';
     open = false;
-    msg = 'Your password was updated. Your other devices and approved assistants were signed out.';
-    toast.ok('Password updated.');
+    toast.ok('Password saved. Your other devices and approved assistants were signed out.');
     await onPasswordChanged?.();
   }
 
@@ -76,22 +73,16 @@
 
 <section class="card stack" aria-labelledby="own-password">
   <div class="card-top">
-    <div>
-      <h2 id="own-password">Your password</h2>
-      {#if session?.actor}<p class="lede">Signed in as <strong>{session.actor}</strong></p>{/if}
-    </div>
-    {#if session?.role}<span class="badge">{session.role === 'admin' ? 'Admin' : session.role === 'viewer' ? 'Viewer' : session.role}</span>{/if}
+    <h2 id="own-password">Your password</h2>
+    {#if passwordEligible && !open}
+      <button class="btn primary" type="button" onclick={() => (open = true)}>Change password</button>
+    {/if}
   </div>
 
   {#if !passwordEligible}
-    <p class="muted small flat">You signed in with {session?.oidcName || 'single sign-on'}. Change your password there.</p>
+    <p class="muted small flat">Set in {session?.oidcName || 'single sign-on'}.</p>
   {:else}
-    {#if msg}<div class="notice ok flat">{msg}</div>{/if}
-    {#if !open}
-      <div class="card-acts">
-        <button class="btn primary" type="button" onclick={() => { open = true; msg = ''; }}>Change password</button>
-      </div>
-    {:else}
+    {#if open}
       <form class="stack" onsubmit={submit}>
         {#if err}<div class="notice bad flat">{err}</div>{/if}
         <div class="grid-3">
@@ -100,7 +91,7 @@
             <input type="password" bind:value={currentPassword} minlength="1" maxlength="256" autocomplete="current-password" required disabled={saving} />
           </label>
           <label class="field">
-            <span>New password <span class="muted small">8 or more characters</span></span>
+            New password
             <input type="password" bind:value={newPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={saving} />
           </label>
           <label class="field">
@@ -108,7 +99,7 @@
             <input type="password" bind:value={confirmPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={saving} />
           </label>
         </div>
-        <p class="muted small flat">Your other devices and the assistants you approved will be signed out.</p>
+        <p class="small flat">Signs out your other devices and the assistants you approved.</p>
         <div class="card-acts">
           <button class="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save password'}</button>
           <button class="btn" type="button" onclick={close} disabled={saving}>Cancel</button>

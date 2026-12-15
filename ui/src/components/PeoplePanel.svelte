@@ -24,8 +24,6 @@
     lowerFirst,
     personMenu,
     roleLabel,
-    roleWords,
-    signInNote,
     signInWith,
     ssoConfirm,
     type Person,
@@ -55,7 +53,6 @@
   const people = $derived(buildPeople(accounts, ssoUsers, session));
   const provider = $derived(session?.oidcName);
   const passwordsOff = $derived(Boolean(session?.passwordDisabled));
-  const note = $derived(signInNote(people, provider, passwordsOff));
 
   // Create account form
   let newName = $state('');
@@ -108,8 +105,16 @@
     };
   });
 
+  // An opened row holds only what the line does not: a local account has
+  // more only once it was changed, or while its password is being set.
   function hasDetail(p: Person): boolean {
-    return Boolean(p.sso || p.account);
+    if (p.sso) return true;
+    if (!p.account) return false;
+    return changed(p.account) || resetTarget === p.name;
+  }
+
+  function changed(a: Account): boolean {
+    return Boolean(a.updatedAt && a.updatedAt !== a.createdAt);
   }
 
   async function toggleRow(p: Person) {
@@ -321,8 +326,6 @@
     {#if !createOpen && !passwordsOff}<button class="btn" type="button" onclick={() => (createOpen = true)}>New account</button>{/if}
   </div>
 
-  {#if note}<p class="muted small flat">{note}</p>{/if}
-
   {#if createOpen}
     <form class="card stack panel" onsubmit={createAccount}>
       <div class="card-top">
@@ -335,21 +338,19 @@
         <input type="text" bind:value={newName} placeholder="family" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required disabled={creating} />
       </label>
       <fieldset class="bare">
-        <legend class="field-title">They can</legend>
-        <div class="choices">
-          <label class="choice" class:picked={newRole === 'viewer'}>
-            <input type="radio" name="new-role" value="viewer" bind:group={newRole} disabled={creating} />
-            <span>Look <span class="muted small block">Viewer: sees everything, changes nothing</span></span>
+        <legend class="field-title">Role</legend>
+        <div class="segmented" role="radiogroup" aria-label="Role">
+          <label class:picked={newRole === 'viewer'}>
+            <input type="radio" name="new-role" value="viewer" bind:group={newRole} disabled={creating} />Viewer
           </label>
-          <label class="choice" class:picked={newRole === 'admin'}>
-            <input type="radio" name="new-role" value="admin" bind:group={newRole} disabled={creating} />
-            <span>Change everything <span class="muted small block">Admin</span></span>
+          <label class:picked={newRole === 'admin'}>
+            <input type="radio" name="new-role" value="admin" bind:group={newRole} disabled={creating} />Admin
           </label>
         </div>
       </fieldset>
       <div class="grid-2">
         <label class="field">
-          <span>Password <span class="muted small">8 or more characters</span></span>
+          Password
           <input type="password" bind:value={newPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={creating} />
         </label>
         <label class="field">
@@ -364,7 +365,7 @@
   {#if loading && people.length === 0}
     <p class="muted flat">Loading…</p>
   {:else if people.length === 0}
-    <p class="muted flat">Nobody yet. People show up here once they have an account or sign in with {provider || 'single sign-on'}.</p>
+    <p class="muted flat">Nobody yet.</p>
   {:else}
     <ul class="rows people" aria-label="People">
       {#each people as p, idx (p.key)}
@@ -403,24 +404,16 @@
           {#if open}
             <div class="row-detail" id={detailId}>
               <dl class="kv">
-                <dt>Role</dt>
-                <dd>
-                  {roleLabel(p.role)}, {roleWords(p.role)}.
-                  {#if p.sso}Set by the {provider || 'single sign-on'} groups {p.self ? 'you were' : 'they were'} in at {p.self ? 'your' : 'their'} last sign-in.{/if}
-                  {#if lastAdmin}The last admin, so it cannot be made a viewer or deleted.{/if}
-                </dd>
                 {#if p.sso}
                   <dt>First sign-in</dt><dd>{when(p.sso.firstSignIn)}</dd>
                   {#if p.blocked}
-                    <dt>Blocked</dt><dd>{when(p.sso.blockedAt)}. This server refuses them; they keep their {provider || 'single sign-on'} account.</dd>
+                    <dt>Blocked</dt><dd>{when(p.sso.blockedAt)}</dd>
                   {:else}
                     <dt>Browsers</dt><dd>{browsersWords(p.sso.sessions, p.self)}</dd>
                   {/if}
                   <dt>Connected apps</dt><dd>{appsWords(p.sso.apps, p.self)}</dd>
-                {:else if p.account}
-                  <dt>Added</dt><dd>{when(p.account.createdAt)}</dd>
-                  {#if p.account.updatedAt && p.account.updatedAt !== p.account.createdAt}<dt>Changed</dt><dd>{when(p.account.updatedAt)}</dd>{/if}
-                  {#if passwordsOff}<dt>Sign-in</dt><dd>Cannot sign in while password sign-in is off.</dd>{/if}
+                {:else if p.account && changed(p.account)}
+                  <dt>Changed</dt><dd>{when(p.account.updatedAt)}</dd>
                 {/if}
               </dl>
               {#if p.account && resetTarget === p.name}
@@ -430,7 +423,7 @@
                   {#if resetErr}<div class="notice bad flat">{resetErr}</div>{/if}
                   <div class="grid-2">
                     <label class="field">
-                      <span>New password <span class="muted small">8 or more characters</span></span>
+                      New password
                       <input type="password" bind:value={resetPassword} minlength="8" maxlength="256" autocomplete="new-password" required disabled={isBusy} />
                     </label>
                     <label class="field">
@@ -454,7 +447,6 @@
 
 <style>
   .flat { margin: 0; }
-  .block { display: block; }
   .bare { border: 0; margin: 0; padding: 0; min-width: 0; }
   .people { --row-cols: 20px minmax(0, 1.7fr) 64px minmax(0, 0.9fr) minmax(0, 1.1fr) 104px; }
   .row-line.clickable { cursor: pointer; }

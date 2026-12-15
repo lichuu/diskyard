@@ -10,7 +10,6 @@ import {
   lowerFirst,
   personMenu,
   roleLabel,
-  signInNote,
   signInWith,
   ssoConfirm,
 } from '../src/lib/people.ts';
@@ -75,15 +74,11 @@ test('personMenu keeps every local account action and the last-admin rule', () =
   assert.deepEqual(personMenu(viewer, false).map((e) => e.label), ['Set password', 'Make admin', 'Delete']);
 });
 
-test('signInWith and signInNote say how people sign in', () => {
+test('signInWith says how people sign in', () => {
   assert.equal(signInWith({ kind: 'sso' }, 'Pocket ID', true), 'Pocket ID');
   assert.equal(signInWith({ kind: 'sso' }, '', false), 'Single sign-on');
   assert.equal(signInWith({ kind: 'local' }, 'Pocket ID', false), 'Password');
   assert.equal(signInWith({ kind: 'local' }, 'Pocket ID', true), 'Password, turned off');
-  assert.equal(signInNote([{ kind: 'sso' }], 'Pocket ID', false), '');
-  assert.equal(signInNote([{ kind: 'sso' }], 'Pocket ID', true), 'People sign in with Pocket ID.');
-  assert.match(signInNote([{ kind: 'sso' }, { kind: 'local' }], 'Pocket ID', true), /accounts with a password cannot sign in/);
-  assert.equal(signInNote([], undefined, true), 'People sign in with single sign-on.');
 });
 
 test('ssoConfirm says what happens in plain words', () => {

@@ -51,8 +51,8 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await page.getByRole('button', { name: 'New account', exact: true }).click();
   const form = page.locator('form').filter({ hasText: 'Create account' });
   await form.getByLabel('Name', { exact: true }).fill(viewer.name);
-  await expect(form.getByRole('radio', { name: /^Look/ })).toBeChecked();
-  await expect(form.getByRole('radio', { name: /^Look/ })).toHaveValue(viewer.role);
+  await expect(form.getByRole('radio', { name: 'Viewer', exact: true })).toBeChecked();
+  await expect(form.getByRole('radio', { name: 'Viewer', exact: true })).toHaveValue(viewer.role);
   await form.getByLabel(/^Password/).fill(viewer.password);
   await form.getByLabel('Confirm password').fill(viewer.password);
   await form.getByRole('button', { name: 'Create account' }).click();
@@ -78,7 +78,7 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await page.getByLabel(/^New password/).fill(replacement);
   await page.getByLabel('Confirm new password').fill(replacement);
   await page.getByRole('button', { name: 'Save password' }).click();
-  await expect(page.getByText(/Your password was updated/)).toBeVisible();
+  await expect(page.locator('.toast').last()).toContainText('Password saved');
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByLabel('Name', { exact: true }).fill(viewer.name);
   await page.getByLabel('Password', { exact: true }).fill(replacement);
@@ -418,7 +418,7 @@ for (const width of [390, 1366]) {
     await expect(page.getByLabel('Samba settings file')).toBeVisible();
     await expect(page.getByLabel('Issuer URL')).toHaveCount(0);
     await page.getByText('Single sign-on: off', { exact: true }).click();
-    await page.getByLabel(/Sign in with another account/).check();
+    await page.getByLabel('Single sign-on (OIDC)').check();
     await expect(page.getByLabel('Issuer URL')).toBeVisible();
     await expect(page.getByLabel('Admins: groups')).toBeVisible();
     await expect(page.getByText('Not saved', { exact: true })).toBeVisible();
@@ -434,7 +434,8 @@ for (const width of [390, 1366]) {
     await page.getByRole('button', { name: 'New account', exact: true }).click();
     const form = page.locator('form').filter({ hasText: 'Create account' });
     await form.getByLabel('Name', { exact: true }).fill(name);
-    await form.getByText('Change everything').click();
+    await form.getByText('Admin', { exact: true }).click();
+    await expect(form.getByRole('radio', { name: 'Admin', exact: true })).toBeChecked();
     await form.getByLabel(/^Password/).fill('family-password');
     await form.getByLabel('Confirm password').fill('family-password');
     await form.getByRole('button', { name: 'Create account' }).click();
@@ -466,20 +467,21 @@ for (const width of [390, 1366]) {
     await dialog.getByRole('button', { name: 'Delete account' }).click();
     await expect(person).toHaveCount(0);
 
-    // API keys: what each can do in plain words, Revoke in More.
+    // API keys: Read or Read and write, Revoke in More.
     await page.getByRole('button', { name: 'API keys', exact: true }).click();
     await expect(page.getByRole('link', { name: 'API reference' })).toHaveAttribute('href', '/api/docs');
     await expect(page.getByRole('link', { name: 'Prometheus metrics' })).toHaveAttribute('href', '/metrics');
     await page.getByRole('button', { name: 'New API key', exact: true }).click();
     await page.getByLabel('Name', { exact: true }).fill(`script${width}`);
-    await expect(page.getByRole('radio', { name: /^Read everything/ })).toBeChecked();
-    await page.getByRole('radio', { name: /^Change everything/ }).check();
+    await expect(page.getByRole('radio', { name: 'Read', exact: true })).toBeChecked();
+    await page.getByText('Read and write', { exact: true }).click();
+    await expect(page.getByRole('radio', { name: 'Read and write', exact: true })).toBeChecked();
     const minted = page.waitForRequest(r => r.url().endsWith('/api/v1/keys') && r.method() === 'POST');
     await page.getByRole('button', { name: 'Create key' }).click();
     expect((await minted).postDataJSON()).toEqual({ name: `script${width}`, scopes: ['admin'] });
-    await expect(page.getByText('It is shown only once')).toBeVisible();
+    await expect(page.getByText('It is shown once')).toBeVisible();
     const key = card(`script${width}`);
-    await expect(key).toContainText('Can change everything');
+    await expect(key).toContainText('Read and write');
     await expect(key.getByRole('button', { name: 'Revoke', includeHidden: true })).toBeHidden();
     await noOverflow(page, width, 'keys');
     await act(key, 'Revoke');
@@ -505,7 +507,7 @@ for (const width of [390, 1366]) {
     await expect(page.getByRole('heading', { name: `Edit hook${width}` })).toBeVisible();
     // The saved address is secret: it stays on the server unless a new one is typed.
     await expect(page.getByLabel('Address', { exact: true })).toHaveValue('');
-    await expect(page.getByLabel('Address', { exact: true })).toHaveAttribute('placeholder', 'Saved, leave blank to keep');
+    await expect(page.getByLabel('Address', { exact: true })).toHaveAttribute('placeholder', 'Saved');
     await page.getByLabel('Name', { exact: true }).fill(`renamed${width}`);
     const saved = page.waitForRequest(r => r.url().endsWith('/api/v1/alerts/routes') && r.method() === 'POST');
     await page.getByRole('button', { name: 'Save destination' }).click();
@@ -520,9 +522,19 @@ for (const width of [390, 1366]) {
     await dialog.getByRole('button', { name: 'Delete' }).click();
     await expect(renamed).toHaveCount(0);
 
+    // History: a row per entry, the whole line opens it in place.
     await page.getByRole('button', { name: 'History', exact: true }).click();
-    await expect(page.getByRole('cell', { name: 'alert.route.update' }).first()).toBeVisible();
+    const entry = page.getByRole('list', { name: 'History' }).getByRole('listitem').filter({ hasText: 'alert.route.update' }).first();
+    await expect(entry).toBeVisible();
+    await expect(page.locator('main table')).toHaveCount(0);
+    await expect(entry).not.toContainText('Time');
+    await entry.locator('.row-line').click({ position: { x: 60, y: 10 } });
+    await expect(entry.getByRole('button', { name: /^Close alert\.route\.update/ })).toHaveAttribute('aria-expanded', 'true');
+    await expect(entry.locator('.row-detail')).toContainText('Time');
+    await expect(entry.locator('.row-detail')).toContainText(`renamed${width}`);
     await noOverflow(page, width, 'history');
+    await entry.locator('.row-line').click({ position: { x: 60, y: 10 } });
+    await expect(entry.locator('.row-detail')).toHaveCount(0);
   });
 }
 

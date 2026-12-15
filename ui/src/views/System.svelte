@@ -20,6 +20,7 @@
   } from '../lib/recovery';
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { alertHref, revealOf } from '../lib/attention';
+  import { agoWords } from '../lib/people';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { clearDirty, confirmDiscard, setDirty, trackDirty } from '../lib/dirty.svelte';
   import { DESTINATION_KINDS, destinationHealth, destinationKind, scopeWords } from '../lib/system';
@@ -60,12 +61,29 @@
   let oidcSecret = $state('');
   let oidcRuleCounts = $derived(countOIDCRules(buildOIDCConfig(oidcForm, cfg?.oidc)));
   const RULE_GROUPS = [
-    { who: 'Admins', can: 'change everything', count: 'admin', groups: 'adminGroupsText', emails: 'adminEmailsText', subjects: 'adminSubjectsText', example: 'admins' },
-    { who: 'Viewers', can: 'look, never change', count: 'viewer', groups: 'viewerGroupsText', emails: 'viewerEmailsText', subjects: 'viewerSubjectsText', example: 'viewers' },
-    { who: 'Members', can: 'set their own share password', count: 'member', groups: 'memberGroupsText', emails: 'memberEmailsText', subjects: 'memberSubjectsText', example: 'family' },
+    { who: 'Admins', groups: 'adminGroupsText', emails: 'adminEmailsText', subjects: 'adminSubjectsText', example: 'admins' },
+    { who: 'Viewers', groups: 'viewerGroupsText', emails: 'viewerEmailsText', subjects: 'viewerSubjectsText', example: 'viewers' },
+    { who: 'Members', groups: 'memberGroupsText', emails: 'memberEmailsText', subjects: 'memberSubjectsText', example: 'family' },
   ] as const;
   let keys = $state<APIKey[]>([]);
   let audit = $state<AuditEntry[]>([]);
+  let openAudit = $state<Record<number, boolean>>({});
+
+  function toggleAudit(id: number) {
+    openAudit = { ...openAudit, [id]: !openAudit[id] };
+  }
+
+  function auditLineClick(e: MouseEvent, id: number) {
+    const target = e.target as Element | null;
+    if (target?.closest('button, a, input, select, textarea, label, summary')) return;
+    if (window.getSelection()?.toString()) return;
+    toggleAudit(id);
+  }
+
+  function exactTime(iso: string): string {
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? new Date(t).toLocaleString() : iso;
+  }
   let activeAlerts = $state<ActiveAlert[]>([]);
   let alertRoutes = $state<AlertRoute[]>([]);
 
@@ -586,7 +604,7 @@
         <h2>Server</h2>
         {#if configDirty}<span class="badge state hold">Not saved</span>{/if}
       </div>
-      {#if cfg.declarative}<p class="muted small flat">Set in the server's configuration file.</p>{/if}
+      {#if cfg.declarative}<p class="muted small flat">Set by the server's config file.</p>{/if}
       <div class="grid-2">
         <label class="field">Server address for shares<input type="text" bind:value={cfg.shareHost} placeholder="nas.example.com" /></label>
         <label class="field">Folders that can be shared<input type="text" bind:value={shareRootsText} placeholder="/mnt, /srv" /></label>
@@ -602,34 +620,30 @@
       <details class="reveal">
         <summary>Single sign-on: {oidcForm.enabled ? `on${oidcForm.name ? `, ${oidcForm.name}` : ''}` : 'off'}</summary>
         <div class="stack sso">
-          <label class="tick"><input type="checkbox" bind:checked={oidcForm.enabled} /><span>Sign in with another account (single sign-on)</span></label>
-          {#if !oidcForm.enabled && oidcRuleCounts.total > 0}
-            <p class="muted small flat">{oidcRuleCounts.total} saved {oidcRuleCounts.total === 1 ? 'rule is' : 'rules are'} kept.</p>
-          {/if}
+          <label class="tick"><input type="checkbox" bind:checked={oidcForm.enabled} /><span>Single sign-on (OIDC)</span></label>
           {#if oidcForm.enabled}
             <div class="grid-2">
               <label class="field">Provider name<input type="text" bind:value={oidcForm.name} placeholder="Pocket ID" /></label>
               <label class="field">Issuer URL<input type="text" bind:value={oidcForm.issuer} placeholder="https://id.example.com" /></label>
               <label class="field">Client ID<input type="text" bind:value={oidcForm.clientId} /></label>
-              <label class="field"><span>Client secret <span class="muted small">{cfg.oidc?.hasSecret ? 'saved, leave blank to keep' : 'optional'}</span></span><input type="password" bind:value={oidcSecret} /></label>
+              <label class="field">Client secret<input type="password" bind:value={oidcSecret} placeholder={cfg.oidc?.hasSecret ? 'Saved' : ''} /></label>
               <label class="field">Redirect URL<input type="text" bind:value={oidcForm.redirectUrl} placeholder="https://nas.example.com/api/v1/auth/oidc/callback" /></label>
             </div>
             <label class="tick">
               <input type="checkbox" bind:checked={oidcForm.disablePassword} />
-              <span>Only allow single sign-on <span class="muted small">needs at least one admin rule</span></span>
+              <span>Disable password sign-in</span>
             </label>
-            <p class="lede flat">Only people who match a rule can sign in. Saving signs out everyone using single sign-on.</p>
             {#each RULE_GROUPS as g (g.who)}
               <div class="well">
-                <span class="well-name">{g.who} <span class="muted small">{g.can}, {oidcRuleCounts[g.count]} {oidcRuleCounts[g.count] === 1 ? 'rule' : 'rules'}</span></span>
+                <span class="well-name">{g.who}</span>
                 <div class="rule-fields">
-                  <label class="field">Groups<textarea rows="2" aria-label="{g.who}: groups" bind:value={oidcForm[g.groups]} placeholder={g.example}></textarea></label>
-                  <label class="field">Checked emails<textarea rows="2" aria-label="{g.who}: checked emails" bind:value={oidcForm[g.emails]} placeholder="{g.example}@example.com"></textarea></label>
-                  <label class="field"><span>User IDs <span class="muted small">sub</span></span><textarea rows="2" aria-label="{g.who}: user IDs" bind:value={oidcForm[g.subjects]}></textarea></label>
+                  <label class="field">Groups<textarea rows="2" aria-label="{g.who}: groups" bind:value={oidcForm[g.groups]} placeholder={`${g.example}\nnas-${g.example}`}></textarea></label>
+                  <label class="field">Verified emails<textarea rows="2" aria-label="{g.who}: verified emails" bind:value={oidcForm[g.emails]} placeholder={`${g.example}@example.com\nnas@example.com`}></textarea></label>
+                  <label class="field">Subjects (sub)<textarea rows="2" aria-label="{g.who}: subjects" bind:value={oidcForm[g.subjects]}></textarea></label>
                 </div>
               </div>
             {/each}
-            <p class="muted small flat">One per line.</p>
+            <p class="small flat">Saving signs out everyone signed in with single sign-on.</p>
           {/if}
         </div>
       </details>
@@ -639,7 +653,7 @@
     <section class="card stack" aria-labelledby="sys-backup">
       <h2 id="sys-backup">Settings backup</h2>
       {#if redactedSecretsNote.length > 0}
-        <div class="notice warn-note">Passwords and tokens are not in the file ({redactedSecretsNote.join(', ')}). Enter them again after a restore.</div>
+        <div class="notice warn-note">Not in the file: {redactedSecretsNote.join(', ')}. Enter them again after a restore.</div>
       {/if}
       <div class="card-acts">
         <button class="btn primary" type="button" disabled={exportingConfig} onclick={downloadConfigBackup}>
@@ -705,32 +719,32 @@
         </div>
         <label class="field">Name<input type="text" bind:value={arName} placeholder="My phone" required /></label>
         <fieldset class="bare">
-          <legend class="field-title">Send alerts by</legend>
+          <legend class="field-title">Type</legend>
           <div class="choices kinds">
             {#each DESTINATION_KINDS as k (k.value)}
               <label class="choice" class:picked={arKind === k.value}>
                 <input type="radio" name="ar-kind" value={k.value} bind:group={arKind} />
-                <span>{k.label}{#if k.value === 'heartbeat'}<span class="muted small block">Gatus, Uptime Kuma, Healthchecks</span>{/if}</span>
+                <span>{k.label}</span>
               </label>
             {/each}
           </div>
         </fieldset>
         <div class="grid-2">
-          <label class="field">{arMeta.endpoint}<input type="text" bind:value={arEndpoint} placeholder={keepEndpoint ? 'Saved, leave blank to keep' : arMeta.placeholder} required={!keepEndpoint} /></label>
+          <label class="field">{arMeta.endpoint}<input type="text" bind:value={arEndpoint} placeholder={keepEndpoint ? 'Saved' : arMeta.placeholder} required={!keepEndpoint} /></label>
           {#if arKind === 'telegram'}
             <label class="field">Chat ID<input type="text" bind:value={arChatId} placeholder="-1001234567890" required /></label>
           {:else if arKind === 'smtp'}
             <label class="field">From<input type="email" bind:value={arSmtpFrom} placeholder="nas@example.com" required /></label>
             <label class="field">To<input type="email" bind:value={arSmtpTo} placeholder="me@example.com" required /></label>
-            <label class="field">User name (optional)<input type="text" bind:value={arSmtpUser} autocomplete="off" /></label>
+            <label class="field">User name<input type="text" bind:value={arSmtpUser} autocomplete="off" /></label>
           {:else if arKind === 'heartbeat'}
-            <label class="field">Address when something fails (optional)<input type="text" bind:value={arFailEndpoint} placeholder="https://hc-ping.com/…/fail" /></label>
+            <label class="field">Failure ping address<input type="text" bind:value={arFailEndpoint} placeholder="https://hc-ping.com/…/fail" /></label>
           {:else if arKind === 'apprise'}
-            <label class="field">Tag (optional)<input type="text" bind:value={arAppriseTag} /></label>
+            <label class="field">Tag<input type="text" bind:value={arAppriseTag} /></label>
           {/if}
           {#if arMeta.secret}
             <label class="field">{arMeta.secret}
-              <input type="password" bind:value={arSecret} autocomplete="new-password" placeholder={editingRoute?.hasSecret && editingRoute.kind === arKind ? 'Saved, leave blank to keep' : ''} />
+              <input type="password" bind:value={arSecret} autocomplete="new-password" placeholder={editingRoute?.hasSecret && editingRoute.kind === arKind ? 'Saved' : ''} />
             </label>
           {/if}
         </div>
@@ -753,11 +767,9 @@
           {/if}
         </div>
         {#if !pushSupported}
-          <p class="muted small flat">On iPhone and iPad, add diskyard to the Home Screen and open it from there.</p>
+          <p class="muted small flat">On iPhone and iPad, open diskyard from the Home Screen.</p>
         {:else if pushPermission === 'denied'}
           <p class="muted small flat">Allow notifications for this site in the browser settings.</p>
-        {:else}
-          <p class="muted small flat">Alerts pop up on this browser or phone.</p>
         {/if}
         {#if pushNote}<p class="muted small flat">{pushNote}</p>{/if}
         {#if pushSupported}
@@ -817,7 +829,7 @@
 
     {#if mintedToken}
       <div class="notice ok stack tight" role="status">
-        <strong>Copy this key now. It is shown only once.</strong>
+        <strong>Copy the key now. It is shown once.</strong>
         <code class="path">{mintedToken}</code>
       </div>
     {/if}
@@ -830,15 +842,13 @@
         </div>
         <label class="field">Name<input type="text" bind:value={newKeyName} placeholder="home-assistant" required /></label>
         <fieldset class="bare">
-          <legend class="field-title">It can</legend>
-          <div class="choices">
-            <label class="choice" class:picked={newKeyScope === 'read'}>
-              <input type="radio" name="key-scope" value="read" bind:group={newKeyScope} />
-              <span>Read everything <span class="muted small block">Look, never change</span></span>
+          <legend class="field-title">Access</legend>
+          <div class="segmented" role="radiogroup" aria-label="Access">
+            <label class:picked={newKeyScope === 'read'}>
+              <input type="radio" name="key-scope" value="read" bind:group={newKeyScope} />Read
             </label>
-            <label class="choice" class:picked={newKeyScope === 'admin'}>
-              <input type="radio" name="key-scope" value="admin" bind:group={newKeyScope} />
-              <span>Change everything <span class="muted small block">Shares, storage, users</span></span>
+            <label class:picked={newKeyScope === 'admin'}>
+              <input type="radio" name="key-scope" value="admin" bind:group={newKeyScope} />Read and write
             </label>
           </div>
         </fieldset>
@@ -848,10 +858,7 @@
 
     {#if keys.length === 0}
       {#if !keyForm}
-        <div class="card empty">
-          <strong>No API keys yet</strong>
-          <span class="muted">A key lets a script or an AI assistant use this server.</span>
-        </div>
+        <p class="muted flat">No API keys.</p>
       {/if}
     {:else}
       <ul class="cards-grid">
@@ -882,29 +889,43 @@
     </details>
     {@render serverLinks()}
   </div>
+{:else if audit.length === 0}
+  <p class="muted flat">Nothing yet.</p>
 {:else}
-  <div class="card">
-    {#if audit.length === 0}
-      <p class="muted flat">Nothing has happened yet.</p>
-    {:else}
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Result</th></tr></thead>
-          <tbody>
-            {#each audit as a}
-              <tr>
-                <td class="muted small nowrap">{a.timestamp.slice(0, 16).replace('T', ' ')}</td>
-                <td>{a.actor}</td>
-                <td><code>{a.action}</code></td>
-                <td>{a.target || '—'}</td>
-                <td><span class="badge state {a.outcome === 'ok' ? 'on' : 'broken'}">{a.outcome === 'ok' ? 'Done' : 'Failed'}</span></td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-  </div>
+  <ul class="rows audit-rows" aria-label="History">
+    {#each audit as a (a.id)}
+      {@const open = !!openAudit[a.id]}
+      {@const detailId = `audit-${a.id}`}
+      <li class="row" class:open data-audit={a.id}>
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
+        <div class="row-line" onclick={(e) => auditLineClick(e, a.id)}>
+          <button class="row-toggle" type="button" aria-expanded={open} aria-controls={detailId} aria-label="{open ? 'Close' : 'Open'} {a.action}{a.target ? ` on ${a.target}` : ''}" onclick={() => toggleAudit(a.id)}>
+            <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <span class="row-title"><code>{a.action}</code></span>
+          <span class="row-cell wide path" title={a.target}>{a.target}</span>
+          <span class="row-cell wide muted">{a.actor}</span>
+          <span class="row-cell wide muted" title={exactTime(a.timestamp)}>{agoWords(a.timestamp) || exactTime(a.timestamp)}</span>
+          <!-- Phones: the same facts on one line under the action. -->
+          <span class="row-cell joined muted">{[a.target, a.actor, agoWords(a.timestamp) || exactTime(a.timestamp)].filter(Boolean).join(', ')}</span>
+          <span class="row-end">
+            {#if a.outcome !== 'ok'}<span class="badge state broken">{a.outcome === 'denied' ? 'Denied' : 'Failed'}</span>{/if}
+          </span>
+        </div>
+        {#if open}
+          <div class="row-detail" id={detailId}>
+            <dl class="kv">
+              <dt>Time</dt><dd>{exactTime(a.timestamp)}</dd>
+              <dt>By</dt><dd>{a.actor}{a.role ? `, ${a.role}` : ''}</dd>
+              {#if a.target}<dt>On</dt><dd class="path">{a.target}</dd>{/if}
+              <dt>Result</dt><dd>{a.outcome}</dd>
+              {#if a.detail}<dt>Detail</dt><dd class="detail">{a.detail}</dd>{/if}
+            </dl>
+          </div>
+        {/if}
+      </li>
+    {/each}
+  </ul>
 {/if}
 
 <style>
@@ -914,9 +935,18 @@
   .flat { margin: 0; }
   .links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
   .apart { margin-top: 16px; }
-  .block { display: block; }
   .grow { flex: 1 1 240px; min-width: 0; }
-  .nowrap { white-space: nowrap; }
+  .audit-rows { --row-cols: 20px minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 72px; }
+  .audit-rows .row-line { cursor: pointer; }
+  .audit-rows .joined { display: none; }
+  @media (max-width: 640px) {
+    .audit-rows .wide { display: none; }
+    .audit-rows .joined { display: block; white-space: normal; overflow-wrap: anywhere; }
+  }
+  .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 13px; max-width: 760px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .kv .detail { white-space: pre-wrap; }
   .bad-text { color: var(--bad); overflow-wrap: anywhere; }
   .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
   .tight { gap: 6px; margin: 0; }

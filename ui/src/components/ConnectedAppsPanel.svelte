@@ -58,7 +58,7 @@
   {#if loading && apps.length === 0}
     <p class="muted flat">Loading…</p>
   {:else if apps.length === 0}
-    <p class="muted small flat">None. Apps you approve from an AI assistant show up here.</p>
+    <p class="muted small flat">None.</p>
   {:else}
     <ul class="rows apps" aria-label="Connected apps">
       {#each apps as grant (grant.id)}

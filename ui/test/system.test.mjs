@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { destinationHealth, destinationKind, DESTINATION_KINDS, scopeWords } from '../src/lib/system.ts';
 
-test('scopeWords says what a key or app can do', () => {
-  assert.equal(scopeWords(['read']), 'Can read everything');
-  assert.equal(scopeWords(['admin']), 'Can change everything');
-  assert.equal(scopeWords(['read', 'admin']), 'Can change everything');
-  assert.equal(scopeWords(['shares:write']), 'Can change shares');
-  assert.equal(scopeWords(['shares:write', 'jobs:run', 'read']), 'Can change shares, run jobs and read everything');
-  assert.equal(scopeWords(['custom']), 'Can custom');
-  assert.equal(scopeWords([]), 'Can do nothing');
-  assert.equal(scopeWords(null), 'Can do nothing');
+test('scopeWords names what a key or app can do in the standard terms', () => {
+  assert.equal(scopeWords(['read']), 'Read');
+  assert.equal(scopeWords(['admin']), 'Read and write');
+  assert.equal(scopeWords(['read', 'admin']), 'Read and write');
+  assert.equal(scopeWords(['shares:write']), 'Shares write');
+  assert.equal(scopeWords(['shares:write', 'jobs:run', 'read']), 'Shares write, Run jobs, Read');
+  assert.equal(scopeWords(['monitor']), 'Monitor');
+  assert.equal(scopeWords(['custom']), 'custom');
+  assert.equal(scopeWords([]), 'None');
+  assert.equal(scopeWords(null), 'None');
 });
 
 test('destinationHealth uses whichever result came last', () => {

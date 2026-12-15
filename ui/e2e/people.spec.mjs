@@ -102,7 +102,10 @@ for (const width of [390, 1440]) {
     const detail = person(page, 'second.admin@example.com').locator('.row-detail');
     await expect(detail).toContainText('First sign-in');
     await expect(detail).toContainText('1 signed in now');
-    await expect(detail).toContainText('Set by the Pocket ID groups');
+    // The role is on the line already: the opened row does not say it again or explain it.
+    await expect(detail).not.toContainText('Role');
+    await expect(detail).not.toContainText('can change everything');
+    await expect(detail).not.toContainText('Set by the');
   });
 }
 
@@ -184,7 +187,7 @@ test('a failed block shows the error and leaves the row as it was', async ({ pag
 });
 
 for (const width of [390, 1440]) {
-  test(`password sign-in off: you are listed, one quiet line, no New account at ${width}px`, async ({ page }) => {
+  test(`password sign-in off: you are listed, no note, no New account at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await signIn(page);
     await stubSSO(page, { users: [seed()[0]], passwordDisabled: true, accounts: [], apps: [] });
@@ -192,27 +195,28 @@ for (const width of [390, 1440]) {
     await expect(page.locator('ul.people > li.row')).toHaveCount(1);
     await expect(person(page, me)).toContainText('Admin');
     await expect(person(page, me)).toContainText('Pocket ID');
-    await expect(page.getByText('People sign in with Pocket ID.', { exact: true })).toBeVisible();
+    await expect(page.getByText(/People sign in with/)).toHaveCount(0);
     await expect(page.getByText('No accounts yet')).toHaveCount(0);
     await expect(page.getByText(/Password sign-in is off\. Only single sign-on/)).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'New account' })).toHaveCount(0);
     await expect(page.locator('.notice')).toHaveCount(0);
-    // Connected apps: one quiet line, no box.
-    await expect(page.getByText('None. Apps you approve from an AI assistant show up here.')).toBeVisible();
+    // Connected apps: one word, no box.
+    await expect(page.getByRole('region', { name: 'Connected apps' })).toContainText('None.');
+    await expect(page.getByText(/Apps you approve/)).toHaveCount(0);
     await expect(page.locator('.card.empty')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
 
-test('password sign-in off: a password account still listed says it cannot sign in', async ({ page }) => {
+test('password sign-in off: a password account says so on its line, once', async ({ page }) => {
   await signIn(page);
   await stubSSO(page, { users: [seed()[0]], passwordDisabled: true });
   await openAccounts(page);
-  await expect(page.getByText(/Password sign-in is off, so accounts with a password cannot sign in\./)).toBeVisible();
   const admin = person(page, 'admin');
   await expect(admin).toContainText('Password, turned off');
-  await page.getByRole('button', { name: 'Open admin' }).click();
-  await expect(admin.locator('.row-detail')).toContainText('Cannot sign in while password sign-in is off.');
+  await expect(page.getByText(/cannot sign in/)).toHaveCount(0);
+  // Nothing more to say about it than its line: no chevron.
+  await expect(admin.locator('.row-toggle')).toHaveCount(0);
 });
 
 test('before the server recorded your sign-in, you are still listed', async ({ page }) => {

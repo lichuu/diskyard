@@ -76,15 +76,6 @@ export function roleLabel(role: PersonRole): string {
   return role === 'admin' ? 'Admin' : role === 'viewer' ? 'Viewer' : 'Member';
 }
 
-/** What the role lets them do, in a few words. */
-export function roleWords(role: PersonRole): string {
-  return role === 'admin'
-    ? 'can change everything'
-    : role === 'viewer'
-      ? 'can look, never change'
-      : 'sees only their own share account';
-}
-
 /** How they sign in, saying so when password sign-in is turned off. */
 export function signInWith(
   person: Pick<Person, 'kind'>,
@@ -192,9 +183,8 @@ export function ssoConfirm(
     return {
       title: 'Sign out your other browsers?',
       message:
-        'Every other browser you signed in on is signed out, the assistants you approved are disconnected, ' +
-        'and alerts stop on all your phones and browsers, this one too. This browser stays signed in. ' +
-        'Turn alerts on again under Alerts.',
+        'Your other browsers are signed out, the assistants you approved are disconnected, ' +
+        'and alerts stop on all your devices, this one too. This browser stays signed in.',
       confirmLabel: 'Sign out other browsers',
       danger: false,
     };
@@ -203,8 +193,8 @@ export function ssoConfirm(
     return {
       title: `Sign out ${person.name} everywhere?`,
       message:
-        'Every browser they use is signed out, the assistants they approved are disconnected, ' +
-        `and their phone and browser alerts stop. They can sign in again with ${provider} right away.`,
+        'They are signed out everywhere, the assistants they approved are disconnected and their alerts stop. ' +
+        `They can sign in again with ${provider} right away.`,
       confirmLabel: 'Sign out',
       danger: false,
     };
@@ -213,34 +203,16 @@ export function ssoConfirm(
     return {
       title: `Block ${person.name}?`,
       message:
-        'They are signed out everywhere, the assistants they approved are disconnected, ' +
-        'their phone and browser alerts stop, and this server refuses them until you unblock them. ' +
-        `This applies to this server only: it does not remove them from ${provider}.`,
+        'They are signed out everywhere, the assistants they approved are disconnected, their alerts stop ' +
+        `and this server refuses them. It applies to this server only and does not remove them from ${provider}.`,
       confirmLabel: 'Block',
       danger: true,
     };
   }
   return {
     title: `Unblock ${person.name}?`,
-    message: `They can sign in with ${provider} again, as long as a sign-in rule still lets them in.`,
+    message: `They can sign in with ${provider} again if a rule lets them in.`,
     confirmLabel: 'Unblock',
     danger: false,
   };
-}
-
-/**
- * The one quiet line under People when password sign-in is off, or '' when
- * there is nothing to say.
- */
-export function signInNote(
-  people: readonly Pick<Person, 'kind'>[],
-  providerName: string | undefined,
-  passwordDisabled: boolean | undefined,
-): string {
-  if (!passwordDisabled) return '';
-  const provider = providerName?.trim() || 'single sign-on';
-  const locals = people.some((p) => p.kind === 'local');
-  return locals
-    ? `People sign in with ${provider}. Password sign-in is off, so accounts with a password cannot sign in.`
-    : `People sign in with ${provider}.`;
 }
