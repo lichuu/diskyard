@@ -13,11 +13,11 @@ import (
 func TestPlacementDraftToolsWrapTheAPI(t *testing.T) {
 	srv, st, _ := newAPIBackedMCP(t)
 
-	r := callToolHTTP(t, srv, v1Viewer, "create_placement_draft", map[string]any{})
+	r := callToolHTTP(t, srv, viewerKey, "create_placement_draft", map[string]any{})
 	if r.Error == nil || r.Error.Code != -32003 {
 		t.Fatalf("viewer was not refused create_placement_draft: %+v", r)
 	}
-	if out := mustTool(t, srv, v1Viewer, "list_placement_rules", nil); !strings.Contains(out, `"rules"`) {
+	if out := mustTool(t, srv, viewerKey, "list_placement_rules", nil); !strings.Contains(out, `"rules"`) {
 		t.Fatalf("list_placement_rules as viewer: %s", out)
 	}
 
@@ -31,27 +31,27 @@ func TestPlacementDraftToolsWrapTheAPI(t *testing.T) {
 		Revision int64  `json:"revision"`
 		State    string `json:"state"`
 	}
-	if err := json.Unmarshal([]byte(mustTool(t, srv, v1Admin, "create_placement_draft", rule)), &created); err != nil {
+	if err := json.Unmarshal([]byte(mustTool(t, srv, adminKey, "create_placement_draft", rule)), &created); err != nil {
 		t.Fatal(err)
 	}
 	if created.ID == "" || created.Revision != 1 || created.State != "draft" {
 		t.Fatalf("create returned %+v", created)
 	}
-	if out := mustTool(t, srv, v1Viewer, "list_placement_rules", nil); !strings.Contains(out, created.ID) {
+	if out := mustTool(t, srv, viewerKey, "list_placement_rules", nil); !strings.Contains(out, created.ID) {
 		t.Fatalf("list does not carry the new rule: %s", out)
 	}
 
 	// A stale revision is refused with the route's message, not a silent win.
 	args := map[string]any{"id": created.ID, "revision": 99, "clientPath": "/srv/imports",
 		"primary": rule.Primary, "direction": "off"}
-	if r := callToolHTTP(t, srv, v1Admin, "update_placement_draft", args); !r.Result.IsError ||
+	if r := callToolHTTP(t, srv, adminKey, "update_placement_draft", args); !r.Result.IsError ||
 		!strings.Contains(r.Result.Content[0].Text, "changed since you read it") || !strings.Contains(r.Result.Content[0].Text, "409") {
 		t.Fatalf("stale update: %+v", r)
 	}
 
 	args["revision"] = created.Revision
 	args["clientPath"] = "/srv/imports2"
-	if out := mustTool(t, srv, v1Admin, "update_placement_draft", args); !strings.Contains(out, `"revision": 2`) {
+	if out := mustTool(t, srv, adminKey, "update_placement_draft", args); !strings.Contains(out, `"revision": 2`) {
 		t.Fatalf("update: %s", out)
 	}
 	saved, err := st.GetPlacementRule(t.Context(), created.ID)
@@ -60,7 +60,7 @@ func TestPlacementDraftToolsWrapTheAPI(t *testing.T) {
 	}
 
 	// Paths outside the share roots are refused by the route's own check.
-	if r := callToolHTTP(t, srv, v1Admin, "create_placement_draft", domain.PlacementRule{
+	if r := callToolHTTP(t, srv, adminKey, "create_placement_draft", domain.PlacementRule{
 		ClientPath: "/opt/outside",
 		Primary:    domain.PlacementTier{Directories: []string{"/mnt/fast/x"}, ReserveBytes: 1},
 		Direction:  "off",
@@ -68,7 +68,7 @@ func TestPlacementDraftToolsWrapTheAPI(t *testing.T) {
 		t.Fatalf("outside roots: %+v", r)
 	}
 
-	if out := mustTool(t, srv, v1Admin, "delete_placement_draft", map[string]any{"id": created.ID, "revision": 2}); !strings.Contains(out, `"ok": true`) {
+	if out := mustTool(t, srv, adminKey, "delete_placement_draft", map[string]any{"id": created.ID, "revision": 2}); !strings.Contains(out, `"ok": true`) {
 		t.Fatalf("delete: %s", out)
 	}
 	if _, err := st.GetPlacementRule(t.Context(), created.ID); err == nil {

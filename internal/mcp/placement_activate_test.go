@@ -17,7 +17,7 @@ func TestActivatePlacementRuleTool(t *testing.T) {
 	srv, st, _ := newAPIBackedMCP(t)
 
 	// A viewer cannot activate.
-	if r := callToolHTTP(t, srv, v1Viewer, "activate_placement_rule", map[string]any{"id": "pl_x", "revision": 1}); r.Error == nil || r.Error.Code != -32003 {
+	if r := callToolHTTP(t, srv, viewerKey, "activate_placement_rule", map[string]any{"id": "pl_x", "revision": 1}); r.Error == nil || r.Error.Code != -32003 {
 		t.Fatalf("viewer was not refused activate_placement_rule: %+v", r)
 	}
 
@@ -31,17 +31,17 @@ func TestActivatePlacementRuleTool(t *testing.T) {
 		ID       string `json:"id"`
 		Revision int64  `json:"revision"`
 	}
-	if err := json.Unmarshal([]byte(mustTool(t, srv, v1Admin, "create_placement_draft", rule)), &created); err != nil {
+	if err := json.Unmarshal([]byte(mustTool(t, srv, adminKey, "create_placement_draft", rule)), &created); err != nil {
 		t.Fatal(err)
 	}
 
 	// A stale revision is refused with the route's message.
-	if r := callToolHTTP(t, srv, v1Admin, "activate_placement_rule", map[string]any{"id": created.ID, "revision": 9}); !r.Result.IsError ||
+	if r := callToolHTTP(t, srv, adminKey, "activate_placement_rule", map[string]any{"id": created.ID, "revision": 9}); !r.Result.IsError ||
 		!strings.Contains(r.Result.Content[0].Text, "changed since you read it") {
 		t.Fatalf("stale activate: %+v", r)
 	}
 	// An unknown rule is refused too.
-	if r := callToolHTTP(t, srv, v1Admin, "activate_placement_rule", map[string]any{"id": "pl_nosuchrule", "revision": 1}); !r.Result.IsError ||
+	if r := callToolHTTP(t, srv, adminKey, "activate_placement_rule", map[string]any{"id": "pl_nosuchrule", "revision": 1}); !r.Result.IsError ||
 		!strings.Contains(r.Result.Content[0].Text, "folder rule not found") {
 		t.Fatalf("unknown rule: %+v", r)
 	}
@@ -57,7 +57,7 @@ func TestActivatePlacementRuleTool(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if r := callToolHTTP(t, srv, v1Admin, "activate_placement_rule", map[string]any{"id": otherRec.ID, "revision": 2}); !r.Result.IsError ||
+	if r := callToolHTTP(t, srv, adminKey, "activate_placement_rule", map[string]any{"id": otherRec.ID, "revision": 2}); !r.Result.IsError ||
 		!strings.Contains(r.Result.Content[0].Text, "only a draft can be activated") {
 		t.Fatalf("active rule: %+v", r)
 	}
@@ -66,7 +66,7 @@ func TestActivatePlacementRuleTool(t *testing.T) {
 	// own phrase, ended failed by the verification step. The operation
 	// carried the rule and the approved storage; the rule stays a draft at
 	// the revision it was planned at.
-	out := mustTool(t, srv, v1Admin, "activate_placement_rule", map[string]any{"id": created.ID, "revision": 1})
+	out := mustTool(t, srv, adminKey, "activate_placement_rule", map[string]any{"id": created.ID, "revision": 1})
 	var result struct {
 		Operation struct {
 			Status    string `json:"status"`

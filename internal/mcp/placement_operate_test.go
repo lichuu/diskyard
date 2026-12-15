@@ -16,7 +16,7 @@ import (
 func TestPlacementOperateToolsRefuseViewers(t *testing.T) {
 	srv, _, _ := newAPIBackedMCP(t)
 	for _, name := range []string{"pause_placement_rule", "resume_placement_rule", "move_placement_files", "drain_placement_rule", "detach_placement_rule"} {
-		r := callToolHTTP(t, srv, v1Viewer, name, map[string]any{"id": "pl_x", "revision": 1})
+		r := callToolHTTP(t, srv, viewerKey, name, map[string]any{"id": "pl_x", "revision": 1})
 		if r.Error == nil || r.Error.Code != -32003 {
 			t.Errorf("viewer %s: %+v", name, r.Error)
 		}
@@ -45,51 +45,51 @@ func TestPlacementOperateTools(t *testing.T) {
 	}
 
 	// A pause at a stale revision changes nothing.
-	r := callToolHTTP(t, srv, v1Admin, "pause_placement_rule", map[string]any{"id": active.ID, "revision": 1})
+	r := callToolHTTP(t, srv, adminKey, "pause_placement_rule", map[string]any{"id": active.ID, "revision": 1})
 	if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "changed since you read it") {
 		t.Errorf("stale pause: %+v", r)
 	}
 
 	// The real pause returns the record as it stands.
-	got := decodeRecord(t, mustTool(t, srv, v1Admin, "pause_placement_rule",
+	got := decodeRecord(t, mustTool(t, srv, adminKey, "pause_placement_rule",
 		map[string]any{"id": active.ID, "revision": active.Revision}))
 	if got.State != "paused" || got.Revision != active.Revision+1 {
 		t.Errorf("paused rule: %+v", got)
 	}
-	resumed := decodeRecord(t, mustTool(t, srv, v1Admin, "resume_placement_rule",
+	resumed := decodeRecord(t, mustTool(t, srv, adminKey, "resume_placement_rule",
 		map[string]any{"id": active.ID, "revision": got.Revision}))
 	if resumed.State != "active" || resumed.Revision != got.Revision+1 {
 		t.Errorf("resumed rule: %+v", resumed)
 	}
 
 	// A move needs the consent that closes the folder for the run.
-	r = callToolHTTP(t, srv, v1Admin, "move_placement_files", map[string]any{"id": active.ID, "revision": resumed.Revision})
+	r = callToolHTTP(t, srv, adminKey, "move_placement_files", map[string]any{"id": active.ID, "revision": resumed.Revision})
 	if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "closeFolder") {
 		t.Errorf("move without consent: %+v", r)
 	}
 	// With consent, the demo machine refuses the plan itself.
-	r = callToolHTTP(t, srv, v1Admin, "move_placement_files", map[string]any{"id": active.ID, "revision": resumed.Revision, "closeFolder": true})
+	r = callToolHTTP(t, srv, adminKey, "move_placement_files", map[string]any{"id": active.ID, "revision": resumed.Revision, "closeFolder": true})
 	if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "cannot move files") {
 		t.Errorf("demo move: %+v", r)
 	}
 
 	// Drain needs the tier that keeps new files.
-	r = callToolHTTP(t, srv, v1Admin, "drain_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision})
+	r = callToolHTTP(t, srv, adminKey, "drain_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision})
 	if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "keepTier") {
 		t.Errorf("drain without keepTier: %+v", r)
 	}
-	r = callToolHTTP(t, srv, v1Admin, "drain_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision, "keepTier": "both"})
+	r = callToolHTTP(t, srv, adminKey, "drain_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision, "keepTier": "both"})
 	if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "keepTier") {
 		t.Errorf("drain with a tier that is not one: %+v", r)
 	}
 	// With a real tier, the demo machine refuses: it mounts no view.
-	r = callToolHTTP(t, srv, v1Admin, "drain_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision, "keepTier": "secondary"})
+	r = callToolHTTP(t, srv, adminKey, "drain_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision, "keepTier": "secondary"})
 	if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "no view is mounted") {
 		t.Errorf("demo drain: %+v", r)
 	}
 
 	// Detach likewise needs a view the demo machine does not have.
-	r = callToolHTTP(t, srv, v1Admin, "detach_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision})
+	r = callToolHTTP(t, srv, adminKey, "detach_placement_rule", map[string]any{"id": active.ID, "revision": resumed.Revision})
 	if r.Error != nil || !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "no view is mounted") {
 		t.Errorf("demo detach: %+v", r)
 	}
