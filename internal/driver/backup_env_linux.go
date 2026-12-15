@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -41,11 +40,25 @@ func (t *toolSession) mask(text string) string {
 	return repoCredentialsRe.ReplaceAllString(text, "${1}***@")
 }
 
-var (
-	// sftp:[user@]host:/path and sftp://[user@]host[:port]//path
-	resticSFTPShortRe = regexp.MustCompile(`^sftp:(([A-Za-z_][A-Za-z0-9._-]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)):`)
-	resticSFTPURLRe   = regexp.MustCompile(`^sftp://(([A-Za-z_][A-Za-z0-9._-]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*))(:([0-9]{1,5}))?/`)
-)
+// toolAccess is how one backup tool takes its password, its repository
+// and an SSH command.
+type toolAccess struct {
+	passwordVar string
+	repoEnv     func(repo string) []string
+	// ssh hands the tool the ssh command line; nil for a tool that takes
+	// no SSH key.
+	ssh func(s *toolSession, repo string, ssh []string) error
+}
+
+var toolAccesses = map[string]toolAccess{
+	"restic": resticAccess,
+	"borg": {passwordVar: "BORG_PASSPHRASE", ssh: func(s *toolSession, _ string, ssh []string) error {
+		s.env = append(s.env, "BORG_RSH="+strings.Join(ssh, " "))
+		return nil
+	}},
+	"kopia": {passwordVar: "KOPIA_PASSWORD"},
+	"pbs":   {passwordVar: "PBS_PASSWORD"},
+}
 
 // newToolSession builds what tool needs to open repo with creds. Only the
 // credentials domain.RepoCredentialFields allows for the repository's
@@ -54,26 +67,16 @@ func newToolSession(tool, repo string, creds domain.RepoCredentials) (*toolSessi
 	if err := domain.ValidateRepoCredentials(tool, repo, creds.Env); err != nil {
 		return nil, err
 	}
+	access := toolAccesses[tool]
 	s := &toolSession{env: backupToolBaseEnv()}
 	if creds.Password != "" {
 		s.secrets = append(s.secrets, creds.Password)
-		switch tool {
-		case "restic":
-			s.env = append(s.env, "RESTIC_PASSWORD="+creds.Password)
-		case "borg":
-			s.env = append(s.env, "BORG_PASSPHRASE="+creds.Password)
-		case "kopia":
-			s.env = append(s.env, "KOPIA_PASSWORD="+creds.Password)
-		case "pbs":
-			s.env = append(s.env, "PBS_PASSWORD="+creds.Password)
+		if access.passwordVar != "" {
+			s.env = append(s.env, access.passwordVar+"="+creds.Password)
 		}
 	}
-	if tool == "restic" {
-		s.env = append(s.env, "RESTIC_REPOSITORY="+repo)
-		if domain.RepoBackend(tool, repo) == "rclone" {
-			// restic starts rclone, which must read Diskyard's remotes.
-			s.env = append(s.env, "RCLONE_CONFIG="+rcloneConfigPath)
-		}
+	if access.repoEnv != nil {
+		s.env = append(s.env, access.repoEnv(repo)...)
 	}
 	keys := make([]string, 0, len(creds.Env))
 	for k := range creds.Env {
@@ -107,7 +110,7 @@ func newToolSession(tool, repo string, creds domain.RepoCredentials) (*toolSessi
 		}
 	}
 	if key := creds.Env[domain.SSHKeyCredential]; key != "" {
-		if err := s.addSSH(tool, repo, key, creds.Env[domain.SSHKnownHostsCredential]); err != nil {
+		if err := s.addSSH(access, repo, key, creds.Env[domain.SSHKnownHostsCredential]); err != nil {
 			s.close()
 			return nil, err
 		}
@@ -135,7 +138,7 @@ func (s *toolSession) writeFile(name, content string) (string, error) {
 
 // addSSH makes the tool's ssh use key and only Diskyard's pinned host keys:
 // an unknown or changed host key fails the run instead of being accepted.
-func (s *toolSession) addSSH(tool, repo, key, knownHosts string) error {
+func (s *toolSession) addSSH(access toolAccess, repo, key, knownHosts string) error {
 	keyPath, err := s.writeFile("id", strings.ReplaceAll(key, "\r\n", "\n"))
 	if err != nil {
 		return err
@@ -144,29 +147,11 @@ func (s *toolSession) addSSH(tool, repo, key, knownHosts string) error {
 	if err != nil {
 		return err
 	}
-	ssh := []string{"ssh", "-i", keyPath, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-		"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + khPath, "-o", "GlobalKnownHostsFile=/dev/null"}
-	switch tool {
-	case "restic":
-		target, port := "", ""
-		if m := resticSFTPURLRe.FindStringSubmatch(repo); m != nil {
-			target, port = m[1], m[5]
-		} else if m := resticSFTPShortRe.FindStringSubmatch(repo); m != nil {
-			target = m[1]
-		} else {
-			return fmt.Errorf("cannot read the SSH host of sftp repository %q", repo)
-		}
-		if port != "" {
-			ssh = append(ssh, "-p", port)
-		}
-		ssh = append(ssh, target, "-s", "sftp")
-		s.args = append(s.args, "-o", "sftp.command="+strings.Join(ssh, " "))
-	case "borg":
-		s.env = append(s.env, "BORG_RSH="+strings.Join(ssh, " "))
-	default:
+	if access.ssh == nil {
 		return errors.New("an SSH key is only used by sftp restic and Borg repositories")
 	}
-	return nil
+	return access.ssh(s, repo, []string{"ssh", "-i", keyPath, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + khPath, "-o", "GlobalKnownHostsFile=/dev/null"})
 }
 
 // maskingWriter hides credentials in tool output on its way to a log.

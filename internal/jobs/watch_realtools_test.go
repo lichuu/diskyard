@@ -4,7 +4,7 @@ package jobs
 
 // Runs backup.watch jobs against real restic, Borg, Kopia and Proxmox
 // Backup Server repositories, through the root agent as the server runs
-// them and again in process, in a throwaway container (see
+// them, in a throwaway container (see
 // test/backup_watch_realtools.sh):
 //
 //	DISKYARD_WATCH_REALTOOLS=1 ./watch.test -test.run TestRealBackupWatch
@@ -15,7 +15,6 @@ package jobs
 // DISKYARD_PBS_FINGERPRINT. Without them those cases are skipped.
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -35,13 +34,11 @@ import (
 	"diskyard/internal/store"
 )
 
-// realWatch runs watch jobs the two ways the server can: through an
-// engine whose host is a real agent on a socket, and with the job's
-// driver alone, which runs the tool itself.
+// realWatch runs watch jobs as the server does: through an engine whose
+// host is a real agent on a socket.
 type realWatch struct {
 	st      *store.Store
 	eng     *Engine
-	local   *backupWatchDriver
 	secrets []string
 	n       int
 }
@@ -79,7 +76,7 @@ func newRealWatch(t *testing.T, roots []string) *realWatch {
 			t.Fatal("the agent socket did not appear")
 		}
 	}
-	return &realWatch{st: st, eng: NewEngine(st, agent.NewClient(sock), nil), local: &backupWatchDriver{store: st}}
+	return &realWatch{st: st, eng: NewEngine(st, agent.NewClient(sock), nil)}
 }
 
 // secret makes a throwaway password that no output may show.
@@ -95,8 +92,7 @@ func (w *realWatch) secret(t *testing.T) string {
 }
 
 // run triggers a watch job with spec, gives it password through the
-// secret store as the UI does, and checks that both ways agree and that
-// no password shows.
+// secret store as the UI does, and checks that no password shows.
 func (w *realWatch) run(t *testing.T, spec map[string]any, password string) watchOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -138,17 +134,7 @@ func (w *realWatch) run(t *testing.T, spec map[string]any, password string) watc
 	if _, saved := LoadWatchResult(ctx, w.st, id); saved != (got.ok && len(paths) > 0) {
 		t.Errorf("%s: status %s, folder times saved=%v", raw, fin.Status, saved)
 	}
-
-	var buf bytes.Buffer
-	sum, err := w.local.Run(ctx, id, raw, &buf)
-	local := watchOutcome{ok: err == nil, summary: sum, log: buf.String()}
-	if err != nil {
-		local.summary = err.Error()
-	}
-	if local.ok != got.ok {
-		t.Errorf("%s: through the agent ok=%v (%s), in process ok=%v (%s)", raw, got.ok, got.summary, local.ok, local.summary)
-	}
-	for _, out := range []string{got.summary, got.log, local.summary, local.log} {
+	for _, out := range []string{got.summary, got.log} {
 		for _, s := range w.secrets {
 			if strings.Contains(out, s) {
 				t.Errorf("%s: a password shows in the output:\n%s", raw, strings.ReplaceAll(out, s, "<PASSWORD>"))

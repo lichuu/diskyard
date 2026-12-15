@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -396,228 +395,28 @@ func TestParsePBSSnapshotsJSON(t *testing.T) {
 	})
 }
 
-func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	defer st.Close()
-
-	ctx := context.Background()
-	const secretVal = "super-secret-watch-token"
-	if err := st.PutSecret(ctx, "job:watch1:secret", []byte(secretVal)); err != nil {
-		t.Fatalf("put secret: %v", err)
-	}
-	if err := SaveRepoCredentials(ctx, st, "restic", "s3:backups.example.com/nas", map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "aws-secret-key"}, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-
-	t.Run("restic_fresh_passes_repo_and_password_in_env_not_logs", func(t *testing.T) {
-		var gotBin string
-		var gotArgs, gotEnv []string
-		drv := &backupWatchDriver{
-			store: st,
-			now:   func() time.Time { return now },
-			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
-				gotBin, gotArgs, gotEnv = binary, args, extraEnv
-				return []byte(`[{"id":"r1","time":"2026-06-15T10:00:00Z"}]`), nil
-			},
-		}
-		var logBuf bytes.Buffer
-		sum, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"restic","repo":"s3:backups.example.com/nas","maxAgeHours":24,"secretName":"job:watch1:secret"}`), &logBuf)
-		if err != nil {
-			t.Fatalf("Run restic fresh: %v", err)
-		}
-		if !strings.Contains(sum, "restic OK: 1 snapshot(s)") {
-			t.Fatalf("unexpected summary: %q", sum)
-		}
-		if gotBin != "restic" || !slices.Equal(gotArgs, []string{"snapshots", "--json"}) {
-			t.Fatalf("unexpected command: %s %v", gotBin, gotArgs)
-		}
-		if !slices.Contains(gotEnv, "RESTIC_REPOSITORY=s3:backups.example.com/nas") {
-			t.Fatalf("expected RESTIC_REPOSITORY in env, got %v", gotEnv)
-		}
-		if !slices.Contains(gotEnv, "RESTIC_PASSWORD="+secretVal) {
-			t.Fatalf("expected RESTIC_PASSWORD in env, got %v", gotEnv)
-		}
-		if !slices.Contains(gotEnv, "AWS_SECRET_ACCESS_KEY=aws-secret-key") {
-			t.Fatalf("expected the stored S3 key in env, got %v", gotEnv)
-		}
-		if strings.Contains(logBuf.String(), secretVal) {
-			t.Fatalf("secret leaked into job log: %s", logBuf.String())
-		}
-	})
-
-	t.Run("missing_inputs_are_named", func(t *testing.T) {
-		drv := &backupWatchDriver{store: st, now: func() time.Time { return now },
-			runCmd: func(context.Context, string, []string, []string) ([]byte, error) {
-				t.Fatal("the tool ran without its inputs")
-				return nil, nil
-			}}
-		for spec, want := range map[string]string{
-			`{"tool":"restic","repo":"/mnt/no-password"}`:                                        "repository password not set",
-			`{"tool":"restic","repo":"b2:bucket:nas","secretName":"job:watch1:secret"}`:          "Application key ID (keyID), Application key not set",
-			`{"tool":"restic","repo":"s3:other.example.com/x","secretName":"job:watch1:secret"}`: "Access key ID, Secret access key not set",
-		} {
-			if _, err := drv.Run(ctx, "watch1", json.RawMessage(spec), io.Discard); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("%s: err=%v, want %q", spec, err, want)
-			}
-		}
-	})
-
-	t.Run("restic_overdue_fails", func(t *testing.T) {
-		drv := &backupWatchDriver{
-			store: st,
-			now:   func() time.Time { return now },
-			runCmd: func(_ context.Context, _ string, _ []string, _ []string) ([]byte, error) {
-				return []byte(`[{"id":"old","time":"2026-06-10T10:00:00Z"}]`), nil
-			},
-		}
-		var logBuf bytes.Buffer
-		_, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"restic","repo":"/mnt/restic","maxAgeHours":24,"secretName":"job:watch1:secret"}`), &logBuf)
-		if err == nil || !strings.Contains(err.Error(), "restic backup overdue") {
-			t.Fatalf("expected restic overdue error, got %v", err)
-		}
-	})
-
-	t.Run("borg_fresh_passes_secret_in_env_not_logs", func(t *testing.T) {
-		var gotBin string
-		var gotArgs, gotEnv []string
-		drv := &backupWatchDriver{
-			store: st,
-			now:   func() time.Time { return now },
-			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
-				gotBin, gotArgs, gotEnv = binary, args, extraEnv
-				return []byte(`{"archives":[{"name":"a1","time":"2026-06-15T09:00:00.000000"}]}`), nil
-			},
-		}
-		var logBuf bytes.Buffer
-		sum, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"borg","repo":"/srv/borg","maxAgeHours":24,"secretName":"job:watch1:secret"}`), &logBuf)
-		if err != nil {
-			t.Fatalf("Run borg fresh: %v", err)
-		}
-		if !strings.Contains(sum, "borg OK: 1 snapshot(s)") {
-			t.Fatalf("unexpected summary: %q", sum)
-		}
-		if gotBin != "borg" || !slices.Equal(gotArgs, []string{"list", "--json", "--", "/srv/borg"}) {
-			t.Fatalf("unexpected command: %s %v", gotBin, gotArgs)
-		}
-		if !slices.Contains(gotEnv, "BORG_PASSPHRASE="+secretVal) {
-			t.Fatalf("expected BORG_PASSPHRASE in env, got %v", gotEnv)
-		}
-		// Borg 1.x lists times in local time with no zone: they must come in UTC.
-		if !slices.Contains(gotEnv, "TZ=UTC") {
-			t.Fatalf("expected TZ=UTC in env, got %v", gotEnv)
-		}
-		if strings.Contains(logBuf.String(), secretVal) {
-			t.Fatalf("secret leaked into job log: %s", logBuf.String())
-		}
-	})
-
-	t.Run("kopia_fresh_command_and_env", func(t *testing.T) {
-		var gotBin string
-		var gotArgs, gotEnv []string
-		drv := &backupWatchDriver{
-			store: st,
-			now:   func() time.Time { return now },
-			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
-				gotBin, gotArgs, gotEnv = binary, args, extraEnv
-				return []byte(`[{"id":"k1","endTime":"2026-06-15T11:30:00Z"}]`), nil
-			},
-		}
-		var logBuf bytes.Buffer
-		sum, err := drv.Run(ctx, "watch1", json.RawMessage(`{"tool":"kopia","repo":"/etc/kopia/repo.config","maxAgeHours":12,"secretName":"job:watch1:secret"}`), &logBuf)
-		if err != nil {
-			t.Fatalf("Run kopia fresh: %v", err)
-		}
-		if !strings.Contains(sum, "kopia OK: 1 snapshot(s)") {
-			t.Fatalf("unexpected summary: %q", sum)
-		}
-		if gotBin != "kopia" || !slices.Equal(gotArgs, []string{"snapshot", "list", "--all", "--json", "--config-file=/etc/kopia/repo.config"}) {
-			t.Fatalf("unexpected command: %s %v", gotBin, gotArgs)
-		}
-		if !slices.Contains(gotEnv, "KOPIA_PASSWORD="+secretVal) {
-			t.Fatalf("expected KOPIA_PASSWORD in env, got %v", gotEnv)
-		}
-	})
-
-	t.Run("pbs_stale_fails_job_run_in_engine", func(t *testing.T) {
-		eng := NewEngine(st, driver.NewMock(), nil)
-		// Override the registered backup.watch driver with a deterministic stub for PBS.
-		var gotBin string
-		var gotArgs, gotEnv []string
-		eng.Register(&backupWatchDriver{
-			store: st,
-			now:   func() time.Time { return now },
-			runCmd: func(_ context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
-				gotBin, gotArgs, gotEnv = binary, args, extraEnv
-				staleTS := now.Add(-60 * time.Hour).Unix()
-				return json.Marshal([]map[string]any{
-					{"backup-type": "host", "backup-id": "nas", "backup-time": staleTS},
-				})
-			},
-		})
-		job := domain.Job{
-			ID:       "pbs-watch-stale",
-			Name:     "PBS Offsite Watch",
-			Kind:     "backup.watch",
-			Schedule: "0 */6 * * *",
-			Enabled:  true,
-			Spec:     json.RawMessage(`{"tool":"pbs","repo":"watcher@pbs@pbs.local:8007:nas","maxAgeHours":48,"secretName":"job:watch1:secret"}`),
-		}
-		if err := st.UpsertJob(ctx, job); err != nil {
-			t.Fatalf("UpsertJob: %v", err)
-		}
-		run, err := eng.Trigger(ctx, job.ID, "manual")
-		if err != nil {
-			t.Fatalf("Trigger: %v", err)
-		}
-		deadline := time.Now().Add(3 * time.Second)
-		var fin domain.JobRun
-		for time.Now().Before(deadline) {
-			runs, _ := st.ListJobRuns(ctx, job.ID, 5)
-			for _, r := range runs {
-				if r.ID == run.ID && r.Status != "running" {
-					fin = r
-					break
-				}
-			}
-			if fin.ID != "" {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if fin.Status != "failed" || !strings.Contains(fin.Summary, "pbs backup overdue") {
-			t.Fatalf("expected failed overdue job run, got %+v", fin)
-		}
-		if gotBin != "proxmox-backup-client" || !slices.Equal(gotArgs, []string{"snapshot", "list", "--output-format=json", "--repository=watcher@pbs@pbs.local:8007:nas"}) {
-			t.Fatalf("unexpected PBS command: %s %v", gotBin, gotArgs)
-		}
-		if !slices.Contains(gotEnv, "PBS_PASSWORD="+secretVal) {
-			t.Fatalf("expected PBS_PASSWORD in env, got %v", gotEnv)
-		}
-	})
-}
-
 // watchHostSpy is the mock host returning a fixed listing and recording the
 // listing the root agent was asked for.
 type watchHostSpy struct {
 	*driver.MockHost
 	mu                  sync.Mutex
 	tool, repo, pw, out string
+	env                 map[string]string
 	err                 error
 	calls               int
+	wait                bool // until the listing's context ends
 }
 
-func (h *watchHostSpy) WatchExternalBackup(_ context.Context, tool, repo string, creds domain.RepoCredentials, _ string) (string, error) {
+func (h *watchHostSpy) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, _ string) (string, error) {
 	password := creds.Password
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.calls++
-	h.tool, h.repo, h.pw = tool, repo, password
+	h.tool, h.repo, h.pw, h.env = tool, repo, password, creds.Env
+	if h.wait {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
 	return h.out, h.err
 }
 
@@ -634,10 +433,6 @@ func TestBackupWatchDelegatesToHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-	noLocal := func(context.Context, string, []string, []string) ([]byte, error) {
-		t.Fatal("backup tools must not run inside the web process when a host is set")
-		return nil, nil
-	}
 
 	cases := []struct {
 		tool, repo, out, wantSum, wantErr string
@@ -650,7 +445,7 @@ func TestBackupWatchDelegatesToHost(t *testing.T) {
 	}
 	for _, c := range cases {
 		host := &watchHostSpy{MockHost: driver.NewMock(), out: c.out}
-		drv := &backupWatchDriver{store: st, host: host, now: func() time.Time { return now }, runCmd: noLocal}
+		drv := &backupWatchDriver{store: st, host: host, now: func() time.Time { return now }}
 		spec := `{"tool":"` + c.tool + `","repo":"` + c.repo + `","maxAgeHours":24,"secretName":"job:hw1:secret"}`
 		sum, err := drv.Run(ctx, "hw1", json.RawMessage(spec), io.Discard)
 		if c.wantErr != "" {
@@ -668,11 +463,43 @@ func TestBackupWatchDelegatesToHost(t *testing.T) {
 	t.Run("host_error_is_redacted", func(t *testing.T) {
 		host := &watchHostSpy{MockHost: driver.NewMock(),
 			err: errors.New("borg list failed: passphrase " + secret + " rejected for ssh://u:pw@h/repo")}
-		drv := &backupWatchDriver{store: st, host: host, runCmd: noLocal}
+		drv := &backupWatchDriver{store: st, host: host}
 		var logBuf bytes.Buffer
 		_, err := drv.Run(ctx, "hw1", json.RawMessage(`{"tool":"borg","repo":"ssh://h/repo","secretName":"job:hw1:secret"}`), &logBuf)
 		if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(logBuf.String(), secret) || strings.Contains(err.Error(), "u:pw@") {
 			t.Fatalf("want redacted error, got %v / %s", err, logBuf.String())
+		}
+	})
+
+	t.Run("stored_storage_credentials_reach_host", func(t *testing.T) {
+		const repo = "s3:backups.example.com/nas"
+		if err := SaveRepoCredentials(ctx, st, "restic", repo, map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "aws-secret-key"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		host := &watchHostSpy{MockHost: driver.NewMock(), out: `[{"id":"r1","time":"2026-06-15T10:00:00Z"}]`}
+		drv := &backupWatchDriver{store: st, host: host, now: func() time.Time { return now }}
+		if _, err := drv.Run(ctx, "hw1", json.RawMessage(`{"tool":"restic","repo":"`+repo+`","secretName":"job:hw1:secret"}`), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if host.pw != secret || host.env["AWS_SECRET_ACCESS_KEY"] != "aws-secret-key" {
+			t.Fatalf("host got password %q, env %v", host.pw, host.env)
+		}
+	})
+
+	t.Run("missing_inputs_are_named", func(t *testing.T) {
+		host := &watchHostSpy{MockHost: driver.NewMock()}
+		drv := &backupWatchDriver{store: st, host: host, now: func() time.Time { return now }}
+		for spec, want := range map[string]string{
+			`{"tool":"restic","repo":"/mnt/no-password"}`:                                     "repository password not set",
+			`{"tool":"restic","repo":"b2:bucket:nas","secretName":"job:hw1:secret"}`:          "Application key ID (keyID), Application key not set",
+			`{"tool":"restic","repo":"s3:other.example.com/x","secretName":"job:hw1:secret"}`: "Access key ID, Secret access key not set",
+		} {
+			if _, err := drv.Run(ctx, "hw1", json.RawMessage(spec), io.Discard); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: err=%v, want %q", spec, err, want)
+			}
+		}
+		if host.calls != 0 {
+			t.Fatal("the listing ran without its inputs")
 		}
 	})
 
@@ -734,7 +561,7 @@ func TestBackupWatchChecksDeclaredFolders(t *testing.T) {
 	run := func(t *testing.T, spec, listing string) (string, string, error) {
 		t.Helper()
 		drv := &backupWatchDriver{store: st, now: func() time.Time { return now },
-			runCmd: func(context.Context, string, []string, []string) ([]byte, error) { return []byte(listing), nil }}
+			host: &watchHostSpy{MockHost: driver.NewMock(), out: listing}}
 		var logBuf bytes.Buffer
 		sum, err := drv.Run(ctx, "w", json.RawMessage(spec), &logBuf)
 		return sum, logBuf.String(), err
@@ -827,10 +654,7 @@ func TestBackupWatchChecksDeclaredFolders(t *testing.T) {
 func TestBackupWatchGivesUpOnASilentRepository(t *testing.T) {
 	d := &backupWatchDriver{
 		timeout: 20 * time.Millisecond,
-		runCmd: func(ctx context.Context, _ string, _ []string, _ []string) ([]byte, error) {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		},
+		host:    &watchHostSpy{MockHost: driver.NewMock(), wait: true},
 	}
 	spec := json.RawMessage(`{"tool":"borg","repo":"/srv/borg"}`)
 	if _, err := d.Run(context.Background(), "j", spec, io.Discard); err == nil || !strings.Contains(err.Error(), "did not answer within") {

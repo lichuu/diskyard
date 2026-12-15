@@ -1,21 +1,14 @@
 package jobs
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -79,26 +72,14 @@ func (s backupVerifySpec) effectiveMaxSampleMB() int {
 	return s.MaxSampleMB
 }
 
-// verifyFileEntry is a candidate regular file from `restic ls --json latest`.
-type verifyFileEntry struct {
-	Path string
-	Size int64
-}
-
-// backupVerifyDriver executes `restic check` (optionally with `--read-data-subset`)
-// and optionally test-restores a randomly selected file from the latest snapshot
-// into a private temporary directory, verifying its SHA-256 digest before cleanup.
-//
-// With a host the check and test restore run in the root agent, which can
-// read root-owned local repositories; secret lookup, redaction and the ping
-// stay here. Without one (tests) restic runs in this process.
+// backupVerifyDriver checks a restic repository and test-restores a random
+// file of its latest snapshot. The check and the test restore run in the
+// root agent, which can read root-owned local repositories; secret lookup,
+// redaction and the ping stay here.
 type backupVerifyDriver struct {
 	store      *store.Store
 	host       driver.Host
-	runCmd     func(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error)
-	randFn     func(int) int
 	httpClient *http.Client
-	mkTempDir  func() (string, error)
 }
 
 func (d *backupVerifyDriver) Kind() string { return "backup.verify" }
@@ -198,131 +179,17 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	}
 	_, _ = fmt.Fprintln(logOut)
 
-	if d.host != nil {
-		var hostLog bytes.Buffer
-		sum, err := d.host.VerifyResticBackup(ctx, repo, creds, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
-		if text := strings.TrimSpace(clean(hostLog.String())); text != "" {
-			_, _ = fmt.Fprintln(logOut, text)
-		}
-		if err != nil {
-			cleanErr := clean(err.Error())
-			_, _ = fmt.Fprintf(logOut, "Restic verification failed: %s\n", cleanErr)
-			return "", fmt.Errorf("restic verification failed: %s", cleanErr)
-		}
-		summary = clean(sum)
-		_, _ = fmt.Fprintf(logOut, "%s\n", summary)
-		return summary, nil
-	}
-
-	extraEnv := []string{"RESTIC_REPOSITORY=" + repo}
-	if pw != "" {
-		extraEnv = append(extraEnv, "RESTIC_PASSWORD="+pw)
-	}
-	extraEnv = append(extraEnv, plainCredentialEnv(creds)...)
-
-	runner := d.runCmd
-	if runner == nil {
-		runner = execWatchTool
-	}
-
-	checkArgs := []string{"check"}
-	if subset != "" {
-		checkArgs = append(checkArgs, "--read-data-subset="+subset)
-	}
-	checkOut, err := runner(ctx, "restic", checkArgs, extraEnv)
-	if len(checkOut) > 0 {
-		_, _ = fmt.Fprintf(logOut, "%s\n", strings.TrimSpace(clean(string(checkOut))))
+	var hostLog bytes.Buffer
+	sum, err := d.host.VerifyResticBackup(ctx, repo, creds, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
+	if text := strings.TrimSpace(clean(hostLog.String())); text != "" {
+		_, _ = fmt.Fprintln(logOut, text)
 	}
 	if err != nil {
 		cleanErr := clean(err.Error())
-		_, _ = fmt.Fprintf(logOut, "Restic check failed: %s\n", cleanErr)
-		return "", fmt.Errorf("restic check failed: %s", cleanErr)
+		_, _ = fmt.Fprintf(logOut, "Restic verification failed: %s\n", cleanErr)
+		return "", fmt.Errorf("restic verification failed: %s", cleanErr)
 	}
-
-	if !s.shouldVerifyRandomFile() {
-		summary = "Verified repo integrity"
-		if subset != "" {
-			summary = fmt.Sprintf("Verified repo integrity (subset %s)", subset)
-		}
-		_, _ = fmt.Fprintf(logOut, "%s\n", summary)
-		return summary, nil
-	}
-
-	maxMB := s.effectiveMaxSampleMB()
-	maxBytes := int64(maxMB) * 1024 * 1024
-
-	lsOut, err := runner(ctx, "restic", []string{"ls", "--json", "latest"}, extraEnv)
-	if err != nil {
-		cleanErr := clean(err.Error())
-		_, _ = fmt.Fprintf(logOut, "Restic ls latest failed: %s\n", cleanErr)
-		return "", fmt.Errorf("restic ls latest failed: %s", cleanErr)
-	}
-
-	picked, ok, err := pickRandomVerifyFile(lsOut, maxBytes, d.randFn)
-	if err != nil {
-		_, _ = fmt.Fprintf(logOut, "Failed to parse restic ls output: %v\n", err)
-		return "", err
-	}
-	if !ok {
-		summary = fmt.Sprintf("Verified repo integrity (no sample file <= %d MB in latest snapshot)", maxMB)
-		_, _ = fmt.Fprintf(logOut, "%s\n", summary)
-		return summary, nil
-	}
-
-	mkTemp := d.mkTempDir
-	if mkTemp == nil {
-		mkTemp = func() (string, error) {
-			return os.MkdirTemp("", "diskyard-verify-*")
-		}
-	}
-	tmpDir, err := mkTemp()
-	if err != nil {
-		return "", fmt.Errorf("create verify temp dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	_, _ = fmt.Fprintf(logOut, "Test-restoring sample file %s (%d bytes) from latest snapshot\n", picked.Path, picked.Size)
-	// --verify makes restic re-read the restored file and check it against the
-	// snapshot's SHA-256 content hashes; the include pattern is glob-escaped so
-	// names containing *, ? or [ select exactly the sampled file.
-	restoreArgs := []string{"restore", "latest", "--target", tmpDir, "--verify", "--include", escapeResticPattern(picked.Path)}
-	if _, err := runner(ctx, "restic", restoreArgs, extraEnv); err != nil {
-		cleanErr := clean(err.Error())
-		_, _ = fmt.Fprintf(logOut, "Restic test restore failed: %s\n", cleanErr)
-		return "", fmt.Errorf("restic test restore failed: %s", cleanErr)
-	}
-
-	restoredPath, err := safeRestoredFilePath(tmpDir, picked.Path)
-	if err != nil {
-		return "", err
-	}
-	fi, err := os.Lstat(restoredPath)
-	if err != nil {
-		return "", fmt.Errorf("test-restored file %s missing: %w", picked.Path, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("test-restored path %s is not a regular file", picked.Path)
-	}
-
-	f, err := os.Open(restoredPath)
-	if err != nil {
-		return "", fmt.Errorf("open test-restored file %s: %w", picked.Path, err)
-	}
-	h := sha256.New()
-	nBytes, copyErr := io.Copy(h, f)
-	closeErr := f.Close()
-	if copyErr != nil {
-		return "", fmt.Errorf("read test-restored file %s: %w", picked.Path, copyErr)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("close test-restored file %s: %w", picked.Path, closeErr)
-	}
-	if nBytes != picked.Size {
-		return "", fmt.Errorf("test-restored file %s size mismatch: got %d bytes, expected %d", picked.Path, nBytes, picked.Size)
-	}
-
-	digestPrefix := hex.EncodeToString(h.Sum(nil))[:12]
-	summary = fmt.Sprintf("Verified repo integrity + test-restored %s (%d bytes, sha256:%s)", picked.Path, nBytes, digestPrefix)
+	summary = clean(sum)
 	_, _ = fmt.Fprintf(logOut, "%s\n", summary)
 	return summary, nil
 }
@@ -373,20 +240,6 @@ func resticRepoPassword(ctx context.Context, st *store.Store, jobID, repo, secre
 	return ""
 }
 
-// escapeResticPattern escapes glob metacharacters so restic's --include
-// matches the literal snapshot path.
-func escapeResticPattern(p string) string {
-	var b strings.Builder
-	for _, r := range p {
-		switch r {
-		case '\\', '*', '?', '[', ']':
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
 func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string, ok bool, message string) error {
 	targetURL := pingURL
 	if !ok {
@@ -419,100 +272,6 @@ func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string,
 		return fmt.Errorf("ping endpoint returned HTTP %d", resp.StatusCode)
 	}
 	return nil
-}
-
-// pickRandomVerifyFile selects a random regular file <= maxBytes from the NDJSON
-// output of `restic ls --json latest`.
-func pickRandomVerifyFile(lsJSON []byte, maxBytes int64, randFn func(int) int) (verifyFileEntry, bool, error) {
-	scanner := bufio.NewScanner(bytes.NewReader(lsJSON))
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-
-	var candidates []verifyFileEntry
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var item struct {
-			Type string `json:"type"`
-			Path string `json:"path"`
-			Size int64  `json:"size"`
-		}
-		if err := json.Unmarshal(line, &item); err != nil {
-			return verifyFileEntry{}, false, fmt.Errorf("parse restic ls JSON line %d: %w", lineNo, err)
-		}
-		if item.Type != "file" {
-			continue
-		}
-		if item.Path == "" || strings.ContainsRune(item.Path, 0) {
-			continue
-		}
-		if hasDotDotSegment(item.Path) {
-			continue
-		}
-		if item.Size < 0 {
-			continue
-		}
-		if maxBytes > 0 && item.Size > maxBytes {
-			continue
-		}
-		candidates = append(candidates, verifyFileEntry{
-			Path: item.Path,
-			Size: item.Size,
-		})
-	}
-	if err := scanner.Err(); err != nil {
-		return verifyFileEntry{}, false, fmt.Errorf("scan restic ls JSON: %w", err)
-	}
-	if len(candidates) == 0 {
-		return verifyFileEntry{}, false, nil
-	}
-	if randFn == nil {
-		randFn = cryptoRandIntn
-	}
-	idx := randFn(len(candidates)) % len(candidates)
-	if idx < 0 {
-		idx += len(candidates)
-	}
-	return candidates[idx], true, nil
-}
-
-func hasDotDotSegment(p string) bool {
-	for _, seg := range strings.Split(strings.ReplaceAll(p, "\\", "/"), "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func safeRestoredFilePath(tmpDir, snapshotPath string) (string, error) {
-	if hasDotDotSegment(snapshotPath) || strings.ContainsRune(snapshotPath, 0) {
-		return "", fmt.Errorf("invalid snapshot file path %q", snapshotPath)
-	}
-	rel := strings.TrimLeft(filepath.Clean(snapshotPath), "/")
-	if rel == "" || rel == "." {
-		return "", fmt.Errorf("invalid snapshot file path %q", snapshotPath)
-	}
-	full := filepath.Join(tmpDir, rel)
-	checkRel, err := filepath.Rel(tmpDir, full)
-	if err != nil || checkRel == "." || checkRel == ".." || strings.HasPrefix(checkRel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("restored path escapes temp directory: %q", snapshotPath)
-	}
-	return full, nil
-}
-
-func cryptoRandIntn(n int) int {
-	if n <= 1 {
-		return 0
-	}
-	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
-	if err != nil {
-		return 0
-	}
-	return int(v.Int64())
 }
 
 func sanitizeSecret(text, secret string) string {

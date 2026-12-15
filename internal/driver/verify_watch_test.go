@@ -247,11 +247,19 @@ func TestWatchExternalBackupAllowlist(t *testing.T) {
 	}
 }
 
-func TestWatchExternalBackupReturnsRawOutputAndMaskedErrors(t *testing.T) {
-	listing := `[{"id":"r1","time":"2026-06-15T10:00:00Z"}]`
+// A restic repository is listed by the backup engine, so the watch gets
+// Diskyard's own snapshot list; the other tools' listings come back raw.
+func TestWatchExternalBackupReturnsListingsAndMaskedErrors(t *testing.T) {
+	listing := `[{"id":"0123456789abcdef","short_id":"01234567","time":"2026-06-15T10:00:00Z","hostname":"nas","paths":["/srv/a"],"tree":"ff"}]`
 	fakeTools(t, map[string]string{"restic": "echo '" + listing + "'\n"})
 	out, err := NewLinux().WatchExternalBackup(context.Background(), "restic", "/srv/r", domain.RepoCredentials{Password: "pw"}, "")
-	if err != nil || strings.TrimSpace(out) != listing || !json.Valid([]byte(out)) {
+	if want := `[{"id":"01234567","time":"2026-06-15T10:00:00Z","hostname":"nas","paths":["/srv/a"]}]`; err != nil || out != want {
+		t.Fatalf("got %q, %v, want %q", out, err, want)
+	}
+	kopia := `[{"id":"k1","endTime":"2026-06-15T11:30:00Z","source":{"host":"nas"}}]`
+	fakeTools(t, map[string]string{"kopia": "echo '" + kopia + "'\n"})
+	out, err = NewLinux().WatchExternalBackup(context.Background(), "kopia", "default", domain.RepoCredentials{}, "")
+	if err != nil || strings.TrimSpace(out) != kopia || !json.Valid([]byte(out)) {
 		t.Fatalf("got %q, %v", out, err)
 	}
 
@@ -277,5 +285,65 @@ func TestMockVerifyAndWatch(t *testing.T) {
 	}
 	if _, err := m.WatchExternalBackup(ctx, "tar", "/srv/x", domain.RepoCredentials{Password: ""}, ""); err == nil {
 		t.Fatal("mock must reject unsupported tools")
+	}
+}
+
+// The sample is a regular file no bigger than the limit, picked with equal
+// chances from the whole listing.
+func TestVerifySampleIsASmallRegularFile(t *testing.T) {
+	fakeTools(t, map[string]string{"restic": `cat <<'END'
+{"message_type":"snapshot","time":"2026-06-15T02:00:00Z","paths":["/srv/media"],"id":"abcdef0123456789"}
+{"name":"media","type":"dir","path":"/srv/media","size":0,"struct_type":"node"}
+{"name":"huge.mkv","type":"file","path":"/srv/media/huge.mkv","size":60000000,"struct_type":"node"}
+{"name":"link","type":"symlink","path":"/srv/media/link","size":12,"struct_type":"node"}
+{"name":"escape","type":"file","path":"/srv/media/../etc/passwd","size":100,"struct_type":"node"}
+{"name":"notes.txt","type":"file","path":"/srv/media/notes.txt","size":1024,"struct_type":"node"}
+not json
+{"name":"exact.bin","type":"file","path":"/srv/media/exact.bin","size":52428800,"struct_type":"node","message_type":"node"}
+END
+`})
+	r, err := resticEngine{}.Open("/srv/repo", domain.RepoCredentials{Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	saved := verifyRandIntn
+	t.Cleanup(func() { verifyRandIntn = saved })
+	const max = 50 << 20
+	for _, c := range []struct {
+		keep int // the candidate whose draw is 0
+		want string
+	}{{1, "/srv/media/notes.txt"}, {2, "/srv/media/exact.bin"}} {
+		var draws []int
+		verifyRandIntn = func(n int) int {
+			draws = append(draws, n)
+			if n == c.keep {
+				return 0
+			}
+			return 1
+		}
+		got, ok, err := pickVerifySample(context.Background(), r, max)
+		if err != nil || !ok || got.path != c.want {
+			t.Fatalf("picked %+v ok=%v err=%v, want %s", got, ok, err, c.want)
+		}
+		if len(draws) != 2 || draws[0] != 1 || draws[1] != 2 {
+			t.Fatalf("draws %v: want one per eligible file", draws)
+		}
+	}
+	if _, ok, err := pickVerifySample(context.Background(), r, 512); ok || err != nil {
+		t.Fatalf("a file over the limit was picked (err %v)", err)
+	}
+}
+
+func TestEscapeResticInclude(t *testing.T) {
+	for in, want := range map[string]string{
+		"/srv/photos/family.txt": "/srv/photos/family.txt",
+		"/srv/a[1].txt":          `/srv/a\[1\].txt`,
+		"/srv/what?*.md":         `/srv/what\?\*.md`,
+		`/srv/back\slash`:        `/srv/back\\slash`,
+	} {
+		if got := escapeResticInclude(in); got != want {
+			t.Fatalf("escapeResticInclude(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

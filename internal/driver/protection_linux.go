@@ -2,7 +2,6 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,7 +23,7 @@ import (
 
 func init() {
 	// Extend allowlist for Phase 2 & 3 tools (still strictly fixed directories, no shell).
-	for _, t := range []string{"restic", "rclone", "ssh", "mdadm", "pvcreate", "vgcreate", "vgextend", "lvcreate", "mount", "umount", "mountpoint", "findmnt"} {
+	for _, t := range []string{"rclone", "ssh", "mdadm", "pvcreate", "vgcreate", "vgextend", "lvcreate", "mount", "umount", "mountpoint", "findmnt"} {
 		allowedTools[t] = true
 	}
 }
@@ -1021,13 +1020,6 @@ func (h *LinuxHost) RunCloudMirror(ctx context.Context, req domain.CloudMirrorRe
 
 // --- Phase 2: Restic Backups & Side-by-Side Restore ---
 
-func resticJobTag(jobID string) string {
-	if jobID == "" {
-		return "diskyard-job:default"
-	}
-	return "diskyard-job:" + jobID
-}
-
 // lowPriority makes a command yield the CPU and the disks to everything else,
 // where nice and ionice are installed.
 func lowPriority(prog string, args []string) (string, []string) {
@@ -1045,144 +1037,39 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackup
 	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
 		return "", err
 	}
-	p := findTool("restic")
-	if p == "" {
-		return "", errors.New("restic is not installed")
-	}
-	sess, err := newToolSession("restic", repo, req.Creds)
+	r, err := backupEngineFor().Open(repo, req.Creds)
 	if err != nil {
 		return "", err
 	}
-	defer sess.close()
+	defer r.Close()
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	logOut = &maskingWriter{w: logOut, mask: sess.mask}
-	tag := resticJobTag(jobID)
-	env := sess.env
-	// A run that was killed (power cut, out of memory) leaves its lock in
-	// the repository, and every later forget would be refused. restic
-	// unlock removes only locks whose process is gone or that are stale;
-	// a lock held by a live restic stays, and so does the refusal.
-	unlockCmd := func(ctx context.Context) *exec.Cmd {
-		ucmd := exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), "unlock")...)
-		ucmd.Env = env
-		return ucmd
+	logOut = &maskingWriter{w: logOut, mask: r.Mask}
+	tag := backupJobTag(jobID)
+	r.RemoveStaleLocks(ctx, logOut)
+	if err := r.Backup(ctx, tag, paths, req.Exclude, logOut); err != nil {
+		return "", err
 	}
-	unlock := func(ucmd *exec.Cmd) {
-		if out, err := ucmd.CombinedOutput(); err != nil {
-			_, _ = fmt.Fprintf(logOut, "restic unlock: %v: %s\n", err, strings.TrimSpace(string(out)))
-		}
-	}
-	// restic before 0.17 (Ubuntu 24.04 ships 0.16) writes its lock file,
-	// waits 200ms, and only then registers the lock for removal on Ctrl-C:
-	// interrupted in between, it exits and leaves the lock. Once a stopped
-	// restic is gone its lock is stale, so clear it before the run ends,
-	// within a fixed time even though the run's own context is over (it
-	// only deletes files, so killing it at the limit is harmless).
-	unlockAfterStop := func() {
-		if ctx.Err() == nil {
-			return
-		}
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resticUnlockAfterStop)
-		defer cancel()
-		ucmd := unlockCmd(uctx)
-		ucmd.WaitDelay = time.Second
-		unlock(ucmd)
-	}
-	unlock(stopGently(unlockCmd(ctx)))
-	args := append(append([]string{}, sess.args...), "backup", "--tag", tag)
-	for _, x := range req.Exclude {
-		args = append(args, "--exclude="+x)
-	}
-	prog, args := lowPriority(p, append(append(args, "--"), paths...))
-	cmd := stopGently(exec.CommandContext(ctx, prog, args...))
-	cmd.Env = env
-	cmd.Stdout, cmd.Stderr = logOut, logOut
-	// Some restic versions stay silent until the backup is complete.
-	_, _ = fmt.Fprintln(logOut, "Starting restic backup")
-	if err := cmd.Run(); err != nil {
-		unlockAfterStop()
-		return "", fmt.Errorf("restic backup failed: %w", err)
-	}
-	if req.KeepDaily > 0 || req.KeepWeekly > 0 || req.KeepMonthly > 0 {
-		// Strictly scope retention to THIS job's tag so snapshots from other jobs or tools are never deleted.
-		fargs := append(append([]string{}, sess.args...), "forget", "--tag", tag, "--group-by", "host,tags")
-		if !req.SkipPrune {
-			fargs = append(fargs, "--prune")
-		}
-		if req.KeepDaily > 0 {
-			fargs = append(fargs, "--keep-daily", strconv.Itoa(req.KeepDaily))
-		}
-		if req.KeepWeekly > 0 {
-			fargs = append(fargs, "--keep-weekly", strconv.Itoa(req.KeepWeekly))
-		}
-		if req.KeepMonthly > 0 {
-			fargs = append(fargs, "--keep-monthly", strconv.Itoa(req.KeepMonthly))
-		}
-		fprog, fargs := lowPriority(p, fargs)
-		fcmd := stopGently(exec.CommandContext(ctx, fprog, fargs...))
-		fcmd.Env = env
-		fcmd.Stdout, fcmd.Stderr = logOut, logOut
-		if err := fcmd.Run(); err != nil {
-			unlockAfterStop()
-			return "", fmt.Errorf("restic forget failed: %w", err)
+	// Retention is scoped to THIS job's tag, so snapshots of other jobs or tools are never deleted.
+	if keep := (retention{Daily: req.KeepDaily, Weekly: req.KeepWeekly, Monthly: req.KeepMonthly}); keep.any() {
+		if err := r.Forget(ctx, tag, keep, !req.SkipPrune, logOut); err != nil {
+			return "", err
 		}
 	}
 	return fmt.Sprintf("Backed up %d path(s) to %s (tag %s)", len(paths), repo, tag), nil
 }
 
 func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
-	p := findTool("restic")
-	if p == "" {
+	r, err := backupEngineFor().Open(repo, creds)
+	if errors.Is(err, errNotInstalled) {
 		return []domain.BackupSnapshot{}, nil
 	}
-	sess, err := newToolSession("restic", repo, creds)
 	if err != nil {
 		return nil, err
 	}
-	defer sess.close()
-	cmd := exec.CommandContext(ctx, p, append(append([]string{}, sess.args...), "snapshots", "--json")...)
-	cmd.Env = sess.env
-	var stderr tailBuffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("restic snapshots: %w: %s", err, sess.mask(stderr.String()))
-	}
-	return parseResticSnapshots(out)
-}
-
-// parseResticSnapshots reads `restic snapshots --json`. The size is the
-// bytes the backup read, which restic records from 0.17 on.
-func parseResticSnapshots(out []byte) ([]domain.BackupSnapshot, error) {
-	var raw []struct {
-		ShortID  string   `json:"short_id"`
-		ID       string   `json:"id"`
-		Time     string   `json:"time"`
-		Hostname string   `json:"hostname"`
-		Paths    []string `json:"paths"`
-		Tags     []string `json:"tags"`
-		Summary  *struct {
-			TotalBytes int64 `json:"total_bytes_processed"`
-		} `json:"summary"`
-	}
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return nil, err
-	}
-	res := make([]domain.BackupSnapshot, 0, len(raw))
-	for _, r := range raw {
-		id := r.ShortID
-		if id == "" {
-			id = r.ID
-		}
-		sn := domain.BackupSnapshot{ID: id, Time: r.Time, Hostname: r.Hostname, Paths: r.Paths, Tags: r.Tags}
-		if r.Summary != nil {
-			sn.SizeBytes = r.Summary.TotalBytes
-		}
-		res = append(res, sn)
-	}
-	return res, nil
+	defer r.Close()
+	return r.Snapshots(ctx)
 }
 
 // --- Phase 2: Snapshot Replication ---

@@ -1,14 +1,11 @@
 package driver
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"syscall"
@@ -17,11 +14,11 @@ import (
 	"diskyard/internal/domain"
 )
 
-// Browsing and restoring a restic snapshot.
+// Browsing and restoring a backup snapshot.
 //
 // Every restore, beside the original or over it, first restores into a
 // fresh folder Diskyard creates itself (root-owned, mode 0700) in the
-// destination, so restic never writes through a folder a share user could
+// destination, so the backup engine never writes through a folder a share user could
 // have swapped for a symlink. The result is then moved into place with
 // rename, which never follows a symlink either:
 //
@@ -33,67 +30,6 @@ import (
 // A failed or canceled restore removes the fresh folder, and so leaves no
 // half-restored copy behind.
 
-// resticNode is one line of `restic ls --json`.
-type resticNode struct {
-	StructType  string `json:"struct_type"`
-	MessageType string `json:"message_type"`
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Path        string `json:"path"`
-	Size        int64  `json:"size"`
-	Mtime       string `json:"mtime"`
-}
-
-func (n resticNode) file() domain.SnapshotFile {
-	mod := n.Mtime
-	if t, err := time.Parse(time.RFC3339Nano, n.Mtime); err == nil {
-		mod = t.UTC().Format(time.RFC3339)
-	}
-	return domain.SnapshotFile{Name: n.Name, Path: n.Path, IsDir: n.Type == "dir", SizeBytes: n.Size, ModTime: mod}
-}
-
-// resticLs streams `restic ls --json snap dir`: dir's own node, then its
-// children. visit returning false stops restic early, so a folder of
-// millions of files costs no more than the part read.
-func resticLs(ctx context.Context, sess *toolSession, tool, snap, dir string, visit func(resticNode) bool) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, append(append([]string{}, sess.args...), "ls", "--json", snap, dir)...)
-	cmd.Env = sess.env
-	var stderr tailBuffer
-	cmd.Stderr = &stderr
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	stopped := false
-	for sc.Scan() {
-		var n resticNode
-		if json.Unmarshal(sc.Bytes(), &n) != nil || (n.StructType != "node" && n.MessageType != "node") {
-			continue
-		}
-		if !visit(n) {
-			stopped = true
-			cancel()
-			break
-		}
-	}
-	scanErr := sc.Err()
-	waitErr := cmd.Wait()
-	if stopped {
-		return nil
-	}
-	if waitErr != nil {
-		return fmt.Errorf("restic ls: %w: %s", waitErr, sess.mask(stderr.String()))
-	}
-	return scanErr
-}
-
 func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, snapshotID, dir string) (domain.BackupFilesResponse, error) {
 	res := domain.BackupFilesResponse{Path: dir, Files: []domain.SnapshotFile{}}
 	if err := domain.ValidateBackupSnapshotID(snapshotID); err != nil {
@@ -102,19 +38,15 @@ func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds doma
 	if err := domain.ValidateBackupPath(dir); err != nil {
 		return res, err
 	}
-	p := findTool("restic")
-	if p == "" {
-		return res, errors.New("restic is not installed")
-	}
-	sess, err := newToolSession("restic", repo, creds)
+	r, err := backupEngineFor().Open(repo, creds)
 	if err != nil {
 		return res, err
 	}
-	defer sess.close()
+	defer r.Close()
 	found, isDir := dir == "/", true
-	err = resticLs(ctx, sess, p, snapshotID, dir, func(n resticNode) bool {
+	err = r.List(ctx, snapshotID, dir, func(n snapshotEntry) bool {
 		if n.Path == dir {
-			found, isDir = true, n.Type == "dir"
+			found, isDir = true, n.Kind == entryDir
 			return isDir
 		}
 		if path.Dir(n.Path) != dir {
@@ -141,9 +73,9 @@ func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds doma
 }
 
 // backupNodeExists reports whether p is in the snapshot.
-func backupNodeExists(ctx context.Context, sess *toolSession, tool, snap, p string) (bool, error) {
+func backupNodeExists(ctx context.Context, r engineRepo, snap, p string) (bool, error) {
 	found := false
-	err := resticLs(ctx, sess, tool, snap, p, func(n resticNode) bool {
+	err := r.List(ctx, snap, p, func(n snapshotEntry) bool {
 		if n.Path == p {
 			found = true
 			return false
@@ -181,22 +113,19 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if err != nil {
 		return "", err
 	}
-	p := findTool("restic")
-	if p == "" {
-		return "", errors.New("restic is not installed")
-	}
-	sess, err := newToolSession("restic", req.Repo, creds)
+	engine := backupEngineFor()
+	r, err := engine.Open(req.Repo, creds)
 	if err != nil {
 		return "", err
 	}
-	defer sess.close()
+	defer r.Close()
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	logOut = &maskingWriter{w: logOut, mask: sess.mask}
+	logOut = &maskingWriter{w: logOut, mask: r.Mask}
 
 	if req.Path != "" {
-		ok, err := backupNodeExists(ctx, sess, p, req.SnapshotID, req.Path)
+		ok, err := backupNodeExists(ctx, r, req.SnapshotID, req.Path)
 		if err != nil {
 			return "", err
 		}
@@ -228,21 +157,12 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		}
 	}()
 
-	args := append(append([]string{}, sess.args...), "restore", req.SnapshotID, "--target", work)
-	if req.Path != "" {
-		args = append(args, "--include", escapeResticInclude(req.Path))
-	}
 	_, _ = fmt.Fprintf(logOut, "Restoring %s from snapshot %s\n", orWhole(req.Path), req.SnapshotID)
-	cmd := stopGently(exec.CommandContext(ctx, p, args...))
-	cmd.Env = sess.env
-	var tail tailBuffer
-	out := &maskingWriter{w: io.MultiWriter(logOut, &tail), mask: sess.mask}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil {
+	if err := r.Restore(ctx, req.SnapshotID, req.Path, work, false, logOut); err != nil {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("restore stopped: %w", ctx.Err())
 		}
-		return "", fmt.Errorf("restic restore failed: %w: %s", err, sess.mask(tail.String()))
+		return "", err
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -257,7 +177,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	}
 	restored := filepath.Join(work, req.Path)
 	if _, err := os.Lstat(restored); err != nil {
-		return "", fmt.Errorf("restic restored nothing for %s", req.Path)
+		return "", fmt.Errorf("%s restored nothing for %s", engine.Program(), req.Path)
 	}
 	name := filepath.Base(req.Path)
 
@@ -292,7 +212,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		return "", fmt.Errorf("could not put the restored copy in place: %w", err)
 	}
 	done = true
-	_ = os.RemoveAll(work) // only the empty folders restic made on the way remain
+	_ = os.RemoveAll(work) // only the empty folders the engine made on the way remain
 	if kept != "" {
 		return fmt.Sprintf("Restored %s from snapshot %s over the original; the previous version is kept as %s", req.Path, req.SnapshotID, kept), nil
 	}
@@ -307,7 +227,7 @@ func orWhole(p string) string {
 }
 
 // hoist moves restored (work/<full path>) to final (work/<name>) and removes
-// the empty folders restic created on the way.
+// the empty folders the engine created on the way.
 func hoist(work, restored, final string) error {
 	if restored == final {
 		return nil

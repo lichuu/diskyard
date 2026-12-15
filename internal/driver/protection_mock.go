@@ -261,7 +261,7 @@ func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupReq
 	}
 	m.mu.Lock()
 	ex := m.ensureExtra()
-	tag := resticJobTag(jobID)
+	tag := backupJobTag(jobID)
 	id := fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
 	ex.bSnaps = append([]domain.BackupSnapshot{{
 		ID: id, Time: time.Now().UTC().Format(time.RFC3339), Hostname: m.hostname, Paths: paths, Tags: []string{tag}, SizeBytes: 1_850_000_000,
