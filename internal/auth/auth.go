@@ -54,6 +54,8 @@ const (
 var (
 	// ErrOIDCRefused is an account at the provider that matches no rule.
 	ErrOIDCRefused = errors.New("your account is not allowed to sign in here")
+	// ErrOIDCBlocked is a person an administrator blocked on this server.
+	ErrOIDCBlocked = errors.New("your account is blocked on this server")
 	// ErrPasswordDisabled is password sign-in while single sign-on is the
 	// only way in.
 	ErrPasswordDisabled = errors.New("password sign-in is turned off; sign in with single sign-on")
@@ -438,6 +440,16 @@ func (m *Manager) AuthenticateCookie(ctx context.Context, token string) (Princip
 		}
 		role = acct.Role
 	}
+	if sess.AuthMethod == "oidc" {
+		blocked, err := m.Store.SSOActorBlocked(ctx, sess.Actor)
+		if err != nil {
+			return Principal{}, err
+		}
+		if blocked {
+			_ = m.Store.DeleteSession(ctx, h)
+			return Principal{}, store.ErrNotFound
+		}
+	}
 	return Principal{Actor: sess.Actor, Role: role, AuthMethod: sess.AuthMethod, Scopes: scopesForRole(role), SessionHash: h}, nil
 }
 
@@ -768,6 +780,12 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	role := cfg.RoleFor(claims)
 	if role == "" {
 		return OIDCResult{Actor: actor}, ErrOIDCRefused
+	}
+	if err := m.Store.RecordSSOSignIn(ctx, cfg.Issuer, claims.Subject, actor, role); err != nil {
+		if errors.Is(err, store.ErrBlocked) {
+			return OIDCResult{Actor: actor}, ErrOIDCBlocked
+		}
+		return OIDCResult{}, err
 	}
 	sessionToken, err := m.IssueSession(ctx, actor, role, "oidc")
 	if err != nil {

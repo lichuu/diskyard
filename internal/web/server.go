@@ -441,6 +441,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Your account at the identity provider is not allowed to sign in here. Ask the administrator to add you.", http.StatusForbidden)
 		return
 	}
+	if errors.Is(err, auth.ErrOIDCBlocked) {
+		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: res.Actor, Role: "oidc", Action: "auth.login", Outcome: "denied", Detail: from + ": blocked on this server"})
+		http.Error(w, "An administrator blocked your account on this server.", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "oidc", Role: "oidc", Action: "auth.login", Outcome: "denied", Detail: from + ": " + err.Error()})
 		http.Error(w, "SSO login failed: "+err.Error(), http.StatusUnauthorized)

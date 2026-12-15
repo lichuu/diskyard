@@ -789,6 +789,12 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "The authorization code was already used.")
 		return
 	}
+	// Blocked while the code was being redeemed: nothing may outlive the block.
+	if blocked, err := s.Store.SSOActorBlocked(ctx, grant.Actor); err != nil || blocked {
+		_ = s.Store.DeleteOAuthGrant(ctx, grantID)
+		oauthJSONErr(w, http.StatusBadRequest, "invalid_grant", "The account that approved this is not allowed here.")
+		return
+	}
 	_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: grant.Actor, Role: "admin", Action: "oauth.token", Target: tokens.KeyName, Outcome: "ok",
 		Detail: fmt.Sprintf("client_id=%s grant=%s scopes=%s", grant.ClientID, grantID, strings.Join(tokens.Scopes, ","))})
 	writeOAuthTokens(w, tokens)

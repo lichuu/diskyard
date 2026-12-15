@@ -18,6 +18,7 @@ import (
 var (
 	// ErrLastAdmin refuses a change that would leave no local admin while
 	// one is needed to administer the server.
+	ErrBlocked   = errors.New("this person is blocked")
 	ErrLastAdmin = errors.New("this is the last admin account")
 	// ErrOAuthRefreshReused is a refresh token presented after it was
 	// exchanged: the grant has been revoked.

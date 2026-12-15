@@ -485,4 +485,87 @@ func (s *Server) registerAccessOps(api huma.API) {
 		s.audit(ctx, p, "oauth.revoke", in.ID, "ok", "")
 		return okOut(), nil
 	})
+	huma.Register(api, huma.Operation{
+		OperationID: "listSSOUsers",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/sso-users",
+		Summary:     "List people who signed in through single sign-on",
+		Tags:        []string{"Access"},
+	}, func(ctx context.Context, _ *struct{}) (*SSOUsersOut, error) {
+		if _, err := requireScope(ctx, "admin"); err != nil {
+			return nil, err
+		}
+		list, err := s.Store.ListSSOUsers(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		out := &SSOUsersOut{}
+		out.Body.Users = list
+		return out, nil
+	})
+
+	s.registerSSOUserAction(api, "signOutSSOUser", "sign-out",
+		"Sign a single sign-on user out everywhere and disconnect the assistants they approved; they can sign in again",
+		func(ctx context.Context, p auth.Principal, u domain.SSOUser, self bool) error {
+			// Signing yourself out elsewhere keeps the browser you are using.
+			var keep []byte
+			if self {
+				keep = p.SessionHash
+			}
+			return s.Store.RevokeSSOUser(ctx, u.ID, false, keep)
+		})
+	s.registerSSOUserAction(api, "blockSSOUser", "block",
+		"Block a single sign-on user: signed out everywhere, assistants disconnected, and refused until unblocked",
+		func(ctx context.Context, _ auth.Principal, u domain.SSOUser, self bool) error {
+			if self {
+				return huma.Error409Conflict("you cannot block yourself")
+			}
+			return s.Store.RevokeSSOUser(ctx, u.ID, true, nil)
+		})
+	s.registerSSOUserAction(api, "unblockSSOUser", "unblock",
+		"Let a blocked single sign-on user sign in again",
+		func(ctx context.Context, _ auth.Principal, u domain.SSOUser, _ bool) error {
+			return s.Store.UnblockSSOUser(ctx, u.ID)
+		})
+}
+
+type SSOUsersOut struct {
+	Body struct {
+		Users []domain.SSOUser `json:"users"`
+	}
+}
+
+// registerSSOUserAction adds POST /api/v1/sso-users/{id}/<verb> for
+// administrators. self says the caller is the person acted on.
+func (s *Server) registerSSOUserAction(api huma.API, id, verb, summary string, act func(ctx context.Context, p auth.Principal, u domain.SSOUser, self bool) error) {
+	huma.Register(api, huma.Operation{
+		OperationID: id,
+		Method:      http.MethodPost,
+		Path:        "/api/v1/sso-users/{id}/" + verb,
+		Summary:     summary,
+		Tags:        []string{"Access"},
+	}, func(ctx context.Context, in *struct {
+		ID int64 `path:"id"`
+	}) (*OKOut, error) {
+		p, err := requireScope(ctx, "admin")
+		if err != nil {
+			return nil, err
+		}
+		u, err := s.Store.GetSSOUser(ctx, in.ID)
+		if err == nil {
+			err = act(ctx, p, u, p.AuthMethod == "oidc" && p.Actor == u.Name)
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, huma.Error404NotFound("single sign-on user not found")
+		}
+		if err != nil {
+			var se huma.StatusError
+			if errors.As(err, &se) {
+				return nil, err
+			}
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		s.audit(ctx, p, "sso_user."+strings.ReplaceAll(verb, "-", "_"), u.Name, "ok", "from "+clientIPFrom(ctx))
+		return okOut(), nil
+	})
 }

@@ -32,6 +32,20 @@ type Account struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
+// SSOUser is someone who signed in through single sign-on. The provider owns
+// the account; this server can sign them out and block them.
+type SSOUser struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name" doc:"Verified email, or sub:<subject> without one"`
+	Role        string `json:"role" enum:"admin,viewer,member" doc:"Role at the last sign-in"`
+	FirstSignIn string `json:"firstSignIn"`
+	LastSignIn  string `json:"lastSignIn"`
+	Blocked     bool   `json:"blocked"`
+	BlockedAt   string `json:"blockedAt,omitempty"`
+	Sessions    int    `json:"sessions" doc:"Browsers signed in now"`
+	Apps        int    `json:"apps" doc:"Connected assistants they approved"`
+}
+
 // ValidateAccount checks a local account's name and role. Members exist only
 // through single sign-on, where a share account can be linked to them.
 func ValidateAccount(name, role string) error {
