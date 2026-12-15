@@ -186,8 +186,13 @@ func (h *LinuxHost) WatchExternalBackup(ctx context.Context, tool, repo string, 
 		return "", err
 	}
 	defer sess.close()
-	if tool == "kopia" {
+	switch tool {
+	case "kopia":
 		sess.env = append(sess.env, "KOPIA_CHECK_FOR_UPDATES=false")
+	case "borg":
+		// Borg 1.x lists archive times in local time with no zone, which
+		// the caller would read as UTC.
+		sess.env = append(sess.env, "TZ=UTC")
 	}
 	out, err := runBackupTool(ctx, bin, args, sess)
 	if err != nil {

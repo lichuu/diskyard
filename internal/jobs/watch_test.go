@@ -508,6 +508,10 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 		if !slices.Contains(gotEnv, "BORG_PASSPHRASE="+secretVal) {
 			t.Fatalf("expected BORG_PASSPHRASE in env, got %v", gotEnv)
 		}
+		// Borg 1.x lists times in local time with no zone: they must come in UTC.
+		if !slices.Contains(gotEnv, "TZ=UTC") {
+			t.Fatalf("expected TZ=UTC in env, got %v", gotEnv)
+		}
 		if strings.Contains(logBuf.String(), secretVal) {
 			t.Fatalf("secret leaked into job log: %s", logBuf.String())
 		}

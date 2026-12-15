@@ -153,6 +153,9 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 	case "borg":
 		binary = "borg"
 		args = []string{"list", "--json", "--", repo}
+		// Borg 1.x lists archive times in local time with no zone, which
+		// parseBackupTimestamp reads as UTC.
+		extraEnv = append(extraEnv, "TZ=UTC")
 		if secret != "" {
 			extraEnv = append(extraEnv, "BORG_PASSPHRASE="+secret)
 		}
