@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 // A scheduled move of a folder's finished files, from the new-job flow:
-// asked for under Keep things healthy, the folder picked from the saved
+// asked for under Maintenance, the folder picked from the saved
 // rules that have fast and slow storage, the age behind a reveal, and the
 // same fields when the job is edited. The demo machine has no folder rules,
 // so the rule list and the job's own writes are answered here; everything
@@ -74,9 +74,9 @@ for (const width of [390, 1366]) {
 
     await page.getByRole('button', { name: 'New job' }).click();
     const form = page.getByRole('dialog', { name: 'New job' });
-    await form.getByRole('button', { name: /^Keep things healthy/ }).click();
+    await form.getByRole('button', { name: /^Maintenance$/ }).click();
     const pick = form.getByRole('button', { name: /^Move finished files to slow storage/ });
-    await expect(pick).toContainText('For a folder with fast and slow storage');
+    await expect(pick).toHaveText('Move finished files to slow storage');
     await pick.click();
     await expect(form.getByRole('heading', { name: 'Move finished files to slow storage' })).toBeVisible();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Move Finished Files');
@@ -99,7 +99,7 @@ for (const width of [390, 1366]) {
     // without an NFS export asks nothing about NFS.
     const close = form.getByRole('checkbox', { name: /^Close the folder while files move/ });
     await expect(close).not.toBeChecked();
-    await expect(form.getByText('People are disconnected for a few minutes. Without this, files only move when nobody is using the folder.')).toBeVisible();
+    await expect(form.getByText('Disconnects its users for a few minutes.')).toBeVisible();
     await close.check();
     await expect(form.getByRole('checkbox', { name: 'Also stop its NFS export meanwhile' })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -109,8 +109,8 @@ for (const width of [390, 1366]) {
     expect(sent.created).toMatchObject({ kind: 'placement.move', name: 'Move Finished Files', schedule: '0 2 * * *' });
     expect(sent.created.spec).toEqual({ ruleId: 'pl_photos', minAgeHours: 48, closeFolder: true });
 
-    // The card names the folder, where its files go and how, under Upkeep.
-    const card = page.getByRole('region', { name: 'Upkeep', exact: true }).locator('li[data-job="job-move-test"]');
+    // The card names the folder, where its files go and how, under Maintenance.
+    const card = page.getByRole('region', { name: 'Maintenance', exact: true }).locator('li[data-job="job-move-test"]');
     await expect(card).toContainText('Moves finished files in /srv/photos to slow storage, closing the folder while it works');
 
     // Edit shows the same picker; a cleared age is left out of the spec.
@@ -150,7 +150,7 @@ test('with no folder that has fast and slow storage, the flow says where to set 
   await page.goto('/#/protection');
   await page.getByRole('button', { name: 'New job' }).click();
   const form = page.getByRole('dialog', { name: 'New job' });
-  await form.getByRole('button', { name: /^Keep things healthy/ }).click();
+  await form.getByRole('button', { name: /^Maintenance$/ }).click();
   await form.getByRole('button', { name: /^Move finished files to slow storage/ }).click();
   await expect(form).toContainText('No folder rules.');
   await form.getByRole('button', { name: 'Create job' }).click();

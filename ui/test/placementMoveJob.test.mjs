@@ -17,13 +17,12 @@ const rules = [
   { id: 'pl_one', state: 'active', rule: { clientPath: '/srv/one', direction: 'to_secondary' } },
 ];
 
-test('the move is an upkeep job, asked for in plain words', () => {
+test('the move is a maintenance job, one label and no second line', () => {
   const c = choicesFor('upkeep').find((x) => x.kind === 'placement.move');
   assert.deepEqual(c, {
     goal: 'upkeep',
     kind: 'placement.move',
     label: 'Move finished files to slow storage',
-    hint: 'For a folder with fast and slow storage',
   });
   assert.equal(jobGroup('placement.move'), 'upkeep');
 });

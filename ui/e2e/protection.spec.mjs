@@ -30,7 +30,7 @@ for (const width of [390, 1366]) {
 
     // Grouped cards in plain words.
     const backups = page.getByRole('region', { name: 'Backups', exact: true });
-    const upkeep = page.getByRole('region', { name: 'Upkeep', exact: true });
+    const upkeep = page.getByRole('region', { name: 'Maintenance', exact: true });
     // Other specs share this server and add jobs, so check the demo's own.
     for (const id of ['job-backup-docs', 'job-mirror-media']) await expect(backups.locator(`li[data-job="${id}"]`)).toHaveCount(1);
     await expect(page.getByRole('region', { name: 'Snapshots', exact: true }).locator('li[data-job="job-snap-media"]')).toHaveCount(1);
@@ -89,26 +89,26 @@ for (const width of [390, 1366]) {
     await page.getByRole('button', { name: 'New job' }).click();
     await expect(form.getByRole('img', { name: 'Step 1 of 3' })).toBeVisible();
     await expect(form.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0);
-    await expect(form.getByRole('button', { name: /^(Back up my files|Keep earlier versions|Keep things healthy)/ })).toHaveCount(3);
+    await expect(form.getByRole('button', { name: /^(Backup|Snapshots|Maintenance)$/ })).toHaveCount(3);
     await expect(form.getByRole('button', { name: 'Create job' })).toHaveCount(0);
     await noOverflow(page, width, 'new job, step 1');
-    await form.getByRole('button', { name: /^Keep things healthy/ }).click();
+    await form.getByRole('button', { name: /^Maintenance$/ }).click();
     await expect(form.getByRole('img', { name: 'Step 2 of 3' })).toBeVisible();
-    await expect(form.getByRole('heading', { name: 'Keep things healthy' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'Maintenance' })).toBeVisible();
     await expect(form.getByRole('button', { name: /^Scrub a pool/ })).toBeVisible();
-    await expect(form.getByRole('button', { name: /^Keep snapshots of a share/ })).toHaveCount(0);
+    await expect(form.getByRole('button', { name: /^Snapshot a share/ })).toHaveCount(0);
     await form.getByRole('button', { name: 'Back', exact: true }).click();
-    await form.getByRole('button', { name: /^Keep earlier versions/ }).click();
+    await form.getByRole('button', { name: /^Snapshots$/ }).click();
     await expect(form.locator('.ways button')).toHaveCount(2);
-    await form.getByRole('button', { name: /^Keep snapshots of a share/ }).click();
+    await form.getByRole('button', { name: /^Snapshot a share/ }).click();
     await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
-    await expect(form.getByRole('heading', { name: 'Keep snapshots of a share' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'Snapshot a share' })).toBeVisible();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Daily Snapshot');
     await expect(form.getByLabel('Snapshots to keep')).toBeHidden();
     await expect(form.getByRole('radio', { name: 'Every night' })).toBeChecked();
-    await expect(form.getByLabel(/^Schedule/)).toHaveCount(0);
+    await expect(form.getByLabel('Cron schedule')).toHaveCount(0);
     await form.getByRole('radio', { name: 'Custom' }).check();
-    await form.getByLabel(/^Schedule/).fill('15 9 * * *');
+    await form.getByLabel('Cron schedule').fill('15 9 * * *');
     await form.getByLabel('Name', { exact: true }).fill(`Snapshots at ${width}`);
     await noOverflow(page, width, 'new job');
     const created = page.waitForRequest((r) => r.url().endsWith('/api/v1/jobs') && r.method() === 'POST');
@@ -124,7 +124,7 @@ for (const width of [390, 1366]) {
     await page.getByRole('button', { name: /^Snapshots/ }).click();
     const media = page.getByRole('region', { name: 'Snapshots of media' });
     await expect(media.locator('li[data-snapshot]').first()).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Snapshots of documents' })).toContainText('None yet');
+    await expect(page.getByRole('region', { name: 'Snapshots of documents' })).toContainText('None');
     const before = await media.locator('li[data-snapshot]').count();
     const titles = await media.locator('li[data-snapshot] .card-title').allTextContents();
     expect(titles).toEqual([...titles].sort().reverse());

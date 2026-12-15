@@ -437,7 +437,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .card-title { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
 .card-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: auto; }
-.card.empty { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* State pills: green is working, amber needs a look, red is broken. */

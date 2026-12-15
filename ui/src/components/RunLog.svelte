@@ -39,13 +39,12 @@
 
 <div class="run-log">
   {#if err}<div class="notice bad">{err}</div>{/if}
-  {#if run.status === 'running'}<p class="muted small" role="status">Still running, updates by itself.</p>{/if}
   <pre>{text || 'Waiting for output…'}</pre>
   <div><button class="btn sm" type="button" disabled={loading} onclick={() => read(false)}>Refresh log</button></div>
 </div>
 
 <style>
   .run-log { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .run-log p, .run-log .notice { margin: 0; }
+  .run-log .notice { margin: 0; }
   pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

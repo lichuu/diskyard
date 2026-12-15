@@ -20,25 +20,25 @@ export interface ShareLike {
 export type JobGoal = 'backup' | 'versions' | 'upkeep';
 
 /** Step one of the new-job flow: what the person is after. */
-export const JOB_GOALS: ReadonlyArray<{ goal: JobGoal; label: string; hint: string }> = [
-  { goal: 'backup', label: 'Back up my files', hint: 'A copy somewhere else, in case this server is lost' },
-  { goal: 'versions', label: 'Keep earlier versions', hint: 'Snapshots, to undo a mistake or a deleted file' },
-  { goal: 'upkeep', label: 'Keep things healthy', hint: 'Regular checks on disks and backups' },
+export const JOB_GOALS: ReadonlyArray<{ goal: JobGoal; label: string }> = [
+  { goal: 'backup', label: 'Backup' },
+  { goal: 'versions', label: 'Snapshots' },
+  { goal: 'upkeep', label: 'Maintenance' },
 ];
 
 /** Step two: the ways to do it, the usual one first. */
-export const JOB_CHOICES: ReadonlyArray<{ goal: JobGoal; kind: string; label: string; hint: string }> = [
-  { goal: 'backup', kind: 'backup.restic', label: 'Back up a share', hint: 'Encrypted copies on a disk or in the cloud' },
-  { goal: 'backup', kind: 'mirror.rclone', label: 'Copy a share to the cloud', hint: 'Plain files in your cloud storage' },
-  { goal: 'backup', kind: 'backup.pull.ssh', label: 'Pull from another machine', hint: 'Copy its files here over SSH' },
-  { goal: 'versions', kind: 'snap.create', label: 'Keep snapshots of a share', hint: 'Earlier versions, kept here' },
-  { goal: 'versions', kind: 'repl.send', label: 'Send snapshots to another pool', hint: 'Here or on another machine' },
-  { goal: 'upkeep', kind: 'maint.scrub', label: 'Scrub a pool', hint: 'Find and repair damaged data' },
-  { goal: 'upkeep', kind: 'maint.snapraid.sync', label: 'Update disk parity', hint: 'SnapRAID sync' },
-  { goal: 'upkeep', kind: 'backup.verify', label: 'Check a backup', hint: 'Test-restore a file from it' },
-  { goal: 'upkeep', kind: 'backup.watch', label: 'Watch another backup', hint: 'Warn when it gets too old' },
-  { goal: 'upkeep', kind: 'recycle.prune', label: 'Empty a recycle bin', hint: 'Delete files deleted long ago' },
-  { goal: 'upkeep', kind: 'placement.move', label: 'Move finished files to slow storage', hint: 'For a folder with fast and slow storage' },
+export const JOB_CHOICES: ReadonlyArray<{ goal: JobGoal; kind: string; label: string }> = [
+  { goal: 'backup', kind: 'backup.restic', label: 'Back up a share (restic)' },
+  { goal: 'backup', kind: 'mirror.rclone', label: 'Copy a share to cloud storage (rclone)' },
+  { goal: 'backup', kind: 'backup.pull.ssh', label: 'Pull from another machine over SSH' },
+  { goal: 'versions', kind: 'snap.create', label: 'Snapshot a share' },
+  { goal: 'versions', kind: 'repl.send', label: 'Replicate snapshots to another pool' },
+  { goal: 'upkeep', kind: 'maint.scrub', label: 'Scrub a pool' },
+  { goal: 'upkeep', kind: 'maint.snapraid.sync', label: 'SnapRAID sync' },
+  { goal: 'upkeep', kind: 'backup.verify', label: 'Verify a backup' },
+  { goal: 'upkeep', kind: 'backup.watch', label: 'Monitor another backup' },
+  { goal: 'upkeep', kind: 'recycle.prune', label: 'Empty a recycle bin' },
+  { goal: 'upkeep', kind: 'placement.move', label: 'Move finished files to slow storage' },
 ];
 
 /** A saved folder rule, as GET /api/v1/storage/folders lists it. */

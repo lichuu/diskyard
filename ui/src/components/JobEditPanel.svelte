@@ -359,7 +359,7 @@
         </div>
       </div>
       {#if schedPick === 'custom'}
-        <label class="field">Schedule (cron, empty runs it only by hand)
+        <label class="field">Cron schedule
           <input
             type="text"
             bind:value={draft.schedule}
@@ -426,7 +426,7 @@
         </label>
         <label class="tick">
           <input type="checkbox" bind:checked={draft.placementCloseFolder} />
-          <span>Close the folder while files move<br /><span class="muted small">People are disconnected for a few minutes. Without this, files only move when nobody is using the folder.</span></span>
+          <span>Close the folder while files move<br /><span class="muted small">Disconnects its users for a few minutes.</span></span>
         </label>
         {#if draft.placementCloseFolder && moveFolderHasNfs(shares, folderRules, draft.placementRuleId)}
           <label class="tick">
@@ -436,9 +436,7 @@
         {/if}
 
       {:else if draft.kind === 'maint.snapraid.sync'}
-        <p class="muted small">
-          Updates the SnapRAID parity{snapraidPools.length > 0 ? ` of ${snapraidPools.map((p) => p.name).join(', ')}` : ''}.
-        </p>
+        {#if snapraidPools.length > 0}<p class="small">Pool: {snapraidPools.map((p) => p.name).join(', ')}</p>{/if}
 
       {:else if draft.kind === 'maint.scrub'}
         <div>
@@ -484,11 +482,11 @@
           <div class="choices">
             <label class="choice" class:picked={draft.backupSourceMode === 'share'}>
               <input type="radio" name={`edit-source-${job.id}`} checked={draft.backupSourceMode === 'share'} onchange={() => { draft.backupSourceMode = 'share'; }} />
-              <span class="choice-text"><span>A share</span><span class="muted small">Follows it if its folder moves</span></span>
+              <span>A share</span>
             </label>
             <label class="choice" class:picked={draft.backupSourceMode === 'paths'}>
               <input type="radio" name={`edit-source-${job.id}`} checked={draft.backupSourceMode === 'paths'} onchange={() => { draft.backupSourceMode = 'paths'; }} />
-              <span class="choice-text"><span>Fixed folders</span><span class="muted small">Typed in, one per line</span></span>
+              <span>Folders</span>
             </label>
           </div>
         </div>
@@ -509,7 +507,7 @@
           </label>
         {:else}
           <label class="field">Folders (one per line)
-            <textarea rows="3" bind:value={draft.backupPathsText} placeholder="/srv/media" spellcheck="false"></textarea>
+            <textarea rows="3" bind:value={draft.backupPathsText} placeholder={'/srv/media\n/srv/photos'} spellcheck="false"></textarea>
           </label>
         {/if}
 
@@ -573,7 +571,7 @@
           <summary>Check settings</summary>
           <div class="stack sub">
             <div class="grid-2">
-              <label class="field">Also read this much data (optional)
+              <label class="field">Also read this much data
                 <input type="text" bind:value={draft.verifyReadDataSubset} placeholder="5% or 500M" />
               </label>
               {#if draft.verifyRandomFile}
@@ -582,7 +580,7 @@
                 </label>
               {/if}
             </div>
-            <label class="field">Ping this address when done (optional)
+            <label class="field">Ping this address when done
               <input type="text" bind:value={draft.verifyPingUrl} placeholder="https://hc-ping.com/..." />
             </label>
           </div>
@@ -609,7 +607,7 @@
         {#if draft.watchTool === 'restic' || draft.watchTool === 'kopia'}
           <details class="reveal">
             <summary>Only one machine's backups</summary>
-            <label class="field">Host name (optional)
+            <label class="field">Host name
               <input type="text" bind:value={draft.watchHost} placeholder="nas01" spellcheck="false" />
             </label>
           </details>
@@ -617,10 +615,10 @@
           <details class="reveal">
             <summary>Namespace and backup ID</summary>
             <div class="grid-2">
-              <label class="field">Namespace (optional)
+              <label class="field">Namespace
                 <input type="text" bind:value={draft.watchNamespace} placeholder="prod" spellcheck="false" />
               </label>
-              <label class="field">Backup ID (optional)
+              <label class="field">Backup ID
                 <input type="text" bind:value={draft.watchBackupId} placeholder="host/nas" spellcheck="false" />
               </label>
             </div>
@@ -661,7 +659,7 @@
         <div class="choices">
           <label class="choice" class:picked={draft.mirrorMode === 'copy'}>
             <input type="radio" name={`edit-mode-${job.id}`} value="copy" bind:group={draft.mirrorMode} />
-            <span class="choice-text"><span>Copy</span><span class="muted small">Never deletes in the cloud</span></span>
+            <span>Copy</span>
           </label>
           <label class="choice" class:picked={draft.mirrorMode === 'sync'}>
             <input type="radio" name={`edit-mode-${job.id}`} value="sync" bind:group={draft.mirrorMode} />
@@ -709,7 +707,7 @@
         <details class="reveal">
           <summary>Another machine, snapshots kept there</summary>
           <div class="grid-2">
-            <label class="field">On another machine over SSH (optional)
+            <label class="field">SSH host
               <input type="text" bind:value={draft.replSshHost} placeholder="root@nas2.local" />
             </label>
             <label class="field">Snapshots to keep on the copy
@@ -750,7 +748,7 @@
                 {/each}
               </select>
             </label>
-            <label class="field">Folder inside it (optional)
+            <label class="field">Folder inside it
               <input type="text" bind:value={draft.pullDestSubdir} placeholder="nas-backup" spellcheck="false" />
             </label>
           </div>
@@ -838,7 +836,7 @@
           <div class="stack sub">
             {#if !readOnly}
               {#if draft.kind === 'backup.pull.ssh'}
-                <label class="field">New SSH private key (empty keeps the saved one)
+                <label class="field">New SSH private key
                   <textarea
                     rows="3"
                     bind:value={draft.secret}
@@ -849,12 +847,12 @@
                   ></textarea>
                 </label>
               {:else}
-                <label class="field">New {secretLabel.toLowerCase()} (empty keeps the saved one)
+                <label class="field">New {secretLabel.toLowerCase()}
                   <input
                     type="password"
                     bind:value={draft.secret}
                     disabled={draft.clearSecret}
-                    placeholder={secretStored ? '•••••••• (unchanged)' : ''}
+                    placeholder={secretStored ? 'Saved' : ''}
                     autocomplete="new-password"
                   />
                 </label>
@@ -869,8 +867,6 @@
                   <span>Forget the saved one</span>
                 </label>
               {/if}
-            {:else}
-              <span class="muted small">Saved encrypted and never shown.</span>
             {/if}
           </div>
         </details>
@@ -929,7 +925,7 @@
                         aria-label={f.label}
                         value={draft.repoCredValues[f.key] ?? ''}
                         disabled={Boolean(draft.repoCredClear[f.key])}
-                        placeholder={f.set ? (f.secret ? '•••••••• (unchanged)' : (f.value || 'Empty keeps the saved value')) : ''}
+                        placeholder={f.set ? (f.secret ? 'Saved' : (f.value || 'Saved')) : ''}
                         autocomplete="off"
                         oninput={(e) => {
                           draft.repoCredValues = { ...draft.repoCredValues, [f.key]: (e.currentTarget as HTMLInputElement).value };

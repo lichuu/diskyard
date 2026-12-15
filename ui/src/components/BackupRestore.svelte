@@ -156,7 +156,7 @@
     {#if snapsLoading}
       <p class="muted" role="status">Reading the backups…</p>
     {:else if shown.list.length === 0 && !snapsErr}
-      <p class="muted">No backups yet. Run it first.</p>
+      <p class="muted">No backups.</p>
     {:else if shown.list.length > 0}
       <div class="table-wrap">
         <table class="cards">
@@ -211,7 +211,7 @@
       <p class="muted">This folder is empty.</p>
     {:else if files.length > 0}
       {#if truncated}
-        <p class="muted small">Only the first {files.length} items are shown. Restore the folder to get all of them.</p>
+        <p class="muted small">First {files.length} items shown.</p>
       {/if}
       <div class="table-wrap">
         <table class="cards">

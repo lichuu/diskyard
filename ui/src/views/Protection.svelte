@@ -90,10 +90,10 @@
     'placement.move': 'Move Finished Files',
   };
 
-  const GROUPS: ReadonlyArray<{ id: JobGroup; title: string; lede: string }> = [
-    { id: 'backups', title: 'Backups', lede: 'Copies kept somewhere else.' },
-    { id: 'snapshots', title: 'Snapshots', lede: 'Earlier versions, kept on the same disks.' },
-    { id: 'upkeep', title: 'Upkeep', lede: '' },
+  const GROUPS: ReadonlyArray<{ id: JobGroup; title: string }> = [
+    { id: 'backups', title: 'Backups' },
+    { id: 'snapshots', title: 'Snapshots' },
+    { id: 'upkeep', title: 'Maintenance' },
   ];
 
   type ProtectionTab = 'jobs' | 'snapshots' | 'cloud';
@@ -909,7 +909,7 @@
 {#snippet shareField(label: string)}
               <label class="field">{label}
                 {#if shares.length === 0}
-                  <input type="text" value="" placeholder="Create a share first" disabled />
+                  <input type="text" value="" placeholder="No shares" disabled />
                 {:else}
                   <select
                     bind:value={jShare}
@@ -964,9 +964,6 @@
   <button class="subtab {subtab === 'cloud' ? 'active' : ''}" onclick={() => selectSubtab('cloud')}>Cloud storage ({remotes.length})</button>
 </div>
 
-{#if isReadOnly}
-  <div class="notice">View only. You can look around but not change anything.</div>
-{/if}
 {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
 
 {#if subtab === 'jobs'}
@@ -997,7 +994,7 @@
           </button>
         </div>
         <h2 id="job-flow-title" class="flow-title" aria-live="polite">
-          {jStep === 1 ? 'What do you want to do?' : jStep === 2 ? JOB_GOALS.find((g) => g.goal === jGoal)?.label : jChoice?.label}
+          {jStep === 1 ? 'New job' : jStep === 2 ? JOB_GOALS.find((g) => g.goal === jGoal)?.label : jChoice?.label}
         </h2>
 
         {#if jStep === 1}
@@ -1006,7 +1003,6 @@
               {#each JOB_GOALS as g (g.goal)}
                 <button type="button" class="pick" onclick={() => (jGoal = g.goal)}>
                   <span class="pick-name">{g.label}</span>
-                  <span class="muted small">{g.hint}</span>
                 </button>
               {/each}
             </div>
@@ -1017,7 +1013,6 @@
               {#each choicesFor(jGoal) as c (c.kind)}
                 <button type="button" class="pick" onclick={() => pickKind(c.kind)}>
                   <span class="pick-name">{c.label}</span>
-                  <span class="muted small">{c.hint}</span>
                 </button>
               {/each}
             </div>
@@ -1027,9 +1022,7 @@
         {#if jKind}
           <div class="well stack fields">
             {#if jKind === 'maint.snapraid.sync'}
-              <p class="small">
-                Updates the SnapRAID parity{snapraidPools.length > 0 ? ` of ${snapraidPools.map((p) => p.name).join(', ')}` : ' set up on this machine'}.
-              </p>
+              {#if snapraidPools.length > 0}<p class="small">Pool: {snapraidPools.map((p) => p.name).join(', ')}</p>{/if}
             {:else if jKind === 'maint.scrub'}
               <div>
                 <span class="field-title">Pool</span>
@@ -1077,7 +1070,7 @@
               </details>
               <label class="tick">
                 <input type="checkbox" bind:checked={jCloseFolder} />
-                <span>Close the folder while files move<br /><span class="muted small">People are disconnected for a few minutes. Without this, files only move when nobody is using the folder.</span></span>
+                <span>Close the folder while files move<br /><span class="muted small">Disconnects its users for a few minutes.</span></span>
               </label>
               {#if jCloseFolder && moveFolderHasNfs(shares, folderRules, jRuleId)}
                 <label class="tick">
@@ -1144,7 +1137,7 @@
                 <summary>Check settings</summary>
                 <div class="stack sub">
                   <div class="grid-2">
-                    <label class="field">Also read this much data (optional)
+                    <label class="field">Also read this much data
                       <input type="text" bind:value={jVerifyReadDataSubset} placeholder="5% or 500M" />
                     </label>
                     {#if jVerifyRandomFile}
@@ -1153,7 +1146,7 @@
                       </label>
                     {/if}
                   </div>
-                  <label class="field">Ping this address when done (optional)
+                  <label class="field">Ping this address when done
                     <input type="text" bind:value={jVerifyPingUrl} placeholder="https://hc-ping.com/..." />
                   </label>
                 </div>
@@ -1185,7 +1178,7 @@
             {:else if jKind === 'mirror.rclone'}
               <label class="field">Cloud storage
                 {#if remotes.length === 0}
-                  <input type="text" value="" placeholder="Add cloud storage first (Cloud storage tab)" disabled />
+                  <input type="text" value="" placeholder="No cloud storage" disabled />
                 {:else}
                   <select bind:value={jRemoteName} required>
                     {#each remotes as r}
@@ -1197,7 +1190,7 @@
               <div class="choices">
                 <label class="choice" class:picked={jMirrorMode === 'copy'}>
                   <input type="radio" name="job-mirror-mode" value="copy" bind:group={jMirrorMode} />
-                  <span class="choice-text"><span>Copy</span><span class="muted small">Never deletes in the cloud</span></span>
+                  <span>Copy</span>
                 </label>
                 <label class="choice" class:picked={jMirrorMode === 'sync'}>
                   <input type="radio" name="job-mirror-mode" value="sync" bind:group={jMirrorMode} />
@@ -1225,7 +1218,7 @@
               <details class="reveal">
                 <summary>Another machine, {jReplKeepOnCopy} snapshots kept there</summary>
                 <div class="grid-2">
-                  <label class="field">On another machine over SSH (optional)
+                  <label class="field">SSH host
                     <input type="text" bind:value={jReplSshHost} placeholder="root@nas2.local" />
                   </label>
                   <label class="field">Snapshots to keep on the copy
@@ -1244,7 +1237,7 @@
               </div>
               <div class="grid-2">
                 {@render shareField('Into share')}
-                <label class="field">Folder inside the share (optional)
+                <label class="field">Folder inside the share
                   <input type="text" bind:value={jPullSubdir} placeholder="nas-backup" spellcheck="false" />
                 </label>
               </div>
@@ -1345,7 +1338,7 @@
             </div>
           </div>
           {#if jSchedPick === 'custom'}
-            <label class="field">Schedule (cron, empty runs it only by hand)
+            <label class="field">Cron schedule
               <input type="text" bind:value={jScheduleCustom} placeholder="30 2 * * *" spellcheck="false" />
             </label>
           {/if}
@@ -1374,23 +1367,14 @@
     {/if}
 
     {#if jobs.length === 0}
-      <div class="card empty">
-        <strong>No jobs yet</strong>
-        <span class="muted">A job backs up, snapshots or checks your data on a schedule.</span>
-        {#if !isReadOnly && !jobFormOpen}
-          <button class="btn primary" type="button" onclick={openJobForm}>Create a job</button>
-        {/if}
-      </div>
+      <p class="muted">No jobs.</p>
     {/if}
 
     {#each GROUPS as g (g.id)}
       {@const list = jobs.filter((j) => jobGroup(j.kind) === g.id)}
       {#if list.length > 0}
         <section class="stack group" aria-label={g.title}>
-          <div>
-            <h2>{g.title}</h2>
-            {#if g.lede}<p class="lede">{g.lede}</p>{/if}
-          </div>
+          <h2>{g.title}</h2>
           <ul class="cards-grid">
             {#each list as j (j.id)}
               {@const activeRun = activeRunForJob(j)}
@@ -1533,25 +1517,16 @@
     {/if}
 
     {#if shares.length === 0}
-      <div class="card empty">
-        <strong>No shares yet</strong>
-        <span class="muted">Snapshots are taken of shares. Create a share first.</span>
-      </div>
+      <p class="muted">No shares.</p>
     {:else if snapCount === 0}
-      <div class="card empty">
-        <strong>No snapshots yet</strong>
-        <span class="muted">A snapshot keeps today's version of a share, so you can get files back later.</span>
-        {#if !isReadOnly && !snapFormOpen}
-          <button class="btn primary" type="button" onclick={() => (snapFormOpen = true)}>Take a snapshot</button>
-        {/if}
-      </div>
+      <p class="muted">No snapshots.</p>
     {:else}
       {#each shares as sh (sh.name)}
         {@const list = snapsByShare[sh.name] ?? []}
         <section class="stack group" aria-label={`Snapshots of ${sh.name}`}>
           <div class="between">
             <h2>{sh.name}</h2>
-            {#if list.length === 0}<span class="muted small">None yet</span>{/if}
+            {#if list.length === 0}<span class="muted small">None</span>{/if}
           </div>
 
           {#if browseShare === sh.name && browseSnap}
@@ -1689,10 +1664,7 @@
 {:else if subtab === 'cloud'}
   <div class="stack">
     {#if remotes.length === 0}
-      <div class="card empty">
-        <strong>No cloud storage yet</strong>
-        <span class="muted">Add an account below to copy shares to the cloud.</span>
-      </div>
+      <p class="muted">No cloud storage.</p>
     {:else}
       <ul class="cards-grid">
         {#each remotes as r (r.name)}
@@ -1711,7 +1683,7 @@
                 <span class="path">{r.endpoint || r.bucket}</span>
               </div>
             {/if}
-            <p class="muted small line">{users.length > 0 ? `Used by ${users.join(', ')}` : 'No job copies here yet'}</p>
+            {#if users.length > 0}<p class="muted small line">Used by {users.join(', ')}</p>{/if}
             {#if !isReadOnly}
               <div class="card-acts">
                 <MoreMenu
@@ -1743,7 +1715,7 @@
           <label class="field">Name<input type="text" bind:value={crName} required /></label>
           <label class="field">Access key or password<input type="password" bind:value={crSecret} autocomplete="new-password" /></label>
         </div>
-        <label class="field">Address (optional)<input type="text" bind:value={crEndpoint} placeholder="https://s3.us-east-1.amazonaws.com" /></label>
+        <label class="field">Endpoint<input type="text" bind:value={crEndpoint} placeholder="https://s3.us-east-1.amazonaws.com" /></label>
         <div><button class="btn primary" type="submit">Save</button></div>
       </form>
     {/if}
