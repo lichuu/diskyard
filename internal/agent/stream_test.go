@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"diskyard/internal/agent"
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
+	"diskyard/internal/lockfile"
 )
 
 // slowHost runs a long backup and restore: they print a line, then wait for
@@ -212,4 +214,56 @@ func TestAgentRunsToOneDestinationDoNotOverlap(t *testing.T) {
 	if most != 1 {
 		t.Fatalf("%d backups to one repository ran at once", most)
 	}
+}
+
+func (h *lingeringHost) VerifyResticBackup(context.Context, string, domain.RepoCredentials, string, bool, int, io.Writer) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.most = max(h.most, h.active+1)
+	return "checked", nil
+}
+
+// A repository check waits for the backup that is writing to it.
+func TestAgentCheckWaitsForTheBackup(t *testing.T) {
+	root := t.TempDir()
+	h := &lingeringHost{MockHost: driver.NewMock(), started: make(chan string, 1)}
+	cli := startAgentAt(t, h, root, filepath.Join(t.TempDir(), "agent.sock"))
+	ctx, stop := context.WithCancel(context.Background())
+	go func() {
+		_, _ = cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "first", Repo: root, Paths: []string{root}}, io.Discard)
+	}()
+	<-h.started
+	stop()
+	if sum, err := cli.VerifyResticBackup(context.Background(), root, domain.RepoCredentials{}, "", false, 0, io.Discard); err != nil || sum != "checked" {
+		t.Fatalf("check = %q, %v", sum, err)
+	}
+	if h.most != 1 {
+		t.Fatal("the check ran beside the backup")
+	}
+}
+
+// A second agent on the same socket refuses to start and leaves the first
+// one answering.
+func TestAgentRefusesASecondCopy(t *testing.T) {
+	root := t.TempDir()
+	sock := filepath.Join(t.TempDir(), "agent.sock")
+	cli := startAgentAt(t, driver.NewMock(), root, sock)
+	second := &agent.Server{Host: driver.NewMock(), AllowedUIDs: map[uint32]bool{uint32(os.Getuid()): true}}
+	if err := second.Serve(context.Background(), sock, -1); !errors.Is(err, lockfile.ErrHeld) {
+		t.Fatalf("second agent = %v", err)
+	}
+	if _, err := cli.Status(context.Background(), domain.SystemConfig{}, nil); err != nil {
+		t.Fatalf("the first agent stopped answering: %v", err)
+	}
+}
+
+func startAgentAt(t *testing.T, h driver.Host, root, sock string) *agent.Client {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &agent.Server{Host: h, AllowedUIDs: map[uint32]bool{uint32(os.Getuid()): true}, Policy: agent.Policy{ShareRoots: []string{root}}}
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx, sock, -1) }()
+	t.Cleanup(func() { cancel(); <-errCh })
+	waitSocket(t, sock)
+	return agent.NewClient(sock)
 }

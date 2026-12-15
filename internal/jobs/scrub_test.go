@@ -26,7 +26,7 @@ func (h scrubHost) ExecuteStoragePlan(_ context.Context, _ domain.ExecutePlanReq
 }
 
 func TestScrubJobRecordsWhatTheScrubFound(t *testing.T) {
-	d := &scrubDriver{host: scrubHost{MockHost: driver.NewMock(), result: "scrub repaired 0B with 0 errors"}}
+	d := &scrubDriver{locks: &storageLocks{}, host: scrubHost{MockHost: driver.NewMock(), result: "scrub repaired 0B with 0 errors"}}
 	var log strings.Builder
 	sum, err := d.Run(context.Background(), "j", []byte(`{"kind":"zfs","pool":"tank"}`), &log)
 	if err != nil || sum != "Scrubbed zfs pool tank: scrub repaired 0B with 0 errors" {
@@ -36,7 +36,7 @@ func TestScrubJobRecordsWhatTheScrubFound(t *testing.T) {
 		t.Errorf("log = %q", log.String())
 	}
 
-	d = &scrubDriver{host: scrubHost{MockHost: driver.NewMock(), result: "scrub repaired 0B with 3 errors", err: errors.New("scrub found 3 errors it could not repair")}}
+	d = &scrubDriver{locks: &storageLocks{}, host: scrubHost{MockHost: driver.NewMock(), result: "scrub repaired 0B with 3 errors", err: errors.New("scrub found 3 errors it could not repair")}}
 	if _, err := d.Run(context.Background(), "j", []byte(`{"kind":"zfs","pool":"tank"}`), io.Discard); err == nil || !strings.Contains(err.Error(), "3 errors") {
 		t.Fatalf("a scrub that found errors must fail the job: %v", err)
 	}

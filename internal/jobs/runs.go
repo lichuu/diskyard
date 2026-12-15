@@ -61,8 +61,10 @@ const (
 var errShutdown = errors.New("the Diskyard service is stopping")
 
 const (
-	summaryStopped = "Interrupted: the Diskyard service stopped during this run. Run it again, or wait for its next scheduled time."
-	summaryLost    = "Interrupted: Diskyard stopped before this run finished (a restart, a crash or a power cut). Run it again, or wait for its next scheduled time."
+	interruptedPrefix = "Interrupted: "
+
+	summaryStopped = interruptedPrefix + "the Diskyard service stopped during this run. Run it again, or wait for its next scheduled time."
+	summaryLost    = interruptedPrefix + "Diskyard stopped before this run finished (a restart, a crash or a power cut). Run it again, or wait for its next scheduled time."
 )
 
 func randomID() string {
@@ -308,8 +310,11 @@ func (e *Engine) catchUp(ctx context.Context) {
 }
 
 // missedRun is the first scheduled time of j that passed with no run of it
-// since: after both its last run's start and its last change (a job paused
-// over its time, or just created, owes nothing). A restore is not a run of
+// since: after both its last run and its last change (a job paused over its
+// time, or just created, owes nothing). Times that passed while a run was
+// still going are skipped, so a backup that takes longer than its interval
+// does not start again the moment it ends; a run that was interrupted
+// counts only from its start, because its work was not done. A restore is not a run of
 // the job. A paused job owes nothing.
 func missedRun(j domain.Job, now time.Time) (time.Time, bool) {
 	if !j.Enabled || strings.TrimSpace(j.Schedule) == "" {
@@ -326,6 +331,11 @@ func missedRun(j domain.Job, now time.Time) (time.Time, bool) {
 	if j.LastRun != nil {
 		if t, err := time.Parse(time.RFC3339Nano, j.LastRun.StartedAt); err == nil && t.After(since) {
 			since = t
+		}
+		if !strings.HasPrefix(j.LastRun.Summary, interruptedPrefix) {
+			if t, err := time.Parse(time.RFC3339Nano, j.LastRun.FinishedAt); err == nil && t.After(since) {
+				since = t
+			}
 		}
 	}
 	next := sched.Next(since.In(time.Local))

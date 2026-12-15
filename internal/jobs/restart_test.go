@@ -375,6 +375,35 @@ func TestMissedScheduleRunsOnceAfterStart(t *testing.T) {
 	}
 }
 
+// A schedule time that passed while the job's own run was still going is
+// skipped: a backup that takes longer than its interval must not start
+// again the moment it ends. An interrupted run did not do the work, so the
+// time that passed still counts.
+func TestScheduleTimesDuringARunAreSkipped(t *testing.T) {
+	env := newRestartEnv(t)
+	ctx := context.Background()
+	d := &countingDriver{kind: "test.count"}
+	long := env.job(t, domain.Job{ID: "long", Kind: "test.count", Schedule: "0 3 * * *", Enabled: true})
+	cut := env.job(t, domain.Job{ID: "cut", Kind: "test.count", Schedule: "0 3 * * *", Enabled: true})
+	started := time.Now().Add(-30 * time.Hour)
+	for id, end := range map[string][2]string{long.ID: {"ok", "done"}, cut.ID: {"failed", "Interrupted: Diskyard stopped"}} {
+		env.backdate(t, id, time.Now().Add(-72*time.Hour))
+		if err := env.st.InsertJobRun(ctx, domain.JobRun{ID: "r-" + id, JobID: id, Kind: "test.count", Trigger: "schedule", Status: "running",
+			StartedAt: started.UTC().Format(time.RFC3339Nano)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.st.FinishJobRun(ctx, "r-"+id, end[0], end[1], "", time.Since(started).Milliseconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.engine(t, d)
+	eventually(t, "the interrupted job's run", 5*time.Second, func() bool { return len(env.runs(t, cut.ID)) == 2 })
+	time.Sleep(300 * time.Millisecond)
+	if n := len(env.runs(t, long.ID)); n != 1 {
+		t.Fatalf("the long job has %d runs, want only the one that just ended", n)
+	}
+}
+
 // A running job's output is in the store while it runs, so another
 // process (the command line, the web service after a restart) can read
 // it, and a run's log is capped in size, keeping its start and its end.

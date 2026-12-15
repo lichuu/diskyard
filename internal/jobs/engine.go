@@ -63,8 +63,9 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 		live:    make(map[string]*liveLog),
 	}
 	e.Register(&recyclePruneDriver{store: st, host: host})
-	e.Register(&scrubDriver{host: host})
-	e.Register(&snapraidSyncDriver{host: host})
+	locks := &storageLocks{}
+	e.Register(&scrubDriver{host: host, locks: locks})
+	e.Register(&snapraidSyncDriver{host: host, locks: locks})
 	e.Register(&snapshotDriver{store: st, host: host})
 	e.Register(&resticBackupDriver{store: st, host: host})
 	e.Register(&cloudMirrorDriver{store: st, host: host})
@@ -108,7 +109,7 @@ func (e *Engine) Start(ctx context.Context) error {
 // engine's back, so a job paused or edited from the CLI takes effect
 // without restarting the web server. It also closes runs whose process went
 // away (a command line that was killed) and runs a scheduled time that was
-// missed (the machine was asleep, or the job was still running then).
+// missed (the machine was asleep).
 func (e *Engine) watchStore(stop <-chan struct{}) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -383,7 +384,8 @@ type scrubSpec struct {
 }
 
 type scrubDriver struct {
-	host driver.Host
+	host  driver.Host
+	locks *storageLocks
 }
 
 func (d *scrubDriver) Kind() string { return "maint.scrub" }
@@ -404,6 +406,11 @@ func (d *scrubDriver) Run(ctx context.Context, _ string, spec json.RawMessage, l
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
 	}
+	release, err := d.locks.take(ctx, storageKey(s.Kind, s.Pool), "scrub", logOut)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
 		Action:     "scrub_pool",
 		Kind:       s.Kind,
@@ -458,7 +465,8 @@ func (r *resultLines) Write(p []byte) (int, error) {
 }
 
 type snapraidSyncDriver struct {
-	host driver.Host
+	host  driver.Host
+	locks *storageLocks
 }
 
 func (d *snapraidSyncDriver) Kind() string { return "maint.snapraid.sync" }
@@ -466,6 +474,11 @@ func (d *snapraidSyncDriver) Kind() string { return "maint.snapraid.sync" }
 func (d *snapraidSyncDriver) Validate(_ json.RawMessage) error { return nil }
 
 func (d *snapraidSyncDriver) Run(ctx context.Context, _ string, _ json.RawMessage, logOut io.Writer) (string, error) {
+	release, err := d.locks.take(ctx, storageKey("snapraid", ""), "parity sync", logOut)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
 		Action: "sync_array", Kind: "snapraid", Pool: "snapraid",
 	})
