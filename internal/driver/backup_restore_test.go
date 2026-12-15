@@ -341,3 +341,29 @@ func TestMockBackupBrowseAndRestoreMatchTheRealChecks(t *testing.T) {
 		t.Fatal("mock restore ignored cancel")
 	}
 }
+
+// A listing stopped early (the item was found, the folder is too big) is
+// interrupted, not killed: restic then removes its lock from the
+// repository, which would otherwise make the next check fail.
+func TestStoppedListingLetsResticRemoveItsLock(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"restic": `trap 'touch "@DIR@/interrupted"; exit 130' INT
+echo '{"struct_type":"node","type":"file","path":"/srv/f","size":1}'
+while :; do sleep 0.05; done
+`})
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "a1b2c3d4", "/srv/f")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "is a file") {
+			t.Fatalf("want a not-a-folder error, got %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped listing did not end")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "interrupted")); err != nil {
+		t.Fatal("restic was killed, not interrupted")
+	}
+}

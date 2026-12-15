@@ -254,11 +254,13 @@ func (r *resticRepo) Walk(ctx context.Context, snapshot string, visit func(snaps
 }
 
 // ls streams `restic ls --json`. visit returning false stops restic early,
-// so a folder of millions of files costs no more than the part read.
+// so a folder of millions of files costs no more than the part read. It is
+// stopped as on Ctrl-C: killed, it would leave its lock in the repository,
+// and the next check would find the repository locked.
 func (r *resticRepo) ls(ctx context.Context, args []string, visit func(snapshotEntry) bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, r.bin, r.args(args...)...)
+	cmd := stopGently(exec.CommandContext(ctx, r.bin, r.args(args...)...))
 	cmd.Env = r.sess.env
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
