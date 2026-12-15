@@ -161,8 +161,13 @@ func mapShare(s Share, root string, knownUsers map[string]bool) domain.Importabl
 		sh.NFS.Enabled = true
 		sh.NFS.FSID = s.NFSFsid
 		switch s.NFSSecurity {
-		case NFSPublic:
-			sh.NFS.Clients = []domain.NFSClient{{Host: "*", Squash: domain.SquashRoot}}
+		case NFSPublic, NFSSecure:
+			// Unraid exports these as *(sec=sys,rw|ro,insecure,
+			// anongid=100,anonuid=99,all_squash): every client works as
+			// user 99 and group 100.
+			uid, gid := domain.UnraidOwnerUID, domain.UnraidOwnerGID
+			sh.NFS.Clients = []domain.NFSClient{{Host: "*", ReadOnly: s.NFSSecurity == NFSSecure, Squash: domain.SquashAll, AnonUID: &uid, AnonGID: &gid}}
+			warn("insecure is dropped: NFS clients must now connect from a privileged port")
 		case NFSPrivate:
 			clients := []domain.NFSClient{}
 			for _, hc := range s.NFSHosts {
@@ -181,7 +186,7 @@ func mapShare(s Share, root string, knownUsers map[string]bool) domain.Importabl
 			if s.NFSSecurity == "" {
 				return fail("it is exported over NFS, but has no shareSecurityNFS setting")
 			}
-			return fail(fmt.Sprintf("its shareSecurityNFS %q is not one diskyard understands (public or private)", string(s.NFSSecurity)))
+			return fail(fmt.Sprintf("its shareSecurityNFS %q is not one diskyard understands (public, secure or private)", string(s.NFSSecurity)))
 		}
 	case NotExported, "":
 	default:

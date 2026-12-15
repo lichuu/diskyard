@@ -92,6 +92,8 @@ type NFSSecurity string
 const (
 	// NFSPublic exports to every computer, read and write.
 	NFSPublic NFSSecurity = "public"
+	// NFSSecure exports to every computer, read only.
+	NFSSecure NFSSecurity = "secure"
 	// NFSPrivate exports only to the shareHostListNFS hosts.
 	NFSPrivate NFSSecurity = "private"
 )
