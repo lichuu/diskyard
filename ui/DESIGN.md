@@ -1,8 +1,8 @@
 # Diskyard console design
 
-The person using this owns a NAS and is not a storage engineer. Every screen
-should make them think "oh, this is easy". If a screen needs a paragraph to
-explain itself, the screen is wrong.
+The person using this owns a NAS and knows what SMB, NFS, a pool and a
+parity disk are. Every screen should make them think "oh, this is easy". If a
+screen needs a paragraph to explain itself, the screen is wrong.
 
 The reference implementation is the Folders tab:
 `src/components/PlacementFolders.svelte`, with `MoreMenu.svelte`,
@@ -15,19 +15,20 @@ The reference implementation is the Folders tab:
    folders) is a `ul.cards-grid` of `li.card`, never a table. Tables are only
    for long, uniform logs (run history, audit).
 2. **One main button per card.** The action that state is for, as
-   `.btn.primary`. Everything else goes in `<MoreMenu>` with a hint of three
-   to six words under each entry. No row of five buttons.
+   `.btn.primary`. Everything else goes in `<MoreMenu>`, one label per entry
+   and nothing under it. No row of five buttons.
 3. **A picture before words.** Show state with a pill (`.badge.state` +
    `.on` green, `.hold` amber, `.broken` red), fullness with a `.meter`, and
    relationships with boxes (`.well`) and an arrow. Numbers carry units.
-4. **Say less.** Sentence case. At most one short line (`.lede`) under a
-   heading, and none when the heading is enough. No sentence explains what a
-   draft, plan or dialog is. Cut every word that does not change what the
-   person does next.
-5. **Their words, not ours.** Fast and slow storage, not primary, secondary,
-   tier, branch or view. Folder, not path or mountpoint. "Keep free", not
-   reserve. If a storage term has to appear, it appears once, small, next to
-   the plain word.
+4. **No helper text.** No taglines, subtitles, intros, hints under fields,
+   options or menu entries, captions that repeat the value, or sentences that
+   explain the app. Live facts, errors and the consequence in a confirm stay.
+   If a screen needs the words to make sense, fix the layout: a better name,
+   grouping, order, a better control, a default, a unit in the field. Never
+   move the words into a tooltip, "?" or expander.
+5. **Standard terms, plainly.** Admin, Viewer, Read, Read and write, SMB,
+   NFS, parity, scrub. No baby words and no paraphrase of a term the reader
+   already knows. Fast and slow storage for the two places of a folder rule.
 6. **Details on demand.** Commands, device names, IDs and logs sit behind a
    `<details class="reveal">` whose summary says what it shows ("Show the 5
    steps"). They are never the first thing on screen.
@@ -35,7 +36,8 @@ The reference implementation is the Folders tab:
    phrase are only for actions that destroy data. Everything else is one
    clear button whose label is the verb ("Move files", "Scrub", "Go ahead").
 8. **Choices are cards.** Two to four options are radio `.choice` cards in a
-   `.choices` grid with the common one preselected, not a `<select>`. A yes or
+   `.choices` grid with the common one preselected, not a `<select>`; the
+   option's name says it all, with no line under it. A yes or
    no is a `.tick`. More than four options is a flow, not a wall: ask one
    question at a time in a dialog, three or so answers each, where picking an
    answer moves on and Back returns (see New job on the Protection screen).
@@ -47,8 +49,8 @@ The reference implementation is the Folders tab:
     is, in a `.notice.bad`, next to what caused it.
 11. **Works on a phone.** Cards stack, menus fit the screen, nothing scrolls
     sideways at 390px.
-12. **Empty is an invitation.** An empty list is a `.card.empty` with one
-    line and the button that creates the first thing.
+12. **Empty is one line.** An empty list says so in one short line, with the
+    button that creates the first thing next to it.
 
 ## Do not
 

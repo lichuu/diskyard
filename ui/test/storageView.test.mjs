@@ -64,13 +64,13 @@ test('the More menu holds every other action, never the main one', () => {
   const f = { ...none, canScrub: true, canAddDisk: true, canAttachDisk: true, canReplaceDisk: true, canExport: true, canDestroy: true };
   assert.deepEqual(poolMoreActions(f, 'scrub'), ['add_disk', 'attach_disk', 'replace_disk', 'export', 'destroy']);
   assert.deepEqual(poolMoreActions(f, null), ['scrub', 'add_disk', 'attach_disk', 'replace_disk', 'export', 'destroy']);
-  assert.equal(poolActionWords('destroy', 'zfs', { destroyIsDanger: true }).danger, true);
-  assert.deepEqual(poolActionWords('destroy', 'mergerfs', { destroyIsDanger: false }), { label: 'Remove pool', hint: 'Files stay on the disks', danger: false });
+  assert.equal(poolActionWords('destroy', { destroyIsDanger: true }).danger, true);
+  assert.deepEqual(poolActionWords('destroy', { destroyIsDanger: false }), { label: 'Remove pool', danger: false });
   for (const a of ['sync', 'scrub', 'fix', 'add_disk', 'attach_disk', 'replace_disk', 'readd_disk', 'remove_disk', 'export']) {
-    const w = poolActionWords(a, 'zfs', { destroyIsDanger: true });
+    const w = poolActionWords(a, { destroyIsDanger: true });
     assert.equal(w.danger, false, a);
-    const words = w.hint.split(' ').length;
-    assert.ok(words >= 3 && words <= 6, `${a}: ${w.hint}`);
+    // A menu entry is its label: no second line to explain it.
+    assert.deepEqual(Object.keys(w).sort(), ['danger', 'label'], a);
   }
 });
 

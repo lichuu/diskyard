@@ -1,14 +1,12 @@
 <script lang="ts">
   // The "…" menu of a disk, pool or task row, and the page's More menu.
-  // Destructive entries go last, after a line, in red. hint is accepted so
-  // callers can pass their action words as they are; the menu shows labels.
+  // Destructive entries go last, after a line, in red. One label per entry.
   import { DropdownMenu } from 'bits-ui';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
 
   export interface MenuEntry {
     id: string;
     label: string;
-    hint?: string;
     danger?: boolean;
     disabled?: boolean;
   }

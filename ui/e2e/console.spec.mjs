@@ -558,3 +558,20 @@ test('a viewer sees drift without the fix and lands on an allowed tab', async ({
   await expect(card).toContainText('An administrator can put them back');
   await expect(card.getByRole('button', { name: 'Put them back' })).toHaveCount(0);
 });
+
+test('menu entries are one label, with no second line under them', async ({ page }) => {
+  await signIn(page);
+  const oneLine = async (items) => {
+    const texts = await items.evaluateAll((els) => els.map((el) => el.innerText.trim()));
+    expect(texts.length).toBeGreaterThan(0);
+    for (const t of texts) expect(t, t).not.toContain('\n');
+    expect(await items.locator('.muted, .small').count()).toBe(0);
+  };
+  await visit(page, 'Storage');
+  await page.getByRole('button', { name: 'Actions for tank', exact: true }).click();
+  await oneLine(page.getByRole('menuitem'));
+  await page.keyboard.press('Escape');
+  await visit(page, 'Protection');
+  await page.locator('main details.more > summary').first().click();
+  await oneLine(page.locator('main details.more[open] .menu-item'));
+});

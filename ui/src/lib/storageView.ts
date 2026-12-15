@@ -121,30 +121,30 @@ export function poolMoreActions(f: PoolFlags, main: PoolAction | null): PoolActi
 }
 
 /** Button and menu words for a pool action. */
-export function poolActionWords(a: PoolAction, kind: string, f: Pick<PoolFlags, 'destroyIsDanger'>): { label: string; hint: string; danger: boolean } {
+export function poolActionWords(a: PoolAction, f: Pick<PoolFlags, 'destroyIsDanger'>): { label: string; danger: boolean } {
   switch (a) {
     case 'sync':
-      return { label: 'Sync', hint: 'Protect files added since last time', danger: false };
+      return { label: 'Sync', danger: false };
     case 'scrub':
-      return { label: 'Scrub', hint: 'Check every file for damage', danger: false };
+      return { label: 'Scrub', danger: false };
     case 'fix':
-      return { label: 'Repair', hint: 'Fix damaged files from parity', danger: false };
+      return { label: 'Repair', danger: false };
     case 'add_disk':
-      return { label: 'Add disk', hint: kind === 'mergerfs' ? 'Add a disk or a folder' : 'Grow the pool with a disk', danger: false };
+      return { label: 'Add disk', danger: false };
     case 'attach_disk':
-      return { label: 'Attach disk', hint: 'Mirror one of its disks', danger: false };
+      return { label: 'Attach disk', danger: false };
     case 'replace_disk':
-      return { label: 'Replace disk', hint: 'Swap in a new disk', danger: false };
+      return { label: 'Replace disk', danger: false };
     case 'readd_disk':
-      return { label: 'Put a disk back', hint: 'Re-add a disk it lost', danger: false };
+      return { label: 'Re-add disk', danger: false };
     case 'remove_disk':
-      return { label: 'Remove a folder', hint: 'Its files stay on the disk', danger: false };
+      return { label: 'Remove a folder', danger: false };
     case 'export':
-      return { label: 'Export', hint: 'Unplug safely to move it', danger: false };
+      return { label: 'Export', danger: false };
     case 'destroy':
       return f.destroyIsDanger
-        ? { label: 'Destroy', hint: 'Erases everything on it', danger: true }
-        : { label: 'Remove pool', hint: 'Files stay on the disks', danger: false };
+        ? { label: 'Destroy', danger: true }
+        : { label: 'Remove pool', danger: false };
   }
 }
 
@@ -395,18 +395,18 @@ export function diskMoreActions(d: ViewDisk, wipeable: boolean, inPool: boolean)
   return out;
 }
 
-export function diskActionWords(a: DiskAction): { label: string; hint: string; danger: boolean } {
+export function diskActionWords(a: DiskAction): { label: string; danger: boolean } {
   switch (a) {
     case 'use_in_pool':
-      return { label: 'Use in a pool', hint: 'Start a new pool with it', danger: false };
+      return { label: 'Use in a pool', danger: false };
     case 'look':
-      return { label: 'Use the files on it', hint: 'Look at them first, read-only', danger: false };
+      return { label: 'Mount read-only', danger: false };
     case 'start_using':
-      return { label: 'Start using it', hint: 'Mount it for good', danger: false };
+      return { label: 'Mount read-write', danger: false };
     case 'release':
-      return { label: 'Unmount', hint: 'Its files stay on the disk', danger: false };
+      return { label: 'Unmount', danger: false };
     case 'wipe':
-      return { label: 'Wipe', hint: 'Erase everything on it', danger: true };
+      return { label: 'Wipe', danger: true };
   }
 }
 

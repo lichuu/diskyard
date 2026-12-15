@@ -1,10 +1,8 @@
 <script lang="ts">
-  // The actions that are not the one main thing a card is for. Each entry
-  // has a short hint under it, so nobody has to guess what a word means.
+  // The actions that are not the one main thing a card is for: one label each.
   export interface MenuAction {
     id: string;
     label: string;
-    hint?: string;
     danger?: boolean;
   }
   interface Props {
@@ -40,7 +38,6 @@
       {#each actions as a (a.id)}
         <button class="menu-item" class:danger={a.danger} type="button" aria-label={a.label} {disabled} onclick={() => pick(a.id)}>
           <span>{a.label}</span>
-          {#if a.hint}<span class="muted small">{a.hint}</span>{/if}
         </button>
       {/each}
     </div>

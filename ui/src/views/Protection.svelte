@@ -752,18 +752,18 @@
 
   function jobMenu(job: Job, run: JobRun | undefined, running: boolean, main: MainAction): MenuAction[] {
     const acts: MenuAction[] = [];
-    if (!isReadOnly && !running && main !== 'run') acts.push({ id: 'run', label: 'Run now', hint: 'Run it once, right away' });
-    if (run && main !== 'whatwrong') acts.push({ id: 'log', label: 'Last log', hint: 'What it printed last time' });
+    if (!isReadOnly && !running && main !== 'run') acts.push({ id: 'run', label: 'Run now' });
+    if (run && main !== 'whatwrong') acts.push({ id: 'log', label: 'Last log' });
     if (isReadOnly) {
-      acts.push({ id: 'edit', label: 'Settings', hint: 'See how it is set up' });
+      acts.push({ id: 'edit', label: 'Settings' });
     } else {
-      acts.push({ id: 'edit', label: 'Edit', hint: 'Change what, where and when' });
-      if (job.enabled) acts.push({ id: 'pause', label: 'Pause', hint: 'Stop running it on schedule' });
-      else if (main !== 'resume') acts.push({ id: 'resume', label: 'Resume', hint: 'Run it on schedule again' });
+      acts.push({ id: 'edit', label: 'Edit' });
+      if (job.enabled) acts.push({ id: 'pause', label: 'Pause' });
+      else if (main !== 'resume') acts.push({ id: 'resume', label: 'Resume' });
     }
-    if (main !== 'history') acts.push({ id: 'history', label: 'History', hint: 'Every run, with its log' });
-    if (!isReadOnly && job.kind === 'backup.restic') acts.push({ id: 'restore', label: 'Restore', hint: 'Get files back from it' });
-    if (!isReadOnly) acts.push({ id: 'delete', label: 'Delete', hint: 'Its backups and snapshots stay', danger: true });
+    if (main !== 'history') acts.push({ id: 'history', label: 'History' });
+    if (!isReadOnly && job.kind === 'backup.restic') acts.push({ id: 'restore', label: 'Restore' });
+    if (!isReadOnly) acts.push({ id: 'delete', label: 'Delete', danger: true });
     return acts;
   }
 
@@ -1659,7 +1659,7 @@
                     <button class="btn primary" type="button" onclick={() => openSnapshotBrowser(sh.name, sn.name)}>Browse files</button>
                     {#if !isReadOnly}
                       <MoreMenu
-                        actions={[{ id: 'delete', label: 'Delete', hint: 'This earlier version is gone', danger: true }]}
+                        actions={[{ id: 'delete', label: 'Delete', danger: true }]}
                         onPick={() => deleteSnap(sh.name, sn.name)}
                       />
                     {/if}
@@ -1701,7 +1701,7 @@
             {#if !isReadOnly}
               <div class="card-acts">
                 <MoreMenu
-                  actions={[{ id: 'delete', label: 'Delete', hint: 'Jobs that use it stop working', danger: true }]}
+                  actions={[{ id: 'delete', label: 'Delete', danger: true }]}
                   onPick={() => deleteRemote(r.name)}
                 />
               </div>

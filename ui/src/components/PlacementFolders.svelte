@@ -430,18 +430,6 @@
     drain: 'Drain',
     detach: 'Detach',
   };
-  // One short line under each menu entry, so nobody has to guess the word.
-  const ACTION_HINTS: Record<RuleAction, string> = {
-    activate: 'Start using this rule',
-    edit: 'Change this draft',
-    preview: 'See what would move',
-    delete: 'Remove this draft',
-    move: 'Fast to slow, now',
-    pause: 'Stop automatic moves',
-    resume: 'Allow automatic moves again',
-    drain: 'Send new files to one side',
-    detach: 'Back to one plain folder',
-  };
   const BUSY_LABELS: Partial<Record<RuleAction, string>> = {
     activate: 'Planning…',
     move: 'Planning…',
@@ -579,7 +567,7 @@
                 </button>
               {/if}
               <MoreMenu
-                actions={more.map((a) => ({ id: a, label: ACTION_LABELS[a], hint: ACTION_HINTS[a], danger: a === 'delete' || a === 'detach' }))}
+                actions={more.map((a) => ({ id: a, label: ACTION_LABELS[a], danger: a === 'delete' || a === 'detach' }))}
                 disabled={busyId === rec.id}
                 onPick={(id) => onRowAction(rec, id as RuleAction)}
               />

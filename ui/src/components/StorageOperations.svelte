@@ -105,7 +105,7 @@
             {#if op.status === 'running' && !readOnly}
               <StorageMenu
                 label="Actions for {op.summary}"
-                items={[{ id: 'stop', label: stopping === op.id ? 'Stopping…' : 'Stop', hint: 'Stop after the current step', disabled: stopping === op.id }]}
+                items={[{ id: 'stop', label: stopping === op.id ? 'Stopping…' : 'Stop', disabled: stopping === op.id }]}
                 onPick={() => stop(op)}
               />
             {/if}

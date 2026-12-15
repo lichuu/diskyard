@@ -764,14 +764,14 @@
             {#if pushSubscribed}
               <button class="btn primary" type="button" onclick={testPush} disabled={pushBusy !== ''}>{pushBusy === 'test' ? 'Sending…' : 'Send a test'}</button>
               <MoreMenu
-                actions={[{ id: 'off', label: 'Turn off', hint: 'No more alerts on this device' }]}
+                actions={[{ id: 'off', label: 'Turn off' }]}
                 disabled={pushBusy !== ''}
                 onPick={onPushPick}
               />
             {:else}
               <button class="btn primary" type="button" onclick={enablePush} disabled={pushBusy !== '' || pushPermission === 'denied'}>{pushBusy === 'enable' ? 'Turning on…' : 'Turn on'}</button>
               <MoreMenu
-                actions={[{ id: 'test', label: 'Send a test', hint: 'To every device that is on' }]}
+                actions={[{ id: 'test', label: 'Send a test' }]}
                 disabled={pushBusy !== ''}
                 onPick={onPushPick}
               />
@@ -796,8 +796,8 @@
               <button class="btn primary" type="button" onclick={() => r.id && testAlertRoute(r.id)}>Send a test</button>
               <MoreMenu
                 actions={[
-                  { id: 'edit', label: 'Edit', hint: 'Change the name or address' },
-                  { id: 'delete', label: 'Delete', hint: 'Stop sending alerts here', danger: true },
+                  { id: 'edit', label: 'Edit' },
+                  { id: 'delete', label: 'Delete', danger: true },
                 ]}
                 onPick={(id) => routeAction(r, id)}
               />
@@ -863,7 +863,7 @@
             <span>{scopeWords(k.scopes)}</span>
             <div class="card-acts">
               <MoreMenu
-                actions={[{ id: 'revoke', label: 'Revoke', hint: 'Stops this key working now', danger: true }]}
+                actions={[{ id: 'revoke', label: 'Revoke', danger: true }]}
                 onPick={() => revokeKey(k)}
               />
             </div>

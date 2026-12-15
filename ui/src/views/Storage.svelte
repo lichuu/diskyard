@@ -1275,8 +1275,8 @@
       variant="button"
       label="More"
       items={[
-        { id: 'rescan', label: loading ? 'Rescanning…' : 'Rescan', hint: 'Look for disks and pools again', disabled: loading },
-        ...(subtab === 'pools' && !isReadOnly ? [{ id: 'import', label: 'Import ZFS pool', hint: 'Use a pool from other disks', disabled: planningBusy }] : []),
+        { id: 'rescan', label: loading ? 'Rescanning…' : 'Rescan', disabled: loading },
+        ...(subtab === 'pools' && !isReadOnly ? [{ id: 'import', label: 'Import ZFS pool', disabled: planningBusy }] : []),
       ]}
       onPick={async (id) => {
         if (id === 'rescan') void load(false);
@@ -1392,13 +1392,13 @@
                   {#if h.tone !== 'on'}<span class="badge state {h.tone}">{h.label}</span>{/if}
                   {#if !isReadOnly && urgent}
                     <button class="btn sm primary" type="button" disabled={planningBusy} onclick={() => runPoolAction(p, urgent)}>
-                      {poolActionWords(urgent, p.kind, flags).label}
+                      {poolActionWords(urgent, flags).label}
                     </button>
                   {/if}
                   {#if !isReadOnly}
                     <StorageMenu
                       label="Actions for {title}"
-                      items={menu.map((a) => ({ id: a, ...poolActionWords(a, p.kind, flags), disabled: planningBusy }))}
+                      items={menu.map((a) => ({ id: a, ...poolActionWords(a, flags), disabled: planningBusy }))}
                       onPick={(id) => runPoolAction(p, id as PoolAction)}
                     />
                   {/if}
@@ -1752,7 +1752,7 @@
                 {#if !isReadOnly}
                   <StorageMenu
                     label="Actions for {m.name}"
-                    items={[{ id: 'remove', label: remoteDeletingId === m.id ? 'Removing…' : 'Remove', hint: 'Files on the other machine stay', disabled: remoteDeletingId === m.id }]}
+                    items={[{ id: 'remove', label: remoteDeletingId === m.id ? 'Removing…' : 'Remove', disabled: remoteDeletingId === m.id }]}
                     onPick={() => deleteRemoteMount(m)}
                   />
                 {/if}
