@@ -123,3 +123,12 @@ test('shares in the same state are one protection row, worst first', async () =>
     { tone: 'on', line: 'Protected', names: ['a', 'b'] },
   ]);
 });
+
+test('a SnapRAID sync that is due is amber, a missing disk is red', () => {
+  const facts = { inSync: true, includeActive: true, smbActive: true, nfsActive: true, shares: [] };
+  const tone = (p) => thingsToLookAt({ ...facts, problems: [p] })[0].tone;
+  assert.equal(tone('SnapRAID parity is out of date. Run a sync.'), 'hold');
+  assert.equal(tone('SnapRAID parity could not be checked (exit code 1)'), 'hold');
+  assert.equal(tone('SnapRAID data disk d1 is missing / not mounted'), 'broken');
+  assert.equal(tone('SnapRAID: error reading /mnt/disk1'), 'broken');
+});

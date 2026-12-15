@@ -3,8 +3,10 @@
   import Bell from '@lucide/svelte/icons/bell';
   import X from '@lucide/svelte/icons/x';
   import Undo2 from '@lucide/svelte/icons/undo-2';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { bellSplit, dismissNotices, notices, refreshNotices, restoreNotices } from '../lib/notices.svelte';
   import { backAt, type BellItem } from '../lib/attention';
+  import { uiState } from '../lib/ui.svelte';
 
   const split = $derived(bellSplit());
   const count = $derived(split.shown.length);
@@ -17,11 +19,6 @@
         : 'Notifications, nothing needs a look',
   );
 
-  function placeName(href: string): string {
-    const name = href.replace(/^#\//, '').split('/')[0];
-    return name.charAt(0).toUpperCase() + name.slice(1);
-  }
-
   function hideLabel(item: BellItem): string {
     return item.tone === 'broken' ? 'Hide for a day' : 'Dismiss';
   }
@@ -29,13 +26,26 @@
   function until(item: BellItem): string {
     return backAt(notices.dismissed.find((d) => d.key === item.key)?.until);
   }
+
+  /** Where the item takes you: drift is fixed on the Overview. */
+  function dest(item: BellItem): string {
+    return item.fix === 'shares' ? '#/overview' : (item.href ?? '');
+  }
+
+  function go(item: BellItem) {
+    uiState.reveal = item.reveal ?? null;
+    notices.open = false;
+  }
 </script>
 
-{#snippet open(item: BellItem)}
-  {#if item.fix === 'shares'}
-    <a class="btn sm" href="#/overview" onclick={() => (notices.open = false)}>Open Overview</a>
-  {:else if item.href}
-    <a class="btn sm" href={item.href} onclick={() => (notices.open = false)}>Open {placeName(item.href)}</a>
+{#snippet line(item: BellItem, after: string)}
+  {#if dest(item)}
+    <a class="link-row notice-text" href={dest(item)} onclick={() => go(item)}>
+      <span>{item.text}{#if after}<span class="notice-until">{after}</span>{/if}</span>
+      <ChevronRight class="chev" size={15} strokeWidth={1.75} aria-hidden="true" />
+    </a>
+  {:else}
+    <span class="notice-text"><span>{item.text}{#if after}<span class="notice-until">{after}</span>{/if}</span></span>
   {/if}
 {/snippet}
 
@@ -54,30 +64,24 @@
     <Popover.Content class="notices" side="bottom" align="end" sideOffset={8} collisionPadding={10} aria-label="Notifications">
       <div class="notices-head">
         <span>Notifications</span>
-        <span class="notices-head-actions">
-          {#if count > 0}
-            <button class="btn sm" type="button" onclick={() => void dismissNotices(split.shown)}>Clear all</button>
-          {/if}
-          <Popover.Close class="btn sm">Close</Popover.Close>
-        </span>
+        {#if count > 0}
+          <button class="btn sm" type="button" onclick={() => void dismissNotices(split.shown)}>Clear all</button>
+        {/if}
       </div>
       {#if count > 0}
         <ul aria-label="Needs a look">
           {#each split.shown as item (item.key)}
             <li class={item.tone}>
-              <span>{item.text}</span>
-              <span class="notice-actions">
-                {@render open(item)}
-                <button
-                  class="icon-btn notice-x"
-                  type="button"
-                  aria-label={hideLabel(item)}
-                  title={hideLabel(item)}
-                  onclick={() => void dismissNotices([item])}
-                >
-                  <X size={15} strokeWidth={1.75} aria-hidden="true" />
-                </button>
-              </span>
+              {@render line(item, '')}
+              <button
+                class="icon-btn notice-x"
+                type="button"
+                aria-label={hideLabel(item)}
+                title={hideLabel(item)}
+                onclick={() => void dismissNotices([item])}
+              >
+                <X size={15} strokeWidth={1.75} aria-hidden="true" />
+              </button>
             </li>
           {/each}
         </ul>
@@ -85,38 +89,25 @@
         <p class="notices-empty">Nothing needs a look.</p>
       {/if}
       {#if split.hidden.length > 0}
-        {#if !notices.showDismissed}
-          <p class="notices-quiet">
-            {count === 0 ? 'Nothing new.' : ''}
-            {split.hidden.length === 1 ? '1 dismissed.' : `${split.hidden.length} dismissed.`}
-            <button class="text-btn" type="button" onclick={() => (notices.showDismissed = true)}>Show dismissed</button>
-          </p>
-        {:else}
-          <div class="notices-sub">
-            <span>Dismissed</span>
-            <button class="text-btn" type="button" onclick={() => (notices.showDismissed = false)}>Hide</button>
-          </div>
+        <div class="notices-sub">
+          <button class="text-btn" type="button" aria-expanded={notices.showDismissed} onclick={() => (notices.showDismissed = !notices.showDismissed)}>
+            {notices.showDismissed ? 'Hide dismissed' : `Dismissed (${split.hidden.length})`}
+          </button>
+        </div>
+        {#if notices.showDismissed}
           <ul class="dismissed" aria-label="Dismissed">
             {#each split.hidden as item (item.key)}
               <li class={item.tone}>
-                <span>
-                  <span>
-                    {item.text}
-                    {#if item.tone === 'broken'}<span class="notice-until">Hidden {until(item)}</span>{/if}
-                  </span>
-                </span>
-                <span class="notice-actions">
-                  {@render open(item)}
-                  <button
-                    class="icon-btn notice-x"
-                    type="button"
-                    aria-label="Show again"
-                    title="Show again"
-                    onclick={() => void restoreNotices([item])}
-                  >
-                    <Undo2 size={15} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </span>
+                {@render line(item, item.tone === 'broken' ? `Hidden ${until(item)}` : '')}
+                <button
+                  class="icon-btn notice-x"
+                  type="button"
+                  aria-label="Show again"
+                  title="Show again"
+                  onclick={() => void restoreNotices([item])}
+                >
+                  <Undo2 size={15} strokeWidth={1.75} aria-hidden="true" />
+                </button>
               </li>
             {/each}
           </ul>

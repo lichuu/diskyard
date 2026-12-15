@@ -6,9 +6,8 @@ export interface ApplySharesResultLike {
   warnings?: string[] | null;
 }
 
-export function driftExplanation(admin: boolean): string {
-  const what = 'Shares on this server do not match what is saved here.';
-  return admin ? what : `${what} An administrator can put them back.`;
+export function driftExplanation(): string {
+  return 'Shares on this server do not match what is saved here.';
 }
 
 export function driftConfirmOptions(shareCount: number) {

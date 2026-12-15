@@ -26,9 +26,12 @@ const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 export const uiState = $state<{
   toasts: ToastItem[];
   confirm: PendingConfirm | null;
+  /** A pool, disk or job a link asked its page to open and scroll to. */
+  reveal: { kind: 'pool' | 'disk' | 'job'; name: string } | null;
 }>({
   toasts: [],
   confirm: null,
+  reveal: null,
 });
 
 export function dismissToast(id: number): void {

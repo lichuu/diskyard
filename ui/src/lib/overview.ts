@@ -74,6 +74,7 @@ export function worstFirst<T extends ShareProtectionLike>(shares: readonly T[]):
 }
 
 const neverScrubbed = / has never been scrubbed\.?$/;
+const snapraidChore = /^SnapRAID parity (is out of date|could not be checked)/;
 
 /** Everything that needs a look, most serious first. Empty means all is well. */
 export function thingsToLookAt(f: OverviewFacts): LookItem[] {
@@ -82,7 +83,9 @@ export function thingsToLookAt(f: OverviewFacts): LookItem[] {
   // of them are one chore.
   const never = f.problems.filter((p) => neverScrubbed.test(p));
   for (const p of f.problems) {
-    if (!neverScrubbed.test(p)) out.push({ text: p, tone: 'broken', href: '#/storage' });
+    if (neverScrubbed.test(p)) continue;
+    // A sync that is due is a chore, not a failure.
+    out.push({ text: p, tone: snapraidChore.test(p) ? 'hold' : 'broken', href: '#/storage' });
   }
   if (!f.smbActive) out.push({ text: 'Windows and Mac sharing (SMB) is stopped.', tone: 'broken', href: '#/shares' });
   if (!f.nfsActive) out.push({ text: 'Linux sharing (NFS) is stopped.', tone: 'broken', href: '#/shares' });

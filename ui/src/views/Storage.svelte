@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { sortReplacementCandidates } from '../lib/helpers';
@@ -286,6 +286,17 @@
     el?.scrollIntoView({ block: 'center' });
     el?.focus({ preventScroll: true });
   }
+
+  // A link from an alert or the bell names a pool or disk: open it once the report is in.
+  $effect(() => {
+    const r = uiState.reveal;
+    if (!r || (r.kind !== 'pool' && r.kind !== 'disk') || !report || subtab !== 'pools') return;
+    untrack(() => {
+      uiState.reveal = null;
+      const kind = r.kind as 'pool' | 'disk';
+      void tick().then(() => showCard(kind, r.name));
+    });
+  });
 
   let sortedPools = $derived(sortPools(allPools));
   let diskGroups = $derived(groupDisks(allDisks, allPools));

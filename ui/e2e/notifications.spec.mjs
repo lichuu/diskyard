@@ -66,7 +66,7 @@ const shown = (page) => panel(page).getByRole('list', { name: 'Needs a look' }).
 const hidden = (page) => panel(page).getByRole('list', { name: 'Dismissed' }).getByRole('listitem');
 
 async function openBell(page) {
-  if (await panel(page).isVisible()) await panel(page).getByRole('button', { name: 'Close' }).click();
+  if (await panel(page).isVisible()) await page.keyboard.press('Escape');
   await bell(page).click();
   await expect(panel(page)).toBeVisible();
 }
@@ -91,24 +91,29 @@ test('alerts join the bell worst first, each condition once, and every count agr
   await expect(items.filter({ hasText: 'sdb' })).toHaveCount(1);
   await expect(items.filter({ hasText: 'sdb' })).toContainText('Plan to replace it.');
   await expect(items.filter({ hasText: 'Nightly backup (photos)' })).toHaveCount(1);
-  await expect(items.filter({ hasText: 'Nightly backup (photos)' }).getByRole('link', { name: 'Open Protection' })).toBeVisible();
+  // Each notice is itself the link, one line with its x: no Open buttons.
+  await expect(items.filter({ hasText: 'Nightly backup (photos)' }).getByRole('link')).toHaveAttribute('href', '#/protection/jobs');
+  await expect(panel(page).getByRole('link', { name: /^Open / })).toHaveCount(0);
   // Worst first: the failures lead.
   await expect(items.nth(0)).toHaveClass(/broken/);
   await expect(items.nth(1)).toHaveClass(/broken/);
   await expect(items.last()).toHaveClass(/hold/);
-  await expect(items.filter({ hasText: 'Pool cache' }).getByRole('link', { name: 'Open Storage' })).toBeVisible();
+  await expect(items.filter({ hasText: 'Pool cache' }).getByRole('link')).toHaveAttribute('href', '#/storage');
+  const box = await items.filter({ hasText: 'Pool cache' }).getByRole('link').boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
   const n = await items.count();
   await expect(bell(page)).toHaveAccessibleName(`Notifications, ${n} need a look`);
-  await panel(page).getByRole('button', { name: 'Close' }).click();
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toBeHidden();
   await expect(page.getByRole('status', { name: 'Server status' })).toContainText(`${n} things need a look`);
 
-  // The Alerts tab says where alerts go and what is up now; it keeps no
-  // count of its own to contradict the bell.
+  // The Alerts tab lists what is up now, each alert a link to where it is
+  // dealt with, with no sentence about the bell.
   await page.getByRole('button', { name: 'System', exact: true }).click();
   await page.getByRole('button', { name: 'Alerts', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Alerts now' })).toBeVisible();
-  await expect(page.getByText('Pool cache (btrfs) is 98% full (10.2 GiB free).')).toBeVisible();
-  await expect(page.getByText('The bell shows these too')).toBeVisible();
+  await expect(page.getByRole('link', { name: /Pool cache \(btrfs\) is 98% full/ })).toHaveAttribute('href', '#/storage');
+  await expect(page.getByText('The bell shows these too')).toHaveCount(0);
 });
 
 test('a dismissed notice stays away after a reload and in another browser, and can be shown again', async ({ page, browser }) => {
@@ -121,12 +126,12 @@ test('a dismissed notice stays away after a reload and in another browser, and c
   await expect(job(page)).toHaveCount(0);
   await expect(shown(page)).toHaveCount(before - 1);
   if (before > 1) await expect(bell(page)).toHaveAccessibleName(`Notifications, ${before - 1} need a look`);
-  await expect(panel(page)).toContainText('1 dismissed.');
+  await expect(panel(page)).toContainText('Dismissed (1)');
 
   await page.reload();
   await openBell(page);
   await expect(job(page)).toHaveCount(0);
-  await expect(panel(page)).toContainText('1 dismissed.');
+  await expect(panel(page)).toContainText('Dismissed (1)');
 
   // Another browser, same user: the server kept it.
   const other = await browser.newContext();
@@ -134,11 +139,11 @@ test('a dismissed notice stays away after a reload and in another browser, and c
   await fakeAlerts(second, [failedJob]);
   await signIn(second);
   await openBell(second);
-  await expect(panel(second)).toContainText('1 dismissed.');
+  await expect(panel(second)).toContainText('Dismissed (1)');
   await expect(job(second)).toHaveCount(0);
   await other.close();
 
-  await panel(page).getByRole('button', { name: 'Show dismissed' }).click();
+  await panel(page).getByRole('button', { name: 'Dismissed (1)' }).click();
   await expect(hidden(page)).toHaveCount(1);
   await expect(hidden(page)).toContainText('Nightly backup (photos)');
   await hidden(page).getByRole('button', { name: 'Show again' }).click();
@@ -154,11 +159,11 @@ test('clear all puts everything away, failures only for a day', async ({ page })
   await expect(shown(page).filter({ hasText: 'Pool cache' }).getByRole('button', { name: 'Hide for a day' })).toBeVisible();
   await panel(page).getByRole('button', { name: 'Clear all' }).click();
   await expect(panel(page).getByRole('list', { name: 'Needs a look' })).toHaveCount(0);
-  await expect(panel(page)).toContainText(`Nothing new. ${n} dismissed.`);
+  await expect(panel(page).getByRole('button', { name: `Dismissed (${n})` })).toBeVisible();
   await expect(bell(page)).toHaveAccessibleName('Notifications, nothing new');
   await expect(page.locator('.bell-count')).toHaveCount(0);
 
-  await panel(page).getByRole('button', { name: 'Show dismissed' }).click();
+  await panel(page).getByRole('button', { name: `Dismissed (${n})` }).click();
   await expect(hidden(page)).toHaveCount(n);
   await expect(hidden(page).filter({ hasText: 'Pool cache' })).toContainText(/Hidden until \d{1,2}:\d\d.* (today|tomorrow)/);
   // The server holds the failure for a day, the rest while unchanged.
@@ -172,7 +177,7 @@ test('clear all puts everything away, failures only for a day', async ({ page })
     expect(left).toBeLessThanOrEqual(24 * 3600_000);
   }
   // The Overview still tells the truth about the server.
-  await panel(page).getByRole('button', { name: 'Close' }).click();
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('status', { name: 'Server status' })).toContainText(`${n} things need a look`);
 });
 
@@ -199,3 +204,37 @@ test('a dismissed notice comes back when it gets worse', async ({ page }) => {
   const stored = await page.evaluate(async () => (await (await fetch('/api/v1/me/dismissed-notices')).json()).dismissed);
   expect(stored).toEqual([]);
 });
+
+const degradedTank = {
+  key: 'pool:zfs:tank:state',
+  source: 'storage',
+  level: 'critical',
+  message: 'Pool tank (zfs) is degraded',
+  firstSeen: '2026-12-14T08:00:00Z',
+  lastSeen: '2026-12-14T08:00:00Z',
+};
+
+for (const width of [390, 1440]) {
+  test(`an alert row and its bell notice open the pool or disk they name at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await fakeAlerts(page, [degradedTank, wornDisk]);
+    await page.reload();
+    await page.getByRole('button', { name: 'System', exact: true }).click();
+    await page.getByRole('button', { name: 'Alerts', exact: true }).click();
+    const row = page.getByRole('link', { name: /Pool tank \(zfs\) is degraded/ });
+    await expect(row).toHaveAttribute('href', '#/storage');
+    // The source is not a second line under it.
+    await expect(row).not.toContainText('storage');
+    const box = await row.boundingBox();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await row.click();
+    await expect(page.locator('main h1')).toContainText('Storage');
+    await expect(page.getByRole('button', { name: 'Details of tank' })).toHaveAttribute('aria-expanded', 'true');
+
+    // The bell's notice for the worn disk goes to the same place, the disk opened.
+    await bell(page).click();
+    await shown(page).filter({ hasText: 'sdb' }).getByRole('link').click();
+    await expect(panel(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: /Details of .*\(sdb\)/ })).toHaveAttribute('aria-expanded', 'true');
+  });
+}

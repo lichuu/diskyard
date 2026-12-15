@@ -2,10 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../src/lib/drift.ts';
 
-test('drift explanation offers the action to admins only', () => {
-  assert.equal(driftExplanation(true), 'Shares on this server do not match what is saved here.');
-  assert.match(driftExplanation(false), /An administrator can put them back/);
-  assert.doesNotMatch(driftExplanation(true), /administrator/);
+test('drift explanation names the mismatch, the same for everyone', () => {
+  assert.equal(driftExplanation(), 'Shares on this server do not match what is saved here.');
 });
 
 test('confirm says what files change and what does not', () => {

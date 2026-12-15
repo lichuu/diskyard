@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import {
@@ -874,6 +874,20 @@
   }
 
   // Non-destructive SSE live refresh: silently refreshes jobs, runs, logs, shares, pools without clobbering forms.
+  // A link from an alert or the bell names a job: scroll to its card once the jobs are in.
+  $effect(() => {
+    const r = uiState.reveal;
+    if (!r || r.kind !== 'job' || subtab !== 'jobs' || !jobs.some((j) => j.id === r.name)) return;
+    untrack(() => {
+      uiState.reveal = null;
+      void tick().then(() => {
+        const el = document.querySelector<HTMLElement>(`[data-job="${CSS.escape(r.name)}"]`);
+        el?.scrollIntoView({ block: 'center' });
+        el?.focus({ preventScroll: true });
+      });
+    });
+  });
+
   let seenTick = -1;
   $effect(() => {
     const tick = liveTick;
@@ -1386,7 +1400,7 @@
               {@const main = mainAction(j, displayRun, running)}
               {@const logOpen = selectedRun?.jobId === j.id}
               {@const open = editingJobId === j.id || historyJobId === j.id || (restoreJobId === j.id && !isReadOnly) || logOpen}
-              <li class="card job" class:open data-job={j.id}>
+              <li class="card job" class:open data-job={j.id} tabindex="-1">
                 <div class="card-top">
                   <div class="title-block">
                     <span class="card-title">{j.name}</span>

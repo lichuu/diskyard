@@ -18,7 +18,9 @@
     savePushSubscription,
     sendTestPush,
   } from '../lib/recovery';
-  import { confirmAction, toast } from '../lib/ui.svelte';
+  import { confirmAction, toast, uiState } from '../lib/ui.svelte';
+  import { alertHref, revealOf } from '../lib/attention';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { clearDirty, confirmDiscard, setDirty, trackDirty } from '../lib/dirty.svelte';
   import { DESTINATION_KINDS, destinationHealth, destinationKind, scopeWords } from '../lib/system';
   import AccountsAccessPanel from '../components/AccountsAccessPanel.svelte';
@@ -674,15 +676,14 @@
         {#if activeAlerts.length === 0}<span class="badge state on">All clear</span>{/if}
       </div>
       {#if activeAlerts.length > 0}
-        <p class="muted small">The bell shows these too, with everything else that needs a look.</p>
-        <ul class="lines">
-          {#each activeAlerts as al}
+        <ul class="alert-rows" aria-labelledby="sys-now">
+          {#each activeAlerts as al (al.key)}
             <li>
-              <div class="line-main">
-                <span>{al.message}</span>
-                <span class="muted small">{al.source}</span>
-              </div>
-              <span class="badge state {al.level === 'critical' ? 'broken' : 'hold'}">{al.level === 'critical' ? 'Critical' : 'Warning'}</span>
+              <a class="link-row" href={alertHref(al)} onclick={() => (uiState.reveal = revealOf(al.key) ?? null)}>
+                <span class="alert-text">{al.message}</span>
+                <span class="badge state {al.level === 'critical' ? 'broken' : 'hold'}">{al.level === 'critical' ? 'Critical' : 'Warning'}</span>
+                <ChevronRight class="chev" size={15} strokeWidth={1.75} aria-hidden="true" />
+              </a>
             </li>
           {/each}
         </ul>
@@ -924,10 +925,10 @@
   .rule-fields { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); margin-top: 6px; }
   .kinds { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); }
   .where { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-  .line-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
-  .lines { list-style: none; margin: 0; padding: 0; display: grid; }
-  .lines li { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--border); min-width: 0; }
-  .lines li:first-child { border-top: 0; padding-top: 0; }
-  .lines li:last-child { padding-bottom: 0; }
+  .alert-rows { list-style: none; margin: 0; padding: 0; display: grid; }
+  .alert-rows li + li { border-top: 1px solid var(--border); }
+  .alert-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  .alert-rows .badge { flex: none; }
+  .alert-rows :global(.chev) { margin-left: 0; }
   .card-top h2 { min-width: 0; overflow-wrap: anywhere; }
 </style>

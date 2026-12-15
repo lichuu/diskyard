@@ -12,6 +12,7 @@ import {
   mergeAttention,
   noticeSubject,
   restore,
+  revealOf,
 } from '../src/lib/attention.ts';
 
 const now = Date.parse('2026-12-14T12:00:00Z');
@@ -161,4 +162,41 @@ test('restore and keepCurrent bring items back and drop what no longer applies',
   assert.deepEqual(keepCurrent(list, later, now).map((d) => d.key), later.map((i) => i.key));
   // A day that is up goes too.
   assert.deepEqual(keepCurrent(list, later, now + FAILURE_HIDE_MS).map((d) => d.key), [later[1].key]);
+});
+
+test('SnapRAID lines and the SnapRAID alert are one notice, in the alert’s words', () => {
+  for (const text of [
+    'SnapRAID parity is out of date. Run a sync.',
+    'SnapRAID parity could not be checked (exit code 1)',
+    'SnapRAID: error reading /mnt/disk1',
+    'SnapRAID parity parity is missing / not mounted',
+    'SnapRAID data disk d1 is missing / not mounted',
+  ]) {
+    assert.equal(noticeSubject(text), 'pool:snapraid:state', text);
+  }
+  assert.equal(alertSubject('pool:snapraid:snapraid:state'), 'pool:snapraid:state');
+  const looks = thingsToLookAt({
+    ...well,
+    problems: ['SnapRAID parity could not be checked (exit code 1)', 'SnapRAID data disk d1 is missing / not mounted'],
+  });
+  const lines = mergeAttention(looks, []);
+  assert.deepEqual(lines.map((i) => [i.tone, i.text]), [['broken', 'SnapRAID data disk d1 is missing / not mounted']]);
+  const bell = mergeAttention(looks, [
+    { key: 'pool:snapraid:snapraid:state', source: 'storage', level: 'critical', message: 'SnapRAID parity is degraded' },
+  ]);
+  assert.deepEqual(bell.map((i) => [i.tone, i.text, i.href]), [['broken', 'SnapRAID parity is degraded', '#/storage']]);
+  assert.deepEqual(bell[0].reveal, { kind: 'pool', name: 'snapraid' });
+});
+
+test('an item names the pool, disk or job its page opens', () => {
+  assert.deepEqual(revealOf('pool:zfs:tank:state'), { kind: 'pool', name: 'tank' });
+  assert.deepEqual(revealOf('pool:tank:state'), { kind: 'pool', name: 'tank' });
+  assert.deepEqual(revealOf('disk:sdb:warning'), { kind: 'disk', name: 'sdb' });
+  assert.deepEqual(revealOf('job:j1:failed'), { kind: 'job', name: 'j1' });
+  assert.equal(revealOf('files:drift'), undefined);
+  assert.equal(revealOf(null), undefined);
+  const bell = mergeAttention(thingsToLookAt({ ...well, problems: ['Disk sdb shows early signs of failure: worn'] }), [
+    { key: 'job:j1:failed', source: 'jobs', level: 'warning', message: 'Job "Nightly" failed: exit 1' },
+  ]);
+  assert.deepEqual(bell.map((i) => i.reveal), [{ kind: 'disk', name: 'sdb' }, { kind: 'job', name: 'j1' }]);
 });

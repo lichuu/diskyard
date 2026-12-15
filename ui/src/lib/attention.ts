@@ -11,6 +11,12 @@ export interface AlertLike {
   message: string;
 }
 
+/** The one thing an item is about, for its page to open and scroll to. */
+export interface Reveal {
+  kind: 'pool' | 'disk' | 'job';
+  name: string;
+}
+
 export interface BellItem extends LookItem {
   /**
    * Names what the item says. When the item changes (a count goes up, a
@@ -18,6 +24,8 @@ export interface BellItem extends LookItem {
    * old one no longer hides it.
    */
   key: string;
+  /** The pool, disk or job it names, when there is one. */
+  reveal?: Reveal;
 }
 
 /** One notice put away, as GET /api/v1/me/dismissed-notices stores it. */
@@ -70,6 +78,8 @@ export function noticeSubject(text: string): string | null {
     [/^Btrfs filesystem (\S+) was last scrubbed/, (m) => `pool:${m[1]}:scrub-overdue`],
     [/^Btrfs filesystem (\S+): the last scrub found errors/, (m) => `pool:${m[1]}:scrub-errors`],
     [/^ZFS pool (\S+): /, (m) => `pool:${m[1]}:state`],
+    // The storage report's SnapRAID lines are all the array's state.
+    [/^SnapRAID/, () => 'pool:snapraid:state'],
   ];
   for (const [re, subject] of rules) {
     const m = text.match(re);
@@ -88,6 +98,18 @@ export function alertSubject(key: string): string | null {
   if ((m = key.match(/^disk:([^:]+):temp$/))) return `disk:${m[1]}:temp`;
   if ((m = key.match(/^pool:[^:]+:([^:]+):(scrub-never|scrub-overdue|scrub-errors|state)$/))) return `pool:${m[1]}:${m[2]}`;
   return null;
+}
+
+/** The pool, disk or job a subject or alert key names. */
+export function revealOf(keyOrSubject: string | null): Reveal | undefined {
+  if (!keyOrSubject) return undefined;
+  let m: RegExpMatchArray | null;
+  if ((m = keyOrSubject.match(/^pool:[^:]+:([^:]+):[^:]+$/)) || (m = keyOrSubject.match(/^pool:([^:]+):[^:]+$/))) {
+    return { kind: 'pool', name: m[1] };
+  }
+  if ((m = keyOrSubject.match(/^disk:([^:]+):/))) return { kind: 'disk', name: m[1] };
+  if ((m = keyOrSubject.match(/^job:([^:]+):/))) return { kind: 'job', name: m[1] };
+  return undefined;
 }
 
 /** Where the owner can act on an alert. */
@@ -110,6 +132,7 @@ const neverOne = / has never been scrubbed\.?/;
 interface Draft extends LookItem {
   parts: string[];
   subject: string | null;
+  reveal?: Reveal;
 }
 
 /**
@@ -120,7 +143,21 @@ interface Draft extends LookItem {
  * many there are and whichever source reports them.
  */
 export function mergeAttention(items: readonly LookItem[], alerts: readonly AlertLike[]): BellItem[] {
-  const drafts: Draft[] = items.map((i) => ({ ...i, parts: [i.text], subject: noticeSubject(i.text) }));
+  // Notices about the same thing (two SnapRAID lines) are one, in the words of the worse.
+  const drafts: Draft[] = [];
+  for (const i of items) {
+    const subject = noticeSubject(i.text);
+    const same = subject ? drafts.find((d) => d.subject === subject) : undefined;
+    if (same) {
+      same.parts.push(i.text);
+      if (toneRank[i.tone] < toneRank[same.tone]) {
+        same.tone = i.tone;
+        same.text = i.text;
+      }
+      continue;
+    }
+    drafts.push({ ...i, parts: [i.text], subject, reveal: revealOf(subject) });
+  }
   const sorted = [...alerts].sort((a, b) => a.key.localeCompare(b.key));
   for (const a of sorted) {
     const tone: Tone = a.level === 'critical' ? 'broken' : 'hold';
@@ -132,9 +169,10 @@ export function mergeAttention(items: readonly LookItem[], alerts: readonly Aler
       same.parts.push(part);
       if (toneRank[tone] < toneRank[same.tone]) same.tone = tone;
       if (!same.href && !same.fix) same.href = alertHref(a);
+      same.reveal = revealOf(a.key) ?? same.reveal;
       continue;
     }
-    drafts.push({ text: a.message, tone, href: alertHref(a), parts: [part], subject });
+    drafts.push({ text: a.message, tone, href: alertHref(a), parts: [part], subject, reveal: revealOf(a.key) });
   }
 
   // Never scrubbed: one item, counted across both sources.
@@ -157,6 +195,7 @@ export function mergeAttention(items: readonly LookItem[], alerts: readonly Aler
       const item: BellItem = { text: d.text, tone: d.tone, key: keyOf(d.tone, d.parts) };
       if (d.href) item.href = d.href;
       if (d.fix) item.fix = d.fix;
+      if (d.reveal && (d.href || d.fix)) item.reveal = d.reveal;
       return item;
     });
 }

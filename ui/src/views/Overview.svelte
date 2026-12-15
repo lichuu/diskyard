@@ -6,7 +6,7 @@
   import { fmtBytes, svgPoints, latestMetricVal } from '../lib/helpers';
   import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt } from '../lib/overview';
   import {
-    MIN_CHART, defaultUsageRange, firstReading, usagePoints, usageRange, usageRanges, usageWords, whenWords,
+    MIN_CHART, defaultUsageRange, firstReading, usagePoints, usageRange, usageRanges, usageWords,
     type SeriesMap, type UsagePoint, type UsageRange, type UsageWords,
   } from '../lib/usage';
   import { activityCharts as charts } from '../lib/activity';
@@ -100,17 +100,16 @@
 
   type PoolChart = { points: UsagePoint[]; t0: number; t1: number; bucket: number; now: number; words: UsageWords | null; label: string };
   /**
-   * The chart under a pool; while its history is too short for one, when the
-   * chart will show; or nothing. A pool newer than the range picked gets the
-   * longest range its history fills.
+   * The chart under a pool, or nothing while its history is too short. A pool
+   * newer than the range picked gets the longest range its history fills.
    */
-  function poolUsage(pool: Pool, title: string): PoolChart | { soon: number } | null {
+  function poolUsage(pool: Pool, title: string): PoolChart | null {
     const now = usageNow;
     if (!(pool.sizeBytes > 0) || now === null) return null;
     const key = `${pool.kind}:${pool.name}`;
     const first = firstReading(usage, [`pool_used_pct:${key}`, `pool_used_bytes:${key}`], now);
     if (first === null) return null;
-    if (now - first < MIN_CHART) return { soon: first + MIN_CHART };
+    if (now - first < MIN_CHART) return null;
     const own = usageRanges(first, now);
     const range = usageRange(own.includes(shownRange) ? shownRange : defaultUsageRange(own));
     const tier = range.source === '24h' ? usage.raw : range.source === '7d' ? usage.hourly : usage.daily;
@@ -136,12 +135,6 @@
     };
   }
   const usages = $derived(space.rows.map((r) => poolUsage(r.pool, r.title)));
-  // No pool has history enough for a chart yet: one line for them all.
-  const chartsFrom = $derived.by(() => {
-    const known = usages.filter((u) => u !== null);
-    if (known.length === 0 || !known.every((u) => 'soon' in u)) return null;
-    return { at: Math.max(...known.map((u) => ('soon' in u ? u.soon : 0))), many: known.length > 1 };
-  });
 
   // A reading lands every five minutes; the pools' series only.
   async function loadUsage() {
@@ -307,7 +300,7 @@
     </div>
     {#if drift}
       <div class="drift">
-        <span class="look-text">{driftExplanation(!readOnly)}</span>
+        <span class="look-text">{driftExplanation()}</span>
         {#if !readOnly}
           <button class="btn primary sm" type="button" disabled={applyBusy} onclick={reapplyShares}>
             {applyBusy ? 'Putting them back…' : 'Put them back'}
@@ -392,7 +385,7 @@
             {@const used = usages[i]}
             <li class="pool">
               <div class="between">
-                <span><strong>{row.title}</strong> {#if row.pool.mountpoint}<span class="path muted small">{row.pool.mountpoint}</span>{/if}</span>
+                <span><strong>{row.title}</strong> {#if row.pool.mountpoint && !row.pool.mountpoint.endsWith(`/${row.title}`)}<span class="path muted small">{row.pool.mountpoint}</span>{/if}</span>
                 <span class="muted small">{fill.text}</span>
               </div>
               {#if row.pool.sizeBytes > 0}
@@ -414,25 +407,12 @@
                   {/each}
                 </ul>
               {/if}
-              {#if used && 'soon' in used}
-                {#if chartsFrom === null && usageNow !== null}
-                  <p class="muted small flat">A chart of the space used shows here from {whenWords(used.soon, usageNow, 0)}.</p>
-                {/if}
-              {:else if used}
-                <UsageChart {...used} size={row.pool.sizeBytes} />
-              {/if}
+              {#if used}<UsageChart {...used} size={row.pool.sizeBytes} />{/if}
             </li>
           {/each}
         </ul>
-        {#if chartsFrom !== null && usageNow !== null}
-          <p class="muted small flat">
-            {chartsFrom.many ? 'Charts of the space used show' : 'A chart of the space used shows'} here from {whenWords(chartsFrom.at, usageNow, 0)}.
-          </p>
-        {/if}
         {#if space.idle > 0}
-          <p class="muted small flat">
-            {space.idle === 1 ? '1 filesystem is' : `${space.idle} filesystems are`} not in use. <a href="#/storage">Open Storage</a>
-          </p>
+          <p class="muted small flat">{space.idle === 1 ? '1 filesystem is' : `${space.idle} filesystems are`} not mounted.</p>
         {/if}
       {/if}
     </section>
@@ -445,7 +425,7 @@
       {#if !readinessChecked}
         <p class="muted flat">Checking protection…</p>
       {:else if !readiness}
-        <p class="muted flat">Protection status is not available right now.</p>
+        <p class="muted flat">Not available.</p>
       {:else if groups.length === 0}
         <p class="muted flat">Nothing to protect yet.</p>
         <div><a class="btn primary sm" href="#/shares">Create a share</a></div>
@@ -463,7 +443,7 @@
         </ul>
       {/if}
       {#if readiness && !readiness.hasConfigBackup}
-        <p class="muted small flat">You have not backed up your settings. <a href="#/system/config">Back up now</a></p>
+        <p class="small flat">Settings not backed up. <a href="#/system/config">Back up now</a></p>
       {/if}
     </section>
 

@@ -238,8 +238,8 @@ for (const width of [375, 1440]) {
     await status.getByRole('button', { name: 'Show' }).click();
     const notices = page.getByRole('dialog', { name: 'Notifications' });
     await expect(notices).toContainText('2 shares are not fully protected.');
-    await expect(notices.getByRole('link', { name: 'Open Storage' }).first()).toBeVisible();
-    await expect(notices.getByRole('link', { name: 'Open Protection' })).toBeVisible();
+    await expect(notices.locator('a[href="#/storage"]').first()).toBeVisible();
+    await expect(notices.getByRole('link', { name: '2 shares are not fully protected.' })).toHaveAttribute('href', '#/protection');
     await noOverflow(page, width, 'notifications');
     await page.keyboard.press('Escape');
     await expect(notices).toBeHidden();
@@ -280,7 +280,7 @@ for (const width of [375, 1440]) {
     expect(gap).toBeGreaterThanOrEqual(14);
 
     await page.getByRole('button', { name: /^Notifications/ }).click();
-    await notices.getByRole('link', { name: 'Open Protection' }).click();
+    await notices.getByRole('link', { name: '2 shares are not fully protected.' }).click();
     await expect(notices).toBeHidden();
     await expect(page.locator('main h1')).toContainText('Protection');
   });
@@ -346,7 +346,9 @@ for (const width of [375, 1440]) {
     start = now - 30 * 60;
     await page.reload();
     const fresh = page.getByRole('region', { name: 'Space' });
-    await expect(fresh).toContainText(/Charts of the space used show here from \d/);
+    // No chart yet, and no sentence saying when one will come.
+    await expect(fresh.getByRole('meter').first()).toBeVisible();
+    await expect(fresh).not.toContainText(/shows? here from/);
     await expect(fresh.getByRole('slider')).toHaveCount(0);
     await expect(fresh.getByRole('radio')).toHaveCount(0);
   });
@@ -555,7 +557,8 @@ test('a viewer sees drift without the fix and lands on an allowed tab', async ({
 
   await visit(page, 'Overview');
   const card = page.getByRole('status', { name: 'Server status' });
-  await expect(card).toContainText('An administrator can put them back');
+  await expect(card).toContainText('Shares on this server do not match what is saved here.');
+  await expect(card).not.toContainText('administrator');
   await expect(card.getByRole('button', { name: 'Put them back' })).toHaveCount(0);
 });
 
