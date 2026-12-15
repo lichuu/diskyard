@@ -66,3 +66,6 @@
   .row-detail { padding-left: 4px; }
 }
 @media (prefers-reduced-motion: reduce) { .row-toggle svg { transition: none; } }
+.rows > .row { display: block; }
+.menu[role='menu'] { position: static; display: block; max-width: min(320px, calc(100vw - 16px)); }
+.menu-item[role='menuitem'] { flex-direction: row; text-align: left; }
