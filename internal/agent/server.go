@@ -17,6 +17,7 @@ import (
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
+	"diskyard/internal/lockfile"
 
 	"golang.org/x/sys/unix"
 )
@@ -275,6 +276,13 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 			return err
 		}
 	}
+	// Before the socket is replaced: a second agent would take it from the
+	// first one, whose operations it knows nothing about.
+	unlock, err := lockfile.Acquire(socketPath+".lock", "diskyardd")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	_ = os.Remove(socketPath)
 	ln, err := net.Listen("unix", socketPath)
 	if err != nil {

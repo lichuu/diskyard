@@ -26,6 +26,7 @@ import (
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/jobs"
+	"diskyard/internal/lockfile"
 	"diskyard/internal/metrics"
 	"diskyard/internal/store"
 	"diskyard/internal/web"
@@ -81,6 +82,11 @@ func main() {
 			if err != nil {
 				return err
 			}
+			unlock, err := lockServer(dbPath)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			st, host, err := openAll()
 			if err != nil {
 				return err
@@ -125,6 +131,11 @@ func main() {
 			if err := os.MkdirAll(devDir, 0o700); err != nil {
 				return err
 			}
+			unlock, err := lockServer(filepath.Join(devDir, "diskyard.db"))
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			st, err := store.Open(filepath.Join(devDir, "diskyard.db"), filepath.Join(devDir, "master.key"))
 			if err != nil {
 				return err
@@ -464,6 +475,16 @@ func applyDeclarativeStartup(ctx context.Context, st *store.Store, host store.Sh
 		log.Printf("warn: declarative config: %s", w)
 	}
 	return nil
+}
+
+// lockServer keeps a second web server off the same database, where it would
+// run every scheduled job and send every alert twice. Commands do not take
+// the lock: they work beside the server.
+func lockServer(dbPath string) (release func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, fmt.Errorf("create db dir: %w", err)
+	}
+	return lockfile.Acquire(dbPath+".lock", "the Diskyard web server")
 }
 
 func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tlsCert, tlsKey, mode string, secureCookies bool, trustedProxies []netip.Prefix) error {

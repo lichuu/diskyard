@@ -7,11 +7,13 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"syscall"
 
 	"diskyard/internal/agent"
 	"diskyard/internal/driver"
+	"diskyard/internal/lockfile"
 )
 
 var version = "2.0.0-dev"
@@ -54,6 +56,13 @@ func main() {
 			if err := os.MkdirAll(*stateDir, 0o700); err != nil {
 				log.Printf("warning: state directory %s: %v; storage operations are not kept across restarts", *stateDir, err)
 			} else {
+				// Loading the records resumes or closes the operations in
+				// them, so no other agent may be running them.
+				unlock, err := lockfile.Acquire(filepath.Join(*stateDir, "agent.lock"), "diskyardd")
+				if err != nil {
+					log.Fatalf("diskyardd: %v", err)
+				}
+				defer unlock()
 				h.UseStateDir(*stateDir)
 			}
 		}
