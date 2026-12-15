@@ -26,6 +26,7 @@
   import { DESTINATION_KINDS, destinationHealth, destinationKind, scopeWords } from '../lib/system';
   import AccountsAccessPanel from '../components/AccountsAccessPanel.svelte';
   import MoreMenu from '../components/MoreMenu.svelte';
+  import AlertLimitsForm from '../components/AlertLimitsForm.svelte';
   import type { components } from '../lib/api.gen';
 
   type Config = components['schemas']['SystemConfig'];
@@ -86,6 +87,7 @@
   }
   let activeAlerts = $state<ActiveAlert[]>([]);
   let alertRoutes = $state<AlertRoute[]>([]);
+  let alertSettings = $state<components['schemas']['AlertSettings'] | null>(null);
 
   // Alert destination form: closed, new (''), or editing a saved destination (its id).
   let routeForm = $state<string | null>(null);
@@ -262,6 +264,7 @@
     if (alRes.data) {
       activeAlerts = alRes.data.active ?? [];
       alertRoutes = alRes.data.routes ?? [];
+      alertSettings = alRes.data.settings ?? null;
     }
     if (kRes?.data) keys = kRes.data.keys ?? [];
     if (aRes.data) audit = aRes.data.entries ?? [];
@@ -703,6 +706,10 @@
         </ul>
       {/if}
     </section>
+
+    {#if admin && alertSettings}
+      <AlertLimitsForm settings={alertSettings} onSaved={(s) => (alertSettings = s)} />
+    {/if}
 
     <div class="page-head">
       <h2>Where alerts go</h2>
