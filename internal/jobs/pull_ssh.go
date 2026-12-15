@@ -56,7 +56,7 @@ var (
 	pullToolPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 	// extraToolDirs may be set at build time via -ldflags (e.g. Nix packaging)
 	// to a colon-separated list of trusted absolute directories appended to
-	// watchToolDirs, pullToolDirs, and pullToolPath. Never read from runtime env.
+	// pullToolDirs and pullToolPath. Never read from runtime env.
 	extraToolDirs string
 	// KnownHostsPath, when non-empty, takes precedence over KnownHostsEnv and
 	// DefaultKnownHostsPath.
@@ -73,7 +73,6 @@ func init() {
 	if extraToolDirs == "" {
 		return
 	}
-	watchToolDirs = appendExtraToolDirs(watchToolDirs, extraToolDirs)
 	pullToolDirs = appendExtraToolDirs(pullToolDirs, extraToolDirs)
 	pullToolPath = strings.Join(pullToolDirs, ":")
 }

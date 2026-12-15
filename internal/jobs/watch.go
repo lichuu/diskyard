@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -52,13 +50,12 @@ const watchTimeout = 10 * time.Minute
 // backupWatchDriver executes read-only snapshot freshness checks against
 // external Restic, Borg, Kopia, or Proxmox Backup Server repositories.
 //
-// With a host the listing runs in the root agent (root-owned local
-// repositories stay readable); parsing and the freshness rule stay here.
+// The listing runs in the root agent (root-owned local repositories stay
+// readable); parsing and the freshness rule stay here.
 type backupWatchDriver struct {
 	timeout time.Duration // 0: watchTimeout
 	store   *store.Store
 	host    driver.Host
-	runCmd  func(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error)
 	now     func() time.Time
 }
 
@@ -142,48 +139,18 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 	}
 
 	var (
-		binary   string
-		args     []string
-		extraEnv []string
-		parseFn  func([]byte) (time.Time, int, error)
+		binary  string
+		parseFn func([]byte) (time.Time, int, error)
 	)
 	switch s.Tool {
 	case "restic":
-		binary = "restic"
-		args = []string{"snapshots", "--json"}
-		extraEnv = append(extraEnv, "RESTIC_REPOSITORY="+repo)
-		if secret != "" {
-			extraEnv = append(extraEnv, "RESTIC_PASSWORD="+secret)
-		}
-		parseFn = parseResticSnapshotsJSON
+		binary, parseFn = "restic", parseResticSnapshotsJSON
 	case "borg":
-		binary = "borg"
-		args = []string{"list", "--json", "--", repo}
-		// Borg 1.x lists archive times in local time with no zone, which
-		// parseBackupTimestamp reads as UTC.
-		extraEnv = append(extraEnv, "TZ=UTC")
-		if secret != "" {
-			extraEnv = append(extraEnv, "BORG_PASSPHRASE="+secret)
-		}
-		parseFn = parseBorgListJSON
+		binary, parseFn = "borg", parseBorgListJSON
 	case "kopia":
-		binary = "kopia"
-		args = []string{"snapshot", "list", "--all", "--json"}
-		if repo != "default" {
-			args = append(args, "--config-file="+repo)
-		}
-		extraEnv = append(extraEnv, "KOPIA_CHECK_FOR_UPDATES=false")
-		if secret != "" {
-			extraEnv = append(extraEnv, "KOPIA_PASSWORD="+secret)
-		}
-		parseFn = parseKopiaSnapshotsJSON
+		binary, parseFn = "kopia", parseKopiaSnapshotsJSON
 	case "pbs":
-		binary = "proxmox-backup-client"
-		args = []string{"snapshot", "list", "--output-format=json", "--repository=" + repo}
-		if secret != "" {
-			extraEnv = append(extraEnv, "PBS_PASSWORD="+secret)
-		}
-		parseFn = parsePBSSnapshotsJSON
+		binary, parseFn = "proxmox-backup-client", parsePBSSnapshotsJSON
 	default:
 		return "", fmt.Errorf("unsupported backup watch tool %q", s.Tool)
 	}
@@ -191,25 +158,11 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 	displayRepo := redactRepo(repo)
 	_, _ = fmt.Fprintf(logOut, "Watching %s repository %s (maxAgeHours=%d)\n", s.Tool, displayRepo, maxAgeHours)
 
-	var raw []byte
-	var err error
 	timeout := cmp.Or(d.timeout, watchTimeout)
 	listCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if d.host != nil {
-		var out string
-		out, err = d.host.WatchExternalBackup(listCtx, s.Tool, repo, creds, s.Namespace)
-		raw = []byte(out)
-	} else {
-		runner := d.runCmd
-		if runner == nil {
-			runner = execWatchTool
-		}
-		if s.Namespace != "" {
-			args = append(args, "--ns", s.Namespace)
-		}
-		raw, err = runner(listCtx, binary, args, append(extraEnv, plainCredentialEnv(creds)...))
-	}
+	out, err := d.host.WatchExternalBackup(listCtx, s.Tool, repo, creds, s.Namespace)
+	raw := []byte(out)
 	if err != nil && ctx.Err() == nil && listCtx.Err() != nil {
 		err = fmt.Errorf("the repository did not answer within %s", timeout)
 	}
@@ -282,12 +235,11 @@ func evaluateWatchFreshness(tool, repo string, newest time.Time, count int, maxA
 		tool, count, age.Hours(), newest.UTC().Format(time.RFC3339)), nil
 }
 
-// parseResticSnapshotsJSON parses the JSON output of `restic snapshots --json`.
+// parseResticSnapshotsJSON parses the agent's listing of a restic
+// repository: its domain.BackupSnapshot list, whose fields carry the names
+// restic's own `snapshots --json` uses.
 func parseResticSnapshotsJSON(raw []byte) (newest time.Time, count int, err error) {
-	var snaps []struct {
-		ID   string `json:"id"`
-		Time string `json:"time"`
-	}
+	var snaps []domain.BackupSnapshot
 	if err := json.Unmarshal(raw, &snaps); err != nil {
 		return time.Time{}, 0, fmt.Errorf("parse restic snapshots JSON: %w", err)
 	}
@@ -444,56 +396,6 @@ func parsePBSTimestamp(raw json.RawMessage) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid backup-time value %s", string(raw))
 }
 
-var watchToolDirs = []string{
-	"/usr/sbin",
-	"/usr/bin",
-	"/sbin",
-	"/bin",
-	"/usr/local/sbin",
-	"/usr/local/bin",
-}
-
-func findWatchBinary(name string) string {
-	switch name {
-	case "restic", "borg", "kopia", "proxmox-backup-client":
-	default:
-		return ""
-	}
-	for _, dir := range watchToolDirs {
-		p := filepath.Join(dir, name)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
-			return p
-		}
-	}
-	return ""
-}
-
-func execWatchTool(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error) {
-	binPath := findWatchBinary(binary)
-	if binPath == "" {
-		return nil, fmt.Errorf("%s binary not installed in standard system paths", binary)
-	}
-	cmd := exec.CommandContext(ctx, binPath, args...)
-	cmd.Stdin = nil
-	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		errMsg := strings.TrimSpace(stderr.String())
-		if len(errMsg) > 400 {
-			errMsg = errMsg[:400] + "..."
-		}
-		if errMsg != "" {
-			return nil, fmt.Errorf("%s exited with error: %w (%s)", binary, err, errMsg)
-		}
-		return nil, fmt.Errorf("%s exited with error: %w", binary, err)
-	}
-	return stdout.Bytes(), nil
-}
-
 // filterWatchSnapshots keeps the snapshots of one host (restic, Kopia) or
 // one PBS backup group, so a repository shared by several machines is
 // judged by this one's backups only.
@@ -549,10 +451,7 @@ type watchSnapshot struct {
 func listedSnapshots(tool string, raw []byte) (snaps []watchSnapshot, known bool, err error) {
 	switch tool {
 	case "restic":
-		var list []struct {
-			Time  string   `json:"time"`
-			Paths []string `json:"paths"`
-		}
+		var list []domain.BackupSnapshot
 		if err := json.Unmarshal(raw, &list); err != nil {
 			return nil, true, fmt.Errorf("parse restic snapshots JSON: %w", err)
 		}

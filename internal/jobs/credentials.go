@@ -157,22 +157,3 @@ func credentialSecrets(creds domain.RepoCredentials, tool, repo string) []string
 	}
 	return out
 }
-
-// plainCredentialEnv is creds.Env as KEY=value for the variables a tool
-// reads directly; the agent alone turns key files into files.
-func plainCredentialEnv(creds domain.RepoCredentials) []string {
-	keys := make([]string, 0, len(creds.Env))
-	for k := range creds.Env {
-		switch k {
-		case domain.SSHKeyCredential, domain.SSHKnownHostsCredential, domain.GCSKeyCredential:
-			continue
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, k+"="+creds.Env[k])
-	}
-	return out
-}

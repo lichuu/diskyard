@@ -539,8 +539,9 @@ func (m *MockHost) VerifyResticBackup(_ context.Context, repo string, creds doma
 	return fmt.Sprintf("Verified repo integrity + test-restored %s (%d bytes, sha256:9f2c4e61ab07)", samplePath, sampleSize), nil
 }
 
-// WatchExternalBackup returns snapshot listings shaped exactly like each
-// tool's JSON output, with a recent newest snapshot.
+// WatchExternalBackup returns snapshot listings shaped exactly like the
+// real host's: Diskyard's own for restic, each other tool's JSON output,
+// with a recent newest snapshot.
 func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
 	if strings.TrimSpace(repo) == "" || strings.HasPrefix(repo, "-") {
 		return "", errors.New("repository must be non-empty and cannot start with '-'")
@@ -557,14 +558,15 @@ func (m *MockHost) WatchExternalBackup(_ context.Context, tool, repo string, cre
 	switch tool {
 	case "restic":
 		m.mu.Lock()
-		snaps := append([]domain.BackupSnapshot(nil), m.ensureExtra().bSnaps...)
+		snaps := append([]domain.BackupSnapshot{}, m.ensureExtra().bSnaps...)
 		host := m.hostname
 		m.mu.Unlock()
-		list := make([]map[string]any, 0, len(snaps))
-		for _, sn := range snaps {
-			list = append(list, map[string]any{"id": sn.ID + "00000000", "short_id": sn.ID, "time": sn.Time, "hostname": host, "paths": sn.Paths, "tags": sn.Tags})
+		// A restic repository is listed by the backup engine: the listing
+		// is Diskyard's own.
+		for i := range snaps {
+			snaps[i].Hostname = host
 		}
-		doc = list
+		doc = snaps
 	case "borg":
 		doc = map[string]any{
 			"repository": map[string]any{"location": repo},

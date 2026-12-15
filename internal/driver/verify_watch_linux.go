@@ -1,7 +1,6 @@
 package driver
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -26,8 +25,8 @@ import (
 )
 
 func init() {
-	// External backup tools the agent may run for backup.verify / backup.watch
-	// (restic is already allowlisted). Still fixed directories, never a shell.
+	// External backup tools the agent may run for backup.watch (the
+	// backup engine allowlists its own). Still fixed directories, never a shell.
 	for _, t := range []string{"borg", "kopia", "proxmox-backup-client"} {
 		allowedTools[t] = true
 	}
@@ -59,9 +58,9 @@ var (
 	}
 )
 
-// VerifyResticBackup runs `restic check` and optionally a random-file test
-// restore. The password travels only in RESTIC_PASSWORD and is masked in
-// every log line and error.
+// VerifyResticBackup checks the repository and optionally test-restores
+// a random file of the latest snapshot. Credentials reach the engine only
+// through its session and are masked in every log line and error.
 func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	if logOut == nil {
 		logOut = io.Discard
@@ -79,22 +78,14 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds d
 	if maxSampleMB == 0 {
 		maxSampleMB = defaultVerifySampleMB
 	}
-	sess, err := newToolSession("restic", repo, creds)
+	r, err := backupEngineFor().Open(repo, creds)
 	if err != nil {
 		return "", err
 	}
-	defer sess.close()
-	mask := sess.mask
+	defer r.Close()
+	mask := r.Mask
 
-	checkArgs := []string{"check"}
-	if subset != "" {
-		checkArgs = append(checkArgs, "--read-data-subset="+subset)
-	}
-	out, err := runBackupTool(ctx, "restic", checkArgs, sess)
-	if text := strings.TrimSpace(mask(string(out))); text != "" {
-		_, _ = fmt.Fprintln(logOut, text)
-	}
-	if err != nil {
+	if err := r.Check(ctx, subset, logOut); err != nil {
 		return "", err
 	}
 
@@ -105,11 +96,7 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds d
 		return "Verified repo integrity", nil
 	}
 
-	lsOut, err := runBackupTool(ctx, "restic", []string{"ls", "--json", "latest"}, sess)
-	if err != nil {
-		return "", err
-	}
-	picked, ok, err := pickVerifySample(lsOut, int64(maxSampleMB)*1024*1024)
+	picked, ok, err := pickVerifySample(ctx, r, int64(maxSampleMB)*1024*1024)
 	if err != nil {
 		return "", err
 	}
@@ -124,15 +111,8 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds d
 	defer os.RemoveAll(tmpDir)
 
 	_, _ = fmt.Fprintf(logOut, "Test-restoring sample file %s (%d bytes) from latest snapshot\n", mask(picked.path), picked.size)
-	// --verify makes restic re-read the restored file against the snapshot's
-	// content hashes; the include pattern is glob-escaped so names containing
-	// *, ? or [ select exactly the sampled file.
-	restoreArgs := []string{"restore", "latest", "--target", tmpDir, "--verify", "--include", escapeResticInclude(picked.path)}
-	restoreOut, err := runBackupTool(ctx, "restic", restoreArgs, sess)
-	if text := strings.TrimSpace(mask(string(restoreOut))); text != "" {
-		_, _ = fmt.Fprintln(logOut, text)
-	}
-	if err != nil {
+	// verify makes the engine re-read the restored file against the snapshot.
+	if err := r.Restore(ctx, latestSnapshot, picked.path, tmpDir, true, logOut); err != nil {
 		return "", err
 	}
 
@@ -155,14 +135,26 @@ func (h *LinuxHost) WatchExternalBackup(ctx context.Context, tool, repo string, 
 	if namespace != "" && (tool != "pbs" || !domain.PBSNamespaceRe.MatchString(namespace)) {
 		return "", fmt.Errorf("invalid namespace %q", namespace)
 	}
+	if tool == "restic" {
+		// A restic repository, whoever wrote it, is read as Diskyard reads
+		// its own: the listing is Diskyard's.
+		r, err := resticEngine{}.Open(repo, creds)
+		if err != nil {
+			return "", err
+		}
+		defer r.Close()
+		snaps, err := r.Snapshots(ctx)
+		if err != nil {
+			return "", err
+		}
+		out, err := json.Marshal(snaps)
+		return string(out), err
+	}
 	var (
 		bin  string
 		args []string
 	)
 	switch tool {
-	case "restic":
-		bin = "restic"
-		args = []string{"snapshots", "--json"}
 	case "borg":
 		bin = "borg"
 		args = []string{"list", "--json", "--", repo}
@@ -282,44 +274,29 @@ type verifySample struct {
 	size int64
 }
 
-// pickVerifySample chooses a random regular file of at most maxBytes from
-// the NDJSON output of `restic ls --json latest`.
-func pickVerifySample(lsJSON []byte, maxBytes int64) (verifySample, bool, error) {
-	sc := bufio.NewScanner(bytes.NewReader(lsJSON))
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	var candidates []verifySample
-	for lineNo := 1; sc.Scan(); lineNo++ {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
+// pickVerifySample chooses, with equal chances, a regular file of at most
+// maxBytes from the latest snapshot. It keeps one candidate at a time
+// (reservoir sampling), so a snapshot of millions of files costs no memory.
+func pickVerifySample(ctx context.Context, r engineRepo, maxBytes int64) (verifySample, bool, error) {
+	var picked verifySample
+	seen := 0
+	err := r.Walk(ctx, latestSnapshot, func(e snapshotEntry) bool {
+		if e.Kind != entryFile || e.Path == "" || strings.ContainsRune(e.Path, 0) || hasDotDot(e.Path) {
+			return true
 		}
-		var item struct {
-			Type string `json:"type"`
-			Path string `json:"path"`
-			Size int64  `json:"size"`
+		if e.Size < 0 || (maxBytes > 0 && e.Size > maxBytes) {
+			return true
 		}
-		if err := json.Unmarshal(line, &item); err != nil {
-			return verifySample{}, false, fmt.Errorf("parse restic ls JSON line %d: %w", lineNo, err)
+		seen++
+		if verifyRandIntn(seen) == 0 {
+			picked = verifySample{path: e.Path, size: e.Size}
 		}
-		if item.Type != "file" || item.Path == "" || strings.ContainsRune(item.Path, 0) || hasDotDot(item.Path) {
-			continue
-		}
-		if item.Size < 0 || (maxBytes > 0 && item.Size > maxBytes) {
-			continue
-		}
-		candidates = append(candidates, verifySample{path: item.Path, size: item.Size})
+		return true
+	})
+	if err != nil {
+		return verifySample{}, false, err
 	}
-	if err := sc.Err(); err != nil {
-		return verifySample{}, false, fmt.Errorf("scan restic ls JSON: %w", err)
-	}
-	if len(candidates) == 0 {
-		return verifySample{}, false, nil
-	}
-	idx := verifyRandIntn(len(candidates)) % len(candidates)
-	if idx < 0 {
-		idx += len(candidates)
-	}
-	return candidates[idx], true, nil
+	return picked, seen > 0, nil
 }
 
 func hasDotDot(p string) bool {
@@ -329,20 +306,6 @@ func hasDotDot(p string) bool {
 		}
 	}
 	return false
-}
-
-// escapeResticInclude escapes glob metacharacters so restic's --include
-// matches the literal snapshot path.
-func escapeResticInclude(p string) string {
-	var b strings.Builder
-	for _, r := range p {
-		switch r {
-		case '\\', '*', '?', '[', ']':
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
 }
 
 // hashRestoredSample opens the restored copy of snapshotPath inside tmpDir
@@ -378,19 +341,24 @@ func hashRestoredSample(tmpDir, snapshotPath string) (int64, string, error) {
 }
 
 // cappedBuffer keeps at most max bytes and records whether more arrived.
+// The buffer is a field, not embedded: exec copies a command's output with
+// io.Copy, which would use an embedded bytes.Buffer's ReadFrom and so pass
+// Write, and the cap, by.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	max      int
 	overflow bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if room := c.max - c.Len(); room < len(p) {
+	if room := c.max - c.buf.Len(); room < len(p) {
 		c.overflow = true
 		if room > 0 {
-			c.Buffer.Write(p[:room])
+			c.buf.Write(p[:room])
 		}
 		return len(p), nil
 	}
-	return c.Buffer.Write(p)
+	return c.buf.Write(p)
 }
+
+func (c *cappedBuffer) Bytes() []byte { return c.buf.Bytes() }

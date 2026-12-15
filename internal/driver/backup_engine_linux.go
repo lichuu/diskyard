@@ -1,0 +1,118 @@
+package driver
+
+import (
+	"context"
+	"errors"
+	"io"
+	"path"
+
+	"diskyard/internal/domain"
+)
+
+// A backupEngine is the program that makes, lists, restores and checks
+// Diskyard's backups. Everything that crosses this interface is Diskyard's
+// own: a repository address as a job stores it, credentials as
+// domain.RepoCredentials, absolute paths as they were on this machine,
+// exclude patterns as domain.ValidateBackupExcludes accepts them. The
+// program's flags, environment, pattern syntax and output stay in its
+// implementation.
+type backupEngine interface {
+	// Program names the engine's program in logs and errors.
+	Program() string
+	// Open readies one repository. It fails with errNotInstalled when the
+	// program is missing, and when the credentials do not suit the
+	// repository. Close the result: it holds the key files it wrote.
+	Open(repo string, creds domain.RepoCredentials) (engineRepo, error)
+}
+
+// latestSnapshot names the newest snapshot of a repository wherever an
+// engineRepo takes a snapshot ID.
+const latestSnapshot = "latest"
+
+// engineRepo is one repository opened by a backupEngine. A snapshot is an
+// ID from Snapshots, or latestSnapshot. Output the program prints goes to
+// logOut with the credentials masked; errors are masked too.
+type engineRepo interface {
+	Close()
+	// Mask hides the repository's credentials in text.
+	Mask(text string) string
+
+	// RemoveStaleLocks clears the locks of runs that are gone, so that a
+	// run killed earlier (power cut, out of memory) does not block this
+	// one. A failure is logged, not returned. An engine without locks
+	// does nothing.
+	RemoveStaleLocks(ctx context.Context, logOut io.Writer)
+	// Backup stores paths in a new snapshot tagged tag, leaving out what
+	// an exclude pattern matches. It runs at low priority. Stopped midway,
+	// it leaves the repository usable by the next run.
+	Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) error
+	// Forget removes the snapshots tagged tag that keep does not keep, and
+	// with prune the data that only they used. Snapshots without the tag
+	// are never removed. It runs at low priority.
+	Forget(ctx context.Context, tag string, keep retention, prune bool, logOut io.Writer) error
+
+	// Snapshots lists every snapshot in the repository, never nil.
+	Snapshots(ctx context.Context) ([]domain.BackupSnapshot, error)
+	// List calls visit with dir itself (unless dir is /) and then each
+	// item directly in it, until visit returns false. A dir that is not
+	// in the snapshot gives no entries and no error.
+	List(ctx context.Context, snapshot, dir string, visit func(snapshotEntry) bool) error
+	// Walk calls visit with every item in the snapshot, until visit
+	// returns false.
+	Walk(ctx context.Context, snapshot string, visit func(snapshotEntry) bool) error
+	// Restore writes item p of the snapshot, or all of it when p is "",
+	// into the folder target under its full path: /srv/docs/a.txt lands
+	// in target/srv/docs/a.txt. With verify, the engine reads what it
+	// wrote back and compares it with the snapshot.
+	Restore(ctx context.Context, snapshot, p, target string, verify bool, logOut io.Writer) error
+	// Check checks the repository's structure and, when subset is set,
+	// reads that part of its data: "n/t" (group n of t), "x%" or a size
+	// such as "500M" (see validVerifySubset).
+	Check(ctx context.Context, subset string, logOut io.Writer) error
+}
+
+// errNotInstalled is the error of an engine whose program is missing.
+var errNotInstalled = errors.New("not installed")
+
+// retention is how many of a job's newest daily, weekly and monthly
+// snapshots Forget keeps. Zero keeps none of that kind.
+type retention struct {
+	Daily, Weekly, Monthly int
+}
+
+// any reports whether retention keeps anything, that is, whether Forget
+// may run at all: with none set it would remove every snapshot.
+func (k retention) any() bool { return k.Daily > 0 || k.Weekly > 0 || k.Monthly > 0 }
+
+// entryKind is what an item in a snapshot is.
+type entryKind int
+
+const (
+	entryOther entryKind = iota // a symlink, device, socket, ...
+	entryFile                   // a regular file
+	entryDir
+)
+
+// snapshotEntry is one item in a snapshot.
+type snapshotEntry struct {
+	Path    string // absolute, as it was on the backed-up machine
+	Kind    entryKind
+	Size    int64
+	ModTime string // RFC 3339 in UTC when the engine gives a time it can read
+}
+
+func (e snapshotEntry) file() domain.SnapshotFile {
+	return domain.SnapshotFile{Name: path.Base(e.Path), Path: e.Path, IsDir: e.Kind == entryDir, SizeBytes: e.Size, ModTime: e.ModTime}
+}
+
+// backupJobTag is the tag of a backup job's own snapshots: its retention
+// removes only those.
+func backupJobTag(jobID string) string {
+	if jobID == "" {
+		return "diskyard-job:default"
+	}
+	return "diskyard-job:" + jobID
+}
+
+// backupEngineFor is the engine of Diskyard's backup jobs.
+func backupEngineFor() backupEngine { return resticEngine{} }
