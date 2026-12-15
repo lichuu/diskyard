@@ -123,18 +123,3 @@ test('shares in the same state are one protection row, worst first', async () =>
     { tone: 'on', line: 'Protected', names: ['a', 'b'] },
   ]);
 });
-
-test('a pool trend says how much it grew over the time it covers', async () => {
-  const { usageTrend } = await import('../src/lib/overview.ts');
-  const fmt = (b) => `${b} B`;
-  const day = 86400;
-  assert.equal(usageTrend([{ ts: 0, mean: 10 }], 1000, fmt), null);
-  const grew = usageTrend([{ ts: 0, mean: 10 }, { ts: 5 * day, mean: 12 }, { ts: 10 * day, mean: 20 }], 1000, fmt, 100, 20);
-  assert.equal(grew.text, '+100 B in 10 days');
-  assert.equal(grew.points, '', 'three readings are words only, not a line');
-  const six = [0, 2, 4, 6, 8, 10].map((d, i) => ({ ts: d * day, mean: 10 + i * 2 }));
-  assert.equal(usageTrend(six, 1000, fmt, 100, 20).points, '0.0,18.0 20.0,14.8 40.0,11.6 60.0,8.4 80.0,5.2 100.0,2.0');
-  assert.equal(usageTrend([{ ts: 0, mean: 20 }, { ts: 6 * 3600, mean: 15 }], 1000, fmt).text, '−50 B in 6 hours');
-  const flat = usageTrend([{ ts: 0, mean: 19 }, { ts: 3 * day, mean: 19.00001 }], 1000, fmt, 100, 20);
-  assert.equal(flat.text, 'No change in 3 days');
-});

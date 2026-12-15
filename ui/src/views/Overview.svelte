@@ -1,13 +1,19 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { ToggleGroup } from 'bits-ui';
   import { api, apiErr } from '../lib/client';
   import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../lib/drift';
   import { fmtBytes, svgPoints, latestMetricVal } from '../lib/helpers';
-  import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt, usageTrend, TREND_LINE_MIN } from '../lib/overview';
+  import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt } from '../lib/overview';
+  import {
+    MIN_CHART, defaultUsageRange, firstReading, usagePoints, usageRange, usageRanges, usageWords, whenWords,
+    type SeriesMap, type UsagePoint, type UsageRange, type UsageWords,
+  } from '../lib/usage';
   import { activityCharts as charts } from '../lib/activity';
   import { notices, setNotices } from '../lib/notices.svelte';
   import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
+  import UsageChart from '../components/UsageChart.svelte';
   import type { components } from '../lib/api.gen';
 
   type Overview = components['schemas']['OverviewOutBody'];
@@ -27,9 +33,19 @@
   let readiness = $state<RecoveryReadiness | null>(null);
   let pools = $state<Pool[] | null>(null);
   let poolsAt = 0;
-  // How each pool has filled: a month when there is one, else the last day.
-  let history = $state<{ month: MetricsHistory | null; day: MetricsHistory | null }>({ month: null, day: null });
-  let historyAt = 0;
+  // When the storage report the meters show was made, Unix seconds.
+  let storageAt = $state<number | null>(null);
+  // Each pool's space used: readings of the last day, hourly means of the last
+  // week and daily means of the last year.
+  let usage = $state<{ raw: SeriesMap | null; hourly: SeriesMap | null; daily: SeriesMap | null }>({ raw: null, hourly: null, daily: null });
+  let usageAt = 0;
+  const RANGE_KEY = 'diskyard.spaceRange';
+  let picked = $state<UsageRange | null>(null);
+  try {
+    picked = (localStorage.getItem(RANGE_KEY) as UsageRange | null) ?? null;
+  } catch {
+    // No storage: the range is picked for them.
+  }
   let latestLoad = 0;
   let range = $state<MetricRange>('1h');
   let error = $state('');
@@ -60,23 +76,84 @@
     if (data) setNotices(looks);
   });
 
-  function poolTrend(pool: Pool) {
-    const key = `pool_used_pct:${pool.kind}:${pool.name}`;
-    // The month once it has enough days to draw; the last day until then.
-    const month = history.month?.series?.[key];
-    const day = history.day?.series?.[key];
-    const pts = (month?.length ?? 0) >= TREND_LINE_MIN || (day?.length ?? 0) < 2 ? month : day;
-    return usageTrend(pts, pool.sizeBytes, fmtBytes);
+  // The server's clock, not this device's: the newest reading or report.
+  const usageNow = $derived.by(() => {
+    let t = storageAt ?? 0;
+    for (const s of Object.values(usage.raw ?? {})) if (s?.length) t = Math.max(t, s[s.length - 1].ts);
+    return t > 0 ? t : null;
+  });
+  const usageKeys = $derived(
+    space.rows.flatMap((r) => [`pool_used_pct:${r.pool.kind}:${r.pool.name}`, `pool_used_bytes:${r.pool.kind}:${r.pool.name}`]),
+  );
+  const usageOffered = $derived(usageNow === null ? [] : usageRanges(firstReading(usage, usageKeys, usageNow), usageNow));
+  const shownRange = $derived(picked && usageOffered.includes(picked) ? picked : defaultUsageRange(usageOffered));
+
+  function pickRange(r: string) {
+    if (!r) return; // a click on the range already shown keeps it
+    picked = r as UsageRange;
+    try {
+      localStorage.setItem(RANGE_KEY, r);
+    } catch {
+      // Not kept for next time; shown all the same.
+    }
   }
 
-  async function loadHistory() {
-    if (Date.now() - historyAt < 10 * 60_000) return;
-    historyAt = Date.now();
-    const [month, day] = await Promise.all([
-      api.GET('/api/v1/metrics/history', { params: { query: { range: '30d' } } }),
-      api.GET('/api/v1/metrics/history', { params: { query: { range: '24h' } } }),
-    ]).catch(() => [null, null]);
-    history = { month: month?.data ?? history.month, day: day?.data ?? history.day };
+  type PoolChart = { points: UsagePoint[]; t0: number; t1: number; bucket: number; now: number; words: UsageWords | null; label: string };
+  /**
+   * The chart under a pool; while its history is too short for one, when the
+   * chart will show; or nothing. A pool newer than the range picked gets the
+   * longest range its history fills.
+   */
+  function poolUsage(pool: Pool, title: string): PoolChart | { soon: number } | null {
+    const now = usageNow;
+    if (!(pool.sizeBytes > 0) || now === null) return null;
+    const key = `${pool.kind}:${pool.name}`;
+    const first = firstReading(usage, [`pool_used_pct:${key}`, `pool_used_bytes:${key}`], now);
+    if (first === null) return null;
+    if (now - first < MIN_CHART) return { soon: first + MIN_CHART };
+    const own = usageRanges(first, now);
+    const range = usageRange(own.includes(shownRange) ? shownRange : defaultUsageRange(own));
+    const tier = range.source === '24h' ? usage.raw : range.source === '7d' ? usage.hourly : usage.daily;
+    const since = now - range.seconds;
+    const points = usagePoints({
+      pct: tier?.[`pool_used_pct:${key}`],
+      bytes: tier?.[`pool_used_bytes:${key}`],
+      sizeBytes: pool.sizeBytes,
+      bucket: range.bucket,
+      since,
+      now,
+      live: storageAt === null ? null : { ts: storageAt, used: pool.usedBytes },
+    });
+    if (!points.some((p) => !p.now)) return null;
+    return {
+      points,
+      t0: Math.max(since, points[0].ts),
+      t1: now,
+      bucket: range.bucket,
+      now,
+      words: usageWords(points, pool.sizeBytes, range, now, fmtBytes),
+      label: `Space used in ${title} over time`,
+    };
+  }
+  const usages = $derived(space.rows.map((r) => poolUsage(r.pool, r.title)));
+  // No pool has history enough for a chart yet: one line for them all.
+  const chartsFrom = $derived.by(() => {
+    const known = usages.filter((u) => u !== null);
+    if (known.length === 0 || !known.every((u) => 'soon' in u)) return null;
+    return { at: Math.max(...known.map((u) => ('soon' in u ? u.soon : 0))), many: known.length > 1 };
+  });
+
+  // A reading lands every five minutes; the pools' series only.
+  async function loadUsage() {
+    if (Date.now() - usageAt < 5 * 60_000) return;
+    usageAt = Date.now();
+    const get = (range: '24h' | '7d' | '1y') =>
+      api
+        .GET('/api/v1/metrics/history', { params: { query: { range, prefix: 'pool_used_' } } })
+        .then((r) => (r.data?.series ?? null) as SeriesMap | null)
+        .catch(() => null);
+    const [raw, hourly, daily] = await Promise.all([get('24h'), get('7d'), get('1y')]);
+    usage = { raw: raw ?? usage.raw, hourly: hourly ?? usage.hourly, daily: daily ?? usage.daily };
   }
 
   // The storage report is the slow one: on live ticks, at most once a minute.
@@ -84,7 +161,11 @@
     if (silent && Date.now() - poolsAt < 60_000) return;
     poolsAt = Date.now();
     const res = await api.GET('/api/v1/storage').catch(() => null);
-    if (res?.data) pools = res.data.pools ?? [];
+    if (res?.data) {
+      pools = res.data.pools ?? [];
+      const at = Date.parse(res.data.checkedAt ?? '');
+      storageAt = Number.isFinite(at) ? at / 1000 : Date.now() / 1000;
+    }
   }
 
   // What was on screen last time is shown at once while the server answers.
@@ -117,7 +198,7 @@
     const request = ++latestLoad;
     const current = () => request === latestLoad;
     void loadPools(silent);
-    void loadHistory();
+    void loadUsage();
     void api
       .GET('/api/v1/metrics/history', { params: { query: { range } } })
       .then((r) => {
@@ -288,7 +369,16 @@
     <section class="block" aria-labelledby="ov-space">
       <div class="between">
         <h2 id="ov-space">Space</h2>
-        <a class="btn sm" href="#/storage">Open Storage</a>
+        <div class="head-acts">
+          {#if pools?.length && usageOffered.length > 1}
+            <ToggleGroup.Root type="single" class="seg" aria-label="Space used over" bind:value={() => shownRange, pickRange}>
+              {#each usageOffered as r}
+                <ToggleGroup.Item class="seg-item" value={r}>{r}</ToggleGroup.Item>
+              {/each}
+            </ToggleGroup.Root>
+          {/if}
+          <a class="btn sm" href="#/storage">Open Storage</a>
+        </div>
       </div>
       {#if pools === null}
         <p class="muted flat">Checking the disks…</p>
@@ -297,8 +387,9 @@
         <div><a class="btn primary sm" href="#/storage">Set up storage</a></div>
       {:else}
         <ul class="lines">
-          {#each space.rows as row}
+          {#each space.rows as row, i}
             {@const fill = poolFill(row.pool, fmtBytes)}
+            {@const used = usages[i]}
             <li class="pool">
               <div class="between">
                 <span><strong>{row.title}</strong> {#if row.pool.mountpoint}<span class="path muted small">{row.pool.mountpoint}</span>{/if}</span>
@@ -307,17 +398,6 @@
               {#if row.pool.sizeBytes > 0}
                 <div class="meter {fill.cls}" role="meter" aria-label="{row.title} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={fill.pct}>
                   <span style="width: {fill.pct}%"></span>
-                </div>
-              {/if}
-              {#if poolTrend(row.pool)}
-                {@const trend = poolTrend(row.pool)!}
-                <div class="trend">
-                  {#if trend.points}
-                    <svg viewBox="0 0 72 16" width="72" height="16" aria-hidden="true">
-                      <polyline fill="none" stroke="var(--muted)" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" points={trend.points} />
-                    </svg>
-                  {/if}
-                  <span class="muted small">{trend.text}</span>
                 </div>
               {/if}
               {#if row.parts.length > 0}
@@ -334,9 +414,21 @@
                   {/each}
                 </ul>
               {/if}
+              {#if used && 'soon' in used}
+                {#if chartsFrom === null && usageNow !== null}
+                  <p class="muted small flat">A chart of the space used shows here from {whenWords(used.soon, usageNow, 0)}.</p>
+                {/if}
+              {:else if used}
+                <UsageChart {...used} size={row.pool.sizeBytes} />
+              {/if}
             </li>
           {/each}
         </ul>
+        {#if chartsFrom !== null && usageNow !== null}
+          <p class="muted small flat">
+            {chartsFrom.many ? 'Charts of the space used show' : 'A chart of the space used shows'} here from {whenWords(chartsFrom.at, usageNow, 0)}.
+          </p>
+        {/if}
         {#if space.idle > 0}
           <p class="muted small flat">
             {space.idle === 1 ? '1 filesystem is' : `${space.idle} filesystems are`} not in use. <a href="#/storage">Open Storage</a>
@@ -452,8 +544,13 @@
   .parts { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; border-left: 1px solid var(--border); display: grid; gap: 6px; }
   .lines .parts li { display: grid; grid-template-columns: minmax(56px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 10px; padding: 0; border: 0; font-size: 13px; }
   .meter.thin { height: 4px; }
-  .trend { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
-  .trend svg { display: block; flex: none; }
+  .head-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  /* Which stretch of time the charts under the pools cover. */
+  .head-acts :global(.seg) { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+  .head-acts :global(.seg-item) { all: unset; box-sizing: border-box; cursor: pointer; min-width: 34px; padding: 2px 8px; border-radius: 5px; text-align: center; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .head-acts :global(.seg-item:hover) { color: var(--text); }
+  .head-acts :global(.seg-item[data-state='on']) { background: var(--surface-2); color: var(--text); }
+  .head-acts :global(.seg-item:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
   .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
   .about { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
   .about a { color: inherit; }

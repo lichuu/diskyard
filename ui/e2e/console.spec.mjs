@@ -265,6 +265,72 @@ for (const width of [375, 1440]) {
     await expect(page.locator('main h1')).toContainText('Protection');
   });
 
+  test(`each pool charts its space used over time at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    // Three days of readings in which tank took 100 GiB and storage stayed put;
+    // then only the last half hour, as on a server just set up.
+    const now = Date.now() / 1000;
+    const GiB = 1024 ** 3;
+    let start = now - 3 * 86400;
+    const tank = t => 3.12e12 - ((now - t) / (3 * 86400)) * 100 * GiB;
+    const tier = (step, since) => {
+      const pts = [];
+      for (let t = Math.ceil(Math.max(start, since) / step) * step; t < now; t += step) pts.push(t);
+      const mid = t => t + Math.min(step, now - t) / 2;
+      return {
+        'pool_used_bytes:zfs:tank': pts.map(t => ({ ts: t, mean: tank(mid(t)), max: tank(mid(t)) })),
+        'pool_used_bytes:mergerfs:storage': pts.map(t => ({ ts: t, mean: 3.15e12, max: 3.15e12 })),
+      };
+    };
+    await page.route(u => u.pathname === '/api/v1/metrics/history' && u.searchParams.get('prefix') === 'pool_used_', route => {
+      const range = new URL(route.request().url()).searchParams.get('range');
+      const series = range === '24h' ? tier(300, now - 86400) : range === '7d' ? tier(3600, now - 7 * 86400) : tier(86400, now - 365 * 86400);
+      return route.fulfill({ json: { range, series } });
+    });
+    await signIn(page);
+    const space = page.getByRole('region', { name: 'Space' });
+    // Ranges the history covers, the longest picked.
+    await expect(space.getByRole('radio', { name: '7d' })).toHaveAttribute('aria-checked', 'true');
+    await expect(space.getByRole('radio', { name: '24h' })).toHaveAttribute('aria-checked', 'false');
+    await expect(space.getByRole('radio', { name: '30d' })).toHaveCount(0);
+    const chart = space.getByRole('slider', { name: 'Space used in tank over time' });
+    const row = space.getByRole('listitem').filter({ has: page.getByRole('slider', { name: 'Space used in tank over time' }) });
+    await expect(row).toContainText(/\+\d[\d.]* GiB since /);
+    const flat = space.getByRole('listitem').filter({ has: page.getByRole('slider', { name: 'Space used in storage over time' }) });
+    await expect(flat).toContainText('No change since');
+    await noOverflow(page, width, 'space charts');
+
+    // The keyboard reads the line out, oldest first with Home.
+    await chart.focus();
+    await page.keyboard.press('Home');
+    await expect(row).toContainText(/TiB used on /);
+    await expect(chart).toHaveAttribute('aria-valuetext', /TiB used on /);
+    await page.keyboard.press('End');
+    await expect(chart).toHaveAttribute('aria-valuetext', /TiB used /);
+    await page.keyboard.press('Escape');
+    await expect(row).toContainText(/ since /);
+    if (width > 600) {
+      const box = await chart.boundingBox();
+      await page.mouse.move(box.x + 4, box.y + box.height / 2);
+      await expect(row).toContainText(/TiB used on /);
+      await page.mouse.move(0, 0);
+      await expect(row).toContainText(/ since /);
+    }
+
+    // The range picked is kept.
+    await space.getByRole('radio', { name: '24h' }).click();
+    await expect(row).toContainText(/\+\d[\d.]* GiB in 24 hours/);
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Space' }).getByRole('radio', { name: '24h' })).toHaveAttribute('aria-checked', 'true');
+
+    start = now - 30 * 60;
+    await page.reload();
+    const fresh = page.getByRole('region', { name: 'Space' });
+    await expect(fresh).toContainText(/Charts of the space used show here from \d/);
+    await expect(fresh.getByRole('slider')).toHaveCount(0);
+    await expect(fresh.getByRole('radio')).toHaveCount(0);
+  });
+
   test(`drift can be fixed from the overview at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     const drifted = async route => {
