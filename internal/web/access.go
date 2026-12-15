@@ -59,7 +59,8 @@ func readOnly(p auth.Principal) bool {
 
 // readOnlyMutations are the only non-GET API calls a read-only principal may
 // make: signing in again or out, previewing generated config, its own passwords, its own
-// browser's alert subscription and test notification, and MCP (whose tools check scopes one by one).
+// browser's alert subscription and test notification, the notices it put away
+// in its own bell, and MCP (whose tools check scopes one by one).
 var readOnlyMutations = map[string]bool{
 	"POST /api/v1/auth/login":               true,
 	"POST /api/v1/auth/setup":               true,
@@ -70,6 +71,7 @@ var readOnlyMutations = map[string]bool{
 	"POST /api/v1/push/subscribe":           true,
 	"DELETE /api/v1/push/subscribe":         true,
 	"POST /api/v1/push/test":                true,
+	"PUT /api/v1/me/dismissed-notices":      true,
 	"POST " + oauthMCPPath:                  true,
 }
 

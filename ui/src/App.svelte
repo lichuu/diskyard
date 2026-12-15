@@ -32,7 +32,8 @@
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import Toasts from './components/Toasts.svelte';
   import Notifications from './components/Notifications.svelte';
-  import { notices, refreshNotices } from './lib/notices.svelte';
+  import { bellItems, notices, refreshNotices, resetNotices } from './lib/notices.svelte';
+  import { headline } from './lib/overview';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import HardDrive from '@lucide/svelte/icons/hard-drive';
@@ -61,9 +62,8 @@
   const phone = window.matchMedia('(max-width: 780px)');
   let narrow = $state(phone.matches);
   phone.addEventListener('change', (e) => (narrow = e.matches));
-  const serverTone = $derived(
-    notices.items.some((i) => i.tone === 'broken') ? 'broken' : notices.items.length > 0 ? 'hold' : 'on',
-  );
+  // The server's state, whatever this user put away in the bell.
+  const serverTone = $derived(headline(bellItems()).tone);
 
   let session = $state<SessionLike | null>(null);
   let route = $state<AppRoute>({ section: 'overview', tab: null });
@@ -328,6 +328,7 @@
     route = { section: 'overview', tab: null };
     pendingNewShare = false;
     clearAllDirty();
+    resetNotices();
     resolveConfirm(false);
     for (const item of uiState.toasts) dismissToast(item.id);
     if (clearHash && window.location.hash) {

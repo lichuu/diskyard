@@ -532,6 +532,20 @@ h2.flow-title { font-size: 20px; margin: 4px 0 6px; }
 .notices-empty { margin: 4px 0; color: var(--muted); }
 .notices ul { list-style: none; margin: 0; padding: 0; display: grid; }
 .notices li { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--border); }
-.notices li > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; display: flex; gap: 9px; align-items: baseline; }
-.notices li > span::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); transform: translateY(-1px); }
-.notices li.broken > span::before { background: var(--bad); }
+.notices li > span:first-child { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; display: flex; gap: 9px; align-items: baseline; }
+.notices li > span:first-child::before { content: ""; flex: none; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; background: var(--warn); transform: translateY(-1px); }
+.notices li.broken > span:first-child::before { background: var(--bad); }
+.notices-head-actions { display: flex; gap: 6px; font-weight: 500; }
+.notice-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.notices .notice-x { width: 28px; height: 28px; margin-right: -4px; }
+.notices .text-btn { all: unset; cursor: pointer; color: var(--accent); font-weight: 500; border-radius: 4px; }
+.notices .text-btn:hover { text-decoration: underline; }
+.notices .text-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.notices-quiet { margin: 0; padding: 4px 0 2px; color: var(--muted); }
+.notices ul + .notices-quiet { margin-top: 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.notices-sub { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 0 6px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.notices ul + .notices-sub { border-top: 1px solid var(--border); margin-top: 0; }
+.notices .dismissed li > span:first-child { color: var(--muted); }
+.notices .dismissed li > span:first-child::before { background: transparent; border: 1.5px solid var(--warn); }
+.notices .dismissed li.broken > span:first-child::before { border-color: var(--bad); }
+.notice-until { display: block; margin-top: 2px; font-size: 12px; }

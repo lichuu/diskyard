@@ -53,8 +53,8 @@ test('an Unraid config folder imports through the console', async ({ page }) => 
     expect(made.ok()).toBeTruthy();
   }
   await page.goto('/#/shares');
-  await page.locator('.head summary').click();
-  await page.getByRole('button', { name: 'Import existing shares' }).click();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Import existing shares' }).click();
   const panel = page.getByRole('region', { name: 'Import existing shares' });
 
   await page.getByRole('button', { name: 'Unraid config folder' }).click();

@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
 
 // A disk that already holds files (the demo's sdh, Btrfs "disk3") is never
-// offered as blank: its card first offers to look at the files read-only,
-// then to start using it, and Wipe stays the red entry in More. The test
+// offered as blank: its row first offers to look at the files read-only,
+// then to start using it, and Wipe stays the red entry in its menu. The test
 // ends by unmounting it again, so the demo disk is as it was.
 
 async function signIn(page) {
@@ -18,8 +18,16 @@ async function openStorage(page, width) {
   await expect(page.locator('main h1')).toContainText('Storage');
 }
 
-async function menuEntries(card) {
-  return card.locator('.menu .menu-item').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+// The row's "…" menu entries; the menu is closed again after.
+async function menuEntries(page, row) {
+  await row.getByRole('button', { name: /^Actions for/ }).click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  const names = await menu.locator('.menu-label').allTextContents();
+  const danger = await menu.locator('.menu-item.danger .menu-label').allTextContents();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  return { names, danger };
 }
 
 // Confirms the plan in the dialog, waits until it is done and closes it.
@@ -45,11 +53,9 @@ for (const width of [390, 1366]) {
 
     const card = page.locator('li[data-disk="sdh"]');
     await expect(card).toContainText('Has files, Btrfs disk3');
-    await expect(card.locator('.card-acts > .btn')).toHaveText(['Use the files on it']);
-    expect(await menuEntries(card)).toEqual(['Wipe']);
-    await expect(card.locator('.menu-item.danger')).toHaveAttribute('aria-label', 'Wipe');
-    // Not offered for a new pool as a blank disk.
-    await expect(page.locator('li[data-disk="sdh"] .card-acts').getByRole('button', { name: 'Use in a pool' })).toHaveCount(0);
+    await expect(card.locator('.row-end > .btn')).toHaveText(['Use the files on it']);
+    // Not offered for a new pool as a blank disk; Wipe is the red entry.
+    expect(await menuEntries(page, card)).toEqual({ names: ['Wipe'], danger: ['Wipe'] });
 
     // Stage one: the folder, then a plan that writes nothing.
     await card.getByRole('button', { name: 'Use the files on it', exact: true }).click();
@@ -60,8 +66,8 @@ for (const width of [390, 1366]) {
     expect(plans.at(-1)).toMatchObject({ action: 'adopt_disk', layout: 'readonly', devices: ['/dev/sdh1'], mountpoint: '/mnt/disk3' });
 
     await expect(card).toContainText('Read-only at /mnt/disk3');
-    await expect(card.locator('.card-acts > .btn')).toHaveText(['Start using it']);
-    expect(await menuEntries(card)).toEqual(['Unmount']);
+    await expect(card.locator('.row-end > .btn')).toHaveText(['Start using it']);
+    expect(await menuEntries(page, card)).toEqual({ names: ['Unmount'], danger: [] });
     await page.screenshot({ path: `../.dev/browser-results/storage-adopt-looking-${width}.png`, fullPage: true });
 
     // Stage two: Btrfs asks about compression; the plan says it writes.
@@ -73,16 +79,17 @@ for (const width of [390, 1366]) {
     await goAhead(page, 'This writes to the disk');
     expect(plans.at(-1)).toMatchObject({ action: 'adopt_disk', layout: 'readwrite', devices: ['/dev/sdh1'], compression: 'zstd' });
     await expect(card).not.toContainText('Read-only');
-    await expect(card.locator('.card-acts > .btn')).toHaveCount(0);
-    expect(await menuEntries(card)).toEqual(['Unmount']);
+    await expect(card.locator('.row-end > .btn')).toHaveCount(0);
+    await expect(card).toContainText('Files at /mnt/disk3');
+    expect(await menuEntries(page, card)).toEqual({ names: ['Unmount'], danger: [] });
 
     // Back as it was: unmounted, its files still there.
-    await card.locator('.more summary').click();
-    await card.getByRole('button', { name: 'Unmount', exact: true }).click();
+    await card.getByRole('button', { name: /^Actions for/ }).click();
+    await page.getByRole('menuitem', { name: /^Unmount/ }).click();
     await goAhead(page, '');
     expect(plans.at(-1)).toMatchObject({ action: 'release_disk', devices: ['/dev/sdh1'] });
     await expect(card).toContainText('Has files, Btrfs disk3');
-    await expect(card.locator('.card-acts > .btn')).toHaveText(['Use the files on it']);
+    await expect(card.locator('.row-end > .btn')).toHaveText(['Use the files on it']);
     expect(errors).toEqual([]);
   });
 }

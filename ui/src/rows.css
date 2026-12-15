@@ -18,7 +18,7 @@
  * Columns: set --row-cols on the <ul> (grid-template-columns for .row-line).
  */
 .rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
-.row { border-bottom: 1px solid var(--border); }
+.rows > .row { border-bottom: 1px solid var(--border); }
 .row-line {
   display: grid;
   grid-template-columns: var(--row-cols, 20px minmax(0, 1.2fr) minmax(0, 2fr) auto);
@@ -57,6 +57,13 @@
 .menu-item[data-disabled] { color: var(--muted); cursor: default; }
 .menu-item.danger { color: var(--bad); }
 .menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
+
+/* app.css has older rules under the same names: .row is a flex utility, and
+   .menu/.menu-item style the <details> More menu. Keep them off the list and
+   off the Bits menu (which carries role="menu" / role="menuitem"). */
+.rows > .row { display: block; }
+.menu[role='menu'] { position: static; display: block; max-width: min(320px, calc(100vw - 16px)); }
+.menu-item[role='menuitem'] { flex-direction: row; text-align: left; }
 
 @media (max-width: 640px) {
   .row-head { display: none; }

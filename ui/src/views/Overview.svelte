@@ -10,7 +10,7 @@
     type SeriesMap, type UsagePoint, type UsageRange, type UsageWords,
   } from '../lib/usage';
   import { activityCharts as charts } from '../lib/activity';
-  import { notices, setNotices } from '../lib/notices.svelte';
+  import { bellItems, notices, setNotices } from '../lib/notices.svelte';
   import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
   import { confirmAction, toast } from '../lib/ui.svelte';
   import UsageChart from '../components/UsageChart.svelte';
@@ -64,7 +64,7 @@
         })
       : [],
   );
-  const status = $derived(headline(looks));
+  const status = $derived(headline(bellItems()));
   const groups = $derived(protectionGroups(readiness?.shares ?? []));
   const space = $derived(spaceRows(pools ?? []));
   function toneBadge(tone: string, n: number): string {
@@ -301,7 +301,7 @@
     <div class="status-line">
       <span class="status-dot" aria-hidden="true"></span>
       <span class="status-text">{status.text}</span>
-      {#if looks.length > 0}
+      {#if status.tone !== 'on'}
         <button class="btn sm" type="button" data-opens-notices onclick={() => (notices.open = true)}>Show</button>
       {/if}
     </div>
