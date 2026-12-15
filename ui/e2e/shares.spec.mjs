@@ -64,7 +64,7 @@ for (const width of [390, 1366]) {
 
     await page.goto('/#/shares/folders');
     await page.locator('li[data-folder="/mnt/tank"] .row-toggle').click();
-    await page.locator('summary', { hasText: 'Exact permissions' }).click();
+    await page.locator('summary', { hasText: /^Mode / }).click();
     await noOverflow(page, width, 'folder permissions');
   });
 }
@@ -76,8 +76,8 @@ test('a share is one line, opens in place with its addresses, and keeps its acti
   const line = media.locator('.row-line');
   const toggle = media.locator('.row-toggle');
   await expect(line).toContainText('/srv/media');
-  await expect(line).toContainText('Windows & Mac, NFS');
-  await expect(line).toContainText('Named people change');
+  await expect(line).toContainText('SMB, NFS');
+  await expect(line).toContainText('Named people write');
   // The line holds no action buttons: only the toggle and the menu.
   await expect(line.getByRole('button')).toHaveCount(2);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -124,11 +124,11 @@ test('the share editor opens in the row, leads with name, folder and who can use
   const form = shareRow(page, 'media').locator('form.editor');
   await expect(form.getByLabel('Name', { exact: true })).toHaveValue('media');
   await expect(form.getByLabel('Folder', { exact: true })).toHaveValue('/srv/media');
-  await expect(form.getByRole('radio', { name: /Everyone reads, named people change/ })).toBeChecked();
+  await expect(form.getByRole('radio', { name: /Everyone reads, named people write/ })).toBeChecked();
   // Every section is closed and says what it holds.
   await expect(form.locator('details.section[open]')).toHaveCount(0);
   await expect(form.locator('details.section', { hasText: 'Recycle bin' }).locator('summary')).toContainText('On, emptied after 30 days');
-  await expect(form.locator('details.section', { hasText: 'Linux and NFS' }).locator('summary')).toContainText('On for 192.0.2.0/24 (read only)');
+  await expect(form.locator('details.section', { has: page.locator('.sec-name', { hasText: /^NFS$/ }) }).locator('summary')).toContainText('On for 192.0.2.0/24 (read only)');
 
   await form.getByRole('radiogroup', { name: 'Access for bob' }).getByText('Read and write').click();
   let sent = null;
@@ -217,17 +217,17 @@ test('a share user row keeps its actions in its menu, and their forms open in th
   await expect(bob.getByLabel('New password')).toBeVisible();
   await bob.getByRole('button', { name: 'Cancel' }).click();
   await pick(page, 'Actions for bob', 'Link email');
-  await expect(bob.getByLabel('Their sign-in email')).toBeVisible();
+  await expect(bob.getByLabel('SSO email')).toBeVisible();
 });
 
 test('adding a share user starts from the page header', async ({ page }) => {
   await signIn(page);
   await page.goto('/#/shares/users');
-  await expect(page.getByLabel('Password (8 or more characters)')).toHaveCount(0);
+  await expect(page.getByLabel('Password', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Add user', exact: true }).click();
   const form = page.locator('form').filter({ hasText: 'Add a share user' });
   await form.getByLabel('Name').fill('printer');
-  await form.getByLabel('Password (8 or more characters)').fill('printer-password');
+  await form.getByLabel('Password', { exact: true }).fill('printer-password');
   await form.getByRole('button', { name: 'Add user' }).click();
   await expect(page.locator('li[data-user="printer"]')).toBeVisible();
   await expect(form).toHaveCount(0);
@@ -243,8 +243,8 @@ test('folder permissions open in the folder row and offer plain choices in front
   const form = tank.locator('form.perms');
   await expect(form.getByRole('radio', { name: 'Everyone can read' })).toBeChecked();
   await form.getByRole('radio', { name: 'Only the owner' }).check();
-  await form.locator('summary', { hasText: 'Exact permissions' }).click();
-  await expect(form.getByLabel('Mode (octal)')).toHaveValue('0700');
+  await form.locator('summary', { hasText: /^Mode / }).click();
+  await expect(form.getByLabel('Mode', { exact: true })).toHaveValue('0700');
 });
 
 test('Delete in a share menu asks first, with the focus in the question', async ({ page }) => {

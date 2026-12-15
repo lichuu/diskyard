@@ -429,15 +429,14 @@ export function summarizeFolderPermsReport(rep: FolderPermsReport): string {
 export interface AccessChoice {
   value: string;
   label: string;
-  hint: string;
   pill: string;
 }
 
 export const ACCESS_CHOICES: AccessChoice[] = [
-  { value: 'public', label: 'Everyone', hint: 'Anyone on the network can read and change files', pill: 'Everyone' },
-  { value: 'readonly', label: 'Everyone, read only', hint: 'Anyone can open files, nobody can change them', pill: 'Everyone reads' },
-  { value: 'secure', label: 'Everyone reads, named people change', hint: 'Pick who can change files below', pill: 'Named people change' },
-  { value: 'private', label: 'Only named people', hint: 'Pick who can use it below', pill: 'Named people' },
+  { value: 'public', label: 'Everyone, read and write', pill: 'Everyone' },
+  { value: 'readonly', label: 'Everyone, read only', pill: 'Everyone reads' },
+  { value: 'secure', label: 'Everyone reads, named people write', pill: 'Named people write' },
+  { value: 'private', label: 'Only named people', pill: 'Named people' },
 ];
 
 export function accessPill(access: string): string {
@@ -508,7 +507,7 @@ export function shareExtras(sh: ShareLike): string[] {
   if (!sh.smb.enabled) return out;
   if (sh.smb.recycleBin) out.push(sh.smb.recycleRetentionDays ? `Recycle bin, ${sh.smb.recycleRetentionDays} days` : 'Recycle bin');
   if (sh.smb.timeMachine) out.push('Time Machine');
-  if (sh.smb.windowsAcls) out.push('Windows permissions');
+  if (sh.smb.windowsAcls) out.push('Windows ACLs');
   if (sh.smb.previousVersions) out.push('Previous versions');
   if (sh.smb.audit) out.push('Audit log');
   return out;
@@ -565,10 +564,10 @@ export function advancedSummary(s: AdvancedState, kept: readonly string[]): stri
   if (kept.length > 0) {
     parts.push(`Limits kept: ${kept.map((k) => k.split(':')[0]).join(', ')}`);
   }
-  if (!s.smbEnabled) parts.push('Windows and Mac sharing off');
+  if (!s.smbEnabled) parts.push('SMB off');
   else {
     if (!s.browseable) parts.push('Hidden');
-    if (s.windowsAcls) parts.push('Windows permissions');
+    if (s.windowsAcls) parts.push('Windows ACLs');
     if (s.previousVersions) parts.push('Previous versions');
     if (s.audit) parts.push('Audit log');
   }

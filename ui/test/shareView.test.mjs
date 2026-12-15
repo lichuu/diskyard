@@ -20,7 +20,7 @@ import { shareConnectAddresses, splitAddresses } from '../src/lib/shareConnect.t
 test('who can use a share reads as a plain pill', () => {
   assert.equal(accessPill('public'), 'Everyone');
   assert.equal(accessPill('readonly'), 'Everyone reads');
-  assert.equal(accessPill('secure'), 'Named people change');
+  assert.equal(accessPill('secure'), 'Named people write');
   assert.equal(accessPill('private'), 'Named people');
   assert.equal(accessPill('odd'), 'odd');
 });
@@ -44,7 +44,7 @@ test('named people and extras read as short words', () => {
   assert.equal(namedPeopleLine({ alice: 'rw', bob: 'ro' }), 'alice can change, bob can read');
   assert.equal(namedPeopleLine(undefined), '');
   const smb = { enabled: true, recycleBin: true, recycleRetentionDays: 30, timeMachine: false, windowsAcls: true, previousVersions: false, audit: true };
-  assert.deepEqual(shareExtras({ smb }), ['Recycle bin, 30 days', 'Windows permissions', 'Audit log']);
+  assert.deepEqual(shareExtras({ smb }), ['Recycle bin, 30 days', 'Windows ACLs', 'Audit log']);
   assert.deepEqual(shareExtras({ smb: { ...smb, enabled: false } }), []);
 });
 
@@ -75,7 +75,7 @@ test('advanced summary never hides a kept limit', () => {
     advancedSummary({ ...plain, browseable: false, audit: true, comment: 'x', quotaGb: 0 }, []),
     'Hidden, Audit log, Size limit removed',
   );
-  assert.equal(advancedSummary({ ...plain, smbEnabled: false, audit: true }, []), 'Windows and Mac sharing off');
+  assert.equal(advancedSummary({ ...plain, smbEnabled: false, audit: true }, []), 'SMB off');
   assert.equal(advancedSummary({ ...plain, access: 'private', usersText: 'alice:full' }, []), 'Hand-written access');
 });
 
