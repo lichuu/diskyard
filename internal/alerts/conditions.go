@@ -102,7 +102,43 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 	}
 	for _, p := range rep.Pools {
 		poolProblems(p, now, g)
+		if p.Kind == "snapraid" {
+			snapRAIDState(p, rep.Problems, g)
+		}
 	}
+}
+
+// snapRAIDState raises what is wrong with a SnapRAID array. A missing disk or
+// errors in the data are critical. An array with every disk in place that only
+// needs a sync, or could not be checked, is a warning.
+func snapRAIDState(p domain.Pool, problems []string, g *gathered) {
+	if p.State == "online" || p.State == "scrubbing" {
+		return
+	}
+	key := "pool:" + p.Kind + ":" + p.Name + ":state"
+	var gone []string
+	for _, m := range p.Members {
+		if m.State != "online" {
+			gone = append(gone, m.Name)
+		}
+	}
+	if len(gone) > 0 {
+		g.add(key, "storage", "critical", "SnapRAID is missing "+strings.Join(gone, ", "))
+		return
+	}
+	if p.State == "degraded" {
+		for _, text := range problems {
+			if text == domain.SnapRAIDOutOfDate || strings.HasPrefix(text, domain.SnapRAIDUnchecked) {
+				g.add(key, "storage", "warning", text)
+				return
+			}
+		}
+	}
+	if p.State == "faulted" {
+		g.add(key, "storage", "critical", "SnapRAID found errors in the array")
+		return
+	}
+	g.add(key, "storage", "critical", "SnapRAID reports a problem with the array")
 }
 
 func diskLabel(d domain.Disk) string {
@@ -126,7 +162,7 @@ func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 	if p.Kind == "snapraid" {
 		label = "SnapRAID parity"
 	}
-	if p.State != "online" && p.State != "scrubbing" {
+	if p.State != "online" && p.State != "scrubbing" && p.Kind != "snapraid" {
 		g.add(prefix+"state", "storage", "critical", fmt.Sprintf("%s is %s", label, p.State))
 	}
 

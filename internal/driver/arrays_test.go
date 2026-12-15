@@ -174,8 +174,8 @@ No error detected.
 		if st.UnscrubbedPct != 100 {
 			t.Errorf("UnscrubbedPct = %d, want 100", st.UnscrubbedPct)
 		}
-		if len(st.Problems) < 2 {
-			t.Errorf("expected at least 2 problems, got %v", st.Problems)
+		if len(st.Problems) != 1 || st.Problems[0] != domain.SnapRAIDOutOfDate {
+			t.Errorf("one thing to do, got %v", st.Problems)
 		}
 	})
 

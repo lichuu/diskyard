@@ -229,6 +229,7 @@ func parseSnapRAIDStatus(output string, exitCode int) snapRAIDStatus {
 		UnscrubbedPct:   -1,
 		Problems:        []string{},
 	}
+	outOfDate := false
 	for _, rawLine := range strings.Split(output, "\n") {
 		l := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
 		if l == "" {
@@ -282,7 +283,7 @@ func parseSnapRAIDStatus(output string, exitCode int) snapRAIDStatus {
 				if st.State == "online" {
 					st.State = "degraded"
 				}
-				st.Problems = append(st.Problems, "SnapRAID: "+l)
+				outOfDate = true
 			}
 			continue
 		}
@@ -291,7 +292,7 @@ func parseSnapRAIDStatus(output string, exitCode int) snapRAIDStatus {
 			if st.State == "online" {
 				st.State = "degraded"
 			}
-			st.Problems = append(st.Problems, "SnapRAID: "+l)
+			outOfDate = true
 			continue
 		}
 		if strings.Contains(l, "WARNING!") {
@@ -304,9 +305,13 @@ func parseSnapRAIDStatus(output string, exitCode int) snapRAIDStatus {
 			continue
 		}
 	}
+	// An interrupted sync and the blocks it left are one thing to act on.
+	if outOfDate {
+		st.Problems = append(st.Problems, domain.SnapRAIDOutOfDate)
+	}
 	if exitCode != 0 && st.State == "online" {
 		st.State = "degraded"
-		st.Problems = append(st.Problems, fmt.Sprintf("SnapRAID status exited with code %d", exitCode))
+		st.Problems = append(st.Problems, fmt.Sprintf("%s (exit code %d)", domain.SnapRAIDUnchecked, exitCode))
 	}
 	return st
 }
