@@ -1233,6 +1233,10 @@ func firstMount(d blockDev) string {
 	return ""
 }
 
+// snapRAIDDiskMarker is the file that tells a new data disk from an empty or
+// unmounted one.
+const snapRAIDDiskMarker = ".snapraid-disk"
+
 // addArrayDisk formats a new disk, mounts it at the next /mnt/diskN and adds
 // it as a branch to the mergerfs pool (kind mergerfs) or as a data disk to
 // the SnapRAID array and to every mergerfs pool over its disks (kind snapraid).
@@ -1277,6 +1281,10 @@ func (b *planBuilder) addArrayDisk() error {
 				return fmt.Errorf("%s already has a data disk %s", snapRAIDConfPath, name)
 			}
 		}
+		// Sync refuses an empty data disk, which is what a disk that was wiped
+		// or not mounted looks like. A new XFS disk is empty too, so it gets a
+		// file that disappears with the filesystem.
+		b.op(domain.StorageStep{Description: "Mark it as a SnapRAID data disk", Op: "append", File: mp + "/" + snapRAIDDiskMarker, Text: "SnapRAID data disk " + name})
 		b.op(domain.StorageStep{Description: "Add it to the SnapRAID array", Op: "append", File: snapRAIDConfPath, Text: fmt.Sprintf("data %s %s/", name, mp)})
 		for _, p := range conf.Parity {
 			if st := b.env.Dir(filepath.Dir(p.Path)); st.Exists {

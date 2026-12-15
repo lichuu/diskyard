@@ -491,6 +491,7 @@ mkdir /mnt/disk4:
 append /etc/fstab: UUID=11111111-1111-4111-8111-111111111111 /mnt/disk4 ext4 defaults,nofail 0 2
 systemctl daemon-reload
 systemctl start mnt-disk4.mount
+append /mnt/disk4/.snapraid-disk: SnapRAID data disk d4
 append /etc/snapraid.conf: data d4 /mnt/disk4/
 branches /srv/pool: +>/mnt/disk4
 replace /etc/fstab: /mnt/disk2:/mnt/disk3 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2,x-systemd.requires-mounts-for=/mnt/disk3 0 0 => /mnt/disk2:/mnt/disk3:/mnt/disk4 /srv/pool fuse.mergerfs allow_other,fsname=pool,nofail,x-systemd.requires-mounts-for=/mnt/disk2,x-systemd.requires-mounts-for=/mnt/disk3,x-systemd.requires-mounts-for=/mnt/disk4 0 0`)
