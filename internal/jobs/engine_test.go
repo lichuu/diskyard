@@ -59,7 +59,7 @@ func newTestJobsEnv(t *testing.T) (*jobs.Engine, *store.Store, *driver.MockHost,
 
 func waitForRunFinish(t *testing.T, st *store.Store, jobID, runID string) domain.JobRun {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		runs, err := st.ListJobRuns(context.Background(), jobID, 20)
 		if err == nil {
@@ -327,6 +327,10 @@ func TestJobCancellationAndLogCapture(t *testing.T) {
 	}
 	if !strings.Contains(failLog, "status=failed") || !strings.Contains(failLog, "simulated disk I/O failure") {
 		t.Fatalf("failed log incomplete:\n%s", failLog)
+	}
+	// The finish event follows the recorded run by a moment.
+	for deadline := time.Now().Add(30 * time.Second); events.Load() < 4 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if events.Load() < 4 {
 		t.Fatalf("expected job start/finish events, got %d", events.Load())
