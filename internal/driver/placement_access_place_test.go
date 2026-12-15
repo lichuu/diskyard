@@ -20,7 +20,7 @@ import (
 // These tests hold real files in real child processes and run the check
 // against the real /proc, unprivileged. Namespaces, bind mounts, Btrfs
 // subvolumes and filesystems mounted under a target need root and run
-// in the test VM (test/placement-access).
+// on a disposable machine.
 
 // startHolder runs script in a shell, waits until it has written ready,
 // then leaves it holding whatever the script opened (the shell becomes

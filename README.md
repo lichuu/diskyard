@@ -191,7 +191,7 @@ appears empty, stop and check the mount and its content file before syncing.
 3. Review the disk identities in the plan before confirming. Diskyard formats the replacements, restores their mounts, then rebuilds and checks the selected data together.
 4. Verify the recovered files before running **Sync** and resuming schedules. Sync updates the recovery point. Files added since the previous sync need another backup.
 
-See the [SnapRAID recovery instructions](https://www.snapraid.it/manual) and the [disposable disk-loss drill](test/snapraid-trial/README.md).
+See the [SnapRAID recovery instructions](https://www.snapraid.it/manual).
 
 ## Testing
 
