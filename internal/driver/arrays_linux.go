@@ -210,6 +210,16 @@ func splitSnapRAIDParityPaths(spec string) []string {
 	return parts
 }
 
+// errSnapRAIDBusy is a status reading that could not be taken because another
+// snapraid command, usually a sync, holds the lock.
+var errSnapRAIDBusy = errors.New("snapraid is busy with another command")
+
+// snapRAIDBusy recognises snapraid refusing to run beside itself. That says
+// nothing about the array, so it must never count as a reading of it.
+func snapRAIDBusy(output string, exitCode int) bool {
+	return exitCode != 0 && strings.Contains(output, "SnapRAID is already in use")
+}
+
 // parseSnapRAIDStatus parses `snapraid status` output and exit code without
 // misclassifying "No error detected." or "No sync is in progress." as problems.
 func parseSnapRAIDStatus(output string, exitCode int) snapRAIDStatus {
@@ -949,7 +959,10 @@ func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.
 				out, code, have := h.snapraid.status(time.Now(), !anyAsleep, func() (string, int, error) {
 					rctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 					defer cancel()
-					out, _, code, err := runLongTool(rctx, "snapraid", []string{"status"}, nil)
+					out, stderr, code, err := runLongTool(rctx, "snapraid", []string{"status"}, nil)
+					if err == nil && snapRAIDBusy(out+"\n"+stderr, code) {
+						return "", 0, errSnapRAIDBusy
+					}
 					return out, code, err
 				}, nil)
 				if !have {

@@ -123,6 +123,9 @@ var scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
 func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 	prefix := "pool:" + p.Kind + ":" + p.Name + ":"
 	label := fmt.Sprintf("Pool %s (%s)", poolName(p), p.Kind)
+	if p.Kind == "snapraid" {
+		label = "SnapRAID parity"
+	}
 	if p.State != "online" && p.State != "scrubbing" {
 		g.add(prefix+"state", "storage", "critical", fmt.Sprintf("%s is %s", label, p.State))
 	}

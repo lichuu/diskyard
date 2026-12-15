@@ -198,6 +198,16 @@ They are from block 1024 to 1026, specifically at blocks: 1024 1025 1026
 		}
 	})
 
+	t.Run("a running sync holding the lock is not a reading", func(t *testing.T) {
+		busy := "Self test...\nThe lock file '/var/snapraid/snapraid.content.lock' is already in use!\nSnapRAID is already in use!\n"
+		if !snapRAIDBusy(busy, 1) {
+			t.Fatal("not recognised as busy")
+		}
+		if snapRAIDBusy("Self test...\nDANGER! In the array there are 3 errors!\n", 1) || snapRAIDBusy("No error detected.\n", 0) {
+			t.Fatal("a real reading was taken for busy")
+		}
+	})
+
 	t.Run("nonzero exit code without explicit error message degrades pool", func(t *testing.T) {
 		st := parseSnapRAIDStatus("Self test...\n", 1)
 		if st.State != "degraded" {
