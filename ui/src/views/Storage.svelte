@@ -3,7 +3,7 @@
   import { api, apiErr, fmtBytes } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { sortReplacementCandidates } from '../lib/helpers';
-  import { diskHealthLabel, fmtLastScrub, fmtPowerOn } from '../lib/disks';
+  import { fmtLastScrub, fmtPowerOn } from '../lib/disks';
   import { poolFill } from '../lib/overview';
   import {
     BTRFS_COMPRESSION,
@@ -15,7 +15,6 @@
     diskMainAction,
     diskInArray,
     diskMoreActions,
-    diskUse,
     keepableDisks,
     type DiskAction,
     isSystemDisk,
@@ -32,7 +31,9 @@
     type PoolAction,
     type PoolGoal,
   } from '../lib/storageView';
-  import MoreMenu from '../components/MoreMenu.svelte';
+  import StorageMenu from '../components/StorageMenu.svelte';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import { diskBadge, groupDisks, memberPlace, placeName, poolWhat, sortPools } from '../lib/storageNames';
   import {
     STORAGE_FILESYSTEMS,
     actionAcceptsFilesystem,
@@ -264,27 +265,55 @@
   // Remote mount form, opened from the tab's main button.
   let mountFormOpen = $state(false);
 
-  let poolNames = $derived(allPools.map((p) => ({ label: poolLabel(p), name: p.name })));
   let problems = $derived(
     storageProblems(allDisks, allPools.map((p) => ({ ...p, label: poolLabel(p) })), report?.problems ?? []),
   );
 
+  // Which disk and pool rows are open, by "disk:sdb" and "pool:tank".
+  let openRows = $state<Record<string, boolean>>({});
+  function toggleRow(key: string) {
+    openRows[key] = !openRows[key];
+  }
+  // A click anywhere on a row's line opens it, except on its buttons and menu.
+  function lineClick(e: MouseEvent, key: string) {
+    if ((e.target as HTMLElement).closest('button, a, input, label, [role="menu"]')) return;
+    toggleRow(key);
+  }
+
   function showCard(kind: 'disk' | 'pool', name: string) {
+    openRows[`${kind}:${name}`] = true;
     const el = document.getElementById(`${kind}-${name}`);
     el?.scrollIntoView({ block: 'center' });
     el?.focus({ preventScroll: true });
   }
 
+  let sortedPools = $derived(sortPools(allPools));
+  let diskGroups = $derived(groupDisks(allDisks, allPools));
+
+  // A pool member in words: the folder and the disk it is on for a joined
+  // pool or SnapRAID ("disk1, WD Red Plus 4TB (sde)"), the disk for the rest.
+  function memberDiskWords(p: Pool, m: PoolMember): string {
+    const named = (d: Disk | undefined) => (d ? (d.model ? `${d.model} (${d.name})` : d.name) : '');
+    if (p.kind === 'mergerfs' || p.kind === 'snapraid') {
+      const parity = p.kind === 'snapraid' && /parity$/i.test(m.name);
+      // A parity member is a file in a folder: name the folder.
+      const path = parity && m.path ? m.path.replace(/\/[^/]*$/, '') : m.path;
+      const place = memberPlace(path, m.name, allPools);
+      const mounts = (d: Disk) => [
+        ...(d.filesystems ?? []).map((f) => f.mountpoint ?? ''),
+        ...allPools.filter((x) => x.mountpoint && (d.inUseBy ?? '').split(', ').includes(poolLabel(x))).map((x) => x.mountpoint ?? ''),
+      ];
+      const on = path ? allDisks.find((d) => mounts(d).some((mp) => mp && mp !== '/' && (path === mp || path.startsWith(mp + '/')))) : undefined;
+      const disk = named(on);
+      return `${place}${parity ? ' (parity)' : ''}${disk ? `, ${disk}` : ''}`;
+    }
+    const d = allDisks.find((x) => x.name === m.name || x.path === m.path || (x.byId && x.byId === m.path));
+    return named(d) || m.name;
+  }
+
   // A form that opens below the cards comes into view.
   function intoView(node: HTMLElement) {
     node.scrollIntoView?.({ block: 'nearest' });
-  }
-
-  function poolKindLine(p: Pool): string {
-    const kind = KIND_WORDS[p.kind]?.label ?? p.kind;
-    const parts = [p.kind === 'mergerfs' ? 'mergerfs' : p.layout ? `${kind} ${p.layout}` : kind];
-    if (p.mountpoint) parts.push(p.mountpoint);
-    return parts.join(', ');
   }
 
   function runPoolAction(p: Pool, a: PoolAction) {
@@ -319,6 +348,7 @@
       case 'look':
         if (!fs) return;
         adoptOpen = d.path;
+        openRows[`disk:${d.name}`] = true;
         adoptMode = 'look';
         adoptFolder = defaultAdoptFolder(d, fs);
         return;
@@ -326,6 +356,7 @@
         if (!fs) return;
         if (fs.fsType === 'btrfs') {
           adoptOpen = d.path;
+          openRows[`disk:${d.name}`] = true;
           adoptMode = 'use';
           adoptCompression = '';
           return;
@@ -580,6 +611,7 @@
     msg = '';
     importOpen = false;
     activePoolAction = { action, pool };
+    openRows[`pool:${pool.name}`] = true;
     actionLayout = defaultLayoutFor(action, pool.kind);
     actionFs = 'ext4';
     actionUseCustomTarget = false;
@@ -953,190 +985,18 @@
   </div>
 {/snippet}
 
-<div class="page-head head">
-  <h1>Storage</h1>
-  <button class="btn sm" type="button" disabled={loading} onclick={() => load(false)}>
-    {loading ? 'Rescanning…' : 'Rescan'}
-  </button>
-</div>
-
-{#if isReadOnly}
-  <div class="notice" role="status">View only: changes are turned off.</div>
-{/if}
-
-<div class="subtabs" role="tablist" aria-label="Storage sections">
-  <button
-    type="button"
-    role="tab"
-    aria-selected={subtab === 'pools'}
-    class="subtab {subtab === 'pools' ? 'active' : ''}"
-    onclick={() => selectSubtab('pools')}
-  >
-    Disks & Pools
-  </button>
-  <button
-    type="button"
-    role="tab"
-    aria-selected={subtab === 'folders'}
-    class="subtab {subtab === 'folders' ? 'active' : ''}"
-    onclick={() => selectSubtab('folders')}
-  >
-    Folders
-  </button>
-  <button
-    type="button"
-    role="tab"
-    aria-selected={subtab === 'remotes'}
-    class="subtab {subtab === 'remotes' ? 'active' : ''}"
-    onclick={() => selectSubtab('remotes')}
-  >
-    Remote mounts ({mounts.length})
-  </button>
-</div>
-
-{#if err}<div class="notice bad" role="alert">{err}</div>{/if}
-{#if msg}<div class="notice ok" role="status">{msg}</div>{/if}
-
-{#if subtab === 'pools'}
-  {#if problems.length > 0}
-    <section class="problems" role="alert" aria-label="Problems">
-      <ul class="looks">
-        {#each problems as pr, i (i)}
-          <li class={pr.tone}>
-            <span class="look-text">{pr.text}</span>
-            {#if pr.target}
-              <button class="btn sm" type="button" aria-label="Show {pr.target.kind} {pr.target.name}" onclick={() => showCard(pr.target!.kind, pr.target!.name)}>
-                Show
-              </button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
-  <StorageOperations {operations} readOnly={isReadOnly} onChanged={() => void loadOperations()} />
-
-  {#if report}
-    <section class="stack" aria-labelledby="pools-h">
-      <div class="page-head">
-        <h2 id="pools-h">Pools</h2>
-        {#if !isReadOnly && allPools.length > 0}
-          <div class="head-acts">
-            <button class="btn primary" type="button" disabled={planningBusy} onclick={() => (createOpen = true)}>Create pool</button>
-            <MoreMenu
-              actions={[{ id: 'import', label: 'Import ZFS pool', hint: 'Use a pool from other disks' }]}
-              disabled={planningBusy}
-              onPick={async () => {
-                if (await closePoolAction()) importOpen = true;
-              }}
-            />
-          </div>
-        {/if}
-      </div>
-
-      {#if allPools.length === 0}
-        <div class="card empty">
-          <strong>No pools yet</strong>
-          <span class="muted">A pool joins disks into one place for your files.</span>
-          {#if !isReadOnly}
-            <div class="row">
-              <button class="btn primary" type="button" disabled={planningBusy} onclick={() => (createOpen = true)}>Create pool</button>
-              <button class="btn" type="button" disabled={planningBusy} onclick={() => (importOpen = true)}>Import ZFS pool</button>
-            </div>
-          {/if}
-        </div>
-      {:else}
-        <ul class="cards-grid">
-          {#each allPools as p (p.kind + '/' + p.name)}
-            {@const flags = poolActions(p)}
-            {@const h = poolHealth(p)}
-            {@const main = poolMainAction(p, flags)}
-            {@const more = poolMoreActions(flags, main)}
-            {@const fill = poolFill(p, fmtBytes)}
-            <li class="card" id="pool-{p.name}" data-pool={p.name} tabindex="-1">
-              <div class="card-top">
-                <div class="title-block">
-                  <span class="card-title">{p.name}</span>
-                  <span class="muted small">{poolKindLine(p)}</span>
-                </div>
-                <span class="badge state {h.tone}">{h.label}</span>
-              </div>
-
-              {#if p.sizeBytes > 0}
-                <div class="fill">
-                  <div class="meter {fill.cls}" role="meter" aria-label="{p.name} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={fill.pct}>
-                    <span style="width: {fill.pct}%"></span>
-                  </div>
-                  <span class="muted small">{fill.text}</span>
-                </div>
-              {/if}
-
-              {#if (p.members ?? []).length > 0}
-                <ul class="chips" aria-label="Disks in {p.name}">
-                  {#each p.members ?? [] as m (m.name + (m.path ?? ''))}
-                    {@const tone = memberTone(m.state)}
-                    <li class="badge {tone ? `state ${tone}` : ''}" title={m.path || m.name}>{m.name}{tone ? ` ${m.state}` : ''}</li>
-                  {/each}
-                </ul>
-              {/if}
-
-              {#if p.activity}
-                <div class="activity">{activityLabel(p.activity)}</div>
-              {:else if p.lastScrub}
-                <div class="muted small">Last scrub: {fmtLastScrub(p.lastScrub)}</div>
-              {/if}
-
-              {#if !isReadOnly && (main || more.length > 0)}
-                <div class="card-acts">
-                  {#if main}
-                    <button class="btn primary" type="button" disabled={planningBusy} onclick={() => runPoolAction(p, main)}>
-                      {poolActionWords(main, p.kind, flags).label}
-                    </button>
-                  {/if}
-                  <MoreMenu
-                    actions={more.map((a) => ({ id: a, ...poolActionWords(a, p.kind, flags) }))}
-                    disabled={planningBusy}
-                    onPick={(id) => runPoolAction(p, id as PoolAction)}
-                  />
-                </div>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {/if}
-
-  {#if !isReadOnly && importOpen}
-    <form class="card stack panel" use:intoView onsubmit={submitImportPool} use:trackDirty={{ id: 'storage-import-pool', label: 'the pool import' }}>
-      <div class="between">
-        <h2>Import a ZFS pool</h2>
-        <button class="btn sm" type="button" onclick={() => (importOpen = false)}>Close</button>
-      </div>
-      <label class="field narrow">
-        Pool name
-        <input type="text" bind:value={importPoolName} placeholder="tank" autocomplete="off" spellcheck="false" required disabled={planningBusy} />
-      </label>
-      <div class="row">
-        <button class="btn primary" type="submit" disabled={planningBusy || !importPoolName.trim()}>
-          {planningBusy ? 'Checking…' : 'Continue'}
-        </button>
-      </div>
-    </form>
-  {/if}
-
-  {#if !isReadOnly && activePoolAction}
+{#snippet poolActionForm()}
+  {#if activePoolAction}
     {@const { action, pool } = activePoolAction}
     <form
-      class="card stack panel"
+      class="stack action-form"
       use:intoView
       onsubmit={submitPoolAction}
       use:trackDirty={{ id: 'storage-pool-action', label: 'the pool action', onDiscard: () => { activePoolAction = null; } }}
     >
       <div class="between">
-        <h2>{actionTitle(action, pool)}</h2>
-        <button class="btn sm" type="button" onclick={closePoolAction}>Close</button>
+        <h3>{actionTitle(action, pool)}</h3>
+        <button class="btn sm" type="button" onclick={closePoolAction}>Cancel</button>
       </div>
 
       {#if action === 'add_disk'}
@@ -1359,7 +1219,7 @@
         {/if}
       {/if}
 
-      <div class="row">
+      <div class="form-acts">
         <button
           class="btn primary"
           type="submit"
@@ -1372,6 +1232,229 @@
                   (availableDisks.length === 0 || actionDevs.length < actionDiskReq.min))}
         >
           {planningBusy ? 'Planning…' : 'Continue'}
+        </button>
+      </div>
+    </form>
+  {/if}
+{/snippet}
+
+{#snippet adoptForm(d: Disk)}
+  <form class="stack action-form" onsubmit={(e) => submitAdopt(e, d)}>
+    {#if adoptMode === 'look'}
+      <label class="field">
+        Show the files at
+        <input type="text" bind:value={adoptFolder} autocomplete="off" spellcheck="false" disabled={planningBusy} required />
+      </label>
+    {:else}
+      <div>
+        <span class="field-title">Compression</span>
+        <div class="choices">
+          {#each BTRFS_COMPRESSION as c (c.value)}
+            <label class="choice" class:picked={adoptCompression === c.value}>
+              <input type="radio" name="adopt-compression-{d.name}" value={c.value} bind:group={adoptCompression} disabled={planningBusy} />
+              <span class="pick-text"><strong>{c.label}</strong><span class="muted small">{c.hint}</span></span>
+            </label>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    <div class="form-acts">
+      <button class="btn primary" type="submit" disabled={planningBusy}>{planningBusy ? 'Planning…' : 'Continue'}</button>
+      <button class="btn" type="button" disabled={planningBusy} onclick={() => (adoptOpen = '')}>Cancel</button>
+    </div>
+  </form>
+{/snippet}
+
+<div class="page-head head">
+  <h1>Storage</h1>
+  <div class="head-acts">
+    {#if subtab === 'pools' && !isReadOnly && report}
+      <button class="btn primary" type="button" disabled={planningBusy} onclick={() => (createOpen = true)}>Create pool</button>
+    {/if}
+    <StorageMenu
+      variant="button"
+      label="More"
+      items={[
+        { id: 'rescan', label: loading ? 'Rescanning…' : 'Rescan', hint: 'Look for disks and pools again', disabled: loading },
+        ...(subtab === 'pools' && !isReadOnly ? [{ id: 'import', label: 'Import ZFS pool', hint: 'Use a pool from other disks', disabled: planningBusy }] : []),
+      ]}
+      onPick={async (id) => {
+        if (id === 'rescan') void load(false);
+        else if (id === 'import' && (await closePoolAction())) importOpen = true;
+      }}
+    />
+  </div>
+</div>
+
+{#if isReadOnly}
+  <div class="notice" role="status">View only: changes are turned off.</div>
+{/if}
+
+<div class="subtabs" role="tablist" aria-label="Storage sections">
+  <button
+    type="button"
+    role="tab"
+    aria-selected={subtab === 'pools'}
+    class="subtab {subtab === 'pools' ? 'active' : ''}"
+    onclick={() => selectSubtab('pools')}
+  >
+    Disks & Pools
+  </button>
+  <button
+    type="button"
+    role="tab"
+    aria-selected={subtab === 'folders'}
+    class="subtab {subtab === 'folders' ? 'active' : ''}"
+    onclick={() => selectSubtab('folders')}
+  >
+    Folders
+  </button>
+  <button
+    type="button"
+    role="tab"
+    aria-selected={subtab === 'remotes'}
+    class="subtab {subtab === 'remotes' ? 'active' : ''}"
+    onclick={() => selectSubtab('remotes')}
+  >
+    Remote mounts ({mounts.length})
+  </button>
+</div>
+
+{#if err}<div class="notice bad" role="alert">{err}</div>{/if}
+{#if msg}<div class="notice ok" role="status">{msg}</div>{/if}
+
+{#if subtab === 'pools'}
+  {#if problems.length > 0}
+    <section class="problems" role="alert" aria-label="Problems">
+      <ul class="looks">
+        {#each problems as pr, i (i)}
+          <li class={pr.tone}>
+            <span class="look-text">{pr.text}</span>
+            {#if pr.target}
+              <button class="btn sm" type="button" aria-label="Show {pr.target.kind} {pr.target.name}" onclick={() => showCard(pr.target!.kind, pr.target!.name)}>
+                Show
+              </button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  <StorageOperations mode="running" {operations} readOnly={isReadOnly} onChanged={() => void loadOperations()} />
+
+  {#if report}
+    <section class="pool-list" aria-labelledby="pools-h">
+      <h2 id="pools-h" class="section-h">Pools</h2>
+      {#if allPools.length === 0}
+        <div class="empty">
+          <strong>No pools yet</strong>
+          <span class="muted">A pool joins disks into one place for your files.</span>
+          {#if !isReadOnly}
+            <div class="form-acts">
+              <button class="btn primary" type="button" disabled={planningBusy} onclick={() => (createOpen = true)}>Create pool</button>
+              <button class="btn" type="button" disabled={planningBusy} onclick={() => (importOpen = true)}>Import ZFS pool</button>
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <div class="row-head" aria-hidden="true"><span></span><span>Pool</span><span>What it is</span><span>Space used</span><span></span></div>
+        <ul class="rows pool-rows">
+          {#each sortedPools as p (p.kind + '/' + p.name)}
+            {@const key = `pool:${p.name}`}
+            {@const isOpen = !!openRows[key]}
+            {@const title = placeName(p)}
+            {@const flags = poolActions(p)}
+            {@const h = poolHealth(p)}
+            {@const main = poolMainAction(p, flags)}
+            {@const urgent = h.tone !== 'on' && !p.activity && (main === 'replace_disk' || main === 'readd_disk' || main === 'fix') ? main : null}
+            {@const menu = poolMoreActions(flags, urgent)}
+            {@const fill = poolFill(p, fmtBytes)}
+            <li class="row" class:open={isOpen} id="pool-{p.name}" data-pool={p.name} tabindex="-1">
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <div class="row-line" onclick={(e) => lineClick(e, key)}>
+                <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="pool-{p.name}-detail" aria-label="Details of {title}" onclick={() => toggleRow(key)}>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+                <span class="row-title">{title}</span>
+                {#if p.activity}
+                  <span class="row-cell activity">{activityLabel(p.activity)}</span>
+                {:else}
+                  <span class="row-cell muted">{poolWhat(p, allPools)}</span>
+                {/if}
+                <span class="row-cell fill">
+                  {#if p.sizeBytes > 0}
+                    <span class="meter thin {fill.cls}" role="meter" aria-label="{title} used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={fill.pct}><span style="width: {fill.pct}%"></span></span>
+                    <span class="fill-text">{fmtBytes(p.usedBytes)} of {fmtBytes(p.sizeBytes)}</span>
+                  {/if}
+                </span>
+                <span class="row-end">
+                  {#if h.tone !== 'on'}<span class="badge state {h.tone}">{h.label}</span>{/if}
+                  {#if !isReadOnly && urgent}
+                    <button class="btn sm primary" type="button" disabled={planningBusy} onclick={() => runPoolAction(p, urgent)}>
+                      {poolActionWords(urgent, p.kind, flags).label}
+                    </button>
+                  {/if}
+                  {#if !isReadOnly}
+                    <StorageMenu
+                      label="Actions for {title}"
+                      items={menu.map((a) => ({ id: a, ...poolActionWords(a, p.kind, flags), disabled: planningBusy }))}
+                      onPick={(id) => runPoolAction(p, id as PoolAction)}
+                    />
+                  {/if}
+                </span>
+              </div>
+              {#if isOpen}
+                <div class="row-detail" id="pool-{p.name}-detail">
+                  <dl class="kv">
+                    {#if title !== p.name}<dt>Name</dt><dd>{p.name}</dd>{/if}
+                    <dt>Kind</dt><dd>{KIND_WORDS[p.kind]?.label ?? p.kind}{p.layout && p.kind !== 'mergerfs' && p.kind !== 'snapraid' ? `, ${layoutWords(p.kind, p.layout).label.toLowerCase()}` : ''}</dd>
+                    {#if p.mountpoint}<dt>Folder</dt><dd class="path">{p.mountpoint}</dd>{/if}
+                    {#if p.sizeBytes > 0}<dt>Space</dt><dd>{fill.text}, {fmtBytes(p.freeBytes)} free</dd>{/if}
+                    {#if p.lastScrub}<dt>Last check</dt><dd>{fmtLastScrub(p.lastScrub)}</dd>{/if}
+                    {#if p.activity}<dt>Now</dt><dd>{activityLabel(p.activity)}</dd>{/if}
+                    {#if (p.members ?? []).length > 0}
+                      <dt>{p.kind === 'mergerfs' ? 'Folders' : 'Disks'}</dt>
+                      <dd>
+                        <ul class="members" aria-label="Disks in {title}">
+                          {#each p.members ?? [] as m (m.name + (m.path ?? ''))}
+                            {@const tone = memberTone(m.state)}
+                            {@const errs = (m.readErr ?? 0) + (m.writeErr ?? 0) + (m.cksumErr ?? 0)}
+                            <li title={m.path || m.name}>
+                              <span>{memberDiskWords(p, m)}</span>
+                              {#if tone}<span class="badge state {tone}">{m.state}</span>{/if}
+                              {#if errs > 0}<span class="badge state broken">{errs} {errs === 1 ? 'error' : 'errors'}</span>{/if}
+                            </li>
+                          {/each}
+                        </ul>
+                      </dd>
+                    {/if}
+                  </dl>
+                  {#if !isReadOnly && activePoolAction && activePoolAction.pool.name === p.name && activePoolAction.pool.kind === p.kind}
+                    {@render poolActionForm()}
+                  {/if}
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
+  {#if !isReadOnly && importOpen}
+    <form class="stack panel" use:intoView onsubmit={submitImportPool} use:trackDirty={{ id: 'storage-import-pool', label: 'the pool import' }}>
+      <div class="between">
+        <h2>Import a ZFS pool</h2>
+        <button class="btn sm" type="button" onclick={() => (importOpen = false)}>Close</button>
+      </div>
+      <label class="field narrow">
+        Pool name
+        <input type="text" bind:value={importPoolName} placeholder="tank" autocomplete="off" spellcheck="false" required disabled={planningBusy} />
+      </label>
+      <div class="form-acts">
+        <button class="btn primary" type="submit" disabled={planningBusy || !importPoolName.trim()}>
+          {planningBusy ? 'Checking…' : 'Continue'}
         </button>
       </div>
     </form>
@@ -1529,7 +1612,7 @@
             </details>
           {/if}
 
-          <div class="row">
+          <div class="form-acts">
             <button
               class="btn primary"
               type="submit"
@@ -1550,84 +1633,82 @@
   {/if}
 
   {#if report}
-    <section class="stack disks" aria-labelledby="disks-h">
-      <h2 id="disks-h">Disks</h2>
+    <section class="disks" aria-labelledby="disks-h">
+      <h2 id="disks-h" class="section-h">Disks</h2>
       {#if allDisks.length === 0}
-        <div class="card empty"><span class="muted">No disks found.</span></div>
+        <div class="empty"><span class="muted">No disks found.</span></div>
       {:else}
-        <ul class="cards-grid disk-grid">
-          {#each allDisks as d (d.path)}
-            {@const h = diskHealth(d)}
-            {@const system = isSystemDisk(d)}
-            {@const wipeable = !isReadOnly && !system && canWipeDisk(d, allPools)}
-            {@const main = diskMainAction(d)}
-            {@const more = diskMoreActions(d, wipeable, diskInArray(d, poolRefs))}
-            {@const files = diskFiles(d)}
-            <li class="card" id="disk-{d.name}" data-disk={d.name} tabindex="-1">
-              <div class="card-top">
-                <div class="title-block">
-                  <span class="card-title">{d.model || d.name}</span>
-                  <span class="muted small">{fmtBytes(d.sizeBytes)}, {d.name}{d.tempC != null ? `, ${d.tempC}°C` : ''}</span>
+        <div class="row-head" aria-hidden="true"><span></span><span>Disk</span><span>Size</span><span>Used for</span><span></span></div>
+        {#each diskGroups as g (g.group)}
+          <h3 class="group-h" id="disks-{g.group}">{g.label}</h3>
+          <ul class="rows disk-rows" class:quiet={g.group === 'system'} aria-labelledby="disks-{g.group}">
+            {#each g.disks as { disk: d, role } (d.path)}
+              {@const key = `disk:${d.name}`}
+              {@const isOpen = !!openRows[key]}
+              {@const badge = diskBadge(d)}
+              {@const system = isSystemDisk(d)}
+              {@const wipeable = !isReadOnly && !system && canWipeDisk(d, allPools)}
+              {@const main = diskMainAction(d)}
+              {@const urgent = main === 'look' || main === 'start_using' ? main : null}
+              {@const menu = [...(main && main !== urgent ? [main] : []), ...diskMoreActions(d, wipeable, diskInArray(d, poolRefs))]}
+              {@const files = diskFiles(d)}
+              <li class="row" class:open={isOpen} id="disk-{d.name}" data-disk={d.name} tabindex="-1">
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                <div class="row-line" onclick={(e) => lineClick(e, key)}>
+                  <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="disk-{d.name}-detail" aria-label="Details of {d.model || d.name} ({d.name})" onclick={() => toggleRow(key)}>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </button>
+                  <span class="row-title disk-title">
+                    <span class="model">{d.model || d.name}</span>
+                    {#if d.model}<span class="dev">{d.name}</span>{/if}
+                  </span>
+                  <span class="row-cell disk-facts">
+                    <span>{fmtBytes(d.sizeBytes)}</span>
+                    <span class="muted">{d.health === 'asleep' ? 'Asleep' : d.tempC != null ? `${d.tempC}°C` : ''}</span>
+                  </span>
+                  <span class="row-cell use">{role.text}</span>
+                  <span class="row-end">
+                    {#if badge}<span class="badge {badge.tone ? `state ${badge.tone}` : ''}">{badge.label}</span>{/if}
+                    {#if !isReadOnly && urgent && adoptOpen !== d.path}
+                      <button class="btn sm primary" type="button" disabled={planningBusy} onclick={() => runDiskAction(d, urgent)}>{diskActionWords(urgent).label}</button>
+                    {/if}
+                    {#if !isReadOnly}
+                      <StorageMenu
+                        label="Actions for {d.model || d.name} ({d.name})"
+                        items={menu.map((a) => ({ id: a, ...diskActionWords(a), disabled: planningBusy }))}
+                        onPick={(id) => runDiskAction(d, id as DiskAction)}
+                      />
+                    {/if}
+                  </span>
                 </div>
-                <span class="badge state {h.tone}">{h.label}</span>
-              </div>
-              <div class="small">{diskUse(d, poolNames)}</div>
-              <details class="reveal">
-                <summary>Details</summary>
-                <dl class="kv small">
-                  <dt>Device</dt><dd class="path">{d.path}</dd>
-                  {#if d.byId}<dt>ID</dt><dd class="path">{d.byId}</dd>{/if}
-                  {#if d.serial}<dt>Serial</dt><dd>{d.serial}</dd>{/if}
-                  <dt>Powered on</dt><dd>{fmtPowerOn(d.powerHours)}</dd>
-                  <dt>Health</dt><dd>{diskHealthLabel(d)}{d.healthNote ? `: ${d.healthNote}` : ''}</dd>
-                  {#if d.lastSelfTest}<dt>Self-test</dt><dd>{d.lastSelfTest}</dd>{/if}
-                  {#if d.inUseBy}<dt>Used by</dt><dd>{d.inUseBy}</dd>{/if}
-                </dl>
-              </details>
-              {#if !isReadOnly && adoptOpen === d.path && files.fs}
-                <form class="stack" onsubmit={(e) => submitAdopt(e, d)}>
-                  {#if adoptMode === 'look'}
-                    <label class="field">
-                      Show the files at
-                      <input type="text" bind:value={adoptFolder} autocomplete="off" spellcheck="false" disabled={planningBusy} required />
-                    </label>
-                  {:else}
-                    <div>
-                      <span class="field-title">Compression</span>
-                      <div class="choices">
-                        {#each BTRFS_COMPRESSION as c (c.value)}
-                          <label class="choice" class:picked={adoptCompression === c.value}>
-                            <input type="radio" name="adopt-compression-{d.name}" value={c.value} bind:group={adoptCompression} disabled={planningBusy} />
-                            <span class="pick-text"><strong>{c.label}</strong><span class="muted small">{c.hint}</span></span>
-                          </label>
-                        {/each}
-                      </div>
-                    </div>
-                  {/if}
-                  <div class="card-acts">
-                    <button class="btn primary" type="submit" disabled={planningBusy}>{planningBusy ? 'Planning…' : 'Continue'}</button>
-                    <button class="btn" type="button" disabled={planningBusy} onclick={() => (adoptOpen = '')}>Cancel</button>
+                {#if isOpen}
+                  <div class="row-detail" id="disk-{d.name}-detail">
+                    <dl class="kv">
+                      <dt>Device</dt><dd class="path">{d.path}</dd>
+                      {#if d.byId}<dt>ID</dt><dd class="path">{d.byId}</dd>{/if}
+                      {#if d.serial}<dt>Serial</dt><dd>{d.serial}</dd>{/if}
+                      {#if d.transport}<dt>Connected by</dt><dd>{d.transport.toUpperCase()}{d.rotational ? ', spinning disk' : ''}</dd>{/if}
+                      <dt>Powered on</dt><dd>{fmtPowerOn(d.powerHours)}</dd>
+                      <dt>Health</dt><dd>{d.health === 'asleep' ? `Asleep${d.lastHealth ? `, last reading ${diskHealth({ health: d.lastHealth }).label.toLowerCase()}` : ''}` : diskHealth(d).label}{d.healthNote ? `: ${d.healthNote}` : ''}</dd>
+                      {#if d.lastSelfTest}<dt>Self-test</dt><dd>{d.lastSelfTest}</dd>{/if}
+                      {#if d.inUseBy}<dt>Used by</dt><dd>{d.inUseBy}</dd>{/if}
+                      {#each d.filesystems ?? [] as f (f.device)}
+                        <dt>Files</dt><dd>{f.fsType}{f.label ? ` "${f.label}"` : ''} on <span class="path">{f.device}</span>{f.mountpoint ? `, at ${f.mountpoint}` : ', not mounted'}{f.readOnly ? ', read-only' : ''}</dd>
+                      {/each}
+                    </dl>
+                    {#if !isReadOnly && adoptOpen === d.path && files.fs}
+                      {@render adoptForm(d)}
+                    {/if}
                   </div>
-                </form>
-              {:else if !isReadOnly && (main || more.length > 0)}
-                <div class="card-acts">
-                  {#if main}
-                    <button class="btn primary" type="button" disabled={planningBusy} onclick={() => runDiskAction(d, main)}>{diskActionWords(main).label}</button>
-                  {/if}
-                  {#if more.length > 0}
-                    <MoreMenu
-                      actions={more.map((a) => ({ id: a, ...diskActionWords(a) }))}
-                      disabled={planningBusy}
-                      onPick={(id) => runDiskAction(d, id as DiskAction)}
-                    />
-                  {/if}
-                </div>
-              {/if}
-            </li>
-          {/each}
-        </ul>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/each}
       {/if}
     </section>
+
+    <StorageOperations mode="recent" {operations} readOnly={isReadOnly} onChanged={() => void loadOperations()} />
 
     {#if !isReadOnly}
       <div class="below"><PlacementPreview /></div>
@@ -1636,7 +1717,7 @@
 {:else if subtab === 'folders'}
   <PlacementFolders readOnly={isReadOnly} />
 {:else}
-  <section class="stack" aria-labelledby="mounts-h">
+  <section class="stack mount-list" aria-labelledby="mounts-h">
     <div class="page-head">
       <h2 id="mounts-h">Remote mounts</h2>
       {#if !isReadOnly && mounts.length > 0}
@@ -1645,7 +1726,7 @@
     </div>
 
     {#if mounts.length === 0}
-      <div class="card empty">
+      <div class="empty">
         <strong>No remote mounts yet</strong>
         <span class="muted">Show a folder from another NAS or computer here.</span>
         {#if !isReadOnly && !mountFormOpen}
@@ -1653,33 +1734,38 @@
         {/if}
       </div>
     {:else}
-      <ul class="cards-grid">
+      <div class="row-head" aria-hidden="true"><span></span><span>Name</span><span>From, and where it shows</span><span></span></div>
+      <ul class="rows mount-rows">
         {#each mounts as m (m.id || m.name)}
-          <li class="card" data-mount={m.name}>
-            <div class="card-top">
-              <div class="title-block">
-                <span class="card-title">{m.name}</span>
-                <span class="muted small">{m.protocol.toUpperCase()}</span>
-              </div>
-              <span class="badge state {m.mounted ? 'on' : 'broken'}">{m.mounted ? 'Connected' : 'Not connected'}</span>
+          {@const key = `mount:${m.id || m.name}`}
+          {@const isOpen = !!openRows[key]}
+          <li class="row" class:open={isOpen} data-mount={m.name}>
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <div class="row-line" onclick={(e) => lineClick(e, key)}>
+              <button class="row-toggle" type="button" aria-expanded={isOpen} aria-controls="mount-{m.id || m.name}-detail" aria-label="Details of {m.name}" onclick={() => toggleRow(key)}>
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+              <span class="row-title">{m.name}</span>
+              <span class="row-cell muted"><span class="path">{m.source}</span> at <span class="path">{m.mountpoint}</span></span>
+              <span class="row-end">
+                {#if !m.mounted}<span class="badge state broken">Not connected</span>{/if}
+                {#if !isReadOnly}
+                  <StorageMenu
+                    label="Actions for {m.name}"
+                    items={[{ id: 'remove', label: remoteDeletingId === m.id ? 'Removing…' : 'Remove', hint: 'Files on the other machine stay', disabled: remoteDeletingId === m.id }]}
+                    onPick={() => deleteRemoteMount(m)}
+                  />
+                {/if}
+              </span>
             </div>
-            <div class="mount-flow">
-              <div class="well">
-                <span class="well-name">From</span>
-                <span class="path">{m.source}</span>
-              </div>
-              <div class="arrow" aria-hidden="true">→</div>
-              <div class="well">
-                <span class="well-name">Shown at</span>
-                <span class="path">{m.mountpoint}</span>
-              </div>
-            </div>
-            {#if !m.mounted && m.status}<div class="muted small">{m.status}</div>{/if}
-            {#if !isReadOnly}
-              <div class="card-acts">
-                <button class="btn" type="button" disabled={remoteDeletingId === m.id} onclick={() => deleteRemoteMount(m)}>
-                  {remoteDeletingId === m.id ? 'Removing…' : 'Remove'}
-                </button>
+            {#if isOpen}
+              <div class="row-detail" id="mount-{m.id || m.name}-detail">
+                <dl class="kv">
+                  <dt>From</dt><dd class="path">{m.source}</dd>
+                  <dt>Shown at</dt><dd class="path">{m.mountpoint}</dd>
+                  <dt>Kind</dt><dd>{m.protocol.toUpperCase()}{m.username ? `, as ${m.username}` : ''}</dd>
+                  <dt>State</dt><dd>{m.mounted ? 'Connected' : m.status ? `Not connected: ${m.status}` : 'Not connected'}</dd>
+                </dl>
               </div>
             {/if}
           </li>
@@ -1688,7 +1774,7 @@
     {/if}
 
     {#if !isReadOnly && mountFormOpen}
-      <form class="card stack panel" use:intoView onsubmit={addRemoteMount} use:trackDirty={{ id: 'storage-remote-mount', label: 'the remote mount' }}>
+      <form class="stack panel" use:intoView onsubmit={addRemoteMount} use:trackDirty={{ id: 'storage-remote-mount', label: 'the remote mount' }}>
         <div class="between">
           <h2>Add a remote mount</h2>
           <button class="btn sm" type="button" onclick={() => (mountFormOpen = false)}>Close</button>
@@ -1725,7 +1811,7 @@
             <label class="field">Password<input type="password" bind:value={rmPass} autocomplete="new-password" disabled={remoteSaving} /></label>
           </div>
         {/if}
-        <div class="row">
+        <div class="form-acts">
           <button class="btn primary" type="submit" disabled={remoteSaving}>
             {remoteSaving ? 'Connecting…' : 'Connect'}
           </button>
@@ -1755,35 +1841,51 @@
 <style>
   .head { margin-bottom: 12px; align-items: center; }
   .head h1 { margin: 0; }
+  .head-acts { display: flex; gap: 8px; align-items: center; }
   h2 { margin: 0; font-size: 16px; }
+  .section-h { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
   .flat { margin: 0; }
   .below { margin-top: 16px; }
-  .disks { margin-top: 20px; }
+  .disks { margin-top: 28px; }
   .panel { margin-top: 16px; }
   .narrow { max-width: 340px; }
   .page-head:has(> h2) { align-items: center; }
-  .card-top > .badge { flex: none; white-space: nowrap; }
-  .head-acts { display: flex; gap: 8px; align-items: center; }
-  /* The page-head buttons sit at the right edge: open the menu leftwards. */
-  .head-acts :global(.menu) { left: auto; right: 0; }
-  .title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .title-block .small { overflow-wrap: anywhere; }
-  .card:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .empty { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 12px 4px; border-top: 1px solid var(--border); }
+  .form-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
   .problems { margin-bottom: 16px; }
-  .looks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-  .looks li { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border); border-left: 3px solid var(--warn); background: var(--surface-2); }
+  .looks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .looks li { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); border-left: 3px solid var(--warn); background: var(--surface); }
   .looks li.broken { border-left-color: var(--bad); }
-  .look-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+  .look-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
 
-  .fill { display: grid; gap: 6px; }
-  .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-  .activity { font-size: 13px; color: var(--warn); overflow-wrap: anywhere; }
+  /* Rows: pools and disks. The shared look is in rows.css. */
+  .row:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .row-line { cursor: pointer; }
+  .pool-list { --row-cols: 20px minmax(120px, 1fr) minmax(0, 1.8fr) minmax(0, 1.6fr) 250px; }
+  .row-end > .badge, .row-end > .btn { white-space: nowrap; }
+  .mount-list { --row-cols: 20px minmax(120px, 1fr) minmax(0, 3fr) 160px; }
+  .disks { --row-cols: 20px minmax(160px, 1.3fr) 116px minmax(0, 2.2fr) 220px; }
+  .group-h { margin: 14px 0 4px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+  .row-head + .group-h { margin-top: 2px; }
+  .disk-title { display: flex; align-items: baseline; gap: 8px; }
+  .disk-title .model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .dev { flex: none; font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--muted); }
+  .disk-facts { display: grid; grid-template-columns: 68px 44px; gap: 4px; font-variant-numeric: tabular-nums; }
+  .quiet .row-title { font-weight: 500; color: var(--muted); }
+  .quiet .use, .quiet .disk-facts { color: var(--muted); }
+  .fill { display: grid; grid-template-columns: minmax(40px, 140px) auto; align-items: center; gap: 10px; }
+  .meter.thin { height: 4px; }
+  .fill-text { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .activity { color: var(--accent); }
 
-  .disk-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); }
-  .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+  .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin: 0; font-size: 13px; max-width: 760px; }
   .kv dt { color: var(--muted); }
   .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .members { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .members li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .action-form { padding-top: 14px; border-top: 1px solid var(--border); max-width: 760px; }
+  .action-form h3 { margin: 0; font-size: 14px; font-weight: 600; }
 
   .pick-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
   .choice .badge { flex: none; align-self: center; }
@@ -1791,6 +1893,13 @@
 
   .mount-flow { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
   .arrow { color: var(--muted); font-size: 18px; }
+  @media (max-width: 640px) {
+    .disk-facts { grid-template-columns: auto auto; justify-content: start; gap: 12px; }
+    .fill { grid-template-columns: minmax(60px, 140px) auto; justify-content: start; }
+    .row-line > .use { white-space: normal; }
+    /* Facts under the name use the width the badge and button leave free above. */
+    .row-line > .row-cell { grid-column: 2 / -1; }
+  }
   @media (max-width: 560px) {
     .mount-flow { grid-template-columns: minmax(0, 1fr); }
     .arrow { justify-self: center; transform: rotate(90deg); }
