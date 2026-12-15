@@ -27,6 +27,9 @@ type ShareHost interface {
 	// smbpasswd-format file, creating the Unix account when missing. found
 	// is false when the file holds no password for the user.
 	ImportUserHash(ctx context.Context, file, name string, uid int) (found bool, err error)
+	// CreateUnraidOwner creates the account for user 99 when no account has
+	// that ID, and returns the resolved ownership.
+	CreateUnraidOwner(ctx context.Context) (domain.UnraidOwnership, error)
 }
 
 // BEGIN IMMEDIATE takes the SQLite writer lock across web, CLI and MCP

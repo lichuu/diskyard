@@ -154,3 +154,141 @@ func TestImportUnraidSharesAcknowledgesRestrictions(t *testing.T) {
 		t.Errorf("warnings = %v", res.Warnings)
 	}
 }
+
+func TestImportUnraidSharesKeepsOwnership(t *testing.T) {
+	ctx := context.Background()
+	dir := "../unraid/testdata/basic"
+
+	t.Run("off by default", func(t *testing.T) {
+		st, _ := openGuardStore(t)
+		host := driver.NewMock()
+		root := unraidFixtureRoot(t, st, host)
+		if _, err := st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{Dir: dir, Root: root, Names: []string{"films"}}); err != nil {
+			t.Fatal(err)
+		}
+		films, err := st.GetShare(ctx, "films")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if films.SMB.ForceUser != "" || films.SMB.ForceGroup != "" || films.SMB.ForceCreateMode != "" {
+			t.Errorf("films SMB = %+v, want no forced owner", films.SMB)
+		}
+	})
+
+	t.Run("creating the account needs confirmation", func(t *testing.T) {
+		st, _ := openGuardStore(t)
+		host := driver.NewMock()
+		root := unraidFixtureRoot(t, st, host)
+		_, err := st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{Dir: dir, Root: root, Names: []string{"films"}, KeepOwnership: true})
+		if err == nil || !strings.Contains(err.Error(), "confirm creating unraid-nobody") {
+			t.Fatalf("err = %v, want a request to confirm", err)
+		}
+		if got := shareNames(t, st); len(got) != 0 {
+			t.Fatalf("refused import stored %v", got)
+		}
+		imp, err := host.InspectUnraidShares(ctx, dir, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if imp.Ownership.UserExists {
+			t.Fatal("a refused import created the account")
+		}
+	})
+
+	t.Run("confirmed", func(t *testing.T) {
+		st, _ := openGuardStore(t)
+		host := driver.NewMock()
+		root := unraidFixtureRoot(t, st, host)
+		// A file already there keeps its mode and time.
+		old := filepath.Join(root, "films", "old.mkv")
+		if err := os.WriteFile(old, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{
+			Dir: dir, Root: root, Names: []string{"films", "papers"}, KeepOwnership: true, CreateOwner: true,
+			PasswordsFile: filepath.Join(dir, "smbpasswd"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.CreatedOwner != "unraid-nobody" {
+			t.Errorf("created owner = %q", res.CreatedOwner)
+		}
+		for _, name := range []string{"films", "papers"} {
+			sh, err := st.GetShare(ctx, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := sh.SMB
+			if got.ForceUser != "unraid-nobody" || got.ForceGroup != "users" || got.CreateMask != "0666" || got.ForceCreateMode != "0666" ||
+				got.DirectoryMask != "0777" || got.ForceDirectoryMode != "0777" {
+				t.Errorf("%s SMB = %+v", name, got)
+			}
+		}
+		// Who may connect, read and write is the original's.
+		papers, _ := st.GetShare(ctx, "papers")
+		if papers.SMB.Access != domain.AccessPrivate || len(papers.SMB.Users) != 2 || papers.SMB.Users["ann"] != domain.PermRW || papers.SMB.Users["sam"] != domain.PermRO {
+			t.Errorf("papers access = %s %v", papers.SMB.Access, papers.SMB.Users)
+		}
+		// NFS keeps the clients' own options.
+		if c := papers.NFS.Clients; len(c) != 2 || c[0].Squash != domain.SquashNone || c[1].Squash != domain.SquashRoot || c[0].AnonUID != nil {
+			t.Errorf("papers NFS clients = %+v", c)
+		}
+		after, err := os.Stat(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Mode() != before.Mode() || !after.ModTime().Equal(before.ModTime()) {
+			t.Errorf("existing file changed: %v %v -> %v %v", before.Mode(), before.ModTime(), after.Mode(), after.ModTime())
+		}
+		// A second import uses the account now there and creates none.
+		res, err = st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{Dir: dir, Root: root, Names: []string{"crlf"}, KeepOwnership: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.CreatedOwner != "" {
+			t.Errorf("created owner again: %q", res.CreatedOwner)
+		}
+	})
+
+	t.Run("an account with ID 99 is used", func(t *testing.T) {
+		st, _ := openGuardStore(t)
+		host := driver.NewMock()
+		host.SetAccount("nfsnobody", 99)
+		root := unraidFixtureRoot(t, st, host)
+		res, err := st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{Dir: dir, Root: root, Names: []string{"films"}, KeepOwnership: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		films, _ := st.GetShare(ctx, "films")
+		if res.CreatedOwner != "" || films.SMB.ForceUser != "nfsnobody" {
+			t.Errorf("created %q, force user %q", res.CreatedOwner, films.SMB.ForceUser)
+		}
+	})
+
+	t.Run("ID or name taken", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, account string
+			uid           int
+			want          string
+		}{
+			{"name", "unraid-nobody", 1500, "already exists with user ID 1500"},
+		} {
+			st, _ := openGuardStore(t)
+			host := driver.NewMock()
+			host.SetAccount(tc.account, tc.uid)
+			root := unraidFixtureRoot(t, st, host)
+			_, err := st.ImportUnraidShares(ctx, host, domain.ImportUnraidRequest{Dir: dir, Root: root, Names: []string{"films"}, KeepOwnership: true, CreateOwner: true})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+			}
+			if got := shareNames(t, st); len(got) != 0 {
+				t.Errorf("%s: stored %v", tc.name, got)
+			}
+		}
+	})
+}

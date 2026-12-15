@@ -77,6 +77,9 @@ func TestUnraidImportCLI(t *testing.T) {
 		"ghost",
 		"ann (uid 1000): password kept from",
 		"kim (uid 1002): set a password with: diskyard user add kim",
+		"NEW FILES OVER SMB",
+		"--keep-ownership: unraid-nobody:users (99:100), files 0666, folders 0777",
+		"add --create-owner to create unraid-nobody",
 		"Nothing was imported.",
 	} {
 		if !strings.Contains(out, want) {
@@ -89,12 +92,18 @@ func TestUnraidImportCLI(t *testing.T) {
 		t.Errorf("missing --from: %v", err)
 	}
 
+	// Keeping the ownership without confirming the account refuses.
+	if _, err := runRootCmd(t, newRoot(), "import", "unraid", "--from", unraid, "--root", root, "--passwords-from", passwd, "--apply", "--keep-ownership"); err == nil || !strings.Contains(err.Error(), "confirm creating unraid-nobody") {
+		t.Errorf("unconfirmed owner: %v", err)
+	}
+
 	// The import creates the users and the shares whose folders exist.
-	out, err = runRootCmd(t, newRoot(), "import", "unraid", "--from", unraid, "--root", root, "--passwords-from", passwd, "--apply")
+	out, err = runRootCmd(t, newRoot(), "import", "unraid", "--from", unraid, "--root", root, "--passwords-from", passwd, "--apply", "--keep-ownership", "--create-owner")
 	if err != nil {
 		t.Fatalf("apply: %v (%s)", err, out)
 	}
 	for _, want := range []string{
+		"Created account unraid-nobody (user ID 99)",
 		"Imported: crlf, films, papers",
 		"Created users: ann, sam",
 		"Needs a password: kim, ted",

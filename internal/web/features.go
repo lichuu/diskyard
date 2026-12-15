@@ -490,6 +490,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			Importable []domain.ImportableShare `json:"importable"`
 			Users      []domain.UnraidUser      `json:"users"`
 			Notes      []string                 `json:"notes,omitempty"`
+			Ownership  domain.UnraidOwnership   `json:"ownership"`
 		}
 	}, error) {
 		if _, err := requireScope(ctx, "shares:write"); err != nil {
@@ -517,9 +518,10 @@ func (s *Server) registerFeatureOps(api huma.API) {
 				Importable []domain.ImportableShare `json:"importable"`
 				Users      []domain.UnraidUser      `json:"users"`
 				Notes      []string                 `json:"notes,omitempty"`
+				Ownership  domain.UnraidOwnership   `json:"ownership"`
 			}
 		}{}
-		out.Body.Importable, out.Body.Users, out.Body.Notes = imp.Shares, imp.Users, imp.Notes
+		out.Body.Importable, out.Body.Users, out.Body.Notes, out.Body.Ownership = imp.Shares, imp.Users, imp.Notes, imp.Ownership
 		return out, nil
 	})
 
@@ -550,7 +552,11 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			}
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		s.audit(ctx, p, "share.import.unraid", strings.Join(res.Imported, ","), "ok", strings.Join(res.Warnings, "; "))
+		detail := res.Warnings
+		if res.CreatedOwner != "" {
+			detail = append([]string{"created account " + res.CreatedOwner + " (user ID 99)"}, detail...)
+		}
+		s.audit(ctx, p, "share.import.unraid", strings.Join(res.Imported, ","), "ok", strings.Join(detail, "; "))
 		s.Events.Publish("shares")
 		if len(res.Created) > 0 {
 			s.Events.Publish("users")
