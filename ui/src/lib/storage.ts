@@ -10,6 +10,7 @@ export type StorageAction =
   | 'remove_disk'
   | 'wipe_disk'
   | 'scrub_pool'
+  | 'balance_pool'
   | 'sync_array'
   | 'fix_array'
   | 'destroy_pool'
@@ -57,6 +58,7 @@ export interface StoragePoolLike {
   layout?: string;
   members?: StoragePoolMemberLike[] | null;
   activity?: { what?: string } | null;
+  allocation?: { metadataLow?: boolean } | null;
   canScrub?: boolean;
   canSync?: boolean;
   canModify?: boolean;
@@ -153,6 +155,8 @@ export type StorageOpBuildResult =
 export interface PoolActionFlags {
   canSync: boolean;
   canScrub: boolean;
+  canBalance: boolean;
+  balanceAdvised: boolean;
   canFix: boolean;
   canAddDisk: boolean;
   canAttachDisk: boolean;
@@ -242,6 +246,9 @@ const STORAGE_OPS: Record<StorageAction, Partial<Record<StorageKind, StorageOpSp
     btrfs: { minDevices: 0, maxDevices: 0, mount: true },
     mdadm: { minDevices: 0, maxDevices: 0 },
     snapraid: { minDevices: 0, maxDevices: 0 },
+  },
+  balance_pool: {
+    btrfs: { minDevices: 0, maxDevices: 0 },
   },
   sync_array: {
     snapraid: { minDevices: 0, maxDevices: 0 },
@@ -791,6 +798,10 @@ export function poolActions(pool: StoragePoolLike): PoolActionFlags {
     ['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(kind) &&
     !busy &&
     !snapHasUnhealthyMember;
+  // A balance of mostly empty data chunks: for a mounted Btrfs pool whose
+  // chunks were read, while nothing else runs on it.
+  const canBalance = kind === 'btrfs' && Boolean(pool.mountpoint) && Boolean(pool.allocation) && !busy;
+  const balanceAdvised = canBalance && Boolean(pool.allocation?.metadataLow);
   const canFix = kind === 'snapraid';
   const canAddDisk = ['zfs', 'btrfs', 'mdadm', 'lvm', 'snapraid', 'mergerfs'].includes(kind);
   const canAttachDisk = kind === 'zfs' && members.length > 0;
@@ -813,6 +824,8 @@ export function poolActions(pool: StoragePoolLike): PoolActionFlags {
   return {
     canSync,
     canScrub,
+    canBalance,
+    balanceAdvised,
     canFix,
     canAddDisk,
     canAttachDisk,
