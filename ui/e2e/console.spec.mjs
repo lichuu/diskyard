@@ -33,7 +33,7 @@ for (const width of [375, 1440]) {
     if (width === 375) {
       await page.getByRole('button', { name: 'Menu', exact: true }).click();
       // The sidebar shows the server's name; on a phone the menu does.
-      await expect(page.getByRole('menu', { name: 'Menu' })).toContainText(/Server \S+/);
+      await expect(page.getByRole('menu', { name: 'Menu' }).locator('.nav-menu-host')).toHaveText(/\S+/);
     }
     await page.getByRole('button', { name: 'Sign out', exact: true }).or(page.getByRole('menuitem', { name: 'Sign out', exact: true })).filter({ visible: true }).click();
     await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
@@ -59,14 +59,14 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await expect(page.getByRole('listitem').filter({ hasText: viewer.name })).toContainText('Viewer');
   await visit(page, 'Shares');
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  await page.getByLabel('Account Name').fill(viewer.name);
+  await page.getByLabel('Name', { exact: true }).fill(viewer.name);
   await page.getByLabel('Password', { exact: true }).fill(viewer.password);
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog');
   await expect(palette).toBeVisible();
-  await expect(palette).not.toContainText('New Share');
+  await expect(palette).not.toContainText('New share');
   await page.keyboard.press('Escape');
   await visit(page, 'System');
   await expect(page.getByRole('heading', { name: 'Your password' })).toBeVisible();
@@ -80,7 +80,7 @@ test('switching to a viewer clears admin actions', async ({ page }) => {
   await page.getByRole('button', { name: 'Save password' }).click();
   await expect(page.getByText(/Your password was updated/)).toBeVisible();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  await page.getByLabel('Account Name').fill(viewer.name);
+  await page.getByLabel('Name', { exact: true }).fill(viewer.name);
   await page.getByLabel('Password', { exact: true }).fill(replacement);
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await visit(page, 'Shares');
@@ -543,7 +543,7 @@ test('a viewer sees drift without the fix and lands on an allowed tab', async ({
     body.host.inSync = false;
     await route.fulfill({ response: res, json: body });
   });
-  await page.getByLabel('Account Name').fill(viewer.name);
+  await page.getByLabel('Name', { exact: true }).fill(viewer.name);
   await page.getByLabel('Password', { exact: true }).fill(viewer.password);
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Your password' })).toBeVisible();

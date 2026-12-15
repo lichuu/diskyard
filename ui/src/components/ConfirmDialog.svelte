@@ -46,10 +46,7 @@
       aria-labelledby="confirm-dialog-title"
       aria-describedby="confirm-dialog-message"
     >
-      <div class="between">
-        <h2 id="confirm-dialog-title" style="margin: 0;">{dlg.title}</h2>
-        {#if dlg.danger}<span class="badge bad">Confirm action</span>{/if}
-      </div>
+      <h2 id="confirm-dialog-title" style="margin: 0;">{dlg.title}</h2>
       <p id="confirm-dialog-message" class="muted" style="margin: 0; color: var(--text);">
         {dlg.message}
       </p>

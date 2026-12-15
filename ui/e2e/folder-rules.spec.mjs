@@ -131,7 +131,7 @@ test('a viewer reads folder rules without any actions', async ({ page, browser }
   const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   const v = await context.newPage();
   await v.goto('/');
-  await v.getByLabel('Account Name').fill(viewer.name);
+  await v.getByLabel('Name', { exact: true }).fill(viewer.name);
   await v.getByLabel('Password', { exact: true }).fill(viewer.password);
   await v.getByRole('button', { name: 'Sign In', exact: true }).click();
   await expect(v.getByRole('heading', { name: 'Overview' })).toBeVisible();

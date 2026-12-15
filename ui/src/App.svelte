@@ -88,7 +88,6 @@
   let memberAccount = $state<ShareAccountInfo | null>(null);
   let memberLoading = $state(false);
   let memberErr = $state('');
-  let memberMsg = $state('');
   let memberPass = $state('');
   let memberPassConfirm = $state('');
   let memberSaving = $state(false);
@@ -137,22 +136,18 @@
     {
       id: 'nav-overview',
       label: 'Overview',
-      description: 'Host status, live metrics, services, and connected clients',
       keywords: ['home', 'dashboard', 'status', 'metrics', 'clients'],
       run: () => { void navigateTo('overview'); },
     },
     {
       id: 'nav-shares',
       label: 'Shares',
-      description: 'Manage SMB & NFS shares, share users, and folder ACLs',
       keywords: ['smb', 'nfs', 'samba', 'exports', 'users', 'acl', 'folders'],
       run: () => { void navigateTo('shares'); },
     },
     {
       id: 'action-new-share',
-      label: 'New Share',
-      description: 'Open the share editor to create a new SMB / NFS share',
-      shortcut: 'Create',
+      label: 'New share',
       keywords: ['create', 'add', 'share', 'smb', 'nfs'],
       run: () => {
         void navigateTo('shares', 'shares').then((ok) => {
@@ -163,21 +158,18 @@
     {
       id: 'nav-storage',
       label: 'Storage',
-      description: 'Inspect disks, ZFS/Btrfs/mdadm/LVM/SnapRAID/mergerfs pools, and remote mounts',
       keywords: ['disks', 'pools', 'zfs', 'btrfs', 'snapraid', 'mergerfs', 'mdadm', 'lvm', 'mounts'],
       run: () => { void navigateTo('storage'); },
     },
     {
       id: 'nav-protection',
       label: 'Protection',
-      description: 'Scheduled jobs, ZFS/Btrfs snapshots, cloud remotes, and restic restore',
       keywords: ['jobs', 'backup', 'restic', 'restore', 'snapshots', 'rclone', 'cloud', 'scrub'],
       run: () => { void navigateTo('protection'); },
     },
     {
       id: 'nav-system',
       label: 'System',
-      description: 'Server settings, OIDC, alerts, API keys & MCP, and audit log',
       keywords: ['config', 'settings', 'oidc', 'alerts', 'keys', 'mcp', 'audit'],
       run: () => { void navigateTo('system'); },
     },
@@ -199,7 +191,6 @@
   async function submitMemberPassword(e: SubmitEvent) {
     e.preventDefault();
     memberErr = '';
-    memberMsg = '';
     if (memberPass.length < 8) {
       memberErr = 'Password must be at least 8 characters.';
       return;
@@ -218,8 +209,7 @@
     }
     memberPass = '';
     memberPassConfirm = '';
-    memberMsg = `SMB password updated for "${res.data?.shareUser || memberAccount?.shareUser || 'your share account'}".`;
-    toast.ok(memberMsg);
+    toast.ok(`Password saved for "${res.data?.shareUser || memberAccount?.shareUser || 'your share account'}".`);
   }
 
   async function checkSession() {
@@ -322,7 +312,6 @@
     authErr = '';
     memberAccount = null;
     memberErr = '';
-    memberMsg = '';
     memberPass = '';
     memberPassConfirm = '';
     route = { section: 'overview', tab: null };
@@ -391,21 +380,11 @@
 {:else if !session.authenticated}
   <div class="auth-wrap">
     <form class="card auth-card stack" onsubmit={submitAuth}>
-      <div>
-        <h1 style="margin: 0 0 4px;">diskyard</h1>
-        <p class="muted" style="margin: 0;">
-          {session.setupRequired
-            ? 'Initialize the first admin account with a one-time setup code from this server.'
-            : 'Sign in to manage shares and storage.'}
-        </p>
-      </div>
+      <h1 style="margin: 0;">diskyard</h1>
       {#if authErr}<div class="notice bad" style="margin: 0;">{authErr}</div>{/if}
       {#if session.setupRequired}
-        <div class="notice" style="margin: 0; font-size: 12.5px;">
-          Run <code>sudo -u _diskyard diskyard setup-code</code> on the server to print a one-time setup code (valid for 1 hour).
-        </div>
         <label class="field">
-          One-Time Setup Code
+          <span>Setup code from <code>sudo -u _diskyard diskyard setup-code</code></span>
           <input
             type="text"
             bind:value={setupCode}
@@ -418,7 +397,7 @@
           />
         </label>
         <label class="field">
-          Admin Account Name (optional, defaults to admin)
+          Admin name
           <input
             type="text"
             bind:value={accountName}
@@ -431,7 +410,7 @@
           />
         </label>
         <label class="field">
-          Admin Password (8+ characters)
+          Password
           <input
             type="password"
             bind:value={password}
@@ -443,7 +422,7 @@
           />
         </label>
         <button class="btn primary" type="submit" disabled={authBusy}>
-          {authBusy ? 'Initializing…' : 'Initialize Admin Account'}
+          {authBusy ? 'Creating…' : 'Create admin'}
         </button>
         {#if session.oidcEnabled}
           <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
@@ -456,14 +435,13 @@
             Sign in with {session.oidcName || 'SSO'}
           </a>
         {:else}
-          <div class="notice" style="margin: 0; font-size: 12.5px;">
-            Local password sign-in is turned off on this server. Restore local access from the server CLI with
-            <code>sudo diskyard passwd</code>.
+          <div class="notice" style="margin: 0;">
+            Password sign-in is off. Turn it on with <code>sudo diskyard passwd</code>.
           </div>
         {/if}
       {:else}
         <label class="field">
-          Account Name
+          Name
           <input
             type="text"
             bind:value={accountName}
@@ -488,7 +466,7 @@
           />
         </label>
         <button class="btn primary" type="submit" disabled={authBusy}>
-          {authBusy ? 'Signing In…' : 'Sign In'}
+          {authBusy ? 'Signing in…' : 'Sign In'}
         </button>
         {#if session.oidcEnabled}
           <a class="btn" style="text-align:center; text-decoration:none;" href="/api/v1/auth/oidc/login">
@@ -502,57 +480,33 @@
   <div class="auth-wrap">
     <div class="card stack" style="width: 100%; max-width: 480px;">
       <div class="between">
-        <div>
-          <h1 style="margin: 0 0 2px;">My Share Account</h1>
-          <div class="muted" style="font-size: 12.5px;">
-            Signed in via SSO as <strong>{session.actor}</strong>
-          </div>
-        </div>
+        <h1 style="margin: 0;">{session.actor}</h1>
         <button class="btn sm" type="button" onclick={signOut}>Sign out</button>
       </div>
 
       {#if memberErr}<div class="notice bad" style="margin: 0;">{memberErr}</div>{/if}
-      {#if memberMsg}<div class="notice ok" style="margin: 0;">{memberMsg}</div>{/if}
 
       {#if memberLoading}
-        <p class="muted" style="margin: 0;" role="status">Loading your linked share account…</p>
+        <p class="muted" style="margin: 0;" role="status">Loading…</p>
       {:else if memberAccount?.linked}
-        <div class="card stack" style="background: var(--bg); gap: 8px;">
-          <div class="between">
-            <span class="muted" style="font-size: 12.5px;">Samba Share Username</span>
-            <strong><code>{memberAccount.shareUser}</code></strong>
-          </div>
-          <div class="between">
-            <span class="muted" style="font-size: 12.5px;">Linked SSO Email</span>
-            <code>{memberAccount.email || session.actor}</code>
-          </div>
-        </div>
-
-        <form class="stack" onsubmit={submitMemberPassword}>
-          <h2 style="margin: 0;">Set or Reset SMB Password</h2>
-          <p class="muted" style="margin: 0; font-size: 12.5px;">
-            Use this password with username <code>{memberAccount.shareUser}</code> when connecting to SMB shares from your devices.
-          </p>
-          <label class="field">New SMB Password (8+ characters)
+        <form class="stack" onsubmit={submitMemberPassword} aria-label="SMB password for {memberAccount.shareUser}">
+          <h2 style="margin: 0;">SMB password for <code>{memberAccount.shareUser}</code></h2>
+          <label class="field">New password
             <input type="password" bind:value={memberPass} minlength="8" autocomplete="new-password" required disabled={memberSaving} />
           </label>
-          <label class="field">Confirm SMB Password
+          <label class="field">Confirm password
             <input type="password" bind:value={memberPassConfirm} minlength="8" autocomplete="new-password" required disabled={memberSaving} />
           </label>
           <div class="row">
             <button class="btn primary" type="submit" disabled={memberSaving}>
-              {memberSaving ? 'Updating Password…' : 'Update SMB Password'}
+              {memberSaving ? 'Saving…' : 'Save password'}
             </button>
-            <button class="btn sm" type="button" onclick={loadMemberAccount} disabled={memberLoading || memberSaving}>Refresh</button>
           </div>
         </form>
       {:else}
-        <div class="notice" style="margin: 0;">
-          No Samba share user is linked to <code>{memberAccount?.email || session.actor}</code> yet.
-          Ask your administrator to link your SSO email in <strong>Shares, Share users</strong>.
-        </div>
-        <div>
-          <button class="btn sm" type="button" onclick={loadMemberAccount} disabled={memberLoading}>Check Again</button>
+        <div class="between">
+          <span>No SMB user is linked to <code>{memberAccount?.email || session.actor}</code>.</span>
+          <button class="btn sm" type="button" onclick={loadMemberAccount} disabled={memberLoading}>Check again</button>
         </div>
       {/if}
     </div>
@@ -598,7 +552,7 @@
       <div class="sidebar-foot">
         <span class="foot-who" title="Signed in as {session.actor}">
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
-          {session.actor}{#if isReadOnlySession(session)} <span class="badge">viewer</span>{/if}
+          {session.actor}{#if isReadOnlySession(session)} <span class="badge">Viewer</span>{/if}
         </span>
         <button type="button" class="icon-btn" aria-label="Sign out" title="Sign out" onclick={signOut}>
           <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -620,9 +574,9 @@
       <div id="nav-menu" class="nav-menu" role="menu" aria-label="Menu" bind:this={menuPop}>
         <div class="nav-menu-who">
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
-          Signed in as <strong>{session.actor}</strong>
-          {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">viewer</span>{/if}
-          {#if notices.host}<div class="nav-menu-host">Server <strong>{notices.host}</strong></div>{/if}
+          <strong>{session.actor}</strong>
+          {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">Viewer</span>{/if}
+          {#if notices.host}<div class="nav-menu-host">{notices.host}</div>{/if}
         </div>
         <button type="button" role="menuitem" class="menu-item" onclick={openPaletteFromMenu}>Jump to…</button>
         <button type="button" role="menuitem" class="menu-item" onclick={signOut}>Sign out</button>

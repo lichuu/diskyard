@@ -438,7 +438,7 @@ test('a viewer sees the states but no actions, even on an active rule', async ({
       : route.continue(),
   );
   await v.goto('/');
-  await v.getByLabel('Account Name').fill(viewer.name);
+  await v.getByLabel('Name', { exact: true }).fill(viewer.name);
   await v.getByLabel('Password', { exact: true }).fill(viewer.password);
   await v.getByRole('button', { name: 'Sign In', exact: true }).click();
   await expect(v.getByRole('heading', { name: 'Overview' })).toBeVisible();

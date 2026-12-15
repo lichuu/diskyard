@@ -235,7 +235,7 @@ test('a viewer sees no People list and never asks for single sign-on users', asy
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   const asked = [];
   page.on('request', (r) => { if (r.url().includes('/api/v1/sso-users')) asked.push(r.url()); });
-  await page.getByLabel('Account Name').fill(viewer.name);
+  await page.getByLabel('Name', { exact: true }).fill(viewer.name);
   await page.getByLabel('Password', { exact: true }).fill(viewer.password);
   await page.getByRole('button', { name: 'Sign In', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();

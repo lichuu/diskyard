@@ -5,8 +5,6 @@
   export interface PaletteAction {
     id: string;
     label: string;
-    description: string;
-    shortcut?: string;
     keywords?: string[];
     run: () => void;
   }
@@ -91,17 +89,16 @@
           type="text"
           class="palette-input"
           bind:value={query}
-          placeholder="Jump to view or run action…"
+          placeholder="Jump to…"
           aria-label="Search commands"
           aria-controls="palette-results"
           oninput={() => (activeIndex = 0)}
           onkeydown={onInputKeydown}
         />
-        <kbd class="kbd">Esc</kbd>
       </div>
       <div id="palette-results" class="palette-list" role="listbox">
         {#if filtered.length === 0}
-          <div class="palette-empty muted">No matching commands for “{query}”.</div>
+          <div class="palette-empty muted">No match</div>
         {:else}
           {#each filtered as item, idx (item.id)}
             <button
@@ -112,21 +109,10 @@
               onmouseenter={() => (activeIndex = idx)}
               onclick={() => execute(item)}
             >
-              <span class="palette-item-main">
-                <strong>{item.label}</strong>
-                <span class="muted" style="font-size: 12px;">{item.description}</span>
-              </span>
-              {#if item.shortcut}
-                <kbd class="kbd">{item.shortcut}</kbd>
-              {/if}
+              <strong>{item.label}</strong>
             </button>
           {/each}
         {/if}
-      </div>
-      <div class="palette-foot muted">
-        <span><kbd class="kbd">↑</kbd> <kbd class="kbd">↓</kbd> navigate</span>
-        <span><kbd class="kbd">↵</kbd> select</span>
-        <span><kbd class="kbd">Esc</kbd> close</span>
       </div>
     </div>
   </div>
