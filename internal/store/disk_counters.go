@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"diskyard/internal/domain"
@@ -124,7 +125,7 @@ func (s *Store) DiskAcknowledgements(ctx context.Context, counter string) (map[s
 // unacknowledged, and the error is returned.
 func (s *Store) JudgeAcknowledgedErrors(ctx context.Context, rep *domain.StorageReport) error {
 	acks, err := s.DiskAcknowledgements(ctx, CounterUncorrectableErrors)
-	rep.Disks = append([]domain.Disk(nil), rep.Disks...)
+	rep.Disks = slices.Clone(rep.Disks)
 	for i := range rep.Disks {
 		d := &rep.Disks[i]
 		var acked *int64

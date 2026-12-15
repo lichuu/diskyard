@@ -59,3 +59,24 @@ func TestEstimatePoolFillFromKeptUsage(t *testing.T) {
 		t.Fatal("set on the caller's pools")
 	}
 }
+
+// A server with no disks or pools says so with empty lists, which API
+// clients iterate over, not with null.
+func TestJudgingKeepsEmptyLists(t *testing.T) {
+	t.Parallel()
+	st, err := Open(filepath.Join(t.TempDir(), "d.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rep := domain.StorageReport{Disks: []domain.Disk{}, Pools: []domain.Pool{}}
+	if err := st.JudgeAcknowledgedErrors(context.Background(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EstimatePoolFill(context.Background(), &rep, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Disks == nil || rep.Pools == nil {
+		t.Fatalf("empty lists became null: %#v", rep)
+	}
+}

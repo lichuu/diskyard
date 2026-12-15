@@ -188,7 +188,13 @@ parity /mnt/missing-parity/snapraid.parity
 data d1 /mnt/missing-d1
 data d2 /mnt/missing-d2
 SCONF
-curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/storage | jq -e '(.pools[] | select(.kind == "snapraid") | .state == "degraded" and (.canSync | not)) and (.problems | length > 0)' >/dev/null
+# The server remembers its storage report for a while; the file was edited
+# behind its back, so ask until a fresh one arrives.
+snapraid_degraded() {
+  curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/storage | jq -e '(.pools[] | select(.kind == "snapraid") | .state == "degraded" and (.canSync | not)) and (.problems | length > 0)' >/dev/null
+}
+for _ in $(seq 90); do snapraid_degraded && break; sleep 1; done
+snapraid_degraded
 SYNC_CODE=$(curl -s -o /dev/null -w '%{http_code}' -b /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}' http://127.0.0.1:8480/api/v1/storage/plan)
 test "$SYNC_CODE" = "400"

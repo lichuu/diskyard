@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,7 +80,7 @@ func (s *Store) PoolUsageHistories(ctx context.Context, now time.Time) (map[stri
 // volume groups and mdadm arrays report no filesystem use and get none. The
 // pools are copied first: rep may share them with a remembered report.
 func (s *Store) EstimatePoolFill(ctx context.Context, rep *domain.StorageReport, now time.Time) error {
-	rep.Pools = append([]domain.Pool(nil), rep.Pools...)
+	rep.Pools = slices.Clone(rep.Pools)
 	hist, err := s.PoolUsageHistories(ctx, now)
 	if err != nil {
 		return err
