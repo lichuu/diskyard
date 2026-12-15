@@ -272,7 +272,8 @@
               </div>
               <svg viewBox="0 0 260 68" preserveAspectRatio="none" style="width: 100%; height: 56px; display: block;">
                 {#if poly}
-                  <polyline fill="none" stroke="var(--accent)" stroke-width="1.6" vector-effect="non-scaling-stroke" points={poly} />
+                  <polygon fill={ch.color} fill-opacity="0.1" points="0,64 {poly} 260,64" />
+                  <polyline fill="none" stroke={ch.color} stroke-width="1.6" vector-effect="non-scaling-stroke" points={poly} />
                 {/if}
               </svg>
             </div>

@@ -13,6 +13,14 @@
   --ok: #4cc26e;
   --warn: #e2a52f;
   --bad: #f0626d;
+  /* Chart lines: one muted hue per measure, cool like the accent, ordered so
+     neighbors stay apart for color-blind eyes too. Green, amber and red stay
+     for state. Space used is the accent, like the meters. */
+  --chart-cpu: #6991dc;
+  --chart-mem: #d2779c;
+  --chart-disk: #42acd2;
+  --chart-net: #9168b4;
+  --chart-space: var(--accent);
   --radius: 8px;
   --font: "Geist Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -31,6 +39,10 @@
     --ok: #1a7f37;
     --warn: #9a5b00;
     --bad: #cf222e;
+    --chart-cpu: #4665ae;
+    --chart-mem: #a65175;
+    --chart-disk: #2a93b6;
+    --chart-net: #6e458e;
   }
 }
 
