@@ -53,6 +53,7 @@
   import { DropdownMenu } from 'bits-ui';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import { onOutsideTap } from '../lib/outsideTap';
   import CopyIcon from '@lucide/svelte/icons/copy';
 
   type SharesTab = 'shares' | 'users' | 'folders';
@@ -1063,6 +1064,12 @@
     clearDirty('folder-perms');
   });
 
+  /** The label of the open menu; each menu on the page has its own. */
+  let openMenu = $state('');
+  $effect(() => {
+    if (openMenu) return onOutsideTap(() => (openMenu = ''));
+  });
+
   // Handle "New Share" command triggered from the Cmd+K Command Palette.
   $effect(() => {
     if (openNewShareRequest) {
@@ -1076,7 +1083,7 @@
 </script>
 
 {#snippet menu(items: MenuEntry[], label: string, text = '')}
-  <DropdownMenu.Root>
+  <DropdownMenu.Root bind:open={() => openMenu === label, (v) => { if (v) openMenu = label; else if (openMenu === label) openMenu = ''; }}>
     <DropdownMenu.Trigger class={text ? 'btn' : 'icon-btn row-menu'} aria-label={text ? undefined : label}>
       {#if text}{text}{:else}<Ellipsis size={16} strokeWidth={1.75} aria-hidden="true" />{/if}
     </DropdownMenu.Trigger>

@@ -7,6 +7,7 @@
   import { bellSplit, dismissNotices, notices, refreshNotices, restoreNotices } from '../lib/notices.svelte';
   import { backAt, type BellItem } from '../lib/attention';
   import { uiState } from '../lib/ui.svelte';
+  import { onOutsideTap } from '../lib/outsideTap';
 
   const split = $derived(bellSplit());
   const count = $derived(split.shown.length);
@@ -36,6 +37,14 @@
     uiState.reveal = item.reveal ?? null;
     notices.open = false;
   }
+
+  $effect(() => {
+    if (!notices.open) return;
+    return onOutsideTap(() => {
+      notices.open = false;
+      notices.showDismissed = false;
+    });
+  });
 </script>
 
 {#snippet line(item: BellItem, after: string)}

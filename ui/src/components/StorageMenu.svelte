@@ -3,6 +3,7 @@
   // Destructive entries go last, after a line, in red. One label per entry.
   import { DropdownMenu } from 'bits-ui';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import { onOutsideTap } from '../lib/outsideTap';
 
   export interface MenuEntry {
     id: string;
@@ -22,6 +23,10 @@
   let open = $state(false);
   const safe = $derived(items.filter((i) => !i.danger));
   const danger = $derived(items.filter((i) => i.danger));
+
+  $effect(() => {
+    if (open) return onOutsideTap(() => (open = false));
+  });
 </script>
 
 {#if items.length > 0}
