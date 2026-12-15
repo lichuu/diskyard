@@ -3,7 +3,7 @@
   import { api, apiErr } from '../lib/client';
   import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../lib/drift';
   import { fmtBytes, svgPoints, latestMetricVal } from '../lib/helpers';
-  import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt, usageTrend } from '../lib/overview';
+  import { headline, poolFill, protectionGroups, shareToneLabel, spaceRows, thingsToLookAt, usageTrend, TREND_LINE_MIN } from '../lib/overview';
   import { activityCharts as charts } from '../lib/activity';
   import { notices, setNotices } from '../lib/notices.svelte';
   import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
@@ -62,10 +62,11 @@
 
   function poolTrend(pool: Pool) {
     const key = `pool_used_pct:${pool.kind}:${pool.name}`;
-    return (
-      usageTrend(history.month?.series?.[key], pool.sizeBytes, fmtBytes) ??
-      usageTrend(history.day?.series?.[key], pool.sizeBytes, fmtBytes)
-    );
+    // The month once it has enough days to draw; the last day until then.
+    const month = history.month?.series?.[key];
+    const day = history.day?.series?.[key];
+    const pts = (month?.length ?? 0) >= TREND_LINE_MIN || (day?.length ?? 0) < 2 ? month : day;
+    return usageTrend(pts, pool.sizeBytes, fmtBytes);
   }
 
   async function loadHistory() {
@@ -310,9 +311,11 @@
               {#if poolTrend(row.pool)}
                 {@const trend = poolTrend(row.pool)!}
                 <div class="trend">
-                  <svg viewBox="0 0 260 28" preserveAspectRatio="none" aria-hidden="true">
-                    <polyline fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke" points={trend.points} />
-                  </svg>
+                  {#if trend.points}
+                    <svg viewBox="0 0 72 16" width="72" height="16" aria-hidden="true">
+                      <polyline fill="none" stroke="var(--muted)" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" points={trend.points} />
+                    </svg>
+                  {/if}
                   <span class="muted small">{trend.text}</span>
                 </div>
               {/if}
@@ -448,8 +451,8 @@
   .parts { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; border-left: 1px solid var(--border); display: grid; gap: 6px; }
   .lines .parts li { display: grid; grid-template-columns: minmax(56px, auto) minmax(40px, 1fr) auto; align-items: center; gap: 10px; padding: 0; border: 0; font-size: 13px; }
   .meter.thin { height: 4px; }
-  .trend { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
-  .trend svg { width: 100%; height: 28px; display: block; }
+  .trend { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+  .trend svg { display: block; flex: none; }
   .warn-note { border-color: var(--warn); color: var(--warn); margin: 0; }
   .about { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
   .about a { color: inherit; }

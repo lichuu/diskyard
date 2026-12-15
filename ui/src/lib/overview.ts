@@ -183,6 +183,8 @@ export function spaceRows<T extends PoolLike>(pools: readonly T[]): { rows: Spac
       continue;
     }
     if (!p.mountpoint && p.kind === 'lvm') continue;
+    // Nowhere to put files and no size to show (a parity set): not space.
+    if (!p.mountpoint && !(p.sizeBytes > 0)) continue;
     rows.push({ pool: p, title: spaceTitle(p), parts: [] });
   }
   return { rows, idle };
@@ -219,12 +221,15 @@ export interface TrendPoint {
  * its own low and high, so slow growth shows, and the change in words.
  * Nothing when there are not two points to compare yet.
  */
+/** Fewest readings worth drawing as a line. */
+export const TREND_LINE_MIN = 6;
+
 export function usageTrend(
   pts: readonly TrendPoint[] | null | undefined,
   sizeBytes: number,
   fmt: (bytes: number) => string,
-  width = 260,
-  height = 28,
+  width = 72,
+  height = 16,
 ): { points: string; text: string } | null {
   if (!pts || pts.length < 2 || !(sizeBytes > 0)) return null;
   const lo = Math.min(...pts.map((p) => p.mean));
@@ -232,7 +237,8 @@ export function usageTrend(
   const span = hi - lo;
   const t0 = pts[0].ts;
   const tSpan = Math.max(1, pts[pts.length - 1].ts - t0);
-  const points = pts
+  // Two or three readings draw a ruler line that says nothing the words do not.
+  const points = pts.length < TREND_LINE_MIN ? '' : pts
     .map((p) => {
       const x = ((p.ts - t0) / tSpan) * width;
       const y = span > 0 ? height - 2 - ((p.mean - lo) / span) * (height - 4) : height / 2;
@@ -244,5 +250,5 @@ export function usageTrend(
   const delta = ((pts[pts.length - 1].mean - pts[0].mean) / 100) * sizeBytes;
   // Under a thousandth of the pool is measuring noise, not a change.
   const change = Math.abs(delta) < sizeBytes / 1000 ? 'No change' : `${delta > 0 ? '+' : '−'}${fmt(Math.abs(delta))}`;
-  return { points, text: `${change} over ${over}` };
+  return { points, text: `${change} in ${over}` };
 }
