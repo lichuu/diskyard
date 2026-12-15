@@ -84,6 +84,7 @@ var readOnlyAllowed = map[string]string{
 	"POST /api/v1/push/subscribe":           "its own browser's alert subscription",
 	"DELETE /api/v1/push/subscribe":         "its own browser's alert subscription",
 	"POST /api/v1/push/test":                "a test notification to its own devices",
+	"PUT /api/v1/me/dismissed-notices":      "the notices it put away in its own bell",
 }
 
 func TestViewerSeesEverythingAndChangesNothing(t *testing.T) {
