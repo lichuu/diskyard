@@ -104,6 +104,7 @@ func newStorageCmd(op cliOpener) *cobra.Command {
 	}})
 	cmd.AddCommand(newStorageFolderCmd(op))
 	cmd.AddCommand(newStorageAdoptCmds(op)...)
+	cmd.AddCommand(newStorageBalanceCmd(op))
 	return cmd
 }
 
