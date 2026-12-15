@@ -15,6 +15,7 @@ export type ImportableShare = components['schemas']['ImportableShare'];
 export type ImportSharesRequest = components['schemas']['ImportSharesRequest'];
 export type ImportSharesResult = components['schemas']['ImportSharesResult'];
 export type UnraidUser = components['schemas']['UnraidUser'];
+export type UnraidOwnership = components['schemas']['UnraidOwnership'];
 export type ImportUnraidResult = components['schemas']['ImportUnraidResult'];
 export type PermissionWarning = components['schemas']['PermissionWarning'];
 export type ShareHistoryEntry = components['schemas']['ShareHistoryEntry'];
@@ -323,6 +324,9 @@ export function formatUnraidResultNotices(res: ImportUnraidResult): {
   warnings: string[];
 } {
   const out = formatImportResultNotices(res);
+  if (res.createdOwner) {
+    out.warnings.push(`Created account: ${res.createdOwner} (user ID 99)`);
+  }
   if (res.created && res.created.length > 0) {
     out.warnings.push(`Created users: ${res.created.join(', ')}`);
   }
@@ -332,6 +336,13 @@ export function formatUnraidResultNotices(res: ImportUnraidResult): {
     );
   }
   return out;
+}
+
+// newFilesOwner says who new files over SMB belong to after an Unraid
+// import: the connecting user, or Unraid's owner, group and modes.
+export function newFilesOwner(own: UnraidOwnership | null, keep: boolean): string {
+  if (!keep || !own) return 'Connecting user';
+  return `${own.user}:${own.group ?? own.gid} (${own.uid}:${own.gid}), files ${own.fileMode}, folders ${own.directoryMode}`;
 }
 
 // --- Folder & POSIX ACL helpers ---
