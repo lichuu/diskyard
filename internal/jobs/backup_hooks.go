@@ -76,8 +76,12 @@ func CheckRootFields(kind string, cur, next json.RawMessage, admin bool) error {
 // Diskyard's own settings, which hold its secrets. Nor may they point a
 // backup that reads such a source, or an LVM volume, at another repository,
 // where they could open it. cur is the stored spec (nil for a new job).
+//
+// A backup.watch job's paths read nothing, but they tell Protection a share
+// is backed up, so they follow the same rule as a backup's folders: anyone
+// who may create a backup of a share may say an outside tool backs it up.
 func CheckOutsideSources(ctx context.Context, st *store.Store, kind string, cur, next json.RawMessage, admin bool) error {
-	if admin || kind != "backup.restic" {
+	if admin || kind != "backup.restic" && kind != "backup.watch" {
 		return nil
 	}
 	cfg, err := st.GetConfig(ctx)
@@ -103,8 +107,14 @@ func CheckOutsideSources(ctx context.Context, st *store.Store, kind string, cur,
 	now, nowOutside := read(next)
 	for _, p := range nowOutside {
 		if !slices.Contains(wasOutside, p) {
+			if kind == "backup.watch" {
+				return &AdminOnlyError{Msg: fmt.Sprintf("only an admin can mark %s as backed up: it is outside the share folders", p)}
+			}
 			return &AdminOnlyError{Msg: fmt.Sprintf("only an admin can back up %s: it is outside the share folders", p)}
 		}
+	}
+	if kind == "backup.watch" {
+		return nil
 	}
 	if now.Settings && !was.Settings {
 		return &AdminOnlyError{Msg: "only an admin can back up Diskyard's settings: they hold its secrets"}

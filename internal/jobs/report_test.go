@@ -172,3 +172,29 @@ func TestOutsideSourcesNeedAnAdmin(t *testing.T) {
 		}
 	}
 }
+
+// A watch job's paths make Protection count a share as backed up, so they
+// follow a backup's rule: outside the share folders only an admin sets them.
+func TestWatchedOutsideFoldersNeedAnAdmin(t *testing.T) {
+	st := reportStore(t)
+	ctx := context.Background()
+	const k = "backup.watch"
+	in := json.RawMessage(`{"tool":"borg","repo":"/b","paths":["/srv/media"]}`)
+	out := json.RawMessage(`{"tool":"borg","repo":"/b","paths":["/etc/pve"]}`)
+	for _, tc := range []struct {
+		name      string
+		cur, next json.RawMessage
+		admin, ok bool
+	}{
+		{"no paths", nil, json.RawMessage(`{"tool":"borg","repo":"/b"}`), false, true},
+		{"share folder", nil, in, false, true},
+		{"outside", nil, out, false, false},
+		{"outside added", in, json.RawMessage(`{"tool":"borg","repo":"/b","paths":["/srv/media","/etc/pve"]}`), false, false},
+		{"outside as admin", nil, out, true, true},
+		{"outside kept", out, json.RawMessage(`{"tool":"borg","repo":"/c","paths":["/etc/pve"]}`), false, true},
+	} {
+		if err := CheckOutsideSources(ctx, st, k, tc.cur, tc.next, tc.admin); (err == nil) != tc.ok || err != nil && !IsAdminOnly(err) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}

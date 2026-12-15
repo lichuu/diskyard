@@ -34,6 +34,14 @@ type backupWatchSpec struct {
 	Namespace string `json:"namespace,omitempty"`
 	// BackupID counts only one PBS backup group, as type/id (host/nas, vm/101).
 	BackupID string `json:"backupId,omitempty"`
+	// Paths are the folders on this machine the watched backups hold, as
+	// in backup.restic. They let Protection count the repository as a
+	// backup of the shares inside them. A run then succeeds only when
+	// every folder is in a recent enough snapshot. Restic and Kopia list
+	// each snapshot's folders, so they are checked; Borg and PBS do not,
+	// so there the setting is taken as given. The tool must have seen the
+	// folders under the same path as Diskyard does.
+	Paths []string `json:"paths,omitempty"`
 }
 
 // backupWatchDriver executes read-only snapshot freshness checks against
@@ -84,10 +92,15 @@ func (d *backupWatchDriver) Validate(spec json.RawMessage) error {
 	if s.BackupID != "" && (s.Tool != "pbs" || !domain.PBSBackupIDRe.MatchString(s.BackupID)) {
 		return errors.New("backup.watch backupId applies to pbs and must be type/id, such as host/nas or vm/101")
 	}
+	for _, p := range s.Paths {
+		if err := domain.ValidateAbsPath(p); err != nil {
+			return fmt.Errorf("backup.watch paths: %w", err)
+		}
+	}
 	return validateRepoSecretName("backup.watch", s.SecretName)
 }
 
-func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMessage, logOut io.Writer) (string, error) {
+func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
 	if err := d.Validate(spec); err != nil {
 		return "", err
 	}
@@ -207,6 +220,21 @@ func (d *backupWatchDriver) Run(ctx context.Context, _ string, spec json.RawMess
 	nowFn := d.now
 	if nowFn == nil {
 		nowFn = time.Now
+	}
+	if len(s.Paths) > 0 {
+		now := nowFn().UTC()
+		summary, seen, err := checkWatchedFolders(s.Tool, raw, s.Paths, newest, maxAgeHours, now, logOut)
+		if err != nil {
+			_, _ = fmt.Fprintf(logOut, "Freshness check failed: %v\n", err)
+			return "", err
+		}
+		if d.store != nil {
+			if err := SaveWatchResult(ctx, d.store, jobID, WatchResult{CheckedAt: now, Folders: seen}); err != nil {
+				return "", fmt.Errorf("couldn't record the snapshot times: %w", err)
+			}
+		}
+		_, _ = fmt.Fprintf(logOut, "%s\n", summary)
+		return summary, nil
 	}
 	summary, err := evaluateWatchFreshness(s.Tool, displayRepo, newest, count, maxAgeHours, nowFn().UTC())
 	if err != nil {
@@ -493,4 +521,147 @@ func missingWatchInputs(tool, repo string, creds domain.RepoCredentials) error {
 		return nil
 	}
 	return fmt.Errorf("cannot check %s repository %s: %s not set (Protection -> the job's Edit, or Backups -> Storage credentials)", tool, redactRepo(repo), strings.Join(missing, ", "))
+}
+
+// watchSnapshot is one snapshot of a listing that names its folders.
+type watchSnapshot struct {
+	at    time.Time
+	paths []string
+}
+
+// listedSnapshots reads the folders of each snapshot from a restic or Kopia
+// listing. known is false for Borg and PBS, whose listings do not say.
+func listedSnapshots(tool string, raw []byte) (snaps []watchSnapshot, known bool, err error) {
+	switch tool {
+	case "restic":
+		var list []struct {
+			Time  string   `json:"time"`
+			Paths []string `json:"paths"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, true, fmt.Errorf("parse restic snapshots JSON: %w", err)
+		}
+		for i, sn := range list {
+			t, err := parseBackupTimestamp(strings.TrimSpace(sn.Time))
+			if err != nil {
+				return nil, true, fmt.Errorf("restic snapshot %d time: %w", i, err)
+			}
+			snaps = append(snaps, watchSnapshot{at: t, paths: sn.Paths})
+		}
+		return snaps, true, nil
+	case "kopia":
+		var list []struct {
+			StartTime string `json:"startTime"`
+			EndTime   string `json:"endTime"`
+			Source    struct {
+				Path string `json:"path"`
+			} `json:"source"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, true, fmt.Errorf("parse kopia snapshots JSON: %w", err)
+		}
+		for i, sn := range list {
+			ts := strings.TrimSpace(sn.EndTime)
+			if ts == "" {
+				ts = strings.TrimSpace(sn.StartTime)
+			}
+			t, err := parseBackupTimestamp(ts)
+			if err != nil {
+				return nil, true, fmt.Errorf("kopia snapshot %d timestamp: %w", i, err)
+			}
+			snaps = append(snaps, watchSnapshot{at: t, paths: []string{sn.Source.Path}})
+		}
+		return snaps, true, nil
+	}
+	return nil, false, nil
+}
+
+// checkWatchedFolders finds, for each folder, the newest snapshot that
+// holds it, and fails unless every folder has one within maxAgeHours. A
+// repository can hold several sets of snapshots with different folders, so
+// every snapshot is looked at, not only the newest. newest is the newest
+// snapshot of the whole listing, all there is to go by for Borg and PBS.
+func checkWatchedFolders(tool string, raw []byte, folders []string, newest time.Time, maxAgeHours int, now time.Time, logOut io.Writer) (string, map[string]time.Time, error) {
+	snaps, known, err := listedSnapshots(tool, raw)
+	if err != nil {
+		return "", nil, err
+	}
+	seen := make(map[string]time.Time, len(folders))
+	for _, f := range folders {
+		if !known {
+			if !newest.IsZero() {
+				seen[f] = newest
+			}
+			continue
+		}
+		for _, sn := range snaps {
+			for _, p := range sn.paths {
+				if filepath.IsAbs(p) && domain.PathWithin(filepath.Clean(p), f) && sn.at.After(seen[f]) {
+					seen[f] = sn.at
+				}
+			}
+		}
+	}
+	if !known {
+		_, _ = fmt.Fprintf(logOut, "The %s listing does not say which folders a snapshot holds: %s not confirmed, taken as set on this job\n", tool, strings.Join(folders, ", "))
+	}
+	maxAge := time.Duration(maxAgeHours) * time.Hour
+	var problems []string
+	var oldest time.Time
+	for _, f := range folders {
+		t, ok := seen[f]
+		if !ok {
+			problems = append(problems, "no snapshot holds "+f)
+			continue
+		}
+		age := max(now.Sub(t), 0)
+		_, _ = fmt.Fprintf(logOut, "%s: newest snapshot %.1fh ago (%s)\n", f, age.Hours(), t.Format(time.RFC3339))
+		if age > maxAge {
+			problems = append(problems, fmt.Sprintf("the newest snapshot of %s is %.1fh old", f, age.Hours()))
+		}
+		if oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	if len(problems) > 0 {
+		return "", nil, fmt.Errorf("%s backup overdue (max %dh): %s", tool, maxAgeHours, strings.Join(problems, "; "))
+	}
+	summary := fmt.Sprintf("%s OK: %d folder(s) in snapshots, the oldest of them %.1fh ago (%s)",
+		tool, len(folders), max(now.Sub(oldest), 0).Hours(), oldest.Format(time.RFC3339))
+	if !known {
+		summary += "; folders not confirmed: the listing does not name them"
+	}
+	return summary, seen, nil
+}
+
+// WatchResult is what the last successful run of a backup.watch job with
+// paths found: the time of the newest snapshot of each folder. Protection
+// shows that time, not the run's, as when the share was last backed up.
+type WatchResult struct {
+	CheckedAt time.Time            `json:"checkedAt"`
+	Folders   map[string]time.Time `json:"folders"`
+}
+
+const watchResultKeyPrefix = "backup-watch:"
+
+// SaveWatchResult records what a watch run with paths found.
+func SaveWatchResult(ctx context.Context, st *store.Store, jobID string, r WatchResult) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return st.SetMetaFlag(ctx, watchResultKeyPrefix+jobID, string(b))
+}
+
+// LoadWatchResult reads what the job's last successful run with paths found.
+func LoadWatchResult(ctx context.Context, st *store.Store, jobID string) (WatchResult, bool) {
+	raw, err := st.GetMetaFlag(ctx, watchResultKeyPrefix+jobID)
+	if err != nil || raw == "" {
+		return WatchResult{}, false
+	}
+	var r WatchResult
+	if json.Unmarshal([]byte(raw), &r) != nil || r.CheckedAt.IsZero() {
+		return WatchResult{}, false
+	}
+	return r, true
 }

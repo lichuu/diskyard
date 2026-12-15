@@ -875,3 +875,127 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 		t.Fatalf("verify of unrelated parent/child/sibling repo paths must not protect target, got %+v", got)
 	}
 }
+
+// A backup.watch job whose paths hold a share counts as its backup once its
+// latest run is ok and current, showing the snapshot's time; without paths,
+// or while failing, it covers nothing.
+func TestRecoveryReadinessCountsDeclaredOutsideBackups(t *testing.T) {
+	srv, st, mock, _, adminCookie := newRecoveryTestServer(t)
+	h := srv.Handler()
+	ctx := context.Background()
+	defer web.SetRecoveryClock(func() time.Time { return time.Now().Add(2 * time.Hour) })()
+
+	for _, name := range []string{"photos", "photos-old", "films", "music"} {
+		_ = mock.CreateFolder(ctx, []string{"/srv"}, "/srv/"+name, "", "", "")
+		rec := doJSON(h, "POST", "/api/v1/shares", domain.Share{
+			Name: name, Path: "/srv/" + name,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+		}, adminCookie, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create share %s: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	upsert := func(id, kind, spec string) {
+		t.Helper()
+		if err := st.UpsertJob(ctx, domain.Job{ID: id, Name: id, Kind: kind, Schedule: "0 */6 * * *", Enabled: true, Spec: json.RawMessage(spec)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := 0
+	run := func(jobID, kind, status string) {
+		t.Helper()
+		n++
+		id := fmt.Sprintf("run-%d", n)
+		if err := st.InsertJobRun(ctx, domain.JobRun{ID: id, JobID: jobID, Kind: kind, Trigger: "schedule", Status: "running", StartedAt: runStamp()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.FinishJobRun(ctx, id, status, status, "", 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapAt := time.Now().UTC().Add(-5 * time.Hour).Truncate(time.Second)
+	watchOK := func(jobID string, folders ...string) {
+		t.Helper()
+		run(jobID, "backup.watch", "ok")
+		res := jobs.WatchResult{CheckedAt: time.Now().UTC(), Folders: map[string]time.Time{}}
+		for _, f := range folders {
+			res.Folders[f] = snapAt
+		}
+		if err := jobs.SaveWatchResult(ctx, st, jobID, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	share := func(name string) web.ShareRecoveryReadiness {
+		t.Helper()
+		rec := doJSON(h, "GET", "/api/v1/recovery/readiness", nil, adminCookie, "")
+		var out web.RecoveryReadiness
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("readiness: %d %s", rec.Code, rec.Body.String())
+		}
+		for _, sh := range out.Shares {
+			if sh.Name == name {
+				return sh
+			}
+		}
+		t.Fatalf("share %s missing", name)
+		return web.ShareRecoveryReadiness{}
+	}
+
+	// Nothing declared: the repository's freshness says nothing about films.
+	upsert("w-plain", "backup.watch", `{"tool":"restic","repo":"/mnt/ext/restic"}`)
+	watchOK("w-plain")
+	if got := share("films"); got.BackedUp || got.LastBackupAt != "" {
+		t.Fatalf("a watch without paths covered films: %+v", got)
+	}
+
+	// Declared and confirmed: backed up as of the snapshot, not verified.
+	upsert("w-restic", "backup.watch", `{"tool":"restic","repo":"/mnt/ext/restic","paths":["/srv/photos","/srv/films"]}`)
+	watchOK("w-restic", "/srv/photos", "/srv/films")
+	got := share("photos")
+	if !got.BackedUp || got.Status != "warning" || got.LastBackupStatus != "ok" || got.LastBackupAt != snapAt.Format(time.RFC3339Nano) || got.LastVerifiedAt != "" {
+		t.Fatalf("declared restic watch: %+v", got)
+	}
+	if got := share("photos-old"); got.BackedUp {
+		t.Fatalf("/srv/photos covered /srv/photos-old: %+v", got)
+	}
+	// A check of the same repository after the watch makes it protected.
+	upsert("v-restic", "backup.verify", `{"repo":"/mnt/ext/restic/"}`)
+	run("v-restic", "backup.verify", "ok")
+	if got := share("photos"); got.Status != "protected" || !got.BackedUp {
+		t.Fatalf("verified restic watch: %+v", got)
+	}
+
+	// A folder the run did not find in the snapshots does not count.
+	upsert("w-restic", "backup.watch", `{"tool":"restic","repo":"/mnt/ext/restic","paths":["/srv/photos","/srv/films"]}`)
+	watchOK("w-restic", "/srv/photos")
+	if got := share("films"); got.BackedUp || got.LastBackupStatus == "ok" {
+		t.Fatalf("a folder missing from the result counted: %+v", got)
+	}
+
+	// A failed run does not count, and makes a share with no other backup at risk.
+	run("w-restic", "backup.watch", "failed")
+	if got := share("photos"); got.BackedUp || got.Status != "at_risk" || got.LastBackupStatus != "failed" {
+		t.Fatalf("failed watch: %+v", got)
+	}
+
+	// Borg by declaration: backed up, never verified (backup.verify checks
+	// restic only), even with a check job naming the same repository.
+	upsert("w-borg", "backup.watch", `{"tool":"borg","repo":"/mnt/ext/borg","paths":["/srv/music"]}`)
+	watchOK("w-borg", "/srv/music")
+	upsert("v-borg", "backup.verify", `{"repo":"/mnt/ext/borg"}`)
+	run("v-borg", "backup.verify", "ok")
+	if got := share("music"); !got.BackedUp || got.Status != "warning" || got.LastVerifiedAt != "" {
+		t.Fatalf("borg watch: %+v", got)
+	}
+
+	// A share protected by its own backup stays protected while an
+	// unrelated watch that declares it fails.
+	upsert("b-music", "backup.restic", `{"repo":"/mnt/own","paths":["/srv/music"]}`)
+	run("b-music", "backup.restic", "ok")
+	upsert("v-own", "backup.verify", `{"repo":"/mnt/own"}`)
+	run("v-own", "backup.verify", "ok")
+	run("w-borg", "backup.watch", "failed")
+	if got := share("music"); got.Status != "protected" || got.LastBackupStatus != "ok" {
+		t.Fatalf("an unrelated failed watch made music worse: %+v", got)
+	}
+}

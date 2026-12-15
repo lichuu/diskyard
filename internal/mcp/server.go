@@ -771,7 +771,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "create_job", Description: "Create a unified protection or maintenance job. Kind placement.move, spec {ruleId, minAgeHours?, closeFolder?, stopNfsV3?}, moves a folder rule's finished files to its other tier on the schedule: without closeFolder only while nothing uses the folder; with it the folder is closed and its clients disconnected while files move, on the caller's recorded consent. It needs storage:write as well.", Scope: "jobs:run",
+			Name: "create_job", Description: "Create a unified protection or maintenance job. Kind placement.move, spec {ruleId, minAgeHours?, closeFolder?, stopNfsV3?}, moves a folder rule's finished files to its other tier on the schedule: without closeFolder only while nothing uses the folder; with it the folder is closed and its clients disconnected while files move, on the caller's recorded consent. It needs storage:write as well. Kind backup.watch, spec {tool: restic|borg|kopia|pbs, repo, maxAgeHours?, host?, namespace?, backupId?, paths?}, checks that a backup made by another tool is recent; paths, the folders on this machine it holds, make it count as the backup of the shares inside them (checked against restic and Kopia listings, taken as given for Borg and PBS).", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "kind", "spec"}, "properties": map[string]any{
 				"name":            map[string]any{"type": "string"},
 				"kind":            map[string]any{"type": "string"},
@@ -814,6 +814,9 @@ func (s *Server) baseTools() []toolDef {
 				}
 				caller, _ := principalFrom(ctx)
 				if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, caller.Can("admin")); err != nil {
+					return nil, err
+				}
+				if err := jobs.CheckOutsideSources(ctx, s.Store, j.Kind, nil, j.Spec, caller.Can("admin")); err != nil {
 					return nil, err
 				}
 				if err := jobs.CheckKindScope(j.Kind, caller.Can); err != nil {

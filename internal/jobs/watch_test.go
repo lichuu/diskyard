@@ -695,3 +695,126 @@ func TestBackupWatchDelegatesToHost(t *testing.T) {
 		}
 	})
 }
+
+func TestBackupWatchPathsValidate(t *testing.T) {
+	drv := &backupWatchDriver{}
+	for spec, ok := range map[string]bool{
+		`{"tool":"restic","repo":"/r","paths":["/mnt/a/photos"]}`:  true,
+		`{"tool":"pbs","repo":"u@pbs:store","paths":["/mnt/a"]}`:   true,
+		`{"tool":"restic","repo":"/r","paths":["photos"]}`:         false,
+		`{"tool":"restic","repo":"/r","paths":["/mnt/a/../etc"]}`:  false,
+		`{"tool":"restic","repo":"/r","paths":["/mnt/a/photos/"]}`: false,
+		`{"tool":"restic","repo":"/r","paths":["/mnt/a\nphotos"]}`: false,
+		`{"tool":"restic","repo":"/r","paths":[""]}`:               false,
+	} {
+		if err := drv.Validate(json.RawMessage(spec)); (err == nil) != ok {
+			t.Errorf("%s: %v", spec, err)
+		}
+	}
+}
+
+// With paths, every folder must be in a recent snapshot of its own; the
+// run records each folder's snapshot time for Protection.
+func TestBackupWatchChecksDeclaredFolders(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.PutSecret(ctx, "job:w:secret", []byte("pw")); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	run := func(t *testing.T, spec, listing string) (string, string, error) {
+		t.Helper()
+		drv := &backupWatchDriver{store: st, now: func() time.Time { return now },
+			runCmd: func(context.Context, string, []string, []string) ([]byte, error) { return []byte(listing), nil }}
+		var logBuf bytes.Buffer
+		sum, err := drv.Run(ctx, "w", json.RawMessage(spec), &logBuf)
+		return sum, logBuf.String(), err
+	}
+	// Two sets of snapshots in one repository: photos nightly, documents
+	// once, long ago; the newest snapshot holds only photos.
+	resticListing := `[
+		{"time":"2026-06-15T02:00:00Z","hostname":"nas","paths":["/mnt/a/photos"]},
+		{"time":"2026-06-01T02:00:00Z","hostname":"nas","paths":["/mnt/a/documents"]},
+		{"time":"2026-06-15T00:00:00Z","hostname":"other","paths":["/mnt/a/music"]},
+		{"time":"2026-06-15T01:00:00Z","hostname":"nas","paths":["/mnt/b"]}
+	]`
+	restic := func(paths, extra string) string {
+		return `{"tool":"restic","repo":"/r","secretName":"job:w:secret","maxAgeHours":24,"paths":` + paths + extra + `}`
+	}
+
+	t.Run("covered", func(t *testing.T) {
+		sum, _, err := run(t, restic(`["/mnt/a/photos","/mnt/b/films"]`, ""), resticListing)
+		if err != nil || !strings.Contains(sum, "restic OK: 2 folder(s)") || !strings.Contains(sum, "2026-06-15T01:00:00Z") {
+			t.Fatalf("%q %v", sum, err)
+		}
+		res, ok := LoadWatchResult(ctx, st, "w")
+		if !ok || !res.CheckedAt.Equal(now) || !res.Folders["/mnt/a/photos"].Equal(time.Date(2026, 6, 15, 2, 0, 0, 0, time.UTC)) ||
+			!res.Folders["/mnt/b/films"].Equal(time.Date(2026, 6, 15, 1, 0, 0, 0, time.UTC)) {
+			t.Fatalf("%+v %v", res, ok)
+		}
+	})
+	t.Run("old snapshot of one folder although another is recent", func(t *testing.T) {
+		_, _, err := run(t, restic(`["/mnt/a/photos","/mnt/a/documents"]`, ""), resticListing)
+		if err == nil || !strings.Contains(err.Error(), "the newest snapshot of /mnt/a/documents is 346.0h old") || strings.Contains(err.Error(), "/mnt/a/photos") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("folder in no snapshot", func(t *testing.T) {
+		_, _, err := run(t, restic(`["/mnt/a"]`, ""), resticListing)
+		if err == nil || !strings.Contains(err.Error(), "no snapshot holds /mnt/a") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("similarly named folder", func(t *testing.T) {
+		_, _, err := run(t, restic(`["/mnt/a/photos-old"]`, ""), resticListing)
+		if err == nil || !strings.Contains(err.Error(), "no snapshot holds /mnt/a/photos-old") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("other host's snapshot does not count", func(t *testing.T) {
+		if _, _, err := run(t, restic(`["/mnt/a/music"]`, ""), resticListing); err != nil {
+			t.Fatalf("without host: %v", err)
+		}
+		_, _, err := run(t, restic(`["/mnt/a/music"]`, `,"host":"nas"`), resticListing)
+		if err == nil || !strings.Contains(err.Error(), "no snapshot holds /mnt/a/music") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("kopia source path", func(t *testing.T) {
+		listing := `[{"source":{"host":"nas","path":"/mnt/a/photos"},"startTime":"2026-06-15T03:00:00Z","endTime":"2026-06-15T03:10:00Z"},
+			{"source":{"host":"nas","path":"/mnt/a/photos-old"},"startTime":"2026-05-01T03:00:00Z","endTime":"2026-05-01T03:10:00Z"}]`
+		sum, _, err := run(t, `{"tool":"kopia","repo":"default","paths":["/mnt/a/photos/2024"]}`, listing)
+		if err != nil || !strings.Contains(sum, "kopia OK: 1 folder(s)") {
+			t.Fatalf("%q %v", sum, err)
+		}
+		_, _, err = run(t, `{"tool":"kopia","repo":"default","paths":["/mnt/a/photos-old"]}`, listing)
+		if err == nil || !strings.Contains(err.Error(), "the newest snapshot of /mnt/a/photos-old") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("borg by declaration, said in the log", func(t *testing.T) {
+		sum, log, err := run(t, `{"tool":"borg","repo":"/srv/borg","paths":["/mnt/a/photos"]}`,
+			`{"archives":[{"name":"a1","time":"2026-06-15T09:00:00.000000"}]}`)
+		if err != nil || !strings.Contains(sum, "folders not confirmed") || !strings.Contains(log, "/mnt/a/photos not confirmed") {
+			t.Fatalf("%q %q %v", sum, log, err)
+		}
+		if res, ok := LoadWatchResult(ctx, st, "w"); !ok || !res.Folders["/mnt/a/photos"].Equal(time.Date(2026, 6, 15, 9, 0, 0, 0, time.UTC)) {
+			t.Fatalf("%+v", res)
+		}
+		if _, _, err := run(t, `{"tool":"borg","repo":"/srv/borg","paths":["/mnt/a/photos"]}`, `{"archives":[]}`); err == nil {
+			t.Fatal("an empty Borg repository covered a folder")
+		}
+	})
+	t.Run("pbs by declaration", func(t *testing.T) {
+		sum, _, err := run(t, `{"tool":"pbs","repo":"u@pbs:store","paths":["/mnt/a"]}`,
+			`[{"backup-type":"host","backup-id":"nas","backup-time":1781488800}]`)
+		if err != nil || !strings.Contains(sum, "folders not confirmed") {
+			t.Fatalf("%q %v", sum, err)
+		}
+	})
+}

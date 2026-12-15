@@ -422,6 +422,7 @@ func parseBackupJobs(jobsList []domain.Job) (restic, watch, verify []parsedBacku
 			pj.shareID, pj.paths = spec.ShareID, spec.Paths
 			restic = append(restic, pj)
 		case "backup.watch":
+			pj.paths = spec.Paths
 			watch = append(watch, pj)
 		case "backup.verify":
 			verify = append(verify, pj)
@@ -536,19 +537,28 @@ func (s *Server) firstBackupFinish(ctx context.Context, j domain.Job, latest tim
 // returns protected, warning or at_risk, or "" when no backup job covers the
 // share at all.
 //
-// Only a backup.restic job whose share or paths include the share counts as
-// coverage. backup.watch and backup.verify jobs name a repository, not the
-// data in it, so they count only for a repository a covering backup writes
-// to: an unrelated external repository never vouches for this share. A share
-// is protected when one covering backup is current and succeeded, and the
-// same repository passed a verification that is current for its own schedule
-// and started after that backup first succeeded.
+// A backup.restic job whose share or paths include the share counts as
+// coverage, and so does a backup.watch job whose paths include it: its run
+// checked that the outside tool's snapshots hold those folders (or, for Borg
+// and PBS, took the setting as given). A watch without paths, and a
+// backup.verify job, name a repository, not the data in it, so they count
+// only for a repository a covering backup writes to: an unrelated external
+// repository never vouches for this share. A share is protected when one
+// covering backup is current and succeeded, and the same repository passed
+// a verification that is current for its own schedule and started after
+// that backup first succeeded. backup.verify checks restic repositories
+// only, so a watched Borg, Kopia or PBS repository is never verified.
 func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, resticJobs, watchJobs, verifyJobs []parsedBackupJob, now time.Time, item *ShareRecoveryReadiness) (string, error) {
 	type coveringBackup struct {
 		job      domain.Job
 		repo     string
 		shareID  string
 		evidence runEvidence
+		// finishedAt is when the newest run finished; for a watch,
+		// evidence shows the snapshot's time instead.
+		finishedAt string
+		watch      bool
+		tool       string
 	}
 	var backups []coveringBackup
 	for _, rj := range resticJobs {
@@ -574,7 +584,44 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			ev.status = "stale"
 		}
 		item.BackedUp = item.BackedUp || ev.status == "ok"
-		backups = append(backups, coveringBackup{job: rj.job, repo: rj.repo, shareID: rj.shareID, evidence: ev})
+		fin := ""
+		if ev.run != nil {
+			fin = ev.run.FinishedAt
+		}
+		backups = append(backups, coveringBackup{job: rj.job, repo: rj.repo, shareID: rj.shareID, evidence: ev, finishedAt: fin})
+	}
+	ownBackupOK := item.BackedUp
+	for _, wj := range watchJobs {
+		if len(wj.paths) == 0 || !resticJobMatchesShare(wj, sh) {
+			continue
+		}
+		ev, err := s.jobEvidence(ctx, wj.job, now, time.Time{}, unscheduledBackupMaxAge)
+		if err != nil {
+			return "", err
+		}
+		snapAt, haveSnap := s.watchSnapshotAt(ctx, wj, sh, ev)
+		if ev.status == "ok" && !haveSnap {
+			ev.status = "stale"
+		}
+		// An outside backup that is not current neither covers the share
+		// nor, while one of Diskyard's own backups of it is current, makes
+		// it worse: that backup still holds the data, and the watch job's
+		// own failure is reported on the job. With no current backup of
+		// its own, the share takes the watch's state as any backup's.
+		if ev.status != "ok" && ownBackupOK {
+			continue
+		}
+		fin := ""
+		if ev.run != nil {
+			fin = ev.run.FinishedAt
+			if haveSnap {
+				r := *ev.run
+				r.FinishedAt = snapAt
+				ev.run = &r
+			}
+		}
+		item.BackedUp = item.BackedUp || ev.status == "ok"
+		backups = append(backups, coveringBackup{job: wj.job, repo: wj.repo, evidence: ev, finishedAt: fin, watch: true, tool: wj.tool})
 	}
 	if len(backups) == 0 {
 		return "", nil
@@ -603,13 +650,13 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		anySucceeded = anySucceeded || b.succeed
 		shownBackup = pick(shownBackup, b)
 
-		if repo == "" {
+		if repo == "" || cb.watch && cb.tool != "restic" {
 			continue
 		}
 		var verifyNotBefore time.Time
 		hasBackupFinish := false
-		if b.run != nil && b.run.FinishedAt != "" {
-			if fin, ok := parseRunTime(b.run.FinishedAt); ok {
+		if cb.finishedAt != "" {
+			if fin, ok := parseRunTime(cb.finishedAt); ok {
 				verifyNotBefore = s.firstBackupFinish(ctx, cb.job, fin)
 				hasBackupFinish = true
 			}
@@ -623,7 +670,7 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 			}
 		}
 		for _, wj := range watchJobs {
-			if (wj.tool == "" || wj.tool == "restic") && wj.repo == repo {
+			if !cb.watch && (wj.tool == "" || wj.tool == "restic") && wj.repo == repo {
 				w, err := s.jobEvidence(ctx, wj.job, now, time.Time{}, unscheduledBackupMaxAge)
 				if err != nil {
 					return "", err
@@ -676,6 +723,29 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 	default:
 		return "at_risk", nil
 	}
+}
+
+// watchSnapshotAt is the time of the newest snapshot holding the share that
+// the watch job's latest run found, from the result that run recorded.
+func (s *Server) watchSnapshotAt(ctx context.Context, wj parsedBackupJob, sh domain.Share, ev runEvidence) (string, bool) {
+	if ev.run == nil {
+		return "", false
+	}
+	started, ok := parseRunTime(ev.run.StartedAt)
+	res, found := jobs.LoadWatchResult(ctx, s.Store, wj.job.ID)
+	if !ok || !found || res.CheckedAt.Before(started) {
+		return "", false
+	}
+	var newest time.Time
+	for _, p := range wj.paths {
+		if t, ok := res.Folders[p]; ok && pathCovers(p, sh.Path) && t.After(newest) {
+			newest = t
+		}
+	}
+	if newest.IsZero() {
+		return "", false
+	}
+	return newest.UTC().Format(time.RFC3339Nano), true
 }
 
 func summarizePoolHealth(rep domain.StorageReport, inspectErr error) (summary string, degraded bool, faulted bool) {
