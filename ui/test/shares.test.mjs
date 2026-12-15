@@ -10,6 +10,7 @@ import {
   formatImportConfirmation,
   formatImportResultNotices,
   formatUnraidResultNotices,
+  newFilesOwner,
   hasShareRestrictions,
   isShareImportable,
   shareToEditorState,
@@ -280,4 +281,12 @@ test('a share marked as needing no backup keeps the mark through an edit and can
   const { noBackup: _drop, ...older } = editor;
   assert.equal(buildDraftShare(older, existing).noBackup, true);
   assert.equal(buildDraftShare({ ...editor, noBackup: false }, existing).noBackup, false);
+});
+
+test('an Unraid import says who new files belong to and which account it created', () => {
+  const own = { uid: 99, gid: 100, user: 'unraid-nobody', userExists: false, group: 'users', fileMode: '0666', directoryMode: '0777' };
+  assert.equal(newFilesOwner(own, false), 'Connecting user');
+  assert.equal(newFilesOwner(own, true), 'unraid-nobody:users (99:100), files 0666, folders 0777');
+  const notices = formatUnraidResultNotices({ imported: ['films'], createdOwner: 'unraid-nobody' });
+  assert.deepEqual(notices.warnings, ['Created account: unraid-nobody (user ID 99)']);
 });

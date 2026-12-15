@@ -89,6 +89,17 @@ listed to set with `diskyard user add`. A share whose limits diskyard
 cannot keep is refused until acknowledged with `--accept-dropped NAME`. The
 console imports the same way from **Shares → Import**.
 
+Unraid writes share files as user 99 and group 100 (`users`), readable and
+writable by everyone, and containers often expect that. With
+`--keep-ownership` (**Keep Unraid ownership** in the console) new files over
+SMB get the same owner, group and modes (0666, folders 0777), whoever
+connects; who may connect, read or write does not change, and files already
+there are left as they are. Debian has no account with ID 99, so the import
+creates `unraid-nobody` (no password, no login, not a share user) only when
+confirmed with `--create-owner`; an existing account with ID 99 is used
+instead. Unraid's public and read-only NFS exports map every client to 99:100
+either way, as they did on Unraid.
+
 ## Back up Diskyard's own configuration
 
 Diskyard keeps its state in `/var/lib/diskyard`. `diskyard.db` holds shares, jobs, accounts and alert routes. `master.key` decrypts the secrets stored in the database, so keep it with the database and as private. Your settings are in `/etc/diskyard`. Stop the console for a consistent copy:

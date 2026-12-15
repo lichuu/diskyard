@@ -21,9 +21,12 @@ import (
 // for dev mode, demo mode, and unit tests. Replaces ~6,000 LOC of fake
 // /proc, /sys, and smartctl-*.json simulation from v1.
 type MockHost struct {
-	mu           sync.Mutex
-	hostname     string
-	users        map[string]domain.ShareUser
+	mu       sync.Mutex
+	hostname string
+	users    map[string]domain.ShareUser
+	// accounts are the Unix accounts that are not share users, by name.
+	accounts     map[string]int
+	groups       map[string]int
 	folders      map[string]domain.FolderPerms
 	tree         []blockDev
 	byID         map[string]string
@@ -42,6 +45,8 @@ func NewMock() *MockHost {
 	return &MockHost{
 		hostname:     "nas-dev.local",
 		includeAdded: true,
+		accounts:     map[string]int{"root": 0, "nobody": 65534},
+		groups:       map[string]int{"root": 0, "users": 100, "nogroup": 65534},
 		users: map[string]domain.ShareUser{
 			"alice":   {Name: "alice", UID: 1001, Managed: true},
 			"bob":     {Name: "bob", UID: 1002, Managed: true},
@@ -167,6 +172,9 @@ func (m *MockHost) CreateUser(_ context.Context, name, password string) error {
 	if _, exists := m.users[name]; exists {
 		return fmt.Errorf("user %q already exists", name)
 	}
+	if _, system := m.accounts[name]; system {
+		return fmt.Errorf("%s cannot be a share user", name)
+	}
 	uid := 1001 + len(m.users)
 	m.users[name] = domain.ShareUser{Name: name, UID: uid, Managed: true}
 	return nil
@@ -197,7 +205,45 @@ func (m *MockHost) DeleteUser(_ context.Context, name string) error {
 // InspectUnraidShares reads a real config folder and maps it, like the
 // Linux host; tests point it at a testdata folder.
 func (m *MockHost) InspectUnraidShares(_ context.Context, dir, root string) (domain.UnraidImport, error) {
-	return inspectUnraidShares(dir, root)
+	imp, err := inspectUnraidShares(dir, root)
+	if err != nil {
+		return imp, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	imp.Ownership = m.unraidOwnershipLocked()
+	return imp, nil
+}
+
+func (m *MockHost) unraidOwnershipLocked() domain.UnraidOwnership {
+	uids, gids := m.idMaps()
+	shareUsers := map[string]bool{}
+	for name := range m.users {
+		shareUsers[name] = true
+	}
+	return unraidOwnership(uids, gids, shareUsers)
+}
+
+// CreateUnraidOwner adds the account for user 99 as the Linux host would.
+func (m *MockHost) CreateUnraidOwner(_ context.Context) (domain.UnraidOwnership, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	own := m.unraidOwnershipLocked()
+	if own.Problem != "" {
+		return own, errors.New(own.Problem)
+	}
+	if !own.UserExists {
+		m.accounts[own.User] = own.UID
+		own.UserExists = true
+	}
+	return own, nil
+}
+
+// SetAccount adds a Unix account that is not a share user (tests).
+func (m *MockHost) SetAccount(name string, uid int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.accounts[name] = uid
 }
 
 // ImportUserHash records the hash the Linux host would import and adds the

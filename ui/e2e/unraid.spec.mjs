@@ -66,12 +66,24 @@ test('an Unraid config folder imports through the console', async ({ page }) => 
   await expect(panel.locator('li[data-import="papers"]')).toBeVisible();
   await expect(panel).toContainText('Share users: ann (password kept), sam (password kept)');
 
+  // New files belong to whoever connects unless Unraid's ownership is kept;
+  // keeping it waits for the account for user 99 to be confirmed.
+  const owner = panel.getByRole('group', { name: 'New files over SMB' });
+  await expect(owner).toContainText('New files over SMB: Connecting user');
+  await owner.getByLabel('Keep Unraid ownership').check();
+  await expect(owner).toContainText('unraid-nobody:users (99:100), files 0666, folders 0777');
+  await expect(panel.getByRole('button', { name: /^Import all/ })).toBeDisabled();
+  await owner.getByLabel('Create account unraid-nobody (99)').check();
+
   await panel.getByRole('button', { name: /^Import all/ }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Import', exact: true }).click();
 
   await expect(panel).toBeHidden();
   await expect(page.locator('li[data-share="films"]')).toBeVisible();
   await expect(page.locator('li[data-share="papers"]')).toBeVisible();
+  const shares = await (await page.request.get('/api/v1/shares')).json();
+  const films = (shares.shares ?? shares).find((sh) => sh.name === 'films');
+  expect(films.smb).toMatchObject({ forceUser: 'unraid-nobody', forceGroup: 'users', forceCreateMode: '0666', forceDirectoryMode: '0777' });
 
   // The share users were created with their Unraid passwords.
   await page.goto('/#/shares/users');

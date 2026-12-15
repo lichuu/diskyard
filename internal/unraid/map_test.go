@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/render"
 )
 
 func byName(imp domain.UnraidImport) map[string]domain.ImportableShare {
@@ -195,12 +196,29 @@ func TestMapEdgeCases(t *testing.T) {
 			},
 		},
 		{
-			name:  "NFS public exports to everyone",
+			// Unraid: *(sec=sys,rw,insecure,anongid=100,anonuid=99,all_squash).
+			name:  "NFS public exports to everyone as 99:100",
 			share: Share{Name: "s", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSPublic},
 			check: func(t *testing.T, imp domain.ImportableShare) {
 				clients := imp.Share.NFS.Clients
-				if len(clients) != 1 || clients[0].Host != "*" || clients[0].ReadOnly || clients[0].Squash != domain.SquashRoot {
+				if len(clients) != 1 || clients[0].Host != "*" || clients[0].ReadOnly || clients[0].Squash != domain.SquashAll ||
+					clients[0].AnonUID == nil || *clients[0].AnonUID != 99 || clients[0].AnonGID == nil || *clients[0].AnonGID != 100 {
 					t.Errorf("clients = %+v", clients)
+				}
+				if imp.Unsupported != "" {
+					t.Errorf("unsupported: %s", imp.Unsupported)
+				}
+			},
+		},
+		{
+			// Unraid: *(sec=sys,ro,insecure,anongid=100,anonuid=99,all_squash).
+			name:  "NFS secure exports read-only to everyone as 99:100",
+			share: Share{Name: "s", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSSecure},
+			check: func(t *testing.T, imp domain.ImportableShare) {
+				clients := imp.Share.NFS.Clients
+				if imp.Unsupported != "" || len(clients) != 1 || !clients[0].ReadOnly || clients[0].Squash != domain.SquashAll ||
+					clients[0].AnonUID == nil || *clients[0].AnonUID != 99 || clients[0].AnonGID == nil || *clients[0].AnonGID != 100 {
+					t.Errorf("unsupported %q, clients = %+v", imp.Unsupported, clients)
 				}
 			},
 		},
@@ -327,5 +345,36 @@ func TestCheckFolders(t *testing.T) {
 	}
 	if shares[2].Unsupported != "already unsupported" {
 		t.Errorf("secret unsupported = %q", shares[2].Unsupported)
+	}
+}
+
+// The exports an imported share gets keep what Unraid gave each client:
+// public and secure shares map every client to 99:100, and a private
+// share's own rules keep their own squashing.
+func TestMappedNFSExportOptions(t *testing.T) {
+	cfg := Config{Shares: []Share{
+		{Name: "pub", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSPublic},
+		{Name: "ro", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSSecure},
+		{Name: "priv", SMBExport: NotExported, SMBSecurity: SecurityPublic, NFSExport: Exported, NFSSecurity: NFSPrivate, NFSHosts: []NFSClient{
+			{Host: "192.0.2.10", Opts: []string{"rw", "sec=sys", "no_root_squash"}},
+			{Host: "192.0.2.0/24", Opts: []string{"rw", "all_squash", "anonuid=99", "anongid=100"}},
+		}},
+	}}
+	var shares []domain.Share
+	for _, imp := range Map(cfg, "/mnt/user").Shares {
+		if imp.Unsupported != "" {
+			t.Fatalf("%s: %s", imp.Share.Name, imp.Unsupported)
+		}
+		shares = append(shares, imp.Share)
+	}
+	got := render.Exports(shares)
+	for _, want := range []string{
+		"/mnt/user/pub *(rw,sync,no_subtree_check,all_squash,anonuid=99,anongid=100)",
+		"/mnt/user/ro *(ro,sync,no_subtree_check,all_squash,anonuid=99,anongid=100)",
+		"/mnt/user/priv 192.0.2.10(rw,sync,no_subtree_check,no_root_squash) 192.0.2.0/24(rw,sync,no_subtree_check,all_squash,anonuid=99,anongid=100)",
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("exports missing %q:\n%s", want, got)
+		}
 	}
 }

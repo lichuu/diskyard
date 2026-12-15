@@ -88,7 +88,8 @@ func TestUnraidImportEndpoints(t *testing.T) {
 	if r.Code != http.StatusOK {
 		t.Fatalf("preview: %d %s", r.Code, r.Body.String())
 	}
-	for _, want := range []string{`"films"`, `"papers"`, `"ann"`, `"hasPassword":true`, "Unraid kept new files on fast storage first"} {
+	for _, want := range []string{`"films"`, `"papers"`, `"ann"`, `"hasPassword":true`, "Unraid kept new files on fast storage first",
+		`"ownership":{"uid":99,"gid":100,"user":"unraid-nobody","userExists":false,"group":"users","fileMode":"0666","directoryMode":"0777"}`} {
 		if !strings.Contains(r.Body.String(), want) {
 			t.Errorf("preview missing %s: %s", want, r.Body.String())
 		}
@@ -104,16 +105,26 @@ func TestUnraidImportEndpoints(t *testing.T) {
 		t.Errorf("missing dir: %d %s", r.Code, r.Body.String())
 	}
 
+	// Keeping Unraid's ownership needs the account for user 99, which is
+	// created only when confirmed.
+	r = doJSON(h, "POST", "/api/v1/shares/import/unraid", map[string]any{
+		"dir": unraid, "root": root, "all": true, "passwordsFile": filepath.Join(unraid, "smbpasswd"), "keepOwnership": true,
+	}, cookie, "")
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "confirm creating unraid-nobody") {
+		t.Fatalf("unconfirmed owner: %d %s", r.Code, r.Body.String())
+	}
+
 	// The import creates the users with their hashes and imports the
 	// shares whose folders exist.
 	r = doJSON(h, "POST", "/api/v1/shares/import/unraid", map[string]any{
 		"dir": unraid, "root": root, "all": true, "passwordsFile": filepath.Join(unraid, "smbpasswd"),
+		"keepOwnership": true, "createOwner": true,
 	}, cookie, "")
 	if r.Code != http.StatusOK {
 		t.Fatalf("import: %d %s", r.Code, r.Body.String())
 	}
 	body := r.Body.String()
-	for _, want := range []string{`"imported":["crlf","films","papers"]`, `"created":["ann","sam"]`, `"needsPassword":["kim","ted"]`, "archive: its folder"} {
+	for _, want := range []string{`"imported":["crlf","films","papers"]`, `"created":["ann","sam"]`, `"needsPassword":["kim","ted"]`, "archive: its folder", `"createdOwner":"unraid-nobody"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("import missing %s: %s", want, body)
 		}
@@ -125,6 +136,9 @@ func TestUnraidImportEndpoints(t *testing.T) {
 		}
 		if sh.Path != filepath.Join(root, name) {
 			t.Errorf("share %s path = %q", name, sh.Path)
+		}
+		if sh.SMB.ForceUser != "unraid-nobody" || sh.SMB.ForceGroup != "users" {
+			t.Errorf("share %s owner = %q:%q", name, sh.SMB.ForceUser, sh.SMB.ForceGroup)
 		}
 	}
 	users, err := host.ListUsers(ctx)

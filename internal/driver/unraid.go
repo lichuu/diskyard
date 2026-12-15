@@ -15,8 +15,16 @@ import (
 // InspectUnraidShares reads an Unraid config folder and maps its shares and
 // users, marking shares whose folder does not exist yet as unsupported.
 // Read-only: it changes nothing on the server.
-func (h *LinuxHost) InspectUnraidShares(_ context.Context, dir, root string) (domain.UnraidImport, error) {
-	return inspectUnraidShares(dir, root)
+func (h *LinuxHost) InspectUnraidShares(ctx context.Context, dir, root string) (domain.UnraidImport, error) {
+	imp, err := inspectUnraidShares(dir, root)
+	if err != nil {
+		return imp, err
+	}
+	if imp.Ownership, err = h.currentUnraidOwnership(ctx); err != nil {
+		return domain.UnraidImport{}, err
+	}
+	imp.Ownership.Unwritable = unraidUnwritable(imp.Shares, imp.Ownership.UID, imp.Ownership.GID, statFolderOwner)
+	return imp, nil
 }
 
 // ImportUserHash gives a share user the password hash from an
@@ -27,6 +35,9 @@ func (h *LinuxHost) InspectUnraidShares(_ context.Context, dir, root string) (do
 func (h *LinuxHost) ImportUserHash(ctx context.Context, file, name string, uid int) (bool, error) {
 	if !domain.UserNameRe.MatchString(name) {
 		return false, fmt.Errorf("invalid username %q", name)
+	}
+	if err := refuseShareUser(name); err != nil {
+		return false, err
 	}
 	entry, err := findSMBPasswdEntry(file, name)
 	if err != nil {

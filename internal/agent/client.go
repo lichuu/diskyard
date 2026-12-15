@@ -121,6 +121,12 @@ func (c *Client) ImportUserHash(ctx context.Context, file, name string, uid int)
 	return out.Found, err
 }
 
+func (c *Client) CreateUnraidOwner(ctx context.Context) (domain.UnraidOwnership, error) {
+	var out domain.UnraidOwnership
+	err := c.call(ctx, "/rpc/users/unraid-owner", nil, &out)
+	return out, err
+}
+
 func (c *Client) InspectUnraidShares(ctx context.Context, dir, root string) (domain.UnraidImport, error) {
 	var out domain.UnraidImport
 	err := c.call(ctx, "/rpc/shares/unraid/inspect", unraidInspectReq{Dir: dir, Root: root}, &out)

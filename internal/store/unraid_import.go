@@ -22,6 +22,10 @@ import (
 // users without a hash are reported in result.NeedsPassword to be set with
 // diskyard user add NAME.
 //
+// With req.KeepOwnership, new files over SMB are written as user 99 and
+// group 100 with Unraid's modes (see domain.UnraidOwnership); the account
+// for user 99 is created only when req.CreateOwner confirms it.
+//
 // As with hand-written shares, a share whose original enforces access
 // limits diskyard cannot represent (its Restrictions) is imported only when
 // req.Acknowledge names it ("*" acknowledges every selected share). With
@@ -82,6 +86,28 @@ func (s *Store) ImportUnraidShares(ctx context.Context, host ShareHost, req doma
 			return fmt.Errorf("not imported, because diskyard would not enforce these access limits of the original (acknowledge the share by name to import it anyway): %s", strings.Join(refused, " | "))
 		}
 
+		// The owner of new files, when the import keeps Unraid's: only
+		// after the refusals above, so a refused import creates nothing.
+		var own *domain.UnraidOwnership
+		if req.KeepOwnership {
+			o := imp.Ownership
+			if o.Problem != "" {
+				return fmt.Errorf("Unraid's file ownership cannot be kept: %s", o.Problem)
+			}
+			if !o.UserExists {
+				if !req.CreateOwner {
+					return fmt.Errorf("no account has user ID %d: confirm creating %s to keep Unraid's file ownership", o.UID, o.User)
+				}
+				created, err := host.CreateUnraidOwner(ctx)
+				if err != nil {
+					return fmt.Errorf("creating the account for user ID %d: %w", o.UID, err)
+				}
+				o.User, o.Group, o.UserExists = created.User, created.Group, true
+				result.CreatedOwner = created.User
+			}
+			own = &o
+		}
+
 		// The share users, before the shares that name them.
 		known, err := host.ListUsers(ctx)
 		if err != nil {
@@ -112,6 +138,10 @@ func (s *Store) ImportUnraidShares(ctx context.Context, host ShareHost, req doma
 
 		for _, im := range selected {
 			sh := im.Share
+			if own != nil {
+				// Existing files keep their owner: only the export changes.
+				domain.KeepUnraidOwnership(&sh, *own)
+			}
 			if err := s.declarativeAllowsTx(ctx, tx, sh.Name); err != nil {
 				return err
 			}

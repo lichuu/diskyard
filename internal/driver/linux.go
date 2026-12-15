@@ -493,6 +493,9 @@ func (h *LinuxHost) CreateUser(ctx context.Context, name, password string) error
 	if err := domain.ValidatePassword(password); err != nil {
 		return err
 	}
+	if err := refuseShareUser(name); err != nil {
+		return err
+	}
 	if _, exists := readPasswdUIDs()[name]; !exists {
 		_, stderr, code, err := runTool(ctx, "useradd", []string{"--no-create-home", "--shell", "/usr/sbin/nologin", "--comment", managedUserComment, "--", name}, "")
 		if err != nil || code != 0 {

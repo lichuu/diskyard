@@ -311,6 +311,7 @@ func (s *Server) Serve(ctx context.Context, socketPath string, groupID int) erro
 	mux.HandleFunc("POST /rpc/users/password", s.handleSetUserPassword)
 	mux.HandleFunc("POST /rpc/users/delete", s.handleDeleteUser)
 	mux.HandleFunc("POST /rpc/users/import-hash", s.handleImportUserHash)
+	mux.HandleFunc("POST /rpc/users/unraid-owner", s.handleCreateUnraidOwner)
 	mux.HandleFunc("POST /rpc/shares/unraid/inspect", s.handleInspectUnraid)
 	mux.HandleFunc("POST /rpc/folders/list", s.handleListFolders)
 	mux.HandleFunc("POST /rpc/folders/create", s.handleCreateFolder)
@@ -522,6 +523,13 @@ func (s *Server) handleImportUserHash(w http.ResponseWriter, r *http.Request) {
 	}
 	found, err := s.Host.ImportUserHash(r.Context(), req.File, req.Name, req.UID)
 	writeRPCResp(w, userHashResp{Found: found}, err)
+}
+
+// handleCreateUnraidOwner takes no request body: the account's ID, name and
+// group are fixed by the host, never chosen by the web server.
+func (s *Server) handleCreateUnraidOwner(w http.ResponseWriter, r *http.Request) {
+	own, err := s.Host.CreateUnraidOwner(r.Context())
+	writeRPCResp(w, own, err)
 }
 
 func (s *Server) handleInspectUnraid(w http.ResponseWriter, r *http.Request) {

@@ -13,6 +13,7 @@
     formatImportConfirmation,
     formatImportResultNotices,
     formatUnraidResultNotices,
+    newFilesOwner,
     hasShareRestrictions,
     isShareAccessUserScoped,
     isShareImportable,
@@ -30,6 +31,7 @@
     type ShareHistoryEntry,
     type ShareUser,
     type UnraidUser,
+    type UnraidOwnership,
     ACCESS_CHOICES,
     MODE_CHOICES,
     accessPill,
@@ -103,6 +105,9 @@
   let unraidRoot = $state('/mnt/user');
   let unraidUsers = $state<UnraidUser[]>([]);
   let unraidNotes = $state<string[]>([]);
+  let unraidOwnership = $state<UnraidOwnership | null>(null);
+  let keepOwnership = $state(false);
+  let createOwner = $state(false);
   let pickingUnraidFolder = $state(false);
   let loadingUnraid = $state(false);
   let smbText = $state('');
@@ -145,7 +150,11 @@
   // Each share that loses limits on import needs its own tick first.
   let importAccepted = $state<Record<string, boolean>>({});
   const needsAccept = (imp: ImportableShare) => (imp.restrictions?.length ?? 0) > 0;
-  const importAllowed = (imp: ImportableShare) => isShareImportable(imp) && (!needsAccept(imp) || !!importAccepted[imp.share.name]);
+  // Keeping Unraid's ownership waits for the account to be confirmed.
+  const ownerReady = $derived(
+    importSource !== 'unraid' || !keepOwnership || (!!unraidOwnership && !unraidOwnership.problem && (unraidOwnership.userExists || createOwner)),
+  );
+  const importAllowed = (imp: ImportableShare) => ownerReady && isShareImportable(imp) && (!needsAccept(imp) || !!importAccepted[imp.share.name]);
   const userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
   const people = $derived(peopleAccess(eUsersText, users.map((u) => u.name)));
   const userScoped = $derived(isShareAccessUserScoped(eAccess));
@@ -257,6 +266,9 @@
     unraidRoot = '/mnt/user';
     unraidUsers = [];
     unraidNotes = [];
+    unraidOwnership = null;
+    keepOwnership = false;
+    createOwner = false;
     const res = await api.GET('/api/v1/shares/import/preview');
     if (res.error) {
       err = apiErr(res.error);
@@ -284,11 +296,13 @@
         importable = res.data.importable ?? [];
         unraidUsers = [];
         unraidNotes = [];
+        unraidOwnership = null;
       }
     } else {
       importable = [];
       unraidUsers = [];
       unraidNotes = [];
+      unraidOwnership = null;
     }
   }
 
@@ -308,6 +322,9 @@
       importable = res.data.importable ?? [];
       unraidUsers = res.data.users ?? [];
       unraidNotes = res.data.notes ?? [];
+      unraidOwnership = res.data.ownership;
+      keepOwnership = false;
+      createOwner = false;
       importAccepted = {};
     } finally {
       loadingUnraid = false;
@@ -326,6 +343,8 @@
           root: unraidRoot.trim() || undefined,
           // The config folder's own smbpasswd keeps the users' passwords.
           passwordsFile: `${dir.replace(/\/+$/, '')}/smbpasswd`,
+          keepOwnership: keepOwnership || undefined,
+          createOwner: (keepOwnership && createOwner) || undefined,
         },
       });
       if (res.error) {
@@ -1533,6 +1552,28 @@
           {#each unraidNotes as n}<div class="notice">{n}</div>{/each}
           {#if unraidUsers.length > 0}
             <p class="muted small">Share users: {unraidUsers.map((u) => u.exists ? `${u.name} (exists)` : u.hasPassword ? `${u.name} (password kept)` : `${u.name} (needs a password)`).join(', ')}</p>
+          {/if}
+          {#if unraidOwnership && importable.some((imp) => imp.share.smb.enabled && !imp.unsupported)}
+            <div class="stack" role="group" aria-label="New files over SMB">
+              <label class="tick">
+                <input type="checkbox" bind:checked={keepOwnership} disabled={!!unraidOwnership.problem} />
+                <span>Keep Unraid ownership</span>
+              </label>
+              <p class="small">New files over SMB: <span data-testid="new-files-owner">{newFilesOwner(unraidOwnership, keepOwnership)}</span></p>
+              {#if unraidOwnership.problem}
+                <div class="notice">Unraid ownership: {unraidOwnership.problem}</div>
+              {:else if keepOwnership}
+                {#if !unraidOwnership.userExists}
+                  <label class="tick">
+                    <input type="checkbox" bind:checked={createOwner} />
+                    <span>Create account {unraidOwnership.user} ({unraidOwnership.uid})</span>
+                  </label>
+                {/if}
+                {#if unraidOwnership.unwritable && unraidOwnership.unwritable.length > 0}
+                  <div class="notice">Not writable by {unraidOwnership.uid}:{unraidOwnership.gid}: {unraidOwnership.unwritable.join(', ')}</div>
+                {/if}
+              {/if}
+            </div>
           {/if}
         {/if}
         {#if importable.length === 0}
