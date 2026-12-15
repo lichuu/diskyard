@@ -562,6 +562,13 @@
   <button class="subtab {subtab === 'audit' ? 'active' : ''}" onclick={() => selectSubtab('audit')}>History</button>
 </div>
 
+{#snippet serverLinks()}
+  <p class="small flat links">
+    <a href="/api/docs" target="_blank">API reference</a>
+    <a href="/metrics" target="_blank">Prometheus metrics</a>
+  </p>
+{/snippet}
+
 {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
 {#if msg}<div class="notice ok">{msg}</div>{/if}
 
@@ -657,6 +664,8 @@
     refreshSignal={accessRefreshSignal}
     onSessionMayHaveChanged={refreshSession}
   />
+  <!-- The API keys tab is for admins; a viewer finds the same two links here. -->
+  {#if !admin}<div class="apart">{@render serverLinks()}</div>{/if}
 {:else if subtab === 'alerts'}
   <div class="stack">
     <section class="card stack" aria-labelledby="sys-now">
@@ -870,7 +879,7 @@
         <li>Over SSH: <code>diskyard mcp [--allow-changes]</code></li>
       </ul>
     </details>
-    <p class="small flat"><a href="/api/docs" target="_blank">API reference</a></p>
+    {@render serverLinks()}
   </div>
 {:else}
   <div class="card">
@@ -902,6 +911,8 @@
   .head h1 { margin: 0; }
   h2 { margin: 0; font-size: 16px; }
   .flat { margin: 0; }
+  .links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  .apart { margin-top: 16px; }
   .block { display: block; }
   .grow { flex: 1 1 240px; min-width: 0; }
   .nowrap { white-space: nowrap; }

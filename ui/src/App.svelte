@@ -622,6 +622,7 @@
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>
           Signed in as <strong>{session.actor}</strong>
           {#if isReadOnlySession(session)}<span class="badge" style="margin-left: 4px;">viewer</span>{/if}
+          {#if notices.host}<div class="nav-menu-host">Server <strong>{notices.host}</strong></div>{/if}
         </div>
         <button type="button" role="menuitem" class="menu-item" onclick={openPaletteFromMenu}>Jump to…</button>
         <button type="button" role="menuitem" class="menu-item" onclick={signOut}>Sign out</button>

@@ -30,7 +30,11 @@ for (const width of [375, 1440]) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(width);
       }
     }
-    if (width === 375) await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    if (width === 375) {
+      await page.getByRole('button', { name: 'Menu', exact: true }).click();
+      // The sidebar shows the server's name; on a phone the menu does.
+      await expect(page.getByRole('menu', { name: 'Menu' })).toContainText(/Server \S+/);
+    }
     await page.getByRole('button', { name: 'Sign out', exact: true }).or(page.getByRole('menuitem', { name: 'Sign out', exact: true })).filter({ visible: true }).click();
     await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
     await page.reload();
@@ -258,10 +262,22 @@ for (const width of [375, 1440]) {
     const connected = page.getByRole('region', { name: 'Connected now' });
     await expect(connected.getByRole('button', { name: 'Disconnect media' })).toBeVisible();
 
-    // Charts are near the top; the server's details are a quiet footer.
+    // Charts are near the top. The page ends with its last block: no footer
+    // of hostname, counts or running services, and no links to the API (those
+    // are on System, API keys).
     await expect(page.getByRole('region', { name: 'Activity' }).getByText('Processor', { exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'API reference' })).toBeVisible();
+    await expect(page.locator('main footer')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'API reference' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Prometheus metrics' })).toHaveCount(0);
+    await expect(page.getByText(/sharing running/)).toHaveCount(0);
+    await expect(page.getByText(/\d+ (shares?|pools?|disks?), /)).toHaveCount(0);
     await noOverflow(page, width, 'overview');
+    // Room under the last block, as every page has.
+    const gap = await page.evaluate(() => {
+      const bottoms = [...document.querySelectorAll('main .cols > section')].map(el => el.getBoundingClientRect().bottom + window.scrollY);
+      return document.documentElement.scrollHeight - Math.max(...bottoms);
+    });
+    expect(gap).toBeGreaterThanOrEqual(14);
 
     await page.getByRole('button', { name: /^Notifications/ }).click();
     await notices.getByRole('link', { name: 'Open Protection' }).click();
@@ -333,6 +349,28 @@ for (const width of [375, 1440]) {
     await expect(fresh).toContainText(/Charts of the space used show here from \d/);
     await expect(fresh.getByRole('slider')).toHaveCount(0);
     await expect(fresh.getByRole('radio')).toHaveCount(0);
+  });
+
+  test(`a stopped sharing service is raised once, not in a footer, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await page.route('**/api/v1/status', async route => {
+      const res = await route.fetch();
+      const body = await res.json();
+      body.host.smb.active = false;
+      body.host.nfs.active = false;
+      await route.fulfill({ response: res, json: body });
+    });
+    await signIn(page);
+    const status = page.getByRole('status', { name: 'Server status' });
+    await expect(status).toContainText('need a look');
+    await status.getByRole('button', { name: 'Show' }).click();
+    const notices = page.getByRole('dialog', { name: 'Notifications' });
+    await expect(notices).toContainText('Windows and Mac sharing (SMB) is stopped.');
+    await expect(notices).toContainText('Linux sharing (NFS) is stopped.');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('main footer')).toHaveCount(0);
+    await expect(page.getByText(/sharing (running|stopped)/)).toHaveCount(0);
+    await noOverflow(page, width, 'overview with stopped services');
   });
 
   test(`drift can be fixed from the overview at ${width}px`, async ({ page }) => {
@@ -420,6 +458,7 @@ for (const width of [390, 1366]) {
     // API keys: what each can do in plain words, Revoke in More.
     await page.getByRole('button', { name: 'API keys', exact: true }).click();
     await expect(page.getByRole('link', { name: 'API reference' })).toHaveAttribute('href', '/api/docs');
+    await expect(page.getByRole('link', { name: 'Prometheus metrics' })).toHaveAttribute('href', '/metrics');
     await page.getByRole('button', { name: 'New API key', exact: true }).click();
     await page.getByLabel('Name', { exact: true }).fill(`script${width}`);
     await expect(page.getByRole('radio', { name: /^Read everything/ })).toBeChecked();
@@ -501,6 +540,9 @@ test('a viewer sees drift without the fix and lands on an allowed tab', async ({
   await expect(page.getByRole('heading', { name: 'Your password' })).toBeVisible();
   expect(await hash(page)).toBe('#/system/access');
   await expect(page.getByRole('button', { name: /API keys/ })).toHaveCount(0);
+  // Without the API keys tab, a viewer finds the two links on the tab they land on.
+  await expect(page.getByRole('link', { name: 'API reference' })).toHaveAttribute('href', '/api/docs');
+  await expect(page.getByRole('link', { name: 'Prometheus metrics' })).toHaveAttribute('href', '/metrics');
 
   await visit(page, 'Overview');
   const card = page.getByRole('status', { name: 'Server status' });
