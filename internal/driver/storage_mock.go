@@ -562,6 +562,9 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 			pool.Members = append(pool.Members, m.useDisk(d, req.Kind, req.Pool, mp, fs))
 		}
 		pool.FreeBytes = pool.SizeBytes
+		if req.Kind == "btrfs" {
+			pool.Allocation = m.mockBtrfsAllocation(pool, 3<<29)
+		}
 		m.pools = append(m.pools, pool)
 	case "add_disk", "attach_disk":
 		if req.Kind == "snapraid" || req.Kind == "mergerfs" {
@@ -674,5 +677,36 @@ func (m *MockHost) applyStoragePlan(req domain.StorageOpRequest, plan domain.Sto
 		if pi >= 0 {
 			m.pools[pi].LastScrub = time.Now().UTC().Format(time.RFC3339)
 		}
+	case "balance_pool":
+		// The demo frees half of what each disk holds in chunks beyond the
+		// first gigabyte.
+		if pi >= 0 && m.pools[pi].Allocation != nil {
+			a := m.pools[pi].Allocation
+			n := int64(max(1, len(m.pools[pi].Members)))
+			held := (a.DeviceBytes - a.UnallocatedBytes) / n
+			m.pools[pi].Allocation = m.mockBtrfsAllocation(m.pools[pi], max(1<<30, (held+1<<30)/2))
+		}
 	}
+}
+
+// mockBtrfsAllocation is a demo Btrfs pool's chunks with held bytes in
+// chunks on each disk: DUP metadata on one disk, RAID1 on more, as mkfs.btrfs
+// makes them, nearly empty.
+func (m *MockHost) mockBtrfsAllocation(p domain.Pool, held int64) *domain.BtrfsAllocation {
+	a := &domain.BtrfsAllocation{MetadataProfile: "dup", MetadataTotalBytes: 256 << 20, MetadataUsedBytes: 1 << 20, GlobalReserveBytes: 16 << 20}
+	if len(p.Members) > 1 {
+		a.MetadataProfile = "raid1"
+	}
+	var free []int64
+	for _, mem := range p.Members {
+		var size int64
+		if i := m.treeIndex(mem.Path); i >= 0 {
+			size = m.tree[i].Size
+		}
+		a.DeviceBytes += size
+		free = append(free, max(0, size-held))
+		a.UnallocatedBytes += max(0, size-held)
+	}
+	a.MetadataAllocatableBytes = domain.BtrfsAllocatable(a.MetadataProfile, free, 0)
+	return a
 }

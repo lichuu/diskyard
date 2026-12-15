@@ -288,6 +288,8 @@ func buildStoragePlan(env storageEnv, req domain.StorageOpRequest, ids *planIDs)
 		err = b.removeBranch()
 	case "scrub_pool":
 		err = b.scrub()
+	case "balance_pool":
+		err = b.balance()
 	case "activate":
 		err = b.activatePlacement()
 	case "drain":
@@ -1747,6 +1749,45 @@ func (b *planBuilder) scrub() error {
 		b.plan.Steps = append(b.plan.Steps,
 			domain.StorageStep{Description: "Scrub 10% of the array, oldest blocks first", Program: "snapraid", Args: []string{"scrub", "-p", "10", "-o", "10"}},
 			domain.StorageStep{Description: "Report what the scrub found", Op: "result", Program: "snapraid"})
+	}
+	return nil
+}
+
+// btrfsBalanceUsage is how full, in percent, the data chunks a balance
+// empties may be, in the order it takes them. 0 frees chunks that hold
+// nothing and needs no room to do it; each later step moves the data of
+// fuller chunks into room the earlier ones made. Past a quarter full a chunk
+// is not mostly empty, and moving it would cost more than it frees.
+var btrfsBalanceUsage = []int{0, 10, 25}
+
+// balance frees space a Btrfs filesystem holds in mostly empty data chunks:
+// only data chunks, only the nearly empty ones, never metadata. Each step is
+// a balance of its own, so what one frees stays freed if a later one fails.
+func (b *planBuilder) balance() error {
+	r := b.req
+	b.plan.Summary = fmt.Sprintf("Free unallocated space on Btrfs pool %s: move the data out of mostly empty data chunks", r.Pool)
+	b.plan.ConfirmPhrase = "balance " + r.Pool
+	if a := b.env.Activity(r.Kind, r.Pool); a != nil {
+		return domain.StorageBusy(fmt.Sprintf("pool %s is busy (%s): wait for it to finish before you balance it", r.Pool, a.Label()))
+	}
+	fs, ok := b.env.Btrfs(r.Pool)
+	if !ok {
+		return fmt.Errorf("no Btrfs filesystem %s", r.Pool)
+	}
+	if fs.Mountpoint == "" {
+		return fmt.Errorf("Btrfs filesystem %s is not mounted: mount it first", r.Pool)
+	}
+	if fs.Incomplete {
+		return fmt.Errorf("Btrfs filesystem %s is missing devices: replace the missing disk before you balance it", r.Pool)
+	}
+	mp := fs.Mountpoint
+	stop := []string{"btrfs", "balance", "cancel", mp}
+	for _, pct := range btrfsBalanceUsage {
+		desc := "Free the data chunks that hold nothing"
+		if pct > 0 {
+			desc = fmt.Sprintf("Move the data out of data chunks at most %d%% full", pct)
+		}
+		b.op(domain.StorageStep{Description: desc, Program: "btrfs", Args: []string{"balance", "start", fmt.Sprintf("-dusage=%d", pct), mp}, Cancel: stop})
 	}
 	return nil
 }

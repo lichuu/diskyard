@@ -152,7 +152,7 @@ func stepWork(ref opRef, step domain.StorageStep, pools []domain.Pool) (key, wha
 			}
 		}
 	case "btrfs":
-		if len(a) > 1 && (a[0] == "scrub" || a[0] == "replace") && a[1] == "start" {
+		if len(a) > 1 && (a[0] == "scrub" || a[0] == "replace" || a[0] == "balance") && a[1] == "start" {
 			return "btrfs:" + ref.Req.Pool, a[0], true
 		}
 	case "snapraid":
