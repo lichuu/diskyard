@@ -652,6 +652,9 @@
         <label class="field">Where the backup is
           <input type="text" bind:value={draft.watchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
         </label>
+        <label class="field">Folders in the backup (one per line)
+          <textarea rows="3" bind:value={draft.watchPathsText} placeholder={'/srv/media\n/srv/photos'} spellcheck="false"></textarea>
+        </label>
         <label class="field narrow">Warn when older than (hours)
           <input type="number" bind:value={draft.watchMaxAgeHours} min="1" required />
         </label>

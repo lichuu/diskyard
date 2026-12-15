@@ -272,6 +272,22 @@ test('backup.watch preserves and edits tool-specific filters (host, namespace, b
   assert.equal(saved.body.spec.secretName, 'job:job-watch-pbs:secret');
 });
 
+test('backup.watch keeps, changes and drops the folders it covers', () => {
+  const job = {
+    id: 'w', name: 'Watch', kind: 'backup.watch', schedule: '0 4 * * *', enabled: true,
+    spec: { tool: 'restic', repo: 's3:bkt/nas', maxAgeHours: 48, paths: ['/srv/photos'] },
+  };
+  const save = (text) => {
+    const draft = jobToEditorState(job, sampleShares, samplePools);
+    if (text !== undefined) draft.watchPathsText = text;
+    return buildJobUpdatePayload(draft, sampleShares, samplePools);
+  };
+  assert.equal(save().runChange, false);
+  assert.deepEqual(save('/srv/photos\n\n /srv/docs ').body.spec.paths, ['/srv/photos', '/srv/docs']);
+  assert.equal('paths' in save('').body.spec, false);
+  assert.equal(save('photos').ok, false);
+});
+
 test('backup.pull.ssh resolves share + subdir and also preserves custom destPath', () => {
   const sharePull = {
     id: 'job-pull-1',

@@ -86,6 +86,8 @@ export interface JobEditorState {
   watchHost: string;
   watchNamespace: string;
   watchBackupId: string;
+  // Folders on this machine the watched backup holds, one per line.
+  watchPathsText: string;
 
   // mirror.rclone
   remoteName: string;
@@ -365,6 +367,7 @@ export function jobToEditorState(
     watchHost: specStr(spec, 'host'),
     watchNamespace: specStr(spec, 'namespace'),
     watchBackupId: specStr(spec, 'backupId'),
+    watchPathsText: rawPaths.join('\n'),
 
     remoteName: specStr(spec, 'remoteName'),
     destPath: specStr(spec, 'destPath'),
@@ -430,6 +433,19 @@ export function keepWords(daily: number, weekly: number, monthly = 0): string {
     if (Number.isFinite(v) && v > 0) parts.push(`${v} ${word}`);
   }
   return parts.length ? parts.join(', ') : 'all';
+}
+
+/** Absolute folders, one per line; blank lines are skipped. */
+export function parsePathLines(text: string): { paths: string[]; error?: string } {
+  const paths = text
+    .split('\n')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (const p of paths) {
+    const error = validateAbsPath(p);
+    if (error) return { paths: [], error };
+  }
+  return { paths };
 }
 
 /** Restic exclude patterns, one per line; blank lines are skipped. */
@@ -593,6 +609,10 @@ export function buildJobUpdatePayload(
     spec.tool = tool;
     spec.repo = repo;
     spec.maxAgeHours = Math.floor(maxAgeHours);
+    const folders = parsePathLines(state.watchPathsText ?? '');
+    if (folders.error) return { ok: false, error: folders.error };
+    if (folders.paths.length > 0) spec.paths = folders.paths;
+    else delete spec.paths;
 
     const host = state.watchHost.trim();
     const namespace = state.watchNamespace.trim();

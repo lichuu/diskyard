@@ -136,6 +136,8 @@ export interface JobSpecInput {
   watchRepo?: string;
   watchMaxAgeHours?: number;
   watchSecretName?: string;
+  /** Checked with parsePathLines (jobEdit.ts). */
+  watchPaths?: string[];
   pullSshHost?: string;
   pullPort?: number;
   pullRemotePath?: string;
@@ -553,6 +555,7 @@ export function buildJobSpec(
         repo,
         maxAgeHours: Math.floor(maxAgeHours),
       };
+      if (input.watchPaths && input.watchPaths.length > 0) spec.paths = [...input.watchPaths];
       const secretName = (input.watchSecretName ?? '').trim();
       if (secretName) spec.secretName = secretName;
       return { ok: true, spec };

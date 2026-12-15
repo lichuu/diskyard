@@ -45,7 +45,7 @@
   } from '../lib/recovery';
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
-  import { keepWords, parseExcludeLines } from '../lib/jobEdit';
+  import { keepWords, parseExcludeLines, parsePathLines } from '../lib/jobEdit';
   import JobEditPanel from '../components/JobEditPanel.svelte';
   import FolderRulePicker from '../components/FolderRulePicker.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
@@ -175,6 +175,7 @@
   let jWatchRepo = $state('');
   let jWatchMaxAgeHours = $state(48);
   let jWatchSecret = $state('');
+  let jWatchPaths = $state('');
   let jPullHost = $state('');
   let jPullPort = $state(22);
   let jPullRemotePath = $state('');
@@ -520,6 +521,12 @@
   async function createJob(e: SubmitEvent) {
     e.preventDefault();
     jobFormErr = '';
+    const watched = jKind === 'backup.watch' ? parsePathLines(jWatchPaths) : { paths: [] };
+    if (watched.error) {
+      jobFormErr = watched.error;
+      toast.err(jobFormErr);
+      return;
+    }
     const exclude = jKind === 'backup.restic' ? parseExcludeLines(jExcludeText) : { patterns: [] };
     if (exclude.error) {
       jobFormErr = exclude.error;
@@ -557,6 +564,7 @@
         watchTool: jWatchTool,
         watchRepo: jWatchRepo,
         watchMaxAgeHours: jWatchMaxAgeHours,
+        watchPaths: watched.paths,
         pullSshHost: jPullHost,
         pullPort: jPullPort,
         pullRemotePath: jPullRemotePath,
@@ -604,6 +612,7 @@
       clearDirty('job-create');
       jBackupPassword = '';
       jWatchSecret = '';
+      jWatchPaths = '';
       jPullKey = '';
       jobFormOpen = false;
       jKind = '';
@@ -1204,6 +1213,9 @@
               </div>
               <label class="field">Where the backup is
                 <input type="text" bind:value={jWatchRepo} placeholder="s3:https://..., ssh://..., or /mnt/backup-repo" required />
+              </label>
+              <label class="field">Folders in the backup (one per line)
+                <textarea rows="3" bind:value={jWatchPaths} placeholder={'/srv/media\n/srv/photos'} spellcheck="false"></textarea>
               </label>
               <label class="field narrow">Warn when older than (hours)
                 <input type="number" bind:value={jWatchMaxAgeHours} min="1" required />
