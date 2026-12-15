@@ -137,7 +137,7 @@
   .limits th { text-transform: none; letter-spacing: normal; }
   .limits thead th { font-size: 12.5px; font-weight: 500; color: var(--muted); padding-bottom: 6px; }
   .limits tbody th { font-weight: 400; font-size: 13px; color: var(--text); padding-top: 10px; padding-right: 12px; }
-  .limits td + td { padding-left: 10px; }
+  .limits td + td, .limits thead th + th { padding-left: 10px; }
   .limits td { width: 32%; }
   .limit input { flex: none; width: 64px; }
   .limits td > .bad-text { display: block; margin-top: 2px; }
