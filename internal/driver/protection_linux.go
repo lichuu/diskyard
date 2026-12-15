@@ -1028,12 +1028,28 @@ func resticJobTag(jobID string) string {
 	return "diskyard-job:" + jobID
 }
 
-func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+// lowPriority makes a command yield the CPU and the disks to everything else,
+// where nice and ionice are installed.
+func lowPriority(prog string, args []string) (string, []string) {
+	if p := findTool("ionice"); p != "" {
+		prog, args = p, append([]string{"-c3", prog}, args...)
+	}
+	if p := findTool("nice"); p != "" {
+		prog, args = p, append([]string{"-n", "19", prog}, args...)
+	}
+	return prog, args
+}
+
+func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error) {
+	jobID, repo, paths := req.JobID, req.Repo, req.Paths
+	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
+		return "", err
+	}
 	p := findTool("restic")
 	if p == "" {
 		return "", errors.New("restic is not installed")
 	}
-	sess, err := newToolSession("restic", repo, creds)
+	sess, err := newToolSession("restic", repo, req.Creds)
 	if err != nil {
 		return "", err
 	}
@@ -1075,8 +1091,12 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 		unlock(ucmd)
 	}
 	unlock(stopGently(unlockCmd(ctx)))
-	args := append(append(append([]string{}, sess.args...), "backup", "--tag", tag), paths...)
-	cmd := stopGently(exec.CommandContext(ctx, p, args...))
+	args := append(append([]string{}, sess.args...), "backup", "--tag", tag)
+	for _, x := range req.Exclude {
+		args = append(args, "--exclude="+x)
+	}
+	prog, args := lowPriority(p, append(append(args, "--"), paths...))
+	cmd := stopGently(exec.CommandContext(ctx, prog, args...))
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logOut, logOut
 	// Some restic versions stay silent until the backup is complete.
@@ -1085,16 +1105,23 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, jobID, repo string, cre
 		unlockAfterStop()
 		return "", fmt.Errorf("restic backup failed: %w", err)
 	}
-	if keepDaily > 0 || keepWeekly > 0 {
+	if req.KeepDaily > 0 || req.KeepWeekly > 0 || req.KeepMonthly > 0 {
 		// Strictly scope retention to THIS job's tag so snapshots from other jobs or tools are never deleted.
-		fargs := append(append([]string{}, sess.args...), "forget", "--prune", "--tag", tag, "--group-by", "host,tags")
-		if keepDaily > 0 {
-			fargs = append(fargs, "--keep-daily", strconv.Itoa(keepDaily))
+		fargs := append(append([]string{}, sess.args...), "forget", "--tag", tag, "--group-by", "host,tags")
+		if !req.SkipPrune {
+			fargs = append(fargs, "--prune")
 		}
-		if keepWeekly > 0 {
-			fargs = append(fargs, "--keep-weekly", strconv.Itoa(keepWeekly))
+		if req.KeepDaily > 0 {
+			fargs = append(fargs, "--keep-daily", strconv.Itoa(req.KeepDaily))
 		}
-		fcmd := stopGently(exec.CommandContext(ctx, p, fargs...))
+		if req.KeepWeekly > 0 {
+			fargs = append(fargs, "--keep-weekly", strconv.Itoa(req.KeepWeekly))
+		}
+		if req.KeepMonthly > 0 {
+			fargs = append(fargs, "--keep-monthly", strconv.Itoa(req.KeepMonthly))
+		}
+		fprog, fargs := lowPriority(p, fargs)
+		fcmd := stopGently(exec.CommandContext(ctx, fprog, fargs...))
 		fcmd.Env = env
 		fcmd.Stdout, fcmd.Stderr = logOut, logOut
 		if err := fcmd.Run(); err != nil {

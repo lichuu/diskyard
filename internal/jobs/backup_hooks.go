@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/store"
 )
 
 // A restic backup's commands before and after, and its LVM snapshot
@@ -63,6 +67,51 @@ func CheckRootFields(kind string, cur, next json.RawMessage, admin bool) error {
 	}
 	if !reflect.DeepEqual(normLVM(cl), normLVM(nl)) {
 		return &AdminOnlyError{Msg: "only an admin can set or change LVM snapshot sources: they are taken and mounted as root"}
+	}
+	return nil
+}
+
+// CheckOutsideSources refuses a change by someone who is not an admin that
+// has a backup read more than shares: folders outside the share folders, or
+// Diskyard's own settings, which hold its secrets. Nor may they point a
+// backup that reads such a source, or an LVM volume, at another repository,
+// where they could open it. cur is the stored spec (nil for a new job).
+func CheckOutsideSources(ctx context.Context, st *store.Store, kind string, cur, next json.RawMessage, admin bool) error {
+	if admin || kind != "backup.restic" {
+		return nil
+	}
+	cfg, err := st.GetConfig(ctx)
+	if err != nil {
+		return err
+	}
+	read := func(raw json.RawMessage) (s resticBackupSpec, outside []string) {
+		if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
+			return s, nil
+		}
+		for _, p := range s.Paths {
+			inside := false
+			for _, r := range cfg.ShareRoots {
+				inside = inside || domain.PathWithin(filepath.Clean(r), p)
+			}
+			if !inside {
+				outside = append(outside, p)
+			}
+		}
+		return s, outside
+	}
+	was, wasOutside := read(cur)
+	now, nowOutside := read(next)
+	for _, p := range nowOutside {
+		if !slices.Contains(wasOutside, p) {
+			return &AdminOnlyError{Msg: fmt.Sprintf("only an admin can back up %s: it is outside the share folders", p)}
+		}
+	}
+	if now.Settings && !was.Settings {
+		return &AdminOnlyError{Msg: "only an admin can back up Diskyard's settings: they hold its secrets"}
+	}
+	private := now.Settings || len(nowOutside) > 0 || len(now.LVMSnapshots) > 0
+	if private && was.Repo != "" && strings.TrimSpace(was.Repo) != strings.TrimSpace(now.Repo) {
+		return &AdminOnlyError{Msg: "only an admin can change the repository of a backup that reads more than shares"}
 	}
 	return nil
 }

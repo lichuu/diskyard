@@ -281,6 +281,9 @@ func (e *Engine) ValidateJob(j domain.Job) error {
 			return fmt.Errorf("invalid cron schedule %q: %w", j.Schedule, err)
 		}
 	}
+	if err := validateReport(j.Spec); err != nil {
+		return err
+	}
 	return d.Validate(j.Spec)
 }
 

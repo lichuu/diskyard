@@ -32,7 +32,7 @@ sudo -u _diskyard /usr/local/bin/diskyard status
 | File | What it sets | Apply a change with |
 | --- | --- | --- |
 | `/etc/diskyard/diskyard.env` | The console's listen address, HTTPS certificate and key, secure cookies and trusted proxies | `sudo systemctl restart diskyard-web` |
-| `/etc/diskyard/agent.json` | The folders shares and new pools may use (`shareRoots`, default `/srv` and `/mnt`) and the Samba and NFS files | `sudo systemctl restart diskyardd` |
+| `/etc/diskyard/agent.json` | The folders shares and new pools may use (`shareRoots`, default `/srv` and `/mnt`), folders outside them that backups may read (`backupRoots`), and the Samba and NFS files | `sudo systemctl restart diskyardd` |
 
 `agent.json` must stay owned by root and writable by root only. Creating a share outside `shareRoots` fails with an error that names this file. If a setting is wrong, the service doesn't start, and `journalctl -u diskyard-web` (or `-u diskyardd`) names the setting and the file. A `--listen`, `--tls-cert`, `--tls-key`, `--secure-cookies` or `--trusted-proxies` flag added to `ExecStart` in a drop-in overrides the file.
 

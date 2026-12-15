@@ -144,9 +144,9 @@ func (s *Store) UpsertShareDirect(ctx context.Context, sh domain.Share) (domain.
 			sh.ID = "sh_" + hex.EncodeToString(id[:])
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO shares(id, name, path, comment, smb_json, nfs_json, revision, updated_at)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-			sh.ID, sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), sh.Revision, sh.UpdatedAt,
+			`INSERT INTO shares(id, name, path, comment, smb_json, nfs_json, revision, updated_at, no_backup)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sh.ID, sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), sh.Revision, sh.UpdatedAt, sh.NoBackup,
 		); err != nil {
 			return domain.Share{}, err
 		}
@@ -156,8 +156,8 @@ func (s *Store) UpsertShareDirect(ctx context.Context, sh domain.Share) (domain.
 		sh.ID = existingID
 		sh.Name = existingName
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE shares SET path=?, comment=?, smb_json=?, nfs_json=?, revision=?, updated_at=? WHERE name=?`,
-			sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), sh.Revision, sh.UpdatedAt, sh.Name,
+			`UPDATE shares SET path=?, comment=?, smb_json=?, nfs_json=?, revision=?, updated_at=?, no_backup=? WHERE name=?`,
+			sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), sh.Revision, sh.UpdatedAt, sh.NoBackup, sh.Name,
 		); err != nil {
 			return domain.Share{}, err
 		}

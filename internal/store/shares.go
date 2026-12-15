@@ -263,8 +263,8 @@ func (s *Store) writeShare(ctx context.Context, tx *sql.Tx, sh *domain.Share, cr
 			return err
 		}
 		sh.ID = "sh_" + hex.EncodeToString(id[:])
-		result, err := tx.ExecContext(ctx, `INSERT INTO shares(id,name,path,comment,smb_json,nfs_json,revision,updated_at)
-    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING`, sh.ID, sh.Name, sh.Path, sh.Comment, string(smb), string(nfs), sh.Revision, sh.UpdatedAt)
+		result, err := tx.ExecContext(ctx, `INSERT INTO shares(id,name,path,comment,smb_json,nfs_json,revision,updated_at,no_backup)
+    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING`, sh.ID, sh.Name, sh.Path, sh.Comment, string(smb), string(nfs), sh.Revision, sh.UpdatedAt, sh.NoBackup)
 		if err != nil {
 			return err
 		}
@@ -275,8 +275,8 @@ func (s *Store) writeShare(ctx context.Context, tx *sql.Tx, sh *domain.Share, cr
 		}
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE shares SET name=?,path=?,comment=?,smb_json=?,nfs_json=?,revision=?,updated_at=? WHERE id=?`,
-		sh.Name, sh.Path, sh.Comment, string(smb), string(nfs), sh.Revision, sh.UpdatedAt, sh.ID)
+	_, err = tx.ExecContext(ctx, `UPDATE shares SET name=?,path=?,comment=?,smb_json=?,nfs_json=?,revision=?,updated_at=?,no_backup=? WHERE id=?`,
+		sh.Name, sh.Path, sh.Comment, string(smb), string(nfs), sh.Revision, sh.UpdatedAt, sh.NoBackup, sh.ID)
 	return err
 }
 

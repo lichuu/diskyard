@@ -45,7 +45,7 @@ while :; do sleep 0.05; done
 			return err
 		},
 		"restic": func(ctx context.Context) error {
-			_, err := NewLinux().RunResticBackup(ctx, "job", "/repo", domain.RepoCredentials{Password: "pw"}, []string{src}, 0, 0, io.Discard)
+			_, err := NewLinux().RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "job", Repo: "/repo", Creds: domain.RepoCredentials{Password: "pw"}, Paths: []string{src}}, io.Discard)
 			return err
 		},
 	}
@@ -111,7 +111,7 @@ exit 1
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewLinux().RunResticBackup(ctx, "job", "/repo", domain.RepoCredentials{Password: "pw"}, []string{t.TempDir()}, 0, 0, io.Discard)
+		_, err := NewLinux().RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "job", Repo: "/repo", Creds: domain.RepoCredentials{Password: "pw"}, Paths: []string{t.TempDir()}}, io.Discard)
 		done <- err
 	}()
 	deadline := time.Now().Add(5 * time.Second)

@@ -116,7 +116,7 @@ type Host interface {
 
 	// Phase 2: Backups & Side-by-Side Restore (restic)
 	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
-	RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error)
+	RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error)
 	ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error)
 	// ListBackupFiles lists one folder of a snapshot (restic ls), at most
 	// domain.MaxBackupFiles entries.

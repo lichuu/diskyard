@@ -127,6 +127,7 @@ nix build .#nixos-vm-test.driver -L
 | `policy.sambaMain` | `"/etc/samba/smb.conf"` | Inspected for include status (see limitations below). |
 | `policy.sambaInclude` | `"/etc/samba/diskyard.conf"` | Mutable file where `diskyardd` renders SMB shares. |
 | `policy.nfsExports` | `"/etc/exports.d/diskyard.exports"` | Mutable file where `diskyardd` renders NFS exports. |
+| `policy.backupRoots` | `[ "/var/lib/diskyard/settings-backup" ]` | Folders outside `shareRoots` that backup jobs may read. |
 | `policy.allowBackupHooks` | `false` | Keep `false` unless root backup hooks are explicitly required. |
 | `policy.allowLVMSnapshots` | `false` | Keep `false` unless LVM snapshots outside `shareRoots` are required. |
 

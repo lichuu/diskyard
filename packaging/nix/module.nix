@@ -15,6 +15,7 @@ let
     sambaMain = cfg.policy.sambaMain;
     sambaInclude = cfg.policy.sambaInclude;
     nfsExports = cfg.policy.nfsExports;
+    backupRoots = cfg.policy.backupRoots;
   }
   // lib.optionalAttrs cfg.policy.allowBackupHooks {
     allowBackupHooks = true;
@@ -176,6 +177,12 @@ in
         type = lib.types.str;
         default = "/etc/exports.d/diskyard.exports";
         description = "Mutable path where diskyardd writes rendered NFS exports.";
+      };
+
+      backupRoots = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ "/var/lib/diskyard/settings-backup" ];
+        description = "Folders outside shareRoots that backup jobs may read. Nothing is written or restored there.";
       };
 
       allowBackupHooks = lib.mkOption {

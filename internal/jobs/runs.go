@@ -162,6 +162,9 @@ func (e *Engine) start(ctx context.Context, jobID, trigger, note string, prepare
 		} else {
 			_, _ = fmt.Fprintf(logBuf, "[%s] Finished with status=%s: %s\n", time.Now().UTC().Format(time.RFC3339), status, summary)
 		}
+		if kind == j.Kind && !errors.Is(context.Cause(runCtx), errShutdown) {
+			e.sendReport(j, status, summary, time.Since(started), logBuf)
+		}
 		stopProgress()
 		_ = e.store.FinishJobRun(context.Background(), run.ID, status, summary, logBuf.String(), time.Since(started).Milliseconds())
 		_ = e.store.PruneJobRuns(context.Background(), j.ID, RunsKeptPerJob)

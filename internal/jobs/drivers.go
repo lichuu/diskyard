@@ -134,12 +134,19 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 // --- backup.restic: Scheduled Restic Backup + Forget/Prune ---
 
 type resticBackupSpec struct {
-	Repo       string   `json:"repo"`
-	SecretName string   `json:"secretName,omitempty"`
-	ShareID    string   `json:"shareId,omitempty"`
-	Paths      []string `json:"paths,omitempty"`
-	KeepDaily  int      `json:"keepDaily,omitempty"`
-	KeepWeekly int      `json:"keepWeekly,omitempty"`
+	Repo        string   `json:"repo"`
+	SecretName  string   `json:"secretName,omitempty"`
+	ShareID     string   `json:"shareId,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+	KeepDaily   int      `json:"keepDaily,omitempty"`
+	KeepWeekly  int      `json:"keepWeekly,omitempty"`
+	KeepMonthly int      `json:"keepMonthly,omitempty"`
+	// PruneEvery is how often the data of forgotten snapshots is removed:
+	// "" after every run, "week" at most once a week.
+	PruneEvery string   `json:"pruneEvery,omitempty"`
+	Exclude    []string `json:"exclude,omitempty"`
+	// Settings also backs up Diskyard's own database and master key.
+	Settings bool `json:"settings,omitempty"`
 	// Before and After are commands run as root before and after the
 	// backup; LVMSnapshots are thin LVM volumes backed up through a
 	// read-only snapshot (backup_hooks.go). Only an admin may set them.
@@ -161,8 +168,17 @@ func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
 		return err
 	}
 	hasShare, hasPaths := s.ShareID != "", len(s.Paths) > 0
-	if s.Repo == "" || hasShare && hasPaths || !hasShare && !hasPaths && len(s.LVMSnapshots) == 0 {
-		return errors.New("backup.restic requires a repo and a source: shareId or paths, and/or lvmSnapshots")
+	if s.Repo == "" || hasShare && hasPaths || !hasShare && !hasPaths && len(s.LVMSnapshots) == 0 && !s.Settings {
+		return errors.New("backup.restic requires a repo and a source: shareId or paths, and/or lvmSnapshots, settings")
+	}
+	if s.KeepDaily < 0 || s.KeepWeekly < 0 || s.KeepMonthly < 0 {
+		return errors.New("backup.restic cannot keep a negative number of backups")
+	}
+	if s.PruneEvery != "" && s.PruneEvery != "week" {
+		return errors.New("backup.restic pruneEvery must be empty or week")
+	}
+	if err := domain.ValidateBackupExcludes(s.Exclude); err != nil {
+		return fmt.Errorf("backup.restic: %w", err)
 	}
 	for _, p := range s.Paths {
 		if err := domain.ValidateAbsPath(p); err != nil {
@@ -176,6 +192,25 @@ func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
 		return fmt.Errorf("backup.restic: %w", err)
 	}
 	return validateRepoSecretName("backup.restic", s.SecretName)
+}
+
+// prunedKeyPrefix keeps when a job last removed the data of forgotten
+// snapshots.
+const prunedKeyPrefix = "restic-pruned:"
+
+// pruneDue reports whether this run removes the data of forgotten snapshots.
+// Half a day of slack keeps a weekly cleanup on its weekday when one run
+// starts a little earlier than the last.
+func (s resticBackupSpec) pruneDue(ctx context.Context, st *store.Store, jobID string, now time.Time) bool {
+	if s.PruneEvery == "" || st == nil {
+		return true
+	}
+	raw, err := st.GetMetaFlag(ctx, prunedKeyPrefix+jobID)
+	if err != nil {
+		return true
+	}
+	last, err := time.Parse(time.RFC3339, raw)
+	return err != nil || last.After(now) || now.Sub(last) >= 7*24*time.Hour-12*time.Hour
 }
 
 // validateRepoSecretName limits the secret a repository job may load to the
@@ -224,9 +259,26 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			return "", err
 		}
 		paths := append(append([]string(nil), s.Paths...), snapDirs...)
-		sum, err := d.host.RunResticBackup(ctx, jobID, s.Repo, RepoCredentials(ctx, d.store, "restic", s.Repo, pw), paths, s.KeepDaily, s.KeepWeekly, logOut)
+		if s.Settings {
+			dir, err := d.store.SnapshotSettings(ctx)
+			if err != nil {
+				return "", fmt.Errorf("couldn't copy Diskyard's settings: %w. Nothing was backed up", err)
+			}
+			paths = append(paths, dir)
+		}
+		prune := s.pruneDue(ctx, d.store, jobID, time.Now())
+		sum, err := d.host.RunResticBackup(ctx, domain.ResticBackupRequest{
+			JobID: jobID, Repo: s.Repo, Creds: RepoCredentials(ctx, d.store, "restic", s.Repo, pw),
+			Paths: paths, Exclude: s.Exclude,
+			KeepDaily: s.KeepDaily, KeepWeekly: s.KeepWeekly, KeepMonthly: s.KeepMonthly, SkipPrune: !prune,
+		}, logOut)
 		if err != nil {
 			return "", err
+		}
+		if prune && s.PruneEvery != "" {
+			if err := d.store.SetMetaFlag(ctx, prunedKeyPrefix+jobID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+				_, _ = fmt.Fprintf(logOut, "Could not record the cleanup: %v\n", err)
+			}
 		}
 		guard.succeeded(ctx, logOut)
 		return sum, nil

@@ -41,6 +41,9 @@ type Share struct {
 	NFS       NFSConfig `json:"nfs"`
 	Revision  int64     `json:"revision,omitempty"`
 	UpdatedAt string    `json:"updatedAt,omitempty"`
+	// NoBackup marks a share that needs no backup: it is never reported as
+	// not backed up.
+	NoBackup bool `json:"noBackup,omitempty"`
 }
 
 // SMBConfig configures the Samba export for a share.

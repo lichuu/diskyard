@@ -51,7 +51,7 @@ func TestAgentRunsBackupHooksAndLVMSnapshotsOnlyWhenItsPolicyAllows(t *testing.T
 	}
 	// A backup may not read the default snapshot folder, outside shareRoots.
 	dir := domain.LVMSnapshotMountDir("j1", srcs[0])
-	if _, err := cli.RunResticBackup(ctx, "j1", "/srv/repo", domain.RepoCredentials{}, []string{dir}, 0, 0, nil); err == nil {
+	if _, err := cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "j1", Repo: "/srv/repo", Paths: []string{dir}}, nil); err == nil {
 		t.Fatal("a backup of a folder outside shareRoots that the agent did not mount must be refused")
 	}
 
@@ -66,13 +66,13 @@ func TestAgentRunsBackupHooksAndLVMSnapshotsOnlyWhenItsPolicyAllows(t *testing.T
 	if err != nil || len(dirs) != 1 || dirs[0] != dir {
 		t.Fatalf("mount: %v %v", dirs, err)
 	}
-	if _, err := cli.RunResticBackup(ctx, "j1", "/srv/repo", domain.RepoCredentials{}, []string{"/srv/media", dir}, 0, 0, nil); err != nil {
+	if _, err := cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "j1", Repo: "/srv/repo", Paths: []string{"/srv/media", dir}}, nil); err != nil {
 		t.Fatalf("the backup may read the snapshot the agent mounted: %v", err)
 	}
 	if err := cli.ReleaseLVMSnapshots(ctx, "j1", srcs, nil); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	if _, err := cli.RunResticBackup(ctx, "j1", "/srv/repo", domain.RepoCredentials{}, []string{dir}, 0, 0, nil); err == nil {
+	if _, err := cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "j1", Repo: "/srv/repo", Paths: []string{dir}}, nil); err == nil {
 		t.Fatal("a released snapshot folder must no longer be readable")
 	}
 

@@ -1309,6 +1309,7 @@ func (s *Server) registerJobOps(api huma.API) {
 			Secret   string          `json:"secret,omitempty"`
 			// Storage credentials of the job's repository (S3 keys, ...).
 			RepoCredentials map[string]string `json:"repoCredentials,omitempty"`
+			ReportToken     string            `json:"reportToken,omitempty" doc:"Token sent with the job's report"`
 		}
 	}) (*struct{ Body domain.Job }, error) {
 		p, err := requireScope(ctx, "jobs:run")
@@ -1332,6 +1333,9 @@ func (s *Server) registerJobOps(api huma.API) {
 		if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, p.Can("admin")); err != nil {
 			return nil, huma.Error403Forbidden(err.Error())
 		}
+		if err := jobs.CheckOutsideSources(ctx, s.Store, j.Kind, nil, j.Spec, p.Can("admin")); err != nil {
+			return nil, jobErr(err)
+		}
 		if err := jobs.CheckKindScope(j.Kind, p.Can); err != nil {
 			return nil, jobErr(err)
 		}
@@ -1342,6 +1346,9 @@ func (s *Server) registerJobOps(api huma.API) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if j.Spec, err = jobs.SaveJobSecrets(ctx, s.Store, j, in.Body.Secret, in.Body.RepoCredentials, nil); err != nil {
+			return nil, jobErr(err)
+		}
+		if j.Spec, err = jobs.SaveNewReportToken(ctx, s.Store, j.ID, j.Spec, in.Body.ReportToken); err != nil {
 			return nil, jobErr(err)
 		}
 		if err := s.Store.UpsertJob(ctx, j); err != nil {

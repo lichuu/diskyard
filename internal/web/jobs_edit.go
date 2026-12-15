@@ -27,6 +27,7 @@ type jobUpdateBody struct {
 	ClearSecret          bool              `json:"clearSecret,omitempty"`
 	RepoCredentials      map[string]string `json:"repoCredentials,omitempty" doc:"Storage credentials of the job's repository by variable name; an empty value keeps the stored one"`
 	ClearRepoCredentials []string          `json:"clearRepoCredentials,omitempty"`
+	ReportToken          string            `json:"reportToken,omitempty" doc:"New token sent with the job's report; empty keeps the stored one while the report address stays the same"`
 }
 
 func jobErr(err error) error {
@@ -102,7 +103,8 @@ func (s *Server) registerJobEditOps(api huma.API) {
 			Name: b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: enabled, Spec: b.Spec,
 			Secret: b.Secret, ClearSecret: b.ClearSecret,
 			RepoCredentials: b.RepoCredentials, ClearRepoCredentials: b.ClearRepoCredentials,
-			Admin: p.Can("admin"), Actor: p.Actor,
+			ReportToken: b.ReportToken,
+			Admin:       p.Can("admin"), Actor: p.Actor,
 		})
 		if err != nil {
 			s.audit(ctx, p, "job.update", in.ID, "error", err.Error())

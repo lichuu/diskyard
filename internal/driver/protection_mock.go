@@ -251,7 +251,11 @@ func (m *MockHost) SetSourceState(path string, st domain.SourceState) {
 	ex.sources[path] = st
 }
 
-func (m *MockHost) RunResticBackup(_ context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, _ int, logOut io.Writer) (string, error) {
+func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error) {
+	jobID, repo, creds, paths, keepDaily := req.JobID, req.Repo, req.Creds, req.Paths, req.KeepDaily
+	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
+		return "", err
+	}
 	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
 		return "", err
 	}

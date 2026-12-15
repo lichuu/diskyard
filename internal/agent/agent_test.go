@@ -132,7 +132,7 @@ func TestAgentEnforcesRootOwnedPolicyOverCallerParams(t *testing.T) {
 	}, domain.RepoCredentials{Password: "pw"}, nil); err == nil {
 		t.Fatal("expected RestoreBackup outside policy roots to be rejected")
 	}
-	if _, err := cli.RunResticBackup(ctx, "j1", "/srv/backups/repo", domain.RepoCredentials{Password: "pw"}, []string{"/etc/shadow"}, 1, 0, nil); err == nil {
+	if _, err := cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "j1", Repo: "/srv/backups/repo", Creds: domain.RepoCredentials{Password: "pw"}, Paths: []string{"/etc/shadow"}, KeepDaily: 1}, nil); err == nil {
 		t.Fatal("expected RunResticBackup on /etc/shadow to be rejected")
 	}
 

@@ -1,0 +1,73 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func (s *Store) migrateShareNoBackup(ctx context.Context) error {
+	has, err := s.hasColumn(ctx, "shares", "no_backup")
+	if err != nil {
+		return err
+	}
+	if !has {
+		sqlBytes, err := migrationsFS.ReadFile("migrations/013_share_no_backup.sql")
+		if err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+			return fmt.Errorf("apply 013_share_no_backup.sql: %w", err)
+		}
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(13, ?)`, nowUTC())
+	return err
+}
+
+// SettingsBackupDir is where SnapshotSettings writes, or "" for a store that
+// is not on disk.
+func (s *Store) SettingsBackupDir() string {
+	if s.dbPath == "" || s.dbPath == ":memory:" {
+		return ""
+	}
+	p, err := filepath.Abs(filepath.Dir(s.dbPath))
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(p, "settings-backup")
+}
+
+// SnapshotSettings writes a consistent copy of Diskyard's database, and the
+// key that opens the secrets in it, into a folder only Diskyard can read,
+// and returns the folder. Together they restore this Diskyard elsewhere.
+func (s *Store) SnapshotSettings(ctx context.Context) (string, error) {
+	dir := s.SettingsBackupDir()
+	if dir == "" {
+		return "", errors.New("Diskyard's settings are not kept on disk")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(dir, "diskyard.db.new")
+	if err := s.BackupTo(ctx, tmp); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "diskyard.db")); err != nil {
+		return "", err
+	}
+	if s.keyPath != "" {
+		key, err := os.ReadFile(s.keyPath)
+		if err != nil {
+			return "", fmt.Errorf("read master key: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "master.key"), key, 0o600); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}

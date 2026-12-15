@@ -20,7 +20,7 @@ import (
 // them (see domain/backup_hooks.go for the order and the rules).
 
 func init() {
-	for _, t := range []string{"lvchange", "lvremove"} {
+	for _, t := range []string{"lvchange", "lvremove", "nice", "ionice"} {
 		allowedTools[t] = true
 	}
 }

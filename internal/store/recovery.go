@@ -553,9 +553,9 @@ func (s *Store) ImportConfigBundle(ctx context.Context, host ShareHost, bundle C
 		sh.Revision = rev
 		sh.UpdatedAt = now
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO shares(id, name, path, comment, smb_json, nfs_json, revision, updated_at)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-			sh.ID, sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), sh.Revision, sh.UpdatedAt,
+			`INSERT INTO shares(id, name, path, comment, smb_json, nfs_json, revision, updated_at, no_backup)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sh.ID, sh.Name, sh.Path, sh.Comment, string(smbRaw), string(nfsRaw), sh.Revision, sh.UpdatedAt, sh.NoBackup,
 		); err != nil {
 			return ImportBundleSummary{}, fmt.Errorf("import share %q: %w", sh.Name, err)
 		}

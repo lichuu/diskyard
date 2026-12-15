@@ -161,7 +161,7 @@ type blockingBackup struct {
 	started chan struct{}
 }
 
-func (h *blockingBackup) RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+func (h *blockingBackup) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error) {
 	close(h.started)
 	<-ctx.Done()
 	return "", ctx.Err()

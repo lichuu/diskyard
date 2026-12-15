@@ -34,6 +34,8 @@ type Store struct {
 	db       *sql.DB
 	box      *SecretBox
 	mountOps sync.Map // mount IDs being reconciled or removed
+	dbPath   string
+	keyPath  string
 }
 
 // Open opens (or creates) the SQLite DB at dbPath in WAL mode and runs migrations.
@@ -74,7 +76,7 @@ func Open(dbPath, masterKeyPath string) (*Store, error) {
 		}
 	}
 
-	s := &Store{db: db, box: box}
+	s := &Store{db: db, box: box, dbPath: dbPath, keyPath: masterKeyPath}
 	if err := s.migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -179,6 +181,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.migrateDiskCounters(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateShareNoBackup(ctx); err != nil {
 		return err
 	}
 	if err := s.ensureAlertSchema(ctx); err != nil {
@@ -322,7 +327,7 @@ func listShares(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }) ([]domain.Share, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at FROM shares ORDER BY lower(name)`)
+		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at, no_backup FROM shares ORDER BY lower(name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +345,7 @@ func listShares(ctx context.Context, db interface {
 
 func (s *Store) GetShare(ctx context.Context, name string) (domain.Share, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at FROM shares WHERE name = ?`, name)
+		`SELECT id, name, path, comment, smb_json, nfs_json, revision, updated_at, no_backup FROM shares WHERE name = ?`, name)
 	sh, err := scanShare(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Share{}, ErrNotFound
@@ -362,7 +367,7 @@ type scanner interface{ Scan(dest ...any) error }
 func scanShare(sc scanner) (domain.Share, error) {
 	var sh domain.Share
 	var smbRaw, nfsRaw string
-	if err := sc.Scan(&sh.ID, &sh.Name, &sh.Path, &sh.Comment, &smbRaw, &nfsRaw, &sh.Revision, &sh.UpdatedAt); err != nil {
+	if err := sc.Scan(&sh.ID, &sh.Name, &sh.Path, &sh.Comment, &smbRaw, &nfsRaw, &sh.Revision, &sh.UpdatedAt, &sh.NoBackup); err != nil {
 		return domain.Share{}, err
 	}
 	if err := json.Unmarshal([]byte(smbRaw), &sh.SMB); err != nil {

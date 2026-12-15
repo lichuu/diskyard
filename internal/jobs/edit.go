@@ -40,6 +40,8 @@ type JobChange struct {
 	// (S3 keys, ...); a key left empty keeps the stored value.
 	RepoCredentials      map[string]string
 	ClearRepoCredentials []string
+	// ReportToken is sent with the job's report; empty keeps the stored one.
+	ReportToken string
 	// Admin is set when an admin makes the change: only an admin may set
 	// or change what a run does as root (CheckRootFields).
 	Admin bool
@@ -176,17 +178,22 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 	if err := CheckRootFields(cur.Kind, cur.Spec, next.Spec, ch.Admin); err != nil {
 		return domain.Job{}, err
 	}
+	if err := CheckOutsideSources(ctx, e.store, cur.Kind, cur.Spec, next.Spec, ch.Admin); err != nil {
+		return domain.Job{}, err
+	}
 	if err := e.ValidateJob(next); err != nil {
 		return domain.Job{}, &InvalidJobError{Msg: err.Error()}
 	}
-	runChange := canonicalJSON(cur.Spec) != canonicalJSON(next.Spec) || ch.Secret != "" || ch.ClearSecret ||
+	runChange := canonicalJSON(cur.Spec) != canonicalJSON(next.Spec) || ch.Secret != "" || ch.ClearSecret || ch.ReportToken != "" ||
 		len(ch.RepoCredentials) > 0 || len(ch.ClearRepoCredentials) > 0
 	save := func() error {
 		spec, err := SaveJobSecrets(ctx, e.store, next, ch.Secret, ch.RepoCredentials, ch.ClearRepoCredentials)
 		if err != nil {
 			return err
 		}
-		next.Spec = spec
+		if next.Spec, err = saveReportToken(ctx, e.store, id, cur.Spec, spec, ch.ReportToken); err != nil {
+			return err
+		}
 		if err := e.store.UpsertJob(ctx, next); err != nil {
 			return &InvalidJobError{Msg: err.Error()}
 		}
@@ -273,4 +280,10 @@ func RemoteUsers(ctx context.Context, st *store.Store, name string) ([]string, e
 	}
 	sort.Strings(users)
 	return users, nil
+}
+
+// SaveNewReportToken stores a new job's report token; it returns the spec to
+// save.
+func SaveNewReportToken(ctx context.Context, st *store.Store, jobID string, spec json.RawMessage, token string) (json.RawMessage, error) {
+	return saveReportToken(ctx, st, jobID, nil, spec, token)
 }

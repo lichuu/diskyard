@@ -40,6 +40,9 @@ type Policy struct {
 	// it up, which reaches files outside shareRoots. Off unless root turns
 	// it on here.
 	AllowLVMSnapshots bool `json:"allowLVMSnapshots,omitempty"`
+	// BackupRoots are folders outside shareRoots that backup jobs may read,
+	// such as /etc. Nothing is ever written or restored there.
+	BackupRoots []string `json:"backupRoots,omitempty"`
 }
 
 // DefaultPolicyPath is where the packaged diskyardd.service reads its policy.
@@ -166,16 +169,42 @@ func (s *Server) checkPathInsidePolicy(path string) error {
 	if resolved, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
 		clean = filepath.Join(resolved, filepath.Base(clean))
 	}
-	for _, r := range s.activePolicy().ShareRoots {
+	if insideRoots(s.activePolicy().ShareRoots, clean) {
+		return nil
+	}
+	return s.outsideRoots("path", path)
+}
+
+// insideRoots reports whether path, its folder already resolved, is one of
+// roots or inside one.
+func insideRoots(roots []string, path string) bool {
+	for _, r := range roots {
 		rc := filepath.Clean(r)
 		if resolved, err := filepath.EvalSymlinks(rc); err == nil {
 			rc = resolved
 		}
-		if clean == rc || strings.HasPrefix(clean, rc+"/") {
-			return nil
+		if path == rc || strings.HasPrefix(path, strings.TrimSuffix(rc, "/")+"/") {
+			return true
 		}
 	}
-	return s.outsideRoots("path", path)
+	return false
+}
+
+// checkBackupSource wants a folder a backup reads to be inside the share
+// roots or backupRoots.
+func (s *Server) checkBackupSource(path string) error {
+	err := s.checkPathInsidePolicy(path)
+	if err == nil || domain.ValidateAbsPath(path) != nil {
+		return err
+	}
+	clean := filepath.Clean(path)
+	if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil {
+		clean = resolved
+	}
+	if insideRoots(s.backupPolicy().BackupRoots, clean) {
+		return nil
+	}
+	return fmt.Errorf("%w; root can let backups read it with \"backupRoots\" there", err)
 }
 
 func (s *Server) checkMountInsidePolicy(mountpoint string) error {

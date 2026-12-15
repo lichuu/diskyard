@@ -53,13 +53,9 @@ type namesReq struct {
 type nameOnlyReq struct {
 	Name string `json:"name"`
 }
-type resticBackupReq struct {
-	JobID      string                 `json:"jobId,omitempty"`
-	Repo       string                 `json:"repo"`
-	Creds      domain.RepoCredentials `json:"creds"`
-	Paths      []string               `json:"paths"`
-	KeepDaily  int                    `json:"keepDaily"`
-	KeepWeekly int                    `json:"keepWeekly"`
+type resticRepoReq struct {
+	Repo  string                 `json:"repo"`
+	Creds domain.RepoCredentials `json:"creds"`
 }
 type resticRestoreReq struct {
 	Req   domain.BackupRestoreRequest `json:"req"`
@@ -185,7 +181,7 @@ func (s *Server) handleInspectSource(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
-	if err := s.checkPathInsidePolicy(req.Path); err != nil {
+	if err := s.checkBackupSource(req.Path); err != nil {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
@@ -194,7 +190,7 @@ func (s *Server) handleInspectSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
-	var req resticBackupReq
+	var req domain.ResticBackupRequest
 	if !decodeReq(w, r, &req) {
 		return
 	}
@@ -202,19 +198,19 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 		if s.isSnapshotMount(p) {
 			continue
 		}
-		if err := s.checkPathInsidePolicy(p); err != nil {
+		if err := s.checkBackupSource(p); err != nil {
 			writeRPCErr(w, http.StatusForbidden, err)
 			return
 		}
 	}
 	s.streamRun(w, r, "restic repository "+req.Repo, func(logOut io.Writer) (any, error) {
-		sum, err := s.Host.RunResticBackup(r.Context(), req.JobID, req.Repo, req.Creds, req.Paths, req.KeepDaily, req.KeepWeekly, logOut)
+		sum, err := s.Host.RunResticBackup(r.Context(), req, logOut)
 		return runSummaryResp{Summary: sum}, err
 	})
 }
 
 func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Request) {
-	var req resticBackupReq
+	var req resticRepoReq
 	if !decodeReq(w, r, &req) {
 		return
 	}
@@ -369,9 +365,9 @@ func (c *Client) RunCloudMirror(ctx context.Context, req domain.CloudMirrorReque
 	return out.Summary, nil
 }
 
-func (c *Client) RunResticBackup(ctx context.Context, jobID, repo string, creds domain.RepoCredentials, paths []string, keepDaily, keepWeekly int, logOut io.Writer) (string, error) {
+func (c *Client) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.callStream(ctx, "/rpc/backup/run", resticBackupReq{JobID: jobID, Repo: repo, Creds: creds, Paths: paths, KeepDaily: keepDaily, KeepWeekly: keepWeekly}, &out, logOut); err != nil {
+	if err := c.callStream(ctx, "/rpc/backup/run", req, &out, logOut); err != nil {
 		return "", err
 	}
 	return out.Summary, nil
@@ -379,7 +375,7 @@ func (c *Client) RunResticBackup(ctx context.Context, jobID, repo string, creds 
 
 func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
 	var out []domain.BackupSnapshot
-	return out, c.call(ctx, "/rpc/backup/snapshots", resticBackupReq{Repo: repo, Creds: creds}, &out)
+	return out, c.call(ctx, "/rpc/backup/snapshots", resticRepoReq{Repo: repo, Creds: creds}, &out)
 }
 
 func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
