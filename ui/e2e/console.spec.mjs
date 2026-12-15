@@ -245,7 +245,7 @@ for (const width of [375, 1440]) {
       /No backup yet, snapshot yesterday.*media.*Needs a look/,
       /Protected.*archive.*Protected/,
     ]);
-    await expect(protection.getByRole('link', { name: 'Save one' })).toHaveAttribute('href', '#/system/config');
+    await expect(protection.getByRole('link', { name: 'Back up now' })).toHaveAttribute('href', '#/system/config');
 
     const space = page.getByRole('region', { name: 'Space' });
     await expect(space.getByRole('meter').first()).toBeVisible();

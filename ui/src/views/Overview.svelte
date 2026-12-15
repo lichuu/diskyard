@@ -463,7 +463,7 @@
         </ul>
       {/if}
       {#if readiness && !readiness.hasConfigBackup}
-        <p class="muted small flat">No copy of the settings has been saved. <a href="#/system/config">Save one</a></p>
+        <p class="muted small flat">You have not backed up your settings. <a href="#/system/config">Back up now</a></p>
       {/if}
     </section>
 
