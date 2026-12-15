@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/jobs"
 	"diskyard/internal/store"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -37,7 +38,10 @@ type ShareRecoveryReadiness struct {
 	LastBackupStatus    string `json:"lastBackupStatus,omitempty"`
 	LastVerifiedAt      string `json:"lastVerifiedAt,omitempty"`
 	LastVerifiedSummary string `json:"lastVerifiedSummary,omitempty"`
-	Status              string `json:"status"` // protected | warning | at_risk
+	Status              string `json:"status"` // protected | warning | at_risk | not_needed
+	// BackedUp is true while a current backup covers the share, whether or
+	// not the repository has been checked.
+	BackedUp bool `json:"backedUp"`
 }
 
 type configExportOut struct {
@@ -465,6 +469,9 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 		if err != nil {
 			return RecoveryReadiness{}, err
 		}
+		if sh.NoBackup && !item.BackedUp {
+			status = "not_needed"
+		}
 		if status == "" {
 			if item.SnapshotCount > 0 {
 				status = "warning"
@@ -498,6 +505,33 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 	}, nil
 }
 
+// firstBackupFinish is when the first successful run of a backup job, as it
+// is configured now, finished: a check of the repository from then on has
+// seen this job's data, and stays good for its own schedule however often
+// the backup runs in between. latest is the newest run's finish. Where older
+// runs were dropped from the history the answer is the job's last change.
+func (s *Server) firstBackupFinish(ctx context.Context, j domain.Job, latest time.Time) time.Time {
+	runs, err := s.Store.ListJobRuns(ctx, j.ID, jobs.RunsKeptPerJob)
+	updated, ok := parseRunTime(j.UpdatedAt)
+	if err != nil || !ok {
+		return latest
+	}
+	if len(runs) >= jobs.RunsKeptPerJob {
+		if t, ok := parseRunTime(runs[len(runs)-1].StartedAt); ok && t.After(updated) {
+			return updated
+		}
+	}
+	first := latest
+	for _, r := range runs {
+		started, ok1 := parseRunTime(r.StartedAt)
+		fin, ok2 := parseRunTime(r.FinishedAt)
+		if r.Status == "ok" && ok1 && ok2 && !started.Before(updated) && fin.Before(first) {
+			first = fin
+		}
+	}
+	return first
+}
+
 // shareBackupReadiness fills item's backup and verification fields and
 // returns protected, warning or at_risk, or "" when no backup job covers the
 // share at all.
@@ -506,8 +540,9 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 // coverage. backup.watch and backup.verify jobs name a repository, not the
 // data in it, so they count only for a repository a covering backup writes
 // to: an unrelated external repository never vouches for this share. A share
-// is protected when one covering backup is current and succeeded, and a
-// verification of that same repository started after the backup finished.
+// is protected when one covering backup is current and succeeded, and the
+// same repository passed a verification that is current for its own schedule
+// and started after that backup first succeeded.
 func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, resticJobs, watchJobs, verifyJobs []parsedBackupJob, now time.Time, item *ShareRecoveryReadiness) (string, error) {
 	type coveringBackup struct {
 		job      domain.Job
@@ -516,7 +551,6 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		evidence runEvidence
 	}
 	var backups []coveringBackup
-	latestRepoFinish := make(map[string]time.Time)
 	for _, rj := range resticJobs {
 		if !resticJobMatchesShare(rj, sh) {
 			continue
@@ -539,11 +573,7 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		if missingShareUpdated && ev.status == "ok" {
 			ev.status = "stale"
 		}
-		if rj.repo != "" && ev.run != nil && ev.run.Status == "ok" {
-			if fin, ok := parseRunTime(ev.run.FinishedAt); ok && fin.After(latestRepoFinish[rj.repo]) {
-				latestRepoFinish[rj.repo] = fin
-			}
-		}
+		item.BackedUp = item.BackedUp || ev.status == "ok"
 		backups = append(backups, coveringBackup{job: rj.job, repo: rj.repo, shareID: rj.shareID, evidence: ev})
 	}
 	if len(backups) == 0 {
@@ -580,12 +610,9 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 		hasBackupFinish := false
 		if b.run != nil && b.run.FinishedAt != "" {
 			if fin, ok := parseRunTime(b.run.FinishedAt); ok {
-				verifyNotBefore = fin
+				verifyNotBefore = s.firstBackupFinish(ctx, cb.job, fin)
 				hasBackupFinish = true
 			}
-		}
-		if latest, ok := latestRepoFinish[repo]; ok && latest.After(verifyNotBefore) {
-			verifyNotBefore = latest
 		}
 		if updated, ok := parseRunTime(cb.job.UpdatedAt); ok && updated.After(verifyNotBefore) {
 			verifyNotBefore = updated

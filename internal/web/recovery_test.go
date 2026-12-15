@@ -496,7 +496,26 @@ func TestRecoveryReadinessRequiresCorrelatedFreshEvidence(t *testing.T) {
 
 	media := createShare("media")
 	other := createShare("backups")
-	createShare("documents")
+	docs := createShare("documents")
+
+	if got := shareStatus("documents"); got.Status != "at_risk" || got.BackedUp {
+		t.Fatalf("a share without a backup is at risk, got %+v", got)
+	}
+	docs.NoBackup = true
+	if rec := doJSON(h, "PUT", "/api/v1/shares/documents", docs, adminCookie, ""); rec.Code != http.StatusOK {
+		t.Fatalf("mark share: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := shareStatus("documents"); got.Status != "not_needed" {
+		t.Fatalf("a share marked as needing no backup, got %+v", got)
+	}
+	docs, err := st.GetShare(ctx, "documents")
+	if err != nil || !docs.NoBackup {
+		t.Fatalf("the mark was not kept: %+v %v", docs, err)
+	}
+	docs.NoBackup = false
+	if rec := doJSON(h, "PUT", "/api/v1/shares/documents", docs, adminCookie, ""); rec.Code != http.StatusOK {
+		t.Fatalf("unmark share: %d %s", rec.Code, rec.Body.String())
+	}
 
 	// Unrelated evidence: an external repository that is watched and verified,
 	// and a backup of another share with its own verification. None of it
@@ -553,8 +572,8 @@ func TestRecoveryReadinessRequiresCorrelatedFreshEvidence(t *testing.T) {
 	if err := st.FinishJobRun(ctx, "run-live", "ok", "backed up media", "", 10); err != nil {
 		t.Fatal(err)
 	}
-	if got := shareStatus("media"); got.Status != "warning" || got.LastBackupStatus != "ok" {
-		t.Fatalf("a verification cannot cover a backup finished later: %+v", got)
+	if got := shareStatus("media"); got.Status != "protected" || got.LastBackupStatus != "ok" {
+		t.Fatalf("a verification stays good for its own schedule while backups go on: %+v", got)
 	}
 	run("j-verify-media", "backup.verify", "ok", "verified latest backup")
 	if got := shareStatus("media"); got.Status != "protected" {
@@ -774,8 +793,8 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 	insertRun("j-b-ord", "backup.restic", "ok", "backup 2 after verify",
 		wholeSec.Add(500*time.Millisecond).Format(time.RFC3339Nano),
 		wholeSec.Add(600*time.Millisecond).Format(time.RFC3339Nano))
-	if got := shareStatus("ordering"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
-		t.Fatalf("newer sub-second backup after whole-second backup must invalidate prior verify, got %+v", got)
+	if got := shareStatus("ordering"); got.Status != "protected" {
+		t.Fatalf("a verify after the first backup should cover later ones, got %+v", got)
 	}
 	// A failed sub-second run after a whole-second ok run must report at_risk.
 	insertRun("j-b-ord", "backup.restic", "failed", "backup 3 failed",
@@ -800,8 +819,8 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 	insertRun("j-b-multi-2", "backup.restic", "ok", "multi 2 after verify",
 		base.Add(50*time.Second).Format(time.RFC3339Nano),
 		base.Add(60*time.Second).Format(time.RFC3339Nano))
-	if got := shareStatus("multi"); got.Status != "warning" || !strings.HasPrefix(got.LastVerifiedSummary, "stale:") {
-		t.Fatalf("second covering backup to same repo after verify must invalidate protection, got %+v", got)
+	if got := shareStatus("multi"); got.Status != "protected" {
+		t.Fatalf("one covering backup verified after its first run should protect, got %+v", got)
 	}
 	insertRun("j-v-multi", "backup.verify", "ok", "verified multi 2",
 		base.Add(70*time.Second).Format(time.RFC3339Nano),
