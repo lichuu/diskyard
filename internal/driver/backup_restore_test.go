@@ -367,3 +367,23 @@ while :; do sleep 0.05; done
 		t.Fatal("restic was killed, not interrupted")
 	}
 }
+
+// A line too long to read ends the listing with an error: restic, still
+// writing the rest of it, is stopped instead of waited for.
+func TestListingWithAnUnreadableLineEnds(t *testing.T) {
+	fakeTools(t, map[string]string{"restic": `exec head -c 8000000 /dev/zero
+`})
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "a1b2c3d4", "/srv")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "token too long") {
+			t.Fatalf("want the read error, got %v", err)
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("the listing did not end")
+	}
+}

@@ -286,14 +286,22 @@ func (r *resticRepo) ls(ctx context.Context, args []string, visit func(snapshotE
 		}
 	}
 	scanErr := sc.Err()
+	if scanErr != nil {
+		// Nothing reads the rest: without a stop restic would wait forever
+		// to write it.
+		cancel()
+	}
 	waitErr := cmd.Wait()
 	if stopped {
 		return nil
 	}
+	if scanErr != nil {
+		return fmt.Errorf("restic ls: %w", scanErr)
+	}
 	if waitErr != nil {
 		return fmt.Errorf("restic ls: %w: %s", waitErr, r.sess.mask(stderr.String()))
 	}
-	return scanErr
+	return nil
 }
 
 func (r *resticRepo) Restore(ctx context.Context, snapshot, p, target string, verify bool, logOut io.Writer) error {
