@@ -84,18 +84,20 @@ func TestRealBtrfsBalance(t *testing.T) {
 	ctx := context.Background()
 	h := NewLinux()
 
-	// Data first: 8 MiB files until no chunk can be allocated. Then small
-	// files, stored inline in metadata, until metadata is full too.
+	// Data first: 8 MiB files until no chunk can be allocated. Nine in ten
+	// then go: the data chunks are about a tenth full and stay allocated.
+	// This comes before the small files, because the kernel reserves data
+	// space for every write, also for one that ends up inline.
 	big := fillUntilFull(t, filepath.Join(mp, "big"), 8<<20, 10000)
-	small := fillUntilFull(t, filepath.Join(mp, "small"), 1500, 2_000_000)
-	t.Logf("wrote %d files of 8 MiB and %d of 1500 bytes", big, small)
-	// Nine big files in ten go: the data chunks are about a tenth full and
-	// stay allocated.
 	for i := 0; i < big; i++ {
 		if i%10 != 0 {
 			_ = os.Remove(filepath.Join(mp, "big", fmt.Sprintf("f%07d", i)))
 		}
 	}
+	balSh(t, "btrfs filesystem sync "+mp)
+	// Then small files, stored inline in metadata, until metadata is full too.
+	small := fillUntilFull(t, filepath.Join(mp, "small"), 1500, 2_000_000)
+	t.Logf("wrote %d files of 8 MiB and %d of 1500 bytes", big, small)
 	// Some small files go, so the balance has metadata to work with: from
 	// full to between 90% and 95%, the band the alert raises in.
 	a := allocationOf(t, h, name, mp)
