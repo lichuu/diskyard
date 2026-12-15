@@ -822,3 +822,23 @@ func TestBackupWatchChecksDeclaredFolders(t *testing.T) {
 		}
 	})
 }
+
+// A repository that never answers fails the watch, so it can raise an alert.
+func TestBackupWatchGivesUpOnASilentRepository(t *testing.T) {
+	d := &backupWatchDriver{
+		timeout: 20 * time.Millisecond,
+		runCmd: func(ctx context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	spec := json.RawMessage(`{"tool":"borg","repo":"/srv/borg"}`)
+	if _, err := d.Run(context.Background(), "j", spec, io.Discard); err == nil || !strings.Contains(err.Error(), "did not answer within") {
+		t.Fatalf("want a timeout error, got %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := d.Run(ctx, "j", spec, io.Discard); err == nil || strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("a cancelled run is not a silent repository: %v", err)
+	}
+}
