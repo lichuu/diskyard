@@ -18,7 +18,7 @@
  * Columns: set --row-cols on the <ul> (grid-template-columns for .row-line).
  */
 .rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
-.row { border-bottom: 1px solid var(--border); }
+.rows > .row { border-bottom: 1px solid var(--border); }
 .row-line {
   display: grid;
   grid-template-columns: var(--row-cols, 20px minmax(0, 1.2fr) minmax(0, 2fr) auto);
