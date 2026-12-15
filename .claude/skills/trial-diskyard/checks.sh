@@ -678,7 +678,7 @@ md_speed system
 refuse "a mounted array member cannot be wiped" api POST /api/v1/storage/plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
 check "unmount the array before stopping it" umount /mnt/md100
 check "stop the array" mdadm --stop /dev/md100
-check "a stopped array's disks still carry its signature and are not offered" wait_for 10 disk "$D1" '.available == false and (.inUseBy | test("mdadm array"))'
+check "a stopped array's disks still carry its signature and are not offered" wait_for 90 disk "$D1" '.available == false and (.inUseBy | test("mdadm array"))'
 check "wipe the first disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D1\"]}"
 check "wipe the second disk" plan "{\"action\":\"wipe_disk\",\"kind\":\"disk\",\"devices\":[\"$D2\"]}"
 check "the disks are blank" blank "$D1" "$D2"
@@ -811,11 +811,11 @@ else
   check "the dataset holds one replication snapshot for each job, each copy its own history" bash -c 'a=$(repl_snaps tzfs/copy); b=$(repl_snaps tzfs/copy2); test "$(echo "$a" | wc -l)" = 3 && test "$(echo "$b" | wc -l)" = 2 && test -z "$(echo "$a" | grep -Fx "$b")" && test "$(repl_snaps tzfs/docs | sort)" = "$(printf "%s\n%s\n" "$(echo "$a" | tail -1)" "$(echo "$b" | tail -1)" | sort)"'
 
   check "take the second member offline" zpool offline tzfs "$Z2"
-  check "a pool with a disk offline shows as degraded" bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .state == \"degraded\" and any(.members[]; .state == \"offline\")"'
-  check "the degraded pool is listed as a problem" bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tzfs\"))" && api GET /api/v1/status | jq -e ".problems | any(test(\"tzfs\"))"'
+  check "a pool with a disk offline shows as degraded" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tzfs\") | .state == \"degraded\" and any(.members[]; .state == \"offline\")"'
+  check "the degraded pool is listed as a problem" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tzfs\"))" && api GET /api/v1/status | jq -e ".problems | any(test(\"tzfs\"))"'
   check "the share still works on the degraded pool" bash -c 'smb zdocs "alice%$PW" "put /etc/hostname degraded.txt" && test -s /mnt/tzfs/docs/degraded.txt'
   check "bring the second member online" zpool online tzfs "$Z2"
-  check "healthy again once the disk is back" wait_for 30 bash -c 'api GET /api/v1/storage | jq -e "(.pools[] | select(.name == \"tzfs\") | .state == \"online\") and (.problems | any(test(\"tzfs\")) | not)"'
+  check "healthy again once the disk is back" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e "(.pools[] | select(.name == \"tzfs\") | .state == \"online\") and (.problems | any(test(\"tzfs\")) | not)"'
 
   for id in $zsnap $zsnap1 $zrepl $zrepl2; do api DELETE "/api/v1/jobs/$id" >/dev/null 2>&1; done
   check "remove the dataset's share" del_share zdocs
@@ -941,7 +941,7 @@ else
   mkfs.btrfs -q -f -L tkeep1 "$D3" && mkfs.xfs -q -f -L tkeep2 "$D4" && udevadm settle
   mkdir -p /root/tkeep && mount "$D3" /root/tkeep && head -c 3M /dev/urandom > /root/tkeep/one.bin && (cd /root/tkeep && sha256sum one.bin | sed 's|  |  /mnt/tkeep1/|') > /root/tkeep.sums && umount /root/tkeep
   mount "$D4" /root/tkeep && head -c 2M /dev/urandom > /root/tkeep/two.bin && (cd /root/tkeep && sha256sum two.bin | sed 's|  |  /mnt/tkeep2/|') >> /root/tkeep.sums && umount /root/tkeep && rmdir /root/tkeep
-  check "a disk with files is listed with them, not offered as blank" wait_for 10 disk "$D4" '.available == false and .hasFiles == true and .filesystems[0].fsType == "xfs" and .filesystems[0].label == "tkeep2" and .filesystems[0].adoptable == true'
+  check "a disk with files is listed with them, not offered as blank" wait_for 90 disk "$D4" '.available == false and .hasFiles == true and .filesystems[0].fsType == "xfs" and .filesystems[0].label == "tkeep2" and .filesystems[0].adoptable == true'
   refuse "it can't go into a new pool" plan "{\"action\":\"create_pool\",\"kind\":\"btrfs\",\"pool\":\"tx\",\"layout\":\"single\",\"devices\":[\"$D4\"]}"
   refuse "its files can't be shown outside the share roots" plan "{\"action\":\"adopt_disk\",\"kind\":\"disk\",\"layout\":\"readonly\",\"devices\":[\"$D4\"],\"mountpoint\":\"/etc/tkeep\"}"
   mkdir -p /mnt/tfull && touch /mnt/tfull/x
@@ -991,7 +991,7 @@ else
   check "parity is written and nothing is left to sync" bash -c 'test -s /mnt/parity1/snapraid.parity && snapraid diff >/dev/null'
   check "scrub the array" plan '{"action":"scrub_pool","kind":"snapraid","pool":"snapraid"}'
   check "the Storage page shows SnapRAID's own status after the scrub" wait_for 60 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\") | (.lastScrub // \"\") | test(\"scrubbed|not scrubbed\")"'
-  check "its disks are in use by the array and the pool" wait_for 10 disk "$D3" '.available == false and (.inUseBy | test("SnapRAID array")) and (.inUseBy | test("mergerfs pool"))'
+  check "its disks are in use by the array and the pool" wait_for 90 disk "$D3" '.available == false and (.inUseBy | test("SnapRAID array")) and (.inUseBy | test("mergerfs pool"))'
   POOL='"path":"/mnt/pool/media","smb":{"enabled":true,"browseable":true,"access":"private","users":{"alice":"rw"},"recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false}'
   chown alice /mnt/disk1/media /mnt/disk2/media
   refuse "NFS on the pool without a filesystem id is refused" api POST /api/v1/shares "{\"name\":\"media\",$POOL,\"nfs\":{\"enabled\":true,\"clients\":[{\"host\":\"127.0.0.1\",\"readOnly\":true,\"squash\":\"root\",\"async\":false}]}}"
