@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"diskyard/internal/domain"
 )
 
 // migrateDiskCounters is the startup hook for migration 012.
@@ -63,4 +65,73 @@ func (s *Store) TrackDiskCounter(ctx context.Context, disk, counter string, valu
 		 ON CONFLICT(disk, counter) DO UPDATE SET value = excluded.value, previous = excluded.previous, increased_at = excluded.increased_at`,
 		disk, counter, next.Value, next.Previous, increased)
 	return next, err
+}
+
+// migrateDiskAcknowledgements is the startup hook for migration 014.
+func (s *Store) migrateDiskAcknowledgements(ctx context.Context) error {
+	sqlBytes, err := migrationsFS.ReadFile("migrations/014_disk_acknowledgements.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+		return fmt.Errorf("apply 014_disk_acknowledgements.sql: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(14, ?)`, nowUTC())
+	return err
+}
+
+// CounterUncorrectableErrors names the uncorrectable errors (ATA 187) among a
+// disk's counters, as TrackDiskCounter and the acknowledgements know them.
+const CounterUncorrectableErrors = "uncorrectable-errors"
+
+// AcknowledgeDiskCounter records that actor acknowledged value as the count
+// of a disk's lifetime counter, replacing what was acknowledged before.
+func (s *Store) AcknowledgeDiskCounter(ctx context.Context, disk, counter string, value int64, actor string) error {
+	if disk == "" {
+		return errors.New("disk serial is required")
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO disk_acknowledgements(disk, counter, value, actor, acknowledged_at) VALUES(?, ?, ?, ?, ?)
+		 ON CONFLICT(disk, counter) DO UPDATE SET value = excluded.value, actor = excluded.actor, acknowledged_at = excluded.acknowledged_at`,
+		disk, counter, value, actor, nowUTC())
+	return err
+}
+
+// DiskAcknowledgements returns the acknowledged count of counter for each
+// disk serial that has one.
+func (s *Store) DiskAcknowledgements(ctx context.Context, counter string) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT disk, value FROM disk_acknowledgements WHERE counter = ?`, counter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var disk string
+		var v int64
+		if err := rows.Scan(&disk, &v); err != nil {
+			return nil, err
+		}
+		out[disk] = v
+	}
+	return out, rows.Err()
+}
+
+// JudgeAcknowledgedErrors judges each disk's uncorrectable errors against the
+// count acknowledged for its serial (domain.JudgeUncorrectableErrors). The
+// disks are copied first: rep may share them with a remembered report. When
+// the acknowledgements cannot be read every count is judged as
+// unacknowledged, and the error is returned.
+func (s *Store) JudgeAcknowledgedErrors(ctx context.Context, rep *domain.StorageReport) error {
+	acks, err := s.DiskAcknowledgements(ctx, CounterUncorrectableErrors)
+	rep.Disks = append([]domain.Disk(nil), rep.Disks...)
+	for i := range rep.Disks {
+		d := &rep.Disks[i]
+		var acked *int64
+		if v, ok := acks[d.Serial]; ok && d.Serial != "" {
+			acked = &v
+		}
+		domain.JudgeUncorrectableErrors(d, acked)
+	}
+	return err
 }

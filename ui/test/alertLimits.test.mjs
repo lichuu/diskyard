@@ -8,8 +8,9 @@ const form = (over = {}, diskErrors = true) => {
 };
 
 test('a limit at 0 reads as an empty field, which the form shows as Off', () => {
-  const f = limitsToForm({ ...DEFAULT_LIMITS, ssdWarnC: 0, scrubDays: 0 }, 0);
+  const f = limitsToForm({ ...DEFAULT_LIMITS, ssdWarnC: 0, scrubDays: 0, poolFullDays: 0 }, 0);
   assert.equal(f.values.ssdWarnC, '');
+  assert.equal(f.values.poolFullDays, '');
   assert.equal(f.values.scrubDays, '');
   assert.equal(f.values.remindHours, '');
   assert.equal(f.values.hddWarnC, '55');
@@ -26,23 +27,25 @@ test('the defaults parse back to themselves', () => {
 });
 
 test('an empty field or 0 turns that limit off', () => {
-  const p = parseLimitsForm(form({ hddWarnC: '', ssdCriticalC: '0', scrubDays: '  ', remindHours: '' }, false));
+  const p = parseLimitsForm(form({ hddWarnC: '', ssdCriticalC: '0', scrubDays: '  ', poolFullDays: '', remindHours: '' }, false));
   assert.ok(p.ok);
   assert.equal(p.limits.hddWarnC, 0);
   assert.equal(p.limits.hddCriticalC, 60);
   assert.equal(p.limits.ssdCriticalC, 0);
   assert.equal(p.limits.scrubDays, 0);
+  assert.equal(p.limits.poolFullDays, 0);
   assert.equal(p.limits.diskErrors, false);
   assert.equal(p.remindHours, 0);
 });
 
 test('a value out of range or not a whole number is caught at its field', () => {
-  const p = parseLimitsForm(form({ hddWarnC: '24', ssdCriticalC: '121', poolWarnPct: '101', scrubDays: '366', remindHours: '1.5' }));
+  const p = parseLimitsForm(form({ hddWarnC: '24', ssdCriticalC: '121', poolWarnPct: '101', poolFullDays: '400', scrubDays: '366', remindHours: '1.5' }));
   assert.equal(p.ok, false);
   assert.deepEqual(p.errors, {
     hddWarnC: '25–100°C',
     ssdCriticalC: '25–120°C',
     poolWarnPct: '1–100%',
+    poolFullDays: '1–365 days',
     scrubDays: '1–365 days',
     remindHours: 'Whole number',
   });

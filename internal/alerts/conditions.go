@@ -88,6 +88,12 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 				g.add(prefix+"failing", "storage", "critical", fmt.Sprintf("Disk %s failed its SMART health check. Replace it.", diskLabel(d)))
 			}
 		case "warning":
+			// Uncorrectable errors alone are no alert: the count never goes
+			// down, so the alert would never clear. diskErrorProblems reports
+			// it when it grows.
+			if len(domain.EarlyWarnings(d)) == 0 {
+				break
+			}
 			if note := strings.TrimSuffix(strings.TrimSpace(d.HealthNote), "."); note != "" {
 				g.add(prefix+"warning", "storage", "warning", fmt.Sprintf("Disk %s shows early signs of failure in SMART: %s. Plan to replace it.", diskLabel(d), note))
 			} else {
@@ -111,8 +117,16 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 		// on does not report old errors as new.
 		e.diskErrorProblems(ctx, now, d, limits.DiskErrors, g)
 	}
+	// A pool already said to be filling is held to a looser limit, so an
+	// estimate that wavers around the limit does not raise and clear it.
+	filling := map[string]bool{}
+	if states, err := e.store.ListAlertStates(ctx); err == nil {
+		for _, s := range states {
+			filling[s.Key] = s.Raised
+		}
+	}
 	for _, p := range rep.Pools {
-		poolProblems(p, now, limits, g)
+		poolProblems(p, now, limits, filling[domain.PoolFillingKey(p.Kind, p.Name)], g)
 		if p.Kind == "snapraid" {
 			snapRAIDState(p, rep.Problems, g)
 		}
@@ -131,7 +145,7 @@ func (e *Engine) diskErrorProblems(ctx context.Context, now time.Time, d domain.
 		key, what, advice string
 		value             *int64
 	}{
-		{"uncorrectable-errors", "uncorrectable errors", "Plan to replace it.", d.UncorrectableErrors},
+		{store.CounterUncorrectableErrors, "uncorrectable errors", "Plan to replace it.", d.UncorrectableErrors},
 		{"media-errors", "media errors", "Plan to replace it.", d.MediaErrors},
 		{"link-errors", "link (CRC) errors", "Check its cable and connector.", d.LinkErrors},
 	} {
@@ -197,7 +211,13 @@ func diskLabel(d domain.Disk) string {
 
 var scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
 
-func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, g *gathered) {
+// fillingHold is how much further off than the limit the time to full of a
+// pool already said to be filling may be before that is cleared.
+const fillingHold = 1.5
+
+// poolProblems raises what is wrong with a pool. filling says its filling
+// alert is raised.
+func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, filling bool, g *gathered) {
 	prefix := "pool:" + p.Kind + ":" + p.Name + ":"
 	label := fmt.Sprintf("Pool %s (%s)", poolName(p), p.Kind)
 	if p.Kind == "snapraid" {
@@ -246,6 +266,20 @@ func poolProblems(p domain.Pool, now time.Time, limits domain.AlertLimits, g *ga
 		pct := float64(p.UsedBytes) * 100 / float64(p.SizeBytes)
 		if level := domain.LimitLevel(pct, limits.PoolWarnPct, limits.PoolCriticalPct); level != "" {
 			g.add(prefix+"space", "storage", level, fmt.Sprintf("%s is %.0f%% full (%s free).", label, pct, humanBytes(p.FreeBytes)))
+			// Low on space already says it all.
+			return
+		}
+	}
+
+	// Filling up: full within the limit at the rate the pool's history
+	// shows, the estimate its chart shows too.
+	if p.FullInSeconds != nil && limits.PoolFullDays > 0 {
+		limit := float64(limits.PoolFullDays) * 24 * 3600
+		if filling {
+			limit *= fillingHold
+		}
+		if t := float64(*p.FullInSeconds); t <= limit {
+			g.add(domain.PoolFillingKey(p.Kind, p.Name), "storage", "warning", fmt.Sprintf("%s will be full in %s at its current rate (%s free).", label, domain.FillDurationWords(t), humanBytes(p.FreeBytes)))
 		}
 	}
 }

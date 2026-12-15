@@ -47,13 +47,18 @@ type Disk struct {
 	OfflineUncorrectable *int64 `json:"offlineUncorrectable,omitempty"` // ATA 198
 	MediaErrors          *int64 `json:"mediaErrors,omitempty"`          // NVMe media and data integrity errors
 	// UncorrectableErrors and LinkErrors count over the drive's whole life and
-	// never go down. An old count says little about the drive now, so neither
-	// changes Health; the alerts watch them for growth.
-	UncorrectableErrors     *int64 `json:"uncorrectableErrors,omitempty"` // ATA 187
-	LinkErrors              *int64 `json:"linkErrors,omitempty"`          // ATA 199, interface CRC errors
-	PercentageUsed          *int   `json:"percentageUsed,omitempty"`      // NVMe share of rated endurance used
-	AvailableSpare          *int   `json:"availableSpare,omitempty"`      // NVMe spare capacity left, percent
-	AvailableSpareThreshold *int   `json:"availableSpareThreshold,omitempty"`
+	// never go down; the alerts watch them for growth. Uncorrectable errors
+	// beyond the count a user acknowledged make Health a warning (see
+	// JudgeUncorrectableErrors); link errors mostly come from a cable and
+	// never change Health.
+	UncorrectableErrors *int64 `json:"uncorrectableErrors,omitempty"` // ATA 187
+	// UncorrectableErrorsAcknowledged is the count of uncorrectable errors a
+	// user acknowledged for this drive (by serial); nil when none was.
+	UncorrectableErrorsAcknowledged *int64 `json:"uncorrectableErrorsAcknowledged,omitempty"`
+	LinkErrors                      *int64 `json:"linkErrors,omitempty"`     // ATA 199, interface CRC errors
+	PercentageUsed                  *int   `json:"percentageUsed,omitempty"` // NVMe share of rated endurance used
+	AvailableSpare                  *int   `json:"availableSpare,omitempty"` // NVMe spare capacity left, percent
+	AvailableSpareThreshold         *int   `json:"availableSpareThreshold,omitempty"`
 	// LastSelfTest is the result of the most recent SMART self-test in
 	// smartctl's words, for example "Completed without error".
 	LastSelfTest       string `json:"lastSelfTest,omitempty"`
@@ -120,14 +125,41 @@ const NVMePercentageUsedWarn = 90
 //   - unknown: no verdict and no warning sign.
 //
 // It never sets "asleep"; the caller does when the drive was not read.
+// Uncorrectable errors are left to JudgeUncorrectableErrors, which needs the
+// count a user acknowledged.
 func JudgeDiskHealth(d *Disk, verdict string) {
-	var failing, warns []string
+	var failing []string
 	if verdict == SMARTFailed {
 		failing = append(failing, "the drive reports it is failing its SMART health check")
 	}
 	if d.AvailableSpare != nil && d.AvailableSpareThreshold != nil && *d.AvailableSpareThreshold > 0 && *d.AvailableSpare < *d.AvailableSpareThreshold {
 		failing = append(failing, fmt.Sprintf("spare capacity is %d%%, below the drive's threshold of %d%%", *d.AvailableSpare, *d.AvailableSpareThreshold))
 	}
+	warns := EarlyWarnings(*d)
+	switch {
+	case len(failing) > 0:
+		d.Health = "failing"
+		d.HealthNote = sentence(append(failing, warns...))
+	case len(warns) > 0:
+		d.Health = "warning"
+		d.HealthNote = sentence(warns)
+	case verdict == SMARTPassed:
+		d.Health = "ok"
+		d.HealthNote = ""
+	default:
+		d.Health = "unknown"
+		if d.HealthNote == "" {
+			d.HealthNote = "SMART health could not be read"
+		}
+	}
+}
+
+// EarlyWarnings lists the signs that make a drive a warning in
+// JudgeDiskHealth, in words: reallocated, pending or offline-uncorrectable
+// sectors, media errors, worn endurance or a failed last self-test.
+// Uncorrectable errors are not among them.
+func EarlyWarnings(d Disk) []string {
+	var warns []string
 	count := func(p *int64, one, many string) {
 		if p != nil && *p > 0 {
 			w := many
@@ -147,21 +179,50 @@ func JudgeDiskHealth(d *Disk, verdict string) {
 	if d.LastSelfTestPassed != nil && !*d.LastSelfTestPassed {
 		warns = append(warns, "last self-test failed ("+d.LastSelfTest+")")
 	}
-	switch {
-	case len(failing) > 0:
-		d.Health = "failing"
-		d.HealthNote = sentence(append(failing, warns...))
-	case len(warns) > 0:
-		d.Health = "warning"
-		d.HealthNote = sentence(warns)
-	case verdict == SMARTPassed:
-		d.Health = "ok"
-		d.HealthNote = ""
-	default:
-		d.Health = "unknown"
-		if d.HealthNote == "" {
-			d.HealthNote = "SMART health could not be read"
-		}
+	return warns
+}
+
+// UnacknowledgedUncorrectable is how many uncorrectable errors (ATA 187) the
+// drive reports beyond the count a user acknowledged; 0 when it reports none.
+func UnacknowledgedUncorrectable(d Disk) int64 {
+	if d.UncorrectableErrors == nil {
+		return 0
+	}
+	n := *d.UncorrectableErrors
+	if d.UncorrectableErrorsAcknowledged != nil {
+		n -= *d.UncorrectableErrorsAcknowledged
+	}
+	return max(n, 0)
+}
+
+// JudgeUncorrectableErrors records the count of uncorrectable errors a user
+// acknowledged for d (nil: none) and, while the drive reports more than that,
+// adds them to its health: an ok (or unread) drive becomes a warning, and the
+// count joins the note of one already warning or failing. A sleeping drive's
+// last reading is judged the same way. Once acknowledged, the count no longer
+// changes the health; an increase over it does again.
+//
+// The count never goes down, so it raises no alert of its own: the alerts
+// report its growth.
+func JudgeUncorrectableErrors(d *Disk, acknowledged *int64) {
+	d.UncorrectableErrorsAcknowledged = acknowledged
+	if UnacknowledgedUncorrectable(*d) == 0 {
+		return
+	}
+	sign := fmt.Sprintf("%d reported uncorrectable errors", *d.UncorrectableErrors)
+	if *d.UncorrectableErrors == 1 {
+		sign = "1 reported uncorrectable error"
+	}
+	health := &d.Health
+	if d.Health == "asleep" {
+		health = &d.LastHealth
+	}
+	switch *health {
+	case "ok", "unknown", "":
+		*health = "warning"
+		d.HealthNote = sentence([]string{sign})
+	case "warning", "failing":
+		d.HealthNote = sentence([]string{strings.TrimSuffix(d.HealthNote, "."), sign})
 	}
 }
 
@@ -186,11 +247,15 @@ type Pool struct {
 	LastScrub  string `json:"lastScrub,omitempty"`
 	// Activity is a scrub, resilver, resync or similar running now, read
 	// from the machine.
-	Activity  *PoolActivity `json:"activity,omitempty"`
-	Members   []PoolMember  `json:"members"`
-	CanScrub  bool          `json:"canScrub"`
-	CanSync   bool          `json:"canSync"`
-	CanModify bool          `json:"canModify"`
+	Activity *PoolActivity `json:"activity,omitempty"`
+	Members  []PoolMember  `json:"members"`
+	// FullInSeconds is how long until the pool is full at the rate its kept
+	// usage shows (PoolFullIn). The console sets it from its history; absent
+	// when the history does not say.
+	FullInSeconds *int64 `json:"fullInSeconds,omitempty"`
+	CanScrub      bool   `json:"canScrub"`
+	CanSync       bool   `json:"canSync"`
+	CanModify     bool   `json:"canModify"`
 }
 
 // PoolMember is one disk/vdev inside a pool.

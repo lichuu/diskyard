@@ -3,7 +3,8 @@
   import { api, apiErr, fmtBytes } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { sortReplacementCandidates } from '../lib/helpers';
-  import { fmtLastScrub, fmtPowerOn } from '../lib/disks';
+  import { fmtLastScrub, fmtPowerOn, unacknowledgedErrors } from '../lib/disks';
+  import { isAdminSession } from '../lib/accounts';
   import { poolFill } from '../lib/overview';
   import {
     BTRFS_COMPRESSION,
@@ -140,6 +141,7 @@
   let remoteDeletingId = $state('');
 
   let isReadOnly = $derived(readOnly || isReadOnlySession(session));
+  let isAdmin = $derived(!readOnly && isAdminSession(session));
   let allDisks = $derived<Disk[]>(report?.disks ?? []);
   let allPools = $derived<Pool[]>(report?.pools ?? []);
   let availableDisks = $derived<Disk[]>(allDisks.filter((d) => d.available));
@@ -541,6 +543,22 @@
       if (rmRes.data) mounts = rmRes.data.mounts ?? [];
     } finally {
       loading = false;
+    }
+  }
+
+  let ackBusy = $state('');
+
+  async function acknowledgeErrors(d: Disk) {
+    if (ackBusy || !d.serial || d.uncorrectableErrors == null) return;
+    ackBusy = d.serial;
+    try {
+      const res = await api.POST('/api/v1/storage/disk-errors/acknowledge', {
+        body: { serial: d.serial, uncorrectableErrors: d.uncorrectableErrors },
+      });
+      if (res.error) toast.err(apiErr(res.error));
+      await load(true);
+    } finally {
+      ackBusy = '';
     }
   }
 
@@ -1680,7 +1698,15 @@
                       {#if d.transport}<dt>Interface</dt><dd>{d.transport.toUpperCase()}{d.rotational ? ', HDD' : ''}</dd>{/if}
                       {#if d.tempC != null}<dt>Temperature</dt><dd>{d.tempC}°C</dd>{/if}
                       {#if d.maxTempC != null}<dt>Peak temperature</dt><dd>{d.maxTempC}°C</dd>{/if}
-                      {#if d.uncorrectableErrors != null}<dt>Uncorrectable errors</dt><dd>{d.uncorrectableErrors}</dd>{/if}
+                      {#if d.uncorrectableErrors != null}
+                        <dt>Uncorrectable errors</dt>
+                        <dd>
+                          {d.uncorrectableErrors}
+                          {#if isAdmin && d.serial && unacknowledgedErrors(d) > 0}
+                            <button class="btn sm" type="button" disabled={!!ackBusy} onclick={() => acknowledgeErrors(d)}>Acknowledge</button>
+                          {/if}
+                        </dd>
+                      {/if}
                       {#if d.linkErrors != null}<dt>CRC errors</dt><dd>{d.linkErrors}</dd>{/if}
                       <dt>Powered on</dt><dd>{fmtPowerOn(d.powerHours)}</dd>
                       <dt>Health</dt><dd>{d.health === 'asleep' ? `Asleep${d.lastHealth ? `, last reading ${diskHealth({ health: d.lastHealth }).label.toLowerCase()}` : ''}` : diskHealth(d).label}{d.healthNote ? `: ${d.healthNote}` : ''}</dd>

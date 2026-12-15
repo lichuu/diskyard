@@ -12,6 +12,7 @@ import (
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
+	"diskyard/internal/web"
 
 	"github.com/spf13/cobra"
 )
@@ -70,7 +71,7 @@ func newStorageCmd(op cliOpener) *cobra.Command {
 				return err
 			}
 			defer st.Close()
-			rep, err := host.InspectStorage(cmd.Context())
+			rep, err := web.JudgeStorage(host, st).InspectStorage(cmd.Context())
 			if err != nil {
 				return err
 			}

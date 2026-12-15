@@ -40,3 +40,19 @@ test('a disk alert opens the disk, with its temperature and error counts', async
   await expect(chart).toHaveAttribute('aria-valuetext', /^\d+°C at /);
   await expect(disk.locator('svg line.warn')).toHaveCount(1);
 });
+
+test('a disk with uncorrectable errors is a warning until its count is acknowledged', async ({ page }) => {
+  await page.goto('/#/storage');
+  const disk = page.locator('li[data-disk="sdh"]');
+  await expect(disk.locator('.badge.state')).toHaveText('Wearing out');
+  await disk.getByRole('button', { name: /^Details of/ }).click();
+  await expect(disk.locator('dd', { hasText: 'Wearing out: 214 reported uncorrectable errors' })).toBeVisible();
+  const ack = disk.getByRole('button', { name: 'Acknowledge' });
+  await ack.click();
+  await expect(ack).toHaveCount(0);
+  await expect(disk.locator('.badge.state')).toHaveCount(0);
+  await expect(disk.locator('dd', { hasText: /^Healthy$/ })).toBeVisible();
+  // Kept on the server: a reload still shows it acknowledged.
+  await page.reload();
+  await expect(page.locator('li[data-disk="sdh"] .badge.state')).toHaveCount(0);
+});

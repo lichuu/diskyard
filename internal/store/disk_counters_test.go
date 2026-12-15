@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"diskyard/internal/domain"
 )
 
 func TestTrackDiskCounterReportsOnlyGrowth(t *testing.T) {
@@ -36,5 +38,44 @@ func TestTrackDiskCounterReportsOnlyGrowth(t *testing.T) {
 		if err != nil || got.Value != c.value || got.Grew != c.grew || got.Previous != c.previous {
 			t.Fatalf("step %d: %+v, %v", i, got, err)
 		}
+	}
+}
+
+func TestDiskAcknowledgementsSurviveRestart(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, key := filepath.Join(dir, "db.sqlite"), filepath.Join(dir, "master.key")
+	st, err := Open(db, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AcknowledgeDiskCounter(ctx, "S1", CounterUncorrectableErrors, 214, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AcknowledgeDiskCounter(ctx, "S1", CounterUncorrectableErrors, 215, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if st, err = Open(db, key); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	n := func(v int64) *int64 { return &v }
+	rep := domain.StorageReport{Disks: []domain.Disk{
+		{Name: "sda", Serial: "S1", Health: "ok", UncorrectableErrors: n(215)},
+		{Name: "sdb", Serial: "S2", Health: "ok", UncorrectableErrors: n(3)},
+	}}
+	shared := rep.Disks
+	if err := st.JudgeAcknowledgedErrors(ctx, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if d := rep.Disks[0]; d.Health != "ok" || d.UncorrectableErrorsAcknowledged == nil || *d.UncorrectableErrorsAcknowledged != 215 {
+		t.Fatalf("acknowledged disk: %+v", d)
+	}
+	if d := rep.Disks[1]; d.Health != "warning" || d.UncorrectableErrorsAcknowledged != nil {
+		t.Fatalf("other disk: %+v", d)
+	}
+	if shared[1].Health != "ok" {
+		t.Fatal("judged the caller's disks in place")
 	}
 }

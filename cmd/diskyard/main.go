@@ -181,11 +181,12 @@ func main() {
 		Use:   "mcp",
 		Short: "Serve MCP (Model Context Protocol) on stdin/stdout",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, host, err := openAll()
+			st, agentHost, err := openAll()
 			if err != nil {
 				return err
 			}
 			defer st.Close()
+			host := web.JudgeStorage(agentHost, st)
 			// Built through the web server so tools that wrap an HTTP route
 			// reach it in-process (same scopes, validation and audit).
 			ev := web.NewEventBroker()
@@ -517,7 +518,7 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 
 	events := web.NewEventBroker()
 	// The engines and the console share one remembered storage report.
-	cached := web.CacheStorageReports(host, events)
+	cached := web.JudgeStorage(web.CacheStorageReports(host, events), st)
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, cached, events.Publish)
 	alertEng := alerts.NewEngine(st, cached, events.Publish)

@@ -8,6 +8,8 @@ export interface AlertLimitsLike {
   ssdCriticalC: number;
   poolWarnPct: number;
   poolCriticalPct: number;
+  /** Optional in the API: left out, the server takes its default. */
+  poolFullDays?: number;
   scrubDays: number;
   diskErrors: boolean;
 }
@@ -19,6 +21,7 @@ export const DEFAULT_LIMITS: AlertLimitsLike = {
   ssdCriticalC: 80,
   poolWarnPct: 90,
   poolCriticalPct: 95,
+  poolFullDays: 14,
   scrubDays: 35,
   diskErrors: true,
 };
@@ -30,6 +33,7 @@ export type LimitField =
   | 'ssdCriticalC'
   | 'poolWarnPct'
   | 'poolCriticalPct'
+  | 'poolFullDays'
   | 'scrubDays'
   | 'remindHours';
 
@@ -51,6 +55,7 @@ export const LIMIT_PAIRS: readonly LimitPair[] = [
 
 /** The single limits, each with one field. */
 export const LIMIT_SINGLES: readonly { label: string; field: LimitField; unit: string; min: number; max: number }[] = [
+  { label: 'Pool full in', field: 'poolFullDays', unit: 'days', min: 1, max: 365 },
   { label: 'Last scrub', field: 'scrubDays', unit: 'days', min: 1, max: 365 },
   { label: 'Reminder', field: 'remindHours', unit: 'hours', min: 1, max: 720 },
 ];
@@ -73,6 +78,7 @@ export function limitsToForm(limits: AlertLimitsLike | null | undefined, remindH
       ssdCriticalC: off(l.ssdCriticalC),
       poolWarnPct: off(l.poolWarnPct),
       poolCriticalPct: off(l.poolCriticalPct),
+      poolFullDays: off(l.poolFullDays),
       scrubDays: off(l.scrubDays),
       remindHours: off(remindHours),
     },
@@ -124,6 +130,7 @@ export function parseLimitsForm(form: LimitsForm): ParsedLimits {
       ssdCriticalC: got.ssdCriticalC,
       poolWarnPct: got.poolWarnPct,
       poolCriticalPct: got.poolCriticalPct,
+      poolFullDays: got.poolFullDays,
       scrubDays: got.scrubDays,
       diskErrors: form.diskErrors,
     },

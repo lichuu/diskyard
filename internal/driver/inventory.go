@@ -496,7 +496,8 @@ type smartDoc struct {
 		Table []struct {
 			ID  int `json:"id"`
 			Raw struct {
-				Value *int64 `json:"value"`
+				Value  *int64 `json:"value"`
+				String string `json:"string"`
 			} `json:"raw"`
 		} `json:"table"`
 	} `json:"ata_smart_attributes"`
@@ -584,7 +585,7 @@ func parseSmartctl(d *domain.Disk, stdout, stderr string, code int) {
 			case 5:
 				d.ReallocatedSectors = a.Raw.Value
 			case 187:
-				d.UncorrectableErrors = a.Raw.Value
+				d.UncorrectableErrors = rawCount(a.Raw.Value, a.Raw.String)
 			case 199:
 				d.LinkErrors = a.Raw.Value
 			case 197:
@@ -651,6 +652,34 @@ func parseSmartctl(d *domain.Disk, stdout, stderr string, code int) {
 		d.HealthNote = first("smartctl gave no health verdict")
 	}
 	domain.JudgeDiskHealth(d, verdict)
+}
+
+// smartRawCountRe matches the smartctl raw string formats whose first number
+// is the counter itself: raw48 ("214"), and raw16(raw16) and raw24(raw8),
+// which print the counter and then the other fields of the raw value in
+// brackets ("214 (0 3)").
+var smartRawCountRe = regexp.MustCompile(`^(\d+)(?: \([\d ]+\))?$`)
+
+// rawCount is a SMART attribute's count from its raw value and smartctl's
+// rendering of it. Some drives pack several numbers into the 48-bit raw
+// value; the whole value is then no count, and smartctl's drive database
+// prints it in another format. A string in no format known to start with
+// the count gives nil, as for a drive that does not report it. Without a
+// string the value is taken as it is.
+func rawCount(value *int64, str string) *int64 {
+	str = strings.TrimSpace(str)
+	if str == "" {
+		return value
+	}
+	m := smartRawCountRe.FindStringSubmatch(str)
+	if m == nil {
+		return nil
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &n
 }
 
 func intPtr(v int64) *int {

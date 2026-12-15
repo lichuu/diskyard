@@ -13,7 +13,7 @@ type mockSMART struct {
 // mockBlockTree is the mock machine as lsblk would show it: an OS disk, two
 // ZFS mirror members (one with early SMART warnings), three disks mounted
 // for SnapRAID and mergerfs, two empty disks, and a disk moved from another
-// NAS that still holds its files.
+// NAS that still holds its files and has logged uncorrectable errors.
 func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 	const tb8 = 8_001_563_222_016
 	const tb4 = 4_000_787_030_016
@@ -75,7 +75,8 @@ func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 		"sde": {verdict: domain.SMARTPassed, counters: ata(35, 21030, 0, 0)},
 		"sdf": {verdict: domain.SMARTPassed, counters: ata(36, 21030, 0, 0)},
 		"sdg": {verdict: domain.SMARTPassed, counters: ata(35, 21030, 0, 0)},
-		"sdh": {verdict: domain.SMARTPassed, counters: ata(34, 30210, 0, 0)},
+		// Came from another NAS with uncorrectable errors already logged.
+		"sdh": {verdict: domain.SMARTPassed, counters: func() domain.Disk { d := ata(34, 30210, 0, 0); d.UncorrectableErrors = n(214); return d }()},
 	}
 	return tree, links, smart
 }

@@ -80,6 +80,7 @@ func (t *localTransport) open() {
 		t.err = err
 		return
 	}
+	host = web.JudgeStorage(host, st)
 	ev := web.NewEventBroker()
 	t.st = st
 	t.eng = jobs.NewEngine(st, host, ev.Publish)
