@@ -253,7 +253,10 @@ type Pool struct {
 	// usage shows (PoolFullIn). The console sets it from its history; absent
 	// when the history does not say.
 	FullInSeconds *int64 `json:"fullInSeconds,omitempty"`
-	CanScrub      bool   `json:"canScrub"`
+	// Allocation is how a mounted Btrfs filesystem's disks are divided into
+	// chunks; absent for other kinds.
+	Allocation *BtrfsAllocation `json:"allocation,omitempty"`
+	CanScrub   bool             `json:"canScrub"`
 	CanSync       bool   `json:"canSync"`
 	CanModify     bool   `json:"canModify"`
 }
