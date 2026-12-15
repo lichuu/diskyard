@@ -114,6 +114,7 @@ export function revealOf(keyOrSubject: string | null): Reveal | undefined {
 
 /** Where the owner can act on an alert. */
 export function alertHref(a: AlertLike): string {
+  if (a.key.startsWith('disk:')) return '#/storage';
   if (a.key.startsWith('remote:')) return '#/storage/remotes';
   if (a.key.startsWith('placement:')) return '#/storage/folders';
   switch (a.source) {

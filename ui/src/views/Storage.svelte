@@ -29,6 +29,9 @@
     type PoolAction,
   } from '../lib/storageView';
   import StorageMenu from '../components/StorageMenu.svelte';
+  import TempChart from '../components/TempChart.svelte';
+  import { diskTempLimits, diskTempSeries, type AlertLimitsLike } from '../lib/alertLimits';
+  import { tempPoints, type TempPoint } from '../lib/diskTemp';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { diskBadge, groupDisks, memberPlace, placeName, poolWhat, sortPools } from '../lib/storageNames';
   import {
@@ -267,6 +270,26 @@
 
   // Which disk and pool rows are open, by "disk:sdb" and "pool:tank".
   let openRows = $state<Record<string, boolean>>({});
+
+  // An open disk row shows its temperature over the last day, with the
+  // warning limit from the alert settings. Each is fetched at most every 5 minutes.
+  let alertLimits = $state<AlertLimitsLike | null>(null);
+  let tempHistory = $state<Record<string, { at: number; points: TempPoint[] }>>({});
+  async function loadTemp(d: Disk) {
+    const series = diskTempSeries(d);
+    const had = tempHistory[series];
+    if (had && Date.now() - had.at < 5 * 60_000) return;
+    tempHistory[series] = { at: Date.now(), points: had?.points ?? [] };
+    const [hRes, aRes] = await Promise.all([
+      api.GET('/api/v1/metrics/history', { params: { query: { range: '24h', prefix: series } } }).catch(() => null),
+      alertLimits ? null : api.GET('/api/v1/alerts').catch(() => null),
+    ]);
+    if (aRes?.data?.settings?.limits) alertLimits = aRes.data.settings.limits;
+    if (hRes?.data) tempHistory[series] = { at: Date.now(), points: tempPoints(hRes.data.series?.[series]) };
+  }
+  $effect(() => {
+    for (const d of allDisks) if (openRows[`disk:${d.name}`]) untrack(() => void loadTemp(d));
+  });
   function toggleRow(key: string) {
     openRows[key] = !openRows[key];
   }
@@ -1623,6 +1646,7 @@
               {@const urgent = main === 'look' || main === 'start_using' ? main : null}
               {@const menu = [...(main && main !== urgent ? [main] : []), ...diskMoreActions(d, wipeable, diskInArray(d, poolRefs))]}
               {@const files = diskFiles(d)}
+              {@const temps = tempHistory[diskTempSeries(d)]?.points ?? []}
               <li class="row" class:open={isOpen} id="disk-{d.name}" data-disk={d.name} tabindex="-1">
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <div class="row-line" onclick={(e) => lineClick(e, key)}>
@@ -1659,6 +1683,10 @@
                       {#if d.byId}<dt>ID</dt><dd class="path">{d.byId}</dd>{/if}
                       {#if d.serial}<dt>Serial</dt><dd>{d.serial}</dd>{/if}
                       {#if d.transport}<dt>Interface</dt><dd>{d.transport.toUpperCase()}{d.rotational ? ', HDD' : ''}</dd>{/if}
+                      {#if d.tempC != null}<dt>Temperature</dt><dd>{d.tempC}°C</dd>{/if}
+                      {#if d.maxTempC != null}<dt>Peak temperature</dt><dd>{d.maxTempC}°C</dd>{/if}
+                      {#if d.uncorrectableErrors != null}<dt>Uncorrectable errors</dt><dd>{d.uncorrectableErrors}</dd>{/if}
+                      {#if d.linkErrors != null}<dt>CRC errors</dt><dd>{d.linkErrors}</dd>{/if}
                       <dt>Powered on</dt><dd>{fmtPowerOn(d.powerHours)}</dd>
                       <dt>Health</dt><dd>{d.health === 'asleep' ? `Asleep${d.lastHealth ? `, last reading ${diskHealth({ health: d.lastHealth }).label.toLowerCase()}` : ''}` : diskHealth(d).label}{d.healthNote ? `: ${d.healthNote}` : ''}</dd>
                       {#if d.lastSelfTest}<dt>Self-test</dt><dd>{d.lastSelfTest}</dd>{/if}
@@ -1667,6 +1695,17 @@
                         <dt>Filesystem</dt><dd>{f.fsType}{f.label ? ` "${f.label}"` : ''} on <span class="path">{f.device}</span>{f.mountpoint ? `, at ${f.mountpoint}` : ', not mounted'}{f.readOnly ? ', read-only' : ''}</dd>
                       {/each}
                     </dl>
+                    {#if temps.length > 1}
+                      {@const t1 = Date.now() / 1000}
+                      <TempChart
+                        points={temps}
+                        t0={Math.max(t1 - 86400, Math.min(temps[0].ts, t1 - 3 * 3600))}
+                        {t1}
+                        now={t1}
+                        warn={diskTempLimits(d, alertLimits).warn}
+                        label="Temperature of {d.model || d.name} ({d.name}) over 24 hours"
+                      />
+                    {/if}
                     {#if !isReadOnly && adoptOpen === d.path && files.fs}
                       {@render adoptForm(d)}
                     {/if}
