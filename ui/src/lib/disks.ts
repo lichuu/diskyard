@@ -40,6 +40,15 @@ export function diskUsageLabel(d: DiskLike): string {
   return 'Not offered (read-only)';
 }
 
+/**
+ * Uncorrectable errors (SMART 187) beyond the count acknowledged for the
+ * drive, as the server judges them; 0 when there are none.
+ */
+export function unacknowledgedErrors(d: { uncorrectableErrors?: number; uncorrectableErrorsAcknowledged?: number }): number {
+  if (d.uncorrectableErrors == null) return 0;
+  return Math.max(d.uncorrectableErrors - (d.uncorrectableErrorsAcknowledged ?? 0), 0);
+}
+
 /** Power-on time: hours under two days, then days, then years. */
 export function fmtPowerOn(hours: number | undefined | null): string {
   if (hours == null) return '—';

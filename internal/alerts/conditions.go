@@ -88,6 +88,12 @@ func (e *Engine) storageProblems(ctx context.Context, now time.Time, g *gathered
 				g.add(prefix+"failing", "storage", "critical", fmt.Sprintf("Disk %s failed its SMART health check. Replace it.", diskLabel(d)))
 			}
 		case "warning":
+			// Uncorrectable errors alone are no alert: the count never goes
+			// down, so the alert would never clear. diskErrorProblems reports
+			// it when it grows.
+			if len(domain.EarlyWarnings(d)) == 0 {
+				break
+			}
 			if note := strings.TrimSuffix(strings.TrimSpace(d.HealthNote), "."); note != "" {
 				g.add(prefix+"warning", "storage", "warning", fmt.Sprintf("Disk %s shows early signs of failure in SMART: %s. Plan to replace it.", diskLabel(d), note))
 			} else {
@@ -131,7 +137,7 @@ func (e *Engine) diskErrorProblems(ctx context.Context, now time.Time, d domain.
 		key, what, advice string
 		value             *int64
 	}{
-		{"uncorrectable-errors", "uncorrectable errors", "Plan to replace it.", d.UncorrectableErrors},
+		{store.CounterUncorrectableErrors, "uncorrectable errors", "Plan to replace it.", d.UncorrectableErrors},
 		{"media-errors", "media errors", "Plan to replace it.", d.MediaErrors},
 		{"link-errors", "link (CRC) errors", "Check its cable and connector.", d.LinkErrors},
 	} {

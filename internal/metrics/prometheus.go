@@ -411,7 +411,7 @@ func writeStorage(w *expo, stor domain.StorageReport) {
 	w.family("diskyard_pool_used_pct", "Space used in the pool or array, percent.", pct)
 	w.family("diskyard_pool_last_scrub_timestamp_seconds", "When the last scrub of the pool finished, Unix time; absent when the pool does not say.", scrub)
 
-	var dHealthy, dTemp, dMax, dHours, dUnc, dLink []sample
+	var dHealthy, dTemp, dMax, dHours, dUnc, dUncAck, dLink []sample
 	for _, d := range stor.Disks {
 		// V2's disk, and V1's device and serial for the same disk.
 		l := []string{"disk", d.Name, "device", d.Name, "serial", d.Serial}
@@ -430,6 +430,9 @@ func writeStorage(w *expo, stor domain.StorageReport) {
 		if d.UncorrectableErrors != nil {
 			dUnc = append(dUnc, sample{labels: l, value: strconv.FormatInt(*d.UncorrectableErrors, 10)})
 		}
+		if d.UncorrectableErrorsAcknowledged != nil {
+			dUncAck = append(dUncAck, sample{labels: l, value: strconv.FormatInt(*d.UncorrectableErrorsAcknowledged, 10)})
+		}
 		if d.LinkErrors != nil {
 			dLink = append(dLink, sample{labels: l, value: strconv.FormatInt(*d.LinkErrors, 10)})
 		}
@@ -441,6 +444,7 @@ func writeStorage(w *expo, stor domain.StorageReport) {
 	w.family("diskyard_disk_temperature_celsius", "Disk temperature from SMART.", dTemp)
 	w.family("diskyard_disk_temperature_max_celsius", "Highest temperature in the disk's lifetime from SMART.", dMax)
 	w.family("diskyard_disk_uncorrectable_errors", "Uncorrectable errors in the disk's lifetime from SMART.", dUnc)
+	w.family("diskyard_disk_uncorrectable_errors_acknowledged", "Uncorrectable error count a user acknowledged for the disk; above it the disk is a warning. Absent when none was.", dUncAck)
 	w.family("diskyard_disk_link_errors", "Interface CRC errors in the disk's lifetime from SMART.", dLink)
 	w.family("diskyard_disk_power_on_hours", "Disk power-on hours from SMART.", dHours)
 }

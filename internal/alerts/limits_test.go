@@ -92,3 +92,60 @@ func TestAlertLimitsValidate(t *testing.T) {
 		}
 	}
 }
+
+// A drive whose only warning sign is its uncorrectable error count shows as a
+// warning, but the unchanged count is no alert, however often it is checked;
+// its growth is.
+func TestUncorrectableErrorsWarningIsNoAlert(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	count := func(n int64) *int64 { return &n }
+	host := &diskHost{mutableStorageHost: newMutableHost()}
+	eng := alerts.NewEngine(st, host, nil)
+	eng.Confirm = 1
+	judged := func(d domain.Disk) domain.Disk {
+		domain.JudgeUncorrectableErrors(&d, nil)
+		return d
+	}
+	keys := func(step string, want ...string) {
+		t.Helper()
+		active, err := eng.Evaluate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, a := range active {
+			if strings.HasPrefix(a.Key, "disk:") {
+				got = append(got, a.Key)
+			}
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("%s: alerts %v, want %v", step, got, want)
+		}
+	}
+	host.disks = []domain.Disk{judged(domain.Disk{Name: "sdh", Serial: "S1", Rotational: true, Health: "ok", UncorrectableErrors: count(214)})}
+	if host.disks[0].Health != "warning" {
+		t.Fatalf("health %q", host.disks[0].Health)
+	}
+	for i := range 3 {
+		keys("unchanged count, check " + string(rune('1'+i)))
+	}
+	host.disks = []domain.Disk{judged(domain.Disk{Name: "sdh", Serial: "S1", Rotational: true, Health: "ok", UncorrectableErrors: count(215)})}
+	keys("growth", "disk:sdh:uncorrectable-errors")
+
+	// Other signs still raise the health alert, with the count in its words.
+	host.disks = []domain.Disk{judged(domain.Disk{Name: "sdh", Serial: "S1", Rotational: true, Health: "warning", HealthNote: "8 reallocated sectors", ReallocatedSectors: count(8), UncorrectableErrors: count(215)})}
+	active, err := eng.Evaluate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range active {
+		if a.Key == "disk:sdh:warning" {
+			if !strings.Contains(a.Message, "8 reallocated sectors; 215 reported uncorrectable errors") {
+				t.Fatalf("message %q", a.Message)
+			}
+			return
+		}
+	}
+	t.Fatalf("no health alert in %v", active)
+}

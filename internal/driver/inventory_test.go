@@ -229,6 +229,37 @@ func TestParseSmartctlEarlyWarnings(t *testing.T) {
 			},
 		},
 		{
+			name:       "uncorrectable errors in raw48 are read from smartctl's string",
+			out:        `{"smart_status":{"passed":true},"ata_smart_attributes":{"table":[{"id":187,"raw":{"value":214,"string":"214"}}]}}`,
+			wantHealth: "ok",
+			check: func(t *testing.T, d domain.Disk) {
+				if d.UncorrectableErrors == nil || *d.UncorrectableErrors != 214 {
+					t.Fatalf("uncorrectable errors: %v", d.UncorrectableErrors)
+				}
+			},
+		},
+		{
+			// raw16(raw16): the low word is the count, the others follow in brackets.
+			name:       "uncorrectable errors with packed fields count only the first",
+			out:        `{"smart_status":{"passed":true},"ata_smart_attributes":{"table":[{"id":187,"raw":{"value":327686,"string":"6 (0 5)"}}]}}`,
+			wantHealth: "ok",
+			check: func(t *testing.T, d domain.Disk) {
+				if d.UncorrectableErrors == nil || *d.UncorrectableErrors != 6 {
+					t.Fatalf("uncorrectable errors: %v", d.UncorrectableErrors)
+				}
+			},
+		},
+		{
+			name:       "uncorrectable errors in a format that does not start with the count are not read",
+			out:        `{"smart_status":{"passed":true},"ata_smart_attributes":{"table":[{"id":187,"raw":{"value":4295032833,"string":"1 1 1"}},{"id":199,"raw":{"value":0,"string":"0"}}]}}`,
+			wantHealth: "ok",
+			check: func(t *testing.T, d domain.Disk) {
+				if d.UncorrectableErrors != nil {
+					t.Fatalf("uncorrectable errors: %d, want not reported", *d.UncorrectableErrors)
+				}
+			},
+		},
+		{
 			name:       "reallocated and pending sectors are a warning although SMART passes",
 			out:        `{"smart_support":{"available":true},"smart_status":{"passed":true},` + ataTable(500, 40, 0) + `}`,
 			wantHealth: "warning", wantNote: "500 reallocated sectors; 40 pending sectors",

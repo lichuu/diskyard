@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { diskHealthClass, diskHealthLabel, diskUsageLabel, fmtLastScrub, fmtPowerOn } from '../src/lib/disks.ts';
+import { diskHealthClass, diskHealthLabel, diskUsageLabel, fmtLastScrub, fmtPowerOn, unacknowledgedErrors } from '../src/lib/disks.ts';
 
 test('disk health: warning is not shown as ok, asleep keeps the last reading', () => {
   assert.equal(diskHealthClass('ok'), 'ok');
@@ -31,4 +31,12 @@ test('power-on time and last scrub formatting', () => {
   assert.equal(fmtLastScrub('scrub repaired 0B in 00:00:01 with 0 errors on Sun Mar  1 2026', now), 'scrub repaired 0B in 00:00:01 with 0 errors on Sun Mar  1 2026');
   const s = fmtLastScrub('2026-03-01T03:00:01Z (finished, no errors found)', now);
   assert.match(s, /\(9 days ago\) \(finished, no errors found\)$/);
+});
+
+test('uncorrectable errors: only a count above the acknowledged one is open', () => {
+  assert.equal(unacknowledgedErrors({}), 0);
+  assert.equal(unacknowledgedErrors({ uncorrectableErrors: 0 }), 0);
+  assert.equal(unacknowledgedErrors({ uncorrectableErrors: 214 }), 214);
+  assert.equal(unacknowledgedErrors({ uncorrectableErrors: 214, uncorrectableErrorsAcknowledged: 214 }), 0);
+  assert.equal(unacknowledgedErrors({ uncorrectableErrors: 216, uncorrectableErrorsAcknowledged: 214 }), 2);
 });
