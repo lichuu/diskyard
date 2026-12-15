@@ -20,7 +20,8 @@
   type MetricsHistory = components['schemas']['MetricsHistory'];
   type ConnectedClient = components['schemas']['ConnectedClient'];
   type Pool = components['schemas']['Pool'];
-  type MetricRange = '1h' | '24h' | '7d' | '30d' | '90d' | '1y' | '2y';
+  const METRIC_RANGES = ['1h', '24h', '7d', '30d', '90d', '1y', '2y'] as const;
+  type MetricRange = (typeof METRIC_RANGES)[number];
 
   let { liveTick = 0, readOnly = false }: { liveTick?: number; readOnly?: boolean } = $props();
 
@@ -88,6 +89,12 @@
   );
   const usageOffered = $derived(usageNow === null ? [] : usageRanges(firstReading(usage, usageKeys, usageNow), usageNow));
   const shownRange = $derived(picked && usageOffered.includes(picked) ? picked : defaultUsageRange(usageOffered));
+
+  function pickActivityRange(r: string) {
+    if (!r || r === range) return; // a click on the range already shown keeps it
+    range = r as MetricRange;
+    void load(false);
+  }
 
   function pickRange(r: string) {
     if (!r) return; // a click on the range already shown keeps it
@@ -325,15 +332,13 @@
   <section class="activity" aria-labelledby="ov-activity">
     <div class="between">
       <h2 id="ov-activity">Activity</h2>
-      <select style="width: 96px;" aria-label="Activity time range" bind:value={range} onchange={() => load(false)}>
-        <option value="1h">1h</option>
-        <option value="24h">24h</option>
-        <option value="7d">7d</option>
-        <option value="30d">30d</option>
-        <option value="90d">90d</option>
-        <option value="1y">1y</option>
-        <option value="2y">2y</option>
-      </select>
+      <div class="head-acts">
+        <ToggleGroup.Root type="single" class="seg" aria-label="Activity time range" bind:value={() => range, pickActivityRange}>
+          {#each METRIC_RANGES as r}
+            <ToggleGroup.Item class="seg-item" value={r}>{r}</ToggleGroup.Item>
+          {/each}
+        </ToggleGroup.Root>
+      </div>
     </div>
     {#if metrics}
       <div class="tiles">

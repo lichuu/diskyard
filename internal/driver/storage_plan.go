@@ -76,6 +76,7 @@ type dirState struct {
 	// ReadOnly: what is mounted here is mounted read-only.
 	ReadOnly bool
 	Capacity int64
+	Used     int64 // bytes in use on the filesystem holding it
 }
 
 // storageEnv is what planning needs to know about the machine.
@@ -1592,6 +1593,11 @@ func (b *planBuilder) replaceSnapRAID() error {
 			return fmt.Errorf("%s is not an empty mount point", mp)
 		}
 		if st.Mounted {
+			// SnapRAID rebuilds files, so a smaller disk will do if they fit.
+			// The new filesystem needs some of the disk for itself.
+			if d := replacements[i]; st.Used > d.Size/100*97 {
+				return fmt.Errorf("%s (%d bytes) is too small for the files on %s (%d bytes)", d.Path, d.Size, targets[i], st.Used)
+			}
 			b.unmount(mp)
 		}
 		device := replacements[i].stablePath()

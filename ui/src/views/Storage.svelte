@@ -44,6 +44,7 @@
     canWipeDisk,
     defaultLayoutFor,
     defaultMountpointFor,
+    initialSnapRAIDReplacePairs,
     layoutDiskRequirement,
     memberSelectionId,
     mountedBranchSuggestions,
@@ -254,11 +255,6 @@
 
   function memberId(m: PoolMember): string {
     return m.path || m.name;
-  }
-
-  function diskOptionLabel(d: Disk): string {
-    const h = diskHealth(d);
-    return `${d.model || d.name}, ${fmtBytes(d.sizeBytes)} (${d.name})${h.tone === 'on' ? '' : `, ${h.label.toLowerCase()}`}`;
   }
 
   // Remote mount form, opened from the tab's main button.
@@ -648,8 +644,7 @@
       actionTargetMember = members[0]?.name ?? '';
     } else if (action === 'replace_disk' && pool.kind === 'snapraid') {
       actionTargetMember = '';
-      const failed = snapRAIDRecoveryAssessment(pool).degradedDataMembers;
-      actionReplacePairs = (failed.length ? failed.slice(0, 2) : ['']).map(member => ({ member, device: '' }));
+      actionReplacePairs = initialSnapRAIDReplacePairs(pool);
     } else if (action === 'remove_disk' || action === 'replace_disk' || action === 'attach_disk') {
       actionTargetMember = members[0] ? memberSelectionId(pool.kind, members[0]) : '';
       if (action === 'replace_disk' && members.length === 0 && (pool.kind === 'btrfs' || pool.kind === 'mdadm')) {
@@ -1121,10 +1116,10 @@
             {pool}
             dataMembers={actionMemberCandidates}
             {availableDisks}
+            disks={allDisks}
             bind:pairs={actionReplacePairs}
             bind:filesystem={actionFs}
             disabled={planningBusy}
-            diskLabel={diskOptionLabel}
           />
         {:else}
           <div>

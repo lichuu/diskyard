@@ -412,6 +412,7 @@ func (e linuxStorageEnv) Dir(path string) dirState {
 			st.UnsafeBranch = err != nil || resolved != path || checkErr != nil || !separate || unix.Statfs(path, &fs) != nil || fs.Flags&unix.ST_RDONLY != 0
 			st.ReadOnly = fs.Flags&unix.ST_RDONLY != 0
 			st.Capacity = int64(fs.Blocks) * int64(fs.Bsize)
+			st.Used = int64(fs.Blocks-fs.Bfree) * int64(fs.Bsize)
 		}
 	}
 	return st

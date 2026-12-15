@@ -745,6 +745,34 @@ func TestSnapRAIDRecoverTogether(t *testing.T) {
 	}
 }
 
+// A healthy data disk can be swapped for a smaller one only if its files fit.
+func TestSnapRAIDReplaceNeedsRoomForTheFiles(t *testing.T) {
+	t.Parallel()
+	e := newFakeEnv()
+	e.files[snapRAIDConfPath] = "parity /mnt/p1/p\ncontent /mnt/d1/c\ncontent /mnt/d2/c\ndata d1 /mnt/d1/\ndata d2 /mnt/d2/\n"
+	for _, mp := range []string{"/mnt/p1", "/mnt/d2"} {
+		e.dirs[mp] = dirState{Exists: true, IsDir: true, Mounted: true}
+	}
+	for _, file := range []string{"/mnt/d2/c", "/mnt/p1/p"} {
+		e.dirs[file] = dirState{Exists: true, NonemptyFile: true}
+	}
+	d, err := e.Disk("/dev/sdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := domain.StorageOpRequest{Action: "replace_disk", Kind: "snapraid", Pool: "snapraid", TargetMember: "d1", Devices: []string{"/dev/sdb"}}
+	old := dirState{Exists: true, IsDir: true, Mounted: true, Capacity: 4 * d.Size, Used: d.Size / 2}
+	e.dirs["/mnt/d1"] = old
+	mustPlan(t, e, r)
+	for _, used := range []int64{d.Size, d.Size / 1000 * 985, 2 * d.Size} {
+		old.Used = used
+		e.dirs["/mnt/d1"] = old
+		if _, err := plan(t, e, r); err == nil || !strings.Contains(err.Error(), "too small") {
+			t.Errorf("%d bytes of files on a disk of %d: %v", used, d.Size, err)
+		}
+	}
+}
+
 func TestMergerFSExistingMounts(t *testing.T) {
 	t.Parallel()
 	e := newFakeEnv()
