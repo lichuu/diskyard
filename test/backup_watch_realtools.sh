@@ -62,10 +62,20 @@ apt-get install -y -qq --no-install-recommends proxmox-backup-server proxmox-bac
 dpkg-query -W proxmox-backup-server proxmox-backup-client restic borgbackup
 
 # No systemd here: start the two daemons as their units would.
+# proxmox-backup-manager talks to them, so both must answer first.
+wait_for() {
+  local what=$1
+  shift
+  for _ in $(seq 300); do "$@" 2>/dev/null && return; sleep 0.2; done
+  echo "Proxmox Backup Server: $what did not come up" >&2
+  cat /var/log/pbs-*.log >&2
+  return 1
+}
 PBS=/usr/lib/x86_64-linux-gnu/proxmox-backup
 $PBS/proxmox-backup-api >/var/log/pbs-api.log 2>&1 &
-for i in $(seq 50); do [ -S /run/proxmox-backup/api.sock ] && break; sleep 0.2; done
+wait_for 'the API' bash -c 'exec 3<>/dev/tcp/127.0.0.1/82'
 setpriv --reuid=backup --regid=backup --init-groups $PBS/proxmox-backup-proxy >/var/log/pbs-proxy.log 2>&1 &
+wait_for 'the proxy' bash -c 'exec 3<>/dev/tcp/127.0.0.1/8007'
 for ds in debian upstream empty; do
   mkdir -p /pbs/$ds
   chown backup:backup /pbs/$ds
@@ -74,7 +84,6 @@ done
 DISKYARD_PBS_PASSWORD="pbs-$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
 proxmox-backup-manager user create watch@pbs --password "$DISKYARD_PBS_PASSWORD" >/dev/null
 for ds in debian upstream empty; do proxmox-backup-manager acl update /datastore/$ds DatastoreBackup --auth-id watch@pbs; done
-for i in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/8007) 2>/dev/null && break; sleep 0.2; done
 export DISKYARD_PBS_PASSWORD
 export DISKYARD_PBS_FINGERPRINT="$(proxmox-backup-manager cert info | awk '/Fingerprint/{print $NF}')"
 export DISKYARD_WATCH_REALTOOLS=1
