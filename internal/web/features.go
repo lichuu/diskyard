@@ -365,6 +365,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 	})
 
 	s.registerAlertOps(api)
+	s.registerNoticeOps(api)
 
 	// --- Connected Clients & Existing Share Import ---
 	huma.Register(api, huma.Operation{

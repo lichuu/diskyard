@@ -557,7 +557,7 @@
 <div class="subtabs">
   {#if admin}<button class="subtab {subtab === 'config' ? 'active' : ''}" onclick={() => selectSubtab('config')}>Settings</button>{/if}
   <button class="subtab {subtab === 'access' ? 'active' : ''}" onclick={() => selectSubtab('access')}>Accounts</button>
-  <button class="subtab {subtab === 'alerts' ? 'active' : ''}" onclick={() => selectSubtab('alerts')}>Alerts{activeAlerts.length > 0 ? ` (${activeAlerts.length})` : ''}</button>
+  <button class="subtab {subtab === 'alerts' ? 'active' : ''}" onclick={() => selectSubtab('alerts')}>Alerts</button>
   {#if admin}<button class="subtab {subtab === 'keys' ? 'active' : ''}" onclick={() => selectSubtab('keys')}>API keys</button>{/if}
   <button class="subtab {subtab === 'audit' ? 'active' : ''}" onclick={() => selectSubtab('audit')}>History</button>
 </div>
@@ -665,6 +665,7 @@
         {#if activeAlerts.length === 0}<span class="badge state on">All clear</span>{/if}
       </div>
       {#if activeAlerts.length > 0}
+        <p class="muted small">The bell shows these too, with everything else that needs a look.</p>
         <ul class="lines">
           {#each activeAlerts as al}
             <li>

@@ -3,6 +3,7 @@ package alerts
 import (
 	"context"
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -121,7 +122,7 @@ var scrubErrorsRe = regexp.MustCompile(`(?i)with (\d+) errors?`)
 
 func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 	prefix := "pool:" + p.Kind + ":" + p.Name + ":"
-	label := fmt.Sprintf("Pool %s (%s)", p.Name, p.Kind)
+	label := fmt.Sprintf("Pool %s (%s)", poolName(p), p.Kind)
 	if p.State != "online" && p.State != "scrubbing" {
 		g.add(prefix+"state", "storage", "critical", fmt.Sprintf("%s is %s", label, p.State))
 	}
@@ -174,6 +175,23 @@ func poolProblems(p domain.Pool, now time.Time, g *gathered) {
 			g.add(prefix+"space", "storage", level, fmt.Sprintf("%s is %.0f%% full (%s free).", label, pct, humanBytes(p.FreeBytes)))
 		}
 	}
+}
+
+// generatedPoolName is the name Diskyard gives a Btrfs filesystem that has
+// no label: "btrfs-" and the start of its UUID.
+var generatedPoolName = regexp.MustCompile(`^btrfs-[0-9a-f]{6,}$`)
+
+// poolName is what the owner calls a pool. A generated name means nothing to
+// them, so such a pool goes by the folder it is mounted on (/mnt/cache is
+// "cache"), as the Overview names it. Alert keys keep the real name.
+func poolName(p domain.Pool) string {
+	if p.Mountpoint == "" || !generatedPoolName.MatchString(p.Name) {
+		return p.Name
+	}
+	if base := path.Base(p.Mountpoint); base != "/" && base != "." {
+		return base
+	}
+	return p.Name
 }
 
 func humanBytes(n int64) string {
