@@ -454,11 +454,11 @@ func zfsRootPool(procMounts string) string {
 
 // --- SMART ---
 
-// smartctlArgs reads identity, the overall verdict, the attributes and the
-// self-test log. --nocheck=standby leaves a disk in standby alone; smartctl
+// smartctlArgs reads identity, the overall verdict, the attributes, the
+// self-test log and the lifetime temperatures. --nocheck=standby leaves a disk in standby alone; smartctl
 // then exits with bit 1 set and says so.
 func smartctlArgs(path string) []string {
-	return []string{"--nocheck=standby", "-j", "-i", "-H", "-A", "-l", "selftest", path}
+	return []string{"--nocheck=standby", "-j", "-i", "-H", "-A", "-l", "selftest", "-l", "scttempsts", path}
 }
 
 // smartctl's exit status is a bit mask (smartctl(8), "RETURN VALUES").
@@ -486,7 +486,8 @@ type smartDoc struct {
 		Passed *bool `json:"passed"`
 	} `json:"smart_status"`
 	Temperature *struct {
-		Current *int64 `json:"current"`
+		Current     *int64 `json:"current"`
+		LifetimeMax *int64 `json:"lifetime_max"`
 	} `json:"temperature"`
 	PowerOnTime *struct {
 		Hours *int64 `json:"hours"`
@@ -571,6 +572,9 @@ func parseSmartctl(d *domain.Disk, stdout, stderr string, code int) {
 	if doc.Temperature != nil && doc.Temperature.Current != nil && *doc.Temperature.Current > 0 {
 		d.TempC = intPtr(*doc.Temperature.Current)
 	}
+	if doc.Temperature != nil && doc.Temperature.LifetimeMax != nil && *doc.Temperature.LifetimeMax > 0 {
+		d.MaxTempC = intPtr(*doc.Temperature.LifetimeMax)
+	}
 	if doc.PowerOnTime != nil && doc.PowerOnTime.Hours != nil {
 		d.PowerHours = intPtr(*doc.PowerOnTime.Hours)
 	}
@@ -579,6 +583,10 @@ func parseSmartctl(d *domain.Disk, stdout, stderr string, code int) {
 			switch a.ID {
 			case 5:
 				d.ReallocatedSectors = a.Raw.Value
+			case 187:
+				d.UncorrectableErrors = a.Raw.Value
+			case 199:
+				d.LinkErrors = a.Raw.Value
 			case 197:
 				d.PendingSectors = a.Raw.Value
 			case 198:
@@ -658,7 +666,8 @@ func firstLine(s string) string {
 	return s
 }
 
-// diskProblems describes a disk's health problems for the report.
+// diskProblems describes a disk's health problems for the report. Temperature
+// is left to the alerts, which know the limits the owner set.
 func diskProblems(d domain.Disk) []string {
 	var out []string
 	switch d.Health {
@@ -666,9 +675,6 @@ func diskProblems(d domain.Disk) []string {
 		out = append(out, fmt.Sprintf("Disk %s is failing: %s", diskLabel(d), d.HealthNote))
 	case "warning":
 		out = append(out, fmt.Sprintf("Disk %s shows early signs of failure: %s", diskLabel(d), d.HealthNote))
-	}
-	if d.TempC != nil && *d.TempC >= 55 {
-		out = append(out, fmt.Sprintf("Disk %s temperature is high (%d°C)", diskLabel(d), *d.TempC))
 	}
 	return out
 }

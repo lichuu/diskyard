@@ -30,6 +30,8 @@ type Disk struct {
 	SizeBytes  int64  `json:"sizeBytes"`
 	Rotational bool   `json:"rotational"`
 	TempC      *int   `json:"tempC,omitempty"`
+	// MaxTempC is the hottest the drive has ever been, by its own record.
+	MaxTempC   *int   `json:"maxTempC,omitempty"`
 	PowerHours *int   `json:"powerHours,omitempty"`
 	Health     string `json:"health"` // ok | warning | failing | asleep | unknown
 	// HealthNote says in plain words why Health is not ok (or why it could
@@ -40,12 +42,17 @@ type Disk struct {
 	LastHealth string `json:"lastHealth,omitempty"`
 
 	// SMART early warnings. Nil means the drive does not report the value.
-	ReallocatedSectors      *int64 `json:"reallocatedSectors,omitempty"`   // ATA 5 or the SCSI grown defect list
-	PendingSectors          *int64 `json:"pendingSectors,omitempty"`       // ATA 197
-	OfflineUncorrectable    *int64 `json:"offlineUncorrectable,omitempty"` // ATA 198
-	MediaErrors             *int64 `json:"mediaErrors,omitempty"`          // NVMe media and data integrity errors
-	PercentageUsed          *int   `json:"percentageUsed,omitempty"`       // NVMe share of rated endurance used
-	AvailableSpare          *int   `json:"availableSpare,omitempty"`       // NVMe spare capacity left, percent
+	ReallocatedSectors   *int64 `json:"reallocatedSectors,omitempty"`   // ATA 5 or the SCSI grown defect list
+	PendingSectors       *int64 `json:"pendingSectors,omitempty"`       // ATA 197
+	OfflineUncorrectable *int64 `json:"offlineUncorrectable,omitempty"` // ATA 198
+	MediaErrors          *int64 `json:"mediaErrors,omitempty"`          // NVMe media and data integrity errors
+	// UncorrectableErrors and LinkErrors count over the drive's whole life and
+	// never go down. An old count says little about the drive now, so neither
+	// changes Health; the alerts watch them for growth.
+	UncorrectableErrors     *int64 `json:"uncorrectableErrors,omitempty"` // ATA 187
+	LinkErrors              *int64 `json:"linkErrors,omitempty"`          // ATA 199, interface CRC errors
+	PercentageUsed          *int   `json:"percentageUsed,omitempty"`      // NVMe share of rated endurance used
+	AvailableSpare          *int   `json:"availableSpare,omitempty"`      // NVMe spare capacity left, percent
 	AvailableSpareThreshold *int   `json:"availableSpareThreshold,omitempty"`
 	// LastSelfTest is the result of the most recent SMART self-test in
 	// smartctl's words, for example "Completed without error".

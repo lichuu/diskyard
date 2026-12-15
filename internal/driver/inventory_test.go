@@ -219,6 +219,16 @@ func TestParseSmartctlEarlyWarnings(t *testing.T) {
 			},
 		},
 		{
+			name:       "old lifetime errors and peak temperature are read but change no verdict",
+			out:        `{"smart_status":{"passed":true},"temperature":{"current":48,"lifetime_max":94},"ata_smart_attributes":{"table":[{"id":187,"raw":{"value":214}},{"id":199,"raw":{"value":1}}]}}`,
+			wantHealth: "ok",
+			check: func(t *testing.T, d domain.Disk) {
+				if *d.UncorrectableErrors != 214 || *d.LinkErrors != 1 || *d.MaxTempC != 94 {
+					t.Fatalf("lifetime values: %+v", d)
+				}
+			},
+		},
+		{
 			name:       "reallocated and pending sectors are a warning although SMART passes",
 			out:        `{"smart_support":{"available":true},"smart_status":{"passed":true},` + ataTable(500, 40, 0) + `}`,
 			wantHealth: "warning", wantNote: "500 reallocated sectors; 40 pending sectors",

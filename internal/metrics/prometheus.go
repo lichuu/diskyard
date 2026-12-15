@@ -131,10 +131,11 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 	}
 	w.family("diskyard_build_info", "Always 1; the version label is the running diskyard.", one("1", "version", version))
 
-	// Per-pool samples are labelled families further down, from the storage report.
+	// Per-pool and per-disk samples are labelled families further down, from
+	// the storage report.
 	keys := make([]string, 0, len(snap))
 	for k := range snap {
-		if !strings.HasPrefix(k, "pool_used_pct:") && !strings.HasPrefix(k, "pool_used_bytes:") {
+		if !strings.HasPrefix(k, "pool_used_pct:") && !strings.HasPrefix(k, "pool_used_bytes:") && !strings.HasPrefix(k, "disk_temp_c:") {
 			keys = append(keys, k)
 		}
 	}
@@ -410,7 +411,7 @@ func writeStorage(w *expo, stor domain.StorageReport) {
 	w.family("diskyard_pool_used_pct", "Space used in the pool or array, percent.", pct)
 	w.family("diskyard_pool_last_scrub_timestamp_seconds", "When the last scrub of the pool finished, Unix time; absent when the pool does not say.", scrub)
 
-	var dHealthy, dTemp, dHours []sample
+	var dHealthy, dTemp, dMax, dHours, dUnc, dLink []sample
 	for _, d := range stor.Disks {
 		// V2's disk, and V1's device and serial for the same disk.
 		l := []string{"disk", d.Name, "device", d.Name, "serial", d.Serial}
@@ -423,12 +424,24 @@ func writeStorage(w *expo, stor domain.StorageReport) {
 		if d.TempC != nil {
 			dTemp = append(dTemp, sample{labels: l, value: strconv.Itoa(*d.TempC)})
 		}
+		if d.MaxTempC != nil {
+			dMax = append(dMax, sample{labels: l, value: strconv.Itoa(*d.MaxTempC)})
+		}
+		if d.UncorrectableErrors != nil {
+			dUnc = append(dUnc, sample{labels: l, value: strconv.FormatInt(*d.UncorrectableErrors, 10)})
+		}
+		if d.LinkErrors != nil {
+			dLink = append(dLink, sample{labels: l, value: strconv.FormatInt(*d.LinkErrors, 10)})
+		}
 		if d.PowerHours != nil {
 			dHours = append(dHours, sample{labels: l, value: strconv.Itoa(*d.PowerHours)})
 		}
 	}
 	w.family("diskyard_disk_healthy", "1 if SMART says the disk is ok, 0 if failing; absent when unknown, asleep or without SMART.", dHealthy)
 	w.family("diskyard_disk_temperature_celsius", "Disk temperature from SMART.", dTemp)
+	w.family("diskyard_disk_temperature_max_celsius", "Highest temperature in the disk's lifetime from SMART.", dMax)
+	w.family("diskyard_disk_uncorrectable_errors", "Uncorrectable errors in the disk's lifetime from SMART.", dUnc)
+	w.family("diskyard_disk_link_errors", "Interface CRC errors in the disk's lifetime from SMART.", dLink)
 	w.family("diskyard_disk_power_on_hours", "Disk power-on hours from SMART.", dHours)
 }
 

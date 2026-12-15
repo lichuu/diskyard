@@ -137,6 +137,12 @@ func (c *Collector) seedMockHistory(ctx context.Context) {
 	if len(existing["cpu_pct"]) >= 10 {
 		return
 	}
+	var disks []domain.Disk
+	if c.host != nil {
+		if stor, err := c.host.InspectStorage(ctx); err == nil {
+			disks = stor.Disks
+		}
+	}
 	for i := 30; i >= 1; i-- {
 		ts := now.Add(-time.Duration(i) * 2 * time.Minute)
 		phase := float64(i) * 0.35
@@ -148,6 +154,11 @@ func (c *Collector) seedMockHistory(ctx context.Context) {
 		c.writePoint(ctx, ts, "mem_pct", mem)
 		c.writePoint(ctx, ts, "disk_mbps", diskMB)
 		c.writePoint(ctx, ts, "net_mbps", netMB)
+		for n, d := range disks {
+			if d.TempC != nil {
+				c.writePoint(ctx, ts, DiskTempSeries(d), float64(*d.TempC)+math.Round(2*math.Sin(phase*0.6+float64(n))))
+			}
+		}
 	}
 }
 
@@ -188,6 +199,11 @@ func (c *Collector) samplePoolsIfDue(ctx context.Context, now time.Time) {
 	if err != nil {
 		return
 	}
+	for _, d := range stor.Disks {
+		if d.TempC != nil {
+			c.writePoint(ctx, now, DiskTempSeries(d), float64(*d.TempC))
+		}
+	}
 	var totalSize, totalUsed int64
 	for _, p := range stor.Pools {
 		if p.SizeBytes <= 0 {
@@ -205,6 +221,15 @@ func (c *Collector) samplePoolsIfDue(ctx context.Context, now time.Time) {
 		aggPct := clampPct(100.0 * float64(totalUsed) / float64(totalSize))
 		c.writePoint(ctx, now, "storage_used_pct", aggPct)
 	}
+}
+
+// DiskTempSeries names a disk's temperature history. It goes by serial number:
+// sda can be another disk after a restart.
+func DiskTempSeries(d domain.Disk) string {
+	if d.Serial != "" {
+		return "disk_temp_c:" + d.Serial
+	}
+	return "disk_temp_c:" + d.Name
 }
 
 func clampPct(v float64) float64 {

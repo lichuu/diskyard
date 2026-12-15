@@ -62,6 +62,7 @@ func mockBlockTree() ([]blockDev, map[string]string, map[string]mockSMART) {
 	i := func(v int) *int { return &v }
 	ata := func(temp, hours int, realloc, pending int64) domain.Disk {
 		return domain.Disk{TempC: i(temp), PowerHours: i(hours), ReallocatedSectors: n(realloc), PendingSectors: n(pending), OfflineUncorrectable: n(0),
+			MaxTempC: i(temp + 14), UncorrectableErrors: n(0), LinkErrors: n(0),
 			LastSelfTest: "Completed without error", LastSelfTestPassed: boolPtr(true)}
 	}
 	smart := map[string]mockSMART{
@@ -90,7 +91,8 @@ func mockDisks(tree []blockDev, links map[string]string, smart map[string]mockSM
 		d := &disks[i]
 		if s, ok := smart[d.Name]; ok {
 			c := s.counters
-			d.TempC, d.PowerHours = c.TempC, c.PowerHours
+			d.TempC, d.MaxTempC, d.PowerHours = c.TempC, c.MaxTempC, c.PowerHours
+			d.UncorrectableErrors, d.LinkErrors = c.UncorrectableErrors, c.LinkErrors
 			d.ReallocatedSectors, d.PendingSectors, d.OfflineUncorrectable = c.ReallocatedSectors, c.PendingSectors, c.OfflineUncorrectable
 			d.MediaErrors, d.PercentageUsed, d.AvailableSpare, d.AvailableSpareThreshold = c.MediaErrors, c.PercentageUsed, c.AvailableSpare, c.AvailableSpareThreshold
 			d.LastSelfTest, d.LastSelfTestPassed = c.LastSelfTest, c.LastSelfTestPassed
