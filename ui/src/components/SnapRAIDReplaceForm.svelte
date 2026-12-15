@@ -1,7 +1,12 @@
 <script lang="ts">
-  import { memberTone } from '../lib/storageView';
+  import { fmtBytes } from '../lib/client';
+  import { diskHealth, memberTone } from '../lib/storageView';
   import {
     STORAGE_FILESYSTEMS,
+    pickSnapRAIDReplaceDevice,
+    pickSnapRAIDReplaceMember,
+    resizeSnapRAIDReplacePairs,
+    snapRAIDMemberDisk,
     snapRAIDRecoveryAssessment,
     type SnapRAIDReplacePair,
     type StorageFilesystem,
@@ -16,47 +21,38 @@
     pool: StoragePoolLike;
     dataMembers: readonly StoragePoolMemberLike[];
     availableDisks: readonly Disk[];
+    disks: readonly Disk[];
     pairs: SnapRAIDReplacePair[];
     filesystem: StorageFilesystem;
     disabled?: boolean;
-    diskLabel: (d: Disk) => string;
   }
 
   let {
     pool,
     dataMembers,
     availableDisks,
+    disks,
     pairs = $bindable(),
     filesystem = $bindable(),
     disabled = false,
-    diskLabel,
   }: Props = $props();
 
   let assessment = $derived(snapRAIDRecoveryAssessment(pool, pairs));
   let canRecoverTwo = $derived(dataMembers.length >= 2 && assessment.totalParityCount >= 2);
   let pairCount = $derived<1 | 2>(pairs.length >= 2 ? 2 : 1);
-  let dataByName = $derived(new Map(dataMembers.map((m) => [m.name, m])));
 
-  function setMode(nextCount: 1 | 2) {
-    if (nextCount === pairCount) return;
-    if (nextCount === 1) {
-      pairs = [pairs[0] ?? { member: dataMembers[0]?.name ?? '', device: '' }];
-      return;
-    }
-    const first = pairs[0] ?? { member: dataMembers[0]?.name ?? '', device: '' };
-    const nextMember = dataMembers.find((m) => m.name !== first.member)?.name ?? '';
-    pairs = [first, { member: nextMember, device: '' }];
+  function setMode(count: 1 | 2) {
+    if (count !== pairCount) pairs = resizeSnapRAIDReplacePairs(pool, pairs, count);
   }
 
-  function updatePair(index: number, patch: Partial<SnapRAIDReplacePair>) {
-    pairs = pairs.map((p, i) => (i === index ? { ...p, ...patch } : p));
+  function diskLine(d: Disk): string {
+    return [fmtBytes(d.sizeBytes), d.name, d.serial].filter(Boolean).join(', ');
   }
 
-  function memberOptionLabel(m: StoragePoolMemberLike): string {
-    const s = (m.state || '').toLowerCase();
-    return s && s !== 'online' ? `${m.name} (${m.state})` : m.name;
+  function shortDisk(path: string): string {
+    const d = availableDisks.find((x) => x.path === path);
+    return d ? `${d.model || d.name} (${d.name})` : '';
   }
-
 </script>
 
 <div class="stack" style="gap: 12px;">
@@ -80,55 +76,93 @@
     <div class="notice bad" role="alert" style="margin: 0;">{blocker}</div>
   {/each}
 
-  {#if availableDisks.length < pairCount}
+  {#if availableDisks.length > 0 && availableDisks.length < pairCount}
     <div class="notice bad" role="alert" style="margin: 0;">
-      Needs {pairCount} blank {pairCount === 1 ? 'disk' : 'disks'}, {availableDisks.length} found. Wipe an unused disk or plug one in.
+      Needs {pairCount} blank disks, {availableDisks.length} found. Wipe an unused disk or plug one in.
     </div>
   {/if}
 
   {#each pairs as pair, idx}
-    {@const otherMembers = new Set(pairs.filter((_, i) => i !== idx).map((p) => p.member).filter(Boolean))}
-    {@const otherDevices = new Set(pairs.filter((_, i) => i !== idx).map((p) => p.device).filter(Boolean))}
-    {@const chosenMember = dataByName.get(pair.member)}
-    {@const tone = memberTone(chosenMember?.state)}
-    <div class="pair-grid">
-      <div class="well">
-        <label class="field">
-          <span class="label-line">
-            Old disk{pairCount === 2 ? ` ${idx + 1}` : ''}
-            {#if chosenMember && tone}<span class="badge state {tone}">{chosenMember.state}</span>{/if}
-          </span>
-          <select
-            value={pair.member}
-            onchange={(e) => updatePair(idx, { member: (e.currentTarget as HTMLSelectElement).value })}
-            disabled={disabled}
-            required
-          >
-            <option value="">Pick a disk…</option>
-            {#each dataMembers as m}
-              <option value={m.name} disabled={otherMembers.has(m.name)}>{memberOptionLabel(m)}</option>
+    {@const other = pairs.length === 2 ? pairs[1 - idx] : undefined}
+    {@const n = idx + 1}
+    <svelte:element
+      this={pairCount === 2 ? 'fieldset' : 'div'}
+      class={pairCount === 2 ? 'well pair' : 'pair'}
+      data-pair={n}
+    >
+      {#if pairCount === 2}
+        <legend class="pair-name">
+          <span class="pair-num">{n}</span>
+          <span class="path">{pair.member || 'Old disk'}</span>
+          <span aria-hidden="true">→</span>
+          <span class="sr-only">replaced by</span>
+          <span>{shortDisk(pair.device) || 'New disk'}</span>
+        </legend>
+      {/if}
+      <div class="pair-grid">
+        <div role="radiogroup" aria-labelledby="snapraid-old-{n}">
+          <span class="field-title" id="snapraid-old-{n}">Old disk{pairCount === 2 ? ` ${n}` : ''}</span>
+          <div class="choices">
+            {#each dataMembers as m (m.name)}
+              {@const tone = memberTone(m.state)}
+              {@const d = snapRAIDMemberDisk(m, disks)}
+              {@const taken = other?.member === m.name}
+              <label class="choice" class:picked={pair.member === m.name} class:off={taken}>
+                <input
+                  type="radio"
+                  name="snapraid-old-{n}"
+                  value={m.name}
+                  checked={pair.member === m.name}
+                  onchange={() => (pairs = pickSnapRAIDReplaceMember(pairs, idx, m.name))}
+                  disabled={disabled || taken}
+                />
+                <span class="pick-text">
+                  <strong class="path">{m.name}</strong>
+                  {#if d}
+                    <span class="small">{d.model || d.name}</span>
+                    <span class="muted small">{diskLine(d)}</span>
+                  {:else if m.path}
+                    <span class="muted small path">{m.path}</span>
+                  {/if}
+                  {#if taken}<span class="muted small">Old disk {2 - idx}</span>{/if}
+                </span>
+                {#if tone}<span class="badge state {tone}">{m.state}</span>{/if}
+              </label>
             {/each}
-          </select>
-        </label>
+          </div>
+        </div>
+        <div class="pair-arrow" aria-hidden="true">→</div>
+        <div role="radiogroup" aria-labelledby="snapraid-new-{n}">
+          <span class="field-title" id="snapraid-new-{n}">New disk{pairCount === 2 ? ` ${n}` : ''}</span>
+          {#if availableDisks.length === 0}
+            <div class="notice bad" style="margin: 0;">No blank disks. Wipe an unused disk or plug one in.</div>
+          {:else}
+            <div class="choices">
+              {#each availableDisks as d (d.path)}
+                {@const h = diskHealth(d)}
+                {@const taken = other?.device === d.path}
+                <label class="choice" class:picked={pair.device === d.path} class:off={taken}>
+                  <input
+                    type="radio"
+                    name="snapraid-new-{n}"
+                    value={d.path}
+                    checked={pair.device === d.path}
+                    onchange={() => (pairs = pickSnapRAIDReplaceDevice(pairs, idx, d.path))}
+                    disabled={disabled || taken}
+                  />
+                  <span class="pick-text">
+                    <strong>{d.model || d.name}</strong>
+                    <span class="muted small">{diskLine(d)}</span>
+                    {#if taken}<span class="muted small">{other?.member ? `Replaces ${other.member}` : `New disk ${2 - idx}`}</span>{/if}
+                  </span>
+                  {#if h.tone !== 'on'}<span class="badge state {h.tone}">{h.label}</span>{/if}
+                </label>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
-      <div class="pair-arrow" aria-hidden="true">→</div>
-      <div class="well">
-        <label class="field">
-          New disk{pairCount === 2 ? ` ${idx + 1}` : ''}
-          <select
-            value={pair.device}
-            onchange={(e) => updatePair(idx, { device: (e.currentTarget as HTMLSelectElement).value })}
-            disabled={disabled || availableDisks.length === 0}
-            required
-          >
-            <option value="">Pick a blank disk…</option>
-            {#each availableDisks as d}
-              <option value={d.path} disabled={otherDevices.has(d.path)}>{diskLabel(d)}</option>
-            {/each}
-          </select>
-        </label>
-      </div>
-    </div>
+    </svelte:element>
   {/each}
 
   {#if assessment.warnings.length > 0}
@@ -154,17 +188,41 @@
 </div>
 
 <style>
-  .pick-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .choice.off { opacity: 0.6; cursor: not-allowed; }
-  .label-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pick-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+  .choice .badge { flex: none; align-self: center; }
+  .choice.off { opacity: 0.55; cursor: not-allowed; }
+  fieldset.pair { margin: 0; gap: 10px; }
+  .pair-name {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 0;
+    float: left;
+    width: 100%;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .pair-num {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--accent-bg);
+    color: var(--accent);
+    font-size: 12px;
+  }
   .pair-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: 8px;
-    align-items: center;
+    gap: 10px;
+    align-items: start;
+    clear: both;
   }
-  .pair-grid select { width: 100%; min-width: 0; }
+  .pair-grid .choices { grid-template-columns: minmax(0, 1fr); }
   .pair-arrow {
+    align-self: center;
     font-size: 18px;
     color: var(--muted);
   }
@@ -172,6 +230,14 @@
     border-color: var(--warn);
     color: var(--text);
     background: color-mix(in srgb, var(--warn) 12%, transparent);
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
   @media (max-width: 720px) {
     .pair-grid {

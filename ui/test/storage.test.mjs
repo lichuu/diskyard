@@ -19,7 +19,12 @@ import {
   poolActions,
   pruneSelectedPaths,
   reconcileMemberSelection,
+  initialSnapRAIDReplacePairs,
+  pickSnapRAIDReplaceDevice,
+  pickSnapRAIDReplaceMember,
   reconcileReplacePairs,
+  resizeSnapRAIDReplacePairs,
+  snapRAIDMemberDisk,
   snapRAIDDataMembers,
   snapRAIDParityMembers,
   snapRAIDRecoveryAssessment,
@@ -907,4 +912,65 @@ test('standalone mergerfs create_pool and add_disk branch mode contracts', () =>
     ['/mnt/disk1'],
   );
   assert.deepEqual(suggestions, ['/mnt/disk2', '/mnt/tank']);
+});
+
+test('SnapRAID replace starts with the failed data disks and never a new disk', () => {
+  const pool = (failed) => ({
+    kind: 'snapraid',
+    members: ['parity', '2-parity', 'd1', 'd2', 'd3'].map((name) => ({ name, state: failed.includes(name) ? 'faulted' : 'online' })),
+  });
+  assert.deepEqual(initialSnapRAIDReplacePairs(pool([])), [{ member: '', device: '' }]);
+  assert.deepEqual(initialSnapRAIDReplacePairs(pool(['d2'])), [{ member: 'd2', device: '' }]);
+  assert.deepEqual(initialSnapRAIDReplacePairs(pool(['d2', 'd3'])), [
+    { member: 'd2', device: '' },
+    { member: 'd3', device: '' },
+  ]);
+});
+
+test('SnapRAID replace: switching to two disks fills in only the other failed disk', () => {
+  const members = (failed) => ['parity', '2-parity', 'd1', 'd2', 'd3'].map((name) => ({ name, state: failed.includes(name) ? 'faulted' : 'online' }));
+  const one = [{ member: 'd2', device: '/dev/sdc' }];
+  // Nothing else failed: the second old disk is left for the user.
+  assert.deepEqual(resizeSnapRAIDReplacePairs({ kind: 'snapraid', members: members(['d2']) }, one, 2), [
+    { member: 'd2', device: '/dev/sdc' },
+    { member: '', device: '' },
+  ]);
+  assert.deepEqual(resizeSnapRAIDReplacePairs({ kind: 'snapraid', members: members(['d2', 'd3']) }, one, 2), [
+    { member: 'd2', device: '/dev/sdc' },
+    { member: 'd3', device: '' },
+  ]);
+  assert.deepEqual(
+    resizeSnapRAIDReplacePairs({ kind: 'snapraid', members: members([]) }, [...one, { member: 'd3', device: '/dev/sdd' }], 1),
+    one,
+  );
+});
+
+test('SnapRAID replace: a changed old disk drops its new disk, and no disk is in two pairs', () => {
+  const pairs = [
+    { member: 'd2', device: '/dev/sdc' },
+    { member: 'd3', device: '/dev/sdd' },
+  ];
+  assert.deepEqual(pickSnapRAIDReplaceMember(pairs, 0, 'd1'), [
+    { member: 'd1', device: '' },
+    { member: 'd3', device: '/dev/sdd' },
+  ]);
+  assert.deepEqual(pickSnapRAIDReplaceMember(pairs, 0, 'd2'), pairs);
+  assert.deepEqual(pickSnapRAIDReplaceMember(pairs, 0, 'd3'), pairs);
+  assert.deepEqual(pickSnapRAIDReplaceDevice(pairs, 0, '/dev/sdd'), pairs);
+  assert.deepEqual(pickSnapRAIDReplaceDevice(pairs, 0, '/dev/sde'), [
+    { member: 'd2', device: '/dev/sde' },
+    { member: 'd3', device: '/dev/sdd' },
+  ]);
+});
+
+test('SnapRAID data disks are found by where they are mounted', () => {
+  const disks = [
+    { name: 'sde', filesystems: [{ mountpoint: '/mnt/disk1' }] },
+    { name: 'sdf', filesystems: [{ mountpoint: '/mnt/disk2/' }] },
+    { name: 'sdg' },
+  ];
+  assert.equal(snapRAIDMemberDisk({ path: '/mnt/disk1/' }, disks)?.name, 'sde');
+  assert.equal(snapRAIDMemberDisk({ path: '/mnt/disk2' }, disks)?.name, 'sdf');
+  assert.equal(snapRAIDMemberDisk({ path: '/mnt/disk3' }, disks), undefined);
+  assert.equal(snapRAIDMemberDisk({ path: '' }, disks), undefined);
 });

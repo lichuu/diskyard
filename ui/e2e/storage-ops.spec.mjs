@@ -52,8 +52,8 @@ for (const width of [390, 1366]) {
   });
 }
 
-for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
-  test(`SnapRAID pairs only explicitly chosen replacements at ${width}px`, async ({ page }) => {
+for (const [width, failed] of [[360, ['d2']], [1366, ['d2']], [360, ['d2', 'd3']], [1366, ['d2', 'd3']]]) {
+  test(`SnapRAID pairs only explicitly chosen replacements for ${failed.length} failed at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     let swapped = false;
     await page.route('**/api/v1/storage', async route => {
@@ -64,7 +64,7 @@ for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
       pool.state = 'degraded';
       pool.canSync = false;
       pool.members = ['parity', '2-parity', 'd1', 'd2', 'd3'].map(name => ({
-        name, path: '/mnt/' + name, state: failed.includes(name) ? 'faulted' : 'online',
+        name, path: name === 'd1' ? '/mnt/disk1' : '/mnt/' + name, state: failed.includes(name) ? 'faulted' : 'online',
       }));
       await route.fulfill({ response, json: report });
     });
@@ -85,21 +85,71 @@ for (const [width, failed] of [[390, ['d2']], [1366, ['d2', 'd3']]]) {
     await expect(form).toBeVisible();
     const preview = form.getByRole('button', { name: 'Continue', exact: true });
     await expect(preview).toBeDisabled();
+    const two = failed.length === 2;
+    const oldGroup = i => form.getByRole('radiogroup', { name: two ? `Old disk ${i + 1}` : 'Old disk', exact: true });
+    const newGroup = i => form.getByRole('radiogroup', { name: two ? `New disk ${i + 1}` : 'New disk', exact: true });
+    const pick = (group, value) => group.locator(`input[type="radio"][value="${value}"]`);
+    const row = (group, value) => group.locator('label').filter({ has: page.locator(`input[value="${value}"]`) });
+    // An old disk that is there shows the disk it is mounted from.
+    await expect(row(oldGroup(0), 'd1')).toContainText('WD Red Plus 4TB');
+    await expect(row(oldGroup(0), 'd1')).toContainText('VDG201');
     const devices = ['/dev/sdd', '/dev/sdc'].slice(0, failed.length);
     for (const [i, name] of failed.entries()) {
-      const selects = page.locator('.pair-grid').nth(i).locator('select');
-      await expect(selects.first()).toHaveValue(name);
-      await expect(selects.last()).toHaveValue('');
-      await selects.last().selectOption(devices[i]);
+      await expect(pick(oldGroup(i), name)).toBeChecked();
+      await expect(newGroup(i).locator('input:checked')).toHaveCount(0);
+      await pick(newGroup(i), devices[i]).check();
+    }
+    if (two) {
+      // Which new disk replaces which old one, in each pair's name.
+      await expect(form.locator('[data-pair="1"] legend')).toHaveText(/^1\s*d2\s*→\s*replaced by\s*Seagate IronWolf 8TB \(sdd\)$/);
+      await expect(form.locator('[data-pair="2"] legend')).toHaveText(/^2\s*d3\s*→\s*replaced by\s*Seagate IronWolf 8TB \(sdc\)$/);
+      // A disk the other pair has can't be picked, and says why.
+      await expect(pick(newGroup(1), '/dev/sdd')).toBeDisabled();
+      await expect(row(newGroup(1), '/dev/sdd')).toContainText('Replaces d2');
+      await expect(pick(oldGroup(1), 'd2')).toBeDisabled();
+    } else {
+      // Two at once never picks an online old disk or any new disk.
+      await form.getByRole('radio', { name: 'Two disks at once' }).check();
+      const group = (what, n) => form.getByRole('radiogroup', { name: `${what} disk ${n}`, exact: true });
+      await expect(pick(group('Old', 1), 'd2')).toBeChecked();
+      await expect(pick(group('New', 1), devices[0])).toBeChecked();
+      await expect(group('Old', 2).locator('input:checked')).toHaveCount(0);
+      await expect(group('New', 2).locator('input:checked')).toHaveCount(0);
+      await expect(preview).toBeDisabled();
+      await expect(pick(group('New', 2), devices[0])).toBeDisabled();
+      await expect(row(group('New', 2), devices[0])).toContainText('Replaces d2');
+      await pick(group('Old', 2), 'd3').check();
+      await pick(group('New', 2), '/dev/sdc').check();
+      await expect(form.locator('[data-pair="2"] legend')).toHaveText(/^2\s*d3\s*→\s*replaced by\s*Seagate IronWolf 8TB \(sdc\)$/);
+      await expect(preview).toBeEnabled();
+      for (const scheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await form.screenshot({ path: `../.dev/browser-results/snapraid-replace-two-${width}-${scheme}.png` });
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      // Another old disk drops the new disk picked for the one before, and only that one.
+      await pick(group('Old', 1), 'd1').check();
+      await expect(group('New', 1).locator('input:checked')).toHaveCount(0);
+      await expect(pick(group('New', 2), '/dev/sdc')).toBeChecked();
+      await form.getByRole('radio', { name: 'One disk' }).check();
+      await expect(form.getByRole('radiogroup', { name: 'Old disk 2', exact: true })).toHaveCount(0);
+      await pick(oldGroup(0), 'd2').check();
+      await expect(newGroup(0).locator('input:checked')).toHaveCount(0);
+      await pick(newGroup(0), devices[0]).check();
     }
     await expect(preview).toBeEnabled();
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await form.screenshot({ path: `../.dev/browser-results/snapraid-replace-${two ? 'two' : 'one'}-${width}-${scheme}.png` });
+    }
+    await page.emulateMedia({ colorScheme: null });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     swapped = true;
     await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('menuitem', { name: /^Rescan/ }).click();
-    const firstDevice = page.locator('.pair-grid').first().locator('select').last();
-    await expect(firstDevice).toHaveValue('');
+    await expect(newGroup(0).locator('input:checked')).toHaveCount(0);
     await expect(preview).toBeDisabled();
-    await firstDevice.selectOption(devices[0]);
+    await pick(newGroup(0), devices[0]).check();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     const request = page.waitForRequest('**/api/v1/storage/plan');
     await preview.click();

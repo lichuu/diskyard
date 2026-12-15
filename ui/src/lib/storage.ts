@@ -649,6 +649,71 @@ export function buildSnapRAIDReplaceInput(
 }
 
 /**
+ * The replacements a SnapRAID replace form starts with: its failed data
+ * disks, at most two, each with no new disk picked.
+ */
+export function initialSnapRAIDReplacePairs(
+  pool: Pick<StoragePoolLike, 'kind' | 'members'> | null | undefined,
+): SnapRAIDReplacePair[] {
+  const failed = snapRAIDRecoveryAssessment(pool).degradedDataMembers;
+  return (failed.length ? failed.slice(0, 2) : ['']).map((member) => ({ member, device: '' }));
+}
+
+/**
+ * Switches a SnapRAID replace form between one and two replacements. It
+ * never picks a new disk. A second old disk is filled in only when it is
+ * the one other failed data disk.
+ */
+export function resizeSnapRAIDReplacePairs(
+  pool: Pick<StoragePoolLike, 'kind' | 'members'> | null | undefined,
+  pairs: readonly SnapRAIDReplacePair[],
+  count: 1 | 2,
+): SnapRAIDReplacePair[] {
+  const first = pairs[0] ?? { member: '', device: '' };
+  if (count === 1) return [{ ...first }];
+  if (pairs.length >= 2) return pairs.slice(0, 2).map((p) => ({ ...p }));
+  const others = snapRAIDRecoveryAssessment(pool).degradedDataMembers.filter((m) => m !== first.member);
+  return [{ ...first }, { member: others.length === 1 ? others[0] : '', device: '' }];
+}
+
+/**
+ * Sets the old disk of one replacement. A different old disk drops the new
+ * disk picked for the one before, and an old disk another replacement
+ * already has is refused.
+ */
+export function pickSnapRAIDReplaceMember(
+  pairs: readonly SnapRAIDReplacePair[],
+  index: number,
+  member: string,
+): SnapRAIDReplacePair[] {
+  if (pairs.some((p, i) => i !== index && member && p.member === member)) return [...pairs];
+  return pairs.map((p, i) => (i !== index || p.member === member ? p : { member, device: '' }));
+}
+
+/**
+ * Sets the new disk of one replacement. A disk another replacement already
+ * has is refused.
+ */
+export function pickSnapRAIDReplaceDevice(
+  pairs: readonly SnapRAIDReplacePair[],
+  index: number,
+  device: string,
+): SnapRAIDReplacePair[] {
+  if (pairs.some((p, i) => i !== index && device && p.device === device)) return [...pairs];
+  return pairs.map((p, i) => (i === index ? { ...p, device } : p));
+}
+
+/** The disk a SnapRAID data disk is mounted from, if it is there. */
+export function snapRAIDMemberDisk<D extends { filesystems?: readonly { mountpoint?: string }[] | null }>(
+  member: Pick<StoragePoolMemberLike, 'path'>,
+  disks: readonly D[],
+): D | undefined {
+  const mp = normalizeBranchPath(member.path ?? '');
+  if (!mp) return undefined;
+  return disks.find((d) => (d.filesystems ?? []).some((f) => f.mountpoint && normalizeBranchPath(f.mountpoint) === mp));
+}
+
+/**
  * Reconciles explicit member-to-device pairs after a live inventory refresh:
  * keeps valid member selections, clears disappeared replacement devices, and
  * never guesses or swaps user pairings.
