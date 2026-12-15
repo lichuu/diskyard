@@ -42,7 +42,7 @@ chown -R _diskyard:_diskyard /var/lib/diskyard
 grep -q "include = /etc/samba/diskyard.conf" /etc/samba/smb.conf
 
 # 4. Start UNPRIVILEGED diskyard-web as user _diskyard
-su -s /bin/sh _diskyard -c "/opt/diskyard/diskyard serve --listen 127.0.0.1:8480 --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock --secure-cookies=false" >/tmp/web.log 2>&1 &
+runuser -u _diskyard -- /opt/diskyard/diskyard serve --listen 127.0.0.1:8480 --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock --secure-cookies=false >/tmp/web.log 2>&1 &
 PID_W=$!
 for i in $(seq 1 30); do curl -sf http://127.0.0.1:8480/api/v1/session >/dev/null && break; sleep 0.1; done
 
@@ -273,8 +273,10 @@ grep -q "guest ok = no" /etc/samba/diskyard.conf
 sed -i 's/guest ok = no/guest ok = yes/; s/^ *valid users = .*//' /etc/samba/diskyard.conf
 printf '\n[ghost]\n    path = /srv/media\n    guest ok = yes\n    read only = no\n' >>/etc/samba/diskyard.conf
 cp /etc/samba/smb.conf /tmp/smb.conf.before
+# runuser runs the server as this very process, so wait returns only once it
+# is gone: a second one refuses to start beside it.
 kill $PID_W; wait $PID_W 2>/dev/null || true
-su -s /bin/sh _diskyard -c "/opt/diskyard/diskyard serve --listen 127.0.0.1:8480 --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock --secure-cookies=false" >>/tmp/web.log 2>&1 &
+runuser -u _diskyard -- /opt/diskyard/diskyard serve --listen 127.0.0.1:8480 --db /var/lib/diskyard/diskyard.db --master-key /var/lib/diskyard/master.key --agent-socket /run/diskyard/agent.sock --secure-cookies=false >>/tmp/web.log 2>&1 &
 PID_W=$!
 for i in $(seq 1 50); do grep -q "valid users = alice" /etc/samba/diskyard.conf && ! grep -q '^\[ghost\]' /etc/samba/diskyard.conf && break; sleep 0.1; done
 if ! grep -q "valid users = alice" /etc/samba/diskyard.conf || grep -q '^\[ghost\]' /etc/samba/diskyard.conf; then
