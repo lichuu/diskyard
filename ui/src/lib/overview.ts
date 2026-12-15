@@ -116,14 +116,22 @@ export function thingsToLookAt(f: OverviewFacts): LookItem[] {
     if (list.length === 1) out.push({ text: one(list[0].name), tone: t, href: '#/protection' });
     else if (list.length > 1) out.push({ text: many(list.length), tone: t, href: '#/protection' });
   };
+  // A failed last run also means no current backup: say it failed.
+  const failing = (s: ShareProtectionLike) => tone(s) === 'broken' && s.lastBackupStatus === 'failed';
   shareNotice(
-    backed.filter((s) => tone(s) === 'broken'),
+    f.shares.filter(failing),
     (name) => `The backup of "${name}" is failing.`,
     (n) => `The backup of ${n} shares is failing.`,
     'broken',
   );
   shareNotice(
-    f.shares.filter((s) => !shareBackedUp(s) && tone(s) !== 'none'),
+    backed.filter((s) => tone(s) === 'broken' && !failing(s)),
+    (name) => `The backup check for "${name}" is failing.`,
+    (n) => `The backup check for ${n} shares is failing.`,
+    'broken',
+  );
+  shareNotice(
+    f.shares.filter((s) => !shareBackedUp(s) && !failing(s) && tone(s) !== 'none'),
     (name) => `"${name}" is not backed up.`,
     (n) => `${n} shares are not backed up.`,
     'hold',

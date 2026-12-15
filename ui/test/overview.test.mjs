@@ -150,9 +150,11 @@ test('shares are not backed up, not checked or failing, each counted apart', () 
       { name: 'e', status: 'at_risk', backedUp: true },
       { name: 'f', status: 'protected', backedUp: true },
       { name: 'g', status: 'not_needed', backedUp: false },
+      { name: 'i', status: 'at_risk', backedUp: false, lastBackupStatus: 'failed' },
     ]),
     [
-      ['broken', 'The backup of "e" is failing.', '#/protection'],
+      ['broken', 'The backup of "i" is failing.', '#/protection'],
+      ['broken', 'The backup check for "e" is failing.', '#/protection'],
       ['hold', '2 shares are not backed up.', '#/protection'],
       ['hold', 'The backup of 2 shares has not been checked.', '#/protection'],
     ],
@@ -161,7 +163,7 @@ test('shares are not backed up, not checked or failing, each counted apart', () 
     ['hold', 'The backup of "c" has not been checked.', '#/protection'],
   ]);
   assert.deepEqual(look([{ name: 'e', status: 'at_risk', backedUp: true }, { name: 'h', status: 'at_risk', backedUp: true }]), [
-    ['broken', 'The backup of 2 shares is failing.', '#/protection'],
+    ['broken', 'The backup check for 2 shares is failing.', '#/protection'],
   ]);
 });
 
