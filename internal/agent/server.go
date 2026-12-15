@@ -698,5 +698,21 @@ func writeRPCResp(w http.ResponseWriter, v any, err error) {
 func writeRPCErr(w http.ResponseWriter, status int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	_ = json.NewEncoder(w).Encode(rpcError{Error: err.Error(), Busy: errors.Is(err, domain.ErrStorageBusy)})
+}
+
+// rpcError is a refusal as it crosses the socket. Busy keeps the
+// domain.ErrStorageBusy mark, which the text alone would lose; a side that
+// does not know the field reads the message as before.
+type rpcError struct {
+	Error string `json:"error"`
+	Busy  bool   `json:"busy,omitempty"`
+}
+
+// asError turns a refusal read from the socket back into an error.
+func (e rpcError) asError() error {
+	if e.Busy {
+		return domain.StorageBusy(e.Error)
+	}
+	return errors.New(e.Error)
 }

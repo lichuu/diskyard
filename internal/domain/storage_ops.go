@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -161,6 +162,20 @@ func poolKey(kind, pool string) string {
 	}
 	return kind + ":" + pool
 }
+
+// ErrStorageBusy is the reason of a refusal that passes by itself: other work
+// holds the pool, array or disk now. A scheduled scrub or sync waits for it
+// and tries again; every other refusal stands.
+var ErrStorageBusy = errors.New("the storage is busy")
+
+type storageBusyError struct{ msg string }
+
+func (e storageBusyError) Error() string        { return e.msg }
+func (e storageBusyError) Is(target error) bool { return target == ErrStorageBusy }
+
+// StorageBusy is a refusal with message msg because the storage is busy:
+// errors.Is(err, ErrStorageBusy) holds for it.
+func StorageBusy(msg string) error { return storageBusyError{msg: msg} }
 
 // StorageOpConflict returns, in plain words, why op can't start while the
 // running operations run: they work on the same pool or the same disk.

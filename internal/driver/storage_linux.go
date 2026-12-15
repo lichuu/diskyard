@@ -487,10 +487,13 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 			}
 		}
 		_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
-		_, stderr, code, err := runLongTool(ctx, step.Program, step.Args, logOut)
+		out, stderr, code, err := runLongTool(ctx, step.Program, step.Args, logOut)
 		if err != nil || code != 0 {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if step.Program == "snapraid" && err == nil && snapRAIDBusy(out+"\n"+stderr, code) {
+				return errSnapRAIDInUse
 			}
 			return fmt.Errorf("%s failed (exit %d): %s %v", step.Program, code, strings.TrimSpace(stderr), err)
 		}

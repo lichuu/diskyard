@@ -411,20 +411,23 @@ func (d *scrubDriver) Run(ctx context.Context, _ string, spec json.RawMessage, l
 		return "", err
 	}
 	defer release()
-	plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
-		Action:     "scrub_pool",
-		Kind:       s.Kind,
-		Pool:       s.Pool,
-		Mountpoint: s.Mountpoint,
-	})
-	if err != nil {
-		return "", err
-	}
-	res := &resultLines{w: logOut}
-	if err := d.host.ExecuteStoragePlan(ctx, domain.ExecutePlanRequest{
-		PlanID:        plan.PlanID,
-		ConfirmPhrase: plan.ConfirmPhrase,
-	}, res); err != nil {
+	var res *resultLines
+	if err := whenFree(ctx, logOut, func(logOut io.Writer) error {
+		plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
+			Action:     "scrub_pool",
+			Kind:       s.Kind,
+			Pool:       s.Pool,
+			Mountpoint: s.Mountpoint,
+		})
+		if err != nil {
+			return err
+		}
+		res = &resultLines{w: logOut}
+		return d.host.ExecuteStoragePlan(ctx, domain.ExecutePlanRequest{
+			PlanID:        plan.PlanID,
+			ConfirmPhrase: plan.ConfirmPhrase,
+		}, res)
+	}); err != nil {
 		return "", err
 	}
 	if res.last == "" {
@@ -479,15 +482,17 @@ func (d *snapraidSyncDriver) Run(ctx context.Context, _ string, _ json.RawMessag
 		return "", err
 	}
 	defer release()
-	plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
-		Action: "sync_array", Kind: "snapraid", Pool: "snapraid",
-	})
-	if err != nil {
-		return "", err
-	}
-	if err := d.host.ExecuteStoragePlan(ctx, domain.ExecutePlanRequest{
-		PlanID: plan.PlanID, ConfirmPhrase: plan.ConfirmPhrase,
-	}, logOut); err != nil {
+	if err := whenFree(ctx, logOut, func(logOut io.Writer) error {
+		plan, err := d.host.PlanStorageOp(ctx, domain.StorageOpRequest{
+			Action: "sync_array", Kind: "snapraid", Pool: "snapraid",
+		})
+		if err != nil {
+			return err
+		}
+		return d.host.ExecuteStoragePlan(ctx, domain.ExecutePlanRequest{
+			PlanID: plan.PlanID, ConfirmPhrase: plan.ConfirmPhrase,
+		}, logOut)
+	}); err != nil {
 		return "", err
 	}
 	return "SnapRAID parity sync completed", nil

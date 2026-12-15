@@ -76,6 +76,9 @@ type opState struct {
 	log    tailLog
 	cancel context.CancelFunc
 	done   chan struct{}
+	// busy: the first step was refused because other work held the storage,
+	// so the operation did nothing and may be tried again later.
+	busy bool
 }
 
 func (o *opState) ref() opRef { return opRef{ID: o.op.ID, Req: o.req, Plan: o.plan} }
@@ -142,7 +145,7 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 		return domain.StorageOperation{}, err
 	}
 	if why := s.conflict(req); why != "" {
-		return domain.StorageOperation{}, errors.New(why)
+		return domain.StorageOperation{}, domain.StorageBusy(why)
 	}
 	plan, req, err := take()
 	if err != nil {
@@ -155,7 +158,7 @@ func (s *storageOperations) start(peek func() (domain.StorageOpRequest, error), 
 	if len(extraPools)+len(extraDevs) > 0 {
 		devs = append(devs, extraDevs...)
 		if why := domain.StorageReservationConflict(s.running(), append(pools, extraPools...), devs, s.hooks.devName); why != "" {
-			return domain.StorageOperation{}, errors.New(why + " This plan was used up: plan it again.")
+			return domain.StorageOperation{}, domain.StorageBusy(why + " This plan was used up: plan it again.")
 		}
 	}
 	idb := make([]byte, 8)
@@ -228,6 +231,7 @@ func (s *storageOperations) launch(o *opState, from int) {
 		default:
 			o.op.Status = "failed"
 			o.op.Result = err.Error()
+			o.busy = from == 0 && o.op.StepIndex == 1 && errors.Is(err, domain.ErrStorageBusy)
 		}
 		if undoNote != "" {
 			o.op.Result += "; " + undoNote
@@ -459,6 +463,15 @@ func (s *storageOperations) wait(ctx context.Context, id string) (domain.Storage
 		_, _ = s.stop(id)
 	}
 	return s.view(o, true), nil
+}
+
+// endedBusy reports whether the operation ended refused at its first step
+// because the storage was busy, having done nothing.
+func (s *storageOperations) endedBusy(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.find(id)
+	return o != nil && o.busy
 }
 
 // --- the record on disk ---

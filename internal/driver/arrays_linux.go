@@ -214,6 +214,11 @@ func splitSnapRAIDParityPaths(spec string) []string {
 // snapraid command, usually a sync, holds the lock.
 var errSnapRAIDBusy = errors.New("snapraid is busy with another command")
 
+// errSnapRAIDInUse refuses a step because another snapraid command holds
+// SnapRAID's lock. snapraid stops before it does anything then, so the step
+// may run again once the other command is done.
+var errSnapRAIDInUse = domain.StorageBusy("SnapRAID is already in use by another snapraid command; wait for it to finish")
+
 // snapRAIDBusy recognises snapraid refusing to run beside itself. That says
 // nothing about the array, so it must never count as a reading of it.
 func snapRAIDBusy(output string, exitCode int) bool {
@@ -541,6 +546,9 @@ func runSnapRAIDSyncGuard(
 			combined += "\n"
 		}
 		combined += stderr
+	}
+	if snapRAIDBusy(combined, code) {
+		return errSnapRAIDInUse
 	}
 	diff := parseSnapRAIDDiff(combined, code)
 	if logOut != nil {

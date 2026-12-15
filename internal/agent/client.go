@@ -74,12 +74,10 @@ func (c *Client) post(ctx context.Context, path string, in any) (*http.Response,
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		var errBody struct {
-			Error string `json:"error"`
-		}
+		var errBody rpcError
 		_ = json.NewDecoder(resp.Body).Decode(&errBody)
 		if errBody.Error != "" {
-			return nil, errors.New(errBody.Error)
+			return nil, errBody.asError()
 		}
 		return nil, errors.New(resp.Status)
 	}

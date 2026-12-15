@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"diskyard/internal/domain"
 )
 
 // Long runs (a backup, a restore, a mirror, a replication, a scrub) answer
@@ -28,6 +30,7 @@ type streamFrame struct {
 	Done   bool            `json:"done,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	Busy   bool            `json:"busy,omitempty"` // Error is domain.ErrStorageBusy
 }
 
 // streamRun answers a long run: run's output as it comes, then its result.
@@ -48,6 +51,7 @@ func (s *Server) streamRun(w http.ResponseWriter, r *http.Request, dest string, 
 	last := streamFrame{Done: true}
 	if err != nil {
 		last.Error = err.Error()
+		last.Busy = errors.Is(err, domain.ErrStorageBusy)
 	} else if res != nil {
 		b, merr := json.Marshal(res)
 		if merr != nil {
@@ -173,7 +177,7 @@ func (c *Client) callStream(ctx context.Context, path string, in, out any, logOu
 			continue
 		}
 		if f.Error != "" {
-			return errors.New(f.Error)
+			return rpcError{Error: f.Error, Busy: f.Busy}.asError()
 		}
 		if out != nil && len(f.Result) > 0 && !bytes.Equal(f.Result, []byte("null")) {
 			return json.Unmarshal(f.Result, out)

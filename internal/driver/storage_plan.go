@@ -1700,7 +1700,7 @@ func (b *planBuilder) scrub() error {
 	b.plan.Summary = fmt.Sprintf("Scrub %s pool %s and report what it finds", r.Kind, r.Pool)
 	b.plan.ConfirmPhrase = "scrub " + r.Pool
 	if a := b.env.Activity(r.Kind, r.Pool); a != nil {
-		return fmt.Errorf("pool %s is busy (%s): wait for it to finish before you scrub it", r.Pool, a.Label())
+		return domain.StorageBusy(fmt.Sprintf("pool %s is busy (%s): wait for it to finish before you scrub it", r.Pool, a.Label()))
 	}
 	switch r.Kind {
 	case "zfs":
