@@ -180,13 +180,16 @@ for (const width of [375, 1440]) {
     await page.goto('/#/shares/folders');
     const create = page.locator('form').filter({ hasText: 'New folder' });
     for (const p of [`/mnt/tank/family${width}`, `/mnt/tank/family${width}/photos`]) {
+      await page.getByRole('button', { name: 'New folder', exact: true }).click();
       await create.getByLabel('Folder', { exact: true }).fill(p);
       await create.getByRole('button', { name: 'Create folder' }).click();
       await expect(page.locator('.toast').last()).toContainText('created');
     }
     const folder = path => page.locator(`li[data-folder="${path}"]`);
-    await folder('/mnt/tank').getByRole('button', { name: 'Open' }).click();
-    await folder(`/mnt/tank/family${width}`).getByRole('button', { name: 'Open' }).click();
+    // The folder's name opens it; its menu says Open folder too.
+    await folder('/mnt/tank').getByRole('button', { name: '/mnt/tank', exact: true }).click();
+    await page.getByRole('button', { name: `Actions for /mnt/tank/family${width}` }).click();
+    await page.getByRole('menuitem', { name: 'Open folder' }).click();
     await expect(folder(`/mnt/tank/family${width}/photos`)).toBeVisible();
     await noOverflow(page, width, 'folders');
 
@@ -202,6 +205,7 @@ for (const width of [375, 1440]) {
     await expect(page.getByLabel('Folder', { exact: true })).toHaveValue(`/mnt/tank/family${width}/photos`);
     await noOverflow(page, width, 'share editor with picker');
     await page.getByRole('button', { name: 'Create share' }).click();
+    // The new share opens, with its addresses ready to copy.
     const shareRow = page.locator(`li[data-share="photos${width}"]`).filter({ hasText: '/photos' });
     await expect(shareRow).toContainText(`\\\\127.0.0.1\\photos${width}`);
     await expect(shareRow).toContainText(`smb://127.0.0.1/photos${width}`);

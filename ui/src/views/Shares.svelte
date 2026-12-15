@@ -50,7 +50,10 @@
   import { folderBreadcrumbs, parentFolderPath } from '../lib/folderBrowser';
   import { copyText, shareConnectAddresses, splitAddresses } from '../lib/shareConnect';
   import FolderPicker from '../components/FolderPicker.svelte';
-  import MoreMenu from '../components/MoreMenu.svelte';
+  import { DropdownMenu } from 'bits-ui';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import CopyIcon from '@lucide/svelte/icons/copy';
 
   type SharesTab = 'shares' | 'users' | 'folders';
 
@@ -372,10 +375,11 @@
     editorBaseline = editorSnapshot();
   }
 
-  async function closeEditor() {
-    if (!(await confirmDiscard(['share-editor']))) return;
+  async function closeEditor(): Promise<boolean> {
+    if (!(await confirmDiscard(['share-editor']))) return false;
     editorOpen = false;
     pickingFolder = false;
+    return true;
   }
 
   async function openNewShare() {
@@ -583,6 +587,8 @@
     clearDirty('share-editor');
     editorOpen = false;
     previewText = '';
+    // The share just made opens, so its address is right there to copy.
+    if (!editingExisting) openShares = { ...openShares, [body.name]: true };
     await loadAll();
   }
 
@@ -640,6 +646,7 @@
       uName = '';
       uPass = '';
       clearDirty('share-user-create');
+      showAddUser = false;
       await loadAll();
     }
   }
@@ -753,6 +760,7 @@
       toast.ok(msg);
       clearDirty('folder-create');
       fPathTouched = false;
+      showNewFolder = false;
       await loadAll();
     }
   }
@@ -771,11 +779,12 @@
   }
   let permsBaseline = $state('');
 
-  async function closePerms() {
-    if (!(await confirmDiscard(['folder-perms']))) return;
+  async function closePerms(): Promise<boolean> {
+    if (!(await confirmDiscard(['folder-perms']))) return false;
     permsTarget = null;
     permsInitial = null;
     permsReport = null;
+    return true;
   }
 
   async function openPerms(path: string) {
@@ -889,6 +898,133 @@
     await submitPerms(false);
   }
 
+  // ---- Rows: one line per share, user and folder; details when opened. ----
+  type MenuEntry = { label: string; run: () => unknown; danger?: boolean };
+
+  let openShares = $state<Record<string, boolean>>({});
+  let openUsers = $state<Record<string, boolean>>({});
+  let showGenerated = $state(false);
+  let showAddUser = $state(false);
+  let showNewFolder = $state(false);
+
+  // The editor and the history of an existing share open inside its row; a
+  // new share (or one that has gone from the list) gets a panel at the top.
+  const editorInRow = $derived(
+    editorOpen && editingExisting && editingBase && shares.some((s) => s.name === editingBase?.name) ? editingBase.name : '',
+  );
+  const historyInRow = $derived(historyShare && shares.some((s) => s.name === historyShare) ? historyShare : '');
+  const permsInRow = $derived(permsTarget && folders.some((f) => f.path === permsTarget?.path) ? permsTarget.path : '');
+
+  const shareIsOpen = (name: string) => !!openShares[name] || editorInRow === name || historyInRow === name;
+  const userIsOpen = (name: string) => !!openUsers[name] || resetTarget === name || linkTarget === name;
+
+  // A click on the row's line toggles it, unless it landed on a control or
+  // ended a text selection (copying a path should not close the row).
+  function lineClick(e: MouseEvent, toggle: () => unknown) {
+    const target = e.target as Element | null;
+    if (target?.closest('button, a, input, select, textarea, label, summary, [role="menuitem"]')) return;
+    if (window.getSelection()?.toString()) return;
+    void toggle();
+  }
+
+  async function toggleShare(name: string) {
+    if (!shareIsOpen(name)) {
+      openShares = { ...openShares, [name]: true };
+      return;
+    }
+    if (editorInRow === name && !(await closeEditor())) return;
+    if (historyInRow === name) closeHistory();
+    openShares = { ...openShares, [name]: false };
+  }
+
+  async function toggleUser(name: string) {
+    if (!userIsOpen(name)) {
+      openUsers = { ...openUsers, [name]: true };
+      return;
+    }
+    if (resetTarget === name || linkTarget === name) {
+      if (!(await confirmDiscard(['share-user-password', 'share-user-link']))) return;
+      resetTarget = '';
+      linkTarget = '';
+    }
+    openUsers = { ...openUsers, [name]: false };
+  }
+
+  // A folder's row opens on its permissions.
+  async function toggleFolder(path: string) {
+    if (permsTarget?.path === path) await closePerms();
+    else await openPerms(path);
+  }
+
+  function closeHistory() {
+    historyShare = '';
+    historyEntries = [];
+    historyErr = '';
+  }
+
+  function startPasswordReset(name: string) {
+    linkTarget = '';
+    resetTarget = name;
+    resetPass = '';
+  }
+
+  function startEmailLink(u: ShareUser) {
+    resetTarget = '';
+    linkTarget = u.name;
+    linkEmail = u.linkedEmail || '';
+  }
+
+  const shareProtocols = (sh: Share) =>
+    [sh.smb.enabled ? 'Windows & Mac' : '', sh.nfs.enabled ? 'NFS' : ''].filter(Boolean).join(', ');
+
+  // Who can use a share, in full: the access choice, then the people.
+  function shareWho(sh: Share): string {
+    if (!sh.smb.enabled) return '';
+    const people = namedPeopleLine(sh.smb.users);
+    if (sh.smb.access === 'secure') return people ? `Everyone can read. ${people}.` : 'Everyone can read; nobody is named to change files yet.';
+    if (sh.smb.access === 'private') return people ? `${people}. Nobody else.` : 'Nobody is named yet.';
+    return ACCESS_CHOICES.find((c) => c.value === sh.smb.access)?.hint ?? accessPill(sh.smb.access);
+  }
+
+  function nfsWho(sh: Share): string {
+    const clients = sh.nfs.clients ?? [];
+    if (clients.length === 0) return 'No computers allowed yet';
+    return clients.map((c) => `${c.host} (${c.readOnly ? 'read only' : 'read and write'})`).join(', ');
+  }
+
+  function shareMenu(sh: Share): MenuEntry[] {
+    if (isReadOnly) return [{ label: 'History', run: () => openHistory(sh.name) }];
+    return [
+      { label: 'Edit', run: () => openEditShare(sh) },
+      { label: 'History', run: () => openHistory(sh.name) },
+      { label: 'Delete', run: () => removeShare(sh), danger: true },
+    ];
+  }
+
+  function userMenu(u: ShareUser): MenuEntry[] {
+    return [
+      { label: 'Set password', run: () => startPasswordReset(u.name) },
+      { label: u.linkedEmail ? 'Change email' : 'Link email', run: () => startEmailLink(u) },
+      ...(u.linkedEmail ? [{ label: 'Unlink email', run: () => unlinkUser(u.name, u.linkedEmail) }] : []),
+      { label: 'Delete', run: () => removeUser(u.name), danger: true },
+    ];
+  }
+
+  function folderMenu(f: FolderEntry): MenuEntry[] {
+    return [
+      { label: 'Open folder', run: () => browseFolders(f.path) },
+      { label: permsTarget?.path === f.path ? 'Close permissions' : 'Permissions', run: () => toggleFolder(f.path) },
+    ];
+  }
+
+  const headMenu = $derived<MenuEntry[]>([
+    ...(subtab === 'shares' && !isReadOnly ? [{ label: 'Import existing shares', run: openImport }] : []),
+    ...(subtab === 'shares'
+      ? [{ label: showGenerated ? 'Hide the generated Samba and NFS files' : 'Show the generated Samba and NFS files', run: () => (showGenerated = !showGenerated) }]
+      : []),
+    { label: 'Refresh', run: () => loadAll(false) },
+  ]);
+
   // Non-destructive live refresh: silently updates lists without closing or clobbering open editors/forms.
   let seenTick = -1;
   $effect(() => {
@@ -937,23 +1073,380 @@
   });
 </script>
 
+{#snippet menu(items: MenuEntry[], label: string, text = '')}
+  <DropdownMenu.Root>
+    <DropdownMenu.Trigger class={text ? 'btn' : 'icon-btn row-menu'} aria-label={text ? undefined : label}>
+      {#if text}{text}{:else}<Ellipsis size={16} strokeWidth={1.75} aria-hidden="true" />{/if}
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Portal>
+      <DropdownMenu.Content class="menu" align="end" sideOffset={4} collisionPadding={8} aria-label={label}>
+        {#each items as it, i (it.label)}
+          {#if it.danger && i > 0}<DropdownMenu.Separator class="menu-sep" />{/if}
+          <!-- The menu closes and hands focus back first, so a dialog the item opens keeps it. -->
+          <DropdownMenu.Item class={it.danger ? 'menu-item danger' : 'menu-item'} onSelect={() => setTimeout(() => void it.run(), 0)}>{it.label}</DropdownMenu.Item>
+        {/each}
+      </DropdownMenu.Content>
+    </DropdownMenu.Portal>
+  </DropdownMenu.Root>
+{/snippet}
+
+{#snippet toggle(open: boolean, controls: string, label: string, onToggle: () => unknown)}
+  <button class="row-toggle" type="button" aria-expanded={open} aria-controls={controls} aria-label={label} onclick={() => void onToggle()}>
+    <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
+  </button>
+{/snippet}
+
+{#snippet shareEditor(inRow: boolean)}
+  <form class="stack editor" class:card={!inRow} class:panel={!inRow} class:in-row={inRow} onsubmit={saveShare} aria-label={editingExisting ? `Edit ${eName}` : 'New share'}>
+    <div class="between">
+      <h2>{editingExisting ? `Edit ${eName}` : 'New share'}</h2>
+      <button class="btn sm" type="button" onclick={closeEditor}>Close</button>
+    </div>
+
+    <div class="lead">
+      <label class="field">Name<input type="text" bind:value={eName} disabled={editingExisting} placeholder="projects" autocomplete="off" spellcheck="false" required /></label>
+      <div class="with-browse">
+        <label class="field">Folder<input type="text" bind:value={ePath} placeholder="/mnt/tank/family" autocomplete="off" spellcheck="false" required /></label>
+        <button type="button" class="btn" aria-expanded={pickingFolder} onclick={() => (pickingFolder = !pickingFolder)}>Browse</button>
+      </div>
+    </div>
+    {#if pickingFolder}
+      <FolderPicker
+        roots={folderRoots}
+        currentPath={ePath}
+        onSelect={(p) => { ePath = p; pickingFolder = false; }}
+        onClose={() => (pickingFolder = false)}
+      />
+    {/if}
+    {#each permWarnings as pw, i (i)}
+      <div class="notice warn-line">{pw.message}</div>
+    {/each}
+
+    {#if eSmbEnabled}
+      <div>
+        <span class="field-title">Who can use it</span>
+        <div class="choices">
+          {#each ACCESS_CHOICES as c (c.value)}
+            <label class="choice" class:picked={eAccess === c.value}>
+              <input type="radio" name="share-access" value={c.value} bind:group={eAccess} />
+              <span class="choice-text"><span>{c.label}</span><span class="muted small">{c.hint}</span></span>
+            </label>
+          {/each}
+        </div>
+      </div>
+
+      {#if userScoped}
+        <div>
+          <span class="field-title">People</span>
+          {#if people.length === 0}
+            <p class="muted small">No share users yet. Add them in Share users.</p>
+          {:else}
+            <ul class="people">
+              {#each people as p (p.name)}
+                <li class="person">
+                  <span class="person-name">{p.name}</span>
+                  <span class="seg" role="radiogroup" aria-label={`Access for ${p.name}`}>
+                    {#each personOptions(p.perm, eAccess) as o (o.value)}
+                      <label class:picked={p.perm === o.value}>
+                        <input
+                          type="radio"
+                          name={`person-${p.name}`}
+                          checked={p.perm === o.value}
+                          onchange={() => (eUsersText = setPersonAccess(eUsersText, p.name, o.value))}
+                        />
+                        {o.label}
+                      </label>
+                    {/each}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
+    {:else}
+      <p class="muted small">Windows and Mac sharing is off. Turn it on in Advanced.</p>
+    {/if}
+
+    <div class="sections">
+      {#if eSmbEnabled}
+        <details class="reveal section">
+          <summary><span class="sec-name">Recycle bin</span><span class="muted small">{recycleSummary(eRecycle, eRetention, eTimeMachine)}</span></summary>
+          <div class="stack sec-body">
+            <label class="tick"><input type="checkbox" bind:checked={eRecycle} disabled={eTimeMachine} /><span>Keep deleted files in a recycle bin</span></label>
+            {#if eRecycle && !eTimeMachine}
+              <label class="field narrow">Empty after (days, 0 = never)<input type="number" bind:value={eRetention} min="0" /></label>
+            {/if}
+          </div>
+        </details>
+
+        <details class="reveal section">
+          <summary><span class="sec-name">Apple Time Machine</span><span class="muted small">{timeMachineSummary(eTimeMachine, eTmMaxGB)}</span></summary>
+          <div class="stack sec-body">
+            <label class="tick"><input type="checkbox" bind:checked={eTimeMachine} /><span>Macs can back up here</span></label>
+            {#if eTimeMachine}
+              <label class="field narrow">Largest backup (GB, 0 = no limit)<input type="number" bind:value={eTmMaxGB} min="0" /></label>
+            {/if}
+          </div>
+        </details>
+      {/if}
+
+      <details class="reveal section">
+        <summary><span class="sec-name">Linux and NFS</span><span class="muted small">{nfsSummary(eNfs, eNfsClients, editingBase?.nfs.fsid)}</span></summary>
+        <div class="stack sec-body">
+          <label class="tick">
+            <input type="checkbox" bind:checked={eNfs} onchange={() => { if (eNfs && eNfsClients.length === 0) addNfsClient(); }} />
+            <span>Linux computers can connect over NFS</span>
+          </label>
+          {#if eNfs}
+            {#each eNfsClients as cl, idx (idx)}
+              <div class="nfs-client">
+                <div class="nfs-top">
+                  <label class="field">Computer or network<input type="text" bind:value={cl.host} placeholder="192.0.2.0/24 or *" required /></label>
+                  <button type="button" class="btn sm" aria-label={`Remove ${cl.host || 'this computer'}`} onclick={() => removeNfsClient(idx)}>Remove</button>
+                </div>
+                <div class="row-opts">
+                  <label class="tick"><input type="checkbox" bind:checked={cl.readOnly} /><span>Read only</span></label>
+                  <label class="tick"><input type="checkbox" bind:checked={cl.async} /><span>Faster, less safe writes</span></label>
+                </div>
+                <label class="field">Their root user
+                  <select bind:value={cl.squash}>
+                    <option value="root">Treated as a guest (usual)</option>
+                    <option value="none">Keeps full power</option>
+                    <option value="all">Everyone is a guest</option>
+                  </select>
+                </label>
+              </div>
+            {/each}
+            <div><button type="button" class="btn sm" onclick={addNfsClient}>Add a computer</button></div>
+          {/if}
+        </div>
+      </details>
+
+      <details class="reveal section">
+        <summary>
+          <span class="sec-name">Advanced</span>
+          <span class="muted small" class:kept={preservedSettings.length > 0}>
+            {advancedSummary({ smbEnabled: eSmbEnabled, browseable: eBrowseable, windowsAcls: eWinACLs, previousVersions: ePrevVersions, audit: eAudit, comment: eComment, quotaGb: eQuotaGb, access: eAccess, usersText: eUsersText }, preservedSettings)}
+          </span>
+        </summary>
+        <div class="stack sec-body">
+          <label class="tick"><input type="checkbox" bind:checked={eSmbEnabled} /><span>Windows and Mac can connect</span></label>
+          {#if eSmbEnabled}
+            <label class="tick"><input type="checkbox" bind:checked={eBrowseable} /><span>Show in the network list</span></label>
+            <label class="tick"><input type="checkbox" bind:checked={eWinACLs} /><span>Windows permissions (ACLs)</span></label>
+            <label class="tick"><input type="checkbox" bind:checked={ePrevVersions} disabled={eTimeMachine} /><span>Windows previous versions</span></label>
+            <label class="tick"><input type="checkbox" bind:checked={eAudit} /><span>Log every change (audit)</span></label>
+            {#if userScoped}
+              <label class="field">Access as text<input type="text" bind:value={eUsersText} placeholder="alice:rw, bob:ro" spellcheck="false" /></label>
+            {/if}
+          {/if}
+          <div class="grid-2">
+            <label class="field">Description<input type="text" bind:value={eComment} placeholder="Optional" /></label>
+            <label class="field">Size limit (GB)<input type="number" bind:value={eQuotaGb} min="0" step="1" placeholder={editingExisting ? 'unchanged' : 'none'} /></label>
+          </div>
+          {#if editingExisting}<span class="muted small">Empty leaves the size limit as it is. 0 removes it.</span>{/if}
+          {#if preservedSettings.length > 0}
+            <div>
+              <span class="field-title">Kept as they are</span>
+              <ul class="facts small">
+                {#each preservedSettings as s, i (i)}<li>{s}</li>{/each}
+              </ul>
+            </div>
+          {/if}
+          <div><button type="button" class="btn sm" onclick={previewDraft}>Show the config files</button></div>
+          {#if previewText}<pre>{previewText}</pre>{/if}
+        </div>
+      </details>
+    </div>
+
+    {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
+    <div class="acts">
+      <button class="btn primary" type="submit">{editingExisting ? 'Save changes' : 'Create share'}</button>
+      <button class="btn" type="button" onclick={closeEditor}>Cancel</button>
+    </div>
+  </form>
+{/snippet}
+
+{#snippet history(inRow: boolean)}
+  <section class="stack history" class:card={!inRow} class:panel={!inRow} class:in-row={inRow} aria-label={`History of ${historyShare}`}>
+    <div class="between">
+      <h2>History of {historyShare}</h2>
+      <div class="acts">
+        <button class="btn sm" type="button" onclick={() => openHistory(historyShare)} disabled={historyLoading}>Refresh</button>
+        <button class="btn sm" type="button" onclick={closeHistory}>Close</button>
+      </div>
+    </div>
+    {#if historyErr}<div class="notice bad" role="alert">{historyErr}</div>{/if}
+    {#if historyLoading}
+      <p class="muted" role="status">Loading…</p>
+    {:else if historyEntries.length === 0}
+      <p class="muted">No changes recorded yet.</p>
+    {:else}
+      <div class="table-wrap">
+        <table class="cards">
+          <thead><tr><th>Version</th><th>Change</th><th>By</th><th>When</th>{#if !isReadOnly}<th></th>{/if}</tr></thead>
+          <tbody>
+            {#each historyEntries as entry (entry.id)}
+              <tr>
+                <td><strong>Version {entry.revision}</strong></td>
+                <td data-label="Change">{entry.action}</td>
+                <td data-label="By">{entry.actor || '—'}</td>
+                <td data-label="When" class="muted small">{entry.createdAt.slice(0, 16).replace('T', ' ')}</td>
+                {#if !isReadOnly}
+                  <td class="actions">
+                    <button class="btn sm" type="button" disabled={rollingBackId !== null} onclick={() => rollbackEntry(entry)}>
+                      {rollingBackId === entry.id ? 'Restoring…' : 'Restore'}
+                    </button>
+                  </td>
+                {/if}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </section>
+{/snippet}
+
+{#snippet permsForm(inRow: boolean)}
+  {#if permsTarget}
+    {@const pickedMode = modeChoice(permsTarget.mode)}
+    {@const extraCount = (permsTarget.acl ?? []).length + (permsTarget.defaultAcl ?? []).length}
+    <form class="stack perms" class:card={!inRow} class:panel={!inRow} class:in-row={inRow} onsubmit={savePerms} aria-label={`Permissions for ${permsTarget.path}`}>
+      {#if !inRow}
+        <div class="between">
+          <h2>Permissions for <span class="path">{permsTarget.path}</span></h2>
+          <button class="btn sm" type="button" onclick={closePerms}>Close</button>
+        </div>
+      {/if}
+      <fieldset class="stack plain" disabled={isReadOnly || permsBusy}>
+        <div class="grid-2">
+          <label class="field">Owner<input type="text" bind:value={permsTarget.owner} /></label>
+          <label class="field">Group<input type="text" bind:value={permsTarget.group} /></label>
+        </div>
+        <div>
+          <span class="field-title">Who can use it</span>
+          <div class="choices">
+            {#each MODE_CHOICES as c (c.value)}
+              <label class="choice" class:picked={pickedMode === c.value}>
+                <input
+                  type="radio"
+                  name="perm-mode"
+                  checked={pickedMode === c.value}
+                  onchange={() => { if (permsTarget) permsTarget.mode = applyModeChoice(permsTarget.mode, c.value); }}
+                />
+                <span>{c.label}</span>
+              </label>
+            {/each}
+          </div>
+          {#if !pickedMode}<p class="muted small">Now: {modeWords(permsTarget.mode)}</p>{/if}
+        </div>
+
+        <details class="reveal">
+          <summary>Exact permissions, mode {permsTarget.mode}{extraCount > 0 ? `, ${extraCount} extra entr${extraCount === 1 ? 'y' : 'ies'}` : ''}</summary>
+          <div class="stack">
+            <div class="grid-2">
+              <label class="field">Mode (octal)<input type="text" bind:value={permsTarget.mode} spellcheck="false" /></label>
+              {#if permsTarget.aclSupport}
+                <label class="field">ACL mask (optional)<input type="text" bind:value={permsTarget.mask} placeholder="auto" spellcheck="false" /></label>
+              {/if}
+            </div>
+            {#if !permsTarget.aclSupport}
+              <p class="muted small">This disk can't hold extra entries. Owner, group and mode still work.</p>
+            {:else}
+              <div class="acl">
+                <span class="field-title">Extra entries</span>
+                {#if (permsTarget.acl ?? []).length === 0}<span class="muted small">None</span>{/if}
+                {#each permsTarget.acl ?? [] as entry, idx (idx)}
+                  <div class="acl-row">
+                    <span>{entry.name} <span class="muted small">{entry.kind}, {aclPermWords(entry.perm)}</span></span>
+                    {#if !isReadOnly}<button class="btn sm" type="button" aria-label={`Remove ${entry.kind} ${entry.name}`} onclick={() => removeAclRow(idx)}>Remove</button>{/if}
+                  </div>
+                {/each}
+                {#if !isReadOnly}
+                  <div class="acl-add">
+                    <select aria-label="Person or group" bind:value={newAclKind}><option value="user">Person</option><option value="group">Group</option></select>
+                    <input type="text" aria-label="Name" bind:value={newAclName} placeholder="alice" />
+                    <select aria-label="Access" bind:value={newAclPerm}>{#each ACL_PERMS as p (p.value)}<option value={p.value}>{p.label}</option>{/each}</select>
+                    <button class="btn sm" type="button" onclick={addAclRow}>Add</button>
+                  </div>
+                {/if}
+              </div>
+              <div class="acl">
+                <span class="field-title">Extra entries for new files and folders</span>
+                {#if (permsTarget.defaultAcl ?? []).length === 0}<span class="muted small">None</span>{/if}
+                {#each permsTarget.defaultAcl ?? [] as entry, idx (idx)}
+                  <div class="acl-row">
+                    <span>{entry.name} <span class="muted small">{entry.kind}, {aclPermWords(entry.perm)}</span></span>
+                    {#if !isReadOnly}<button class="btn sm" type="button" aria-label={`Remove new-file ${entry.kind} ${entry.name}`} onclick={() => removeDefaultAclRow(idx)}>Remove</button>{/if}
+                  </div>
+                {/each}
+                {#if !isReadOnly}
+                  <div class="acl-add">
+                    <select aria-label="Person or group for new files" bind:value={newDefAclKind}><option value="user">Person</option><option value="group">Group</option></select>
+                    <input type="text" aria-label="Name for new files" bind:value={newDefAclName} placeholder="alice" />
+                    <select aria-label="Access for new files" bind:value={newDefAclPerm}>{#each ACL_PERMS as p (p.value)}<option value={p.value}>{p.label}</option>{/each}</select>
+                    <button class="btn sm" type="button" onclick={addDefaultAclRow}>Add</button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </details>
+
+        {#if !isReadOnly}
+          <label class="tick"><input type="checkbox" bind:checked={permsRecursive} /><span>Also change everything inside</span></label>
+          {#if permsRecursive}
+            <label class="tick"><input type="checkbox" bind:checked={permsIncludeHardLinks} /><span>Include files with hard links</span></label>
+          {/if}
+        {/if}
+      </fieldset>
+
+      {#if permsReport}
+        <div class="notice {permsReport.failed > 0 ? 'bad' : ''} report">
+          <strong>{summarizeFolderPermsReport(permsReport)}</strong>
+          {#if (permsReport.failures ?? []).length > 0}
+            <ul class="facts small">
+              {#each (permsReport.failures ?? []).slice(0, 8) as fl, i (i)}<li><code>{fl.path}</code>: {fl.reason}</li>{/each}
+            </ul>
+          {/if}
+          {#if (permsReport.changes ?? []).length > 0 || (permsReport.skippedPaths ?? []).length > 0}
+            <details class="reveal">
+              <summary>Show what changes</summary>
+              <ul class="facts small">
+                {#each (permsReport.changes ?? []).slice(0, 8) as ch, i (i)}<li><code>{ch.path}</code>: {ch.before} → {ch.after}</li>{/each}
+                {#each (permsReport.skippedPaths ?? []).slice(0, 8) as sk, i (i)}<li>Skipped <code>{sk.path}</code>: {sk.reason}</li>{/each}
+              </ul>
+            </details>
+          {/if}
+        </div>
+      {/if}
+
+      {#if !isReadOnly}
+        <div class="acts">
+          <button class="btn primary" type="submit" disabled={permsBusy}>{permsBusy ? 'Applying…' : 'Apply'}</button>
+          <button class="btn" type="button" disabled={permsBusy} onclick={() => submitPerms(true)}>{permsBusy ? 'Working…' : 'Preview'}</button>
+          {#if inRow}<button class="btn" type="button" disabled={permsBusy} onclick={closePerms}>Cancel</button>{/if}
+        </div>
+      {/if}
+    </form>
+  {/if}
+{/snippet}
+
 <div class="page-head head">
   <h1>Shares</h1>
   <div class="head-acts">
-    {#if subtab === 'shares' && !isReadOnly}
-      {#if !editorOpen}
-        <button class="btn primary" type="button" onclick={openNewShare}>New share</button>
+    {#if !isReadOnly}
+      {#if subtab === 'shares'}
+        {#if !editorOpen}<button class="btn primary" type="button" onclick={openNewShare}>New share</button>{/if}
+      {:else if subtab === 'users'}
+        {#if !showAddUser}<button class="btn primary" type="button" onclick={() => (showAddUser = true)}>Add user</button>{/if}
+      {:else if !showNewFolder}
+        <button class="btn primary" type="button" onclick={() => (showNewFolder = true)}>New folder</button>
       {/if}
-      <MoreMenu
-        actions={[
-          { id: 'import', label: 'Import existing shares', hint: 'Bring in shares set up by hand or by Unraid' },
-          { id: 'refresh', label: 'Refresh', hint: 'Load the latest from the server' },
-        ]}
-        onPick={(id) => (id === 'import' ? openImport() : loadAll(false))}
-      />
-    {:else}
-      <button class="btn" type="button" onclick={() => loadAll(false)}>Refresh</button>
     {/if}
+    {@render menu(headMenu, 'More', 'More')}
   </div>
 </div>
 
@@ -975,7 +1468,7 @@
       <section class="card stack panel" aria-label="Import existing shares">
         <div class="between">
           <h2>Import existing shares</h2>
-          <div class="row">
+          <div class="acts">
             {#if importableReady.length > 1}
               <button
                 class="btn primary sm"
@@ -989,7 +1482,7 @@
             <button class="btn sm" type="button" onclick={() => (showImport = false)}>Close</button>
           </div>
         </div>
-        <div class="row" role="group" aria-label="Import source">
+        <div class="acts" role="group" aria-label="Import source">
           <button class="btn sm {importSource === 'files' ? 'primary' : ''}" type="button" onclick={() => setImportSource('files')}>Set up by hand</button>
           <button class="btn sm {importSource === 'unraid' ? 'primary' : ''}" type="button" onclick={() => setImportSource('unraid')}>Unraid config folder</button>
         </div>
@@ -1009,7 +1502,7 @@
               onClose={() => (pickingUnraidFolder = false)}
             />
           {/if}
-          <div class="row">
+          <div class="acts">
             <button class="btn primary sm" type="button" disabled={loadingUnraid || !unraidDir.trim()} onclick={loadUnraidShares}>{loadingUnraid ? 'Loading…' : 'Load shares'}</button>
           </div>
           {#each unraidNotes as n}<div class="notice">{n}</div>{/each}
@@ -1020,57 +1513,50 @@
         {#if importable.length === 0}
           <p class="muted">{importSource === 'unraid' ? 'Name the config folder, then load its shares.' : 'No shares set up outside Diskyard.'}</p>
         {:else}
-          <ul class="cards-grid">
+          <ul class="rows import-list">
             {#each importable as imp (imp.share.name)}
-              <li class="card" data-import={imp.share.name}>
-                <div class="card-top">
-                  <span class="card-title">{imp.share.name}</span>
-                  <span class="pills">
+              <li class="row" data-import={imp.share.name}>
+                <div class="row-line">
+                  <span class="row-title">{imp.share.name}</span>
+                  <span class="row-cell path muted">{imp.share.path ?? ''}</span>
+                  <span class="row-end">
                     {#if imp.unsupported}
-                      <span class="badge state broken">Can't import</span>
-                    {:else if needsAccept(imp)}
-                      <span class="badge state hold">Loses limits</span>
+                      <span class="badge bad">Can't import</span>
                     {:else}
-                      <span class="badge state on">Ready</span>
+                      {#if needsAccept(imp)}<span class="badge warn">Loses limits</span>{/if}
+                      <button class="btn primary sm" type="button" disabled={importing || !importAllowed(imp)} onclick={() => doImport([imp])}>Import</button>
                     {/if}
                   </span>
                 </div>
-                {#if imp.share.path}
-                  <div class="well">
-                    <span class="well-name">Folder</span>
-                    <span class="path">{imp.share.path}</span>
-                  </div>
-                {/if}
-                {#if imp.unsupported}
-                  <p class="muted small">{imp.unsupported}</p>
-                {/if}
-                {#if needsAccept(imp)}
-                  <div class="notice warn-line limits">
-                    <strong>Will lose these limits</strong>
-                    <ul class="facts">
-                      {#each imp.restrictions ?? [] as r, i (i)}<li>{r}</li>{/each}
-                    </ul>
-                  </div>
-                  <label class="tick">
-                    <input type="checkbox" bind:checked={importAccepted[imp.share.name]} />
-                    <span>Import without these limits</span>
-                  </label>
-                {/if}
-                {#if !imp.unsupported}
-                  <details class="reveal">
-                    <summary>Details</summary>
-                    <ul class="facts small">
-                      <li>From <code>{imp.source}</code></li>
-                      {#each imp.warnings ?? [] as w, i (i)}<li>{w}</li>{/each}
-                      {#if imp.removeFrom && imp.removeFrom.length > 0}
-                        <li>Remove afterwards: <code>{imp.removeFrom.join(', ')}</code></li>
-                      {/if}
-                    </ul>
-                  </details>
-                  <div class="card-acts">
-                    <button class="btn primary" type="button" disabled={importing || !importAllowed(imp)} onclick={() => doImport([imp])}>Import</button>
-                  </div>
-                {/if}
+                <div class="import-detail">
+                  {#if imp.unsupported}
+                    <p class="muted small">{imp.unsupported}</p>
+                  {/if}
+                  {#if needsAccept(imp)}
+                    <div class="limits">
+                      <strong>Will lose these limits</strong>
+                      <ul class="facts small">
+                        {#each imp.restrictions ?? [] as r, i (i)}<li>{r}</li>{/each}
+                      </ul>
+                    </div>
+                    <label class="tick">
+                      <input type="checkbox" bind:checked={importAccepted[imp.share.name]} />
+                      <span>Import without these limits</span>
+                    </label>
+                  {/if}
+                  {#if !imp.unsupported}
+                    <details class="reveal">
+                      <summary>Details</summary>
+                      <ul class="facts small">
+                        <li>From <code>{imp.source}</code></li>
+                        {#each imp.warnings ?? [] as w, i (i)}<li>{w}</li>{/each}
+                        {#if imp.removeFrom && imp.removeFrom.length > 0}
+                          <li>Remove afterwards: <code>{imp.removeFrom.join(', ')}</code></li>
+                        {/if}
+                      </ul>
+                    </details>
+                  {/if}
+                </div>
               </li>
             {/each}
           </ul>
@@ -1078,221 +1564,25 @@
       </section>
     {/if}
 
-    {#if editorOpen && !isReadOnly}
-      <form class="card stack panel editor" onsubmit={saveShare}>
+    {#if editorOpen && !isReadOnly && !editorInRow}{@render shareEditor(false)}{/if}
+    {#if historyShare && !historyInRow}{@render history(false)}{/if}
+
+    {#if showGenerated}
+      <section class="card stack panel" aria-label="Generated Samba and NFS files">
         <div class="between">
-          <h2>{editingExisting ? `Edit ${eName}` : 'New share'}</h2>
-          <button class="btn sm" type="button" onclick={closeEditor}>Close</button>
+          <h2>Generated Samba and NFS files</h2>
+          <button class="btn sm" type="button" onclick={() => (showGenerated = false)}>Close</button>
         </div>
-
-        <div class="lead">
-          <label class="field">Name<input type="text" bind:value={eName} disabled={editingExisting} placeholder="projects" autocomplete="off" spellcheck="false" required /></label>
-          <div class="with-browse">
-            <label class="field">Folder<input type="text" bind:value={ePath} placeholder="/mnt/tank/family" autocomplete="off" spellcheck="false" required /></label>
-            <button type="button" class="btn" aria-expanded={pickingFolder} onclick={() => (pickingFolder = !pickingFolder)}>Browse</button>
-          </div>
+        <p class="muted small">What Diskyard writes for the shares below. Read only; change a share to change these.</p>
+        <div class="grid-2 gen">
+          <div><span class="field-title">Samba</span><pre>{smbText}</pre></div>
+          <div><span class="field-title">NFS</span><pre>{nfsText}</pre></div>
         </div>
-        {#if pickingFolder}
-          <FolderPicker
-            roots={folderRoots}
-            currentPath={ePath}
-            onSelect={(p) => { ePath = p; pickingFolder = false; }}
-            onClose={() => (pickingFolder = false)}
-          />
-        {/if}
-        {#each permWarnings as pw, i (i)}
-          <div class="notice warn-line">{pw.message}</div>
-        {/each}
-
-        {#if eSmbEnabled}
-          <div>
-            <span class="field-title">Who can use it</span>
-            <div class="choices">
-              {#each ACCESS_CHOICES as c (c.value)}
-                <label class="choice" class:picked={eAccess === c.value}>
-                  <input type="radio" name="share-access" value={c.value} bind:group={eAccess} />
-                  <span class="choice-text"><span>{c.label}</span><span class="muted small">{c.hint}</span></span>
-                </label>
-              {/each}
-            </div>
-          </div>
-
-          {#if userScoped}
-            <div>
-              <span class="field-title">People</span>
-              {#if people.length === 0}
-                <p class="muted small">No share users yet. Add them in Share users.</p>
-              {:else}
-                <ul class="people">
-                  {#each people as p (p.name)}
-                    <li class="person">
-                      <span class="person-name">{p.name}</span>
-                      <span class="seg" role="radiogroup" aria-label={`Access for ${p.name}`}>
-                        {#each personOptions(p.perm, eAccess) as o (o.value)}
-                          <label class:picked={p.perm === o.value}>
-                            <input
-                              type="radio"
-                              name={`person-${p.name}`}
-                              checked={p.perm === o.value}
-                              onchange={() => (eUsersText = setPersonAccess(eUsersText, p.name, o.value))}
-                            />
-                            {o.label}
-                          </label>
-                        {/each}
-                      </span>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
-            </div>
-          {/if}
-        {:else}
-          <p class="muted small">Windows and Mac sharing is off. Turn it on in Advanced.</p>
-        {/if}
-
-        <div class="sections">
-          {#if eSmbEnabled}
-            <details class="reveal section">
-              <summary><span class="sec-name">Recycle bin</span><span class="muted small">{recycleSummary(eRecycle, eRetention, eTimeMachine)}</span></summary>
-              <div class="stack sec-body">
-                <label class="tick"><input type="checkbox" bind:checked={eRecycle} disabled={eTimeMachine} /><span>Keep deleted files in a recycle bin</span></label>
-                {#if eRecycle && !eTimeMachine}
-                  <label class="field narrow">Empty after (days, 0 = never)<input type="number" bind:value={eRetention} min="0" /></label>
-                {/if}
-              </div>
-            </details>
-
-            <details class="reveal section">
-              <summary><span class="sec-name">Apple Time Machine</span><span class="muted small">{timeMachineSummary(eTimeMachine, eTmMaxGB)}</span></summary>
-              <div class="stack sec-body">
-                <label class="tick"><input type="checkbox" bind:checked={eTimeMachine} /><span>Macs can back up here</span></label>
-                {#if eTimeMachine}
-                  <label class="field narrow">Largest backup (GB, 0 = no limit)<input type="number" bind:value={eTmMaxGB} min="0" /></label>
-                {/if}
-              </div>
-            </details>
-          {/if}
-
-          <details class="reveal section">
-            <summary><span class="sec-name">Linux and NFS</span><span class="muted small">{nfsSummary(eNfs, eNfsClients, editingBase?.nfs.fsid)}</span></summary>
-            <div class="stack sec-body">
-              <label class="tick">
-                <input type="checkbox" bind:checked={eNfs} onchange={() => { if (eNfs && eNfsClients.length === 0) addNfsClient(); }} />
-                <span>Linux computers can connect over NFS</span>
-              </label>
-              {#if eNfs}
-                {#each eNfsClients as cl, idx (idx)}
-                  <div class="well nfs-client">
-                    <div class="nfs-top">
-                      <label class="field">Computer or network<input type="text" bind:value={cl.host} placeholder="192.0.2.0/24 or *" required /></label>
-                      <button type="button" class="btn sm" aria-label={`Remove ${cl.host || 'this computer'}`} onclick={() => removeNfsClient(idx)}>Remove</button>
-                    </div>
-                    <div class="row">
-                      <label class="tick"><input type="checkbox" bind:checked={cl.readOnly} /><span>Read only</span></label>
-                      <label class="tick"><input type="checkbox" bind:checked={cl.async} /><span>Faster, less safe writes</span></label>
-                    </div>
-                    <label class="field">Their root user
-                      <select bind:value={cl.squash}>
-                        <option value="root">Treated as a guest (usual)</option>
-                        <option value="none">Keeps full power</option>
-                        <option value="all">Everyone is a guest</option>
-                      </select>
-                    </label>
-                  </div>
-                {/each}
-                <div><button type="button" class="btn sm" onclick={addNfsClient}>Add a computer</button></div>
-              {/if}
-            </div>
-          </details>
-
-          <details class="reveal section">
-            <summary>
-              <span class="sec-name">Advanced</span>
-              <span class="muted small" class:kept={preservedSettings.length > 0}>
-                {advancedSummary({ smbEnabled: eSmbEnabled, browseable: eBrowseable, windowsAcls: eWinACLs, previousVersions: ePrevVersions, audit: eAudit, comment: eComment, quotaGb: eQuotaGb, access: eAccess, usersText: eUsersText }, preservedSettings)}
-              </span>
-            </summary>
-            <div class="stack sec-body">
-              <label class="tick"><input type="checkbox" bind:checked={eSmbEnabled} /><span>Windows and Mac can connect</span></label>
-              {#if eSmbEnabled}
-                <label class="tick"><input type="checkbox" bind:checked={eBrowseable} /><span>Show in the network list</span></label>
-                <label class="tick"><input type="checkbox" bind:checked={eWinACLs} /><span>Windows permissions (ACLs)</span></label>
-                <label class="tick"><input type="checkbox" bind:checked={ePrevVersions} disabled={eTimeMachine} /><span>Windows previous versions</span></label>
-                <label class="tick"><input type="checkbox" bind:checked={eAudit} /><span>Log every change (audit)</span></label>
-                {#if userScoped}
-                  <label class="field">Access as text<input type="text" bind:value={eUsersText} placeholder="alice:rw, bob:ro" spellcheck="false" /></label>
-                {/if}
-              {/if}
-              <div class="grid-2">
-                <label class="field">Description<input type="text" bind:value={eComment} placeholder="Optional" /></label>
-                <label class="field">Size limit (GB)<input type="number" bind:value={eQuotaGb} min="0" step="1" placeholder={editingExisting ? 'unchanged' : 'none'} /></label>
-              </div>
-              {#if editingExisting}<span class="muted small">Empty leaves the size limit as it is. 0 removes it.</span>{/if}
-              {#if preservedSettings.length > 0}
-                <div>
-                  <span class="field-title">Kept as they are</span>
-                  <ul class="facts small">
-                    {#each preservedSettings as s, i (i)}<li>{s}</li>{/each}
-                  </ul>
-                </div>
-              {/if}
-              <div><button type="button" class="btn sm" onclick={previewDraft}>Show the config files</button></div>
-              {#if previewText}<pre>{previewText}</pre>{/if}
-            </div>
-          </details>
-        </div>
-
-        {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
-        <div class="row">
-          <button class="btn primary" type="submit">{editingExisting ? 'Save changes' : 'Create share'}</button>
-          <button class="btn" type="button" onclick={closeEditor}>Cancel</button>
-        </div>
-      </form>
-    {/if}
-
-    {#if historyShare}
-      <section class="card stack panel" aria-label={`History of ${historyShare}`}>
-        <div class="between">
-          <h2>History of {historyShare}</h2>
-          <div class="row">
-            <button class="btn sm" type="button" onclick={() => openHistory(historyShare)} disabled={historyLoading}>Refresh</button>
-            <button class="btn sm" type="button" onclick={() => { historyShare = ''; historyEntries = []; historyErr = ''; }}>Close</button>
-          </div>
-        </div>
-        {#if historyErr}<div class="notice bad" role="alert">{historyErr}</div>{/if}
-        {#if historyLoading}
-          <p class="muted" role="status">Loading…</p>
-        {:else if historyEntries.length === 0}
-          <p class="muted">No changes recorded yet.</p>
-        {:else}
-          <div class="table-wrap">
-            <table class="cards">
-              <thead><tr><th>Version</th><th>Change</th><th>By</th><th>When</th>{#if !isReadOnly}<th></th>{/if}</tr></thead>
-              <tbody>
-                {#each historyEntries as entry (entry.id)}
-                  <tr>
-                    <td><strong>Version {entry.revision}</strong></td>
-                    <td data-label="Change">{entry.action}</td>
-                    <td data-label="By">{entry.actor || '—'}</td>
-                    <td data-label="When" class="muted small">{entry.createdAt.slice(0, 16).replace('T', ' ')}</td>
-                    {#if !isReadOnly}
-                      <td class="actions">
-                        <button class="btn sm" type="button" disabled={rollingBackId !== null} onclick={() => rollbackEntry(entry)}>
-                          {rollingBackId === entry.id ? 'Restoring…' : 'Restore'}
-                        </button>
-                      </td>
-                    {/if}
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
       </section>
     {/if}
 
     {#if shares.length === 0}
-      <div class="card empty">
+      <div class="empty">
         <strong>No shares yet</strong>
         <span class="muted">Share a folder so your computers can open it.</span>
         {#if !isReadOnly && !editorOpen}
@@ -1300,166 +1590,87 @@
         {/if}
       </div>
     {:else}
-      <ul class="cards-grid">
-        {#each shares as sh (sh.name)}
-          {@const addrs = splitAddresses(shareConnectAddresses(sh, connectHost), userAgent)}
-          {@const extras = shareExtras(sh)}
-          <li class="card" data-share={sh.name}>
-            <div class="card-top">
-              <div class="title-block">
-                <span class="card-title">{sh.name}</span>
-                {#if sh.comment}<span class="muted small">{sh.comment}</span>{/if}
+      <div class="list share-list">
+        <div class="row-head" aria-hidden="true"><span></span><span>Share</span><span>Folder</span><span>Who can use it</span><span>Works with</span><span></span></div>
+        <ul class="rows">
+          {#each shares as sh, idx (sh.name)}
+            {@const open = shareIsOpen(sh.name)}
+            {@const detailId = `share-detail-${idx}`}
+            {@const protocols = shareProtocols(sh)}
+            <li class="row" class:open data-share={sh.name}>
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
+              <div class="row-line" onclick={(e) => lineClick(e, () => toggleShare(sh.name))}>
+                {@render toggle(open, detailId, `${open ? 'Close' : 'Open'} ${sh.name}`, () => toggleShare(sh.name))}
+                <span class="row-title">{sh.name}</span>
+                <span class="row-cell path muted">{sh.path}</span>
+                <span class="row-cell">{sh.smb.enabled ? accessPill(sh.smb.access) : sh.nfs.enabled ? 'NFS computers' : ''}</span>
+                <span class="row-cell muted proto">{protocols}</span>
+                <span class="row-end">
+                  {#if !sh.smb.enabled && !sh.nfs.enabled}<span class="badge warn">Not shared</span>{/if}
+                  {#if hasShareRestrictions(sh)}<span class="badge warn">Extra limits</span>{/if}
+                  {@render menu(shareMenu(sh), `Actions for ${sh.name}`)}
+                </span>
               </div>
-              <span class="pills">
-                {#if sh.smb.enabled}<span class="badge">Windows &amp; Mac</span>{/if}
-                {#if sh.nfs.enabled}<span class="badge">NFS</span>{/if}
-                {#if !sh.smb.enabled && !sh.nfs.enabled}<span class="badge state hold">Not shared</span>{/if}
-                {#if sh.smb.enabled}<span class="badge state on">{accessPill(sh.smb.access)}</span>{/if}
-                {#if hasShareRestrictions(sh)}<span class="badge state hold">Extra limits</span>{/if}
-              </span>
-            </div>
-
-            <div class="well">
-              <span class="well-name">Folder</span>
-              <span class="path">{sh.path}</span>
-            </div>
-
-            {#if addrs.main}
-              {@const main = addrs.main}
-              <div class="well">
-                <span class="well-name">{main.label} address</span>
-                <div class="addr">
-                  <code class="path">{main.address}</code>
-                  <button class="btn sm" type="button" aria-label={`Copy ${main.label} address for ${sh.name}`} onclick={() => copyAddress(main.address)}>Copy</button>
+              {#if open}
+                <div class="row-detail" id={detailId}>
+                  {#if editorInRow === sh.name}
+                    {@render shareEditor(true)}
+                  {:else}
+                    {@const addrs = splitAddresses(shareConnectAddresses(sh, connectHost), userAgent)}
+                    {@const extras = shareExtras(sh)}
+                    {@const kept = summarizePreservedShareSettings(sh)}
+                    {#if sh.comment}<p class="desc">{sh.comment}</p>{/if}
+                    <dl class="facts-grid">
+                      {#if addrs.main}
+                        {@const main = addrs.main}
+                        {#each [main, ...addrs.others] as a (a.id)}
+                          <dt>{a.label}</dt>
+                          <dd class="addr"><code class="path">{a.address}</code></dd>
+                          <dd class="addr-copy">
+                            <button class="btn sm copy" type="button" aria-label={`Copy ${a.label} address for ${sh.name}`} onclick={() => copyAddress(a.address)}>
+                              <CopyIcon size={13} strokeWidth={1.75} aria-hidden="true" />Copy
+                            </button>
+                          </dd>
+                        {/each}
+                      {:else}
+                        <dt>Address</dt>
+                        <dd class="muted">None. Turn on Windows and Mac or NFS in Edit.</dd>
+                      {/if}
+                      {#if sh.smb.enabled}
+                        <dt>Who</dt>
+                        <dd>{shareWho(sh)}</dd>
+                      {/if}
+                      {#if sh.nfs.enabled}
+                        <dt>NFS computers</dt>
+                        <dd>{nfsWho(sh)}</dd>
+                      {/if}
+                      {#if extras.length > 0}
+                        <dt>Extras</dt>
+                        <dd>{extras.join(', ')}</dd>
+                      {/if}
+                      {#if kept.length > 0}
+                        <dt>Kept as set</dt>
+                        <dd class:warn-text={hasShareRestrictions(sh)}>{kept.join('; ')}</dd>
+                      {/if}
+                    </dl>
+                    {#if historyInRow === sh.name}{@render history(true)}{/if}
+                  {/if}
                 </div>
-                {#if addrs.others.length > 0}
-                  <details class="reveal">
-                    <summary>Other addresses</summary>
-                    <div class="connect">
-                      {#each addrs.others as a (a.id)}
-                        <span class="muted small">{a.label}</span>
-                        <code class="path">{a.address}</code>
-                        <button class="btn sm" type="button" aria-label={`Copy ${a.label} address for ${sh.name}`} onclick={() => copyAddress(a.address)}>Copy</button>
-                      {/each}
-                    </div>
-                  </details>
-                {/if}
-              </div>
-            {/if}
-
-            <div class="notes muted small">
-              {#if sh.smb.enabled && isShareAccessUserScoped(sh.smb.access) && namedPeopleLine(sh.smb.users)}
-                <span>{namedPeopleLine(sh.smb.users)}</span>
               {/if}
-              {#if sh.nfs.enabled}
-                <span>{nfsSummary(true, sh.nfs.clients ?? []).replace(/^On for/, 'NFS for').replace(/^On,/, 'NFS:')}</span>
-              {/if}
-              {#if extras.length > 0}<span>{extras.join(', ')}</span>{/if}
-            </div>
-
-            <div class="card-acts">
-              {#if isReadOnly}
-                <button class="btn" type="button" onclick={() => openHistory(sh.name)}>History</button>
-              {:else}
-                <button class="btn primary" type="button" onclick={() => openEditShare(sh)}>Edit</button>
-                <MoreMenu
-                  actions={[
-                    { id: 'history', label: 'History', hint: 'See and undo past changes' },
-                    { id: 'delete', label: 'Delete', hint: 'Stop sharing; the files stay', danger: true },
-                  ]}
-                  onPick={(id) => (id === 'history' ? openHistory(sh.name) : removeShare(sh))}
-                />
-              {/if}
-            </div>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-
-    <details class="reveal">
-      <summary>Show the generated Samba and NFS files</summary>
-      <div class="grid-2 gen">
-        <div><span class="field-title">Samba</span><pre>{smbText}</pre></div>
-        <div><span class="field-title">NFS</span><pre>{nfsText}</pre></div>
+            </li>
+          {/each}
+        </ul>
       </div>
-    </details>
+    {/if}
   </div>
 {:else if subtab === 'users'}
   <div class="stack">
-    {#if users.length === 0}
-      <div class="card empty">
-        <strong>No share users yet</strong>
-        <span class="muted">Add someone so they can open shares for named people.</span>
-      </div>
-    {:else}
-      <ul class="cards-grid">
-        {#each users as u (u.name)}
-          {@const named = shares.filter((s) => s.smb.enabled && isShareAccessUserScoped(s.smb.access) && s.smb.users && u.name in s.smb.users)}
-          {@const open = shares.filter((s) => s.smb.enabled && !isShareAccessUserScoped(s.smb.access)).length}
-          <li class="card" data-user={u.name}>
-            <div class="card-top">
-              <span class="card-title">{u.name}</span>
-              <span class="pills">
-                {#if !u.managed}<span class="badge">System account</span>{/if}
-                {#if u.linkedEmail}<span class="badge state on">Email linked</span>{/if}
-              </span>
-            </div>
-            <div class="well">
-              <span class="well-name">Can reach</span>
-              {#if named.length > 0}
-                <ul class="reach">
-                  {#each named as s (s.name)}
-                    <li><strong>{s.name}</strong> <span class="muted small">{permWords(s.smb.users?.[u.name] ?? '')}</span></li>
-                  {/each}
-                </ul>
-              {/if}
-              {#if open > 0 || named.length === 0}
-                <span class="muted small">{named.length > 0 ? 'and ' : ''}{open === 0 ? 'Not named on any share' : `${open} share${open === 1 ? '' : 's'} open to everyone`}</span>
-              {/if}
-            </div>
-            {#if u.linkedEmail}<p class="muted small line">Resets their own password from {u.linkedEmail}</p>{/if}
-
-            {#if !isReadOnly && resetTarget === u.name}
-              <form class="stack" onsubmit={resetUserPassword} use:trackDirty={{ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } }}>
-                <label class="field">New password<input type="password" bind:value={resetPass} minlength="8" autocomplete="new-password" required /></label>
-                <div class="row">
-                  <button class="btn primary sm" type="submit">Save password</button>
-                  <button class="btn sm" type="button" onclick={() => (resetTarget = '')}>Cancel</button>
-                </div>
-              </form>
-            {:else if !isReadOnly && linkTarget === u.name}
-              <form class="stack" onsubmit={saveUserLink} use:trackDirty={{ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } }}>
-                <label class="field">Their sign-in email<input type="text" bind:value={linkEmail} placeholder="alice@example.com" required /></label>
-                <div class="row">
-                  <button class="btn primary sm" type="submit">Save email</button>
-                  <button class="btn sm" type="button" onclick={() => { linkTarget = ''; linkEmail = ''; }}>Cancel</button>
-                </div>
-              </form>
-            {:else if !isReadOnly}
-              <div class="card-acts">
-                <button class="btn primary" type="button" onclick={() => { linkTarget = ''; resetTarget = u.name; resetPass = ''; }}>Set password</button>
-                <MoreMenu
-                  actions={[
-                    { id: 'link', label: u.linkedEmail ? 'Change email' : 'Link email', hint: 'Lets them reset it themselves' },
-                    ...(u.linkedEmail ? [{ id: 'unlink', label: 'Unlink email', hint: 'Stops self-service resets' }] : []),
-                    { id: 'delete', label: 'Delete', hint: 'Removes their share login', danger: true },
-                  ]}
-                  onPick={(id) => {
-                    if (id === 'link') { resetTarget = ''; linkTarget = u.name; linkEmail = u.linkedEmail || ''; }
-                    else if (id === 'unlink') unlinkUser(u.name, u.linkedEmail);
-                    else removeUser(u.name);
-                  }}
-                />
-              </div>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-
-    {#if !isReadOnly}
-      <form class="card stack" onsubmit={createUser} use:trackDirty={{ id: 'share-user-create', label: 'the new share user' }}>
-        <h2>Add a share user</h2>
+    {#if showAddUser && !isReadOnly}
+      <form class="card stack panel" onsubmit={createUser} use:trackDirty={{ id: 'share-user-create', label: 'the new share user', onDiscard: () => { showAddUser = false; } }}>
+        <div class="between">
+          <h2>Add a share user</h2>
+          <button class="btn sm" type="button" onclick={async () => { if (await confirmDiscard(['share-user-create'])) showAddUser = false; }}>Close</button>
+        </div>
         <div class="grid-2">
           <label class="field">Name<input type="text" bind:value={uName} placeholder="scanner" autocomplete="off" required /></label>
           <label class="field">Password (8 or more characters)<input type="password" bind:value={uPass} minlength="8" autocomplete="new-password" required /></label>
@@ -1467,166 +1678,90 @@
         <div><button class="btn primary" type="submit">Add user</button></div>
       </form>
     {/if}
-  </div>
-{:else}
-  <div class="stack">
-    {#if permsTarget}
-      {@const pickedMode = modeChoice(permsTarget.mode)}
-      {@const extraCount = (permsTarget.acl ?? []).length + (permsTarget.defaultAcl ?? []).length}
-      <form class="card stack panel" onsubmit={savePerms}>
-        <div class="between">
-          <h2>Permissions for <span class="path">{permsTarget.path}</span></h2>
-          <button class="btn sm" type="button" onclick={closePerms}>Close</button>
-        </div>
-        <fieldset class="stack plain" disabled={isReadOnly || permsBusy}>
-          <div class="grid-2">
-            <label class="field">Owner<input type="text" bind:value={permsTarget.owner} /></label>
-            <label class="field">Group<input type="text" bind:value={permsTarget.group} /></label>
-          </div>
-          <div>
-            <span class="field-title">Who can use it</span>
-            <div class="choices">
-              {#each MODE_CHOICES as c (c.value)}
-                <label class="choice" class:picked={pickedMode === c.value}>
-                  <input
-                    type="radio"
-                    name="perm-mode"
-                    checked={pickedMode === c.value}
-                    onchange={() => { if (permsTarget) permsTarget.mode = applyModeChoice(permsTarget.mode, c.value); }}
-                  />
-                  <span>{c.label}</span>
-                </label>
-              {/each}
-            </div>
-            {#if !pickedMode}<p class="muted small">Now: {modeWords(permsTarget.mode)}</p>{/if}
-          </div>
 
-          <details class="reveal">
-            <summary>Exact permissions, mode {permsTarget.mode}{extraCount > 0 ? `, ${extraCount} extra entr${extraCount === 1 ? 'y' : 'ies'}` : ''}</summary>
-            <div class="stack">
-              <div class="grid-2">
-                <label class="field">Mode (octal)<input type="text" bind:value={permsTarget.mode} spellcheck="false" /></label>
-                {#if permsTarget.aclSupport}
-                  <label class="field">ACL mask (optional)<input type="text" bind:value={permsTarget.mask} placeholder="auto" spellcheck="false" /></label>
-                {/if}
+    {#if users.length === 0}
+      <div class="empty">
+        <strong>No share users yet</strong>
+        <span class="muted">Add someone so they can open shares for named people.</span>
+        {#if !isReadOnly && !showAddUser}
+          <button class="btn primary" type="button" onclick={() => (showAddUser = true)}>Add a share user</button>
+        {/if}
+      </div>
+    {:else}
+      <div class="list user-list">
+        <div class="row-head" aria-hidden="true"><span></span><span>Name</span><span>Named on</span><span>Email</span><span></span></div>
+        <ul class="rows">
+          {#each users as u, idx (u.name)}
+            {@const named = shares.filter((s) => s.smb.enabled && isShareAccessUserScoped(s.smb.access) && s.smb.users && u.name in s.smb.users)}
+            {@const everyone = shares.filter((s) => s.smb.enabled && !isShareAccessUserScoped(s.smb.access)).length}
+            {@const open = userIsOpen(u.name)}
+            {@const detailId = `user-detail-${idx}`}
+            <li class="row" class:open data-user={u.name}>
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
+              <div class="row-line" onclick={(e) => lineClick(e, () => toggleUser(u.name))}>
+                {@render toggle(open, detailId, `${open ? 'Close' : 'Open'} ${u.name}`, () => toggleUser(u.name))}
+                <span class="row-title">{u.name}</span>
+                <span class="row-cell" class:muted={named.length === 0}>{named.length > 0 ? named.map((s) => s.name).join(', ') : 'No shares by name'}</span>
+                <span class="row-cell muted">{u.linkedEmail ?? ''}</span>
+                <span class="row-end">
+                  {#if !u.managed}<span class="badge">System account</span>{/if}
+                  {#if !isReadOnly}{@render menu(userMenu(u), `Actions for ${u.name}`)}{/if}
+                </span>
               </div>
-              {#if !permsTarget.aclSupport}
-                <p class="muted small">This disk can't hold extra entries. Owner, group and mode still work.</p>
-              {:else}
-                <div class="acl">
-                  <span class="field-title">Extra entries</span>
-                  {#if (permsTarget.acl ?? []).length === 0}<span class="muted small">None</span>{/if}
-                  {#each permsTarget.acl ?? [] as entry, idx (idx)}
-                    <div class="row acl-row">
-                      <span>{entry.name} <span class="muted small">{entry.kind}, {aclPermWords(entry.perm)}</span></span>
-                      {#if !isReadOnly}<button class="btn sm" type="button" aria-label={`Remove ${entry.kind} ${entry.name}`} onclick={() => removeAclRow(idx)}>Remove</button>{/if}
-                    </div>
-                  {/each}
-                  {#if !isReadOnly}
-                    <div class="row acl-add">
-                      <select aria-label="Person or group" bind:value={newAclKind}><option value="user">Person</option><option value="group">Group</option></select>
-                      <input type="text" aria-label="Name" bind:value={newAclName} placeholder="alice" />
-                      <select aria-label="Access" bind:value={newAclPerm}>{#each ACL_PERMS as p (p.value)}<option value={p.value}>{p.label}</option>{/each}</select>
-                      <button class="btn sm" type="button" onclick={addAclRow}>Add</button>
-                    </div>
-                  {/if}
-                </div>
-                <div class="acl">
-                  <span class="field-title">Extra entries for new files and folders</span>
-                  {#if (permsTarget.defaultAcl ?? []).length === 0}<span class="muted small">None</span>{/if}
-                  {#each permsTarget.defaultAcl ?? [] as entry, idx (idx)}
-                    <div class="row acl-row">
-                      <span>{entry.name} <span class="muted small">{entry.kind}, {aclPermWords(entry.perm)}</span></span>
-                      {#if !isReadOnly}<button class="btn sm" type="button" aria-label={`Remove new-file ${entry.kind} ${entry.name}`} onclick={() => removeDefaultAclRow(idx)}>Remove</button>{/if}
-                    </div>
-                  {/each}
-                  {#if !isReadOnly}
-                    <div class="row acl-add">
-                      <select aria-label="Person or group for new files" bind:value={newDefAclKind}><option value="user">Person</option><option value="group">Group</option></select>
-                      <input type="text" aria-label="Name for new files" bind:value={newDefAclName} placeholder="alice" />
-                      <select aria-label="Access for new files" bind:value={newDefAclPerm}>{#each ACL_PERMS as p (p.value)}<option value={p.value}>{p.label}</option>{/each}</select>
-                      <button class="btn sm" type="button" onclick={addDefaultAclRow}>Add</button>
-                    </div>
+              {#if open}
+                <div class="row-detail" id={detailId}>
+                  <dl class="facts-grid">
+                    <dt>Named on</dt>
+                    <dd>
+                      {#if named.length > 0}
+                        {named.map((s) => `${s.name} (${permWords(s.smb.users?.[u.name] ?? '')})`).join(', ')}
+                      {:else}
+                        <span class="muted">No share names them</span>
+                      {/if}
+                    </dd>
+                    <dt>Also opens</dt>
+                    <dd class:muted={everyone === 0}>{everyone === 0 ? 'Nothing else' : `${everyone} share${everyone === 1 ? '' : 's'} open to everyone`}</dd>
+                    <dt>Email</dt>
+                    <dd class:muted={!u.linkedEmail}>{u.linkedEmail ? `${u.linkedEmail}, resets their own password from it` : 'None linked'}</dd>
+                    {#if !u.managed}
+                      <dt>Account</dt>
+                      <dd class="muted">A system account that was here before Diskyard</dd>
+                    {/if}
+                  </dl>
+                  {#if !isReadOnly && resetTarget === u.name}
+                    <form class="stack in-row" onsubmit={resetUserPassword} use:trackDirty={{ id: 'share-user-password', label: 'the share user password', onDiscard: () => { resetTarget = ''; } }}>
+                      <label class="field narrow">New password<input type="password" bind:value={resetPass} minlength="8" autocomplete="new-password" required /></label>
+                      <div class="acts">
+                        <button class="btn primary sm" type="submit">Save password</button>
+                        <button class="btn sm" type="button" onclick={() => (resetTarget = '')}>Cancel</button>
+                      </div>
+                    </form>
+                  {:else if !isReadOnly && linkTarget === u.name}
+                    <form class="stack in-row" onsubmit={saveUserLink} use:trackDirty={{ id: 'share-user-link', label: 'the SSO email link', onDiscard: () => { linkTarget = ''; } }}>
+                      <label class="field narrow">Their sign-in email<input type="text" bind:value={linkEmail} placeholder="alice@example.com" required /></label>
+                      <div class="acts">
+                        <button class="btn primary sm" type="submit">Save email</button>
+                        <button class="btn sm" type="button" onclick={() => { linkTarget = ''; linkEmail = ''; }}>Cancel</button>
+                      </div>
+                    </form>
                   {/if}
                 </div>
               {/if}
-            </div>
-          </details>
-
-          {#if !isReadOnly}
-            <label class="tick"><input type="checkbox" bind:checked={permsRecursive} /><span>Also change everything inside</span></label>
-            {#if permsRecursive}
-              <label class="tick"><input type="checkbox" bind:checked={permsIncludeHardLinks} /><span>Include files with hard links</span></label>
-            {/if}
-          {/if}
-        </fieldset>
-
-        {#if permsReport}
-          <div class="notice {permsReport.failed > 0 ? 'bad' : ''} report">
-            <strong>{summarizeFolderPermsReport(permsReport)}</strong>
-            {#if (permsReport.failures ?? []).length > 0}
-              <ul class="facts small">
-                {#each (permsReport.failures ?? []).slice(0, 8) as fl, i (i)}<li><code>{fl.path}</code>: {fl.reason}</li>{/each}
-              </ul>
-            {/if}
-            {#if (permsReport.changes ?? []).length > 0 || (permsReport.skippedPaths ?? []).length > 0}
-              <details class="reveal">
-                <summary>Show what changes</summary>
-                <ul class="facts small">
-                  {#each (permsReport.changes ?? []).slice(0, 8) as ch, i (i)}<li><code>{ch.path}</code>: {ch.before} → {ch.after}</li>{/each}
-                  {#each (permsReport.skippedPaths ?? []).slice(0, 8) as sk, i (i)}<li>Skipped <code>{sk.path}</code>: {sk.reason}</li>{/each}
-                </ul>
-              </details>
-            {/if}
-          </div>
-        {/if}
-
-        {#if !isReadOnly}
-          <div class="row">
-            <button class="btn primary" type="submit" disabled={permsBusy}>{permsBusy ? 'Applying…' : 'Apply'}</button>
-            <button class="btn" type="button" disabled={permsBusy} onclick={() => submitPerms(true)}>{permsBusy ? 'Working…' : 'Preview'}</button>
-          </div>
-        {/if}
-      </form>
-    {/if}
-
-    <nav class="row crumbs" aria-label="Folder path">
-      {#each folderCrumbs as c, idx (c.path)}
-        {#if idx > 0}<span class="muted">/</span>{/if}
-        <button type="button" class="btn sm" disabled={c.path === folderBrowsePath} onclick={() => browseFolders(c.path)}>{c.label}</button>
-      {/each}
-      {#if folderBrowsePath}
-        <button type="button" class="btn sm" onclick={() => browseFolders(parentFolderPath(folderBrowsePath, folderRoots))}>Up</button>
-      {/if}
-    </nav>
-
-    {#if folders.length === 0}
-      <div class="card empty">
-        <strong>{folderBrowsePath ? 'No folders in here' : 'No folders yet'}</strong>
-        {#if !isReadOnly}<span class="muted">Make one below.</span>{/if}
+            </li>
+          {/each}
+        </ul>
       </div>
-    {:else}
-      <ul class="cards-grid folders">
-        {#each folders as f (f.path)}
-          <li class="card" data-folder={f.path}>
-            <div class="card-top">
-              <span class="card-title path">{f.path}</span>
-              {#if f.hasAcls}<span class="pills"><span class="badge">Extra entries</span></span>{/if}
-            </div>
-            <p class="muted small line">{modeWords(f.mode)}, owner {f.owner}, group {f.group}</p>
-            <div class="card-acts">
-              <button class="btn primary" type="button" onclick={() => openPerms(f.path)}>Permissions</button>
-              <button class="btn" type="button" onclick={() => browseFolders(f.path)}>Open</button>
-            </div>
-          </li>
-        {/each}
-      </ul>
     {/if}
-
-    {#if !isReadOnly}
+  </div>
+{:else}
+  <div class="stack">
+    {#if showNewFolder && !isReadOnly}
       {@const pickedNew = modeChoice(fMode)}
-      <form class="card stack" onsubmit={createFolder} use:trackDirty={{ id: 'folder-create', label: 'the new folder' }}>
-        <h2>New folder</h2>
+      <form class="card stack panel" onsubmit={createFolder} use:trackDirty={{ id: 'folder-create', label: 'the new folder', onDiscard: () => { showNewFolder = false; } }}>
+        <div class="between">
+          <h2>New folder</h2>
+          <button class="btn sm" type="button" onclick={async () => { if (await confirmDiscard(['folder-create'])) showNewFolder = false; }}>Close</button>
+        </div>
         <label class="field">Folder
           <input type="text" bind:value={fPath} oninput={() => (fPathTouched = true)} spellcheck="false" required />
         </label>
@@ -1653,6 +1788,55 @@
         <div><button class="btn primary" type="submit">Create folder</button></div>
       </form>
     {/if}
+
+    {#if permsTarget && !permsInRow}{@render permsForm(false)}{/if}
+
+    <nav class="crumbs" aria-label="Folder path">
+      {#each folderCrumbs as c, idx (c.path)}
+        {#if idx > 0}<span class="muted">/</span>{/if}
+        {#if c.path === folderBrowsePath}
+          <span class="crumb-here" aria-current="location">{c.label}</span>
+        {:else}
+          <button type="button" class="crumb" onclick={() => browseFolders(c.path)}>{c.label}</button>
+        {/if}
+      {/each}
+      {#if folderBrowsePath}
+        <button type="button" class="btn sm up" onclick={() => browseFolders(parentFolderPath(folderBrowsePath, folderRoots))}>Up</button>
+      {/if}
+    </nav>
+
+    {#if folders.length === 0}
+      <div class="empty">
+        <strong>{folderBrowsePath ? 'No folders in here' : 'No folders yet'}</strong>
+        {#if !isReadOnly}<span class="muted">Make one with New folder.</span>{/if}
+      </div>
+    {:else}
+      <div class="list folder-list">
+        <div class="row-head" aria-hidden="true"><span></span><span>Folder</span><span>Who can use it</span><span>Owner</span><span></span></div>
+        <ul class="rows">
+          {#each folders as f, idx (f.path)}
+            {@const open = permsInRow === f.path}
+            {@const detailId = `folder-detail-${idx}`}
+            <li class="row" class:open data-folder={f.path}>
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the toggle button is the keyboard way in) -->
+              <div class="row-line" onclick={(e) => lineClick(e, () => toggleFolder(f.path))}>
+                {@render toggle(open, detailId, `${open ? 'Close' : 'Open'} permissions for ${f.path}`, () => toggleFolder(f.path))}
+                <span class="row-title"><button type="button" class="folder-link path" title="Open this folder" onclick={() => browseFolders(f.path)}>{f.path}</button></span>
+                <span class="row-cell">{modeWords(f.mode)}</span>
+                <span class="row-cell muted">{f.owner}, group {f.group}</span>
+                <span class="row-end">
+                  {#if f.hasAcls}<span class="badge">Extra entries</span>{/if}
+                  {@render menu(folderMenu(f), `Actions for ${f.path}`)}
+                </span>
+              </div>
+              {#if open}
+                <div class="row-detail" id={detailId}>{@render permsForm(true)}</div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -1660,35 +1844,72 @@
   .head { margin-bottom: 12px; align-items: center; }
   .head h1 { margin: 0; }
   .head-acts { display: flex; gap: 8px; align-items: center; }
-  /* The header menu sits at the right edge, so it opens leftwards. */
-  .head-acts :global(.menu) { left: auto; right: 0; }
   h2 { margin: 0; }
-  .stack > .reveal { margin-top: 4px; }
+  .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .warn-line { border-color: var(--warn); color: var(--warn); }
   .notice { margin: 0; }
-  .limits { display: flex; flex-direction: column; gap: 4px; }
-  .line { margin: 0; overflow-wrap: anywhere; }
-  .notes { display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
-  .notes:empty { display: none; }
-  .title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .addr { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
-  .addr code { min-width: 0; user-select: all; }
-  .connect { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; gap: 6px 10px; }
-  .connect code { user-select: all; }
-  .reach { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .gen pre { margin: 0; }
   .choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .gen pre { margin: 0; }
+  .narrow { max-width: 320px; }
+
+  /* Columns of each list; the names come first and get the most room. */
+  /* The last column has a set width: every row is its own grid, and an
+     auto column would follow each row's badges and pull the cells out of line. */
+  .share-list { --row-cols: 20px minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.8fr) 150px; }
+  .user-list { --row-cols: 20px minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 1.2fr) 150px; }
+  .folder-list { --row-cols: 20px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 150px; }
+  .import-list { --row-cols: minmax(0, 0.8fr) minmax(0, 1.6fr) 190px; }
+  .row-line .path { font-size: 12.5px; }
+  .row-end :global(.row-menu[data-state='open']) { background: var(--surface-2); color: var(--text); }
+
+  /* An open row: label and value pairs, no boxes. */
+  .desc { margin: 0; color: var(--muted); }
+  /* Label, value, and a third column so the Copy buttons line up. */
+  .facts-grid { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(0, 1fr); gap: 6px 20px; margin: 0; font-size: 13px; align-items: center; }
+  .facts-grid dt { color: var(--muted); grid-column: 1; }
+  .facts-grid dd { margin: 0; min-width: 0; overflow-wrap: anywhere; grid-column: 2 / -1; }
+  .facts-grid dd.addr { grid-column: 2; }
+  .facts-grid dd.addr-copy { grid-column: 3; margin-left: -8px; }
+  .addr code { user-select: all; }
+  .copy { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; }
+  .warn-text { color: var(--warn); }
+
+  /* A form or history opened inside a row sits under a hairline, not in a second box. */
+  .in-row { border-top: 1px solid var(--border); padding-top: 12px; min-width: 0; }
+  .in-row h2 { font-size: 14px; }
+  .row-detail > .in-row:first-child { border-top: 0; padding-top: 4px; }
+
+  .empty { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 20px 4px; border-top: 1px solid var(--border); }
+  .empty .btn { margin-top: 8px; }
+
+  .import-detail { display: grid; gap: 8px; padding: 0 4px 12px; }
+  .import-detail:not(:has(*)) { display: none; }
+  .limits { display: flex; flex-direction: column; gap: 4px; color: var(--warn); }
+
+  .folder-link {
+    all: unset; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-weight: 600; border-radius: 4px;
+  }
+  .folder-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .folder-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .crumbs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-family: var(--mono); font-size: 13px; }
+  .crumb { all: unset; cursor: pointer; color: var(--accent); overflow-wrap: anywhere; border-radius: 4px; }
+  .crumb:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .crumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .crumb-here { color: var(--text); overflow-wrap: anywhere; }
+  .crumbs .up { margin-left: 6px; font-family: inherit; }
 
   /* Name and folder side by side on a wide screen. */
   .lead { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); align-items: end; }
 
-  .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-  .person { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; }
+  .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+  .person { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 2px; border-bottom: 1px solid var(--border); }
+  .person:last-child { border-bottom: 0; }
   .person-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .seg label { display: flex; align-items: center; gap: 4px; padding: 5px 10px; font-size: 12.5px; cursor: pointer; border-left: 1px solid var(--border); }
   .seg label:first-child { border-left: 0; }
-  .seg label.picked { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600; }
+  .seg label.picked { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
   .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
   .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 
@@ -1700,23 +1921,31 @@
   .sec-name { color: var(--text); font-weight: 600; font-size: 14px; }
   .sec-body { padding-left: 2px; }
   .kept { color: var(--warn); }
-  .narrow { max-width: 260px; }
-  .nfs-client { gap: 8px; }
+  .nfs-client { display: grid; gap: 8px; padding: 10px 0 10px 12px; border-left: 2px solid var(--border); }
   .nfs-top { display: flex; gap: 8px; align-items: flex-end; }
   .nfs-top .field { flex: 1 1 auto; min-width: 0; }
+  .row-opts { display: flex; gap: 16px; flex-wrap: wrap; }
 
   fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
   .acl { display: flex; flex-direction: column; gap: 6px; }
-  .acl-row { justify-content: space-between; flex-wrap: nowrap; }
+  .acl-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .acl-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .acl-add select { width: auto; }
   .acl-add input { flex: 1 1 120px; min-width: 0; width: auto; }
   .report { display: flex; flex-direction: column; gap: 6px; }
-  .crumbs { gap: 4px; }
-  .crumbs .btn { overflow-wrap: anywhere; }
 
+  @media (max-width: 640px) {
+    /* On a phone a row is the name, then one or two facts under it. */
+    .share-list .proto, .folder-list .row-cell.muted { display: none; }
+    .list .rows { border-top: 0; }
+    .facts-grid { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; }
+    .facts-grid dt { grid-column: 1 / -1; }
+    .facts-grid dt:not(:first-child) { margin-top: 8px; }
+    .facts-grid dd { grid-column: 1 / -1; }
+    .facts-grid dd.addr { grid-column: 1; }
+    .facts-grid dd.addr-copy { grid-column: 2; margin-left: 0; }
+  }
   @media (max-width: 520px) {
-    .connect { grid-template-columns: minmax(0, 1fr) max-content; row-gap: 2px; }
-    .connect .muted { grid-column: 1 / -1; margin-top: 4px; }
     .seg { width: 100%; }
     .seg label { flex: 1 1 auto; justify-content: center; padding: 6px 4px; }
   }
