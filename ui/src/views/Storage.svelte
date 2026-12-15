@@ -18,23 +18,21 @@
     keepableDisks,
     type DiskAction,
     isSystemDisk,
-    kindsForGoal,
     layoutWords,
     memberTone,
     pickNeed,
-    POOL_GOALS,
     poolActionWords,
     poolHealth,
     poolMainAction,
     poolMoreActions,
     storageProblems,
     type PoolAction,
-    type PoolGoal,
   } from '../lib/storageView';
   import StorageMenu from '../components/StorageMenu.svelte';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { diskBadge, groupDisks, memberPlace, placeName, poolWhat, sortPools } from '../lib/storageNames';
   import {
+    CREATE_POOL_KINDS,
     STORAGE_FILESYSTEMS,
     actionAcceptsFilesystem,
     buildSnapRAIDReplaceInput,
@@ -151,14 +149,12 @@
   let adoptFolder = $state('');
   let adoptCompression = $state('');
 
-  // Create Pool: a step dialog — first what matters most, then the kind,
-  // then only that kind's fields. Picking an answer moves on; Back returns.
+  // Create Pool: a step dialog — first the kind, then only that kind's
+  // fields. Picking a kind moves on; Back returns.
   let createOpen = $state(false);
   let createPoolName = $state('archive');
   let createKind = $state<CreatePoolKind | ''>('');
-  let createGoal = $state<PoolGoal | ''>('');
-  const createStep = $derived(createKind ? 3 : createGoal ? 2 : 1);
-  let createKinds = $derived(createGoal ? kindsForGoal(createGoal) : []);
+  const createStep = $derived(createKind ? 2 : 1);
   let createDataChoices = $derived<Disk[]>(createKind === 'snapraid' ? [...availableDisks, ...keepable] : availableDisks);
   let createLayout = $state('mirror');
   let createFs = $state<StorageFilesystem>('ext4');
@@ -416,20 +412,11 @@
     clearDirty('storage-create-pool');
     createOpen = false;
     createKind = '';
-    createGoal = '';
-  }
-
-  function pickCreateGoal(goal: PoolGoal) {
-    createGoal = goal;
-    // A goal with one kind has no kind step: go straight to its fields.
-    const kinds = kindsForGoal(goal);
-    if (kinds.length === 1) onCreateKindChange(kinds[0] as CreatePoolKind);
   }
 
   // Back to the kind list; what was typed stays in case the same kind is picked again.
   function backToChoices() {
     createKind = '';
-    if (createKinds.length <= 1) createGoal = '';
   }
 
   function actionTitle(action: PoolPanelAction, pool: Pool): string {
@@ -448,8 +435,6 @@
         return `Repair ${pool.name}`;
     }
   }
-
-  const FS_WORDS: Record<StorageFilesystem, string> = { ext4: 'The safe default', xfs: 'Good for very large files' };
 
   function reconcileStateWithReport(next: Report) {
     const nextDisks = next.disks ?? [];
@@ -741,7 +726,6 @@
     if (ok) {
       createOpen = false;
       createKind = '';
-      createGoal = '';
     }
   }
 
@@ -980,16 +964,16 @@
 
 {#snippet fsChoice(name: string)}
   <div>
-    <span class="field-title">Filesystem</span>
-    <div class="choices">
+    <span class="field-title" id="{name}-title">Filesystem</span>
+    <div class="segmented" role="radiogroup" aria-labelledby="{name}-title">
       {#each STORAGE_FILESYSTEMS as fs (fs)}
-        <label class="choice" class:picked={(name === 'create-fs' ? createFs : actionFs) === fs}>
+        <label class:picked={(name === 'create-fs' ? createFs : actionFs) === fs}>
           {#if name === 'create-fs'}
             <input type="radio" {name} value={fs} bind:group={createFs} disabled={planningBusy} />
           {:else}
             <input type="radio" {name} value={fs} bind:group={actionFs} disabled={planningBusy} />
           {/if}
-          <span class="pick-text"><strong>{fs}</strong><span class="muted small">{FS_WORDS[fs]}</span></span>
+          {fs}
         </label>
       {/each}
     </div>
@@ -1015,11 +999,11 @@
           <div class="choices">
             <label class="choice" class:picked={actionMergerfsAddMode === 'branch'}>
               <input type="radio" name="mergerfs-add-mode" value="branch" bind:group={actionMergerfsAddMode} disabled={planningBusy} />
-              <span class="pick-text"><strong>A folder already on a disk</strong><span class="muted small">Nothing is erased</span></span>
+              <span>An existing folder</span>
             </label>
             <label class="choice" class:picked={actionMergerfsAddMode === 'disk'}>
               <input type="radio" name="mergerfs-add-mode" value="disk" bind:group={actionMergerfsAddMode} disabled={planningBusy} />
-              <span class="pick-text"><strong>A blank disk</strong><span class="muted small">Formatted first</span></span>
+              <span>A blank disk, formatted</span>
             </label>
           </div>
         {/if}
@@ -1035,13 +1019,13 @@
         {:else}
           {#if actionLayouts.length > 1}
             <div>
-              <span class="field-title">{pool.kind === 'zfs' ? 'How the new disks protect each other' : 'How to use it'}</span>
+              <span class="field-title">Layout</span>
               <div class="choices">
                 {#each actionLayouts as l (l)}
                   {@const w = layoutWords(pool.kind, l)}
                   <label class="choice" class:picked={actionLayout === l}>
                     <input type="radio" name="action-layout" value={l} bind:group={actionLayout} disabled={planningBusy} />
-                    <span class="pick-text"><strong>{w.label}</strong><span class="muted small">{w.hint}</span></span>
+                    <span>{w.label}</span>
                   </label>
                 {/each}
               </div>
@@ -1124,7 +1108,7 @@
             <span class="field-title">Disk to replace</span>
             {#if actionUseCustomTarget}
               <label class="field narrow">
-                {pool.kind === 'btrfs' ? 'Missing disk number (devid)' : 'Missing disk path'}
+                {pool.kind === 'btrfs' ? 'Missing devid' : 'Missing disk path'}
                 <input
                   type="text"
                   bind:value={actionCustomTarget}
@@ -1148,7 +1132,7 @@
               <summary>More options</summary>
               <label class="tick">
                 <input type="checkbox" bind:checked={actionUseCustomTarget} disabled={planningBusy} />
-                <span>The disk is gone: type its {pool.kind === 'btrfs' ? 'number' : 'path'}</span>
+                <span>The disk is missing</span>
               </label>
             </details>
           {/if}
@@ -1178,7 +1162,7 @@
           <span class="field-title">Disk to put back</span>
           {#if actionUseCustomDev || readdCandidates.length === 0}
             <label class="field narrow">
-              Disk or partition path
+              Device path
               <input type="text" bind:value={actionCustomDev} placeholder="/dev/sdb1" autocomplete="off" spellcheck="false" disabled={planningBusy} required />
             </label>
           {:else}
@@ -1199,7 +1183,6 @@
           </details>
         {/if}
       {:else if action === 'remove_disk'}
-        <p class="lede flat">Its files stay on the disk.</p>
         <div class="choices">
           {#each actionMemberCandidates as m (memberId(m))}
             {@render memberPick(m, memberId(m), 'remove-branch', memberId(m))}
@@ -1209,12 +1192,12 @@
         <div class="choices">
           <label class="choice" class:picked={actionFixScope === 'bad'}>
             <input type="radio" name="fix-scope" value="bad" bind:group={actionFixScope} disabled={planningBusy} />
-            <span class="pick-text"><strong>Repair damaged blocks</strong><span class="muted small">The ones the last scrub found</span></span>
+            <span>Fix the blocks the last scrub found</span>
           </label>
           {#if actionMemberCandidates.length > 0}
             <label class="choice" class:picked={actionFixScope === 'disk'}>
               <input type="radio" name="fix-scope" value="disk" bind:group={actionFixScope} disabled={planningBusy} />
-              <span class="pick-text"><strong>Rebuild one disk</strong><span class="muted small">Restore its files from parity</span></span>
+              <span>Rebuild a disk from parity</span>
             </label>
           {/if}
         </div>
@@ -1253,17 +1236,17 @@
   <form class="stack action-form" onsubmit={(e) => submitAdopt(e, d)}>
     {#if adoptMode === 'look'}
       <label class="field">
-        Show the files at
+        Mountpoint
         <input type="text" bind:value={adoptFolder} autocomplete="off" spellcheck="false" disabled={planningBusy} required />
       </label>
     {:else}
       <div>
-        <span class="field-title">Compression</span>
-        <div class="choices">
+        <span class="field-title" id="adopt-compression-{d.name}-title">Compression</span>
+        <div class="segmented" role="radiogroup" aria-labelledby="adopt-compression-{d.name}-title">
           {#each BTRFS_COMPRESSION as c (c.value)}
-            <label class="choice" class:picked={adoptCompression === c.value}>
+            <label class:picked={adoptCompression === c.value}>
               <input type="radio" name="adopt-compression-{d.name}" value={c.value} bind:group={adoptCompression} disabled={planningBusy} />
-              <span class="pick-text"><strong>{c.label}</strong><span class="muted small">{c.hint}</span></span>
+              {c.label}
             </label>
           {/each}
         </div>
@@ -1297,9 +1280,6 @@
   </div>
 </div>
 
-{#if isReadOnly}
-  <div class="notice" role="status">View only: changes are turned off.</div>
-{/if}
 
 <div class="subtabs" role="tablist" aria-label="Storage sections">
   <button
@@ -1358,18 +1338,11 @@
     <section class="pool-list" aria-labelledby="pools-h">
       <h2 id="pools-h" class="section-h">Pools</h2>
       {#if allPools.length === 0}
-        <div class="empty">
-          <strong>No pools yet</strong>
-          <span class="muted">A pool joins disks into one place for your files.</span>
-          {#if !isReadOnly}
-            <div class="form-acts">
-              <button class="btn primary" type="button" disabled={planningBusy} onclick={() => (createOpen = true)}>Create pool</button>
-              <button class="btn" type="button" disabled={planningBusy} onclick={() => (importOpen = true)}>Import ZFS pool</button>
-            </div>
-          {/if}
-        </div>
+        <p class="empty-line">
+          <span class="muted">No pools.</span>
+          {#if !isReadOnly}<button class="btn sm" type="button" disabled={planningBusy} onclick={() => (importOpen = true)}>Import ZFS pool</button>{/if}
+        </p>
       {:else}
-        <div class="row-head" aria-hidden="true"><span></span><span>Pool</span><span>What it is</span><span>Space used</span><span></span></div>
         <ul class="rows pool-rows">
           {#each sortedPools as p (p.kind + '/' + p.name)}
             {@const key = `pool:${p.name}`}
@@ -1489,53 +1462,41 @@
         bind:this={createPoolCard}
         use:focusOnOpen
         onsubmit={submitCreatePool}
-        use:trackDirty={{ id: 'storage-create-pool', label: 'the new pool', onDiscard: () => { createOpen = false; createKind = ''; createGoal = ''; } }}
+        use:trackDirty={{ id: 'storage-create-pool', label: 'the new pool', onDiscard: () => { createOpen = false; createKind = ''; } }}
       >
         <div class="flow-bar">
           {#if createStep > 1}
-            <button class="flow-back" type="button" onclick={() => (createStep === 3 ? backToChoices() : (createGoal = ''))}>
+            <button class="flow-back" type="button" onclick={backToChoices}>
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5" /></svg>
               Back
             </button>
           {:else}
             <span></span>
           {/if}
-          <span class="flow-steps" role="img" aria-label="Step {createStep} of 3">
-            {#each [1, 2, 3] as n}<span class:done={n <= createStep}></span>{/each}
+          <span class="flow-steps" role="img" aria-label="Step {createStep} of 2">
+            {#each [1, 2] as n}<span class:done={n <= createStep}></span>{/each}
           </span>
           <button class="flow-close" type="button" aria-label="Close" onclick={closePoolForm}>
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" /></svg>
           </button>
         </div>
         <h2 id="create-pool-title" class="flow-title" aria-live="polite">
-          {createStep === 1 ? 'What matters most?' : createStep === 2 ? POOL_GOALS.find((g) => g.goal === createGoal)?.label : KIND_WORDS[createKind]?.label}
+          {createStep === 1 ? 'New pool' : KIND_WORDS[createKind]?.label}
         </h2>
 
         {#if createStep === 1}
           <div role="group" aria-labelledby="create-pool-title">
-            <div class="goals">
-              {#each POOL_GOALS as g (g.goal)}
-                <button type="button" class="pick" onclick={() => pickCreateGoal(g.goal)}>
-                  <span class="pick-name">{g.label}</span>
-                  <span class="muted small">{g.hint}</span>
-                </button>
-              {/each}
-            </div>
-          </div>
-        {:else if createStep === 2 && createGoal}
-          <div role="group" aria-labelledby="create-pool-title">
             <div class="ways">
-              {#each createKinds as k (k)}
-                <button type="button" class="pick" onclick={() => onCreateKindChange(k as CreatePoolKind)}>
+              {#each CREATE_POOL_KINDS as k (k)}
+                <button type="button" class="pick" onclick={() => onCreateKindChange(k)}>
                   <span class="pick-name">{KIND_WORDS[k].label}</span>
-                  <span class="muted small">{KIND_WORDS[k].hint}</span>
                 </button>
               {/each}
             </div>
           </div>
         {/if}
 
-        {#if createStep === 3 && createKind}
+        {#if createStep === 2 && createKind}
           <label class="field narrow">
             Name
             <input
@@ -1545,20 +1506,20 @@
               autocomplete="off"
               spellcheck="false"
               disabled={planningBusy}
+              pattern={createKind === 'mdadm' ? 'md[0-9]{1,4}' : undefined}
               required
             />
-            {#if createKind === 'mdadm'}<span class="muted small">md0 to md9999</span>{/if}
           </label>
 
           {#if createLayouts.length > 1}
             <div>
-              <span class="field-title">Protection</span>
+              <span class="field-title">Layout</span>
               <div class="choices">
                 {#each createLayouts as l (l)}
                   {@const w = layoutWords(createKind, l)}
                   <label class="choice" class:picked={createLayout === l}>
                     <input type="radio" name="create-layout" value={l} bind:group={createLayout} disabled={planningBusy} />
-                    <span class="pick-text"><strong>{w.label}</strong><span class="muted small">{w.hint}</span></span>
+                    <span>{w.label}</span>
                   </label>
                 {/each}
               </div>
@@ -1568,7 +1529,7 @@
           {#if createKind === 'mergerfs'}
             <MergerFSBranchesEditor mode="multi" bind:branches={createBranches} suggestions={createBranchSuggestions} disabled={planningBusy} />
             <label class="field narrow">
-              Show it at
+              Mountpoint
               <input
                 type="text"
                 bind:value={createMountpoint}
@@ -1583,7 +1544,7 @@
             <div class="notice bad flat">No blank disks. Wipe an unused disk or plug one in.</div>
           {:else}
             <div>
-              <span class="field-title">{createKind === 'snapraid' ? 'Disks for files' : 'Disks'}, {pickNeed(createReq)}</span>
+              <span class="field-title">{createKind === 'snapraid' ? 'Data disks' : 'Disks'}, {pickNeed(createReq)}</span>
               <div class="choices">
                 {#each createDataChoices as d (d.path)}
                   {@render diskPick(d, 'checkbox', 'create-disks', selectedDevs.includes(d.path), () => toggleCreateDataDev(d.path), false, keepable.includes(d) ? 'keeps what is on it' : '')}
@@ -1592,11 +1553,11 @@
             </div>
             {#if createKind === 'snapraid'}
               <div>
-                <span class="field-title">Parity disks, Pick 1 to 6, each as big as the biggest disk for files</span>
+                <span class="field-title">Parity disks, Pick 1 to 6, each as big as the largest data disk</span>
                 <div class="choices">
                   {#each availableDisks as d (d.path)}
                     {@const usedAsData = selectedDevs.includes(d.path)}
-                    {@render diskPick(d, 'checkbox', 'create-parity', createParityDevs.includes(d.path), () => toggleCreateParityDev(d.path), usedAsData, usedAsData ? 'for files' : '')}
+                    {@render diskPick(d, 'checkbox', 'create-parity', createParityDevs.includes(d.path), () => toggleCreateParityDev(d.path), usedAsData, usedAsData ? 'data' : '')}
                   {/each}
                 </div>
               </div>
@@ -1609,7 +1570,7 @@
               <div class="stack">
                 {#if createUsesFs}{@render fsChoice('create-fs')}{/if}
                 <label class="field narrow">
-                  Show it at
+                  Mountpoint
                   <input
                     type="text"
                     bind:value={createMountpoint}
@@ -1647,9 +1608,8 @@
     <section class="disks" aria-labelledby="disks-h">
       <h2 id="disks-h" class="section-h">Disks</h2>
       {#if allDisks.length === 0}
-        <div class="empty"><span class="muted">No disks found.</span></div>
+        <p class="muted">No disks found.</p>
       {:else}
-        <div class="row-head" aria-hidden="true"><span></span><span>Disk</span><span>Size</span><span>Used for</span><span></span></div>
         {#each diskGroups as g (g.group)}
           <h3 class="group-h" id="disks-{g.group}">{g.label}</h3>
           <ul class="rows disk-rows" class:quiet={g.group === 'system'} aria-labelledby="disks-{g.group}">
@@ -1698,13 +1658,13 @@
                       <dt>Device</dt><dd class="path">{d.path}</dd>
                       {#if d.byId}<dt>ID</dt><dd class="path">{d.byId}</dd>{/if}
                       {#if d.serial}<dt>Serial</dt><dd>{d.serial}</dd>{/if}
-                      {#if d.transport}<dt>Connected by</dt><dd>{d.transport.toUpperCase()}{d.rotational ? ', spinning disk' : ''}</dd>{/if}
+                      {#if d.transport}<dt>Interface</dt><dd>{d.transport.toUpperCase()}{d.rotational ? ', HDD' : ''}</dd>{/if}
                       <dt>Powered on</dt><dd>{fmtPowerOn(d.powerHours)}</dd>
                       <dt>Health</dt><dd>{d.health === 'asleep' ? `Asleep${d.lastHealth ? `, last reading ${diskHealth({ health: d.lastHealth }).label.toLowerCase()}` : ''}` : diskHealth(d).label}{d.healthNote ? `: ${d.healthNote}` : ''}</dd>
                       {#if d.lastSelfTest}<dt>Self-test</dt><dd>{d.lastSelfTest}</dd>{/if}
                       {#if d.inUseBy}<dt>Used by</dt><dd>{d.inUseBy}</dd>{/if}
                       {#each d.filesystems ?? [] as f (f.device)}
-                        <dt>Files</dt><dd>{f.fsType}{f.label ? ` "${f.label}"` : ''} on <span class="path">{f.device}</span>{f.mountpoint ? `, at ${f.mountpoint}` : ', not mounted'}{f.readOnly ? ', read-only' : ''}</dd>
+                        <dt>Filesystem</dt><dd>{f.fsType}{f.label ? ` "${f.label}"` : ''} on <span class="path">{f.device}</span>{f.mountpoint ? `, at ${f.mountpoint}` : ', not mounted'}{f.readOnly ? ', read-only' : ''}</dd>
                       {/each}
                     </dl>
                     {#if !isReadOnly && adoptOpen === d.path && files.fs}
@@ -1731,21 +1691,14 @@
   <section class="stack mount-list" aria-labelledby="mounts-h">
     <div class="page-head">
       <h2 id="mounts-h">Remote mounts</h2>
-      {#if !isReadOnly && mounts.length > 0}
+      {#if !isReadOnly && !mountFormOpen}
         <button class="btn primary" type="button" onclick={() => (mountFormOpen = true)}>Add remote mount</button>
       {/if}
     </div>
 
     {#if mounts.length === 0}
-      <div class="empty">
-        <strong>No remote mounts yet</strong>
-        <span class="muted">Show a folder from another NAS or computer here.</span>
-        {#if !isReadOnly && !mountFormOpen}
-          <button class="btn primary" type="button" onclick={() => (mountFormOpen = true)}>Add remote mount</button>
-        {/if}
-      </div>
+      <p class="muted">No remote mounts.</p>
     {:else}
-      <div class="row-head" aria-hidden="true"><span></span><span>Name</span><span>From, and where it shows</span><span></span></div>
       <ul class="rows mount-rows">
         {#each mounts as m (m.id || m.name)}
           {@const key = `mount:${m.id || m.name}`}
@@ -1773,8 +1726,8 @@
               <div class="row-detail" id="mount-{m.id || m.name}-detail">
                 <dl class="kv">
                   <dt>From</dt><dd class="path">{m.source}</dd>
-                  <dt>Shown at</dt><dd class="path">{m.mountpoint}</dd>
-                  <dt>Kind</dt><dd>{m.protocol.toUpperCase()}{m.username ? `, as ${m.username}` : ''}</dd>
+                  <dt>Mountpoint</dt><dd class="path">{m.mountpoint}</dd>
+                  <dt>Protocol</dt><dd>{m.protocol.toUpperCase()}{m.username ? `, as ${m.username}` : ''}</dd>
                   <dt>State</dt><dd>{m.mounted ? 'Connected' : m.status ? `Not connected: ${m.status}` : 'Not connected'}</dd>
                 </dl>
               </div>
@@ -1790,14 +1743,14 @@
           <h2>Add a remote mount</h2>
           <button class="btn sm" type="button" onclick={() => (mountFormOpen = false)}>Close</button>
         </div>
-        <div class="choices">
-          <label class="choice" class:picked={rmProto === 'nfs'}>
+        <div class="segmented" role="radiogroup" aria-label="Protocol">
+          <label class:picked={rmProto === 'nfs'}>
             <input type="radio" name="rm-proto" value="nfs" bind:group={rmProto} disabled={remoteSaving} />
-            <span class="pick-text"><strong>NFS</strong><span class="muted small">From Linux or a NAS</span></span>
+            NFS
           </label>
-          <label class="choice" class:picked={rmProto === 'smb'}>
+          <label class:picked={rmProto === 'smb'}>
             <input type="radio" name="rm-proto" value="smb" bind:group={rmProto} disabled={remoteSaving} />
-            <span class="pick-text"><strong>SMB</strong><span class="muted small">From Windows, Mac or a NAS</span></span>
+            SMB
           </label>
         </div>
         <div class="mount-flow">
@@ -1810,7 +1763,7 @@
           <div class="arrow" aria-hidden="true">→</div>
           <div class="well">
             <label class="field">
-              Show it at
+              Mountpoint
               <input type="text" bind:value={rmPoint} autocomplete="off" spellcheck="false" required disabled={remoteSaving} />
             </label>
           </div>
@@ -1818,7 +1771,7 @@
         <label class="field narrow">Name<input type="text" bind:value={rmName} autocomplete="off" required disabled={remoteSaving} /></label>
         {#if rmProto === 'smb'}
           <div class="grid-2">
-            <label class="field">User name (optional)<input type="text" bind:value={rmUser} autocomplete="off" disabled={remoteSaving} /></label>
+            <label class="field">User name<input type="text" bind:value={rmUser} autocomplete="off" disabled={remoteSaving} /></label>
             <label class="field">Password<input type="password" bind:value={rmPass} autocomplete="new-password" disabled={remoteSaving} /></label>
           </div>
         {/if}
@@ -1861,7 +1814,6 @@
   .panel { margin-top: 16px; }
   .narrow { max-width: 340px; }
   .page-head:has(> h2) { align-items: center; }
-  .empty { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 12px 4px; border-top: 1px solid var(--border); }
   .form-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
   .problems { margin-bottom: 16px; }
@@ -1878,7 +1830,6 @@
   .mount-list { --row-cols: 20px minmax(120px, 1fr) minmax(0, 3fr) 160px; }
   .disks { --row-cols: 20px minmax(160px, 1.3fr) 116px minmax(0, 2.2fr) 220px; }
   .group-h { margin: 14px 0 4px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
-  .row-head + .group-h { margin-top: 2px; }
   .disk-title { display: flex; align-items: baseline; gap: 8px; }
   .disk-title .model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .dev { flex: none; font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--muted); }

@@ -262,74 +262,49 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Step one of the new-pool flow: what matters most. */
-export type PoolGoal = 'safe' | 'space' | 'join';
-
-export const POOL_GOALS: ReadonlyArray<{ goal: PoolGoal; label: string; hint: string }> = [
-  { goal: 'safe', label: 'Keep my files safe if a disk fails', hint: 'Copies or parity spread the files across disks' },
-  { goal: 'space', label: 'Use every bit of space', hint: 'No copies: every disk is usable space' },
-  { goal: 'join', label: 'Join folders I already have', hint: 'One place for folders already on the disks' },
-];
-
-/** Step two: the kinds that serve a goal, the usual one first. */
-export const POOL_KIND_GOALS: ReadonlyArray<{ goal: PoolGoal; kind: string }> = [
-  { goal: 'safe', kind: 'zfs' },
-  { goal: 'safe', kind: 'btrfs' },
-  { goal: 'safe', kind: 'mdadm' },
-  { goal: 'safe', kind: 'snapraid' },
-  { goal: 'space', kind: 'lvm' },
-  { goal: 'join', kind: 'mergerfs' },
-];
-
-export function kindsForGoal(goal: PoolGoal): readonly string[] {
-  return POOL_KIND_GOALS.filter((c) => c.goal === goal).map((c) => c.kind);
-}
-
-/** The kind of pool in plain words, with the storage term kept small next to it. */
-export const KIND_WORDS: Record<string, { label: string; hint: string }> = {
-  zfs: { label: 'ZFS', hint: 'Strongest protection, matching disks' },
-  btrfs: { label: 'Btrfs', hint: 'Flexible, snapshots, mixed sizes' },
-  mdadm: { label: 'Linux RAID', hint: 'Classic RAID, any filesystem' },
-  lvm: { label: 'LVM', hint: 'Joins disks, no protection' },
-  snapraid: { label: 'SnapRAID', hint: 'Mixed disks, parity on demand' },
-  mergerfs: { label: 'Join folders', hint: 'Combine folders already on disks' },
+/** The kind of pool by its usual name. */
+export const KIND_WORDS: Record<string, { label: string }> = {
+  zfs: { label: 'ZFS' },
+  btrfs: { label: 'Btrfs' },
+  mdadm: { label: 'Linux RAID' },
+  lvm: { label: 'LVM' },
+  snapraid: { label: 'SnapRAID' },
+  mergerfs: { label: 'mergerfs' },
 };
 
-/** Layout choices: what each one means for the person's data. */
-export function layoutWords(kind: string, layout: string): { label: string; hint: string } {
-  const copies = (n: string) => ({ label: `${n} copies`, hint: `${n} copies of every file` });
-  const survive = (n: number) => `Survives ${n === 1 ? 'one disk' : n === 2 ? 'two disks' : 'three disks'} failing`;
+/** A layout by its usual name for that kind of pool. */
+export function layoutWords(kind: string, layout: string): { label: string } {
   switch (layout) {
     case 'mirror':
-      return { label: 'Mirror', hint: 'Every disk holds a copy' };
+      return { label: 'Mirror' };
     case 'single':
-      return { label: 'No protection', hint: 'Full space, no copies' };
+      return { label: kind === 'zfs' ? 'Stripe' : 'Single' };
     case 'raidz1':
-      return { label: 'RAIDZ1', hint: survive(1) };
+      return { label: 'RAIDZ1' };
     case 'raidz2':
-      return { label: 'RAIDZ2', hint: survive(2) };
+      return { label: 'RAIDZ2' };
     case 'raidz3':
-      return { label: 'RAIDZ3', hint: survive(3) };
+      return { label: 'RAIDZ3' };
     case 'raid1':
-      return kind === 'btrfs' ? copies('Two') : { label: 'Mirror', hint: 'Every disk holds a copy' };
+      return { label: kind === 'btrfs' ? 'RAID1' : 'Mirror' };
     case 'raid1c3':
-      return copies('Three');
+      return { label: 'RAID1C3' };
     case 'raid1c4':
-      return copies('Four');
+      return { label: 'RAID1C4' };
     case 'raid5':
-      return { label: 'RAID 5', hint: survive(1) };
+      return { label: 'RAID 5' };
     case 'raid6':
-      return { label: 'RAID 6', hint: survive(2) };
+      return { label: 'RAID 6' };
     case 'raid10':
-      return { label: 'RAID 10', hint: 'Copies, striped for speed' };
+      return { label: 'RAID 10' };
     case 'grow':
-      return { label: 'More space', hint: 'Grow the array onto it' };
+      return { label: 'Grow the array' };
     case 'spare':
-      return { label: 'Spare', hint: 'Waits to replace a failure' };
+      return { label: 'Spare' };
     case 'linear':
-      return { label: 'One after another', hint: 'Fills disks in turn' };
+      return { label: 'Linear' };
     default:
-      return { label: layout, hint: '' };
+      return { label: layout };
   }
 }
 
@@ -417,10 +392,10 @@ export function defaultAdoptFolder(d: Pick<ViewDisk, 'name'>, fs: Pick<ViewFiles
 }
 
 /** Btrfs compression to keep when the disk is put to use. */
-export const BTRFS_COMPRESSION: readonly { value: string; label: string; hint: string }[] = [
-  { value: '', label: 'Off', hint: 'Write files as they are' },
-  { value: 'zstd', label: 'zstd', hint: 'Smaller files, the usual choice' },
-  { value: 'lzo', label: 'lzo', hint: 'Faster, less saving' },
+export const BTRFS_COMPRESSION: readonly { value: string; label: string }[] = [
+  { value: '', label: 'Off' },
+  { value: 'zstd', label: 'zstd' },
+  { value: 'lzo', label: 'lzo' },
 ];
 
 /**

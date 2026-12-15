@@ -138,15 +138,13 @@ for (const width of [390, 1366]) {
     expect(plans[2]).toEqual({ action: 'wipe_disk', kind: 'disk', devices: ['/dev/sdc'] });
     await noOverflow(page, width, 'rows');
 
-    // Create pool is a step dialog: the question first, Escape closes it.
+    // Create pool is a step dialog: the kind first, Escape closes it.
     await page.getByRole('button', { name: 'Create pool', exact: true }).click();
     const form = page.getByRole('dialog', { name: 'Create pool' });
-    await expect(form.getByRole('img', { name: 'Step 1 of 3' })).toBeVisible();
-    await expect(form.getByRole('heading', { name: 'What matters most?' })).toBeVisible();
+    await expect(form.getByRole('img', { name: 'Step 1 of 2' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'New pool' })).toBeVisible();
     await expect(form.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0);
-    await expect(form.getByRole('button', { name: /^Keep my files safe/ })).toBeVisible();
-    await expect(form.getByRole('button', { name: /^Use every bit of space/ })).toBeVisible();
-    await expect(form.getByRole('button', { name: /^Join folders I already have/ })).toBeVisible();
+    await expect(form.locator('.ways .pick-name')).toHaveText(['ZFS', 'Btrfs', 'Linux RAID', 'LVM', 'SnapRAID', 'mergerfs']);
     await noOverflow(page, width, 'create pool, step 1');
     // Nothing picked yet, so Escape just closes it.
     await page.keyboard.press('Escape');
@@ -156,14 +154,8 @@ for (const width of [390, 1366]) {
     await sdc.getByRole('button', { name: /^Actions for/ }).click();
     await item(page, 'Use in a pool').click();
     await expect(form).toBeVisible();
-    await form.getByRole('button', { name: /^Keep my files safe/ }).click();
-    await expect(form.getByRole('img', { name: 'Step 2 of 3' })).toBeVisible();
-    await expect(form.getByRole('heading', { name: 'Keep my files safe if a disk fails' })).toBeVisible();
-    // The kinds for that goal, the usual one first.
-    await expect(form.locator('.ways .pick-name')).toHaveText(['ZFS', 'Btrfs', 'Linux RAID', 'SnapRAID']);
-    await noOverflow(page, width, 'create pool, step 2');
     await form.getByRole('button', { name: /^ZFS/ }).click();
-    await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
+    await expect(form.getByRole('img', { name: 'Step 2 of 2' })).toBeVisible();
     await expect(form.getByRole('heading', { name: 'ZFS', exact: true })).toBeVisible();
     await expect(form.getByRole('radio', { name: /^Mirror/ })).toBeChecked();
     await expect(form.getByRole('checkbox', { name: /sdc/ })).toBeChecked();
@@ -171,8 +163,8 @@ for (const width of [390, 1366]) {
     await expect(go).toBeDisabled();
     await form.getByRole('checkbox', { name: /sdd/ }).check();
     await expect(go).toBeEnabled();
-    await expect(form.getByText('Show it at')).toBeHidden();
-    await noOverflow(page, width, 'create pool, step 3');
+    await expect(form.getByText('Mountpoint')).toBeHidden();
+    await noOverflow(page, width, 'create pool, step 2');
     await go.click();
     await expect.poll(() => plans.length).toBe(4);
     expect(plans[3]).toMatchObject({ action: 'create_pool', kind: 'zfs', pool: 'archive', layout: 'mirror', devices: ['/dev/sdc', '/dev/sdd'] });
@@ -180,9 +172,9 @@ for (const width of [390, 1366]) {
     // Back keeps what was typed; another kind changes the protection choices.
     await form.getByRole('textbox', { name: 'Name', exact: true }).fill(`safe-${width}`);
     await form.getByRole('button', { name: 'Back', exact: true }).click();
-    await expect(form.getByRole('img', { name: 'Step 2 of 3' })).toBeVisible();
+    await expect(form.getByRole('img', { name: 'Step 1 of 2' })).toBeVisible();
     await form.getByRole('button', { name: /^SnapRAID/ }).click();
-    await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
+    await expect(form.getByRole('img', { name: 'Step 2 of 2' })).toBeVisible();
     await expect(form.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(`safe-${width}`);
     await expect(form.getByRole('radio', { name: /^Mirror/ })).toHaveCount(0);
     await expect(form).toContainText('Parity disks');
@@ -190,24 +182,24 @@ for (const width of [390, 1366]) {
     await expect(form.getByRole('radio', { name: /^ext4/ })).toBeChecked();
     await noOverflow(page, width, 'snapraid form');
 
-    // A goal with one kind skips the kind step; its fields are there at once.
+    // Each kind goes straight to its own fields.
     await page.keyboard.press('Escape');
     const discard = page.getByRole('alertdialog');
     await expect(discard).toContainText('Discard unsaved changes?');
     await discard.getByRole('button', { name: 'Discard Changes' }).click();
     await expect(form).toHaveCount(0);
     await page.getByRole('button', { name: 'Create pool', exact: true }).click();
-    await form.getByRole('button', { name: /^Join folders I already have/ }).click();
-    await expect(form.getByRole('img', { name: 'Step 3 of 3' })).toBeVisible();
-    await expect(form.getByRole('heading', { name: 'Join folders', exact: true })).toBeVisible();
+    await form.getByRole('button', { name: /^mergerfs/ }).click();
+    await expect(form.getByRole('img', { name: 'Step 2 of 2' })).toBeVisible();
+    await expect(form.getByRole('heading', { name: 'mergerfs', exact: true })).toBeVisible();
     await expect(form.getByText('Folders to join')).toBeVisible();
     await noOverflow(page, width, 'mergerfs step');
     await page.keyboard.press('Escape');
     await expect(form).toHaveCount(0);
     await page.getByRole('button', { name: 'Create pool', exact: true }).click();
-    await form.getByRole('button', { name: /^Use every bit of space/ }).click();
+    await form.getByRole('button', { name: /^LVM/ }).click();
     await expect(form.getByRole('heading', { name: 'LVM', exact: true })).toBeVisible();
-    await expect(form.getByRole('radio', { name: /^One after another/ })).toHaveCount(0);
+    await expect(form.getByRole('radio', { name: /^Linear/ })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(form).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -235,18 +227,17 @@ for (const width of [390, 1366]) {
     await signIn(page);
     await openStorage(page, width);
     await page.getByRole('tab', { name: /^Remote mounts/ }).click();
-    const empty = page.locator('.empty', { hasText: 'No remote mounts yet' });
-    await expect(empty).toBeVisible();
-    await empty.getByRole('button', { name: 'Add remote mount' }).click();
+    await expect(page.getByText('No remote mounts.', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Add remote mount' }).click();
 
     const form = page.locator('form', { hasText: 'Add a remote mount' });
     await expect(form.getByRole('radio', { name: /^NFS/ })).toBeChecked();
     await expect(form.getByLabel('Password')).toHaveCount(0);
     await form.getByRole('radio', { name: /^SMB/ }).check();
     await form.getByRole('textbox', { name: 'From' }).fill('//192.0.2.50/archive');
-    await form.getByRole('textbox', { name: 'Show it at' }).fill('/mnt/nas2');
+    await form.getByRole('textbox', { name: 'Mountpoint' }).fill('/mnt/nas2');
     await form.getByLabel('Name', { exact: true }).fill('nas2');
-    await form.getByLabel('User name (optional)').fill('guest');
+    await form.getByLabel('User name').fill('guest');
     await form.getByLabel('Password').fill('not-a-real-password');
     await noOverflow(page, width, 'remote mount form');
     await form.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -270,6 +261,6 @@ for (const width of [390, 1366]) {
     await expect(dialog).toContainText('Files on the other machine stay.');
     await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect.poll(() => deletes).toEqual(['rm1']);
-    await expect(page.locator('.empty', { hasText: 'No remote mounts yet' })).toBeVisible();
+    await expect(page.getByText('No remote mounts.', { exact: true })).toBeVisible();
   });
 }

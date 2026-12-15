@@ -1,7 +1,7 @@
 <script lang="ts">
   // Picks the folder a scheduled move works on: cards for a few folders, a
   // list for many, and the job's own folder even when it no longer qualifies.
-  import { movableFolders, moveWords, type FolderRuleLike } from '../lib/protection';
+  import { movableFolders, type FolderRuleLike } from '../lib/protection';
 
   let {
     rules,
@@ -11,12 +11,6 @@
 
   const options = $derived(movableFolders(rules));
   const missing = $derived(value !== '' && !options.some((r) => r.id === value));
-
-  function hint(r: FolderRuleLike): string {
-    const where = moveWords(r.rule?.direction);
-    const goes = where ? `Files go ${where}` : '';
-    return r.state && r.state !== 'active' ? `${goes}${goes ? ', ' : ''}${r.state}` : goes;
-  }
 
   function path(r: FolderRuleLike | undefined): string {
     return r?.rule?.clientPath || 'A folder that is gone';
@@ -28,7 +22,7 @@
 </script>
 
 {#if options.length === 0 && !missing}
-  <p class="small">No folder has fast and slow storage yet. Set one up under Storage, Folders.</p>
+  <p class="small">No folder rules.</p>
 {:else if options.length + (missing ? 1 : 0) <= 4}
   <div>
     <span class="field-title">Folder</span>
@@ -42,7 +36,7 @@
       {#each options as r (r.id)}
         <label class="choice" class:picked={value === r.id}>
           <input type="radio" {name} checked={value === r.id} onchange={() => (value = r.id)} />
-          <span class="choice-text"><span>{path(r)}</span><span class="muted small">{hint(r)}</span></span>
+          <span class="choice-text"><span>{path(r)}</span>{#if r.state && r.state !== 'active'}<span class="muted small">{r.state}</span>{/if}</span>
         </label>
       {/each}
     </div>

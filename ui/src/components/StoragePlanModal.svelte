@@ -113,11 +113,6 @@
           {operation.status === 'running' ? 'Working on it' : operation.status === 'ok' ? 'Done' : 'This did not finish'}
         </h2>
         <StorageOperationView op={operation} showLog={true} />
-        {#if operation.status === 'running'}
-          <div class="muted" style="font-size: 12.5px;">
-            You can close this. It keeps going, and the Storage page shows progress.
-          </div>
-        {/if}
         <div class="row plan-actions">
           {#if operation.status === 'running' && onStop}
             <button type="button" class="btn danger" disabled={stopping} onclick={() => onStop?.()}>
@@ -159,7 +154,7 @@
               <span class="badge state {d.fate === 'kept' ? 'on' : 'broken'}">{d.fate === 'kept' ? 'Kept as is' : 'ERASED'}</span>
               <span>
                 <strong>{d.model || d.device}</strong>
-                <span class="muted small">{fmtBytes(d.sizeBytes)}{d.serial ? `, serial ${d.serial}` : ''}, {d.role === 'parity' ? 'parity' : 'for files'}</span>
+                <span class="muted small">{fmtBytes(d.sizeBytes)}{d.serial ? `, serial ${d.serial}` : ''}, {d.role === 'parity' ? 'parity' : 'data'}</span>
               </span>
             </li>
           {/each}

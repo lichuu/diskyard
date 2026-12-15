@@ -73,7 +73,6 @@
     </button>
   </div>
   {#if open}
-    <div class="muted">Enter one mounted directory per line. This preview changes no files or settings.</div>
     <form class="stack" onsubmit={submit} oninput={clear} onchange={clear}>
       <fieldset class="stack" disabled={busy}>
         <label class="field">Client path<input bind:value={clientPath} placeholder="/srv/imports" required /></label>
@@ -84,16 +83,16 @@
             <option value="to_primary">Secondary to primary</option>
           </select>
         </label>
-        <label class="field">Primary directories<textarea rows="2" bind:value={primary} placeholder="/mnt/fast/imports" required></textarea></label>
-        <label class="field">Primary reserve (MiB)<input type="number" bind:value={primaryReserve} min="0" required /></label>
+        <label class="field">Primary directories<textarea rows="2" bind:value={primary} placeholder={'/mnt/fast/imports\n/mnt/ssd2/imports'} required></textarea></label>
+        <label class="field">Primary reserve<span class="with-unit"><input type="number" bind:value={primaryReserve} min="0" required /><span>MiB</span></span></label>
         {#if direction === 'to_primary'}
-          <label class="field">Primary recovery target (MiB)<input type="number" bind:value={recoveryTarget} min={primaryReserve + 1} required /></label>
+          <label class="field">Primary recovery target<span class="with-unit"><input type="number" bind:value={recoveryTarget} min={primaryReserve + 1} required /><span>MiB</span></span></label>
         {/if}
-        <label class="field">Secondary directories{direction === 'off' ? ' (optional)' : ''}
-          <textarea rows="2" bind:value={secondary} placeholder="/mnt/archive/imports" required={direction !== 'off'}></textarea>
+        <label class="field">Secondary directories
+          <textarea rows="2" bind:value={secondary} placeholder={'/mnt/archive/imports\n/mnt/hdd2/imports'} required={direction !== 'off'}></textarea>
         </label>
         {#if secondary.trim()}
-          <label class="field">Secondary reserve (MiB)<input type="number" bind:value={secondaryReserve} min="0" required /></label>
+          <label class="field">Secondary reserve<span class="with-unit"><input type="number" bind:value={secondaryReserve} min="0" required /><span>MiB</span></span></label>
         {/if}
         <button class="btn primary" type="submit">{busy ? 'Scanning…' : 'Run preview'}</button>
       </fieldset>

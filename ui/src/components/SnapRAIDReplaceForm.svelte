@@ -57,7 +57,6 @@
     return s && s !== 'online' ? `${m.name} (${m.state})` : m.name;
   }
 
-  const FS_WORDS: Record<StorageFilesystem, string> = { ext4: 'The safe default', xfs: 'Good for very large files' };
 </script>
 
 <div class="stack" style="gap: 12px;">
@@ -65,13 +64,13 @@
     <div class="choices">
       <label class="choice" class:picked={pairCount === 1}>
         <input type="radio" name="snapraid-replace-count" checked={pairCount === 1} onchange={() => setMode(1)} disabled={disabled} />
-        <span class="pick-text"><strong>One disk</strong><span class="muted small">Rebuilt from parity</span></span>
+        <span class="pick-text"><strong>One disk</strong></span>
       </label>
       <label class="choice" class:picked={pairCount === 2} class:off={!canRecoverTwo}>
         <input type="radio" name="snapraid-replace-count" checked={pairCount === 2} onchange={() => setMode(2)} disabled={disabled || !canRecoverTwo} />
         <span class="pick-text">
           <strong>Two disks at once</strong>
-          <span class="muted small">{canRecoverTwo ? 'Needs two parity disks' : `Needs two parity disks, this has ${assessment.totalParityCount}`}</span>
+          {#if !canRecoverTwo}<span class="muted small">Needs two parity disks, this has {assessment.totalParityCount}</span>{/if}
         </span>
       </label>
     </div>
@@ -142,12 +141,12 @@
 
   <details class="reveal">
     <summary>More options</summary>
-    <span class="field-title">Filesystem for the new {pairCount === 2 ? 'disks' : 'disk'}</span>
-    <div class="choices">
+    <span class="field-title" id="snapraid-fs-title">Filesystem</span>
+    <div class="segmented" role="radiogroup" aria-labelledby="snapraid-fs-title">
       {#each STORAGE_FILESYSTEMS as fs (fs)}
-        <label class="choice" class:picked={filesystem === fs}>
+        <label class:picked={filesystem === fs}>
           <input type="radio" name="snapraid-fs" value={fs} bind:group={filesystem} disabled={disabled} />
-          <span class="pick-text"><strong>{fs}</strong><span class="muted small">{FS_WORDS[fs]}</span></span>
+          {fs}
         </label>
       {/each}
     </div>

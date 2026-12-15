@@ -8,12 +8,9 @@ import {
   diskUse,
   isSystemDisk,
   KIND_WORDS,
-  kindsForGoal,
   layoutWords,
   memberTone,
   pickNeed,
-  POOL_GOALS,
-  POOL_KIND_GOALS,
   poolActionWords,
   poolHealth,
   poolMainAction,
@@ -137,8 +134,10 @@ test('problems name the disk or pool and point at its card', () => {
 });
 
 test('layout and pick words', () => {
-  assert.equal(layoutWords('zfs', 'raidz2').hint, 'Survives two disks failing');
-  assert.equal(layoutWords('btrfs', 'raid1').label, 'Two copies');
+  assert.equal(layoutWords('zfs', 'raidz2').label, 'RAIDZ2');
+  assert.equal(layoutWords('btrfs', 'raid1').label, 'RAID1');
+  assert.equal(layoutWords('zfs', 'single').label, 'Stripe');
+  assert.deepEqual(Object.keys(layoutWords('zfs', 'mirror')), ['label']);
   assert.equal(layoutWords('mdadm', 'raid1').label, 'Mirror');
   assert.equal(layoutWords('x', 'odd').label, 'odd');
   assert.equal(pickNeed({ min: 2 }), 'Pick 2 or more');
@@ -146,22 +145,9 @@ test('layout and pick words', () => {
   assert.equal(pickNeed({ min: 1, max: 1 }), 'Pick 1');
 });
 
-test('the new-pool flow asks a goal first and reaches every kind', () => {
-  // Every kind that can be created today stays reachable, exactly once.
-  const grouped = POOL_KIND_GOALS.map((c) => c.kind).sort();
-  assert.deepEqual(grouped, [...CREATE_POOL_KINDS].sort());
-  // Three or four goals in plain words, each leading somewhere, each with words for its kinds.
-  assert.ok(POOL_GOALS.length >= 3 && POOL_GOALS.length <= 4);
-  for (const g of POOL_GOALS) {
-    assert.ok(g.label && g.hint, g.goal);
-    assert.ok(kindsForGoal(g.goal).length >= 1, g.goal);
+test('every kind a pool can be created as has a name', () => {
+  for (const k of CREATE_POOL_KINDS) {
+    assert.deepEqual(Object.keys(KIND_WORDS[k]), ['label'], k);
+    assert.ok(KIND_WORDS[k].label, k);
   }
-  for (const c of POOL_KIND_GOALS) {
-    assert.ok(KIND_WORDS[c.kind], c.kind);
-    assert.ok(KIND_WORDS[c.kind].hint, c.kind);
-  }
-  // The usual kind comes first; goals with one kind skip the kind step.
-  assert.deepEqual(kindsForGoal('safe'), ['zfs', 'btrfs', 'mdadm', 'snapraid']);
-  assert.deepEqual(kindsForGoal('space'), ['lvm']);
-  assert.deepEqual(kindsForGoal('join'), ['mergerfs']);
 });

@@ -152,7 +152,7 @@ test('with no folder that has fast and slow storage, the flow says where to set 
   const form = page.getByRole('dialog', { name: 'New job' });
   await form.getByRole('button', { name: /^Keep things healthy/ }).click();
   await form.getByRole('button', { name: /^Move finished files to slow storage/ }).click();
-  await expect(form).toContainText('No folder has fast and slow storage yet. Set one up under Storage, Folders.');
+  await expect(form).toContainText('No folder rules.');
   await form.getByRole('button', { name: 'Create job' }).click();
   await expect(form.getByRole('alert')).toContainText('Pick the folder whose files move.');
 });

@@ -38,10 +38,6 @@
 .row-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .row-end { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .row-detail { padding: 4px 4px 16px 36px; display: grid; gap: 12px; }
-.row-head {
-  display: grid; grid-template-columns: var(--row-cols, 20px minmax(0, 1.2fr) minmax(0, 2fr) auto);
-  gap: 12px; padding: 0 4px 6px; font-size: 12px; color: var(--muted);
-}
 
 /* The "…" menu (Bits UI DropdownMenu content). */
 .menu {
@@ -66,7 +62,6 @@
 .menu-item[role='menuitem'] { flex-direction: row; text-align: left; }
 
 @media (max-width: 640px) {
-  .row-head { display: none; }
   .row-line { grid-template-columns: 20px minmax(0, 1fr) auto; row-gap: 2px; }
   .row-line > .row-cell { grid-column: 2 / 3; }
   .row-line > .row-end { grid-column: 3; grid-row: 1; }

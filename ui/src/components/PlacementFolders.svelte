@@ -484,10 +484,7 @@
 
 <div class="stack">
   <div class="page-head">
-    <div>
-      <h2>Folder rules</h2>
-      <p class="lede">New files land on fast storage. Finished ones move to slow storage.</p>
-    </div>
+    <h2>Folder rules</h2>
     {#if !readOnly}
       <button class="btn primary" type="button" onclick={() => openForm(null)}>New folder rule</button>
     {/if}
@@ -496,10 +493,7 @@
   {#if err}<div class="notice bad" role="alert">{err}</div>{/if}
 
   {#if rules.length === 0}
-    <div class="card empty">
-      <strong>No folder rules yet</strong>
-      <span class="muted">Pick a folder and the two places its files can live.</span>
-    </div>
+    <p class="muted">No folder rules.</p>
   {:else}
     <ul class="cards-grid">
       {#each rules as rec (rec.id)}
@@ -773,7 +767,6 @@
       <div class="row">
         <button class="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save draft'}</button>
         <button class="btn" type="button" onclick={closeForm}>Cancel</button>
-        <span class="muted small">A draft changes nothing on disk.</span>
       </div>
     </form>
   {/if}

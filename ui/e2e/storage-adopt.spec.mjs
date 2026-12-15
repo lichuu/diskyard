@@ -59,7 +59,7 @@ for (const width of [390, 1366]) {
 
     // Stage one: the folder, then a plan that writes nothing.
     await card.getByRole('button', { name: 'Mount read-only', exact: true }).click();
-    await expect(card.getByLabel('Show the files at')).toHaveValue('/mnt/disk3');
+    await expect(card.getByLabel('Mountpoint')).toHaveValue('/mnt/disk3');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await card.getByRole('button', { name: 'Continue', exact: true }).click();
     await goAhead(page, 'Nothing is written to the disk');
