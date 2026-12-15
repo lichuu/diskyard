@@ -136,6 +136,10 @@ func linuxStepProgress(ctx context.Context, _ opRef, step domain.StorageStep, lo
 		if out, _, _, err := runTool(ctx, "btrfs", []string{"replace", "status", "-1", last}, ""); err == nil {
 			a = btrfsReplaceActivity(out)
 		}
+	case step.Op == "" && isBtrfsBalance(step):
+		if out, _, _, err := runTool(ctx, "btrfs", []string{"balance", "status", last}, ""); err == nil {
+			a = btrfsBalanceActivity(out)
+		}
 	case step.Op == "" && step.Program == "snapraid":
 		return snapraidProgress(log)
 	}

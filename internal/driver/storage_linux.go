@@ -489,6 +489,11 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 		}
 		_, _ = fmt.Fprintf(logOut, "→ %s\n  $ %s %s\n", step.Description, step.Program, strings.Join(step.Args, " "))
 		out, stderr, code, err := runLongTool(ctx, step.Program, step.Args, logOut)
+		if ctx.Err() == nil && err == nil && isBtrfsBalance(step) {
+			if berr := btrfsBalanceOutcome(stderr, code); berr != nil {
+				return berr
+			}
+		}
 		if err != nil || code != 0 {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -528,6 +533,25 @@ func runStorageStep(ctx context.Context, step domain.StorageStep, logOut io.Writ
 		return storageResult(ctx, step, logOut)
 	}
 	return fmt.Errorf("unknown storage step %q", step.Op)
+}
+
+func isBtrfsBalance(step domain.StorageStep) bool {
+	return step.Program == "btrfs" && len(step.Args) > 1 && step.Args[0] == "balance" && step.Args[1] == "start"
+}
+
+// btrfsBalanceOutcome reads how `btrfs balance start` ended, from what it
+// wrote to stderr: a balance stopped from elsewhere ends with exit 0, and
+// one that ran out of room is said plainly. nil when it finished, or failed
+// in some other way that the exit status reports.
+func btrfsBalanceOutcome(stderr string, code int) error {
+	switch {
+	case strings.Contains(stderr, "No space left on device"):
+		return errors.New("the balance ran out of space: Btrfs had no unallocated room to move the data into. " +
+			"What earlier steps freed stays free. Delete files or add a disk, then balance again")
+	case code == 0 && (strings.Contains(stderr, "balance canceled by user") || strings.Contains(stderr, "balance paused by user")):
+		return errors.New("the balance was stopped before it finished")
+	}
+	return nil
 }
 
 // mkfsTargetBlank refuses to format a device that carries a filesystem,

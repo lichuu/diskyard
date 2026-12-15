@@ -564,6 +564,63 @@ await mdadm check md0`)
 	}
 }
 
+// A balance moves the data of mostly empty data chunks only, never metadata,
+// emptiest first; it is confirmed like a scrub, can be stopped, and waits for
+// any other work on the pool. It takes no arguments of its own.
+func TestBalancePlan(t *testing.T) {
+	t.Parallel()
+	env := newFakeEnv()
+	env.btrfs["data"] = btrfsInfo{UUID: "u", Devices: []string{"/dev/sdb", "/dev/sdc"}, Mountpoint: "/srv/data"}
+	p := mustPlan(t, env, domain.StorageOpRequest{Action: "balance_pool", Kind: "btrfs", Pool: "data"})
+	wantScript(t, p, `
+btrfs balance start -dusage=0 /srv/data
+btrfs balance start -dusage=10 /srv/data
+btrfs balance start -dusage=25 /srv/data`)
+	if p.ConfirmPhrase != "balance data" || p.Destructive {
+		t.Errorf("confirmation: %q destructive=%v", p.ConfirmPhrase, p.Destructive)
+	}
+	for _, st := range p.Steps {
+		if strings.Join(st.Cancel, " ") != "btrfs balance cancel /srv/data" {
+			t.Errorf("a balance must be stoppable: %+v", st)
+		}
+	}
+
+	env.busy = map[string]*domain.PoolActivity{}
+	for _, what := range []string{"balance", "replace", "scrub"} {
+		env.busy["btrfs:data"] = &domain.PoolActivity{What: what}
+		if _, err := plan(t, env, domain.StorageOpRequest{Action: "balance_pool", Kind: "btrfs", Pool: "data"}); !errors.Is(err, domain.ErrStorageBusy) {
+			t.Errorf("balance during a %s: %v", what, err)
+		}
+	}
+	delete(env.busy, "btrfs:data")
+
+	env.btrfs["data"] = btrfsInfo{UUID: "u", Devices: []string{"/dev/sdb"}}
+	if _, err := plan(t, env, domain.StorageOpRequest{Action: "balance_pool", Kind: "btrfs", Pool: "data"}); err == nil || !strings.Contains(err.Error(), "not mounted") {
+		t.Errorf("balance of an unmounted filesystem: %v", err)
+	}
+	env.btrfs["data"] = btrfsInfo{UUID: "u", Devices: []string{"/dev/sdb"}, Mountpoint: "/srv/data", Incomplete: true}
+	if _, err := plan(t, env, domain.StorageOpRequest{Action: "balance_pool", Kind: "btrfs", Pool: "data"}); err == nil || !strings.Contains(err.Error(), "missing devices") {
+		t.Errorf("balance with a missing device: %v", err)
+	}
+	if _, err := plan(t, env, domain.StorageOpRequest{Action: "balance_pool", Kind: "btrfs", Pool: "nosuch"}); err == nil {
+		t.Error("balance of a pool that is not there")
+	}
+
+	// Nothing a caller sends can reach btrfs as a filter or an option.
+	for _, req := range []domain.StorageOpRequest{
+		{Action: "balance_pool", Kind: "zfs", Pool: "tank"},
+		{Action: "balance_pool", Kind: "btrfs", Pool: "data", Layout: "-musage=50"},
+		{Action: "balance_pool", Kind: "btrfs", Pool: "data", TargetMember: "-m"},
+		{Action: "balance_pool", Kind: "btrfs", Pool: "data", Devices: []string{"/dev/sdb"}},
+		{Action: "balance_pool", Kind: "btrfs", Pool: "data", Mountpoint: "/srv/data"},
+		{Action: "balance_pool", Kind: "btrfs", Pool: "-dusage=100"},
+	} {
+		if err := req.Validate(); err == nil {
+			t.Errorf("accepted %+v", req)
+		}
+	}
+}
+
 func TestDestroyExportImport(t *testing.T) {
 	t.Parallel()
 	env := newFakeEnv()
@@ -795,5 +852,27 @@ func TestMergerFSExistingMounts(t *testing.T) {
 	r.Devices = []string{"/dev/sdc"}
 	if _, err := plan(t, e, r); err == nil {
 		t.Fatal("accepted existing branches with a device")
+	}
+}
+
+// A balance that ran out of room says so; one stopped from elsewhere is not
+// reported as done, though btrfs exits 0.
+func TestBtrfsBalanceOutcome(t *testing.T) {
+	t.Parallel()
+	if err := btrfsBalanceOutcome("ERROR: error during balancing '/srv/data': No space left on device\nThere may be more info in syslog - try dmesg | tail\n", 1); err == nil || !strings.Contains(err.Error(), "ran out of space") {
+		t.Fatalf("no space: %v", err)
+	}
+	if err := btrfsBalanceOutcome("balance canceled by user\n", 0); err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("cancelled elsewhere: %v", err)
+	}
+	if err := btrfsBalanceOutcome("", 0); err != nil {
+		t.Fatalf("done: %v", err)
+	}
+	if err := btrfsBalanceOutcome("ERROR: unable to start balance, another exclusive operation 'device replace' in progress\n", 1); err != nil {
+		t.Fatalf("other failures are left to the exit status: %v", err)
+	}
+	if !isBtrfsBalance(domain.StorageStep{Program: "btrfs", Args: []string{"balance", "start", "-dusage=0", "/srv/data"}}) ||
+		isBtrfsBalance(domain.StorageStep{Program: "btrfs", Args: []string{"scrub", "start", "-B", "/srv/data"}}) {
+		t.Fatal("isBtrfsBalance")
 	}
 }

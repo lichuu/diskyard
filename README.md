@@ -193,6 +193,26 @@ appears empty, stop and check the mount and its content file before syncing.
 
 See the [SnapRAID recovery instructions](https://www.snapraid.it/manual).
 
+## Btrfs metadata and unallocated space
+
+Btrfs allocates its disks in chunks for data and for metadata. A fully
+allocated pool is normal. When metadata is nearly full and no new metadata
+chunk fits, writes can fail with "no space left" while the pool still shows
+free space. A RAID1 metadata chunk needs room on two disks, so free space on
+one disk alone does not help.
+
+A pool's details show its unallocated space and metadata use. Diskyard warns
+when metadata, with the global reserve, is at least 90% used and less than
+one metadata chunk (256 MiB, or 1 GiB on pools over 50 GiB) can still be
+allocated. The warning clears when use falls below 80% or two chunks fit.
+
+**Balance** on the pool, `diskyard storage balance POOL`, or the API's
+`balance_pool` action moves the data out of mostly empty data chunks
+(`btrfs balance start -dusage=0`, then 10, then 25) and leaves metadata
+alone. It is refused while a scrub, replace, balance or other operation runs
+on the pool, and can be stopped. If Btrfs has no room left to move data, the balance stops with
+"ran out of space"; delete files or add a disk and run it again.
+
 ## Testing
 
 Run `make check` for the Go, UI and disposable Debian integration checks. The API reference is at `/api/docs` on a running server. Use `diskyard --help` for commands and `diskyard share create --help` for share previews.

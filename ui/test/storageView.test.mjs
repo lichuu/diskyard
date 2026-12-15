@@ -19,7 +19,7 @@ import {
 } from '../src/lib/storageView.ts';
 
 const none = {
-  canSync: false, canScrub: false, canFix: false, canAddDisk: false, canAttachDisk: false,
+  canSync: false, canScrub: false, canBalance: false, balanceAdvised: false, canFix: false, canAddDisk: false, canAttachDisk: false,
   canReplaceDisk: false, canReaddDisk: false, canRemoveBranch: false, canExport: false,
   canDestroy: false, destroyIsDanger: true,
 };
@@ -55,6 +55,17 @@ test('a pool card offers the one action its state is for', () => {
   // A degraded pool that is already rebuilding has nothing to press.
   assert.equal(poolMainAction({ ...degraded, activity: { what: 'resilver' } }, { ...none, canReplaceDisk: true }), null);
   assert.equal(poolMainAction(healthy, { ...none, canAddDisk: true }), null);
+});
+
+test('a Btrfs pool short of metadata room offers a balance', () => {
+  const pool = { kind: 'btrfs', name: 'data', state: 'online', members: online(['sdb']) };
+  assert.equal(poolMainAction(pool, { ...none, canScrub: true, canBalance: true }), 'scrub');
+  assert.equal(poolMainAction(pool, { ...none, canScrub: true, canBalance: true, balanceAdvised: true }), 'balance');
+  // A missing disk comes first.
+  assert.equal(poolMainAction({ ...pool, state: 'degraded' }, { ...none, canReplaceDisk: true, canBalance: true, balanceAdvised: true }), 'replace_disk');
+  assert.deepEqual(poolMoreActions({ ...none, canScrub: true, canBalance: true, canDestroy: true }, null), ['scrub', 'balance', 'destroy']);
+  assert.deepEqual(poolMoreActions({ ...none, canScrub: true, canBalance: true }, 'balance'), ['scrub']);
+  assert.deepEqual(poolActionWords('balance', { destroyIsDanger: true }), { label: 'Balance', danger: false });
 });
 
 test('the More menu holds every other action, never the main one', () => {

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -406,5 +407,63 @@ func TestMockHostMergerFSBranchesAndSingleDevice(t *testing.T) {
 	}
 	if d := reportDisk(t, rep, "sdc"); d.Available {
 		t.Errorf("single-device mergerfs add_disk left sdc available")
+	}
+}
+
+// A balance on the demo machine: it shows as the pool's activity, holds the
+// pool as a scrub does, and frees unallocated space when it ends.
+func TestMockBtrfsBalance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := NewMock()
+	execMockPlan(t, m, domain.StorageOpRequest{
+		Action: "create_pool", Kind: "btrfs", Pool: "media", Layout: "raid1",
+		Devices: []string{"/dev/sdc", "/dev/sdd"}, Mountpoint: "/srv/films",
+	})
+	pool := func() domain.Pool {
+		t.Helper()
+		rep, _ := m.InspectStorage(ctx)
+		for _, p := range rep.Pools {
+			if p.Kind == "btrfs" && p.Name == "media" {
+				return p
+			}
+		}
+		t.Fatal("no pool media")
+		return domain.Pool{}
+	}
+	before := pool().Allocation
+	if before == nil || before.MetadataProfile != "raid1" || before.UnallocatedBytes <= 0 || before.MetadataAllocatableBytes <= 0 {
+		t.Fatalf("a new Btrfs pool's allocation: %+v", before)
+	}
+
+	m.SetStorageOpTime(time.Minute)
+	balance := domain.StorageOpRequest{Action: "balance_pool", Kind: "btrfs", Pool: "media"}
+	p, err := m.PlanStorageOp(ctx, balance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := m.StartStoragePlan(ctx, domain.ExecutePlanRequest{PlanID: p.PlanID, ConfirmPhrase: p.ConfirmPhrase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for pool().Activity == nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if a := pool().Activity; a == nil || a.What != "balance" {
+		t.Fatalf("activity while balancing: %+v", a)
+	}
+	for _, req := range []domain.StorageOpRequest{balance, {Action: "scrub_pool", Kind: "btrfs", Pool: "media"}} {
+		if _, err := m.PlanStorageOp(ctx, req); !errors.Is(err, domain.ErrStorageBusy) {
+			t.Errorf("%s while balancing: %v", req.Action, err)
+		}
+	}
+	if _, err := m.StopStorageOperation(ctx, op.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.SetStorageOpTime(time.Millisecond)
+	execMockPlan(t, m, balance)
+	if after := pool().Allocation; after.UnallocatedBytes <= before.UnallocatedBytes {
+		t.Fatalf("unallocated after a balance: %d, before %d", after.UnallocatedBytes, before.UnallocatedBytes)
 	}
 }

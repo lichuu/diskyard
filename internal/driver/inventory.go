@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -894,6 +895,101 @@ func btrfsProfile(out string) string {
 	}
 }
 
+var btrfsUsageGroupRe = regexp.MustCompile(`^(Data|Metadata|System|Data\+Metadata),([A-Za-z0-9]+): Size:(\d+), Used:(\d+)`)
+
+// parseBtrfsUsage reads `btrfs filesystem usage -b <mountpoint>`: the
+// devices' size and unallocated space, the metadata chunks and the global
+// reserve, and how much metadata new chunks can still hold, worked out from
+// each device's unallocated space and the metadata profile. With more than
+// one metadata profile (a conversion stopped half way) the one that can
+// allocate the least counts. Nil when the output has no metadata line.
+//
+// `filesystem usage` is read rather than `filesystem df`: df reports neither
+// the unallocated space nor where it is, and only the room on each device
+// says what a profile that needs several devices can still allocate.
+func parseBtrfsUsage(out string) *domain.BtrfsAllocation {
+	a := &domain.BtrfsAllocation{}
+	var metaProfiles []string
+	var unalloc []int64
+	section, found := "", false
+	firstInt := func(v string) int64 {
+		f := strings.Fields(v)
+		if len(f) == 0 {
+			return 0
+		}
+		n, _ := strconv.ParseInt(f[0], 10, 64)
+		return n
+	}
+	for _, line := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			section = ""
+			continue
+		}
+		if m := btrfsUsageGroupRe.FindStringSubmatch(t); m != nil {
+			section = m[1]
+			size, _ := strconv.ParseInt(m[3], 10, 64)
+			used, _ := strconv.ParseInt(m[4], 10, 64)
+			switch m[1] {
+			case "Metadata":
+				found = true
+				a.MetadataTotalBytes += size
+				a.MetadataUsedBytes += used
+				prof := strings.ToLower(m[2])
+				if !slices.Contains(metaProfiles, prof) {
+					metaProfiles = append(metaProfiles, prof)
+				}
+			case "Data+Metadata":
+				found = true
+			}
+			continue
+		}
+		if t == "Unallocated:" {
+			section = "Unallocated"
+			continue
+		}
+		k, v, ok := strings.Cut(t, ":")
+		if section == "" && ok {
+			switch k {
+			case "Device size":
+				a.DeviceBytes = firstInt(v)
+			case "Device unallocated":
+				a.UnallocatedBytes = max(0, firstInt(v))
+			case "Global reserve":
+				a.GlobalReserveBytes = firstInt(v)
+			}
+			continue
+		}
+		if section == "Unallocated" {
+			f := strings.Fields(t)
+			if len(f) == 2 && f[0] != "missing" {
+				n, err := strconv.ParseInt(f[1], 10, 64)
+				if err == nil {
+					unalloc = append(unalloc, max(0, n))
+				}
+			}
+		}
+	}
+	if !found {
+		return nil
+	}
+	a.MetadataAllocatableBytes = -1
+	if len(metaProfiles) > 0 && len(unalloc) > 0 {
+		for _, prof := range metaProfiles {
+			n := domain.BtrfsAllocatable(prof, unalloc, 0)
+			if n < 0 {
+				a.MetadataAllocatableBytes = -1
+				break
+			}
+			if a.MetadataAllocatableBytes < 0 || n < a.MetadataAllocatableBytes {
+				a.MetadataAllocatableBytes = n
+			}
+		}
+		a.MetadataProfile = strings.Join(metaProfiles, "+")
+	}
+	return a
+}
+
 // btrfsScrubMaxAge is how old the last Btrfs scrub may be before it is a
 // problem (V1 used the same limit).
 const btrfsScrubMaxAge = 35 * 24 * time.Hour
@@ -1033,6 +1129,10 @@ type inventoryCache struct {
 	lvm       []domain.Pool
 	lvmProbs  []string
 	btrfsIdle []domain.Pool // Btrfs filesystems that were not mounted at the last full scan
+	// btrfsAlloc is each mounted Btrfs filesystem's last chunk allocation,
+	// by name: `btrfs filesystem usage` reads the chunk tree, which may not
+	// be in memory, so it waits while a disk sleeps.
+	btrfsAlloc map[string]domain.BtrfsAllocation
 }
 
 func diskKey(d domain.Disk) string {
@@ -1232,6 +1332,7 @@ func (c *inventoryCache) inspect(ctx context.Context, p storageProbe, extra func
 						bp.Layout = prof
 					}
 				}
+				bp.Allocation = c.btrfsAllocation(ctx, p, bp, anyAsleep)
 				if sout, _, _, serr := p.run(ctx, "btrfs", "device", "stats", bp.Mountpoint); serr == nil {
 					probs = append(probs, applyBtrfsDeviceStats(bp, sout)...)
 				}
@@ -1281,6 +1382,35 @@ func (c *inventoryCache) inspect(ctx context.Context, p storageProbe, extra func
 	fstab, _ := p.readFile(fstabPath)
 	assignDiskFilesystems(rep.Disks, tree, parseProcMounts(string(procMounts)), string(fstab))
 	return rep
+}
+
+// btrfsAllocation reads how a mounted Btrfs filesystem's disks are divided
+// into chunks. While a disk sleeps it gives the last reading instead.
+func (c *inventoryCache) btrfsAllocation(ctx context.Context, p storageProbe, bp *domain.Pool, anyAsleep bool) *domain.BtrfsAllocation {
+	if anyAsleep {
+		c.mu.Lock()
+		a, ok := c.btrfsAlloc[bp.Name]
+		c.mu.Unlock()
+		if !ok {
+			return nil
+		}
+		return &a
+	}
+	out, _, code, err := p.run(ctx, "btrfs", "filesystem", "usage", "-b", bp.Mountpoint)
+	if err != nil || code != 0 {
+		return nil
+	}
+	a := parseBtrfsUsage(out)
+	if a == nil {
+		return nil
+	}
+	c.mu.Lock()
+	if c.btrfsAlloc == nil {
+		c.btrfsAlloc = map[string]domain.BtrfsAllocation{}
+	}
+	c.btrfsAlloc[bp.Name] = *a
+	c.mu.Unlock()
+	return a
 }
 
 func hasPool(pools []domain.Pool, p domain.Pool) bool {

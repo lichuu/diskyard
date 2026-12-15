@@ -77,8 +77,10 @@ func (s *Store) PoolUsageHistories(ctx context.Context, now time.Time) (map[stri
 // EstimatePoolFill sets each pool's FullInSeconds from its kept usage
 // (domain.PoolUsageLine and PoolFullIn). A pool whose filling alert is
 // raised is judged as holding, so one large copy does not end it. LVM
-// volume groups and mdadm arrays report no filesystem use and get none. The
-// pools are copied first: rep may share them with a remembered report.
+// volume groups and mdadm arrays report no filesystem use and get none. It
+// also says whether a Btrfs pool's metadata is low (domain.BtrfsMetadataLow),
+// held the same way while its alert is raised. The pools, and their
+// allocation, are copied first: rep may share them with a remembered report.
 func (s *Store) EstimatePoolFill(ctx context.Context, rep *domain.StorageReport, now time.Time) error {
 	rep.Pools = slices.Clone(rep.Pools)
 	hist, err := s.PoolUsageHistories(ctx, now)
@@ -96,6 +98,11 @@ func (s *Store) EstimatePoolFill(ctx context.Context, rep *domain.StorageReport,
 	for i := range rep.Pools {
 		p := &rep.Pools[i]
 		p.FullInSeconds = nil
+		if p.Allocation != nil {
+			a := *p.Allocation
+			a.MetadataLow = p.Kind == "btrfs" && domain.BtrfsMetadataLow(a, raised[domain.BtrfsMetadataKey(p.Name)])
+			p.Allocation = &a
+		}
 		if p.Kind == "lvm" || p.Kind == "mdadm" || p.SizeBytes <= 0 {
 			continue
 		}

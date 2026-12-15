@@ -355,6 +355,8 @@
           pool: p.name,
           mountpoint: p.kind === 'btrfs' ? p.mountpoint || undefined : undefined,
         });
+      case 'balance':
+        return void requestPlan({ action: 'balance_pool', kind: 'btrfs', pool: p.name });
       case 'fix':
         return void openPoolAction('fix_array', p);
       case 'export':
@@ -1387,7 +1389,7 @@
             {@const flags = poolActions(p)}
             {@const h = poolHealth(p)}
             {@const main = poolMainAction(p, flags)}
-            {@const urgent = h.tone !== 'on' && !p.activity && (main === 'replace_disk' || main === 'readd_disk' || main === 'fix') ? main : null}
+            {@const urgent = (h.tone !== 'on' && !p.activity && (main === 'replace_disk' || main === 'readd_disk' || main === 'fix')) || main === 'balance' ? main : null}
             {@const menu = poolMoreActions(flags, urgent)}
             {@const fill = poolFill(p, fmtBytes)}
             <li class="row" class:open={isOpen} id="pool-{p.name}" data-pool={p.name} tabindex="-1">
@@ -1431,6 +1433,8 @@
                     <dt>Kind</dt><dd>{KIND_WORDS[p.kind]?.label ?? p.kind}{p.layout && p.kind !== 'mergerfs' && p.kind !== 'snapraid' ? `, ${layoutWords(p.kind, p.layout).label.toLowerCase()}` : ''}</dd>
                     {#if p.mountpoint}<dt>Folder</dt><dd class="path">{p.mountpoint}</dd>{/if}
                     {#if p.sizeBytes > 0}<dt>Space</dt><dd>{fill.text}, {fmtBytes(p.freeBytes)} free</dd>{/if}
+                    {#if p.allocation}<dt>Unallocated</dt><dd>{fmtBytes(p.allocation.unallocatedBytes)}</dd>{/if}
+                    {#if p.allocation && p.allocation.metadataTotalBytes > 0}<dt>Metadata</dt><dd>{fmtBytes(p.allocation.metadataUsedBytes)} of {fmtBytes(p.allocation.metadataTotalBytes)}</dd>{/if}
                     {#if p.lastScrub}<dt>Last check</dt><dd>{fmtLastScrub(p.lastScrub)}</dd>{/if}
                     {#if p.activity}<dt>Now</dt><dd>{activityLabel(p.activity)}</dd>{/if}
                     {#if (p.members ?? []).length > 0}

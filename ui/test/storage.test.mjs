@@ -387,6 +387,25 @@ test('newly wired actions: attach_disk, readd_disk, remove_disk, fix_array, expo
   assert.equal(destroySnap.ok, false);
 });
 
+test('a balance is offered for a mounted Btrfs pool whose chunks were read, and takes nothing but the pool', () => {
+  const pool = { kind: 'btrfs', name: 'data', state: 'online', mountpoint: '/mnt/data', members: [{ name: 'sdb', state: 'online' }], allocation: { metadataLow: false } };
+  assert.equal(poolActions(pool).canBalance, true);
+  assert.equal(poolActions(pool).balanceAdvised, false);
+  assert.equal(poolActions({ ...pool, allocation: { metadataLow: true } }).balanceAdvised, true);
+  assert.equal(poolActions({ ...pool, mountpoint: undefined }).canBalance, false);
+  assert.equal(poolActions({ ...pool, allocation: undefined }).canBalance, false);
+  const busy = poolActions({ ...pool, allocation: { metadataLow: true }, activity: { what: 'scrub' } });
+  assert.equal(busy.canBalance, false);
+  assert.equal(busy.balanceAdvised, false);
+  assert.equal(poolActions({ ...pool, kind: 'zfs' }).canBalance, false);
+
+  const ok = buildStorageOpRequest({ action: 'balance_pool', kind: 'btrfs', pool: 'data' });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.body, { action: 'balance_pool', kind: 'btrfs', pool: 'data' });
+  assert.equal(buildStorageOpRequest({ action: 'balance_pool', kind: 'zfs', pool: 'tank' }).ok, false);
+  assert.equal(buildStorageOpRequest({ action: 'balance_pool', kind: 'btrfs', pool: 'data', devices: ['/dev/sdb'] }).ok, false);
+});
+
 test('eligibility helpers: canWipeDisk, canReaddCandidateDisk, poolActions, snapRAIDDataMembers', () => {
   const activePools = [
     { kind: 'zfs', name: 'tank', state: 'online', members: [{ name: 'sda', state: 'online' }], canScrub: true },

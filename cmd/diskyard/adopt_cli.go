@@ -13,60 +13,65 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Taking over a disk that already holds files goes through the API's plan
-// and execute routes, like every other changing command: the server builds
-// the plan from the disks as they are, the plan is printed, its phrase is
-// confirmed (prompted for unless given), and the run is followed to its end.
+// Taking over a disk that already holds files, and balancing a Btrfs pool,
+// go through the API's plan and execute routes, like every other changing
+// command: the server builds the plan from the disks as they are, the plan
+// is printed, its phrase is confirmed (prompted for unless given), and the
+// run is followed to its end.
+
+func runStoragePlan(opts *cliClientOpts, cmd *cobra.Command, req domain.StorageOpRequest, confirm string) error {
+	var plan domain.StoragePlan
+	if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/plan", req, &plan); err != nil {
+		return err
+	}
+	w := cmd.ErrOrStderr()
+	fmt.Fprintf(w, "%s\n", plan.Summary)
+	for _, warn := range plan.Warnings {
+		fmt.Fprintf(w, "  ! %s\n", warn)
+	}
+	for i, st := range plan.Steps {
+		fmt.Fprintf(w, "  %d. %s\n", i+1, st.Description)
+	}
+	phrase := confirm
+	if phrase == "" {
+		fmt.Fprintf(w, "Type %q to confirm: ", plan.ConfirmPhrase)
+		line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+		phrase = strings.TrimSpace(line)
+	}
+	if phrase != plan.ConfirmPhrase {
+		return errors.New("the confirmation phrase does not match; nothing was started")
+	}
+	var started struct {
+		Operation domain.StorageOperation `json:"operation"`
+	}
+	if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/execute",
+		domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: phrase}, &started); err != nil {
+		return err
+	}
+	o := started.Operation
+	for o.Status == "running" {
+		select {
+		case <-cmd.Context().Done():
+			return cmd.Context().Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/operations/"+esc(o.ID), nil, &o); err != nil {
+			return err
+		}
+	}
+	if err := opts.emit(cmd, map[string]any{"plan": plan, "operation": o}); err != nil {
+		return err
+	}
+	if o.Status != "ok" {
+		return fmt.Errorf("the operation ended %s: %s", o.Status, o.Result)
+	}
+	return nil
+}
 
 func newStorageAdoptCmds(op cliOpener) []*cobra.Command {
 	opts := localOpts(op)
 	run := func(cmd *cobra.Command, req domain.StorageOpRequest, confirm string) error {
-		var plan domain.StoragePlan
-		if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/plan", req, &plan); err != nil {
-			return err
-		}
-		w := cmd.ErrOrStderr()
-		fmt.Fprintf(w, "%s\n", plan.Summary)
-		for _, warn := range plan.Warnings {
-			fmt.Fprintf(w, "  ! %s\n", warn)
-		}
-		for i, st := range plan.Steps {
-			fmt.Fprintf(w, "  %d. %s\n", i+1, st.Description)
-		}
-		phrase := confirm
-		if phrase == "" {
-			fmt.Fprintf(w, "Type %q to confirm: ", plan.ConfirmPhrase)
-			line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
-			phrase = strings.TrimSpace(line)
-		}
-		if phrase != plan.ConfirmPhrase {
-			return errors.New("the confirmation phrase does not match; nothing was started")
-		}
-		var started struct {
-			Operation domain.StorageOperation `json:"operation"`
-		}
-		if err := opts.call(cmd, http.MethodPost, "/api/v1/storage/execute",
-			domain.ExecutePlanRequest{PlanID: plan.PlanID, ConfirmPhrase: phrase}, &started); err != nil {
-			return err
-		}
-		o := started.Operation
-		for o.Status == "running" {
-			select {
-			case <-cmd.Context().Done():
-				return cmd.Context().Err()
-			case <-time.After(500 * time.Millisecond):
-			}
-			if err := opts.call(cmd, http.MethodGet, "/api/v1/storage/operations/"+esc(o.ID), nil, &o); err != nil {
-				return err
-			}
-		}
-		if err := opts.emit(cmd, map[string]any{"plan": plan, "operation": o}); err != nil {
-			return err
-		}
-		if o.Status != "ok" {
-			return fmt.Errorf("the operation ended %s: %s", o.Status, o.Result)
-		}
-		return nil
+		return runStoragePlan(opts, cmd, req, confirm)
 	}
 
 	var folder, compression, confirm string
@@ -109,4 +114,23 @@ func newStorageAdoptCmds(op cliOpener) []*cobra.Command {
 	release.Flags().StringVar(&relConfirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
 	bindMissingClientFlags(release, opts)
 	return []*cobra.Command{adopt, release}
+}
+
+// newStorageBalanceCmd frees unallocated space on a Btrfs pool: the plan
+// moves the data out of mostly empty data chunks, and takes no options of
+// its own.
+func newStorageBalanceCmd(op cliOpener) *cobra.Command {
+	opts := localOpts(op)
+	var confirm string
+	cmd := &cobra.Command{
+		Use:   "balance POOL",
+		Short: "Free unallocated space on a Btrfs pool by emptying mostly empty data chunks",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStoragePlan(opts, cmd, domain.StorageOpRequest{Action: "balance_pool", Kind: "btrfs", Pool: args[0]}, confirm)
+		},
+	}
+	cmd.Flags().StringVar(&confirm, "confirm", "", "The plan's confirmation phrase (prompted for when absent)")
+	bindMissingClientFlags(cmd, opts)
+	return cmd
 }

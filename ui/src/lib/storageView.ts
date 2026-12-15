@@ -45,6 +45,9 @@ export interface ViewFilesystem {
 export interface PoolFlags {
   canSync: boolean;
   canScrub: boolean;
+  canBalance: boolean;
+  /** Metadata is nearly full with no room to allocate more: a balance frees room. */
+  balanceAdvised: boolean;
   canFix: boolean;
   canAddDisk: boolean;
   canAttachDisk: boolean;
@@ -59,6 +62,7 @@ export interface PoolFlags {
 export type PoolAction =
   | 'sync'
   | 'scrub'
+  | 'balance'
   | 'fix'
   | 'add_disk'
   | 'attach_disk'
@@ -97,6 +101,7 @@ export function poolMainAction(p: ViewPool, f: PoolFlags): PoolAction | null {
     if (f.canReaddDisk) return 'readd_disk';
     if (f.canFix) return 'fix';
   }
+  if (f.balanceAdvised) return 'balance';
   if (f.canSync) return 'sync';
   if (f.canScrub) return 'scrub';
   if ((p.kind === 'mergerfs' || p.kind === 'lvm') && f.canAddDisk) return 'add_disk';
@@ -108,6 +113,7 @@ export function poolMoreActions(f: PoolFlags, main: PoolAction | null): PoolActi
   const all: [PoolAction, boolean][] = [
     ['sync', f.canSync],
     ['scrub', f.canScrub],
+    ['balance', f.canBalance],
     ['fix', f.canFix],
     ['add_disk', f.canAddDisk],
     ['attach_disk', f.canAttachDisk],
@@ -127,6 +133,8 @@ export function poolActionWords(a: PoolAction, f: Pick<PoolFlags, 'destroyIsDang
       return { label: 'Sync', danger: false };
     case 'scrub':
       return { label: 'Scrub', danger: false };
+    case 'balance':
+      return { label: 'Balance', danger: false };
     case 'fix':
       return { label: 'Repair', danger: false };
     case 'add_disk':

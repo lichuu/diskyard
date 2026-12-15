@@ -80,3 +80,41 @@ func TestJudgingKeepsEmptyLists(t *testing.T) {
 		t.Fatalf("empty lists became null: %#v", rep)
 	}
 }
+
+// A Btrfs pool's metadata is judged low as its alert judges it: held to the
+// looser limits while that alert is raised.
+func TestEstimatePoolFillJudgesBtrfsMetadata(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "d.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const mib = 1 << 20
+	// 85% of the metadata in use, nothing to allocate: low only once raised.
+	alloc := &domain.BtrfsAllocation{DeviceBytes: 20 << 30, MetadataProfile: "dup", MetadataTotalBytes: 1000 * mib, MetadataUsedBytes: 850 * mib}
+	pools := []domain.Pool{{Kind: "btrfs", Name: "data", SizeBytes: 20 << 30, UsedBytes: 10 << 30, Allocation: alloc}}
+	judge := func() bool {
+		t.Helper()
+		rep := domain.StorageReport{Pools: pools}
+		if err := st.EstimatePoolFill(ctx, &rep, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return rep.Pools[0].Allocation.MetadataLow
+	}
+	if judge() {
+		t.Fatal("85% is not low before the alert is raised")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := st.SaveAlertChanges(ctx, AlertChanges{Upsert: []AlertState{{ActiveAlert: domain.ActiveAlert{
+		Key: domain.BtrfsMetadataKey("data"), Source: "storage", Level: "warning", Message: "m", FirstSeen: now, LastSeen: now}, Raised: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !judge() {
+		t.Fatal("85% is low while the alert is raised")
+	}
+	if alloc.MetadataLow {
+		t.Fatal("set on the caller's allocation")
+	}
+}

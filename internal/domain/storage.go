@@ -253,9 +253,12 @@ type Pool struct {
 	// usage shows (PoolFullIn). The console sets it from its history; absent
 	// when the history does not say.
 	FullInSeconds *int64 `json:"fullInSeconds,omitempty"`
-	CanScrub      bool   `json:"canScrub"`
-	CanSync       bool   `json:"canSync"`
-	CanModify     bool   `json:"canModify"`
+	// Allocation is how a mounted Btrfs filesystem's disks are divided into
+	// chunks; absent for other kinds.
+	Allocation *BtrfsAllocation `json:"allocation,omitempty"`
+	CanScrub   bool             `json:"canScrub"`
+	CanSync    bool             `json:"canSync"`
+	CanModify  bool             `json:"canModify"`
 }
 
 // PoolMember is one disk/vdev inside a pool.
@@ -273,8 +276,9 @@ type PoolMember struct {
 type StorageOpRequest struct {
 	Placement *PlacementRequest `json:"placement,omitempty"`
 	// create_pool | add_disk | attach_disk | replace_disk | readd_disk |
-	// remove_disk | wipe_disk | scrub_pool | sync_array | fix_array |
-	// destroy_pool | export_pool | import_pool | adopt_disk | release_disk
+	// remove_disk | wipe_disk | scrub_pool | balance_pool | sync_array |
+	// fix_array | destroy_pool | export_pool | import_pool | adopt_disk |
+	// release_disk
 	Action string `json:"action"`
 	Kind   string `json:"kind"` // zfs | btrfs | mdadm | lvm | snapraid | mergerfs | disk
 	Pool   string `json:"pool,omitempty"`
@@ -417,6 +421,10 @@ var storageOps = map[string]map[string]storageOp{
 	"remove_disk":  {"mergerfs": {branch: true}},
 	"wipe_disk":    {"disk": {min: 1, max: 1, noPool: true}},
 	"scrub_pool":   {"zfs": {}, "btrfs": {mount: true}, "mdadm": {}, "snapraid": {}},
+	// balance_pool moves the data out of mostly empty Btrfs data chunks, so
+	// their space is unallocated again. It takes nothing but the pool: the
+	// filters are the plan's own.
+	"balance_pool": {"btrfs": {}},
 	"sync_array":   {"snapraid": {}},
 	"fix_array":    {"snapraid": {optTgt: true}},
 	"destroy_pool": {"zfs": {}, "btrfs": {}, "mdadm": {}, "lvm": {}, "mergerfs": {}},
