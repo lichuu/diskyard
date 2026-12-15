@@ -32,7 +32,8 @@ test('shares are listed worst first and labelled in plain words', () => {
     { name: 'a2', status: 'warning' },
   ]).map((s) => s.name);
   assert.deepEqual(order, ['a', 'a2', 'c', 'b']);
-  assert.equal(shareToneLabel('protected'), 'Protected');
+  assert.equal(shareToneLabel('protected'), 'Backed up');
+  assert.equal(shareToneLabel('not_needed'), 'No backup needed');
   assert.equal(shareToneLabel('at_risk'), 'At risk');
   assert.equal(shareToneLabel('anything else'), 'Needs a look');
 });
@@ -53,12 +54,12 @@ test('things to look at are counted, ordered and linked', () => {
   assert.deepEqual(items.map((i) => i.tone), ['broken', 'broken', 'hold', 'hold']);
   assert.deepEqual(items[0], { text: 'Disk sdb is failing', tone: 'broken', href: '#/storage' });
   assert.equal(items[2].fix, 'shares');
-  assert.equal(items[3].text, '"docs" is not fully protected.');
+  assert.equal(items[3].text, '"docs" is not backed up.');
   assert.equal(items[3].href, '#/protection');
   assert.deepEqual(headline(items), { text: '4 things need a look', tone: 'broken' });
 
   const two = thingsToLookAt({ ...well, shares: [{ name: 'a', status: 'warning' }, { name: 'b', status: 'at_risk' }] });
-  assert.equal(two[0].text, '2 shares are not fully protected.');
+  assert.equal(two[0].text, '2 shares are not backed up.');
   assert.deepEqual(headline(two), { text: '1 thing needs a look', tone: 'hold' });
   assert.match(thingsToLookAt({ ...well, includeActive: false })[0].text, /diskyard setup/);
 });
@@ -120,8 +121,60 @@ test('shares in the same state are one protection row, worst first', async () =>
   ], now);
   assert.deepEqual(groups, [
     { tone: 'broken', line: 'No backup yet', names: ['media', 'photos'] },
-    { tone: 'on', line: 'Protected', names: ['a', 'b'] },
+    { tone: 'on', line: 'Backed up', names: ['a', 'b'] },
   ]);
+});
+
+test('a share that needs no backup is never a thing to look at and sorts last, in a neutral tone', async () => {
+  const { protectionGroups } = await import('../src/lib/overview.ts');
+  const shares = [
+    { name: 'scratch', status: 'not_needed', backedUp: false },
+    { name: 'media', status: 'protected', backedUp: true },
+  ];
+  assert.deepEqual(thingsToLookAt({ ...well, shares }), []);
+  assert.deepEqual(worstFirst(shares).map((s) => s.name), ['media', 'scratch']);
+  assert.deepEqual(protectionGroups(shares, now), [
+    { tone: 'on', line: 'Backed up', names: ['media'] },
+    { tone: 'none', line: 'No backup needed', names: ['scratch'] },
+  ]);
+});
+
+test('shares are not backed up, not checked or failing, each counted apart', () => {
+  const look = (shares) => thingsToLookAt({ ...well, shares }).map((i) => [i.tone, i.text, i.href]);
+  assert.deepEqual(
+    look([
+      { name: 'a', status: 'at_risk', backedUp: false },
+      { name: 'b', status: 'warning', backedUp: false },
+      { name: 'c', status: 'warning', backedUp: true },
+      { name: 'd', status: 'warning', backedUp: true },
+      { name: 'e', status: 'at_risk', backedUp: true },
+      { name: 'f', status: 'protected', backedUp: true },
+      { name: 'g', status: 'not_needed', backedUp: false },
+    ]),
+    [
+      ['broken', 'The backup of "e" is failing.', '#/protection'],
+      ['hold', '2 shares are not backed up.', '#/protection'],
+      ['hold', 'The backup of 2 shares has not been checked.', '#/protection'],
+    ],
+  );
+  assert.deepEqual(look([{ name: 'c', status: 'warning', backedUp: true }]), [
+    ['hold', 'The backup of "c" has not been checked.', '#/protection'],
+  ]);
+  assert.deepEqual(look([{ name: 'e', status: 'at_risk', backedUp: true }, { name: 'h', status: 'at_risk', backedUp: true }]), [
+    ['broken', 'The backup of 2 shares is failing.', '#/protection'],
+  ]);
+});
+
+test('a readiness kept from before backedUp existed still reads', () => {
+  const items = thingsToLookAt({
+    ...well,
+    shares: [
+      { name: 'a', status: 'warning', lastBackupStatus: 'ok' },
+      { name: 'b', status: 'warning' },
+      { name: 'c', status: 'protected', lastBackupStatus: 'ok' },
+    ],
+  });
+  assert.deepEqual(items.map((i) => i.text), ['"b" is not backed up.', 'The backup of "a" has not been checked.']);
 });
 
 test('a SnapRAID sync that is due is amber, a missing disk is red', () => {

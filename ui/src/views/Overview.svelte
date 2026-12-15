@@ -68,6 +68,7 @@
   const groups = $derived(protectionGroups(readiness?.shares ?? []));
   const space = $derived(spaceRows(pools ?? []));
   function toneBadge(tone: string, n: number): string {
+    if (tone === 'none') return n > 1 ? `${n} not needed` : 'Not needed';
     const label = shareToneLabel(tone === 'on' ? 'protected' : tone === 'broken' ? 'at_risk' : '');
     return n > 1 ? `${n} ${label.toLowerCase()}` : label;
   }

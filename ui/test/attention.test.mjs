@@ -34,7 +34,7 @@ test('the bell holds the notices and the alerts, worst first', () => {
     [
       ['broken', 'Pool cache (btrfs) is 98% full (10.2 GiB free).', '#/storage'],
       ['hold', '3 filesystems have never been scrubbed.', '#/storage'],
-      ['hold', '13 shares are not fully protected.', '#/protection'],
+      ['hold', '13 shares are not backed up.', '#/protection'],
     ],
   );
 });
@@ -93,7 +93,8 @@ test('what each source says is matched to the same subject', () => {
     ['Disk sda temperature is high (58°C)', 'disk:sda:temp'],
     ['Btrfs filesystem btrfs-5509e150 was last scrubbed 40 days ago', 'pool:btrfs-5509e150:scrub-overdue'],
     ['ZFS pool tank: One or more devices has been removed', 'pool:tank:state'],
-    ['3 shares are not fully protected.', null],
+    ['3 shares are not backed up.', null],
+    ['The backup of 2 shares has not been checked.', null],
   ]) {
     assert.equal(noticeSubject(text), subject, text);
   }

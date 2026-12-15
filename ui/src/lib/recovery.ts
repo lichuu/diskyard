@@ -18,6 +18,7 @@ export interface ShareRecoveryStatus {
   lastVerifiedAt?: string;
   lastVerifiedSummary?: string;
   status: string;
+  backedUp?: boolean;
 }
 
 export interface RecoveryReadiness {

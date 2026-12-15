@@ -225,9 +225,11 @@ for (const width of [375, 1440]) {
         poolHealthSummary: '',
         hasConfigBackup: false,
         shares: [
-          { name: 'archive', path: '/srv/archive', snapshotCount: 0, lastBackupAt: hoursAgo(2), status: 'protected' },
-          { name: 'media', path: '/srv/media', snapshotCount: 2, lastSnapshotAt: hoursAgo(30), status: 'warning' },
-          { name: 'documents', path: '/srv/documents', snapshotCount: 0, status: 'at_risk' },
+          { name: 'archive', path: '/srv/archive', snapshotCount: 0, lastBackupAt: hoursAgo(2), status: 'protected', backedUp: true },
+          { name: 'scratch', path: '/srv/scratch', snapshotCount: 0, status: 'not_needed', backedUp: false },
+          { name: 'media', path: '/srv/media', snapshotCount: 2, lastSnapshotAt: hoursAgo(30), status: 'warning', backedUp: false },
+          { name: 'documents', path: '/srv/documents', snapshotCount: 0, status: 'at_risk', backedUp: false },
+          { name: 'photos', path: '/srv/photos', snapshotCount: 0, lastBackupAt: hoursAgo(3), status: 'warning', backedUp: true },
         ],
       },
     }));
@@ -237,9 +239,11 @@ for (const width of [375, 1440]) {
     // What needs a look is behind the bell, which every page has.
     await status.getByRole('button', { name: 'Show' }).click();
     const notices = page.getByRole('dialog', { name: 'Notifications' });
-    await expect(notices).toContainText('2 shares are not fully protected.');
+    await expect(notices).toContainText('2 shares are not backed up.');
+    await expect(notices).toContainText('The backup of "photos" has not been checked.');
+    await expect(notices).not.toContainText('scratch');
     await expect(notices.locator('a[href="#/storage"]').first()).toBeVisible();
-    await expect(notices.getByRole('link', { name: '2 shares are not fully protected.' })).toHaveAttribute('href', '#/protection');
+    await expect(notices.getByRole('link', { name: '2 shares are not backed up.' })).toHaveAttribute('href', '#/protection');
     await noOverflow(page, width, 'notifications');
     await page.keyboard.press('Escape');
     await expect(notices).toBeHidden();
@@ -251,7 +255,9 @@ for (const width of [375, 1440]) {
     await expect(lines).toHaveText([
       /No backup yet.*documents.*At risk/,
       /No backup yet, snapshot yesterday.*media.*Needs a look/,
-      /Protected.*archive.*Protected/,
+      /Backed up 3 hours ago.*photos.*Needs a look/,
+      /Backed up.*archive.*Backed up/,
+      /No backup needed.*scratch.*Not needed/,
     ]);
     await expect(protection.getByRole('link', { name: 'Back up now' })).toHaveAttribute('href', '#/system/config');
 
@@ -280,7 +286,7 @@ for (const width of [375, 1440]) {
     expect(gap).toBeGreaterThanOrEqual(14);
 
     await page.getByRole('button', { name: /^Notifications/ }).click();
-    await notices.getByRole('link', { name: '2 shares are not fully protected.' }).click();
+    await notices.getByRole('link', { name: '2 shares are not backed up.' }).click();
     await expect(notices).toBeHidden();
     await expect(page.locator('main h1')).toContainText('Protection');
   });
