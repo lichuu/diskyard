@@ -203,7 +203,7 @@ func TestVerifyResticBackupFollowsCallerContextOnly(t *testing.T) {
 
 func TestWatchExternalBackupRunsEachToolWithoutShell(t *testing.T) {
 	record := `echo "$*" > "@DIR@/args"
-env | grep -E '^(RESTIC_|BORG_|KOPIA_|PBS_)' | sort > "@DIR@/env"
+env | grep -E '^(RESTIC_|BORG_|KOPIA_|PBS_|TZ=)' | sort > "@DIR@/env"
 echo '[]'
 `
 	dir := fakeTools(t, map[string]string{
@@ -215,7 +215,7 @@ echo '[]'
 		env        []string
 	}{
 		{"restic", "s3:host/bucket", "snapshots --json", []string{"RESTIC_PASSWORD=pw", "RESTIC_REPOSITORY=s3:host/bucket"}},
-		{"borg", "/srv/borg", "list --json -- /srv/borg", []string{"BORG_PASSPHRASE=pw"}},
+		{"borg", "/srv/borg", "list --json -- /srv/borg", []string{"BORG_PASSPHRASE=pw", "TZ=UTC"}},
 		{"kopia", "/srv/kopia.config", "snapshot list --all --json --config-file=/srv/kopia.config", []string{"KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=pw"}},
 		{"kopia", "default", "snapshot list --all --json", []string{"KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=pw"}},
 		{"pbs", "backup@pbs@pbs.local:8007:nas", "snapshot list --output-format=json --repository=backup@pbs@pbs.local:8007:nas", []string{"PBS_PASSWORD=pw"}},

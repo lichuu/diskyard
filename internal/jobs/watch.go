@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,16 +45,21 @@ type backupWatchSpec struct {
 	Paths []string `json:"paths,omitempty"`
 }
 
+// watchTimeout bounds one listing. restic keeps retrying a server that does
+// not answer for many minutes, and a watch that hangs raises no alert.
+const watchTimeout = 10 * time.Minute
+
 // backupWatchDriver executes read-only snapshot freshness checks against
 // external Restic, Borg, Kopia, or Proxmox Backup Server repositories.
 //
 // With a host the listing runs in the root agent (root-owned local
 // repositories stay readable); parsing and the freshness rule stay here.
 type backupWatchDriver struct {
-	store  *store.Store
-	host   driver.Host
-	runCmd func(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error)
-	now    func() time.Time
+	timeout time.Duration // 0: watchTimeout
+	store   *store.Store
+	host    driver.Host
+	runCmd  func(ctx context.Context, binary string, args []string, extraEnv []string) ([]byte, error)
+	now     func() time.Time
 }
 
 func (d *backupWatchDriver) Kind() string { return "backup.watch" }
@@ -153,6 +159,9 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 	case "borg":
 		binary = "borg"
 		args = []string{"list", "--json", "--", repo}
+		// Borg 1.x lists archive times in local time with no zone, which
+		// parseBackupTimestamp reads as UTC.
+		extraEnv = append(extraEnv, "TZ=UTC")
 		if secret != "" {
 			extraEnv = append(extraEnv, "BORG_PASSPHRASE="+secret)
 		}
@@ -184,9 +193,12 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 
 	var raw []byte
 	var err error
+	timeout := cmp.Or(d.timeout, watchTimeout)
+	listCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if d.host != nil {
 		var out string
-		out, err = d.host.WatchExternalBackup(ctx, s.Tool, repo, creds, s.Namespace)
+		out, err = d.host.WatchExternalBackup(listCtx, s.Tool, repo, creds, s.Namespace)
 		raw = []byte(out)
 	} else {
 		runner := d.runCmd
@@ -196,7 +208,10 @@ func (d *backupWatchDriver) Run(ctx context.Context, jobID string, spec json.Raw
 		if s.Namespace != "" {
 			args = append(args, "--ns", s.Namespace)
 		}
-		raw, err = runner(ctx, binary, args, append(extraEnv, plainCredentialEnv(creds)...))
+		raw, err = runner(listCtx, binary, args, append(extraEnv, plainCredentialEnv(creds)...))
+	}
+	if err != nil && ctx.Err() == nil && listCtx.Err() != nil {
+		err = fmt.Errorf("the repository did not answer within %s", timeout)
 	}
 	if err != nil {
 		err = errors.New(clean(err.Error()))

@@ -508,6 +508,10 @@ func TestBackupWatchDriverRunAndSecretHandling(t *testing.T) {
 		if !slices.Contains(gotEnv, "BORG_PASSPHRASE="+secretVal) {
 			t.Fatalf("expected BORG_PASSPHRASE in env, got %v", gotEnv)
 		}
+		// Borg 1.x lists times in local time with no zone: they must come in UTC.
+		if !slices.Contains(gotEnv, "TZ=UTC") {
+			t.Fatalf("expected TZ=UTC in env, got %v", gotEnv)
+		}
 		if strings.Contains(logBuf.String(), secretVal) {
 			t.Fatalf("secret leaked into job log: %s", logBuf.String())
 		}
@@ -817,4 +821,24 @@ func TestBackupWatchChecksDeclaredFolders(t *testing.T) {
 			t.Fatalf("%q %v", sum, err)
 		}
 	})
+}
+
+// A repository that never answers fails the watch, so it can raise an alert.
+func TestBackupWatchGivesUpOnASilentRepository(t *testing.T) {
+	d := &backupWatchDriver{
+		timeout: 20 * time.Millisecond,
+		runCmd: func(ctx context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	spec := json.RawMessage(`{"tool":"borg","repo":"/srv/borg"}`)
+	if _, err := d.Run(context.Background(), "j", spec, io.Discard); err == nil || !strings.Contains(err.Error(), "did not answer within") {
+		t.Fatalf("want a timeout error, got %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := d.Run(ctx, "j", spec, io.Discard); err == nil || strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("a cancelled run is not a silent repository: %v", err)
+	}
 }
