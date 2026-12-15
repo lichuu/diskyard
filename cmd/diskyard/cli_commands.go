@@ -71,7 +71,7 @@ func newStorageCmd(op cliOpener) *cobra.Command {
 				return err
 			}
 			defer st.Close()
-			rep, err := web.JudgeAcknowledgedErrors(host, st).InspectStorage(cmd.Context())
+			rep, err := web.JudgeStorage(host, st).InspectStorage(cmd.Context())
 			if err != nil {
 				return err
 			}

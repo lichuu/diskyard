@@ -131,7 +131,7 @@
       t1: now,
       bucket: range.bucket,
       now,
-      words: usageWords(points, pool.sizeBytes, range, now, fmtBytes),
+      words: usageWords(points, pool.sizeBytes, pool.fullInSeconds, range, now, fmtBytes),
       label: `Space used in ${title} over time`,
     };
   }

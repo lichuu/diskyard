@@ -186,7 +186,7 @@ func main() {
 				return err
 			}
 			defer st.Close()
-			host := web.JudgeAcknowledgedErrors(agentHost, st)
+			host := web.JudgeStorage(agentHost, st)
 			// Built through the web server so tools that wrap an HTTP route
 			// reach it in-process (same scopes, validation and audit).
 			ev := web.NewEventBroker()
@@ -518,7 +518,7 @@ func runServer(ctx context.Context, st *store.Store, host driver.Host, addr, tls
 
 	events := web.NewEventBroker()
 	// The engines and the console share one remembered storage report.
-	cached := web.JudgeAcknowledgedErrors(web.CacheStorageReports(host, events), st)
+	cached := web.JudgeStorage(web.CacheStorageReports(host, events), st)
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, cached, events.Publish)
 	alertEng := alerts.NewEngine(st, cached, events.Publish)

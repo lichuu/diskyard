@@ -37,3 +37,27 @@ func TestAlertLimitsOverTheAPI(t *testing.T) {
 		}
 	}
 }
+
+// A client that does not know the pool-full limit gets its default; one that
+// sends 0 turns it off.
+func TestAlertLimitsWithoutPoolFullDays(t *testing.T) {
+	srv, authMgr := newTestServer(t, false)
+	h := srv.Handler()
+	_, tok, err := authMgr.CreateAPIKey(context.Background(), "admin", []string{"admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := map[string]any{"hddWarnC": 45, "hddCriticalC": 50, "ssdWarnC": 70, "ssdCriticalC": 0, "poolWarnPct": 80, "poolCriticalPct": 95, "scrubDays": 0, "diskErrors": false}
+	r := doJSON(h, http.MethodPut, "/api/v1/alerts/settings", map[string]any{"settings": map[string]any{"remindHours": 12, "limits": limits}}, nil, tok)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"poolFullDays":14`) {
+		t.Fatalf("save: %d %s", r.Code, r.Body.String())
+	}
+	limits["poolFullDays"] = 0
+	r = doJSON(h, http.MethodPut, "/api/v1/alerts/settings", map[string]any{"settings": map[string]any{"remindHours": 12, "limits": limits}}, nil, tok)
+	if r.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", r.Code, r.Body.String())
+	}
+	if got := doJSON(h, http.MethodGet, "/api/v1/alerts", nil, nil, tok).Body.String(); !strings.Contains(got, `"poolFullDays":0`) {
+		t.Fatalf("turned off: %s", got)
+	}
+}

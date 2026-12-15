@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -13,28 +14,32 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// acknowledgedErrorsHost judges every storage report's uncorrectable errors
-// against the counts users acknowledged, so the console, the alerts, the
-// metrics and MCP all see the same health. The agent cannot: the
-// acknowledgements are kept here.
-type acknowledgedErrorsHost struct {
+// judgingHost adds to every storage report what only the console knows:
+// each disk's uncorrectable errors judged against the count users
+// acknowledged, and each pool's time to full from its kept usage. The
+// console, the alerts, the metrics and MCP all read the report through it,
+// so they say the same.
+type judgingHost struct {
 	driver.Host
 	st *store.Store
 }
 
-// JudgeAcknowledgedErrors wraps host so each disk's health counts the
-// uncorrectable errors beyond the count acknowledged for it.
-func JudgeAcknowledgedErrors(host driver.Host, st *store.Store) driver.Host {
-	return &acknowledgedErrorsHost{Host: host, st: st}
+// JudgeStorage wraps host so its storage report carries the console's own
+// judgements (store.JudgeAcknowledgedErrors and store.EstimatePoolFill).
+func JudgeStorage(host driver.Host, st *store.Store) driver.Host {
+	return &judgingHost{Host: host, st: st}
 }
 
-func (h *acknowledgedErrorsHost) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
+func (h *judgingHost) InspectStorage(ctx context.Context) (domain.StorageReport, error) {
 	rep, err := h.Host.InspectStorage(ctx)
 	if err != nil {
 		return rep, err
 	}
 	if err := h.st.JudgeAcknowledgedErrors(ctx, &rep); err != nil {
 		log.Printf("warning: reading acknowledged disk errors: %v", err)
+	}
+	if err := h.st.EstimatePoolFill(ctx, &rep, time.Now()); err != nil {
+		log.Printf("warning: estimating when pools are full: %v", err)
 	}
 	return rep, nil
 }

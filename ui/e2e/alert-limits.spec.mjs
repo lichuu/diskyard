@@ -18,7 +18,7 @@ async function putDefaults(page) {
     const settings = {
       remindHours: 24,
       pushContact: got.settings?.pushContact ?? '',
-      limits: { hddWarnC: 55, hddCriticalC: 60, ssdWarnC: 70, ssdCriticalC: 80, poolWarnPct: 90, poolCriticalPct: 95, scrubDays: 35, diskErrors: true },
+      limits: { hddWarnC: 55, hddCriticalC: 60, ssdWarnC: 70, ssdCriticalC: 80, poolWarnPct: 90, poolCriticalPct: 95, poolFullDays: 14, scrubDays: 35, diskErrors: true },
     };
     await fetch('/api/v1/alerts/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings }) });
   });
@@ -42,6 +42,7 @@ for (const width of [390, 1366]) {
     const ssdWarn = form.getByRole('textbox', { name: 'SSD temperature warning' });
     await expect(hddWarn).toHaveValue('55');
     await expect(form.getByRole('textbox', { name: 'Reminder' })).toHaveValue('24');
+    await expect(form.getByRole('textbox', { name: 'Pool full in' })).toHaveValue('14');
     await expect(form.getByRole('switch', { name: 'New disk errors' })).toBeChecked();
 
     // Critical at or under warning is caught at its field, before anything is sent.
@@ -56,6 +57,7 @@ for (const width of [390, 1366]) {
     // A good value and one limit off.
     await hddWarn.fill('50');
     await ssdWarn.fill('');
+    await form.getByRole('textbox', { name: 'Pool full in' }).fill('');
     await expect(ssdWarn).toHaveAttribute('placeholder', 'Off');
     await form.getByRole('switch', { name: 'New disk errors' }).uncheck();
     const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/api/v1/alerts/settings'));
@@ -68,6 +70,7 @@ for (const width of [390, 1366]) {
     await expect(ssdWarn).toHaveValue('');
     await expect(ssdWarn).toHaveAttribute('placeholder', 'Off');
     await expect(form.getByRole('switch', { name: 'New disk errors' })).not.toBeChecked();
+    await expect(form.getByRole('textbox', { name: 'Pool full in' })).toHaveValue('');
     // The reminder was sent back as it was read.
     await expect(form.getByRole('textbox', { name: 'Reminder' })).toHaveValue('24');
     const box = await form.boundingBox();

@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 // Time labels are local time: pin it so the tests read the same everywhere.
 process.env.TZ = 'UTC';
 const {
-  defaultUsageRange, durationWords, firstReading, fmtUsed, fullIn, readoutWords, steadiness, timeTicks,
-  usagePoints, usageRange, usageRanges, usageRuns, usageScale, usageWords, whenWords, REACH,
+  defaultUsageRange, durationWords, firstReading, fmtUsed, readoutWords, timeTicks,
+  usagePoints, usageRange, usageRanges, usageRuns, usageScale, usageWords, whenWords,
 } = await import('../src/lib/usage.ts');
 
 const GiB = 1024 ** 3;
@@ -119,44 +119,6 @@ test('words for when: a time today, yesterday or tomorrow by name, a date before
   assert.equal(fmtUsed(0), '0 B');
 });
 
-test('full at this rate: the time left at the rate the line shows', () => {
-  // 10 GiB a day for 10 days, 500 GiB free: 50 days.
-  const steady = line(11, now - 10 * DAY, DAY, 400 * GiB, 10 * GiB);
-  assert.equal(Math.round(fullIn(steady, 1000 * GiB)), 50 * DAY);
-  assert.ok(steadiness(steady) > 0.999);
-  // The same growth seen for one day does not say where it is in 50 days.
-  const oneDay = line(25, now - DAY, HOUR, 490 * GiB, (10 * GiB) / 24);
-  assert.ok(50 * DAY > REACH * DAY);
-  assert.equal(fullIn(oneDay, 1000 * GiB), null);
-  // A day is enough to say it is full in hours: 240 GiB in a day, 60 GiB free.
-  const fast = line(25, now - DAY, HOUR, 300 * GiB, 10 * GiB);
-  assert.equal(Math.round(fullIn(fast, 600 * GiB)), 6 * HOUR);
-  // A rate seen for ten days reaches 300 days ahead, and no further.
-  const slow = line(11, now - 10 * DAY, DAY, 400 * GiB, 2 * GiB);
-  assert.equal(Math.round(fullIn(slow, 400 * GiB + 20 * GiB + 299 * 2 * GiB)), 299 * DAY);
-  assert.equal(fullIn(slow, 400 * GiB + 20 * GiB + 301 * 2 * GiB), null);
-});
-
-test('full at this rate needs a steady climb that is not already over', () => {
-  const size = 1000 * GiB;
-  assert.equal(fullIn(line(11, now - 10 * DAY, DAY, 600 * GiB, -5 * GiB), size), null, 'shrinking');
-  assert.equal(fullIn(line(11, now - 10 * DAY, DAY, 600 * GiB, 0), size), null, 'flat');
-  // One copy at the end is not a rate.
-  const jump = line(24, now - DAY, HOUR, 500 * GiB, 0);
-  jump[23] = { ...jump[23], used: 700 * GiB };
-  assert.ok(steadiness(jump) < 0.5);
-  assert.equal(fullIn(jump, size), null);
-  // Filling up by day and moved off at night.
-  const cycles = Array.from({ length: 7 * 24 }, (_, i) => ({ ts: now - 7 * DAY + i * HOUR, from: 0, used: (400 + 4 * (i % 24)) * GiB }));
-  assert.ok(steadiness(cycles) < 0.5);
-  assert.equal(fullIn(cycles, size), null);
-  // Already full, too short, too far ahead.
-  assert.equal(fullIn(line(11, now - 10 * DAY, DAY, 990 * GiB, 0.5 * GiB), size), null, 'full');
-  assert.equal(fullIn(line(3, now - HOUR, 1800, 500 * GiB, GiB), size), null, 'an hour');
-  assert.equal(fullIn(line(400, now - 400 * DAY, DAY, 100 * GiB, 0.1 * GiB), size), null, 'over five years');
-  assert.equal(fullIn(line(2, now - DAY, DAY, 100 * GiB, GiB), size), null, 'two readings');
-});
-
 test('time left in plain words', () => {
   assert.equal(durationWords(20 * 60), 'under an hour');
   assert.equal(durationWords(HOUR + 60), 'about an hour');
@@ -167,21 +129,22 @@ test('time left in plain words', () => {
   assert.equal(durationWords(800 * DAY), 'about 2 years');
 });
 
-test('the words say how much it changed over what time, and when it is full if that is known', () => {
+test('the words say how much it changed over what time, and when the server says it is full', () => {
   const day = usageRange('24h');
   const grew = line(289, now - DAY, 300, 4.9 * TiB, (218 * GiB) / 288);
-  const w = usageWords(grew, 25 * TiB, day, now, fmt, 'en-US');
+  const w = usageWords(grew, 25 * TiB, null, day, now, fmt, 'en-US');
   assert.equal(w.change, '+218 GiB in 24 hours');
-  assert.equal(w.full, null, 'a day does not carry four months');
+  assert.equal(w.full, null, 'no estimate from the server');
   // History that starts inside the range says since when.
   const cache = line(73, now - 6 * HOUR, 300, 391 * GiB, (77 * GiB) / 72);
-  const c = usageWords(cache, 477 * GiB, day, now, fmt, 'en-US');
+  const c = usageWords(cache, 477 * GiB, 1800, day, now, fmt, 'en-US');
   assert.equal(c.change, '+77 GiB since 9:05 AM');
   assert.equal(c.full, 'Full in under an hour at this rate');
-  assert.ok(c.fullInSeconds > 0 && c.fullInSeconds < HOUR);
-  const fell = usageWords(line(30, now - 29 * DAY, DAY, 500 * GiB, -2 * GiB), 1000 * GiB, usageRange('30d'), now, fmt, 'en-US');
+  assert.equal(c.fullInSeconds, 1800);
+  const fell = usageWords(line(30, now - 29 * DAY, DAY, 500 * GiB, -2 * GiB), 1000 * GiB, undefined, usageRange('30d'), now, fmt, 'en-US');
   assert.equal(fell.change, '−58 GiB in 30 days');
-  const same = usageWords(line(30, now - 29 * DAY, DAY, 500 * GiB, 0), 1000 * GiB, usageRange('30d'), now, fmt, 'en-US');
+  assert.equal(fell.full, null);
+  const same = usageWords(line(30, now - 29 * DAY, DAY, 500 * GiB, 0), 1000 * GiB, null, usageRange('30d'), now, fmt, 'en-US');
   assert.equal(same.change, 'No change in 30 days');
-  assert.equal(usageWords(line(1, now, 1, GiB, 0), 10 * GiB, day, now, fmt), null);
+  assert.equal(usageWords(line(1, now, 1, GiB, 0), 10 * GiB, 12 * DAY, day, now, fmt), null);
 });

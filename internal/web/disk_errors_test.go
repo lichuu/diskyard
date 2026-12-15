@@ -30,7 +30,7 @@ func TestAcknowledgeDiskErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	host := web.JudgeAcknowledgedErrors(driver.NewMock(), st)
+	host := web.JudgeStorage(driver.NewMock(), st)
 	ev := web.NewEventBroker()
 	authMgr := auth.NewManager(st)
 	jobEng := jobs.NewEngine(st, host, ev.Publish)

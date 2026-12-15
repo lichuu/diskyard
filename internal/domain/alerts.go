@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -33,6 +34,9 @@ type AlertLimits struct {
 	// Space used in a pool, percent.
 	PoolWarnPct     int `json:"poolWarnPct" doc:"Pool use that raises a warning, percent; 0 is off"`
 	PoolCriticalPct int `json:"poolCriticalPct" doc:"Pool use that raises a critical alert, percent; 0 is off"`
+	// PoolFullDays warns of a pool that will be full within this many days
+	// at the rate its kept usage shows (Pool.FullInSeconds).
+	PoolFullDays int `json:"poolFullDays" required:"false" doc:"Days to full, at the rate a pool's space use grows, that raise a warning; 0 is off"`
 	// ScrubDays is the age of the last scrub that raises a warning.
 	ScrubDays int `json:"scrubDays" doc:"Days since the last scrub that raise a warning; 0 is off"`
 	// DiskErrors warns when a disk's lifetime error counters grow.
@@ -42,7 +46,26 @@ type AlertLimits struct {
 // DefaultAlertLimits suit most drives: hard disks are commonly rated to 60 °C
 // and SSDs slow themselves down from about 70-80 °C.
 func DefaultAlertLimits() AlertLimits {
-	return AlertLimits{HDDWarnC: 55, HDDCriticalC: 60, SSDWarnC: 70, SSDCriticalC: 80, PoolWarnPct: 90, PoolCriticalPct: 95, ScrubDays: 35, DiskErrors: true}
+	return AlertLimits{HDDWarnC: 55, HDDCriticalC: 60, SSDWarnC: 70, SSDCriticalC: 80, PoolWarnPct: 90, PoolCriticalPct: 95, PoolFullDays: 14, ScrubDays: 35, DiskErrors: true}
+}
+
+// UnmarshalJSON takes a limit added after a client or a stored setting was
+// written as its default when it is missing, not as off: poolFullDays.
+func (l *AlertLimits) UnmarshalJSON(b []byte) error {
+	type plain AlertLimits
+	p := plain(*l)
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		return err
+	}
+	if _, ok := keys["poolFullDays"]; !ok {
+		p.PoolFullDays = DefaultAlertLimits().PoolFullDays
+	}
+	*l = AlertLimits(p)
+	return nil
 }
 
 // Validate checks each limit and that a critical limit is above its warning.
@@ -68,6 +91,9 @@ func (l AlertLimits) Validate() error {
 	}
 	if l.ScrubDays < 0 || l.ScrubDays > 365 {
 		return errors.New("scrubDays must be between 0 (off) and 365")
+	}
+	if l.PoolFullDays < 0 || l.PoolFullDays > 365 {
+		return errors.New("poolFullDays must be between 0 (off) and 365")
 	}
 	return nil
 }

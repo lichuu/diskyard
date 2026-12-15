@@ -313,6 +313,13 @@ for (const width of [375, 1440]) {
       const series = range === '24h' ? tier(300, now - 86400) : range === '7d' ? tier(3600, now - 7 * 86400) : tier(86400, now - 365 * 86400);
       return route.fulfill({ json: { range, series } });
     });
+    // The server's estimate of when tank is full, the one its alert uses.
+    await page.route(u => u.pathname === '/api/v1/storage', async route => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const p of body.pools) if (p.name === 'tank') p.fullInSeconds = 12 * 86400;
+      await route.fulfill({ response: res, json: body });
+    });
     await signIn(page);
     const space = page.getByRole('region', { name: 'Space' });
     // Ranges the history covers, the longest picked.
@@ -323,7 +330,9 @@ for (const width of [375, 1440]) {
     const row = space.getByRole('listitem').filter({ has: page.getByRole('slider', { name: 'Space used in tank over time' }) });
     await expect(row).toContainText(/\+\d[\d.]* GiB since /);
     const flat = space.getByRole('listitem').filter({ has: page.getByRole('slider', { name: 'Space used in storage over time' }) });
+    await expect(row).toContainText('Full in about 12 days at this rate.');
     await expect(flat).toContainText('No change since');
+    await expect(flat).not.toContainText('Full in');
     await noOverflow(page, width, 'space charts');
 
     // The keyboard reads the line out, oldest first with Home.

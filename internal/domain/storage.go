@@ -247,11 +247,15 @@ type Pool struct {
 	LastScrub  string `json:"lastScrub,omitempty"`
 	// Activity is a scrub, resilver, resync or similar running now, read
 	// from the machine.
-	Activity  *PoolActivity `json:"activity,omitempty"`
-	Members   []PoolMember  `json:"members"`
-	CanScrub  bool          `json:"canScrub"`
-	CanSync   bool          `json:"canSync"`
-	CanModify bool          `json:"canModify"`
+	Activity *PoolActivity `json:"activity,omitempty"`
+	Members  []PoolMember  `json:"members"`
+	// FullInSeconds is how long until the pool is full at the rate its kept
+	// usage shows (PoolFullIn). The console sets it from its history; absent
+	// when the history does not say.
+	FullInSeconds *int64 `json:"fullInSeconds,omitempty"`
+	CanScrub      bool   `json:"canScrub"`
+	CanSync       bool   `json:"canSync"`
+	CanModify     bool   `json:"canModify"`
 }
 
 // PoolMember is one disk/vdev inside a pool.

@@ -1,7 +1,8 @@
 // Space used over time, for the chart under each pool on the Overview: the
 // readings in bytes, a scale that neither flattens nor blows up a change, the
 // time labels, and the words (how much it changed, when it is full at this
-// rate). No imports, so unit tests can load it.
+// rate). When it is full is the server's estimate, the one its alert uses.
+// No imports, so unit tests can load it.
 
 const MINUTE = 60;
 const HOUR = 3600;
@@ -319,49 +320,6 @@ export function readoutWords(p: UsagePoint, now: number, bucket: number, locale?
   return `${fmtUsed(p.used)} used ${recent ? 'at' : 'on'} ${whenWords(p.from, now, bucket, locale)}`;
 }
 
-/** How well a straight line fits: 1 for steady growth, low for one jump or a fill-and-empty cycle. */
-export function steadiness(pts: readonly UsagePoint[]): number {
-  const n = pts.length;
-  if (n < 3) return 0;
-  const mx = pts.reduce((s, p) => s + p.ts, 0) / n;
-  const my = pts.reduce((s, p) => s + p.used, 0) / n;
-  let sxx = 0;
-  let syy = 0;
-  let sxy = 0;
-  for (const p of pts) {
-    const dx = p.ts - mx;
-    const dy = p.used - my;
-    sxx += dx * dx;
-    syy += dy * dy;
-    sxy += dx * dy;
-  }
-  return sxx > 0 && syy > 0 ? (sxy * sxy) / (sxx * syy) : 0;
-}
-
-/** Furthest ahead a rate is carried, as a multiple of the time it was measured over. */
-export const REACH = 30;
-const MAX_AHEAD = 5 * 365 * DAY;
-
-/**
- * Seconds until the pool is full if it keeps filling as it did over these
- * points, or null when the points do not support saying so: too short, not
- * growing, growing in one jump or in cycles, already full, or so far ahead
- * that the history behind it is too short to carry the rate there.
- */
-export function fullIn(pts: readonly UsagePoint[], size: number): number | null {
-  if (pts.length < 3 || !(size > 0)) return null;
-  const first = pts[0];
-  const last = pts[pts.length - 1];
-  const span = last.ts - first.ts;
-  if (span < 2 * HOUR) return null;
-  const rate = (last.used - first.used) / span;
-  const free = size - last.used;
-  if (!(rate > 0) || free <= size * 0.005) return null;
-  if (steadiness(pts) < 0.5) return null;
-  const t = free / rate;
-  return t <= REACH * span && t <= MAX_AHEAD ? t : null;
-}
-
 export function durationWords(s: number): string {
   if (s < HOUR) return 'under an hour';
   if (s < 36 * HOUR) {
@@ -376,16 +334,17 @@ export function durationWords(s: number): string {
 export interface UsageWords {
   /** "+218 GiB in 24 hours", "No change since 3:05 PM". */
   change: string;
-  /** "Full in about 4 months at this rate", when the history supports it. */
+  /** "Full in about 4 months at this rate", when the server estimates it. */
   full: string | null;
   /** Seconds until full, for anything that wants to rank or flag it. */
   fullInSeconds: number | null;
 }
 
-/** The line under a pool's chart. */
+/** The line under a pool's chart; fullInSeconds is the pool's, from the server. */
 export function usageWords(
   pts: readonly UsagePoint[],
   size: number,
+  fullInSeconds: number | null | undefined,
   range: UsageRangeInfo,
   now: number,
   fmt: (bytes: number) => string,
@@ -402,6 +361,6 @@ export function usageWords(
     Math.abs(delta) < Math.max(size * 1e-4, 1024 ** 2)
       ? `No change ${period}`
       : `${delta > 0 ? '+' : '−'}${fmt(Math.abs(delta))} ${period}`;
-  const t = fullIn(pts, size);
+  const t = fullInSeconds ?? null;
   return { change, full: t === null ? null : `Full in ${durationWords(t)} at this rate`, fullInSeconds: t };
 }
