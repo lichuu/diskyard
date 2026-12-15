@@ -77,6 +77,7 @@ test('advanced summary never hides a kept limit', () => {
   );
   assert.equal(advancedSummary({ ...plain, smbEnabled: false, audit: true }, []), 'SMB off');
   assert.equal(advancedSummary({ ...plain, access: 'private', usersText: 'alice:full' }, []), 'Hand-written access');
+  assert.equal(advancedSummary({ ...plain, noBackup: true }, []), 'No backup needed');
 });
 
 test('folder modes map to plain choices and keep their special digit', () => {

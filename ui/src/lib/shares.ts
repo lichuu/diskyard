@@ -39,6 +39,7 @@ export interface ShareEditorState {
   previousVersions: boolean;
   nfsEnabled: boolean;
   nfsClients: NFSClient[];
+  noBackup?: boolean;
 }
 
 export function isShareAccessUserScoped(access: string): boolean {
@@ -80,6 +81,7 @@ export function shareToEditorState(sh: Share): ShareEditorState {
     previousVersions: Boolean(sh.smb.previousVersions),
     nfsEnabled: sh.nfs.enabled,
     nfsClients: (sh.nfs.clients ?? []).map((c) => ({ ...c })),
+    noBackup: Boolean(sh.noBackup),
   };
 }
 
@@ -151,6 +153,7 @@ export function buildDraftShare(draft: ShareEditorState, base?: Share | null): S
     revision: draft.revision,
     smb,
     nfs,
+    noBackup: draft.noBackup ?? Boolean(base?.noBackup),
   };
 }
 
@@ -552,6 +555,7 @@ export interface AdvancedState {
   quotaGb: number | null | undefined;
   access: string;
   usersText: string;
+  noBackup?: boolean;
 }
 
 /**
@@ -578,6 +582,7 @@ export function advancedSummary(s: AdvancedState, kept: readonly string[]): stri
     const known = Object.values(parseUsersText(s.usersText)).filter((p) => p !== 'rw' && p !== 'ro').length;
     if (known > 0) parts.push('Hand-written access');
   }
+  if (s.noBackup) parts.push('No backup needed');
   return parts.length ? parts.join(', ') : 'Nothing changed';
 }
 

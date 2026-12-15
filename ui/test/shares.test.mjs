@@ -265,3 +265,19 @@ test('folder helpers use configured roots, avoid false owner/group updates, and 
     'Preview /mnt/tank/photos: 2/4 folder(s), 5/12 file(s) changed; 1 skipped; 2 hard link(s) left alone',
   );
 });
+
+test('a share marked as needing no backup keeps the mark through an edit and can drop it', () => {
+  const existing = {
+    id: 'sh-scratch', name: 'scratch', path: '/srv/scratch', comment: '', revision: 3, noBackup: true,
+    smb: { enabled: true, browseable: true, access: 'public', recycleBin: false, timeMachine: false, windowsAcls: false, audit: false },
+    nfs: { enabled: false },
+  };
+  const editor = shareToEditorState(existing);
+  assert.equal(editor.noBackup, true);
+  editor.comment = 'temp files';
+  assert.equal(buildDraftShare(editor, existing).noBackup, true);
+  // Editor state without the field (an older caller) keeps the saved mark.
+  const { noBackup: _drop, ...older } = editor;
+  assert.equal(buildDraftShare(older, existing).noBackup, true);
+  assert.equal(buildDraftShare({ ...editor, noBackup: false }, existing).noBackup, false);
+});

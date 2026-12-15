@@ -98,10 +98,10 @@ test('a share is one line, opens in place with its addresses, and keeps its acti
   await toggle.press('Enter');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
-  // The menu: Edit, History, then Delete last and marked as dangerous.
+  // The menu: Edit, History, the backup mark, then Delete last and marked as dangerous.
   await page.getByRole('button', { name: 'Actions for media' }).click();
   const items = page.getByRole('menuitem');
-  await expect(items).toHaveText(['Edit', 'History', 'Delete']);
+  await expect(items).toHaveText(['Edit', 'History', 'No backup needed', 'Delete']);
   await expect(items.last()).toHaveClass(/danger/);
   await page.keyboard.press('Escape');
   await expect(items).toHaveCount(0);

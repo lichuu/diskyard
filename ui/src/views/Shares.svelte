@@ -3,6 +3,7 @@
   import { api, apiErr } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { quotaToApply, shareChangeMessage } from '../lib/helpers';
+  import { refreshNotices } from '../lib/notices.svelte';
   import {
     buildCreateFolderRequest,
     buildDraftShare,
@@ -134,6 +135,7 @@
   let ePrevVersions = $state(false);
   let eNfs = $state(false);
   let eNfsClients = $state<NFSClient[]>([]);
+  let eNoBackup = $state(false);
   let permWarnings = $state<PermissionWarning[]>([]);
   let pickingFolder = $state(false);
   let editorBaseline = $state('');
@@ -406,6 +408,7 @@
     ePrevVersions = false;
     eNfs = false;
     eNfsClients = [];
+    eNoBackup = false;
     permWarnings = [];
     previewText = '';
     pickingFolder = false;
@@ -438,6 +441,7 @@
     ePrevVersions = state.previousVersions;
     eNfs = state.nfsEnabled;
     eNfsClients = state.nfsClients;
+    eNoBackup = Boolean(state.noBackup);
     permWarnings = [];
     previewText = '';
     pickingFolder = false;
@@ -531,6 +535,7 @@
         previousVersions: ePrevVersions,
         nfsEnabled: eNfs,
         nfsClients: $state.snapshot(eNfsClients),
+        noBackup: eNoBackup,
     };
   }
 
@@ -588,6 +593,7 @@
     clearDirty('share-editor');
     editorOpen = false;
     previewText = '';
+    if (Boolean(editingBase?.noBackup) !== Boolean(body.noBackup)) void refreshNotices(true);
     // The share just made opens, so its address is right there to copy.
     if (!editingExisting) openShares = { ...openShares, [body.name]: true };
     await loadAll();
@@ -614,6 +620,20 @@
   async function copyAddress(address: string) {
     if (await copyText(address)) toast.ok(`Copied ${address}`);
     else toast.err('Could not copy. Select the address and copy it by hand.');
+  }
+
+  async function toggleNoBackup(sh: Share) {
+    if (isReadOnly) return;
+    const body: Share = { ...$state.snapshot(sh), noBackup: !sh.noBackup };
+    const res = await api.PUT('/api/v1/shares/{name}', { params: { path: { name: sh.name } }, body });
+    if (res.error) {
+      err = apiErr(res.error);
+      toast.err(err);
+      return;
+    }
+    toast.ok(body.noBackup ? `"${sh.name}" needs no backup.` : `"${sh.name}" needs a backup.`);
+    void refreshNotices(true);
+    await loadAll();
   }
 
   async function removeShare(sh: Share) {
@@ -1000,6 +1020,7 @@
     return [
       { label: 'Edit', run: () => openEditShare(sh) },
       { label: 'History', run: () => openHistory(sh.name) },
+      { label: sh.noBackup ? 'Needs a backup' : 'No backup needed', run: () => toggleNoBackup(sh) },
       { label: 'Delete', run: () => removeShare(sh), danger: true },
     ];
   }
@@ -1235,7 +1256,7 @@
         <summary>
           <span class="sec-name">Advanced</span>
           <span class="muted small" class:kept={preservedSettings.length > 0}>
-            {advancedSummary({ smbEnabled: eSmbEnabled, browseable: eBrowseable, windowsAcls: eWinACLs, previousVersions: ePrevVersions, audit: eAudit, comment: eComment, quotaGb: eQuotaGb, access: eAccess, usersText: eUsersText }, preservedSettings)}
+            {advancedSummary({ smbEnabled: eSmbEnabled, browseable: eBrowseable, windowsAcls: eWinACLs, previousVersions: ePrevVersions, audit: eAudit, comment: eComment, quotaGb: eQuotaGb, access: eAccess, usersText: eUsersText, noBackup: eNoBackup }, preservedSettings)}
           </span>
         </summary>
         <div class="stack sec-body">
@@ -1252,6 +1273,7 @@
             <label class="field">Description<input type="text" bind:value={eComment} /></label>
             <label class="field">Size limit<span class="with-unit"><input type="number" bind:value={eQuotaGb} min="0" step="1" placeholder={editingExisting ? 'unchanged' : 'none'} /><span>GB</span></span></label>
           </div>
+          <label class="tick"><input type="checkbox" bind:checked={eNoBackup} /><span>No backup needed</span></label>
           {#if preservedSettings.length > 0}
             <div>
               <span class="field-title">Kept as they are</span>
