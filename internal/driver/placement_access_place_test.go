@@ -28,7 +28,11 @@ import (
 func startHolder(t *testing.T, dir, script string) int {
 	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready")
-	cmd := exec.Command("sh", "-c", script+"\n: > "+ready+"\nexec sleep 300")
+	// A sleep of its own: some systems ship one file under a hundred hard
+	// links for all of coreutils, and a mapping of that can't be placed.
+	sleep := filepath.Join(t.TempDir(), "sleep")
+	copyProgram(t, "sleep", sleep)
+	cmd := exec.Command("sh", "-c", script+"\n: > "+ready+"\nexec "+sleep+" 300")
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -258,13 +262,12 @@ func TestAccessDirectoryHandles(t *testing.T) {
 	}
 }
 
-// mappable copies an executable so a process can run (and so map) it
-// from a directory of the test's choosing.
-func mappable(t *testing.T, to string) {
+// copyProgram copies the program name to the file to.
+func copyProgram(t *testing.T, name, to string) {
 	t.Helper()
-	src, err := exec.LookPath("sleep")
+	src, err := exec.LookPath(name)
 	if err != nil {
-		t.Skip("no sleep binary")
+		t.Skipf("no %s program", name)
 	}
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -278,9 +281,19 @@ func mappable(t *testing.T, to string) {
 	}
 }
 
+// mappable copies an executable so a process can run (and so map) it
+// from a directory of the test's choosing. It is a shell, which runs
+// under any name; sleep may be a program that goes by the name it is
+// called.
+func mappable(t *testing.T, to string) { t.Helper(); copyProgram(t, "sh", to) }
+
 func startMapped(t *testing.T, bin string) int {
 	t.Helper()
-	cmd := exec.Command(bin, "300")
+	cmd := exec.Command(bin, "-c", "read -r line")
+	// Held open, so the shell waits for the line.
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
