@@ -567,7 +567,8 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		Summary:     "Query SQLite downsampled CPU, memory, disk, and network metrics",
 		Tags:        []string{"Overview"},
 	}, func(ctx context.Context, in *struct {
-		Range string `query:"range" default:"1h" enum:"1h,24h,7d,30d,90d,1y,2y"`
+		Range  string `query:"range" default:"1h" enum:"1h,24h,7d,30d,90d,1y,2y"`
+		Prefix string `query:"prefix" doc:"Only the series whose name starts with this, e.g. pool_used_ for the space used in each pool"`
 	}) (*struct{ Body domain.MetricsHistory }, error) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
@@ -578,6 +579,11 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		hist, err := s.Metrics.Query(ctx, in.Range)
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		for name := range hist.Series {
+			if !strings.HasPrefix(name, in.Prefix) {
+				delete(hist.Series, name)
+			}
 		}
 		return &struct{ Body domain.MetricsHistory }{Body: hist}, nil
 	})

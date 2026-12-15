@@ -432,11 +432,20 @@ func TestHistoricalPoolUtilizationAndLongQueryRanges(t *testing.T) {
 			t.Fatalf("series %s = %+v, want 1 point at 40.0", key, pts)
 		}
 	}
+	// The bytes as well, so a pool that grows does not look like it emptied.
+	for key, want := range map[string]float64{"pool_used_bytes:zfs:tank": 400, "pool_used_bytes:btrfs:media-pool": 1200} {
+		pts := rawSeries[key]
+		if len(pts) != 1 || pts[0].Mean != want {
+			t.Fatalf("series %s = %+v, want 1 point at %v", key, pts, want)
+		}
+	}
 
 	// RenderPrometheus must not emit invalid metric names with dashes for pool_used_pct:*
 	prom := col.RenderPrometheus(ctx)
-	if strings.Contains(prom, "diskyard_pool_used_pct:btrfs:media-pool") {
-		t.Fatalf("Prometheus output leaked invalid unlabelled metric name:\n%s", prom)
+	for _, leaked := range []string{"diskyard_pool_used_pct:btrfs:media-pool", "diskyard_pool_used_bytes:"} {
+		if strings.Contains(prom, leaked) {
+			t.Fatalf("Prometheus output leaked invalid unlabelled metric name %q:\n%s", leaked, prom)
+		}
 	}
 	if !strings.Contains(prom, `diskyard_pool_used_pct{kind="btrfs",pool="media-pool"} 40.00`) {
 		t.Fatalf("Prometheus output missing labelled pool_used_pct:\n%s", prom)

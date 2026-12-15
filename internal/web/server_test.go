@@ -172,6 +172,11 @@ func TestEndToEndAllPhases(t *testing.T) {
 	if r := doJSON(h, "GET", "/api/v1/metrics/history?range=1h", nil, cookie, ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "cpu_pct") {
 		t.Fatalf("metrics history: %d %s", r.Code, r.Body.String())
 	}
+	// The Overview's space charts ask for the pools' series only.
+	if r := doJSON(h, "GET", "/api/v1/metrics/history?range=24h&prefix=pool_used_", nil, cookie, ""); r.Code != http.StatusOK ||
+		strings.Contains(r.Body.String(), "cpu_pct") || !strings.Contains(r.Body.String(), "pool_used_bytes:zfs:tank") {
+		t.Fatalf("metrics history for pools: %d %s", r.Code, r.Body.String())
+	}
 	if r := doJSON(h, "GET", "/metrics", nil, cookie, ""); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "diskyard_pool_healthy") {
 		t.Fatalf("prometheus metrics: %d %s", r.Code, r.Body.String())
 	}

@@ -195,6 +195,9 @@ func (c *Collector) samplePoolsIfDue(ctx context.Context, now time.Time) {
 		}
 		pct := clampPct(100.0 * float64(p.UsedBytes) / float64(p.SizeBytes))
 		c.writePoint(ctx, now, fmt.Sprintf("pool_used_pct:%s:%s", p.Kind, p.Name), pct)
+		// The bytes too: a pool that gets a bigger or another disk changes its
+		// percent without a file being written, and the Overview charts bytes.
+		c.writePoint(ctx, now, fmt.Sprintf("pool_used_bytes:%s:%s", p.Kind, p.Name), float64(p.UsedBytes))
 		totalSize += p.SizeBytes
 		totalUsed += p.UsedBytes
 	}

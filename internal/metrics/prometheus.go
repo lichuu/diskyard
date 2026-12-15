@@ -131,9 +131,10 @@ func (c *Collector) RenderPrometheus(ctx context.Context) string {
 	}
 	w.family("diskyard_build_info", "Always 1; the version label is the running diskyard.", one("1", "version", version))
 
+	// Per-pool samples are labelled families further down, from the storage report.
 	keys := make([]string, 0, len(snap))
 	for k := range snap {
-		if !strings.HasPrefix(k, "pool_used_pct:") {
+		if !strings.HasPrefix(k, "pool_used_pct:") && !strings.HasPrefix(k, "pool_used_bytes:") {
 			keys = append(keys, k)
 		}
 	}
