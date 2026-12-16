@@ -30,7 +30,7 @@ import (
 // A failed or canceled restore removes the fresh folder, and so leaves no
 // half-restored copy behind.
 
-func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, snapshotID, dir string) (domain.BackupFilesResponse, error) {
+func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, engineName, snapshotID, dir string) (domain.BackupFilesResponse, error) {
 	res := domain.BackupFilesResponse{Path: dir, Files: []domain.SnapshotFile{}}
 	if err := domain.ValidateBackupSnapshotID(snapshotID); err != nil {
 		return res, err
@@ -38,7 +38,11 @@ func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds doma
 	if err := domain.ValidateBackupPath(dir); err != nil {
 		return res, err
 	}
-	r, err := backupEngineFor().Open(repo, creds)
+	engine, err := readEngine(engineName)
+	if err != nil {
+		return res, err
+	}
+	r, err := engine.Open(repo, creds)
 	if err != nil {
 		return res, err
 	}
@@ -113,7 +117,10 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if err != nil {
 		return "", err
 	}
-	engine := backupEngineFor()
+	engine, err := readEngine(req.Engine)
+	if err != nil {
+		return "", err
+	}
 	r, err := engine.Open(req.Repo, creds)
 	if err != nil {
 		return "", err

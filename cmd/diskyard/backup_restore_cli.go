@@ -23,6 +23,18 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 	if op != nil {
 		opts.local = newLocalTransport(*op)
 	}
+	// --engine reads the repository with restic (the default) or Rustic.
+	var engine string
+	engineQuery := func(sep string) string {
+		if engine == "" {
+			return ""
+		}
+		return sep + "engine=" + url.QueryEscape(engine)
+	}
+	engineFlag := func(c *cobra.Command) *cobra.Command {
+		c.Flags().StringVar(&engine, "engine", "", "Program that reads the backup: restic (default) or rustic, which only reads")
+		return c
+	}
 	jobID := func(cmd *cobra.Command, target string) (string, error) {
 		jobs, _, err := listJobs(cmd, opts)
 		if err != nil {
@@ -31,7 +43,7 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 		return resolveBackupJobID(jobs, target)
 	}
 
-	backup.AddCommand(&cobra.Command{
+	backup.AddCommand(engineFlag(&cobra.Command{
 		Use:   "snapshots <job-id-or-name>",
 		Short: "List the snapshots in a restic backup job's repository, newest first",
 		Args:  cobra.ExactArgs(1),
@@ -43,7 +55,7 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 			var resp struct {
 				Snapshots []domain.BackupSnapshot `json:"snapshots"`
 			}
-			if err := opts.call(cmd, http.MethodGet, "/api/v1/jobs/"+esc(id)+"/backups", nil, &resp); err != nil {
+			if err := opts.call(cmd, http.MethodGet, "/api/v1/jobs/"+esc(id)+"/backups"+engineQuery("?"), nil, &resp); err != nil {
 				return err
 			}
 			if opts.wantJSON(cmd) {
@@ -56,9 +68,9 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 			}
 			return tw.Flush()
 		},
-	})
+	}))
 
-	backup.AddCommand(&cobra.Command{
+	backup.AddCommand(engineFlag(&cobra.Command{
 		Use:   "ls <job-id-or-name> <snapshot> [path]",
 		Short: "List one folder inside a backup snapshot (default /)",
 		Args:  cobra.RangeArgs(2, 3),
@@ -72,7 +84,7 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 				dir = args[2]
 			}
 			var resp domain.BackupFilesResponse
-			if err := opts.call(cmd, http.MethodGet, "/api/v1/jobs/"+esc(id)+"/backups/"+esc(args[1])+"/files?path="+url.QueryEscape(dir), nil, &resp); err != nil {
+			if err := opts.call(cmd, http.MethodGet, "/api/v1/jobs/"+esc(id)+"/backups/"+esc(args[1])+"/files?path="+url.QueryEscape(dir)+engineQuery("&"), nil, &resp); err != nil {
 				return err
 			}
 			if opts.wantJSON(cmd) {
@@ -91,7 +103,7 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 			}
 			return tw.Flush()
 		},
-	})
+	}))
 
 	var to string
 	var inPlace, yes, wait bool
@@ -107,7 +119,7 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 			if err != nil {
 				return err
 			}
-			body := domain.BackupRestoreOptions{TargetDir: to, InPlace: inPlace, ConfirmOverwrite: yes}
+			body := domain.BackupRestoreOptions{TargetDir: to, InPlace: inPlace, ConfirmOverwrite: yes, Engine: engine}
 			if len(args) == 3 {
 				body.Path = args[2]
 			}
@@ -145,7 +157,7 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 	restore.Flags().BoolVar(&inPlace, "in-place", false, "Write over the original file or folder")
 	restore.Flags().BoolVar(&yes, "yes-overwrite", false, "Confirm --in-place: current files at the original location are replaced")
 	restore.Flags().BoolVar(&wait, "wait", true, "Wait for the restore to finish")
-	backup.AddCommand(restore)
+	backup.AddCommand(engineFlag(restore))
 }
 
 // waitForJobRun polls a job's run history until the run is over.

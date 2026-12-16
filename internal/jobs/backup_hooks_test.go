@@ -36,7 +36,7 @@ func hookedBackup(t *testing.T, eng *jobs.Engine, st *store.Store, host *driver.
 
 func lastSnapshotPaths(t *testing.T, host driver.Host) []string {
 	t.Helper()
-	snaps, err := host.ListBackupSnapshots(context.Background(), "vault", domain.RepoCredentials{})
+	snaps, err := host.ListBackupSnapshots(context.Background(), "vault", domain.RepoCredentials{}, "")
 	if err != nil || len(snaps) == 0 {
 		t.Fatalf("no snapshots: %v", err)
 	}

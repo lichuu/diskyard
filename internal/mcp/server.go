@@ -774,7 +774,7 @@ func (s *Server) baseTools() []toolDef {
 				if b, err := s.Store.GetSecret(ctx, "restic:"+p.Repo); err == nil {
 					pw = string(b)
 				}
-				return s.Host.ListBackupSnapshots(ctx, p.Repo, jobs.RepoCredentials(ctx, s.Store, "restic", p.Repo, pw))
+				return s.Host.ListBackupSnapshots(ctx, p.Repo, jobs.RepoCredentials(ctx, s.Store, "restic", p.Repo, pw), "")
 			},
 		},
 		{

@@ -355,7 +355,7 @@ func TestBackupToolOutputIsCapped(t *testing.T) {
 		"restic": "/usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' ' '\necho '[]'\n",
 		"borg":   "/usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' ' '\necho '{\"archives\":[]}'\n",
 	})
-	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}); err == nil || !strings.Contains(err.Error(), "output exceeded") {
+	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {
 		t.Fatalf("snapshot list: want the output limit, got %v", err)
 	}
 	if _, err := NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/borg", domain.RepoCredentials{Password: "pw"}, ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {

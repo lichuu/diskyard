@@ -69,6 +69,8 @@ type BackupRestoreOptions struct {
 	// ConfirmOverwrite must be set with InPlace: without it an in-place
 	// restore is refused.
 	ConfirmOverwrite bool `json:"confirmOverwrite,omitempty" doc:"Required with inPlace: confirms that current files at the original location will be overwritten"`
+	// Engine is the program that reads the repository.
+	Engine string `json:"engine,omitempty" enum:"restic,rustic" doc:"Program that reads the backup: restic (the default) or rustic, which only reads"`
 }
 
 // ErrOverwriteNotConfirmed refuses an in-place restore nobody confirmed.
@@ -80,7 +82,7 @@ var ErrOverwriteNotConfirmed = errors.New("restoring over the original overwrite
 // in-place restore that was not confirmed, and anything it cannot express
 // safely.
 func ResolveBackupRestore(repo, snapshotID string, snapPaths []string, opt BackupRestoreOptions) (BackupRestoreRequest, error) {
-	req := BackupRestoreRequest{Repo: repo, SnapshotID: snapshotID, Path: strings.TrimSpace(opt.Path), TargetDir: strings.TrimSpace(opt.TargetDir), InPlace: opt.InPlace}
+	req := BackupRestoreRequest{Repo: repo, SnapshotID: snapshotID, Path: strings.TrimSpace(opt.Path), TargetDir: strings.TrimSpace(opt.TargetDir), InPlace: opt.InPlace, Engine: opt.Engine}
 	if err := ValidateBackupSnapshotID(snapshotID); err != nil {
 		return req, err
 	}
@@ -129,6 +131,9 @@ func (r BackupRestoreRequest) Validate() error {
 		return errors.New("repository is required")
 	}
 	if err := ValidateBackupSnapshotID(r.SnapshotID); err != nil {
+		return err
+	}
+	if err := ValidateBackupEngine(r.Engine); err != nil {
 		return err
 	}
 	if r.Path != "" {

@@ -142,7 +142,7 @@ func TestResticGetsOnlySessionEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "from-the-server-env")
-	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "s3:http://minio:9000/b", domain.RepoCredentials{Password: "pw", Env: map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "stored"}}); err != nil {
+	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "s3:http://minio:9000/b", domain.RepoCredentials{Password: "pw", Env: map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "stored"}}, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(out)

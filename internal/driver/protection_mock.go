@@ -296,8 +296,11 @@ func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupReq
 	return fmt.Sprintf("Saved restic snapshot %s (tag %s)", id, tag), nil
 }
 
-func (m *MockHost) ListBackupSnapshots(_ context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
+func (m *MockHost) ListBackupSnapshots(_ context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {
 	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateBackupEngine(engine); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()

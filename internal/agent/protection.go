@@ -54,8 +54,9 @@ type nameOnlyReq struct {
 	Name string `json:"name"`
 }
 type resticRepoReq struct {
-	Repo  string                 `json:"repo"`
-	Creds domain.RepoCredentials `json:"creds"`
+	Repo   string                 `json:"repo"`
+	Creds  domain.RepoCredentials `json:"creds"`
+	Engine string                 `json:"engine,omitempty"`
 }
 type resticRestoreReq struct {
 	Req   domain.BackupRestoreRequest `json:"req"`
@@ -222,7 +223,7 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
-	res, err := s.Host.ListBackupSnapshots(r.Context(), req.Repo, req.Creds)
+	res, err := s.Host.ListBackupSnapshots(r.Context(), req.Repo, req.Creds, req.Engine)
 	writeRPCResp(w, res, err)
 }
 
@@ -395,9 +396,9 @@ func (c *Client) RunResticBackup(ctx context.Context, req domain.ResticBackupReq
 	return out.Summary, nil
 }
 
-func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
+func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {
 	var out []domain.BackupSnapshot
-	return out, c.call(ctx, "/rpc/backup/snapshots", resticRepoReq{Repo: repo, Creds: creds}, &out)
+	return out, c.call(ctx, "/rpc/backup/snapshots", resticRepoReq{Repo: repo, Creds: creds, Engine: engine}, &out)
 }
 
 func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
