@@ -339,7 +339,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .sidebar { flex-direction: row; align-items: center; gap: 2px; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 10px 6px; }
   .nav-btn { flex: 1 0 auto; justify-content: center; padding: 9px 6px; }
   .sidebar .bell { flex: 0 0 auto; }
-  .brand, .server, .sidebar-foot, .topbar, .nav-btn svg { display: none; }
+  .brand, .server, .sidebar-foot, .topbar, .nav-btn svg, .nav-docs { display: none; }
   .menu-btn svg { display: block; }
   .main { padding: 18px 14px; }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }

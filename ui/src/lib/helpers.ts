@@ -642,11 +642,13 @@ export function sortReplacementCandidates<T extends PoolMemberLike>(
   });
 }
 
+// An item marked searchOnly (a docs page) is listed only once something is
+// typed, so the empty palette stays the short list of places and actions.
 export function filterPaletteItems<
-  T extends { label: string; description?: string; keywords?: readonly string[] },
+  T extends { label: string; description?: string; keywords?: readonly string[]; searchOnly?: boolean },
 >(items: readonly T[], query: string): T[] {
   const q = query.trim().toLowerCase();
-  if (!q) return [...items];
+  if (!q) return items.filter((item) => !item.searchOnly);
   return items.filter((item) => {
     const haystack = [item.label, item.description ?? '', ...(item.keywords ?? [])]
       .join(' ')
