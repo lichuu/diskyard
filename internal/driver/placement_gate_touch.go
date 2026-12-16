@@ -15,11 +15,13 @@ package driver
 // counter of its own, which is the case for mergerfs, and mergerfs reports
 // the ctime of a branch directory. The window changes nothing in the
 // directories the clients had looked at, so their ctime and the client's
-// cache stay as they were, and the client could go on reporting the folder
-// empty indefinitely (seen for minutes on kernel 6.12 with mergerfs 2.40.2,
-// most likely when nfsd answered from the kernel's FUSE attribute cache with
-// the real directory's attributes while the lookup or listing already went
-// to the empty directory).
+// cache stay as they were, and the client could go on reporting a file
+// missing indefinitely (measured on kernel 6.12 with mergerfs 2.40.2, ext4
+// and Btrfs: still missing after 4 minutes). Opening a file is enough: the
+// client asks for the name only, not for the directory's attributes, and
+// keeps "no such file" under the attributes of the real directory it already
+// has. A client that lists the folder meanwhile fetches the empty one's
+// attributes, and so notices the change by itself later.
 //
 // So the ctime of the directories is moved forward: fchown(fd, -1, -1) on a
 // directory changes the ctime and nothing else (chown_common in fs/open.c

@@ -332,23 +332,25 @@ func gtDelegationGone(t *testing.T, name string) {
 // delegation on stays open in the mount it was taken through, the view or
 // the pool; removed on the branch it would stay open there, unlinked, with
 // no path left to recall the delegation by, and keep every window shut. So
-// the delegations on its files are recalled first, through the view and
-// every pool over the disks (the closing run's own recall), and the files
-// removed through the view (which recalls any on the view's file once
-// more). Then it waits until mergerfs holds nothing open under the
-// branches.
+// the delegations on the files of both branches are recalled first, through
+// the view and every pool over the disks (the closing run's own recall),
+// and the files removed through the view (which recalls any on the view's
+// file once more). Then it waits until mergerfs holds nothing open under
+// the branches.
 func gtEmptyBranch(t *testing.T, e gateRealEnv, branch string) {
 	t.Helper()
 	var files []placementBranchFile
-	_ = filepath.WalkDir(branch, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			rel, _ := filepath.Rel(branch, p)
-			files = append(files, placementBranchFile{branch, rel})
-		}
-		return nil
-	})
+	for _, b := range e.branches { // the wait below is for both
+		_ = filepath.WalkDir(b, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				rel, _ := filepath.Rel(b, p)
+				files = append(files, placementBranchFile{b, rel})
+			}
+			return nil
+		})
+	}
 	if e.gate.recallIdle(context.Background(), e.target, files) {
-		t.Logf("recalled delegations on files of %s before removing them", branch)
+		t.Logf("recalled delegations before emptying %s", branch)
 	}
 	gtSh(t, "cd "+branch+" && find . -mindepth 1 ! -type d -print0 | (cd "+gtClient+" && xargs -0r rm -f --) && find "+branch+" -mindepth 1 -depth -type d -delete")
 	start := time.Now()
@@ -395,11 +397,14 @@ func gtWindowAtOnce(t *testing.T, g *placementGate, target PlacementGateTarget, 
 // window closes it. Its mount nfs shows the folder that local shows on this
 // machine (the view, or the folder in a pool); top is a file in it. A file
 // sub/x.txt is made in a subfolder. Each round, the client lists the folder
-// and sub and looks both files up just before the window is asked for,
-// and goes on doing so while it closes and for 2 s after it is held, when
-// nfsd may answer with a directory's cached attributes while the lookup
-// already reaches the empty folder. After the release, with nothing in the
-// folder changed, the client must show both files again, listed and
+// and reads both files just before the window is asked for. In the first
+// rounds it looks once more as soon as the window is held, in a different
+// way each, and the window is released at once: a file opened then is
+// missing, and the client may keep that under the attributes it has of the
+// real folder, or that nfsd still has cached. In the last two it goes on
+// looking while the window closes and for 2 s after it is held. After the
+// release, with nothing in the folder changed, the client must show both
+// files again, listed and
 // readable, within 90 s; how long each took is logged. A round that fails
 // changes the change time of every directory of the folder on the branches
 // before the next, so rounds stay apart. It uses nothing but acquire and
@@ -409,6 +414,11 @@ func gtCachedWhileClosed(t *testing.T, e gateRealEnv, nfs, local, top string) {
 	if err := os.MkdirAll(filepath.Join(local, "sub"), 0o777); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(local, top)); err != nil { // run on its own
+		if err := os.WriteFile(filepath.Join(local, top), []byte(top+"\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(local, "sub", "x.txt"), []byte("x\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -417,16 +427,27 @@ func gtCachedWhileClosed(t *testing.T, e gateRealEnv, nfs, local, top string) {
 		{top, nfs, top},
 		{"sub/x.txt", filepath.Join(nfs, "sub"), "x.txt"},
 	}
-	look := "ls -A " + nfs + " " + nfs + "/sub; stat " + nfs + "/" + top + " " + nfs + "/sub/x.txt"
+	list := "ls -A " + nfs + " " + nfs + "/sub; "
+	open := "cat " + nfs + "/" + top + " " + nfs + "/sub/x.txt; "
+	here := "stat " + local + " " + local + "/sub; "
+	// What the client does in the first six rounds once the window is held.
+	// Opening a file asks the server nothing about the folder; listing it
+	// fetches its attributes too.
+	quickLooks := []string{open, open + list, list + open, here + open, here + open + list, here + list + open}
 	shows := func(dir, file string) bool {
-		ok, out := gtTry("ls -A " + dir)
-		if !ok || !slices.Contains(strings.Fields(out), file) {
+		// Opened first: a listing would make the client look afresh.
+		if ok, _ := gtTry("cat " + filepath.Join(dir, file) + " >/dev/null"); !ok {
 			return false
 		}
-		ok, _ = gtTry("cat " + filepath.Join(dir, file) + " >/dev/null")
-		return ok
+		ok, out := gtTry("ls -A " + dir)
+		return ok && slices.Contains(strings.Fields(out), file)
 	}
-	for round := 1; round <= 5; round++ {
+	for round := 1; round <= len(quickLooks)+2; round++ {
+		quick := round <= len(quickLooks)
+		look := open + list
+		if quick {
+			look = quickLooks[round-1]
+		}
 		for _, f := range files {
 			start := time.Now()
 			for !shows(f.dir, f.file) {
@@ -436,7 +457,6 @@ func gtCachedWhileClosed(t *testing.T, e gateRealEnv, nfs, local, top string) {
 				time.Sleep(time.Second)
 			}
 		}
-		gtTry(look)
 		stop, done := make(chan struct{}), make(chan int)
 		go func() {
 			n := 0
@@ -447,12 +467,21 @@ func gtCachedWhileClosed(t *testing.T, e gateRealEnv, nfs, local, top string) {
 					return
 				default:
 				}
+				if quick {
+					time.Sleep(10 * time.Millisecond)
+					continue
+				}
 				gtTry(look)
 				n++
 			}
 		}()
 		held, err := e.gate.acquire(context.Background(), e.target, e.approval(true))
-		if err == nil {
+		switch {
+		case err != nil:
+		case quick:
+			_, out := gtTry(look)
+			t.Logf("round %d, with the window held: %s\n%s", round, look, out)
+		default:
 			time.Sleep(2 * time.Second)
 		}
 		close(stop)
@@ -478,7 +507,7 @@ func gtCachedWhileClosed(t *testing.T, e gateRealEnv, nfs, local, top string) {
 			}
 			took = append(took, fmt.Sprintf("%s after %s", f.name, time.Since(released).Round(100*time.Millisecond)))
 		}
-		t.Logf("round %d: the client looked %d times while the window closed and was held; back: %s", round, looks, orNone(strings.Join(took, ", "), "none"))
+		t.Logf("round %d: the client looked %d times while the window closed; back: %s", round, looks, orNone(strings.Join(took, ", "), "none"))
 		if failed {
 			// The folder is the branch directories, in the view and in
 			// the pool alike.
