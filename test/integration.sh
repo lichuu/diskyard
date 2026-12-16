@@ -3,6 +3,9 @@
 # Tests TRUE 2-process privilege separation (root diskyardd <-> _diskyard diskyard-web
 # over /run/diskyard/agent.sock with SO_PEERCRED) against REAL Samba, restic, and rclone.
 set -euo pipefail
+# With pipefail, never end a pipe in grep -q: it leaves at the first match, and
+# the command before it then fails for having nowhere to write.
+# And set -e ignores a failing "! command": use if.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ ! -x "$ROOT/bin/diskyard" || ! -x "$ROOT/bin/diskyardd" ]]; then
@@ -56,7 +59,7 @@ curl -sf -c /tmp/c.txt -H 'Content-Type: application/json' \
 # 6. Create real Samba user (useradd + smbpasswd -a) & verify pdbedit -L
 curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"name":"alice","password":"alice-share-pw"}' http://127.0.0.1:8480/api/v1/users >/dev/null
-pdbedit -L | grep -q "^alice:"
+pdbedit -L | grep "^alice:" >/dev/null
 echo "✓ Real Samba user creation verified"
 
 # 7. Create real SMB share -> validated by real testparm -s & written to /etc/samba/diskyard.conf
@@ -134,7 +137,7 @@ echo "✓ Real end-to-end restic backup via API + per-job tag retention isolatio
 #      background (as runs of the job), byte-for-byte; in place only when confirmed.
 SNAP_ID=$(curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups" | jq -r '.snapshots[] | select(.paths | index("/srv/docs")) | .id' | head -n1)
 test -n "$SNAP_ID"
-curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups" | grep -vq restic-test-pw
+if curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups" | grep restic-test-pw; then echo "the repository password is in the list of backups" >&2; exit 1; fi
 curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/$J1/backups/$SNAP_ID/files?path=/srv/docs" \
   | jq -e '[.files[] | .name] == ["sub dir", "a.txt"] and (.files[0].isDir) and (.files[1].sizeBytes > 0)' >/dev/null
 curl -sf -b /tmp/c.txt -G "http://127.0.0.1:8480/api/v1/jobs/$J1/backups/$SNAP_ID/files" --data-urlencode "path=/srv/docs/sub dir" \
@@ -151,7 +154,7 @@ test "$(ls "$(dirname "$RESTORED")")" = a.txt
 RUN=$(restore '{"path":"/srv/docs/sub dir/odd [1]*.bin","targetDir":"/srv/backups"}')
 test "$(wait_run "$J1" "$RUN")" = ok
 cmp "/srv/docs/sub dir/odd [1]*.bin" /srv/backups/diskyard-restore-*/"odd [1]*.bin"
-curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/runs/$RUN/log" | jq -r .log | grep -q "Restoring /srv/docs/sub dir/odd"
+curl -sf -b /tmp/c.txt "http://127.0.0.1:8480/api/v1/jobs/runs/$RUN/log" | jq -r .log | grep "Restoring /srv/docs/sub dir/odd" >/dev/null
 curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -e --arg j "$J1" '.jobs[] | select(.id==$j) | .lastRun.kind == "backup.restic"' >/dev/null
 # Over the original: refused unless confirmed; then the backup's copy is back
 # and the damaged version is kept beside it.
@@ -176,7 +179,7 @@ job_summary() { curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/jobs | jq -r
 BEFORE=$(restic snapshots --json --tag "diskyard-job:$J2" | jq -r '.[].id')
 mkdir -p /tmp/aside && mv /srv/media/b.txt /tmp/aside/
 test "$(run_job "$J2")" = failed
-job_summary "$J2" | grep -q "is empty, but it held data"
+job_summary "$J2" | grep "is empty, but it held data" >/dev/null
 test "$(restic snapshots --json --tag "diskyard-job:$J2" | jq -r '.[].id')" = "$BEFORE"
 mv /tmp/aside/b.txt /srv/media/
 test "$(run_job "$J2")" = ok
@@ -212,8 +215,8 @@ SMBEOF
 curl -sf -b /tmp/c.txt http://127.0.0.1:8480/api/v1/shares/import/preview | jq -e '.importable[] | select(.share.name == "rolegacy")' >/dev/null
 curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"names":["rolegacy"]}' http://127.0.0.1:8480/api/v1/shares/import >/dev/null
-awk '/^\[rolegacy\]/{f=1} f && /^\[/ && !/^\[rolegacy\]/{f=0} f' /etc/samba/diskyard.conf | grep -q "read only = yes"
-! awk '/^\[rolegacy\]/{f=1} f && /^\[/ && !/^\[rolegacy\]/{f=0} f' /etc/samba/diskyard.conf | grep -q "read only = no"
+awk '/^\[rolegacy\]/{f=1} f && /^\[/ && !/^\[rolegacy\]/{f=0} f' /etc/samba/diskyard.conf | grep "read only = yes" >/dev/null
+if awk '/^\[rolegacy\]/{f=1} f && /^\[/ && !/^\[rolegacy\]/{f=0} f' /etc/samba/diskyard.conf | grep "read only = no"; then echo "a read-only share was imported as writable" >&2; exit 1; fi
 echo "✓ Real smb.conf read-only share import preservation verified (never escalated to writable)"
 
 # 11. Real rclone local remote config created via API + sync
@@ -242,7 +245,7 @@ grep -qx short-lived /srv/rclone-copy/gone.txt
 rm /srv/docs/gone.txt
 test "$(run_job "$copy")" = ok
 grep -qx short-lived /srv/rclone-copy/gone.txt
-job_summary "$copy" | grep -q "(copy)"
+job_summary "$copy" | grep "(copy)" >/dev/null
 echo "✓ Copy mode ran rclone copy and kept a file deleted from the share at the destination"
 
 # 11c. A sync mirror of an empty share is refused before rclone runs, so the
@@ -254,7 +257,7 @@ test "$(run_job "$sync")" = ok
 cmp /srv/media/b.txt /srv/rclone-media/b.txt
 mv /srv/media/b.txt /tmp/aside/
 test "$(run_job "$sync")" = failed
-job_summary "$sync" | grep -q "is empty"
+job_summary "$sync" | grep "is empty" >/dev/null
 cmp /tmp/aside/b.txt /srv/rclone-media/b.txt
 mv /tmp/aside/b.txt /srv/media/
 echo "✓ A sync mirror of an emptied share was refused and the destination kept its files"
@@ -262,7 +265,7 @@ echo "✓ A sync mirror of an emptied share was refused and the destination kept
 # 12. Scoped API key -> real Prometheus /metrics + HTTP MCP (44 tools!)
 KEY=$(curl -sf -b /tmp/c.txt -H 'Content-Type: application/json' \
   -d '{"name":"ci-admin","scopes":["admin"]}' http://127.0.0.1:8480/api/v1/keys | jq -r .token)
-curl -sf -H "Authorization: Bearer $KEY" http://127.0.0.1:8480/metrics | grep -q "diskyard_shares_total 2"
+curl -sf -H "Authorization: Bearer $KEY" http://127.0.0.1:8480/metrics | grep "diskyard_shares_total 2" >/dev/null
 curl -sf -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:8480/api/v1/mcp | jq -e '.result.tools | length >= 40' >/dev/null
 echo "✓ Real Prometheus /metrics and 44-tool HTTP MCP verified"
@@ -284,7 +287,7 @@ if ! grep -q "valid users = alice" /etc/samba/diskyard.conf || grep -q '^\[ghost
   cat /etc/samba/diskyard.conf /tmp/web.log >&2
   exit 1
 fi
-awk '/^\[docs\]/{f=1} f && /^\[/ && !/^\[docs\]/{f=0} f' /etc/samba/diskyard.conf | grep -q "guest ok = no"
+awk '/^\[docs\]/{f=1} f && /^\[/ && !/^\[docs\]/{f=0} f' /etc/samba/diskyard.conf | grep "guest ok = no" >/dev/null
 cmp /etc/samba/smb.conf /tmp/smb.conf.before
 grep -q "in line with the database" /tmp/web.log
 echo "✓ Startup reconciliation: tampered Samba include restored from the database, smb.conf untouched"
