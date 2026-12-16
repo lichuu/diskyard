@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 for (const width of [390, 1366]) {
   test(`placement preview stays read-only at ${width}px`, async ({ page }) => {

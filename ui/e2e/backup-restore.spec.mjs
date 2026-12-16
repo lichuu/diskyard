@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // Restoring from a backup job in the demo: pick a snapshot, browse into it,
 // restore one file beside the original in the background, and see that

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // Operating saved folder rules from the Folders tab: move, pause, resume,
 // drain and detach. The rows here are mocked — the demo machine's own state

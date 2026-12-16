@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // A Btrfs pool's details show its unallocated space and metadata use. When
 // metadata is nearly full with nothing left to allocate, the pool's row

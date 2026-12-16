@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // Activity picks its time range with the same segmented control as Space,
 // and all seven ranges fit on a phone.

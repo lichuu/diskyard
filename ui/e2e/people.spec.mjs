@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // System > Accounts > People: single sign-on users and local password accounts
 // in one list. The dev server has no single sign-on users, so the session and

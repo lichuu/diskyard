@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // A disk's open row shows its temperature, its error counts and a day of
 // temperature readings; an alert about a disk opens that disk.

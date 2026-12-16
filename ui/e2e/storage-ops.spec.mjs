@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // A scrub started from the Storage page runs on the server: the dialog
 // follows it, the page lists it with its progress, and it can be stopped.

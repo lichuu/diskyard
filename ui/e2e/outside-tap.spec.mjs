@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // Safari on iPhone sends no click for a tap on plain page. This swallows those
 // clicks before the app sees them, so what closes here closes there.

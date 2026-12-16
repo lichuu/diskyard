@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // The Protection page with the demo's jobs: cards grouped by what they
 // protect against, one main button each, the rest in More; the new-job flow

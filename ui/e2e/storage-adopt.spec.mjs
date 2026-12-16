@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // A disk that already holds files (the demo's sdh, Btrfs "disk3") is never
 // offered as blank: its row first offers to look at the files read-only,

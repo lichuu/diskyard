@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // Activating a saved folder rule from the Folders tab: the dialog plans the
 // saved rule itself (the UI never sends a rule body), always takes the typed

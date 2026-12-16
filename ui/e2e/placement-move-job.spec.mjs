@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // A scheduled move of a folder's finished files, from the new-job flow:
 // asked for under Maintenance, the folder picked from the saved

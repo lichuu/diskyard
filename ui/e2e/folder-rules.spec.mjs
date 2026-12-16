@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // Saved folder placement rules are drafts: saving, editing, previewing, and
 // deleting them must never look like storage changed. Rules created here are

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // Alert limits: an admin changes one, it is still there after a reload, and
 // one turned off reads Off.

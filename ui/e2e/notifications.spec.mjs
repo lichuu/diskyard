@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // The bell: the Overview's findings and the server's alerts in one list, and
 // dismissals kept on the server for the signed-in user. Alerts are faked per

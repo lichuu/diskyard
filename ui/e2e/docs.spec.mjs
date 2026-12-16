@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // The documentation is built into the console: docs/*.md rendered at build
 // time, loaded on first open, with nothing fetched from anywhere else.

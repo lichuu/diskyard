@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // The Disks & Pools and Remote mounts tabs: one row per pool, disk and
 // remote mount, details when a row is opened, what can be done in its "…"

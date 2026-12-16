@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './test.mjs';
 
 // A restic job's newer settings and a run report go out in one PUT, and a
 // share marked as needing no backup leaves the "not backed up" notice.
