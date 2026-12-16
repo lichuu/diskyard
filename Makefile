@@ -64,6 +64,11 @@ vuln: .dev/gocache
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
 	cd ui && npm audit --audit-level=moderate
 
+# Retakes the README's pictures from the demo server.
+.PHONY: screenshots
+screenshots: ui build
+	cd ui && node e2e/screenshots.mjs
+
 .PHONY: browser
 browser: build
 	cd ui && npm run test:browser
