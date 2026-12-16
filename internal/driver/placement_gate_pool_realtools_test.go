@@ -128,9 +128,33 @@ func TestRealPlacementGatePool(t *testing.T) {
 		if !strings.Contains(gtSh(t, "testparm -s 2>/dev/null"), "["+gtPoolShare+"]") || !strings.Contains(gtSh(t, "exportfs -s"), gtPool) {
 			t.Error("the pool's share or export is gone")
 		}
-		for name, p := range pool {
-			if b, err := os.ReadFile(filepath.Join(p, rel, "seen.txt")); err != nil || string(b) != rel {
-				t.Errorf("%s does not show the folder again: %v", name, err)
+		// The pool itself shows the folder at once. Its network clients
+		// may not: one that looked up a file while the folder was closed
+		// caches that it is missing (the Linux NFS client for acdirmin, 30
+		// s by default, up to acdirmax), so they get up to 90 s, and how
+		// long each took is logged.
+		read := func(p string) error {
+			b, err := os.ReadFile(filepath.Join(p, rel, "seen.txt"))
+			if err == nil && string(b) != rel {
+				err = fmt.Errorf("it reads %q", b)
+			}
+			return err
+		}
+		if err := read(gtPool); err != nil {
+			t.Errorf("the pool does not show the folder again at once: %v", err)
+		}
+		for _, name := range []string{"SMB", "NFS"} {
+			start := time.Now()
+			err := read(pool[name])
+			for err != nil && time.Since(start) < 90*time.Second {
+				time.Sleep(time.Second)
+				err = read(pool[name])
+			}
+			switch took := time.Since(start).Round(time.Second); {
+			case err != nil:
+				t.Errorf("%s does not show the folder again after %s: %v", name, took, err)
+			case took > 0:
+				t.Logf("%s showed the folder again after %s", name, took)
 			}
 		}
 	}
@@ -182,9 +206,9 @@ func TestRealPlacementGatePool(t *testing.T) {
 	// the pool; the window recalls it through the pool before covering.
 	for _, how := range []string{"read", "wrote"} {
 		t.Run("an NFS client of the pool "+how+" a file and closed it: the window opens at the first attempt", func(t *testing.T) {
-			name := "pool-deleg-" + how + ".txt"
-			gtCloseOverNFS(t, how, filepath.Join(gtPool, rel, name), filepath.Join(gtPoolNFS, rel, name))
+			name := gtCloseOverNFS(t, how, filepath.Join(gtPool, rel), filepath.Join(gtPoolNFS, rel), "pool-deleg-"+how)
 			held := gtWindowAtOnce(t, e.gate, e.target, e.approval(true))
+			gtDelegationGone(t, name)
 			if err := held.release(); err != nil {
 				t.Fatal(err)
 			}
@@ -254,7 +278,7 @@ func TestRealPlacementGatePool(t *testing.T) {
 	})
 
 	t.Run("a real move with the pool kept out", func(t *testing.T) {
-		gtSh(t, "find "+e.branches[0]+" -mindepth 1 -delete")
+		gtEmptyBranch(t, e, e.branches[0])
 		data := make([]byte, 2<<20)
 		_, _ = rand.Read(data)
 		if err := os.WriteFile(filepath.Join(gtClient, "pool-move.bin"), data, 0o644); err != nil {

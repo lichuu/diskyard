@@ -33,9 +33,14 @@
 #
 # The gate and pool tests also have an NFS client read, or write, and close a
 # file just before the window, through the rule's export and through the
-# pool's, and log the NFSv4 states: the window recalls the delegation the
-# client may keep and opens at the first attempt. Those subtests were added
-# on 2026-12-16 and have not run yet.
+# pool's, trying new files for up to 90 s until nfsd has kept the client a
+# delegation, and fail if it never does: the window recalls the delegation
+# and opens at the first attempt, and the delegation is gone while it is
+# held. The scheduled-move test moves such a file at the first run (the run
+# recalls it before deciding what is idle). The pool test gives the pool's
+# network clients up to 90 s to show the folder again after a window, and
+# logs how long they took: an NFS client that looked up a file while the
+# folder was closed caches that it is missing.
 #
 # Last run (2026-12-14, kernel 6.12.118, mergerfs 2.40.2, Samba 4.22.11,
 # nfs-utils 2.8.3): all five gate subtests and all three scheduled-move
@@ -106,13 +111,23 @@ systemctl start smbd nfs-server
 echo "kernel $(uname -r); $(dpkg-query -W -f='mergerfs ${Version}, ' mergerfs)$(dpkg-query -W -f='samba ${Version}, ' samba)$(dpkg-query -W -f='nfs-kernel-server ${Version}' nfs-kernel-server); nfsd versions: $(cat /proc/fs/nfsd/versions)"
 
 # The pool test runs on its own, last, so that NFS state the gate tests leave
-# behind does not decide its outcome.
+# behind does not decide its outcome. Every group runs even when an earlier
+# one failed; the script then exits nonzero.
 export DYGATE_PRIMARY=/mnt/dygate1/imports DYGATE_SECONDARY=/mnt/dygate2/imports DYGATE_STATE=$STATE
+failed=()
+group() {
+	"$BIN" -test.run "$1" -test.v -test.timeout 25m || failed+=("$1")
+}
 if [ -n "${DYGATE_TESTS:-}" ]; then
-	"$BIN" -test.run "$DYGATE_TESTS" -test.v -test.timeout 25m
+	group "$DYGATE_TESTS"
 else
-	"$BIN" -test.run '^(TestRealPlacementGate|TestRealScheduledClosingMove)$' -test.v -test.timeout 25m
-	"$BIN" -test.run '^TestRealPlacementGatePool$' -test.v -test.timeout 25m
+	group '^(TestRealPlacementGate|TestRealScheduledClosingMove)$'
+	group '^TestRealPlacementGatePool$'
 fi
 echo "== audit log"
-cat "$STATE/placement-gate-audit.log" | cut -c1-240
+cut -c1-240 "$STATE/placement-gate-audit.log" || true
+if [ ${#failed[@]} -gt 0 ]; then
+	echo "== failed: ${failed[*]}" >&2
+	exit 1
+fi
+echo "== every group passed"

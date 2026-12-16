@@ -262,21 +262,117 @@ func gtNFSStates(t *testing.T, when string) bool {
 	return strings.Contains(out, "type: deleg")
 }
 
-// gtCloseOverNFS has an NFS client read ("read", the file written at local
-// first) or write ("wrote") the file at nfs and close it, which may leave it
-// a delegation on it.
-func gtCloseOverNFS(t *testing.T, how, local, nfs string) {
+// gtDelegated says whether nfsd names a delegation on a file called name.
+// A states line names the file by its last two components.
+func gtDelegated(name string) bool {
+	_, out := gtTry("cat /proc/fs/nfsd/clients/*/states 2>/dev/null")
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "type: deleg,") && (strings.Contains(l, `/`+name+`"`) || strings.Contains(l, `"`+name+`"`)) {
+			return true
+		}
+	}
+	return false
+}
+
+// gtCloseOverNFS has an NFS client read ("read", the file written in
+// localDir first) or write ("wrote") a file in nfsDir and close it, until
+// nfsd has kept the client a delegation on it, and returns that file's
+// name. Each try uses a new name (nfsd will not delegate a file it recalled
+// within the last minute or so), and a client whose callback channel is not
+// up yet, just after a mount or an export change, gets none, so it tries for
+// up to about 90 seconds. The writer opens the file read-write: some kernels
+// delegate writes only for such opens. A try that got no delegation is
+// removed again through localDir.
+func gtCloseOverNFS(t *testing.T, how, localDir, nfsDir, prefix string) string {
 	t.Helper()
-	if how == "read" {
-		if err := os.WriteFile(local, []byte("read\n"), 0o666); err != nil {
+	deadline := time.Now().Add(90 * time.Second)
+	for i := 1; ; i++ {
+		name := fmt.Sprintf("%s-%d.txt", prefix, i)
+		local, nfs := filepath.Join(localDir, name), filepath.Join(nfsDir, name)
+		if how == "read" {
+			if err := os.WriteFile(local, []byte("read\n"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			gtSh(t, "cat "+nfs+" >/dev/null")
+		} else {
+			gtSh(t, "echo wrote 1<> "+nfs)
+		}
+		for j := 0; j < 3 && !gtDelegated(name); j++ {
+			time.Sleep(time.Second)
+		}
+		if gtDelegated(name) {
+			gtNFSStates(t, fmt.Sprintf("after the client %s and closed %s (try %d)", how, name, i))
+			return name
+		}
+		t.Logf("try %d: nfsd kept no delegation on %s", i, name)
+		if err := os.Remove(local); err != nil {
 			t.Fatal(err)
 		}
-		gtSh(t, "cat "+nfs+" >/dev/null")
-	} else {
-		gtSh(t, "echo wrote > "+nfs)
+		if time.Now().After(deadline) {
+			gtNFSStates(t, "at the last try")
+			t.Fatalf("nfsd kept the client no delegation on a file it %s and closed in %d tries over 90 s, so the recall cannot be tested", how, i)
+		}
+		time.Sleep(10 * time.Second)
 	}
-	if !gtNFSStates(t, "after the client "+how+" and closed "+filepath.Base(nfs)) {
-		t.Log("nfsd did not keep a delegation this time; the window must open all the same")
+}
+
+// gtDelegationGone checks, with the window held, that the delegation on
+// name was recalled.
+func gtDelegationGone(t *testing.T, name string) {
+	t.Helper()
+	if gtDelegated(name) {
+		t.Errorf("the delegation on %s is still there with the window held", name)
+	} else {
+		t.Logf("the delegation on %s was recalled", name)
+	}
+}
+
+// gtEmptyBranch removes every file on branch. A file an NFS client holds a
+// delegation on stays open in the mount it was taken through, the view or
+// the pool; removed on the branch it would stay open there, unlinked, with
+// no path left to recall the delegation by, and keep every window shut. So
+// the delegations on its files are recalled first, through the view and
+// every pool over the disks (the closing run's own recall), and the files
+// removed through the view (which recalls any on the view's file once
+// more). Then it waits until mergerfs holds nothing open under the
+// branches.
+func gtEmptyBranch(t *testing.T, e gateRealEnv, branch string) {
+	t.Helper()
+	var files []placementBranchFile
+	_ = filepath.WalkDir(branch, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(branch, p)
+			files = append(files, placementBranchFile{branch, rel})
+		}
+		return nil
+	})
+	if e.gate.recallIdle(context.Background(), e.target, files) {
+		t.Logf("recalled delegations on files of %s before removing them", branch)
+	}
+	gtSh(t, "cd "+branch+" && find . -mindepth 1 ! -type d -print0 | (cd "+gtClient+" && xargs -0r rm -f --) && find "+branch+" -mindepth 1 -depth -type d -delete")
+	start := time.Now()
+	for {
+		r, err := NewAccessObserver().CheckExclusiveAccess(context.Background(), e.branches)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left []string
+		for _, it := range r.Processes.Items {
+			for _, b := range e.branches {
+				if (it.Kind == "process_open" || it.Kind == "process_deleted") && strings.HasPrefix(it.Path, b+"/") {
+					left = append(left, describeAccessItem(it))
+				}
+			}
+		}
+		if len(left) == 0 {
+			t.Logf("%s is empty and nothing under the branches is open (%s)", branch, time.Since(start).Round(time.Millisecond))
+			return
+		}
+		if time.Since(start) > 90*time.Second {
+			gtNFSStates(t, "with files still open")
+			t.Fatalf("files are still open under the branches 90 s after %s was emptied: %s", branch, strings.Join(left, "; "))
+		}
+		time.Sleep(time.Second)
 	}
 }
 
@@ -380,9 +476,9 @@ func TestRealPlacementGate(t *testing.T) {
 	// keeps the file open in the view; the window recalls it before closing.
 	for _, how := range []string{"read", "wrote"} {
 		t.Run("an NFS client "+how+" a file and closed it: the window opens at the first attempt", func(t *testing.T) {
-			name := "deleg-" + how + ".txt"
-			gtCloseOverNFS(t, how, filepath.Join(gtClient, name), filepath.Join(gtNFS, name))
+			name := gtCloseOverNFS(t, how, gtClient, gtNFS, "deleg-"+how)
 			held := gtWindowAtOnce(t, e.gate, e.target, e.approval(true))
+			gtDelegationGone(t, name)
 			if err := held.release(); err != nil {
 				t.Fatal(err)
 			}
@@ -430,10 +526,16 @@ func TestRealPlacementGate(t *testing.T) {
 			"NFS create":   "echo x > " + gtNFS + "/new-nfs",
 		}
 		for name, cmd := range attempts {
+			start := time.Now()
 			ok, out := gtTry(cmd)
-			for i := 0; mustWork && !ok && i < 6; i++ { // clients reconnect on their own
-				time.Sleep(5 * time.Second)
+			// Clients reconnect on their own, and an NFS client may have
+			// cached a lookup it made while the folder was closed.
+			for mustWork && !ok && time.Since(start) < 90*time.Second {
+				time.Sleep(time.Second)
 				ok, out = gtTry(cmd)
+			}
+			if mustWork && ok && time.Since(start) > time.Second {
+				t.Logf("%s worked again after %s", name, time.Since(start).Round(time.Second))
 			}
 			switch {
 			case mustWork && !ok:
