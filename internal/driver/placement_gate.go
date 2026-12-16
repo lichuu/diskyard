@@ -398,6 +398,12 @@ func (w placementWindow) Acquire(ctx context.Context) (func() error, error) {
 	return h.release, nil
 }
 
+// recallIdle asks NFSv4 clients for their delegations on files back before
+// the window is asked for (placement_gate_recall.go).
+func (w placementWindow) recallIdle(ctx context.Context, files []placementBranchFile) bool {
+	return w.gate.recallIdle(ctx, w.target, files)
+}
+
 // forget says no process here holds the window any more: a record still on
 // disk after this was left by a failed restore, and the next share change or
 // start puts it back.

@@ -73,7 +73,7 @@ type placementEntry struct {
 	size        int64
 	tier        string
 	dir         string // the branch directory the entry was found under
-	ino         uint64
+	dev, ino    uint64
 	mtime       int64 // unix nanoseconds
 	skip        string
 	conflict    bool
@@ -91,6 +91,7 @@ type placementCandidate struct {
 	tier  string
 	dir   string
 	size  int64
+	dev   uint64
 	ino   uint64
 	mtime int64
 }
@@ -146,7 +147,7 @@ func (s *placementScan) walk(ctx context.Context, fd int, rel string, branch *do
 				s.incomplete("unreadable", path)
 				continue
 			}
-			e := placementEntry{mode: st.Mode, size: int64(st.Size), tier: branch.Tier, dir: branch.Directory, ino: st.Ino, mtime: st.Mtime.Sec*1e9 + int64(st.Mtime.Nsec)}
+			e := placementEntry{mode: st.Mode, size: int64(st.Size), tier: branch.Tier, dir: branch.Directory, dev: unix.Mkdev(st.Dev_major, st.Dev_minor), ino: st.Ino, mtime: st.Mtime.Sec*1e9 + int64(st.Mtime.Nsec)}
 			typ := st.Mode & unix.S_IFMT
 			switch {
 			case st.Mask&unix.STATX_SUBVOL != 0 && root.Subvol != 0 && st.Subvol != root.Subvol:
@@ -322,7 +323,7 @@ func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe 
 		case dest != "" && e.tier != dest && e.mode&unix.S_IFMT == unix.S_IFREG:
 			v.EligibleFiles++
 			v.EligibleBytes += e.size
-			eligible = append(eligible, placementCandidate{rel: path, tier: e.tier, dir: e.dir, size: e.size, ino: e.ino, mtime: e.mtime})
+			eligible = append(eligible, placementCandidate{rel: path, tier: e.tier, dir: e.dir, size: e.size, dev: e.dev, ino: e.ino, mtime: e.mtime})
 			// A file cannot span branches. Simulate first-fit in stable path order.
 			idx := slices.IndexFunc(available, func(n int64) bool { return n >= e.size })
 			if idx < 0 {

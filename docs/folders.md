@@ -12,7 +12,7 @@ A rule is a mergerfs mount of the rule's folder over the folders of both tiers. 
 ## A rule's life
 
 1. **New folder rule** saves a draft: the rule's folder, the folders of fast storage and of slow storage, how much each keeps free, and what happens to finished files: **Keep files where they land**, **Move to slow storage when finished** or **Bring back to fast storage when there is room**. A draft changes nothing.
-2. **Preview** scans the folders' metadata and reports conflicts (the same path on both tiers), skipped files and the estimated space. It moves nothing.
+2. **Preview** scans the folders' metadata and reports conflicts (the same path on both tiers), skipped files and the estimated space. It moves nothing. A file an NFS client has closed can still show as open here, while the client keeps a hold on it; a move asks the client to let go first.
 3. **Activate** plans the mount from the saved rule and runs it when you type the confirmation phrase.
 
 An active rule offers:
@@ -30,7 +30,7 @@ Every action on a saved rule names the revision it was read at; a rule changed i
 
 A **Move finished files to slow storage** [job](jobs.md) moves files on a schedule:
 
-- With **Close this folder while files move**, a run closes the folder like **Move files** does. Your consent is recorded with your name.
+- With **Close this folder while files move**, a run closes the folder like **Move files** does, and only when it has a file to move. An NFS client's hold on a file it has closed does not count as use: the run asks the client to let go of it before deciding. Your consent is recorded with your name.
 - Without it, a run moves files only while nothing uses the folder. Otherwise it is skipped and changes nothing; the job's history says why.
 - A minimum age moves only files unchanged for that many hours, unless fast storage is under its keep-free amount: then the oldest files move first until it is back at its recovery target.
 

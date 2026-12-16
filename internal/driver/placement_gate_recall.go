@@ -42,6 +42,11 @@ package driver
 // under the rule's directories held open by a mergerfs process, at their
 // place in the view and in each kept pool. Failing to recall is never an
 // error in itself: the drain decides.
+//
+// A run that closes the folder recalls too, before it asks for the window
+// (recallIdle): it decides which files are idle before the folder closes,
+// and a delegated file would count as open there. Its candidates are the
+// files it would move now that only an open handle keeps back.
 
 import (
 	"context"
@@ -73,28 +78,35 @@ func recallPaths(rec placementGateRecord, seen *AccessReport) []placementRecallP
 		return nil
 	}
 	var out []placementRecallPath
+	for _, it := range seen.Processes.Items {
+		if it.Kind != "process_open" || !isMergerfsCommand(it.Command) {
+			continue
+		}
+		out = addRecallPlaces(out, rec, it.Path)
+	}
+	return out
+}
+
+// addRecallPlaces adds the places of a branch file of the rule (path) in the
+// view and in each kept pool to out, each once.
+func addRecallPlaces(out []placementRecallPath, rec placementGateRecord, path string) []placementRecallPath {
 	add := func(root, rel string) {
 		if p := (placementRecallPath{root, rel}); !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}
-	for _, it := range seen.Processes.Items {
-		if it.Kind != "process_open" || !isMergerfsCommand(it.Command) {
+	path = filepath.Clean(path)
+	for _, b := range rec.Branches {
+		b = filepath.Clean(b)
+		rel, ok := strings.CutPrefix(path, b+"/")
+		if !ok || rel == "" {
 			continue
 		}
-		path := filepath.Clean(it.Path)
-		for _, b := range rec.Branches {
-			b = filepath.Clean(b)
-			rel, ok := strings.CutPrefix(path, b+"/")
-			if !ok || rel == "" {
-				continue
-			}
-			add(rec.ClientPath, rel)
-			for _, p := range rec.Pools {
-				for i, d := range p.Dirs {
-					if filepath.Clean(d) == b && i < len(p.Shown) {
-						add(p.Shown[i], rel)
-					}
+		add(rec.ClientPath, rel)
+		for _, p := range rec.Pools {
+			for i, d := range p.Dirs {
+				if filepath.Clean(d) == b && i < len(p.Shown) {
+					add(p.Shown[i], rel)
 				}
 			}
 		}
@@ -114,15 +126,63 @@ func isMergerfsCommand(cmd string) bool {
 // was delegated meanwhile. It changes nothing and fails nothing: what is left
 // is the drain's to wait for.
 func (g *placementGate) recallDelegations(ctx context.Context, rec placementGateRecord, seen *AccessReport) {
-	paths := recallPaths(rec, seen)
+	g.recall(ctx, recallPaths(rec, seen))
+}
+
+// recallIdle is the recall a run that closes the folder asks for before it
+// decides which files are idle, before any window: files are branch files of
+// the rule (placementBranchFile) that only an open handle keeps from moving.
+// nfsd keeps a file open, through the view or a pool over the disks, for as
+// long as a client holds a delegation on it, so a file nobody uses would
+// look busy, and a run with nothing else to do would not close the folder.
+// It is the same recall as the window's, through the rule's view when it is
+// mounted and through every pool over the disks that shows the folder. It changes nothing and fails nothing; it says whether a
+// client was asked.
+func (g *placementGate) recallIdle(ctx context.Context, t PlacementGateTarget, files []placementBranchFile) bool {
+	cp, err := placementPath(t.Rule.Rule.ClientPath, "client path")
+	if err != nil || len(files) == 0 {
+		return false
+	}
+	branches, err := placementViewBranches(t.Rule.Rule)
+	if err != nil {
+		return false
+	}
+	rec := placementGateRecord{ClientPath: cp, FSName: placementFSNamePrefix + t.Rule.ID}
+	for _, b := range branches {
+		rec.Branches = append(rec.Branches, b.Dir)
+	}
+	if g.host.viewMounted(cp, rec.FSName) != nil {
+		rec.ClientPath = "" // not the rule's view: nothing is opened there
+	}
+	if pools, err := g.host.poolsOver(rec.Branches, cp, rec.FSName); err == nil {
+		rec.Pools = pools
+	}
+	return len(g.recall(ctx, recallPlacesOf(rec, files))) > 0
+}
+
+// recallPlacesOf is addRecallPlaces for every file, leaving out a place
+// under an empty root.
+func recallPlacesOf(rec placementGateRecord, files []placementBranchFile) []placementRecallPath {
+	var out []placementRecallPath
+	for _, f := range files {
+		out = addRecallPlaces(out, rec, filepath.Join(f.dir, f.rel))
+	}
+	return slices.DeleteFunc(out, func(p placementRecallPath) bool { return p.root == "" })
+}
+
+// recall asks for the delegations on the files at paths back, in up to two
+// rounds, waiting up to recallWait in each for them to come back. It reports
+// the files it asked about.
+func (g *placementGate) recall(ctx context.Context, paths []placementRecallPath) []fileKey {
 	if len(paths) == 0 {
-		return
+		return nil
 	}
 	asked := map[fileKey]bool{}
+	var all []fileKey
 	for round := 0; round < 2; round++ {
 		delegs, err := g.host.nfsDelegations()
 		if err != nil {
-			return
+			return all
 		}
 		want := map[fileKey]bool{}
 		for k := range delegs {
@@ -131,7 +191,7 @@ func (g *placementGate) recallDelegations(ctx context.Context, rec placementGate
 			}
 		}
 		if len(want) == 0 {
-			return
+			return all
 		}
 		var keys []fileKey
 		for _, p := range paths {
@@ -141,13 +201,14 @@ func (g *placementGate) recallDelegations(ctx context.Context, rec placementGate
 			}
 		}
 		if len(keys) == 0 {
-			return
+			return all
 		}
+		all = append(all, keys...)
 		deadline := g.now().Add(g.recallWait)
 		for g.now().Before(deadline) {
 			select {
 			case <-ctx.Done():
-				return
+				return all
 			case <-time.After(g.poll):
 			}
 			delegs, err = g.host.nfsDelegations()
@@ -156,6 +217,7 @@ func (g *placementGate) recallDelegations(ctx context.Context, rec placementGate
 			}
 		}
 	}
+	return all
 }
 
 // nfsDelegations reads the delegations every NFSv4 client holds, by the
