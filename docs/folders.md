@@ -61,6 +61,7 @@ Limits:
 - A pool built on one of the rule's folders itself, or on a folder inside one, cannot be kept out. Files do not move while it is mounted. Use a folder inside its disks.
 - A container or bind mount of the disks themselves, not of a pool, still keeps files from moving.
 - An NFS export of the pool stays published; only the folder in it is closed. If the server speaks NFSv3, the move needs the same approval as for the rule's own export.
+- An NFS client that looks for a file in the folder while it is closed may report the file missing for up to about a minute after the folder reopens: the client caches the folder's contents (Linux: `acdirmin`, 30 s by default, up to `acdirmax`, 60 s). The mount options `acdirmin` and `acdirmax`, or `actimeo`, shorten that. A client of the rule's own export can see the same if it looks while open files are being waited for; once the export is withdrawn it gets an error instead, which it does not cache.
 - Diskyard's backups, copies and SnapRAID runs wait while files move, and a move does not start while one of them runs. Tools outside Diskyard that read the pool or the disks meanwhile, such as a backup or `snapraid` from cron, see the folder empty.
 
 ## Preview from the command line
