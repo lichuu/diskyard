@@ -90,7 +90,8 @@ fi
 
 case "$PKG_FORMAT" in
   deb)
-    test "$CLI_VER" = "$PKG_VER" || fail "diskyard --version ($CLI_VER) does not match Debian package version ($PKG_VER)"
+    # packaging/version.sh --deb: the first hyphen becomes '~'.
+    test "${CLI_VER/-/\~}" = "$PKG_VER" || fail "diskyard --version ($CLI_VER) does not match Debian package version ($PKG_VER)"
     ;;
   arch)
     PKG_UPSTREAM_VER="${PKG_VER%-*}"

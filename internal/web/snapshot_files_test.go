@@ -37,7 +37,6 @@ func setupSnapshotFilesTestServer(t *testing.T, host driver.Host) (*web.Server, 
 	metricsCol := metrics.NewCollector(st, host, true)
 
 	srv := web.NewServer(st, host, authMgr, jobEng, alertEng, metricsCol, ev, "2.0.0-test", "mock", false)
-	srv.RegisterSnapshotFileOps(nil)
 	h := srv.Handler()
 
 	_, roTok, err := authMgr.CreateAPIKey(context.Background(), "ro-key", []string{"read"})

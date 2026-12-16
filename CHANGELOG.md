@@ -1,0 +1,113 @@
+# Changelog
+
+Each release has a section here. The release workflow publishes the section
+of the version it builds as the release notes.
+
+## 2.0.0
+
+The first release. Diskyard runs a Linux file server: Samba and NFS shares,
+the users who reach them, disks and pools, snapshots, backups and alerts,
+from a web console, the `diskyard` command or an MCP client. It runs as two
+processes: `diskyard-web`, an unprivileged web server, and `diskyardd`, a
+small root agent that makes the changes to the machine and accepts requests
+only from that one account.
+
+### Shares and users
+
+- SMB and NFS shares in one list, each with its users and permissions,
+  recycle bin, Time Machine and Windows Previous Versions.
+- Share users with Samba passwords; a share user can be linked to a
+  single sign-on email.
+- Folder owner, group, mode and POSIX ACLs, from the console and the CLI.
+- Shares written by hand into `smb.conf` and `/etc/exports` can be imported,
+  and so can an Unraid config folder, with its shares, users and, if you
+  choose, Unraid's file ownership.
+- When Samba's or NFS's files on disk no longer match Diskyard's database,
+  the Overview says so and offers to apply them again.
+
+### Disks and pools
+
+- Disks with SMART health, temperature with a day of readings, and error
+  counts; uncorrectable errors beyond the acknowledged count are a warning.
+- ZFS, Btrfs, mdadm, LVM, mergerfs and SnapRAID pools: create, scrub,
+  sync and recover, each change planned first and confirmed with a phrase.
+- Disks that already hold files can be taken over without formatting them.
+- A Btrfs pool shows its unallocated space and metadata use and can be
+  balanced.
+- SnapRAID: replace a failed data disk, refuse a new disk too small for the
+  old one's files.
+
+### Folder placement
+
+- Folder rules keep new files on a fast pool and move finished files to a
+  slow one, on a schedule, with a free-space budget per pool.
+- A rule starts as a draft; activating it is a planned, confirmed storage
+  operation, and pause, resume, drain and detach are too.
+- Moves are restartable: a move interrupted by a crash is finished or undone
+  when the agent starts.
+
+### Snapshots and backups
+
+- Scheduled ZFS and Btrfs snapshots, browsed and restored file by file,
+  never over the current file.
+- restic backups with retention, excludes, commands before and after, LVM
+  snapshots as the source, checks and run reports; browse a backup and
+  restore beside the original.
+- rclone mirrors to cloud storage, and pulls from other machines over SSH
+  with a pinned host key.
+- Watches of backups other tools make (restic, Borg, Kopia, Proxmox Backup
+  Server) count as a share's backup.
+- The Overview says which shares are not backed up, and which backups are
+  unchecked or failing.
+- Diskyard's own settings can be backed up to a file and restored.
+
+### Alerts and history
+
+- Alerts for disk health and temperature, pools filling or projected to be
+  full, scrub age, failed or overdue jobs and Btrfs metadata, with limits
+  you set.
+- Alerts go to the browser (Web Push), email, ntfy, Gotify, Pushover,
+  Telegram, Discord, Slack, PagerDuty, Apprise or a webhook; the bell keeps
+  what needs a look until you dismiss it.
+- Charts of activity and of each pool's space over time; an audit log of
+  every change and who made it.
+
+### Access
+
+- An admin password, accounts with the admin or viewer role, and single
+  sign-on (OIDC) with roles from groups, emails or subjects; password sign-in
+  can be turned off.
+- Scoped API keys, and OAuth 2.0 with PKCE for remote MCP assistants.
+- HTTPS directly or behind a reverse proxy; sign-in limits per browser.
+- The System page shows the version that is running.
+
+### Packages
+
+- Debian and Ubuntu packages for amd64 and arm64, an Arch Linux package for
+  x86_64, and plain binaries for both architectures. Upgrades keep the
+  database and your changes to `/etc/diskyard/diskyard.env` and
+  `agent.json`; removing the package keeps both, purging removes only the
+  two settings files.
+- Tested on Debian 12 and 13 and Ubuntu 24.04 and 26.04 (amd64).
+
+### Known limits
+
+- Linux only, and one server per database: a second copy of either process
+  refuses to start.
+- The arm64 packages are built and checked by their contents and under
+  emulation, not on arm64 hardware.
+- The Arch Linux package is x86_64 only.
+- NixOS support (the flake and its module) is **experimental**: x86_64 only,
+  without the host management the Debian and Arch packages have. Do not let
+  Diskyard edit files NixOS manages.
+- The placement preview reads folders and reports what a move would do; its
+  open-file check is a moment in time, and it reports redundancy as unknown.
+- The binaries install to `/usr/local/bin`.
+
+### Upgrading from a development build
+
+A package built from the source before this release is version
+`2.0.0-dev`, which Debian sorts after `2.0.0`. Install this release over it
+once with `sudo apt install --allow-downgrades ./diskyard_2.0.0_amd64.deb`;
+the database and settings are kept as in any upgrade. Development packages
+are now `2.0.0~dev` and sort before the release.

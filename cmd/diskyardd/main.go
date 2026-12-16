@@ -16,7 +16,8 @@ import (
 	"diskyard/internal/lockfile"
 )
 
-var version = "2.0.0-dev"
+// version is set at build time from packaging/version.sh.
+var version = "dev"
 
 func main() {
 	socketPath := flag.String("socket", "/run/diskyard/agent.sock", "Unix domain socket path")

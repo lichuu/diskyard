@@ -34,7 +34,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var version = "2.0.0-dev"
+// version is set at build time from packaging/version.sh.
+var version = "dev"
 
 func main() {
 	var (

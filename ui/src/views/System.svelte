@@ -609,7 +609,7 @@
     >
       <div class="card-top">
         <h2>Server</h2>
-        {#if configDirty}<span class="badge state hold">Not saved</span>{/if}
+        {#if configDirty}<span class="badge state hold">Not saved</span>{:else}<span class="muted small">Diskyard {session.version}</span>{/if}
       </div>
       {#if cfg.declarative}<p class="muted small flat">Set by the server's config file.</p>{/if}
       <div class="grid-2">
