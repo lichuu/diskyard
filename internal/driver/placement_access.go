@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -145,7 +146,19 @@ func mergerfsBranches(mountPoint string) ([]string, error) {
 // as mergerfs prints them, each with its mode and floor where it has them.
 func mergerfsBranchEntries(mountPoint string) ([]string, error) {
 	buf := make([]byte, 64<<10)
-	n, err := unix.Getxattr(filepath.Join(mountPoint, ".mergerfs"), "user.mergerfs.branches", buf)
+	var n int
+	var err error
+	// The control file is always there, but a lookup of it can fail for a
+	// moment (seen while an NFS client hammered a view whose branches had
+	// just been changed).
+	for try := 0; ; try++ {
+		n, err = unix.Getxattr(filepath.Join(mountPoint, ".mergerfs"), "user.mergerfs.branches", buf)
+		transient := errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESTALE) || errors.Is(err, unix.EINTR)
+		if !transient || try == 5 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if err != nil {
 		return nil, err
 	}
