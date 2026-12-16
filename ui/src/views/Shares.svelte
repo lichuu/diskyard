@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DocsLink from '../components/DocsLink.svelte';
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
@@ -1494,6 +1495,7 @@
       {/if}
     {/if}
     {@render menu(headMenu, 'More', 'More')}
+    <DocsLink section="shares" label="Shares" />
   </div>
 </div>
 

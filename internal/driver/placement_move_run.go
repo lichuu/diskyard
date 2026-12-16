@@ -115,6 +115,36 @@ type placementReconcile struct {
 	reclaimed int64
 }
 
+// rebase gives a record from before a restart the device numbers its
+// filesystems have now. It does so only where the record and the open branch
+// carry the same filesystem UUID; inode, size and time still have to match.
+func (m *placementMover) rebase(rec HandoffRecord) HandoffRecord {
+	for _, s := range m.sides {
+		if s.fsid == "" {
+			continue
+		}
+		if s.dir == rec.SrcDirectory && s.fsid == rec.SrcFilesystemID {
+			rec.SrcFilesystem, rec.Source.Device = s.dev, s.dev
+			if rec.Recovery.Device != 0 {
+				rec.Recovery.Device = s.dev
+			}
+		}
+		if s.dir == rec.DstDirectory && s.fsid == rec.DstFilesystemID {
+			rec.DstFilesystem = s.dev
+			if rec.Staged.Device != 0 {
+				rec.Staged.Device = s.dev
+			}
+		}
+	}
+	return rec
+}
+
+func (m *placementMover) closeSides() {
+	for _, s := range m.sides {
+		s.close()
+	}
+}
+
 func (m *placementMover) sideFor(dir string, dev uint64) *placementSide {
 	for _, s := range m.sides {
 		if s.dir == dir && s.dev == dev {
@@ -182,7 +212,11 @@ func (m *placementMover) reconcile(ctx context.Context, act bool) (placementReco
 			orNone(c.Path, "an unknown path"), c.File, c.Problem))
 	}
 	for _, rec := range m.journal.Unfinished() {
-		if m.skipAwaiting && m.parity && rec.Phase == PhaseRetired {
+		// Copies kept for parity wait on a sync, not on this pass: they are
+		// looked at after one (placement_parity.go). Reading them here would
+		// hash every file moved since, and a file a client changed since it
+		// moved would stop the whole rule.
+		if m.parity && rec.Phase == PhaseRetired {
 			out.awaiting = append(out.awaiting, rec)
 			continue
 		}
@@ -198,6 +232,7 @@ func (m *placementMover) reconcile(ctx context.Context, act bool) (placementReco
 	// alone, since its recovery copy may be on a filesystem not mounted now.
 	if act {
 		for _, rec := range m.journal.Released() {
+			rec = m.rebase(rec)
 			if s := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem); s == nil || s.recovery < 0 {
 				continue
 			}
@@ -215,6 +250,7 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		rec = m.rebase(rec)
 		src, dst := m.sideFor(rec.SrcDirectory, rec.SrcFilesystem), m.sideFor(rec.DstDirectory, rec.DstFilesystem)
 		if rec.RuleID != m.ruleID || src == nil || dst == nil {
 			block(fmt.Sprintf("%s (handoff %s): it was started between %s and %s, which are not this rule's branches on the same filesystems now; every copy is kept for review",
@@ -285,7 +321,10 @@ func (m *placementMover) reconcileOne(ctx context.Context, rec HandoffRecord, ac
 				block(fmt.Sprintf("%s (handoff %s): the recovery copy cannot be read again (%v); every copy is kept for review", rec.RelPath, rec.OpID, err))
 				return nil
 			}
-			next, err := m.journal.Advance(rec.OpID, PhaseRetired, func(r *HandoffRecord) { r.Recovery = handoffIDOf(&st) })
+			next, err := m.journal.Advance(rec.OpID, PhaseRetired, func(r *HandoffRecord) {
+				r.Recovery = handoffIDOf(&st)
+				r.RetiredAt = time.Now().Unix()
+			})
 			if err != nil {
 				return persistErr(rec.RelPath, "was retired", err)
 			}
@@ -331,6 +370,9 @@ type placementMoveJob struct {
 	Rule     domain.PlacementRule
 	// DirInodes pins every branch to the directory approved at activation.
 	DirInodes map[string]uint64
+	// Filesystems is the UUID of the filesystem each branch is on, as the
+	// plan checked it.
+	Filesystems map[string]string
 	// Parity: SnapRAID covers a branch, so recovery copies are kept.
 	Parity     bool
 	JournalDir string
@@ -495,15 +537,17 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 		}
 	}()
 	m := &placementMover{ruleID: job.RuleID, ruleRev: job.Revision, journal: journal, parity: job.Parity, busy: deps.busy, fault: deps.fault}
-	defer func() {
-		for _, s := range m.sides {
-			s.close()
-		}
-	}()
+	defer m.closeSides()
 	for _, b := range branches {
 		s, err := openPlacementSide(b.Dir, b.Tier, b.Reserve, job.DirInodes[b.Dir], true)
 		if err != nil {
 			return rep, err
+		}
+		s.fsid = job.Filesystems[b.Dir]
+		if to == "primary" && b.Tier == to {
+			// Files come back to the fast tier only down to its recovery
+			// target, as the preview says, so new writes still find room.
+			s.reserve = max(s.reserve, job.Rule.RecoveryTargetBytes)
 		}
 		m.sides = append(m.sides, s)
 	}
@@ -694,7 +738,7 @@ func placementWorkWaits(ctx context.Context, job placementMoveJob, deps placemen
 	if err != nil {
 		return false, fmt.Errorf("cannot open the handoff journal of rule %s: %w", job.RuleID, err)
 	}
-	if !journal.Empty() {
+	if !journal.Empty() && !(job.Parity && journal.OnlyRetired()) {
 		return true, nil
 	}
 	busy, err := deps.busy(ctx)
@@ -727,11 +771,7 @@ func placementWorkWaits(ctx context.Context, job placementMoveJob, deps placemen
 		return false, nil
 	}
 	m := &placementMover{parity: job.Parity}
-	defer func() {
-		for _, s := range m.sides {
-			s.close()
-		}
-	}()
+	defer m.closeSides()
 	for _, b := range branches {
 		s, err := openPlacementSide(b.Dir, b.Tier, b.Reserve, job.DirInodes[b.Dir], false)
 		if err != nil {

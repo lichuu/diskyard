@@ -6,7 +6,10 @@
     id: string;
     label: string;
     keywords?: string[];
-    run: () => void;
+    /** Listed only once something is typed. */
+    searchOnly?: boolean;
+    /** Runs with what was typed, so a docs page can open at the heading searched for. */
+    run: (query: string) => void;
   }
 
   let {
@@ -49,8 +52,9 @@
   }
 
   function execute(item: PaletteAction) {
+    const typed = query;
     open = false;
-    item.run();
+    item.run(typed);
   }
 
   function onInputKeydown(e: KeyboardEvent) {

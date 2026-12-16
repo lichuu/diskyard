@@ -960,7 +960,7 @@ func TestPlacementMoveParityKeepsRecoveryCopies(t *testing.T) {
 	}
 	f.settled(t)
 	rr := f.reconcile(t)
-	if len(rr.blocked) != 0 || len(rr.awaiting) != 3 {
+	if len(rr.blocked) != 0 || len(rr.awaiting) != 3 || rr.verified != 0 {
 		t.Fatalf("reconcile %+v", rr)
 	}
 	if left := privateFiles(t, f.primary, placementRecoveryName); len(left) != 3 {

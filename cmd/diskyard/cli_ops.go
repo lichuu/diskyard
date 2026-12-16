@@ -3,11 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"diskyard/internal/domain"
@@ -112,7 +114,7 @@ func newShareCmd(op cliOpener) *cobra.Command {
 			return opts.emit(cmd, out)
 		},
 	})
-	cmd.AddCommand(newImportCmd(op, "share import"))
+	cmd.AddCommand(newImportCmd(op, "import"))
 	return cmd
 }
 
@@ -562,7 +564,10 @@ func newJobCmd(op cliOpener) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return opts.emit(cmd, list)
+			if opts.wantJSON(cmd) {
+				return writeJSONOut(cmd.OutOrStdout(), list)
+			}
+			return renderJobsTable(cmd.OutOrStdout(), list)
 		},
 	})
 	var waitForRun bool
@@ -621,6 +626,35 @@ func listJobs(cmd *cobra.Command, opts *cliClientOpts) ([]domain.Job, []domain.J
 		resp.Jobs = []domain.Job{}
 	}
 	return resp.Jobs, resp.Runs, nil
+}
+
+func renderJobsTable(w io.Writer, list []domain.Job) error {
+	if len(list) == 0 {
+		_, err := fmt.Fprintln(w, "No jobs.")
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "ID\tNAME\tSCHEDULE\tLAST RUN")
+	for _, j := range list {
+		schedule := j.Schedule
+		if schedule == "" {
+			schedule = "by hand"
+		} else if !j.Enabled {
+			schedule += " (paused)"
+		}
+		last := "never"
+		if r := j.LastRun; r != nil {
+			last = map[string]string{"ok": "successful", "canceled": "stopped"}[r.Status]
+			if last == "" {
+				last = r.Status
+			}
+			if t, err := time.Parse(time.RFC3339, r.StartedAt); err == nil {
+				last += ", " + t.Local().Format("2006-01-02 15:04")
+			}
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", j.ID, j.Name, schedule, last)
+	}
+	return tw.Flush()
 }
 
 // triggerJob starts a run. With wait, it returns once the run is over: a run
@@ -712,7 +746,7 @@ func newKeyCmd(op cliOpener) *cobra.Command {
 			return opts.emit(cmd, out)
 		},
 	}
-	addCmd.Flags().StringSliceVar(&scopes, "scopes", []string{"read"}, "Comma-separated capability scopes (read, shares:write, users:write, storage:write, jobs:run, admin)")
+	addCmd.Flags().StringSliceVar(&scopes, "scopes", []string{"read"}, "Comma-separated capability scopes ("+strings.Join(domain.APIScopeNames(), ", ")+")")
 	cmd.AddCommand(addCmd)
 
 	cmd.AddCommand(&cobra.Command{

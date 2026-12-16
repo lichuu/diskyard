@@ -1,218 +1,181 @@
 # Diskyard
 
-Manage Linux file shares, disks, snapshots and backups from a web console, the command line or an MCP client.
+Turn a Linux server you already have into a NAS. Diskyard adds a web console for shares, disks, snapshots and backups to a plain Debian or Ubuntu install, and leaves the rest of the machine to you.
 
-## Try it locally
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img alt="The Overview: a failing disk and a share without a backup are named at the top, above activity graphs, pool space and what is backed up" src="docs/images/overview-light.png">
+</picture>
 
-From the repository root, with Docker, Make, Node.js and npm installed, run
+[Try the demo](#try-it) · [Install](#install) · [Documentation](docs/README.md)
+
+## Why Diskyard
+
+- **It is not an operating system.** It is one package on the server you run now, next to your containers and everything else on it.
+- **Your data does not depend on it.** Pools are ordinary ZFS, Btrfs, Linux RAID, LVM, SnapRAID and mergerfs. Shares are ordinary Samba and NFS. Backups are ordinary restic repositories. Remove Diskyard and all of it still works.
+- **It shows you the commands first.** A storage change starts as a plan. If it erases a disk, you type a phrase to confirm.
+- **It tells you what is not protected.** Shares with no backup, backups that stopped running, and disks with early signs of failure are on the first page and in your alerts.
+- **It moves in with what you have.** It imports shares from `smb.conf`, `/etc/exports` or an Unraid flash drive, and mounts disks that already hold files without formatting them. Shares you wrote by hand stay as they are until you import them.
+
+## What it does
+
+### Plans before it touches a disk
+
+Create, grow, repair and scrub pools. Diskyard looks at the machine again, works out the steps and shows the exact commands. Nothing has run at this point:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
+  <img alt="The plan for a ZFS mirror: the zpool command with both disks, a warning that they will be erased, and a phrase to type" src="docs/images/plan-light.png">
+</picture>
+
+### Backups that notice when something is wrong
+
+Back up to anything restic supports, copy to cloud storage with rclone, pull from other machines over SSH, and snapshot or replicate ZFS and Btrfs shares.
+
+- **An unmounted disk does not wipe out your backups.** Before a job runs, it checks that the source is really there. It refuses to back up the empty folder a missing disk leaves behind.
+- **Backups are tested by restoring.** A verify job checks the repository, restores a random file and reads it back.
+- **Restores are in the console.** Browse a backup or snapshot and restore one file or all of it, into a new folder unless you say otherwise.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/protection-dark.png">
+  <img alt="Protection: nightly backups of four shares and a weekly cloud copy, each with its last result" src="docs/images/protection-light.png">
+</picture>
+
+### Disks and pools of every kind on one page
+
+Mix a ZFS mirror with different-sized disks joined by mergerfs and protected by SnapRAID parity. See SMART health, temperature and what each disk is for.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/storage-dark.png">
+  <img alt="Storage: three pools with their use, and each disk with its size, temperature and role" src="docs/images/storage-light.png">
+</picture>
+
+### Shares for Windows, Mac and Linux
+
+SMB and NFS with users and permissions, a recycle bin, Time Machine, and snapshots in Windows Explorer's Previous Versions.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shares-dark.png">
+  <img alt="Shares: one share is open and shows its Mac, Linux and Windows addresses and who may use it" src="docs/images/shares-light.png">
+</picture>
+
+### On your phone too
+
+Install the console as an app and get alerts as push notifications.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/phone-dark.png">
+  <img alt="Overview, Storage and Protection on a phone" src="docs/images/phone-light.png">
+</picture>
+
+### And
+
+- Single sign-on with any OpenID Connect provider, admin and viewer accounts, and an audit log of every change.
+- The web process has no root rights. A separate agent does the privileged work, and accepts only the operations it knows, inside the folders you allow.
+- Alerts by email, ntfy, Discord, Slack, Telegram, Pushover, Gotify, Apprise, webhook or push notification, and Prometheus metrics.
+- A command line, an HTTP API and an MCP server that follow the same rules as the console.
+
+## Try it
+
+The demo is the real console on a simulated server. It needs no root and changes nothing on your machine. With Docker, Make, Node.js and npm installed, in a clone of this repository:
 
 ```bash
 make ui build
 ./bin/diskyard dev --listen 127.0.0.1:8480
 ```
 
-Open [the console](http://127.0.0.1:8480) with password `dev-password`. The demo uses a simulated host. Keep it on localhost.
+Open <http://127.0.0.1:8480> and sign in with the password `dev-password`. The pictures above come from it.
 
-## Install on a new Debian or Ubuntu server
+## Install
 
-Build the amd64 package, install it on the server, then start the agent and set an admin password.
+On Debian or Ubuntu, download `diskyard_<version>_<arch>.deb` from the releases page, then:
 
 ```bash
-make package
-sudo apt install ./dist/diskyard_2.0.0-dev_amd64.deb
+sudo apt install ./diskyard_<version>_amd64.deb
 sudo systemctl enable --now diskyardd
-sudo -u _diskyard /usr/local/bin/diskyard setup
-systemd-ask-password 'New Diskyard admin password' | sudo -u _diskyard /usr/local/bin/diskyard passwd
+sudo -u _diskyard diskyard setup
+systemd-ask-password 'New Diskyard admin password' | sudo -u _diskyard diskyard passwd
 sudo systemctl enable --now diskyard-web
-sudo -u _diskyard /usr/local/bin/diskyard status
 ```
 
-`setup` adds an include line to Samba's `smb.conf`. The package creates the `_diskyard` account the web console runs as. It also installs two settings files, and upgrades keep your edits to them:
+The console listens on `127.0.0.1:8480` only. Reach it through an SSH tunnel, or set up [HTTPS](docs/https.md), and sign in as `admin`. [Install](docs/install.md) has the details, and covers ARM, Arch Linux, NixOS and building from source.
 
-| File | What it sets | Apply a change with |
-| --- | --- | --- |
-| `/etc/diskyard/diskyard.env` | The console's listen address, HTTPS certificate and key, secure cookies and trusted proxies | `sudo systemctl restart diskyard-web` |
-| `/etc/diskyard/agent.json` | The folders shares and new pools may use (`shareRoots`, default `/srv` and `/mnt`), folders outside them that backups may read (`backupRoots`), and the Samba and NFS files | `sudo systemctl restart diskyardd` |
+## Examples
 
-`agent.json` must stay owned by root and writable by root only. Creating a share outside `shareRoots` fails with an error that names this file. If a setting is wrong, the service doesn't start, and `journalctl -u diskyard-web` (or `-u diskyardd`) names the setting and the file. A `--listen`, `--tls-cert`, `--tls-key`, `--secure-cookies` or `--trusted-proxies` flag added to `ExecStart` in a drop-in overrides the file.
+Everything here also works in the console.
 
-### First sign-in
+**Share a folder.** Alice may write, Bob may read, and deleted files are kept for 30 days. `--dry-run` prints the Samba and NFS configuration and changes nothing:
 
-By default the console listens on `127.0.0.1:8480`, so only the server itself can reach it. From your workstation, run `ssh -L 8480:127.0.0.1:8480 you@server` and open <http://127.0.0.1:8480>. Sign in with the password you set with `passwd`.
-
-To choose the password in the browser, skip `passwd`. After starting the web service, run `sudo -u _diskyard diskyard setup-code` and enter the code within one hour.
-
-### HTTPS
-
-To serve HTTPS directly, for example with certbot's certificate on port 443, set these lines in `diskyard.env` and restart `diskyard-web`:
-
-```
-DISKYARD_LISTEN=0.0.0.0:443
-DISKYARD_TLS_CERT=/etc/letsencrypt/live/nas.example.com/fullchain.pem
-DISKYARD_TLS_KEY=/etc/letsencrypt/live/nas.example.com/privkey.pem
+```console
+$ sudo -u _diskyard diskyard share create photos --path /srv/photos \
+    --access private --users alice:rw,bob:ro --recycle --recycle-days 30 --dry-run
+…
+[photos]
+    path = /srv/photos
+    browseable = yes
+    guest ok = no
+    read only = yes
+    valid users = alice bob
+    write list = alice
+    vfs objects = recycle
+…
 ```
 
-A key that only root can read is fine. Before the console starts, the unit copies the certificate and key, as root, to a folder only `_diskyard` can read. Sign-in cookies are always HTTPS-only. The console reads the certificate when it starts, so restart it after each renewal, for example with `certbot renew --deploy-hook "systemctl restart diskyard-web"`.
-
-The console never listens on every interface unless you name `0.0.0.0` or `[::]`. A listen address with no host, such as `:8480`, is refused.
-
-### Reverse proxy
-
-Leave the console on `127.0.0.1:8480` and point the proxy there, passing the `Host` header through. With Caddy:
-
-```
-nas.example.com {
-    reverse_proxy 127.0.0.1:8480
-}
-```
-
-Set `DISKYARD_TRUSTED_PROXIES=127.0.0.1,::1` so Diskyard takes the browser's address from `X-Forwarded-For`, and sign-in limits count each browser, not the proxy. It trusts that header only from the addresses listed. Caddy and Traefik set it by default; nginx needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
-
-### Remove
-
-Removing the package stops and disables the services. `/var/lib/diskyard` (database and key) stays. `/etc/diskyard` stays too, but purging deletes the two settings files the package installed.
-
-## Coming from Unraid
-
-Diskyard reads an Unraid flash drive's config folder (`ident.cfg`, `passwd`,
-`smbpasswd`, `shares/*.cfg`) and turns its shares into diskyard shares:
+**Export it over NFS**, read-only, to one network:
 
 ```bash
-diskyard import unraid --from /boot/config               # preview first
-diskyard import unraid --from /boot/config --apply --passwords-from /boot/config/smbpasswd
+sudo -u _diskyard diskyard share edit photos --nfs 192.0.2.0/24,ro
 ```
 
-Shares land under `--root` (default `/mnt/user`), never more open than on
-Unraid; a share that lived only on the fast pool keeps its pool folder. Share
-users keep their passwords from `smbpasswd` when it has them, and the rest are
-listed to set with `diskyard user add`. A share whose limits diskyard
-cannot keep is refused until acknowledged with `--accept-dropped NAME`. The
-console imports the same way from **Shares → Import**.
+**Move from Unraid.** This lists every share, who may use it and what cannot be carried over. Add `--apply` to import:
 
-Unraid writes share files as user 99 and group 100 (`users`), readable and
-writable by everyone, and containers often expect that. With
-`--keep-ownership` (**Keep Unraid ownership** in the console) new files over
-SMB get the same owner, group and modes (0666, folders 0777), whoever
-connects; who may connect, read or write does not change, and files already
-there are left as they are. Debian has no account with ID 99, so the import
-creates `unraid-nobody` (no password, no login, not a share user) only when
-confirmed with `--create-owner`; an existing account with ID 99 is used
-instead. Unraid's public and read-only NFS exports map every client to 99:100
-either way, as they did on Unraid.
+```console
+$ sudo -u _diskyard diskyard import unraid --from /boot/config
+SHARE    FOLDER             SMB     WHO CAN USE IT                    NFS
+films    /mnt/user/films    yes     everyone (read and write)         -
+papers   /mnt/user/papers   yes     ann (read and write), sam (read)  192.0.2.10 rw, 192.0.2.0/24 ro
+…
+Nothing was imported. To import: diskyard import unraid --from /boot/config --apply
+```
 
-## Back up Diskyard's own configuration
-
-Diskyard keeps its state in `/var/lib/diskyard`. `diskyard.db` holds shares, jobs, accounts and alert routes. `master.key` decrypts the secrets stored in the database, so keep it with the database and as private. Your settings are in `/etc/diskyard`. Stop the console for a consistent copy:
+**Get one folder back** from last night's backup, beside the original:
 
 ```bash
-sudo systemctl stop diskyard-web
-sudo tar -czf diskyard-backup.tgz /var/lib/diskyard/diskyard.db* /var/lib/diskyard/master.key /etc/diskyard
-sudo systemctl start diskyard-web
+sudo -u _diskyard diskyard backup snapshots nightly
+sudo -u _diskyard diskyard backup restore nightly 1a2b3c4d /srv/photos/2026
 ```
 
-To restore, stop both services, put the files back with the same owners (`_diskyard` for `/var/lib/diskyard`, root for `/etc/diskyard`), and start them again.
-
-**Export Backup** on the System page (Configuration Backup & Recovery) downloads the shares, schedules, alert routes, mounts and account links as JSON, without stored secrets. Keep both private, and keep separate backups of your data.
-
-## Preview folder placement
-
-In **Storage → Disks & Pools → Preview placement**, enter the proposed client path and the existing physical folders on each tier. The preview scans directory metadata and reports conflicts, skipped files and estimated space. It cannot move files, mount a pool or enable caching. An open-file check is a point-in-time observation. Redundancy is reported as unknown.
-
-For the CLI, save a rule like this as `rule.json` and run `diskyard storage preview rule.json` with local agent access.
-
-```json
-{
-  "clientPath": "/srv/imports",
-  "primary": {"directories": ["/mnt/fast/imports"], "reserveBytes": 16777216},
-  "secondary": {"directories": ["/mnt/archive/imports"], "reserveBytes": 16777216},
-  "direction": "to_secondary"
-}
-```
-
-Use distinct mounted ext4, XFS or Btrfs filesystems beneath allowed share roots. The web API and MCP require `storage:write`. Demo mode never reads host files.
-
-## SnapRAID and mergerfs
-
-mergerfs presents several disks as one folder. SnapRAID protects files as of the last successful sync. Keep an independent backup of important data.
-
-On Debian or Ubuntu, install the optional tools before using **Storage**. Install `xfsprogs` too if you choose XFS.
+**Run it from another machine** with an API key:
 
 ```bash
-sudo apt install snapraid mergerfs
+export DISKYARD_URL=https://nas.example.com DISKYARD_TOKEN=dky_…
+diskyard job list
 ```
 
-### Choose how to create a pool
+**Let an assistant look at your server.** This is an MCP server over SSH, read-only unless you add `--allow-changes`:
 
-- **Blank disks** — Select SnapRAID and choose data and parity disks. Each parity disk must be at least as large as the largest data disk. Diskyard formats these disks, configures SnapRAID and mounts a mergerfs pool. Run **Sync** after adding files, then schedule sync and scrub jobs. Nothing is protected before the first sync.
-- **Existing filesystems** — Select mergerfs and enter the mounted paths. Each branch must be a writable data mount listed in `/etc/fstab` under an allowed share root. Diskyard joins the folders without formatting them. You can add another mounted disk later. Check for duplicate relative paths, since one file can hide another. Pooling disks alone adds no parity and does not import Unraid settings.
+```bash
+ssh admin@nas.example.com sudo -u _diskyard diskyard mcp
+```
 
-### Disks that already hold files
+## What it does not do
 
-A disk with a Btrfs, XFS or ext4 filesystem that is not mounted shows
-**Has files** on its card and is never offered as a blank disk. Diskyard
-takes it over in two steps, and never formats it:
+Diskyard does not manage containers or virtual machines, and has no app store. Run Docker, Proxmox or whatever you like beside it. It needs systemd. The packages are for Debian and Ubuntu; Arch Linux and NixOS build from this repository.
 
-1. **Use the files on it** mounts it read-only, by UUID, in a folder under
-   a share root, without replaying its journal or log (`ro,rescue=nologreplay`
-   for Btrfs, `ro,norecovery` for XFS, `ro,noload` for ext4). Nothing is
-   written to the disk and nothing is added to `/etc/fstab`. The newest
-   changes, those only its journal holds, may be missing until step 2.
-   **Unmount** undoes it.
-2. **Start using it** mounts it read-write and adds an fstab line by UUID
-   with `nofail` (and, for Btrfs, the compression you pick). This writes to
-   the disk. If you go back to a system that kept block-level parity over it,
-   such as Unraid, run a full parity check there. **Unmount** removes the
-   line and unmounts it.
+## Documentation
 
-Diskyard refuses the disk the system runs from, a multi-disk filesystem
-with disks missing, a filesystem already mounted elsewhere, and a folder
-that is not empty or not under a share root. A read-only disk can't join a
-mergerfs pool until you start using it.
+The [documentation](docs/README.md) is also in the console under **Docs**. A running server has its API reference at `/api/docs`.
 
-A new SnapRAID array can then keep disks you started using as they are:
-the plan lists every disk as **Kept as is** or **ERASED** with its model,
-size and serial, and only the parity disks are formatted, after you type
-the confirmation. Diskyard writes `/etc/snapraid.conf` with a content file
-on each data disk and on the system disk. The first sync is a job you
-start yourself; until it finishes, nothing is protected. From the command
-line the steps are `diskyard storage adopt DEVICE --folder DIR`, then
-`diskyard storage adopt DEVICE --use`, and `diskyard storage release DEVICE`.
+- **Set up:** [install](docs/install.md), [HTTPS and reverse proxy](docs/https.md), [single sign-on](docs/sso.md), [accounts, API keys and MCP](docs/accounts.md), [importing from Unraid](docs/unraid.md)
+- **Use:** [shares](docs/shares.md), [storage](docs/storage.md), [SnapRAID and mergerfs](docs/snapraid.md), [folder placement](docs/folders.md), [jobs](docs/jobs.md), [restoring files](docs/restore.md), [alerts](docs/alerts.md)
+- **Run:** [command line](docs/cli.md), [configuration files](docs/configuration.md), [backing up Diskyard](docs/backup-diskyard.md), [upgrading](docs/upgrade.md), [troubleshooting](docs/troubleshooting.md)
 
-To configure SnapRAID by hand against existing mounts instead, keep a
-content file on each data disk and another on the system disk. Diskyard allows an empty data disk on the first sync only if it is
-an actual mount with its own configured content copy and none of the
-configured parity or content files exist yet. If an established disk
-appears empty, stop and check the mount and its content file before syncing.
+## Development
 
-### Recover a failed data disk
+`make check` runs everything: Go tests, `go vet`, `gofmt`, vulnerability checks, UI checks and unit tests, integration tests in a throwaway Debian container, and browser tests. `make test`, `make ui` and `make browser` run parts of it. Go runs in the `golang` Docker image.
 
-1. Pause scheduled sync and stop writes. Check which members are missing and confirm the parity disks are online. Changing or deleting files on surviving disks after the last sync can also affect recovery.
-2. In **Storage**, choose **Replace** on the SnapRAID array. Pair each missing disk with a blank disk large enough for its files. For two failed disks, select both in one operation. This requires at least two parity disks.
-3. Review the disk identities in the plan before confirming. Diskyard formats the replacements, restores their mounts, then rebuilds and checks the selected data together.
-4. Verify the recovered files before running **Sync** and resuming schedules. Sync updates the recovery point. Files added since the previous sync need another backup.
+The pages in `docs/` are built into the console, and the build fails on a link to a page or heading that does not exist. `make screenshots` retakes the pictures above from the demo.
 
-See the [SnapRAID recovery instructions](https://www.snapraid.it/manual).
+## Licence
 
-## Btrfs metadata and unallocated space
-
-Btrfs allocates its disks in chunks for data and for metadata. A fully
-allocated pool is normal. When metadata is nearly full and no new metadata
-chunk fits, writes can fail with "no space left" while the pool still shows
-free space. A RAID1 metadata chunk needs room on two disks, so free space on
-one disk alone does not help.
-
-A pool's details show its unallocated space and metadata use. Diskyard warns
-when metadata, with the global reserve, is at least 90% used and less than
-one metadata chunk (256 MiB, or 1 GiB on pools over 50 GiB) can still be
-allocated. The warning clears when use falls below 80% or two chunks fit.
-
-**Balance** on the pool, `diskyard storage balance POOL`, or the API's
-`balance_pool` action moves the data out of mostly empty data chunks
-(`btrfs balance start -dusage=0`, then 10, then 25) and leaves metadata
-alone. It is refused while a scrub, replace, balance or other operation runs
-on the pool, and can be stopped. If Btrfs has no room left to move data, the balance stops with
-"ran out of space"; delete files or add a disk and run it again.
-
-## Testing
-
-Run `make check` for the Go, UI and disposable Debian integration checks. The API reference is at `/api/docs` on a running server. Use `diskyard --help` for commands and `diskyard share create --help` for share previews.
+Apache License 2.0. See [LICENSE](LICENSE).

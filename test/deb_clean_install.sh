@@ -7,7 +7,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="${DEB_TEST_IMAGE:-debian:bookworm}"
-DEB_PATH="${1:-$ROOT/dist/diskyard_2.0.0-dev_amd64.deb}"
+DEB_PATH="${1:-$ROOT/dist/diskyard_$("$ROOT/packaging/version.sh" --deb)_amd64.deb}"
 
 if [[ ! -f "$DEB_PATH" ]]; then
   echo "error: Debian package not found: $DEB_PATH" >&2

@@ -13,17 +13,17 @@
   symlinkJoin,
   util-linux,
   src,
-  version ? "2.0.0-dev",
+  version,
 }:
 
 let
   # Shared Go module vendor hash (used by both the OpenAPI generator bootstrap
   # and the final binary build). Computed from go.mod + go.sum.
-  goVendorHash = "sha256-NZ2XLgBHdKYozsb4hptyHW9rMEhMD5hkXUPgpXj+Who=";
+  goVendorHash = "sha256-L4oiTTW0RjNBS0lypBjOhllqWZJOJZ9VdJvmLPDPHpQ=";
 
   # Hash of the complete npm dependency cache built directly from
   # ui/package.json + ui/package-lock.json.
-  uiNpmDepsHash = "sha256-xXaL8S/lyPIq0F0ERKdGncp9+2fzeTeuMt0RszPgfq8=";
+  uiNpmDepsHash = "sha256-Y0dWyc7OmFe4ZNyTjYxFX10ZZS/qsdf7X/uti6jXjVk=";
 
   # Fixed, immutable Nix store tool directory compiled into the Nix-built
   # diskyard and diskyardd binaries as a fallback after /run/current-system/sw/bin.
@@ -80,6 +80,8 @@ let
         (src + "/ui/package-lock.json")
         (src + "/ui/index.html")
         (src + "/ui/vite.config.ts")
+        (src + "/ui/vite-plugin-docs.mjs")
+        (src + "/ui/clean-out-dir.mjs")
         (src + "/ui/svelte.config.js")
         (src + "/ui/tsconfig.json")
         (src + "/ui/public")
@@ -132,6 +134,9 @@ let
 
     postPatch = ''
       cp ${openapiJson} openapi.json
+      # The console's Docs section is built from ../docs.
+      cp -r ${src + "/docs"} ../docs
+      chmod -R u+w ../docs
     '';
 
     buildPhase = ''

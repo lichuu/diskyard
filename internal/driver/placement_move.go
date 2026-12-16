@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -47,6 +48,7 @@ type placementSide struct {
 	reserve  int64
 	fd       int
 	dev      uint64
+	fsid     string // the filesystem's UUID, "" when not known
 	mnt      uint64
 	staging  int // -1 when the private area is not there (read-only open)
 	recovery int
@@ -356,8 +358,7 @@ type placementMover struct {
 	journal *HandoffJournal
 	sides   []*placementSide
 	// parity: a branch of the rule is covered by SnapRAID, so a recovery copy
-	// is kept until a sync covers its destination; this milestone never
-	// releases one there.
+	// is kept until a sync covers its destination (placement_parity.go).
 	parity bool
 	// busy lists the regular files some process holds open right now.
 	busy func(context.Context) (map[fileKey]string, error)
@@ -368,10 +369,6 @@ type placementMover struct {
 	// view open. Reconciliation then changes no name a client sees: a
 	// handoff whose original still has to be retired waits for the next run.
 	shared bool
-	// skipAwaiting: retired handoffs kept for parity are not read again.
-	// They wait on a sync, not on this pass, and reading them at every start
-	// would hash every file moved since the last sync.
-	skipAwaiting bool
 }
 
 // placementFaultPoints are the points a handoff passes, in order, when
@@ -475,7 +472,12 @@ func (m *placementMover) moveOne(ctx context.Context, src, dst *placementSide, c
 	rec := HandoffRecord{
 		OpID: newHandoffID(), RuleID: m.ruleID, RuleRev: m.ruleRev, RelPath: c.rel,
 		SrcFilesystem: src.dev, SrcDirectory: src.dir, DstFilesystem: dst.dev, DstDirectory: dst.dir,
+		SrcFilesystemID: src.fsid, DstFilesystemID: dst.fsid,
 		Source: handoffIDOf(&st),
+	}
+	if m.journal.Awaits(c.rel) {
+		res.skip = "awaiting_parity" // an earlier file of this name is still kept
+		return res, nil
 	}
 	m.at("before journal planned")
 	if err := m.journal.Begin(rec); err != nil {
@@ -665,7 +667,10 @@ func (m *placementMover) retire(ctx context.Context, rec HandoffRecord, src *pla
 	}
 	m.at("after fsync retire")
 	m.at("before journal retired")
-	next, err := m.journal.Advance(rec.OpID, PhaseRetired, func(r *HandoffRecord) { r.Recovery = handoffIDOf(&moved) })
+	next, err := m.journal.Advance(rec.OpID, PhaseRetired, func(r *HandoffRecord) {
+		r.Recovery = handoffIDOf(&moved)
+		r.RetiredAt = time.Now().Unix()
+	})
 	if err != nil {
 		return rec, "", persistErr(rec.RelPath, "was retired", err)
 	}
@@ -720,7 +725,7 @@ func (m *placementMover) release(rec HandoffRecord, src *placementSide) (string,
 		return "", persistErr(rec.RelPath, "is verified at its destination", err)
 	}
 	m.at("after journal released")
-	return m.dropRecovery(next, src)
+	return m.dropRecovery(m.rebase(next), src)
 }
 
 // dropRecovery removes a released handoff's recovery copy, if it is still

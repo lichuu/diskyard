@@ -342,6 +342,17 @@ test('filterPaletteItems matches labels, descriptions, and keywords case-insensi
   assert.deepEqual(filterPaletteItems(items, 'nonexistent'), []);
 });
 
+test('filterPaletteItems lists search-only items once something is typed', () => {
+  const items = [
+    { label: 'Storage', keywords: ['pools'] },
+    { label: 'Docs: Storage', keywords: ['docs', 'Balance'], searchOnly: true },
+  ];
+  assert.deepEqual(filterPaletteItems(items, '').map((i) => i.label), ['Storage']);
+  assert.deepEqual(filterPaletteItems(items, '  ').map((i) => i.label), ['Storage']);
+  assert.deepEqual(filterPaletteItems(items, 'storage').map((i) => i.label), ['Storage', 'Docs: Storage']);
+  assert.deepEqual(filterPaletteItems(items, 'balance').map((i) => i.label), ['Docs: Storage']);
+});
+
 test('buildJobSpec supports backup.verify with defaults, optional fields, and validation', () => {
   const shares = [{ id: 'sh_1', name: 'photos', path: '/srv/photos' }];
 

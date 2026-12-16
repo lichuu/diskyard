@@ -109,6 +109,14 @@ type HandoffRecord struct {
 	Recovery HandoffFileID `json:"recovery"` // the original after retirement
 	SHA256   string        `json:"sha256"`   // of the source and the staged copy
 
+	// The lasting identity (UUID) of the two filesystems. Device numbers are
+	// given out anew at every boot, and a recovery copy kept for parity
+	// outlives one: placementMover.rebase.
+	SrcFilesystemID string `json:"srcFilesystemId,omitempty"`
+	DstFilesystemID string `json:"dstFilesystemId,omitempty"`
+	// RetiredAt is when the original went into recovery, Unix seconds.
+	RetiredAt int64 `json:"retiredAt,omitempty"`
+
 	Phase HandoffPhase `json:"phase"`
 }
 
@@ -580,6 +588,26 @@ func (j *HandoffJournal) Len() int {
 
 // Empty reports whether the journal holds no record at all.
 func (j *HandoffJournal) Empty() bool { return j.Len() == 0 }
+
+// Awaits reports whether a retired handoff still holds relPath: its
+// original is kept until a sync covers the new place.
+func (j *HandoffJournal) Awaits(relPath string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.byID[j.byPath[relPath]].Phase == PhaseRetired
+}
+
+// OnlyRetired reports whether every record is a retired handoff and readable.
+func (j *HandoffJournal) OnlyRetired() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, rec := range j.byID {
+		if rec.Phase != PhaseRetired {
+			return false
+		}
+	}
+	return len(j.corrupt) == 0
+}
 
 // Corrupt lists the records that could not be read, with the paths they hold.
 func (j *HandoffJournal) Corrupt() []CorruptHandoff {

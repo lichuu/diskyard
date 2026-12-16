@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DocsLink from '../components/DocsLink.svelte';
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
   import {
@@ -574,7 +575,10 @@
 
 <div class="page-head head">
   <h1>System</h1>
-  <button class="btn sm" onclick={() => load(false)}>Refresh</button>
+  <div class="head-acts">
+    <button class="btn sm" onclick={() => load(false)}>Refresh</button>
+    <DocsLink section="system" label="System" />
+  </div>
 </div>
 
 <div class="subtabs">
@@ -605,21 +609,13 @@
     >
       <div class="card-top">
         <h2>Server</h2>
-        {#if configDirty}<span class="badge state hold">Not saved</span>{/if}
+        {#if configDirty}<span class="badge state hold">Not saved</span>{:else}<span class="muted small">Diskyard {session.version}</span>{/if}
       </div>
       {#if cfg.declarative}<p class="muted small flat">Set by the server's config file.</p>{/if}
       <div class="grid-2">
         <label class="field">Server address for shares<input type="text" bind:value={cfg.shareHost} placeholder="nas.example.com" /></label>
         <label class="field">Folders that can be shared<input type="text" bind:value={shareRootsText} placeholder="/mnt, /srv" /></label>
       </div>
-      <details class="reveal">
-        <summary>Advanced</summary>
-        <div class="grid-2">
-          <label class="field">Samba settings file<input type="text" bind:value={cfg.sambaInclude} /></label>
-          <label class="field">NFS exports file<input type="text" bind:value={cfg.nfsExports} /></label>
-        </div>
-      </details>
-
       <details class="reveal">
         <summary>Single sign-on: {oidcForm.enabled ? `on${oidcForm.name ? `, ${oidcForm.name}` : ''}` : 'off'}</summary>
         <div class="stack sso">
@@ -938,6 +934,7 @@
 <style>
   .head { margin-bottom: 12px; align-items: center; }
   .head h1 { margin: 0; }
+  .head-acts { display: flex; gap: 8px; align-items: center; }
   h2 { margin: 0; font-size: 16px; }
   .flat { margin: 0; }
   .links { display: flex; flex-wrap: wrap; gap: 4px 18px; }

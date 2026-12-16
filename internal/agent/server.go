@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,18 @@ type Policy struct {
 	// BackupRoots are folders outside shareRoots that backup jobs may read,
 	// such as /etc. Nothing is ever written or restored there.
 	BackupRoots []string `json:"backupRoots,omitempty"`
+}
+
+// policyKeys are the keys agent.json may hold, in the order of Policy.
+func policyKeys() []string {
+	t := reflect.TypeFor[Policy]()
+	var keys []string
+	for i := range t.NumField() {
+		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
+			keys = append(keys, name)
+		}
+	}
+	return keys
 }
 
 // DefaultPolicyPath is where the packaged diskyardd.service reads its policy.
@@ -90,7 +103,7 @@ func LoadPolicy(path string) (Policy, error) {
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
-		return p, fmt.Errorf("parse agent policy %s (keys: shareRoots, sambaMain, sambaInclude, nfsExports, allowBackupHooks, allowLVMSnapshots): %w", path, err)
+		return p, fmt.Errorf("parse agent policy %s (keys: %s): %w", path, strings.Join(policyKeys(), ", "), err)
 	}
 	if len(p.ShareRoots) == 0 {
 		p.ShareRoots = DefaultPolicy().ShareRoots

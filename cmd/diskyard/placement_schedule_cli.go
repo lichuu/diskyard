@@ -45,7 +45,7 @@ func addPlacementScheduleCommands(cmd *cobra.Command, opts *cliClientOpts) {
 				spec["minAgeHours"] = minAge
 			}
 			if stopNFSv3 && !closeFolder {
-				return errors.New("--stop-nfs-v3 withdraws an NFS export while the folder is closed; give --close-folder too")
+				return errors.New("--stop-nfsv3 withdraws an NFS export while the folder is closed; give --close-folder too")
 			}
 			if closeFolder {
 				spec["closeFolder"] = true
@@ -57,7 +57,10 @@ func addPlacementScheduleCommands(cmd *cobra.Command, opts *cliClientOpts) {
 	scheduleCmd.Flags().StringVar(&name, "name", "", "The job's name (default: from the rule's folder)")
 	scheduleCmd.Flags().IntVar(&minAge, "min-age-hours", 0, fmt.Sprintf("Move only files unchanged for this many hours, unless the fast tier is under its keep-free amount (0 to %d)", domain.MaxPlacementMinAgeHours))
 	scheduleCmd.Flags().BoolVar(&closeFolder, "close-folder", false, "Consent, recorded in your name, to close the folder while files move: its clients are disconnected for a few minutes. Without it files only move when nobody uses the folder")
-	scheduleCmd.Flags().BoolVar(&stopNFSv3, "stop-nfs-v3", false, "With --close-folder, also withdraw an NFS export; an NFSv3 client's unsent writes cannot be checked")
+	scheduleCmd.Flags().BoolVar(&stopNFSv3, "stop-nfsv3", false, "With --close-folder, also withdraw an NFS export; an NFSv3 client's unsent writes cannot be checked")
+	// The name it had before it matched folder move's.
+	scheduleCmd.Flags().BoolVar(&stopNFSv3, "stop-nfs-v3", false, "")
+	_ = scheduleCmd.Flags().MarkHidden("stop-nfs-v3")
 	cmd.AddCommand(scheduleCmd)
 
 	fam := jobFamily{noun: "move schedule", kinds: []string{jobs.PlacementMoveKind}, specKey: "ruleId"}

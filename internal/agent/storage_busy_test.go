@@ -41,7 +41,12 @@ func TestAgentCarriesBusyRefusals(t *testing.T) {
 	if !errors.Is(err, domain.ErrStorageBusy) || !strings.Contains(err.Error(), "is busy") {
 		t.Errorf("a streamed run refused busy = %v", err)
 	}
-	_, err = cli.PlanStorageOp(ctx, scrub)
+	// The pool reports the scrub a moment after the operation started.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err = cli.PlanStorageOp(ctx, scrub); err != nil || time.Now().After(deadline) {
+			break
+		}
+	}
 	if !errors.Is(err, domain.ErrStorageBusy) || !strings.Contains(err.Error(), "is busy") {
 		t.Errorf("a plan refused busy = %v", err)
 	}

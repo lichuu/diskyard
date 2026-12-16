@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -58,6 +59,21 @@ func TestLoadPolicyRefusesUnsafeOrMisspeltFiles(t *testing.T) {
 				t.Fatalf("LoadPolicy(%s) = %v, want an error naming the file and %q", name, err, tc.want)
 			}
 		})
+	}
+}
+
+// An unknown key is refused with the list of keys the file may hold.
+func TestLoadPolicyUnknownKeyListsEveryKey(t *testing.T) {
+	_, err := agent.LoadPolicy(writePolicy(t, `{"backup_roots":["/etc"]}`, 0o644))
+	if err == nil {
+		t.Fatal("LoadPolicy accepted an unknown key")
+	}
+	typ := reflect.TypeFor[agent.Policy]()
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" && !strings.Contains(err.Error(), name) {
+			t.Errorf("error %q does not name the key %s", err, name)
+		}
 	}
 }
 

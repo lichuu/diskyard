@@ -226,6 +226,7 @@ func (e linuxStorageEnv) placementBlockedHandoffs(job placementMoveJob) ([]strin
 		if err != nil {
 			return nil, 0, err
 		}
+		s.fsid = job.Filesystems[b.Dir]
 		m.sides = append(m.sides, s)
 	}
 	rr, err := m.reconcile(e.ctx, false)
@@ -283,7 +284,8 @@ func checkPlacementMove(env placementMoveEnv, ruleID string, revision int64) (Sa
 	if err := saved.Rule.Validate(); err != nil {
 		return saved, spec, err
 	}
-	if _, _, err := placementMoveTiers(saved.Rule); err != nil {
+	from, _, err := placementMoveTiers(saved.Rule)
+	if err != nil {
 		return saved, spec, err
 	}
 	branches, err := placementViewBranches(saved.Rule)
@@ -292,6 +294,7 @@ func checkPlacementMove(env placementMoveEnv, ruleID string, revision int64) (Sa
 	}
 	conf, confErr := env.placementSnapRAIDConf()
 	spec = placementMoveSpec{RuleID: saved.ID, Revision: saved.Revision, Direction: saved.Rule.Direction}
+	var covered, uncovered string // a source branch under SnapRAID, a destination that is not
 	for _, b := range branches {
 		i := slices.IndexFunc(saved.Approved, func(a domain.ApprovedAssignment) bool { return a.DirPath == b.Dir })
 		if i < 0 {
@@ -321,6 +324,17 @@ func checkPlacementMove(env placementMoveEnv, ruleID string, revision int64) (Sa
 		if confErr != nil || placementUnderSnapRAID(conf, b.Dir) {
 			spec.Parity = true
 		}
+		if confErr == nil {
+			switch under := placementUnderSnapRAID(conf, b.Dir); {
+			case b.Tier == from && under:
+				covered = b.Dir
+			case b.Tier != from && !under:
+				uncovered = b.Dir
+			}
+		}
+	}
+	if covered != "" && uncovered != "" {
+		return saved, spec, fmt.Errorf("SnapRAID protects %s but not %s: files moved there would lose their parity protection, so this rule cannot move files in this direction", covered, uncovered)
 	}
 	if spec.Parity && !slices.Contains(spec.Pools, "array") {
 		spec.Pools = append(spec.Pools, "array")
@@ -365,11 +379,11 @@ func placementUnderSnapRAID(conf, dir string) bool {
 }
 
 func (spec placementMoveSpec) job(saved SavedPlacementRule, journalDir string) placementMoveJob {
-	inodes := map[string]uint64{}
+	inodes, filesystems := map[string]uint64{}, map[string]string{}
 	for _, b := range spec.Branches {
-		inodes[b.Dir] = b.DirInode
+		inodes[b.Dir], filesystems[b.Dir] = b.DirInode, b.Filesystem
 	}
-	return placementMoveJob{RuleID: saved.ID, Revision: saved.Revision, Rule: saved.Rule, DirInodes: inodes, Parity: spec.Parity, JournalDir: journalDir,
+	return placementMoveJob{RuleID: saved.ID, Revision: saved.Revision, Rule: saved.Rule, DirInodes: inodes, Filesystems: filesystems, Parity: spec.Parity, JournalDir: journalDir,
 		MinAge: time.Duration(spec.MinAgeHours) * time.Hour}
 }
 
@@ -419,7 +433,7 @@ func (b *planBuilder) movePlacement() error {
 	}
 	b.warn("Each file is copied to the %s tier, verified, published without replacing anything, and only then is the original retired.", to)
 	if spec.Parity {
-		b.warn("SnapRAID covers a branch of this rule: every original is kept in recovery storage on its own disk until a sync covers its new place, so this run reclaims no space.")
+		b.warn("SnapRAID covers a branch of this rule: every original is kept in recovery storage on its own disk until a sync covers its new place, so the space comes back after the next sync.")
 	}
 	if awaiting > 0 {
 		b.warn("%d earlier handoffs still keep their recovery copies until a SnapRAID sync covers them.", awaiting)
@@ -476,6 +490,10 @@ func (h *LinuxHost) runPlacementMoveStep(ctx context.Context, step domain.Storag
 	journalDir, err := env.placementJournalDir(saved.ID)
 	if err != nil {
 		return err
+	}
+	if spec.Parity {
+		// A sync run outside Diskyard may have covered earlier moves.
+		h.releaseCoveredMoves(ctx, saved.ID, log)
 	}
 	rep, err := runPlacementMove(ctx, spec.job(saved, journalDir), placementMoveDeps{
 		access: h.placementMoveAccess(saved.ID, spec.Unattended, spec.CloseFolder),

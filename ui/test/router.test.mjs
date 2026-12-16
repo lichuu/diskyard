@@ -63,3 +63,26 @@ test('formatHash round-trips cleanly with parseHash', () => {
   assert.equal(routesEqual(parseHash(formatHash(viewerSystem), { isAdmin: false }), viewerSystem), true);
   assert.equal(defaultTabFor('system', false), 'access');
 });
+
+test('docs routes carry a page and a heading, for every role', () => {
+  assert.deepEqual(parseHash('#/docs'), { section: 'docs', tab: null, anchor: null });
+  assert.deepEqual(parseHash('#/docs/'), { section: 'docs', tab: null, anchor: null });
+  assert.deepEqual(parseHash('#/docs/jobs'), { section: 'docs', tab: 'jobs', anchor: null });
+  assert.deepEqual(parseHash('#/docs/jobs/missed-runs'), { section: 'docs', tab: 'jobs', anchor: 'missed-runs' });
+  assert.deepEqual(parseHash('#/DOCS/Jobs/Missed-Runs'), { section: 'docs', tab: 'jobs', anchor: 'missed-runs' });
+  assert.deepEqual(parseHash('#/docs/../x'), { section: 'docs', tab: null, anchor: null });
+  assert.deepEqual(parseHash('#/docs/jobs/<b>'), { section: 'docs', tab: 'jobs', anchor: null });
+  assert.deepEqual(parseHash('#/docs/configuration/agentjson', { isAdmin: false }), { section: 'docs', tab: 'configuration', anchor: 'agentjson' });
+  assert.equal(isRouteAllowed({ section: 'docs', tab: 'config', anchor: null }, false), true);
+
+  assert.equal(formatHash({ section: 'docs', tab: null }), '#/docs');
+  assert.equal(formatHash({ section: 'docs', tab: 'jobs', anchor: null }), '#/docs/jobs');
+  assert.equal(formatHash({ section: 'docs', tab: 'jobs', anchor: 'retention' }), '#/docs/jobs/retention');
+  for (const hash of ['#/docs', '#/docs/jobs', '#/docs/jobs/retention']) {
+    assert.equal(formatHash(parseHash(hash)), hash);
+  }
+
+  assert.deepEqual(makeRoute('docs', 'jobs', false, 'retention'), { section: 'docs', tab: 'jobs', anchor: 'retention' });
+  assert.equal(routesEqual(makeRoute('docs', 'jobs', true, 'a'), makeRoute('docs', 'jobs', true, 'b')), false);
+  assert.equal(routesEqual(makeRoute('docs', 'jobs', true, 'a'), makeRoute('docs', 'jobs', true, 'a')), true);
+});
