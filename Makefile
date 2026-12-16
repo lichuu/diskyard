@@ -6,7 +6,9 @@ DOCKER := docker run --rm --user "$(UID):$(GID)" -e HOME=/tmp \
 	-e GOFLAGS=-buildvcs=false \
 	-v "$(CURDIR)":/src -w /src
 GO     := $(DOCKER) $(IMAGE) go
-VERSION ?= 2.0.0-dev
+# packaging/version.sh: VERSION-dev, or the release a v* tag on HEAD names.
+VERSION ?= $(shell packaging/version.sh)
+DEB_VERSION = $(shell packaging/version.sh --deb $(VERSION))
 ARCH    ?= amd64
 
 .PHONY: tidy build test vet vuln openapi ui dev integration package package-test package-arch check
@@ -50,14 +52,12 @@ package: ui build
 	$(DOCKER) $(IMAGE) bash packaging/deb/build.sh --version "$(VERSION)" --arch "$(ARCH)" --bin-dir bin --out-dir dist
 
 package-test: package
-	bash test/deb_clean_install.sh "dist/diskyard_$(VERSION)_$(ARCH).deb"
+	bash test/deb_clean_install.sh "dist/diskyard_$(DEB_VERSION)_$(ARCH).deb"
 
-# Build an Arch Linux package (.pkg.tar.*) via packaging/arch/PKGBUILD.
-# Requires `makepkg` on an Arch Linux host or container; pass ARCH=arm64 on aarch64.
+# Build the x86_64 Arch Linux package (.pkg.tar.*) from packaging/arch/PKGBUILD
+# in an Arch Linux container.
 package-arch: ui build
-	@command -v makepkg >/dev/null 2>&1 || { echo "error: makepkg not found (run 'make package-arch' on Arch Linux or in an Arch container)"; exit 1; }
-	mkdir -p dist
-	cd packaging/arch && PKGDEST="$(CURDIR)/dist" makepkg -fc --noconfirm
+	bash packaging/arch/build.sh --version "$(VERSION)" --bin-dir bin --out-dir dist
 
 # Known vulnerabilities in the Go code that is actually reached (govulncheck)
 # and in the UI's npm dependencies. Fails when either finds one.

@@ -11,10 +11,10 @@ permissions:
 jobs:
   arch-package:
     runs-on: ubuntu-latest
-    env:
-      VERSION: 2.0.0-dev
     steps:
       - uses: actions/checkout@v7
+      - name: Version
+        run: echo "VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

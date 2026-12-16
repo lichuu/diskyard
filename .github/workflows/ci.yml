@@ -39,10 +39,12 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
-    env:
-      VERSION: 2.0.0-dev
     steps:
       - uses: actions/checkout@v7
+      - name: Version
+        run: |
+          echo "VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+          echo "DEB_VERSION=$(packaging/version.sh --deb)" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -73,13 +75,13 @@ jobs:
           npm run test:browser
       - name: Real Debian container tests (clean .deb install, integration, removal)
         run: |
-          bash test/deb_clean_install.sh "dist/diskyard_${VERSION}_amd64.deb"
+          bash test/deb_clean_install.sh "dist/diskyard_${DEB_VERSION}_amd64.deb"
           bash test/integration.sh
           bash test/package_removal.sh
       - name: Upload verified amd64 Debian package
         uses: actions/upload-artifact@v7
         with:
           name: diskyard-amd64-deb
-          path: dist/diskyard_${{ env.VERSION }}_amd64.deb
+          path: dist/diskyard_${{ env.DEB_VERSION }}_amd64.deb
           if-no-files-found: error
           retention-days: 14

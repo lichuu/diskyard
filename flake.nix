@@ -10,7 +10,7 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
-      version = "2.0.0-dev";
+      version = "${nixpkgs.lib.fileContents ./VERSION}-dev";
 
       pkgSet = pkgs.callPackage ./packaging/nix/package.nix {
         src = ./.;

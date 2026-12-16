@@ -13,7 +13,7 @@
   symlinkJoin,
   util-linux,
   src,
-  version ? "2.0.0-dev",
+  version,
 }:
 
 let
