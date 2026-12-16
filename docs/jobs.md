@@ -81,6 +81,7 @@ A restic job can back up thin LVM volumes through a read-only snapshot, taken ju
 - Rustic reads local, rclone, S3 and B2 repositories, with the same addresses and credentials as restic. For B2, Diskyard looks up the bucket's ID with the repository's key. It refuses SFTP (it cannot be held to the host keys Diskyard trusts) and the other backends.
 - Rustic reads no `rustic.toml`: not in root's config folder, not in `/etc/rustic`, not in the current folder. Diskyard gives it an empty profile of its own and only the variables the repository needs.
 - Rustic does not check what it restored. When a check restores a file, Diskyard compares it byte for byte with the backup.
+- A check that reads a subset reads at least what restic would read. Rustic can only split the packs into numbered groups, so a percentage or a size becomes a group that holds at least that share of the packs, and at least one pack of file data. `100%`, `1/1` and a size of the whole repository read every pack, and so does any subset of a repository too small to split. The job log says which group was read and how many packs it holds.
 
 ### Cloud copy (rclone)
 
