@@ -33,8 +33,8 @@ cd $dir
 get() { [ -s \"\$1\" ] || wget -q -O \"\$1\" \"\$2\"; }
 get debian.qcow2 https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
 get ubuntu.img https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
-scp -q bin/diskyard bin/diskyardd packaging/diskyardd.service packaging/diskyard-web.service packaging/diskyard.env packaging/agent.json \
-	packaging/deb/postinst "$here/checks.sh" "$here/vm.sh" "$host:$dir/v2/"
+scp -qr bin/diskyard bin/diskyardd packaging/diskyardd.service packaging/diskyard-web.service packaging/diskyard.env packaging/agent.json \
+	packaging/deb/postinst internal/unraid/testdata/basic "$here/checks.sh" "$here/vm.sh" "$host:$dir/v2/"
 
 mkdir -p .dev
 failed=0

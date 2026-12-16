@@ -1277,6 +1277,35 @@ else
   check "remove the disk's share" del_share disk2
 fi
 
+# Importing an Unraid config with its ownership kept: real SMB and NFS
+# clients write as whoever they are, and the files are Unraid's 99:100.
+section "shares imported from Unraid"
+U=/root/unraid-config; R=/srv/unraid
+export U R
+mkdir -p "$U" "$R"/{films,papers,crlf} /mnt/t-nfs; cp -r $T/unraid/. "$U/"; chmod -R a+rX "$U"; chmod a+x /root
+sed -i 's/^shareExportNFS=.*/shareExportNFS="e"/' "$U/shares/films.cfg"
+sed -i 's/^shareHostListNFS=.*/shareHostListNFS="127.0.0.1(rw,sec=sys,async,no_root_squash)"/' "$U/shares/papers.cfg"
+rm -f "$U"/shares/{odd,archive,secret}.cfg
+echo old > "$R/films/old.txt"; chown 1234:1234 "$R/films/old.txt"; chmod 640 "$R/films/old.txt"; chmod 777 "$R"/*
+uimport() { runuser -u _diskyard -- diskyard import unraid --from "$U" --root "$R" --passwords-from "$U/smbpasswd" "$@"; }
+check "the preview shows the shares" uimport
+refuse "the missing account for 99 is created only when confirmed" uimport --apply --keep-ownership
+check "import them, keeping Unraid's ownership" uimport --apply --keep-ownership --create-owner
+check "both are exported over NFS" bash -c 'exportfs -v | grep -q "$R/films" && exportfs -v | grep -q "$R/papers"'
+owner_is() { local got; got=$(stat -c '%u:%g' "$2"); [ "$got" = "$1" ] || { echo "$2 is $got, not $1"; return 1; }; }
+export -f owner_is
+mount -t nfs4 "127.0.0.1:$R/films" /mnt/t-nfs
+check "a public export: root's file is 99:100" bash -c 'echo a > /mnt/t-nfs/root.txt && owner_is 99:100 "$R/films/root.txt"'
+check "and another user's too" bash -c 'setpriv --reuid 1234 --regid 1234 --clear-groups sh -c "echo b > /mnt/t-nfs/user.txt" && owner_is 99:100 "$R/films/user.txt"'
+umount /mnt/t-nfs; mount -t nfs4 "127.0.0.1:$R/papers" /mnt/t-nfs
+check "a private export keeps its own options: each client user stays who they are" bash -c 'echo a > /mnt/t-nfs/root.txt && owner_is 0:0 "$R/papers/root.txt" && setpriv --reuid 1234 --regid 1234 --clear-groups sh -c "echo b > /mnt/t-nfs/user.txt" && owner_is 1234:1234 "$R/papers/user.txt"'
+umount /mnt/t-nfs
+check "a guest's SMB file is 99:100, open to everyone" bash -c 'smbclient //127.0.0.1/films -N -c "put /etc/hostname guest.txt; mkdir gdir" && owner_is 99:100 "$R/films/guest.txt" && owner_is 99:100 "$R/films/gdir" && test "$(stat -c %a "$R/films/guest.txt" "$R/films/gdir" | xargs)" = "666 777"'
+check "a program running as 99:100 reads and changes what each client wrote" setpriv --reuid 99 --regid 100 --clear-groups sh -ec 'cd "$R/films"; for f in root.txt user.txt guest.txt; do cat $f >/dev/null; echo more >> $f; done; echo c > gdir/c.txt'
+check "the file that was there is as it was" test "$(stat -c '%u:%g %a' "$R/films/old.txt") $(cat "$R/films/old.txt")" = "1234:1234 640 old"
+for s in films papers crlf; do del_share $s >/dev/null 2>&1; done
+rm -rf "$U" "$R"
+
 section "no shares left"
 # "In sync" means Diskyard's own files on the host are what the database
 # would write, also when the database has no share of that kind left.
