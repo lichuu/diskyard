@@ -215,7 +215,7 @@ func (o *OIDCConfig) Validate(hasLocalAdmin bool) error {
 			return errors.New("password sign-in is off and no single sign-on rule grants admin, so nobody could administer this server: add an admin group, email or subject, or turn password sign-in back on")
 		}
 		if !hasLocalAdmin {
-			return errors.New("no single sign-on rule grants admin and there is no local admin account, so nobody could administer this server: add an admin group, email or subject, or create a local admin first (sudo diskyard passwd)")
+			return errors.New("no single sign-on rule grants admin and there is no local admin account, so nobody could administer this server: add an admin group, email or subject, or create a local admin first (sudo -u _diskyard diskyard passwd)")
 		}
 	}
 	return nil

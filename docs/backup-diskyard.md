@@ -1,0 +1,53 @@
+# Backing up and restoring Diskyard
+
+Diskyard's own state is small. Back it up as well as your data: without it, you set up shares, jobs and alerts again by hand.
+
+| Path | Holds |
+| --- | --- |
+| `/var/lib/diskyard/diskyard.db` (with `-wal` and `-shm`) | shares, share user links, jobs and their history, accounts, API keys, alert destinations, settings, the audit log |
+| `/var/lib/diskyard/master.key` | the key that decrypts the secrets in the database: repository passwords, cloud credentials, the single sign-on client secret, alert tokens |
+| `/var/lib/diskyard/known_hosts` | the SSH host keys pinned for pull jobs |
+| `/etc/diskyard` | `diskyard.env`, `agent.json`, and `rclone.conf` with the cloud storage remotes |
+| `/var/lib/diskyardd` | the agent's record of storage operations |
+
+The database is useless without `master.key`, and the key opens every stored secret: keep them together, and as private as the data they protect.
+
+## With a backup job
+
+Tick **Diskyard's settings** on a [restic backup job](jobs.md#restic). Each run then writes a consistent copy of the database and `master.key` to `/var/lib/diskyard/settings-backup` and backs that folder up. On a new server, restore that folder [with restic itself](restore.md#without-diskyard): the repository password is in the lost database. Then put its `diskyard.db` and `master.key` in `/var/lib/diskyard` as below. To back up `/etc/diskyard` too, list it in a job that backs up fixed folders rather than a share. It is outside the share roots, so add it to `backupRoots` in [`agent.json`](configuration.md#agentjson) first.
+
+## By hand
+
+Stop the console for a consistent copy:
+
+```bash
+sudo systemctl stop diskyard-web
+sudo tar -czf diskyard-backup.tgz /var/lib/diskyard/diskyard.db* /var/lib/diskyard/master.key /etc/diskyard
+sudo systemctl start diskyard-web
+```
+
+Jobs whose time passes while the console is stopped run once when it starts again.
+
+## Restore
+
+On a new server, install the same version of Diskyard first (see [Install](install.md)), without running `passwd`. Then:
+
+```bash
+sudo systemctl stop diskyard-web diskyardd
+sudo tar -xzf diskyard-backup.tgz -C /
+sudo chown -R _diskyard:_diskyard /var/lib/diskyard
+sudo chown -R root:root /etc/diskyard
+sudo chmod 644 /etc/diskyard/agent.json
+sudo systemctl start diskyardd diskyard-web
+sudo -u _diskyard diskyard share apply
+```
+
+`share apply` writes the Samba and NFS files from the database. Pools, mounts and disks are not in the backup: they are on the disks themselves. Import ZFS pools, mount the filesystems, and check that the shares' folders are where they were.
+
+## Settings backup file
+
+**System → Settings → Settings backup → Download backup** downloads a JSON file with the settings, shares, jobs, alert destinations and limits, remote mounts, share user links and folder rules. It holds no secrets: the console lists which ones to enter again after a restore. It does not hold accounts, API keys, cloud storage remotes or job history.
+
+**Restore from a backup file** replaces the shares, jobs, alert destinations, remote mounts and links with those in the file, and applies the shares. Restored folder rules start as drafts. The Samba and NFS file paths and the declarative mode of the running server are kept.
+
+Keep the file private: it describes your server. It is no replacement for the files above.

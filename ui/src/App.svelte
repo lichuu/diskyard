@@ -42,6 +42,9 @@
   import Search from '@lucide/svelte/icons/search';
   import LogOut from '@lucide/svelte/icons/log-out';
   import PanelLeft from '@lucide/svelte/icons/panel-left';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import docsIndex from 'virtual:docs-index';
+  import { docsPaletteItems } from './lib/docs';
   import Palette, { type PaletteAction } from './components/Palette.svelte';
 
   const nav = [
@@ -50,6 +53,7 @@
     { id: 'storage', label: 'Storage', icon: HardDrive },
     { id: 'protection', label: 'Protection', icon: ShieldCheck },
     { id: 'system', label: 'System', icon: Settings },
+    { id: 'docs', label: 'Docs', icon: BookOpen },
   ] satisfies { id: Section; label: string; icon: typeof Settings }[];
 
   // The sidebar can shrink to its icons; the choice is kept on this device.
@@ -109,8 +113,8 @@
     writeHash(route, true);
   }
 
-  async function navigateTo(nextSection: Section, nextTab?: string | null): Promise<boolean> {
-    const target = makeRoute(nextSection, nextTab, isAdmin);
+  async function navigateTo(nextSection: Section, nextTab?: string | null, anchor?: string | null): Promise<boolean> {
+    const target = makeRoute(nextSection, nextTab, isAdmin, anchor);
     if (routesEqual(route, target)) return true;
     if (!(await confirmDiscard())) return false;
     route = target;
@@ -173,7 +177,26 @@
       keywords: ['config', 'settings', 'oidc', 'alerts', 'keys', 'mcp', 'audit'],
       run: () => { void navigateTo('system'); },
     },
+    {
+      id: 'nav-docs',
+      label: 'Docs',
+      keywords: ['help', 'documentation', 'manual'],
+      run: () => { void navigateTo('docs'); },
+    },
+    ...docsPaletteItems(docsIndex, (page, anchor) => { void navigateTo('docs', page, anchor); }),
   ];
+
+  // The docs view and its pages load the first time they are opened.
+  let docsView: Promise<typeof import('./views/Docs.svelte')> | null = null;
+  function loadDocs() {
+    docsView ??= import('./views/Docs.svelte');
+    return docsView;
+  }
+
+  function openDocsFromMenu() {
+    menuOpen = false;
+    void navigateTo('docs');
+  }
 
   async function loadMemberAccount() {
     memberLoading = true;
@@ -525,7 +548,7 @@
       </div>
       {#each nav as item}
         <button
-          class="nav-btn {section === item.id ? 'active' : ''}"
+          class="nav-btn nav-{item.id} {section === item.id ? 'active' : ''}"
           aria-current={section === item.id ? 'page' : undefined}
           title={collapsed ? item.label : undefined}
           onclick={() => void navigateTo(item.id)}
@@ -579,6 +602,7 @@
           {#if notices.host}<div class="nav-menu-host">{notices.host}</div>{/if}
         </div>
         <button type="button" role="menuitem" class="menu-item" onclick={openPaletteFromMenu}>Jump to…</button>
+        <button type="button" role="menuitem" class="menu-item" aria-current={section === 'docs' ? 'page' : undefined} onclick={openDocsFromMenu}>Docs</button>
         <button type="button" role="menuitem" class="menu-item" onclick={signOut}>Sign out</button>
       </div>
     {/if}
@@ -621,6 +645,10 @@
           tab={route.section === 'protection' ? route.tab : 'jobs'}
           onSelectTab={(t) => navigateTo('protection', t)}
         />
+      {:else if section === 'docs'}
+        {#await loadDocs() then mod}
+          <mod.default page={route.section === 'docs' ? route.tab : null} anchor={route.section === 'docs' ? route.anchor ?? null : null} />
+        {/await}
       {:else}
         <System
           {liveTick}

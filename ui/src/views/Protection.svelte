@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DocsLink from '../components/DocsLink.svelte';
   import { tick, untrack } from 'svelte';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { api, apiErr, fmtBytes } from '../lib/client';
@@ -988,6 +989,7 @@
       <button class="btn primary" type="button" onclick={() => (snapFormOpen = true)}>Take snapshot</button>
     {/if}
     <button class="btn" type="button" onclick={() => load(false)}>Refresh</button>
+    <DocsLink section="protection" label="Protection" />
   </div>
 </div>
 

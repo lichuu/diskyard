@@ -85,7 +85,7 @@ func newStorageFolderCmd(op cliOpener) *cobra.Command {
 			return opts.emit(cmd, rec)
 		},
 	}
-	saveCmd.Flags().StringVar(&editID, "id", "", "Id of the saved rule to replace (from `diskyard storage folder list`)")
+	saveCmd.Flags().StringVar(&editID, "id", "", "Id of the saved rule to replace (from diskyard storage folder list)")
 	saveCmd.Flags().Int64Var(&editRevision, "revision", 0, "Revision the rule was read at (required with --id)")
 	cmd.AddCommand(saveCmd)
 

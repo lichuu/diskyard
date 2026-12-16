@@ -1,0 +1,64 @@
+# Folder placement and moves
+
+A folder rule lets one folder live on two kinds of storage: new files land on **fast storage** (an SSD) and finished files move to **slow storage** (disks). Clients keep using one folder, the rule's folder, whichever storage holds a file. Manage rules under **Storage → Folders**, or with `diskyard storage folder`.
+
+A rule is a mergerfs mount of the rule's folder over the folders of both tiers. A new file goes to the first folder whose tier still has its **Keep free** amount free; an existing file is changed where it is.
+
+## Requirements
+
+- mergerfs installed. Different keep-free amounts on the two tiers need mergerfs 2.31.0 or later; an older mergerfs refuses such a rule.
+- The tier folders on distinct mounted ext4, XFS or Btrfs filesystems inside the share roots.
+
+## A rule's life
+
+1. **New folder rule** saves a draft: the rule's folder, the folders of fast storage and of slow storage, how much each keeps free, and what happens to finished files: **Keep files where they land**, **Move to slow storage when finished** or **Bring back to fast storage when there is room**. A draft changes nothing.
+2. **Preview** scans the folders' metadata and reports conflicts (the same path on both tiers), skipped files and the estimated space. It moves nothing.
+3. **Activate** plans the mount from the saved rule and runs it when you type the confirmation phrase.
+
+An active rule offers:
+
+| Action | Does |
+| --- | --- |
+| **Move files** | Moves the finished files to the other tier now. The folder is closed while files move: the clients of the shares at or under it are disconnected, and open files get 2 minutes to finish. A share's NFS export is withdrawn too only when you tick **Also stop its NFS export meanwhile**: the server cannot see an NFSv3 client's unsent writes. Nothing is removed until its copy is checked. |
+| **Pause** | Stops automatic moves; the folder is served as before. **Resume** starts them again. |
+| **Drain** | Sends every new file to the tier you keep. Nothing moves; files already on the other side stay there. |
+| **Detach** | Removes the mergerfs mount: the folder is served straight from the one tier that holds its files. |
+
+Every action on a saved rule names the revision it was read at; a rule changed in the meantime is refused, and you start again from the current one.
+
+## Scheduled moves
+
+A **Move finished files to slow storage** [job](jobs.md) moves files on a schedule:
+
+- With **Close this folder while files move**, a run closes the folder like **Move files** does. Your consent is recorded with your name.
+- Without it, a run moves files only while nothing uses the folder. Otherwise it is skipped and changes nothing; the job's history says why.
+- A minimum age moves only files unchanged for that many hours, unless fast storage is under its keep-free amount: then the oldest files move first until it is back at its recovery target.
+
+From the command line:
+
+```bash
+sudo -u _diskyard diskyard storage folder schedule RULE_ID "0 4 * * *" --min-age-hours 24
+sudo -u _diskyard diskyard storage folder history RULE_ID
+```
+
+## Preview from the command line
+
+Save a rule as `rule.json`:
+
+```json
+{
+  "clientPath": "/srv/imports",
+  "primary": {"directories": ["/mnt/fast/imports"], "reserveBytes": 16777216},
+  "secondary": {"directories": ["/mnt/archive/imports"], "reserveBytes": 16777216},
+  "direction": "to_secondary"
+}
+```
+
+```bash
+sudo -u _diskyard diskyard storage preview rule.json
+sudo -u _diskyard diskyard storage folder save rule.json
+```
+
+`direction` is `off`, `to_secondary` or `to_primary`. `preview` scans directory metadata only: it cannot move files, mount anything or enable caching. A check for open files is a point-in-time observation. Redundancy is reported as unknown.
+
+**Storage → Disks & Pools → Preview placement** runs the same preview in the console. The demo (`diskyard dev`) never reads host files.
