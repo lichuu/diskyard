@@ -895,8 +895,8 @@ check "the missing disk is listed as a problem and alerted" wait_for 135 bash -c
 echo running > "$D3DEV"
 check "online again once the disk is back" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"online\""'
 vgreduce -q tvg "$D3" >/dev/null 2>&1
-vgremove -q -y tvg >/dev/null 2>&1; pvremove -q -y "$D6" >/dev/null 2>&1; wipefs -qa "$D6" >/dev/null 2>&1
-check "the disks of the volume group are free again" bash -c '! pvs --noheadings -o pv_name | grep -qE "$D6\b"'
+check "remove the pool" plan '{"action":"destroy_pool","kind":"lvm","pool":"tvg"}'
+check "its disk is free again" bash -c '! vgs tvg && ! grep -q tvg /etc/fstab && ! findmnt -S /dev/mapper/tvg-data && ! pvs "$D6"'
 pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1
 
 section "backup commands and LVM snapshots"
