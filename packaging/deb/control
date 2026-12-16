@@ -3,7 +3,7 @@ Version: @VERSION@
 Section: admin
 Priority: optional
 Architecture: amd64
-Depends: samba
+Depends: adduser, samba
 Recommends: nfs-kernel-server, smartmontools, restic, rclone
 Maintainer: diskyard <diskyard@example.com>
 Description: Privilege-separated web console, CLI and MCP server for Linux file servers
