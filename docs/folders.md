@@ -52,7 +52,16 @@ When slow storage is a SnapRAID data disk, a moved file has no parity until the 
 
 ## Other pools over the same disks
 
-A mergerfs pool that also shows a rule's disks, for example one pool over every disk, blocks its moves: files could be in use through that pool, and Diskyard cannot close it. Use disks or folders that no other pool covers.
+A mergerfs pool that also shows a rule's folders, for example one pool over every disk, is kept out of them while files move. For the length of the move Diskyard puts an empty, read-only folder over each of the rule's folders on the disks. The pool then shows that folder empty and read-only, through every mount of it, container, share and export. Its other folders stay as they are. A file the pool already has open is waited for, as with the rule's own folder. The preview, the activation and the move each say which pools this applies to.
+
+Because of such a pool, a scheduled move has to close the folder: without closing it, the pool always reaches the files and the run is skipped.
+
+Limits:
+
+- A pool built on one of the rule's folders itself, or on a folder inside one, cannot be kept out. Files do not move while it is mounted. Use a folder inside its disks.
+- A container or bind mount of the disks themselves, not of a pool, still keeps files from moving.
+- An NFS export of the pool stays published; only the folder in it is closed. If the server speaks NFSv3, the move needs the same approval as for the rule's own export.
+- Diskyard's backups, copies and SnapRAID runs wait while files move, and a move does not start while one of them runs. Tools outside Diskyard that read the pool or the disks meanwhile, such as a backup or `snapraid` from cron, see the folder empty.
 
 ## Preview from the command line
 
