@@ -209,6 +209,12 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 				}
 			}
 		}
+		if err := s.Auth.CheckOIDC(ctx, bundle.Config.OIDC); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err := s.Auth.ApplySSORules(ctx); err != nil { // notes the rules in force until now
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		summary, err := s.Store.ImportConfigBundle(ctx, s.Host, bundle, p.Actor)
 		if err != nil {
 			s.audit(ctx, p, "config.import", "system", "error", err.Error())
@@ -216,6 +222,9 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 				return nil, huma.Error409Conflict(err.Error())
 			}
 			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err := s.Auth.ApplySSORules(ctx); err != nil {
+			return nil, huma.Error500InternalServerError("config imported, but people signed in through single sign-on could not be signed out", err)
 		}
 		if s.Jobs != nil {
 			if err := s.Jobs.Reload(context.WithoutCancel(ctx)); err != nil {

@@ -17,7 +17,7 @@ sudo systemctl restart diskyard-web
 | `DISKYARD_TLS_KEY` | none | Private key (PEM) for direct HTTPS. May be readable by root only. |
 | `DISKYARD_SECURE_COOKIES` | `true` | `false` lets browsers sign in over plain HTTP. Always `true` when serving HTTPS directly. |
 | `DISKYARD_TRUSTED_PROXIES` | none | Comma-separated addresses or networks (`127.0.0.1,::1`, `192.0.2.0/24`) of reverse proxies whose `X-Forwarded-For` header names the browser. |
-| `DISKYARD_KNOWN_HOSTS` | `/var/lib/diskyard/known_hosts` | The file of SSH host keys pinned for pull jobs. The service can write only under `/var/lib/diskyard`. |
+| `DISKYARD_KNOWN_HOSTS` | `/var/lib/diskyard/known_hosts` | The file of SSH host keys pinned for pull jobs. It must stay under `/var/lib/diskyard`, where the service can write; SFTP cloud remotes always use the default file. |
 
 An empty value counts as unset. A wrong value stops the service, and `journalctl -u diskyard-web` names the key and the file.
 

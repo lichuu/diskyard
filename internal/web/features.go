@@ -184,6 +184,9 @@ func (s *Server) registerFeatureOps(api huma.API) {
 		if secrets == nil {
 			secrets = domain.LegacyRemoteSecret(in.Body.Remote.Provider, in.Body.Secret)
 		}
+		if err := jobs.CheckRemoteHostKey(in.Body.Remote); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if err := s.Host.SaveCloudRemote(ctx, in.Body.Remote, secrets); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

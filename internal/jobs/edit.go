@@ -181,6 +181,9 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 	if err := CheckOutsideSources(ctx, e.store, cur.Kind, cur.Spec, next.Spec, ch.Admin); err != nil {
 		return domain.Job{}, err
 	}
+	if err := CheckSecretUse(ctx, e.store, next, cur.Spec, ch.Secret != "" || ch.ClearSecret, ch.Admin); err != nil {
+		return domain.Job{}, err
+	}
 	if err := e.ValidateJob(next); err != nil {
 		return domain.Job{}, &InvalidJobError{Msg: err.Error()}
 	}

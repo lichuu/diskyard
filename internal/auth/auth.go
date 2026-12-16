@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -121,6 +122,10 @@ type Manager struct {
 
 	oidcMu     sync.Mutex
 	oidcStates map[string]oidcPending
+	// The last provider discovered, its issuer and when.
+	oidcProv       *gooidc.Provider
+	oidcProvIssuer string
+	oidcProvAt     time.Time
 
 	dummyOnce sync.Once
 	dummyHash string
@@ -197,9 +202,9 @@ func (m *Manager) ChangeOwnPassword(ctx context.Context, clientIP, name, current
 		return ErrBadCredentials
 	}
 	if !m.verify(acct.PasswordHash, current) {
-		m.Limiter.RecordFailure(clientIP)
 		return errors.New("the current password is wrong")
 	}
+	m.Limiter.Release(clientIP)
 	hash, err := HashPassword(next)
 	if err != nil {
 		return err
@@ -249,13 +254,96 @@ func (m *Manager) keepAdmin(ctx context.Context) bool {
 	return cfg.OIDC == nil || !cfg.OIDC.Enabled || !cfg.OIDC.HasAdminRule()
 }
 
-// SetAccountRole changes a local account's role. The new role applies to its
-// open sessions at once.
+// SetAccountRole changes a local account's role. The new role applies at
+// once: to its open sessions, and to its assistants, which are disconnected
+// when they hold more than the role allows.
 func (m *Manager) SetAccountRole(ctx context.Context, name, role string) error {
 	if err := domain.ValidateAccount(name, role); err != nil {
 		return err
 	}
-	return m.Store.SetAccountRole(ctx, name, role, m.keepAdmin(ctx))
+	if err := m.Store.SetAccountRole(ctx, name, role, m.keepAdmin(ctx)); err != nil {
+		return err
+	}
+	return m.revokeExcessGrants(ctx, name, role)
+}
+
+// roleAllows reports whether someone with role may hand out scopes.
+func roleAllows(role string, scopes []string) bool {
+	p := Principal{Role: role, Scopes: scopesForRole(role)}
+	for _, sc := range scopes {
+		if !p.Can(sc) {
+			return false
+		}
+	}
+	return true
+}
+
+// revokeExcessGrants disconnects the assistants actor approved that hold
+// more than role allows; with no role, all of them.
+func (m *Manager) revokeExcessGrants(ctx context.Context, actor, role string) error {
+	grants, err := m.Store.ListOAuthGrants(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if g.Actor != actor || role != "" && roleAllows(role, g.Scopes) {
+			continue
+		}
+		if err := m.Store.DeleteOAuthGrant(ctx, g.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// RevokeSSO signs everyone out who came in through single sign-on and
+// disconnects the assistants they approved: what they may do follows the
+// rules in force, which changed.
+func (m *Manager) RevokeSSO(ctx context.Context) error {
+	if err := m.Store.DeleteSessionsByMethod(ctx, "oidc"); err != nil {
+		return err
+	}
+	grants, err := m.Store.ListOAuthGrants(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if _, err := m.Store.GetAccount(ctx, g.Actor); err == nil {
+			continue
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err := m.Store.DeleteOAuthGrant(ctx, g.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// actorRole is the role a person holds now: their local account's, or the
+// one their last single sign-on gave them. It is empty for someone who may
+// not sign in.
+func (m *Manager) actorRole(ctx context.Context, actor string) (string, error) {
+	acct, err := m.Store.GetAccount(ctx, actor)
+	if err == nil {
+		return acct.Role, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if blocked, err := m.Store.SSOActorBlocked(ctx, actor); err != nil || blocked {
+		return "", err
+	}
+	users, err := m.Store.ListSSOUsers(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, u := range users { // newest sign-in first
+		if u.Name == actor {
+			return u.Role, nil
+		}
+	}
+	return "", nil
 }
 
 // DeleteAccount removes a local account, its sessions and its assistants.
@@ -303,17 +391,15 @@ func (m *Manager) LoginPassword(ctx context.Context, clientIP, name, password st
 	acct, err := m.Store.GetAccount(ctx, name)
 	if err != nil {
 		m.burn(password)
-		m.Limiter.RecordFailure(clientIP)
 		if !m.HasLocalAdmin(ctx) {
 			return "", Principal{}, errors.New("no admin account exists yet: finish the first-run setup")
 		}
 		return "", Principal{}, ErrBadCredentials
 	}
 	if !m.verify(acct.PasswordHash, password) {
-		m.Limiter.RecordFailure(clientIP)
 		return "", Principal{}, ErrBadCredentials
 	}
-	m.Limiter.Reset(clientIP)
+	m.Limiter.Release(clientIP)
 	tok, err := m.IssueSession(ctx, acct.Name, acct.Role, "password")
 	if err != nil {
 		return "", Principal{}, err
@@ -370,15 +456,14 @@ func (m *Manager) ClaimSetup(ctx context.Context, clientIP, code, name, password
 	raw, err := m.Store.GetSecret(ctx, setupCodeSecret)
 	var rec setupCodeRecord
 	if err != nil || json.Unmarshal(raw, &rec) != nil {
-		m.Limiter.RecordFailure(clientIP)
 		return "", Principal{}, ErrBadSetupCode
 	}
 	exp, err := time.Parse(time.RFC3339, rec.ExpiresAt)
 	got := hex.EncodeToString(hashToken(normalizeSetupCode(code)))
 	if err != nil || !time.Now().Before(exp) || subtle.ConstantTimeCompare([]byte(got), []byte(rec.Hash)) != 1 {
-		m.Limiter.RecordFailure(clientIP)
 		return "", Principal{}, ErrBadSetupCode
 	}
+	m.Limiter.Release(clientIP)
 	if err := domain.ValidateAccount(name, domain.RoleAdmin); err != nil {
 		return "", Principal{}, err
 	}
@@ -393,7 +478,6 @@ func (m *Manager) ClaimSetup(ctx context.Context, clientIP, code, name, password
 		return "", Principal{}, err
 	}
 	_ = m.Store.DeleteSecret(ctx, setupCodeSecret)
-	m.Limiter.Reset(clientIP)
 	tok, err := m.IssueSession(ctx, name, domain.RoleAdmin, "password")
 	if err != nil {
 		return "", Principal{}, err
@@ -613,6 +697,14 @@ func (m *Manager) RefreshAssistant(ctx context.Context, clientID, refreshToken s
 		_ = m.Store.DeleteOAuthGrant(ctx, g.ID)
 		return OAuthTokens{}, store.OAuthGrant{}, store.ErrOAuthRefreshReused
 	}
+	role, err := m.actorRole(ctx, g.Actor)
+	if err != nil {
+		return OAuthTokens{}, store.OAuthGrant{}, err
+	}
+	if role == "" || !roleAllows(role, g.Scopes) {
+		_ = m.Store.DeleteOAuthGrant(ctx, g.ID)
+		return OAuthTokens{}, store.OAuthGrant{}, store.ErrNotFound
+	}
 	t, err := m.issueAccess(ctx, g)
 	if err != nil {
 		return OAuthTokens{}, store.OAuthGrant{}, err
@@ -624,29 +716,58 @@ func (m *Manager) RefreshAssistant(ctx context.Context, clientID, refreshToken s
 // --- External OIDC SSO (coreos/go-oidc/v3) ---
 
 // CheckOIDC refuses a configuration under which single sign-on would let
-// nobody administer the server, at startup and whenever it is saved.
+// nobody administer the server.
 func (m *Manager) CheckOIDC(ctx context.Context, cfg *domain.OIDCConfig) error {
 	return cfg.Validate(m.HasLocalAdmin(ctx))
 }
 
-// CheckStartup is CheckOIDC on the stored configuration.
-func (m *Manager) CheckStartup(ctx context.Context) error {
+// ssoRulesFlag holds a hash of the single sign-on rules people signed in
+// under.
+const ssoRulesFlag = "sso_rules"
+
+// ApplySSORules signs out everyone who came in through single sign-on, with
+// their assistants, when its rules are not the ones they came in under,
+// whichever way the settings changed: the page, an import or the declarative
+// file.
+func (m *Manager) ApplySSORules(ctx context.Context) error {
 	cfg, err := m.Store.GetConfig(ctx)
 	if err != nil {
 		return err
 	}
-	if err := m.CheckOIDC(ctx, cfg.OIDC); err != nil {
-		return fmt.Errorf("single sign-on configuration: %w", err)
+	var rules domain.OIDCConfig
+	if cfg.OIDC != nil && cfg.OIDC.Enabled {
+		rules = *cfg.OIDC
+		rules.Name, rules.HasSecret = "", false
 	}
-	return nil
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	now := hex.EncodeToString(hashToken(string(raw)))
+	before, err := m.Store.GetMetaFlag(ctx, ssoRulesFlag)
+	if err != nil || before == now {
+		return err
+	}
+	if before != "" {
+		if err := m.RevokeSSO(ctx); err != nil {
+			return err
+		}
+	}
+	return m.Store.SetMetaFlag(ctx, ssoRulesFlag, now)
 }
 
-func (m *Manager) StartOIDC(ctx context.Context) (string, error) {
+// maxOIDCPending bounds the sign-ins waiting for the provider: anyone can
+// start one. Past it the oldest makes room.
+const maxOIDCPending = 1024
+
+// StartOIDC begins a sign-in. It returns the provider's address to send the
+// browser to and the state the same browser must come back with.
+func (m *Manager) StartOIDC(ctx context.Context) (authURL, state string, err error) {
 	_, oauthCfg, _, err := m.loadOIDC(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	state := randomToken(18)
+	state = randomToken(18)
 	nonce := randomToken(18)
 	verifier := oauth2.GenerateVerifier()
 
@@ -657,15 +778,24 @@ func (m *Manager) StartOIDC(ctx context.Context) (string, error) {
 			delete(m.oidcStates, k)
 		}
 	}
+	for len(m.oidcStates) >= maxOIDCPending {
+		oldest := ""
+		for k, v := range m.oidcStates {
+			if oldest == "" || v.createdAt.Before(m.oidcStates[oldest].createdAt) {
+				oldest = k
+			}
+		}
+		delete(m.oidcStates, oldest)
+	}
 	m.oidcStates[state] = oidcPending{verifier: verifier, nonce: nonce, createdAt: now}
 	m.oidcMu.Unlock()
 
-	authURL := oauthCfg.AuthCodeURL(
+	authURL = oauthCfg.AuthCodeURL(
 		state,
 		oauth2.S256ChallengeOption(verifier),
 		gooidc.Nonce(nonce),
 	)
-	return authURL, nil
+	return authURL, state, nil
 }
 
 // flexBool reads a claim providers send as true or "true".
@@ -778,6 +908,9 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	}
 	actor := oidcActor(claims)
 	role := cfg.RoleFor(claims)
+	if err := m.revokeExcessGrants(ctx, actor, role); err != nil {
+		return OIDCResult{}, err
+	}
 	if role == "" {
 		return OIDCResult{Actor: actor}, ErrOIDCRefused
 	}
@@ -794,6 +927,27 @@ func (m *Manager) CompleteOIDC(ctx context.Context, state, code string) (OIDCRes
 	return OIDCResult{Token: sessionToken, Actor: actor, Role: role}, nil
 }
 
+// oidcProvider returns the issuer's discovery answer, kept for a while so
+// that starting sign-ins does not make this server flood the provider. Its
+// keys are fetched again by the library when they change.
+func (m *Manager) oidcProvider(ctx context.Context, issuer string) (*gooidc.Provider, error) {
+	m.oidcMu.Lock()
+	p, fresh := m.oidcProv, m.oidcProvIssuer == issuer && time.Since(m.oidcProvAt) < 10*time.Minute
+	m.oidcMu.Unlock()
+	if fresh && p != nil {
+		return p, nil
+	}
+	// The provider outlives this request, so it keeps none of its deadline.
+	p, err := gooidc.NewProvider(gooidc.ClientContext(context.WithoutCancel(ctx), &http.Client{Timeout: 15 * time.Second}), issuer)
+	if err != nil {
+		return nil, err
+	}
+	m.oidcMu.Lock()
+	m.oidcProv, m.oidcProvIssuer, m.oidcProvAt = p, issuer, time.Now()
+	m.oidcMu.Unlock()
+	return p, nil
+}
+
 func (m *Manager) loadOIDC(ctx context.Context) (*domain.OIDCConfig, *oauth2.Config, *gooidc.Provider, error) {
 	sysCfg, err := m.Store.GetConfig(ctx)
 	if err != nil {
@@ -803,7 +957,7 @@ func (m *Manager) loadOIDC(ctx context.Context) (*domain.OIDCConfig, *oauth2.Con
 		return nil, nil, nil, errors.New("OIDC is not enabled")
 	}
 	secretBytes, _ := m.Store.GetSecret(ctx, OIDCSecretName)
-	provider, err := gooidc.NewProvider(ctx, sysCfg.OIDC.Issuer)
+	provider, err := m.oidcProvider(ctx, sysCfg.OIDC.Issuer)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("oidc discovery: %w", err)
 	}

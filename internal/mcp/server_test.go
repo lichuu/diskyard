@@ -272,6 +272,16 @@ func TestHTTPScopeEnforcement(t *testing.T) {
 	if len(adminList.Result.Tools) != len(srv.ToolNames()) {
 		t.Fatalf("admin tools/list got %d, want %d", len(adminList.Result.Tools), len(srv.ToolNames()))
 	}
+	// It goes through the API, which checks it and applies the sign-on rules.
+	srv.API = func(auth.Principal) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || r.URL.Path != "/api/v1/config" {
+				t.Errorf("update_config called %s %s", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.Copy(w, r.Body)
+		})
+	}
 	updCfg := callToolHTTP(t, srv, admin, "update_config", map[string]any{
 		"shareRoots": []string{"/srv", "/mnt"},
 		"shareHost":  "nas.example.local",

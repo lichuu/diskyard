@@ -147,3 +147,27 @@ func TestImportRcloneRemotesWithDependencies(t *testing.T) {
 		}
 	}
 }
+
+// Without known_hosts_file rclone sends the password to any server.
+func TestSFTPRemotesCheckTheHostKey(t *testing.T) {
+	dir := t.TempDir()
+	path, src := filepath.Join(dir, "rclone.conf"), filepath.Join(dir, "root.conf")
+	if err := saveManagedRemote(path, domain.CloudRemote{Name: "box", Provider: "sftp", Options: map[string]string{"host": "sftp.example", "user": "u"}}, map[string]string{"pass": "hunter22"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("[old]\ntype = sftp\nhost = h\n\n[own]\ntype = sftp\nhost = h\nknown_hosts_file = /root/.ssh/known_hosts\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportRcloneRemotes(src, path, []string{"old", "own"}); err != nil {
+		t.Fatal(err)
+	}
+	conf, err := readRcloneConf(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"box": sftpKnownHosts, "old": sftpKnownHosts, "own": "/root/.ssh/known_hosts"} {
+		if got := conf.find(name).get("known_hosts_file"); got != want {
+			t.Errorf("%s: known_hosts_file = %q, want %q", name, got, want)
+		}
+	}
+}

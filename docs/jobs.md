@@ -80,11 +80,17 @@ A restic job can back up thin LVM volumes through a read-only snapshot, taken ju
 - **Sync** deletes at the destination what is gone from the share, at most the number of files you allow per run (0: none). A sync refuses an empty share.
 - A dry run shows what would change.
 
+An SFTP remote is saved only once its server's host key is trusted: scan it in the form, and trust it if the fingerprint matches the one on the server. rclone then refuses any other server. A remote imported from root's rclone config is checked the same way, unless it names a `known_hosts_file` of its own.
+
 A cloud copy is not versioned: a file damaged in the share is copied damaged. Use restic for versions.
 
 ### Pull over SSH
 
-**Pull from another machine over SSH** copies a folder of another machine into a folder here with `rsync` over SSH, as `_diskyard`. The job form shows the other machine's host keys: pin one only if its fingerprint matches the one on that machine (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). Pinned keys are kept in `/var/lib/diskyard/known_hosts`, and SSH refuses any other key. **Test connection** checks that the source folder can be read. The destination must be inside the share roots. Options: delete files gone from the source, a bandwidth limit, excludes.
+**Pull from another machine over SSH** copies a folder of another machine into a folder here with `rsync` over SSH, as `_diskyard`. The job form shows the other machine's host keys: pin one only if its fingerprint matches the one on that machine (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). Pinned keys are kept in `/var/lib/diskyard/known_hosts`, and SSH refuses any other key. **Test connection** checks that the source folder can be read. The destination must be inside the share roots, and `_diskyard` must be able to write to it (`setfacl -m u:_diskyard:rwx FOLDER`). The service can write only under `/srv` and `/mnt`: for a share root elsewhere, run `systemctl edit diskyard-web` and add `[Service]` and `ReadWritePaths=/that/root`. Options: delete files gone from the source, a bandwidth limit, excludes.
+
+### Who can use a stored password
+
+A stored password or key is only sent to the address it was given for. Someone with the `jobs:run` scope who is not an admin has to type it again to point a job at another repository or server, and cannot name another job's secret. Someone who can only read sees repository, ping and report addresses without the credentials in them.
 
 ## Snapshots
 

@@ -119,7 +119,7 @@ func (f *fakeIdP) idToken(t *testing.T) string {
 // cookie, if one was set.
 func oidcSignIn(t *testing.T, h http.Handler, idp *fakeIdP, claims map[string]any) (*httptest.ResponseRecorder, *http.Cookie) {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?home", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusFound {
