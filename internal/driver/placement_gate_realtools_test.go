@@ -183,7 +183,7 @@ func newGateRealEnv(t *testing.T, setup bool) gateRealEnv {
 	if os.Getenv("DYGATE_POOL") != "" {
 		// The pool over both whole disks has a share and an export of its
 		// own (placement_gate_pool_realtools_test.go).
-		cfg.ShareRoots = append(cfg.ShareRoots, gtPool)
+		cfg.ShareRoots = append(cfg.ShareRoots, "/mnt")
 		shares = append(shares, domain.Share{ID: "sh_dygatepool", Name: gtPoolShare, Path: gtPool,
 			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
 			NFS: domain.NFSConfig{Enabled: true, FSID: 4712, Clients: []domain.NFSClient{{Host: "127.0.0.1", Squash: domain.SquashNone}}}})
@@ -197,7 +197,8 @@ func newGateRealEnv(t *testing.T, setup bool) gateRealEnv {
 		}
 		gtSh(t, "mkdir -p "+gtClient+" && printf '%s\\n' '"+view.fstabLine()+"' >> /etc/fstab && systemctl daemon-reload && systemctl start '"+view.mountUnit()+"'")
 		gtSh(t, "chmod 0777 "+primary+" "+secondary)
-		if _, err := h.ApplyShares(context.Background(), cfg, shares); err != nil {
+		// The pool is mounted, and its share published, by its own test.
+		if _, err := h.ApplyShares(context.Background(), cfg, shares[:1]); err != nil {
 			t.Fatal(err)
 		}
 	}

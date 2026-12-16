@@ -84,7 +84,10 @@ cleanup() {
 trap cleanup EXIT
 
 for i in 1 2; do
-	mkfs.ext4 -q -F -L "dygate$i" "${DISKS[$((i - 1))]}"
+	case ${DYGATE_FS:-ext4} in
+	btrfs) mkfs.btrfs -q -f -L "dygate$i" "${DISKS[$((i - 1))]}" ;;
+	*) mkfs.ext4 -q -F -L "dygate$i" "${DISKS[$((i - 1))]}" ;;
+	esac
 	mkdir -p "/mnt/dygate$i"
 	mount -L "dygate$i" "/mnt/dygate$i"
 	mkdir -p "/mnt/dygate$i/imports"
@@ -96,7 +99,14 @@ touch /etc/samba/dygate.conf
 systemctl start smbd nfs-server
 echo "kernel $(uname -r); $(dpkg-query -W -f='mergerfs ${Version}, ' mergerfs)$(dpkg-query -W -f='samba ${Version}, ' samba)$(dpkg-query -W -f='nfs-kernel-server ${Version}' nfs-kernel-server); nfsd versions: $(cat /proc/fs/nfsd/versions)"
 
-DYGATE_PRIMARY=/mnt/dygate1/imports DYGATE_SECONDARY=/mnt/dygate2/imports DYGATE_STATE=$STATE \
-	"$BIN" -test.run "${DYGATE_TESTS:-^(TestRealPlacementGate|TestRealScheduledClosingMove|TestRealPlacementGatePool)\$}" -test.v -test.timeout 25m
+# The pool test runs on its own, last: an NFS client may keep a write
+# delegation on a file it closed, which rightly keeps a later window shut.
+export DYGATE_PRIMARY=/mnt/dygate1/imports DYGATE_SECONDARY=/mnt/dygate2/imports DYGATE_STATE=$STATE
+if [ -n "${DYGATE_TESTS:-}" ]; then
+	"$BIN" -test.run "$DYGATE_TESTS" -test.v -test.timeout 25m
+else
+	"$BIN" -test.run '^(TestRealPlacementGate|TestRealScheduledClosingMove)$' -test.v -test.timeout 25m
+	"$BIN" -test.run '^TestRealPlacementGatePool$' -test.v -test.timeout 25m
+fi
 echo "== audit log"
 cat "$STATE/placement-gate-audit.log" | cut -c1-240

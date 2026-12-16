@@ -106,8 +106,9 @@ func TestRealPlacementGatePool(t *testing.T) {
 	}
 	// Every way into the pool, and where each shows the rule's folder.
 	pool := map[string]string{"pool": gtPool, "SMB": gtPoolCIFS, "NFS": gtPoolNFS}
-	for _, d := range []string{rel, "other"} {
-		if err := os.WriteFile(filepath.Join(gtPool, d, "seen.txt"), []byte(d), 0o666); err != nil {
+	// The one in the folder is on the slow disk: a move leaves it there.
+	for d, p := range map[string]string{rel: e.branches[1], "other": filepath.Join(gtPool, "other")} {
+		if err := os.WriteFile(filepath.Join(p, "seen.txt"), []byte(d), 0o666); err != nil {
 			t.Fatal(err)
 		}
 	}
