@@ -14,12 +14,12 @@ jobs:
     env:
       VERSION: 2.0.0-dev
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Export OpenAPI and build bundled UI
@@ -38,7 +38,7 @@ jobs:
       - name: Clean-install Arch Linux container test
         run: bash test/arch_clean_install.sh "${ARCH_PKG}"
       - name: Upload verified x86_64 Arch Linux package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: diskyard-x86_64-arch
           path: ${{ env.ARCH_PKG }}

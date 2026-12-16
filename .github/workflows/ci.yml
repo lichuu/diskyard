@@ -17,8 +17,8 @@ jobs:
     name: Go vulnerability scan (govulncheck)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
@@ -29,8 +29,8 @@ jobs:
     name: npm vulnerability scan (npm audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Known vulnerabilities in npm dependencies
@@ -42,12 +42,12 @@ jobs:
     env:
       VERSION: 2.0.0-dev
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Go vet, format, and race tests
@@ -77,7 +77,7 @@ jobs:
           bash test/integration.sh
           bash test/package_removal.sh
       - name: Upload verified amd64 Debian package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: diskyard-amd64-deb
           path: dist/diskyard_${{ env.VERSION }}_amd64.deb
