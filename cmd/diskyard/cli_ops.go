@@ -712,7 +712,7 @@ func newKeyCmd(op cliOpener) *cobra.Command {
 			return opts.emit(cmd, out)
 		},
 	}
-	addCmd.Flags().StringSliceVar(&scopes, "scopes", []string{"read"}, "Comma-separated capability scopes (read, shares:write, users:write, storage:write, jobs:run, admin)")
+	addCmd.Flags().StringSliceVar(&scopes, "scopes", []string{"read"}, "Comma-separated capability scopes ("+strings.Join(domain.APIScopeNames(), ", ")+")")
 	cmd.AddCommand(addCmd)
 
 	cmd.AddCommand(&cobra.Command{
