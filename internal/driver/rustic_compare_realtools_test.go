@@ -398,11 +398,17 @@ func TestRealRusticMatchesRestic(t *testing.T) {
 			})
 
 			t.Run("checks", func(t *testing.T) {
-				for _, subset := range []string{"", "100%", "1/3", "25%", "10M"} {
+				for _, subset := range []string{"", "100%", "1/3", "25%", "10M", "0.1%", "1k"} {
 					var la, lb bytes.Buffer
 					errA, errB := restic.Check(ctx, subset, &la), rustic.Check(ctx, subset, &lb)
 					if errA != nil || errB != nil {
 						t.Fatalf("check %q: restic %v, rustic %v\n%s\n%s", subset, errA, errB, la.String(), lb.String())
+					}
+					if subset != "" && (!strings.Contains(lb.String(), "Subset "+subset+": Rustic reads ") || strings.Contains(lb.String(), "Rustic reads no pack")) {
+						t.Fatalf("check %q read no data:\n%s", subset, lb.String())
+					}
+					if subset != "" {
+						t.Logf("%s", strings.SplitN(lb.String(), "\n", 2)[0])
 					}
 				}
 			})
@@ -512,6 +518,64 @@ func TestRealRusticMatchesRestic(t *testing.T) {
 			harm(repo)
 			return realRepo{how, repo, creds}
 		}
+		// dataPacks lists the data packs of a local repository, the
+		// smallest first, as Rustic's index has them.
+		dataPacks := func(t *testing.T, repo string) []string {
+			t.Helper()
+			r := openEngine(t, "rustic", realRepo{"", repo, creds}).(*rusticRepo)
+			cmd, err := r.command(ctx, "list", "indexpacks")
+			mustOK(t, err)
+			out, err := cmd.Output()
+			mustOK(t, err)
+			type pack struct {
+				path string
+				size int
+			}
+			var found []pack
+			for _, line := range strings.Split(string(out), "\n") {
+				m := rusticIndexPackRe.FindStringSubmatch(line)
+				if m == nil || m[1] != "Data" {
+					continue
+				}
+				var size int
+				_, err := fmt.Sscan(m[3], &size)
+				mustOK(t, err)
+				found = append(found, pack{filepath.Join(repo, "data", m[2][:2], m[2]), size})
+			}
+			sort.Slice(found, func(i, k int) bool { return found[i].size < found[k].size })
+			var paths []string
+			for _, p := range found {
+				paths = append(paths, p.path)
+			}
+			if len(paths) == 0 {
+				t.Fatalf("no data pack in %s:\n%s", repo, out)
+			}
+			return paths
+		}
+		flip := func(t *testing.T, p string) {
+			t.Helper()
+			f, err := os.OpenFile(p, os.O_RDWR, 0)
+			mustOK(t, err)
+			defer f.Close()
+			fi, err := f.Stat()
+			mustOK(t, err)
+			b := make([]byte, 1)
+			_, err = f.ReadAt(b, fi.Size()/2)
+			mustOK(t, err)
+			b[0] ^= 0xff
+			_, err = f.WriteAt(b, fi.Size()/2)
+			mustOK(t, err)
+		}
+		// rusticFinds checks rr with Rustic times times; each must fail.
+		rusticFinds := func(t *testing.T, rr realRepo, subset string, times int) {
+			t.Helper()
+			for i := range times {
+				var log bytes.Buffer
+				if err := openEngine(t, "rustic", rr).Check(ctx, subset, &log); err == nil {
+					t.Fatalf("rustic check %q #%d of a repository with %s found nothing:\n%s", subset, i+1, rr.name, log.String())
+				}
+			}
+		}
 		both := func(t *testing.T, rr realRepo, subset string) {
 			t.Helper()
 			for _, engine := range []string{"restic", "rustic"} {
@@ -525,19 +589,31 @@ func TestRealRusticMatchesRestic(t *testing.T) {
 			}
 		}
 
-		flipped := damage(t, "a flipped byte in a data pack", func(repo string) {
-			p := packs(repo)[0]
-			f, err := os.OpenFile(p, os.O_RDWR, 0)
-			mustOK(t, err)
-			fi, _ := f.Stat()
-			b := make([]byte, 1)
-			_, _ = f.ReadAt(b, fi.Size()/2)
-			b[0] ^= 0xff
-			_, err = f.WriteAt(b, fi.Size()/2)
-			mustOK(t, err)
-			f.Close()
-		})
+		// Rustic's own sampling of "100%" leaves out one pack at random:
+		// Diskyard must read them all, every time.
+		flipped := damage(t, "a flipped byte in a data pack", func(repo string) { flip(t, packs(repo)[0]) })
 		both(t, flipped, "100%")
+		rusticFinds(t, flipped, "100%", 10)
+		smallest := damage(t, "a flipped byte in the smallest data pack", func(repo string) { flip(t, dataPacks(t, repo)[0]) })
+		both(t, smallest, "100%")
+		rusticFinds(t, smallest, "100%", 10)
+
+		// One small file: its data pack is smaller than any share asked
+		// for, which Rustic's own sampling would never read.
+		tinyData := filepath.Join(root, "tiny-data")
+		writeData(t, filepath.Join(tinyData, "only.bin"), randomBytes(t, 3000), 0o644)
+		tiny := filepath.Join(root, "tiny-repo")
+		tinyEnv := []string{"RESTIC_REPOSITORY=" + tiny, "RESTIC_PASSWORD=" + pw}
+		runCmd(t, tinyEnv, "restic", "init")
+		runCmd(t, tinyEnv, "restic", "backup", tinyData)
+		tinyPacks := dataPacks(t, tiny)
+		if len(tinyPacks) != 1 {
+			t.Fatalf("the tiny repository has %d data packs", len(tinyPacks))
+		}
+		flip(t, tinyPacks[0])
+		for _, subset := range []string{"5%", "1M"} {
+			rusticFinds(t, realRepo{"a damaged only data pack", tiny, creds}, subset, 5)
+		}
 		// Restoring the damaged data fails with both.
 		for _, engine := range []string{"restic", "rustic"} {
 			if _, err := restoreTree(t, openEngine(t, engine, flipped), latestSnapshot, filepath.Join(data, "big"), engine == "rustic"); err == nil {
