@@ -1,10 +1,13 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { cleanOutDir } from './clean-out-dir.mjs';
 
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [svelte(), cleanOutDir(['placeholder.txt'])],
   build: {
     outDir: '../internal/web/static',
+    // The folder holds placeholder.txt, which git tracks; cleanOutDir
+    // removes the rest.
     emptyOutDir: false,
   },
   server: {

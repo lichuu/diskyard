@@ -18,6 +18,7 @@ tidy: .dev/gocache
 	$(GO) mod tidy
 
 build: .dev/gocache
+	$(GO) test -count=1 -run '^TestEmbeddedUIIsOneBuild$$' ./internal/web
 	mkdir -p bin
 	$(DOCKER) -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=$(ARCH) $(IMAGE) go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/diskyard ./cmd/diskyard
 	$(DOCKER) -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=$(ARCH) $(IMAGE) go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/diskyardd ./cmd/diskyardd

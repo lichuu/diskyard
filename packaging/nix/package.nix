@@ -80,6 +80,7 @@ let
         (src + "/ui/package-lock.json")
         (src + "/ui/index.html")
         (src + "/ui/vite.config.ts")
+        (src + "/ui/clean-out-dir.mjs")
         (src + "/ui/svelte.config.js")
         (src + "/ui/tsconfig.json")
         (src + "/ui/public")
