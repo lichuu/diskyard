@@ -243,7 +243,7 @@ func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementP
 // files, in path order, for the mover.
 func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe placementProbe, busy map[fileKey]string) (*domain.PlacementPreview, []placementCandidate, error) {
 	var eligible []placementCandidate
-	v := &domain.PlacementPreview{Complete: true, NextWrite: "blocked", Branches: []domain.PlacementBranch{}, Skipped: []domain.PlacementFinding{}, Blockers: []domain.PlacementFinding{}}
+	v := &domain.PlacementPreview{Complete: true, NextWrite: "blocked", Branches: []domain.PlacementBranch{}, Skipped: []domain.PlacementFinding{}, Blockers: []domain.PlacementFinding{}, Warnings: []string{}}
 
 	s := placementScan{v, make(map[string]placementEntry), busy}
 	if busy == nil {
@@ -342,5 +342,8 @@ func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe 
 }
 
 func previewPlan(v *domain.PlacementPreview) domain.StoragePlan {
+	if v.Warnings == nil {
+		v.Warnings = []string{}
+	}
 	return domain.StoragePlan{Action: "preview", Kind: "placement", Placement: v, Summary: fmt.Sprintf("%d eligible files", v.EligibleFiles), Steps: []domain.StorageStep{}, Warnings: []string{}}
 }

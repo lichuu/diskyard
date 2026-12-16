@@ -104,6 +104,9 @@
       {:else}
         <div class="notice" role="status">Next new file goes to {preview.nextWrite}. Files may exist on only one device.</div>
       {/if}
+      {#each preview.warnings ?? [] as warning}
+        <div class="notice warn" role="status">{warning}</div>
+      {/each}
       <div>{preview.eligibleFiles} potentially eligible files, {fmtBytes(preview.eligibleBytes)}, {preview.emptyDirectories} empty directories</div>
       {#each preview.branches ?? [] as b}
         <div class="branch"><strong>{b.tier}, {b.directory}</strong>, {fmtBytes(b.freeBytes)} free
@@ -129,4 +132,5 @@
   h2, fieldset { margin: 0; }
   fieldset { border: 0; padding: 0; min-width: 0; }
   .branch { overflow-wrap: anywhere; }
+  .notice.warn { border-color: var(--warn); }
 </style>

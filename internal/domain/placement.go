@@ -125,6 +125,8 @@ type PlacementPreview struct {
 	EmptyDirectories int                `json:"emptyDirectories"`
 	Skipped          []PlacementFinding `json:"skipped"`
 	Blockers         []PlacementFinding `json:"blockers"`
+	// Warnings say what other pools over the directories mean for the rule.
+	Warnings []string `json:"warnings"`
 }
 
 func (p PlacementRule) Paths() []string {
