@@ -136,8 +136,8 @@ func (g *placementGate) recallDelegations(ctx context.Context, rec placementGate
 // long as a client holds a delegation on it, so a file nobody uses would
 // look busy, and a run with nothing else to do would not close the folder.
 // It is the same recall as the window's, through the rule's view when it is
-// mounted and through every pool over the disks that shows the folder. It changes nothing and fails nothing; it says whether a
-// client was asked.
+// mounted and through every pool over the disks that shows the folder. It
+// changes nothing and fails nothing; it says whether a client was asked.
 func (g *placementGate) recallIdle(ctx context.Context, t PlacementGateTarget, files []placementBranchFile) bool {
 	cp, err := placementPath(t.Rule.Rule.ClientPath, "client path")
 	if err != nil || len(files) == 0 {

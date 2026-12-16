@@ -113,9 +113,17 @@ func TestRealScheduledClosingMove(t *testing.T) {
 		}
 		want := sha256.Sum256(data)
 		wantHex := hex.EncodeToString(want[:])
-		// The clients see it before the run, through the same mounts.
+		// The clients see it before the run, through the same mounts. The
+		// SMB client's first open after the window above may fail once
+		// while it reconnects.
 		for _, p := range []string{gtCIFS, gtNFS} {
-			if got := sum(filepath.Join(p, "sched.bin")); got != wantHex {
+			got := sum(filepath.Join(p, "sched.bin"))
+			for i := 0; i < 5 && strings.HasPrefix(got, "error: "); i++ {
+				t.Logf("%s before the run, attempt %d: %s", p, i+1, got)
+				time.Sleep(time.Second)
+				got = sum(filepath.Join(p, "sched.bin"))
+			}
+			if got != wantHex {
 				t.Fatalf("%s before the run: %s", p, got)
 			}
 		}
