@@ -75,6 +75,19 @@ func waitStatus(t *testing.T, s *storageOperations, id, want string) domain.Stor
 			t.Fatal(err)
 		}
 		if op.Status == want {
+			// The record is saved after the status changes in memory: let that
+			// finish, or the save races the removal of the test's folder.
+			if want != "running" {
+				s.mu.Lock()
+				o := s.find(id)
+				s.mu.Unlock()
+				if o != nil {
+					select {
+					case <-o.done:
+					case <-time.After(time.Second):
+					}
+				}
+			}
 			return op
 		}
 		time.Sleep(5 * time.Millisecond)
