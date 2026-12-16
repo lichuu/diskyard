@@ -236,16 +236,22 @@ for (const width of [375, 1440]) {
     await signIn(page);
     const status = page.getByRole('status', { name: 'Server status' });
     await expect(status).toContainText('need a look');
-    // What needs a look is behind the bell, which every page has.
-    await status.getByRole('button', { name: 'Show' }).click();
-    const notices = page.getByRole('dialog', { name: 'Notifications' });
+    // The headline opens its list in place; the bell's panel stays shut.
+    const toggle = status.getByRole('button', { name: /need a look$/ });
+    const notices = status.getByRole('list', { name: 'Needs a look' });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notices).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('dialog', { name: 'Notifications' })).toHaveCount(0);
     await expect(notices).toContainText('2 shares are not backed up.');
     await expect(notices).toContainText('The backup of "photos" has not been checked.');
     await expect(notices).not.toContainText('scratch');
     await expect(notices.locator('a[href="#/storage"]').first()).toBeVisible();
     await expect(notices.getByRole('link', { name: '2 shares are not backed up.' })).toHaveAttribute('href', '#/protection');
-    await noOverflow(page, width, 'notifications');
-    await page.keyboard.press('Escape');
+    await noOverflow(page, width, 'what needs a look');
+    if (process.env.DISKYARD_SHOT) await page.screenshot({ path: `${process.env.DISKYARD_SHOT}-${width}.png` });
+    await toggle.click();
     await expect(notices).toBeHidden();
     await expect(page.getByRole('button', { name: /^Notifications, \d+ need a look$/ })).toBeVisible();
 
@@ -286,8 +292,9 @@ for (const width of [375, 1440]) {
     expect(gap).toBeGreaterThanOrEqual(14);
 
     await page.getByRole('button', { name: /^Notifications/ }).click();
-    await notices.getByRole('link', { name: '2 shares are not backed up.' }).click();
-    await expect(notices).toBeHidden();
+    const panel = page.getByRole('dialog', { name: 'Notifications' });
+    await panel.getByRole('link', { name: '2 shares are not backed up.' }).click();
+    await expect(panel).toBeHidden();
     await expect(page.locator('main h1')).toContainText('Protection');
   });
 
@@ -380,11 +387,10 @@ for (const width of [375, 1440]) {
     await signIn(page);
     const status = page.getByRole('status', { name: 'Server status' });
     await expect(status).toContainText('need a look');
-    await status.getByRole('button', { name: 'Show' }).click();
-    const notices = page.getByRole('dialog', { name: 'Notifications' });
+    await status.getByRole('button', { name: /need a look$/ }).click();
+    const notices = status.getByRole('list', { name: 'Needs a look' });
     await expect(notices).toContainText('Windows and Mac sharing (SMB) is stopped.');
     await expect(notices).toContainText('Linux sharing (NFS) is stopped.');
-    await page.keyboard.press('Escape');
     await expect(page.locator('main footer')).toHaveCount(0);
     await expect(page.getByText(/sharing (running|stopped)/)).toHaveCount(0);
     await noOverflow(page, width, 'overview with stopped services');

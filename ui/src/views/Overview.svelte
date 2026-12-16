@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { ToggleGroup } from 'bits-ui';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { api, apiErr } from '../lib/client';
   import { driftConfirmOptions, driftExplanation, formatApplySharesOutcome } from '../lib/drift';
   import { fmtBytes, svgPoints, latestMetricVal } from '../lib/helpers';
@@ -10,9 +12,9 @@
     type SeriesMap, type UsagePoint, type UsageRange, type UsageWords,
   } from '../lib/usage';
   import { activityCharts as charts } from '../lib/activity';
-  import { bellItems, notices, setNotices } from '../lib/notices.svelte';
+  import { bellItems, setNotices } from '../lib/notices.svelte';
   import { getRecoveryReadiness, type RecoveryReadiness } from '../lib/recovery';
-  import { confirmAction, toast } from '../lib/ui.svelte';
+  import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import UsageChart from '../components/UsageChart.svelte';
   import type { components } from '../lib/api.gen';
 
@@ -65,7 +67,9 @@
         })
       : [],
   );
-  const status = $derived(headline(bellItems()));
+  const attention = $derived(bellItems());
+  const status = $derived(headline(attention));
+  let attentionOpen = $state(false);
   const groups = $derived(protectionGroups(readiness?.shares ?? []));
   const space = $derived(spaceRows(pools ?? []));
   function toneBadge(tone: string, n: number): string {
@@ -299,13 +303,38 @@
 
 {#if data}
   <section class="status {status.tone}" role="status" aria-label="Server status">
-    <div class="status-line">
-      <span class="status-dot" aria-hidden="true"></span>
-      <span class="status-text">{status.text}</span>
-      {#if status.tone !== 'on'}
-        <button class="btn sm" type="button" data-opens-notices onclick={() => (notices.open = true)}>Show</button>
-      {/if}
-    </div>
+    {#if attention.length > 0}
+      <button
+        class="status-line status-toggle"
+        type="button"
+        aria-expanded={attentionOpen}
+        aria-controls="attention-list"
+        onclick={() => (attentionOpen = !attentionOpen)}
+      >
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-text">{status.text}</span>
+        <ChevronDown class="status-chev" size={20} strokeWidth={1.75} aria-hidden="true" />
+      </button>
+      <ul id="attention-list" class="attention" aria-label="Needs a look" hidden={!attentionOpen}>
+        {#each attention as item (item.key)}
+          <li class={item.tone}>
+            {#if item.href && item.fix !== 'shares'}
+              <a class="link-row" href={item.href} onclick={() => (uiState.reveal = item.reveal ?? null)}>
+                <span class="attention-text">{item.text}</span>
+                <ChevronRight class="chev" size={15} strokeWidth={1.75} aria-hidden="true" />
+              </a>
+            {:else}
+              <span class="attention-plain attention-text">{item.text}</span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <div class="status-line">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-text">{status.text}</span>
+      </div>
+    {/if}
     {#if drift}
       <div class="drift">
         <span class="look-text">{driftExplanation()}</span>
@@ -491,6 +520,17 @@
   .status-line { display: flex; align-items: center; gap: 11px; }
   .status-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
   .status-text { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
+  .status-toggle { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 11px; align-self: flex-start; max-width: 100%; min-height: 44px; margin: -8px 0; cursor: pointer; border-radius: 6px; }
+  .status-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .status-toggle :global(.status-chev) { flex: none; color: var(--muted); transition: transform 0.15s; }
+  .status-toggle:hover :global(.status-chev) { color: var(--text); }
+  .status-toggle[aria-expanded='true'] :global(.status-chev) { transform: rotate(180deg); }
+  @media (prefers-reduced-motion: reduce) { .status-toggle :global(.status-chev) { transition: none; } }
+  .attention { list-style: none; margin: 0; padding: 0 0 0 21px; display: grid; max-width: 760px; }
+  .attention[hidden] { display: none; }
+  .attention li + li { border-top: 1px solid var(--border); }
+  .attention-text { min-width: 0; overflow-wrap: anywhere; }
+  .attention-plain { display: flex; align-items: center; min-height: 44px; }
   .status.hold .status-dot { background: var(--warn); }
   .status.broken .status-dot { background: var(--bad); }
   .drift { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); }
