@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"diskyard/internal/domain"
 	"diskyard/internal/driver"
 	"diskyard/internal/store"
 )
@@ -70,7 +71,10 @@ func withoutAddress(err error) error {
 // backupVerifySpec configures scheduled restic repository integrity checks and
 // automatic random-file test restores.
 type backupVerifySpec struct {
-	Repo             string `json:"repo"`
+	Repo string `json:"repo"`
+	// Engine is the program that reads the repository: "restic" (the
+	// default) or "rustic", which only reads.
+	Engine           string `json:"engine,omitempty"`
 	ReadDataSubset   string `json:"readDataSubset,omitempty"`
 	VerifyRandomFile *bool  `json:"verifyRandomFile,omitempty"`
 	MaxSampleMB      int    `json:"maxSampleMB,omitempty"`
@@ -124,6 +128,9 @@ func (d *backupVerifyDriver) Validate(spec json.RawMessage) error {
 	subset := strings.TrimSpace(s.ReadDataSubset)
 	if subset != "" && !validReadDataSubset(subset) {
 		return fmt.Errorf("backup.verify invalid readDataSubset %q", s.ReadDataSubset)
+	}
+	if err := domain.ValidateBackupEngine(s.Engine); err != nil {
+		return fmt.Errorf("backup.verify: %w", err)
 	}
 	if s.MaxSampleMB < 0 || s.MaxSampleMB > 1<<20 {
 		return errors.New("backup.verify maxSampleMB must be between 0 and 1048576")
@@ -193,21 +200,22 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 		}
 	}()
 
-	_, _ = fmt.Fprintf(logOut, "Running restic integrity check on %s", redactRepo(repo))
+	program := domain.BackupEngineName(s.Engine)
+	_, _ = fmt.Fprintf(logOut, "Running %s integrity check on %s", program, redactRepo(repo))
 	if subset != "" {
 		_, _ = fmt.Fprintf(logOut, " (read-data-subset=%s)", subset)
 	}
 	_, _ = fmt.Fprintln(logOut)
 
 	var hostLog bytes.Buffer
-	sum, err := d.host.VerifyResticBackup(ctx, repo, creds, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
+	sum, err := d.host.VerifyResticBackup(ctx, repo, creds, s.Engine, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
 	if text := strings.TrimSpace(clean(hostLog.String())); text != "" {
 		_, _ = fmt.Fprintln(logOut, text)
 	}
 	if err != nil {
 		cleanErr := clean(err.Error())
-		_, _ = fmt.Fprintf(logOut, "Restic verification failed: %s\n", cleanErr)
-		return "", fmt.Errorf("restic verification failed: %s", cleanErr)
+		_, _ = fmt.Fprintf(logOut, "%s%s verification failed: %s\n", strings.ToUpper(program[:1]), program[1:], cleanErr)
+		return "", fmt.Errorf("%s verification failed: %s", program, cleanErr)
 	}
 	summary = clean(sum)
 	_, _ = fmt.Fprintf(logOut, "%s\n", summary)

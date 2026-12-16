@@ -114,5 +114,19 @@ func backupJobTag(jobID string) string {
 	return "diskyard-job:" + jobID
 }
 
-// backupEngineFor is the engine of Diskyard's backup jobs.
+// backupEngineFor is the engine of Diskyard's backup jobs: the only one
+// that writes.
 func backupEngineFor() backupEngine { return resticEngine{} }
+
+// readEngine is the engine that reads a repository for a check, a
+// listing or a restore: engine is a domain.BackupEngine* name, "" for
+// restic.
+func readEngine(engine string) (backupEngine, error) {
+	switch engine {
+	case "", domain.BackupEngineRestic:
+		return resticEngine{}, nil
+	case domain.BackupEngineRustic:
+		return rusticEngine{}, nil
+	}
+	return nil, domain.ValidateBackupEngine(engine)
+}

@@ -278,7 +278,7 @@ func TestRealBackupEngine(t *testing.T) {
 
 	t.Run("verify", func(t *testing.T) {
 		var log bytes.Buffer
-		sum, err := e.c.VerifyResticBackup(ctx, e.repo, e.creds, "100%", true, 1, &log)
+		sum, err := e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", "100%", true, 1, &log)
 		e.clean(t, "verify", sum, log.String())
 		if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored "+data+"/") {
 			t.Fatalf("%q %v\n%s", sum, err, log.String())
@@ -317,7 +317,7 @@ func TestRealBackupEngine(t *testing.T) {
 			t.Fatalf("backup: %v\n%s", err, log)
 		}
 		var log bytes.Buffer
-		_, err = e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", true, 1, &log)
+		_, err = e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", "", true, 1, &log)
 		if err == nil || !strings.Contains(err.Error(), "wrong password") {
 			t.Fatalf("verify: %v", err)
 		}

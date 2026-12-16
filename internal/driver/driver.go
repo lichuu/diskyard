@@ -146,8 +146,10 @@ type Host interface {
 	// VerifyResticBackup runs `restic check` (optionally --read-data-subset)
 	// and, when verifyRandomFile is set, test-restores one random file of at
 	// most maxSampleMB from the latest snapshot into a private temp directory
-	// and checks its size and SHA-256. Bounded only by ctx.
-	VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
+	// and checks its size and SHA-256. Bounded only by ctx. engine is the
+	// program that reads the repository (domain.BackupEngine*, "" for
+	// restic).
+	VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
 	// WatchExternalBackup lists snapshots of an external restic, borg, kopia
 	// or pbs repository and returns the tool's raw JSON output. namespace is
 	// a Proxmox Backup Server namespace ("" for the root namespace).

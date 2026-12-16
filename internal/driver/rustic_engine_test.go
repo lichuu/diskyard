@@ -1,0 +1,461 @@
+package driver
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"diskyard/internal/domain"
+)
+
+const rusticTestID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// fakeRustic answers as Rustic 0.12 does for a snapshot of /srv holding
+// "a[1]*.txt" (12 bytes), a name that leads out of the snapshot and a file
+// too big to sample. Each run records its arguments, one per line and
+// a line after each run, its environment and its folder, and checks that the
+// profile it was given is an empty file in that folder.
+const fakeRustic = `for a in "$@"; do printf '%s\n' "$a" >> "@DIR@/args"; done
+echo "=== end of run" >> "@DIR@/args"
+env >> "@DIR@/env"
+pwd >> "@DIR@/cwd"
+[ "$1" = -P ] && [ -f "$2.toml" ] && ! grep -q . "$2.toml" || { echo "error: no private profile" >&2; exit 9; }
+shift 4
+last=""; for a in "$@"; do last=$a; done
+case "$1" in
+snapshots)
+  echo '[{"group_key":{"hostname":"nas","label":"","paths":["/srv"]},"snapshots":[{"id":"` + rusticTestID + `","time":"2026-12-01T03:00:00.5+01:00","hostname":"nas","paths":["/srv"],"tags":[]}]}]'
+  ;;
+check) echo "[INFO] repository local:/srv/backups/repo: password is correct." >&2 ;;
+ls)
+  case "$last" in
+  *:/) echo '[{"path":"srv","type":"dir","mode":2147484141}]' ;;
+  *:/srv) echo '[{"path":"a[1]*.txt","type":"file","size":12,"mtime":"2026-12-01T02:00:00+01:00"},{"path":"../etc","type":"dir"},{"path":"huge.bin","type":"file","size":999999999}]' ;;
+  *:/srv/*)
+    echo 'error: ` + "`rustic_core`" + ` experienced an error related to ` + "`internal operations`" + `.' >&2
+    printf '\nMessage:\nNode %s not found in tree.\n\nWe believe this is a bug\n' "x" >&2
+    exit 1 ;;
+  *) echo '[{"path":"srv","type":"dir"},{"path":"srv/a[1]*.txt","type":"file","size":12},{"path":"srv/../etc/shadow","type":"file","size":5},{"path":"srv/huge.bin","type":"file","size":999999999}]' ;;
+  esac ;;
+restore)
+  printf 'hello world\n' > "$last/a[1]*.txt"
+  echo "$last" > "@DIR@/target"
+  ;;
+dump) printf 'hello world\n' ;;
+*) echo "error: unexpected $1" >&2; exit 2 ;;
+esac
+`
+
+// runs splits the recorded arguments into one list per run.
+func runs(t *testing.T, dir string) [][]string {
+	t.Helper()
+	var out [][]string
+	var cur []string
+	for _, l := range readLines(t, filepath.Join(dir, "args")) {
+		if l == "=== end of run" {
+			out, cur = append(out, cur), nil
+			continue
+		}
+		cur = append(cur, l)
+	}
+	return out
+}
+
+func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"rustic": fakeRustic})
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	savedRand := verifyRandIntn
+	verifyRandIntn = func(int) int { return 0 }
+	t.Cleanup(func() { verifyRandIntn = savedRand })
+
+	const pw = "s3cr3t-pw"
+	var logBuf bytes.Buffer
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/backups/repo", domain.RepoCredentials{Password: pw}, "rustic", "10%", true, 1, &logBuf)
+	if err != nil {
+		t.Fatalf("VerifyResticBackup: %v\n%s", err, logBuf.String())
+	}
+	digest := sha256.Sum256([]byte("hello world\n"))
+	want := "Verified repo integrity + test-restored /srv/a[1]*.txt (12 bytes, sha256:" + hex.EncodeToString(digest[:])[:12] + ")"
+	if sum != want {
+		t.Fatalf("summary = %q, want %q", sum, want)
+	}
+	if !strings.Contains(logBuf.String(), "rustic check found no errors") || !strings.Contains(logBuf.String(), "Compared 1 restored file(s) with the snapshot") {
+		t.Fatalf("log:\n%s", logBuf.String())
+	}
+
+	all := runs(t, dir)
+	var cmds []string
+	for _, r := range all {
+		if len(r) < 5 || r[0] != "-P" || r[2] != "--no-progress" || r[3] != "--show-time-offset" {
+			t.Fatalf("run without Diskyard's global flags: %q", r)
+		}
+		cmds = append(cmds, strings.Join(r[4:], " "))
+	}
+	profile := all[0][1]
+	target := strings.TrimSpace(readLines(t, filepath.Join(dir, "target"))[0])
+	wantCmds := []string{
+		"check --read-data --read-data-subset=10%",
+		"ls --json --long --recursive -- latest",
+		"snapshots --json",
+		"ls --json --long -- " + rusticTestID + ":/srv",
+		"restore --numeric-id -- " + rusticTestID + ":/srv/a[1]*.txt " + target,
+		"dump -- " + rusticTestID + ":/srv/a[1]*.txt",
+	}
+	if !slices.Equal(cmds, wantCmds) {
+		t.Fatalf("rustic runs:\n%s\nwant:\n%s", strings.Join(cmds, "\n"), strings.Join(wantCmds, "\n"))
+	}
+	if !strings.HasPrefix(target, tmp+"/diskyard-verify-") || !strings.HasSuffix(target, "/srv") {
+		t.Fatalf("restore target %q", target)
+	}
+	// One private folder for the whole session: the profile's folder,
+	// Rustic's current folder, gone afterwards.
+	priv := filepath.Dir(profile)
+	if !strings.HasPrefix(priv, tmp+"/diskyard-cred-") || filepath.Base(profile) != "diskyard" {
+		t.Fatalf("profile %q is not in a private folder", profile)
+	}
+	for _, r := range all {
+		if r[1] != profile {
+			t.Fatalf("runs use different profiles: %q, %q", r[1], profile)
+		}
+	}
+	for _, cwd := range readLines(t, filepath.Join(dir, "cwd")) {
+		if cwd != priv {
+			t.Fatalf("rustic ran in %q, not in its private folder %q", cwd, priv)
+		}
+	}
+	if _, err := os.Stat(priv); !os.IsNotExist(err) {
+		t.Fatalf("private folder %s left behind (err=%v)", priv, err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("temp restore dir %s not removed (err=%v)", target, err)
+	}
+
+	// Nothing but the variables Diskyard sets; the password only in its own.
+	allowed := map[string]bool{"LC_ALL": true, "PATH": true, "HOME": true, "PWD": true, "RUSTIC_PASSWORD": true, "RUSTIC_REPOSITORY": true}
+	for _, line := range readLines(t, filepath.Join(dir, "env")) {
+		k, v, _ := strings.Cut(line, "=")
+		if !allowed[k] {
+			t.Fatalf("rustic got variable %s", k)
+		}
+		if k == "RUSTIC_PASSWORD" && v != pw || k == "RUSTIC_REPOSITORY" && v != "local:/srv/backups/repo" {
+			t.Fatalf("rustic got %s", line)
+		}
+	}
+	for _, text := range append(cmds, logBuf.String()) {
+		if strings.Contains(text, pw) {
+			t.Fatalf("password leaked into arguments or log: %q", text)
+		}
+	}
+}
+
+func TestRusticVerifyFindsADifferentRestore(t *testing.T) {
+	fakeTools(t, map[string]string{"rustic": strings.Replace(fakeRustic, "dump) printf 'hello world\\n'", "dump) printf 'hello wOrld\\n'", 1)})
+	t.Setenv("TMPDIR", t.TempDir())
+	savedRand := verifyRandIntn
+	verifyRandIntn = func(int) int { return 0 }
+	t.Cleanup(func() { verifyRandIntn = savedRand })
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", true, 1, nil)
+	if err == nil || !strings.Contains(err.Error(), "differs from the snapshot") {
+		t.Fatalf("want a difference, got %v", err)
+	}
+	fakeTools(t, map[string]string{"rustic": strings.Replace(fakeRustic, "dump) printf 'hello world\\n'", "dump) printf 'hello world\\nmore'", 1)})
+	_, err = NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", true, 1, nil)
+	if err == nil || !strings.Contains(err.Error(), "differs from the snapshot") {
+		t.Fatalf("a longer original: %v", err)
+	}
+}
+
+func TestSameContent(t *testing.T) {
+	big := bytes.Repeat([]byte("0123456789"), 100_000)
+	for _, c := range []struct {
+		a, b []byte
+		same bool
+	}{
+		{nil, nil, true},
+		{[]byte("x"), nil, false},
+		{nil, []byte("x"), false},
+		{big, big, true},
+		{big, big[:len(big)-1], false},
+		{big[:len(big)-1], big, false},
+		{big, append(append([]byte{}, big[:500_000]...), append([]byte("X"), big[500_001:]...)...), false},
+	} {
+		same, err := sameContent(bytes.NewReader(c.a), bytes.NewReader(c.b))
+		if err != nil || same != c.same {
+			t.Errorf("%d vs %d bytes: %v, %v", len(c.a), len(c.b), same, err)
+		}
+	}
+}
+
+func TestRusticListsAFolderAsResticDoes(t *testing.T) {
+	fakeTools(t, map[string]string{"rustic": fakeRustic})
+	t.Setenv("TMPDIR", t.TempDir())
+	r, err := rusticEngine{}.Open("/srv/repo", domain.RepoCredentials{Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+	var got []snapshotEntry
+	if err := r.List(ctx, rusticTestID[:8], "/srv", func(e snapshotEntry) bool { got = append(got, e); return true }); err != nil {
+		t.Fatal(err)
+	}
+	want := []snapshotEntry{
+		{Path: "/srv", Kind: entryDir},
+		{Path: "/srv/a[1]*.txt", Kind: entryFile, Size: 12, ModTime: "2026-12-01T01:00:00Z"},
+		{Path: "/srv/huge.bin", Kind: entryFile, Size: 999999999},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("list /srv:\n%+v\nwant\n%+v", got, want)
+	}
+	// A path the snapshot does not hold: no entries and no error.
+	got = nil
+	if err := r.List(ctx, rusticTestID[:8], "/srv/missing/deeper", func(e snapshotEntry) bool { got = append(got, e); return true }); err != nil || got != nil {
+		t.Fatalf("a missing folder: %+v, %v", got, err)
+	}
+	// visit returning false stops the listing.
+	n := 0
+	if err := r.Walk(ctx, latestSnapshot, func(snapshotEntry) bool { n++; return false }); err != nil || n != 1 {
+		t.Fatalf("stopped walk: %d entries, %v", n, err)
+	}
+	snaps, err := r.Snapshots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSnap := domain.BackupSnapshot{ID: rusticTestID[:8], Time: "2026-12-01T03:00:00.5+01:00", Hostname: "nas", Paths: []string{"/srv"}}
+	if len(snaps) != 1 || snaps[0].ID != wantSnap.ID || snaps[0].Time != wantSnap.Time || snaps[0].Tags != nil || !slices.Equal(snaps[0].Paths, wantSnap.Paths) {
+		t.Fatalf("snapshots %+v", snaps)
+	}
+}
+
+func TestParseRusticSnapshots(t *testing.T) {
+	out := []byte(`[
+	 {"group_key":{"hostname":"b"},"snapshots":[
+	  {"id":"bbbbbbbb11111111","time":"2026-12-02T00:00:00+00:00","hostname":"b","paths":["/b"],"tags":["diskyard-job:j"],"summary":{"total_bytes_processed":42}}]},
+	 {"group_key":{"hostname":"a"},"snapshots":[
+	  {"id":"aaaaaaaa22222222","time":"2026-12-01T00:00:00.123456789+00:00","hostname":"a","paths":["/a"],"tags":[]},
+	  {"id":"cccccccc33333333","time":"2026-12-03T01:00:00+01:00","hostname":"a","paths":["/a"]}]}]`)
+	snaps, err := parseRusticSnapshots(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids, times []string
+	for _, s := range snaps {
+		ids, times = append(ids, s.ID), append(times, s.Time)
+	}
+	if !slices.Equal(ids, []string{"aaaaaaaa", "bbbbbbbb", "cccccccc"}) {
+		t.Fatalf("not oldest first: %v", ids)
+	}
+	if !slices.Equal(times, []string{"2026-12-01T00:00:00.123456789Z", "2026-12-02T00:00:00Z", "2026-12-03T01:00:00+01:00"}) {
+		t.Fatalf("times not written as restic writes them: %v", times)
+	}
+	if snaps[1].SizeBytes != 42 || !slices.Equal(snaps[1].Tags, []string{"diskyard-job:j"}) || snaps[0].Tags != nil {
+		t.Fatalf("%+v", snaps)
+	}
+	if _, err := parseRusticSnapshots([]byte(`[{"snapshots":[{"id":"abc"}]}]`)); err == nil {
+		t.Fatal("a short ID was accepted")
+	}
+}
+
+func TestRusticRefusesToWrite(t *testing.T) {
+	fakeTools(t, map[string]string{"rustic": fakeRustic})
+	t.Setenv("TMPDIR", t.TempDir())
+	r, err := rusticEngine{}.Open("/srv/repo", domain.RepoCredentials{Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Backup(context.Background(), "t", []string{"/srv"}, nil, nil); !errors.Is(err, errReadOnlyEngine) {
+		t.Fatalf("backup: %v", err)
+	}
+	if err := r.Forget(context.Background(), "t", retention{Daily: 1}, true, nil); !errors.Is(err, errReadOnlyEngine) {
+		t.Fatalf("forget: %v", err)
+	}
+	if _, err := readEngine("borg"); err == nil {
+		t.Fatal("an unknown engine was accepted")
+	}
+	if e, err := readEngine(""); err != nil || e.Program() != "restic" {
+		t.Fatalf("the default engine is %v, %v", e, err)
+	}
+}
+
+func TestRusticNotInstalled(t *testing.T) {
+	fakeTools(t, nil)
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", false, 0, nil)
+	if !errors.Is(err, errNotInstalled) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRusticAddress(t *testing.T) {
+	s3 := map[string]string{"AWS_ACCESS_KEY_ID": "AKID", "AWS_SECRET_ACCESS_KEY": "SECRET"}
+	ok := []struct {
+		repo string
+		env  map[string]string
+		want string
+		vars []string
+	}{
+		{"/srv/backups/repo", nil, "local:/srv/backups/repo", nil},
+		{"local:/srv/a:b/repo", nil, "local:/srv/a:b/repo", nil},
+		{"rclone:remote:backups/nas", nil, "rclone:remote:backups/nas", []string{"RCLONE_CONFIG=" + rcloneConfigPath}},
+		{"s3:s3.amazonaws.com/bucket/nas/repo", s3, "opendal:s3", []string{"OPENDAL_ENDPOINT=https://s3.amazonaws.com", "OPENDAL_BUCKET=bucket", "OPENDAL_ROOT=/nas/repo", "OPENDAL_REGION=us-east-1",
+			"OPENDAL_ACCESS_KEY_ID=AKID", "OPENDAL_SECRET_ACCESS_KEY=SECRET", "OPENDAL_DISABLE_CONFIG_LOAD=true", "OPENDAL_DISABLE_EC2_METADATA=true"}},
+		{"s3:http://127.0.0.1:9000/bkt", map[string]string{"AWS_DEFAULT_REGION": "eu-west-1"}, "opendal:s3", []string{"OPENDAL_ENDPOINT=http://127.0.0.1:9000", "OPENDAL_BUCKET=bkt", "OPENDAL_ROOT=/", "OPENDAL_REGION=eu-west-1",
+			"OPENDAL_ACCESS_KEY_ID=", "OPENDAL_SECRET_ACCESS_KEY=", "OPENDAL_DISABLE_CONFIG_LOAD=true", "OPENDAL_DISABLE_EC2_METADATA=true"}},
+		{"b2:my-bucket:nas/repo", map[string]string{"B2_ACCOUNT_ID": "kid", "B2_ACCOUNT_KEY": "k"}, "opendal:b2", []string{"OPENDAL_BUCKET=my-bucket", "OPENDAL_ROOT=/nas/repo", "OPENDAL_APPLICATION_KEY_ID=kid", "OPENDAL_APPLICATION_KEY=k"}},
+	}
+	for _, c := range ok {
+		a, err := rusticAddress(c.repo, c.env)
+		if err != nil || a.repository != c.want || !slices.Equal(a.env, c.vars) {
+			t.Errorf("%s: %+v, %v", c.repo, a, err)
+		}
+	}
+	for _, repo := range []string{
+		"relative/repo", "opendal:s3", "local:relative", "/srv/../etc", "/srv/repo/",
+		"sftp:user@host:/srv/repo", "rest:https://host/", "azure:c:/p", "gs:b:/p", "swift:c:/p",
+		"rclone::local:/etc", "rclone:local:/etc", "rclone:LOCAL:/etc",
+		"s3:https://user:pw@host/bucket", "s3:host/bucket?x=1", "s3:host/bucket#f", "s3:host/", "s3:host/bucket/../x", "s3:host/bucket/a//b",
+		"s3:ho st/bucket", "s3:-host/bucket", "s3:host/bu cket", "b2:bkt", "b2:my-bucket:../x", "b2:my_bucket:x",
+	} {
+		if a, err := rusticAddress(repo, nil); err == nil {
+			t.Errorf("%s was accepted as %+v", repo, a)
+		}
+	}
+}
+
+// Values from outside go into variables Diskyard names, never into an
+// argument, so none can become an option such as --password-command.
+func TestRusticValuesNeverBecomeOptions(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"rustic": fakeRustic})
+	t.Setenv("TMPDIR", t.TempDir())
+	hostile := "--password-command=touch /tmp/owned"
+	creds := domain.RepoCredentials{Password: hostile, Env: map[string]string{"AWS_ACCESS_KEY_ID": "--warm-up-command=x", "AWS_SECRET_ACCESS_KEY": "--stdin-command=y"}}
+	r, err := rusticEngine{}.Open("s3:host/bucket", creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_ = r.Check(ctx, "", &bytes.Buffer{})
+	_, _ = r.Snapshots(ctx)
+	r.Close()
+	for _, run := range runs(t, dir) {
+		for _, a := range run {
+			if strings.Contains(a, "command") || strings.Contains(a, "owned") {
+				t.Fatalf("a value became an argument: %q", run)
+			}
+		}
+	}
+	env := readLines(t, filepath.Join(dir, "env"))
+	for _, want := range []string{"RUSTIC_PASSWORD=" + hostile, "OPENDAL_ACCESS_KEY_ID=--warm-up-command=x", "OPENDAL_SECRET_ACCESS_KEY=--stdin-command=y", "RUSTIC_REPOSITORY=opendal:s3"} {
+		if !slices.Contains(env, want) {
+			t.Fatalf("missing %s in %q", want, env)
+		}
+	}
+	for _, line := range env {
+		if strings.HasPrefix(line, "AWS_") {
+			t.Fatalf("restic's variable reached rustic: %s", line)
+		}
+	}
+
+	r, err = rusticEngine{}.Open("/srv/repo", domain.RepoCredentials{Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, snap := range []string{"-x", "--password-command=x", "latest~1", "abc", rusticTestID + ":/etc"} {
+		if err := r.List(ctx, snap, "/srv", func(snapshotEntry) bool { return true }); err == nil {
+			t.Errorf("snapshot %q was accepted", snap)
+		}
+		if err := r.Restore(ctx, snap, "/srv", t.TempDir(), false, &bytes.Buffer{}); err == nil {
+			t.Errorf("snapshot %q was restored", snap)
+		}
+	}
+	if err := r.Check(ctx, "--read-data-subset=1/1 --password-command=x", &bytes.Buffer{}); err == nil {
+		t.Error("a subset that is not one was accepted")
+	}
+	if err := r.List(ctx, rusticTestID, "srv/../etc", func(snapshotEntry) bool { return true }); err == nil {
+		t.Error("a relative path was listed")
+	}
+	if _, err := (rusticEngine{}).Open("/srv/repo", domain.RepoCredentials{Env: map[string]string{"RUSTIC_PASSWORD_COMMAND": "x"}}); err == nil {
+		t.Error("a credential no backend takes was accepted")
+	}
+}
+
+func TestRusticRestoreGivesAFolderItsOwnerModeAndTimes(t *testing.T) {
+	uid, gid := os.Getuid(), os.Getgid()
+	n := rusticNode{Type: "dir", Mode: uint32(os.ModeDir | os.ModeSetgid | 0o751), UID: &uid, GID: &gid, Mtime: "2020-01-02T03:04:05+00:00"}
+	d := t.TempDir()
+	if err := applyRusticMeta(d, n); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&(os.ModePerm|os.ModeSetgid) != os.ModeSetgid|0o751 || !fi.ModTime().Equal(time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)) {
+		t.Fatalf("folder is %v, %v", fi.Mode(), fi.ModTime())
+	}
+}
+
+func TestRusticFailureKeepsTheMessage(t *testing.T) {
+	stderr := "[INFO] using config /x\nerror: `rustic_core` experienced an error related to `credentials handling`.\n\nMessage:\nThe password that has been entered, seems to be incorrect.\n\nSome additional details ...\n\nBacktrace:\ndisabled backtrace\n"
+	err := rusticFailure("rustic snapshots", errors.New("exit status 1"), stderr)
+	if err.Error() != "rustic snapshots failed: exit status 1: The password that has been entered, seems to be incorrect." {
+		t.Fatalf("%v", err)
+	}
+	err = rusticFailure("rustic check", errors.New("exit status 1"), "[ERROR] pack 1b54 is damaged\nerror: x experienced an error related to y.\n\nMessage:\ncheck found errors!\n")
+	if err.Error() != "rustic check failed: exit status 1: pack 1b54 is damaged; check found errors!" {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestB2BucketLookup(t *testing.T) {
+	var gotAuth, gotToken string
+	var gotBody map[string]string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/b2api/v2/b2_authorize_account":
+			user, pass, _ := r.BasicAuth()
+			gotAuth = user + ":" + pass
+			_ = json.NewEncoder(w).Encode(map[string]any{"accountId": "acc", "apiUrl": "http://" + r.Host, "authorizationToken": "tok"})
+		case "/b2api/v2/b2_list_buckets":
+			gotToken = r.Header.Get("Authorization")
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{"buckets": []map[string]string{{"bucketId": "4a48fe8875c6214145260818", "bucketName": "my-bucket"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	saved, savedLocal := b2AuthorizeURL, b2LocalAPI
+	b2AuthorizeURL, b2LocalAPI = api.URL+"/b2api/v2/b2_authorize_account", true
+	t.Cleanup(func() { b2AuthorizeURL, b2LocalAPI = saved, savedLocal })
+
+	b := &b2Bucket{name: "my-bucket", keyID: "kid", key: "key"}
+	id, err := b.lookup(context.Background())
+	if err != nil || id != "4a48fe8875c6214145260818" {
+		t.Fatalf("lookup: %q, %v", id, err)
+	}
+	if gotAuth != "kid:key" || gotToken != "tok" || gotBody["accountId"] != "acc" || gotBody["bucketName"] != "my-bucket" {
+		t.Fatalf("auth %q token %q body %v", gotAuth, gotToken, gotBody)
+	}
+	if _, err := (&b2Bucket{name: "other-bucket", keyID: "kid", key: "key"}).lookup(context.Background()); err == nil {
+		t.Fatal("a bucket B2 does not list was found")
+	}
+	// B2's API address must be Backblaze's own.
+	b2LocalAPI = false
+	if _, err := b.lookup(context.Background()); err == nil || !strings.Contains(err.Error(), "API address") {
+		t.Fatalf("an API address that is not B2's was used: %v", err)
+	}
+}
