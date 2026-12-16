@@ -13,7 +13,7 @@ Manage them under **System → Accounts**. An account is an **Admin** or a **Vie
 
 People who sign in with [single sign-on](sso.md) are listed there too. The last local admin cannot be deleted or made a viewer.
 
-Setting an account's password signs that account out everywhere and disconnects the assistants it connected.
+Setting an account's password signs that account out everywhere and disconnects the assistants it connected. An assistant never holds more than the person who connected it: when their role drops, at a single sign-on too, assistants with wider access are disconnected, and a change of the single sign-on settings disconnects everyone who came in that way, with their assistants.
 
 To set the password of the account `admin` from the server, for example when no admin can sign in:
 
@@ -23,7 +23,7 @@ systemd-ask-password 'New password' | sudo -u _diskyard diskyard passwd
 
 `passwd` creates `admin` as an admin when it does not exist.
 
-After five failed sign-ins within a minute, an address must wait until the oldest is a minute old. The audit log, **System → History** or `diskyard audit`, records sign-ins and every change.
+After five failed sign-ins within a minute, an address (for IPv6, a /64 network) must wait until the oldest is a minute old. The audit log, **System → History** or `diskyard audit`, records sign-ins and every change.
 
 ## API keys
 

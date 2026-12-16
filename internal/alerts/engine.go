@@ -75,9 +75,10 @@ type healthSnapshot struct {
 
 func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *Engine {
 	return &Engine{
-		store:   st,
-		host:    host,
-		client:  &http.Client{Timeout: 15 * time.Second},
+		store: st,
+		host:  host,
+		// Alert addresses and headers hold tokens: they go nowhere else.
+		client:  &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		onEvent: onEvent,
 		now:     func() time.Time { return time.Now().UTC() },
 		workers: map[string]*sync.Mutex{},

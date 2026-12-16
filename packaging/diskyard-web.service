@@ -41,6 +41,9 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
+# Pull jobs run rsync here and write into the share roots, where the folder's
+# own permissions let _diskyard. Share roots elsewhere need a drop-in.
+ReadWritePaths=-/srv -/mnt
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

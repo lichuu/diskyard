@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"strings"
 	"time"
 
@@ -213,20 +212,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-// sameOIDC reports whether two single sign-on configurations admit the same
-// people the same way.
-func sameOIDC(a, b *domain.OIDCConfig) bool {
-	norm := func(o *domain.OIDCConfig) domain.OIDCConfig {
-		if o == nil || !o.Enabled {
-			return domain.OIDCConfig{}
-		}
-		c := *o
-		c.Name, c.HasSecret = "", false
-		return c
-	}
-	return reflect.DeepEqual(norm(a), norm(b))
 }
 
 // --- Accounts, own password, scopes, connected assistants ---

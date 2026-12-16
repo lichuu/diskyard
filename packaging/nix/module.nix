@@ -309,6 +309,8 @@ in
         Type = "simple";
         User = cfg.user;
         Group = cfg.group;
+        # Pull jobs write into the share roots.
+        ReadWritePaths = map (p: "-${p}") cfg.policy.shareRoots;
         RuntimeDirectory = "diskyard-web";
         RuntimeDirectoryMode = "0700";
         StateDirectory = "diskyard";

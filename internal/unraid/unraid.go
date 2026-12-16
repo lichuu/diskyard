@@ -7,6 +7,7 @@ package unraid
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Config is everything read from an Unraid config folder.
@@ -133,12 +135,14 @@ var ntHashRe = regexp.MustCompile(`^[0-9A-Fa-f]{32}$`)
 // Read reads an Unraid config folder: ident.cfg, passwd, smbpasswd and
 // shares/*.cfg. Missing files are tolerated; the folder itself must exist.
 func Read(dir string) (Config, error) {
-	if _, err := os.ReadDir(dir); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Config{}, fmt.Errorf("the Unraid config folder %s does not exist", dir)
 		}
 		return Config{}, fmt.Errorf("the Unraid config folder %s cannot be read: %w", dir, err)
 	}
+	defer root.Close()
 	var cfg Config
 	var notes []string
 	note := func(format string, a ...any) {
@@ -146,20 +150,20 @@ func Read(dir string) (Config, error) {
 	}
 
 	// ident.cfg holds the server name.
-	if ident, err := readCfg(filepath.Join(dir, "ident.cfg")); err == nil {
+	if ident, err := readCfg(root, "ident.cfg"); err == nil {
 		cfg.ServerName = ident["NAME"]
 	} else if err != errNotExistOrUnreadable {
 		note("ident.cfg could not be read: %v", err)
 	}
 
 	// passwd holds the share users: the accounts with UID >= 1000.
-	users, allNames, err := readPasswd(filepath.Join(dir, "passwd"))
+	users, allNames, err := readPasswd(root, "passwd")
 	if err != nil {
 		note("passwd could not be read: %v", err)
 	}
 
 	// smbpasswd holds each user's password hashes.
-	hashes, err := readSMBPasswd(filepath.Join(dir, "smbpasswd"))
+	hashes, err := readSMBPasswd(root, "smbpasswd")
 	if err != nil {
 		note("smbpasswd could not be read: %v", err)
 	}
@@ -188,7 +192,7 @@ func Read(dir string) (Config, error) {
 	}
 	sort.Strings(matches)
 	for _, m := range matches {
-		text, err := os.ReadFile(m)
+		text, err := readFile(root, filepath.Join("shares", filepath.Base(m)))
 		if err != nil {
 			note("%s could not be read: %v", filepath.Base(m), err)
 			continue
@@ -204,6 +208,50 @@ func Read(dir string) (Config, error) {
 	sort.Slice(cfg.Users, func(i, j int) bool { return cfg.Users[i].Name < cfg.Users[j].Name })
 	cfg.Notes = notes
 	return cfg, nil
+}
+
+// maxFileSize is far above any file Unraid keeps in its config folder.
+const maxFileSize = 1 << 20
+
+// readFile reads one regular file of a config folder. The agent reads the
+// folder as root, and others may be able to write to it, so a link that
+// leaves the folder, a device, a pipe or an oversized file is refused.
+func readFile(root *os.Root, name string) ([]byte, error) {
+	// Non-blocking, so opening a pipe returns.
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxFileSize {
+		return nil, fmt.Errorf("%s is larger than 1 MiB", name)
+	}
+	return b, nil
+}
+
+// ReadSMBPasswd reads an smbpasswd file, refusing what readFile refuses.
+func ReadSMBPasswd(file string) ([]SMBPasswdEntry, error) {
+	root, err := os.OpenRoot(filepath.Dir(file))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	text, err := readFile(root, filepath.Base(file))
+	if err != nil {
+		return nil, err
+	}
+	return ParseSMBPasswd(string(text)), nil
 }
 
 // errNotExistOrUnreadable marks a config file that is simply not there.
@@ -251,8 +299,8 @@ func splitList(v string) []string {
 
 // readCfg reads one KEY="value" config file. Unknown keys are kept; the
 // caller ignores what it does not know.
-func readCfg(path string) (map[string]string, error) {
-	text, err := os.ReadFile(path)
+func readCfg(root *os.Root, name string) (map[string]string, error) {
+	text, err := readFile(root, name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, errNotExistOrUnreadable
@@ -265,19 +313,20 @@ func readCfg(path string) (map[string]string, error) {
 
 // parseCfg reads Unraid's KEY="value" lines: blank lines and '#' comments
 // are skipped, CRLF is tolerated, a value may or may not be quoted, and a
-// line without '=' is reported so the caller can note it. The last value of
+// line without '=' is reported by number, never quoted, so the caller can
+// note it. The last value of
 // a repeated key wins.
 func parseCfg(text string) (map[string]string, []string) {
 	out := map[string]string{}
 	var problems []string
-	for _, line := range strings.Split(text, "\n") {
+	for i, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
-			problems = append(problems, fmt.Sprintf("the line %q is not a KEY=value setting; it was ignored", line))
+			problems = append(problems, fmt.Sprintf("line %d is not a KEY=value setting; it was ignored", i+1))
 			continue
 		}
 		out[strings.TrimSpace(k)] = unquote(strings.TrimSpace(v))
@@ -296,8 +345,8 @@ func unquote(v string) string {
 // readPasswd reads /etc/passwd-format lines and returns the share users
 // (UID >= 1000) plus every account name, so a password for a system account
 // can be told apart from one for an unknown account.
-func readPasswd(path string) ([]User, map[string]bool, error) {
-	text, err := os.ReadFile(path)
+func readPasswd(root *os.Root, name string) ([]User, map[string]bool, error) {
+	text, err := readFile(root, name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil, nil
@@ -365,8 +414,8 @@ func ParseSMBPasswd(text string) []SMBPasswdEntry {
 func ValidNTHash(h string) bool { return ntHashRe.MatchString(h) }
 
 // readSMBPasswd returns the smbpasswd entries by user name.
-func readSMBPasswd(path string) (map[string]SMBPasswdEntry, error) {
-	text, err := os.ReadFile(path)
+func readSMBPasswd(root *os.Root, name string) (map[string]SMBPasswdEntry, error) {
+	text, err := readFile(root, name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil

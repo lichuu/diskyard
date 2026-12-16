@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,7 +103,26 @@ func NewRateLimiter(maxFail int, window time.Duration, maxConcurrent int) *RateL
 	}
 }
 
+// limitKey counts IPv6 clients by /64, which one host commonly holds.
+func limitKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
+
+// Allow reserves one attempt for ip, or reports that it has none left. The
+// attempt counts as failed from the start, so guesses sent at the same time
+// cannot all pass before the first is judged; Release gives back one that
+// did not fail.
 func (rl *RateLimiter) Allow(ip string) bool {
+	ip = limitKey(ip)
 	now := time.Now()
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -119,20 +139,25 @@ func (rl *RateLimiter) Allow(ip string) bool {
 			recent = append(recent, t)
 		}
 	}
-	rl.attempts[ip] = recent
-	return len(recent) < rl.maxFail
+	if len(recent) >= rl.maxFail {
+		rl.attempts[ip] = recent
+		return false
+	}
+	rl.attempts[ip] = append(recent, now)
+	return true
 }
 
-func (rl *RateLimiter) RecordFailure(ip string) {
+// Release gives back the attempt Allow reserved. Earlier failures stay, so
+// signing in to one account does not buy more guesses at another.
+func (rl *RateLimiter) Release(ip string) {
+	ip = limitKey(ip)
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	rl.attempts[ip] = append(rl.attempts[ip], time.Now())
-}
-
-func (rl *RateLimiter) Reset(ip string) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	delete(rl.attempts, ip)
+	if ts := rl.attempts[ip]; len(ts) > 1 {
+		rl.attempts[ip] = ts[:len(ts)-1]
+	} else {
+		delete(rl.attempts, ip)
+	}
 }
 
 // AcquireSlot limits parallel Argon2id derivations to prevent memory exhaustion

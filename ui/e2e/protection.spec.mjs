@@ -145,6 +145,37 @@ for (const width of [390, 1366]) {
     await expect(remote).toContainText('Used by Offsite Cloud Mirror (media)');
     await expect(page.getByRole('radio', { name: 'Backblaze B2' })).toBeChecked();
     await noOverflow(page, width, 'cloud');
+
+    // Each provider asks for what it needs; an SFTP server's host key is
+    // trusted before the remote can be saved.
+    await page.route('**/api/v1/backups/ssh/hostkey/scan', (route) =>
+      route.fulfill({ json: { host: 'sftp.example', port: 2222, keys: [{ host: 'sftp.example', port: 2222, keyType: 'ssh-ed25519', publicKey: 'AAAA', fingerprint: 'SHA256:abc', line: 'x', trusted: false }] } }));
+    await page.route('**/api/v1/backups/ssh/hostkey/trust', (route) =>
+      route.fulfill({ json: { ok: true, knownHostsPath: '/x', key: { host: 'sftp.example', port: 2222, keyType: 'ssh-ed25519', publicKey: 'AAAA', fingerprint: 'SHA256:abc', line: 'x', trusted: true } } }));
+    let saved;
+    await page.route('**/api/v1/cloud/remotes', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      saved = route.request().postDataJSON();
+      return route.fulfill({ json: { ok: true } });
+    });
+    await expect(page.getByLabel('Application key ID (keyID)')).toBeVisible();
+    await page.getByRole('radio', { name: 'SFTP' }).check({ force: true });
+    await page.getByLabel('Name', { exact: true }).fill('box');
+    await page.getByLabel('Host', { exact: true }).fill('sftp.example');
+    await page.getByLabel('User', { exact: true }).fill('nas');
+    await page.getByLabel('Port', { exact: true }).fill('2222');
+    await page.getByLabel('Password', { exact: true }).fill('hunter22');
+    await page.getByRole('button', { name: 'Scan host key' }).click();
+    await expect(page.getByText('SHA256:abc')).toBeVisible();
+    await page.getByRole('button', { name: 'Trust', exact: true }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Trust', exact: true }).click();
+    await expect(page.getByText('Trusted', { exact: true })).toBeVisible();
+    await noOverflow(page, width, 'sftp');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => saved).toMatchObject({
+      remote: { name: 'box', provider: 'sftp', options: { host: 'sftp.example', user: 'nas', port: '2222' } },
+      secrets: { pass: 'hunter22' },
+    });
     expect(errors).toEqual([]);
   });
 }

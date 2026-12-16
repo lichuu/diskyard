@@ -47,6 +47,26 @@ func redactRepo(repo string) string {
 	return repoUserinfoRe.ReplaceAllString(repo, "${1}***@")
 }
 
+// redactAddress keeps only the server of a ping or report address: the rest
+// is often its key.
+func redactAddress(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "***"
+	}
+	return u.Scheme + "://" + u.Host + "/***"
+}
+
+// withoutAddress drops the address from an HTTP client's error, which ends
+// up in logs: it can hold a key.
+func withoutAddress(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
 // backupVerifySpec configures scheduled restic repository integrity checks and
 // automatic random-file test restores.
 type backupVerifySpec struct {
@@ -264,7 +284,7 @@ func (d *backupVerifyDriver) sendVerifyPing(ctx context.Context, pingURL string,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return withoutAddress(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

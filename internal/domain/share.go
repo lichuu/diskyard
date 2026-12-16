@@ -243,6 +243,10 @@ func (s *Share) Validate() error {
 	if err := ValidateAbsPath(s.Path); err != nil {
 		return fmt.Errorf("share path: %w", err)
 	}
+	if s.SMB.Enabled && strings.TrimSpace(s.Path) != s.Path {
+		// Samba trims it, and would share another folder.
+		return errors.New("an SMB share's folder cannot start or end with a space")
+	}
 	if s.SMB.Enabled && !isSafeSambaValue(s.Path) {
 		return errors.New("share path cannot contain %, quotes, backslashes, or control characters when SMB is enabled")
 	}

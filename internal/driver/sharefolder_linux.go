@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"diskyard/internal/domain"
@@ -72,10 +73,19 @@ func linuxShareFacts(ctx context.Context, roots []string) shareHostFacts {
 	return shareHostFacts{
 		insideRoots: func(p string) error { return ensureInsideRoots(roots, p) },
 		folder: func(p string) error {
-			fi, err := os.Stat(p)
+			// Samba and NFS follow links, so the folder is judged by where
+			// it really is.
+			real, err := filepath.EvalSymlinks(p)
 			if errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("folder %s does not exist", p)
 			}
+			if err != nil {
+				return err
+			}
+			if !inRoots(roots, real) {
+				return fmt.Errorf("%s links to a folder outside the allowed share roots", p)
+			}
+			fi, err := os.Stat(real)
 			if err != nil {
 				return err
 			}

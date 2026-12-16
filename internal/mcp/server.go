@@ -561,6 +561,16 @@ func (s *Server) baseTools() []toolDef {
 					b := make([]byte, 8)
 					_, _ = rand.Read(b)
 					m.ID = hex.EncodeToString(b)
+				} else {
+					existing, err := s.Store.ListRemoteMounts(ctx)
+					if err != nil {
+						return nil, err
+					}
+					for _, e := range existing {
+						if e.ID == m.ID {
+							return nil, fmt.Errorf("remote mount %s already exists; remove it before adding it again", m.ID)
+						}
+					}
 				}
 				if err := m.Validate(); err != nil {
 					return nil, err
@@ -718,6 +728,9 @@ func (s *Server) baseTools() []toolDef {
 				if secrets == nil {
 					secrets = domain.LegacyRemoteSecret(r.Provider, p.Secret)
 				}
+				if err := jobs.CheckRemoteHostKey(r); err != nil {
+					return nil, err
+				}
 				if err := s.Host.SaveCloudRemote(ctx, r, secrets); err != nil {
 					return nil, err
 				}
@@ -767,7 +780,11 @@ func (s *Server) baseTools() []toolDef {
 		{
 			Name: "list_jobs", Description: "List all unified protection and maintenance jobs.", Scope: "read", InputSchema: empty,
 			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
-				return s.Store.ListJobs(ctx)
+				list, err := s.Store.ListJobs(ctx)
+				if caller, _ := principalFrom(ctx); err == nil && !caller.Can("jobs:run") {
+					list = jobs.RedactJobs(list)
+				}
+				return list, err
 			},
 		},
 		{
@@ -817,6 +834,9 @@ func (s *Server) baseTools() []toolDef {
 					return nil, err
 				}
 				if err := jobs.CheckOutsideSources(ctx, s.Store, j.Kind, nil, j.Spec, caller.Can("admin")); err != nil {
+					return nil, err
+				}
+				if err := jobs.CheckSecretUse(ctx, s.Store, j, nil, p.Secret != "", caller.Can("admin")); err != nil {
 					return nil, err
 				}
 				if err := jobs.CheckKindScope(j.Kind, caller.Can); err != nil {
@@ -1251,18 +1271,9 @@ func (s *Server) baseTools() []toolDef {
 				if err := json.Unmarshal(args, &cfg); err != nil {
 					return nil, err
 				}
-				if len(cfg.ShareRoots) == 0 {
-					return nil, errors.New("shareRoots cannot be empty")
-				}
-				for _, r := range cfg.ShareRoots {
-					if err := domain.ValidateAbsPath(r); err != nil {
-						return nil, fmt.Errorf("invalid shareRoot: %w", err)
-					}
-				}
-				if err := s.Store.SaveConfig(ctx, cfg); err != nil {
-					return nil, err
-				}
-				return s.Store.GetConfig(ctx)
+				// Through the API, which checks it and signs people out
+				// when the single sign-on rules change.
+				return s.callAPI(ctx, http.MethodPut, "/api/v1/config", map[string]any{"config": cfg})
 			},
 		},
 	}

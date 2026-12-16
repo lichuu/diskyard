@@ -18,6 +18,7 @@ bad() { fail=$((fail + 1)); echo "FAIL  $1"; [ -n "${2:-}" ] && echo "$2" | tail
 # check NAME CMD...: passes when the command succeeds.
 check() { local n=$1 out; shift; if out=$("$@" 2>&1); then ok "$n"; else bad "$n" "$out"; fi; }
 # refuse NAME CMD...: passes when the command fails.
+said() { local n=$1 w=$2 out; shift 2; if out=$("$@" 2>&1); then bad "$n" "$out"; elif echo "$out" | grep -q "$w"; then ok "$n"; else bad "$n" "$out"; fi; }
 refuse() { local n=$1 out; shift; if out=$("$@" 2>&1); then bad "$n" "$out"; else ok "$n"; fi; }
 # api METHOD PATH [JSON]: prints the body; fails on HTTP 400 and above.
 api() {
@@ -268,6 +269,13 @@ check "the NFS mount is visible outside the agent" bash -c 'mountpoint -q /mnt/r
 check "mount another server's SMB share" api POST /api/v1/remotes "{\"mount\":{\"name\":\"rsmb\",\"protocol\":\"smb\",\"source\":\"//127.0.0.1/docs\",\"mountpoint\":\"/mnt/rsmb\",\"username\":\"alice\"},\"password\":\"$PW\"}"
 check "the SMB mount is visible outside the agent" mountpoint -q /mnt/rsmb
 check "both are listed as mounted" bash -c 'api GET /api/v1/remotes | jq -e "[.. | objects | select(.mountpoint? != null and .mounted == true)] | length == 2"'
+check "the password file was only there for the mount" bash -c '! ls /run/diskyard/cred-* 2>/dev/null'
+# A link in a share leads root wherever it points: never mount through one.
+mkdir -p /opt/linked; ln -sfn /opt/linked /srv/docs/outside
+refuse "cannot mount on a link that leads out of the share roots" api POST /api/v1/remotes '{"mount":{"name":"rlink","protocol":"nfs","source":"127.0.0.1:/srv/nfs","mountpoint":"/srv/docs/outside"}}'
+refuse "nor in a new folder below it" api POST /api/v1/remotes '{"mount":{"name":"rlink2","protocol":"nfs","source":"127.0.0.1:/srv/nfs","mountpoint":"/srv/docs/outside/a/b"}}'
+check "nothing was mounted or made there" bash -c '! mountpoint -q /opt/linked && test -z "$(ls -A /opt/linked)"'
+rm -f /srv/docs/outside; rmdir /opt/linked
 # A remote server can be down when diskyard-web starts. Its folder must be
 # mounted once the server answers again, without holding up the console or
 # the other mounts in the meantime, and without filling the journal.
@@ -327,6 +335,31 @@ check "the whole-snapshot copy is identical" bash -c 'cmp /srv/moved/keep.txt "$
 # the web service (an upgrade does) in the middle of a backup must stop
 # restic cleanly, record the run as interrupted, and leave the repository
 # good for the next run.
+section "other machines over SSH"
+command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null 2>&1
+useradd -m -s /bin/bash puller && ssh-keygen -q -t ed25519 -N '' -f /root/puller-key
+install -d -m 0700 -o puller -g puller /home/puller/.ssh
+install -m 0600 -o puller -g puller /root/puller-key.pub /home/puller/.ssh/authorized_keys
+install -d -o puller /home/puller/src; echo pulled | install -o puller /dev/stdin /home/puller/src/a.txt
+install -d -o _diskyard /srv/pulled
+box=$(jq -n --rawfile k /root/puller-key '{remote:{name:"box",provider:"sftp",hasSecret:false,options:{host:"127.0.0.1",user:"puller"}},secrets:{key_pem:$k}}')
+pull=$(jq -n --rawfile k /root/puller-key '{name:"pull",kind:"backup.pull.ssh",enabled:true,secret:$k,spec:{sshHost:"puller@127.0.0.1",remotePath:"/home/puller/src",destPath:"/srv/pulled"}}')
+refuse "an SFTP remote waits for its server's host key" api POST /api/v1/cloud/remotes "$box"
+api POST /api/v1/backups/ssh/hostkey/scan '{"sshHost":"127.0.0.1"}' | jq -c '.keys[]' | while read -r k; do
+  api POST /api/v1/backups/ssh/hostkey/trust "$(echo "$k" | jq '{sshHost:"127.0.0.1",keyLine:.line,fingerprint}')" >/dev/null
+done
+check "with the key trusted, it is saved" api POST /api/v1/cloud/remotes "$box"
+box_ok() { api POST /api/v1/cloud/remotes/box/test | tee /dev/stderr | jq -e .ok; }
+check "rclone reaches the SFTP server" box_ok
+pull_job=$(api POST /api/v1/jobs "$pull" | jq -r .id)
+job "a pull job copies another machine's folder into a share root" "$pull_job"
+check "the pulled file is there" grep -q pulled /srv/pulled/src/a.txt
+sed -i 's/ AAAA[A-Za-z0-9+\/=]*/ AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl/; s/ecdsa-sha2-nistp256\|ssh-rsa/ssh-ed25519/' /var/lib/diskyard/known_hosts
+refuse "an SFTP server with another host key is refused" box_ok
+refuse "a pull from a server with another host key fails" run_job "$pull_job"
+api DELETE "/api/v1/jobs/$pull_job" >/dev/null; api DELETE /api/v1/cloud/remotes/box >/dev/null
+rm -rf /srv/pulled /var/lib/diskyard/known_hosts
+
 section "jobs across restarts"
 # Big enough that restic is still reading it when the service restarts, and
 # never more than a third of the free space: a full disk stops the database.
@@ -795,6 +828,13 @@ else
   echo recovered > /mnt/tzfs/docs/recovered.txt; sleep 1
   job "replicate once the target is back" "$zrepl"
   check "that run is incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q recovered /mnt/tzfs/copy/recovered.txt && on_copy 3' "$summary"
+
+  # A dataset mounted outside the share roots is not a place for a copy.
+  zfs create -o mountpoint=/opt/zout tzfs/zout
+  zout=$(api POST /api/v1/jobs '{"name":"ZFS outside","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/zout/copy"}}' | jq -r .id)
+  said "a copy can't be mounted outside the share roots" "outside the folders shares and pools may use" run_job "$zout"
+  refuse "and no dataset was made for it" zfs list tzfs/zout/copy
+  api DELETE "/api/v1/jobs/$zout" >/dev/null 2>&1; zfs destroy tzfs/zout
 
   # Two replication jobs on one dataset: each keeps its own snapshot and
   # never removes the other's.

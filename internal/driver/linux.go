@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -493,7 +494,7 @@ func (h *LinuxHost) CreateUser(ctx context.Context, name, password string) error
 	if err := domain.ValidatePassword(password); err != nil {
 		return err
 	}
-	if err := refuseShareUser(name); err != nil {
+	if err := refuseNewShareUser(name); err != nil {
 		return err
 	}
 	if _, exists := readPasswdUIDs()[name]; !exists {
@@ -513,6 +514,9 @@ func (h *LinuxHost) SetUserPassword(ctx context.Context, name, password string) 
 	if !domain.UserNameRe.MatchString(name) {
 		return fmt.Errorf("invalid username %q", name)
 	}
+	if err := refuseShareUser(name); err != nil {
+		return err
+	}
 	if err := domain.ValidatePassword(password); err != nil {
 		return err
 	}
@@ -526,6 +530,9 @@ func (h *LinuxHost) SetUserPassword(ctx context.Context, name, password string) 
 func (h *LinuxHost) DeleteUser(ctx context.Context, name string) error {
 	if !domain.UserNameRe.MatchString(name) {
 		return fmt.Errorf("invalid username %q", name)
+	}
+	if err := refuseShareUser(name); err != nil {
+		return err
 	}
 	_, stderr, code, err := runTool(ctx, "smbpasswd", []string{"-x", name}, "")
 	if err != nil || code != 0 {
@@ -544,8 +551,10 @@ func (h *LinuxHost) ListFolders(_ context.Context, roots []string, path string) 
 	gids := invertMap(readGroupGIDs())
 	targets := roots
 	if path != "" {
-		if err := ensureInsideOrEqualRoots(roots, path); err != nil {
-			return nil, err
+		if !slices.Contains(roots, filepath.Clean(path)) {
+			if err := ensureInsideRoots(roots, path); err != nil {
+				return nil, err
+			}
 		}
 		targets = []string{path}
 	}
@@ -586,10 +595,24 @@ func (h *LinuxHost) CreateFolder(_ context.Context, roots []string, path, owner,
 	if err != nil {
 		return err
 	}
-	if err := os.Mkdir(path, 0o700); err != nil {
+	// Made and opened inside its parent's open folder, so nobody can put a
+	// link in the way between the check and the mkdir.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
 		return err
 	}
-	fd, err := openDirNoFollow(path)
+	if err := ensureInsideRoots(roots, filepath.Join(parent, filepath.Base(path))); err != nil {
+		return err
+	}
+	dir, err := openDirNoFollow(parent)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dir)
+	if err := unix.Mkdirat(dir, filepath.Base(path), 0o700); err != nil {
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	fd, err := unix.Openat(dir, filepath.Base(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
@@ -709,12 +732,14 @@ func openDirNoFollow(path string) (int, error) {
 	return fd, nil
 }
 
+// ensureInsideRoots wants path, with every link in it followed, strictly
+// inside one of roots.
 func ensureInsideRoots(roots []string, path string) error {
-	resolved, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err == nil {
-		path = filepath.Join(resolved, filepath.Base(path))
+	real, err := RealPath(path)
+	if err != nil {
+		return err
 	}
-	if !inRoots(roots, path) {
+	if !insideRealRoots(roots, real) {
 		return fmt.Errorf("%s is outside allowed share roots", path)
 	}
 	return nil

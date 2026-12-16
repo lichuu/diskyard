@@ -174,14 +174,25 @@ func copyTLS(s serveSettings, dir string) error {
 		return fmt.Errorf("can't read the owner of %s", dir)
 	}
 	for p, data := range map[string][]byte{cert: certPEM, key: keyPEM} {
-		if err := os.WriteFile(p, data, 0o600); err != nil {
-			return err
-		}
-		if err := os.Chown(p, int(owner.Uid), int(owner.Gid)); err != nil {
+		if err := writeOwned(p, data, int(owner.Uid), int(owner.Gid)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// writeOwned creates p for uid and gid. The folder's owner can put things in
+// it meanwhile, so a file or link already there is refused, not followed.
+func writeOwned(p string, data []byte, uid, gid int) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chown(uid, gid)
+	}
+	return errors.Join(err, f.Close())
 }
 
 func fileExists(p string) bool {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import DocsLink from '../components/DocsLink.svelte';
+  import HostKeys from '../components/HostKeys.svelte';
   import { tick, untrack } from 'svelte';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
   import { api, apiErr, fmtBytes } from '../lib/client';
@@ -62,6 +63,7 @@
   type Pool = components['schemas']['Pool'];
   type Snapshot = components['schemas']['Snapshot'];
   type CloudRemote = components['schemas']['CloudRemote'];
+  type RemoteField = components['schemas']['RemoteField'];
 
   let {
     liveTick = 0,
@@ -237,8 +239,24 @@
   // Cloud remote form
   let crName = $state('b2-vault');
   let crProvider = $state('b2');
-  let crEndpoint = $state('');
-  let crSecret = $state('');
+  let providerFields = $state<Record<string, RemoteField[] | null>>({});
+  // What is typed, by provider and field, so switching between two keeps it.
+  let crValues = $state<Record<string, string>>({});
+  let crFields = $derived(providerFields[crProvider] ?? []);
+
+  function crValue(f: RemoteField): string {
+    return crValues[`${crProvider}.${f.key}`] ?? (f.required && f.choices ? f.choices[0] : '');
+  }
+  function setCrValue(f: RemoteField, v: string) {
+    crValues[`${crProvider}.${f.key}`] = v;
+  }
+  function crByKey(key: string): string {
+    const f = crFields.find((x) => x.key === key);
+    return f ? crValue(f) : '';
+  }
+  function choiceWords(c: string): string {
+    return ({ '': 'Default', true: 'Yes', false: 'No' } as Record<string, string>)[c] ?? c;
+  }
 
   let scrubbablePools = $derived(
     pools.filter((p) => ['zfs', 'btrfs', 'mdadm', 'snapraid'].includes(p.kind)),
@@ -362,14 +380,16 @@
 
   async function load(silent = false) {
     if (!silent) err = '';
-    const [jRes, sRes, cRes, stRes, sessRes, fRes] = await Promise.all([
+    const [jRes, sRes, cRes, stRes, sessRes, fRes, pRes] = await Promise.all([
       api.GET('/api/v1/jobs'),
       api.GET('/api/v1/shares'),
       api.GET('/api/v1/cloud/remotes'),
       api.GET('/api/v1/storage'),
       session && silent ? Promise.resolve(null) : api.GET('/api/v1/session'),
       api.GET('/api/v1/storage/folders'),
+      Object.keys(providerFields).length > 0 ? Promise.resolve(null) : api.GET('/api/v1/cloud/providers'),
     ]);
+    if (pRes?.data) providerFields = pRes.data.providers ?? {};
     if (fRes.data) folderRules = fRes.data.rules ?? [];
 
     if (sessRes && sessRes.data) {
@@ -863,10 +883,12 @@
     e.preventDefault();
     err = '';
     const name = crName.trim();
+    const typed = (secret: boolean) =>
+      Object.fromEntries(crFields.filter((f) => !!f.secret === secret && crValue(f).trim()).map((f) => [f.key, secret ? crValue(f) : crValue(f).trim()]));
     const res = await api.POST('/api/v1/cloud/remotes', {
       body: {
-        remote: { name, provider: crProvider, endpoint: crEndpoint.trim(), hasSecret: false },
-        secret: crSecret || undefined,
+        remote: { name, provider: crProvider, options: typed(false), hasSecret: false },
+        secrets: typed(true),
       },
     });
     if (res.error) {
@@ -875,7 +897,7 @@
     } else {
       toast.ok(`Saved "${name}".`);
       clearDirty('cloud-remote');
-      crSecret = '';
+      for (const f of crFields) if (f.secret) setCrValue(f, '');
       await load();
     }
   }
@@ -1771,9 +1793,28 @@
         </div>
         <div class="grid-2">
           <label class="field">Name<input type="text" bind:value={crName} required /></label>
-          <label class="field">Access key or password<input type="password" bind:value={crSecret} autocomplete="new-password" /></label>
+          {#each crFields.filter((f) => !f.multiline) as f (crProvider + f.key)}
+            <label class="field">{f.label}
+              {#if f.choices}
+                <select bind:value={() => crValue(f), (v) => setCrValue(f, v)}>
+                  {#each f.choices as c (c)}<option value={c}>{choiceWords(c)}</option>{/each}
+                </select>
+              {:else if f.secret}
+                <input type="password" bind:value={() => crValue(f), (v) => setCrValue(f, v)} required={f.required} autocomplete="new-password" />
+              {:else}
+                <input type="text" bind:value={() => crValue(f), (v) => setCrValue(f, v)} required={f.required} autocomplete="off" spellcheck="false" />
+              {/if}
+            </label>
+          {/each}
         </div>
-        <label class="field">Endpoint<input type="text" bind:value={crEndpoint} placeholder="https://s3.us-east-1.amazonaws.com" /></label>
+        {#each crFields.filter((f) => f.multiline) as f (crProvider + f.key)}
+          <label class="field">{f.label}
+            <textarea rows="3" bind:value={() => crValue(f), (v) => setCrValue(f, v)} autocomplete="off" spellcheck="false"></textarea>
+          </label>
+        {/each}
+        {#if crProvider === 'sftp'}
+          <HostKeys host={crByKey('host')} port={Number(crByKey('port')) || 22} />
+        {/if}
         <div><button class="btn primary" type="submit">Save</button></div>
       </form>
     {/if}

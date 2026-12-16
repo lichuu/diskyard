@@ -33,6 +33,19 @@ var RootRcloneConfigPaths = []string{"/root/.config/rclone/rclone.conf", "/root/
 
 var rcloneConfMu sync.Mutex
 
+// sftpKnownHosts holds the SSH host keys trusted on the web page
+// (jobs.DefaultKnownHostsPath). Without known_hosts_file rclone accepts any
+// server, and sends it the password.
+const sftpKnownHosts = "/var/lib/diskyard/known_hosts"
+
+// checkSFTPHost has rclone check the remote's server, unless the remote names
+// a file of its own or runs ssh itself.
+func checkSFTPHost(s *rcloneSection) {
+	if s.get("type") == "sftp" && s.get("known_hosts_file") == "" && s.get("ssh") == "" {
+		s.set("known_hosts_file", sftpKnownHosts)
+	}
+}
+
 type rcloneSection struct {
 	name string
 	keys []string
@@ -341,6 +354,7 @@ func saveManagedRemote(path string, remote domain.CloudRemote, secrets map[strin
 	if remote.Provider == "s3" && sec.get("env_auth") == "" {
 		sec.set("env_auth", "false")
 	}
+	checkSFTPHost(sec)
 	conf.put(sec)
 	return writeRcloneConf(path, conf)
 }
@@ -412,6 +426,7 @@ func ImportRcloneRemotes(src, dst string, names []string) ([]string, error) {
 		if s == nil {
 			return fmt.Errorf("remote %q is not in %s", name, src)
 		}
+		checkSFTPHost(s)
 		to.put(s)
 		copied = append(copied, name)
 		for _, ref := range rcloneWrapped(s) {

@@ -175,21 +175,23 @@ func (s *Server) enforceRoots(_ []string) []string {
 	return append([]string(nil), p.ShareRoots...)
 }
 
+// checkPathInsidePolicy wants path, with every link in it followed, to be a
+// share root or inside one: people can make links in the shares they write to.
 func (s *Server) checkPathInsidePolicy(path string) error {
 	if err := domain.ValidateAbsPath(path); err != nil {
 		return err
 	}
-	clean := filepath.Clean(path)
-	if resolved, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		clean = filepath.Join(resolved, filepath.Base(clean))
+	real, err := driver.RealPath(path)
+	if err != nil {
+		return err
 	}
-	if insideRoots(s.activePolicy().ShareRoots, clean) {
+	if insideRoots(s.activePolicy().ShareRoots, real) {
 		return nil
 	}
 	return s.outsideRoots("path", path)
 }
 
-// insideRoots reports whether path, its folder already resolved, is one of
+// insideRoots reports whether path, its links already followed, is one of
 // roots or inside one.
 func insideRoots(roots []string, path string) bool {
 	for _, r := range roots {
@@ -211,18 +213,57 @@ func (s *Server) checkBackupSource(path string) error {
 	if err == nil || domain.ValidateAbsPath(path) != nil {
 		return err
 	}
-	clean := filepath.Clean(path)
-	if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil {
-		clean = resolved
-	}
-	if insideRoots(s.backupPolicy().BackupRoots, clean) {
+	if real, rerr := driver.RealPath(path); rerr == nil && insideRoots(s.backupPolicy().BackupRoots, real) {
 		return nil
 	}
 	return fmt.Errorf("%w; root can let backups read it with \"backupRoots\" there", err)
 }
 
+// checkMountInsidePolicy also refuses a link inside the roots: mount and
+// umount would act on the folder it leads to, which has a name of its own.
 func (s *Server) checkMountInsidePolicy(mountpoint string) error {
-	return s.checkBelowRoots("mountpoint", mountpoint)
+	if err := s.checkBelowRoots("mountpoint", mountpoint); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(filepath.Clean(mountpoint)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("mountpoint %s is a link, not a folder", mountpoint)
+	}
+	return nil
+}
+
+// checkReplicaTarget wants a copy made on this machine to land inside the
+// share roots. A Btrfs target is a folder. A ZFS target is a dataset, which
+// is mounted where its parent's mountpoint says unless it has its own.
+func (s *Server) checkReplicaTarget(ctx context.Context, target string) error {
+	if strings.HasPrefix(target, "/") {
+		return s.checkPathInsidePolicy(target)
+	}
+	if err := driver.ValidateZFSDataset(target); err != nil {
+		return err
+	}
+	host, ok := s.Host.(interface {
+		DatasetMountpoint(ctx context.Context, ds string) (string, error)
+	})
+	if !ok {
+		return nil
+	}
+	for ds := target; ; {
+		mp, err := host.DatasetMountpoint(ctx, ds)
+		if err != nil {
+			return err
+		}
+		switch {
+		case strings.HasPrefix(mp, "/"):
+			return s.checkStorageDir("the copy's dataset "+ds+" at", mp)
+		case mp != "":
+			return nil // none or legacy: nothing is mounted
+		}
+		i := strings.LastIndex(ds, "/")
+		if i < 0 {
+			return fmt.Errorf("there is no ZFS pool %s", ds)
+		}
+		ds = ds[:i]
+	}
 }
 
 // checkStorageDir wants the folder a disk or pool is mounted at, or a pool is
@@ -245,9 +286,9 @@ func (s *Server) checkBelowRoots(what, p string) error {
 	if err := domain.ValidateAbsPath(p); err != nil {
 		return err
 	}
-	clean := filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		clean = filepath.Join(resolved, filepath.Base(clean))
+	clean, err := driver.RealPath(p)
+	if err != nil {
+		return err
 	}
 	for _, r := range s.activePolicy().ShareRoots {
 		rc := filepath.Clean(r)
@@ -643,12 +684,23 @@ func (s *Server) handlePlanStorage(w http.ResponseWriter, r *http.Request) {
 			writeRPCResp(w, domain.StoragePlan{}, err)
 			return
 		}
-		if req.Placement.Proposed != nil { // saved-rule actions carry no paths; the agent resolves the rule
-			for _, path := range req.Placement.Proposed.Paths() {
-				if err := s.checkBelowRoots("placement", path); err != nil {
-					writeRPCResp(w, domain.StoragePlan{}, err)
-					return
-				}
+		var paths []string
+		if rule := req.Placement.Proposed; rule != nil {
+			paths = append(paths, rule.Paths()...)
+		}
+		if saved := req.Placement.Saved; saved != nil {
+			paths = append(paths, saved.Rule.Paths()...)
+		}
+		if win := req.Placement.Window; win != nil {
+			win.Config = s.enforceConfig(win.Config)
+			for _, sh := range win.Shares {
+				paths = append(paths, sh.Path)
+			}
+		}
+		for _, path := range paths {
+			if err := s.checkBelowRoots("placement", path); err != nil {
+				writeRPCResp(w, domain.StoragePlan{}, err)
+				return
 			}
 		}
 	}

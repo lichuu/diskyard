@@ -181,3 +181,18 @@ func refuseShareUser(name string) error {
 	}
 	return nil
 }
+
+// refuseNewShareUser also refuses the accounts the system runs its services
+// as: a Samba password would make one of them a way in. Accounts of people and
+// those Diskyard made, whatever their ID, are fine.
+func refuseNewShareUser(name string) error {
+	if err := refuseShareUser(name); err != nil {
+		return err
+	}
+	const firstPerson, nobody = 1000, 65534
+	id, ok := readPasswdUIDs()[name]
+	if ok && (id < firstPerson || id == nobody) && readPasswdComments()[name] != managedUserComment {
+		return fmt.Errorf("%s is an account of the system and cannot be a share user: choose another name", name)
+	}
+	return nil
+}

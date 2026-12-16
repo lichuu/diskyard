@@ -425,17 +425,43 @@ func (s *Server) audit(ctx context.Context, p auth.Principal, action, target, ou
 // --- OIDC HTTP Redirect Handlers ---
 
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
-	u, err := s.Auth.StartOIDC(r.Context())
+	// The provider sends the browser back to the configured address, and the
+	// cookie below must be there too: someone who opened the console under
+	// another name or its IP starts over under that one (once, as a proxy may
+	// hide the name asked for).
+	if cfg, err := s.Store.GetConfig(r.Context()); err == nil && cfg.OIDC != nil && !r.URL.Query().Has("home") {
+		if back, err := url.Parse(cfg.OIDC.RedirectURL); err == nil && back.Host != "" && !strings.EqualFold(back.Host, r.Host) {
+			http.Redirect(w, r, back.Scheme+"://"+back.Host+r.URL.Path+"?home", http.StatusFound)
+			return
+		}
+	}
+	u, state, err := s.Auth.StartOIDC(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	http.SetCookie(w, s.oidcStateCookie(state, 600))
 	http.Redirect(w, r, u, http.StatusFound)
+}
+
+// oidcStateCookie ties a sign-in to the browser that started it, so nobody
+// can be signed in to someone else's account by a link.
+func (s *Server) oidcStateCookie(state string, maxAge int) *http.Cookie {
+	c := s.sessionCookie(state, maxAge)
+	c.Name = auth.CookieName + "_oidc"
+	return c
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	from := "from " + clientIPFrom(ctx)
+	started, err := r.Cookie(s.oidcStateCookie("", 0).Name)
+	http.SetCookie(w, s.oidcStateCookie("", -1))
+	if err != nil || started.Value == "" || started.Value != r.URL.Query().Get("state") {
+		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: "oidc", Role: "oidc", Action: "auth.login", Outcome: "denied", Detail: from + ": not started in this browser"})
+		http.Error(w, "This sign-in was not started in this browser, or took too long. Go back to Diskyard and sign in again.", http.StatusUnauthorized)
+		return
+	}
 	res, err := s.Auth.CompleteOIDC(ctx, r.URL.Query().Get("state"), r.URL.Query().Get("code"))
 	if errors.Is(err, auth.ErrOIDCRefused) {
 		_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: res.Actor, Role: "oidc", Action: "auth.login", Outcome: "denied", Detail: from + ": matches no single sign-on rule"})
@@ -715,6 +741,9 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		if err := s.Auth.CheckOIDC(ctx, in.Body.Config.OIDC); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
+		if err := s.Auth.ApplySSORules(ctx); err != nil { // notes the rules in force until now
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
 		if in.Body.OIDCClientSecret != "" {
 			if err := s.Store.PutSecret(ctx, auth.OIDCSecretName, []byte(in.Body.OIDCClientSecret)); err != nil {
 				return nil, huma.Error500InternalServerError(err.Error())
@@ -723,10 +752,11 @@ func (s *Server) registerStatusAndConfigOps(api huma.API) {
 		if err := s.Store.SaveConfig(ctx, in.Body.Config); err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
-		// Sessions follow the rules in force: whoever signed in under the
-		// old single sign-on settings signs in again under the new ones.
-		if !sameOIDC(cur.OIDC, in.Body.Config.OIDC) {
-			_ = s.Store.DeleteSessionsByMethod(ctx, "oidc")
+		// Sessions and assistants follow the rules in force: whoever signed
+		// in under the old single sign-on settings signs in again under the
+		// new ones.
+		if err := s.Auth.ApplySSORules(ctx); err != nil {
+			return nil, huma.Error500InternalServerError("Settings saved, but people signed in through single sign-on could not be signed out", err)
 		}
 		s.audit(ctx, p, "config.update", "system", "ok", "")
 		s.Events.Publish("config")
@@ -1275,12 +1305,16 @@ func (s *Server) registerJobOps(api huma.API) {
 			Runs []domain.JobRun `json:"runs"`
 		}
 	}, error) {
-		if _, err := requireScope(ctx, "read"); err != nil {
+		p, err := requireScope(ctx, "read")
+		if err != nil {
 			return nil, err
 		}
 		jlist, err := s.Store.ListJobs(ctx)
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		if !p.Can("jobs:run") {
+			jlist = jobs.RedactJobs(jlist)
 		}
 		runs, _ := s.Store.ListJobRuns(ctx, "", 30)
 		out := &struct {
@@ -1335,6 +1369,9 @@ func (s *Server) registerJobOps(api huma.API) {
 			return nil, huma.Error403Forbidden(err.Error())
 		}
 		if err := jobs.CheckOutsideSources(ctx, s.Store, j.Kind, nil, j.Spec, p.Can("admin")); err != nil {
+			return nil, jobErr(err)
+		}
+		if err := jobs.CheckSecretUse(ctx, s.Store, j, nil, in.Body.Secret != "", p.Can("admin")); err != nil {
 			return nil, jobErr(err)
 		}
 		if err := jobs.CheckKindScope(j.Kind, p.Can); err != nil {

@@ -99,6 +99,10 @@ func main() {
 			if err := applyDeclarativeStartup(cmd.Context(), st, host, declarativeConfigPath, declarativeMode); err != nil {
 				return err
 			}
+			// The declarative file may have changed the single sign-on rules.
+			if err := auth.NewManager(st).ApplySSORules(cmd.Context()); err != nil {
+				return fmt.Errorf("single sign-on rules: %w", err)
+			}
 			return runServer(cmd.Context(), st, host, settings.ListenAddr, certFile, keyFile, "linux", settings.SecureCookies, settings.TrustedProxies)
 		},
 	}

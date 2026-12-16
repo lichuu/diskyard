@@ -36,7 +36,7 @@ func (h *LinuxHost) ImportUserHash(ctx context.Context, file, name string, uid i
 	if !domain.UserNameRe.MatchString(name) {
 		return false, fmt.Errorf("invalid username %q", name)
 	}
-	if err := refuseShareUser(name); err != nil {
+	if err := refuseNewShareUser(name); err != nil {
 		return false, err
 	}
 	entry, err := findSMBPasswdEntry(file, name)
@@ -113,11 +113,10 @@ func inspectUnraidShares(dir, root string) (domain.UnraidImport, error) {
 // findSMBPasswdEntry returns the file's line for name, or nil when the file
 // holds no password for them.
 func findSMBPasswdEntry(file, name string) (*unraid.SMBPasswdEntry, error) {
-	text, err := os.ReadFile(file)
+	entries, err := unraid.ReadSMBPasswd(file)
 	if err != nil {
 		return nil, fmt.Errorf("the passwords file %s cannot be read: %w", file, err)
 	}
-	entries := unraid.ParseSMBPasswd(string(text))
 	for i := range entries {
 		if entries[i].Name == name {
 			return &entries[i], nil

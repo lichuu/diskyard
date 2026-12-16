@@ -104,13 +104,6 @@ func (s *Server) checkBackupRepoPolicy(tool, repo string) error {
 	if err := s.checkPathInsidePolicy(local); err != nil {
 		return fmt.Errorf("%s repository: %w", tool, err)
 	}
-	// checkPathInsidePolicy resolves only the parent; a repository that is
-	// itself a symlink out of the share roots must not pass either.
-	if resolved, err := filepath.EvalSymlinks(local); err == nil && resolved != local {
-		if err := s.checkPathInsidePolicy(resolved); err != nil {
-			return fmt.Errorf("%s repository %q resolves outside agent policy shareRoots", tool, repo)
-		}
-	}
 	return nil
 }
 

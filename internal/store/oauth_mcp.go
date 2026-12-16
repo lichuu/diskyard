@@ -23,8 +23,8 @@ const (
 	// OAuthCodeTTL is how long an approved authorization code can be redeemed.
 	OAuthCodeTTL = 5 * time.Minute
 	// MaxOAuthClients bounds the registered clients. Registration is open to
-	// anyone, so past the cap the oldest registrations make room (a client
-	// whose registration was dropped simply registers again).
+	// anyone, so past the cap the oldest registrations nobody approved make
+	// room (a client whose registration was dropped simply registers again).
 	MaxOAuthClients = 200
 )
 
@@ -110,9 +110,11 @@ func (s *Store) CreateOAuthClient(ctx context.Context, name string, redirectURIs
 		return OAuthClient{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// Keep at most MaxOAuthClients-1 before inserting: oldest go first.
+	// Keep at most MaxOAuthClients-1 unapproved ones before inserting: oldest
+	// go first. A connected assistant keeps its registration.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_clients WHERE client_id IN (
-		SELECT client_id FROM oauth_clients ORDER BY created_at DESC, client_id LIMIT -1 OFFSET ?)`, MaxOAuthClients-1); err != nil {
+		SELECT client_id FROM oauth_clients WHERE client_id NOT IN (SELECT client_id FROM oauth_grants)
+		ORDER BY created_at DESC, client_id LIMIT -1 OFFSET ?)`, MaxOAuthClients-1); err != nil {
 		return OAuthClient{}, err
 	}
 	if _, err := tx.ExecContext(ctx,
