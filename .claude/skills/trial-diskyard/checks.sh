@@ -894,7 +894,10 @@ check "a volume group missing a disk is degraded, not online" wait_for 90 bash -
 check "the missing disk is listed as a problem and alerted" wait_for 135 bash -c 'api GET /api/v1/storage | jq -e ".problems | any(test(\"tvg\"))" && api GET /api/v1/alerts | jq -e ".active | any(.key == \"pool:lvm:tvg:state\")"'
 echo running > "$D3DEV"
 check "online again once the disk is back" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.name == \"tvg\") | .state == \"online\""'
-vgreduce -q tvg "$D3" >/dev/null 2>&1; pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1
+vgreduce -q tvg "$D3" >/dev/null 2>&1
+vgremove -q -y tvg >/dev/null 2>&1; pvremove -q -y "$D6" >/dev/null 2>&1; wipefs -qa "$D6" >/dev/null 2>&1
+check "the disks of the volume group are free again" bash -c '! pvs --noheadings -o pv_name | grep -qE "$D6\b"'
+pvremove -q -y "$D3" >/dev/null 2>&1; wipefs -qa "$D3" >/dev/null 2>&1
 
 section "backup commands and LVM snapshots"
 # A backup can run commands as root before and after it, and back up a thin
@@ -1003,7 +1006,9 @@ else
   job_log() { api GET "/api/v1/jobs/runs/$1/log" | jq -r .log; }
   waiting() { [ "$(run_of "$1" "$2")" = running ] && job_log "$2" | grep -q '^.*Waiting '; }
   ended() { local s; s=$(run_of "$1" "$2"); [ "$s" = "$3" ] || { echo "run is $s, not $3"; job_log "$2" | tail -8; return 1; }; }
-  failed_ops() { api GET /api/v1/storage/operations | jq '[.operations[] | select(.status == "failed")] | length'; }
+  # The history keeps only the newest operations, so compare IDs, not a count.
+  failed_ops() { api GET /api/v1/storage/operations | jq -r '.operations[] | select(.status == "failed") | .id' | sort; }
+  no_new_failed() { local new; new=$(comm -13 <(echo "$failed_before") <(failed_ops)); [ -z "$new" ] || { echo "failed: $new"; return 1; }; }
   # Pause the running sync once it holds the lock and has read the folders.
   hold_sync() {
     local pid deadline=$((SECONDS + 60))
@@ -1058,7 +1063,7 @@ else
   else
     bad "the sync on the Storage page never held the array"
   fi
-  check "waiting left no failed operation in the history" test "$(failed_ops)" = "$failed_before"
+  check "waiting left no failed operation in the history" no_new_failed
   api DELETE "/api/v1/jobs/$sjob" >/dev/null; api DELETE "/api/v1/jobs/$cjob" >/dev/null
   rm -f /mnt/disk?/media/big?.bin /mnt/disk2/media/late.bin
   check "sync the array again" plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
@@ -1161,7 +1166,7 @@ else
   back() { local h; for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > "$h"; done; udevadm settle; }
   lost_during_move() { # SERIAL-NUMBER MOUNT NAME
     local disk id big="$V/big-$3.bin" i st
-    head -c 350M /dev/urandom > "$big"; (cd "$V" && sha256sum "big-$3.bin" >> /root/ps.sums); sync
+    head -c 250M /dev/urandom > "$big"; (cd "$V" && sha256sum "big-$3.bin" >> /root/ps.sums); sync
     disk=$(findmnt -no SOURCE "$2")
     id=$(start_plan "$(act move ',"disconnectClients":true,"stopNfsv3Exports":true')") || { echo "$id"; return 1; }
     for i in $(seq 3000); do
