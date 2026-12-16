@@ -51,11 +51,11 @@
 # logged. The rule's export is withdrawn once the drain is over, so its
 # client sees the closed folder only until then.
 #
-# Last run (2026-12-14, kernel 6.12.118, mergerfs 2.40.2, Samba 4.22.11,
-# nfs-utils 2.8.3): all five gate subtests and all three scheduled-move
-# subtests pass; TestRealPlacementGatePool had not run yet. After a closing
+# Last run (2026-12-16, kernel 6.12.121, mergerfs 2.40.2, Samba 4.22.11,
+# nfs-utils 2.8.3): every group passes on ext4 and on Btrfs. After a closing
 # run an SMB client's first open fails once with "remote address changed"
-# while it reconnects; the next succeeds.
+# while it reconnects; the next succeeds. An NFS client that looked while the
+# folder was closed shows it again within about 30 s.
 set -euo pipefail
 cd "$(dirname "$0")"
 BIN=./placement-gate.test
