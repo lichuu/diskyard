@@ -9,7 +9,13 @@
 # runs a scheduled move that closes the folder through that gate, on the
 # same mounted view, shares and clients: it moves a file, the clients read
 # it at the same path with the same sha256, and with an SMB client holding
-# a file open the run ends skipped with the share still served.
+# a file open the run ends skipped with the share still served. Last,
+# TestRealPlacementGatePool (placement_gate_pool_realtools_test.go) mounts a
+# mergerfs pool over both whole disks, shares and exports it, and binds it
+# into a private mount namespace: a file open through it keeps the window
+# shut, a held window shows the folder empty and read-only through every way
+# into the pool while its other folders work, a real move runs, and after a
+# kill -9 the next start takes the covers off.
 #
 # Build on the workstation and run in the shared test VM:
 #
@@ -27,13 +33,14 @@
 #
 # Last run (2026-12-14, kernel 6.12.118, mergerfs 2.40.2, Samba 4.22.11,
 # nfs-utils 2.8.3): all five gate subtests and all three scheduled-move
-# subtests pass. After a closing run an SMB client's first open fails once
-# with "remote address changed" while it reconnects; the next succeeds.
+# subtests pass; TestRealPlacementGatePool had not run yet. After a closing
+# run an SMB client's first open fails once with "remote address changed"
+# while it reconnects; the next succeeds.
 set -euo pipefail
 cd "$(dirname "$0")"
 BIN=./placement-gate.test
 [ -x "$BIN" ] || { echo "copy placement-gate.test next to this script" >&2; exit 2; }
-for t in mergerfs smbd exportfs mount.cifs smbclient; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 2; }; done
+for t in mergerfs smbd exportfs mount.cifs smbclient unshare nsenter findmnt; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 2; }; done
 
 DISKS=()
 for serial in DYAGENT1 DYAGENT2; do
@@ -51,8 +58,13 @@ cp /etc/samba/smb.conf /root/smb.conf.dygate
 cleanup() {
 	set +e
 	pkill -f placement-gate.test
+	pkill -xf 'sleep 3601' # the namespace that stands in for a container
 	sleep 1
-	for m in /mnt/dygate-cifs /mnt/dygate-nfs /mnt/dygate-alias; do umount "$m" 2>/dev/null; rmdir "$m" 2>/dev/null; done
+	for m in /mnt/dygate-cifs /mnt/dygate-nfs /mnt/dygate-alias /mnt/dygate-pool-cifs /mnt/dygate-pool-nfs; do umount "$m" 2>/dev/null; rmdir "$m" 2>/dev/null; done
+	# Covers a window left on the folders, then the pools over the disks.
+	for d in /mnt/dygate1/imports /mnt/dygate2/imports; do while mountpoint -q "$d"; do umount -l "$d" || break; done; done
+	for m in /mnt/dygate-whole /mnt/dygate-pool; do umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null; rmdir "$m" 2>/dev/null; done
+	rmdir /run/dygate-ctr 2>/dev/null
 	rm -f /etc/samba/dygate.conf /etc/exports.d/dygate.exports
 	exportfs -ra 2>/dev/null
 	cp /root/smb.conf.dygate /etc/samba/smb.conf && rm -f /root/smb.conf.dygate
@@ -85,6 +97,6 @@ systemctl start smbd nfs-server
 echo "kernel $(uname -r); $(dpkg-query -W -f='mergerfs ${Version}, ' mergerfs)$(dpkg-query -W -f='samba ${Version}, ' samba)$(dpkg-query -W -f='nfs-kernel-server ${Version}' nfs-kernel-server); nfsd versions: $(cat /proc/fs/nfsd/versions)"
 
 DYGATE_PRIMARY=/mnt/dygate1/imports DYGATE_SECONDARY=/mnt/dygate2/imports DYGATE_STATE=$STATE \
-	"$BIN" -test.run "${DYGATE_TESTS:-^(TestRealPlacementGate|TestRealScheduledClosingMove)\$}" -test.v -test.timeout 25m
+	"$BIN" -test.run "${DYGATE_TESTS:-^(TestRealPlacementGate|TestRealScheduledClosingMove|TestRealPlacementGatePool)\$}" -test.v -test.timeout 25m
 echo "== audit log"
 cat "$STATE/placement-gate-audit.log" | cut -c1-240

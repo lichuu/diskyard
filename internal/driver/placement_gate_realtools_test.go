@@ -180,6 +180,14 @@ func newGateRealEnv(t *testing.T, setup bool) gateRealEnv {
 	shares := []domain.Share{{ID: "sh_dygate", Name: gtShare, Path: gtClient,
 		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
 		NFS: domain.NFSConfig{Enabled: true, FSID: 4711, Clients: []domain.NFSClient{{Host: "127.0.0.1", Squash: domain.SquashNone}}}}}
+	if os.Getenv("DYGATE_POOL") != "" {
+		// The pool over both whole disks has a share and an export of its
+		// own (placement_gate_pool_realtools_test.go).
+		cfg.ShareRoots = append(cfg.ShareRoots, gtPool)
+		shares = append(shares, domain.Share{ID: "sh_dygatepool", Name: gtPoolShare, Path: gtPool,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+			NFS: domain.NFSConfig{Enabled: true, FSID: 4712, Clients: []domain.NFSClient{{Host: "127.0.0.1", Squash: domain.SquashNone}}}})
+	}
 	h := NewLinux()
 	if setup {
 		mounts, _ := os.ReadFile("/proc/mounts")
