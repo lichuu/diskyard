@@ -80,6 +80,7 @@ let
         (src + "/ui/package-lock.json")
         (src + "/ui/index.html")
         (src + "/ui/vite.config.ts")
+        (src + "/ui/vite-plugin-docs.mjs")
         (src + "/ui/svelte.config.js")
         (src + "/ui/tsconfig.json")
         (src + "/ui/public")
@@ -132,6 +133,9 @@ let
 
     postPatch = ''
       cp ${openapiJson} openapi.json
+      # The console's Docs section is built from ../docs.
+      cp -r ${src + "/docs"} ../docs
+      chmod -R u+w ../docs
     '';
 
     buildPhase = ''

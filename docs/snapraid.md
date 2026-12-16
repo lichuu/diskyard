@@ -35,7 +35,7 @@ To configure SnapRAID by hand against existing mounts instead, keep a content fi
 1. Pause scheduled syncs and stop writes. Check which disks are missing and that the parity disks are online.
 2. In **Storage**, choose **Replace disk** on the SnapRAID array. Pair each missing disk with a blank disk large enough for its files. For two failed disks, select both in one operation; that needs at least two parity disks.
 3. Check the disk identities in the plan before you confirm. Diskyard formats the replacements, restores their mounts, then rebuilds and checks the selected data together.
-4. Check the recovered files before running **Sync** and resuming the schedules. The sync makes the rebuilt state the new recovery point. Files added since the previous sync need a backup to come back.
+4. Check the recovered files, and who owns them: SnapRAID restores contents and times, not owners and permissions. Do this before running **Sync** and resuming the schedules. The sync makes the rebuilt state the new recovery point. Files added since the previous sync need a backup to come back.
 
 See the [SnapRAID manual](https://www.snapraid.it/manual) for recovery by hand.
 

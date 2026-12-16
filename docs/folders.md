@@ -41,6 +41,19 @@ sudo -u _diskyard diskyard storage folder schedule RULE_ID "0 4 * * *" --min-age
 sudo -u _diskyard diskyard storage folder history RULE_ID
 ```
 
+## On SnapRAID disks
+
+When slow storage is a SnapRAID data disk, a moved file has no parity until the next sync. So each original stays on fast storage, out of sight, and its space comes back after a **Sync** that covers the file. Schedule the sync after the moves.
+
+- A sync that fails, is refused or is interrupted removes no original.
+- A file changed or deleted since it moved keeps its earlier copy for 7 days.
+- A file the array excludes is never covered, so its original stays.
+- Files do not move from a SnapRAID disk to storage without parity.
+
+## Other pools over the same disks
+
+A mergerfs pool that also shows a rule's disks, for example one pool over every disk, blocks its moves: files could be in use through that pool, and Diskyard cannot close it. Use disks or folders that no other pool covers.
+
 ## Preview from the command line
 
 Save a rule as `rule.json`:

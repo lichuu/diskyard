@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newImportCmd is `share import` (and the top-level `import`). With
+// newImportCmd is `share import`. With
 // no share named it only shows what would be imported: importing needs the
 // shares' names or an explicit --all.
 func newImportCmd(op cliOpener, use string) *cobra.Command {

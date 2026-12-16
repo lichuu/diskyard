@@ -436,9 +436,6 @@ for (const width of [390, 1366]) {
     await page.goto('/#/system/config');
     await expect(page.getByRole('button', { name: 'Settings', exact: true })).toHaveClass(/active/);
     await expect(page.getByLabel('Server address for shares')).toBeVisible();
-    await expect(page.getByLabel('Samba settings file')).toBeHidden();
-    await page.getByText('Advanced', { exact: true }).click();
-    await expect(page.getByLabel('Samba settings file')).toBeVisible();
     await expect(page.getByLabel('Issuer URL')).toHaveCount(0);
     await page.getByText('Single sign-on: off', { exact: true }).click();
     await page.getByLabel('Single sign-on (OIDC)').check();

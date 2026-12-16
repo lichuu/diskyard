@@ -91,11 +91,11 @@ func TestStorageFolderScheduleThroughCLI(t *testing.T) {
 	}
 
 	// Consent to close the folder is given with --close-folder and recorded in
-	// the name of whoever ran the command; --stop-nfs-v3 alone is refused.
-	if out, err := runRootCmd(t, root, "storage", "folder", "schedule", active.ID, "0 4 * * *", "--stop-nfs-v3"); err == nil || !strings.Contains(err.Error(), "--close-folder") {
-		t.Errorf("--stop-nfs-v3 alone: err=%v (%s)", err, out)
+	// the name of whoever ran the command; --stop-nfsv3 alone is refused.
+	if out, err := runRootCmd(t, root, "storage", "folder", "schedule", active.ID, "0 4 * * *", "--stop-nfsv3"); err == nil || !strings.Contains(err.Error(), "--close-folder") {
+		t.Errorf("--stop-nfsv3 alone: err=%v (%s)", err, out)
 	}
-	out, err = runRootCmd(t, root, "storage", "folder", "schedule", active.ID, "0 4 * * *", "--name", "Close and move", "--close-folder", "--stop-nfs-v3")
+	out, err = runRootCmd(t, root, "storage", "folder", "schedule", active.ID, "0 4 * * *", "--name", "Close and move", "--close-folder", "--stop-nfsv3")
 	if err != nil {
 		t.Fatalf("schedule --close-folder: %v (%s)", err, out)
 	}

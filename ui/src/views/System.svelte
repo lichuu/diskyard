@@ -617,14 +617,6 @@
         <label class="field">Folders that can be shared<input type="text" bind:value={shareRootsText} placeholder="/mnt, /srv" /></label>
       </div>
       <details class="reveal">
-        <summary>Advanced</summary>
-        <div class="grid-2">
-          <label class="field">Samba settings file<input type="text" bind:value={cfg.sambaInclude} /></label>
-          <label class="field">NFS exports file<input type="text" bind:value={cfg.nfsExports} /></label>
-        </div>
-      </details>
-
-      <details class="reveal">
         <summary>Single sign-on: {oidcForm.enabled ? `on${oidcForm.name ? `, ${oidcForm.name}` : ''}` : 'off'}</summary>
         <div class="stack sso">
           <label class="tick"><input type="checkbox" bind:checked={oidcForm.enabled} /><span>Single sign-on (OIDC)</span></label>

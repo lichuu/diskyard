@@ -459,7 +459,7 @@
           </a>
         {:else}
           <div class="notice" style="margin: 0;">
-            Password sign-in is off. Turn it on with <code>sudo diskyard passwd</code>.
+            Password sign-in is off.
           </div>
         {/if}
       {:else}

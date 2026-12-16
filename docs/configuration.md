@@ -61,7 +61,7 @@ A key the agent does not know, for example a misspelt one, stops it from startin
 
 ### The console's share folders
 
-**System → Settings** has **Folders that can be shared**, and under **Advanced** the Samba and NFS file names. They are kept in the database and used by some checks in `diskyard-web`, such as where a backup may be restored. The agent always enforces `agent.json`, whatever the console says. Keep the two lists the same.
+**System → Settings** has **Folders that can be shared**. The list is kept in the database and used by some checks in `diskyard-web`, such as where a backup may be restored. The agent always enforces `agent.json`, whatever the console says. Keep the two lists the same.
 
 ## Declarative configuration
 
