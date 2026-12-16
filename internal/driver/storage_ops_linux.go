@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,15 @@ func (h *LinuxHost) operations() *storageOperations {
 			run: func(ctx context.Context, _ opRef, step domain.StorageStep, log io.Writer) error {
 				if step.Op == placementMoveOp {
 					return h.runPlacementMoveStep(ctx, step, log)
+				}
+				if step.Program == "snapraid" && len(step.Args) > 0 && slices.Contains([]string{"sync", "scrub", "fix"}, step.Args[0]) {
+					// Parity read while a folder is closed would take it
+					// for deleted.
+					done, err := placementBulk.read(ctx, log, "SnapRAID "+step.Args[0])
+					if err != nil {
+						return err
+					}
+					defer done()
 				}
 				err := runStorageStep(ctx, step, log)
 				if err == nil && step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {

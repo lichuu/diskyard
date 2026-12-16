@@ -215,10 +215,12 @@ func newTestGate(t *testing.T, access ...*AccessReport) (*placementGate, *fakeGa
 	}
 	acc := &fakeAccess{reports: access}
 	g := &placementGate{stateDir: dir, host: host, access: acc, drain: 60 * time.Millisecond, poll: 5 * time.Millisecond, now: time.Now}
+	placementBulk = &bulkReadGate{}
 	t.Cleanup(func() {
 		placementGateMu.Lock()
 		delete(placementGateLive, dir)
 		placementGateMu.Unlock()
+		placementBulk = &bulkReadGate{}
 	})
 	return g, host, acc
 }

@@ -112,6 +112,9 @@ package driver
 // Share changes during a window are refused: the share layer renders every
 // share at once, so an edit would publish the withdrawn shares again and the
 // release would then overwrite the edit.
+//
+// Backups, copies and parity runs of diskyardd and windows exclude each
+// other (placement_bulk.go): such a run would find the folder empty.
 
 import (
 	"context"
@@ -301,6 +304,11 @@ func (h *heldPlacementGate) release() error {
 		defer cancel()
 		h.err = h.g.restore(ctx, h.rec, false)
 		h.g.forget()
+		if h.err == nil {
+			// A folder that stayed closed keeps backups waiting until the
+			// window is put back.
+			placementBulk.closeWindow()
+		}
 		h.g.audit("released", h.rec, h.err)
 	})
 	return h.err
@@ -336,6 +344,13 @@ func (g *placementGate) closedDir() string  { return filepath.Join(g.stateDir, p
 // acquire opens the window or refuses with who is in the way, leaving the
 // machine as it was.
 func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a PlacementGateApproval) (*heldPlacementGate, error) {
+	if !placementBulk.openWindow() {
+		rec := placementGateRecord{RuleID: t.Rule.ID, ClientPath: t.Rule.Rule.ClientPath, Approval: a}
+		r := g.refuse(rec.ClientPath, "a backup, copy or parity run of diskyardd is reading files, and would find the folder empty; try again when it has finished", nil)
+		r.Busy = true
+		g.audit("refused", rec, r)
+		return nil, r
+	}
 	placementGateMu.Lock()
 	rec, err := g.prepare(ctx, t, a)
 	if err == nil {
@@ -348,6 +363,7 @@ func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a Pl
 	}
 	placementGateMu.Unlock()
 	if err != nil {
+		placementBulk.closeWindow()
 		g.audit("refused", rec, err)
 		return nil, err
 	}
@@ -368,6 +384,9 @@ func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a Pl
 	defer cancel()
 	r.RestoreErr = g.restore(restoreCtx, rec, false)
 	g.forget()
+	if r.RestoreErr == nil {
+		placementBulk.closeWindow()
+	}
 	g.audit("refused", rec, r)
 	return nil, r
 }
@@ -780,6 +799,9 @@ func (g *placementGate) reconcile(ctx context.Context) error {
 		return fmt.Errorf("the maintenance window record %s cannot be read (%v): put the view and shares back by hand, then remove it", g.recordPath(), err)
 	}
 	err = g.restore(ctx, rec, true)
+	if err == nil {
+		placementBulk.closeWindow()
+	}
 	g.audit("restored after a crash", rec, err)
 	if err != nil {
 		return fmt.Errorf("a maintenance window of %s left by a stopped diskyardd could not be put back: %w", rec.ClientPath, err)
