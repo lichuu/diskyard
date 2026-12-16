@@ -17,6 +17,7 @@
     type JobGoal,
     jobGroup,
     jobWhat,
+    jobsPill,
     lastRunPill,
     moveFolderHasNfs,
     newestFirst,
@@ -109,6 +110,7 @@
     return true;
   }
   let jobs = $state<Job[]>([]);
+  const allJobs = $derived(jobsPill(jobs));
   let runs = $state<JobRun[]>([]);
   let shares = $state<Share[]>([]);
   let pools = $state<Pool[]>([]);
@@ -975,7 +977,10 @@
 {/snippet}
 
 <div class="page-head head">
-  <h1>Protection</h1>
+  <div class="title-line">
+    <h1>Protection</h1>
+    {#if subtab === 'jobs' && allJobs}<span class="badge state {allJobs.tone}">{allJobs.text}</span>{/if}
+  </div>
   <div class="head-acts">
     {#if !isReadOnly && subtab === 'jobs' && !jobFormOpen}
       <button class="btn primary" type="button" onclick={openJobForm}>New job</button>
@@ -1784,6 +1789,7 @@
   .stack .notice { margin: 0; }
   .line { overflow-wrap: anywhere; }
   .pills .badge { white-space: nowrap; }
+  .title-line { display: flex; align-items: center; gap: 12px; }
   .title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   /* Short labels: two to a row on a phone. */
   .choices.short { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }

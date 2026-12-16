@@ -247,7 +247,7 @@ export function ago(iso: string | undefined, now: number = Date.now()): string {
 export function runWord(status: string): string {
   switch (status) {
     case 'ok':
-      return 'Worked';
+      return 'Successful';
     case 'failed':
       return 'Failed';
     case 'canceled':
@@ -272,6 +272,16 @@ export function lastRunPill(run: RunLike | undefined | null, now: number = Date.
   if (run.status === 'running') return { text: 'Running now', tone: 'on' };
   const when = ago(run.finishedAt || run.startedAt, now);
   return { text: when ? `${runWord(run.status)}, ${when}` : runWord(run.status), tone: runTone(run.status) };
+}
+
+/** The pill for all jobs together: how many failed, or that every one that is
+ * not paused succeeded. Null while one has never run, was stopped or runs. */
+export function jobsPill(jobs: { enabled: boolean; lastRun?: RunLike | null }[]): { text: string; tone: Tone } | null {
+  const active = jobs.filter((j) => j.enabled);
+  const failed = active.filter((j) => j.lastRun?.status === 'failed').length;
+  if (failed) return { text: `${failed} failed`, tone: 'broken' };
+  if (active.length && active.every((j) => j.lastRun?.status === 'ok')) return { text: 'All jobs successful', tone: 'on' };
+  return null;
 }
 
 /** How long a run took. */

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   jobGroup,
   jobWhat,
+  jobsPill,
   lastRunPill,
   newestFirst,
   providerWords,
@@ -86,7 +87,7 @@ test('a job says what it does without its kind', () => {
 test('the last-run pill says how it went and when', () => {
   assert.deepEqual(lastRunPill(undefined, now), { text: 'Never run', tone: '' });
   assert.deepEqual(lastRunPill({ status: 'running', startedAt: '2026-12-14T11:00:00Z' }, now), { text: 'Running now', tone: 'on' });
-  assert.deepEqual(lastRunPill({ status: 'ok', startedAt: '2026-12-14T05:00:00Z', finishedAt: '2026-12-14T06:00:00Z' }, now), { text: 'Worked, 6 hours ago', tone: 'on' });
+  assert.deepEqual(lastRunPill({ status: 'ok', startedAt: '2026-12-14T05:00:00Z', finishedAt: '2026-12-14T06:00:00Z' }, now), { text: 'Successful, 6 hours ago', tone: 'on' });
   assert.deepEqual(lastRunPill({ status: 'failed', startedAt: '2026-12-13T10:00:00Z' }, now), { text: 'Failed, yesterday', tone: 'broken' });
   assert.deepEqual(lastRunPill({ status: 'canceled', startedAt: 'bad' }, now), { text: 'Stopped', tone: 'hold' });
 });
@@ -104,4 +105,12 @@ test('durations, triggers, providers and snapshot order', () => {
   assert.equal(providerWords('ftp'), 'ftp');
   const sorted = newestFirst([{ createdAt: '2026-01-01' }, { createdAt: '2026-03-01' }, { createdAt: '2026-02-01' }]);
   assert.deepEqual(sorted.map((s) => s.createdAt), ['2026-03-01', '2026-02-01', '2026-01-01']);
+});
+
+test('the jobs together are successful only when every active one succeeded', () => {
+  const job = (status, enabled = true) => ({ enabled, lastRun: status ? { status } : null });
+  assert.deepEqual(jobsPill([job('ok'), job('ok'), job('failed', false)]), { text: 'All jobs successful', tone: 'on' });
+  assert.deepEqual(jobsPill([job('ok'), job('failed'), job('')]), { text: '1 failed', tone: 'broken' });
+  for (const other of ['', 'running', 'canceled']) assert.equal(jobsPill([job('ok'), job(other)]), null);
+  assert.equal(jobsPill([]), null);
 });

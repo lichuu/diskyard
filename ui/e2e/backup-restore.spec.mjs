@@ -48,7 +48,7 @@ for (const width of [390, 1366]) {
     await panel.getByRole('button', { name: 'Start restore' }).click();
     const log = card.getByRole('region', { name: /^Log of / });
     await expect(log).toContainText('backup.restore');
-    await expect(log.locator('.badge').first()).toHaveText('Worked', { timeout: 10000 });
+    await expect(log.locator('.badge').first()).toHaveText('Successful', { timeout: 10000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
   });

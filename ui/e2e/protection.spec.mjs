@@ -39,7 +39,7 @@ for (const width of [390, 1366]) {
     await expect(card).toContainText('Backs up documents to s3:backups.example.com/nas');
     await expect(card).toContainText('Every night at 2:30');
     await expect(page.locator('li[data-job="job-scrub-tank"] .pills .badge')).toHaveText('Never run');
-    await expect(card.locator('.pills .badge')).toHaveText(/^(Never run|Worked, .+)$/);
+    await expect(card.locator('.pills .badge')).toHaveText(/^(Never run|Successful, .+)$/);
     await expect(card.getByText('backup.restic')).toBeHidden();
     await expect(page.locator('li[data-job="job-scrub-tank"]')).toContainText('Every Sunday at 4:00');
     await noOverflow(page, width, 'jobs');
@@ -54,11 +54,11 @@ for (const width of [390, 1366]) {
     await noOverflow(page, width, 'more menu');
     await page.keyboard.press('Escape');
 
-    // Run now: the pill says it worked and the log opens on the card.
+    // Run now: the pill says it succeeded and the log opens on the card.
     await card.getByRole('button', { name: 'Run now' }).click();
     const log = card.getByRole('region', { name: /^Log of / });
     await expect(log).toContainText('restic backup');
-    await expect(card.locator('.pills .badge')).toHaveText(/^Worked, /, { timeout: 10000 });
+    await expect(card.locator('.pills .badge')).toHaveText(/^Successful, /, { timeout: 10000 });
     await log.getByRole('button', { name: 'Close' }).click();
     await expect(log).toHaveCount(0);
 
@@ -66,7 +66,7 @@ for (const width of [390, 1366]) {
     await card.locator('summary', { hasText: 'More' }).click();
     await card.getByRole('button', { name: 'History', exact: true }).click();
     const history = card.getByRole('region', { name: /^Run history/ });
-    await expect(history.locator('tbody .badge').first()).toHaveText('Worked');
+    await expect(history.locator('tbody .badge').first()).toHaveText('Successful');
     await history.getByRole('button', { name: 'Show log' }).first().click();
     await expect(history.locator('pre')).toContainText('restic backup');
     await noOverflow(page, width, 'history');
