@@ -194,6 +194,10 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkBackupRepoPolicy("restic", req.Repo); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	for _, p := range req.Paths {
 		if s.isSnapshotMount(p) {
 			continue
@@ -214,6 +218,10 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkBackupRepoPolicy("restic", req.Repo); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	res, err := s.Host.ListBackupSnapshots(r.Context(), req.Repo, req.Creds)
 	writeRPCResp(w, res, err)
 }
@@ -221,6 +229,10 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	var req resticRestoreReq
 	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkBackupRepoPolicy("restic", req.Req.Repo); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
 	if err := s.checkPathInsidePolicy(req.Req.TargetDir); err != nil {
@@ -241,6 +253,12 @@ func (s *Server) handleRunReplication(w http.ResponseWriter, r *http.Request) {
 	if err := s.checkPathInsidePolicy(req.SharePath); err != nil {
 		writeRPCErr(w, http.StatusForbidden, err)
 		return
+	}
+	if req.SSHHost == "" {
+		if err := s.checkReplicaTarget(r.Context(), req.Target); err != nil {
+			writeRPCErr(w, http.StatusForbidden, err)
+			return
+		}
 	}
 	s.streamRun(w, r, "replica "+req.SSHHost+":"+req.Target, func(logOut io.Writer) (any, error) {
 		sum, err := s.Host.RunReplication(r.Context(), req.JobID, req.SharePath, req.Target, req.SSHHost, req.KeepOnCopy, logOut)
@@ -275,6 +293,10 @@ func (s *Server) handleUnmountRemote(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleIsMounted(w http.ResponseWriter, r *http.Request) {
 	var req pathOnlyReq
 	if !decodeReq(w, r, &req) {
+		return
+	}
+	if err := s.checkMountInsidePolicy(req.Path); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
 		return
 	}
 	writeRPCResp(w, map[string]bool{"mounted": s.Host.IsMounted(r.Context(), req.Path)}, nil)

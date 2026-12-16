@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1057,7 +1058,7 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackup
 			return "", err
 		}
 	}
-	return fmt.Sprintf("Backed up %d path(s) to %s (tag %s)", len(paths), repo, tag), nil
+	return fmt.Sprintf("Backed up %d path(s) to %s (tag %s)", len(paths), r.Mask(repo), tag), nil
 }
 
 func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
@@ -1239,7 +1240,7 @@ func ValidateBtrfsTargetDir(dir string) error {
 	if dir == "/" {
 		return errors.New("Btrfs target directory cannot be /")
 	}
-	if strings.Contains(dir, "..") || strings.ContainsAny(dir, " \t\r\n\x00;\\|&$`'\"<>?*[](){}") {
+	if strings.Contains(dir, "..") || strings.ContainsAny(dir, " \t\r\n\x00;\\|&$`'\"<>?*[](){}#~!") {
 		return fmt.Errorf("invalid Btrfs target directory %q", dir)
 	}
 	return nil
@@ -1701,6 +1702,12 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 	if err := os.MkdirAll(m.Mountpoint, 0o755); err != nil {
 		return err
 	}
+	// mount follows a link to wherever it leads.
+	if fi, err := os.Lstat(m.Mountpoint); err != nil {
+		return err
+	} else if !fi.IsDir() {
+		return fmt.Errorf("%s is a link, not a folder: choose another folder", m.Mountpoint)
+	}
 	var args []string
 	if m.Protocol == "smb" {
 		opts := []string{"vers=3.0", "nosuid", "nodev"}
@@ -1710,6 +1717,8 @@ func (h *LinuxHost) MountRemote(ctx context.Context, m domain.RemoteMount, passw
 			if err := writeAtomic(credPath, []byte(fmt.Sprintf("username=%s\npassword=%s\n", m.Username, password)), 0o600); err != nil {
 				return fmt.Errorf("write smb credentials: %w", err)
 			}
+			// Only mount reads it.
+			defer os.Remove(credPath)
 			opts = append(opts, "credentials="+credPath)
 		} else {
 			opts = append(opts, "guest")
@@ -1742,11 +1751,53 @@ func (h *LinuxHost) UnmountRemote(ctx context.Context, mountpoint string) error 
 	if err != nil || code != 0 {
 		return fmt.Errorf("cannot verify mountpoint: %s %v", strings.TrimSpace(stderr), err)
 	}
+	mounts, err := os.ReadFile("/proc/self/mounts")
+	if err != nil {
+		return err
+	}
+	if fstype := mountedFSType(string(mounts), mountpoint); !slices.Contains([]string{"cifs", "smb3", "nfs", "nfs4"}, fstype) {
+		return fmt.Errorf("%s is not a share of another machine (%s is mounted there)", mountpoint, cmp.Or(fstype, "something else"))
+	}
 	_, stderr, code, err = runTool(ctx, "umount", []string{mountpoint}, "")
 	if err != nil || code != 0 {
 		return fmt.Errorf("umount failed: %s %v", strings.TrimSpace(stderr), err)
 	}
 	return nil
+}
+
+// mountedFSType is the type of the filesystem on top at mountpoint, from
+// /proc/self/mounts.
+func mountedFSType(mounts, mountpoint string) string {
+	real, err := RealPath(mountpoint)
+	if err != nil {
+		return ""
+	}
+	fstype := ""
+	for line := range strings.Lines(mounts) {
+		if f := strings.Fields(line); len(f) > 2 && unescapeMountPath(f[1]) == real {
+			fstype = f[2]
+		}
+	}
+	return fstype
+}
+
+// DatasetMountpoint is the mountpoint property of a ZFS dataset, or "" when
+// there is no such dataset.
+func (h *LinuxHost) DatasetMountpoint(ctx context.Context, ds string) (string, error) {
+	if err := ValidateZFSDataset(ds); err != nil {
+		return "", err
+	}
+	out, stderr, code, err := runTool(ctx, "zfs", []string{"list", "-Ho", "mountpoint", ds}, "")
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		if strings.Contains(stderr, "does not exist") {
+			return "", nil
+		}
+		return "", fmt.Errorf("zfs list %s: %s", ds, strings.TrimSpace(stderr))
+	}
+	return strings.TrimSpace(out), nil
 }
 
 func (h *LinuxHost) IsMounted(ctx context.Context, mountpoint string) bool {

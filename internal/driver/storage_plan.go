@@ -250,7 +250,8 @@ func (s *storagePlans) takeStored(env storageEnv, req domain.ExecutePlanRequest)
 	if err != nil {
 		return storedPlan{}, fmt.Errorf("storage plan no longer safe to run: %w", err)
 	}
-	if !reflect.DeepEqual(again.Steps, sp.plan.Steps) || !reflect.DeepEqual(again.Disks, sp.plan.Disks) {
+	if !reflect.DeepEqual(again.Steps, sp.plan.Steps) || !reflect.DeepEqual(again.Disks, sp.plan.Disks) ||
+		!reflect.DeepEqual(again.Undo, sp.plan.Undo) {
 		return storedPlan{}, errors.New("the disks or pools changed since this plan was made: plan it again")
 	}
 	return sp, nil

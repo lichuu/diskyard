@@ -19,6 +19,10 @@ func (s *Server) handleListBackupFiles(w http.ResponseWriter, r *http.Request) {
 	if !decodeReq(w, r, &req) {
 		return
 	}
+	if err := s.checkBackupRepoPolicy("restic", req.Repo); err != nil {
+		writeRPCErr(w, http.StatusForbidden, err)
+		return
+	}
 	res, err := s.Host.ListBackupFiles(r.Context(), req.Repo, req.Creds, req.SnapshotID, req.Dir)
 	writeRPCResp(w, res, err)
 }

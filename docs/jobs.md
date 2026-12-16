@@ -48,7 +48,7 @@ A new, empty share is backed up until it first holds something. From then on an 
 
 **Back up a share (restic)** backs up a share, or fixed folders, to a restic repository.
 
-- **The repository must exist.** Diskyard never runs `restic init`. Create it first, for example `restic -r sftp:backup@192.0.2.20:/srv/restic init`, and give the job the same address and password.
+- **The repository must exist.** Diskyard never runs `restic init`. Create it first, for example `restic -r sftp:backup@192.0.2.20:/srv/restic init`, and give the job the same address and password. A repository in a folder on this machine must be inside the [`shareRoots`](configuration.md#agentjson).
 - The password and the storage credentials of the repository's backend (S3 keys, a B2 key, an SSH key, …) are stored encrypted and passed only to the restic process.
 - A job that backs up a share follows the share when its folder changes. Folders outside the share roots can be backed up only when they are under `backupRoots` in [`agent.json`](configuration.md#agentjson).
 - **Diskyard's settings** adds a consistent copy of Diskyard's database and master key to the backup; see [Backing up Diskyard](backup-diskyard.md).
@@ -98,7 +98,7 @@ A stored password or key is only sent to the address it was given for. Someone w
 
 A snapshot is on the same disks as the data. It protects against deleted and overwritten files, not against a failed pool.
 
-**Replicate snapshots to another pool** sends a share's ZFS snapshots with `zfs send` to a dataset on another pool, here or on another machine over SSH. The copy keeps the job's newest 14 snapshots unless you choose another number, so it can be rolled back past a deletion that reached it. A replication job deletes only the snapshots it made itself (`repl-<job id>-<time>`).
+**Replicate snapshots to another pool** sends a share's ZFS snapshots with `zfs send` to a dataset on another pool, here or on another machine over SSH. A copy on this machine must be mounted inside the [`shareRoots`](configuration.md#agentjson). The copy keeps the job's newest 14 snapshots unless you choose another number, so it can be rolled back past a deletion that reached it. A replication job deletes only the snapshots it made itself (`repl-<job id>-<time>`).
 
 ## Maintenance
 

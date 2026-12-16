@@ -36,7 +36,7 @@ func (h *LinuxHost) ImportUserHash(ctx context.Context, file, name string, uid i
 	if !domain.UserNameRe.MatchString(name) {
 		return false, fmt.Errorf("invalid username %q", name)
 	}
-	if err := refuseShareUser(name); err != nil {
+	if err := refuseNewShareUser(name); err != nil {
 		return false, err
 	}
 	entry, err := findSMBPasswdEntry(file, name)

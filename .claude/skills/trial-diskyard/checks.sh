@@ -18,6 +18,7 @@ bad() { fail=$((fail + 1)); echo "FAIL  $1"; [ -n "${2:-}" ] && echo "$2" | tail
 # check NAME CMD...: passes when the command succeeds.
 check() { local n=$1 out; shift; if out=$("$@" 2>&1); then ok "$n"; else bad "$n" "$out"; fi; }
 # refuse NAME CMD...: passes when the command fails.
+said() { local n=$1 w=$2 out; shift 2; if out=$("$@" 2>&1); then bad "$n" "$out"; elif echo "$out" | grep -q "$w"; then ok "$n"; else bad "$n" "$out"; fi; }
 refuse() { local n=$1 out; shift; if out=$("$@" 2>&1); then bad "$n" "$out"; else ok "$n"; fi; }
 # api METHOD PATH [JSON]: prints the body; fails on HTTP 400 and above.
 api() {
@@ -268,6 +269,13 @@ check "the NFS mount is visible outside the agent" bash -c 'mountpoint -q /mnt/r
 check "mount another server's SMB share" api POST /api/v1/remotes "{\"mount\":{\"name\":\"rsmb\",\"protocol\":\"smb\",\"source\":\"//127.0.0.1/docs\",\"mountpoint\":\"/mnt/rsmb\",\"username\":\"alice\"},\"password\":\"$PW\"}"
 check "the SMB mount is visible outside the agent" mountpoint -q /mnt/rsmb
 check "both are listed as mounted" bash -c 'api GET /api/v1/remotes | jq -e "[.. | objects | select(.mountpoint? != null and .mounted == true)] | length == 2"'
+check "the password file was only there for the mount" bash -c '! ls /run/diskyard/cred-* 2>/dev/null'
+# A link in a share leads root wherever it points: never mount through one.
+mkdir -p /opt/linked; ln -sfn /opt/linked /srv/docs/outside
+refuse "cannot mount on a link that leads out of the share roots" api POST /api/v1/remotes '{"mount":{"name":"rlink","protocol":"nfs","source":"127.0.0.1:/srv/nfs","mountpoint":"/srv/docs/outside"}}'
+refuse "nor in a new folder below it" api POST /api/v1/remotes '{"mount":{"name":"rlink2","protocol":"nfs","source":"127.0.0.1:/srv/nfs","mountpoint":"/srv/docs/outside/a/b"}}'
+check "nothing was mounted or made there" bash -c '! mountpoint -q /opt/linked && test -z "$(ls -A /opt/linked)"'
+rm -f /srv/docs/outside; rmdir /opt/linked
 # A remote server can be down when diskyard-web starts. Its folder must be
 # mounted once the server answers again, without holding up the console or
 # the other mounts in the meantime, and without filling the journal.
@@ -820,6 +828,13 @@ else
   echo recovered > /mnt/tzfs/docs/recovered.txt; sleep 1
   job "replicate once the target is back" "$zrepl"
   check "that run is incremental and brought the new file" bash -c 'echo "$0" | grep -q incrementally && grep -q recovered /mnt/tzfs/copy/recovered.txt && on_copy 3' "$summary"
+
+  # A dataset mounted outside the share roots is not a place for a copy.
+  zfs create -o mountpoint=/opt/zout tzfs/zout
+  zout=$(api POST /api/v1/jobs '{"name":"ZFS outside","kind":"repl.send","enabled":true,"spec":{"shareName":"zdocs","target":"tzfs/zout/copy"}}' | jq -r .id)
+  said "a copy can't be mounted outside the share roots" "outside the folders shares and pools may use" run_job "$zout"
+  refuse "and no dataset was made for it" zfs list tzfs/zout/copy
+  api DELETE "/api/v1/jobs/$zout" >/dev/null 2>&1; zfs destroy tzfs/zout
 
   # Two replication jobs on one dataset: each keeps its own snapshot and
   # never removes the other's.

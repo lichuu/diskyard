@@ -41,7 +41,7 @@ The package installs:
 
 | Key | Default without the key | Value |
 | --- | --- | --- |
-| `shareRoots` | `["/srv", "/mnt"]` | Folders that shares, new pools, mounts and restores may use, with everything inside them. Absolute paths; `/` is refused. An empty list means the default. |
+| `shareRoots` | `["/srv", "/mnt"]` | Folders that shares, new pools, mounts, restores, local backup repositories and local replicas may use, with everything inside them. A link inside them that leads elsewhere is refused. Absolute paths; `/` is refused. An empty list means the default. |
 | `backupRoots` | none | Folders outside `shareRoots` that backup jobs may read, such as `/etc`. Nothing is ever written or restored there. Keep `/var/lib/diskyard/settings-backup` for the **Diskyard's settings** backup option. |
 | `sambaMain` | `/etc/samba/smb.conf` | The Samba configuration that `diskyard setup` adds the include line to. |
 | `sambaInclude` | `/etc/samba/diskyard.conf` | The file Diskyard writes its Samba shares to. |
