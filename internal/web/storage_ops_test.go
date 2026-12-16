@@ -75,7 +75,7 @@ func poolActivity(t *testing.T, h http.Handler, tok, kind, name string) *domain.
 func TestStorageOperationRunsOutsideTheRequest(t *testing.T) {
 	t.Parallel()
 	host := driver.NewMock()
-	host.SetStorageOpTime(3 * time.Second)
+	host.SetStorageOpTime(10 * time.Second)
 	_, _, authMgr, h, _, _ := setupSnapshotFilesTestServer(t, host)
 	_, tok, err := authMgr.CreateAPIKey(context.Background(), "stor", []string{"read", "storage:write"})
 	if err != nil {
@@ -116,7 +116,12 @@ func TestStorageOperationRunsOutsideTheRequest(t *testing.T) {
 	if len(list.Operations) != 1 || list.Operations[0].ID != id || list.Operations[0].Status != "running" {
 		t.Fatalf("operations: %+v", list.Operations)
 	}
-	if a := poolActivity(t, h, tok, "zfs", "tank"); a == nil || a.What != "scrub" || a.Percent == nil {
+	// The scrub itself starts a moment after the request was answered.
+	a := poolActivity(t, h, tok, "zfs", "tank")
+	for deadline := time.Now().Add(5 * time.Second); a == nil && time.Now().Before(deadline); a = poolActivity(t, h, tok, "zfs", "tank") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a == nil || a.What != "scrub" || a.Percent == nil {
 		t.Fatalf("the pool shows no scrub: %+v", a)
 	}
 	if rec := doJSON(h, "POST", "/api/v1/storage/plan", domain.StorageOpRequest{Action: "scrub_pool", Kind: "zfs", Pool: "tank"}, nil, tok); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "busy") {
