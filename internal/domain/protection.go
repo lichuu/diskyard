@@ -347,7 +347,15 @@ type ImportSharesResult struct {
 	RemoveFrom []string `json:"removeFrom,omitempty"`
 }
 
+// remoteMountIDRe matches a remote mount's ID: one generated here or a name
+// from a declarative file. The agent names the mount's credentials file after
+// it, so it holds nothing that means something in a path or a mount option.
+var remoteMountIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
 func (m *RemoteMount) Validate() error {
+	if !remoteMountIDRe.MatchString(m.ID) {
+		return fmt.Errorf("invalid remote mount ID %q: use up to 64 letters, digits, - and _", m.ID)
+	}
 	if !RemoteNameRe.MatchString(m.Name) {
 		return fmt.Errorf("invalid remote mount name %q", m.Name)
 	}

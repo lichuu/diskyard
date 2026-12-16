@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
@@ -315,8 +316,10 @@ func ValidateFilePatterns(patterns []string) error {
 	return nil
 }
 
-// validateSambaHosts checks a hosts allow or hosts deny list: addresses,
-// networks or host names as for NFS clients, with EXCEPT between two.
+// validateSambaHosts checks a hosts allow or hosts deny list: addresses and
+// networks, with EXCEPT between two. Samba doesn't look names up by default,
+// so a name would silently match nothing. ALL, for every client, is taken in a
+// deny list only.
 func validateSambaHosts(field string, tokens []string) error {
 	if len(tokens) > maxOptionEntries {
 		return fmt.Errorf("%s lists more than %d entries", field, maxOptionEntries)
@@ -328,8 +331,17 @@ func validateSambaHosts(field string, tokens []string) error {
 			}
 			continue
 		}
-		if err := ValidateNFSHost(t); err != nil {
-			return fmt.Errorf("%s lists %q, which isn't an IP address, network or host name", field, t)
+		if t == "ALL" && field == "hosts deny" {
+			continue
+		}
+		addr, err := netip.ParseAddr(t)
+		if err != nil {
+			var pfx netip.Prefix
+			pfx, err = netip.ParsePrefix(t)
+			addr = pfx.Addr()
+		}
+		if err != nil || addr.Zone() != "" {
+			return fmt.Errorf("%s lists %q, which isn't an IP address or network", field, t)
 		}
 	}
 	return nil
