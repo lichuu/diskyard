@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DocsLink from '../components/DocsLink.svelte';
   import { untrack } from 'svelte';
   import { api, apiErr } from '../lib/client';
   import {
@@ -574,7 +575,10 @@
 
 <div class="page-head head">
   <h1>System</h1>
-  <button class="btn sm" onclick={() => load(false)}>Refresh</button>
+  <div class="head-acts">
+    <button class="btn sm" onclick={() => load(false)}>Refresh</button>
+    <DocsLink section="system" label="System" />
+  </div>
 </div>
 
 <div class="subtabs">
@@ -938,6 +942,7 @@
 <style>
   .head { margin-bottom: 12px; align-items: center; }
   .head h1 { margin: 0; }
+  .head-acts { display: flex; gap: 8px; align-items: center; }
   h2 { margin: 0; font-size: 16px; }
   .flat { margin: 0; }
   .links { display: flex; flex-wrap: wrap; gap: 4px 18px; }

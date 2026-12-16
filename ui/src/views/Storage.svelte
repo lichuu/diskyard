@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DocsLink from '../components/DocsLink.svelte';
   import { tick, untrack } from 'svelte';
   import { api, apiErr, fmtBytes } from '../lib/client';
   import { isReadOnlySession, type SessionLike } from '../lib/access';
@@ -1315,6 +1316,7 @@
         else if (id === 'import' && (await closePoolAction())) importOpen = true;
       }}
     />
+    <DocsLink section="storage" label="Storage" />
   </div>
 </div>
 
