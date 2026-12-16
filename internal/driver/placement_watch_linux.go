@@ -51,7 +51,7 @@ func (e linuxPlacementWatchEnv) observePlacementDir(ctx context.Context, dir str
 // confirmed, so the numbers always describe the approved filesystem.
 func (e linuxPlacementWatchEnv) observePlacementSpace(_ context.Context, dir string) (int64, int64, error) {
 	var st unix.Statfs_t
-	if err := unix.Statfs(dir, &st); err != nil {
+	if err := unix.Statfs(placementDirPath(dir), &st); err != nil {
 		return 0, 0, err
 	}
 	return int64(st.Bavail) * int64(st.Bsize), int64(st.Blocks) * int64(st.Bsize), nil

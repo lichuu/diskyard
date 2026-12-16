@@ -53,14 +53,23 @@ func linuxIdentityEnv() identityEnv {
 		byIDDir:  "/dev/disk/by-id",
 		has:      func(tool string) bool { return findTool(tool) != "" },
 		run:      runTool,
-		readFile: os.ReadFile,
+		// A folder a maintenance window covers is read beneath its cover
+		// (placement_cover_linux.go): the window changes nothing about where
+		// it is stored.
+		readFile: func(path string) ([]byte, error) {
+			data, err := os.ReadFile(path)
+			if err == nil && filepath.Base(path) == "mountinfo" {
+				data = []byte(mountinfoWithoutCovers(string(data)))
+			}
+			return data, err
+		},
 		stat: func(path string) (unix.Stat_t, error) {
 			var st unix.Stat_t
-			return st, unix.Stat(path, &st)
+			return st, unix.Stat(placementDirPath(path), &st)
 		},
 		statfs: func(path string) (unix.Statfs_t, error) {
 			var st unix.Statfs_t
-			return st, unix.Statfs(path, &st)
+			return st, unix.Statfs(placementDirPath(path), &st)
 		},
 		resolve: filepath.EvalSymlinks,
 		byID:    func() map[string]string { return readByIDLinks("/dev/disk/by-id") },

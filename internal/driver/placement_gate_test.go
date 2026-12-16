@@ -37,12 +37,46 @@ type fakeGateHost struct {
 	v3Err         error
 	disconnected  []string
 	recordAtClose bool // the record existed when the view was first changed
+	// Other pools over the branches, the directories now covered, and what
+	// the record said when they were covered. exports is what nfsd serves
+	// beyond the share list (a pool's own export).
+	pools         []placementPool
+	covered       []string
+	recordAtCover string
+	exports       []string
+}
+
+func (f *fakeGateHost) poolsOver([]string, string, string) ([]placementPool, error) {
+	return f.pools, f.fail["pools"]
+}
+
+func (f *fakeGateHost) cover(_ string, dirs []string, _ []placementPool) error {
+	f.calls = append(f.calls, "cover")
+	data, _ := os.ReadFile(f.recordPath)
+	f.recordAtCover = string(data)
+	if err := f.fail["cover"]; err != nil {
+		return err
+	}
+	f.covered = slices.Clone(dirs)
+	return nil
+}
+
+func (f *fakeGateHost) uncover(string) error {
+	f.calls = append(f.calls, "uncover")
+	if err := f.fail["uncover"]; err != nil {
+		return err
+	}
+	f.covered = nil
+	return nil
 }
 
 func (f *fakeGateHost) viewBranches(string) (string, error) { return f.raw, f.fail["read"] }
 
 func (f *fakeGateHost) setViewBranches(_ string, raw string) error {
 	step := "set-open"
+	if raw == gateOrigRaw && len(f.covered) > 0 {
+		f.t.Error("the view was given its branches back while the folder was still covered")
+	}
 	if raw != gateOrigRaw {
 		step = "set-closed"
 		if _, err := os.Stat(f.recordPath); err == nil {
@@ -83,6 +117,9 @@ func (f *fakeGateHost) applyShares(_ context.Context, cfg domain.SystemConfig, s
 	if err := f.fail[step]; err != nil {
 		return err
 	}
+	if len(f.covered) > 0 && step == "apply-restore" {
+		f.t.Error("the shares were published again while the folder was still covered")
+	}
 	f.files[cfg.SambaInclude] = render.Samba(shares)
 	f.files[cfg.NFSExports] = render.Exports(shares)
 	f.current = slices.Clone(shares)
@@ -109,7 +146,7 @@ func (f *fakeGateHost) liveShares(context.Context, bool, bool) (map[string]strin
 		return nil, nil, err
 	}
 	smb := map[string]string{}
-	var nfs []string
+	nfs := slices.Clone(f.exports)
 	for _, sh := range f.current {
 		if sh.SMB.Enabled {
 			smb[strings.ToLower(sh.Name)] = sh.Path
@@ -132,12 +169,32 @@ func (f *fakeGateHost) syncfs(string) error {
 }
 
 // fakeAccess answers CheckExclusiveAccess from a script: the nth call gets
-// reports[n], the last one repeats.
+// reports[n], the last one repeats. host, when set, is told of every check
+// that keeps pools out, as "check-kept".
 type fakeAccess struct {
 	reports []*AccessReport
 	n       int
 	err     error
+	host    *fakeGateHost
+	kept    []map[uint64]bool
 }
+
+func (a *fakeAccess) keeping(kept map[uint64]bool) accessChecker { return keptFakeAccess{a, kept} }
+
+type keptFakeAccess struct {
+	a    *fakeAccess
+	kept map[uint64]bool
+}
+
+func (k keptFakeAccess) CheckExclusiveAccess(ctx context.Context, dirs []string) (*AccessReport, error) {
+	k.a.kept = append(k.a.kept, k.kept)
+	if k.a.host != nil {
+		k.a.host.calls = append(k.a.host.calls, "check-kept")
+	}
+	return k.a.CheckExclusiveAccess(ctx, dirs)
+}
+
+func (k keptFakeAccess) keeping(kept map[uint64]bool) accessChecker { return keptFakeAccess{k.a, kept} }
 
 func (a *fakeAccess) CheckExclusiveAccess(context.Context, []string) (*AccessReport, error) {
 	if a.err != nil {
@@ -213,7 +270,7 @@ func newTestGate(t *testing.T, access ...*AccessReport) (*placementGate, *fakeGa
 	if len(access) == 0 {
 		access = []*AccessReport{viewReport(), clearReport()}
 	}
-	acc := &fakeAccess{reports: access}
+	acc := &fakeAccess{reports: access, host: host}
 	g := &placementGate{stateDir: dir, host: host, access: acc, drain: 60 * time.Millisecond, poll: 5 * time.Millisecond, now: time.Now}
 	placementBulk = &bulkReadGate{}
 	t.Cleanup(func() {

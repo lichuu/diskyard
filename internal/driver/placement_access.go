@@ -119,6 +119,11 @@ type AccessObserver struct {
 	// countOps, when set, receives how many filesystem calls placing
 	// handles took (see accessPlacer.ops).
 	countOps *int
+	// kept names the mergerfs mounts, by device, that a window keeps out of
+	// the directories by covering them (placement_cover_linux.go). Their
+	// mounts, shares and exports are no way in; what their mergerfs process
+	// still has open counts as any process's does.
+	kept map[uint64]bool
 }
 
 // mergerfsBranches asks a mergerfs mount for its branches through its
@@ -153,6 +158,13 @@ func mergerfsBranchEntries(mountPoint string) ([]string, error) {
 	return out, nil
 }
 
+// keeping is the observer for a window that keeps the pools in kept out of
+// the directories.
+func (o AccessObserver) keeping(kept map[uint64]bool) accessChecker {
+	o.kept = kept
+	return o
+}
+
 func NewAccessObserver() AccessObserver {
 	return AccessObserver{ProcRoot: "/proc", SysRoot: "/sys", Run: runCommand}
 }
@@ -185,6 +197,7 @@ func (o AccessObserver) CheckExclusiveAccess(ctx context.Context, dirs []string)
 		c.Items = []AccessItem{}
 	}
 	mounts, mountErr := parseAccessMounts(o.proc("self", "mountinfo"))
+	mounts = withoutCovers(mounts)
 	targets, err := collectAccessTargets(dirs)
 	if err != nil {
 		return nil, err
@@ -237,7 +250,7 @@ func collectAccessTargets(dirs []string) ([]*accessTarget, error) {
 	var targets []*accessTarget
 	for _, dir := range dirs {
 		var st unix.Stat_t
-		if err := unix.Stat(dir, &st); err != nil {
+		if err := unix.Stat(placementDirPath(dir), &st); err != nil {
 			return nil, fmt.Errorf("placement access check: %s: %w", dir, err)
 		}
 		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
@@ -258,18 +271,6 @@ func targetForPath(targets []*accessTarget, p string) *accessTarget {
 		}
 	}
 	return nil
-}
-
-func underPath(child, parent string) bool {
-	c, p := filepath.Clean(child), filepath.Clean(parent)
-	switch {
-	case c == p:
-		return true
-	case p == "/":
-		return strings.HasPrefix(c, "/")
-	default:
-		return strings.HasPrefix(c, p+"/")
-	}
 }
 
 func majorMinor(dev uint64) (uint32, uint32) {
@@ -402,6 +403,9 @@ func (o AccessObserver) scanMounts(ctx context.Context, r *AccessReport, host []
 			var branches []string
 			branchesKnown := false
 			if m.isMergerfs() {
+				if o.kept[unix.Mkdev(m.maj, m.min)] {
+					continue
+				}
 				// Seen from the namespace that has it mounted.
 				at := m.mountPoint
 				if !inHost {
@@ -516,6 +520,9 @@ func (o AccessObserver) scanProcesses(ctx context.Context, r *AccessReport, p *a
 			continue
 		}
 		for _, fd := range fds {
+			if pid == os.Getpid() && isCoverHandle(mustAtoi(fd.Name())) {
+				continue // the window's own way beneath a cover
+			}
 			check(base+"/fd/"+fd.Name(), "fd "+fd.Name(), func(t *accessTarget, h *accessHandle) {
 				item := AccessItem{Kind: "process_open", PID: pid, Command: cmd, Path: h.recorded, Detail: "fd " + fd.Name() + " under " + t.path}
 				if h.nlink == 0 && !h.isDir() {
@@ -954,7 +961,7 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 			}
 			continue
 		}
-		states, err := nfsClientStates(o.proc("fs", "nfsd", "clients", cl.Name(), "states"), fsDevs)
+		states, err := nfsClientStates(o.proc("fs", "nfsd", "clients", cl.Name(), "states"), fsDevs, o.kept)
 		if err != nil {
 			if alive(err) {
 				c.note("cannot read state of NFS client %s: %v", cl.Name(), err)
@@ -990,14 +997,14 @@ func (o AccessObserver) scanNFS(ctx context.Context, r *AccessReport, targets []
 // one line per state ("- 0x…: { type: open, … }"), not a directory of
 // per-state files: reading it with ReadDir fails ENOTDIR on any kernel
 // new enough to serve NFSv4.1+ sessions.
-func nfsClientStates(path string, fsDevs []uint64) (int, error) {
+func nfsClientStates(path string, fsDevs []uint64, kept map[uint64]bool) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "- ") && !nfsStateElsewhere(line, fsDevs) {
+		if strings.HasPrefix(line, "- ") && !nfsStateElsewhere(line, fsDevs, kept) {
 			n++
 		}
 	}
@@ -1013,10 +1020,11 @@ func nfsClientStates(path string, fsDevs []uint64) (int, error) {
 // FUSE such as a merged view, tmpfs) are handed out per mount and
 // subvolume and say nothing about which disk a file is on, and a line
 // that cannot be read proves nothing.
-func nfsStateElsewhere(line string, fsDevs []uint64) bool {
-	if len(fsDevs) == 0 || slices.ContainsFunc(fsDevs, func(d uint64) bool { return unix.Major(d) == 0 }) {
-		return false
-	}
+//
+// A state on a pool in kept is elsewhere too: the file behind an open, a lock
+// or a delegation is held open by the pool's mergerfs process, where the
+// process scan sees it.
+func nfsStateElsewhere(line string, fsDevs []uint64, kept map[uint64]bool) bool {
 	_, rest, ok := strings.Cut(line, `superblock: "`)
 	if !ok {
 		return false
@@ -1028,10 +1036,17 @@ func nfsStateElsewhere(line string, fsDevs []uint64) bool {
 	}
 	maj, err1 := strconv.ParseUint(f[0], 16, 32)
 	min, err2 := strconv.ParseUint(f[1], 16, 32)
-	if err1 != nil || err2 != nil || maj == 0 {
+	if err1 != nil || err2 != nil {
 		return false
 	}
-	return !slices.Contains(fsDevs, unix.Mkdev(uint32(maj), uint32(min)))
+	dev := unix.Mkdev(uint32(maj), uint32(min))
+	if kept[dev] {
+		return true
+	}
+	if maj == 0 || len(fsDevs) == 0 || slices.ContainsFunc(fsDevs, func(d uint64) bool { return unix.Major(d) == 0 }) {
+		return false
+	}
+	return !slices.Contains(fsDevs, dev)
 }
 
 func nfsInfoValue(info, field string) string {

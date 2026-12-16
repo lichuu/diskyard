@@ -469,24 +469,31 @@ func TestAccessNFSStateOnAnotherDisk(t *testing.T) {
 	line := func(sb string) string {
 		return `- 0x0000000131771c6b7717411315550000: { type: open, access: rw, deny: --, superblock: "` + sb + `", filename: "a/b.mkv", owner: "open id:x" }`
 	}
+	pool := map[uint64]bool{unix.Mkdev(0, 0x33): true}
 	cases := []struct {
 		line  string
 		devs  []uint64
 		other bool
+		kept  map[uint64]bool
 	}{
-		{line("08:21:4242"), ours, true},
-		{line("08:11:4242"), ours, false},
-		{line("00:33:4242"), ours, false},                                           // anonymous: Btrfs, ZFS, overlay, FUSE
-		{line("08:21:4242"), []uint64{unix.Mkdev(8, 17), unix.Mkdev(0, 58)}, false}, // a checked Btrfs
-		{line("08:21:4242"), nil, false},
-		{line("zz:21:4242"), ours, false},
-		{line("08:21"), ours, false},
-		{`- 0x01: { type: layout, filename: "a" }`, ours, false},
-		{line("103:2:77"), []uint64{unix.Mkdev(259, 2)}, false}, // NVMe, major 259 printed in hex
-		{line("103:3:77"), []uint64{unix.Mkdev(259, 2)}, true},
+		{line: line("08:21:4242"), devs: ours, other: true},
+		{line: line("08:11:4242"), devs: ours, other: false},
+		{line: line("00:33:4242"), devs: ours, other: false},                                           // anonymous: Btrfs, ZFS, overlay, FUSE
+		{line: line("08:21:4242"), devs: []uint64{unix.Mkdev(8, 17), unix.Mkdev(0, 58)}, other: false}, // a checked Btrfs
+		{line: line("08:21:4242"), devs: nil, other: false},
+		{line: line("zz:21:4242"), devs: ours, other: false},
+		{line: line("08:21"), devs: ours, other: false},
+		{line: `- 0x01: { type: layout, filename: "a" }`, devs: ours, other: false},
+		{line: line("103:2:77"), devs: []uint64{unix.Mkdev(259, 2)}, other: false}, // NVMe, major 259 printed in hex
+		{line: line("103:3:77"), devs: []uint64{unix.Mkdev(259, 2)}, other: true},
+		// A pool a window keeps out: its own mergerfs process holds what
+		// is open, and the process scan sees that.
+		{line: line("00:33:4242"), devs: ours, other: true, kept: pool},
+		{line: line("00:34:4242"), devs: ours, other: false, kept: pool},
+		{line: line("00:33:4242"), devs: []uint64{unix.Mkdev(0, 58)}, other: true, kept: pool},
 	}
 	for _, c := range cases {
-		if got := nfsStateElsewhere(c.line, c.devs); got != c.other {
+		if got := nfsStateElsewhere(c.line, c.devs, c.kept); got != c.other {
 			t.Errorf("%s with %v: elsewhere=%v, want %v", c.line, c.devs, got, c.other)
 		}
 	}

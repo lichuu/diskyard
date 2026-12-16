@@ -113,8 +113,32 @@ package driver
 // share at once, so an edit would publish the withdrawn shares again and the
 // release would then overwrite the edit.
 //
-// Backups, copies and parity runs of diskyardd and windows exclude each
-// other (placement_bulk.go): such a run would find the folder empty.
+// Other pools over the same disks. A mergerfs pool over whole disks (one
+// pool over every data disk) shows the rule's folders too, and neither
+// closing the view nor withdrawing the rule's shares closes that way in; the
+// pool itself cannot be closed, since everything else lives in it. So while
+// the window is held each of the rule's directories such a pool shows is
+// covered: an empty read-only directory of the agent's is mounted on top of
+// it (placement_cover_linux.go). The pool finds files by path, so it reaches
+// the cover from then on, whichever mount, container, share or export a
+// request came in by; what it already has open shows as open files of its
+// mergerfs process, which the drain waits for. Its mounts, shares and
+// exports are then no way in for the access check (AccessObserver.kept). The
+// covers go on after the view is closed and before the drain, and come off
+// first when access is given back, before the view gets its branches back.
+// The record names the covered directories before they are covered; after a
+// crash the covers are found by what they show, and are taken off. Limits:
+//   - A pool built on one of the rule's directories itself, or on a folder
+//     inside one, cannot be kept out (a read-only branch is marked so by
+//     mergerfs for good): the window refuses while it is mounted.
+//   - A container or bind mount of the disks themselves still refuses the
+//     window, as before; only mergerfs pools are kept out.
+//   - An export of the pool stays published: only the folder in it is
+//     closed. Served over NFSv3, it needs the same approval as the rule's own
+//     export, and the same sentence goes into Unverified.
+//   - Tools outside Diskyard that read the pool or the disks meanwhile (a
+//     backup, snapraid from cron) see the folder empty. Diskyard's own
+//     backups, copies and parity runs wait for the window (placement_bulk.go).
 
 import (
 	"context"
@@ -147,7 +171,9 @@ type PlacementGateApproval struct {
 	// the window and the shares' clients are disconnected.
 	DisconnectClients bool `json:"disconnectClients"`
 	// StopNFSv3Exports acknowledges that an export served over NFSv3 is
-	// withdrawn and that buffered v3 client writes cannot be verified.
+	// withdrawn, or, for an export of another pool over the disks, that the
+	// folder in it is closed, and that buffered v3 client writes cannot be
+	// verified.
 	StopNFSv3Exports bool      `json:"stopNfsv3Exports,omitempty"`
 	ApprovedBy       string    `json:"approvedBy"`
 	ApprovedAt       time.Time `json:"approvedAt"`
@@ -170,6 +196,9 @@ type exclusiveAccess interface {
 // accessChecker is CheckExclusiveAccess.
 type accessChecker interface {
 	CheckExclusiveAccess(ctx context.Context, dirs []string) (*AccessReport, error)
+	// keeping is the same check for a window that keeps the pools in kept
+	// (by device) out of the directories.
+	keeping(kept map[uint64]bool) accessChecker
 }
 
 // placementGateHost is the machine as the gate changes it.
@@ -186,12 +215,20 @@ type placementGateHost interface {
 	liveShares(ctx context.Context, smb, nfs bool) (map[string]string, []string, error)
 	nfsServesV3() (bool, error)
 	syncfs(dir string) error
+	// poolsOver finds the mergerfs pools that show dirs, other than the
+	// rule's view at clientPath named fsname and its binds.
+	poolsOver(dirs []string, clientPath, fsname string) ([]placementPool, error)
+	// cover keeps pools out of dirs; uncover takes every cover off, whoever
+	// put it on, and does nothing when there is none.
+	cover(coverDir string, dirs []string, pools []placementPool) error
+	uncover(coverDir string) error
 }
 
 const (
 	placementGateFile   = "placement-gate.json"
 	placementGateAudit  = "placement-gate-audit.log"
 	placementGateClosed = "placement-gate-closed"
+	placementGateCover  = "placement-gate-cover"
 )
 
 // placementGateMu orders share-layer changes against windows in this
@@ -227,8 +264,14 @@ type placementGateRecord struct {
 	NFSText    string                `json:"nfsText"`
 	NFSFound   bool                  `json:"nfsFound"`
 	Approval   PlacementGateApproval `json:"approval"`
-	Phase      string                `json:"phase"` // closing | held
-	Since      time.Time             `json:"since"`
+	// Pools are the other pools over the branches the window keeps out, and
+	// Covered the directories it covers to do so; PoolExports the NFS
+	// exports that reach the folder through them, when nfsd may serve v3.
+	Pools       []placementPool `json:"pools,omitempty"`
+	Covered     []string        `json:"covered,omitempty"`
+	PoolExports []string        `json:"poolExports,omitempty"`
+	Phase       string          `json:"phase"` // closing | held
+	Since       time.Time       `json:"since"`
 }
 
 // PlacementGateRefusal says why a window was not opened and who is in the
@@ -340,6 +383,28 @@ func (g *placementGate) forget() {
 
 func (g *placementGate) recordPath() string { return filepath.Join(g.stateDir, placementGateFile) }
 func (g *placementGate) closedDir() string  { return filepath.Join(g.stateDir, placementGateClosed) }
+func (g *placementGate) coverDir() string   { return filepath.Join(g.stateDir, placementGateCover) }
+
+// kept are the pools a window keeps out, by device.
+func (rec placementGateRecord) kept() map[uint64]bool {
+	if len(rec.Pools) == 0 {
+		return nil
+	}
+	kept := map[uint64]bool{}
+	for _, p := range rec.Pools {
+		kept[p.Dev] = true
+	}
+	return kept
+}
+
+// check is CheckExclusiveAccess on the branches, the kept pools kept out.
+func (g *placementGate) check(ctx context.Context, rec placementGateRecord) (*AccessReport, error) {
+	a := g.access
+	if kept := rec.kept(); kept != nil {
+		a = a.keeping(kept)
+	}
+	return a.CheckExclusiveAccess(ctx, rec.Branches)
+}
 
 // acquire opens the window or refuses with who is in the way, leaving the
 // machine as it was.
@@ -513,8 +578,31 @@ func (g *placementGate) prepare(ctx context.Context, t PlacementGateTarget, a Pl
 		return rec, no("%v", err)
 	}
 
+	// Other pools over the disks: kept out by covering the directories they
+	// show, unless one is built on a directory itself.
+	pools, err := g.host.poolsOver(rec.Branches, cp, rec.FSName)
+	if err != nil {
+		return rec, no("cannot tell which other pools show the folder: %v", err)
+	}
+	for _, p := range pools {
+		if len(p.Open) > 0 {
+			return rec, no("the pool at %s is built on %s itself, so files cannot move while it is mounted. Use a folder inside its disks", p.Mount, joinWords(p.Open))
+		}
+	}
+	if len(pools) > 0 {
+		rec.Pools = pools
+		for _, d := range rec.Branches {
+			if slices.ContainsFunc(pools, func(p placementPool) bool { return slices.Contains(p.Dirs, d) }) {
+				rec.Covered = append(rec.Covered, d)
+			}
+		}
+		if err := g.poolExportsV3(ctx, &rec); err != nil {
+			return rec, err
+		}
+	}
+
 	// Who is in the way that the window could not remove.
-	report, err := g.access.CheckExclusiveAccess(ctx, rec.Branches)
+	report, err := g.check(ctx, rec)
 	if err != nil {
 		return rec, no("cannot check who can reach the branches: %v", err)
 	}
@@ -528,6 +616,50 @@ func (g *placementGate) prepare(ctx context.Context, t PlacementGateTarget, a Pl
 		return rec, no("%v", err)
 	}
 	return rec, nil
+}
+
+// poolExportsV3 finds the live NFS exports that reach the folder through a
+// kept pool, when nfsd serves NFSv3 or that cannot be told, and refuses
+// without the approval for it: the same reasoning as for the rule's own
+// exports, except that a pool's export is not withdrawn, only the folder in
+// it is closed.
+func (g *placementGate) poolExportsV3(ctx context.Context, rec *placementGateRecord) error {
+	v3, err := g.host.nfsServesV3()
+	if err == nil && !v3 {
+		return nil
+	}
+	why := "the NFS server serves NFSv3"
+	if err != nil {
+		why = "it cannot be told whether the NFS server serves NFSv3 (" + err.Error() + ")"
+	}
+	_, live, lerr := g.host.liveShares(ctx, false, true)
+	if lerr != nil {
+		if rec.Approval.StopNFSv3Exports {
+			rec.PoolExports = []string{"every export of " + joinWords(poolMounts(rec.Pools))}
+			return nil
+		}
+		return g.refuse(rec.ClientPath, fmt.Sprintf("%s, and the exports cannot be listed (%v), so it cannot be told whether NFSv3 clients reach the folder through the pool at %s. Approve stopping NFSv3 access to the folder for the window, or serve NFSv4 only", why, lerr, joinWords(poolMounts(rec.Pools))), nil)
+	}
+	for _, e := range live {
+		for _, p := range rec.Pools {
+			if slices.ContainsFunc(p.Shown, func(s string) bool { return gateUnder(s, e) || gateUnder(e, s) }) && !slices.Contains(rec.PoolExports, e) {
+				rec.PoolExports = append(rec.PoolExports, e)
+			}
+		}
+	}
+	sort.Strings(rec.PoolExports)
+	if len(rec.PoolExports) > 0 && !rec.Approval.StopNFSv3Exports {
+		return g.refuse(rec.ClientPath, fmt.Sprintf("%s, which keeps no open state, so no observation can show its clients have stopped writing to the folder through the export of %s. That export stays published, only the folder in it is closed for the window: approve that, or serve NFSv4 only", why, joinWords(rec.PoolExports)), nil)
+	}
+	return nil
+}
+
+func poolMounts(pools []placementPool) []string {
+	var out []string
+	for _, p := range pools {
+		out = append(out, p.Mount)
+	}
+	return out
 }
 
 // gateBlockers are the items closing the view and withdrawing the rule's
@@ -578,13 +710,18 @@ func (g *placementGate) close(ctx context.Context, rec *placementGateRecord) (*h
 	if got, err := g.host.viewBranches(rec.ClientPath); err != nil || got != closed {
 		return nil, fmt.Errorf("the view did not close: it serves %q (%v)", got, err)
 	}
+	if len(rec.Covered) > 0 {
+		if err := g.host.cover(g.coverDir(), rec.Covered, rec.Pools); err != nil {
+			return nil, fmt.Errorf("cannot keep the pool at %s out of the folder: %w", joinWords(poolMounts(rec.Pools)), err)
+		}
+	}
 
 	// Drain.
 	deadline := g.now().Add(g.drain)
 	var report *AccessReport
 	for {
 		var err error
-		if report, err = g.access.CheckExclusiveAccess(ctx, rec.Branches); err != nil {
+		if report, err = g.check(ctx, *rec); err != nil {
 			return nil, fmt.Errorf("cannot check who can reach the branches: %w", err)
 		}
 		if report.Exclusive || !g.now().Before(deadline) {
@@ -615,7 +752,7 @@ func (g *placementGate) close(ctx context.Context, rec *placementGateRecord) (*h
 			return nil, fmt.Errorf("cannot flush the filesystem of %s to disk: %w", d, err)
 		}
 	}
-	report, err = g.access.CheckExclusiveAccess(ctx, rec.Branches)
+	report, err = g.check(ctx, *rec)
 	if err != nil {
 		return nil, fmt.Errorf("cannot check who can reach the branches: %w", err)
 	}
@@ -631,6 +768,9 @@ func (g *placementGate) close(ctx context.Context, rec *placementGateRecord) (*h
 	h := &heldPlacementGate{g: g, rec: *rec}
 	if v3, err := g.host.nfsServesV3(); (err != nil || v3) && rec.Approval.StopNFSv3Exports && withdrawnNFS(*rec) {
 		h.Unverified = append(h.Unverified, "NFSv3 clients may still hold writes they have not sent or committed; those fail during the window and the client reports them at close or fsync")
+	}
+	if len(rec.PoolExports) > 0 {
+		h.Unverified = append(h.Unverified, fmt.Sprintf("NFSv3 clients of %s may still hold writes to the folder they have not sent or committed; those fail during the window and the client reports them at close or fsync. That export stays published: only the folder in it is closed", joinWords(rec.PoolExports)))
 	}
 	return h, nil
 }
@@ -703,6 +843,13 @@ func (g *placementGate) withdraw(ctx context.Context, rec *placementGateRecord) 
 // the shares, each verified; then the record goes. It is safe to run on any
 // phase and more than once. locked says the caller holds placementGateMu.
 func (g *placementGate) restore(ctx context.Context, rec placementGateRecord, locked bool) error {
+	// The covers first: a view given its branches back while they are on
+	// would show the covers in place of the files.
+	if len(rec.Covered) > 0 {
+		if err := g.host.uncover(g.coverDir()); err != nil {
+			return fmt.Errorf("cannot take the covers off %s: %w", joinWords(rec.Covered), err)
+		}
+	}
 	if err := g.host.viewMounted(rec.ClientPath, rec.FSName); err != nil {
 		// Publishing the shares now would serve the empty folder under the
 		// mount point, and its writes would land on the OS disk.
@@ -995,13 +1142,24 @@ func (linuxGateHost) nfsServesV3() (bool, error) {
 }
 
 func (linuxGateHost) syncfs(dir string) error {
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	// Beneath its cover: syncing the cover would flush the agent's own disk.
+	fd, err := unix.Open(placementDirPath(dir), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
 	return unix.Syncfs(fd)
 }
+
+func (linuxGateHost) poolsOver(dirs []string, clientPath, fsname string) ([]placementPool, error) {
+	return hostPlacementPools(dirs, clientPath, fsname)
+}
+
+func (linuxGateHost) cover(coverDir string, dirs []string, pools []placementPool) error {
+	return coverPlacementDirs(coverDir, dirs, pools)
+}
+
+func (linuxGateHost) uncover(coverDir string) error { return uncoverPlacementDirs(coverDir) }
 
 // placementGate is the gate over this machine, kept in the agent's state
 // directory.

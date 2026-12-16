@@ -218,7 +218,7 @@ func placementMount(ctx context.Context, path string, fd int) (string, int64, er
 		return "", 0, err
 	}
 	var st domain.SourceState
-	sourceMountFacts(&st, path, string(mounts), string(fstab), "", func(dev string) string { return lookupBlockUUID(ctx, dev) })
+	sourceMountFacts(&st, path, mountinfoWithoutCovers(string(mounts)), string(fstab), "", func(dev string) string { return lookupBlockUUID(ctx, dev) })
 	if st.MountPoint == "" || st.MountPoint == "/" || st.Problem != "" || st.MountIdentity == "" || (st.FSType != "ext4" && st.FSType != "xfs" && st.FSType != "btrfs") {
 		return "", 0, errors.New("unverified mount")
 	}
@@ -267,7 +267,7 @@ func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe 
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			fd, err := openDirNoFollow(path)
+			fd, err := openPlacementDir(path)
 			if err != nil {
 				s.incomplete("unavailable", path)
 				continue

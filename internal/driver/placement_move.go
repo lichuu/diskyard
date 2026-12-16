@@ -67,7 +67,7 @@ func (s *placementSide) close() {
 // the private area if it is not there; without, a missing private area is
 // simply absent.
 func openPlacementSide(dir, tier string, reserve int64, wantInode uint64, create bool) (*placementSide, error) {
-	fd, err := openDirNoFollow(dir)
+	fd, err := openPlacementDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open the %s branch %s: %w", tier, dir, err)
 	}

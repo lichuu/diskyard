@@ -26,6 +26,11 @@ const storageOpsFile = "storage-operations.json"
 func (h *LinuxHost) UseStateDir(dir string) {
 	h.opsFile = filepath.Join(dir, storageOpsFile)
 	h.placement.stateDir = dir
+	// Covers a crash left on a folder are taken on first, so the moves it
+	// interrupted are finished beneath them while the folder stays closed.
+	if err := adoptPlacementCovers(filepath.Join(dir, placementGateCover)); err != nil {
+		log.Printf("placement maintenance window: the folders a stopped diskyardd closed cannot be reached beneath their covers, so its moves are finished after they come off: %v", err)
+	}
 	h.recoverPlacementMoves(context.Background())
 	if err := h.reconcilePlacementGate(context.Background()); err != nil {
 		log.Printf("placement maintenance window: %v", err)
