@@ -118,7 +118,9 @@ func (h *planHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest)
 // recorded. The agent holds them to its own policy like any others.
 func TestAgentHoldsMovesToThePolicy(t *testing.T) {
 	policy := Policy{ShareRoots: []string{"/srv"}, SambaMain: "/etc/samba/smb.conf", SambaInclude: "/etc/samba/diskyard.conf", NFSExports: "/etc/exports.d/diskyard.exports"}
-	tier := func(dir string) domain.PlacementTier { return domain.PlacementTier{Directories: []string{dir}, ReserveBytes: 16 << 20} }
+	tier := func(dir string) domain.PlacementTier {
+		return domain.PlacementTier{Directories: []string{dir}, ReserveBytes: 16 << 20}
+	}
 	plan := func(branch, share string) *domain.StorageOpRequest {
 		h := &planHost{MockHost: driver.NewMock()}
 		archive := tier("/srv/hdd/media")

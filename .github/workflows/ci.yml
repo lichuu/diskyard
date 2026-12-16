@@ -57,7 +57,7 @@ jobs:
       - name: Go vet, format, and race tests
         run: |
           go vet ./...
-          test -z "$(gofmt -l cmd internal)"
+          unformatted=$(gofmt -l cmd internal); echo "$unformatted"; test -z "$unformatted"
           go test -race -count=1 ./...
       - name: Export OpenAPI 3.1, generate TS client, check, test & build UI
         run: |
