@@ -1,0 +1,132 @@
+name: Release
+
+# A v* tag builds, tests and attests a release, then creates it as a DRAFT
+# with the CHANGELOG.md section of its version; a person publishes it.
+# vX.Y.Z-PRE makes a pre-release. `make release-rehearsal RELEASE_TAG=...`
+# runs the same build and tests locally.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  nixos:
+    name: NixOS checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/nixos.yml
+
+  build:
+    name: Build release files
+    needs: [ci, nixos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The previous release, to test upgrades from, is found in the history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Build
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          make release-artifacts
+          bash packaging/build-ref-deb.sh "$(packaging/version.sh --previous)" dist/upgrade-from
+      - id: version
+        run: |
+          . dist/release.env
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            dist/release/
+            dist/release.env
+            dist/release-notes.md
+            dist/upgrade-from/
+          if-no-files-found: error
+          retention-days: 14
+
+  test:
+    name: Test on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:bookworm', 'debian:trixie', 'ubuntu:24.04', 'ubuntu:26.04']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - name: Release files, and install, upgrade and removal on ${{ matrix.image }}
+        env:
+          DEB_TEST_IMAGES: ${{ matrix.image }}
+        run: bash test/release_artifacts.sh --from dist/upgrade-from/*.deb dist
+
+  attest:
+    name: Attest build provenance
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/release/SHA256SUMS
+
+  release:
+    name: Draft GitHub release
+    needs: [build, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          flags=(--draft --verify-tag --title "Diskyard $VERSION" --notes-file dist/release-notes.md)
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "${flags[@]}" dist/release/*

@@ -8,6 +8,8 @@ on:
   # nothing was pushed.
   schedule:
     - cron: '17 6 * * 1'
+  # The release workflow runs these checks before it builds.
+  workflow_call:
 
 permissions:
   contents: read
