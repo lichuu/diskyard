@@ -327,6 +327,31 @@ check "the whole-snapshot copy is identical" bash -c 'cmp /srv/moved/keep.txt "$
 # the web service (an upgrade does) in the middle of a backup must stop
 # restic cleanly, record the run as interrupted, and leave the repository
 # good for the next run.
+section "other machines over SSH"
+command -v rsync >/dev/null || apt-get install -y -qq rsync >/dev/null 2>&1
+useradd -m -s /bin/bash puller && ssh-keygen -q -t ed25519 -N '' -f /root/puller-key
+install -d -m 0700 -o puller -g puller /home/puller/.ssh
+install -m 0600 -o puller -g puller /root/puller-key.pub /home/puller/.ssh/authorized_keys
+install -d -o puller /home/puller/src; echo pulled | install -o puller /dev/stdin /home/puller/src/a.txt
+install -d -o _diskyard /srv/pulled
+box=$(jq -n --rawfile k /root/puller-key '{remote:{name:"box",provider:"sftp",hasSecret:false,options:{host:"127.0.0.1",user:"puller"}},secrets:{key_pem:$k}}')
+pull=$(jq -n --rawfile k /root/puller-key '{name:"pull",kind:"backup.pull.ssh",enabled:true,secret:$k,spec:{sshHost:"puller@127.0.0.1",remotePath:"/home/puller/src",destPath:"/srv/pulled"}}')
+refuse "an SFTP remote waits for its server's host key" api POST /api/v1/cloud/remotes "$box"
+api POST /api/v1/backups/ssh/hostkey/scan '{"sshHost":"127.0.0.1"}' | jq -c '.keys[]' | while read -r k; do
+  api POST /api/v1/backups/ssh/hostkey/trust "$(echo "$k" | jq '{sshHost:"127.0.0.1",keyLine:.line,fingerprint}')" >/dev/null
+done
+check "with the key trusted, it is saved" api POST /api/v1/cloud/remotes "$box"
+box_ok() { api POST /api/v1/cloud/remotes/box/test | tee /dev/stderr | jq -e .ok; }
+check "rclone reaches the SFTP server" box_ok
+pull_job=$(api POST /api/v1/jobs "$pull" | jq -r .id)
+job "a pull job copies another machine's folder into a share root" "$pull_job"
+check "the pulled file is there" grep -q pulled /srv/pulled/src/a.txt
+sed -i 's/ AAAA[A-Za-z0-9+\/=]*/ AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl/; s/ecdsa-sha2-nistp256\|ssh-rsa/ssh-ed25519/' /var/lib/diskyard/known_hosts
+refuse "an SFTP server with another host key is refused" box_ok
+refuse "a pull from a server with another host key fails" run_job "$pull_job"
+api DELETE "/api/v1/jobs/$pull_job" >/dev/null; api DELETE /api/v1/cloud/remotes/box >/dev/null
+rm -rf /srv/pulled /var/lib/diskyard/known_hosts
+
 section "jobs across restarts"
 # Big enough that restic is still reading it when the service restarts, and
 # never more than a third of the free space: a full disk stops the database.
