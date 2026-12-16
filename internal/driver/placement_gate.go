@@ -128,6 +128,16 @@ package driver
 // shares are not published over the empty folder under it; the record
 // stays and says what to do.
 //
+// After the window. NFS clients that looked into the folder while it was
+// closed may have cached it empty, or a name in it missing, under the change
+// attribute its directories had all along. So when the window is put back,
+// by release, by a refusal after something was changed, or from the record
+// after a crash or reboot, the change time of the rule's directories is
+// moved forward beneath the covers before the folder is shown again, and
+// once more for them and every directory below them after it is shown
+// (placement_gate_touch.go). A failure there is logged and audited; it never
+// keeps the folder closed.
+//
 // Share changes during a window are refused: the share layer renders every
 // share at once, so an edit would publish the withdrawn shares again and the
 // release would then overwrite the edit.
@@ -246,6 +256,12 @@ type placementGateHost interface {
 	// file is in delegs (placement_gate_recall.go).
 	nfsDelegations() (map[fileKey]bool, error)
 	recallDelegation(root, rel string, delegs map[fileKey]bool) (fileKey, bool, error)
+	// touchDirs moves the change time of each of dirs forward, beneath its
+	// cover while it has one; touchTrees does so for dirs and every
+	// directory below them until limit has passed, and says whether it got
+	// through (placement_gate_touch.go).
+	touchDirs(dirs []string) error
+	touchTrees(ctx context.Context, dirs []string, limit time.Duration) (n int, complete bool, err error)
 }
 
 const (
@@ -271,6 +287,9 @@ type placementGate struct {
 	poll     time.Duration
 	// recallWait bounds the wait for NFSv4 delegations to come back.
 	recallWait time.Duration
+	// touchLimit bounds the walk that moves the change time of the folder's
+	// directories forward after a window (placementTouchLimit when zero).
+	touchLimit time.Duration
 	now        func() time.Time
 }
 
@@ -895,9 +914,30 @@ func (g *placementGate) withdraw(ctx context.Context, rec *placementGateRecord) 
 }
 
 // restore puts back what rec says the window changed: the view first, then
-// the shares, each verified; then the record goes. It is safe to run on any
-// phase and more than once. locked says the caller holds placementGateMu.
+// the shares, each verified; then the record goes. Around that it moves the
+// change time of the folder's directories forward for NFS clients. It is
+// safe to run on any phase and more than once. locked says the caller holds
+// placementGateMu.
 func (g *placementGate) restore(ctx context.Context, rec placementGateRecord, locked bool) error {
+	// NFS clients may have cached the folder empty: the change time of its
+	// directories moves forward while it still looks so, and once more,
+	// with every directory below them, once it is shown again
+	// (placement_gate_touch.go).
+	nfs := g.nfsMayShow(ctx, rec)
+	if nfs {
+		g.touchBeneath(rec)
+	}
+	if err := g.reopen(ctx, rec, locked); err != nil {
+		return err
+	}
+	if nfs {
+		g.touchShown(ctx, rec)
+	}
+	return nil
+}
+
+// reopen is restore without the change times.
+func (g *placementGate) reopen(ctx context.Context, rec placementGateRecord, locked bool) error {
 	// The covers first: a view given its branches back while they are on
 	// would show the covers in place of the files.
 	if len(rec.Covered) > 0 {

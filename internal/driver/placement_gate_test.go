@@ -55,6 +55,41 @@ type fakeGateHost struct {
 	onRead     func(n int)
 	reads      int
 	recalled   []string
+	// touches are the change-time moves, with what the machine showed at
+	// each; "touch" and "touch-trees" in fail make them fail, and
+	// touchPartial makes the walk stop early.
+	touches      []gateTouch
+	touchPartial bool
+}
+
+// gateTouch is one call that moved change times forward: kind "dirs"
+// (beneath the covers) or "trees", the folder covered or the view closed at
+// the time, the rule's shares published, the record still there.
+type gateTouch struct {
+	kind      string
+	dirs      []string
+	covered   bool
+	closed    bool
+	published bool
+	record    bool
+}
+
+func (f *fakeGateHost) touch(kind string, dirs []string) error {
+	_, err := os.Stat(f.recordPath)
+	f.touches = append(f.touches, gateTouch{kind: kind, dirs: slices.Clone(dirs), covered: len(f.covered) > 0,
+		closed: f.raw != gateOrigRaw, published: slices.ContainsFunc(f.current, func(sh domain.Share) bool { return sh.Name == "imports" }),
+		record: err == nil})
+	return f.fail["touch-"+kind]
+}
+
+func (f *fakeGateHost) touchDirs(dirs []string) error { return f.touch("dirs", dirs) }
+
+func (f *fakeGateHost) touchTrees(_ context.Context, dirs []string, limit time.Duration) (int, bool, error) {
+	if limit <= 0 {
+		f.t.Errorf("the walk was given no time (%s)", limit)
+	}
+	err := f.touch("trees", dirs)
+	return 3, !f.touchPartial, err
 }
 
 func (f *fakeGateHost) nfsDelegations() (map[fileKey]bool, error) {
