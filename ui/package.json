@@ -16,7 +16,7 @@
     "@fontsource-variable/geist-mono": "^5.3.1",
     "@lucide/svelte": "^1.91.0",
     "bits-ui": "^2.24.1",
-    "openapi-fetch": "^0.13.8"
+    "openapi-fetch": "^0.17.0"
   },
   "devDependencies": {
     "@playwright/test": "1.66.0",
