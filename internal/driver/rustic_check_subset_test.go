@@ -90,7 +90,7 @@ func TestPlanRusticReadTinyRepository(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	two := append(testPacks(rng, 1, 900), testPacks(rng, 1, 300)...)
 	two[1].data = false
-	for _, subset := range []string{"5%", "0.01%", "50%", "1M", "1", "899"} {
+	for _, subset := range []string{"5%", "0.01%", "50%", "1M", "1k"} {
 		for range 50 {
 			plan, err := planRusticRead(subset, two, rng.IntN)
 			if err != nil {
@@ -124,7 +124,7 @@ func TestPlanRusticReadPercentagesAndSizes(t *testing.T) {
 		}
 		packs = append(packs, trees...)
 		total := int64(count)*4<<20 + int64(len(trees))<<20
-		for _, subset := range []string{"0.001%", "0.5%", "1%", "5%", "10%", "12.5%", "33.3%", "33.34%", "49%", "50%", "1", "1k", "4M", "5M", "100M", "1G"} {
+		for _, subset := range []string{"0.001%", "0.5%", "1%", "5%", "10%", "12.5%", "33.3%", "33.34%", "49%", "50%", "1k", "4M", "5M", "100M", "1G"} {
 			pct := subsetShare(t, subset, packs)
 			for range 20 {
 				plan, err := planRusticRead(subset, packs, rng.IntN)

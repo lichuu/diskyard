@@ -110,6 +110,11 @@ func TestBackupVerifyValidate(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "read_data_subset_size_without_unit",
+			spec:    `{"repo":"/mnt/repo","readDataSubset":"500"}`,
+			wantErr: true,
+		},
+		{
 			name:    "negative_max_sample_mb",
 			spec:    `{"repo":"/mnt/repo","maxSampleMB":-1}`,
 			wantErr: true,

@@ -24,12 +24,12 @@ const defaultVerifyMaxSampleMB = 50
 var (
 	readDataSubsetPctRe   = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?)%$`)
 	readDataSubsetGroupRe = regexp.MustCompile(`^([0-9]+)/([0-9]+)$`)
-	readDataSubsetSizeRe  = regexp.MustCompile(`^[1-9][0-9]*[kKmMgGtT]?$`)
+	readDataSubsetSizeRe  = regexp.MustCompile(`^[1-9][0-9]*[kKmMgGtT]$`)
 	repoUserinfoRe        = regexp.MustCompile(`(://)[^/@\s]+@`)
 )
 
 // validReadDataSubset accepts the forms restic understands: "n/t" with
-// 1 <= n <= t, "x%" with 0 < x <= 100, or a size such as "500M".
+// 1 <= n <= t, "x%" with 0 < x <= 100, or a size with its unit, such as "500M".
 func validReadDataSubset(v string) bool {
 	if m := readDataSubsetPctRe.FindStringSubmatch(v); m != nil {
 		pct, err := strconv.ParseFloat(m[1], 64)
