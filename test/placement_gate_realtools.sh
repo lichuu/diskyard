@@ -40,7 +40,16 @@
 # recalls it before deciding what is idle). The pool test gives the pool's
 # network clients up to 90 s to show the folder again after a window, and
 # logs how long they took: an NFS client that looked up a file while the
-# folder was closed caches that it is missing.
+# folder was closed caches that it is missing until it next checks the
+# folder's attributes, which the window changes when it ends.
+#
+# Both also run five rounds in which an NFS client (of the rule's export, and
+# of the pool's) lists the folder and a subfolder and looks a file up in
+# each just before the window, and keeps doing so while it closes and for 2 s
+# after it is held. After the release both files must be listed and readable
+# again within 90 s with nothing in the folder changed; how long each took is
+# logged. The rule's export is withdrawn once the drain is over, so its
+# client sees the closed folder only until then.
 #
 # Last run (2026-12-14, kernel 6.12.118, mergerfs 2.40.2, Samba 4.22.11,
 # nfs-utils 2.8.3): all five gate subtests and all three scheduled-move

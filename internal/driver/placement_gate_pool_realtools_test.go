@@ -130,9 +130,11 @@ func TestRealPlacementGatePool(t *testing.T) {
 		}
 		// The pool itself shows the folder at once. Its network clients
 		// may not: one that looked up a file while the folder was closed
-		// caches that it is missing (the Linux NFS client for acdirmin, 30
-		// s by default, up to acdirmax), so they get up to 90 s, and how
-		// long each took is logged.
+		// caches that it is missing until it next checks the folder's
+		// attributes, which the window changed when it ended (the Linux
+		// NFS client checks after acdirmin to acdirmax, 30 to 60 s by
+		// default), so they get up to 90 s, and how long each took is
+		// logged.
 		read := func(p string) error {
 			b, err := os.ReadFile(filepath.Join(p, rel, "seen.txt"))
 			if err == nil && string(b) != rel {
@@ -308,6 +310,11 @@ func TestRealPlacementGatePool(t *testing.T) {
 				t.Errorf("%s: %v, sha256 %x, want %s", p, err, got, want)
 			}
 		}
+		asBefore(t)
+	})
+
+	t.Run("an NFS client of the pool that looks while the folder closes shows it again after the window", func(t *testing.T) {
+		gtCachedWhileClosed(t, e, filepath.Join(gtPoolNFS, rel), folder, "seen.txt")
 		asBefore(t)
 	})
 

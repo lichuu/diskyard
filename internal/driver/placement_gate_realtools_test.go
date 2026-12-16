@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -390,6 +391,104 @@ func gtWindowAtOnce(t *testing.T, g *placementGate, target PlacementGateTarget, 
 	return held
 }
 
+// gtCachedWhileClosed is the NFS client that looks into the folder while a
+// window closes it. Its mount nfs shows the folder that local shows on this
+// machine (the view, or the folder in a pool); top is a file in it. A file
+// sub/x.txt is made in a subfolder. Each round, the client lists the folder
+// and sub and looks both files up just before the window is asked for,
+// and goes on doing so while it closes and for 2 s after it is held, when
+// nfsd may answer with a directory's cached attributes while the lookup
+// already reaches the empty folder. After the release, with nothing in the
+// folder changed, the client must show both files again, listed and
+// readable, within 90 s; how long each took is logged. A round that fails
+// changes the change time of every directory of the folder on the branches
+// before the next, so rounds stay apart. It uses nothing but acquire and
+// release, so it runs on a gate without the fix too.
+func gtCachedWhileClosed(t *testing.T, e gateRealEnv, nfs, local, top string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(local, "sub"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(local, "sub", "x.txt"), []byte("x\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(local, "sub")) })
+	files := []struct{ name, dir, file string }{
+		{top, nfs, top},
+		{"sub/x.txt", filepath.Join(nfs, "sub"), "x.txt"},
+	}
+	look := "ls -A " + nfs + " " + nfs + "/sub; stat " + nfs + "/" + top + " " + nfs + "/sub/x.txt"
+	shows := func(dir, file string) bool {
+		ok, out := gtTry("ls -A " + dir)
+		if !ok || !slices.Contains(strings.Fields(out), file) {
+			return false
+		}
+		ok, _ = gtTry("cat " + filepath.Join(dir, file) + " >/dev/null")
+		return ok
+	}
+	for round := 1; round <= 5; round++ {
+		for _, f := range files {
+			start := time.Now()
+			for !shows(f.dir, f.file) {
+				if time.Since(start) > 90*time.Second {
+					t.Fatalf("round %d: the client does not show %s before the window", round, f.name)
+				}
+				time.Sleep(time.Second)
+			}
+		}
+		gtTry(look)
+		stop, done := make(chan struct{}), make(chan int)
+		go func() {
+			n := 0
+			for {
+				select {
+				case <-stop:
+					done <- n
+					return
+				default:
+				}
+				gtTry(look)
+				n++
+			}
+		}()
+		held, err := e.gate.acquire(context.Background(), e.target, e.approval(true))
+		if err == nil {
+			time.Sleep(2 * time.Second)
+		}
+		close(stop)
+		looks := <-done
+		if err != nil {
+			t.Fatalf("round %d: the window did not open: %v", round, err)
+		}
+		if err := held.release(); err != nil {
+			t.Fatal(err)
+		}
+		released := time.Now()
+		var took []string
+		failed := false
+		for _, f := range files {
+			for !shows(f.dir, f.file) && time.Since(released) < 90*time.Second {
+				time.Sleep(500 * time.Millisecond)
+			}
+			if !shows(f.dir, f.file) {
+				_, out := gtTry("ls -A " + f.dir)
+				t.Errorf("round %d: %s is still missing over NFS %s after the window (the client lists %q)", round, f.name, time.Since(released).Round(time.Second), out)
+				failed = true
+				continue
+			}
+			took = append(took, fmt.Sprintf("%s after %s", f.name, time.Since(released).Round(100*time.Millisecond)))
+		}
+		t.Logf("round %d: the client looked %d times while the window closed and was held; back: %s", round, looks, orNone(strings.Join(took, ", "), "none"))
+		if failed {
+			// The folder is the branch directories, in the view and in
+			// the pool alike.
+			for _, b := range e.branches {
+				gtTry("find " + b + " -xdev -type d -exec chmod u+rwx {} +")
+			}
+		}
+	}
+}
+
 func gatePattern(parts ...string) []byte {
 	var b []byte
 	for _, p := range parts {
@@ -575,6 +674,13 @@ func TestRealPlacementGate(t *testing.T) {
 		tryAll(t, true)
 		e.onBranch(t, "multi.bin", gatePattern("a64", "l32", "s32", "n32"))
 		gtSh(t, "rm -f "+gtClient+"/new-*")
+	})
+
+	// The export is withdrawn once the drain is over, so the client sees
+	// the closed view only for that long; after that it gets errors.
+	t.Run("an NFS client that looks while the folder closes shows it again after the window", func(t *testing.T) {
+		gtCachedWhileClosed(t, e, gtNFS, gtClient, "multi.bin")
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
 	})
 
 	t.Run("agent killed while holding: the next start puts access back", func(t *testing.T) {
