@@ -39,7 +39,11 @@ func (h *LinuxHost) operations() *storageOperations {
 				if step.Op == placementMoveOp {
 					return h.runPlacementMoveStep(ctx, step, log)
 				}
-				return runStorageStep(ctx, step, log)
+				err := runStorageStep(ctx, step, log)
+				if err == nil && step.Program == "snapraid" && len(step.Args) > 0 && step.Args[0] == "sync" {
+					h.releaseCoveredMoves(ctx, "", log)
+				}
+				return err
 			},
 			stop: func(_ opRef, step domain.StorageStep, log io.Writer) {
 				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

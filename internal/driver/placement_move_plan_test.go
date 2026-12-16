@@ -103,6 +103,11 @@ func TestPlacementMovePlanRefuses(t *testing.T) {
 			o.FSUUID = "bbbb1111-2222-4333-8444-000000000000"
 			e.observed["/mnt/array/imports"] = o
 		}, "not its approved storage"},
+		"off the parity-protected disk": {func(e *moveEnv) {
+			e.conf = "parity /mnt/parity/snapraid.parity\ndata d1 /mnt/array\n"
+			e.saved.Rule.Direction = "to_primary"
+			e.saved.Rule.RecoveryTargetBytes = e.saved.Rule.Primary.ReserveBytes + 1
+		}, "SnapRAID protects /mnt/array/imports but not /mnt/fast/imports"},
 		"blocked handoffs": {func(e *moveEnv) { e.blocked = []string{"a.raw: kept"} }, "need review"},
 	} {
 		t.Run(name, func(t *testing.T) {

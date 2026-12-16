@@ -51,6 +51,16 @@ func (e linuxStorageEnv) observePlacementDir(dirPath string) (domain.ObservedAss
 	return observeAssignment(e.ctx, dirPath, linuxIdentityEnv())
 }
 
+// placementFilesystemID is the UUID of the filesystem a directory is on now,
+// as an approved assignment records it.
+func (e linuxStorageEnv) placementFilesystemID(dirPath string) (string, error) {
+	obs, err := e.observePlacementDir(dirPath)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the storage under %s: %w", dirPath, err)
+	}
+	return orNone(obs.FSUUID, obs.DatasetID), nil
+}
+
 func (e linuxStorageEnv) placementMountTable() string { return e.ReadFile("/proc/mounts") }
 
 func (e linuxStorageEnv) placementMergerFSVersion() string {

@@ -54,7 +54,9 @@ type placementRecoveryRule struct {
 	Revision  int64                `json:"revision"`
 	Rule      domain.PlacementRule `json:"rule"`
 	DirInodes map[string]uint64    `json:"dirInodes,omitempty"`
-	Parity    bool                 `json:"parity"`
+	// Filesystems is the UUID each branch's filesystem had.
+	Filesystems map[string]string `json:"filesystems,omitempty"`
+	Parity      bool              `json:"parity"`
 }
 
 // placementUnresolved is the record of handoffs that need review or wait for
@@ -71,7 +73,7 @@ func savePlacementRecoveryRule(job placementMoveJob) error {
 		return errors.New("the run has no journal directory")
 	}
 	return writePlacementState(job.JournalDir, placementRuleFile, placementRecoveryRule{
-		RuleID: job.RuleID, Revision: job.Revision, Rule: job.Rule, DirInodes: job.DirInodes, Parity: job.Parity,
+		RuleID: job.RuleID, Revision: job.Revision, Rule: job.Rule, DirInodes: job.DirInodes, Filesystems: job.Filesystems, Parity: job.Parity,
 	})
 }
 
@@ -87,7 +89,7 @@ func loadPlacementRecoveryRule(dir string) (placementMoveJob, error) {
 	if err := r.Rule.Validate(); err != nil {
 		return placementMoveJob{}, fmt.Errorf("%s holds no usable rule: %w", placementRuleFile, err)
 	}
-	return placementMoveJob{RuleID: r.RuleID, Revision: r.Revision, Rule: r.Rule, DirInodes: r.DirInodes, Parity: r.Parity, JournalDir: dir}, nil
+	return placementMoveJob{RuleID: r.RuleID, Revision: r.Revision, Rule: r.Rule, DirInodes: r.DirInodes, Filesystems: r.Filesystems, Parity: r.Parity, JournalDir: dir}, nil
 }
 
 // notePlacementUnresolved writes the lines that need review beside the
@@ -175,6 +177,9 @@ type placementRecovery struct {
 type placementRecoverDeps struct {
 	// check is the check-only gate's look at who else can reach directories.
 	check func(ctx context.Context, dirs []string) (*AccessReport, error)
+	// fsid is the UUID of the filesystem under a directory now; nil, or an
+	// error, leaves records to match by device number alone.
+	fsid func(dir string) (string, error)
 	// journal opens a rule's journal; nil opens it on disk.
 	journal func(dir string) (*HandoffJournal, error)
 }
@@ -246,7 +251,7 @@ func recoverPlacementRule(ctx context.Context, dir, ruleID string, deps placemen
 			shared = false
 		}
 	}
-	m := &placementMover{ruleID: job.RuleID, ruleRev: job.Revision, journal: journal, parity: job.Parity, shared: shared, skipAwaiting: true}
+	m := &placementMover{ruleID: job.RuleID, ruleRev: job.Revision, journal: journal, parity: job.Parity, shared: shared}
 	defer func() {
 		for _, s := range m.sides {
 			s.close()
@@ -258,6 +263,9 @@ func recoverPlacementRule(ctx context.Context, dir, ruleID string, deps placemen
 		s, err := openPlacementSide(b.Dir, b.Tier, b.Reserve, job.DirInodes[b.Dir], false)
 		if err != nil {
 			return left("%d interrupted moves wait: %v; nothing was changed, and the next move of the rule finishes them", journal.Len(), err)
+		}
+		if deps.fsid != nil {
+			s.fsid, _ = deps.fsid(b.Dir)
 		}
 		m.sides = append(m.sides, s)
 	}
@@ -277,7 +285,10 @@ func (h *LinuxHost) recoverPlacementMoves(ctx context.Context) {
 	if h.placement.stateDir == "" {
 		return
 	}
-	for _, r := range recoverPlacementHandoffs(ctx, h.placement.stateDir, placementRecoverDeps{check: NewAccessObserver().CheckExclusiveAccess}) {
+	for _, r := range recoverPlacementHandoffs(ctx, h.placement.stateDir, placementRecoverDeps{
+		check: NewAccessObserver().CheckExclusiveAccess,
+		fsid:  h.storageEnv(ctx).placementFilesystemID,
+	}) {
 		if r.Finished > 0 {
 			log.Printf("placement moves: rule %s: finished or undone %d moves a restart interrupted", r.RuleID, r.Finished)
 		}
