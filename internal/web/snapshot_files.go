@@ -12,16 +12,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// RegisterSnapshotFileOps registers the local snapshot file browser/restore,
-// share permission conflict warning, and per-share quota OpenAPI endpoints on
-// api (or s.api when api is nil).
-func (s *Server) RegisterSnapshotFileOps(api huma.API) {
-	if api == nil {
-		api = s.api
-	}
-	s.registerSnapshotFileOps(api)
-}
-
+// registerSnapshotFileOps registers the local snapshot file browser/restore,
+// share permission conflict warning, and per-share quota OpenAPI endpoints.
 func (s *Server) registerSnapshotFileOps(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "listSnapshotFiles",

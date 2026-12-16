@@ -562,12 +562,12 @@ func (s *Server) registerAuthOps(api huma.API) {
 		Summary:     "Sign out and revoke session cookie",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *struct {
-		Cookie http.Cookie `cookie:"diskyard_session"`
+		Session string `cookie:"diskyard_session"`
 	}) (*AuthCookieOut, error) {
 		if p, ok := principalFrom(ctx); ok && p.SessionHash != nil {
 			_ = s.Store.AppendAudit(ctx, domain.AuditEntry{Actor: p.Actor, Role: p.Role, Action: "auth.logout", Outcome: "ok", Detail: "from " + clientIPFrom(ctx)})
 		}
-		_ = s.Auth.RevokeCookie(ctx, in.Cookie.Value)
+		_ = s.Auth.RevokeCookie(ctx, in.Session)
 		return &AuthCookieOut{
 			SetCookie: *s.sessionCookie("", -1),
 			Body:      domain.SessionInfo{Authenticated: false, Mode: s.Mode, Version: s.Version},
