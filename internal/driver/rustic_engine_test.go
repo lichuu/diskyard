@@ -38,6 +38,12 @@ snapshots)
   echo '[{"group_key":{"hostname":"nas","label":"","paths":["/srv"]},"snapshots":[{"id":"` + rusticTestID + `","time":"2026-12-01T03:00:00.5+01:00","hostname":"nas","paths":["/srv"],"tags":[]}]}]'
   ;;
 check) echo "[INFO] repository local:/srv/backups/repo: password is correct." >&2 ;;
+list)
+  [ "$2" = indexpacks ] || { echo "error: unexpected list $2" >&2; exit 2; }
+  echo "[INFO] repository local:/srv/backups/repo: password is correct." >&2
+  for i in 01 02 03 04 05 06 07 08 09 0a; do
+    echo "Data PackId(${i}00000000000000000000000000000000000000000000000000000000000000) 1048576 "
+  done ;;
 ls)
   case "$last" in
   *:/) echo '[{"path":"srv","type":"dir","mode":2147484141}]' ;;
@@ -91,7 +97,8 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 	if sum != want {
 		t.Fatalf("summary = %q, want %q", sum, want)
 	}
-	if !strings.Contains(logBuf.String(), "rustic check found no errors") || !strings.Contains(logBuf.String(), "Compared 1 restored file(s) with the snapshot") {
+	if !strings.Contains(logBuf.String(), "Subset 10%: Rustic reads group 1/10, 1 of 10 packs (1 of 10 with file data, 1.0 MB of 10.5 MB)") ||
+		!strings.Contains(logBuf.String(), "rustic check found no errors") || !strings.Contains(logBuf.String(), "Compared 1 restored file(s) with the snapshot") {
 		t.Fatalf("log:\n%s", logBuf.String())
 	}
 
@@ -106,7 +113,8 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 	profile := all[0][1]
 	target := strings.TrimSpace(readLines(t, filepath.Join(dir, "target"))[0])
 	wantCmds := []string{
-		"check --read-data --read-data-subset=10%",
+		"list indexpacks",
+		"check --read-data --read-data-subset=1/10",
 		"ls --json --long --recursive -- latest",
 		"snapshots --json",
 		"ls --json --long -- " + rusticTestID + ":/srv",

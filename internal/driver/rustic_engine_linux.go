@@ -3,20 +3,27 @@ package driver
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 
@@ -813,14 +820,28 @@ func sameContent(a, b io.Reader) (bool, error) {
 }
 
 // Check checks the repository's structure and, with subset, reads that
-// part of the data: Rustic reads restic's subset forms.
+// part of the data. Rustic's own sampling reads less than asked for (see
+// planRusticRead), so Diskyard lists the packs and passes Rustic either no
+// subset (it then reads every pack) or a group n/m it has counted.
 func (r *rusticRepo) Check(ctx context.Context, subset string, logOut io.Writer) error {
 	args := []string{"check"}
 	if subset != "" {
 		if !validVerifySubset(subset) {
 			return fmt.Errorf("invalid readDataSubset %q", subset)
 		}
-		args = append(args, "--read-data", "--read-data-subset="+subset)
+		packs, err := r.indexPacks(ctx)
+		if err != nil {
+			return err
+		}
+		plan, err := planRusticRead(subset, packs, verifyRandIntn)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(logOut, plan.describe(subset))
+		args = append(args, "--read-data")
+		if plan.m > 1 {
+			args = append(args, fmt.Sprintf("--read-data-subset=%d/%d", plan.n, plan.m))
+		}
 	}
 	cmd, err := r.command(ctx, args...)
 	if err != nil {
@@ -837,4 +858,222 @@ func (r *rusticRepo) Check(ctx context.Context, subset string, logOut io.Writer)
 	}
 	_, _ = fmt.Fprintln(logOut, "rustic check found no errors")
 	return nil
+}
+
+// rusticPack is one pack file the index lists.
+type rusticPack struct {
+	key    uint64 // the ID's first eight bytes, to find a pack listed twice
+	size   int64
+	bucket uint32 // the ID's first four bytes, little-endian: Rustic's n/m groups by it
+	data   bool   // it holds file contents, not trees
+}
+
+// rusticIndexPackRe is a line of `rustic list indexpacks` (Rustic 0.12):
+// the blob type, the pack's ID, its size and the time it was written
+// (empty for packs restic wrote).
+var rusticIndexPackRe = regexp.MustCompile(`^(Data|Tree) PackId\(([0-9a-f]{64})\) ([0-9]{1,12})( .*)?$`)
+
+// indexPacks lists the packs of the repository's index, each once. It
+// keeps 24 bytes a pack, not the text of the listing.
+func (r *rusticRepo) indexPacks(ctx context.Context) ([]rusticPack, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd, err := r.command(ctx, "list", "indexpacks")
+	if err != nil {
+		return nil, err
+	}
+	stderr := &cappedBuffer{max: 1 << 20}
+	cmd.Stderr = stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	packs, readErr := readRusticIndexPacks(out)
+	if readErr != nil {
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	switch {
+	case waitErr != nil && (readErr == nil || rusticErrors(string(stderr.Bytes())) != ""):
+		if ctx.Err() != nil && readErr == nil {
+			return nil, fmt.Errorf("rustic list indexpacks: %w", ctx.Err())
+		}
+		return nil, errors.New(r.sess.mask(rusticFailure("rustic list indexpacks", waitErr, string(stderr.Bytes())).Error()))
+	case readErr != nil:
+		return nil, fmt.Errorf("rustic list indexpacks: %w", readErr)
+	}
+	return packs, nil
+}
+
+// readRusticIndexPacks reads `rustic list indexpacks`. A line it does not
+// know is an error: a count Diskyard cannot trust is no basis for a check.
+func readRusticIndexPacks(in io.Reader) ([]rusticPack, error) {
+	var packs []rusticPack
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64<<10), 64<<10)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			continue
+		}
+		m := rusticIndexPackRe.FindStringSubmatch(line)
+		if m == nil {
+			return nil, fmt.Errorf("unexpected line in the list of packs: %.120q", line)
+		}
+		id, err := hex.DecodeString(m[2])
+		if err != nil {
+			return nil, err
+		}
+		size, err := strconv.ParseInt(m[3], 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		packs = append(packs, rusticPack{key: binary.BigEndian.Uint64(id), size: size, bucket: binary.LittleEndian.Uint32(id), data: m[1] == "Data"})
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	// A pack two index files list is one pack.
+	slices.SortFunc(packs, func(a, b rusticPack) int { return cmp.Compare(a.key, b.key) })
+	return slices.CompactFunc(packs, func(a, b rusticPack) bool { return a.key == b.key }), nil
+}
+
+// rusticReadPlan is what a check through Rustic reads: every pack (m == 1)
+// or the packs whose bucket is n modulo m.
+type rusticReadPlan struct {
+	n, m             int
+	read, packs      int // packs: of the group, of the repository
+	readData, data   int // data packs: of the group, of the repository
+	readBytes, bytes int64
+}
+
+func (p rusticReadPlan) describe(subset string) string {
+	head := fmt.Sprintf("Subset %s: Rustic reads ", subset)
+	switch {
+	case p.m <= 1:
+		return head + fmt.Sprintf("every pack (%d, %s)", p.packs, humanSize(p.bytes))
+	case p.read == 0:
+		return head + fmt.Sprintf("no pack: group %d/%d holds none of the %d packs, so only the structure is checked", p.n, p.m, p.packs)
+	}
+	return head + fmt.Sprintf("group %d/%d, %d of %d packs (%d of %d with file data, %s of %s)", p.n, p.m, p.read, p.packs, p.readData, p.data, humanSize(p.readBytes), humanSize(p.bytes))
+}
+
+// rusticPickTries bounds the search for a group that holds enough.
+const rusticPickTries = 64
+
+// planRusticRead turns a validated readDataSubset into what Rustic is to
+// read, at least as much as restic reads of the same subset.
+//
+// Rustic 0.12 (rustic_core 0.14) samples a percentage or a size by
+// shuffling the packs and keeping one only while the share left is larger
+// than the pack: "100%" leaves out the last pack drawn, and a share
+// smaller than a pack reads nothing. Restic reads, of a percentage, that
+// share of the packs counted and at least one, and of a size, the same
+// share of the packs as of the repository's bytes. Its n/t reads the packs
+// whose ID's first byte is n-1 modulo t, which may be none.
+//
+// So "100%", n/1 and a size of the whole repository read every pack.
+// Another percentage or size p becomes a group n/m, m at most 100/p, that
+// holds at least restic's count of packs and also that share of the data
+// packs, at least one: a data pack is drawn at random, and m is lowered
+// from there until the pack's group holds enough. When none does, every
+// pack is read; so it is in a repository too small to be split, such as
+// one data pack and one tree pack. A group n/t is passed on as asked:
+// Rustic groups by the ID's first four bytes, so the t groups cover every
+// pack once as restic's do, and a group may be empty, which the log says.
+func planRusticRead(subset string, packs []rusticPack, randIntn func(int) int) (rusticReadPlan, error) {
+	plan := rusticReadPlan{m: 1}
+	var data []rusticPack
+	for _, p := range packs {
+		if p.data {
+			data = append(data, p)
+		}
+		plan.bytes += p.size
+	}
+	plan.packs, plan.data = len(packs), len(data)
+	plan.read, plan.readData, plan.readBytes = plan.packs, plan.data, plan.bytes
+	var pct float64
+	switch {
+	case verifySubsetGroupRe.MatchString(subset):
+		m := verifySubsetGroupRe.FindStringSubmatch(subset)
+		n, err1 := strconv.Atoi(m[1])
+		t, err2 := strconv.Atoi(m[2])
+		if err1 != nil || err2 != nil || n < 1 || n > t || t > math.MaxUint32 {
+			return plan, fmt.Errorf("invalid readDataSubset %q", subset)
+		}
+		if t == 1 {
+			return plan, nil
+		}
+		return plan.withGroup(packs, uint32(n%t), t), nil
+	case verifySubsetPctRe.MatchString(subset):
+		v, err := strconv.ParseFloat(strings.TrimSuffix(subset, "%"), 64)
+		if err != nil || v <= 0 || v > 100 {
+			return plan, fmt.Errorf("invalid readDataSubset %q", subset)
+		}
+		pct = v
+	case verifySubsetSizeRe.MatchString(subset):
+		size, err := parseSubsetSize(subset)
+		if err != nil {
+			return plan, err
+		}
+		if size >= plan.bytes {
+			return plan, nil
+		}
+		pct = float64(size) / float64(plan.bytes) * 100
+	default:
+		return plan, fmt.Errorf("invalid readDataSubset %q", subset)
+	}
+
+	// restic's count: the share of the packs, at least one.
+	share := func(n int) int { return max(int(float64(n)*pct/100), 1) }
+	needAll, needData := share(len(packs)), share(len(data))
+	m0 := int(min(math.Floor(100/pct), float64(len(packs)/needAll), float64(len(data)/needData)))
+	if m0 < 2 { // also "100%" and a repository without data
+		return plan, nil
+	}
+	drawn := data[randIntn(len(data))].bucket
+	for m := m0; m >= 2 && m > m0-rusticPickTries; m-- {
+		if g := plan.withGroup(packs, drawn%uint32(m), m); g.read >= needAll && g.readData >= needData {
+			return g, nil
+		}
+	}
+	return plan, nil
+}
+
+// withGroup is the plan to read the packs whose bucket is r modulo m.
+// Rustic takes them as n/m, n in 1..m.
+func (p rusticReadPlan) withGroup(packs []rusticPack, r uint32, m int) rusticReadPlan {
+	p.n, p.m = int(r), m
+	if r == 0 {
+		p.n = m
+	}
+	p.read, p.readData, p.readBytes = 0, 0, 0
+	for _, pk := range packs {
+		if pk.bucket%uint32(m) == r {
+			p.read++
+			p.readBytes += pk.size
+			if pk.data {
+				p.readData++
+			}
+		}
+	}
+	return p
+}
+
+// parseSubsetSize reads a size as restic does: k, m, g and t (either case)
+// are powers of 1024.
+func parseSubsetSize(s string) (int64, error) {
+	digits, mult := s, int64(1)
+	if i := strings.IndexAny(s, "kKmMgGtT"); i >= 0 && i == len(s)-1 {
+		mult = int64(1) << (10 * (1 + strings.IndexByte("kmgt", byte(unicode.ToLower(rune(s[i]))))))
+		digits = s[:i]
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n <= 0 || n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("invalid readDataSubset %q", s)
+	}
+	return n * mult, nil
 }
