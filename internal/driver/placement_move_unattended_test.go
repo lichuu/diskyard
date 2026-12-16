@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"diskyard/internal/domain"
 )
 
@@ -262,5 +264,29 @@ func TestPlacementUnattendedGrantKeepsTheWindow(t *testing.T) {
 	un.Placement.Saved = nil
 	if err := fresh.grantPlacementMove(un); err == nil {
 		t.Fatal("an unattended request without the saved rule was granted")
+	}
+}
+
+// Moving back to the fast tier stops at its recovery target, not at the
+// smaller reserve, also when the space went after the scan saw it.
+func TestMoveToPrimaryKeepsTheRecoveryTargetFree(t *testing.T) {
+	f := newMoveFixture(t)
+	f.rule.Direction = "to_primary"
+	f.rule.Primary.Directories, f.rule.Secondary.Directories = f.rule.Secondary.Directories, f.rule.Primary.Directories
+	var st unix.Statfs_t
+	if err := unix.Statfs(f.primary, &st); err != nil {
+		t.Fatal(err)
+	}
+	// More than the disk has free, so nothing may move.
+	f.rule.RecoveryTargetBytes = int64(st.Blocks) * st.Bsize
+	deps := f.deps(nil)
+	deps.probe = func(path string, _ int) (string, int64, error) { return "fs:" + path, 1 << 60, nil }
+	rep, err, _ := f.runWith(context.Background(), deps)
+	if err != nil || rep.MovedFiles != 0 || !strings.Contains(rep.Stopped, "no room") {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	f.rule.RecoveryTargetBytes = 2
+	if rep, err, _ = f.run(nil); err != nil || rep.MovedFiles != 3 {
+		t.Fatalf("with room: %+v %v", rep, err)
 	}
 }

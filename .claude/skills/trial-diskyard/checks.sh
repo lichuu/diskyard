@@ -1078,6 +1078,138 @@ else
   mount "$D3" /mnt/disk1
   check "healthy again once it is mounted" wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\")"'
 
+  # Folder moves onto disks SnapRAID covers: the original stays on the fast
+  # disk until a sync covers the new place, and then goes.
+  section "folder moves on SnapRAID disks"
+  umount /mnt/pool 2>/dev/null # a pool over the same disks rightly blocks every move
+  FAST=$D6; V=/srv/psview; F=/mnt/psfast/ps; S1=/mnt/disk1/ps
+  export V F S1 FAST
+  mkdir -p /mnt/psfast /mnt/t-nfs /mnt/t-smb; mkfs.ext4 -q -F "$FAST"; mount "$FAST" /mnt/psfast; mkdir -p "$F" "$S1"
+  chown alice "$F" "$S1"
+  PRULE="{\"clientPath\":\"$V\",\"primary\":{\"directories\":[\"$F\"],\"reserveBytes\":67108864},\"secondary\":{\"directories\":[\"$S1\"],\"reserveBytes\":67108864},\"direction\":\"to_secondary\"}"
+  export PRULE PID
+  prule() { api GET /api/v1/storage/folders | jq -r --arg id "$PID" ".rules[] | select(.id == \$id) | .$1"; }
+  act() { echo "{\"kind\":\"placement\",\"action\":\"$1\",\"placement\":{\"ruleId\":\"$PID\",\"revision\":$(prule revision)${2:-}}}"; }
+  pmove() { plan "$(act move ',"disconnectClients":true,"stopNfsv3Exports":true')"; }
+  kept() { find "$F/.diskyard-placement/recovery" -type f | wc -l; }
+  kept_is() { [ "$(kept)" = "$1" ] || { echo "$(kept) recovery copies, not $1"; return 1; }; }
+  sums_ok() { (cd "$V" && sha256sum -c --quiet /root/ps.sums); }
+  sync_plan='{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
+  export sync_plan
+  export -f prule act pmove kept kept_is sums_ok
+  PID=$(api POST /api/v1/storage/folders "$PRULE" | jq -r .id)
+  check "a rule from the fast disk to a SnapRAID disk goes live" plan "$(act activate)"
+  check "it is active" wait_for 20 bash -c 'test "$(prule state)" = active'
+  PSH='"smb":{"enabled":true,"browseable":true,"access":"private","users":{"alice":"rw"},"recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false},"nfs":{"enabled":true,"fsid":102,"clients":[{"host":"127.0.0.1","readOnly":false,"squash":"none","async":false}]}'
+  check "share it over SMB and NFS" api POST /api/v1/shares "{\"name\":\"ps\",\"path\":\"$V\",$PSH}"
+  for i in 1 2 3; do head -c 20M /dev/urandom > "$V/f$i.bin"; done
+  echo 'odd name' > "$V/a:b \\c.txt"; chown alice "$V"/*
+  (cd "$V" && sha256sum -- f1.bin f2.bin f3.bin > /root/ps.sums)
+  check "files move to the SnapRAID disk" pmove
+  check "they are there, and each original is kept on the fast disk" bash -c 'test -f "$S1/f3.bin" && test ! -e "$F/f3.bin" && kept_is 4'
+  umount /mnt/disk2
+  refuse "a sync is refused while a disk is missing" plan "$sync_plan"
+  check "the refused sync removed no copy" kept_is 4
+  mount "$D4" /mnt/disk2
+  wait_for 90 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\" and .state == \"online\")"' >/dev/null 2>&1
+  # A sync that is interrupted exits 0 and lists files it has no parity for.
+  head -c 300M /dev/urandom > /mnt/disk2/media/slow.bin
+  psize=$(stat -c %s /mnt/parity1/snapraid.parity)
+  snapraid sync >/root/outside-sync.log 2>&1 & outside=$!
+  if held=$(hold_sync "$psize"); then
+    kill -INT "$held"; kill -CONT "$held"; wait "$outside"
+    check "the outside sync was interrupted before it was done" bash -c 'snapraid status | grep -q "sync in progress"'
+    echo more > "$V/more.txt"
+    check "the next move goes ahead" pmove
+    check "and removes no copy on the word of an unfinished sync" kept_is 5
+  else
+    bad "the outside sync never held the array" "$(tail -5 /root/outside-sync.log)"; wait "$outside"
+  fi
+  check "a sync that ends well" plan "$sync_plan"
+  check "lets every copy go" kept_is 0
+  check "every file reads the same" sums_ok
+  rm "$S1/f2.bin"
+  check "a moved file comes back from parity" bash -c 'snapraid fix -f /ps/f2.bin >/dev/null 2>&1; sums_ok'
+  chown alice "$V/f2.bin" # SnapRAID gives what it restores to root
+  echo later > "$V/later.txt"; pmove >/dev/null
+  snapraid sync >/dev/null 2>&1
+  echo again > "$V/again.txt"
+  check "after a sync outside Diskyard the next move removes what it covers" bash -c 'pmove >/dev/null && kept_is 1'
+  echo edited > "$V/again.txt"; echo next > "$V/next.txt"
+  check "a file edited before the sync does not hold up the next move" bash -c 'pmove >/dev/null && test -f "$S1/next.txt"'
+  check "sync" plan "$sync_plan"
+  check "the edited file is as edited, its earlier copy still kept" bash -c 'grep -qx edited "$V/again.txt" && kept_is 1'
+
+  # Both disks under their reserve: a new file fails for every client with an
+  # out-of-space error, and what is there stays as it is.
+  fill() { local free; free=$(df --output=avail -m "$1" | tail -1); fallocate -l "$((free - 40))M" "$1/filler"; }
+  export -f fill
+  mount -t nfs4 127.0.0.1:"$V" /mnt/t-nfs; mount -t cifs -o "username=alice,password=$PW,vers=3.1.1" //127.0.0.1/ps /mnt/t-smb
+  fill /mnt/psfast; fill /mnt/disk1
+  nospace() { local out; out=$( { head -c 4096 /dev/urandom > "$1"; } 2>&1) && { echo "the write worked"; return 1; }; echo "$out" | grep -q 'No space left' || { echo "$out"; return 1; }; }
+  export -f nospace
+  check "with both disks under their reserve a local write is out of space" nospace "$V/no1"
+  check "an NFS write is out of space" nospace /mnt/t-nfs/no2
+  check "an SMB write is out of space" nospace /mnt/t-smb/no3
+  check "the files that were there are untouched, for every client" bash -c 'sums_ok && cd /mnt/t-nfs && sha256sum -c --quiet /root/ps.sums && cd /mnt/t-smb && sha256sum -c --quiet /root/ps.sums'
+  rm -f /mnt/psfast/filler /mnt/disk1/filler
+  check "with room again a write works" bash -c 'echo yes > "$V/yes.txt"'
+  umount /mnt/t-nfs /mnt/t-smb
+
+  # A disk that drops out in the middle of a move, then comes back.
+  lose() { echo 1 > "/sys/block/$(basename "$1")/device/delete"; }
+  back() { local h; for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > "$h"; done; udevadm settle; }
+  lost_during_move() { # SERIAL-NUMBER MOUNT NAME
+    local disk id big="$V/big-$3.bin" i st
+    head -c 350M /dev/urandom > "$big"; (cd "$V" && sha256sum "big-$3.bin" >> /root/ps.sums); sync
+    disk=$(findmnt -no SOURCE "$2")
+    id=$(start_plan "$(act move ',"disconnectClients":true,"stopNfsv3Exports":true')") || { echo "$id"; return 1; }
+    for i in $(seq 3000); do
+      [ "$(du -sm "$S1/.diskyard-placement/staging" 2>/dev/null | cut -f1)" -gt 20 ] 2>/dev/null && break; sleep .01
+    done
+    [ "$(op "$id" -r .status)" = running ] || { op "$id" -r '"it ended before the disk was taken: \(.status) \(.result)"'; return 1; }
+    lose "$disk"
+    for i in $(seq 180); do st=$(op "$id" -r .status); [ "$st" = running ] || break; sleep 1; done
+    op "$id" -r '"\(.status): \(.result)"' > "/root/ps-$3.result"
+    umount -l "$2"; back
+    for i in $(seq 30); do disk=$(dev "$1"); [ -n "$disk" ] && break; sleep 1; done
+    mount "$disk" "$2" || { e2fsck -fy "$disk" >/dev/null 2>&1; mount "$disk" "$2"; } || return 1
+    cat "/root/ps-$3.result"; [ "$st" = failed ]
+  }
+  check "a move whose destination disk drops out fails" lost_during_move "${D3N:-3}" /mnt/disk1 dest
+  check "once the disk is back every file reads the same" wait_for 20 sums_ok
+  check "and the move can be finished" bash -c 'pmove; sums_ok && test -f "$S1/big-dest.bin"'
+  check "a move whose source disk drops out fails" lost_during_move "${D6N:-6}" /mnt/psfast src
+  check "once the disk is back every file reads the same" wait_for 20 sums_ok
+  check "and the move can be finished" bash -c 'pmove; sums_ok && test -f "$S1/big-src.bin"'
+  check "sync" plan "$sync_plan"
+  check "only the edited file's earlier copy is left" kept_is 1
+
+  check "remove the share" del_share ps
+  check "drain the rule" plan "$(act drain ',"keepTier":"secondary"')"
+  # Back to the fast disk: off the protected array is refused in the plan;
+  # without an array the files move, and the recovery target stays free.
+  umount "$V" 2>/dev/null; sed -i "\# $V #d" /etc/fstab; systemctl daemon-reload
+  rm -rf "$F"; mkdir -p "$F"; chown alice "$F"
+  PID=$(api POST /api/v1/storage/folders "$(jq -c '. + {clientPath: "/srv/psback", direction: "to_primary", recoveryTargetBytes: 134217728} | .primary.directories = ["/mnt/psfast/back"] | .secondary.directories = ["/mnt/disk1/back"]' <<<"$PRULE")" | jq -r .id)
+  mkdir -p /mnt/psfast/back /mnt/disk1/back; head -c 30M /dev/urandom > /mnt/disk1/back/one.bin; head -c 30M /dev/urandom > /mnt/disk1/back/two.bin
+  check "a rule back to the fast disk goes live" plan "$(act activate)"
+  wait_for 20 bash -c 'test "$(prule state)" = active'
+  refuse "moving off the protected disk is refused" api POST /api/v1/storage/plan "$(act move ',"disconnectClients":true')"
+  check "the refusal says what would be lost" bash -c 'api POST /api/v1/storage/plan "$(act move ",\"disconnectClients\":true")" 2>&1 | grep -q "would lose their parity protection"'
+  mv /etc/snapraid.conf /root/snapraid.conf.away
+  free=$(df --output=avail -m /mnt/psfast | tail -1); fallocate -l "$((free - 160))M" /mnt/psfast/filler
+  refuse "files that would not leave the recovery target free do not move" pmove
+  check "none of them did" bash -c 'test -f /mnt/disk1/back/one.bin && test ! -e /mnt/psfast/back/one.bin'
+  rm /mnt/psfast/filler; s1=$(sha256sum < /mnt/disk1/back/one.bin)
+  check "with room they move to the fast disk" pmove
+  check "and read the same there" bash -c 'test ! -e /mnt/disk1/back/one.bin && test "$(sha256sum < /mnt/psfast/back/one.bin)" = "$0"' "$s1"
+  mv /root/snapraid.conf.away /etc/snapraid.conf
+  umount /srv/psback; sed -i "\# /srv/psback #d" /etc/fstab; systemctl daemon-reload; rm -rf /mnt/disk1/back
+  systemctl stop "$(systemd-escape -p --suffix=mount "$V")" 2>/dev/null; umount "$V" 2>/dev/null; sed -i "\# $V #d" /etc/fstab; systemctl daemon-reload
+  umount /mnt/psfast; wipefs -qa "$(dev "${D6N:-6}")"; rm -rf "$S1" /mnt/disk2/media/slow.bin /root/ps* /mnt/psfast
+  check "sync without the rule's files" snapraid --force-empty sync
+
   # A share whose disk is not mounted is an empty folder on the root
   # filesystem. Backing it up would let retention age out the real backups,
   # and syncing it would delete the mirror. Every job on it must fail and

@@ -544,6 +544,11 @@ func runPlacementMove(ctx context.Context, job placementMoveJob, deps placementM
 			return rep, err
 		}
 		s.fsid = job.Filesystems[b.Dir]
+		if to == "primary" && b.Tier == to {
+			// Files come back to the fast tier only down to its recovery
+			// target, as the preview says, so new writes still find room.
+			s.reserve = max(s.reserve, job.Rule.RecoveryTargetBytes)
+		}
 		m.sides = append(m.sides, s)
 	}
 
