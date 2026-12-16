@@ -197,7 +197,13 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 		if next.Spec, err = saveReportToken(ctx, e.store, id, cur.Spec, spec, ch.ReportToken); err != nil {
 			return err
 		}
-		if err := e.store.UpsertJob(ctx, next); err != nil {
+		upsert := e.store.UpsertJob
+		if !runChangesContent(ch, cur.Spec, next.Spec) {
+			upsert = func(ctx context.Context, j domain.Job) error {
+				return e.store.UpsertJobSameContent(ctx, j, cur.UpdatedAt)
+			}
+		}
+		if err := upsert(ctx, next); err != nil {
 			return &InvalidJobError{Msg: err.Error()}
 		}
 		if ch.ClearSecret {
@@ -217,6 +223,31 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 		return domain.Job{}, fmt.Errorf("change saved but schedules could not be refreshed: %w", err)
 	}
 	return e.store.GetJob(ctx, id)
+}
+
+// contentNeutralSpecKeys are spec fields that say how long backups are kept
+// or whom a run reports to, not what a run reads or where it writes.
+var contentNeutralSpecKeys = []string{"keepDaily", "keepWeekly", "keepMonthly", "keepCount", "keepOnCopy", "pruneEvery", "report"}
+
+// runChangesContent reports whether a change touches what the job works on
+// or where: anything but its name, schedule, pause state, retention and
+// report. A run from before such a change says nothing about the job as it
+// is now. When unsure it says yes.
+func runChangesContent(ch JobChange, cur, next json.RawMessage) bool {
+	if ch.Secret != "" || ch.ClearSecret || len(ch.RepoCredentials) > 0 || len(ch.ClearRepoCredentials) > 0 {
+		return true
+	}
+	var a, b map[string]any
+	if json.Unmarshal(cur, &a) != nil || json.Unmarshal(next, &b) != nil || a == nil || b == nil {
+		return true
+	}
+	for _, k := range contentNeutralSpecKeys {
+		delete(a, k)
+		delete(b, k)
+	}
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA != nil || errB != nil || !bytes.Equal(ja, jb)
 }
 
 // keepSecretName carries the stored secretName into an edited spec that
@@ -244,8 +275,9 @@ func (e *Engine) SetEnabled(ctx context.Context, id string, enabled bool) (domai
 		return domain.Job{}, err
 	}
 	if j.Enabled != enabled {
+		base := j.UpdatedAt
 		j.Enabled = enabled
-		if err := e.store.UpsertJob(ctx, j); err != nil {
+		if err := e.store.UpsertJobSameContent(ctx, j, base); err != nil {
 			return domain.Job{}, &InvalidJobError{Msg: err.Error()}
 		}
 		if err := e.Reload(context.WithoutCancel(ctx)); err != nil {

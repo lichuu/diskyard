@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"diskyard/internal/domain"
 	"diskyard/internal/driver"
@@ -133,5 +134,55 @@ func TestUpgradePreV3DatabaseBackfillsShareIDsAndSequence(t *testing.T) {
 	updated, _, err := st2.SaveShare(ctx, host, upgraded, false)
 	if err != nil || updated.Revision <= 7 {
 		t.Fatalf("expected revision > 7 after upgrade, got %+v err=%v", updated, err)
+	}
+}
+
+func TestJobContentSinceSurvivesOnlySameContentSaves(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "diskyard.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	j := domain.Job{ID: "j1", Name: "One", Kind: "backup.restic", Enabled: true, Spec: json.RawMessage(`{"repo":"/r","paths":["/a"]}`)}
+	if err := st.UpsertJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	created, _ := st.GetJob(ctx, "j1")
+	since := created.UpdatedAt
+
+	time.Sleep(time.Millisecond)
+	created.Enabled = false
+	if err := st.UpsertJobSameContent(ctx, created, created.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	paused, _ := st.GetJob(ctx, "j1")
+	if paused.UpdatedAt == since || st.JobContentSince(ctx, paused) != since {
+		t.Fatalf("pause: updated %s, content since %s, want %s", paused.UpdatedAt, st.JobContentSince(ctx, paused), since)
+	}
+
+	// A save based on an older version of the job keeps nothing.
+	time.Sleep(time.Millisecond)
+	if err := st.UpsertJobSameContent(ctx, paused, created.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := st.GetJob(ctx, "j1")
+	if st.JobContentSince(ctx, cur) != cur.UpdatedAt {
+		t.Fatalf("stale base: content since %s, want %s", st.JobContentSince(ctx, cur), cur.UpdatedAt)
+	}
+
+	// Any ordinary save is a change of content.
+	time.Sleep(time.Millisecond)
+	if err := st.UpsertJobSameContent(ctx, cur, cur.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	if err := st.UpsertJob(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ = st.GetJob(ctx, "j1")
+	if st.JobContentSince(ctx, cur) != cur.UpdatedAt {
+		t.Fatalf("ordinary save: content since %s, want %s", st.JobContentSince(ctx, cur), cur.UpdatedAt)
 	}
 }

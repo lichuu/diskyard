@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -630,7 +631,10 @@ func (s *Store) UpsertJob(ctx context.Context, j domain.Job) error {
 	if err := s.CheckDeclarative(ctx, DeclJob, j.ID); err != nil {
 		return err
 	}
-	now := nowUTC()
+	return upsertJob(ctx, s.db, j, nowUTC())
+}
+
+func upsertJob(ctx context.Context, exec sqlExecer, j domain.Job, now string) error {
 	if j.CreatedAt == "" {
 		j.CreatedAt = now
 	}
@@ -644,7 +648,7 @@ func (s *Store) UpsertJob(ctx context.Context, j domain.Job) error {
 	}
 	// Check the reference in the same statement as the insert so a concurrent
 	// share deletion cannot leave an enabled backup with no source.
-	res, err := s.db.ExecContext(ctx,
+	res, err := exec.ExecContext(ctx,
 		`INSERT INTO jobs(id, name, kind, schedule, enabled, spec_json, created_at, updated_at)
 		 SELECT ?, ?, ?, ?, ?, ?, ?, ?
 		 WHERE ?3 != 'backup.restic' OR json_extract(?6, '$.shareId') IS NULL
@@ -674,7 +678,78 @@ func (s *Store) DeleteJob(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(id))
 	return nil
+}
+
+func jobContentFlag(id string) string { return "job_content:" + id }
+
+// UpsertJobSameContent saves j like UpsertJob, for a change the caller has
+// checked leaves what the job does and where alone (its name, schedule,
+// pause state, retention or report). The job's updated_at still moves, for
+// the scheduler, but JobContentSince keeps the time of its last real change,
+// so runs from before a pause or a rename still count. baseUpdatedAt is the
+// UpdatedAt the caller's change was based on: if the job changed since, the
+// change is saved as an ordinary one.
+func (s *Store) UpsertJobSameContent(ctx context.Context, j domain.Job, baseUpdatedAt string) error {
+	if err := s.CheckDeclarative(ctx, DeclJob, j.ID); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var updated string
+	err = tx.QueryRowContext(ctx, `SELECT updated_at FROM jobs WHERE id = ?`, j.ID).Scan(&updated)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	since := ""
+	if err == nil && updated == baseUpdatedAt {
+		since, err = jobContentSince(ctx, tx, j.ID, updated)
+		if err != nil {
+			return err
+		}
+	}
+	now := nowUTC()
+	if err := upsertJob(ctx, tx, j, now); err != nil {
+		return err
+	}
+	if since == "" {
+		_, err = tx.ExecContext(ctx, `DELETE FROM config WHERE key = ?`, metaKeyPrefix+jobContentFlag(j.ID))
+	} else {
+		err = setMetaFlag(ctx, tx, jobContentFlag(j.ID), now+" "+since)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// JobContentSince is when what job j does, and where, last changed: its
+// UpdatedAt, unless the change that set UpdatedAt was saved by
+// UpsertJobSameContent. Any other write of the job moves UpdatedAt past the
+// recorded one, so the answer falls back to UpdatedAt: it errs towards
+// treating earlier runs as out of date.
+func (s *Store) JobContentSince(ctx context.Context, j domain.Job) string {
+	since, err := jobContentSince(ctx, s.db, j.ID, j.UpdatedAt)
+	if err != nil {
+		return j.UpdatedAt
+	}
+	return since
+}
+
+func jobContentSince(ctx context.Context, q sqlQueryRower, id, updatedAt string) (string, error) {
+	v, err := getMetaFlag(ctx, q, jobContentFlag(id))
+	if err != nil {
+		return "", err
+	}
+	at, since, ok := strings.Cut(v, " ")
+	if !ok || at != updatedAt || since == "" {
+		return updatedAt, nil
+	}
+	return since, nil
 }
 
 func (s *Store) InsertJobRun(ctx context.Context, r domain.JobRun) error {

@@ -269,6 +269,9 @@ type parsedBackupJob struct {
 	repo    string
 	shareID string
 	paths   []string
+	// settings: a backup.restic job that also backs up Diskyard's own
+	// database and key.
+	settings bool
 }
 
 // runEvidence is what one job's history says about the protection it gives
@@ -341,7 +344,8 @@ func freshUntil(schedule string, ranAt time.Time, fallback time.Duration) time.T
 }
 
 // jobEvidence judges a job from its recent runs. A run that started before
-// notBefore, or before the job was last changed, says nothing about the job
+// notBefore, or before what the job works on or where last changed
+// (Store.JobContentSince), says nothing about the job
 // as it is configured now and makes the evidence stale.
 func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore time.Time, fallback time.Duration) (runEvidence, error) {
 	ev := runEvidence{status: "never"}
@@ -384,7 +388,7 @@ func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore t
 		ev.succeed = false
 		return ev, nil
 	}
-	updated, okUpdated := parseRunTime(j.UpdatedAt)
+	updated, okUpdated := parseRunTime(s.Store.JobContentSince(ctx, j))
 	if !okUpdated || started.Before(updated) {
 		ev.status = "stale"
 		return ev, nil
@@ -417,10 +421,11 @@ func (s *Server) jobEvidence(ctx context.Context, j domain.Job, now, notBefore t
 func parseBackupJobs(jobsList []domain.Job) (restic, watch, verify []parsedBackupJob) {
 	for _, j := range jobsList {
 		var spec struct {
-			Tool    string   `json:"tool"`
-			Repo    string   `json:"repo"`
-			ShareID string   `json:"shareId"`
-			Paths   []string `json:"paths"`
+			Tool     string   `json:"tool"`
+			Repo     string   `json:"repo"`
+			ShareID  string   `json:"shareId"`
+			Paths    []string `json:"paths"`
+			Settings bool     `json:"settings"`
 		}
 		if json.Unmarshal(j.Spec, &spec) != nil {
 			continue
@@ -428,7 +433,7 @@ func parseBackupJobs(jobsList []domain.Job) (restic, watch, verify []parsedBacku
 		pj := parsedBackupJob{job: j, tool: spec.Tool, repo: normalizeRepo(spec.Repo)}
 		switch j.Kind {
 		case "backup.restic":
-			pj.shareID, pj.paths = spec.ShareID, spec.Paths
+			pj.shareID, pj.paths, pj.settings = spec.ShareID, spec.Paths, spec.Settings
 			restic = append(restic, pj)
 		case "backup.watch":
 			pj.paths = spec.Paths
@@ -450,11 +455,16 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 		return RecoveryReadiness{}, err
 	}
 	stor, storErr := s.Host.InspectStorage(ctx)
-	hasConfigBackup := s.Store.HasConfigBackup(ctx)
 
 	poolSummary, poolsDegraded, poolsFaulted := summarizePoolHealth(stor, storErr)
 	resticJobs, watchJobs, verifyJobs := parseBackupJobs(jobsList)
 	now := recoveryNow()
+	hasConfigBackup := s.Store.HasConfigBackup(ctx)
+	if !hasConfigBackup {
+		if hasConfigBackup, err = s.settingsBackupCurrent(ctx, resticJobs, now); err != nil {
+			return RecoveryReadiness{}, err
+		}
+	}
 
 	shareStatuses := make([]ShareRecoveryReadiness, 0, len(shares))
 	anyShareAtRisk := false
@@ -515,6 +525,25 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 	}, nil
 }
 
+// settingsBackupCurrent reports whether a backup job that also backs up
+// Diskyard's database and key ("settings") has a current, successful newest
+// run: a paused, failed or overdue one does not count.
+func (s *Server) settingsBackupCurrent(ctx context.Context, resticJobs []parsedBackupJob, now time.Time) (bool, error) {
+	for _, rj := range resticJobs {
+		if !rj.settings {
+			continue
+		}
+		ev, err := s.jobEvidence(ctx, rj.job, now, time.Time{}, unscheduledBackupMaxAge)
+		if err != nil {
+			return false, err
+		}
+		if ev.status == "ok" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // firstBackupFinish is when the first successful run of a backup job, as it
 // is configured now, finished: a check of the repository from then on has
 // seen this job's data, and stays good for its own schedule however often
@@ -522,7 +551,7 @@ func (s *Server) computeRecoveryReadiness(ctx context.Context) (RecoveryReadines
 // runs were dropped from the history the answer is the job's last change.
 func (s *Server) firstBackupFinish(ctx context.Context, j domain.Job, latest time.Time) time.Time {
 	runs, err := s.Store.ListJobRuns(ctx, j.ID, jobs.RunsKeptPerJob)
-	updated, ok := parseRunTime(j.UpdatedAt)
+	updated, ok := parseRunTime(s.Store.JobContentSince(ctx, j))
 	if err != nil || !ok {
 		return latest
 	}
@@ -670,7 +699,7 @@ func (s *Server) shareBackupReadiness(ctx context.Context, sh domain.Share, rest
 				hasBackupFinish = true
 			}
 		}
-		if updated, ok := parseRunTime(cb.job.UpdatedAt); ok && updated.After(verifyNotBefore) {
+		if updated, ok := parseRunTime(s.Store.JobContentSince(ctx, cb.job)); ok && updated.After(verifyNotBefore) {
 			verifyNotBefore = updated
 		}
 		if cb.shareID != "" {

@@ -708,7 +708,7 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 		return web.ShareRecoveryReadiness{}
 	}
 
-	// 1. Backup edit via HTTP immediately stales both backup and verification evidence.
+	// 1. A backup edit of what is backed up, via HTTP, immediately stales both backup and verification evidence.
 	docs := createShare("documents")
 	upsert("j-b-docs", "backup.restic", "0 2 * * *", true, `{"repo":"s3:bkt/docs","shareId":"`+docs.ID+`"}`)
 	upsert("j-v-docs", "backup.verify", "0 4 * * 0", true, `{"repo":"s3:bkt/docs"}`)
@@ -726,7 +726,7 @@ func TestRecoveryReadinessRejectsFalsePositiveClaims(t *testing.T) {
 		"name":     "j-b-docs",
 		"schedule": "0 2 * * *",
 		"enabled":  true,
-		"spec":     map[string]any{"repo": "s3:bkt/docs", "shareId": docs.ID, "keepDaily": 14},
+		"spec":     map[string]any{"repo": "s3:bkt/docs", "shareId": docs.ID, "exclude": []string{"*.tmp"}},
 	}, adminCookie, "")
 	if editRec.Code != http.StatusOK {
 		t.Fatalf("PUT edit backup job: %d %s", editRec.Code, editRec.Body.String())
