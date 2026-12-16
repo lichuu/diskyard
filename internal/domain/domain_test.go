@@ -659,3 +659,18 @@ func TestOwnsSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// The command it names must run as the service user, whose database it is.
+func TestOIDCWithoutAnyAdminNamesThePasswdCommand(t *testing.T) {
+	cfg := &domain.OIDCConfig{
+		Enabled:      true,
+		Issuer:       "https://id.example.com",
+		ClientID:     "diskyard",
+		RedirectURL:  "https://nas.example.com/api/v1/oidc/callback",
+		ViewerGroups: []string{"family"},
+	}
+	err := cfg.Validate(false)
+	if err == nil || !strings.Contains(err.Error(), "sudo -u _diskyard diskyard passwd") {
+		t.Fatalf("Validate(false) = %v, want it to name sudo -u _diskyard diskyard passwd", err)
+	}
+}
