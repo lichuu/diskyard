@@ -19,7 +19,7 @@ An active rule offers:
 
 | Action | Does |
 | --- | --- |
-| **Move files** | Moves the finished files to the other tier now. The folder is closed while files move: the clients of the shares at or under it are disconnected, and open files get 2 minutes to finish. A share's NFS export is withdrawn too only when you tick **Also stop its NFS export meanwhile**: the server cannot see an NFSv3 client's unsent writes. Nothing is removed until its copy is checked. |
+| **Move files** | Moves the finished files to the other tier now. The folder is closed while files move: the clients of the shares at or under it are disconnected, and open files get 2 minutes to finish. An NFS client that has closed its files is asked first to let go of the hold it may keep on them, so it does not keep the folder busy. A share's NFS export is withdrawn too only when you tick **Also stop its NFS export meanwhile**: the server cannot see an NFSv3 client's unsent writes. Nothing is removed until its copy is checked. |
 | **Pause** | Stops automatic moves; the folder is served as before. **Resume** starts them again. |
 | **Drain** | Sends every new file to the tier you keep. Nothing moves; files already on the other side stay there. |
 | **Detach** | Removes the mergerfs mount: the folder is served straight from the one tier that holds its files. |

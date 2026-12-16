@@ -31,6 +31,12 @@
 # the default deferred close, smbd keeps a closed file's leased handle open
 # and the gate (correctly) refuses the window.
 #
+# The gate and pool tests also have an NFS client read, or write, and close a
+# file just before the window, through the rule's export and through the
+# pool's, and log the NFSv4 states: the window recalls the delegation the
+# client may keep and opens at the first attempt. Those subtests were added
+# on 2026-12-16 and have not run yet.
+#
 # Last run (2026-12-14, kernel 6.12.118, mergerfs 2.40.2, Samba 4.22.11,
 # nfs-utils 2.8.3): all five gate subtests and all three scheduled-move
 # subtests pass; TestRealPlacementGatePool had not run yet. After a closing
@@ -99,8 +105,8 @@ touch /etc/samba/dygate.conf
 systemctl start smbd nfs-server
 echo "kernel $(uname -r); $(dpkg-query -W -f='mergerfs ${Version}, ' mergerfs)$(dpkg-query -W -f='samba ${Version}, ' samba)$(dpkg-query -W -f='nfs-kernel-server ${Version}' nfs-kernel-server); nfsd versions: $(cat /proc/fs/nfsd/versions)"
 
-# The pool test runs on its own, last: an NFS client may keep a write
-# delegation on a file it closed, which rightly keeps a later window shut.
+# The pool test runs on its own, last, so that NFS state the gate tests leave
+# behind does not decide its outcome.
 export DYGATE_PRIMARY=/mnt/dygate1/imports DYGATE_SECONDARY=/mnt/dygate2/imports DYGATE_STATE=$STATE
 if [ -n "${DYGATE_TESTS:-}" ]; then
 	"$BIN" -test.run "$DYGATE_TESTS" -test.v -test.timeout 25m

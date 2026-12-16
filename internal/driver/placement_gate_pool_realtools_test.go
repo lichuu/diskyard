@@ -178,6 +178,23 @@ func TestRealPlacementGatePool(t *testing.T) {
 		}
 	})
 
+	// A delegation taken through the pool's export keeps the file open in
+	// the pool; the window recalls it through the pool before covering.
+	for _, how := range []string{"read", "wrote"} {
+		t.Run("an NFS client of the pool "+how+" a file and closed it: the window opens at the first attempt", func(t *testing.T) {
+			name := "pool-deleg-" + how + ".txt"
+			gtCloseOverNFS(t, how, filepath.Join(gtPool, rel, name), filepath.Join(gtPoolNFS, rel, name))
+			held := gtWindowAtOnce(t, e.gate, e.target, e.approval(true))
+			if err := held.release(); err != nil {
+				t.Fatal(err)
+			}
+			asBefore(t)
+			if b, err := os.ReadFile(filepath.Join(gtPool, rel, name)); err != nil || string(b) != how+"\n" {
+				t.Errorf("%s reads %q (%v) after the window", name, b, err)
+			}
+		})
+	}
+
 	t.Run("held: the folder is empty and read-only through the pool, the rest of it is not", func(t *testing.T) {
 		// NFS state on another file of the pool does not keep the window shut.
 		other := startGateHolder(t, "NFS other", filepath.Join(gtPoolNFS, "other", "held.bin"))

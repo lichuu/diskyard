@@ -20,11 +20,13 @@ package driver
 //     the gate could not remove anyway (a bind of a branch, a loop device, a
 //     share or export that is not the rule's). Those refuse here, before
 //     anything changes.
-//  3. Close the view. Its branch list is swapped, through the mergerfs
-//     control file, for one empty read-only directory of the agent's. From
-//     that moment no new open, create, rename or delete reaches the files
-//     from any path: the client path, any bind of the view, the container
-//     mounts of it, Samba and nfsd all go through the same mergerfs process.
+//  3. Recall NFSv4 delegations on the folder's files (see "Delegations"
+//     below), which changes nothing; then close the view. Its branch list
+//     is swapped, through the mergerfs control file, for one empty
+//     read-only directory of the agent's. From that moment no new open,
+//     create, rename or delete reaches the files from any path: the client
+//     path, any bind of the view, the container mounts of it, Samba and
+//     nfsd all go through the same mergerfs process.
 //     Handles already open keep working (mergerfs holds their branch files),
 //     which is what lets them finish and be seen to finish.
 //  4. Drain, bounded: CheckExclusiveAccess on the branches until every
@@ -95,11 +97,28 @@ package driver
 // cannot tell such a handle from one an application still writes through,
 // so the gate does not disconnect it: it refuses, naming the file.
 //
-// Lingering NFSv4 state. If a client's state stays after the drain (for
-// example a client that closed while an earlier withdrawal stranded it),
-// the window refuses. The only way to drop such state is to restart nfsd or
-// expire the client, both of which cut every export of every client, not
-// just this folder's; the gate does neither, and has no approval for it.
+// Delegations. An NFSv4 client that closed a file may keep a delegation on
+// it for minutes, and nfsd keeps the file open in the mount it exports
+// meanwhile: the view, or a pool over the disks. mergerfs then keeps the
+// branch file open, and the drain would wait out its limit for a file no
+// application uses. So, once the checks have passed and before the view is
+// closed or anything covered (after that no path leads to the file), the
+// gate asks for them back (placement_gate_recall.go): each file a mergerfs
+// process of the view or a kept pool holds open under the rule's directories
+// whose inode in that mount nfsd names in a delegation is opened for writing
+// without blocking, through that mount. The open conflicts with nfsd's lease
+// and fails at once without reaching mergerfs, and nfsd recalls the
+// delegation. A client that no longer uses the file gives it back; one where
+// an application still has it open keeps an ordinary open state, and the
+// drain refuses as before. The gate waits a few seconds for them, looks once
+// more for a delegation taken meanwhile, and goes on; the drain decides.
+//
+// Lingering NFSv4 state. If a client's state stays after the drain (a
+// client that does not answer the recall, or one that closed while an
+// earlier withdrawal stranded its state), the window refuses. The only way
+// to drop such state is to restart nfsd or expire the client, both of which
+// cut every export of every client, not just this folder's; the gate does
+// neither, and has no approval for it.
 //
 // After a crash. The record is written before the view is closed. At start
 // (UseStateDir), and before any later share change, a record left by a
@@ -222,6 +241,11 @@ type placementGateHost interface {
 	// put it on, and does nothing when there is none.
 	cover(coverDir string, dirs []string, pools []placementPool) error
 	uncover(coverDir string) error
+	// nfsDelegations lists the files NFSv4 clients hold delegations on;
+	// recallDelegation asks for the one on rel under root back, when that
+	// file is in delegs (placement_gate_recall.go).
+	nfsDelegations() (map[fileKey]bool, error)
+	recallDelegation(root, rel string, delegs map[fileKey]bool) (fileKey, bool, error)
 }
 
 const (
@@ -245,7 +269,9 @@ type placementGate struct {
 	access   accessChecker
 	drain    time.Duration
 	poll     time.Duration
-	now      func() time.Time
+	// recallWait bounds the wait for NFSv4 delegations to come back.
+	recallWait time.Duration
+	now        func() time.Time
 }
 
 // placementGateRecord is what a window changed, written before the change.
@@ -417,7 +443,7 @@ func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a Pl
 		return nil, r
 	}
 	placementGateMu.Lock()
-	rec, err := g.prepare(ctx, t, a)
+	rec, seen, err := g.prepare(ctx, t, a)
 	if err == nil {
 		err = g.writeRecord(rec)
 		if err == nil {
@@ -434,7 +460,7 @@ func (g *placementGate) acquire(ctx context.Context, t PlacementGateTarget, a Pl
 	}
 	g.audit("approved", rec, nil)
 
-	held, err := g.close(ctx, &rec)
+	held, err := g.close(ctx, &rec, seen)
 	if err == nil {
 		g.audit("held", rec, nil)
 		return held, nil
@@ -461,8 +487,43 @@ func (g *placementGate) refuse(clientPath, reason string, items []AccessItem) *P
 }
 
 // prepare checks everything that can be checked without changing anything
-// and returns the record of what the window will change.
-func (g *placementGate) prepare(ctx context.Context, t PlacementGateTarget, a PlacementGateApproval) (placementGateRecord, error) {
+// and returns the record of what the window will change, with what its
+// access check saw.
+func (g *placementGate) prepare(ctx context.Context, t PlacementGateTarget, a PlacementGateApproval) (placementGateRecord, *AccessReport, error) {
+	rec, err := g.prepareRecord(ctx, t, a)
+	if err != nil {
+		return rec, nil, err
+	}
+	report, err := g.check(ctx, rec)
+	if err != nil {
+		return rec, nil, g.refuse(rec.ClientPath, "cannot check who can reach the branches: "+err.Error(), nil)
+	}
+	if items, why := gateBlockers(report, rec.ClientPath, rec.FSName, gateAffected(t.Shares, rec.ClientPath)); len(items) > 0 || why != "" {
+		if why == "" {
+			why = "something reaches the branches that the window cannot take away"
+		}
+		return rec, nil, g.refuse(rec.ClientPath, why, items)
+	}
+	if err := ctx.Err(); err != nil {
+		return rec, nil, g.refuse(rec.ClientPath, err.Error(), nil)
+	}
+	return rec, report, nil
+}
+
+// gateAffected are the shares at or under the client path, by lower-case
+// name.
+func gateAffected(shares []domain.Share, cp string) map[string]domain.Share {
+	affected := map[string]domain.Share{}
+	for _, sh := range shares {
+		if (sh.SMB.Enabled || sh.NFS.Enabled) && gateUnder(filepath.Clean(sh.Path), cp) {
+			affected[strings.ToLower(sh.Name)] = sh
+		}
+	}
+	return affected
+}
+
+// prepareRecord is prepare up to the access check.
+func (g *placementGate) prepareRecord(ctx context.Context, t PlacementGateTarget, a PlacementGateApproval) (placementGateRecord, error) {
 	rule := t.Rule
 	cp, err := placementPath(rule.Rule.ClientPath, "client path")
 	rec := placementGateRecord{RuleID: rule.ID, ClientPath: cp, Approval: a, Phase: "closing", Config: t.Config, Shares: t.Shares}
@@ -494,12 +555,9 @@ func (g *placementGate) prepare(ctx context.Context, t PlacementGateTarget, a Pl
 	}
 
 	// The approval.
-	affected := map[string]domain.Share{}
-	for _, sh := range t.Shares {
-		if (sh.SMB.Enabled || sh.NFS.Enabled) && gateUnder(filepath.Clean(sh.Path), cp) {
-			affected[strings.ToLower(sh.Name)] = sh
-			rec.Withdrawn = append(rec.Withdrawn, sh.Name)
-		}
+	affected := gateAffected(t.Shares, cp)
+	for _, sh := range affected {
+		rec.Withdrawn = append(rec.Withdrawn, sh.Name)
 	}
 	sort.Strings(rec.Withdrawn)
 	switch {
@@ -600,21 +658,6 @@ func (g *placementGate) prepare(ctx context.Context, t PlacementGateTarget, a Pl
 			return rec, err
 		}
 	}
-
-	// Who is in the way that the window could not remove.
-	report, err := g.check(ctx, rec)
-	if err != nil {
-		return rec, no("cannot check who can reach the branches: %v", err)
-	}
-	if items, why := gateBlockers(report, cp, rec.FSName, affected); len(items) > 0 || why != "" {
-		if why == "" {
-			why = "something reaches the branches that the window cannot take away"
-		}
-		return rec, g.refuse(cp, why, items)
-	}
-	if err := ctx.Err(); err != nil {
-		return rec, no("%v", err)
-	}
 	return rec, nil
 }
 
@@ -701,8 +744,14 @@ func gateBlockers(r *AccessReport, clientPath, fsname string, affected map[strin
 	return out, why
 }
 
-// close shuts every way in, drains, withdraws, flushes and verifies.
-func (g *placementGate) close(ctx context.Context, rec *placementGateRecord) (*heldPlacementGate, error) {
+// close shuts every way in, drains, withdraws, flushes and verifies. seen is
+// what prepare's access check saw.
+func (g *placementGate) close(ctx context.Context, rec *placementGateRecord, seen *AccessReport) (*heldPlacementGate, error) {
+	// While the files can still be reached by their names.
+	g.recallDelegations(ctx, *rec, seen)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	closed := g.closedDir() + "=RO"
 	if err := g.host.setViewBranches(rec.ClientPath, closed); err != nil {
 		return nil, fmt.Errorf("cannot close the view: %w", err)
@@ -1168,7 +1217,7 @@ func (h *LinuxHost) placementGate() *placementGate {
 	if h.opsFile != "" {
 		dir = filepath.Dir(h.opsFile)
 	}
-	return &placementGate{stateDir: dir, host: linuxGateHost{h}, access: NewAccessObserver(), drain: 2 * time.Minute, poll: time.Second, now: time.Now}
+	return &placementGate{stateDir: dir, host: linuxGateHost{h}, access: NewAccessObserver(), drain: 2 * time.Minute, poll: time.Second, recallWait: placementGateRecallWait, now: time.Now}
 }
 
 // placementWindow is the exclusive access the mover holds for one rule.

@@ -44,6 +44,55 @@ type fakeGateHost struct {
 	covered       []string
 	recordAtCover string
 	exports       []string
+	// NFSv4 delegations: nfsFiles maps a path in the view or a pool to the
+	// file it shows, delegs are the files delegated now. A recalled
+	// delegation comes back at the next reading of the states, unless
+	// keepDelegs; onRead runs before each reading.
+	nfsFiles   map[string]fileKey
+	delegs     map[fileKey]bool
+	keepDelegs bool
+	recalling  map[fileKey]bool
+	onRead     func(n int)
+	reads      int
+	recalled   []string
+}
+
+func (f *fakeGateHost) nfsDelegations() (map[fileKey]bool, error) {
+	f.reads++
+	if f.onRead != nil {
+		f.onRead(f.reads)
+	}
+	for k := range f.recalling {
+		if !f.keepDelegs {
+			delete(f.delegs, k)
+		}
+	}
+	f.recalling = nil
+	if err := f.fail["delegations"]; err != nil {
+		return nil, err
+	}
+	out := map[fileKey]bool{}
+	for k, v := range f.delegs {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (f *fakeGateHost) recallDelegation(root, rel string, delegs map[fileKey]bool) (fileKey, bool, error) {
+	k, ok := f.nfsFiles[filepath.Join(root, rel)]
+	if !ok {
+		return fileKey{}, false, os.ErrNotExist
+	}
+	if !delegs[k] {
+		return k, false, nil
+	}
+	f.calls = append(f.calls, "recall")
+	f.recalled = append(f.recalled, filepath.Join(root, rel))
+	if f.recalling == nil {
+		f.recalling = map[fileKey]bool{}
+	}
+	f.recalling[k] = true
+	return k, true, nil
 }
 
 func (f *fakeGateHost) poolsOver([]string, string, string) ([]placementPool, error) {
@@ -271,7 +320,7 @@ func newTestGate(t *testing.T, access ...*AccessReport) (*placementGate, *fakeGa
 		access = []*AccessReport{viewReport(), clearReport()}
 	}
 	acc := &fakeAccess{reports: access, host: host}
-	g := &placementGate{stateDir: dir, host: host, access: acc, drain: 60 * time.Millisecond, poll: 5 * time.Millisecond, now: time.Now}
+	g := &placementGate{stateDir: dir, host: host, access: acc, drain: 60 * time.Millisecond, poll: 5 * time.Millisecond, recallWait: 40 * time.Millisecond, now: time.Now}
 	placementBulk = &bulkReadGate{}
 	t.Cleanup(func() {
 		placementGateMu.Lock()

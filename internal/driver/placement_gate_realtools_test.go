@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -252,6 +253,47 @@ func (e gateRealEnv) onBranch(t *testing.T, name string, want []byte) {
 	}
 }
 
+// gtNFSStates logs the NFSv4 state nfsd holds and says whether any of it is
+// a delegation.
+func gtNFSStates(t *testing.T, when string) bool {
+	t.Helper()
+	_, out := gtTry("cat /proc/fs/nfsd/clients/*/states 2>/dev/null")
+	t.Logf("NFSv4 states %s:\n%s", when, orNone(out, "(none)"))
+	return strings.Contains(out, "type: deleg")
+}
+
+// gtCloseOverNFS has an NFS client read ("read", the file written at local
+// first) or write ("wrote") the file at nfs and close it, which may leave it
+// a delegation on it.
+func gtCloseOverNFS(t *testing.T, how, local, nfs string) {
+	t.Helper()
+	if how == "read" {
+		if err := os.WriteFile(local, []byte("read\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		gtSh(t, "cat "+nfs+" >/dev/null")
+	} else {
+		gtSh(t, "echo wrote > "+nfs)
+	}
+	if !gtNFSStates(t, "after the client "+how+" and closed "+filepath.Base(nfs)) {
+		t.Log("nfsd did not keep a delegation this time; the window must open all the same")
+	}
+}
+
+// gtWindowAtOnce acquires the window, which must open at the first attempt.
+func gtWindowAtOnce(t *testing.T, g *placementGate, target PlacementGateTarget, a PlacementGateApproval) *heldPlacementGate {
+	t.Helper()
+	start := time.Now()
+	held, err := g.acquire(context.Background(), target, a)
+	if err != nil {
+		_, diag := gtTry("cat /proc/fs/nfsd/clients/*/states; ls -l /proc/[0-9]*/fd 2>/dev/null | grep dygate")
+		t.Fatalf("the window did not open at the first attempt: %v\nwho holds it:\n%s", err, diag)
+	}
+	t.Logf("the window opened in %s", time.Since(start).Round(time.Millisecond))
+	gtNFSStates(t, "with the window held")
+	return held
+}
+
 func gatePattern(parts ...string) []byte {
 	var b []byte
 	for _, p := range parts {
@@ -332,6 +374,46 @@ func TestRealPlacementGate(t *testing.T) {
 			hs[c].do(t, "close")
 		}
 		e.onBranch(t, "multi.bin", gatePattern("a64", "l32", "s32", "n32"))
+	})
+
+	// An NFSv4 client may keep a delegation on a file it has closed, which
+	// keeps the file open in the view; the window recalls it before closing.
+	for _, how := range []string{"read", "wrote"} {
+		t.Run("an NFS client "+how+" a file and closed it: the window opens at the first attempt", func(t *testing.T) {
+			name := "deleg-" + how + ".txt"
+			gtCloseOverNFS(t, how, filepath.Join(gtClient, name), filepath.Join(gtNFS, name))
+			held := gtWindowAtOnce(t, e.gate, e.target, e.approval(true))
+			if err := held.release(); err != nil {
+				t.Fatal(err)
+			}
+			e.asBefore(t, string(smbBefore), string(nfsBefore))
+			gtNFSStates(t, "after the window")
+			if b, err := os.ReadFile(filepath.Join(gtClient, name)); err != nil || string(b) != how+"\n" {
+				t.Errorf("%s reads %q (%v) after the window", name, b, err)
+			}
+		})
+	}
+
+	t.Run("an application keeping a file open over NFS keeps the window shut", func(t *testing.T) {
+		h := startGateHolder(t, "NFS", filepath.Join(gtNFS, "deleg-open.bin"))
+		h.do(t, "write 0 16 a")
+		gtNFSStates(t, "with the file open")
+		_, err := e.gate.acquire(ctx, e.target, e.approval(true))
+		var r *PlacementGateRefusal
+		if !errors.As(err, &r) || !r.Busy || r.RestoreErr != nil {
+			t.Fatalf("got %v, want a busy refusal that put everything back", err)
+		}
+		t.Logf("refused while open: %v", err)
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
+		h.do(t, "write 16 16 b")
+		h.do(t, "close")
+		gtNFSStates(t, "after the close")
+		held := gtWindowAtOnce(t, e.gate, e.target, e.approval(true))
+		if err := held.release(); err != nil {
+			t.Fatal(err)
+		}
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
+		e.onBranch(t, "deleg-open.bin", gatePattern("a16", "b16"))
 	})
 
 	tryAll := func(t *testing.T, mustWork bool) {
