@@ -132,9 +132,6 @@ func (e *Engine) start(ctx context.Context, jobID, trigger, note string, prepare
 
 	go func() {
 		defer func() {
-			e.mu.Lock()
-			delete(e.live, run.ID)
-			e.mu.Unlock()
 			processRuns.Delete(run.ID)
 			cancel(nil)
 			e.runs.Done()
@@ -170,10 +167,11 @@ func (e *Engine) start(ctx context.Context, jobID, trigger, note string, prepare
 		}
 		stopProgress()
 		// Recorded and let go of as one: whoever sees that the run is over can
-		// start the job again at once.
+		// start the job again at once, and reads the saved log.
 		e.mu.Lock()
 		_ = e.store.FinishJobRun(context.Background(), run.ID, status, summary, logBuf.String(), time.Since(started).Milliseconds())
 		delete(e.running, jobID)
+		delete(e.live, run.ID)
 		e.mu.Unlock()
 		_ = e.store.PruneJobRuns(context.Background(), j.ID, RunsKeptPerJob)
 	}()

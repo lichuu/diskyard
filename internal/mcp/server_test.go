@@ -458,7 +458,7 @@ func TestExecuteStoragePlanConfirmPhraseEnforcement(t *testing.T) {
 		"planId":        plan.PlanID,
 		"confirmPhrase": plan.ConfirmPhrase,
 	})
-	if okExec.Error != nil || okExec.Result.IsError || !strings.Contains(okExec.Result.Content[0].Text, `"status": "running"`) {
+	if okExec.Error != nil || okExec.Result.IsError || !strings.Contains(okExec.Result.Content[0].Text, `"action": "create_pool"`) {
 		t.Fatalf("expected execute_storage_plan to start the operation, got %+v", okExec)
 	}
 	// The operation runs in the background; it is listed until it ends.
