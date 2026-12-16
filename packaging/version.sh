@@ -4,6 +4,7 @@
 #   packaging/version.sh            the version of this checkout
 #   packaging/version.sh --deb [V]  as a Debian package version
 #   packaging/version.sh --arch [V] as an Arch Linux pkgver
+#   packaging/version.sh --previous the release before HEAD, to test upgrades from
 #
 # The VERSION file holds the release being worked towards. A release build
 # is made from a tag vVERSION or vVERSION-PRERELEASE (RELEASE_TAG, or the tag
@@ -38,11 +39,19 @@ checkout_version() {
   echo "$v"
 }
 
+# Before the first release, upgrades are tested from the last development
+# build before release work began.
+FIRST_UPGRADE_FROM=4f8cfd45d5c93c414ea759a051a5dc0aab543b85
+
 form="semver"
 case "${1:-}" in
+  --previous)
+    git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null || echo "$FIRST_UPGRADE_FROM"
+    exit 0
+    ;;
   --deb)  form="deb"; shift ;;
   --arch) form="arch"; shift ;;
-  -*)     fail "usage: $0 [--deb|--arch] [VERSION]" ;;
+  -*)     fail "usage: $0 [--deb|--arch] [VERSION] | --previous" ;;
 esac
 v="${1:-$(checkout_version)}"
 [[ "$v" =~ $SEMVER ]] || fail "'$v' is not MAJOR.MINOR.PATCH[-PRERELEASE]"
