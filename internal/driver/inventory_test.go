@@ -571,19 +571,19 @@ func TestSnapRAIDStatusCacheReadsInBackgroundAtMostEverySixHours(t *testing.T) {
 	read := func() (string, int, error) { reads++; return "status", 0, nil }
 	t0 := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
 
-	if _, _, have := c.status(t0, false, read, nil); have || reads != 0 {
+	if _, _, have := c.status(t0, false, true, read, nil); have || reads != 0 {
 		t.Fatal("must not read while a disk sleeps")
 	}
 	done := make(chan struct{})
-	if _, _, have := c.status(t0, true, read, func() { close(done) }); have {
+	if _, _, have := c.status(t0, true, true, read, func() { close(done) }); have {
 		t.Fatal("the first reading runs in the background")
 	}
 	<-done
-	if out, _, have := c.status(t0.Add(time.Hour), true, read, nil); !have || out != "status" || reads != 1 {
+	if out, _, have := c.status(t0.Add(time.Hour), true, true, read, nil); !have || out != "status" || reads != 1 {
 		t.Fatalf("cached reading: have=%v out=%q reads=%d", have, out, reads)
 	}
 	done2 := make(chan struct{})
-	c.status(t0.Add(7*time.Hour), true, read, func() { close(done2) })
+	c.status(t0.Add(7*time.Hour), true, true, read, func() { close(done2) })
 	<-done2
 	if reads != 2 {
 		t.Fatalf("a stale reading is refreshed: reads=%d", reads)
@@ -593,12 +593,48 @@ func TestSnapRAIDStatusCacheReadsInBackgroundAtMostEverySixHours(t *testing.T) {
 	// reads again at once.
 	c.invalidate()
 	done3 := make(chan struct{})
-	if _, _, have := c.status(t0.Add(7*time.Hour+time.Minute), true, read, func() { close(done3) }); have {
+	if _, _, have := c.status(t0.Add(7*time.Hour+time.Minute), true, true, read, func() { close(done3) }); have {
 		t.Fatal("an invalidated reading must not be shown")
 	}
 	<-done3
 	if reads != 3 {
 		t.Fatalf("an invalidated reading is read again: reads=%d", reads)
+	}
+}
+
+// When the machine starts, the first reading can come before the last disk is
+// mounted. Its failure must not stay on the page for hours.
+func TestSnapRAIDStatusFailureIsForgottenOnceTheDisksAreBack(t *testing.T) {
+	t.Parallel()
+	var c snapRAIDStatusCache
+	code := 1
+	read := func() (string, int, error) { return "status", code, nil }
+	t0 := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	wait := func(at time.Time, whole bool) (int, bool) {
+		done := make(chan struct{})
+		_, got, have := c.status(at, true, whole, read, func() { close(done) })
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("did not read again")
+		}
+		return got, have
+	}
+	wait(t0, false)
+	if _, got, have := c.status(t0.Add(time.Second), true, false, read, nil); !have || got != 1 {
+		t.Fatalf("while a disk is missing the failure stands: %d %v", got, have)
+	}
+	if _, have := wait(t0.Add(2*time.Second), true); have {
+		t.Fatal("the failure from before the disks were mounted is still shown")
+	}
+	// A failure with every disk there is shown, and tried again soon.
+	if _, got, have := c.status(t0.Add(time.Minute), true, true, read, nil); !have || got != 1 {
+		t.Fatalf("a failure with every disk there: %d %v", got, have)
+	}
+	code = 0
+	wait(t0.Add(20*time.Minute), true)
+	if _, got, have := c.status(t0.Add(21*time.Minute), true, true, read, nil); !have || got != 0 {
+		t.Fatalf("after it works again: %d %v", got, have)
 	}
 }
 

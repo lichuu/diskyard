@@ -1430,6 +1430,10 @@ func hasPool(pools []domain.Pool, p domain.Pool) bool {
 // scan, never while a disk sleeps, and never in the scan's own time.
 const snapRAIDStatusMaxAge = 6 * time.Hour
 
+// snapRAIDFailedStatusMaxAge is the same for a reading that failed: what was
+// in its way may be gone soon.
+const snapRAIDFailedStatusMaxAge = 15 * time.Minute
+
 type snapRAIDStatusCache struct {
 	mu      sync.Mutex
 	out     string
@@ -1437,22 +1441,34 @@ type snapRAIDStatusCache struct {
 	at      time.Time
 	have    bool
 	running bool
+	// whole says that every disk of the array was mounted when the reading
+	// started.
+	whole bool
 }
 
 // status returns the last `snapraid status` output, if there is one, and
 // starts a new reading in the background when the last is missing or older
-// than snapRAIDStatusMaxAge and mayRead (no disk asleep) allows it. done,
-// if not nil, is called when that background reading ends.
-func (c *snapRAIDStatusCache) status(now time.Time, mayRead bool, read func() (string, int, error), done func()) (string, int, bool) {
+// than snapRAIDStatusMaxAge and mayRead (no disk asleep) allows it. whole says
+// that every disk of the array is mounted: a reading that failed without one,
+// as when the machine starts, is dropped once they all are. done, if not nil,
+// is called when that background reading ends.
+func (c *snapRAIDStatusCache) status(now time.Time, mayRead, whole bool, read func() (string, int, error), done func()) (string, int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if mayRead && !c.running && (!c.have || now.Sub(c.at) > snapRAIDStatusMaxAge) {
+	if c.have && c.code != 0 && whole && !c.whole {
+		c.have, c.out, c.code = false, "", 0
+	}
+	maxAge := snapRAIDStatusMaxAge
+	if c.code != 0 {
+		maxAge = snapRAIDFailedStatusMaxAge
+	}
+	if mayRead && !c.running && (!c.have || now.Sub(c.at) > maxAge) {
 		c.running = true
 		go func() {
 			out, code, err := read()
 			c.mu.Lock()
 			if err == nil {
-				c.out, c.code, c.at, c.have = out, code, now, true
+				c.out, c.code, c.at, c.have, c.whole = out, code, now, true, whole
 			}
 			c.running = false
 			c.mu.Unlock()

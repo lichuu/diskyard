@@ -820,7 +820,7 @@ type snapRAIDEnv struct {
 	stat         func(path string) (os.FileInfo, error)
 	checkMounted func(dir string) (bool, error)
 	hasTool      bool
-	runStatus    func(ctx context.Context) (stdout string, code int, err error)
+	runStatus    func(ctx context.Context, whole bool) (stdout string, code int, err error)
 }
 
 // inspectSnapRAIDPool builds a domain.Pool and problem list from a parsed
@@ -940,7 +940,7 @@ func inspectSnapRAIDPool(ctx context.Context, conf snapRAIDConf, env snapRAIDEnv
 	}
 
 	if env.runStatus != nil {
-		out, code, err := env.runStatus(ctx)
+		out, code, err := env.runStatus(ctx, canSync)
 		if err == nil {
 			st := parseSnapRAIDStatus(out, code)
 			pool.LastScrub = st.LastScrub
@@ -968,8 +968,8 @@ func (h *LinuxHost) inspectSnapRAIDAndMergerFS(ctx context.Context, rep *domain.
 			stat:         os.Stat,
 			checkMounted: isSeparateMount,
 			hasTool:      hasSnapRAID,
-			runStatus: func(context.Context) (string, int, error) {
-				out, code, have := h.snapraid.status(time.Now(), !anyAsleep, func() (string, int, error) {
+			runStatus: func(_ context.Context, whole bool) (string, int, error) {
+				out, code, have := h.snapraid.status(time.Now(), !anyAsleep, whole, func() (string, int, error) {
 					rctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 					defer cancel()
 					out, stderr, code, err := runLongTool(rctx, "snapraid", []string{"status"}, nil)
