@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build everything a release publishes into dist/release:
 #
-#   diskyard_<deb version>_amd64.deb, diskyard_<deb version>_arm64.deb
+#   diskyard_<version>_amd64.deb, diskyard_<version>_arm64.deb
 #   diskyard_<version>_linux_amd64.tar.gz, diskyard_<version>_linux_arm64.tar.gz
 #   diskyard-<arch version>-x86_64.pkg.tar.zst
 #   SHA256SUMS
@@ -61,6 +61,11 @@ for arch in amd64 arm64; do
   cp bin/diskyard bin/diskyardd "$bin/"
 
   make --no-print-directory deb ARCH="$arch" VERSION="$VERSION" BIN_DIR="${bin#"$ROOT"/}" OUT_DIR="${OUT#"$ROOT"/}" >&2
+  # GitHub turns the ~ of a pre-release's Debian version into a dot, and the
+  # download would no longer match its line in SHA256SUMS.
+  if [[ "$DEB_VERSION" != "$VERSION" ]]; then
+    mv "$OUT/diskyard_${DEB_VERSION}_${arch}.deb" "$OUT/diskyard_${VERSION}_${arch}.deb"
+  fi
 
   name="diskyard_${VERSION}_linux_${arch}"
   stage="$WORK/$name"

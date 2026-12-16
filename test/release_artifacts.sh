@@ -33,8 +33,8 @@ ARCH_VERSION="$("$ROOT/packaging/version.sh" --arch "$VERSION")"
 # 1. The files, their checksums and the notes.
 want="SHA256SUMS
 diskyard-${ARCH_VERSION}-1-x86_64.pkg.tar.zst
-diskyard_${DEB_VERSION}_amd64.deb
-diskyard_${DEB_VERSION}_arm64.deb
+diskyard_${VERSION}_amd64.deb
+diskyard_${VERSION}_arm64.deb
 diskyard_${VERSION}_linux_amd64.tar.gz
 diskyard_${VERSION}_linux_arm64.tar.gz"
 got="$(cd "$REL" && ls | LC_ALL=C sort)"
@@ -42,6 +42,7 @@ test "$got" = "$(LC_ALL=C sort <<<"$want")" || fail "dist/release holds:
 $got
 expected:
 $want"
+! grep -q '[^A-Za-z0-9._-]' <<<"$(ls "$REL")" || fail "GitHub would rename a file: $got"
 (cd "$REL" && sha256sum --quiet -c SHA256SUMS) || fail "SHA256SUMS does not match"
 test "$(wc -l <"$REL/SHA256SUMS")" -eq 5 || fail "SHA256SUMS does not list every file"
 case "$VERSION" in
@@ -53,12 +54,12 @@ echo "✓ Files, SHA256SUMS and release notes of $VERSION"
 
 # 2. Package and tarball contents, both architectures.
 for arch in amd64 arm64; do
-  bash "$ROOT/test/deb_contents.sh" "$REL/diskyard_${DEB_VERSION}_${arch}.deb" "$arch" "$VERSION" \
+  bash "$ROOT/test/deb_contents.sh" "$REL/diskyard_${VERSION}_${arch}.deb" "$arch" "$VERSION" \
     "$REL/diskyard_${VERSION}_linux_${arch}.tar.gz"
 done
 
 # 3. Install, upgrade and remove on each supported release (amd64).
-NEW_DEB="$REL/diskyard_${DEB_VERSION}_amd64.deb"
+NEW_DEB="$REL/diskyard_${VERSION}_amd64.deb"
 for image in $IMAGES; do
   DEB_TEST_IMAGE="$image" bash "$ROOT/test/deb_clean_install.sh" "$NEW_DEB"
   DEB_TEST_IMAGE="$image" bash "$ROOT/test/deb_upgrade.sh" "$FROM_DEB" "$NEW_DEB"
@@ -67,7 +68,7 @@ done
 # 4. The arm64 package installed and run under emulation, when Docker here
 #    runs arm64 images (binfmt_misc with qemu-aarch64).
 if [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] && grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64; then
-  ARM_DEB="$REL/diskyard_${DEB_VERSION}_arm64.deb"
+  ARM_DEB="$REL/diskyard_${VERSION}_arm64.deb"
   docker run --rm -i --platform linux/arm64 -e VERSION="$VERSION" \
     -v "$ARM_DEB:/opt/pkg/diskyard.deb:ro" "${ARM64_TEST_IMAGE:-arm64v8/debian:bookworm}" bash -euo pipefail <<'EOF'
 export DEBIAN_FRONTEND=noninteractive
