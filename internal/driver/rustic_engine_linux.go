@@ -615,6 +615,11 @@ func (r *rusticRepo) Restore(ctx context.Context, snapshot, p, target string, ve
 	if err != nil {
 		return err
 	}
+	// Checked before anything is created from p.
+	arg, err := snapshotArg(snapshot, p)
+	if err != nil {
+		return err
+	}
 	dest := target
 	var self rusticNode
 	if p != "" {
@@ -634,10 +639,6 @@ func (r *rusticRepo) Restore(ctx context.Context, snapshot, p, target string, ve
 		if err := os.MkdirAll(dest, 0o700); err != nil {
 			return err
 		}
-	}
-	arg, err := snapshotArg(snapshot, p)
-	if err != nil {
-		return err
 	}
 	cmd, err := r.command(ctx, "restore", "--numeric-id", "--", arg, dest)
 	if err != nil {
