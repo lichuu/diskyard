@@ -273,10 +273,10 @@ func snapshotArg(snapshot, p string) (string, error) {
 	return snapshot + ":" + p, nil
 }
 
-// rusticFailure is a failed rustic run as one line: what Rustic logged as
-// an error and the message of its final error, without the help text and
-// backtrace notes around it.
-func rusticFailure(what string, err error, stderr string) error {
+// rusticErrors is what Rustic logged as an error and the message of its
+// final error, on one line, without the help text and backtrace notes
+// around them.
+func rusticErrors(stderr string) string {
 	var keep []string
 	lines := strings.Split(stderr, "\n")
 	for i := 0; i < len(lines); i++ {
@@ -292,7 +292,13 @@ func rusticFailure(what string, err error, stderr string) error {
 			keep = append(keep, l)
 		}
 	}
-	msg := strings.Join(keep, "; ")
+	return strings.Join(keep, "; ")
+}
+
+// rusticFailure is a failed rustic run, with rusticErrors, or the end of
+// what it printed when it logged no error.
+func rusticFailure(what string, err error, stderr string) error {
+	msg := rusticErrors(stderr)
 	if msg == "" {
 		var tail tailBuffer
 		_, _ = tail.Write([]byte(stderr))
@@ -479,6 +485,10 @@ func (r *rusticRepo) ls(ctx context.Context, snapshot, dir string, recursive boo
 		}
 		if strings.Contains(string(stderr.Bytes()), "not found in tree") {
 			return errNotInSnapshot
+		}
+		if readErr != nil && rusticErrors(string(stderr.Bytes())) == "" {
+			// Stopped by Diskyard after output it could not read.
+			return fmt.Errorf("rustic ls: reading its listing: %w", readErr)
 		}
 		return errors.New(r.sess.mask(rusticFailure("rustic ls", waitErr, string(stderr.Bytes())).Error()))
 	}

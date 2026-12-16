@@ -459,3 +459,20 @@ func TestB2BucketLookup(t *testing.T) {
 		t.Fatalf("an API address that is not B2's was used: %v", err)
 	}
 }
+
+// Output that is not a listing stops Rustic, which would otherwise wait
+// for a reader.
+func TestRusticListingItCannotRead(t *testing.T) {
+	fakeTools(t, map[string]string{"rustic": strings.Replace(fakeRustic, `*) echo '[{"path":"srv","type":"dir"},`, `*) echo '[{"path":srv'; exec sleep 30; echo '[{"path":"srv","type":"dir"},`, 1)})
+	t.Setenv("TMPDIR", t.TempDir())
+	r, err := rusticEngine{}.Open("/srv/repo", domain.RepoCredentials{Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	start := time.Now()
+	err = r.Walk(context.Background(), latestSnapshot, func(snapshotEntry) bool { return true })
+	if err == nil || !strings.Contains(err.Error(), "reading its listing") || time.Since(start) > 10*time.Second {
+		t.Fatalf("unreadable output: %v after %v", err, time.Since(start))
+	}
+}
