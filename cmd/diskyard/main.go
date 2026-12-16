@@ -47,6 +47,9 @@ func main() {
 		Use:     "diskyard",
 		Short:   "Diskyard v2 — privilege-separated Linux file server & storage console",
 		Version: version,
+		// A command that ran and failed prints its error alone. Wrong flags
+		// and arguments are refused before this, and still print the usage.
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) { cmd.SilenceUsage = true },
 	}
 	root.PersistentFlags().StringVar(&dbPath, "db", "/var/lib/diskyard/diskyard.db", "SQLite database path")
 	root.PersistentFlags().StringVar(&keyPath, "master-key", "/var/lib/diskyard/master.key", "32-byte AES-256-GCM master key path")
