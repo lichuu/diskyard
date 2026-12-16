@@ -992,6 +992,77 @@ else
   check "scrub the array" plan '{"action":"scrub_pool","kind":"snapraid","pool":"snapraid"}'
   check "the Storage page shows SnapRAID's own status after the scrub" wait_for 60 bash -c 'api GET /api/v1/storage | jq -e ".pools[] | select(.kind == \"snapraid\") | (.lastScrub // \"\") | test(\"scrubbed|not scrubbed\")"'
   check "its disks are in use by the array and the pool" wait_for 90 disk "$D3" '.available == false and (.inUseBy | test("SnapRAID array")) and (.inUseBy | test("mergerfs pool"))'
+
+  # Scheduled work that finds the array busy waits and then plans again. The
+  # sync it waits for is a real one, paused once it writes parity, so the
+  # checks do not depend on how fast the disks are.
+  section "parity jobs while a sync is running"
+  sjob=$(api POST /api/v1/jobs '{"name":"Trial sync","kind":"maint.snapraid.sync","enabled":true,"spec":{}}' | jq -r .id)
+  cjob=$(api POST /api/v1/jobs '{"name":"Trial scrub","kind":"maint.scrub","enabled":true,"spec":{"kind":"snapraid","pool":"snapraid"}}' | jq -r .id)
+  run_of() { api GET "/api/v1/jobs/$1/runs" | jq -r --arg r "$2" '.runs[] | select(.id == $r) | .status'; }
+  job_log() { api GET "/api/v1/jobs/runs/$1/log" | jq -r .log; }
+  waiting() { [ "$(run_of "$1" "$2")" = running ] && job_log "$2" | grep -q '^.*Waiting '; }
+  ended() { local s; s=$(run_of "$1" "$2"); [ "$s" = "$3" ] || { echo "run is $s, not $3"; job_log "$2" | tail -8; return 1; }; }
+  failed_ops() { api GET /api/v1/storage/operations | jq '[.operations[] | select(.status == "failed")] | length'; }
+  # Pause the running sync once it holds the lock and has read the folders.
+  hold_sync() {
+    local pid deadline=$((SECONDS + 60))
+    while ((SECONDS < deadline)); do
+      if pid=$(pgrep -nf '^[^ ]*snapraid .*sync') && [ "$(stat -c %s /mnt/parity1/snapraid.parity)" -gt "$1" ] && kill -STOP "$pid"; then
+        echo "$pid"; return 0
+      fi
+      sleep .02
+    done
+    return 1
+  }
+  export -f run_of job_log waiting ended failed_ops
+  failed_before=$(failed_ops)
+
+  head -c 300M /dev/urandom > /mnt/disk1/media/big1.bin
+  psize=$(stat -c %s /mnt/parity1/snapraid.parity)
+  snapraid sync >/root/outside-sync.log 2>&1 & outside=$!
+  if held=$(hold_sync "$psize"); then
+    ok "a sync started outside Diskyard holds the array"
+    srun=$(api POST "/api/v1/jobs/$sjob/trigger" | jq -r .id)
+    crun=$(api POST "/api/v1/jobs/$cjob/trigger" | jq -r .id)
+    check "the sync job waits for it" wait_for 30 waiting "$sjob" "$srun"
+    check "the scrub job waits too" wait_for 30 waiting "$cjob" "$crun"
+    head -c 1M /dev/urandom > /mnt/disk2/media/late.bin
+    kill -CONT "$held"
+    wait "$outside"; outside_rc=$?
+    check "the outside sync ends well" test "$outside_rc" = 0
+    check "then the sync job runs" wait_for 120 ended "$sjob" "$srun" ok
+    check "and the scrub job" wait_for 120 ended "$cjob" "$crun" ok
+    check "the sync job covered a file that came while it waited" snapraid diff
+  else
+    bad "the outside sync never held the array" "$(tail -5 /root/outside-sync.log)"
+    wait "$outside"
+  fi
+
+  head -c 300M /dev/urandom > /mnt/disk2/media/big2.bin
+  head -c 400M /dev/urandom > /mnt/disk1/media/big3.bin
+  psize=$(stat -c %s /mnt/parity1/snapraid.parity)
+  sop=$(start_plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}')
+  if held=$(hold_sync "$psize"); then
+    ok "a sync started on the Storage page holds the array"
+    srun=$(api POST "/api/v1/jobs/$sjob/trigger" | jq -r .id)
+    check "the sync job waits for it" wait_for 30 waiting "$sjob" "$srun"
+    check "cancel the waiting job" api POST "/api/v1/jobs/$sjob/cancel"
+    check "it ends as cancelled" wait_for 10 ended "$sjob" "$srun" canceled
+    check "the sync it waited for still runs" op "$sop" '.status == "running"'
+    crun=$(api POST "/api/v1/jobs/$cjob/trigger" | jq -r .id)
+    check "the scrub job waits for it" wait_for 30 waiting "$cjob" "$crun"
+    kill -CONT "$held"
+    check "the sync ends well" wait_for 120 op "$sop" '.status == "ok"'
+    check "then the scrub job runs" wait_for 120 ended "$cjob" "$crun" ok
+  else
+    bad "the sync on the Storage page never held the array"
+  fi
+  check "waiting left no failed operation in the history" test "$(failed_ops)" = "$failed_before"
+  api DELETE "/api/v1/jobs/$sjob" >/dev/null; api DELETE "/api/v1/jobs/$cjob" >/dev/null
+  rm -f /mnt/disk?/media/big?.bin /mnt/disk2/media/late.bin
+  check "sync the array again" plan '{"action":"sync_array","kind":"snapraid","pool":"snapraid"}'
+
   POOL='"path":"/mnt/pool/media","smb":{"enabled":true,"browseable":true,"access":"private","users":{"alice":"rw"},"recycleBin":false,"timeMachine":false,"windowsAcls":false,"audit":false}'
   chown alice /mnt/disk1/media /mnt/disk2/media
   refuse "NFS on the pool without a filesystem id is refused" api POST /api/v1/shares "{\"name\":\"media\",$POOL,\"nfs\":{\"enabled\":true,\"clients\":[{\"host\":\"127.0.0.1\",\"readOnly\":true,\"squash\":\"root\",\"async\":false}]}}"
