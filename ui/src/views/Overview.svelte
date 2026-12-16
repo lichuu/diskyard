@@ -522,10 +522,9 @@
   .status-text { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
   .status-toggle { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 11px; align-self: flex-start; max-width: 100%; min-height: 44px; margin: -8px 0; cursor: pointer; border-radius: 6px; }
   .status-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-  .status-toggle :global(.status-chev) { flex: none; color: var(--muted); transition: transform 0.15s; }
+  .status-toggle :global(.status-chev) { flex: none; color: var(--muted); }
   .status-toggle:hover :global(.status-chev) { color: var(--text); }
   .status-toggle[aria-expanded='true'] :global(.status-chev) { transform: rotate(180deg); }
-  @media (prefers-reduced-motion: reduce) { .status-toggle :global(.status-chev) { transition: none; } }
   .attention { list-style: none; margin: 0; padding: 0 0 0 21px; display: grid; max-width: 760px; }
   .attention[hidden] { display: none; }
   .attention li + li { border-top: 1px solid var(--border); }

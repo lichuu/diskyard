@@ -241,8 +241,10 @@ for (const width of [375, 1440]) {
     const notices = status.getByRole('list', { name: 'Needs a look' });
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(notices).toBeHidden();
+    if (process.env.DISKYARD_SHOT) await status.screenshot({ path: `${process.env.DISKYARD_SHOT}-shut-${width}.png` });
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(toggle.locator('svg')).toHaveCSS('transform', 'matrix(-1, 0, 0, -1, 0, 0)');
     await expect(page.getByRole('dialog', { name: 'Notifications' })).toHaveCount(0);
     await expect(notices).toContainText('2 shares are not backed up.');
     await expect(notices).toContainText('The backup of "photos" has not been checked.');
