@@ -12,8 +12,7 @@ async function signIn(page) {
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 }
 
-async function openStorage(page, width) {
-  if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
+async function openStorage(page) {
   await page.getByRole('button', { name: 'Storage', exact: true }).filter({ visible: true }).click();
   await expect(page.locator('main h1')).toContainText('Storage');
 }
@@ -48,7 +47,7 @@ for (const width of [390, 1366]) {
     });
     await page.setViewportSize({ width, height: 850 });
     await signIn(page);
-    await openStorage(page, width);
+    await openStorage(page);
 
     // One primary button in the header; the rest under More.
     await expect(page.locator('.head .btn.primary')).toHaveText(['Create pool']);
@@ -225,7 +224,7 @@ for (const width of [390, 1366]) {
       await route.fulfill({ status: 204, body: '' });
     });
     await signIn(page);
-    await openStorage(page, width);
+    await openStorage(page);
     await page.getByRole('tab', { name: /^Remote mounts/ }).click();
     await expect(page.getByText('No remote mounts.', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Add remote mount' }).click();

@@ -104,7 +104,6 @@ for (const width of [390]) {
   test(`draft folder rules stay usable at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     await signIn(page);
-    await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await openFolders(page);
 
     await createRule(page, '/srv/imports');
@@ -202,7 +201,6 @@ for (const width of [390, 1366]) {
         : route.continue(),
     );
     await signIn(page);
-    if (width < 600) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await openFolders(page);
 
     const r = row(page, '/srv/imports');

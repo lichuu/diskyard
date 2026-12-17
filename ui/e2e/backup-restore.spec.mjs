@@ -15,7 +15,6 @@ for (const width of [390, 1366]) {
     await page.getByLabel('Password', { exact: true }).fill('dev-password');
     await page.getByRole('button', { name: 'Sign In', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
-    if (width < 700) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('button', { name: 'Protection', exact: true }).filter({ visible: true }).click();
 
     const card = page.locator('li[data-job="job-backup-docs"]');

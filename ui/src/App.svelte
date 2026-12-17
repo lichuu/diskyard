@@ -62,7 +62,7 @@
     collapsed = !collapsed;
     localStorage.setItem('diskyard.sidebar', collapsed ? 'collapsed' : 'open');
   }
-  // On a phone the nav bar is the only bar, so the bell sits in it.
+  // On a phone the nav bar is the only bar, so the bell sits in it, beside the name.
   const phone = window.matchMedia('(max-width: 780px)');
   let narrow = $state(phone.matches);
   phone.addEventListener('change', (e) => (narrow = e.matches));
@@ -82,7 +82,7 @@
   let liveTopic = $state('');
   let sseConnected = $state(false);
   let paletteOpen = $state(false);
-  // Phone only: the sidebar footer and the palette trigger live behind one button at the end of the nav bar.
+  // Phone only: the sidebar footer and the palette trigger live behind one button beside the bell.
   let menuOpen = $state(false);
   let menuBtn = $state<HTMLButtonElement | null>(null);
   let menuPop = $state<HTMLDivElement | null>(null);
@@ -536,7 +536,7 @@
   </div>
   <Toasts />
 {:else}
-  <div class="shell" class:collapsed>
+  <div class="shell" class:collapsed={collapsed && !narrow}>
     <aside class="sidebar">
       <div class="brand">
         <img src="/favicon.svg" alt="" width="24" height="24" />
@@ -546,17 +546,6 @@
         <span class="server-dot {serverTone}" aria-hidden="true"></span>
         <span>{notices.host || 'This server'}</span>
       </div>
-      {#each nav as item}
-        <button
-          class="nav-btn nav-{item.id} {section === item.id ? 'active' : ''}"
-          aria-current={section === item.id ? 'page' : undefined}
-          title={collapsed ? item.label : undefined}
-          onclick={() => void navigateTo(item.id)}
-        >
-          <item.icon size={16} strokeWidth={1.75} aria-hidden="true" />
-          <span class="nav-label">{item.label}</span>
-        </button>
-      {/each}
       {#if narrow}<Notifications />{/if}
       <button
         type="button"
@@ -572,6 +561,17 @@
           <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
         </svg>
       </button>
+      {#each nav as item}
+        <button
+          class="nav-btn nav-{item.id} {section === item.id ? 'active' : ''}"
+          aria-current={section === item.id ? 'page' : undefined}
+          title={collapsed && !narrow ? item.label : undefined}
+          onclick={() => void navigateTo(item.id)}
+        >
+          <item.icon size={16} strokeWidth={1.75} aria-hidden="true" />
+          <span class="nav-label">{item.label}</span>
+        </button>
+      {/each}
       <div class="sidebar-foot">
         <span class="foot-who" title="Signed in as {session.actor}">
           <span class="live-dot {sseConnected ? 'ok' : 'warn'}" title={sseConnected ? 'Live updates connected' : 'Reconnecting live updates'}></span>

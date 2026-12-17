@@ -91,7 +91,6 @@ test('a draft folder rule activates from the Folders tab at 1366px', async ({ pa
 test('the activation dialog stays usable at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 850 });
   await signIn(page);
-  await page.getByRole('button', { name: 'Menu', exact: true }).click();
   const created = await page.request.post('/api/v1/storage/folders', { data: ruleBody });
   expect(created.ok()).toBe(true);
   const record = await created.json();

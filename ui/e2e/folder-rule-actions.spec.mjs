@@ -393,7 +393,6 @@ test('a planned move runs through the dialog at 390px without overflowing', asyn
     }),
   );
   await signIn(page);
-  await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await openFolders(page);
 
   const r = row(page, '/srv/imports');
