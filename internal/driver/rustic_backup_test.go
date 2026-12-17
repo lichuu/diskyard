@@ -170,7 +170,7 @@ func TestRusticBackupMustProveItself(t *testing.T) {
 		"no snapshot":         {"exit 0", "without saving a snapshot"},
 		"unreadable files":    {"errors=2; code=3", "the backup is incomplete: snapshot 01234567 was saved"},
 		"errors, status 0":    {"errors=2", "2 item(s) could not be read"},
-		"unreadable metadata": {"echo '[WARN] ignoring error obtaining xargs: Permission denied (os error 13)' >&2", "1 item(s) could not be read"},
+		"unreadable metadata": {"echo '[WARN] ignoring error obtaining xargs: Error getting xattrs for `\"/srv/a\"`: `Os { code: 13, kind: PermissionDenied, message: \"Permission denied\" }`' >&2", "1 item(s) could not be read"},
 		"no repository":       {"echo '[ERROR] No repository config file found' >&2; exit 1", "No repository config file found"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -187,7 +187,7 @@ func TestRusticBackupMustProveItself(t *testing.T) {
 	}
 	t.Run("no extended attributes on the file system", func(t *testing.T) {
 		dir, req := writerTest(t, true)
-		writeHook(t, dir, "backup", "echo '[WARN] ignoring error obtaining xargs: Operation not supported (os error 95)' >&2")
+		writeHook(t, dir, "backup", "echo '[WARN] ignoring error obtaining xargs: Error getting xattrs for `\"/etc/pve/a.conf\"`: `Os { code: 95, kind: Unsupported, message: \"Not supported\" }`' >&2")
 		var log bytes.Buffer
 		if _, err := NewLinux().RunResticBackup(context.Background(), req, &log); err != nil || strings.Contains(log.String(), "xargs") {
 			t.Fatalf("%v\n%s", err, log.String())

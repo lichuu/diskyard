@@ -98,7 +98,7 @@ func (l *rusticLog) line(b []byte) {
 	case strings.Contains(s, "Ctrl-C received, shutting down"):
 		l.stopped = true
 	case strings.Contains(s, "ignoring error obtaining xargs"):
-		if strings.Contains(s, "(os error 95)") {
+		if strings.Contains(s, "code: 95,") || strings.Contains(s, "(os error 95)") {
 			return // a file system without extended attributes: one line a file
 		}
 		l.unread++
