@@ -24,7 +24,7 @@
     "marked": "^18.4.2",
     "openapi-typescript": "^7.6.1",
     "svelte": "^5.25.0",
-    "svelte-check": "^4.1.6",
+    "svelte-check": "^4.8.0",
     "typescript": "^5.8.2",
     "vite": "^8.4.4"
   }
