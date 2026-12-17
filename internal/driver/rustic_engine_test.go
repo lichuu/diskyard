@@ -307,9 +307,9 @@ func TestRusticAddress(t *testing.T) {
 		{"local:/srv/a:b/repo", nil, "local:/srv/a:b/repo", nil},
 		{"rclone:remote:backups/nas", nil, "rclone:remote:backups/nas", []string{"RCLONE_CONFIG=" + rcloneConfigPath}},
 		{"s3:s3.amazonaws.com/bucket/nas/repo", s3, "opendal:s3", []string{"OPENDAL_ENDPOINT=https://s3.amazonaws.com", "OPENDAL_BUCKET=bucket", "OPENDAL_ROOT=/nas/repo", "OPENDAL_REGION=us-east-1",
-			"OPENDAL_ACCESS_KEY_ID=AKID", "OPENDAL_SECRET_ACCESS_KEY=SECRET", "OPENDAL_DISABLE_CONFIG_LOAD=true", "OPENDAL_DISABLE_EC2_METADATA=true"}},
+			"OPENDAL_ACCESS_KEY_ID=AKID", "OPENDAL_SECRET_ACCESS_KEY=SECRET", "OPENDAL_DISABLE_CONFIG_LOAD=true", "OPENDAL_DISABLE_EC2_METADATA=true", "OPENDAL_CHECKSUM_ALGORITHM=md5"}},
 		{"s3:http://127.0.0.1:9000/bkt", map[string]string{"AWS_DEFAULT_REGION": "eu-west-1"}, "opendal:s3", []string{"OPENDAL_ENDPOINT=http://127.0.0.1:9000", "OPENDAL_BUCKET=bkt", "OPENDAL_ROOT=/", "OPENDAL_REGION=eu-west-1",
-			"OPENDAL_ACCESS_KEY_ID=", "OPENDAL_SECRET_ACCESS_KEY=", "OPENDAL_DISABLE_CONFIG_LOAD=true", "OPENDAL_DISABLE_EC2_METADATA=true"}},
+			"OPENDAL_ACCESS_KEY_ID=", "OPENDAL_SECRET_ACCESS_KEY=", "OPENDAL_DISABLE_CONFIG_LOAD=true", "OPENDAL_DISABLE_EC2_METADATA=true", "OPENDAL_CHECKSUM_ALGORITHM=md5"}},
 		{"b2:my-bucket:nas/repo", map[string]string{"B2_ACCOUNT_ID": "kid", "B2_ACCOUNT_KEY": "k"}, "opendal:b2", []string{"OPENDAL_BUCKET=my-bucket", "OPENDAL_ROOT=/nas/repo", "OPENDAL_APPLICATION_KEY_ID=kid", "OPENDAL_APPLICATION_KEY=k"}},
 	}
 	for _, c := range ok {

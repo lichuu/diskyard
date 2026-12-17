@@ -183,6 +183,9 @@ func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
 		// credentials.
 		"OPENDAL_DISABLE_CONFIG_LOAD=true",
 		"OPENDAL_DISABLE_EC2_METADATA=true",
+		// A bucket with Object Lock refuses an upload without a checksum.
+		// restic sends this one, so storage it can write to accepts it.
+		"OPENDAL_CHECKSUM_ALGORITHM=md5",
 	}}, nil
 }
 
