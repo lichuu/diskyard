@@ -1011,6 +1011,11 @@ func (h *LinuxHost) RunCloudMirror(ctx context.Context, req domain.CloudMirrorRe
 		args = append(args, "--dry-run")
 	}
 	args = append(args, srcPath, remoteName+":"+strings.TrimPrefix(destPath, "/"))
+	done, err := placementBulk.read(ctx, logOut, "mirror")
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	cmd := stopGently(exec.CommandContext(ctx, p, args...))
 	cmd.Stdout, cmd.Stderr = logOut, logOut
 	if err := cmd.Run(); err != nil {
@@ -1047,6 +1052,11 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackup
 		logOut = io.Discard
 	}
 	logOut = &maskingWriter{w: logOut, mask: r.Mask}
+	done, err := placementBulk.read(ctx, logOut, "backup")
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	tag := backupJobTag(jobID)
 	r.RemoveStaleLocks(ctx, logOut)
 	if err := r.Backup(ctx, tag, paths, req.Exclude, logOut); err != nil {
@@ -1566,6 +1576,11 @@ func (h *LinuxHost) RunReplication(ctx context.Context, jobID, sharePath, target
 	if logOut == nil {
 		logOut = io.Discard
 	}
+	done, err := placementBulk.read(ctx, logOut, "replication")
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	ds := ""
 	if findTool("zfs") != "" {
 		ds, _ = zfsDatasetForPath(ctx, sharePath)

@@ -89,6 +89,24 @@ func TestPlacementMovePlan(t *testing.T) {
 	}
 }
 
+func TestPlacementMovePlanWarnsOfOtherPools(t *testing.T) {
+	env := newMoveEnv()
+	env.pools = []placementPool{{Mount: "/mnt/pool", Dirs: []string{"/mnt/array/imports"}, Shown: []string{"/mnt/pool/imports"}}}
+	p, err := plan(t, env, moveReq(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "The pool at /mnt/pool also shows /mnt/array/imports. While files move, that folder is empty and read-only in the pool too."; !slices.Contains(p.Warnings, want) {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	// A scheduled run that may not close the folder never gets past the pool.
+	req := moveReq(3)
+	req.Placement.Unattended = true
+	if p, err = plan(t, env, req); err != nil || !slices.Contains(p.Warnings, "The pool at /mnt/pool also shows /mnt/array/imports, so this run is skipped unless it may close the folder.") {
+		t.Errorf("check-only warnings %q %v", p.Warnings, err)
+	}
+}
+
 func TestPlacementMovePlanRefuses(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*moveEnv)

@@ -438,6 +438,17 @@ func (b *planBuilder) movePlacement() error {
 	if awaiting > 0 {
 		b.warn("%d earlier handoffs still keep their recovery copies until a SnapRAID sync covers them.", awaiting)
 	}
+	dirs := make([]string, 0, len(spec.Branches))
+	for _, br := range spec.Branches {
+		dirs = append(dirs, br.Dir)
+	}
+	pools, err := env.placementPools(dirs, saved.Rule.ClientPath, placementFSNamePrefix+saved.ID)
+	if err != nil {
+		return err
+	}
+	for _, w := range placementPoolWarnings(pools, false, spec.Unattended && !spec.CloseFolder) {
+		b.warn("%s", w)
+	}
 	b.plan.ConfirmPhrase = "move " + saved.Rule.ClientPath
 	return nil
 }

@@ -17,11 +17,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -180,6 +182,14 @@ func newGateRealEnv(t *testing.T, setup bool) gateRealEnv {
 	shares := []domain.Share{{ID: "sh_dygate", Name: gtShare, Path: gtClient,
 		SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
 		NFS: domain.NFSConfig{Enabled: true, FSID: 4711, Clients: []domain.NFSClient{{Host: "127.0.0.1", Squash: domain.SquashNone}}}}}
+	if os.Getenv("DYGATE_POOL") != "" {
+		// The pool over both whole disks has a share and an export of its
+		// own (placement_gate_pool_realtools_test.go).
+		cfg.ShareRoots = append(cfg.ShareRoots, "/mnt")
+		shares = append(shares, domain.Share{ID: "sh_dygatepool", Name: gtPoolShare, Path: gtPool,
+			SMB: domain.SMBConfig{Enabled: true, Browseable: true, Access: domain.AccessPublic},
+			NFS: domain.NFSConfig{Enabled: true, FSID: 4712, Clients: []domain.NFSClient{{Host: "127.0.0.1", Squash: domain.SquashNone}}}})
+	}
 	h := NewLinux()
 	if setup {
 		mounts, _ := os.ReadFile("/proc/mounts")
@@ -189,7 +199,8 @@ func newGateRealEnv(t *testing.T, setup bool) gateRealEnv {
 		}
 		gtSh(t, "mkdir -p "+gtClient+" && printf '%s\\n' '"+view.fstabLine()+"' >> /etc/fstab && systemctl daemon-reload && systemctl start '"+view.mountUnit()+"'")
 		gtSh(t, "chmod 0777 "+primary+" "+secondary)
-		if _, err := h.ApplyShares(context.Background(), cfg, shares); err != nil {
+		// The pool is mounted, and its share published, by its own test.
+		if _, err := h.ApplyShares(context.Background(), cfg, shares[:1]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,6 +251,270 @@ func (e gateRealEnv) onBranch(t *testing.T, name string, want []byte) {
 	}
 	if _, err := os.Stat(filepath.Join(e.branches[1], name)); err == nil {
 		t.Errorf("%s is on the secondary branch too", name)
+	}
+}
+
+// gtNFSStates logs the NFSv4 state nfsd holds and says whether any of it is
+// a delegation.
+func gtNFSStates(t *testing.T, when string) bool {
+	t.Helper()
+	_, out := gtTry("cat /proc/fs/nfsd/clients/*/states 2>/dev/null")
+	t.Logf("NFSv4 states %s:\n%s", when, orNone(out, "(none)"))
+	return strings.Contains(out, "type: deleg")
+}
+
+// gtDelegated says whether nfsd names a delegation on a file called name.
+// A states line names the file by its last two components.
+func gtDelegated(name string) bool {
+	_, out := gtTry("cat /proc/fs/nfsd/clients/*/states 2>/dev/null")
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "type: deleg,") && (strings.Contains(l, `/`+name+`"`) || strings.Contains(l, `"`+name+`"`)) {
+			return true
+		}
+	}
+	return false
+}
+
+// gtCloseOverNFS has an NFS client read ("read", the file written in
+// localDir first) or write ("wrote") a file in nfsDir and close it, until
+// nfsd has kept the client a delegation on it, and returns that file's
+// name. Each try uses a new name (nfsd will not delegate a file it recalled
+// within the last minute or so), and a client whose callback channel is not
+// up yet, just after a mount or an export change, gets none, so it tries for
+// up to about 90 seconds. The writer opens the file read-write: some kernels
+// delegate writes only for such opens. A try that got no delegation is
+// removed again through localDir.
+func gtCloseOverNFS(t *testing.T, how, localDir, nfsDir, prefix string) string {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	for i := 1; ; i++ {
+		name := fmt.Sprintf("%s-%d.txt", prefix, i)
+		local, nfs := filepath.Join(localDir, name), filepath.Join(nfsDir, name)
+		if how == "read" {
+			if err := os.WriteFile(local, []byte("read\n"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			gtSh(t, "cat "+nfs+" >/dev/null")
+		} else {
+			gtSh(t, "echo wrote 1<> "+nfs)
+		}
+		for j := 0; j < 3 && !gtDelegated(name); j++ {
+			time.Sleep(time.Second)
+		}
+		if gtDelegated(name) {
+			gtNFSStates(t, fmt.Sprintf("after the client %s and closed %s (try %d)", how, name, i))
+			return name
+		}
+		t.Logf("try %d: nfsd kept no delegation on %s", i, name)
+		if err := os.Remove(local); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			gtNFSStates(t, "at the last try")
+			t.Fatalf("nfsd kept the client no delegation on a file it %s and closed in %d tries over 90 s, so the recall cannot be tested", how, i)
+		}
+		time.Sleep(10 * time.Second)
+	}
+}
+
+// gtDelegationGone checks, with the window held, that the delegation on
+// name was recalled.
+func gtDelegationGone(t *testing.T, name string) {
+	t.Helper()
+	if gtDelegated(name) {
+		t.Errorf("the delegation on %s is still there with the window held", name)
+	} else {
+		t.Logf("the delegation on %s was recalled", name)
+	}
+}
+
+// gtEmptyBranch removes every file on branch. A file an NFS client holds a
+// delegation on stays open in the mount it was taken through, the view or
+// the pool; removed on the branch it would stay open there, unlinked, with
+// no path left to recall the delegation by, and keep every window shut. So
+// the delegations on the files of both branches are recalled first, through
+// the view and every pool over the disks (the closing run's own recall),
+// and the files removed through the view (which recalls any on the view's
+// file once more). Then it waits until mergerfs holds nothing open under
+// the branches.
+func gtEmptyBranch(t *testing.T, e gateRealEnv, branch string) {
+	t.Helper()
+	var files []placementBranchFile
+	for _, b := range e.branches { // the wait below is for both
+		_ = filepath.WalkDir(b, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				rel, _ := filepath.Rel(b, p)
+				files = append(files, placementBranchFile{b, rel})
+			}
+			return nil
+		})
+	}
+	if e.gate.recallIdle(context.Background(), e.target, files) {
+		t.Logf("recalled delegations before emptying %s", branch)
+	}
+	gtSh(t, "cd "+branch+" && find . -mindepth 1 ! -type d -print0 | (cd "+gtClient+" && xargs -0r rm -f --) && find "+branch+" -mindepth 1 -depth -type d -delete")
+	start := time.Now()
+	for {
+		r, err := NewAccessObserver().CheckExclusiveAccess(context.Background(), e.branches)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left []string
+		for _, it := range r.Processes.Items {
+			for _, b := range e.branches {
+				if (it.Kind == "process_open" || it.Kind == "process_deleted") && strings.HasPrefix(it.Path, b+"/") {
+					left = append(left, describeAccessItem(it))
+				}
+			}
+		}
+		if len(left) == 0 {
+			t.Logf("%s is empty and nothing under the branches is open (%s)", branch, time.Since(start).Round(time.Millisecond))
+			return
+		}
+		if time.Since(start) > 90*time.Second {
+			gtNFSStates(t, "with files still open")
+			t.Fatalf("files are still open under the branches 90 s after %s was emptied: %s", branch, strings.Join(left, "; "))
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// gtWindowAtOnce acquires the window, which must open at the first attempt.
+func gtWindowAtOnce(t *testing.T, g *placementGate, target PlacementGateTarget, a PlacementGateApproval) *heldPlacementGate {
+	t.Helper()
+	start := time.Now()
+	held, err := g.acquire(context.Background(), target, a)
+	if err != nil {
+		_, diag := gtTry("cat /proc/fs/nfsd/clients/*/states; ls -l /proc/[0-9]*/fd 2>/dev/null | grep dygate")
+		t.Fatalf("the window did not open at the first attempt: %v\nwho holds it:\n%s", err, diag)
+	}
+	t.Logf("the window opened in %s", time.Since(start).Round(time.Millisecond))
+	gtNFSStates(t, "with the window held")
+	return held
+}
+
+// gtCachedWhileClosed is the NFS client that looks into the folder while a
+// window closes it. Its mount nfs shows the folder that local shows on this
+// machine (the view, or the folder in a pool); top is a file in it. A file
+// sub/x.txt is made in a subfolder. Each round, the client lists the folder
+// and reads both files just before the window is asked for. In the first
+// rounds it looks once more as soon as the window is held, in a different
+// way each, and the window is released at once: a file opened then is
+// missing, and the client may keep that under the attributes it has of the
+// real folder, or that nfsd still has cached. In the last two it goes on
+// looking while the window closes and for 2 s after it is held. After the
+// release, with nothing in the folder changed, the client must show both
+// files again, listed and
+// readable, within 90 s; how long each took is logged. A round that fails
+// changes the change time of every directory of the folder on the branches
+// before the next, so rounds stay apart. It uses nothing but acquire and
+// release, so it runs on a gate without the fix too.
+func gtCachedWhileClosed(t *testing.T, e gateRealEnv, nfs, local, top string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(local, "sub"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(local, top)); err != nil { // run on its own
+		if err := os.WriteFile(filepath.Join(local, top), []byte(top+"\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(local, "sub", "x.txt"), []byte("x\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(local, "sub")) })
+	files := []struct{ name, dir, file string }{
+		{top, nfs, top},
+		{"sub/x.txt", filepath.Join(nfs, "sub"), "x.txt"},
+	}
+	list := "ls -A " + nfs + " " + nfs + "/sub; "
+	open := "cat " + nfs + "/" + top + " " + nfs + "/sub/x.txt; "
+	here := "stat " + local + " " + local + "/sub; "
+	// What the client does in the first six rounds once the window is held.
+	// Opening a file asks the server nothing about the folder; listing it
+	// fetches its attributes too.
+	quickLooks := []string{open, open + list, list + open, here + open, here + open + list, here + list + open}
+	shows := func(dir, file string) bool {
+		// Opened first: a listing would make the client look afresh.
+		if ok, _ := gtTry("cat " + filepath.Join(dir, file) + " >/dev/null"); !ok {
+			return false
+		}
+		ok, out := gtTry("ls -A " + dir)
+		return ok && slices.Contains(strings.Fields(out), file)
+	}
+	for round := 1; round <= len(quickLooks)+2; round++ {
+		quick := round <= len(quickLooks)
+		look := open + list
+		if quick {
+			look = quickLooks[round-1]
+		}
+		for _, f := range files {
+			start := time.Now()
+			for !shows(f.dir, f.file) {
+				if time.Since(start) > 90*time.Second {
+					t.Fatalf("round %d: the client does not show %s before the window", round, f.name)
+				}
+				time.Sleep(time.Second)
+			}
+		}
+		stop, done := make(chan struct{}), make(chan int)
+		go func() {
+			n := 0
+			for {
+				select {
+				case <-stop:
+					done <- n
+					return
+				default:
+				}
+				if quick {
+					time.Sleep(10 * time.Millisecond)
+					continue
+				}
+				gtTry(look)
+				n++
+			}
+		}()
+		held, err := e.gate.acquire(context.Background(), e.target, e.approval(true))
+		switch {
+		case err != nil:
+		case quick:
+			_, out := gtTry(look)
+			t.Logf("round %d, with the window held: %s\n%s", round, look, out)
+		default:
+			time.Sleep(2 * time.Second)
+		}
+		close(stop)
+		looks := <-done
+		if err != nil {
+			t.Fatalf("round %d: the window did not open: %v", round, err)
+		}
+		if err := held.release(); err != nil {
+			t.Fatal(err)
+		}
+		released := time.Now()
+		var took []string
+		failed := false
+		for _, f := range files {
+			for !shows(f.dir, f.file) && time.Since(released) < 90*time.Second {
+				time.Sleep(500 * time.Millisecond)
+			}
+			if !shows(f.dir, f.file) {
+				_, out := gtTry("ls -A " + f.dir)
+				t.Errorf("round %d: %s is still missing over NFS %s after the window (the client lists %q)", round, f.name, time.Since(released).Round(time.Second), out)
+				failed = true
+				continue
+			}
+			took = append(took, fmt.Sprintf("%s after %s", f.name, time.Since(released).Round(100*time.Millisecond)))
+		}
+		t.Logf("round %d: the client looked %d times while the window closed; back: %s", round, looks, orNone(strings.Join(took, ", "), "none"))
+		if failed {
+			// The folder is the branch directories, in the view and in
+			// the pool alike.
+			for _, b := range e.branches {
+				gtTry("find " + b + " -xdev -type d -exec chmod u+rwx {} +")
+			}
+		}
 	}
 }
 
@@ -325,6 +600,46 @@ func TestRealPlacementGate(t *testing.T) {
 		e.onBranch(t, "multi.bin", gatePattern("a64", "l32", "s32", "n32"))
 	})
 
+	// An NFSv4 client may keep a delegation on a file it has closed, which
+	// keeps the file open in the view; the window recalls it before closing.
+	for _, how := range []string{"read", "wrote"} {
+		t.Run("an NFS client "+how+" a file and closed it: the window opens at the first attempt", func(t *testing.T) {
+			name := gtCloseOverNFS(t, how, gtClient, gtNFS, "deleg-"+how)
+			held := gtWindowAtOnce(t, e.gate, e.target, e.approval(true))
+			gtDelegationGone(t, name)
+			if err := held.release(); err != nil {
+				t.Fatal(err)
+			}
+			e.asBefore(t, string(smbBefore), string(nfsBefore))
+			gtNFSStates(t, "after the window")
+			if b, err := os.ReadFile(filepath.Join(gtClient, name)); err != nil || string(b) != how+"\n" {
+				t.Errorf("%s reads %q (%v) after the window", name, b, err)
+			}
+		})
+	}
+
+	t.Run("an application keeping a file open over NFS keeps the window shut", func(t *testing.T) {
+		h := startGateHolder(t, "NFS", filepath.Join(gtNFS, "deleg-open.bin"))
+		h.do(t, "write 0 16 a")
+		gtNFSStates(t, "with the file open")
+		_, err := e.gate.acquire(ctx, e.target, e.approval(true))
+		var r *PlacementGateRefusal
+		if !errors.As(err, &r) || !r.Busy || r.RestoreErr != nil {
+			t.Fatalf("got %v, want a busy refusal that put everything back", err)
+		}
+		t.Logf("refused while open: %v", err)
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
+		h.do(t, "write 16 16 b")
+		h.do(t, "close")
+		gtNFSStates(t, "after the close")
+		held := gtWindowAtOnce(t, e.gate, e.target, e.approval(true))
+		if err := held.release(); err != nil {
+			t.Fatal(err)
+		}
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
+		e.onBranch(t, "deleg-open.bin", gatePattern("a16", "b16"))
+	})
+
 	tryAll := func(t *testing.T, mustWork bool) {
 		t.Helper()
 		attempts := map[string]string{
@@ -339,10 +654,16 @@ func TestRealPlacementGate(t *testing.T) {
 			"NFS create":   "echo x > " + gtNFS + "/new-nfs",
 		}
 		for name, cmd := range attempts {
+			start := time.Now()
 			ok, out := gtTry(cmd)
-			for i := 0; mustWork && !ok && i < 6; i++ { // clients reconnect on their own
-				time.Sleep(5 * time.Second)
+			// Clients reconnect on their own, and an NFS client may have
+			// cached a lookup it made while the folder was closed.
+			for mustWork && !ok && time.Since(start) < 90*time.Second {
+				time.Sleep(time.Second)
 				ok, out = gtTry(cmd)
+			}
+			if mustWork && ok && time.Since(start) > time.Second {
+				t.Logf("%s worked again after %s", name, time.Since(start).Round(time.Second))
 			}
 			switch {
 			case mustWork && !ok:
@@ -382,6 +703,13 @@ func TestRealPlacementGate(t *testing.T) {
 		tryAll(t, true)
 		e.onBranch(t, "multi.bin", gatePattern("a64", "l32", "s32", "n32"))
 		gtSh(t, "rm -f "+gtClient+"/new-*")
+	})
+
+	// The export is withdrawn once the drain is over, so the client sees
+	// the closed view only for that long; after that it gets errors.
+	t.Run("an NFS client that looks while the folder closes shows it again after the window", func(t *testing.T) {
+		gtCachedWhileClosed(t, e, gtNFS, gtClient, "multi.bin")
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
 	})
 
 	t.Run("agent killed while holding: the next start puts access back", func(t *testing.T) {

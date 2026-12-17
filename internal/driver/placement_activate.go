@@ -45,6 +45,9 @@ type placementActivateEnv interface {
 	// placementRootDevice is the device number of the machine's own root
 	// filesystem: storage a placement tier must never be.
 	placementRootDevice() (uint64, error)
+	// placementPools lists the mergerfs pools that show dirs, other than the
+	// rule's view at clientPath named fsname ("" for any placement view).
+	placementPools(dirs []string, clientPath, fsname string) ([]placementPool, error)
 }
 
 func (e linuxStorageEnv) observePlacementDir(dirPath string) (domain.ObservedAssignment, error) {
@@ -212,6 +215,13 @@ func (b *planBuilder) activatePlacement() error {
 		// The folder was already there; taking it back would remove what the
 		// plan did not make. (Only an empty folder was accepted here.)
 		b.plan.Undo = b.plan.Undo[:len(b.plan.Undo)-1]
+	}
+	pools, err := env.placementPools(want, view.ClientPath, view.Name)
+	if err != nil {
+		return err
+	}
+	for _, w := range placementPoolWarnings(pools, true, false) {
+		b.warn("%s", w)
 	}
 	b.plan.ConfirmPhrase = "activate " + view.ClientPath
 	b.plan.ApprovedAssignments = approved
@@ -525,6 +535,26 @@ func (e mockStorageEnv) placementMountTable() string {
 func (e mockStorageEnv) placementMergerFSVersion() string { return "mergerfs v2.40.2 (demo build)" }
 
 func (e mockStorageEnv) placementRootDevice() (uint64, error) { return demoDevice("rootfs"), nil }
+
+// placementPools are the demo machine's mergerfs pools over dirs: it mounts
+// no views, so any pool at the client path is the rule's own.
+func (e mockStorageEnv) placementPools(dirs []string, clientPath, _ string) ([]placementPool, error) {
+	var out []placementPool
+	for _, p := range e.pools {
+		if p.Kind != "mergerfs" || p.Mountpoint == clientPath {
+			continue
+		}
+		var branches []string
+		for _, mem := range p.Members {
+			branches = append(branches, mem.Path)
+		}
+		if pool, ok := poolOver(p.Mountpoint, branches, dirs); ok {
+			pool.Dev = demoDevice(p.Mountpoint)
+			out = append(out, pool)
+		}
+	}
+	return out, nil
+}
 
 // demoIdentity and demoDevice derive stable made-up ids for the demo machine
 // from a seed, so the same mount gives the same identity every time.

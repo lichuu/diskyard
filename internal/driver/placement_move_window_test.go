@@ -6,9 +6,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"diskyard/internal/domain"
 )
@@ -184,5 +188,205 @@ func TestPlacementScheduledWindowIsItsOwn(t *testing.T) {
 	}
 	if _, ok := h.placementMoveAccess("01RULE", true, false).(checkOnlyAccess); !ok {
 		t.Fatal("a scheduled run without consent took a window")
+	}
+}
+
+// --- NFSv4 delegations before a closing run decides what is idle ---
+
+// recallingAccess is a window over the fixture's rule: it counts closings,
+// as countingAccess, and recalls through a test gate (placementGate's
+// recallIdle) before it is taken, noting what it was asked for.
+type recallingAccess struct {
+	countingAccess
+	g      *placementGate
+	target PlacementGateTarget
+	asked  [][]placementBranchFile
+}
+
+func (a *recallingAccess) recallIdle(ctx context.Context, files []placementBranchFile) bool {
+	a.asked = append(a.asked, files)
+	return a.g.recallIdle(ctx, a.target, files)
+}
+
+// delegationFixture: every file of the fixture is an hour old, report.pdf
+// two days, so a run with a minimum age of a day has report.pdf to move and
+// nothing else. The view shows each file as a file of its own; holds says
+// which branch files a process has open: an NFSv4 delegation (nfsd keeps the
+// file open in the view, so mergerfs keeps the branch file open) for as long
+// as host.delegs has it, or an application for good.
+type delegationFixture struct {
+	f      *moveFixture
+	host   *fakeGateHost
+	acc    *recallingAccess
+	view   map[string]fileKey // by relative path
+	branch map[string]fileKey
+	app    map[string]bool // held open by an application
+}
+
+func newDelegationFixture(t *testing.T) *delegationFixture {
+	t.Helper()
+	f := newMoveFixture(t)
+	for rel := range f.want {
+		f.age(t, rel, time.Hour)
+	}
+	f.age(t, "done/report.pdf", 48*time.Hour)
+	g, host, _ := newTestGate(t)
+	target := gateTarget()
+	target.Rule.Rule = f.rule
+	d := &delegationFixture{f: f, host: host, acc: &recallingAccess{g: g, target: target},
+		view: map[string]fileKey{}, branch: map[string]fileKey{}, app: map[string]bool{}}
+	host.nfsFiles, host.delegs = map[string]fileKey{}, map[fileKey]bool{}
+	i := uint64(0)
+	for rel := range f.want {
+		i++
+		d.view[rel] = fileKey{unix.Mkdev(0, 60), 1000 + i}
+		host.nfsFiles[filepath.Join("/srv/imports", rel)] = d.view[rel]
+		var st unix.Stat_t
+		if err := unix.Stat(filepath.Join(f.primary, rel), &st); err != nil {
+			t.Fatal(err)
+		}
+		d.branch[rel] = fileKey{uint64(st.Dev), st.Ino}
+	}
+	return d
+}
+
+func (d *delegationFixture) delegate(rel string) { d.host.delegs[d.view[rel]] = true }
+
+func (d *delegationFixture) busy(ctx context.Context) (map[fileKey]string, error) {
+	out, err := testBusy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for rel, k := range d.view {
+		if d.host.delegs[k] || d.app[rel] {
+			out[d.branch[rel]] = "open"
+		}
+	}
+	return out, nil
+}
+
+func (d *delegationFixture) run(t *testing.T) (*PlacementMoveReport, error) {
+	t.Helper()
+	deps := closingDeps(d.f, d.acc, nil)
+	deps.busy, deps.recallSettle = d.busy, 50*time.Millisecond
+	job := d.f.job()
+	job.MinAge = 24 * time.Hour
+	return runPlacementMove(context.Background(), job, deps)
+}
+
+// A file only a delegation holds open is recalled through the view before
+// the run decides, and moves: the folder closes once.
+func TestPlacementClosingRunRecallsDelegationsFirst(t *testing.T) {
+	d := newDelegationFixture(t)
+	d.delegate("done/report.pdf")
+	d.delegate("done/disk.img") // too new to move: not recalled
+	rep, err := d.run(t)
+	if err != nil || d.acc.acquired != 1 || rep.MovedFiles != 1 {
+		t.Fatalf("err %v, closed %d, report %+v", err, d.acc.acquired, rep)
+	}
+	if want := []string{"/srv/imports/done/report.pdf"}; !slices.Equal(d.host.recalled, want) {
+		t.Errorf("recalled %v, want %v", d.host.recalled, want)
+	}
+	if len(d.acc.asked) != 1 || len(d.acc.asked[0]) != 1 || d.acc.asked[0][0] != (placementBranchFile{d.f.primary, "done/report.pdf"}) {
+		t.Errorf("asked %v", d.acc.asked)
+	}
+	if !d.host.delegs[d.view["done/disk.img"]] {
+		t.Error("a file with nothing due was recalled")
+	}
+	if got := d.f.onSecondary(t); !slices.Equal(got, []string{"done/report.pdf"}) {
+		t.Errorf("moved %v", got)
+	}
+}
+
+// A file an application has open stays busy, delegation or not, and a run
+// with nothing else to do closes nothing.
+func TestPlacementClosingRunKeepsReallyOpenFiles(t *testing.T) {
+	d := newDelegationFixture(t)
+	d.app["done/report.pdf"] = true
+	_, err := d.run(t)
+	if !errors.Is(err, ErrPlacementNothingToMove) || d.acc.acquired != 0 || len(d.host.recalled) != 0 {
+		t.Fatalf("err %v, closed %d, recalled %v", err, d.acc.acquired, d.host.recalled)
+	}
+	// Delegated and open: the recall is asked, the file stays open.
+	d.delegate("done/report.pdf")
+	_, err = d.run(t)
+	if !errors.Is(err, ErrPlacementNothingToMove) || d.acc.acquired != 0 || len(d.host.recalled) != 1 {
+		t.Fatalf("err %v, closed %d, recalled %v", err, d.acc.acquired, d.host.recalled)
+	}
+	if got := d.f.onSecondary(t); len(got) != 0 {
+		t.Fatalf("moved %v", got)
+	}
+}
+
+// Nothing due at all: nothing is recalled, even with delegations.
+func TestPlacementClosingRunRecallsNothingForNothing(t *testing.T) {
+	d := newDelegationFixture(t)
+	d.f.age(t, "done/report.pdf", time.Hour)
+	for rel := range d.view {
+		d.delegate(rel)
+	}
+	if _, err := d.run(t); !errors.Is(err, ErrPlacementNothingToMove) || len(d.acc.asked) != 0 || d.host.reads != 0 {
+		t.Fatalf("err %v, asked %v, %d readings of the states", err, d.acc.asked, d.host.reads)
+	}
+}
+
+// A recall that cannot be made (nfsd's states unreadable, a file not in the
+// view) is no error of the run's: it goes on as without it.
+func TestPlacementClosingRunRecallFailureIsNoError(t *testing.T) {
+	d := newDelegationFixture(t)
+	d.delegate("done/report.pdf")
+	d.host.fail["delegations"] = errors.New("permission denied")
+	if _, err := d.run(t); !errors.Is(err, ErrPlacementNothingToMove) || d.acc.acquired != 0 {
+		t.Fatalf("err %v, closed %d", err, d.acc.acquired)
+	}
+	delete(d.host.fail, "delegations")
+	delete(d.host.nfsFiles, "/srv/imports/done/report.pdf")
+	if _, err := d.run(t); !errors.Is(err, ErrPlacementNothingToMove) || d.acc.acquired != 0 {
+		t.Fatalf("err %v, closed %d", err, d.acc.acquired)
+	}
+	// The view not mounted: nothing is opened under the client path.
+	d.host.nfsFiles["/srv/imports/done/report.pdf"] = d.view["done/report.pdf"]
+	d.host.mounted = false
+	if _, err := d.run(t); !errors.Is(err, ErrPlacementNothingToMove) || len(d.host.recalled) != 0 {
+		t.Fatalf("err %v, recalled %v", err, d.host.recalled)
+	}
+}
+
+// Through a pool over the disks too, where the client may have the file.
+func TestPlacementClosingRunRecallsThroughAPool(t *testing.T) {
+	d := newDelegationFixture(t)
+	d.host.pools = []placementPool{{Mount: "/mnt/pool", Dev: 77, Dirs: []string{d.f.primary}, Shown: []string{"/mnt/pool/imports"}}}
+	k := fileKey{unix.Mkdev(0, 77), 1}
+	d.host.nfsFiles["/mnt/pool/imports/done/report.pdf"] = k
+	d.view["done/report.pdf"] = k // the client holds it in the pool
+	d.delegate("done/report.pdf")
+	rep, err := d.run(t)
+	if err != nil || rep.MovedFiles != 1 || !slices.Equal(d.host.recalled, []string{"/mnt/pool/imports/done/report.pdf"}) {
+		t.Fatalf("err %v, report %+v, recalled %v", err, rep, d.host.recalled)
+	}
+}
+
+// A run that does not close the folder, and the preview, recall nothing:
+// they read only.
+func TestPlacementPreviewAndOpenRunsRecallNothing(t *testing.T) {
+	d := newDelegationFixture(t)
+	d.delegate("done/report.pdf")
+	busy, err := d.busy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := scanPlacement(context.Background(), d.f.rule, d.f.deps(nil).probe, busy)
+	if err != nil || len(d.acc.asked) != 0 || d.host.reads != 0 {
+		t.Fatalf("preview %v, asked %v", err, d.acc.asked)
+	}
+	if !slices.ContainsFunc(v.Skipped, func(f domain.PlacementFinding) bool { return f.Code == "open" }) {
+		t.Errorf("the preview does not show the file as open: %+v", v.Skipped)
+	}
+	deps := d.f.deps(nil)
+	deps.access, deps.busy = d.acc, d.busy
+	job := d.f.job()
+	job.MinAge = 24 * time.Hour
+	if _, err := runPlacementMove(context.Background(), job, deps); err != nil || len(d.acc.asked) != 0 || d.acc.acquired != 1 {
+		t.Fatalf("err %v, asked %v, acquired %d", err, d.acc.asked, d.acc.acquired)
 	}
 }

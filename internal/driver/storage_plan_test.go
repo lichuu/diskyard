@@ -36,6 +36,8 @@ type fakeEnv struct {
 	// Adoption fixtures: /proc/mounts, and Btrfs filesystems by UUID.
 	mounts    []procMount
 	btrfsUUID map[string]btrfsInfo
+	// Other mergerfs pools over placement directories.
+	pools []placementPool
 }
 
 const tb = int64(1_000_204_886_016)

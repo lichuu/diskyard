@@ -511,7 +511,7 @@ func (e linuxStorageEnv) placementHandoffs(ruleID string) ([]HandoffRecord, []Co
 // same tree gives the same examples.
 func readPlacementContents(dir string) placementContents {
 	var c placementContents
-	fd, err := openDirNoFollow(dir)
+	fd, err := openPlacementDir(dir)
 	if err != nil {
 		c.Problem = err.Error()
 		return c

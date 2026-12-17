@@ -73,7 +73,7 @@ type placementEntry struct {
 	size        int64
 	tier        string
 	dir         string // the branch directory the entry was found under
-	ino         uint64
+	dev, ino    uint64
 	mtime       int64 // unix nanoseconds
 	skip        string
 	conflict    bool
@@ -91,6 +91,7 @@ type placementCandidate struct {
 	tier  string
 	dir   string
 	size  int64
+	dev   uint64
 	ino   uint64
 	mtime int64
 }
@@ -146,7 +147,7 @@ func (s *placementScan) walk(ctx context.Context, fd int, rel string, branch *do
 				s.incomplete("unreadable", path)
 				continue
 			}
-			e := placementEntry{mode: st.Mode, size: int64(st.Size), tier: branch.Tier, dir: branch.Directory, ino: st.Ino, mtime: st.Mtime.Sec*1e9 + int64(st.Mtime.Nsec)}
+			e := placementEntry{mode: st.Mode, size: int64(st.Size), tier: branch.Tier, dir: branch.Directory, dev: unix.Mkdev(st.Dev_major, st.Dev_minor), ino: st.Ino, mtime: st.Mtime.Sec*1e9 + int64(st.Mtime.Nsec)}
 			typ := st.Mode & unix.S_IFMT
 			switch {
 			case st.Mask&unix.STATX_SUBVOL != 0 && root.Subvol != 0 && st.Subvol != root.Subvol:
@@ -218,7 +219,7 @@ func placementMount(ctx context.Context, path string, fd int) (string, int64, er
 		return "", 0, err
 	}
 	var st domain.SourceState
-	sourceMountFacts(&st, path, string(mounts), string(fstab), "", func(dev string) string { return lookupBlockUUID(ctx, dev) })
+	sourceMountFacts(&st, path, mountinfoWithoutCovers(string(mounts)), string(fstab), "", func(dev string) string { return lookupBlockUUID(ctx, dev) })
 	if st.MountPoint == "" || st.MountPoint == "/" || st.Problem != "" || st.MountIdentity == "" || (st.FSType != "ext4" && st.FSType != "xfs" && st.FSType != "btrfs") {
 		return "", 0, errors.New("unverified mount")
 	}
@@ -243,7 +244,7 @@ func scanPlacement(ctx context.Context, p domain.PlacementRule, probe placementP
 // files, in path order, for the mover.
 func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe placementProbe, busy map[fileKey]string) (*domain.PlacementPreview, []placementCandidate, error) {
 	var eligible []placementCandidate
-	v := &domain.PlacementPreview{Complete: true, NextWrite: "blocked", Branches: []domain.PlacementBranch{}, Skipped: []domain.PlacementFinding{}, Blockers: []domain.PlacementFinding{}}
+	v := &domain.PlacementPreview{Complete: true, NextWrite: "blocked", Branches: []domain.PlacementBranch{}, Skipped: []domain.PlacementFinding{}, Blockers: []domain.PlacementFinding{}, Warnings: []string{}}
 
 	s := placementScan{v, make(map[string]placementEntry), busy}
 	if busy == nil {
@@ -267,7 +268,7 @@ func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe 
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			fd, err := openDirNoFollow(path)
+			fd, err := openPlacementDir(path)
 			if err != nil {
 				s.incomplete("unavailable", path)
 				continue
@@ -322,7 +323,7 @@ func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe 
 		case dest != "" && e.tier != dest && e.mode&unix.S_IFMT == unix.S_IFREG:
 			v.EligibleFiles++
 			v.EligibleBytes += e.size
-			eligible = append(eligible, placementCandidate{rel: path, tier: e.tier, dir: e.dir, size: e.size, ino: e.ino, mtime: e.mtime})
+			eligible = append(eligible, placementCandidate{rel: path, tier: e.tier, dir: e.dir, size: e.size, dev: e.dev, ino: e.ino, mtime: e.mtime})
 			// A file cannot span branches. Simulate first-fit in stable path order.
 			idx := slices.IndexFunc(available, func(n int64) bool { return n >= e.size })
 			if idx < 0 {
@@ -342,5 +343,8 @@ func scanPlacementCandidates(ctx context.Context, p domain.PlacementRule, probe 
 }
 
 func previewPlan(v *domain.PlacementPreview) domain.StoragePlan {
+	if v.Warnings == nil {
+		v.Warnings = []string{}
+	}
 	return domain.StoragePlan{Action: "preview", Kind: "placement", Placement: v, Summary: fmt.Sprintf("%d eligible files", v.EligibleFiles), Steps: []domain.StorageStep{}, Warnings: []string{}}
 }

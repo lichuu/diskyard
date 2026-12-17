@@ -344,7 +344,12 @@ func (m *MockHost) PlanStorageOp(_ context.Context, req domain.StorageOpRequest)
 		}
 		switch req.Action {
 		case "preview":
-			return previewPlan(&domain.PlacementPreview{NextWrite: "blocked", Blockers: []domain.PlacementFinding{{Code: "demo_no_filesystem", Count: 1, Examples: []string{}}}}), nil
+			rule := *req.Placement.Proposed
+			m.mu.Lock()
+			pools, _ := m.storageEnv().placementPools(placementRuleDirs(rule), rule.ClientPath, "")
+			m.mu.Unlock()
+			return previewPlan(&domain.PlacementPreview{NextWrite: "blocked", Blockers: []domain.PlacementFinding{{Code: "demo_no_filesystem", Count: 1, Examples: []string{}}},
+				Warnings: placementPoolWarnings(pools, false, false)}), nil
 		case "activate", "drain", "detach":
 			// The demo machine plans these for real, like every other plan:
 			// it mounts no view, so drain and detach refuse when they look

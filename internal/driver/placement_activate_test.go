@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,6 +66,10 @@ func (e *fakeEnv) placementMountTable() string { return e.files["/proc/mounts"] 
 func (e *fakeEnv) placementMergerFSVersion() string { return e.version }
 
 func (e *fakeEnv) placementRootDevice() (uint64, error) { return e.rootDev, nil }
+
+func (e *fakeEnv) placementPools([]string, string, string) ([]placementPool, error) {
+	return e.pools, nil
+}
 
 // plainEnv hides the activation methods: a machine that cannot read the
 // storage under a directory must refuse, not plan blind.
@@ -127,6 +132,31 @@ mount /srv/imports
 verifyview /srv/imports: placement-01RULE`, fstabLine))
 	if got := script(domain.StoragePlan{Steps: p.Undo}); !strings.Contains(got, "umount /srv/imports") {
 		t.Errorf("undo without systemd:\n%s", got)
+	}
+}
+
+func TestPlacementActivateWarnsOfOtherPools(t *testing.T) {
+	env := activationEnv()
+	env.pools = []placementPool{
+		{Mount: "/mnt/pool", Dirs: []string{"/mnt/array/imports"}, Shown: []string{"/mnt/pool/imports"}},
+		{Mount: "/mnt/whole", Dirs: []string{"/mnt/fast/imports"}, Shown: []string{"/mnt/whole"}, Open: []string{"/mnt/fast/imports"}},
+	}
+	p, err := plan(t, env, activateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"The pool at /mnt/pool also shows /mnt/array/imports. While files move, that folder is empty and read-only in the pool too.",
+		"The pool at /mnt/whole is built on /mnt/fast/imports itself, so files cannot move while it is mounted. Use a folder inside its disks.",
+		"Because of that pool, scheduled moves have to close the folder.",
+	} {
+		if !slices.Contains(p.Warnings, want) {
+			t.Errorf("warnings %q lack %q", p.Warnings, want)
+		}
+	}
+	env.pools = nil
+	if p, err = plan(t, env, activateReq()); err != nil || slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.Contains(w, "pool") }) {
+		t.Errorf("warnings without a pool: %q %v", p.Warnings, err)
 	}
 }
 
@@ -515,6 +545,18 @@ func TestPlacementActivateOnTheDemoMachine(t *testing.T) {
 	}
 	if len(p.ApprovedAssignments) != 2 {
 		t.Fatalf("demo recorded no approved storage: %+v", p.ApprovedAssignments)
+	}
+	// /mnt/disk1 is a disk of the demo's pool at /srv/storage.
+	if want := []string{
+		"The pool at /srv/storage also shows /mnt/disk1/media. While files move, that folder is empty and read-only in the pool too.",
+		"Because of that pool, scheduled moves have to close the folder.",
+	}; !slices.Equal(p.Warnings[len(p.Warnings)-2:], want) {
+		t.Errorf("demo warnings %q", p.Warnings)
+	}
+	preview := domain.StorageOpRequest{Kind: "placement", Action: "preview", Placement: &domain.PlacementRequest{Proposed: &rule}}
+	if pv, err := m.PlanStorageOp(ctx, preview); err != nil || pv.Placement == nil ||
+		!slices.Equal(pv.Placement.Warnings, []string{"The pool at /srv/storage also shows /mnt/disk1/media. While files move, that folder is empty and read-only in the pool too."}) {
+		t.Errorf("demo preview: %v %+v", err, pv.Placement)
 	}
 	// Same refusals as the real machine: a branch inside the demo's merged
 	// view is not storage of its own.

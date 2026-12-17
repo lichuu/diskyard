@@ -676,10 +676,16 @@ func (h *LinuxHost) PlanStorageOp(ctx context.Context, req domain.StorageOpReque
 			if err != nil || len(procs) == 0 {
 				busy = nil
 			}
-			v, err := scanPlacement(ctx, *req.Placement.Proposed, func(path string, fd int) (string, int64, error) { return placementMount(ctx, path, fd) }, busy)
+			rule := *req.Placement.Proposed
+			v, err := scanPlacement(ctx, rule, func(path string, fd int) (string, int64, error) { return placementMount(ctx, path, fd) }, busy)
 			if err != nil {
 				return domain.StoragePlan{}, err
 			}
+			pools, err := h.storageEnv(ctx).placementPools(placementRuleDirs(rule), rule.ClientPath, "")
+			if err != nil {
+				return domain.StoragePlan{}, err
+			}
+			v.Warnings = placementPoolWarnings(pools, false, false)
 			return previewPlan(v), nil
 		}
 		if req.Action == "move" && h.placement.rules == nil {

@@ -18,7 +18,13 @@ for (const width of [390, 1366]) {
     await page.getByLabel('Primary directories').fill('/mnt/fast/imports');
     await page.getByRole('button', { name: 'Run preview' }).click();
     await expect(page.getByText(/Demo mode cannot scan/)).toBeVisible();
+    await expect(page.getByText(/The pool at/)).toHaveCount(0);
+    // A folder on a disk of the demo's pool: moves close it in the pool too.
+    await page.getByLabel('Primary directories').fill('/mnt/disk1/media');
+    await page.getByRole('button', { name: 'Run preview' }).click();
+    await expect(page.getByText('The pool at /srv/storage also shows /mnt/disk1/media. While files move, that folder is empty and read-only in the pool too.')).toBeVisible();
     await page.getByLabel('Primary directories').fill('/mnt/other');
+    await expect(page.getByText(/The pool at/)).toHaveCount(0);
     await expect(page.getByText(/Demo mode cannot scan/)).toHaveCount(0);
     await page.route('**/api/v1/storage/plan', async route => {
       const { placement } = route.request().postDataJSON();
@@ -37,7 +43,7 @@ for (const width of [390, 1366]) {
     await expect(page.getByText(/4 file names/)).toBeVisible();
     await expect(page.getByText(/hard link × 2/)).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    expect(writes).toEqual(['plan', 'plan']);
+    expect(writes).toEqual(['plan', 'plan', 'plan']);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }

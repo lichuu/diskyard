@@ -397,6 +397,9 @@ type placementMoveDeps struct {
 	// without it, that there is something to move, and reports how long the
 	// folder was closed.
 	closes bool
+	// recallSettle bounds the wait for files to close after a recall of
+	// NFSv4 delegations; zero is placementRecallSettle.
+	recallSettle time.Duration
 }
 
 // PlacementMoveReport is what one run did, with each kind of byte apart:
@@ -724,11 +727,18 @@ func scanBlocks(preview *domain.PlacementPreview) error {
 	return fmt.Errorf("the scan blocks this move: %s", strings.Join(why, "; "))
 }
 
-// placementWorkWaits tells, reading only, whether a run has anything to do:
-// an earlier handoff to finish, or a file on the source tier that is old
-// enough or may move to relieve a fast branch under its reserve. It changes
-// nothing, not even the private areas, so it runs before the folder closes;
-// the run scans again once it has the folder to itself.
+// placementWorkWaits tells whether a run has anything to do: an earlier
+// handoff to finish, or a file on the source tier that is old enough or may
+// move to relieve a fast branch under its reserve. It changes nothing, not
+// even the private areas, so it runs before the folder closes; the run scans
+// again once it has the folder to itself.
+//
+// When nothing is due but files that would be are open, and the window can
+// recall NFSv4 delegations (delegationRecaller), it asks for those on them
+// back and looks again: nfsd keeps a delegated file open for a client that
+// has closed it, so without the recall a run would find nothing idle and
+// never close the folder. A file an application has open stays open, and
+// stays busy. The recall writes nothing and fails nothing.
 func placementWorkWaits(ctx context.Context, job placementMoveJob, deps placementMoveDeps, branches []placementBranch, from string) (bool, error) {
 	open := deps.journal
 	if open == nil {
@@ -752,30 +762,104 @@ func placementWorkWaits(ctx context.Context, job placementMoveJob, deps placemen
 	if err := scanBlocks(preview); err != nil {
 		return false, err
 	}
+	due, err := placementDueFiles(job, deps, branches, from, cands)
+	if err != nil || len(due) > 0 {
+		return len(due) > 0, err
+	}
+	rc, ok := deps.access.(delegationRecaller)
+	if !ok {
+		return false, nil
+	}
+
+	// The files that would be due were they not open.
+	_, all, err := scanPlacementCandidates(ctx, job.Rule, deps.probe, map[fileKey]string{})
+	if err != nil {
+		return false, err
+	}
+	all = slices.DeleteFunc(all, func(c placementCandidate) bool { return busy[fileKey{c.dev, c.ino}] != "open" })
+	held, err := placementDueFiles(job, deps, branches, from, all)
+	if err != nil || len(held) == 0 {
+		return false, err
+	}
+	files := make([]placementBranchFile, len(held))
+	for i, c := range held {
+		files[i] = placementBranchFile{c.dir, c.rel}
+	}
+	if !rc.recallIdle(ctx, files) {
+		return false, nil
+	}
+	// nfsd closes a file once its delegation is back, and mergerfs the
+	// branch file a moment later.
+	settle := deps.recallSettle
+	if settle <= 0 {
+		settle = placementRecallSettle
+	}
+	deadline := time.Now().Add(settle)
+	for {
+		if busy, err = deps.busy(ctx); err != nil {
+			return false, fmt.Errorf("cannot tell which files are open, so nothing is moved: %w", err)
+		}
+		if !slices.ContainsFunc(held, func(c placementCandidate) bool { return busy[fileKey{c.dev, c.ino}] != "" }) || !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(settle / 20):
+		}
+	}
+	preview, cands, err = scanPlacementCandidates(ctx, job.Rule, deps.probe, busy)
+	if err != nil {
+		return false, err
+	}
+	if err := scanBlocks(preview); err != nil {
+		return false, err
+	}
+	due, err = placementDueFiles(job, deps, branches, from, cands)
+	return len(due) > 0, err
+}
+
+// placementRecallSettle bounds how long a run waits, after a recall, for the
+// files to be closed.
+const placementRecallSettle = 2 * time.Second
+
+// placementBranchFile is a file of the rule's: rel under the branch dir.
+type placementBranchFile struct{ dir, rel string }
+
+// delegationRecaller is a window that can ask NFSv4 clients for their
+// delegations on files back before it is taken (placement_gate_recall.go).
+// It says whether a client was asked.
+type delegationRecaller interface {
+	recallIdle(ctx context.Context, files []placementBranchFile) bool
+}
+
+// placementDueFiles are the candidates a run would move now: on the source
+// tier, and old enough or on a fast branch it relieves. It reads only.
+func placementDueFiles(job placementMoveJob, deps placementMoveDeps, branches []placementBranch, from string, cands []placementCandidate) ([]placementCandidate, error) {
 	onSource := map[string]bool{}
 	for _, b := range branches {
 		onSource[b.Dir] = b.Tier == from
 	}
 	newest := time.Now().Add(-job.MinAge).UnixNano()
-	young := map[string]bool{}
+	var due, young []placementCandidate
 	for _, c := range cands {
 		switch {
 		case !onSource[c.dir]:
 		case job.MinAge == 0 || c.mtime <= newest:
-			return true, nil
+			due = append(due, c)
 		default:
-			young[c.dir] = true
+			young = append(young, c)
 		}
 	}
 	if len(young) == 0 {
-		return false, nil
+		return due, nil
 	}
 	m := &placementMover{parity: job.Parity}
 	defer m.closeSides()
 	for _, b := range branches {
 		s, err := openPlacementSide(b.Dir, b.Tier, b.Reserve, job.DirInodes[b.Dir], false)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		m.sides = append(m.sides, s)
 	}
@@ -785,12 +869,12 @@ func placementWorkWaits(ctx context.Context, job placementMoveJob, deps placemen
 	}
 	relieving, err := m.pressure(job, from, free)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	for s := range relieving {
-		if young[s.dir] {
-			return true, nil
+	for _, c := range young {
+		if slices.ContainsFunc(m.sides, func(s *placementSide) bool { _, ok := relieving[s]; return ok && s.dir == c.dir }) {
+			due = append(due, c)
 		}
 	}
-	return false, nil
+	return due, nil
 }

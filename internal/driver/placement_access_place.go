@@ -143,10 +143,19 @@ func newAccessPlacer(targets []*accessTarget) *accessPlacer {
 		p.broken = fmt.Sprintf("cannot read this process's mount table: %v", err)
 	}
 	for _, t := range targets {
-		canon, ok := p.addAnchor(t, t.path, 0)
+		canon, ok := p.addAnchor(t, placementDirPath(t.path), 0)
 		if !ok {
 			continue
 		}
+		// Climbing with ".." out of a covered directory arrives at its
+		// cover: whoever gets there came from a checked directory. Every
+		// cover shows the same directory, so only one covered target
+		// carries it, and a check of another rule's folders none.
+		placementCovers.RLock()
+		if _, covered := placementCovers.fds[t.path]; covered && p.anchorAt(fileKey{placementCovers.dev, placementCovers.ino}) == nil {
+			p.anchors = append(p.anchors, accessAnchor{t: t, dev: placementCovers.dev, ino: placementCovers.ino})
+		}
+		placementCovers.RUnlock()
 		// Filesystems mounted beneath the target hold files under it
 		// too, on devices of their own.
 		for id, m := range p.mounts {
@@ -502,7 +511,12 @@ func (p *accessPlacer) nameRoots(h *accessHandle) []nameRoot {
 func (p *accessPlacer) openDir(r nameRoot, dir string) (int, error) {
 	p.ops++
 	how := &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS}
-	if r.fd != unix.AT_FDCWD {
+	if r.fd == unix.AT_FDCWD {
+		// A name recorded before its directory was covered leads beneath.
+		if fd, rel, ok := coveredAbove(dir); ok {
+			return unix.Openat2(fd, rel, how)
+		}
+	} else {
 		how.Resolve |= unix.RESOLVE_IN_ROOT
 		if dir = strings.TrimPrefix(dir, "/"); dir == "" {
 			dir = "."

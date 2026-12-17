@@ -37,12 +37,130 @@ type fakeGateHost struct {
 	v3Err         error
 	disconnected  []string
 	recordAtClose bool // the record existed when the view was first changed
+	// Other pools over the branches, the directories now covered, and what
+	// the record said when they were covered. exports is what nfsd serves
+	// beyond the share list (a pool's own export).
+	pools         []placementPool
+	covered       []string
+	recordAtCover string
+	exports       []string
+	// NFSv4 delegations: nfsFiles maps a path in the view or a pool to the
+	// file it shows, delegs are the files delegated now. A recalled
+	// delegation comes back at the next reading of the states, unless
+	// keepDelegs; onRead runs before each reading.
+	nfsFiles   map[string]fileKey
+	delegs     map[fileKey]bool
+	keepDelegs bool
+	recalling  map[fileKey]bool
+	onRead     func(n int)
+	reads      int
+	recalled   []string
+	// touches are the change-time moves, with what the machine showed at
+	// each; "touch" and "touch-trees" in fail make them fail, and
+	// touchPartial makes the walk stop early.
+	touches      []gateTouch
+	touchPartial bool
+}
+
+// gateTouch is one call that moved change times forward: kind "dirs"
+// (beneath the covers) or "trees", the folder covered or the view closed at
+// the time, the rule's shares published, the record still there.
+type gateTouch struct {
+	kind      string
+	dirs      []string
+	covered   bool
+	closed    bool
+	published bool
+	record    bool
+}
+
+func (f *fakeGateHost) touch(kind string, dirs []string) error {
+	_, err := os.Stat(f.recordPath)
+	f.touches = append(f.touches, gateTouch{kind: kind, dirs: slices.Clone(dirs), covered: len(f.covered) > 0,
+		closed: f.raw != gateOrigRaw, published: slices.ContainsFunc(f.current, func(sh domain.Share) bool { return sh.Name == "imports" }),
+		record: err == nil})
+	return f.fail["touch-"+kind]
+}
+
+func (f *fakeGateHost) touchDirs(dirs []string) error { return f.touch("dirs", dirs) }
+
+func (f *fakeGateHost) touchTrees(_ context.Context, dirs []string, limit time.Duration) (int, bool, error) {
+	if limit <= 0 {
+		f.t.Errorf("the walk was given no time (%s)", limit)
+	}
+	err := f.touch("trees", dirs)
+	return 3, !f.touchPartial, err
+}
+
+func (f *fakeGateHost) nfsDelegations() (map[fileKey]bool, error) {
+	f.reads++
+	if f.onRead != nil {
+		f.onRead(f.reads)
+	}
+	for k := range f.recalling {
+		if !f.keepDelegs {
+			delete(f.delegs, k)
+		}
+	}
+	f.recalling = nil
+	if err := f.fail["delegations"]; err != nil {
+		return nil, err
+	}
+	out := map[fileKey]bool{}
+	for k, v := range f.delegs {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (f *fakeGateHost) recallDelegation(root, rel string, delegs map[fileKey]bool) (fileKey, bool, error) {
+	k, ok := f.nfsFiles[filepath.Join(root, rel)]
+	if !ok {
+		return fileKey{}, false, os.ErrNotExist
+	}
+	if !delegs[k] {
+		return k, false, nil
+	}
+	f.calls = append(f.calls, "recall")
+	f.recalled = append(f.recalled, filepath.Join(root, rel))
+	if f.recalling == nil {
+		f.recalling = map[fileKey]bool{}
+	}
+	f.recalling[k] = true
+	return k, true, nil
+}
+
+func (f *fakeGateHost) poolsOver([]string, string, string) ([]placementPool, error) {
+	return f.pools, f.fail["pools"]
+}
+
+func (f *fakeGateHost) cover(_ string, dirs []string, _ []placementPool) error {
+	f.calls = append(f.calls, "cover")
+	data, _ := os.ReadFile(f.recordPath)
+	f.recordAtCover = string(data)
+	if err := f.fail["cover"]; err != nil {
+		return err
+	}
+	f.covered = slices.Clone(dirs)
+	return nil
+}
+
+func (f *fakeGateHost) uncover(string) error {
+	f.calls = append(f.calls, "uncover")
+	if err := f.fail["uncover"]; err != nil {
+		return err
+	}
+	f.covered = nil
+	return nil
 }
 
 func (f *fakeGateHost) viewBranches(string) (string, error) { return f.raw, f.fail["read"] }
 
 func (f *fakeGateHost) setViewBranches(_ string, raw string) error {
 	step := "set-open"
+	if raw == gateOrigRaw && len(f.covered) > 0 {
+		f.t.Error("the view was given its branches back while the folder was still covered")
+	}
 	if raw != gateOrigRaw {
 		step = "set-closed"
 		if _, err := os.Stat(f.recordPath); err == nil {
@@ -83,6 +201,9 @@ func (f *fakeGateHost) applyShares(_ context.Context, cfg domain.SystemConfig, s
 	if err := f.fail[step]; err != nil {
 		return err
 	}
+	if len(f.covered) > 0 && step == "apply-restore" {
+		f.t.Error("the shares were published again while the folder was still covered")
+	}
 	f.files[cfg.SambaInclude] = render.Samba(shares)
 	f.files[cfg.NFSExports] = render.Exports(shares)
 	f.current = slices.Clone(shares)
@@ -109,7 +230,7 @@ func (f *fakeGateHost) liveShares(context.Context, bool, bool) (map[string]strin
 		return nil, nil, err
 	}
 	smb := map[string]string{}
-	var nfs []string
+	nfs := slices.Clone(f.exports)
 	for _, sh := range f.current {
 		if sh.SMB.Enabled {
 			smb[strings.ToLower(sh.Name)] = sh.Path
@@ -132,12 +253,32 @@ func (f *fakeGateHost) syncfs(string) error {
 }
 
 // fakeAccess answers CheckExclusiveAccess from a script: the nth call gets
-// reports[n], the last one repeats.
+// reports[n], the last one repeats. host, when set, is told of every check
+// that keeps pools out, as "check-kept".
 type fakeAccess struct {
 	reports []*AccessReport
 	n       int
 	err     error
+	host    *fakeGateHost
+	kept    []map[uint64]bool
 }
+
+func (a *fakeAccess) keeping(kept map[uint64]bool) accessChecker { return keptFakeAccess{a, kept} }
+
+type keptFakeAccess struct {
+	a    *fakeAccess
+	kept map[uint64]bool
+}
+
+func (k keptFakeAccess) CheckExclusiveAccess(ctx context.Context, dirs []string) (*AccessReport, error) {
+	k.a.kept = append(k.a.kept, k.kept)
+	if k.a.host != nil {
+		k.a.host.calls = append(k.a.host.calls, "check-kept")
+	}
+	return k.a.CheckExclusiveAccess(ctx, dirs)
+}
+
+func (k keptFakeAccess) keeping(kept map[uint64]bool) accessChecker { return keptFakeAccess{k.a, kept} }
 
 func (a *fakeAccess) CheckExclusiveAccess(context.Context, []string) (*AccessReport, error) {
 	if a.err != nil {
@@ -213,12 +354,14 @@ func newTestGate(t *testing.T, access ...*AccessReport) (*placementGate, *fakeGa
 	if len(access) == 0 {
 		access = []*AccessReport{viewReport(), clearReport()}
 	}
-	acc := &fakeAccess{reports: access}
-	g := &placementGate{stateDir: dir, host: host, access: acc, drain: 60 * time.Millisecond, poll: 5 * time.Millisecond, now: time.Now}
+	acc := &fakeAccess{reports: access, host: host}
+	g := &placementGate{stateDir: dir, host: host, access: acc, drain: 60 * time.Millisecond, poll: 5 * time.Millisecond, recallWait: 40 * time.Millisecond, now: time.Now}
+	placementBulk = &bulkReadGate{}
 	t.Cleanup(func() {
 		placementGateMu.Lock()
 		delete(placementGateLive, dir)
 		placementGateMu.Unlock()
+		placementBulk = &bulkReadGate{}
 	})
 	return g, host, acc
 }

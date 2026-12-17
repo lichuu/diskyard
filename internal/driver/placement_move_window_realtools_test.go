@@ -6,7 +6,8 @@ package driver
 // view stays mounted and served by a real Samba share and a real NFS v4.2
 // export with clients connected, and the run closes the folder through the
 // window (the gate a manual move uses), moves a file to the slow disk and
-// opens it again. A second run, with an SMB client holding a file open,
+// opens it again. A file an NFS client read and closed, keeping a
+// delegation on it, moves at the first run. A second run, with an SMB client holding a file open,
 // waits the drain time, puts everything back and ends skipped. Run by
 // test/placement_gate_realtools.sh after TestRealPlacementGate, on the view,
 // shares and client mounts that test leaves, or on its own.
@@ -41,7 +42,7 @@ func TestRealScheduledClosingMove(t *testing.T) {
 	smbBefore, _ := os.ReadFile(e.cfg.SambaInclude)
 	nfsBefore, _ := os.ReadFile(e.cfg.NFSExports)
 	// The run moves every file it finds on the fast disk; start from none.
-	gtSh(t, "find "+e.branches[0]+" -mindepth 1 -delete")
+	gtEmptyBranch(t, e, e.branches[0])
 	state := os.Getenv("DYGATE_STATE")
 	job := placementMoveJob{RuleID: gtRuleID, Revision: 1, Rule: e.target.Rule.Rule,
 		JournalDir: filepath.Join(state, "placement-handoffs", gtRuleID)}
@@ -77,6 +78,33 @@ func TestRealScheduledClosingMove(t *testing.T) {
 		e.asBefore(t, string(smbBefore), string(nfsBefore))
 	})
 
+	t.Run("a file an NFS client read and closed, holding a delegation: the first run moves it", func(t *testing.T) {
+		name := gtCloseOverNFS(t, "read", gtClient, gtNFS, "sched-deleg")
+		rep, log, err := run()
+		if err != nil || rep.MovedFiles != 1 || rep.ClosedMs <= 0 {
+			t.Fatalf("err %v, report %+v, log %q", err, rep, log)
+		}
+		if gtDelegated(name) {
+			t.Errorf("the delegation on %s is still there after the run", name)
+		}
+		if _, err := os.Stat(filepath.Join(e.branches[1], name)); err != nil {
+			t.Errorf("%s is not on the slow disk: %v", name, err)
+		}
+		e.asBefore(t, string(smbBefore), string(nfsBefore))
+		var got string
+		for i := 0; i < 6; i++ { // the client finds the moved file again on its own
+			b, err := os.ReadFile(filepath.Join(gtNFS, name))
+			if got = string(b); err == nil && got == "read\n" {
+				break
+			}
+			t.Logf("%s over NFS, attempt %d: %q %v", name, i+1, got, err)
+			time.Sleep(5 * time.Second)
+		}
+		if got != "read\n" {
+			t.Errorf("%s over NFS after the run: %q", name, got)
+		}
+	})
+
 	t.Run("view mounted, SMB and NFS clients connected: the file moves, clients read it at the same path", func(t *testing.T) {
 		data := make([]byte, 3<<20)
 		_, _ = rand.Read(data)
@@ -85,9 +113,17 @@ func TestRealScheduledClosingMove(t *testing.T) {
 		}
 		want := sha256.Sum256(data)
 		wantHex := hex.EncodeToString(want[:])
-		// The clients see it before the run, through the same mounts.
+		// The clients see it before the run, through the same mounts. The
+		// SMB client's first open after the window above may fail once
+		// while it reconnects.
 		for _, p := range []string{gtCIFS, gtNFS} {
-			if got := sum(filepath.Join(p, "sched.bin")); got != wantHex {
+			got := sum(filepath.Join(p, "sched.bin"))
+			for i := 0; i < 5 && strings.HasPrefix(got, "error: "); i++ {
+				t.Logf("%s before the run, attempt %d: %s", p, i+1, got)
+				time.Sleep(time.Second)
+				got = sum(filepath.Join(p, "sched.bin"))
+			}
+			if got != wantHex {
 				t.Fatalf("%s before the run: %s", p, got)
 			}
 		}
@@ -151,9 +187,7 @@ func TestRealScheduledClosingMove(t *testing.T) {
 			t.Errorf("a new SMB client after the skipped run: %s", out)
 		}
 		want := sha256.Sum256(gatePattern("z4", "y4"))
-		// Read through the view, not NFS: an NFSv4 read leaves the client a
-		// read delegation, and nfsd keeps the file open while it lasts, which
-		// the gate rightly counts as in use.
+		// Read through the view: this subtest is about the SMB client.
 		if got := sum(filepath.Join(gtClient, "busy.bin")); got != hex.EncodeToString(want[:]) {
 			t.Errorf("busy.bin after the skipped run: %s", got)
 		}
