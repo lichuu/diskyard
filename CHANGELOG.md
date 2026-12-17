@@ -106,6 +106,9 @@ only from that one account.
   Diskyard edit files NixOS manages.
 - The placement preview reads folders and reports what a move would do; its
   open-file check is a moment in time, and it reports redundancy as unknown.
+- Reading backups with Rustic is new and opt-in. It is tested with local,
+  rclone and S3 repositories, not yet with a real Backblaze B2 bucket; SFTP
+  repositories are refused.
 - The binaries install to `/usr/local/bin`.
 
 ### Upgrading from a development build
