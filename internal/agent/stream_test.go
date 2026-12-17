@@ -216,7 +216,7 @@ func TestAgentRunsToOneDestinationDoNotOverlap(t *testing.T) {
 	}
 }
 
-func (h *lingeringHost) VerifyResticBackup(context.Context, string, domain.RepoCredentials, string, bool, int, io.Writer) (string, error) {
+func (h *lingeringHost) VerifyResticBackup(context.Context, string, domain.RepoCredentials, string, string, bool, int, io.Writer) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.most = max(h.most, h.active+1)
@@ -234,7 +234,7 @@ func TestAgentCheckWaitsForTheBackup(t *testing.T) {
 	}()
 	<-h.started
 	stop()
-	if sum, err := cli.VerifyResticBackup(context.Background(), root, domain.RepoCredentials{}, "", false, 0, io.Discard); err != nil || sum != "checked" {
+	if sum, err := cli.VerifyResticBackup(context.Background(), root, domain.RepoCredentials{}, "", "", false, 0, io.Discard); err != nil || sum != "checked" {
 		t.Fatalf("check = %q, %v", sum, err)
 	}
 	if h.most != 1 {

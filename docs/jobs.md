@@ -72,6 +72,17 @@ A restic job can run commands before and after the backup, for example to stop a
 
 A restic job can back up thin LVM volumes through a read-only snapshot, taken just before the backup and removed after it. It needs `"allowLVMSnapshots": true` in `agent.json`. A snapshot left by a crashed run is removed at the start of the next.
 
+#### Reading with Rustic
+
+[Rustic](https://rustic.cli.rs) reads restic repositories too. Diskyard can use it, if you choose, to check a backup, list its snapshots and files and restore from it. It is optional and read-only: restic still makes every backup and removes old snapshots, and Rustic is never asked to write.
+
+- Install the `rustic` program in `/usr/bin`; the agent runs tools only from fixed folders.
+- Set `"engine": "rustic"` on a **Verify a backup** job. Browsing and restoring take `?engine=rustic` in the API (`engine` in the body of a restore) and `--engine rustic` in `diskyard backup snapshots|ls|restore`. Without it, restic reads.
+- Rustic reads local, rclone, S3 and B2 repositories, with the same addresses and credentials as restic. For B2, Diskyard looks up the bucket's ID with the repository's key. It refuses SFTP (it cannot be held to the host keys Diskyard trusts) and the other backends.
+- Rustic reads no `rustic.toml`: not in root's config folder, not in `/etc/rustic`, not in the current folder. Diskyard gives it an empty profile of its own and only the variables the repository needs.
+- Rustic does not check what it restored. When a check restores a file, Diskyard compares it byte for byte with the backup.
+- A check that reads a subset reads at least what restic would read. Rustic can only split the packs into numbered groups, so a percentage or a size becomes a group that holds at least that share of the packs, and at least one pack of file data. `100%`, `1/1` and a size of the whole repository read every pack, and so does any subset of a repository too small to split. The job log says which group was read and how many packs it holds.
+
 ### Cloud copy (rclone)
 
 **Copy a share to cloud storage (rclone)** copies a share to a remote set up under **Protection → Cloud storage** (S3, B2, SFTP, WebDAV and others).
@@ -106,7 +117,7 @@ A snapshot is on the same disks as the data. It protects against deleted and ove
 | --- | --- |
 | **Scrub a pool** | Scrubs a ZFS, Btrfs, mdadm or SnapRAID pool. |
 | **SnapRAID sync** | Updates SnapRAID parity. See [SnapRAID and mergerfs](snapraid.md). |
-| **Verify a backup** | Runs `restic check`, optionally reading a subset of the data (`1/10`, `5%`, `500M`), and restores one random file of the latest snapshot (up to 50 MB by default) to prove it reads back. Can ping Gatus or Healthchecks with the result. |
+| **Verify a backup** | Runs `restic check`, optionally reading a subset of the data (`1/10`, `5%`, `500M`), and restores one random file of the latest snapshot (up to 50 MB by default) to prove it reads back. Can ping Gatus or Healthchecks with the result. It can use [Rustic](#reading-with-rustic) instead of restic. |
 | **Monitor another backup** | Checks, read-only, that a restic, Borg, Kopia or Proxmox Backup Server repository has a snapshot younger than the age you set. For backups made by other tools. |
 | **Empty a recycle bin** | Deletes files older than *N* days from a share's recycle bin. A share with a recycle bin retention gets one automatically. |
 | **Move finished files to slow storage** | See [Folder placement](folders.md#scheduled-moves). |

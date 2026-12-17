@@ -72,7 +72,7 @@ func addJob(t *testing.T, st *store.Store, eng *jobs.Engine, id, kind, spec stri
 
 func resticSnaps(t *testing.T, host *driver.MockHost, jobID string) int {
 	t.Helper()
-	snaps, err := host.ListBackupSnapshots(context.Background(), "vault", domain.RepoCredentials{})
+	snaps, err := host.ListBackupSnapshots(context.Background(), "vault", domain.RepoCredentials{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

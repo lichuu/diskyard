@@ -1071,9 +1071,14 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackup
 	return fmt.Sprintf("Backed up %d path(s) to %s (tag %s)", len(paths), r.Mask(repo), tag), nil
 }
 
-func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error) {
-	r, err := backupEngineFor().Open(repo, creds)
-	if errors.Is(err, errNotInstalled) {
+func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engineName string) ([]domain.BackupSnapshot, error) {
+	engine, err := readEngine(engineName)
+	if err != nil {
+		return nil, err
+	}
+	r, err := engine.Open(repo, creds)
+	if errors.Is(err, errNotInstalled) && engineName == "" {
+		// No restic: no backups yet. Rustic is asked for by name.
 		return []domain.BackupSnapshot{}, nil
 	}
 	if err != nil {

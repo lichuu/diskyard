@@ -103,8 +103,11 @@ func mockBackupChildren(sn domain.BackupSnapshot, dir string) (files []domain.Sn
 	return files, found, isFile
 }
 
-func (m *MockHost) ListBackupFiles(_ context.Context, repo string, creds domain.RepoCredentials, snapshotID, dir string) (domain.BackupFilesResponse, error) {
+func (m *MockHost) ListBackupFiles(_ context.Context, repo string, creds domain.RepoCredentials, engine, snapshotID, dir string) (domain.BackupFilesResponse, error) {
 	res := domain.BackupFilesResponse{Path: dir, Files: []domain.SnapshotFile{}}
+	if err := domain.ValidateBackupEngine(engine); err != nil {
+		return res, err
+	}
 	if err := domain.ValidateBackupSnapshotID(snapshotID); err != nil {
 		return res, err
 	}

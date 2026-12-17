@@ -110,6 +110,11 @@ func TestBackupVerifyValidate(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "read_data_subset_size_without_unit",
+			spec:    `{"repo":"/mnt/repo","readDataSubset":"500"}`,
+			wantErr: true,
+		},
+		{
 			name:    "negative_max_sample_mb",
 			spec:    `{"repo":"/mnt/repo","maxSampleMB":-1}`,
 			wantErr: true,
@@ -180,18 +185,19 @@ type verifyHostSpy struct {
 	*driver.MockHost
 	mu               sync.Mutex
 	repo, pw, subset string
+	engine           string
 	random           bool
 	maxMB, calls     int
 	log, summary     string
 	err              error
 }
 
-func (h *verifyHostSpy) VerifyResticBackup(_ context.Context, repo string, creds domain.RepoCredentials, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
+func (h *verifyHostSpy) VerifyResticBackup(_ context.Context, repo string, creds domain.RepoCredentials, engine, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
 	password := creds.Password
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.calls++
-	h.repo, h.pw, h.subset, h.random, h.maxMB = repo, password, subset, random, maxMB
+	h.repo, h.pw, h.subset, h.random, h.maxMB, h.engine = repo, password, subset, random, maxMB, engine
 	_, _ = io.WriteString(logOut, h.log)
 	return h.summary, h.err
 }
@@ -246,8 +252,32 @@ func TestBackupVerifyDelegatesToHost(t *testing.T) {
 		if _, err := drv.Run(ctx, "hv1", json.RawMessage(`{"repo":"s3:h/b","verifyRandomFile":false}`), io.Discard); err != nil {
 			t.Fatal(err)
 		}
-		if host.random || host.maxMB != defaultVerifyMaxSampleMB {
-			t.Fatalf("host got random=%v maxMB=%d", host.random, host.maxMB)
+		if host.random || host.maxMB != defaultVerifyMaxSampleMB || host.engine != "" {
+			t.Fatalf("host got random=%v maxMB=%d engine=%q", host.random, host.maxMB, host.engine)
+		}
+	})
+
+	t.Run("rustic_engine_reaches_host", func(t *testing.T) {
+		host := &verifyHostSpy{MockHost: driver.NewMock(), err: errors.New("check failed")}
+		drv := &backupVerifyDriver{store: st, host: host}
+		var logBuf bytes.Buffer
+		_, err := drv.Run(ctx, "hv1", json.RawMessage(`{"repo":"/srv/backups/restic","engine":"rustic"}`), &logBuf)
+		if host.engine != "rustic" || err == nil || err.Error() != "rustic verification failed: check failed" {
+			t.Fatalf("host got engine %q, run: %v", host.engine, err)
+		}
+		if !strings.HasPrefix(logBuf.String(), "Running rustic integrity check on /srv/backups/restic\n") ||
+			!strings.Contains(logBuf.String(), "Rustic verification failed: check failed") {
+			t.Fatalf("log:\n%s", logBuf.String())
+		}
+		for _, spec := range []string{`{"repo":"/r","engine":"borg"}`, `{"repo":"/r","engine":"Rustic"}`, `{"repo":"/r","engine":" rustic"}`} {
+			if err := drv.Validate(json.RawMessage(spec)); err == nil {
+				t.Errorf("%s was accepted", spec)
+			}
+		}
+		for _, spec := range []string{`{"repo":"/r"}`, `{"repo":"/r","engine":"restic"}`, `{"repo":"/r","engine":"rustic"}`} {
+			if err := drv.Validate(json.RawMessage(spec)); err != nil {
+				t.Errorf("%s: %v", spec, err)
+			}
 		}
 	})
 

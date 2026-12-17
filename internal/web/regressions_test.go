@@ -75,7 +75,7 @@ func TestV1BugRegressions(t *testing.T) {
 		doJSON(h, "POST", "/api/v1/jobs/"+j1.ID+"/trigger", nil, cookie, "")
 		time.Sleep(40 * time.Millisecond)
 
-		snaps, err := host.ListBackupSnapshots(context.Background(), "s3:shared-repo", domain.RepoCredentials{})
+		snaps, err := host.ListBackupSnapshots(context.Background(), "s3:shared-repo", domain.RepoCredentials{}, "")
 		if err != nil {
 			t.Fatalf("list snapshots: %v", err)
 		}

@@ -42,7 +42,7 @@ const (
 var (
 	verifySubsetPctRe   = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?)%$`)
 	verifySubsetGroupRe = regexp.MustCompile(`^([0-9]+)/([0-9]+)$`)
-	verifySubsetSizeRe  = regexp.MustCompile(`^[1-9][0-9]*[kKmMgGtT]?$`)
+	verifySubsetSizeRe  = regexp.MustCompile(`^[1-9][0-9]*[kKmMgGtT]$`)
 	repoCredentialsRe   = regexp.MustCompile(`(://)[^/@\s]+@`)
 
 	// verifyRandIntn picks the sample file; tests replace it.
@@ -59,9 +59,9 @@ var (
 )
 
 // VerifyResticBackup checks the repository and optionally test-restores
-// a random file of the latest snapshot. Credentials reach the engine only
+// a random file of the latest snapshot, with the engine named. Credentials reach the engine only
 // through its session and are masked in every log line and error.
-func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engineName, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}
@@ -78,7 +78,11 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds d
 	if maxSampleMB == 0 {
 		maxSampleMB = defaultVerifySampleMB
 	}
-	r, err := backupEngineFor().Open(repo, creds)
+	engine, err := readEngine(engineName)
+	if err != nil {
+		return "", err
+	}
+	r, err := engine.Open(repo, creds)
 	if err != nil {
 		return "", err
 	}

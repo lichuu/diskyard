@@ -108,7 +108,7 @@ func (e *realEngine) backup(t *testing.T, ctx context.Context, req domain.Restic
 
 func (e *realEngine) snapshots(t *testing.T) []domain.BackupSnapshot {
 	t.Helper()
-	snaps, err := e.c.ListBackupSnapshots(context.Background(), e.repo, e.creds)
+	snaps, err := e.c.ListBackupSnapshots(context.Background(), e.repo, e.creds, "")
 	if err != nil {
 		t.Fatalf("snapshots: %v", err)
 	}
@@ -218,14 +218,14 @@ func TestRealBackupEngine(t *testing.T) {
 	})
 
 	t.Run("list files", func(t *testing.T) {
-		res, err := e.c.ListBackupFiles(ctx, e.repo, e.creds, second.ID, data)
+		res, err := e.c.ListBackupFiles(ctx, e.repo, e.creds, "", second.ID, data)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := names(res.Files); !slices.Equal(got, []string{"cache", "docs", "photos"}) || !res.Files[0].IsDir {
 			t.Fatalf("data holds %v", res.Files)
 		}
-		res, err = e.c.ListBackupFiles(ctx, e.repo, e.creds, second.ID, filepath.Join(data, "docs"))
+		res, err = e.c.ListBackupFiles(ctx, e.repo, e.creds, "", second.ID, filepath.Join(data, "docs"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -235,11 +235,11 @@ func TestRealBackupEngine(t *testing.T) {
 		if f := res.Files[0]; f.IsDir || f.SizeBytes != 7 || f.Path != filepath.Join(data, "docs", "a.txt") || !strings.HasSuffix(f.ModTime, "Z") {
 			t.Fatalf("a.txt is %+v", f)
 		}
-		res, err = e.c.ListBackupFiles(ctx, e.repo, e.creds, second.ID, filepath.Join(data, "cache"))
+		res, err = e.c.ListBackupFiles(ctx, e.repo, e.creds, "", second.ID, filepath.Join(data, "cache"))
 		if err != nil || len(res.Files) != 0 {
 			t.Fatalf("the excluded file was backed up: %+v %v", res.Files, err)
 		}
-		if _, err := e.c.ListBackupFiles(ctx, e.repo, e.creds, second.ID, filepath.Join(data, "nowhere")); err == nil || !strings.Contains(err.Error(), "is not in snapshot") {
+		if _, err := e.c.ListBackupFiles(ctx, e.repo, e.creds, "", second.ID, filepath.Join(data, "nowhere")); err == nil || !strings.Contains(err.Error(), "is not in snapshot") {
 			t.Fatalf("a missing folder: %v", err)
 		}
 	})
@@ -278,7 +278,7 @@ func TestRealBackupEngine(t *testing.T) {
 
 	t.Run("verify", func(t *testing.T) {
 		var log bytes.Buffer
-		sum, err := e.c.VerifyResticBackup(ctx, e.repo, e.creds, "100%", true, 1, &log)
+		sum, err := e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", "100%", true, 1, &log)
 		e.clean(t, "verify", sum, log.String())
 		if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored "+data+"/") {
 			t.Fatalf("%q %v\n%s", sum, err, log.String())
@@ -308,7 +308,7 @@ func TestRealBackupEngine(t *testing.T) {
 		good := e.creds
 		e.creds = domain.RepoCredentials{Password: e.secret(t)}
 		defer func() { e.creds = good }()
-		_, err := e.c.ListBackupSnapshots(ctx, e.repo, e.creds)
+		_, err := e.c.ListBackupSnapshots(ctx, e.repo, e.creds, "")
 		if err == nil || !strings.Contains(err.Error(), "wrong password") {
 			t.Fatalf("snapshots: %v", err)
 		}
@@ -317,12 +317,12 @@ func TestRealBackupEngine(t *testing.T) {
 			t.Fatalf("backup: %v\n%s", err, log)
 		}
 		var log bytes.Buffer
-		_, err = e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", true, 1, &log)
+		_, err = e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", "", true, 1, &log)
 		if err == nil || !strings.Contains(err.Error(), "wrong password") {
 			t.Fatalf("verify: %v", err)
 		}
 		e.clean(t, "verify", err.Error(), log.String())
-		_, err = e.c.ListBackupFiles(ctx, e.repo, e.creds, second.ID, data)
+		_, err = e.c.ListBackupFiles(ctx, e.repo, e.creds, "", second.ID, data)
 		if err == nil || !strings.Contains(err.Error(), "wrong password") {
 			t.Fatalf("files: %v", err)
 		}

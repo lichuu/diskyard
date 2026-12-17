@@ -239,7 +239,7 @@ func (s *Server) registerFeatureOps(api huma.API) {
 			return nil, err
 		}
 		creds := jobs.RepoCredentials(ctx, s.Store, "restic", in.Repo, s.resticPasswordForRepo(ctx, in.Repo))
-		list, err := s.Host.ListBackupSnapshots(ctx, in.Repo, creds)
+		list, err := s.Host.ListBackupSnapshots(ctx, in.Repo, creds, "")
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

@@ -17,6 +17,7 @@ import (
 type verifyBackupReq struct {
 	Repo             string                 `json:"repo"`
 	Creds            domain.RepoCredentials `json:"creds"`
+	Engine           string                 `json:"engine,omitempty"`
 	ReadDataSubset   string                 `json:"readDataSubset,omitempty"`
 	VerifyRandomFile bool                   `json:"verifyRandomFile"`
 	MaxSampleMB      int                    `json:"maxSampleMB"`
@@ -46,7 +47,7 @@ func (s *Server) handleVerifyResticBackup(w http.ResponseWriter, r *http.Request
 	// A check waits for a backup of the same repository, and a backup for it.
 	s.streamRun(w, r, "restic repository "+req.Repo, func(logOut io.Writer) (any, error) {
 		var buf bytes.Buffer
-		sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Creds, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, io.MultiWriter(logOut, &buf))
+		sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Creds, req.Engine, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, io.MultiWriter(logOut, &buf))
 		if err != nil && buf.Len() > 0 {
 			// Keep the tool's own output with the failure: it is the diagnosis.
 			err = fmt.Errorf("%w\n%s", err, strings.TrimSpace(buf.String()))
@@ -155,10 +156,10 @@ func backupRepoLocalPath(tool, repo string) (string, bool, error) {
 
 // --- Client methods implementing driver.Host ---
 
-func (c *Client) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (c *Client) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
 	if err := c.callStream(ctx, "/rpc/backup/verify", verifyBackupReq{
-		Repo: repo, Creds: creds, ReadDataSubset: readDataSubset,
+		Repo: repo, Creds: creds, Engine: engine, ReadDataSubset: readDataSubset,
 		VerifyRandomFile: verifyRandomFile, MaxSampleMB: maxSampleMB,
 	}, &out, logOut); err != nil {
 		return "", err

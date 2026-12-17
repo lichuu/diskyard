@@ -52,13 +52,17 @@ func (e *Engine) resticJob(ctx context.Context, jobID string) (*resticBackupDriv
 
 // BackupSnapshots lists the snapshots in a backup job's repository, newest
 // first. The repository may hold other jobs' snapshots too (their tags
-// say whose they are); all of them can be restored from.
-func (e *Engine) BackupSnapshots(ctx context.Context, jobID string) ([]domain.BackupSnapshot, error) {
+// say whose they are); all of them can be restored from. engine reads the
+// repository: "" or "restic", or "rustic".
+func (e *Engine) BackupSnapshots(ctx context.Context, jobID, engine string) ([]domain.BackupSnapshot, error) {
+	if err := domain.ValidateBackupEngine(engine); err != nil {
+		return nil, invalidf("%s", err)
+	}
 	d, spec, creds, err := e.resticJob(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
-	list, err := d.host.ListBackupSnapshots(ctx, spec.Repo, creds)
+	list, err := d.host.ListBackupSnapshots(ctx, spec.Repo, creds, engine)
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +71,11 @@ func (e *Engine) BackupSnapshots(ctx context.Context, jobID string) ([]domain.Ba
 }
 
 // BackupFiles lists one folder of a snapshot in a backup job's repository.
-func (e *Engine) BackupFiles(ctx context.Context, jobID, snapshotID, dir string) (domain.BackupFilesResponse, error) {
+func (e *Engine) BackupFiles(ctx context.Context, jobID, snapshotID, dir, engine string) (domain.BackupFilesResponse, error) {
 	if err := domain.ValidateBackupSnapshotID(snapshotID); err != nil {
+		return domain.BackupFilesResponse{}, invalidf("%s", err)
+	}
+	if err := domain.ValidateBackupEngine(engine); err != nil {
 		return domain.BackupFilesResponse{}, invalidf("%s", err)
 	}
 	if err := domain.ValidateBackupPath(dir); err != nil {
@@ -78,7 +85,7 @@ func (e *Engine) BackupFiles(ctx context.Context, jobID, snapshotID, dir string)
 	if err != nil {
 		return domain.BackupFilesResponse{}, err
 	}
-	return d.host.ListBackupFiles(ctx, spec.Repo, creds, snapshotID, dir)
+	return d.host.ListBackupFiles(ctx, spec.Repo, creds, engine, snapshotID, dir)
 }
 
 // PlanRestore checks a restore and fills in its defaults without starting
@@ -91,11 +98,14 @@ func (e *Engine) PlanRestore(ctx context.Context, jobID, snapshotID string, opt 
 	if opt.InPlace && !opt.ConfirmOverwrite {
 		return domain.BackupRestoreRequest{}, invalidf("%s", domain.ErrOverwriteNotConfirmed)
 	}
+	if err := domain.ValidateBackupEngine(opt.Engine); err != nil {
+		return domain.BackupRestoreRequest{}, invalidf("%s", err)
+	}
 	d, spec, creds, err := e.resticJob(ctx, jobID)
 	if err != nil {
 		return domain.BackupRestoreRequest{}, err
 	}
-	snaps, err := d.host.ListBackupSnapshots(ctx, spec.Repo, creds)
+	snaps, err := d.host.ListBackupSnapshots(ctx, spec.Repo, creds, opt.Engine)
 	if err != nil {
 		return domain.BackupRestoreRequest{}, err
 	}
@@ -136,6 +146,9 @@ func (e *Engine) StartRestore(ctx context.Context, jobID, snapshotID string, opt
 				return "", errors.New("the job's repository changed since the restore was asked for; start it again")
 			}
 			_, _ = fmt.Fprintf(logOut, "Snapshot %s, %s, %s\n", req.SnapshotID, restoreWhat(req), restoreWhere(req))
+			if req.Engine != "" {
+				_, _ = fmt.Fprintf(logOut, "Read with %s\n", req.Engine)
+			}
 			return d.host.RestoreBackup(runCtx, req, creds, logOut)
 		}, nil
 	})

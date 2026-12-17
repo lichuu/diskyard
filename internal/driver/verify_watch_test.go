@@ -71,7 +71,7 @@ func TestVerifyResticBackupChecksAndTestRestoresSample(t *testing.T) {
 
 	const pw = "s3cr3t-pw"
 	var logBuf bytes.Buffer
-	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/backups/repo", domain.RepoCredentials{Password: pw}, "10%", true, 1, &logBuf)
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/backups/repo", domain.RepoCredentials{Password: pw}, "", "10%", true, 1, &logBuf)
 	if err != nil {
 		t.Fatalf("VerifyResticBackup: %v", err)
 	}
@@ -114,13 +114,13 @@ func TestVerifyResticBackupSizeMismatchAndNoSample(t *testing.T) {
 	verifyRandIntn = func(int) int { return 0 }
 	t.Cleanup(func() { verifyRandIntn = savedRand })
 
-	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", true, 1, nil)
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", "", true, 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "size mismatch") {
 		t.Fatalf("want size mismatch, got %v", err)
 	}
 
 	fakeTools(t, map[string]string{"restic": strings.Replace(fakeRestic, `"size":12`, `"size":99999999`, 1)})
-	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", true, 1, nil)
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", "", true, 1, nil)
 	if err != nil || sum != "Verified repo integrity (no sample file <= 1 MB in latest snapshot)" {
 		t.Fatalf("want no-sample summary, got %q, %v", sum, err)
 	}
@@ -128,7 +128,7 @@ func TestVerifyResticBackupSizeMismatchAndNoSample(t *testing.T) {
 
 func TestVerifyResticBackupCheckOnly(t *testing.T) {
 	dir := fakeTools(t, map[string]string{"restic": fakeRestic})
-	sum, err := NewLinux().VerifyResticBackup(context.Background(), "s3:host/bucket", domain.RepoCredentials{Password: "pw"}, "", false, 0, nil)
+	sum, err := NewLinux().VerifyResticBackup(context.Background(), "s3:host/bucket", domain.RepoCredentials{Password: "pw"}, "", "", false, 0, nil)
 	if err != nil || sum != "Verified repo integrity" {
 		t.Fatalf("got %q, %v", sum, err)
 	}
@@ -143,19 +143,19 @@ func TestVerifyResticBackupRejectsBadInput(t *testing.T) {
 	ctx := context.Background()
 	for name, call := range map[string]func() error{
 		"dash repo": func() error {
-			_, err := h.VerifyResticBackup(ctx, "-o=evil", domain.RepoCredentials{Password: ""}, "", false, 0, nil)
+			_, err := h.VerifyResticBackup(ctx, "-o=evil", domain.RepoCredentials{Password: ""}, "", "", false, 0, nil)
 			return err
 		},
 		"control char": func() error {
-			_, err := h.VerifyResticBackup(ctx, "/srv/r\nx", domain.RepoCredentials{Password: ""}, "", false, 0, nil)
+			_, err := h.VerifyResticBackup(ctx, "/srv/r\nx", domain.RepoCredentials{Password: ""}, "", "", false, 0, nil)
 			return err
 		},
 		"bad subset": func() error {
-			_, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "--x", false, 0, nil)
+			_, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "", "--x", false, 0, nil)
 			return err
 		},
 		"negative size": func() error {
-			_, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "", true, -1, nil)
+			_, err := h.VerifyResticBackup(ctx, "/srv/r", domain.RepoCredentials{Password: ""}, "", "", true, -1, nil)
 			return err
 		},
 	} {
@@ -174,7 +174,7 @@ exit 1
 `})
 	const pw = "s3cr3t-pw"
 	var logBuf bytes.Buffer
-	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: pw}, "", true, 0, &logBuf)
+	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: pw}, "", "", true, 0, &logBuf)
 	if err == nil {
 		t.Fatal("expected failure")
 	}
@@ -192,7 +192,7 @@ func TestVerifyResticBackupFollowsCallerContextOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := NewLinux().VerifyResticBackup(ctx, "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", false, 0, nil)
+	_, err := NewLinux().VerifyResticBackup(ctx, "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", "", false, 0, nil)
 	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("want caller deadline error, got %v", err)
 	}
@@ -273,7 +273,7 @@ func TestWatchExternalBackupReturnsListingsAndMaskedErrors(t *testing.T) {
 func TestMockVerifyAndWatch(t *testing.T) {
 	m := NewMock()
 	ctx := context.Background()
-	sum, err := m.VerifyResticBackup(ctx, "/srv/backups/restic", domain.RepoCredentials{Password: "pw"}, "5%", true, 50, nil)
+	sum, err := m.VerifyResticBackup(ctx, "/srv/backups/restic", domain.RepoCredentials{Password: "pw"}, "", "5%", true, 50, nil)
 	if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored ") {
 		t.Fatalf("mock verify: %q, %v", sum, err)
 	}
@@ -355,7 +355,7 @@ func TestBackupToolOutputIsCapped(t *testing.T) {
 		"restic": "/usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' ' '\necho '[]'\n",
 		"borg":   "/usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' ' '\necho '{\"archives\":[]}'\n",
 	})
-	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}); err == nil || !strings.Contains(err.Error(), "output exceeded") {
+	if _, err := NewLinux().ListBackupSnapshots(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {
 		t.Fatalf("snapshot list: want the output limit, got %v", err)
 	}
 	if _, err := NewLinux().WatchExternalBackup(context.Background(), "borg", "/srv/borg", domain.RepoCredentials{Password: "pw"}, ""); err == nil || !strings.Contains(err.Error(), "output exceeded") {

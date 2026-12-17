@@ -42,7 +42,7 @@ func TestRestoreRunsInTheBackground_InTheJobsHistory(t *testing.T) {
 	j := newBackupJob(t, st, "bk1")
 	runJobOK(t, eng, st, j.ID)
 
-	snaps, err := eng.BackupSnapshots(ctx, j.ID)
+	snaps, err := eng.BackupSnapshots(ctx, j.ID, "")
 	if err != nil || len(snaps) < 2 {
 		t.Fatalf("snapshots: %v %v", snaps, err)
 	}
@@ -52,7 +52,7 @@ func TestRestoreRunsInTheBackground_InTheJobsHistory(t *testing.T) {
 		}
 	}
 	snap := snaps[len(snaps)-1].ID // a seeded one: it holds /srv/documents
-	files, err := eng.BackupFiles(ctx, j.ID, snap, "/srv/documents")
+	files, err := eng.BackupFiles(ctx, j.ID, snap, "/srv/documents", "")
 	if err != nil || len(files.Files) == 0 {
 		t.Fatalf("files: %+v %v", files, err)
 	}

@@ -102,7 +102,7 @@ func TestBackupFilesListsOneFolderFoldersFirst(t *testing.T) {
 	h := NewLinux()
 	ctx := context.Background()
 
-	res, err := h.ListBackupFiles(ctx, repo, testCreds, "a1b2c3d4", "/srv/docs")
+	res, err := h.ListBackupFiles(ctx, repo, testCreds, "", "a1b2c3d4", "/srv/docs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,17 +116,17 @@ func TestBackupFilesListsOneFolderFoldersFirst(t *testing.T) {
 	if res.Files[1].ModTime != "2026-01-02T03:04:05Z" || res.Truncated {
 		t.Fatalf("mod time / truncated: %+v", res)
 	}
-	if res, err := h.ListBackupFiles(ctx, repo, testCreds, "a1b2c3d4", "/"); err != nil || len(res.Files) != 1 || res.Files[0].Path != "/srv" {
+	if res, err := h.ListBackupFiles(ctx, repo, testCreds, "", "a1b2c3d4", "/"); err != nil || len(res.Files) != 1 || res.Files[0].Path != "/srv" {
 		t.Fatalf("root listing: %+v %v", res, err)
 	}
-	if _, err := h.ListBackupFiles(ctx, repo, testCreds, "a1b2c3d4", "/srv/nope"); err == nil || !strings.Contains(err.Error(), "not in snapshot") {
+	if _, err := h.ListBackupFiles(ctx, repo, testCreds, "", "a1b2c3d4", "/srv/nope"); err == nil || !strings.Contains(err.Error(), "not in snapshot") {
 		t.Fatalf("missing folder: %v", err)
 	}
-	if _, err := h.ListBackupFiles(ctx, repo, testCreds, "a1b2c3d4", "/srv/docs/a.txt"); err == nil || !strings.Contains(err.Error(), "is a file") {
+	if _, err := h.ListBackupFiles(ctx, repo, testCreds, "", "a1b2c3d4", "/srv/docs/a.txt"); err == nil || !strings.Contains(err.Error(), "is a file") {
 		t.Fatalf("file as folder: %v", err)
 	}
 	for _, bad := range []struct{ snap, dir string }{{"latest", "/"}, {"a1b2c3d4", "srv"}, {"a1b2c3d4", "/srv/../etc"}, {"--x", "/"}} {
-		if _, err := h.ListBackupFiles(ctx, repo, testCreds, bad.snap, bad.dir); err == nil {
+		if _, err := h.ListBackupFiles(ctx, repo, testCreds, "", bad.snap, bad.dir); err == nil {
 			t.Errorf("ListBackupFiles(%q, %q) was not refused", bad.snap, bad.dir)
 		}
 	}
@@ -137,7 +137,7 @@ func TestBackupFilesStopsAtTheLimit(t *testing.T) {
 	for i := 0; i < domain.MaxBackupFiles+3; i++ {
 		put(t, fmt.Sprintf("%s/big/f%05d", repo, i), "")
 	}
-	res, err := NewLinux().ListBackupFiles(context.Background(), repo, testCreds, "a1b2c3d4", "/big")
+	res, err := NewLinux().ListBackupFiles(context.Background(), repo, testCreds, "", "a1b2c3d4", "/big")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,17 +316,17 @@ func TestRestoreRefusesBadDestinationsAndMissingItems(t *testing.T) {
 func TestMockBackupBrowseAndRestoreMatchTheRealChecks(t *testing.T) {
 	m := NewMock()
 	ctx := context.Background()
-	res, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "a1b2c3d4", "/srv/documents")
+	res, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "", "a1b2c3d4", "/srv/documents")
 	if err != nil || len(res.Files) == 0 || !res.Files[0].IsDir {
 		t.Fatalf("mock listing: %+v %v", res, err)
 	}
-	if res, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "a1b2c3d4", "/"); err != nil || len(res.Files) != 1 || res.Files[0].Path != "/srv" {
+	if res, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "", "a1b2c3d4", "/"); err != nil || len(res.Files) != 1 || res.Files[0].Path != "/srv" {
 		t.Fatalf("mock root: %+v %v", res, err)
 	}
-	if _, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "a1b2c3d4", "/srv/documents/notes.txt"); err == nil || !strings.Contains(err.Error(), "is a file") {
+	if _, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "", "a1b2c3d4", "/srv/documents/notes.txt"); err == nil || !strings.Contains(err.Error(), "is a file") {
 		t.Fatalf("mock file as folder: %v", err)
 	}
-	if _, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "ffffffff", "/"); err == nil {
+	if _, err := m.ListBackupFiles(ctx, "/srv/backups/repo", testCreds, "", "ffffffff", "/"); err == nil {
 		t.Fatal("mock listed an unknown snapshot")
 	}
 	if _, err := m.RestoreBackup(ctx, domain.BackupRestoreRequest{Repo: "/srv/backups/repo", SnapshotID: "a1b2c3d4", Path: "/srv/documents/nope.txt", TargetDir: "/srv/documents"}, testCreds, io.Discard); err == nil {
@@ -352,7 +352,7 @@ while :; do sleep 0.05; done
 `})
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "a1b2c3d4", "/srv/f")
+		_, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", "a1b2c3d4", "/srv/f")
 		done <- err
 	}()
 	select {
@@ -375,7 +375,7 @@ func TestListingWithAnUnreadableLineEnds(t *testing.T) {
 `})
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "a1b2c3d4", "/srv")
+		_, err := NewLinux().ListBackupFiles(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "", "a1b2c3d4", "/srv")
 		done <- err
 	}()
 	select {

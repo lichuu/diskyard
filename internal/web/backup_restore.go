@@ -57,7 +57,8 @@ func (s *Server) registerBackupRestoreOps(api huma.API) {
 		Summary:     "List the snapshots in a restic backup job's repository, newest first",
 		Tags:        []string{"Protection"},
 	}, func(ctx context.Context, in *struct {
-		ID string `path:"id"`
+		ID     string `path:"id"`
+		Engine string `query:"engine" enum:"restic,rustic" doc:"Program that reads the backup: restic (the default) or rustic, which only reads"`
 	}) (*struct {
 		Body struct {
 			Snapshots []domain.BackupSnapshot `json:"snapshots"`
@@ -66,7 +67,7 @@ func (s *Server) registerBackupRestoreOps(api huma.API) {
 		if _, err := requireScope(ctx, "admin"); err != nil {
 			return nil, err
 		}
-		list, err := s.Jobs.BackupSnapshots(ctx, in.ID)
+		list, err := s.Jobs.BackupSnapshots(ctx, in.ID, in.Engine)
 		if err != nil {
 			return nil, restoreErr(err)
 		}
@@ -92,6 +93,7 @@ func (s *Server) registerBackupRestoreOps(api huma.API) {
 		ID       string `path:"id"`
 		Snapshot string `path:"snapshot"`
 		Path     string `query:"path" doc:"Absolute folder inside the snapshot; default /"`
+		Engine   string `query:"engine" enum:"restic,rustic" doc:"Program that reads the backup: restic (the default) or rustic, which only reads"`
 	}) (*struct{ Body domain.BackupFilesResponse }, error) {
 		if _, err := requireScope(ctx, "admin"); err != nil {
 			return nil, err
@@ -100,7 +102,7 @@ func (s *Server) registerBackupRestoreOps(api huma.API) {
 		if dir == "" {
 			dir = "/"
 		}
-		res, err := s.Jobs.BackupFiles(ctx, in.ID, in.Snapshot, dir)
+		res, err := s.Jobs.BackupFiles(ctx, in.ID, in.Snapshot, dir, in.Engine)
 		if err != nil {
 			return nil, restoreErr(err)
 		}

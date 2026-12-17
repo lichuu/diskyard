@@ -126,6 +126,8 @@ type BackupRestoreRequest struct {
 	Path       string `json:"path,omitempty"`
 	TargetDir  string `json:"targetDir"`
 	InPlace    bool   `json:"inPlace,omitempty"`
+	// Engine reads the repository: "" or "restic", or "rustic".
+	Engine string `json:"engine,omitempty"`
 }
 
 // AlertRoute is a configured notification channel (ntfy, discord, slack, gotify, telegram, webhook, smtp, pushover, apprise, heartbeat).

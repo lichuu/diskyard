@@ -121,10 +121,13 @@ type Host interface {
 	// Phase 2: Backups & Side-by-Side Restore (restic)
 	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
 	RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error)
-	ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials) ([]domain.BackupSnapshot, error)
+	// ListBackupSnapshots and ListBackupFiles read the repository with
+	// engine (domain.BackupEngine*, "" for restic); a restore names its
+	// engine in the request.
+	ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error)
 	// ListBackupFiles lists one folder of a snapshot (restic ls), at most
 	// domain.MaxBackupFiles entries.
-	ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, snapshotID, dir string) (domain.BackupFilesResponse, error)
+	ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, engine, snapshotID, dir string) (domain.BackupFilesResponse, error)
 	// RestoreBackup restores a file, folder or whole snapshot into a new
 	// folder, or with req.InPlace over the original (see backup_restore_linux.go).
 	RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error)
@@ -146,8 +149,10 @@ type Host interface {
 	// VerifyResticBackup runs `restic check` (optionally --read-data-subset)
 	// and, when verifyRandomFile is set, test-restores one random file of at
 	// most maxSampleMB from the latest snapshot into a private temp directory
-	// and checks its size and SHA-256. Bounded only by ctx.
-	VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
+	// and checks its size and SHA-256. Bounded only by ctx. engine is the
+	// program that reads the repository (domain.BackupEngine*, "" for
+	// restic).
+	VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
 	// WatchExternalBackup lists snapshots of an external restic, borg, kopia
 	// or pbs repository and returns the tool's raw JSON output. namespace is
 	// a Proxmox Backup Server namespace ("" for the root namespace).

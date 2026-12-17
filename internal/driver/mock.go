@@ -503,11 +503,14 @@ func inRoots(roots []string, p string) bool {
 
 // VerifyResticBackup simulates a clean `restic check` plus a random-file
 // test restore from the newest in-memory backup snapshot.
-func (m *MockHost) VerifyResticBackup(_ context.Context, repo string, creds domain.RepoCredentials, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (m *MockHost) VerifyResticBackup(_ context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	if strings.TrimSpace(repo) == "" || strings.HasPrefix(repo, "-") {
 		return "", errors.New("repository must be non-empty and cannot start with '-'")
 	}
 	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
+		return "", err
+	}
+	if err := domain.ValidateBackupEngine(engine); err != nil {
 		return "", err
 	}
 	if maxSampleMB < 0 {

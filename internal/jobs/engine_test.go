@@ -723,7 +723,7 @@ func TestResticShareFollowsMoveAndStopsAtDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	runJobOK(t, eng, st, job.ID)
-	snaps, err := host.ListBackupSnapshots(ctx, "vault", domain.RepoCredentials{})
+	snaps, err := host.ListBackupSnapshots(ctx, "vault", domain.RepoCredentials{}, "")
 	if err != nil || len(snaps) == 0 || len(snaps[0].Tags) != 1 || snaps[0].Tags[0] != "diskyard-job:bound" || len(snaps[0].Paths) != 1 || snaps[0].Paths[0] != "/srv/backups" {
 		t.Fatalf("wrong backup after move: %+v %v", snaps, err)
 	}

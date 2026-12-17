@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"diskyard/internal/domain"
@@ -19,7 +23,7 @@ func TestBackupRestoreCommands(t *testing.T) {
 	t.Setenv("DISKYARD_URL", "")
 	t.Setenv("DISKYARD_TOKEN", "")
 	dbPath := filepath.Join(t.TempDir(), "diskyard.db")
-	host := driver.NewMock()
+	host := &engineSpyHost{MockHost: driver.NewMock()}
 	st, err := store.Open(dbPath, "")
 	if err != nil {
 		t.Fatal(err)
@@ -62,4 +66,71 @@ func TestBackupRestoreCommands(t *testing.T) {
 	if !strings.Contains(run.Summary, "/srv/documents/diskyard-restore-") {
 		t.Fatalf("summary: %q", run.Summary)
 	}
+	if got := host.engines(); !slices.Equal(got, []string{"snapshots ", "files ", "snapshots ", "restore "}) {
+		t.Fatalf("restic is not the default: %q", got)
+	}
+
+	// --engine rustic reaches the host for each of them.
+	host.reset()
+	for _, args := range [][]string{
+		{"backup", "snapshots", "Docs", "--engine", "rustic"},
+		{"backup", "ls", "Docs", "a1b2c3d4", "/srv/documents", "--engine", "rustic"},
+		{"backup", "restore", "Docs", "a1b2c3d4", "/srv/documents/notes.txt", "--engine", "rustic"},
+	} {
+		if out, err := runRootCmd(t, newRoot(), args...); err != nil {
+			t.Fatalf("%v: %q %v", args, out, err)
+		}
+	}
+	if got := host.engines(); !slices.Equal(got, []string{"snapshots rustic", "files rustic", "snapshots rustic", "restore rustic"}) {
+		t.Fatalf("host got %q", got)
+	}
+	for _, args := range [][]string{
+		{"backup", "snapshots", "Docs", "--engine", "borg"},
+		{"backup", "ls", "Docs", "a1b2c3d4", "--engine", "borg"},
+		{"backup", "restore", "Docs", "a1b2c3d4", "/srv/documents/notes.txt", "--engine", "borg"},
+	} {
+		if _, err := runRootCmd(t, newRoot(), args...); err == nil {
+			t.Fatalf("%v was accepted", args)
+		}
+	}
+}
+
+// engineSpyHost records which engine each read of a backup asked for.
+type engineSpyHost struct {
+	*driver.MockHost
+	mu  sync.Mutex
+	got []string
+}
+
+func (h *engineSpyHost) note(what, engine string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.got = append(h.got, what+" "+engine)
+}
+
+func (h *engineSpyHost) engines() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.got)
+}
+
+func (h *engineSpyHost) reset() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.got = nil
+}
+
+func (h *engineSpyHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {
+	h.note("snapshots", engine)
+	return h.MockHost.ListBackupSnapshots(ctx, repo, creds, engine)
+}
+
+func (h *engineSpyHost) ListBackupFiles(ctx context.Context, repo string, creds domain.RepoCredentials, engine, snapshotID, dir string) (domain.BackupFilesResponse, error) {
+	h.note("files", engine)
+	return h.MockHost.ListBackupFiles(ctx, repo, creds, engine, snapshotID, dir)
+}
+
+func (h *engineSpyHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
+	h.note("restore", req.Engine)
+	return h.MockHost.RestoreBackup(ctx, req, creds, logOut)
 }
