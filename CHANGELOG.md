@@ -3,6 +3,33 @@
 Each release has a section here. The release workflow publishes the section
 of the version it builds as the release notes.
 
+## 2.1.0
+
+### Backups with Rustic
+
+- Backup jobs can use [Rustic](https://rustic.cli.rs) instead of restic to
+  back up, forget and prune. Both work on the same repository.
+- **Rustic is the default for new backup jobs** when the `rustic` program is
+  installed and the repository is local, rclone, S3 or B2. Other
+  repositories, and servers without Rustic, get restic.
+- Jobs you already have stay on restic. To switch one, change **Program** in
+  its edit form. It keeps its repository, snapshots and retention, and you
+  can switch back the same way.
+- Debian and Ubuntu do not package Rustic. Download it from
+  [its releases](https://github.com/rustic-rs/rustic/releases), verify the
+  SHA-256 checksum and install it as `/usr/bin/rustic`. Tested with 0.12.0.
+- Keep restic installed. Before a job's first prune with Rustic, `restic
+  check` must pass on the repository. Without restic, backups are made but
+  nothing is pruned.
+- New checks, browsing and restores use the program of the repository's
+  backup job.
+- Rustic does not store the owner and permissions of the backed-up folder
+  itself, only of what is in it. This and the other differences are in the
+  [documentation](docs/jobs.md#rustic), and so is what Diskyard cannot detect
+  when something else writes to the same repository.
+- Reading with Rustic has been tested with a real Backblaze bucket through
+  its S3 address. The `b2:` address has not been tested with a real one.
+
 ## 2.0.0
 
 The first release. Diskyard runs a Linux file server: Samba and NFS shares,

@@ -4,7 +4,7 @@ Where a lost or damaged file comes back from depends on what kept it. In order o
 
 1. the share's [recycle bin](shares.md#recycle-bin), for files deleted over SMB;
 2. a [snapshot](jobs.md#snapshots) of the share, for a share on ZFS or Btrfs;
-3. a [restic backup](jobs.md#restic).
+3. a [restic backup](jobs.md#restic-and-rustic).
 
 ## From the recycle bin
 
@@ -31,7 +31,9 @@ On Windows, a share with [Previous versions](shares.md#previous-versions) shows 
 - **Into a new folder** (the default) restores beside the original. Nothing is overwritten.
 - **Over the original** replaces the current files. The current version is kept beside it; files added since the backup stay only in that kept copy.
 
-Diskyard restores only into the share roots. A restore is listed in the job's history but does not count as a run of the job.
+Diskyard restores only into the share roots. It reads the backup with the program of the job; `--engine restic` or `--engine rustic` on the commands below chooses the other. Both read every backup, whichever made it. A backup made with Rustic does not hold the owner and permissions of the backed-up folder itself: a whole share gets those of the folder that is there now, or is open to `root` only when there is none.
+
+A restore is listed in the job's history but does not count as a run of the job.
 
 From the command line:
 
@@ -46,7 +48,7 @@ sudo -u _diskyard diskyard backup restore nightly 1a2b3c4d /srv/media --in-place
 
 ## Without Diskyard
 
-A restic repository needs only restic and its password. If the server is lost, restore from any machine:
+A backup needs only restic and the repository's password, also when Rustic made it. If the server is lost, restore from any machine:
 
 ```bash
 restic -r sftp:backup@192.0.2.20:/srv/restic snapshots

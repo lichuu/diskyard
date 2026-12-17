@@ -30,7 +30,7 @@ Create, grow, repair and scrub pools. Diskyard looks at the machine again, works
 
 ### Backups that notice when something is wrong
 
-Back up to anything restic supports, copy to cloud storage with rclone, pull from other machines over SSH, and snapshot or replicate ZFS and Btrfs shares.
+Back up to anything restic supports, with restic or Rustic, copy to cloud storage with rclone, pull from other machines over SSH, and snapshot or replicate ZFS and Btrfs shares.
 
 - **An unmounted disk does not wipe out your backups.** Before a job runs, it checks that the source is really there. It refuses to back up the empty folder a missing disk leaves behind.
 - **Backups are tested by restoring.** A verify job checks the repository, restores a random file and reads it back.

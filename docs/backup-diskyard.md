@@ -14,7 +14,7 @@ The database is useless without `master.key`, and the key opens every stored sec
 
 ## With a backup job
 
-Tick **Diskyard's settings** on a [restic backup job](jobs.md#restic). Each run then writes a consistent copy of the database and `master.key` to `/var/lib/diskyard/settings-backup` and backs that folder up. On a new server, restore that folder [with restic itself](restore.md#without-diskyard): the repository password is in the lost database. Then put its `diskyard.db` and `master.key` in `/var/lib/diskyard` as below. To back up `/etc/diskyard` too, list it in a job that backs up fixed folders rather than a share. It is outside the share roots, so add it to `backupRoots` in [`agent.json`](configuration.md#agentjson) first.
+Tick **Diskyard's settings** on a [restic backup job](jobs.md#restic-and-rustic). Each run then writes a consistent copy of the database and `master.key` to `/var/lib/diskyard/settings-backup` and backs that folder up. On a new server, restore that folder [with restic itself](restore.md#without-diskyard): the repository password is in the lost database. Then put its `diskyard.db` and `master.key` in `/var/lib/diskyard` as below. To back up `/etc/diskyard` too, list it in a job that backs up fixed folders rather than a share. It is outside the share roots, so add it to `backupRoots` in [`agent.json`](configuration.md#agentjson) first.
 
 ## By hand
 
