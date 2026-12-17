@@ -119,6 +119,7 @@ func plantConfigs(t *testing.T) map[string]string {
 		mustOK(t, os.MkdirAll(dir, 0o755))
 		mark := filepath.Join(os.TempDir(), "rustic-hook-"+strings.ReplaceAll(what, "/", "_"))
 		marks[what] = mark
+		_ = os.Remove(mark) // another test's, which ran the profile on purpose
 		toml := fmt.Sprintf(`[global]
 use-profiles = []
 [global.hooks]
@@ -251,6 +252,27 @@ func freePort(t *testing.T) string {
 	return l.Addr().String()
 }
 
+// serveS3 serves dir through S3, its folders as buckets, and returns the
+// address and the credentials a repository in it takes.
+func serveS3(t *testing.T, dir string) (string, map[string]string) {
+	t.Helper()
+	addr := freePort(t)
+	key, secret := "AK"+hex.EncodeToString(randomBytes(t, 9)), "SK"+hex.EncodeToString(randomBytes(t, 19))
+	srv := exec.Command("rclone", "serve", "s3", "--auth-key", key+","+secret, "--addr", addr, dir)
+	if err := srv.Start(); err != nil {
+		t.Logf("no S3: %v", err)
+		return "", nil
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+			break
+		}
+	}
+	return addr, map[string]string{"AWS_ACCESS_KEY_ID": key, "AWS_SECRET_ACCESS_KEY": secret}
+}
+
 func TestRealRusticMatchesRestic(t *testing.T) {
 	if os.Getenv("DISKYARD_RUSTIC_REALTOOLS") == "" {
 		t.Skip("DISKYARD_RUSTIC_REALTOOLS is not set")
@@ -300,21 +322,8 @@ func TestRealRusticMatchesRestic(t *testing.T) {
 		s3root := filepath.Join(root, "s3")
 		mustOK(t, os.MkdirAll(filepath.Join(s3root, "bucket"), 0o700))
 		runCmd(t, nil, "cp", "-a", local, filepath.Join(s3root, "bucket", "nas"))
-		addr := freePort(t)
-		key, secret := "AK"+hex.EncodeToString(randomBytes(t, 6)), "SK"+hex.EncodeToString(randomBytes(t, 12))
-		srv := exec.Command("rclone", "serve", "s3", "--auth-key", key+","+secret, "--addr", addr, s3root)
-		if err := srv.Start(); err == nil {
-			t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
-			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-				if c, err := net.Dial("tcp", addr); err == nil {
-					c.Close()
-					break
-				}
-			}
-			s3creds := domain.RepoCredentials{Password: pw, Env: map[string]string{"AWS_ACCESS_KEY_ID": key, "AWS_SECRET_ACCESS_KEY": secret}}
-			repos = append(repos, realRepo{"s3", "s3:http://" + addr + "/bucket/nas", s3creds})
-		} else {
-			t.Logf("no S3: %v", err)
+		if addr, env := serveS3(t, s3root); addr != "" {
+			repos = append(repos, realRepo{"s3", "s3:http://" + addr + "/bucket/nas", domain.RepoCredentials{Password: pw, Env: env}})
 		}
 	}
 
