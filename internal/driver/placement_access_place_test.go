@@ -141,6 +141,7 @@ func TestAccessDeletedOpenPlacedByItsDirectory(t *testing.T) {
 // When the directory of an unlinked file is gone too, nothing says where
 // the file was: that is unknown, never clear.
 func TestAccessDeletedWithoutDirectoryIsUnknown(t *testing.T) {
+	nameEveryGap(t)
 	target, other := t.TempDir(), t.TempDir()
 	sameFilesystem(t, target, other)
 	writeFiles(t, other+"/d/gone.bin")
@@ -198,6 +199,7 @@ func mustRename(t *testing.T, from, to string) {
 // out, so it is unknown. Once any handle places the same file under the
 // target, every handle on it is in use.
 func TestAccessHardLinks(t *testing.T) {
+	nameEveryGap(t)
 	target, other := t.TempDir(), t.TempDir()
 	sameFilesystem(t, target, other)
 	writeFiles(t, target+"/linked.bin", other+"/single.bin")
@@ -315,6 +317,7 @@ func startMapped(t *testing.T, bin string) int {
 // filesystem, the inode and a stale name: with map_files (root) the
 // mapping is placed by its directory, without it the mapping is a gap.
 func TestAccessMemoryMappings(t *testing.T) {
+	nameEveryGap(t)
 	target, other := t.TempDir(), t.TempDir()
 	sameFilesystem(t, target, other)
 	mappable(t, target+"/bin/hold")
@@ -620,4 +623,29 @@ func atime(t *testing.T, p string) syscall.Timespec {
 		t.Fatal(err)
 	}
 	return st.Atim
+}
+
+// nameEveryGap lets a test find its own process among the notes, however
+// many handles of other processes cannot be placed on this machine.
+func nameEveryGap(t *testing.T) {
+	t.Helper()
+	old := accessGapLimit
+	accessGapLimit = 1 << 20
+	t.Cleanup(func() { accessGapLimit = old })
+}
+
+// Past the limit, handles are counted instead of named.
+func TestAccessGapsAreCountedPastTheLimit(t *testing.T) {
+	c := &AccessCategory{}
+	g := &accessGaps{c: c}
+	for i := range accessGapLimit + 3 {
+		g.add("handle %d", i)
+	}
+	g.finish(nil)
+	if n := len(c.Notes); n != accessGapLimit+1 {
+		t.Fatalf("want %d handles named and one count, got %d notes: %v", accessGapLimit, n, c.Notes)
+	}
+	if last := c.Notes[len(c.Notes)-1]; last != "3 more handles could not be placed" {
+		t.Fatalf("got %q", last)
+	}
 }

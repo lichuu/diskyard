@@ -41,7 +41,7 @@ checkout_version() {
 
 # Before the first release, upgrades are tested from the last development
 # build before release work began.
-FIRST_UPGRADE_FROM=4f8cfd45d5c93c414ea759a051a5dc0aab543b85
+FIRST_UPGRADE_FROM=f19544ac9b6c28bc4329a0f752af72e092fe8eff
 
 form="semver"
 case "${1:-}" in

@@ -635,7 +635,9 @@ type accessLater struct {
 	note   string
 }
 
-const accessGapLimit = 20
+// accessGapLimit is how many handles are named. A variable for the tests:
+// other processes of the machine they run on must not use it up.
+var accessGapLimit = 20
 
 func (g *accessGaps) add(format string, a ...any) {
 	g.n++
