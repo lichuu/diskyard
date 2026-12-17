@@ -14,9 +14,10 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # svelte-check supports TypeScript 7 from 7.1 on.
+      # openapi-typescript 7 needs TypeScript 5. Remove this when it takes
+      # a newer one; svelte-check skips 7.0 and needs 7.1.
       - dependency-name: typescript
-        versions: [">=7.0.0 <7.1.0"]
+        update-types: [version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
     schedule:
