@@ -45,6 +45,8 @@ only from that one account.
   operation, and pause, resume, drain and detach are too.
 - Moves are restartable: a move interrupted by a crash is finished or undone
   when the agent starts.
+- Moves work on disks that a mergerfs pool also covers: the folder is closed
+  to the pool, SMB and NFS for the length of a move window.
 
 ### Snapshots and backups
 
@@ -55,6 +57,8 @@ only from that one account.
   restore beside the original.
 - rclone mirrors to cloud storage, and pulls from other machines over SSH
   with a pinned host key.
+- Checks, browsing and restores can read a restic repository with Rustic
+  instead, if you choose; restic still makes every backup.
 - Watches of backups other tools make (restic, Borg, Kopia, Proxmox Backup
   Server) count as a share's backup.
 - The Overview says which shares are not backed up, and which backups are
