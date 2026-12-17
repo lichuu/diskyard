@@ -27,8 +27,8 @@ of the version it builds as the release notes.
   itself, only of what is in it. This and the other differences are in the
   [documentation](docs/jobs.md#rustic), and so is what Diskyard cannot detect
   when something else writes to the same repository.
-- Reading with Rustic has been tested with a real Backblaze bucket through
-  its S3 address. The `b2:` address has not been tested with a real one.
+- Tested with a real Backblaze bucket through its S3 address, with Object
+  Lock on. The `b2:` address has not been tested with a real one.
 
 ### Console
 
