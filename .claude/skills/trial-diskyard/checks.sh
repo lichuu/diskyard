@@ -968,6 +968,42 @@ check "the live volume is still mounted and writable" bash -c 'echo more >> /mnt
 lvcreate -q -s -n "diskyard-$(printf %s "$lvm_job" | sha256sum | cut -c1-10)-data" --addtag diskyard_backup tsn/data >/dev/null 2>&1
 job "a snapshot left by an earlier run is cleaned up first" "$lvm_job"
 check "no snapshot is left" bash -c 'test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tsn)"'
+# The same job with Rustic, under the packaged unit: LVM snapshot, commands,
+# the restic check before its first prune, a restart midway, and back.
+lvm_program() { api PUT "/api/v1/jobs/$lvm_job" "$(api GET /api/v1/jobs | jq -c --arg id "$lvm_job" --arg e "$1" '.jobs[] | select(.id == $id) | {name, spec: (.spec + {engine: $e})}')" >/dev/null; }
+lvm_log() { api GET "/api/v1/jobs/runs/$(api GET "/api/v1/jobs/$lvm_job/runs" | jq -r '.runs[0].id')/log" | jq -r .log; }
+lvm_restic() { RESTIC_REPOSITORY=/srv/backups/lvmrepo RESTIC_PASSWORD=$PW restic "$@"; }
+export lvm_job; export -f lvm_log lvm_restic
+check "a job made while Rustic is not installed uses restic" bash -c 'api GET /api/v1/jobs | jq -e --arg id "$lvm_job" ".jobs[] | select(.id == \$id) | .spec.engine == \"restic\""'
+check "switch the job to Rustic" lvm_program rustic
+refuse "it does not fall back to restic while Rustic is missing" run_job "$lvm_job"
+RUSTIC=rustic-v0.12.0-x86_64-unknown-linux-musl.tar.gz
+check "install Rustic" bash -c 'mkdir /root/rustic.dl && cd /root/rustic.dl && curl -fsSLO "https://github.com/rustic-rs/rustic/releases/download/v0.12.0/$0" && echo "c7dc0772bb6e81f9acdcd7c2642c076c99455b20e3a57b2dfc1b7caee0035184  $0" | sha256sum -c && tar -xzf "$0" rustic && install -m 755 rustic /usr/bin/rustic' "$RUSTIC"
+rm -f /run/dy-before /run/dy-after
+job "the job backs up with Rustic" "$lvm_job"
+check "its commands ran and its snapshot is gone" bash -c 'test -e /run/dy-before -a -e /run/dy-after && test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tsn)" && ! grep -q diskyard-lvm /proc/mounts'
+check "restic checked the repository before the first prune" bash -c 'lvm_log | tee /dev/stderr | grep -q "Checking the repository with restic before"'
+check "restic reads what Rustic wrote" bash -c 'lvm_restic check --read-data && lvm_restic ls latest | grep "/lvm.txt$" && lvm_restic snapshots --json | jq -e "length == 1"'
+job "a second run does not check again" "$lvm_job"
+check "it did not" bash -c '! lvm_log | grep -q "Checking the repository with restic before"'
+head -c 60M /dev/urandom > /mnt/tdata/big.bin; sync
+api POST "/api/v1/jobs/$lvm_job/trigger" >/dev/null
+rustic_held() { local p; p=$(pgrep -x rustic | head -1) && tr '\0' ' ' < "/proc/$p/cmdline" | grep -q ' backup ' && kill -STOP "$p"; }
+held=0; for _ in $(seq 600); do rustic_held && { held=1; break; }; sleep .05; done
+check "a Rustic backup is caught midway" test "$held" = 1
+systemctl restart diskyard-web; pkill -CONT -x rustic
+check "a restart stops it" wait_for 30 bash -c '! pgrep -x rustic'
+check "the console answers" wait_for 20 curl -sf $B/api/v1/session
+check "nothing is left of its LVM snapshot" wait_for 30 bash -c 'test -z "$(lvs --noheadings -o lv_name -S lv_tags=diskyard_backup tsn)" && ! grep -q diskyard-lvm /proc/mounts'
+check "the repository is still sound" bash -c 'lvm_restic check --read-data'
+job "the next Rustic backup runs normally" "$lvm_job"
+check "switch the job back to restic" lvm_program restic
+job "restic backs up and prunes the same repository" "$lvm_job"
+check "and it is sound" bash -c 'lvm_restic check --read-data'
+new_job=$(api POST /api/v1/jobs "{\"name\":\"New job\",\"kind\":\"backup.restic\",\"enabled\":false,\"spec\":{\"repo\":\"/srv/backups/lvmrepo\",\"paths\":[\"/srv/moved\"]},\"secret\":\"$PW\"}")
+check "a new job uses Rustic now that it is installed" jq -e '.spec.engine == "rustic"' <<<"$new_job"
+api DELETE "/api/v1/jobs/$(jq -r .id <<<"$new_job")" >/dev/null 2>&1
+rm -rf /usr/bin/rustic /root/rustic.dl
 check "a key that is not admin can't change the commands" bash -c 'body=$(curl -sf -H "Authorization: Bearer $0" $B/api/v1/jobs | jq -c --arg id "$1" ".jobs[] | select(.id==\$id) | {name, spec: (.spec + {before: [[\"/usr/bin/id\"]]})}") && test "$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer $0" -H "Content-Type: application/json" -d "$body" $B/api/v1/jobs/$1)" = 403' "$JOBKEY" "$lvm_job"
 if [ -e /tmp/agent.json.keep ]; then cp /tmp/agent.json.keep /etc/diskyard/agent.json; else rm -f /etc/diskyard/agent.json; fi
 api DELETE "/api/v1/jobs/$lvm_job" >/dev/null 2>&1

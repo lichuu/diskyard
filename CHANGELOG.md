@@ -30,6 +30,13 @@ of the version it builds as the release notes.
 - Reading with Rustic has been tested with a real Backblaze bucket through
   its S3 address. The `b2:` address has not been tested with a real one.
 
+### Console
+
+- The phone layout shows the Diskyard logo and name, with the sections in a
+  row of their own.
+- A sidebar shrunk on a wide window no longer hides the section names when
+  the window gets narrow.
+
 ## 2.0.0
 
 The first release. Diskyard runs a Linux file server: Samba and NFS shares,
