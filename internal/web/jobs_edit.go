@@ -52,11 +52,14 @@ type schedulePreview struct {
 }
 
 type repoCredentialsView struct {
-	Tool        string                    `json:"tool"`
-	Repo        string                    `json:"repo"`
-	Backend     string                    `json:"backend"`
-	PasswordSet bool                      `json:"passwordSet"`
-	Fields      []domain.CredentialStatus `json:"fields"`
+	Tool        string `json:"tool"`
+	Repo        string `json:"repo"`
+	Backend     string `json:"backend"`
+	PasswordSet bool   `json:"passwordSet"`
+	// The programs new jobs on this restic repository use.
+	BackupEngine string                    `json:"backupEngine,omitempty" enum:"restic,rustic" doc:"Program a new backup job to this restic repository uses by default"`
+	VerifyEngine string                    `json:"verifyEngine,omitempty" enum:"restic,rustic" doc:"Program a new verify job of this restic repository uses by default"`
+	Fields       []domain.CredentialStatus `json:"fields"`
 }
 
 func (s *Server) repoCredentialsView(ctx context.Context, tool, repo string) (repoCredentialsView, error) {
@@ -67,6 +70,8 @@ func (s *Server) repoCredentialsView(ctx context.Context, tool, repo string) (re
 	v := repoCredentialsView{Tool: tool, Repo: repo, Backend: domain.RepoBackend(tool, repo), Fields: fields}
 	if tool == "restic" {
 		v.PasswordSet = s.resticPasswordForRepo(ctx, repo) != ""
+		v.BackupEngine = s.Jobs.DefaultBackupEngine(ctx, repo, nil, nil)
+		v.VerifyEngine = domain.BackupEngineName(jobs.RepoBackupEngine(ctx, s.Store, repo))
 	}
 	return v, nil
 }

@@ -276,25 +276,14 @@ func TestParseRusticSnapshots(t *testing.T) {
 	}
 }
 
-func TestRusticRefusesToWrite(t *testing.T) {
-	fakeTools(t, map[string]string{"rustic": fakeRustic})
-	t.Setenv("TMPDIR", t.TempDir())
-	r, err := rusticEngine{}.Open("/srv/repo", domain.RepoCredentials{Password: "pw"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	if err := r.Backup(context.Background(), "t", []string{"/srv"}, nil, nil); !errors.Is(err, errReadOnlyEngine) {
-		t.Fatalf("backup: %v", err)
-	}
-	if err := r.Forget(context.Background(), "t", retention{Daily: 1}, true, nil); !errors.Is(err, errReadOnlyEngine) {
-		t.Fatalf("forget: %v", err)
-	}
-	if _, err := readEngine("borg"); err == nil {
+func TestEngineNamed(t *testing.T) {
+	if _, err := engineNamed("borg"); err == nil {
 		t.Fatal("an unknown engine was accepted")
 	}
-	if e, err := readEngine(""); err != nil || e.Program() != "restic" {
-		t.Fatalf("the default engine is %v, %v", e, err)
+	for name, want := range map[string]string{"": "restic", "restic": "restic", "rustic": "rustic"} {
+		if e, err := engineNamed(name); err != nil || e.Program() != want {
+			t.Fatalf("engine %q is %v, %v", name, e, err)
+		}
 	}
 }
 
@@ -397,6 +386,23 @@ func TestRusticValuesNeverBecomeOptions(t *testing.T) {
 	}
 	if _, err := (rusticEngine{}).Open("/srv/repo", domain.RepoCredentials{Env: map[string]string{"RUSTIC_PASSWORD_COMMAND": "x"}}); err == nil {
 		t.Error("a credential no backend takes was accepted")
+	}
+}
+
+// What each program lists of a folder Rustic was asked to back up.
+func TestAFolderRusticStoresWithoutItsOwnerIsKnown(t *testing.T) {
+	for _, c := range []struct {
+		node rusticNode
+		want bool
+	}{
+		{rusticNode{Type: "dir", Mode: 0o755}, true},
+		{rusticNode{Type: "dir", Mode: 0o755, Mtime: "0001-01-01T00:00:00Z"}, true},
+		{rusticNode{Type: "dir", Mode: 0o755, Mtime: "2026-12-17T16:07:36.966120664+00:00"}, false},
+		{rusticNode{Type: "file", Mode: 0o644}, false},
+	} {
+		if got := c.node.entry("/").unrecorded(); got != c.want {
+			t.Errorf("%+v: %v", c.node, got)
+		}
 	}
 }
 

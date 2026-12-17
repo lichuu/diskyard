@@ -5,12 +5,15 @@ import (
 	"strings"
 )
 
-// ResticBackupRequest is one restic backup with its retention.
+// ResticBackupRequest is one backup to a restic repository with its
+// retention.
 type ResticBackupRequest struct {
-	JobID string          `json:"jobId,omitempty"`
-	Repo  string          `json:"repo"`
-	Creds RepoCredentials `json:"creds"`
-	Paths []string        `json:"paths"`
+	JobID string `json:"jobId,omitempty"`
+	// Engine is the program that makes it (BackupEngine*, "" for restic).
+	Engine string          `json:"engine,omitempty"`
+	Repo   string          `json:"repo"`
+	Creds  RepoCredentials `json:"creds"`
+	Paths  []string        `json:"paths"`
 	// Exclude are restic exclude patterns: an absolute path, or a name such
 	// as *.tmp, with *, ? and ** as wildcards.
 	Exclude     []string `json:"exclude,omitempty"`
@@ -20,6 +23,22 @@ type ResticBackupRequest struct {
 	// SkipPrune forgets old snapshots without removing their data, which
 	// reads and rewrites much of a remote repository.
 	SkipPrune bool `json:"skipPrune,omitempty"`
+	// RusticPruneOK says that restic check has passed on this repository
+	// since the job began to use Rustic. Without it the run has restic
+	// check the repository before Rustic prunes it.
+	RusticPruneOK bool `json:"rusticPruneOK,omitempty"`
+}
+
+// ResticBackupResult is what a backup run that succeeded did.
+type ResticBackupResult struct {
+	Summary string `json:"summary"`
+	// Engine is the program that made the backup.
+	Engine string `json:"engine,omitempty"`
+	// Pruned is set when the data of forgotten snapshots was removed.
+	Pruned bool `json:"pruned,omitempty"`
+	// RusticPruneOK is set once restic check has passed: see
+	// ResticBackupRequest.
+	RusticPruneOK bool `json:"rusticPruneOK,omitempty"`
 }
 
 const (

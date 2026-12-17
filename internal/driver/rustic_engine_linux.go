@@ -30,11 +30,10 @@ import (
 	"diskyard/internal/domain"
 )
 
-// rusticEngine runs Rustic (https://rustic.cli.rs), which reads the
-// repositories restic writes. Diskyard uses it only to read: it lists,
-// checks and restores, and refuses to back up or to remove snapshots. What
-// Diskyard knows of Rustic's command line, environment and output is in
-// this file.
+// rusticEngine runs Rustic (https://rustic.cli.rs), which reads and writes
+// the repositories restic does. What Diskyard knows of Rustic's command
+// line, environment and output is in this file (reading) and in
+// rustic_backup_linux.go (writing).
 //
 // Rustic is run as root, and Rustic reads a config profile that can start
 // programs (hooks, a password command, warm-up commands, an rclone
@@ -48,9 +47,6 @@ type rusticEngine struct{}
 
 func init() { allowedTools["rustic"] = true }
 
-// errReadOnlyEngine refuses what Diskyard does not let Rustic do yet.
-var errReadOnlyEngine = errors.New("writing to a repository is not supported yet: Diskyard uses Rustic only to list, check and restore")
-
 // rusticProfile is the name of the empty profile Diskyard gives Rustic.
 const rusticProfile = "diskyard"
 
@@ -61,27 +57,27 @@ func (rusticEngine) Open(repo string, creds domain.RepoCredentials) (engineRepo,
 	if bin == "" {
 		return nil, fmt.Errorf("rustic is %w", errNotInstalled)
 	}
-	sess, b2, err := newRusticSession(repo, creds)
+	sess, addr, err := newRusticSession(repo, creds)
 	if err != nil {
 		return nil, err
 	}
-	return &rusticRepo{bin: bin, sess: sess, b2: b2}, nil
+	return &rusticRepo{bin: bin, sess: sess, b2: addr.b2, repo: repo, creds: creds, listLocks: addr.locks}, nil
 }
 
 // newRusticSession turns one of Diskyard's repository addresses (restic's
 // form, as a job stores it) and its credentials into Rustic's environment.
 // Credentials are checked as for restic, and each goes into one variable
 // Diskyard names; none becomes an argument.
-func newRusticSession(repo string, creds domain.RepoCredentials) (*toolSession, *b2Bucket, error) {
+func newRusticSession(repo string, creds domain.RepoCredentials) (*toolSession, rusticAddr, error) {
 	if err := validateBackupRepo(repo); err != nil {
-		return nil, nil, err
+		return nil, rusticAddr{}, err
 	}
 	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
-		return nil, nil, err
+		return nil, rusticAddr{}, err
 	}
 	addr, err := rusticAddress(repo, creds.Env)
 	if err != nil {
-		return nil, nil, err
+		return nil, rusticAddr{}, err
 	}
 	s := &toolSession{env: backupToolBaseEnv()}
 	if creds.Password != "" {
@@ -99,9 +95,9 @@ func newRusticSession(repo string, creds domain.RepoCredentials) (*toolSession, 
 	// is also Rustic's current folder.
 	if _, err := s.writeFile(rusticProfile+".toml", ""); err != nil {
 		s.close()
-		return nil, nil, err
+		return nil, rusticAddr{}, err
 	}
-	return s, addr.b2, nil
+	return s, addr, nil
 }
 
 // rusticAddr is where Rustic finds a repository: its RUSTIC_REPOSITORY
@@ -110,6 +106,7 @@ type rusticAddr struct {
 	repository string
 	env        []string
 	b2         *b2Bucket // a B2 bucket whose ID is still to be looked up
+	locks      lockLister
 }
 
 var (
@@ -130,26 +127,26 @@ func rusticAddress(repo string, env map[string]string) (rusticAddr, error) {
 	case "local":
 		p := strings.TrimPrefix(repo, "local:")
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
-			return rusticAddr{}, fmt.Errorf("rustic reads a local repository only by its full path, not %q", repo)
+			return rusticAddr{}, fmt.Errorf("rustic takes a local repository only by its full path, not %q", repo)
 		}
 		// "local:" always: Rustic reads a path with a colon in it as
 		// <backend>:<location> otherwise.
-		return rusticAddr{repository: "local:" + p}, nil
+		return rusticAddr{repository: "local:" + p, locks: localLocks(p)}, nil
 	case "rclone":
 		target := strings.TrimPrefix(repo, "rclone:")
 		if !rusticRcloneRe.MatchString(repo) || strings.HasPrefix(strings.ToLower(target), "local:") {
 			return rusticAddr{}, fmt.Errorf("rustic rclone repository %q must name a configured rclone remote", repo)
 		}
 		// Rustic starts rclone, which must read Diskyard's remotes.
-		return rusticAddr{repository: repo, env: []string{"RCLONE_CONFIG=" + rcloneConfigPath}}, nil
+		return rusticAddr{repository: repo, env: []string{"RCLONE_CONFIG=" + rcloneConfigPath}, locks: rcloneLocks(target)}, nil
 	case "s3":
 		return rusticS3(repo, env)
 	case "b2":
 		return rusticB2(repo, env)
 	case "sftp":
-		return rusticAddr{}, errors.New("rustic cannot read sftp repositories here: it cannot be held to the host keys Diskyard trusts; use restic for this repository")
+		return rusticAddr{}, errors.New("rustic cannot use sftp repositories here: it cannot be held to the host keys Diskyard trusts; use restic for this repository")
 	}
-	return rusticAddr{}, fmt.Errorf("rustic reads local, rclone, S3 and B2 repositories; use restic for this %s repository", backend)
+	return rusticAddr{}, fmt.Errorf("rustic takes local, rclone, S3 and B2 repositories; use restic for this %s repository", backend)
 }
 
 func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
@@ -158,7 +155,7 @@ func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
 		rest = "https://" + rest
 	}
 	u, err := url.Parse(rest)
-	bad := fmt.Errorf("rustic cannot read S3 repository %q: give it as s3:[https://]host/bucket[/folder]", repo)
+	bad := fmt.Errorf("rustic cannot use S3 repository %q: give it as s3:[https://]host/bucket[/folder]", repo)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || !rusticS3HostRe.MatchString(u.Host) {
 		return rusticAddr{}, bad
 	}
@@ -174,8 +171,9 @@ func rusticS3(repo string, env map[string]string) (rusticAddr, error) {
 	if region == "" {
 		region = "us-east-1"
 	}
-	return rusticAddr{repository: "opendal:s3", env: []string{
-		"OPENDAL_ENDPOINT=" + u.Scheme + "://" + u.Host,
+	s3 := s3Bucket{endpoint: u.Scheme + "://" + u.Host, bucket: bucket, region: region, keyID: env["AWS_ACCESS_KEY_ID"], key: env["AWS_SECRET_ACCESS_KEY"]}
+	return rusticAddr{repository: "opendal:s3", locks: s3.locks(root), env: []string{
+		"OPENDAL_ENDPOINT=" + s3.endpoint,
 		"OPENDAL_BUCKET=" + bucket,
 		"OPENDAL_ROOT=" + root,
 		"OPENDAL_REGION=" + region,
@@ -192,10 +190,10 @@ func rusticB2(repo string, env map[string]string) (rusticAddr, error) {
 	bucket, prefix, _ := strings.Cut(strings.TrimPrefix(repo, "b2:"), ":")
 	root, err := rusticRoot(prefix)
 	if err != nil || !rusticB2BucketRe.MatchString(bucket) {
-		return rusticAddr{}, fmt.Errorf("rustic cannot read B2 repository %q: give it as b2:bucket[:folder]", repo)
+		return rusticAddr{}, fmt.Errorf("rustic cannot use B2 repository %q: give it as b2:bucket[:folder]", repo)
 	}
 	b := &b2Bucket{name: bucket, keyID: env["B2_ACCOUNT_ID"], key: env["B2_ACCOUNT_KEY"]}
-	return rusticAddr{repository: "opendal:b2", b2: b, env: []string{
+	return rusticAddr{repository: "opendal:b2", b2: b, locks: b.locks(root), env: []string{
 		"OPENDAL_BUCKET=" + bucket,
 		"OPENDAL_ROOT=" + root,
 		"OPENDAL_APPLICATION_KEY_ID=" + b.keyID,
@@ -225,26 +223,25 @@ type rusticRepo struct {
 	bin  string
 	sess *toolSession
 	b2   *b2Bucket
+
+	// What finding and clearing restic's locks takes.
+	repo      string
+	creds     domain.RepoCredentials
+	listLocks lockLister
 }
 
 func (r *rusticRepo) Close()                  { r.sess.close() }
 func (r *rusticRepo) Mask(text string) string { return r.sess.mask(text) }
 
-// RemoveStaleLocks does nothing: Rustic leaves no locks in a repository.
-func (r *rusticRepo) RemoveStaleLocks(context.Context, io.Writer) {}
-
-func (r *rusticRepo) Backup(context.Context, string, []string, []string, io.Writer) error {
-	return fmt.Errorf("rustic backup: %w", errReadOnlyEngine)
-}
-
-func (r *rusticRepo) Forget(context.Context, string, retention, bool, io.Writer) error {
-	return fmt.Errorf("rustic forget: %w", errReadOnlyEngine)
-}
-
 // command is rustic with Diskyard's profile and nothing from the terminal:
 // no progress bars, times as they were stored, no input. A value from
 // outside comes only after "--" (see snapshotArg).
 func (r *rusticRepo) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	return r.commandWith(ctx, func(prog string, args []string) (string, []string) { return prog, args }, args...)
+}
+
+// commandWith is command started the way wrap says (see lowPriority).
+func (r *rusticRepo) commandWith(ctx context.Context, wrap func(string, []string) (string, []string), args ...string) (*exec.Cmd, error) {
 	if r.b2 != nil {
 		id, err := r.b2.lookup(ctx)
 		if err != nil {
@@ -254,7 +251,8 @@ func (r *rusticRepo) command(ctx context.Context, args ...string) (*exec.Cmd, er
 		r.b2 = nil
 	}
 	global := []string{"-P", filepath.Join(r.sess.dir, rusticProfile), "--no-progress", "--show-time-offset"}
-	cmd := stopGently(exec.CommandContext(ctx, r.bin, append(global, args...)...))
+	prog, args := wrap(r.bin, append(global, args...))
+	cmd := stopGently(exec.CommandContext(ctx, prog, args...))
 	cmd.Env = r.sess.env
 	cmd.Dir = r.sess.dir
 	cmd.Stdin = nil
@@ -360,41 +358,53 @@ type rusticSnapshot struct {
 	} `json:"summary"`
 }
 
-// parseRusticSnapshots reads `rustic snapshots --json`: the snapshots in
-// groups (by host, label and paths), each group oldest first. They are
-// returned as restic lists them: all of them, oldest first, with restic's
-// short IDs and times.
-func parseRusticSnapshots(out []byte) ([]domain.BackupSnapshot, error) {
+// decodeRusticSnapshots reads `rustic snapshots --json`, which lists
+// snapshots in groups.
+func decodeRusticSnapshots(out []byte) ([]rusticSnapshot, error) {
 	var groups []struct {
 		Snapshots []rusticSnapshot `json:"snapshots"`
 	}
 	if err := json.Unmarshal(out, &groups); err != nil {
 		return nil, fmt.Errorf("reading rustic's snapshot list: %w", err)
 	}
+	var all []rusticSnapshot
+	for _, g := range groups {
+		all = append(all, g.Snapshots...)
+	}
+	return all, nil
+}
+
+// parseRusticSnapshots reads `rustic snapshots --json`: the snapshots in
+// groups (by host, label and paths), each group oldest first. They are
+// returned as restic lists them: all of them, oldest first, with restic's
+// short IDs and times.
+func parseRusticSnapshots(out []byte) ([]domain.BackupSnapshot, error) {
+	list, err := decodeRusticSnapshots(out)
+	if err != nil {
+		return nil, err
+	}
 	type timed struct {
 		at time.Time
 		sn domain.BackupSnapshot
 	}
 	var all []timed
-	for _, g := range groups {
-		for _, s := range g.Snapshots {
-			if len(s.ID) < 8 {
-				return nil, fmt.Errorf("rustic listed a snapshot with ID %q", s.ID)
-			}
-			sn := domain.BackupSnapshot{ID: s.ID[:8], Time: s.Time, Hostname: s.Hostname, Paths: s.Paths}
-			if len(s.Tags) > 0 {
-				sn.Tags = s.Tags
-			}
-			if s.Summary != nil {
-				sn.SizeBytes = s.Summary.TotalBytes
-			}
-			at, err := time.Parse(time.RFC3339Nano, s.Time)
-			if err == nil {
-				// Go writes a time as restic does: "Z" for UTC.
-				sn.Time = at.Format(time.RFC3339Nano)
-			}
-			all = append(all, timed{at, sn})
+	for _, s := range list {
+		if len(s.ID) < 8 {
+			return nil, fmt.Errorf("rustic listed a snapshot with ID %q", s.ID)
 		}
+		sn := domain.BackupSnapshot{ID: s.ID[:8], Time: s.Time, Hostname: s.Hostname, Paths: s.Paths}
+		if len(s.Tags) > 0 {
+			sn.Tags = s.Tags
+		}
+		if s.Summary != nil {
+			sn.SizeBytes = s.Summary.TotalBytes
+		}
+		at, err := time.Parse(time.RFC3339Nano, s.Time)
+		if err == nil {
+			// Go writes a time as restic does: "Z" for UTC.
+			sn.Time = at.Format(time.RFC3339Nano)
+		}
+		all = append(all, timed{at, sn})
 	}
 	sort.SliceStable(all, func(i, k int) bool { return all[i].at.Before(all[k].at) })
 	res := make([]domain.BackupSnapshot, 0, len(all))
@@ -449,6 +459,8 @@ func underDir(dir, rel string) string {
 // errNotInSnapshot is a path a snapshot does not hold.
 var errNotInSnapshot = errors.New("not in the snapshot")
 
+var errNameNotUTF8 = errors.New("rustic cannot list this backup: it holds a file name that is not UTF-8. The file is stored; read the backup with restic instead")
+
 // ls streams `rustic ls --json --long` of folder dir ("" for the whole
 // snapshot) to visit, and stops Rustic once visit returns false. A folder
 // the snapshot does not hold is errNotInSnapshot.
@@ -496,6 +508,11 @@ func (r *rusticRepo) ls(ctx context.Context, snapshot, dir string, recursive boo
 		if readErr != nil && rusticErrors(string(stderr.Bytes())) == "" {
 			// Stopped by Diskyard after output it could not read.
 			return fmt.Errorf("rustic ls: reading its listing: %w", readErr)
+		}
+		if strings.Contains(string(stderr.Bytes()), "path contains invalid UTF-8 characters") {
+			// The file is in the snapshot and restores; Rustic only cannot
+			// print its name.
+			return errNameNotUTF8
 		}
 		return errors.New(r.sess.mask(rusticFailure("rustic ls", waitErr, string(stderr.Bytes())).Error()))
 	}
@@ -584,20 +601,16 @@ func (r *rusticRepo) resolve(ctx context.Context, snapshot string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	var groups []struct {
-		Snapshots []rusticSnapshot `json:"snapshots"`
-	}
-	if err := json.Unmarshal(out, &groups); err != nil {
-		return "", fmt.Errorf("reading rustic's snapshot list: %w", err)
+	list, err := decodeRusticSnapshots(out)
+	if err != nil {
+		return "", err
 	}
 	var newest time.Time
 	id := ""
-	for _, g := range groups {
-		for _, s := range g.Snapshots {
-			at, err := time.Parse(time.RFC3339Nano, s.Time)
-			if err == nil && domain.BackupSnapshotIDRe.MatchString(s.ID) && (id == "" || at.After(newest)) {
-				newest, id = at, s.ID
-			}
+	for _, s := range list {
+		at, err := time.Parse(time.RFC3339Nano, s.Time)
+		if err == nil && domain.BackupSnapshotIDRe.MatchString(s.ID) && (id == "" || at.After(newest)) {
+			newest, id = at, s.ID
 		}
 	}
 	if id == "" {

@@ -39,7 +39,7 @@ diskyard share list
 | `storage` | Without a subcommand: disks, SMART health and pools. `adopt`, `release`, `balance`, `preview` and `folder` (folder rules). See [Storage](storage.md) and [Folder placement](folders.md). |
 | `snapshot` | `list`, `create`, `delete`, `ls`, `restore`, `history`, `log`, `unschedule` for share snapshots. |
 | `job` | `list`, `trigger`, `cancel`, `runs`, `log`, `schedule`, `pause`, `resume`, `rename`. See [Jobs](jobs.md). |
-| `backup` | `list`, `run`, `snapshots`, `ls`, `restore` for restic backup jobs. See [Restoring files](restore.md). |
+| `backup` | `list`, `run`, `snapshots`, `ls`, `restore` for restic and Rustic backup jobs. See [Restoring files](restore.md). |
 | `import unraid` | See [Importing from Unraid](unraid.md). |
 | `key` | API keys: `list`, `add`, `rm`. |
 | `alert` | `list` (`--all` with resolved ones), `test`. |

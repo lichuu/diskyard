@@ -28,6 +28,19 @@ export interface RepoCredentialFieldLike {
   help?: string;
 }
 
+/** The program that reads or writes a restic-format backup. */
+export type BackupProgram = 'restic' | 'rustic';
+
+/** A job without an engine uses restic. */
+export function jobProgram(spec: Record<string, unknown>): BackupProgram {
+  return spec.engine === 'rustic' ? 'rustic' : 'restic';
+}
+
+/** Writes the program into an edited spec; a job that names none gets one only when it changes. */
+function setProgram(spec: Record<string, unknown>, program: BackupProgram) {
+  if (program !== jobProgram(spec)) spec.engine = program;
+}
+
 export interface JobEditorState {
   id: string;
   kind: string;
@@ -54,6 +67,9 @@ export interface JobEditorState {
   poolKind: string;
   poolName: string;
   poolMountpoint: string;
+
+  // backup.restic, backup.verify
+  backupProgram: BackupProgram;
 
   // backup.restic
   backupSourceMode: 'share' | 'paths';
@@ -340,6 +356,7 @@ export function jobToEditorState(
     poolName,
     poolMountpoint,
 
+    backupProgram: jobProgram(spec),
     backupSourceMode,
     backupShareId: shareId,
     backupPathsText: rawPaths.join('\n'),
@@ -542,6 +559,7 @@ export function buildJobUpdatePayload(
       return { ok: false, error: 'Retention counts must be 0 or greater.' };
     }
     spec.repo = repo;
+    setProgram(spec, state.backupProgram);
     spec.keepDaily = keepDaily;
     spec.keepWeekly = keepWeekly;
     if (keepMonthly > 0) spec.keepMonthly = keepMonthly;
@@ -694,6 +712,7 @@ export function buildJobUpdatePayload(
     }
     const verifyRandomFile = Boolean(state.verifyRandomFile);
     spec.repo = repo;
+    setProgram(spec, state.backupProgram);
     spec.verifyRandomFile = verifyRandomFile;
 
     const readDataSubset = state.verifyReadDataSubset.trim();

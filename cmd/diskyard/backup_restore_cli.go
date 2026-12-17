@@ -23,7 +23,8 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 	if op != nil {
 		opts.local = newLocalTransport(*op)
 	}
-	// --engine reads the repository with restic (the default) or Rustic.
+	// --engine reads the repository with restic or Rustic instead of the
+	// program the job backs up with.
 	var engine string
 	engineQuery := func(sep string) string {
 		if engine == "" {
@@ -32,7 +33,7 @@ func attachBackupRestoreCmds(backup *cobra.Command, op *cliOpener) {
 		return sep + "engine=" + url.QueryEscape(engine)
 	}
 	engineFlag := func(c *cobra.Command) *cobra.Command {
-		c.Flags().StringVar(&engine, "engine", "", "Program that reads the backup: restic (default) or rustic, which only reads")
+		c.Flags().StringVar(&engine, "engine", "", "Program that reads the backup: restic or rustic (default: the job's own)")
 		return c
 	}
 	jobID := func(cmd *cobra.Command, target string) (string, error) {

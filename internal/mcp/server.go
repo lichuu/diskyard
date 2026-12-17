@@ -761,20 +761,24 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "list_backup_snapshots", Description: "List restic backup snapshots for a repository.", Scope: "read",
+			Name: "list_backup_snapshots", Description: "List the snapshots in a restic repository, read with the program of the backup job that writes it (restic when there is none) or with engine.", Scope: "read",
 			InputSchema: map[string]any{"type": "object", "required": []string{"repo"}, "properties": map[string]any{
-				"repo": map[string]any{"type": "string"},
+				"repo":   map[string]any{"type": "string"},
+				"engine": engineArg,
 			}},
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
-				var p struct{ Repo string }
+				var p struct{ Repo, Engine string }
 				if err := json.Unmarshal(args, &p); err != nil {
 					return nil, err
+				}
+				if p.Engine == "" {
+					p.Engine = jobs.RepoBackupEngine(ctx, s.Store, p.Repo)
 				}
 				pw := ""
 				if b, err := s.Store.GetSecret(ctx, "restic:"+p.Repo); err == nil {
 					pw = string(b)
 				}
-				return s.Host.ListBackupSnapshots(ctx, p.Repo, jobs.RepoCredentials(ctx, s.Store, "restic", p.Repo, pw), "")
+				return s.Host.ListBackupSnapshots(ctx, p.Repo, jobs.RepoCredentials(ctx, s.Store, "restic", p.Repo, pw), p.Engine)
 			},
 		},
 		{
@@ -788,7 +792,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "create_job", Description: "Create a unified protection or maintenance job. Kind placement.move, spec {ruleId, minAgeHours?, closeFolder?, stopNfsV3?}, moves a folder rule's finished files to its other tier on the schedule: without closeFolder only while nothing uses the folder; with it the folder is closed and its clients disconnected while files move, on the caller's recorded consent. It needs storage:write as well. Kind backup.watch, spec {tool: restic|borg|kopia|pbs, repo, maxAgeHours?, host?, namespace?, backupId?, paths?}, checks that a backup made by another tool is recent; paths, the folders on this machine it holds, make it count as the backup of the shares inside them (checked against restic and Kopia listings, taken as given for Borg and PBS).", Scope: "jobs:run",
+			Name: "create_job", Description: "Create a unified protection or maintenance job. Kind backup.restic, spec {repo, engine?: rustic|restic, paths | shareId, exclude?, keepDaily?, keepWeekly?, keepMonthly?, pruneEvery?}, backs up to a restic repository that exists already; without engine it uses rustic when that is installed and can write the repository (local, rclone, S3, B2), else restic. Kind placement.move, spec {ruleId, minAgeHours?, closeFolder?, stopNfsV3?}, moves a folder rule's finished files to its other tier on the schedule: without closeFolder only while nothing uses the folder; with it the folder is closed and its clients disconnected while files move, on the caller's recorded consent. It needs storage:write as well. Kind backup.watch, spec {tool: restic|borg|kopia|pbs, repo, maxAgeHours?, host?, namespace?, backupId?, paths?}, checks that a backup made by another tool is recent; paths, the folders on this machine it holds, make it count as the backup of the shares inside them (checked against restic and Kopia listings, taken as given for Borg and PBS).", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"name", "kind", "spec"}, "properties": map[string]any{
 				"name":            map[string]any{"type": "string"},
 				"kind":            map[string]any{"type": "string"},
@@ -828,6 +832,12 @@ func (s *Server) baseTools() []toolDef {
 					Schedule: strings.TrimSpace(p.Schedule),
 					Enabled:  p.Enabled,
 					Spec:     specBytes,
+				}
+				if s.Jobs != nil {
+					var cerr error
+					if j.Spec, cerr = s.Jobs.ChooseBackupEngine(ctx, j.Kind, j.Spec); cerr != nil {
+						return nil, cerr
+					}
 				}
 				caller, _ := principalFrom(ctx)
 				if err := jobs.CheckRootFields(j.Kind, nil, j.Spec, caller.Can("admin")); err != nil {
@@ -962,7 +972,7 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "update_job", Description: "Edit a job by ID: name, schedule, enabled and every spec field; the job keeps its ID. Omit secret to keep the stored one. Refused while the job runs if the spec, secret or credentials change.", Scope: "jobs:run",
+			Name: "update_job", Description: "Edit a job by ID: name, schedule, enabled and every spec field; the job keeps its ID. Omit secret to keep the stored one; a backup.restic job whose spec omits engine keeps its program (restic or rustic). Refused while the job runs if the spec, secret or credentials change.", Scope: "jobs:run",
 			InputSchema: map[string]any{"type": "object", "required": []string{"id", "name", "spec"}, "properties": map[string]any{
 				"id":                   map[string]any{"type": "string"},
 				"name":                 map[string]any{"type": "string"},

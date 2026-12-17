@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"strings"
 
 	"diskyard/internal/domain"
 )
@@ -37,18 +38,22 @@ type engineRepo interface {
 	// Mask hides the repository's credentials in text.
 	Mask(text string) string
 
-	// RemoveStaleLocks clears the locks of runs that are gone, so that a
-	// run killed earlier (power cut, out of memory) does not block this
-	// one. A failure is logged, not returned. An engine without locks
-	// does nothing.
-	RemoveStaleLocks(ctx context.Context, logOut io.Writer)
+	// ReadyToWrite is called before Backup. restic clears the locks of
+	// runs that are gone, so that a run killed earlier (power cut, out of
+	// memory) does not block this one; a failure of that is logged, not
+	// returned. Rustic, which knows no locks, waits until no restic holds
+	// one, and fails when that takes too long.
+	ReadyToWrite(ctx context.Context, logOut io.Writer) error
 	// Backup stores paths in a new snapshot tagged tag, leaving out what
 	// an exclude pattern matches. It runs at low priority. Stopped midway,
-	// it leaves the repository usable by the next run.
+	// it leaves the repository usable by the next run. A source that could
+	// not be read in full is an error, and so is a folder that is not a
+	// repository yet: no engine makes one.
 	Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) error
 	// Forget removes the snapshots tagged tag that keep does not keep, and
 	// with prune the data that only they used. Snapshots without the tag
-	// are never removed. It runs at low priority.
+	// are never removed. It runs at low priority. Both engines keep the
+	// same snapshots.
 	Forget(ctx context.Context, tag string, keep retention, prune bool, logOut io.Writer) error
 
 	// Snapshots lists every snapshot in the repository, never nil.
@@ -101,6 +106,13 @@ type snapshotEntry struct {
 	ModTime string // RFC 3339 in UTC when the engine gives a time it can read
 }
 
+// unrecorded: a folder stored without its owner, mode and times, as Rustic
+// stores the folder it backs up and the ones above it. Rustic lists it
+// without a time, restic with the year 1.
+func (e snapshotEntry) unrecorded() bool {
+	return e.Kind == entryDir && (e.ModTime == "" || strings.HasPrefix(e.ModTime, "0001-01-01T00:00:00"))
+}
+
 func (e snapshotEntry) file() domain.SnapshotFile {
 	return domain.SnapshotFile{Name: path.Base(e.Path), Path: e.Path, IsDir: e.Kind == entryDir, SizeBytes: e.Size, ModTime: e.ModTime}
 }
@@ -114,14 +126,9 @@ func backupJobTag(jobID string) string {
 	return "diskyard-job:" + jobID
 }
 
-// backupEngineFor is the engine of Diskyard's backup jobs: the only one
-// that writes.
-func backupEngineFor() backupEngine { return resticEngine{} }
-
-// readEngine is the engine that reads a repository for a check, a
-// listing or a restore: engine is a domain.BackupEngine* name, "" for
+// engineNamed is the engine with a domain.BackupEngine* name, "" for
 // restic.
-func readEngine(engine string) (backupEngine, error) {
+func engineNamed(engine string) (backupEngine, error) {
 	switch engine {
 	case "", domain.BackupEngineRestic:
 		return resticEngine{}, nil

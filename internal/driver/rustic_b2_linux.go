@@ -75,10 +75,15 @@ func b2Call(ctx context.Context, method, u string, body any, auth func(*http.Req
 	return json.Unmarshal(data, out)
 }
 
-// lookup asks B2 for the bucket's ID.
-func (b *b2Bucket) lookup(ctx context.Context) (string, error) {
+// b2Session is a signed-in B2 key: the API address to use and its token.
+type b2Session struct {
+	accountID, api, token string
+	bucketID              string // set when the key is limited to the bucket
+}
+
+func (b *b2Bucket) signIn(ctx context.Context) (b2Session, error) {
 	if b.keyID == "" || b.key == "" {
-		return "", errors.New("the B2 repository needs its application key ID and key")
+		return b2Session{}, errors.New("the B2 repository needs its application key ID and key")
 	}
 	var auth struct {
 		AccountID string `json:"accountId"`
@@ -91,16 +96,33 @@ func (b *b2Bucket) lookup(ctx context.Context) (string, error) {
 	}
 	err := b2Call(ctx, http.MethodGet, b2AuthorizeURL, nil, func(r *http.Request) { r.SetBasicAuth(b.keyID, b.key) }, &auth)
 	if err != nil {
-		return "", fmt.Errorf("looking up B2 bucket %s: %w", b.name, err)
+		return b2Session{}, fmt.Errorf("looking up B2 bucket %s: %w", b.name, err)
 	}
+	s := b2Session{accountID: auth.AccountID, token: auth.Token}
 	if auth.Allowed.BucketName == b.name && b2IDRe.MatchString(auth.Allowed.BucketID) {
-		return auth.Allowed.BucketID, nil
+		s.bucketID = auth.Allowed.BucketID
 	}
 	api, err := url.Parse(auth.APIURL)
-	okAPI := err == nil && api.User == nil && api.Path == "" && ((api.Scheme == "https" && b2APIHostRe.MatchString(api.Host)) ||
-		(b2LocalAPI && api.Scheme == "http" && strings.HasPrefix(api.Host, "127.0.0.1:")))
-	if !okAPI || auth.Token == "" {
-		return "", fmt.Errorf("looking up B2 bucket %s: B2 gave an API address Diskyard does not use", b.name)
+	if err == nil && auth.Token != "" && api.User == nil && api.Path == "" && ((api.Scheme == "https" && b2APIHostRe.MatchString(api.Host)) ||
+		(b2LocalAPI && api.Scheme == "http" && strings.HasPrefix(api.Host, "127.0.0.1:"))) {
+		s.api = api.Scheme + "://" + api.Host
+	}
+	return s, nil
+}
+
+// call asks B2's API for name.
+func (s b2Session) call(ctx context.Context, name string, body, out any) error {
+	if s.api == "" {
+		return errors.New("B2 gave an API address Diskyard does not use")
+	}
+	return b2Call(ctx, http.MethodPost, s.api+"/b2api/v2/"+name, body,
+		func(r *http.Request) { r.Header.Set("Authorization", s.token) }, out)
+}
+
+// find is the bucket's ID.
+func (b *b2Bucket) find(ctx context.Context, s b2Session) (string, error) {
+	if s.bucketID != "" {
+		return s.bucketID, nil
 	}
 	var list struct {
 		Buckets []struct {
@@ -108,10 +130,7 @@ func (b *b2Bucket) lookup(ctx context.Context) (string, error) {
 			BucketName string `json:"bucketName"`
 		} `json:"buckets"`
 	}
-	err = b2Call(ctx, http.MethodPost, api.Scheme+"://"+api.Host+"/b2api/v2/b2_list_buckets",
-		map[string]string{"accountId": auth.AccountID, "bucketName": b.name},
-		func(r *http.Request) { r.Header.Set("Authorization", auth.Token) }, &list)
-	if err != nil {
+	if err := s.call(ctx, "b2_list_buckets", map[string]string{"accountId": s.accountID, "bucketName": b.name}, &list); err != nil {
 		return "", fmt.Errorf("looking up B2 bucket %s: %w", b.name, err)
 	}
 	for _, bk := range list.Buckets {
@@ -120,4 +139,13 @@ func (b *b2Bucket) lookup(ctx context.Context) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("B2 has no bucket %s that this key can read", b.name)
+}
+
+// lookup asks B2 for the bucket's ID.
+func (b *b2Bucket) lookup(ctx context.Context) (string, error) {
+	s, err := b.signIn(ctx)
+	if err != nil {
+		return "", err
+	}
+	return b.find(ctx, s)
 }

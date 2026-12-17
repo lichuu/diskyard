@@ -203,6 +203,12 @@ test('share backups follow the selected ID across path changes and reject missin
     assert.doesNotMatch(message, /Other/);
   }
 
+  // The program goes in when the form knows it; otherwise the server chooses.
+  const withRustic = buildJobSpec({ kind: 'backup.restic', shareName: 'photos', backupRepo: '/r', backupProgram: 'rustic' }, shares);
+  assert.equal(withRustic.ok && withRustic.spec.engine, 'rustic');
+  const unknown = buildJobSpec({ kind: 'backup.verify', backupRepo: '/r', backupProgram: '' }, shares);
+  assert.equal(unknown.ok && 'engine' in unknown.spec, false);
+
   // Rejects empty or whitespace-only repository URLs
   const emptyRepo = buildJobSpec(
     { kind: 'backup.restic', shareName: 'photos', backupRepo: '   ' },

@@ -58,7 +58,7 @@ func (s *Server) registerBackupRestoreOps(api huma.API) {
 		Tags:        []string{"Protection"},
 	}, func(ctx context.Context, in *struct {
 		ID     string `path:"id"`
-		Engine string `query:"engine" enum:"restic,rustic" doc:"Program that reads the backup: restic (the default) or rustic, which only reads"`
+		Engine string `query:"engine" enum:"restic,rustic" doc:"Program that reads the backup: restic or rustic; the job's own by default"`
 	}) (*struct {
 		Body struct {
 			Snapshots []domain.BackupSnapshot `json:"snapshots"`
@@ -93,7 +93,7 @@ func (s *Server) registerBackupRestoreOps(api huma.API) {
 		ID       string `path:"id"`
 		Snapshot string `path:"snapshot"`
 		Path     string `query:"path" doc:"Absolute folder inside the snapshot; default /"`
-		Engine   string `query:"engine" enum:"restic,rustic" doc:"Program that reads the backup: restic (the default) or rustic, which only reads"`
+		Engine   string `query:"engine" enum:"restic,rustic" doc:"Program that reads the backup: restic or rustic; the job's own by default"`
 	}) (*struct{ Body domain.BackupFilesResponse }, error) {
 		if _, err := requireScope(ctx, "admin"); err != nil {
 			return nil, err

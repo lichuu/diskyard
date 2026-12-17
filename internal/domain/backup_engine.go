@@ -2,10 +2,10 @@ package domain
 
 import "fmt"
 
-// The programs Diskyard can read a restic-format backup repository with.
-// restic makes and reads Diskyard's backups and is the default. Rustic
-// reads the same repositories; Diskyard uses it only to list snapshots and
-// files, check a repository and restore from it, never to write.
+// The programs Diskyard can read and write a restic-format backup
+// repository with. A backup job names its own in its spec; a job that names
+// none was made before there was a choice and uses restic. New jobs use
+// Rustic where it can write the repository (jobs.ChooseBackupEngine).
 const (
 	BackupEngineRestic = "restic"
 	BackupEngineRustic = "rustic"

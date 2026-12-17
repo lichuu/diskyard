@@ -11,7 +11,7 @@ Two services make up a server:
 | `diskyardd` | root | The agent: runs every command that needs root (Samba, NFS, disks, pools, mounts, restic). It listens only on the Unix socket `/run/diskyard/agent.sock` and accepts root and `_diskyard`. |
 | `diskyard-web` | `_diskyard` | The web console, the API, the MCP endpoint, alerts and the job scheduler. It has no root rights and asks the agent for everything else. |
 
-The package needs `samba` and recommends `nfs-kernel-server`, `smartmontools`, `restic` and `rclone`. Install the tools for the storage you use: `zfsutils-linux`, `btrfs-progs`, `mdadm`, `lvm2`, `xfsprogs`, `snapraid`, `mergerfs`.
+The package needs `samba` and recommends `nfs-kernel-server`, `smartmontools`, `restic` and `rclone`. Install the tools for the storage you use: `zfsutils-linux`, `btrfs-progs`, `mdadm`, `lvm2`, `xfsprogs`, `snapraid`, `mergerfs`. New backup jobs use Rustic where it is installed; Debian and Ubuntu do not package it, see [Rustic](jobs.md#rustic).
 
 ## Install from a release package
 

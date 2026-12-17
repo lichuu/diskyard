@@ -37,7 +37,10 @@
 | "commands before and after a backup are turned off on this server" | Set `"allowBackupHooks": true` in `agent.json`. |
 | "LVM snapshots for backups are turned off on this server" | Set `"allowLVMSnapshots": true` in `agent.json`. |
 | "Nothing was backed up and the repository was not changed." | The [source check](jobs.md#the-source-check) found the source missing, unmounted or empty. Mount the disk, then run the job again. |
-| restic: "Is there a repository at the following location?" | The repository does not exist or the address is wrong. Diskyard never creates a repository: run `restic init` yourself. |
+| restic: "Is there a repository at the following location?" | The repository does not exist or the address is wrong. Diskyard never creates a repository: run `restic init` or `rustic init` yourself. |
+| "a restic process outside this run has held the repository for …" | Something other than this job uses the repository. Wait until it is done. If no restic runs anywhere, run `restic unlock` on the repository. |
+| "Nothing was pruned: restic is not installed, …" | Install restic. It checks the repository before the job's [first prune with Rustic](jobs.md#rustic). |
+| "rustic cannot list this backup: it holds a file name that is not UTF-8" | Browse, restore or check it with restic: `--engine restic`, or **Program** on the check. |
 | "Waiting until it is free" in a job's log | Another operation uses the same pool or array. The job checks again every 30 seconds. |
 | "Time Machine requires private access" and similar | The share's settings conflict; see [Shares](shares.md). |
 

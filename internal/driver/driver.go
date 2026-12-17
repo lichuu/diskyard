@@ -120,7 +120,12 @@ type Host interface {
 
 	// Phase 2: Backups & Side-by-Side Restore (restic)
 	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
-	RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error)
+	// req.Engine is the program that makes the backup; it is never replaced
+	// by the other one.
+	RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error)
+	// BackupEngines names the installed programs that can make a backup
+	// (domain.BackupEngine*).
+	BackupEngines(ctx context.Context) ([]string, error)
 	// ListBackupSnapshots and ListBackupFiles read the repository with
 	// engine (domain.BackupEngine*, "" for restic); a restore names its
 	// engine in the request.

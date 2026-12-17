@@ -48,7 +48,8 @@
   } from '../lib/recovery';
   import { confirmAction, toast, uiState } from '../lib/ui.svelte';
   import { clearDirty, confirmDiscard, trackDirty } from '../lib/dirty.svelte';
-  import { keepWords, parseExcludeLines, parsePathLines } from '../lib/jobEdit';
+  import { keepWords, parseExcludeLines, parsePathLines, type BackupProgram as BackupProgramName } from '../lib/jobEdit';
+  import BackupProgram from '../components/BackupProgram.svelte';
   import JobEditPanel from '../components/JobEditPanel.svelte';
   import FolderRulePicker from '../components/FolderRulePicker.svelte';
   import JobRunHistory from '../components/JobRunHistory.svelte';
@@ -84,7 +85,7 @@
 
   const defaultJobNames: Record<string, string> = {
     'snap.create': 'Daily Snapshot',
-    'backup.restic': 'Nightly Restic Backup',
+    'backup.restic': 'Nightly Backup',
     'backup.verify': 'Weekly Backup Integrity Check',
     'backup.watch': 'External Backup Freshness Watch',
     'backup.pull.ssh': 'Nightly SSH Pull Backup',
@@ -152,6 +153,27 @@
   let jPoolMountpoint = $state('');
   let jBackupRepo = $state('');
   let jBackupPassword = $state('');
+  // The program the server would choose for the repository, until the
+  // person picks one; '' while it is not known.
+  let jProgram = $state<BackupProgramName | ''>('');
+  let jProgramPicked = $state(false);
+  $effect(() => {
+    const kind = jKind;
+    const repo = jBackupRepo.trim();
+    if (jProgramPicked) return;
+    jProgram = '';
+    if (!repo || (kind !== 'backup.restic' && kind !== 'backup.verify')) return;
+    let stale = false;
+    const timer = setTimeout(async () => {
+      const res = await api.GET('/api/v1/backups/credentials', { params: { query: { tool: 'restic', repo } } });
+      if (stale || jProgramPicked) return;
+      jProgram = (kind === 'backup.verify' ? res.data?.verifyEngine : res.data?.backupEngine) ?? '';
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  });
   let jKeepDaily = $state(7);
   let jKeepWeekly = $state(4);
   let jKeepMonthly = $state(0);
@@ -348,6 +370,7 @@
   function pickKind(kind: string) {
     jKind = kind;
     jobFormErr = '';
+    jProgramPicked = false;
     if (!jNameCustom && defaultJobNames[jKind]) {
       jName = defaultJobNames[jKind];
     }
@@ -564,6 +587,7 @@
         poolName: jPoolName,
         poolMountpoint: jPoolMountpoint,
         backupRepo: jBackupRepo,
+        backupProgram: jProgram,
         keepDaily: jKeepDaily,
         keepWeekly: jKeepWeekly,
         keepMonthly: jKeepMonthly,
@@ -1158,6 +1182,7 @@
               <label class="field">Backup password (saved encrypted)
                 <input type="password" bind:value={jBackupPassword} autocomplete="new-password" />
               </label>
+              <BackupProgram bind:value={jProgram} name="job-program" onpick={() => { jProgramPicked = true; }} />
               {@const excludeCount = jExcludeText.split('\n').filter((l) => l.trim()).length}
               <details class="reveal">
                 <summary>Keep {keepWords(jKeepDaily, jKeepWeekly, jKeepMonthly)}{excludeCount ? `, ${excludeCount} excluded` : ''}</summary>
@@ -1200,6 +1225,7 @@
                   {/each}
                 </datalist>
               </label>
+              <BackupProgram bind:value={jProgram} name="job-program" onpick={() => { jProgramPicked = true; }} />
               <label class="tick">
                 <input type="checkbox" bind:checked={jVerifyRandomFile} />
                 <span>Test-restore a random file and compare its checksum</span>

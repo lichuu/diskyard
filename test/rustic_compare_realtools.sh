@@ -7,6 +7,12 @@
 # Rustic looks for its profile; none may run. See
 # internal/driver/rustic_compare_realtools_test.go.
 #
+# Then both engines write to one repository in turn, in the same three
+# places: backups, exclude patterns, retention, pruning, stopped runs and
+# restic's locks, with restic checking and restoring after each. See
+# internal/driver/rustic_write_realtools_test.go. DISKYARD_TEST=<name> runs
+# one test.
+#
 # Rustic and rclone are downloaded inside the container only, and checked
 # against the SHA-256 sums pinned here (Rustic's is the one its GitHub
 # release lists; rclone's is from its signed SHA256SUMS).
@@ -20,7 +26,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/src/.dev/goc
   -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -v "$ROOT":/src -w /src golang:1.27-bookworm \
   go test -c -tags realtools -o bin/rustic-compare-realtools.test ./internal/driver
 
-docker run --rm -i --name "diskyard-rustic-$$" \
+docker run --rm -i -e DISKYARD_TEST="${DISKYARD_TEST:-}" --name "diskyard-rustic-$$" \
   -v "$ROOT/bin/rustic-compare-realtools.test:/opt/rustic.test:ro" debian:trixie bash -euo pipefail <<'IN'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -43,5 +49,5 @@ install -m 755 /opt/dl/rclone/rclone /usr/bin/rclone
 
 export DISKYARD_RUSTIC_REALTOOLS=1
 mkdir -p /work && cd /work
-/opt/rustic.test -test.v -test.count=1 -test.timeout=30m -test.run TestRealRusticMatchesRestic
+/opt/rustic.test -test.v -test.count=1 -test.timeout=30m -test.run "${DISKYARD_TEST:-TestRealRustic}"
 IN

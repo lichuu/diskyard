@@ -71,6 +71,8 @@ test('jobs sit under what they protect against', () => {
 test('a job says what it does without its kind', () => {
   assert.equal(jobWhat('backup.restic', { repo: 's3:b/nas', paths: ['/srv/documents'] }, shares), 'Backs up documents to s3:b/nas');
   assert.equal(jobWhat('backup.restic', { repo: 'r', shareId: 's2' }, shares), 'Backs up media to r');
+  assert.equal(jobWhat('backup.restic', { repo: 'r', shareId: 's2', engine: 'rustic' }, shares), 'Backs up media to r with Rustic');
+  assert.equal(jobWhat('backup.verify', { repo: 'r', engine: 'rustic' }, shares), 'Checks the backup in r with Rustic');
   assert.equal(jobWhat('backup.restic', { repo: 'r', shareId: 'gone' }, shares), 'Backs up a share that is gone to r');
   assert.equal(jobWhat('backup.restic', { repo: 'r', paths: ['/opt/x'] }, shares), 'Backs up /opt/x to r');
   assert.equal(jobWhat('snap.create', { shareName: 'media', keepCount: 14 }), 'Keeps 14 snapshots of media');

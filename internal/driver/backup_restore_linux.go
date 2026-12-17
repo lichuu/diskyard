@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"diskyard/internal/domain"
 )
 
@@ -38,7 +40,7 @@ func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds doma
 	if err := domain.ValidateBackupPath(dir); err != nil {
 		return res, err
 	}
-	engine, err := readEngine(engineName)
+	engine, err := engineNamed(engineName)
 	if err != nil {
 		return res, err
 	}
@@ -117,7 +119,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if err != nil {
 		return "", err
 	}
-	engine, err := readEngine(req.Engine)
+	engine, err := engineNamed(req.Engine)
 	if err != nil {
 		return "", err
 	}
@@ -169,6 +171,9 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("restore stopped: %w", ctx.Err())
 		}
+		return "", err
+	}
+	if err := fillFolders(ctx, r, req, work, logOut); err != nil {
 		return "", err
 	}
 	if ctx.Err() != nil {
@@ -224,6 +229,88 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 		return fmt.Sprintf("Restored %s from snapshot %s over the original; the previous version is kept as %s", req.Path, req.SnapshotID, kept), nil
 	}
 	return fmt.Sprintf("Restored %s from snapshot %s to its original place", req.Path, req.SnapshotID), nil
+}
+
+// fillFolders gives the restored folders whose owner and mode the snapshot
+// does not hold those of the folder that is there now, with its ACL. Rustic
+// stores the backed-up folder itself, and the ones above it, as root's with
+// mode 0755: restored like that, a private share would be open to every
+// account of the machine. A folder that is not there now stays closed to
+// all but root. The snapshot of a backup by restic has nothing to fill.
+func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequest, work string, logOut io.Writer) error {
+	var fill func(dir string) error
+	fill = func(dir string) error {
+		var below []string
+		self := dir == "/"
+		err := r.List(ctx, req.SnapshotID, dir, func(n snapshotEntry) bool {
+			if n.Path == dir {
+				self = n.unrecorded()
+				return self
+			}
+			if path.Dir(n.Path) == dir && n.unrecorded() {
+				below = append(below, n.Path)
+			}
+			return true
+		})
+		// Only a backed-up folder itself can hold such a name, and nothing
+		// below that one needs filling.
+		if err != nil && !errors.Is(err, errNameNotUTF8) {
+			return err
+		}
+		if !self {
+			return nil
+		}
+		if dir != "/" {
+			if err := likeCurrentFolder(filepath.Join(work, dir), dir, logOut); err != nil {
+				return fmt.Errorf("setting the owner and mode of the restored %s: %w", dir, err)
+			}
+		}
+		for _, b := range below {
+			if err := fill(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	top := req.Path
+	if top == "" {
+		top = "/"
+	}
+	return fill(top)
+}
+
+// likeCurrentFolder gives the restored folder dir the owner, mode and ACL
+// of the folder current, or closes it to all but root.
+func likeCurrentFolder(dir, current string, logOut io.Writer) error {
+	// An ACL it inherited from the destination.
+	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
+		if err := unix.Lremovexattr(dir, attr); err != nil && !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.ENOTSUP) {
+			return err
+		}
+	}
+	fi, err := os.Lstat(current)
+	if err != nil || !fi.IsDir() {
+		_, _ = fmt.Fprintf(logOut, "The backup does not hold the owner and permissions of %s; only root can open the restored folder until you set them\n", current)
+		return os.Chmod(dir, 0o700)
+	}
+	if err := matchFolder(dir, fi); err != nil {
+		return err
+	}
+	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
+		buf := make([]byte, 64<<10)
+		n, err := unix.Lgetxattr(current, attr, buf)
+		if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
+			continue
+		}
+		if err == nil {
+			err = unix.Lsetxattr(dir, attr, buf[:n], 0)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	_, _ = fmt.Fprintf(logOut, "The backup does not hold the owner and permissions of %s; the restored folder has those of the current one\n", current)
+	return nil
 }
 
 func orWhole(p string) string {

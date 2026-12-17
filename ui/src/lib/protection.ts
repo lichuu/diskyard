@@ -28,7 +28,7 @@ export const JOB_GOALS: ReadonlyArray<{ goal: JobGoal; label: string }> = [
 
 /** Step two: the ways to do it, the usual one first. */
 export const JOB_CHOICES: ReadonlyArray<{ goal: JobGoal; kind: string; label: string }> = [
-  { goal: 'backup', kind: 'backup.restic', label: 'Back up a share (restic)' },
+  { goal: 'backup', kind: 'backup.restic', label: 'Back up a share (restic, Rustic)' },
   { goal: 'backup', kind: 'mirror.rclone', label: 'Copy a share to cloud storage (rclone)' },
   { goal: 'backup', kind: 'backup.pull.ssh', label: 'Pull from another machine over SSH' },
   { goal: 'versions', kind: 'snap.create', label: 'Snapshot a share' },
@@ -185,7 +185,8 @@ export function jobWhat(
         source = spec.paths.map((p) => folderName(String(p), shares)).join(', ');
       }
       const repo = str(spec, 'repo');
-      return repo ? `Backs up ${source} to ${repo}` : `Backs up ${source}`;
+      const by = spec.engine === 'rustic' ? ' with Rustic' : '';
+      return repo ? `Backs up ${source} to ${repo}${by}` : `Backs up ${source}${by}`;
     }
     case 'mirror.rclone': {
       const remote = str(spec, 'remoteName') || 'the cloud';
@@ -203,7 +204,7 @@ export function jobWhat(
       return `Sends snapshots of ${share || 'a share'} to ${target}${host ? ` on ${host}` : ''}`;
     }
     case 'backup.verify':
-      return `Checks the backup in ${str(spec, 'repo') || 'a repository'}`;
+      return `Checks the backup in ${str(spec, 'repo') || 'a repository'}${spec.engine === 'rustic' ? ' with Rustic' : ''}`;
     case 'backup.watch': {
       const hours = num(spec, 'maxAgeHours');
       const repo = str(spec, 'repo') || 'a repository';

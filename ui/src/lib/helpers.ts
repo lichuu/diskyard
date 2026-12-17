@@ -111,6 +111,8 @@ export interface JobSpecInput {
   poolName?: string;
   poolMountpoint?: string;
   backupRepo?: string;
+  /** Left out, the server chooses. */
+  backupProgram?: 'restic' | 'rustic' | '';
   keepDaily?: number;
   keepWeekly?: number;
   keepMonthly?: number;
@@ -483,6 +485,7 @@ export function buildJobSpec(
       const keepWeekly = Math.max(0, Number(input.keepWeekly ?? 4) || 0);
       const keepMonthly = Math.max(0, Math.floor(Number(input.keepMonthly ?? 0) || 0));
       const spec: Record<string, unknown> = { repo, shareId: share.id, keepDaily, keepWeekly };
+      if (input.backupProgram) spec.engine = input.backupProgram;
       if (keepMonthly > 0) spec.keepMonthly = keepMonthly;
       if (input.pruneEvery === 'week') spec.pruneEvery = 'week';
       if (input.backupExclude && input.backupExclude.length > 0) spec.exclude = [...input.backupExclude];
@@ -515,6 +518,7 @@ export function buildJobSpec(
       }
       const verifyRandomFile = input.verifyRandomFile ?? true;
       const spec: Record<string, unknown> = { repo, verifyRandomFile };
+      if (input.backupProgram) spec.engine = input.backupProgram;
       const readDataSubset = (input.verifyReadDataSubset ?? '').trim();
       if (readDataSubset) spec.readDataSubset = readDataSubset;
       if (input.verifyMaxSampleMB !== undefined) {

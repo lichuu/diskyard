@@ -4,6 +4,7 @@
   import { clearDirty, trackDirty } from '../lib/dirty.svelte';
   import { sshHostError, type ResticRepoSuggestion } from '../lib/helpers';
   import { SCHEDULE_CHOICES, moveFolderHasNfs, scheduleChoice, scheduleFor, type FolderRuleLike } from '../lib/protection';
+  import BackupProgram from './BackupProgram.svelte';
   import FolderRulePicker from './FolderRulePicker.svelte';
   import {
     REPORT_TYPES,
@@ -544,6 +545,7 @@
         <label class="field">Where the backup goes
           <input type="text" bind:value={draft.backupRepo} placeholder="s3:https://... or /mnt/backup-repo" required />
         </label>
+        <BackupProgram bind:value={draft.backupProgram} name={`edit-program-${job.id}`} />
 
         <details class="reveal" bind:open={keepOpen}>
           <summary>Keep {keepWords(draft.keepDaily, draft.keepWeekly, draft.keepMonthly)}{excludeCount ? `, ${excludeCount} excluded` : ''}</summary>
@@ -614,6 +616,7 @@
             {/each}
           </datalist>
         </label>
+        <BackupProgram bind:value={draft.backupProgram} name={`edit-program-${job.id}`} />
         <label class="tick">
           <input type="checkbox" bind:checked={draft.verifyRandomFile} />
           <span>Test-restore a random file and compare its checksum</span>

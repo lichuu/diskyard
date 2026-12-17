@@ -104,8 +104,9 @@ func unlockWith(cmd *exec.Cmd, logOut io.Writer) {
 
 // A run that was killed leaves its lock in the repository, and every later
 // forget would be refused.
-func (r *resticRepo) RemoveStaleLocks(ctx context.Context, logOut io.Writer) {
+func (r *resticRepo) ReadyToWrite(ctx context.Context, logOut io.Writer) error {
 	unlockWith(stopGently(r.unlockCmd(ctx)), logOut)
+	return nil
 }
 
 // unlockAfterStop: restic before 0.17 (Ubuntu 24.04 ships 0.16) writes its
