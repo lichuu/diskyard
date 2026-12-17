@@ -8,6 +8,15 @@ updates:
     directory: /ui
     schedule:
       interval: weekly
+    # One pull request for the small updates: each change of the lock file
+    # also needs a new uiNpmDepsHash in packaging/nix/package.nix.
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # svelte-check supports TypeScript 7 from 7.1 on.
+      - dependency-name: typescript
+        versions: [">=7.0.0 <7.1.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
