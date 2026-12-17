@@ -77,6 +77,31 @@ test('backup.restic edit preserves hidden fields, secretName, fixed paths, and I
   assert.equal(switched.body.spec.secretName, 'job:job-restic-fixed:secret');
 });
 
+test('the program of a backup or verify job is kept, and written only when it changes', () => {
+  for (const [kind, rest] of [
+    ['backup.restic', { paths: ['/srv/a'], keepDaily: 7, keepWeekly: 4 }],
+    ['backup.verify', { verifyRandomFile: false }],
+  ]) {
+    const edit = (engine, pick) => {
+      const spec = { repo: '/mnt/repo', ...rest, ...(engine ? { engine } : {}) };
+      const draft = jobToEditorState({ id: 'j', name: 'J', kind, schedule: '', enabled: true, spec }, sampleShares, samplePools);
+      const shown = draft.backupProgram;
+      if (pick) draft.backupProgram = pick;
+      const res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+      assert.equal(res.ok, true);
+      const { engine: saved, ...others } = res.body.spec;
+      assert.deepEqual(others, { repo: '/mnt/repo', ...rest });
+      return [shown, saved, res.runChange];
+    };
+    // A job from 2.0.0 names none: it is restic's and stays as it is.
+    assert.deepEqual(edit(undefined), ['restic', undefined, false], kind);
+    assert.deepEqual(edit(undefined, 'rustic'), ['restic', 'rustic', true], kind);
+    assert.deepEqual(edit('rustic'), ['rustic', 'rustic', false], kind);
+    assert.deepEqual(edit('rustic', 'restic'), ['rustic', 'restic', true], kind);
+    assert.deepEqual(edit('restic'), ['restic', 'restic', false], kind);
+  }
+});
+
 test('backup.restic commands before/after and LVM volumes are editable and keep their exact arguments', () => {
   const job = {
     id: 'backup-vms',

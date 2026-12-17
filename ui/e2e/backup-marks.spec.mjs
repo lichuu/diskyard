@@ -69,6 +69,8 @@ for (const width of [390, 1366]) {
       keepDaily: 7,
       keepWeekly: 4,
       keepMonthly: 6,
+      // Chosen when the job was made; the form keeps it.
+      engine: 'rustic',
       pruneEvery: 'week',
       exclude: ['*.tmp', '/srv/media/cache'],
       settings: true,
@@ -94,6 +96,64 @@ for (const width of [390, 1366]) {
     expect(body2.spec.keepMonthly).toBe(6);
 
     await page.request.delete(`/api/v1/jobs/${job.id}`);
+    expect(errors).toEqual([]);
+  });
+
+  test(`the program of a backup is chosen, shown and switched at ${width}px`, async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height: 900 });
+    await signIn(page);
+    await page.goto('/#/protection');
+    await page.getByRole('button', { name: 'New job' }).click();
+    const form = page.getByRole('dialog', { name: 'New job' });
+    await form.getByRole('button', { name: /^Backup$/ }).click();
+    await form.getByRole('button', { name: /^Back up a share \(restic, Rustic\)/ }).click();
+    const program = form.getByRole('radiogroup', { name: 'Program' });
+    const restic = program.getByRole('radio', { name: 'restic', exact: true });
+    const rustic = program.getByRole('radio', { name: 'Rustic', exact: true });
+    // It follows the address until somebody picks.
+    const where = form.getByLabel('Where the backup goes');
+    await where.fill('sftp:nas@backup.example:/repo');
+    await expect(restic).toBeChecked();
+    await where.fill(`/mnt/program-repo-${width}`);
+    await expect(rustic).toBeChecked();
+    await form.getByLabel('Name', { exact: true }).fill(`Program ${width}`);
+    await noOverflow(page, width, 'new backup job');
+    const post = page.waitForRequest((r) => r.url().endsWith('/api/v1/jobs') && r.method() === 'POST');
+    await form.getByRole('button', { name: 'Create job' }).click();
+    expect((await post).postDataJSON().spec.engine).toBe('rustic');
+
+    // Switched to restic in the edit form; nothing else changes.
+    const card = page.locator('li[data-job]').filter({ hasText: `Program ${width}` });
+    await expect(card).toContainText(`to /mnt/program-repo-${width} with Rustic`);
+    const id = await card.getAttribute('data-job');
+    const before = (await (await page.request.get('/api/v1/jobs')).json()).jobs.find((j) => j.id === id);
+    await card.locator('summary', { hasText: 'More' }).click();
+    await card.getByRole('button', { name: 'Edit', exact: true }).click();
+    const panel = card.getByRole('region', { name: `Edit Program ${width}` });
+    await expect(panel.getByRole('radio', { name: 'Rustic', exact: true })).toBeChecked();
+    await panel.getByRole('radio', { name: 'restic', exact: true }).check();
+    await noOverflow(page, width, 'edit a backup job');
+    await panel.getByRole('button', { name: 'Save changes' }).click();
+    await expect(panel).toHaveCount(0);
+    const after = (await (await page.request.get('/api/v1/jobs')).json()).jobs.find((j) => j.id === id);
+    expect(after.spec).toEqual({ ...before.spec, engine: 'restic' });
+    await expect(card).not.toContainText('with Rustic');
+
+    // A verify job has the same choice.
+    await page.getByRole('button', { name: 'New job' }).click();
+    // It opens at the group of the job made last.
+    await form.getByRole('button', { name: 'Back', exact: true }).click();
+    await form.getByRole('button', { name: 'Maintenance', exact: true }).click();
+    await form.getByRole('button', { name: /^Verify a backup/ }).click();
+    await form.getByLabel('Backup to check').fill(`/mnt/program-repo-${width}`);
+    await expect(restic).toBeChecked();
+    await rustic.check();
+    await form.getByLabel('Backup to check').fill('/mnt/another');
+    await expect(rustic).toBeChecked();
+
+    await page.request.delete(`/api/v1/jobs/${id}`);
     expect(errors).toEqual([]);
   });
 
