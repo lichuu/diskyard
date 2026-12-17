@@ -15,7 +15,7 @@ func TestRestoreReservesSeparateDirectories(t *testing.T) {
 	saved := toolDirs
 	toolDirs = []string{dir}
 	t.Cleanup(func() { toolDirs = saved })
-	if err := os.WriteFile(filepath.Join(dir, "restic"), []byte("#!/bin/sh\nset -C\necho restored > \"$4/marker\"\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "restic"), []byte("#!/bin/sh\nset -C\n[ \"$1\" = restore ] || exit 0\necho restored > \"$4/marker\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(dir, "out")

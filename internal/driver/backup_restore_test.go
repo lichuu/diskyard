@@ -19,7 +19,9 @@ import (
 // restic's: ls prints the folder's own node, then its children; restore
 // recreates the included path, with its parent folders, under --target.
 // A file repo+".fail" makes restore write part of the data and fail; a
-// file repo+".slow" makes it write part and then hang until killed.
+// file repo+".slow" makes it write part and then hang until killed. A
+// folder with a file .unrecorded is listed without a time, as the folder a
+// Rustic backup was made of.
 func fakeResticRepo(t *testing.T) (repo string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -29,7 +31,9 @@ func fakeResticRepo(t *testing.T) (repo string) {
 	script := `#!/bin/sh
 fx="$RESTIC_REPOSITORY"
 node() { # name type path size
-  printf '{"name":"%s","type":"%s","path":"%s","size":%s,"mtime":"2026-01-02T03:04:05.123456789Z","struct_type":"node"}\n' "$1" "$2" "$3" "$4"
+  m=2026-01-02T03:04:05.123456789Z
+  [ ! -f "$fx$3/.unrecorded" ] || m=0001-01-01T00:00:00Z
+  printf '{"name":"%s","type":"%s","path":"%s","size":%s,"mtime":"%s","struct_type":"node"}\n' "$1" "$2" "$3" "$4" "$m"
 }
 case "$1" in
 ls)
@@ -199,6 +203,70 @@ func TestRestoreFolderAndWholeSnapshot(t *testing.T) {
 	}
 	if matches, _ := filepath.Glob(whole + "/diskyard-restore-*/srv/docs/sub/a.txt"); len(matches) != 1 {
 		t.Fatalf("whole-snapshot restore keeps full paths: %v", matches)
+	}
+}
+
+// The folder a Rustic backup was made of is stored as 0755; a private one
+// must not come back open.
+func TestRestoreKeepsAFolderWithoutStoredPermissionsPrivate(t *testing.T) {
+	repo := fakeResticRepo(t)
+	share := t.TempDir()
+	priv := share + "/private"
+	put(t, priv+"/now.txt", "now")
+	put(t, repo+priv+"/a.txt", "a")
+	put(t, repo+priv+"/sub/b.txt", "b")
+	put(t, repo+priv+"/.unrecorded", "")
+	if err := os.Chmod(priv, 0o710|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	mode := func(p string) os.FileMode {
+		t.Helper()
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode() &^ os.ModeDir
+	}
+	restore := func(p string, inPlace bool) string {
+		t.Helper()
+		var log strings.Builder
+		if _, err := NewLinux().RestoreBackup(context.Background(), domain.BackupRestoreRequest{
+			Repo: repo, SnapshotID: "a1b2c3d4", Path: p, TargetDir: share, InPlace: inPlace,
+		}, testCreds, &log); err != nil {
+			t.Fatal(err)
+		}
+		return log.String()
+	}
+	log := restore(priv, true)
+	if got := mode(priv); got != 0o710|os.ModeSetgid {
+		t.Errorf("restored over the original with mode %v", got)
+	}
+	if got := mode(priv + "/sub"); got != 0o755 {
+		t.Errorf("a folder the snapshot describes got mode %v", got)
+	}
+	if !strings.Contains(log, "those of the current one") {
+		t.Errorf("the log does not say it: %s", log)
+	}
+
+	// Nothing to copy from: closed.
+	if err := os.RemoveAll(priv); err != nil {
+		t.Fatal(err)
+	}
+	log = restore(priv, false)
+	found, _ := filepath.Glob(share + "/diskyard-restore-*/private")
+	if len(found) != 1 || mode(found[0]) != 0o700 {
+		t.Errorf("restored beside: %v", found)
+	}
+	if !strings.Contains(log, "only root can open") {
+		t.Errorf("the log does not say it: %s", log)
+	}
+	// Without a stored folder above it, restic's snapshots change nothing.
+	if err := os.Remove(repo + priv + "/.unrecorded"); err != nil {
+		t.Fatal(err)
+	}
+	restore(priv, true)
+	if got := mode(priv); got != 0o755 {
+		t.Errorf("a folder the snapshot describes got mode %v", got)
 	}
 }
 

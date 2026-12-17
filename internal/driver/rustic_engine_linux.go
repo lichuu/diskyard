@@ -459,6 +459,8 @@ func underDir(dir, rel string) string {
 // errNotInSnapshot is a path a snapshot does not hold.
 var errNotInSnapshot = errors.New("not in the snapshot")
 
+var errNameNotUTF8 = errors.New("rustic cannot list this backup: it holds a file name that is not UTF-8. The file is stored; read the backup with restic instead")
+
 // ls streams `rustic ls --json --long` of folder dir ("" for the whole
 // snapshot) to visit, and stops Rustic once visit returns false. A folder
 // the snapshot does not hold is errNotInSnapshot.
@@ -506,6 +508,11 @@ func (r *rusticRepo) ls(ctx context.Context, snapshot, dir string, recursive boo
 		if readErr != nil && rusticErrors(string(stderr.Bytes())) == "" {
 			// Stopped by Diskyard after output it could not read.
 			return fmt.Errorf("rustic ls: reading its listing: %w", readErr)
+		}
+		if strings.Contains(string(stderr.Bytes()), "path contains invalid UTF-8 characters") {
+			// The file is in the snapshot and restores; Rustic only cannot
+			// print its name.
+			return errNameNotUTF8
 		}
 		return errors.New(r.sess.mask(rusticFailure("rustic ls", waitErr, string(stderr.Bytes())).Error()))
 	}

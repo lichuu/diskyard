@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"strings"
 
 	"diskyard/internal/domain"
 )
@@ -103,6 +104,13 @@ type snapshotEntry struct {
 	Kind    entryKind
 	Size    int64
 	ModTime string // RFC 3339 in UTC when the engine gives a time it can read
+}
+
+// unrecorded: a folder stored without its owner, mode and times, as Rustic
+// stores the folder it backs up and the ones above it. Rustic lists it
+// without a time, restic with the year 1.
+func (e snapshotEntry) unrecorded() bool {
+	return e.Kind == entryDir && (e.ModTime == "" || strings.HasPrefix(e.ModTime, "0001-01-01T00:00:00"))
 }
 
 func (e snapshotEntry) file() domain.SnapshotFile {

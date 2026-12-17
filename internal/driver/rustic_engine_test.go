@@ -389,6 +389,23 @@ func TestRusticValuesNeverBecomeOptions(t *testing.T) {
 	}
 }
 
+// What each program lists of a folder Rustic was asked to back up.
+func TestAFolderRusticStoresWithoutItsOwnerIsKnown(t *testing.T) {
+	for _, c := range []struct {
+		node rusticNode
+		want bool
+	}{
+		{rusticNode{Type: "dir", Mode: 0o755}, true},
+		{rusticNode{Type: "dir", Mode: 0o755, Mtime: "0001-01-01T00:00:00Z"}, true},
+		{rusticNode{Type: "dir", Mode: 0o755, Mtime: "2026-12-17T16:07:36.966120664+00:00"}, false},
+		{rusticNode{Type: "file", Mode: 0o644}, false},
+	} {
+		if got := c.node.entry("/").unrecorded(); got != c.want {
+			t.Errorf("%+v: %v", c.node, got)
+		}
+	}
+}
+
 func TestRusticRestoreGivesAFolderItsOwnerModeAndTimes(t *testing.T) {
 	uid, gid := os.Getuid(), os.Getgid()
 	n := rusticNode{Type: "dir", Mode: uint32(os.ModeDir | os.ModeSetgid | 0o751), UID: &uid, GID: &gid, Mtime: "2020-01-02T03:04:05+00:00"}
