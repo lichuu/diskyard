@@ -29,6 +29,10 @@ func TestJobEditAPI(t *testing.T) {
 	}
 	var job domain.Job
 	_ = json.Unmarshal(rec.Body.Bytes(), &job)
+	// Nobody named a program: the demo host has Rustic, and it takes S3.
+	if !strings.Contains(string(job.Spec), `"engine":"rustic"`) {
+		t.Fatalf("new job without a program: %s", job.Spec)
+	}
 
 	rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+"/trigger", nil, c, "")
 	if rec.Code != http.StatusOK {
@@ -67,6 +71,9 @@ func TestJobEditAPI(t *testing.T) {
 	if !strings.Contains(string(edited.Spec), `"secretName"`) {
 		t.Fatalf("edit lost the password: %s", edited.Spec)
 	}
+	if !strings.Contains(string(edited.Spec), `"engine":"rustic"`) {
+		t.Fatalf("edit lost the program: %s", edited.Spec)
+	}
 
 	for _, path := range []string{"/pause", "/resume"} {
 		rec = doJSON(h, "POST", "/api/v1/jobs/"+job.ID+path, nil, c, "")
@@ -87,6 +94,12 @@ func TestJobEditAPI(t *testing.T) {
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || strings.Contains(body, "minio-secret") || strings.Contains(body, "repo-password") {
 		t.Fatalf("credentials view: %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, `"backupEngine":"rustic"`) || !strings.Contains(body, `"verifyEngine":"rustic"`) {
+		t.Fatalf("programs for new jobs: %s", body)
+	}
+	if b := doJSON(h, "GET", "/api/v1/backups/credentials?tool=restic&repo=sftp:nas@host:/r", nil, c, "").Body.String(); !strings.Contains(b, `"backupEngine":"restic"`) {
+		t.Fatalf("programs for an sftp repository: %s", b)
 	}
 	var view struct {
 		PasswordSet bool `json:"passwordSet"`

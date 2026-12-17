@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/driver"
 )
 
 // Register Phase 2 & 3 protection/mount RPCs on the privileged Unix-socket server.
@@ -22,6 +24,7 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/cloud/mirror", s.handleRunCloudMirror)
 	mux.HandleFunc("POST /rpc/source/inspect", s.handleInspectSource)
 	mux.HandleFunc("POST /rpc/backup/run", s.handleRunResticBackup)
+	mux.HandleFunc("POST /rpc/backup/engines", s.handleBackupEngines)
 	mux.HandleFunc("POST /rpc/backup/snapshots", s.handleListBackupSnapshots)
 	mux.HandleFunc("POST /rpc/backup/restore", s.handleRestoreBackup)
 	mux.HandleFunc("POST /rpc/backup/verify", s.handleVerifyResticBackup)
@@ -208,10 +211,21 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.streamRun(w, r, "restic repository "+req.Repo, func(logOut io.Writer) (any, error) {
-		sum, err := s.Host.RunResticBackup(r.Context(), req, logOut)
-		return runSummaryResp{Summary: sum}, err
+	s.streamRun(w, r, repositoryDest(req.Repo), func(logOut io.Writer) (any, error) {
+		return s.Host.RunResticBackup(r.Context(), req, logOut)
 	})
+}
+
+// repositoryDest names a restic repository for streamRun: backups, with
+// either program, and checks of one repository wait for each other, however
+// each job writes its address.
+func repositoryDest(repo string) string {
+	return "restic repository " + driver.RepositoryKey(repo)
+}
+
+func (s *Server) handleBackupEngines(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Host.BackupEngines(r.Context())
+	writeRPCResp(w, res, err)
 }
 
 func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Request) {
@@ -388,12 +402,21 @@ func (c *Client) RunCloudMirror(ctx context.Context, req domain.CloudMirrorReque
 	return out.Summary, nil
 }
 
-func (c *Client) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error) {
-	var out runSummaryResp
+func (c *Client) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
+	var out domain.ResticBackupResult
 	if err := c.callStream(ctx, "/rpc/backup/run", req, &out, logOut); err != nil {
-		return "", err
+		return domain.ResticBackupResult{}, err
 	}
-	return out.Summary, nil
+	if want := domain.BackupEngineName(req.Engine); want != domain.BackupEngineRestic && out.Engine != want {
+		// An agent from before the choice takes every backup for restic's.
+		return domain.ResticBackupResult{}, fmt.Errorf("diskyardd is older than this version and made the backup with restic, not %s; restart it", want)
+	}
+	return out, nil
+}
+
+func (c *Client) BackupEngines(ctx context.Context) ([]string, error) {
+	var out []string
+	return out, c.call(ctx, "/rpc/backup/engines", struct{}{}, &out)
 }
 
 func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {

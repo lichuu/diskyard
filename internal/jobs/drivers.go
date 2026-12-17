@@ -134,7 +134,10 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 // --- backup.restic: Scheduled Restic Backup + Forget/Prune ---
 
 type resticBackupSpec struct {
-	Repo        string   `json:"repo"`
+	Repo string `json:"repo"`
+	// Engine is the program that makes the backups: "restic" or "rustic".
+	// A job without it uses restic (backup_program.go).
+	Engine      string   `json:"engine,omitempty"`
 	SecretName  string   `json:"secretName,omitempty"`
 	ShareID     string   `json:"shareId,omitempty"`
 	Paths       []string `json:"paths,omitempty"`
@@ -190,6 +193,14 @@ func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
 	}
 	if err := domain.ValidateLVMSnapshotSources(s.LVMSnapshots, s.Paths); err != nil {
 		return fmt.Errorf("backup.restic: %w", err)
+	}
+	if err := domain.ValidateBackupEngine(s.Engine); err != nil {
+		return fmt.Errorf("backup.restic: %w", err)
+	}
+	if s.Engine == domain.BackupEngineRustic {
+		if err := driver.RusticCanWrite(s.Repo, sourcePaths(context.Background(), d.store, s), s.Exclude); err != nil {
+			return fmt.Errorf("backup.restic: %w", err)
+		}
 	}
 	return validateRepoSecretName("backup.restic", s.SecretName)
 }
@@ -267,21 +278,34 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			paths = append(paths, dir)
 		}
 		prune := s.pruneDue(ctx, d.store, jobID, time.Now())
-		sum, err := d.host.RunResticBackup(ctx, domain.ResticBackupRequest{
-			JobID: jobID, Repo: s.Repo, Creds: RepoCredentials(ctx, d.store, "restic", s.Repo, pw),
+		rustic := s.Engine == domain.BackupEngineRustic
+		if !rustic {
+			if err := forgetRusticPruneOK(ctx, d.store, jobID); err != nil {
+				return "", err
+			}
+		}
+		pruneOK := rustic && rusticPruneOK(ctx, d.store, jobID, s.Repo)
+		res, err := d.host.RunResticBackup(ctx, domain.ResticBackupRequest{
+			JobID: jobID, Engine: s.Engine, RusticPruneOK: pruneOK, Repo: s.Repo, Creds: RepoCredentials(ctx, d.store, "restic", s.Repo, pw),
 			Paths: paths, Exclude: s.Exclude,
 			KeepDaily: s.KeepDaily, KeepWeekly: s.KeepWeekly, KeepMonthly: s.KeepMonthly, SkipPrune: !prune,
 		}, logOut)
 		if err != nil {
 			return "", err
 		}
-		if prune && s.PruneEvery != "" {
+		if rustic && res.RusticPruneOK && !pruneOK {
+			if err := d.store.SetMetaFlag(ctx, rusticPruneKeyPrefix+jobID, s.Repo); err != nil {
+				_, _ = fmt.Fprintf(logOut, "Could not record that the repository was checked: %v\n", err)
+			}
+		}
+		// With Rustic a run can leave out the prune it was asked for.
+		if (res.Pruned || prune && !rustic) && s.PruneEvery != "" {
 			if err := d.store.SetMetaFlag(ctx, prunedKeyPrefix+jobID, time.Now().UTC().Format(time.RFC3339)); err != nil {
 				_, _ = fmt.Fprintf(logOut, "Could not record the cleanup: %v\n", err)
 			}
 		}
 		guard.succeeded(ctx, logOut)
-		return sum, nil
+		return res.Summary, nil
 	})
 }
 

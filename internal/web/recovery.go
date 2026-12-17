@@ -215,6 +215,13 @@ func (s *Server) registerRecoveryOps(api huma.API) {
 		if err := s.Auth.ApplySSORules(ctx); err != nil { // notes the rules in force until now
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
+		for _, j := range bundle.Jobs {
+			if cur, err := s.Store.GetJob(ctx, j.ID); err == nil {
+				if err := jobs.BackupTargetChanged(ctx, s.Store, cur, j.Spec); err != nil {
+					return nil, huma.Error500InternalServerError(err.Error())
+				}
+			}
+		}
 		summary, err := s.Store.ImportConfigBundle(ctx, s.Host, bundle, p.Actor)
 		if err != nil {
 			s.audit(ctx, p, "config.import", "system", "error", err.Error())

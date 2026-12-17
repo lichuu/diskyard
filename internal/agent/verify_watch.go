@@ -45,7 +45,7 @@ func (s *Server) handleVerifyResticBackup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// A check waits for a backup of the same repository, and a backup for it.
-	s.streamRun(w, r, "restic repository "+req.Repo, func(logOut io.Writer) (any, error) {
+	s.streamRun(w, r, repositoryDest(req.Repo), func(logOut io.Writer) (any, error) {
 		var buf bytes.Buffer
 		sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Creds, req.Engine, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, io.MultiWriter(logOut, &buf))
 		if err != nil && buf.Len() > 0 {

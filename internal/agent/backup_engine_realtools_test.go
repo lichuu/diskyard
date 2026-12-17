@@ -97,7 +97,8 @@ func (e *realEngine) backup(t *testing.T, ctx context.Context, req domain.Restic
 	t.Helper()
 	req.Repo, req.Creds = e.repo, e.creds
 	var log bytes.Buffer
-	sum, err := e.c.RunResticBackup(ctx, req, &log)
+	res, err := e.c.RunResticBackup(ctx, req, &log)
+	sum := res.Summary
 	msg := ""
 	if err != nil {
 		msg = err.Error()

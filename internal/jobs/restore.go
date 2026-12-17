@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,7 +54,7 @@ func (e *Engine) resticJob(ctx context.Context, jobID string) (*resticBackupDriv
 // BackupSnapshots lists the snapshots in a backup job's repository, newest
 // first. The repository may hold other jobs' snapshots too (their tags
 // say whose they are); all of them can be restored from. engine reads the
-// repository: "" or "restic", or "rustic".
+// repository: "restic" or "rustic", "" for the job's own.
 func (e *Engine) BackupSnapshots(ctx context.Context, jobID, engine string) ([]domain.BackupSnapshot, error) {
 	if err := domain.ValidateBackupEngine(engine); err != nil {
 		return nil, invalidf("%s", err)
@@ -62,7 +63,7 @@ func (e *Engine) BackupSnapshots(ctx context.Context, jobID, engine string) ([]d
 	if err != nil {
 		return nil, err
 	}
-	list, err := d.host.ListBackupSnapshots(ctx, spec.Repo, creds, engine)
+	list, err := d.host.ListBackupSnapshots(ctx, spec.Repo, creds, cmp.Or(engine, spec.Engine))
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +86,7 @@ func (e *Engine) BackupFiles(ctx context.Context, jobID, snapshotID, dir, engine
 	if err != nil {
 		return domain.BackupFilesResponse{}, err
 	}
-	return d.host.ListBackupFiles(ctx, spec.Repo, creds, engine, snapshotID, dir)
+	return d.host.ListBackupFiles(ctx, spec.Repo, creds, cmp.Or(engine, spec.Engine), snapshotID, dir)
 }
 
 // PlanRestore checks a restore and fills in its defaults without starting
@@ -105,6 +106,7 @@ func (e *Engine) PlanRestore(ctx context.Context, jobID, snapshotID string, opt 
 	if err != nil {
 		return domain.BackupRestoreRequest{}, err
 	}
+	opt.Engine = cmp.Or(opt.Engine, spec.Engine)
 	snaps, err := d.host.ListBackupSnapshots(ctx, spec.Repo, creds, opt.Engine)
 	if err != nil {
 		return domain.BackupRestoreRequest{}, err

@@ -78,7 +78,7 @@ func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds d
 	if maxSampleMB == 0 {
 		maxSampleMB = defaultVerifySampleMB
 	}
-	engine, err := readEngine(engineName)
+	engine, err := engineNamed(engineName)
 	if err != nil {
 		return "", err
 	}

@@ -29,6 +29,7 @@ type Driver interface {
 // Engine schedules, runs, tracks, and cancels all background jobs in diskyard v2.
 type Engine struct {
 	store   *store.Store
+	host    driver.Host // nil in a process that only edits jobs
 	drivers map[string]Driver
 	onEvent func(topic string)
 
@@ -57,6 +58,7 @@ var ErrJobRunning = errors.New("the job is already running; wait for the run to 
 func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *Engine {
 	e := &Engine{
 		store:   st,
+		host:    host,
 		drivers: make(map[string]Driver),
 		onEvent: onEvent,
 		running: make(map[string]context.CancelCauseFunc),

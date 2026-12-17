@@ -1,0 +1,214 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"diskyard/internal/domain"
+	"diskyard/internal/driver"
+	"diskyard/internal/store"
+)
+
+// programHost has the programs of engines and records what it is asked.
+type programHost struct {
+	*driver.MockHost
+	engines []string
+	err     error
+	req     domain.ResticBackupRequest
+	res     domain.ResticBackupResult
+	read    string
+}
+
+func (h *programHost) BackupEngines(context.Context) ([]string, error) { return h.engines, h.err }
+
+func (h *programHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, _ io.Writer) (domain.ResticBackupResult, error) {
+	h.req = req
+	return h.res, nil
+}
+
+func (h *programHost) ListBackupSnapshots(_ context.Context, _ string, _ domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {
+	h.read = engine
+	return nil, nil
+}
+
+func programEngine(t *testing.T, engines ...string) (*Engine, *store.Store, *programHost) {
+	t.Helper()
+	st := reportStore(t)
+	h := &programHost{MockHost: driver.NewMock(), engines: engines}
+	return NewEngine(st, h, nil), st, h
+}
+
+func saveBackup(t *testing.T, st *store.Store, id, spec string) domain.Job {
+	t.Helper()
+	j := domain.Job{ID: id, Name: id, Kind: "backup.restic", Spec: json.RawMessage(spec)}
+	if err := st.UpsertJob(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func TestNewBackupJobsGetAProgram(t *testing.T) {
+	ctx := context.Background()
+	both := []string{"restic", "rustic"}
+	for _, c := range []struct {
+		name, spec string
+		engines    []string
+		err        error
+		want       string
+	}{
+		{"rustic installed", `{"repo":"/srv/r","paths":["/srv/a"]}`, both, nil, "rustic"},
+		{"rustic alone", `{"repo":"s3:https://h.example/b","paths":["/srv/a"],"engine":""}`, []string{"rustic"}, nil, "rustic"},
+		{"no rustic", `{"repo":"/srv/r","paths":["/srv/a"]}`, []string{"restic"}, nil, "restic"},
+		{"old or stopped agent", `{"repo":"/srv/r","paths":["/srv/a"]}`, both, errors.New("404"), "restic"},
+		{"sftp", `{"repo":"sftp:u@h:/r","paths":["/srv/a"]}`, both, nil, "restic"},
+		{"rest", `{"repo":"rest:https://h/","paths":["/srv/a"]}`, both, nil, "restic"},
+		{"an exclude Rustic cannot apply", `{"repo":"/srv/r","paths":["/srv/a"],"exclude":["?.tmp"]}`, both, nil, "restic"},
+		{"named restic", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"restic"}`, both, nil, "restic"},
+		{"named rustic, not installed", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic"}`, nil, nil, "rustic"},
+	} {
+		e, _, h := programEngine(t, c.engines...)
+		h.err = c.err
+		spec, err := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(c.spec))
+		if err != nil || specField(spec, "engine") != c.want {
+			t.Errorf("%s: %s, %v; want %s", c.name, spec, err, c.want)
+		}
+	}
+
+	// A program named for a repository it cannot write is refused.
+	e, st, _ := programEngine(t, both...)
+	for _, bad := range []string{
+		`{"repo":"sftp:u@h:/r","paths":["/srv/a"],"engine":"rustic"}`,
+		`{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic","exclude":["[^a]*"]}`,
+		`{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic","exclude":["a"]}`,
+		`{"repo":"/srv/r","paths":["/srv/a"],"engine":"borg"}`,
+		`{"repo":"/srv/r","paths":["/srv/a"],"engine":5}`,
+	} {
+		if err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: json.RawMessage(bad)}); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+
+	// A verify job reads with the program of the job that writes.
+	verify := json.RawMessage(`{"repo":"/srv/r/"}`)
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", verify); string(spec) != string(verify) {
+		t.Fatalf("no backup job: %s", spec)
+	}
+	saveBackup(t, st, "b", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic"}`)
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", verify); specField(spec, "engine") != "rustic" {
+		t.Fatalf("verify: %s", spec)
+	}
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.verify", json.RawMessage(`{"repo":"/srv/r","engine":"restic"}`)); specField(spec, "engine") != "restic" {
+		t.Fatalf("verify: %s", spec)
+	}
+}
+
+// A job of 2.0.0 names no program: it runs restic, and nothing but its
+// owner's choice writes one into it.
+func TestStoredJobWithoutAProgramStaysWithRestic(t *testing.T) {
+	ctx := context.Background()
+	e, st, h := programEngine(t, "restic", "rustic")
+	const old = `{"keepDaily":7,"paths":["/srv/a"],"repo":"/srv/r"}`
+	saveBackup(t, st, "j", old)
+	j, err := e.UpdateJob(ctx, "j", JobChange{Name: "renamed", Spec: json.RawMessage(old)})
+	if err != nil || string(j.Spec) != old {
+		t.Fatalf("%s, %v", j.Spec, err)
+	}
+	var s resticBackupSpec
+	if err := json.Unmarshal(j.Spec, &s); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(s); strings.Contains(string(b), "engine") {
+		t.Fatalf("%s", b)
+	}
+	d := &resticBackupDriver{store: st, host: h}
+	h.MockHost.SetSourceState("/srv/a", domain.SourceState{Exists: true, IsDir: true, MountPoint: "/srv"})
+	if _, err := d.Run(ctx, "j", j.Spec, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if h.req.Engine != "" || h.req.RusticPruneOK {
+		t.Fatalf("%+v", h.req)
+	}
+	if _, err := e.BackupSnapshots(ctx, "j", ""); err != nil || h.read != "" {
+		t.Fatalf("read with %q, %v", h.read, err)
+	}
+}
+
+func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
+	ctx := context.Background()
+	e, st, h := programEngine(t, "restic", "rustic")
+	h.MockHost.SetSourceState("/srv/a", domain.SourceState{Exists: true, IsDir: true, MountPoint: "/srv"})
+	const rustic = `{"repo":"/srv/r","paths":["/srv/a"],"keepDaily":7,"pruneEvery":"week","engine":"rustic"}`
+	saveBackup(t, st, "j", rustic)
+	d := &resticBackupDriver{store: st, host: h}
+	run := func(passed, pruned bool) {
+		t.Helper()
+		h.res = domain.ResticBackupResult{Summary: "ok", Engine: "rustic", Pruned: pruned, RusticPruneOK: passed}
+		j, err := st.GetJob(ctx, "j")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Run(ctx, "j", j.Spec, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit := func(old, new string) {
+		t.Helper()
+		j, _ := st.GetJob(ctx, "j")
+		spec := strings.Replace(string(j.Spec), old, new, 1)
+		if _, err := e.UpdateJob(ctx, "j", JobChange{Name: "j", Spec: json.RawMessage(spec)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run(false, false)
+	if h.req.RusticPruneOK || h.req.Engine != "rustic" || h.req.SkipPrune {
+		t.Fatalf("first run: %+v", h.req)
+	}
+	run(true, true) // the prune left out last time is still due
+	if h.req.SkipPrune {
+		t.Fatal("a prune that did not happen was recorded")
+	}
+	run(true, false)
+	if !h.req.RusticPruneOK || !h.req.SkipPrune {
+		t.Fatalf("after the check: %+v", h.req)
+	}
+	edit(`"keepDaily":7`, `"keepDaily":9`)
+	if run(true, false); !h.req.RusticPruneOK {
+		t.Fatal("an unrelated edit asked for the check again")
+	}
+	// To restic and back, without a run between.
+	edit(`"engine":"rustic"`, `"engine":"restic"`)
+	edit(`"engine":"restic"`, `"engine":"rustic"`)
+	if run(true, true); h.req.RusticPruneOK {
+		t.Fatal("not checked again after restic")
+	}
+	// To another repository and back.
+	edit(`"/srv/r"`, `"/srv/r2"`)
+	edit(`"/srv/r2"`, `"/srv/r"`)
+	if run(true, true); h.req.RusticPruneOK {
+		t.Fatal("not checked again for another repository")
+	}
+	// A run with restic, however the spec was changed.
+	if _, err := d.Run(ctx, "j", json.RawMessage(strings.Replace(rustic, `,"engine":"rustic"`, "", 1)), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if run(true, true); h.req.RusticPruneOK {
+		t.Fatal("not checked again after a run with restic")
+	}
+
+	// An edit by a client that does not know the field keeps the program.
+	edit(`"engine":"rustic",`, "")
+	if j, _ := st.GetJob(ctx, "j"); specField(j.Spec, "engine") != "rustic" {
+		t.Fatalf("switched by an unrelated edit: %s", j.Spec)
+	}
+	if _, err := e.BackupSnapshots(ctx, "j", ""); err != nil || h.read != "rustic" {
+		t.Fatalf("read with %q, %v", h.read, err)
+	}
+	if _, err := e.BackupSnapshots(ctx, "j", "restic"); err != nil || h.read != "restic" {
+		t.Fatalf("read with %q, %v", h.read, err)
+	}
+}

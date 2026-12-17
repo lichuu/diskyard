@@ -1038,14 +1038,31 @@ func lowPriority(prog string, args []string) (string, []string) {
 	return prog, args
 }
 
-func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error) {
-	jobID, repo, paths := req.JobID, req.Repo, req.Paths
-	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
-		return "", err
+// BackupEngines looks for the programs where the agent would start them.
+func (h *LinuxHost) BackupEngines(context.Context) ([]string, error) {
+	found := []string{}
+	for _, name := range []string{domain.BackupEngineRestic, domain.BackupEngineRustic} {
+		if findTool(name) != "" {
+			found = append(found, name)
+		}
 	}
-	r, err := backupEngineFor().Open(repo, req.Creds)
+	return found, nil
+}
+
+func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
+	res := domain.ResticBackupResult{Engine: domain.BackupEngineName(req.Engine)}
+	rustic := res.Engine == domain.BackupEngineRustic
+	fail := func(err error) (domain.ResticBackupResult, error) { return domain.ResticBackupResult{}, err }
+	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
+		return fail(err)
+	}
+	engine, err := engineNamed(req.Engine)
 	if err != nil {
-		return "", err
+		return fail(err)
+	}
+	r, err := engine.Open(req.Repo, req.Creds)
+	if err != nil {
+		return fail(err)
 	}
 	defer r.Close()
 	if logOut == nil {
@@ -1054,25 +1071,76 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackup
 	logOut = &maskingWriter{w: logOut, mask: r.Mask}
 	done, err := placementBulk.read(ctx, logOut, "backup")
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	defer done()
-	tag := backupJobTag(jobID)
-	r.RemoveStaleLocks(ctx, logOut)
-	if err := r.Backup(ctx, tag, paths, req.Exclude, logOut); err != nil {
-		return "", err
+	tag := backupJobTag(req.JobID)
+	if err := r.ReadyToWrite(ctx, logOut); err != nil {
+		return fail(err)
+	}
+	if err := r.Backup(ctx, tag, req.Paths, req.Exclude, logOut); err != nil {
+		return fail(err)
+	}
+	with, note := "", ""
+	if rustic {
+		with = " with Rustic"
 	}
 	// Retention is scoped to THIS job's tag, so snapshots of other jobs or tools are never deleted.
 	if keep := (retention{Daily: req.KeepDaily, Weekly: req.KeepWeekly, Monthly: req.KeepMonthly}); keep.any() {
-		if err := r.Forget(ctx, tag, keep, !req.SkipPrune, logOut); err != nil {
-			return "", err
+		prune := !req.SkipPrune
+		if rustic && prune && !req.RusticPruneOK {
+			err := checkBeforeRusticPrune(ctx, r, req, logOut)
+			switch {
+			case errors.Is(err, errNotInstalled):
+				prune = false
+				note = ". Nothing was pruned: restic is not installed, and it must check the repository before this job's first prune with Rustic"
+				_, _ = fmt.Fprintln(logOut, "Not pruning: restic is not installed, and it must check the repository before this job's first prune with Rustic")
+			case err != nil:
+				return fail(backupKept(err, "No old snapshot was removed and nothing was pruned"))
+			default:
+				res.RusticPruneOK = true
+			}
 		}
+		if err := r.Forget(ctx, tag, keep, prune, logOut); err != nil {
+			if rustic {
+				err = backupKept(err, "Removing old snapshots did not finish")
+			}
+			return fail(err)
+		}
+		res.Pruned = prune
 	}
-	return fmt.Sprintf("Backed up %d path(s) to %s (tag %s)", len(paths), r.Mask(repo), tag), nil
+	res.RusticPruneOK = res.RusticPruneOK || rustic && req.RusticPruneOK
+	res.Summary = fmt.Sprintf("Backed up %d path(s) to %s%s (tag %s)%s", len(req.Paths), r.Mask(req.Repo), with, tag, note)
+	return res, nil
+}
+
+// backupKept is the failure of what follows a backup that was saved.
+func backupKept(err error, what string) error {
+	return fmt.Errorf("the backup was made and is kept. %s: %w", what, err)
+}
+
+// checkBeforeRusticPrune has restic check the repository. Pruning rewrites
+// and deletes data, so before Rustic does it for the first time, restic
+// must find the repository, with what Rustic has written to it, sound. The
+// error is errNotInstalled where there is no restic.
+func checkBeforeRusticPrune(ctx context.Context, rustic engineRepo, req domain.ResticBackupRequest, logOut io.Writer) error {
+	r, err := resticEngine{}.Open(req.Repo, req.Creds)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := rustic.ReadyToWrite(ctx, logOut); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(logOut, "Checking the repository with restic before this job's first prune with Rustic")
+	if err := r.Check(ctx, "", logOut); err != nil {
+		return fmt.Errorf("the check before this job's first prune with Rustic: %w", err)
+	}
+	return nil
 }
 
 func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engineName string) ([]domain.BackupSnapshot, error) {
-	engine, err := readEngine(engineName)
+	engine, err := engineNamed(engineName)
 	if err != nil {
 		return nil, err
 	}

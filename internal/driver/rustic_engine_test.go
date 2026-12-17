@@ -276,25 +276,14 @@ func TestParseRusticSnapshots(t *testing.T) {
 	}
 }
 
-func TestRusticRefusesToWrite(t *testing.T) {
-	fakeTools(t, map[string]string{"rustic": fakeRustic})
-	t.Setenv("TMPDIR", t.TempDir())
-	r, err := rusticEngine{}.Open("/srv/repo", domain.RepoCredentials{Password: "pw"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	if err := r.Backup(context.Background(), "t", []string{"/srv"}, nil, nil); !errors.Is(err, errReadOnlyEngine) {
-		t.Fatalf("backup: %v", err)
-	}
-	if err := r.Forget(context.Background(), "t", retention{Daily: 1}, true, nil); !errors.Is(err, errReadOnlyEngine) {
-		t.Fatalf("forget: %v", err)
-	}
-	if _, err := readEngine("borg"); err == nil {
+func TestEngineNamed(t *testing.T) {
+	if _, err := engineNamed("borg"); err == nil {
 		t.Fatal("an unknown engine was accepted")
 	}
-	if e, err := readEngine(""); err != nil || e.Program() != "restic" {
-		t.Fatalf("the default engine is %v, %v", e, err)
+	for name, want := range map[string]string{"": "restic", "restic": "restic", "rustic": "rustic"} {
+		if e, err := engineNamed(name); err != nil || e.Program() != want {
+			t.Fatalf("engine %q is %v, %v", name, e, err)
+		}
 	}
 }
 

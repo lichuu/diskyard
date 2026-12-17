@@ -156,6 +156,9 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 	if err != nil {
 		return domain.Job{}, err
 	}
+	if next.Spec, err = keepBackupEngine(cur.Kind, cur.Spec, next.Spec); err != nil {
+		return domain.Job{}, err
+	}
 	if next.Spec, err = StampPlacementConsent(cur.Kind, cur.Spec, next.Spec, ch.Actor, time.Now()); err != nil {
 		return domain.Job{}, err
 	}
@@ -195,6 +198,9 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 			return err
 		}
 		if next.Spec, err = saveReportToken(ctx, e.store, id, cur.Spec, spec, ch.ReportToken); err != nil {
+			return err
+		}
+		if err := BackupTargetChanged(ctx, e.store, cur, next.Spec); err != nil {
 			return err
 		}
 		upsert := e.store.UpsertJob

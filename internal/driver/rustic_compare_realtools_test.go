@@ -200,7 +200,7 @@ func diffTrees(a, b fileTree) []string {
 
 func openEngine(t *testing.T, engine string, r realRepo) engineRepo {
 	t.Helper()
-	e, err := readEngine(engine)
+	e, err := engineNamed(engine)
 	mustOK(t, err)
 	repo, err := e.Open(r.repo, r.creds)
 	mustOK(t, err)

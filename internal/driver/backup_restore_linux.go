@@ -38,7 +38,7 @@ func (h *LinuxHost) ListBackupFiles(ctx context.Context, repo string, creds doma
 	if err := domain.ValidateBackupPath(dir); err != nil {
 		return res, err
 	}
-	engine, err := readEngine(engineName)
+	engine, err := engineNamed(engineName)
 	if err != nil {
 		return res, err
 	}
@@ -117,7 +117,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 	if err != nil {
 		return "", err
 	}
-	engine, err := readEngine(req.Engine)
+	engine, err := engineNamed(req.Engine)
 	if err != nil {
 		return "", err
 	}

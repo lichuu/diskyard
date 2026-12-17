@@ -251,14 +251,23 @@ func (m *MockHost) SetSourceState(path string, st domain.SourceState) {
 	ex.sources[path] = st
 }
 
-func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, logOut io.Writer) (string, error) {
+// BackupEngines: the demo has both programs.
+func (m *MockHost) BackupEngines(context.Context) ([]string, error) {
+	return []string{domain.BackupEngineRestic, domain.BackupEngineRustic}, nil
+}
+
+func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
 	jobID, repo, creds, paths, keepDaily := req.JobID, req.Repo, req.Creds, req.Paths, req.KeepDaily
 	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
-		return "", err
+		return domain.ResticBackupResult{}, err
 	}
 	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
-		return "", err
+		return domain.ResticBackupResult{}, err
 	}
+	if err := domain.ValidateBackupEngine(req.Engine); err != nil {
+		return domain.ResticBackupResult{}, err
+	}
+	engine := domain.BackupEngineName(req.Engine)
 	m.mu.Lock()
 	ex := m.ensureExtra()
 	tag := backupJobTag(jobID)
@@ -291,9 +300,12 @@ func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupReq
 	}
 	m.mu.Unlock()
 	if logOut != nil {
-		_, _ = fmt.Fprintf(logOut, "restic backup --tag %s %v -> %s\nsnapshot %s saved\n", tag, paths, repo, id)
+		_, _ = fmt.Fprintf(logOut, "%s backup --tag %s %v -> %s\nsnapshot %s saved\n", engine, tag, paths, repo, id)
 	}
-	return fmt.Sprintf("Saved restic snapshot %s (tag %s)", id, tag), nil
+	return domain.ResticBackupResult{
+		Summary: fmt.Sprintf("Saved %s snapshot %s (tag %s)", engine, id, tag),
+		Engine:  engine, Pruned: keepDaily > 0 && !req.SkipPrune, RusticPruneOK: engine == domain.BackupEngineRustic && (keepDaily > 0 && !req.SkipPrune || req.RusticPruneOK),
+	}, nil
 }
 
 func (m *MockHost) ListBackupSnapshots(_ context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {
