@@ -214,7 +214,7 @@ func TestOnlyAnAdminSetsOrChangesWhatRunsAsRoot(t *testing.T) {
 		_ = json.Unmarshal(cur.Spec, &spec)
 		edit(spec)
 		raw, _ := json.Marshal(spec)
-		_, err := eng.UpdateJob(ctx, hookJob, jobs.JobChange{Name: cur.Name, Enabled: true, Spec: raw, Admin: admin})
+		_, err := eng.UpdateJob(ctx, hookJob, jobs.JobChange{Name: new(cur.Name), Enabled: new(true), Spec: raw, Admin: admin})
 		return err
 	}
 	// Someone who may run jobs keeps the commands as they are.

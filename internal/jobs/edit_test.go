@@ -35,9 +35,9 @@ func TestUpdateJobKeepsIDHistoryAndSecret(t *testing.T) {
 	_ = first
 
 	out, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{
-		Name:     "Offsite (weekly)",
-		Schedule: "30 3 * * 0",
-		Enabled:  true,
+		Name:     new("Offsite (weekly)"),
+		Schedule: new("30 3 * * 0"),
+		Enabled:  new(true),
 		Spec:     json.RawMessage(`{"repo":"s3:http://minio:9000/bucket","paths":["/srv/media","/srv/docs"],"keepDaily":14,"keepWeekly":8}`),
 	})
 	if err != nil {
@@ -67,13 +67,13 @@ func TestUpdateJobKeepsIDHistoryAndSecret(t *testing.T) {
 	}
 
 	// A kind change and an invalid schedule are refused.
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "x", Kind: "mirror.rclone", Spec: out.Spec}); !jobs.IsInvalid(err) {
+	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("x"), Kind: "mirror.rclone", Spec: out.Spec}); !jobs.IsInvalid(err) {
 		t.Fatalf("kind change: err=%v, want invalid", err)
 	}
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "x", Schedule: "61 * * * *", Spec: out.Spec}); !jobs.IsInvalid(err) {
+	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("x"), Schedule: new("61 * * * *"), Spec: out.Spec}); !jobs.IsInvalid(err) {
 		t.Fatalf("bad schedule: err=%v, want invalid", err)
 	}
-	if _, err := eng.UpdateJob(ctx, "nope", jobs.JobChange{Name: "x"}); err == nil {
+	if _, err := eng.UpdateJob(ctx, "nope", jobs.JobChange{Name: new("x")}); err == nil {
 		t.Fatal("edit of a missing job succeeded")
 	}
 }
@@ -95,16 +95,16 @@ func TestUpdateJobRefusesRunChangesWhileRunning(t *testing.T) {
 	}
 	<-drv.started
 
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "Busy", Enabled: true, Spec: json.RawMessage(`{"a":2}`)}); !errors.Is(err, jobs.ErrJobRunning) {
+	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("Busy"), Enabled: new(true), Spec: json.RawMessage(`{"a":2}`)}); !errors.Is(err, jobs.ErrJobRunning) {
 		t.Fatalf("spec change while running: err=%v, want ErrJobRunning", err)
 	}
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "Busy", Enabled: true, Spec: j.Spec, Secret: "new"}); !errors.Is(err, jobs.ErrJobRunning) {
+	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("Busy"), Enabled: new(true), Spec: j.Spec, Secret: "new"}); !errors.Is(err, jobs.ErrJobRunning) {
 		t.Fatalf("secret change while running: err=%v, want ErrJobRunning", err)
 	}
 	if got, _ := st.GetJob(ctx, j.ID); string(got.Spec) != `{"a":1}` {
 		t.Fatalf("spec changed under a running job: %s", got.Spec)
 	}
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "Busy renamed", Schedule: "@daily", Enabled: true, Spec: j.Spec}); err != nil {
+	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("Busy renamed"), Schedule: new("@daily"), Enabled: new(true), Spec: j.Spec}); err != nil {
 		t.Fatalf("rename while running: %v", err)
 	}
 	if _, err := eng.SetEnabled(ctx, j.ID, false); err != nil {
@@ -119,7 +119,7 @@ func TestUpdateJobRefusesRunChangesWhileRunning(t *testing.T) {
 	if _, ok := eng.LiveLog(run.ID); ok {
 		t.Fatal("live log kept after the run finished")
 	}
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "Busy", Spec: json.RawMessage(`{"a":2}`)}); err != nil {
+	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("Busy"), Spec: json.RawMessage(`{"a":2}`)}); err != nil {
 		t.Fatalf("spec change after the run: %v", err)
 	}
 }
@@ -134,11 +134,11 @@ func TestUpdateSnapshotJobKeepsShareAndPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, spec := range []string{`{"shareName":"media","prefix":"other","keepCount":3}`, `{"shareName":"docs","keepCount":3}`} {
-		if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "Snap", Spec: json.RawMessage(spec)}); !jobs.IsInvalid(err) {
+		if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("Snap"), Spec: json.RawMessage(spec)}); !jobs.IsInvalid(err) {
 			t.Fatalf("spec %s: err=%v, want invalid", spec, err)
 		}
 	}
-	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: "Snap", Spec: json.RawMessage(`{"shareName":"media","prefix":"auto","keepCount":9}`)}); err != nil {
+	if _, err := eng.UpdateJob(ctx, j.ID, jobs.JobChange{Name: new("Snap"), Spec: json.RawMessage(`{"shareName":"media","prefix":"auto","keepCount":9}`)}); err != nil {
 		t.Fatalf("keepCount edit: %v", err)
 	}
 }

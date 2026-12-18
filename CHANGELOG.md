@@ -3,6 +3,13 @@
 Each release has a section here. The release workflow publishes the section
 of the version it builds as the release notes.
 
+## 2.1.1
+
+- Editing a job through the API or MCP without a schedule no longer clears
+  the schedule, which stopped the job from running on its own. A field left
+  out of an edit now keeps the job's value, and `"schedule": ""` still
+  clears it.
+
 ## 2.1.0
 
 ### Backups with Rustic

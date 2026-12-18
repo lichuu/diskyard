@@ -77,6 +77,29 @@ test('backup.restic edit preserves hidden fields, secretName, fixed paths, and I
   assert.equal(switched.body.spec.secretName, 'job:job-restic-fixed:secret');
 });
 
+test('the schedule is always sent: kept, changed, or "" when cleared', () => {
+  const job = {
+    id: 'j-sched', name: 'Nightly', kind: 'backup.restic', schedule: '0 2 * * *', enabled: true,
+    spec: { repo: '/mnt/backup/restic', paths: ['/srv/media'], keepDaily: 7 },
+  };
+  const draft = jobToEditorState(job, sampleShares, samplePools);
+  // The server keeps a schedule that is left out, so the form never leaves it out.
+  draft.name = 'Nightly renamed';
+  let res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.body.schedule, '0 2 * * *');
+  assert.equal(res.body.enabled, true);
+
+  draft.schedule = '  ';
+  res = buildJobUpdatePayload(draft, sampleShares, samplePools);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal('schedule' in res.body, true);
+  assert.equal(res.body.schedule, '');
+  assert.equal(JSON.parse(JSON.stringify(res.body)).schedule, '');
+});
+
 test('the program of a backup or verify job is kept, and written only when it changes', () => {
   for (const [kind, rest] of [
     ['backup.restic', { paths: ['/srv/a'], keepDaily: 7, keepWeekly: 4 }],
