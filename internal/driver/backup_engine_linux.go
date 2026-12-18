@@ -3,9 +3,9 @@ package driver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"diskyard/internal/domain"
@@ -106,14 +106,6 @@ type nothingForgotten struct{ err error }
 func (e nothingForgotten) Error() string { return e.err.Error() }
 func (e nothingForgotten) Unwrap() error { return e.err }
 
-// errBackupKept marks the failure of what follows a backup that was saved.
-var errBackupKept = errors.New("the backup was made and is kept")
-
-// backupKept is the failure of what follows a backup that was saved.
-func backupKept(err error, what string) error {
-	return fmt.Errorf("%w. %s: %w", errBackupKept, what, err)
-}
-
 // retention is how many of a job's newest daily, weekly and monthly
 // snapshots Forget keeps. Zero keeps none of that kind.
 type retention struct {
@@ -171,4 +163,45 @@ func engineNamed(engine string) (backupEngine, error) {
 		return rusticEngine{}, nil
 	}
 	return nil, domain.ValidateBackupEngine(engine)
+}
+
+// lowPriority makes a command yield the CPU and the disks to everything else,
+// where nice and ionice are installed.
+func lowPriority(prog string, args []string) (string, []string) {
+	if p := findTool("ionice"); p != "" {
+		prog, args = p, append([]string{"-c3", prog}, args...)
+	}
+	if p := findTool("nice"); p != "" {
+		prog, args = p, append([]string{"-n", "19", prog}, args...)
+	}
+	return prog, args
+}
+
+// RepositoryKey is the same text for every way to write the address of one
+// restic repository that Diskyard can tell: with or without local: and
+// https://, through a symbolic link, with a slash at the end. Runs that
+// share it must not overlap.
+func RepositoryKey(repo string) string {
+	repo = strings.TrimSpace(repo)
+	scheme, rest, _ := strings.Cut(repo, ":")
+	switch scheme {
+	case "s3":
+		rest = strings.TrimPrefix(strings.TrimPrefix(rest, "https://"), "http://")
+		host, p, _ := strings.Cut(rest, "/")
+		host = strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(host), ":443"), ":80")
+		return "s3:" + host + path.Join("/", p)
+	case "b2":
+		bucket, p, _ := strings.Cut(rest, ":")
+		return "b2:" + bucket + ":" + strings.Trim(path.Join("/", p), "/")
+	case "rclone":
+		remote, p, _ := strings.Cut(rest, ":")
+		return "rclone:" + remote + ":" + strings.TrimSuffix(path.Clean(p+"/."), "/")
+	case "azure", "gs", "swift", "rest", "sftp":
+		return strings.TrimRight(repo, "/")
+	}
+	p := filepath.Clean(strings.TrimPrefix(repo, "local:"))
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	return p
 }

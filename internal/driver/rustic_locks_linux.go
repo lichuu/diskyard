@@ -342,32 +342,3 @@ func (b s3Bucket) sign(req *http.Request, query string, now time.Time) {
 	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		b.keyID, scope, signed, hex.EncodeToString(mac(key, toSign))))
 }
-
-// RepositoryKey is the same text for every way to write the address of one
-// restic repository that Diskyard can tell: with or without local: and
-// https://, through a symbolic link, with a slash at the end. Runs that
-// share it must not overlap.
-func RepositoryKey(repo string) string {
-	repo = strings.TrimSpace(repo)
-	scheme, rest, _ := strings.Cut(repo, ":")
-	switch scheme {
-	case "s3":
-		rest = strings.TrimPrefix(strings.TrimPrefix(rest, "https://"), "http://")
-		host, p, _ := strings.Cut(rest, "/")
-		host = strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(host), ":443"), ":80")
-		return "s3:" + host + path.Join("/", p)
-	case "b2":
-		bucket, p, _ := strings.Cut(rest, ":")
-		return "b2:" + bucket + ":" + strings.Trim(path.Join("/", p), "/")
-	case "rclone":
-		remote, p, _ := strings.Cut(rest, ":")
-		return "rclone:" + remote + ":" + strings.TrimSuffix(path.Clean(p+"/."), "/")
-	case "azure", "gs", "swift", "rest", "sftp":
-		return strings.TrimRight(repo, "/")
-	}
-	p := filepath.Clean(strings.TrimPrefix(repo, "local:"))
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		p = real
-	}
-	return p
-}
