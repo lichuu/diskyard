@@ -41,8 +41,10 @@ var rusticPruneArgs = []string{
 }
 
 // RusticCanWrite reports why a backup job cannot use Rustic: its
-// repository's address or an exclude pattern. paths are the folders it
-// backs up, as far as they are known.
+// repository's address, an exclude pattern, or a folder reached through a
+// symbolic link. paths are the folders it backs up, as far as they are
+// known; one that does not exist yet, or cannot be looked at here, is no
+// reason.
 func RusticCanWrite(repo string, paths, exclude []string) error {
 	if err := validateBackupRepo(repo); err != nil {
 		return err
@@ -50,7 +52,21 @@ func RusticCanWrite(repo string, paths, exclude []string) error {
 	if _, err := rusticAddress(repo, nil); err != nil {
 		return err
 	}
+	for _, p := range paths {
+		if domain.ValidateAbsPath(p) != nil {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+			return rusticThroughLink(p, real)
+		}
+	}
 	return domain.ValidateRusticExcludes(exclude, paths)
+}
+
+// rusticThroughLink refuses a folder p that leads through a symbolic link
+// to real.
+func rusticThroughLink(p, real string) error {
+	return fmt.Errorf("%s leads through a symbolic link to %s, and Rustic would store it there; give the job that folder, or use restic", p, real)
 }
 
 // rusticLog passes Rustic's log on line by line and notes what its exit
@@ -156,7 +172,7 @@ func rusticSources(paths []string, logOut io.Writer) ([]string, error) {
 			return nil, fmt.Errorf("cannot back up %s: %w", p, err)
 		}
 		if real != p {
-			return nil, fmt.Errorf("%s leads through a symbolic link to %s, and Rustic would store it there; give the job that folder, or use restic", p, real)
+			return nil, rusticThroughLink(p, real)
 		}
 		inside := slices.ContainsFunc(paths, func(q string) bool { return q != p && underPath(p, q) })
 		if inside || slices.Contains(paths[:i], p) {

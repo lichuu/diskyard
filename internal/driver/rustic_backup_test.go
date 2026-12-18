@@ -523,4 +523,26 @@ func TestRusticCanWrite(t *testing.T) {
 	if err := RusticCanWrite("/srv/repo", []string{"/srv/a"}, []string{"a"}); err == nil {
 		t.Error("a pattern that leaves out the source was accepted")
 	}
+
+	// A folder reached through a symbolic link, as rusticSources refuses
+	// it; one that does not exist yet is no reason.
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "real", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(root, "link"), filepath.Join(root, "link", "sub")} {
+		err := RusticCanWrite("/srv/repo", []string{filepath.Join(root, "real"), p}, nil)
+		_, want := rusticSources([]string{p}, io.Discard)
+		if err == nil || want == nil || err.Error() != want.Error() {
+			t.Errorf("%s: %v, want %v", p, err, want)
+		}
+	}
+	for _, p := range []string{filepath.Join(root, "real", "sub"), filepath.Join(root, "not-yet"), filepath.Join(root, "link", "not-yet")} {
+		if err := RusticCanWrite("/srv/repo", []string{p}, nil); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
 }

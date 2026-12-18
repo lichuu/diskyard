@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -89,6 +91,33 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 	} {
 		if err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: json.RawMessage(bad)}); err == nil {
 			t.Errorf("accepted %s", bad)
+		}
+	}
+
+	// A folder reached through a symbolic link: restic by default, and
+	// refused for Rustic. One that does not exist yet changes nothing.
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	linked := `{"repo":"/srv/r","paths":["` + filepath.Join(root, "link") + `"]}`
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(linked)); specField(spec, "engine") != "restic" {
+		t.Errorf("a source through a link: %s", spec)
+	}
+	err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: json.RawMessage(`{"repo":"/srv/r","engine":"rustic","paths":["` + filepath.Join(root, "link") + `"]}`)})
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("Rustic for a source through a link: %v", err)
+	}
+	for _, p := range []string{filepath.Join(root, "real"), filepath.Join(root, "not-yet")} {
+		spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(`{"repo":"/srv/r","paths":["`+p+`"]}`))
+		if specField(spec, "engine") != "rustic" {
+			t.Errorf("%s: %s", p, spec)
+		}
+		if err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: spec}); err != nil {
+			t.Errorf("%s: %v", p, err)
 		}
 	}
 

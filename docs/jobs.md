@@ -76,7 +76,7 @@ A backup job can back up thin LVM volumes through a read-only snapshot, taken ju
 
 [Rustic](https://rustic.cli.rs) writes and reads the same repositories as restic. **Program** on a backup job chooses which of the two makes its backups, forgets old ones and prunes (`"engine": "restic"` or `"rustic"` in the API).
 
-- **A new backup job uses Rustic** when the `rustic` program is installed and it can write the job's repository with the job's exclude patterns. Otherwise it uses restic. The choice is made when the job is created and saved in it.
+- **A new backup job uses Rustic** when the `rustic` program is installed and it can write the job's repository with the job's exclude patterns, and none of the job's folders is a symbolic link or below one. Otherwise it uses restic. The choice is made when the job is created and saved in it.
 - **A job made before 2.1.0 stays on restic** until you change it.
 - **A new check, and browsing and restoring,** use the program of the backup job that writes the repository.
 - If a job's program is not installed, the job fails. Diskyard does not use the other one instead.
@@ -113,7 +113,7 @@ If another machine or your own scripts prune the repository, use restic for ever
 
 - The owner, mode, times and ACL of the backed-up folder itself are not stored, only those of what is in it. When Diskyard restores the whole folder, it gives it the owner, permissions and ACL of the folder that is there now, or lets only `root` open it when there is none. Where the destination cannot hold ACLs, such as a mergerfs pool mounted with `xattr=nosys`, the folder gets the owner and permissions without the ACL. If those alone would let in more people than the ACL did, only `root` can open it. Restored without Diskyard, it belongs to `root` with mode `0755`: set its permissions before you let people in.
 - An empty source folder does not appear in the snapshot.
-- A source folder that is missing or a symbolic link, or is below one, fails the run.
+- A source folder that is missing or a symbolic link, or is below one, fails the run. Diskyard refuses to save a Rustic job whose folder is a symbolic link or below one.
 - A file that could not be read fails the run. The snapshot is kept without that file, and the log names it.
 - A folder that holds a file name that is not UTF-8 is backed up, but Rustic cannot list it. Browse and restore it, and run its checks, with restic.
 - The log counts symbolic links as changed on every run.

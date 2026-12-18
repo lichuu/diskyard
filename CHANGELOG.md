@@ -16,6 +16,10 @@ of the version it builds as the release notes.
   `xattr=nosys`. The folder gets the owner and mode of the current one
   without its ACL, and the log says so. If the mode alone would let in more
   people than the ACL did, only `root` can open the restored folder.
+- A new backup job whose folder is a symbolic link, or is below one, now
+  gets restic. It used to get Rustic and then fail every run. Choosing
+  Rustic for such a job is refused when you save it. A folder that does not
+  exist yet does not stop the job from being saved.
 
 ## 2.1.0
 
