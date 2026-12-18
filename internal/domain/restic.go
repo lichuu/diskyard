@@ -23,10 +23,11 @@ type ResticBackupRequest struct {
 	// SkipPrune forgets old snapshots without removing their data, which
 	// reads and rewrites much of a remote repository.
 	SkipPrune bool `json:"skipPrune,omitempty"`
-	// RusticPruneOK says that restic check has passed on this repository
-	// since the job began to use Rustic. Without it the run has restic
-	// check the repository before Rustic prunes it.
-	RusticPruneOK bool `json:"rusticPruneOK,omitempty"`
+	// PruneChecked says that the repository has been checked before a
+	// prune of this job since the job began to use Rustic. Without it a
+	// Rustic run has restic check the repository before it prunes. (The
+	// JSON name is that of 2.1.0, so either side can be older.)
+	PruneChecked bool `json:"rusticPruneOK,omitempty"`
 }
 
 // ResticBackupResult is what a backup run that succeeded did.
@@ -36,9 +37,10 @@ type ResticBackupResult struct {
 	Engine string `json:"engine,omitempty"`
 	// Pruned is set when the data of forgotten snapshots was removed.
 	Pruned bool `json:"pruned,omitempty"`
-	// RusticPruneOK is set once restic check has passed: see
-	// ResticBackupRequest.
-	RusticPruneOK bool `json:"rusticPruneOK,omitempty"`
+	// PruneChecked says whether the repository is now checked: see
+	// ResticBackupRequest. A job keeps what its last run says; restic
+	// always says no.
+	PruneChecked bool `json:"rusticPruneOK,omitempty"`
 }
 
 const (

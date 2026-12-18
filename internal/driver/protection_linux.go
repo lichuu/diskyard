@@ -1050,8 +1050,6 @@ func (h *LinuxHost) BackupEngines(context.Context) ([]string, error) {
 }
 
 func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
-	res := domain.ResticBackupResult{Engine: domain.BackupEngineName(req.Engine)}
-	rustic := res.Engine == domain.BackupEngineRustic
 	fail := func(err error) (domain.ResticBackupResult, error) { return domain.ResticBackupResult{}, err }
 	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
 		return fail(err)
@@ -1081,62 +1079,27 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackup
 	if err := r.Backup(ctx, tag, req.Paths, req.Exclude, logOut); err != nil {
 		return fail(err)
 	}
-	with, note := "", ""
-	if rustic {
-		with = " with Rustic"
-	}
 	// Retention is scoped to THIS job's tag, so snapshots of other jobs or tools are never deleted.
-	if keep := (retention{Daily: req.KeepDaily, Weekly: req.KeepWeekly, Monthly: req.KeepMonthly}); keep.any() {
-		prune := !req.SkipPrune
-		if rustic && prune && !req.RusticPruneOK {
-			err := checkBeforeRusticPrune(ctx, r, req, logOut)
-			switch {
-			case errors.Is(err, errNotInstalled):
-				prune = false
-				note = ". Nothing was pruned: restic is not installed, and it must check the repository before this job's first prune with Rustic"
-				_, _ = fmt.Fprintln(logOut, "Not pruning: restic is not installed, and it must check the repository before this job's first prune with Rustic")
-			case err != nil:
-				return fail(backupKept(err, "No old snapshot was removed and nothing was pruned"))
-			default:
-				res.RusticPruneOK = true
-			}
-		}
-		if err := r.Forget(ctx, tag, keep, prune, logOut); err != nil {
-			if rustic {
-				err = backupKept(err, "Removing old snapshots did not finish")
-			}
-			return fail(err)
-		}
-		res.Pruned = prune
-	}
-	res.RusticPruneOK = res.RusticPruneOK || rustic && req.RusticPruneOK
-	res.Summary = fmt.Sprintf("Backed up %d path(s) to %s%s (tag %s)%s", len(req.Paths), r.Mask(req.Repo), with, tag, note)
-	return res, nil
-}
-
-// backupKept is the failure of what follows a backup that was saved.
-func backupKept(err error, what string) error {
-	return fmt.Errorf("the backup was made and is kept. %s: %w", what, err)
-}
-
-// checkBeforeRusticPrune has restic check the repository. Pruning rewrites
-// and deletes data, so before Rustic does it for the first time, restic
-// must find the repository, with what Rustic has written to it, sound. The
-// error is errNotInstalled where there is no restic.
-func checkBeforeRusticPrune(ctx context.Context, rustic engineRepo, req domain.ResticBackupRequest, logOut io.Writer) error {
-	r, err := resticEngine{}.Open(req.Repo, req.Creds)
+	keep := retention{Daily: req.KeepDaily, Weekly: req.KeepWeekly, Monthly: req.KeepMonthly}
+	f, err := r.Forget(ctx, tag, keep, !req.SkipPrune, req.PruneChecked, logOut)
 	if err != nil {
-		return err
+		what := "Removing old snapshots did not finish"
+		if errors.As(err, new(nothingForgotten)) {
+			what = "No old snapshot was removed and nothing was pruned"
+		}
+		return fail(backupKept(err, what))
 	}
-	defer r.Close()
-	if err := rustic.ReadyToWrite(ctx, logOut); err != nil {
-		return err
+	with, note := "", ""
+	if name := engine.SummaryName(); name != "" {
+		with = " with " + name
 	}
-	_, _ = fmt.Fprintln(logOut, "Checking the repository with restic before this job's first prune with Rustic")
-	if err := r.Check(ctx, "", logOut); err != nil {
-		return fmt.Errorf("the check before this job's first prune with Rustic: %w", err)
+	if f.Note != "" {
+		note = ". " + f.Note
 	}
-	return nil
+	return domain.ResticBackupResult{
+		Engine: domain.BackupEngineName(req.Engine), Pruned: f.Pruned, PruneChecked: f.Checked,
+		Summary: fmt.Sprintf("Backed up %d path(s) to %s%s (tag %s)%s", len(req.Paths), r.Mask(req.Repo), with, tag, note),
+	}, nil
 }
 
 func (h *LinuxHost) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engineName string) ([]domain.BackupSnapshot, error) {

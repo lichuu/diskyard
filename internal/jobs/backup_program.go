@@ -86,12 +86,12 @@ func RepoBackupEngine(ctx context.Context, st *store.Store, repo string) string 
 	return ""
 }
 
-// rusticPruneKeyPrefix keeps, by job, the repository restic check has
-// passed on since the job began to use Rustic. Without it a run has restic
-// check the repository before it prunes (driver.RunResticBackup).
+// rusticPruneKeyPrefix keeps, by job, the repository that has been checked
+// before a prune of the job: the backup engine reports it
+// (driver.RunResticBackup) and the job mirrors it.
 const rusticPruneKeyPrefix = "rustic-prune-ok:"
 
-func rusticPruneOK(ctx context.Context, st *store.Store, jobID, repo string) bool {
+func pruneChecked(ctx context.Context, st *store.Store, jobID, repo string) bool {
 	v, err := st.GetMetaFlag(ctx, rusticPruneKeyPrefix+jobID)
 	return err == nil && v != "" && v == repo
 }

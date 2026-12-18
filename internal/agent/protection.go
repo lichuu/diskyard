@@ -411,6 +411,12 @@ func (c *Client) RunResticBackup(ctx context.Context, req domain.ResticBackupReq
 		// An agent from before the choice takes every backup for restic's.
 		return domain.ResticBackupResult{}, fmt.Errorf("diskyardd is older than this version and made the backup with restic, not %s; restart it", want)
 	}
+	if out.Engine == "" {
+		// An agent from before the choice ran restic and does not say
+		// whether it pruned: it did whenever it forgot and was let.
+		out.Engine = domain.BackupEngineRestic
+		out.Pruned = !req.SkipPrune && (req.KeepDaily > 0 || req.KeepWeekly > 0 || req.KeepMonthly > 0)
+	}
 	return out, nil
 }
 

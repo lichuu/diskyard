@@ -107,7 +107,7 @@ func TestRusticBackupRun(t *testing.T) {
 	if got := readLines(t, filepath.Join(dir, "runs")); !slices.Equal(got, want) {
 		t.Fatalf("runs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if !res.Pruned || !res.RusticPruneOK || res.Engine != "rustic" || !strings.Contains(res.Summary, "with Rustic") {
+	if !res.Pruned || !res.PruneChecked || res.Engine != "rustic" || !strings.Contains(res.Summary, "with Rustic") {
 		t.Fatalf("%+v", res)
 	}
 	if strings.Contains(log.String()+res.Summary, "s3cr3t-pw") || !strings.Contains(log.String(), "snapshot 01234567 saved") {
@@ -120,8 +120,8 @@ func TestRusticBackupRun(t *testing.T) {
 
 	// Once restic has passed the repository, it is not asked again.
 	_ = os.Remove(filepath.Join(dir, "runs"))
-	req.RusticPruneOK = true
-	if res, err = NewLinux().RunResticBackup(context.Background(), req, nil); err != nil || !res.Pruned || !res.RusticPruneOK {
+	req.PruneChecked = true
+	if res, err = NewLinux().RunResticBackup(context.Background(), req, nil); err != nil || !res.Pruned || !res.PruneChecked {
 		t.Fatalf("%+v, %v", res, err)
 	}
 	if got := strings.Join(readLines(t, filepath.Join(dir, "runs")), "\n"); strings.Contains(got, "restic check") {
@@ -136,7 +136,7 @@ func TestRusticDoesNotPruneWithoutResticsCheck(t *testing.T) {
 	t.Run("restic missing", func(t *testing.T) {
 		dir, req := writerTest(t, false)
 		res, err := NewLinux().RunResticBackup(context.Background(), req, nil)
-		if err != nil || res.Pruned || res.RusticPruneOK || !strings.Contains(res.Summary, "Nothing was pruned: restic is not installed") {
+		if err != nil || res.Pruned || res.PruneChecked || !strings.Contains(res.Summary, "Nothing was pruned: restic is not installed") {
 			t.Fatalf("%+v, %v", res, err)
 		}
 		if !ran(t, dir, "forget") || ran(t, dir, "prune") {
@@ -147,7 +147,7 @@ func TestRusticDoesNotPruneWithoutResticsCheck(t *testing.T) {
 		dir, req := writerTest(t, true)
 		writeHook(t, dir, "restic-check", "echo 'Fatal: repository contains errors' >&2; exit 1")
 		_, err := NewLinux().RunResticBackup(context.Background(), req, nil)
-		if err == nil || !strings.Contains(err.Error(), "the backup was made and is kept") || !strings.Contains(err.Error(), "repository contains errors") {
+		if !errors.Is(err, errBackupKept) || !errors.As(err, new(nothingForgotten)) || !strings.Contains(err.Error(), "repository contains errors") {
 			t.Fatalf("%v", err)
 		}
 		if ran(t, dir, "forget") || ran(t, dir, "prune") {
@@ -158,7 +158,7 @@ func TestRusticDoesNotPruneWithoutResticsCheck(t *testing.T) {
 		dir, req := writerTest(t, true)
 		req.SkipPrune = true
 		res, err := NewLinux().RunResticBackup(context.Background(), req, nil)
-		if err != nil || res.Pruned || res.RusticPruneOK || ran(t, dir, "prune") || !ran(t, dir, "forget") {
+		if err != nil || res.Pruned || res.PruneChecked || ran(t, dir, "prune") || !ran(t, dir, "forget") {
 			t.Fatalf("%+v, %v", res, err)
 		}
 	})
@@ -203,8 +203,32 @@ func TestRusticPrunesAgainAfterResticRemovedItsPacks(t *testing.T) {
 	}
 	writeHook(t, dir, "prune", "echo '[ERROR] out of space' >&2; exit 1")
 	_, err := NewLinux().RunResticBackup(context.Background(), req, nil)
-	if err == nil || !strings.Contains(err.Error(), "the backup was made and is kept") || !strings.Contains(err.Error(), "out of space") {
+	if !errors.Is(err, errBackupKept) || errors.As(err, new(nothingForgotten)) || !strings.Contains(err.Error(), "out of space") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// restic's forget fails the same way: the backup it made is kept.
+func TestResticForgetFailureKeepsTheBackup(t *testing.T) {
+	dir := fakeTools(t, map[string]string{"restic": fakeResticChecker})
+	writeHook(t, dir, "restic-forget", "echo 'Fatal: unable to create lock' >&2; exit 1")
+	src := t.TempDir()
+	req := domain.ResticBackupRequest{JobID: "j1", Repo: t.TempDir(), Creds: domain.RepoCredentials{Password: "pw"}, Paths: []string{src}, KeepDaily: 1, PruneChecked: true}
+	_, err := NewLinux().RunResticBackup(context.Background(), req, nil)
+	if !errors.Is(err, errBackupKept) || errors.As(err, new(nothingForgotten)) {
+		t.Fatalf("%v", err)
+	}
+	// Retention none: no forget, and restic never says the repository
+	// was checked.
+	req.KeepDaily = 0
+	res, err := NewLinux().RunResticBackup(context.Background(), req, nil)
+	if err != nil || res.Pruned || res.PruneChecked || res.Engine != "restic" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	req.KeepDaily = 1
+	writeHook(t, dir, "restic-forget", "")
+	if res, err = NewLinux().RunResticBackup(context.Background(), req, nil); err != nil || !res.Pruned || res.PruneChecked {
+		t.Fatalf("%+v, %v", res, err)
 	}
 }
 

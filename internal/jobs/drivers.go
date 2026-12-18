@@ -278,28 +278,28 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			paths = append(paths, dir)
 		}
 		prune := s.pruneDue(ctx, d.store, jobID, time.Now())
-		rustic := s.Engine == domain.BackupEngineRustic
-		if !rustic {
-			if err := forgetRusticPruneOK(ctx, d.store, jobID); err != nil {
-				return "", err
-			}
+		// The job keeps what the run reports. Until it reports, the
+		// repository counts as unchecked: what a run that fails or never
+		// ends wrote is not known to be checked.
+		checked := pruneChecked(ctx, d.store, jobID, s.Repo)
+		if err := forgetRusticPruneOK(ctx, d.store, jobID); err != nil {
+			return "", err
 		}
-		pruneOK := rustic && rusticPruneOK(ctx, d.store, jobID, s.Repo)
 		res, err := d.host.RunResticBackup(ctx, domain.ResticBackupRequest{
-			JobID: jobID, Engine: s.Engine, RusticPruneOK: pruneOK, Repo: s.Repo, Creds: RepoCredentials(ctx, d.store, "restic", s.Repo, pw),
+			JobID: jobID, Engine: s.Engine, PruneChecked: checked, Repo: s.Repo, Creds: RepoCredentials(ctx, d.store, "restic", s.Repo, pw),
 			Paths: paths, Exclude: s.Exclude,
 			KeepDaily: s.KeepDaily, KeepWeekly: s.KeepWeekly, KeepMonthly: s.KeepMonthly, SkipPrune: !prune,
 		}, logOut)
 		if err != nil {
 			return "", err
 		}
-		if rustic && res.RusticPruneOK && !pruneOK {
+		if res.PruneChecked {
 			if err := d.store.SetMetaFlag(ctx, rusticPruneKeyPrefix+jobID, s.Repo); err != nil {
 				_, _ = fmt.Fprintf(logOut, "Could not record that the repository was checked: %v\n", err)
 			}
 		}
-		// With Rustic a run can leave out the prune it was asked for.
-		if (res.Pruned || prune && !rustic) && s.PruneEvery != "" {
+		// A run can leave out the prune it was asked for.
+		if res.Pruned && s.PruneEvery != "" {
 			if err := d.store.SetMetaFlag(ctx, prunedKeyPrefix+jobID, time.Now().UTC().Format(time.RFC3339)); err != nil {
 				_, _ = fmt.Fprintf(logOut, "Could not record the cleanup: %v\n", err)
 			}

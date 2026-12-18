@@ -381,7 +381,7 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 	// go, and the others still restore.
 	others := count(tag2)
 	res, log = must("rustic", "j1", func(r *domain.ResticBackupRequest) { r.KeepDaily = 1 })
-	if !res.Pruned || !res.RusticPruneOK || !strings.Contains(log, "Checking the repository with restic") {
+	if !res.Pruned || !res.PruneChecked || !strings.Contains(log, "Checking the repository with restic") {
 		t.Fatalf("%+v\n%s", res, log)
 	}
 	if n := count(tag1); n != 1 || count(tag2) != others || count(backupJobTag("ret")) < 10 {
@@ -397,7 +397,7 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 		must("rustic", "j1", nil)
 	}
 	mustOK(t, os.Remove(big))
-	passed := func(r *domain.ResticBackupRequest) { r.KeepDaily, r.RusticPruneOK = 1, true }
+	passed := func(r *domain.ResticBackupRequest) { r.KeepDaily, r.PruneChecked = 1, true }
 
 	// Stopped in the middle of that prune.
 	pctx, cancel := context.WithCancel(ctx)

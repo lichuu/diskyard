@@ -304,7 +304,7 @@ func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupReq
 	}
 	return domain.ResticBackupResult{
 		Summary: fmt.Sprintf("Saved %s snapshot %s (tag %s)", engine, id, tag),
-		Engine:  engine, Pruned: keepDaily > 0 && !req.SkipPrune, RusticPruneOK: engine == domain.BackupEngineRustic && (keepDaily > 0 && !req.SkipPrune || req.RusticPruneOK),
+		Engine:  engine, Pruned: keepDaily > 0 && !req.SkipPrune, PruneChecked: engine == domain.BackupEngineRustic && (keepDaily > 0 && !req.SkipPrune || req.PruneChecked),
 	}, nil
 }
 

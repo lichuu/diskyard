@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path"
 	"strings"
@@ -20,6 +21,9 @@ import (
 type backupEngine interface {
 	// Program names the engine's program in logs and errors.
 	Program() string
+	// SummaryName names the engine in a backup run's summary: "" for
+	// restic, as every summary did before there was a choice.
+	SummaryName() string
 	// Open readies one repository. It fails with errNotInstalled when the
 	// program is missing, and when the credentials do not suit the
 	// repository. Close the result: it holds the key files it wrote.
@@ -52,9 +56,14 @@ type engineRepo interface {
 	Backup(ctx context.Context, tag string, paths, exclude []string, logOut io.Writer) error
 	// Forget removes the snapshots tagged tag that keep does not keep, and
 	// with prune the data that only they used. Snapshots without the tag
-	// are never removed. It runs at low priority. Both engines keep the
-	// same snapshots.
-	Forget(ctx context.Context, tag string, keep retention, prune bool, logOut io.Writer) error
+	// are never removed, and with no retention none are. It runs at low
+	// priority. Both engines keep the same snapshots.
+	//
+	// checked says the repository has been checked before an earlier
+	// prune of this job (Rustic's first prune, see rustic_backup_linux.go);
+	// the result says whether it now is, and whether Forget pruned. A
+	// failure before anything was removed is a nothingForgotten.
+	Forget(ctx context.Context, tag string, keep retention, prune, checked bool, logOut io.Writer) (forgotten, error)
 
 	// Snapshots lists every snapshot in the repository, never nil.
 	Snapshots(ctx context.Context) ([]domain.BackupSnapshot, error)
@@ -78,6 +87,32 @@ type engineRepo interface {
 
 // errNotInstalled is the error of an engine whose program is missing.
 var errNotInstalled = errors.New("not installed")
+
+// forgotten is what engineRepo.Forget did.
+type forgotten struct {
+	// Pruned: the data of forgotten snapshots was removed.
+	Pruned bool
+	// Checked: the repository has been checked before a prune of this
+	// job, and need not be checked before the next.
+	Checked bool
+	// Note, when set, is said in the run's summary: why a prune that was
+	// asked for did not happen.
+	Note string
+}
+
+// nothingForgotten is a Forget that failed before it removed anything.
+type nothingForgotten struct{ err error }
+
+func (e nothingForgotten) Error() string { return e.err.Error() }
+func (e nothingForgotten) Unwrap() error { return e.err }
+
+// errBackupKept marks the failure of what follows a backup that was saved.
+var errBackupKept = errors.New("the backup was made and is kept")
+
+// backupKept is the failure of what follows a backup that was saved.
+func backupKept(err error, what string) error {
+	return fmt.Errorf("%w. %s: %w", errBackupKept, what, err)
+}
 
 // retention is how many of a job's newest daily, weekly and monthly
 // snapshots Forget keeps. Zero keeps none of that kind.

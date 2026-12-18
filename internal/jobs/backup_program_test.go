@@ -22,6 +22,7 @@ type programHost struct {
 	err     error
 	req     domain.ResticBackupRequest
 	res     domain.ResticBackupResult
+	fail    error
 	read    string
 }
 
@@ -29,6 +30,9 @@ func (h *programHost) BackupEngines(context.Context) ([]string, error) { return 
 
 func (h *programHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, _ io.Writer) (domain.ResticBackupResult, error) {
 	h.req = req
+	if h.fail != nil {
+		return domain.ResticBackupResult{}, h.fail
+	}
 	return h.res, nil
 }
 
@@ -160,7 +164,7 @@ func TestStoredJobWithoutAProgramStaysWithRestic(t *testing.T) {
 	if _, err := d.Run(ctx, "j", j.Spec, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if h.req.Engine != "" || h.req.RusticPruneOK {
+	if h.req.Engine != "" || h.req.PruneChecked {
 		t.Fatalf("%+v", h.req)
 	}
 	if _, err := e.BackupSnapshots(ctx, "j", ""); err != nil || h.read != "" {
@@ -177,7 +181,7 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	d := &resticBackupDriver{store: st, host: h}
 	run := func(passed, pruned bool) {
 		t.Helper()
-		h.res = domain.ResticBackupResult{Summary: "ok", Engine: "rustic", Pruned: pruned, RusticPruneOK: passed}
+		h.res = domain.ResticBackupResult{Summary: "ok", Engine: "rustic", Pruned: pruned, PruneChecked: passed}
 		j, err := st.GetJob(ctx, "j")
 		if err != nil {
 			t.Fatal(err)
@@ -196,7 +200,7 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	}
 
 	run(false, false)
-	if h.req.RusticPruneOK || h.req.Engine != "rustic" || h.req.SkipPrune {
+	if h.req.PruneChecked || h.req.Engine != "rustic" || h.req.SkipPrune {
 		t.Fatalf("first run: %+v", h.req)
 	}
 	run(true, true) // the prune left out last time is still due
@@ -204,31 +208,45 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 		t.Fatal("a prune that did not happen was recorded")
 	}
 	run(true, false)
-	if !h.req.RusticPruneOK || !h.req.SkipPrune {
+	if !h.req.PruneChecked || !h.req.SkipPrune {
 		t.Fatalf("after the check: %+v", h.req)
 	}
 	edit(`"keepDaily":7`, `"keepDaily":9`)
-	if run(true, false); !h.req.RusticPruneOK {
+	if run(true, false); !h.req.PruneChecked {
 		t.Fatal("an unrelated edit asked for the check again")
 	}
 	// To restic and back, without a run between.
 	edit(`"engine":"rustic"`, `"engine":"restic"`)
 	edit(`"engine":"restic"`, `"engine":"rustic"`)
-	if run(true, true); h.req.RusticPruneOK {
+	if run(true, true); h.req.PruneChecked {
 		t.Fatal("not checked again after restic")
 	}
 	// To another repository and back.
 	edit(`"/srv/r"`, `"/srv/r2"`)
 	edit(`"/srv/r2"`, `"/srv/r"`)
-	if run(true, true); h.req.RusticPruneOK {
+	if run(true, true); h.req.PruneChecked {
 		t.Fatal("not checked again for another repository")
 	}
-	// A run with restic, however the spec was changed.
+	// A run with restic, however the spec was changed: restic reports the
+	// repository unchecked, and the job keeps what it reports.
+	h.res = domain.ResticBackupResult{Summary: "ok", Engine: "restic", Pruned: true}
 	if _, err := d.Run(ctx, "j", json.RawMessage(strings.Replace(rustic, `,"engine":"rustic"`, "", 1)), io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if run(true, true); h.req.RusticPruneOK {
+	if run(true, true); h.req.PruneChecked {
 		t.Fatal("not checked again after a run with restic")
+	}
+	// A run that fails: what it wrote is not known to be checked.
+	if run(true, false); !h.req.PruneChecked {
+		t.Fatal("not recorded")
+	}
+	h.fail = errors.New("network down")
+	if _, err := d.Run(ctx, "j", json.RawMessage(rustic), io.Discard); err == nil {
+		t.Fatal("the failure was lost")
+	}
+	h.fail = nil
+	if run(true, true); h.req.PruneChecked {
+		t.Fatal("not checked again after a failed run")
 	}
 
 	// An edit by a client that does not know the field keeps the program.

@@ -110,7 +110,7 @@ type recordingBackup struct {
 
 func (h *recordingBackup) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, _ io.Writer) (domain.ResticBackupResult, error) {
 	h.req = req
-	return domain.ResticBackupResult{Summary: "ok"}, nil
+	return domain.ResticBackupResult{Summary: "ok", Engine: "restic", Pruned: !req.SkipPrune}, nil
 }
 
 func TestBackupSettingsAndRetentionReachTheHost(t *testing.T) {

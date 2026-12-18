@@ -28,6 +28,10 @@ of the version it builds as the release notes.
 - A new backup job sent with `"engine": null` now gets its program chosen
   as one that leaves `engine` out. It used to run restic without naming it.
   An edit with `"engine": null` keeps the job's program.
+- After a backup run that fails, the next prune with Rustic is checked with
+  `restic check` first, as after a run with restic. When restic fails to
+  remove old snapshots, the run now says that the backup was made and is
+  kept, as it does with Rustic.
 
 ## 2.1.0
 
