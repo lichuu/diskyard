@@ -332,6 +332,7 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 
 	if rr.name == "local" {
 		t.Run("exclude patterns", func(t *testing.T) { sameExcludes(t, rr, restic) })
+		t.Run("git ignore rules", func(t *testing.T) { ignoresNoGitRules(t, rr) })
 	}
 
 	// Retention keeps what restic keeps.
@@ -616,4 +617,94 @@ func sameExcludes(t *testing.T, rr realRepo, restic func(...string) string) {
 		ids = append(ids, "--tag", fmt.Sprintf("x%d-restic", i), "--tag", fmt.Sprintf("x%d-rustic", i))
 	}
 	restic(append([]string{"forget", "--unsafe-allow-remove-all"}, ids...)...)
+}
+
+// ignoresNoGitRules: Rustic's walker can read git's ignore files, and a
+// file one names would be missing from the backup. Diskyard asks for none
+// of that, so Rustic must store what restic does: a source that is a git
+// working tree with .gitignore files, .git/info/exclude and an .ignore
+// file, with a global ignore file and core.excludesFile in the HOME
+// Diskyard gives Rustic.
+func ignoresNoGitRules(t *testing.T, rr realRepo) {
+	ctx := context.Background()
+	home := ""
+	for _, kv := range backupToolBaseEnv() {
+		if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+			home = v
+		}
+	}
+	if home == "" {
+		t.Fatal("Diskyard gives Rustic no HOME")
+	}
+	plant := func(p, text string) {
+		t.Helper()
+		if _, err := os.Lstat(p); err == nil {
+			t.Fatalf("%s is already there", p)
+		}
+		writeData(t, p, []byte(text), 0o644)
+		t.Cleanup(func() { _ = os.Remove(p) })
+	}
+	global := filepath.Join(t.TempDir(), "excludes")
+	writeData(t, global, []byte("coreexcl*\n"), 0o644)
+	plant(filepath.Join(home, ".config", "git", "ignore"), "globalign*\n")
+	plant(filepath.Join(home, ".gitconfig"), "[core]\n\texcludesFile = "+global+"\n")
+
+	top := filepath.Join(t.TempDir(), "top")
+	src := filepath.Join(top, "repo")
+	writeData(t, filepath.Join(top, ".gitignore"), []byte("parentign*\n"), 0o644)
+	writeData(t, filepath.Join(src, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+	writeData(t, filepath.Join(src, ".git", "info", "exclude"), []byte("infoexcl*\n"), 0o644)
+	writeData(t, filepath.Join(src, ".gitignore"), []byte("gitign*\n/build/\n"), 0o644)
+	writeData(t, filepath.Join(src, ".ignore"), []byte("ignfile*\n"), 0o644)
+	writeData(t, filepath.Join(src, "sub", ".gitignore"), []byte("*\n"), 0o644)
+	var want []string
+	for _, d := range []string{"", "sub", "build", "deep/er"} {
+		for _, n := range []string{"globalign.txt", "coreexcl.txt", "infoexcl.txt", "gitign.txt", "ignfile.txt", "parentign.txt", "plain.txt", ".hidden"} {
+			p := filepath.Join(src, d, n)
+			writeData(t, p, []byte(p), 0o644)
+			want = append(want, p)
+		}
+	}
+	var got [2]map[string]bool
+	for k, engine := range []string{"restic", "rustic"} {
+		r := openEngine(t, engine, rr)
+		tag := "gitignore-" + engine
+		var log bytes.Buffer
+		if err := r.Backup(ctx, tag, []string{src}, nil, &log); err != nil {
+			t.Fatalf("%s: %v\n%s", engine, err, log.String())
+		}
+		snaps, err := r.Snapshots(ctx)
+		mustOK(t, err)
+		id := ""
+		for _, sn := range snaps {
+			if slices.Contains(sn.Tags, tag) {
+				id = sn.ID
+			}
+		}
+		got[k] = map[string]bool{}
+		mustOK(t, openEngine(t, "restic", rr).Walk(ctx, id, func(e snapshotEntry) bool {
+			if strings.HasPrefix(e.Path, src+"/") {
+				got[k][e.Path] = true
+			}
+			return true
+		}))
+	}
+	for _, p := range want {
+		if !got[0][p] {
+			t.Errorf("restic left out %s", p)
+		}
+	}
+	if !maps.Equal(got[0], got[1]) {
+		for p := range got[0] {
+			if !got[1][p] {
+				t.Errorf("Rustic left out %s, which restic backed up", p)
+			}
+		}
+		for p := range got[1] {
+			if !got[0][p] {
+				t.Errorf("Rustic backed up %s, which restic did not", p)
+			}
+		}
+	}
+	t.Logf("%d items, git ignore rules in place: the same as restic", len(got[0]))
 }

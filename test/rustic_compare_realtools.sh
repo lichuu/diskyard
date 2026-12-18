@@ -8,7 +8,8 @@
 # internal/driver/rustic_compare_realtools_test.go.
 #
 # Then both engines write to one repository in turn, in the same three
-# places: backups, exclude patterns, retention, pruning, stopped runs and
+# places: backups, exclude patterns, git ignore files (Rustic must store
+# what they name, as restic does), retention, pruning, stopped runs and
 # restic's locks, with restic checking and restoring after each. See
 # internal/driver/rustic_write_realtools_test.go. DISKYARD_TEST=<name> runs
 # one test.
