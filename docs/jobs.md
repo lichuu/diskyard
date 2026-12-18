@@ -166,4 +166,4 @@ A scrub, sync or move waits while another operation runs on the same pool or arr
 
 ## Change a job
 
-**Edit** changes a job's settings. `diskyard job rename ID NAME` renames it and keeps its ID, history and snapshots. Deleting a job stops its run and deletes the job; the backups, snapshots and copies it made stay where they are.
+**Edit** changes a job's settings. `diskyard job rename ID NAME` renames it and keeps its ID, history and snapshots. Through the API (`PUT /api/v1/jobs/ID`) or the MCP tool `update_job`, send only what changes: a field left out keeps the job's current value. Leaving out the schedule keeps it, and `"schedule": ""` clears it so the job runs only by hand. A `spec` that is sent replaces the stored one as a whole, so send all of it. Deleting a job stops its run and deletes the job; the backups, snapshots and copies it made stay where they are.

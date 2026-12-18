@@ -972,13 +972,13 @@ func (s *Server) baseTools() []toolDef {
 			},
 		},
 		{
-			Name: "update_job", Description: "Edit a job by ID: name, schedule, enabled and every spec field; the job keeps its ID. Omit secret to keep the stored one; a backup.restic job whose spec omits engine keeps its program (restic or rustic). Refused while the job runs if the spec, secret or credentials change.", Scope: "jobs:run",
-			InputSchema: map[string]any{"type": "object", "required": []string{"id", "name", "spec"}, "properties": map[string]any{
+			Name: "update_job", Description: "Edit a job by ID: name, schedule, enabled and every spec field; the job keeps its ID. Send only what changes: an omitted name, schedule, enabled or spec keeps the job's current value, and a spec that is sent replaces the stored spec as a whole. Omit secret to keep the stored one; a backup.restic job whose spec omits engine keeps its program (restic or rustic). Refused while the job runs if the spec, secret or credentials change.", Scope: "jobs:run",
+			InputSchema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{
 				"id":                   map[string]any{"type": "string"},
-				"name":                 map[string]any{"type": "string"},
-				"schedule":             map[string]any{"type": "string", "description": "5-field cron, or empty for manual only"},
-				"enabled":              map[string]any{"type": "boolean"},
-				"spec":                 map[string]any{"type": "object"},
+				"name":                 map[string]any{"type": "string", "description": "Omit to keep the job's name"},
+				"schedule":             map[string]any{"type": "string", "description": "5-field cron, or \"\" for manual only; omit to keep the job's schedule"},
+				"enabled":              map[string]any{"type": "boolean", "description": "Omit to keep the job's current state"},
+				"spec":                 map[string]any{"type": "object", "description": "The whole spec, replacing the stored one; omit to keep it"},
 				"secret":               map[string]any{"type": "string"},
 				"clearSecret":          map[string]any{"type": "boolean"},
 				"repoCredentials":      map[string]any{"type": "object"},
@@ -987,8 +987,8 @@ func (s *Server) baseTools() []toolDef {
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				var p struct {
 					ID                   string            `json:"id"`
-					Name                 string            `json:"name"`
-					Schedule             string            `json:"schedule"`
+					Name                 *string           `json:"name"`
+					Schedule             *string           `json:"schedule"`
 					Enabled              *bool             `json:"enabled"`
 					Spec                 json.RawMessage   `json:"spec"`
 					Secret               string            `json:"secret"`
@@ -1009,13 +1009,9 @@ func (s *Server) baseTools() []toolDef {
 				if err != nil {
 					return nil, err
 				}
-				enabled := cur.Enabled
-				if p.Enabled != nil {
-					enabled = *p.Enabled
-				}
 				caller, _ := principalFrom(ctx)
 				j, err := s.Jobs.UpdateJob(ctx, p.ID, jobs.JobChange{
-					Name: p.Name, Schedule: p.Schedule, Enabled: enabled, Spec: p.Spec,
+					Name: p.Name, Schedule: p.Schedule, Enabled: p.Enabled, Spec: p.Spec,
 					Secret: p.Secret, ClearSecret: p.ClearSecret,
 					RepoCredentials: p.RepoCredentials, ClearRepoCredentials: p.ClearRepoCredentials,
 					Admin: caller.Can("admin"), Actor: caller.Actor,

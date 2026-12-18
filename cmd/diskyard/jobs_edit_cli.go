@@ -38,21 +38,15 @@ func addJobEditCommands(cmd *cobra.Command, op cliOpener) {
 	cmd.AddCommand(setEnabled("pause", "Stop a job from running on its schedule (it can still be triggered)", false))
 	cmd.AddCommand(setEnabled("resume", "Run a paused job on its schedule again", true))
 
-	// change applies edit to the job's name or schedule, keeping the rest.
-	change := func(cmd *cobra.Command, id string, edit func(*jobs.JobChange)) error {
+	// change applies ch, which names only the job's name or schedule; the
+	// engine keeps every setting ch leaves out.
+	change := func(cmd *cobra.Command, id string, ch jobs.JobChange) error {
 		st, err := op.openStore()
 		if err != nil {
 			return err
 		}
 		defer st.Close()
-		ctx := cmd.Context()
-		j, err := st.GetJob(ctx, id)
-		if err != nil {
-			return err
-		}
-		ch := jobs.JobChange{Name: j.Name, Schedule: j.Schedule, Enabled: j.Enabled, Spec: j.Spec}
-		edit(&ch)
-		out, err := jobs.NewEngine(st, nil, nil).UpdateJob(ctx, id, ch)
+		out, err := jobs.NewEngine(st, nil, nil).UpdateJob(cmd.Context(), id, ch)
 		if err != nil {
 			return err
 		}
@@ -73,7 +67,7 @@ func addJobEditCommands(cmd *cobra.Command, op cliOpener) {
 					fmt.Fprintln(cmd.ErrOrStderr(), "next run:", t.Format(time.RFC1123))
 				}
 			}
-			return change(cmd, args[0], func(ch *jobs.JobChange) { ch.Schedule = args[1] })
+			return change(cmd, args[0], jobs.JobChange{Schedule: &args[1]})
 		},
 	})
 
@@ -82,7 +76,7 @@ func addJobEditCommands(cmd *cobra.Command, op cliOpener) {
 		Short: "Rename a job (its id, history and snapshots stay)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return change(cmd, args[0], func(ch *jobs.JobChange) { ch.Name = args[1] })
+			return change(cmd, args[0], jobs.JobChange{Name: &args[1]})
 		},
 	})
 

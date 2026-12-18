@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"diskyard/internal/domain"
@@ -52,5 +53,72 @@ func TestFailedReloadPreservesRunningSchedule(t *testing.T) {
 	}
 	if got := len(e.cron.Entries()); got != 0 {
 		t.Fatalf("disabled job still scheduled: %d", got)
+	}
+}
+
+// An edit that leaves the schedule out keeps it, and the scheduler keeps
+// running the job; "" clears it and the scheduler drops the job; a new
+// schedule is checked before it is saved.
+func TestUpdateJobKeepsScheduleUnlessGiven(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	job := domain.Job{ID: "night", Name: "night", Kind: "backup.restic", Spec: []byte(`{"paths":["/srv/media"],"repo":"local","keepDaily":7}`), Enabled: true, Schedule: "0 2 * * *"}
+	if err := st.UpsertJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(st, driver.NewMock(), nil)
+	if err := e.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop()
+	entries := func() int { return len(e.cron.Entries()) }
+	if entries() != 1 {
+		t.Fatalf("scheduled = %d, want 1", entries())
+	}
+
+	// Only the name and spec: schedule and pause state stay.
+	j, err := e.UpdateJob(ctx, job.ID, JobChange{Name: new("nightly"), Spec: []byte(`{"paths":["/srv/media"],"repo":"local","keepDaily":9}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Schedule != "0 2 * * *" || !j.Enabled || j.Name != "nightly" || entries() != 1 {
+		t.Fatalf("partial edit: %+v, %d scheduled", j, entries())
+	}
+	// Nothing at all: everything stays.
+	if j, err = e.UpdateJob(ctx, job.ID, JobChange{}); err != nil || j.Name != "nightly" || j.Schedule != "0 2 * * *" || !j.Enabled || !strings.Contains(string(j.Spec), `"keepDaily":9`) {
+		t.Fatalf("empty edit: %+v err=%v", j, err)
+	}
+	// A spec of null is the same as none.
+	if j, err = e.UpdateJob(ctx, job.ID, JobChange{Spec: []byte("null")}); err != nil || !strings.Contains(string(j.Spec), `"keepDaily":9`) {
+		t.Fatalf("null spec: %+v err=%v", j, err)
+	}
+	// A blank name is refused, not kept or saved.
+	if _, err := e.UpdateJob(ctx, job.ID, JobChange{Name: new("  ")}); !IsInvalid(err) {
+		t.Fatalf("blank name: err=%v, want invalid", err)
+	}
+	// A new schedule is checked, then saved and scheduled.
+	if _, err := e.UpdateJob(ctx, job.ID, JobChange{Schedule: new("61 * * * *")}); !IsInvalid(err) {
+		t.Fatalf("bad schedule: err=%v, want invalid", err)
+	}
+	if j, err = e.UpdateJob(ctx, job.ID, JobChange{Schedule: new(" @daily ")}); err != nil || j.Schedule != "@daily" || entries() != 1 {
+		t.Fatalf("new schedule: %+v err=%v, %d scheduled", j, err, entries())
+	}
+	// Pausing alone keeps the schedule; the scheduler drops the job until it resumes.
+	if j, err = e.UpdateJob(ctx, job.ID, JobChange{Enabled: new(false)}); err != nil || j.Enabled || j.Schedule != "@daily" || entries() != 0 {
+		t.Fatalf("pause: %+v err=%v, %d scheduled", j, err, entries())
+	}
+	if j, err = e.UpdateJob(ctx, job.ID, JobChange{Name: new("nightly")}); err != nil || j.Enabled || entries() != 0 {
+		t.Fatalf("rename kept pause: %+v err=%v, %d scheduled", j, err, entries())
+	}
+	if j, err = e.UpdateJob(ctx, job.ID, JobChange{Enabled: new(true)}); err != nil || !j.Enabled || entries() != 1 {
+		t.Fatalf("resume: %+v err=%v, %d scheduled", j, err, entries())
+	}
+	// "" clears it: the job runs only by hand.
+	if j, err = e.UpdateJob(ctx, job.ID, JobChange{Schedule: new("")}); err != nil || j.Schedule != "" || !j.Enabled || entries() != 0 {
+		t.Fatalf("cleared schedule: %+v err=%v, %d scheduled", j, err, entries())
 	}
 }

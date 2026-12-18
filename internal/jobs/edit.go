@@ -27,11 +27,17 @@ func invalidf(format string, args ...any) error {
 // JobChange is an edit of an existing job. The job keeps its ID, so a
 // snapshot job keeps owning (and pruning) the snapshots it took and a
 // backup job keeps its restic tag.
+//
+// A field left nil or empty keeps what the job has, so a partial edit never
+// resets a setting it does not name: nil Name, Schedule or Enabled keep the
+// job's own, and an empty Spec keeps its spec. A Spec that is given replaces
+// the stored one as a whole. To clear the schedule (a job run only by hand),
+// point Schedule at "".
 type JobChange struct {
-	Name     string
+	Name     *string
 	Kind     string // optional; must match the job's kind
-	Schedule string
-	Enabled  bool
+	Schedule *string
+	Enabled  *bool
 	Spec     json.RawMessage
 	// Secret replaces the job's password or key; empty keeps the stored one.
 	Secret      string
@@ -143,13 +149,19 @@ func (e *Engine) UpdateJob(ctx context.Context, id string, ch JobChange) (domain
 		return domain.Job{}, invalidf("a job's kind cannot change (%s to %s); create a new job instead", cur.Kind, ch.Kind)
 	}
 	next := cur
-	next.Name = strings.TrimSpace(ch.Name)
-	next.Schedule = strings.TrimSpace(ch.Schedule)
-	next.Enabled = ch.Enabled
-	if next.Name == "" {
-		return domain.Job{}, invalidf("job name required")
+	if ch.Name != nil {
+		next.Name = strings.TrimSpace(*ch.Name)
+		if next.Name == "" {
+			return domain.Job{}, invalidf("job name required")
+		}
 	}
-	if len(bytes.TrimSpace(ch.Spec)) > 0 {
+	if ch.Schedule != nil {
+		next.Schedule = strings.TrimSpace(*ch.Schedule)
+	}
+	if ch.Enabled != nil {
+		next.Enabled = *ch.Enabled
+	}
+	if spec := bytes.TrimSpace(ch.Spec); len(spec) > 0 && !bytes.Equal(spec, []byte("null")) {
 		next.Spec = ch.Spec
 	}
 	next.Spec, err = keepSecretName(cur.Spec, next.Spec, ch.ClearSecret)

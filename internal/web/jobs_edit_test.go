@@ -1,13 +1,17 @@
 package web_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"diskyard/internal/domain"
+	"diskyard/internal/jobs"
 )
 
 // A job edited, paused and resumed over the API keeps its id, password,
@@ -204,5 +208,86 @@ func TestCloudRemoteDeleteRefusedWhileInUse(t *testing.T) {
 	}
 	if rec := doJSON(h, "DELETE", "/api/v1/cloud/remotes/minio", nil, c, ""); rec.Code >= 300 {
 		t.Fatalf("delete unused remote: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// An edit that leaves a setting out keeps it: a client that sends only the
+// name and spec must not stop a nightly backup from running. "" clears the
+// schedule; a new one is checked.
+func TestJobEditKeepsWhatItLeavesOut(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	h := srv.Handler()
+	c := setupAdmin(t, srv)
+	const repo = "s3:http://minio:9000/bucket"
+	spec := func(keep int) map[string]any {
+		return map[string]any{"repo": repo, "paths": []string{"/srv/media"}, "keepDaily": keep,
+			"report": map[string]any{"type": "gatus", "url": "https://status.example/api/v1/endpoints/x/external"}}
+	}
+	rec := doJSON(h, "POST", "/api/v1/jobs", map[string]any{
+		"name": "Offsite", "kind": "backup.restic", "schedule": "0 2 * * *", "enabled": false,
+		"spec": spec(7), "secret": "repo-password", "reportToken": "tok",
+		"repoCredentials": map[string]string{"AWS_ACCESS_KEY_ID": "minio-id", "AWS_SECRET_ACCESS_KEY": "minio-secret"},
+	}, c, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	var job domain.Job
+	_ = json.Unmarshal(rec.Body.Bytes(), &job)
+	put := func(body map[string]any) (domain.Job, *httptest.ResponseRecorder) {
+		t.Helper()
+		rec := doJSON(h, "PUT", "/api/v1/jobs/"+job.ID, body, c, "")
+		var j domain.Job
+		_ = json.Unmarshal(rec.Body.Bytes(), &j)
+		return j, rec
+	}
+	kept := func(what string, j domain.Job, name, schedule string, keep int) {
+		t.Helper()
+		if j.ID != job.ID || j.Name != name || j.Schedule != schedule || j.Enabled {
+			t.Fatalf("%s: %+v", what, j)
+		}
+		for _, want := range []string{`"secretName"`, `"engine":"rustic"`, `"hasToken":true`, fmt.Sprintf(`"keepDaily":%d`, keep)} {
+			if !strings.Contains(string(j.Spec), want) {
+				t.Fatalf("%s lost %s: %s", what, want, j.Spec)
+			}
+		}
+		if pw, err := srv.Store.GetSecret(context.Background(), jobs.JobSecretName(job.ID)); err != nil || string(pw) != "repo-password" {
+			t.Fatalf("%s: password %q err=%v", what, pw, err)
+		}
+		if env, _ := jobs.LoadRepoEnv(context.Background(), srv.Store, "restic", repo); env["AWS_SECRET_ACCESS_KEY"] != "minio-secret" {
+			t.Fatalf("%s: storage credentials %v", what, env)
+		}
+	}
+
+	j, rec := put(map[string]any{"name": "Offsite B", "spec": spec(9)})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("name and spec only: %d %s", rec.Code, rec.Body.String())
+	}
+	kept("name and spec only", j, "Offsite B", "0 2 * * *", 9)
+
+	j, rec = put(map[string]any{"spec": spec(10)})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("spec only: %d %s", rec.Code, rec.Body.String())
+	}
+	kept("spec only", j, "Offsite B", "0 2 * * *", 10)
+
+	j, rec = put(map[string]any{"schedule": "@weekly"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("schedule only: %d %s", rec.Code, rec.Body.String())
+	}
+	kept("schedule only", j, "Offsite B", "@weekly", 10)
+
+	if _, rec = put(map[string]any{"schedule": "61 * * * *"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad schedule: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, rec = put(map[string]any{"name": " "}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank name: %d %s", rec.Code, rec.Body.String())
+	}
+	j, rec = put(map[string]any{"name": "Offsite C", "schedule": ""})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear schedule: %d %s", rec.Code, rec.Body.String())
+	}
+	kept("cleared schedule", j, "Offsite C", "", 10)
+	if stored, err := srv.Store.GetJob(context.Background(), job.ID); err != nil || stored.Schedule != "" {
+		t.Fatalf("stored after clearing: %+v err=%v", stored, err)
 	}
 }

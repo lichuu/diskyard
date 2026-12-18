@@ -15,14 +15,16 @@ import (
 	"diskyard/internal/store"
 )
 
-// jobUpdateBody is an edit of a job. Leaving secret empty keeps the stored
-// one; repoCredentials left empty keep theirs.
+// jobUpdateBody is an edit of a job. A field left out keeps what the job
+// has: its name, schedule, pause state, spec, secret, repository
+// credentials and report token. A spec that is given replaces the whole
+// stored spec.
 type jobUpdateBody struct {
-	Name                 string            `json:"name"`
+	Name                 *string           `json:"name,omitempty" doc:"Omit to keep the job's name"`
 	Kind                 string            `json:"kind,omitempty" doc:"Optional; must equal the job's kind"`
-	Schedule             string            `json:"schedule,omitempty"`
+	Schedule             *string           `json:"schedule,omitempty" doc:"5-field cron expression or a shortcut such as @daily; \"\" clears it so the job runs only by hand. Omit to keep the job's schedule"`
 	Enabled              *bool             `json:"enabled,omitempty" doc:"Omit to keep the job's current state"`
-	Spec                 json.RawMessage   `json:"spec"`
+	Spec                 json.RawMessage   `json:"spec,omitempty" doc:"The job's whole spec: it replaces the stored one, so a field left out of it is removed or reset to its default (the stored secretName, backup program and report token are kept). Omit to keep the spec"`
 	Secret               string            `json:"secret,omitempty" doc:"New password or key; empty keeps the stored one"`
 	ClearSecret          bool              `json:"clearSecret,omitempty"`
 	RepoCredentials      map[string]string `json:"repoCredentials,omitempty" doc:"Storage credentials of the job's repository by variable name; an empty value keeps the stored one"`
@@ -82,7 +84,7 @@ func (s *Server) registerJobEditOps(api huma.API) {
 		Method:      http.MethodPut,
 		Path:        "/api/v1/jobs/{id}",
 		Summary:     "Edit a job: every setting, the schedule, and separately its secret. The job keeps its ID.",
-		Description: "A change to what a run does (spec, secret, credentials) is refused with 409 while the job runs; name, schedule and enabled can change at any time.",
+		Description: "Send only what changes: a field left out keeps the job's current value, so leaving out schedule keeps it and \"schedule\": \"\" clears it. A spec that is sent replaces the stored spec as a whole. A change to what a run does (spec, secret, credentials) is refused with 409 while the job runs; name, schedule and enabled can change at any time.",
 		Tags:        []string{"Jobs"},
 	}, func(ctx context.Context, in *struct {
 		ID   string `path:"id"`
@@ -100,12 +102,8 @@ func (s *Server) registerJobEditOps(api huma.API) {
 		if err := jobs.CheckKindScope(cur.Kind, p.Can); err != nil {
 			return nil, jobErr(err)
 		}
-		enabled := cur.Enabled
-		if b.Enabled != nil {
-			enabled = *b.Enabled
-		}
 		j, err := s.Jobs.UpdateJob(ctx, in.ID, jobs.JobChange{
-			Name: b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: enabled, Spec: b.Spec,
+			Name: b.Name, Kind: b.Kind, Schedule: b.Schedule, Enabled: b.Enabled, Spec: b.Spec,
 			Secret: b.Secret, ClearSecret: b.ClearSecret,
 			RepoCredentials: b.RepoCredentials, ClearRepoCredentials: b.ClearRepoCredentials,
 			ReportToken: b.ReportToken,

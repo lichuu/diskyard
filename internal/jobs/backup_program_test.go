@@ -113,7 +113,7 @@ func TestStoredJobWithoutAProgramStaysWithRestic(t *testing.T) {
 	e, st, h := programEngine(t, "restic", "rustic")
 	const old = `{"keepDaily":7,"paths":["/srv/a"],"repo":"/srv/r"}`
 	saveBackup(t, st, "j", old)
-	j, err := e.UpdateJob(ctx, "j", JobChange{Name: "renamed", Spec: json.RawMessage(old)})
+	j, err := e.UpdateJob(ctx, "j", JobChange{Name: new("renamed"), Spec: json.RawMessage(old)})
 	if err != nil || string(j.Spec) != old {
 		t.Fatalf("%s, %v", j.Spec, err)
 	}
@@ -155,11 +155,11 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	edit := func(old, new string) {
+	edit := func(from, to string) {
 		t.Helper()
 		j, _ := st.GetJob(ctx, "j")
-		spec := strings.Replace(string(j.Spec), old, new, 1)
-		if _, err := e.UpdateJob(ctx, "j", JobChange{Name: "j", Spec: json.RawMessage(spec)}); err != nil {
+		spec := strings.Replace(string(j.Spec), from, to, 1)
+		if _, err := e.UpdateJob(ctx, "j", JobChange{Name: new("j"), Spec: json.RawMessage(spec)}); err != nil {
 			t.Fatal(err)
 		}
 	}
