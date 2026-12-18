@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -37,16 +38,13 @@ func (e *Engine) DefaultBackupEngine(ctx context.Context, repo string, paths, ex
 // one in a declarative file or an imported configuration, keeps what it
 // says.
 func (e *Engine) ChooseBackupEngine(ctx context.Context, kind string, spec json.RawMessage) (json.RawMessage, error) {
-	if kind != "backup.restic" && kind != "backup.verify" || specField(spec, "engine") != "" {
+	if _, named := namedEngine(spec); kind != "backup.restic" && kind != "backup.verify" || named {
 		return spec, nil
 	}
 	var s resticBackupSpec
 	var m map[string]any
 	if json.Unmarshal(spec, &s) != nil || json.Unmarshal(spec, &m) != nil || m == nil {
 		return spec, nil // validation says what is wrong with it
-	}
-	if v, ok := m["engine"]; ok && v != "" {
-		return spec, nil
 	}
 	engine := ""
 	if kind == "backup.restic" {
@@ -82,7 +80,7 @@ func RepoBackupEngine(ctx context.Context, st *store.Store, repo string) string 
 	want := driver.RepositoryKey(repo)
 	for _, j := range list {
 		if _, r := JobRepo(j.Kind, j.Spec); j.Kind == "backup.restic" && r != "" && driver.RepositoryKey(r) == want {
-			return domain.BackupEngineName(specField(j.Spec, "engine"))
+			return jobEngine(j.Spec)
 		}
 	}
 	return ""
@@ -111,8 +109,7 @@ func forgetRusticPruneOK(ctx context.Context, st *store.Store, jobID string) err
 // the program or the repository means the repository must be checked again
 // before Rustic prunes it.
 func BackupTargetChanged(ctx context.Context, st *store.Store, j domain.Job, next json.RawMessage) error {
-	if j.Kind != "backup.restic" || specField(j.Spec, "repo") == specField(next, "repo") &&
-		domain.BackupEngineName(specField(j.Spec, "engine")) == domain.BackupEngineName(specField(next, "engine")) {
+	if j.Kind != "backup.restic" || specField(j.Spec, "repo") == specField(next, "repo") && jobEngine(j.Spec) == jobEngine(next) {
 		return nil
 	}
 	return forgetRusticPruneOK(ctx, st, j.ID)
@@ -122,7 +119,7 @@ func BackupTargetChanged(ctx context.Context, st *store.Store, j domain.Job, nex
 // not name one, as keepSecretName does: an edit of something else, by a
 // client that does not know the field, must not switch it.
 func keepBackupEngine(kind string, cur, next json.RawMessage) (json.RawMessage, error) {
-	old := specField(cur, "engine")
+	old, _ := namedEngine(cur)
 	if kind != "backup.restic" || old == "" {
 		return next, nil
 	}
@@ -130,9 +127,34 @@ func keepBackupEngine(kind string, cur, next json.RawMessage) (json.RawMessage, 
 	if err := json.Unmarshal(next, &m); err != nil || m == nil {
 		return nil, invalidf("spec must be a JSON object")
 	}
-	if v, has := m["engine"]; has && v != "" {
+	if _, named := namedEngine(next); named {
 		return next, nil
 	}
 	m["engine"] = old
 	return json.Marshal(m)
+}
+
+// namedEngine is the program a backup or verify job's spec names. A spec
+// that leaves "engine" out, or gives null or "", names none. A value that
+// is not a string counts as named, so that validation refuses it.
+func namedEngine(spec json.RawMessage) (engine string, named bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(spec, &m) != nil {
+		return "", false
+	}
+	raw, ok := m["engine"]
+	if !ok || string(bytes.TrimSpace(raw)) == "null" {
+		return "", false
+	}
+	if json.Unmarshal(raw, &engine) != nil {
+		return string(raw), true
+	}
+	return engine, engine != ""
+}
+
+// jobEngine is the program that runs a job: the one its spec names, or
+// restic.
+func jobEngine(spec json.RawMessage) string {
+	engine, _ := namedEngine(spec)
+	return domain.BackupEngineName(engine)
 }

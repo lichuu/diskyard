@@ -25,6 +25,9 @@ of the version it builds as the release notes.
   the share and the exclude patterns, so an exclude pattern Rustic cannot
   apply gives restic instead of an error. The form shows the program the
   job will get, and says which one it got once it is saved.
+- A new backup job sent with `"engine": null` now gets its program chosen
+  as one that leaves `engine` out. It used to run restic without naming it.
+  An edit with `"engine": null` keeps the job's program.
 
 ## 2.1.0
 

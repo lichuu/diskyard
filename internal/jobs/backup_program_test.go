@@ -71,6 +71,8 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 		{"an exclude Rustic cannot apply", `{"repo":"/srv/r","paths":["/srv/a"],"exclude":["?.tmp"]}`, both, nil, "restic"},
 		{"named restic", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"restic"}`, both, nil, "restic"},
 		{"named rustic, not installed", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic"}`, nil, nil, "rustic"},
+		{"null", `{"repo":"/srv/r","paths":["/srv/a"],"engine":null}`, both, nil, "rustic"},
+		{"null, no rustic", `{"repo":"/srv/r","paths":["/srv/a"],"engine":null}`, []string{"restic"}, nil, "restic"},
 	} {
 		e, _, h := programEngine(t, c.engines...)
 		h.err = c.err
@@ -233,6 +235,12 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	edit(`"engine":"rustic",`, "")
 	if j, _ := st.GetJob(ctx, "j"); specField(j.Spec, "engine") != "rustic" {
 		t.Fatalf("switched by an unrelated edit: %s", j.Spec)
+	}
+	for _, none := range []string{`"engine":null,`, `"engine":"",`} {
+		edit(`"engine":"rustic",`, none)
+		if j, _ := st.GetJob(ctx, "j"); specField(j.Spec, "engine") != "rustic" {
+			t.Fatalf("switched by an edit with %s: %s", none, j.Spec)
+		}
 	}
 	if _, err := e.BackupSnapshots(ctx, "j", ""); err != nil || h.read != "rustic" {
 		t.Fatalf("read with %q, %v", h.read, err)
