@@ -88,9 +88,9 @@ func TestRusticVerifyChecksRestoresAndCompares(t *testing.T) {
 
 	const pw = "s3cr3t-pw"
 	var logBuf bytes.Buffer
-	sum, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/backups/repo", domain.RepoCredentials{Password: pw}, "rustic", "10%", true, 1, &logBuf)
+	sum, err := NewLinux().VerifyBackup(context.Background(), "/srv/backups/repo", domain.RepoCredentials{Password: pw}, "rustic", "10%", true, 1, &logBuf)
 	if err != nil {
-		t.Fatalf("VerifyResticBackup: %v\n%s", err, logBuf.String())
+		t.Fatalf("VerifyBackup: %v\n%s", err, logBuf.String())
 	}
 	digest := sha256.Sum256([]byte("hello world\n"))
 	want := "Verified repo integrity + test-restored /srv/a[1]*.txt (12 bytes, sha256:" + hex.EncodeToString(digest[:])[:12] + ")"
@@ -174,12 +174,12 @@ func TestRusticVerifyFindsADifferentRestore(t *testing.T) {
 	savedRand := verifyRandIntn
 	verifyRandIntn = func(int) int { return 0 }
 	t.Cleanup(func() { verifyRandIntn = savedRand })
-	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", true, 1, nil)
+	_, err := NewLinux().VerifyBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", true, 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "differs from the snapshot") {
 		t.Fatalf("want a difference, got %v", err)
 	}
 	fakeTools(t, map[string]string{"rustic": strings.Replace(fakeRustic, "dump) printf 'hello world\\n'", "dump) printf 'hello world\\nmore'", 1)})
-	_, err = NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", true, 1, nil)
+	_, err = NewLinux().VerifyBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", true, 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "differs from the snapshot") {
 		t.Fatalf("a longer original: %v", err)
 	}
@@ -289,7 +289,7 @@ func TestEngineNamed(t *testing.T) {
 
 func TestRusticNotInstalled(t *testing.T) {
 	fakeTools(t, nil)
-	_, err := NewLinux().VerifyResticBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", false, 0, nil)
+	_, err := NewLinux().VerifyBackup(context.Background(), "/srv/repo", domain.RepoCredentials{Password: "pw"}, "rustic", "", false, 0, nil)
 	if !errors.Is(err, errNotInstalled) {
 		t.Fatalf("got %v", err)
 	}

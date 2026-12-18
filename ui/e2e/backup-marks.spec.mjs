@@ -122,7 +122,9 @@ for (const width of [390, 1366]) {
     await noOverflow(page, width, 'new backup job');
     const post = page.waitForRequest((r) => r.url().endsWith('/api/v1/jobs') && r.method() === 'POST');
     await form.getByRole('button', { name: 'Create job' }).click();
-    expect((await post).postDataJSON().spec.engine).toBe('rustic');
+    // Not picked, so not sent: the server chooses when it saves the job.
+    expect((await post).postDataJSON().spec.engine).toBeUndefined();
+    await expect(page.getByText(`Job "Program ${width}" created. It uses Rustic.`)).toBeVisible();
 
     // Switched to restic in the edit form; nothing else changes.
     const card = page.locator('li[data-job]').filter({ hasText: `Program ${width}` });
@@ -140,6 +142,24 @@ for (const width of [390, 1366]) {
     const after = (await (await page.request.get('/api/v1/jobs')).json()).jobs.find((j) => j.id === id);
     expect(after.spec).toEqual({ ...before.spec, engine: 'restic' });
     await expect(card).not.toContainText('with Rustic');
+
+    // An exclude pattern Rustic cannot apply: the form shows restic, and
+    // the job is saved with it.
+    await page.getByRole('button', { name: 'New job' }).click();
+    await form.getByRole('button', { name: /^Back up a share \(restic, Rustic\)/ }).click();
+    await where.fill(`/mnt/program-repo-${width}`);
+    await expect(rustic).toBeChecked();
+    await form.locator('summary', { hasText: /^Keep / }).click();
+    await form.getByLabel('Exclude (one pattern per line)').fill('?.tmp');
+    await expect(restic).toBeChecked();
+    await form.getByLabel('Name', { exact: true }).fill(`Excluded ${width}`);
+    await form.getByRole('button', { name: 'Create job' }).click();
+    await expect(page.getByText(`Job "Excluded ${width}" created. It uses restic.`)).toBeVisible();
+    const excluded = page.locator('li[data-job]').filter({ hasText: `Excluded ${width}` });
+    const excludedId = await excluded.getAttribute('data-job');
+    const saved = (await (await page.request.get('/api/v1/jobs')).json()).jobs.find((j) => j.id === excludedId);
+    expect(saved.spec.engine).toBe('restic');
+    await page.request.delete(`/api/v1/jobs/${excludedId}`);
 
     // A verify job has the same choice.
     await page.getByRole('button', { name: 'New job' }).click();

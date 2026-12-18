@@ -78,7 +78,7 @@ func TestRealLVMSnapshots(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("restic init: %v %s", err, out)
 		}
-		if _, err := h.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "job1", Repo: repo, Creds: creds, Paths: dirs}, &log); err != nil {
+		if _, err := h.RunBackup(ctx, domain.BackupRequest{JobID: "job1", Repo: repo, Creds: creds, Paths: dirs}, &log); err != nil {
 			t.Fatalf("restic backup of the snapshot: %v\n%s", err, log.String())
 		}
 		cmd = exec.Command("restic", "--repo", repo, "ls", "latest")

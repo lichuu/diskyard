@@ -89,8 +89,8 @@ func TestPruneDue(t *testing.T) {
 	st := reportStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
-	weekly := resticBackupSpec{PruneEvery: "week"}
-	if !weekly.pruneDue(ctx, st, "j", now) || !(resticBackupSpec{}).pruneDue(ctx, st, "j", now) {
+	weekly := backupSpec{PruneEvery: "week"}
+	if !weekly.pruneDue(ctx, st, "j", now) || !(backupSpec{}).pruneDue(ctx, st, "j", now) {
 		t.Fatal("the first run prunes, and so does every run without pruneEvery")
 	}
 	for age, want := range map[time.Duration]bool{24 * time.Hour: false, 6 * 24 * time.Hour: false, 7*24*time.Hour - time.Minute: true, 9 * 24 * time.Hour: true} {
@@ -105,18 +105,18 @@ func TestPruneDue(t *testing.T) {
 
 type recordingBackup struct {
 	*driver.MockHost
-	req domain.ResticBackupRequest
+	req domain.BackupRequest
 }
 
-func (h *recordingBackup) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, _ io.Writer) (domain.ResticBackupResult, error) {
+func (h *recordingBackup) RunBackup(ctx context.Context, req domain.BackupRequest, _ io.Writer) (domain.BackupResult, error) {
 	h.req = req
-	return domain.ResticBackupResult{Summary: "ok"}, nil
+	return domain.BackupResult{Summary: "ok", Engine: "restic", Pruned: !req.SkipPrune}, nil
 }
 
 func TestBackupSettingsAndRetentionReachTheHost(t *testing.T) {
 	st := reportStore(t)
 	host := &recordingBackup{MockHost: driver.NewMock()}
-	d := &resticBackupDriver{store: st, host: host}
+	d := &backupDriver{store: st, host: host}
 	spec := json.RawMessage(`{"repo":"/srv/repo","settings":true,"exclude":["/srv/a/thumbs","*.log"],"keepDaily":7,"keepMonthly":6,"pruneEvery":"week"}`)
 	if err := d.Validate(spec); err != nil {
 		t.Fatal(err)

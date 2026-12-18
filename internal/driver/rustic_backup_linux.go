@@ -40,17 +40,31 @@ var rusticPruneArgs = []string{
 	"--no-resize",
 }
 
-// RusticCanWrite reports why a backup job cannot use Rustic: its
-// repository's address or an exclude pattern. paths are the folders it
-// backs up, as far as they are known.
-func RusticCanWrite(repo string, paths, exclude []string) error {
+// CanWrite: Rustic cannot write some repositories, apply some exclude
+// patterns, or back up a folder reached through a symbolic link. A folder
+// that does not exist yet, or cannot be looked at here, is no reason.
+func (rusticEngine) CanWrite(repo string, paths, exclude []string) error {
 	if err := validateBackupRepo(repo); err != nil {
 		return err
 	}
 	if _, err := rusticAddress(repo, nil); err != nil {
 		return err
 	}
+	for _, p := range paths {
+		if domain.ValidateAbsPath(p) != nil {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p {
+			return rusticThroughLink(p, real)
+		}
+	}
 	return domain.ValidateRusticExcludes(exclude, paths)
+}
+
+// rusticThroughLink refuses a folder p that leads through a symbolic link
+// to real.
+func rusticThroughLink(p, real string) error {
+	return fmt.Errorf("%s leads through a symbolic link to %s, and Rustic would store it there; give the job that folder, or use restic", p, real)
 }
 
 // rusticLog passes Rustic's log on line by line and notes what its exit
@@ -156,7 +170,7 @@ func rusticSources(paths []string, logOut io.Writer) ([]string, error) {
 			return nil, fmt.Errorf("cannot back up %s: %w", p, err)
 		}
 		if real != p {
-			return nil, fmt.Errorf("%s leads through a symbolic link to %s, and Rustic would store it there; give the job that folder, or use restic", p, real)
+			return nil, rusticThroughLink(p, real)
 		}
 		inside := slices.ContainsFunc(paths, func(q string) bool { return q != p && underPath(p, q) })
 		if inside || slices.Contains(paths[:i], p) {
@@ -244,38 +258,55 @@ func (s rusticSaved) describe() string {
 // maxForgetIDs is how many snapshots one `rustic forget` names.
 const maxForgetIDs = 500
 
-func (r *rusticRepo) Forget(ctx context.Context, tag string, keep retention, prune bool, logOut io.Writer) error {
+// Forget, before the job's first prune with Rustic, has restic check the
+// repository (checkBeforePrune). Where restic is not installed it forgets
+// and leaves the prune out.
+func (r *rusticRepo) Forget(ctx context.Context, tag string, keep retention, prune, checked bool, logOut io.Writer) (forgotten, error) {
+	done := forgotten{Checked: checked}
 	if !keep.any() {
-		return errors.New("forget needs a number of snapshots to keep")
+		return done, nil
+	}
+	if prune && !checked {
+		err := r.checkBeforePrune(ctx, logOut)
+		switch {
+		case errors.Is(err, errNotInstalled):
+			prune = false
+			done.Note = "Nothing was pruned: restic is not installed, and it must check the repository before this job's first prune with Rustic"
+			_, _ = fmt.Fprintln(logOut, "Not pruning: restic is not installed, and it must check the repository before this job's first prune with Rustic")
+		case err != nil:
+			return done, nothingForgotten{err}
+		default:
+			done.Checked = true
+		}
 	}
 	if err := r.ReadyToWrite(ctx, logOut); err != nil {
-		return err
+		return done, err
 	}
 	out, err := r.run(ctx, "snapshots", "snapshots", "--json")
 	if err != nil {
-		return err
+		return done, err
 	}
 	all, err := decodeRusticSnapshots(out)
 	if err != nil {
-		return err
+		return done, err
 	}
 	kept, remove, err := snapshotsToForget(all, tag, keep)
 	if err != nil {
-		return err
+		return done, err
 	}
 	_, _ = fmt.Fprintf(logOut, "Keeping %d snapshot(s) of this job, removing %d\n", kept, len(remove))
 	for ids := range slices.Chunk(remove, maxForgetIDs) {
 		// The tag again: Rustic then refuses an ID that does not carry it.
 		args := append([]string{"forget", "--filter-tags", tag, "--"}, ids...)
 		if _, _, err := r.write(ctx, "forget", logOut, args...); err != nil {
-			return err
+			return done, err
 		}
 	}
 	if !prune {
-		return nil
+		return done, nil
 	}
 	if err := r.ReadyToWrite(ctx, logOut); err != nil {
-		return err
+		return done, err
 	}
 	args := append([]string{"prune"}, rusticPruneArgs...)
 	_, log, err := r.write(ctx, "prune", logOut, args...)
@@ -286,7 +317,31 @@ func (r *rusticRepo) Forget(ctx context.Context, tag string, keep retention, pru
 		_, _ = fmt.Fprintln(logOut, "restic has already removed data Rustic had marked; pruning again")
 		_, _, err = r.write(ctx, "prune", logOut, args...)
 	}
-	return err
+	if err != nil {
+		return done, err
+	}
+	done.Pruned = true
+	return done, nil
+}
+
+// checkBeforePrune has restic check the repository. Pruning rewrites and
+// deletes data, so before Rustic does it for the first time, restic must
+// find the repository, with what Rustic has written to it, sound. The
+// error is errNotInstalled where there is no restic.
+func (r *rusticRepo) checkBeforePrune(ctx context.Context, logOut io.Writer) error {
+	restic, err := resticEngine{}.Open(r.repo, r.creds)
+	if err != nil {
+		return err
+	}
+	defer restic.Close()
+	if err := r.ReadyToWrite(ctx, logOut); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(logOut, "Checking the repository with restic before this job's first prune with Rustic")
+	if err := restic.Check(ctx, "", logOut); err != nil {
+		return fmt.Errorf("the check before this job's first prune with Rustic: %w", err)
+	}
+	return nil
 }
 
 // packAlreadyGone recognizes a prune that failed because a pack it wanted

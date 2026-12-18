@@ -28,12 +28,12 @@ type backupSpyHost struct {
 	engine  string
 }
 
-func (h *backupSpyHost) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
+func (h *backupSpyHost) VerifyBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
 	h.mu.Lock()
 	h.verify = append(h.verify, repo)
 	h.lastPW, h.lastMax, h.engine = creds.Password, maxMB, engine
 	h.mu.Unlock()
-	return h.MockHost.VerifyResticBackup(ctx, repo, creds, engine, subset, random, maxMB, logOut)
+	return h.MockHost.VerifyBackup(ctx, repo, creds, engine, subset, random, maxMB, logOut)
 }
 
 func (h *backupSpyHost) WatchExternalBackup(ctx context.Context, tool, repo string, creds domain.RepoCredentials, namespace string) (string, error) {
@@ -86,7 +86,7 @@ func TestVerifyAndWatchOverPeerCredSocket(t *testing.T) {
 	repo := filepath.Join(root, "backups", "restic")
 
 	var logBuf bytes.Buffer
-	sum, err := cli.VerifyResticBackup(ctx, repo, domain.RepoCredentials{Password: "pw-1"}, "", "5%", true, 25, &logBuf)
+	sum, err := cli.VerifyBackup(ctx, repo, domain.RepoCredentials{Password: "pw-1"}, "", "5%", true, 25, &logBuf)
 	if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored ") {
 		t.Fatalf("verify over socket: %q, %v", sum, err)
 	}
@@ -100,10 +100,10 @@ func TestVerifyAndWatchOverPeerCredSocket(t *testing.T) {
 	if spy.engine != "" {
 		t.Fatalf("host got engine %q", spy.engine)
 	}
-	if _, err := cli.VerifyResticBackup(ctx, repo, domain.RepoCredentials{Password: "pw-1"}, "rustic", "", false, 0, nil); err != nil || spy.engine != "rustic" {
+	if _, err := cli.VerifyBackup(ctx, repo, domain.RepoCredentials{Password: "pw-1"}, "rustic", "", false, 0, nil); err != nil || spy.engine != "rustic" {
 		t.Fatalf("verify with rustic: engine %q, %v", spy.engine, err)
 	}
-	if _, err := cli.VerifyResticBackup(ctx, repo, domain.RepoCredentials{Password: "pw-1"}, "borg", "", false, 0, nil); err == nil {
+	if _, err := cli.VerifyBackup(ctx, repo, domain.RepoCredentials{Password: "pw-1"}, "borg", "", false, 0, nil); err == nil {
 		t.Fatal("an unknown engine was accepted")
 	}
 
@@ -145,7 +145,7 @@ func TestVerifyAndWatchRejectLocalReposOutsideShareRoots(t *testing.T) {
 		"rclone:local:/etc",
 	}
 	for _, repo := range verifyDenied {
-		if _, err := cli.VerifyResticBackup(ctx, repo, domain.RepoCredentials{Password: "pw"}, "", "", true, 0, nil); err == nil {
+		if _, err := cli.VerifyBackup(ctx, repo, domain.RepoCredentials{Password: "pw"}, "", "", true, 0, nil); err == nil {
 			t.Fatalf("verify of %q must be rejected", repo)
 		}
 	}

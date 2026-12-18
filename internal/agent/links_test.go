@@ -52,8 +52,8 @@ func TestAgentFollowsLinksBeforeThePolicy(t *testing.T) {
 	mount := func(p string) mountReq {
 		return mountReq{Mount: domain.RemoteMount{ID: "m1", Name: "m", Protocol: "nfs", Source: "nas:/x", Mountpoint: p}}
 	}
-	restore := func(repo, target string) resticRestoreReq {
-		return resticRestoreReq{Req: domain.BackupRestoreRequest{Repo: repo, TargetDir: target}}
+	restore := func(repo, target string) backupRestoreReq {
+		return backupRestoreReq{Req: domain.BackupRestoreRequest{Repo: repo, TargetDir: target}}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -72,12 +72,12 @@ func TestAgentFollowsLinksBeforeThePolicy(t *testing.T) {
 		{"mount on a folder", s.handleMountRemote, mount(srv + "/new"), false},
 		{"unmount a link", s.handleUnmountRemote, pathOnlyReq{Path: out}, true},
 		{"ask about a link", s.handleIsMounted, pathOnlyReq{Path: out}, true},
-		{"back up a link", s.handleRunResticBackup, domain.ResticBackupRequest{Repo: repo, Paths: []string{out}}, true},
-		{"back up to a repository outside", s.handleRunResticBackup, domain.ResticBackupRequest{Repo: etc, Paths: []string{docs}}, true},
-		{"back up to a linked repository", s.handleRunResticBackup, domain.ResticBackupRequest{Repo: out, Paths: []string{docs}}, true},
-		{"back up a share", s.handleRunResticBackup, domain.ResticBackupRequest{JobID: "j", Repo: repo, Paths: []string{docs}}, false},
-		{"back up elsewhere", s.handleRunResticBackup, domain.ResticBackupRequest{JobID: "j", Repo: "s3:https://host/b", Paths: []string{docs}}, false},
-		{"list a repository outside", s.handleListBackupSnapshots, resticRepoReq{Repo: etc}, true},
+		{"back up a link", s.handleRunBackup, domain.BackupRequest{Repo: repo, Paths: []string{out}}, true},
+		{"back up to a repository outside", s.handleRunBackup, domain.BackupRequest{Repo: etc, Paths: []string{docs}}, true},
+		{"back up to a linked repository", s.handleRunBackup, domain.BackupRequest{Repo: out, Paths: []string{docs}}, true},
+		{"back up a share", s.handleRunBackup, domain.BackupRequest{JobID: "j", Repo: repo, Paths: []string{docs}}, false},
+		{"back up elsewhere", s.handleRunBackup, domain.BackupRequest{JobID: "j", Repo: "s3:https://host/b", Paths: []string{docs}}, false},
+		{"list a repository outside", s.handleListBackupSnapshots, backupRepoReq{Repo: etc}, true},
 		{"files of a repository outside", s.handleListBackupFiles, backupFilesReq{Repo: etc, SnapshotID: "latest"}, true},
 		{"restore from a repository outside", s.handleRestoreBackup, restore(etc, docs), true},
 		{"restore into a link", s.handleRestoreBackup, restore(repo, out), true},

@@ -93,11 +93,11 @@ func (e *realEngine) restic(t *testing.T, args ...string) string {
 	return string(out)
 }
 
-func (e *realEngine) backup(t *testing.T, ctx context.Context, req domain.ResticBackupRequest) (string, string, error) {
+func (e *realEngine) backup(t *testing.T, ctx context.Context, req domain.BackupRequest) (string, string, error) {
 	t.Helper()
 	req.Repo, req.Creds = e.repo, e.creds
 	var log bytes.Buffer
-	res, err := e.c.RunResticBackup(ctx, req, &log)
+	res, err := e.c.RunBackup(ctx, req, &log)
 	sum := res.Summary
 	msg := ""
 	if err != nil {
@@ -182,7 +182,7 @@ func TestRealBackupEngine(t *testing.T) {
 	// Diskyard backs up into a repository that exists.
 	e.restic(t, "init")
 
-	job := domain.ResticBackupRequest{JobID: "job1", Paths: []string{data}, Exclude: []string{"*.tmp"}}
+	job := domain.BackupRequest{JobID: "job1", Paths: []string{data}, Exclude: []string{"*.tmp"}}
 	const tag = "diskyard-job:job1"
 
 	t.Run("backup", func(t *testing.T) {
@@ -279,7 +279,7 @@ func TestRealBackupEngine(t *testing.T) {
 
 	t.Run("verify", func(t *testing.T) {
 		var log bytes.Buffer
-		sum, err := e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", "100%", true, 1, &log)
+		sum, err := e.c.VerifyBackup(ctx, e.repo, e.creds, "", "100%", true, 1, &log)
 		e.clean(t, "verify", sum, log.String())
 		if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored "+data+"/") {
 			t.Fatalf("%q %v\n%s", sum, err, log.String())
@@ -318,7 +318,7 @@ func TestRealBackupEngine(t *testing.T) {
 			t.Fatalf("backup: %v\n%s", err, log)
 		}
 		var log bytes.Buffer
-		_, err = e.c.VerifyResticBackup(ctx, e.repo, e.creds, "", "", true, 1, &log)
+		_, err = e.c.VerifyBackup(ctx, e.repo, e.creds, "", "", true, 1, &log)
 		if err == nil || !strings.Contains(err.Error(), "wrong password") {
 			t.Fatalf("verify: %v", err)
 		}

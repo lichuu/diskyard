@@ -76,7 +76,7 @@ A backup job can back up thin LVM volumes through a read-only snapshot, taken ju
 
 [Rustic](https://rustic.cli.rs) writes and reads the same repositories as restic. **Program** on a backup job chooses which of the two makes its backups, forgets old ones and prunes (`"engine": "restic"` or `"rustic"` in the API).
 
-- **A new backup job uses Rustic** when the `rustic` program is installed and it can write the job's repository with the job's exclude patterns. Otherwise it uses restic. The choice is made when the job is created and saved in it.
+- **A new backup job uses Rustic** when the `rustic` program is installed and it can write the job's repository with the job's exclude patterns, and none of the job's folders is a symbolic link or below one. Otherwise it uses restic. The choice is made when the job is created and saved in it.
 - **A job made before 2.1.0 stays on restic** until you change it.
 - **A new check, and browsing and restoring,** use the program of the backup job that writes the repository.
 - If a job's program is not installed, the job fails. Diskyard does not use the other one instead.
@@ -95,7 +95,7 @@ Diskyard is tested with Rustic 0.12.0. Keep restic installed too: Diskyard needs
 
 **Repositories.** Rustic works with local, rclone, S3 and B2 repositories, with the same addresses and credentials as restic. SFTP, REST and the others need restic: Rustic's SFTP cannot be held to the host keys Diskyard trusts. For a `b2:` address Diskyard looks up the bucket's ID with the repository's key. It has been tested with a real Backblaze bucket, with Object Lock on, through both its S3 address and its `b2:` address.
 
-**The first prune.** The first time a job would prune with Rustic, Diskyard makes the backup and then runs `restic check` on the repository. Only if that passes does it forget and prune. If the check fails, the backup is kept, no snapshot is removed and the run fails. If restic is not installed, the backup is made and old snapshots are forgotten, but nothing is pruned, and the run says so. The check is asked for again after the job has used restic in between, and after its repository changes.
+**The first prune.** The first time a job would prune with Rustic, Diskyard makes the backup and then runs `restic check` on the repository. Only if that passes does it forget and prune. If the check fails, the backup is kept, no snapshot is removed and the run fails. If restic is not installed, the backup is made and old snapshots are forgotten, but nothing is pruned, and the run says so. The check is asked for again after the job has run with restic, after a run of the job that failed, and when the job writes to another repository than the one checked. Changing a job's program or repository and back, with no run between, does not ask for it.
 
 **Pruning.** Rustic prunes in two steps. It first marks data that no snapshot needs, and deletes it in a prune at least six days later. It leaves up to 5 % unused data and rewrites at most 10 % of the repository per run, so the repository shrinks over several runs. Until marked data is deleted, `restic check` reports "additional files were found in the repo". That is not damage.
 
@@ -111,9 +111,9 @@ If another machine or your own scripts prune the repository, use restic for ever
 
 **Differences from restic:**
 
-- The owner, mode, times and ACL of the backed-up folder itself are not stored, only those of what is in it. When Diskyard restores the whole folder, it gives it the owner, permissions and ACL of the folder that is there now, or lets only `root` open it when there is none. Restored without Diskyard, it belongs to `root` with mode `0755`: set its permissions before you let people in.
+- The owner, mode, times and ACL of the backed-up folder itself are not stored, only those of what is in it. When Diskyard restores the whole folder, it gives it the owner, permissions and ACL of the folder that is there now, or lets only `root` open it when there is none. Where the destination cannot hold ACLs, such as a mergerfs pool mounted with `xattr=nosys`, the folder gets the owner and permissions without the ACL. If those alone would let in more people than the ACL did, only `root` can open it. Restored without Diskyard, it belongs to `root` with mode `0755`: set its permissions before you let people in.
 - An empty source folder does not appear in the snapshot.
-- A source folder that is missing or a symbolic link, or is below one, fails the run.
+- A source folder that is missing or a symbolic link, or is below one, fails the run. Diskyard refuses to save a Rustic job whose folder is a symbolic link or below one.
 - A file that could not be read fails the run. The snapshot is kept without that file, and the log names it.
 - A folder that holds a file name that is not UTF-8 is backed up, but Rustic cannot list it. Browse and restore it, and run its checks, with restic.
 - The log counts symbolic links as changed on every run.

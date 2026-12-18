@@ -61,7 +61,12 @@ var resticAccess = toolAccess{
 	},
 }
 
-func (resticEngine) Program() string { return "restic" }
+func (resticEngine) Program() string     { return "restic" }
+func (resticEngine) SummaryName() string { return "" }
+
+// CanWrite: restic writes every repository Diskyard takes, with every
+// exclude pattern it takes.
+func (resticEngine) CanWrite(string, []string, []string) error { return nil }
 
 func (resticEngine) Open(repo string, creds domain.RepoCredentials) (engineRepo, error) {
 	bin := findTool("restic")
@@ -150,7 +155,12 @@ func (r *resticRepo) Backup(ctx context.Context, tag string, paths, exclude []st
 	return nil
 }
 
-func (r *resticRepo) Forget(ctx context.Context, tag string, keep retention, prune bool, logOut io.Writer) error {
+// Forget: restic needs no check before it prunes, and a run of it means a
+// later prune by Rustic must be checked again, so it never reports Checked.
+func (r *resticRepo) Forget(ctx context.Context, tag string, keep retention, prune, _ bool, logOut io.Writer) (forgotten, error) {
+	if !keep.any() {
+		return forgotten{}, nil
+	}
 	args := r.args("forget", "--tag", tag, "--group-by", "host,tags")
 	if prune {
 		args = append(args, "--prune")
@@ -166,9 +176,9 @@ func (r *resticRepo) Forget(ctx context.Context, tag string, keep retention, pru
 	}
 	if err := r.runLow(ctx, args, logOut); err != nil {
 		r.unlockAfterStop(ctx, logOut)
-		return fmt.Errorf("restic forget failed: %w", err)
+		return forgotten{}, fmt.Errorf("restic forget failed: %w", err)
 	}
-	return nil
+	return forgotten{Pruned: prune}, nil
 }
 
 func (r *resticRepo) Snapshots(ctx context.Context) ([]domain.BackupSnapshot, error) {

@@ -178,9 +178,9 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 			t.Fatalf("restic check after %s:\n%s", when, out)
 		}
 	}
-	backup := func(ctx context.Context, engine, job string, change func(*domain.ResticBackupRequest), logTo io.Writer) (domain.ResticBackupResult, string, error) {
+	backup := func(ctx context.Context, engine, job string, change func(*domain.BackupRequest), logTo io.Writer) (domain.BackupResult, string, error) {
 		t.Helper()
-		req := domain.ResticBackupRequest{JobID: job, Engine: engine, Repo: rr.repo, Creds: rr.creds, Paths: []string{data}}
+		req := domain.BackupRequest{JobID: job, Engine: engine, Repo: rr.repo, Creds: rr.creds, Paths: []string{data}}
 		if change != nil {
 			change(&req)
 		}
@@ -189,13 +189,13 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 		if logTo != nil {
 			w = io.MultiWriter(&log, logTo)
 		}
-		res, err := NewLinux().RunResticBackup(ctx, req, w)
+		res, err := NewLinux().RunBackup(ctx, req, w)
 		if strings.Contains(log.String()+res.Summary+fmt.Sprint(err), pw) {
 			t.Fatal("the password shows")
 		}
 		return res, log.String(), err
 	}
-	must := func(engine, job string, change func(*domain.ResticBackupRequest)) (domain.ResticBackupResult, string) {
+	must := func(engine, job string, change func(*domain.BackupRequest)) (domain.BackupResult, string) {
 		t.Helper()
 		res, log, err := backup(ctx, engine, job, change, nil)
 		if err != nil {
@@ -327,11 +327,12 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 	}
 
 	// Sources: one inside another, and one that cannot be read in full.
-	must("rustic", "nested", func(r *domain.ResticBackupRequest) { r.Paths = []string{filepath.Join(data, "odd"), data} })
+	must("rustic", "nested", func(r *domain.BackupRequest) { r.Paths = []string{filepath.Join(data, "odd"), data} })
 	resticRestores(newest(backupJobTag("nested")).ID, "of nested folders")
 
 	if rr.name == "local" {
 		t.Run("exclude patterns", func(t *testing.T) { sameExcludes(t, rr, restic) })
+		t.Run("git ignore rules", func(t *testing.T) { ignoresNoGitRules(t, rr) })
 	}
 
 	// Retention keeps what restic keeps.
@@ -379,8 +380,8 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 	// The first prune with Rustic: restic checks, only this job's snapshots
 	// go, and the others still restore.
 	others := count(tag2)
-	res, log = must("rustic", "j1", func(r *domain.ResticBackupRequest) { r.KeepDaily = 1 })
-	if !res.Pruned || !res.RusticPruneOK || !strings.Contains(log, "Checking the repository with restic") {
+	res, log = must("rustic", "j1", func(r *domain.BackupRequest) { r.KeepDaily = 1 })
+	if !res.Pruned || !res.PruneChecked || !strings.Contains(log, "Checking the repository with restic") {
 		t.Fatalf("%+v\n%s", res, log)
 	}
 	if n := count(tag1); n != 1 || count(tag2) != others || count(backupJobTag("ret")) < 10 {
@@ -396,7 +397,7 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 		must("rustic", "j1", nil)
 	}
 	mustOK(t, os.Remove(big))
-	passed := func(r *domain.ResticBackupRequest) { r.KeepDaily, r.RusticPruneOK = 1, true }
+	passed := func(r *domain.BackupRequest) { r.KeepDaily, r.PruneChecked = 1, true }
 
 	// Stopped in the middle of that prune.
 	pctx, cancel := context.WithCancel(ctx)
@@ -458,13 +459,13 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 
 	// Back to restic, which prunes what Rustic had marked; then to Rustic
 	// again, whose prune finds those packs gone.
-	res, _ = must("restic", "j1", func(r *domain.ResticBackupRequest) { r.KeepDaily = 1 })
+	res, _ = must("restic", "j1", func(r *domain.BackupRequest) { r.KeepDaily = 1 })
 	if !res.Pruned || count(tag1) != 1 {
 		t.Fatalf("%+v, %d snapshots", res, count(tag1))
 	}
 	checkAll("restic's prune")
 	resticRestores(newest(tag1).ID, "after restic's prune")
-	_, log = must("rustic", "j1", func(r *domain.ResticBackupRequest) { r.KeepDaily = 1 })
+	_, log = must("rustic", "j1", func(r *domain.BackupRequest) { r.KeepDaily = 1 })
 	t.Logf("pruning after restic pruned: again=%v", strings.Contains(log, "pruning again"))
 	checkAll("the last prune")
 	resticRestores(newest(tag1).ID, "at the end")
@@ -508,13 +509,13 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 
 	// Sources Rustic cannot store as restic does are refused.
 	if rr.name == "local" {
-		_, _, err := backup(ctx, "rustic", "j1", func(r *domain.ResticBackupRequest) { r.Paths = append(r.Paths, data+"-gone") }, nil)
+		_, _, err := backup(ctx, "rustic", "j1", func(r *domain.BackupRequest) { r.Paths = append(r.Paths, data+"-gone") }, nil)
 		if err == nil {
 			t.Fatal("a missing folder was passed over")
 		}
 		link := data + "-link"
 		mustOK(t, os.Symlink(data, link))
-		if _, _, err := backup(ctx, "rustic", "j1", func(r *domain.ResticBackupRequest) { r.Paths = []string{link} }, nil); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		if _, _, err := backup(ctx, "rustic", "j1", func(r *domain.BackupRequest) { r.Paths = []string{link} }, nil); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("a folder behind a link: %v", err)
 		}
 	}
@@ -616,4 +617,94 @@ func sameExcludes(t *testing.T, rr realRepo, restic func(...string) string) {
 		ids = append(ids, "--tag", fmt.Sprintf("x%d-restic", i), "--tag", fmt.Sprintf("x%d-rustic", i))
 	}
 	restic(append([]string{"forget", "--unsafe-allow-remove-all"}, ids...)...)
+}
+
+// ignoresNoGitRules: Rustic's walker can read git's ignore files, and a
+// file one names would be missing from the backup. Diskyard asks for none
+// of that, so Rustic must store what restic does: a source that is a git
+// working tree with .gitignore files, .git/info/exclude and an .ignore
+// file, with a global ignore file and core.excludesFile in the HOME
+// Diskyard gives Rustic.
+func ignoresNoGitRules(t *testing.T, rr realRepo) {
+	ctx := context.Background()
+	home := ""
+	for _, kv := range backupToolBaseEnv() {
+		if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+			home = v
+		}
+	}
+	if home == "" {
+		t.Fatal("Diskyard gives Rustic no HOME")
+	}
+	plant := func(p, text string) {
+		t.Helper()
+		if _, err := os.Lstat(p); err == nil {
+			t.Fatalf("%s is already there", p)
+		}
+		writeData(t, p, []byte(text), 0o644)
+		t.Cleanup(func() { _ = os.Remove(p) })
+	}
+	global := filepath.Join(t.TempDir(), "excludes")
+	writeData(t, global, []byte("coreexcl*\n"), 0o644)
+	plant(filepath.Join(home, ".config", "git", "ignore"), "globalign*\n")
+	plant(filepath.Join(home, ".gitconfig"), "[core]\n\texcludesFile = "+global+"\n")
+
+	top := filepath.Join(t.TempDir(), "top")
+	src := filepath.Join(top, "repo")
+	writeData(t, filepath.Join(top, ".gitignore"), []byte("parentign*\n"), 0o644)
+	writeData(t, filepath.Join(src, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+	writeData(t, filepath.Join(src, ".git", "info", "exclude"), []byte("infoexcl*\n"), 0o644)
+	writeData(t, filepath.Join(src, ".gitignore"), []byte("gitign*\n/build/\n"), 0o644)
+	writeData(t, filepath.Join(src, ".ignore"), []byte("ignfile*\n"), 0o644)
+	writeData(t, filepath.Join(src, "sub", ".gitignore"), []byte("*\n"), 0o644)
+	var want []string
+	for _, d := range []string{"", "sub", "build", "deep/er"} {
+		for _, n := range []string{"globalign.txt", "coreexcl.txt", "infoexcl.txt", "gitign.txt", "ignfile.txt", "parentign.txt", "plain.txt", ".hidden"} {
+			p := filepath.Join(src, d, n)
+			writeData(t, p, []byte(p), 0o644)
+			want = append(want, p)
+		}
+	}
+	var got [2]map[string]bool
+	for k, engine := range []string{"restic", "rustic"} {
+		r := openEngine(t, engine, rr)
+		tag := "gitignore-" + engine
+		var log bytes.Buffer
+		if err := r.Backup(ctx, tag, []string{src}, nil, &log); err != nil {
+			t.Fatalf("%s: %v\n%s", engine, err, log.String())
+		}
+		snaps, err := r.Snapshots(ctx)
+		mustOK(t, err)
+		id := ""
+		for _, sn := range snaps {
+			if slices.Contains(sn.Tags, tag) {
+				id = sn.ID
+			}
+		}
+		got[k] = map[string]bool{}
+		mustOK(t, openEngine(t, "restic", rr).Walk(ctx, id, func(e snapshotEntry) bool {
+			if strings.HasPrefix(e.Path, src+"/") {
+				got[k][e.Path] = true
+			}
+			return true
+		}))
+	}
+	for _, p := range want {
+		if !got[0][p] {
+			t.Errorf("restic left out %s", p)
+		}
+	}
+	if !maps.Equal(got[0], got[1]) {
+		for p := range got[0] {
+			if !got[1][p] {
+				t.Errorf("Rustic left out %s, which restic backed up", p)
+			}
+		}
+		for p := range got[1] {
+			if !got[0][p] {
+				t.Errorf("Rustic backed up %s, which restic did not", p)
+			}
+		}
+	}
+	t.Logf("%d items, git ignore rules in place: the same as restic", len(got[0]))
 }

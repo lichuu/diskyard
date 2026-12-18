@@ -153,19 +153,24 @@
   let jPoolMountpoint = $state('');
   let jBackupRepo = $state('');
   let jBackupPassword = $state('');
-  // The program the server would choose for the repository, until the
-  // person picks one; '' while it is not known.
+  // The program the server would choose for the job, until the person
+  // picks one; '' while it is not known. Only a picked one is sent: the
+  // server chooses again when it saves the job.
   let jProgram = $state<BackupProgramName | ''>('');
   let jProgramPicked = $state(false);
   $effect(() => {
     const kind = jKind;
     const repo = jBackupRepo.trim();
+    const shareId = kind === 'backup.restic' ? shares.find((s) => s.name === jShare)?.id : undefined;
+    const exclude = kind === 'backup.restic' ? parseExcludeLines(jExcludeText).patterns : [];
     if (jProgramPicked) return;
     jProgram = '';
     if (!repo || (kind !== 'backup.restic' && kind !== 'backup.verify')) return;
     let stale = false;
     const timer = setTimeout(async () => {
-      const res = await api.GET('/api/v1/backups/credentials', { params: { query: { tool: 'restic', repo } } });
+      const res = await api.GET('/api/v1/backups/credentials', {
+        params: { query: { tool: 'restic', repo, shareId, exclude: exclude.length ? exclude : undefined } },
+      });
       if (stale || jProgramPicked) return;
       jProgram = (kind === 'backup.verify' ? res.data?.verifyEngine : res.data?.backupEngine) ?? '';
     }, 250);
@@ -587,7 +592,7 @@
         poolName: jPoolName,
         poolMountpoint: jPoolMountpoint,
         backupRepo: jBackupRepo,
-        backupProgram: jProgram,
+        backupProgram: jProgramPicked ? jProgram : '',
         keepDaily: jKeepDaily,
         keepWeekly: jKeepWeekly,
         keepMonthly: jKeepMonthly,
@@ -655,7 +660,9 @@
       jobFormErr = apiErr(res.error);
       toast.err(jobFormErr);
     } else {
-      toast.ok(`Job "${jName.trim()}" created.`);
+      const engine = (res.data?.spec as Record<string, unknown> | undefined)?.engine;
+      const program = engine === 'rustic' ? ' It uses Rustic.' : engine === 'restic' ? ' It uses restic.' : '';
+      toast.ok(`Job "${jName.trim()}" created.${program}`);
       clearDirty('job-create');
       jBackupPassword = '';
       jWatchSecret = '';

@@ -58,10 +58,10 @@ var (
 	}
 )
 
-// VerifyResticBackup checks the repository and optionally test-restores
+// VerifyBackup checks the repository and optionally test-restores
 // a random file of the latest snapshot, with the engine named. Credentials reach the engine only
 // through its session and are masked in every log line and error.
-func (h *LinuxHost) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engineName, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (h *LinuxHost) VerifyBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engineName, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}

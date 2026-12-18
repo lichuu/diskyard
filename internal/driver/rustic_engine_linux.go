@@ -50,7 +50,8 @@ func init() { allowedTools["rustic"] = true }
 // rusticProfile is the name of the empty profile Diskyard gives Rustic.
 const rusticProfile = "diskyard"
 
-func (rusticEngine) Program() string { return "rustic" }
+func (rusticEngine) Program() string     { return "rustic" }
+func (rusticEngine) SummaryName() string { return "Rustic" }
 
 func (rusticEngine) Open(repo string, creds domain.RepoCredentials) (engineRepo, error) {
 	bin := findTool("rustic")

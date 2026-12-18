@@ -425,7 +425,7 @@ func TestRealRusticMatchesRestic(t *testing.T) {
 			t.Run("verify job", func(t *testing.T) {
 				for _, engine := range []string{"", "rustic"} {
 					var log bytes.Buffer
-					sum, err := NewLinux().VerifyResticBackup(ctx, rr.repo, rr.creds, engine, "100%", true, 200, &log)
+					sum, err := NewLinux().VerifyBackup(ctx, rr.repo, rr.creds, engine, "100%", true, 200, &log)
 					if err != nil || !strings.HasPrefix(sum, "Verified repo integrity + test-restored "+data+"/") {
 						t.Fatalf("%q: %q %v\n%s", engine, sum, err, log.String())
 					}

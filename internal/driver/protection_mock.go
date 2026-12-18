@@ -256,16 +256,16 @@ func (m *MockHost) BackupEngines(context.Context) ([]string, error) {
 	return []string{domain.BackupEngineRestic, domain.BackupEngineRustic}, nil
 }
 
-func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
+func (m *MockHost) RunBackup(_ context.Context, req domain.BackupRequest, logOut io.Writer) (domain.BackupResult, error) {
 	jobID, repo, creds, paths, keepDaily := req.JobID, req.Repo, req.Creds, req.Paths, req.KeepDaily
 	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
-		return domain.ResticBackupResult{}, err
+		return domain.BackupResult{}, err
 	}
 	if err := domain.ValidateRepoCredentials("restic", repo, creds.Env); err != nil {
-		return domain.ResticBackupResult{}, err
+		return domain.BackupResult{}, err
 	}
 	if err := domain.ValidateBackupEngine(req.Engine); err != nil {
-		return domain.ResticBackupResult{}, err
+		return domain.BackupResult{}, err
 	}
 	engine := domain.BackupEngineName(req.Engine)
 	m.mu.Lock()
@@ -302,9 +302,9 @@ func (m *MockHost) RunResticBackup(_ context.Context, req domain.ResticBackupReq
 	if logOut != nil {
 		_, _ = fmt.Fprintf(logOut, "%s backup --tag %s %v -> %s\nsnapshot %s saved\n", engine, tag, paths, repo, id)
 	}
-	return domain.ResticBackupResult{
+	return domain.BackupResult{
 		Summary: fmt.Sprintf("Saved %s snapshot %s (tag %s)", engine, id, tag),
-		Engine:  engine, Pruned: keepDaily > 0 && !req.SkipPrune, RusticPruneOK: engine == domain.BackupEngineRustic && (keepDaily > 0 && !req.SkipPrune || req.RusticPruneOK),
+		Engine:  engine, Pruned: keepDaily > 0 && !req.SkipPrune, PruneChecked: engine == domain.BackupEngineRustic && (keepDaily > 0 && !req.SkipPrune || req.PruneChecked),
 	}, nil
 }
 

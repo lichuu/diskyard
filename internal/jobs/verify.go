@@ -208,7 +208,7 @@ func (d *backupVerifyDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	_, _ = fmt.Fprintln(logOut)
 
 	var hostLog bytes.Buffer
-	sum, err := d.host.VerifyResticBackup(ctx, repo, creds, s.Engine, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
+	sum, err := d.host.VerifyBackup(ctx, repo, creds, s.Engine, subset, s.shouldVerifyRandomFile(), s.effectiveMaxSampleMB(), &hostLog)
 	if text := strings.TrimSpace(clean(hostLog.String())); text != "" {
 		_, _ = fmt.Fprintln(logOut, text)
 	}

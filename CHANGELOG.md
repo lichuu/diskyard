@@ -11,6 +11,27 @@ of the version it builds as the release notes.
   clears it.
 - Rustic backups are now also tested with a real Backblaze bucket through
   its `b2:` address.
+- Restoring a folder backed up by Rustic no longer fails where the
+  destination cannot hold ACLs, such as a mergerfs pool mounted with
+  `xattr=nosys`. The folder gets the owner and mode of the current one
+  without its ACL, and the log says so. If the mode alone would let in more
+  people than the ACL did, only `root` can open the restored folder.
+- A new backup job whose folder is a symbolic link, or is below one, now
+  gets restic. It used to get Rustic and then fail every run. Choosing
+  Rustic for such a job is refused when you save it. A folder that does not
+  exist yet does not stop the job from being saved.
+- The new job form no longer sends the program it shows unless you pick
+  one. The server chooses it when it saves the job, from the repository,
+  the share and the exclude patterns, so an exclude pattern Rustic cannot
+  apply gives restic instead of an error. The form shows the program the
+  job will get, and says which one it got once it is saved.
+- A new backup job sent with `"engine": null` now gets its program chosen
+  as one that leaves `engine` out. It used to run restic without naming it.
+  An edit with `"engine": null` keeps the job's program.
+- After a backup run that fails, the next prune with Rustic is checked with
+  `restic check` first, as after a run with restic. When restic fails to
+  remove old snapshots, the run now says that the backup was made and is
+  kept, as it does with Rustic.
 
 ## 2.1.0
 

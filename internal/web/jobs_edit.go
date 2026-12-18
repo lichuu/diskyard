@@ -64,7 +64,10 @@ type repoCredentialsView struct {
 	Fields       []domain.CredentialStatus `json:"fields"`
 }
 
-func (s *Server) repoCredentialsView(ctx context.Context, tool, repo string) (repoCredentialsView, error) {
+// repoCredentialsView describes repo. For a new backup job, shareID and
+// exclude are its share and exclude patterns as far as they are known: the
+// program it gets depends on them.
+func (s *Server) repoCredentialsView(ctx context.Context, tool, repo, shareID string, exclude []string) (repoCredentialsView, error) {
 	fields, err := jobs.RepoCredentialStatus(ctx, s.Store, tool, repo)
 	if err != nil {
 		return repoCredentialsView{}, err
@@ -72,7 +75,13 @@ func (s *Server) repoCredentialsView(ctx context.Context, tool, repo string) (re
 	v := repoCredentialsView{Tool: tool, Repo: repo, Backend: domain.RepoBackend(tool, repo), Fields: fields}
 	if tool == "restic" {
 		v.PasswordSet = s.resticPasswordForRepo(ctx, repo) != ""
-		v.BackupEngine = s.Jobs.DefaultBackupEngine(ctx, repo, nil, nil)
+		var paths []string
+		if shareID != "" {
+			if p, err := s.Store.SharePathByID(ctx, shareID); err == nil {
+				paths = []string{p}
+			}
+		}
+		v.BackupEngine = s.Jobs.DefaultBackupEngine(ctx, repo, paths, exclude)
 		v.VerifyEngine = domain.BackupEngineName(jobs.RepoBackupEngine(ctx, s.Store, repo))
 	}
 	return v, nil
@@ -240,13 +249,15 @@ func (s *Server) registerJobEditOps(api huma.API) {
 		Summary:     "Which storage credentials a backup repository takes and which are stored (never their values)",
 		Tags:        []string{"Protection"},
 	}, func(ctx context.Context, in *struct {
-		Tool string `query:"tool" default:"restic" enum:"restic,borg,kopia,pbs"`
-		Repo string `query:"repo" required:"true"`
+		Tool    string   `query:"tool" default:"restic" enum:"restic,borg,kopia,pbs"`
+		Repo    string   `query:"repo" required:"true"`
+		ShareID string   `query:"shareId" doc:"The share a new backup job backs up, for backupEngine"`
+		Exclude []string `query:"exclude,explode" doc:"The exclude patterns of a new backup job, for backupEngine"`
 	}) (*struct{ Body repoCredentialsView }, error) {
 		if _, err := requireScope(ctx, "read"); err != nil {
 			return nil, err
 		}
-		v, err := s.repoCredentialsView(ctx, in.Tool, strings.TrimSpace(in.Repo))
+		v, err := s.repoCredentialsView(ctx, in.Tool, strings.TrimSpace(in.Repo), in.ShareID, in.Exclude)
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
@@ -293,7 +304,7 @@ func (s *Server) registerJobEditOps(api huma.API) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		s.audit(ctx, p, "backup.credentials", redactRepoForAudit(repo), "ok", tool)
-		v, err := s.repoCredentialsView(ctx, tool, repo)
+		v, err := s.repoCredentialsView(ctx, tool, repo, "", nil)
 		if err != nil {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}

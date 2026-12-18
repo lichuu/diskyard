@@ -39,9 +39,9 @@ func (h *slowHost) slow(ctx context.Context, logOut io.Writer, what string) (str
 	return what + " finished", nil
 }
 
-func (h *slowHost) RunResticBackup(ctx context.Context, _ domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
+func (h *slowHost) RunBackup(ctx context.Context, _ domain.BackupRequest, logOut io.Writer) (domain.BackupResult, error) {
 	sum, err := h.slow(ctx, logOut, "backup")
-	return domain.ResticBackupResult{Summary: sum}, err
+	return domain.BackupResult{Summary: sum}, err
 }
 
 func (h *slowHost) RestoreBackup(ctx context.Context, _ domain.BackupRestoreRequest, _ domain.RepoCredentials, logOut io.Writer) (string, error) {
@@ -88,7 +88,7 @@ func TestAgentStopsARunWhoseRequesterWentAway(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{root}}, io.Discard)
+		_, err := cli.RunBackup(ctx, domain.BackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{root}}, io.Discard)
 		done <- err
 	}()
 	<-h.started
@@ -118,7 +118,7 @@ func TestAgentStreamsRunOutputWhileItRuns(t *testing.T) {
 			go func() {
 				var r result
 				if what == "backup" {
-					res, err := cli.RunResticBackup(context.Background(), domain.ResticBackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{root}}, &log)
+					res, err := cli.RunBackup(context.Background(), domain.BackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{root}}, &log)
 					r.summary, r.err = res.Summary, err
 				} else {
 					r.summary, r.err = cli.RestoreBackup(context.Background(), domain.BackupRestoreRequest{Repo: filepath.Join(root, "repo"), SnapshotID: "a1b2c3d4", TargetDir: root}, domain.RepoCredentials{}, &log)
@@ -150,7 +150,7 @@ func TestAgentStreamsRunOutputWhileItRuns(t *testing.T) {
 func TestAgentStreamedRunReportsItsError(t *testing.T) {
 	cli, _, root := startSlowAgent(t)
 	var log lockedBuf
-	_, err := cli.RunResticBackup(context.Background(), domain.ResticBackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{"/etc"}}, &log)
+	_, err := cli.RunBackup(context.Background(), domain.BackupRequest{JobID: "job", Repo: filepath.Join(root, "repo"), Paths: []string{"/etc"}}, &log)
 	if err == nil || !strings.Contains(err.Error(), "outside") {
 		t.Fatalf("a refused backup = %v", err)
 	}
@@ -166,7 +166,7 @@ type lingeringHost struct {
 	started chan string
 }
 
-func (h *lingeringHost) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, _ io.Writer) (domain.ResticBackupResult, error) {
+func (h *lingeringHost) RunBackup(ctx context.Context, req domain.BackupRequest, _ io.Writer) (domain.BackupResult, error) {
 	h.mu.Lock()
 	h.active++
 	h.most = max(h.most, h.active)
@@ -180,9 +180,9 @@ func (h *lingeringHost) RunResticBackup(ctx context.Context, req domain.ResticBa
 	if req.JobID == "first" {
 		<-ctx.Done()
 		time.Sleep(300 * time.Millisecond) // still stopping
-		return domain.ResticBackupResult{}, ctx.Err()
+		return domain.BackupResult{}, ctx.Err()
 	}
-	return domain.ResticBackupResult{Summary: "second done"}, nil
+	return domain.BackupResult{Summary: "second done"}, nil
 }
 
 // A run to a destination does not start while the previous run to it is
@@ -201,12 +201,12 @@ func TestAgentRunsToOneDestinationDoNotOverlap(t *testing.T) {
 
 	firstCtx, stopFirst := context.WithCancel(context.Background())
 	go func() {
-		_, _ = cli.RunResticBackup(firstCtx, domain.ResticBackupRequest{JobID: "first", Repo: filepath.Join(root, "repo"), Paths: []string{root}}, io.Discard)
+		_, _ = cli.RunBackup(firstCtx, domain.BackupRequest{JobID: "first", Repo: filepath.Join(root, "repo"), Paths: []string{root}}, io.Discard)
 	}()
 	<-h.started
 	stopFirst()
 	var log lockedBuf
-	res, err := cli.RunResticBackup(context.Background(), domain.ResticBackupRequest{JobID: "second", Repo: "local:" + filepath.Join(root, "repo"), Paths: []string{root}}, &log)
+	res, err := cli.RunBackup(context.Background(), domain.BackupRequest{JobID: "second", Repo: "local:" + filepath.Join(root, "repo"), Paths: []string{root}}, &log)
 	if err != nil || res.Summary != "second done" {
 		t.Fatalf("second run = %q, %v", res.Summary, err)
 	}
@@ -218,7 +218,7 @@ func TestAgentRunsToOneDestinationDoNotOverlap(t *testing.T) {
 	}
 }
 
-func (h *lingeringHost) VerifyResticBackup(context.Context, string, domain.RepoCredentials, string, string, bool, int, io.Writer) (string, error) {
+func (h *lingeringHost) VerifyBackup(context.Context, string, domain.RepoCredentials, string, string, bool, int, io.Writer) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.most = max(h.most, h.active+1)
@@ -232,11 +232,11 @@ func TestAgentCheckWaitsForTheBackup(t *testing.T) {
 	cli := startAgentAt(t, h, root, filepath.Join(t.TempDir(), "agent.sock"))
 	ctx, stop := context.WithCancel(context.Background())
 	go func() {
-		_, _ = cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "first", Repo: root, Paths: []string{root}}, io.Discard)
+		_, _ = cli.RunBackup(ctx, domain.BackupRequest{JobID: "first", Repo: root, Paths: []string{root}}, io.Discard)
 	}()
 	<-h.started
 	stop()
-	if sum, err := cli.VerifyResticBackup(context.Background(), root, domain.RepoCredentials{}, "", "", false, 0, io.Discard); err != nil || sum != "checked" {
+	if sum, err := cli.VerifyBackup(context.Background(), root, domain.RepoCredentials{}, "", "", false, 0, io.Discard); err != nil || sum != "checked" {
 		t.Fatalf("check = %q, %v", sum, err)
 	}
 	if h.most != 1 {

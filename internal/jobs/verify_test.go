@@ -192,7 +192,7 @@ type verifyHostSpy struct {
 	err              error
 }
 
-func (h *verifyHostSpy) VerifyResticBackup(_ context.Context, repo string, creds domain.RepoCredentials, engine, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
+func (h *verifyHostSpy) VerifyBackup(_ context.Context, repo string, creds domain.RepoCredentials, engine, subset string, random bool, maxMB int, logOut io.Writer) (string, error) {
 	password := creds.Password
 	h.mu.Lock()
 	defer h.mu.Unlock()

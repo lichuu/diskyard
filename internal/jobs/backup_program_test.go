@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,15 +20,19 @@ type programHost struct {
 	*driver.MockHost
 	engines []string
 	err     error
-	req     domain.ResticBackupRequest
-	res     domain.ResticBackupResult
+	req     domain.BackupRequest
+	res     domain.BackupResult
+	fail    error
 	read    string
 }
 
 func (h *programHost) BackupEngines(context.Context) ([]string, error) { return h.engines, h.err }
 
-func (h *programHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, _ io.Writer) (domain.ResticBackupResult, error) {
+func (h *programHost) RunBackup(_ context.Context, req domain.BackupRequest, _ io.Writer) (domain.BackupResult, error) {
 	h.req = req
+	if h.fail != nil {
+		return domain.BackupResult{}, h.fail
+	}
 	return h.res, nil
 }
 
@@ -69,6 +75,8 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 		{"an exclude Rustic cannot apply", `{"repo":"/srv/r","paths":["/srv/a"],"exclude":["?.tmp"]}`, both, nil, "restic"},
 		{"named restic", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"restic"}`, both, nil, "restic"},
 		{"named rustic, not installed", `{"repo":"/srv/r","paths":["/srv/a"],"engine":"rustic"}`, nil, nil, "rustic"},
+		{"null", `{"repo":"/srv/r","paths":["/srv/a"],"engine":null}`, both, nil, "rustic"},
+		{"null, no rustic", `{"repo":"/srv/r","paths":["/srv/a"],"engine":null}`, []string{"restic"}, nil, "restic"},
 	} {
 		e, _, h := programEngine(t, c.engines...)
 		h.err = c.err
@@ -89,6 +97,33 @@ func TestNewBackupJobsGetAProgram(t *testing.T) {
 	} {
 		if err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: json.RawMessage(bad)}); err == nil {
 			t.Errorf("accepted %s", bad)
+		}
+	}
+
+	// A folder reached through a symbolic link: restic by default, and
+	// refused for Rustic. One that does not exist yet changes nothing.
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	linked := `{"repo":"/srv/r","paths":["` + filepath.Join(root, "link") + `"]}`
+	if spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(linked)); specField(spec, "engine") != "restic" {
+		t.Errorf("a source through a link: %s", spec)
+	}
+	err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: json.RawMessage(`{"repo":"/srv/r","engine":"rustic","paths":["` + filepath.Join(root, "link") + `"]}`)})
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("Rustic for a source through a link: %v", err)
+	}
+	for _, p := range []string{filepath.Join(root, "real"), filepath.Join(root, "not-yet")} {
+		spec, _ := e.ChooseBackupEngine(ctx, "backup.restic", json.RawMessage(`{"repo":"/srv/r","paths":["`+p+`"]}`))
+		if specField(spec, "engine") != "rustic" {
+			t.Errorf("%s: %s", p, spec)
+		}
+		if err := e.ValidateJob(domain.Job{ID: "x", Name: "x", Kind: "backup.restic", Spec: spec}); err != nil {
+			t.Errorf("%s: %v", p, err)
 		}
 	}
 
@@ -117,19 +152,19 @@ func TestStoredJobWithoutAProgramStaysWithRestic(t *testing.T) {
 	if err != nil || string(j.Spec) != old {
 		t.Fatalf("%s, %v", j.Spec, err)
 	}
-	var s resticBackupSpec
+	var s backupSpec
 	if err := json.Unmarshal(j.Spec, &s); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := json.Marshal(s); strings.Contains(string(b), "engine") {
 		t.Fatalf("%s", b)
 	}
-	d := &resticBackupDriver{store: st, host: h}
+	d := &backupDriver{store: st, host: h}
 	h.MockHost.SetSourceState("/srv/a", domain.SourceState{Exists: true, IsDir: true, MountPoint: "/srv"})
 	if _, err := d.Run(ctx, "j", j.Spec, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if h.req.Engine != "" || h.req.RusticPruneOK {
+	if h.req.Engine != "" || h.req.PruneChecked {
 		t.Fatalf("%+v", h.req)
 	}
 	if _, err := e.BackupSnapshots(ctx, "j", ""); err != nil || h.read != "" {
@@ -143,10 +178,10 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	h.MockHost.SetSourceState("/srv/a", domain.SourceState{Exists: true, IsDir: true, MountPoint: "/srv"})
 	const rustic = `{"repo":"/srv/r","paths":["/srv/a"],"keepDaily":7,"pruneEvery":"week","engine":"rustic"}`
 	saveBackup(t, st, "j", rustic)
-	d := &resticBackupDriver{store: st, host: h}
+	d := &backupDriver{store: st, host: h}
 	run := func(passed, pruned bool) {
 		t.Helper()
-		h.res = domain.ResticBackupResult{Summary: "ok", Engine: "rustic", Pruned: pruned, RusticPruneOK: passed}
+		h.res = domain.BackupResult{Summary: "ok", Engine: "rustic", Pruned: pruned, PruneChecked: passed}
 		j, err := st.GetJob(ctx, "j")
 		if err != nil {
 			t.Fatal(err)
@@ -159,13 +194,16 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 		t.Helper()
 		j, _ := st.GetJob(ctx, "j")
 		spec := strings.Replace(string(j.Spec), from, to, 1)
+		if !strings.Contains(string(j.Spec), from) {
+			t.Fatalf("%s is not in %s", from, j.Spec)
+		}
 		if _, err := e.UpdateJob(ctx, "j", JobChange{Name: new("j"), Spec: json.RawMessage(spec)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	run(false, false)
-	if h.req.RusticPruneOK || h.req.Engine != "rustic" || h.req.SkipPrune {
+	if h.req.PruneChecked || h.req.Engine != "rustic" || h.req.SkipPrune {
 		t.Fatalf("first run: %+v", h.req)
 	}
 	run(true, true) // the prune left out last time is still due
@@ -173,37 +211,80 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 		t.Fatal("a prune that did not happen was recorded")
 	}
 	run(true, false)
-	if !h.req.RusticPruneOK || !h.req.SkipPrune {
+	if !h.req.PruneChecked || !h.req.SkipPrune {
 		t.Fatalf("after the check: %+v", h.req)
 	}
 	edit(`"keepDaily":7`, `"keepDaily":9`)
-	if run(true, false); !h.req.RusticPruneOK {
+	if run(true, false); !h.req.PruneChecked {
 		t.Fatal("an unrelated edit asked for the check again")
 	}
-	// To restic and back, without a run between.
+	// To restic and back, or to another repository and back, without a
+	// run between: nothing was written in between.
 	edit(`"engine":"rustic"`, `"engine":"restic"`)
 	edit(`"engine":"restic"`, `"engine":"rustic"`)
-	if run(true, true); h.req.RusticPruneOK {
-		t.Fatal("not checked again after restic")
+	if run(true, true); !h.req.PruneChecked {
+		t.Fatal("checked again after a switch with no run")
 	}
-	// To another repository and back.
 	edit(`"/srv/r"`, `"/srv/r2"`)
 	edit(`"/srv/r2"`, `"/srv/r"`)
-	if run(true, true); h.req.RusticPruneOK {
+	if run(true, true); !h.req.PruneChecked {
+		t.Fatal("checked again after a move with no run")
+	}
+	// Another repository is not checked; the same one written another way
+	// is.
+	edit(`"/srv/r"`, `"/srv/r2"`)
+	if run(true, true); h.req.PruneChecked {
+		t.Fatal("another repository counted as checked")
+	}
+	edit(`"/srv/r2"`, `"s3:https://h.example/b/r2"`)
+	run(true, true)
+	edit(`"s3:https://h.example/b/r2"`, `"s3:https://h.example:443/b/r2/"`)
+	if run(true, true); !h.req.PruneChecked {
+		t.Fatal("the same repository did not count as checked")
+	}
+	edit(`"s3:https://h.example:443/b/r2/"`, `"/srv/r"`)
+	if run(true, true); h.req.PruneChecked {
 		t.Fatal("not checked again for another repository")
 	}
-	// A run with restic, however the spec was changed.
+	// What 2.1.0 stored, the address as written, does not count.
+	if err := st.SetMetaFlag(ctx, pruneCheckedKeyPrefix+"j", "/srv/r"); err != nil {
+		t.Fatal(err)
+	}
+	if run(true, true); h.req.PruneChecked {
+		t.Fatal("a flag of 2.1.0 counted")
+	}
+	// A run with restic, however the spec was changed: restic reports the
+	// repository unchecked, and the job keeps what it reports.
+	h.res = domain.BackupResult{Summary: "ok", Engine: "restic", Pruned: true}
 	if _, err := d.Run(ctx, "j", json.RawMessage(strings.Replace(rustic, `,"engine":"rustic"`, "", 1)), io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if run(true, true); h.req.RusticPruneOK {
+	if run(true, true); h.req.PruneChecked {
 		t.Fatal("not checked again after a run with restic")
+	}
+	// A run that fails: what it wrote is not known to be checked.
+	if run(true, false); !h.req.PruneChecked {
+		t.Fatal("not recorded")
+	}
+	h.fail = errors.New("network down")
+	if _, err := d.Run(ctx, "j", json.RawMessage(rustic), io.Discard); err == nil {
+		t.Fatal("the failure was lost")
+	}
+	h.fail = nil
+	if run(true, true); h.req.PruneChecked {
+		t.Fatal("not checked again after a failed run")
 	}
 
 	// An edit by a client that does not know the field keeps the program.
 	edit(`"engine":"rustic",`, "")
 	if j, _ := st.GetJob(ctx, "j"); specField(j.Spec, "engine") != "rustic" {
 		t.Fatalf("switched by an unrelated edit: %s", j.Spec)
+	}
+	for _, none := range []string{`"engine":null,`, `"engine":"",`} {
+		edit(`"engine":"rustic",`, none)
+		if j, _ := st.GetJob(ctx, "j"); specField(j.Spec, "engine") != "rustic" {
+			t.Fatalf("switched by an edit with %s: %s", none, j.Spec)
+		}
 	}
 	if _, err := e.BackupSnapshots(ctx, "j", ""); err != nil || h.read != "rustic" {
 		t.Fatalf("read with %q, %v", h.read, err)

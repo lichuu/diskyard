@@ -238,6 +238,7 @@ func (h *LinuxHost) RestoreBackup(ctx context.Context, req domain.BackupRestoreR
 // account of the machine. A folder that is not there now stays closed to
 // all but root. The snapshot of a backup by restic has nothing to fill.
 func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequest, work string, logOut io.Writer) error {
+	filler := &folderFiller{logOut: logOut}
 	var fill func(dir string) error
 	fill = func(dir string) error {
 		var below []string
@@ -261,7 +262,7 @@ func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequ
 			return nil
 		}
 		if dir != "/" {
-			if err := likeCurrentFolder(filepath.Join(work, dir), dir, logOut); err != nil {
+			if err := filler.likeCurrentFolder(filepath.Join(work, dir), dir); err != nil {
 				return fmt.Errorf("setting the owner and mode of the restored %s: %w", dir, err)
 			}
 		}
@@ -279,18 +280,43 @@ func fillFolders(ctx context.Context, r engineRepo, req domain.BackupRestoreRequ
 	return fill(top)
 }
 
+// restoreXattr are the calls likeCurrentFolder makes to read and set ACLs
+// and to close a folder to root; tests replace them.
+var restoreXattr = struct {
+	remove func(path, attr string) error
+	get    func(path, attr string, dest []byte) (int, error)
+	set    func(path, attr string, data []byte, flags int) error
+	lchown func(path string, uid, gid int) error
+}{unix.Lremovexattr, unix.Lgetxattr, unix.Lsetxattr, os.Lchown}
+
+// noACLs recognizes a file system that holds no ACLs, or does not show
+// them: ENOTSUP (EOPNOTSUPP) where it cannot hold one, and ENOSYS from a
+// mergerfs pool mounted with xattr=nosys.
+func noACLs(err error) bool {
+	return errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOSYS)
+}
+
+// folderFiller sets the owner, mode and ACL of restored folders, and says
+// once in the log when the destination cannot hold an ACL.
+type folderFiller struct {
+	logOut     io.Writer
+	aclLeftOut bool
+}
+
 // likeCurrentFolder gives the restored folder dir the owner, mode and ACL
-// of the folder current, or closes it to all but root.
-func likeCurrentFolder(dir, current string, logOut io.Writer) error {
+// of the folder current, or closes it to all but root. Where dir cannot
+// hold the ACL it gets the owner and mode alone, unless those would let in
+// someone the ACL keeps out: then only root can open it.
+func (f *folderFiller) likeCurrentFolder(dir, current string) error {
 	// An ACL it inherited from the destination.
 	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
-		if err := unix.Lremovexattr(dir, attr); err != nil && !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.ENOTSUP) {
+		if err := restoreXattr.remove(dir, attr); err != nil && !errors.Is(err, unix.ENODATA) && !noACLs(err) {
 			return err
 		}
 	}
 	fi, err := os.Lstat(current)
 	if err != nil || !fi.IsDir() {
-		_, _ = fmt.Fprintf(logOut, "The backup does not hold the owner and permissions of %s; only root can open the restored folder until you set them\n", current)
+		_, _ = fmt.Fprintf(f.logOut, "The backup does not hold the owner and permissions of %s; only root can open the restored folder until you set them\n", current)
 		return os.Chmod(dir, 0o700)
 	}
 	if err := matchFolder(dir, fi); err != nil {
@@ -298,19 +324,56 @@ func likeCurrentFolder(dir, current string, logOut io.Writer) error {
 	}
 	for _, attr := range []string{xattrACLAccess, xattrACLDefault} {
 		buf := make([]byte, 64<<10)
-		n, err := unix.Lgetxattr(current, attr, buf)
-		if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
+		n, err := restoreXattr.get(current, attr, buf)
+		if errors.Is(err, unix.ENODATA) || noACLs(err) {
 			continue
-		}
-		if err == nil {
-			err = unix.Lsetxattr(dir, attr, buf[:n], 0)
 		}
 		if err != nil {
 			return err
 		}
+		err = restoreXattr.set(dir, attr, buf[:n], 0)
+		if err != nil && !noACLs(err) {
+			return err
+		}
+		if err == nil {
+			continue
+		}
+		if !f.aclLeftOut {
+			f.aclLeftOut = true
+			_, _ = fmt.Fprintf(f.logOut, "The destination cannot hold ACLs: restored folders get the owner and mode of the current ones without their ACL\n")
+		}
+		// Only the access ACL says who may open the folder; a default
+		// ACL is for what is made in it later.
+		if attr == xattrACLAccess && modeWiderThanACL(fi.Mode(), buf[:n]) {
+			if err := restoreXattr.lchown(dir, 0, 0); err != nil {
+				return err
+			}
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(f.logOut, "Without its ACL the mode of %s would let in more than the current folder does; only root can open the restored folder until you set its permissions\n", current)
+			return nil
+		}
 	}
-	_, _ = fmt.Fprintf(logOut, "The backup does not hold the owner and permissions of %s; the restored folder has those of the current one\n", current)
+	_, _ = fmt.Fprintf(f.logOut, "The backup does not hold the owner and permissions of %s; the restored folder has those of the current one\n", current)
 	return nil
+}
+
+// modeWiderThanACL reports whether mode, applied without the access ACL
+// acl, grants anyone more than the ACL does. With a mask the mode's group
+// bits are the mask, which may be more than the owning group's entry
+// allows. An ACL that cannot be read counts as wider.
+func modeWiderThanACL(mode os.FileMode, acl []byte) bool {
+	l, err := decodeACL(acl)
+	if err != nil {
+		return true
+	}
+	group := l.groupObj
+	if l.hasMask {
+		group &= l.mask
+	}
+	perm := uint16(mode.Perm())
+	return (perm>>6)&^l.userObj != 0 || (perm>>3)&7&^group != 0 || perm&7&^l.other != 0
 }
 
 func orWhole(p string) string {

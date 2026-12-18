@@ -69,7 +69,7 @@ func NewEngine(st *store.Store, host driver.Host, onEvent func(topic string)) *E
 	e.Register(&scrubDriver{host: host, locks: locks})
 	e.Register(&snapraidSyncDriver{host: host, locks: locks})
 	e.Register(&snapshotDriver{store: st, host: host})
-	e.Register(&resticBackupDriver{store: st, host: host})
+	e.Register(&backupDriver{store: st, host: host})
 	e.Register(&cloudMirrorDriver{store: st, host: host})
 	e.Register(&replicationDriver{store: st, host: host})
 	e.Register(&backupWatchDriver{store: st, host: host})
