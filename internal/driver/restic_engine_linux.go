@@ -64,6 +64,10 @@ var resticAccess = toolAccess{
 func (resticEngine) Program() string     { return "restic" }
 func (resticEngine) SummaryName() string { return "" }
 
+// CanWrite: restic writes every repository Diskyard takes, with every
+// exclude pattern it takes.
+func (resticEngine) CanWrite(string, []string, []string) error { return nil }
+
 func (resticEngine) Open(repo string, creds domain.RepoCredentials) (engineRepo, error) {
 	bin := findTool("restic")
 	if bin == "" {

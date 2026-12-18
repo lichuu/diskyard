@@ -21,7 +21,7 @@ import (
 // when nobody names one: Rustic where it is installed and can write the
 // repository with the job's exclude patterns, restic otherwise.
 func (e *Engine) DefaultBackupEngine(ctx context.Context, repo string, paths, exclude []string) string {
-	if e.host == nil || driver.RusticCanWrite(repo, paths, exclude) != nil {
+	if e.host == nil || driver.CanWrite(domain.BackupEngineRustic, repo, paths, exclude) != nil {
 		return domain.BackupEngineRestic
 	}
 	found, err := e.host.BackupEngines(ctx)

@@ -197,10 +197,8 @@ func (d *backupDriver) Validate(spec json.RawMessage) error {
 	if err := domain.ValidateBackupEngine(s.Engine); err != nil {
 		return fmt.Errorf("backup.restic: %w", err)
 	}
-	if s.Engine == domain.BackupEngineRustic {
-		if err := driver.RusticCanWrite(s.Repo, sourcePaths(context.Background(), d.store, s), s.Exclude); err != nil {
-			return fmt.Errorf("backup.restic: %w", err)
-		}
+	if err := driver.CanWrite(s.Engine, s.Repo, sourcePaths(context.Background(), d.store, s), s.Exclude); err != nil {
+		return fmt.Errorf("backup.restic: %w", err)
 	}
 	return validateRepoSecretName("backup.restic", s.SecretName)
 }

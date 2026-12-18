@@ -535,16 +535,16 @@ func TestSnapshotsToForget(t *testing.T) {
 
 func TestRusticCanWrite(t *testing.T) {
 	for _, ok := range []string{"/srv/repo", "rclone:b2:nas", "s3:https://s3.example.com/b/r", "b2:nas-backups:r"} {
-		if err := RusticCanWrite(ok, []string{"/srv/a"}, []string{"*.tmp"}); err != nil {
+		if err := (rusticEngine{}).CanWrite(ok, []string{"/srv/a"}, []string{"*.tmp"}); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{"", "repo", "sftp:u@h:/r", "rest:https://h/", "azure:c:/", "gs:b:/", "swift:c:/", "-x"} {
-		if err := RusticCanWrite(bad, nil, nil); err == nil {
+		if err := (rusticEngine{}).CanWrite(bad, nil, nil); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
 	}
-	if err := RusticCanWrite("/srv/repo", []string{"/srv/a"}, []string{"a"}); err == nil {
+	if err := (rusticEngine{}).CanWrite("/srv/repo", []string{"/srv/a"}, []string{"a"}); err == nil {
 		t.Error("a pattern that leaves out the source was accepted")
 	}
 
@@ -558,14 +558,14 @@ func TestRusticCanWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{filepath.Join(root, "link"), filepath.Join(root, "link", "sub")} {
-		err := RusticCanWrite("/srv/repo", []string{filepath.Join(root, "real"), p}, nil)
+		err := (rusticEngine{}).CanWrite("/srv/repo", []string{filepath.Join(root, "real"), p}, nil)
 		_, want := rusticSources([]string{p}, io.Discard)
 		if err == nil || want == nil || err.Error() != want.Error() {
 			t.Errorf("%s: %v, want %v", p, err, want)
 		}
 	}
 	for _, p := range []string{filepath.Join(root, "real", "sub"), filepath.Join(root, "not-yet"), filepath.Join(root, "link", "not-yet")} {
-		if err := RusticCanWrite("/srv/repo", []string{p}, nil); err != nil {
+		if err := (rusticEngine{}).CanWrite("/srv/repo", []string{p}, nil); err != nil {
 			t.Errorf("%s: %v", p, err)
 		}
 	}

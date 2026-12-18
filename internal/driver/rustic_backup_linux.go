@@ -40,12 +40,10 @@ var rusticPruneArgs = []string{
 	"--no-resize",
 }
 
-// RusticCanWrite reports why a backup job cannot use Rustic: its
-// repository's address, an exclude pattern, or a folder reached through a
-// symbolic link. paths are the folders it backs up, as far as they are
-// known; one that does not exist yet, or cannot be looked at here, is no
-// reason.
-func RusticCanWrite(repo string, paths, exclude []string) error {
+// CanWrite: Rustic cannot write some repositories, apply some exclude
+// patterns, or back up a folder reached through a symbolic link. A folder
+// that does not exist yet, or cannot be looked at here, is no reason.
+func (rusticEngine) CanWrite(repo string, paths, exclude []string) error {
 	if err := validateBackupRepo(repo); err != nil {
 		return err
 	}

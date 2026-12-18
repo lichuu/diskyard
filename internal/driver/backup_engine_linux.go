@@ -28,6 +28,20 @@ type backupEngine interface {
 	// program is missing, and when the credentials do not suit the
 	// repository. Close the result: it holds the key files it wrote.
 	Open(repo string, creds domain.RepoCredentials) (engineRepo, error)
+	// CanWrite reports why the engine cannot make a backup job's backups:
+	// the repository's address, an exclude pattern or a folder. paths are
+	// the folders the job backs up, as far as they are known.
+	CanWrite(repo string, paths, exclude []string) error
+}
+
+// CanWrite reports why the engine with a domain.BackupEngine* name ("" for
+// restic) cannot make a backup job's backups.
+func CanWrite(engine, repo string, paths, exclude []string) error {
+	e, err := engineNamed(engine)
+	if err != nil {
+		return err
+	}
+	return e.CanWrite(repo, paths, exclude)
 }
 
 // latestSnapshot names the newest snapshot of a repository wherever an
