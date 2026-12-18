@@ -93,7 +93,7 @@ Diskyard is tested with Rustic 0.12.0. Keep restic installed too: Diskyard needs
 
 **Switch a job.** Open **Edit** on the job and change **Program**. The repository, its password, the job's snapshots and its retention stay as they are, and the next backup continues from the last one. Switch back the same way.
 
-**Repositories.** Rustic works with local, rclone, S3 and B2 repositories, with the same addresses and credentials as restic. SFTP, REST and the others need restic: Rustic's SFTP cannot be held to the host keys Diskyard trusts. For a `b2:` address Diskyard looks up the bucket's ID with the repository's key. It has been tested with a real Backblaze bucket through its S3 address, with Object Lock on. The `b2:` address has not been tested with a real bucket; use the bucket's S3 address if you can.
+**Repositories.** Rustic works with local, rclone, S3 and B2 repositories, with the same addresses and credentials as restic. SFTP, REST and the others need restic: Rustic's SFTP cannot be held to the host keys Diskyard trusts. For a `b2:` address Diskyard looks up the bucket's ID with the repository's key. It has been tested with a real Backblaze bucket, with Object Lock on, through both its S3 address and its `b2:` address.
 
 **The first prune.** The first time a job would prune with Rustic, Diskyard makes the backup and then runs `restic check` on the repository. Only if that passes does it forget and prune. If the check fails, the backup is kept, no snapshot is removed and the run fails. If restic is not installed, the backup is made and old snapshots are forgotten, but nothing is pruned, and the run says so. The check is asked for again after the job has used restic in between, and after its repository changes.
 

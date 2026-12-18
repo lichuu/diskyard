@@ -9,6 +9,8 @@ of the version it builds as the release notes.
   the schedule, which stopped the job from running on its own. A field left
   out of an edit now keeps the job's value, and `"schedule": ""` still
   clears it.
+- Rustic backups are now also tested with a real Backblaze bucket through
+  its `b2:` address.
 
 ## 2.1.0
 
