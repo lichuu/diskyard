@@ -11,6 +11,11 @@ of the version it builds as the release notes.
   clears it.
 - Rustic backups are now also tested with a real Backblaze bucket through
   its `b2:` address.
+- Restoring a folder backed up by Rustic no longer fails where the
+  destination cannot hold ACLs, such as a mergerfs pool mounted with
+  `xattr=nosys`. The folder gets the owner and mode of the current one
+  without its ACL, and the log says so. If the mode alone would let in more
+  people than the ACL did, only `root` can open the restored folder.
 
 ## 2.1.0
 

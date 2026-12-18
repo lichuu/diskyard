@@ -111,7 +111,7 @@ If another machine or your own scripts prune the repository, use restic for ever
 
 **Differences from restic:**
 
-- The owner, mode, times and ACL of the backed-up folder itself are not stored, only those of what is in it. When Diskyard restores the whole folder, it gives it the owner, permissions and ACL of the folder that is there now, or lets only `root` open it when there is none. Restored without Diskyard, it belongs to `root` with mode `0755`: set its permissions before you let people in.
+- The owner, mode, times and ACL of the backed-up folder itself are not stored, only those of what is in it. When Diskyard restores the whole folder, it gives it the owner, permissions and ACL of the folder that is there now, or lets only `root` open it when there is none. Where the destination cannot hold ACLs, such as a mergerfs pool mounted with `xattr=nosys`, the folder gets the owner and permissions without the ACL. If those alone would let in more people than the ACL did, only `root` can open it. Restored without Diskyard, it belongs to `root` with mode `0755`: set its permissions before you let people in.
 - An empty source folder does not appear in the snapshot.
 - A source folder that is missing or a symbolic link, or is below one, fails the run.
 - A file that could not be read fails the run. The snapshot is kept without that file, and the log names it.
