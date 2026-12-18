@@ -105,6 +105,14 @@ func TestJobEditAPI(t *testing.T) {
 	if b := doJSON(h, "GET", "/api/v1/backups/credentials?tool=restic&repo=sftp:nas@host:/r", nil, c, "").Body.String(); !strings.Contains(b, `"backupEngine":"restic"`) {
 		t.Fatalf("programs for an sftp repository: %s", b)
 	}
+	// With an exclude pattern Rustic cannot apply, and one with a comma,
+	// a new job gets restic.
+	if b := doJSON(h, "GET", "/api/v1/backups/credentials?tool=restic&repo="+repo+"&exclude=*.tmp&exclude=%3F.log", nil, c, "").Body.String(); !strings.Contains(b, `"backupEngine":"restic"`) {
+		t.Fatalf("programs with an exclude Rustic cannot apply: %s", b)
+	}
+	if b := doJSON(h, "GET", "/api/v1/backups/credentials?tool=restic&repo="+repo+"&exclude=x,..", nil, c, "").Body.String(); !strings.Contains(b, `"backupEngine":"rustic"`) {
+		t.Fatalf("programs with a comma in an exclude: %s", b)
+	}
 	var view struct {
 		PasswordSet bool `json:"passwordSet"`
 		Fields      []struct {

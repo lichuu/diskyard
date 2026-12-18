@@ -20,6 +20,11 @@ of the version it builds as the release notes.
   gets restic. It used to get Rustic and then fail every run. Choosing
   Rustic for such a job is refused when you save it. A folder that does not
   exist yet does not stop the job from being saved.
+- The new job form no longer sends the program it shows unless you pick
+  one. The server chooses it when it saves the job, from the repository,
+  the share and the exclude patterns, so an exclude pattern Rustic cannot
+  apply gives restic instead of an error. The form shows the program the
+  job will get, and says which one it got once it is saved.
 
 ## 2.1.0
 
