@@ -41,7 +41,7 @@ func (e *Engine) ChooseBackupEngine(ctx context.Context, kind string, spec json.
 	if _, named := namedEngine(spec); kind != "backup.restic" && kind != "backup.verify" || named {
 		return spec, nil
 	}
-	var s resticBackupSpec
+	var s backupSpec
 	var m map[string]any
 	if json.Unmarshal(spec, &s) != nil || json.Unmarshal(spec, &m) != nil || m == nil {
 		return spec, nil // validation says what is wrong with it
@@ -57,7 +57,7 @@ func (e *Engine) ChooseBackupEngine(ctx context.Context, kind string, spec json.
 }
 
 // sourcePaths are the folders a backup job names, its share's included.
-func sourcePaths(ctx context.Context, st *store.Store, s resticBackupSpec) []string {
+func sourcePaths(ctx context.Context, st *store.Store, s backupSpec) []string {
 	if s.ShareID == "" || st == nil {
 		return s.Paths
 	}
@@ -86,10 +86,10 @@ func RepoBackupEngine(ctx context.Context, st *store.Store, repo string) string 
 	return ""
 }
 
-// rusticPruneKeyPrefix keeps, by job, the repository that has been checked
+// pruneCheckedKeyPrefix keeps, by job, the repository that has been checked
 // before a prune of the job: the backup engine reports it
-// (driver.RunResticBackup) and the job mirrors it.
-const rusticPruneKeyPrefix = "rustic-prune-ok:"
+// (driver.RunBackup) and the job mirrors it.
+const pruneCheckedKeyPrefix = "rustic-prune-ok:"
 
 // pruneCheckedValue is what the flag holds for repo: its RepositoryKey, so
 // that any way of writing the address matches and another repository does
@@ -100,23 +100,23 @@ func pruneCheckedValue(repo string) string {
 }
 
 func pruneChecked(ctx context.Context, st *store.Store, jobID, repo string) bool {
-	v, err := st.GetMetaFlag(ctx, rusticPruneKeyPrefix+jobID)
+	v, err := st.GetMetaFlag(ctx, pruneCheckedKeyPrefix+jobID)
 	return err == nil && v != "" && v == pruneCheckedValue(repo)
 }
 
 // setPruneChecked records that repo has been checked before a prune of
 // the job.
 func setPruneChecked(ctx context.Context, st *store.Store, jobID, repo string) error {
-	return st.SetMetaFlag(ctx, rusticPruneKeyPrefix+jobID, pruneCheckedValue(repo))
+	return st.SetMetaFlag(ctx, pruneCheckedKeyPrefix+jobID, pruneCheckedValue(repo))
 }
 
-// forgetRusticPruneOK has the next Rustic run check the repository again.
-func forgetRusticPruneOK(ctx context.Context, st *store.Store, jobID string) error {
-	v, err := st.GetMetaFlag(ctx, rusticPruneKeyPrefix+jobID)
+// forgetPruneChecked has the next Rustic run check the repository again.
+func forgetPruneChecked(ctx context.Context, st *store.Store, jobID string) error {
+	v, err := st.GetMetaFlag(ctx, pruneCheckedKeyPrefix+jobID)
 	if err == nil && v == "" {
 		return nil
 	}
-	return st.SetMetaFlag(ctx, rusticPruneKeyPrefix+jobID, "")
+	return st.SetMetaFlag(ctx, pruneCheckedKeyPrefix+jobID, "")
 }
 
 // keepBackupEngine carries a backup job's program into an edit that does

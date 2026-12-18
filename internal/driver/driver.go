@@ -122,7 +122,7 @@ type Host interface {
 	// jobID scopes restic tags (--tag diskyard-job:<jobID>) so retention NEVER deletes another job's snapshots.
 	// req.Engine is the program that makes the backup; it is never replaced
 	// by the other one.
-	RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error)
+	RunBackup(ctx context.Context, req domain.BackupRequest, logOut io.Writer) (domain.BackupResult, error)
 	// BackupEngines names the installed programs that can make a backup
 	// (domain.BackupEngine*).
 	BackupEngines(ctx context.Context) ([]string, error)
@@ -151,13 +151,13 @@ type Host interface {
 
 	// Backup verification & external backup freshness (run as root so
 	// root-owned 0700 local repositories are readable).
-	// VerifyResticBackup runs `restic check` (optionally --read-data-subset)
+	// VerifyBackup runs `restic check` (optionally --read-data-subset)
 	// and, when verifyRandomFile is set, test-restores one random file of at
 	// most maxSampleMB from the latest snapshot into a private temp directory
 	// and checks its size and SHA-256. Bounded only by ctx. engine is the
 	// program that reads the repository (domain.BackupEngine*, "" for
 	// restic).
-	VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
+	VerifyBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error)
 	// WatchExternalBackup lists snapshots of an external restic, borg, kopia
 	// or pbs repository and returns the tool's raw JSON output. namespace is
 	// a Proxmox Backup Server namespace ("" for the root namespace).

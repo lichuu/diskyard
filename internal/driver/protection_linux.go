@@ -1049,8 +1049,8 @@ func (h *LinuxHost) BackupEngines(context.Context) ([]string, error) {
 	return found, nil
 }
 
-func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
-	fail := func(err error) (domain.ResticBackupResult, error) { return domain.ResticBackupResult{}, err }
+func (h *LinuxHost) RunBackup(ctx context.Context, req domain.BackupRequest, logOut io.Writer) (domain.BackupResult, error) {
+	fail := func(err error) (domain.BackupResult, error) { return domain.BackupResult{}, err }
 	if err := domain.ValidateBackupExcludes(req.Exclude); err != nil {
 		return fail(err)
 	}
@@ -1096,7 +1096,7 @@ func (h *LinuxHost) RunResticBackup(ctx context.Context, req domain.ResticBackup
 	if f.Note != "" {
 		note = ". " + f.Note
 	}
-	return domain.ResticBackupResult{
+	return domain.BackupResult{
 		Engine: domain.BackupEngineName(req.Engine), Pruned: f.Pruned, PruneChecked: f.Checked,
 		Summary: fmt.Sprintf("Backed up %d path(s) to %s%s (tag %s)%s", len(req.Paths), r.Mask(req.Repo), with, tag, note),
 	}, nil

@@ -178,9 +178,9 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 			t.Fatalf("restic check after %s:\n%s", when, out)
 		}
 	}
-	backup := func(ctx context.Context, engine, job string, change func(*domain.ResticBackupRequest), logTo io.Writer) (domain.ResticBackupResult, string, error) {
+	backup := func(ctx context.Context, engine, job string, change func(*domain.BackupRequest), logTo io.Writer) (domain.BackupResult, string, error) {
 		t.Helper()
-		req := domain.ResticBackupRequest{JobID: job, Engine: engine, Repo: rr.repo, Creds: rr.creds, Paths: []string{data}}
+		req := domain.BackupRequest{JobID: job, Engine: engine, Repo: rr.repo, Creds: rr.creds, Paths: []string{data}}
 		if change != nil {
 			change(&req)
 		}
@@ -189,13 +189,13 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 		if logTo != nil {
 			w = io.MultiWriter(&log, logTo)
 		}
-		res, err := NewLinux().RunResticBackup(ctx, req, w)
+		res, err := NewLinux().RunBackup(ctx, req, w)
 		if strings.Contains(log.String()+res.Summary+fmt.Sprint(err), pw) {
 			t.Fatal("the password shows")
 		}
 		return res, log.String(), err
 	}
-	must := func(engine, job string, change func(*domain.ResticBackupRequest)) (domain.ResticBackupResult, string) {
+	must := func(engine, job string, change func(*domain.BackupRequest)) (domain.BackupResult, string) {
 		t.Helper()
 		res, log, err := backup(ctx, engine, job, change, nil)
 		if err != nil {
@@ -327,7 +327,7 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 	}
 
 	// Sources: one inside another, and one that cannot be read in full.
-	must("rustic", "nested", func(r *domain.ResticBackupRequest) { r.Paths = []string{filepath.Join(data, "odd"), data} })
+	must("rustic", "nested", func(r *domain.BackupRequest) { r.Paths = []string{filepath.Join(data, "odd"), data} })
 	resticRestores(newest(backupJobTag("nested")).ID, "of nested folders")
 
 	if rr.name == "local" {
@@ -380,7 +380,7 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 	// The first prune with Rustic: restic checks, only this job's snapshots
 	// go, and the others still restore.
 	others := count(tag2)
-	res, log = must("rustic", "j1", func(r *domain.ResticBackupRequest) { r.KeepDaily = 1 })
+	res, log = must("rustic", "j1", func(r *domain.BackupRequest) { r.KeepDaily = 1 })
 	if !res.Pruned || !res.PruneChecked || !strings.Contains(log, "Checking the repository with restic") {
 		t.Fatalf("%+v\n%s", res, log)
 	}
@@ -397,7 +397,7 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 		must("rustic", "j1", nil)
 	}
 	mustOK(t, os.Remove(big))
-	passed := func(r *domain.ResticBackupRequest) { r.KeepDaily, r.PruneChecked = 1, true }
+	passed := func(r *domain.BackupRequest) { r.KeepDaily, r.PruneChecked = 1, true }
 
 	// Stopped in the middle of that prune.
 	pctx, cancel := context.WithCancel(ctx)
@@ -459,13 +459,13 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 
 	// Back to restic, which prunes what Rustic had marked; then to Rustic
 	// again, whose prune finds those packs gone.
-	res, _ = must("restic", "j1", func(r *domain.ResticBackupRequest) { r.KeepDaily = 1 })
+	res, _ = must("restic", "j1", func(r *domain.BackupRequest) { r.KeepDaily = 1 })
 	if !res.Pruned || count(tag1) != 1 {
 		t.Fatalf("%+v, %d snapshots", res, count(tag1))
 	}
 	checkAll("restic's prune")
 	resticRestores(newest(tag1).ID, "after restic's prune")
-	_, log = must("rustic", "j1", func(r *domain.ResticBackupRequest) { r.KeepDaily = 1 })
+	_, log = must("rustic", "j1", func(r *domain.BackupRequest) { r.KeepDaily = 1 })
 	t.Logf("pruning after restic pruned: again=%v", strings.Contains(log, "pruning again"))
 	checkAll("the last prune")
 	resticRestores(newest(tag1).ID, "at the end")
@@ -509,13 +509,13 @@ func writeInTurn(t *testing.T, rr realRepo, dir, pw string) {
 
 	// Sources Rustic cannot store as restic does are refused.
 	if rr.name == "local" {
-		_, _, err := backup(ctx, "rustic", "j1", func(r *domain.ResticBackupRequest) { r.Paths = append(r.Paths, data+"-gone") }, nil)
+		_, _, err := backup(ctx, "rustic", "j1", func(r *domain.BackupRequest) { r.Paths = append(r.Paths, data+"-gone") }, nil)
 		if err == nil {
 			t.Fatal("a missing folder was passed over")
 		}
 		link := data + "-link"
 		mustOK(t, os.Symlink(data, link))
-		if _, _, err := backup(ctx, "rustic", "j1", func(r *domain.ResticBackupRequest) { r.Paths = []string{link} }, nil); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		if _, _, err := backup(ctx, "rustic", "j1", func(r *domain.BackupRequest) { r.Paths = []string{link} }, nil); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("a folder behind a link: %v", err)
 		}
 	}

@@ -8,7 +8,7 @@ import (
 
 func TestRepoJobsRejectForeignSecretNames(t *testing.T) {
 	t.Parallel()
-	restic := &resticBackupDriver{}
+	restic := &backupDriver{}
 	watch := &backupWatchDriver{}
 	for _, name := range []string{"admin_password_hash", "oidc_client_secret", "alert_route:abc", "remote_mount:x", "webpush:vapid_private_key"} {
 		rs, _ := json.Marshal(map[string]any{"repo": "/srv/repo", "paths": []string{"/srv/media"}, "secretName": name})

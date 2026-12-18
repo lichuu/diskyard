@@ -133,7 +133,7 @@ func (d *snapshotDriver) Run(ctx context.Context, jobID string, spec json.RawMes
 
 // --- backup.restic: Scheduled Restic Backup + Forget/Prune ---
 
-type resticBackupSpec struct {
+type backupSpec struct {
 	Repo string `json:"repo"`
 	// Engine is the program that makes the backups: "restic" or "rustic".
 	// A job without it uses restic (backup_program.go).
@@ -158,15 +158,15 @@ type resticBackupSpec struct {
 	LVMSnapshots []domain.LVMSnapshotSource `json:"lvmSnapshots,omitempty"`
 }
 
-type resticBackupDriver struct {
+type backupDriver struct {
 	store *store.Store
 	host  driver.Host
 }
 
-func (d *resticBackupDriver) Kind() string { return "backup.restic" }
+func (d *backupDriver) Kind() string { return "backup.restic" }
 
-func (d *resticBackupDriver) Validate(spec json.RawMessage) error {
-	var s resticBackupSpec
+func (d *backupDriver) Validate(spec json.RawMessage) error {
+	var s backupSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ const prunedKeyPrefix = "restic-pruned:"
 // pruneDue reports whether this run removes the data of forgotten snapshots.
 // Half a day of slack keeps a weekly cleanup on its weekday when one run
 // starts a little earlier than the last.
-func (s resticBackupSpec) pruneDue(ctx context.Context, st *store.Store, jobID string, now time.Time) bool {
+func (s backupSpec) pruneDue(ctx context.Context, st *store.Store, jobID string, now time.Time) bool {
 	if s.PruneEvery == "" || st == nil {
 		return true
 	}
@@ -236,8 +236,8 @@ func validateRepoSecretName(kind, name string) error {
 	return fmt.Errorf("%s secretName must reference a job or restic repository secret", kind)
 }
 
-func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
-	var s resticBackupSpec
+func (d *backupDriver) Run(ctx context.Context, jobID string, spec json.RawMessage, logOut io.Writer) (string, error) {
+	var s backupSpec
 	if err := json.Unmarshal(spec, &s); err != nil {
 		return "", err
 	}
@@ -260,7 +260,7 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 	if err := domain.ValidateLVMSnapshotSources(s.LVMSnapshots, s.Paths); err != nil {
 		return "", err
 	}
-	return d.runResticSteps(ctx, jobID, s, logOut, func(ctx context.Context, snapDirs []string) (string, error) {
+	return d.runBackupSteps(ctx, jobID, s, logOut, func(ctx context.Context, snapDirs []string) (string, error) {
 		// The snapshots were just mounted by this run: only the folders
 		// are guarded.
 		guard, err := checkSources(ctx, d.store, d.host, jobID, s.Paths, guardOptions{
@@ -282,10 +282,10 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 		// repository counts as unchecked: what a run that fails or never
 		// ends wrote is not known to be checked.
 		checked := pruneChecked(ctx, d.store, jobID, s.Repo)
-		if err := forgetRusticPruneOK(ctx, d.store, jobID); err != nil {
+		if err := forgetPruneChecked(ctx, d.store, jobID); err != nil {
 			return "", err
 		}
-		res, err := d.host.RunResticBackup(ctx, domain.ResticBackupRequest{
+		res, err := d.host.RunBackup(ctx, domain.BackupRequest{
 			JobID: jobID, Engine: s.Engine, PruneChecked: checked, Repo: s.Repo, Creds: RepoCredentials(ctx, d.store, "restic", s.Repo, pw),
 			Paths: paths, Exclude: s.Exclude,
 			KeepDaily: s.KeepDaily, KeepWeekly: s.KeepWeekly, KeepMonthly: s.KeepMonthly, SkipPrune: !prune,

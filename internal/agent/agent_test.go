@@ -132,8 +132,8 @@ func TestAgentEnforcesRootOwnedPolicyOverCallerParams(t *testing.T) {
 	}, domain.RepoCredentials{Password: "pw"}, nil); err == nil {
 		t.Fatal("expected RestoreBackup outside policy roots to be rejected")
 	}
-	if _, err := cli.RunResticBackup(ctx, domain.ResticBackupRequest{JobID: "j1", Repo: "/srv/backups/repo", Creds: domain.RepoCredentials{Password: "pw"}, Paths: []string{"/etc/shadow"}, KeepDaily: 1}, nil); err == nil {
-		t.Fatal("expected RunResticBackup on /etc/shadow to be rejected")
+	if _, err := cli.RunBackup(ctx, domain.BackupRequest{JobID: "j1", Repo: "/srv/backups/repo", Creds: domain.RepoCredentials{Password: "pw"}, Paths: []string{"/etc/shadow"}, KeepDaily: 1}, nil); err == nil {
+		t.Fatal("expected RunBackup on /etc/shadow to be rejected")
 	}
 
 	// 5. The source check answers inside the share roots only, and carries

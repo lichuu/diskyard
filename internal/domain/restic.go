@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// ResticBackupRequest is one backup to a restic repository with its
+// BackupRequest is one backup to a restic repository with its
 // retention.
-type ResticBackupRequest struct {
+type BackupRequest struct {
 	JobID string `json:"jobId,omitempty"`
 	// Engine is the program that makes it (BackupEngine*, "" for restic).
 	Engine string          `json:"engine,omitempty"`
@@ -30,15 +30,15 @@ type ResticBackupRequest struct {
 	PruneChecked bool `json:"rusticPruneOK,omitempty"`
 }
 
-// ResticBackupResult is what a backup run that succeeded did.
-type ResticBackupResult struct {
+// BackupResult is what a backup run that succeeded did.
+type BackupResult struct {
 	Summary string `json:"summary"`
 	// Engine is the program that made the backup.
 	Engine string `json:"engine,omitempty"`
 	// Pruned is set when the data of forgotten snapshots was removed.
 	Pruned bool `json:"pruned,omitempty"`
 	// PruneChecked says whether the repository is now checked: see
-	// ResticBackupRequest. A job keeps what its last run says; restic
+	// BackupRequest. A job keeps what its last run says; restic
 	// always says no.
 	PruneChecked bool `json:"rusticPruneOK,omitempty"`
 }

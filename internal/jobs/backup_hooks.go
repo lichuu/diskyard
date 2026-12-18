@@ -35,7 +35,7 @@ func rootSpecFields(kind string, spec json.RawMessage) (before, after [][]string
 	if kind != "backup.restic" || len(spec) == 0 {
 		return nil, nil, nil
 	}
-	var s resticBackupSpec
+	var s backupSpec
 	if json.Unmarshal(spec, &s) != nil {
 		return nil, nil, nil
 	}
@@ -88,7 +88,7 @@ func CheckOutsideSources(ctx context.Context, st *store.Store, kind string, cur,
 	if err != nil {
 		return err
 	}
-	read := func(raw json.RawMessage) (s resticBackupSpec, outside []string) {
+	read := func(raw json.RawMessage) (s backupSpec, outside []string) {
 		if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
 			return s, nil
 		}
@@ -150,9 +150,9 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithCancel(ctx)
 }
 
-// runResticSteps runs backup between the commands before and after and the
+// runBackupSteps runs backup between the commands before and after and the
 // LVM snapshots. backup gets the snapshots' mount folders.
-func (d *resticBackupDriver) runResticSteps(ctx context.Context, jobID string, s resticBackupSpec, logOut io.Writer, backup func(context.Context, []string) (string, error)) (string, error) {
+func (d *backupDriver) runBackupSteps(ctx context.Context, jobID string, s backupSpec, logOut io.Writer, backup func(context.Context, []string) (string, error)) (string, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}

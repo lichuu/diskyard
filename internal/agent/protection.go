@@ -23,11 +23,11 @@ func (s *Server) registerProtectionRPCs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /rpc/cloud/remotes/import", s.handleImportCloudRemotes)
 	mux.HandleFunc("POST /rpc/cloud/mirror", s.handleRunCloudMirror)
 	mux.HandleFunc("POST /rpc/source/inspect", s.handleInspectSource)
-	mux.HandleFunc("POST /rpc/backup/run", s.handleRunResticBackup)
+	mux.HandleFunc("POST /rpc/backup/run", s.handleRunBackup)
 	mux.HandleFunc("POST /rpc/backup/engines", s.handleBackupEngines)
 	mux.HandleFunc("POST /rpc/backup/snapshots", s.handleListBackupSnapshots)
 	mux.HandleFunc("POST /rpc/backup/restore", s.handleRestoreBackup)
-	mux.HandleFunc("POST /rpc/backup/verify", s.handleVerifyResticBackup)
+	mux.HandleFunc("POST /rpc/backup/verify", s.handleVerifyBackup)
 	mux.HandleFunc("POST /rpc/backup/watch", s.handleWatchExternalBackup)
 	mux.HandleFunc("POST /rpc/replication/run", s.handleRunReplication)
 	mux.HandleFunc("POST /rpc/remotes/mount", s.handleMountRemote)
@@ -56,12 +56,12 @@ type namesReq struct {
 type nameOnlyReq struct {
 	Name string `json:"name"`
 }
-type resticRepoReq struct {
+type backupRepoReq struct {
 	Repo   string                 `json:"repo"`
 	Creds  domain.RepoCredentials `json:"creds"`
 	Engine string                 `json:"engine,omitempty"`
 }
-type resticRestoreReq struct {
+type backupRestoreReq struct {
 	Req   domain.BackupRestoreRequest `json:"req"`
 	Creds domain.RepoCredentials      `json:"creds"`
 }
@@ -193,8 +193,8 @@ func (s *Server) handleInspectSource(w http.ResponseWriter, r *http.Request) {
 	writeRPCResp(w, res, err)
 }
 
-func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
-	var req domain.ResticBackupRequest
+func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request) {
+	var req domain.BackupRequest
 	if !decodeReq(w, r, &req) {
 		return
 	}
@@ -212,7 +212,7 @@ func (s *Server) handleRunResticBackup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.streamRun(w, r, repositoryDest(req.Repo), func(logOut io.Writer) (any, error) {
-		return s.Host.RunResticBackup(r.Context(), req, logOut)
+		return s.Host.RunBackup(r.Context(), req, logOut)
 	})
 }
 
@@ -229,7 +229,7 @@ func (s *Server) handleBackupEngines(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Request) {
-	var req resticRepoReq
+	var req backupRepoReq
 	if !decodeReq(w, r, &req) {
 		return
 	}
@@ -242,7 +242,7 @@ func (s *Server) handleListBackupSnapshots(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
-	var req resticRestoreReq
+	var req backupRestoreReq
 	if !decodeReq(w, r, &req) {
 		return
 	}
@@ -402,14 +402,14 @@ func (c *Client) RunCloudMirror(ctx context.Context, req domain.CloudMirrorReque
 	return out.Summary, nil
 }
 
-func (c *Client) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
-	var out domain.ResticBackupResult
+func (c *Client) RunBackup(ctx context.Context, req domain.BackupRequest, logOut io.Writer) (domain.BackupResult, error) {
+	var out domain.BackupResult
 	if err := c.callStream(ctx, "/rpc/backup/run", req, &out, logOut); err != nil {
-		return domain.ResticBackupResult{}, err
+		return domain.BackupResult{}, err
 	}
 	if want := domain.BackupEngineName(req.Engine); want != domain.BackupEngineRestic && out.Engine != want {
 		// An agent from before the choice takes every backup for restic's.
-		return domain.ResticBackupResult{}, fmt.Errorf("diskyardd is older than this version and made the backup with restic, not %s; restart it", want)
+		return domain.BackupResult{}, fmt.Errorf("diskyardd is older than this version and made the backup with restic, not %s; restart it", want)
 	}
 	if out.Engine == "" {
 		// An agent from before the choice ran restic and does not say
@@ -427,12 +427,12 @@ func (c *Client) BackupEngines(ctx context.Context) ([]string, error) {
 
 func (c *Client) ListBackupSnapshots(ctx context.Context, repo string, creds domain.RepoCredentials, engine string) ([]domain.BackupSnapshot, error) {
 	var out []domain.BackupSnapshot
-	return out, c.call(ctx, "/rpc/backup/snapshots", resticRepoReq{Repo: repo, Creds: creds, Engine: engine}, &out)
+	return out, c.call(ctx, "/rpc/backup/snapshots", backupRepoReq{Repo: repo, Creds: creds, Engine: engine}, &out)
 }
 
 func (c *Client) RestoreBackup(ctx context.Context, req domain.BackupRestoreRequest, creds domain.RepoCredentials, logOut io.Writer) (string, error) {
 	var out runSummaryResp
-	if err := c.callStream(ctx, "/rpc/backup/restore", resticRestoreReq{Req: req, Creds: creds}, &out, logOut); err != nil {
+	if err := c.callStream(ctx, "/rpc/backup/restore", backupRestoreReq{Req: req, Creds: creds}, &out, logOut); err != nil {
 		return "", err
 	}
 	return out.Summary, nil

@@ -20,18 +20,18 @@ type programHost struct {
 	*driver.MockHost
 	engines []string
 	err     error
-	req     domain.ResticBackupRequest
-	res     domain.ResticBackupResult
+	req     domain.BackupRequest
+	res     domain.BackupResult
 	fail    error
 	read    string
 }
 
 func (h *programHost) BackupEngines(context.Context) ([]string, error) { return h.engines, h.err }
 
-func (h *programHost) RunResticBackup(_ context.Context, req domain.ResticBackupRequest, _ io.Writer) (domain.ResticBackupResult, error) {
+func (h *programHost) RunBackup(_ context.Context, req domain.BackupRequest, _ io.Writer) (domain.BackupResult, error) {
 	h.req = req
 	if h.fail != nil {
-		return domain.ResticBackupResult{}, h.fail
+		return domain.BackupResult{}, h.fail
 	}
 	return h.res, nil
 }
@@ -152,14 +152,14 @@ func TestStoredJobWithoutAProgramStaysWithRestic(t *testing.T) {
 	if err != nil || string(j.Spec) != old {
 		t.Fatalf("%s, %v", j.Spec, err)
 	}
-	var s resticBackupSpec
+	var s backupSpec
 	if err := json.Unmarshal(j.Spec, &s); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := json.Marshal(s); strings.Contains(string(b), "engine") {
 		t.Fatalf("%s", b)
 	}
-	d := &resticBackupDriver{store: st, host: h}
+	d := &backupDriver{store: st, host: h}
 	h.MockHost.SetSourceState("/srv/a", domain.SourceState{Exists: true, IsDir: true, MountPoint: "/srv"})
 	if _, err := d.Run(ctx, "j", j.Spec, io.Discard); err != nil {
 		t.Fatal(err)
@@ -178,10 +178,10 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	h.MockHost.SetSourceState("/srv/a", domain.SourceState{Exists: true, IsDir: true, MountPoint: "/srv"})
 	const rustic = `{"repo":"/srv/r","paths":["/srv/a"],"keepDaily":7,"pruneEvery":"week","engine":"rustic"}`
 	saveBackup(t, st, "j", rustic)
-	d := &resticBackupDriver{store: st, host: h}
+	d := &backupDriver{store: st, host: h}
 	run := func(passed, pruned bool) {
 		t.Helper()
-		h.res = domain.ResticBackupResult{Summary: "ok", Engine: "rustic", Pruned: pruned, PruneChecked: passed}
+		h.res = domain.BackupResult{Summary: "ok", Engine: "rustic", Pruned: pruned, PruneChecked: passed}
 		j, err := st.GetJob(ctx, "j")
 		if err != nil {
 			t.Fatal(err)
@@ -247,7 +247,7 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 		t.Fatal("not checked again for another repository")
 	}
 	// What 2.1.0 stored, the address as written, does not count.
-	if err := st.SetMetaFlag(ctx, rusticPruneKeyPrefix+"j", "/srv/r"); err != nil {
+	if err := st.SetMetaFlag(ctx, pruneCheckedKeyPrefix+"j", "/srv/r"); err != nil {
 		t.Fatal(err)
 	}
 	if run(true, true); h.req.PruneChecked {
@@ -255,7 +255,7 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	}
 	// A run with restic, however the spec was changed: restic reports the
 	// repository unchecked, and the job keeps what it reports.
-	h.res = domain.ResticBackupResult{Summary: "ok", Engine: "restic", Pruned: true}
+	h.res = domain.BackupResult{Summary: "ok", Engine: "restic", Pruned: true}
 	if _, err := d.Run(ctx, "j", json.RawMessage(strings.Replace(rustic, `,"engine":"rustic"`, "", 1)), io.Discard); err != nil {
 		t.Fatal(err)
 	}

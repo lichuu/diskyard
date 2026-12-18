@@ -35,7 +35,7 @@ type watchBackupResp struct {
 	Output []byte `json:"output"`
 }
 
-func (s *Server) handleVerifyResticBackup(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleVerifyBackup(w http.ResponseWriter, r *http.Request) {
 	var req verifyBackupReq
 	if !decodeReq(w, r, &req) {
 		return
@@ -47,7 +47,7 @@ func (s *Server) handleVerifyResticBackup(w http.ResponseWriter, r *http.Request
 	// A check waits for a backup of the same repository, and a backup for it.
 	s.streamRun(w, r, repositoryDest(req.Repo), func(logOut io.Writer) (any, error) {
 		var buf bytes.Buffer
-		sum, err := s.Host.VerifyResticBackup(r.Context(), req.Repo, req.Creds, req.Engine, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, io.MultiWriter(logOut, &buf))
+		sum, err := s.Host.VerifyBackup(r.Context(), req.Repo, req.Creds, req.Engine, req.ReadDataSubset, req.VerifyRandomFile, req.MaxSampleMB, io.MultiWriter(logOut, &buf))
 		if err != nil && buf.Len() > 0 {
 			// Keep the tool's own output with the failure: it is the diagnosis.
 			err = fmt.Errorf("%w\n%s", err, strings.TrimSpace(buf.String()))
@@ -156,7 +156,7 @@ func backupRepoLocalPath(tool, repo string) (string, bool, error) {
 
 // --- Client methods implementing driver.Host ---
 
-func (c *Client) VerifyResticBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
+func (c *Client) VerifyBackup(ctx context.Context, repo string, creds domain.RepoCredentials, engine, readDataSubset string, verifyRandomFile bool, maxSampleMB int, logOut io.Writer) (string, error) {
 	var out runSummaryResp
 	if err := c.callStream(ctx, "/rpc/backup/verify", verifyBackupReq{
 		Repo: repo, Creds: creds, Engine: engine, ReadDataSubset: readDataSubset,

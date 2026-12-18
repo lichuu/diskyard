@@ -161,10 +161,10 @@ type blockingBackup struct {
 	started chan struct{}
 }
 
-func (h *blockingBackup) RunResticBackup(ctx context.Context, req domain.ResticBackupRequest, logOut io.Writer) (domain.ResticBackupResult, error) {
+func (h *blockingBackup) RunBackup(ctx context.Context, req domain.BackupRequest, logOut io.Writer) (domain.BackupResult, error) {
 	close(h.started)
 	<-ctx.Done()
-	return domain.ResticBackupResult{}, ctx.Err()
+	return domain.BackupResult{}, ctx.Err()
 }
 
 func TestStoppedBackupStillRunsCommandsAfterAndRemovesTheSnapshot(t *testing.T) {

@@ -16,8 +16,8 @@ import (
 // choice of program: with a summary alone.
 type olderAgentHost struct{ *driver.MockHost }
 
-func (olderAgentHost) RunResticBackup(context.Context, domain.ResticBackupRequest, io.Writer) (domain.ResticBackupResult, error) {
-	return domain.ResticBackupResult{Summary: "Backed up 1 path(s)"}, nil
+func (olderAgentHost) RunBackup(context.Context, domain.BackupRequest, io.Writer) (domain.BackupResult, error) {
+	return domain.BackupResult{Summary: "Backed up 1 path(s)"}, nil
 }
 
 func TestClientReadsABackupOfAnOlderAgent(t *testing.T) {
@@ -30,7 +30,7 @@ func TestClientReadsABackupOfAnOlderAgent(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-errCh })
 	waitSocket(t, sock)
 	cli := agent.NewClient(sock)
-	req := domain.ResticBackupRequest{JobID: "j", Repo: filepath.Join(root, "repo"), Paths: []string{root}}
+	req := domain.BackupRequest{JobID: "j", Repo: filepath.Join(root, "repo"), Paths: []string{root}}
 	for _, c := range []struct {
 		keep, skip, pruned bool
 	}{{true, false, true}, {true, true, false}, {false, false, false}} {
@@ -38,14 +38,14 @@ func TestClientReadsABackupOfAnOlderAgent(t *testing.T) {
 		if c.keep {
 			req.KeepDaily = 7
 		}
-		res, err := cli.RunResticBackup(context.Background(), req, io.Discard)
+		res, err := cli.RunBackup(context.Background(), req, io.Discard)
 		if err != nil || res.Engine != domain.BackupEngineRestic || res.Pruned != c.pruned || res.PruneChecked {
 			t.Errorf("%+v: %+v, %v", c, res, err)
 		}
 	}
 	// It cannot have made a backup with Rustic.
 	req.Engine = domain.BackupEngineRustic
-	if _, err := cli.RunResticBackup(context.Background(), req, io.Discard); err == nil {
+	if _, err := cli.RunBackup(context.Background(), req, io.Discard); err == nil {
 		t.Error("a backup with restic was taken for one with Rustic")
 	}
 }

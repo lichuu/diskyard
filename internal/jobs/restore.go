@@ -23,13 +23,13 @@ import (
 // a restore does not start while the job backs up.
 
 // resticJob reads a backup.restic job and what it takes to open its repository.
-func (e *Engine) resticJob(ctx context.Context, jobID string) (*resticBackupDriver, resticBackupSpec, domain.RepoCredentials, error) {
-	var spec resticBackupSpec
+func (e *Engine) resticJob(ctx context.Context, jobID string) (*backupDriver, backupSpec, domain.RepoCredentials, error) {
+	var spec backupSpec
 	j, err := e.store.GetJob(ctx, jobID)
 	if err != nil {
 		return nil, spec, domain.RepoCredentials{}, err
 	}
-	d, ok := e.drivers[j.Kind].(*resticBackupDriver)
+	d, ok := e.drivers[j.Kind].(*backupDriver)
 	if !ok {
 		return nil, spec, domain.RepoCredentials{}, invalidf("job %q is a %s job; only restic backup jobs can be restored from", j.Name, j.Kind)
 	}
