@@ -194,6 +194,9 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 		t.Helper()
 		j, _ := st.GetJob(ctx, "j")
 		spec := strings.Replace(string(j.Spec), from, to, 1)
+		if !strings.Contains(string(j.Spec), from) {
+			t.Fatalf("%s is not in %s", from, j.Spec)
+		}
 		if _, err := e.UpdateJob(ctx, "j", JobChange{Name: new("j"), Spec: json.RawMessage(spec)}); err != nil {
 			t.Fatal(err)
 		}
@@ -215,17 +218,40 @@ func TestRusticPruneGateIsPerJobRepositoryAndSwitch(t *testing.T) {
 	if run(true, false); !h.req.PruneChecked {
 		t.Fatal("an unrelated edit asked for the check again")
 	}
-	// To restic and back, without a run between.
+	// To restic and back, or to another repository and back, without a
+	// run between: nothing was written in between.
 	edit(`"engine":"rustic"`, `"engine":"restic"`)
 	edit(`"engine":"restic"`, `"engine":"rustic"`)
-	if run(true, true); h.req.PruneChecked {
-		t.Fatal("not checked again after restic")
+	if run(true, true); !h.req.PruneChecked {
+		t.Fatal("checked again after a switch with no run")
 	}
-	// To another repository and back.
 	edit(`"/srv/r"`, `"/srv/r2"`)
 	edit(`"/srv/r2"`, `"/srv/r"`)
+	if run(true, true); !h.req.PruneChecked {
+		t.Fatal("checked again after a move with no run")
+	}
+	// Another repository is not checked; the same one written another way
+	// is.
+	edit(`"/srv/r"`, `"/srv/r2"`)
+	if run(true, true); h.req.PruneChecked {
+		t.Fatal("another repository counted as checked")
+	}
+	edit(`"/srv/r2"`, `"s3:https://h.example/b/r2"`)
+	run(true, true)
+	edit(`"s3:https://h.example/b/r2"`, `"s3:https://h.example:443/b/r2/"`)
+	if run(true, true); !h.req.PruneChecked {
+		t.Fatal("the same repository did not count as checked")
+	}
+	edit(`"s3:https://h.example:443/b/r2/"`, `"/srv/r"`)
 	if run(true, true); h.req.PruneChecked {
 		t.Fatal("not checked again for another repository")
+	}
+	// What 2.1.0 stored, the address as written, does not count.
+	if err := st.SetMetaFlag(ctx, rusticPruneKeyPrefix+"j", "/srv/r"); err != nil {
+		t.Fatal(err)
+	}
+	if run(true, true); h.req.PruneChecked {
+		t.Fatal("a flag of 2.1.0 counted")
 	}
 	// A run with restic, however the spec was changed: restic reports the
 	// repository unchecked, and the job keeps what it reports.

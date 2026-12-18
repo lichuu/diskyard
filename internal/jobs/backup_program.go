@@ -91,9 +91,23 @@ func RepoBackupEngine(ctx context.Context, st *store.Store, repo string) string 
 // (driver.RunResticBackup) and the job mirrors it.
 const rusticPruneKeyPrefix = "rustic-prune-ok:"
 
+// pruneCheckedValue is what the flag holds for repo: its RepositoryKey, so
+// that any way of writing the address matches and another repository does
+// not. 2.1.0 stored the address as written, which never matches this: such
+// a job checks once more.
+func pruneCheckedValue(repo string) string {
+	return "repository " + driver.RepositoryKey(repo)
+}
+
 func pruneChecked(ctx context.Context, st *store.Store, jobID, repo string) bool {
 	v, err := st.GetMetaFlag(ctx, rusticPruneKeyPrefix+jobID)
-	return err == nil && v != "" && v == repo
+	return err == nil && v != "" && v == pruneCheckedValue(repo)
+}
+
+// setPruneChecked records that repo has been checked before a prune of
+// the job.
+func setPruneChecked(ctx context.Context, st *store.Store, jobID, repo string) error {
+	return st.SetMetaFlag(ctx, rusticPruneKeyPrefix+jobID, pruneCheckedValue(repo))
 }
 
 // forgetRusticPruneOK has the next Rustic run check the repository again.
@@ -103,16 +117,6 @@ func forgetRusticPruneOK(ctx context.Context, st *store.Store, jobID string) err
 		return nil
 	}
 	return st.SetMetaFlag(ctx, rusticPruneKeyPrefix+jobID, "")
-}
-
-// BackupTargetChanged is called before a job's spec is replaced: a change of
-// the program or the repository means the repository must be checked again
-// before Rustic prunes it.
-func BackupTargetChanged(ctx context.Context, st *store.Store, j domain.Job, next json.RawMessage) error {
-	if j.Kind != "backup.restic" || specField(j.Spec, "repo") == specField(next, "repo") && jobEngine(j.Spec) == jobEngine(next) {
-		return nil
-	}
-	return forgetRusticPruneOK(ctx, st, j.ID)
 }
 
 // keepBackupEngine carries a backup job's program into an edit that does

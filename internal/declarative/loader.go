@@ -436,11 +436,6 @@ func Apply(ctx context.Context, st *store.Store, host store.ShareHost, decl Decl
 		}
 	}
 	for _, j := range decl.Jobs {
-		if cur, err := st.GetJob(ctx, j.ID); err == nil {
-			if err := jobs.BackupTargetChanged(ctx, st, cur, j.Spec); err != nil {
-				return summary, err
-			}
-		}
 		if err := st.UpsertJob(ctx, j); err != nil {
 			return summary, fmt.Errorf("upsert job %q: %w", j.ID, err)
 		}

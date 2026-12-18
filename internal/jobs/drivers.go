@@ -294,7 +294,7 @@ func (d *resticBackupDriver) Run(ctx context.Context, jobID string, spec json.Ra
 			return "", err
 		}
 		if res.PruneChecked {
-			if err := d.store.SetMetaFlag(ctx, rusticPruneKeyPrefix+jobID, s.Repo); err != nil {
+			if err := setPruneChecked(ctx, d.store, jobID, s.Repo); err != nil {
 				_, _ = fmt.Fprintf(logOut, "Could not record that the repository was checked: %v\n", err)
 			}
 		}
