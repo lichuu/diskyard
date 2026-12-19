@@ -3,6 +3,7 @@
 import type { PoolLike } from './helpers';
 
 export interface JobRecordLike {
+  updatedAt?: string;
   id: string;
   name: string;
   kind: string;
@@ -42,6 +43,7 @@ function setProgram(spec: Record<string, unknown>, program: BackupProgram) {
 }
 
 export interface JobEditorState {
+  expectedUpdatedAt?: string;
   id: string;
   kind: string;
   name: string;
@@ -148,6 +150,7 @@ export interface JobEditorState {
 }
 
 export interface JobUpdatePayload {
+  expectedUpdatedAt?: string;
   name: string;
   kind: string;
   schedule: string;
@@ -276,12 +279,12 @@ export function jobToEditorState(
     : [];
   const matchedShareById = shareId ? shares.find((s) => s.id === shareId) : undefined;
   const backupSourceMode: 'share' | 'paths' =
-    !shareId && rawPaths.length > 0 ? 'paths' : 'share';
+    shareId ? 'share' : 'paths';
 
   // Resolve shareName for share-based jobs
   let shareName = specStr(spec, 'shareName');
   if (job.kind === 'backup.restic') {
-    shareName = matchedShareById?.name || shares[0]?.name || '';
+    shareName = matchedShareById?.name || '';
   }
 
   // Resolve maint.scrub pool
@@ -339,6 +342,7 @@ export function jobToEditorState(
     name: job.name,
     schedule: job.schedule || '',
     enabled: Boolean(job.enabled),
+    expectedUpdatedAt: job.updatedAt,
     originalSpec: spec,
     hasStoredSecret: Boolean(specStr(spec, 'secretName')),
     secret: '',
@@ -347,7 +351,7 @@ export function jobToEditorState(
     shareName: job.kind === 'backup.pull.ssh' ? pullShareName : shareName,
 
     snapPrefix: specStr(spec, 'prefix') || 'auto',
-    snapKeepCount: specNum(spec, 'keepCount', 14),
+    snapKeepCount: specNum(spec, 'keepCount', 0),
 
     pruneOlderThanDays: specNum(spec, 'olderThanDays', 30),
 
@@ -361,8 +365,8 @@ export function jobToEditorState(
     backupShareId: shareId,
     backupPathsText: rawPaths.join('\n'),
     backupRepo: specStr(spec, 'repo'),
-    keepDaily: specNum(spec, 'keepDaily', 7),
-    keepWeekly: specNum(spec, 'keepWeekly', 4),
+    keepDaily: specNum(spec, 'keepDaily', 0),
+    keepWeekly: specNum(spec, 'keepWeekly', 0),
     keepMonthly: specNum(spec, 'keepMonthly', 0),
     pruneEvery: specStr(spec, 'pruneEvery') === 'week' ? 'week' : '',
     backupExcludeText: Array.isArray(spec.exclude)
@@ -389,7 +393,7 @@ export function jobToEditorState(
     remoteName: specStr(spec, 'remoteName'),
     destPath: specStr(spec, 'destPath'),
     mirrorMode: specStr(spec, 'mode') === 'sync' ? 'sync' : 'copy',
-    maxDelete: specNum(spec, 'maxDelete', 50),
+    maxDelete: specNum(spec, 'maxDelete', 0),
     dryRun: specBool(spec, 'dryRun', false),
 
     replTarget: specStr(spec, 'target'),
@@ -545,8 +549,8 @@ export function buildJobUpdatePayload(
       return { ok: false, error: 'Keep count must be 0 or greater.' };
     }
     spec.shareName = origShare || nextShare;
-    spec.prefix = origPrefix;
-    spec.keepCount = keepCount;
+    if ('prefix' in spec) spec.prefix = origPrefix;
+    if (keepCount || 'keepCount' in spec) spec.keepCount = keepCount;
   } else if (kind === 'backup.restic') {
     const repo = state.backupRepo.trim();
     if (!repo) {
@@ -560,8 +564,8 @@ export function buildJobUpdatePayload(
     }
     spec.repo = repo;
     setProgram(spec, state.backupProgram);
-    spec.keepDaily = keepDaily;
-    spec.keepWeekly = keepWeekly;
+    if (keepDaily || 'keepDaily' in spec) spec.keepDaily = keepDaily;
+    if (keepWeekly || 'keepWeekly' in spec) spec.keepWeekly = keepWeekly;
     if (keepMonthly > 0) spec.keepMonthly = keepMonthly;
     else delete spec.keepMonthly;
     if (state.pruneEvery === 'week') spec.pruneEvery = 'week';
@@ -600,8 +604,7 @@ export function buildJobUpdatePayload(
       else delete spec.paths;
       delete spec.shareId;
     } else {
-      const selectedShare = shares.find((s) => s.name === state.shareName.trim());
-      const resolvedId = selectedShare?.id || state.backupShareId.trim();
+      const resolvedId = state.backupShareId.trim();
       if (!resolvedId) {
         return { ok: false, error: 'Select a share to back up or switch to fixed paths.' };
       }
@@ -684,7 +687,7 @@ export function buildJobUpdatePayload(
     }
 
     const excludes = state.pullExcludes
-      .split(/[\n,]/)
+      .split('\n')
       .map((e) => e.trim())
       .filter(Boolean);
     if (excludes.some((e) => e.startsWith('-'))) {
@@ -696,7 +699,7 @@ export function buildJobUpdatePayload(
     }
 
     spec.sshHost = state.pullSshHost.trim();
-    spec.port = port;
+    if (port !== 22 || 'port' in spec) spec.port = port;
     spec.remotePath = remotePath;
     spec.destPath = destPath;
     if (state.pullDelete) spec.delete = true;
@@ -747,19 +750,19 @@ export function buildJobUpdatePayload(
     if (!remoteName) {
       return { ok: false, error: 'Select a configured cloud remote.' };
     }
-    const destPath = state.destPath.trim() || shareName;
+    const destPath = state.destPath.trim();
     const mode = state.mirrorMode === 'sync' ? 'sync' : 'copy';
     spec.shareName = shareName;
     spec.remoteName = remoteName;
-    spec.destPath = destPath;
-    spec.mode = mode;
-    spec.dryRun = Boolean(state.dryRun);
+    if (destPath || 'destPath' in spec) spec.destPath = destPath;
+    if (mode === 'sync' || 'mode' in spec) spec.mode = mode;
+    if (state.dryRun || 'dryRun' in spec) spec.dryRun = Boolean(state.dryRun);
     if (mode === 'sync') {
-      const maxDelete = Math.floor(Number(state.maxDelete ?? 50));
+      const maxDelete = Math.floor(Number(state.maxDelete ?? 0));
       if (!Number.isFinite(maxDelete) || maxDelete < 0) {
         return { ok: false, error: 'Maximum deletions per run must be 0 or greater.' };
       }
-      spec.maxDelete = maxDelete;
+      if (maxDelete || 'maxDelete' in spec) spec.maxDelete = maxDelete;
     } else {
       delete spec.maxDelete;
     }
@@ -890,6 +893,7 @@ export function buildJobUpdatePayload(
     enabled,
     spec,
   };
+  if (state.expectedUpdatedAt) body.expectedUpdatedAt = state.expectedUpdatedAt;
   if (secret) body.secret = secret;
   if (state.clearSecret) body.clearSecret = true;
   if (hasRepoCreds) body.repoCredentials = repoCredentials;

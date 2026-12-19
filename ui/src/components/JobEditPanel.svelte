@@ -107,6 +107,24 @@
     return null;
   });
 
+  // Credentials typed for one repository must never follow a destination edit.
+  let repoKey = $derived(currentRepoInfo ? JSON.stringify([currentRepoInfo.tool, currentRepoInfo.repo]) : '');
+  let requestNumber = 0;
+  $effect(() => {
+    repoKey;
+    untrack(() => {
+      requestNumber++;
+      credLoadedKey = '';
+      credLoading = false;
+      credFields = [];
+      credBackend = '';
+      credPasswordSet = false;
+      credErr = '';
+      draft.repoCredValues = {};
+      draft.repoCredClear = {};
+    });
+  });
+
   let supportsSecret = $derived(
     draft.kind === 'backup.restic' ||
       draft.kind === 'backup.verify' ||
@@ -222,12 +240,14 @@
       credLoadedKey = '';
       return;
     }
-    const key = `${tool}::${cleanRepo}`;
+    const key = JSON.stringify([tool, cleanRepo]);
+    const request = ++requestNumber;
     credLoading = true;
     credErr = '';
     const res = await api.GET('/api/v1/backups/credentials', {
       params: { query: { tool, repo: cleanRepo } },
     });
+    if (request !== requestNumber || key !== repoKey) return;
     credLoading = false;
     if (res.error) {
       credErr = apiErr(res.error);
@@ -520,12 +540,13 @@
         {#if draft.backupSourceMode === 'share'}
           <label class="field">Share
             {#if shares.length > 0}
-              <select bind:value={draft.shareName}>
+              <select bind:value={draft.backupShareId} required>
+                <option value="" disabled>Select a share</option>
                 {#if draft.backupShareId && !shares.some((s) => s.id === draft.backupShareId)}
-                  <option value="">Keep the current share ({draft.backupShareId})</option>
+                  <option value={draft.backupShareId}>Keep the current share ({draft.backupShareId})</option>
                 {/if}
                 {#each shares as sh}
-                  <option value={sh.name}>{sh.name}</option>
+                  <option value={sh.id}>{sh.name}</option>
                 {/each}
               </select>
             {:else}
@@ -729,10 +750,10 @@
           </label>
         {/if}
         <details class="reveal">
-          <summary>Folder in the cloud, {draft.destPath || draft.shareName}</summary>
+          <summary>Folder in the cloud, {draft.destPath || 'remote root'}</summary>
           <div class="stack sub">
             <label class="field">Folder in the cloud
-              <input type="text" bind:value={draft.destPath} placeholder={draft.shareName || 'backups'} required />
+              <input type="text" bind:value={draft.destPath} placeholder="Remote root" required={Boolean(draft.originalSpec.destPath)} />
             </label>
             <label class="tick">
               <input type="checkbox" bind:checked={draft.dryRun} />
@@ -921,7 +942,7 @@
                     bind:checked={draft.clearSecret}
                     onchange={() => { if (draft.clearSecret) draft.secret = ''; }}
                   />
-                  <span>Forget the saved one</span>
+                  <span>Forget this job’s saved {secretLabel.toLowerCase()}</span>
                 </label>
               {/if}
             {/if}
@@ -954,11 +975,10 @@
       </details>
 
       {#if currentRepoInfo}
-        {@const expectedKey = `${currentRepoInfo.tool}::${currentRepoInfo.repo}`}
         <details class="reveal">
           <summary>Storage login{credBackend ? `, ${credBackend}` : ''}</summary>
           <div class="stack sub">
-            {#if credLoadedKey !== expectedKey}
+            {#if credLoadedKey !== repoKey}
               <div>
                 <button
                   type="button"
@@ -974,6 +994,8 @@
               <div class="notice bad">{credErr}</div>
             {:else if credLoading}
               <span class="muted small">Checking…</span>
+            {:else if credLoadedKey !== repoKey}
+              <span class="muted small">Load this repository to edit its credentials.</span>
             {:else if credFields.length === 0}
               <span class="muted small">None needed.</span>
             {:else}

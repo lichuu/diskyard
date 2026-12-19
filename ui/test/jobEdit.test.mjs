@@ -67,7 +67,7 @@ test('backup.restic edit preserves hidden fields, secretName, fixed paths, and I
 
   // Switch from fixed paths to share mode: paths removed, shareId set
   draft.backupSourceMode = 'share';
-  draft.shareName = 'media';
+  draft.backupShareId = 'sh-media';
   const switched = buildJobUpdatePayload(draft, sampleShares, samplePools);
   assert.equal(switched.ok, true);
   if (!switched.ok) return;
@@ -458,7 +458,7 @@ test("a restic backup can hold only Diskyard's settings", () => {
   draft.backupSettings = true;
   const res = buildJobUpdatePayload(draft, sampleShares, samplePools);
   assert.equal(res.ok, true);
-  assert.deepEqual(res.body.spec, { repo: '/mnt/repo', keepDaily: 7, keepWeekly: 4, settings: true });
+  assert.deepEqual(res.body.spec, { repo: '/mnt/repo', settings: true });
 });
 
 test('a report is kept, changed, sent a token or removed, on any kind', () => {
@@ -508,4 +508,56 @@ test('a report of a type this console does not know survives an edit', () => {
   const draft = jobToEditorState(job, sampleShares, samplePools);
   const res = buildJobUpdatePayload(draft, sampleShares, samplePools);
   assert.deepEqual(res.body.spec, job.spec);
+});
+
+test('renaming a sparse job never opts into pruning, deletion, or a different source', () => {
+  for (const [kind, spec] of [
+    ['snap.create', { shareName: 'media' }],
+    ['backup.restic', { repo: '/mnt/repo', settings: true }],
+    ['backup.restic', { repo: '/mnt/repo', lvmSnapshots: [{ volume: 'vg/data' }] }],
+    ['backup.restic', { repo: '/mnt/repo', shareId: 'sh-gone' }],
+    ['backup.restic', { repo: '/mnt/repo', paths: ['/srv/shared'] }],
+    ['mirror.rclone', { remoteName: 'archive', shareName: 'docs', mode: 'sync' }],
+    ['backup.pull.ssh', { sshHost: 'example.test', remotePath: '/srv/docs', destPath: '/srv/backups/data', excludes: ['private,old/**'] }],
+  ]) {
+    const draft = jobToEditorState({ id: 'a', name: 'A', kind, schedule: '', enabled: true, spec }, sampleShares);
+    draft.name = 'B';
+    const saved = buildJobUpdatePayload(draft, sampleShares);
+    assert.equal(saved.ok, true, kind);
+    assert.deepEqual(saved.body.spec, spec, kind);
+    assert.equal(saved.runChange, false, kind);
+  }
+});
+
+test('a share that disappeared or was recreated never silently replaces the saved ID', () => {
+  const job = { id: 's', name: 'S', kind: 'backup.restic', schedule: '', enabled: true,
+    spec: { repo: '/mnt/repo', shareId: 'sh-media' }, updatedAt: '2026-12-19T11:22:33.456Z' };
+  const draft = jobToEditorState(job, sampleShares);
+  job.updatedAt = '2026-12-19T11:23:00Z';
+  draft.keepDaily = 2;
+  const updated = buildJobUpdatePayload(draft, [{ name: 'media', id: 'new', path: '/srv/other' }]);
+  assert.equal(updated.body.expectedUpdatedAt, '2026-12-19T11:22:33.456Z');
+  assert.deepEqual(updated.body.spec, { ...job.spec, keepDaily: 2 });
+});
+
+test('settings-only jobs require an explicit selection when switching to a share', () => {
+  const job = { id: 's', name: 'S', kind: 'backup.restic', schedule: '', enabled: true,
+    spec: { repo: '/mnt/repo', settings: true } };
+  const draft = jobToEditorState(job, sampleShares);
+  assert.equal(draft.backupSourceMode, 'paths');
+  assert.equal(draft.keepDaily, 0);
+  assert.equal(draft.keepWeekly, 0);
+  draft.backupSourceMode = 'share';
+  assert.equal(buildJobUpdatePayload(draft, sampleShares).ok, false);
+  draft.backupShareId = 'sh-docs';
+  assert.equal(buildJobUpdatePayload(draft, sampleShares).body.spec.shareId, 'sh-docs');
+});
+
+test('a sync mirror with no deletion allowance keeps its original root and zero limit', () => {
+  const draft = jobToEditorState({ id: 'm', name: 'Mirror', kind: 'mirror.rclone', schedule: '', enabled: true,
+    spec: { remoteName: 'archive', shareName: 'docs', mode: 'sync' } }, sampleShares);
+  assert.equal(draft.maxDelete, 0);
+  draft.dryRun = true;
+  const saved = buildJobUpdatePayload(draft, sampleShares);
+  assert.deepEqual(saved.body.spec, { ...draft.originalSpec, dryRun: true });
 });
