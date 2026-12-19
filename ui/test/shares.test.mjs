@@ -11,6 +11,7 @@ import {
   formatImportResultNotices,
   formatUnraidResultNotices,
   newFilesOwner,
+  peopleAccess,
   hasShareRestrictions,
   isShareImportable,
   shareToEditorState,
@@ -289,4 +290,48 @@ test('an Unraid import says who new files belong to and which account it created
   assert.equal(newFilesOwner(own, true), 'unraid-nobody:users (99:100), files 0666, folders 0777');
   const notices = formatUnraidResultNotices({ imported: ['films'], createdOwner: 'unraid-nobody' });
   assert.deepEqual(notices.warnings, ['Created account: unraid-nobody (user ID 99)']);
+});
+
+test('turning a protocol off and back on preserves its access rules', () => {
+  const share = {
+    name: 'accounts', path: '/srv/accounts',
+    smb: { enabled: true, access: 'private', users: { alice: 'ro', bob: 'rw' } },
+    nfs: { enabled: true, clients: [{ host: '192.0.2.5', readOnly: true, squash: 'all', anonUid: 65534, anonGid: 65534 }] },
+  };
+  for (const field of ['smbEnabled', 'nfsEnabled']) {
+    const draft = shareToEditorState(share);
+    draft[field] = false;
+    const disabled = buildDraftShare(draft, share);
+    assert.equal(disabled.smb.enabled, field !== 'smbEnabled');
+    assert.equal(disabled.nfs.enabled, field !== 'nfsEnabled');
+    const reopen = shareToEditorState(JSON.parse(JSON.stringify(disabled)));
+    reopen[field] = true;
+    const saved = buildDraftShare(reopen, disabled);
+    assert.deepEqual(saved.smb.users, share.smb.users);
+    assert.deepEqual(saved.nfs.clients, share.nfs.clients);
+  }
+});
+
+test('a description edit leaves the exact NFS folder name intact', () => {
+  const share = {
+    name: 'archive', path: '/srv/archive ',
+    smb: { enabled: false },
+    nfs: { enabled: true, clients: [{ host: '192.0.2.5', readOnly: true, squash: 'root' }] },
+  };
+  const draft = shareToEditorState(share);
+  draft.comment = 'Archive';
+  assert.equal(buildDraftShare(draft, share).path, share.path);
+});
+
+test('account names that are also object properties retain explicit access only', () => {
+  const users = { ['__proto__']: 'ro', constructor: 'rw' };
+  const share = {
+    name: 'accounts', path: '/srv/accounts',
+    smb: { enabled: true, access: 'private', users },
+    nfs: { enabled: false },
+  };
+  assert.deepEqual(buildDraftShare(shareToEditorState(share), share).smb.users, users);
+  assert.deepEqual(peopleAccess('', Object.keys(users)), [
+    { name: '__proto__', perm: '' }, { name: 'constructor', perm: '' },
+  ]);
 });

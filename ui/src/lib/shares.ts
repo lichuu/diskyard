@@ -48,7 +48,7 @@ export function isShareAccessUserScoped(access: string): boolean {
 }
 
 export function parseUsersText(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const pair of text
     .split(',')
     .map((s) => s.trim())
@@ -56,7 +56,7 @@ export function parseUsersText(text: string): Record<string, string> {
     const [u, perm = 'rw'] = pair.split(':').map((s) => s.trim());
     if (u) out[u] = perm || 'rw';
   }
-  return out;
+  return { ...out };
 }
 
 export function shareToEditorState(sh: Share): ShareEditorState {
@@ -99,7 +99,7 @@ function cloneStringList(list: readonly string[] | null | undefined): string[] |
  */
 export function buildDraftShare(draft: ShareEditorState, base?: Share | null): Share {
   let parsedUsers: Record<string, string> | undefined;
-  if (draft.smbEnabled && isShareAccessUserScoped(draft.access)) {
+  if (isShareAccessUserScoped(draft.access)) {
     parsedUsers = parseUsersText(draft.usersText);
   }
 
@@ -140,7 +140,7 @@ export function buildDraftShare(draft: ShareEditorState, base?: Share | null): S
     ...(baseNfs ? { ...baseNfs } : {}),
     enabled: draft.nfsEnabled,
     fsid: baseNfs?.fsid,
-    clients: draft.nfsEnabled
+    clients: draft.nfsClients.length
       ? draft.nfsClients.map((c) => ({ ...c, host: c.host.trim() }))
       : undefined,
   };
@@ -149,7 +149,7 @@ export function buildDraftShare(draft: ShareEditorState, base?: Share | null): S
     ...(base ? { ...base } : {}),
     id: draft.id || base?.id || undefined,
     name: draft.name.trim(),
-    path: draft.path.trim(),
+    path: draft.path,
     comment: draft.comment.trim(),
     revision: draft.revision,
     smb,
@@ -475,7 +475,7 @@ export interface PersonAccess {
  */
 export function peopleAccess(usersText: string, userNames: readonly string[]): PersonAccess[] {
   const given = parseUsersText(usersText);
-  const out: PersonAccess[] = userNames.map((name) => ({ name, perm: given[name] ?? '' }));
+  const out: PersonAccess[] = userNames.map((name) => ({ name, perm: Object.hasOwn(given, name) ? given[name] : '' }));
   for (const [name, perm] of Object.entries(given)) {
     if (!userNames.includes(name)) out.push({ name, perm });
   }

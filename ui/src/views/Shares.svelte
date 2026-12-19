@@ -418,7 +418,7 @@
     eSmbEnabled = true;
     eBrowseable = true;
     eAccess = 'public';
-    eUsersText = users[0] ? `${users[0].name}:rw` : '';
+    eUsersText = '';
     eRecycle = true;
     eRetention = 30;
     eTimeMachine = false;
@@ -527,7 +527,7 @@
   }
 
   function addNfsClient() {
-    eNfsClients = [...eNfsClients, { host: '192.0.2.0/24', readOnly: true, squash: 'root', async: false }];
+    eNfsClients = [...eNfsClients, { host: '', readOnly: true, squash: 'root', async: false }];
   }
 
   function removeNfsClient(idx: number) {
@@ -1244,7 +1244,7 @@
         <summary><span class="sec-name">NFS</span><span class="muted small">{nfsSummary(eNfs, eNfsClients, editingBase?.nfs.fsid)}</span></summary>
         <div class="stack sec-body">
           <label class="tick">
-            <input type="checkbox" bind:checked={eNfs} onchange={() => { if (eNfs && eNfsClients.length === 0) addNfsClient(); }} />
+            <input type="checkbox" bind:checked={eNfs} onchange={(event) => { if (event.currentTarget.checked && !eNfsClients.length) addNfsClient(); }} />
             <span>Export over NFS</span>
           </label>
           {#if eNfs}
